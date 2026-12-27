@@ -801,6 +801,14 @@ public:
 #endif
     }
 
+    double advance(double time, double finalTime, TimeStepping stepping) {
+        double const dt = advanceOne(time, finalTime, stepping);
+#ifdef ASTROTIGER_CUDA
+        if (device_) device_->download(mesh_);
+#endif
+        return dt;
+    }
+
     // A caller may keep all stages and endpoints on the device until
     // the next event requiring an observable host state.
     distributed::Result advanceBatch(double time, double end, int cycles, TimeStepping stepping) {
@@ -808,17 +816,7 @@ public:
         result.initialPotential = binding_;
         try {
             while (result.time < end && result.cycles < cycles) {
-                double dt;
-#ifdef ASTROTIGER_CUDA
-                if (device_) {
-                    dt = device_->advance(mesh_, result.time, end, stepping);
-                    binding_ = device_->binding();
-                    residual_ = device_->residual();
-                } else
-#endif
-                {
-                    dt = advance(result.time, end, stepping);
-                }
+                double const dt = advanceOne(result.time, end, stepping);
                 result.time = Mesh::Grid::stepEndTime(result.time, dt, end);
                 ++result.cycles;
                 result.fineSteps += mesh_.lastFineSteps();
@@ -839,11 +837,11 @@ public:
         return result;
     }
 
-    double advance(double time, double finalTime, TimeStepping stepping) {
+private:
+    double advanceOne(double time, double finalTime, TimeStepping stepping) {
 #ifdef ASTROTIGER_CUDA
         if (device_) {
             double const dt = device_->advance(mesh_, time, finalTime, stepping);
-            device_->download(mesh_);
             binding_ = device_->binding();
             residual_ = device_->residual();
             return dt;

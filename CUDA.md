@@ -43,6 +43,7 @@ compute-sanitizer --tool memcheck --error-exitcode 1 build_gpu/cuda_tests
 | Solver | Device work | Host work |
 | --- | --- | --- |
 | Gravity | Second- and fourth-order multigrid, colored smoothing, mean or adjoint restriction, prolongation, residual reduction and coarse solves | Source assembly, exterior boundary data, James FFT, periodic gauge and output |
+| Local periodic Euler–Poisson | Gas deposition, symmetric multigrid, gauge, interpolation, corrected kicks, RK or ADER transport, moment restoration, entropy and conservative work | Scalar timestep and schedule decisions, topology changes, output and checkpoints |
 | Euler and relativistic hydro | Order-three DG volume, same-level and coarse–fine faces, SSPRK3 interpolation and reflux for 2D and 3D Euler (including rotation) and 2D relativistic HLL and HLLC, slope limiting and positivity | Mesh changes, timestep choice, global moment restoration and subcycle scheduling |
 | ADER | Local order-three Euler predictor, rotating-basis momentum source, predictor limiting, volume and face corrections including coarse–fine space-time traces | Other prescribed sources and unsupported predictor configurations |
 | Ideal MHD | 2D orders two and three and 3D order three, synchronized and subcycled RK and ADER, magnetic curl, wave bounds, volume derivatives, electric moments, HLL and HLLD faces, GLM damping, CT sharing, linear slope limiting and positivity | Stage scheduling, distributed work, rejected steps and final CT curl for diagnostics |
@@ -98,7 +99,17 @@ step, a rejected update or a source kick.
   and meshes exceeding the device memory or indexing budget keep host
   stage updates. The memory estimate leaves a quarter of the available
   memory for other allocations.
-* **Gravity.** The multigrid hierarchy stays on the device. Periodic solves
+* **Local periodic Euler–Poisson.** On one GPU, the gas-only 3D multigrid
+  solver keeps the leaf state, both endpoint fields and the accepted mass
+  fluxes on the device across coarse cycles. This includes all fine ticks
+  and the corrections at synchronization. The driver publishes one DG
+  state at the next output, checkpoint, regrid, batch limit or final time.
+  Calling `PeriodicGravity::advance` directly publishes after one cycle.
+  Requesting cell potentials or accelerations downloads that diagnostic
+  array once per endpoint. A regrid settles the change in binding energy
+  on the host and builds the next resident hierarchy. Particle, species,
+  FMM and distributed runs keep their existing coupling paths.
+* **Other gravity solves.** The multigrid hierarchy stays on the device. Periodic solves
   transfer compact interiors and reconstruct ghosts on the host. Isolated
   solves upload the exterior data around a zero interior. James screening
   exports the required face layers for the host FFT. The second solve
@@ -198,8 +209,9 @@ Rotation uses the fine coordinates for both solvers and the parent rate
 for the provisional coarse solve.
 
 `ASTROTIGER_CUDA=auto` selects the backend once for the entire local
-hierarchy, including fine-only ticks. The host still schedules levels,
-uses donor data for entropy synchronization, and handles retries.
+hierarchy, including fine-only ticks. The host schedules levels and handles
+retries. Standalone hydro uses host donor data for entropy synchronization.
+Resident Euler–Poisson reads the waiting parent histories on the GPU.
 The flux-register convention follows
 [AMReX's description of reflux](https://amrex-codes.github.io/amrex/docs_html/AmrCore.html).
 The [Trixi GPU mortar implementation](https://github.com/ShahuK283/trixi-gpu-amr-gsoc)

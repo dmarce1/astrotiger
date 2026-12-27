@@ -114,9 +114,19 @@ sources following synchronization.
 [Hydro](../include/amr_hydro.hpp) accumulates the actual mass transferred
 by each accepted RK stage or ADER quadrature. It records the fine flux
 on every mixed subface and discards provisional and rejected transfers.
-The register is shared with species transport. The CUDA backend records
-the mass in the face projection kernels and exports it once at the end
-of the hierarchy step. Settlement runs on the host.
+The register is shared with species transport. The CUDA face projections
+record the same mass. For local gas-only multigrid, each leaf gathers its
+ordinary faces and incident fine subfaces on the GPU after the final
+tick. The cold-cell transfer sweeps reuse two planes of the consumed
+mass register. Other CUDA hydro paths export the register once per
+hierarchy step for host settlement.
+
+The [resident solver](../include/cuda_euler_cycle.hpp) projects leaf means
+onto the periodic grid by integer overlaps and gathers the field with the
+volume adjoint. It retains the previous potential and Poisson defect for
+the local field work. Only scalar reductions and status flags return to
+the host between synchronization events that need a complete mesh.
+An adaptive topology change still uses the conservative host remap.
 
 The gas energy mean on **each** side of face $i\to j$ receives
 

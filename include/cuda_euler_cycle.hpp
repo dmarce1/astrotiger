@@ -23,6 +23,7 @@ namespace astro_cuda::hydro {
 class EulerCycle {
     using Hydro = Batch<3, false>;
     int count_, lowest_, finest_;
+    std::size_t subcycledUpdates_ = 0;
     double length_;
     std::unique_ptr<Hydro> batch_;
     std::unique_ptr<EulerField> field_;
@@ -38,8 +39,9 @@ class EulerCycle {
     // a row only where a 3x3x3 entropy stencil straddles a level jump. A
     // coarse cell's maximum considers all eight siblings of a fine donor.
     void entropyStencil(auto const &mesh) {
-        std::vector<int> offsets(std::size_t(count_) + 1), donors;
+        std::vector<int> offsets, donors;
         if (lowest_ != finest_) {
+            offsets.resize(std::size_t(count_) + 1);
             auto const &starts = batch_->offset_;
             std::vector<int> order(mesh.size());
             std::iota(order.begin(), order.end(), 0);
@@ -166,6 +168,7 @@ public:
         std::vector<EulerPatch> patches(mesh.size());
         for (std::size_t p = 0; p < mesh.size(); ++p) {
             auto const &[level, box] = mesh.region(p);
+            subcycledUpdates_ += std::size_t(box.volume()) << (level - lowest_);
             auto &patch = patches[p];
             patch.start = batch_->offset_[p];
             patch.n = mesh.baseWidth() << level;
@@ -231,30 +234,31 @@ public:
             batch_->beginMassFluxes(true);
             double const physical = dt == limit ? end - time : dt * length_;
             double const half = .5 * physical;
-            work_.first(view(), field_->acceleration(), half);
-            bool const success = transport<Mesh::kAder>(schedule);
-            full();
-            if (!success) {
-                device.eulerRestore(count_);
-                dt *= .5;
-                continue;
-            }
-            auto const endpoint = view();
+            bool solving = false;
             try {
+                work_.first(view(), field_->acceleration(), half);
+                bool const success = transport<Mesh::kAder>(schedule);
+                full();
+                if (!success) {
+                    device.eulerRestore(count_);
+                    dt *= .5;
+                    continue;
+                }
+                auto const endpoint = view();
+                solving = true;
                 field_->solve(endpoint, true);
                 work_.finish(endpoint, field_->acceleration(), half, field_->previous(),
                     field_->potential(), field_->residualWork());
             } catch (...) {
+                full();
                 device.eulerRestore(count_);
-                field_->solve(view(), false);
+                if (solving) field_->solve(view(), false);
                 throw;
             }
             phi_.clear();
             acceleration_.clear();
             mesh.lastFineSteps_ = 1 << (finest_ - base);
-            mesh.lastCellUpdates_ = 0;
-            for (auto const &[level, box] : mesh.layout())
-                mesh.lastCellUpdates_ += std::size_t(box.volume()) << (local ? level - base : 0);
+            mesh.lastCellUpdates_ = local ? subcycledUpdates_ : std::size_t(count_);
             return physical;
         }
         throw std::runtime_error("CUDA Euler-Poisson step stalled");

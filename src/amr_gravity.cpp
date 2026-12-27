@@ -13,7 +13,6 @@
 #include "amr_gravity.hpp"
 #include "amr_io.hpp"
 #include "amr_launch.hpp"
-#include "checkpoint.hpp"
 #include "dark_matter_run.hpp"
 #include "euler_state.hpp"
 #include "hydro_problems.hpp"
@@ -162,33 +161,18 @@ namespace {
         };
         amr::distributed::Endpoint endpoint;
         auto const advance = [&] {
-            if (!options.distributed) {
-                if (gravity->resident()) {
-                    int const count = amr::distributed::batchLimit(step, options, run);
-                    auto const result = gravity->advanceBatch(time, run.finalTime, count, stepping);
-                    step += result.cycles;
-                    time = result.time;
-                    fineSteps += result.fineSteps;
-                    updates += result.updates;
-                    return;
-                }
-                step = checkpoint::nextCycle(step);
-                double const dt = gravity->advance(time, run.finalTime, stepping);
-                time = Mesh::Grid::stepEndTime(time, dt, run.finalTime);
-                fineSteps += mesh.lastFineSteps();
-                updates += mesh.lastCellUpdates();
-                return;
-            }
             int const count = amr::distributed::batchLimit(step, options, run);
-            auto const result = amr::distributed::advance(mesh, time, run.finalTime, count,
-                stepping, problem.length, problem.constant, particles,
-                options.regridInterval && (step + count) % options.regridInterval == 0 ?
-                    &endpoint : nullptr);
+            auto const result = options.distributed ?
+                amr::distributed::advance(mesh, time, run.finalTime, count, stepping,
+                    problem.length, problem.constant, particles,
+                    options.regridInterval && (step + count) % options.regridInterval == 0 ?
+                        &endpoint : nullptr) :
+                gravity->advanceBatch(time, run.finalTime, count, stepping);
             time = result.time;
             step += result.cycles;
             fineSteps += result.fineSteps;
             updates += result.updates;
-            accumulate(result);
+            if (options.distributed) accumulate(result);
         };
         while (time < run.finalTime) {
             advance();
