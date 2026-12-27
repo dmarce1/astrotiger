@@ -1461,8 +1461,9 @@ The interface implementation stores only the positive half of the angular rule.
 The linear expansion can produce negative intensities. No clipping or positivity
 filter is applied.
 
-The [periodic slab grid](include/pn_dg.hpp) supports independent spatial and
-IMEX orders 1 through 4 set together by `grid.order`. The pulse uses the
+On the [periodic slab grid](include/pn_dg.hpp), `grid.order` sets both the DG
+and IMEX Runge–Kutta orders from 1 through 4. The angular degree $N$ is
+independent of that choice. The pulse uses the
 same stationary scattering, reduced light speed and telegraph comparison as
 the Gaussian runs above. Only P1 solves the telegraph equation exactly.
 The [gray material update](src/pn_exchange.cpp) projects the moving gray
@@ -1494,11 +1495,18 @@ independent matrix-exponential reference on 32 and 64 cells. A separate
 [endpoint ADER study](benchmark/implicit_ader/README.md) uses the same angular
 kernel to test stiff time integration.
 
-Run the angular flux, independent Fourier refinement, directional source
-and application checks with
-`ctest --test-dir build -R '^(Pn\.|Problems\.(GaussianP|RadiationP|CartesianP|InvalidPn))'`.
-Angular degree has no specialization table. The quadrature, state storage
-and floating-point precision set the practical limits.
+The solver accepts any positive angular degree that fits in memory and
+for which the angular quadrature converges. These are CPU solvers for
+periodic grids. The Cartesian solver currently supports stationary
+scattering only. Moving gray material exchange is available in the slab.
+
+With `BUILD_TESTING=ON`, run the angular flux, Fourier refinement, directional
+source, reduced-light-speed profile and endpoint predictor checks with
+
+```sh
+cmake --build build --target astrotiger pn_slab_tests pn_exchange_tests pn_cartesian_tests implicit_ader_study
+ctest --test-dir build --output-on-failure -R '^(Pn\.|Ader\.ImplicitEndpoint|AmrDistributed\.HpxOnly|Problems\.(List$|GaussianP|RadiationP|CartesianP|InvalidPn|Profiles$|GaussianM|RadiationM))'
+```
 
 ## Patch-based AMR
 
