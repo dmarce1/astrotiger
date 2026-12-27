@@ -20,9 +20,10 @@ namespace amr::distributed {
 // A nontrivial finish runs only on the root, even with two owners, so its
 // result can include ordered particle moments. Return that result
 // in place of the reduced row. Console-only operations specify one site.
-template <typename Accumulator, std::size_t N, typename Total = double, typename Finish = std::identity>
+template <typename Accumulator, std::size_t N, typename Total = double, typename Finish = std::identity,
+    typename Prepare = std::nullptr_t>
 auto sumPatches(auto const &mesh, std::size_t sites,
-    auto const &row, auto const &account, Finish finish = {}) {
+    auto const &row, auto const &account, Finish finish = {}, Prepare prepare = nullptr) {
     using Buffers = std::vector<std::vector<double>>;
     std::array<Total, N> total{};
     bool const direct = sites == 2 && std::is_same_v<Finish, std::identity>;
@@ -67,6 +68,9 @@ auto sumPatches(auto const &mesh, std::size_t sites,
         }
         std::copy(sums.begin(), sums.end(), total.begin());
     }
+    // A distributed particle fold starts from the console gas sum.
+    // All owners enter it before waiting for the correction broadcast.
+    if constexpr (!std::is_same_v<Prepare, std::nullptr_t>) prepare(total);
     if (sites == 1 || direct) {
         return finish(total);
     }

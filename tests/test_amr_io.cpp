@@ -585,7 +585,7 @@ TEST_F(AmrIO, RejectsIncompatibleConfigurationAndIncompleteFieldsBeforeReset) {
 }
 
 template <typename Mesh>
-void checkSilo(Mesh const& mesh, std::string const& base, double time) {
+void checkSilo(Mesh const &mesh, std::string const &base, double time, double length = 1) {
     EXPECT_FALSE(std::filesystem::exists(base + ".7.silo.tmp"));
     std::unique_ptr<DBfile, decltype(&DBClose)> file(
         DBOpen((base + ".7.silo").c_str(), DB_HDF5, DB_READ), DBClose);
@@ -615,8 +615,9 @@ void checkSilo(Mesh const& mesh, std::string const& base, double time) {
         for (int d = 0; d < Mesh::dimensions; ++d) {
             ASSERT_EQ(block->dims[d], box.span(d) + 1);
             auto const* axis = static_cast<double const*>(block->coords[d]);
-            EXPECT_EQ(axis[0], h * box.lowerBound(d));
-            EXPECT_EQ(axis[box.span(d)], h * box.upperBound(d));
+            for (int i = 0; i < block->dims[d]; ++i) {
+                EXPECT_DOUBLE_EQ(axis[i], length * h * (box.lowerBound(d) + i));
+            }
         }
         std::unique_ptr<DBquadvar, decltype(&DBFreeQuadvar)> var(
             DBGetQuadvar(file.get(), vars->varnames[p]), DBFreeQuadvar);
@@ -675,6 +676,18 @@ TEST_F(AmrIO, SiloPreservesThreeDimensionalCoordinatesAndVerticalMomentum) {
     double const time = cube.advance(0., 1.);
     amr::output(cube, base, 7, time);
     checkSilo(cube, base, time);
+}
+
+TEST_F(AmrIO, StationaryGasUsesParticleBoxOnFreshAndRestartedSnapshots) {
+    amr::Hydro3D cube(8, 1);
+    cube.reset(split3D());
+    cube.initialize(wave3D);
+    constexpr double length = 3.25;
+    for (bool restart : {false, true}) {
+        amr::output(cube, base, 7, 0.125, restart, length);
+        checkSilo(cube, base, 0.125, length);
+    }
+    EXPECT_THROW(amr::output(cube, base, 8, 0.25, false, 0.), std::invalid_argument);
 }
 
 TEST_F(AmrIO, ExpandingSiloUsesPhysicalCoordinatesAndPeculiarConservedFields) {

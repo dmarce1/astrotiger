@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <span>
@@ -28,7 +29,7 @@ struct Body {
 };
 
 template <typename Mesh>
-size_t particlePatch(Mesh const &mesh, double length, dark_matter::Vector const &position) {
+PointD<3> particleFinestCell(Mesh const &mesh, double length, dark_matter::Vector const &position) {
     int const n = mesh.baseWidth() * amr::refinementPower(mesh.maxLevel());
     PointD<3> cell;
     for (int d = 0; d < 3; ++d) {
@@ -37,7 +38,12 @@ size_t particlePatch(Mesh const &mesh, double length, dark_matter::Vector const 
         }
         cell[d] = std::min(n - 1, int((position[d] / length) * n));
     }
-    return mesh.leafAt(cell);
+    return cell;
+}
+
+template <typename Mesh>
+size_t particlePatch(Mesh const &mesh, double length, dark_matter::Vector const &position) {
+    return mesh.leafAt(particleFinestCell(mesh, length, position));
 }
 
 // Packet IDs are integers carried in the double-valued AMR buffers.
@@ -69,15 +75,100 @@ inline Body unpackBody(std::span<double const> &in) {
 
 using GravityBuffers = std::vector<std::vector<double>>;
 
+// A coupled distributed start keeps the records at their current patch
+// owners across worker invocations. The console drives one AMR job at a
+// time, including restores. The session installs one store per locality.
+struct ParticleStore {
+    using Vector = dark_matter::Vector;
+    struct Sample {
+        Vector x, force;
+        double mass, potential;
+    };
+
+    std::vector<Body> bodies;
+    std::size_t count = 0;
+    bool repartition = true;
+    // Independent, contiguous ID intervals for the ordered force sum and
+    // regrid binding. A moving particle never changes its reduction slot.
+    std::vector<Sample> samples;
+    std::vector<double> binding;
+    gravity::KickMoments moments;
+    double potential = 0;
+
+    virtual ~ParticleStore() = default;
+    virtual GravityBuffers transfer(GravityBuffers out) const = 0;
+    virtual void fold(gravity::KickMoments gas, Result &traffic) = 0;
+    using BindingVisitor = std::function<void(Vector const &, double)>;
+    virtual void visitBinding(BindingVisitor const &add) const = 0;
+
+    std::size_t block() const { return (count - 1) / sites() + 1; }
+    std::size_t start(std::size_t site) const { return std::min(count, site * block()); }
+
+    void sample(std::size_t id, Sample const &value) {
+        auto &dest = samples.at(id - start(rank()));
+        if (dest.mass != 0 || !(value.mass > 0)) {
+            throw std::runtime_error("Invalid or duplicate AMR particle moment");
+        }
+        dest = value;
+    }
+
+    void pack(std::span<double const> forces, std::span<double const> phi, GravityBuffers &out) {
+        auto const me = rank();
+        samples.assign(start(me + 1) - start(me), {});
+        auto const width = block();
+        for (std::size_t i = 0; i < bodies.size(); ++i) {
+            auto const &[id, body] = bodies[i];
+            auto const peer = id / width;
+            Vector const g{forces[3*i], forces[3*i+1], forces[3*i+2]};
+            auto const &x = body.position;
+            if (peer == me) {
+                sample(id, {x, g, body.mass, phi[i]});
+            } else {
+                auto &v = out.at(peer);
+                if (v.empty()) v.push_back(0);
+                ++v.front();
+                v.insert(v.end(), {double(id), x[0], x[1], x[2], g[0], g[1], g[2], body.mass, phi[i]});
+            }
+        }
+    }
+
+    void unpack(std::span<double const> &in) {
+        auto const n = particleId(in.front());
+        if (n > (in.size() - 1) / 9) throw std::runtime_error("Short AMR particle moment packet");
+        in = in.subspan(1);
+        for (std::size_t j = 0; j < n; ++j) {
+            sample(particleId(in[0]), {{in[1], in[2], in[3]}, {in[4], in[5], in[6]}, in[7], in[8]});
+            in = in.subspan(9);
+        }
+    }
+
+    // Old and new potentials are indexed identically across repartition.
+    // Keep only the requested endpoint or its binding difference.
+    void endpoint(bool refresh) {
+        if (refresh && binding.size() != samples.size())
+            throw std::runtime_error("Missing particle binding before regrid");
+        binding.resize(samples.size());
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            auto const &s = samples[i];
+            double const value = 0.5 * s.mass * s.potential;
+            binding[i] = refresh ? binding[i] - value : value;
+        }
+    }
+    bool comparing = false;
+};
+
+inline ParticleStore *resident = nullptr;
+
 inline GravityBuffers exchangeGravity(GravityBuffers &&outgoing, Result &report) {
+    bool const direct = resident && outgoing.size() > 2;
     auto const me = rank();
     for (size_t peer = 0; peer < outgoing.size(); ++peer) {
         if (peer != me && !outgoing[peer].empty()) {
-            report.gravityBytes += outgoing[peer].size() * sizeof(double);
-            ++report.gravityPackets;
+            report.gravityBytes += (outgoing[peer].size() + direct) * sizeof(double);
+            report.gravityPackets += 1 + direct;    // Include the direct packet's presence flag.
         }
     }
-    return exchange(std::move(outgoing));
+    return direct ? resident->transfer(std::move(outgoing)) : exchange(std::move(outgoing));
 }
 
 class ParticleBatch {
@@ -85,6 +176,7 @@ class ParticleBatch {
     using Buffers = GravityBuffers;
 
     std::vector<Body> &local_;
+    ParticleStore *store_;
     double length_;
     std::span<dark_matter::Particle const> initial_;    // Checkpoint masses on the console.
     std::vector<Vector> old_;
@@ -106,7 +198,8 @@ class ParticleBatch {
 public:
     ParticleBatch(std::vector<Body> &local, double length,
         std::span<dark_matter::Particle const> initial)
-      : local_(local), length_(length), initial_(initial) {}
+      : local_(local), store_(resident && &resident->bodies == &local ? resident : nullptr)
+      , length_(length), initial_(initial) {}
 
     void useDevice([[maybe_unused]] bool gpu) {
 #ifdef OCTOII_CUDA
@@ -221,7 +314,9 @@ public:
         std::span<double const> drift, Result &traffic, auto const &add) {
         auto const me = rank();
         Buffers out(sites());
-        if (!me) {
+        if (store_) {
+            store_->pack(g, phi, out);
+        } else if (!me) {
             potential_.resize(initial_.size());
             for (size_t a = 0; a < size(); ++a) {
                 potential_.at(local_[a].id) = phi[a];
@@ -247,6 +342,7 @@ public:
                 auto const owner = mesh.owner(particlePatch(mesh, length_, x));
                 if (owner != me) {
                     auto &v = out[owner];
+                    if (store_ && v.empty()) v.push_back(0);
                     v.insert(v.end(), {double(local_[a].id), x[0], x[1], x[2], drift[a]});
                 }
             }
@@ -256,7 +352,9 @@ public:
         std::vector<Work> remote;
         for (auto const &packet : received) {
             std::span<double const> v(packet);
-            if (!me && !v.empty()) {
+            if (store_ && !v.empty()) {
+                store_->unpack(v);
+            } else if (!me && !v.empty()) {
                 size_t const count = particleId(v.front());
                 if (count > (v.size() - 1) / stride()) {
                     throw std::runtime_error("Truncated particle moment row");
@@ -271,7 +369,7 @@ public:
                 v = v.subspan(5);
             }
         }
-        if (!me) {
+        if (!me && !store_) {
             observations_ = std::move(received);
         }
         std::sort(remote.begin(), remote.end(),
@@ -293,12 +391,24 @@ public:
         flush(std::numeric_limits<size_t>::max());
     }
 
+    void fold(gravity::KickMoments const &gas, Result &traffic) {
+        if (store_) store_->fold(gas, traffic);
+    }
+
+    void saveBinding() {
+        if (store_) store_->endpoint(store_->comparing);
+    }
+
     gravity::KickCorrection balance(gravity::KickMoments moments,
         std::span<double const> localForces, double &energy) {
         // Index the existing packets by stable ID. A null entry belongs
         // to this patch owner, whose local arrays are already ID ordered.
         if (localForces.size() != 3 * size()) {
             throw std::runtime_error("Incorrect particle moment force count");
+        }
+        if (store_) {
+            energy = 0.5 * store_->potential;
+            return store_->moments.correction();
         }
         std::vector<double const *> remote(initial_.size());
         for (auto const &packet : observations_) {
