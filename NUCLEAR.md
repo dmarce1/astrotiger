@@ -189,7 +189,13 @@ The four C++ networks use the [Microphysics network implementations](https://git
 and the [Strang burn interface](https://amrex-astro.github.io/Microphysics/docs/integrators.html).
 VODE integrates the coupled species and energy equations with screening
 (`screen5`) and thermal neutrino losses (`sneut5`). The `ase-iron` solve
-keeps explicit rates throughout, with no switch to NSE. The build generates
+keeps explicit rates throughout, with no switch to NSE. It uses a VODE
+absolute mass-fraction tolerance of 10⁻¹³ on CPU and GPU. The
+[upstream default](https://amrex-astro.github.io/Microphysics/docs/changes.html)
+of 10⁻⁸ underresolves trace protons in the nickel-56 capture test. The
+tighter setting stabilizes the net heat and can require more internal
+steps. The other three VODE networks retain the upstream tolerances.
+The build generates
 the network header and constants from the upstream input files. Only
 [AMReX Base headers](https://github.com/AMReX-Codes/amrex/tree/015c14b65715b277fbc54706ebe7455b196d2254/Src/Base)
 are used. The local kernels do not start a second parallel runtime.

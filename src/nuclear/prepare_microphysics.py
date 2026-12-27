@@ -56,6 +56,10 @@ def generate(micro, network, output):
             if param.dtype == "string":  # diagnostic file names only
                 continue
             value = param.default_format().removesuffix("_rt")
+            if network.name == "ase-iron" and param.name == "atol_spec":
+                # Resolve trace protons during Ni-56 electron capture. The
+                # default 1e-8 mass-fraction error can dominate the net heat.
+                value = "1.e-13"
             print(f"namespace {param.namespace}_rp {{ static AMREX_GPU_CONSTANT constexpr "
                   f"{param.get_cxx_decl()} {param.name} = {value}; }}", file=header)
 
