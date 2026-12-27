@@ -18,7 +18,30 @@ def read(path):
         return list(csv.DictReader(f))
 
 
+def verify_slope(directory):
+    # The odd angular slope at zero phase has transport eigenvalue -6 nu mu.
+    gamma = 1 - math.sqrt(.5)
+    b = math.sqrt(2.) / 4
+    a = (3 + 2*math.sqrt(2.)) / 6
+    mu = math.sqrt(5 + 2*math.sqrt(10/7)) / 3
+    replay = read(directory / "replay.csv")
+    if len(replay) != 19:
+        raise ValueError("Incomplete P4 slope check")
+    for row in replay:
+        factor = float(row["step_scale"])
+        z = factor * float(row["nominal_z"])
+        d = 6 * .2 * factor * mu
+        y1 = (1 - 2*gamma*d - gamma*z) / (1 + gamma*z)
+        y2 = (1 - d*(1-a + a*y1) - b*z*(1+y1)) / (1 + gamma*z)
+        amplification = y2 - d*((b-1+a) + (b-a)*y1 + gamma*y2)
+        # Skip runs in which the slope has already decayed to roundoff.
+        if float(row["imex512"]) > 1.e-8 and not math.isclose(
+                abs(amplification), float(row["imex_last_factor"]), rel_tol=1.e-9):
+            raise ValueError(f"Incorrect stiff slope factor at {z}")
+
+
 def join(directory):
+    verify_slope(directory)
     accuracy = read(directory / "accuracy.csv")
     runs = read(directory / "timings.csv")
     index = {key(r): r for r in accuracy}
