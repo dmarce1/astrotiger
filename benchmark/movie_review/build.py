@@ -14,16 +14,27 @@ HERE = Path(__file__).resolve().parent
 def inspect(path):
     result = subprocess.check_output([
         "ffprobe", "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=width,height,duration", "-of", "json", str(path)
+        "-show_entries", "stream=width,height,duration,nb_frames,avg_frame_rate", "-of", "json", str(path)
     ])
     stream = json.loads(result)["streams"][0]
     return dict(width=stream["width"], height=stream["height"],
+                frames=int(stream["nb_frames"]), fps=stream["avg_frame_rate"],
                 seconds=float(stream["duration"]))
 
 
-def assemble(output, directories, revisions=None, selections=None):
+def assemble(output, directories, revisions=None, selections=None, mesh=None, work=None):
     catalog = json.loads((HERE / "catalog.json").read_text())
     movies, files = [], []
+    charts = {}
+    if work:
+        from radiation_comparisons import comparisons
+        charts = comparisons(work, HERE.parent)
+    if mesh:
+        for extra in sorted(mesh.glob("*_amr.json")):
+            info = json.loads(extra.read_text())
+            if info["id"] != extra.stem or not info.get("adaptive"):
+                raise ValueError(f"Invalid AMR descriptor {extra}")
+            catalog["movies"].append(info)
     for movie in catalog["movies"]:
         name = movie["id"]
         path = next((d / f"{name}.mp4" for d in directories if (d / f"{name}.mp4").is_file()), None)
@@ -34,7 +45,20 @@ def assemble(output, directories, revisions=None, selections=None):
             poster = path.with_name(name + "_initial.png")
         if not poster.is_file():
             raise FileNotFoundError(f"Missing PNG poster for {path}")
-        movies.append({**movie, **inspect(path)})
+        entry = {**movie, **inspect(path)}
+        if name in charts:
+            entry["chart"] = charts[name]
+        if mesh and not name.startswith("mms_"):
+            alternate = mesh / path.name
+            second = inspect(alternate)
+            if (entry["frames"] != second["frames"] or entry["fps"] != second["fps"] or
+                    abs(entry["seconds"] - second["seconds"]) > .00001):
+                raise ValueError(f"Timing mismatch for {name}")
+            entry["mesh"] = second
+            entry["meshNote"] = json.loads(alternate.with_suffix(".json").read_text())["meshNote"]
+            files.extend([("grid-preview-" + name, alternate.with_suffix(".png")),
+                          ("grid-" + name, alternate)])
+        movies.append(entry)
         files.extend([("poster-" + name, poster), ("film-" + name, path)])
     if not movies:
         raise ValueError("No catalogued MP4s in the supplied directories")
@@ -63,7 +87,7 @@ def assemble(output, directories, revisions=None, selections=None):
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         target = Path(tmp) / "review.html"
         with target.open("wb") as page:
-            page.write(head.replace("/* CATALOG */", json.dumps(catalog).replace("<", r"\u003c")).encode())
+            page.write(head.replace("/* CATALOG */", json.dumps(catalog, allow_nan=False).replace("<", r"\u003c")).encode())
             for key, path in files:
                 page.write(f'<script type="application/octet-stream" id="{key}">'.encode())
                 with path.open("rb") as source:
@@ -79,9 +103,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="destination .html file")
     parser.add_argument("directories", nargs="+", type=Path, help="folders containing movies")
+    parser.add_argument("--mesh", type=Path, help="paired mesh MP4s, posters and JSON descriptors")
+    parser.add_argument("--work", type=Path, help="recorded planes for analytical comparisons")
     parser.add_argument("--revisions", type=Path, help="JSON notes for films marked Revise")
     parser.add_argument("--selections", type=Path, help="JSON decisions for ideas with no saved review")
     args = parser.parse_args()
     if args.output.suffix.lower() != ".html":
         parser.error("output must have an .html extension")
-    assemble(args.output, args.directories, args.revisions, args.selections)
+    assemble(args.output, args.directories, args.revisions, args.selections, args.mesh, args.work)

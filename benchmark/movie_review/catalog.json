@@ -259,6 +259,27 @@
   ],
   "ideas": [
     {
+      "id": "sedov_front", "title": "A blast that slows by a power law", "field": "Hydrodynamics",
+      "detail": "Proposed · Spherical explosion with AMR", "case": "sedov_3d",
+      "cue": "Watch a shock move through cold gas. Trace its predicted radius in gold, then switch on the grid to see the fine cells move with the front.",
+      "plan": "Springel compared the radial density of a spherical blast with the similarity solution. Plot the measured radius against the t²⁄⁵ law after the shock clears the initial energy deposit and before it reaches the box faces.",
+      "reference": "Springel · Fig. 25", "url": "https://arxiv.org/pdf/0901.4107#page=40"
+    },
+    {
+      "id": "jeans_pair", "title": "The line between sound and collapse", "field": "Self-gravity",
+      "detail": "Proposed · Two gravity strengths", "case": "jeans_stable · jeans_unstable",
+      "cue": "Start with the same tiny density ripple in two boxes. In one it rings like a sound wave. In the other, gravity pulls matter into the crests. Show the amplitude of each ripple against linear theory.",
+      "plan": "Mullen et al. compared stable and unstable Jeans modes. Use the same wavelength and vary gravity. Follow the Fourier amplitude while the perturbation is small and label the time span for each run.",
+      "reference": "Mullen et al. · §4.2", "url": "https://arxiv.org/pdf/2012.01340#page=14"
+    },
+    {
+      "id": "alfven_turn", "title": "One turn of a magnetic wave", "field": "Magnetohydrodynamics",
+      "detail": "Proposed · Circular polarization with AMR", "case": "alfven_wave_3d",
+      "cue": "Follow a magnetic wave across a periodic cube. At a fixed point, the two transverse field components trace a circle. After one period the crest should be back where it started.",
+      "plan": "Gardiner and Stone used a circularly polarized Alfvén wave as a known solution. Sample the transverse field against the traveling wave at a quarter period and again after a full cycle to reveal phase drift.",
+      "reference": "Gardiner & Stone · §3.3.2", "url": "https://arxiv.org/pdf/astro-ph/0501557#page=22"
+    },
+    {
       "id": "fold", "title": "The first fold", "field": "Dark matter",
       "detail": "Particle snapshots supported", "case": "dark_matter · wave",
       "cue": "Color the particles by where they started. On the left, a sheet of dark matter collapses into a thin plane. On the right, plot the same particles in position and momentum. Slow down as the line folds and several streams occupy the same place.",
