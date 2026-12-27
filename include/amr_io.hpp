@@ -202,10 +202,10 @@ void output(
                 nullptr, 0, DB_DOUBLE, DB_ZONECENT, options.get()));
         });
         if (molecularWeight) {
-            // This ratio is invariant under the frame and density conversions above.
+            // Recover from the original code-unit state before output conversions.
             axis[0].resize(count);
             visualization::writeMolecularWeight(
-                file.get(), partial, axis[0], cells, options.get(), filename);
+                file.get(), partial, axis[0], cells, options.get(), filename, state);
         }
         check(DBSetDir(file.get(), "/"));
     }

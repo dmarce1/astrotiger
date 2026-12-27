@@ -143,7 +143,7 @@ bool processOptions(int argc, char* argv[]) {
             "one element, molecule or mass mixture per species, e.g. {{0.75,H},{0.25,He}},H2")
         ("hydro.eos", withDefault(opts.hydro.eos), "Newtonian equation of state (ideal or helmholtz)")
         ("hydro.sahaMixture", po::value(&sahaMixture),
-            "Helmholtz equilibrium ionization, comma-separated mass fraction:A:Z triples (H to Zn)")
+            "Helmholtz equilibrium ionization, local or comma-separated mass fraction:A:Z triples (H to Zn)")
         ("hydro.abar", withDefault(opts.hydro.abar), "Helmholtz mean ion mass number")
         ("hydro.zbar", withDefault(opts.hydro.zbar), "Helmholtz mean ion charge")
         ("hydro.densityUnit", po::value(&opts.hydro.densityUnit),
@@ -407,7 +407,10 @@ bool processOptions(int argc, char* argv[]) {
             throw std::invalid_argument("--hydro.sahaMixture requires --hydro.eos=helmholtz "
                                         "without explicit hydro.abar or hydro.zbar");
         }
-        parseSahaMixture(sahaMixture, opts.hydro);
+        if (sahaMixture == "local")
+            opts.hydro.useLocalSaha();
+        else
+            parseSahaMixture(sahaMixture, opts.hydro);
     }
     if (hydro.eos == "helmholtz") {
         opts.hydro.fixedPlasma =

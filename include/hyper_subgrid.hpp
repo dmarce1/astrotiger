@@ -309,7 +309,7 @@ private:
     static auto plasmaMean(species::Field const& field, size_t i) requires(kHelmholtz) {
         return stellar_eos::projectPlasma<V, 1>([&](size_t s) {
             return std::array{cell_simd::load<V>(&field.density[s * field.cells + i])};
-        })[0];
+        });
     }
 
     [[no_unique_address]] std::array<int, (interiorWidth > 0) ? dimensionCount : 0> origin_{};
@@ -1556,7 +1556,8 @@ private:
                 State<V> mean;
                 for (int f = 0; f < kFieldCount; ++f)
                     mean[f] = cell_simd::load<V>(grid[f][0], i);
-                if (!mean.sanityCheck(plasmaMean<V>(species_, i)))
+                auto const average = plasmaMean<V>(species_, i);
+                if (!mean.sanityCheck(average[0]))
                     throw InvalidMean();
             });
         } else if constexpr (kM1 || kComponentBasis) {
@@ -1653,7 +1654,8 @@ private:
             State<V> mean;
             for (int f = 0; f < kFieldCount; ++f)
                 mean[f] = cell_simd::load<V>(grid[f][0], i);
-            if (!mean.sanityCheck(plasmaMean<V>(field, i)))
+            auto const average = plasmaMean<V>(field, i);
+            if (!mean.sanityCheck(average[0]))
                 throw InvalidMean();
             if constexpr (checkNodes && kModeVolume > 1) {
                 auto const plasma = plasmaNodes<V>(field, i);
@@ -2329,21 +2331,14 @@ private:
     void projectEulerFlux(std::array<std::array<V, count>, kFieldCount>& left,
         std::array<std::array<V, count>, kFieldCount> const& right, int dim, size_t cell,
         amr::RotationSample<kModeCount> sample = {},
-        std::array<chemistry::Plasma<double>, count> const* facePlasma = nullptr) const {
+        stellar_eos::PlasmaSamples<double, count> const* facePlasma = nullptr) const {
         withMotion<V>(cell, [&]<typename Motion>(Motion const& motion) {
             auto const solve = [&]<typename T>(State<T> const &l, State<T> const &r, size_t q) {
                 if constexpr (kHelmholtz) {
                     auto const plasma = [&](int side) {
                         if (!facePlasma)
                             return stellar_eos::fixedPlasma<T>();
-                        auto const* start = &facePlasma[side][q];
-                        if constexpr (std::experimental::is_simd_v<T>) {
-                            return chemistry::Plasma<T>{
-                                T([&](auto lane) { return start[lane].abar; }),
-                                T([&](auto lane) { return start[lane].zbar; })};
-                        } else {
-                            return *start;
-                        }
+                        return facePlasma[side].template pack<T>(q);
                     };
                     auto const a = l.recover(plasma(0));
                     auto const b = r.recover(plasma(1));

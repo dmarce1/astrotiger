@@ -241,13 +241,14 @@ ionized plasma. The result is the mass per particle in atomic mass units.
   `hydro.velocityUnit` in cm/s. The constant-γ law P = (γ − 1)ρe is unchanged.
 * With [Helmholtz](#helmholtz-equation-of-state), the local mixture sets
   both the ion and electron number densities. Molecules dissociate and
-  atoms fully ionize. The code evaluates the local mixture together with
+  atoms fully ionize by default. Set `hydro.sahaMixture=local` for
+  [equilibrium charge states](#partial-ionization). The code evaluates the mixture with
   the gas at RK stages, volume nodes and both sides of each face. This
   affects pressure recovery, acoustic speeds and fluxes. For example,
-  `H2` contributes two nuclei and two electrons.
-* For either local calculation, Silo includes `mean_molecular_weight`
-  computed from cell-average partial densities. This diagnostic needs
-  no additional checkpoint arrays.
+  fully ionized `H2` contributes two nuclei and two electrons.
+* Silo includes `mean_molecular_weight` for local compositions. This uses
+  the cell-average partial densities and, for local Saha, the cell-average
+  gas state. The diagnostic needs no additional checkpoint arrays.
 
 Silo snapshots and HDF5 checkpoints store the ordered mapping once in
 `species_composition`. In h5py, read the checkpoint text with
@@ -744,8 +745,8 @@ needs both Ā and Z̄ to treat ions and electrons separately. Every labelled
 field must supply positive nuclear charge, even when present on its own.
 
 Explicit `hydro.abar` or `hydro.zbar` keeps the corresponding fixed plasma
-model with the other parameter at its default if omitted. A supplied
-`hydro.sahaMixture` likewise selects its fixed nuclear abundances. These
+model with the other parameter at its default if omitted. A list of
+`hydro.sahaMixture` triples likewise fixes the nuclear abundances. These
 runs can still carry chemical labels as passive tracers. To replay an
 older labelled Helmholtz checkpoint made with the default carbon EOS,
 pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
@@ -754,7 +755,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | --- | ---: | --- |
 | `hydro.abar` | 12 | Mean mass number Ā |
 | `hydro.zbar` | 6 | Mean ion charge Z̄ |
-| `hydro.sahaMixture` | unset | Equilibrium ionization for a fixed list of X:A:Z triples |
+| `hydro.sahaMixture` | unset | Equilibrium ionization using `local` or a fixed list of X:A:Z triples |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -797,17 +798,42 @@ stage mean triggers a smaller step. This checks the sampled nodes only.
 
 Snapshots and checkpoints use the prefix `helmholtz_<problem>`. Restart
 with the same EOS, composition and unit scales. The HDF5 reader verifies
-the units and the selected composition model. Local composition stores
-zero for both fixed nuclear means and uses the checkpointed species data
-and ordered labels. Run `python3 benchmark/check_molecular_weight.py
+the units and the selected composition model. Both local modes use the
+checkpointed species data and ordered labels. The stored
+`(helmholtz_abar, helmholtz_zbar)` pair identifies local full ionization
+with `(0, 0)` and local Saha with `(-1, 0)`. Run `python3 benchmark/check_molecular_weight.py
 build_helm/astrotiger` for uniform and AMR checks with h5py and NumPy.
 Add `--launcher "hpxrun.py -p tcp"` for a two-locality comparison on
 an HPX build with the TCP parcelport.
 
 ##### Partial ionization
 
-For example, this Sod run uses 75% hydrogen, 23% helium and 2% carbon by mass
-and starts in the hydrogen ionization region.
+To solve for equilibrium ionization using the evolving gas composition,
+give each transported species a composition and select `local`.
+
+```sh
+./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.composition='H2,He-4,H,HD' --hydro.sahaMixture=local \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=1.25e6 \
+  --run.finalTime=0.00001
+```
+
+At each gas sample the solver normalizes the partial densities and sums
+nuclei per unit mass for each element. Each isotope contributes according
+to its own mass. Isotopes of the same element share the ionization stages.
+Molecules dissociate completely, so `HD` supplies two hydrogen nuclei.
+The equilibrium solve determines the free charge even for labelled ions
+such as `H+`. It leaves all transported densities unchanged.
+
+As in [SNEC §6](https://stellarcollapse.org/codes/snec_notes-1.00.pdf#page=22),
+the elemental abundances enter charge neutrality. Ā and nuclear Z̄ stay
+fixed during each thermodynamic solve. With q̄ free electrons per nucleus,
+the resulting molecular weight is μ = Ā/(1 + q̄). All constituents must
+have nuclear charge 1 through 30 (H through Zn). Omit `hydro.abar` and
+`hydro.zbar` in both Saha modes.
+
+For a fixed mixture, this example uses 75% hydrogen, 23% helium and
+2% carbon by mass and starts in the hydrogen ionization region.
 
 ```sh
 ./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
@@ -818,8 +844,7 @@ and starts in the hydrogen ionization region.
 
 Each entry gives a positive mass fraction X, mass number A and integer
 nuclear charge Z from 1 to 30 (H through Zn). Require A ≥ Z and fractions
-summing to one within 10⁻¹². Omit `hydro.abar` and `hydro.zbar` because
-the mixture determines them. The nuclear composition is uniform, independent
+summing to one within 10⁻¹². The nuclear composition is uniform, independent
 of passive tracers. The equilibrium charge varies with density and temperature.
 Leaving out `hydro.sahaMixture` selects the original fully ionized path.
 
