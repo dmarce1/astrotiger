@@ -1,7 +1,7 @@
 #include <cstdio>
-#include <fstream>
 #include <stdexcept>
 
+#include "fo_ccz4_history.hpp"
 #include "options.hpp"
 #include "problems.hpp"
 #include "schwarzschild_puncture.hpp"
@@ -12,16 +12,10 @@ void runSchwarzschildPuncture(Run const &run) {
     if (run.order != 4) {
         throw std::invalid_argument("schwarzschild_puncture requires grid.order=4 (P3)");
     }
-    std::ofstream out;
-    if (run.output) {
-        out.exceptions(std::ios::failbit | std::ios::badbit);
-        out.open("schwarzschild_puncture.csv");
-    }
+    fo_ccz4::HistoryFile out("schwarzschild_puncture", run.output);
     auto const r = fo_ccz4::puncture::evolve(run.width, run.finalTime, getOptions().grid.boxLength,
-        0.25, run.output ? &out : nullptr, run.outputEvery);
-    if (out.is_open()) {
-        out.close();
-    }
+        0.25, out.stream(), run.outputEvery);
+    out.publish();
     auto const &a = r.final;
     std::printf("schwarzschild_puncture steps=%zu t=%.12g mass=1 spin=0 limited_elements=%zu"
                 " nodes=%zu min_lapse=%.12g min_phi=%.12g max_shift=%.12g max_abs_K=%.12g"

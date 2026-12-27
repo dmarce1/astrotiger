@@ -10,6 +10,7 @@
 #include <string>
 #include <type_traits>
 
+#include "fo_ccz4_history.hpp"
 #include "grmhd_coupled.hpp"
 #include "options.hpp"
 #include "problems.hpp"
@@ -300,18 +301,12 @@ void runTov(Run const &run) {
     }
     bool const magnetic = run.name == "grmhd_tov";
     tov::Profile const star;
-    std::ofstream out;
-    if (run.output) {
-        out.exceptions(std::ios::failbit | std::ios::badbit);
-        out.open(std::string(run.name) + ".csv");
-    }
+    fo_ccz4::HistoryFile out(run.name, run.output);
     tov::Settings const s{run.width, run.order, opts.grid.boxLength, run.finalTime, 0.25,
         h.valenciaLimiter, h.shockThreshold, {h.atmosphereDensity, h.atmospherePressure,
-            h.atmosphereCutoff, h.maxMagnetization}, run.outputEvery, run.output ? &out : nullptr};
+            h.atmosphereCutoff, h.maxMagnetization}, run.outputEvery, out.stream()};
     auto const r = tov::dispatch(magnetic, star, s);
-    if (out.is_open()) {
-        out.close();
-    }
+    out.publish();
     auto const &d = r.final;
     double const dm = d.baryonMass - r.initial.baryonMass;
     std::printf("%s steps=%zu t=%.12g mass=%.12g areal_radius=%.12g isotropic_radius=%.12g"

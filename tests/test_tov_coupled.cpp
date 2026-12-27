@@ -1,12 +1,18 @@
+#include <chrono>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 
 #include <gtest/gtest.h>
 
+#include "kerr_schild.hpp"
 #include "options.hpp"
 #include "problems.hpp"
+#include "schwarzschild_puncture.hpp"
 #include "tov.hpp"
 #include "tov_run.hpp"
 
@@ -26,6 +32,75 @@ TEST(Tov, RejectMagneticAtmosphereThatReplacesTheCore) {
     problems::Run const run{"grmhd_tov", duration, 8, 3, false, 0, restart, 0};
     EXPECT_THROW(problems::runTov(run), std::invalid_argument);
     globalOptions = saved;
+}
+
+namespace fs = std::filesystem;
+
+class SpacetimeHistory : public testing::Test {
+    fs::path const original_ = fs::current_path();
+    fs::path const work_ = fs::temp_directory_path() /
+        ("octoII_history_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    Options const saved_ = globalOptions;
+    bool owned_ = false;
+
+protected:
+    void SetUp() override {
+        owned_ = fs::create_directory(work_);
+        ASSERT_TRUE(owned_);
+        fs::current_path(work_);
+        globalOptions.hydro.gamma = tov::gamma;
+        globalOptions.hydro.atmosphereDensity = 1.e-10;
+        globalOptions.hydro.atmospherePressure = 1.e-18;
+    }
+
+    void TearDown() override {
+        globalOptions = saved_;
+        fs::current_path(original_);
+        if (owned_) {
+            fs::remove_all(work_);
+        }
+    }
+
+    static std::string contents(std::string const &path) {
+        std::ifstream in(path, std::ios::binary);
+        return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    }
+};
+
+TEST_F(SpacetimeHistory, FailedRunsPreserveCompletedOutput) {
+    std::string const restart;
+    auto check = [&](std::string const &name, int width, int order, double box, auto run) {
+        globalOptions.grid.boxLength = box;
+        std::string const file = name + ".csv";
+        std::string const saved = "step,t\n1,0.04\n";
+        std::ofstream(file) << saved;
+        problems::Run const request{name, 0.01, width, order, true, 1, restart, 0};
+        EXPECT_THROW(run(request), std::invalid_argument);
+        EXPECT_EQ(contents(file), saved);
+        EXPECT_FALSE(fs::exists(file + ".tmp"));
+    };
+    check("kerr", 4, 1, 4, problems::runKerrSchild);
+    check("grmhd_tov", 8, 3, 8, problems::runTov);
+    check("schwarzschild_puncture", 6, 4, 12, problems::runSchwarzschildPuncture);
+}
+
+TEST_F(SpacetimeHistory, ExclusiveCreationAndSuccessfulPublication) {
+    std::string const restart;
+    globalOptions.grid.boxLength = 12;
+    problems::Run const request{"schwarzschild_puncture", 0.01, 4, 4, true, 1, restart, 0};
+    std::string const file = "schwarzschild_puncture.csv";
+    std::ofstream(file) << "previous";
+    std::ofstream(file + ".tmp") << "in progress";
+    EXPECT_THROW(problems::runSchwarzschildPuncture(request), std::ios_base::failure);
+    EXPECT_EQ(contents(file), "previous");
+    EXPECT_EQ(contents(file + ".tmp"), "in progress");
+    ASSERT_TRUE(fs::remove(file + ".tmp"));
+    ASSERT_NO_THROW(problems::runSchwarzschildPuncture(request));
+    auto const data = contents(file);
+    EXPECT_TRUE(data.starts_with("step,t,min_lapse,"));
+    EXPECT_NE(data.find("\n0,0,"), std::string::npos);
+    EXPECT_NE(data.find("\n1,0.01,"), std::string::npos);
+    EXPECT_FALSE(fs::exists(file + ".tmp"));
 }
 
 void checkEvolution(tov::Result const &run) {
