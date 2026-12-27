@@ -1,17 +1,17 @@
-\section{Newtonian gravity and the nodal stellar solver}\label{sec:gravity}
-\subsection{The cell-centred Poisson problem}
+\section{Newtonian Gravity and the Nodal Stellar Solver}\label{sec:gravity}
+\subsection{The Cell-Centered Poisson Problem}
 The gravity driver solves $\nabla^2\Phi=4\pi G\rho$ and returns $\vect g=-\nabla\Phi$ on a uniform cube.
 The default Laplacian is second order with seven points. A fourth-order option uses thirteen points.
 In one direction the latter has weights $(-1,16,-30,16,-1)/(12h^2)$ at spacing $h$.
-A centred gradient of the corresponding order gives the force.
-The default geometric multigrid V-cycle uses two multicolour Gauss--Seidel sweeps before and after coarse correction, volume restriction and trilinear prolongation.
-Coarse corrections use the seven-point operator. Where the row length permits, the smoother packs points of the same colour into SIMD vectors. The final residual uses the requested fine-grid stencil, with relative tolerance $10^{-10}$ and a limit of 50 cycles by default.
+A centered gradient of the corresponding order gives the force.
+The default geometric multigrid V-cycle uses two multicolor Gauss--Seidel sweeps before and after coarse correction, volume restriction, and trilinear prolongation.
+Coarse corrections use the seven-point operator. Where the row length permits, the smoother packs points of the same color into SIMD vectors. The final residual uses the requested fine-grid stencil, with relative tolerance $10^{-10}$ and a limit of 50 cycles by default.
 
 The periodic solve removes the density mean and fixes the potential mean to zero.
-For isolated boundaries the default multipole method evaluates exterior spherical harmonics to degree four at ghost centres.
+For isolated boundaries the default multipole method evaluates exterior spherical harmonics to degree four at ghost centers.
 A source outside the sphere through an evaluation point invalidates that expansion.
 The differentiated multipole solver obtains all exterior derivatives from this same mass expansion.
-For each derivative it scales the volume source and the boundary forcing together and includes both in the residual normalisation.
+For each derivative it scales the volume source and the boundary forcing together and includes both in the residual normalization.
 Even inside the domain of convergence a small algebraic residual need not imply a small boundary error.
 
 The alternative James method \citep{james,moon} first solves with zero exterior values.
@@ -22,7 +22,7 @@ Convolution with the stencil's discrete Green function supplies the correction f
 The implementation uses zero-padded plane transforms for parallel faces and convolves along the shared axis for perpendicular faces.
 It reuses FFTW plans and kernel tables.
 
-\subsection{Nodal evolution and subcell fluxes}
+\subsection{Nodal Evolution and Subcell Fluxes}
 The experimental nodal solver represents the gas by its values at Legendre--Gauss--Lobatto points.
 Along each coordinate line, prefix sums of the DG derivative give internal fluxes between adjacent nodes.
 The low-order finite-volume update and the DG update share the element boundary flux.
@@ -32,14 +32,14 @@ Inside the element, a limited flux takes the form \citep{pazner,rueda}
  +\theta_{i+1/2}(\vect F^{\rm DG}_{i+1/2}-\vect F^{\rm low}_{i+1/2}),\qquad 0\leq\theta_{i+1/2}\leq 1.
 \end{equation}
 Each correction enters the two subcells with opposite signs.
-The flux-corrected variant limits density increments against the low-order prediction and then uses an element-wide factor to protect density, pressure and tracer.
+The flux-corrected variant limits density increments against the low-order prediction and then uses an element-wide factor to protect density, pressure, and tracer.
 
 The periodic gas benchmark supports both explicit Runge--Kutta stepping and a one-step ADER scheme.
 In the cubic ADER calculation, three Picard sweeps solve a weak local space--time problem at four Gauss times \citep{dumbser}.
 An inadmissible prediction reverts to the initial spatial polynomial in that element.
 Time-averaging the physical and interface fluxes gives a single high-order target for the correction.
 
-\subsection{Hydrostatic balance and reciprocal work}
+\subsection{Hydrostatic Balance and Reciprocal Work}
 The stellar solver uses cubic nodal elements.
 The stellar surface can contain empty nodes.
 For an isentropic equilibrium, enthalpy plus effective potential is constant where the gas is present.
@@ -50,15 +50,15 @@ This targets a discrete steady state. The error of that state relative to a cont
 \runin{Stellar transport and impulse}
 The standalone stellar benchmark defaults to directed mass transport and a joint correction of linear and angular momentum.
 In a closed domain the first mass moment must satisfy
-$\frac{\mathrm{d}}{\mathrm{d}t}\sum_i w_i\rho_i\vect x_i=\sum_i w_i\vect m_i$,
+$(\mathrm{d}/\mathrm{d}t)\sum_i w_i\rho_i\vect x_i=\sum_i w_i\vect m_i$,
 where $w_i$ is the nodal volume and $\vect m_i$ the momentum density.
 An accepted internal mass flux contributes $A F_\rho(\vect x_R-\vect x_L)$ to this rate across a face of area $A$. This term vanishes between elements because the two traces coincide.
-At each Euler stage the solver measures the global deficit and moves gas between occupied neighbouring nodes within finite-volume surface elements.
+At each Euler stage the solver measures the global deficit and moves gas between occupied neighboring nodes within finite-volume surface elements.
 For each axis it gives priority to local requests in the direction of the net deficit, then distributes any remainder by available capacity.
-The transferred gas carries momentum, energy and tracer, with work evaluated from the old potential difference before recomputing gravity.
+The transferred gas carries momentum, energy, and tracer, with work evaluated from the old potential difference before recomputing gravity.
 
 After gravitational work, the solver cancels the net impulse and torque errors including boundary exchange.
-The momentum correction is $s_i[\vect a+\vect b\times(\vect x_i-\bar{\vect x})]$ about the centre weighted by $w_i s_i$.
+The momentum correction is $s_i[\vect a+\vect b\times(\vect x_i-\bar{\vect x})]$ about the center weighted by $w_i s_i$.
 The local allowance $s_i=0.9 I_i\sqrt{\rho_i/(2E_{g,i})}$ depends on the internal and total gas energy densities $I_i$ and $E_{g,i}$ and vanishes in vacuum.
 The vector in brackets has norm at most one. This impulse leaves $E_{g,i}$ fixed. Insufficient capacity in either correction can require a smaller step.
 
@@ -87,11 +87,11 @@ The independent method uses $\alpha_j=0,\ldots,n$ in each direction, hence $(n+1
 Each deposit applies the adjoint of an interpolation operator, so it requires no derivatives of the discontinuous density.
 Each solve reuses the multigrid hierarchy and accumulates its contribution immediately.
 
-\runin{Matching the two gravity centres}
-A cubic Lobatto element of width $2h$ contains two gravity centres.
-In units of $h$, the first centre sees the three interior-stencil offsets
+\runin{Matching the two gravity centers}
+A cubic Lobatto element of width $2h$ contains two gravity centers.
+In units of $h$, the first center sees the three interior-stencil offsets
 $t=(-1/2,\,1/2-1/\sqrt5,\,1/2+1/\sqrt5)$ with weights $w=(1/3,5/6,5/6)$.
-The first weight counts the two traces of a shared endpoint. The second centre sees the reflection.
+The first weight counts the two traces of a shared endpoint. The second center sees the reflection.
 For a one-dimensional Hermite basis function $H_j$ of derivative index $j$, the responses to a Taylor monomial are
 \begin{equation}
  q^A_{jk}=\sum_t w_t H_j(t)t^k/k!,\qquad
@@ -116,7 +116,7 @@ In $F_1$ the contribution of the constant term to the cubic coefficient is free,
 The base rows replace this contribution of 10 by $-6,0,-5/2$ for $n=1,2,3$, respectively.
 
 \runin{Force response at finite wavelengths}
-Only the first-derivative row receives an additional correction, applied after normalisation.
+Only the first-derivative row receives an additional correction, applied after normalization.
 On full rows set $B_1=B_1^{(0)}+\delta B_1$, where
 \begin{equation}
  \delta B_1=(g_0H_0+g_2H_2)\,\tfrac12(P-P^{\mathsf T})D^3R^2
@@ -129,14 +129,14 @@ Only $n=3$ uses the odd correction
 \end{equation}
 with $U_4=D^4R^2$, $U_5=D^5R$, $a=-1968$ and $b=-944$.
 Thus channel one contributes to the third knot derivative while the separate row $B_3$ stays fixed.
-The three added stencils start at powers seven, eight and ten in $z$.
+The three added stencils start at powers seven, eight, and ten in $z$.
 At the alternating frequency, $R^3$ has a sixth-order zero. The skew stencil has a fifth-order zero and the even bases have equal constant moments on the two phases.
 For the odd correction, $q^A_{30}/q^A_{10}=1/32$ and $4(q^A_{32}-q^A_{12}/32)/q^A_{10}=-769/15360$ cancel the constant and quadratic phase differences.
 The full deposited phases therefore still agree through power five.
 
 The filter radius is at most six gravity spacings, capped at one quarter of the gravity grid width, and decreases near boundaries.
 Shortened rows omit $\delta B_1$. At radius five for $n=1$ the free cubic contribution is $-11/2$.
-The moment argument applies only in the uniform interior. We selected these base coefficients using axial waves and a centred sphere.
+The moment argument applies only in the uniform interior. We selected these base coefficients using axial waves and a centered sphere.
 
 \runin{Mixed derivatives}
 For independent degree-three projection the two transverse derivative orders now select the full first-derivative row on each axis (Table~\ref{tab:mixedcoeff}).
@@ -146,7 +146,7 @@ Setup shares two additional tables of one-dimensional rows across the three axes
 The return and its transpose in equation~\eqref{eq:hermite} use the same selection, retaining reciprocity with 64 solves.
 
 \begin{table}[htbp]
-\caption{Full first-derivative rows for $n=3$. The cubic column replaces the contribution of 10 in $F_1$. The first row gives the original axial fit.}\label{tab:mixedcoeff}
+\caption{Coefficients for the First Derivative at $n=3$}\label{tab:mixedcoeff}
 \centering\small
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
 \toprule
@@ -157,6 +157,7 @@ One or both equal 1 & $0.885$ & $-4080.0287$ & $364.3528$ & $3.4153$ & $-899.642
 All other pairs & $6.5107$ & $-1051.299$ & $1150.4519$ & $3.1381$ & $-1390.6127$\\
 \bottomrule
 \end{tabular*}
+\par\raggedright\tablecomments{The cubic column replaces the contribution of 10 in $F_1$. The first row gives the original axial fit.}
 \end{table}
 
 \runin{Gravitational work}
@@ -166,7 +167,7 @@ Writing $\Delta\rho=\rho^1-\rho^0$ therefore gives the exact discrete identity
  \Delta\!\left(\frac12\rho^{\mathsf T}W\Phi\right)
  =\frac12\,\Delta\rho^{\mathsf T}W(\Phi^0+\Phi^1).
 \end{equation}
-Thus a mass update fixes the gravitational work through a time-centred potential.
+Thus a mass update fixes the gravitational work through a time-centered potential.
 The face update transports $F_E+\Phi_f F_\rho$ and uses identical limiting factors for mass and augmented energy, consistent with the mass-flux approach to conservative self-gravity \citep{mullen}.
 The reciprocal James paths avoid a global thermal correction.
 The identity depends on the adjoint construction, so it does not automatically apply to ordinary multipole interpolation.

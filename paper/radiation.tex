@@ -1,7 +1,7 @@
-\section{Gray and multigroup radiation transport}\label{sec:rad}
+\section{Gray and Multigroup Radiation Transport}\label{sec:rad}
 This section develops the $\M{1}$--$\M{3}$ transport and exchange schemes used in the original comparisons.
-Section~\ref{sec:morelight} describes the other angular closures, diffusion and particle treatments.
-\subsection{Angular moments and closure}
+Section~\ref{sec:morelight} describes the other angular closures, diffusion, and particle treatments.
+\subsection{Angular Moments and Closure}
 Let $I(\vect n)$ be the frequency-integrated intensity in direction $\vect n$.
 Define symmetric moments and a reduced light speed by
 \begin{equation}
@@ -57,7 +57,7 @@ For example, when $P_{xx}+P_{yy}>0$, the normalized pair
 $(P_{xx}-P_{yy},2P_{xy})/(P_{xx}+P_{yy})$ must lie in the convex hull of the sampled $(\cos 2\varphi,\sin 2\varphi)$.
 The $\M{3}$ solver checks this polygon when seeking a strictly positive discrete fit and reports unresolved azimuthal pressure separately. A smaller time step can repair an inadmissible stage mean, but cannot make a fixed ordinate set represent every angular distribution.
 
-\subsection{Gray transport and local exchange}
+\subsection{Gray Transport and Local Exchange}
 In physical time the moment equations take the form
 \begin{equation}\label{eq:transport}
  \Rhat^{-1}\pder_t\mathcal U_j+\nabla\cdot\mathcal U_{j+1}
@@ -125,7 +125,7 @@ Changing $R$ changes propagation and relaxation times. It leaves $c$ in $\vect\b
 
 \runin{Radiation-dominated gas at rest}
 A change too small to register in $E_r$ can substantially alter the gas temperature.
-For gray $\M{1}$ with absorption, zero velocity and zero radiation flux, the solver advances the gas heat directly when $R E_r^*>u^*$.
+For gray $\M{1}$ with absorption, zero velocity, and zero radiation flux, the solver advances the gas heat directly when $R E_r^*>u^*$.
 Here $c_v$ is the specific heat at constant volume, a star marks the input to an implicit step and a prime its result.
 With $d=\Rhat\kappa\Delta t_{\rm imp}$ and $\eta=d/(1+d)$, eliminating $E_r'$ from backward Euler gives
 \begin{equation}
@@ -135,7 +135,7 @@ This monotone quartic resolves the heat even when $E_r'$ rounds to $E_r^*$.
 For example, the regression problem sets $d=1$, $E_r^*=2^{15}$ and $B_r(T')\simeq E_r^*$ at a target heat of $2^{-44}$. Doubling the heat from $2^{-45}$ changes the radiation energy by only $2^{-45}/R$.
 When more than half the initial radiation energy is absorbed, the solver recovers the remainder from the positive sum $E_r'=E_r^*/(1+d)+\eta B_r(T')$.
 
-\subsection{Frequency groups and a shared material state}\label{sec:groups}
+\subsection{Frequency Groups and a Shared Material State}\label{sec:groups}
 The periodic slab can resolve frequency with any of the three angular models.
 Let $0=\nu_0<\cdots<\nu_G=\infty$ be fixed laboratory frequencies.
 In band $b$ use $I_b=\int_{\nu_{b-1}}^{\nu_b} I_\nu\dif{\nu}$ in the moment definition and denote the resulting moments by $\mathcal U_{j,b}$.
@@ -197,7 +197,7 @@ The solver caps departures at the available scattering gain for each outgoing di
 Setting \code{radiation.redistribution=none} suppresses bulk Doppler shifts independently of thermal scattering.
 
 \runin{Thermal Comptonization}
-The optional isotropic Kompaneets operator includes diffusion in frequency, recoil and stimulated scattering \citep[secs.~2.4 and 3.3]{jiangmulti}.
+The optional isotropic Kompaneets operator includes diffusion in frequency, recoil, and stimulated scattering \citep[secs.~2.4 and 3.3]{jiangmulti}.
 Enabling it with \code{radiation.compton=true} requires at least two bands with a common positive Thomson coefficient $\sigma$.
 Let $s=h_{\rm P}\nu/k_{\rm B}$, $T_*=m_ec^2/k_{\rm B}$ and $s_b$ be the midpoint of band $b$ in $s$.
 The last midpoint uses the preceding band's width, while its Planck integral still extends to infinity.
@@ -217,7 +217,7 @@ The thermal term conserves $\sum_b E_{r,b}/(k_{\rm B}s_b)$, whereas absorption a
 Every discrete Bose--Einstein distribution $n_b=(\lambda e^{s_b/T}-1)^{-1}$ gives zero flux, including the integrated Planck spectrum at $\lambda=1$.
 
 All three ranks distribute the thermal source using the angular moments of moving isotropic emission.
-The frequency kernel uses laboratory energies and omits mixed velocity and temperature corrections, anisotropic thermal scattering and condensation at zero frequency.
+The frequency kernel uses laboratory energies and omits mixed velocity and temperature corrections, anisotropic thermal scattering, and condensation at zero frequency.
 It requires $T,s_b\ll T_*\simeq\pow{5.93}{9}$~K. Wide bands can underestimate recoil even when the photon balance is exact.
 
 \runin{One implicit solve for all bands}
@@ -243,13 +243,13 @@ For isotropic radiation and gas at rest this gives
 \end{equation}
 With thermal Comptonization on, the matrix depends on $T'$.
 A bracketed secant iteration repeats the tridiagonal solve at each trial temperature.
-The outer iteration updates the stimulated factor, velocity, spectral shapes and angular moments until the moments and heat satisfy the exchange balance.
+The outer iteration updates the stimulated factor, velocity, spectral shapes, and angular moments until the moments and heat satisfy the exchange balance.
 Both algorithms use $O(G)$ storage and $O(G)$ work per temperature trial.
 
-\subsection{Time integration and problem scope}
+\subsection{Time Integration and Problem Scope}
 The implicit--explicit pairs use explicit transport and diagonally implicit exchange.
 Order one takes an explicit transport step followed by backward Euler \citep{ars}.
-At orders two through four, ARK2 \citep{giraldo}, ARK3 and ARK4 \citep{kennedy} require two, three and five nonzero diagonal solves per point and step, respectively.
+At orders two through four, ARK2 \citep{giraldo}, ARK3, and ARK4 \citep{kennedy} require two, three, and five nonzero diagonal solves per point and step, respectively.
 The first stage evaluates the local rate directly. Subsequent stages solve at the Lobatto points. Projection gives the same modal exchange increments with opposite weighted signs in gas and radiation.
 The recovered thermal energy is tracked separately from the change in bulk kinetic energy.
 For gray $\M{2}$ and $\M{3}$ a stiff diagonal stage with $L\Rhat\,a_{ii}\Delta t\max(\chi,\kappa)>1$ recovers the radiation source as

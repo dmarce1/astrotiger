@@ -4,6 +4,8 @@
 
 [Read the paper (PDF)](octoII.pdf) · [Download the source and measurement archive](octoII-source.zip) · [Solver release](https://github.com/dmarce1/octoII/tree/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6)
 
+This draft uses the [AAS manuscript format](https://journals.aas.org/manuscript-preparation/) for *The Astrophysical Journal*. First Author, Second Author, their affiliations, and the non-deliverable email addresses are placeholders. Before submission, replace the author records, running head, and PDF metadata in `octoII.tex`. Review the acknowledgments, software credits, and data availability statement with all authors.
+
 Table 1 links to the numerical methods by physical system. The [implementation index](methods.csv) maps the 80 entries in the physics chart to the paper sections and the corresponding sources at `7a9bb30`. The descriptions cover the solver at that revision. Measurements retain the revisions on which they were obtained, including the 1,491-test baseline at `05f78fb`.
 
 The [finite-volume WENO reconstruction](weno.tex), [magnetic fluxes and constrained transport](fluids.tex), [dust and drag heating](matter.tex) and [particle–mesh dark matter](particles.tex) illustrate how OctoII couples different representations. The [analytical checks](examples.tex) compare a reconstructed discontinuity, force attenuation and slip decay. Run `python3 figures.py transfers` to reproduce that figure using NumPy and Matplotlib.
@@ -34,14 +36,21 @@ To rebuild the ZIP from its own extracted records, create a fresh directory with
 
 ## Build the manuscript
 
-From this directory, run the following with a full TeX Live installation including latexmk, pdfLaTeX, BibTeX, newtx, Source Sans Pro and Bera Mono. The thirteen vector figures are supplied. The manuscript has no external figure downloads or shell escape.
+Run the following in `paper/` with a full TeX Live installation, including latexmk, pdfLaTeX, and BibTeX. The source archive supplies all thirteen vector figures and the unmodified `aastex702.cls` and `aasjournalv7.1.bst` files from the [AAS 7.0.2 distribution](https://journals.aas.org/wp-content/uploads/2026/06/aastex702.zip), with their original license notices. A Git checkout reads the two support files from the same archive. The build requires neither network access nor shell escape.
 
 ```sh
-mkdir -p output
-latexmk -pdf -halt-on-error -interaction=nonstopmode -outdir=output octoII.tex
+export TMPDIR=/var/tmp
+out=$(mktemp -d "$TMPDIR/octoII_paper.XXXXXXXX")
+mkdir -p "$out/aas"
+if [ -f octoII-source.zip ]; then
+  unzip -joq octoII-source.zip paper/aastex702.cls paper/aasjournalv7.1.bst -d "$out/aas"
+fi
+TEXINPUTS="$out/aas:" BSTINPUTS="$out/aas:" \
+  latexmk -pdf -halt-on-error -interaction=nonstopmode -outdir="$out" octoII.tex
+printf '%s\n' "$out/octoII.pdf"
 ```
 
-The resulting file is `output/octoII.pdf`. The PDF contains links to the cited works. Edit the section files included by `octoII.tex` and rebuild in the same way. To regenerate the vector graphics, install NumPy and Matplotlib and run `python3 figures.py` before latexmk.
+To regenerate the vector graphics, install NumPy and Matplotlib and run `python3 figures.py` before latexmk. To package the sources without an existing ZIP or local support files, pass `--aastex-dir` to `package.py` with the directory containing the two files from the AAS distribution.
 
 ## Rebuild the baseline tables from the source package
 

@@ -181,7 +181,7 @@ def slope_basis():
 
 
 def force_peaks():
-    fig, axes = panels("a   Centred sphere", "b   Displaced sphere", height=2.42)
+    fig, axes = panels("a   Centered sphere", "b   Displaced sphere", height=2.42)
     for ax, source in zip(axes, ("fields", "shifted")):
         records = rows("nodal_hermite_spectrum_" + source)
         for col, color, marker, label, style in [

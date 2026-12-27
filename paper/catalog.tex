@@ -1,11 +1,11 @@
-\subsection{Application benchmarks and their limits}\label{sec:catalog}
+\subsection{Application Benchmarks and Their Limits}\label{sec:catalog}
 The application suite covers 34 physical problems in 61 runs.
-The variants include fast and slow flows, two magnetic wave families, different field orientations and two Jeans modes.
+The variants include fast and slow flows, two magnetic wave families, different field orientations, and two Jeans modes.
 Single and double illumination give ten gray radiation setups for nine problems. Each setup runs at all three angular ranks.
 
 Two sets of calculations answer different questions.
 The \code{Literature} tests at \code{05f78fb} exercised every run name, usually on a small mesh for a fraction of the reference time.
-The group also included 22 unit tests, two additional application runs and four expected input rejections.
+The group also included 22 unit tests, two additional application runs, and four expected input rejections.
 The short checks below isolate particular numerical properties.
 The subsequent Queen Bee campaign followed all 61 runs to their registered end times at one resolution per setup.
 It used \code{909d7f1} for 58 runs. The three R03 runs used the same baseline with the two planar radiation files from \code{1c1f17d}, including both the underflow correction and the open inlet.
@@ -13,25 +13,25 @@ These calculations show how the solutions develop over the specified intervals. 
 
 \runin{Ten gas problems}
 A uniform finite-volume driver uses HLLC with piecewise constant states and forward Euler or, by default, limited linear reconstruction of primitive variables and SSPRK(2,2).
-Periodic tests transport an isentropic vortex, acoustic modes and a density square.
+Periodic tests transport an isentropic vortex, acoustic modes, and a density square.
 In the fast square test on $32^2$ cells at $t=0.002$, the maximum absolute pressure error was $\pow{3.34}{-15}$ while the mean absolute density error was 0.134. Pressure balance therefore gives little information about contact smearing.
 The LeBlanc and double-rarefaction tubes use transmissive ends. The Shu--Osher interaction prescribes inflow, while the interacting blasts and implosion use reflecting walls.
 Double Mach reflection splits boundary fluxes where the moving front cuts the upper face. The Keplerian disk budget includes work in a prescribed potential.
 
 \runin{Eight gravity problems}
-Three isolated Poisson tests compare fields of unequal spheres, an oblate spheroid and a rectangular prism with analytic solutions.
+Three isolated Poisson tests compare fields of unequal spheres, an oblate spheroid, and a rectangular prism with analytic solutions.
 The remaining five use uniform finite volumes for Euler--Poisson flow with explicit midpoint integration and gravitational work based on the face mass flux \citep{mullen}.
 Jeans modes and a translating slab are periodic. Isolated gravity uses James boundaries, with reflecting gas for Evrard collapse and outward flow only for a cold cloud and a synchronized binary.
 In one $32^3$ cloud step to $t=0.001$, restoring thermal energy from the tracer added a fraction $\pow{1.98}{-7}$ of the initial sum of the magnitudes of the energy components. The normalized residual after accounting for this addition was $\pow{1.10}{-14}$.
 The short binary check covered 0.001 orbit. The full unforced control followed 0.01 orbit on a $128^3$ grid. Both intervals are too short to assess secular mass transfer.
 
 \runin{Seven magnetic problems}
-Periodic vortex, magnetosonic wave, rotor, field loop, blast and current-sheet tests use the 2D patch DG solver.
+Periodic vortex, magnetosonic wave, rotor, field loop, blast, and current-sheet tests use the 2D patch DG solver.
 The uniform 1D Ryu--Jones tube has fixed reservoirs. Their mass fluxes predict $M=1.04+1.296t$.
 At $t=0.01$ the 256-cell run gave $M=1.05296$, with a density $L^1$ error of 0.00102 against the seven-wave reference.
 
 \runin{Nine radiation problems}
-Uniform first-order finite volumes cover an emitting sphere, Su--Olson slab, crossing beams, shadows, scattering line source, advected pulse, pressure tube, acoustic wave and dusty shell.
+Uniform first-order finite volumes cover an emitting sphere, Su--Olson slab, crossing beams, shadows, scattering line source, advected pulse, pressure tube, acoustic wave, and dusty shell.
 The slab has reflecting ends and the sphere has a vacuum exterior.
 At radial optical depth 7500, inserting the exact surface moments into $\M{1}$ gave $P/E=0.46483$ against the angular integral 0.33336.
 This compares the angular closure with the exact pressure independently of spatial discretization.

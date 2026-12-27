@@ -1,6 +1,6 @@
-\section{Material carried by the flow}\label{sec:matter}
-\subsection{Composition, ionization and opacity}
-A tracer can describe an anonymous mass fraction, a pure nuclide or a mixture with a fixed internal composition.
+\section{Material Carried by the Flow}\label{sec:matter}
+\subsection{Composition, Ionization, and Opacity}
+A tracer can describe an anonymous mass fraction, a pure nuclide, or a mixture with a fixed internal composition.
 Let $X_k$ denote its mass fraction and $q$ the conserved gas density ($\rho$ for Euler, $D$ for SRHD).
 The solver represents $qX_k$ in the same space as $q$.
 For a mass flux $F_q$ the high-order candidate uses $F_k=F_qX_{k,\rm up}$ at each face node \citep{multifluid}.
@@ -11,15 +11,15 @@ A trace species with a negative Bernstein control can revert to its mean fractio
 The \sourceguide{include/species_transport.hpp}{transport step} projects each partial density during mesh transfer and shares the fine-face time integral across levels.
 RK follows the gas stages. ADER predicts departures from the uniform mixture using the gas space--time velocity.
 
-\runin{What sets the pressure?}
+\runin{Pressure and composition}
 For the constant-$\gamma$ ideal gas the number of particles per unit mass sets the temperature inferred from a given pressure.
 Ionizing hydrogen changes this count even if the elemental mass fraction is fixed.
 With the Helmholtz free-energy equation of state \citep{timmes}, the ion and electron densities enter pressure recovery and the acoustic speed as well.
 The fixed-composition calculation in Section~\ref{sec:fluids} is a special case.
-The local mixture option evaluates the composition at stage, volume and face points. The \sourceguide{src/saha.cpp}{Saha calculation} instead determines equilibrium charge states for a specified nuclear inventory, uniform or supplied by the local tracers.
+The local mixture option evaluates the composition at stage, volume, and face points. The \sourceguide{src/saha.cpp}{Saha calculation} instead determines equilibrium charge states for a specified nuclear inventory, uniform or supplied by the local tracers.
 
 The molecular options conserve hydrogen and deuterium nuclei across dissociation and ionization.
-They include $\mathrm{H_2}$, HD and $\mathrm{D_2}$, negative hydrogen, $\mathrm{H_2^+}$, $\mathrm{H_3^+}$ and deuterated ions such as $\mathrm{HD^+}$, $\mathrm{H_2D^+}$ and $\mathrm{D_3^+}$.
+They include $\mathrm{H_2}$, HD, and $\mathrm{D_2}$, negative hydrogen, $\mathrm{H_2^+}$, $\mathrm{H_3^+}$ and deuterated ions such as $\mathrm{HD^+}$, $\mathrm{H_2D^+}$ and $\mathrm{D_3^+}$.
 Optional $\mathrm{HeH^+}$ and $\mathrm{HeD^+}$ draw from the helium inventory as well.
 Dissociation changes both particle count and binding energy. Molecular equilibrium describes a local thermodynamic state. Following a delayed chemical response requires time-dependent abundances.
 
@@ -37,7 +37,7 @@ The code interpolates logarithms of the coefficients within the tabulated domain
 The separate scattering estimate multiplies $\sigma_T n_e/\rho$ by a Klein--Nishina and electron-degeneracy correction \citep{poutanen}.
 The transport interface caps this estimate at total extinction. Adding it again to $\kappa_R$ would count scattering twice.
 
-\subsection{Chemical and nuclear time scales}\label{sec:chemistry}
+\subsection{Chemical and Nuclear Time Scales}\label{sec:chemistry}
 \runin{Primordial gas}
 The \sourceguide{ABEL.md}{Abel network} evolves nine species including electrons, with 19 two-body and nine photon channels \citep{abelprim}.
 The modern variant transports eleven species by adding D, $\mathrm{D^+}$ and HD to the eight hydrogen and helium species.
@@ -51,17 +51,17 @@ This ideal-gas coupling uses stationary, non-self-gravitating grids. A prescribe
 
 \runin{Nuclear energy release}
 The \sourceguide{NUCLEAR.md}{burning module} selects one network at build time for either a single zone or reacting flow.
-Four networks integrate abundances and energy with VODE, screening and thermal neutrino losses.
+Four networks integrate abundances and energy with VODE, screening, and thermal neutrino losses.
 The 13-nucleus \code{aprox13} follows the alpha chain, \code{he-burn-19am} adds a proton-catalysed carbon bypass, \code{cno_he_burn_34am} includes the CNO cycle and beta decay, and the 28-nucleus \code{ase-iron} includes neutrons and weak iron-group reactions.
 The latter keeps explicit reaction rates even at high temperature.
 The fifth choice, \code{net90}, couples 89 nuclei to an electron equation. Its implicit temperature and abundance iteration uses tabulated nucleon captures and checks electron fraction against nuclear charge. The thermal yield accounts for binding energy and escaping neutrinos.
 
-For reacting flow the gas is Newtonian, fully ionized and uses the Helmholtz equation of state on a stationary grid.
+The reacting gas is Newtonian and fully ionized. It uses the Helmholtz equation of state on a stationary grid.
 Half burns bracket the RK transport step. On subcycled meshes they bracket the entire interval through reflux.
-At each quadrature point the burn holds density and momentum fixed, updates the isotope fractions and thermal energy and projects the increments back to the cell.
+At each quadrature point the burn holds density and momentum fixed, updates the isotope fractions and thermal energy, and projects the increments back to the cell.
 This ordering separates burn integration error from transport error. Section~\ref{sec:update} measures their effect by changing the reference and grid burn tolerances independently.
 
-\subsection{Pressureless dust on a second mesh}\label{sec:dust}
+\subsection{Pressureless Dust on a Second Mesh}\label{sec:dust}
 For grains of one size the fields are $\rho_d$ and $\rho_d\vect v_d$. The flux normal to a face is $(\rho_d v_{d,n},\rho_d\vect v_d v_{d,n})$.
 In \sourceguide{include/dust_transport.hpp}{pressureless transport} an interface with streams receding from one another has zero flux.
 For a collision, the sign of $\sqrt{\rho_L}v_{L,n}+\sqrt{\rho_R}v_{R,n}$ selects the donor \citep{dustflux}.
@@ -103,6 +103,6 @@ It checks for approximately first-order convergence on increasing the step count
 Implicit stability allows long steps but cannot resolve the relaxation curve without temporal refinement.
 
 The \sourceguide{DUST.md}{dust driver} uses a uniform grain grid and a stationary, possibly adaptive gas grid on one locality.
-The widths must nest by integer factors. With the separate $\M{1}$ driver the gas, dust and radiation may all have different resolutions.
+The widths must nest by integer factors. With the separate $\M{1}$ driver the gas, dust, and radiation may all have different resolutions.
 The \sourceguide{tests/test_dust_radiation.cpp}{three-grid tests} exercise widths $4/8/2$ and $8/2/4$ respectively. Radiation acts on the gas, which then exchanges momentum with the dust.
-The first-order split omits direct radiation pressure on grains, grain temperature, grain gravity, growth and supersonic drag corrections.
+The first-order split omits direct radiation pressure on grains, grain temperature, grain gravity, growth, and supersonic drag corrections.

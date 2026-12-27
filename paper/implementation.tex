@@ -1,8 +1,8 @@
 \section{Vectorization on the CPU}\label{sec:simd}
 The choice of what to compute in parallel depends on which updates share data.
-On adaptive Euler, relativistic and magnetic meshes, each vector lane solves a Riemann problem at one quadrature point of a common face or subface.
+On adaptive Euler, relativistic, and magnetic meshes, each vector lane solves a Riemann problem at one quadrature point of a common face or subface.
 A nine-point face on an eight-lane processor therefore takes one vector and one scalar evaluation.
-Both neighbours use the same flux.
+Both neighbors use the same flux.
 Periodic $\M{1}$ transport batches consecutive faces but applies their contributions in face order, since adjacent faces update a common cell.
 
 For gray $\M{2}$ and $\M{3}$, lanes evaluate angular quadrature points within a trial closure.
@@ -11,8 +11,8 @@ The reduction order can change the last bits of the result.
 Newton iteration and line search remain scalar.
 Multigroup material exchange processes several fields of one band at a time, retaining the frequency order of the energy and momentum sums.
 
-Multigrid smoothing groups independent cells of one colour into contiguous runs.
-The second- and fourth-order operators use two and four colours, respectively.
+Multigrid smoothing groups independent cells of one color into contiguous runs.
+The second- and fourth-order operators use two and four colors, respectively.
 Levels with complete vector groups share one temporary row. Narrow levels fall back to scalar sweeps.
 The convergence sum keeps its scalar order, and the build disables floating-point contraction in \code{src/gravity.cpp} to preserve agreement across vector widths.
 
@@ -24,7 +24,7 @@ The WENO reconstruction therefore rounds both signed products alike when forming
 Even with these conventions the order of a parallel reduction can affect the last bits.
 
 \runin{Measured effect on a stellar calculation}
-Two earlier experiments recorded in \texttt{4b9e3aa} used one Sagan core, four double-precision lanes and ten stellar cases on $8^3$ elements with $16^3$ gravity cells.
+Two earlier experiments recorded in \texttt{4b9e3aa} used one Sagan core, four double-precision lanes, and ten stellar cases on $8^3$ elements with $16^3$ gravity cells.
 Each speedup is the median of six paired scalar-to-vector time ratios, summing the ten cases before division.
 With scalar surface treatment, vectorizing the finest smoother sped up smoothing by $3.29\times$ and the full advance by $1.25\times$.
 With that smoother in place, changing the surface algorithm sped up surface work by $2.07\times$ and the advance by $1.24\times$.

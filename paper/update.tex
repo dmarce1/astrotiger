@@ -1,23 +1,26 @@
 \input{update_tables}
-\section{Refinement and solver extensions through \releasecode}\label{sec:update}
+\section{Refinement and Solver Extensions}\label{sec:update}
 We extend the mesh sequence, change the reference for reacting flow and compare parallel schedules. Each experiment retains its own solver revision.
 
-\subsection{Does the rotating shock recover its peak density?}
+\subsection{Does the Rotating Shock Recover Its Peak Density?}
 The additional Sedov calculation halves the smallest allowed spacing to $1/256$.
 The mesh rotates through $\pi/2$ about $(1,1,1)$ by $t=0.01$.
 For each run we average density over the same directions at 200 radii.
 Let $P_{\rm f}$ and $P_{\rm r}$ denote the maxima of the two spherical means, each taken over its own profile.
 The deficit is $100(1-P_{\rm r}/P_{\rm f})$.
+Table~\ref{tab:rotationnew} compares peak densities and step counts at four resolutions.
 \begin{table}[h!]
-\caption{Independent fixed and rotating grids. Both runs at each spacing conserve total mass and energy to roundoff. The two step counts refer to the same elapsed physical time.}\label{tab:rotationnew}
+\caption{Peak Densities on Fixed and Rotating Grids}\label{tab:rotationnew}
 \centering\small
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rrrrrr@{}}
 \toprule
-$1/h_{\min}$ & Fixed steps & Rotating steps & $P_{\rm f}$ & $P_{\rm r}$ & Deficit (\%)\\
+$1/h_{\min}$ & Fixed steps & Rotating steps & $P_{\rm f}$ & $P_{\rm r}$ & Deficit\\
+ &  &  &  &  & (\%)\\
 \midrule
 \rotationRows
 \bottomrule
 \end{tabular*}
+\par\raggedright\tablecomments{Both runs at each spacing conserve total mass and energy to roundoff. The two step counts refer to the same elapsed physical time.}
 \end{table}
 
 Both fourth-level profiles peak at $r=0.1775$, but the largest pointwise difference occurs at $r=0.185$.
@@ -30,7 +33,7 @@ The first pair repeated on MrCharlie gave a 9.30\% deficit.
 
 \runin{Velocity conversion at large scales}
 A moving mesh also creates a separate floating-point issue.
-For mesh velocity $\vect w$, scale $a$ and rotation $Q$, the inverse map contains
+For mesh velocity $\vect w$, scale $a$, and rotation $Q$, the inverse map contains
 $Q^T[(\vect v-\vect w)/a]$.
 When $a>1$, a component of the difference can overflow even if the quotient is representable.
 Revision \code{0eedb27} halves both operands and the divisor in the large-magnitude case.
@@ -46,25 +49,27 @@ Both the $37^3$ and $61^3$ ranges grew in the preceding interval.
 The standalone comparison in \code{9b544f2} therefore supports a time-dependent effect, with no uniform ranking across the meshes.
 
 \FloatBarrier
-\subsection{Angular closure and three-dimensional transport}
+\subsection{Angular Closure and Three-Dimensional Transport}
 The planar inlet experiment and the thermal spheres in the earlier catalog impose different symmetries from a three-dimensional emitting mask.
 We now compare 42 three-dimensional DG runs with 42 matched finite-volume controls on Queen Bee.
-Each pair uses the same closure, initial state, domain, light speed and final time.
+Each pair uses the same closure, initial state, domain, light speed, and final time.
 The polynomial has total degree two with ten coefficients per evolved field per cell.
 The DG method uses SSPRK3 and includes emission and absorption at each stage.
 The first-order method advances transport with forward Euler and applies a backward Euler source step for the sphere.
 Thus the comparison changes space and time discretization together.
 
 \begin{table}[h!]
-\caption{Volume mean of $|E-E_{\rm ref}|$ on the finest common grids. The reduction uses the first-order error as denominator. The final column uses the last two DG grids and their actual spacing ratio.}\label{tab:closure3d}
+\caption{Absolute Radiation Energy Errors on the Finest Common Grids}\label{tab:closure3d}
 \centering\small
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
 \toprule
-Problem & $N$ & Rank & First order & P2 DG & Reduction (\%) & Rate\\
+Problem & $N$ & Rank & First order & P2 DG & Reduction & Rate\\
+ & & & & & (\%) & \\
 \midrule
 \closureRows
 \bottomrule
 \end{tabular*}
+\par\raggedright\tablecomments{Each error is the volume mean of $|E-E_{\rm ref}|$ on the finest common grids. The reduction uses the first-order error as denominator. The final column uses the last two DG grids and their actual spacing ratio.}
 \end{table}
 
 \runin{Two crossing beams}
@@ -76,16 +81,15 @@ A transport reference tests the angular approximation as well as the numerical m
 Even an exact solution of the closed moment equations could retain a discrepancy from the rays.
 
 \runin{A spherical source in vacuum}
-The $N^3$ grid assigns opacity eight and equilibrium energy one to cells with centres inside the unit sphere.
-The reference is the steady angular integral sampled at the cell centres. We compare at $t=5$.
+The $N^3$ grid assigns opacity eight and equilibrium energy one to cells with centers inside the unit sphere.
+The reference is the steady angular integral sampled at the cell centers. We compare at $t=5$.
 The apparent advantage of $\M{1}$ on $24^3$ depends on the grid.
 The volume assigned to the source exceeds its exact value by 4.45\% at $16^3$, 5.42\% at $20^3$ and 0.80\% at $24^3$.
 For both $\M{1}$ and $\M{3}$ the error first rises and then falls over these grids.
 The change under restriction from $24^3$ to $12^3$ exceeds the largest gap between closures at $24^3$ for every rank.
 Table~\ref{tab:closure3d} therefore stops at the last common resolution of this matched study (\code{39a6096}, integrated at \code{1f12c5b}).
 
-\clearpage
-\subsection{Separating reference error from spatial error}
+\subsection{Separating Reference Error from Spatial Error}
 A smooth reacting shear advects an initially uniform composition while the 13-species network evolves.
 We compare the mass fractions at $t=0.2$ with a single material parcel integrated over the entire interval.
 The mesh takes many shorter reaction steps.
@@ -102,16 +106,19 @@ The normalized squared error is
 Changing a spatially constant reference shifts the first numerator but leaves the second unchanged.
 The second term therefore tests spatial variation even when a uniform offset obscures the observed order.
 
+Table~\ref{tab:burnnew} isolates the effect of tightening each tolerance.
 \begin{table}[h!]
-\caption{Rates from $8^3$ to $16^3$ for the reacting shear at CFL 0.5. The last column gives the mean term's share of the squared DG4 error at $16^3$. The default and tight species absolute tolerances are $10^{-8}$ and $10^{-13}$.}\label{tab:burnnew}
+\caption{Reacting Shear Convergence from $8^3$ to $16^3$}\label{tab:burnnew}
 \centering\small
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrr@{}}
 \toprule
-Grid & Reference & DG3 total & DG4 total & DG4 variation & Mean share (\%)\\
+Grid & Reference & DG3 total & DG4 total & DG4 variation & Mean share\\
+ &  &  &  &  & (\%)\\
 \midrule
 \shearRows
 \bottomrule
 \end{tabular*}
+\par\raggedright\tablecomments{The Courant number is 0.5. The last column gives the mean term's share of the squared DG4 error at $16^3$. The default and tight species absolute tolerances are $10^{-8}$ and $10^{-13}$.}
 \end{table}
 
 The rerun on Sagan reproduced all 24 default rows.
@@ -124,7 +131,7 @@ The distinction matters when estimating a tolerance from a refinement study.
 \runin{Nested magnetic patches}
 A different tradeoff appears in a circularly polarized Alfv\'en wave propagated for one period along the unit cube's diagonal.
 The HLLD and constrained-transport calculation at \code{6fc9ece} refines one eighth of the parent volume at each level.
-At base widths 8, 10 and 12 the synchronized time divided by subcycled time ranged from 1.40 to 1.48 with two refinements and from 1.62 to 1.77 with three.
+At base widths 8, 10, and 12 the synchronized time divided by subcycled time ranged from 1.40 to 1.48 with two refinements and from 1.62 to 1.77 with three.
 The wave $L^1$ error increased by 1.19--2.50\%.
 All twelve endpoints had modal divergence at most $\pow{2.29}{-16}$ and normal-field mismatch at most $\pow{3.00}{-15}$.
 Each pair ran sequentially on a pinned core of a shared MrCharlie host, once per mode.
@@ -140,19 +147,18 @@ These checks test interpolation and thermodynamic quantities independently of th
 In the \sourceguide{docs/positronium.md}{periodic pencil-beam test}, a massless population streams for a quarter period.
 Between 16 and 32 cells the measured orders were 2.00 for DG2 at every rank, 3.01 for DG3 with $\M{3}$ and 3.95 for DG4 with $\M{4}$.
 These rates apply to free streaming. The split reaction update is first order in time.
-The separate relativistic CUDA tests at \code{ddf79e0} check three-photon reactions, cooling and moment exchange locally.
+The separate relativistic CUDA tests at \code{ddf79e0} check three-photon reactions, cooling, and moment exchange locally.
 
 \runin{A stability limit}
 The moving-puncture study at \code{6509cd1} reached $100M$ on $4^3$ and $8^3$ meshes.
 Over $25M$--$100M$ the mean Hamiltonian and momentum constraint orders were $-0.731$ and $-0.740$.
 Reaching the final time did not imply convergence of those constraints.
 
-\clearpage
-\subsection{Ownership, communication and work per step}
+\subsection{Ownership, Communication, and Work per Step}
 In the distributed gas driver at \code{a5ac2b6}, patch owners retain gas and species coefficients between intervals.
-Locality zero holds the layout, its own data and the required boundary values.
+Locality zero holds the layout, its own data, and the required boundary values.
 Adaptation migrates affected data and output streams through the coordinator.
-For self-gravity, slabs carry deposition, the field solve and force sampling.
+For self-gravity, slabs carry deposition, the field solve, and force sampling.
 A mixed gas and particle calculation adds particle motion and migration.
 The earlier scheme with gas on the Poisson locality (\code{e3cfc47}) and the local mixed solver (\code{9dbb7c1}) provide distinct controls.
 The owner-resident gas tests on Sagan compare fresh starts and restarts with two localities.
@@ -175,22 +181,24 @@ The median time reduction was 44.84\%.
 Forcing a trace routine inline preserved all 200 wins but slowed 77 cases relative to the retained templates.
 The degree-three tensor lift on face two took 4.1180 instead of 2.7855~ns per cell.
 
+Table~\ref{tab:deviceupdate} compares the cost of restoring the moments on the host and on the device.
 \begin{table}[h!]
-\caption{Four subcycled ADER advances starting with a cold mesh. Times are medians in milliseconds. The GPU gain is before divided by after moving entropy synchronization and moment restoration to the device. The CPU reference uses 24 physical cores on MrCharlie and 64 on Queen Bee.}\label{tab:deviceupdate}
+\caption{Cost of Four Subcycled ADER Advances}\label{tab:deviceupdate}
 \centering\small
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
 \toprule
-Device & Leaves & CPU & GPU before & GPU after & Gain & Bytes saved (\%)\\
+Device & Leaves & CPU & GPU before & GPU after & Gain & Bytes saved\\
+ & & (ms) & (ms) & (ms) & & (\%)\\
 \midrule
 \deviceRows
 \bottomrule
 \end{tabular*}
+\par\raggedright\tablecomments{Each measurement starts with a cold mesh. Times are medians. The GPU gain is before divided by after moving entropy synchronization and moment restoration to the device. The CPU reference uses 24 physical cores on MrCharlie and 64 on Queen Bee.}
 \end{table}
 
 At 40,960 leaves both GPUs saved 81.6\% of the host transfer bytes.
 The P400 took 6.4\% longer despite the savings, whereas the A100 ran $1.76\times$ faster.
-The GPU also performs the neighbourhood checks, projection and wave-speed scan.
+The GPU also performs the neighborhood checks, projection, and wave-speed scan.
 This paired experiment measures their combined cost.
 Both paths used the same executable on each host, with a control switch selecting host corrections.
 The largest scaled difference between GPU states was $\pow{4.48}{-16}$.
-\clearpage

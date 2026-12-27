@@ -1,10 +1,10 @@
-The fourth-order Euler and radiation-only calculations give $p_{16}=3.883$ and $4.013$ (Fig.~\ref{fig:mms}).
+The fourth-order Euler and radiation-only calculations give $p_{16}=3.883$ and $4.013$ (Figure~\ref{fig:mms}).
 For the coupled system the aggregate rate approaches the design order in each case (Table~\ref{tab:coupled}).
 Individual fields converge at different rates. At third order the aggregate rate of $2.937$ lies between $2.809$ for density and $3.091$ for radiation energy.
 Both spatial and temporal errors contribute. Even the coarsest cells have optical depth only 0.05, so this experiment cannot establish accuracy in the diffusion limit.
 
 \begin{table}[!htbp]
-\caption{Coupled Euler and $\M{1}$ run at $t=0.05$. Step counts and aggregate errors refer to $32^3$ cells. The last two columns give the smallest and largest rates among the nine separately normalized fields for the last doubling.}\label{tab:coupled}
+\caption{Coupled Euler and $\M{1}$ Convergence at $t=0.05$}\label{tab:coupled}
 \small\centering
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}crrrcc@{}}
 \toprule
@@ -16,8 +16,9 @@ Both spatial and temporal errors contribute. Even the coarsest cells have optica
 4 & 53 & $\pow{3.952}{-8}$ & $3.944$ & $3.833$ ($m_y$) & $4.030$ ($E_r$)\\
 \bottomrule
 \end{tabular*}
+\par\raggedright\tablecomments{Step counts and aggregate errors refer to $32^3$ cells. The last two columns give the smallest and largest rates among the nine separately normalized fields for the last doubling.}
 \end{table}
 \begin{figure}[htbp]
 \centering\includegraphics[width=\linewidth]{figures/mms.pdf}
-\caption{Manufactured solutions at $t=0.05$. Each line follows one order $s$ (labels at right) as the number of cells per axis doubles. All three panels use identical scales. The coupled system uses implicit material exchange, while the other two advance the selected transport subsystem alone.}\label{fig:mms}
+\caption{Manufactured solutions at $t=0.05$. Panels show (a) Euler gas, (b) $\M{1}$ radiation, and (c) coupled transport. Circles, squares, triangles, and diamonds follow orders $s=1$, 2, 3, and 4, respectively, as the number of cells per axis doubles. All three panels use identical scales. The coupled system uses implicit material exchange, while the other two advance the selected transport subsystem alone.}\label{fig:mms}
 \end{figure}
