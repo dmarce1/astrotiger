@@ -5,6 +5,49 @@ Gauss–Legendre nodal DG. It uses the project's [P1 state and upwind
 flux](../../include/radiation_problems.hpp) and [DG operators](../../include/dg/dg_nodal.hpp).
 The production ADER and IMEX drivers are unchanged.
 
+## MrCharlie results
+
+The split recovered the intended orders on smooth solutions but failed the
+stiff P1 wave test. Keep it experimental. The implicit solve damps a uniform
+flux, while the explicit transport integral still uses the forward Taylor
+series of that rapidly changing flux.
+
+The [raw output](mrcharlie.txt) contains 20 refinement runs, 28 local
+responses and 28 periodic wave runs. These are the observed $L^2$ orders
+from 192 to 384 cells with space and time refined together. Across all
+20 runs, the maximum relative drift in integrated radiation energy was
+$3.90\times10^{-16}$.
+
+| Target | P1 energy | P1 flux | Advection with quadratic loss |
+| ---: | ---: | ---: | ---: |
+| 1 | 0.9413 | 0.9386 | 0.9955 |
+| 2 | 2.0004 | 1.9977 | 1.9973 |
+| 3 | 3.0009 | 3.0025 | 2.9992 |
+| 4 | 3.9994 | 3.9994 | 4.0003 |
+
+For initially constant energy and a linear flux gradient, the exact
+normalized energy transfer at $\chi\Delta t=10$ is 0.0999955. Orders
+2, 3 and 4 gave −4, 12.6667 and −29. The corresponding IMEX RK values
+were 0.12036, 0.11280 and 0.08634. Even with zero initial flux, the
+third-order response to curved energy was −1.1667 versus the exact 0.0900005.
+
+The periodic wave norm crossed $10^6$ times its initial value at the
+following steps. Orders 1 and 2 completed all 128 steps without reaching
+this cutoff. No tested order reached the cutoff at $\chi\Delta t\le10$.
+This does not imply accuracy or stability up to that value.
+
+| $\chi\Delta t$ | Order 3 | Order 4 |
+| ---: | ---: | ---: |
+| 30 | 119 | 19 |
+| 100 | 18 | 7 |
+
+On 2026-12-26, GCC 13.3 on one MrCharlie CPU produced byte-identical
+tables for the release build of `3d31e82`, its ASan/UBSan build and a
+release rebuild with the headers from `ebdbb6d`. The sanitizer run
+reported no errors. The automated checks test convergence, conservation,
+local identities and finite outputs. Large finite wave growth is recorded
+as a numerical failure even when the executable exits successfully.
+
 ## What is implicit?
 
 Write $u_t=T(u)+S(u)$, $T=-\partial_x f$, and $h=\Delta t$.
