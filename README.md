@@ -5,6 +5,10 @@ Header-only C++17 block floating point for CPUs and CUDA. A `bfp::block<N>` hold
 `mantissa[i] * 2^exponent`. Any positive compile-time width that fits in memory
 is allowed. The default is 32.
 
+See [BFP vs float and double](docs/formats.md) for matched CPU and GPU
+benchmarks across eight widths on MrCharlie and Queen Bee, with
+[per-operation timings](docs/formats.csv).
+
 ```cpp
 #include <array>
 
