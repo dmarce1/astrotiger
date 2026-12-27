@@ -1,0 +1,120 @@
+# bfp
+
+Header-only C++17 block floating point for CPUs and CUDA. A `bfp::block<N>` holds
+**N signed 32-bit mantissas and one signed 16-bit exponent**. Lane `i` represents
+`mantissa[i] * 2^exponent`. Any positive compile-time width that fits in memory
+is allowed. The default is 32.
+
+```cpp
+#include <array>
+
+#include <bfp/bfp.hpp>
+
+int main() {
+    std::array<double, 3> a{1.0, -2.5, 0.125};
+    bfp::block<3> x(a);
+    x *= 2;
+    x /= 0.5f;
+    auto y = 0.25 * x;
+    auto floats = y.to_array<float>();
+    auto doubles = static_cast<std::array<double, 3>>(y);
+    return floats[1] == -2.5f && doubles == a ? 0 : 1;
+}
+```
+
+Use `block<N>::load(ptr)` and `x.store(ptr)` for contiguous arrays of N floats
+or doubles. Both directions accept unaligned data. Blocks of equal width support
+elementwise `+`, `-`, `*`, `/` and compound assignments. Multiplication accepts
+a scalar on either side. Division accepts a scalar denominator. Scalars may be
+float, double or integral. Arithmetic normalizes each result separately.
+
+## Numerical behavior
+
+- The largest absolute mantissa normally lies in [2³⁰, 2³¹ − 1]. The sign range
+  is symmetric. Quantization rounds to nearest, ties to even, including the
+  carry into the next exponent. Zero blocks use exponent zero.
+- A single large lane sets the precision for the whole block. Values at or
+  below half a quantization step can become zero. For example, packing
+  `{1.0, 0x1p-32}` gives `{1.0, 0.0}`.
+- Arithmetic uses binary64 intermediates and separate integer exponent
+  arithmetic. Scalar division takes one reciprocal of a normalized fraction
+  before multiplying the lanes. Large integers first convert to binary64.
+  Rounding near an exact halfway case can therefore differ from exact rational
+  arithmetic. Keep IEEE default rounding and gradual underflow enabled.
+  Avoid fast-math options.
+- The exponent can exceed the range of a double. At the lower exponent limit
+  mantissas round gradually toward zero. At the upper limit an unrepresentable
+  result throws `std::overflow_error`. A nonfinite input or zero denominator
+  throws `std::domain_error`. Converting back to float or double can overflow
+  to infinity or underflow to zero.
+- The host object owns its storage. On the tested x86-64 ABI its size is
+  `4*N + 4` bytes including two bytes of padding. Binary block operations use
+  an N-element double temporary. For very large N allow sufficient stack space.
+  Treat the public fields as the normalized representation when setting them
+  directly.
+
+## CPU build and measurements
+
+Include `include/bfp/bfp.hpp` via the include directory or link the CMake
+interface target `bfp` after `add_subdirectory`. SIMD selection is at compile
+time. AVX2 and AVX-512 builds use packed conversions and integer peak reduction.
+Other targets use portable loops. Compile for the CPU where the binary will run.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBFP_NATIVE=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+./build/bfp_bench
+```
+
+Use `-DBFP_SCALAR=ON` to disable explicit SIMD and GCC/Clang vectorization.
+For a three-way comparison on an AVX-512 machine with GCC, run
+`bash bench/compare.sh` from the project root. See [measurements](docs/results.md)
+for flags, sample sizes and timings.
+
+## CUDA
+
+```sh
+cmake -S . -B build-gpu -DCMAKE_BUILD_TYPE=Release -DBFP_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=80
+cmake --build build-gpu --target bfp_cuda
+./build-gpu/bfp_cuda
+./build-gpu/bfp_cuda --bench
+```
+
+Set the architecture for the target GPU. Include `<bfp/cuda.cuh>` in a CUDA
+translation unit. In `bfp::gpu::view<N>{mantissas, exponents}` both pointers
+are device pointers. The buffers hold `count*N` consecutive int32 values
+in block order and `count` int16 exponents. This layout uses exactly
+`4*N + 2` bytes per block, without per-block padding.
+
+The asynchronous functions below return `cudaError_t` and accept an optional
+stream as the last argument. Supply disjoint input and output buffers.
+Initialize one device `unsigned` status word to zero before a batch. After
+synchronizing, check its bit flags `bfp::gpu::domain` and
+`bfp::gpu::overflow`. Each invalid output block is zeroed.
+See the [CUDA test and benchmark](tests/device.cu) for a complete example.
+
+```cpp
+// input and output point to count*N device floats or doubles.
+// a and b are distinct bfp::gpu::view<N> objects with separate storage.
+bfp::gpu::pack(input, a, count, status);
+bfp::gpu::multiply(a, 3, b, count, status);
+bfp::gpu::divide(b, 0.75, a, count, status);
+bfp::gpu::unpack(a, output, count);
+```
+
+For elementwise block operations use `add(a,b,out,count,status)`, `subtract`,
+`multiply` or `divide` in the same namespace. Small widths use subgroups
+of a warp. Wider blocks stripe consecutive chunks across 32 threads.
+The reduction operates on the required integer shifts, using hardware
+warp maxima on SM 8.0+ and shuffle reductions on earlier targets.
+
+## Prior work
+
+[XMOS XMath](https://www.xmos.com/documentation/XM-015059-UG/pdf/lib_xcore_math_v3.0.0.pdf#page=5)
+uses shared exponents and vector processing of signed 32-bit mantissas.
+[Kohl, McCormick and Tamstorf](https://arxiv.org/abs/2307.00124) examine
+intermediate precision, normalization and recomputation in BFP algorithms.
+[NVIDIA's programming guide](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html)
+describes warp reductions and shuffle semantics. These references informed
+the design. The 32/16 representation and the API here are specific to this library.

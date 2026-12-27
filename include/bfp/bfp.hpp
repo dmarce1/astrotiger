@@ -1,0 +1,210 @@
+#pragma once
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
+#include <type_traits>
+
+#include "detail.hpp"
+
+namespace bfp {
+
+template <class T>
+inline constexpr bool real = std::is_same_v<T, float> || std::is_same_v<T, double>;
+
+template <class T>
+using scalar = std::enable_if_t<real<T> || std::is_integral_v<T>, int>;
+
+// A lane represents mantissa[i] * 2^exponent. No cached scale or headroom.
+template <std::size_t N = 32>
+struct block {
+    static_assert(N > 0, "a block needs at least one mantissa");
+    static constexpr std::size_t width = N;
+    std::array<std::int32_t, N> mantissa;
+    std::int16_t exponent;
+
+    constexpr block() noexcept : mantissa{}, exponent(0) {}
+
+    template <class T>
+    explicit block(std::array<T, N> const &a) : block(load(a.data())) {}
+
+    template <class T>
+    static block load(T const *p) {
+        static_assert(real<T>);
+        return pack(p, 0);
+    }
+
+    template <class T>
+    void store(T *out) const noexcept {
+        static_assert(real<T>);
+        if constexpr (std::is_same_v<T, float>) {
+            if (exponent >= -126 && exponent <= 96) {
+                auto const f = static_cast<float>(detail::power(exponent));
+                for (std::size_t i = 0; i < N; ++i) {
+                    out[i] = static_cast<float>(mantissa[i]) * f;
+                }
+                return;
+            }
+        }
+        if (exponent >= -1022 && exponent <= 993) {
+            double const f = detail::power(exponent);
+            for (std::size_t i = 0; i < N; ++i) {
+                out[i] = static_cast<T>(mantissa[i] * f);
+            }
+        } else {
+            for (std::size_t i = 0; i < N; ++i) {
+                out[i] = static_cast<T>(std::ldexp(double(mantissa[i]), exponent));
+            }
+        }
+    }
+
+    template <class T>
+    std::array<T, N> to_array() const noexcept {
+        std::array<T, N> a;
+        store(a.data());
+        return a;
+    }
+
+    template <class T, std::enable_if_t<real<T>, int> = 0>
+    explicit operator std::array<T, N>() const noexcept {
+        return to_array<T>();
+    }
+
+    template <class S, scalar<S> = 0>
+    block operator*(S x) const { return scale<false>(static_cast<double>(x)); }
+
+    template <class S, scalar<S> = 0>
+    block operator/(S x) const { return scale<true>(static_cast<double>(x)); }
+
+    template <class S, scalar<S> = 0>
+    friend block operator*(S x, block const &a) { return a * x; }
+
+    template <class S, scalar<S> = 0>
+    block &operator*=(S x) { return *this = *this * x; }
+
+    template <class S, scalar<S> = 0>
+    block &operator/=(S x) { return *this = *this / x; }
+
+    block operator+(block const &b) const { return combine<false>(b); }
+    block operator-(block const &b) const { return combine<true>(b); }
+    block operator*(block const &b) const { return product<false>(b); }
+    block operator/(block const &b) const { return product<true>(b); }
+
+    block &operator+=(block const &b) { return *this = *this + b; }
+    block &operator-=(block const &b) { return *this = *this - b; }
+    block &operator*=(block const &b) { return *this = *this * b; }
+    block &operator/=(block const &b) { return *this = *this / b; }
+
+private:
+    struct uninitialized {};
+    explicit block(uninitialized) noexcept {}
+
+    static int checked_shift(double peak, int base) {
+        int const s = detail::shift(peak);
+        if (base + s > INT16_MAX) {
+            throw std::overflow_error("bfp exponent overflow");
+        }
+        return std::max(s, INT16_MIN - base);
+    }
+
+    template <class T>
+    static block pack(T const *p, int base) {
+        double const peak = detail::peak<N>(p);
+        if (!std::isfinite(peak)) {
+            throw std::domain_error("nonfinite bfp input");
+        }
+        if (peak == 0) {
+            return {};
+        }
+        int const s = checked_shift(peak, base);
+        if (base + s == INT16_MIN && std::ldexp(peak, -s) <= 0.5) {
+            return {};
+        }
+        block out(uninitialized{});
+        out.exponent = static_cast<std::int16_t>(base + s);
+        if (s >= -1023 && s <= 1022) {
+            detail::quantize<N>(p, out.mantissa.data(), detail::power(-s));
+        } else {
+            for (std::size_t i = 0; i < N; ++i) {
+                double const x = std::ldexp(double(p[i]), -s);
+                out.mantissa[i] = static_cast<std::int32_t>(std::nearbyint(x));
+            }
+        }
+        return out;
+    }
+
+    template <bool Divide>
+    block scale(double x) const {
+        if (!std::isfinite(x) || (Divide && x == 0)) {
+            throw std::domain_error("invalid bfp scalar");
+        }
+        if (x == 0) {
+            return {};
+        }
+        int e = int(detail::magnitude_bits(x) >> 52) - 1022;
+        double const fraction = e <= -1022 || e > 1022 ? std::frexp(x, &e) : x * detail::power(-e);
+        int const base = exponent + (Divide ? -e : e);
+        double const f = Divide ? 1.0 / fraction : fraction;
+        double const peak = detail::int_peak<N>(mantissa.data()) * std::abs(f);
+        if (peak == 0) {
+            return {};
+        }
+        int const s = checked_shift(peak, base);
+        if (s > 32 || (base + s == INT16_MIN && peak <= detail::power(s - 1))) {
+            return {};
+        }
+        block out(uninitialized{});
+        out.exponent = static_cast<std::int16_t>(base + s);
+        detail::quantize<N>(mantissa.data(), out.mantissa.data(), f * detail::power(-s));
+        return out;
+    }
+
+    template <bool Subtract>
+    block combine(block const &b) const {
+        // The canonical zero must not dictate the scale of a tiny nonzero block.
+        int const ea = exponent;
+        int const eb = b.exponent;
+        if (ea == 0 && eb < 0 && detail::int_peak<N>(mantissa.data()) == 0) {
+            return Subtract ? b * -1 : b;
+        }
+        if (eb == 0 && ea < 0 && detail::int_peak<N>(b.mantissa.data()) == 0) {
+            return *this;
+        }
+        int const base = std::max(ea, eb);
+        double const fa = ea < base - 64 ? 0 : detail::power(ea - base);
+        double const fb = eb < base - 64 ? 0 : detail::power(eb - base);
+        std::array<double, N> tmp;
+        for (std::size_t i = 0; i < N; ++i) {
+            double const v = b.mantissa[i] * fb;
+            tmp[i] = mantissa[i] * fa + (Subtract ? -v : v);
+        }
+        return pack(tmp.data(), base);
+    }
+
+    template <bool Divide>
+    block product(block const &b) const {
+        std::array<double, N> tmp;
+        if constexpr (Divide) {
+            unsigned zero = 0;
+            for (auto const m : b.mantissa) {
+                zero |= (m == 0);
+            }
+            if (zero) {
+                throw std::domain_error("zero bfp denominator");
+            }
+        }
+        for (std::size_t i = 0; i < N; ++i) {
+            double const x = mantissa[i];
+            if constexpr (Divide) {
+                tmp[i] = x / b.mantissa[i];
+            } else {
+                tmp[i] = x * b.mantissa[i];
+            }
+        }
+        return pack(tmp.data(), exponent + (Divide ? -b.exponent : b.exponent));
+    }
+};
+
+} // namespace bfp
