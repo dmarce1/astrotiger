@@ -15,7 +15,7 @@
 namespace radiation {
 namespace {
     using namespace gray;
-    using Slab = std::array<double, 5>;
+    using Slab = AxialM4;
 
     bool bounded(double e, double f, double p, double q, double r, double roundoff) {
         double const tol = roundoff * e;
@@ -54,7 +54,7 @@ namespace {
     // (2015), Appendix A. Each facet pairs two adjacent-node quadratics,
     // including the wraparound pair b^2 - mu^2. For each first quadratic
     // the tightest second chord brackets its weighted mean. No facet table.
-    bool onGrid(double f, double p, double q, double r) {
+    bool onGrid(double f, double p, double q, double r, double lower, double upper) {
         constexpr auto& nodes = angular::polar<Rule4, false>[0];
         constexpr double b2 = nodes.back() * nodes.back();
         if (!(p < b2)) {
@@ -75,6 +75,20 @@ namespace {
             }
             return gap;
         }();
+        // Certify all facets together well inside the grid. With g the
+        // largest squared half-gap and Var(x) > g, replacing both squared
+        // half-gaps by g can only decrease the expected chord product.
+        // For chord centers c,d the new product is
+        // ((x-c)(x-d)-g)^2 - g*(c-d)^2. The mean square of every monic
+        // quadratic is at least lower. For the wraparound pair, replacing
+        // 1-x^2 by b^2-x^2 costs at most 4*(1-b^2), since |x-c| <= 2.
+        // Leave marginal cases to the individual chord tests below.
+        constexpr double g = .25 * maxGap * maxGap;
+        constexpr double guard = 4096 * std::numeric_limits<double>::epsilon();
+        if (p - f * f > g + guard && lower > 4 * g + guard &&
+            upper > 4 * (1 - b2) + g + guard) {
+            return true;
+        }
         auto const check = [&](double sum, double product) {
             // Reweight by mu^2 - sum * mu + product.
             double const mass = p - sum * f + product;
@@ -85,7 +99,7 @@ namespace {
             double const first = std::abs(q - sum * p + product * f);
             // The vertical separation between a chord and the parabola
             // never exceeds a quarter of the squared node spacing.
-            if (mass * (second - .25 * maxGap * maxGap * mass) > first * first) {
+            if (mass * (second - g * mass) > first * first) {
                 return true;
             }
             auto const hi = std::upper_bound(nodes.begin(), nodes.end(), first / mass);
@@ -156,7 +170,7 @@ namespace {
             limit = {std::clamp(p * q + slope * (r - f * q), -1., 1.), slope};
             return Support::lower;
         }
-        return onGrid(f, p, q, r) ? Support::interior : Support::unresolved;
+        return onGrid(f, p, q, r, lower, upper) ? Support::interior : Support::unresolved;
     }
 
     // Monreal & Frank (2008), eqs. 14-15. The five multipliers give a
@@ -237,6 +251,41 @@ namespace {
         throw std::domain_error("M4 slab angular inversion did not converge");
     }
 
+    bool normalizeAxial(Slab const& u, double roundoff, Slab& moments) {
+        double const e = u[0];
+        if (!(e > 0 && std::isfinite(e) && bounded(e, u[1], u[2], u[3], u[4], roundoff))) {
+            return false;
+        }
+        moments = {1, u[1] / e, u[2] / e, u[3] / e, u[4] / e};
+        return true;
+    }
+
+    bool admissible(Slab const& moments, M3Check check, double roundoff) {
+        Boundary limit;
+        auto const kind = support(moments[1], moments[2], moments[3], moments[4], roundoff, limit);
+        if (kind == Support::unresolved && check == M3Check::mean) {
+            throw std::domain_error(
+                "M4 cell average outside the polar grid, increase ASTROTIGER_M4_LATITUDES");
+        }
+        return kind == Support::interior ||
+            (check != M3Check::interior && kind != Support::invalid && kind != Support::unresolved);
+    }
+
+    double normalizedFifth(Slab const& moments, double roundoff) {
+        double const f = moments[1], p = moments[2], q = moments[3], r = moments[4];
+        Boundary limit;
+        auto const kind = support(f, p, q, r, roundoff, limit);
+        if (kind == Support::invalid || kind == Support::unresolved) {
+            throw std::domain_error("Unresolved M4 slab moments on the polar grid");
+        }
+        if (kind == Support::interior) {
+            Slab a;
+            double mass;
+            return fitSlab(f, p, q, r, a, mass);
+        }
+        return limit.fifth;
+    }
+
     // At the lower bound only two cosines contribute. At the upper
     // bound the endpoint opposite the interior cosine is isolated.
     Slab outgoingBoundary(
@@ -275,6 +324,26 @@ namespace {
     }
 }    // namespace
 
+bool axialM4Realizable(AxialM4 const& u, M3Check check, double roundoff) {
+    if (u[0] == 0) {
+        return check != M3Check::interior && u == AxialM4{};
+    }
+    Slab moments;
+    return normalizeAxial(u, roundoff, moments) && admissible(moments, check, roundoff);
+}
+
+double closeAxialM4(AxialM4 const& u, double roundoff) {
+    if (u == AxialM4{}) {
+        return 0;
+    }
+    Slab moments;
+    if (!normalizeAxial(u, roundoff, moments)) {
+        throw std::domain_error("Invalid axial M4 state");
+    }
+    double const fifth = normalizedFifth(moments, roundoff);
+    return 1 - moments[2] <= roundoff ? std::clamp(u[1], -u[0], u[0]) : u[0] * fifth;
+}
+
 bool m4Realizable(M4 const& u, bool slab, M3Check check, double roundoff) {
     bool const interior = check == M3Check::interior;
     if (u[0] == 0) {
@@ -285,14 +354,7 @@ bool m4Realizable(M4 const& u, bool slab, M3Check check, double roundoff) {
     }
     Slab moments;
     if (slab && axial(u, roundoff, moments)) {
-        Boundary limit;
-        auto const kind = support(moments[1], moments[2], moments[3], moments[4], roundoff, limit);
-        if (kind == Support::unresolved && check == M3Check::mean) {
-            throw std::domain_error(
-                "M4 cell average outside the polar grid, increase ASTROTIGER_M4_LATITUDES");
-        }
-        return kind == Support::interior ||
-            (!interior && kind != Support::invalid && kind != Support::unresolved);
+        return admissible(moments, check, roundoff);
     }
     M4 normalized;
     for (int j = 0; j < 25; ++j) {
@@ -341,17 +403,8 @@ FifthMoment closeM4Slab(M4 const& u, double roundoff) {
     if (!axial(u, roundoff, moments)) {
         return gray::fitM4(u, false, roundoff, true);
     }
-    double const f = moments[1], p = moments[2], q = moments[3], r = moments[4];
-    Boundary limit;
-    auto const kind = support(f, p, q, r, roundoff, limit);
-    if (kind == Support::invalid || kind == Support::unresolved) {
-        throw std::domain_error("Unresolved M4 slab moments on the polar grid");
-    }
-    if (kind == Support::interior) {
-        Slab a;
-        double mass;
-        limit.fifth = fitSlab(f, p, q, r, a, mass);
-    }
+    double const f = moments[1], p = moments[2], q = moments[3];
+    double const fifth = normalizedFifth(moments, roundoff);
     FifthMoment result;
     // On the two poles all odd moments are identical. A round trip
     // through (Hx / E) * E can move a DG control off this face of the
@@ -360,9 +413,9 @@ FifthMoment closeM4Slab(M4 const& u, double roundoff) {
         result.s[0] = std::clamp(u[1], -e, e);
         return result;
     }
-    result.s[0] = e * limit.fifth;
-    result.s[3] = result.s[5] = e * (.5 * (q - limit.fifth));
-    result.s[12] = e * (.125 * ((f - q) - (q - limit.fifth)));
+    result.s[0] = e * fifth;
+    result.s[3] = result.s[5] = e * (.5 * (q - fifth));
+    result.s[12] = e * (.125 * ((f - q) - (q - fifth)));
     result.s[10] = result.s[14] = 3 * result.s[12];
     return result;
 }

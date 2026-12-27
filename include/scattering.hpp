@@ -22,12 +22,13 @@ namespace problems {
 // every moment relaxes toward its isotropic value at fixed energy.
 // The retained nonzero fourth moments are Rxxxx = Ryyyy = E/5 and Rxxyy = E/15.
 // The original boolean template argument selects M1 (false) or M2 (true).
-template <int order, int dimensions, auto model = 1>
+template <int order, int dimensions, auto model = 1, bool axial = false>
 struct Scattering {
     using RK = ImexTransport<order>;
     static constexpr int rank = std::is_same_v<decltype(model), bool> ? 1 + model : model;
     static_assert(rank >= 1 && rank <= 4);
-    static constexpr int fields = rank > 1 ? (rank + 1) * (rank + 1) - 1 : dimensions;
+    static_assert(!axial || (rank == 4 && dimensions == 1));
+    static constexpr int fields = axial ? rank : rank > 1 ? (rank + 1) * (rank + 1) - 1 : dimensions;
     static constexpr int offset = rank > 1 ? 1 : 0;
     using Stage = std::array<std::valarray<double>, fields>;
     std::vector<std::array<Stage, RK::stageCount() - 1>> source;
@@ -39,7 +40,7 @@ struct Scattering {
         static_assert(std::is_same_v<typename Grid::RungeKutta, RK>);
         using State = std::remove_cvref_t<decltype(grid.state())>;
         if constexpr (requires { State::kMomentOrder; }) {
-            static_assert(rank == State::kMomentOrder);
+            static_assert(State::kMomentOrder == rank && State::fieldCount() == fields + offset);
         } else {
             static_assert(rank == 1);
         }
@@ -66,6 +67,9 @@ struct Scattering {
 
 private:
     static constexpr int isotropicDivisor(int f) {
+        if constexpr (axial) {
+            return f % 2 ? 0 : f + 1;
+        }
         if (rank > 1 && (f == 4 || f == 7)) {
             return 3;
         }

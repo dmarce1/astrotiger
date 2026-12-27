@@ -64,6 +64,34 @@ TEST_P(OpacityUnits, NormalizedConstantsSurviveExtremeLengthScales) {
     }
 }
 
+TEST_P(OpacityUnits, InverseUnitsAndPowerDoNotRequireTheForwardConversionToFit) {
+    Units const small(1.e-300);
+    EXPECT_EQ(small.hz2code(), small.code2s());
+    auto const solarPower = getCodeConstants().lsol;
+    setLengthScale(0x1p900);
+    auto const& units = getUnits();
+    EXPECT_DOUBLE_EQ(units.erg2code(), units.dyne2code() / units.code2cm());
+    EXPECT_NEAR(getCodeConstants().lsol / solarPower, 1., 2.e-15);
+}
+
+TEST_P(OpacityUnits, FiniteExtinctionCanHaveAnOversizedMassColumn) {
+    setLengthScale(1.);
+    double const rho = 2.e280;
+    double const shock = (3.115e-10 / 7.78e-10) * getUnits().code2g() * rho;
+    double const sphere = (1.19e-11 / 3.e-11) * getUnits().code2g() * rho;
+    checkOpacities(shockOpacities(rho), shock, shock, 0.);
+    checkOpacities(sphereOpacities(rho), 0., sphere, sphere);
+}
+
+TEST_P(OpacityUnits, HotScatteringUsesTheReducedTemperature) {
+    setLengthScale(1.);
+    auto const cgs = getCgsConstants();
+    // T = 4.5e8 * 1.e302 exceeds double range, but e and T/4.5e8 both fit.
+    double const e = (cgs.kB / cgs.amu / sqr(cgs.c) * 4.5e8) * 1.e302;
+    double const scattering = .2 * getUnits().code2g() / std::pow(1.e302, .86);
+    checkOpacities(opacities(1., e, 1., 2., 0., 0.), 0., scattering, scattering);
+}
+
 TEST_P(OpacityUnits, HighTemperatureScatteringRemainsFinite) {
     auto const cgs = getCgsConstants();
     double const rho = density(1.);
