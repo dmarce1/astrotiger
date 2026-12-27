@@ -89,6 +89,8 @@ bool processOptions(int argc, char* argv[]) {
     po::options_description physics("Physics");
     physics.add_options()    //
         ("hydro.integrator", withDefault(opts.hydro.integrator), "hydro time integrator (rk or ader)")
+        ("hydro.species", withDefault(opts.hydro.species),
+            "number of passively advected chemical species (0 disables)")
         ("hydro.eos", withDefault(opts.hydro.eos), "Newtonian equation of state (ideal or helmholtz)")
         ("hydro.abar", withDefault(opts.hydro.abar), "Helmholtz mean ion mass number")
         ("hydro.zbar", withDefault(opts.hydro.zbar), "Helmholtz mean ion charge")
@@ -219,6 +221,9 @@ bool processOptions(int argc, char* argv[]) {
         }
     }
     auto const &hydro = opts.hydro;
+    if (hydro.species < 0) {
+        throw std::invalid_argument("--hydro.species must be nonnegative");
+    }
     if (hydro.eos == "helmholtz") {
         if (!values.count("hydro.densityUnit") &&
             (opts.run.problem == "sedov" || opts.run.problem == "blast" ||

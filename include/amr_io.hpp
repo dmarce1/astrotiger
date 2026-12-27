@@ -11,6 +11,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -30,6 +31,7 @@
 #include "options.hpp"
 #include "pending_output.hpp"
 #include "silo_output.hpp"
+#include "species.hpp"
 
 namespace amr {
 
@@ -44,6 +46,14 @@ namespace detail {
 
     template <typename Mesh>
     concept MagneticHierarchy = requires { typename Mesh::Potential; };
+
+    inline int speciesCount(auto const& mesh) {
+        if constexpr (requires { mesh.speciesCount(); }) {
+            return mesh.speciesCount();
+        } else {
+            return 0;
+        }
+    }
 
 }    // namespace detail
 
@@ -78,11 +88,16 @@ void output(
     auto const directory = [](size_t p) { return "/patch" + std::to_string(p); };
     auto const names = Hierarchy::State::getFieldNames();
     constexpr int modes = kModeSize<D, Hierarchy::order>;
+    int const speciesCount = detail::speciesCount(mesh);
     auto const variables = [&](auto&& write) {
         for (size_t f = 0; f < names.size(); ++f) {
             for (int m = 0; m < modes; ++m) {
-                write(names[f] + "_" + std::to_string(m), f, m);
+                write(names[f] + "_" + std::to_string(m), f, m, -1);
             }
+        }
+        // Partial densities are cell means and scale like total density.
+        for (int s = 0; s < speciesCount; ++s) {
+            write("rho_species_" + std::to_string(s), D, 0, s);
         }
     };
     std::optional<AmrFrame> frame;
@@ -147,9 +162,17 @@ void output(
         check(DBPutQuadmesh(file.get(), "mesh", nullptr, coordinates.data(), nodes.data(), D,
             DB_DOUBLE, frame ? DB_NONCOLLINEAR : DB_COLLINEAR, options.get()));
         auto const& state = mesh.state(p);
-        variables([&](std::string const& name, size_t f, int m) {
-            size_t const count = region.box.volume();
-            auto const* values = output_detail::modeData(state[f][m], count);
+        size_t const count = region.box.volume();
+        std::span<double const> partial;
+        if constexpr (requires { mesh.species(p); }) {
+            partial = mesh.species(p);
+            if (partial.size() != count * speciesCount) {
+                throw std::runtime_error("Invalid AMR species storage in " + filename);
+            }
+        }
+        variables([&](std::string const& name, size_t f, int m, int s) {
+            auto const* values =
+                s < 0 ? output_detail::modeData(state[f][m], count) : partial.data() + s * count;
             if (frame && f < D) {
                 // Reuse a coordinate buffer after Silo consumes the mesh. All three
                 // source components must have the full patch extent before mixing.
@@ -193,8 +216,9 @@ void output(
     publish("mesh", frame ? DB_QUAD_CURV : DB_QUAD_RECT, DBPutMultimesh);
     char meshName[] = "mesh";
     check(DBAddOption(options.get(), DBOPT_MMESH_NAME, meshName));
-    variables(
-        [&](std::string const& name, size_t, int) { publish(name, DB_QUADVAR, DBPutMultivar); });
+    variables([&](std::string const& name, size_t, int, int) {
+        publish(name, DB_QUADVAR, DBPutMultivar);
+    });
     check(DBClose(file.release()));
     pending.publish(filename);
     visualization::recordFrame(
@@ -206,7 +230,7 @@ namespace detail {
     template <bool writing, typename Hierarchy>
     checkpoint::Step checkpointTransfer(Hierarchy& mesh, std::string const& filename,
         checkpoint::Step step, std::optional<double> finalTime,
-        std::optional<GravityCheckpoint> gravity) {
+        std::optional<GravityCheckpoint> gravity, std::optional<int> expected = std::nullopt) {
         constexpr int D = Hierarchy::dimensions;
         using Mesh = std::remove_const_t<Hierarchy>;
         using State = typename Hierarchy::State;
@@ -365,6 +389,11 @@ namespace detail {
                 require("pressure_switch", getOptions().hydro.dualEnergy.pressureSwitch);
                 require("update_switch", getOptions().hydro.dualEnergy.updateSwitch);
             }
+            int const nSpecies = expected.value_or(speciesCount(mesh));
+            if (nSpecies && !requires { mesh.species(0); }) {
+                throw std::invalid_argument("Species require a hydro mesh");
+            }
+            checkpoint::speciesMetadata<writing>(file, path, nSpecies, require);
             require("amr_threshold", getOptions().amr.threshold);
             require("regrid_interval", getOptions().amr.regridInterval);
             step.cycle = attribute("cycle", step.cycle);
@@ -521,10 +550,48 @@ namespace detail {
                     offset[1] += slab[1];
                 }
             }
+            std::vector<species::Block> composition;
+            if constexpr (requires { mesh.species(0); }) {
+                if (nSpecies) {
+                    // One hyperslab per patch across all species, with the same
+                    // flattened cell order as the fluid modes.
+                    hsize_t const dimensions[] = {hsize_t(nSpecies), total};
+                    H5::DataSpace const planes(2, dimensions);
+                    auto const data = dataset("species", type, planes);
+                    if constexpr (!writing) {
+                        composition.resize(count);
+                    }
+                    hsize_t start[] = {0, 0};
+                    for (int p = 0; p < count; ++p) {
+                        auto const& box = writing ? mesh.region(p).box : layout[p].box;
+                        hsize_t const slab[] = {hsize_t(nSpecies), hsize_t(box.volume())};
+                        H5::DataSpace const memory(2, slab);
+                        planes.selectHyperslab(H5S_SELECT_SET, slab, start);
+                        if constexpr (writing) {
+                            auto const patch = mesh.species(p);
+                            checkpoint::checkSpecies(
+                                patch, nSpecies, mesh.state(p).getDensity()[0], path);
+                            data.write(patch.data(), type, memory, planes);
+                        } else {
+                            auto& block = composition[p];
+                            block.resize(nSpecies, slab[1]);
+                            data.read(block.density.data(), type, memory, planes);
+                            checkpoint::checkSpecies(
+                                block.density, nSpecies, incoming[p].getDensity()[0], path);
+                        }
+                        start[1] += slab[1];
+                    }
+                }
+            }
             auto const finish = [&](auto &&...extra) {
                 file.close();
                 if constexpr (!writing) {
-                    mesh.restore(layout, incoming, advancing, std::forward<decltype(extra)>(extra)...);
+                    if constexpr (requires { mesh.species(0); }) {
+                        mesh.restore(layout, incoming, advancing, composition);
+                    } else {
+                        mesh.restore(
+                            layout, incoming, advancing, std::forward<decltype(extra)>(extra)...);
+                    }
                 }
             };
             if constexpr (mhd) {
@@ -618,8 +685,10 @@ void writeCheckpoint(Hierarchy const& mesh, std::string const& filename, int cyc
 template <typename Hierarchy>
 checkpoint::Step readCheckpoint(Hierarchy& mesh, std::string const& filename,
     std::optional<double> finalTime = std::nullopt,
-    std::optional<GravityCheckpoint> gravity = std::nullopt) {
-    return detail::checkpointTransfer<false>(mesh, filename, {}, finalTime, gravity);
+    std::optional<GravityCheckpoint> gravity = std::nullopt,
+    std::optional<int> expectedSpecies = std::nullopt) {
+    return detail::checkpointTransfer<false>(
+        mesh, filename, {}, finalTime, gravity, expectedSpecies);
 }
 
 }    // namespace amr

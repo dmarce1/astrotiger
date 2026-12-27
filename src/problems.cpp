@@ -259,6 +259,10 @@ void run(Options const& options) {
         throw std::invalid_argument(
             "Nonzero grid.omega requires a 3D AMR problem on the unit cube (sod_3d or sedov_3d)");
     }
+    if (options.hydro.species &&
+        (name == "gravity" || name == "dark_matter" || options.amr.distributed)) {
+        throw std::invalid_argument("hydro.species requires local hydrodynamics");
+    }
     if (name == "dark_matter") {
         if (options.gravity.darkMatter) {
             throw std::invalid_argument("gravity.darkMatter requires an AMR gas problem");
@@ -375,6 +379,9 @@ void run(Options const& options) {
         if (name != key && !alias) {
             continue;
         }
+        if (options.hydro.species && !gravity && p.solve != runHydro) {
+            throw std::invalid_argument("hydro.species is unavailable for " + name);
+        }
         bool const srhd = p.supportsSRHD && options.run.mode == "srhd";
         if (p.solve == runHydro && adaptive && options.grid.boxLength != 1) {
             throw std::invalid_argument("Patch hydrodynamics requires a unit domain");
@@ -442,6 +449,9 @@ void run(Options const& options) {
         std::printf("problem=%s final_time=%.12g width=%d order=%d integrator=%s\n", p.name,
             request.finalTime, request.width, request.order,
             spacetime ? "ader" : options.hydro.integrator.c_str());
+        if (options.hydro.species) {
+            std::printf("hydro.species=%d\n", options.hydro.species);
+        }
         if (srhd) {
             std::printf("mode=srhd hydro.gamma=%.12g c=1 hydro.srhdSolver=%s\n",
                 options.hydro.gamma, request.srhdSolver == RiemannSolver::hllc ? "hllc" : "hll");
