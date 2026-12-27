@@ -8,7 +8,8 @@ is allowed. The default is 32.
 The [five-way MrCharlie benchmark](docs/hybrid.md) compares all three BFP
 policies with float and double using matched buffer offsets and a warmup
 before every sample. Each build covers 112 width and operation pairs.
-Download the timings for [AVX2](docs/hybrid_avx2.csv),
+Each build ran first, second and third once. The [nine raw CSVs](docs/runs/)
+produce the three-run medians for [AVX2](docs/hybrid_avx2.csv),
 [256-bit AVX-512VL](docs/hybrid_avx512vl.csv) and [AVX-512](docs/hybrid.csv).
 The [earlier three-way comparison](docs/formats.md) also covers CUDA
 on MrCharlie and Queen Bee.

@@ -1,15 +1,14 @@
 # Five CPU formats on MrCharlie
 
-27 December 2026 · [AVX2](hybrid_avx2.csv) · [AVX-512VL, 256 bits](hybrid_avx512vl.csv) · [AVX-512, 512 bits](hybrid.csv) · [Benchmark](../bench/integer.cpp)
+27 December 2026 · [AVX2](hybrid_avx2.csv) · [AVX-512VL, 256 bits](hybrid_avx512vl.csv) · [AVX-512, 512 bits](hybrid.csv) · [Benchmark](../bench/integer.cpp) · [Nine runs](runs/)
 
-**With matching page offsets, float arithmetic took 0.26% longer with
-AVX-512VL than with AVX2.** Full-width AVX-512 had the lowest arithmetic
-mean for float and all three BFP formats. Hybrid BFP was fastest among
-the BFP formats at 1.4009 ns/value with AVX-512, about 19% less time than
-hybrid with either 256-bit build. Double was fastest with AVX-512VL,
-within 0.4% of AVX2.
+**Full-width AVX-512 had the lowest arithmetic time for float and each BFP
+format in all three rounds.** Hybrid BFP averaged 1.4012 ns/value on AVX-512.
+That saves 18.2% of the time taken by AVX2 and 18.9% of the time taken by
+AVX-512VL. For double, AVX-512VL had the lowest three-run mean, within 0.4%
+of AVX2.
 
-Times are **nanoseconds per value**. Lower is better. Each CSV has the same 112 width and operation pairs for all five formats. The three builds together cover 1,680 timings. Each cell is the median of ten warmed samples from one full invocation per build. The tables give geometric means of those cell medians with equal weight for each width and operation.
+Times are **nanoseconds per value**, with lower values better. Each of the three builds covers 112 width and operation pairs for five formats. Each run reports the median of ten warmed samples per cell. The three summary CSVs give the median of the three run medians for each of the 1,680 cells. Each summary table uses an equally weighted geometric mean of those cell medians unless labeled by run.
 
 ## Arithmetic across all eight widths
 
@@ -17,11 +16,11 @@ Ten arithmetic operations per width give 80 cases per format.
 
 | Format | AVX2 | AVX-512VL | AVX-512 |
 | --- | ---: | ---: | ---: |
-| Float | 0.1545 | 0.1549 | 0.1330 |
-| Double | 0.3296 | 0.3286 | 0.3397 |
-| Original BFP | 1.6386 | 1.8294 | 1.4313 |
-| Integer BFP | 3.9493 | 2.7836 | 2.2122 |
-| Hybrid BFP | 1.7260 | 1.7265 | 1.4009 |
+| Float | 0.1544 | 0.1546 | 0.1334 |
+| Double | 0.3294 | 0.3282 | 0.3390 |
+| Original BFP | 1.6363 | 1.8303 | 1.4337 |
+| Integer BFP | 3.9508 | 2.7732 | 2.1953 |
+| Hybrid BFP | 1.7122 | 1.7274 | 1.4012 |
 
 ## Block arithmetic
 
@@ -29,16 +28,17 @@ The 32 cases here cover elementwise addition, subtraction, multiplication and di
 
 | Format | AVX2 | AVX-512VL | AVX-512 |
 | --- | ---: | ---: | ---: |
-| Float | 0.1398 | 0.1408 | 0.1393 |
-| Double | 0.3152 | 0.3151 | 0.3202 |
-| Original BFP | 2.5542 | 2.4320 | 2.0196 |
-| Integer BFP | 4.1177 | 3.0324 | 2.4331 |
-| Hybrid BFP | 2.8692 | 2.1987 | 1.9146 |
+| Float | 0.1401 | 0.1401 | 0.1414 |
+| Double | 0.3150 | 0.3144 | 0.3187 |
+| Original BFP | 2.5456 | 2.4299 | 2.0232 |
+| Integer BFP | 4.1126 | 3.0183 | 2.4378 |
+| Hybrid BFP | 2.8569 | 2.2013 | 1.9096 |
 
-Across the four float block operations AVX-512VL took 0.76% longer than
-AVX2. The earlier large gap did not recur. For integer and hybrid BFP, the
-three shared kernels (add, subtract and multiply) agreed within 0.5% in
-each build when averaged over all 24 cases.
+AVX2 and AVX-512VL differ by just 0.03% for float block arithmetic
+and 0.12% across all float arithmetic. The earlier large slowdown did
+not recur. Across the 24 cases where integer and hybrid BFP share a
+kernel (add, subtract and multiply), their geometric means were within
+0.8% of each other in every build.
 
 ## Scalar arithmetic
 
@@ -46,11 +46,11 @@ The 48 cases here cover multiplication and division by a double, float or intege
 
 | Format | AVX2 | AVX-512VL | AVX-512 |
 | --- | ---: | ---: | ---: |
-| Float | 0.1652 | 0.1651 | 0.1290 |
-| Double | 0.3396 | 0.3378 | 0.3533 |
-| Original BFP | 1.2189 | 1.5131 | 1.1377 |
-| Integer BFP | 3.8408 | 2.6292 | 2.0762 |
-| Hybrid BFP | 1.2300 | 1.4695 | 1.1375 |
+| Float | 0.1647 | 0.1650 | 0.1283 |
+| Double | 0.3393 | 0.3377 | 0.3532 |
+| Original BFP | 1.2188 | 1.5153 | 1.1396 |
+| Integer BFP | 3.8465 | 2.6209 | 2.0472 |
+| Hybrid BFP | 1.2171 | 1.4696 | 1.1399 |
 
 ## Conversions
 
@@ -58,11 +58,11 @@ The 32 conversion cases cover packing and unpacking arrays of floats and doubles
 
 | Format | AVX2 | AVX-512VL | AVX-512 |
 | --- | ---: | ---: | ---: |
-| Float | 0.1165 | 0.1045 | 0.0708 |
-| Double | 0.1733 | 0.1719 | 0.1687 |
-| Original BFP | 0.6917 | 0.6837 | 0.6473 |
-| Integer BFP | 0.6935 | 0.6754 | 0.6314 |
-| Hybrid BFP | 0.7114 | 0.6737 | 0.6497 |
+| Float | 0.1165 | 0.1059 | 0.0716 |
+| Double | 0.1731 | 0.1720 | 0.1679 |
+| Original BFP | 0.6916 | 0.6843 | 0.6473 |
+| Integer BFP | 0.6977 | 0.6758 | 0.6315 |
+| Hybrid BFP | 0.7145 | 0.6742 | 0.6504 |
 
 ## What changed
 
@@ -114,40 +114,40 @@ long double reference after timing.
 
 | Width | Float | Double | Original BFP | Integer BFP | Hybrid BFP |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 0.1537 | 0.3297 | 8.8738 | 13.3612 | 8.4480 |
-| 3 | 0.1553 | 0.3302 | 5.0500 | 8.6959 | 4.7015 |
-| 7 | 0.1551 | 0.3295 | 2.5084 | 4.7631 | 2.5595 |
-| 16 | 0.1538 | 0.3301 | 1.1464 | 3.2224 | 1.2373 |
-| 32 | 0.1544 | 0.3317 | 0.8763 | 2.6248 | 0.9727 |
-| 37 | 0.1555 | 0.3283 | 0.9656 | 2.6883 | 1.0972 |
-| 64 | 0.1545 | 0.3301 | 0.6862 | 2.1475 | 0.7748 |
-| 100 | 0.1538 | 0.3273 | 0.6948 | 2.1898 | 0.7573 |
+| 1 | 0.1540 | 0.3305 | 8.8689 | 13.3629 | 8.4487 |
+| 3 | 0.1550 | 0.3296 | 5.0504 | 8.6985 | 4.6974 |
+| 7 | 0.1545 | 0.3297 | 2.5120 | 4.7656 | 2.5617 |
+| 16 | 0.1546 | 0.3297 | 1.1406 | 3.2303 | 1.2370 |
+| 32 | 0.1544 | 0.3295 | 0.8743 | 2.6242 | 0.9556 |
+| 37 | 0.1548 | 0.3283 | 0.9660 | 2.6606 | 1.0610 |
+| 64 | 0.1541 | 0.3296 | 0.6813 | 2.1733 | 0.7640 |
+| 100 | 0.1536 | 0.3280 | 0.6961 | 2.1863 | 0.7582 |
 
 ### AVX-512VL
 
 | Width | Float | Double | Original BFP | Integer BFP | Hybrid BFP |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 0.1549 | 0.3328 | 14.0950 | 12.8065 | 11.5279 |
-| 3 | 0.1549 | 0.3285 | 6.4603 | 8.4062 | 5.9025 |
-| 7 | 0.1552 | 0.3284 | 2.8797 | 4.0721 | 2.8436 |
-| 16 | 0.1544 | 0.3285 | 1.0530 | 2.2146 | 1.0707 |
-| 32 | 0.1555 | 0.3259 | 0.9407 | 1.6267 | 0.8225 |
-| 37 | 0.1556 | 0.3290 | 1.2058 | 1.6666 | 1.1680 |
-| 64 | 0.1551 | 0.3262 | 0.6323 | 1.2089 | 0.6391 |
-| 100 | 0.1538 | 0.3292 | 0.6335 | 1.1329 | 0.6207 |
+| 1 | 0.1548 | 0.3306 | 14.0941 | 12.7479 | 11.5262 |
+| 3 | 0.1548 | 0.3280 | 6.4610 | 8.4029 | 5.9030 |
+| 7 | 0.1546 | 0.3286 | 2.8826 | 4.0764 | 2.8440 |
+| 16 | 0.1537 | 0.3289 | 1.0560 | 2.2027 | 1.0691 |
+| 32 | 0.1551 | 0.3262 | 0.9417 | 1.6229 | 0.8240 |
+| 37 | 0.1551 | 0.3279 | 1.2092 | 1.6532 | 1.1754 |
+| 64 | 0.1547 | 0.3273 | 0.6296 | 1.1953 | 0.6396 |
+| 100 | 0.1538 | 0.3279 | 0.6338 | 1.1340 | 0.6186 |
 
 ### AVX-512
 
 | Width | Float | Double | Original BFP | Integer BFP | Hybrid BFP |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 0.1318 | 0.3391 | 8.8137 | 12.7154 | 8.4798 |
-| 3 | 0.1345 | 0.3400 | 5.0051 | 7.3252 | 4.6648 |
-| 7 | 0.1341 | 0.3411 | 2.9211 | 3.6300 | 2.8231 |
-| 16 | 0.1323 | 0.3383 | 0.9336 | 1.4438 | 0.9174 |
-| 32 | 0.1323 | 0.3384 | 0.6812 | 1.2937 | 0.6978 |
-| 37 | 0.1352 | 0.3395 | 0.7792 | 1.2969 | 0.7592 |
-| 64 | 0.1319 | 0.3384 | 0.5319 | 0.8292 | 0.5208 |
-| 100 | 0.1321 | 0.3427 | 0.5185 | 0.8446 | 0.5249 |
+| 1 | 0.1324 | 0.3412 | 8.8086 | 12.7505 | 8.4792 |
+| 3 | 0.1340 | 0.3383 | 5.0059 | 7.3255 | 4.6644 |
+| 7 | 0.1345 | 0.3397 | 2.9385 | 3.4839 | 2.8224 |
+| 16 | 0.1328 | 0.3371 | 0.9340 | 1.4480 | 0.9201 |
+| 32 | 0.1337 | 0.3378 | 0.6862 | 1.2928 | 0.6963 |
+| 37 | 0.1352 | 0.3376 | 0.7794 | 1.3022 | 0.7655 |
+| 64 | 0.1329 | 0.3381 | 0.5311 | 0.8054 | 0.5204 |
+| 100 | 0.1316 | 0.3421 | 0.5194 | 0.8444 | 0.5216 |
 
 ## Time by operation
 
@@ -157,58 +157,58 @@ All eight widths contribute to each row. The suffix gives the type of the scalar
 
 | Operation | Float | Double | Original BFP | Integer BFP | Hybrid BFP |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `pack_f32` | 0.0806 | 0.1925 | 1.2213 | 1.1762 | 1.2236 |
-| `pack_f64` | 0.1477 | 0.1762 | 1.8840 | 1.8798 | 1.8881 |
-| `unpack_f32` | 0.0805 | 0.1492 | 0.2323 | 0.2439 | 0.2590 |
-| `unpack_f64` | 0.1923 | 0.1783 | 0.4283 | 0.4288 | 0.4281 |
-| `mul_f64` | 0.2514 | 0.1837 | 1.2728 | 4.3693 | 1.2874 |
-| `div_f64` | 0.6289 | 0.6284 | 1.1697 | 5.6343 | 1.1740 |
-| `mul_f32` | 0.0577 | 0.1832 | 1.2671 | 2.3896 | 1.2858 |
-| `div_f32` | 0.1968 | 0.6284 | 1.1736 | 6.0990 | 1.1870 |
-| `mul_i32` | 0.0576 | 0.1836 | 1.2675 | 2.0715 | 1.2835 |
-| `div_i32` | 0.1967 | 0.6285 | 1.1686 | 4.3195 | 1.1695 |
-| `add_block` | 0.1253 | 0.2505 | 2.5669 | 2.9830 | 2.9834 |
-| `sub_block` | 0.1245 | 0.2497 | 2.5614 | 3.0723 | 3.0846 |
-| `mul_block` | 0.1244 | 0.2512 | 2.3103 | 2.6317 | 2.6290 |
-| `div_block` | 0.1967 | 0.6284 | 2.8021 | 11.9197 | 2.8010 |
+| `pack_f32` | 0.0805 | 0.1928 | 1.2202 | 1.1813 | 1.2226 |
+| `pack_f64` | 0.1478 | 0.1768 | 1.8772 | 1.8803 | 1.8850 |
+| `unpack_f32` | 0.0804 | 0.1482 | 0.2333 | 0.2481 | 0.2636 |
+| `unpack_f64` | 0.1922 | 0.1777 | 0.4281 | 0.4299 | 0.4289 |
+| `mul_f64` | 0.2507 | 0.1835 | 1.2702 | 4.3894 | 1.2685 |
+| `div_f64` | 0.6289 | 0.6284 | 1.1731 | 5.6423 | 1.1666 |
+| `mul_f32` | 0.0572 | 0.1829 | 1.2688 | 2.3900 | 1.2699 |
+| `div_f32` | 0.1967 | 0.6283 | 1.1733 | 6.1011 | 1.1734 |
+| `mul_i32` | 0.0571 | 0.1833 | 1.2663 | 2.0739 | 1.2699 |
+| `div_i32` | 0.1967 | 0.6284 | 1.1668 | 4.3246 | 1.1610 |
+| `add_block` | 0.1256 | 0.2505 | 2.5619 | 2.9852 | 2.9764 |
+| `sub_block` | 0.1248 | 0.2497 | 2.5494 | 3.0674 | 3.0656 |
+| `mul_block` | 0.1250 | 0.2504 | 2.2931 | 2.6218 | 2.6143 |
+| `div_block` | 0.1967 | 0.6284 | 2.8040 | 11.9153 | 2.7925 |
 
 ### AVX-512VL
 
 | Operation | Float | Double | Original BFP | Integer BFP | Hybrid BFP |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `pack_f32` | 0.0806 | 0.1920 | 1.3905 | 1.3507 | 1.3950 |
-| `pack_f64` | 0.1468 | 0.1758 | 1.6781 | 1.6485 | 1.6831 |
-| `unpack_f32` | 0.0523 | 0.1475 | 0.2591 | 0.2594 | 0.2398 |
-| `unpack_f64` | 0.1928 | 0.1753 | 0.3614 | 0.3603 | 0.3660 |
-| `mul_f64` | 0.2518 | 0.1820 | 1.6554 | 2.6578 | 1.5179 |
-| `div_f64` | 0.6289 | 0.6284 | 1.4241 | 3.8903 | 1.4270 |
-| `mul_f32` | 0.0576 | 0.1812 | 1.6504 | 1.7198 | 1.5092 |
-| `div_f32` | 0.1967 | 0.6283 | 1.4254 | 4.3274 | 1.4255 |
-| `mul_i32` | 0.0574 | 0.1816 | 1.5125 | 1.6491 | 1.5105 |
-| `div_i32` | 0.1967 | 0.6284 | 1.4308 | 2.6031 | 1.4306 |
-| `add_block` | 0.1263 | 0.2521 | 2.3881 | 2.1328 | 2.1254 |
-| `sub_block` | 0.1256 | 0.2506 | 2.3852 | 2.1581 | 2.1534 |
-| `mul_block` | 0.1260 | 0.2485 | 2.2096 | 1.8509 | 1.8347 |
-| `div_block` | 0.1967 | 0.6284 | 2.7796 | 9.9248 | 2.7834 |
+| `pack_f32` | 0.0806 | 0.1929 | 1.3915 | 1.3510 | 1.3948 |
+| `pack_f64` | 0.1471 | 0.1752 | 1.6851 | 1.6444 | 1.6886 |
+| `unpack_f32` | 0.0551 | 0.1472 | 0.2585 | 0.2605 | 0.2395 |
+| `unpack_f64` | 0.1925 | 0.1759 | 0.3617 | 0.3604 | 0.3664 |
+| `mul_f64` | 0.2521 | 0.1817 | 1.6574 | 2.6542 | 1.5182 |
+| `div_f64` | 0.6288 | 0.6284 | 1.4263 | 3.8830 | 1.4291 |
+| `mul_f32` | 0.0574 | 0.1814 | 1.6536 | 1.7160 | 1.5106 |
+| `div_f32` | 0.1967 | 0.6283 | 1.4269 | 4.3141 | 1.4208 |
+| `mul_i32` | 0.0574 | 0.1813 | 1.5144 | 1.6389 | 1.5111 |
+| `div_i32` | 0.1967 | 0.6284 | 1.4328 | 2.5920 | 1.4316 |
+| `add_block` | 0.1256 | 0.2502 | 2.3886 | 2.1241 | 2.1281 |
+| `sub_block` | 0.1250 | 0.2500 | 2.3784 | 2.1487 | 2.1523 |
+| `mul_block` | 0.1247 | 0.2487 | 2.2071 | 1.8357 | 1.8404 |
+| `div_block` | 0.1967 | 0.6284 | 2.7803 | 9.9062 | 2.7856 |
 
 ### AVX-512
 
 | Operation | Float | Double | Original BFP | Integer BFP | Hybrid BFP |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `pack_f32` | 0.0337 | 0.1838 | 1.1506 | 1.1221 | 1.1507 |
-| `pack_f64` | 0.1354 | 0.1807 | 1.4573 | 1.4327 | 1.4600 |
-| `unpack_f32` | 0.0305 | 0.1358 | 0.2411 | 0.2489 | 0.2409 |
-| `unpack_f64` | 0.1808 | 0.1797 | 0.4344 | 0.3971 | 0.4401 |
-| `mul_f64` | 0.1386 | 0.1926 | 1.1833 | 2.2709 | 1.1867 |
-| `div_f64` | 0.6498 | 0.6492 | 1.1010 | 2.7052 | 1.0919 |
-| `mul_f32` | 0.0352 | 0.1918 | 1.1829 | 1.5565 | 1.1838 |
-| `div_f32` | 0.2036 | 0.6491 | 1.0824 | 2.6960 | 1.0776 |
-| `mul_i32` | 0.0351 | 0.1925 | 1.1793 | 1.4063 | 1.1884 |
-| `div_i32` | 0.2035 | 0.6490 | 1.1022 | 2.2095 | 1.1031 |
-| `add_block` | 0.1228 | 0.2538 | 1.9648 | 1.8150 | 1.8122 |
-| `sub_block` | 0.1225 | 0.2530 | 1.9561 | 1.8348 | 1.8323 |
-| `mul_block` | 0.1229 | 0.2524 | 1.7172 | 1.6235 | 1.6219 |
-| `div_block` | 0.2035 | 0.6490 | 2.5208 | 6.4823 | 2.4949 |
+| `pack_f32` | 0.0341 | 0.1840 | 1.1451 | 1.1167 | 1.1448 |
+| `pack_f64` | 0.1352 | 0.1794 | 1.4489 | 1.4289 | 1.4640 |
+| `unpack_f32` | 0.0311 | 0.1342 | 0.2406 | 0.2478 | 0.2406 |
+| `unpack_f64` | 0.1829 | 0.1793 | 0.4396 | 0.4021 | 0.4439 |
+| `mul_f64` | 0.1364 | 0.1927 | 1.1865 | 2.2564 | 1.1870 |
+| `div_f64` | 0.6497 | 0.6490 | 1.1021 | 2.6944 | 1.0951 |
+| `mul_f32` | 0.0351 | 0.1924 | 1.1829 | 1.4692 | 1.1895 |
+| `div_f32` | 0.2035 | 0.6490 | 1.0855 | 2.6865 | 1.0823 |
+| `mul_i32` | 0.0346 | 0.1916 | 1.1807 | 1.3943 | 1.1885 |
+| `div_i32` | 0.2035 | 0.6489 | 1.1049 | 2.2003 | 1.1029 |
+| `add_block` | 0.1263 | 0.2514 | 1.9716 | 1.8156 | 1.8029 |
+| `sub_block` | 0.1245 | 0.2519 | 1.9629 | 1.8364 | 1.8284 |
+| `mul_block` | 0.1250 | 0.2511 | 1.7171 | 1.6347 | 1.6165 |
+| `div_block` | 0.2035 | 0.6490 | 2.5215 | 6.4800 | 2.4953 |
 
 ## Which kernels run
 
@@ -239,29 +239,38 @@ division and scalar operations. The original type remains the default.
 
 ## Run order and machine activity
 
-Each row summarizes the 80 arithmetic cases from one invocation. Busy percentages include kernel time and count I/O wait as non-idle. The three builds ran in the order shown. The [median script](../bench/median.py) checks the complete set of cases and rejects duplicate, nonfinite and nonpositive measurements.
+Each build ran first, second and third once on CPU 18. Round 1 is the [original aligned measurement](https://github.com/dmarce1/bfp/tree/beeb9fa309040e9e528f20b765bcc6d653161ac1/docs). The two additional rounds used the same executables, verified against the SHA-256 values below. The [median script](../bench/median.py) rejects incomplete or duplicate cases and nonfinite or nonpositive timings.
 
-| Round and build | Host busy | Sibling busy | Float | Double | Original BFP | Integer BFP | Hybrid BFP |
+Each row links to one raw CSV and summarizes its 80 arithmetic cases. The first two numbers in each link give the round and position. Host and sibling activity include kernel time and count I/O wait as non-idle.
+
+| Round, position and build | Host busy | Sibling busy | Float | Double | Original BFP | Integer BFP | Hybrid BFP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| [1 · AVX2](hybrid_avx2.csv) | 2.3% | 0.04% | 0.1545 | 0.3296 | 1.6386 | 3.9493 | 1.7260 |
-| [1 · AVX-512VL](hybrid_avx512vl.csv) | 2.3% | 0.04% | 0.1549 | 0.3286 | 1.8294 | 2.7836 | 1.7265 |
-| [1 · AVX-512](hybrid.csv) | 2.4% | 0.02% | 0.1330 | 0.3397 | 1.4313 | 2.2122 | 1.4009 |
+| [1.1 · AVX2](runs/avx2_1.csv) | 2.3% | 0.04% | 0.1545 | 0.3296 | 1.6386 | 3.9493 | 1.7260 |
+| [1.2 · AVX-512VL](runs/vl_1.csv) | 2.3% | 0.04% | 0.1549 | 0.3286 | 1.8294 | 2.7836 | 1.7265 |
+| [1.3 · AVX-512](runs/avx512_1.csv) | 2.4% | 0.02% | 0.1330 | 0.3397 | 1.4313 | 2.2122 | 1.4009 |
+| [2.1 · AVX-512VL](runs/vl_2.csv) | 2.3% | 0.04% | 0.1547 | 0.3291 | 1.8280 | 2.7682 | 1.7252 |
+| [2.2 · AVX-512](runs/avx512_2.csv) | 2.3% | 0.06% | 0.1335 | 0.3370 | 1.4329 | 2.1984 | 1.4026 |
+| [2.3 · AVX2](runs/avx2_2.csv) | 2.3% | 0.08% | 0.1546 | 0.3282 | 1.6343 | 3.9485 | 1.7101 |
+| [3.1 · AVX-512](runs/avx512_3.csv) | 2.3% | 0.04% | 0.1348 | 0.3395 | 1.4367 | 2.1916 | 1.4002 |
+| [3.2 · AVX2](runs/avx2_3.csv) | 2.3% | 0.02% | 0.1540 | 0.3311 | 1.6432 | 3.9736 | 1.7203 |
+| [3.3 · AVX-512VL](runs/vl_3.csv) | 2.3% | 0.02% | 0.1537 | 0.3281 | 1.8294 | 2.7728 | 1.7266 |
 
-This was one coordinated round. Rotating the formats inside each run
-balances their order, but the three executables ran in a fixed sequence.
-Small differences may reflect run-to-run variation. The preceding runs
-also differed in host activity, so their timing changes cannot be
-attributed solely to alignment.
+The geometric mean for AVX-512 hybrid BFP arithmetic ranged from 1.4002 to
+1.4026 ns/value across the three rounds. The ordering of the two
+256-bit builds for float and double changed between rounds. Treat
+their small differences as inconclusive. The cyclic rotation balances
+position, but each build still follows the same predecessor whenever
+it runs second or third.
 
 ## Width 64 hardware counters
 
-The [standalone profiles](hybrid_counters.csv) cover all 150 arithmetic combinations at width 64. The table pairs the separate whole-process profiles for float block multiplication with the full benchmark timing. Event counts are per 1,000 output values. Each process includes initialization, 4,096 passes over 4,096 values and shutdown. Small nonzero counts can come from setup.
+The [standalone profiles](hybrid_counters.csv) were collected after round 1 only. They cover all 150 arithmetic combinations at width 64. The time column below is the three-run median for float block multiplication in the full benchmark. The three event columns are from the separate round 1 profiles, in counts per 1,000 output values. Each process includes initialization, 4,096 passes over 4,096 values and shutdown. Small nonzero counts can come from setup.
 
 | Build | ns/value | 4 KiB aliases | Split loads | Split stores |
 | --- | ---: | ---: | ---: | ---: |
 | AVX2 | 0.1247 | 0.7105 | 0.2003 | 0.0663 |
-| AVX-512VL | 0.1268 | 0.4313 | 0.2001 | 0.0662 |
-| AVX-512 | 0.1206 | 0.2009 | 0.1996 | 0.0663 |
+| AVX-512VL | 0.1265 | 0.4313 | 0.2001 | 0.0662 |
+| AVX-512 | 0.1239 | 0.2009 | 0.1996 | 0.0663 |
 
 All three float multiply profiles recorded fewer than one partial address
 alias per 1,000 values. Matching the base offsets still allows split
@@ -276,6 +285,15 @@ taskset -c 18 perf stat -e cycles:u,instructions:u,r0107:u,r41d0:u,r42d0:u \
 ```
 
 ## Reproduction
+
+To recompute the published medians from the raw CSVs without rerunning
+the benchmarks, use these commands from the repository root.
+
+```bash
+python3 bench/median.py docs/runs/avx2_{1,2,3}.csv | cmp - docs/hybrid_avx2.csv
+python3 bench/median.py docs/runs/vl_{1,2,3}.csv | cmp - docs/hybrid_avx512vl.csv
+python3 bench/median.py docs/runs/avx512_{1,2,3}.csv | cmp - docs/hybrid.csv
+```
 
 [Measured source](https://github.com/dmarce1/bfp/tree/58b5abac3139c3d4845b91afb4df70144733c45a)
 built on MrCharlie with GCC 13.3.0, C++17 and CMake Release (`-O3 -DNDEBUG`),
@@ -303,9 +321,15 @@ for isa in avx2 vl avx512; do
     ctest --test-dir "$dir" --output-on-failure
 done
 
+order=(avx2 vl avx512)
+for r in 1 2 3; do
+    for isa in "${order[@]}"; do
+        taskset -c "$cpu" "build/$isa/bfp_integer_bench" > "${isa}_$r.csv"
+    done
+    order=("${order[1]}" "${order[2]}" "${order[0]}")
+done
 for isa in avx2 vl avx512; do
-    taskset -c "$cpu" "build/$isa/bfp_integer_bench" > "${isa}_1.csv"
-    python3 bench/median.py "${isa}_1.csv" > "$isa.csv"
+    python3 bench/median.py "${isa}_"[123].csv > "$isa.csv"
 done
 ```
 
