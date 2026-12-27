@@ -50,6 +50,24 @@ FifthMoment gray::fitM4(M4 const& u, bool interior, double roundoff, bool slab) 
     double const energy = u[0];
     if (!(energy > 0 && std::isfinite(energy)))
         throw std::domain_error("Invalid M4 energy");
+    // Preserve the boundary identities in every DG direction, just as
+    // in closeM4Slab. Require the complete pole state, since the axial
+    // pressure alone can round to E for a slightly oblique beam.
+    if (!interior && (u[4] == energy || u[7] == energy || (u[4] == 0 && u[7] == 0))) {
+        int const d = u[4] == energy ? 0 : u[7] == energy ? 1 : 2;
+        double const h = u[1 + d];
+        M4 poles{energy};
+        poles[1 + d] = h;
+        if (d < 2) {
+            poles[4 + 3 * d] = poles[16 + 7 * d] = energy;
+            poles[9 + 5 * d] = h;
+        }
+        if (u == poles && std::abs(h) <= energy) {
+            FifthMoment result;
+            result.s[d == 0 ? 0 : d == 1 ? 15 : 20] = h;
+            return result;
+        }
+    }
     M4 target{1};
     bool reflectY = true, reflectZ = true;
     for (std::size_t i = 1; i < u.size(); ++i) {

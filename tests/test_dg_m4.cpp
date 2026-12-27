@@ -55,6 +55,23 @@ TEST(DgM4, CompactFluxMatchesTwoObliqueRaysOnAllAxes) {
     }
 }
 
+TEST(DgM4, CounterstreamingFluxIsExactAlongEachAxis) {
+    // z powers of degree two and above are omitted traces.
+    constexpr int axis[][5] = {{0, 1, 4, 9, 16}, {0, 2, 7, 14, 23}, {0, 3, -1, -1, -1}};
+    for (int d = 0; d < 3; ++d) {
+        M4State<double, 3> u{}, expected{};
+        for (int rank = 0; rank <= 4 && axis[d][rank] >= 0; ++rank) {
+            int const i = axis[d][rank];
+            u[i] = rank % 2 ? 29 : 100;
+            expected[i] = rank % 2 ? 100 : 29;
+        }
+        auto const s = radiation::closeM4(u);
+        EXPECT_EQ(s(d, d, d, d, d), 29);
+        EXPECT_EQ(radiation::m4Flux(u, s, d), expected);
+        EXPECT_EQ(u.flux(d), expected);
+    }
+}
+
 TEST(DgM4, PackedSlabChecksTheFourthMomentInEveryLane) {
     using V = std::experimental::fixed_size_simd<double, 4>;
     std::array const states{
