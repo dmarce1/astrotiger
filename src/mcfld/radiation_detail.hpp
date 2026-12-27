@@ -114,7 +114,7 @@ inline void applyExchange(Conserved& gas, Config const& config, VelocityVector c
 // Prescribed-velocity calculations record mechanical work separately.
 inline void exchange(Grid& grid, Config const& config, size_t cell, VelocityVector const& velocity,
     Energy energy, MomentumVector const& momentum, Diagnostics& diagnostics) {
-    applyExchange(grid.gas[cell], config, velocity, energy, momentum, grid.volume);
+    applyExchange(grid.gas[cell], config, velocity, energy, momentum, grid.cellVolume(cell));
     if (!config.hydro) {
         diagnostics.externalWork += radiation_frame::dot(velocity, momentum);
     }
@@ -154,9 +154,10 @@ inline bool admissibleProjection(Conserved const& gas, Config const& config,
 
 inline void placeInside(Packet& packet, Grid const& grid) {
     auto const ijk = grid.coordinates(packet.cell);
+    auto const width = grid.spacing(packet.cell);
     for (int axis = 0; axis < 3; ++axis) {
-        Length const lo = grid.lower[axis] + static_cast<double>(ijk[axis]) * grid.h[axis];
-        Length const hi = grid.lower[axis] + static_cast<double>(ijk[axis] + 1) * grid.h[axis];
+        Length const lo = grid.lower[axis] + static_cast<double>(ijk[axis]) * width[axis];
+        Length const hi = grid.lower[axis] + static_cast<double>(ijk[axis] + 1) * width[axis];
         packet.position[axis] =
             std::clamp(packet.position[axis], units::nextafter(lo, hi), units::nextafter(hi, lo));
     }
@@ -221,6 +222,15 @@ inline void placeStreaming(Packet& packet, Grid const& grid) {
     if (plane.signedDistance(packet.position) >= Length{}) {
         throw RetryRadiationStep("could not place embedded-face packet in its streaming fragment");
     }
+}
+
+// A coarse face may look into a mixture of packet and diffusion leaves.
+inline bool bordersTransport(Grid const& grid, size_t cell, int axis, int side) {
+    auto streaming = [&](int other) { return other >= 0 && !grid.diffusion[other]; };
+    if (!grid.mesh)
+        return streaming(grid.neighbor(cell, axis, side, grid.boundary));
+    auto const adjacent = grid.adjacent(cell, axis, side);
+    return std::any_of(adjacent.begin(), adjacent.end(), streaming);
 }
 
 }    // namespace mcfld::radiation_detail

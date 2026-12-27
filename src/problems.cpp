@@ -339,8 +339,9 @@ void run(Options const& options) {
         name == "mhd_rotor_3d" || name == "mhd_blast_3d" || name == "mhd_blast_axis_3d" ||
         name == "current_sheet_3d" || name == "orszag_tang_3d";
     bool const patchMHD = isMHD(name) && !mhdTube && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
-    bool const adaptive = patchMHD || volume || options.amr.levels > 0 ||
-        options.amr.layout == "octree";
+    // MCFLD has its own cell-centered octree and composite diffusion solve.
+    bool const adaptive = name != "mcfld" && (patchMHD || volume || options.amr.levels > 0 ||
+        options.amr.layout == "octree");
     bool const relativisticGas = name.starts_with("grhd_") || name.starts_with("grmhd_");
     bool const spacetime = name == "gauge_wave" || relativisticGas;
     if (relativisticGas && options.hydro.eos != "ideal") {

@@ -3,6 +3,9 @@
 #include <stdexcept>
 #include <utility>
 
+#ifdef ASTROTIGER_MCFLD_CUDA
+#include "mcfld/cuda_transport.hpp"
+#endif
 #include "radiation_detail.hpp"
 
 namespace mcfld {
@@ -36,7 +39,7 @@ namespace {
         Position const center = grid.center(cell);
         Vec3 offset{};
         for (int axis = 0; axis < 3; ++axis) {
-            offset[axis] = (packet.position[axis] - center[axis]) / grid.h[axis];
+            offset[axis] = (packet.position[axis] - center[axis]) / grid.spacing(cell)[axis];
         }
         auto const absorption = absorptionPolynomial(grid, config, cell);
         auto const scattering = scatteringPolynomial(grid, config, cell);
@@ -65,9 +68,10 @@ namespace {
                << packet.position[1].value() << ',' << packet.position[2].value()
                << ") cm; direction=(" << packet.direction[0] << ',' << packet.direction[1] << ','
                << packet.direction[2] << ")\n"
-               << "  Cell widths (x,y,z)=(" << grid.h[0].value() << ',' << grid.h[1].value() << ','
-               << grid.h[2].value() << ") cm; offset from center in cell widths=(" << offset[0]
-               << ',' << offset[1] << ',' << offset[2] << ")\n"
+               << "  Cell widths (x,y,z)=(" << grid.spacing(cell)[0].value() << ','
+               << grid.spacing(cell)[1].value() << ',' << grid.spacing(cell)[2].value()
+               << ") cm; offset from center in cell widths=(" << offset[0] << ',' << offset[1]
+               << ',' << offset[2] << ")\n"
                << "  Time: attempted substep=" << dt.value()
                << " s; packet started with=" << initial.remaining.value()
                << " s; advanced=" << (initial.remaining - packet.remaining).value()
@@ -82,9 +86,9 @@ namespace {
                << " cm^-1; scattering=" << effectiveScattering.value()
                << " cm^-1; Fleck factor=" << fleck << "; Doppler factor=" << doppler << '\n'
                << "  Cell mean optical depths (x,y,z)=("
-               << (absorption.mean + scattering.mean) * grid.h[0] << ','
-               << (absorption.mean + scattering.mean) * grid.h[1] << ','
-               << (absorption.mean + scattering.mean) * grid.h[2]
+               << (absorption.mean + scattering.mean) * grid.spacing(cell)[0] << ','
+               << (absorption.mean + scattering.mean) * grid.spacing(cell)[1] << ','
+               << (absorption.mean + scattering.mean) * grid.spacing(cell)[2]
                << "); diffusion threshold=" << config.diffusionThreshold << '\n'
                << "  Local scattering mean free path=";
         if (effectiveScattering > Extinction{}) {
@@ -163,6 +167,34 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
     if (packets.empty()) {
         return;
     }
+    auto commit = [&](auto const& tally) {
+        for (size_t cell = 0; cell < grid.size(); ++cell) {
+            exchange(grid, config_, cell, frameVelocity_[cell], tally.materialEnergy[cell],
+                tally.materialMomentum[cell], diagnostics);
+            double const fraction = config_.subcellInterface ? diffusionFraction(grid, cell) : 1.0;
+            if (fraction > 0.0) {
+                incoming[cell] += tally.incoming[cell] / (fraction * grid.cellVolume(cell));
+                incomingMoment[cell] +=
+                    tally.incomingMoment[cell] / (fraction * grid.cellVolume(cell));
+            }
+        }
+        diagnostics.escapedRadiation += tally.escaped;
+        diagnostics.mcToDiffusion += tally.converted;
+        diagnostics.crossings += tally.crossings;
+        diagnostics.interfaceUnderflowTerminations += tally.interfaceUnderflowTerminations;
+        diagnostics.interfaceAnalogTailEncounters += tally.interfaceAnalogTailEncounters;
+        diagnostics.interfaceAnalogTailConversions += tally.interfaceAnalogTailConversions;
+    };
+#ifdef ASTROTIGER_MCFLD_CUDA
+    if (config_.cuda) {
+        try {
+            commit(transportCuda(grid, config_, packets, fleck, frameVelocity_, dt));
+        } catch (CudaTransportRetry const& error) {
+            throw RetryRadiationStep(error.what());
+        }
+        return;
+    }
+#endif
     struct Tally {
         std::vector<Energy> materialEnergy, incoming, incomingMoment;
         std::vector<MomentumVector> materialMomentum;
@@ -207,14 +239,14 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
             Vec3 normalizedOffset{};
             Position const center = grid.center(cell);
             for (int d = 0; d < 3; ++d) {
-                normalizedOffset[d] = (packet.position[d] - center[d]) / grid.h[d];
+                normalizedOffset[d] = (packet.position[d] - center[d]) / grid.spacing(cell)[d];
             }
             auto const sigmaA =
                 opacity_transport::alongRay(absorptionPolynomial(grid, config_, cell),
-                    normalizedOffset, packet.direction, grid.h);
+                    normalizedOffset, packet.direction, grid.spacing(cell));
             auto const sigmaS =
                 opacity_transport::alongRay(scatteringPolynomial(grid, config_, cell),
-                    normalizedOffset, packet.direction, grid.h);
+                    normalizedOffset, packet.direction, grid.spacing(cell));
             opacity_transport::RayExtinction const absorption{
                 (doppler * fleck[cell]) * sigmaA.start, (doppler * fleck[cell]) * sigmaA.gradient};
             opacity_transport::RayExtinction const scattering{
@@ -228,8 +260,8 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
                     continue;
                 }
                 int const sign = packet.direction[d] > 0.0 ? 1 : -1;
-                Length const face =
-                    grid.lower[d] + static_cast<double>(ijk[d] + (sign > 0 ? 1 : 0)) * grid.h[d];
+                Length const face = grid.lower[d] +
+                    static_cast<double>(ijk[d] + (sign > 0 ? 1 : 0)) * grid.spacing(cell)[d];
                 Length const distance =
                     std::max(Length{}, (face - packet.position[d]) / packet.direction[d]);
                 if (distance < faceDistance) {
@@ -294,11 +326,10 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
             if (faceDistance <= collision && faceDistance <= censusDistance) {
                 ++tally.crossings;
                 int const next = embeddedHit ? static_cast<int>(cell) :
-                                               grid.neighbor(cell, axis, side, config_.boundary);
+                                               grid.across(cell, axis, side, packet.position);
                 Position targetPosition = packet.position;
                 if (!embeddedHit && next >= 0) {
-                    auto const targetCoordinates = grid.coordinates(static_cast<size_t>(next));
-                    if (targetCoordinates[axis] != ijk[axis] + side) {
+                    if (grid.wraps(cell, axis, side)) {
                         targetPosition[axis] =
                             grid.lower[axis] + (side > 0 ? Length{} : config_.length);
                     }
@@ -345,7 +376,7 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
                     interfaceNormal[axis] = -side;
                     auto interface = moving_interface::coefficients(frameVelocity_[target],
                         config_.lightSpeed, halfCellSigma(grid, config_, target, axis, -side),
-                        grid.h[axis], axis, -side);
+                        grid.spacing(target)[axis], axis, -side);
                     if (config_.subcellInterface) {
                         DiffusionFace const* selected = nullptr;
                         for (auto const& face : faces_[target]) {
@@ -458,8 +489,7 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
                     ++history.cellCrossings;
                     history.lastEvent = "cell crossing";
                     packet.cell = static_cast<size_t>(next);
-                    auto const nextIjk = grid.coordinates(packet.cell);
-                    if (nextIjk[axis] != ijk[axis] + side) {
+                    if (grid.wraps(cell, axis, side)) {
                         ++history.periodicWraps;
                         history.lastEvent = "periodic cell crossing";
                         packet.position[axis] =
@@ -499,21 +529,7 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
         }
     }
     packets.resize(survivors);
-    for (size_t cell = 0; cell < grid.size(); ++cell) {
-        exchange(grid, config_, cell, frameVelocity_[cell], tally.materialEnergy[cell],
-            tally.materialMomentum[cell], diagnostics);
-        double const fraction = config_.subcellInterface ? diffusionFraction(grid, cell) : 1.0;
-        if (fraction > 0.0) {
-            incoming[cell] += tally.incoming[cell] / (fraction * grid.volume);
-            incomingMoment[cell] += tally.incomingMoment[cell] / (fraction * grid.volume);
-        }
-    }
-    diagnostics.escapedRadiation += tally.escaped;
-    diagnostics.mcToDiffusion += tally.converted;
-    diagnostics.crossings += tally.crossings;
-    diagnostics.interfaceUnderflowTerminations += tally.interfaceUnderflowTerminations;
-    diagnostics.interfaceAnalogTailEncounters += tally.interfaceAnalogTailEncounters;
-    diagnostics.interfaceAnalogTailConversions += tally.interfaceAnalogTailConversions;
+    commit(tally);
 }
 
 }    // namespace mcfld

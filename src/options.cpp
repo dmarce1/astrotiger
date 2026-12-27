@@ -229,6 +229,8 @@ bool processOptions(int argc, char* argv[]) {
     mcfld.add_options()
         ("mcfld.packetsPerCell", withDefault(mc.packetsPerCell), "packets per cell or source sample")
         ("mcfld.maxPackets", withDefault(mc.maxPackets), "maximum packets in one census or trial")
+        ("mcfld.cuda", withDefault(mc.cuda), "force CUDA packet transport and diffusion for MCFLD")
+        ("mcfld.maxCells", withDefault(mc.maxCells), "maximum MCFLD octree leaves")
         ("mcfld.seed", withDefault(mc.seed), "packet random seed")
         ("mcfld.diffusionThreshold", withDefault(mc.diffusionThreshold),
             "minimum cell optical depth for hybrid diffusion (>=3)")
@@ -276,6 +278,16 @@ bool processOptions(int argc, char* argv[]) {
     po::notify(values);
     if (opts.run.problem == "mcfld") {
         bool const sphere = opts.run.mode == "sphere";
+        if (opts.amr.levels) {
+            if ((!values["amr.layout"].defaulted() && opts.amr.layout != "octree") ||
+                (!values["amr.blockSize"].defaulted() && opts.amr.blockSize != 1) ||
+                opts.amr.subcycle || opts.amr.distributed) {
+                throw std::invalid_argument(
+                    "MCFLD requires synchronized, single-locality octree AMR with one cell per leaf");
+            }
+            opts.amr.layout = "octree";
+            opts.amr.blockSize = 1;
+        }
         if (values["grid.boxLength"].defaulted()) {
             opts.grid.boxLength = sphere ? 1.e10 : 100.;
         }

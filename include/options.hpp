@@ -177,6 +177,9 @@ struct Options {
         std::string transport = "hybrid";
         std::string boundary = "reflecting";
 
+        bool cuda = false;
+        std::size_t maxCells = 524288;
+
         bool operator==(Mcfld const&) const = default;
     } mcfld;
 
@@ -215,6 +218,7 @@ struct Options {
         ar & mcfld.packetsPerCell & mcfld.maxPackets & mcfld.seed;
         ar & mcfld.diffusionThreshold & mcfld.subcellInterface;
         ar & mcfld.hydro & mcfld.velocityX & mcfld.transport & mcfld.boundary;
+        ar & mcfld.cuda & mcfld.maxCells;
     }
 };
 

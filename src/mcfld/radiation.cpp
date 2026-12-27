@@ -48,7 +48,7 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
         // External radiation is not drawn from the gas thermal reservoir.
         // It enters the diffusion right-hand side or time-sampled IMC volume sources.
         if (sourceEnergy > Energy{}) {
-            emission[cell] += sourceEnergy * sourceWeights_[cell] / grid.volume;
+            emission[cell] += sourceEnergy * sourceWeights_[cell] / grid.cellVolume(cell);
         }
     }
     bool const hasDiffusion = std::any_of(
@@ -76,10 +76,11 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
                 size_t const first = packets_.size();
                 if (config_.subcellInterface) {
                     populateRegion(packets_, trial, cell, streamingPolyhedron(trial, cell),
-                        streamingFraction * emission[cell] * trial.volume, dt, true, 7 * step_ + 2);
-                } else {
-                    populateCell(packets_, trial, cell, emission[cell] * trial.volume, dt, true,
+                        streamingFraction * emission[cell] * trial.cellVolume(cell), dt, true,
                         7 * step_ + 2);
+                } else {
+                    populateCell(packets_, trial, cell, emission[cell] * trial.cellVolume(cell), dt,
+                        true, 7 * step_ + 2);
                 }
                 Energy labEnergy = Energy{};
                 MomentumVector momentum{};
@@ -90,9 +91,10 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
                         momentum[d] -= packet.energy * packet.direction[d] / config_.lightSpeed;
                     }
                 }
-                Energy const totalComoving = streamingFraction * emission[cell] * trial.volume;
+                Energy const totalComoving =
+                    streamingFraction * emission[cell] * trial.cellVolume(cell);
                 Energy const thermalComoving =
-                    streamingFraction * thermalEmission[cell] * trial.volume;
+                    streamingFraction * thermalEmission[cell] * trial.cellVolume(cell);
                 double const thermalFraction = totalComoving > Energy{} ?
                     static_cast<double>(thermalComoving / totalComoving) :
                     0.0;
@@ -195,14 +197,13 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
                 } else if (initial.diffusion[cell]) {
                     for (int axis = 0; axis < 3; ++axis) {
                         for (int side : {-1, 1}) {
-                            int const other = initial.neighbor(cell, axis, side, config_.boundary);
-                            if (other < 0 || initial.diffusion[static_cast<size_t>(other)]) {
+                            if (!bordersTransport(initial, cell, axis, side)) {
                                 continue;
                             }
                             auto const face =
                                 moving_interface::coefficients(nextFrame[cell], config_.lightSpeed,
                                     halfCellSigma(initial, config_, cell, axis, side),
-                                    initial.h[axis], axis, side);
+                                    initial.spacing(cell)[axis], axis, side);
                             if (!(face.acceptance >= 0.0 && face.acceptance <= 1.0)) {
                                 throw RetryRadiationStep(
                                     "midpoint moving diffusion interface is not admissible");

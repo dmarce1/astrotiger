@@ -3,6 +3,9 @@
 #include <stdexcept>
 #include <utility>
 
+#ifdef ASTROTIGER_MCFLD_CUDA
+#include "mcfld/cuda_transport.hpp"
+#endif
 #include "radiation_detail.hpp"
 
 namespace mcfld {
@@ -27,8 +30,8 @@ void Radiation::populateCell(std::vector<Packet>& destination, Grid const& grid,
             energy / static_cast<double>(config_.packetsPerCell);
         remainingEnergy -= packet.energy;
         for (int axis = 0; axis < 3; ++axis) {
-            packet.position[axis] =
-                grid.lower[axis] + (ijk[axis] + uniform(packet.randomState)) * grid.h[axis];
+            packet.position[axis] = grid.lower[axis] +
+                (ijk[axis] + uniform(packet.randomState)) * grid.spacing(cell)[axis];
         }
         Vec3 comovingDirection = isotropic(packet.randomState);
         if (!volumeSource && config_.packetsPerCell % 2 == 0) {
@@ -326,7 +329,8 @@ void Radiation::classify(Grid& grid, Diagnostics* diagnostics) {
         grid.diffusion[cell] =
             static_cast<unsigned char>(config_.mode == RadiationMode::diffusion ||
                 (config_.mode == RadiationMode::hybrid &&
-                    sigmaTotal(grid, config_, cell) * h >= config_.diffusionThreshold));
+                    sigmaTotal(grid, config_, cell) * (grid.mesh ? grid.spacing(cell)[0] : h) >=
+                        config_.diffusionThreshold));
     }
     // Reserve the full gas impulse's kinetic work from the new diffusion
     // reservoir. The diffusion-order model omits radiation inertia; retaining
@@ -352,7 +356,7 @@ void Radiation::classify(Grid& grid, Diagnostics* diagnostics) {
         if (config_.hydro) {
             projectedEnergy[cell] +=
                 radiation_frame::dot(projectedMomentum[cell], projectedMomentum[cell]) /
-                (2.0 * grid.gas[cell].density * grid.volume);
+                (2.0 * grid.gas[cell].density * grid.cellVolume(cell));
         }
         projectedRadiation[cell] -= projectedEnergy[cell];
     }
@@ -362,7 +366,7 @@ void Radiation::classify(Grid& grid, Diagnostics* diagnostics) {
         }
         if (!(projectedRadiation[cell] >= Energy{}) || !units::isfinite(projectedRadiation[cell]) ||
             !admissibleProjection(grid.gas[cell], config_, frameVelocity_[cell],
-                projectedEnergy[cell], projectedMomentum[cell], grid.volume)) {
+                projectedEnergy[cell], projectedMomentum[cell], grid.cellVolume(cell))) {
             if (config_.mode == RadiationMode::diffusion) {
                 throw std::runtime_error(
                     "radiation isotropization would make the material nonphysical");
@@ -387,13 +391,12 @@ void Radiation::classify(Grid& grid, Diagnostics* diagnostics) {
             bool admissible = true;
             for (int axis = 0; axis < 3; ++axis) {
                 for (int side : {-1, 1}) {
-                    int const other = grid.neighbor(cell, axis, side, config_.boundary);
-                    if (other < 0 || grid.diffusion[static_cast<size_t>(other)]) {
+                    if (!bordersTransport(grid, cell, axis, side)) {
                         continue;
                     }
                     auto const face = moving_interface::coefficients(frameVelocity_[cell],
                         config_.lightSpeed, halfCellSigma(grid, config_, cell, axis, side),
-                        grid.h[axis], axis, side);
+                        grid.spacing(cell)[axis], axis, side);
                     admissible = admissible && face.acceptance >= 0.0 && face.acceptance <= 1.0;
                 }
             }
@@ -417,7 +420,7 @@ void Radiation::classify(Grid& grid, Diagnostics* diagnostics) {
     // work has already been reserved from the diffusion energy above.
     for (size_t cell = 0; cell < grid.size(); ++cell) {
         if (!previous[cell] && grid.diffusion[cell]) {
-            grid.radiation[cell] = projectedRadiation[cell] / grid.volume;
+            grid.radiation[cell] = projectedRadiation[cell] / grid.cellVolume(cell);
             if (diagnostics) {
                 exchange(grid, config_, cell, frameVelocity_[cell], projectedEnergy[cell],
                     projectedMomentum[cell], *diagnostics);
@@ -430,7 +433,7 @@ void Radiation::classify(Grid& grid, Diagnostics* diagnostics) {
             continue;
         }
         size_t const first = packets_.size();
-        Energy const energy = grid.radiation[cell] * grid.volume;
+        Energy const energy = grid.radiation[cell] * grid.cellVolume(cell);
         populateCell(packets_, grid, cell, energy, Time{}, false, 7 * step_ + 1);
         if (diagnostics) {
             Energy labEnergy = Energy{};
@@ -443,13 +446,13 @@ void Radiation::classify(Grid& grid, Diagnostics* diagnostics) {
                 }
             }
             if (!admissibleProjection(grid.gas[cell], config_, frameVelocity_[cell],
-                    energy - labEnergy, momentum, grid.volume)) {
+                    energy - labEnergy, momentum, grid.cellVolume(cell))) {
                 // A sampled census can carry a finite net momentum. If its
                 // unmodified recoil exhausts the thermal reservoir, determine
                 // its amplitude from conserved energy and momentum while
                 // preserving the original material internal energy:
                 // E0 = s (L - u.P) + s^2 |P|^2/(2 M).
-                Mass const mass = grid.gas[cell].density * grid.volume;
+                Mass const mass = grid.gas[cell].density * grid.cellVolume(cell);
                 Energy const linear =
                     labEnergy + radiation_frame::dot(frameVelocity_[cell], momentum);
                 Momentum const momentumNorm = units::hypot(momentum[0], momentum[1], momentum[2]);
@@ -474,7 +477,7 @@ void Radiation::classify(Grid& grid, Diagnostics* diagnostics) {
                     }
                 }
                 if (!admissibleProjection(grid.gas[cell], config_, frameVelocity_[cell],
-                        energy - labEnergy, momentum, grid.volume)) {
+                        energy - labEnergy, momentum, grid.cellVolume(cell))) {
                     throw std::runtime_error(
                         "census recoil exceeds nonrelativistic material limits");
                 }
@@ -491,7 +494,11 @@ void Radiation::checkGrid(Grid const& grid) const {
     Length const low = config_.problem == "sphere" ? -0.5 * config_.length : Length{};
     if (config_.subcellInterface != !grid.diffusionRegion.empty() || grid.nx != config_.nx ||
         grid.ny != config_.ny || grid.nz != config_.nz ||
-        grid.size() != static_cast<size_t>(config_.nx) * config_.ny * config_.nz ||
+        bool(grid.mesh) != (config_.amrLevels > 0) ||
+        (grid.mesh && grid.boundary != config_.boundary) ||
+        grid.size() !=
+            (grid.mesh ? grid.mesh->leaves.size() :
+                         static_cast<size_t>(config_.nx) * config_.ny * config_.nz) ||
         grid.lower != Position{low, low, low} ||
         grid.h[0] != config_.length / static_cast<double>(grid.nx) ||
         grid.h[1] != config_.length / static_cast<double>(grid.ny) ||
@@ -508,27 +515,7 @@ void Radiation::checkBatch(std::vector<Packet> const& packets) const {
     }
 }
 
-void Radiation::initialize(Grid& grid, Diagnostics* diagnostics) {
-    checkGrid(grid);
-    for (auto const& gas : grid.gas) {
-        if (!(gas.density > Density{} && units::isfinite(gas.density))) {
-            throw std::invalid_argument("MCFLD requires positive finite density");
-        }
-    }
-    sourceWeights_.clear();
-    bool const equilibriumSphere = config_.problem == "sphere" && usesMaterialOpacity(config_);
-    if (equilibriumSphere) {
-        // Select the actual diffusion mask without creating a streaming census.
-        std::fill(grid.radiation.begin(), grid.radiation.end(), EnergyDensity{});
-    }
-    updateMaterialOpacity(grid, config_);
-    packets_.clear();
-    step_ = 0;
-    frameVelocity_.resize(grid.size());
-    for (size_t cell = 0; cell < grid.size(); ++cell) {
-        frameVelocity_[cell] = radiation_frame::velocity(grid.gas[cell]);
-        radiation_frame::lorentzFactor(frameVelocity_[cell], config_.lightSpeed);
-    }
+void Radiation::updateSource(Grid const& grid) {
     if (config_.problem == "sphere" && config_.sphereLuminosity > Power{}) {
         sourceWeights_.assign(grid.size(), 0.0);
         // Normalize the cell-centered Gaussian to a prescribed luminosity.
@@ -558,7 +545,8 @@ void Radiation::initialize(Grid& grid, Diagnostics* diagnostics) {
             if (squared <= radiusSquared) {
                 // Shifting all exponents equally preserves normalized weights
                 // and avoids underflow when the central profile is unresolved.
-                sourceWeights_[cell] = std::exp(-(squared - nearestSquared) / widthSquared);
+                sourceWeights_[cell] = std::exp(-(squared - nearestSquared) / widthSquared) *
+                    (grid.cellVolume(cell) / grid.volume);
                 sum += sourceWeights_[cell];
             }
         }
@@ -566,6 +554,35 @@ void Radiation::initialize(Grid& grid, Diagnostics* diagnostics) {
             weight /= sum;
         }
     }
+}
+
+void Radiation::initialize(Grid& grid, Diagnostics* diagnostics) {
+    checkGrid(grid);
+#ifdef ASTROTIGER_MCFLD_CUDA
+    if (config_.cuda && !cudaTransportAvailable()) {
+        throw std::runtime_error("MCFLD CUDA backend requested but no usable device is available");
+    }
+#endif
+    for (auto const& gas : grid.gas) {
+        if (!(gas.density > Density{} && units::isfinite(gas.density))) {
+            throw std::invalid_argument("MCFLD requires positive finite density");
+        }
+    }
+    sourceWeights_.clear();
+    bool const equilibriumSphere = config_.problem == "sphere" && usesMaterialOpacity(config_);
+    if (equilibriumSphere) {
+        // Select the actual diffusion mask without creating a streaming census.
+        std::fill(grid.radiation.begin(), grid.radiation.end(), EnergyDensity{});
+    }
+    updateMaterialOpacity(grid, config_);
+    packets_.clear();
+    step_ = 0;
+    frameVelocity_.resize(grid.size());
+    for (size_t cell = 0; cell < grid.size(); ++cell) {
+        frameVelocity_[cell] = radiation_frame::velocity(grid.gas[cell]);
+        radiation_frame::lorentzFactor(frameVelocity_[cell], config_.lightSpeed);
+    }
+    updateSource(grid);
     // Treat the supplied initial E as a grid field, then convert streaming cells.
     std::fill(grid.diffusion.begin(), grid.diffusion.end(), 1);
     if (config_.subcellInterface) {
@@ -591,7 +608,8 @@ void Radiation::initialize(Grid& grid, Diagnostics* diagnostics) {
         Length const h = *std::min_element(grid.h.begin(), grid.h.end());
         for (size_t cell = 0; cell < grid.size(); ++cell) {
             if (!grid.diffusion[cell] &&
-                sigmaTotal(grid, config_, cell) * h >= config_.diffusionThreshold) {
+                sigmaTotal(grid, config_, cell) * (grid.mesh ? grid.spacing(cell)[0] : h) >=
+                    config_.diffusionThreshold) {
                 ++diagnostics->interfaceFallbackCells;
             }
         }
@@ -629,7 +647,7 @@ void Radiation::updateCensus(Grid& grid) const {
         auto const velocity = radiation_frame::velocity(grid.gas[cell]);
         double const factor =
             radiation_frame::doppler(packet.direction, velocity, config_.lightSpeed);
-        auto const density = packet.energy / grid.volume;
+        auto const density = packet.energy / grid.cellVolume(cell);
         streaming[cell] += (factor * factor) * density;
         grid.radiationLab[cell] += density;
     }
