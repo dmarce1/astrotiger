@@ -122,6 +122,14 @@ struct Options {
 
     struct Hydro {
         std::string integrator = "rk";
+        std::string reconstruction = "modal";
+        bool weno() const {
+            return reconstruction == "weno";
+        }
+        void checkReconstruction() const {
+            if (reconstruction != "modal" && !weno())
+                throw std::invalid_argument("Expected reconstruction modal or weno");
+        }
         std::string eos = "ideal";
         struct Nucleus {
             double fraction;    // Mass fraction, fixed for this run.
@@ -257,6 +265,7 @@ struct Options {
         ar & amr.radiationCellsPerAxis & amr.radiationLevels & amr.radiationThreshold;
         ar & amr.regridInterval & amr.subcycle & amr.parallel & amr.distributed & amr.batchCycles;
         ar & amr.partition & amr.regridByFineStep;
+        ar & hydro.reconstruction;
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
         ar & hydro.sahaMixture;
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;

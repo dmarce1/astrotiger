@@ -782,6 +782,9 @@ contribution to mean momentum is $\sum_i m_i p_i/L^3$.
 
 ### Hydrodynamics
 
+Use [finite-volume WENO](WENO.md) with `--hydro.reconstruction=weno`.
+The default spatial discretization is modal DG.
+
 The default Newtonian mode uses the HLLC Euler solver with γ = 5/3. Sod places the
 two jumps at x = 1/4 and 3/4. The cylindrical Sedov blast follows
 [Bauer §6.6.3](https://www.imprs-hd.mpg.de/66114/thesis_bauer.pdf#page=140).

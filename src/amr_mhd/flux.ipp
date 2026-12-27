@@ -10,6 +10,15 @@ void MHD<D, N>::volume(Cell c, bool edgeOnly, int tick) {
     int const span = ader && !ct_ ? ticks(c.patch) : 1;
     double const s0 = ader ? fraction(c.patch, tick, span, 0) : 0;
     double const s1 = ader ? fraction(c.patch, tick, span, 1) : 0;
+    // FV needs only the GLM damping source or the CT electric field.
+    // The predictor still evolves the full local polynomial.
+    if (weno_ && !ct_) {
+        double psi = u_[c.patch][State::kPsi][0][c.index];
+        if constexpr (ader)
+            psi += 0.5 * (increment(c, State::kPsi, 0, s0) + increment(c, State::kPsi, 0, s1));
+        rhs_[c.patch][State::kPsi][0][c.index] -= span * State::kDamping * ch_ / h(c.patch) * psi;
+        return;
+    }
     auto const values = nodes(c, s0);
     Nodes other;
     if constexpr (ader) {
@@ -53,7 +62,7 @@ void MHD<D, N>::volume(Cell c, bool edgeOnly, int tick) {
                     simd_detail::storeNode(flux, q, u.flux(i, ch_));
                 }
             });
-            for (int f = 0; f < F; ++f)
+            for (int f = 0; !weno_ && f < F; ++f)
                 if (!staggered(f)) {
                     auto const v = dgAnalyzeDerivative<double, D, N, lobatto>(i, flux[f]);
                     for (int m = 0; m < int(v.size()); ++m)
@@ -197,6 +206,21 @@ void MHD<D, N>::applyFlux(Interface const &f, Face const &flux, Register *reg, d
         for (int n = 0; n < F; ++n)
             if (!staggered(n)) {
                 auto const modal = dgAnalyze<double, D - 1, N, lobatto>(flux[n]);
+                if (weno_) {
+                    // One face integral, scaled by the receiving cell's
+                    // volume. A mortar covers 1/2^(D-1) of a coarse face.
+                    double const amount = span * modal[0];
+                    constexpr double area = 1. / (1 << (D - 1));
+                    if (reg)
+                        (*reg)[n][0] += weight * modal[0];
+                    if (leftActive)
+                        rhs_[f.left.patch][n][0][f.left.index] -=
+                            amount * (delta > 0 ? area : 1.) / h(f.left.patch);
+                    if (rightActive)
+                        rhs_[f.right.patch][n][0][f.right.index] +=
+                            amount * (delta < 0 ? area : 1.) / h(f.right.patch);
+                    continue;
+                }
                 if (reg)
                     for (size_t m = 0; m < modal.size(); ++m)
                         (*reg)[n][m] += weight * modal[m];

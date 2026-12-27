@@ -1,0 +1,148 @@
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <filesystem>
+#include <numbers>
+#include <string>
+#include <type_traits>
+#include <valarray>
+
+#include <gtest/gtest.h>
+#include <unistd.h>
+
+#include "ader.hpp"
+#include "hydro_boundary.hpp"
+#include "hyper_subgrid.hpp"
+#include "options.hpp"
+#include "runge_kutta.hpp"
+#include "weno.hpp"
+
+namespace {
+
+struct WenoUniform : testing::Test {
+    std::string const saved = globalOptions.hydro.reconstruction;
+
+    void SetUp() override {
+        globalOptions.hydro.reconstruction = "weno";
+    }
+    void TearDown() override {
+        globalOptions.hydro.reconstruction = saved;
+    }
+};
+
+using Gas = EulerStateHLLC<double, 1>;
+
+Gas uniformContact(double rho) {
+    return Gas({0.5 * rho, rho, 1.5 + 0.125 * rho, Gas::entropyTracer(1.5)});
+}
+
+template <typename Method, int width, int order = 3, Degree degree = Degree::total>
+using UniformLine = HyperSubgrid<double, 1, width, order, Method, EulerStateHLLC, degree>;
+
+template <typename Method, int width>
+double translate() {
+    UniformLine<Method, width> grid;
+    constexpr double k = 2 * std::numbers::pi;
+    grid.initialize([](auto const& x) { return uniformContact(1 + 0.2 * std::sin(k * x[0])); });
+    auto const& u = grid.state();
+    double const mass = u.getDensity()[0].sum();
+    double const momentum = u[0][0].sum();
+    double const energy = u.getEnergy()[0].sum();
+    constexpr double dt = 0.08 / width;
+    for (int step = 0; step < width / 4; ++step) {
+        grid.beginStep();
+        if constexpr (std::is_same_v<Method, Ader>) {
+            grid.template aderStep<false>(dt);
+        } else {
+            for (int s = 0; s < Method::stageCount(); ++s)
+                grid.template subStep<false>(dt, s);
+            grid.template endStep<false>();
+        }
+    }
+    EXPECT_NEAR(u.getDensity()[0].sum(), mass, 2.e-12);
+    EXPECT_NEAR(u[0][0].sum(), momentum, 2.e-12);
+    EXPECT_NEAR(u.getEnergy()[0].sum(), energy, 2.e-12);
+    double error = 0;
+    auto const& rho = u.getDensity();
+    for (int i = 0; i < width; ++i) {
+        double const phase = k * ((i + 0.5) / width - 0.01);
+        double const exact = 1 + 0.2 * std::sin(phase) * std::sin(k / (2 * width)) / (k / (2 * width));
+        error += std::abs(exact - rho[0][i]);
+        auto const modes = weno::reconstruct<double, 1, 3>(
+            [&](auto const& offset) { return rho[0][(i + width + offset[0]) % width]; }, 1. / width);
+        for (int m = 1; m < 3; ++m)
+            EXPECT_NEAR(rho[m][i], modes[m], 1.e-14);
+    }
+    return error / width;
+}
+
+TEST_F(WenoUniform, TranslatePeriodicContact) {
+    auto const check = []<typename Method>() {
+        double const coarse = translate<Method, 32>();
+        double const fine = translate<Method, 64>();
+        EXPECT_GT(coarse, 6. * fine) << coarse << " vs " << fine;
+        EXPECT_LT(fine, 2.e-6);
+    };
+    check.template operator()<Rk3Stage3<double>>();
+    check.template operator()<Ader>();
+}
+
+TEST_F(WenoUniform, EveryRkStageUsesOnlyCurrentMeans) {
+    using RK = Rk3Stage3<double>;
+    constexpr int width = 11;
+    UniformLine<RK, width, 3, Degree::tensor> grid;
+    grid.initialize([](auto const& x) { return uniformContact(1 + 0.1 * x[0]); });
+    double const dt = grid.beginStep();
+    for (int s = 0; s < RK::stageCount(); ++s) {
+        auto& delta = grid.subStep(dt, s);
+        auto const& rho = grid.state().getDensity();
+        for (int i = 0; i < width; ++i) {
+            auto const modes = weno::reconstruct<double, 1, 3>(
+                [&](auto const& p) { return rho[0][(width + i + p[0]) % width]; }, 1. / width);
+            for (int m = 1; m < 3; ++m)
+                EXPECT_NEAR(rho[m][i], modes[m], 1.e-14);
+        }
+        delta[1][1] = 1.e6;
+    }
+    grid.endStep();
+    EXPECT_NEAR(grid.state().getDensity()[0].sum(), 1.05 * width, 1.e-13);
+}
+
+TEST_F(WenoUniform, ModalRestartRebuildsFromAveragesBeforeCfl) {
+    using Grid = UniformLine<Rk3Stage3<double>, 12>;
+    Grid original, replay, reference;
+    auto const init = [](auto const& x) { return uniformContact(1. + .1 * x[0]); };
+    globalOptions.hydro.reconstruction = "modal";
+    original.initialize(init);
+    std::filesystem::path const file = std::filesystem::path(testing::TempDir()) /
+        ("astrotiger_weno_" + std::to_string(getpid()) + ".h5");
+    original.writeCheckpoint(file, 7, .125);
+    globalOptions.hydro.reconstruction = "weno";
+    reference.initialize(init);
+    auto const step = replay.readCheckpoint(file, .25);
+    std::filesystem::remove(file);
+    EXPECT_EQ(step.cycle, 7);
+    EXPECT_EQ(step.time, .125);
+    auto const& ref = reference.state().getDensity();
+    auto const& rho = replay.state().getDensity();
+    EXPECT_NE(original.state().getDensity()[1][0], ref[1][0]);
+    for (int m = 0; m < 3; ++m)
+        EXPECT_EQ(std::abs(ref[m] - rho[m]).max(), 0.);
+    EXPECT_EQ(reference.beginStep(), replay.beginStep());
+}
+
+TEST_F(WenoUniform, ReflectingWallUsesNormalMomentumParity) {
+    HyperSubgrid<double, 2, 5, 3, Rk3Stage3<double>, EulerStateHLLC, Degree::total, void,
+        TransverseShocks<2>, HydroBoundary> grid;
+    grid.domain.reflectY = true;
+    grid.initialize([](auto const& x) {
+        double const v = 0.1 * x[1];
+        return EulerStateHLLC<double, 2>({0., v, 1., 1.5 + 0.5 * v * v, Gas::entropyTracer(1.5)});
+    });
+    EXPECT_NEAR(grid.state()[1][1][0], 0.01, 1.e-14);
+    EXPECT_NEAR(grid.state()[1][2][0], 0., 1.e-14);
+    grid.advanceHydro(0., 1.e-4);
+    EXPECT_NEAR(grid.state().getDensity()[0].sum(), 25., 1.e-13);
+}
+
+}    // namespace

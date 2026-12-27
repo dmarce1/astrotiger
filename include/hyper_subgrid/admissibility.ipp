@@ -61,8 +61,12 @@ private:
 
     void combineStages(int count, auto weight) {
         if constexpr (kSpecies && !kAder) {
-            if (species_.count > 1 && !species_.deviceStages && count == kRkStageCount)
-                species_.combine(count, weight);
+            if (species_.count > 1 && !species_.deviceStages && count == kRkStageCount) {
+                if (interiorWidth && getOptions().hydro.weno())
+                    weno::combineSpecies(species_, count, weight);
+                else
+                    species_.combine(count, weight);
+            }
         }
         if constexpr (kMHD) {
             if (ct_) {
@@ -73,7 +77,8 @@ private:
             if (ctField(field)) {
                 continue;
             }
-            for (int mode = 0; mode < kModeVolume; ++mode) {
+            int const modes = interiorWidth && getOptions().hydro.weno() ? 1 : kModeVolume;
+            for (int mode = 0; mode < modes; ++mode) {
                 forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
                     size_t const i = interior.flatten(point);
                     auto value = cell_simd::load<V>(nState_[field][mode], i);

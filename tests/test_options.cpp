@@ -35,6 +35,8 @@ TEST(Options, HpxRoundTrip) {
     sent.amr.radiationCellsPerAxis = 16;
     sent.amr.radiationLevels = 1;
     sent.amr.radiationThreshold = 0.04;
+    EXPECT_FALSE(sent.hydro.weno());
+    sent.hydro.reconstruction = "weno";
     sent.hydro.integrator = "ader";
     sent.hydro.eos = "helmholtz";
     sent.hydro.sahaMixture = {{0.75, 1, 1}, {0.25, 4, 2}};
@@ -155,6 +157,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.amr.subcycle, sent.amr.subcycle);
     EXPECT_EQ(received.amr.regridByFineStep, sent.amr.regridByFineStep);
     EXPECT_EQ(received.amr.partition, sent.amr.partition);
+    EXPECT_TRUE(received.hydro.weno());
     EXPECT_EQ(received.hydro.integrator, sent.hydro.integrator);
     EXPECT_EQ(received.hydro.eos, sent.hydro.eos);
     EXPECT_EQ(received.hydro.sahaMixture, sent.hydro.sahaMixture);

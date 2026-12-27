@@ -10,6 +10,7 @@
 #include <hpx/hpx_init.hpp>
 
 #include "hyper_subgrid.hpp"
+#include "options.hpp"
 #include "runge_kutta.hpp"
 #include "util.hpp"
 
@@ -20,6 +21,8 @@ constexpr int kCells = kWidth * kWidth;
 using Grid = HyperSubgrid<double, 2, kWidth, 3, RungeKutta<double, 3>::type, EulerStateHLLC>;
 
 int run(hpx::program_options::variables_map& options) {
+    globalOptions.hydro.reconstruction = options["reconstruction"].as<std::string>();
+    globalOptions.hydro.checkReconstruction();
     enableFPE();
     Grid grid;
     double dt = 0;
@@ -73,8 +76,11 @@ int run(hpx::program_options::variables_map& options) {
 
 int main(int argc, char* argv[]) {
     hpx::program_options::options_description options("Subgrid benchmark");
-    options.add_options()("dump", hpx::program_options::value<std::string>(),
-        "Write final doubles in field, mode, cell order");
+    options.add_options()
+        ("reconstruction", hpx::program_options::value<std::string>()->default_value("modal"),
+            "modal or weno")
+        ("dump", hpx::program_options::value<std::string>(),
+            "Write final doubles in field, mode, cell order");
     hpx::init_params params;
     params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=1048576"};
     params.desc_cmdline = options;

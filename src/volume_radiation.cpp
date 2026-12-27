@@ -522,8 +522,8 @@ void evolveP2(Run const &run, Box const &box, Solver &dg, Setup const *sphere) {
             gas[i] = fluid(sphere->initial(x[0], x[1], x[2]));
         }
     }
-    std::printf("space=P2 time_scheme=SSPRK3 modes=10 limited_cells=%lld dt_max=%.10g\n",
-        dg.reductions, step * ratio);
+    std::printf("space=%s time_scheme=SSPRK3 modes=%d limited_cells=%lld dt_max=%.10g\n",
+        Solver::evolvedModes == 1 ? "WENO3" : "P2", Solver::evolvedModes, dg.reductions, step * ratio);
     finish(run, box, u, steps, 0, net, ratio, sphere ? Point{-2, -2, -2} : Point{}, sphere, gas);
 }
 
@@ -532,15 +532,23 @@ void runP2(Run const &run, std::string_view name, int rank) {
     int const n = run.width;
     if (n % 2 || !getOptions().run.mode.empty())
         throw std::invalid_argument("P2 radiation needs even width and the symmetric default setup");
+    auto const evolve = [&]<class State>(Box const& box, Setup const* sphere) {
+        if (getOptions().hydro.weno()) {
+            p2::Stage<State, true> grid(box, sphere);
+            evolveP2<U>(run, box, grid, sphere);
+        } else {
+            p2::Stage<State> grid(box, sphere);
+            evolveP2<U>(run, box, grid, sphere);
+        }
+    };
     if (name == "crossing_beams") {
         Box const box({n, 4 * n, n}, {1, 4, 1});
-        p2::Stage<std::conditional_t<std::is_same_v<U, M1>, M1, p2::Pair>> dg(box, nullptr);
-        evolveP2<U>(run, box, dg, nullptr);
+        using Rays = std::conditional_t<std::is_same_v<U, M1>, M1, p2::Pair>;
+        evolve.template operator()<Rays>(box, nullptr);
     } else {
         Setup const p(name, rank, n);
         Box const box({n, n, n}, {4, 4, 4});
-        p2::Stage<U> dg(box, &p);
-        evolveP2<U>(run, box, dg, &p);
+        evolve.template operator()<U>(box, &p);
     }
 }
 
