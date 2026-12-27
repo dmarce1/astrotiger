@@ -302,19 +302,29 @@ void Composition::buildWeights() {
 // Build only for local Saha. Isotopes share an ionization ladder but
 // contribute different numbers of nuclei per unit mass. Repeated atoms
 // in a molecule each contribute once, using the mass of the molecule.
-Composition::Ionization Composition::ionization() const {
+Composition::Ionization Composition::ionization(bool separateDeuterium) const {
     Ionization map;
     for (std::size_t s = 0; s < size(); ++s) {
         auto const begin = map.weights.size();
         for (auto const& [x, particle] : (*this)[s]) {
             double const number = x / particle.mass();
-            auto const add = [&](int z) {
+            auto const add = [&](Nuclide atom) {
+                int const z = int(atom.Z);
                 if (z < 1 || z > 30)
                     invalid("local Saha requires nuclei from H through Zn");
-                auto const pos = std::find(map.charges.begin(), map.charges.end(), z);
-                auto const slot = std::size_t(pos - map.charges.begin());
-                if (pos == map.charges.end())
+                if (separateDeuterium && z == 1 && atom.A > 2)
+                    invalid("hydro.sahaDeuterium supports only H and D for Z=1");
+                // Separate slots avoid reconstructing trace D by subtraction.
+                bool const d = separateDeuterium && atom == D;
+                std::size_t slot = 0;
+                while (slot < map.charges.size() &&
+                    (map.charges[slot] != z || (slot == map.deuterium) != d))
+                    ++slot;
+                if (slot == map.charges.size()) {
+                    if (d)
+                        map.deuterium = slot;
                     map.charges.push_back(z);
+                }
                 for (auto i = begin; i < map.weights.size(); ++i) {
                     if (map.weights[i].element == slot) {
                         map.weights[i].number += number;
@@ -326,9 +336,9 @@ Composition::Ionization Composition::ionization() const {
             if (particle.formula_) {
                 for (auto atom : formulas[particle.formula_ - 1].atoms)
                     if (atom.Z)
-                        add(atom.Z);
+                        add(atom);
             } else {
-                add(particle.Z_);
+                add({particle.Z_, particle.A_});
             }
         }
     }
