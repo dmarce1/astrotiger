@@ -42,8 +42,9 @@ struct Layout {
     bool rate;
 };
 
+struct Model;
 using Callback = int (*)(void *, double *, double *, double *, std::size_t, double, double);
 int transform(Site const *sites, Local *local, double *bands, double *pairs,
-    Layout layout, double dt, Callback reaction, void *context);
+    Layout layout, double dt, Model const &model, Callback reaction, void *context);
 
 } // namespace grrad::gpu::collisions

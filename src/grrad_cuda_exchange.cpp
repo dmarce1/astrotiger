@@ -1,16 +1,49 @@
 #include <algorithm>
+#include <climits>
 #include <cmath>
+#include <numbers>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
 
+#include "compton_gas.hpp"
+#include "compton_quadrature.hpp"
+#include "constants.hpp"
 #include "grrad_cuda_exchange.hpp"
 #include "grrad_cuda_exchange_data.hpp"
+#include "grrad_cuda_kinetics.hpp"
+#include "kompaneets.hpp"
 
 namespace grrad::gpu {
 namespace collisions {
 namespace {
+
+template <std::size_t n>
+void quadrature(RuleNode (&out)[n]) {
+    using Rule = dg_detail::Rule<n, Quadrature::gaussLegendre>;
+    for (std::size_t i = 0; i < n; ++i) {
+        out[i] = {static_cast<double>(Rule::nodes[i]), static_cast<double>(Rule::weights[i])};
+    }
+}
+
+template <int rank>
+Table collisionTable() {
+    Table table{};
+    quadrature(table.gauss6);
+    quadrature(table.gauss8);
+    quadrature(table.gauss12);
+    for (int i = 0; i < 6; ++i) {
+        table.cosines[i] = std::cos((i + .5) * std::numbers::pi / 6);
+    }
+    auto const rays = radiation::angular::directions<rank>({}, false);
+    for (std::size_t i = 0; i < rays.size() / 2; ++i) {
+        auto const &r = rays[2 * i];
+        std::copy_n(r.lab.begin(), 3, table.axes[i]);
+        table.axes[i][3] = 2 * r.weight;
+    }
+    return table;
+}
 
 void fill(Site &site, auto const &cell) {
     std::copy_n(cell.geometry.begin(), 6, site.metric);
@@ -88,9 +121,11 @@ int gray(std::span<GasCell> cells, std::span<double> packed, Opacity const &op, 
 } // namespace
 
 int spectrum(std::span<Cell const> cells, std::span<double> packed, std::span<double> bins,
-    std::span<Cell> output, std::span<valencia::Conserved> gasRate, std::size_t groups,
-    int fields, bool rate, double dt, Reaction reaction, void *context) {
+    std::span<Cell> output, std::span<valencia::Conserved> gasRate,
+    std::span<radiation::FrequencyGroup const> frequencies, radiation::PairModel const &model,
+    double mu, double gamma, int fields, bool rate, double dt, Reaction reaction, void *context) {
     validate(dt);
+    auto const groups = frequencies.size();
     auto const n = cells.size();
     if ((rate ? gasRate.size() : output.size()) != n || fields < 4 || !groups ||
         (n == 0 ? !packed.empty() || !bins.empty() :
@@ -108,8 +143,43 @@ int spectrum(std::span<Cell const> cells, std::span<double> packed, std::span<do
     }
     std::vector<double> bands(packed.begin(), packed.end()), pairs(bins.begin(), bins.end());
     Layout const layout{n, packed.size() / n, bins.size() / n, fields, rate};
+    auto const counts = layout.abundances;
+    if (counts ? counts != model.bins() :
+            model.positronium || !model.gammas.empty() || model.cutoff != 0) {
+        throw std::invalid_argument("Invalid GR CUDA pair layout");
+    }
+    if (!(mu > 0 && std::isfinite(mu) && gamma > 1 && gamma <= 2)) {
+        throw std::invalid_argument("Invalid GR CUDA gas parameters");
+    }
+    bool const extended = model.positronium || model.cutoff != 0 || model.cooling ||
+        model.leptonTransport;
+    if (n > INT_MAX || groups > INT_MAX || counts > INT_MAX ||
+        groups * groups > std::size_t(INT_MAX / fields) || (counts + groups) > 46340 ||
+        counts * groups > INT_MAX / 38) {
+        throw std::length_error("GR CUDA collision matrix too large");
+    }
+    Model physics{};
+    std::vector<Band> grid;
+    if (!extended) {
+        static Table const low = collisionTable<3>(), high = collisionTable<4>();
+        auto const c = getCodeConstants();
+        double lower = 0, width = 0;
+        grid.reserve(groups);
+        for (auto const &group : frequencies) {
+            if (std::isfinite(group.upper)) {
+                width = group.upper - lower;
+            }
+            grid.push_back({lower + width / 2, group.upper, group.absorption});
+            lower = group.upper;
+        }
+        physics = {int(groups), fields == 25 ? 76 : 52, fields, int(counts),
+            gamma, c.c, mu, c.amu, c.kB, c.aR, radiation::kompaneets::electronTemperature(c),
+            counts ? radiation::pairMassUnit(mu, c) : 0, frequencies.front().scattering,
+            rate, grid.data(), model.gammas.empty() ? nullptr : model.gammas.data(),
+            fields == 25 ? &high : &low};
+    }
     int const iterations = transform(sites.data(), local.data(), bands.data(), pairs.data(),
-        layout, dt, reaction, context);
+        layout, dt, physics, extended ? reaction : nullptr, context);
     if (!rate && dt == 0) {
         return 0;
     }
