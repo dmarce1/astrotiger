@@ -24,6 +24,7 @@
 #include "amr_collectives.hpp"
 #include "distributed_fft.hpp"
 #include "gravity_fft_kernel.hpp"
+#include "gravity_gradient.hpp"
 
 namespace gravity {
 namespace {
@@ -89,6 +90,7 @@ struct DistributedFft::Impl {
     c::communicator sums;
     std::size_t generation = 0, bytes = 0, packets = 0;
     double background = 0;
+    bool wideGradient = detail::needsWideGradient(h);
 
     int wrap(int i) const { return i < 0 ? i + m : i >= m ? i - m : i; }
     int fold(int i) const { return std::min(i, m - i); }
@@ -371,6 +373,7 @@ struct DistributedFft::Impl {
                 }
             });
         require(valid, "Nonfinite distributed gravity potential");
+        wideGradient = detail::needsWideGradient(h, units, phi);
     }
 
     void solve(Timings *timings) {
@@ -382,6 +385,7 @@ struct DistributedFft::Impl {
         double const scale = normalize();
         if (!scale) {
             std::fill(phi.begin(), phi.end(), 0.);
+            wideGradient = detail::needsWideGradient(h);
             return;
         }
         auto const start = stamp();
@@ -443,9 +447,15 @@ void DistributedFft::solve(Timings *timings) { impl_->solve(timings); }
 
 std::array<double, 3> DistributedFft::acceleration(int i, int j, int k) const {
     auto const &field = *impl_;
+    if (field.wideGradient) [[unlikely]] {
+        return detail::wideAcceleration(field.d, field.g, field.h, [&](int axis, int offset) {
+            return field.at(i + (axis == 0 ? offset : 0), j + (axis == 1 ? offset : 0),
+                k + (axis == 2 ? offset : 0));
+        });
+    }
     // Dominant AMR and particle path. Reuse the center row and index the
     // x ghosts directly. Only transverse coordinates need periodic wrapping.
-    if (field.gradient && field.g == 1 && field.d == 3 && !field.pad) {
+    if (field.g == 1 && field.d == 3 && !field.pad) {
         auto const *row = field.row(i, j);
         auto const mask = field.n - 1;
         auto const z = k & mask;
@@ -464,7 +474,7 @@ std::array<double, 3> DistributedFft::acceleration(int i, int j, int k) const {
         };
         double const a = delta(1);
         if (field.g == 1)
-            result[axis] = a * (field.gradient ? field.gradient : 0.5 / field.h);
+            result[axis] = a * field.gradient;
         else if (field.g == 2)
             result[axis] = (8 * a - delta(2)) / (12 * field.h);
         else

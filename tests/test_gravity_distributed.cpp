@@ -131,6 +131,36 @@ void wideScale() {
     }
 }
 
+void wideForce(int d, int order) {
+    constexpr int n = 8;
+    constexpr double G = 7.e306, t = 2 * std::numbers::pi / n;
+    bool ok = true;
+    for (double box : {double(n), std::numeric_limits<double>::min(),
+             std::numeric_limits<double>::max()}) {
+        gravity::DistributedFft slab(n, box, G, Boundary::periodic, d, order);
+        int const first = slab.firstPlane(), end = first + slab.planeCount();
+        auto out = slab.scalarSource().begin();
+        for (int i = first; i < end; ++i)
+            for (int j = 0; j < (d == 2 ? n : n * n); ++j)
+                *out++ = box == n ? std::sin(t * i) : 0.;
+        slab.solve();
+        double const symbol = order == 2 ? std::sin(t) : order == 4 ?
+            (8 * std::sin(t) - std::sin(2 * t)) / 6 :
+            (45 * std::sin(t) - 9 * std::sin(2 * t) + std::sin(3 * t)) / 30;
+        std::feclearexcept(FE_INVALID | FE_OVERFLOW);
+        for (int i = first; i < end; ++i) {
+            auto const force = slab.acceleration(i, 0);
+            if (box == n)
+                ok &= std::abs(force[0] / G - n * n * symbol * std::cos(t * i) /
+                    std::numbers::pi) < 1.e-12;
+            else
+                ok &= force == std::array<double, 3>{};
+        }
+        ok &= !std::fetestexcept(FE_INVALID | FE_OVERFLOW);
+    }
+    check(ok, "Intermediate overflow in a finite distributed force");
+}
+
 void checkAdapter() {
     constexpr int n = 8;
     dist::PeriodicPoisson field(n, 1., 1., 0, false, Method::fft);
@@ -161,6 +191,9 @@ int run(hpx::program_options::variables_map &options) {
                 for (auto boundary : {Boundary::periodic, Boundary::multipole, Boundary::james})
                     fields(d, order, boundary);
         wideScale();
+        for (int d : {2, 3})
+            for (int order : {2, 4, 6})
+                wideForce(d, order);
         checkAdapter();
         if (!dist::rank())
             std::printf("Distributed FFT gravity verified on %zu localities\n", dist::sites());

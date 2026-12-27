@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -81,6 +82,46 @@ TEST(GravityFft, PeriodicModesAndGhosts) {
             each(n, d, order / 2, [&](int i, int j, int k) {
                 ASSERT_EQ(solver.potential(i, j, k), 0.);
             });
+        }
+}
+
+TEST(GravityFft, FiniteCenteredForce) {
+    constexpr int n = 8;
+    constexpr double largeG = 7.e306, t = 2 * std::numbers::pi / n;
+    for (int d : {2, 3})
+        for (int order : {2, 4, 6}) {
+            SCOPED_TRACE(::testing::Message() << d << "D, order " << order);
+            Solver wave(n, n, {.boundary = Boundary::periodic, .order = order,
+                .gravitationalConstant = largeG, .method = Method::fft, .dimensions = d});
+            auto rho = wave.scalarSource();
+            std::size_t p = 0;
+            each(n, d, 0, [&](int i, int, int) { rho[p++] = std::sin(t * i); });
+            wave.solve(rho);
+            // Both samples and the final force fit. Their difference at x=0 does not.
+            double const symbol = order == 2 ? std::sin(t) : order == 4 ?
+                (8 * std::sin(t) - std::sin(2 * t)) / 6 :
+                (45 * std::sin(t) - 9 * std::sin(2 * t) + std::sin(3 * t)) / 30;
+            std::feclearexcept(FE_INVALID | FE_OVERFLOW);
+            auto const force = wave.acceleration(0, 0);
+            EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_OVERFLOW), 0);
+            EXPECT_NEAR(force[0] / largeG, n * n * symbol / std::numbers::pi, 1.e-12);
+            if (d == 3) {
+                gravity::CicStencil const cloud{{{0, 1}, {0, 1}, {0, 1}},
+                    {{1., 0.}, {1., 0.}, {1., 0.}}};
+                EXPECT_EQ(wave.interpolateAcceleration(cloud), force);
+            }
+            for (double box : {std::numeric_limits<double>::min(),
+                     std::numeric_limits<double>::max()}) {
+                Solver empty(n, box, {.boundary = Boundary::periodic, .order = order,
+                    .method = Method::fft, .dimensions = d});
+                auto zeros = empty.scalarSource();
+                std::fill(zeros.begin(), zeros.end(), 0.);
+                empty.solve(zeros);
+                std::feclearexcept(FE_INVALID | FE_OVERFLOW);
+                auto const zero = empty.acceleration(0, 0);
+                EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_OVERFLOW), 0);
+                EXPECT_EQ(zero, (std::array<double, 3>{}));
+            }
         }
 }
 
