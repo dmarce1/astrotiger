@@ -27,8 +27,8 @@
 #include "cuda_hydro_cache.hpp"
 #ifdef ASTROTIGER_CUDA
 #include "cuda_hydro.hpp"
-#include "cuda_radiation.hpp"
 #endif
+#include "cuda_radiation.hpp"
 #include "dg/dg_m1.hpp"
 #include "dg/dg_transforms.hpp"
 #include "euler_moments.hpp"
@@ -236,9 +236,13 @@ private:
 
     Type cellWidth_;      // Physical width of one cell.
     struct NoBatch {};
+    static constexpr bool kCudaM1 = interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
+        !kPhysical && (kDimensionCount == 2 || kDimensionCount == 3) &&
+        std::is_same_v<State<Type>, RadiationState<double, kDimensionCount>>;
     [[no_unique_address]] std::conditional_t<(interiorWidth > 0) && kModeCount == 3 &&
         (dimensionCount == 2 || dimensionCount == 3) && !kPhysical && !kMHD && !kM1 && !kGray,
-        astro_cuda::hydro::Cache<dimensionCount, kSRHD>, NoBatch> cudaBatch_;
+        astro_cuda::hydro::Cache<dimensionCount, kSRHD>,
+        std::conditional_t<kCudaM1, astro_cuda::M1Cache<dimensionCount>, NoBatch>> cudaBatch_;
     Subgrid np1State_;    // Current stage or completed step.
     Subgrid nState_;      // Cell modes at the beginning of the step.
     // An active ADER cell keeps one polynomial through the face corrector.
@@ -787,10 +791,7 @@ public:
     // Only for complete, uncoupled stationary-scattering steps. The caller
     // supplies reduced-light-speed time intervals, as in Scattering::update.
     bool tryCudaScattering(Type dt, Type chi, Type faceDepth, int steps = 1, Type lastDt = 0) {
-        if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
-            !kPhysical && (kDimensionCount == 2 || kDimensionCount == 3) &&
-            std::is_same_v<RungeKutta, ImexTransport<3>> &&
-            std::is_same_v<State<Type>, RadiationState<double, kDimensionCount>>) {
+        if constexpr (kCudaM1 && std::is_same_v<RungeKutta, ImexTransport<3>>) {
             if (lastDt == 0) {
                 lastDt = dt;
             }
@@ -799,6 +800,8 @@ public:
                 cellWidth_ > 0 && std::isfinite(cellWidth_) &&
                 interior.volume() <= std::numeric_limits<int>::max() &&
                 astro_cuda::enabled(interior.volume())) {
+                // Do not keep split-stage scratch alongside the five resident rows.
+                cudaBatch_.reset();
                 return astro_cuda::uniformScattering(astro_cuda::hydro::basis<kDimensionCount>(),
                     np1State_, kInteriorWidth, int(interior.volume()), cellWidth_, dt, chi,
                     faceDepth, steps, lastDt);
@@ -1008,13 +1011,10 @@ public:
     Subgrid& stageDerivativeWithScaling(Type const& timeStepSize, int stageIndex,
         auto const& onScale, auto const&... faceData) {
 #ifdef ASTROTIGER_CUDA
-        if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
-            !kPhysical && (kDimensionCount == 2 || kDimensionCount == 3) &&
-            std::is_same_v<State<Type>, RadiationState<double, kDimensionCount>> &&
-            sizeof...(faceData) <= 1) {
+        if constexpr (kCudaM1 && sizeof...(faceData) <= 1) {
             if (interior.volume() <= std::numeric_limits<int>::max() &&
                 astro_cuda::enabled(interior.volume()) &&
-                astro_cuda::limitedM1(astro_cuda::hydro::basis<kDimensionCount>(), np1State_,
+                astro_cuda::limitedM1(cudaBatch_, astro_cuda::hydro::basis<kDimensionCount>(), np1State_,
                     &stageStates_[stageIndex], kInteriorWidth, int(interior.volume()),
                     kTwo * timeStepSize / cellWidth_, (0. + ... + faceData), onScale)) {
                 return stageStates_[stageIndex];
@@ -1122,12 +1122,10 @@ public:
     // Physical constraints apply even when smooth transport bypasses slope limiting.
     void enforceRealizability() {
 #ifdef ASTROTIGER_CUDA
-        if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
-            !kPhysical && (kDimensionCount == 2 || kDimensionCount == 3) &&
-            std::is_same_v<State<Type>, RadiationState<double, kDimensionCount>>) {
+        if constexpr (kCudaM1) {
             if (interior.volume() <= std::numeric_limits<int>::max() &&
                 astro_cuda::enabled(interior.volume()) &&
-                astro_cuda::limitedM1(astro_cuda::hydro::basis<kDimensionCount>(), np1State_,
+                astro_cuda::limitedM1(cudaBatch_, astro_cuda::hydro::basis<kDimensionCount>(), np1State_,
                     static_cast<Subgrid *>(nullptr), kInteriorWidth, int(interior.volume()), 0., 0.))
                 return;
         }
