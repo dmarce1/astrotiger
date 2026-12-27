@@ -2109,11 +2109,12 @@ stationary background fixed for test-fluid runs.
 
 The CPU grid is a periodic unit box in one to three dimensions. Order 1
 uses a first-order finite-volume update for discontinuities. Orders 2–4
-use unlimited ADER-DG for smooth solutions. The fluid update differentiates
-the conservative fluxes and uses one HLL flux per face with the curved-space
-acoustic speeds. The spacetime update retains the FO-CCZ4 path fluctuations.
-There is no high-order shock limiter, atmosphere reset, AMR or checkpoint
-support in this solver. An inadmissible fluid state raises an error.
+use ADER-DG in smooth cells and local subcell limiting near shocks. The
+fluid update differentiates the conservative fluxes and uses one HLL flux
+per face with the curved-space acoustic speeds. The spacetime update retains
+the FO-CCZ4 path fluctuations.
+Both Valencia solvers support the optional atmosphere described below.
+These uniform grids have no AMR or checkpoint support.
 
 ## Ideal Valencia GRMHD coupled to FO-CCZ4
 
@@ -2171,6 +2172,71 @@ Alfvén wave had zero measured magnetic divergence at all four resolutions.
 | 16 | 1.8109e-3 | 1.6005e-4 | 8.1510e-5 | 9.5219e-8 |
 | 32 | 2.5329e-4 | 3.8997e-5 | 2.0177e-5 | 3.4760e-8 |
 | 64 | 3.2499e-5 | 9.5235e-6 | 5.0108e-6 | 9.9369e-9 |
+
+## Shock limiting and atmosphere for both Valencia solvers
+
+```sh
+ctest --test-dir build -R '^(Valencia|Grmhd|FoCcz4|Problems.Gr(hd|mhd))' --output-on-failure
+./build/astrotiger --run.problem=grhd_shock --grid.order=3
+./build/astrotiger --run.problem=grmhd_shock --grid.order=4
+./build/astrotiger --run.problem=grmhd_wave --hydro.atmosphereDensity=1e-6 \
+  --hydro.atmospherePressure=1e-8 --hydro.maxMagnetization=100
+```
+
+The shock tubes run on fixed Minkowski space to $t=0.1$ by default. They
+require a multiple of four cells. Initially the central half of the domain
+has $(\rho,p)=(1,1)$ and the outer quarters have $(0.125,0.1)$. The gas
+is at rest. The two jumps are mirror images so the boundaries can remain
+periodic. The relativistic Sod tube defaults to $\Gamma=1.4$. The Balsara 1
+tube uses $\Gamma=2$ and $B=(0.5,\pm1,0)$ with positive transverse field
+in the middle. Both accept `--hydro.gamma` and write final nodal CSV files.
+
+Orders 2–4 use local subcell limiting by default. Following the subcell
+approach of [Fambri et al.](https://arxiv.org/abs/1801.02839), the fluid
+switches to a first-order finite-volume update near shocks. Here the
+decision is made before the predictor. Adjacent nodal values, including
+both traces at periodic faces, are compared using relative jumps in pressure,
+densitized mass and energy above rest mass, plus energy-scaled momentum
+and magnetic jumps. `--hydro.shockThreshold` defaults to 0.2 and accepts
+values in $(0,1]$. Smaller values trigger more limiting. Each flagged cell
+and its face neighbors use Lobatto subcell widths $h w_i/2$ and share the
+exterior HLL flux with DG, as in the [Lobatto subcell method](https://arxiv.org/abs/2008.12044).
+Spacetime retains its FO-CCZ4 update.
+
+A failed high-order predictor retries locally before any face updates.
+After the step, failed primitive recovery triggers a common contraction of
+all fluid fields toward their cell mean. This preserves the quadrature mean
+and rechecks admissibility in each node's own metric. An inadmissible mean
+can still require a smaller timestep. `--hydro.valenciaLimiter=false`
+disables these safeguards for comparison. Order 1 always uses finite volumes.
+
+The optional static atmosphere is available at every order, including on
+dynamical spacetime. Like [Fields et al.](https://arxiv.org/pdf/2409.10384#page=4),
+we set sufficiently dilute gas at rest and allow magnetic support for the
+density floor. Supply positive proper density and pressure floors together
+in code units. Both default to zero, preserving exact vacuum. For GRMHD,
+a positive `--hydro.maxMagnetization` raises the local density floor to at
+least $\gamma_{ij}B^i B^j/\text{maxMagnetization}$. Its default is zero.
+At or below `--hydro.atmosphereCutoff` times the local floor (default 1.01,
+minimum 1), the gas resets to that density and the floor pressure at zero
+Eulerian velocity. Above this threshold a pressure floor preserves density
+and velocity. Both operations preserve the stored magnetic and cleaning
+fields. A failed recovery at high conserved density still raises an error
+if conservative limiting cannot repair it.
+
+`grid.statistics()` and the run summary count limited cell updates, rescaled
+cells and atmosphere changes. `atmosphere_mass_change` and
+`atmosphere_energy_change` are signed integrals of the changes to densitized
+$D$ and $\tau$ from initialization and completed steps. Temporary predictor
+corrections are excluded. `corrected_relative_mass_change` measures the drift
+since initialization after subtracting subsequent floor corrections.
+
+On MrCharlie with 64 cells, orders 2, 3 and 4, CFL 0.4 and the default
+threshold, the two tubes reached $t=0.1$ with absolute relative baryon mass
+drift below $5\times10^{-15}$. The limiter selected 10.9–20.0% of the
+cell updates. No rescaling or atmosphere was needed. The order-3 coupled
+magnetized wave and Alfvén wave above triggered no limiting at any of the
+four resolutions.
 
 ## Visualization and restart
 

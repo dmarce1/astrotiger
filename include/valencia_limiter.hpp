@@ -1,0 +1,312 @@
+// Local shock capture for the Valencia systems on the FO-CCZ4 Lobatto grid.
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <stdexcept>
+#include <vector>
+
+#include "dg/dg_layout.hpp"
+#include "dg/dg_nodal.hpp"
+#include "valencia_atmosphere.hpp"
+
+namespace valencia {
+
+struct Statistics {
+    std::size_t limitedCells = 0, rescaledCells = 0, atmosphereResets = 0;
+    double massChange = 0, energyChange = 0; // signed integrals of changes in D and tau
+};
+
+namespace detail {
+
+struct Bounds {
+    double lower, upper;
+};
+
+template <int D, int N, class Fields>
+class Limiter {
+    static constexpr int points = kSquareSize<D, N>;
+    using Space = DgNodal<double, 1, N,
+        N == 1 ? Quadrature::gaussLegendre : Quadrature::gaussLobatto>;
+    static constexpr auto weights = [] {
+        std::array<double, points> result{};
+        for (int p = 0; p < points; ++p) {
+            double w = 1;
+            int index = p;
+            for (int d = 0; d < D; ++d, index /= N) {
+                w *= 0.5 * Space::weights[index % N];
+            }
+            result[p] = w;
+        }
+        return result;
+    }();
+
+    // Only a flag per cell persists between sweeps. All neighbors must be
+    // inspected before the in-place corrector overwrites their traces.
+    std::vector<unsigned char> flags_;
+
+    static bool jump(auto const &left, auto const &right, double pl, double pr, double threshold) {
+        // A cold, magnetically dominated flow can hide shocks in total energy.
+        if (std::abs(pl - pr) > threshold * std::max(pl, pr)) {
+            return true;
+        }
+        auto const &l = left.fluid;
+        auto const &r = right.fluid;
+        for (int f : {mass, tau}) {
+            if (std::abs(l[f] - r[f]) > threshold * std::max(l[f], r[f])) {
+                return true;
+            }
+        }
+        // The dominant energy condition bounds |S_i| by E sqrt(g_ii).
+        // Use the sum of the one-sided bounds for a signed jump. This
+        // avoids mistaking smooth rotation through zero for a reversal.
+        double const el = l[mass] + l[tau], er = r[mass] + r[tau];
+        auto const &gl = left.geometry, &gr = right.geometry;
+        double const il = std::exp(-gl[fo_ccz4::logPhi]);
+        double const ir = std::exp(-gr[fo_ccz4::logPhi]);
+        for (int i = 0; i < 3; ++i) {
+            auto const ii = fo_ccz4::metric(i, i);
+            double const ll = std::sqrt(gl[ii]) * il, lr = std::sqrt(gr[ii]) * ir;
+            if (std::abs(l[i] - r[i]) > threshold * (el * ll + er * lr)) {
+                return true;
+            }
+            if constexpr (Fields{}.size() > grmhd::magnetic) {
+                // A field with energy density E has magnitude sqrt(2E).
+                // Convert both stored fields to the same physical scale.
+                auto const f = grmhd::magnetic + i;
+                double const bl = l[f] * ll, br = r[f] * lr;
+                double const bound = 2 * std::max(el * il * il * il, er * ir * ir * ir);
+                if (std::abs(bl - br) > threshold * std::sqrt(bound)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // Contract every conservative component by the same factor about the
+    // quadrature mean. Check recovery in the actual metric of each node.
+    static bool rescale(auto &u, double gamma) {
+        Fields mean{};
+        for (int p = 0; p < points; ++p) {
+            for (std::size_t f = 0; f < mean.size(); ++f) {
+                mean[f] += weights[p] * (u[p].fluid[f] - u[0].fluid[f]);
+            }
+        }
+        for (std::size_t f = 0; f < mean.size(); ++f) {
+            mean[f] += u[0].fluid[f];
+        }
+        auto trial = [&](int p, double theta) {
+            Fields value;
+            for (std::size_t f = 0; f < mean.size(); ++f) {
+                value[f] = mean[f] + theta * (u[p].fluid[f] - mean[f]);
+            }
+            return value;
+        };
+        double factor = 1;
+        for (int p = 0; p < points; ++p) {
+            auto const &g = u[p].geometry;
+            if (!admissible(g, mean, gamma)) {
+                return false;
+            }
+            if (admissible(g, trial(p, factor), gamma)) {
+                continue;
+            }
+            double lo = 0, hi = factor;
+            for (int i = 0; i < 32; ++i) {
+                double const mid = 0.5 * (lo + hi);
+                if (admissible(g, trial(p, mid), gamma)) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            factor = lo * (1 - 1.e-10);
+        }
+        for (int p = 0; p < points; ++p) {
+            if (!admissible(u[p].geometry, trial(p, factor), gamma)) {
+                factor = 0;
+                break;
+            }
+        }
+        for (int p = 0; p < points; ++p) {
+            u[p].fluid = trial(p, factor);
+        }
+        return true;
+    }
+
+    // At an underresolved front keep one layer of adjacent elements on
+    // the same safe update. Do not propagate flags recursively.
+    void mark(std::size_t cell, int cells) {
+        flags_[cell] = 1;
+        std::size_t stride = 1;
+        for (int d = 0; d < D; ++d, stride *= cells) {
+            int const i = cell / stride % cells;
+            auto const wrap = (cells - 1) * stride;
+            flags_[i == 0 ? cell + wrap : cell - stride] = 1;
+            flags_[i == cells - 1 ? cell - wrap : cell + stride] = 1;
+        }
+    }
+
+public:
+    Statistics stats{};
+
+    bool limited(std::size_t cell) const {
+        return !flags_.empty() && flags_[cell];
+    }
+
+    // LGL subcells have volume widths h*w_i/2. As in Hennemann et al.
+    // (arXiv:2008.12044), the exterior flux is shared with ordinary DG.
+    // Supply only the interior fluctuations here. Their self-fluxes cancel
+    // the strong-form boundary correction at the two outer nodes.
+    template <class Model>
+    static void subcells(auto const &u, auto &rate, auto &flux, auto const &params,
+        int cells, auto &&derivative) {
+        std::array<std::array<Bounds, D>, points> speeds;
+        for (int p = 0; p < points; ++p) {
+            rate[p] = Model::template rhs<D>(u[p], derivative(p), params, flux[p], speeds[p].data());
+        }
+        for (int d = D - 1, stride = 1; d >= 0; --d, stride *= N) {
+            for (int p = 0; p < points; ++p) {
+                int const i = p / stride % N;
+                if (i == N - 1) {
+                    continue;
+                }
+                int const q = p + stride;
+                auto const &l = speeds[p][d], &r = speeds[q][d];
+                auto const &fl = flux[p][d], &fr = flux[q][d];
+                auto const f = hll(u[p].fluid, u[q].fluid, fl, fr,
+                    std::min(l.lower, r.lower), std::max(l.upper, r.upper));
+                double const a = 2.0 * cells / Space::weights[i];
+                double const b = 2.0 * cells / Space::weights[i + 1];
+                for (std::size_t k = 0; k < f.size(); ++k) {
+                    rate[p].fluid[k] -= a * (f[k] - fl[k]);
+                    rate[q].fluid[k] -= b * (fr[k] - f[k]);
+                }
+            }
+        }
+    }
+
+private:
+    // Reuse the DG face workspace while there are no live predictors.
+    // Only the pressure trace is needed, in the otherwise unused tau slot.
+    void detectJumps(auto const &elements, auto &scratch, int cells, std::size_t cell,
+        std::array<double, points> const &pressure, double threshold) {
+        auto const &u = elements[cell];
+        std::size_t step = 1, offset = N + 1;
+        int stride = 1;
+        for (int d = D - 1; d >= 0; --d, step *= cells, stride *= N) {
+            int const i = cell / step % cells;
+            auto &previous = scratch[offset + cell % step];
+            auto &wrap = scratch[offset + step + cell % step];
+            for (int p = 0; p < points; ++p) {
+                if (p / stride % N != 0) {
+                    if (jump(u[p - stride], u[p], pressure[p - stride], pressure[p], threshold)) {
+                        mark(cell, cells);
+                    }
+                    continue;
+                }
+                int const hi = p + (N - 1) * stride;
+                if (i == 0) {
+                    wrap[p].fluid[tau] = pressure[p];
+                } else if (jump(elements[cell - step][hi], u[p], previous[p].fluid[tau],
+                               pressure[p], threshold)) {
+                    mark(cell - step, cells);
+                    mark(cell, cells);
+                }
+                if (i + 1 < cells) {
+                    previous[p].fluid[tau] = pressure[hi];
+                } else {
+                    auto const first = cell - i * step;
+                    if (jump(u[hi], elements[first][p], pressure[hi], wrap[p].fluid[tau], threshold)) {
+                        mark(cell, cells);
+                        mark(first, cells);
+                    }
+                }
+            }
+            offset += 2 * step;
+        }
+    }
+
+public:
+    // Limit the completed state before it is used by either the next
+    // predictor or a diagnostic. Initialization never silently rescales data.
+    void finish(auto &elements, auto &scratch, int cells, auto const &params, bool initial) {
+        if (initial) {
+            stats = {};
+        }
+        bool const detect = N > 1 && params.limiter;
+        if (!detect && !params.atmosphere.enabled()) {
+            return;
+        }
+        if (detect) {
+            flags_.assign(elements.size(), 0);
+        }
+        double const volume = 1.0 / elements.size();
+        for (std::size_t cell = 0; cell < elements.size(); ++cell) {
+            auto &u = elements[cell];
+            std::array<double, points> pressure;
+            auto recover = [&] {
+                for (int p = 0; p < points; ++p) {
+                    if (!admissible(u[p].geometry, u[p].fluid, params.gamma, &pressure[p])) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            bool check = detect;
+            if (detect && !initial) {
+                if (recover()) {
+                    check = false;
+                } else if (rescale(u, params.gamma)) {
+                    ++stats.rescaledCells;
+                    mark(cell, cells);
+                } else if (!params.atmosphere.enabled()) {
+                    throw std::domain_error("Inadmissible Valencia mean, reduce the timestep");
+                }
+            }
+            if (params.atmosphere.enabled()) {
+                for (int p = 0; p < points; ++p) {
+                    auto &node = u[p];
+                    double const d = node.fluid[mass], t = node.fluid[tau];
+                    if (applyAtmosphere(node.geometry, node.fluid, params.gamma, params.atmosphere)) {
+                        ++stats.atmosphereResets;
+                        stats.massChange += volume * weights[p] * (node.fluid[mass] - d);
+                        stats.energyChange += volume * weights[p] * (node.fluid[tau] - t);
+                        check = detect;
+                    }
+                }
+            }
+            if (check && !recover()) {
+                throw std::domain_error("Inadmissible Valencia state");
+            }
+            if (detect) {
+                detectJumps(elements, scratch, cells, cell, pressure, params.shockThreshold);
+            }
+        }
+    }
+
+    // Space-time predictions are transient. A failed high-order recovery
+    // requests a fresh subcell predictor before a face flux has been used.
+    bool prepare(auto &slice, auto const &params) const {
+        for (auto &node : slice) {
+            if (params.atmosphere.enabled()) {
+                try {
+                    applyAtmosphere(node.geometry, node.fluid, params.gamma, params.atmosphere);
+                } catch (std::domain_error const &) {
+                    return false;
+                } catch (std::runtime_error const &) {
+                    return false;
+                }
+            } else if (params.limiter && !admissible(node.geometry, node.fluid, params.gamma)) {
+                return false;
+            }
+        }
+        return true;
+    }
+};
+
+} // namespace detail
+} // namespace valencia

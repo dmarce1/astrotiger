@@ -152,6 +152,18 @@ bool processOptions(int argc, char* argv[]) {
             "Helmholtz velocity unit in cm/s")
         ("hydro.gamma", withDefault(opts.hydro.gamma),
             "gas adiabatic index, SRHD (1 < gamma <= 2) or MHD (gamma > 1, Brio-Wu default 2)")
+        ("hydro.valenciaLimiter", withDefault(opts.hydro.valenciaLimiter),
+            "enable local Valencia shock limiting and conservative rescaling")
+        ("hydro.shockThreshold", withDefault(opts.hydro.shockThreshold),
+            "relative jump threshold for Valencia subcell updates")
+        ("hydro.atmosphereDensity", withDefault(opts.hydro.atmosphereDensity),
+            "Valencia rest density floor (set with atmospherePressure)")
+        ("hydro.atmospherePressure", withDefault(opts.hydro.atmospherePressure),
+            "Valencia pressure floor (both floors zero disable atmosphere)")
+        ("hydro.atmosphereCutoff", withDefault(opts.hydro.atmosphereCutoff),
+            "reset gas at or below this multiple of the density floor")
+        ("hydro.maxMagnetization", withDefault(opts.hydro.maxMagnetization),
+            "GRMHD Eulerian B^2/rho ceiling (zero disables)")
         ("hydro.srhdSolver", po::value<std::string>(),
             "SRHD Riemann solver, hllc (default) or hll")
         ("hydro.mhdSolver", po::value<std::string>(),
@@ -481,11 +493,19 @@ bool processOptions(int argc, char* argv[]) {
     }
     auto benchmark = opts.run.problem;
     std::replace(benchmark.begin(), benchmark.end(), '-', '_');
-    if ((benchmark == "brio_wu" || benchmark == "brio_wu_3d") &&
+    if (!benchmark.starts_with("grhd_") && !benchmark.starts_with("grmhd_")) {
+        for (auto key : {"hydro.valenciaLimiter", "hydro.shockThreshold", "hydro.atmosphereDensity",
+                 "hydro.atmospherePressure", "hydro.atmosphereCutoff", "hydro.maxMagnetization"}) {
+            if (!values[key].defaulted()) {
+                throw std::invalid_argument(std::string(key) + " requires GRHD or GRMHD");
+            }
+        }
+    }
+    if ((benchmark == "brio_wu" || benchmark == "brio_wu_3d" || benchmark == "grmhd_shock") &&
         values["hydro.gamma"].defaulted()) {
         opts.hydro.gamma = 2;
     }
-    if ((benchmark == "mhd_rotor" || benchmark == "mhd_rotor_3d") &&
+    if ((benchmark == "mhd_rotor" || benchmark == "mhd_rotor_3d" || benchmark == "grhd_shock") &&
         values["hydro.gamma"].defaulted()) {
         opts.hydro.gamma = 1.4;
     }
