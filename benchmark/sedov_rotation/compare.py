@@ -1,4 +1,4 @@
-"""Run the three Sedov pairs or reduce existing snapshots with the paper's probes."""
+"""Run the four Sedov pairs or reduce existing snapshots with the paper's probes."""
 
 import argparse
 import csv
@@ -9,7 +9,9 @@ import shlex
 import subprocess
 from tempfile import TemporaryDirectory
 
-PAPER = Path(__file__).resolve().parents[2] / "paper"
+HERE = Path(__file__).resolve().parent
+PAPER = HERE.parents[1] / "paper"
+LEVELS = (1, 2, 3, 4)
 # Use the same rounded components as the original runs.
 OMEGA = math.pi / (0.02 * math.sqrt(3))
 GRIDS = ("fixed", "rotating")
@@ -18,6 +20,7 @@ GRIDS = ("fixed", "rotating")
 def simulate(executable, folder, levels, grid):
     folder.mkdir(parents=True)
     omega = OMEGA if grid == "rotating" else 0
+    interval = {1: 10, 4: 80}.get(levels, 40)
     args = [
         str(executable), "--hpx:threads=1", "--hpx:use-process-mask",
         "--run.problem=sedov_3d", "--run.finalTime=0.01", "--grid.cellsPerAxis=16",
@@ -25,7 +28,7 @@ def simulate(executable, folder, levels, grid):
         "--amr.threshold=0.08", "--amr.regridInterval=4", "--amr.subcycle=false",
         "--hydro.integrator=rk",
         *(f"--grid.omega.{axis}={omega}" for axis in "xyz"),
-        "--output.interval=0", f"--checkpoint.interval={10 if levels == 1 else 40}",
+        "--output.interval=0", f"--checkpoint.interval={interval}",
     ]
     print(f"Running {folder}", flush=True)
     (folder / "command.txt").write_text(shlex.join(args) + "\n")
@@ -48,7 +51,7 @@ def inspect(probe, folder, levels, grid):
 
     path = folder / f"sedov_3d.{fields['steps']}.chk.h5"
     boxes = subprocess.check_output([probe, path], text=True)
-    counts = [0] * 4
+    counts = [0] * (max(LEVELS) + 1)
     for row in csv.reader(boxes.splitlines()):
         level, x, y, z, i, j, k = map(int, row)
         if not 0 <= level <= levels or (i - x, j - y, k - z) != (4, 4, 4):
@@ -86,12 +89,26 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
-def reduce_pairs(work, output, tools):
+def archived(name, first, rows_per_level):
+    if first == 1:
+        return []
+    with (HERE / name).open(newline="") as stream:
+        rows = [r for r in csv.DictReader(stream) if int(r["levels"]) < first]
+    if [int(r["levels"]) for r in rows] != [
+        level for level in range(1, first) for _ in range(rows_per_level)
+    ]:
+        raise ValueError(f"Incomplete archived rows in {name}")
+    return rows
+
+
+def reduce_pairs(work, output, tools, levels_to_run):
     for name in ("checkpoint_check", "radial"):
         subprocess.run(["h5c++", "-O3", "-std=c++20", PAPER / f"{name}.cpp", "-o", name],
                        cwd=tools, check=True)
-    runs, profiles = [], []
-    for levels in (1, 2, 3):
+    first = levels_to_run[0]
+    runs = archived("runs.csv", first, len(GRIDS))
+    profiles = archived("profiles.csv", first, 200)
+    for levels in levels_to_run:
         paths = []
         for grid in GRIDS:
             path, stats = inspect(tools / "checkpoint_check", work / f"level{levels}" / grid,
@@ -111,16 +128,19 @@ def reduce_pairs(work, output, tools):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("work", type=Path, help="Raw run directory with level1, level2, level3")
+    parser.add_argument("work", type=Path, help="Raw run directory with level1 through level4")
     parser.add_argument("output", type=Path, help="Directory for the reduced CSV files")
-    parser.add_argument("--solver", type=Path, help="Run all six cases in fresh directories first")
+    parser.add_argument("--solver", type=Path, help="Run the selected pairs in fresh directories first")
+    parser.add_argument("--from-level", type=int, choices=LEVELS, default=1,
+                        help="Reuse the bundled CSVs below this level (default: recompute all)")
     args = parser.parse_args()
+    levels_to_run = [level for level in LEVELS if level >= args.from_level]
     if args.solver:
-        for levels in (1, 2, 3):
+        for levels in levels_to_run:
             for grid in GRIDS:
                 simulate(args.solver.resolve(), args.work / f"level{levels}" / grid, levels, grid)
     with TemporaryDirectory() as temp:
-        reduce_pairs(args.work.resolve(), args.output, Path(temp))
+        reduce_pairs(args.work.resolve(), args.output, Path(temp), levels_to_run)
 
 
 if __name__ == "__main__":
