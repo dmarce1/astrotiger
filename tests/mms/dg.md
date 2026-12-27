@@ -93,6 +93,14 @@ component. Each norm is relative to the corresponding exact block.
   the same quadrature points. This special solution has zero additional
   forcing. It cannot determine the general time order of operator splitting.
   Both cases require Helmholtz and a nuclear network.
+* `hydro+passive` is the [matched shear control](dg_shear.md). It initializes
+  the same uniform mixture and keeps the species transport, with both
+  reaction steps off. It checks zero heat and constant mass fractions to
+  10⁻¹², then reports gas, partial densities and density. Request this
+  control explicitly. The routine single and coupled sweeps are unchanged.
+  With `--initial-rate` the driver prints absolute L2 norms of the initial
+  density error and spatial derivative terms instead of advancing in time.
+  This diagnostic does not accept `--check`.
 * `hydro+gr+nuclear` uses a **test adapter** in the FO-CCZ4 solver.
   It appends D Xᵢ to the five Valencia fields, shares HLL bounds with
   the gas and applies D α Rᵢ/W and isotropic comoving heat release.

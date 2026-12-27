@@ -10,6 +10,7 @@
 #include <helmholtz/eos.hpp>
 
 #include "dg.hpp"
+#include "dg/dg_tables.hpp"
 #include "helmholtz_state.hpp"
 #include "hyper_subgrid.hpp"
 #include "nuclear.hpp"
@@ -59,8 +60,73 @@ State shear(Vector const& x, double t, double e) {
     return State{{v[0], v[1], v[2], 1., e + kinetic}};
 }
 
+// Diagnose the first *spatial* residual, before any RK combination.
+// Separate -div(momentum) inside the element from the lift of the
+// normal-momentum jump under a centered mass flux. Their sum is an
+// independent reference for the measured HLLC density derivative.
 template <int P, int N>
-Result evolve(double end, double cfl) {
+DensityRate initialRate(auto& grid, double cfl) {
+    double const dt = cfl * grid.beginStep();
+    auto const& increment = grid.template subStep<false>(dt, 0)[3];
+    auto const& u = grid.state();
+    auto const& powers = dg_detail::gradedPowers<3, P>;
+    DensityRate sums{};
+    for (std::size_t m = 0; m < powers.size(); ++m) {
+        auto const& a = powers[m];
+        double const weight = 1. / (N * N * N * (2 * a[0] + 1) * (2 * a[1] + 1) * (2 * a[2] + 1));
+        int const degree = a[0] + a[1] + a[2];
+        std::array<std::array<int, P>, 3> line{};
+        for (int d = 0; d < 3; ++d) {
+            auto b = a;
+            for (b[d] = 0; b[d] < P - degree + a[d]; ++b[d])
+                line[d][b[d]] = dg_detail::gradedIndex(b);
+        }
+        for (int cell = 0; cell < N * N * N; ++cell) {
+            double volume = 0, lift = 0;
+            for (int d = 0, stride = N * N; d < 3; ++d, stride /= N) {
+                int const i = cell / stride % N;
+                int const hi = cell + (i == N - 1 ? 1 - N : 1) * stride;
+                int const lo = cell - (i == 0 ? 1 - N : 1) * stride;
+                double right = 0, left = 0;
+                // Orthogonal tangential modes do not contribute. In the
+                // normal direction P_b' contains (2a+1) P_a for b-a odd > 0.
+                for (int k = 0; k < P - degree + a[d]; ++k) {
+                    auto const& momentum = u[d][line[d][k]];
+                    double const v = momentum[cell];
+                    if (k > a[d] && (k - a[d]) % 2)
+                        volume -= 2 * N * (2 * a[d] + 1) * v;
+                    // Traces at +1 and -1 use P_b(+1)=1 and P_b(-1)=(-1)^b.
+                    double const sign = k % 2 ? -1. : 1.;
+                    right += sign * momentum[hi] - v;
+                    left += momentum[lo] - sign * v;
+                }
+                lift -= 0.5 * N * (2 * a[d] + 1) * (right - (a[d] % 2 ? -left : left));
+            }
+            double const rate = increment[m][cell] / dt;
+            double const diff = rate - volume - lift;
+            double const rho = u[3][m][cell] - double(m == 0);
+            sums.initial += weight * rho * rho;
+            sums.rate += weight * rate * rate;
+            if (m == 0)
+                sums.mean += weight * rate * rate;
+            if (degree == P - 1)
+                sums.highest += weight * rate * rate;
+            sums.volume += weight * volume * volume;
+            sums.lift += weight * lift * lift;
+            sums.difference += weight * diff * diff;
+        }
+    }
+    for (double* x : {&sums.initial, &sums.rate, &sums.mean, &sums.highest,
+             &sums.volume, &sums.lift, &sums.difference}) {
+        if (!std::isfinite(*x))
+            throw std::runtime_error("Nonfinite initial density diagnostic");
+        *x = std::sqrt(*x);
+    }
+    return sums;
+}
+
+template <int P, int N>
+Result evolve(double end, double cfl, bool burn, DensityRate* diagnostic) {
     Setup const setup;
     auto const& options = getOptions();
     auto const& b = options.burn;
@@ -71,15 +137,26 @@ Result evolve(double end, double cfl) {
     nuclear::Fractions x;
     for (std::size_t i = 0; i < x.size(); ++i)
         x[i] = b.initial[b.slot[i]];
-    nuclear::Network const network;
-    auto const burn = network.burn(densityUnit, temperature, end * secondsPerUnit, x);
-    if (!(burn.specificHeatRelease > 0))
-        throw std::runtime_error("No heat in the uniform reference burn");
+    double referenceHeat = 0;
+    if (burn) {
+        nuclear::Network const network;
+        referenceHeat =
+            network.burn(densityUnit, temperature, end * secondsPerUnit, x).specificHeatRelease;
+        if (!(referenceHeat > 0))
+            throw std::runtime_error("No heat in the uniform reference burn");
+    }
 
     using RK = typename RungeKutta<double, P>::type;
     using Grid = HyperSubgrid<double, 3, N, P, RK, HelmholtzState>;
     auto grid = std::make_unique<Grid>();
     grid->initialize([&](Vector const& position) { return shear(position, 0., internal); });
+    // initializeMixture needs burn.hydro to seed the same He/C mixture.
+    // Disable only the two source half-steps, keeping species transport.
+    globalOptions.burn.hydro = burn;
+    if (diagnostic) {
+        *diagnostic = initialRate<P, N>(*grid, cfl);
+        return {};
+    }
     double time = 0, heat = 0;
     Result result;
     while (time < end) {
@@ -91,8 +168,8 @@ Result evolve(double end, double cfl) {
         time = dt == target - time ? target : time + dt;
         ++result.steps;
     }
-    if (!(heat > 0 && std::isfinite(heat)))
-        throw std::runtime_error("Reaction source did not heat the DG solution");
+    if (!std::isfinite(heat) || (burn ? heat <= 0 : heat != 0))
+        throw std::runtime_error("Unexpected heat in the shear solution");
 
     auto const& state = grid->state();
     auto const means = grid->species(), higher = grid->speciesModes();
@@ -103,7 +180,7 @@ Result evolve(double end, double cfl) {
     result.blocks.push_back({"density"});
     result.blocks.push_back({"nuclear_X"});
     integrate<P>(N, [&](int cell, Vector const& position, auto const& basis, double weight) {
-        auto const exact = shear(position, end, internal + burn.specificHeatRelease / v2);
+        auto const exact = shear(position, end, internal + referenceHeat / v2);
         double rho = 0;
         for (int f = 0; f < 5; ++f) {
             double value = 0;
@@ -126,21 +203,28 @@ Result evolve(double end, double cfl) {
             result.blocks[3].add(value / rho, x[s], weight);
         }
     });
+    if (!burn) {
+        // A constant passive fraction is an invariant. Its roundoff-level
+        // error has no meaningful convergence rate.
+        if (!(result.blocks.back().relative()[2] < 1.e-12))
+            throw std::runtime_error("Uniform passive fractions changed during shear advection");
+        result.blocks.pop_back();
+    }
     return result;
 }
 
 }    // namespace
 
 template <int P>
-Result reactingHydro(int width, double time, double cfl) {
+Result reactingHydro(int width, double time, double cfl, bool burn, DensityRate* diagnostic) {
     switch (width) {
-    case 4: return evolve<P, 4>(time, cfl);
-    case 8: return evolve<P, 8>(time, cfl);
-    case 16: return evolve<P, 16>(time, cfl);
+    case 4: return evolve<P, 4>(time, cfl, burn, diagnostic);
+    case 8: return evolve<P, 8>(time, cfl, burn, diagnostic);
+    case 16: return evolve<P, 16>(time, cfl, burn, diagnostic);
     default: throw std::invalid_argument("Reacting hydro widths are 4, 8 and 16");
     }
 }
 
-template Result reactingHydro<MMS_ORDER>(int, double, double);
+template Result reactingHydro<MMS_ORDER>(int, double, double, bool, DensityRate*);
 
 }    // namespace manufactured::dg

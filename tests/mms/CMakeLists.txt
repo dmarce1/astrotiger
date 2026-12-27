@@ -51,5 +51,11 @@ if(ASTROTIGER_BUILD_MMS)
     add_test(NAME PhysicsDG.reject_unknown COMMAND mms_dg --hpx:use-process-mask
       --physics=hydro+typo)
     set_tests_properties(PhysicsDG.reject_unknown PROPERTIES WILL_FAIL TRUE)
+    if(TARGET astro_nuclear AND ASTROTIGER_HELMHOLTZ)
+      add_test(NAME PhysicsDG.passive_shear COMMAND mms_dg --hpx:use-process-mask
+        --physics=hydro+passive --order=2 --min-width=4 --max-width=8 --final-time=0.01)
+      add_test(NAME PhysicsDG.initial_rate COMMAND mms_dg --hpx:use-process-mask
+        --physics=hydro+passive --order=3 --min-width=4 --max-width=4 --initial-rate)
+    endif()
   endif()
 endif()

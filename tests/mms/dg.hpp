@@ -68,8 +68,11 @@ Result newtonian(mms::Profile const& profile, std::string const& physics, int or
     double finalTime, double cfl);
 #ifdef ASTROTIGER_REACTIVE_HYDRO
 Result burning(int order, int width);
+struct DensityRate {
+    double initial, rate, mean, highest, volume, lift, difference;
+};
 template <int P>
-Result reactingHydro(int width, double time, double cfl);
+Result reactingHydro(int width, double time, double cfl, bool burn, DensityRate* diagnostic);
 #endif
 Result relativity(std::string const& physics, int order, int width, double finalTime, double cfl);
 

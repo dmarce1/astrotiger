@@ -41,6 +41,10 @@ Names cases(std::string const& choice) {
     if (choice == "all" || choice == "matrix")
         return singles;
 
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+    // Matched control for hydro+nuclear, selected explicitly.
+    singles.emplace_back("hydro+passive");
+#endif
     auto components = [](std::string_view name) {
         std::vector<std::string_view> parts;
         while (true) {
@@ -74,6 +78,9 @@ bool study(hpx::program_options::variables_map const& options) {
     int const first = options["min-width"].as<int>(), last = options["max-width"].as<int>();
     double const time = options["final-time"].as<double>(), cfl = options["cfl"].as<double>();
     bool const check = options.count("check");
+    bool const initial = options.count("initial-rate");
+    if (initial && (check || selections.size() != 1 || selections.front() != "hydro+passive"))
+        throw std::invalid_argument("--initial-rate requires hydro+passive without --check");
     if (order < 0 || order > 4 || !(time > 0 && std::isfinite(time) && cfl > 0 && cfl <= 1))
         throw std::invalid_argument("Expected order 0–4, finite positive time and 0 < CFL <= 1");
     if (first < 2 || first > last || last > 32 || !std::has_single_bit(unsigned(first)) ||
@@ -86,7 +93,8 @@ bool study(hpx::program_options::variables_map const& options) {
         }
     }
 
-    if (last > 16 && std::ranges::find(selections, "hydro+nuclear") != selections.end())
+    if (last > 16 && (std::ranges::find(selections, "hydro+nuclear") != selections.end() ||
+                         std::ranges::find(selections, "hydro+passive") != selections.end()))
         throw std::invalid_argument("Reacting hydro accepts widths 4, 8 and 16");
 
     globalOptions.hydro.mhdCleaning = MhdCleaning::glm;
@@ -95,7 +103,10 @@ bool study(hpx::program_options::variables_map const& options) {
     checkDerivative();
     mms::Profile const profile;
     bool passed = true;
-    std::puts("physics,order,width,steps,block,rel_l1,rel_l2,rel_linf,order_l2,time,cfl");
+    if (initial)
+        std::puts("order,width,initial_l2,rhs_l2,mean_l2,highest_l2,volume_l2,lift_l2,difference_l2");
+    else
+        std::puts("physics,order,width,steps,block,rel_l1,rel_l2,rel_linf,order_l2,time,cfl");
     for (auto const& physics : selections) {
         for (int p = 1; p <= 4; ++p) {
             if (order && p != order)
@@ -106,10 +117,16 @@ bool study(hpx::program_options::variables_map const& options) {
 #ifdef ASTROTIGER_REACTIVE_HYDRO
                     if (physics == "nuclear")
                         return burning(p, n);
-                    if (physics == "hydro+nuclear") {
+                    if (physics == "hydro+nuclear" || physics == "hydro+passive") {
                         constexpr std::array runs{reactingHydro<1>, reactingHydro<2>,
                             reactingHydro<3>, reactingHydro<4>};
-                        return runs[p - 1](n, time, cfl);
+                        DensityRate r{};
+                        auto result = runs[p - 1](n, time, cfl, physics == "hydro+nuclear",
+                            initial ? &r : nullptr);
+                        if (initial)
+                            std::printf("%d,%d,%.12e,%.12e,%.12e,%.12e,%.12e,%.12e,%.12e\n",
+                                p, n, r.initial, r.rate, r.mean, r.highest, r.volume, r.lift, r.difference);
+                        return result;
                     }
 #endif
                     if (spacetime(physics))
@@ -117,6 +134,8 @@ bool study(hpx::program_options::variables_map const& options) {
                     return newtonian(profile, physics, p, n, time, cfl);
                 };
                 auto current = advance();
+                if (initial)
+                    continue;
                 if (current.blocks.empty() ||
                     (n > first && current.blocks.size() != previous.blocks.size()))
                     throw std::logic_error("Missing 3D DG error block");
@@ -177,6 +196,7 @@ int main(int argc, char* argv[]) {
         ("max-width", value<int>()->default_value(8), "Last number of cells per axis")
         ("final-time", value<double>()->default_value(0.05), "End time for hyperbolic tests")
         ("cfl", value<double>()->default_value(0.5), "Fraction of solver step limit")
+        ("initial-rate", "Decompose the initial DG density derivative for hydro+passive")
         ("check", "Require each L2 rate to reach order minus 0.5");
     // clang-format on
     hpx::init_params params;

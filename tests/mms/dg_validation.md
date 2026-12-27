@@ -102,7 +102,9 @@ relative L2 errors were 3.526 × 10⁻⁴ in density and 1.789 × 10⁻⁹ in ma
 fractions. Partial density therefore follows the compression error almost
 exactly. The rates of mass fractions alone also fall short at DG2 and DG4
 on 8³ → 16³, with final errors of 1.017 × 10⁻⁹ and 1.983 × 10⁻¹¹.
-This experiment does not identify the underlying cause of the density error.
+A [matched no-burn control and first-stage analysis](dg_shear.md) locate
+the leading density error in the face flux of the projected shear. They
+also show how the observed rate changes with the end time.
 
 | Physics | Block | Width | DG1 | DG2 | DG3 | DG4 |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
