@@ -2,6 +2,8 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <iomanip>
+#include <iostream>
 #include <numbers>
 #include <stdexcept>
 #include <string>
@@ -10,6 +12,7 @@
 #include "amr_collectives.hpp"
 #include "amr_gravity.hpp"
 #include "fo_ccz4_wave.hpp"
+#include "grrad_case.hpp"
 #include "grrad_run.hpp"
 #include "kerr_schild.hpp"
 #ifdef OCTOII_BUILD_MMS
@@ -20,6 +23,7 @@
 #endif
 #include "linear_gr.hpp"
 #include "options.hpp"
+#include "problem_catalog.hpp"
 #include "problems.hpp"
 #include "schwarzschild_puncture.hpp"
 #include "tov_run.hpp"
@@ -307,7 +311,272 @@ namespace {
 #endif
     };
 
+    namespace detail = catalog_detail;
+    using detail::Modes;
+
+    // These are possible distributed dispatch paths, not a guarantee that a
+    // particular choice of method, refinement or backend runs on two sites.
+    enum class Route { none, patches, fld, mcfld, uniform };
+
+    struct Capability {
+        std::string_view driver;
+        Modes modes{};
+        Route route = Route::none;
+        bool distributedAmr() const {
+            return route == Route::patches || route == Route::fld || route == Route::mcfld;
+        }
+    };
+
+    constexpr std::string_view gravityModes[]{"multipole", "periodic",
+#ifdef OCTOII_JAMES
+        "james",
+#endif
+    };
+    constexpr std::string_view isolatedModes[]{"multipole",
+#ifdef OCTOII_JAMES
+        "james",
+#endif
+    };
+
+    bool planarHydro(std::string_view name) {
+        return name == "sod" || name == "sedov" || name == "kelvin_helmholtz" || name == "gresho";
+    }
+
+    bool gravityPatches(std::string_view name) {
+        return name == "jeans_stable" || name == "jeans_unstable" || name == "gravitating_slab";
+    }
+
+    bool tube(std::string_view name) {
+        return name == "brio_wu" || name == "ryu_jones_2a";
+    }
+
+    bool finiteVolumeMHD(std::string_view name) {
+        return name == "brio_wu_3d" || name == "ryu_jones_2a_3d" || name == "mhd_rotor_3d" ||
+            name == "mhd_blast_3d" || name == "mhd_blast_axis_3d" || name == "current_sheet_3d" ||
+            name == "orszag_tang_3d";
+    }
+
+    bool campaign(Problem const &p) {
+        return p.solve == runPeriodicRadiation || p.solve == runEnsman ||
+            p.solve == runLiteratureRadiation || p.solve == runVolumeRadiation ||
+            p.solve == runMcfld || p.solve == runFld || p.solve == runGrRad;
+    }
+
+    std::string_view defaultMomentAlias(Problem const &p) {
+        std::string_view const key = p.name;
+        return key.ends_with("_m1") && campaign(p) ? key.substr(0, key.size() - 3) : std::string_view{};
+    }
+
+    Capability describe(Problem const &p) {
+        std::string_view const name = p.name;
+        if (p.solve == runHydro) {
+            bool const patches = planarHydro(name) || name == "sod_3d" || name == "sedov_3d";
+            return {"runHydro", p.supportsSRHD ? Modes(detail::hydro) : Modes(detail::newtonian),
+                patches ? Route::patches : Route::none};
+        }
+        if (p.solve == runMHD)
+            return {"runMHD", {}, tube(name) || finiteVolumeMHD(name) ? Route::none : Route::patches};
+        if (p.solve == runAmrGravity)
+            return {"runAmrGravity", detail::cosmology, Route::patches};
+        if (p.solve == runLiteratureGravity) {
+            if (gravityPatches(name))
+                return {"runLiteratureGravity", {}, Route::patches};
+            if (name == "synchronized_binary")
+                return {"runLiteratureGravity", detail::binary};
+            return {"runLiteratureGravity", p.finalTime == 0 ? Modes(isolatedModes) : Modes{}};
+        }
+        if (p.solve == runLiteratureHydro)
+            return {"runLiteratureHydro", detail::newtonian};
+        if (p.solve == runVolumeHydro)
+            return {"runVolumeHydro", detail::newtonian};
+        if (p.solve == runVolumeRadiation)
+            return {"runVolumeRadiation", detail::radiationModes(name)};
+        if (p.solve == runLiteratureRadiation)
+            return {"runLiteratureRadiation", detail::radiationModes(name)};
+        if (p.solve == runPeriodicRadiation)
+            return {"runPeriodicRadiation", {}, Route::patches};
+        if (p.solve == runFront)
+            return {"runFront", {}, Route::patches};
+        if (p.solve == runMcfld)
+            return {"runMcfld", detail::mcfld, Route::mcfld};
+        if (p.solve == runFld)
+            return {"runFld", {}, Route::fld};
+        if (p.solve == runGrRad)
+            return {"runGrRad", detail::grrad, Route::uniform};
+        if (name.starts_with("mms_"))
+            return {"runMms"};
+        if (name == "nuclear_burn")
+            return {"runNuclearBurn"};
+        // Drivers without an explicit mode or distributed AMR entry point.
+#define LOCAL_DRIVER(fn) if (p.solve == fn) return {#fn}
+        LOCAL_DRIVER(runDiffusion);
+        LOCAL_DRIVER(runEnsman);
+        LOCAL_DRIVER(runFoCcz4);
+        LOCAL_DRIVER(runGaussian);
+        LOCAL_DRIVER(runGaussianM1);
+        LOCAL_DRIVER(runGaussianM2);
+        LOCAL_DRIVER(runGaussianM3);
+        LOCAL_DRIVER(runGaussianM4);
+        LOCAL_DRIVER(runGrhdPoisson);
+        LOCAL_DRIVER(runKerrSchild);
+        LOCAL_DRIVER(runLinearGr);
+        LOCAL_DRIVER(runLinearGrHydro);
+        LOCAL_DRIVER(runMarshak);
+        LOCAL_DRIVER(runMarshakM2);
+        LOCAL_DRIVER(runMarshakM3);
+        LOCAL_DRIVER(runMarshakM4);
+        LOCAL_DRIVER(runPn);
+        LOCAL_DRIVER(runRadiationHydro);
+        LOCAL_DRIVER(runRadiationM1);
+        LOCAL_DRIVER(runRadiationM2);
+        LOCAL_DRIVER(runRadiationM3);
+        LOCAL_DRIVER(runRadiationM4);
+        LOCAL_DRIVER(runSchwarzschildPuncture);
+        LOCAL_DRIVER(runTov);
+        LOCAL_DRIVER(runValencia);
+#undef LOCAL_DRIVER
+        throw std::logic_error("Missing driver declaration for " + std::string(name));
+    }
+
+    Problem const *findProblem(std::string_view name) {
+        for (auto const &p : catalog) {
+            std::string_view const key = p.name;
+            if (key.ends_with("_pN")) {
+                if (detail::matchesDegree(key, name))
+                    return &p;
+            } else if (name == key || (!name.empty() && defaultMomentAlias(p) == name)) {
+                return &p;
+            }
+        }
+        return nullptr;
+    }
+
+    void writeRecord(std::string_view name, Capability cap, Mesh mesh = {},
+        std::string_view momentAlias = {}) {
+        auto &out = std::cout;
+        bool const available = mesh.width != 0;
+        out << R"({"name":)" << std::quoted(name) << R"(,"driver":)" << std::quoted(cap.driver)
+            << R"(,"available":)" << (available ? "true" : "false")
+            << R"(,"distributed_amr":)" << (cap.distributedAmr() ? "true" : "false")
+            << R"(,"distributed_amr_layouts":)";
+        if (cap.route == Route::mcfld)
+            out << R"(["octree"])";
+        else if (cap.distributedAmr())
+            out << R"(["patch","octree"])";
+        else
+            out << "[]";
+        if (available)
+            out << R"(,"default_width":)" << mesh.width << R"(,"default_order":)" << mesh.order;
+        out << R"(,"modes":[)";
+        char const *separator = "";
+        for (auto mode : cap.modes) {
+            out << separator << std::quoted(mode);
+            separator = ",";
+        }
+        out << R"(],"aliases":[)";
+        separator = "";
+        auto const alias = [&](std::string_view value) {
+            out << separator << std::quoted(value);
+            separator = ",";
+        };
+        for (auto const &entry : detail::aliases)
+            if (name == entry.name)
+                alias(entry.alias);
+        if (!momentAlias.empty())
+            alias(momentAlias);
+        if (name.size() > 6 && name.substr(name.size() - 6, 3) == "_3d" &&
+            detail::graySuffix(name.substr(name.size() - 3))) {
+            std::string alternate(name);
+            std::rotate(alternate.end() - 6, alternate.end() - 3, alternate.end());
+            alias(alternate);
+        }
+        out << ']';
+        if (name.ends_with("_pN"))
+            out << R"(,"degree_min":1,"degree_placeholder":"N")";
+        out << '}';
+    }
+
 }    // namespace
+
+void printCatalog() {
+    // Stream only compiled identifiers. No solver startup, owner discovery or option broadcast.
+    auto &out = std::cout;
+    out << R"({"schema":1,"build":{"nuclear_network":)";
+#ifdef OCTOII_NUCLEAR
+    out << std::quoted(nuclear::name);
+#else
+    out << R"("off")";
+#endif
+    out << R"(,"features":[)";
+    char const *separator = "";
+    [[maybe_unused]] auto const feature = [&](std::string_view key) {
+        out << separator << std::quoted(key);
+        separator = ",";
+    };
+#ifdef OCTOII_BUILD_MMS
+    feature("OCTOII_BUILD_MMS");
+#endif
+#ifdef OCTOII_NUCLEAR
+    feature("OCTOII_NUCLEAR");
+#endif
+#ifdef OCTOII_HELMHOLTZ
+    feature("OCTOII_HELMHOLTZ");
+#endif
+#ifdef OCTOII_CUDA
+    feature("OCTOII_CUDA");
+#endif
+#ifdef OCTOII_JAMES
+    feature("OCTOII_JAMES");
+#endif
+#ifdef OCTOII_POISSON_FFTW
+    feature("OCTOII_POISSON_FFTW");
+#endif
+#ifdef OCTOII_GRAVITY_FFTW
+    feature("OCTOII_GRAVITY_FFTW");
+#endif
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+    feature("OCTOII_DISTRIBUTED_GRAVITY");
+#endif
+#ifdef OCTOII_DISTRIBUTED_2LPT
+    feature("OCTOII_DISTRIBUTED_2LPT");
+#endif
+    out << R"(]},"distributed_amr_basis":"dispatch","normalize_hyphens":true,)"
+           R"("mode_aliases":{"mms":{)"
+           R"("default":"mms_coupled","ader_default":"mms_hydro","modes":{)";
+    separator = "";
+    for (auto mode : detail::mms) {
+        out << separator << std::quoted(mode) << ":\"mms_" << mode << '"';
+        separator = ",";
+    }
+    out << R"(}}},"problems":[)";
+    writeRecord("dark_matter", {"runDarkMatter", detail::particles}, {32, 2});
+    out << ',';
+    writeRecord("gravity", {"runGravity", gravityModes}, {32, 2});
+    out << ',';
+    writeRecord("scf", {"runScf", detail::stellar}, {32, 4});
+    for (auto const &p : catalog) {
+        out << ',';
+        writeRecord(p.name, describe(p), p.mesh, defaultMomentAlias(p));
+    }
+    // Keep disabled build variants visible without adding callable entries.
+#ifndef OCTOII_BUILD_MMS
+    for (auto mode : detail::mms) {
+        out << ',';
+        writeRecord("mms_" + std::string(mode), {"runMms"});
+    }
+#endif
+#ifndef OCTOII_NUCLEAR
+    out << ',';
+    writeRecord("nuclear_burn", {"runNuclearBurn"});
+#endif
+#ifndef OCTOII_POISSON_FFTW
+    out << ',';
+    writeRecord("grhd_poisson_2d", {"runGrhdPoisson"});
+    out << ',';
+    writeRecord("grhd_poisson_3d", {"runGrhdPoisson"});
+#endif
+    out << "]}\n";
+}
 
 bool isMHD(std::string name) {
     std::replace(name.begin(), name.end(), '-', '_');
@@ -335,17 +604,12 @@ void list() {
 }
 
 void run(Options const& options) {
-    std::string name = options.run.problem;
-    std::replace(name.begin(), name.end(), '-', '_');
-    // Accept both placements of the dimensional suffix on gray problems.
-    if (name == "blast_3d") {
-        name = "sedov_3d";
-    } else if (name == "gaussian_3d") {
-        name = "gaussian_pulse_3d";
-    } else if (name.ends_with("_m0_3d") || name.ends_with("_p0_3d") ||
-        name.ends_with("_m1_3d") || name.ends_with("_m2_3d") ||
-        name.ends_with("_m3_3d") || name.ends_with("_m4_3d")) {
-        name = name.substr(0, name.size() - 6) + "_3d" + name.substr(name.size() - 6, 3);
+    std::string name = detail::normalize(options.run.problem);
+    bool const mmsAlias = name == "mms";
+    if (mmsAlias) {
+        detail::checkMode(name, options.run.mode, detail::mms);
+        name += "_" + (options.run.mode.empty() ?
+            std::string(options.hydro.integrator == "ader" ? "hydro" : "coupled") : options.run.mode);
     }
     bool const cosmology = name == "cosmology_3d";
     bool const volume = name == "sod_3d" || name == "sedov_3d" || cosmology;
@@ -363,6 +627,7 @@ void run(Options const& options) {
         if (options.gravity.darkMatter) {
             throw std::invalid_argument("gravity.darkMatter requires an AMR gas problem");
         }
+        detail::checkMode(name, options.run.mode, detail::particles);
         runDarkMatter(options);
         return;
     }
@@ -373,11 +638,11 @@ void run(Options const& options) {
         throw std::invalid_argument(
             "grid.scale requires ideal-gas Euler AMR on the unit cube without self-gravity");
     }
-    bool const mhdTube = name == "brio_wu" || name == "ryu_jones_2a";
-    bool const fvMHD = name == "brio_wu_3d" || name == "ryu_jones_2a_3d" ||
-        name == "mhd_rotor_3d" || name == "mhd_blast_3d" || name == "mhd_blast_axis_3d" ||
-        name == "current_sheet_3d" || name == "orszag_tang_3d";
-    bool const mhd = isMHD(name);
+    auto const *problem = findProblem(name);
+    auto const cap = problem ? describe(*problem) : Capability{};
+    bool const mhdTube = tube(name);
+    bool const fvMHD = finiteVolumeMHD(name);
+    bool const mhd = problem && problem->solve == runMHD;
     bool const patchMHD = mhd && !mhdTube && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
     bool const coupled = name == "radiation_hydro_3d";
     // MCFLD has its own cell-centered octree and composite diffusion solve.
@@ -399,14 +664,12 @@ void run(Options const& options) {
         throw std::invalid_argument(name + " requires a unit domain");
     }
     bool const ader = !spacetime && options.hydro.integrator == "ader";
-    bool const gravityProblem = name == "jeans_stable" || name == "jeans_unstable" ||
-        name == "gravitating_slab";
+    bool const gravityProblem = gravityPatches(name);
     bool const gravity = (adaptive && gravityProblem) || selfGravity;
     bool const diffusion = name == "radiation_fld" || name == "fld";
     bool const radiation = diffusion || name == "radiation_front" || name.starts_with("streaming_front") ||
         name.starts_with("streaming_wave") || name.starts_with("gaussian_diffusion");
-    bool const planar = name == "sod" || name == "sedov" || name == "blast" ||
-        name == "kelvin_helmholtz" || name == "gresho";
+    bool const planar = planarHydro(name);
     if (options.abel.hydro && ((!planar && !volume) || gravity ||
             options.grid.scale.enabled() || options.grid.omega.rotating() ||
             options.hydro.eos != "ideal" ||
@@ -414,9 +677,9 @@ void run(Options const& options) {
         throw std::invalid_argument(
             "Abel chemistry requires Newtonian ideal-gas hydro on a fixed, non-gravitating domain");
     }
-    bool const distributedSolver = diffusion || name == "mcfld" || name == "grrad" ||
-        (name == "gravity" && options.gravity.solver == gravity::Method::fft) ||
-        (adaptive && (planar || volume || gravityProblem || radiation || mhd));
+    bool const distributedSolver = cap.route == Route::fld || cap.route == Route::mcfld ||
+        cap.route == Route::uniform || (adaptive && cap.route == Route::patches) ||
+        (name == "gravity" && options.gravity.solver == gravity::Method::fft);
     if (options.amr.distributed && (!distributedSolver || amr::distributed::sites() < 2)) {
         throw std::invalid_argument(
             "Distributed AMR requires a patch problem and at least two HPX localities");
@@ -448,7 +711,7 @@ void run(Options const& options) {
         if ((!planar && !volume) || options.hydro.eos != "ideal" || ader || options.grid.omega.rotating()) {
             throw std::invalid_argument("SRHD AMR requires stationary periodic hydro and RK");
         }
-    } else if (adaptive || (ader && name != "mms" && name != "mms_hydro")) {
+    } else if (adaptive || (ader && name != "mms_hydro")) {
         if ((ader && options.hydro.eos != "ideal") || options.run.mode == "srhd" ||
             (!volume && !planar)) {
             throw std::invalid_argument("AMR and ADER require periodic Newtonian ideal gas hydro");
@@ -466,28 +729,17 @@ void run(Options const& options) {
 #endif
     }
     if (name == "scf") {
+        detail::checkMode(name, options.run.mode, detail::stellar);
         runScf(options);
         return;
     }
     if (name == "gravity") {
+        detail::checkMode(name, options.run.mode, gravityModes);
         runGravity(options);
         return;
     }
-    bool const mmsAlias = name == "mms";
-    if (mmsAlias) {
-        name += "_" + (options.run.mode.empty() ? std::string(ader ? "hydro" : "coupled") : options.run.mode);
-    }
     if (ader && name.starts_with("mms_") && name != "mms_hydro") {
         throw std::invalid_argument("MMS with ADER requires hydro mode");
-    }
-    if (name == "blast") {
-        name = "sedov";
-    } else if (name == "gaussian") {
-        name = "gaussian_pulse";
-    } else if (name == "marshak_m1") {
-        name = "marshak";
-    } else if (name == "fld") {
-        name = "radiation_fld";
     }
     bool const mms = name.starts_with("mms_");
 #ifndef OCTOII_BUILD_MMS
@@ -496,22 +748,24 @@ void run(Options const& options) {
             "MMS support is disabled. Configure with OCTOII_BUILD_MMS=ON");
     }
 #endif
-    for (auto const& p : catalog) {
+    if (problem) {
+        auto const &p = *problem;
         bool const periodic = p.solve == runPeriodicRadiation;
         bool const volumeRad = p.solve == runVolumeRadiation;
-        bool const literatureRad = p.solve == runLiteratureRadiation || volumeRad;
         bool const literatureHydro = p.solve == runLiteratureHydro || p.solve == runVolumeHydro;
         bool const literatureGravity = p.solve == runLiteratureGravity;
-        bool const campaign = periodic || p.solve == runEnsman || literatureRad ||
-            p.solve == runMcfld || p.solve == runFld || p.solve == runGrRad;
+        bool const campaignCase = campaign(p);
         std::string_view const key = p.name;
-        bool const alias = campaign && key.ends_with("_m1") && key.substr(0, key.size() - 3) == name;
         bool const pn = p.solve == runPn;
-        bool const matchesPn = pn && key.ends_with("_pN") &&
-            name.starts_with(key.substr(0, key.size() - 1)) &&
-            name.rfind('_') == key.rfind('_');
-        if (name != key && !alias && !matchesPn) {
-            continue;
+        if (p.solve == runGrRad && !options.run.mode.empty() &&
+            std::ranges::find(cap.modes, options.run.mode) == cap.modes.end()) {
+            // Use the solver's parser for alternate integer spellings and its degree diagnostics.
+            auto const method = grrad::detail::parseMode(options.run.mode);
+            auto const canonical = std::string(method.spectral ? "groups_" : "") +
+                (method.pn ? "p" : "m") + std::to_string(method.degree);
+            detail::checkMode(name, canonical, cap.modes);
+        } else if (!mmsAlias) {
+            detail::checkMode(name, options.run.mode, cap.modes);
         }
         if (options.hydro.species && !gravity && p.solve != runHydro) {
             throw std::invalid_argument("hydro.species is unavailable for " + name);
@@ -520,19 +774,8 @@ void run(Options const& options) {
             throw std::invalid_argument(name + " requires --grid.boxLength=1");
         }
         bool const srhd = p.supportsSRHD && options.run.mode == "srhd";
-        if (p.solve == runHydro || literatureHydro) {
-            if (options.run.mode == "srhd" && !p.supportsSRHD) {
-                throw std::invalid_argument(name + " requires Newtonian hydrodynamics");
-            }
-            if (!options.run.mode.empty() && !srhd && options.run.mode != "newtonian") {
-                throw std::invalid_argument("Hydro --run.mode must be newtonian or srhd");
-            }
-            if (srhd && !(options.hydro.gamma > 1 && options.hydro.gamma <= 2)) {
-                throw std::invalid_argument("SRHD requires 1 < hydro.gamma <= 2");
-            }
-        } else if (!mmsAlias && !literatureRad && !literatureGravity &&
-            p.solve != runMcfld && p.solve != runGrRad && !cosmology && !options.run.mode.empty()) {
-            throw std::invalid_argument("Unsupported --run.mode for " + name);
+        if (srhd && !(options.hydro.gamma > 1 && options.hydro.gamma <= 2)) {
+            throw std::invalid_argument("SRHD requires 1 < hydro.gamma <= 2");
         }
         auto const selected = pn ? std::string_view(name) : key;
         Run const request{selected, options.run.finalTime ? options.run.finalTime : p.finalTime,
@@ -556,6 +799,9 @@ void run(Options const& options) {
             p.solve == runGaussianM4 || p.solve == runRadiationM4;
         bool const volumeP2 = volumeRad && request.order == 3 && !key.ends_with("_m4") &&
             (key.starts_with("crossing_beams_3d_") || key.starts_with("emitting_sphere_3d_"));
+        if (volumeP2 && !options.run.mode.empty()) {
+            throw std::invalid_argument("Cartesian order 3 requires the default radiation mode");
+        }
         if (options.hydro.weno()) {
             bool const uniformRadiation = grayDG || p.solve == runGaussian ||
                 p.solve == runGaussianM1 || p.solve == runDiffusion ||
@@ -568,7 +814,7 @@ void run(Options const& options) {
         if (volumeRad && (adaptive || request.width > 128)) {
             throw std::invalid_argument("Cartesian gray benchmarks require a uniform grid up to 128");
         }
-        if (campaign && ((!volumeP2 && request.order != 1) || request.width < 4 ||
+        if (campaignCase && ((!volumeP2 && request.order != 1) || request.width < 4 ||
                 (periodic && request.width > 128))) {
             throw std::invalid_argument(name + " requires order 1 and grid.cellsPerAxis " +
                 (periodic ? "4-128" : "at least 4"));
@@ -576,7 +822,7 @@ void run(Options const& options) {
         if (literatureHydro && (request.width < 4 || request.order > 2)) {
             throw std::invalid_argument(name + " requires width >= 4 and order 1 or 2");
         }
-        if (!pn && !spacetime && !mms && !fvMHD && !campaign && !literatureGravity &&
+        if (!pn && !spacetime && !mms && !fvMHD && !campaignCase && !literatureGravity &&
             !literatureHydro &&
             ((!adaptive && request.width != p.mesh.width) ||
                 (grayDG ? request.order > 4 : request.order != p.mesh.order))) {

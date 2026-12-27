@@ -340,6 +340,12 @@ target_compile_options(amr_species_halos PRIVATE
 add_executable(hpx_patches benchmark/hpx_patches.cpp)
 target_link_libraries(hpx_patches PRIVATE amr_hydro)
 if(BUILD_TESTING)
+  find_package(Python3 QUIET COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME AmrDistributed.Catalog COMMAND ${Python3_EXECUTABLE} -B
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_catalog.py $<TARGET_FILE:octoII>)
+    set_tests_properties(AmrDistributed.Catalog PROPERTIES TIMEOUT 180)
+  endif()
   add_test(NAME AmrDistributed.HpxOnly
     COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_hpx_only.cmake)
   add_executable(compare_patch_fields benchmark/compare_patch_fields.cpp)
