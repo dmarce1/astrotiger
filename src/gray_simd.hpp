@@ -26,7 +26,7 @@ struct Pair {
 // The masses are w/(a +/- b)^4. Factor their difference to retain tiny
 // fluxes, then form the derivative weights with the same reciprocal.
 template <typename V>
-Pair<V> massPair(V const a, V const b, V const weight) {
+[[gnu::always_inline]] inline Pair<V> massPair(V const a, V const b, V const weight) {
     V const inverse = 1 / ((a + b) * (a - b));
     V const square = inverse * inverse;
     V const factor = 2 * weight * (square * square);
@@ -123,14 +123,17 @@ inline constexpr auto polar = [] {
 
 // The slab Hessian is Hankel. Its 2N-1 entries and the closing moment
 // share the same powers of mu as the N fitted moments.
-template <typename Rule, typename V = Pack<Rule::nodes.size() / 2>, std::size_t N>
+template <typename Rule, typename V = Pack<Rule::nodes.size() / 2>, std::size_t N,
+    std::size_t H>
 bool slab(std::array<double, N> const& alpha, std::array<double, N + 1>& moments,
-    std::array<double, 2 * N - 1>& gram) {
+    std::array<double, H>& gram) {
     constexpr auto count = Rule::nodes.size() / 2;
     static_assert((N >= 3 && N <= 5) && count % V::size() == 0);
     auto const& rule = polar<Rule, false>;
     std::array<V, N + 1> u{};
-    std::array<V, 2 * N - 1> h{};
+    // M2 may request the derivative of the closing moment as well.
+    static_assert(H == 2 * N - 1 || (N == 3 && H == 6));
+    std::array<V, H> h{};
     for (std::size_t i = 0; i < count; i += V::size()) {
         V const x(&rule[0][i], stdx::element_aligned);
         V const x2 = x * x, x4 = x2 * x2;
@@ -157,6 +160,9 @@ bool slab(std::array<double, N> const& alpha, std::array<double, N + 1>& moments
         h[2] += x2 * p.hEven;
         h[3] += x2 * hx;
         h[4] += x4 * p.hEven;
+        if constexpr (H == 6) {
+            h[5] += x4 * hx;
+        }
         if constexpr (N >= 4) {
             V const x6 = x4 * x2;
             u[4] += x4 * p.even;

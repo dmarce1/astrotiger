@@ -506,14 +506,18 @@ namespace detail {
             require("regrid_interval", getOptions().amr.regridInterval);
             step.cycle = attribute("cycle", step.cycle);
             // Older checkpoints and fixed-cycle intervals are aligned to cycle zero.
-            if (regridOffset && getOptions().amr.regridByFineStep) {
+            int phase = 0;
+            bool const automatic = getOptions().amr.regridByFineStep;
+            if (automatic) {
                 if constexpr (writing) {
-                    if (*regridOffset) attribute("regrid_offset", *regridOffset);
-                } else {
-                    *regridOffset = file.attrExists("regrid_offset") ? attribute("regrid_offset", 0) : 0;
-                    if (*regridOffset < 0 || *regridOffset > step.cycle ||
-                        *regridOffset >= getOptions().amr.regridInterval)
-                        throw std::runtime_error("Invalid AMR regrid offset in " + path);
+                    if (regridOffset) phase = *regridOffset;
+                } else if (file.attrExists("regrid_offset")) {
+                    phase = attribute("regrid_offset", 0);
+                }
+                if (phase < 0 || phase > step.cycle || phase >= getOptions().amr.regridInterval)
+                    throw std::runtime_error("Invalid AMR regrid offset in " + path);
+                if constexpr (writing) {
+                    if (phase) attribute("regrid_offset", phase);
                 }
             }
             step.time = attribute("time", step.time);
@@ -814,6 +818,10 @@ namespace detail {
                 }
             } else {
                 finish();
+            }
+            // Publish the phase only after the mesh and any particles have been restored.
+            if constexpr (!writing) {
+                if (automatic && regridOffset) *regridOffset = phase;
             }
         } catch (H5::Exception const& error) {
             throw std::runtime_error("AMR checkpoint " + path + " " + error.getDetailMsg());

@@ -147,6 +147,42 @@ TEST_F(AmrIO, RestoresAutomaticRegridPhase) {
     EXPECT_EQ(resumed.until(step.cycle), 1);
 }
 
+TEST_F(AmrIO, FailedCheckpointsPreserveAutomaticRegridPhase) {
+    struct Restore {
+        Options::Amr old = globalOptions.amr;
+        ~Restore() { globalOptions.amr = old; }
+    } restore;
+    auto &options = globalOptions.amr;
+    options.subcycle = options.regridByFineStep = true;
+    options.regridInterval = 4;
+    amr::writeCheckpoint(mesh, filename, 6, .125, std::nullopt, 1);
+    amr::Hydro restored(16, 1);
+    int offset = 3;
+    auto const read = [&](std::optional<double> end = std::nullopt) {
+        return amr::readCheckpoint(restored, filename, end, std::nullopt, std::nullopt, &offset);
+    };
+    // The final time is validated after the phase has been read.
+    EXPECT_THROW(read(.0625), std::invalid_argument);
+    EXPECT_EQ(offset, 3);
+    for (int const invalid : {-1, 4}) {
+        EXPECT_THROW(amr::writeCheckpoint(mesh, filename, 6, .125, std::nullopt, invalid),
+            std::runtime_error);
+    }
+    EXPECT_THROW(amr::writeCheckpoint(mesh, filename, 0, .125, std::nullopt, 1),
+        std::runtime_error);
+    ASSERT_EQ(read().cycle, 6);
+    EXPECT_EQ(offset, 1);
+    int const bad = -1;
+    H5::H5File(filename, H5F_ACC_RDWR).openAttribute("regrid_offset").write(
+        H5::PredType::NATIVE_INT, &bad);
+    EXPECT_THROW(read(), std::runtime_error);
+    EXPECT_EQ(offset, 1);
+    EXPECT_THROW(amr::readCheckpoint(restored, filename), std::runtime_error);
+    amr::writeCheckpoint(mesh, filename, 6, .125);
+    read();
+    EXPECT_EQ(offset, 0);
+}
+
 TEST_F(AmrIO, RestoresPatchBoundsAndAllModalFields) {
     amr::writeCheckpoint(mesh, filename, 7, 0.125);
     EXPECT_FALSE(std::filesystem::exists(filename + ".tmp"));

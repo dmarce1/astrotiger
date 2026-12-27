@@ -130,6 +130,67 @@ struct Integrals {
     }
 };
 
+// Only Psi enters the density iteration. Use its output slots to hold
+// undensitized energies until the mean is known, avoiding a second recovery.
+template <int N>
+void linePsi(int cells, double length, auto const &matter, auto &&field) {
+    using Space = typename Integrals<N>::Space;
+    static constexpr Integrals<N> integral{};
+    double initial = 0, mean = 0;
+    for (int i = 0; i < cells; ++i) {
+        std::array<double, N> energy;
+        for (int p = 0; p < N; ++p) {
+            energy[p] = matter(i, p).energy;
+        }
+        if (i == 0) {
+            initial = energy[0];
+        }
+        for (int p = 0; p < N; ++p) {
+            mean += 0.5 * Space::weights[p] * (energy[p] - initial);
+            field(i, p).psi = energy[p];
+        }
+    }
+    mean = initial + mean / cells;
+
+    double const dx = length / cells;
+    double slope = 0, value = 0, offset = 0;
+    for (int i = 0; i < cells; ++i) {
+        std::array<double, N> load;
+        for (int p = 0; p < N; ++p) {
+            load[p] = 4 * std::numbers::pi * dx * (field(i, p).psi - mean);
+        }
+        auto potential = [&](int p, double x) {
+            double u = value + dx * x * slope;
+            for (int k = 0; k < N; ++k) {
+                u = std::fma(dx * integral.second[p][k], load[k], u);
+            }
+            return u;
+        };
+        for (int p = 0; p < N; ++p) {
+            double const u = potential(p, 0.5 * (1 + Space::nodes[p]));
+            offset += (0.5 * Space::weights[p] / cells) * u;
+            field(i, p).psi = u;
+        }
+        // Lobatto includes the right trace. A single FV node is a midpoint.
+        if constexpr (N == 1) {
+            value = potential(N, 1.);
+        } else {
+            static_assert(Space::nodes[N - 1] == 1.);
+            value = field(i, N - 1).psi;
+        }
+        // Only the outgoing slope is needed to seed the next cell.
+        for (int k = 0; k < N; ++k) {
+            slope = std::fma(integral.first[N][k], load[k], slope);
+        }
+    }
+    for (int i = 0; i < cells; ++i) {
+        for (int p = 0; p < N; ++p) {
+            double const x = (i + 0.5 * (1 + Space::nodes[p])) / cells - 0.5;
+            field(i, p).psi -= offset + x * value;
+        }
+    }
+}
+
 // For a single spatial dimension, integrate all three scalar constraints
 // together. The integration constants enforce periodicity and zero means.
 template <int N>
@@ -276,9 +337,12 @@ public:
 
     // matter(cell,p) supplies undensitized Eulerian moments. field and
     // derivative return references into caller-owned output buffers.
+    // The energy-only solve writes only field(cell,p).psi in every dimension.
     template <bool energyOnly = false>
     void solve(auto &&matter, auto &&field, auto &&derivative) {
-        if constexpr (D == 1) {
+        if constexpr (D == 1 && energyOnly) {
+            detail::linePsi<N>(cells_, length_, matter, field);
+        } else if constexpr (D == 1) {
             detail::line<N>(cells_, length_, matter, field, derivative);
         } else {
             auto fill = [&](auto select) {

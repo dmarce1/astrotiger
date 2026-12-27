@@ -120,7 +120,7 @@ class PeriodicGravity {
                 solver_ = std::make_unique<gravity::Solver>(width, length_,
                     gravity::Options{.boundary = gravity::Boundary::periodic,
                         .gravitationalConstant = constant_, .tolerance = 1.e-11,
-                        .symmetricCycles = method_ == gravity::Method::fmm ? 0 : symmetricCycles,
+                        .symmetricCycles = method_ == gravity::Method::multigrid ? symmetricCycles : 0,
                         .method = method_});
             }
             width_ = width;
@@ -675,8 +675,8 @@ public:
       , traffic_(traffic)
       , mixed_(mixed)
       , bodies_(particles) {
-        if (traffic && method_ == gravity::Method::fmm)
-            throw std::invalid_argument("AMR FMM gravity requires a single locality");
+        if (traffic && method_ != gravity::Method::multigrid)
+            throw std::invalid_argument("Distributed AMR gravity requires multigrid");
         if (mesh.omega().rotating() || mesh.scale().enabled()) {
             throw std::invalid_argument("Periodic self-gravity requires a stationary mesh");
         }
