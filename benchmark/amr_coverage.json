@@ -1,7 +1,9 @@
 {
   "schema": 1,
+  "dedicated": {
+    "noh_wall": ["noh"]
+  },
   "pilots": {
-    "noh_wall": "Physical inflow and reflecting wall across owners",
     "radiation_hydro_3d": "Independent gas and radiation owners"
   },
   "cases": {

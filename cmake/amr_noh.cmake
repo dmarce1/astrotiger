@@ -33,3 +33,4 @@ function(octoii_noh_enable_evolution_test)
 endfunction()
 
 octoii_noh_enable_driver()
+octoii_noh_enable_evolution_test()
