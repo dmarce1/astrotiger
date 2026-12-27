@@ -14,7 +14,7 @@ static_assert(sizeof(State) == 55 * sizeof(double));
 
 struct Parameters {
     double gamma = 5.0 / 3;
-    bool fixedMetric = false;
+    bool fixedMetric = false; // stationary background, ignore pi in the gas sources
     bool limiter = true;
     double shockThreshold = 0.2;
     valencia::Atmosphere atmosphere{};
@@ -24,14 +24,14 @@ struct Parameters {
 
 // Temporary input to Valencia, with physical spatial metric and phi = 1.
 // Never evolve or project this as a conformal FO-CCZ4 state.
-fo_ccz4::State slice(linear_gr::State const &u);
+fo_ccz4::State slice(linear_gr::State const &u, bool stationary = false);
 State fromPrimitive(linear_gr::State const &u, valencia::Primitive const &v, double gamma);
 Tensor stress(fo_ccz4::State const &g, valencia::Point const &gas);
 Tensor source(fo_ccz4::State const &g, valencia::Point const &gas, Parameters const &p);
 
 // Compensated periodic density mode on the unit interval.
-Tensor periodicBackground(double gamma);
-State periodicGas(double x, double gamma);
+Tensor periodicBackground(double gamma, double density = 1.e-3);
+State periodicGas(double x, double gamma, double density = 1.e-3);
 
 struct Coupled {
     using State = hydro::State;
@@ -55,7 +55,7 @@ struct Coupled {
     template <int D>
     static State rhs(State const &u, Gradient const &du, Parameters const &p,
         std::array<Flux, D> &flux, valencia::detail::Bounds *speeds = nullptr) {
-        auto const g = D == 0 ? MetricOnly{}(u.geometry) : slice(u.geometry);
+        auto const g = D == 0 ? MetricOnly{}(u.geometry) : slice(u.geometry, p.fixedMetric);
         valencia::Point const gas(g, u.fluid, p.gamma);
         State rate{};
         if (!p.fixedMetric) {

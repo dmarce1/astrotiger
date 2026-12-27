@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <exception>
 #include <numbers>
+#include <stdexcept>
 
 #include <gtest/gtest.h>
 
@@ -108,6 +109,7 @@ namespace {
         auto const u = fromPrimitive({}, {}, p.gamma);
         std::array<valencia::Conserved, 3> flux{};
         auto const rate = Coupled::rhs<3>(u, {}, p, flux);
+        EXPECT_THROW(Coupled::maxSpeed(u, 3, p), std::invalid_argument);
         EXPECT_EQ(rate.geometry.pi, Tensor{});
         EXPECT_EQ(rate.fluid, valencia::Conserved{});
         for (auto const &f : flux) {
@@ -197,6 +199,19 @@ namespace {
         EXPECT_NEAR(mass, 0, 1.e-17);
     }
 
+    TEST(LinearGrValencia, FrozenSliceOmitsTimeDerivative) {
+        Parameters p;
+        p.fixedMetric = true;
+        linear_gr::State g;
+        g.pi[0] = 0.01;
+        auto const u = fromPrimitive(g, {1.e-3, {}, 1.e-4}, p.gamma);
+        std::array<valencia::Conserved, 1> flux{};
+        auto const rate = Coupled::rhs<1>(u, {}, p, flux);
+        EXPECT_EQ(rate.fluid, valencia::Conserved{});
+        EXPECT_EQ(rate.geometry.h, Tensor{});
+        EXPECT_EQ(rate.geometry.pi, Tensor{});
+    }
+
     TEST(LinearGrValencia, CowlingAndAtmosphereUsePhysicalMetric) {
         Parameters p;
         p.fixedMetric = true;
@@ -218,6 +233,34 @@ namespace {
             valencia::Point const gas(adm, v.fluid, p.gamma);
             EXPECT_NEAR(gas.primitive.rho, 1.e-7, 1.e-19);
         });
+    }
+
+    // With T and h both O(epsilon), the difference between covariant
+    // and flat stress conservation drives the gauge at O(epsilon^2).
+    double harmonicNorm(double rho) {
+        Parameters p;
+        p.background = periodicBackground(p.gamma, rho);
+        Dg<1, 4> grid(24, p);
+        grid.initialize([&](auto const &x) { return periodicGas(x[0], p.gamma, rho); });
+        for (int step = 0; step < 96; ++step) {
+            grid.step(0.25 / 96);
+        }
+        double norm = 0;
+        grid.forEachNodeWithGradient([&](auto const &, State const &u, double w,
+                                        Gradient const &du) {
+            auto const residual = constraints(u.geometry, du);
+            for (double c : residual.harmonic) {
+                norm += w * c * c;
+            }
+        });
+        return std::sqrt(norm);
+    }
+
+    TEST(LinearGrValencia, HarmonicResidualIsSecondOrderInFieldStrength) {
+        double const residual = harmonicNorm(1.e-3);
+        EXPECT_GT(residual, 0);
+        EXPECT_LT(residual, 3.e-7);
+        EXPECT_NEAR(harmonicNorm(5.e-4) / residual, 0.25, 0.01);
     }
 
 }    // namespace

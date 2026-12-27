@@ -48,7 +48,7 @@ fo_ccz4::State Coupled::MetricOnly::operator()(linear_gr::State const &u) const 
     return g;
 }
 
-fo_ccz4::State slice(linear_gr::State const &u) {
+fo_ccz4::State slice(linear_gr::State const &u, bool stationary) {
     using namespace fo_ccz4;
     auto g = minkowski();
     double alpha2;
@@ -77,7 +77,7 @@ fo_ccz4::State slice(linear_gr::State const &u) {
 
     // 2 alpha K_ij = (Lie_beta gamma)_ij - dt gamma_ij. Valencia uses
     // the trace and trace-free parts separately, with unit conformal factor.
-    auto const dt = reverseTrace(u.pi);
+    auto const dt = stationary ? Tensor{} : reverseTrace(u.pi);
     double const scale = 0.5 / std::sqrt(alpha2);
     for (int i = 0; i < 3; ++i) {
         for (int j = i; j < 3; ++j) {
@@ -135,6 +135,9 @@ Tensor source(fo_ccz4::State const &g, valencia::Point const &gas, Parameters co
 }
 
 double Coupled::maxSpeed(State const &u, int axis, Parameters const &) {
+    if (axis < 0 || axis >= 3) {
+        throw std::invalid_argument("Harmonic GRHD requires a spatial axis in [0,2]");
+    }
     auto g = fo_ccz4::minkowski();
     double alpha2;
     auto const spatial = split(reverseTrace(u.geometry.h), g, alpha2);
@@ -165,17 +168,15 @@ Coupled::Fluctuations Coupled::fluctuations(State const &l, State const &r, int 
     return result;
 }
 
-namespace {
-    constexpr double density = 1.e-3, thermal = 0.05 * density;
-}    // namespace
-
-Tensor periodicBackground(double gamma) {
+Tensor periodicBackground(double gamma, double density) {
+    double const thermal = 0.05 * density;
     double const p = (gamma - 1) * thermal;
     return stressEnergy(density + thermal, {}, {p, 0, 0, p, 0, p});
 }
 
-State periodicGas(double x, double gamma) {
-    constexpr double k = 2 * std::numbers::pi, contrast = 0.1 * density;
+State periodicGas(double x, double gamma, double density) {
+    constexpr double k = 2 * std::numbers::pi;
+    double const thermal = 0.05 * density, contrast = 0.1 * density;
     double const delta = contrast * std::cos(k * x);
     linear_gr::State g;
     g.h[0] = coupling * delta / (k * k);
