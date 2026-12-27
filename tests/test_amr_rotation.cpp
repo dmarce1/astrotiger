@@ -146,6 +146,15 @@ TEST(AmrRotation, CellSourceUsesTheOriginalRotationAndMomentum) {
     EXPECT_EQ(momentum[1][0], 1.);
 }
 
+TEST(AmrRotation, MeshVelocityRemainsFiniteAtLargeExpansionRates) {
+    Options::Grid grid{};
+    grid.boxLength = 4.;
+    grid.scale = {.initial = 0x1p-36, .rate = 0x1p1010};
+    AmrFrame const frame(0., grid);
+    EXPECT_EQ(frame.meshVelocity({2., 2., 2.}), Vec{});
+    EXPECT_EQ(frame.meshVelocity({2. + 0x1p-36, 2., 2.}), (Vec{0x1p1010, 0., 0.}));
+}
+
 TEST(AmrRotation, RejectInvalidFrame) {
     Options::Grid grid{};
     double const inf = std::numeric_limits<double>::infinity();

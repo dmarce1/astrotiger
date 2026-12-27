@@ -3,15 +3,21 @@
  Copyright (C) 2024  Dominic C. Marcello
  *******************************************************************************/
 
+#include <cmath>
 #include <iomanip>
+#include <stdexcept>
 
 #include "constants.hpp"
 
 Units::Units(double code2cm) {
+    if (!(code2cm > 0 && std::isfinite(code2cm)))
+        throw std::invalid_argument("Length scale must be finite and positive");
     Constants const cgsConstants = getCgsConstants();
     code2cm_ = code2cm;
     code2g_ = code2cm_ * sqr(cgsConstants.c) / cgsConstants.g;
     code2s_ = code2cm_ / cgsConstants.c;
+    if (!(code2s_ > 0 && std::isfinite(code2g_)))
+        throw std::overflow_error("Length scale gives unrepresentable base units");
     code2K_ = 1.0;
 }
 
@@ -32,7 +38,9 @@ double Units::code2K() const {
 }
 
 double Units::code2dyne() const {
-    return code2g_ * code2cm_ / sqr(code2s_);
+    // Both ratios are independent of the chosen length. Squaring the
+    // dimensional time first can give zero or infinity.
+    return (code2g_ / code2cm_) / sqr(code2s_ / code2cm_);
 }
 
 double Units::code2erg() const {
@@ -78,9 +86,8 @@ std::ostream& operator<<(std::ostream& os, Units const& u) {
     os << "  code2s  = " << u.code2s_ << " s\n";
     os << "  code2g  = " << u.code2g_ << " g\n";
     os << "  code2Hz   = " << 1.0 / u.code2s_ << " Hz\n";
-    os << "  code2dyne = " << u.code2g_ * u.code2cm_ / (u.code2s_ * u.code2s_) << " dyn\n";
-    os << "  code2erg  = " << u.code2g_ * std::pow(u.code2cm_, 2) / std::pow(u.code2s_, 2)
-       << " erg\n";
+    os << "  code2dyne = " << u.code2dyne() << " dyn\n";
+    os << "  code2erg  = " << u.code2erg() << " erg\n";
     return os;
 }
 
@@ -117,14 +124,18 @@ Constants getCgsConstants() {
 Constants getCodeConstants() {
     auto const cgs = getCgsConstants();
     Constants constants;
-    constants.c = cgs.c * units.cm2code() / units.s2code();
-    constants.g = cgs.g * ipow(units.cm2code(), 3) / (units.g2code() * sqr(units.s2code()));
+    // Normalize the units before taking powers. Keep the original rounding
+    // at one centimeter: checkpoints compare the gravity constant exactly.
+    double const speed = units.code2cm() / units.code2s();
+    constants.c = cgs.c / speed;
+    constants.g = cgs.g / ((units.code2cm() / units.code2g()) * sqr(speed));
     constants.amu = cgs.amu * units.g2code();
     constants.kB = cgs.kB * units.erg2code() / units.k2code();
     constants.h = cgs.h * units.erg2code() / units.hz2code();
     constants.hbar = constants.h / (2.0 * constants.kPi);
     // Forming kB^4 in code units underflows at parsec length scales.
-    constants.aR = cgs.aR * units.erg2code() * ipow(units.code2cm(), 3) * ipow(units.code2K(), 4);
+    long double const length = units.code2cm();
+    constants.aR = cgs.aR * length * length / units.code2dyne() * ipow(units.code2K(), 4);
     constants.sigma = constants.aR * constants.c / 4.0;
     constants.msol = cgs.msol * units.g2code();
     constants.rsol = cgs.rsol * units.cm2code();
