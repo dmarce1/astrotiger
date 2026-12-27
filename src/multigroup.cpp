@@ -431,12 +431,13 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
             double const temperature = tempFactor * heat;
             double const blackbody = weightedFourth(c.aR / radUnit, temperature);
             double residual = heat - total, slope = 1;
+            PlanckBandSweep bands;
             double lower = 0;
             for (std::size_t g = 0; g < state.size(); ++g) {
                 auto& p = work_[g];
                 double const upper = groups_[g].upper / temperature;
                 if (groups_[g].absorption > 0) {
-                    auto const band = planckBand(lower, upper);
+                    auto const band = bands.integrate(lower, upper);
                     p.blackbody = blackbody * band.fraction;
                     p.edge = blackbody * (4 * band.fraction - band.derivative);
                     double const weight = moving ? transfer_[g].response * p.weight : p.weight;

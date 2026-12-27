@@ -42,30 +42,44 @@ inline void writeComposition(DBfile* file, std::size_t count, std::string const&
 
 inline constexpr char kMolecularWeightName[] = "mean_molecular_weight";
 
+inline constexpr char kH2FractionName[] = "equilibrium_h2_fraction";
+
 inline bool hasMolecularWeight(std::size_t speciesCount) {
     auto const& hydro = getOptions().hydro;
-    return speciesCount && !hydro.composition.empty() &&
-        (hydro.eos == "ideal" || hydro.localPlasma());
+    return hydro.sahaH2 || (speciesCount && !hydro.composition.empty() &&
+        (hydro.eos == "ideal" || hydro.localPlasma()));
 }
 
 inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
     std::span<double> values, std::span<int const> shape, DBoptlist* options,
     std::string const& filename, auto const& fields) {
     auto const& hydro = getOptions().hydro;
-    bool const ionized = hydro.localPlasma();
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        if constexpr (requires { fields.equilibriumMolecularWeight(species, i); }) {
-            if (hydro.localSaha) {
-                values[i] = fields.equilibriumMolecularWeight(species, i);
-                continue;
+    auto const write = [&](char const* name, double const* data) {
+        if (DBPutQuadvar1(file, name, "mesh", data, shape.data(), int(shape.size()), nullptr, 0,
+                DB_DOUBLE, DB_ZONECENT, options) < 0)
+            throw std::runtime_error("Cannot write " + std::string(name) + " in " + filename);
+    };
+    if constexpr (requires { fields.equilibriumGas(species, 0); }) {
+        if (hydro.localSaha || hydro.sahaH2) {
+            // Reuse each cell solve for both diagnostics.
+            std::unique_ptr<double[]> h2;
+            if (hydro.sahaH2)
+                h2 = std::make_unique_for_overwrite<double[]>(values.size());
+            for (std::size_t i = 0; i < values.size(); ++i) {
+                auto const gas = fields.equilibriumGas(species, i);
+                values[i] = gas.molecularWeight;
+                if (h2)
+                    h2[i] = gas.h2Fraction;
             }
+            write(kMolecularWeightName, values.data());
+            if (h2)
+                write(kH2FractionName, h2.get());
+            return;
         }
-        values[i] = hydro.composition.meanMolecularWeight(species, i, ionized);
     }
-    if (DBPutQuadvar1(file, kMolecularWeightName, "mesh", values.data(), shape.data(),
-            int(shape.size()), nullptr, 0, DB_DOUBLE, DB_ZONECENT, options) < 0) {
-        throw std::runtime_error("Cannot write mean_molecular_weight in " + filename);
-    }
+    for (std::size_t i = 0; i < values.size(); ++i)
+        values[i] = hydro.composition.meanMolecularWeight(species, i, hydro.localPlasma());
+    write(kMolecularWeightName, values.data());
 }
 
 inline void recordFrame(

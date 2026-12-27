@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <limits>
 #include <numbers>
+#include <numeric>
 #include <stdexcept>
 #include <string_view>
 
@@ -11,6 +12,9 @@
 
 namespace abel {
 namespace {
+
+    constexpr double eV = 1.602176634e-12;
+    constexpr double boltzmann = 1.380649e-16;
 
     bool valid(double value) {
         return value >= 0. && std::isfinite(value);
@@ -32,7 +36,7 @@ Rates rates(double kelvin, PhotoRates const& photo) {
         throw std::invalid_argument(
             "Abel rates require 1 to 1e8 K and finite nonnegative photorates");
     }
-    double const t = kelvin * (1.380649e-16 / 1.602176634e-12);    // k_B T in eV
+    double const t = kelvin * (boltzmann / eV);    // k_B T in eV
     double const x = std::log(t);
     double const u = std::log10(kelvin);
     double const u2 = u * u;
@@ -110,7 +114,7 @@ namespace {
     }
 
     // Equations (8)-(12). Each band is restricted to the tabulated interval.
-    double directDissociation(double e, double orthoParaRatio) {
+    std::array<double, 2> directDissociation(double e, double orthoParaRatio) {
         double para = 0., ortho = 0.;
         if (e >= 14.675 && e < 17.7) {
             para = std::pow(10., 13.5311 - 0.9182618 * e);
@@ -126,28 +130,39 @@ namespace {
         }
         double const fraction = 1. / (1. + orthoParaRatio);
         // Form the ortho weight directly, even when the para fraction rounds to one.
-        return 1.e-18 * (fraction * para + (orthoParaRatio * fraction) * ortho);
+        return {1.e-18 * fraction * para, 1.e-18 * (orthoParaRatio * fraction) * ortho};
     }
 
 }    // namespace
 
-PhotoRates photoRates(
-    std::span<PhotonBin const> bins, double lymanWernerFlux, double orthoParaRatio) {
+Environment environment(std::span<PhotonBin const> bins, double lymanWernerFlux,
+    double orthoParaRatio, double redshift) {
     if (!valid(lymanWernerFlux) || !valid(orthoParaRatio)) {
         throw std::invalid_argument("Invalid Lyman-Werner flux or ortho/para ratio");
     }
-    PhotoRates k{};
+    Environment result;
+    result.redshift = redshift;
+    if (!valid(redshift))
+        throw std::invalid_argument("Invalid Abel redshift");
+    auto& k = result.photo;
+    auto& heating = result.heating;
     k[7] = 1.1e8 * lymanWernerFlux;
+    heating[3] = 6.4e-13 * k[7];    // Abel et al., eq. (16)
     for (auto const [e, flux] : bins) {
         if (!(e > 0.) || !std::isfinite(e) || !valid(flux)) {
             throw std::invalid_argument("Invalid Abel photon bin");
         }
-        k[0] += flux * hydrogenic(e / 13.6, 6.30e-18);
+        auto const ionize = [&](int i, double threshold, double crossSection) {
+            double const rate = flux * crossSection;
+            k[i] += rate;
+            heating[i] += rate * (eV * (e - threshold));
+        };
+        ionize(0, 13.6, hydrogenic(e / 13.6, 6.30e-18));
         if (e >= 24.6) {
             double const r = 24.6 / e;
-            k[1] += flux * 7.42e-18 * std::pow(r, 2.05) * (1.66 - 0.66 * r);
+            ionize(1, 24.6, 7.42e-18 * std::pow(r, 2.05) * (1.66 - 0.66 * r));
         }
-        k[2] += flux * hydrogenic(e / 54.4, 1.575e-18);
+        ionize(2, 54.4, hydrogenic(e / 54.4, 1.575e-18));
         if (e > 0.755) {
             double constexpr planck = 6.62607015e-27 / 1.602176634e-12;    // eV s
             double const a = (1. - 0.755 / e) * (planck / e);
@@ -167,12 +182,19 @@ PhotoRates photoRates(
         if (e > 30. && e < 90.) {
             k[6] += flux * std::pow(10., -16.926 + e * (-0.04528 + e * (2.238e-4 + e * 4.245e-7)));
         }
-        k[8] += flux * directDissociation(e, orthoParaRatio);
+        auto const [para, ortho] = directDissociation(e, orthoParaRatio);
+        k[8] += flux * (para + ortho);
+        heating[3] += flux * eV * (para * (e - 14.675) + ortho * (e - 14.159));
     }
-    if (!std::ranges::all_of(k, valid)) {
+    if (!std::ranges::all_of(k, valid) || !std::ranges::all_of(heating, valid)) {
         throw std::overflow_error("Abel photorate overflow");
     }
-    return k;
+    return result;
+}
+
+PhotoRates photoRates(
+    std::span<PhotonBin const> bins, double lymanWernerFlux, double orthoParaRatio) {
+    return environment(bins, lymanWernerFlux, orthoParaRatio).photo;
 }
 
 namespace {
@@ -366,9 +388,90 @@ namespace {
         }
     };
 
+    // Lepp & Shull (1983), Table 1, as used in Anninos et al. Appendix B.
+    double lineCooling(double t, double h, double m) {
+        if (m == 0.)
+            return 0.;
+        double const x = std::log10(t) - 4.;
+        double const root = std::sqrt(t);
+        double const a = t / 577.;
+        double const qH =
+            t < 1635. ? 1.4e-13 * std::exp(t / 125. - a * a) : 1.e-12 * root * std::exp(-1000. / t);
+        double const qM = 1.45e-12 * root * std::exp(-28728. / (t + 1190.));
+        double const vLow = 8.18e-13 * std::exp(-6840. / t) * (h * qH + m * qM);
+        double const vHigh = 1.10e-18 * std::exp(-6744. / t);
+        double const rHigh = t < 1087. ? std::pow(10., -19.24 + x * (0.474 - 1.247 * x)) :
+                                         3.90e-19 * std::exp(-6118. / t);
+        double const rLow = (std::pow(m, 0.77) + 1.2 * std::pow(h, 0.77)) *
+            (t < 4031. ? std::pow(10., -22.90 - x * (0.553 + 1.148 * x)) :
+                         1.38e-22 * std::exp(-9243. / t));
+        auto const bridge = [](double low, double high) {
+            double const small = std::min(low, high);
+            return small == 0. ? 0. : small / (1. + small / std::max(low, high));
+        };
+        return m * (bridge(vLow, vHigh) + bridge(rLow, rHigh));
+    }
+
+    ThermalRates thermal(
+        Densities const& n, double t, Rates const& rates, Environment const& field) {
+        auto const& k = rates.collision;
+        double const ne = n[electron];
+        double const root = std::sqrt(t);
+        double const suppression = ne / (1. + std::sqrt(t / 1.e5));
+        double const excited = ne * std::pow(t, -0.1687);
+        double const gaunt = 5.5 - std::log10(t);
+        double const z = 1. + field.redshift;
+        ThermalRates q;
+        // Anninos et al. (1997), Appendix B. k6 contains the same temperature
+        // dependence as the H+ and He++ radiative recombination terms, divided by T.
+        q.excitation = suppression *
+            (7.5e-19 * std::exp(-118348. / t) * n[H] +
+                9.1e-27 * excited * std::exp(-13179. / t) * n[He] +
+                5.54e-17 * std::pow(t, -0.397) * std::exp(-473638. / t) * n[Hep]);
+        q.ionization =
+            ne * (2.18e-11 * k[0] * n[H] + 3.94e-11 * k[2] * n[He] + 8.72e-11 * k[4] * n[Hep]) +
+            5.01e-27 * suppression * excited * std::exp(-55338. / t) * n[Hep];
+        q.recombination = ne *
+            ((8.7e-27 / 3.36e-10) * t * k[5] * (n[Hp] + 4. * n[Hepp]) +
+                (1.55e-26 * std::pow(t, 0.3647) +
+                    1.24e-13 / (t * root) * (1. + 0.3 * std::exp(-94000. / t)) *
+                        std::exp(-470000. / t)) *
+                    n[Hep]);
+        q.bremsstrahlung = 1.43e-27 * root * (1.1 + 0.34 * std::exp(-gaunt * gaunt / 3.)) * ne *
+            (n[Hp] + n[Hep] + n[Hepp]);
+        q.compton = 5.65e-36 * z * z * z * z * (t - 2.73 * z) * ne;
+
+        // Abel et al. sections 3, 5 and 6.1. Use the stated 1.83 eV for reaction
+        // 10 and its event rate (the displayed formation expression omits k10).
+        q.lines = lineCooling(t, n[H], n[H2]);
+        q.formation = eV * n[H] * (3.53 * k[7] * n[Hm] + 1.83 * k[9] * n[H2p]);
+        q.dissociation = eV * n[H2] * (1.83 * k[10] * n[Hp] + 4.476 * (k[11] * ne + k[12] * n[H]));
+        q.detachment = eV * 0.755 * n[Hm] * (k[13] * ne + k[14] * n[H]);
+        auto const& heat = field.heating;
+        q.photoheating = heat[0] * n[H] + heat[1] * n[He] + heat[2] * n[Hep] + heat[3] * n[H2];
+        if (!std::isfinite(q.net()))
+            throw std::overflow_error("Abel thermal source overflow");
+        return q;
+    }
+
+    double temperature(Densities const& n, double internal, double gamma) {
+        return (gamma - 1.) * internal / (boltzmann * std::accumulate(n.begin(), n.end(), 0.));
+    }
+
+    bool inRange(double t) {
+        return t >= 1. && t <= 1.e8;
+    }
+
+    void checkField(Environment const& field) {
+        if (!valid(field.redshift) || !std::ranges::all_of(field.heating, valid) ||
+            !std::ranges::all_of(field.photo, valid))
+            throw std::invalid_argument("Invalid Abel radiation field");
+    }
+
     // Verwer et al. (1999), eq. (3.4), with stage increments scaled by h.
     // The first stage supplies the embedded first-order estimate.
-    double trial(Densities const& n, Rates const& k, double h, double floor, Densities& next) {
+    double trial(Densities const& n, Rates const& k, double h, double floor, Densities& next,
+        auto&& stageRates) {
         double constexpr reject = std::numeric_limits<double>::infinity();
         Stages stages;
         auto first = evaluate(n, k, &stages.a);
@@ -385,12 +488,15 @@ namespace {
                 return reject;
             }
         }
-        auto second = evaluate(next, k);
+        double error = 0.;
+        auto const& predicted = stageRates(next, error);
+        if (!std::isfinite(error))
+            return reject;
+        auto second = evaluate(next, predicted);
         for (auto i : independent) {
             second[i] = h * second[i] - 2. * first[i];
         }
         stages.solve(second);
-        double error = 0.;
         for (std::size_t i = 0; i < count; ++i) {
             double const correction = 0.5 * (first[i] + second[i]);
             next[i] += correction;
@@ -413,32 +519,109 @@ Densities source(Densities const& n, Rates const& k) {
     return f;
 }
 
+namespace {
+    template <bool coupled>
+    void integrate(Densities& n, Rates const& initial, double& internal, double gamma,
+        double seconds, Environment const& field, double tolerance) {
+        if (!valid(seconds) || !(tolerance > 0. && tolerance < 1.)) {
+            throw std::invalid_argument("Invalid Abel time interval or tolerance");
+        }
+        double const scale = std::ranges::max(n);
+        if (seconds == 0. || scale == 0.) {
+            return;
+        }
+        double const floor = std::max(1.e-10 * scale, std::numeric_limits<double>::min());
+        double time = 0., h = seconds;
+        Rates k = initial;
+        double heating = 0.;
+        auto refresh = [&] {
+            if constexpr (coupled) {
+                double const t = temperature(n, internal, gamma);
+                if (!inRange(t))
+                    throw std::out_of_range("Abel chemistry requires 1 to 1e8 K");
+                k = rates(t, field.photo);
+                heating = thermal(n, t, k, field).net();
+            }
+        };
+        refresh();
+        for (unsigned attempt = 0; attempt < 100000 && time + h > time; ++attempt) {
+            Densities next;
+            // ROS2-W with only the chemical Jacobian block retained. Energy
+            // follows the explicit trapezoidal rule using the same two stages.
+            double updated = internal;
+            if constexpr (coupled) {
+                if (heating != 0.)
+                    h = std::min(h, 0.095 * internal / std::abs(heating));
+                if (!(time + h > time))
+                    break;
+            }
+            Rates predicted;
+            auto stage = [&](Densities const& predictor, double& error) -> Rates const& {
+                if constexpr (coupled) {
+                    double const t = temperature(predictor, internal + h * heating, gamma);
+                    if (!inRange(t)) {
+                        error = std::numeric_limits<double>::infinity();
+                        return k;
+                    }
+                    predicted = rates(t, field.photo);
+                    double const delta =
+                        0.5 * h * (thermal(predictor, t, predicted, field).net() - heating);
+                    updated += h * heating + delta;
+                    error = std::abs(delta) / internal;
+                    return predicted;
+                }
+                return k;
+            };
+            double error = trial(n, k, h, floor, next, stage);
+            if constexpr (coupled) {
+                if (error <= tolerance &&
+                    (!inRange(temperature(next, updated, gamma)) ||
+                        std::abs(updated - internal) > 0.1 * internal))
+                    error = std::numeric_limits<double>::infinity();
+            }
+            if (error <= tolerance) {
+                n = next;
+                internal = updated;
+                if (h >= seconds - time)
+                    return;
+                time += h;
+                refresh();
+            }
+            double const factor =
+                error == 0. ? 5. : std::clamp(0.9 * std::sqrt(tolerance / error), 0.1, 5.);
+            h = std::min(seconds - time, h * factor);
+        }
+        throw std::runtime_error("Abel chemistry could not complete the requested interval");
+    }
+
+}    // namespace
+
 Densities advance(Densities n, Rates const& k, double seconds, double tolerance) {
     checkInputs(n, k);
-    if (!valid(seconds) || !(tolerance > 0. && tolerance < 1.)) {
-        throw std::invalid_argument("Invalid Abel time interval or tolerance");
-    }
-    double const scale = std::ranges::max(n);
-    if (seconds == 0. || scale == 0.) {
-        return n;
-    }
-    double const floor = std::max(1.e-10 * scale, std::numeric_limits<double>::min());
-    double time = 0., h = seconds;
-    for (unsigned attempt = 0; attempt < 100000 && time + h > time; ++attempt) {
-        Densities next;
-        double const error = trial(n, k, h, floor, next);
-        if (error <= tolerance) {
-            if (h >= seconds - time) {
-                return next;
-            }
-            time += h;
-            n = next;
-        }
-        double const factor =
-            error == 0. ? 5. : std::clamp(0.9 * std::sqrt(tolerance / error), 0.1, 5.);
-        h = std::min(seconds - time, h * factor);
-    }
-    throw std::runtime_error("Abel chemistry could not complete the requested interval");
+    double unused = 0.;
+    integrate<false>(n, k, unused, 0., seconds, {}, tolerance);
+    return n;
+}
+
+ThermalRates thermalRates(Densities const& n, double kelvin, Environment const& field) {
+    checkField(field);
+    auto const k = rates(kelvin, field.photo);
+    checkInputs(n, k);
+    return thermal(n, kelvin, k, field);
+}
+
+void advanceThermal(Densities& n, double& internal, double gamma, double seconds,
+    Environment const& field, double tolerance) {
+    checkInputs(n, {});
+    checkField(field);
+    if (!(internal > 0. && std::isfinite(internal) && gamma > 1. && std::isfinite(gamma) &&
+            std::ranges::max(n) > 0.))
+        throw std::invalid_argument("Invalid Abel thermal state");
+    auto next = n;
+    double energy = internal;
+    integrate<true>(next, {}, energy, gamma, seconds, field, tolerance);
+    n = next;
+    internal = energy;
 }
 
 Network::Network(chemistry::Composition const& composition) {
@@ -491,6 +674,19 @@ void Network::advance(std::span<double> species, std::size_t cell, Rates const& 
             species[index_[s] * cells + cell] = final[s] * mass_[s];
         }
     }
+}
+
+double Network::react(std::span<double, electron> partial, double internal, double gamma,
+    double seconds, Environment const& field, double tolerance) const {
+    auto const initial = densities(partial, 0);
+    auto n = initial;
+    double energy = internal;
+    advanceThermal(n, energy, gamma, seconds, field, tolerance);
+    for (std::size_t s = 0; s < electron; ++s) {
+        if (n[s] != initial[s])
+            partial[index_[s]] = n[s] * mass_[s];
+    }
+    return energy - internal;
 }
 
 }    // namespace abel
