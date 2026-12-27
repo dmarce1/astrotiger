@@ -88,7 +88,7 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass) {
             if (owns(p))
                 apply(grids_[p].species_, state(p).getDensity()[0]);
     };
-    double const fraction = 1. / refinementPower(D);
+    double const fraction = levels_ ? 1. / refinementPower(D) : 1.;
     auto const faces = [&](auto const& visit) {
         for (size_t p = 0; p < size(); ++p) {
             if (!owns(p))
@@ -136,7 +136,7 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass) {
                     // The predictor is dead. Reuse its reference means.
                     transfer(b.density[i]);
                 } else {
-                    double x = value * (b.trial.density[i] / b.total()[c.index]);
+                    double x = species::transport::fraction(b.trial.density[i], b.total()[c.index], value);
                     transfer(x);
                 }
             }
