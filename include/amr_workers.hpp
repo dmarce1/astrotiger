@@ -20,6 +20,7 @@
 #include "amr_launch.hpp"
 #include "amr_partition.hpp"
 #include "amr_profile.hpp"
+#include "options.hpp"
 
 namespace amr::distributed {
 
@@ -53,6 +54,10 @@ struct WorkerReply {
     void serialize(auto &ar, unsigned) {
         ar & result.time & result.cycles & result.fineSteps & result.updates & result.bytes &
             result.packets & result.gravityBytes & result.gravityPackets & values;
+        // Run options are already identical on every locality. Piggyback one
+        // scalar per reacting owner interval without another reduction.
+        if (getOptions().reacting())
+            ar & result.sourceHeat;
         if (result.gravityPackets) {
             ar & result.poissonCells & result.poissonBytes & result.poissonPackets;
         }
@@ -186,6 +191,10 @@ Result distribute(std::vector<PatchBox<D>> const &layout, int levels, bool subcy
         }
         input[i] = std::span<double const>(replies[i].values);
         if (i) {
+            if (getOptions().reacting()) {
+                result.sourceHeat += peer.sourceHeat;
+                result.transferBytes += sizeof(double);
+            }
             result.bytes += peer.bytes;
             result.packets += peer.packets;
             result.gravityBytes += peer.gravityBytes;

@@ -265,10 +265,11 @@ AMR output, restart and compatibility checks.
 #### Primordial reactions
 
 The [Abel et al. reaction network](ABEL.md) evolves eight transported
-hydrogen and helium species plus electrons at a prescribed temperature.
-Call it from C++ for one cell or a standalone parcel. The 19 collisional
-and nine radiative rates include both H₂ formation pathways. The
-radiation field defaults to zero.
+hydrogen and helium species plus electrons. Enable `--abel.hydro=true`
+for optically thin heating and cooling in Newtonian ideal-gas hydro.
+The driver reports signed `abel_heat` and includes it in the energy
+balance. The external photon flux defaults to zero. The C++ library
+also supports standalone parcels and fixed-temperature chemistry.
 
 ### Additional literature benchmarks
 
@@ -2655,6 +2656,12 @@ transport also fail the quadrature check. The next step recomputes the CFL
 timestep and Runge–Kutta work arrays.
 
 ## Time-dependent manufactured solution
+
+For [composable physics tests](tests/mms/README.md), build `mms_physics` with
+`-DASTROTIGER_BUILD_PHYSICS_MMS=ON` and the recursive hpxfft submodule.
+Run `--physics=single --check` first, then `--physics=coupled --check` or
+select a combination such as `--physics=hydro+gravity`. These tests use a
+second-order harness. The DG refinement study below has its own driver.
 
 The recorded refinement and diffusion results used Gauss–Legendre transport.
 The solver now uses Gauss–Lobatto points for transport, manufactured forcing

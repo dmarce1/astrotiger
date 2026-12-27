@@ -205,6 +205,24 @@ public:
         return lastFineSteps_;
     }
     std::array<double, D + 2> totals() const;
+    static bool reacting() {
+        return Grid::reacting();
+    }
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+    double lastNuclearHeat() const requires(isHelmholtz) {
+        return lastSourceHeat();
+    }
+#endif
+    double lastSourceHeat() const requires(Grid::kReactive) {
+        double heat = 0;
+        for (size_t p = 0; p < size(); ++p) {
+            if (owns(p)) {
+                double const h = grids_[p].cellWidth_;
+                heat += (D == 2 ? h * h : h * h * h) * grids_[p].lastSourceHeat();
+            }
+        }
+        return heat;
+    }
 
 private:
     friend class astro_cuda::hydro::EulerCycle;

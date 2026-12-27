@@ -28,6 +28,13 @@ double GaussianPulse::energy(double const x) {
 }
 
 GaussianPulse::GaussianPulse(double const t, double const dx) {
+    // Integer period averages have no oscillatory modes. Once the
+    // exponential rounds to zero, even forming the phases risks overflow.
+    if ((dx > 0 && dx == std::floor(dx)) || t > 750 / kDamping) {
+        cosine_.fill(0.);
+        sine_.fill(0.);
+        return;
+    }
     // E_tt + chi E_t = E_xx/3, E_t(x,0) = 0. Each nonconstant mode is
     // underdamped. The matching sine amplitude of F follows from F_x = -E_t.
     double const scale = 2 * kSigma * std::sqrt(kFundamental) * std::exp(-kDamping * t);

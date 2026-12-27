@@ -218,6 +218,9 @@ Result evolve(Mesh &grid, double time, double end, int maxCycles, TimeStepping s
         ++result.cycles;
         result.fineSteps += grid.lastFineSteps();
         result.updates += grid.lastCellUpdates();
+        if constexpr (requires { grid.lastSourceHeat(); })
+            if (Mesh::reacting())
+                result.sourceHeat += grid.lastSourceHeat();
     }
     result.bytes = grid.payloadBytes();
     result.packets = grid.packets();

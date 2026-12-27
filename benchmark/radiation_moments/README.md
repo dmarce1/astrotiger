@@ -110,8 +110,9 @@ in the shared sample record the driver's separate P1 diagnostics for
 reproduction. They illustrate the risk of measuring agreement with P1
 when evaluating angular accuracy. For example, M1 has the smallest
 telegraph L2 energy difference and the largest transport L1 energy error.
-No kernel profiling was performed, so these measurements do not identify
-which operations dominate the M4 cost.
+These measurements predate the [M4 Gaussian optimization](axial_m4/README.md).
+The follow-up study profiles the general angular solves, removes them from
+this symmetric pulse and checks all five output moments at both end times.
 
 ## What is measured
 

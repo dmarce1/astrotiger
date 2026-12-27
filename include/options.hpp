@@ -9,12 +9,15 @@
 #ifndef INCLUDE_OPTIONS_HPP_
 #define INCLUDE_OPTIONS_HPP_
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "abel.hpp"
 #include "chemistry.hpp"
 #include "cosmology.hpp"
 #include "gravity.hpp"
@@ -45,8 +48,32 @@ struct Options {
         double density = 1.e7;
         double temperature = 1.e9;
         std::string fuel = "He-4";
+        bool hydro = false;
+        double timeUnit = 1;    // seconds per code time
+        double maxEnergyFraction = 0.1;
+        // One entry per evolved isotope, independent of any mesh.
+        std::vector<unsigned char> slot;    // network index -> transported field
+        std::vector<double> initial;        // fuel fractions in transport order
     } burn;
 #endif
+
+    struct Abel {
+        bool hydro = false;
+        double timeUnit = 1.e11;    // seconds per code time
+        double maxEnergyFraction = 0.1;
+        double tolerance = 1.e-4;
+        ::abel::Environment field;
+        std::array<double, ::abel::electron> initial{};
+        std::optional<::abel::Network> network;
+    } abel;
+
+    bool reacting() const {
+#ifdef ASTROTIGER_NUCLEAR
+        if (burn.hydro)
+            return true;
+#endif
+        return abel.hydro;
+    }
 
     struct Grid {
         double boxLength = 1;
@@ -195,7 +222,8 @@ struct Options {
     void serialize(auto& ar, unsigned) {
         ar & run.problem & run.mode & run.configFile & run.finalTime & run.listProblems;
 #ifdef ASTROTIGER_NUCLEAR
-        ar & burn.density & burn.temperature & burn.fuel;
+        ar & burn.density & burn.temperature & burn.fuel & burn.hydro & burn.timeUnit;
+        ar & burn.maxEnergyFraction & burn.slot & burn.initial;
 #endif
         ar & grid.boxLength & grid.cellsPerAxis & grid.order;
         ar & grid.omega.x & grid.omega.y & grid.omega.z & grid.omega.clock;
@@ -218,6 +246,24 @@ struct Options {
             else
                 hydro.sahaProjection = {};
         }
+        ar & abel.hydro;
+        if (abel.hydro) {
+            ar & abel.timeUnit & abel.maxEnergyFraction & abel.tolerance & abel.field.redshift;
+            for (auto& x : abel.field.photo)
+                ar & x;
+            for (auto& x : abel.field.heating)
+                ar & x;
+            for (auto& x : abel.initial)
+                ar & x;
+            if constexpr (requires { ar >> hydro.species; })
+                abel.network.emplace(hydro.composition);
+        }
+#ifdef ASTROTIGER_NUCLEAR
+        if constexpr (requires { ar >> hydro.species; }) {
+            if (burn.hydro)
+                hydro.composition.useMassNumbers();
+        }
+#endif
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
         ar & radiation.redistribution & radiation.compton & radiation.gasTemperature
