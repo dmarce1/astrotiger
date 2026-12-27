@@ -183,7 +183,6 @@ def check_full(driver, directory, rank):
     print(f"M{rank} full beta={beta} photon drift {drift:.4g}, E/D {energy:.12g}, S/D {momentum:.12g}")
 
 
-
 def check_pairs(driver, directory, rank):
     # Compare a pair-free initial slab with the same run seeded with positrons.
     # h nu/(k_B T_ref) at the representatives cancels the reference temperature
@@ -196,17 +195,19 @@ def check_pairs(driver, directory, rank):
     density = math.fsum(r["E"] for r in initial) / 1e-4
     weight = 2 / (.01 * (2 / 3))   # R=2
 
-    def count(data):
+    def photon_count(data):
         photons = math.fsum(r[f"E_g{g}"] / x for r in data
                             for g, x in enumerate((.25, .75, 1.5, 3, 6, 10)))
-        return weight * photons / density + math.fsum(
-            r["pair_fraction"] for r in data) / len(data)
+        return weight * photons / density
 
+    # The transparent control has no pair field. Its radiation is the
+    # initial spectrum for either seed, up to conservative transport.
+    reference = photon_count(initial)
     for seed in (0., .02):
         rows = profile(driver, directory, rank, *args, f"--radiation.pairFraction={seed}",
                        final_time=.0005)
-        drift = abs(count(rows) - count(initial) - seed)
         abundance = math.fsum(r["pair_fraction"] for r in rows) / len(rows)
+        drift = abs(photon_count(rows) + abundance - reference - seed)
         if drift > 2e-13 or any(r["pair_fraction"] < 0 for r in rows):
             raise ValueError(f"M{rank} pair and photon count drift {drift}")
         if not (abundance < seed if seed else abundance > 0):
