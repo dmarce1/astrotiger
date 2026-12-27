@@ -426,6 +426,36 @@ Moments Transport::updateCell(Frame const &frame, std::size_t cell, double dt,
     return sum;
 }
 
+// A scalar closure transports E with speed alpha F^i/E - beta^i. The
+// full light-cone penalty would diffuse even a stationary isotropic pulse.
+Vec Transport::speeds(std::span<fo_ccz4::State const> geometry,
+    std::span<Material const> matter, double *maxDrift) const {
+    Vec speed{};
+    auto const count = trapped ? std::max(matter.size(), geometry.size()) : geometry.size();
+    for (std::size_t i = 0; i < count; ++i) {
+        Frame const frame(geometry[geometry.size() == 1 ? 0 : i]);
+        if (degree() == 0) {
+            Vec ratio{};
+            if (trapped && !matter.empty()) {
+                auto const &v = matter[matter.size() == 1 ? 0 : i].velocity;
+                ratio = frame.toCoord(m0(1, v).flux);
+            }
+            for (int d = 0; d < 3; ++d) {
+                double const a = frame.adm.lapse * ratio[d] - frame.adm.shift[d];
+                speed[d] = std::max(speed[d], std::abs(a));
+            }
+        } else {
+            for (int d = 0; d < 3; ++d) {
+                speed[d] = std::max(speed[d], frame.speed(d));
+            }
+        }
+        if (maxDrift) {
+            *maxDrift = std::max(*maxDrift, driftBound(frame));
+        }
+    }
+    return speed;
+}
+
 void Transport::advance(Shape shape, Vec const &dx, double dt,
     std::span<fo_ccz4::State const> geometry, std::span<double const> input,
     std::span<double> output, std::span<Material const> matter,
@@ -441,17 +471,8 @@ void Transport::advance(Shape shape, Vec const &dx, double dt,
     }
     std::size_t const width = fields() * std::max<std::size_t>(groups.size(), 1);
     initialize(count, width, input, output);
-    Vec speed{};
     double maxDrift = 0;
-    for (auto const &g : geometry) {
-        Frame const frame(g);
-        for (int d = 0; d < 3; ++d) {
-            speed[d] = std::max(speed[d], frame.speed(d));
-        }
-        if (groups.size() > 1) {
-            maxDrift = std::max(maxDrift, driftBound(frame));
-        }
-    }
+    Vec const speed = speeds(geometry, matter, groups.size() > 1 ? &maxDrift : nullptr);
     double const factor = groups.empty() ? 0 : spectralFactor(groups);
     mesh.check(2 * dot(speed, mesh.halfCourant) + dt * factor * maxDrift);
     for (std::size_t i = 0; i < count; ++i) {

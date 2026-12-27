@@ -119,13 +119,7 @@ double Nodal::rhs(std::span<fo_ccz4::State const> geometry, std::span<double con
     std::ranges::fill(rate, 0);
     std::ranges::fill(gasGain, State{});
     std::ranges::fill(stress, Moments{});
-    Vec speed{};
-    for (auto const &g : geometry) {
-        Frame const frame(g);
-        for (int d = 0; d < 3; ++d) {
-            speed[d] = std::max(speed[d], frame.speed(d));
-        }
-    }
+    Vec const speed = tr.speeds(geometry, matter);
     double inverseStep = 0;
     for (int d = 0; d < 3; ++d) {
         if (cells[d] != 1 || orders[d] != 1) {

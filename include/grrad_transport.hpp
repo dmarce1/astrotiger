@@ -56,6 +56,9 @@ public:
         std::span<Moments> stress = {});
 
 private:
+    friend class Nodal;
+    Vec speeds(std::span<fo_ccz4::State const> geometry, std::span<Material const> matter,
+        double *maxDrift = nullptr) const;
     friend void advanceCoupled(Transport &, Shape, Vec const &, double, std::span<Cell const>,
         std::span<double const>, std::span<Cell>, std::span<double>, Opacity const &, bool,
         fo_ccz4::Parameters const &, std::span<radiation::FrequencyGroup const>);

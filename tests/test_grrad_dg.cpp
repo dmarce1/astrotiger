@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
+#include <span>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -9,6 +11,38 @@
 
 namespace {
 using namespace grrad;
+
+TEST(GrRadDG, IsotropicPulseMovesOnlyWithTheScalarCharacteristic) {
+    Shape const shape{3, 1, 1};
+    Vec const dx{1, 1, 1};
+    std::array<double, 3> const u{1, 2, 3};
+    std::array<double, 3> rate{}, out{};
+    for (bool const pn : {true, false}) {
+        Transport tr(0, pn);
+        Nodal dg(tr, shape, {1, 1, 1}, dx);
+        auto g = fo_ccz4::minkowski();
+        EXPECT_TRUE(std::isinf(dg.rhs({&g, 1}, u, rate)));
+        tr.advance(shape, dx, .5, {&g, 1}, u, out);
+        EXPECT_EQ(out, u);
+        for (auto const entry : rate)
+            EXPECT_EQ(entry, 0);
+
+        fo_ccz4::AdmData adm;
+        adm.lapse = .75;
+        adm.shift[0] = -.125;
+        adm.spatial[0] = 4;
+        g = fo_ccz4::fromAdm(adm);
+        Material const medium{{.5, 0, 0}};
+        double const a = .125 + (pn ? 0 : .75 * (4 * .5 / 3.25) / 2);
+        EXPECT_NEAR(dg.rhs({&g, 1}, u, rate, {&medium, 1}), 1 / a, 3.e-14);
+        tr.advance(shape, dx, .5, {&g, 1}, u, out, {&medium, 1});
+        for (std::size_t i = 0; i < u.size(); ++i) {
+            double const exact = a * (u[(i + 2) % 3] - u[i]);
+            EXPECT_NEAR(rate[i], exact, 1.e-14);
+            EXPECT_NEAR(out[i], u[i] + .5 * exact, 1.e-14);
+        }
+    }
+}
 
 TEST(GrRadDG, FiniteVolumeLimit) {
     Transport tr(2, true, 6);

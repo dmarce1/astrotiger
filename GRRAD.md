@@ -115,8 +115,10 @@ of the frame and the angular projection.
 * `evaluate` gives the source and all three physical fluxes at a point.
   `advance` takes a periodic finite-volume step. X varies fastest among the
   cells. Group index then field index vary faster. Pass the stage geometry
-  or broadcast a uniform metric. A shared local Lax–Friedrichs flux uses
-  the coordinate light cone. The code checks the spatial and spectral
+  or broadcast a uniform metric. A [Rusanov flux](https://docs.mfem.org/html/classmfem_1_1RusanovFlux.html)
+  uses a shared coordinate light-cone bound for systems. For the linear
+  scalar laws M0 and P0 it uses the maximum of $|\alpha F^i/E-\beta^i|$,
+  avoiding dissipation at rest in zero shift. The code checks the spatial and spectral
   transport CFL. Explicit interactions, geometric sources and realizability
   can require a smaller step. Discard trial output on failure.
 * [Nodal](include/grrad_dg.hpp) supplies the spatial residual at the stage
