@@ -2424,8 +2424,8 @@ four resolutions.
 ```sh
 cmake --build build --target astrotiger fo_ccz4_tests
 ctest --test-dir build -R '^(Tov|FoCcz4Box|Problems.Tov_)' --output-on-failure
-./build/astrotiger --run.problem=grhd_tov --output.interval=1
-./build/astrotiger --run.problem=grmhd_tov --grid.cellsPerAxis=16 --grid.order=3
+./build/astrotiger --run.problem=grhd_tov --output.interval=1 --hydro.shockThreshold=0.95
+./build/astrotiger --run.problem=grmhd_tov --output.interval=1 --hydro.shockThreshold=0.95
 ```
 
 Both tests evolve the matter and all 58 FO-CCZ4 fields on a 3D Cartesian
@@ -2439,7 +2439,9 @@ $R^2$, $m/R$, and $\log(r/R)$ using the log-enthalpy formulation of
 It locates the surface at $h=1$ and matches to isotropic Schwarzschild there.
 The lapse satisfies $\alpha h=\alpha_s$ inside the star. The spatial
 metric is conformally flat, $\phi=r/R$, with zero extrinsic curvature and
-analytic first derivatives of the lapse and conformal factor.
+analytic first derivatives of the lapse and conformal factor. The integrated
+star has gravitational mass 1.40016, areal radius 9.58562 and isotropic
+radius 8.12514.
 
 `grmhd_tov` adds a weak poloidal field to this spherical solution. Following
 [GRaM-X](https://doi.org/10.1088/1361-6382/acf2d9) and
@@ -2461,6 +2463,15 @@ the star for the duration of interest. The numerical atmosphere starts at
 $\rho=10^{-10}$, $p=10^{-18}$. Override both floors together using the
 Valencia controls above. The limiter acts on the full solution and can
 diffuse the surface on coarse grids.
+
+For this smooth core, the commands above raise the limiter threshold to
+0.95. On the default order-3, 12³ grid at $t=0.25$ this kept the relative
+central density changes to +0.0096% (GRHD) and +0.0107% (GRMHD) and
+retained 96.7% of the electromagnetic energy. The final magnetic divergence
+RMS increased from $3.89\times10^{-8}$ at the usual Valencia threshold
+of 0.2 to $4.45\times10^{-8}$ at 0.95. Both runs kept the same
+atmosphere and continued to use subcells near the surface. The threshold
+comparison is specific to this star, mesh and duration.
 
 `grhd_tov.csv` and `grmhd_tov.csv` contain initial and final diagnostics.
 A positive `--output.interval` adds samples every specified number of steps.
