@@ -124,7 +124,11 @@ If an update would produce a negative mean, the solver limits the correction
 to a positive donor-cell flux with a common factor per face, following
 [Zalesak (1979)](https://doi.org/10.1016/0021-9991(79)90051-2).
 Within a cell it scales deviations from the mean mixture to bound the
-polynomials. Limiting can reduce accuracy near discontinuities. Noh inflow
+polynomials. If a component has a mean within 64 machine epsilons of zero
+relative to gas density and a negative Bernstein control, it first reverts
+to its own mean fraction of the gas polynomial. This preserves its mass
+and keeps roundoff from flattening the other components. Limiting can
+reduce accuracy near discontinuities. Noh inflow
 takes its mixture from the adjacent cell. The fractions are passive, with
 no reactions or feedback on pressure, the Helmholtz composition or opacity.
 
@@ -138,14 +142,22 @@ coefficients travel with the gas halos. If positivity correction is needed,
 owners exchange the donor fractions and correction budgets for all
 components together.
 
-In a CUDA build, set `ASTROTIGER_CUDA=1` on every GPU owner to offload the
-species DG volume terms, ADER prediction and interior face flux projection.
-The CUDA path supports total-degree orders 1–3 in 1D–3D, with the same
-runtime species count as the CPU. Order one only needs surface fluxes.
-The host computes the gas solution, applies the projected fluxes in face
-order, solves shared patch faces and limits the result. This works with
-local patches and with HPX. `ASTROTIGER_CUDA=auto` selects the GPU from the
-number of cell–species pairs per patch. Other bases use CPU transport.
+In a CUDA build, set `ASTROTIGER_CUDA=1` on every GPU owner. Third-order
+periodic Euler HLLC in 2D and 3D, and third-order 2D SRHD HLL/HLLC, use
+the CUDA gas solver with runtime mixtures. The gas and species share each
+Riemann solve. CUDA evaluates the species traces, splits the mass flux,
+lifts both sides, and applies the coarse/fine flux correction. ADER retains
+the time dependence of the upwind flux until composition has been applied.
+HPX exchanges traces and, when needed, donor fractions and limiter budgets.
+Host code still schedules the steps and handles communication, moment
+restoration, entropy synchronization and output.
+
+CUDA also supports the species volume terms, ADER prediction, interior
+face projection and lift, and positivity correction on total-degree uniform
+grids of orders 1–3 in 1D–3D. Configurations without a CUDA gas solver keep
+their gas update on the CPU. Order one only needs surface fluxes.
+`ASTROTIGER_CUDA=auto` uses the number of cell–species pairs in the batch.
+Other bases use CPU transport.
 MHD, radiation and the separate literature finite-volume drivers reject
 the species option.
 

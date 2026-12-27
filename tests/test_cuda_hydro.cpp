@@ -128,6 +128,15 @@ double checkStep(Mesh& mesh, amr::TimeStepping stepping, std::size_t subfaces = 
     for (std::size_t p = 0; p < mesh.size(); ++p) {
         SCOPED_TRACE(p);
         compare(reference.state(p), mesh.state(p));
+        if (mesh.speciesCount() > 1) {
+            auto const partials = [](auto expected, auto actual) {
+                ASSERT_EQ(actual.size(), expected.size());
+                for (std::size_t i = 0; i < expected.size(); ++i)
+                    ASSERT_NEAR(actual[i], expected[i], 3.e-12) << "partial coefficient " << i;
+            };
+            partials(reference.species(p), mesh.species(p));
+            partials(reference.speciesModes(p), mesh.speciesModes(p));
+        }
     }
     auto const final = mesh.totals();
     for (std::size_t f = 0; f < initial.size(); ++f) {
@@ -235,7 +244,7 @@ TEST(CudaHydro, AderExpandingRotationOnMixedLevels) {
 }
 
 template <typename Mesh>
-void checkNestedMortars() {
+void checkNestedMortars(int species = 0) {
     constexpr int D = Mesh::dimensions;
     SCOPED_TRACE(D);
     using Region = amr::Region<D>;
@@ -276,6 +285,8 @@ void checkNestedMortars() {
         } else {
             mesh.initialize(rotatingGas);
         }
+        if (species)
+            mesh.initializeSpecies(species);
         // The two boundaries have 6 and 4 fine cells per tangential axis.
         bool const local = stepping == amr::TimeStepping::subcycle;
         std::size_t const outer = 2 * D * (D == 2 ? 6 : 36);
@@ -309,6 +320,22 @@ TEST(CudaHydro, RelativisticThreeLevelMortars) {
     if (!astro_cuda::available()) GTEST_SKIP();
     checkNestedMortars<amr::HydroImpl<amr::Hydro::RK, 2, SRHDStateHLL>>();
     checkNestedMortars<amr::HydroImpl<amr::Hydro::RK, 2, SRHDStateHLLC>>();
+}
+
+// The same intermediate patch supplies and consumes fine fluxes. Include
+// mixtures larger than a warp and repeat with the cached batch.
+TEST(CudaSpecies, NestedMortarsAndRotation) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    checkNestedMortars<amr::Hydro>(90);
+    checkNestedMortars<amr::AderHydro>(13);
+    checkNestedMortars<amr::Hydro3D>(3);
+    checkNestedMortars<amr::AderHydro3D>(3);
+}
+
+TEST(CudaSpecies, RelativisticNestedMortars) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    checkNestedMortars<amr::HydroImpl<amr::Hydro::RK, 2, SRHDStateHLL>>(2);
+    checkNestedMortars<amr::HydroImpl<amr::Hydro::RK, 2, SRHDStateHLLC>>(13);
 }
 
 // Even a single rank goes through both exchange boundaries. Check this
