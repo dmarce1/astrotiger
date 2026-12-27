@@ -8,6 +8,7 @@
 #include <limits>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -174,6 +175,42 @@ namespace {
         }
     }
 
+    std::vector<double> initialPairBins(Options::Radiation const& options,
+        radiation::PairModel const& model) {
+        if (model.gammas.empty()) {
+            return {};
+        }
+        // The pressure calculation precedes construction of the exchange solver.
+        for (double g : model.gammas) {
+            if (g < 1) {
+                throw std::invalid_argument("Pair Lorentz factors must be at least one");
+            }
+        }
+        auto bins = groupValues(options.pairWeights);
+        if (bins.empty()) {
+            bins.resize(model.gammas.size());
+            bins.front() = options.pairFraction;
+            return bins;
+        }
+        if (bins.size() != model.gammas.size()) {
+            throw std::invalid_argument("Expected one pair weight per Lorentz factor");
+        }
+        // Scale first so even a sum of very large finite weights is representable.
+        double const peak = *std::max_element(bins.begin(), bins.end());
+        if (peak == 0) {
+            throw std::invalid_argument("Expected at least one positive pair weight");
+        }
+        double sum = 0;
+        for (auto& z : bins) {
+            z /= peak;
+            sum += z;
+        }
+        for (auto& z : bins) {
+            z = (z / sum) * options.pairFraction;
+        }
+        return bins;
+    }
+
     struct Spectrum {
         std::vector<radiation::FrequencyGroup> bands;
         std::vector<double> fractions;
@@ -244,18 +281,24 @@ namespace {
         double const background = static_cast<double>(scaled);
         double const rho = background / radiationFraction, heat = specificEnergy * rho;
         double const mu = reference * c.kB / ((gamma - 1) * c.amu * specificEnergy);
+        radiation::PairModel const pairModel{groupValues(options.pairGammas),
+            options.threePhoton ? options.threePhotonCutoff : 0.};
+        auto const pairBins = initialPairBins(options, pairModel);
         std::array initialGas{rho * velocity, 0., 0., heat + 0.5 * rho * sqr(velocity)};
         if (full) {
-            // Hold D = rho fixed and set the same proper specific internal
-            // energy at any boost. The SRHD conversion uses D = c = 1.
+            // Hold D = rho and thermal temperature fixed. Nonthermal bins
+            // supply their own pressure in addition to the background gas.
             double const proper = std::sqrt(1 - sqr(velocity));
-            double const z = options.pairFraction;
-            double const mass = 2 * radiation::pairMassUnit(mu, c) * z;
-            double const pressure = (gamma - 1) * proper * specificEnergy / sqr(c.c) * (1 + z);
+            auto const bins = pairBins.empty() ? std::span(&options.pairFraction, 1) :
+                                                 std::span(pairBins);
+            auto const mix = radiation::pairMaterial(
+                bins, pairModel.gammas, radiation::pairMassUnit(mu, c), gamma);
+            double const pressure = (gamma - 1) * proper * specificEnergy / sqr(c.c) *
+                (1 + mix.thermal) + proper * mix.pressure;
             auto const fluid = SRHDState<double, 3>::fromPrimitive(
-                proper * (1 + mass), {velocity, 0, 0}, pressure, gamma);
+                proper * (1 + mix.mass), {velocity, 0, 0}, pressure, gamma);
             initialGas[0] = rho * c.c * fluid.getMomentum(0);
-            initialGas[3] = rho * sqr(c.c) * (fluid.getEnergy() + mass);
+            initialGas[3] = rho * sqr(c.c) * (fluid.getEnergy() + mix.mass);
         }
         auto const energy = [background](double x) {
             return background * (1 + 0.25 * std::cos(2 * std::numbers::pi * x));
@@ -269,6 +312,16 @@ namespace {
             if (options.pairs) {
                 fields += ",pair_fraction";
                 std::printf("radiation.pairs=true radiation.pairFraction=%.15g\n", options.pairFraction);
+                if (options.threePhoton) {
+                    std::printf("radiation.threePhoton=true radiation.threePhotonCutoff=%.15g\n",
+                        pairModel.cutoff);
+                }
+                if (!pairBins.empty()) {
+                    std::printf("radiation.pairGammas=%s\n", options.pairGammas.c_str());
+                    for (std::size_t k = 0; k < pairBins.size(); ++k) {
+                        fields += ",pair_z" + std::to_string(k);
+                    }
+                }
             }
             std::printf("radiation_groups=%zu\n", spectrum.bands.size());
             if (spectrum.bands.size() > 1) {
@@ -320,8 +373,7 @@ namespace {
         };
         int steps;
         if (grouped) {
-            auto const recordGroups = [&](int i, double eg, double mx, double z,
-                                          auto const& sample) {
+            auto const recordGroups = [&](int i, auto const& exchange, auto const& sample) {
                 std::array<double, 5> sum{};
                 for (std::size_t g = 0; g < spectrum.bands.size(); ++g) {
                     auto const values = sample(g);
@@ -329,10 +381,14 @@ namespace {
                         sum[f] += values[f];
                     }
                 }
-                record(i, sum[0], sum[1], sum[2], eg, mx, sum[3], sum[4]);
+                record(i, sum[0], sum[1], sum[2], exchange.gas[3][0][i], exchange.gas[0][0][i],
+                    sum[3], sum[4]);
                 if (run.output) {
                     if (options.pairs) {
-                        file << ',' << z;
+                        file << ',' << exchange.pairFraction(i);
+                        for (std::size_t k = 0; k < pairBins.size(); ++k) {
+                            file << ',' << exchange.pairBin(i, k);
+                        }
                     }
                     for (std::size_t g = 0; g < spectrum.bands.size(); ++g) {
                         auto const values = sample(g);
@@ -358,23 +414,22 @@ namespace {
             auto const mode = options.redistribution == "none" ? radiation::Redistribution::none :
                                                                  radiation::Redistribution::doppler;
             MultigroupDG<order, 1, rank> exchange(n, initialGas, spectrum.bands, mode,
-                options.compton,
-                options.pairs ? std::optional{options.pairFraction} : std::nullopt);
+                options.compton, options.pairs ? std::optional{options.pairFraction} : std::nullopt,
+                pairModel, pairBins);
             constexpr double cfl = rank == 1 && order == 1 ? 0.8 : 0.6;
             steps = advance(run.finalTime, cfl * spacing / (2 * order - 1),
                 [&](double dt) { exchange.advance(grids, dt, rho, mu, gamma, ratio, spacing); });
             for (int i = 0; i < n; ++i) {
-                recordGroups(i, exchange.gas[3][0][i], exchange.gas[0][0][i],
-                    exchange.pairFraction(i), [&](std::size_t g) {
-                        auto const& u = grids[g].state();
-                        if constexpr (rank == 1) {
-                            State<double, 1> const mean({u[0][0][i], u[1][0][i]});
-                            return std::array{mean[1], mean[0], mean.flux(0)[0], 0., 0.};
-                        } else {
-                            return std::array{u[0][0][i], u[1][0][i], u[4][0][i],
-                                rank >= 3 ? u[9][0][i] : 0., rank == 4 ? u[16][0][i] : 0.};
-                        }
-                    });
+                recordGroups(i, exchange, [&](std::size_t g) {
+                    auto const& u = grids[g].state();
+                    if constexpr (rank == 1) {
+                        State<double, 1> const mean({u[0][0][i], u[1][0][i]});
+                        return std::array{mean[1], mean[0], mean.flux(0)[0], 0., 0.};
+                    } else {
+                        return std::array{u[0][0][i], u[1][0][i], u[4][0][i],
+                            rank >= 3 ? u[9][0][i] : 0., rank == 4 ? u[16][0][i] : 0.};
+                    }
+                });
             }
         } else if constexpr (rank > 1) {
             HyperSubgrid<double, 1, n, order, ImexTransport<order>, State> grid;

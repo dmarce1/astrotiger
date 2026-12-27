@@ -158,7 +158,7 @@ bool processOptions(int argc, char* argv[]) {
         ("radiation.clightRsla", withDefault(opts.radiation.clightRsla),
             "radiation retardation factor c/c_hat (1 for full light speed)")
         ("radiation.groupEdges", po::value(&opts.radiation.groupEdges),
-            "internal h nu/(kB T_ref) edges, comma separated (radiation_m1/m2/m3)")
+            "internal h nu/(kB T_ref) edges, comma separated (radiation_m1 through radiation_m4)")
         ("radiation.absorption", po::value(&opts.radiation.absorption),
             "absorption per code length, scalar or comma-separated by group (default 10)")
         ("radiation.scattering", po::value(&opts.radiation.scattering),
@@ -167,6 +167,14 @@ bool processOptions(int argc, char* argv[]) {
             "Comptonization model (false, true/kompaneets, relativistic or full)")
         ("radiation.pairs", po::value(&opts.radiation.pairs)->implicit_value(true),
             "enable two-photon pair creation and annihilation with full Comptonization")
+        ("radiation.threePhoton", po::value(&opts.radiation.threePhoton)->implicit_value(true),
+            "include three-photon annihilation (implies radiation.pairs)")
+        ("radiation.threePhotonCutoff", po::value(&opts.radiation.threePhotonCutoff),
+            "minimum photon fraction of the center-of-momentum beam energy (default 0.01)")
+        ("radiation.pairGammas", po::value(&opts.radiation.pairGammas),
+            "nonthermal lepton Lorentz factors starting at 1, comma separated (implies radiation.pairs)")
+        ("radiation.pairWeights", po::value(&opts.radiation.pairWeights),
+            "relative initial weights per pair gamma, comma separated (default all in first bin)")
         ("radiation.pairFraction", po::value(&opts.radiation.pairFraction),
             "initial positrons per net electron for radiation.pairs (default 0)")
         ("radiation.gasBeta", po::value(&opts.radiation.gasBeta),
@@ -259,6 +267,25 @@ bool processOptions(int argc, char* argv[]) {
     if (values.count("radiation.gasTemperature") &&
         !(opts.radiation.gasTemperature > 0 && std::isfinite(opts.radiation.gasTemperature))) {
         throw std::invalid_argument("Expected positive finite --radiation.gasTemperature");
+    }
+    if (values.count("radiation.threePhotonCutoff") &&
+        (!opts.radiation.threePhoton || !(opts.radiation.threePhotonCutoff >= 1e-6 &&
+            opts.radiation.threePhotonCutoff < 2. / 3))) {
+        throw std::invalid_argument(
+            "--radiation.threePhotonCutoff requires threePhoton and a value in [1e-6, 2/3)");
+    }
+    if (values.count("radiation.pairGammas") && opts.radiation.pairGammas.empty()) {
+        throw std::invalid_argument("Empty --radiation.pairGammas");
+    }
+    if (values.count("radiation.pairWeights") &&
+        (opts.radiation.pairWeights.empty() || opts.radiation.pairGammas.empty())) {
+        throw std::invalid_argument("--radiation.pairWeights requires weights and pairGammas");
+    }
+    if (opts.radiation.threePhoton || !opts.radiation.pairGammas.empty()) {
+        if (values.count("radiation.pairs") && !opts.radiation.pairs) {
+            throw std::invalid_argument("threePhoton and pairGammas require --radiation.pairs");
+        }
+        opts.radiation.pairs = true;
     }
     if (opts.radiation.pairs && values["radiation.compton"].defaulted()) {
         compton = "full";

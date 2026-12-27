@@ -52,6 +52,10 @@ TEST(Options, HpxRoundTrip) {
     sent.radiation.redistribution = "none";
     sent.radiation.compton = radiation::Compton::full;
     sent.radiation.pairs = true;
+    sent.radiation.threePhoton = true;
+    sent.radiation.threePhotonCutoff = .025;
+    sent.radiation.pairGammas = "1,2,5";
+    sent.radiation.pairWeights = "0,2,1";
     sent.radiation.pairFraction = .025;
     sent.radiation.gasBeta = -.85;
     sent.radiation.gasTemperature = 2e7;
@@ -115,6 +119,10 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.radiation.redistribution, sent.radiation.redistribution);
     EXPECT_EQ(received.radiation.compton, sent.radiation.compton);
     EXPECT_EQ(received.radiation.pairs, sent.radiation.pairs);
+    EXPECT_EQ(received.radiation.threePhoton, sent.radiation.threePhoton);
+    EXPECT_EQ(received.radiation.threePhotonCutoff, sent.radiation.threePhotonCutoff);
+    EXPECT_EQ(received.radiation.pairGammas, sent.radiation.pairGammas);
+    EXPECT_EQ(received.radiation.pairWeights, sent.radiation.pairWeights);
     EXPECT_EQ(received.radiation.pairFraction, sent.radiation.pairFraction);
     EXPECT_EQ(received.radiation.gasBeta, sent.radiation.gasBeta);
     EXPECT_EQ(received.radiation.gasTemperature, sent.radiation.gasTemperature);
