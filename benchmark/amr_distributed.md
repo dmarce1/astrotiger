@@ -63,6 +63,8 @@ on any occupied level the entire layout uses a single weighted cut.
 Use `--amr.partition=domain` for this contiguous cut even with dense
 levels, or `--amr.partition=morton` for the original unscaled ordering.
 Synchronized runs and lower-dimensional layouts keep the original cut.
+See the [HPX-only timing and rank profiles](amr_3d_sync.md) for the
+24³ to 48³ comparisons and reproducible examples.
 
 One [HPX action](https://docs.hpx.dev/latest/html/libs/full/actions_base/api/macros.html)
 per remote locality carries the layout, run controls and the fields owned
