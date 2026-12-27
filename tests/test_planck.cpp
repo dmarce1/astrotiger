@@ -71,4 +71,28 @@ TEST(PlanckBand, InvalidEndpoints) {
     EXPECT_THROW(planckBand(0, std::numeric_limits<double>::quiet_NaN()), std::invalid_argument);
 }
 
+TEST(PlanckBand, SweepMatchesIndependentBands) {
+    radiation::PlanckBandSweep bands;
+    auto const check = [&](double lower, double upper) {
+        auto const expected = planckBand(lower, upper);
+        auto const actual = bands.integrate(lower, upper);
+        EXPECT_EQ(actual.fraction, expected.fraction);
+        EXPECT_EQ(actual.derivative, expected.derivative);
+    };
+    // Wide neighbors, a narrow band, a skipped transparent group and
+    // a second temperature with a different set of dimensionless edges.
+    check(0, 2);
+    check(2, 5);
+    check(5, std::nextafter(5., infinity));
+    check(std::nextafter(5., infinity), 7);
+    check(8, 10);
+    check(10, infinity);
+    check(0, 1.25);
+    check(1.25, 3);
+    check(3, 3);
+    EXPECT_THROW(bands.integrate(3, 2), std::invalid_argument);
+    check(3, 750);
+    check(750, infinity);
+}
+
 }    // namespace
