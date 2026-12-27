@@ -9,6 +9,7 @@
 
 #include "amr_collectives.hpp"
 #include "amr_gravity.hpp"
+#include "fo_ccz4_wave.hpp"
 #ifdef ASTROTIGER_BUILD_MMS
 #include "mms_study.hpp"
 #endif

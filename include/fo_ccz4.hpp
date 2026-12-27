@@ -49,6 +49,20 @@ constexpr State minkowski() {
     return u;
 }
 
+// Physical ADM data. Use metric(i,j) for each packed symmetric tensor.
+// The first index of each derivative array is the coordinate direction.
+struct AdmData {
+    using Symmetric = std::array<double, 6>;
+    Symmetric spatial{1, 0, 0, 1, 0, 1}, extrinsic{};
+    double lapse = 1;
+    std::array<double, 3> shift{}, dLapse{};
+    std::array<std::array<double, 3>, 3> dShift{};
+    std::array<Symmetric, 3> dSpatial{};
+};
+
+// Initialize Theta, Z_i and b^i to zero. The caller supplies constraint-satisfying data.
+State fromAdm(AdmData const &data);
+
 // Set det(gamma tilde)=1, tr(A tilde)=0 and tr(D_k)=0 at step boundaries.
 void project(State &u);
 

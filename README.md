@@ -1595,7 +1595,11 @@ The `fo_ccz4` library implements the vacuum system in
 units. `include/fo_ccz4.hpp` defines the packed symmetric tensors, logarithmic
 lapse and conformal factor, auxiliary fields, local right-hand side and
 constraint diagnostics. A gradient has the physical derivative direction
-first. `rhs` returns the source minus the nonconservative product.
+first. `fromAdm` converts a physical spatial metric and extrinsic curvature,
+lapse, shift and spatial derivatives of the metric, lapse and shift into
+all 58 fields with zero Z4 vector and zero initial shift driver. The supplied
+ADM data must already satisfy the Einstein constraints.
+`rhs` returns the source minus the nonconservative product.
 `normalProduct` returns the positive principal matrix applied to a jump.
 
 `fo_ccz4::Dg<dimensions, order>` in `include/fo_ccz4_dg.hpp` advances all
@@ -1620,6 +1624,16 @@ the pointwise kernels directly. The DG constructor does this automatically.
 `stableStep` bounds the hyperbolic CFL step. Strong damping can require
 a smaller step. This CPU solver targets smooth vacuum data. Matter coupling,
 puncture limiting, AMR and nonperiodic boundaries are outside this solver.
+
+The one-period gauge wave gave these combined field errors on MrCharlie
+(Release, amplitude 0.1, CFL 0.5). Columns are the number of nodes per cell.
+
+| Cells | 2 | 3 | 4 |
+| ---: | ---: | ---: | ---: |
+| 8 | 2.0630e-1 | 5.8162e-3 | 3.2236e-4 |
+| 16 | 6.4288e-2 | 7.0512e-4 | 1.8859e-5 |
+| 32 | 1.7224e-2 | 8.6879e-5 | 1.1512e-6 |
+| 64 | 4.3769e-3 | 1.0826e-5 | 7.1476e-8 |
 
 ## Visualization and restart
 

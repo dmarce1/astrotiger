@@ -42,3 +42,10 @@ inline State gaugeWave(std::array<double, 3> const &x, double time, double ampli
 }
 
 } // namespace fo_ccz4
+
+namespace problems {
+
+struct Run;
+void runFoCcz4(Run const &run);
+
+} // namespace problems

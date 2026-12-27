@@ -59,6 +59,48 @@ void checkVacuum(auto const &exact, Position const &x, double time, Parameters c
     }
 }
 
+TEST(FoCcz4Wave, AdmInitialData) {
+    AdmData data;
+    EXPECT_EQ(fromAdm(data), minkowski());
+    data.lapse = 0;
+    EXPECT_THROW(fromAdm(data), std::domain_error);
+
+    // Directly differentiate the physical line element (52).
+    Position const x{0.4, 0.08, 0.7};
+    for (int axis = 0; axis < 3; ++axis) {
+        double const phase = 2 * std::numbers::pi * x[axis];
+        double const h = 1 - 0.5 * std::sin(phase);
+        double const dh = -std::numbers::pi * std::cos(phase);
+        int const f = metric(axis, axis);
+        AdmData wave;
+        wave.lapse = std::sqrt(h);
+        wave.dLapse[axis] = dh / (2 * wave.lapse);
+        wave.spatial[f] = h;
+        wave.dSpatial[axis][f] = dh;
+        wave.extrinsic[f] = dh / (2 * wave.lapse);
+        auto const u = fromAdm(wave);
+        auto const exact = gaugeWave(x, 0, 0.5, axis);
+        for (std::size_t i = 0; i < u.size(); ++i) {
+            EXPECT_NEAR(u[i], exact[i], 1e-14) << axis << " field " << i;
+        }
+    }
+
+    // Shear X = x + s(y), s' = 0.5 and s'' = -2 at the evaluation point.
+    AdmData shear;
+    shear.spatial[metric(0, 1)] = 0.5;
+    shear.spatial[metric(1, 1)] = 1.25;
+    shear.dSpatial[1][metric(0, 1)] = -2;
+    shear.dSpatial[1][metric(1, 1)] = -2;
+    shear.shift[0] = -0.5;
+    shear.dShift[1][0] = 2;
+    auto const u = fromAdm(shear);
+    EXPECT_DOUBLE_EQ(u[gammaHat], -2);
+    EXPECT_DOUBLE_EQ(u[gammaHat + 1], 0);
+    EXPECT_DOUBLE_EQ(u[beta], -0.5);
+    EXPECT_DOUBLE_EQ(u[B(1, 0)], 2);
+    EXPECT_DOUBLE_EQ(u[P + 1], 0);
+}
+
 TEST(FoCcz4Wave, HarmonicGaugeAllAxes) {
     for (int axis = 0; axis < 3; ++axis) {
         SCOPED_TRACE(axis);

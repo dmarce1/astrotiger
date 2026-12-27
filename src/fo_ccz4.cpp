@@ -16,7 +16,7 @@ struct Metric {
     Matrix g, inv;
     double det;
 
-    explicit Metric(State const &u) {
+    explicit Metric(auto const &u) {
         for (int i = 0; i < 3; ++i) {
             for (int j = 0; j < 3; ++j) {
                 g[i][j] = u[metric(i, j)];
@@ -29,7 +29,7 @@ struct Metric {
         }
         det = g[0][0] * inv[0][0] + g[0][1] * inv[0][1] + g[0][2] * inv[0][2];
         if (!(g[0][0] > 0 && inv[2][2] > 0 && det > 0 && std::isfinite(det))) {
-            throw std::domain_error("FO-CCZ4 needs a positive definite conformal metric");
+            throw std::domain_error("FO-CCZ4 needs a positive definite spatial metric");
         }
         double const scale = 1 / det;
         for (auto &row : inv) {
@@ -39,7 +39,7 @@ struct Metric {
         }
     }
 
-    double trace(State const &u, int start) const {
+    double trace(auto const &u, int start) const {
         double result = 0;
         for (int i = 0; i < 3; ++i) {
             for (int j = 0; j < 3; ++j) {
@@ -414,6 +414,47 @@ void Parameters::validate() const {
     if (e <= 0 || invTau < 0 || k1 < 0 || eta < 0 || (!frozenShift && (mu <= 0 || f <= 0))) {
         throw std::invalid_argument("FO-CCZ4 needs positive speeds and nonnegative damping");
     }
+}
+
+State fromAdm(AdmData const &data) {
+    if (!(data.lapse > 0 && std::isfinite(data.lapse))) {
+        throw std::domain_error("FO-CCZ4 needs a positive finite lapse");
+    }
+    Metric const spatial(data.spatial);
+    State u{};
+    u[logAlpha] = std::log(data.lapse);
+    u[logPhi] = -std::log(spatial.det) / 6;
+    double const phi2 = std::exp(2 * u[logPhi]);
+    u[K] = spatial.trace(data.extrinsic, 0);
+    for (int f = 0; f < 6; ++f) {
+        u[f] = phi2 * data.spatial[f];
+        u[firstPde + f] = phi2 * data.extrinsic[f] - u[f] * u[K] / 3;
+    }
+    for (int k = 0; k < 3; ++k) {
+        u[beta + k] = data.shift[k];
+        u[A + k] = data.dLapse[k] / data.lapse;
+        u[P + k] = -spatial.trace(data.dSpatial[k], 0) / 6;
+        for (int i = 0; i < 3; ++i) {
+            u[B(k, i)] = data.dShift[k][i];
+        }
+        for (int f = 0; f < 6; ++f) {
+            u[D(k, 0, 0) + f] = 0.5 * phi2 * data.dSpatial[k][f] + u[P + k] * u[f];
+        }
+    }
+    // Contract the first-kind conformal connection before raising its free index.
+    double const scale = 1 / (phi2 * phi2);
+    for (int l = 0; l < 3; ++l) {
+        double lower = 0;
+        for (int j = 0; j < 3; ++j) {
+            for (int k = 0; k < 3; ++k) {
+                lower += spatial.inv[j][k] * (2 * u[D(j, k, l)] - u[D(l, j, k)]);
+            }
+        }
+        for (int i = 0; i < 3; ++i) {
+            u[gammaHat + i] += scale * spatial.inv[i][l] * lower;
+        }
+    }
+    return u;
 }
 
 void project(State &u) {
