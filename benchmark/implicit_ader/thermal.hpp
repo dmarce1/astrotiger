@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <span>
 #include <stdexcept>
+#include <vector>
 
 #include "implicit_ader.hpp"
 #include "pn.hpp"
@@ -195,29 +196,64 @@ public:
       , drag_(depth, 1 + 4 * light / 3)
       , angular_(depth, 1) {}
 
-    void advance(std::span<Cell> cells) const {
+    // Uniform spacing in exp(-alpha*tau), tau=chi*c*t. The fastest
+    // changing part of the solution is confined to the first few optical
+    // depths. At fixed opacity the first width halves when dx halves.
+    static int pieces(double z, double dx, int index) {
+        if (p == 1 || z == 0 || dx == 0) {
+            return 1;
+        }
+        double const width = 1.25 * dx * std::pow(z / dx, 1. / p);
+        double const span = std::exp(-alpha * (index * z)) * (-std::expm1(-alpha * z));
+        return std::max(1, int(std::ceil(span / (alpha * width))));
+    }
+
+    void advance(std::span<Cell> cells, double dx = 0, int index = 0) const {
         if (cells.empty()) {
             return;
         }
-        Prediction first = predict(cells.front());
-        if (cells.size() == 1) {
-            connect(first, first);
-        } else {
-            auto previous = predict(cells[1]);
-            connect(first, previous);
-            for (std::size_t i = 2; i < cells.size(); ++i) {
-                auto current = predict(cells[i]);
-                connect(previous, current);
-                finish(previous, cells[i - 1]);
-                previous = current;
-            }
-            connect(previous, first);
-            finish(previous, cells.back());
+        int const count = pieces(z_, dx, index);
+        if (count == 1) {
+            sweep(cells, {}, *this);
+            return;
         }
-        finish(first, cells.front());
+        // Shared across the mesh. Only local predictors subdivide, and
+        // every cell still presents one average per face to its neighbors.
+        std::vector<ThermalStep> parts;
+        parts.reserve(count);
+        double const span = -std::expm1(-alpha * z_);
+        double start = 0;
+        for (int i = 1; i <= count; ++i) {
+            double const end = i == count ? z_ : -std::log1p(-span * i / count) / alpha;
+            parts.emplace_back(.5 * scale_ * ((end - start) / z_), end - start);
+            start = end;
+        }
+        sweep(cells, std::span(parts).first(count - 1), parts.back());
     }
 
 private:
+    static constexpr double alpha = 2. / (p + 1);
+
+    void sweep(std::span<Cell> cells, std::span<ThermalStep const> prefix,
+        ThermalStep const& last) const {
+        Prediction first = composite(cells.front(), prefix, last);
+        if (cells.size() == 1) {
+            connect(first, first);
+        } else {
+            auto previous = composite(cells[1], prefix, last);
+            connect(first, previous);
+            for (std::size_t i = 2; i < cells.size(); ++i) {
+                auto current = composite(cells[i], prefix, last);
+                connect(previous, current);
+                last.finish(previous, cells[i - 1]);
+                previous = current;
+            }
+            connect(previous, first);
+            last.finish(previous, cells.back());
+        }
+        last.finish(first, cells.front());
+    }
+
     struct Prediction {
         Trace u{}, gradient{};
         Ray left{}, right{};
@@ -320,6 +356,40 @@ private:
             }
             data.left[l] = DG::trace(0, mean)[0];
             data.right[l] = DG::trace(1, mean)[0];
+        }
+        return data;
+    }
+
+    Prediction composite(Cell& state, std::span<ThermalStep const> prefix,
+        ThermalStep const& last) const {
+        if (prefix.empty()) {
+            return predict(state);
+        }
+        Ray left{}, right{};
+        for (auto const& part : prefix) {
+            auto const data = part.predict(state);
+            double const weight = part.z_ / z_;
+            for (int l = 0; l <= n; ++l) {
+                left[l] = std::fma(weight, data.left[l], left[l]);
+                right[l] = std::fma(weight, data.right[l], right[l]);
+            }
+            // Advance the conserved totals by the same local volume
+            // integral as the traces. Face lifts are applied just once.
+            for (int i = 0; i < p; ++i) {
+                for (int l = 0; l < 2; ++l) {
+                    auto& gas = state[n + 1 + l][i];
+                    gas = total(gas + state[l][i], data.gradient[i][l])[0] - data.u[i][l][0];
+                }
+                for (int l = 0; l <= n; ++l) {
+                    state[l][i] = data.u[i][l][0];
+                }
+            }
+        }
+        auto data = last.predict(state);
+        double const weight = last.z_ / z_;
+        for (int l = 0; l <= n; ++l) {
+            data.left[l] = std::fma(weight, data.left[l], left[l]);
+            data.right[l] = std::fma(weight, data.right[l], right[l]);
         }
         return data;
     }

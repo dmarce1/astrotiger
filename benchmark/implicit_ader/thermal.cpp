@@ -62,8 +62,10 @@ struct Endpoint {
         u[i][l][q] = v;
     }
 
-    auto step(double courant, double z) {
-        return [this, solver = Solver(courant, z)] { solver.advance(u); };
+    auto step(double courant, double z, bool startup = true) {
+        return [this, solver = Solver(courant, z), dx = startup ? 1. / u.size() : 0., index = 0]() mutable {
+            solver.advance(u, dx, index++);
+        };
     }
 };
 
@@ -99,7 +101,7 @@ struct RungeKutta {
         }
     }
 
-    auto step(double courant, double z) {
+    auto step(double courant, double z, bool = true) {
         double const dt = courant * dx / units.c;
         double const chi = z / (courant * dx);
         return [this, dt, chi] {
@@ -180,17 +182,16 @@ struct Study {
 
     // Central differences about a homogeneous equilibrium. Each column
     // includes both materials and every spatial and angular component.
-    static void impulses(auto& grid, double z) {
-        auto advance = grid.step(courant, z);
+    static void impulses(auto& grid, int size, auto advance) {
         for (double const delta : {2.e-6, 1.e-6}) {
             for (int j = 0; j < width; ++j) {
                 int const q = j / fields, l = j % fields;
                 for (double const sign : {1., -1.}) {
-                    initialize(grid, stencil, false);
-                    double const x = grid.get(stencil / 2, q, l);
-                    grid.set(stencil / 2, q, l, x + sign * delta);
+                    initialize(grid, size, false);
+                    double const x = grid.get(size / 2, q, l);
+                    grid.set(size / 2, q, l, x + sign * delta);
                     advance();
-                    dump(grid, stencil, true);
+                    dump(grid, size, true);
                 }
             }
         }
@@ -199,7 +200,8 @@ struct Study {
     static void samples(double z, int method, auto& small, auto& base, auto& fine) {
         emit(std::array{
             double(n), double(p), double(method), z, courant, double(steps), double(cells)});
-        impulses(small, z);
+        // Repeated-step stability uses the stationary map after startup.
+        impulses(small, stencil, small.step(courant, z, false));
         for (int factor : {1, 2}) {
             int const count = cells * factor;
             auto& grid = factor == 1 ? base : fine;
@@ -257,7 +259,7 @@ struct Study {
         for (int q = 0; q < p; ++q) {
             grid.set(0, q, l, (l == 0 ? light : 0.) + 1.e-9 * DG::nodes[q]);
         }
-        auto advance = grid.step(courant, z);
+        auto advance = grid.step(courant, z, false);
         for (int s = 0; s <= 512; ++s) {
             if (s % 64 == 0) {
                 std::printf("%d,%d,%g,%s,%d,%d,%.17g\n", n, p, z, method ? "imex" : "ader", l, s,
@@ -313,7 +315,71 @@ struct Study {
         }
     }
 
+    // In the graded layer the map at fixed z depends only on the
+    // subdivision count. Audit every distinct map used on the base grid.
+    static void layer() {
+        using Solver = ThermalStep<p, n>;
+        // A predictor never reads another cell, so three periodic cells
+        // distinguish all offsets (-1, 0, +1) of the one-step operator.
+        Endpoint<p, n> grid(3);
+        for (double z : depths) {
+            Solver const solver(courant, z);
+            int previous = 0;
+            for (int i = 0; i < steps; ++i) {
+                int const count = Solver::pieces(z, 1. / cells, i);
+                if (count == 1) {
+                    break;
+                }
+                if (count != previous) {
+                    emit(std::array{double(n), double(p), z, double(i), double(count)});
+                    impulses(grid, 3, [&] { solver.advance(grid.u, 1. / cells, i); });
+                    previous = count;
+                }
+            }
+        }
+    }
+
+    static void refine() {
+        // Fix opacity and final time. Turn grading off in the same
+        // executable, or halve the time step on an unchanged spatial grid.
+        for (double z : {1., 3., 10., 30.}) {
+            for (int factor : {1, 2, 4, 8}) {
+                for (int variant : {0, 1, 2}) {
+                    if (variant == 2 && factor > 2) {
+                        continue;
+                    }
+                    int const count = cells * factor;
+                    int const sub = variant == 2 ? 2 : 1;
+                    double const depth = z / (factor * sub);
+                    Endpoint<p, n> grid(count);
+                    initialize(grid, count, true);
+                    auto advance = grid.step(courant / sub, depth, variant != 0);
+                    int extra = 0;
+                    int const total = steps * factor * sub;
+                    for (int i = 0; i < total; ++i) {
+                        if (variant != 0) {
+                            extra += ThermalStep<p, n>::pieces(depth, 1. / count, i) - 1;
+                        }
+                        advance();
+                    }
+                    emit(std::array{z, double(count), double(variant), double(total), double(extra)});
+                    dump(grid, count, true);
+                }
+            }
+        }
+    }
+
     static void run(std::string_view mode) {
+        if (mode == "layer") {
+            layer();
+            return;
+        }
+        if (mode == "refine") {
+            if constexpr (n == 4 && p == 4) {
+                refine();
+            }
+            return;
+        }
         if (mode == "sample") {
             checks();
         }
@@ -379,8 +445,8 @@ int main(int argc, char** argv) {
         std::puts("degree,order,z,method,repeat,cells,steps,ns,norm_squared");
     } else if (mode == "slope") {
         std::puts("degree,order,z,method,moment,step,relative_slope");
-    } else if (mode != "sample") {
-        std::fprintf(stderr, "Usage: thermal sample|time|slope [equilibrium]\n");
+    } else if (mode != "sample" && mode != "layer" && mode != "refine") {
+        std::fprintf(stderr, "Usage: thermal sample|time|slope|layer|refine [equilibrium]\n");
         return 1;
     }
     compare<1>(mode);
