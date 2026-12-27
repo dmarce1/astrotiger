@@ -1,5 +1,9 @@
 # FFT gravity on periodic and isolated meshes
 
+These are **exploratory shared-host measurements**. The comparison uses
+smooth analytic sources and a single CPU on MrCharlie. The smaller
+isolated timing margin is particularly sensitive to competing memory traffic.
+
 **Use FFT6 for repeated smooth periodic solves on one locality.** On the
 64³ wave it took 13.47 ms for potential and accelerations, compared with
 152.39 ms for fourth-order multigrid (MG4). The median paired speedup
@@ -25,7 +29,7 @@ MG4 and 6.28e-7 for FFT6. The periodic potential was accurate to roundoff.
 OctoII's multigrid solver is 3D. In 2D, FFT6 beat the default FMM on both
 error norms and warm time at every tested size.
 
-**Conditions.** This was a **shared-host** run on MrCharlie on December 27,
+**Conditions.** The measurements ran on MrCharlie on December 27,
 2026, 08:49:21–08:49:56 CST. One process was pinned to CPU 17 on an Intel
 Xeon Gold 5118. CPU 17 and sibling 41 were 98.3% and 94.9% idle at preflight.
 During measurement the sibling was 3.4% busy and the other logical CPUs
