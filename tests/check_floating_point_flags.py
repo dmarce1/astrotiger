@@ -25,16 +25,26 @@ def strict(options):
     return False
 
 
-def check(command, source, cuda):
-    options = command.get("arguments") or shlex.split(command["command"])
+def nvcc_options(options):
+    # NVCC accepts both --name=value and --name value, and forwards a
+    # comma-separated list of host options with either spelling below.
+    device, host = {}, []
+    args = iter(options)
+    for option in args:
+        name, equals, value = option.lstrip("-").partition("=")
+        if name in {"Xcompiler", "compiler-options"}:
+            host.extend((value if equals else next(args, "")).split(","))
+        elif name in {"fmad", "ftz", "prec-div", "prec-sqrt"}:
+            device[name] = value if equals else next(args, "")
+        elif name == "use_fast_math":
+            return False
+    return strict(host) and device == {
+        "fmad": "false", "ftz": "false", "prec-div": "true", "prec-sqrt": "true"}
+
+
+def check(options, source, cuda):
     if source.suffix == ".cu" and cuda == "NVIDIA":
-        required = {"--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true"}
-        host = [flag for opt in options if opt.startswith("-Xcompiler=")
-                for flag in opt.split("=", 1)[1].split(",")]
-        return (strict(host) and required.issubset(options)
-                and not any(opt.lstrip("-") in {"use_fast_math", "fmad=true", "ftz=true",
-                                               "prec-div=false", "prec-sqrt=false"}
-                            for opt in options))
+        return nvcc_options(options)
     return strict(options)
 
 
@@ -45,14 +55,18 @@ def main():
         source = Path(command["directory"]) / command["file"]
         if source.suffix not in {".cpp", ".cc", ".cxx", ".cu", ".f90"}:
             continue
+        options = command.get("arguments") or shlex.split(command["command"])
         try:
             path = source.resolve().relative_to(ROOT)
         except ValueError:
-            continue
-        if path.parts[0] not in {"src", "benchmark", "tests"}:
+            path = source
+        # The nuclear target also compiles generated net90 Fortran and
+        # provider sources outside the project tree.
+        if (path.parts[0] not in {"src", "benchmark", "tests"}
+                and not any("CMakeFiles/astro_nuclear.dir/" in arg for arg in options)):
             continue
         count += 1
-        if not check(command, path, cuda):
+        if not check(options, path, cuda):
             print(f"Unexpected floating-point options for {path} ({command.get('output', '')})")
             failures += 1
     print(f"Checked {count} compile commands, {failures} failed.")
