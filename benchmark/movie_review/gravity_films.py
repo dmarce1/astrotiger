@@ -67,9 +67,14 @@ def rebound(folder, n=64, end=1.):
         # substitution of interpolated states for the Cartesian samples.
         image, draw = canvas("Gravity’s rebound", "AstroTiger   /   Evrard collapse", t)
         blend = np.clip((t-.52)/.1, 0., 1.)
-        density = field(np.log10(rho[k][ring]), 3.1, (size,size), "inferno", -4)
-        vr = field(velocity[k][ring], 1.5, (size,size), "RdBu_r", -1.5)
-        image.paste(Image.blend(density, vr, float(blend)), (55, 151))
+        # Take the logarithm once per shell before expanding to screen pixels.
+        if blend < 1:
+            density = field(np.log10(rho[k])[ring], 3.1, (size,size), "inferno", -4)
+        if blend > 0:
+            vr = field(velocity[k][ring], 1.5, (size,size), "RdBu_r", -1.5)
+        section_view = (density if blend == 0 else vr if blend == 1
+                        else Image.blend(density, vr, float(blend)))
+        image.paste(section_view, (55, 151))
         title = "Gas density   ·   log scale" if not blend else ("Radial velocity" if blend == 1
                  else "Density  →  radial velocity")
         label(draw, 55, 121, title, 21, WHITE, bold=True)
@@ -118,29 +123,39 @@ def binary(folder, n=64, end=.025):
     initial = section(folder, "control", reference[0])[0]
     peak = np.log10(max(h["rho_max"].max() for h in runs))
     colors = (BLUE, GOLD)
+    size = 367
+    p = ((np.arange(size)+.5)/size-.5)*2.18
     for t in np.linspace(0., end, 145):
         image, draw = canvas("First contact?", f"AstroTiger   /   {n}³    ·    Initial orbital periods", t)
         indices = [nearest(data, t) for data in runs]
         angle = -.02*np.pi*max(0., 1.-t/.02)**2
+        # The camera is shared. Once locked, the one-dimensional axes
+        # broadcast directly without allocating two full coordinate planes.
+        if angle:
+            c, s = p*np.cos(angle), p*np.sin(angle)
+            dx, dy = c[None,:]+s[:,None], c[:,None]-s[None,:]
+        else:
+            dx, dy = p[None,:], p[:,None]
+        weight = float(np.clip((t-.012)/.006, 0., 1.))
         for k, (case, data, i) in enumerate(zip(names, runs, indices)):
             row = data[i]
             rho, _, _ = section(folder, case, row)
-            x, y, size = 48+k*407, 152, 367
+            x, y = 48+k*407, 152
             label(draw, x, 121, ("Unforced", "Driven")[k], 21, colors[k], bold=True)
             label(draw, x+size, 121, f"t = {row['time']:.4f}", 17, MUTED, "rm")
             # Sample the XY field in a turning camera frame, then lock to the stars.
-            p = ((np.arange(size)+.5)/size-.5)*2.18
-            ux = p[None, :]*np.cos(angle)+p[:, None]*np.sin(angle)+row["axis"]
-            uy = p[:, None]*np.cos(angle)-p[None, :]*np.sin(angle)
-            outside = (np.abs(ux) > 1.25) | (np.abs(uy) > 1.25)
+            ux = dx + row["axis"]
             ix = np.clip((ux/row["h"]+n/2).astype(int), 0, n-1)
-            iy = np.clip((uy/row["h"]+n/2).astype(int), 0, n-1)
-            view = np.log10(rho[iy, ix])
-            view[outside] = -5
-            density = field(view, peak, (size, size), "inferno", -5)
-            change = field(np.log2(rho[iy, ix] / initial[iy, ix]), 1., (size, size), "RdBu_r", -1.)
-            weight = float(np.clip((t-.012)/.006, 0., 1.))
-            image.paste(Image.blend(density, change, weight), (x,y))
+            iy = np.clip((dy/row["h"]+n/2).astype(int), 0, n-1)
+            if weight < 1:
+                view = np.log10(rho)[iy, ix]
+                view[(np.abs(ux) > 1.25) | (np.abs(dy) > 1.25)] = -5
+                density = field(view, peak, (size, size), "inferno", -5)
+            if weight > 0:
+                change = field(np.log2(rho / initial)[iy, ix], 1., (size, size), "RdBu_r", -1.)
+            panel = (density if weight == 0 else change if weight == 1
+                     else Image.blend(density, change, weight))
+            image.paste(panel, (x,y))
             if angle == 0:
                 split = x+size*(.5+(row["face_x"]-row["axis"])/2.18)
                 for yp in range(y, y+size, 13):
