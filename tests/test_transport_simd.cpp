@@ -99,6 +99,21 @@ TEST(TransportSimd, M1ConvergenceUsesInclusiveFieldAndEnergyTolerances) {
     EXPECT_FALSE(compareMoments(tiny, zero, false).within);
 }
 
+TEST(TransportSimd, M1UnorderedLaneFailsWithoutHidingFiniteChanges) {
+    using radiation::moment_detail::compareMoments;
+    using State = std::array<double, 4>;
+    State const old{1., -3., 6., -10.};
+    for (std::size_t f = 0; f < old.size(); ++f) {
+        State trial{1., 0., 0., 0.};
+        trial[f] = std::numeric_limits<double>::quiet_NaN();
+        for (bool first : {true, false}) {
+            auto const change = compareMoments(trial, old, first);
+            EXPECT_FALSE(change.within) << f;
+            EXPECT_EQ(change.maximum, f == 3 ? 6. : 10.) << f;
+        }
+    }
+}
+
 TEST(TransportSimd, M2StiffRatePreservesAllFieldsInPlace) {
     // The ratio unit / dt would overflow. Each individual rate is finite
     // when the normalized difference is converted before division.
