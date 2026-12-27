@@ -206,8 +206,8 @@ struct Box {
 
     constexpr Box pad(int d, std::pair<T, T> amount) const {
         Box result = *this;
-        result.lower_[d] -= amount.first;
-        result.upper_[d] += amount.second;
+        result.lower_[d] = adjust(lower_[d], amount.first, true);
+        result.upper_[d] = adjust(upper_[d], amount.second);
         return result;
     }
     constexpr Box pad(int d, T amount) const {
@@ -216,8 +216,8 @@ struct Box {
     constexpr Box pad(std::pair<T, T> amount) const {
         Box result = *this;
         for (int d = 0; d < D; ++d) {
-            result.lower_[d] -= amount.first;
-            result.upper_[d] += amount.second;
+            result.lower_[d] = adjust(lower_[d], amount.first, true);
+            result.upper_[d] = adjust(upper_[d], amount.second);
         }
         return result;
     }
@@ -241,15 +241,15 @@ struct Box {
     }
     constexpr Box shift(int d, T amount) const {
         Box result = *this;
-        result.lower_[d] += amount;
-        result.upper_[d] += amount;
+        result.lower_[d] = adjust(lower_[d], amount);
+        result.upper_[d] = adjust(upper_[d], amount);
         return result;
     }
     constexpr Box shift(Point const& amount) const {
         Box result = *this;
         for (int d = 0; d < D; ++d) {
-            result.lower_[d] += amount[d];
-            result.upper_[d] += amount[d];
+            result.lower_[d] = adjust(lower_[d], amount[d]);
+            result.upper_[d] = adjust(upper_[d], amount[d]);
         }
         return result;
     }
@@ -262,7 +262,7 @@ struct Box {
     constexpr Box slice(int d, T position) const {
         Box result = *this;
         result.lower_[d] = position;
-        result.upper_[d] = position + 1;
+        result.upper_[d] = adjust(position, T(1));
         return result;
     }
 
@@ -402,6 +402,20 @@ private:
         }
     }
 
+    // Check in the coordinate type, including narrow and unsigned bounds.
+    // Subtract directly so the minimum signed displacement is usable.
+    static constexpr T adjust(T x, T delta, bool subtract = false) {
+        if constexpr (std::integral<T>) {
+            T result;
+            if (subtract ? __builtin_sub_overflow(x, delta, &result) :
+                           __builtin_add_overflow(x, delta, &result))
+                throw std::overflow_error("Box bound exceeds the coordinate type");
+            return result;
+        } else {
+            return subtract ? x - delta : x + delta;
+        }
+    }
+
     constexpr void shrinkAxis(int d, std::pair<T, T> amount) {
         if constexpr (std::integral<T>) {
             // A halo consuming the whole axis leaves an empty range.
@@ -412,8 +426,8 @@ private:
                 return;
             }
         }
-        lower_[d] += amount.first;
-        upper_[d] -= amount.second;
+        lower_[d] = adjust(lower_[d], amount.first);
+        upper_[d] = adjust(upper_[d], amount.second, true);
     }
 
     template <typename A, typename B>

@@ -318,8 +318,8 @@ int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T co
         uG[kDimensions] = thermal;
         return 0;
     }
-    if (opacity.kappa > 0 && eqs.beta0 == Vector{} && eqs.f0 == Vector{}) {
-        // At rest with zero flux, solve for heat directly. A change smaller
+    auto const solveAtRest = [&] {
+        // At rest with no resolved recoil, solve for heat directly. A change smaller
         // than one ulp of Er can still change the gas temperature by orders
         // of magnitude. In stored units, eliminate Er to get
         // x + w R B(x) = heat0 + w R Er0, with w = depth / (1 + depth).
@@ -344,7 +344,9 @@ int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T co
         uG[kDimensions] = heat;
         thermal = heat;
         return 1;
-    }
+    };
+    if (opacity.kappa > 0 && eqs.beta0 == Vector{} && eqs.f0 == Vector{})
+        return solveAtRest();
     eqs.kappa = opacity.kappa * cdt;
     eqs.chi = opacity.chi * cdt;
     eqs.tempFactor = (gamma - 1) * mu * cons.amu / cons.kB * sqr(cons.c);
@@ -363,6 +365,11 @@ int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T co
     if (!(y.Er > 0 && y.eps > 0 && causal(y.Er, y.F))) {
         THROW("Unphysical implicit radiation solution");
     }
+    // Tiny nonzero fluxes take the moving solver, but can leave both
+    // radiation moments unchanged to storage precision. With zero recoil
+    // the energy equation still reduces to the stationary thermal root.
+    if (y.Er == eqs.er0 && eqs.kappa > 0 && eqs.beta0 == Vector{} && y.F == eqs.f0)
+        return n + solveAtRest();
     // Do not transfer unit-conversion roundoff to the gas at equilibrium.
     // One radiation ulp can be larger than the entire gas energy.
     RadiationState<T> next(uR);

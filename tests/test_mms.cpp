@@ -7,10 +7,12 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <valarray>
 
 #include <gtest/gtest.h>
 
 #include "euler_state.hpp"
+#include "mms_norms.hpp"
 #include "mms_problem.hpp"
 #include "mms_study.hpp"
 #include "options.hpp"
@@ -24,6 +26,22 @@ constexpr double kStep = 1e-5;
 mms::Sample sampleAt(mms::Profile const& profile, Point point, int const d, double const shift) {
     point[d] += shift;
     return profile({point[1], point[2], point[3]}, point[0]);
+}
+
+TEST(Mms, MeasurementRetainsFiniteNormsAndRejectsNonfiniteSamples) {
+    mms::Profile const profile;
+    using Field = std::array<std::valarray<double>, 1>;
+    Field constant{std::valarray<double>(1.e200, 1)};
+    std::array<Field const*, 9> state{};
+    state[0] = &constant;
+    std::feclearexcept(FE_OVERFLOW | FE_INVALID);
+    auto const norms = mms::measure<1>(profile, 0., 1, state);
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID), 0);
+    EXPECT_NEAR(norms.l1[0] / 1.e200, 1., 1.e-14);
+    EXPECT_NEAR(norms.l2[0] / 1.e200, 1., 1.e-14);
+    EXPECT_EQ(norms.linf[0], 1.e200);
+    constant[0][0] = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_THROW(mms::measure<1>(profile, 0., 1, state), std::domain_error);
 }
 
 TEST(Mms, RejectsInvalidEndTimesBeforeMeasuringUnboundFields) {

@@ -254,7 +254,7 @@ public:
         if (!(end > time))
             throw std::runtime_error("Dust transport time step underflow");
         double const dt = driver.advance(time, end, method);
-        if (!(dt > 0 && dt <= limit && time + dt > time))
+        if (!(dt > 0 && std::isfinite(dt) && dt <= limit && dt <= end - time && time + dt > time))
             throw std::runtime_error("Invalid accepted dust hydro interval");
         // timeStep validated the old state, transport validates the new one.
         mesh_.transportChecked(dt);

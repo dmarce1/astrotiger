@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <tuple>
@@ -60,7 +61,14 @@ struct Scattering {
 #endif
         double elapsed = 0;
         while (elapsed < reducedDt) {
-            double const stepLimit = std::min(reducedDt - elapsed, grid.beginStep());
+            double stepLimit = std::min(reducedDt - elapsed, grid.beginStep());
+            if constexpr (order > 1) {
+                // Stage zero uses the full depth even when its diagonal is
+                // zero. Keep chi * step finite before forming any stage.
+                constexpr double largest = std::numeric_limits<double>::max();
+                if (stepLimit > 1 && chi >= largest / stepLimit)
+                    stepLimit = std::max(1., std::nextafter(largest / chi, 0.));
+            }
             elapsed += grid.advanceRadiation(elapsed, stepLimit,
                 [&](double step) { update(grid, step, chi, faceDepth); });
         }
@@ -88,7 +96,12 @@ private:
     static void damp(auto& u, int f, int m, radiation::ScatteringFactors factors) {
         u[f][m] *= factors.damping;
         if (int const divisor = isotropicDivisor(f)) {
-            u[f][m] += (factors.fraction / divisor) * u[0][m];
+            // Do not round a tiny coefficient to zero before multiplying by E.
+            if (factors.fraction > 0 &&
+                factors.fraction < divisor * std::numeric_limits<double>::min())
+                u[f][m] += (factors.fraction * u[0][m]) / double(divisor);
+            else
+                u[f][m] += (factors.fraction / divisor) * u[0][m];
         }
     }
 
