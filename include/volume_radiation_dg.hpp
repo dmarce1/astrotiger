@@ -13,6 +13,7 @@
 #include "amr_parallel.hpp"
 #include "runge_kutta.hpp"
 #include "volume_radiation.hpp"
+#include "weno.hpp"
 
 namespace problems::volume::p2 {
 
@@ -128,13 +129,15 @@ using Packets = std::array<U, 54>;
 // Build the outgoing half of GLF once. Retrying a cell cannot deposit a
 // partial flux in a neighbor. Scale all nonconstant modes together so
 // that limiting never changes conserved means or moment identities.
-template <class U>
-bool prepare(Cell<U> &u, Packets<U> &out, Cell<U> &rhs, int edge,
+template <class U, bool meanOnly = false>
+bool prepare(Cell<U> &u, Packets<U> &out,
+    std::conditional_t<meanOnly, std::nullptr_t, Cell<U>&> rhs, int edge,
     double inlet, double *trace) {
     if (inlet == 0 && u[0] == U{}) {
         u = {};
         out = {};
-        rhs = {};
+        if constexpr (!meanOnly)
+            rhs = {};
         if (trace)
             std::fill_n(trace, 54, 0.);
         return false;
@@ -150,7 +153,8 @@ bool prepare(Cell<U> &u, Packets<U> &out, Cell<U> &rhs, int edge,
         }
         if (!valid(evaluate(u, basis({}))))
             continue;
-        rhs = {};
+        if constexpr (!meanOnly)
+            rhs = {};
         bool ok = true;
         try {
             for (int i = 0; i < 54; ++i) {
@@ -166,8 +170,10 @@ bool prepare(Cell<U> &u, Packets<U> &out, Cell<U> &rhs, int edge,
                     break;
                 }
                 auto const f = physical(a);
-                if (i % 9 == 4)
-                    volumeTerm(rhs, f, d, sign);
+                if constexpr (!meanOnly) {
+                    if (i % 9 == 4)
+                        volumeTerm(rhs, f, d, sign);
+                }
                 if (trace)
                     trace[i] = a[0];
                 U& b = out[i];
@@ -192,13 +198,15 @@ bool prepare(Cell<U> &u, Packets<U> &out, Cell<U> &rhs, int edge,
     }
 }
 
-template <class U>
+template <class U, bool useWeno = false>
 struct Stage {
+    static constexpr int evolvedModes = useWeno ? 1 : 10;
+    using Solution = std::array<U, evolvedModes>;
     // The inlet pair is symmetric about x=1/2, z=1/2. Periodicity adds
     // reflection planes at x=z=0. For the sphere use the negative octant.
     Box box;
     bool beams;
-    std::vector<Cell<U>> u, saved;
+    std::vector<Solution> u, saved;
     std::vector<Packets<U>> out;
     std::vector<double> kappa, inlet;
     std::vector<std::array<double, 54>> traces;
@@ -244,26 +252,97 @@ struct Stage {
         });
     }
 
+    // Sample the full physical stencil in the reduced domain. At a symmetry
+    // plane each reflected axis acts on the angular distribution as well.
+    U stencilMean(Index pos) const requires(useWeno) {
+        unsigned reflected = 0;
+        bool incident = false;
+        int index = 0;
+        for (int d = 0; d < 3; ++d) {
+            if (pos[d] < 0 || pos[d] >= box.n[d]) {
+                if (beams && d == 1) {
+                    // Prescribed inlet below, zero-gradient outflow above.
+                    incident = pos[d] < 0;
+                } else if (!beams && pos[d] < 0) {
+                    return {};    // No incoming photons outside the sphere domain.
+                } else {
+                    reflected |= 1u << d;
+                }
+                // Radius one puts the mirror image in the boundary cell.
+                pos[d] = pos[d] < 0 ? 0 : box.n[d] - 1;
+            }
+            index += pos[d] * box.stride[d];
+        }
+        U value = u[index][0];
+        if (incident) {
+            double const intensity = inlet[pos[0] + box.n[0] * pos[2]] / cosine;
+            value = {};
+            if constexpr (std::is_same_v<U, Pair>)
+                value[0] = intensity;
+            else
+                add(value, intensity, plane::beam<U>(cosine, cosine));
+        }
+        for (int d = 0; d < 3; ++d)
+            if (reflected & (1u << d))
+                value = reverse(value, d);
+        return value;
+    }
+
+    Cell<U> reconstruct(int i, Index const& pos) const requires(useWeno) {
+        // A realizable polynomial with vacuum mean is identically zero.
+        if (u[i][0] == U{})
+            return {};
+        std::array<U, 27> stencil;
+        int n = 0;
+        for (int x = -1; x <= 1; ++x)
+            for (int y = -1; y <= 1; ++y)
+                for (int z = -1; z <= 1; ++z)
+                    stencil[n++] = stencilMean({pos[0] + x, pos[1] + y, pos[2] + z});
+        Cell<U> cell;
+        // Both bases use ordinary Legendre polynomials on [-1,1]. Here
+        // linear and pure quadratic axes are grouped before the mixed modes.
+        constexpr int graded[] = {0, 3, 2, 1, 9, 6, 4, 5, 7, 8};
+        double const h = .5 / box.n[0];
+        for (std::size_t f = 0; f < cell[0].size(); ++f) {
+            auto const modes = weno::reconstruct<double, 3, 3>([&](Index const& offset) {
+                return stencil[13 + 9 * offset[0] + 3 * offset[1] + offset[2]][f];
+            }, h);
+            for (int k = 0; k < 10; ++k)
+                cell[k][f] = modes[graded[k]];
+        }
+        return cell;
+    }
+
     void predict(int i, double dt, int stage) {
         auto const pos = box.index(i);
         int const edge = !beams ? 0 : pos[1] == 0 ? -1 : pos[1] + 1 == box.n[1] ? 1 : 0;
         double const incident = edge == -1 ? inlet[pos[0] + box.n[0] * pos[2]] : 0.;
-        Cell<U> rhs;
         auto& a = u[i];
-        limited[i] = prepare(a, out[i], rhs, edge, incident, beams ? nullptr : traces[i].data());
+        double* trace = beams ? nullptr : traces[i].data();
+        Cell<U> scratch;
+        if constexpr (useWeno) {
+            // The whole stencil reads this stage's means. Defer every write
+            // to the corrector, after all outgoing packets are ready.
+            scratch = reconstruct(i, pos);
+            limited[i] = prepare<U, true>(scratch, out[i], nullptr, edge, incident, trace);
+        } else {
+            limited[i] = prepare(a, out[i], scratch, edge, incident, trace);
+        }
         if (stage == 0)
             saved[i] = a;
         double const source = beams ? 0. : dt * kappa[i];
         budget[i] = source * (1 - energy(a[0]));
-        for (int k = 0; k < 10; ++k) {
-            if (!beams)
-                for (double& x : a[k])
-                    x *= 1 - source;
-            add(a[k], dt / box.h[0], rhs[k]);
-        }
-        if constexpr (!std::is_same_v<U, Pair>) {
-            if (source)
-                isotropic(a[0], source);
+        if constexpr (!useWeno) {
+            for (int k = 0; k < 10; ++k) {
+                if (!beams)
+                    for (double& x : a[k])
+                        x *= 1 - source;
+                add(a[k], dt / box.h[0], scratch[k]);
+            }
+            if constexpr (!std::is_same_v<U, Pair>) {
+                if (source)
+                    isotropic(a[0], source);
+            }
         }
     }
 
@@ -271,6 +350,14 @@ struct Stage {
         auto const pos = box.index(i);
         double const lambda = dt / box.h[0];
         auto& a = u[i];
+        if constexpr (useWeno && !std::is_same_v<U, Pair>) {
+            if (!beams) {
+                double const source = dt * kappa[i];
+                for (double& x : a[0])
+                    x *= 1 - source;
+                isotropic(a[0], source);
+            }
+        }
         for (int face = 0; face < 6; ++face) {
             int const d = face / 2, sign = 2 * (face % 2) - 1;
             int const j = i + sign * box.stride[d];
@@ -298,13 +385,13 @@ struct Stage {
                     add(flux, -1., reverse(out[i][l], d));
                 else
                     budget[i] -= lambda * nodes[l].lift[0] * energy(flux);
-                for (int k = 0; k < 10; ++k)
+                for (int k = 0; k < evolvedModes; ++k)
                     add(a[k], -lambda * nodes[l].lift[k], flux);
             }
         }
         if (stage) {
             double const w = stage == 1 ? .25 : 2. / 3;
-            for (int k = 0; k < 10; ++k)
+            for (int k = 0; k < evolvedModes; ++k)
                 for (std::size_t m = 0; m < a[k].size(); ++m)
                     a[k][m] = (1 - w) * saved[i][k][m] + w * a[k][m];
         }

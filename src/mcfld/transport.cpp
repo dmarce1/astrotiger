@@ -6,6 +6,7 @@
 #ifdef ASTROTIGER_MCFLD_CUDA
 #include "mcfld/cuda_transport.hpp"
 #endif
+#include "distribution.hpp"
 #include "radiation_detail.hpp"
 
 namespace mcfld {
@@ -195,58 +196,62 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
         return;
     }
 #endif
-    struct Tally {
-        std::vector<Energy> materialEnergy, incoming, incomingMoment;
-        std::vector<MomentumVector> materialMomentum;
-        Energy escaped{}, converted{};
-        size_t crossings = 0;
-        size_t interfaceUnderflowTerminations = 0;
-        size_t interfaceAnalogTailEncounters = 0;
-        size_t interfaceAnalogTailConversions = 0;
-        explicit Tally(size_t size)
-          : materialEnergy(size)
-          , incoming(size)
-          , incomingMoment(size)
-          , materialMomentum(size) {}
-        void deposit(size_t cell, Energy energy, Vec3 const& direction, Velocity lightSpeed) {
-            materialEnergy[cell] += energy;
-            for (int d = 0; d < 3; ++d) {
-                materialMomentum[cell][d] += energy * direction[d] / lightSpeed;
-            }
-        }
-    };
+    if (config_.distribution) {
+        commit(config_.distribution->stream(
+            grid, config_, packets, dt, fleck, frameVelocity_, diagnostics));
+    } else {
+        commit(tracePackets(grid, config_, faces_, packets, dt, fleck, frameVelocity_, grid.size()));
+    }
+}
+
+PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces const& faces,
+    std::vector<Packet>& packets, Time dt, std::vector<double> const& fleck,
+    std::vector<VelocityVector> const& frame, size_t owned, std::vector<Ticket>* tickets) {
     std::vector<double> frameGamma(grid.size());
     for (size_t cell = 0; cell < grid.size(); ++cell) {
-        frameGamma[cell] = radiation_frame::lorentzFactor(frameVelocity_[cell], config_.lightSpeed);
+        frameGamma[cell] = radiation_frame::lorentzFactor(frame[cell], config.lightSpeed);
     }
-    Tally tally(grid.size());
+    bool const affineOpacity = usesMaterialOpacity(config);
+    PacketTally tally(grid.size());
     // Compact in place. Each history survives at most once, in census order.
     size_t survivors = 0;
     for (size_t n = 0; n < packets.size(); ++n) {
         Packet packet = packets[n];
         PacketTransportHistory history;
-        while (packet.remaining > Time{} && packet.energy > Energy{}) {
+        if (tickets)
+            history.events = (*tickets)[n].events;
+        // Stop inside the first off-owner cell after any periodic wrap.
+        // A reflection from a diffusion leaf never changes packet ownership.
+        while (packet.cell < owned && packet.remaining > Time{} && packet.energy > Energy{}) {
             if (history.events == packetEventLimit) {
-                throw RetryRadiationStep(packetEventLimitMessage(grid, config_, packets[n], packet,
-                    n, dt, fleck[packet.cell], frameVelocity_[packet.cell], history));
+                throw RetryRadiationStep(packetEventLimitMessage(grid, config, packets[n], packet,
+                    n, dt, fleck[packet.cell], frame[packet.cell], history));
             }
             ++history.events;
             size_t const cell = packet.cell;
             double const doppler = frameGamma[cell] *
                 (1.0 -
-                    radiation_frame::dot(packet.direction, frameVelocity_[cell]) /
-                        config_.lightSpeed);
-            Vec3 normalizedOffset{};
-            Position const center = grid.center(cell);
-            for (int d = 0; d < 3; ++d) {
-                normalizedOffset[d] = (packet.position[d] - center[d]) / grid.spacing(cell)[d];
+                    radiation_frame::dot(packet.direction, frame[cell]) /
+                        config.lightSpeed);
+            auto const width = grid.spacing(cell);
+            opacity_transport::RayExtinction sigmaA{}, sigmaS{};
+            if (affineOpacity) {
+                Vec3 normalizedOffset{};
+                Position const center = grid.center(cell);
+                for (int d = 0; d < 3; ++d) {
+                    normalizedOffset[d] = (packet.position[d] - center[d]) / width[d];
+                }
+                sigmaA = opacity_transport::alongRay(
+                    grid.absorptionExtinction[cell], normalizedOffset, packet.direction, width);
+                sigmaS = opacity_transport::alongRay(
+                    grid.scatteringExtinction[cell], normalizedOffset, packet.direction, width);
+            } else {
+                // Prescribed opacity and owner-local constant leaf data have
+                // zero slopes. They need neither a cell center nor ray offsets.
+                auto const rho = grid.gas[cell].density;
+                sigmaA.start = std::max(Extinction{}, rho * grid.kappaAbsorption[cell]);
+                sigmaS.start = std::max(Extinction{}, rho * grid.kappaScattering[cell]);
             }
-            auto const sigmaA =
-                opacity_transport::alongRay(absorptionPolynomial(grid, config_, cell),
-                    normalizedOffset, packet.direction, grid.spacing(cell));
-            auto const sigmaS =
-                opacity_transport::alongRay(scatteringPolynomial(grid, config_, cell),
-                    normalizedOffset, packet.direction, grid.spacing(cell));
             opacity_transport::RayExtinction const absorption{
                 (doppler * fleck[cell]) * sigmaA.start, (doppler * fleck[cell]) * sigmaA.gradient};
             opacity_transport::RayExtinction const scattering{
@@ -261,7 +266,7 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
                 }
                 int const sign = packet.direction[d] > 0.0 ? 1 : -1;
                 Length const face = grid.lower[d] +
-                    static_cast<double>(ijk[d] + (sign > 0 ? 1 : 0)) * grid.spacing(cell)[d];
+                    static_cast<double>(ijk[d] + (sign > 0 ? 1 : 0)) * width[d];
                 Length const distance =
                     std::max(Length{}, (face - packet.position[d]) / packet.direction[d]);
                 if (distance < faceDistance) {
@@ -271,7 +276,7 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
                 }
             }
             bool embeddedHit = false;
-            if (config_.subcellInterface && grid.diffusionRegion[cell].cut) {
+            if (config.subcellInterface && grid.diffusionRegion[cell].cut) {
                 auto const& plane = grid.diffusionRegion[cell].plane;
                 double const entering = radiation_frame::dot(plane.normal, packet.direction);
                 if (entering > 0.0) {
@@ -285,7 +290,7 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
                     }
                 }
             }
-            Length const censusDistance = config_.lightSpeed * packet.remaining;
+            Length const censusDistance = config.lightSpeed * packet.remaining;
             Length const segmentDistance = std::min(faceDistance, censusDistance);
             Length const collision = scattering.opticalDepth(segmentDistance) > 0.0 ?
                 opacity_transport::distanceToOpticalDepth(
@@ -295,13 +300,13 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
             double const opticalDepth = absorption.opticalDepth(distance);
             double const fraction = -std::expm1(-opticalDepth);
             Energy const absorbed = packet.energy * fraction;
-            tally.deposit(cell, absorbed, packet.direction, config_.lightSpeed);
+            tally.deposit(cell, absorbed, packet.direction, config.lightSpeed);
             packet.energy -= absorbed;
             for (int d = 0; d < 3; ++d) {
                 packet.position[d] += packet.direction[d] * distance;
             }
             history.lastRemainingBefore = packet.remaining;
-            packet.remaining = std::max(Time{}, packet.remaining - distance / config_.lightSpeed);
+            packet.remaining = std::max(Time{}, packet.remaining - distance / config.lightSpeed);
             history.lastCell = cell;
             history.lastDistance = distance;
             history.lastFaceDistance = faceDistance;
@@ -331,16 +336,16 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
                 if (!embeddedHit && next >= 0) {
                     if (grid.wraps(cell, axis, side)) {
                         targetPosition[axis] =
-                            grid.lower[axis] + (side > 0 ? Length{} : config_.length);
+                            grid.lower[axis] + (side > 0 ? Length{} : config.length);
                     }
                 }
                 bool entersDiffusion = next >= 0 &&
-                    (config_.subcellInterface ?
+                    (config.subcellInterface ?
                             (embeddedHit ||
                                 containsDiffusion(
                                     grid, static_cast<size_t>(next), targetPosition)) :
                             grid.diffusion[static_cast<size_t>(next)] != 0);
-                if (config_.subcellInterface && next >= 0 && !embeddedHit) {
+                if (config.subcellInterface && next >= 0 && !embeddedHit) {
                     auto const& targetRegion = grid.diffusionRegion[static_cast<size_t>(next)];
                     // At the intersection of a Cartesian and embedded face,
                     // use the forward ray to assign the destination region.
@@ -353,7 +358,7 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
                     }
                 }
                 if (next < 0) {
-                    if (config_.boundary == Boundary::outflow) {
+                    if (config.boundary == Boundary::outflow) {
                         ++history.escapes;
                         history.lastEvent = "escape through physical boundary";
                         tally.escaped += packet.energy;
@@ -362,7 +367,7 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
                         ++history.boundaryReflections;
                         history.lastEvent = "physical-boundary reflection";
                         packet.direction[axis] = -packet.direction[axis];
-                        if (config_.subcellInterface) {
+                        if (config.subcellInterface) {
                             placeStreaming(packet, grid);
                         } else {
                             placeInside(packet, grid);
@@ -374,12 +379,12 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
                     size_t const target = static_cast<size_t>(next);
                     Vec3 interfaceNormal{};
                     interfaceNormal[axis] = -side;
-                    auto interface = moving_interface::coefficients(frameVelocity_[target],
-                        config_.lightSpeed, halfCellSigma(grid, config_, target, axis, -side),
+                    auto interface = moving_interface::coefficients(frame[target],
+                        config.lightSpeed, halfCellSigma(grid, config, target, axis, -side),
                         grid.spacing(target)[axis], axis, -side);
-                    if (config_.subcellInterface) {
+                    if (config.subcellInterface) {
                         DiffusionFace const* selected = nullptr;
-                        for (auto const& face : faces_[target]) {
+                        for (auto const& face : faces[target]) {
                             if (face.coupled || face.axis != (embeddedHit ? -1 : axis) ||
                                 (!embeddedHit && face.side != -side)) {
                                 continue;
@@ -395,8 +400,8 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
                                 "missing MC entry aperture on cut-cell diffusion boundary");
                         }
                         interfaceNormal = selected->normal;
-                        interface = moving_interface::coefficients(frameVelocity_[target],
-                            config_.lightSpeed, selected->opticalDepth / selected->distance,
+                        interface = moving_interface::coefficients(frame[target],
+                            config.lightSpeed, selected->opticalDepth / selected->distance,
                             2.0 * selected->distance, interfaceNormal);
                     }
                     double const probability = interface.acceptance;
@@ -406,7 +411,7 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
                     }
                     Energy const comovingEnergy = packet.energy *
                         radiation_frame::doppler(
-                            packet.direction, frameVelocity_[target], config_.lightSpeed);
+                            packet.direction, frame[target], config.lightSpeed);
                     // The diffusion-order ledger omits radiation inertia.
                     // Reserve Newtonian work from the accepted bundle:
                     // R = E_accepted / gamma, where the expected accepted
@@ -416,7 +421,7 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
                     // work, leaving the thermal reservoir unchanged.
                     Energy acceptedComoving = comovingEnergy * probability;
                     Energy reflectedComoving = comovingEnergy - acceptedComoving;
-                    if (config_.subcellInterface && reflectedComoving > Energy{} &&
+                    if (config.subcellInterface && reflectedComoving > Energy{} &&
                         reflectedComoving.value() < std::numeric_limits<double>::min()) {
                         // Complete only a machine-subnormal residual (native
                         // storage is erg). Repeated deterministic splits can
@@ -429,11 +434,11 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
                         acceptedComoving = comovingEnergy;
                         reflectedComoving = Energy{};
                         ++tally.interfaceUnderflowTerminations;
-                    } else if (config_.subcellInterface && probability > 0.0 && probability < 1.0 &&
-                        packet.energy < config_.interfaceTailFraction * packets[n].energy &&
-                        comovingEnergy < config_.interfaceTailFraction * packets[n].energy *
+                    } else if (config.subcellInterface && probability > 0.0 && probability < 1.0 &&
+                        packet.energy < config.interfaceTailFraction * packets[n].energy &&
+                        comovingEnergy < config.interfaceTailFraction * packets[n].energy *
                                 radiation_frame::doppler(packets[n].direction,
-                                    frameVelocity_[target], config_.lightSpeed)) {
+                                    frame[target], config.lightSpeed)) {
                         // The reference is the immutable photon at the start
                         // of this transport history, including on a replay.
                         // A census starts a new reference. Compare both lab
@@ -455,31 +460,31 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
                         }
                     }
                     Energy const converted = acceptedComoving /
-                        radiation_frame::lorentzFactor(frameVelocity_[target], config_.lightSpeed);
+                        radiation_frame::lorentzFactor(frame[target], config.lightSpeed);
                     tally.incoming[target] += converted;
                     tally.incomingMoment[target] += converted * (packet.remaining / dt);
                     tally.converted += converted;
                     // Remove the complete incoming photon momentum, then
                     // return the reflected momentum. The diffusion reservoir
                     // receives the accepted energy after work reservation.
-                    tally.deposit(target, packet.energy, packet.direction, config_.lightSpeed);
+                    tally.deposit(target, packet.energy, packet.direction, config.lightSpeed);
                     tally.materialEnergy[target] -= converted;
-                    if (config_.subcellInterface && reflectedComoving == Energy{}) {
+                    if (config.subcellInterface && reflectedComoving == Energy{}) {
                         // A fully converted bundle has no outgoing photon
                         // to sample or position in a streaming fragment.
                         packet.energy = Energy{};
                     } else {
-                        Vec3 const reflectedDirection = config_.subcellInterface ?
-                            sampleInterfaceDirection(frameVelocity_[target], config_.lightSpeed,
+                        Vec3 const reflectedDirection = config.subcellInterface ?
+                            sampleInterfaceDirection(frame[target], config.lightSpeed,
                                 interfaceNormal, packet.randomState) :
-                            sampleInterfaceDirection(frameVelocity_[target], config_.lightSpeed,
+                            sampleInterfaceDirection(frame[target], config.lightSpeed,
                                 axis, -side, packet.randomState);
                         auto const reflected = radiation_frame::toLab(reflectedComoving,
-                            reflectedDirection, frameVelocity_[target], config_.lightSpeed);
+                            reflectedDirection, frame[target], config.lightSpeed);
                         packet.energy = reflected.energy;
                         packet.direction = reflected.direction;
-                        tally.deposit(target, -packet.energy, packet.direction, config_.lightSpeed);
-                        if (config_.subcellInterface) {
+                        tally.deposit(target, -packet.energy, packet.direction, config.lightSpeed);
+                        if (config.subcellInterface) {
                             placeStreaming(packet, grid);
                         } else {
                             placeInside(packet, grid);
@@ -493,9 +498,9 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
                         ++history.periodicWraps;
                         history.lastEvent = "periodic cell crossing";
                         packet.position[axis] =
-                            grid.lower[axis] + (side > 0 ? Length{} : config_.length);
+                            grid.lower[axis] + (side > 0 ? Length{} : config.length);
                     }
-                    if (config_.subcellInterface) {
+                    if (config.subcellInterface) {
                         placeStreaming(packet, grid);
                     } else {
                         placeInside(packet, grid);
@@ -505,17 +510,17 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
                 ++history.scatterings;
                 history.lastEvent = "scattering";
                 Energy const comovingEnergy = packet.energy * doppler;
-                tally.deposit(cell, packet.energy, packet.direction, config_.lightSpeed);
+                tally.deposit(cell, packet.energy, packet.direction, config.lightSpeed);
                 auto const scattered = radiation_frame::toLab(comovingEnergy,
-                    isotropic(packet.randomState), frameVelocity_[cell], config_.lightSpeed);
+                    isotropic(packet.randomState), frame[cell], config.lightSpeed);
                 packet.energy = scattered.energy;
                 packet.direction = scattered.direction;
-                tally.deposit(cell, -packet.energy, packet.direction, config_.lightSpeed);
+                tally.deposit(cell, -packet.energy, packet.direction, config.lightSpeed);
             } else {
                 ++history.censusStops;
                 history.lastEvent = "end of substep";
                 packet.remaining = Time{};
-                if (config_.subcellInterface) {
+                if (config.subcellInterface) {
                     placeStreaming(packet, grid);
                 } else {
                     placeInside(packet, grid);
@@ -525,11 +530,15 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
         }
 
         if (packet.energy > Energy{}) {
+            if (tickets)
+                (*tickets)[survivors] = {(*tickets)[n].index, uint32_t(history.events)};
             packets[survivors++] = packet;
         }
     }
     packets.resize(survivors);
-    commit(tally);
+    if (tickets)
+        tickets->resize(survivors);
+    return tally;
 }
 
 }    // namespace mcfld

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <experimental/simd>
 #include <limits>
@@ -88,6 +89,7 @@ auto projectPlasma(auto const& sample) {
         result.elements.resize(Q * lanes * count);
     std::array<V, Q> mass{}, ions{}, protons{};
     auto const accumulate = [&](std::array<V, Q> const* scale) {
+        using std::fma;    // Same reduction order for scalar and SIMD samples.
         std::size_t next = 0;
         for (std::size_t s = 0; s < c.size(); ++s) {
             auto const& w = c.abundances(s);
@@ -104,19 +106,21 @@ auto projectPlasma(auto const& sample) {
                 if (scale)
                     x *= (*scale)[q];
                 mass[q] += x;
-                ions[q] += x * w.nuclei;
-                protons[q] += x * w.protons;
+                ions[q] = fma(x, V(w.nuclei), ions[q]);
+                protons[q] = fma(x, V(w.protons), protons[q]);
             }
             if (!count)
                 continue;
             while (next < map.weights.size() && map.weights[next].species == s) {
                 auto const& a = map.weights[next++];
+                auto const charge = map.charges[a.element];
+                bool const deuterium = a.element == map.deuterium;
                 for (std::size_t q = 0; q < Q; ++q) {
                     for (std::size_t i = 0; i < lanes; ++i) {
                         auto& element = result.elements[(q * lanes + i) * count + a.element];
-                        element.charge = map.charges[a.element];
-                        element.deuterium = a.element == map.deuterium;
-                        element.number += lane(values[q], i) * a.number;
+                        element.charge = charge;
+                        element.deuterium = deuterium;
+                        element.number = std::fma(lane(values[q], i), a.number, element.number);
                     }
                 }
             }

@@ -81,6 +81,12 @@ void validateConfig(Config const& c) {
         throw std::invalid_argument("MCFLD AMR needs cubic roots, 1-6 levels, a positive threshold "
                                     "and room for all roots in mcfld.maxCells (<= 10000000)");
     }
+    if ((c.subcycle || c.distribution) && !c.amrLevels) {
+        throw std::invalid_argument("MCFLD subcycling and distributed ownership require AMR");
+    }
+    if (c.distribution && c.cuda) {
+        throw std::invalid_argument("Distributed MCFLD currently requires CPU transport");
+    }
     if (c.subcellInterface && (c.amrLevels || c.cuda)) {
         throw std::invalid_argument("MCFLD cut-cell reconstruction requires uniform CPU transport");
     }

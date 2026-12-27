@@ -1,0 +1,144 @@
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <fstream>
+#include <iomanip>
+#include <numeric>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "constants.hpp"
+#include "fld.hpp"
+#include "multigroup.hpp"
+#include "options.hpp"
+#include "problems.hpp"
+#include "radiation_spectrum.hpp"
+#include "util.hpp"
+
+namespace problems {
+
+void runFld(Run const &run) {
+    auto const &options = getOptions();
+    double const length = options.grid.boxLength;
+    double const ratio = options.radiation.clightRsla;
+    fld::Solver solver(run.width, length);
+    std::size_t const n = run.width, cells = n * n * n;
+    double const dx = length / n;
+
+    // Use the periodic exchange slab's gas and background in a stationary cube.
+    constexpr double rho = 1, heat = .01, gamma = 5.0 / 3, background = 1.e-4;
+    auto const c = getCodeConstants();
+    double const reference = std::sqrt(std::sqrt(background / c.aR));
+    double const mu = reference * c.kB * rho / ((gamma - 1) * c.amu * heat);
+    Spectrum const spectrum(options.radiation, reference, background);
+    auto const &bands = spectrum.bands;
+    std::size_t const groups = bands.size();
+    std::vector<double> energy;
+    if (groups > energy.max_size() / cells) {
+        throw std::length_error("Too many FLD groups for this mesh");
+    }
+
+    // Only absorption exchanges energy with static matter. Share the material
+    // temperature and reuse a single cell of exchange scratch across the mesh.
+    using Exchange = radiation::MultigroupExchange<1>;
+    std::optional<Exchange> exchange;
+    std::vector<Exchange::Moments> state;
+    std::vector<double> gas;
+    if (std::any_of(bands.begin(), bands.end(), [](auto const &g) { return g.absorption > 0; })) {
+        exchange.emplace(bands, radiation::Redistribution::none);
+        state.resize(groups);
+        gas.assign(cells, heat);
+    }
+    std::vector<double> extinction(groups);
+    for (std::size_t g = 0; g < groups; ++g) {
+        extinction[g] = bands[g].extinction();
+    }
+
+    auto const forEachCell = [n](auto visit) {
+        std::size_t p = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            for (std::size_t j = 0; j < n; ++j) {
+                for (std::size_t k = 0; k < n; ++k) {
+                    visit(p++, i + .5, j + .5, k + .5);
+                }
+            }
+        }
+    };
+    energy.resize(groups * cells);
+    forEachCell([&](std::size_t p, double x, double y, double z) {
+        double const r2 = sqr(x / n - .5) + sqr(y / n - .5) + sqr(z / n - .5);
+        double const initial = background * (1 + std::exp(-50 * r2));
+        for (std::size_t g = 0; g < groups; ++g) {
+            energy[g * cells + p] = initial * spectrum.fractions[g];
+        }
+    });
+    auto const budget = [&] {
+        long double const thermal = gas.empty() ? cells * heat :
+            std::accumulate(gas.begin(), gas.end(), 0.L);
+        return thermal + ratio * std::accumulate(energy.begin(), energy.end(), 0.L);
+    };
+    long double const initial = budget();
+    std::size_t steps = 0, cycles = 0;
+    double residual = 0;
+    double const maxStep = std::min<long double>(run.finalTime, .5L * dx * ratio / c.c);
+    for (double time = 0; time < run.finalTime; ++steps) {
+        double const dt = std::min(run.finalTime - time, maxStep);
+        if (!(time + dt > time)) {
+            throw std::runtime_error("FLD time step stalled");
+        }
+        auto const result = solver.advance(energy, extinction, c.c * dt / ratio);
+        cycles += result.cycles;
+        residual = std::max(residual, result.relativeResidual);
+        if (exchange) {
+            for (std::size_t p = 0; p < cells; ++p) {
+                for (std::size_t g = 0; g < groups; ++g) {
+                    state[g] = {energy[g * cells + p], 0, 0, 0};
+                }
+                Exchange::Gas material{0, 0, 0, gas[p]};
+                exchange->solve(state, material, rho, mu, gamma, dt, ratio);
+                gas[p] = material[3];
+                for (std::size_t g = 0; g < groups; ++g) {
+                    energy[g * cells + p] = state[g][0];
+                }
+            }
+        }
+        time += dt;
+    }
+
+    long double const final = budget();
+    long double const error = std::abs((final - initial) / initial);
+    if (!(error <= 1.e-10L)) {
+        throw std::runtime_error("FLD gas plus radiation energy budget failed");
+    }
+    std::printf("radiation_groups=%zu steps=%zu radiation.clightRsla=%g mg_cycles=%zu "
+                "residual=%.12g mean_energy=%.15Lg energy_error=%.12Lg\n",
+        groups, steps, ratio, cycles, residual, final / cells, error);
+    if (run.output) {
+        std::ofstream file;
+        file.exceptions(std::ios::badbit | std::ios::failbit);
+        file.open(std::string(run.name) + ".csv");
+        file << "x,y,z,E,gas_energy";
+        for (std::size_t g = 0; g < groups; ++g) {
+            file << ",E_g" << g;
+        }
+        file << '\n' << std::setprecision(17);
+        forEachCell([&](std::size_t p, double x, double y, double z) {
+            double total = 0;
+            for (std::size_t g = 0; g < groups; ++g) {
+                total += energy[g * cells + p];
+            }
+            file << x * dx << ',' << y * dx << ',' << z * dx << ',' << total << ','
+                 << (gas.empty() ? heat : gas[p]);
+            for (std::size_t g = 0; g < groups; ++g) {
+                file << ',' << energy[g * cells + p];
+            }
+            file << '\n';
+        });
+        file.close();
+    }
+}
+
+}    // namespace problems

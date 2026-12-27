@@ -72,6 +72,13 @@
             static_assert(FaceBasis::average[0] == 0);
             recordMass<true>(dim, leftCell, left, leftCell, rightCell, scale);
             for (int f = 0; f < kFieldCount; ++f) {
+                if (getOptions().hydro.weno()) {
+                    V const amount = (scale * kHalf) * left[f][0];
+                    auto& row = np1State_[f][0];
+                    cell_simd::store(row, leftCell, cell_simd::load<V>(row, leftCell) - amount);
+                    cell_simd::store(row, rightCell, cell_simd::load<V>(row, rightCell) + amount);
+                    continue;
+                }
                 std::array<V, kModeSurface> average;
                 for (int m = 0; m < kModeSurface; ++m) {
                     average[m] = left[f][FaceBasis::average[m]];
@@ -225,6 +232,13 @@
     template <typename V>
     static void addFluxDifference(Type scale, auto& dest, size_t i, int dim,
         std::array<V, kModeSurface> const& high, std::array<V, kModeSurface> const& low) {
+        if constexpr (interiorWidth > 0) {
+            if (getOptions().hydro.weno()) {
+                auto const prior = cell_simd::load<V>(dest[0], i);
+                cell_simd::store(dest[0], i, prior - (scale * kHalf) * (high[0] - low[0]));
+                return;
+            }
+        }
         auto const plus = dgLift<V, kDimensionCount, kModeCount, degree>(FaceType(dim, +1), high);
         auto const minus = dgLift<V, kDimensionCount, kModeCount, degree>(FaceType(dim, -1), low);
         for (int mode = 0; mode < kModeVolume; ++mode) {
@@ -237,6 +251,17 @@
     void volumeTerms(Type scale, Subgrid& stage, size_t i, bool accumulate,
         std::array<std::array<V, kNodeVolume>, kFieldCount> const &nodes, auto const &closures,
         Motion const& motion) {
+        // Constant test functions need only the face integral, including
+        // partial densities. CT, GLM and AMR dense output keep volume terms.
+        if constexpr (interiorWidth > 0 && !kMHD) {
+            if (getOptions().hydro.weno()) {
+                if (!accumulate)
+                    for (int f = 0; f < kFieldCount; ++f)
+                        for (auto &mode : stage[f])
+                            cell_simd::store(mode, i, V(kZero));
+                return;
+            }
+        }
         std::array<std::array<V, kModeVolume>, kFieldCount> increment{};
         if (accumulate) {
             for (int field = 0; field < kFieldCount; ++field) {
@@ -428,6 +453,15 @@
             if (ctField(field)) {
                 continue;
             }
+            if constexpr (interiorWidth > 0) {
+                if (getOptions().hydro.weno()) {
+                    auto& dest = stage[field][0];
+                    V const amount = (scale * kHalf) * left[field][0];
+                    cell_simd::store(dest, leftCell, cell_simd::load<V>(dest, leftCell) - amount);
+                    cell_simd::store(dest, rightCell, cell_simd::load<V>(dest, rightCell) + amount);
+                    continue;
+                }
+            }
             auto const flux = std::span(left[field]).template first<kModeSurface>();
             using Kernels = DgModalKernels<V, kDimensionCount, kModeCount, degree>;
             std::array<V, kModeVolume> plus, minus;
@@ -584,6 +618,10 @@ public:
                         recordMass(side < 0 ? kDimensionCount : 0, start + j, face, start + j,
                             start + j, scale, side);
                         for (int f = 0; f < kFieldCount; ++f) {
+                            if (getOptions().hydro.weno()) {
+                                stage[f][0][start + j] -= (side * scale * kHalf) * face[f][0];
+                                continue;
+                            }
                             auto const flux = std::span(face[f]).template first<kModeSurface>();
                             std::array<Type, kModeVolume> lift;
                             DgModalKernels<Type, 2, kModeCount, degree>::lift(

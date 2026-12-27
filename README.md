@@ -241,8 +241,9 @@ still specify how much of each field is present in each cell.
 * All 118 [mathlib elements](include/third_party/mathlib/README.md) are available
   by name or symbol, case insensitive. Exact molecular and ion symbols take
   precedence, so `CO` is carbon monoxide and `Co` is cobalt.
-* Use `H2`, `H2+`, `HD`, `D2`, `H3+`, `HeH+`, `LiH`, `CO`, `OH` or `H2O`
-  for molecules, and `H+`, `H-`, `D+`, `He+` or `He++` for atomic ions.
+* Use `H2`, `HD`, `D2`, `H2+`, `HD+`, `D2+`, `H3+`, `H2D+`, `HD2+`, `D3+`,
+  `HeH+`, `LiH`, `CO`, `OH` or `H2O` for molecules, and `H+`, `H-`, `D+`,
+  `D-`, `He+` or `He++` for atomic ions.
   The primordial choices follow [Grackle](https://arxiv.org/abs/1610.09591)
   and [Galli & Palla](https://arxiv.org/abs/astro-ph/9803315).
 * `D` means `H-2`. Explicit isotope labels such as `H-1`, `He-4` and `C-12`
@@ -388,6 +389,7 @@ ctest --test-dir build -R Volume --output-on-failure
 | `gaussian_pulse_m2` | 256 | 3 | 0.2 | Final CSV including Pxx and P1 comparison |
 | `gaussian_pulse_m3` | 256 | 3 | 0.2 | Final CSV including Pxx, Qxxx and P1 comparison |
 | `gaussian_pulse_m4` | 256 | 3 | 0.2 | Final CSV including Pxx, Qxxx, Rxxxx and P1 comparison |
+| `radiation_fld` | 16³ | 1 | 0.05 | 3D FLD pulse, gas and group energies in a final CSV |
 | `radiation_m0`, `radiation_p0` | 64 | 3 | 0.05 | Local absorption and emission with stationary gas |
 | `radiation_3d_m0`, `radiation_3d_p0` | 8³ | 1 | 0.05 | Local exchange with stationary gas in a cube |
 | `radiation_m1` | 64 | 1 | 0.05 | Final CSV including pressure and gas energy and momentum |
@@ -719,6 +721,33 @@ rebuilds gravity on the selected localities. It skips initial generation,
 including Fourier transforms, and permits a different locality count.
 Without `--amr.distributed=true`, evolution stays local.
 
+### Shared 2LPT start for AMR gas and dark matter
+
+Use `cosmology_3d` for a single 2LPT realization split into an ideal gas
+and collisionless particles. The problem enables both components and
+periodic self-gravity automatically. Its default octree layout distributes
+the base mesh even before refinement. Build with
+[`ASTROTIGER_DISTRIBUTED_2LPT=ON`](BOLTZMANN.md#distributed-generation-with-hpxfft)
+for a fresh start across HPX localities.
+
+```sh
+mpiexec -n 2 ./build-lpt/astrotiger --hpx:localities=2 --hpx:threads=1 \
+  --hpx:ini=hpx.parcel.mpi.enable=1 --run.problem=cosmology_3d --run.mode=2lpt \
+  --amr.distributed=true --grid.cellsPerAxis=8 --amr.layout=octree \
+  --amr.blockSize=4 --amr.levels=1 --amr.threshold=0.001 --amr.subcycle=true \
+  --grid.scale.initial=0.02 --grid.boxLength=100 --initial.particleCount=512 \
+  --lpt.sigma8=0.78 --lpt.seed=12345678901 --run.finalTime=0.0001 --checkpoint.interval=1
+```
+
+The input length is comoving in Mpc. The coupled solver holds the epoch
+fixed and evolves physical positions and peculiar velocities in a periodic
+box of side `a × grid.boxLength` (2 Mpc here). Elapsed time is in Mpc/c.
+See the [mass split and thermal initialization](BOLTZMANN.md#gas-and-dark-matter).
+For a restart, keep the box, initial scale and mesh settings, add
+`--checkpoint.restart=cosmology_3d_gravity_dm.1.chk.h5` and increase
+`--run.finalTime`. The joint checkpoint supplies both states and the AMR
+layout. The generator and thermal history are skipped.
+
 ### Dark matter with distributed AMR gas
 
 Set `--gravity.darkMatter=true` on a [periodic 3D Euler–Poisson
@@ -780,6 +809,9 @@ potential energy use the hydro volume normalization, so the particle
 contribution to mean momentum is $\sum_i m_i p_i/L^3$.
 
 ### Hydrodynamics
+
+Use [finite-volume WENO](WENO.md) with `--hydro.reconstruction=weno`.
+The default spatial discretization is modal DG.
 
 The default Newtonian mode uses the HLLC Euler solver with γ = 5/3. Sod places the
 two jumps at x = 1/4 and 3/4. The cylindrical Sedov blast follows
@@ -854,6 +886,8 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.sahaMixture` | unset | Equilibrium ionization using `local` or a fixed list of X:A:Z triples |
 | `hydro.sahaH2` | false | Include H₂ dissociation equilibrium with either Saha mixture |
 | `hydro.sahaDeuterium` | false | Resolve HD and D₂ separately, requires `hydro.sahaH2=true` |
+| `hydro.sahaHydrogenIons` | false | Include H⁻, H₂⁺ and H₃⁺, requires `hydro.sahaH2=true` |
+| `hydro.sahaDeuteriumIons` | false | Include D⁻, HD⁺, D₂⁺, H₂D⁺, HD₂⁺ and D₃⁺, requires `hydro.sahaDeuterium=true` and `hydro.sahaHydrogenIons=true` |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -902,6 +936,8 @@ checkpointed species data and ordered labels. The stored
 with `(0, 0)` and local atomic Saha with `(-1, 0)`. For both
 local and fixed Saha, the stored second value is −3 for pooled H₂ and
 −4 for [separate HD and D₂ equilibrium](#separate-hd-and-d₂-equilibrium).
+With hydrogen ions enabled the corresponding tags are −5 and −6.
+Including deuterium ions uses −7.
 Use the same settings on restart. Run `python3 benchmark/check_molecular_weight.py
 build_helm/astrotiger` for uniform and AMR checks with h5py and NumPy.
 Add `--launcher "hpxrun.py -p tcp"` for a two-locality comparison on
@@ -997,9 +1033,9 @@ gas state. The EOS does not change the transported species. For example,
 a cell labelled `H` can form molecules and one labelled `H2` can dissociate.
 By default all hydrogen isotopes contribute to the same hydrogen pool
 by number. Enable `hydro.sahaDeuterium` to distinguish HD and D₂.
-Both modes omit molecular ions and other bound molecules.
+Both modes can also include H⁻, H₂⁺ and H₃⁺ with `hydro.sahaHydrogenIons`.
 
-At each temperature and trial electron chemical potential, let a be the
+For H₂ alone, at each temperature and trial electron potential, let a be the
 neutral fraction of the unbound hydrogen. The Saha solver finds the
 unbound fraction y from 1 − y = 2 n(H,total) a² y² / K(T), simultaneously
 with charge neutrality. K = n(H)²/n(H₂) uses the ideal-gas equilibrium
@@ -1009,7 +1045,7 @@ The partition sum includes bound rotational and vibrational levels of
 the electronic ground state with equilibrium ortho and para weights,
 using [Popovas & Jørgensen (2016), Eqs. 36–39 and Table 2](https://arxiv.org/pdf/1607.04479#page=15).
 
-Every molecule removes one particle from the atomic gas, giving
+Each H₂ molecule removes one particle from the atomic gas, giving
 μ = Ā / (1 + q̄ − n(H₂)/n(nuclei)). The molecular ground state sets the
 zero of hydrogen energy. Dissociated hydrogen carries half the dissociation
 energy per nucleus, including when ionized. Internal excitation, binding
@@ -1044,7 +1080,7 @@ unsupported in this mode.
 Silo reports `equilibrium_h2_fraction`, `equilibrium_hd_fraction` and
 `equilibrium_d2_fraction`. Each value is twice the number of molecules of
 that kind divided by the total number of H and D nuclei. Their sum is
-the bound fraction. Half the HD value belongs to each isotope. All three
+the fraction in neutral molecules. Half the HD value belongs to each isotope. All three
 are zero where neither isotope is present. The EOS leaves the transported
 species unchanged.
 
@@ -1065,6 +1101,97 @@ strongly as odd J. The tests use independent NIST-JANAF Gibbs energies
 for [H](https://janaf.nist.gov/tables/H-001.html),
 [D](https://janaf.nist.gov/tables/D-001.html) and
 [HD](https://janaf.nist.gov/tables/D-005.html).
+
+###### Hydrogen ion equilibrium
+
+Add `--hydro.sahaHydrogenIons=true` to either molecular Saha mode. For example,
+
+```sh
+./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.composition=H --hydro.sahaMixture=local --hydro.sahaH2=true \
+  --hydro.sahaHydrogenIons=true --hydro.densityUnit=1e-4 \
+  --hydro.velocityUnit=7e5 --run.finalTime=.00001
+```
+
+A fixed `hydro.sahaMixture` works too. The solver uses the available nuclei
+regardless of the initial charge or molecule labels. With separate isotope
+inventories, only protium forms these three ions. To include deuterated
+ions as well, enable `hydro.sahaDeuteriumIons`.
+
+| Silo field | Fraction of the total H + D inventory, N |
+| --- | --- |
+| `equilibrium_h_minus_fraction` | n(H⁻) / N |
+| `equilibrium_h2_plus_fraction` | 2 n(H₂⁺) / N |
+| `equilibrium_h3_plus_fraction` | 3 n(H₃⁺) / N |
+
+The [coupled equilibrium](https://arxiv.org/pdf/astro-ph/0309487#page=4)
+includes H + e ⇌ H⁻, H + H⁺ ⇌ H₂⁺ and H₂ + H⁺ ⇌ H₃⁺. Each molecular
+ion carries one positive charge. Free electrons and H⁻ together balance
+all positive charges. Relative to free nuclei, H₂⁺ removes one heavy
+particle and H₃⁺ removes two. Binding, excitation and particle counts enter
+the EOS and its derivatives. No new species are transported.
+
+The solver uses the [H electron affinity](https://webbook.nist.gov/cgi/cbook.cgi?ID=C12385136&Mask=20),
+[H₂⁺ dissociation threshold](https://nat.vu.nl/~mbeyer/molecularions/uploads/papers/beyer2019a.pdf#page=4)
+and [0 K proton affinity of H₂](https://atct.anl.gov/~ruscic/reprints/Widicus%20Weaver%202009.pdf#page=4).
+Positive sums of Boltzmann factors approximate the partition functions of
+[H₂⁺](https://doi.org/10.3847/1538-4357/aa9712) and
+[H₃⁺](https://arxiv.org/pdf/1704.04096#page=6), with additional data from
+[JANAF](https://janaf.nist.gov/tables/H-051.html) and
+[Miller et al.](https://exomol.com/static/papers/489.pdf#page=6).
+Above 25,200 K for H₂⁺ or 10,000 K for H₃⁺ these finite sums are
+extrapolations. Use the ion abundances for cool molecular gas.
+
+###### Deuterium ion equilibrium
+
+Use the following settings to solve jointly for the neutral molecules,
+H⁻, H₂⁺, H₃⁺ and all six deuterium ions.
+
+```sh
+./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.composition=HD --hydro.sahaMixture=local --hydro.sahaH2=true \
+  --hydro.sahaDeuterium=true --hydro.sahaHydrogenIons=true \
+  --hydro.sahaDeuteriumIons=true --hydro.densityUnit=1e-4 \
+  --hydro.velocityUnit=7e5 --run.finalTime=.00001
+```
+
+A fixed mixture also works. Each Silo fraction counts all nuclei of the
+indicated species divided by the total number of H and D nuclei. All
+six fields are zero without D. Mixed ions also require H.
+
+| Composition label | Silo field | H nuclei | D nuclei |
+| --- | --- | ---: | ---: |
+| `D-` | `equilibrium_d_minus_fraction` | 0 | 1 |
+| `HD+` | `equilibrium_hd_plus_fraction` | 1 | 1 |
+| `D2+` | `equilibrium_d2_plus_fraction` | 0 | 2 |
+| `H2D+` | `equilibrium_h2d_plus_fraction` | 2 | 1 |
+| `HD2+` | `equilibrium_hd2_plus_fraction` | 1 | 2 |
+| `D3+` | `equilibrium_d3_plus_fraction` | 0 | 3 |
+
+At each trial electron potential the solver conserves the two isotope
+inventories separately. Each inventory is cubic in the free abundances.
+D⁻ and H⁻ both bind electrons, and each positive molecular ion contributes
+one positive charge. The shared atomic H/D ionization ladder is retained.
+HD⁺ uses the D + H⁺ dissociation threshold and is counted once.
+
+The [D electron affinity](https://webbook.nist.gov/cgi/cbook.cgi?ID=C16873179&Mask=21),
+[molecular dissociation energies](https://arxiv.org/pdf/1703.07972#page=4)
+and spin-normalized JANAF fits for [HD⁺](https://janaf.nist.gov/tables/D-006.html)
+and [D₂⁺](https://janaf.nist.gov/tables/D-013.html) set the atomic and
+diatomic equilibria. The diatomic fits extrapolate above 6,000 K.
+
+For the three-nucleus ions, the solver uses [isotope zero-point shifts](https://www.aanda.org/articles/aa/pdf/2003/28/aah4446.pdf#page=2)
+and scales the H₃⁺ partition sum by rigid-rotor and harmonic-oscillator
+ratios using [NIST fundamentals](https://srd.nist.gov/jpcrdreprint/1.556017.pdf#page=10).
+This approximation also supplies the internal energy and heat capacity.
+The [ExoMol reference sums, Table 12](https://arxiv.org/pdf/2306.04524#page=11)
+extend to 1,750 K for H₂D⁺, 2,000 K for HD₂⁺ and only 800 K for D₃⁺.
+The EOS starts at 1,000 K, so all D₃⁺ results extrapolate beyond the
+reference range. Treat the triatomic abundances as estimates for cool gas.
+Use the ion options only where molecular equilibrium is appropriate.
+In very hot, dilute gas, electron capture can push the equilibrium below
+HELM's free-electron density floor. Above 5 × 10⁷ K the solver rejects
+such states because the dilute continuation neglects pairs.
 
 #### Planar Noh wall shock
 
@@ -1179,8 +1306,8 @@ one-dimensional mesh.
 
 The periodic Alfvén wave and Orszag–Tang vortex support patch AMR. For
 the 2D cases, select a positive level limit or the octree layout. The
-3D wave always uses the patch solver. Levels share a Runge–Kutta step by
-default. Add `--amr.subcycle=true` to take two fine steps per parent step.
+3D wave always uses the patch solver. Refined levels take two fine steps
+per parent step by default. Use `--amr.subcycle=false` for a common step.
 For CT and GLM on stationary patches, select [MHD ADER](benchmark/amr_mhd_ader.md)
 with `--hydro.integrator=ader`. Both stepping modes are supported. The
 one-dimensional shock tubes and the uniform MHD solver retain Runge–Kutta.
@@ -1238,6 +1365,10 @@ See the [MHD equations and validation](benchmark/mhd.md)
 for fluxes, the CFL bound, diagnostic definitions and reference runs.
 
 ### Radiation profiles
+
+For [implicit gray or multigroup flux-limited diffusion](FLD.md) on a
+uniform 3D cube, run `./build/astrotiger --run.problem=radiation_fld`.
+Use `--radiation.groupEdges=2,5` for three bands.
 
 For the [OctoTiger benchmarks](benchmark/radiation_campaign.md), append
 `_m1`, `_m2` or `_m3` to the problem name, for example
@@ -1883,13 +2014,15 @@ and is normalized to the integrated rate. The continuum leptons have
 relativistic kinematics. The bound wavefunction is nonrelativistic.
 
 The matching prescription multiplies the Coulomb rate at relative
-momentum q by the hard nS result divided by its shared small-q,
-weak-Coulomb limit. In units of c σ_T the latter is
+momentum q by the hard result for each orbital and spin divided by its shared small-q,
+weak-Coulomb limit. For S states in units of c σ_T the latter is
 `q v_M σ_i = g_i α⁴/(n q)³` for spin multiplicity gᵢ = 1 or 3.
-This recovers the Coulomb threshold and the leading hard nS limit.
-For P and D we approximate the hard correction by the same spin's nS
-factor and retain the orbital E1 ratios and dipole angular laws.
-These channels lack a separate relativistic orbital matrix element.
+For 2P, 3P and 3D, independent spin-projected tree amplitudes determine
+the integrated rates and photon directions. The P rates agree with
+[Maxia et al., Eqs. 6.3–6.6](https://arxiv.org/pdf/2607.26739#page=43).
+For D the calculation uses the trace-free second derivative of the same
+massive amplitude. See the [projection and normalization](docs/positronium.md).
+The interpolation between the Coulomb and hard limits is approximate.
 With COM photon energy k, r = √(1+q²) and v_M = 2q/r, detailed balance
 gives `σ_ion,i = r q v_M σ_cap,i / [g_i (2ℓ+1) k²]`.
 Each spin's capture cross section here includes its initial spin weight.
@@ -1960,11 +2093,39 @@ by the returned integral to obtain the single-charge distribution.
 It restores both signs of the component perpendicular to the photon
 plane and both charges, then boosts each lepton into the fluid frame.
 The resulting energy distribution is projected onto the kinetic bins.
-This resolves directional injection. Subsequent transport assumes local
-isotropization and has no independent lepton angular moments. Extend
-the kinetic grid over the full Doppler interval to preserve its mean.
-The angular quadrature is skipped when a single linear interval contains
-the entire spectrum. Its cost can be high for broad occupied spectra.
+By default the injected leptons isotropize locally. Extend the kinetic
+grid over the full Doppler interval to preserve its mean. Without lepton
+transport the solver skips angular quadrature when one linear interval
+contains the entire spectrum.
+
+**Anisotropic lepton transport.** For M1 through M4 add
+`--radiation.leptonTransport=true` with `--radiation.pairGammas`.
+This evolves lab-frame number and three directional moments per kinetic
+shell. Both charges share a distribution. Set `--radiation.leptonFlux=-.6`
+for an initial x dipole of −0.6 times each moving shell's abundance.
+The allowed range is [−1,1]. A nonnegative `--radiation.leptonScattering`
+sets the pitch-angle opacity in inverse code lengths. Both default to zero.
+For example, a periodic slab with a moving lepton population can be run with
+
+```sh
+./build/astrotiger --run.problem=radiation_m4 --grid.order=1 \
+  --radiation.groupEdges=0.5,1.5,3 --radiation.gasTemperature=5e9 \
+  --radiation.pairGammas=1,2,4,8 --radiation.pairWeights=0,1,0,0 \
+  --radiation.pairFraction=.02 --radiation.leptonTransport=true \
+  --radiation.leptonFlux=-.6 --radiation.leptonScattering=.5 \
+  --radiation.absorption=0 --radiation.scattering=1 --radiation.gasBeta=0 \
+  --radiation.clightRsla=2 --run.finalTime=.0001
+```
+
+CSV columns `pair_hxK`, `pair_hyK`, `pair_hzK` give the lab number dipole
+of bin K in the same units as `pair_zK`. Multiply by the lepton speed for
+the number flux. The rest bin stays stationary. Two-photon production,
+photoionization and optional three-photon absorption inject directional
+moments. With transport the last channel automatically selects differential
+absorption. Its angular integration can be expensive for broad spectra.
+The [transport scheme](docs/positronium.md#transported-leptons) uses an M1
+closure at every radiation rank and first-order periodic spatial streaming.
+Capture, annihilation and scattering use angle-averaged collision kernels.
 
 **Nonthermal Compton cooling.** With `radiation.pairGammas` set,
 `radiation.nonthermalCompton=true` (C++ `PairModel::cooling`) enables the
@@ -1973,7 +2134,7 @@ contributes both charges to the directional Klein–Nishina integral
 ([Poutanen & Vurm](https://arxiv.org/abs/1006.2397)). The outgoing photon
 and the change in lepton Lorentz factor use the same scattering sample.
 The latter is the incident minus outgoing photon energy in the fluid
-frame in units of `mₑ c²`. Both cooling and recoil heating are allowed.
+frame (lab frame with lepton transport) in units of `mₑ c²`. Both cooling and recoil heating are allowed.
 Scattering on these shells is spontaneous. The thermal bath retains its
 induced terms. The DG face opacity uses the cell-averaged shell abundances.
 
@@ -2016,6 +2177,15 @@ absolute L2 differences of cell averages at radiation time t/R. For M1 through M
 also include the effect of changing closure. The M1 pulse uses the
 [whole-cell M1 limiter](#whole-cell-m1-realizability). The linear P1
 reference retains its original transport scheme.
+
+## General relativistic radiation
+
+Use `--run.problem=grrad` for the periodic curved-space pulse. The default
+is M1. For example, `--run.mode=m3 --grid.cellsPerAxis=32` runs the
+higher-moment gas and radiation update. With output enabled the final
+profile is in `grrad.csv`. The [GR radiation guide](GRRAD.md) covers the
+standalone `grrad` target, angular and frequency groups, implicit diffusion,
+Monte Carlo, DG, and the Valencia and FO-CCZ4 coupling interfaces.
 
 ## Isotropic M0 and P0 radiation
 
@@ -2188,7 +2358,9 @@ one local timestep, including all its stages.
   energy jumps, with each jump divided by the larger adjacent mean.
   A jump at least `--amr.threshold` (default 0.08) tags both sides. A jump
   at least half this value retains existing refinement.
-- `--amr.regridInterval` defaults to four completed steps. Zero freezes the
+- The [default regrid schedule](#temporal-subcycling) checks tags every
+  four fine steps, or once per cycle if that takes longer. An explicit
+  `--amr.regridInterval` counts synchronized cycles. Zero freezes the
   initial layout. The runtime reports the final number of patches, active
   cells, finest occupied level and number of layout changes during the run.
 
@@ -2383,19 +2555,32 @@ Both sides use the same flux integral to conserve the interface update.
 
 ### Temporal subcycling
 
-By default all patches take a common CFL step. Add `--amr.subcycle=true` to take
-two fine steps per parent step at each refinement. Only occupied levels
-count. For example, levels 0, 1 and 2 take 1, 2 and 4 steps per cycle.
-If just level 2 remains, each cycle takes one step. The CFL calculation
-samples the wave speeds at the start of a cycle and scales each patch's
-local time bound to the coarsest occupied level. The final cycle is shortened
+Refined hydro, self-gravity, MHD, radiation transport, coupled gas–M1
+and [MCFLD](MCFLD.md#time-subcycling) runs default to two fine steps
+per parent step at each refinement. Use `--amr.subcycle=false` for a
+common CFL step. Unrefined runs keep their synchronized stepping. MCFLD
+counts from the root level. Other solvers count only occupied levels.
+For example, levels 0, 1 and 2 take 1, 2 and 4 steps per cycle. If just
+level 2 remains, it takes one step per cycle in the patch solvers and
+four steps in MCFLD. The CFL calculation samples the wave speeds at
+the start of a cycle and scales each local time bound to the cycle
+duration. The final cycle is shortened
 to reach the requested end time. A failed positivity check retries the entire
 cycle at half the step size, including the fine steps already taken.
 
 Regridding, output and checkpoints occur at synchronized cycle boundaries.
-The driver counts their intervals in cycles. For a two-level refinement,
-use `--amr.regridInterval=1` to check tags every four fine steps while all
-three levels are active. The reported `steps` includes the checkpoint cycle.
+The default regrid schedule follows the active mesh, even after a restart.
+When a cycle spans one, two or four fine steps, it checks tags every
+four, two or one cycles respectively. This keeps the original
+four-fine-step cadence.
+With deeper refinement, a whole cycle already exceeds four fine steps,
+so tags are checked at every synchronization. Coupled gas and M1 runs
+use the shorter of the two regrid intervals at shared endpoints.
+Radiation can advance several times within a gas cycle.
+
+An explicit `--amr.regridInterval` still counts cycles, with zero freezing
+the initial layout. Output and checkpoint intervals also count cycles.
+The reported `steps` includes the checkpoint cycle.
 `fine_steps` and `cell_updates` count accepted work since this invocation.
 
 For [patch MHD](benchmark/mhd.md#time-subcycling), the fine stages advance
@@ -2431,7 +2616,7 @@ Both check tags every four fine steps while all three levels are active.
 
 ```sh
 ./build/astrotiger --run.problem=sod --hydro.integrator=ader --grid.cellsPerAxis=64 --amr.levels=2 \
-  --amr.regridInterval=4 --run.finalTime=0.024 --output.enabled=false
+  --amr.subcycle=false --amr.regridInterval=4 --run.finalTime=0.024 --output.enabled=false
 ./build/astrotiger --run.problem=sod --hydro.integrator=ader --grid.cellsPerAxis=64 --amr.levels=2 \
   --amr.subcycle=true --amr.regridInterval=1 --run.finalTime=0.024 --output.enabled=false
 ```

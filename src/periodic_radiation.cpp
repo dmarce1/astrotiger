@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "amr_radiation_launch.hpp"
+#include "amr_regrid.hpp"
 #include "constants.hpp"
 #ifdef ASTROTIGER_CUDA
 #include "cuda_backend.hpp"
@@ -121,17 +122,19 @@ Telegraph::Telegraph(int width, double time)
     constexpr double alpha = chi / 2;
     using Row = std::array<double, modes>;
     std::vector<Row> cosine(half_), sine(half_);
-    for (int x = 0; x < half_; ++x) {
-        for (int l = 0; l < modes; ++l) {
-            double const k = pi * l;
-            double const a = (l ? 1. : .5) * std::sqrt(pi) * sigma *
-                std::exp(-0.25 * k * k * sigma * sigma) * sinc(k / width);
+    for (int l = 0; l < modes; ++l) {
+        double const k = pi * l;
+        double const a = (l ? 1. : .5) * std::sqrt(pi) * sigma *
+            std::exp(-0.25 * k * k * sigma * sigma) * sinc(k / width);
+        double const slope = a * (k / 3);
+        for (int x = 0; x < half_; ++x) {
             double const angle = k * center(width / 2 + x, width);
             cosine[x][l] = a * std::cos(angle);
-            sine[x][l] = a * (k / 3) * std::sin(angle);
+            sine[x][l] = slope * std::sin(angle);
         }
     }
     using Pair = std::array<double, 2>;
+    double const decay = std::exp(-alpha * time);
     std::vector<Pair> layer(half_ * modes);
     for (int l = 0; l < modes; ++l) {
         std::fill(layer.begin(), layer.end(), Pair{});
@@ -149,7 +152,6 @@ Telegraph::Telegraph(int width, double time)
                     a = slow + (alpha - root) * b;
                 } else {
                     double const angle = std::sqrt(-delta) * time;
-                    double const decay = std::exp(-alpha * time);
                     b = decay * time * sinc(angle);
                     a = decay * std::cos(angle) + alpha * b;
                 }
@@ -468,14 +470,13 @@ namespace {
                 break;
             }
         }
+        amr::RegridSchedule regrid(options, mesh);
         size_t steps = 0, fineSteps = 0, updates = 0, changes = 0;
         double time = 0;
         amr::distributed::Result traffic;
         while (time < run.finalTime) {
-            int limit = options.batchCycles ? options.batchCycles : std::numeric_limits<int>::max();
-            if (options.regridInterval) {
-                limit = std::min(limit, options.regridInterval - int(steps % options.regridInterval));
-            }
+            int limit = regrid.until(steps);
+            if (options.batchCycles) limit = std::min(limit, options.batchCycles);
             amr::distributed::RadiationInterval const interval{time, run.finalTime, limit, planar, gaussian};
             auto const result = options.distributed && mesh.size() > 1 ?
                 amr::distributed::launchRadiation(mesh, run.width, interval) :
@@ -488,8 +489,9 @@ namespace {
             traffic.packets += result.packets;
             traffic.transferBytes += result.transferBytes;
             traffic.transferPackets += result.transferPackets;
-            if (options.regridInterval && steps % options.regridInterval == 0) {
-                changes += adapt();
+            if (regrid.due(steps) && adapt()) {
+                ++changes;
+                regrid = {options, mesh, steps};
             }
         }
         int finest = 0;

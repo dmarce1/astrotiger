@@ -97,10 +97,15 @@ set(astrotiger_src
   src/amr_launch.cpp
   src/mhd_run.cpp
   src/gravity_run.cpp
+  src/grrad_problem.cpp
   src/dark_matter_run.cpp
   src/dark_matter_distributed.cpp
   src/radiation_run.cpp
+  src/fld_run.cpp
   src/mcfld/run.cpp
+  src/mcfld/distributed.cpp
+  src/mcfld/distributed_diffusion.cpp
+  src/mcfld/hpx_hydro.cpp
   src/pn_run.cpp
   src/pn_slab.cpp
   src/pn_exchange.cpp
@@ -171,6 +176,12 @@ set(astrotiger_header
    include/euler_state.hpp
    include/face.hpp
    include/hyper_subgrid.hpp
+   include/weno.hpp
+   include/weno_grid.hpp
+   include/weno_species.hpp
+   include/weno_amr.hpp
+   include/weno_amr_species.hpp
+   include/weno_mhd.hpp
    include/hyper_subgrid/timestep.ipp
    include/hyper_subgrid/advance.ipp
    include/hyper_subgrid/admissibility.ipp
@@ -249,6 +260,7 @@ add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/valencia_atmosphere.cpp src/tov.cpp src/tov_run.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
 target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
+include(src/grrad.cmake)
 
 add_library(linear_gr_valencia STATIC src/linear_gr_valencia.cpp src/linear_gr_valencia_run.cpp)
 target_link_libraries(linear_gr_valencia PUBLIC linear_gr fo_ccz4)
@@ -363,7 +375,12 @@ if(BUILD_TESTING)
     add_test(NAME AmrDistributed.Species COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_species_hpx.py $<TARGET_FILE:astrotiger>
       --launcher "${ASTROTIGER_AMR_LAUNCHER}")
-    set_tests_properties(AmrDistributed.Species PROPERTIES PROCESSORS 2 TIMEOUT 600
+    add_test(NAME AmrDistributed.WenoSpecies COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_species_hpx.py $<TARGET_FILE:astrotiger>
+      --launcher "${ASTROTIGER_AMR_LAUNCHER}" --reconstruction=weno
+      --case euler2_rk_subcycle --case euler2_ader_subcycle)
+    set_tests_properties(AmrDistributed.Species AmrDistributed.WenoSpecies
+      PROPERTIES PROCESSORS 2 TIMEOUT 600
       SKIP_RETURN_CODE 77 RESOURCE_LOCK species_hpx)
   endif()
   add_test(NAME AmrParallel.Sod COMMAND hpx_patches --hpx:threads=2 --hpx:use-process-mask
@@ -485,6 +502,11 @@ function(gravity_target target)
 endfunction()
 
 gravity_target(gravity)
+add_library(fld STATIC src/fld.cpp)
+target_include_directories(fld PUBLIC ${PROJECT_SOURCE_DIR}/include)
+target_compile_options(fld PRIVATE ${CXX_FLAGS}
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+target_link_options(fld INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
 if(ASTROTIGER_BUILD_PHYSICS_MMS)
   add_subdirectory(tests/mms)
 endif()
@@ -578,8 +600,10 @@ add_hpx_executable(
     amr_mhd
     dg_transforms
     fo_ccz4
+    gr_radiation
     linear_gr
     linear_gr_valencia
+    fld
     mcfld
     gravity
     dark_matter
@@ -873,6 +897,11 @@ if(BUILD_TESTING)
     set(dm_check_args --launcher "${ASTROTIGER_AMR_LAUNCHER}")
     if(ASTROTIGER_DISTRIBUTED_2LPT)
       list(APPEND dm_check_args --lpt)
+      add_test(NAME AmrDistributed.Cosmology3D COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_amr_lpt.py $<TARGET_FILE:astrotiger>
+        --launcher "${ASTROTIGER_AMR_LAUNCHER}" --compare $<TARGET_FILE:compare_patch_fields>)
+      set_tests_properties(AmrDistributed.Cosmology3D PROPERTIES PROCESSORS 2 TIMEOUT 480
+        ENVIRONMENT "APEX_DISABLE=1")
     endif()
     add_test(NAME AmrDistributed.DarkMatter COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_dark_matter_distributed.py
@@ -890,6 +919,13 @@ if(BUILD_TESTING)
     add_test(NAME Problems.DarkMatter2Lpt COMMAND ${CMAKE_COMMAND}
       -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_lpt.cmake)
     set_tests_properties(Problems.DarkMatter2Lpt PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+    problem_test(Cosmology3D --run.problem=cosmology_3d --lpt.sigma8=0
+      --initial.particleCount=128 --lpt.closePack=true --grid.cellsPerAxis=4 --run.finalTime=1e-5)
+    set_tests_properties(Problems.Cosmology3D PROPERTIES PASS_REGULAR_EXPRESSION "particles=128 particle_mass=")
+    problem_test(Cosmology3DBadMass --run.problem=cosmology_3d --initial.totalMass=1)
+    problem_test(Cosmology3DNoColdMatter --run.problem=cosmology_3d --lpt.omegaC=0)
+    set_tests_properties(Problems.Cosmology3DBadMass Problems.Cosmology3DNoColdMatter
+      PROPERTIES WILL_FAIL TRUE)
     problem_test(DarkMatter2LptBadCount --run.problem=dark_matter --run.mode=2lpt --initial.particleCount=65)
     problem_test(DarkMatter2LptBadMass --run.problem=dark_matter --run.mode=2lpt --initial.totalMass=1)
     set_tests_properties(Problems.DarkMatter2LptBadCount Problems.DarkMatter2LptBadMass PROPERTIES WILL_FAIL TRUE)
@@ -1101,12 +1137,34 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.HeatingAlias PROPERTIES PASS_REGULAR_EXPRESSION "problem=ensman_heating_m1")
   problem_test(InvalidCampaign --run.problem=subcritical_shock_m2 --grid.order=2)
   set_tests_properties(Problems.InvalidCampaign PROPERTIES WILL_FAIL TRUE)
+  problem_test(GrRad --run.problem=grrad --grid.cellsPerAxis=8)
+  set_tests_properties(Problems.GrRad PROPERTIES PASS_REGULAR_EXPRESSION "grrad mode=m1 steps=[1-9]")
+  problem_test(GrRadGroups --run.problem=grrad --run.mode=groups_m3 --grid.cellsPerAxis=8)
+  problem_test(GrRadInvalidSpeed --run.problem=grrad --radiation.clightRsla=2)
+  set_tests_properties(Problems.GrRadInvalidSpeed PROPERTIES WILL_FAIL TRUE)
+
+  problem_test(FldGray --run.problem=radiation_fld --grid.cellsPerAxis=8)
+  problem_test(FldMultigroup --run.problem=fld --grid.cellsPerAxis=8
+    --radiation.groupEdges=2,5 --radiation.absorption=1,10,40
+    --radiation.scattering=30,3,0 --radiation.clightRsla=3)
+  set_tests_properties(Problems.FldGray PROPERTIES PASS_REGULAR_EXPRESSION
+    "radiation_groups=1 .*mg_cycles=[1-9].*energy_error=")
+  set_tests_properties(Problems.FldMultigroup PROPERTIES PASS_REGULAR_EXPRESSION
+    "radiation_groups=3 .*mg_cycles=[1-9].*energy_error=")
+  problem_test(FldBadWidth --run.problem=radiation_fld --grid.cellsPerAxis=6)
+  problem_test(FldBadOpacity --run.problem=radiation_fld --radiation.absorption=1,2)
+  problem_test(FldBadPhysics --run.problem=radiation_fld --radiation.groupEdges=1
+    --radiation.compton=full)
+  set_tests_properties(Problems.FldBadWidth Problems.FldBadOpacity Problems.FldBadPhysics
+    PROPERTIES WILL_FAIL TRUE)
   # Keep both test executables in the directory that enables CUDA so CMake
   # propagates the device runtime through the static MCFLD library.
   add_executable(mcfld_tests tests/test_mcfld.cpp
     tests/test_mcfld_mesh.cpp
     tests/test_mcfld_amr.cpp
-    tests/test_mcfld_regrid.cpp)
+    tests/test_mcfld_regrid.cpp
+    tests/test_mcfld_hydro_subcycle.cpp
+    tests/test_mcfld_clock.cpp)
   target_link_libraries(mcfld_tests PRIVATE mcfld GTest::gtest_main)
   gtest_discover_tests(mcfld_tests)
 
@@ -1122,10 +1180,30 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.McfldAmr PROPERTIES PASS_REGULAR_EXPRESSION "level=2 ")
   problem_test(McfldAmrHydro --run.problem=mcfld --run.mode=sod --amr.layout=octree
     --amr.levels=1 --grid.cellsPerAxis=4 --run.finalTime=0.04)
-  problem_test(McfldSubcycle --run.problem=mcfld --amr.levels=1 --amr.subcycle=true)
+  problem_test(McfldSubcycle --run.problem=mcfld --amr.levels=1 --amr.subcycle=true
+    --amr.regridInterval=0 --grid.cellsPerAxis=4 --run.finalTime=.04 --mcfld.packetsPerCell=2)
+  set_tests_properties(Problems.McfldSubcycle PROPERTIES PASS_REGULAR_EXPRESSION "radiation_steps=4 ")
+  problem_test(McfldDefaultClock --run.problem=mcfld --amr.levels=1
+    --grid.cellsPerAxis=4 --run.finalTime=.04 --mcfld.packetsPerCell=2)
+  set_tests_properties(Problems.McfldDefaultClock PROPERTIES PASS_REGULAR_EXPRESSION "radiation_steps=4 ")
+  problem_test(McfldDefaultRegrid --run.problem=mcfld --amr.levels=2
+    --grid.cellsPerAxis=4 --run.finalTime=.06 --mcfld.packetsPerCell=2)
+  set_tests_properties(Problems.McfldDefaultRegrid PROPERTIES PASS_REGULAR_EXPRESSION "regrids=[1-2] ")
+  problem_test(McfldSync --run.problem=mcfld --amr.levels=1 --amr.subcycle=false
+    --grid.cellsPerAxis=4 --run.finalTime=.04 --mcfld.packetsPerCell=2)
+  set_tests_properties(Problems.McfldSync PROPERTIES PASS_REGULAR_EXPRESSION "radiation_steps=2 ")
+  problem_test(McfldSingleSite --run.problem=mcfld --amr.levels=1 --amr.distributed=true)
+  problem_test(McfldMissingLevels --run.problem=mcfld --amr.subcycle=true)
+  if(ASTROTIGER_AMR_LAUNCHER)
+    add_test(NAME AmrDistributed.Mcfld COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_mcfld_hpx.py $<TARGET_FILE:astrotiger>
+      --launcher "${ASTROTIGER_AMR_LAUNCHER}")
+    set_tests_properties(AmrDistributed.Mcfld PROPERTIES PROCESSORS 2 TIMEOUT 300)
+  endif()
   problem_test(McfldExcessCells --run.problem=mcfld --amr.levels=1 --mcfld.maxCells=32)
   problem_test(McfldCutAmr --run.problem=mcfld --amr.levels=1 --mcfld.subcellInterface=true)
-  set_tests_properties(Problems.McfldSubcycle Problems.McfldExcessCells Problems.McfldCutAmr
+  set_tests_properties(Problems.McfldSingleSite Problems.McfldMissingLevels
+    Problems.McfldExcessCells Problems.McfldCutAmr
     PROPERTIES WILL_FAIL TRUE)
   problem_test(McfldInvalidThreshold --run.problem=mcfld --mcfld.diffusionThreshold=2)
   problem_test(McfldInvalidRsla --run.problem=mcfld --radiation.clightRsla=2)
@@ -1411,12 +1489,33 @@ if(BUILD_TESTING)
     problem_test(AmrHelmholtz3D --run.problem=sod_3d --hydro.eos=helmholtz --grid.cellsPerAxis=8
       --amr.levels=1 --run.finalTime=0.0001)
   endif()
-  set_tests_properties(Problems.AmrSod PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=1")
+  set_tests_properties(Problems.AmrSod PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=1.*stepping=subcycle")
+  problem_test(AmrSynchronized --run.problem=sod --amr.levels=1 --amr.subcycle=false --run.finalTime=0.003)
+  set_tests_properties(Problems.AmrSynchronized PROPERTIES PASS_REGULAR_EXPRESSION "stepping=synchronized")
   problem_test(AmrSubcycle --run.problem=sod --amr.levels=2 --amr.subcycle=true --run.finalTime=0.003 --amr.regridInterval=1)
   set_tests_properties(Problems.AmrSubcycle PROPERTIES PASS_REGULAR_EXPRESSION "stepping=subcycle")
   problem_test(AmrSubcycleWithoutLevels --run.problem=sod --amr.subcycle=true)
   set_tests_properties(Problems.AmrSubcycleWithoutLevels PROPERTIES WILL_FAIL TRUE)
   problem_test(AmrBlast --run.problem=sedov --amr.levels=2 --grid.cellsPerAxis=32 --run.finalTime=0.0001)
+  foreach(method rk ader)
+    problem_test(WenoCoupled_${method} --run.problem=radiation_hydro_3d --grid.cellsPerAxis=4
+      --amr.levels=1 --amr.threshold=0.02 --amr.radiationLevels=0 --run.finalTime=0.001
+      --hydro.reconstruction=weno --hydro.integrator=${method})
+    problem_test(WenoSod_${method} --run.problem=sod --hydro.reconstruction=weno
+      --hydro.integrator=${method} --run.finalTime=0.001)
+    problem_test(WenoPatches_${method} --run.problem=sod_3d --hydro.reconstruction=weno
+      --hydro.integrator=${method} --grid.cellsPerAxis=4 --amr.levels=1 --amr.subcycle=true
+      --run.finalTime=0.0001)
+    problem_test(WenoMhd_${method} --run.problem=alfven_wave --hydro.reconstruction=weno
+      --hydro.integrator=${method} --amr.layout=octree --grid.cellsPerAxis=8 --run.finalTime=0.0001)
+  endforeach()
+  problem_test(WenoScattering --run.problem=gaussian_pulse_m1 --hydro.reconstruction=weno
+    --run.finalTime=0.0001)
+  problem_test(WenoBeams --run.problem=crossing_beams_3d_m2 --grid.cellsPerAxis=4 --grid.order=3
+    --hydro.reconstruction=weno --run.finalTime=0.0001)
+  problem_test(InvalidReconstruction --run.problem=sod --hydro.reconstruction=unknown)
+  problem_test(UnsupportedWeno --run.problem=marshak --hydro.reconstruction=weno)
+  set_tests_properties(Problems.InvalidReconstruction Problems.UnsupportedWeno PROPERTIES WILL_FAIL TRUE)
   problem_test(AderSod --run.problem=sod --hydro.integrator=ader --run.finalTime=0.003)
   problem_test(AmrAder --run.problem=sod --hydro.integrator=ader --amr.levels=2 --run.finalTime=0.003)
   problem_test(AmrAderSubcycle --run.problem=sod --hydro.integrator=ader --amr.levels=2 --amr.subcycle=true
@@ -1455,6 +1554,11 @@ if(BUILD_TESTING)
   add_test(NAME Radiation.ThickDiffusion
     COMMAND radiation_diffusion --quick --hpx:use-process-mask)
   set_tests_properties(Radiation.ThickDiffusion PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  add_executable(fld_tests tests/test_fld.cpp)
+  target_link_libraries(fld_tests PRIVATE fld GTest::gtest_main)
+  target_compile_options(fld_tests PRIVATE
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+  gtest_discover_tests(fld_tests)
   add_executable(boltzmann_tests tests/test_boltzmann.cpp)
   target_link_libraries(boltzmann_tests PRIVATE cosmology GTest::gtest_main)
   target_compile_options(boltzmann_tests PRIVATE ${CXX_FLAGS}
@@ -1553,6 +1657,7 @@ if(BUILD_TESTING)
     tests/test_volume_hydro.cpp
     tests/test_volume_setup.cpp
     tests/test_volume_radiation_dg.cpp
+    tests/weno_volume.cpp
     src/volume_radiation_setup.cpp
     tests/test_literature_radiation.cpp
     tests/test_srhd.cpp
@@ -1577,6 +1682,7 @@ if(BUILD_TESTING)
     tests/test_m4_exchange.cpp
     tests/test_m2_exchange.cpp
     tests/test_multigroup.cpp
+    tests/test_grrad_spectrum_exchange.cpp
     tests/test_pairs.cpp
     tests/test_planck.cpp
     src/multigroup.cpp
@@ -1608,7 +1714,7 @@ if(BUILD_TESTING)
     src/random.cpp
     src/constants.cpp
   )
-  target_link_libraries(astrotiger_tests PRIVATE gravity dark_matter amr_hydro HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+  target_link_libraries(astrotiger_tests PRIVATE gr_radiation gravity dark_matter amr_hydro HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   if(ASTROTIGER_BUILD_MMS)
     target_sources(astrotiger_tests PRIVATE tests/test_mms.cpp tests/test_imex.cpp)
     target_link_libraries(astrotiger_tests PRIVATE mms_problem mms_order_1)
@@ -1638,7 +1744,10 @@ if(BUILD_TESTING)
   add_executable(mhd_tests tests/test_mhd.cpp tests/test_amr_mhd.cpp tests/test_mhd_literature.cpp)
   target_link_libraries(mhd_tests PRIVATE amr_mhd HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   target_sources(mhd_tests PRIVATE tests/test_amr_simd.cpp tests/test_volume_mhd.cpp)
-  set(astro_test_targets dg_tests astrotiger_tests mhd_tests)
+  add_executable(weno_tests tests/weno_reconstruction.cpp tests/weno_uniform.cpp
+    tests/weno_amr.cpp tests/weno_mhd.cpp tests/weno_species.cpp)
+  target_link_libraries(weno_tests PRIVATE amr_hydro amr_mhd ${ASTROTIGER_STACKTRACE_LIBRARY})
+  set(astro_test_targets dg_tests astrotiger_tests mhd_tests weno_tests)
   if(ASTROTIGER_HELMHOLTZ)
     add_executable(astro_helmholtz_tests tests/test_helmholtz.cpp tests/test_saha.cpp)
     target_link_libraries(astro_helmholtz_tests PRIVATE astro_helmholtz HPX::hpx grid_io

@@ -33,6 +33,7 @@
 #include "helmholtz_state.hpp"
 #endif
 #include "srhd_state.hpp"
+#include "weno_amr.hpp"
 // Keep these template definitions in dependency order before explicit instantiation.
 // clang-format off
 #include "amr_hydro_mesh.ipp"
@@ -93,6 +94,26 @@ double HydroImpl<I, D, Model>::advance(
     std::vector<species::Field> savedSpecies;
     int reactionRetries = 0;
     bool const split = kick.apply || reactions;
+    // WENO evolves means. Rebuild the polynomial before computing the CFL
+    // rate, including after a restart or an external source update.
+    bool const weno = getOptions().hydro.weno();
+    auto const reconstruct = [&](bool saveStart) {
+        if (weno) {
+            exchangeTraces(-1, Trace::state);
+            checkedPhase([&] {
+                limit(0, {0, -1});
+                if constexpr (isHelmholtz)
+                    onOwners([&](size_t p) { grids_[p].enforceRealizability(); });
+                if constexpr (!kAder)
+                    if (saveStart)
+                        onOwners([&](size_t p) {
+                            if (region(p).level <= coarsest)
+                                grids_[p].nState_.swap(state(p));
+                        });
+            });
+        }
+    };
+    reconstruct(false);
     auto const sample = [&] {
         hydro_detail::Vote rates{};
         if ((local || split) && !kAder && rollback_.empty())
@@ -110,7 +131,7 @@ double HydroImpl<I, D, Model>::advance(
                 std::size_t owned = 0;
                 for (size_t p = 0; p < size(); ++p)
                     if (owns(p)) owned += region(p).box.volume();
-                distributedGpu = owned && astro_cuda::enabled(owned * std::max(1, speciesCount_)) &&
+                distributedGpu = !weno && owned && astro_cuda::enabled(owned * std::max(1, speciesCount_)) &&
                     (!kAder || omega_.rotating() || Grid::kPredictorMeans);
                 rates.back() = hydro_detail::deviceVote(owned != 0, distributedGpu);
             }
@@ -252,16 +273,20 @@ double HydroImpl<I, D, Model>::advance(
                                 grids_[p].sourceHeat_ = grids_[p].halfSourceStep(dt, steps);
                             }
                         }
+                        // FV must reconstruct the kicked means before saving them.
                         // Fine RK patches swap at the start of each substep.
-                        if (!kAder && region(p).level <= coarsest) {
+                        if (!weno && !kAder && region(p).level <= coarsest)
                             grids_[p].nState_.swap(state(p));
-                        }
                     });
                 });
+                reconstruct(true);
             }
             attempt(drift, coarsest, finest, start, distributedGpu, kick.recordMass, replayCpu);
-            if (speciesCount_)
+            if (speciesCount_) {
                 advectSpecies(kick.recordMass);
+                if (speciesCount_ > 1)
+                    reconstruct(false);
+            }
             if constexpr (Grid::kReactive) {
                 if (reactions) {
                     checkedPhase([&] {

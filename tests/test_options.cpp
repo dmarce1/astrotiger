@@ -30,10 +30,13 @@ TEST(Options, HpxRoundTrip) {
     sent.initial = {.totalMass = 3, .particleCount = 256};
     sent.lpt = {{0.7, 0.05, 0.24, 0.25, 2.7, 0.0}, 0.8, 0.97, 1234, true};
     sent.amr = {.layout = "octree", .blockSize = 8, .levels = 2, .threshold = 0.2, .regridInterval = 3, .subcycle = true};
+    sent.amr.regridByFineStep = true;
     sent.amr.partition = AmrPartition::domain;
     sent.amr.radiationCellsPerAxis = 16;
     sent.amr.radiationLevels = 1;
     sent.amr.radiationThreshold = 0.04;
+    EXPECT_FALSE(sent.hydro.weno());
+    sent.hydro.reconstruction = "weno";
     sent.hydro.integrator = "ader";
     sent.hydro.eos = "helmholtz";
     sent.hydro.sahaMixture = {{0.75, 1, 1}, {0.25, 4, 2}};
@@ -77,6 +80,9 @@ TEST(Options, HpxRoundTrip) {
     sent.radiation.excitedFractions = "0.01,0.02,0.03,0.04";
     sent.radiation.anisotropicThreePhoton = true;
     sent.radiation.anisotropicLeptons = true;
+    sent.radiation.leptonTransport = true;
+    sent.radiation.leptonFlux = -.25;
+    sent.radiation.leptonScattering = 2.5;
     sent.radiation.higherPositronium = true;
     sent.radiation.relativisticPositronium = true;
     sent.radiation.thirdFractions = ".01,.02,0,0,.03,.04";
@@ -152,7 +158,9 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.amr.radiationThreshold, sent.amr.radiationThreshold);
     EXPECT_EQ(received.amr.regridInterval, sent.amr.regridInterval);
     EXPECT_EQ(received.amr.subcycle, sent.amr.subcycle);
+    EXPECT_EQ(received.amr.regridByFineStep, sent.amr.regridByFineStep);
     EXPECT_EQ(received.amr.partition, sent.amr.partition);
+    EXPECT_TRUE(received.hydro.weno());
     EXPECT_EQ(received.hydro.integrator, sent.hydro.integrator);
     EXPECT_EQ(received.hydro.eos, sent.hydro.eos);
     EXPECT_EQ(received.hydro.sahaMixture, sent.hydro.sahaMixture);
@@ -188,6 +196,9 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.radiation.excitedFractions, sent.radiation.excitedFractions);
     EXPECT_EQ(received.radiation.anisotropicThreePhoton, sent.radiation.anisotropicThreePhoton);
     EXPECT_EQ(received.radiation.anisotropicLeptons, sent.radiation.anisotropicLeptons);
+    EXPECT_EQ(received.radiation.leptonTransport, sent.radiation.leptonTransport);
+    EXPECT_EQ(received.radiation.leptonFlux, sent.radiation.leptonFlux);
+    EXPECT_EQ(received.radiation.leptonScattering, sent.radiation.leptonScattering);
     EXPECT_EQ(received.radiation.higherPositronium, sent.radiation.higherPositronium);
     EXPECT_EQ(received.radiation.relativisticPositronium, sent.radiation.relativisticPositronium);
     EXPECT_EQ(received.radiation.thirdFractions, sent.radiation.thirdFractions);
@@ -220,6 +231,7 @@ TEST(Options, HpxRebuildsLocalSahaProjection) {
     hydro.species = 2;
     hydro.composition = chemistry::Composition::parse("HD,{{0.5,H2},{0.5,He-4}}");
     hydro.sahaH2 = hydro.sahaDeuterium = true;
+    hydro.sahaHydrogenIons = hydro.sahaDeuteriumIons = true;
     hydro.useLocalSaha();
 
     std::vector<char> buffer;
@@ -233,6 +245,8 @@ TEST(Options, HpxRebuildsLocalSahaProjection) {
     EXPECT_TRUE(received.hydro.localSaha);
     EXPECT_TRUE(received.hydro.sahaH2);
     EXPECT_TRUE(received.hydro.sahaDeuterium);
+    EXPECT_TRUE(received.hydro.sahaHydrogenIons);
+    EXPECT_TRUE(received.hydro.sahaDeuteriumIons);
     EXPECT_LT(received.hydro.sahaProjection.deuterium, received.hydro.sahaProjection.charges.size());
     EXPECT_EQ(received.hydro.sahaProjection.deuterium, hydro.sahaProjection.deuterium);
     EXPECT_TRUE(received.hydro.localPlasma());

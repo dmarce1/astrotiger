@@ -28,6 +28,8 @@ struct BoltzmannParameters {
     // The same flat background as the transfer solver, with time in Mpc/c.
     // No thermal history or mode integration is needed for a restart.
     ScaleFactor expansion(double initial) const;
+    // Homogeneous pressure / (proper baryon mass density times c squared).
+    double baryonPressureRatio(double a) const;
 };
 
 namespace eb_detail {

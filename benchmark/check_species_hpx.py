@@ -159,6 +159,7 @@ def check(args, root, name, method, subcycle, problem):
     else:
         expected = [1 / 5] * 5
     options = [f"--run.problem={problem}", f"--hydro.integrator={method}",
+               f"--hydro.reconstruction={args.reconstruction}",
                "--hydro.composition=H,He,H2,HD" if restart else f"--hydro.species={len(expected)}",
                "--amr.layout=octree", f"--amr.levels={int(not idle)}",
                f"--amr.subcycle={str(subcycle).lower()}", "--amr.blockSize=4",
@@ -219,6 +220,7 @@ def main():
                         help="hpxrun.py with optional flags, or a configured HPX launcher prefix")
     parser.add_argument("--localities", type=int, default=2)
     parser.add_argument("--distributed-threads", type=int, default=1)
+    parser.add_argument("--reconstruction", choices=("modal", "weno"), default="modal")
     parser.add_argument("--cuda", action="store_true")
     parser.add_argument("--case", action="append", choices=suite)
     args = parser.parse_args()

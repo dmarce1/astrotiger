@@ -117,8 +117,8 @@ struct Electron {
 // rule applies to either a Maxwell-Jüttner radial node or a kinetic bin.
 inline void electronShell(double gamma, double p, double mass, auto const& add) {
     kn::integrate<8>(-1., 1., [&](double mu, double wm) {
-        double const out = 1 / (gamma + p * mu);
-        add(Electron{mass * wm * 0.5 / gamma, out, p * (gamma * mu + p) * out,
+        double const out = 1 / std::fma(p, mu, gamma);
+        add(Electron{mass * wm * 0.5 / gamma, out, p * std::fma(gamma, mu, p) * out,
             p * std::sqrt(1 - mu * mu) * out});
     });
 }
@@ -185,7 +185,7 @@ inline void scatter(double* out, auto const& bands, Ray const& a, Ray const& b, 
         double const q = std::clamp(1 - cosineFluid, 0., 2.);
         double const sine = std::sqrt(q * (2 - q));
         for (auto const& e : gas) {
-            double const base = e.dOut + e.parallel * q;
+            double const base = std::fma(e.parallel, q, e.dOut);
             for (int l = 0; l < angles; ++l) {
                 double const transverse = e.transverse * sine * cosine[l];
                 double const in = base - transverse;

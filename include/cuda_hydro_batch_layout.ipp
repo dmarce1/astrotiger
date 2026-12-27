@@ -17,7 +17,7 @@
                 throw std::invalid_argument("CUDA subcycling requires all occupied AMR levels");
             if (patch.level >= start) {
                 if (partition && !partition->owns(p))
-                    imported += partition->ghostCount(p);
+                    imported += partition->volumeCount(p);
                 else
                     count += patch.box.volume();
             }
@@ -88,7 +88,7 @@
             for (int l = subcycle ? 14 : 0; l >= 0; --l) {
                 for (int p = 0; p < int(layout.size()); ++p) {
                     auto const &[level, box] = layout[p];
-                    int const n = partition->ghostCount(p);
+                    int const n = partition->volumeCount(p);
                     if (slot(level) != l || !n) continue;
                     offset_[p] = end;
                     remotePatches_.push_back(p);
@@ -183,7 +183,7 @@
             for (std::size_t p = 0; p < layout.size(); ++p) {
                 for (auto const &g : halos[p].corners) {
                     auto const [q, i] = g.donors[0];
-                    if (offset_[q] >= 0 && layout[q].level < layout[p].level)
+                    if (offset_[q] >= 0 && (!partition || partition->owns(q)) && layout[q].level < layout[p].level)
                         cells[offset_[q] + i].mortar = history;
                 }
             }
@@ -201,7 +201,7 @@
                 for (int p = 0; p < int(layout.size()); ++p) {
                     if (slot(layout[p].level) != l || offset_[p] < 0) continue;
                     bool const remote = partition && !partition->owns(p);
-                    int const n = remote ? partition->ghostCount(p) : int(layout[p].box.volume());
+                    int const n = remote ? partition->volumeCount(p) : int(layout[p].box.volume());
                     for (int i = 0; i < n; ++i) {
                         auto &mark = cells[offset_[p] + i].mortar;
                         if (!mark) continue;

@@ -10,6 +10,7 @@
 #include <string>
 
 #include "amr_radiation_hydro.hpp"
+#include "amr_regrid.hpp"
 #include "constants.hpp"
 #include "options.hpp"
 #include "problems.hpp"
@@ -117,15 +118,20 @@ namespace {
 
         auto const method =
             opt.subcycle ? amr::TimeStepping::subcycle : amr::TimeStepping::synchronized;
+        auto regrid = amr::RegridSchedule::coupled(opt, gas, light);
         size_t steps = 0, cycles = 0, gasChanges = 0, lightChanges = 0;
         double time = 0;
         while (time < run.finalTime) {
             time += coupled.advance(time, run.finalTime, method);
             ++steps;
             cycles += coupled.lastRadiationCycles();
-            if (time < run.finalTime && opt.regridInterval && steps % opt.regridInterval == 0) {
-                gasChanges += gas.adapt(opt.threshold);
-                lightChanges += light.adapt(threshold);
+            if (time < run.finalTime && regrid.due(steps)) {
+                bool const gasChanged = gas.adapt(opt.threshold);
+                bool const lightChanged = light.adapt(threshold);
+                gasChanges += gasChanged;
+                lightChanges += lightChanged;
+                if (gasChanged || lightChanged)
+                    regrid = amr::RegridSchedule::coupled(opt, gas, light, steps);
             }
         }
         size_t cells = 0;
