@@ -184,6 +184,16 @@ The production policy in `f108226` selects overlap when the local pool
 has one worker. The diagnostic timer also excludes a rejected interior's
 work. These changes leave both successful forced schedules available.
 
+The integrated CPU build on `429a862` (local merge `7c6cbed`) matched
+all 484 audited inputs on MrCharlie. The [application checks](check_hpx_patches.py)
+matched 15 serial and distributed profiles byte for byte, including
+M1 through M4 streaming fronts, waves and Gaussian diffusion.
+`AmrDistributed.HpxOnly` and `AmrDistributed.RadiationOverlap`
+passed in Release. AddressSanitizer and UndefinedBehaviorSanitizer
+Debug runs passed the one- and two-locality driver checks. Leak
+detection was disabled. ASan warned that it ignored a request for
+`__asan_handle_no_return` on the HPX alternate stack.
+
 ## Reproduction
 
 The [comparison target](amr_radiation_overlap.cpp) runs the same executable
@@ -234,3 +244,33 @@ Add `--synchronized` for common timesteps. Set
 `ASTROTIGER_AMR_PROFILE=1` for a separate diagnostic run. Unset it
 for wall timing. Only the profiled rows populate the exchange and
 reduction clock and call fields. Use `--repeats=2` for the profiled pairs.
+
+### Fresh processes
+
+Use the [startup driver](bench_radiation_startup.py) to launch one schedule
+at a time in a fresh process. With the two-locality wrapper above, run
+
+```sh
+taskset -c 13,21,22,23 python3 benchmark/bench_radiation_startup.py \
+    ./build/amr_radiation_overlap --localities 2 --threads 2 \
+    --launcher "mpiexec -n 2 --bind-to none $PWD/physics_rank" \
+    --width 48 --block 8 --cycles 4 --repeats 6
+```
+
+The script alternates which schedule starts first. It checks traffic,
+work and the unweighted sum of energy values on each locality against
+the first run. For a bytewise check use the paired driver above. The
+CSV records seconds and one row per locality for each process launch.
+
+* `process` measures launcher start through exit, including shutdown.
+* `startup` measures console entry into `main` through entry into the
+  HPX user function. The same console time appears in every rank's row.
+* `setup` covers the layout, partition and initial states on each locality.
+* `first` is the first advance, including creation of HPX communicators
+  on demand. No test vote or halo exchange precedes it.
+* `warm` covers the next `--cycles` advances on the same mesh.
+  Work counts and traffic include the first advance. `updates` is global
+  and repeated per locality. Sum only `bytes` and `buffers` over senders.
+
+The phases can overlap across localities. The job uses a fresh runtime
+without attempting to clear the host filesystem cache.
