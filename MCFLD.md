@@ -182,9 +182,42 @@ The choice affects the number of cross-owner faces and packet migrations.
   and exchange scalar reductions through HPX. The coordinator checks the
   returned solution against the assembled matrix.
 
-The summary reports `sites`, `active_sites` and `migrations`. Distributed
-MCFLD uses CPU solvers. Explicit `mcfld.cuda=true` requires one locality.
-Subcycling works independently of the distribution flag.
+Subcycling works independently of the distribution flag. Add
+`--mcfld.cuda=true` to the distributed command to run packet transport
+and diffusion on each owner's GPU. Each HPX locality needs a visible device
+of compute capability 6.0 or later. Set `CUDA_VISIBLE_DEVICES` separately
+for each locality in the launcher to select distinct GPUs. Localities can
+share a GPU for correctness checks if their combined allocations fit.
+
+```sh
+hpxrun.py -l 2 -t 1 -- ./build_gpu/astrotiger --run.problem=mcfld \
+  --grid.cellsPerAxis=4 --amr.levels=2 --amr.partition=morton \
+  --amr.distributed=true --mcfld.cuda=true --run.finalTime=.06
+```
+
+The summary reports `sites`, `active_sites` and `migrations`.
+`cuda_packet_sites` counts distinct owners that completed CUDA packet
+batches. `cuda_diffusion_sites` is the largest number of owners that
+solved nonempty CUDA row blocks in a single diffusion solve. Both counts
+are zero for single-locality runs and CPU runs. They count HPX owners,
+so two owners on one device can both contribute.
+
+The [CUDA worker](src/mcfld/cuda_transport.cpp) keeps geometry on the
+device until the mesh changes. It uploads material once per replay and
+returns a packet at its first crossing into a neighbor's streaming leaf,
+after applying any periodic wrap. Its remaining time, event count, random
+state and census index continue on the next owner. Conversion at a thick
+neighbor deposits energy there while the reflected packet stays local.
+[Shift](https://www.sciencedirect.com/science/article/pii/S0306454921005636)
+also partitions Monte Carlo histories by domain.
+
+Each [diffusion owner](src/mcfld/cuda_diffusion.cu) keeps its matrix and
+vectors on the device throughout a solve. As in
+[GPU HPCG](https://developer.nvidia.com/blog/optimizing-high-performance-conjugate-gradient-benchmark-gpus/),
+the matrix product uses neighboring vector entries. Here HPX transports
+only requested entries between owners during each product. The coordinator
+combines scalar contributions in locality order and makes the convergence
+and restart decisions for all owners together.
 
 ## CUDA
 
@@ -216,14 +249,14 @@ matrix in compressed row storage and uses Jacobi-preconditioned conjugate
 gradients. It combines matrix application and the first stage of the inner
 product, and combines solution and residual updates with the residual
 norms. [Rupp et al.](https://arxiv.org/abs/1410.4054) discuss kernel fusion
-in iterative GPU solvers. Here the host checks a small status record every
-four iterations. The GPU stops updates as soon as the tolerance is met.
+in iterative GPU solvers. On a single locality the host checks a small
+status record every four iterations. The GPU stops updates as soon as the tolerance is met.
 It recomputes the true residual before accepting convergence. The host also
 checks the final residual and positivity against the assembled system.
 
 The host owns mesh adaptation, material and gas updates, source and
-leakage sampling, coupled iteration, rollback and output. Device scratch
-is allocated per replay. The packet limit applies on both backends.
+leakage sampling, coupled iteration, rollback and output. Packet scratch
+is sized per batch. The packet limit applies on both backends.
 
 ## Numerical method
 
@@ -284,8 +317,11 @@ coarse–fine synchronization. Configure `ASTROTIGER_AMR_LAUNCHER` for the
 [HPX comparison](benchmark/check_mcfld_hpx.py), or run it directly with
 `python3 benchmark/check_mcfld_hpx.py ./build/astrotiger --launcher hpxrun.py`.
 It compares the leaf fields, mesh, counters and energy budget against one
-locality for each partition policy. The
-[CUDA comparisons](tests/test_mcfld_cuda.cpp) require a visible GPU.
+locality for each partition policy. With a CUDA build and a GPU visible
+on every locality, add `--cuda` to compare distributed CUDA with both
+serial CPU and serial CUDA. The corresponding CTest is
+`AmrDistributed.McfldCuda`. The [device tests](tests/test_mcfld_cuda.cpp)
+also exercise the event limit and reflection at an off-owner interface.
 
 The [solver regressions](tests/test_mcfld.cpp) include the 4³ comparison,
 vacuum rays, variable-opacity diffusion, equilibrium, timed packet arrival,

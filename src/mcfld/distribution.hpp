@@ -51,6 +51,8 @@ class Distribution {
 public:
     virtual ~Distribution() = default;
     virtual unsigned sites() const = 0;
+    virtual unsigned cudaPacketSites() const = 0;
+    virtual unsigned cudaDiffusionSites() const = 0;
     virtual std::vector<unsigned> const& ownership(Grid const& grid) = 0;
     virtual void hydro(HydroBatch& batch) = 0;
     virtual CgResult solve(Grid const& grid, DiffusionMatrix const& rows,
@@ -61,6 +63,6 @@ public:
         Diagnostics& diagnostics) = 0;
 };
 
-std::shared_ptr<Distribution> makeDistribution(Partition partition);
+std::shared_ptr<Distribution> makeDistribution(Partition partition, bool cuda);
 
 }    // namespace mcfld

@@ -45,15 +45,22 @@ __global__ void rates(B const *basis, C const *cells, M const *state,
     auto const point = evaluate(*basis, u, q);
     auto const gas = recover(point, params, nullptr);
     double const sound = sqrt(params.gamma * gas.pressure * gas.inverse);
-    bool const valid = u.value[3][0] > 0 && u.value[4][0] > 0 && u.value[5][0] > 0;
     Rate r;
     for (int d = 0; d < 3; ++d) {
         double const speed = fabs(point.u[d] * gas.inverse) + sound;
-        r.axis[d] = warpMax(valid && isfinite(speed) ? speed : INFINITY);
+        r.axis[d] = warpMax(isfinite(speed) ? speed : INFINITY);
         if (q == 32) high.axis[d] = r.axis[d];
     }
     __syncthreads();
     if (!q) {
+        // A finite wave speed can hide an infinite density or an unused energy tracer.
+        for (int f = 3; f < M::fields; ++f) {
+            double const mean = u.value[f][0];
+            if (!(mean > 0 && isfinite(mean))) {
+                partial[i] = {{INFINITY, INFINITY, INFINITY}};
+                return;
+            }
+        }
         auto const &cell = cells[i];
         int const substeps = coarsest < 0 ? 1 : 1 << (cell.rotationSlot - coarsest);
         for (int d = 0; d < 3; ++d)

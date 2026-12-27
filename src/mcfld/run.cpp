@@ -50,11 +50,6 @@ namespace {
         c.amrLevels = options.amr.levels;
         c.amrThreshold = options.amr.threshold;
         c.subcycle = options.amr.subcycle;
-        if (options.amr.distributed) {
-            auto const policy = options.amr.partition;
-            c.distribution = makeDistribution(policy == AmrPartition::morton ? Partition::morton :
-                    policy == AmrPartition::domain ? Partition::domain : Partition::level);
-        }
         c.maxCells = mc.maxCells;
         c.seed = mc.seed;
         c.diffusionThreshold = mc.diffusionThreshold;
@@ -129,10 +124,16 @@ void runMcfld(Run const& run) {
 #ifdef ASTROTIGER_CUDA
     // Honor AstroTiger's common selection once per run. A regrid must
     // not change arithmetic backends partway through the trajectory.
-    if (!c.cuda && !c.subcellInterface && !c.distribution) {
+    if (!c.cuda && !c.subcellInterface) {
         c.cuda = astro_cuda::enabled(grid.size());
     }
 #endif
+    if (options.amr.distributed) {
+        auto const policy = options.amr.partition;
+        auto const partition = policy == AmrPartition::morton ? Partition::morton :
+            policy == AmrPartition::domain ? Partition::domain : Partition::level;
+        c.distribution = makeDistribution(partition, c.cuda);
+    }
     Radiation radiation(c);
     Diagnostics diagnostics;
     radiation.initialize(grid, &diagnostics);
@@ -186,7 +187,7 @@ void runMcfld(Run const& run) {
         "external_work=%.12g passes=%zu retries=%zu linear_residual=%.12g "
         "relative_energy_error=%.12g backend=%s leaves=%zu level=%d regrids=%zu "
         "sites=%u active_sites=%zu migrations=%zu radiation_steps=%zu hydro_leaf_steps=%zu "
-        "diffusion_leaf_steps=%zu\n",
+        "diffusion_leaf_steps=%zu cuda_packet_sites=%u cuda_diffusion_sites=%u\n",
         c.problem.c_str(), options.mcfld.transport.c_str(), int(c.hydro), steps, end.value(),
         std::size_t(thick), radiation.packets().size(), diagnostics.mcToDiffusion.value(),
         diagnostics.diffusionToMc.value(),
@@ -194,7 +195,9 @@ void runMcfld(Run const& run) {
         diagnostics.injectedRadiation.value(), diagnostics.externalWork.value(), replays, retries,
         residual, error, c.cuda ? "cuda" : "cpu", grid.size(), deepest, regrids,
         sites, std::min<size_t>(sites, grid.size()), diagnostics.migrations, ticks,
-        diagnostics.hydroLeafSteps, diagnostics.diffusionLeafSteps);
+        diagnostics.hydroLeafSteps, diagnostics.diffusionLeafSteps,
+        c.distribution ? c.distribution->cudaPacketSites() : 0u,
+        c.distribution ? c.distribution->cudaDiffusionSites() : 0u);
     if (run.output) {
         writeProfile(std::string(run.name) + ".csv", grid, c);
     }

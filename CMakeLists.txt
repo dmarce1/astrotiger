@@ -309,6 +309,22 @@ target_link_libraries(amr_hydro PUBLIC dg_transforms HPX::hpx grid_io amr_parall
 target_compile_options(amr_hydro PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(amr_hydro INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+
+add_library(dust INTERFACE)
+target_link_libraries(dust INTERFACE amr_hydro)
+add_executable(dust_hydro EXCLUDE_FROM_ALL benchmark/dust_hydro.cpp)
+target_link_libraries(dust_hydro PRIVATE dust ${ASTROTIGER_STACKTRACE_LIBRARY})
+if(BUILD_TESTING)
+  add_executable(dust_tests tests/test_dust.cpp tests/test_dust_transport.cpp)
+  target_link_libraries(dust_tests PRIVATE dust GTest::gtest_main ${ASTROTIGER_STACKTRACE_LIBRARY})
+  add_test(NAME Dust.Hydro COMMAND dust_tests)
+  add_executable(dust_m1_tests tests/test_dust_radiation.cpp src/amr_radiation_hydro.cpp
+    src/radiation.cpp src/constants.cpp src/random.cpp)
+  target_link_libraries(dust_m1_tests PRIVATE dust GTest::gtest_main ${ASTROTIGER_STACKTRACE_LIBRARY})
+  add_test(NAME Dust.IndependentMeshes COMMAND dust_m1_tests)
+  set_tests_properties(Dust.Hydro Dust.IndependentMeshes PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+endif()
+
 option(ASTROTIGER_HELMHOLTZ "Enable the tabulated Helmholtz EOS for Newtonian hydro" OFF)
 add_executable(amr_radiation_overlap EXCLUDE_FROM_ALL benchmark/amr_radiation_overlap.cpp)
 target_link_libraries(amr_radiation_overlap PRIVATE amr_parallel)

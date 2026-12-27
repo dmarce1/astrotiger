@@ -482,14 +482,23 @@ double MHD<D, N>::fraction(int p, int tick, int span, int point) const {
 }
 
 template <int D, int N>
-void MHD<D, N>::aderStep(double dt) {
+void MHD<D, N>::aderStep([[maybe_unused]] Workspace &work, double dt) {
     prediction_.resize(size());
     if (ct_ && lastFineSteps_ > 1) {
         predictorA_.resize(size());
     }
     double const fineDt = dt / lastFineSteps_;
     for (int tick = 0; tick < lastFineSteps_; ++tick) {
-        patchTerms(first_, last_, tick, fineDt);
+        // Only intervals beginning on this tick need a new polynomial.
+        // Waiting parents keep their predictor and frozen CT potential.
+        bool predicted = false;
+#ifdef ASTROTIGER_CUDA
+        if (weno_ && work.index >= 0) {
+            int const start = firstActiveLevel(tick, first_, last_);
+            predicted = deviceTerms(work, start, last_, nullptr, fineDt);
+        }
+#endif
+        patchTerms(first_, last_, tick, fineDt, predicted);
         for (auto const &face : plan_.interfaces) {
             interface<true>(face, nullptr, 0, true, true, tick);
         }
@@ -564,9 +573,8 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
     // including through a reference obtained before the previous step.
     Workspace host;
     auto &cache = scratch_.value;
-    // Resident DG kernels evolve spatial modes, not FV cell averages.
     // Resident and streaming MHD kernels both encode binary subfaces.
-    bool const gpu = refinementRatio() == 2 && !weno_ && owners_.empty() &&
+    bool const gpu = refinementRatio() == 2 && owners_.empty() &&
         astro_cuda::enabled(cells());
     if (gpu && !cache) {
         int const index = astro_cuda::deviceIndex();
@@ -576,7 +584,8 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
     if (!gpu && cache)
         cache->invalidate();
     Workspace &work = gpu ? *cache : host;
-    work.wantStages = gpu;
+    // The host rebuilds WENO modes between stages and subcycle ticks.
+    work.wantStages = gpu && !weno_;
 #else
     Workspace work;
 #endif
@@ -608,7 +617,7 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
     if (ct_ && emf_.empty())
         emf_ = a_;
 #ifdef ASTROTIGER_CUDA
-    if (ader)
+    if (ader && !weno_)
         work.invalidate();
 #endif
     if (local && !ader) {
@@ -623,7 +632,7 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
     for (int attempt = 0; attempt < 12 && time + dt > time; ++attempt) {
         try {
             if (ader) {
-                aderStep(dt);
+                aderStep(work, dt);
                 return dt;
             }
             if (local) {

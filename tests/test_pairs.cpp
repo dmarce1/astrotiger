@@ -14,6 +14,7 @@
 #include "../src/three_photon.hpp"
 #include "compton_gas.hpp"
 #include "constants.hpp"
+#include "lepton_stream.hpp"
 #include "multigroup.hpp"
 #include "util.hpp"
 
@@ -1131,6 +1132,75 @@ TEST(Positronium, OrbitalRelativisticSpinProjections) {
     }
 }
 
+TEST(Positronium, FiniteMassProjectorAgainstComplexSpinors) {
+    // Independent complex 4x4 trace with 9 by 18 angular nodes, projected
+    // before squaring. Use 1S, 2P and 3D at cos(theta) = .6. These are
+    // bare dG/dmu before the external state and overlap factors.
+    constexpr double reference[2][3][2] = {
+        {{2.06213274400984834, 3.76751572709119416},
+            {6.45757356530287112, 17.11868879500674988},
+            {150.08610538435549, 459.69956503913622}},
+        {{1.16088868676581392, 2.2453986346643654},
+            {5.14435721117697321, 11.08645713886298517},
+            {107.75952901032834, 288.46156901678869}}};
+    for (int i : {0, 1}) {
+        double const q = i == 0 ? .5 : 1.;
+        double const root = std::hypot(1., q);
+        auto const leading = ps::projection::Reaction(q, .6, 0.).project();
+        for (int l = 0; l <= 2; ++l) {
+            int const n = l + 1;
+            double const b = ps::binding / (n * n);
+            ps::projection::Reaction const reaction(q, .6, b * (1 - b/4));
+            auto const projected = reaction.project();
+            auto const reversed = ps::projection::Reaction(q, -.6, b * (1 - b/4)).project();
+            for (int s = 0; s < 2; ++s) {
+                double const expected = reference[i][l][s];
+                EXPECT_NEAR(projected[l][s], expected, 3.e-12 * expected);
+                EXPECT_NEAR(reversed[l][s], expected, 3.e-12 * expected);
+                double const zero = l == 0 ? ps::detail::AngularDensity(q, root, s)(.64) :
+                    ps::detail::OrbitalDensity(q, root, s, l)(.64) / (1 - .36*sqr(q/root));
+                EXPECT_NEAR(leading[l][s], zero, 2.e-12 * zero);
+                EXPECT_GT(std::abs(projected[l][s] - zero), 1.e-8 * zero);
+            }
+        }
+    }
+}
+
+TEST(Positronium, MatchedRatesAndDirectionsUseSameProjection) {
+    for (int i = 0; i < 12; ++i) {
+        auto const state = ps::channel(i, true);
+        int const l = ps::multiplicity(state.level) / 2;
+        int const n = ps::principal(state.level);
+        double const b = ps::energyDefect(state.level);
+        double const edge = 1. / (32*n);
+        EXPECT_EQ(ps::detail::boundProjection(edge, state).total(), 1.);
+        EXPECT_NEAR(ps::detail::boundProjection(edge * 1.00001, state).total(), 1., 1.e-12);
+        for (double q : {.125 / n, .5 / n, 1. / n, 4. / n}) {
+            double const r = std::hypot(1., q);
+            auto const pole = ps::projection::calculate(q, n, b)[l][state.ortho];
+            auto const correction = ps::detail::boundProjection(q, state);
+            EXPECT_NEAR(correction.total(), pole.total, 2.e-14);
+            EXPECT_GT(std::abs(correction.total() - 1), 1.e-10);
+            double const x = 2*q / ps::alpha;
+            double const unbound = 64 * std::numbers::pi * ps::alpha *
+                ps::multiplicity(state.level) / (n*n*n*n) * ps::detail::dipole(state.level, x) *
+                ps::detail::continuumRatio(q, r, state.ortho, l);
+            EXPECT_NEAR(ps::detail::weightedRate(q, r, state) / unbound, pole.total, 2.e-14);
+            int j = 0;
+            double total = 0.;
+            ps::dissociationAngles(state, q, r, [&](double mu, double sine, double w) {
+                EXPECT_NEAR(correction.angular(j), pole.angular[j], 2.e-14);
+                EXPECT_NEAR(mu*mu + sine*sine, 1., 1.e-14);
+                EXPECT_GT(w, 0.);
+                total += w;
+                ++j;
+            });
+            EXPECT_EQ(j, 12);
+            EXPECT_NEAR(total, 1., 2.e-14);
+        }
+    }
+}
+
 TEST(Positronium, RelativisticMilneAndRecoil) {
     for (int i = 0; i < 12; ++i) {
         auto const state = ps::channel(i, true);
@@ -1310,6 +1380,130 @@ TYPED_TEST(PairExchange, RelativisticPhotoionizationAndCapture) {
     }
 }
 
+TEST(LeptonTransport, OppositePencilsRemainDistinctAboveM1) {
+    auto const check = []<int rank>() {
+        using Shell = typename MultigroupExchange<rank>::Moments;
+        std::array<Shell, 3> before{}, after{};
+        // M1 can resolve a single ray. For M2--M4 use a 3:1 mixture
+        // propagating on opposite poles, including the periodic seam.
+        for (int j = 0; j <= rank; ++j) {
+            before[0][j * j] = 3 + (rank == 1 ? 0 : j % 2 ? -1 : 1);
+        }
+        radiation::leptons::streamRank<1, rank>(before, after, 3, 1.);
+        for (int j = 0; j <= rank; ++j) {
+            EXPECT_NEAR(after[1][j * j], 3., 1e-13);
+            EXPECT_NEAR(after[2][j * j], rank == 1 ? 0. : j % 2 ? -1. : 1., 1e-13);
+        }
+        for (std::size_t f = 0; f < before[0].size(); ++f) {
+            EXPECT_EQ(after[0][f], 0.);
+            EXPECT_NEAR(after[1][f] + after[2][f], before[0][f], 1e-13);
+        }
+    };
+    check.template operator()<1>();
+    check.template operator()<2>();
+    check.template operator()<3>();
+    check.template operator()<4>();
+}
+
+TEST(LeptonTransport, CartesianSplitUsesFullAngularFlux) {
+    auto const check = []<int dimensions, int rank>() {
+        using Shell = typename MultigroupExchange<rank>::Moments;
+        constexpr int cells = dimensions == 3 ? 27 : 9;
+        std::array<Shell, cells> before{}, after{};
+        auto const iso = PairExchange<MultigroupExchange<rank>>::isotropic(1.);
+        before[0] = iso;
+        radiation::leptons::streamRank<dimensions, rank>(before, after, 3, .25);
+        int stride = 1;
+        for (int d = dimensions - 1; d >= 0; --d) {
+            // For an isotropic donor each neighbor gets (1 +/- n_d)/8
+            // times the original density. Integrate each monomial directly.
+            for (int sign : {-1, 1}) {
+                auto const& u = after[sign > 0 ? stride : 2 * stride];
+                auto weight = iso;
+                weight[1 + d] = sign / 3.;
+                if constexpr (rank >= 3) {
+                    weight[9] = d == 0 ? sign / 5. : 0.;
+                    weight[10] = d == 1 ? sign / 15. : 0.;
+                    weight[11] = d == 2 ? sign / 15. : 0.;
+                    weight[12] = d == 0 ? sign / 15. : 0.;
+                    weight[14] = d == 1 ? sign / 5. : 0.;
+                    weight[15] = d == 2 ? sign / 15. : 0.;
+                }
+                for (std::size_t f = 0; f < u.size(); ++f) {
+                    EXPECT_NEAR(u[f], .125 * weight[f], 2.e-13);
+                }
+            }
+            stride *= 3;
+        }
+        for (std::size_t f = 0; f < iso.size(); ++f) {
+            double total = 0;
+            for (auto const& cell : after) {
+                total += cell[f];
+            }
+            EXPECT_NEAR(total, iso[f], 2.e-13);
+        }
+        EXPECT_THROW((radiation::leptons::streamRank<dimensions, rank>(before, after, 3, .51)),
+            std::invalid_argument);
+        EXPECT_THROW((radiation::leptons::streamRank<dimensions, rank>(before, after, 4, .25)),
+            std::invalid_argument);
+    };
+    check.template operator()<2, 1>();
+    check.template operator()<2, 2>();
+    check.template operator()<2, 3>();
+    check.template operator()<2, 4>();
+    check.template operator()<3, 1>();
+    check.template operator()<3, 2>();
+    check.template operator()<3, 3>();
+    check.template operator()<3, 4>();
+}
+
+TEST(LeptonTransport, BoostUsesResolvedPressureAndRejectsUnphysicalMoments) {
+    using namespace radiation::leptons;
+    radiation::PairModel model{{1., 2.}};
+    model.leptonTransport = true;
+    struct {
+        std::array<double, 2> abundance{0., .01};
+        std::vector<double> flux;
+    } cache;
+    double const beta = .8, w = 1 / std::sqrt(1 - beta*beta);
+    for (int rank = 2; rank <= 4; ++rank) {
+        model.leptonOrder = rank;
+        std::vector<double> bins(model.bins());
+        bins[1] = .01;
+        // Equal beams along +/- x have zero dipole but unit xx pressure.
+        bins[model.index(1, 4)] = .01;
+        if (rank == 4) {
+            bins[model.index(1, 16)] = .01;
+        }
+        EXPECT_TRUE(admissible(bins, model, true));
+        cache.flux.assign(bins.begin() + model.counts(), bins.end());
+        auto const along = fluidShell(cache, model, 1, {beta, 0., 0.}, w);
+        auto const across = fluidShell(cache, model, 1, {0., beta, 0.}, w);
+        EXPECT_NEAR(along.gamma, 2*w*(1 + .75*beta*beta), 2.e-14);
+        EXPECT_NEAR(across.gamma, 2*w, 2.e-14);
+        bins[model.index(1, rank*rank)] = rank == 3 ? .009 : -.001;
+        EXPECT_FALSE(admissible(bins, model, true));
+        bins[model.index(1, rank*rank)] = std::numeric_limits<double>::quiet_NaN();
+        EXPECT_FALSE(admissible(bins, model, true));
+    }
+}
+
+TEST(LeptonTransport, TransversePairBoostPreservesAzimuthalVariance) {
+    using namespace radiation::leptons;
+    PairBoost const frame({}, 2., 2., {0., 1., 0.}, 2., 2., false);
+    std::array<double, 24> moments{};
+    frame.azimuth(std::sqrt(.75), 0., 1., 1., [&](double g, double p, Vector const& dir) {
+        EXPECT_EQ(g, 2.);
+        deposit(moments, dir, p, false);
+    });
+    // A uniform ring about y has no dipole. Its x moments are 1/2 and 3/8.
+    EXPECT_NEAR(moments[0], 0., 1.e-15);
+    EXPECT_NEAR(moments[3], .5, 1.e-15);
+    EXPECT_EQ(moments[6], 0.);
+    EXPECT_NEAR(moments[8], 0., 1.e-15);
+    EXPECT_NEAR(moments[15], .375, 1.e-15);
+}
+
 TEST(LeptonTransport, BoostNumberAndEnergy) {
     using namespace radiation::leptons;
     radiation::PairModel model{{1., 2.}};
@@ -1374,7 +1568,31 @@ TYPED_TEST(PairExchange, LeptonTransportDipoleRelaxationAndMomentum) {
     model.leptonTransport = true;
     model.leptonScattering = .5;
     TypeParam solver(bands, radiation::Redistribution::none, radiation::Compton::full, model);
-    std::array<double, 8> z{0., .02, 0., 0., 0., .01, -.004, .005};
+    auto const& layout = solver.pairModel();
+    std::vector<double> z(layout.bins());
+    z[1] = .02;
+    // Independently integrate an isotropic component and three orthogonal
+    // beams. The first moment is (.01, -.004, .005).
+    auto shell = TestFixture::isotropic(.001);
+    for (int f : {1, 4, 9, 16}) {
+        if (f < int(shell.size())) {
+            shell[f] += .01;
+        }
+    }
+    shell[2] = -.004;
+    shell[3] = .005;
+    if constexpr (shell.size() >= 9) {
+        shell[7] += .004;
+    }
+    if constexpr (shell.size() >= 16) {
+        shell[14] -= .004;
+    }
+    if constexpr (shell.size() == 25) {
+        shell[23] += .004;
+    }
+    for (std::size_t f = 1; f < shell.size(); ++f) {
+        z[layout.index(1, f)] = shell[f];
+    }
     auto const before = z;
     auto gas = this->gasAt(0.);
     double const unit = 2 * this->b * this->rho * this->c.c;
@@ -1391,6 +1609,11 @@ TYPED_TEST(PairExchange, LeptonTransportDipoleRelaxationAndMomentum) {
     }
     for (int d = 0; d < 4; ++d) {
         EXPECT_NEAR(gas[d], conserved[d], 1e-13 * std::abs(conserved[d]));
+    }
+    auto const equilibrium = TestFixture::isotropic(before[1]);
+    for (std::size_t f = 4; f < shell.size(); ++f) {
+        auto const i = layout.index(1, f);
+        EXPECT_NEAR(z[i], (before[i] + .25 * equilibrium[f]) / 1.25, 1.e-15);
     }
     for (int k : {2, 5}) {
         z[k] = .1;
@@ -1419,7 +1642,7 @@ TYPED_TEST(PairExchange, LeptonTransportTwoAndThreePhotonPencils) {
                 u[triple ? 0 : 2][j * j] = x * .02 * this->bb;
                 u[triple ? 1 : 3][j * j] = (j % 2 ? -x : 1.) * .04 * this->bb;
             }
-            std::vector<double> z(model.bins());
+            std::vector<double> z(test.pairModel().bins());
             test.stageRate(u, this->gasAt(0.), this->rho, this->mu, this->gamma, 0.,
                 this->ratio, true, z);
             return z;
@@ -1434,6 +1657,16 @@ TYPED_TEST(PairExchange, LeptonTransportTwoAndThreePhotonPencils) {
             EXPECT_EQ(a[i + 1], 0.);
             EXPECT_EQ(a[i + 2], 0.);
             hx += a[i] * radiation::leptons::momentum(model.gammas[k]);
+            if (k != 0) {
+                for (int j = 2; j <= test.pairModel().leptonOrder; ++j) {
+                    auto const slot = model.index(k, j * j);
+                    EXPECT_NEAR(a[slot], j % 2 ? -b[slot] : b[slot], 1.e-10 * a[k]);
+                    EXPECT_LE(std::abs(a[slot]), (1 + 1.e-12) * a[k]);
+                    if (j % 2 == 0 && a[k] > 0) {
+                        EXPECT_GT(a[slot], 0.);
+                    }
+                }
+            }
         }
         EXPECT_LT(hx, 0.);
     }
@@ -1454,7 +1687,7 @@ TYPED_TEST(PairExchange, LeptonTransportOrbitalPhotoionization) {
         gas[3] += unit * seed * (2 - b);
         double const expected = seed * .02 * ps::photoCrossSection(state, x) * this->c.c;
         for (double sign : {-1., 1.}) {
-            std::vector<double> z(model.bins());
+            std::vector<double> z(solver.pairModel().bins());
             z[k + model.freeBins()] = seed;
             typename TestFixture::Spectrum u{};
             for (std::size_t f = 0; f * f < u[0].size(); ++f) {
