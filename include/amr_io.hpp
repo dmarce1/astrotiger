@@ -557,36 +557,50 @@ namespace detail {
                 constexpr int columns = 1 + 2 * D;
                 hsize_t const shape[] = {hsize_t(count), columns};
                 auto const& type = checkpoint::dataType<int>();
-                auto const table = dataset("patches", type, H5::DataSpace(2, shape));
-                std::vector<std::array<int, columns>> rows(count);
-                if constexpr (writing) {
-                    for (int p = 0; p < count; ++p) {
-                        auto const& r = mesh.region(p);
-                        rows[p][0] = r.level;
-                        for (int d = 0; d < D; ++d) {
-                            rows[p][1 + d] = r.box.lowerBound(d);
-                            rows[p][1 + D + d] = r.box.upperBound(d);
-                        }
-                    }
-                    table.write(rows.data(), type);
-                } else {
-                    table.read(rows.data(), type);
-                    layout.reserve(count);
-                    for (auto const& row : rows) {
-                        PointD<D> lo, hi;
-                        for (int d = 0; d < D; ++d) {
-                            lo[d] = row[1 + d];
-                            hi[d] = row[1 + D + d];
-                            if (mesh.layoutMode() == LayoutMode::octree &&
-                                (lo[d] % span || std::ptrdiff_t(hi[d]) - lo[d] != span)) {
-                                throw std::runtime_error("Invalid AMR block in " + path);
+                H5::DataSpace const tableSpace(2, shape);
+                auto const table = dataset("patches", type, tableSpace);
+                // The file describes logical patches, independent of the runtime owners.
+                // Bound the duplicate table to 28 KiB even for a large 3D hierarchy.
+                constexpr int batch = 1024;
+                using Row = std::array<int, columns>;
+                auto const rows = std::make_unique_for_overwrite<Row[]>(std::min(batch, count));
+                if constexpr (!writing) layout.reserve(count);
+                for (int first = 0; first < count; ) {
+                    int const n = std::min(batch, count - first);
+                    hsize_t const slab[] = {hsize_t(n), columns};
+                    hsize_t const offset[] = {hsize_t(first), 0};
+                    H5::DataSpace const memory(2, slab);
+                    tableSpace.selectHyperslab(H5S_SELECT_SET, slab, offset);
+                    if constexpr (writing) {
+                        for (int i = 0; i < n; ++i) {
+                            auto const &r = mesh.region(first + i);
+                            rows[i][0] = r.level;
+                            for (int d = 0; d < D; ++d) {
+                                rows[i][1 + d] = r.box.lowerBound(d);
+                                rows[i][1 + D + d] = r.box.upperBound(d);
                             }
                         }
-                        layout.push_back({row[0], {lo, hi}});
+                        table.write(rows.get(), type, memory, tableSpace);
+                    } else {
+                        table.read(rows.get(), type, memory, tableSpace);
+                        for (int i = 0; i < n; ++i) {
+                            auto const &row = rows[i];
+                            PointD<D> lo, hi;
+                            for (int d = 0; d < D; ++d) {
+                                lo[d] = row[1 + d];
+                                hi[d] = row[1 + D + d];
+                                if (mesh.layoutMode() == LayoutMode::octree &&
+                                    (lo[d] % span || std::ptrdiff_t(hi[d]) - lo[d] != span)) {
+                                    throw std::runtime_error("Invalid AMR block in " + path);
+                                }
+                            }
+                            layout.push_back({row[0], {lo, hi}});
+                        }
                     }
-                    validateLayout(layout, mesh.baseWidth(), mesh.maxLevel());
+                    first += n;
                 }
             }
+            if constexpr (!writing) validateLayout(layout, mesh.baseWidth(), mesh.maxLevel());
             // Concatenate row-major patches in table order along the cell axis.
             // Each hyperslab is one contiguous mode of the destination patch.
             hsize_t total = 0;

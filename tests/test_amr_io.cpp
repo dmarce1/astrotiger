@@ -100,6 +100,38 @@ void checkFields(Mesh const& mesh, Mesh const& restored) {
     }
 }
 
+TEST_F(AmrIO, StreamsPatchTableAcrossBatchesAndRejectsBadTail) {
+    constexpr int width = 66, block = 2;
+    constexpr auto mode = amr::LayoutMode::octree;
+    amr::Hydro source(width, 1, mode, block), restored(width, 1, mode, block);
+    source.initialize([](auto const &x) { return problems::hydroState(1 + x[0], .25, 0., 1); });
+    source.regrid(amr::makeLayout<2>(width, {{{2, 3}}}, mode, block));
+    ASSERT_GT(source.size(), 1024u);
+    amr::writeCheckpoint(source, filename, 7, .125);
+    ASSERT_EQ(amr::readCheckpoint(restored, filename).cycle, 7);
+    checkFields(source, restored);
+
+    // Read the original five-column schema independently of the batched reader.
+    {
+        H5::H5File file(filename, H5F_ACC_RDWR);
+        auto const table = file.openDataSet("patches");
+        auto const space = table.getSpace();
+        hsize_t const offset[]{source.size() - 1, 0}, slab[]{1, 5};
+        space.selectHyperslab(H5S_SELECT_SET, slab, offset);
+        H5::DataSpace const memory(2, slab);
+        std::array<int, 5> row;
+        table.read(row.data(), H5::PredType::NATIVE_INT, memory, space);
+        auto const &last = source.region(source.size() - 1);
+        std::array<int, 5> const expected{last.level, last.box.lowerBound(0), last.box.lowerBound(1),
+            last.box.upperBound(0), last.box.upperBound(1)};
+        ASSERT_EQ(row, expected);
+        ++row[3];
+        table.write(row.data(), H5::PredType::NATIVE_INT, memory, space);
+    }
+    EXPECT_THROW(amr::readCheckpoint(restored, filename), std::runtime_error);
+    checkFields(source, restored);
+}
+
 TEST_F(AmrIO, CheckpointProtectsRefinementRatioAndReadsLegacyDyadicMeshes) {
     struct Restore {
         int old = globalOptions.amr.ratio;
