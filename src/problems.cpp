@@ -85,6 +85,8 @@ namespace {
         {"linear_gr_source", 1, {32, 3}, runLinearGr, "harmonic 1PM moving stress-energy mode"},
         {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
         {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
+        {"cosmology_3d", 0.01, {16, kHydro.order}, runAmrGravity,
+            "2LPT gas and dark matter at a fixed epoch"},
         {"sod_3d", 0.125, {16, kHydro.order}, runHydro, "periodic 3D Sod shock tube", true},
         {"sedov_3d", 0.01, {16, kHydro.order}, runHydro, "spherical Sedov blast", true},
         {"noh", 0.6, kHydro, runHydro, "cylindrical Noh implosion"},
@@ -335,7 +337,8 @@ void run(Options const& options) {
         name.ends_with("_m3_3d") || name.ends_with("_m4_3d")) {
         name = name.substr(0, name.size() - 6) + "_3d" + name.substr(name.size() - 6, 3);
     }
-    bool const volume = name == "sod_3d" || name == "sedov_3d";
+    bool const cosmology = name == "cosmology_3d";
+    bool const volume = name == "sod_3d" || name == "sedov_3d" || cosmology;
     if (options.grid.omega.rotating() && (!volume || options.grid.boxLength != 1)) {
         throw std::invalid_argument(
             "Nonzero grid.omega requires a 3D AMR problem on the unit cube (sod_3d or sedov_3d)");
@@ -403,7 +406,8 @@ void run(Options const& options) {
     }
     if (gravity) {
         if ((!volume && !(adaptive && gravityProblem)) || options.hydro.eos != "ideal" ||
-            options.grid.omega.rotating() || !options.run.mode.empty()) {
+            options.grid.omega.rotating() ||
+            (cosmology ? options.run.mode != "2lpt" : !options.run.mode.empty())) {
             throw std::invalid_argument("AMR gravity requires stationary 3D ideal gas hydro");
         }
     } else if (coupled) {
@@ -507,7 +511,7 @@ void run(Options const& options) {
                 throw std::invalid_argument("SRHD requires 1 < hydro.gamma <= 2");
             }
         } else if (!mmsAlias && !literatureRad && !literatureGravity &&
-            p.solve != runMcfld && !options.run.mode.empty()) {
+            p.solve != runMcfld && !cosmology && !options.run.mode.empty()) {
             throw std::invalid_argument("Unsupported --run.mode for " + name);
         }
         auto const selected = pn ? std::string_view(name) : key;

@@ -768,6 +768,12 @@ bool processOptions(int argc, char* argv[]) {
     if (hydro.integrator != "rk" && hydro.integrator != "ader") {
         throw std::invalid_argument("--hydro.integrator must be rk or ader");
     }
+    // Multiple leaves let the mixed problem share gas and particles even
+    // before the first refinement. Explicit patch layout remains supported.
+    if ((opts.run.problem == "cosmology_3d" || opts.run.problem == "cosmology-3d") &&
+        values["amr.layout"].defaulted()) {
+        opts.amr.layout = "octree";
+    }
     if (opts.amr.layout != "patch" && opts.amr.layout != "octree") {
         throw std::invalid_argument("--amr.layout must be patch or octree");
     }
@@ -829,9 +835,18 @@ bool processOptions(int argc, char* argv[]) {
     }
     auto benchmark = opts.run.problem;
     std::replace(benchmark.begin(), benchmark.end(), '-', '_');
+    bool const coupledLpt = benchmark == "cosmology_3d";
+    if (coupledLpt) {
+        if ((!opts.run.mode.empty() && opts.run.mode != "2lpt") ||
+            (!values["gravity.darkMatter"].defaulted() && !opts.gravity.darkMatter)) {
+            throw std::invalid_argument("cosmology_3d requires 2lpt and gravity.darkMatter");
+        }
+        opts.run.mode = "2lpt";
+        opts.gravity.darkMatter = true;
+    }
     if (opts.run.mode == "2lpt") {
-        if (benchmark != "dark_matter") {
-            throw std::invalid_argument("--run.mode=2lpt requires --run.problem=dark_matter");
+        if (!coupledLpt && benchmark != "dark_matter") {
+            throw std::invalid_argument("2lpt requires dark_matter or cosmology_3d");
         }
         for (auto key : {"grid.scale.rate", "grid.scale.hubbleConstant", "grid.scale.omegaMatter",
                  "grid.scale.omegaRadiation", "grid.scale.omegaCurvature", "grid.scale.omegaLambda",
@@ -847,7 +862,14 @@ bool processOptions(int argc, char* argv[]) {
             opts.grid.boxLength = 100.;
         if (values["initial.particleCount"].defaulted())
             opts.initial.particleCount = (opts.lpt.closePack ? 2 : 1) * 32 * 32 * 32;
-        scale = bg.expansion(scale.initial);
+        if (coupledLpt) {
+            // Freeze this epoch in physical coordinates. The hydro workers
+            // and the checkpoint must both use a stationary AMR frame.
+            opts.lptEpoch = scale.initial;
+            scale = {};
+        } else {
+            scale = bg.expansion(scale.initial);
+        }
     }
     if (!benchmark.starts_with("grhd_") && !benchmark.starts_with("grmhd_")) {
         for (auto key : {"hydro.valenciaLimiter", "hydro.shockThreshold", "hydro.atmosphereDensity",
