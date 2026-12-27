@@ -145,28 +145,27 @@ __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTi
             }
             __syncthreads();
         }
-        // Integrate in the solver's graded mode order, retaining the weak
-        // final-time contribution where the next Legendre mode is absent.
-        if (t < M::fields) {
-            auto& modes = q.value[t];
-            for (int j = 0; j < A::modes; ++j) {
-                auto const map = a.map[j];
-                modes[j] = map.power == 0 ? base.value[t][map.spatial] : 0;
-            }
-            for (int j = 0; j < A::modes; ++j) {
-                auto const map = a.map[j];
-                double const delta = rhs.value[t][j] * (-0.5 * c.scale / (2 * map.power + 1));
-                modes[map.above < 0 ? j : map.above] += delta;
-                if (map.power == 0) {
-                    modes[j] += delta;
-                } else {
-                    modes[map.below] -= delta;
-                }
-            }
-            if (t >= D) {
-                limits[t - D] = positive(a, modes, base.value[t][0]);
-            }
+        // Scale each source once. In graded order the lower neighbour
+        // contributes first, this mode next, then the higher neighbour.
+        // Gather into one output per lane instead of serial scatters per field.
+        if (f < M::fields)
+            rhs.value[f][k] *= -0.5 * c.scale / (2 * a.map[k].power + 1);
+        __syncthreads();
+        if (f < M::fields) {
+            auto const map = a.map[k];
+            auto const &delta = rhs.value[f];
+            double value = map.power == 0 ? base.value[f][map.spatial] : 0;
+            if (map.below >= 0) value += delta[map.below];
+            // At the degree bound the weak final trace lands on k itself.
+            // A highest-degree spatial mode with power zero gets both terms.
+            if (map.above < 0) value += delta[k];
+            if (map.power == 0) value += delta[k];
+            if (map.above >= 0) value -= delta[map.above];
+            q.value[f][k] = value;
         }
+        __syncthreads();
+        if (t >= D && t < M::fields)
+            limits[t - D] = positive(a, q.value[t], base.value[t][0]);
         __syncthreads();
         double const theta = fmin(limits[0], fmin(limits[1], limits[2]));
         if (f < M::fields && theta < 1) {

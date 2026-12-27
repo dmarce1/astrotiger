@@ -26,6 +26,7 @@
 #include "ader.hpp"
 #include "amr_distribution.hpp"
 #include "amr_exchange.hpp"
+#include "amr_parallel.hpp"
 #include "cuda_backend.hpp"
 #include "cuda_hydro_cache.hpp"
 #include "options.hpp"
@@ -219,6 +220,14 @@ SpaceTime<D> const& spaceTime() {
     using A = SpaceTime<D>;
     using V = ader::Basis<D, 3, Degree::total>;
     static_assert(V::kModes == A::modes);
+    // The device gathers the three possible contributions in this order.
+    static_assert([] {
+        for (int k = 0; k < V::kModes; ++k) {
+            auto const &t = V::time[k];
+            if (t.lower >= k || (t.higher >= 0 && t.higher <= k)) return false;
+        }
+        return true;
+    }());
     static A const result = [] {
         A a{};
         for (int m = 0; m < Basis<D>::modes; ++m) {
@@ -367,6 +376,7 @@ class Batch {
     std::size_t count_ = 0;
     double dt_ = 0, gamma_ = 0, pressureSwitch_ = 0;
     std::unique_ptr<std::uint64_t[]> edits_;
+    std::size_t editWords_ = 0;
     std::vector<unsigned char> flags_;
 
     // The same traversal packs a mortar and recovers its integral, without
@@ -389,15 +399,22 @@ private:
         };
     }
 
-    void reserveLimited() {
-        if (extended_)
-            return;
+#include "cuda_hydro_ader_pack.ipp"
+
+    std::size_t limitedStorageBytes() const {
         auto bytes = limitedBytes<D, relativistic>(count_, !relativistic);
         if (!relativistic && coarsest_ >= 0 && !partitioned_) {
             // Up to two RK momentum means per direction. Each pair of
             // waiting energy terms replaces a whole omitted endpoint cell.
             bytes += count_ * 2 * D * sizeof(double);
         }
+        return bytes;
+    }
+
+    void reserveLimited() {
+        if (extended_)
+            return;
+        auto const bytes = limitedStorageBytes();
         if (bytes <= (count_ + prefix_[0].imports) * sizeof(State)) {
             extended_ = true;
             return;
@@ -583,8 +600,11 @@ public:
         }
     }
 
-    void pack(auto& grids, bool alreadyLimited, int stage = -1) {
+    void pack(auto& grids, bool alreadyLimited, int stage = -1, bool entropyOnly = false) {
         bool sparse = mirror_;
+        // Only the entropy tracer can change on the host between two
+        // internal ADER ticks. Always rescan on entry, including retries.
+        int const firstField = entropyOnly && sparse ? State::fields - 1 : 0;
         mirror_ = false;
         // Grow compact cell descriptors down and literals up from a
         // common boundary. The resulting packet needs a single transfer.
@@ -610,7 +630,7 @@ public:
             for (std::size_t i = 0; i < fields[0][0].size(); ++i) {
                 Mask changed = 0, nonzero = 0;
                 auto const offset = literals;
-                for (int f = 0; f < State::fields; ++f) {
+                for (int f = firstField; f < State::fields; ++f) {
                     double row[modes];
                     for (int m = 0; m < modes; ++m)
                         row[m] = fields[f][m][i];
@@ -618,8 +638,7 @@ public:
                     if (sparse) {
                         if (!std::memcmp(row, saved, sizeof(row)))
                             continue;
-                        if (!edits_)
-                            edits_ = std::make_unique_for_overwrite<std::uint64_t[]>(count_ * width);
+                        reserveEdits(count_ * width);
                         for (int m = 0; m < modes; ++m) {
                             auto const value = std::bit_cast<std::uint64_t>(row[m]);
                             if (value == std::bit_cast<std::uint64_t>(saved[m]))
@@ -685,8 +704,14 @@ public:
         // SRHD has no intermediate entropy update or moment projection.
         // Each finished prefix is already the next tick's exact input.
         bool const publish = !relativistic || finish == coarsest_;
-        if (!relativistic || tick.first)
+        if constexpr (ader) {
+            if (step_.active >= 4096 && grids.size() > 1)
+                packAder(grids, tick.first);
+            else
+                pack(grids, true, -1, !tick.first);
+        } else if (!relativistic || tick.first) {
             pack(grids, true);
+        }
         SpaceTime<D> const *table = nullptr;
         amr::RkRotation const *rk = nullptr;
         amr::RotationProfile<3> const *profiles = nullptr;
@@ -711,15 +736,15 @@ public:
             // endpoints. The same host sum sees the same cells in order.
             if (tick.drift) {
                 for (int s = 0; s < (ader ? 1 : 2); ++s) {
-                    for (std::size_t p = 0; p < grids.size(); ++p) {
-                        if (offset_[p] < 0 || offset_[p] >= step_.active) continue;
+                    endpointPatches<ader>(grids.size(), [&](std::size_t p) {
+                        if (offset_[p] < 0 || offset_[p] >= step_.active) return;
                         auto &fields = state(grids[p]);
                         auto const first = std::size_t(s) * step_.active + offset_[p];
                         for (int d = 0; d < D; ++d)
                             for (std::size_t i = 0; i < fields[d][0].size(); ++i)
                                 fields[d][0][i] = read((first + i) * D + d);
                         addDrift(p, s + 1, fields);
-                    }
+                    });
                 }
             }
             auto index = tick.means(step_.active, D, ader);
@@ -731,7 +756,7 @@ public:
         }
         select(finish, finish);
         if (publish) {
-            unpack(grids, state);
+            unpack<ader>(grids, state);
             mirror_ = true;
         }
         return true;
@@ -804,10 +829,22 @@ public:
         nextStage_ = stage == 2 ? -1 : stage + 1;
     }
 
+    template <bool subcycledAder>
+    void endpointPatches(std::size_t size, auto const &visit) const {
+        // Each host patch owns its output and its reduction. Keep short
+        // prefixes serial to avoid scheduling more tasks than useful rows.
+        if (subcycledAder && step_.active >= 4096) {
+            amr::forPatches(size, visit);
+        } else {
+            for (std::size_t p = 0; p < size; ++p) visit(p);
+        }
+    }
+
+    template <bool subcycledAder = false>
     void unpack(auto& grids, auto const& stage, bool finishing = false) {
-        for (std::size_t p = 0; p < grids.size(); ++p) {
+        endpointPatches<subcycledAder>(grids.size(), [&](std::size_t p) {
             if (offset_[p] < 0 || offset_[p] >= (finishing ? step_.finishing : step_.active)) {
-                continue;
+                return;
             }
             auto& fields = stage(grids[p]);
             auto const* in = packed_.get() + offset_[p];
@@ -818,7 +855,7 @@ public:
                     }
                 }
             }
-        }
+        });
     }
 
     void derivative(auto& grids, auto const& stage, bool alreadyLimited = false,
