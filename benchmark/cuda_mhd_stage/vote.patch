@@ -1,0 +1,14 @@
+diff --git a/src/cuda_mhd.cu b/src/cuda_mhd.cu
+index a334d57..8f6dd36 100644
+--- a/src/cuda_mhd.cu
++++ b/src/cuda_mhd.cu
+@@ -944,5 +944,8 @@ namespace {
+         }
+         theta[q] = factor;
+-        __syncthreads();
++        // Every node has completed validation, including failure reporting.
++        // Only a cell requiring rescaling needs the shared minimum.
++        if (!__syncthreads_or(factor < 1.))
++            return;
+         if (!q)
+             for (int i = 1; i < T::nodes; ++i)

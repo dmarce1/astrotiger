@@ -91,8 +91,9 @@ public:
         Position const &background, bool limited = false);
     void restore(Layout const &layout, std::span<Fields> fields, bool advancing,
         Position const &background, Potentials potentials);
-    bool regrid(Layout const &layout);
-    bool adapt(double threshold);
+    // Optional diagnostic on the old mesh, once and only for a changed layout.
+    bool regrid(Layout const &layout, std::function<void()> const &beforeChange = {});
+    bool adapt(double threshold, std::function<void()> const &beforeChange = {});
     double advance(
         double time, double finalTime, TimeStepping stepping = TimeStepping::synchronized);
     int lastFineSteps() const {

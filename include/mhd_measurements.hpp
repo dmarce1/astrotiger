@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <limits>
 #include <string>
@@ -312,11 +313,12 @@ inline void report(Case problem, double time, Diagnostics const& d, double start
 
 // Track the support of the translated data, even for a magnetically weak loop.
 // The patch builder adds the same periodic guard tiles as for a fluid tag.
-inline bool refine(auto& grid, Case problem, double time, double threshold) {
+inline bool refine(auto& grid, Case problem, double time, double threshold,
+    std::function<void()> const& beforeChange = {}) {
     if (!grid.maxLevel())
         return false;
     if (problem == Case::blast || problem == Case::alignedBlast || problem == Case::rotor)
-        return grid.adapt(threshold);
+        return grid.adapt(threshold, beforeChange);
     std::vector<std::vector<amr::Point>> tags(grid.maxLevel());
     for (int level = 0; level < grid.maxLevel(); ++level) {
         int const n = grid.baseWidth() << level;
@@ -351,7 +353,8 @@ inline bool refine(auto& grid, Case problem, double time, double threshold) {
         }
     }
     return grid.regrid(
-        amr::makeLayout<2>(grid.baseWidth(), std::move(tags), grid.layoutMode(), grid.blockSize()));
+        amr::makeLayout<2>(grid.baseWidth(), std::move(tags), grid.layoutMode(), grid.blockSize()),
+        beforeChange);
 }
 
 struct RegridState {

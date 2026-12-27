@@ -162,6 +162,36 @@ TEST_F(LiteratureMHD, LoopUsesTheCurlAndMovesRefinementWithoutLosingFlux) {
         EXPECT_NEAR(start[i], end[i], 2e-13);
 }
 
+TEST_F(LiteratureMHD, SamplesOldMeshOnlyBeforeChangedLayout) {
+    constexpr auto problem = Case::fast;
+    amr::MHD<2, 3> grid(16, 1, amr::LayoutMode::patch, 2);
+    grid.initialize([](auto const& x) { return initial(problem, x); },
+        [](auto const& x) { return potential(problem, x); }, background(problem));
+    auto const base = grid.cells();
+    int calls = 0;
+    std::size_t oldCells = 0;
+    auto const sample = [&] {
+        ++calls;
+        oldCells = grid.cells();
+        auto const r = RegridState::sample(grid);
+        EXPECT_GT(r.minPressure, 0.);
+        EXPECT_LT(r.divergence, 1e-11);
+        EXPECT_LT(r.normal, 1e-11);
+    };
+    ASSERT_TRUE(refine(grid, problem, 0., .08, sample));
+    EXPECT_EQ(oldCells, base);
+    auto const refined = grid.cells();
+    ASSERT_GT(refined, base);
+    EXPECT_FALSE(refine(grid, problem, 0., .08, sample));
+    EXPECT_EQ(calls, 1);
+    // Exercise the jump-based tagger as well. No wave jump reaches this threshold.
+    EXPECT_TRUE(refine(grid, Case::rotor, 0., .08, sample));
+    EXPECT_EQ(oldCells, refined);
+    EXPECT_EQ(grid.cells(), base);
+    EXPECT_FALSE(refine(grid, Case::rotor, 0., .08, sample));
+    EXPECT_EQ(calls, 2);
+}
+
 TEST_F(LiteratureMHD, ColdObliqueCurlLimitsPressureWithoutChangingMeansOrTrace) {
     // A bilinear CT potential gives an affine field in each cell.
     // At p=0.01 a large corner field makes the flat-energy anchor invalid.
