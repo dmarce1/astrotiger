@@ -183,6 +183,43 @@ def check_full(driver, directory, rank):
     print(f"M{rank} full beta={beta} photon drift {drift:.4g}, E/D {energy:.12g}, S/D {momentum:.12g}")
 
 
+def check_pairs(driver, directory, rank):
+    # Compare a pair-free initial slab with the same run seeded with positrons.
+    # h nu/(k_B T_ref) at the representatives cancels the reference temperature
+    # in m_e/(2 mu amu) = (gamma-1) * .01 * T_star / (2 T_ref).
+    args = ("--radiation.groupEdges=0.5,1,2,4,8", "--radiation.gasTemperature=5e9",
+            "--radiation.pairs=true", "--radiation.gasBeta=0.6",
+            "--radiation.absorption=0", "--grid.order=2")
+    initial = profile(driver, directory, 1, *args[:2], "--radiation.absorption=0",
+                      "--radiation.scattering=0", "--grid.order=2", final_time=.0005)
+    density = math.fsum(r["E"] for r in initial) / 1e-4
+    weight = 2 / (.01 * (2 / 3))   # R=2
+
+    def photon_count(data):
+        photons = math.fsum(r[f"E_g{g}"] / x for r in data
+                            for g, x in enumerate((.25, .75, 1.5, 3, 6, 10)))
+        return weight * photons / density
+
+    # The transparent control has no pair field. Its radiation is the
+    # initial spectrum for either seed, up to conservative transport.
+    reference = photon_count(initial)
+    for seed in (0., .02):
+        rows = profile(driver, directory, rank, *args, f"--radiation.pairFraction={seed}",
+                       final_time=.0005)
+        abundance = math.fsum(r["pair_fraction"] for r in rows) / len(rows)
+        drift = abs(photon_count(rows) + abundance - reference - seed)
+        if drift > 2e-13 or any(r["pair_fraction"] < 0 for r in rows):
+            raise ValueError(f"M{rank} pair and photon count drift {drift}")
+        if not (abundance < seed if seed else abundance > 0):
+            raise ValueError(f"M{rank} unexpected pair evolution from {seed} to {abundance}")
+        if rank == 4:
+            for r in rows:
+                for f in ("Qxxx", "Rxxxx"):
+                    if abs(math.fsum(r[f"{f}_g{g}"] for g in range(6)) - r[f]) > 1e-13*r["E"]:
+                        raise ValueError(f"M4 pair profile inconsistent {f} sum")
+        print(f"M{rank} pair fraction {seed} -> {abundance:.10g}, count drift {drift:.4g}")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         for order in range(1, 4):
@@ -192,3 +229,5 @@ if __name__ == "__main__":
             check_compton(driver, Path(tmp), order, "true", "1e7")
             check_compton(driver, Path(tmp), order, "relativistic", "1e10")
             check_full(driver, Path(tmp), order)
+        for rank in range(1, 5):
+            check_pairs(driver, Path(tmp), rank)

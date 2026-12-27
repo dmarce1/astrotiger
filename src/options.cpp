@@ -51,7 +51,7 @@ bool processOptions(int argc, char* argv[]) {
     grid.add_options()    //
         ("grid.cellsPerAxis", po::value(&opts.grid.cellsPerAxis), "override the problem grid width")
         ("grid.order", po::value(&opts.grid.order),
-            "DG order (MMS, multigroup, M2 and M3 support 1-4) or gravity stencil order (2 or 4)")
+            "DG order (MMS, multigroup and gray M2-M4 support 1-4) or gravity stencil order (2 or 4)")
         ("grid.boxLength", withDefault(opts.grid.boxLength), "domain length in code units")
         ("grid.omega.x", withDefault(opts.grid.omega.x), "3D AMR x angular velocity (rad per clock unit)")
         ("grid.omega.y", withDefault(opts.grid.omega.y), "3D AMR y angular velocity (rad per clock unit)")
@@ -120,12 +120,20 @@ bool processOptions(int argc, char* argv[]) {
             "scattering per code length, scalar or comma-separated by group (default 30)")
         ("radiation.compton", po::value(&compton)->default_value("false"),
             "Comptonization model (false, true/kompaneets, relativistic or full)")
+        ("radiation.pairs", po::value(&opts.radiation.pairs)->implicit_value(true),
+            "enable two-photon pair creation and annihilation with full Comptonization")
+        ("radiation.pairFraction", po::value(&opts.radiation.pairFraction),
+            "initial positrons per net electron for radiation.pairs (default 0)")
         ("radiation.gasBeta", po::value(&opts.radiation.gasBeta),
             "initial multigroup slab velocity v_x/c for compton=full (default 0.01)")
         ("radiation.gasTemperature", po::value(&opts.radiation.gasTemperature),
             "initial multigroup slab temperature in K (default 1e7 for kompaneets, 1e9 for relativistic/full)")
         ("radiation.redistribution", po::value(&opts.radiation.redistribution),
             "separate low-speed scattering term, doppler (default) or none, unused in full")
+        ("gravity.solver", po::value<std::string>()->default_value("multigrid"),
+            "gravity solver (multigrid or fmm)")
+        ("gravity.dimensions", withDefault(opts.gravity.dimensions),
+            "dimension of the static gravity problem (3, or 2 with fmm)")
         ("gravity.selfGravity", withDefault(opts.gravity.selfGravity), "couple periodic gravity to 3D AMR hydro")
         ("gravity.darkMatter", withDefault(opts.gravity.darkMatter),
             "include collisionless particles and self-gravity in 3D AMR hydro")
@@ -168,6 +176,18 @@ bool processOptions(int argc, char* argv[]) {
     }
     po::notify(values);
 
+    auto const &gravitySolver = values["gravity.solver"].as<std::string>();
+    if (gravitySolver == "fmm") {
+        opts.gravity.solver = gravity::Method::fmm;
+    } else if (gravitySolver != "multigrid") {
+        throw std::invalid_argument("--gravity.solver must be multigrid or fmm");
+    }
+    if (opts.gravity.dimensions != 3 && !(opts.gravity.dimensions == 2 &&
+            opts.gravity.solver == gravity::Method::fmm && opts.run.problem == "gravity")) {
+        throw std::invalid_argument("2D gravity requires --run.problem=gravity --gravity.solver=fmm. "
+                                    "Otherwise use --gravity.dimensions=3");
+    }
+
     auto const& clock = values["grid.omega.clock"].as<std::string>();
     if (clock == "physical") {
         opts.grid.omega.clock = RotationClock::physical;
@@ -195,6 +215,17 @@ bool processOptions(int argc, char* argv[]) {
         !(opts.radiation.gasTemperature > 0 && std::isfinite(opts.radiation.gasTemperature))) {
         throw std::invalid_argument("Expected positive finite --radiation.gasTemperature");
     }
+    if (opts.radiation.pairs && values["radiation.compton"].defaulted()) {
+        compton = "full";
+    }
+    if (opts.radiation.pairs && compton != "full") {
+        throw std::invalid_argument("--radiation.pairs requires full Comptonization");
+    }
+    if (values.count("radiation.pairFraction") &&
+        (!opts.radiation.pairs || !(opts.radiation.pairFraction >= 0 &&
+            std::isfinite(opts.radiation.pairFraction)))) {
+        throw std::invalid_argument("--radiation.pairFraction requires pairs and a finite value >= 0");
+    }
     if (compton == "full") {
         opts.radiation.compton = radiation::Compton::full;
     } else if (compton == "relativistic") {
@@ -216,8 +247,12 @@ bool processOptions(int argc, char* argv[]) {
     if (opts.radiation.grouped()) {
         auto name = opts.run.problem;
         std::replace(name.begin(), name.end(), '-', '_');
-        if (name != "radiation_m1" && name != "radiation_m2" && name != "radiation_m3") {
-            throw std::invalid_argument("Frequency groups require radiation_m1, radiation_m2 or radiation_m3");
+        if (name == "radiation_m4") {
+            if (opts.radiation.compton != radiation::Compton::full) {
+                throw std::invalid_argument("Grouped M4 requires full Comptonization");
+            }
+        } else if (name != "radiation_m1" && name != "radiation_m2" && name != "radiation_m3") {
+            throw std::invalid_argument("Frequency groups require radiation_m1 through radiation_m4");
         }
     }
     auto const &hydro = opts.hydro;

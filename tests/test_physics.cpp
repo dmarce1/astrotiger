@@ -1196,6 +1196,35 @@ TEST(ImplicitRadiation, RotationsPreserveExchangeInAllThreeDirections) {
     EXPECT_NEAR(zx[3], xy[3], 1e-14);
 }
 
+TEST(Sod, TwoShockSolutionIsIndependentOfDensityUnits) {
+    // Two identical streams at gamma=2. The shocks move at unit speed,
+    // doubling density behind each front and raising p/rho_initial to 5/2.
+    for (double scale : {0x1p-600, 1., 0x1p600}) {
+        SodSolver const solver(scale, 1., .5 * scale, scale, -1., .5 * scale, 2.);
+        auto const [rho, u, p] = solver(0., 1.);
+        EXPECT_NEAR(rho / scale, 2., 1.e-12);
+        EXPECT_EQ(u, 0.);
+        EXPECT_NEAR(p / scale, 2.5, 1.e-12);
+    }
+}
+
+TEST(Sod, ColdCollidingStreamsHaveFiniteCompression) {
+    constexpr double initial = 0x1p400, pressure = 0x1p-400;
+    SodSolver const solver(initial, 1., pressure, initial, -1., pressure, 2.);
+    auto const [rho, u, p] = solver(0., 1.);
+    EXPECT_DOUBLE_EQ(rho / initial, 3.);
+    EXPECT_EQ(u, 0.);
+    EXPECT_NEAR(p / initial, 1.5, 1.e-12);
+}
+
+TEST(Sod, RejectsNonfiniteInitialData) {
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    EXPECT_THROW(SodSolver(1., 0., 1., 1., inf, 1.), std::invalid_argument);
+    EXPECT_THROW(SodSolver(inf, 0., 1., 1., 0., 1.), std::invalid_argument);
+    EXPECT_THROW(SodSolver(1., 0., 1., 1., 0., inf), std::invalid_argument);
+    EXPECT_THROW(SodSolver(1., 0., 1., 1., 0., 1., inf), std::invalid_argument);
+}
+
 TEST(Sod, NearIsothermalPressureRetainsTheExpansion) {
     double const gamma = std::nextafter(1., 2.);
     // Both sound speeds are 1. In the isothermal limit the log pressure

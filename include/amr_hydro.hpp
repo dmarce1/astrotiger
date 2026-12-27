@@ -1,6 +1,7 @@
 // Periodic 2D and 3D DG hydro on disjoint rectangular patches.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <functional>
@@ -64,6 +65,9 @@ public:
     size_t owner(size_t p) const {
         return partition_ ? partition_->owner(p) : 0;
     }
+    bool partitioned() const {
+        return partition_.has_value();
+    }
     bool owns(size_t p) const {
         return !partition_ || partition_->owns(p);
     }
@@ -121,6 +125,9 @@ public:
     std::span<double const> species(size_t p) const {
         return grids_[p].species();
     }
+    std::span<double const> speciesModes(size_t p) const {
+        return grids_[p].speciesModes();
+    }
     void regrid(Layout const& layout);
     bool adapt(double threshold);
     // A split source updates the state immediately before transport. Its
@@ -128,10 +135,58 @@ public:
     struct Kick {
         std::function<void(size_t, Fields &, double)> apply;
         double maxAcceleration = 0;
+        bool recordMass = false;
     };
     // Return the elapsed time between synchronized states. Counts exclude retries.
     double advance(double time, double finalTime,
         TimeStepping stepping = TimeStepping::synchronized, Kick const &kick = {});
+    // For a recorded step, report transfers positive from left to right
+    // in each cell's density units. Interior patches can run concurrently.
+    // A shared face appears on both owners with a compact remote index.
+    template <typename F>
+    void visitMassFluxes(F const &visit) {
+        onOwners([&](size_t p) {
+            auto &grid = grids_[p];
+            if (!grid.species_.storage.empty()) {
+                grid.species_.faces(grid.interior, false, PeriodicDomain::physical,
+                    [&](auto &, size_t i, double dl, auto &, size_t j, double dr) {
+                        visit(Cell{int(p), int(i)}, Cell{int(p), int(j)}, dl, dr);
+                    });
+            }
+        });
+        for (size_t k = 0; k < interfaceMass_.size(); ++k) {
+            auto const &[left, right, axis, half] = exchange_.interfaces[k];
+            double const l = grids_[left.patch].cellWidth_;
+            double const r = grids_[right.patch].cellWidth_;
+            double const transfer = interfaceMass_[k] / std::min(l, r);
+            double const coarse = transfer / (1 << D);
+            visit(left, right, l > r ? coarse : transfer, r > l ? coarse : transfer);
+        }
+    }
+    void clearMassFluxes();
+    void exchangeGravityPotential(std::vector<std::vector<double>> &phi);
+    // The face topology also exists immediately after remapping, before
+    // any transport. Visit in layout order with the same compact ghost
+    // indices as visitMassFluxes. Each mixed subface is a separate pair.
+    template <typename F>
+    void visitNeighbors(F const &visit) const {
+        for (int p = 0; p < int(size()); ++p) {
+            if (!owns(p)) {
+                continue;
+            }
+            auto const &box = region(p).box;
+            for (int d = 0; d < D; ++d) {
+                int const stride = box.strides()[d];
+                forEach(box.shrink(d, {0, 1}), [&](Point x) {
+                    int const i = box.flatten(x);
+                    visit(Cell{p, i}, Cell{p, i + stride});
+                });
+            }
+        }
+        for (auto const &face : exchange_.interfaces) {
+            visit(face.left, face.right);
+        }
+    }
     size_t lastCellUpdates() const {
         return lastCellUpdates_;
     }
@@ -158,9 +213,15 @@ private:
     void install(Layout const& layout, Exchange&& plan, std::span<Fields> fields = {},
         std::span<species::Block> remapped = {});
     void recordMass(Interface const& face, double mass);
-    void advectSpecies();
-    Modes sample(int level, Point point, Moments* removed, species::Block* partial, size_t dest,
-        double weight = 1.) const;
+    void advectSpecies(bool retainMass);
+    Modes sample(int level, Point point, Moments* removed) const;
+    using Partial = std::array<double, Grid::kModeVolume>;
+    Partial sampleSpecies(int level, Point point, int s) const;
+    using SpeciesFlux = std::array<double, Grid::kModeSurface>;
+    using MassModes = std::array<double, kAder ? Grid::kModeVolume : Grid::kModeSurface>;
+    void transportSpecies(Interface const& face, MassModes const& mass, double dt, Stage stage,
+        int half = -1, SpeciesFlux* correction = nullptr, bool provisional = false,
+        std::array<double, 2> scale = {1., 1.});
     bool tryRegrid(Layout const &layout);
     bool correctRemap(Layout const &layout, std::span<Fields> fields,
         std::span<Moments> removed) const requires(hasTracer);
@@ -181,9 +242,10 @@ private:
         return cell.index;
     }
     FaceFlux solve(Interface const& face, Prediction coarse, Prediction fine,
-        bool provisional = false) const
+        bool provisional = false, std::array<double, 2>* scale = nullptr) const
         requires(!kAder);
-    FaceFlux aderFlux(Interface const& face, int timeHalf, RotationSample<order> sample) const
+    FaceFlux aderFlux(
+        Interface const& face, int timeHalf, RotationSample<order> sample, MassModes* mass) const
         requires(kAder);
     void lift(Interface const& face, int sign, FaceFlux const& flux, double dt, int stage);
     void subcycleFlux(Interface const& face, FaceFlux& correction, double fineDt, Stage stage)
@@ -194,7 +256,7 @@ private:
     }
     Options::Grid::Omega solverOmega(double a) const;
     void attempt(double dt, int coarsest, int finest, cosmology::State startScale,
-        bool distributedGpu, bool replayCpu);
+        bool distributedGpu, bool retainMass, bool replayCpu);
 
     int width_;
     int levels_;
@@ -220,7 +282,8 @@ private:
     Layout layout_;
     std::vector<Grid> grids_;
     int speciesCount_ = 0;
-    std::vector<double> interfaceMass_;
+    std::vector<double> interfaceMass_, speciesMass_;
+    std::vector<SpeciesFlux> speciesCorrections_;
     Exchange exchange_;
     std::vector<Fields> rollback_;
     std::vector<FaceFlux> corrections_;

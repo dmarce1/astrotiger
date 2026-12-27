@@ -289,6 +289,51 @@ TEST(CudaLimiter, SubcycledRkAndAderReturnOnlyEndpointsAndMeans) {
     checkLocalTicks<amr::AderHydro>();
 }
 
+template <class Mesh>
+void checkSubcycleMass() {
+    Mesh mesh(8, 1);
+    mesh.reset({{0, {{0, 0}, {4, 8}}}, {1, {{8, 0}, {16, 16}}}});
+    mesh.initialize(smooth);
+    auto reference = mesh;
+    auto const mass = [](Mesh &grid) {
+        std::vector<std::vector<double>> change(grid.size());
+        for (std::size_t p = 0; p < grid.size(); ++p)
+            change[p].resize(grid.state(p)[0][0].size());
+        grid.visitMassFluxes([&](auto left, auto right, double dl, double dr) {
+            change[left.patch][left.index] -= dl;
+            change[right.patch][right.index] += dr;
+        });
+        return change;
+    };
+    typename Mesh::Kick kick;
+    kick.recordMass = true;
+    double t = 0.;
+    for (double stop : {.001, .0015}) {
+        ScopedMode const cpu(Mode::cpu);
+        auto const dt = reference.advance(t, stop, amr::TimeStepping::subcycle, kick);
+        ScopedMode const device(Mode::gpu);
+        auto const limits = gpu::completedLimits();
+        ASSERT_EQ(mesh.advance(t, stop, amr::TimeStepping::subcycle, kick), dt);
+        EXPECT_GT(gpu::completedLimits(), limits);
+        auto const expected = mass(reference);
+        auto const observed = mass(mesh);
+        double peak = 0.;
+        for (std::size_t p = 0; p < mesh.size(); ++p)
+            for (std::size_t i = 0; i < expected[p].size(); ++i) {
+                peak = std::max(peak, std::abs(expected[p][i]));
+                EXPECT_NEAR(observed[p][i], expected[p][i], 1.e-12);
+            }
+        EXPECT_GT(peak, 1.e-10);
+        t += dt;
+    }
+}
+
+TEST(CudaLimiter, SubcycleMassFluxesIncludeBothFineTicks) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    checkSubcycleMass<amr::Hydro>();
+    checkSubcycleMass<amr::AderHydro>();
+}
+
 TEST(CudaLimiter, RelativisticTicksPublishOnlyAtSynchronization) {
     if (!astro_cuda::available()) GTEST_SKIP();
     using Mesh = amr::HydroImpl<amr::Hydro::RK, 2, SRHDStateHLLC>;

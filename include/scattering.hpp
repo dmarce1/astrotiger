@@ -19,13 +19,14 @@
 namespace problems {
 
 // The same IMEX stages as in the coupled MMS. With stationary scatterers,
-// S_E = 0, S_H = -chi H, S_P = -chi (P - E I/3), S_Q = -chi Q.
+// every moment relaxes toward its isotropic value at fixed energy.
+// The retained nonzero fourth moments are Rxxxx = Ryyyy = E/5 and Rxxyy = E/15.
 // The original boolean template argument selects M1 (false) or M2 (true).
 template <int order, int dimensions, auto model = 1>
 struct Scattering {
     using RK = ImexTransport<order>;
     static constexpr int rank = std::is_same_v<decltype(model), bool> ? 1 + model : model;
-    static_assert(rank >= 1 && rank <= 3);
+    static_assert(rank >= 1 && rank <= 4);
     static constexpr int fields = rank > 1 ? (rank + 1) * (rank + 1) - 1 : dimensions;
     static constexpr int offset = rank > 1 ? 1 : 0;
     using Stage = std::array<std::valarray<double>, fields>;
@@ -64,14 +65,25 @@ struct Scattering {
     }
 
 private:
-    static bool diagonal(int f) {
-        return rank > 1 && (f == 4 || f == 7);
+    static constexpr int isotropicDivisor(int f) {
+        if (rank > 1 && (f == 4 || f == 7)) {
+            return 3;
+        }
+        if constexpr (rank == 4) {
+            if (f == 16 || f == 23) {
+                return 5;
+            }
+            if (f == 19) {
+                return 15;
+            }
+        }
+        return 0;
     }
 
     static void damp(auto& u, int f, int m, double scale) {
         u[f][m] *= scale;
-        if (diagonal(f)) {
-            u[f][m] += ((1 - scale) / 3) * u[0][m];
+        if (int const divisor = isotropicDivisor(f)) {
+            u[f][m] += ((1 - scale) / divisor) * u[0][m];
         }
     }
 
@@ -111,18 +123,21 @@ private:
                     for (int j = 0; j < s; ++j) {
                         u[f][m] += (RK::implicitA(s, j) - RK::a(s, j)) * source[m][j][d];
                     }
-                    if (diagonal(f)) {
-                        // Evaluate -z(P-E/3) before damping and include its exact
-                        // implicit factor. Subtracting the relaxed pressure from
-                        // E/3 first would amplify roundoff by z in thick cells.
-                        source[m][slot][d] = (z * scale) * (u[0][m] / 3.0 - u[f][m]);
+                    if (int const divisor = isotropicDivisor(f)) {
+                        // Evaluate the departure from isotropy before damping.
+                        // Subtracting after relaxation would amplify roundoff
+                        // by z in thick cells.
+                        source[m][slot][d] = (z * scale) * (u[0][m] / double(divisor) - u[f][m]);
                     }
                     damp(u, f, m, scale);
                 }
             }
             auto const limitSource = [&]<typename V>(std::size_t i, V theta) {
                 if constexpr (rank > 1) {
-                    for (int f : {4, 7}) {
+                    for (int f = offset; f < fields + offset; ++f) {
+                        if (!isotropicDivisor(f)) {
+                            continue;
+                        }
                         for (int m = 1; m < modes; ++m) {
                             auto& row = source[m][slot][f - offset];
                             cell_simd::store(row, i, theta * cell_simd::load<V>(row, i));
@@ -134,7 +149,7 @@ private:
             for (int d = 0; d < fields; ++d) {
                 for (int m = 0; m < modes; ++m) {
                     int const f = d + offset;
-                    if (diagonal(f)) {
+                    if (isotropicDivisor(f)) {
                         delta[f][m] += source[m][slot][d];
                     } else if (s + 1 < RK::stageCount()) {
                         source[m][s][d] = -z * u[f][m];

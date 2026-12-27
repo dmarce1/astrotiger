@@ -150,6 +150,8 @@ struct Device {
     virtual ~Device() = default;
     virtual void setRate(double x, double y, double z) = 0;
     virtual void refresh(double dt, unsigned char const *flags) = 0;
+    virtual void beginMassFluxes(std::size_t cells, int mortars) = 0;
+    virtual void exportMassFluxes(void *dest) = 0;
     virtual void sync(Modes<D, relativistic> const *all, Change<D> const *changes,
         int n, std::size_t bytes, int stage) = 0;
     virtual void saveBase() = 0;
@@ -320,7 +322,7 @@ class Batch {
     };
     std::array<Prefix, 15> prefix_{};
     Window step_{};
-    int boundaryCount_ = 0;
+    int boundaryCount_ = 0, width_;
     std::unique_ptr<State[]> packed_;
     std::unique_ptr<Device<D, relativistic>> device_;
     // packed_ doubles as an exact mirror of input_ after a successful
@@ -331,6 +333,17 @@ class Batch {
     double dt_ = 0, gamma_ = 0, pressureSwitch_ = 0;
     std::unique_ptr<std::uint64_t[]> edits_;
     std::vector<unsigned char> flags_;
+
+    // The same traversal packs a mortar and recovers its integral, without
+    // keeping another permutation alongside the exchange plan.
+    auto mortarIndex(bool subcycle) const {
+        std::array<int, 15> next{};
+        for (int l = 0; l < 14; ++l)
+            next[l] = prefix_[l + 1].faces;
+        return [next, subcycle](int left, int right) mutable {
+            return next[subcycle ? std::max(left, right) : 0]++;
+        };
+    }
 
     void reserveLimited() {
         if (extended_)
@@ -360,7 +373,7 @@ public:
         double uniformSpacing = 0, TransverseShocks<D> const* shocks = nullptr,
         std::span<typename amr::ExchangePlanD<D>::Halo const> halos = {}, bool subcycle = false,
         bool ader = false, amr::distributed::Partition<D> const *partition = nullptr)
-      : partitioned_(partition != nullptr), coarsest_(subcycle ? start : -1) {
+      : partitioned_(partition != nullptr), width_(width), coarsest_(subcycle ? start : -1) {
         if (partition && ((!subcycle && start != -1) || halos.size() != layout.size()))
             throw std::invalid_argument("A CUDA partition requires the entire local exchange plan");
         if (std::size(interfaces) > std::numeric_limits<int>::max())
@@ -594,9 +607,7 @@ public:
             prefix_[l].faces += prefix_[l + 1].faces;
         if (prefix_[0].faces) {
             std::vector<Mortar> faces(prefix_[0].faces);
-            next.fill(0);
-            for (int l = 0; l < 14; ++l)
-                next[l] = prefix_[l + 1].faces;
+            auto index = mortarIndex(subcycle);
             for (auto const &face : interfaces) {
                 if (face.half < 0 || offset_[face.left.patch] < 0 || offset_[face.right.patch] < 0)
                     continue;
@@ -605,7 +616,7 @@ public:
                 int const left = layout[face.left.patch].level;
                 int const right = layout[face.right.patch].level;
                 bool const coarseLeft = left < right;
-                faces[next[slot(std::max(left, right))]++] = {
+                faces[index(left, right)] = {
                     coarseLeft ? r : l, coarseLeft ? l : r, -1, -1,
                     static_cast<unsigned char>(face.axis), static_cast<unsigned char>(face.half),
                     static_cast<unsigned char>(coarseLeft)};
@@ -672,6 +683,57 @@ public:
     std::size_t ownedCells() const { return count_; }
     int importedCells() const { return prefix_[0].imports; }
     bool waitingOnly() const { return !step_.active && step_.faces; }
+
+    // A single register spans every tick of a hierarchy attempt. A remote
+    // left state can supply a same-level flux to a locally owned right cell.
+    void beginMassFluxes(bool active) {
+        device_->beginMassFluxes(active ? count_ + importedCells() : 0,
+            active ? prefix_[0].faces : 0);
+    }
+
+    // Call after consuming the endpoint limiter losses. Reuse the host
+    // staging area and keep the resident mirror when its tail has room.
+    void exportMassFluxes(auto &grids, auto const &layout, auto const &interfaces,
+        std::span<double> integrals, auto const &flux, bool subcycle) {
+        auto const stride = count_ + importedCells();
+        auto const bytes = (D * stride + prefix_[0].faces) * sizeof(double);
+        auto const states = extended_ ?
+            (limitedBytes<D, relativistic>(count_, !relativistic) + sizeof(State) - 1) /
+                sizeof(State) : 0;
+        auto storage = std::as_writable_bytes(std::span(packed_.get(), std::max(states, stride)));
+        if (storage.size() < bytes || integrals.size() != interfaces.size())
+            throw std::length_error("Invalid CUDA hydro mass flux storage");
+        if (mirror_ && storage.size() - count_ * sizeof(State) >= bytes)
+            storage = storage.subspan(count_ * sizeof(State));
+        else
+            mirror_ = false;
+        device_->exportMassFluxes(storage.data());
+        for (std::size_t p = 0; p < layout.size(); ++p) {
+            if (offset_[p] < 0 || std::size_t(offset_[p]) >= count_) continue;
+            auto const size = layout[p].box.volume() * sizeof(double);
+            for (int d = 0; d < D; ++d)
+                std::memcpy(flux(grids[p], d),
+                    storage.data() + (d * stride + offset_[p]) * sizeof(double), size);
+        }
+        auto index = mortarIndex(subcycle);
+        for (std::size_t k = 0; k < interfaces.size(); ++k) {
+            auto const &[left, right, axis, half] = interfaces[k];
+            if (offset_[left.patch] < 0 || offset_[right.patch] < 0) continue;
+            auto const level = layout[left.patch].level;
+            if (half < 0) {
+                auto const i = offset_[left.patch] + left.index;
+                auto const j = axis * stride + i;
+                std::memcpy(&integrals[k], storage.data() + j * sizeof(double), sizeof(double));
+                // Interior planes store dt F / h. Patch seams use dt F,
+                // and must not also appear as interior cell transfers.
+                integrals[k] *= 1.0 / (width_ << level);
+                if (std::size_t(i) < count_) flux(grids[left.patch], axis)[left.index] = 0;
+            } else {
+                auto const j = D * stride + index(level, layout[right.patch].level);
+                std::memcpy(&integrals[k], storage.data() + j * sizeof(double), sizeof(double));
+            }
+        }
+    }
 
     // ExchangePlan already maps a remote patch to a compact donor strip.
     // Only the active part is transferred. Waiting parent histories and

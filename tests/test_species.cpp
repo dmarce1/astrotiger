@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <filesystem>
 #include <numbers>
 #include <span>
@@ -87,6 +88,116 @@ TEST(Species, SignedFluxThroughPeriodicSeam) {
     }
 }
 
+template <typename Integrator, int width>
+double smoothMixtureError() {
+    using Line = HyperSubgrid<double, 1, width, 3, Integrator, EulerStateHLLC>;
+    constexpr double velocity = 1., end = .125, k = 2 * std::numbers::pi;
+    Line grid;
+    grid.initialize(flow(velocity));
+    grid.initializeSpecies(2, [](auto x, auto f) {
+        f[0] = .5 + .25 * std::sin(k * x[0]);
+        f[1] = 1 - f[0];
+    });
+    // As in the smooth hydro tests, bypass the shock limiter.
+    double time = 0;
+    while (time < end) {
+        double const dt = grid.template advanceHydro<false>(time, end);
+        time = Line::stepEndTime(time, dt, end);
+    }
+    // Average the translated wave analytically over each cell.
+    double const half = k / (2 * width);
+    double const amplitude = .25 * std::sin(half) / half;
+    auto const modes = grid.speciesModes();
+    EXPECT_EQ(modes.size(), 4u * width);
+    double error = 0;
+    for (int i = 0; i < width; ++i) {
+        double const exact = .5 + amplitude * std::sin(k * ((i + .5) / width - velocity * end));
+        error += std::abs(grid.species()[i] - exact);
+        EXPECT_NEAR(grid.species()[i] + grid.species()[width + i], 1., 3.e-14);
+    }
+    for (size_t i = 0; i < modes.size() / 2; ++i) {
+        EXPECT_NEAR(modes[i] + modes[modes.size() / 2 + i], 0., 3.e-14);
+    }
+    return error / width;
+}
+
+template <typename Integrator>
+void checkSmoothMixture(char const* method) {
+    double const coarse = smoothMixtureError<Integrator, 16>();
+    double const medium = smoothMixtureError<Integrator, 32>();
+    double const fine = smoothMixtureError<Integrator, 64>();
+    ASSERT_GT(coarse, 0.);
+    ASSERT_GT(medium, 0.);
+    ASSERT_GT(fine, 0.);
+    double const rate1 = std::log2(coarse / medium);
+    double const rate2 = std::log2(medium / fine);
+    std::printf("species DG3 %s L1(16,32,64) = %.12g %.12g %.12g, rates = %.4f %.4f\n", method,
+        coarse, medium, fine, rate1, rate2);
+    EXPECT_GT(rate1, 2.5);
+    EXPECT_GT(rate2, 2.7);
+}
+
+TEST(Species, SmoothPeriodicMixtureConvergesAtThirdOrder) {
+    checkSmoothMixture<Rk3Stage3<double>>("RK3");
+    checkSmoothMixture<Ader>("ADER");
+}
+
+// Check the complete polynomial on both levels, including both periodic
+// coarse-fine seams. This also exercises tangential face variation.
+template <typename Model>
+double subcycledError(int n) {
+    Model mesh(n, 1);
+    mesh.reset({{0, {{0, 0}, {n / 2, n}}}, {1, {{n, 0}, {2 * n, 2 * n}}}});
+    mesh.initialize([](auto const&) { return problems::hydroState(1., .75, .25, 1.); });
+    auto const wave = [](double phase) { return .5 + .2 * std::sin(2 * std::numbers::pi * phase); };
+    mesh.initializeSpecies(2, [&](auto x, auto f) {
+        f[0] = wave(x[0] + x[1]);
+        f[1] = 1. - f[0];
+    });
+    constexpr double end = .03125;
+    for (double t = 0; t < end;)
+        t += mesh.advance(t, end, amr::TimeStepping::subcycle);
+    double error = 0.;
+    for (size_t p = 0; p < mesh.size(); ++p) {
+        auto const& [level, box] = mesh.region(p);
+        double const h = 1. / (n << level);
+        auto const modes = mesh.speciesModes(p);
+        forEach(box, [&](amr::Point cell) {
+            size_t const i = box.flatten(cell);
+            std::array<double, kModeSize<2, Model::order>> q;
+            q[0] = mesh.species(p)[i];
+            for (size_t m = 1; m < q.size(); ++m)
+                q[m] = modes[(m - 1) * box.volume() + i];
+            auto const nodes = dgSynthesize<double, 2, Model::order, kSolverQuadrature>(q);
+            for (size_t j = 0; j < nodes.size(); ++j) {
+                auto const xi = getQuadraturePoint<double, 2, Model::order, kSolverQuadrature>(j);
+                double const phase = h * (cell[0] + cell[1] + 1. + .5 * (xi[0] + xi[1])) - end;
+                error += h * h * std::abs(nodes[j] - wave(phase)) / nodes.size();
+            }
+        });
+    }
+    return error;
+}
+
+template <typename Model>
+void checkSubcycling(char const* method) {
+    double const coarse = subcycledError<Model>(8);
+    double const medium = subcycledError<Model>(16);
+    double const fine = subcycledError<Model>(32);
+    double const rate1 = std::log2(coarse / medium);
+    double const rate2 = std::log2(medium / fine);
+    std::printf(
+        "species DG3 %s subcycled nodal error(8,16,32) = %.12g %.12g %.12g, rates = %.4f %.4f\n",
+        method, coarse, medium, fine, rate1, rate2);
+    EXPECT_GT(rate1, 2.5);
+    EXPECT_GT(rate2, 2.7);
+}
+
+TEST(Species, SmoothSubcycledMixtureConvergesAtThirdOrder) {
+    checkSubcycling<Mesh>("RK3");
+    checkSubcycling<amr::AderHydro>("ADER");
+}
+
 TEST(Species, UniformOutputAndReplay) {
     auto const base = (std::filesystem::path(testing::TempDir()) /
         ("astrotiger_species_uniform_" + std::to_string(getpid())))
@@ -126,6 +237,63 @@ TEST(Species, UniformOutputAndReplay) {
     std::filesystem::remove(file);
     std::filesystem::remove(snapshot);
     std::filesystem::remove(base + ".visit");
+}
+
+TEST(Species, NearlyExhaustedAndSubnormalDonors) {
+    for (double mass : {1., 0x1p-1025}) {
+        species::Block b;
+        b.resize(2, 2);
+        b.density = {mass, 0., 0., mass};
+        b.begin(1);
+        double const remaining = mass * 0x1p-20;
+        double const outgoing = mass - remaining;
+        std::array const rho{remaining, mass + outgoing};
+        species::advect(
+            2, [&](auto apply) { apply(b, rho); },
+            [&](auto visit) { visit(b, 0, outgoing, b, 1, outgoing); });
+        EXPECT_DOUBLE_EQ(b.density[0], remaining);
+        EXPECT_DOUBLE_EQ(b.density[1], outgoing);
+        EXPECT_EQ(b.density[2], 0.);
+        EXPECT_DOUBLE_EQ(b.density[3], mass);
+    }
+}
+
+TEST(Species, OneFaceLimiterConservesBothSpecies) {
+    species::Block b;
+    b.resize(2, 2);
+    b.density = {.1, .9, .9, .1};
+    b.begin(1);
+    b.start(1, 1, 1);
+    // The unlimited flux exports more of species zero than is available.
+    auto const t = b.transfer(0, 0);
+    t[0] = .18;
+    t[1] = .02;
+    b.trial.density = {-.08, 1.08, .88, .12};
+    std::array const rho{.8, 1.2};
+    species::advect(
+        2, [&](auto apply) { apply(b, rho); }, [&](auto visit) { visit(b, 0, .2, b, 1, .2, t); });
+    EXPECT_GE(b.density[0], 0.);
+    EXPECT_LT(b.density[0], 1.e-14);
+    for (int i = 0; i < 2; ++i) {
+        EXPECT_NEAR(b.density[i] + b.density[2 + i], rho[i], 2.e-15);
+        EXPECT_NEAR(b.density[2 * i] + b.density[2 * i + 1], 1., 2.e-15);
+    }
+}
+
+TEST(Species, RejectedBalanceLeavesAcceptedModesIntact) {
+    species::Block b;
+    b.resize(2, 2, 2);
+    b.density = {.25, .75, .75, .25};
+    b.higher = {.02, .01, -.02, -.01};
+    auto const original = static_cast<species::Field const&>(b);
+    b.begin(1);
+    b.start(2, 1, 2);
+    b.trial.density = {.3, .7, .7, .3};
+    std::array const inconsistent{1., 2.};
+    auto const apply = [&](auto visit) { visit(b, inconsistent); };
+    EXPECT_THROW(species::advect(2, apply, [](auto) {}), std::runtime_error);
+    EXPECT_EQ(b.density, original.density);
+    EXPECT_EQ(b.higher, original.higher);
 }
 
 TEST(Species, MultipleDonorTraversalsStayPositive) {
@@ -175,6 +343,44 @@ auto wave(std::array<double, 2> const& x) {
 
 Mesh::Layout split() {
     return {{0, {{0, 0}, {4, 8}}}, {1, {{8, 0}, {16, 16}}}};
+}
+
+TEST(Species, QuadraticMixtureSurvivesRefinementAndCoarsening) {
+    Mesh mesh(8, 1);
+    mesh.initialize([](auto const&) { return problems::hydroState(1., 0., 0., 1.); });
+    mesh.initializeSpecies(2, [](auto x, auto f) {
+        double const z = x[0] + 2 * x[1];
+        f[0] = .25 + z * z / 16;
+        f[1] = 1 - f[0];
+    });
+    auto const check = [&] {
+        for (size_t p = 0; p < mesh.size(); ++p) {
+            auto const& [level, box] = mesh.region(p);
+            double const half = .5 / (mesh.baseWidth() << level);
+            size_t const n = box.volume();
+            auto const modes = mesh.speciesModes(p);
+            ASSERT_EQ(modes.size(), 2 * 5 * n);
+            forEach(box, [&](amr::Point cell) {
+                size_t const i = box.flatten(cell);
+                double const z = (cell[0] + 2 * cell[1] + 1.5) * (2 * half);
+                double const mean = .25 + (z * z + 5 * half * half / 3) / 16;
+                EXPECT_NEAR(mesh.species(p)[i], mean, 3.e-15);
+                EXPECT_NEAR(mesh.species(p)[n + i], 1 - mean, 3.e-15);
+                // The graded Legendre order is y, x, P2(y), xy, P2(x).
+                std::array const exact{
+                    z * half / 4, z * half / 8, half * half / 6, half * half / 4, half * half / 24};
+                for (size_t m = 0; m < exact.size(); ++m) {
+                    EXPECT_NEAR(modes[m * n + i], exact[m], 3.e-15);
+                    EXPECT_NEAR(modes[(exact.size() + m) * n + i], -exact[m], 3.e-15);
+                }
+            });
+        }
+    };
+    check();
+    mesh.regrid(split());
+    check();
+    mesh.regrid({{0, amr::Region<2>(8)}});
+    check();
 }
 
 template <typename Model>
@@ -235,18 +441,55 @@ TEST(Species, CheckpointRestoresMixtureAndRejectsCorruptionAtomically) {
     amr::readCheckpoint(restarted, file, 1.);
     for (size_t p = 0; p < mesh.size(); ++p) {
         EXPECT_TRUE(std::ranges::equal(mesh.species(p), restarted.species(p)));
-    }
-    {
-        H5::H5File checkpoint(file, H5F_ACC_RDWR);
-        auto const data = checkpoint.openDataSet("species");
-        std::vector<double> values(mesh.cells() * 3);
-        data.read(values.data(), H5::PredType::NATIVE_DOUBLE);
-        values.back() += .5;
-        data.write(values.data(), H5::PredType::NATIVE_DOUBLE);
+        EXPECT_TRUE(std::ranges::equal(mesh.speciesModes(p), restarted.speciesModes(p)));
     }
     restarted.initializeSpecies(3, [](auto, auto f) { f[1] = 1.; });
+    for (auto const* name : {"species", "species_modes"}) {
+        // Perturb one coefficient, then restore it for the next independent check.
+        auto const replace = [&](double value) {
+            H5::H5File checkpoint(file, H5F_ACC_RDWR);
+            auto const data = checkpoint.openDataSet(name);
+            auto const space = data.getSpace();
+            H5::DataSpace const scalar(H5S_SCALAR);
+            hsize_t const first[] = {0, 0, 0};
+            space.selectElements(H5S_SELECT_SET, 1, first);
+            double prior;
+            data.read(&prior, H5::PredType::NATIVE_DOUBLE, scalar, space);
+            data.write(&value, H5::PredType::NATIVE_DOUBLE, scalar, space);
+            return prior;
+        };
+        double const prior = replace(2.);
+        EXPECT_THROW(amr::readCheckpoint(restarted, file), std::runtime_error) << name;
+        EXPECT_EQ(restarted.species(0)[0], 0.);
+        EXPECT_EQ(restarted.speciesModes(0)[0], 0.);
+        replace(prior);
+    }
+    // A legacy mixture has neither modal field. Its only known composition
+    // is the mean mass fraction, so all gas modes have that same fraction.
+    {
+        H5::H5File checkpoint(file, H5F_ACC_RDWR);
+        checkpoint.unlink("species_modes");
+    }
     EXPECT_THROW(amr::readCheckpoint(restarted, file), std::runtime_error);
-    EXPECT_EQ(restarted.species(0)[0], 0.);
+    {
+        H5::H5File checkpoint(file, H5F_ACC_RDWR);
+        checkpoint.removeAttr("species_mode_count");
+    }
+    amr::readCheckpoint(restarted, file, 1.);
+    for (size_t p = 0; p < mesh.size(); ++p) {
+        auto const& rho = mesh.state(p).getDensity();
+        size_t const n = rho[0].size();
+        EXPECT_TRUE(std::ranges::equal(mesh.species(p), restarted.species(p)));
+        for (int s = 0; s < mesh.speciesCount(); ++s) {
+            for (size_t i = 0; i < n; ++i) {
+                double const fraction = mesh.species(p)[s * n + i] / rho[0][i];
+                for (size_t m = 1; m < rho.size(); ++m) {
+                    size_t const k = (s * (rho.size() - 1) + m - 1) * n + i;
+                    EXPECT_DOUBLE_EQ(restarted.speciesModes(p)[k], fraction * rho[m][i]);
+                }
+            }
+        }
+    }
     std::filesystem::remove(file);
 }
 

@@ -80,8 +80,9 @@ files and checkpoints while retaining the printed diagnostics.
 
 Set `hydro.species` at run time, either on the command line or as `species`
 under `[hydro]` in an INI file. Zero (the default) disables transport. Positive
-counts require one double per species per cell plus scratch space independent
-of the species count. One species follows the total gas density exactly.
+counts store one DG polynomial per species per cell. The stage and flux
+buffers scale with the number of species. A single species follows the gas
+density exactly and needs no separate flux calculations.
 
 ```sh
 ./build/astrotiger --run.problem=sod --hydro.species=4 --run.finalTime=.01 --checkpoint.interval=1
@@ -91,8 +92,9 @@ of the species count. One species follows the total gas density exactly.
 The examples assign species in equal-width bands along x. Cells straddling a
 band boundary use the fractional overlap. To initialize a physical mixture,
 call `initializeSpecies` after fluid initialization and before adapting the
-mesh. The callback receives the cell centre and a zeroed span of mass
-fractions. Entries must be nonnegative and sum to one.
+mesh. The callback receives a physical quadrature point and a zeroed span
+of mass fractions. The solver projects the partial densities at these points
+onto the hydro basis. Entries must be nonnegative and sum to one.
 
 ```cpp
 grid.initializeSpecies(3, [](auto const& x, std::span<double> fractions) {
@@ -102,17 +104,23 @@ grid.initializeSpecies(3, [](auto const& x, std::span<double> fractions) {
 });
 ```
 
-[Transport](include/species.hpp) stores cell means of ρXᵢ (DXᵢ for SRHD).
-It follows the flux consistency principle of
-[Plewa and Müller (1999), §2.3, Eqs. (3)–(9)](https://arxiv.org/pdf/astro-ph/9807241#page=3).
-Each face uses the hydro solver's accepted time-integrated mass flux times
-the upwind cell's mass fractions. This is first-order donor-cell transport,
-so sharp composition interfaces will diffuse. The gas keeps its DG order.
-A transfer is subdivided when it would exhaust a donor. Refinement keeps
-the parent's fractions, coarsening averages partial densities, and coarse
-and fine cells share the fine-face integrals. Noh inflow takes its mixture
-from the adjacent cell. The fractions are passive, with no reactions or
-feedback on pressure, the Helmholtz composition or opacity.
+[Transport](include/species.hpp) evolves ρXᵢ (DXᵢ for SRHD) in the same
+Legendre basis as gas density. The standard quadratic DG solver is third
+order in smooth flow. Each Runge–Kutta stage uses the hydro quadrature and
+the same Butcher coefficients. The [ADER predictor](include/species_ader.hpp)
+uses the gas space-time velocity to advance deviations from a uniform mixture.
+Refinement and coarsening project every partial density. Coarse and fine cells
+share the fine-face time integrals, including during subcycling.
+
+At each face quadrature point the upwind mass fractions partition the gas
+mass flux, following [Plewa and Müller (1999), §2.3](https://arxiv.org/pdf/astro-ph/9807241#page=3).
+If an update would produce a negative mean, the solver limits the correction
+to a positive donor-cell flux with a common factor per face, following
+[Zalesak (1979)](https://doi.org/10.1016/0021-9991(79)90051-2).
+Within a cell it scales deviations from the mean mixture to bound the
+polynomials. Limiting can reduce accuracy near discontinuities. Noh inflow
+takes its mixture from the adjacent cell. The fractions are passive, with
+no reactions or feedback on pressure, the Helmholtz composition or opacity.
 
 The original hydro problems support species on a single host, including
 the existing RK and ADER paths, local patch and octree AMR, subcycling,
@@ -123,7 +131,10 @@ drivers reject the option.
 Silo writes `rho_species_0` through `rho_species_N-1` as zone averages.
 HDF5 checkpoints store `species_count` and a `species` dataset with species
 first, followed by the uniform grid axes or the concatenated AMR cells.
-Restart with the same count. Older checkpoints work with transport disabled.
+The nonconstant coefficients are in `species_modes`, with an extra mode
+axis after species. Restart with the same count. Legacy means-only mixtures
+restart with cellwise constant mass fractions. Files without composition
+still work with transport disabled.
 Run `python3 benchmark/check_species.py build/astrotiger` with h5py and NumPy
 for the end-to-end conservation, output and restart checks.
 
@@ -136,7 +147,8 @@ units and example commands. Run `--run.listProblems` for all names and defaults.
 Each radiation case has `_m1`, `_m2` and `_m3` variants. The new uniform hydro
 and Euler–Poisson cases write CSV profiles and use finite volumes. The MHD
 cases use the existing DG driver, including patch refinement in two dimensions.
-Isolated gas evolution requires the James boundary solver and FFTW3.
+Isolated gas evolution uses James boundaries with FFTW3 by default.
+Set `--gravity.solver=fmm` to use the free-space kernel without FFTW3.
 The [Queen Bee study](benchmark/literature_suite/README.md) includes all 61 runs,
 mesh choices, plotting scripts and M1, M2 and M3 comparisons.
 
@@ -184,15 +196,17 @@ ctest --test-dir build -R Volume --output-on-failure
 | `alfven_wave` | 32² | 3 | 1/√2 | Silo snapshots |
 | `orszag_tang` | 64² | 2 | 0.5 | Silo snapshots |
 | `radiation_front` | 256 | 1 | 0.15 | Final CSV profile |
-| `marshak`, `marshak_m2`, `marshak_m3` | 256 | 1 | 1 | Final CSV including material energy |
+| `marshak`, `marshak_m2`, `marshak_m3`, `marshak_m4` | 256 | 1 | 1 | Final CSV including material energy |
 | [OctoTiger M1, M2 and M3 suite](benchmark/radiation_campaign.md) | Various | 1 | By problem | Gaussian diffusion, streaming wave and front, thermal and equilibrium spheres, shocks and radiating blast |
 | `gaussian_pulse` (also `gaussian`) | 256 | 3 | 0.2 | Final CSV profile with exact P1 cell averages |
 | `gaussian_pulse_m1` | 256 | 3 | 0.2 | Final CSV profile with P1 comparison |
 | `gaussian_pulse_m2` | 256 | 3 | 0.2 | Final CSV including Pxx and P1 comparison |
 | `gaussian_pulse_m3` | 256 | 3 | 0.2 | Final CSV including Pxx, Qxxx and P1 comparison |
+| `gaussian_pulse_m4` | 256 | 3 | 0.2 | Final CSV including Pxx, Qxxx, Rxxxx and P1 comparison |
 | `radiation_m1` | 64 | 1 | 0.05 | Final CSV including pressure and gas energy and momentum |
 | `radiation_m2` | 64 | 3 | 0.05 | Final CSV including pressure and gas energy and momentum |
 | `radiation_m3` | 64 | 3 | 0.05 | Final CSV including Pxx, Qxxx and gas energy and momentum |
+| `radiation_m4` | 64 | 3 | 0.05 | Final CSV including Pxx, Qxxx, Rxxxx and gas energy and momentum |
 | `radiation_diffusion` | 16³ | 3 | 0.05 | Silo snapshots at cell optical depth 10⁴ |
 | `mms_hydro`, `mms_radiation`, `mms_coupled` | 16³ | 3 | 0.05 | Aggregate relative L2 error |
 
@@ -218,25 +232,58 @@ each request once, before the numerical loop.
 
 ### Newtonian gravity
 
-`--run.problem=gravity` solves a static 3-D problem on a uniform cube. The default
-uses isolated multipole boundaries and a second-order stencil. The two
-isolated methods use the same interior solver. Each accepts `--grid.order=2` or
-`--grid.order=4` independently of the harmonic degree.
+`--run.problem=gravity` defaults to 3D multigrid on a uniform cube with
+isolated multipole boundaries and a second-order stencil. Select the fast
+multipole method (FMM) with `--gravity.solver=fmm`. Both solvers accept
+`--run.mode=multipole`, `james` or `periodic` and `--grid.order=2` or `4`.
+For a square mesh add `--gravity.dimensions=2` to an FMM run.
 
 ```sh
 ./build/astrotiger --run.problem=gravity --run.mode=multipole --gravity.multipoleDegree=8 --grid.order=4 --grid.cellsPerAxis=64
 ./build/astrotiger --run.problem=gravity --run.mode=james --grid.order=4 --grid.cellsPerAxis=64
 ./build/astrotiger --run.problem=gravity --run.mode=periodic --grid.order=2 --grid.cellsPerAxis=64
+./build/astrotiger --run.problem=gravity --gravity.solver=fmm --run.mode=periodic --grid.order=4
+./build/astrotiger --run.problem=gravity --gravity.solver=fmm --gravity.dimensions=2 --run.mode=james
 ```
 
 The driver uses `--grid.boxLength` for box length and `--initial.totalMass` for the mass
 in code units. Choose a power of two for `--grid.cellsPerAxis` (at least 4).
-Both isolated cases use a smooth, compact spherical density proportional
-to `(1 - r²/R²)^6` inside R = 3L/8. The periodic example uses an oblique
-cosine wave on a uniform background. Each prints the multigrid residuals
-and relative L2 errors in potential and acceleration against the analytic
-solution over the **whole cube**. `--output.enabled=false` skips the cell-centered
-`gravity_<mode>.csv` with columns `x,y,z,rho,phi,gx,gy,gz`.
+The isolated example uses a sphere or disk with density proportional to
+`(1 - r²/R²)^6` inside R = 3L/8. The periodic example uses an oblique
+cosine wave on a uniform background. Both print whole-domain relative L2
+errors in potential and acceleration. Multigrid also prints its residuals.
+`--output.enabled=false` skips the cell-centered `gravity_<mode>.csv` with
+columns `x,y,z,rho,phi,gx,gy,gz` (omit `z,gz` in 2D).
+
+#### Fast multipole gravity
+
+The [CPU FMM](src/gravity_fmm.cpp) computes a cell-centered volume potential
+for ∇²Φ = 4πGρ. Both isolated labels select the same free-space sum.
+The FMM needs neither James screening nor a single exterior expansion sphere.
+The 3D kernel is −G/r. In 2D the source is invariant along the third axis,
+mass is per unit depth and the kernel is 2G log(r/L), fixing the isolated
+potential reference at one box length. For periodic data the solver removes
+the mean density, applies an Ewald lattice correction and sets the mean
+potential to zero. `grid.order` selects the centered gradient and ghost depth.
+The [method notes](benchmark/gravity_fmm.md) describe quadrature, truncation
+and validation.
+
+```cpp
+gravity::Solver solver(width, length, {.boundary = gravity::Boundary::periodic,
+    .order = 4, .method = gravity::Method::fmm, .dimensions = 2});
+solver.solve(density);    // width² values indexed by i * width + j
+double const phi = solver.potential(i, j);
+auto const g = solver.acceleration(i, j);    // {gx, gy, 0}
+```
+
+Omit `.dimensions` for the existing 3D layout. The 3D option also works with
+the literature gravity problems, Euler–Poisson runs, dark matter and local
+AMR self-gravity. On restart select the same solver as the saved run.
+Older checkpoints use multigrid. Distributed AMR, Hermite derivative planes
+and fixed V-cycles require multigrid. The 2D command-line option applies to
+the static gravity problem.
+
+#### Multigrid gravity
 
 To use the [gravity library](include/gravity.hpp) with a 3-D
 `HyperSubgrid`, construct a solver once per mesh. The density means are
@@ -385,7 +432,8 @@ displacement $x/L=q-0.05\sin(2\pi q)/(2\pi)$ in one direction, where $q$ is
 the initial fractional coordinate. This mode defaults to $32^3$ particles
 and requires a cube count. Both examples have total mass 0.001 by default.
 The mesh width must be a power of two of at least four. `grid.order` selects
-the second- or fourth-order Poisson and gradient stencils.
+the second- or fourth-order gradient and, for multigrid, the matching
+Poisson stencil.
 
 ```sh
 ./build/astrotiger --run.problem=dark_matter --grid.cellsPerAxis=32 \
@@ -427,8 +475,10 @@ In stationary periodic Euler–Poisson runs, the
 [gravitational work](benchmark/amr_gravity.md#conservative-gravitational-work)
 balances gas energy, particle kinetic energy and gravitational binding
 energy at every synchronization and regrid. This applies to RK and ADER
-on uniform and mixed-level grids. The correction changes the gas energy
-mean in proportion to the thermal energy available in each cell.
+on uniform and mixed-level grids. Each accepted face mass transfer does
+work against the time-centered potential drop. Regridding transfers
+binding energy with the mass. A cold cell can draw heat only through
+its own faces.
 
 The [background expansion](#uniform-time-dependent-scale-of-the-3d-mesh) is
 prescribed separately from the deposited density. For particles representing
@@ -475,9 +525,10 @@ use `--run.problem=dark_matter` and can include expansion.
 Each locality advances the particles in its AMR leaves. After each accepted
 drift, particles crossing a partition boundary move to the new patch owner
 before the second kick. Regrids and restarts redistribute by position,
-preserving checkpoint order. The periodic Poisson grid and synchronized
-checkpoint remain on locality zero. The solver combines gas and particle
-densities and computes one force and torque correction for both species.
+preserving checkpoint order. HPX localities share the periodic multigrid
+solve in slabs of the auxiliary grid. Locality zero reuses one full grid
+for the combined gas and particle density and the returned potential. It
+computes the joint force and torque correction and assembles checkpoints.
 All owners share a particle timestep bound. The [communication
 details](benchmark/amr_gravity.md#gas-and-particle-batches) describe the
 remaining memory cost on locality zero and how to check migration.
@@ -790,12 +841,14 @@ An unsuffixed benchmark name selects M1.
 ./build/astrotiger --run.problem=gaussian_pulse_m2 --grid.order=4
 ./build/astrotiger --run.problem=gaussian_pulse_m3 --grid.order=4
 ./build/astrotiger --run.problem=radiation_m3 --radiation.clightRsla=4
+./build/astrotiger --run.problem=gaussian_pulse_m4 --grid.order=4
+./build/astrotiger --run.problem=radiation_m4 --radiation.clightRsla=4
 ```
 
 The `radiation_m*` cases perform periodic radiation transport and local
 implicit exchange with moving material. The gray M1 case uses backward Euler.
-M2 and M3 use the same DG and IMEX orders as the scattering pulse, with
-backward Euler at order 1. All three hold density fixed and omit hydrodynamic fluxes.
+M2 through M4 use the same DG and IMEX orders as the scattering pulse, with
+backward Euler at order 1. All four hold density fixed and omit hydrodynamic fluxes.
 A 25% cosine perturbation in radiation energy
 relaxes against gas initially moving at 0.01 c, with absorption 10 and
 extinction 40 per unit length. These runs check total energy and longitudinal
@@ -814,7 +867,8 @@ times compete. The standalone convergence and diffusion benchmarks use full c.
 #### Frequency groups
 
 Use `radiation_m1`, `radiation_m2` or `radiation_m3` with the same group
-options. For example, this run has three bands, from zero to 2, 2 to 5,
+options. Grouped `radiation_m4` supports full relativistic exchange with
+or without pair reactions. For example, this run has three bands, from zero to 2, 2 to 5,
 and 5 to infinity in units of `hν/(k_B T_ref)`.
 
 ```sh
@@ -841,9 +895,10 @@ and 5 to infinity in units of `hν/(k_B T_ref)`.
   supply just `--radiation.absorption=10`. Omitting all three options keeps
   the original gray solver and CSV format. Other problem drivers reject
   these options. The same keys work in the INI file.
-- All three grouped models accept `grid.order` from 1 through 4. The CSV
+- All four grouped models accept `grid.order` from 1 through 4. The CSV
   retains summed moments and the single gas state, then appends `E_g0`,
-  `F_g0`, `Pxx_g0` (also `Qxxx_g0` for M3), and so on. As in the gray
+  `F_g0`, `Pxx_g0` (also `Qxxx_g0` for M3 and M4 and `Rxxxx_g0` for M4),
+  and so on. As in the gray
   driver, F denotes the longitudinal flux divided by c. For M1 the total
   pressure is the sum of the individual closures.
 
@@ -1060,7 +1115,7 @@ thermal electrons, the fractional energy gain per Thomson depth approaches
 
 ##### Fully relativistic, angle-dependent Comptonization
 
-Select `radiation.compton=full` in any grouped M1, M2 or M3 exchange
+Select `radiation.compton=full` in any grouped M1 through M4 exchange
 problem. For example, this runs a slab moving at 0.85c along the x axis.
 
 ```sh
@@ -1096,7 +1151,8 @@ solid angle `dΩ/D_n²` and integrated intensity `D_n⁴ I_g` on the shifted
 edges. Lab and aberrated fluid quadratures share the integral with
 [balance weights](https://graphics.stanford.edu/courses/cs348b-03/papers/veach-chapter9.pdf).
 Each sphere uses eight Gauss–Lobatto cosines with azimuthal averaging
-in an axial slab, or a 26-point degree-seven Lebedev rule in 3D.
+in an axial slab. The [3D Lebedev rules](https://people.math.sc.edu/Burkardt/f77_src/sphere_lebedev_rule/sphere_lebedev_rule.html)
+use 26 points of degree seven through M3 and 38 points of degree nine for M4.
 
 For the angle-dependent thermal redistribution problem discussed by
 [Madej et al. (2017), §2](https://arxiv.org/abs/1602.05088), the code
@@ -1118,10 +1174,10 @@ Linear deposition between fixed lab representatives conserves photon
 count and interpolates scattered energy. The outer representatives collect
 the two tails. The code enforces detailed balance and includes stimulated
 scattering for every directional pair, including pairs in the same group.
-It projects the gain on E, H, P and Q as appropriate before solving the
+It projects the gain onto all retained angular moments before solving the
 implicit stage. At fixed angular shapes a dense G-by-G solve updates
 `E_g/s_g`. Gas recovery and angular reconstruction iterate together.
-With pure scattering, `Σ E_g/s_g` is conserved. The rest-frame equilibrium
+With scattering alone, `Σ E_g/s_g` is conserved. The rest-frame equilibrium
 checks cover Planck and Bose–Einstein spectra. A boosted band-integrated
 Planck function need not lie exactly in the finite angular closure.
 
@@ -1145,7 +1201,7 @@ Resolve both spectral tails and any angular peaks. The quadrature and
 finite moment order limit accuracy for narrow beams and strong boosts.
 A moment set outside the resolved positive angular cone raises an error.
 The model assumes unpolarized radiation, a single gas/electron temperature,
-and thermal electrons. It excludes pair processes and nonthermal particles.
+and thermal electrons. Pair reactions are optional. Nonthermal particles are excluded.
 
 Run `python3 benchmark/multigroup.py ./build/astrotiger` for the
 [profile checks](benchmark/multigroup.py). These compare single-band and
@@ -1155,6 +1211,81 @@ Doppler shift against a scattering-only control. They also compare thermal
 and elastic spectra at fixed initial temperature for all three closures.
 A boosted slab at 0.8c checks the photon sum against transparent transport
 and the total four-momentum against the initial SRHD values.
+
+#### Electron–positron production and annihilation
+
+Set `radiation.pairs=true` in any grouped M1 through M4 exchange run.
+This activates `radiation.compton=full` unless explicitly set. Other
+Compton selectors are incompatible. The initial abundance
+`radiation.pairFraction` defaults to zero. For example, the following
+boosted M4 slab starts with one positron per 500 net electrons.
+
+```sh
+./build/astrotiger --run.problem=radiation_m4 --grid.order=2 \
+  --radiation.groupEdges=0.5,1,2,4,8 --radiation.pairs=true \
+  --radiation.pairFraction=0.002 --radiation.gasTemperature=5e9 \
+  --radiation.gasBeta=0.6 --radiation.absorption=0 --radiation.scattering=30 \
+  --radiation.clightRsla=2 --run.finalTime=0.0005
+```
+
+The CSV field `pair_fraction` is the cell average of
+`z = n₊/(n₋ − n₊)`. Charge neutrality fixes one net electron per singly
+charged background ion. As elsewhere in the slab, μ specifies the initial
+pair-free gas particle mass in atomic mass units. The proper net electron
+density is `n₀ = D/(2 μ mᵤ W)`. Thus `n₊ = z n₀` and `n₋ = (1+z) n₀`.
+All three reactions use the same scattering scale `χ = σ_T n₀`, the
+input Thomson opacity per proper length. Compton scattering sees
+`χ (1+2z)`. The slab lets χ set the optical length independently of D.
+
+The [pair kernel](src/photon_pairs.hpp) treats two-photon reactions.
+
+- **Creation** uses the unpolarized Breit–Wheeler cross section at the
+  lab representatives `ε = hν/(mₑ c²)`. A photon moving along **a** sees
+  a partner along **b** with relative flux factor `q = 1 − a·b`. The
+  threshold is `s = ε₁ ε₂ q/2 > 1`. In a slab the code integrates the
+  allowed relative azimuth, including collisions within a single ring and
+  group. See [Poutanen & Svensson (1996), Appendix A.5](https://arxiv.org/abs/astro-ph/9605073).
+- **Annihilation** uses the inverse cross section in the thermal line
+  integral of [Svensson, Larsson & Poutanen (1996), Eq. 1](https://arxiv.org/abs/astro-ph/9607069).
+  With fluid photon energy x and `θ = k_B T/(mₑ c²)`, the substitutions
+  `s = 1 + x θ u²` and `t = (x−1)/√(x θ)` resolve the threshold and
+  the cold 511 keV line without exponentially small normalizations.
+  Emission is isotropic in the fluid frame. The solver boosts each ray
+  and integrates its photon count with linear weights between lab
+  representatives. The cold event rate tends to `(3/8) σ_T c n₊ n₋`.
+
+For direct use, pass a pointer to z after the slab argument to
+`MultigroupExchange::solve` or `stageRate`. The former returns the updated
+abundance, the latter its stage derivative. A null pointer disables pairs.
+Let `b = mₑ/(2 μ mᵤ)`. At fixed collision partners, one additional unknown
+`2 b z` couples to all photon counts in the implicit solve. Gas momentum
+and energy absorb the opposite radiation four-momentum. The conserved
+gas energy still subtracts only `D c²`, so it includes pair rest energy.
+[SRHD recovery](include/compton_gas.hpp) uses total lab rest density
+`D (1+2 b z)` and a common ideal-gas pressure for `2 n₀ (1+z)` particles.
+The DG scheme carries z through the same implicit stages and step retries.
+With true absorption off, the following additional sum is conserved locally
+by exchange and globally by periodic transport.
+
+```text
+2 b z + R Σ_g E_g / (D c² ε_g)
+```
+
+This is a single-temperature, constant-γ material model with instantaneous
+thermalization. The inverse line assumes nondegenerate leptons and
+spontaneous emission. It omits induced annihilation, pair production on ions
+or leptons, and three-photon channels. The continuum line and discrete
+absorption kernel do not impose exact finite-grid thermal equilibrium.
+Resolve the threshold and the Doppler-broadened line. The two outer
+representatives collect out-of-range photons, which can bias heat exchange
+even when discrete counts and energy are conserved. An entirely
+subthreshold spectrum cannot create pairs.
+
+[Source tests](tests/test_pairs.cpp) cover the beam threshold, absolute
+rates, cold line, boosts, four-momentum, counts, invalid material states
+and all retained angular components. The [profile script](benchmark/multigroup.py)
+checks a pair-free start and a seeded plasma against transparent transport
+for every rank.
 
 #### Streaming and Marshak waves
 
@@ -1181,7 +1312,7 @@ The initial mode amplitude multiplies
 `exp(-at) k sin(ωt)/(3ω)` for the corresponding sine mode of flux.
 The mean energy is constant. The [reference](src/gaussian_pulse.cpp)
 averages each mode over the cell with a sinc factor. The printed norms are
-absolute L2 differences of cell averages at radiation time t/R. For M1, M2 and M3 these differences
+absolute L2 differences of cell averages at radiation time t/R. For M1 through M4 these differences
 also include the effect of changing closure. The M1 pulse uses the
 [whole-cell M1 limiter](#whole-cell-m1-realizability). The linear P1
 reference retains its original transport scheme.
@@ -1272,11 +1403,12 @@ commands, work distribution and traffic counters.
 | Helmholtz EOS | Periodic Newtonian square or cube, build with `ASTROTIGER_HELMHOLTZ=ON` | RK |
 | [Ideal MHD](benchmark/amr_mhd_ader.md) | Periodic CT or GLM problems | RK or ADER |
 | [Self-gravity](benchmark/amr_gravity.md) | Stationary periodic 3D Euler with an auxiliary Poisson grid | RK or ADER with split gravity |
-| [Radiation](benchmark/amr_radiation.md) | 1D front and periodic 3D M1/M2/M3 transport tests | Finite volume |
+| [Radiation](benchmark/amr_radiation.md) | 1D front and periodic 3D M1 through M4 transport tests | Finite volume |
 
 Each row supports multiple HPX localities with synchronized or subcycled
-steps. Hydro and radiation advance on the patch owners. The gravity solve
-runs on locality zero and returns accelerations to those owners.
+steps. Hydro and radiation advance on the patch owners. The periodic
+Poisson solver distributes the V-cycle independently of patch ownership,
+so a locality with no hydro patches can still own Poisson cells.
 [Distributed MHD](benchmark/amr_mhd_distributed.md) sends patch interiors
 to the owners each stage and synchronizes shared interfaces on locality zero.
 Physical boundary examples, coupled radiation hydrodynamics, multigroup
@@ -1578,6 +1710,72 @@ widths through 64 and requires distinct minimum and maximum widths for `--check`
 See the [hydro benchmarks](benchmark/hydro_comparison.md) for the historical
 integrator comparison and its original run settings.
 
+## Vacuum spacetime evolution with FO-CCZ4
+
+`gauge_wave` evolves a periodic wave of amplitude 0.1 on a unit interval. It uses
+harmonic slicing, zero shift and no damping, as in
+[Dumbser et al. (2018), Sec. IV B](https://arxiv.org/pdf/1707.09910#page=14).
+The exact solution has squared lapse and physical longitudinal metric
+$\alpha^2=\gamma_{xx}=1-0.1\sin(2\pi(x-t))$. The default end time is one period.
+
+```sh
+cmake --build build --target astrotiger fo_ccz4_tests
+ctest --test-dir build -R '^(FoCcz4|Problems.GaugeWave)' --output-on-failure
+./build/astrotiger --run.problem=gauge_wave --grid.cellsPerAxis=32 --grid.order=3
+```
+
+Each cell has `grid.order` Lobatto points (2, 3 or 4). This problem always
+uses ADER-DG. It prints quadrature-weighted L2 errors for the lapse and the
+combined 58 fields, and L2 norms of the Hamiltonian and momentum constraints
+from element-interior derivatives. Unless `--output.enabled=false`, it writes
+the final nodal solution and exact reference values to `gauge_wave.csv`.
+Each intercell endpoint appears twice, once for each DG trace.
+
+The `fo_ccz4` library implements the vacuum system in
+[Eqs. (12a–m) and (13–28)](https://arxiv.org/pdf/1707.09910#page=4) in geometric
+units. `include/fo_ccz4.hpp` defines the packed symmetric tensors, logarithmic
+lapse and conformal factor, auxiliary fields, local right-hand side and
+constraint diagnostics. A gradient has the physical derivative direction
+first. `fromAdm` converts a physical spatial metric and extrinsic curvature,
+lapse, shift and spatial derivatives of the metric, lapse and shift into
+all 58 fields with zero Z4 vector and zero initial shift driver. The supplied
+ADM data must already satisfy the Einstein constraints.
+`rhs` returns the source minus the nonconservative product.
+`normalProduct` returns the positive principal matrix applied to a jump.
+
+`fo_ccz4::Dg<dimensions, order>` in `include/fo_ccz4_dg.hpp` advances all
+three-dimensional tensor components on a uniform periodic unit box with
+one, two or three varying coordinates. Provide initial data, including the
+first spatial derivatives of the metric and gauge, through `initialize`.
+The local space-time predictor uses Gauss time nodes. Interface fluctuations
+use midpoint quadrature on a straight state path and the symmetric-speed
+HLLEM viscosity of Eqs. (35–40). The 11 local fields receive no numerical
+viscosity. The solver enforces unit conformal determinant and removes the
+traces of the conformal extrinsic curvature and each metric derivative at
+initialization and after each complete step. It streams face histories and
+stores a single spatial solution.
+
+`Parameters` defaults to harmonic slicing and a constant frozen shift
+(initialize B and the shift driver to zero). Set `harmonic=false` and
+`frozenShift=false` for 1+log slicing and the advective Gamma driver. The
+default driver parameter is 1 to avoid the flat-space degeneracy at 3/4
+described in Appendix A. The reference K is constant and the paper's
+parameter c is fixed at 1. Validate custom parameters once before calling
+the pointwise kernels directly. The DG constructor does this automatically.
+`stableStep` bounds the hyperbolic CFL step. Strong damping can require
+a smaller step. This CPU solver targets smooth vacuum data. Matter coupling,
+puncture limiting, AMR and nonperiodic boundaries are outside this solver.
+
+The one-period gauge wave gave these combined field errors on MrCharlie
+(Release, amplitude 0.1, CFL 0.5). Columns are the number of nodes per cell.
+
+| Cells | 2 | 3 | 4 |
+| ---: | ---: | ---: | ---: |
+| 8 | 2.0630e-1 | 5.8162e-3 | 3.2236e-4 |
+| 16 | 6.4288e-2 | 7.0512e-4 | 1.8859e-5 |
+| 32 | 1.7224e-2 | 8.6879e-5 | 1.1512e-6 |
+| 64 | 4.3769e-3 | 1.0826e-5 | 7.1476e-8 |
+
 ## Visualization and restart
 
 The Newtonian Sod driver writes `X.<cycle>.silo` initially and after each
@@ -1842,6 +2040,66 @@ compare both counterstreaming beams with their exact translations and
 integrate the squared error of all sixteen reconstructed fields using
 five Gauss points per cell.
 
+## Gray M4 transport
+
+[`radiation::M4`](include/m4_closure.hpp) evolves 25 independent moments.
+The first 16 match M3. The remaining nine are
+`Rxxxx, Rxxxy, Rxxxz, Rxxyy, Rxxyz, Rxyyy, Rxyyz, Ryyyy, Ryyyz`.
+The Q flux uses the evolved R, and the R flux uses the fifth moment S.
+The identities `Rijkk = Pij` and `Sijkll = Qijk` recover all components
+with two or more z indices. Call `closeM4(u)` once per state and pass
+the result to `m4Flux(u, s, d)` in each direction.
+
+The [entropy solver](src/gray_entropy.hpp) follows
+[Monreal and Frank, equations 14–15](https://arxiv.org/pdf/0812.3063#page=6).
+It fits the frequency-integrated intensity proportional to
+`(α·m)⁻⁴`, with a quartic angular polynomial positive at every ordinate.
+The Newton matrix uses the same polar and azimuthal rule as the moments.
+Tracing the 36 degree-seven and 45 degree-eight sums supplies all lower
+powers. Set `-DASTROTIGER_M4_LATITUDES=N` for even N ≥ 6, default 64
+with 2N azimuths. Vacuum and consistent one- and two-beam states have
+analytic fluxes. A finite grid can miss narrow distributions, in which
+case the solver reports a domain error.
+
+The [axial solver](src/m4_slab.cpp) fits five multipliers to
+`u = (E, Hx, Pxx, Qxxx, Rxxxx)`. For continuous support on [−1,1],
+[Schneider, Lemma 3.4](https://arxiv.org/pdf/1602.02590#page=4)
+requires both matrices below to be positive semidefinite, with indices
+starting at zero.
+
+```text
+Aij = u[i+j]                  0 ≤ i,j ≤ 2
+Bij = u[i+j] − u[i+j+2]      0 ≤ i,j ≤ 1
+```
+
+Singular limits give one or two rings, or a ring and the two poles.
+Interior states also need support on the discrete polar grid, tested
+using the adjacent-node facets of
+[Alldredge and Schneider, Appendix A](https://arxiv.org/pdf/1501.03660#page=24).
+Transverse slab data use all 25 constraints in x-polar coordinates.
+For nonaxial controls, a strictly positive P4 reconstruction certifies
+near-isotropic states using the [spherical harmonic addition theorem](https://mathworld.wolfram.com/SphericalHarmonicAdditionTheorem.html).
+Otherwise the limiter checks joint realizability with a positive fit
+or an analytic beam solution.
+
+[`M4State`](include/m4_state.hpp) stores nine independent S components
+for the slab DG flux and eleven in multiple dimensions.
+[`M4Exchange`](include/m4_exchange.hpp) uses the same IMEX stages and
+reduced-speed conservation weights as M3. Stationary scattering relaxes
+Rxxxx and Ryyyy to E/5 and Rxxyy to E/15. The remaining independent R
+components decay to zero. [Periodic finite-volume transport](include/m4_transport.hpp)
+uses the same isotropic target.
+
+The CPU drivers `gaussian_pulse_m4` and `radiation_m4` support orders
+1–4. The profiles include Rxxxx. First-order cases include `marshak_m4`,
+`crossing_beams_m4`, `single_shadow_m4`, `double_shadow_m4` and
+`line_source_m4`. The periodic cases `streaming_front_m4`,
+`streaming_wave_m4` and `gaussian_diffusion_m4` also support patch AMR.
+The [closure tests](tests/test_m4_closure.cpp) compare all three fluxes
+against independently integrated quartic photon intensities. The
+[DG tests](tests/test_dg_m4.cpp) measure convergence of all 25 fields
+for counterstreaming beams.
+
 ## Optically thick radiation diffusion
 
 For cell optical depth `tau = chi * dx`, the M1 HLL and LLF solvers multiply the
@@ -2055,6 +2313,22 @@ The [exchange tests](tests/test_m3_exchange.cpp) compare all sixteen
 rates against direct angular integration, check boosted blackbody
 equilibrium and verify conservation with reduced light speed.
 
+For M4 the [fourth-moment rate](src/moment_exchange.hpp) follows by
+integrating the same collision operator against four direction cosines.
+With `t = β²` and `b = (5a − 4)/t`, the rate divided by 𝑐̂ is
+
+```text
+R    L [A U − χ(R − S·β)]
+U = c₄ ββββ + d sym(ββδ) + e sym(δδ)
+c₄ = (7b − 5a)/(2t),    d = (a − t c₄)/7,    e = ((1 − t a)/3 − t d)/5
+```
+
+Here `sym` sums the six and three distinct permutations respectively.
+The small-speed series gives `c₄ → 8/21`. Tracing U recovers D.
+The [M4 exchange tests](tests/test_m4_exchange.cpp) check all 25 rates
+against angular integration, moving equilibrium and the implicit stage
+equations with gas energy and momentum conservation.
+
 Pass `kappa, chi` directly for fixed coefficients, or use the
 [opacity models](include/opacities.hpp) adapted from
 [OctoTiger](https://github.com/STEllAR-GROUP/octotiger/blob/5a919c966e6a9e9f2bb7fa12b9386045d795858a/octotiger/radiation/opacities.hpp).
@@ -2234,9 +2508,10 @@ require only element alignment.
   M2 and M3 pack the fields of one cell. Extreme beams use the overflow-safe
   scaling rule from `std::midpoint` before adding or subtracting.
 * Gray and multigroup material exchange pack the fields within each band
-  for unit conversions, convergence checks and rate updates. The four-field
-  M1 convergence check uses a field loop so GCC can vectorize across bands
-  when checking many independent states. M2 normalization and stiff rates
+  for unit conversions, convergence checks and rate updates. With AVX-512VL,
+  GCC checks the four M1 fields in a single 256-bit pack and can broadcast
+  the energy during the tolerance multiply. The portable field loop lets
+  the compiler vectorize across bands. M2 normalization and stiff rates
   use ordinary loops so the compiler can choose the division width.
   When GCC knows the mode at compile time, masked M2 updates use
   native packs (eight fields and a scalar tail on MrCharlie). When the
@@ -2244,7 +2519,7 @@ require only element alignment.
   GCC from hoisting a 512-bit broadcast into the stiff-rate loop. Both
   paths preserve the original bits of stationary fields. Energy and
   momentum sums keep their original frequency order.
-* Gray M2 and M3 closures pack azimuths or polar nodes. The pack width
+* Gray M2 through M4 closures pack azimuths or polar nodes. The pack width
   divides the quadrature row length, including for custom angular orders.
   Multidimensional M3 also checks the sufficient positivity bound for
   near-isotropic states across cells, with individual checks for other states.
@@ -2677,6 +2952,136 @@ quadrature. With `new tensor`, the benchmark also times both collocation
 rules, including the projected weak derivative on each axis.
 The final optional argument selects `total` (default) or `tensor`.
 
+### Modal lift on the upper face of the last axis, 2026-12-26
+
+In the total-degree layout, separate-output lift on face 5 at degree one
+fell from **0.3030 to 0.1730 ns/cell** on MrCharlie, a 42.90% reduction.
+It improved in all 12 paired runs. The old median tied the
+[earlier GCC 13.3 generated result](benchmark/results/dg_lift_stride_medians_mrcharlie.csv).
+The revised median is below it.
+
+| Face | Previous ns/cell | Revised ns/cell | Change | Faster pairs |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.2600 | 0.2170 | −16.54% | 12/12 |
+| 1 | 0.3030 | 0.2170 | −28.38% | 10/12 |
+| 2 | 0.2170 | 0.1730 | −20.28% | 11/12 |
+| 3 | 0.1730 | 0.2170 | +25.43% | 0/12 |
+| 4 | 0.2600 | 0.2170 | −16.54% | 9/12 |
+| 5 | 0.3030 | 0.1730 | −42.90% | 12/12 |
+
+Lift now checks `face == 2 * D - 1` before dispatching the other
+faces. In 3D this reduces the number of source-level comparisons for
+face 5 from three to one. Faces 0 and 4 take one extra comparison each,
+and face 3 takes two extra comparisons.
+Both layouts and all polynomial degrees share one calculation. The
+factor for each normal mode, the reverse traversal of face entries and
+the copy before the first store are unchanged. No buffer was added.
+
+This follows the direction-based face operations in
+[Kronbichler and Kormann](https://arxiv.org/abs/1711.03590)
+and the runtime-to-compile-time dispatch pattern in
+[Boost.Mp11](https://www.boost.org/doc/libs/latest/libs/mp11/doc/html/mp11.html#mp_with_index).
+We selected the comparison order by measuring six alternatives on MrCharlie.
+
+#### Comparison with the generated kernels
+
+The new lift retained **200/200** wins, including all 96 trace and lift
+cases. The closest was degree-one in-place Legendre to Bernstein,
+0.9765 vs 1.0115 ns/cell (3.46% faster). The closest separate result
+was degree-one trace on face 2, 0.2845 vs 0.3240 ns/cell (12.19% faster).
+
+| Degree | [Separate wins](benchmark/results/dg_face_lift_separate_mrcharlie.csv) | [In-place wins](benchmark/results/dg_face_lift_in_place_mrcharlie.csv) | Total |
+| ---: | ---: | ---: | ---: |
+| 0 | 21/21 | 20/20 | 41/41 |
+| 1 | 27/27 | 26/26 | 53/53 |
+| 2 | 27/27 | 26/26 | 53/53 |
+| 3 | 27/27 | 26/26 | 53/53 |
+
+The revised medians also beat **all 200** stored generated medians
+from each of the two earlier studies, the
+[upper tensor trace comparison](benchmark/results/dg_upper_trace_medians_mrcharlie.csv)
+and the [fixed-stride lift comparison](benchmark/results/dg_lift_stride_medians_mrcharlie.csv).
+These historical checks used the stored values. The fresh comparison
+above measured all three executables together.
+
+The face 5 results below use the full sweep. Only total-degree operators
+have generated equivalents. All timings are ns/cell with separate output.
+
+| Degree | Total lift generated | Total lift previous | Total lift revised | Change vs previous | Tensor trace previous | Tensor trace revised | Change vs previous |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.2030 | 0.1010 | 0.0880 | −12.87% | 0.0410 | 0.0410 | 0.00% |
+| 1 | 0.3540 | 0.3030 | 0.1730 | −42.90% | 0.2470 | 0.2600 | +5.26% |
+| 2 | 0.7510 | 0.6140 | 0.6500 | +5.86% | 0.7800 | 1.0850 | +39.10% |
+| 3 | 1.4205 | 0.8670 | 1.1700 | +34.95% | 2.0800 | 2.0800 | 0.00% |
+
+#### Changes from the previous templates
+
+The [624 medians](benchmark/results/dg_face_lift_medians_mrcharlie.csv)
+include timing shifts in kernels whose source did not change, including
+trace. Small changes in either direction can reflect binary layout or
+measurement variability. The counts use strict comparisons of the
+recorded medians.
+
+| Cases | Faster | Tied | Slower | Slower by over 5% |
+| --- | ---: | ---: | ---: | ---: |
+| 200 with generated equivalents | 71 | 30 | 99 | 12 |
+| 16 additional total-degree cases | 8 | 2 | 6 | 0 |
+| 408 tensor cases | 167 | 63 | 178 | 31 |
+
+The following 12 cases with generated equivalents slowed by more than
+5% relative to the previous templates. Times are ns/cell.
+
+| Output | Degree | Operator | Generated | Previous | Revised | Increase |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Separate | 0 | Lift, face 1 | 0.2030 | 0.0810 | 0.0880 | 8.64% |
+| Separate | 0 | Lift, face 2 | 0.2030 | 0.0810 | 0.0875 | 8.02% |
+| In-place | 1 | Lift, face 1 | 0.7425 | 0.4660 | 0.4905 | 5.26% |
+| Separate | 1 | Lift, face 3 | 0.3685 | 0.1730 | 0.2170 | 25.43% |
+| Separate | 1 | Gauss synthesis | 3.7670 | 0.6155 | 0.6505 | 5.69% |
+| Separate | 1 | Taylor to Legendre | 1.7310 | 0.3470 | 0.3900 | 12.39% |
+| Separate | 2 | Lift, face 5 | 0.7510 | 0.6140 | 0.6500 | 5.86% |
+| Separate | 2 | Trace, face 0 | 0.5815 | 0.3590 | 0.3900 | 8.64% |
+| Separate | 2 | Trace, face 3 | 0.6120 | 0.3900 | 0.4330 | 11.03% |
+| Separate | 2 | Trace, face 4 | 0.6155 | 0.3900 | 0.4330 | 11.03% |
+| Separate | 3 | Lift, face 4 | 1.4280 | 0.8670 | 1.1720 | 35.18% |
+| Separate | 3 | Lift, face 5 | 1.4205 | 0.8670 | 1.1700 | 34.95% |
+
+Among tensor cases, degree-three separate lift on face 2 had the largest
+absolute increase, from 2.7875 to 4.0310 ns/cell (+44.61%). The largest
+percentage increase was the degree-zero projected Lobatto derivative
+with separate output on each axis, from 0.0430 to 0.1220 (+183.72%).
+
+#### Measurement and checks
+
+We compiled the benchmark objects on Sagan with GCC 13.4, C++23 and
+`-O3 -DNDEBUG -march=skylake-avx512`. The kernels used `-ffp-contract=off`.
+MrCharlie linked the binaries and ran all measurements on CPU 17 with
+its sibling reserved idle. The reference binaries were the generated
+library from `dcbde74` and the previous templates from `917b3a5`. We
+reused the executables from the preceding comparison and checked their
+SHA-256 digests. The benchmark used 3D, eight-lane SIMD double and
+orders 1–4. Each pass reported the median of seven samples in ns/cell.
+
+The [12 independent pairs](benchmark/results/dg_face_lift_targets_mrcharlie.csv)
+alternated which template ran first. For total degree we ran all six
+orders of the three implementations once each. The
+[four tensor passes](benchmark/results/dg_face_lift_tensor_mrcharlie.csv)
+used both execution orders twice. We compared medians of the recorded
+decimal values. The initial screen was excluded from these results.
+
+The monitor recorded no retries during the comparison. Sibling CPU 41
+was active for 0.065% of the monitored time. Each of the six candidates
+matched the preceding implementation byte for byte on randomized double
+SIMD trace and lift checks for both layouts and placements.
+
+MrCharlie passed all 688 Release tests from the eight DG and AMR
+transfer test files. All 1,985,904 SIMD float and double values matched
+the previous templates byte for byte across dimensions and orders 1–4,
+both layouts and both placements. Randomized trace and lift checks
+passed under ASan and UBSan for both precisions. We compared all 25
+project inputs of those test files with `de832a8` plus the lift edit
+and reran the Release and byte comparisons on MrCharlie.
+
 ### Upper tensor trace on MrCharlie, 2026-12-26
 
 The degree-one tensor trace on face 5 fell from **0.3470 to 0.2470 ns/cell**
@@ -2686,9 +3091,9 @@ the [12 alternating pairs](benchmark/results/dg_upper_trace_targets_mrcharlie.cs
 For tensor layouts, trace checks the upper face of the last axis
 (`2 * D - 1`) first. Its normal modes are contiguous, and the Legendre
 endpoint values are all +1. In 3D the source now takes one comparison
-to select face 5 instead of three. Faces 0, 3 and 4 take one extra
-comparison each. The remaining tensor faces use binary dispatch over
-the smaller range. Total-degree dispatch, the accumulation order,
+to select face 5 instead of three. Faces 0 and 4 take one extra comparison
+each, and face 3 takes two extra comparisons. All faces except face 5
+use binary dispatch over the smaller range. Total-degree dispatch, the accumulation order,
 forward traversal for shared storage and lift are unchanged. One trace
 body handles every polynomial degree.
 

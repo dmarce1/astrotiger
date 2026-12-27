@@ -102,6 +102,7 @@ WorkerReply radiationWorker(RadiationJob job) {
     case 4: return runRadiation<RadiationState<double, 3>>(std::move(job));
     case 9: return runRadiation<radiation::M2>(std::move(job));
     case 16: return runRadiation<radiation::M3>(std::move(job));
+    case 25: return runRadiation<radiation::M4>(std::move(job));
     default: throw std::invalid_argument("Unknown radiation moment count");
     }
 }
@@ -134,5 +135,6 @@ template Result launchRadiation(Radiation<RadiationState<double, 1>, 1>&, int, R
 template Result launchRadiation(Radiation<RadiationState<double, 3>>&, int, RadiationInterval const&);
 template Result launchRadiation(Radiation<radiation::M2>&, int, RadiationInterval const&);
 template Result launchRadiation(Radiation<radiation::M3>&, int, RadiationInterval const&);
+template Result launchRadiation(Radiation<radiation::M4>&, int, RadiationInterval const&);
 
 }    // namespace amr::distributed

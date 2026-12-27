@@ -24,12 +24,12 @@ struct FrequencyGroup {
 };
 
 // All ranks use E, Hx, Hy, Hz followed by the independent components of P
-// and Q as in M2 and M3. H = F/c. The solver owns its bands and reuses scratch
+// and Q, then R for M4. H = F/c. The solver owns its bands and reuses scratch
 // across cells, O(G) or O(G²) for the full relativistic kernel.
 // Use one instance per concurrently executing worker.
 template <int rank>
 class MultigroupExchange {
-    static_assert(rank >= 1 && rank <= 3);
+    static_assert(rank >= 1 && rank <= 4);
 
 public:
     using Moments = std::array<double, (rank + 1) * (rank + 1)>;
@@ -55,7 +55,7 @@ public:
     bool full() const {
         return !angular_.empty();
     }
-    void updateTransport(double temperature);
+    void updateTransport(double temperature, double pairs = 0);
     double transportExtinction(std::size_t g) const {
         return relativistic() ? groups_[g].absorption + kernel_.bins[g].transport :
                                 groups_[g].extinction();
@@ -63,16 +63,19 @@ public:
 
     // Backward Euler at a common material temperature and velocity. Return the
     // iteration count. Neither array is committed until all groups converge.
+    // In full mode pass the positron abundance z=n+/(n- - n+) to enable
+    // two-photon pairs. Gas energy includes the created rest mass. solve
+    // returns z in place. stageRate replaces the predictor z with dz/dt.
     int solve(std::span<Moments> state, Gas& gas, double rho, double mu, double gamma, double dt,
-        double ratio, bool slab = false) {
-        return exchange(state, gas, rho, mu, gamma, dt, ratio, slab, &gas);
+        double ratio, bool slab = false, double* pairs = nullptr) {
+        return exchange(state, gas, rho, mu, gamma, dt, ratio, slab, &gas, pairs);
     }
 
     // Replace predictors with dU/dt at the diagonal IMEX stage. A zero
     // diagonal requests the instantaneous rates. The caller owns the gas.
     void stageRate(std::span<Moments> state, Gas const& gas, double rho, double mu, double gamma,
-        double diagonalDt, double ratio, bool slab = false) {
-        exchange(state, gas, rho, mu, gamma, diagonalDt, ratio, slab, nullptr);
+        double diagonalDt, double ratio, bool slab = false, double* pairs = nullptr) {
+        exchange(state, gas, rho, mu, gamma, diagonalDt, ratio, slab, nullptr, pairs);
     }
 
 private:
@@ -111,9 +114,14 @@ private:
         struct Node {
             double fraction, emission, loss, x, logWeight, occupation;
         };
+        struct Count {
+            double energy, inverse;    // Photon or lepton count and inverse pivot
+            double creation, annihilation;
+        };
+        std::vector<Count> counts;
         std::vector<Node> nodes;
         std::array<Table, 4> slabs;
-        std::vector<double> pair;
+        std::vector<double> pair, annihilation;
         std::vector<Moments> gain, rates;
     };
     std::vector<Directional> angular_;
@@ -122,8 +130,10 @@ private:
     std::vector<FrequencyGroup> groups_;
     std::vector<Work> work_;
 
+    int lowSpeed(std::span<Moments>, Gas const&, double rho, double mu, double gamma, double dt,
+        double ratio, bool slab, Gas* updated) requires (rank <= 3);
     int exchange(std::span<Moments>, Gas const&, double rho, double mu, double gamma, double dt,
-        double ratio, bool slab, Gas* updated);
+        double ratio, bool slab, Gas* updated, double* pairs);
 };
 
 }    // namespace radiation

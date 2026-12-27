@@ -28,13 +28,19 @@ gravity::KickCorrection Particles::balance(
 }
 
 void Particles::finishKick(gravity::Solver const &field, double kick) {
+    if (!std::isfinite(kick)) {
+        throw std::invalid_argument("Nonfinite dark matter kick");
+    }
     detail::Cloud const cloud(width_, length_, field);
-    maxSpeed_ = maxForce_ = 0;
+    maxSpeed_ = -1;
+    double maxSpeed = 0, maxForce = 0;
     for (auto &particle : particles_) {
         auto const g = correction_.apply(
             particle.position, cloud.acceleration(field, particle.position));
-        detail::finishKick(particle, g, kick, maxSpeed_, maxForce_);
+        detail::finishKick(particle, g, kick, maxSpeed, maxForce);
     }
+    maxSpeed_ = maxSpeed;
+    maxForce_ = maxForce;
 }
 
 double Particles::stepLimit(double constant, double a) const {
@@ -42,6 +48,9 @@ double Particles::stepLimit(double constant, double a) const {
 }
 
 void Particles::kickDrift(gravity::Solver const &field, double kick, double drift) {
+    if (!std::isfinite(kick) || !std::isfinite(drift)) {
+        throw std::invalid_argument("Nonfinite dark matter kick or drift");
+    }
     detail::Cloud const cloud(width_, length_, field);
     maxSpeed_ = -1;
     for (auto &particle : particles_) {
@@ -56,8 +65,8 @@ double Particles::potentialEnergy(gravity::Solver const &field) const {
     return detail::potentialEnergy(particles_, cloud, field);
 }
 
-Evolution::Evolution(
-    std::span<Particle> particles, int width, double length, double constant, int order)
+Evolution::Evolution(std::span<Particle> particles, int width, double length, double constant,
+    int order, gravity::Method method)
   : particles_(particles, length)
   , width_(width)
   , constant_(constant)
@@ -65,7 +74,7 @@ Evolution::Evolution(
         {.boundary = gravity::Boundary::periodic,
             .order = order,
             .gravitationalConstant = constant,
-            .tolerance = 1.e-11}) {
+            .tolerance = 1.e-11, .method = method}) {
     if (particles.empty() || width < 4) {
         throw std::invalid_argument(
             "Dark matter requires particles and at least four cells per axis");

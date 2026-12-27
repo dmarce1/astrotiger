@@ -18,16 +18,22 @@ double gaussianAverage(int index, int width);
 // sign exactly when its tensor indices contain an odd number of normals.
 template <std::size_t count>
 void reflectTensor(std::array<double, count>& u, int d) {
-    static_assert(count == 9 || count == 16);
+    static_assert(count == 9 || count == 16 || count == 25);
     constexpr int pressure[3][2] = {{5, 6}, {5, 8}, {6, 8}};
     u[1 + d] = -u[1 + d];
     for (int f : pressure[d]) {
         u[f] = -u[f];
     }
-    if constexpr (count == 16) {
+    if constexpr (count >= 16) {
         // xxx, xxy, xxz, xyy, xyz, yyy, yyz
         constexpr int cubic[3][3] = {{9, 12, 13}, {10, 13, 14}, {11, 13, 15}};
         for (int f : cubic[d]) {
+            u[f] = -u[f];
+        }
+    }
+    if constexpr (count == 25) {
+        constexpr int quartic[3][4] = {{17, 18, 21, 22}, {17, 20, 21, 24}, {18, 20, 22, 24}};
+        for (int f : quartic[d]) {
             u[f] = -u[f];
         }
     }
