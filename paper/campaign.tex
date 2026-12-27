@@ -1,4 +1,4 @@
-\subsection{What the full-duration runs reveal}\label{sec:full}
+\subsection{What the Full-Duration Runs Reveal}\label{sec:full}
 The short tests check individual properties, while a calculation taken to its prescribed final time can expose accumulated errors.
 For example, after one box crossing the isentropic vortex on $256^2$ cells had a mean absolute density error of $\pow{8.61}{-5}$.
 In the $128^3$ cold-cloud calculation the central density fell 0.386\% below the pressureless solution.
@@ -25,7 +25,7 @@ Even where their energy fields coincide, the beams have finite numerical width.
 The mean absolute errors against geometric rays in the crossing test were 0.270, 0.243 and 0.243 in rank order.
 
 \begin{table}[htbp]
-\caption{Final radiation energy differences as percentages, $100D_{ij}$, for selected full-duration tests. Radial sums use shell volumes. Each row uses the same mesh at all ranks. The differences include the effects of the numerical flux and spatial resolution.}\label{tab:rankdiff}
+\caption{Final Radiation Energy Differences between Angular Ranks}\label{tab:rankdiff}
 \centering\small
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrr@{}}
 \toprule
@@ -39,15 +39,16 @@ Scattering line source & $200^2$ & 40.57 & 38.54 & 16.93\\
 Dusty shell & 256 shells & 33.00 & 14.27 & 22.10\\
 \bottomrule
 \end{tabular*}
+\par\raggedright\tablecomments{Columns 3--5 give $100D_{ij}$ in percent. Radial sums use shell volumes. Each row uses the same mesh at all ranks. The differences include the effects of the numerical flux and spatial resolution.}
 \end{table}
 
 \begin{figure}[htbp]
 \centering\includegraphics[width=\linewidth]{figures/radiation_profiles.pdf}
-\caption{Two spherical radiation tests at their final times. Left, the vertical line marks the emitter surface at radial optical depth eight. The dotted curve gives the transport solution. Right, the mass in each dusty shell divided by the total gas mass and the shell width in units of the initial radius $R_0$. Each distribution integrates to unity over the full domain.}\label{fig:radprofiles}
+\caption{Two spherical radiation tests at their final times. Solid, dashed, and dash-dotted curves show $\M{1}$, $\M{2}$, and $\M{3}$, respectively. In panel (a), the vertical line marks the emitter surface at radial optical depth eight. The dotted curve gives the transport solution. Panel (b) shows the mass in each dusty shell divided by the total gas mass and the shell width in units of the initial radius $R_0$. Each distribution integrates to unity over the full domain.}\label{fig:radprofiles}
 \end{figure}
 
-For the emitting sphere in Fig.~\ref{fig:radprofiles}, the mean absolute errors in $E_r$ for $\M{1}$, $\M{2}$ and $\M{3}$ were 0.01768, 0.000975 and 0.00243 by volume, or 0.01546, 0.001022 and 0.002058 with equal shell weights.
-Both measures favour $\M{2}$ at this resolution.
+For the emitting sphere in Figure~\ref{fig:radprofiles}, the mean absolute errors in $E_r$ for $\M{1}$, $\M{2}$ and $\M{3}$ were 0.01768, 0.000975 and 0.00243 by volume, or 0.01546, 0.001022 and 0.002058 with equal shell weights.
+Both measures favor $\M{2}$ at this resolution.
 
 In the dusty shell, the mass-weighted radii reached 1.948, 1.884 and 1.880 times the initial shell radius, with mean speeds of 24.82, 23.51 and 23.33~km\,s$^{-1}$.
 The last two gas profiles nearly overlap even though their radiation energy densities differ by 22.10\% on the volume-weighted measure.

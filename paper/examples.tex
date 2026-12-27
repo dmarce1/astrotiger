@@ -1,11 +1,11 @@
-\subsection{Three checks with known answers}\label{sec:transferchecks}
+\subsection{Three Checks with Known Answers}\label{sec:transferchecks}
 A single-cell test can expose a change in method that would be hard to diagnose in a full simulation.
 Figure~\ref{fig:transferchecks} evaluates three discrete formulas directly. Its curves are calculations from the stated inputs, independent of the historical test counts.
 
 \begin{figure}[!ht]
 \centering
 \includegraphics[width=\linewidth]{figures/transfers.pdf}
-\caption{Analytical checks on the update. Left, two mean-preserving reconstructions inside the last cell before a unit jump. Centre, the squared cloud transfer function for two particle offsets. Right, the fraction of initial slip remaining after a single backward Euler step with frozen drag coefficient, compared with exact exponential decay.}\label{fig:transferchecks}
+\caption{Analytical checks on the update. (a) CWENOZ (solid) and quadratic reconstruction (dashed) preserve the mean of the last cell before a unit jump. (b) Squared cloud transfer function for particle offsets of $h/4$ (solid) and $h/2$ (dashed). (c) Fraction of initial slip remaining after one backward Euler step with a frozen drag coefficient (solid) compared with exact exponential decay (dashed).}\label{fig:transferchecks}
 \end{figure}
 
 \runin{A correct mean can hide a bad face value}
@@ -17,8 +17,8 @@ The surface flux can therefore change substantially at fixed mass. These traces 
 
 \runin{A mass-conserving transfer can suppress a force}
 A sinusoidal particle mass perturbation probes both cloud-in-cell transfers.
-Shift every particle a fraction $f$ of a cell from its centre along one axis.
-The two neighbouring weights are $1-f$ and $f$.
+Shift every particle a fraction $f$ of a cell from its center along one axis.
+The two neighboring weights are $1-f$ and $f$.
 For spatial phase $\theta=kh$ the transfer and its adjoint give
 \begin{equation}
  T(\theta,f)=\left|(1-f)+f\exp(\mathrm i\theta)\right|^2

@@ -1,5 +1,6 @@
 """Package the manuscript and just the inputs needed to repeat its reductions."""
 import argparse
+from hashlib import sha256
 from pathlib import Path
 import xml.etree.ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -18,7 +19,28 @@ def add_files(bundle, root, prefix, *patterns):
         bundle.write(path, f"{prefix}/{path.relative_to(root).as_posix()}")
 
 
-def package(run, destination):
+# Unmodified class and bibliography style from the AAS 7.0.2 distribution.
+AAS_FILES = {
+    "aastex702.cls": "0ee51ff72a4d0b608a1885e87cddad4bcb41efacb852889de97637671c74d8ad",
+    "aasjournalv7.1.bst": "7e4375aff3c06a4702f9272821e70a444ea9ed4b4db51b34933fa3ee44f2a385",
+}
+
+
+def journal_files(paper, aastex_dir):
+    # Use local support files in an extracted archive, or the published ZIP
+    # when working from Git. An explicit directory supports a clean bootstrap.
+    if aastex_dir is None and not all((paper / name).is_file() for name in AAS_FILES):
+        with ZipFile(paper / "octoII-source.zip") as bundle:
+            files = {name: bundle.read(f"paper/{name}") for name in AAS_FILES}
+    else:
+        files = {name: ((aastex_dir or paper) / name).read_bytes() for name in AAS_FILES}
+    for name, content in files.items():
+        if sha256(content).hexdigest() != AAS_FILES[name]:
+            raise ValueError(f"Unexpected AAS support file: {name}")
+    return files
+
+
+def package(run, destination, aastex_dir=None):
     paper = Path(__file__).resolve().parent
     for name in (paper / "data").glob("*.csv"):
         if (run / "data" / name.name).read_bytes() != name.read_bytes():
@@ -33,7 +55,10 @@ def package(run, destination):
     for case in beams.iter("testcase"):
         if "file" in case.attrib:
             case.set("file", Path(case.get("file")).name)
+    support = journal_files(paper, aastex_dir)
     with ZipFile(destination, "x", compression=ZIP_DEFLATED) as bundle:
+        for name, content in support.items():
+            bundle.writestr(f"paper/{name}", content)
         add_files(bundle, paper, "paper", "README.md", "methods.csv", "*.tex", "*.bib", "*.py", "*.sh",
                   "*.cpp", "controls/wave/*", "controls/*.csv", "controls/*.py", "controls/*.cpp", "controls/*.sh",
                   "alfven/*.cpp", "alfven/CMakeLists.txt", "data/*.csv", "studies/*/*.csv", "studies/update/*.py", "figures/*.pdf")
@@ -72,5 +97,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path, help="complete run directory made by reproduce.sh")
     parser.add_argument("destination", type=Path, help="new ZIP file")
+    parser.add_argument("--aastex-dir", type=Path, help="directory with the original AAS 7.0.2 class and bibliography style")
     args = parser.parse_args()
-    package(args.run, args.destination)
+    package(args.run, args.destination, args.aastex_dir)

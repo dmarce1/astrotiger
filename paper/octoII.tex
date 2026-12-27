@@ -1,22 +1,14 @@
-\documentclass[11pt,letterpaper]{article}
-\usepackage[T1]{fontenc}
-\usepackage[utf8]{inputenc}
-\usepackage[margin=0.97in,top=0.94in,bottom=0.95in,headheight=22.5pt,headsep=10pt,footskip=28pt]{geometry}
-\usepackage{amsmath,amssymb}
-\usepackage{newtxtext,newtxmath}
-\usepackage[scaled=0.93]{sourcesanspro}
-\usepackage[scaled=0.88]{beramono}
-\usepackage{microtype,graphicx,booktabs,tabularx,ragged2e}
-\usepackage{xcolor,caption,fancyhdr,titlesec,placeins}
-\usepackage[numbers,sort&compress]{natbib}
+% ApJ manuscript. Replace the illustrative author records before submission.
+\documentclass[linenumbers,amsmath]{aastex702}
+\usepackage{amssymb}
+\usepackage{booktabs,ragged2e,placeins}
 \usepackage{xurl}
-\definecolor{ink}{HTML}{162E44}
-\definecolor{teal}{HTML}{006B68}
-\definecolor{muted}{HTML}{456073}
-\usepackage[linkcolor=teal,urlcolor=teal,citecolor=teal,colorlinks=true,bookmarksnumbered=true,
- pdftitle={OctoII: High-Order Adaptive Multiphysics Methods for Computational Astrophysics},
- pdfsubject={Numerical methods and verification through 7a9bb30}]{hyperref}
-\usepackage{bookmark}
+\hypersetup{pdftitle={OctoII: High-Order Adaptive Multiphysics Methods for Computational Astrophysics},
+ pdfsubject={Numerical methods and verification through 7a9bb30},
+ pdfauthor={First Author and Second Author}}
+\shorttitle{Adaptive Multiphysics with OctoII}
+\shortauthors{Author \& Author}
+
 \newcommand{\sourceguide}[2]{\href{https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/#1}{#2}}
 \newcommand{\rev}{\texttt{210d90c}}
 \newcommand{\releasecode}{\texttt{7a9bb30}}
@@ -30,54 +22,32 @@
 \newcommand{\Id}{\mathsf{I}}
 \newcommand{\dif}[1]{\,\mathrm{d}#1}
 \newcommand{\pow}[2]{#1\!\times\!10^{#2}}
-\newcommand{\doi}[1]{\href{https://doi.org/#1}{\nolinkurl{#1}}}
-\newcolumntype{Y}{>{\RaggedRight\arraybackslash}X}
-\newcolumntype{L}[1]{>{\RaggedRight\arraybackslash}p{#1}}
-\newcommand{\lab}[1]{{\sffamily\bfseries\color{ink}#1}}
-\newcommand{\runin}[1]{\par\smallskip\noindent\lab{#1.}\enspace}
-\titleformat{\section}{\sffamily\bfseries\color{ink}\Large}{\textcolor{teal}{\thesection}}{0.65em}{}
-\titleformat{\subsection}{\sffamily\bfseries\color{ink}\large}{\textcolor{teal}{\thesubsection}}{0.6em}{}
-\titlespacing*{\section}{0pt}{13pt plus 3pt minus 2pt}{5pt}
-\titlespacing*{\subsection}{0pt}{9pt plus 2pt minus 1pt}{3pt}
-\captionsetup{font={small},labelfont={color=teal,sf,bf},labelsep=period,justification=justified,singlelinecheck=false}
-\captionsetup[table]{position=above,skip=5pt}
-\renewcommand{\arraystretch}{1.14}
+
+\newcolumntype{Q}[1]{>{\RaggedRight\arraybackslash}p{#1}}
+\newcommand{\lab}[1]{\textnormal{#1}}
+\newcommand{\runin}[1]{\par\smallskip\noindent\textit{#1.}---}
 \setlength{\tabcolsep}{4pt}
-\setlength{\parindent}{1.12em}
-\setlength{\emergencystretch}{1em}
-\setlength{\textfloatsep}{13pt plus 3pt minus 3pt}
-\setlength{\intextsep}{11pt plus 3pt minus 3pt}
-\setlength{\bibsep}{1.85pt}
-\setcounter{topnumber}{3}
-\renewcommand{\topfraction}{.88}
-\renewcommand{\bottomfraction}{.75}
-\renewcommand{\textfraction}{.1}
-\renewcommand{\floatpagefraction}{.75}
-\widowpenalty=8000
-\clubpenalty=8000
-\pagestyle{fancy}\fancyhf{}
-\fancyhead[L]{\sffamily\small\bfseries\color{ink}OctoII\quad\textcolor{muted}{\normalfont\sffamily Methods and verification}}
-\fancyhead[R]{\sffamily\small\color{muted}Through\enspace\releasecode}
-\fancyfoot[R]{\sffamily\small\bfseries\color{teal}\thepage}
-\renewcommand{\headrule}{\hbox to\headwidth{\color{teal}\leaders\hrule height 0.45pt\hfill}}
-\fancypagestyle{opening}{\fancyhead{}\renewcommand{\headrulewidth}{0pt}\renewcommand{\headrule}{}}
-\raggedbottom
+\setlength{\emergencystretch}{1.5em}
+
 \begin{document}
-\thispagestyle{opening}
-\noindent{\sffamily\small\bfseries\color{teal}COMPUTATIONAL ASTROPHYSICS\hfill METHODS AND VERIFICATION\par}
-\vspace{3pt}\hrule height 0.8pt\vspace{12pt}
-\noindent{\sffamily\bfseries\color{ink}\fontsize{24}{27}\selectfont
-\textcolor{teal}{OctoII:} High-Order Adaptive Multiphysics\\
-Methods for Computational Astrophysics\par}
-\vspace{9pt}
-\noindent{\sffamily\small\color{muted}Numerical methods paper\hfill Through\enspace\releasecode\par}
-\vspace{12pt}
+\title{OctoII: High-Order Adaptive Multiphysics Methods for Computational Astrophysics}
+% The reserved .invalid addresses are non-deliverable and are not printed.
+\author{First Author}
+\affiliation{First Institution, City, Postal Code, Country}
+\email{first.author@example.invalid}
+\author{Second Author}
+\affiliation{Second Institution, City, Postal Code, Country}
+\email{second.author@example.invalid}
+
+\begin{abstract}
 \input{abstract}
-\section{Scope and motivation}\label{sec:scope}
+\end{abstract}
+
+\section{Introduction}\label{sec:scope}
 A hydrodynamic solver can conserve mass at a shock while smearing the contact behind it.
 A radiation update can conserve energy while producing moments that no nonnegative intensity can realize.
 A Poisson solve can converge to a small residual and still exchange the wrong amount of energy with the fluid.
-We therefore test conservation, admissibility and accuracy separately.
+We therefore test conservation, admissibility, and accuracy separately.
 
 Consider three ways of adding a second mass component to a gas calculation.
 An isotope shares the gas velocity and takes a fraction of each face mass flux.
@@ -85,20 +55,23 @@ A grain population has its own momentum and transfers heat to the gas through dr
 Collisionless dark matter can pass through itself. Its particles exchange momentum with gas through a common gravitational field.
 Each model requires a different discrete conservation test, even on the same mesh.
 
-The distinction between a physical model and a numerical method matters equally.
+These tests separate a change in the physical model from a change in the numerical method.
 A magnetic calculation can change its treatment of field divergence without changing the Riemann solver.
 A radiation calculation can increase the angular rank at fixed spatial degree.
-Even the same face quadrature can act on a polynomial evolved by discontinuous Galerkin (DG) transport or on one reconstructed from neighbouring means by a finite-volume scheme.
+
+We study two routes to high-order accuracy. Discontinuous Galerkin (DG) elements carry spatial moments from step to step. Finite-volume weighted essentially nonoscillatory (WENO) reconstruction recovers them from cell averages.
+Both methods can advance in time using Runge--Kutta (RK) stages or a predictor based on arbitrary high-order derivatives (ADER).
+We use adaptive mesh refinement (AMR) to concentrate the work near moving structures. We examine which conservation laws and bounds survive the transfers between cells, refinement levels, and physical systems.
 
 \runin{Reading the comparisons}
 Table~\ref{tab:scope} links each family of methods to its section.
 We describe the implementation through \releasecode{} and identify the revisions used for the measurements separately.
 Sections~\ref{sec:execution}--\ref{sec:update} give verification and performance evidence for selected combinations.
-We distinguish error in a spatial approximation from changes caused by a different physical closure, reference solution or time step.
+We distinguish error in a spatial approximation from changes caused by a different physical closure, reference solution, or time step.
 
 \input{guide}
-\section{Spatial representation and conservative transport}\label{sec:modal}
-\subsection{One weak form for several systems}
+\section{Spatial Representation and Conservative Transport}\label{sec:modal}
+\subsection{One Weak Form for Several Systems}
 On a Cartesian cell $K$, let $\vect U$ be the vector of conserved fields, $\vect F_j$ its flux along coordinate $j$, and $\vect S$ a source per unit volume.
 Map the cell to $[-1,1]^d$ and expand
 $\vect U_h=\sum_{\alpha}\vect u_{\alpha}\phi_{\alpha}$ in products of Legendre polynomials
@@ -122,8 +95,8 @@ Transport evaluates the polynomial at $s+1$ Gauss--Lobatto points per axis and r
 For a constant state in a cell, the first-order path requires only one flux per face.
 Polynomial quadrature exactness does not extend to arbitrary nonlinear fluxes.
 
-\subsection{Time steps and admissibility}
-The explicit Runge--Kutta (RK) methods at orders one through four have one, two, three and ten stages, respectively \citep{ketcheson}.
+\subsection{Time Steps and Admissibility}
+The explicit Runge--Kutta (RK) methods at orders one through four have one, two, three, and ten stages, respectively \citep{ketcheson}.
 For equal mesh spacing $\Delta x$, the ordinary hydro estimate takes the form
 \begin{equation}
  \Delta t_{\rm est} =
@@ -136,10 +109,10 @@ These factors limit the growth of high modes in linear advection. Drivers that c
 The last step ends at the requested time.
 A stage that loses an admissible mean after the initial stage triggers a retry from the saved solution with half the step size. An invalid initial hydro mean raises an error.
 
-The slope limiter compares each higher mode with differences of the associated lower mode across its two neighbours.
+The slope limiter compares each higher mode with differences of the associated lower mode across its two neighbors.
 It takes a minmod of these differences, maps the bound and the candidate mode to the limiting basis, then applies the mode-dependent minmod bound.
 After transformation back to conserved variables the code discards sign reversals, then averages the retained coefficients over the directions in which the mode varies.
-Averaging directly avoids division by a nearly cancelled original coefficient.
+Averaging directly avoids division by a nearly canceled original coefficient.
 Uniform ideal Euler with RK uses characteristic variables. Its patch and ADER counterparts instead limit primitive moments hierarchically, descending from higher degrees.
 Relativistic and tabulated gas use componentwise bounds. Section~\ref{sec:ct} describes the magnetic constraints.
 
@@ -155,24 +128,24 @@ This suffices throughout the cell in exact arithmetic and can be conservative at
 The tabulated equation of state instead requires successful inversions at the mean and the transport nodes, a weaker, pointwise check.
 
 \input{weno}
-\subsection{Data layout and restart}
-The \code{HyperSubgrid} template specializes dimension, polynomial space, state and integrator at compile time. Uniform instances also specialize the cell count. Patches supply their extents at run time.
+\subsection{Data Layout and Restart}
+The \code{HyperSubgrid} template specializes dimension, polynomial space, state, and integrator at compile time. Uniform instances also specialize the cell count. Patches supply their extents at run time.
 One contiguous cell array per field and mode permits single-instruction, multiple-data (SIMD) execution across cells. On uniform grids a scalar loop handles the end of each incomplete row.
 One-dimensional contractions implement sum factorization \citep{kronbichler}.
 For a square tensor transform with $s$ entries per axis the arithmetic scales as $O(ds^{d+1})$ instead of the dense matrix cost $O(s^{2d})$.
 Total-degree kernels retain compact mode slices.
-The traversal keeps face strips for the next neighbour and the periodic wrap, so the volume states need only live for the current pack.
+The traversal keeps face strips for the next neighbor and the periodic wrap, so the volume states need only live for the current pack.
 
-HPX initializes the application. The problem registry selects a driver.
-Section~\ref{sec:execution} compares patch execution on one host and measures selected CUDA operations on two GPU architectures.
-Silo snapshots expose modal coefficients individually. Hydro and magnetic checkpoints store HDF5 datasets indexed by mode and cell, plus mesh, basis, time and cycle metadata.
+The HPX task-based runtime initializes the application. The problem registry selects a driver.
+Section~\ref{sec:execution} compares patch execution on one host and measures selected CUDA operations on two graphics processing unit (GPU) architectures.
+Silo snapshots expose modal coefficients individually. Hydro and magnetic checkpoints store HDF5 datasets indexed by mode and cell, plus mesh, basis, time, and cycle metadata.
 A checkpoint writer creates a temporary file exclusively and renames it after all datasets close.
-A failed write removes only its own partial file. Restart checks shapes, data types and finite coefficients.
-Before advancing, the reader also checks the requested end time, cycle range and the hydro nodes used in the first step estimate.
+A failed write removes only its own partial file. Restart checks shapes, data types, and finite coefficients.
+Before advancing, the reader also checks the requested end time, cycle range, and the hydro nodes used in the first step estimate.
 The caller must repeat the problem selection and any desired nondefault flux choice.
 On stationary patches the SRHD record includes a model flag and $\gamma$. Helmholtz checkpoints preserve composition and units.
 Version three records rotating Euler data. Version four distinguishes the two magnetic representations (Section~\ref{sec:amrmhd}).
-Versions five, six and seven identify expansion, self-gravity and combined expansion and rotation, respectively.
+Version five adds expansion, version six adds self-gravity, and version seven combines expansion with rotation.
 Version eight stores the synchronized gas and particle state. A restart preserves the refinement ratio and the order and composition of transported species.
 
 \input{fluids}
@@ -190,10 +163,19 @@ Version eight stores the synchronized gas and particle state. A restart preserve
 \input{campaign}
 \input{discussion}
 \FloatBarrier
-\bibliographystyle{unsrtnat}
-\begingroup
-\fontsize{9.8}{11.5}\selectfont
-\interlinepenalty=10000
+\begin{acknowledgments}
+OpenAI's \href{https://openai.com/codex/}{Codex} assisted with drafting and editing this manuscript, identifying references, preparing analysis and plotting scripts, and checking the reproduced tables, figures, and typeset document.
+\end{acknowledgments}
+
+\software{OctoII (\sourceguide{README.md}{revision \releasecode}),
+\href{https://hpx-docs.stellar-group.org/}{HPX},
+\href{https://www.fftw.org/}{FFTW},
+\href{https://www.hdfgroup.org/solutions/hdf5/}{HDF5},
+\href{https://silo.llnl.gov/}{Silo},
+\href{https://developer.nvidia.com/cuda-toolkit}{CUDA},
+\href{https://numpy.org/}{NumPy},
+\href{https://matplotlib.org/}{Matplotlib}.}
+
+\bibliographystyle{aasjournalv7.1}
 \bibliography{references}
-\endgroup
 \end{document}

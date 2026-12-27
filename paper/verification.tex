@@ -1,14 +1,14 @@
-\section{Verification of the numerical methods}\label{sec:verification}
+\section{Verification of the Numerical Methods}\label{sec:verification}
 Unless otherwise specified, the experiments in this section use the earlier solver baseline.
 We built a clean source archive of \baseline{} and ran all 1,491 registered CTest cases.
 All passed, with no skips or disabled cases.
-Of these cases, 640 come from testing 20 DG operator properties across four dimensions ($d=1$ through 4), four orders and two polynomial spaces. They include constant-flux cancellation, scalar versus SIMD agreement and mean preservation under subcell projection.
-The remaining tests cover angular closure and exchange, hydro and magnetic restarts, invalid input, application runs and stellar controls, among others.
+Of these cases, 640 come from testing 20 DG operator properties across four dimensions ($d=1$ through 4), four orders, and two polynomial spaces. They include constant-flux cancellation, scalar versus SIMD agreement, and mean preservation under subcell projection.
+The remaining tests cover angular closure and exchange, hydro and magnetic restarts, invalid input, application runs, and stellar controls, among others.
 The accompanying test inventory lists each case. The measurements below quantify numerical error separately.
 
 \input{examples}
 
-\subsection{Refinement, work and restart in three dimensions}
+\subsection{Refinement, Work, and Restart in Three Dimensions}
 \runin{An oblique contact}
 A translating wave crosses a change of level at $z=1/2$ and another at the periodic seam.
 The lower half of the cube has spacing $h=1/N_0$ and the upper half has spacing $h/2$.
@@ -16,10 +16,10 @@ At uniform pressure 1 and velocity $(1/2,-1/4,1/8)$, the exact density is
 \begin{equation}
  \rho=1+0.15\sin[2\pi(x-y+z-7t/8)].
 \end{equation}
-The analytic cell mean multiplies the sine at the centre of each cell by
+The analytic cell mean multiplies the sine at the center of each cell by
 $[\sin(\pi h_\ell)/(\pi h_\ell)]^3$.
 We sum absolute errors in these means weighted by cell volume at $t=0.01$.
-Both integrators subcycle on a fixed layout. For $N_0=4,8,16,32$, the cycle counts were 2, 3, 5 and 9 for each integrator.
+Both integrators subcycle on a fixed layout. For $N_0=4,8,16,32$, the cycle counts were 2, 3, 5, and 9 for each integrator.
 From $N_0=16$ to 32 the RK error fell from $\pow{1.387}{-6}$ to $\pow{1.986}{-7}$ and the ADER error from $\pow{1.179}{-6}$ to $\pow{1.656}{-7}$.
 The corresponding base-two rates were 2.805 and 2.831.
 This is a test of a smooth advected field over a short time. It does not determine an order for regridding at shocks.
@@ -33,7 +33,7 @@ At two refinements, buffering covers the entire base mesh in the clustered calcu
 The counts agree between RK and ADER. They measure coverage and subcycling, without controlling for accuracy or cost per update.
 
 \begin{table}[htbp]
-\caption{Sedov blast with subcycling. The maximum permitted level is $L$. The columns $C_\ell$ count active cells. An update advances one cell by one local step including all stages. We end at $10^{-5}$ for $L=1$ and $2\times10^{-6}$ for $L=2$.}\label{tab:amr}
+\caption{Subcycling in the Three-dimensional Sedov Blast}\label{tab:amr}
 \centering\small
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrr@{}}
 \toprule
@@ -45,6 +45,7 @@ Clustered & 2 & 7 & 0 & 59,904 & 32,768 & 2 & 125,440\\
 Octree    & 2 & 370 & 6,272 & 13,312 & 4,096 & 4 & 49,280\\
 \bottomrule
 \end{tabular*}
+\par\raggedright\tablecomments{The maximum permitted level is $L$. The columns $C_\ell$ count active cells. An update advances one cell by one local step including all stages. We end at $10^{-5}$ for $L=1$ and $2\times10^{-6}$ for $L=2$.}
 \end{table}
 
 Across all eight runs the printed mass and energy differed from 1 and 1.00015 by at most $\pow{1.1}{-15}$ and $\pow{6.3}{-13}$ respectively.
@@ -63,7 +64,7 @@ A common flux can conserve a total even if the two levels sample the wrong time.
 We therefore also checked each cell on both sides of the interface. Its transformed mean density differed from $0.75^3$ by less than $10^{-7}$.
 
 \runin{A quarter turn during a blast}
-To measure the effect of rotation on a spherically symmetric flow, we used the RK solver at \code{bf5a487} on a $16^3$ base grid with one, two or three octree refinements.
+To measure the effect of rotation on a spherically symmetric flow, we used the RK solver at \code{bf5a487} on a $16^3$ base grid with one, two, or three octree refinements.
 We compared $\boldsymbol\Omega=0$ with $\boldsymbol\Omega=50\pi(1,1,1)/\sqrt{3}$, a quarter turn by $t=0.01$.
 At 200 radii we averaged the active quadratic density over 262,144 equal-weight spherical Fibonacci directions.
 Rotation preserves spherical area, so we could evaluate both means in mesh coordinates.
@@ -78,12 +79,12 @@ Different step counts and refinement histories prevent interpreting the change a
 
 \begin{figure}[htbp]
 \centering\includegraphics[width=\linewidth]{figures/rotation.pdf}
-\caption{Quarter-turn Sedov blast at $t=0.01$. The top row shows spherical means on three pairs of meshes. The bottom row subtracts the stationary profile from the rotating one at each radius. The common vertical scales reveal the sharpening shock and the smaller discrepancy on the finest pair.}\label{fig:rotation}
+\caption{Quarter-turn Sedov blast at $t=0.01$. The top row shows spherical means on stationary (solid) and rotating (dashed) meshes. The finest spacings are (a) $1/32$, (b) $1/64$, and (c) $1/128$. The bottom row subtracts the stationary profile from the rotating one at each radius. The common vertical scales reveal the sharpening shock and the smaller discrepancy on the finest pair.}\label{fig:rotation}
 \end{figure}
 
-\subsection{Smooth gas and radiation transport}
+\subsection{Smooth Gas and Radiation Transport}
 To measure convergence we use manufactured solutions \citep{roy} on the periodic unit cube.
-A Fourier profile with seed 519 specifies density, three velocities, internal energy density, three radiation flux components and radiation energy.
+A Fourier profile with seed 519 specifies density, three velocities, internal energy density, three radiation flux components, and radiation energy.
 Four single harmonics and twelve paired harmonics involve space and time.
 Substitution into the differential equations supplies the forcing from analytic derivatives.
 The coupled test uses $\kappa=0.2$, $\chi=0.4$, $R=1$ and equilibrium radiation energy $(u/\rho)^4$ in code units.
@@ -101,12 +102,12 @@ It weights fields by their magnitudes in the chosen units. The accompanying data
 
 \input{refinement}
 
-\subsection{Radiation on the boundary of the moment cone}
+\subsection{Radiation on the Boundary of the Moment Cone}
 An exact right-moving beam has $E_r=H_x=P_{xx}=1+0.1\sin[2\pi(x-t/R)]$ in units $c=1$.
 The $\M{2}$ test transports this state.
 The $\M{3}$ test adds a left-moving beam of energy $0.4+0.07\cos[2\pi(x+t/R)]$.
 The even axial moments are the sum of the beams and the odd axial moments are their difference.
-The periodic unit interval has $N=16$ or 32 cells, $R=2$, zero opacity and $sN/2$ steps to $t=0.25$.
+The periodic unit interval has $N=16$ or 32 cells, $R=2$, zero opacity, and $sN/2$ steps to $t=0.25$.
 Reconstruction at five independent Gauss points per cell gives an absolute $L^2$ error summed in quadrature over all retained fields.
 For $s=2,3,4$, both tests give $p_{16}=1.984639,\,2.997124,\,3.958577$ to the six decimals recorded by the executable.
 The identical rates reflect the simple axial streaming problem.
@@ -121,7 +122,7 @@ The 18 gray runs cover first-order $\M{1}$ and orders one through four for both 
 At $t=0.05$ the maximum relative discrepancies, summing the printed decimal profiles, were $\pow{9.29}{-17}$ in energy and $\pow{1.07}{-16}$ in momentum.
 The radiation fields still differed appreciably. In fourth-order $\M{3}$, increasing $R$ from 1 to 4 increased $\max E_r-\min E_r$ from $\pow{3.014}{-5}$ to $\pow{4.407}{-5}$ at the same physical time.
 
-\runin{Do frequency groups recover the gray limit?}
+\runin{The gray limit of frequency groups}
 For each angular rank we compared the gray and one-band profiles after advancing to $t=0.025$ at $R=2$.
 Among the printed fields in all 64 cells, the largest absolute discrepancy was $\pow{1.024}{-13}$ for first-order $\M{1}$ and $\pow{1.735}{-18}$ for both higher ranks at third order.
 An independent calculation of the $\M{1}$ backward Euler residual gave peaks of $\pow{5.81}{-14}$ for the gray calculation and $\pow{3.77}{-20}$ for one band. The two nonlinear solvers use different stopping criteria.
@@ -142,23 +143,23 @@ For $T_r/T=0.5$ and $1.5$ the test divides $0\leq h_{\rm P}\nu/(k_{\rm B}T)\leq3
 For each of the three ranks the relative error on the finer grid was below 0.5\% and less than one sixth of its coarse-grid value.
 The test isolates the frequency operator with bulk redistribution disabled. It probes energy exchange in both directions without a time discretization error.
 
-\subsection{Relativistic contact resolution}
+\subsection{Relativistic Contact Resolution}
 We rebuilt the separate relativistic Sod benchmark against \baseline{} and ran both fluxes on $64^2$, $128^2$ and $256^2$ cells with $s=3$.
 The initial gas is at rest with $(\rho,p)=(1,1)$ outside $[1/4,3/4]$ and $(0.125,0.1)$ inside.
 The domain is periodic, $\gamma=5/3$, and the two wave patterns remain separate at $t=0.125$.
 An independent exact solution matches the expansion and the shock through the intermediate pressure \citep{rezzolla}.
 At the first diaphragm the resulting contact and shock lie at $x=0.304633$ and $0.352324$.
 The comparison reconstructs the conserved polynomial before recovering primitives and integrating absolute errors.
-The quadrature splits at cell faces, wave fronts and contact-window boundaries.
+The quadrature splits at cell faces, wave fronts, and contact-window boundaries.
 Increasing the Gauss rule from 64 to 128 points on each interval changed every reported error by less than $\pow{7}{-6}$ in relative terms.
 
 \begin{figure}[htbp]
  \centering\includegraphics[width=\linewidth]{figures/sod.pdf}
- \caption{Relativistic Sod test at $t=0.125$. Left, density evaluated at the centres of cells near the first contact and shock, with lines joining samples. Right, $100(\mathcal E_{\rm HLLC}/\mathcal E_{\rm HLL}-1)$ for integrated absolute errors. The contact diagnostic uses two intervals of half-width $0.0238454$ centred on the exact contacts. Negative values favour HLLC.}\label{fig:sod}
+ \caption{Relativistic Sod test at $t=0.125$. (a) Density at cell centers near the first contact and shock for HLL (open circles) and HLLC (filled squares) compared with the exact solution (step function). (b) $100(\mathcal E_{\rm HLLC}/\mathcal E_{\rm HLL}-1)$ for integrated absolute errors in the contact density (circles), global density (squares), velocity (triangles), and pressure (diamonds). The contact diagnostic uses two intervals of half-width $0.0238454$ centered on the exact contacts. Negative values favor HLLC.}\label{fig:sod}
 \end{figure}
 \FloatBarrier
 The flux change reduced the global rest-density error from 0.02025 to 0.01876 on the coarsest mesh and from 0.005130 to 0.004752 on the finest.
-The improvement concentrated near the contacts, where the error fell by 18.5--19.7\% (Fig.~\ref{fig:sod}).
+The improvement concentrated near the contacts, where the error fell by 18.5--19.7\% (Figure~\ref{fig:sod}).
 Velocity errors increased by 0.37--1.46\% and pressure errors by 0.93--1.84\%.
 At a discontinuity the global density error approximately halves under mesh doubling, even with quadratic polynomials.
 The six rows agree to the precision reported here with the earlier results at \texttt{f83bd51}.
@@ -171,7 +172,7 @@ Refinement follows the waves, leaving most of the coarser cells in smooth region
 Section~\ref{sec:archived} examines the cost of this comparison using independent timed runs.
 
 \FloatBarrier
-\subsection{Magnetic waves and divergence}
+\subsection{Magnetic Waves and Divergence}
 For the smooth oblique Alfv\'en wave, the mean field points along $(1,1,0)/\sqrt2$ and the transverse perturbation has amplitude 0.1.
 Its phase is $2\pi(x+y-\sqrt2 t)$.
 We compare cell means of $m_z$ and $B_z$ at $t=1/(4\sqrt2)$ with the analytic sinusoidal means, including the factor $[\sin(\pi/N)/(\pi/N)]^2$.
@@ -181,7 +182,7 @@ Under CT the two fluxes gave combined errors within 0.5\% of one another.
 With HLLD, switching from GLM to CT reduced the combined error by 37.7\% and the density error by a factor of 12.0.
 
 \begin{table}[htbp]
-\caption{Oblique Alfv\'en wave at a quarter period. Each error is the arithmetic mean of the mean absolute errors in the cell averages of $m_z$ and $B_z$, in units of $10^{-6}$. Steps are listed separately because the two divergence treatments have different stability bounds.}\label{tab:wave}
+\caption{Oblique Alfv\'en Wave after a Quarter Period}\label{tab:wave}
 \centering\small
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rrrrrrr@{}}
 \toprule
@@ -194,6 +195,7 @@ $N$ & Steps & HLL & HLLD & Steps & HLL & HLLD\\
 32 & 64 & 0.12863 & 0.12806 & 65 & 0.14575 & 0.20544 \\
 \bottomrule
 \end{tabular*}
+\par\raggedright\tablecomments{Each error is the average of the mean absolute errors in the cell averages of $m_z$ and $B_z$, in units of $10^{-6}$. Steps are listed separately because the two divergence treatments have different stability bounds.}
 \end{table}
 
 The comparison changes with phase and step selection.
@@ -205,8 +207,8 @@ The density error with CT was about 6.9 times smaller in both full-period compar
 \runin{What the divergence diagnostics measure}
 The uniform CT wave tests reported zero jump of the reconstructed normal field on every mesh.
 For HLLD on $32^2$ cells, the largest absolute interior divergence coefficient at a quarter period was $\pow{3.12}{-13}$ under CT and $\pow{9.34}{-4}$ under GLM.
-A centred difference of neighbouring cell means applies a different operator to different data.
-For the $64^2$ Orszag--Tang vortex with HLLD at $t=0.5$, the maximum modal divergence was $\pow{2.42}{-13}$ for CT and 2.14 for GLM, while the RMS of centred differences was 0.251 and 0.322, respectively.
+A centered difference of neighboring cell means applies a different operator to different data.
+For the $64^2$ Orszag--Tang vortex with HLLD at $t=0.5$, the maximum modal divergence was $\pow{2.42}{-13}$ for CT and 2.14 for GLM, while the RMS of centered differences was 0.251 and 0.322, respectively.
 The one-dimensional Brio--Wu shock tube at $t=0.08$ had zero divergence by both measures.
 These measurements all use uniform meshes.
 
@@ -219,7 +221,7 @@ In 3D the wave travels along $(1,1,1)/\sqrt3$ and the transverse diagnostic proj
 The exact cell average includes $[\sin(\pi h_\ell)/(\pi h_\ell)]^3$.
 
 \begin{table}[htbp]
-\caption{One wave period on $16^2$ or $8^3$ base cells. Moving 3D runs use octree blocks. All others use clustered patches. The last columns measure the largest absolute modal divergence coefficient and normal jump at face nodes, including subfaces. Each pair shares its final cell count.}\label{tab:ctamr}
+\caption{Adaptive Alfv\'en Wave after One Period}\label{tab:ctamr}
 \centering\small
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrrrr@{}}
 \toprule
@@ -241,6 +243,7 @@ The exact cell average includes $[\sin(\pi h_\ell)/(\pi h_\ell)]^3$.
  & Subcycled & 172 & 415,552 & $\pow{5.803}{-4}$ & $\pow{1.231}{-3}$ & $\pow{7.77}{-16}$ & $\pow{6.66}{-16}$\\
 \bottomrule
 \end{tabular*}
+\par\raggedright\tablecomments{Base grids contain $16^2$ or $8^3$ cells. Moving 3D runs use octree blocks. All others use clustered patches. The last columns measure the largest absolute modal divergence coefficient and normal jump at face nodes, including subfaces. Each pair shares its final cell count.}
 \end{table}
 
 Including initialization, the moving 2D layout changed five times and ended with 64 coarse--fine subfaces.
@@ -252,16 +255,16 @@ They check both magnetic constraints and all eight periodic integrals.
 The 3D example changes both the base spacing and the fraction refined, precluding a direct accuracy comparison with the 2D runs.
 \FloatBarrier
 
-\subsection{Gravity against analytic fields}
+\subsection{Gravity Against Analytic Fields}
 The isolated case has $\rho\propto[1-(r/r_0)^2]_+^6$ with $r_0=3/8$ in a unit cube.
-The periodic case uses $\rho=\bar\rho[1+\tfrac12\cos(2\pi(x+y+z))]$.
-The driver samples the analytic fields at cell centres and measures errors over the whole cube.
+The periodic case uses $\rho=\bar\rho[1+(1/2)\cos(2\pi(x+y+z))]$.
+The driver samples the analytic fields at cell centers and measures errors over the whole cube.
 Table~\ref{tab:gravity} reports the last doubling of three grids, $16^3$, $32^3$ and $64^3$.
 The two isolated boundaries give close errors for this compact, spherical source.
 That result provides little information about truncating the exterior multipole series for a strongly aspherical source.
 
 \begin{table}[htbp]
-\caption{Static Poisson tests on \baseline{}. Relative $L^2$ errors are for $64^3$ point samples. Rates use $32^3$ and $64^3$. The vector norm includes all acceleration components. Multipole degree is four.}\label{tab:gravity}
+\caption{Static Poisson Tests}\label{tab:gravity}
 \centering\small
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lcrrrr@{}}
 \toprule
@@ -276,4 +279,5 @@ James     & 4 & $\pow{1.639}{-6}$ & 3.975 & $\pow{2.282}{-5}$ & 3.955\\
 Periodic  & 4 & $\pow{1.031}{-6}$ & 3.996 & $\pow{2.062}{-6}$ & 3.994\\
 \bottomrule
 \end{tabular*}
+\par\raggedright\tablecomments{These tests use \baseline{}. Relative $L^2$ errors are for $64^3$ point samples. Rates use $32^3$ and $64^3$. The vector norm includes all acceleration components. Multipole degree is four.}
 \end{table}

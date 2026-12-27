@@ -1,12 +1,12 @@
-\subsection{Fourier and fast multipole gravity}\label{sec:fields}
-Three field algorithms accept a cell-centred density. Multigrid solves a discrete Poisson equation. The \sourceguide{src/gravity_fft.cpp}{Fourier solver} inverts the continuum Laplacian for the represented periodic modes,
+\subsection{Fourier and Fast Multipole Gravity}\label{sec:fields}
+Three field algorithms accept a cell-centered density. Multigrid solves a discrete Poisson equation. The \sourceguide{src/gravity_fft.cpp}{Fourier solver} inverts the continuum Laplacian for the represented periodic modes,
 \begin{equation}
  \widetilde{\Phi}(\vect k)=-4\pi G\widetilde{\rho}(\vect k)/|\vect k|^2
  \quad(\vect k\ne0),\qquad \widetilde{\Phi}(\vect 0)=0 .
 \end{equation}
 For isolated data it instead evaluates a zero-padded convolution, retaining the mass of the source.
 The free-space kernels are $-G/r$ in three dimensions and $2G\log(r/L)$ for a two-dimensional source uniform along the missing axis. The latter takes mass per unit depth and sets the potential reference at one box length $L$.
-In either geometry a centred difference of order two, four or, on supported Fourier meshes, six gives the acceleration. Thus a small potential error can coexist with a larger force error.
+In either geometry a centered difference of order two, four or, on supported Fourier meshes, six gives the acceleration. Thus a small potential error can coexist with a larger force error.
 The isolated calculation reuses its kernel transform. Its initial setup and the additional volume of the padded mesh affect comparisons with periodic inversion.
 
 The \sourceguide{benchmark/gravity_fmm.md}{fast multipole method (FMM)} approximates the volume potential by combining direct near interactions with Cartesian expansions for well-separated boxes \citep{dehnen}.
@@ -19,7 +19,7 @@ At fixed mesh width, changing expansion degree or separation changes the potenti
 For distributed meshes HPX localities own slabs. The \sourceguide{src/gravity_fft_distributed.cpp}{distributed Fourier path} uses hpxfft to exchange data between the local transforms.
 The \sourceguide{benchmark/gravity_compare/fft/README.md}{single-core comparison} tests potential and acceleration against analytic fields. Section~\ref{sec:update} examines the cost of redistribution separately.
 
-\subsection{Self-consistent single and binary stars}\label{sec:stars}
+\subsection{Self-Consistent Single and Binary Stars}\label{sec:stars}
 A prescribed shape and a mass do not give a density profile until the gravitational field is known.
 The \sourceguide{SCF.md}{self-consistent field (SCF) iteration} alternates an isolated Poisson solve with inversion of the first integral of rigid rotation \citep{marcello,kadamscf}.
 For cylindrical distance $\varpi$ from the rotation axis,
@@ -31,22 +31,22 @@ Here $H$ is specific enthalpy relative to the surface. The last two equations ap
 In a bipolytrope a second index describes the core. The solver matches pressure across the interface while allowing a specified density jump.
 The structural law sets initial data and does not prescribe the subsequent thermal evolution.
 
-For a single star the pole and equator fix the same surface value of $\Psi$, determining the angular speed. For a synchronized binary the rotation axis follows the barycentre.
+For a single star the pole and equator fix the same surface value of $\Psi$, determining the angular speed. For a synchronized binary the rotation axis follows the barycenter.
 Separate stellar surfaces permit distinct values of $C$. A common envelope requires one value between the inner saddle and the limiting outer saddle.
 For two simple polytropes with a shared index and pressure normalization, the predicted mass ratio is
 \begin{equation}
  q_*=\frac{\int_{V_2}H^{n_e}\dif V}{\int_{V_1}H^{n_e}\dif V}.
 \end{equation}
 The common factor $A$ cancels. Adjusting it cannot impose an independent mass ratio.
-In the \sourceguide{SCF.md}{unequal contact example} with $n_e=0.3$ and contact fraction 0.840175, the $32^3$ cell-centre partition gave $q_*=0.98000008$ after 58 iterations.
+In the \sourceguide{SCF.md}{unequal contact example} with $n_e=0.3$ and contact fraction 0.840175, the $32^3$ cell-center partition gave $q_*=0.98000008$ after 58 iterations.
 Apportioning the cells intersected by the inner saddle plane by volume instead gave 0.955.
 A small iteration defect therefore does not establish a mesh-independent mass ratio.
 
-\section{Cosmological initial data and collisionless dark matter}\label{sec:particles}
-\subsection{From linear transfer functions to a displaced lattice}
+\section{Cosmological Initial Data and Collisionless Dark Matter}\label{sec:particles}
+\subsection{From Linear Transfer Functions to a Displaced Lattice}
 The \sourceguide{BOLTZMANN.md}{Einstein--Boltzmann solver} evolves linear scalar perturbations in synchronous gauge with cold dark matter at rest \citep{ma95}.
-The background tabulates hydrogen and helium recombination, Thomson scattering and baryon sound speed against $\ln a$.
-A three-stage implicit method eliminates the tridiagonal photon, polarization and massless-neutrino hierarchies before solving the remaining 14-variable system at each wavenumber.
+The background tabulates hydrogen and helium recombination, Thomson scattering, and baryon sound speed against $\ln a$.
+A three-stage implicit method eliminates the tridiagonal photon, polarization, and massless-neutrino hierarchies before solving the remaining 14-variable system at each wavenumber.
 The trace evolution provides an independent constraint check.
 The output consists of signed transfer functions. The model omits massive neutrinos and late stellar reionization.
 
@@ -63,8 +63,8 @@ For second-order Lagrangian perturbation theory (2LPT) \citep{jenkinslpt}, set $
 The factor $3/7$ uses the Einstein--de Sitter kernel. Velocities use the linear transfer derivative and an approximate second-order growth rate.
 The \sourceguide{include/lpt.hpp}{generator} makes a single realization. The mixed driver splits its mass into gas and particles instead of sampling the two phases independently.
 
-\subsection{Deposition, kicks and drift}
-For a particle of mass $m_p$ between eight periodic cell centres, let $\xi_d\in[0,1]$ be its fractional position along direction $d$ between adjacent centres.
+\subsection{Deposition, Kicks, and Drift}
+For a particle of mass $m_p$ between eight periodic cell centers, let $\xi_d\in[0,1]$ be its fractional position along direction $d$ between adjacent centers.
 The cloud-in-cell weights are products of either $1-\xi_d$ or $\xi_d$.
 For particle $p$ and mesh cell $j$ write these weights as $W_{jp}$.
 The \sourceguide{include/dark_matter_detail.hpp}{particle--mesh transfers} use the same weights both ways,
@@ -85,9 +85,9 @@ For comoving position $\vect x$, comoving mass density $\rho_c$ and specific can
 In kick--drift--kick integration \citep{gadgettwo}, the first and last impulses use $\int\dif t/a$ over their respective half intervals.
 The intervening drift uses $\int\dif t/a^2$ over the whole interval.
 The field after the drift supplies the next step's first kick, leaving one new solve per step after initialization.
-The background expansion is prescribed separately from the mesh fluctuations. The scale law can be linear or obtained from the Friedmann equation with matter, radiation, curvature and a cosmological constant.
+The background expansion is prescribed separately from the mesh fluctuations. The scale law can be linear or obtained from the Friedmann equation with matter, radiation, curvature, and a cosmological constant.
 
-\subsection{Sharing a field with adaptive gas}
+\subsection{Sharing a Field with Adaptive Gas}
 The \sourceguide{benchmark/amr_gravity.md}{mixed Euler--Poisson calculation} fixes the epoch and uses a stationary periodic physical box of side $aL$.
 It does not continue the cosmological expansion of the particle-only system.
 A gas leaf $i$ deposits its mean density onto the auxiliary mesh in proportion to its intersection volumes $V_{ij}$.
@@ -101,10 +101,10 @@ Refining a small part of the gas may leave this width unchanged. The force can r
 
 The two synchronized kicks bracket the entire gas interval, including any fine steps.
 A joint correction removes residual net force and torque.
-The work calculation uses accepted mass transfers at the faces and the time-centred potential drop. It accounts for particle kinetic energy and the change of binding energy on remapping.
+The work calculation uses accepted mass transfers at the faces and the time-centered potential drop. It accounts for particle kinetic energy and the change of binding energy on remapping.
 The gravitational splitting is second order in time even with a higher-order gas update.
 
 Each patch owner retains its gas fields and advances its particles.
 After an accepted drift the receiving owner takes a crossing particle before the second kick.
-The \sourceguide{src/amr_resident.cpp}{distributed mesh} migrates leaves during adaptation. The console retains the layout, computes the global correction and streams the checkpoint in deterministic order.
+The \sourceguide{src/amr_resident.cpp}{distributed mesh} migrates leaves during adaptation. The console retains the layout, computes the global correction, and streams the checkpoint in deterministic order.
 The mixed checkpoint stores both components at one cycle. On restart the current partition can assign the same particle to a different locality.
