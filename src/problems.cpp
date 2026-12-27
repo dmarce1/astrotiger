@@ -214,6 +214,10 @@ namespace {
         {"gaussian_pulse_m2", 0.2, kPulse, runGaussianM2, "M2 scattering with P1 comparison"},
         {"gaussian_pulse_m3", 0.2, kPulse, runGaussianM3, "M3 scattering with P1 comparison"},
         {"gaussian_pulse_m4", 0.2, kPulse, runGaussianM4, "M4 scattering with P1 comparison"},
+        {"gaussian_pulse_pN", 0.2, kPulse, runPn, "Slab P_N scattering (replace N by degree >=1)"},
+        {"gaussian_pulse_3d_pN", 0.2, {16, 1}, runPn, "Cartesian P_N scattering, degree >=1"},
+        {"radiation_pN", 0.05, {kExchange.width, kPulse.order}, runPn,
+            "Gray slab P_N transport and moving material exchange, degree >=1"},
         {"radiation_m1", 0.05, kExchange, runRadiationM1,
             "M1 transport and moving material exchange"},
         {"radiation_m2", 0.05, {kExchange.width, kPulse.order}, runRadiationM2,
@@ -390,7 +394,8 @@ void run(Options const& options) {
         bool const campaign = periodic || p.solve == runEnsman || literatureRad;
         std::string_view const key = p.name;
         bool const alias = campaign && key.ends_with("_m1") && key.substr(0, key.size() - 3) == name;
-        if (name != key && !alias) {
+        bool const pn = p.solve == runPn;
+        if (pn ? !name.starts_with(key.substr(0, key.size() - 1)) : name != key && !alias) {
             continue;
         }
         if (options.hydro.species && !gravity && p.solve != runHydro) {
@@ -413,7 +418,8 @@ void run(Options const& options) {
         } else if (!mmsAlias && !literatureRad && !literatureGravity && !options.run.mode.empty()) {
             throw std::invalid_argument("Unsupported --run.mode for " + name);
         }
-        Run const request{p.name, options.run.finalTime ? options.run.finalTime : p.finalTime,
+        auto const selected = pn ? std::string_view(name) : key;
+        Run const request{selected, options.run.finalTime ? options.run.finalTime : p.finalTime,
             options.grid.cellsPerAxis ? options.grid.cellsPerAxis : p.mesh.width,
             options.grid.order ? options.grid.order : (gravity ? kHydro.order : p.mesh.order),
             options.output.enabled,
@@ -443,7 +449,7 @@ void run(Options const& options) {
         if (literatureHydro && (request.width < 4 || request.order > 2)) {
             throw std::invalid_argument(name + " requires width >= 4 and order 1 or 2");
         }
-        if (!spacetime && !mms && !fvMHD && !campaign && !literatureGravity && !literatureHydro &&
+        if (!pn && !spacetime && !mms && !fvMHD && !campaign && !literatureGravity && !literatureHydro &&
             ((!adaptive && request.width != p.mesh.width) ||
                 (grayDG ? request.order > 4 : request.order != p.mesh.order))) {
             throw std::invalid_argument(name + " requires grid.cellsPerAxis=" +
@@ -461,7 +467,7 @@ void run(Options const& options) {
             throw std::invalid_argument(
                 "--output.interval is supported for hydro, MHD and Cartesian gray snapshots only");
         }
-        std::printf("problem=%s final_time=%.12g width=%d order=%d integrator=%s\n", p.name,
+        std::printf("problem=%s final_time=%.12g width=%d order=%d integrator=%s\n", selected.data(),
             request.finalTime, request.width, request.order,
             spacetime ? "ader" : options.hydro.integrator.c_str());
         if (options.hydro.species) {

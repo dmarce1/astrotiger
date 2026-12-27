@@ -1,0 +1,186 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <span>
+#include <stdexcept>
+#include <vector>
+
+#include "constants.hpp"
+#include "pn_exchange.hpp"
+#include "thermal_root.hpp"
+
+namespace radiation {
+namespace {
+
+    struct Row {
+        double x, y, upper;
+    };
+
+    // Legendre moments of (1-b^2)^2 / (1-b*mu)^3 with uniform angular measure.
+    // Differentiating Neumann's integral twice gives the associated Q_l^2
+    // recurrence (DLMF 14.12.13 and 14.10.3). Recur backward in ratios to
+    // select the decaying solution, avoiding cancellation at small speeds.
+    void emission(std::span<Row> rows, double b) {
+        rows[0].y = 1;
+        rows[1].y = b;
+        if (rows.size() == 2) {
+            return;
+        }
+        double const s = std::abs(b);
+        auto const previous = [s](double l, double next) {
+            return s * (l + 2) / (2 * l + 1 - s * (l - 1) * next);
+        };
+        // Bracket the unknown tail between zero and |b|. The recurrence
+        // maps that interval into itself and is monotone for l >= 2.
+        double lo = 0, hi = s;
+        for (std::size_t tail = 4; hi - lo > 8 * std::numeric_limits<double>::epsilon() * hi;
+            tail *= 2) {
+            if (tail > 65536) {
+                throw std::runtime_error("P_N angular emission did not converge");
+            }
+            lo = 0;
+            hi = s;
+            for (std::size_t l = rows.size() + tail; l-- > rows.size();) {
+                lo = previous(l, lo);
+                hi = previous(l, hi);
+            }
+        }
+        double ratio = lo;
+        for (std::size_t l = rows.size(); l-- > 2;) {
+            ratio = previous(l, ratio);
+            rows[l].y = std::copysign(ratio, b);
+        }
+        for (std::size_t l = 2; l < rows.size(); ++l) {
+            rows[l].y *= rows[l - 1].y;
+        }
+    }
+
+    // Solve (I - z M) [X,Y] = [u, emission] with one tridiagonal factorization.
+    // M multiplies the angular distribution by mu followed by P_N projection.
+    // |z| < 1 gives strict row diagonal dominance at every optical depth.
+    void solve(std::span<Row> rows, std::span<double const> u, double unit, double z) {
+        rows[0].x = u[0] / unit;
+        rows[0].upper = z;
+        for (std::size_t l = 1; l < rows.size(); ++l) {
+            auto const& prev = rows[l - 1];
+            double const lower = z * l / (2. * l + 1);
+            double const inverse = 1 / (1 - lower * prev.upper);
+            rows[l].upper = (z - lower) * inverse;
+            rows[l].x = (u[l] / unit + lower * prev.x) * inverse;
+            rows[l].y = (rows[l].y + lower * prev.y) * inverse;
+        }
+        for (std::size_t l = rows.size() - 1; l-- > 0;) {
+            rows[l].x += rows[l].upper * rows[l + 1].x;
+            rows[l].y += rows[l].upper * rows[l + 1].y;
+        }
+    }
+
+}    // namespace
+
+void pnStageRate(std::span<double const> u, std::span<double> rate,
+    std::array<double, 4> const& gas, double rho, double mu, Opacities opacity, double gamma,
+    double diagonalDt, double clight_rsla) {
+    if (u.size() < 2 || u.size() != rate.size() || gas[1] != 0 || gas[2] != 0 ||
+        !(rho > 0 && std::isfinite(rho) && mu > 0 && std::isfinite(mu) && gamma > 1 &&
+            std::isfinite(gamma) && diagonalDt >= 0 && std::isfinite(diagonalDt) &&
+            clight_rsla >= 1 && std::isfinite(clight_rsla) && opacity.kappa >= 0 &&
+            std::isfinite(opacity.kappa) && opacity.chi >= opacity.scattering &&
+            std::isfinite(opacity.chi) && opacity.scattering >= 0 && !opacity.marshak)) {
+        throw std::invalid_argument("Invalid slab P_N material parameters");
+    }
+    if (opacity.kappa == 0 && opacity.chi == 0) {
+        std::fill(rate.begin(), rate.end(), 0.);
+        return;
+    }
+    auto const c = getCodeConstants();
+    double const gasUnit = rho * c.c * c.c, unit = gasUnit / clight_rsla;
+    double const b0 = gas[0] / (rho * c.c);
+    double const heat0 = gas[3] / gasUnit - .5 * b0 * b0;
+    if (!(heat0 > 0 && std::abs(b0) < 1 && std::isfinite(heat0) && unit > 0) ||
+        !std::all_of(u.begin(), u.end(), [](double x) { return std::isfinite(x); })) {
+        throw std::domain_error("Invalid initial slab material");
+    }
+    double const temperature = (gamma - 1) * mu * c.amu / c.kB * c.c * c.c;
+    double const blackbody = opacity.kappa == 0 ?
+        0 :
+        c.aR / unit * temperature * temperature * temperature * temperature;
+    // Keep the common P1-P8 path allocation-free.
+    std::array<Row, 9> local;
+    std::vector<Row> extra;
+    if (u.size() > local.size()) {
+        extra.resize(u.size());
+    }
+    std::span<Row> rows(extra.empty() ? local.data() : extra.data(), u.size());
+
+    // The gas momentum equation leaves one scalar unknown, the velocity
+    // increment. Solve it by a safeguarded secant iteration.
+    double shift = 0, old = 0, oldResidual = 0;
+    double left = -1 - b0, right = 1 - b0;
+    for (int iteration = 0; iteration < 64; ++iteration) {
+        double const b = b0 + shift;
+        double const q = 1 - b * b;
+        if (!(q > 0)) {
+            throw std::domain_error("Superluminal P_N material");
+        }
+        double const speed = (c.c / clight_rsla) / std::sqrt(q);
+        double const w = speed * diagonalDt * opacity.chi;
+        double const k = speed * diagonalDt * opacity.kappa;
+        double const inv = 1 / (1 + w);
+        emission(rows, b);
+        solve(rows, u, unit, w * inv * b);
+
+        // Jiang (2021), eqs. 2-8, projected onto P_l. For a vector V define
+        // C(V) = E-bH and J(V) = E-2bH+b^2 Pxx (comoving energy times q).
+        // The stage is X/(1+w) + lambda Y. Eliminating its isotropic source
+        // in C(stage-u) = k [q B - J(stage)] leaves a positive denominator
+        // even in the pure-scattering limit. Conservation then gives a
+        // single quartic for the specific gas heat.
+        double const px = (rows[0].x + (rows.size() > 2 ? 2 * rows[2].x : 0.)) / 3;
+        double const py = (rows[0].y + (rows.size() > 2 ? 2 * rows[2].y : 0.)) / 3;
+        double const jx = rows[0].x - 2 * b * rows[1].x + b * b * px;
+        double const cy = rows[0].y - b * rows[1].y;
+        double const jy = cy - b * (rows[1].y - b * py);
+        double const denom = cy + k * jy;
+        double const fraction = k * q / denom;
+        double const heat =
+            thermalRoot(heat0 + .5 * shift * shift + fraction * jx, fraction * cy * blackbody);
+        double const B = blackbody * heat * heat * heat * heat;
+        // Form lambda / dt and the rate directly. This retains small
+        // increments even when the stage rounds to its predictor.
+        double const lambdaRate =
+            speed * ((opacity.chi - opacity.kappa) * inv * jx + opacity.kappa * q * B) / denom;
+        double const drag = speed * opacity.chi * inv;
+        double const hRate = drag * (b * px - u[1] / unit) + lambdaRate * rows[1].y;
+        double const residual = shift + diagonalDt * hRate;
+        if (std::abs(residual) <=
+            32 * std::numeric_limits<double>::epsilon() * std::max(std::abs(b0), std::abs(shift))) {
+            rate[0] = unit * (b * hRate + speed * opacity.kappa * q * (cy * B - jx) / denom);
+            rate[1] = unit * hRate;
+            for (std::size_t l = 2; l < rows.size(); ++l) {
+                double const mx =
+                    (l * rows[l - 1].x + (l + 1 < rows.size() ? (l + 1.) * rows[l + 1].x : 0.)) /
+                    (2. * l + 1);
+                rate[l] = unit * (drag * (b * mx - u[l] / unit) + lambdaRate * rows[l].y);
+            }
+            return;
+        }
+        if (residual < 0) {
+            left = shift;
+        } else {
+            right = shift;
+        }
+        double const slope =
+            iteration && residual != oldResidual ? (shift - old) / (residual - oldResidual) : 1;
+        old = shift;
+        oldResidual = residual;
+        shift -= slope * residual;
+        if (!(left < shift && shift < right)) {
+            shift = .5 * (left + right);
+        }
+    }
+    throw std::runtime_error("Implicit P_N material exchange did not converge");
+}
+
+}    // namespace radiation
