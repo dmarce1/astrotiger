@@ -36,14 +36,15 @@ Data sample(Vector const &x, double spin) {
     for (int i = 0; i < 3; ++i) {
         adm.shift[i] = f * l[i];
         for (int j = i; j < 3; ++j) {
-            adm.spatial[metric(i, j)] = (i == j ? 1. : 0.) + 2 * h * l[i] * l[j];
+            adm.spatial[metric(i, j)] = std::fma(2 * h * l[i], l[j], i == j ? 1. : 0.);
         }
     }
 
     // l.grad r = 1, l.grad(z/r) = 0, div l = 2H. Thus H_r = l.grad H
     // and K = div_gamma(beta)/alpha = alpha [(1 + alpha^2) H_r + 4H^2].
     double const hr = invSigma - 2 * h * h;
-    double const traceFactor = (1 + u) * hr + 4 * h * h;
+    double const traceFactor = std::fma(1 + u, hr, 4 * h * h);
+    double const dx = x[0] - 2 * r * l[0], dy = x[1] - 2 * r * l[1];
     Vector dK0{};
     for (int k = 0; k < 3; ++k) {
         double const dr = (r * x[k] + (k == 2 ? a2 * l[2] : 0.)) * invSigma;
@@ -53,8 +54,8 @@ Data sample(Vector const &x, double spin) {
         double const du = -2 * u * u * dh;
         double const dhr = -dSigma * invSigma * invSigma - 4 * h * dh;
         Vector const dl{
-            ((x[0] - 2 * r * l[0]) * dr + (k == 0 ? r : k == 1 ? spin : 0.)) * invDelta,
-            ((x[1] - 2 * r * l[1]) * dr + (k == 1 ? r : k == 0 ? -spin : 0.)) * invDelta,
+            (dx * dr + (k == 0 ? r : k == 1 ? spin : 0.)) * invDelta,
+            (dy * dr + (k == 1 ? r : k == 0 ? -spin : 0.)) * invDelta,
             dc};
         adm.dLapse[k] = -alpha * u * dh;
         for (int i = 0; i < 3; ++i) {
@@ -67,7 +68,7 @@ Data sample(Vector const &x, double spin) {
         // Stationary advective 1+log slicing gives K0 = K + H u^2 H_r.
         double const dK = adm.dLapse[k] * traceFactor
             + alpha * ((1 + u) * dhr + du * hr + 8 * h * dh);
-        dK0[k] = dK + u * u * (dh * hr + h * dhr) + 2 * h * u * du * hr;
+        dK0[k] = std::fma(u * u, dh * hr + h * dhr, dK) + f * du * hr;
     }
 
     // Stationarity implies 2 alpha K_ij = (Lie_beta gamma)_ij.
