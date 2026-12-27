@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <stddef.h>
 
 #include "eigenvalues.hpp"
@@ -43,8 +44,23 @@ private:
 };
 
 // When applying a strong-form DG face correction, reuse both one-sided fluxes.
-Conserved hll(Conserved const &ul, Conserved const &ur, Conserved const &fl, Conserved const &fr,
-    double lower, double upper);
+template <class Fields>
+Fields hll(Fields const &ul, Fields const &ur, Fields const &fl, Fields const &fr,
+    double lower, double upper) {
+    if (lower >= 0) {
+        return fl;
+    }
+    if (upper <= 0) {
+        return fr;
+    }
+    Fields result;
+    double const weight = -lower / (upper - lower);
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        result[i] = fl[i] + weight * ((fr[i] - fl[i]) - upper * (ur[i] - ul[i]));
+    }
+    return result;
+}
+
 Conserved hll(fo_ccz4::State const &gl, Conserved const &ul, Point const &left,
     fo_ccz4::State const &gr, Conserved const &ur, Point const &right, int axis);
 
