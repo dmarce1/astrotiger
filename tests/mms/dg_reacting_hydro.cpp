@@ -98,14 +98,24 @@ Result evolve(double end, double cfl) {
     auto const means = grid->species(), higher = grid->speciesModes();
     result.blocks.push_back({"hydro"});
     result.blocks.push_back({"partial_density"});
+    // The exact shear has constant rho and X. Separate their errors to
+    // distinguish spurious compression from changes in composition.
+    result.blocks.push_back({"density"});
+    result.blocks.push_back({"nuclear_X"});
     integrate<P>(N, [&](int cell, Vector const& position, auto const& basis, double weight) {
         auto const exact = shear(position, end, internal + burn.specificHeatRelease / v2);
+        double rho = 0;
         for (int f = 0; f < 5; ++f) {
             double value = 0;
             for (std::size_t m = 0; m < basis.size(); ++m)
                 value += state[f][m][cell] * basis[m];
             result.blocks[0].add(value, exact[f], weight);
+            if (f == 3)
+                rho = value;
         }
+        if (!(rho > 0))
+            throw std::runtime_error("Nonpositive density at a reacting hydro sample");
+        result.blocks[2].add(rho, 1., weight);
         constexpr std::size_t cells = N * N * N;
         for (std::size_t s = 0; s < x.size(); ++s) {
             std::size_t const slot = b.slot[s];
@@ -113,6 +123,7 @@ Result evolve(double end, double cfl) {
             for (std::size_t m = 1; m < basis.size(); ++m)
                 value += higher[(slot * (basis.size() - 1) + m - 1) * cells + cell] * basis[m];
             result.blocks[1].add(value, x[s], weight);
+            result.blocks[3].add(value / rho, x[s], weight);
         }
     });
     return result;

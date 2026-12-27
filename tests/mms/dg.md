@@ -85,7 +85,9 @@ component. Each norm is relative to the corresponding exact block.
   The transverse shear advects at constant speed. Its density, thermal
   energy and composition stay spatially uniform in the exact solution
   even while burning changes the pressure. A homogeneous network burn
-  supplies the reference. This special solution has zero additional
+  supplies the reference. To separate compression from composition error,
+  measure the gas, partial densities ρXᵢ, density ρ and fractions Xᵢ at
+  the same quadrature points. This special solution has zero additional
   forcing. It cannot determine the general time order of operator splitting.
   Both cases require Helmholtz and a nuclear network.
 * `hydro+gr+nuclear` uses a **test adapter** in the FO-CCZ4 solver.
