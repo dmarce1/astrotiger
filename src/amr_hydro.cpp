@@ -4,7 +4,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
-#include <exception>
 #include <limits>
 #include <numeric>
 #include <span>
@@ -15,6 +14,7 @@
 #include <vector>
 
 #include "amr_hydro.hpp"
+#include "amr_hydro_vote.hpp"
 #include "amr_moment_sum.hpp"
 #include "amr_parallel.hpp"
 #include "amr_simd.hpp"
@@ -60,26 +60,10 @@ void HydroImpl<I, D, Model>::checkedPhase(F const &work) {
         work();
         return;
     }
-    std::exception_ptr error;
-    double failure = 0;
-    try {
+    hydro_detail::checkedMaximum<typename Grid::InvalidMean>([&] {
         work();
-    } catch (typename Grid::InvalidMean const &) {
-        failure = 1;
-    } catch (...) {
-        failure = 2;
-        error = std::current_exception();
-    }
-    failure = distributed::maximum({0, 0, 0, failure})[3];
-    if (failure == 2) {
-        if (error) {
-            std::rethrow_exception(error);
-        }
-        throw std::runtime_error("Another AMR locality failed");
-    }
-    if (failure == 1) {
-        throw typename Grid::InvalidMean();
-    }
+        return hydro_detail::Vote{};
+    }, distributed::maximum);
 }
 
 template <typename I, int D, template <typename, int> class Model>
@@ -1481,10 +1465,9 @@ double HydroImpl<I, D, Model>::advance(
     auto const start = scaled ? scale_.at(time) : cosmology::State{1, 0};
     bool const varying = varyingRotation();
     auto const initial = omega_.rotating() ? solverOmega(start.a) : omega_;
-    std::array<double, D> rates{};
     bool distributedGpu = false;
-    bool declineGpu = false;
-    checkedPhase([&] {
+    auto const sample = [&] {
+        hydro_detail::Vote rates{};
 #ifdef ASTROTIGER_CUDA
         if constexpr (!isHelmholtz && (!isSrhd || D == 2)) {
             if (partition_) {
@@ -1493,7 +1476,7 @@ double HydroImpl<I, D, Model>::advance(
                     if (owns(p)) owned += region(p).box.volume();
                 distributedGpu = owned && astro_cuda::enabled(owned) &&
                     (!kAder || omega_.rotating() || Grid::kPredictorMeans);
-                declineGpu = owned && !distributedGpu;
+                rates.back() = hydro_detail::deviceVote(owned != 0, distributedGpu);
             }
         }
 #endif
@@ -1507,33 +1490,32 @@ double HydroImpl<I, D, Model>::advance(
             }
             speeds_[p] = grid.snapshotSpeeds();
         });
-    });
-    for (size_t p = 0; p < size(); ++p) {
-        if constexpr (D == 3 && hasTracer) {
-            if (varying && !owns(p)) {
-                grids_[p].motion_.omega = initial;
+        // Only a completed owner pass has valid speeds. Count work on the
+        // full layout and update the frame of remote traces as before.
+        for (size_t p = 0; p < size(); ++p) {
+            int const count = local ? 1 << (region(p).level - coarsest) : 1;
+            cellUpdates += count * size_t(region(p).box.volume());
+            if (!owns(p)) {
+                if constexpr (D == 3 && hasTracer) {
+                    if (varying) {
+                        grids_[p].motion_.omega = initial;
+                    }
+                }
+                continue;
+            }
+            auto const &grid = grids_[p];
+            auto const &speeds = speeds_[p];
+            for (int d = 0; d < D; ++d) {
+                rates[d] = std::max(rates[d], speeds[d] / (grid.cellWidth_ * count));
             }
         }
-        auto const &grid = grids_[p];
-        auto const &speeds = speeds_[p];
-        int const count = local ? 1 << (region(p).level - coarsest) : 1;
-        cellUpdates += count * size_t(region(p).box.volume());
-        for (int d = 0; d < D; ++d) {
-            rates[d] = std::max(rates[d], speeds[d] / (grid.cellWidth_ * count));
-        }
-    }
-    if (partition_) {
-        std::array<double, 4> localRates{};
-        std::copy(rates.begin(), rates.end(), localRates.begin());
-        // Both owners evaluate every shared flux. Avoid mixing CPU and
-        // GPU arithmetic on a cut by voting in the spare CFL component.
-        // Ranks without cells participate but do not veto the device.
-        localRates[3] = declineGpu;
-        auto const all = distributed::maximum(localRates);
-        distributedGpu = distributedGpu && !all[3];
-        std::copy_n(all.begin(), D, rates.begin());
-    }
-    double rate = (2 * order - 1) * std::accumulate(rates.begin(), rates.end(), 0.0);
+        return rates;
+    };
+    auto const rates = partition_ ?
+        hydro_detail::checkedMaximum<typename Grid::InvalidMean>(sample, distributed::maximum) :
+        sample();
+    distributedGpu = distributedGpu && rates.back() == hydro_detail::ready;
+    double rate = (2 * order - 1) * std::accumulate(rates.begin(), rates.begin() + D, 0.0);
     if constexpr (D == 3) {
         if (omega_.rotating()) {
             // Bound the explicit momentum source by |omega| dt <= 1 even in comoving flow.
