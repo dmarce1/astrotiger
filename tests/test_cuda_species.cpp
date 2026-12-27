@@ -5,16 +5,19 @@
 #include <numbers>
 #include <span>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 #include <hpx/hpx_init.hpp>
 
+#include "abel_dg.hpp"
 #include "ader.hpp"
 #include "cuda_backend.hpp"
 #include "cuda_hydro.hpp"
 #include "euler_state.hpp"
 #include "hyper_subgrid.hpp"
+#include "options.hpp"
 #include "runge_kutta.hpp"
 
 namespace {
@@ -175,6 +178,61 @@ TEST(CudaSpecies, PeriodicCube) {
     checkIntegrators<3, 1>();
     checkIntegrators<3, 2>();
     checkIntegrators<3, 3>();
+}
+
+// A uniform gas isolates the two reaction half steps on both RK paths.
+// A successful CUDA batch must still run the second half after advection.
+template <bool limited>
+void checkSourceHalves() {
+    using Gas = EulerStateHLLC<double, 2>;
+    using Grid = HyperSubgrid<double, 2, 4, 3, Rk3Stage3<double>, EulerStateHLLC>;
+    constexpr double rho = .5, thermal = .75, dt = 1. / 8192;
+    Grid grid;
+    grid.initialize([=](auto const&) {
+        return Gas{{.25, 0., rho, thermal + .0625, Gas::entropyTracer(thermal)}};
+    });
+    auto const& a = getOptions().abel;
+    grid.initializeSpecies(8, [&](auto const&, auto x) {
+        std::ranges::copy(a.initial, x.begin());
+    });
+    auto expected = a.initial;
+    for (auto& value : expected) value *= rho;
+    double const first = abel::reactNode(rho, thermal, dt / 2, Gas::kGamma, expected);
+    double const heat = first + abel::reactNode(rho, thermal + first, dt / 2, Gas::kGamma, expected);
+    auto const before = astro_cuda::hydro::completedBatches();
+    ASSERT_EQ(grid.template advanceHydro<limited>(0., dt), dt);
+    EXPECT_EQ(astro_cuda::hydro::completedBatches(), before + 3);
+    ASSERT_GT(heat, first);
+    EXPECT_NEAR(grid.lastSourceHeat() / 16, heat, 1.e-11);
+    for (int i = 0; i < 16; ++i)
+        for (std::size_t s = 0; s < expected.size(); ++s)
+            EXPECT_NEAR(grid.species()[16 * s + i], expected[s], 1.e-11);
+}
+
+TEST(CudaSpecies, ReactionHalvesSurroundGasAndSpecies) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    ScopedMode const gpu(Mode::gpu);
+    struct Restore {
+        Options saved = std::move(globalOptions);
+        ~Restore() { globalOptions = std::move(saved); }
+    } restore;
+    globalOptions = {};
+    auto& hydro = globalOptions.hydro;
+    hydro.densityUnit = 1.e-24;
+    hydro.velocityUnit = 1.e6;
+    hydro.composition = chemistry::Composition::parse("H,H+,H-,H2,H2+,He,He+,He++");
+    hydro.species = 8;
+    auto& a = globalOptions.abel;
+    a.hydro = true;
+    a.network.emplace(hydro.composition);
+    a.timeUnit = 1.e11;
+    a.maxEnergyFraction = .1;
+    a.tolerance = 1.e-4;
+    a.initial = {.625, .125, 0., 0., 0., .25, 0., 0.};
+    std::array const bins{abel::PhotonBin{20., 1.e8}};
+    a.field = abel::environment(bins, 0., 3.);
+    checkSourceHalves<false>();
+    checkSourceHalves<true>();
 }
 
 TEST(CudaSpecies, LimitedPureStripes) {
