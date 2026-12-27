@@ -93,7 +93,7 @@ For $s=1$ the volume derivative vanishes and the surface term gives the finite-v
 For ordinary DG fields we project initial data at $s$ interior Gauss--Legendre points per axis.
 A discontinuity on a face therefore contributes no endpoint sample to either initial average.
 Transport evaluates the polynomial at $s+1$ Gauss--Lobatto points per axis and reuses the endpoints as traces.
-For a constant state in a cell, the first-order path requires only one flux per face.
+For ordinary first-order RK gas dynamics, a constant cell state requires only one flux per face.
 Polynomial quadrature exactness does not extend to arbitrary nonlinear fluxes.
 
 \subsection{Time Steps and Admissibility}
@@ -101,32 +101,32 @@ OctoII uses forward Euler at order one and strong stability preserving Runge--Ku
 For equal mesh spacing $\Delta x$, the ordinary hydro estimate takes the form
 \begin{equation}
  \Delta t_{\rm est} =
- \frac{C_{\rm RK}\Delta x}{(2s-1)\sum_j a_j},
+ \frac{C_{\rm int}\Delta x}{(2s-1)\sum_j a_j},
  \qquad a_j=\max_{K,q}\max(|\lambda^-_j|,|\lambda^+_j|),
 \end{equation}
-where the maximum covers the volume nodes $q$ and $C_{\rm RK}=(1,1,1,6)$ in order of increasing $s$.
+where the maximum covers the volume nodes $q$ in the mesh frame. The integrator coefficient $C_{\rm int}$ is $1,1,1,6$ for RK orders one through four, respectively, and unity for ADER at every order.
 For unlimited hydro the standard advance scales the raw estimate by 0.45 for fourth-order RK and by 0.80 and 0.65 for third- and fourth-order ADER, respectively.
 These factors limit the growth of high modes in linear advection. Drivers that call \code{beginStep} directly choose their own safety factors.
 The last step ends at the requested time.
 A stage that loses an admissible mean after the initial stage triggers a retry from the saved solution with half the step size. An invalid initial hydro mean raises an error.
 
-The slope limiter compares each higher mode with differences of the associated lower mode across its two neighbors.
+The directional limiter compares each higher mode with differences of the associated lower mode across its two neighbors.
 It takes a minmod of these differences, maps the bound and the candidate mode to the limiting basis, then applies the mode-dependent minmod bound.
 After transformation back to conserved variables the code discards sign reversals, then averages the retained coefficients over the directions in which the mode varies.
 Averaging directly avoids division by a nearly canceled original coefficient.
-Uniform ideal Euler with RK uses characteristic variables. Its patch and ADER counterparts instead limit primitive moments hierarchically, descending from higher degrees.
+Uniform ideal Euler with RK uses characteristic variables. Its patch and ADER counterparts instead limit primitive moments hierarchically, descending from higher degrees. They apply minmod jointly across the relevant directions and retain the larger magnitude of the mean-based and face-based candidates.
 Relativistic and tabulated gas use componentwise bounds. Section~\ref{sec:ct} describes the magnetic constraints.
 
 For ideal and relativistic gases a second operation exploits the convex hull of the Bernstein control vectors $\vect b_i$ of a polynomial.
 We adapt the mean-preserving scaling of \citet{zhang} to these controls. OctoII applies a single factor $\theta\in[0,1]$ to every nonconstant coefficient of the affected state, leaving $\bar{\vect U}$ unchanged.
-For a scalar lower bound $\delta$ and a minimum control $b_{\min}<\delta<\bar u$, the limiting factor is
+For a scalar lower bound $\delta$ and a minimum control $b_{\min}<\delta<\bar u$, the largest admissible factor for that constraint is
 \begin{equation}\label{eq:theta}
  \vect U_\theta=\bar{\vect U}+\theta(\vect U_h-\bar{\vect U}),\qquad
  \theta=\frac{\bar u-\delta}{\bar u-b_{\min}}.
 \end{equation}
 For a convex constraint on several fields the code tests their controls at matching indices and reduces the factor to satisfy the most restrictive control.
-This suffices throughout the cell in exact arithmetic and can be conservative at smooth extrema.
-The tabulated equation of state instead requires successful inversions at the mean and the transport nodes, a weaker, pointwise check.
+This suffices throughout the cell in exact arithmetic and can be conservative at smooth extrema. The hierarchical Euler limiter discards all higher modes if the minimum density control falls below $\sqrt{\epsilon_{\rm mach}}\bar\rho$.
+The tabulated equation of state instead requires successful inversions at the mean and the transport nodes, a pointwise check. Coarse-to-fine traces and mesh transfers also test Bernstein controls with the mean composition.
 
 \input{weno}
 \subsection{Data Layout and Restart}
