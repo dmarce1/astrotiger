@@ -232,6 +232,7 @@ target_link_libraries(linear_gr PUBLIC dg_transforms)
 add_subdirectory(src/mcfld)
 
 add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
+  src/kerr_schild.cpp src/kerr_schild_run.cpp
   src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp
   src/valencia_atmosphere.cpp src/tov.cpp src/tov_run.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
@@ -622,6 +623,14 @@ if(BUILD_TESTING)
         Problems.NuclearBadClock PROPERTIES WILL_FAIL TRUE)
     endif()
   endif()
+  foreach(model schwarzschild kerr)
+    problem_test(KerrSchild_${model} --run.problem=${model} --grid.cellsPerAxis=3
+      --grid.order=3 --run.finalTime=0.04 --output.interval=1)
+    set_tests_properties(Problems.KerrSchild_${model} PROPERTIES
+      PASS_REGULAR_EXPRESSION "${model} steps=[1-9]")
+  endforeach()
+  problem_test(KerrSchild_InvalidOrder --run.problem=kerr --grid.order=1)
+  set_tests_properties(Problems.KerrSchild_InvalidOrder PROPERTIES WILL_FAIL TRUE)
   problem_test(GaugeWave --run.problem=gauge_wave --grid.cellsPerAxis=8 --run.finalTime=0.1)
   set_tests_properties(Problems.GaugeWave PROPERTIES PASS_REGULAR_EXPRESSION "fo_ccz4 steps=[1-9]")
   problem_test(GrhdFlrw --run.problem=grhd_flrw --hydro.gamma=2)
@@ -655,6 +664,7 @@ if(BUILD_TESTING)
   add_executable(fo_ccz4_tests tests/test_fo_ccz4.cpp tests/test_fo_ccz4_wave.cpp
     tests/test_valencia.cpp tests/test_valencia_coupled.cpp
     tests/test_valencia_shock.cpp tests/test_valencia_atmosphere.cpp
+    tests/test_kerr_schild.cpp tests/test_kerr_schild_run.cpp
     tests/test_fo_ccz4_box.cpp tests/test_tov.cpp tests/test_tov_coupled.cpp
     tests/test_grmhd.cpp tests/test_grmhd_wave.cpp tests/test_grmhd_coupled.cpp)
   target_link_libraries(fo_ccz4_tests PRIVATE fo_ccz4 GTest::gtest_main)

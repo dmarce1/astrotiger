@@ -2332,13 +2332,13 @@ ADM data must already satisfy the Einstein constraints.
 `normalProduct` returns the positive principal matrix applied to a jump.
 
 `fo_ccz4::Dg<dimensions, order>` in `include/fo_ccz4_dg.hpp` advances all
-three-dimensional tensor components on a uniform periodic unit box with
-one, two or three varying coordinates. Provide initial data, including the
+three-dimensional tensor components on a uniform grid with one, two or
+three varying coordinates. The default box is periodic with unit length. Provide initial data, including the
 first spatial derivatives of the metric and gauge, through `initialize`.
 The local space-time predictor uses Gauss time nodes. Interface fluctuations
 use midpoint quadrature on a straight state path and the symmetric-speed
-HLLEM viscosity of Eqs. (35–40). The 11 local fields receive no numerical
-viscosity. The solver enforces unit conformal determinant and removes the
+HLLEM viscosity of Eqs. (35–40). By default the 11 local fields receive no
+numerical viscosity. The solver enforces unit conformal determinant and removes the
 traces of the conformal extrinsic curvature and each metric derivative at
 initialization and after each complete step. It streams face histories and
 stores a single spatial solution.
@@ -2363,6 +2363,56 @@ The one-period gauge wave gave these combined field errors on MrCharlie
 | 16 | 6.4288e-2 | 7.0512e-4 | 1.8859e-5 |
 | 32 | 1.7224e-2 | 8.6879e-5 | 1.1512e-6 |
 | 64 | 4.3769e-3 | 1.0826e-5 | 7.1476e-8 |
+
+## Stationary Schwarzschild and Kerr tests
+
+```sh
+cmake --build build --target fo_ccz4_tests astrotiger
+ctest --test-dir build -R '^(KerrSchild|Problems.KerrSchild_)' --output-on-failure
+./build/astrotiger --run.problem=schwarzschild --output.interval=4
+./build/astrotiger --run.problem=kerr --output.interval=4
+```
+
+These vacuum tests follow [Dumbser et al., Sec. IV.D, Eqs. (55)–(56)](https://arxiv.org/pdf/1707.09910#page=18).
+Both use ingoing Cartesian Kerr–Schild coordinates, $G=c=M=1$. The spin
+$J/M^2$ is zero for `schwarzschild` and $+0.9$ about the $z$ axis for
+`kerr`. The default patch $[1,5]^3$ excludes the singularity. Changing
+`--grid.boxLength` moves the upper faces and keeps the lower faces at 1.
+This is a convergence test on part of the black hole spacetime, with
+analytic data supplied on all six outer faces. It does not require a
+puncture treatment or solve for the location of the horizon.
+
+For $a=J/M^2$, let $r$ be the positive Kerr radial coordinate and
+$H=r/(r^2+a^2z^2/r^2)$. The spatial metric is
+$\gamma_{ij}=\delta_{ij}+2H l_i l_j$, with lapse
+$\alpha=(1+2H)^{-1/2}$ and shift $\beta^i=2H\alpha^2 l^i$ using the
+Euclidean spatial components of the ingoing null vector. Stationarity
+gives $K_{ij}=\mathcal{L}_{\beta}\gamma_{ij}/(2\alpha)$. The generator
+differentiates the metric, lapse and shift analytically before calling
+`fo_ccz4::fromAdm`. The library function `fo_ccz4::kerr_schild::sample`
+accepts either spin sign with $|a|<1$.
+
+All 58 fields evolve. Advective $1+\log$ slicing uses
+$K_0=K-\beta^i\partial_i\log\alpha/2$ evaluated on the initial data.
+The solver retains only $K_0$ and its three analytic spatial derivatives
+as prescribed sources. The simplified Gamma driver evolves
+$\partial_t\beta^i=0.75 b^i$ and
+$\partial_t b^i=\partial_t\hat\Gamma^i$. The constraint cleaning
+speed is $e=2$ and damping is off. These two tests use the
+path-conservative Rusanov flux of Eq. (37) on all 58 fields. The analytic
+exterior trace at each boundary enters the same flux as interior faces.
+No interior state is reset.
+
+The default short run uses $6^3$ elements, three Lobatto nodes per axis
+and element, CFL 0.25 and final time $0.25M$. Use `--grid.cellsPerAxis`,
+`--grid.order` (2, 3 or 4) and `--run.finalTime` for refinement studies.
+`schwarzschild.csv` and `kerr.csv` report the initial and final diagnostics.
+A positive `--output.interval` adds samples at that step interval.
+The errors in lapse, shift, conformal factor, trace of extrinsic curvature
+and the full state are coordinate-volume $L^2$ norms relative to the
+stationary solution. The Hamiltonian and momentum columns give $L^2$
+norms of the vacuum constraint residuals. Vector norms sum the squared
+component errors before integration.
 
 ## Valencia GRHD coupled to FO-CCZ4
 
