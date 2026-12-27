@@ -26,6 +26,7 @@ struct Wormhole {
     double log, scale, coefficient;
     Position gradient;
 
+    Wormhole() = default;
     explicit Wormhole(Position const &x) {
         double const r2 = x[0] * x[0] + x[1] * x[1] + x[2] * x[2];
         if (!(r2 > 0 && std::isfinite(r2))) {
@@ -137,40 +138,207 @@ struct Face {
 
 using Faces = std::array<std::array<Face, 2>, 3>;
 
+// For the optional convergence run take the fundamental region x >= y >= z >= 0.
+// Only elements in this region and the faces of their direct neighbors need storage.
+// The shift, driver and connection are vectors under these constant linear maps.
+// They introduce no derivatives of the change of basis.
+struct Image {
+    std::size_t source, target;
+    Index permutation, sign;
+
+    void fill(Fields &u) const {
+        auto const &a = u[source];
+        auto &b = u[target];
+        auto const &p = permutation;
+        for (int f : {logAlpha, logPhi, K, theta}) {
+            b[f] = a[f];
+        }
+        for (int i = 0; i < 3; ++i) {
+            for (int f : {beta, driver, gammaHat, A, P}) {
+                b[f + i] = sign[i] * a[f + p[i]];
+            }
+            for (int j = 0; j < 3; ++j) {
+                int const s = sign[i] * sign[j];
+                b[B(i, j)] = s * a[B(p[i], p[j])];
+                if (i <= j) {
+                    b[metric(i, j)] = s * a[metric(p[i], p[j])];
+                    b[at(i, j)] = s * a[at(p[i], p[j])];
+                    for (int k = 0; k < 3; ++k) {
+                        b[D(k, i, j)] = s * sign[k] * a[D(p[k], p[i], p[j])];
+                    }
+                }
+            }
+        }
+    }
+};
+
+bool representative(Index const &q, int cells) {
+    return q[0] >= q[1] && q[1] >= q[2] && q[2] >= cells / 2;
+}
+
+// A uniform logical grid maps to a cube with the same analysis window.
+// q = 1 marks the edge of the requested box, q = 3/2 the buffer edge.
+// Store one-dimensional factors only. Both DG and FD differentiate in
+// logical coordinates, so the two point sets use the same cubic transfer.
+constexpr double concentration = 0.25;
+
+struct AxisPoint {
+    double x, invH, weight;
+};
+
+struct Node {
+    Position x, invH;
+    double weight;
+};
+
+
 struct Mesh {
-    int cells;
+    int cells, padding;
     double h;
+    bool cubic;
     std::vector<Element> elements;
-    std::size_t count{}, limited{};
+    std::size_t count{}, total{}, limited{};
+    std::vector<AxisPoint> dgAxis, fdAxis;
+    std::vector<Image> images;
+    std::vector<unsigned char> copies;
     Fields buffer;
 
-    Mesh(int width, double length) : cells(width), h(length / width) {
-        // The central half of each axis contains an even number of elements.
-        // The puncture is exactly on a shared corner, never a subcell point.
-        auto inside = [width](int i) { return i >= width / 4 && i < 3 * width / 4; };
+    Mesh(int width, double length, bool reduce)
+      : cells(width + width / 2), padding(width / 4), h(length / width), cubic(reduce) {
+        auto axis = [&](int n, std::vector<AxisPoint> &points) {
+            points.reserve(cells * n);
+            for (int k = 0; k < cells; ++k) {
+                for (int j = 0; j < n; ++j) {
+                    double const xi = n == fd ? centers[j] : lobatto[j];
+                    double const a = (k - cells / 2) + xi;
+                    double const q = 2 * a / width;
+                    double const t = (1 - concentration) * q * q;
+                    double const jac = concentration + 3 * t;
+                    double const w = n == fd ? 1. / fd : 0.5 * Space::weights[j];
+                    points.push_back({h * a * (concentration + t), (1 / h) / jac, w * jac});
+                }
+            }
+        };
+        axis(dg, dgAxis);
+        axis(fd, fdAxis);
+        auto inside = [width](int i) { return i >= width / 2 && i < width; };
+        // Lay out active elements, leaving the others as lightweight indices.
+        elements.reserve(cells * cells * cells);
         for (int i = 0; i < cells; ++i) {
             for (int j = 0; j < cells; ++j) {
                 for (int k = 0; k < cells; ++k) {
                     bool const core = inside(i) && inside(j) && inside(k);
                     int const n = core ? fd : dg;
-                    elements.push_back({{i, j, k}, n, count});
-                    count += n * n * n;
+                    Index const q{i, j, k};
+                    elements.push_back({q, n, count});
+                    if (!cubic || representative(q, cells)) {
+                        count += n * n * n;
+                    }
+                    total += n * n * n;
                     limited += core;
                 }
             }
         }
-        // At most one unlike neighbor per coordinate and two work planes.
+        if (cubic) {
+            buildImages();
+        }
         buffer.resize((3 * 2 + 2) * fd * fd);
     }
 
-    Position position(Element const &e, Index const &i) const {
-        Position x{};
-        for (int d = 0; d < 3; ++d) {
-            double const xi = e.n == fd ? centers[i[d]] : lobatto[i[d]];
-            x[d] = h * ((e.index[d] - cells / 2) + xi);
+    void buildImages() {
+        copies.resize(count);
+        for (auto &e : elements) {
+            bool const own = representative(e.index, cells);
+            // A reflected or permuted neighbor can also be a mixed face.
+            // Retain just the required layers in the list of copies.
+            Index direction{};
+            if (!own) {
+                for (int d = 0; d < 3; ++d) {
+                    for (int side : {-1, 1}) {
+                        Index q = e.index;
+                        q[d] += side;
+                        if (q[d] >= 0 && q[d] < cells && representative(q, cells)) {
+                            int const neighbor = elements[offset(q, strides(cells))].n;
+                            direction[d] = side * (e.n == neighbor ? (e.n == fd ? 2 : 1) : dg);
+                        }
+                    }
+                }
+                if (direction == Index{}) {
+                    continue;
+                }
+                e.base = count;
+                count += e.n * e.n * e.n;
+            }
+            eachNode(e, [&](Index i, std::size_t target) {
+                if (!own) {
+                    bool halo = false;
+                    for (int d = 0; d < 3; ++d) {
+                        halo |= (direction[d] > 0 && i[d] >= e.n - direction[d])
+                            || (direction[d] < 0 && i[d] < -direction[d]);
+                    }
+                    if (!halo) {
+                        return;
+                    }
+                }
+                Index cell = e.index, order{0, 1, 2}, sign{1, 1, 1};
+                for (int d = 0; d < 3; ++d) {
+                    if (cell[d] < cells / 2) {
+                        cell[d] = cells - 1 - cell[d];
+                        i[d] = e.n - 1 - i[d];
+                        sign[d] = -1;
+                    }
+                }
+                // Use the logical cell and node together to distinguish both
+                // traces at a shared DG endpoint, even for equal coordinates.
+                auto key = [&](int d) { return cell[d] * e.n + i[d]; };
+                std::sort(order.begin(), order.end(), [&](int l, int r) { return key(l) > key(r); });
+                Index c{}, j{}, p{};
+                for (int d = 0; d < 3; ++d) {
+                    c[d] = cell[order[d]];
+                    j[d] = i[order[d]];
+                    p[order[d]] = d;
+                }
+                auto const &from = elements[offset(c, strides(cells))];
+                auto const source = from.base + offset(j, strides(e.n));
+                if (source != target) {
+                    images.push_back({source, target, p, sign});
+                } else {
+                    bool const xy = key(0) == key(1), yz = key(1) == key(2);
+                    copies[target] = xy && yz ? 8 : xy || yz ? 24 : 48;
+                }
+            });
         }
-        return x;
     }
+
+    void fillImages(Fields &u) const {
+        for (auto const &image : images) {
+            image.fill(u);
+        }
+    }
+
+    template <class F>
+    void visit(Element const &e, F const &f) const {
+        if (!cubic || representative(e.index, cells)) {
+            eachNode(e, [&](Index const &i, std::size_t at) {
+                if (!cubic || copies[at]) {
+                    f(i, at);
+                }
+            });
+        }
+    }
+
+    Node node(Element const &e, Index const &i) const {
+        auto const &axis = e.n == fd ? fdAxis : dgAxis;
+        Node point{{}, {}, 1};
+        for (int d = 0; d < 3; ++d) {
+            auto const &a = axis[e.index[d] * e.n + i[d]];
+            point.x[d] = a.x;
+            point.invH[d] = a.invH;
+            point.weight *= a.weight;
+        }
+        return point;
+    }
+
 
     Faces neighbors(Element const &e, Fields const &u) {
         Faces faces{};
@@ -208,6 +376,9 @@ struct Mesh {
 // See Scheel et al. (gr-qc/0607056) and arXiv:1209.4085, Sec. II.
 Position gridVelocity(Mesh const &mesh, Fields const &in) {
     Position v{};
+    if (mesh.cubic) {
+        return v;
+    }
     // Symmetric interpolation between the eight innermost subcell centers.
     // Neither the singular point nor its logarithmic fields are sampled.
     for (int octant = 0; octant < 8; ++octant) {
@@ -250,7 +421,7 @@ State const &across(Faces const &faces, Index const &i, int d, int q) {
 // have nonzero gradients even initially, but their continuum rates vanish
 // then. Applying LF viscosity to those gradients alone drove them apart
 // from the lapse and conformal factor at the first stage.
-void limited(State const *u, Index const &i, Faces const &faces, double invH,
+void limited(State const *u, Index const &i, Faces const &faces, Position const &invH,
     Gradient &du, State *penalty, Parameters const &p, State const &physical) {
     auto const speeds = penalty ? detail::signalSpeeds(physical, p) : std::array<double, 3>{};
     for (int d = 0; d < 3; ++d) {
@@ -260,7 +431,7 @@ void limited(State const *u, Index const &i, Faces const &faces, double invH,
         };
         auto const &ll = neighbor(-2), &l = neighbor(-1);
         auto const &r = neighbor(1), &rr = neighbor(2);
-        double const invDx = invH * fd;
+        double const invDx = invH[d] * fd;
         if (penalty) {
             // Hamilton-Jacobi LF. Diffuse the primary and auxiliary
             // departures consistently, including the eleven local fields.
@@ -294,7 +465,7 @@ void limited(State const *u, Index const &i, Faces const &faces, double invH,
     }
 }
 
-void smooth(State const *u, Index const &i, Faces const &faces, double invH,
+void smooth(State const *u, Index const &i, Faces const &faces, Position const &invH,
     Gradient &du, State *penalty, Parameters const &p, State const &physical,
     Wormhole const &background, Position const &velocity) {
     for (int d = 0; d < 3; ++d) {
@@ -305,7 +476,7 @@ void smooth(State const *u, Index const &i, Faces const &faces, double invH,
                 continue;
             }
             auto const &other = u[(j - q) * strides(dg)[d]];
-            double const scale = 2 * invH * row[j];
+            double const scale = 2 * invH[d] * row[j];
             for (std::size_t f = penalty ? 0 : logAlpha; f < u->size(); ++f) {
                 du[d][f] += scale * (other[f] - (*u)[f]);
             }
@@ -322,7 +493,14 @@ void smooth(State const *u, Index const &i, Faces const &faces, double invH,
         translate(other, velocity);
         auto const jump = fluctuations(high ? physical : other, high ? other : physical, d, p,
             Viscosity::rusanov);
-        double const scale = 2 * invH / Space::weights[q];
+        double const scale = 2 * invH[d] / Space::weights[q];
+        // The relaxation source differentiates the eleven primary fields.
+        // Complete their volume derivatives with the central trace, including
+        // the exterior state. The FO fluctuations only supply the PDE flux.
+        double const lift = high ? 0.5 * scale : -0.5 * scale;
+        for (int f = 0; f < firstPde; ++f) {
+            du[d][f] = std::fma(lift, other[f] - physical[f], du[d][f]);
+        }
         auto const &incoming = high ? jump.left : jump.right;
         for (std::size_t f = 0; f < u->size(); ++f) {
             (*penalty)[f] -= scale * incoming[f];
@@ -352,29 +530,32 @@ void dampReduction(State const &u, Gradient const &du, State &penalty) {
 
 template <bool Evolving, class F>
 void spatial(Mesh &mesh, Fields const &in, Parameters const &p, Position const &velocity, F const &visit) {
-    double const invH = 1 / mesh.h;
     for (auto const &e : mesh.elements) {
+        if (mesh.cubic && !representative(e.index, mesh.cells)) {
+            continue;
+        }
         auto const faces = mesh.neighbors(e, in);
-        eachNode(e, [&](Index const &i, std::size_t at) {
+        mesh.visit(e, [&](Index const &i, std::size_t at) {
             Gradient du{};
             State penalty{};
             auto const *u = in.data() + at;
             State physical = *u;
-            Wormhole const background(mesh.position(e, i));
+            auto const point = mesh.node(e, i);
+            Wormhole const background = Evolving ? Wormhole(point.x) : Wormhole{};
             if constexpr (Evolving) {
                 background.restore(physical);
                 translate(physical, velocity);
             }
             if (e.n == fd) {
-                limited(u, i, faces, invH, du, Evolving ? &penalty : nullptr, p, physical);
+                limited(u, i, faces, point.invH, du, Evolving ? &penalty : nullptr, p, physical);
             } else {
-                smooth(u, i, faces, invH, du, Evolving ? &penalty : nullptr, p, physical, background, velocity);
+                smooth(u, i, faces, point.invH, du, Evolving ? &penalty : nullptr, p, physical, background, velocity);
             }
             if constexpr (Evolving) {
                 dampReduction(*u, du, penalty);
                 background.restore(du);
             }
-            visit(e, i, at, du, penalty, physical);
+            visit(e, point, at, du, penalty, physical, background);
         });
     }
 }
@@ -387,8 +568,8 @@ Diagnostics measure(Mesh &mesh, Fields const &in, Parameters const &p) {
     Diagnostics a{};
     a.minLapse = a.minPhi = std::numeric_limits<double>::infinity();
     double volume = 0;
-    spatial<false>(mesh, in, p, {}, [&](Element const &e, Index const &i, std::size_t,
-                                  Gradient const &du, State const &, State const &u) {
+    spatial<false>(mesh, in, p, {}, [&](Element const &e, Node const &point, std::size_t at,
+                                  Gradient const &du, State const &, State const &u, Wormhole const &) {
         if (!std::all_of(u.begin(), u.end(), [](double f) { return std::isfinite(f); })) {
             throw std::domain_error("Nonfinite FO-CCZ4 puncture state");
         }
@@ -399,14 +580,16 @@ Diagnostics measure(Mesh &mesh, Fields const &in, Parameters const &p) {
         a.maxTheta = std::max(a.maxTheta, std::abs(u[theta]));
         // Fixed coordinate mask at the initial isotropic throat, not an
         // excision boundary or a claim to track the evolving horizon.
-        auto const x = mesh.position(e, i);
+        for (int q : e.index) {
+            if (q < mesh.padding || q >= mesh.cells - mesh.padding) {
+                return;
+            }
+        }
+        auto const &x = point.x;
         if (square(x[0]) + square(x[1]) + square(x[2]) < 0.25) {
             return;
         }
-        double w = 1;
-        for (int d = 0; d < 3; ++d) {
-            w *= e.n == fd ? 1. / fd : 0.5 * Space::weights[i[d]];
-        }
+        double const w = point.weight * (mesh.cubic ? mesh.copies[at] : 1);
         auto const c = constraints(u, du);
         volume += w;
         a.hamiltonian = std::fma(w, square(c.hamiltonian), a.hamiltonian);
@@ -437,8 +620,9 @@ void record(std::ostream &out, Result const &r) {
 } // namespace
 
 Result evolve(int cells, double finalTime, double length, double cfl, std::ostream *history,
-    int interval, double thetaDipole) {
-    if (cells < 4 || cells % 4 != 0 || cells > std::numeric_limits<int>::max() / cells / cells) {
+    int interval, double thetaDipole, Symmetry symmetry) {
+    auto const width = cells + cells / 2LL;
+    if (cells < 4 || cells % 4 != 0 || width > std::numeric_limits<int>::max() / width / width) {
         throw std::invalid_argument("Puncture grid.cellsPerAxis must be a positive multiple of four"
                                     " with a representable element count");
     }
@@ -449,14 +633,17 @@ Result evolve(int cells, double finalTime, double length, double cfl, std::ostre
         || !std::isfinite(thetaDipole)) {
         throw std::invalid_argument("Invalid Schwarzschild puncture time, interval or CFL");
     }
-    Mesh mesh(cells, length);
+    if (symmetry == Symmetry::cubic && thetaDipole != 0) {
+        throw std::invalid_argument("Cubic symmetry is incompatible with a dipole perturbation");
+    }
+    Mesh mesh(cells, length, symmetry == Symmetry::cubic);
     Parameters const p = gauge();
     // Only the two logarithms and their six gradient components are
     // offsets. The conformal metric starts as the identity as usual.
     Fields u(mesh.count, minkowski()), y(mesh.count), z(mesh.count);
     double fastest = 0;
-    auto limitStep = [&](Element const &e, Index const &i, State state) {
-        Wormhole(mesh.position(e, i)).restore(state);
+    auto limitStep = [&](Wormhole const &background, State state) {
+        background.restore(state);
         double speed = 0;
         for (double component : detail::signalSpeeds(state, p)) {
             speed += component;
@@ -467,29 +654,30 @@ Result evolve(int cells, double finalTime, double length, double cfl, std::ostre
         fastest = std::max(fastest, speed);
     };
     for (auto const &e : mesh.elements) {
-        eachNode(e, [&](Index const &i, std::size_t at) {
+        mesh.visit(e, [&](Index const &i, std::size_t at) {
+            auto const x = mesh.node(e, i).x;
             if (thetaDipole != 0) {
-                auto const x = mesh.position(e, i);
                 double const r2 = square(x[0]) + square(x[1]) + square(x[2]);
                 u[at][theta] = thetaDipole * x[0] * std::exp(-r2);
             }
-            limitStep(e, i, u[at]);
+            limitStep(Wormhole(x), u[at]);
         });
     }
     auto diagnostics = [&] {
         // Reuse the idle first-stage workspace. Diagnose the actual fields
         // independently of the analytic derivatives used by the integrator.
         for (auto const &e : mesh.elements) {
-            eachNode(e, [&](Index const &i, std::size_t at) {
+            mesh.visit(e, [&](Index const &i, std::size_t at) {
                 y[at] = u[at];
-                Wormhole(mesh.position(e, i)).restore(y[at]);
+                Wormhole(mesh.node(e, i).x).restore(y[at]);
             });
         }
+        mesh.fillImages(y);
         return measure(mesh, y, p);
     };
     Result result{};
     result.limitedElements = mesh.limited;
-    result.nodes = mesh.count;
+    result.nodes = mesh.total;
     result.initial = result.final = diagnostics();
     if (history) {
         *history << std::setprecision(17)
@@ -504,7 +692,7 @@ Result evolve(int cells, double finalTime, double length, double cfl, std::ostre
         for (double component : v1) {
             fastest += std::abs(component);
         }
-        double const dt = std::min({cfl * mesh.h / (fd * fastest), cfl / reductionRate,
+        double const dt = std::min({concentration * cfl * mesh.h / (fd * fastest), cfl / reductionRate,
             finalTime - result.time});
         if (!(result.time + dt > result.time)) {
             throw std::runtime_error("Schwarzschild puncture timestep underflow");
@@ -513,8 +701,9 @@ Result evolve(int cells, double finalTime, double length, double cfl, std::ostre
         // SSPRK(3,3). Freeze the input to each stage while taking spatial
         // derivatives. The last stage can overwrite the original point by point.
         auto stage = [&](Fields const &in, Fields &out, double weight, Position const &velocity) {
-            spatial<true>(mesh, in, p, velocity, [&](Element const &e, Index const &i, std::size_t at,
-                                        Gradient const &du, State const &penalty, State const &physical) {
+            spatial<true>(mesh, in, p, velocity, [&](Element const &, Node const &, std::size_t at,
+                                        Gradient const &du, State const &penalty, State const &physical,
+                                        Wormhole const &background) {
                 auto const rate = rhs(physical, du, p);
                 auto &v = out[at];
                 for (std::size_t f = 0; f < v.size(); ++f) {
@@ -523,9 +712,10 @@ Result evolve(int cells, double finalTime, double length, double cfl, std::ostre
                 }
                 project(v);
                 if (&out == &u) {
-                    limitStep(e, i, v);
+                    limitStep(background, v);
                 }
             });
+            mesh.fillImages(out);
         };
         stage(u, y, 1, v1);
         auto const v2 = gridVelocity(mesh, y);

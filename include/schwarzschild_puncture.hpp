@@ -25,12 +25,19 @@ struct Result {
     double time{}, maxDisplacement{}; // peak distance of the grid origin from its initial location
 };
 
+enum class Symmetry { none, cubic };
+
+// The requested cells and length describe the analysis cube. A stretched
+// exterior buffer adds cells/4 DG elements to each end of each axis.
+// Symmetry::cubic evolves just x >= y >= z >= 0 for a centered hole.
+// Counts and norms refer to the corresponding full grid in either mode.
 // P3 DG on the outer elements and seven WENO points per dimension
 // on the inner elements. A translating grid keeps the puncture between
 // subcell centers. A nonzero thetaDipole seeds an optional antisymmetric
 // constraint perturbation Theta = thetaDipole * x * exp(-r^2) at t=0.
 Result evolve(int cells, double finalTime, double length = 12., double cfl = 0.25,
-    std::ostream *history = nullptr, int interval = 0, double thetaDipole = 0);
+    std::ostream *history = nullptr, int interval = 0, double thetaDipole = 0,
+    Symmetry symmetry = Symmetry::none);
 
 } // namespace fo_ccz4::puncture
 

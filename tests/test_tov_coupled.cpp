@@ -99,7 +99,7 @@ TEST_F(SpacetimeHistory, ExclusiveCreationAndSuccessfulPublication) {
     auto const data = contents(file);
     EXPECT_TRUE(data.starts_with("step,t,min_lapse,"));
     EXPECT_NE(data.find("\n0,0,"), std::string::npos);
-    EXPECT_NE(data.find("\n1,0.01,"), std::string::npos);
+    EXPECT_NE(data.find("\n2,0.01,"), std::string::npos);
     EXPECT_FALSE(fs::exists(file + ".tmp"));
 }
 
