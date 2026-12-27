@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "amr_regrid.hpp"
 #ifdef ASTROTIGER_CUDA
 #include "cuda_backend.hpp"
 #endif
@@ -141,10 +142,13 @@ void runMcfld(Run const& run) {
     std::size_t steps = 0, replays = 0, retries = 0;
     size_t regrids = 0, ticks = 0;
     double residual = 0;
+    // The MCFLD clock starts at level zero even when every root is refined.
+    auto const depth = [&] { return grid.mesh ? grid.mesh->deepestLevel() : 0; };
+    amr::RegridSchedule schedule(options.amr, depth());
     for (Time time{}; time < end; ++steps) {
-        if (grid.mesh && steps && options.amr.regridInterval > 0 &&
-            steps % options.amr.regridInterval == 0 && radiation.regrid(grid, diagnostics)) {
+        if (grid.mesh && steps && schedule.due(steps) && radiation.regrid(grid, diagnostics)) {
             ++regrids;
+            schedule = amr::RegridSchedule(options.amr, depth(), steps);
         }
         Time dt = std::min(limit, end - time);
         if (c.hydro) {
@@ -174,11 +178,7 @@ void runMcfld(Run const& run) {
         throw std::runtime_error("MCFLD energy budget failed");
     }
     auto const thick = std::count(grid.diffusion.begin(), grid.diffusion.end(), 1);
-    int deepest = 0;
-    if (grid.mesh) {
-        for (auto const& leaf : grid.mesh->leaves)
-            deepest = std::max(deepest, leaf.level);
-    }
+    int const deepest = depth();
     unsigned const sites = c.distribution ? c.distribution->sites() : 1;
     std::printf(
         "mcfld mode=%s transport=%s hydro=%d steps=%zu time_s=%.12g diffusion_cells=%zu "

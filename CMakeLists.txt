@@ -1151,6 +1151,15 @@ if(BUILD_TESTING)
   problem_test(McfldSubcycle --run.problem=mcfld --amr.levels=1 --amr.subcycle=true
     --amr.regridInterval=0 --grid.cellsPerAxis=4 --run.finalTime=.04 --mcfld.packetsPerCell=2)
   set_tests_properties(Problems.McfldSubcycle PROPERTIES PASS_REGULAR_EXPRESSION "radiation_steps=4 ")
+  problem_test(McfldDefaultClock --run.problem=mcfld --amr.levels=1
+    --grid.cellsPerAxis=4 --run.finalTime=.04 --mcfld.packetsPerCell=2)
+  set_tests_properties(Problems.McfldDefaultClock PROPERTIES PASS_REGULAR_EXPRESSION "radiation_steps=4 ")
+  problem_test(McfldDefaultRegrid --run.problem=mcfld --amr.levels=2
+    --grid.cellsPerAxis=4 --run.finalTime=.06 --mcfld.packetsPerCell=2)
+  set_tests_properties(Problems.McfldDefaultRegrid PROPERTIES PASS_REGULAR_EXPRESSION "regrids=[1-2] ")
+  problem_test(McfldSync --run.problem=mcfld --amr.levels=1 --amr.subcycle=false
+    --grid.cellsPerAxis=4 --run.finalTime=.04 --mcfld.packetsPerCell=2)
+  set_tests_properties(Problems.McfldSync PROPERTIES PASS_REGULAR_EXPRESSION "radiation_steps=2 ")
   problem_test(McfldSingleSite --run.problem=mcfld --amr.levels=1 --amr.distributed=true)
   problem_test(McfldMissingLevels --run.problem=mcfld --amr.subcycle=true)
   if(ASTROTIGER_AMR_LAUNCHER)

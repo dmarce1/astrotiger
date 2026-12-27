@@ -398,11 +398,7 @@ void Radiation::step(Grid& grid, Time dt, Diagnostics& diagnostics) {
     diagnostics.couplingIterations = 0;
     diagnostics.radiationSubsteps = 0;
     diagnostics.radiationRetries = 0;
-    int finest = 0;
-    if (config_.subcycle) {
-        for (auto const& leaf : grid.mesh->leaves)
-            finest = std::max(finest, leaf.level);
-    }
+    int const finest = config_.subcycle ? grid.mesh->deepestLevel() : 0;
     auto advance = [&](auto&& self, Time duration, int depth) -> void {
         // Share the root checkpoint and free local snapshots before subdivision.
         {

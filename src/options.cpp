@@ -821,7 +821,7 @@ bool processOptions(int argc, char* argv[]) {
     }
     bool const refined = opts.amr.levels > 0 || opts.amr.radiationLevels > 0;
     if (!values.count("amr.subcycle"))
-        opts.amr.subcycle = refined && opts.run.problem != "mcfld";
+        opts.amr.subcycle = refined;
     opts.amr.regridByFineStep = opts.amr.subcycle && !values.count("amr.regridInterval");
     if (opts.amr.subcycle && !refined) {
         throw std::invalid_argument("--amr.subcycle requires --amr.levels > 0");

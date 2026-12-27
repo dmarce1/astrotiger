@@ -2390,21 +2390,24 @@ Both sides use the same flux integral to conserve the interface update.
 
 ### Temporal subcycling
 
-Refined hydro, self-gravity, MHD, radiation transport and coupled gas and
-M1 runs default to two fine steps per parent step at each refinement.
-Use `--amr.subcycle=false` for a common CFL step. Uniform runs and MCFLD
-keep their synchronized stepping. Only occupied levels
-count. For example, levels 0, 1 and 2 take 1, 2 and 4 steps per cycle.
-If just level 2 remains, each cycle takes one step. The CFL calculation
-samples the wave speeds at the start of a cycle and scales each patch's
-local time bound to the coarsest occupied level. The final cycle is shortened
+Refined hydro, self-gravity, MHD, radiation transport, coupled gas–M1
+and [MCFLD](MCFLD.md#time-subcycling) runs default to two fine steps
+per parent step at each refinement. Use `--amr.subcycle=false` for a
+common CFL step. Unrefined runs keep their synchronized stepping. MCFLD
+counts from the root level. Other solvers count only occupied levels.
+For example, levels 0, 1 and 2 take 1, 2 and 4 steps per cycle. If just
+level 2 remains, it takes one step per cycle in the patch solvers and
+four steps in MCFLD. The CFL calculation samples the wave speeds at
+the start of a cycle and scales each local time bound to the cycle
+duration. The final cycle is shortened
 to reach the requested end time. A failed positivity check retries the entire
 cycle at half the step size, including the fine steps already taken.
 
 Regridding, output and checkpoints occur at synchronized cycle boundaries.
 The default regrid schedule follows the active mesh, even after a restart.
-With one, two or three occupied levels, it checks tags every four, two or
-one cycles respectively. This keeps the original four-fine-step cadence.
+When a cycle spans one, two or four fine steps, it checks tags every
+four, two or one cycles respectively. This keeps the original
+four-fine-step cadence.
 With deeper refinement, a whole cycle already exceeds four fine steps,
 so tags are checked at every synchronization. Coupled gas and M1 runs
 use the shorter of the two regrid intervals at shared endpoints.

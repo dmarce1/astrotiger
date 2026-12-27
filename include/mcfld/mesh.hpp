@@ -21,6 +21,10 @@ std::vector<Leaf> uniformlyRooted(int n);
 // zero-based. Face balance includes periodic images, but excludes edges/corners.
 struct LeafMesh {
     std::vector<Leaf> leaves;
+    int deepestLevel() const {
+        return deepest_;
+    }
+
     bool compatible(int roots, bool periodic, int maxLevel) const {
         return roots == n_ && periodic == periodic_ && maxLevel >= deepest_;
     }

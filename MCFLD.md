@@ -88,9 +88,10 @@ of zero keeps the original uniform mesh. The examples below use the CPU.
 * A leaf is tagged when either the density or comoving radiation energy
   jump across a face exceeds `amr.threshold` (default 0.08) times the
   corresponding peak on the mesh. Initialization resamples the analytic
-  problem at refined centers. During evolution, regridding takes place
-  between completed steps, every `amr.regridInterval` steps (default 4).
-  Zero freezes the initial hierarchy.
+  problem at refined centers. The default regrid check runs every four
+  fine steps at a synchronized endpoint, or once per root step if that
+  already spans four or more fine steps. An explicit `amr.regridInterval`
+  counts root steps. Zero freezes the initial hierarchy.
 * Refinement copies conserved averages. Eight siblings can merge when
   all jumps are below one quarter of the tagging threshold and all eight
   use the same radiation representation. Restriction averages gas mass,
@@ -99,8 +100,8 @@ of zero keeps the original uniform mesh. The examples below use the CPU.
   and random streams. The solver locates them in the new leaves and
   rebuilds the census. A change in optical depth can switch a leaf between
   transport and diffusion using the regular conservative projection.
-* By default all leaves advance together. Each coarse face is partitioned
-  into the matching fine faces. Each gas flux contributes to the two cell updates
+* Each coarse face is partitioned into the matching fine faces. Each gas
+  flux contributes to the two cell updates
   with opposite signs, scaled by subface area and each cell's own volume.
   The diffusion solve uses both half-cell optical resistances on every
   subface. Weighting the equations by volume makes the composite matrix
@@ -123,10 +124,11 @@ original project's ordinary diffusion coefficient.
 
 ## Time subcycling
 
-Set `amr.subcycle=true` with `amr.levels>0`. For a coarse interval Δt, level
-ℓ takes steps of Δt/2^ℓ. The deepest **occupied** level sets the shortest
-interval. The solver synchronizes and can regrid after each coarse step.
-It does not batch multiple coarse cycles.
+With `amr.levels>0` the driver enables subcycling by default. For a root
+interval Δt, level ℓ takes steps of Δt/2^ℓ even if every root has children.
+The deepest **occupied** level sets the shortest interval. The solver
+synchronizes after each root step. It does not batch multiple cycles.
+Set `amr.subcycle=false` to advance all leaves together.
 
 * Each [gas half-step](src/mcfld/hydro.cpp) recurses through the hierarchy.
   A coarse predictor supplies intermediate boundary values to the two fine
