@@ -60,6 +60,8 @@ bool m3Realizable(M3 const& u, bool slab = false, M3Check check = M3Check::admis
 // Gray entropy inversion on a fixed angular grid. Unresolved states throw
 // std::domain_error. The slab uses x as its polar axis.
 FourthMoment closeM3(M3 const& u, double roundoff = kMomentRoundoff<double>);
+// Retry a failed full 3D cell mean without moving its moments or angular nodes.
+FourthMoment closeM3MeanExtended(M3 const& u);
 FourthMoment closeM3Slab(M3 const& u, double roundoff = kMomentRoundoff<double>);
 
 // Independent powers of mu in a rotationally symmetric slab, starting at E.

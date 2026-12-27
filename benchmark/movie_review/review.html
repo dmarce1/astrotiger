@@ -184,6 +184,14 @@ dialog .flex { flex-wrap: wrap }
   .toolbar { top: 0 }
   article { scroll-margin-top: 70px }
 }
+#cuts { padding-top:18px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px 18px }
+#types, #pending { display:flex; align-items:center; gap:7px; flex-wrap:wrap }
+#types button { padding:7px 12px; font-size:14px; font-weight:500 }
+#types button[aria-pressed=true] { color:var(--warm); background:#36281f; border-color:#91603c }
+#pending { gap:5px 13px; color:var(--dim); font-size:14px }
+#pending button { padding:4px 0; color:var(--warm); border:0; font-weight:500; text-decoration:underline; text-underline-offset:4px }
+.waiting { border-left:2px solid var(--warm); padding-left:11px; margin:13px 0 16px; font-size:14px; color:#edc29f }
+@media(max-width:590px) { #types { gap:5px } #types button { padding:9px 7px; font-size:13px } #pending { font-size:13px; gap:2px 9px } }
 </style>
 </head>
 <body>
@@ -228,6 +236,10 @@ dialog .flex { flex-wrap: wrap }
         <svg aria-hidden="true" viewBox="0 0 18 18"><path d="m4 7 5 5 5-5"/></svg>
       </div>
     </div>
+  </div>
+  <div id="cuts" hidden>
+    <div id="types" role="group" aria-label="Filter movies"></div>
+    <div id="pending"></div>
   </div>
   <section id="entries" aria-label="Review list"></section>
   <div class="flex between foot">
@@ -347,7 +359,7 @@ function touched(entry) {
 }
 
 function progress() {
-  const items = catalog[section()];
+  const items = section() === "movies" ? catalog.movies.filter(inView) : catalog.ideas;
   byId("progress").textContent = items.filter(touched).length + " of " + items.length + " reviewed";
 }
 
@@ -436,6 +448,47 @@ function player(entry) {
   return figure;
 }
 
+const cutTypes = ["All", "New", "Revised", "Originals"];
+const cutType = entry => entry.original ? "Revised" : (entry.idea || entry.premiere) ? "New" : "Originals";
+let activeType = "All";
+const inView = entry => activeType === "All" || activeType === cutType(entry);
+const covered = new Set();
+for (const entry of catalog.movies) {
+  if (entry.original) covered.add(entry.original);
+  if (entry.also) covered.add(entry.also);
+}
+const pendingCuts = catalog.movies.filter(m => m.revision && !covered.has(m.id));
+function selectType(type) {
+  activeType = type;
+  for (const button of byId("types").children)
+    button.setAttribute("aria-pressed", String(button.dataset.type === type));
+  for (const item of catalog.movies) {
+    const row = byId("row-" + item.id);
+    row.hidden = !inView(item);
+    if (row.hidden && playing && row.contains(playing)) playing.pause();
+  }
+  progress();
+}
+function prepareCuts() {
+  const types = byId("types"), pending = byId("pending");
+  for (const type of cutTypes) {
+    const n = type === "All" ? catalog.movies.length : catalog.movies.filter(m => cutType(m) === type).length;
+    if (!n) continue;
+    const button = element("button", "", type + " " + n);
+    button.dataset.type = type;
+    button.onclick = () => selectType(type);
+    types.append(button);
+  }
+  if (types.childElementCount < 3) types.hidden = true;
+  if (!pendingCuts.length) pending.hidden = true;
+  else pending.append("Revisions pending");
+  for (const {id, title} of pendingCuts) {
+    const link = element("button", "", title);
+    link.title = "Review the original";
+    link.onclick = () => { jump.value = "row-" + id; jump.onchange(); };
+    pending.append(link);
+  }
+}
 function description(entry, index, movie) {
   const intro = document.createElement("div");
   const line = element("div", "eyebrow", entry.field);
@@ -446,6 +499,9 @@ function description(entry, index, movie) {
   if (movie) overview.id = "physics-" + entry.id;
   intro.append(line, title, element("p", "detail", entry.detail), overview);
   if (movie) {
+    if (pendingCuts.includes(entry)) {
+      intro.append(element("p", "waiting", "Revision pending · You’re viewing the original."));
+    }
     const cuts = catalog.movies.filter(m => m.original === entry.id || m.also === entry.id ||
       entry.original === m.id || entry.also === m.id);
     for (const related of cuts) {
@@ -564,8 +620,10 @@ function drawList() {
     entries.append(row);
     jump.add(new Option(number(index) + "  " + entry.title, row.id));
   });
+  byId("cuts").hidden = !movie || (byId("types").hidden && byId("pending").hidden);
+  if (movie) selectType("All");
+  else progress();
   jumpLabel();
-  progress();
 }
 
 function summary() {
@@ -618,6 +676,7 @@ jump.onchange = () => {
   const row = byId(jump.value);
   if (row) {
     playing?.pause();
+    if (row.hidden) selectType("All");
     row.scrollIntoView({block:"start"});
     row.querySelector("button:not([hidden]), summary, textarea").focus({preventScroll:true});
   }
@@ -635,6 +694,7 @@ window.onhashchange = () => {
   pendingFilm = null;
 };
 readNotes();
+prepareCuts();
 drawList();
 </script>
 <script>

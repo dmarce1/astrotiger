@@ -10,61 +10,20 @@
 
 #include "compton_gas.hpp"
 #include "klein_nishina.hpp"
+#include "positronium_levels.hpp"
 #include "ps_continuum.hpp"
 #include "ps_matching.hpp"
 
 namespace radiation::angular::pairs::ps {
 
-inline constexpr double alpha = fineStructure;
-inline constexpr double binding = alpha * alpha / 4;    // Reduced mass m_e/2, energies in m_e c².
 // Vacuum lifetimes, Cooke et al. (2015), arXiv:1503.05755, p. 2.
 inline constexpr double paraSeconds = 125.e-12;
 inline constexpr double orthoSeconds = 142.05e-9;
 
-// Hydrogenic dipole factors for positronium. Energies are in m_e c².
-// Biondini et al., arXiv:2304.00113, (4.22), (A.19), (A.24)-(A.25).
-// Average each orbital photoionization cross section over magnetic substates.
-// For capture the inverse reaction sums over them (Milne relation).
-enum class Level { ground, twoS, twoP, threeS, threeP, threeD };
-
-struct Channel {
-    Level level;
-    bool relativistic, ortho;
-
-    constexpr Channel(Level l, bool rel = false, bool triplet = false)
-      : level(l), relativistic(rel), ortho(triplet) {}
-};
-
-inline constexpr Channel channel(std::size_t index, bool relativistic) {
-    return {static_cast<Level>(index / 2), relativistic, index % 2 != 0};
-}
-
-inline constexpr int principal(Level level) {
-    return level == Level::ground ? 1 : level < Level::threeS ? 2 : 3;
-}
-
-inline constexpr int multiplicity(Level level) {
-    return level == Level::threeD ? 5 : level == Level::twoP || level == Level::threeP ? 3 : 1;
-}
-
 inline constexpr double cascadeSeconds = 3.19e-9;
 
-inline constexpr double energyDefect(Level level) {
-    int const n = principal(level);
-    return binding / (n * n);
-}
-
-inline constexpr double ionizationEdge(Level level) {
-    double const b = energyDefect(level);
-    return b * (1 - b / 4) / (1 - b / 2);
-}
-
 namespace detail {
-inline projection::Interpolation boundProjection(double q, Channel state) {
-    return {q, principal(state.level), multiplicity(state.level) / 2, state.ortho,
-        energyDefect(state.level)};
-}
-
+// Nonrelativistic reference. Keep its low-velocity cutoff and factors.
 inline double dipole(Level level, double x) {
     double const n = principal(level);
     double const w = n * x;
@@ -94,15 +53,13 @@ inline constexpr double qMax = .1;
 // at q=0. von Harling & Petraki (2014), Eqs. 2.4–2.5, with reduced mass
 // m_e/2, v_rel=2q/sqrt(1+q²) and pi r_e²/sigma_T=3/8.
 inline double weightedRate(double q, double root, Channel state = Level::ground) {
+    if (state.relativistic) {
+        return projection::match(state, q, root).total();
+    }
     double const n = principal(state.level);
     double const ratio = multiplicity(state.level) / (n * n * n * n);
-    // Match each orbital's hard rate to its own Coulomb overlap at
-    // fixed q. The caller supplies the initial spin weight 1/4 or 3/4.
-    double const x = 2 * q / (alpha * (state.relativistic ? 1. : root));
-    double const factor = state.relativistic ?
-        continuumRatio(q, root, state.ortho, multiplicity(state.level) / 2) *
-            boundProjection(q, state).total() : root;
-    return 64 * std::numbers::pi * alpha * factor * ratio * dipole(state.level, x);
+    return 64 * std::numbers::pi * alpha * root * ratio *
+        dipole(state.level, 2 * q / (alpha * root));
 }
 
 // Resolve both the narrow Coulomb peak at q ~ alpha/2 and the high-q tail.
@@ -159,23 +116,41 @@ inline double polarWeight(Channel state, double q, double root, double axial) {
     return .5 * (1 - .25 * beta * (3 * axial - 1));
 }
 
-// Match the angular law independently of the total rate. The overlap
-// densities per dmu are 1/2 (P) and 3(7-mu²)/40 (D). The angular rule
-// normalizes the result on the forward hemisphere for both reactions.
+// Use the same normalized rapidity quadrature for both contributions
+// so the mixture has exactly the integrated forward and inverse rates.
 inline void continuumAngles(double q, double root, Channel state, auto const& add) {
+    auto const sample = projection::match(state, q, root);
+    auto const dipoleDensity = [&](double t, int) {
+        double const jac = (1 + q*q*t) / (root*root);
+        return jac * (1 - .25 * sample.beta * (2 - 3*t));
+    };
+    if (sample.hard == 0) {
+        normalizedAngles(q, root, dipoleDensity, add);
+        return;
+    }
+    std::array<double, 12> soft{};
+    if (sample.soft > 0) {
+        int i = 0;
+        normalizedAngles(q, root, dipoleDensity, [&](double, double, double w) {
+            soft[i++] = w;
+        });
+    }
+    int j = 0;
+    double const fraction = sample.hard / sample.total();
+    auto const blend = [&](double mu, double sine, double w) {
+        add(mu, sine, std::lerp(soft[j++], w, fraction));
+    };
     int const l = multiplicity(state.level) / 2;
-    auto const projection = boundProjection(q, state);
     if (l == 0) {
         AngularDensity const density(q, root, state.ortho);
-        normalizedAngles(q, root, [&](double t, int j) {
-            return (density.z + density.x * t) * density(t) * projection.angular(j);
-        }, add);
+        normalizedAngles(q, root, [&](double t, int i) {
+            return (density.z + density.x * t) * density(t) * sample.correction.angular(i);
+        }, blend);
     } else {
         OrbitalDensity const density(q, root, state.ortho, l);
-        normalizedAngles(q, root, [&](double t, int j) {
-            double const overlap = l == 1 ? .5 : .075 * (6 + t);
-            return density(t) * polarWeight(state, q, root, 1 - t) * projection.angular(j) / overlap;
-        }, add);
+        normalizedAngles(q, root, [&](double t, int i) {
+            return density(t) * sample.correction.angular(i);
+        }, blend);
     }
 }
 
@@ -184,7 +159,7 @@ inline void continuumAngles(double q, double root, Channel state, auto const& ad
 // (Petraki et al., arXiv:1611.01394, Eq. 3.6). Negative cos2 denotes an isotropic axis.
 inline void photon(Channel level, double q, double root, double boost, double momentum, double cos2,
     double rate, auto const& add) {
-    double const b = energyDefect(level.level);
+    double const b = energyDefect(level);
     double const energy = (q * q + b * (1 - b / 4)) / root;
     if (momentum == 0) {
         add(energy, rate);
@@ -301,16 +276,16 @@ inline void thermal(Channel level, double theta, double g, auto const& add) {
 // as for capture. The return value is sigma_ion / sigma_T.
 inline double photoCrossSection(Channel state, double energy) {
     Level const level = state.level;
-    double const excess = energy - ionizationEdge(level);
+    double const excess = energy - ionizationEdge(state);
     if (excess < 0) {
         return 0;
     }
-    double const q2 = (1 - .5 * energyDefect(level)) * excess;
+    double const q2 = (1 - .5 * energyDefect(state)) * excess;
     if (state.relativistic) {
         // Detailed balance per spin substate. The inverse degeneracy
         // cancels the capture spin weight. k is the exact COM photon energy.
         double const root = std::sqrt(1 + q2);
-        double const k = (1 - .5 * energyDefect(level)) * energy / root;
+        double const k = (1 - .5 * energyDefect(state)) * energy / root;
         return detail::weightedRate(std::sqrt(q2), root, state) * root /
             (4 * multiplicity(level) * k * k);
     }
@@ -335,11 +310,11 @@ inline void dissociationAngles(Channel level, double q, double root, auto const&
 }
 
 inline void dissociate(Channel level, double energy, auto const& add) {
-    if (energy < ionizationEdge(level.level)) {
+    if (energy < ionizationEdge(level)) {
         return;
     }
-    double const b = energyDefect(level.level);
-    double const q = std::sqrt((1 - .5 * b) * (energy - ionizationEdge(level.level)));
+    double const b = energyDefect(level);
+    double const q = std::sqrt((1 - .5 * b) * (energy - ionizationEdge(level)));
     double const root = std::sqrt(1 + q * q);
     double const mean = 1 + .5 * (energy - b);
     double const spread = .5 * energy * q / root;

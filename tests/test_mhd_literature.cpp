@@ -24,6 +24,19 @@ struct LiteratureMHD : testing::Test {
     }
 };
 
+TEST_F(LiteratureMHD, PhysicalStepMustAdvanceTheRestartClock) {
+    // At 2^52 the next representable physical time is one unit away.
+    constexpr double start = 0x1p52;
+    for (auto problem : {Case::fast, Case::loop, Case::vortex}) {
+        double const box = length(problem);
+        EXPECT_THROW(stepEndTime(start, .25 / box, start + 1, box), std::runtime_error);
+        EXPECT_EQ(stepEndTime(start, 1. / box, start + 1, box), start + 1);
+        EXPECT_EQ(stepEndTime(1., .25 / box, 2., box), 1.25);
+    }
+    // Multiplying the rounded computational remainder by 20 misses the target.
+    EXPECT_EQ(stepEndTime(0., .11 / 20, .11, length(Case::vortex)), .11);
+}
+
 TEST_F(LiteratureMHD, IsodensityVortexTranslatesWithoutChangingTotalPressure) {
     Point const x{0.54, 0.49};
     auto const u = initial(Case::vortex, x);

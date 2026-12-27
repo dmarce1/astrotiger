@@ -388,14 +388,19 @@ std::array<double, D + 2> HydroImpl<I, D, Model>::totals() const {
 
 // Only the face and stencil donors have storage on a non-owning rank.
 template <int D, int order, bool aderStep>
-static void allocateRemoteSpecies(species::Block &block, int count, size_t cells) {
-    if (!cells || count <= 1)
+static void allocateRemoteSpecies(species::Block &block, int count,
+    distributed::Partition<D> const &partition, size_t p) {
+    if (count <= 1)
+        return;
+    bool const weno = getOptions().hydro.weno();
+    size_t const cells = weno ? partition.ghostCount(p) : partition.interfaceCount(p);
+    if (!cells)
         return;
     constexpr int modes = kModeSize<D, order>;
     block.resize(count, cells, aderStep ? 1 : modes);
     block.remote = true;
     block.storage.resize(2 * cells);
-    block.trial.resize(count, cells, aderStep && !getOptions().hydro.weno() ? 1 : modes);
+    block.trial.resize(count, cells, aderStep && !weno ? 1 : modes);
     block.increments.resize(aderStep ? 1 : 2);
     for (auto &field : block.increments)
         field.resize(count, cells, aderStep ? kModeSize<D + 1, order> : modes);
@@ -429,11 +434,11 @@ void HydroImpl<I, D, Model>::initialize(Initial const& initial) {
         if constexpr (isHelmholtz) {
             if (getOptions().hydro.localPlasma()) {
                 speciesCount_ = getOptions().hydro.species;
-                if (partition_ && getOptions().hydro.weno())
+                if (partition_ && speciesCount_ > 1)
                     for (size_t p = 0; p < size(); ++p)
                         if (!owns(p))
                             allocateRemoteSpecies<D, order, kAder>(
-                                grids_[p].species_, speciesCount_, partition_->ghostCount(p));
+                                grids_[p].species_, speciesCount_, *partition_, p);
             }
         }
     });
@@ -476,9 +481,7 @@ void HydroImpl<I, D, Model>::setSpecies(int count, Mixture const* initial) {
     for (size_t p = 0; p < size(); ++p) {
         auto& block = next[p];
         if (!owns(p)) {
-            size_t const cells = getOptions().hydro.weno() ?
-                partition_->ghostCount(p) : partition_->interfaceCount(p);
-            allocateRemoteSpecies<D, order, kAder>(block, count, cells);
+            allocateRemoteSpecies<D, order, kAder>(block, count, *partition_, p);
             continue;
         }
         auto const& [level, box] = region(p);

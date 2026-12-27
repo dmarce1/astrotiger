@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "constants.hpp"
+#include "positronium_levels.hpp"
 #include "srhd_state.hpp"
 
 namespace radiation {
@@ -22,15 +23,19 @@ inline double pairMassUnit(double mu, Constants const& c) {
 }
 
 // Ground-state positronium in electron rest-mass units (CODATA 2022).
-inline constexpr double fineStructure = 7.2973525643e-3;
 inline constexpr double positroniumMass = 2 - fineStructure * fineStructure / 4;
 inline constexpr double excitedPsMass = 2 - fineStructure * fineStructure / 16;
 inline constexpr double thirdPsMass = 2 - fineStructure * fineStructure / 36;
 
-inline double boundMass(std::span<double const> atoms) {
+inline double boundMass(std::span<double const> atoms, bool relativistic = false) {
+    namespace ps = angular::pairs::ps;
+    if (relativistic && atoms.size() > 12) {
+        throw std::invalid_argument("Invalid positronium population count");
+    }
     double mass = 0;
     for (std::size_t i = 0; i < atoms.size(); ++i) {
-        mass += atoms[i] * (i < 2 ? positroniumMass : i < 6 ? excitedPsMass : thirdPsMass);
+        mass += atoms[i] * (relativistic ? 2 - ps::energyDefect(ps::channel(i, true)) :
+            i < 2 ? positroniumMass : i < 6 ? excitedPsMass : thirdPsMass);
     }
     return mass;
 }
@@ -44,7 +49,7 @@ struct PairMaterial {
 // inversion with the total pressure. All terms here are per proper
 // background rest energy. For Γ=4/3 the effective mass is 2 b Σ z_i/γ_i.
 inline PairMaterial pairMaterial(std::span<double const> bins, std::span<double const> gammas,
-    double b, double gamma) {
+    double b, double gamma, bool relativistic = false) {
     PairMaterial m;
     if (bins.empty()) {
         return m;
@@ -52,7 +57,7 @@ inline PairMaterial pairMaterial(std::span<double const> bins, std::span<double 
     auto const free = gammas.empty() ? 1 : gammas.size();
     if (bins.size() == free + 2 || bins.size() == free + 6 || bins.size() == free + 12) {
         // Cold comoving atoms. Radiative capture thermalizes any recoil.
-        m.mass = .5 * boundMass(bins.subspan(free));
+        m.mass = .5 * boundMass(bins.subspan(free), relativistic);
         bins = bins.first(free);
     }
     if (free != bins.size()) {
