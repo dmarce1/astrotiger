@@ -16,7 +16,8 @@ namespace {
         double const a = std::clamp((t - lo) / (hi - lo), 0., 1.);
         return a * a * (3. - 2. * a);
     }
-    double window(double t, double lo, double hi) {
+    double window(double t, detail::FitRange range) {
+        auto const [lo, hi] = range;
         if (t < lo)
             return ramp(t, lo / 2., lo);
         return t <= hi ? 1. : 1. - ramp(t, hi, 2. * hi);
@@ -84,7 +85,7 @@ namespace {
         double const x = temperature.logKelvin;
         double const u = t / 300.;
         // Faure et al. (2024), Table 1, H4, H6 and H9. H9 assumes ground-state H2+.
-        if (double const w = window(t, 10., 1.e4); w > 0.) {
+        if (double const w = window(t, detail::attachment); w > 0.) {
             k[6] = std::lerp(k[6], 2.45e-16 * std::pow(u, .846), w);
             k[9] = std::lerp(k[9], 8.93e-10, w);
             k[15] = std::lerp(k[15], 1.89e-7 * std::pow(u, -.442), w);
@@ -95,7 +96,8 @@ namespace {
                 2.771e-7 * std::pow(t, 2.1826);
             double const denominator = 1. + 6.191e-3 * std::pow(t, 1.0461) +
                 8.9712e-11 * std::pow(t, 3.0424) + 3.2576e-14 * std::pow(t, 3.7741);
-            k[7] = std::lerp(1.35e-9 * numerator / denominator, k[7], ramp(t, 1.e5, 2.e5));
+            k[7] = std::lerp(1.35e-9 * numerator / denominator, k[7],
+                ramp(t, detail::associativeDetachmentEnd, 2.e5));
         }
         // H2+ radiative association, Latif et al. as in Glover (2015) II,
         // eq. (8). Use Grackle's cold continuation around 30 K.
@@ -104,11 +106,11 @@ namespace {
             double const cold = t < 40. ?
                 std::lerp(2.10e-20 * std::pow(t / 30., -.15), fit, ramp(t, 20., 40.)) :
                 fit;
-            k[8] = std::lerp(cold, k[8], ramp(t, 32000., 64000.));
+            k[8] = std::lerp(cold, k[8], ramp(t, detail::radiativeAssociationEnd, 64000.));
         }
         // H2 + H+ charge transfer, Savin et al. (2004) corrected fit.
         // Hold the polynomial at its endpoints in the blending intervals.
-        if (double const w = window(t, 100., 30000.); w > 0.) {
+        if (double const w = window(t, detail::chargeTransfer); w > 0.) {
             double const y = std::log(std::clamp(t, 100., 30000.));
             double const p = polynomial(y,
                 {-3.3232183e-7, 3.3735382e-7, -1.4491368e-7, 3.4172805e-8, -4.7813720e-9,
@@ -117,14 +119,14 @@ namespace {
         }
         // Electron and neutral H impact dissociation, Grackle k12 (Trevisan &
         // Tennyson 2002) and k13dd (including dissociative tunneling).
-        if (double const w = window(t, 3000., 15000.); w > 0.) {
+        if (double const w = window(t, detail::electronImpact); w > 0.) {
             k[11] = std::lerp(k[11], 4.4886e-9 * std::pow(t, .109127) * std::exp(-101858. / t), w);
         }
-        if (double const w = window(t, 500., 45000.); w > 0.) {
+        if (double const w = window(t, detail::neutralImpact); w > 0.) {
             k[12] = std::lerp(k[12], dissociation(t, x, nH), w);
         }
         // H- + H detachment, Glover (2015) II eq. (20), log10(T / 1000 K).
-        if (double const w = window(t, 30., 30000.); w > 0.) {
+        if (double const w = window(t, detail::detachment); w > 0.) {
             double const p = polynomial(
                 x - 3., {-10.911243, 2.0648286, -0.40506856, 0.16462528, -0.10911689, 0.022537886});
             k[14] = std::lerp(k[14], std::pow(10., p), w);
@@ -141,7 +143,7 @@ namespace {
             double const dr = 1.e-8 *
                 (3.94566 * std::pow(u, -.890737) * std::exp(-5.6937 / t) -
                     3.29071 * std::pow(u, -1.36802) * std::exp(-55.7766 / t));
-            k[17] = std::lerp(dr, k[17], ramp(t, 4000., 8000.));
+            k[17] = std::lerp(dr, k[17], ramp(t, detail::dissociativeRecombinationEnd, 8000.));
         }
     }
 

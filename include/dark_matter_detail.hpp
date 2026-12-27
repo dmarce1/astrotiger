@@ -136,7 +136,7 @@ inline gravity::KickCorrection standaloneCorrection(
 }
 
 gravity::KickCorrection balance(auto const &sources, Cloud const &cloud,
-    auto const &field, gravity::KickMoments moments) {
+    auto const &field, gravity::KickMoments moments, std::span<double> forces = {}) {
     // Use a nearby origin for an isolated group of almost coincident
     // particles. Otherwise subtracting the centroid can round the entire
     // inertia tensor to zero. Gas moments already use the box origin.
@@ -147,7 +147,12 @@ gravity::KickCorrection balance(auto const &sources, Cloud const &cloud,
         for (int d = 0; d < 3; ++d) {
             x[d] = body.position[d] - origin[d];
         }
-        moments.add(x, body.mass, cloud.acceleration(field, body.position));
+        Vector const g = cloud.acceleration(field, body.position);
+        moments.add(x, body.mass, g);
+        if (forces.size() >= g.size()) {
+            std::copy(g.begin(), g.end(), forces.begin());
+            forces = forces.subspan(g.size());
+        }
     }
     return standalone ? standaloneCorrection(moments, origin) : moments.correction();
 }

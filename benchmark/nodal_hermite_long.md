@@ -2,6 +2,8 @@
 
 **We measured accumulated differences, with no sustained extra damping from the mixed filters over three dynamical times.** At the end, the limited run had $3.55\times10^{-16}K_0$ less kinetic energy than its bypass control with the previous projection and $3.67\times10^{-16}K_0$ more with the mixed projection. The signed difference changed sign eight and nine times, respectively. Both comparisons are for the recovered equilibrium on one mesh and one gravity build. Three dynamical times span only 0.178 rotations, so this cannot establish a secular damping rate.
 
+The [full-rotation follow-up](nodal_hermite_rotation.md) continues these controls to 16.89 dynamical times and tracks spin and moment of inertia separately.
+
 ![Density drift and normalized energy differences at each of the 291 accepted steps](results/nodal_hermite_long.png)
 
 ## How the differences grew
@@ -82,16 +84,27 @@ git archive 76eb121 benchmark/nodal_star_3d.cpp include/nodal_{stellar,hydro,sim
     tar -C "$out/old" -xf -
 cp -r "$out/old/include" "$out/mixed/"
 git archive 3ddccc6 include/nodal_{gravity,reciprocal}.hpp | tar -C "$out/mixed" -xf -
+# Historical sources use their own build and environment prefix.
+prefix=$(sed -n 's/.*getenv("\([A-Z0-9_]*\)_GRAVITY_HERMITE").*/\1/p' \
+    "$out/old/benchmark/nodal_star_3d.cpp")
+: "${prefix:?missing Hermite setting in the pinned driver}"
 flags=(-O3 -march=native -std=gnu++23 -DNDEBUG -ffp-contract=off -fopenmp
-       -DOCTOII_JAMES -DOCTOII_NODAL_MULTIGRID -DOCTOII_NODAL_TIMING
-       -DOCTOII_NODAL_SIMD_GRAVITY -DOCTOII_STELLAR_LIMITER_AUDIT)
-export OCTOII_GRAVITY_HERMITE=jet3 OCTOII_GRAVITY_SMOOTHER=simd OCTOII_SURFACE=simd
+       "-D${prefix}_JAMES" "-D${prefix}_NODAL_MULTIGRID" "-D${prefix}_NODAL_TIMING"
+       "-D${prefix}_NODAL_SIMD_GRAVITY" "-D${prefix}_STELLAR_LIMITER_AUDIT")
+export "${prefix}_GRAVITY_HERMITE=jet3" "${prefix}_GRAVITY_SMOOTHER=simd" "${prefix}_SURFACE=simd"
 export OMP_NUM_THREADS=6 OMP_DYNAMIC=false OMP_PROC_BIND=close OMP_PLACES=threads
 export OMP_WAIT_POLICY=passive MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 cp benchmark/nodal_hermite_long.{cpp,hpp} "$out/"
 for method in old mixed; do
     taskset -c "$cpus" g++ "${flags[@]}" -I"$out/old/benchmark" -I"$out/$method/include" \
         "$out/nodal_hermite_long.cpp" "$archive/libgravity.a" -lfftw3 -o "$out/$method/run"
+done
+```
+
+For the [full rotation](nodal_hermite_rotation.md#reproduction), continue there with these binaries. To reproduce the three-dynamical-time run, use
+
+```bash
+for method in old mixed; do
     taskset -c "$cpus" "$out/$method/run" "$method" > "$out/$method.csv"
 done
 taskset -c "$cpus" python3 benchmark/nodal_hermite_long.py \

@@ -948,14 +948,19 @@ std::array<double, 3> Solver::acceleration(int i, int j, int k) const {
 }
 
 std::array<double, 3> Solver::interpolateAcceleration(CicStencil const &cloud) const {
-    if (impl_->opts.hermiteDegree || impl_->opts.dimensions != 3 || impl_->wideGradient) {
+    // For a CIC cloud the smallest corner is the product of the three
+    // axis minima. Use the visit order so this also catches underflow.
+    auto const minimum = [&](int d) { return std::min(cloud.weight[d][0], cloud.weight[d][1]); };
+    double const smallest = minimum(0) * minimum(1) * minimum(2);
+    if (impl_->opts.hermiteDegree || impl_->opts.dimensions != 3 || impl_->wideGradient ||
+        !(smallest > 0.)) {
         return cloud.gather([&](int i, int j, int k) { return acceleration(i, j, k); });
     }
     // Select the force stencil once per particle, without materializing a
     // three-component force mesh or changing the corner reduction order.
     auto const &grid = impl_->levels.front();
     auto const gather = [&]<int layers>() {
-        return cloud.gather([&](int i, int j, int k) {
+        return cloud.accumulate<true>([&](int i, int j, int k) {
             assert(i >= 0 && i < grid.n && j >= 0 && j < grid.n && k >= 0 && k < grid.n);
             return centeredAcceleration(grid, grid.cell(i, j, k), 3, layers, impl_->h);
         });

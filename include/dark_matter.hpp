@@ -59,6 +59,10 @@ public:
     double potentialEnergy(gravity::Solver const &field) const;    // sum m phi / 2
 
 private:
+    friend class Evolution;
+    void balanceAndKick(gravity::Solver &field, double kick);
+    void finishKickFrom(gravity::Solver const &field, double kick, std::span<double const> forces);
+
     std::span<Particle> particles_;
     double length_;
     int width_ = 0;

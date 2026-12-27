@@ -378,6 +378,13 @@ if(BUILD_TESTING)
       $<TARGET_FILE:check_amr_partial> ${amr_hpx_options})
     set_tests_properties(AmrDistributed.FieldHalos PROPERTIES PROCESSORS 2 TIMEOUT 180
       ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
+    add_executable(check_amr_boundaries tests/check_amr_boundaries.cpp)
+    target_link_libraries(check_amr_boundaries PRIVATE amr_parallel)
+    target_compile_options(check_amr_boundaries PRIVATE ${CXX_FLAGS})
+    add_test(NAME AmrDistributed.PhysicalBoundaries COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_amr_boundaries> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.PhysicalBoundaries PROPERTIES PROCESSORS 2 TIMEOUT 60
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
     add_executable(check_amr_slabs tests/check_amr_slabs.cpp)
     target_link_libraries(check_amr_slabs PRIVATE amr_parallel gravity)
     target_compile_options(check_amr_slabs PRIVATE
@@ -1762,6 +1769,7 @@ if(BUILD_TESTING)
     tests/test_rotating_hydro.cpp
     tests/test_amr_halos.cpp
     tests/test_amr_layout.cpp
+    tests/test_amr_boundaries.cpp
     tests/test_box.cpp
     tests/test_indices.cpp
     tests/test_grid.cpp
