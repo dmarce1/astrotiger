@@ -113,10 +113,10 @@ void speciesMetadata(
             throw std::runtime_error("Incompatible species_count in " + path);
         }
     }
+    compositionMetadata<writing>(file, path, count);
     if (count) {
         require("species_count", count);
     }
-    compositionMetadata<writing>(file, path, count);
 }
 
 inline void checkSpecies(
