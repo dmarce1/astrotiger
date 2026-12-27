@@ -9,6 +9,7 @@
 #include "gray_boundary.hpp"
 #include "gray_closure.hpp"
 #include "gray_simd.hpp"
+#include "gray_slab_correction.hpp"
 #include "m3_closure.hpp"
 
 namespace radiation {
@@ -204,6 +205,15 @@ namespace {
             return boundary;
         case Support::interior:
             break;
+        }
+        if constexpr (n == 64) {
+            if (f == 0 && q == 0 && std::abs(1. / 3 - p) <= 3.e-13) {
+                return .2;
+            }
+            double fourth;
+            if (predict::corrected<Rule>(Slab{1, f, p, q}, fourth)) {
+                return fourth;
+            }
         }
         Slab a;
         double mass = 1;

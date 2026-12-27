@@ -131,8 +131,8 @@ bool slab(std::array<double, N> const& alpha, std::array<double, N + 1>& moments
     static_assert((N >= 3 && N <= 5) && count % V::size() == 0);
     auto const& rule = polar<Rule, false>;
     std::array<V, N + 1> u{};
-    // M2 may request the derivative of the closing moment as well.
-    static_assert(H == 2 * N - 1 || (N == 3 && H == 6));
+    // The axial correction may request the derivative of the closing moment as well.
+    static_assert(H == 2 * N - 1 || H == 2 * N);
     std::array<V, H> h{};
     for (std::size_t i = 0; i < count; i += V::size()) {
         V const x(&rule[0][i], stdx::element_aligned);
@@ -168,10 +168,16 @@ bool slab(std::array<double, N> const& alpha, std::array<double, N + 1>& moments
             u[4] += x4 * p.even;
             h[5] += x4 * hx;
             h[6] += x6 * p.hEven;
+            if constexpr (H >= 8) {
+                h[7] += x6 * hx;
+            }
             if constexpr (N == 5) {
                 u[5] += x4 * flux;
-                h[7] += x6 * hx;
-                h[8] += x4 * x4 * p.hEven;
+                V const x8 = x4 * x4;
+                h[8] += x8 * p.hEven;
+                if constexpr (H == 10) {
+                    h[9] += x8 * hx;
+                }
             }
         }
     }
