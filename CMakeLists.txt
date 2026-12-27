@@ -558,12 +558,10 @@ if(BUILD_TESTING)
         ${ASTROTIGER_STACKTRACE_LIBRARY})
       add_test(NAME ReactingHydro.Split COMMAND nuclear_hydro_tests)
       set_tests_properties(ReactingHydro.Split PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
-      problem_test(NuclearHydro --run.problem=sod --amr.layout=octree --grid.cellsPerAxis=4
-        --burn.hydro=true "--burn.fuel={{0.98,He-4},{0.02,C-12}}" --hydro.densityUnit=2e7
-        --hydro.velocityUnit=4e8 --burn.timeUnit=1e-6 --run.finalTime=1e-5)
-      set_tests_properties(Problems.NuclearHydro PROPERTIES
-        PASS_REGULAR_EXPRESSION "nuclear_heat=([1-9]|0[.]0*[1-9])"
-        FAIL_REGULAR_EXPRESSION "conservation failed|[Ee]xception|[Ee]rror:")
+      add_test(NAME Problems.NuclearHydro COMMAND ${CMAKE_COMMAND}
+        -Ddriver=$<TARGET_FILE:astrotiger> -Dnetwork=${ASTROTIGER_NUCLEAR_NETWORK}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_nuclear_hydro.cmake)
+      set_tests_properties(Problems.NuclearHydro PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
       problem_test(NuclearWrongEos --run.problem=sod --burn.hydro=true --hydro.eos=ideal)
       problem_test(NuclearWrongOrder --run.problem=sod --burn.hydro=true --hydro.composition=He-4,C-12)
       problem_test(NuclearBadClock --run.problem=sod --burn.hydro=true --burn.timeUnit=0)

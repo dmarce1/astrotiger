@@ -106,6 +106,29 @@ void checkUniform() {
     EXPECT_DOUBLE_EQ(retry.lastNuclearHeat(), clean.lastNuclearHeat());
     b.maxEnergyFraction = 0.1;
 
+    // Both streams have the same thermal state before advection. Set the
+    // cap just above that first burn. Compression at the collision heats
+    // the gas enough to reject the second burn, after species commit.
+    auto const colliding = [&](auto const& point) {
+        auto state = moving;
+        if (point[0] >= 0.5)
+            state[0] = -state[0];
+        return state;
+    };
+    retry.initialize(colliding);
+    clean.initialize(colliding);
+    b.maxEnergyFraction = 2. * first / e * 1.00001;
+    double const shorter = retry.advanceHydro(0., dt);
+    ASSERT_LT(shorter, dt);
+    ASSERT_DOUBLE_EQ(clean.advanceHydro(0., shorter), shorter);
+    for (int f = 0; f < 3; ++f)
+        for (std::size_t m = 0; m < retry.state()[f].size(); ++m)
+            EXPECT_TRUE(std::ranges::equal(retry.state()[f][m], clean.state()[f][m]));
+    EXPECT_TRUE(std::ranges::equal(retry.species(), clean.species()));
+    EXPECT_TRUE(std::ranges::equal(retry.speciesModes(), clean.speciesModes()));
+    EXPECT_DOUBLE_EQ(retry.lastNuclearHeat(), clean.lastNuclearHeat());
+    b.maxEnergyFraction = 0.1;
+
     auto const path = std::string("nuclear_uniform_") + nuclear::hydroNetwork() + ".chk.h5";
     grid.writeCheckpoint(path, 1, dt);
     Grid resumed;
