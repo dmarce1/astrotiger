@@ -1,7 +1,7 @@
 \subsection{Two Adaptive Hierarchies for Euler Gas and Radiation}\label{sec:twohierarchies}
 A radiation front may be far from the gas shock. Forcing both grids to follow the union of their tags refines each field in regions where only the other needs detail.
 The \sourceguide{benchmark/amr_radiation_hydro.md}{independent-mesh driver} advances stationary-grid Euler gas for one accepted cycle and takes enough gray $\M{1}$ cycles to cover that interval.
-Either hierarchy can subcycle. Their base widths differ by a power of two, so an overlap is a whole cell of the finer mesh.
+One switch controls subcycling on both hierarchies. Their base widths differ by a power of the common refinement ratio $r$, so an overlap is a whole cell of the finer mesh.
 The transport step leaves scattering to the implicit source.
 
 At the end of each radiation cycle the gas polynomial is evaluated on the finer overlap and the finite-volume radiation moments are held constant there.
@@ -21,7 +21,7 @@ Diffusion also evolves one scalar per group but prescribes a gradient-dependent 
 \runin{Nonlinear moments through rank four}
 The full angular state sizes for $\M{0}$ through $\M{4}$ are 1, 4, 9, 16, and 25.
 The \sourceguide{src/gray_m4.hpp}{fourth-rank closure} adds nine independent fourth moments to $\M{3}$.
-A positive quartic angular polynomial raised to the power $-4$ supplies the fifth moment by the same entropy principle as equation~\eqref{eq:dual}.
+A quartic angular polynomial positive at the sampled ordinates and raised to the power $-4$ supplies the fifth moment by the same entropy principle as equation~\eqref{eq:dual}.
 The full solve uses polar and azimuthal quadrature. Axial symmetry reduces the unknowns to five multipliers.
 Vacuum and consistent one- and two-beam states admit limiting formulas. For a narrow but finite beam, the ordinate set can still be too coarse to admit a positive fit.
 For gray $\M{1}$, the interface choices include HLL, local Lax--Friedrichs, and HLLC.
@@ -51,7 +51,7 @@ The initial condition at $s_t=1$ gives the first omitted term in the time mean d
 \begin{equation}
  \delta\bar U=\frac{U^n-\sum_{j=0}^{p-1}c_j}{p+1}.
 \end{equation}
-The controller compares scaled errors across angular moments and nodes to decide which local predictions to subdivide.
+At each node the controller weights $|\delta\bar U_\ell|$ by $\sqrt{2\ell+1}$ and divides by $\max(0.01,|U_0^n|)$ in the benchmark units. The maximum over moments and nodes determines which local predictions to subdivide.
 Transport and source terms that balance have already canceled in the coefficients.
 The global step stays fixed. On the archived fourth-order, 64-cell waves summed over $P_1$--$P_4$ and nine optical depths, the extra local solves fell from 25,188 to 8,224 for an equilibrium start but rose from 43,419 to 48,419 for an imbalanced start.
 A reduction in unnecessary splits on one wave need not save work on the other.
@@ -59,15 +59,15 @@ These are benchmark variants. They leave the production IMEX integrator unchange
 
 \subsection{Flux-Limited Diffusion and Packet Transport}
 \runin{Flux-limited diffusion (FLD)}
-For each gray or spectral energy field the \sourceguide{FLD.md}{FLD solver} freezes the limiter at the beginning of the step and solves implicitly for the new energy.
-For a face $f$ between left and right centers separated normally by $h_f$,
+For each gray or spectral energy field the \sourceguide{FLD.md}{FLD solver} starts with a lagged limiter and solves implicitly for the new energy.
+For a face $f$ between left and right centers separated normally by $h_f$, let $E_f$ be their arithmetic mean. For $\chi_f E_f^n>0$ the initial face law is
 \begin{equation}
  R_f=\frac{|\nabla E^n|_f}{\chi_f E_f^n},\qquad
  D_f=\frac{\Rhat}{\chi_f}\frac{2+R_f}{6+3R_f+R_f^2},\qquad
  F_f=-D_f\frac{E_R^{n+1}-E_L^{n+1}}{h_f}.
 \end{equation}
 Here $\chi$ is transport extinction per length. For a smooth optically thick field $D_f$ tends to $\Rhat/(3\chi_f)$.
-The code regularizes the transparent, nearly uniform limit by bounding $D_f/\Rhat$.
+The code uses the reciprocal form at large $R_f$ and caps $D_f/(\Rhat h_f)$ at 2048 by default. A flat vacuum starts with this ratio equal to $1/2$. If the solution gives $|F_f|>\Rhat E_f^{n+1}$, the solver sets the ratio to $1/2$ on the offending face and solves again. For nonnegative energies the bound follows from $|E_R-E_L|\leq E_R+E_L$.
 Uniform meshes use a variable-coefficient multigrid solve.
 On adaptive grids each fine subface contributes the same integrated flux with opposite signs to its two cells.
 The symmetric system uses preconditioned conjugate gradients with local multigrid cycles on HPX owners.
@@ -82,7 +82,7 @@ leaves the fraction $f$ of absorption as true material exchange.
 In opaque material the comoving flux is $-c\nabla E_0/(3\sigma_t)$ with no flux limiter.
 Two half-cell optical resistances supply one face conductance for the implicit diffusion solve.
 
-At a stationary streaming interface of optical thickness $\tau$, the transmission fraction $8/(3\tau+4)$ times the isotropic incident speed $c/4$ equals the leakage speed $2c/(3\tau+4)$.
+For a stationary interface with material at rest, let $\tau$ be the optical depth across the full diffusive cell. For $\tau\geq4/3$ the transmission probability $8/(3\tau+4)$ times the isotropic incident speed $c/4$ equals the leakage speed $2c/(3\tau+4)$.
 This equality leaves an isotropic field in balance. Moving faces use boosted half currents.
 A replay with the same random draws couples the time of packet arrival to the diffusion solve.
 If a centered step gives a negative endpoint the solver retries with backward Euler and can subdivide the interval.
@@ -95,9 +95,9 @@ The Kompaneets operator in Section~\ref{sec:rad} diffuses through neighboring ba
 For isotropic media the thermal Compton kernel averages over a Maxwell--J\"uttner population and satisfies detailed balance \citep{thermalall}. OctoII's \sourceguide{src/klein_nishina.hpp}{thermal kernel} integrates the Klein--Nishina redistribution matrix over this population.
 A photon can reach any outgoing band. Pairwise rate adjustment enforces thermal detailed balance.
 Full angular exchange for grouped $\M{1}$--$\M{4}$ also resolves aberration.
-With $D_{\vect n}=W(1-\vect\beta\cdot\vect n)$ the fluid sees frequency $D_{\vect n}\nu$, solid angle $\dif\Omega/D_{\vect n}^2$ and frequency-integrated intensity $D_{\vect n}^4 I$.
+With $W=(1-|\vect\beta|^2)^{-1/2}$ and $D_{\vect n}=W(1-\vect\beta\cdot\vect n)$ the fluid sees frequency $D_{\vect n}\nu$, solid angle $\dif\Omega/D_{\vect n}^2$ and frequency-integrated intensity $D_{\vect n}^4 I$.
 This change of frame already supplies the Doppler shift.
-The local collision step exchanges energy and momentum with material at fixed conserved density.
+The local collision step exchanges energy and momentum with material at fixed conserved density. For a thin implicit stage with $\Rhat\Delta t_{\rm imp}\lambda_{\max}\leq1$, the full angular solver returns the source directly to avoid subtracting nearly equal states. Here $\lambda_{\max}$ is the largest loss coefficient per unit path.
 
 \runin{Free and bound pairs}
 The full model includes two-photon production and annihilation of electron--positron pairs, optional kinetic energy bins, three-photon annihilation, and its isotropic or directional inverse.
@@ -110,7 +110,7 @@ For invariant mass $W_{\rm pair}$ set $b^2=W_{\rm pair}^2/4-1$ and $\epsilon_W=W
 \end{equation}
 OctoII approximates the triplet radial states with the same singlet equation. The amplitudes retain their spin dependence.
 Long-wavelength electric dipole rates blend into finite-momentum tree amplitudes projected onto S, P, and D waves before squaring.
-A smooth partition between one and four inverse bound-state length scales avoids adding the common contribution twice.
+The partition uses the photon momentum in units of the inverse bound-state length $\kappa$. For relative momentum $q$ in electron mass units the hard fraction rises smoothly from zero to one as $(q^2+\kappa^2)/(\kappa\sqrt{1+q^2})$ goes from one to four. This avoids counting the common contribution twice.
 Measured ground-state lifetimes set the annihilation scale. The model omits triplet tensor forces, hyperfine splittings, and retardation.
 
 \runin{Directional transport}

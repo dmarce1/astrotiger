@@ -5,10 +5,10 @@ Write $\bar h_{\mu\nu}=h_{\mu\nu}-\eta_{\mu\nu}h/2$ for the trace reversal.
 Each of the ten symmetric components obeys the \sourceguide{include/linear_gr.hpp}{first-order wave system}
 \begin{equation}
  \partial_t\bar h=\Pi,\qquad
- \partial_t\Pi=\partial_i\Phi_i+16\pi T,\qquad
+ \partial_t\Pi=\partial^i\Phi_i+16\pi T,\qquad
  \partial_t\Phi_i=\partial_i\Pi ,
 \end{equation}
-where $T$ denotes the corresponding covariant stress-energy component \citep{weakgw}.
+where $T$ denotes the corresponding covariant stress-energy component \citep{weakgw}. Here $\partial^i=\delta^{ij}\partial_j$. In the coupled periodic problem the code can subtract a constant reference stress from $T$.
 There are 50 fields per node. The vacuum and prescribed-source problems use a local Taylor predictor at high order.
 The two-way option uses a Picard predictor with Valencia gas, the fluid HLL flux, and exact light-speed wave fluctuations.
 The fluid responds to the metric but the wave operator omits gravitational self-interaction beyond first order.
@@ -19,10 +19,10 @@ With the spatial mean removed from each source,
 \begin{equation}
  \Delta\Psi=4\pi\mathcal E,\qquad
  \Delta\Phi=4\pi\left(\mathcal E+S^i{}_i-
-              3\Delta^{-1}\partial_i\partial_j S^i{}_j\right).
+              3\Delta^{-1}\partial_i\partial^j S^i{}_j\right).
 \end{equation}
-The isotropic pressure cancels from the projected stress, so gas at rest gives $\Phi=\Psi$.
-The plane-symmetric solver integrates the DG polynomials directly. In two and three dimensions Fourier projection acts on subcell means.
+The trace includes all three spatial components even in reduced dimensions. The isotropic pressure cancels from the projected stress, so gas at rest gives $\Phi=\Psi$.
+The plane-symmetric solver integrates the DG polynomials directly. In two and three dimensions Fourier projection acts on subcell means. It keeps pure Nyquist second derivatives and suppresses odd Nyquist factors in mixed derivatives.
 At each SSPRK3 stage the solver iterates the volume factor at fixed conserved state. This approximation excludes frame dragging and freely propagating gravitational waves.
 
 \subsection{Nonlinear Geometry and Black Holes}
@@ -33,7 +33,7 @@ The default treatment excludes the eleven local fields from this viscosity. Afte
 A periodic gauge wave supplies an analytic spacetime error alongside Hamiltonian and momentum residuals. Stationary Schwarzschild and Kerr data in ingoing Cartesian Kerr--Schild coordinates test curved vacuum regions away from the singularity.
 
 The \sourceguide{README.md}{moving-puncture problem} uses a different update.
-A centered Schwarzschild hole starts with conformal factor $1+M/(2r)$ and zero extrinsic curvature.
+A centered Schwarzschild hole starts with conformal factor $\psi=1+M/(2r)$, $M=1$, and zero extrinsic curvature. The stored variables initially satisfy $\log\phi=\log\alpha=-2\log\psi$.
 Advective $1+\log$ slicing and a live Gamma driver evolve the gauge. At each SSPRK3 stage the grid origin follows the interpolated shift, $\dot X^i=-\beta^i(X)$.
 The exterior uses cubic Lobatto elements with path-conservative Rusanov fluctuations.
 Inside the permanently limited cube each element contains seven point-centered subcells per axis. One-sided WENO3 derivatives enter a local Lax--Friedrichs update.
@@ -77,7 +77,7 @@ Their spatial fluxes in direction $k$ are
 \end{equation}
 The energy source includes $\sqrt{\gamma}(\alpha K_{ij}P^{ij}-F^i\partial_i\alpha)$.
 This contraction uses the actual angular stress. Scalar models without a dipole require a prescribed fluid.
-One spatial operator advances finite volumes with coordinate light-cone bounds. A second supplies the nodal DG residual for a caller's time integration and limiting.
+The finite-volume operator uses coordinate light-cone bounds for models with a dipole and the scalar advection speed otherwise. A second supplies the nodal DG residual for a caller's time integration and limiting.
 Gray moments can couple to Valencia gas and evolving FO-CCZ4 geometry.
 At fixed metric, conservation eliminates the gas increments from the implicit $\M{1}$ exchange \citep{m1gr}. OctoII recovers GRHD or GRMHD primitives at each trial.
 
@@ -93,6 +93,6 @@ The wider set of collision kernels includes pair reactions as separate operation
 \runin{Diffusion and rays}
 The comoving diffusion force involves the spatial projection of $\partial_\mu J+4J a_\mu$, with comoving energy $J$ and fluid four-acceleration $a_\mu$ \citep{diffGR}.
 In a static orthogonal metric with zero shift, a stationary atmosphere has zero diffusive flux when $\alpha^4J$ is constant.
-The implicit solver uses this variable and conserves the integrated Killing energy in a closed domain.
+The implicit diffusion solver uses this variable. With closed or periodic boundaries and no net material source it conserves the radiation Killing energy $\int\sqrt{\gamma}\,\alpha J\,\dif{^3x}$ to solver tolerance. Absorption and emission can change this integral.
 The \sourceguide{GRRAD_DIFFUSION.md}{packet calculation} follows null geodesics, tests photon energy against the timelike Killing invariant in stationary geometry and couples a moving packet layer to a diffusive region across a planar interface.
 In the \sourceguide{GRRAD_PARALLEL.md}{parallel implementation}, HPX exchanges data between owners. CUDA can evaluate angular inversions, spectral interactions, streaming, packet stages, and diffusion operations. The host retains geometry setup and spacetime evolution.

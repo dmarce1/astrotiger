@@ -3,16 +3,16 @@ Hydrodynamics,Newtonian Euler,3.1,5,https://github.com/dmarce1/octoII/blob/7a9bb
 Hydrodynamics,HLLC / HLLE,3.1,5,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L4125-L4139
 Hydrodynamics,Finite-volume WENO,2.3,3,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/WENO.md#L1-L16
 Hydrodynamics,SRHD,3.2,6,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L1369-L1404
-Hydrodynamics,Valencia GRHD,10.3,27,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3247-L3293
-Hydrodynamics,Euler + M1,6.5,19,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L2544-L2555
-Hydrodynamics,Rotating flow,5.5,11,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L2556-L2588
+Hydrodynamics,Valencia GRHD,10.3,28,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3247-L3293
+Hydrodynamics,Euler + M1,6.5,20,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L2544-L2555
+Hydrodynamics,Rotating flow,5.5,12,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L2556-L2588
 Gravity,Multigrid,8.1,22,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L540-L572
-Gravity,Fast multipole,8.4,24,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L512-L537
-Gravity,Fourier / FFT,8.4,24,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L475-L511
+Gravity,Fast multipole,8.4,25,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L512-L537
+Gravity,Fourier / FFT,8.4,25,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L475-L511
 Gravity,Multipole boundary,8.1,22,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L581-L590
 Gravity,James screening,8.1,22,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L590-L608
 Gravity,Euler–Poisson,5.6,12,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L2528-L2542
-Gravity,Tensor Hermite,8.3,22,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L663-L672
+Gravity,Tensor Hermite,8.3,23,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L663-L672
 Radiation,M0,7.1,20,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L2336-L2366
 Radiation,M1,6.1,15,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3651-L3668
 Radiation,M2,6.1,15,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3669-L3694
@@ -28,31 +28,31 @@ Magnetism,HLL,3.3,6,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6
 Magnetism,CT,3.4,7,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L1462-L1476
 Magnetism,GLM,3.3,6,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L1433-L1466
 Magnetism,Adaptive MHD,5.7,13,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L1433-L1446
-Magnetism,Valencia GRMHD,10.3,27,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3317-L3340
-Spacetime,Harmonic 1PM,10.1,26,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L2886-L2957
-Spacetime,Two potentials,10.1,26,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L2993-L3016
+Magnetism,Valencia GRMHD,10.3,28,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3317-L3340
+Spacetime,Harmonic 1PM,10.1,27,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L2886-L2957
+Spacetime,Two potentials,10.1,27,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L2993-L3016
 Spacetime,FO-CCZ4,10.2,27,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3049-L3073
 Spacetime,Schwarzschild,10.2,27,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3115-L3133
 Spacetime,Kerr,10.2,27,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3115-L3133
 Spacetime,Moving puncture,10.2,27,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3165-L3193
-Cosmology,Friedmann expansion,5.5,11,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L2589-L2626
-Cosmology,Einstein–Boltzmann,9.1,25,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/BOLTZMANN.md#L1-L47
-Cosmology,2LPT,9.1,25,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/BOLTZMANN.md#L65-L119
+Cosmology,Friedmann expansion,5.5,12,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L2589-L2626
+Cosmology,Einstein–Boltzmann,9.1,26,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/BOLTZMANN.md#L1-L47
+Cosmology,2LPT,9.1,26,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/BOLTZMANN.md#L65-L119
 Cosmology,Dark matter,9.2,26,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L680-L720
 Cosmology,Gas + particles,9.3,26,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L789-L827
-Cosmology,FLRW gas,10.3,27,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3247-L3264
+Cosmology,FLRW gas,10.3,28,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3247-L3264
 Stellar models,Single-star SCF,8.5,25,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/SCF.md#L1-L21
 Stellar models,Binary SCF,8.5,25,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/SCF.md#L1-L39
 Stellar models,Contact binaries,8.5,25,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/SCF.md#L67-L81
 Stellar models,Bipolytropes,8.5,25,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/SCF.md#L65-L80
-Stellar models,Free surfaces,8.3,22,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L631-L658
-Stellar models,TOV stars,10.3,27,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3439-L3462
+Stellar models,Free surfaces,8.3,23,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L631-L658
+Stellar models,TOV stars,10.3,28,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3439-L3462
 Dust,Pressureless fluid,4.3,8,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/DUST.md#L65-L78
 Dust,Epstein drag,4.3,8,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/DUST.md#L77-L92
 Dust,Drag heating,4.3,8,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/DUST.md#L126-L149
 Dust,Independent meshes,4.3,8,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/DUST.md#L28-L37
 Dust,Gas + dust + M1,4.3,8,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/DUST.md#L55-L63
-Light & matter,Gray exchange,6.2,15,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L1517-L1526
+Light & matter,Gray exchange,6.2,16,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L1517-L1526
 Light & matter,Multigroup,6.3,17,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L1537-L1561
 Light & matter,Doppler shifts,6.3,17,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L1618-L1649
 Light & matter,Compton scattering,7.4,21,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L1650-L1807

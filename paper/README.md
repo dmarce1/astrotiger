@@ -1,6 +1,6 @@
 # OctoII: High-Order Adaptive Multiphysics Methods for Computational Astrophysics
 
-[Main LaTeX source](octoII.tex) · [References](references.bib) · [Citation audit](citation_audit.md) · [Figure script](figures.py) · [Numerical data](data/)
+[Main LaTeX source](octoII.tex) · [References](references.bib) · [Citation audit](citation_audit.md) · [Equation audit](equation_audit.md) · [Figure script](figures.py) · [Numerical data](data/)
 
 [Read the paper (PDF)](octoII.pdf) · [Download the source and measurement archive](octoII-source.zip) · [Solver release](https://github.com/dmarce1/octoII/tree/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6)
 
@@ -10,7 +10,9 @@ Table 1 links to the numerical methods by physical system. The [implementation i
 
 The [finite-volume WENO reconstruction](weno.tex), [magnetic fluxes and constrained transport](fluids.tex), [dust and drag heating](matter.tex) and [particle–mesh dark matter](particles.tex) illustrate how OctoII couples different representations. The [analytical checks](examples.tex) compare a reconstructed discontinuity, force attenuation and slip decay. Run `python3 figures.py transfers` to reproduce that figure using NumPy and Matplotlib.
 
-The source ZIP includes the manuscript, thirteen vector figures, numerical inputs and reduction scripts. The PDF is supplied separately.
+The [equation audit](equation_audit.md) links all 81 numbered equations to the operators, analytical targets, and diagnostics used in the paper. Run `python3 check_equations.py` from this directory to check the equation inventory and selected algebraic identities independently of the solver.
+
+The source ZIP includes the manuscript, both audits, thirteen vector figures, numerical inputs and reduction scripts. The PDF is supplied separately.
 
 ## Reproduce the December 27 update
 

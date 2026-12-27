@@ -1,7 +1,7 @@
 \section{Fluid Models}\label{sec:fluids}
 \subsection{Newtonian Gas and Pressure Recovery}
 Write $\rho$ for mass density, $\vect m=\rho\vect v$ for momentum density, $E_g$ for gas energy density and $v_n=\vect v\cdot\vect n$ for the normal velocity.
-The ideal Euler state includes the advected tracer $\tau=u^{1/\gamma}$, where $u$ is internal energy per volume and $\gamma=5/3$. The physical normal flux is
+The ideal Euler state advects a tracer $\tau$ independently of the energy. Its thermodynamic target is $u^{1/\gamma}$, where $u$ is internal energy per volume and the default is $\gamma=5/3$. The physical normal flux is
 \begin{equation}
  \vect F_n(\rho,\vect m,E_g,\tau)=
  \left(\rho v_n,\ \vect m v_n+p\vect n,\ (E_g+p)v_n,\ \tau v_n\right).
@@ -20,7 +20,7 @@ Here $E_{\max}$ includes the local nodal energy and the $3^d$ neighborhood of me
 Projection back to modes and a tracer-only positivity check leave the energy modes unchanged.
 The tracer check also runs for smooth flows with slope limiting disabled.
 The two thresholds are configurable.
-For the ordinary Euler update, equation~\eqref{eq:theta} bounds $\rho,E_g,\tau$ from below by $\sqrt{\epsilon_{\rm mach}}$ times their respective means.
+With Euler limiting enabled, equation~\eqref{eq:theta} bounds $\rho,E_g,\tau$ from below by $\sqrt{\epsilon_{\rm mach}}$ times their respective means.
 The 3D patch limiter uses a stronger density bound (Section~\ref{sec:amr}). A positive tracer can supply pressure even where subtraction alone would give $r\leq0$.
 
 The Harten--Lax--van Leer (HLL) solver represents the Riemann fan by two waves. HLLC restores the contact wave \citep{hllc}. OctoII bounds the outer waves using the local and Roe-averaged acoustic speeds.
@@ -85,7 +85,7 @@ The default divergence control is constrained transport (CT). The alternative ge
 \end{equation}
 OctoII sets the dimensionless damping coefficient to 0.18. The other source entries vanish.
 CT sets $\psi=c_h=0$ and uses the shared normal field. The local ADER predictor requires a separate treatment of intermediate traces (Section~\ref{sec:amrmhd}).
-For GLM, with jumps $[q]=q_R-q_L$ and arithmetic averages $\{q\}$, the exact two-wave cleaning solution gives
+For GLM with $c_h>0$, jumps $[q]=q_R-q_L$ and arithmetic averages $\{q\}$, the exact two-wave cleaning solution gives
 \begin{equation}
  B_n^*=\{B_n\}-\frac{[\psi]}{2c_h},\qquad
  \psi^*=\{\psi\}-\frac{c_h}{2}[B_n].
@@ -125,8 +125,8 @@ GLM propagates and damps divergence errors. Their magnitude remains an independe
 
 \subsection{Constrained Transport on Uniform Meshes}\label{sec:ct}
 CT enforces two conditions, zero divergence inside each cell and matching normal fields across each face.
-We use the two-dimensional Raviart--Thomas construction of \citet{ctdg} and extend it by tensor products to three dimensions. For fluid degree $k=s-1$, each $B_i$ has degree $k+1$ along $i$ and degree $k$ in transverse directions.
-Two shared normal traces and the first $k$ interior moments in direction $i$ determine its reconstruction.
+We use the two-dimensional Raviart--Thomas construction of \citet{ctdg} and extend it by tensor products to three dimensions. For fluid degree $k=s-1$, each in-plane component $B_i$ ($1\le i\le d$) has degree $k+1$ along $i$ and degree $k$ in transverse directions.
+Components outside the simulated dimensions retain the ordinary DG representation. Two shared normal traces and the first $k$ interior moments in direction $i$ determine its reconstruction.
 In multiple dimensions we initialize these moments by overintegration, sampling each shared normal trace only once.
 The projection onto the fluid basis supplies output cell means. Fluxes and wave speeds use the full field.
 The uniform implementation requires constant $B_x$ in one dimension and a single periodic block in higher dimensions.
@@ -136,7 +136,7 @@ For $i<j$, write $A_{ij}=v_i B_j-v_j B_i$.
 Face moments use the selected magnetic Riemann flux in consistent orientation.
 At an edge the scheme takes half the sum of four incident numerical fluxes minus one quarter of the sum of the four physical fluxes \citep[eq.~40]{gardiner}.
 This gives both faces a common edge value and reproduces the one-dimensional flux for grid-aligned planar flow.
-The contribution to the induction equation is
+Let $A_{ij}$ now denote the oriented reconstruction from these fluxes and $D_j$ the corresponding physical derivative, including the inverse cell width. The contribution to the induction equation is
 \begin{equation}
  (\dot B_i,\dot B_j)_{ij}=(D_j A_{ij},-D_i A_{ij}),\qquad
  D_iD_j A_{ij}-D_jD_i A_{ij}=0 .
