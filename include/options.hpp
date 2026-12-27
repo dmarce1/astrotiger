@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -96,7 +97,15 @@ struct Options {
                 ar & fraction & mass & charge;
             }
         };
-        std::vector<Nucleus> sahaMixture;    // Empty selects full ionization.
+        std::vector<Nucleus> sahaMixture;    // Explicit fixed composition.
+        bool localSaha = false;
+        chemistry::Composition::Ionization sahaProjection;
+        void useLocalSaha() {
+            if (composition.empty())
+                throw std::invalid_argument("hydro.sahaMixture=local requires hydro.composition");
+            sahaProjection = composition.ionization();
+            localSaha = true;
+        }
         double abar = 12;
         double zbar = 6;
         double densityUnit = 1e5;     // g/cm^3
@@ -199,7 +208,13 @@ struct Options {
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;
         ar & hydro.valenciaLimiter & hydro.shockThreshold & hydro.atmosphereDensity;
         ar & hydro.atmospherePressure & hydro.atmosphereCutoff & hydro.maxMagnetization;
-        ar & hydro.composition & hydro.fixedPlasma;
+        ar & hydro.composition & hydro.fixedPlasma & hydro.localSaha;
+        if constexpr (requires { ar >> hydro.localSaha; }) {
+            if (hydro.localSaha)
+                hydro.useLocalSaha();
+            else
+                hydro.sahaProjection = {};
+        }
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
         ar & radiation.redistribution & radiation.compton & radiation.gasTemperature

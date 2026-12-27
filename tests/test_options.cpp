@@ -169,3 +169,25 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.checkpoint.interval, sent.checkpoint.interval);
     EXPECT_EQ(received.mcfld, sent.mcfld);
 }
+
+TEST(Options, HpxRebuildsLocalSahaProjection) {
+    Options sent{};
+    auto& hydro = sent.hydro;
+    hydro.eos = "helmholtz";
+    hydro.species = 2;
+    hydro.composition = chemistry::Composition::parse("HD,{{0.5,H2},{0.5,He-4}}");
+    hydro.useLocalSaha();
+
+    std::vector<char> buffer;
+    {
+        hpx::serialization::output_archive out(buffer);
+        out << sent;
+    }
+    Options received{};
+    hpx::serialization::input_archive in(buffer, buffer.size());
+    in >> received;
+    EXPECT_TRUE(received.hydro.localSaha);
+    EXPECT_TRUE(received.hydro.localPlasma());
+    EXPECT_EQ(received.hydro.sahaProjection.charges, hydro.sahaProjection.charges);
+    EXPECT_EQ(received.hydro.sahaProjection.weights, hydro.sahaProjection.weights);
+}
