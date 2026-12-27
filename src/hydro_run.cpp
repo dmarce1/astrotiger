@@ -295,7 +295,13 @@ static void runHelmholtz(Run const &run) {
     // than a cell. Use the same overlaps for the initial pressure inversion.
     auto const initialize = [&]<int D>(auto& grid) {
         using Fluid = HelmholtzState<double, D>;
-        int const count = h.localPlasma() ? run.width : 1;
+        bool striped = h.localPlasma();
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+        // A uniform fuel needs only one composition and pressure inversion
+        // per primitive state, independent of the number of grid cells.
+        striped = striped && !burn.hydro;
+#endif
+        int const count = striped ? run.width : 1;
         std::vector<chemistry::Plasma<double>> plasma(count, stellar_eos::fixedPlasma());
         if (h.localPlasma()) {
             std::vector<double> x(h.species);
