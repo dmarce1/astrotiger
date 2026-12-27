@@ -464,6 +464,32 @@ TEST(Species, CheckpointRestoresMixtureAndRejectsCorruptionAtomically) {
         EXPECT_EQ(restarted.speciesModes(0)[0], 0.);
         replace(prior);
     }
+    // A legacy mixture has neither modal field. Its only known composition
+    // is the mean mass fraction, so all gas modes have that same fraction.
+    {
+        H5::H5File checkpoint(file, H5F_ACC_RDWR);
+        checkpoint.unlink("species_modes");
+    }
+    EXPECT_THROW(amr::readCheckpoint(restarted, file), std::runtime_error);
+    {
+        H5::H5File checkpoint(file, H5F_ACC_RDWR);
+        checkpoint.removeAttr("species_mode_count");
+    }
+    amr::readCheckpoint(restarted, file, 1.);
+    for (size_t p = 0; p < mesh.size(); ++p) {
+        auto const& rho = mesh.state(p).getDensity();
+        size_t const n = rho[0].size();
+        EXPECT_TRUE(std::ranges::equal(mesh.species(p), restarted.species(p)));
+        for (int s = 0; s < mesh.speciesCount(); ++s) {
+            for (size_t i = 0; i < n; ++i) {
+                double const fraction = mesh.species(p)[s * n + i] / rho[0][i];
+                for (size_t m = 1; m < rho.size(); ++m) {
+                    size_t const k = (s * (rho.size() - 1) + m - 1) * n + i;
+                    EXPECT_DOUBLE_EQ(restarted.speciesModes(p)[k], fraction * rho[m][i]);
+                }
+            }
+        }
+    }
     std::filesystem::remove(file);
 }
 
