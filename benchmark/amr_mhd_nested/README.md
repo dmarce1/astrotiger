@@ -1,6 +1,6 @@
 # One-period 3D Alfvén waves on nested patches
 
-[Full-period pairs](comparison.csv) · [Individual runs](full/runs.csv) · [Projection and convergence](convergence/README.md)
+[Full-period pairs](comparison.csv) · [Individual runs](full/runs.csv) · [Projection and convergence](convergence/README.md) · [High-resolution magnetic convergence](diagnosis/README.md)
 
 ## Results
 

@@ -422,6 +422,26 @@ TEST_F(AmrIO, RejectsInvalidFluxNodesBeforeResuming) {
     EXPECT_EQ(amr::readCheckpoint(live, filename, 0.125).cycle, 1);
 }
 
+TEST_F(AmrIO, RejectsMissingChunksBeforeReset) {
+    amr::writeCheckpoint(mesh, filename, 7, .125);
+    {
+        H5::H5File file(filename, H5F_ACC_RDWR);
+        auto space = file.openDataSet("s_x").getSpace();
+        file.unlink("s_x");
+        H5::DSetCreatPropList properties;
+        hsize_t const chunk[] = {1, 16}, offset[] = {0, 0};
+        properties.setChunk(2, chunk);
+        auto const& type = H5::PredType::NATIVE_DOUBLE;
+        auto const data = file.createDataSet("s_x", type, space, properties);
+        space.selectHyperslab(H5S_SELECT_SET, chunk, offset);
+        std::array<double, 16> const zeros{};
+        data.write(zeros.data(), type, H5::DataSpace(2, chunk), space);
+    }
+    amr::Hydro live(16, 1);
+    EXPECT_THROW(amr::readCheckpoint(live, filename), std::runtime_error);
+    EXPECT_EQ(live.size(), 1u);
+}
+
 TEST_F(AmrIO, RejectsMissingMomentumPayloadBeforeReset) {
     amr::writeCheckpoint(mesh, filename, 7, 0.125);
     {

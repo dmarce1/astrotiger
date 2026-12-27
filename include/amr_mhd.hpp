@@ -224,6 +224,8 @@ private:
         }
     } scratch_;
     void prepareStages(Workspace &work) const;
+    void markInterfaces(Subcycling &work) const;
+    void prepareLocalStages(Workspace &work) const;
     bool residentStep(Workspace &work, double dt);
     bool deviceTerms(Workspace &work, int first, int last, Position *speed);
     void prepareSubcycling();

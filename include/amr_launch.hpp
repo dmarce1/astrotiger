@@ -5,6 +5,7 @@
 #include <limits>
 #include <span>
 #include <stdexcept>
+#include <vector>
 
 #include "amr_exchange.hpp"
 
@@ -13,6 +14,13 @@ struct Particle;
 }
 
 namespace amr::distributed {
+
+// Optional synchronized data for a regrid. Constructed only on the
+// console from the existing field, never serialized in a worker reply.
+struct Endpoint {
+    std::vector<std::vector<double>> phi;
+    std::vector<double> particles;
+};
 
 struct Result {
     double time = 0;
@@ -25,6 +33,10 @@ struct Result {
     std::size_t gravityBytes = 0, gravityPackets = 0;
     std::size_t particleMigrations = 0, remoteParticleSteps = 0;
     // Diagnostics computed on the console by the Poisson solve.
+    // Count fine cells once per solve, including batch initialization.
+    // Solver traffic is a subset of the gravity payload above.
+    std::size_t poissonCells = 0, remotePoissonCells = 0, poissonCycles = 0;
+    std::size_t poissonBytes = 0, poissonPackets = 0;
     double initialPotential = 0, finalPotential = 0, residual = 0;
     int poissonWidth = 0;
 };
@@ -57,6 +69,14 @@ inline int batchLimit(int step, auto const &options, auto const &run) {
 // owners follow the leaf partition and return records in checkpoint order.
 template <typename Mesh>
 Result advance(Mesh &grid, double time, double end, int maxCycles, TimeStepping stepping,
-    double length = 0, double constant = 0, std::span<dark_matter::Particle> particles = {});
+    double length = 0, double constant = 0, std::span<dark_matter::Particle> particles = {},
+    Endpoint *endpoint = nullptr);
+
+// Rebuild distributed gravity at fixed time. For a regrid, return the
+// potential for the new hierarchy before settling local binding work.
+template <typename Mesh>
+Result refreshGravity(Mesh &grid, double time, TimeStepping stepping, double length,
+    double constant, std::span<dark_matter::Particle> particles = {},
+    Endpoint *endpoint = nullptr);
 
 }    // namespace amr::distributed

@@ -60,6 +60,24 @@ TEST(SRHD, RecoveryIsIndependentOfConservedFieldScale) {
     }
 }
 
+TEST(SRHD, ColdGasRetainsPressureWhenTheUnscaledDiscriminantUnderflows) {
+    using V = std::experimental::fixed_size_simd<float, 2>;
+    V const rho([](auto i) { return i == 0 ? 0x1p-55f : 1.f; });
+    V const p([](auto i) { return i == 0 ? 0x1p-100f : 1.f; });
+    auto const u = SRHDState<V, 1>::fromPrimitive(rho, {V(0.f)}, p, 2.f);
+    ASSERT_TRUE(u.sanityCheck());
+    EXPECT_TRUE(std::experimental::all_of(u.interior(u)));
+    auto const gas = u.primitive(2.f);
+    EXPECT_FLOAT_EQ(gas.pressure[0], p[0]);
+    EXPECT_FLOAT_EQ(gas.pressure[1], p[1]);
+    EXPECT_FLOAT_EQ(u.margin()[0], p[0]);
+
+    auto const cold = Gas::fromPrimitive(0x1p-500, {0., 0.}, 0x1p-600, 2.);
+    ASSERT_TRUE(cold.sanityCheck());
+    EXPECT_DOUBLE_EQ(cold.primitive(2.).pressure, 0x1p-600);
+    EXPECT_DOUBLE_EQ(cold.margin(), 0x1p-600);
+}
+
 TEST(SRHD, ScalingPreservesDiluteGasAndUnphysicalControlMargins) {
     using State = SRHDState<float, 1>;
     constexpr float density = 0x1p-90f, pressure = 0x1p60f;

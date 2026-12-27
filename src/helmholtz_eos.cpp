@@ -2,11 +2,13 @@
 #include <algorithm>
 #include <cfenv>
 #include <cmath>
+#include <vector>
 
 #include <helmholtz/device.hpp>
 #include <helmholtz/eos.hpp>
 
 #include "helmholtz_state.hpp"
+#include "saha.hpp"
 
 namespace stellar_eos {
 namespace {
@@ -67,16 +69,21 @@ namespace {
         double t;
         Result result;
         Thermal gas{};
-        if (solve(table, density, target, variable, t, result) &&
+        if (!h.sahaMixture.empty()) {
+            SahaState state;
+            if (invertSaha(table, h, density, target, variable, t, state)) {
+                gas = {state.pressure.value / pressureUnit, std::sqrt(state.soundSquared) / h.velocityUnit,
+                    state.energy.value / energyUnit, t};
+            }
+        } else if (solve(table, density, target, variable, t, result) &&
             validate(result, Component::total) == Status::success) {
             gas = {result.total.pressure.value / pressureUnit,
                 result.response.newtonian_sound_speed / h.velocityUnit,
                 result.total.energy.value / energyUnit, t};
-            if (!(gas.pressure > 0 && gas.sound > 0 && gas.energy > 0 &&
-                    std::isfinite(gas.pressure) && std::isfinite(gas.sound) &&
-                    std::isfinite(gas.energy))) {
-                gas = {};
-            }
+        }
+        if (!(gas.pressure > 0 && gas.sound > 0 && gas.energy > 0 && std::isfinite(gas.pressure) &&
+                std::isfinite(gas.sound) && std::isfinite(gas.energy))) {
+            gas = {};
         }
         std::fesetenv(&env);
         return gas;
@@ -92,9 +99,14 @@ Thermal fromEnergy(double rho, double energy) {
         Thermal gas;
     };
     thread_local Last last{};
+    thread_local std::vector<Options::Hydro::Nucleus> mixture;
     auto const& h = getOptions().hydro;
     if (rho != last.rho || energy != last.energy || h.abar != last.abar || h.zbar != last.zbar ||
-        h.densityUnit != last.densityUnit || h.velocityUnit != last.velocityUnit) {
+        h.densityUnit != last.densityUnit || h.velocityUnit != last.velocityUnit ||
+        mixture != h.sahaMixture) {
+        if (mixture != h.sahaMixture) {
+            mixture = h.sahaMixture;
+        }
         last = {rho, energy, h.abar, h.zbar, h.densityUnit, h.velocityUnit,
             invert(rho, energy, helmholtz::Variable::energy)};
     }
@@ -102,7 +114,16 @@ Thermal fromEnergy(double rho, double energy) {
 }
 
 Thermal fromPressure(double rho, double pressure) {
-    return invert(rho, pressure, helmholtz::Variable::pressure);
+    auto const gas = invert(rho, pressure, helmholtz::Variable::pressure);
+    if (gas.pressure > 0 && !getOptions().hydro.sahaMixture.empty()) {
+        // Near a Coulomb switch more than one temperature may give the
+        // requested energy. Never initialize a pressure we cannot recover.
+        auto const recovered = fromEnergy(rho, gas.energy);
+        if (std::abs(recovered.pressure - pressure) > 1e-8 * pressure) {
+            return {};
+        }
+    }
+    return gas;
 }
 
 }    // namespace stellar_eos

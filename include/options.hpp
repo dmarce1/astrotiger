@@ -11,9 +11,11 @@
 
 #include <cstddef>
 #include <string>
+#include <vector>
 
 #include "chemistry.hpp"
 #include "cosmology.hpp"
+#include "gravity.hpp"
 #include "multigroup.hpp"
 #include "riemann_solver.hpp"
 
@@ -82,6 +84,18 @@ struct Options {
     struct Hydro {
         std::string integrator = "rk";
         std::string eos = "ideal";
+        struct Nucleus {
+            double fraction;    // Mass fraction, fixed for this run.
+            double mass;        // A
+            int charge;         // Nuclear Z, not the equilibrium free charge.
+
+            bool operator==(Nucleus const&) const = default;
+
+            void serialize(auto& ar, unsigned) {
+                ar & fraction & mass & charge;
+            }
+        };
+        std::vector<Nucleus> sahaMixture;    // Empty selects full ionization.
         double abar = 12;
         double zbar = 6;
         double densityUnit = 1e5;     // g/cm^3
@@ -105,6 +119,8 @@ struct Options {
         std::string scattering;
         std::string redistribution = "doppler";
         radiation::Compton compton = radiation::Compton::none;
+        bool pairs = false;
+        double pairFraction = 0;    // Initial positrons per net electron.
         double gasBeta = 0.01;    // Initial v_x/c for full relativistic exchange.
         double gasTemperature = 0;    // Initial slab temperature in K, zero for automatic.
 
@@ -117,6 +133,8 @@ struct Options {
         bool selfGravity = false;
         int multipoleDegree = 4;
         bool darkMatter = false;
+        gravity::Method solver = gravity::Method::multigrid;
+        int dimensions = 3;
     } gravity;
 
     struct Output {
@@ -144,13 +162,15 @@ struct Options {
         ar & amr.regridInterval & amr.subcycle & amr.parallel & amr.distributed & amr.batchCycles;
         ar & amr.partition;
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
+        ar & hydro.sahaMixture;
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;
         ar & hydro.composition;
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
         ar & radiation.redistribution & radiation.compton & radiation.gasTemperature
-           & radiation.gasBeta;
+           & radiation.gasBeta & radiation.pairs & radiation.pairFraction;
         ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;
+        ar & gravity.solver & gravity.dimensions;
         ar & output.enabled & output.interval;
         ar & checkpoint.restart & checkpoint.interval;
     }
