@@ -94,6 +94,72 @@ stiff-limit bound for this mode alone is $\nu\le0.195079$. This is
 a necessary condition for stability in that limit. Other modes may
 impose tighter limits. The benchmark leaves production timesteps unchanged.
 
+## MrCharlie wall time
+
+On this slab problem **IMEX was faster at first order, ADER at orders
+two through four**. The numbers are IMEX time divided by ADER time,
+taking the median paired ratio at each depth and then the median over
+depths. Ratios above one favor ADER. All speed comparisons exclude the
+unstable second-order P4 pair at $z=1000$.
+
+| Angular degree | Order 1 | Order 2 | Order 3 | Order 4 |
+| --- | ---: | ---: | ---: | ---: |
+| P1 | 0.65× | 2.58× | 3.81× | 5.86× |
+| P2 | 0.73× | 2.66× | 3.51× | 5.99× |
+| P3 | 0.67× | 2.44× | 3.06× | 5.18× |
+| P4 | 0.63× | 2.22× | 2.99× | 5.03× |
+
+Fourth-order median nanoseconds per cell-step, **ADER / IMEX**. All
+depths use 224 steps over 128 cells. At $z=100$ the P4 solve took
+11.90 ms versus 59.77 ms.
+
+| $\chi h$ | P1 | P2 | P3 | P4 |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 168.9 / 981.8 | 233.8 / 1398.2 | 329.5 / 1702.0 | 415.8 / 2084.8 |
+| 0.01 | 168.6 / 985.1 | 233.6 / 1398.4 | 329.1 / 1705.5 | 415.0 / 2086.1 |
+| 0.1 | 168.4 / 985.4 | 233.3 / 1403.4 | 332.3 / 1707.7 | 414.9 / 2090.9 |
+| 1 | 168.2 / 984.0 | 234.5 / 1396.2 | 329.0 / 1709.1 | 415.0 / 2086.4 |
+| 3 | 168.5 / 983.2 | 233.8 / 1400.2 | 329.0 / 1705.5 | 415.5 / 2084.5 |
+| 10 | 168.2 / 983.2 | 233.6 / 1395.2 | 328.8 / 1706.3 | 416.0 / 2091.0 |
+| 30 | 168.0 / 983.4 | 233.1 / 1397.5 | 329.4 / 1705.4 | 415.3 / 2089.1 |
+| 100 | 167.9 / 983.4 | 233.5 / 1395.2 | 329.0 / 1702.9 | 415.0 / 2084.7 |
+| 1000 | 168.4 / 982.9 | 233.7 / 1400.1 | 329.2 / 1705.2 | 415.7 / 2089.6 |
+
+At fixed angular degree the fourth-order medians varied by at most 1.1%
+across the stiffness sweep. The linear scattering update has no iteration
+count that grows with opacity. There was more scatter in the shortest
+runs, particularly first-order P1 (up to 18%). The ratios describe equal
+steps, so they omit any advantage from taking a larger stable step.
+
+### Measurement provenance
+
+MrCharlie, Intel Xeon Gold 5118, one pinned CPU (18), sibling 42 idle,
+GCC 13.3.0, C++23 with `-O3 -march=native -DNDEBUG`. Both hardware
+threads were 100% idle in the two-second preflight, with 99.73% idle
+across the node. The 2026-12-27 00:35 CST run used the same executable
+as the accuracy sweep. Source revision `a809738` matches all 16 tested
+inputs (driver `dffeac8` with the two P_N headers from `9417fd7`).
+The replay driver was added in `201edfb`. Measurement included the
+unstable case in the raw data solely for reproducibility. The
+`ns0` through `ns7` columns record total elapsed nanoseconds per run
+in repeat order. Each timed solution's sum of squares matched the
+corresponding accuracy run within relative tolerance $2\times10^{-10}$.
+
+* Executable SHA-256 `583d035095be4da8c855c6cb40c573e41279fd63481b1e442ec07b3e8fa869b2`
+* Unpacked timing stream SHA-256 `ae57e8e3f23d8b4e7c4fad47a8d57b7b19460532e18c1308bd479cf271233909`
+
+### Recheck after the DG overflow guards
+
+The timed run predates the additional overflow checks in
+`dg_nodal.hpp` and `dg_sweep.hpp` from `a7ff5f1`. An untimed rebuild on
+MrCharlie at `b7ebc30` (including `3533d68`) repeated the entire accuracy
+and stability sweep and the direct replay. All reported errors, decay
+ratios, solution checksums and replay values matched. The largest
+spectral-radius difference over all step factors was $2.31\times10^{-14}$.
+One maximizing angle changed at roundoff-level differences in radius.
+Every stability classification was unchanged. The time measurements
+apply to the original binary only.
+
 ## Measurement protocol
 
 The [C++ driver](../compare.cpp) calls `Step<p, Moments<N>>::advance` and
