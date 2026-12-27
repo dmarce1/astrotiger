@@ -1059,7 +1059,7 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.McfldInvalidThreshold Problems.McfldInvalidRsla
     Problems.McfldWrongProblem PROPERTIES WILL_FAIL TRUE)
   problem_test(Front --run.problem=radiation-front)
-  foreach(degree 1 2 3 4 7)
+  foreach(degree 0 1 2 3 4 7)
     problem_test(GaussianP${degree} --run.problem=gaussian_pulse_p${degree}
       --grid.cellsPerAxis=32 --run.finalTime=0.02)
     problem_test(RadiationP${degree} --run.problem=radiation_p${degree}
@@ -1067,9 +1067,19 @@ if(BUILD_TESTING)
     problem_test(CartesianP${degree} --run.problem=gaussian_pulse_3d_p${degree}
       --grid.cellsPerAxis=6 --run.finalTime=0.06)
   endforeach()
-  problem_test(InvalidPn --run.problem=radiation_p0)
+  problem_test(GaussianM0 --run.problem=gaussian_pulse_m0 --grid.order=4 --grid.cellsPerAxis=32)
+  problem_test(RadiationM0 --run.problem=radiation_m0 --grid.order=1 --radiation.clightRsla=4)
+  problem_test(CartesianM0 --run.problem=gaussian_pulse_3d_m0 --grid.cellsPerAxis=6)
+  problem_test(CartesianExchangeM0 --run.problem=radiation_m0_3d --grid.cellsPerAxis=6)
+  problem_test(CartesianExchangeP0 --run.problem=radiation_3d_p0 --radiation.clightRsla=2)
+  add_test(NAME Pn.IsotropicProfiles COMMAND ${CMAKE_COMMAND}
+    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_isotropic.cmake)
+  set_tests_properties(Pn.IsotropicProfiles PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  problem_test(InvalidPn --run.problem=radiation_p00)
+  problem_test(InvalidM0Suffix --run.problem=radiation_m01)
   problem_test(InvalidPnSuffix --run.problem=radiation_p2_p4)
-  set_tests_properties(Problems.InvalidPn Problems.InvalidPnSuffix PROPERTIES WILL_FAIL TRUE)
+  set_tests_properties(Problems.InvalidPn Problems.InvalidPnSuffix Problems.InvalidM0Suffix
+    PROPERTIES WILL_FAIL TRUE)
   foreach(kind slab exchange cartesian)
     add_executable(pn_${kind}_tests tests/test_pn_${kind}.cpp src/pn_${kind}.cpp)
     target_link_libraries(pn_${kind}_tests PRIVATE dg_transforms)
