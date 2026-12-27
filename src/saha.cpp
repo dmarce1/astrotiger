@@ -9,12 +9,13 @@
 
 #include "saha.hpp"
 #include "saha_data.hpp"
+#include "saha_molecules.ipp"
 
 namespace stellar_eos {
 namespace {
 
     // Retain the CGS constants used for the ionization thresholds and Coulomb fit.
-    constexpr double k = 1.380658e-16, avo = 6.0221367e23, ev = 1.602e-12, qe = 4.8032068e-10;
+    constexpr double ev = 1.602e-12, qe = 4.8032068e-10;
     constexpr double densityScale = 0.1;
     constexpr double diluteMaxTemperature = 5e7;
 
@@ -37,278 +38,12 @@ namespace {
         }
     };
 
-    // Dunham expansion of the H2 ground electronic state in cm^-1.
-    // Popovas & Jorgensen (2016), Table 2 and eqs. 36-39:
-    // https://arxiv.org/pdf/1607.04479#page=15
-    constexpr double term(int v, int j, double scale) {
-        constexpr double coefficients[7][7] = {
-            {0, 60.8994, -0.0464547, 0.000046066, -4.44761e-8, 2.89037e-11, -8.51258e-15},
-            {4408.97, -3.22767, 0.00251022, -0.00000285502, 2.15163e-9, -7.60784e-13},
-            {-127.648, 0.165697, -0.000458971, 5.036e-7, -2.1465e-10},
-            {2.90163, -0.031327, 0.0000661024, -4.15522e-8},
-            {-0.302736, 0.00278106, -0.00000345438},
-            {0.0175198, -0.000105554},
-            {-0.000606749}};
-        // Dunham Y_ij scales as reduced mass to the power -(i/2+j).
-        // Scale the two arguments once, keeping the H2 fit unchanged.
-        double const rotation = j * (j + 1) * scale * scale;
-        double value = 0;
-        for (int i = 6; i >= 0; --i) {
-            double rotational = 0;
-            for (int m = 6 - i; m >= 0; --m)
-                rotational = rotational * rotation + coefficients[i][m];
-            value = value * ((v + 0.5) * scale) + rotational;
-        }
-        return value;
-    }
-
-    constexpr double planck = 6.62607015e-27, hc = planck * 2.99792458e10 / k;
-    constexpr double protium = 1.00782503223, deuterium = 2.01410177812;
-
-    // Nuclear spin weights divided by the product of the two free spins.
-    // Preserve the H2 energy zero. HD and D2 thresholds are from
-    // Puchalski et al. (2019), Table IV, https://arxiv.org/pdf/1909.01985#page=6
-    struct Pair {
-        double reducedMass, binding;    // u and kelvins
-        int even, odd, divisor;
-    };
-    constexpr Pair hh{protium / 2, 4.478007 * 1.602176634e-12 / k, 1, 3, 4};
-    constexpr Pair hd{protium * deuterium / (protium + deuterium), 36405.782477 * hc, 1, 1, 1};
-    constexpr Pair dd{deuterium / 2, 36748.362342 * hc, 2, 1, 3};
-
-    template <std::size_t N, class Weight = double>
-    struct Spectrum {
-        std::array<double, N> energy;
-        std::array<Weight, N> weight;
-    };
-
-    // Generate bound, increasing levels only. sqrt is not constexpr in C++23.
-    template <Pair const& pair>
-    constexpr auto levels = [] {
-        constexpr auto enumerate = [](auto add) {
-            double scale = 1;
-            for (int i = 0; i < 6; ++i)
-                scale = 0.5 * (scale + (hh.reducedMass / pair.reducedMass) / scale);
-            double const ground = term(0, 0, scale);
-            int count = 0;
-            for (int v = 0; ; ++v) {
-                if (v && term(v, 0, scale) <= term(v - 1, 0, scale))
-                    return count;
-                double previous = -1;
-                for (int j = 0; ; ++j) {
-                    double const level = hc * (term(v, j, scale) - ground);
-                    if (level >= pair.binding || level <= previous)
-                        break;
-                    add(count++, level, (2 * j + 1) * (j % 2 ? pair.odd : pair.even));
-                    previous = level;
-                }
-                if (previous < 0)
-                    return count;
-            }
-        };
-        constexpr int n = enumerate([](int, double, int) {});
-        Spectrum<n, unsigned char> result{};
-        enumerate([&](int i, double e, int g) {
-            if (g > 255)
-                throw "Molecular spin weight overflow";
-            result.energy[i] = e;
-            result.weight[i] = g;
-        });
-        return result;
-    }();
-
-    // Positive Boltzmann sums fitted in log Q. The energies/k and
-    // spin-normalized weights represent groups of levels.
-    // H2+: bound states of Zammit et al. (2017), Table 4, 1000..25200 K.
-    // Two low-T anchors Q(500)=12.4746814 and Q(700)=17.6101362 from
-    // NIST-JANAF H-051 after removing translation at 1 bar.
-    // https://doi.org/10.3847/1538-4357/aa9712
-    constexpr Spectrum<5> diatomicIon{
-        {467.741, 3186.0421, 9016.42963, 18543.8257, 28251.2185},
-        {31.104798, 157.585348, 837.088166, 3348.541, 6711.11643}};
-
-    // H3+: log(Qall/8), removing the three proton spins. Mizus et al.
-    // (2017) Table 3, 500..5000 K, extended at 150..300 and 7000,10000 K
-    // by Miller et al. (2010) Table 1. Max relative error at knots < 0.12%.
-    // https://arxiv.org/pdf/1704.04096#page=6
-    // https://exomol.com/static/papers/489.pdf#page=6
-    constexpr Spectrum<6> triatomicIon{
-        {206.03509, 1009.6144, 3476.56988, 9206.61655, 20384.8806, 40500.5227},
-        {6.52014944, 41.0181359, 323.253117, 4762.38037, 91104.5462, 1615358.76}};
-
-    // NIST WebBook, atomic H (Lykke et al.), and Beyer et al. Table I.
-    // https://nat.vu.nl/~mbeyer/molecularions/uploads/papers/beyer2019a.pdf#page=4
-    constexpr double affinity = 6082.99 * hc;
-    constexpr double diatomicBinding = 21379.3502496 * hc;
-    // Shift the 0 K proton affinity of H2 from the lowest allowed state
-    // to ExoMol's J=0 origin. Widicus Weaver et al. (2009), Table 3.
-    // https://atct.anl.gov/~ruscic/reprints/Widicus%20Weaver%202009.pdf
-    constexpr double protonAffinity = 417780 / 8.314462618 + 64.121 * hc;
-    constexpr double proton = 1.00727647;
-
-    // Evaluate each partition sum once per temperature, outside the
-    // charge solve. Barklem & Collet (2016), eq. 7.
-    struct Molecule {
-        double association = 0;    // (rho N_A)^(reactants-1) / K
-        double gap = 0;            // T d ln K / d ln T, in kelvins
-        double cv = 0;             // Internal heat capacity / k
-    };
-
-    struct Internal {
-        double sum, excitation, cv;
-    };
-
-    Internal internal(auto const& spectrum, double t) {
-        double partition = 0, first = 0, second = 0;
-        for (std::size_t i = 0; i < spectrum.energy.size(); ++i) {
-            double const level = spectrum.energy[i];
-            double const weight = spectrum.weight[i] * std::exp(-level / t);
-            partition += weight;
-            first += weight * level;
-            second += weight * level * level;
-        }
-        double const excitation = first / partition;
-        double const cv = (second / partition - excitation * excitation) / (t * t);
-        return {partition, excitation, cv};
-    }
-
-    double translation(double mass, double t) {
-        double const scale = 2 * std::numbers::pi * (mass / avo) * k * t / (planck * planck);
-        return scale * std::sqrt(scale);
-    }
-
-    template <Pair const& pair>
-    Molecule molecule(double rho, double t) {
-        auto const q = internal(levels<pair>, t);
-        double const equilibrium = 4 * translation(pair.reducedMass, t) * std::exp(-pair.binding / t) /
-            (q.sum / pair.divisor);
-        return {rho * avo / equilibrium, pair.binding - q.excitation + 1.5 * t, q.cv};
-    }
-
-    // Deuterium ion data. NIST WebBook, atomic D (Lykke et al.), and
-    // Korobov et al. Table V minus the atomic D threshold. HD+ uses
-    // the lower D + proton asymptote, not a sum over both channels.
-    // https://webbook.nist.gov/cgi/cbook.cgi?ID=C16873179&Mask=21
-    // https://arxiv.org/pdf/1703.07972#page=4
-    constexpr double dAffinity = 6086.2 * hc;
-    constexpr double deuteron = 2.01355321;
-
-    // Spin-normalized internal Boltzmann sums including the doublet.
-    // Fit log Q, (H-H0)/RT - 5/2 and Cp/R - 5/2 with weights 1, 0.4, 0.12
-    // after removing translation, 500..6000 K in steps of 100 K.
-    // https://janaf.nist.gov/tables/D-006.html and D-013.html
-    constexpr Spectrum<7> hdIon{
-        {232.925411, 1339.54019, 3633.47635, 7242.75480, 12859.8621, 21154.1972, 30078.5904},
-        {40.2886577, 108.507001, 367.724288, 1117.85086, 3539.13470, 11644.7389, 25848.0925}};
-    constexpr Spectrum<7> ddIon{
-        {239.519980, 1383.67155, 3594.52520, 7144.89756, 12651.3289, 20793.6506, 29905.9549},
-        {30.5071830, 87.4282822, 308.095900, 954.207726, 3015.18487, 9910.95953, 23687.0948}};
-
-    // Use the ratio of rigid-rotor/harmonic-oscillator partition sums
-    // to scale the finite H3+ spectrum. Differentiate this same ratio
-    // for excitation and Cv. NIST fundamentals in cm^-1, p. 10:
-    // https://srd.nist.gov/jpcrdreprint/1.556017.pdf#page=10
-    Internal vibrations(std::array<double, 3> const& modes, double t) {
-        Internal q{1, 0, 0};
-        // The degenerate mode of each of H3+ and D3+ contributes twice.
-        // Reuse the Boltzmann factor without regrouping their sums.
-        double inverse = 0;
-        for (std::size_t i = 0; i < modes.size(); ++i) {
-            double const theta = modes[i] * hc, x = theta / t;
-            if (i == 0 || modes[i] != modes[i - 1])
-                inverse = 1 / std::expm1(x);
-            q.sum *= 1 + inverse;
-            q.excitation += theta * inverse;
-            q.cv += x * x * inverse * (1 + inverse);
-        }
-        return q;
-    }
-
-    constexpr double reduced(double a, double b) {
-        return a * b / (a + b);
-    }
-
-    Molecule pairIon(Internal q, double n, double t, double mass, double binding) {
-        return {n * q.sum * std::exp(binding / t) / (2 * translation(mass, t)),
-            binding - q.excitation + 1.5 * t, q.cv};
-    }
-
-    Molecule tripleIon(Internal q, double n, double t, double first, double second, double binding) {
-        return {n * n * q.sum * std::exp(binding / t) /
-                (4 * translation(first, t) * translation(second, t)),
-            binding - q.excitation + 3 * t, q.cv};
-    }
-
-    struct Hydrogen {
-        double h = 0, d = 0;    // Nuclei per unit mass in u, including ions
-        Molecule h2, hdGas, d2, h2Plus, h3Plus;
-        Molecule hdPlus, d2Plus, h2dPlus, hd2Plus, d3Plus;
-
-        Hydrogen(SahaMixture const& mix, double rho, double t) {
-            if (!mix.sahaH2)
-                return;
-            for (auto const& n : mix.fixed)
-                if (n.charge == 1)
-                    (mix.sahaDeuterium && std::round(n.mass) == 2 ? d : h) += n.fraction / n.mass;
-            for (auto const& n : mix.local)
-                if (n.charge == 1)
-                    (mix.sahaDeuterium && n.deuterium ? d : h) += n.number;
-            if (h > 0)
-                h2 = molecule<hh>(rho, t);
-            if (d > 0) {
-                d2 = molecule<dd>(rho, t);
-                if (h > 0)
-                    hdGas = molecule<hd>(rho, t);
-            }
-            if (!mix.sahaHydrogenIons || (h == 0 && (!mix.sahaDeuteriumIons || d == 0)))
-                return;
-
-            // A + p <-> Ap+, A + B + p <-> ABp+. The intermediate
-            // neutral molecule cancels. g(atom)=2 and g(bare nucleus)=1.
-            auto const q3 = internal(triatomicIon, t);
-            constexpr double binding = hh.binding + protonAffinity;
-            double const n = rho * avo;
-            if (h > 0) {
-                h2Plus = pairIon(internal(diatomicIon, t), n, t, reduced(protium, proton),
-                    diatomicBinding);
-                h3Plus = tripleIon(q3, n, t, hh.reducedMass, reduced(2 * protium, proton), binding);
-            }
-            if (!mix.sahaDeuteriumIons || d == 0)
-                return;
-
-            // Isotope shifts relative to the H3+ J=0 origin, with our
-            // shared H/D atomic ladder. Ramanlal et al. (2003), Table 1.
-            // https://www.aanda.org/articles/aa/pdf/2003/28/aah4446.pdf#page=2
-            auto const reference = vibrations({3178.18, 2521.42, 2521.42}, t);
-            auto const isotope = [&](double rotor, std::array<double, 3> const& modes) {
-                auto const v = vibrations(modes, t);
-                return Internal{q3.sum * rotor * (v.sum / reference.sum),
-                    q3.excitation + (v.excitation - reference.excitation),
-                    q3.cv + (v.cv - reference.cv)};
-            };
-            // sqrt(det I / det I_H3) for an equilateral rotor with mD/mH=2.
-            // The symmetry number falls from six to two for mixed ions.
-            d2Plus = pairIon(internal(ddIon, t), n, t, reduced(deuterium, deuteron), 21711.583095 * hc);
-            d3Plus = tripleIon(isotope(std::sqrt(8.), {2300.84, 1834.67, 1834.67}), n, t,
-                dd.reducedMass, reduced(2 * deuterium, deuteron), binding + 1249.4 * hc);
-            if (h > 0) {
-                hdPlus = pairIon(internal(hdIon, t), n, t, reduced(deuterium, proton), 21516.069612 * hc);
-                h2dPlus = tripleIon(isotope(3 * std::sqrt(1.875), {2992.51, 2205.87, 2335.45}),
-                    n, t, hd.reducedMass, reduced(protium + deuterium, proton), binding + 383.6 * hc);
-                hd2Plus = tripleIon(isotope(3 * std::sqrt(3.84), {2736.98, 1968.17, 2078.43}),
-                    n, t, dd.reducedMass, reduced(2 * deuterium, proton), binding + 800.3 * hc);
-            }
-        }
-
-        double abundance() const {
-            return h + d;
-        }
-    };
-
     struct Equilibrium {
         Moment charge, energy;
         Moment h2, hdGas, d2, hMinus, h2Plus, h3Plus;    // Numbers per unit mass in u
         Moment dMinus, hdPlus, d2Plus, h2dPlus, hd2Plus, d3Plus;
+        Moment hehPlus, hedPlus;
+        double freeHe = 1;    // All helium stages outside the hydrides
         double freeH = 1, freeD = 1;    // Atoms and bare nuclei, excluding anions
         bool valid = true;
     };
@@ -353,9 +88,10 @@ namespace {
     // the number of nuclei of this isotope in each species.
     struct Inventory {
         double xx, xxx, xy, xxy, xyy;
+        double single = 1;    // Free atom and, at fixed free He, its helium hydride
 
         double linear(double y) const {
-            return 1 + y * (xy + xyy * y);
+            return single + y * (xy + xyy * y);
         }
         double total(double x, double y) const {
             return x * (linear(y) + x * (xx + xxy * y + xxx * x));
@@ -418,6 +154,46 @@ namespace {
         }
     };
 
+    // Fractions and normalized moments of the unbound He ladder.
+    struct HeliumStages {
+        double atom = 0;
+        Response neutral{};
+        Moment charge, energy;
+    };
+
+    // x, y, z are free fractions of H, D and He. At fixed z the two
+    // hydrides are linear in x and y and the existing cubic solve applies.
+    // The remaining He balance increases monotonically (Schur complement
+    // of the positive conservation Jacobian in log abundances).
+    struct Hydrides {
+        double hHe, dHe, heH, heD;    // Pair coefficients relative to each inventory
+
+        bool solve(Inventory& h, Inventory& d, bool lightFirst, double& x, double& y, double& z) const {
+            double low = 0, high = 1;
+            z = 1 / (1 + heH + heD);
+            for (int i = 0; i < 56; ++i) {
+                h.single = std::fma(hHe, z, 1.);
+                d.single = std::fma(dHe, z, 1.);
+                if (!(lightFirst ? isotopeFractions(h, d, x, y) : isotopeFractions(d, h, y, x)))
+                    return false;
+                double const u = heH * x, v = heD * y;
+                double const r = std::fma(z, 1 + u + v, -1.);
+                if (std::abs(r) <= 4.e-15)
+                    return true;
+                (r > 0 ? high : low) = z;
+                double const hx = x * h.diagonal(x, y), hy = y * h.cross(x, y);
+                double const dx = x * d.cross(y, x), dy = y * d.diagonal(y, x);
+                double const det = hx * dy - hy * dx;
+                double const hz = hHe * x * z, dz = dHe * y * z;
+                double const slope = 1 + u * (1 - (dy * hz - hy * dz) / det) +
+                    v * (1 - (hx * dz - dx * hz) / det);
+                double const next = z - r / slope;
+                z = next > low && next < high ? next : 0.5 * (low + high);
+            }
+            return false;
+        }
+    };
+
     struct AtomicStages {
         double atom, ion, negative, scale;
         Response neutral, positive, capture;
@@ -445,7 +221,7 @@ namespace {
 
     template <bool ions, bool isotopes = false>
     void hydrogenPopulations(Hydrogen const& gas, double t, double abar, double neutralWeight,
-        double logEta, double logT, double offset, Equilibrium& result) {
+        double logEta, double logT, double offset, HeliumStages const& he, Equilibrium& result) {
         double const p = 1 / (1 + neutralWeight), a = neutralWeight * p;
         Response const ladder{logEta, logT, 0};
         AtomicStages const h(a, p, ladder, offset, ions ? affinity : 0, t);
@@ -471,6 +247,15 @@ namespace {
             heavy.xy += mixed * gas.h;
             heavy.xxy = 2 * hdd * gas.h * gas.d;
             heavy.xyy = hhd * gas.h * gas.h;
+        }
+        Hydrides hydrides{};
+        if (gas.he > 0) {
+            // One dissociation channel per molecule, He + H+ or He + D+.
+            double const ah = gas.hehPlus.association * he.atom * h.ion;
+            double const ad = gas.hedPlus.association * he.atom * d.ion;
+            hydrides = {ah * gas.he, ad * gas.he, ah * gas.h, ad * gas.d};
+            result.valid = hydrides.solve(light, heavy, gas.h >= gas.d, x, y, result.freeHe);
+        } else if constexpr (isotopes) {
             result.valid = gas.h >= gas.d ? isotopeFractions(light, heavy, x, y) :
                                            isotopeFractions(heavy, light, y, x);
         } else {
@@ -513,9 +298,28 @@ namespace {
                 (heavy.xyy * y * x * x) * hhdRate;
         }
         // Differentiate the two inventories in log x and log y.
-        double const hx = 1 + h2 + h2Plus + 2 * h3Plus + light.xxy * x * x * y;
-        double const dy = 1 + d2 + ddPair * y * y + 2 * heavy.xxx * y * y * y + heavy.xxy * y * y * x;
-        double const hy = y * light.cross(x, y), dx = x * heavy.cross(y, x);
+        double hx = 1 + h2 + h2Plus + 2 * h3Plus + light.xxy * x * x * y;
+        double dy = 1 + d2 + ddPair * y * y + 2 * heavy.xxx * y * y * y + heavy.xxy * y * y * x;
+        double hy = y * light.cross(x, y), dx = x * heavy.cross(y, x);
+        double const z = result.freeHe;
+        Response hehRate{}, hedRate{}, w{};
+        double zh = 0, zd = 0;
+        if (gas.he > 0) {
+            hehRate = he.neutral + h.positive + rate(gas.hehPlus);
+            hedRate = he.neutral + d.positive + rate(gas.hedPlus);
+            double const hz = hydrides.hHe * x * z, dz = hydrides.dHe * y * z;
+            zh = hydrides.heH * x * z;
+            zd = hydrides.heD * y * z;
+            // Eliminate d log z from the H and D equations. The diagonal
+            // of the He row is one since both hydrides contain one He.
+            w = zh * hehRate + zd * hedRate;
+            hx -= hz * zh;
+            hy -= hz * zd;
+            dx -= dz * zh;
+            dy -= dz * zd;
+            u = u + hz * (hehRate + (-1) * w);
+            v = v + dz * (hedRate + (-1) * w);
+        }
         double const det = hx * dy - hy * dx;
         Response const lx = (1 / det) * (hy * v + (-dy) * u);
         Response const ly = (1 / det) * (dx * u + (-hx) * v);
@@ -530,6 +334,22 @@ namespace {
         };
         Moment charged = (lx + h.positive).population(gas.h * x * h.ion);
         add(charged, (ly + d.positive).population(gas.d * y * d.ion), 1);
+        if (gas.he > 0) {
+            Response const lz = (-1) * (w + zh * lx + zd * ly);
+            result.hehPlus = (hehRate + lx + lz).population(gas.h * hydrides.hHe * x * z);
+            result.hedPlus = (hedRate + ly + lz).population(gas.d * hydrides.dHe * y * z);
+            add(charged, result.hehPlus, 1);
+            add(charged, result.hedPlus, 1);
+            // The ionization ladder describes only the remaining free helium.
+            auto const freeHelium = [&](Moment const& m) {
+                Moment free = lz.population(z * m.value);
+                free.dEta += z * m.dEta;
+                free.dLogT += z * m.dLogT;
+                return free;
+            };
+            result.charge = freeHelium(he.charge);
+            result.energy = freeHelium(he.energy);
+        }
         if constexpr (isotopes) {
             result.dMinus = (ly + d.neutral + d.capture).population(gas.d * y * d.negative);
             result.hdPlus = (hdIonRate + lx + ly).population(gas.h * gas.d * mixed * x * y);
@@ -563,6 +383,7 @@ namespace {
         double const offset = eta - rho / densityScale;
         double const beta = ev / (k * t);
         Equilibrium result;
+        HeliumStages he;
         auto const addElement = [&](int z, double abundance) {
             auto const* chi = atomic::potential + z * (z - 1) / 2;
             auto const* g = atomic::weight + (z - 1) * (z + 2) / 2;
@@ -597,25 +418,38 @@ namespace {
             }
             if (z == 1 && h2.abundance() > 0) {
                 if (h.sahaDeuteriumIons && h2.d > 0)
-                    hydrogenPopulations<true, true>(h2, t, h.abar, w, logEta, logT, offset, result);
+                    hydrogenPopulations<true, true>(h2, t, h.abar, w, logEta, logT, offset, he, result);
                 else if (h.sahaHydrogenIons && h2.h > 0)
-                    hydrogenPopulations<true>(h2, t, h.abar, w, logEta, logT, offset, result);
+                    hydrogenPopulations<true>(h2, t, h.abar, w, logEta, logT, offset, he, result);
                 else
-                    hydrogenPopulations<false>(h2, t, h.abar, w, logEta, logT, offset, result);
+                    hydrogenPopulations<false>(h2, t, h.abar, w, logEta, logT, offset, he, result);
                 return;
             }
             norm.add(w, logEta, logT);    // Neutral atoms
+            if (z == 2 && h2.he > 0) {
+                he.atom = w / norm.value;
+                he.neutral = {logEta - norm.dEta / norm.value, logT - norm.dLogT / norm.value, 0};
+                he.charge.accumulate(charge, norm, h.abar * abundance);
+                he.energy.accumulate(energy, norm, avo * ev * abundance);
+                return;
+            }
             result.charge.accumulate(charge, norm, h.abar * abundance);
             result.energy.accumulate(energy, norm, avo * ev * abundance);
         };
+        // Compute the He ladder first when hydrides couple it to H and D.
+        if (h2.he > 0)
+            addElement(2, h2.he);
         // Count the shared charge ladder only once, including both isotopes.
         if (h2.abundance() > 0)
             addElement(1, h2.abundance());
+        auto const separate = [&](int charge) {
+            return (charge != 1 || h2.abundance() == 0) && (charge != 2 || h2.he == 0);
+        };
         for (auto const& n : h.fixed)
-            if (n.charge != 1 || h2.abundance() == 0)
+            if (separate(n.charge))
                 addElement(n.charge, n.fraction / n.mass);
         for (auto const& n : h.local)
-            if (n.number > 0 && (n.charge != 1 || h2.abundance() == 0))
+            if (n.number > 0 && separate(n.charge))
                 addElement(n.charge, n.number);
         return result;
     }
@@ -731,6 +565,11 @@ namespace {
             s.energy.dDensity -= nr * pair.gap;
             s.entropy -= number * (loss + pair.gap / t);
         };
+        if (gas.he > 0) {
+            s.entropy -= unit * gas.he * std::log(eq.freeHe);
+            correct(gas.hehPlus, eq.hehPlus);
+            correct(gas.hedPlus, eq.hedPlus);
+        }
         if (gas.h > 0)
             correct(gas.h2, eq.h2);
         if (gas.h2Plus.association > 0) {
@@ -797,6 +636,8 @@ namespace {
 
 bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, double rho,
     double t, SahaState& s) {
+    if (h.sahaHeliumHydrides && !(h.sahaH2 && h.sahaDeuterium))
+        return false;
     if (h.sahaDeuteriumIons && !(h.sahaH2 && h.sahaDeuterium && h.sahaHydrogenIons))
         return false;
     if ((h.fixed.empty() && h.local.empty()) || !(rho > 0 && t >= helmholtz::minimum_temperature &&
@@ -841,7 +682,10 @@ bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, doubl
     s.h2dPlusFraction = 3 * eq.h2dPlus.value / totalH;
     s.hd2PlusFraction = 3 * eq.hd2Plus.value / totalH;
     s.d3PlusFraction = 3 * eq.d3Plus.value / totalH;
-    double const loss = eq.h2.value + eq.hdGas.value + eq.d2.value + eq.h2Plus.value +
+    s.hehPlusFraction = eq.hehPlus.value / totalH;
+    s.hedPlusFraction = eq.hedPlus.value / totalH;
+    double const loss = eq.hehPlus.value + eq.hedPlus.value + eq.h2.value + eq.hdGas.value +
+        eq.d2.value + eq.h2Plus.value +
         eq.hdPlus.value + eq.d2Plus.value +
         2 * (eq.h3Plus.value + eq.h2dPlus.value + eq.hd2Plus.value + eq.d3Plus.value);
     s.molecularWeight = h.abar / (1 + z - loss * h.abar);
