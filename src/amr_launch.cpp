@@ -218,11 +218,9 @@ Result evolve(Mesh &grid, double time, double end, int maxCycles, TimeStepping s
         ++result.cycles;
         result.fineSteps += grid.lastFineSteps();
         result.updates += grid.lastCellUpdates();
-#ifdef ASTROTIGER_REACTIVE_HYDRO
-        if constexpr (Mesh::isHelmholtz)
-            if (getOptions().burn.hydro)
-                result.nuclearHeat += grid.lastNuclearHeat();
-#endif
+        if constexpr (requires { grid.lastSourceHeat(); })
+            if (Mesh::reacting())
+                result.sourceHeat += grid.lastSourceHeat();
     }
     result.bytes = grid.payloadBytes();
     result.packets = grid.packets();

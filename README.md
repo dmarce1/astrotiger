@@ -265,10 +265,11 @@ AMR output, restart and compatibility checks.
 #### Primordial reactions
 
 The [Abel et al. reaction network](ABEL.md) evolves eight transported
-hydrogen and helium species plus electrons at a prescribed temperature.
-Call it from C++ for one cell or a standalone parcel. The 19 collisional
-and nine radiative rates include both H₂ formation pathways. The
-radiation field defaults to zero.
+hydrogen and helium species plus electrons. Enable `--abel.hydro=true`
+for optically thin heating and cooling in Newtonian ideal-gas hydro.
+The driver reports signed `abel_heat` and includes it in the energy
+balance. The external photon flux defaults to zero. The C++ library
+also supports standalone parcels and fixed-temperature chemistry.
 
 ### Additional literature benchmarks
 
