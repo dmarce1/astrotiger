@@ -159,6 +159,33 @@ struct ScaledDeterminant {
     }
 };
 
+// Kahan's compensated ad - bc (Jeannerod, Louvet & Muller, 2013).
+// Align the two product exponents before subtracting. Dividing either
+// column by a pivot first can lose the entire other column.
+template <typename T>
+constexpr ScaledDeterminant<T> determinant2(SquareMatrix<T, 2> const &m) {
+    ScaledDeterminant<T> ad{1}, bc{1};
+    T a = ad.normalize(m(0, 0)), b = bc.normalize(m(0, 1));
+    T const c = bc.normalize(m(1, 0)), d = ad.normalize(m(1, 1));
+    if (b == 0 || c == 0) {
+        ad.fraction = ad.normalize(a * d);
+        return ad;
+    }
+    if (a == 0 || d == 0) {
+        bc.fraction = bc.normalize(-b * c);
+        return bc;
+    }
+    if (ad.exponent < bc.exponent) {
+        a = std::ldexp(a, int(ad.exponent - bc.exponent));
+        ad.exponent = bc.exponent;
+    } else if (ad.exponent > bc.exponent) {
+        b = std::ldexp(b, int(bc.exponent - ad.exponent));
+    }
+    T const rounded = b * c;
+    ad.fraction = ad.normalize(std::fma(a, d, -rounded) + std::fma(-b, c, rounded));
+    return ad;
+}
+
 // Inverse-only callers do not need the pivot product. It can overflow or
 // underflow even on a scaled orthogonal matrix with a finite inverse.
 template <bool determinant, typename T, int extent>
@@ -166,23 +193,30 @@ constexpr T pivotedInverse(SquareMatrix<T, extent>& A) {
     constexpr T kZero(0), kOne(1);
     ScaledDeterminant<T> det{kOne};
     if constexpr (extent == 2 && std::is_floating_point_v<T>) {
+        det = determinant2(A);
+        if (det.fraction == kZero)
+            return kZero;
+        auto const divide = [&](T x) {
+            if (x == kZero)
+                return x;
+            if (!det.exponent)
+                return x / det.fraction;
+            int shift = 0;
+            T const fraction = std::frexp(x, &shift);
+            return std::ldexp(fraction / det.fraction, shift - int(det.exponent));
+        };
         if (A(0, 1) == kZero || A(1, 0) == kZero) {
-            // In a triangular 2x2 the off-diagonal inverse is -b/(a*d).
-            // Forming b/a first can overflow or underflow even for a*d = 1.
-            if (A(0, 0) == kZero || A(1, 1) == kZero)
-                return kZero;
-            det.multiply(A(0, 0));
-            det.multiply(A(1, 1));
-            T& b = A(1, 0) == kZero ? A(0, 1) : A(1, 0);
-            if (b != kZero) {
-                int shift = 0;
-                T const fraction = std::frexp(b, &shift);
-                b = std::ldexp(-fraction / det.fraction, shift - int(det.exponent));
-            }
+            // Avoid rounding the diagonal through the determinant.
             A(0, 0) = kOne / A(0, 0);
             A(1, 1) = kOne / A(1, 1);
-            return determinant ? det.value() : kOne;
+        } else {
+            T const a = A(0, 0);
+            A(0, 0) = divide(A(1, 1));
+            A(1, 1) = divide(a);
         }
+        A(0, 1) = divide(-A(0, 1));
+        A(1, 0) = divide(-A(1, 0));
+        return determinant ? det.value() : kOne;
     }
     auto D = SquareMatrix<T, extent>::identity();
     for (int i = 0; i < extent; ++i) {
@@ -292,6 +326,8 @@ constexpr ScaledDeterminant<T> floatingMinor(SquareMatrix<T, extent> const& a) {
         ScaledDeterminant<T> result{1};
         result.multiply(a(0, 0));
         return result;
+    } else if constexpr (extent == 2) {
+        return determinant2(a);
     } else {
         ScaledDeterminant<T> sum{0};
         for (int c = 0; c < extent; ++c) {

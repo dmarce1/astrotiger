@@ -56,16 +56,16 @@ TEST(GraySimd, SphereMatchesScalarMomentsAndDerivativeWeights) {
     compareSphere<10>(m3);
 }
 
-template <int n, std::size_t N>
+template <int n, std::size_t N, std::size_t H = 2 * N - 1>
 void compareSlab(std::array<double, N> const& alpha) {
     using Rule = dg_detail::Rule<n, Quadrature::gaussLegendre>;
     std::array<double, N + 1> moments;
-    std::array<double, 2 * N - 1> gram;
+    std::array<double, H> gram;
     ASSERT_TRUE(angular::slab<Rule>(alpha, moments, gram));
 
     // Independent scalar sum over the full polar rule without pairing.
     std::array<long double, N + 1> reference{};
-    std::array<long double, 2 * N - 1> derivative{};
+    std::array<long double, H> derivative{};
     for (int i = 0; i < n; ++i) {
         auto const x = Rule::nodes[i];
         long double a = 0;
@@ -96,6 +96,7 @@ TEST(GraySimd, SlabMatchesFullPolarRuleIncludingOddHalfRule) {
     compareSlab<16>(m4);
     compareSlab<10>(m4);
     compareSlab<16>(m2);
+    compareSlab<16, 3, 6>(m2);
     compareSlab<16>(m3);
     compareSlab<10>(m2);
     compareSlab<10>(m3);

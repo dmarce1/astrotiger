@@ -31,6 +31,7 @@ public:
         std::span<Moments> stress = {});
 
 private:
+    friend class Parallel;
     struct Rule {
         std::array<double, 4> x{}, w{};
         std::array<std::array<double, 4>, 4> d{};
