@@ -3,18 +3,21 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
+if grep -q denseM2L "$root/src/gravity_fmm.cpp"; then
+    echo "This profile instruments the original solver. See profile/README.md to run it at 27c15fb." >&2
+    exit 2
+fi
 out=${1:-build/gravity_profile}
 mkdir -p "$out"
 cd "$out"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 LC_ALL=C
 cxx=${CXX:-g++}
-flags=(-std=c++23 -O3 -DNDEBUG -march=native -fno-fast-math -ffp-contract=off
-       -Wall -Wno-comma-subscript -DASTROTIGER_JAMES
+flags=(-std=c++23 -O3 -DNDEBUG -march=native -Wall -Wno-comma-subscript -DASTROTIGER_JAMES
        -I"$root/include" -I"$root/src" -I"$here")
 read -r -a cflags <<< "$(pkg-config --cflags fftw3)"
 read -r -a libs <<< "$(pkg-config --libs fftw3)"
 "$cxx" --version | head -1
-"$cxx" "${flags[@]}" -c "$root/src/gravity.cpp" -o gravity.o
+"$cxx" "${flags[@]}" -ffp-contract=off -c "$root/src/gravity.cpp" -o gravity.o
 "$cxx" "${flags[@]}" "${cflags[@]}" -c "$root/src/gravity_james.cpp" -o james.o
 "$cxx" "${flags[@]}" -c "$root/src/gravity_multipole.cpp" -o multipole.o
 "$cxx" "${flags[@]}" -c "$here/measure.cpp" -o measure.o
