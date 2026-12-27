@@ -56,7 +56,7 @@ Predictors, volume terms, limiting and wave-speed estimates each finish before t
 Euler face lifts proceed in waves. A face waits for earlier contributions to either incident cell, preserving the summation order without simultaneous writes to a residual.
 MHD keeps boundary fluxes and shared electric fields in order. The serial option uses the same numerical kernels.
 
-Optional distributed execution covers stationary, non-self-gravitating ideal-gas Euler flow on CPUs with at least two HPX localities.
+At the earlier methods snapshot, optional distributed execution covers stationary, non-self-gravitating ideal-gas Euler flow on CPUs with at least two HPX localities.
 Both layouts, time integrators and stepping modes are available in 2D and 3D.
 Locality zero holds the complete synchronized mesh for adaptation, output and restart.
 It sorts patch centres in Morton order on the finest lattice and partitions contiguous ranges by cumulative cell count, weighting level $\ell$ by $2^\ell$ for subcycling.

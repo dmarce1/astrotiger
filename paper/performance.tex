@@ -22,7 +22,8 @@ The seven clustered patches at $20^3$ gave only $1.29$--$1.45\times$.
 Clustering also changes the number of active cells (Fig.~\ref{fig:patches}). Comparing gains within a layout controls for that change.
 
 \runin{When to return distributed state}
-Separate MPI runs used two or three localities on the same host.
+The earlier distributed runs at \code{abb818d} used two or three localities on one host.
+These historical counts predate the HPX-only application interface. Section~\ref{sec:update} reports the later HPX experiments.
 All 55 checkpoints matched the serial data and attributes bit for bit across 35 single-locality cases, ten two-locality cases and four three-locality cases.
 In a $32^2$ Sod calculation on two localities, seven coarse cycles and 14 fine steps accounted for 32,256 cell updates.
 With regridding every third cycle, returning the state only at regrids and the final time reduced transfers between the driver and the workers from 14 buffers carrying 4,328,226 bytes to six carrying 1,854,954 bytes.

@@ -2,7 +2,31 @@
 
 [Main LaTeX source](octoII.tex) · [References](references.bib) · [Figure script](figures.py) · [Numerical data](data/)
 
-The PDF header identifies the solver snapshot at `210d90c`. The manuscript distinguishes the 1,491-test baseline at `05f78fb` from [later measurements](#measurements-from-later-studies) on named revisions. The source ZIP supplies the LaTeX manuscript, twelve vector figures, their numerical inputs and the reduction scripts. The PDF and ZIP are separate files.
+[Read the paper (PDF)](octoII.pdf) · [Download the source and measurement archive](octoII-source.zip) · [Solver release](https://github.com/dmarce1/octoII/tree/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6)
+
+The PDF identifies the final solver revision 7a9bb30. The original methods describe 210d90c. The update distinguishes changes in the numerical model, grid, reference and timing protocol. The manuscript distinguishes the 1,491-test baseline at `05f78fb` from [later measurements](#measurements-from-later-studies) on named revisions. The source ZIP supplies the LaTeX manuscript, twelve vector figures, their numerical inputs and the reduction scripts. The PDF and ZIP are separate files.
+
+## Reproduce the December 27 update
+
+In the paper directory, run the following with Python 3.10 or later. It needs only the standard library and the included records. The TeX file contains the four tables' numerical rows and cross-checks in comments.
+
+    python3 update_tables.py > /tmp/octoII-tables.tex
+    diff -u update_tables.tex /tmp/octoII-tables.tex
+
+The [study records](studies/update/) preserve each experiment separately. The revision labels below identify the record or the source version as indicated. The new measurements do not supersede the older controls.
+
+| Inputs | Scope and provenance |
+| --- | --- |
+| sedov, sedov_runs | Fourth-level extension 6c7a893, solver bf5a487. Original Sagan pairs and the new MrCharlie pair each use 200 radii. |
+| radiation_dg, radiation_fv | Match problem, width, time, metric and reference for all 42 pairs from 70a93e7. DG uses 39a6096 on ebdbb6d, integrated as 1f12c5b. Queen Bee CPU, GCC 13.2. Larger unpaired extensions are excluded. |
+| dg_burn*, dg_reacting*, shear_reference.py | Sagan default and tight runs plus the independent reference change recorded at 07add3b. The original reducer from tests/mms separates the mean from the spatial variance. |
+| wave, bow_shock_settled_standoff | MrCharlie one-period nested constrained transport at 6fc9ece on a shared host, and the separate fixed-grid Mach-20 experiment 9b544f2 with 1b83836 headers. |
+| amr_hydro_overlap, amr_radiation_overlap | MrCharlie HPX controls recorded at ccee24c and f562279. Use problem time for RK. For warmed radiation use the slowest locality in each uninstrumented repeat. |
+| fft | One-node MrCharlie comparison fb9ed88 using 1286a4b plus hpxfft f562349fa230. The first three main8 cases compare periodic, padded isolated and an experimental channel exchange. |
+| dg, dg_targets | CPU17, MrCharlie, six-pass repeats from c8eb05c. Retained kernels are the previous column, trial kernels the revised column. Do not pool tensor screening with the 200 matched cases. |
+| ader_entropy | Paired four-step timings in 0759331. Frozen 1d7c55a plus endpoint changes and a control switch in one executable per host. Full physical CPUs and P400 or A100, three or five rounds per case. Transfer counts exclude device-local traffic. |
+
+To rebuild the ZIP from its own extracted records, create a fresh directory with copies of the extracted records/measurements, records/src and records/tests.xml and the paper/data directory as siblings named measurements, src, tests.xml and data. Pass this directory as the first argument to package.py and a new destination as the second.
 
 ## Build the manuscript
 
@@ -28,7 +52,7 @@ With the original Python and NumPy versions these tables reproduce byte for byte
 
 ## Measurements from later studies
 
-The paper describes the solver at `210d90c509a79ab70214e2e0b3735021df25f671`. The measurements in [studies/](studies/) retain the revisions that produced them. A Git checkout or the source ZIP supplies these CSVs. No cluster access or solver build is needed to read them.
+The original methods snapshot is `210d90c509a79ab70214e2e0b3735021df25f671`. The measurements in [studies/](studies/) retain the revisions that produced them. A Git checkout or the source ZIP supplies these CSVs. No cluster access or solver build is needed to read them.
 
 From `paper/`, run `python3 study_summary.py` to recompute the HPX gains and transfer savings, the paired SIMD ratios, the CUDA ratios and percentiles, the Alfvén timing medians, the Sedov profile differences and the two spherical radiation comparisons. The script uses the Python standard library. For the emitting sphere the script reports the arithmetic mean over shells. The archived errors in `catalog/notes.csv` use shell volumes, as in `src/literature_radiation.cpp`. The other eight radiation comparisons use the supplied integrated differences. Reproducing all ten from fields requires the full catalog outputs.
 
@@ -48,10 +72,10 @@ The rotating, expanding interface test is `RotatingHydro.ExpandingMixedFacesUseS
 
 ## Reproduce one baseline point
 
-From the OctoII project root after the build described below, run
+From the OctoII project root, set EXE to the absolute path of the historical executable from the pinned build below. Then run
 
 ```sh
-./build/octoII --hpx:threads=1 --hpx:use-process-mask \
+"$EXE" --hpx:threads=1 --hpx:use-process-mask \
   --run.problem=mms --run.mode=coupled \
   --grid.order=2 --grid.cellsPerAxis=8 --output.enabled=false
 ```

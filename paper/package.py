@@ -36,7 +36,7 @@ def package(run, destination):
     with ZipFile(destination, "x", compression=ZIP_DEFLATED) as bundle:
         add_files(bundle, paper, "paper", "README.md", "*.tex", "*.bib", "*.py", "*.sh",
                   "*.cpp", "controls/wave/*", "controls/*.csv", "controls/*.py", "controls/*.cpp", "controls/*.sh",
-                  "alfven/*.cpp", "alfven/CMakeLists.txt", "data/*.csv", "studies/*/*.csv", "figures/*.pdf")
+                  "alfven/*.cpp", "alfven/CMakeLists.txt", "data/*.csv", "studies/*/*.csv", "studies/update/*.py", "figures/*.pdf")
         bundle.writestr("records/tests.xml", ET.tostring(tests))
         bundle.writestr("records/measurements/beams.xml", ET.tostring(beams))
         add_files(bundle, run / "measurements", "records/measurements",

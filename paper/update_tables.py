@@ -1,0 +1,113 @@
+"""Rebuild the numerical rows of the update from the frozen study records."""
+import csv
+import math
+import statistics
+from pathlib import Path
+
+from studies.update.shear_reference import study
+
+root = Path(__file__).resolve().parent / "studies" / "update"
+
+
+def data(name):
+    with (root / (name + ".csv")).open(newline="") as stream:
+        return list(csv.DictReader(stream))
+
+
+def table(name, rows):
+    print(r"\newcommand{\%s}{%%" % name)
+    for row in rows:
+        print(" & ".join(map(str, row)), r"\\")
+    print("}")
+
+
+def rotation():
+    profiles = data("sedov")
+    runs = {(s["levels"], s["grid"]): s for s in data("sedov_runs")}
+    for level in "1234":
+        rows = [s for s in profiles if s["levels"] == level]
+        assert len(rows) == 200
+        a, b = [max(float(s["rho_" + g]) for s in rows) for g in ("fixed", "rotating")]
+        counts = [runs[level, g]["steps"] for g in ("fixed", "rotating")]
+        yield (16 * 2**int(level), *counts, f"{a:.5f}", f"{b:.5f}", f"{100*(1-b/a):.2f}")
+
+
+def closure():
+    def key(r):
+        return tuple(r[x] for x in ("problem", "width", "time", "metric", "reference"))
+    fv = {key(r): float(r["error"]) for r in data("radiation_fv")}
+    dg = data("radiation_dg")
+    assert len(dg) == len({key(r) for r in dg}) == 42 and all(key(r) in fv for r in dg)
+    for name, width in (("crossing_beams", 64), ("emitting_sphere", 24)):
+        for rank in range(1, 4):
+            r, = [x for x in dg if x["problem"] == f"{name}_3d_m{rank}" and int(x["width"]) == width]
+            a, b = fv[key(r)], float(r["error"])
+            yield ("Beams" if width == 64 else "Sphere", width, r"$\M{%d}$" % rank,
+                   f"{a:.5f}", f"{b:.5f}", f"{100*(1-b/a):.1f}", f"{float(r['rate']):.3f}")
+
+
+def shear():
+    for grid, ref in (("default", "default"), ("default", "tight"), ("tight", "tight")):
+        rows = {(p, n): (error, bias, spread) for p, n, error, bias, spread, _ in study(grid, ref)}
+        rates = [math.log2(rows[p, 8][0] / rows[p, 16][0]) for p in (3, 4)]
+        variation = math.log2(rows[4, 8][2] / rows[4, 16][2])
+        error, bias, _ = rows[4, 16]
+        yield (grid, ref, *(f"{r:.4f}" for r in rates), f"{variation:.4f}", f"{100*(bias/error)**2:.1f}")
+
+
+def devices():
+    for r in data("ader_entropy"):
+        if int(r["size"]) not in (8, 64, 128, 512):
+            continue
+        cpu, before, after, start, end = [float(r[k]) for k in (
+            "optimized_cpu_ms", "control_gpu_ms", "optimized_gpu_ms",
+            "control_transfer_bytes", "optimized_transfer_bytes")]
+        yield ("P400" if r["sm"] == "61" else "A100", f"{int(r['cells']):,}",
+               f"{cpu:.2f}", f"{before:.2f}", f"{after:.2f}", f"{before/after:.3f}",
+               f"{100*(1-end/start):.1f}")
+
+
+def crosschecks():
+    med = statistics.median
+    rows = [r for r in data("dg") if r["generated_ns_per_cell"]]
+    assert len(rows) == 200
+    retained, trial = [[float(r[k + "_ns_per_cell"]) / float(r["generated_ns_per_cell"])
+                        for r in rows] for k in ("previous", "revised")]
+    assert max(retained + trial) < 1 and sum(x < y for x, y in zip(retained, trial)) == 77
+    lift = [r for r in data("dg_targets") if (r["degree"], r["order"], r["operator"],
+            r["axis_or_face"], r["placement"]) == ("tensor", "4", "dgLift", "2", "separate")]
+    times = {v: med(float(r["ns_per_cell"]) for r in lift if r["implementation"] == v)
+             for v in ("earlier", "original", "tuned")}
+    print("% DG reduction and lift ns/cell", 100*(1-med(retained)), times)
+    for level in "23":
+        wave = [r for r in data("wave") if r["levels"] == level]
+        gain = [float(r["sync_wall_s"])/float(r["sub_wall_s"]) for r in wave]
+        print("% CT", level, min(gain), max(gain))
+    for r in data("bow_shock_settled_standoff"):
+        if r["end"] == "32":
+            print("% Standoff change", r["n"], float(r["settled_range"])/float(r["acoustic_range"])-1)
+    fft = [r for r in data("fft") if r["run"] == "main8" and int(r["case"]) <= 3]
+    assert len(fft) == 3 and fft[1]["digest"] == fft[2]["digest"]
+    print("% FFT ms", *(r["median"] for r in fft))
+    for width in ("64", "80"):
+        runs = [r for r in data("amr_hydro_overlap") if r["width"] == width and r["sites"] == "4" and r["method"] == "rk"]
+        wait, overlap = [med(float(r["problem"]) for r in runs if r["mode"] == m)
+                         for m in ("wait", "overlap")]
+        print("% RK seconds", width, wait, overlap, 100*(1-overlap/wait))
+    runs = [r for r in data("amr_radiation_overlap") if r["width"] == "48" and r["localities"] == "4" and r["profile"] == "0"]
+    for mode in ("wait", "overlap"):
+        wall = {}
+        for r in runs:
+            if r["mode"] == mode:
+                k = r["repeat"]
+                wall[k] = max(wall.get(k, 0.), float(r["wall"]))
+        print("% Radiation ms", mode, 1000*med(wall.values()))
+
+
+if __name__ == "__main__":
+    print("% Generated by update_tables.py from studies/update")
+    crosschecks()
+    table("rotationRows", rotation())
+    table("closureRows", closure())
+    table("shearRows", shear())
+    table("deviceRows", devices())
