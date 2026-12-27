@@ -90,6 +90,43 @@ struct Difference {
     }
 };
 
+// Compare signed spin and inertia changes at fixed cylindrical radii.
+// Difference the nodal values before summation to resolve small drifts.
+void rotation(Mesh const &m, State const &s, State const &start, Totals const &init,
+    double radius) {
+    struct Ring {
+        long double L = 0, I = 0, dL = 0, dI = 0;
+
+        long double spinChange() const {
+            return (dL / L - dI / I) / (1 + dI / I);
+        }
+    };
+    Ring inner, outer;
+    long double gravity = 0;
+    for (int i = 0; i < m.n; ++i) {
+        auto const &u = s.u[i], &v = start.u[i];
+        if (!u[rho] && !v[rho])
+            continue;
+        auto const &node = m.geo[i];
+        long double const x = node.x[0], y = node.x[1], w = node.w, r2 = x * x + y * y;
+        auto &ring = r2 < .25 * radius * radius ? inner : outer;
+        long double const dr = static_cast<long double>(u[rho]) - v[rho];
+        long double const dx = static_cast<long double>(u[0]) - v[0];
+        long double const dy = static_cast<long double>(u[1]) - v[1];
+        ring.L += w * (x * v[1] - y * v[0]);
+        ring.I += w * r2 * v[rho];
+        ring.dL += w * (x * dy - y * dx);
+        ring.dI += w * r2 * dr;
+        auto const dphi = static_cast<long double>(s.phi[i]) - start.phi[i];
+        gravity += .5L * w * (dr * start.phi[i] + u[rho] * dphi);
+    }
+    Ring const all{inner.L + outer.L, inner.I + outer.I, inner.dL + outer.dL, inner.dI + outer.dI};
+    std::cout << ',' << all.dL / all.L << ',' << all.dI / all.I << ',' << all.spinChange()
+              << ',' << inner.spinChange() << ',' << outer.spinChange() << ',' << gravity / init.ke
+              << ',' << (s.escapedL[2] - start.escapedL[2]) / all.L
+              << ',' << (s.escapedEnergy - start.escapedEnergy) / init.ke;
+}
+
 struct Trajectory {
     Run run;
     State state;
@@ -132,8 +169,9 @@ struct Trajectory {
 }    // namespace
 
 int main(int argc, char **argv) try {
-    if (argc != 2)
-        throw std::invalid_argument("Supply a label for this projection");
+    bool const full = argc == 3 && std::string(argv[2]) == "--rotation";
+    if (argc != 2 && !full)
+        throw std::invalid_argument("Expected projection [--rotation]");
     auto const opts = hermiteOptions();
     if (!opts.independent || !opts.james || opts.degree != 3 || !useSimdSmoother())
         throw std::invalid_argument("Expected jet3 and the SIMD smoother");
@@ -156,8 +194,13 @@ int main(int argc, char **argv) try {
     }
     double const tdyn = std::sqrt(std::pow(le.surface, 3) / (G * double(init.mass)));
     int const count = int(std::ceil(tdyn * 3 * (std::sqrt(gm) + vmax) / (m.h * .24)));
+    double const period = 2 * std::numbers::pi / spin[2];
+    int const steps = full ? int(std::ceil(period * count / tdyn)) : 3 * count;
     std::cerr << "Recovered model, steps per dynamical time " << count << ", tdyn "
               << std::setprecision(17) << tdyn << ", fit residual " << fit.residual << '\n';
+    if (full)
+        std::cerr << "Period " << period << ", t_dyn units " << period / tdyn << ", steps "
+                  << steps << '\n';
     State a(m.n), b(m.n), anchor(m.n);
     std::cout << std::setprecision(17)
               << "projection,phase,step,t_dyn,paired,trace_valid,zero,le_one,le_eight,le_64,"
@@ -170,14 +213,24 @@ int main(int argc, char **argv) try {
         for (auto name : {"drho_max", "drho_l1", "dp_l1", "kinetic_loss", "abs_kinetic_change",
                  "thermal_gain", "relative_motion", "relative_motion_loss"})
             std::cout << ',' << prefix << name;
+    if (full) {
+        std::cout << ",time,turns";
+        for (auto prefix : {"on_", "off_"})
+            for (auto name : {"dLz", "dIz", "dOmega", "dOmega_inner", "dOmega_outer",
+                     "gravity_change", "escaped_Lz", "escaped_energy"})
+                std::cout << ',' << prefix << name;
+    }
     std::cout << '\n';
     // A separate short trial reproduces the prior audit. Start the full
     // evolution afresh with the natural CFL step, with no output clipping.
     for (bool check : {true, false}) {
         Trajectory on(m, start, model, fit.spin, false), off(m, start, model, fit.spin, true);
         bool paired = true;
-        for (int k = 1; k <= (check ? 1 : 3 * count); ++k) {
-            double const dt = check ? std::min(tdyn / count, .01 * tdyn) : tdyn / count;
+        for (int k = 1; k <= (check ? 1 : steps); ++k) {
+            bool const last = full && !check && k == steps;
+            double const dt = check ? std::min(tdyn / count, .01 * tdyn) :
+                last ? period - (k - 1) * (tdyn / count) : tdyn / count;
+            double const elapsed = check ? dt : last ? period : k * (tdyn / count);
             on.advance(dt, a, b, anchor);
             if (paired) {
                 try {
@@ -192,7 +245,8 @@ int main(int argc, char **argv) try {
             auto const &z = on.run.stats;
             bool const valid = !(z.retries || z.fallbacks || z.cuts || z.shortfalls);
             std::cout << argv[1] << ',' << (check ? "check" : "run") << ',' << k << ','
-                      << (check ? dt / tdyn : double(k) / count) << ',' << paired << ',' << valid;
+                      << (check || last ? elapsed / tdyn : double(k) / count)
+                      << ',' << paired << ',' << valid;
             if (valid)
                 std::cout << ',' << on.faces.zero << ',' << on.faces.one << ',' << on.faces.eight
                           << ',' << on.faces.sixtyFour << ',' << on.faces.peak << ','
@@ -210,6 +264,14 @@ int main(int argc, char **argv) try {
                 Difference(m, on.state, off.state, spin, init, momentum).print();
             } else
                 std::cout << std::string(16, ',');
+            if (full) {
+                std::cout << ',' << elapsed << ',' << elapsed / period;
+                rotation(m, on.state, start, init, le.surface);
+                if (paired)
+                    rotation(m, off.state, start, init, le.surface);
+                else
+                    std::cout << std::string(8, ',');
+            }
             std::cout << std::endl;
             if (!std::cout)
                 throw std::runtime_error("Cannot write stellar history");
