@@ -1,0 +1,63 @@
+--- ready.cpp
++++ early.cpp
+@@ -41 +41,2 @@
+-    std::vector<hpx::future<size_t>> pending(count);
++    std::vector<hpx::future<std::vector<double>>> pending(count);
++    std::vector<std::vector<double>> replies(count);
+@@ -46,27 +47,6 @@
+-            if (job.shape.empty()) {
+-                continue;
+-            }
+-            auto const bytes = job.bytes();
+-            auto reply = hpx::async<magneticWorker_action>(
+-                workerTargets().at(i), std::move(job)).share();
+-            traffic.bytes += bytes;
+-            ++traffic.buffers;
+-            // Keep the predecessor until attachment succeeds. The shared
+-            // reference also lets us read the result without a vector copy.
+-            std::exception_ptr attachmentFailure;
+-            try {
+-                pending[i] = reply.then(hpx::launch::sync, [i, &unpack](auto ready) {
+-                    auto const &data = ready.get();
+-                    if (!data.empty()) {
+-                        unpack(i, data);
+-                    }
+-                    return data.size();
+-                });
+-            } catch (...) {
+-                attachmentFailure = std::current_exception();
+-            }
+-            if (attachmentFailure) {
+-                // HPX may resume this task on a different worker. Leave
+-                // the catch before suspending on the predecessor.
+-                reply.wait();
+-                std::rethrow_exception(attachmentFailure);
++            if (!job.shape.empty()) {
++                auto const bytes = job.bytes();
++                pending[i] = hpx::async<magneticWorker_action>(
++                    workerTargets().at(i), std::move(job));
++                traffic.bytes += bytes;
++                ++traffic.buffers;
+@@ -79,3 +58,0 @@
+-
+-    // Fold counters on the driver only. A hard error takes precedence over
+-    // a retry, even when an earlier owner rejected its physical state.
+@@ -83,2 +60,2 @@
+-    for (auto &task : pending) {
+-        if (task.valid()) {
++    for (size_t i = 1; i < count; ++i) {
++        if (pending[i].valid()) {
+@@ -86,2 +63,2 @@
+-                auto const words = task.get();
+-                traffic.bytes += words * sizeof(double);
++                replies[i] = pending[i].get();
++                traffic.bytes += replies[i].size() * sizeof(double);
+@@ -89 +66 @@
+-                accepted &= words != 0;
++                accepted &= !replies[i].empty();
+@@ -96,0 +74,5 @@
++    }
++    for (size_t i = 1; i < count; ++i) {
++        if (!replies[i].empty()) {
++            unpack(i, replies[i]);
++        }
