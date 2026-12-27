@@ -1,4 +1,4 @@
-// Host DG operators and ordered lifts for CUDA species face transport.
+// Host DG operators for CUDA species face transport.
 #pragma once
 
 #include <algorithm>
@@ -15,20 +15,15 @@ namespace astro_cuda::species_device {
 class Faces {
     struct Work {
         std::vector<Face> faces;
-        std::vector<std::size_t> slots;
         std::vector<double> mass;
     };
     std::unique_ptr<Work> work_;
 
-    // Only finish() uses staging buffers. It is synchronous and cannot
-    // suspend the calling HPX task between prepare() and the final lift.
-    struct Scratch {
-        FaceDevice device;
-        std::vector<double> result;
-    };
-    static Scratch& scratch() {
-        static thread_local Scratch buffers;
-        return buffers;
+    // Synchronous staging stays on the calling HPX worker. Reuse its
+    // high-water allocation across dimensions, orders and integrators.
+    static FaceDevice& scratch() {
+        static thread_local FaceDevice device;
+        return device;
     }
 
     template <int D, int P, Degree G, bool ST>
@@ -40,8 +35,9 @@ class Faces {
         constexpr int H = kModeSize<F, P, G>;
         constexpr int Q = kNodeSize<F, P, kSolverQuadrature>;
         constexpr int K = kModeSize<D - 1, P, G>;
+        constexpr int L = kModeSize<D, P, G>;
         static FaceBasis const table = [] {
-            FaceBasis t{M, H, Q, K, {}};
+            FaceBasis t{M, H, Q, K, L, {}, {}};
             t.coefficients.resize((H + 2 * D * M + K) * Q);
             auto* a = t.coefficients.data();
             auto const append = [&](auto const& mode) {
@@ -71,6 +67,23 @@ class Faces {
                     a[k * Q + q] = projected[m];
                 }
             }
+            // Keep only the one nonzero per row of the spatial lift.
+            // Its orientation is separate from the time axis of ADER.
+            t.lift.resize(2 * D * L);
+            for (int d = 0; d < D; ++d) {
+                for (int side : {-1, 1}) {
+                    auto const face = dg::toFace(d, side);
+                    for (int k = 0; k < K; ++k) {
+                        std::array<double, K> unit{};
+                        unit[k] = 1;
+                        auto const row = dgLift<double, D, P, G>(face, unit);
+                        for (int m = 0; m < L; ++m) {
+                            if (row[m] != 0)
+                                t.lift[face * L + m] = {k, row[m]};
+                        }
+                    }
+                }
+            }
             return t;
         }();
         return table;
@@ -92,10 +105,8 @@ public:
             work_ = std::make_unique<Work>();
         auto& w = *work_;
         w.faces.clear();
-        w.slots.clear();
         w.mass.clear();
         w.faces.reserve(D * cells);
-        w.slots.reserve(D * cells);
         w.mass.reserve(D * cells * kModeSize<D - 1 + ST, P, G>);
     }
 
@@ -103,8 +114,7 @@ public:
     void record(int dim, std::size_t slot, std::size_t l, std::size_t r, int boundary,
         std::array<double, H> const& mass) {
         auto& w = *work_;
-        w.faces.push_back({l, r, dim, boundary});
-        w.slots.push_back(slot);
+        w.faces.push_back({l, r, slot, dim, boundary, {}});
         w.mass.insert(w.mass.end(), mass.begin(), mass.end());
     }
 
@@ -116,35 +126,10 @@ public:
         auto const& input = ST ? b.increments[0] : b.trial;
         auto& out = ST ? b.trial : b.increments[b.stage];
         auto const& op = basis<D, P, G, ST>();
-        auto& [device, result] = scratch();
-        device.prepare(op, b.cells, b.count, input.density.data(), input.higher.data(),
-            b.initial().density.data());
-        // Bound the staging area to 8 MiB or one whole face. Restore the
-        // CPU addition order, including self-neighbors on periodic seams.
-        constexpr int K = kModeSize<D - 1, P, G>;
-        std::size_t const stride = b.transfers.size() / b.count;
-        std::size_t const size = std::size_t(b.count) * K;
-        auto const batch = std::min(w.faces.size(), std::max<std::size_t>(1, (1u << 20) / size));
-        result.resize(batch * size);
-        for (std::size_t first = 0; first < w.faces.size(); first += batch) {
-            auto const n = std::min(batch, w.faces.size() - first);
-            device.project(n, &w.faces[first], &w.mass[first * op.faceModes], result.data());
-            auto const* row = result.data();
-            for (std::size_t i = first; i < first + n; ++i) {
-                auto const& face = w.faces[i];
-                for (int s = 0; s < b.count; ++s, row += K) {
-                    std::array<double, K> integral;
-                    std::copy_n(row, K, integral.begin());
-                    b.transfers[s * stride + w.slots[i]] += b.weight * integral[0];
-                    if (face.boundary >= 0)
-                        out.add(s, face.left,
-                            dgLift<double, D, P, G>(dg::toFace(face.dim, 1), integral), -scale);
-                    if (face.boundary <= 0)
-                        out.add(s, face.right,
-                            dgLift<double, D, P, G>(dg::toFace(face.dim, -1), integral), scale);
-                }
-            }
-        }
+        scratch().apply(op, b.cells, b.count, input.density.data(), input.higher.data(),
+            b.initial().density.data(), w.faces.size(), w.faces.data(), w.mass.data(),
+            {out.density.data(), out.higher.data(), b.transfers.data(),
+                b.transfers.size() / b.count, scale, b.weight});
     }
 };
 

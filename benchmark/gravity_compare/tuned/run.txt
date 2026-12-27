@@ -1,0 +1,15 @@
+mrcharlie
+PGID424023-absent
+2026-12-27T01:25:00-06:00
+486a4cc177fa4a5686255d08bfe39690426609fcf2964aa49c676651a6913550  tune.manifest
+build/tune: OK
+model name	: Intel(R) Xeon(R) Gold 5118 CPU @ 2.30GHz
+Cpus_allowed_list:	10
+10,34
+preflight busy fractions: cpu10=0.0000 sibling34=0.0000 max=0.0165 mean=0.0021
+Starting interleaved runs
+Run busy fractions: core10=1.00000 sibling34=0.00033 max_other=0.00797 mean_other=0.00209
+Total suite 60 s
+337 timed.csv
+425b6cbbbd5b8e1369bbb90078f562ac8501fec67525434073d33718d7cee90b  timed.csv
+2026-12-27T01:26:02-06:00

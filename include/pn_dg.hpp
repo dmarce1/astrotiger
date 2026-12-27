@@ -37,6 +37,9 @@ public:
             throw std::invalid_argument("Invalid P_N mesh");
         }
         u_.resize(std::size_t(cells) * order * n_);
+        if (n_ == 1) {
+            return;    // No transport or scattering workspaces for P0.
+        }
         stage_.resize(u_.size());
         for (auto& t : transport_) {
             t.resize(u_.size());
@@ -85,6 +88,7 @@ public:
     }
 
     // One radiation subcycle. Gas (mx,my,mz,Eg) uses the same spatial nodes.
+    // P0 requires stationary gas.
     void exchange(double dt, std::span<Gas> gas, double rho, double mu, Opacities opacity,
         double gamma, double ratio = 1) {
         if (gas.size() != u_.size() / n_) {
@@ -157,11 +161,51 @@ private:
         }
     }
 
+    // With zero flux the implicit stages are independent across nodes.
+    // Keep rates local and defer both energy updates until every solve succeeds.
+    void isotropicExchange(double dt, double ratio, std::span<Gas> gas, double rho, double mu,
+        Opacities opacity, double gamma) {
+        auto& heat = finalGas();
+        stage_.resize(u_.size());
+        heat.resize(u_.size());
+        for (std::size_t j = 0; j < u_.size(); ++j) {
+            std::array<double, last> source{};
+            for (int s = order == 1 ? 1 : 0; s <= last; ++s) {
+                double delta = 0;
+                for (int a = 0; a < s; ++a) {
+                    delta += RK::implicitA(s, a) * source[a];
+                }
+                Gas material = gas[j];
+                material[3] -= ratio * delta;
+                std::array energy{u_[j] + delta};
+                std::array<double, 1> rate;
+                pnStage(energy, rate, material, rho, mu, opacity, gamma, RK::implicitA(s, s) * dt,
+                    ratio);
+                if (s < last) {
+                    source[s] = dt * rate[0];
+                } else {
+                    stage_[j] = energy[0];
+                    heat[j] = material[3];
+                }
+            }
+        }
+        u_.swap(stage_);
+        for (std::size_t j = 0; j < gas.size(); ++j) {
+            gas[j][3] = heat[j];
+        }
+    }
+
     template <bool coupled>
     void advance(double dt, double ratio, std::span<Gas> gas, double rho, double mu,
         Opacities opacity, double gamma) {
         if (!(dt > 0 && std::isfinite(dt) && ratio >= 1 && std::isfinite(ratio))) {
             throw std::invalid_argument("Invalid P_N timestep or reduced light speed");
+        }
+        if (n_ == 1) {
+            if constexpr (coupled) {
+                isotropicExchange(dt, ratio, gas, rho, mu, opacity, gamma);
+            }
+            return;
         }
         double const c = coupled ? getCodeConstants().c : 1.;
         double const h = dt * c / ratio;

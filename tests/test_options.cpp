@@ -28,8 +28,12 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_FALSE(sent.grid.scale.enabled());
     sent.grid.scale = {0.25, 0.125, 2, 0.01, 0.4, -0.02, 0.61, true};
     sent.initial = {.totalMass = 3, .particleCount = 256};
+    sent.lpt = {{0.7, 0.05, 0.24, 0.25, 2.7, 0.0}, 0.8, 0.97, 1234, true};
     sent.amr = {.layout = "octree", .blockSize = 8, .levels = 2, .threshold = 0.2, .regridInterval = 3, .subcycle = true};
     sent.amr.partition = AmrPartition::domain;
+    sent.amr.radiationCellsPerAxis = 16;
+    sent.amr.radiationLevels = 1;
+    sent.amr.radiationThreshold = 0.04;
     sent.hydro.integrator = "ader";
     sent.hydro.eos = "helmholtz";
     sent.hydro.sahaMixture = {{0.75, 1, 1}, {0.25, 4, 2}};
@@ -72,6 +76,10 @@ TEST(Options, HpxRoundTrip) {
     sent.radiation.photoionization = true;
     sent.radiation.excitedFractions = "0.01,0.02,0.03,0.04";
     sent.radiation.anisotropicThreePhoton = true;
+    sent.radiation.anisotropicLeptons = true;
+    sent.radiation.higherPositronium = true;
+    sent.radiation.relativisticPositronium = true;
+    sent.radiation.thirdFractions = ".01,.02,0,0,.03,.04";
     sent.radiation.paraFraction = .01;
     sent.radiation.orthoFraction = .03;
     sent.radiation.inverseThreePhoton = true;
@@ -90,7 +98,7 @@ TEST(Options, HpxRoundTrip) {
     sent.output = {.enabled = false, .interval = 5};
     sent.checkpoint = {.restart = "state.h5", .interval = 20};
 
-    sent.mcfld = {32, 1234567, 9876543210ULL, 5.5, true, true, -2.e5, "imc", "periodic"};
+    sent.mcfld = {32, 1234567, 9876543210ULL, 5.5, true, true, -2.e5, "imc", "periodic", true, 45555};
     std::vector<char> buffer;
     {
         hpx::serialization::output_archive out(buffer);
@@ -125,10 +133,23 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.grid.scale, sent.grid.scale);
     EXPECT_EQ(received.initial.totalMass, sent.initial.totalMass);
     EXPECT_EQ(received.initial.particleCount, sent.initial.particleCount);
+    EXPECT_EQ(received.lpt.background.hubble, sent.lpt.background.hubble);
+    EXPECT_EQ(received.lpt.background.omegaB, sent.lpt.background.omegaB);
+    EXPECT_EQ(received.lpt.background.omegaC, sent.lpt.background.omegaC);
+    EXPECT_EQ(received.lpt.background.heliumMassFraction, sent.lpt.background.heliumMassFraction);
+    EXPECT_EQ(received.lpt.background.cmbTemperature, sent.lpt.background.cmbTemperature);
+    EXPECT_EQ(received.lpt.background.nEff, sent.lpt.background.nEff);
+    EXPECT_EQ(received.lpt.sigma8, sent.lpt.sigma8);
+    EXPECT_EQ(received.lpt.spectralIndex, sent.lpt.spectralIndex);
+    EXPECT_EQ(received.lpt.seed, sent.lpt.seed);
+    EXPECT_EQ(received.lpt.closePack, sent.lpt.closePack);
     EXPECT_EQ(received.amr.layout, sent.amr.layout);
     EXPECT_EQ(received.amr.blockSize, sent.amr.blockSize);
     EXPECT_EQ(received.amr.levels, sent.amr.levels);
     EXPECT_EQ(received.amr.threshold, sent.amr.threshold);
+    EXPECT_EQ(received.amr.radiationCellsPerAxis, sent.amr.radiationCellsPerAxis);
+    EXPECT_EQ(received.amr.radiationLevels, sent.amr.radiationLevels);
+    EXPECT_EQ(received.amr.radiationThreshold, sent.amr.radiationThreshold);
     EXPECT_EQ(received.amr.regridInterval, sent.amr.regridInterval);
     EXPECT_EQ(received.amr.subcycle, sent.amr.subcycle);
     EXPECT_EQ(received.amr.partition, sent.amr.partition);
@@ -166,6 +187,10 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.radiation.photoionization, sent.radiation.photoionization);
     EXPECT_EQ(received.radiation.excitedFractions, sent.radiation.excitedFractions);
     EXPECT_EQ(received.radiation.anisotropicThreePhoton, sent.radiation.anisotropicThreePhoton);
+    EXPECT_EQ(received.radiation.anisotropicLeptons, sent.radiation.anisotropicLeptons);
+    EXPECT_EQ(received.radiation.higherPositronium, sent.radiation.higherPositronium);
+    EXPECT_EQ(received.radiation.relativisticPositronium, sent.radiation.relativisticPositronium);
+    EXPECT_EQ(received.radiation.thirdFractions, sent.radiation.thirdFractions);
     EXPECT_EQ(received.radiation.paraFraction, sent.radiation.paraFraction);
     EXPECT_EQ(received.radiation.orthoFraction, sent.radiation.orthoFraction);
     EXPECT_EQ(received.radiation.inverseThreePhoton, sent.radiation.inverseThreePhoton);
@@ -194,8 +219,8 @@ TEST(Options, HpxRebuildsLocalSahaProjection) {
     hydro.eos = "helmholtz";
     hydro.species = 2;
     hydro.composition = chemistry::Composition::parse("HD,{{0.5,H2},{0.5,He-4}}");
+    hydro.sahaH2 = hydro.sahaDeuterium = true;
     hydro.useLocalSaha();
-    hydro.sahaH2 = true;
 
     std::vector<char> buffer;
     {
@@ -207,6 +232,9 @@ TEST(Options, HpxRebuildsLocalSahaProjection) {
     in >> received;
     EXPECT_TRUE(received.hydro.localSaha);
     EXPECT_TRUE(received.hydro.sahaH2);
+    EXPECT_TRUE(received.hydro.sahaDeuterium);
+    EXPECT_LT(received.hydro.sahaProjection.deuterium, received.hydro.sahaProjection.charges.size());
+    EXPECT_EQ(received.hydro.sahaProjection.deuterium, hydro.sahaProjection.deuterium);
     EXPECT_TRUE(received.hydro.localPlasma());
     EXPECT_EQ(received.hydro.sahaProjection.charges, hydro.sahaProjection.charges);
     EXPECT_EQ(received.hydro.sahaProjection.weights, hydro.sahaProjection.weights);

@@ -97,16 +97,20 @@ namespace {
         constexpr int rank = momentOrder<State>;
         // Isotropic initial data and stationary scattering preserve rotations
         // about x. Evolve each independent power of mu only once.
-        constexpr bool axial = std::is_same_v<State<double, 1>, AxialM4State<double, 1>>;
+        constexpr bool axial = rank > 1;
         constexpr int energyIndex = rank > 1 ? 0 : 1, fluxIndex = 1 - energyIndex;
         constexpr double chi = kGaussianOpacities.chi;
         HyperSubgrid<double, 1, width, order, ImexTransport<order>, State> grid;
         grid.initialize([](auto const& x) {
             double const e = GaussianPulse::energy(x[0]);
             if constexpr (axial) {
-                return State<double, 1>({e, 0, e / 3, 0, e / 5});
-            } else if constexpr (rank > 1) {
-                return isotropic<State>(e);
+                State<double, 1> u{};
+                u[0] = e;
+                u[2] = e / 3;
+                if constexpr (rank == 4) {
+                    u[4] = e / 5;
+                }
+                return u;
             } else {
                 return State<double, 1>({0, e});
             }
@@ -135,14 +139,8 @@ namespace {
             f2 += sqr(flux - f);
             if (run.output) {
                 file << x << ',' << energy << ',' << flux << ',';
-                if constexpr (rank > 1) {
-                    file << u[axial ? 2 : 4][0][i] << ',';
-                }
-                if constexpr (rank >= 3) {
-                    file << u[axial ? 3 : 9][0][i] << ',';
-                }
-                if constexpr (rank == 4) {
-                    file << u[axial ? 4 : 16][0][i] << ',';
+                for (int degree = 2; degree <= rank; ++degree) {
+                    file << u[degree][0][i] << ',';
                 }
                 file << e << ',' << f << '\n';
             }
@@ -289,7 +287,8 @@ namespace {
         radiation::PairModel const pairModel{groupValues(options.pairGammas),
             options.threePhoton ? options.threePhotonCutoff : 0., options.positronium,
             options.inverseThreePhoton, options.nonthermalCompton, options.excitedPositronium,
-            options.photoionization, options.anisotropicThreePhoton};
+            options.photoionization, options.anisotropicThreePhoton, options.higherPositronium,
+            options.relativisticPositronium, options.anisotropicLeptons};
         std::array<double, 4> excited{};
         if (!options.excitedFractions.empty()) {
             auto const values = groupValues(options.excitedFractions);
@@ -297,6 +296,14 @@ namespace {
                 throw std::invalid_argument("Expected four finite nonnegative excited Ps fractions");
             }
             std::copy(values.begin(), values.end(), excited.begin());
+        }
+        std::array<double, 6> third{};
+        if (!options.thirdFractions.empty()) {
+            auto const values = groupValues(options.thirdFractions);
+            if (values.size() != third.size()) {
+                throw std::invalid_argument("Expected six finite nonnegative n=3 Ps fractions");
+            }
+            std::copy(values.begin(), values.end(), third.begin());
         }
         std::array const bound{options.paraFraction, options.orthoFraction};
         auto const pairBins = initialPairBins(options, pairModel);
@@ -311,6 +318,9 @@ namespace {
             auto mix = radiation::pairMaterial(bins, pairModel.gammas, b, gamma);
             mix.mass += b * (radiation::boundMass(bound) + radiation::excitedPsMass *
                 (excited[0] + excited[1] + excited[2] + excited[3]));
+            for (double z : third) {
+                mix.mass += b * radiation::thirdPsMass * z;
+            }
             double const pressure = (gamma - 1) * proper * specificEnergy / sqr(c.c) *
                 (1 + mix.thermal) + proper * mix.pressure;
             auto const fluid = SRHDState<double, 3>::fromPrimitive(
@@ -339,6 +349,18 @@ namespace {
                     fields += ",ps_2s_para,ps_2s_ortho,ps_2p_para,ps_2p_ortho";
                     std::printf("radiation.excitedPositronium=true radiation.excitedFractions="
                                 "%.15g,%.15g,%.15g,%.15g\n", excited[0], excited[1], excited[2], excited[3]);
+                }
+                if (options.higherPositronium) {
+                    fields += ",ps_3s_para,ps_3s_ortho,ps_3p_para,ps_3p_ortho,ps_3d_para,ps_3d_ortho";
+                    std::printf("radiation.higherPositronium=true radiation.thirdFractions="
+                                "%.15g,%.15g,%.15g,%.15g,%.15g,%.15g\n",
+                        third[0], third[1], third[2], third[3], third[4], third[5]);
+                }
+                if (options.relativisticPositronium) {
+                    std::printf("radiation.relativisticPositronium=true\n");
+                }
+                if (options.anisotropicLeptons) {
+                    std::printf("radiation.anisotropicLeptons=true\n");
                 }
                 if (options.photoionization) {
                     std::printf("radiation.photoionization=true\n");
@@ -460,7 +482,7 @@ namespace {
                                                                  radiation::Redistribution::doppler;
             MultigroupDG<order, 1, rank> exchange(n, initialGas, spectrum.bands, mode,
                 options.compton, options.pairs ? std::optional{options.pairFraction} : std::nullopt,
-                pairModel, pairBins, bound, excited);
+                pairModel, pairBins, bound, excited, third);
             constexpr double cfl = rank == 1 && order == 1 ? 0.8 : 0.6;
             steps = advance(run.finalTime, cfl * spacing / (2 * order - 1),
                 [&](double dt) { exchange.advance(grids, dt, rho, mu, gamma, ratio, spacing); });
@@ -565,13 +587,15 @@ void runGaussianM1(Run const& run) {
 
 void runGaussianM2(Run const& run) {
     constexpr std::array solve{
-        gaussian<M2State, 1>, gaussian<M2State, 2>, gaussian<M2State, 3>, gaussian<M2State, 4>};
+        gaussian<AxialM2State, 1>, gaussian<AxialM2State, 2>,
+        gaussian<AxialM2State, 3>, gaussian<AxialM2State, 4>};
     solve.at(run.order - 1)(run);
 }
 
 void runGaussianM3(Run const& run) {
     constexpr std::array solve{
-        gaussian<M3State, 1>, gaussian<M3State, 2>, gaussian<M3State, 3>, gaussian<M3State, 4>};
+        gaussian<AxialM3State, 1>, gaussian<AxialM3State, 2>,
+        gaussian<AxialM3State, 3>, gaussian<AxialM3State, 4>};
     solve.at(run.order - 1)(run);
 }
 

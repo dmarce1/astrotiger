@@ -1,7 +1,7 @@
 # Gray Monte Carlo and diffusion in AstroTiger
 
-The `mcfld` problem runs the MCFLD project's CPU radiation solver on a uniform
-three-dimensional Cartesian mesh. It follows photon packets in transparent
+The `mcfld` problem runs the MCFLD project's gray radiation solver on a uniform or
+adaptive three-dimensional Cartesian mesh. It follows photon packets in transparent
 material and solves an implicit ordinary diffusion equation in opaque material.
 MCFLD is the historical project name. The diffusion coefficient has no flux
 limiter. Use the hybrid or packet modes when the diffusion approximation fails.
@@ -71,6 +71,96 @@ driver checks gas plus radiation plus losses through the boundary and work
 on prescribed motion against initial energy plus the injected source.
 Interface transfers are internal to this sum.
 
+## Adaptive meshes
+
+Set `amr.levels` to 1–6. MCFLD uses a cell-centered octree with one cell per
+leaf and 2:1 face balance, including across periodic boundaries. The default
+of zero keeps the original uniform mesh. The examples below use the CPU.
+
+```sh
+./build/astrotiger --run.problem=mcfld --amr.levels=2 --amr.regridInterval=1 --grid.cellsPerAxis=4 --run.finalTime=.06
+./build/astrotiger --run.problem=mcfld --run.mode=sod --amr.levels=1 --amr.layout=octree --run.finalTime=.04
+```
+
+* `grid.cellsPerAxis` sets the root resolution. One refinement replaces
+  a cell with eight children. `mcfld.maxCells` limits the number of leaves,
+  including children needed for balance. The default is 524,288.
+* A leaf is tagged when either the density or comoving radiation energy
+  jump across a face exceeds `amr.threshold` (default 0.08) times the
+  corresponding peak on the mesh. Initialization resamples the analytic
+  problem at refined centers. During evolution, regridding takes place
+  between completed steps, every `amr.regridInterval` steps (default 4).
+  Zero freezes the initial hierarchy.
+* Refinement copies conserved averages. Eight siblings can merge when
+  all jumps are below one quarter of the tagging threshold and all eight
+  use the same radiation representation. Restriction averages gas mass,
+  momentum, total energy and diffusion energy by volume. Unresolved kinetic
+  energy becomes heat. Photons retain their positions, directions, weights
+  and random streams. The solver locates them in the new leaves and
+  rebuilds the census. A change in optical depth can switch a leaf between
+  transport and diffusion using the regular conservative projection.
+* All leaves advance together. Each coarse face is partitioned into the
+  matching fine faces. Each gas flux contributes to the two cell updates
+  with opposite signs, scaled by subface area and each cell's own volume.
+  The diffusion solve uses both half-cell optical resistances on every
+  subface. Weighting the equations by volume makes the composite matrix
+  symmetric. Leakage samples the emitting subface. A crossing photon
+  selects its destination from its two transverse coordinates.
+* The adaptive gas step uses piecewise constant face states and SSP RK2.
+  Material opacity is constant within each leaf. There is no time subcycling
+  or distributed AMR in this solver. The planar cut-cell option is available
+  on the uniform CPU mesh only.
+
+The adaptive CSV appends `level,dx,volume` to each row. Sum each energy
+density times the volume on **that row**. Rows contain leaves only, and
+their order can change between regrids. The reported `regrids` count is
+the number of actual mesh changes after initialization.
+
+For background, [Saftly et al.](https://arxiv.org/abs/1304.2896) compare
+neighbor lists with tree traversal for Monte Carlo ray tracing.
+[Commerçon et al.](https://arxiv.org/abs/1102.1216) describe implicit
+diffusion and gas coupling on an adaptive grid. MCFLD retains the
+original project's ordinary diffusion coefficient.
+
+## CUDA
+
+Build with a CUDA toolkit supporting your GPU. The kernels use double
+precision and require compute capability 6.0 or later. Set the CMake
+architecture to match the target GPU, for example 86 for SM 8.6.
+
+```sh
+cmake -S . -B build_gpu -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86
+cmake --build build_gpu --target astrotiger mcfld_cuda_tests
+./build_gpu/astrotiger --run.problem=mcfld --amr.levels=1 --mcfld.cuda=true --run.finalTime=.04
+ctest --test-dir build_gpu -R '^McfldCuda[.]' --output-on-failure
+```
+
+`mcfld.cuda=true` forces both device solvers. Otherwise a CUDA build uses
+[the project-wide backend selection](CUDA.md#selecting-a-device) on whole
+leaves. In `auto` mode the initial leaf count selects the backend for the
+entire run. The uniform cut-cell solver remains on the host. An explicit
+`mcfld.cuda=true` request fails on a CPU-only
+build or when no suitable device is available. On both mesh types the
+CUDA transport kernel follows histories, including scattering, absorption,
+periodic crossings, moving interfaces and the two incident energy moments.
+A warp refills completed lanes from a work queue. Each history writes its
+own census slot. Tallies are accumulated in double precision and can differ
+in the last bits when the order of atomic additions changes.
+
+The [CUDA diffusion solver](src/mcfld/cuda_diffusion.cu) applies a sparse
+matrix in compressed row storage and uses Jacobi-preconditioned conjugate
+gradients. It combines matrix application and the first stage of the inner
+product, and combines solution and residual updates with the residual
+norms. [Rupp et al.](https://arxiv.org/abs/1410.4054) discuss kernel fusion
+in iterative GPU solvers. Here the host checks a small status record every
+four iterations. The GPU stops updates as soon as the tolerance is met.
+It recomputes the true residual before accepting convergence. The host also
+checks the final residual and positivity against the assembled system.
+
+The host owns mesh adaptation, material and gas updates, source and
+leakage sampling, coupled iteration, rollback and output. Device scratch
+is allocated per replay. The packet limit applies on both backends.
+
 ## Numerical method
 
 The [public C++ interface](include/mcfld/core.hpp) exposes `Config`, `Grid`,
@@ -84,7 +174,7 @@ duration in seconds.
 * The gas half-steps use primitive MUSCL reconstruction, Rusanov fluxes and
   SSP RK2. Diffusion pressure, advection and compression use the comoving
   field. The full radiation step owns the current at a streaming interface.
-* The [packet solver](src/mcfld/radiation.cpp) uses continuous absorption,
+* The [packet solver](src/mcfld/transport.cpp) uses continuous absorption,
   isotropic physical and effective scattering and a centered Fleck factor.
   For volumetric heat capacity ρcᵥ, β = 4aT³/(ρcᵥ) and
   f = 1/(1 + αβcσₐΔt). The effective absorption is fσₐ. Material exchange
@@ -109,17 +199,22 @@ duration in seconds.
   A stiff negative endpoint triggers a backward Euler retry with α = 1 and
   M = I. Recoverable failures subdivide the interval.
 
-This is a single-locality CPU solver with its own finite-volume gas step.
-It does not implement AMR, DG transport, reduced light speed, frequency
-groups, self-gravity, CUDA, or restart. The standalone project's moving
+This is a single-locality solver with its own finite-volume gas step.
+It does not implement DG transport, reduced light speed, frequency
+groups, self-gravity, or restart. The standalone project's moving
 self-gravitating star requires additional gravity and initialization machinery.
 
 ## Verification and references
 
 ```sh
 cmake --build build --target mcfld_tests astrotiger
-ctest --test-dir build --output-on-failure -R '^(Mcfld[.]|Problems[.]Mcfld)'
+ctest --test-dir build --output-on-failure -R '^(Mcfld(Amr|Mesh|Regrid)?[.]|Problems[.]Mcfld)'
 ```
+
+The [octree](tests/test_mcfld_mesh.cpp), [coarse–fine](tests/test_mcfld_amr.cpp)
+and [regridding](tests/test_mcfld_regrid.cpp) tests check 2:1 balance,
+unequal-volume diffusion, gas conservation and photon ownership. The
+[CUDA comparisons](tests/test_mcfld_cuda.cpp) require a visible GPU.
 
 The [solver regressions](tests/test_mcfld.cpp) include the 4³ comparison,
 vacuum rays, variable-opacity diffusion, equilibrium, timed packet arrival,

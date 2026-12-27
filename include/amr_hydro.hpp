@@ -226,6 +226,12 @@ public:
 
 private:
     friend class astro_cuda::hydro::EulerCycle;
+    template <class Gas>
+    friend class RadiationHydro;
+    // Between completed cycles, nState_ is free until the next stage zero.
+    Fields &sourceScratch(size_t p) {
+        return grids_[p].nState_;
+    }
     void setSpecies(int count, Mixture const* initial);
     static constexpr bool kAder = std::is_same_v<Integrator, Ader>;
     using Modes = typename Grid::template Modes<double>;
@@ -314,6 +320,9 @@ private:
     Layout layout_;
     std::vector<Grid> grids_;
     int speciesCount_ = 0;
+#ifdef ASTROTIGER_CUDA
+    bool deviceComposition_ = false;
+#endif
     std::vector<double> interfaceMass_, speciesMass_;
     std::vector<SpeciesFlux> speciesCorrections_;
     Exchange exchange_;

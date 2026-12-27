@@ -217,6 +217,8 @@ namespace {
         RADIATION_TRIPLET("radiative_acoustic", 7.5, 64, "radiation-modified sound wave"),
         RADIATION_TRIPLET("dusty_shell", 0.125, 96, "radiation-driven shell (sound crossings)"),
 #undef RADIATION_TRIPLET
+        {"radiation_hydro_3d", 0.025, {8, kHydro.order}, runRadiationHydro,
+            "periodic Euler and M1 on independent AMR meshes"},
         {"radiation_front", 0.15, kSlab, runFront, "periodic M1 streaming front"},
         {"marshak", 1, kSlab, runMarshak, "boundary-driven M1 radiation and stationary material"},
         {"marshak_m2", 1, kSlab, runMarshakM2, "boundary-driven M2 radiation and stationary material"},
@@ -253,12 +255,22 @@ namespace {
         {"radiating_blast_m2", 22000, {64, 1}, runEnsman, "M2 radiating blast (s)"},
         {"radiating_blast_m3", 22000, {64, 1}, runEnsman, "M3 radiating blast (s)"},
         {"gaussian_pulse", 0.2, kPulse, runGaussian, "P1 scattering with exact telegraph solution"},
+        {"gaussian_pulse_m0", 0.2, kPulse, runPn, "M0 isotropic scattering with P1 comparison"},
+        {"gaussian_pulse_p0", 0.2, kPulse, runPn, "P0 isotropic scattering with P1 comparison"},
         {"gaussian_pulse_m1", 0.2, kPulse, runGaussianM1, "M1 scattering with P1 comparison"},
         {"gaussian_pulse_m2", 0.2, kPulse, runGaussianM2, "M2 scattering with P1 comparison"},
         {"gaussian_pulse_m3", 0.2, kPulse, runGaussianM3, "M3 scattering with P1 comparison"},
         {"gaussian_pulse_m4", 0.2, kPulse, runGaussianM4, "M4 scattering with P1 comparison"},
         {"gaussian_pulse_pN", 0.2, kPulse, runPn, "Slab P_N scattering (replace N by degree >=1)"},
+        {"gaussian_pulse_3d_m0", 0.2, {16, 1}, runPn, "Cartesian M0 stationary pulse"},
+        {"gaussian_pulse_3d_p0", 0.2, {16, 1}, runPn, "Cartesian P0 stationary pulse"},
         {"gaussian_pulse_3d_pN", 0.2, {16, 1}, runPn, "Cartesian P_N scattering, degree >=1"},
+        {"radiation_3d_m0", 0.05, {8, 1}, runPn, "Cartesian M0 stationary gas exchange"},
+        {"radiation_3d_p0", 0.05, {8, 1}, runPn, "Cartesian P0 stationary gas exchange"},
+        {"radiation_m0", 0.05, {kExchange.width, kPulse.order}, runPn,
+            "Gray M0 local energy exchange with stationary material"},
+        {"radiation_p0", 0.05, {kExchange.width, kPulse.order}, runPn,
+            "Gray P0 local energy exchange with stationary material"},
         {"radiation_pN", 0.05, {kExchange.width, kPulse.order}, runPn,
             "Gray slab P_N transport and moving material exchange, degree >=1"},
         {"radiation_m1", 0.05, kExchange, runRadiationM1,
@@ -314,7 +326,8 @@ void run(Options const& options) {
         name = "sedov_3d";
     } else if (name == "gaussian_3d") {
         name = "gaussian_pulse_3d";
-    } else if (name.ends_with("_m1_3d") || name.ends_with("_m2_3d") ||
+    } else if (name.ends_with("_m0_3d") || name.ends_with("_p0_3d") ||
+        name.ends_with("_m1_3d") || name.ends_with("_m2_3d") ||
         name.ends_with("_m3_3d") || name.ends_with("_m4_3d")) {
         name = name.substr(0, name.size() - 6) + "_3d" + name.substr(name.size() - 6, 3);
     }
@@ -345,8 +358,10 @@ void run(Options const& options) {
         name == "mhd_rotor_3d" || name == "mhd_blast_3d" || name == "mhd_blast_axis_3d" ||
         name == "current_sheet_3d" || name == "orszag_tang_3d";
     bool const patchMHD = isMHD(name) && !mhdTube && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
-    bool const adaptive = patchMHD || volume || options.amr.levels > 0 ||
-        options.amr.layout == "octree";
+    bool const coupled = name == "radiation_hydro_3d";
+    // MCFLD has its own cell-centered octree and composite diffusion solve.
+    bool const adaptive = name != "mcfld" && (coupled || patchMHD || volume ||
+        options.amr.levels > 0 || options.amr.layout == "octree");
     bool const relativisticGas = name.starts_with("grhd_") || name.starts_with("grmhd_");
     bool const blackHole = name == "schwarzschild" || name == "kerr";
     bool const linearGr = name == "linear_gr_wave" || name == "linear_gr_source";
@@ -385,6 +400,11 @@ void run(Options const& options) {
         if ((!volume && !(adaptive && gravityProblem)) || options.hydro.eos != "ideal" ||
             options.grid.omega.rotating() || !options.run.mode.empty()) {
             throw std::invalid_argument("AMR gravity requires stationary 3D ideal gas hydro");
+        }
+    } else if (coupled) {
+        if (options.grid.boxLength != 1 || options.hydro.eos != "ideal" ||
+            !options.run.mode.empty() || options.reacting() || options.radiation.grouped()) {
+            throw std::invalid_argument("Independent AMR requires gray M1 and ideal gas on the unit cube");
         }
     } else if (adaptive && radiation) {
         if (ader || !options.run.mode.empty() ||
@@ -458,7 +478,8 @@ void run(Options const& options) {
         std::string_view const key = p.name;
         bool const alias = campaign && key.ends_with("_m1") && key.substr(0, key.size() - 3) == name;
         bool const pn = p.solve == runPn;
-        bool const matchesPn = pn && name.starts_with(key.substr(0, key.size() - 1)) &&
+        bool const matchesPn = pn && key.ends_with("_pN") &&
+            name.starts_with(key.substr(0, key.size() - 1)) &&
             name.rfind('_') == key.rfind('_');
         if (name != key && !alias && !matchesPn) {
             continue;

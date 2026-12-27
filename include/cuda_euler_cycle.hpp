@@ -7,16 +7,20 @@
 #include <bit>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
+#include "amr_binding_remap.hpp"
 #include "amr_hydro.hpp"
+#include "amr_launch.hpp"
 #include "cuda_euler_field.hpp"
 #include "cuda_euler_remap.hpp"
 #include "cuda_euler_work.hpp"
@@ -160,7 +164,8 @@ class EulerCycle {
 
     template <class Mesh>
     EulerCycle(Mesh &mesh, Layout const &layout, Exchange const &plan, int width,
-        double length, double constant, std::span<Particle> particles, EulerField const *prior)
+        double length, double constant, std::span<Particle> particles, EulerField const *prior,
+        bool projectionOnly = false)
       : particles_(particles)
       , count_(0)
       , lowest_(mesh.maxLevel())
@@ -184,11 +189,22 @@ class EulerCycle {
         // A single fine-first ordering serves both schedules. Select all
         // cells together and retime uniformly on a synchronized step.
         mesh.cudaBatch_.batch.reset();
+        // A GPU remap must finish even if coarsening crosses the
+        // automatic cutover. The new field has its own collective vote.
+        std::optional<astro_cuda::ScopedMode> force;
+        if (projectionOnly) force.emplace(astro_cuda::Mode::gpu);
         batch_ = std::make_unique<Hydro>(layout, plan.interfaces,
             split ? lowest_ : -1, mesh.baseWidth(), mesh.omega(), true,
             [](int) { return 0.; }, 0., nullptr, plan.halos, split, Mesh::kAder);
+        force.reset();
         if (!*batch_)
             throw std::length_error("Cannot construct the local CUDA gravity batch");
+        if (projectionOnly) {
+            // Remapping uses the uploaded DG basis and mass scratch,
+            // but never the hydro entropy stencil or predictor.
+            full();
+            return;
+        }
         entropyStencil(layout, plan);
         std::vector<EulerPatch> patches(layout.size());
         for (std::size_t p = 0; p < layout.size(); ++p) {
@@ -209,7 +225,8 @@ class EulerCycle {
 
     // The host owns box topology only. Build a compact list of intersecting
     // dyadic leaves per destination in the new fine-first device order.
-    bool project(auto const &mesh, Layout const &layout, EulerCycle const &old) {
+    bool project(auto const &mesh, Layout const &layout, EulerCycle const &old,
+        double const *oldPotential = nullptr) {
         std::vector<int> order(layout.size());
         std::iota(order.begin(), order.end(), 0);
         auto const &starts = batch_->offset_;
@@ -242,13 +259,25 @@ class EulerCycle {
         auto const endpoint = view();
         auto *work = work_.beginRemap(endpoint);
         if (!eulerRemap(old.view(), endpoint, offsets.data(), donors.data(),
-                old.field_->potential(), work))
+                oldPotential ? oldPotential : old.field_->potential(), work, oldPotential != nullptr))
             return false;
+        if (oldPotential) return true;
         field_->solve(endpoint, false);
         eulerRemapBinding(endpoint, field_->potential(), work);
         if (!particles_.empty()) field_->particleRemap(*old.field_, work);
         work_.settleRemap(endpoint);
         return true;
+    }
+
+    void packPotential(auto const &mesh, amr::distributed::Endpoint const &end,
+        std::vector<double> &phi) const {
+        phi.resize(count_);
+        for (std::size_t p = 0; p < mesh.size(); ++p) {
+            auto const &column = end.phi.at(p);
+            if (column.size() != std::size_t(mesh.region(p).box.volume()))
+                throw std::runtime_error("Incomplete HPX remap potential");
+            std::copy(column.begin(), column.end(), phi.begin() + batch_->offset_[p]);
+        }
     }
 
 public:
@@ -271,6 +300,66 @@ public:
             return {};
         mesh.install(layout, std::move(plan));
         return candidate;
+    }
+
+    // A distributed ownership interval ends with the complete gas state
+    // on the console. Project it there without allocating a global field.
+    // The callback redistributes the candidate for a slab solve at fixed
+    // time. Publish only after both binding and heat checks have succeeded.
+    template <typename Mesh>
+    static bool adaptOwners(Mesh &mesh, double threshold, double length,
+        std::span<Particle const> particles, amr::distributed::Endpoint const &before,
+        auto const &refresh) {
+        if (!mesh.maxLevel()) return false;
+        if (particles.size() > std::numeric_limits<int>::max())
+            throw std::length_error("Too many HPX remap particles");
+        Layout layout;
+        std::unique_ptr<EulerCycle> pending;
+        std::optional<Mesh> candidate;
+        {
+            EulerCycle old(mesh, mesh.layout(), mesh.exchange_, 1, length, 1., {}, nullptr, true);
+            old.upload(mesh);
+            layout = old.taggedLayout(mesh, threshold);
+            if (layout.empty()) return false;
+            auto &trial = candidate.emplace(mesh.baseWidth(), mesh.maxLevel(),
+                mesh.layoutMode(), mesh.blockSize());
+            trial.reset(layout);
+            pending.reset(new EulerCycle(trial, layout, trial.exchange_, 1, length, 1.,
+                {}, nullptr, true));
+            std::vector<double> phi;
+            old.packPotential(mesh, before, phi);
+            if (!pending->project(mesh, layout, old, phi.data())) return false;
+        }
+        auto &next = *pending;
+        auto &trial = *candidate;
+        next.download(trial, false);
+        amr::distributed::Endpoint after;
+        refresh(trial, after);
+        std::vector<double> phi;
+        next.packPotential(trial, after, phi);
+        if (before.particles.size() != particles.size() || after.particles.size() != particles.size())
+            throw std::runtime_error("Incomplete HPX remap particle bindings");
+        std::vector<RemapCharge> charges;
+        charges.reserve(particles.size());
+        for (std::size_t i = 0; i < particles.size(); ++i) {
+            auto const [p, j] = amr::gravity_work::particleCell(trial, length, particles[i].position);
+            double const h = length / (trial.baseWidth() << trial.region(p).level);
+            charges.push_back({next.batch_->offset_[p] + int(j), h * h * h,
+                before.particles[i], after.particles[i]});
+        }
+        std::stable_sort(charges.begin(), charges.end(),
+            [](auto const &a, auto const &b) { return a.cell < b.cell; });
+        auto const end = next.view();
+        settleOwnerBinding(end, phi.data(), next.work_.data(), charges.data(), int(charges.size()));
+        next.work_.settleRemap(end);
+        // Settlement changed only the energy mean. Reuse the spent
+        // potential buffer instead of downloading all 60 modes again.
+        readOwnerEnergy(end, phi.data());
+        for (std::size_t p = 0; p < trial.size(); ++p)
+            std::copy_n(phi.data() + next.batch_->offset_[p], trial.region(p).box.volume(),
+                std::begin(trial.state(p)[4][0]));
+        mesh = std::move(trial);
+        return true;
     }
 
     // Preserve the host's admissibility veto at the automatic GPU cutover.

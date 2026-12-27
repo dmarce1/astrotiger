@@ -22,7 +22,7 @@
 // alone is insufficient since it can carry independent transverse moments.
 template <typename T, int dimensions, int rank, bool axial = false>
 struct GrayState : std::array<T, axial ? rank + 1 : (rank + 1) * (rank + 1)> {
-    static_assert(!axial || (dimensions == 1 && rank == 4));
+    static_assert(!axial || dimensions == 1);
     static_assert(dimensions >= 1 && dimensions <= 3);
     static_assert(rank >= 2 && rank <= 4);
     static constexpr int kMomentOrder = rank;
@@ -44,7 +44,8 @@ struct GrayState : std::array<T, axial ? rank + 1 : (rank + 1) * (rank + 1)> {
     }
     static std::vector<std::string> getFieldNames() {
         if constexpr (axial) {
-            return {"Er", "Fx", "Pxx", "Qxxx", "Rxxxx"};
+            static constexpr char const* powers[]{"Er", "Fx", "Pxx", "Qxxx", "Rxxxx"};
+            return {powers, powers + fieldCount()};
         }
         static constexpr char const* names[]{"Er", "Fx", "Fy", "Fz", "Pxx", "Pxy", "Pxz",
             "Pyy", "Pyz", "Qxxx", "Qxxy", "Qxxz", "Qxyy", "Qxyz", "Qyyy", "Qyyz", "Rxxxx",
@@ -81,7 +82,11 @@ struct GrayState : std::array<T, axial ? rank + 1 : (rank + 1) * (rank + 1)> {
                     write(result[j], tensor[index[j]]);
                 }
             };
-            if constexpr (axial) {
+            if constexpr (axial && kM2) {
+                write(result[0], radiation::closeAxialM2(u, kRoundoff));
+            } else if constexpr (axial && kM3) {
+                write(result[0], radiation::closeAxialM3(u, kRoundoff));
+            } else if constexpr (axial) {
                 write(result[0], radiation::closeAxialM4(u, kRoundoff));
             } else if constexpr (kM4) {
                 store((dimensions == 1 ? radiation::closeM4Slab(u, kRoundoff) :
@@ -169,7 +174,9 @@ struct GrayState : std::array<T, axial ? rank + 1 : (rank + 1) * (rank + 1)> {
             T const correction = (jump * (attenuation - 1) / 3) * (*this)[0];
             if constexpr (axial) {
                 result[2] += correction;
-                result[4] += 3 * (correction / 5);
+                if constexpr (kM4) {
+                    result[4] += 3 * (correction / 5);
+                }
             } else {
                 result[4] += correction;
                 result[7] += correction;
@@ -193,7 +200,9 @@ struct GrayState : std::array<T, axial ? rank + 1 : (rank + 1) * (rank + 1)> {
                 for (int j = 0; j < fieldCount(); ++j) {
                     u[j] = read((*this)[j]);
                 }
-                if constexpr (axial) {
+                if constexpr (axial && kM3) {
+                    return radiation::axialM3Realizable(u, check, kRoundoff);
+                } else if constexpr (axial) {
                     return radiation::axialM4Realizable(u, check, kRoundoff);
                 } else if constexpr (kM4) {
                     return radiation::m4Realizable(u, dimensions == 1, check, kRoundoff);
@@ -261,7 +270,13 @@ struct GrayState : std::array<T, axial ? rank + 1 : (rank + 1) * (rank + 1)> {
             where(!valid, x) = 0;
             return x / e;
         };
-        T const x = scaled(1), y = scaled(2), z = scaled(3);
+        T const x = scaled(1);
+        if constexpr (axial) {
+            // The covariance is diagonal, with two identical transverse entries.
+            T const xx = scaled(2);
+            return valid && (xx - x * x) + tol >= 0 && (1 - xx) * Scalar(.5) + tol >= 0;
+        }
+        T const y = scaled(2), z = scaled(3);
         T const xx = scaled(4), yy = scaled(7);
         T a = (xx - x * x) + tol, b = (yy - y * y) + tol, c = (1 - xx - yy - z * z) + tol;
         T d = scaled(5) - x * y, f = scaled(6) - x * z, g = scaled(8) - y * z;

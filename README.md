@@ -44,6 +44,38 @@ source checkout. Use `-DBUILD_TESTING=OFF` to skip the test dependency or
 `-DCMAKE_BUILD_TYPE=Debug` for AddressSanitizer and UndefinedBehaviorSanitizer
 on the test executables. CTest turns off APEX profiling during tests.
 
+## Floating-point arithmetic
+
+All build types use the [same arithmetic rules](src/floating_point.cmake)
+for AstroTiger libraries, applications, benchmarks and tests. Release keeps
+its optimization and CPU targeting. GCC and Clang compile C++ with
+`-fno-fast-math -ffp-contract=off`. NVCC uses the same host options plus
+`--fmad=false --ftz=false --prec-div=true --prec-sqrt=true` for the device.
+Do not supply `-Ofast`, `-ffast-math` or `--use_fast_math` in toolchain flags.
+Use these same arithmetic rules when compiling a standalone kernel.
+
+* Keep the order of operations explicit, including the order of reductions.
+  Preserve finite checks, subnormals and the separate rounding of products
+  that must cancel exactly. In particular, fusing just one side of
+  `a*b - b*a` can leave a nonzero residual.
+* Use `std::fma(a, b, c)` for a deliberate single rounding. For scalar and
+  SIMD templates, use `using std::fma;` and an unqualified call so both paths
+  fuse the same operations. The Planck tail and Gaussian pulse recurrences
+  give examples. Keep loop invariants and shared powers outside inner loops.
+  Check the range and rounding before replacing division with multiplication
+  by a shared reciprocal. Even a finite quotient can have an infinite reciprocal.
+* Compare optimized builds with the same inputs, ordered sums and references.
+  Check the original tolerances as well as repeatability. These flags cannot
+  force identical results from different math libraries, reduction trees,
+  or hardware implementations of transcendental functions.
+
+Build `check_floating_point` and run `ctest --test-dir build -R '^Arithmetic[.]' -V`
+to check scalar and SIMD rounding, finite values, subnormals and addition
+order. With Python and a CMake compilation database, the second check audits
+compiler commands, including targets excluded from the default build.
+The policy follows [OctoTiger's CPU arithmetic change](https://github.com/STEllAR-GROUP/octotiger/commit/a607f986bbdb4361683de93564a27e7a2c51a126)
+and the [NVIDIA floating-point guide](https://docs.nvidia.com/cuda/floating-point/index.html).
+
 ## Selecting a problem
 
 ```sh
@@ -124,7 +156,11 @@ If an update would produce a negative mean, the solver limits the correction
 to a positive donor-cell flux with a common factor per face, following
 [Zalesak (1979)](https://doi.org/10.1016/0021-9991(79)90051-2).
 Within a cell it scales deviations from the mean mixture to bound the
-polynomials. Limiting can reduce accuracy near discontinuities. Noh inflow
+polynomials. If a component has a mean within 64 machine epsilons of zero
+relative to gas density and a negative Bernstein control, it first reverts
+to its own mean fraction of the gas polynomial. This preserves its mass
+and keeps roundoff from flattening the other components. Limiting can
+reduce accuracy near discontinuities. Noh inflow
 takes its mixture from the adjacent cell. The fractions are passive, with
 no reactions or feedback on pressure, the Helmholtz composition or opacity.
 
@@ -138,14 +174,22 @@ coefficients travel with the gas halos. If positivity correction is needed,
 owners exchange the donor fractions and correction budgets for all
 components together.
 
-In a CUDA build, set `ASTROTIGER_CUDA=1` on every GPU owner to offload the
-species DG volume terms, ADER prediction and interior face flux projection.
-The CUDA path supports total-degree orders 1–3 in 1D–3D, with the same
-runtime species count as the CPU. Order one only needs surface fluxes.
-The host computes the gas solution, applies the projected fluxes in face
-order, solves shared patch faces and limits the result. This works with
-local patches and with HPX. `ASTROTIGER_CUDA=auto` selects the GPU from the
-number of cell–species pairs per patch. Other bases use CPU transport.
+In a CUDA build, set `ASTROTIGER_CUDA=1` on every GPU owner. Third-order
+periodic Euler HLLC in 2D and 3D, and third-order 2D SRHD HLL/HLLC, use
+the CUDA gas solver with runtime mixtures. The gas and species share each
+Riemann solve. CUDA evaluates the species traces, splits the mass flux,
+lifts both sides, and applies the coarse/fine flux correction. ADER retains
+the time dependence of the upwind flux until composition has been applied.
+HPX exchanges traces and, when needed, donor fractions and limiter budgets.
+Host code still schedules the steps and handles communication, moment
+restoration, entropy synchronization and output.
+
+CUDA also supports the species volume terms, ADER prediction, interior
+face projection and lift, and positivity correction on total-degree uniform
+grids of orders 1–3 in 1D–3D. Configurations without a CUDA gas solver keep
+their gas update on the CPU. Order one only needs surface fluxes.
+`ASTROTIGER_CUDA=auto` uses the number of cell–species pairs in the batch.
+Other bases use CPU transport.
 MHD, radiation and the separate literature finite-volume drivers reject
 the species option.
 
@@ -266,9 +310,10 @@ AMR output, restart and compatibility checks.
 
 #### Primordial reactions
 
-The [Abel et al. reaction network](ABEL.md) evolves eight transported
-hydrogen and helium species plus electrons. Enable `--abel.hydro=true`
-for optically thin heating and cooling in Newtonian ideal-gas hydro.
+Enable [primordial chemistry and heating and cooling](ABEL.md) with
+`--abel.hydro=true` for Newtonian ideal-gas hydro. The default modern model
+transports eleven H, He and D species including HD and infers free electrons.
+Select `--abel.model=abel97` for the original nine-species network.
 The driver reports signed `abel_heat` and includes it in the energy
 balance. The external photon flux defaults to zero. The C++ library
 also supports standalone parcels and fixed-temperature chemistry.
@@ -333,14 +378,18 @@ ctest --test-dir build -R Volume --output-on-failure
 | `radiation_front` | 256 | 1 | 0.15 | Final CSV profile |
 | `marshak`, `marshak_m2`, `marshak_m3`, `marshak_m4` | 256 | 1 | 1 | Final CSV including material energy |
 | [OctoTiger M1, M2 and M3 suite](benchmark/radiation_campaign.md) | Various | 1 | By problem | Gaussian diffusion, streaming wave and front, thermal and equilibrium spheres, shocks and radiating blast |
-| [`gaussian_pulse_pN`](#linear-pn-radiation) | 256 | 3 | 0.2 | Legendre DG scattering, replace N with a positive integer |
-| [`radiation_pN`](#linear-pn-radiation) | 64 | 3 | 0.05 | Gray slab exchange with moving material |
+| [`gaussian_pulse_pN`](#linear-pn-radiation) | 256 | 3 | 0.2 | Legendre DG scattering, replace N with a nonnegative integer |
+| [`radiation_pN`](#linear-pn-radiation) | 64 | 3 | 0.05 | Gray slab exchange with stationary (N=0) or moving (N≥1) material |
 | [`gaussian_pulse_3d_pN`](#linear-pn-radiation) | 16 | 1 | 0.2 | Full spherical harmonics in a periodic cube |
 | `gaussian_pulse` (also `gaussian`) | 256 | 3 | 0.2 | Final CSV profile with exact P1 cell averages |
+| `gaussian_pulse_m0`, `gaussian_pulse_p0` | 256 | 3 | 0.2 | Stationary isotropic pulse with P1 comparison |
+| `gaussian_pulse_3d_m0`, `gaussian_pulse_3d_p0` | 16³ | 1 | 0.2 | Stationary isotropic pulse in a cube |
 | `gaussian_pulse_m1` | 256 | 3 | 0.2 | Final CSV profile with P1 comparison |
 | `gaussian_pulse_m2` | 256 | 3 | 0.2 | Final CSV including Pxx and P1 comparison |
 | `gaussian_pulse_m3` | 256 | 3 | 0.2 | Final CSV including Pxx, Qxxx and P1 comparison |
 | `gaussian_pulse_m4` | 256 | 3 | 0.2 | Final CSV including Pxx, Qxxx, Rxxxx and P1 comparison |
+| `radiation_m0`, `radiation_p0` | 64 | 3 | 0.05 | Local absorption and emission with stationary gas |
+| `radiation_3d_m0`, `radiation_3d_p0` | 8³ | 1 | 0.05 | Local exchange with stationary gas in a cube |
 | `radiation_m1` | 64 | 1 | 0.05 | Final CSV including pressure and gas energy and momentum |
 | `radiation_m2` | 64 | 3 | 0.05 | Final CSV including pressure and gas energy and momentum |
 | `radiation_m3` | 64 | 3 | 0.05 | Final CSV including Pxx, Qxxx and gas energy and momentum |
@@ -772,6 +821,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.zbar` | 6 | Mean ion charge Z̄ |
 | `hydro.sahaMixture` | unset | Equilibrium ionization using `local` or a fixed list of X:A:Z triples |
 | `hydro.sahaH2` | false | Include H₂ dissociation equilibrium with either Saha mixture |
+| `hydro.sahaDeuterium` | false | Resolve HD and D₂ separately, requires `hydro.sahaH2=true` |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -817,9 +867,10 @@ with the same EOS, composition and unit scales. The HDF5 reader verifies
 the units and the selected composition model. Both local modes use the
 checkpointed species data and ordered labels. The stored
 `(helmholtz_abar, helmholtz_zbar)` pair identifies local full ionization
-with `(0, 0)` and local atomic Saha with `(-1, 0)`. When
-`hydro.sahaH2` is enabled, the stored second value is −3 for either
-local or fixed Saha. Use the same setting on restart. Run `python3 benchmark/check_molecular_weight.py
+with `(0, 0)` and local atomic Saha with `(-1, 0)`. For both
+local and fixed Saha, the stored second value is −3 for pooled H₂ and
+−4 for [separate HD and D₂ equilibrium](#separate-hd-and-d₂-equilibrium).
+Use the same settings on restart. Run `python3 benchmark/check_molecular_weight.py
 build_helm/astrotiger` for uniform and AMR checks with h5py and NumPy.
 Add `--launcher "hpxrun.py -p tcp"` for a two-locality comparison on
 an HPX build with the TCP parcelport.
@@ -912,9 +963,9 @@ bound in H₂**, 2 n(H₂)/n(H,total), or zero in cells without hydrogen.
 This equilibrium diagnostic and `mean_molecular_weight` use the cell-mean
 gas state. The EOS does not change the transported species. For example,
 a cell labelled `H` can form molecules and one labelled `H2` can dissociate.
-All hydrogen isotopes contribute to the same hydrogen pool by number.
-This approximation uses the H₂ spectrum for all pairs and does not model
-separate HD or D₂ equilibria, molecular ions or other bound molecules.
+By default all hydrogen isotopes contribute to the same hydrogen pool
+by number. Enable `hydro.sahaDeuterium` to distinguish HD and D₂.
+Both modes omit molecular ions and other bound molecules.
 
 At each temperature and trial electron chemical potential, let a be the
 neutral fraction of the unbound hydrogen. The Saha solver finds the
@@ -937,6 +988,51 @@ The [tests](tests/test_saha.cpp) compare K to independent thermochemistry
 for [atomic H](https://webbook.nist.gov/cgi/cbook.cgi?ID=C12385136&Mask=1)
 and [H₂](https://webbook.nist.gov/cgi/cbook.cgi?ID=C1333740&Mask=1)
 from the NIST Chemistry WebBook.
+
+###### Separate HD and D₂ equilibrium
+
+Add `--hydro.sahaDeuterium=true` to a molecular Saha run to conserve H and D
+separately. For example, start with a transported mix of H and D by mass.
+
+```sh
+./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.composition='{{0.75,H},{0.25,D}}' --hydro.sahaMixture=local \
+  --hydro.sahaH2=true --hydro.sahaDeuterium=true \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=3e5 --run.finalTime=.00001
+```
+
+`D`, `H-2`, `D+`, `HD` and `D2` supply deuterons. Unspecified `H` uses its
+usual atomic mass and contributes only light hydrogen. For a fixed
+`hydro.sahaMixture`, the rounded mass A of each Z=1 entry identifies H
+(A=1) or D (A=2). Its unrounded mass still converts mass to number.
+For example, `--hydro.sahaMixture=0.75:1.008:1,0.25:2.01410177812:1` gives
+the same inventory as the local example. Other hydrogen isotopes are
+unsupported in this mode.
+
+Silo reports `equilibrium_h2_fraction`, `equilibrium_hd_fraction` and
+`equilibrium_d2_fraction`. Each value is twice the number of molecules of
+that kind divided by the total number of H and D nuclei. Their sum is
+the bound fraction. Half the HD value belongs to each isotope. All three
+are zero where neither isotope is present. The EOS leaves the transported
+species unchanged.
+
+At each trial electron chemical potential, H and D share the atomic
+ionization ratio. Neutral densities satisfy the three mass-action laws
+n(A)n(B) = K_AB(T) n(AB), with independent H and D conservation. The
+solver eliminates one free abundance with the stable quadratic root and
+differentiates both conservation equations for pressure, energy and
+sound speed. H₂ and D₂ in their ground states set the energy zeros.
+The HD ground energy is (D₀(H₂) + D₀(D₂))/2 − D₀(HD), so isotope
+exchange contributes to the thermal energy.
+
+The model uses [ground-state dissociation energies for HD and D₂](https://arxiv.org/pdf/1909.01985#page=6),
+[reduced-mass scaling of the H₂ Dunham coefficients](https://www.nist.gov/pml/diatomic-spectral-database/diatomic-spectral-database-1s-ground-state-molecules)
+and [equilibrium nuclear spin weights](https://doi.org/10.1021/acs.jpca.4c04212).
+HD has no even/odd rotational restriction. D₂ weights even J twice as
+strongly as odd J. The tests use independent NIST-JANAF Gibbs energies
+for [H](https://janaf.nist.gov/tables/H-001.html),
+[D](https://janaf.nist.gov/tables/D-001.html) and
+[HD](https://janaf.nist.gov/tables/D-005.html).
 
 #### Planar Noh wall shock
 
@@ -1126,8 +1222,9 @@ An unsuffixed benchmark name selects M1.
 ./build/astrotiger --run.problem=radiation_m4 --radiation.clightRsla=4
 ```
 
-The `radiation_m*` cases perform periodic radiation transport and local
-implicit exchange with moving material. The gray M1 case uses backward Euler.
+The `radiation_m1` through `radiation_m4` cases perform periodic radiation
+transport and local implicit exchange with moving material. The gray M1 case
+uses backward Euler.
 M2 through M4 use the same DG and IMEX orders as the scattering pulse, with
 backward Euler at order 1. All four hold density fixed and omit hydrodynamic fluxes.
 A 25% cosine perturbation in radiation energy
@@ -1680,9 +1777,9 @@ The [capture kernel](src/positronium.hpp) follows the reduced-mass
 prescription for free positrons and electrons in
 [Gould (1989)](https://ntrs.nasa.gov/citations/19890064603).
 For unpolarized incident particles the singlet and triplet probabilities
-are 1/4 and 3/4. We use the ground-state Coulomb dipole rate
+are 1/4 and 3/4 in the dipole limit. By default we use the ground-state Coulomb dipole rate
 ([von Harling & Petraki, Eqs. 2.4–2.5](https://arxiv.org/pdf/1407.7874#page=4))
-for relative COM momenta up to `q = 0.1 mₑ c`. The model omits capture
+for relative COM momenta up to `q = 0.1 mₑ c`. The default model omits capture
 above that nonrelativistic range, charge exchange with neutral atoms and
 screening. Two kinetic particles
 assigned exactly to rest use the thermal velocity dispersion to regularize
@@ -1706,29 +1803,64 @@ Ore–Powell spectrum, independently of the free-pair soft cutoff.
   In C++ enable `PairModel::excitedPositronium` with `positronium` and
   append the four abundances in that order. The 2S and 2P levels bind
   at about 1.70 eV and contribute their actual masses to the gas.
-  Direct capture populates each orbital with a 1:3 spin ratio.
+  Dipole capture populates each orbital with a 1:3 spin ratio.
   The 2S annihilation lifetimes are eight times the 1S lifetimes.
   Each 2P atom cascades to the same-spin 1S state in 3.19 ns on average
   and emits one photon near 5.10 eV, including recoil.
   See [Cassidy, Table 2](https://link.springer.com/content/pdf/10.1140/epjd/e2018-80721-y.pdf#page=7).
   The model neglects weak 2P annihilation and 2S fluorescence, fine
-  structure, higher shells, resonant pumping and collisional mixing.
+  structure, shells above n=3, resonant pumping and collisional mixing.
+* `--radiation.higherPositronium=true` includes n=2 and adds the n=3
+  manifold, bound by about 0.756 eV. Seed the six populations with
+  `--radiation.thirdFractions=1e-7,1e-7,1e-7,1e-7,1e-7,1e-7` or leave
+  them at zero. The CSV and C++ order is `ps_3s_para`, `ps_3s_ortho`,
+  `ps_3p_para`, `ps_3p_ortho`, `ps_3d_para`, `ps_3d_ortho`. In C++
+  set `higherPositronium`, `excitedPositronium` and `positronium`.
+  The hydrogenic electric dipole cascades conserve spin. Both 3S and
+  3D feed 2P. The 3P state decays to 1S or to 2S, with an 11.83%
+  branch to 2S ([AEgIS](https://arxiv.org/pdf/1802.07012#page=3)).
+  Direct 3S annihilation competes with the cascade at 1/27 of the
+  corresponding ground-state rate. We neglect P and D annihilation.
 * `--radiation.photoionization=true` (C++ `PairModel::photoionization`
   with `positronium`) ionizes any tracked level. One lab photon is lost
   from its incoming direction, and both free charges return to the bath
   or kinetic bins. The threshold in the atom frame is
   `(4 − M²)/(2M)` for atomic mass M in electron units. The photon
   energy is Doppler shifted for each ray. The DG face extinction uses
-  mean level abundances at the group representatives. Resolve both
+  mean level abundances at the group representatives. Resolve the enabled
   ionization edges with the frequency grid. The first two bands in
   `--radiation.gasTemperature=40000 --radiation.groupEdges=1.5` have
   representatives near 2.59 and 7.76 eV, respectively.
 
-Capture and ionization share the Coulomb dipole factors of
-[Biondini et al., Eqs. 4.22, 4.25, A.19 and A.24–25](https://arxiv.org/pdf/2304.00113#page=48).
-The inverse rates average over 2P magnetic substates and the forward
-rates sum over them. Both use the same slow-relative-motion domain.
-No stimulated recombination is included.
+Capture and ionization use the Coulomb radial integrals in
+[Biondini et al., Appendices A and B](https://arxiv.org/pdf/2304.00113#page=49)
+with reduced mass mₑ/2. Capture sums over magnetic substates, while
+ionization averages over them. The angular dependence uses the
+[Cooper–Zare dipole asymmetry](https://zarelab.com/wp-content/uploads/2020/06/27.pdf).
+Stimulated recombination is omitted.
+
+**Relativistic continuum.** Use `--radiation.relativisticPositronium=true`
+for capture at all relative momenta. This implies bound pairs. Add
+`--radiation.photoionization=true` for its inverse. In C++ set the matching
+`PairModel` flags with `positronium`. The [spin-dependent kernel](src/ps_continuum.hpp)
+uses the leading-order relativistic nS cross sections of
+[Colpani Serri et al., Eqs. 7.7–7.8](https://arxiv.org/pdf/2510.26773#page=45).
+The polar distribution resolves the spin-projected tree diagrams
+([Martynenko & Saleev, Fig. 1](https://arxiv.org/pdf/hep-ph/9811511#page=2))
+and is normalized to the integrated rate. The continuum leptons have
+relativistic kinematics. The bound wavefunction is nonrelativistic.
+
+The matching prescription multiplies the Coulomb rate at relative
+momentum q by the hard nS result divided by its shared small-q,
+weak-Coulomb limit. In units of c σ_T the latter is
+`q v_M σ_i = g_i α⁴/(n q)³` for spin multiplicity gᵢ = 1 or 3.
+This recovers the Coulomb threshold and the leading hard nS limit.
+For P and D we approximate the hard correction by the same spin's nS
+factor and retain the orbital E1 ratios and dipole angular laws.
+These channels lack a separate relativistic orbital matrix element.
+With COM photon energy k, r = √(1+q²) and v_M = 2q/r, detailed balance
+gives `σ_ion,i = r q v_M σ_cap,i / [g_i (2ℓ+1) k²]`.
+Each spin's capture cross section here includes its initial spin weight.
 
 **Three-photon absorption.** `radiation.inverseThreePhoton=true` enables
 the forward free channel with the same cutoff. In C++ set
@@ -1770,7 +1902,7 @@ pencils cannot create a pair. Each accepted event removes a photon
 from each participating ray, including repeated legs. Lab number
 density divided by lab energy is invariant for each ray. The pair
 energy uses the sum of the three Doppler-shifted energies, with an
-isotropic outgoing COM marginal as in the isotropic model.
+isotropic outgoing COM marginal by default.
 
 The [directional kernel](src/inverse_three.hpp) interpolates the
 orientation-averaged matrix element after removing its soft pole.
@@ -1781,6 +1913,26 @@ the soft contribution at threshold. The solver caches up to 4 MiB.
 Collinear endpoints and out-of-table energies use the matrix directly. The threshold, cutoff
 and number losses use the actual incident kinematics. Cost grows
 cubically with the number of occupied angular and energy nodes.
+
+**Outgoing lepton angles.** Set `--radiation.anisotropicLeptons=true`
+with `--radiation.pairGammas=1,1.25,2.5` or a finer grid. This implies
+directional three-photon absorption. In C++ enable `anisotropicLeptons`
+with the directional flags and kinetic bins. The [differential kernel](src/photon_pairs.hpp)
+weights each possible outgoing pair axis by the crossed double Compton
+matrix element ([Ravenni & Chluba, Eq. A.1](https://arxiv.org/pdf/2005.06941#page=29),
+[Prakapenia et al., Eq. 9](https://arxiv.org/pdf/2010.14348#page=3)).
+The C++ routine `three_detail::AxisRule::directions` streams the full
+COM velocity vectors and quadrature weights with photon one on +x
+and photon two in the xy plane at nonnegative y. Divide the weights
+by the returned integral to obtain the single-charge distribution.
+It restores both signs of the component perpendicular to the photon
+plane and both charges, then boosts each lepton into the fluid frame.
+The resulting energy distribution is projected onto the kinetic bins.
+This resolves directional injection. Subsequent transport assumes local
+isotropization and has no independent lepton angular moments. Extend
+the kinetic grid over the full Doppler interval to preserve its mean.
+The angular quadrature is skipped when a single linear interval contains
+the entire spectrum. Its cost can be high for broad occupied spectra.
 
 **Nonthermal Compton cooling.** With `radiation.pairGammas` set,
 `radiation.nonthermalCompton=true` (C++ `PairModel::cooling`) enables the
@@ -1793,10 +1945,10 @@ frame in units of `mₑ c²`. Both cooling and recoil heating are allowed.
 Scattering on these shells is spontaneous. The thermal bath retains its
 induced terms. The DG face opacity uses the cell-averaged shell abundances.
 
-The implicit solve couples photon groups, free bins and both bound states.
+The implicit solve couples photon groups, free bins and all enabled bound states.
 Count two constituents per atom as well as per free pair. Capture and
 three-photon decay add one photon to this count per event. Three-photon
-absorption removes one. A 2P cascade adds one photon, and photoionization
+absorption removes one. Each E1 transition adds one photon, and photoionization
 removes one. Two-photon decay and scattering preserve this count.
 [Tests](tests/test_pairs.cpp) include the cold capture rate, branch ratio,
 vacuum lifetimes, cubic inverse density scaling, threshold, soft-photon
@@ -1832,6 +1984,37 @@ absolute L2 differences of cell averages at radiation time t/R. For M1 through M
 also include the effect of changing closure. The M1 pulse uses the
 [whole-cell M1 limiter](#whole-cell-m1-realizability). The linear P1
 reference retains its original transport scheme.
+
+## Isotropic M0 and P0 radiation
+
+```sh
+./build/astrotiger --run.problem=radiation_m0 --radiation.clightRsla=2
+./build/astrotiger --run.problem=gaussian_pulse_p0 --grid.order=4
+./build/astrotiger --run.problem=gaussian_pulse_3d_m0 --grid.cellsPerAxis=16
+./build/astrotiger --run.problem=radiation_3d_p0 --grid.cellsPerAxis=8
+```
+
+Use either `_m0` or `_p0` on these four problems. Keeping only the constant
+angular basis function in the [entropy closure](https://arxiv.org/pdf/1208.0772#page=5)
+or the [Legendre expansion](https://arxiv.org/pdf/0902.0076#page=3) gives
+$I=cE/(4\pi)$, $\mathbf F=0$ and $P_{ij}=E\delta_{ij}/3$.
+Both selectors use one scalar radiation field. Pure scattering leaves each
+initial value unchanged, even across a discontinuity. There is no spatial
+flux or diffusion term. The slab CSV reports the reconstructed `F` and
+`Pxx`. The telegraph columns are the P1 solution for comparison.
+
+`radiation_m0` and `radiation_p0` use the same cosine perturbation and
+opacities as the higher moments. The gas stays at rest. At each node the
+[implicit source](src/pn_exchange.cpp) solves
+
+$$
+\partial_t E = (c/R)\kappa(a_R T^4-E),\qquad
+\partial_t E_g = -R\,\partial_t E,\qquad R=c/\hat c.
+$$
+
+The update conserves $E_g+R E$ locally and leaves gas momentum zero.
+The slab accepts `grid.order` 1 through 4. Both Cartesian cases use order 1
+and store one representative line along $x$ until writing the full cube.
 
 ## Linear PN radiation
 
@@ -1877,7 +2060,9 @@ The slab CSV reports raw axial moments as in the M series, followed by
 The [Cartesian kernel](include/pn_cartesian.hpp) stores all $(N+1)^2$ real
 harmonics, using sparse multiplication by each direction cosine as in
 [Seibold and Frank, Section 3](https://arxiv.org/pdf/1211.2205#page=4).
-It uses periodic Rusanov fluxes and implicit stationary isotropic scattering.
+For $N\ge 1$ it uses periodic Rusanov fluxes and implicit stationary
+isotropic scattering. At $N=0$ the wave speed vanishes, so there is no
+Rusanov penalty.
 The cube uses the plane-parallel Gaussian initial cell averages from the
 Cartesian M series. Output is `x,y,z,E,Fx,Fy,Fz` followed by normalized
 real harmonic coefficients `Y4`, `Y5`, etc. ordered by $l(l+1)+m$.
@@ -1892,17 +2077,17 @@ independent matrix-exponential reference on 32 and 64 cells. A separate
 [endpoint ADER study](benchmark/implicit_ader/README.md) uses the same angular
 kernel to test stiff time integration.
 
-The solver accepts any positive angular degree that fits in memory and
+The solver accepts any nonnegative angular degree that fits in memory and
 for which the angular quadrature converges. These are CPU solvers for
-periodic grids. The Cartesian solver currently supports stationary
-scattering only. Moving gray material exchange is available in the slab.
+periodic grids. For $N\ge 1$ the Cartesian solver supports stationary
+scattering and the slab also supports moving gray material exchange.
 
 With `BUILD_TESTING=ON`, run the angular flux, Fourier refinement, directional
 source, reduced-light-speed profile and endpoint predictor checks with
 
 ```sh
 cmake --build build --target astrotiger pn_slab_tests pn_exchange_tests pn_cartesian_tests implicit_ader_study
-ctest --test-dir build --output-on-failure -R '^(Pn\.|Ader\.ImplicitEndpoint|AmrDistributed\.HpxOnly|Problems\.(List$|GaussianP|RadiationP|CartesianP|InvalidPn|Profiles$|GaussianM|RadiationM))'
+ctest --test-dir build --output-on-failure -R '^(Pn\.|Ader\.ImplicitEndpoint|AmrDistributed\.HpxOnly|Problems\.(List$|GaussianP|RadiationP|CartesianP|CartesianM0|CartesianExchange|InvalidPn|InvalidM0|Profiles$|GaussianM|RadiationM))'
 ```
 
 ## Patch-based AMR
@@ -1999,8 +2184,13 @@ Poisson solver distributes the V-cycle independently of patch ownership,
 so a locality with no hydro patches can still own Poisson cells.
 [Distributed MHD](benchmark/amr_mhd_distributed.md) sends patch interiors
 to the owners each stage and synchronizes shared interfaces on locality zero.
-Physical boundary examples, coupled radiation hydrodynamics, multigroup
-problems and MMS keep their existing solvers.
+
+[Coupled Euler and M1](benchmark/amr_radiation_hydro.md) can also advance
+on independent patches within one HPX locality. For example,
+`--run.problem=radiation_hydro_3d --amr.levels=1 --amr.radiationLevels=0`
+refines the gas while keeping radiation uniform. The gray source uses
+volume quadrature on the finer cell at every overlap. Physical boundary
+examples, multigroup problems and MMS keep their existing solvers.
 
 ### Rigid rotation of the 3D mesh
 
@@ -3312,6 +3502,14 @@ scattering coefficient are inverse code lengths. The other choices are
 `shockOpacities(rho)`, `sphereOpacities(rho, absorptionFraction)`,
 `kGaussianOpacities` and `kMarshakOpacities`. The Marshak benchmark
 prescribes stationary matter and linear emission.
+
+For [OPAL Type 1 opacities](OPAL.md), use
+`opalOpacities(rho, e, mu, gamma, X, Z)` or pass an EOS temperature in K
+to `opalOpacities(rho, temperatureK, X, Z)`. OPAL supplies total Rosseland
+extinction. Planck absorption and the scattering estimate still use the
+stellar fit, with scattering capped at the tabulated total. For the
+Rosseland mean alone in cm²/g use `opalRosseland(rhoCgs, temperatureK, X, Z)`.
+An unsupported table cell raises `std::out_of_range`.
 
 Pass `&tau` after `dt` for dual-energy exchange. As in OctoTiger's radiation
 step, the input uses `tau^gamma` when the thermal residual is below

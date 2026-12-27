@@ -226,14 +226,17 @@ inline void boundStates(auto& cache, PairModel const& model, std::size_t k, doub
         auto const& z = cache.abundance;
         bool const kinetic = !model.gammas.empty();
         auto* row = cache.transitions.data() + k * z.size();
-        for (std::size_t i = 0; i < model.boundBins(); i += 2) {
+        std::size_t const stride = model.relativisticPositronium ? 1 : 2;
+        for (std::size_t i = 0; i < model.boundBins(); i += stride) {
+            auto const state = ps::channel(i, model.relativisticPositronium);
+            double const spin = state.relativistic ? (state.ortho ? .75 : .25) : 1.;
             double rate = 0;
             auto const capture = [&](double gb, double population) {
                 ps::capture(theta, kinetic ? model.gammas[k] : 0., gb, [&](double x, double value) {
-                    double const gain = scale * population * value;
+                    double const gain = scale * spin * population * value;
                     rate += gain;
                     photon(x, .5 * gain);
-                }, static_cast<ps::Level>(i / 2));
+                }, state);
             };
             capture(0., kinetic ? 1. : 1 + z[0]);
             if (kinetic) {
@@ -243,25 +246,47 @@ inline void boundStates(auto& cache, PairModel const& model, std::size_t k, doub
                     }
                 }
             }
-            row[free + i] = .25 * rate;
-            row[free + i + 1] = .75 * rate;
+            if (state.relativistic) {
+                row[free + i] = rate;
+            } else {
+                row[free + i] = .25 * rate;
+                row[free + i + 1] = .75 * rate;
+            }
             bin.extra += .5 * rate;
         }
         return;
     }
-    // Spin is conserved in the dominant E1 cascade. Its single photon
-    // is additional to the two constituents carried into the 1S state.
+    // Spin-conserving vacuum E1 rates in s^-1. Use reduced mass m_e/2
+    // in the hydrogenic radial integrals (Biondini et al., App. B).
     auto const index = k - free;
-    if (index >= 4) {
-        double const rate = properTime / ps::cascadeSeconds;
-        cache.transitions[k * cache.abundance.size() + k - 4] = rate;
-        bin.extra = .5 * rate;
-        double const gap = .75 * ps::binding;
-        photon(gap * (1 - gap / (2 * excitedPsMass)), bin.extra);
+    auto const state = ps::channel(index, false);
+    double const mass = 2 - ps::energyDefect(state.level);
+    auto const cascade = [&](ps::Level daughter, double probability) {
+        double const rate = properTime * probability;
+        auto const dest = free + 2 * static_cast<std::size_t>(daughter) + index % 2;
+        cache.transitions[k * cache.abundance.size() + dest] = rate;
+        bin.extra += .5 * rate;
+        double const gap = ps::energyDefect(daughter) - ps::energyDefect(state.level);
+        photon(gap * (1 - gap / (2 * mass)), .5 * rate);
+    };
+    switch (state.level) {
+    case ps::Level::twoP:
+        cascade(ps::Level::ground, 1 / ps::cascadeSeconds);
         return;
+    case ps::Level::threeP:
+        cascade(ps::Level::ground, 8.367190534e7);
+        cascade(ps::Level::twoS, 1.123025303e7);
+        return;
+    case ps::Level::threeD:
+        cascade(ps::Level::twoP, 3.234312873e7);
+        return;
+    case ps::Level::threeS:
+        cascade(ps::Level::twoP, 3.158508665e6);
+        break;    // Competes with direct 3S annihilation.
+    default: break;
     }
-    double const mass = index < 2 ? positroniumMass : excitedPsMass;
-    double const scaleS = index < 2 ? properTime : properTime / 8;
+    int const n = ps::principal(state.level);
+    double const scaleS = properTime / (n * n * n);
     if (index % 2 == 0) {
         photon(.5 * mass, scaleS / ps::paraSeconds);
     } else {
@@ -283,7 +308,7 @@ inline void boundStates(auto& cache, PairModel const& model, std::size_t k, doub
             return result;
         }();
         double const decay = scaleS / ps::orthoSeconds;
-        bin.extra = .5 * decay;
+        bin.extra += .5 * decay;
         for (std::size_t i = 0; i < marginal.size(); ++i) {
             photon(.5 * mass * i / (marginal.size() - 1), 1.5 * decay * marginal[i]);
         }
@@ -411,19 +436,26 @@ inline void photoionize(auto& cache, auto const& bands, auto& work, std::span<Ra
         for (std::size_t j = 0; j < rays.size(); ++j) {
             auto& node = cache.nodes[g * rays.size() + j];
             double const d = rays[j].doppler;
-            for (std::size_t k = free; k < size; k += 2) {
-                auto const level = static_cast<ps::Level>((k - free) / 2);
+            if (node.fraction == 0) {
+                continue;
+            }
+            std::size_t const stride = model.relativisticPositronium ? 1 : 2;
+            for (std::size_t k = free; k < size; k += stride) {
+                auto const level = ps::channel(k - free, model.relativisticPositronium);
                 double const rate = chi * d * ps::photoCrossSection(level, d * x);
-                if (rate == 0 || node.fraction == 0) {
+                if (rate == 0) {
                     continue;
                 }
-                double const opacity = rate * (cache.abundance[k] + cache.abundance[k + 1]);
+                double const opacity = rate *
+                    (cache.abundance[k] + (stride == 2 ? cache.abundance[k + 1] : 0.));
                 node.loss += opacity;
                 work[g].weight += node.fraction * opacity;
                 double const events = rate * node.fraction * count;
                 auto const add = [&](std::size_t l, double f) {
                     cache.transitions[k * size + l] += f * events;
-                    cache.transitions[(k + 1) * size + l] += f * events;
+                    if (stride == 2) {
+                        cache.transitions[(k + 1) * size + l] += f * events;
+                    }
                 };
                 if (model.gammas.empty()) {
                     add(0, 1.);
@@ -474,7 +506,9 @@ inline void directionsThree(Ray const& a, Ray const& b, Ray const& c, bool slab,
         for (int j = 0; j < inner; ++j) {
             directionalThree(u + l * offset[i], v + m * offset[j],
                 w + n * offset[(count + i - j) % count], cutoff, matrix,
-                [&](double s, double speed, double rate) { add(s, speed, factor * rate); });
+                [&](double s, double speed, double rate, auto const& x) {
+                    add(s, speed, factor * rate, x);
+                });
         }
     }
 }
@@ -499,6 +533,51 @@ inline void uniformLeptons(std::span<double const> gammas, double mean, double s
     }
 }
 
+// For a fixed photon triangle in its COM, H is the spatial boost to
+// the fluid times sqrt(s). The Doppler shifts determine H projected on
+// each photon axis: H.n_i = E_i/x_i - mean. Only the absolute value of
+// the normal component is needed. Unfold reflection and charge conjugation
+// so the two leptons have exactly opposite COM momenta at every sample.
+inline double leptonDistribution(double s, std::array<double, 3> const& x,
+    std::array<double, 3> const& energies, double mean, auto const& add) {
+    double const h2 = std::max(0., mean * mean - s);
+    double const along = energies[0] / x[0] - mean;
+    double const r2 = std::max(0., h2 - along * along);
+    double const r = std::sqrt(r2);
+    double const cosine = std::clamp(1 - 2 * (1 - x[2]) / (x[0] * x[1]), -1., 1.);
+    double const sine = three_detail::AxisRule::area(x) / (x[0] * x[1]);
+    double const across = sine > 0 ?
+        std::clamp((energies[1] / x[1] - mean - cosine * along) / sine, -r, r) : r;
+    double const normal = std::sqrt(std::max(0., r2 - across * across));
+    three_detail::AxisRule const rule(s);
+    return rule.directions(s, x, [&](auto const& velocity, double weight) {
+        double const shift = velocity[0] * along + velocity[1] * across + velocity[2] * normal;
+        add(mean + shift, weight);
+    });
+}
+
+// The angular law changes the spectral projection only across a knot of
+// the piecewise linear basis. Within one interval its mean is sufficient.
+inline void directionalLeptons(std::span<double const> gammas, std::span<double> scratch,
+    double mean, double spread, double s, std::array<double, 3> const& x,
+    std::array<double, 3> const& energies, double rate, auto const& add) {
+    auto const knot = std::upper_bound(gammas.begin(), gammas.end(), mean - spread);
+    if (knot == gammas.end() || *knot >= mean + spread) {
+        split(gammas, mean, [&](std::size_t l, double f) { add(l, rate * f); });
+        return;
+    }
+    std::fill(scratch.begin(), scratch.end(), 0.);
+    double const norm = leptonDistribution(s, x, energies, mean, [&](double gamma, double w) {
+        split(gammas, gamma, [&](std::size_t l, double f) { scratch[l] += f * w; });
+    });
+    if (!(norm > 0 && std::isfinite(norm))) {
+        throw std::domain_error("Invalid differential three-photon absorption rate");
+    }
+    for (std::size_t l = 0; l < scratch.size(); ++l) {
+        add(l, (rate / norm) * scratch[l]);
+    }
+}
+
 inline void absorbDirectional(auto& cache, auto const& bands, auto& work,
     std::span<Ray const> rays, PairModel const& model, bool slab, double rest, double scale) {
     auto const n = bands.size(), m = rays.size(), size = n * m, free = model.freeBins();
@@ -508,7 +587,7 @@ inline void absorbDirectional(auto& cache, auto const& bands, auto& work,
     counts.resize(size);
     loss.assign(size * free, 0.);
     auto& row = cache.spectrum;
-    row.resize(free);
+    row.resize(model.anisotropicLeptons ? 2 * free : free);
     for (std::size_t i = 0; i < size; ++i) {
         auto const g = i / m;
         counts[i] = cache.nodes[i].fraction * (work[g].state[0] / (bands[g].photon / rest));
@@ -535,15 +614,21 @@ inline void absorbDirectional(auto& cache, auto const& bands, auto& work,
                 }
                 auto const& rc = rays[k % m];
                 double const mean = .5 * (a * ra.doppler + b * rb.doppler + c * rc.doppler);
-                std::fill(row.begin(), row.end(), 0.);
+                std::fill_n(row.begin(), free, 0.);
                 directionsThree(ra, rb, rc, slab, a * b, a * c, b * c, model.cutoff, matrix,
-                    [&](double s, double speed, double rate) {
+                    [&](double s, double speed, double rate, auto const& x) {
                         if (model.gammas.empty()) {
                             row[0] += rate;
                         } else {
                             double const spread = speed * std::sqrt(std::max(0., mean * mean - s));
-                            uniformLeptons(model.gammas, mean, spread, rate,
-                                [&](std::size_t l, double wt) { row[l] += wt; });
+                            auto const add = [&](std::size_t l, double wt) { row[l] += wt; };
+                            if (model.anisotropicLeptons) {
+                                directionalLeptons(model.gammas, std::span(row).subspan(free),
+                                    mean, spread, s, x, {a * ra.doppler, b * rb.doppler, c * rc.doppler},
+                                    rate, add);
+                            } else {
+                                uniformLeptons(model.gammas, mean, spread, rate, add);
+                            }
                         }
                     });
                 double const weight = scale * (i == k ? 1 : i == j || j == k ? 3 : 6) / (a * b * c);

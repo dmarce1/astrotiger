@@ -1,4 +1,4 @@
-// Axisymmetric P_N. Store integrals against P_l, so u[0] = E and u[1] = F/c.
+// Axisymmetric P_N. Store integrals against P_l, so u[0] = E and, for N >= 1, u[1] = F/c.
 #pragma once
 
 #include <cstddef>
@@ -22,7 +22,8 @@ public:
         std::span<double const> left, std::span<double const> right, std::span<double> out) const;
 
     // Convert Legendre moments to integrals against 1, mu, ..., mu^N.
-    // May also request the closed moment of degree N+1.
+    // May also request the closed moment of degree N+1. P0 additionally
+    // gives the isotropic pressure E/3, despite its zero flux.
     void rawMoments(std::span<double const> u, std::span<double> out) const;
 
 private:

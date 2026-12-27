@@ -21,7 +21,7 @@ def inspect(path):
                 seconds=float(stream["duration"]))
 
 
-def assemble(output, directories, revisions=None):
+def assemble(output, directories, revisions=None, selections=None):
     catalog = json.loads((HERE / "catalog.json").read_text())
     movies, files = [], []
     for movie in catalog["movies"]:
@@ -47,6 +47,15 @@ def assemble(output, directories, revisions=None):
             if name not in available or not isinstance(note, str) or not note.strip():
                 raise ValueError(f"Invalid revision or missing movie for {name}")
             available[name]["revision"] = note
+    if selections is not None:
+        choices = json.loads(selections.read_text())
+        available = {idea["id"]: idea for idea in catalog["ideas"]}
+        if not isinstance(choices, dict):
+            raise ValueError("Expected a mapping from idea IDs to decisions")
+        for name, pick in choices.items():
+            if name not in available or pick not in ("Make it", "Maybe", "Pass"):
+                raise ValueError(f"Invalid idea or decision for {name}")
+            available[name]["selection"] = pick
     catalog["movies"] = movies
     head, tail = (HERE / "review.html").read_text().split("<!-- MEDIA -->")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -71,7 +80,8 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path, help="destination .html file")
     parser.add_argument("directories", nargs="+", type=Path, help="folders containing movies")
     parser.add_argument("--revisions", type=Path, help="JSON notes for films marked Revise")
+    parser.add_argument("--selections", type=Path, help="JSON decisions for ideas with no saved review")
     args = parser.parse_args()
     if args.output.suffix.lower() != ".html":
         parser.error("output must have an .html extension")
-    assemble(args.output, args.directories, args.revisions)
+    assemble(args.output, args.directories, args.revisions, args.selections)

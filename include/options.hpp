@@ -17,10 +17,11 @@
 #include <string>
 #include <vector>
 
-#include "abel.hpp"
+#include "abel_modern.hpp"
 #include "chemistry.hpp"
 #include "cosmology.hpp"
 #include "gravity.hpp"
+#include "lpt_parameters.hpp"
 #include "multigroup.hpp"
 #include "riemann_solver.hpp"
 
@@ -58,12 +59,14 @@ struct Options {
 #endif
 
     struct Abel {
+        bool modern = true;
         bool hydro = false;
         double timeUnit = 1.e11;    // seconds per code time
         double maxEnergyFraction = 0.1;
         double tolerance = 1.e-4;
         ::abel::Environment field;
-        std::array<double, ::abel::electron> initial{};
+        std::vector<double> initial;
+        std::optional<::abel::modern::Network> modernNetwork;
         std::optional<::abel::Network> network;
     } abel;
 
@@ -97,11 +100,17 @@ struct Options {
         std::size_t particleCount = 10000;
     } initial;
 
+    cosmology::LptParameters lpt;
+
     struct Amr {
         std::string layout = "patch";
         int blockSize = 4;
         int levels = 0;
         double threshold = 0.08;
+        // Unspecified radiation settings inherit the corresponding gas setting.
+        int radiationCellsPerAxis = 0;
+        int radiationLevels = -1;
+        double radiationThreshold = 0;
         int regridInterval = 4;
         bool subcycle = false;
         bool parallel = true;
@@ -127,11 +136,12 @@ struct Options {
         std::vector<Nucleus> sahaMixture;    // Explicit fixed composition.
         bool localSaha = false;
         bool sahaH2 = false;    // Equilibrate H2 with neutral and ionized hydrogen.
+        bool sahaDeuterium = false;    // Count H, D separately and equilibrate HD and D2.
         chemistry::Composition::Ionization sahaProjection;
         void useLocalSaha() {
             if (composition.empty())
                 throw std::invalid_argument("hydro.sahaMixture=local requires hydro.composition");
-            sahaProjection = composition.ionization();
+            sahaProjection = composition.ionization(sahaDeuterium);
             localSaha = true;
         }
         double abar = 12;
@@ -172,6 +182,9 @@ struct Options {
         bool excitedPositronium = false, photoionization = false;
         std::string excitedFractions;    // 2S and 2P, para then ortho for each.
         bool anisotropicThreePhoton = false;
+        bool higherPositronium = false, relativisticPositronium = false;
+        std::string thirdFractions;    // 3S, 3P and 3D, para then ortho.
+        bool anisotropicLeptons = false;
         double paraFraction = 0, orthoFraction = 0;    // Bound atoms per net electron.
         bool nonthermalCompton = false;
         bool inverseThreePhoton = false;
@@ -217,6 +230,9 @@ struct Options {
         std::string transport = "hybrid";
         std::string boundary = "reflecting";
 
+        bool cuda = false;
+        std::size_t maxCells = 524288;
+
         bool operator==(Mcfld const&) const = default;
     } mcfld;
 
@@ -232,7 +248,12 @@ struct Options {
         ar & scale.initial & scale.rate & scale.hubbleConstant & scale.omegaRadiation;
         ar & scale.omegaMatter & scale.omegaCurvature & scale.omegaLambda & scale.contracting;
         ar & initial.totalMass & initial.particleCount;
+        auto& background = lpt.background;
+        ar & background.hubble & background.omegaB & background.omegaC;
+        ar & background.heliumMassFraction & background.cmbTemperature & background.nEff;
+        ar & lpt.sigma8 & lpt.spectralIndex & lpt.seed & lpt.closePack;
         ar & amr.layout & amr.blockSize & amr.levels & amr.threshold;
+        ar & amr.radiationCellsPerAxis & amr.radiationLevels & amr.radiationThreshold;
         ar & amr.regridInterval & amr.subcycle & amr.parallel & amr.distributed & amr.batchCycles;
         ar & amr.partition;
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
@@ -240,7 +261,7 @@ struct Options {
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;
         ar & hydro.valenciaLimiter & hydro.shockThreshold & hydro.atmosphereDensity;
         ar & hydro.atmospherePressure & hydro.atmosphereCutoff & hydro.maxMagnetization;
-        ar & hydro.composition & hydro.fixedPlasma & hydro.localSaha & hydro.sahaH2;
+        ar & hydro.composition & hydro.fixedPlasma & hydro.localSaha & hydro.sahaH2 & hydro.sahaDeuterium;
         if constexpr (requires { ar >> hydro.localSaha; }) {
             if (hydro.localSaha)
                 hydro.useLocalSaha();
@@ -254,10 +275,22 @@ struct Options {
                 ar & x;
             for (auto& x : abel.field.heating)
                 ar & x;
-            for (auto& x : abel.initial)
-                ar & x;
-            if constexpr (requires { ar >> hydro.species; })
-                abel.network.emplace(hydro.composition);
+            ar & abel.modern;
+            if (abel.modern)
+                ar & abel.field.shieldingLength;
+            if constexpr (requires { ar >> hydro.species; }) {
+                if (abel.modern) {
+                    abel.network.reset();
+                    abel.modernNetwork.emplace(hydro.composition);
+                } else {
+                    abel.field.shieldingLength = 0.;
+                    abel.modernNetwork.reset();
+                    abel.network.emplace(hydro.composition);
+                }
+                abel.initial.resize(hydro.composition.size());
+            }
+            for (auto& mass : abel.initial)
+                ar & mass;
         }
 #ifdef ASTROTIGER_NUCLEAR
         if constexpr (requires { ar >> hydro.species; }) {
@@ -272,7 +305,9 @@ struct Options {
         ar & radiation.positronium & radiation.paraFraction & radiation.orthoFraction
            & radiation.nonthermalCompton & radiation.inverseThreePhoton
            & radiation.excitedPositronium & radiation.photoionization
-           & radiation.excitedFractions & radiation.anisotropicThreePhoton;
+           & radiation.excitedFractions & radiation.anisotropicThreePhoton
+           & radiation.higherPositronium & radiation.thirdFractions
+           & radiation.relativisticPositronium & radiation.anisotropicLeptons;
         ar & radiation.threePhoton & radiation.threePhotonCutoff
            & radiation.pairGammas & radiation.pairWeights;
         ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;
@@ -282,6 +317,7 @@ struct Options {
         ar & mcfld.packetsPerCell & mcfld.maxPackets & mcfld.seed;
         ar & mcfld.diffusionThreshold & mcfld.subcellInterface;
         ar & mcfld.hydro & mcfld.velocityX & mcfld.transport & mcfld.boundary;
+        ar & mcfld.cuda & mcfld.maxCells;
     }
 };
 

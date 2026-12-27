@@ -44,8 +44,9 @@ GaussianPulse::GaussianPulse(double const t, double const dx) {
         double const halfWidth = 0.5 * k * dx;
         double const average = halfWidth == 0 ? 1 : std::sin(halfWidth) / halfWidth;
         double const amplitude = scale * average * std::exp(-0.5 * kSigma * kSigma * k * k);
-        double const s = std::sin(omega * t) / omega;
-        cosine_[i] = amplitude * (std::cos(omega * t) + kDamping * s);
+        double const phase = omega * t;
+        double const s = std::sin(phase) / omega;
+        cosine_[i] = amplitude * std::fma(kDamping, s, std::cos(phase));
         sine_[i] = amplitude * (k / 3) * s;
     }
 }
@@ -54,17 +55,18 @@ std::array<double, 2> GaussianPulse::operator()(double const x) const {
     // Clenshaw summation for cosine and sine series with the same phase.
     double const phase = kFundamental * offset(x);
     double const c = std::cos(phase);
+    double const twiceCosine = 2 * c;
     double e1 = 0, e2 = 0, f1 = 0, f2 = 0;
     for (int i = kModes - 1; i >= 0; --i) {
-        double const e = (cosine_[i] - e2) + 2 * c * e1;
-        double const f = (sine_[i] - f2) + 2 * c * f1;
+        double const e = std::fma(twiceCosine, e1, cosine_[i] - e2);
+        double const f = std::fma(twiceCosine, f1, sine_[i] - f2);
         e2 = e1;
         e1 = e;
         f2 = f1;
         f1 = f;
     }
     double const mean = kBackground + kSigma * std::sqrt(kFundamental);
-    return {mean + (c * e1 - e2), std::sin(phase) * f1};
+    return {mean + std::fma(c, e1, -e2), std::sin(phase) * f1};
 }
 
 std::array<double, 2> GaussianPulse::exact(double const x, double const t) {
