@@ -80,8 +80,9 @@ files and checkpoints while retaining the printed diagnostics.
 
 Set `hydro.species` at run time, either on the command line or as `species`
 under `[hydro]` in an INI file. Zero (the default) disables transport. Positive
-counts require one double per species per cell plus scratch space independent
-of the species count. One species follows the total gas density exactly.
+counts store one DG polynomial per species per cell. The stage and flux
+buffers scale with the number of species. A single species follows the gas
+density exactly and needs no separate flux calculations.
 
 ```sh
 ./build/astrotiger --run.problem=sod --hydro.species=4 --run.finalTime=.01 --checkpoint.interval=1
@@ -91,8 +92,9 @@ of the species count. One species follows the total gas density exactly.
 The examples assign species in equal-width bands along x. Cells straddling a
 band boundary use the fractional overlap. To initialize a physical mixture,
 call `initializeSpecies` after fluid initialization and before adapting the
-mesh. The callback receives the cell centre and a zeroed span of mass
-fractions. Entries must be nonnegative and sum to one.
+mesh. The callback receives a physical quadrature point and a zeroed span
+of mass fractions. The solver projects the partial densities at these points
+onto the hydro basis. Entries must be nonnegative and sum to one.
 
 ```cpp
 grid.initializeSpecies(3, [](auto const& x, std::span<double> fractions) {
@@ -102,17 +104,23 @@ grid.initializeSpecies(3, [](auto const& x, std::span<double> fractions) {
 });
 ```
 
-[Transport](include/species.hpp) stores cell means of ρXᵢ (DXᵢ for SRHD).
-It follows the flux consistency principle of
-[Plewa and Müller (1999), §2.3, Eqs. (3)–(9)](https://arxiv.org/pdf/astro-ph/9807241#page=3).
-Each face uses the hydro solver's accepted time-integrated mass flux times
-the upwind cell's mass fractions. This is first-order donor-cell transport,
-so sharp composition interfaces will diffuse. The gas keeps its DG order.
-A transfer is subdivided when it would exhaust a donor. Refinement keeps
-the parent's fractions, coarsening averages partial densities, and coarse
-and fine cells share the fine-face integrals. Noh inflow takes its mixture
-from the adjacent cell. The fractions are passive, with no reactions or
-feedback on pressure, the Helmholtz composition or opacity.
+[Transport](include/species.hpp) evolves ρXᵢ (DXᵢ for SRHD) in the same
+Legendre basis as gas density. The standard quadratic DG solver is third
+order in smooth flow. Each Runge–Kutta stage uses the hydro quadrature and
+the same Butcher coefficients. The [ADER predictor](include/species_ader.hpp)
+uses the gas space-time velocity to advance deviations from a uniform mixture.
+Refinement and coarsening project every partial density. Coarse and fine cells
+share the fine-face time integrals, including during subcycling.
+
+At each face quadrature point the upwind mass fractions partition the gas
+mass flux, following [Plewa and Müller (1999), §2.3](https://arxiv.org/pdf/astro-ph/9807241#page=3).
+If an update would produce a negative mean, the solver limits the correction
+to a positive donor-cell flux with a common factor per face, following
+[Zalesak (1979)](https://doi.org/10.1016/0021-9991(79)90051-2).
+Within a cell it scales deviations from the mean mixture to bound the
+polynomials. Limiting can reduce accuracy near discontinuities. Noh inflow
+takes its mixture from the adjacent cell. The fractions are passive, with
+no reactions or feedback on pressure, the Helmholtz composition or opacity.
 
 The original hydro problems support species on a single host, including
 the existing RK and ADER paths, local patch and octree AMR, subcycling,
@@ -123,7 +131,10 @@ drivers reject the option.
 Silo writes `rho_species_0` through `rho_species_N-1` as zone averages.
 HDF5 checkpoints store `species_count` and a `species` dataset with species
 first, followed by the uniform grid axes or the concatenated AMR cells.
-Restart with the same count. Older checkpoints work with transport disabled.
+The nonconstant coefficients are in `species_modes`, with an extra mode
+axis after species. Restart with the same count. Legacy means-only mixtures
+restart with cellwise constant mass fractions. Files without composition
+still work with transport disabled.
 Run `python3 benchmark/check_species.py build/astrotiger` with h5py and NumPy
 for the end-to-end conservation, output and restart checks.
 
@@ -136,7 +147,8 @@ units and example commands. Run `--run.listProblems` for all names and defaults.
 Each radiation case has `_m1`, `_m2` and `_m3` variants. The new uniform hydro
 and Euler–Poisson cases write CSV profiles and use finite volumes. The MHD
 cases use the existing DG driver, including patch refinement in two dimensions.
-Isolated gas evolution requires the James boundary solver and FFTW3.
+Isolated gas evolution uses James boundaries with FFTW3 by default.
+Set `--gravity.solver=fmm` to use the free-space kernel without FFTW3.
 The [Queen Bee study](benchmark/literature_suite/README.md) includes all 61 runs,
 mesh choices, plotting scripts and M1, M2 and M3 comparisons.
 
@@ -220,25 +232,58 @@ each request once, before the numerical loop.
 
 ### Newtonian gravity
 
-`--run.problem=gravity` solves a static 3-D problem on a uniform cube. The default
-uses isolated multipole boundaries and a second-order stencil. The two
-isolated methods use the same interior solver. Each accepts `--grid.order=2` or
-`--grid.order=4` independently of the harmonic degree.
+`--run.problem=gravity` defaults to 3D multigrid on a uniform cube with
+isolated multipole boundaries and a second-order stencil. Select the fast
+multipole method (FMM) with `--gravity.solver=fmm`. Both solvers accept
+`--run.mode=multipole`, `james` or `periodic` and `--grid.order=2` or `4`.
+For a square mesh add `--gravity.dimensions=2` to an FMM run.
 
 ```sh
 ./build/astrotiger --run.problem=gravity --run.mode=multipole --gravity.multipoleDegree=8 --grid.order=4 --grid.cellsPerAxis=64
 ./build/astrotiger --run.problem=gravity --run.mode=james --grid.order=4 --grid.cellsPerAxis=64
 ./build/astrotiger --run.problem=gravity --run.mode=periodic --grid.order=2 --grid.cellsPerAxis=64
+./build/astrotiger --run.problem=gravity --gravity.solver=fmm --run.mode=periodic --grid.order=4
+./build/astrotiger --run.problem=gravity --gravity.solver=fmm --gravity.dimensions=2 --run.mode=james
 ```
 
 The driver uses `--grid.boxLength` for box length and `--initial.totalMass` for the mass
 in code units. Choose a power of two for `--grid.cellsPerAxis` (at least 4).
-Both isolated cases use a smooth, compact spherical density proportional
-to `(1 - r²/R²)^6` inside R = 3L/8. The periodic example uses an oblique
-cosine wave on a uniform background. Each prints the multigrid residuals
-and relative L2 errors in potential and acceleration against the analytic
-solution over the **whole cube**. `--output.enabled=false` skips the cell-centered
-`gravity_<mode>.csv` with columns `x,y,z,rho,phi,gx,gy,gz`.
+The isolated example uses a sphere or disk with density proportional to
+`(1 - r²/R²)^6` inside R = 3L/8. The periodic example uses an oblique
+cosine wave on a uniform background. Both print whole-domain relative L2
+errors in potential and acceleration. Multigrid also prints its residuals.
+`--output.enabled=false` skips the cell-centered `gravity_<mode>.csv` with
+columns `x,y,z,rho,phi,gx,gy,gz` (omit `z,gz` in 2D).
+
+#### Fast multipole gravity
+
+The [CPU FMM](src/gravity_fmm.cpp) computes a cell-centered volume potential
+for ∇²Φ = 4πGρ. Both isolated labels select the same free-space sum.
+The FMM needs neither James screening nor a single exterior expansion sphere.
+The 3D kernel is −G/r. In 2D the source is invariant along the third axis,
+mass is per unit depth and the kernel is 2G log(r/L), fixing the isolated
+potential reference at one box length. For periodic data the solver removes
+the mean density, applies an Ewald lattice correction and sets the mean
+potential to zero. `grid.order` selects the centered gradient and ghost depth.
+The [method notes](benchmark/gravity_fmm.md) describe quadrature, truncation
+and validation.
+
+```cpp
+gravity::Solver solver(width, length, {.boundary = gravity::Boundary::periodic,
+    .order = 4, .method = gravity::Method::fmm, .dimensions = 2});
+solver.solve(density);    // width² values indexed by i * width + j
+double const phi = solver.potential(i, j);
+auto const g = solver.acceleration(i, j);    // {gx, gy, 0}
+```
+
+Omit `.dimensions` for the existing 3D layout. The 3D option also works with
+the literature gravity problems, Euler–Poisson runs, dark matter and local
+AMR self-gravity. On restart select the same solver as the saved run.
+Older checkpoints use multigrid. Distributed AMR, Hermite derivative planes
+and fixed V-cycles require multigrid. The 2D command-line option applies to
+the static gravity problem.
+
+#### Multigrid gravity
 
 To use the [gravity library](include/gravity.hpp) with a 3-D
 `HyperSubgrid`, construct a solver once per mesh. The density means are
@@ -387,7 +432,8 @@ displacement $x/L=q-0.05\sin(2\pi q)/(2\pi)$ in one direction, where $q$ is
 the initial fractional coordinate. This mode defaults to $32^3$ particles
 and requires a cube count. Both examples have total mass 0.001 by default.
 The mesh width must be a power of two of at least four. `grid.order` selects
-the second- or fourth-order Poisson and gradient stencils.
+the second- or fourth-order gradient and, for multigrid, the matching
+Poisson stencil.
 
 ```sh
 ./build/astrotiger --run.problem=dark_matter --grid.cellsPerAxis=32 \
@@ -429,8 +475,10 @@ In stationary periodic Euler–Poisson runs, the
 [gravitational work](benchmark/amr_gravity.md#conservative-gravitational-work)
 balances gas energy, particle kinetic energy and gravitational binding
 energy at every synchronization and regrid. This applies to RK and ADER
-on uniform and mixed-level grids. The correction changes the gas energy
-mean in proportion to the thermal energy available in each cell.
+on uniform and mixed-level grids. Each accepted face mass transfer does
+work against the time-centered potential drop. Regridding transfers
+binding energy with the mass. A cold cell can draw heat only through
+its own faces.
 
 The [background expansion](#uniform-time-dependent-scale-of-the-3d-mesh) is
 prescribed separately from the deposited density. For particles representing
@@ -819,7 +867,8 @@ times compete. The standalone convergence and diffusion benchmarks use full c.
 #### Frequency groups
 
 Use `radiation_m1`, `radiation_m2` or `radiation_m3` with the same group
-options. For example, this run has three bands, from zero to 2, 2 to 5,
+options. Grouped `radiation_m4` supports full relativistic exchange with
+or without pair reactions. For example, this run has three bands, from zero to 2, 2 to 5,
 and 5 to infinity in units of `hν/(k_B T_ref)`.
 
 ```sh
@@ -846,9 +895,10 @@ and 5 to infinity in units of `hν/(k_B T_ref)`.
   supply just `--radiation.absorption=10`. Omitting all three options keeps
   the original gray solver and CSV format. Other problem drivers reject
   these options. The same keys work in the INI file.
-- All three grouped models accept `grid.order` from 1 through 4. The CSV
+- All four grouped models accept `grid.order` from 1 through 4. The CSV
   retains summed moments and the single gas state, then appends `E_g0`,
-  `F_g0`, `Pxx_g0` (also `Qxxx_g0` for M3), and so on. As in the gray
+  `F_g0`, `Pxx_g0` (also `Qxxx_g0` for M3 and M4 and `Rxxxx_g0` for M4),
+  and so on. As in the gray
   driver, F denotes the longitudinal flux divided by c. For M1 the total
   pressure is the sum of the individual closures.
 
@@ -1065,7 +1115,7 @@ thermal electrons, the fractional energy gain per Thomson depth approaches
 
 ##### Fully relativistic, angle-dependent Comptonization
 
-Select `radiation.compton=full` in any grouped M1, M2 or M3 exchange
+Select `radiation.compton=full` in any grouped M1 through M4 exchange
 problem. For example, this runs a slab moving at 0.85c along the x axis.
 
 ```sh
@@ -1101,7 +1151,8 @@ solid angle `dΩ/D_n²` and integrated intensity `D_n⁴ I_g` on the shifted
 edges. Lab and aberrated fluid quadratures share the integral with
 [balance weights](https://graphics.stanford.edu/courses/cs348b-03/papers/veach-chapter9.pdf).
 Each sphere uses eight Gauss–Lobatto cosines with azimuthal averaging
-in an axial slab, or a 26-point degree-seven Lebedev rule in 3D.
+in an axial slab. The [3D Lebedev rules](https://people.math.sc.edu/Burkardt/f77_src/sphere_lebedev_rule/sphere_lebedev_rule.html)
+use 26 points of degree seven through M3 and 38 points of degree nine for M4.
 
 For the angle-dependent thermal redistribution problem discussed by
 [Madej et al. (2017), §2](https://arxiv.org/abs/1602.05088), the code
@@ -1123,10 +1174,10 @@ Linear deposition between fixed lab representatives conserves photon
 count and interpolates scattered energy. The outer representatives collect
 the two tails. The code enforces detailed balance and includes stimulated
 scattering for every directional pair, including pairs in the same group.
-It projects the gain on E, H, P and Q as appropriate before solving the
+It projects the gain onto all retained angular moments before solving the
 implicit stage. At fixed angular shapes a dense G-by-G solve updates
 `E_g/s_g`. Gas recovery and angular reconstruction iterate together.
-With pure scattering, `Σ E_g/s_g` is conserved. The rest-frame equilibrium
+With scattering alone, `Σ E_g/s_g` is conserved. The rest-frame equilibrium
 checks cover Planck and Bose–Einstein spectra. A boosted band-integrated
 Planck function need not lie exactly in the finite angular closure.
 
@@ -1150,7 +1201,7 @@ Resolve both spectral tails and any angular peaks. The quadrature and
 finite moment order limit accuracy for narrow beams and strong boosts.
 A moment set outside the resolved positive angular cone raises an error.
 The model assumes unpolarized radiation, a single gas/electron temperature,
-and thermal electrons. It excludes pair processes and nonthermal particles.
+and thermal electrons. Pair reactions are optional. Nonthermal particles are excluded.
 
 Run `python3 benchmark/multigroup.py ./build/astrotiger` for the
 [profile checks](benchmark/multigroup.py). These compare single-band and
@@ -1160,6 +1211,81 @@ Doppler shift against a scattering-only control. They also compare thermal
 and elastic spectra at fixed initial temperature for all three closures.
 A boosted slab at 0.8c checks the photon sum against transparent transport
 and the total four-momentum against the initial SRHD values.
+
+#### Electron–positron production and annihilation
+
+Set `radiation.pairs=true` in any grouped M1 through M4 exchange run.
+This activates `radiation.compton=full` unless explicitly set. Other
+Compton selectors are incompatible. The initial abundance
+`radiation.pairFraction` defaults to zero. For example, the following
+boosted M4 slab starts with one positron per 500 net electrons.
+
+```sh
+./build/astrotiger --run.problem=radiation_m4 --grid.order=2 \
+  --radiation.groupEdges=0.5,1,2,4,8 --radiation.pairs=true \
+  --radiation.pairFraction=0.002 --radiation.gasTemperature=5e9 \
+  --radiation.gasBeta=0.6 --radiation.absorption=0 --radiation.scattering=30 \
+  --radiation.clightRsla=2 --run.finalTime=0.0005
+```
+
+The CSV field `pair_fraction` is the cell average of
+`z = n₊/(n₋ − n₊)`. Charge neutrality fixes one net electron per singly
+charged background ion. As elsewhere in the slab, μ specifies the initial
+pair-free gas particle mass in atomic mass units. The proper net electron
+density is `n₀ = D/(2 μ mᵤ W)`. Thus `n₊ = z n₀` and `n₋ = (1+z) n₀`.
+All three reactions use the same scattering scale `χ = σ_T n₀`, the
+input Thomson opacity per proper length. Compton scattering sees
+`χ (1+2z)`. The slab lets χ set the optical length independently of D.
+
+The [pair kernel](src/photon_pairs.hpp) treats two-photon reactions.
+
+- **Creation** uses the unpolarized Breit–Wheeler cross section at the
+  lab representatives `ε = hν/(mₑ c²)`. A photon moving along **a** sees
+  a partner along **b** with relative flux factor `q = 1 − a·b`. The
+  threshold is `s = ε₁ ε₂ q/2 > 1`. In a slab the code integrates the
+  allowed relative azimuth, including collisions within a single ring and
+  group. See [Poutanen & Svensson (1996), Appendix A.5](https://arxiv.org/abs/astro-ph/9605073).
+- **Annihilation** uses the inverse cross section in the thermal line
+  integral of [Svensson, Larsson & Poutanen (1996), Eq. 1](https://arxiv.org/abs/astro-ph/9607069).
+  With fluid photon energy x and `θ = k_B T/(mₑ c²)`, the substitutions
+  `s = 1 + x θ u²` and `t = (x−1)/√(x θ)` resolve the threshold and
+  the cold 511 keV line without exponentially small normalizations.
+  Emission is isotropic in the fluid frame. The solver boosts each ray
+  and integrates its photon count with linear weights between lab
+  representatives. The cold event rate tends to `(3/8) σ_T c n₊ n₋`.
+
+For direct use, pass a pointer to z after the slab argument to
+`MultigroupExchange::solve` or `stageRate`. The former returns the updated
+abundance, the latter its stage derivative. A null pointer disables pairs.
+Let `b = mₑ/(2 μ mᵤ)`. At fixed collision partners, one additional unknown
+`2 b z` couples to all photon counts in the implicit solve. Gas momentum
+and energy absorb the opposite radiation four-momentum. The conserved
+gas energy still subtracts only `D c²`, so it includes pair rest energy.
+[SRHD recovery](include/compton_gas.hpp) uses total lab rest density
+`D (1+2 b z)` and a common ideal-gas pressure for `2 n₀ (1+z)` particles.
+The DG scheme carries z through the same implicit stages and step retries.
+With true absorption off, the following additional sum is conserved locally
+by exchange and globally by periodic transport.
+
+```text
+2 b z + R Σ_g E_g / (D c² ε_g)
+```
+
+This is a single-temperature, constant-γ material model with instantaneous
+thermalization. The inverse line assumes nondegenerate leptons and
+spontaneous emission. It omits induced annihilation, pair production on ions
+or leptons, and three-photon channels. The continuum line and discrete
+absorption kernel do not impose exact finite-grid thermal equilibrium.
+Resolve the threshold and the Doppler-broadened line. The two outer
+representatives collect out-of-range photons, which can bias heat exchange
+even when discrete counts and energy are conserved. An entirely
+subthreshold spectrum cannot create pairs.
+
+[Source tests](tests/test_pairs.cpp) cover the beam threshold, absolute
+rates, cold line, boosts, four-momentum, counts, invalid material states
+and all retained angular components. The [profile script](benchmark/multigroup.py)
+checks a pair-free start and a seeded plasma against transparent transport
+for every rank.
 
 #### Streaming and Marshak waves
 

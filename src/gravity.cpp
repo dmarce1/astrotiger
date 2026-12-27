@@ -78,9 +78,9 @@ namespace {
         bool periodic;
         double reflection;
 
-        Level(int width, int finest, bool wrap, int order)
-          : Mesh(width, width == finest ? order / 2 : 1)
-          , rhs(std::size_t(n) * n * n)
+        Level(int width, int finest, bool wrap, int order, int dimensions = 3)
+          : Mesh(width, width == finest ? order / 2 : 1, dimensions)
+          , rhs(std::size_t(n) * n * (dimensions == 3 ? n : 1))
           , periodic(wrap)
           // The Dirichlet plane stays half a fine cell outside the box. Linear
           // interpolation through zero there fixes the coarse error ghosts.
@@ -538,6 +538,7 @@ struct Solver::Impl {
     double h;
     std::unique_ptr<double[]> rowScratch;
     std::vector<Level> levels;
+    std::unique_ptr<detail::Fmm> fmm;
 #ifdef ASTROTIGER_CUDA
     std::optional<astro_cuda::Gravity> gpu;
 #endif
@@ -560,6 +561,22 @@ struct Solver::Impl {
                 "Gravity requires order 2 or 4, a power-of-two width at least equal to the order, "
                 "positive length and G, and valid convergence limits");
         }
+        h = length / n;
+        if (h == 0)
+            throw std::invalid_argument("Gravity cell width underflows");
+        if (opts.method == Method::fmm) {
+            if ((opts.dimensions != 2 && opts.dimensions != 3) || opts.hermiteDegree ||
+                opts.symmetricCycles || (opts.boundary != Boundary::periodic &&
+                    opts.boundary != Boundary::multipole && opts.boundary != Boundary::james))
+                throw std::invalid_argument("FMM requires scalar 2D or 3D gravity, a known "
+                    "boundary and no fixed multigrid cycles");
+            bool const periodic = opts.boundary == Boundary::periodic;
+            levels.emplace_back(n, n, periodic, opts.order, opts.dimensions);
+            fmm = detail::makeFmm(n, opts.dimensions, periodic);
+            return;
+        }
+        if (opts.method != Method::multigrid || opts.dimensions != 3)
+            throw std::invalid_argument("Expected 3D multigrid or 2D/3D FMM gravity");
         if (opts.hermiteDegree < 0 || opts.hermiteDegree > 3 ||
             (opts.hermiteDegree && opts.boundary == Boundary::james))
             throw std::invalid_argument(
@@ -586,9 +603,6 @@ struct Solver::Impl {
         default:
             throw std::invalid_argument("Unknown gravity boundary");
         }
-        h = length / n;
-        if (h == 0)
-            throw std::invalid_argument("Gravity cell width underflows");
         if (opts.hermiteDegree) {
             int const r = opts.hermiteDegree + 1;
             components = r * r * r;
@@ -663,11 +677,12 @@ struct Solver::Impl {
         throw std::runtime_error("Gravity multigrid did not converge");
     }
 
-    void restoreUnits(long double scale) {
+    void restoreUnits(long double scale,
+        long double normalization = -4 * std::numbers::pi_v<long double>) {
         auto& fine = levels.front();
         // G and the source scaling may cancel even when 4*pi*G overflows double.
         long double const units =
-            -4 * std::numbers::pi_v<long double> * opts.gravitationalConstant * h * h / scale;
+            normalization * opts.gravitationalConstant * h * h / scale;
         if (units >= std::numeric_limits<double>::min() &&
             units <= std::numeric_limits<double>::max()) {
             scaleField(fine.phi, fine.phi, static_cast<double>(units));
@@ -807,7 +822,7 @@ struct Solver::Impl {
         // arithmetic then remain well scaled even at extreme densities.
         int exponent;
         std::frexp(peak, &exponent);
-        double const scale = std::ldexp(-1.0, std::clamp(-exponent, -1022, 1023));
+        double const scale = std::ldexp(fmm ? 1. : -1., std::clamp(-exponent, -1022, 1023));
         double norm2 = 0;
         for (double& b : fine.rhs) {
             b *= scale;
@@ -821,6 +836,11 @@ struct Solver::Impl {
             if (gpu && fine.periodic)
                 std::fill(fine.phi.begin(), fine.phi.end(), 0);
 #endif
+            return {};
+        }
+        if (fmm) {
+            fmm->solve(fine, fine.rhs);
+            restoreUnits(scale, 1);
             return {};
         }
         double const norm = std::sqrt(norm2);
@@ -892,14 +912,21 @@ int Solver::smootherWidth() const {
 
 std::span<double const> Solver::potentialRow(int i, int j) const {
     auto const &grid = impl_->levels.front();
-    assert(i >= 0 && i < grid.n && j >= 0 && j < grid.n);
-    return {grid.phi.data() + grid.index(i + 1, j + 1, 1), std::size_t(grid.n)};
+    assert(impl_->opts.dimensions == 3 && i >= 0 && i < grid.n && j >= 0 && j < grid.n);
+    return {grid.phi.data() + grid.cell(i, j), std::size_t(grid.n)};
+}
+
+std::span<double const> Solver::potentialRow(int i) const {
+    auto const &grid = impl_->levels.front();
+    assert(impl_->opts.dimensions == 2 && i >= 0 && i < grid.n);
+    return {grid.phi.data() + grid.cell(i, 0), std::size_t(grid.n)};
 }
 
 double Solver::potential(int i, int j, int k) const {
     auto const& grid = impl_->levels.front();
     assert(std::min({i, j, k}) >= -grid.layers && std::max({i, j, k}) < grid.n + grid.layers);
-    return grid.phi[grid.index(i + 1, j + 1, k + 1)];
+    assert(impl_->opts.dimensions == 3 || k == 0);
+    return grid.phi[grid.cell(i, j, k)];
 }
 
 std::array<double, 3> Solver::acceleration(int i, int j, int k) const {
@@ -909,9 +936,10 @@ std::array<double, 3> Solver::acceleration(int i, int j, int k) const {
         auto const cell = hermiteCell(i, j, k, n);
         return {-cell(0, 0, 0, (n + 1) * (n + 1)), -cell(0, 0, 0, n + 1), -cell(0, 0, 0, 1)};
     }
-    auto const p = grid.index(i + 1, j + 1, k + 1);
-    std::array<double, 3> g;
-    for (int d = 0; d < 3; ++d) {
+    assert(impl_->opts.dimensions == 3 || k == 0);
+    auto const p = grid.cell(i, j, k);
+    std::array<double, 3> g{};
+    for (int d = 0; d < impl_->opts.dimensions; ++d) {
         auto const s = grid.stride[d];
         double const delta = grid.phi[p - s] - grid.phi[p + s];
         g[d] = grid.layers == 1 ?

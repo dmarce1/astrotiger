@@ -163,7 +163,8 @@ namespace {
           , solver(mesh.n, mesh.n * mesh.h,
                 {.boundary = periodic ? gravity::Boundary::periodic : gravity::Boundary::james,
                     .gravitationalConstant =
-                        slab ? 1 / (4 * pi) : (periodic ? pi * (unstable ? 2.25 : 0.25) : 1)})
+                        slab ? 1 / (4 * pi) : (periodic ? pi * (unstable ? 2.25 : 0.25) : 1),
+                    .method = getOptions().gravity.solver})
           , h(mesh.h)
           , dv(h * h * h)
           , u(mesh.size())
@@ -773,9 +774,12 @@ void runSelfGravity(Run const& run) {
     if (run.name == "cloud_freefall" && run.finalTime >= self_gravity::fallTime)
         throw std::invalid_argument("Stop the cold collapse before the free-fall singularity");
 #ifndef ASTROTIGER_JAMES
-    if (binary || run.name == "evrard" || run.name == "cloud_freefall")
+    if (opts.gravity.solver == gravity::Method::multigrid &&
+        (binary || run.name == "evrard" || run.name == "cloud_freefall"))
         throw std::invalid_argument("Isolated Euler-Poisson requires ASTROTIGER_JAMES=ON");
 #endif
+    if (opts.gravity.solver == gravity::Method::fmm)
+        std::puts("gravity_solver=fmm");
     Evolution simulation(run);
     if (driven) {
         auto const initial = simulation.u;

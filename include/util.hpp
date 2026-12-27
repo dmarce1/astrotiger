@@ -79,6 +79,9 @@ inline constexpr T binco(T n, T k) {
         }
         k = std::min(k, T(n - k));
     } else if constexpr (std::is_floating_point_v<T>) {
+        if (!std::isfinite(n) || !std::isfinite(k)) {
+            throw std::domain_error("Nonfinite binomial argument");
+        }
         // Symmetry only applies to whole arguments. Avoid passing through
         // the much larger central coefficient on the way to a small result.
         if (n >= 0 && std::trunc(n) == n && std::trunc(k) == k) {
@@ -86,6 +89,12 @@ inline constexpr T binco(T n, T k) {
                 return T(0);
             }
             k = std::min(k, n - k);
+        }
+        // Beyond the last consecutive integer, ++i can round back to i.
+        // Check after symmetry so large n with a small complement still works.
+        constexpr T last = std::numeric_limits<T>::radix / std::numeric_limits<T>::epsilon();
+        if (k >= last) {
+            throw std::overflow_error("Binomial index exceeds consecutive integer range");
         }
     }
     T result = kOne;

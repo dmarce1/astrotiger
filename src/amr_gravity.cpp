@@ -90,8 +90,9 @@ namespace {
         bool const mixed = getOptions().gravity.darkMatter;
         std::string const base = std::string(run.name) + (mixed ? "_gravity_dm" : "_gravity");
         std::vector<dark_matter::Particle> particles;
+        auto const method = getOptions().gravity.solver;
         amr::GravityCheckpoint const metadata{
-            problem.length, problem.constant, mixed ? &particles : nullptr};
+            problem.length, problem.constant, mixed ? &particles : nullptr, method};
         int step = 0, changes = 0;
         size_t fineSteps = 0, updates = 0;
         double time = 0;
@@ -121,7 +122,7 @@ namespace {
         std::optional<amr::PeriodicGravity<Mesh>> gravity;
         amr::distributed::Result report;
         if (!options.distributed) {
-            gravity.emplace(mesh, problem.length, problem.constant, particles);
+            gravity.emplace(mesh, problem.length, problem.constant, particles, method);
             report.initialPotential = gravity->potentialEnergy();
         } else if (time >= run.finalTime) {
             report = amr::distributed::refreshGravity(mesh, time, stepping,
@@ -159,6 +160,7 @@ namespace {
             report.poissonBytes += result.poissonBytes;
             report.poissonPackets += result.poissonPackets;
         };
+        amr::distributed::Endpoint endpoint;
         auto const advance = [&] {
             if (!options.distributed) {
                 step = checkpoint::nextCycle(step);
@@ -170,7 +172,9 @@ namespace {
             }
             int const count = amr::distributed::batchLimit(step, options, run);
             auto const result = amr::distributed::advance(mesh, time, run.finalTime, count,
-                stepping, problem.length, problem.constant, particles);
+                stepping, problem.length, problem.constant, particles,
+                options.regridInterval && (step + count) % options.regridInterval == 0 ?
+                    &endpoint : nullptr);
             time = result.time;
             step += result.cycles;
             fineSteps += result.fineSteps;
@@ -182,12 +186,18 @@ namespace {
             if (options.regridInterval && step % options.regridInterval == 0) {
                 if (!options.distributed) {
                     changes += gravity->adapt(options.threshold);
-                } else if (mesh.adapt(options.threshold)) {
-                    ++changes;
-                    // Settle the changed binding before any snapshot,
-                    // restart or next batch.
-                    accumulate(amr::distributed::refreshGravity(mesh, time, stepping,
-                        problem.length, problem.constant, particles, report.finalPotential));
+                } else {
+                    amr::gravity_work::BindingRemap const previous(mesh, endpoint.phi);
+                    endpoint.phi.clear();
+                    if (mesh.adapt(options.threshold)) {
+                        ++changes;
+                        amr::distributed::Endpoint next;
+                        accumulate(amr::distributed::refreshGravity(mesh, time, stepping,
+                            problem.length, problem.constant, particles, &next));
+                        std::vector<std::vector<double>> work;
+                        previous.apply(mesh, problem.length, particles, endpoint.particles,
+                            next.particles, next.phi, work);
+                    }
                 }
             }
             if (run.output) {
@@ -246,10 +256,14 @@ namespace {
                     "layout_changes=%d stepping=%s fine_steps=%zu cell_updates=%zu\n",
             options.layout.c_str(), mesh.size(), mesh.cells(), finest, changes,
             options.subcycle ? "subcycle" : "synchronized", fineSteps, updates);
-        std::printf("gravity=periodic poisson_width=%d residual=%.9g steps=%d mass=%.15g "
-                    "energy=%.15g potential_energy=%.15g total_energy_change=%.9g\n",
-            report.poissonWidth, report.residual, step, final[3], final[4], report.finalPotential,
-            energy - startingEnergy);
+        std::printf("gravity=periodic poisson_width=%d ", report.poissonWidth);
+        if (method == gravity::Method::fmm)
+            std::printf("solver=fmm ");
+        else
+            std::printf("residual=%.9g ", report.residual);
+        std::printf("steps=%d mass=%.15g energy=%.15g potential_energy=%.15g "
+                    "total_energy_change=%.9g\n",
+            step, final[3], final[4], report.finalPotential, energy - startingEnergy);
         if (mixed) {
             std::printf("particles=%zu particle_mass=%.15Lg particle_kinetic=%.15g "
                         "particle_px=%.15g particle_py=%.15g particle_pz=%.15g\n",
@@ -263,6 +277,8 @@ namespace {
 }    // namespace
 
 void runAmrGravity(Run const &run) {
+    if (getOptions().amr.distributed && getOptions().gravity.solver == gravity::Method::fmm)
+        throw std::invalid_argument("Distributed AMR gravity requires multigrid");
     PeriodicProblem const problem(run);
     if (!problem.wave && run.name != "sod_3d" && run.name != "sedov_3d") {
         throw std::invalid_argument("AMR self-gravity requires a periodic 3D hydro problem");

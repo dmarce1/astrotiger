@@ -38,14 +38,38 @@ inline GravitySample gravitySphere(
         {a * x[0], a * x[1], a * x[2]}};
 }
 
+// Mass per unit depth inside r is M(1-q^7), q = 1-r^2/R^2. Integrate
+// dPhi/dr = 2 G M(<r)/r, matching the exterior 2 G M log(r/L) at R.
+inline GravitySample gravityDisk(
+    std::array<double, 3> const& x, double length, double radius, double mass, double G) {
+    double const r2 = x[0] * x[0] + x[1] * x[1];
+    double const radius2 = radius * radius;
+    if (r2 >= radius2) {
+        double const a = -2 * G * mass / r2;
+        return {0, 2 * G * mass * std::log(std::sqrt(r2) / length), {a * x[0], a * x[1], 0}};
+    }
+    double const q = 1 - r2 / radius2;
+    // Evaluate (1-q^7)/(1-q) and its integral without cancellation at the center.
+    double force = 0, integral = 0;
+    for (int j = 7; j >= 1; --j) {
+        force = 1 + q * force;
+        integral = q * (1. / j + integral);
+    }
+    double const q3 = q * q * q;
+    double const rho = 7 * mass / (std::numbers::pi * radius2) * q3 * q3;
+    double const a = -2 * G * mass * force / radius2;
+    return {rho, G * mass * (2 * std::log(radius / length) - integral), {a * x[0], a * x[1], 0}};
+}
+
 inline GravitySample gravityWave(
-    std::array<double, 3> const& x, double length, double mass, double G) {
+    std::array<double, 3> const& x, double length, double mass, double G, int dimensions = 3) {
     double const k = 2 * std::numbers::pi / length;
-    double const phase = k * (x[0] + x[1] + x[2]);
-    double const mean = mass / (length * length * length);
-    double const amplitude = 2 * std::numbers::pi * G * mean / (3 * k * k);
+    double const phase = k * (x[0] + x[1] + (dimensions == 3 ? x[2] : 0));
+    double const mean = mass / (length * length * (dimensions == 3 ? length : 1));
+    double const amplitude = 2 * std::numbers::pi * G * mean / (dimensions * k * k);
     double const g = -amplitude * k * std::sin(phase);
-    return {mean * (1 + 0.5 * std::cos(phase)), -amplitude * std::cos(phase), {g, g, g}};
+    double const wave = std::cos(phase);
+    return {mean * (1 + 0.5 * wave), -amplitude * wave, {g, g, dimensions == 3 ? g : 0}};
 }
 
 }    // namespace problems

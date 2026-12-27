@@ -165,7 +165,7 @@ int coarseWidth() {
 }    // namespace
 
 struct PeriodicPoisson::Impl {
-    int const n;
+    int const n, fixed;
     int const me = int(rank()), count = int(sites());
     double const h, constant;
     std::vector<double> grid;    // Console input, then potential, in canonical cell order.
@@ -175,9 +175,9 @@ struct PeriodicPoisson::Impl {
     std::vector<Write> receives;
     size_t bytes = 0, packets = 0;
 
-    Impl(int width, double length, double gravitationalConstant)
-      : n(width), h(length / width), constant(gravitationalConstant), sends(count), receives(count) {
-        if (width < 2 || !std::has_single_bit(unsigned(width)) ||
+    Impl(int width, double length, double gravitationalConstant, int cycles)
+      : n(width), fixed(cycles), h(length / width), constant(gravitationalConstant), sends(count), receives(count) {
+        if (fixed < 0 || width < 2 || !std::has_single_bit(unsigned(width)) ||
             size_t(width) + 2 > grid.max_size() / width / width ||
             !(h > 0 && std::isfinite(length) && constant > 0 && std::isfinite(constant))) {
             throw std::invalid_argument("Invalid distributed periodic Poisson mesh");
@@ -313,10 +313,10 @@ struct PeriodicPoisson::Impl {
         }
     }
 
-    void smooth(Level &level, int sweeps) {
+    void smooth(Level &level, int sweeps, bool reverse = false) {
         int const m = level.slabs.n;
         for (int pass = 0; pass < 2 * sweeps; ++pass) {
-            int const color = pass & 1;
+            int const color = (pass & 1) ^ reverse;
             for (int i = 0; i < level.x.size(); ++i) {
                 for (int j = 0; j < m; ++j) {
                     for (int k = (level.x.first + i + j + color) & 1; k < m; k += 2) {
@@ -371,19 +371,118 @@ struct PeriodicPoisson::Impl {
         transfer();
     }
 
+    // Apply (4/8) P^T, with P the trilinear prolongation. Contract z
+    // before crossing the slab boundary. Preserve the serial scatter
+    // order even for the wrap planes (global i = 0 and n-1).
+    void restrictAdjoint(Level const &fine, Write out) {
+        auto const [width, active] = fine.slabs;
+        auto const x = fine.x;
+        int const m = width / 2;
+        int const first = x.first / 2, last = x.end / 2;
+        size_t const face = size_t(width) * (m + 2);
+        auto const rows = [&](int i, auto const &emit) {
+            for (int j = 0; j < width; ++j) {
+                auto const defect = [&](int k) {
+                    size_t const p = fine.at(i, j, k);
+                    return fine.stencil(i, j, k, p) - 6 * fine.phi[p];
+                };
+                double prev = 0, low = defect(0);
+                emit(j, m - 1, low);
+                for (int k = 0; k < width; k += 2) {
+                    double const high = defect(k + 1);
+                    double const next = k + 2 < width ? defect(k + 2) : 0.;
+                    emit(j, k / 2, prev + 3 * (low + high) + next);
+                    prev = high;
+                    low = next;
+                }
+                emit(j, 0, prev);
+            }
+        };
+        int const left = (me + active - 1) % active, right = (me + 1) % active;
+        Buffers incoming;
+        if (active > 1) {
+            Buffers outgoing(count);
+            if (x.size()) {
+                auto const send = [&](int peer, int i) {
+                    auto &packet = outgoing[peer];
+                    packet.reserve(left == right ? 2 * face : face);
+                    rows(i, [&](int, int, double v) { packet.push_back(v); });
+                };
+                send(left, 0);
+                send(right, x.size() - 1);
+                bytes += 2 * face * sizeof(double);
+                packets += left == right ? 1 : 2;
+            }
+            incoming = exchange(std::move(outgoing));
+        }
+        if (!x.size()) {
+            return;
+        }
+        std::fill_n(out.begin(), size_t(last - first) * m * m, 0.);
+        auto const scatter = [&](int i, auto const &visit) {
+            int const a = i / 2, b = (a + (i % 2 ? 1 : -1)) & (m - 1);
+            visit([&](int j, int k, double r) {
+                int const c = j / 2, d = (c + (j % 2 ? 1 : -1)) & (m - 1);
+                r *= 1. / 128;
+                auto const add = [&](int u, int v, double value) {
+                    if (first <= u && u < last) {
+                        out[(size_t(u - first) * m + v) * m + k] += value;
+                    }
+                };
+                add(a, c, 9 * r);
+                add(b, c, 3 * r);
+                add(a, d, 3 * r);
+                add(b, d, r);
+            });
+        };
+        auto const ghost = [&](bool low) {
+            auto const &packet = incoming[low ? left : right];
+            if (packet.size() != (left == right ? 2 * face : face)) {
+                throw std::runtime_error("Incorrect Poisson restriction halo size");
+            }
+            size_t p = low && left == right ? face : 0;
+            scatter((low ? x.first - 1 : x.end) & (width - 1), [&](auto const &emit) {
+                for (int j = 0; j < width; ++j) {
+                    emit(j, m - 1, packet[p++]);
+                    for (int k = 0; k < m; ++k) {
+                        emit(j, k, packet[p++]);
+                    }
+                    emit(j, 0, packet[p++]);
+                }
+            });
+        };
+        if (active > 1) {
+            if (x.end == width) ghost(false);
+            if (x.first > 0) ghost(true);
+        }
+        for (int i = x.first; i < x.end; ++i) {
+            scatter(i, [&](auto const &emit) { rows(i - x.first, emit); });
+        }
+        if (active > 1) {
+            if (x.end < width) ghost(false);
+            if (x.first == 0) ghost(true);
+        }
+    }
+
     void cycle(size_t depth) {
         auto &level = levels[depth];
         if (level.slabs.n == 2) {
-            smooth(level, 16);
+            smooth(level, fixed ? 8 : 16);
+            if (fixed) {
+                smooth(level, 8, true);
+            }
             return;
         }
         smooth(level, 2);
         auto &coarse = levels[depth + 1];
         bool const local = aligned(level, coarse);
-        if (local) {
-            level.residual(coarse.rhs);
+        auto const output = local ? coarse.rhs : Write(scratch);
+        if (fixed) {
+            restrictAdjoint(level, output);
         } else {
-            level.residual(scratch);
+            level.residual(output);
+        }
+        if (!local) {
             redistribute(level, coarse, false);
         }
         std::fill(coarse.phi.begin(), coarse.phi.end(), 0.);
@@ -394,7 +493,7 @@ struct PeriodicPoisson::Impl {
             redistribute(level, coarse, true);
             level.prolong(scratch);
         }
-        smooth(level, 2);
+        smooth(level, 2, fixed != 0);
     }
 
     // A sum of nonnegative terms can only grow. Until every slab is
@@ -515,8 +614,11 @@ struct PeriodicPoisson::Impl {
         auto &fine = levels.front();
         std::fill(fine.phi.begin(), fine.phi.end(), 0.);
         double const tolerance = 1.e-11 * norm;
-        for (int step = 1; step <= 50; ++step) {
+        for (int step = 1; step <= (fixed ? fixed : 50); ++step) {
             cycle(0);
+            if (step < fixed) {
+                continue;
+            }
             double const error = residual(tolerance);
             if (error <= tolerance) {
                 gatherPotential();
@@ -536,8 +638,8 @@ struct PeriodicPoisson::Impl {
     }
 };
 
-PeriodicPoisson::PeriodicPoisson(int width, double length, double constant)
-  : impl_(std::make_unique<Impl>(width, length, constant)) {}
+PeriodicPoisson::PeriodicPoisson(int width, double length, double constant, int symmetricCycles)
+  : impl_(std::make_unique<Impl>(width, length, constant, symmetricCycles)) {}
 
 PeriodicPoisson::~PeriodicPoisson() = default;
 

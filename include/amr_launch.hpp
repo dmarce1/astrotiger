@@ -3,9 +3,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <limits>
-#include <optional>
 #include <span>
 #include <stdexcept>
+#include <vector>
 
 #include "amr_exchange.hpp"
 
@@ -14,6 +14,13 @@ struct Particle;
 }
 
 namespace amr::distributed {
+
+// Optional synchronized data for a regrid. Constructed only on the
+// console from the existing field, never serialized in a worker reply.
+struct Endpoint {
+    std::vector<std::vector<double>> phi;
+    std::vector<double> particles;
+};
 
 struct Result {
     double time = 0;
@@ -62,13 +69,14 @@ inline int batchLimit(int step, auto const &options, auto const &run) {
 // owners follow the leaf partition and return records in checkpoint order.
 template <typename Mesh>
 Result advance(Mesh &grid, double time, double end, int maxCycles, TimeStepping stepping,
-    double length = 0, double constant = 0, std::span<dark_matter::Particle> particles = {});
+    double length = 0, double constant = 0, std::span<dark_matter::Particle> particles = {},
+    Endpoint *endpoint = nullptr);
 
-// Rebuild distributed gravity at fixed time. Only a change in layout
-// requires the old binding energy and returns corrected gas energy means.
+// Rebuild distributed gravity at fixed time. For a regrid, return the
+// potential for the new hierarchy before settling local binding work.
 template <typename Mesh>
 Result refreshGravity(Mesh &grid, double time, TimeStepping stepping, double length,
     double constant, std::span<dark_matter::Particle> particles = {},
-    std::optional<double> previous = {});
+    Endpoint *endpoint = nullptr);
 
 }    // namespace amr::distributed
