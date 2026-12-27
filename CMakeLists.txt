@@ -611,7 +611,7 @@ if(BUILD_TESTING)
       target_link_libraries(nuclear_hydro_tests PRIVATE amr_hydro GTest::gtest_main
         ${ASTROTIGER_STACKTRACE_LIBRARY})
       add_test(NAME ReactingHydro.Split COMMAND nuclear_hydro_tests)
-      set_tests_properties(ReactingHydro.Split PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+      set_tests_properties(ReactingHydro.Split PROPERTIES ENVIRONMENT "APEX_DISABLE=1;ASTROTIGER_CUDA=0")
       add_test(NAME Problems.NuclearHydro COMMAND ${CMAKE_COMMAND}
         -Ddriver=$<TARGET_FILE:astrotiger> -Dnetwork=${ASTROTIGER_NUCLEAR_NETWORK}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_nuclear_hydro.cmake)
