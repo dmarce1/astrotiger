@@ -13,6 +13,9 @@ TEST(Options, HpxRoundTrip) {
         .configFile = "input.ini",
         .finalTime = 0.25,
         .listProblems = true};
+#ifdef ASTROTIGER_NUCLEAR
+    sent.burn = {.density = 2.e7, .temperature = 1.5e9, .fuel = "{{0.7,C-12},{0.3,O-16}}"};
+#endif
     sent.grid = {.boxLength = 2, .cellsPerAxis = 32, .order = 4};
     EXPECT_FALSE(sent.grid.omega.rotating());
     EXPECT_EQ(sent.grid.omega.clock, RotationClock::physical);
@@ -86,6 +89,11 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.run.configFile, sent.run.configFile);
     EXPECT_EQ(received.run.finalTime, sent.run.finalTime);
     EXPECT_EQ(received.run.listProblems, sent.run.listProblems);
+#ifdef ASTROTIGER_NUCLEAR
+    EXPECT_EQ(received.burn.density, sent.burn.density);
+    EXPECT_EQ(received.burn.temperature, sent.burn.temperature);
+    EXPECT_EQ(received.burn.fuel, sent.burn.fuel);
+#endif
     EXPECT_EQ(received.grid.boxLength, sent.grid.boxLength);
     EXPECT_EQ(received.grid.cellsPerAxis, sent.grid.cellsPerAxis);
     EXPECT_EQ(received.grid.order, sent.grid.order);

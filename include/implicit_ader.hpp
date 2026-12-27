@@ -1,5 +1,5 @@
-// Experimental two-endpoint Taylor ADER for linear transport with a local source.
-// See benchmark/implicit_ader/README.md for the equations and limitations.
+// Cell-local CK predictor. N time orders, N spatial Gauss points. The
+// production RK solvers do not use this experiment.
 #pragma once
 
 #include <array>
@@ -12,110 +12,181 @@
 
 namespace implicit_ader {
 
-// r = (t-t_n)/dt. A[k] denotes the r^k coefficient of -dt * div(flux).
-// Re-expand A(1-s) in powers of s at the end of the step. A term entering
-// through a time derivative of the source needs only degrees 0..N-2.
-constexpr int shiftFactor(int k, int j) {
-    return (j % 2 ? -1 : 1) * binco(k, j);
+// Re-expand the pure forward coefficient t^m in s=1-t. No source is
+// evaluated at the old endpoint.
+constexpr int shiftFactor(int m, int j) {
+    return (j % 2 ? -1 : 1) * binco(m, j);
 }
 
-// S(u) = -chi*u. Eliminate all the backward derivatives once per step.
-// The known parts of the endpoint equation accumulate into a single scalar
-// per spatial node, without retaining the time slices or forming a matrix.
-template <int N>
+// Linear flux F and stationary scattering -Z u/dt. Build the endpoint
+// and time-average maps once for the whole grid. D = dt d/dx is nilpotent
+// on this cell's degree N-1 polynomial, so only D^0,...,D^(N-1) occur.
+template <int N, typename State>
 class LinearDecay {
-    static_assert(N >= 1);
-    double z_;
-    double inverse_;
-    std::array<double, N - 1> weight_{};
+    static constexpr int fields = State::fieldCount();
+    using Vector = std::array<double, fields>;
+    using Matrix = std::array<Vector, fields>;
+    std::array<Matrix, N> endpoint_{}, mean_{};
+    Vector inverse_{};
 
-public:
-    using History = double;
-
-    explicit LinearDecay(double z)
-      : z_(z) {
-        if (!(z >= 0 && std::isfinite(z))) {
-            throw std::invalid_argument("Invalid relaxation depth");
+    static Vector flux(Vector const& v) {
+        State point;
+        for (int f = 0; f < fields; ++f) {
+            point[f] = v[f];
         }
-        // (j+1) v[j+1] = z*v[j] - A_end[j] in backward time.
-        // Propagate the weights of z*sum v[j]/(j+1) back through this recurrence.
-        double g = 0;
-        for (int j = N - 2; j >= 0; --j) {
-            g = z * (1.0 / (j + 2) + g) / (j + 1);
-            for (int k = j; k < N - 1; ++k) {
-                weight_[k] += shiftFactor(k, j) * g;
+        return point.flux(0);
+    }
+
+    // Homogeneous solution of (j+1) r[j+1] = z r[j], normalized
+    // to unit sum. Scale from the large end for optically thick cells.
+    using Coefficients = std::array<double, N + 1>;
+    static Coefficients weights(double z) {
+        Coefficients a{};
+        double sum = 1;
+        if (z <= N) {
+            a[0] = 1;
+            for (int j = 1; j <= N; ++j) {
+                a[j] = a[j - 1] * (z / j);
+                sum += a[j];
+            }
+        } else {
+            a[N] = 1;
+            for (int j = N; j > 0; --j) {
+                a[j - 1] = a[j] * (j / z);
+                sum += a[j - 1];
             }
         }
-        inverse_ = 1 / (1 + z * (1 + g));
+        for (auto& x : a) {
+            x /= sum;
+        }
+        return a;
     }
 
-    double forward(History& correction, int k, double u, double transport) const {
-        correction += weight_[k] * transport;
-        return -z_ * u;
+public:
+    explicit LinearDecay(double depth) {
+        if (!(depth >= 0 && std::isfinite(depth))) {
+            throw std::invalid_argument("Invalid relaxation depth");
+        }
+        auto const free = weights(0), damped = weights(depth);
+        inverse_.fill(damped[0]);
+        inverse_[State::kEnergyIndex] = 1;
+
+        for (int input = 0; input < fields; ++input) {
+            // W_m = (-F)^m/m! applied to a unit input. For each power of D,
+            // R(s) = V(s) - W_m (1-s)^m contains every source-dependent term.
+            Vector w{};
+            w[input] = 1;
+            std::array<Vector, N> previous{};
+            for (int m = 0; m < N; ++m) {
+                // (j+1) R_{m,j+1} = F R_{m-1,j} + Z V_{m,j}. Solve a
+                // particular recurrence in the direction with bounded growth.
+                std::array<Vector, N> transport;
+                for (int j = 0; j < N; ++j) {
+                    transport[j] = flux(previous[j]);
+                }
+                for (int f = 0; f < fields; ++f) {
+                    bool const energy = f == State::kEnergyIndex;
+                    double const z = energy ? 0 : depth;
+                    auto const& a = energy ? free : damped;
+                    Coefficients r{};
+                    double sum = 0;
+                    if (z <= N) {
+                        for (int j = 0; j < N; ++j) {
+                            double const v = r[j] + shiftFactor(m, j) * w[f];
+                            r[j + 1] = (transport[j][f] + z * v) / (j + 1);
+                            sum += r[j + 1];
+                        }
+                    } else {
+                        for (int j = N - 1; j >= 0; --j) {
+                            r[j] = ((j + 1) * r[j + 1] - transport[j][f]) / z -
+                                shiftFactor(m, j) * w[f];
+                            sum += r[j];
+                        }
+                    }
+                    // Add the homogeneous solution that makes R(1)=0.
+                    for (int j = 0; j <= N; ++j) {
+                        r[j] -= sum * a[j];
+                    }
+                    double mean = z <= N ? w[f] / (m + 1) : 0.;
+                    for (int j = 0; j < N; ++j) {
+                        previous[j][f] = r[j];
+                        // For large z, recover V from the recurrence to avoid
+                        // cancellation between the free wave and its correction.
+                        double const v = z <= N ? r[j] + shiftFactor(m, j) * w[f] :
+                                                  ((j + 1) * r[j + 1] - transport[j][f]) / z;
+                        if (j == 0) {
+                            endpoint_[m][f][input] = v;
+                        }
+                        mean += (z <= N ? r[j] : v) / (j + 1);
+                    }
+                    mean_[m][f][input] = mean;
+                }
+                if (m + 1 < N) {
+                    w = flux(w);
+                    for (auto& x : w) {
+                        x /= -(m + 1);
+                    }
+                }
+            }
+        }
     }
 
-    double solve(double rhs, History correction) const {
-        return (rhs + correction) * inverse_;
+    void predict(auto const& initial, double scale, auto& endpoint, auto& mean) const {
+        using DG = DgNodal<double, 1, N>;
+        for (int g = 0; g < fields; ++g) {
+            auto v = initial[g];
+            for (int m = 0; m < N; ++m) {
+                for (int f = 0; f < fields; ++f) {
+                    double const a = endpoint_[m][f][g], b = mean_[m][f][g];
+                    if (a == 0 && b == 0) {
+                        continue;
+                    }
+                    for (int i = 0; i < N; ++i) {
+                        endpoint[f][i] += a * v[i];
+                        mean[f][i] += b * v[i];
+                    }
+                }
+                if (m + 1 < N) {
+                    v = DG::strongDerivative(0, v);
+                    for (auto& x : v) {
+                        x *= scale;
+                    }
+                }
+            }
+        }
+    }
+
+    // Keep predictor gradients fixed during face correction. The undamped
+    // energy sees the entire lift, and drag sees the local source inverse.
+    double correct(int f, double local, double lift) const {
+        return local + inverse_[f] * lift;
     }
 };
 
-// One-dimensional Gauss DG. State must have a linear physical flux and
-// linear Riemann flux so that both commute with the time average. Only
-// component zero has a source. P1State stores its moments as (F, E).
-template <int N, typename State, typename Source = LinearDecay<N>>
+template <int N, typename State, typename Predictor = LinearDecay<N, State>>
 class Step {
     static_assert(N >= 1);
     static constexpr int fields = State::fieldCount();
     double scale_;
-    Source source_;
+    Predictor predictor_;
 
 public:
     using DG = DgNodal<double, 1, N>;
     using Cell = std::array<typename DG::Volume, fields>;
 
     struct Prediction {
-        Cell rhs;
-        std::array<typename Source::History, N> history{};
+        Cell local{};
         State left, right;
     };
 
-    Step(double dtOverDx, Source source)
+    Step(double dtOverDx, double depth)
       : scale_(2 * dtOverDx)
-      , source_(source) {}
+      , predictor_(depth) {}
 
-    // CK at the old endpoint. Coefficients already contain dt^k / k!.
-    // The strong derivative uses this cell alone, including in mixed terms.
     Prediction predict(Cell const& u) const {
         Prediction p;
-        p.rhs = u;
-        Cell q = u;
         Cell average{};
-        for (int k = 0; k < N; ++k) {
-            double const factor = 1.0 / (k + 1);
-            Cell flux;
-            for (int i = 0; i < N; ++i) {
-                State point;
-                for (int f = 0; f < fields; ++f) {
-                    point[f] = q[f][i];
-                    average[f][i] += factor * point[f];
-                }
-                auto const value = point.flux(0);
-                for (int f = 0; f < fields; ++f) {
-                    flux[f][i] = value[f];
-                }
-            }
-            for (int f = 0; f < fields; ++f) {
-                auto const gradient = DG::strongDerivative(0, flux[f]);
-                for (int i = 0; i < N; ++i) {
-                    double const a = -scale_ * gradient[i];
-                    p.rhs[f][i] += factor * a;
-                    if (k + 1 < N) {
-                        double const b = f == 0 ? source_.forward(p.history[i], k, q[f][i], a) : 0;
-                        q[f][i] = factor * (a + b);
-                    }
-                }
-            }
-        }
+        predictor_.predict(u, scale_, p.local, average);
         for (int f = 0; f < fields; ++f) {
             p.left[f] = DG::trace(0, average[f])[0];
             p.right[f] = DG::trace(1, average[f])[0];
@@ -123,14 +194,8 @@ public:
         return p;
     }
 
-    // With no face corrections this gives the cell-local time solution.
-    // In the conservative step the numerical flux enters before the solve.
     Cell endpoint(Prediction const& p) const {
-        Cell result = p.rhs;
-        for (int i = 0; i < N; ++i) {
-            result[0][i] = source_.solve(p.rhs[0][i], p.history[i]);
-        }
-        return result;
+        return p.local;
     }
 
     // Use constant scratch independent of the grid size. Defer the first
@@ -169,7 +234,7 @@ private:
         for (int f = 0; f < fields; ++f) {
             auto const lift = DG::lift(side, {scale * (numerical[f] - physical[f])});
             for (int i = 0; i < N; ++i) {
-                p.rhs[f][i] += lift[i];
+                p.local[f][i] = predictor_.correct(f, p.local[f][i], lift[i]);
             }
         }
     }

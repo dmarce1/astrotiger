@@ -11,10 +11,10 @@
 #include <limits>
 #include <memory>
 #include <numbers>
-#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -51,22 +51,46 @@ struct Slabs {
         };
         return {cut(site), cut(site + 1)};
     }
+
+    size_t owner(int i) const {
+        int const unit = n == 2 ? 1 : 2;
+        int const pair = (i & (n - 1)) / unit;
+        int const size = (n / unit) / active;
+        int const extra = (n / unit) % active;
+        int const split = extra * (size + 1);
+        return pair < split ? pair / (size + 1) : extra + (pair - split) / size;
+    }
 };
 
 struct Level {
     Slabs slabs;
     Range x;
     size_t plane;
-    std::vector<double> phi, storage;
-    Write rhs;
+    std::vector<double> phi, rhs;
 
-    Level(int n, int sites, int me, Write console)
+    Level(int n, int sites, int me)
       : slabs{n, sites}
       , x(slabs.range(me))
       , plane(size_t(n) * n)
       , phi(x.size() ? (x.size() + 2) * plane : 0)
-      , storage(console.empty() ? x.size() * plane : 0)
-      , rhs(console.empty() ? Write(storage) : console.first(x.size() * plane)) {}
+      , rhs(x.size() * plane) {}
+
+    int localPlane(int i, bool ghosts) const {
+        int const mask = slabs.n - 1;
+        int const offset = ((i & mask) - x.first) & mask;
+        if (offset < x.size()) {
+            return offset;
+        }
+        if (ghosts && x.size()) {
+            if (offset == mask) {
+                return -1;
+            }
+            if (offset == x.size()) {
+                return offset;
+            }
+        }
+        throw std::out_of_range("Poisson plane outside the local slab");
+    }
 
     // i is local, with ghost planes at -1 and x.size(). The two remaining
     // axes are contiguous periodic rows, including on the coarsest grid.
@@ -168,7 +192,7 @@ struct PeriodicPoisson::Impl {
     int const n, fixed;
     int const me = int(rank()), count = int(sites());
     double const h, constant;
-    std::vector<double> grid;    // Console input, then potential, in canonical cell order.
+    double background = 0;
     std::vector<Level> levels;
     std::vector<double> scratch;
     std::vector<Read> sends;
@@ -178,13 +202,14 @@ struct PeriodicPoisson::Impl {
     Impl(int width, double length, double gravitationalConstant, int cycles)
       : n(width), fixed(cycles), h(length / width), constant(gravitationalConstant), sends(count), receives(count) {
         if (fixed < 0 || width < 2 || !std::has_single_bit(unsigned(width)) ||
-            size_t(width) + 2 > grid.max_size() / width / width ||
+            size_t(width) + 2 > scratch.max_size() / width / width ||
             !(h > 0 && std::isfinite(length) && constant > 0 && std::isfinite(constant))) {
             throw std::invalid_argument("Invalid distributed periodic Poisson mesh");
         }
-        if (!me) {
-            grid.resize(size_t(n) * n * n);
-        }
+        // The local source must be available before the first solve.
+        // Reserve level handles so its span remains valid on allocation.
+        levels.reserve(std::bit_width(unsigned(n)));
+        levels.emplace_back(n, std::min(count, n == 2 ? 2 : n / 2), me);
     }
 
     // A uniform split on the coarse level gives every owner exactly
@@ -196,14 +221,12 @@ struct PeriodicPoisson::Impl {
 
     void allocate(int threshold) {
         size_t workspace = 0;
-        for (int m = n; m >= 2; m /= 2) {
-            int const active = m < n && m <= threshold ? 1 : std::min(count, m == 2 ? 2 : m / 2);
-            levels.emplace_back(m, active, me, m == n ? Write(grid) : Write{});
-            if (m < n) {
-                auto const &fine = levels[levels.size() - 2];
-                if (fine.x.size() && !aligned(fine, levels.back())) {
-                    workspace = std::max(workspace, (fine.x.size() / 2 + 2) * levels.back().plane);
-                }
+        for (int m = n / 2; m >= 2; m /= 2) {
+            int const active = m <= threshold ? 1 : std::min(count, m / 2);
+            levels.emplace_back(m, active, me);
+            auto const &fine = levels[levels.size() - 2];
+            if (fine.x.size() && !aligned(fine, levels.back())) {
+                workspace = std::max(workspace, (fine.x.size() / 2 + 2) * levels.back().plane);
             }
         }
         scratch.resize(workspace);
@@ -233,33 +256,6 @@ struct PeriodicPoisson::Impl {
             sends[peer] = {};
             receives[peer] = {};
         }
-    }
-
-    void scatterSource() {
-        auto &fine = levels.front();
-        if (!me) {
-            for (int peer = 1; peer < fine.slabs.active; ++peer) {
-                auto const x = fine.slabs.range(peer);
-                sends[peer] = Read(grid).subspan(x.first * fine.plane, x.size() * fine.plane);
-            }
-        } else {
-            receives[0] = fine.rhs;
-        }
-        transfer();
-    }
-
-    void gatherPotential() {
-        auto const &fine = levels.front();
-        if (!me) {
-            for (int peer = 0; peer < fine.slabs.active; ++peer) {
-                auto const x = fine.slabs.range(peer);
-                receives[peer] = Write(grid).subspan(x.first * fine.plane, x.size() * fine.plane);
-            }
-        }
-        if (fine.x.size()) {
-            sends[0] = Read(fine.phi).subspan(fine.plane, fine.rhs.size());
-        }
-        transfer();
     }
 
     // Pack only the parity updated by this pass. With two slab owners the
@@ -476,7 +472,7 @@ struct PeriodicPoisson::Impl {
         smooth(level, 2);
         auto &coarse = levels[depth + 1];
         bool const local = aligned(level, coarse);
-        auto const output = local ? coarse.rhs : Write(scratch);
+        auto const output = local ? Write(coarse.rhs) : Write(scratch);
         if (fixed) {
             restrictAdjoint(level, output);
         } else {
@@ -496,13 +492,87 @@ struct PeriodicPoisson::Impl {
         smooth(level, 2, fixed != 0);
     }
 
+    // Pass the running sum along contiguous slabs in global x order.
+    // Squared norms use double throughout. For means, send the normalized
+    // long double significand in exact double pieces and a separate exponent.
+    // The partial sum may exceed DBL_MAX even when the mean is representable.
+    template <typename T>
+    double ordered(auto const &fold) {
+        constexpr bool mean = std::is_same_v<T, long double>;
+        constexpr int digits = std::numeric_limits<double>::digits;
+        constexpr int parts = (std::numeric_limits<T>::digits + digits - 1) / digits;
+        std::array<double, mean ? parts + 1 : 1> wire{};
+        int const active = levels.front().slabs.active;
+        T sum = 0;
+        bool invalid = false;
+        for (int site = 0; site < active; ++site) {
+            if (me == site) {
+                if (site) {
+                    if constexpr (mean) {
+                        for (int p = 0; p < parts; ++p) {
+                            sum += wire[p];
+                        }
+                        sum = std::ldexp(sum, int(wire.back()));
+                    } else {
+                        sum = wire.front();
+                    }
+                }
+                sum = fold(sum);
+                if (!std::isfinite(sum)) {
+                    // Complete the same exchanges on all ranks before failing.
+                    invalid = true;
+                    sum = 0;
+                }
+            }
+            if (site + 1 == active) {
+                break;
+            }
+            if (me == site) {
+                if constexpr (mean) {
+                    int exponent;
+                    auto fraction = std::frexp(sum, &exponent);
+                    for (int p = 0; p < parts; ++p) {
+                        wire[p] = double(fraction);
+                        fraction -= wire[p];
+                    }
+                    wire.back() = exponent;
+                } else {
+                    wire.front() = sum;
+                }
+                sends[site + 1] = wire;
+            } else if (me == site + 1) {
+                receives[site] = wire;
+            }
+            transfer();
+        }
+        if constexpr (mean) {
+            sum /= levels.front().plane * n;
+        }
+        // Only the last active slab has the completed (possibly negative) sum.
+        double const result = me == active - 1 ? double(sum) : -std::numeric_limits<double>::infinity();
+        auto const all = maximum({result, double(invalid), 0, 0});
+        if (all[1] || !std::isfinite(all[0])) {
+            throw std::invalid_argument("Nonfinite distributed Poisson reduction");
+        }
+        return all[0];
+    }
+
+    double mean(Read values, double offset = 0.) {
+        return ordered<long double>([&](long double sum) {
+            for (double x : values) {
+                sum += x - offset;
+            }
+            return sum;
+        });
+    }
+
     // A sum of nonnegative terms can only grow. Until every slab is
     // below the tolerance, a maximum is sufficient to reject the cycle.
     // For a candidate endpoint pass just one running sum along the slabs,
     // so the accepted norm and cycle exactly reproduce the serial fold.
     double residual(double tolerance) {
         auto const &fine = levels.front();
-        double sum = fine.residual();
+        double const sum = fine.residual();
         auto const bound = maximum({sum, double(!std::isfinite(sum)), 0, 0});
         if (bound[1]) {
             throw std::runtime_error("Nonfinite distributed Poisson residual");
@@ -510,109 +580,106 @@ struct PeriodicPoisson::Impl {
         if (std::sqrt(bound[0]) > tolerance) {
             return std::sqrt(bound[0]);
         }
-        for (int site = 1; site < fine.slabs.active; ++site) {
-            if (me == site - 1) {
-                sends[site] = {&sum, 1};
-            } else if (me == site) {
-                receives[site - 1] = {&sum, 1};
-            }
-            transfer();
-            if (me == site) {
-                sum = fine.residual({}, sum);
-            }
-        }
-        return std::sqrt(maximum({sum, 0, 0, 0})[0]);
+        return std::sqrt(ordered<double>([&](double previous) {
+            return me ? fine.residual({}, previous) : sum;
+        }));
     }
 
-    // Preserve the serial two-pass removal of the periodic zero mode, and
-    // normalize the source before splitting it into disjoint slab slices.
+    // Center twice in the same order as the scalar periodic solver.
     double center(double &scale) {
-        double const background = double(std::accumulate(grid.begin(), grid.end(), 0.L) / grid.size());
-        long double sum = 0;
-        for (double rho : grid) {
-            sum += rho - background;
-        }
-        double const correction = double(sum / grid.size());
+        auto &rhs = levels.front().rhs;
+        background = mean(rhs);
+        double const correction = mean(rhs, background);
         double peak = 0;
-        for (double &rho : grid) {
+        for (double &rho : rhs) {
             rho = (rho - background) - correction;
             peak = std::max(peak, std::abs(rho));
         }
+        peak = maximum({peak, 0, 0, 0})[0];
         if (!std::isfinite(peak)) {
             throw std::invalid_argument("Nonfinite distributed Poisson source");
         }
         int exponent;
         std::frexp(peak, &exponent);
         scale = std::ldexp(-1., std::clamp(-exponent, -1022, 1023));
-        double norm2 = 0;
-        for (double &rho : grid) {
-            rho *= scale;
-            norm2 += rho * rho;
-        }
-        if (!std::isfinite(norm2)) {
-            throw std::invalid_argument("Nonfinite distributed Poisson source");
-        }
-        return std::sqrt(norm2);
+        return std::sqrt(ordered<double>([&](double sum) {
+            for (double &rho : rhs) {
+                rho *= scale;
+                sum += rho * rho;
+            }
+            return sum;
+        }));
     }
 
     void restore(double scale) {
-        double const mean = double(std::accumulate(grid.begin(), grid.end(), 0.L) / grid.size());
+        auto &fine = levels.front();
+        // The final sweep left both parity halos current. They receive
+        // the same gauge and unit conversion but do not enter the mean.
+        auto const offset = fine.x.size() ? fine.plane : 0;
+        double const gauge = mean(Read(fine.phi).subspan(offset, fine.rhs.size()));
         long double const units = -4 * std::numbers::pi_v<long double> * constant * h * h / scale;
         if (units >= std::numeric_limits<double>::min() && units <= std::numeric_limits<double>::max()) {
-            for (double &v : grid) {
-                v = (v - mean) * double(units);
+            for (double &v : fine.phi) {
+                v = (v - gauge) * double(units);
             }
         } else {
-            for (double &v : grid) {
-                v = double((v - mean) * units);
+            for (double &v : fine.phi) {
+                v = double((v - gauge) * units);
             }
         }
     }
 
-    double solve(Result &report) {
-        double scale = 0;
+    void prepareCoarse() {
         std::array<double, 4> control{};
         std::exception_ptr failure;
         if (!me) {
             try {
-                control[0] = center(scale);
-                if (levels.empty()) {
-                    control[1] = coarseWidth();
-                }
+                control[0] = coarseWidth();
             } catch (...) {
                 failure = std::current_exception();
-                control[2] = 1;
+                control[1] = 1;
             }
         }
         control = maximum(control);
-        if (control[2]) {
+        if (control[1]) {
             if (failure) {
                 std::rethrow_exception(failure);
             }
-            throw std::runtime_error("Failed to prepare the distributed Poisson source");
+            throw std::invalid_argument("Invalid distributed Poisson coarse width");
         }
-        double const norm = control[0];
+        try {
+            allocate(int(control[0]));
+        } catch (...) {
+            failure = std::current_exception();
+        }
+        if (maximum({double(bool(failure)), 0, 0, 0})[0]) {
+            levels.erase(levels.begin() + 1, levels.end());
+            if (failure) {
+                std::rethrow_exception(failure);
+            }
+            throw std::runtime_error("A peer failed to allocate a Poisson slab");
+        }
+    }
+
+    double solve(Result &report) {
+        packets = bytes = 0;
+        auto &fine = levels.front();
+        auto const account = [&] {
+            report.poissonBytes += bytes;
+            report.gravityBytes += bytes;
+            report.poissonPackets += packets;
+            report.gravityPackets += packets;
+        };
+        double scale;
+        double const norm = center(scale);
+        std::fill(fine.phi.begin(), fine.phi.end(), 0.);
         if (norm == 0) {
-            std::fill(grid.begin(), grid.end(), 0.);
+            account();
             return 0;
         }
-        if (levels.empty()) {
-            try {
-                allocate(int(control[1]));
-            } catch (...) {
-                failure = std::current_exception();
-            }
-            if (maximum({double(bool(failure)), 0, 0, 0})[0]) {
-                if (failure) {
-                    std::rethrow_exception(failure);
-                }
-                throw std::runtime_error("A peer failed to allocate a Poisson slab");
-            }
+        if (n > 2 && levels.size() == 1) {
+            prepareCoarse();
         }
-        packets = bytes = 0;
-        scatterSource();
-        auto &fine = levels.front();
-        std::fill(fine.phi.begin(), fine.phi.end(), 0.);
         double const tolerance = 1.e-11 * norm;
         for (int step = 1; step <= (fixed ? fixed : 50); ++step) {
             cycle(0);
@@ -621,14 +688,8 @@ struct PeriodicPoisson::Impl {
             }
             double const error = residual(tolerance);
             if (error <= tolerance) {
-                gatherPotential();
-                if (!me) {
-                    restore(scale);
-                }
-                report.poissonBytes += bytes;
-                report.gravityBytes += bytes;
-                report.poissonPackets += packets;
-                report.gravityPackets += packets;
+                restore(scale);
+                account();
                 report.poissonCells += fine.rhs.size();
                 report.poissonCycles += step;
                 return error / norm;
@@ -643,29 +704,49 @@ PeriodicPoisson::PeriodicPoisson(int width, double length, double constant, int 
 
 PeriodicPoisson::~PeriodicPoisson() = default;
 
+int PeriodicPoisson::firstPlane() const {
+    return impl_->levels.front().x.first;
+}
+
+int PeriodicPoisson::planeCount() const {
+    return impl_->levels.front().x.size();
+}
+
+size_t PeriodicPoisson::owner(int i) const {
+    return impl_->levels.front().slabs.owner(i);
+}
+
 std::span<double> PeriodicPoisson::scalarSource() {
-    return impl_->grid;
+    return impl_->levels.front().rhs;
 }
 
 double PeriodicPoisson::solve(Result &traffic) {
     return impl_->solve(traffic);
 }
 
+double PeriodicPoisson::background() const {
+    return impl_->background;
+}
+
 std::span<double const> PeriodicPoisson::potentialRow(int i, int j) const {
-    size_t const n = impl_->n;
-    return Read(impl_->grid).subspan((i * n + j) * n, n);
+    auto const &fine = impl_->levels.front();
+    return Read(fine.phi).subspan(fine.at(fine.localPlane(i, true), j, 0), impl_->n);
 }
 
 double PeriodicPoisson::potential(int i, int j, int k) const {
-    int const mask = impl_->n - 1;
-    return potentialRow(i & mask, j & mask)[k & mask];
+    return potentialRow(i, j)[k & (impl_->n - 1)];
 }
 
 std::array<double, 3> PeriodicPoisson::acceleration(int i, int j, int k) const {
+    auto const &fine = impl_->levels.front();
+    int const x = fine.localPlane(i, false);
+    int const y = j & (impl_->n - 1), z = k & (impl_->n - 1);
+    size_t const p = fine.at(x, y, z);
+    auto const &v = fine.phi;
     double const factor = 0.5 / impl_->h;
-    return {(potential(i - 1, j, k) - potential(i + 1, j, k)) * factor,
-        (potential(i, j - 1, k) - potential(i, j + 1, k)) * factor,
-        (potential(i, j, k - 1) - potential(i, j, k + 1)) * factor};
+    return {(v[p - fine.plane] - v[p + fine.plane]) * factor,
+        (v[fine.at(x, y - 1, z)] - v[fine.at(x, y + 1, z)]) * factor,
+        (v[fine.at(x, y, z - 1)] - v[fine.at(x, y, z + 1)]) * factor};
 }
 
 }    // namespace amr::distributed
