@@ -26,6 +26,7 @@
 #endif
 #include "options.hpp"
 #include "problems.hpp"
+#include "scf_options.hpp"
 
 static void setOptions(Options const& opts);
 
@@ -176,7 +177,7 @@ bool processOptions(int argc, char* argv[]) {
         ("run.mode", po::value(&opts.run.mode),
             "hydro (newtonian, srhd), MMS (hydro, radiation, coupled) or "
             "gravity (multipole, james, periodic, driven), dark matter (sphere, wave, 2lpt) or "
-            "a benchmark variant (see benchmark/)")
+            "SCF (single, binary), or a benchmark variant (see benchmark/)")
         ("run.finalTime", po::value(&opts.run.finalTime), "override the problem end time");
 
 #ifdef ASTROTIGER_NUCLEAR
@@ -232,6 +233,7 @@ bool processOptions(int argc, char* argv[]) {
         ("initial.totalMass", withDefault(opts.initial.totalMass), "total mass in code units")
         ("initial.particleCount", withDefault(opts.initial.particleCount), "number of particles");
 
+    addScfOptions(grid, opts.scf);
     auto& bg = opts.lpt.background;
     grid.add_options()
         ("lpt.hubble", withDefault(bg.hubble), "H0 / (100 km/s/Mpc) for dark matter 2lpt")
@@ -448,6 +450,7 @@ bool processOptions(int argc, char* argv[]) {
         }
     }
     po::notify(values);
+    checkScfOptions(values, opts.run.problem, opts.run.mode, opts.scf.contact);
     if (opts.run.problem == "mcfld") {
         bool const sphere = opts.run.mode == "sphere";
         if (opts.amr.levels) {

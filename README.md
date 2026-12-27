@@ -421,6 +421,11 @@ each request once, before the numerical loop.
 
 ### Newtonian gravity
 
+Use [stellar SCF](SCF.md) to build a single star or synchronized binary
+with polytropic or bipolytropic structure. For example,
+`./build/astrotiger --run.problem=scf --run.mode=binary --scf.contact=0.25`
+constructs a binary with a common envelope and writes `scf_binary.csv`.
+
 `--run.problem=gravity` defaults to 3D multigrid on a uniform cube with
 isolated multipole boundaries and a second-order stencil. Select the fast
 multipole method (FMM) with `--gravity.solver=fmm`. Both solvers accept

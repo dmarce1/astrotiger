@@ -1,0 +1,84 @@
+#pragma once
+
+#include <array>
+#include <vector>
+
+#include "gravity.hpp"
+
+namespace scf {
+
+struct Star {
+    double index = 1.5;        // Envelope or single polytropic index.
+    double coreIndex = 0;      // Zero selects a simple polytrope.
+    double interface = 0.5;    // Interface enthalpy / central enthalpy.
+    double densityJump = 1;    // Core / envelope density at equal pressure.
+    double fill = 0.95;        // Fraction of central potential depth to L1.
+};
+
+struct Parameters {
+    std::array<Star, 2> star{};
+    double size = 0.32;      // Equatorial radius or initial separation in box lengths.
+    double axisRatio = 1;    // Polar / equatorial radius for a single star.
+    double massRatio = 1;    // Secondary / primary for a binary.
+    double contact = 0;      // Zero uses independent fills, positive shares the envelope.
+    double relaxation = 0.6;
+    double tolerance = 1.e-5;    // Relative unrelaxed mass defect.
+    int maxIterations = 400;
+    bool binary = false;
+
+    void serialize(auto& ar, unsigned) {
+        for (auto& s : star)
+            ar & s.index & s.coreIndex & s.interface & s.densityJump & s.fill;
+        ar & size & axisRatio & massRatio & contact & relaxation & tolerance & maxIterations &
+            binary;
+    }
+};
+
+// The enthalpy origin is the free surface, also on the core branch.
+// In the envelope rho = A H^n and K = A^(-1/n)/(n+1).
+struct Structure {
+    double index = 0, coreIndex = 0, amplitude = 0;
+    double interfaceH = 0, envelopeDensity = 0, coreDensity = 0, coreH = 0;
+
+    static Structure make(Star const& star, double centralH, double amplitude);
+    double density(double h) const;
+    double enthalpy(double rho) const;
+    double pressure(double rho) const;
+    bool core(double rho) const {
+        return coreIndex > 0 && rho > envelopeDensity;
+    }
+};
+
+struct Component {
+    Structure eos;
+    double mass = 0, coreMass = 0, center = 0, constant = 0;
+};
+
+struct Saddle {
+    double x = 0, potential = 0;
+};
+
+struct Model {
+    // Cell centers are (i + 1/2 - width/2) * spacing on each axis.
+    // Box order, k contiguous. No ghosts or atmospheric floor.
+    int width = 0, iterations = 0;
+    double spacing = 0, axis = 0, omega = 0;
+    double defect = 0, virialError = 0, kinetic = 0, binding = 0, pressureIntegral = 0;
+    std::array<Component, 2> star{};
+    Saddle l1, l2, l3;    // Between stars, right outer saddle, left outer saddle.
+    std::vector<double> density;
+
+    int component(int i) const {
+        return star[1].mass > 0 && (i + 0.5 - width / 2) * spacing > l1.x;
+    }
+    std::array<double, 3> velocity(double x, double y) const {
+        return {-omega * y, omega * (x - axis), 0};
+    }
+};
+
+// Uniform, isolated, synchronously rotating Euler-Poisson equilibrium.
+// Throws on invalid data, unresolved geometry or failure to converge.
+Model solve(int width, double length, double totalMass, Parameters const& parameters = {},
+    gravity::Options gravity = {.order = 4});
+
+}    // namespace scf

@@ -97,6 +97,7 @@ set(astrotiger_src
   src/amr_launch.cpp
   src/mhd_run.cpp
   src/gravity_run.cpp
+  src/scf_run.cpp
   src/grrad_problem.cpp
   src/dark_matter_run.cpp
   src/dark_matter_distributed.cpp
@@ -510,6 +511,7 @@ function(gravity_target target)
 endfunction()
 
 gravity_target(gravity)
+target_sources(gravity PRIVATE src/scf.cpp)
 add_library(fld STATIC src/fld.cpp)
 target_include_directories(fld PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_compile_options(fld PRIVATE ${CXX_FLAGS}
@@ -964,6 +966,10 @@ if(BUILD_TESTING)
     --gravity.darkMatter=true --initial.particleCount=0)
   set_tests_properties(Problems.DarkMatterPlanar Problems.DarkMatterGasExpanding
     Problems.DarkMatterGasEmpty PROPERTIES WILL_FAIL TRUE)
+  problem_test(ScfSingle --run.problem=scf --scf.primary.coreIndex=3 --scf.axisRatio=0.85)
+  problem_test(ScfContact --run.problem=scf --run.mode=binary --scf.contact=0.25)
+  problem_test(ScfBadContact --run.problem=scf --scf.contact=0.25)
+  set_tests_properties(Problems.ScfBadContact PROPERTIES WILL_FAIL TRUE)
   problem_test(Gravity --run.problem=gravity --grid.cellsPerAxis=16 --gravity.multipoleDegree=6
     --initial.totalMass=0.01 --grid.boxLength=2)
   problem_test(GravityPeriodic --run.problem=gravity --run.mode=periodic --grid.order=4
@@ -1620,6 +1626,12 @@ if(BUILD_TESTING)
   target_compile_options(dark_matter_tests PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   gtest_discover_tests(dark_matter_tests)
+
+  add_executable(scf_tests tests/test_scf.cpp)
+  target_link_libraries(scf_tests PRIVATE gravity GTest::gtest_main)
+  target_compile_options(scf_tests PRIVATE
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+  gtest_discover_tests(scf_tests)
 
   add_executable(gravity_tests tests/test_gravity.cpp tests/test_gravity_fmm.cpp tests/test_hermite.cpp
     tests/test_gravity_density.cpp tests/test_hermite_multipole.cpp tests/test_literature_gravity.cpp)
