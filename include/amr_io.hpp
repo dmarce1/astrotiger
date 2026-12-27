@@ -232,6 +232,10 @@ void output(
         publish(visualization::kMolecularWeightName, DB_QUADVAR, DBPutMultivar);
         if (getOptions().hydro.sahaH2)
             publish(visualization::kH2FractionName, DB_QUADVAR, DBPutMultivar);
+        if (getOptions().hydro.sahaDeuterium) {
+            publish(visualization::kHDFractionName, DB_QUADVAR, DBPutMultivar);
+            publish(visualization::kD2FractionName, DB_QUADVAR, DBPutMultivar);
+        }
     }
     check(DBClose(file.release()));
     pending.publish(filename);

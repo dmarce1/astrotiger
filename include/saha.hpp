@@ -20,7 +20,8 @@ struct SahaState {
     Quantity energy;
     double entropy;
     double freeCharge;    // Net free electrons per nucleus
-    double h2Fraction;    // Fraction of H nuclei bound in H2, zero without H
+    // Fractions of all hydrogen isotope nuclei in each molecule.
+    double h2Fraction, hdFraction, d2Fraction;
     double molecularWeight;    // Mass per heavy particle or free electron, u
     double eta;           // Kinetic electron chemical potential / kT
     double ionizationEnergy;
@@ -32,14 +33,16 @@ struct SahaState {
 // The nuclear means stay fixed during differentiation at this point.
 struct SahaMixture {
     double abar, zbar;
-    bool sahaH2;
+    bool sahaH2, sahaDeuterium;
     std::span<Options::Hydro::Nucleus const> fixed;
     std::span<chemistry::IonAbundance const> local;
 
     SahaMixture(Options::Hydro const& h)
-      : abar(h.abar), zbar(h.zbar), sahaH2(h.sahaH2), fixed(h.sahaMixture) {}
-    SahaMixture(chemistry::Plasma<double> plasma, bool molecules = false)
-      : abar(plasma.abar), zbar(plasma.zbar), sahaH2(molecules), local(plasma.elements) {}
+      : abar(h.abar), zbar(h.zbar), sahaH2(h.sahaH2), sahaDeuterium(h.sahaDeuterium),
+        fixed(h.sahaMixture) {}
+    SahaMixture(chemistry::Plasma<double> plasma, bool molecules = false, bool isotopes = false)
+      : abar(plasma.abar), zbar(plasma.zbar), sahaH2(molecules), sahaDeuterium(isotopes),
+        local(plasma.elements) {}
 };
 
 bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, double rho,

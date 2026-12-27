@@ -219,8 +219,15 @@ MultigroupExchange<rank>::MultigroupExchange(
             mode != Compton::full)) {
         throw std::invalid_argument("Pair spectra require full Comptonization and a valid cutoff");
     }
-    if ((model.excitedPositronium || model.photoionization) && !model.positronium) {
-        throw std::invalid_argument("Excitation and photoionization require positronium");
+    if (model.higherPositronium && !model.excitedPositronium) {
+        throw std::invalid_argument("The n=3 cascade requires excited positronium");
+    }
+    if (model.anisotropicLeptons && (!model.anisotropicThreePhoton || model.gammas.empty())) {
+        throw std::invalid_argument("Directional leptons require kinetic directional absorption");
+    }
+    if ((model.excitedPositronium || model.photoionization || model.relativisticPositronium) &&
+        !model.positronium) {
+        throw std::invalid_argument("Positronium processes require bound populations");
     }
     if (model.anisotropicThreePhoton && !model.inverseThreePhoton) {
         throw std::invalid_argument("Directional three-photon absorption requires inverse rates");
@@ -341,10 +348,12 @@ void MultigroupExchange<rank>::updateTransport(
         for (std::size_t k = 0; k < kinetic.size(); ++k) {
             total += kinetic[k] * kernel_.shell[k * n + i];
         }
-        for (std::size_t k = 0; k < atoms.size(); k += 2) {
+        for (std::size_t k = 0; k < atoms.size(); ++k) {
             using namespace angular::pairs::ps;
-            total += groups_[i].scattering * (atoms[k] + atoms[k + 1]) *
-                photoCrossSection(static_cast<Level>(k / 2), thermal_[i].photon / rest);
+            if (atoms[k] != 0) {
+                total += groups_[i].scattering * atoms[k] *
+                    photoCrossSection(channel(k, model_.relativisticPositronium), thermal_[i].photon / rest);
+            }
         }
         kernel_.bins[i].transport = total;
     }
