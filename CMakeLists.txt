@@ -113,6 +113,8 @@ set(astrotiger_src
   src/volume_radiation.cpp
   src/periodic_radiation.cpp
   src/amr_radiation_launch.cpp
+  src/amr_radiation_hydro.cpp
+  src/amr_radiation_hydro_run.cpp
   src/marshak.cpp
   src/m2_closure.cpp
   src/m3_closure.cpp
@@ -1030,6 +1032,14 @@ if(BUILD_TESTING)
     "material_left=3[.][0-9]+ material_right=1e-12")
   problem_test(DiffusionM4 --run.problem=gaussian_diffusion_m4 --grid.cellsPerAxis=8 --radiation.clightRsla=2)
   problem_test(StreamingM4 --run.problem=streaming_wave_m4)
+  problem_test(AmrCoupledFineGas --run.problem=radiation_hydro_3d --grid.cellsPerAxis=4
+    --amr.levels=1 --amr.radiationLevels=0 --run.finalTime=0.001)
+  problem_test(AmrCoupledFineLight --run.problem=radiation_hydro_3d --grid.cellsPerAxis=4
+    --amr.radiationLevels=1 --amr.radiationThreshold=0.01 --amr.subcycle=true
+    --hydro.integrator=ader --run.finalTime=0.001)
+  problem_test(AmrCoupledBadWidth --run.problem=radiation_hydro_3d --grid.cellsPerAxis=8
+    --amr.radiationCellsPerAxis=12)
+  set_tests_properties(Problems.AmrCoupledBadWidth PROPERTIES WILL_FAIL TRUE)
   problem_test(AmrFrontM4 --run.problem=streaming_front_m4 --grid.cellsPerAxis=8
     --amr.levels=1 --amr.subcycle=true --run.finalTime=.15)
   foreach(method m1 m2 m3 m4)
@@ -1337,6 +1347,8 @@ if(BUILD_TESTING)
   add_executable(astrotiger_tests
     tests/test_amr_gravity.cpp
     tests/test_amr_radiation.cpp
+    tests/test_amr_radiation_hydro.cpp
+    src/amr_radiation_hydro.cpp
     tests/test_amr_parallel.cpp
     tests/test_amr_hydro.cpp
     tests/test_euler_moments.cpp

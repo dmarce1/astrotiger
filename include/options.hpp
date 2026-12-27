@@ -102,6 +102,10 @@ struct Options {
         int blockSize = 4;
         int levels = 0;
         double threshold = 0.08;
+        // Unspecified radiation settings inherit the corresponding gas setting.
+        int radiationCellsPerAxis = 0;
+        int radiationLevels = -1;
+        double radiationThreshold = 0;
         int regridInterval = 4;
         bool subcycle = false;
         bool parallel = true;
@@ -232,6 +236,7 @@ struct Options {
         ar & scale.omegaMatter & scale.omegaCurvature & scale.omegaLambda & scale.contracting;
         ar & initial.totalMass & initial.particleCount;
         ar & amr.layout & amr.blockSize & amr.levels & amr.threshold;
+        ar & amr.radiationCellsPerAxis & amr.radiationLevels & amr.radiationThreshold;
         ar & amr.regridInterval & amr.subcycle & amr.parallel & amr.distributed & amr.batchCycles;
         ar & amr.partition;
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;

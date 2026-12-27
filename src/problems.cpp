@@ -211,6 +211,8 @@ namespace {
         RADIATION_TRIPLET("radiative_acoustic", 7.5, 64, "radiation-modified sound wave"),
         RADIATION_TRIPLET("dusty_shell", 0.125, 96, "radiation-driven shell (sound crossings)"),
 #undef RADIATION_TRIPLET
+        {"radiation_hydro_3d", 0.025, {8, kHydro.order}, runRadiationHydro,
+            "periodic Euler and M1 on independent AMR meshes"},
         {"radiation_front", 0.15, kSlab, runFront, "periodic M1 streaming front"},
         {"marshak", 1, kSlab, runMarshak, "boundary-driven M1 radiation and stationary material"},
         {"marshak_m2", 1, kSlab, runMarshakM2, "boundary-driven M2 radiation and stationary material"},
@@ -339,7 +341,8 @@ void run(Options const& options) {
         name == "mhd_rotor_3d" || name == "mhd_blast_3d" || name == "mhd_blast_axis_3d" ||
         name == "current_sheet_3d" || name == "orszag_tang_3d";
     bool const patchMHD = isMHD(name) && !mhdTube && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
-    bool const adaptive = patchMHD || volume || options.amr.levels > 0 ||
+    bool const coupled = name == "radiation_hydro_3d";
+    bool const adaptive = coupled || patchMHD || volume || options.amr.levels > 0 ||
         options.amr.layout == "octree";
     bool const relativisticGas = name.starts_with("grhd_") || name.starts_with("grmhd_");
     bool const spacetime = name == "gauge_wave" || relativisticGas;
@@ -375,6 +378,11 @@ void run(Options const& options) {
         if ((!volume && !(adaptive && gravityProblem)) || options.hydro.eos != "ideal" ||
             options.grid.omega.rotating() || !options.run.mode.empty()) {
             throw std::invalid_argument("AMR gravity requires stationary 3D ideal gas hydro");
+        }
+    } else if (coupled) {
+        if (options.grid.boxLength != 1 || options.hydro.eos != "ideal" ||
+            !options.run.mode.empty() || options.reacting() || options.radiation.grouped()) {
+            throw std::invalid_argument("Independent AMR requires gray M1 and ideal gas on the unit cube");
         }
     } else if (adaptive && radiation) {
         if (ader || !options.run.mode.empty() ||

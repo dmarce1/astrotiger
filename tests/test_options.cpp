@@ -30,6 +30,9 @@ TEST(Options, HpxRoundTrip) {
     sent.initial = {.totalMass = 3, .particleCount = 256};
     sent.amr = {.layout = "octree", .blockSize = 8, .levels = 2, .threshold = 0.2, .regridInterval = 3, .subcycle = true};
     sent.amr.partition = AmrPartition::domain;
+    sent.amr.radiationCellsPerAxis = 16;
+    sent.amr.radiationLevels = 1;
+    sent.amr.radiationThreshold = 0.04;
     sent.hydro.integrator = "ader";
     sent.hydro.eos = "helmholtz";
     sent.hydro.sahaMixture = {{0.75, 1, 1}, {0.25, 4, 2}};
@@ -129,6 +132,9 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.amr.blockSize, sent.amr.blockSize);
     EXPECT_EQ(received.amr.levels, sent.amr.levels);
     EXPECT_EQ(received.amr.threshold, sent.amr.threshold);
+    EXPECT_EQ(received.amr.radiationCellsPerAxis, sent.amr.radiationCellsPerAxis);
+    EXPECT_EQ(received.amr.radiationLevels, sent.amr.radiationLevels);
+    EXPECT_EQ(received.amr.radiationThreshold, sent.amr.radiationThreshold);
     EXPECT_EQ(received.amr.regridInterval, sent.amr.regridInterval);
     EXPECT_EQ(received.amr.subcycle, sent.amr.subcycle);
     EXPECT_EQ(received.amr.partition, sent.amr.partition);
