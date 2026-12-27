@@ -11,6 +11,8 @@ the CMake search path.
 The manufactured solution study and James gravity boundaries use FFTW3
 via pkg-config. James is enabled by default when FFTW3 is found. Configure
 with `-DOCTOII_BUILD_MMS=OFF -DOCTOII_JAMES=OFF` to omit both.
+The gravity library includes the local FFT solver whenever the FFTW3
+target is available, including builds using the FFTW shipped with hpxfft.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -446,9 +448,10 @@ constructs a binary with a common envelope and writes `scf_binary.csv`.
 
 `--run.problem=gravity` defaults to 3D multigrid on a uniform cube with
 isolated multipole boundaries and a second-order stencil. Select the fast
-multipole method (FMM) with `--gravity.solver=fmm`. Both solvers accept
+multipole method with `--gravity.solver=fmm` or Fourier gravity with
+`--gravity.solver=fft`. All three solvers accept
 `--run.mode=multipole`, `james` or `periodic` and `--grid.order=2` or `4`.
-For a square mesh add `--gravity.dimensions=2` to an FMM run.
+For a square mesh add `--gravity.dimensions=2` to an FMM or FFT run.
 
 ```sh
 ./build/octoII --run.problem=gravity --run.mode=multipole --gravity.multipoleDegree=8 --grid.order=4 --grid.cellsPerAxis=64
@@ -456,6 +459,8 @@ For a square mesh add `--gravity.dimensions=2` to an FMM run.
 ./build/octoII --run.problem=gravity --run.mode=periodic --grid.order=2 --grid.cellsPerAxis=64
 ./build/octoII --run.problem=gravity --gravity.solver=fmm --run.mode=periodic --grid.order=4
 ./build/octoII --run.problem=gravity --gravity.solver=fmm --gravity.dimensions=2 --run.mode=james
+./build/octoII --run.problem=gravity --gravity.solver=fft --run.mode=periodic --grid.order=6 --grid.cellsPerAxis=64
+./build/octoII --run.problem=gravity --gravity.solver=fft --gravity.dimensions=2 --run.mode=multipole --grid.order=4
 ```
 
 The driver uses `--grid.boxLength` for box length and `--initial.totalMass` for the mass
@@ -466,6 +471,24 @@ cosine wave on a uniform background. Both print whole-domain relative L2
 errors in potential and acceleration. Multigrid also prints its residuals.
 `--output.enabled=false` skips the cell-centered `gravity_<mode>.csv` with
 columns `x,y,z,rho,phi,gx,gy,gz` (omit `z,gz` in 2D).
+
+#### Fourier gravity
+
+Select `gravity::Method::fft` in the [solver API](include/gravity.hpp).
+The [CPU FFT solver](src/gravity_fft.cpp) inverts the continuum Laplacian
+on periodic meshes, removing the density mean and setting the potential
+zero mode to zero. Both isolated labels use a zero-padded convolution
+with the free-space Green's function. This keeps the net mass and the
+2D reference potential at one box length. The solver caches its FFTW
+plans and isolated kernel, so reuse the solver for repeated solves.
+
+`grid.order` selects the centered gradient. FFT also accepts order 6
+with at least eight cells per axis. Use 2D for the static driver or the
+scalar API. The 3D option works on a single locality, including local
+AMR and dark matter. Restart with the same solver. Distributed gravity,
+fixed V-cycles and Hermite derivatives still require multigrid.
+See [the method and MrCharlie comparison](benchmark/gravity_compare/fft/README.md)
+for accuracy, memory use and the separate cost of kernel setup.
 
 #### Fast multipole gravity
 
@@ -766,6 +789,13 @@ The input length is comoving in Mpc. The coupled solver holds the epoch
 fixed and evolves physical positions and peculiar velocities in a periodic
 box of side `a × grid.boxLength` (2 Mpc here). Elapsed time is in Mpc/c.
 See the [mass split and thermal initialization](BOLTZMANN.md#gas-and-dark-matter).
+Distributed starts deposit the gas on x slabs without gathering the
+particle lattice on locality zero. The console assembles the gas mesh.
+The startup counters report local and remote lattice counts, remote gas
+cells and logical deposition traffic, excluding the FFT. After evolution
+`console_owned_particles` counts the particles on the console's patches
+and `console_io_peak` gives the largest particle I/O block in rows.
+
 For a restart, keep the box, initial scale and mesh settings, add
 `--checkpoint.restart=cosmology_3d_gravity_dm.1.chk.h5` and increase
 `--run.finalTime`. The joint checkpoint supplies both states and the AMR
@@ -1424,8 +1454,9 @@ for fluxes, the CFL bound, diagnostic definitions and reference runs.
 ### Radiation profiles
 
 For [implicit gray or multigroup flux-limited diffusion](FLD.md) on a
-uniform 3D cube, run `./build/octoII --run.problem=radiation_fld`.
-Use `--radiation.groupEdges=2,5` for three bands.
+periodic 3D cube, run `./build/octoII --run.problem=radiation_fld`.
+Use `--radiation.groupEdges=2,5` for three bands. Add `--amr.levels=1`
+to refine and `--amr.distributed=true` on multiple HPX localities.
 
 For the [OctoTiger benchmarks](benchmark/radiation_campaign.md), append
 `_m1`, `_m2` or `_m3` to the problem name, for example
@@ -2007,7 +2038,7 @@ the divergent zero-speed capture rate.
 
 Each capture emits one photon with two-body recoil and Doppler broadening.
 The atom joins the fluid at rest in its local frame and transfers its
-remaining kinetic energy to the gas. Its mass is `(2 − α²/4) mₑ`.
+remaining kinetic energy to the gas. Its default ground-state mass is `(2 − α²/4) mₑ`.
 The [vacuum lifetimes](https://arxiv.org/pdf/1503.05755#page=2) of 125 ps
 and 142.05 ns run in proper time even with zero scattering opacity. The
 singlet emits two line photons. The triplet emits three photons with the
@@ -2024,7 +2055,7 @@ Ore–Powell spectrum, independently of the free-pair soft cutoff.
   append the four abundances in that order. The 2S and 2P levels bind
   at about 1.70 eV and contribute their actual masses to the gas.
   Dipole capture populates each orbital with a 1:3 spin ratio.
-  The 2S annihilation lifetimes are eight times the 1S lifetimes.
+  The default 2S annihilation lifetimes are eight times the 1S lifetimes.
   Each 2P atom cascades to the same-spin 1S state in 3.19 ns on average
   and emits one photon near 5.10 eV, including recoil.
   See [Cassidy, Table 2](https://link.springer.com/content/pdf/10.1140/epjd/e2018-80721-y.pdf#page=7).
@@ -2039,7 +2070,7 @@ Ore–Powell spectrum, independently of the free-pair soft cutoff.
   The hydrogenic electric dipole cascades conserve spin. Both 3S and
   3D feed 2P. The 3P state decays to 1S or to 2S, with an 11.83%
   branch to 2S ([AEgIS](https://arxiv.org/pdf/1802.07012#page=3)).
-  Direct 3S annihilation competes with the cascade at 1/27 of the
+  By default, 3S annihilation competes with the cascade at 1/27 of the
   corresponding ground-state rate. We neglect P and D annihilation.
 * `--radiation.photoionization=true` (C++ `PairModel::photoionization`
   with `positronium`) ionizes any tracked level. One lab photon is lost
@@ -2052,7 +2083,7 @@ Ore–Powell spectrum, independently of the free-pair soft cutoff.
   `--radiation.gasTemperature=40000 --radiation.groupEdges=1.5` have
   representatives near 2.59 and 7.76 eV, respectively.
 
-Capture and ionization use the Coulomb radial integrals in
+By default, capture and ionization use the Coulomb radial integrals in
 [Biondini et al., Appendices A and B](https://arxiv.org/pdf/2304.00113#page=49)
 with reduced mass mₑ/2. Capture sums over magnetic substates, while
 ionization averages over them. The angular dependence uses the
@@ -2070,13 +2101,20 @@ The polar distribution resolves the spin-projected tree diagrams
 and is normalized to the integrated rate. The continuum leptons have
 relativistic kinematics. The [bound-state projector](src/ps_projection.hpp)
 uses the finite mass and the full relative momentum dependence of the spinors
-and propagators. The spectrum, radial normalization and low-energy continuum
-use the Coulomb model.
+and propagators.
 
-The matching prescription multiplies the Coulomb rate at relative
-momentum q by the hard result for each orbital and spin divided by its shared small-q,
-weak-Coulomb limit. For S states in units of c σ_T the latter is
-`q v_M σ_i = g_i α⁴/(n q)³` for spin multiplicity gᵢ = 1 or 3.
+The [radial solver](src/ps_radial.hpp) uses an equal-mass relativistic
+vector Coulomb equation for 1S, 2S, 2P, 3S, 3P and 3D. Its bound and
+scattering wavefunctions set the threshold rates and angular distributions.
+The same masses enter recoil, energy recovery, ionization edges and
+radiative cascades. Excited S lifetimes use relative contact probabilities.
+Both spin channels use the central potential. Triplet tensor forces and
+hyperfine splittings are omitted.
+
+The [matching prescription](docs/positronium.md#matching-and-inverse-reaction)
+combines the dipole and hard differential rates as the COM photon energy
+rises from one to four times the binding momentum in electron units.
+The hard contribution includes the leading Coulomb correction.
 For 2P, 3P and 3D, independent spin-projected tree amplitudes determine
 the integrated rates and photon directions. In the zero-binding limit,
 the P rates agree with
@@ -2187,8 +2225,11 @@ photoionization and optional three-photon absorption inject directional
 moments. With transport the last channel automatically selects differential
 absorption. Its angular integration can be expensive for broad spectra.
 The [transport scheme](docs/positronium.md#transported-leptons) uses the
-same M1, M2, M3 or M4 closure as the photons, with first-order periodic
-spatial streaming at the physical speed of each shell.
+same M1, M2, M3 or M4 closure as the photons. On the periodic grid,
+`--grid.order=1` uses second-order MUSCL reconstruction and orders 2–4
+evolve all DG modes. Streaming uses SSPRK3 at the physical shell speed
+with realizability limiting and a conservative first-order fallback.
+Source and transport updates remain sequential.
 Capture, annihilation and scattering use angle-averaged collision kernels.
 
 **Nonthermal Compton cooling.** With `radiation.pairGammas` set,
@@ -2647,7 +2688,8 @@ Both sides use the same flux integral to conserve the interface update.
 
 Refined hydro, self-gravity, MHD, radiation transport and coupled gas–M1
 default to $r$ fine steps per parent step. [MCFLD](MCFLD.md#time-subcycling)
-uses two. Use `--amr.subcycle=false` for a
+uses two. Implicit [FLD](FLD.md) always advances all leaves together.
+Use `--amr.subcycle=false` for a
 common CFL step. Unrefined runs keep their synchronized stepping. MCFLD
 counts from the root level. Other solvers count only occupied levels.
 For example, at 2:1 levels 0, 1 and 2 take 1, 2 and 4 steps per cycle. If just

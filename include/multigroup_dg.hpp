@@ -17,7 +17,7 @@
 #include "dg/dg_transforms.hpp"
 #include "hyper_subgrid.hpp"
 #include "imex_runge_kutta.hpp"
-#include "lepton_stream.hpp"
+#include "lepton_dg.hpp"
 #include "lepton_transport.hpp"
 #include "multigroup.hpp"
 #include "simd.hpp"
@@ -300,37 +300,36 @@ private:
     std::vector<typename Exchange::Moments> nodes;    // One cell, contiguous groups per node.
     std::array<std::vector<Modal>, RK::stageCount() - 1> source;
 
-    // Stream the accepted means on the periodic grid. The incoming cells
-    // supply constant polynomials. Retain the unstreamed fraction of every
-    // higher mode and move exactly the same stress in the material fields.
-    std::vector<typename Exchange::Moments> streaming;
+    // Reuse three SSPRK buffers across all moving shells. The material
+    // includes the shell stress in every mode, including limited modes.
+    using Streaming = radiation::leptons::StreamingDG<dimensions, rank, order>;
+    std::vector<typename Streaming::Cell> streaming;
     void streamLeptons(double dt, double rho, double c, double b, double dx) {
         auto const& model = exchange.pairModel();
         auto const cells = gas[0][0].size();
         auto const width = std::size_t(std::llround(std::pow(cells, 1. / dimensions)));
-        streaming.resize(2 * cells);
+        streaming.resize(3 * cells);
         auto initial = std::span(streaming).first(cells);
-        auto next = std::span(streaming).subspan(cells);
+        auto next = std::span(streaming).subspan(cells, cells);
+        auto work = std::span(streaming).last(cells);
         for (std::size_t k = 1; k < freeBins; ++k) {
             double const g = model.gammas[k], p = radiation::leptons::momentum(g);
             double const nu = (p / g) * (dt * c / dx);
-            constexpr int components = (rank + 1) * (rank + 1);
-            for (int j = 0; j < components; ++j) {
-                auto const& mean = pairs[model.index(k, j)][1][0];
+            for (int f = 0; f < Streaming::fields; ++f) {
+                auto const& u = pairs[model.index(k, f)][1];
                 for (std::size_t i = 0; i < cells; ++i) {
-                    initial[i][j] = mean[i];
+                    initial[i][f] = cell_simd::load<double>(u, i);
                 }
             }
-            radiation::leptons::streamRank<dimensions, rank>(initial, next, width, nu);
-            double const center = std::max(0., 1 - dimensions * nu);
-            for (int j = 0; j < components; ++j) {
-                auto& u = pairs[model.index(k, j)][1];
+            auto const accepted = Streaming::advance(initial, next, work, width, nu);
+            for (int f = 0; f < Streaming::fields; ++f) {
+                auto& u = pairs[model.index(k, f)][1];
                 // Only number and dipole contribute to material four-momentum.
-                auto* total = j < 4 ? &nextGas[j == 0 ? 3 : j - 1] : nullptr;
-                double const unit = 2 * b * rho * c * (j == 0 ? g * c : p);
+                auto* total = f < 4 ? &nextGas[f == 0 ? 3 : f - 1] : nullptr;
+                double const unit = 2 * b * rho * c * (f == 0 ? g * c : p);
                 for (int m = 0; m < modes; ++m) {
                     for (std::size_t i = 0; i < cells; ++i) {
-                        double const v = m == 0 ? next[i][j] : center * u[m][i];
+                        double const v = accepted[i][f][m];
                         if (total) {
                             (*total)[m][i] += unit * (v - u[m][i]);
                         }

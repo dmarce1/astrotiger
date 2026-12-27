@@ -5,6 +5,118 @@ and M4. [Runtime settings and examples](../README.md#positronium-inverse-absorpt
 describe how to activate each process. Energies below are in electron
 rest energies and momenta in $m_e c$.
 
+## Relativistic radial states
+
+The relativistic switch selects the ordinary regular branch of the
+equal-mass **central vector Coulomb** equation. We use
+[Crater et al., §3.3](https://arxiv.org/pdf/1403.6466#page=14)
+and [Yoon and Wong, Eqs. 9–20](https://arxiv.org/pdf/nucl-th/0412019#page=4).
+For invariant mass $W$, let $b^2=W^2/4-1$ and
+$\epsilon(W)=W/2-1/W$. Both the discrete and scattering radial
+functions satisfy
+
+$$
+u''+\left[b^2+\frac{2\alpha\epsilon(W)}{r}
+ -\frac{\ell(\ell+1)-\alpha^2}{r^2}\right]u=0.
+$$
+
+This equation retains the energy dependence and the quadratic potential
+without a velocity expansion. It is the singlet radial equation of that
+constraint model. Both unresolved spin channels use the same central
+potential. Their hard amplitudes and annihilation rates distinguish spin.
+Triplet tensor forces, S–D mixing, hyperfine and radiative splittings
+and retardation in the potential are outside this model. The [full
+coupled spin equations](https://arxiv.org/pdf/1203.0687#page=7)
+contain additional terms.
+
+For an orbital $\ell$ define $\lambda_\ell=\sqrt{(\ell+1/2)^2-\alpha^2}-1/2$,
+$j=n-\ell-1$, $N=j+\lambda_\ell+1$ and $D=\sqrt{N^2+\alpha^2}$.
+The [spectrum](../include/positronium_levels.hpp) uses
+
+$$
+ M^2=2(1+N/D),\qquad
+ \kappa^2=\frac{\alpha^2}{2D(D+N)},\qquad
+ B=\frac{4\kappa^2}{2+M}.
+$$
+
+Here $\kappa N=\alpha\epsilon(M)$ and $B=2-M$. The rational forms
+avoid subtracting two nearly equal rest energies. Population masses in
+the initial data, gas inversion and photon sources use this same $M$.
+
+The [radial solver](../src/ps_radial.hpp) evaluates the reduced function
+$u=rR$, with $x=2\kappa r$, $\lambda=\lambda_\ell$,
+
+$$
+ u_{n\ell}=Z_b
+ \sqrt{\frac{\kappa j!}{N\Gamma(j+2\lambda+2)}}
+ x^{\lambda+1}e^{-x/2}L_j^{2\lambda+1}(x).
+$$
+
+Because the potential depends on $b^2$, use the
+[divided-difference scalar product, Eqs. 6–8](https://arxiv.org/pdf/quant-ph/0309157#page=4).
+For states of masses $W_1,W_2$ the weight is $1+C/r$ where
+$C=4\alpha(1+2/(W_1W_2))/(W_1+W_2)$. Thus
+$Z_b=[1+C(M,M)\kappa/N]^{-1/2}$. The tests integrate the diagonal and
+off-diagonal scalar products. For cascades, integrate
+$u_f(r)[r+C(M_i,M_f)]u_i(r)$ analytically term by term and use the
+recoil photon energy cubed in the [electric dipole rate](https://arxiv.org/pdf/2304.00113#page=49).
+The observed 1S lifetimes set the annihilation scale. Excited S-state
+rates use the ratio of squared leading coefficients of the regular
+radial powers. This avoids taking a divergent point value.
+
+### Threshold continuum
+
+For $W=2\sqrt{1+q^2}$ put $a=\alpha\epsilon(W)$ and $\zeta=a/q$.
+For each allowed $L=\ell\pm1\ge0$ use $\nu=\lambda_L$ and the
+[regular Coulomb function](https://dlmf.nist.gov/33.2#E4) with
+[real angular degree](https://dlmf.nist.gov/33.13). The signed dipoles are
+
+$$
+ D_L=\int_0^\infty u_{n\ell}(r)[r+C(M,W)]
+       F_\nu(-\zeta,qr)\frac{dr}{\sqrt q}.
+$$
+
+The [zero-momentum limit](https://dlmf.nist.gov/33.10#E7) of the
+continuum factor is $\sqrt{\pi r}\,J_{2\nu+1}(2\sqrt{\alpha r})$.
+In the interaction region the two partial waves interfere with phase
+$\delta_L=\arg\Gamma(\nu+1-i\zeta)+(L-\nu)\pi/2$.
+A shifted [Stirling expansion](https://dlmf.nist.gov/5.11#E1)
+cancels the large exponential in the continuum normalization and
+removes a common phase before taking the difference.
+
+Each Laguerre term reduces by the
+[Kummer Laplace transform](https://dlmf.nist.gov/13.10#E3) to
+$\Gamma(s)Y_s/\rho^s$, with $\rho^2=\kappa^2+q^2$,
+$\theta=\arctan(q/\kappa)$, $c=2\nu+2$ and
+
+$$
+ Y_s=e^{-is\theta}{}_2F_1(\nu+1+i\zeta,s;c;1-e^{-2i\theta}).
+$$
+
+We evaluate the real series for $e^{2\zeta\theta t}Y_s(\theta t)$
+at $t=1$ starting with $s=c+(\lambda-\ell)-(\nu-L)$.
+Its differential equation uses the
+[series for $x\cot x$](https://dlmf.nist.gov/4.19#E6), whose nearest
+pole is at $\pi$. A derivative gives the next moment. Subsequent terms use
+
+$$
+ sY_{s+1}=[(2s-c)\cos\theta-2a/\rho]Y_s-(s-c)Y_{s-1}.
+$$
+
+The finite product $\zeta\theta$ is evaluated as
+$(a/\rho)/\mathrm{sinc}(\theta)$ even at zero momentum. The
+[quadrature fixtures](../tests/test_pairs.cpp) independently integrate
+both the length and current terms for all nine allowed partial waves
+at $q=0,0.001,0.005$.
+
+With the spin probability applied by the caller, the dipole contribution
+to $qv_M\sigma/\sigma_T$ is $2k^3[\ell D_-^2+(\ell+1)D_+^2]/\alpha$,
+where $k=(q^2+\kappa^2)/\sqrt{1+q^2}$. The polar distribution uses
+[Cooper–Zare interference](https://doi.org/10.1063/1.1668742).
+The total angular probability on each direction quadrature is unity.
+The test of inverse rates uses the COM photon energy and the recoil
+threshold separately, including exactly at zero relative speed.
+
 ## Orbital projection
 
 The incoming and outgoing free particles, the recoil and the constituent
@@ -18,14 +130,6 @@ This is consistent with the regulated Coulomb matrix element in
 [Li et al.](https://arxiv.org/pdf/1909.03554#page=16) discuss
 angular projection of finite-momentum amplitudes for S and P waves.
 Here we apply the same principle to the rank-two symmetric trace-free D wave.
-
-These prescriptions specify a model for the hard amplitude. The radial
-normalizations, spectrum and low-energy enhancement remain Coulombic.
-There are no loop corrections, explicit gauge-field operators, spin
-alignment, S–D mixing or fine structure. A dynamical relativistic
-bound-state calculation would also have to determine radial functions
-and mixing, for example using an [instantaneous Bethe–Salpeter
-kernel](https://arxiv.org/abs/hep-ph/0406050).
 
 The zero-relative-momentum checks use [Colpani Serri et al., Eqs. 7.7–7.8](https://arxiv.org/pdf/2510.26773#page=45).
 For P the spin sums reproduce the massive lepton results of
@@ -100,7 +204,7 @@ independently integrate the angular kernel.
 
 ## Finite-momentum spin and orbital projection
 
-For binding energy $B=\alpha^2/(4n^2)$, set $e=1-B/2$ and
+For the level binding energy $B=2-M$, set $e=1-B/2$ and
 $\mathbf p=z\mathbf n$ with $z=i\kappa$, $\kappa^2=B(1-B/4)$.
 The constituents have total energy $2e$ and each satisfies the mass-shell
 identity. The [projector](../src/ps_projection.hpp) retains this $e$
@@ -129,45 +233,44 @@ the zero-binding limit and the symmetry under $\mu\mapsto-\mu$.
 
 ## Matching and inverse reaction
 
-For each orbital and spin, multiply its Coulomb dipole capture rate by
-$r^{2+2\ell}G_\ell(q)/G_\ell(0)$. This matches the leading Coulomb and
-hard results in the common region $\alpha\ll q\ll1$. The interpolation
-is an approximation. For P and D, multiply the corresponding hard angular
-density by the Coulomb density divided by its overlap limit, respectively
-$1/2$ and $3(7-\mu^2)/40$, and renormalize. The charge-symmetric law
-is used in both directions.
+Define $v=\alpha/(nq)$ and $d=v^2/4$. The hard cross section uses
+the weak-binding factors $4\alpha v^3$ times $1$, $(n^2-1)d$ or
+$80d^2/9$ for S, P or 3D respectively, before the spin weight.
+Multiply by the spin-dependent continuum ratio and the finite-mass
+projection, including the photon phase-space ratio $1+\kappa^2/q^2$.
+The squared regular radial coefficient at the electron mass scale
+replaces its hydrogenic counterpart. This specifies a short-distance
+matching convention for the fractional powers.
 
-[Finite-mass matching](../src/ps_matching.hpp) divides the hard
-intensity by its own small-velocity Born overlap before multiplying
-the Coulomb result. At fixed $u=z/q$ and incident direction $\mathbf a$
-this overlap is the same orbital projection applied to
+The hard calculation also includes the leading Coulomb factor
+$2\pi\zeta/\mathrm{expm1}(2\pi\zeta)$. This extends the
+[Stobbe asymptotic factor](https://arxiv.org/pdf/1802.05422#page=3)
+to the invariant relative speed $q/\epsilon(W)$. Its expansion
+$1-\pi\zeta+O(\zeta^2)$ accounts for the leading common Coulomb
+correction. It multiplies only the hard contribution. The radial
+calculation already includes continuum distortion.
 
-$$
- \frac{(\mathbf a-u\mathbf n)\cdot\boldsymbol\epsilon}
- {(1-u^2)(1-2u\,\mathbf a\cdot\mathbf n+u^2)}.
-$$
+The [matcher](../src/ps_matching.hpp) partitions the two differential
+rates as $(1-f)dR_\mathrm{dip}+f\,dR_\mathrm{hard}$, so their shared
+Born contribution enters once. For $t=\mathrm{clamp}((k/\kappa-1)/3,0,1)$,
+$f=t^3(10-15t+6t^2)$. Below $k=\kappa$ the long-wavelength result
+applies alone. Above $4\kappa$ the resolved tree amplitude applies
+alone. The first two derivatives of the weight vanish at both ends.
+Inverse angular probabilities use the same partial rates. We sample the
+finite-mass correction at six intervals per octave from $q=1/32$ to
+$1024$, holding only that correction fixed at higher momenta.
 
-The photon phase-space factor common to both terms cancels in this ratio.
-The code evaluates $J_\ell=u^{-\ell}\langle P_\ell(t)/(1-2ut+u^2)\rangle$
-using $t=\mathbf a\cdot\mathbf n$ and ten series updates in $u^2$.
-It stores the finite-to-leading correction at the same twelve photon
-rapidity nodes used by capture and photoionization. The total correction
-uses the ratio of the two angular integrals on this rule. Only the
-correction is interpolated, linearly in $\log_2(nq)$ at six intervals
-per octave. The two spin projections and all orbitals for a given $n$
-share the same propagator averages.
+The choice of transition interval and the extension of the Coulomb
+factor to hard momenta are model uncertainties. For a precedent for
+varying such a threshold profile see
+[Boronat et al.](https://arxiv.org/pdf/1912.01275#page=3).
+No independent full relativistic S, P and D positronium capture
+benchmark was found. At seven equally spaced values of $k/\kappa$
+from 1 through 4 across the twelve spin and orbital channels,
+the largest absolute difference $|R_\mathrm{hard}/R_\mathrm{dip}-1|$
+was 2.83% in the CPU check. This measures internal agreement only.
 
-Near the Coulomb peak the hard propagators alone cannot represent the
-bound pole. The finite-mass correction is switched on with $3x^2-2x^3$
-for $x=\mathrm{clamp}(32nq-1,0,1)$. Thus the matched Coulomb formula
-is unchanged at $nq\le1/32$, and the complete projected correction
-applies at $nq\ge1/16$. Above $nq=1024$ the correction retains the last
-tabulated value while the analytic continuum factors continue to vary.
-These matching and resolution choices are numerical approximations.
-No independent published full S, P and D positronium calculation was
-found for this finite-mass prescription.
-
-For mass $m=2-\alpha^2/(4n^2)$ the threshold in the atom rest frame
+For mass $m=M$ the threshold in the atom rest frame
 is $E_0=(4-m^2)/(2m)$. An incident photon of energy $E\ge E_0$ gives
 $q^2=m(E-E_0)/2$ and COM photon energy $k=mE/(2r)$. With spin
 multiplicity $g$, the inverse cross section is
@@ -191,7 +294,7 @@ $$
 M1 uses the [Levermore pressure](https://arxiv.org/abs/2105.08090).
 M2, M3 and M4 evolve pressure, the third moment and the fourth moment
 respectively, reusing the radiation entropy solver only for the
-missing highest flux. The [periodic spatial step](../include/lepton_stream.hpp)
+missing highest flux. The [periodic spatial step](../include/lepton_dg.hpp)
 transports 4, 9, 16 or 25 independent components in the photon basis.
 In slab symmetry the transverse traces still belong to the state.
 As in [entropy-based slab transport](https://www.math.umd.edu/~tadmor/ki_net/pubs/files/FRG-2010-Hauck-Cory.entropy_kinetic.pdf),
@@ -209,14 +312,46 @@ pencil in the specified direction, with beam fraction equal to the
 absolute reduced flux. The model adds no angular unknowns to the dense
 number-transfer matrix.
 
-The periodic step uses the two positive flux splits $U\pm F_d/v$ with neighbor
-weights $v\Delta t/(2\Delta x)$ after a successful radiation update.
-The unswept center weight is $1-d v\Delta t/\Delta x$ in $d$ dimensions.
-This first-order split acts on cell means, retaining that center fraction
-of higher modes. The Courant bound uses physical light speed. Scattering
-relaxes each raw angular moment toward its isotropic value at rate
-$c\kappa$ without removing particles. Even moments have nonzero
-isotropic traces.
+The [streaming step](../include/lepton_dg.hpp) evolves all modes of
+each shell, sharing three stage buffers across shells. Mean-only cells
+use a monotonized central MUSCL reconstruction in each axis. Spatial
+orders 2–4 use the solver's Legendre volume derivatives and face lifts,
+with a local Lax–Friedrichs flux at speed $v$. Each pair of faces uses
+the same projected flux for both cells. The gas energy and momentum
+receive the change in shell stress mode by mode.
+
+Following [Alldredge and Schneider](https://arxiv.org/abs/1501.03660),
+a strong-stability-preserving third-order Runge–Kutta step checks
+the angular states at Gauss–Lobatto nodes. A common factor contracts
+all nonconstant modes of a shell toward its mean when a node cannot
+be closed. The multidimensional scheme shares an endpoint weight
+between the outgoing faces, as in
+[realizability-preserving DG transport](https://arxiv.org/abs/1706.10174).
+For spatial order $p$ and dimension $d$, subcycle to enforce
+
+$$
+ \frac{v\Delta t_\mathrm{sub}}{\Delta x}\le\frac{1}{d p(p+1)}.
+$$
+
+The mean-only case uses the two equal endpoint weights. If an
+intermediate angular mean leaves the representable set, retry that
+shell substep with the conservative [first-order split](../include/lepton_stream.hpp).
+Failure of this fallback is reported. Near sharp gradients or the edge
+of the angular domain the limiter can reduce accuracy. The time order
+above is for free streaming. The collision and streaming steps remain
+sequential, so coupled time accuracy can be first order.
+Scattering relaxes each raw angular moment toward its isotropic
+value at rate $c\kappa$ without removing particles. Even moments have
+nonzero isotropic traces.
+
+The [periodic wave check](../tests/test_pairs.cpp) transports a smooth
+axial pencil by a quarter period and compares every Legendre coefficient
+against the translated analytic solution. Between 16 and 32 cells the
+observed orders were 1.80 for limited MUSCL and 2.00 for DG2 at each
+of M1–M4, 3.01 for M3 with DG3 and 3.95 for M4 with DG4. This is a
+two-grid free-streaming check. The third-order time step ultimately
+limits convergence at fixed Courant number. Additional 2D and 3D checks
+activate the limiter and verify conservation of every independent moment.
 
 Each shell contributes $2b(p\mathbf H,\gamma N)$ to the dimensionless
 total material momentum and energy, with $b=m_e/(2\mu_{\rm gas}m_u)$.
