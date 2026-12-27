@@ -28,8 +28,24 @@ samples per axis to r=m/2+1, then retain the second spectrum on the owners
 of the corresponding y modes. In 3D, each owned y frequency needs only
 r² real weights. The setup redistributes retained rows, with no full-grid
 gather. The isolated DC multiplier includes the potential reference.
-On subsequent solves HPX transfers just the physical density planes for
-padding and returns the physical potential with the needed ghosts.
+On subsequent solves the physical owners transform their own density.
+The [pruned hpxfft plan](https://github.com/dmarce1/hpxfft/blob/b65d666ee6cf7cbab2a0ff4461d8f7f667e0fbbd/hpx/fftw3-hpx-pruned.hpp) shifts
+the source by g cells on every axis for a force stencil of radius g.
+Only physical rows enter the first real FFT. The first transpose sends
+n source planes, then each frequency owner inserts the missing zeros
+before transforming x. The inverse crops to n + 2g planes before the
+return transpose. This leaves the cell-to-cell separation in the Green
+function unchanged and includes all exterior force samples.
+
+Each field transfer uses a solver-specific HPX channel. The source and
+destination derive the same plane order from the slab geometry. A tag
+separates consecutive exchanges. No receiver requests, plane indices or
+padding planes cross the network. The per-solve counters report uncompressed
+data bytes and logical peer blocks, independent of the number of strips
+the hpxfft transport uses to carry them.
+
+[Earlier profiling](profile.md) measures a channel-only prototype using
+the original full-width transposes. The data below also predate pruning.
 
 ## Reproduction
 
@@ -80,7 +96,7 @@ The scaling launcher uses Open MPI 4 multi-program syntax for explicit CPU
 placement on MrCharlie. The application check accepts a single-program
 launcher with site-specific binding supplied by the operator.
 
-## MrCharlie strong scaling, 2026-12-27
+## Original fully padded MrCharlie comparison, 2026-12-27
 
 [All 87 measurements](distributed.csv) come from one exclusive run on one
 Xeon Gold 5118 host. Each HPX locality ran one worker on a distinct physical
