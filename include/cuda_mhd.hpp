@@ -106,7 +106,10 @@ struct SubcyclePlan {
     };
     struct Band {
         int coarse, count, fine, neighbors;
+        int coarseBegin, fineBegin, end;
+        bool overlapsParent;
     };
+    std::vector<StagePlan::Copy> rim;
     std::vector<Band> bands;
     std::vector<Donor> coarse;
     std::vector<int> fine;

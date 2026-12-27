@@ -169,9 +169,9 @@ Across all [112 synchronized samples](extended_samples.csv) the largest
 divergence coefficient was 2.22e-16 and the largest normal jump was
 5.66e-15. These are roundoff-level residuals. The sample times include
 initialization, every 32 coarse steps, a quarter period and one period.
-The diagnostics do not cover intermediate fine steps. The smallest
-sampled pressure was 0.099939, and the largest P2 coefficient change
-on reprojection was 7.81e-18.
+The smallest sampled pressure was 0.099939, and the largest P2 coefficient
+change on reprojection was 7.81e-18. A [separate substep audit](../substeps.md)
+checks the live field between these synchronization times.
 
 ## Measurement and reproduction
 

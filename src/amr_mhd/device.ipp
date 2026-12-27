@@ -154,8 +154,20 @@ void MHD<D, N>::prepareLocalStages(Workspace &work) const {
     static_assert(Basis::K * Basis::block <= 64 * Basis::depth);
     for (int l = first_; l < last_; ++l) {
         auto const &band = rings.bands[l];
+        auto const append = [&](auto const &copies) {
+            int const begin = int(plan.rim.size());
+            auto const offset = [&](Cell c) {
+                return index(c) * astro_cuda::mhd::Device<D, N>::ctSize + (8 - D) * M;
+            };
+            for (auto const &link : copies)
+                plan.rim.push_back({offset(link.from) + link.source, offset(link.to) + link.target});
+            return begin;
+        };
+        int const coarseBegin = append(band.coarseCopies);
+        int const fineBegin = append(band.fineCopies);
         plan.bands.push_back({int(plan.coarse.size()), int(band.coarse.size()),
-            int(plan.fine.size()), int(band.fine.size())});
+            int(plan.fine.size()), int(band.fine.size()), coarseBegin, fineBegin,
+            int(plan.rim.size()), band.overlapsParent});
         for (auto const c : band.coarse) {
             if (ct_)
                 donor[index(c)] = int(plan.coarse.size());

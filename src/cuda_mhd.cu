@@ -486,7 +486,7 @@ namespace {
         Buffer<double> state;
         Buffer<StagePlan::Member> members;
         Buffer<StagePlan::Group> groups;
-        Buffer<StagePlan::Copy> copies;
+        Buffer<StagePlan::Copy> copies, rim;
         Buffer<StagePlan::Hanging> hanging;
         Buffer<StagePlan::Stencil> stencils;
         Buffer<StagePlan::Fine> fine;
@@ -727,6 +727,7 @@ namespace {
             auto &s = *stages;
             int const width = blocks[0].ct ? Device<D, N>::ctSize : Device<D, N>::glmSize;
             s.bands = plan.bands;
+            s.rim.upload(plan.rim.data(), plan.rim.size());
             s.coarse.upload(plan.coarse.data(), plan.coarse.size());
             s.fineCells.upload(plan.fine.data(), plan.fine.size());
             s.mask.upload(plan.mask.data(), plan.mask.size());
@@ -835,6 +836,14 @@ namespace {
                         scratch.data(), s.levels[l], count, width, fineDt, l != 0);
                     check(cudaGetLastError(), "MHD joint Euler stages");
                 };
+                // Each rim entry is a disjoint destination on an idle cell.
+                auto const copyRim = [&](int first, int end) {
+                    constexpr int depth = B<D, N>::depth;
+                    int const count = end - first;
+                    if (count)
+                        copyTraces<depth><<<(count * depth + 127) / 128, 128>>>(
+                            state, s.rim.data() + first, count, TraceRange{});
+                };
                 auto const complete = [&](auto const &recurse, int l, bool second) -> void {
                     double const step = dt / (1 << l);
                     auto const parent = [&](int next, double weight) {
@@ -845,6 +854,9 @@ namespace {
                             parentValues<D, N><<<(band.count * width + 127) / 128, 128>>>(
                                 s.coarse.data(), band.coarse, band.count, width, base, state,
                                 scratch.data(), s.dense.data(), step, weight, next, second);
+                        copyRim(band.coarseBegin, band.fineBegin);
+                        if (band.overlapsParent)
+                            s.template synchronize<false>(basis.data(), state, l - 1, true);
                     };
                     auto const provisional = [&](int stage, bool restore) {
                         if (l == last)
@@ -854,8 +866,13 @@ namespace {
                             fineValues<<<(band.neighbors * width + 127) / 128, 128>>>(
                                 s.fineCells.data() + band.fine, band.neighbors, width,
                                 base, state, s.temporary.data(), stage == 1, restore);
-                        if (p.ct && !restore)
-                            s.template synchronize<false>(basis.data(), state, l + 1, true);
+                        copyRim(band.fineBegin, band.end);
+                        if (p.ct && !restore) {
+                            int const top = stage == 1 ? last :
+                                (l + 1 < last && s.bands[l + 1].overlapsParent ? l + 2 : l + 1);
+                            for (int child = l + 1; child <= top; ++child)
+                                s.template synchronize<false>(basis.data(), state, child, true);
+                        }
                     };
                     parent(1, second ? 1. : 0.);
                     for (int stage = 1; stage < N; ++stage) {
@@ -929,8 +946,11 @@ bool Device<D, N>::fits(std::size_t count, std::size_t interfaces, bool ct, bool
     check(cudaMemGetInfo(&available, &total), "MHD stage memory budget");
     // A cell can belong to at most one coarse and one fine band. Budget
     // for changing integrators on a warm hierarchy without evicting data.
+    // Each face-interior or edge line is a destination at most once
+    // per donor role. Reserve both roles for overlapping rings.
+    constexpr int lines = 2 * D * (D - 1) * (N - 1) + 4 * B<D, N>::pairs;
     std::size_t const bands = mixed ? sizeof(SubcyclePlan::Donor) + sizeof(int) + 1 +
-        (N + 1) * width * sizeof(double) : 0;
+        (N + 1) * width * sizeof(double) + (ct ? 2 * lines * sizeof(StagePlan::Copy) : 0) : 0;
     std::size_t const cellBytes = sizeof(Result<D, N>) + sizeof(Traces<D, N>) +
         sizeof(TimeModes<D, N>) + bands +
         2 * width * sizeof(double) + sizeof(Geometry<D>) + sizeof(SeamRow) +

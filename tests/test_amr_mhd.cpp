@@ -30,6 +30,7 @@ struct Settings {
     MhdCleaning const cleaning = globalOptions.hydro.mhdCleaning;
     RiemannSolver const solver = globalOptions.hydro.mhdSolver;
     std::string const integrator = globalOptions.hydro.integrator;
+    int const ratio = globalOptions.amr.ratio;
 
     explicit Settings(MhdCleaning mode, RiemannSolver flux = RiemannSolver::hlld) {
         globalOptions.hydro.mhdCleaning = mode;
@@ -39,6 +40,7 @@ struct Settings {
         globalOptions.hydro.mhdCleaning = cleaning;
         globalOptions.hydro.mhdSolver = solver;
         globalOptions.hydro.integrator = integrator;
+        globalOptions.amr.ratio = ratio;
     }
 };
 
@@ -445,6 +447,86 @@ TEST(AmrMHD, InconsistentBackgroundIsRejectedBeforeOverwritingMagneticModes) {
     checkInvariants(grid, before);
 }
 
+void checkCTSamples(auto const &samples, size_t count) {
+    EXPECT_EQ(samples.count, count);
+    EXPECT_LT(samples.divergence, 2e-12);
+    EXPECT_LT(samples.coarseFineJump, 2e-12);
+    EXPECT_LT(samples.jump, 2e-12);
+}
+
+// The one-cell gap makes some cells both provisional fine donors and
+// dense coarse donors. A mixed edge then touches two different rings.
+template <int D>
+void nestedSubsteps(int ratio, bool ader) {
+    Settings const settings(MhdCleaning::ct);
+    globalOptions.amr.ratio = ratio;
+    globalOptions.hydro.integrator = ader ? "ader" : "rk";
+    using Grid = amr::MHD<D, 3>;
+    Grid grid(4, 2);
+    initialize(grid);
+    auto const totals = grid.totals();
+    typename Grid::Layout layout;
+    amr::Region<D> box(4);
+    for (int l = 0; l < 2; ++l) {
+        amr::PointD<D> lo, hi;
+        lo.fill(l ? ratio + 1 : 1);
+        hi.fill(lo[0] + 2);
+        amr::Region<D> const inner(lo, hi);
+        for (auto const &patch : amr::subtract(box, inner))
+            layout.push_back({l, patch});
+        box = amr::refine(inner);
+    }
+    layout.push_back({2, box});
+    ASSERT_TRUE(grid.regrid(layout));
+    ASSERT_GT(grid.coarseFineFaces(), 0u);
+    typename Grid::CTChecks checks;
+    double t = 0;
+    for (int i = 0; i < 2; ++i) {
+        double const dt = grid.advance(t, 1., TimeStepping::subcycle, &checks);
+        ASSERT_GT(dt, 0.);
+        t += dt;
+        int const fine = ratio * ratio;
+        // A joint first RK evaluation starts all descendants. The
+        // other two evaluations are separate for each level step.
+        checkCTSamples(checks.stages, ader ? fine : fine + 2 * (1 + ratio + fine));
+        int const parents = ader ? ratio : 1 + ratio;
+        checkCTSamples(checks.intermediate, (ratio - 1) * parents);
+        checkCTSamples(checks.closing, parents);
+        checkInvariants(grid, totals);
+    }
+}
+
+TEST(AmrMHD, ConstrainedPotentialAtEveryNestedSubstep) {
+    for (bool ader : {false, true}) {
+        SCOPED_TRACE(ader ? "ADER" : "SSPRK");
+        nestedSubsteps<3>(2, ader);
+        nestedSubsteps<2>(3, ader);
+    }
+}
+
+TEST(AmrMHD, IntermediateWaveChecksAreReadOnly) {
+    Settings const settings(MhdCleaning::ct);
+    // Ratio three keeps both advances on the host in CUDA builds.
+    globalOptions.amr.ratio = 3;
+    using Grid = amr::MHD<3, 3>;
+    Grid grid(4, 1);
+    initialize(grid);
+    refineCorner(grid);
+    auto control = grid;
+    Grid::CTChecks checks;
+    double const dt = grid.advance(0., 1., TimeStepping::subcycle, &checks);
+    checkCTSamples(checks.stages, 11);
+    checkCTSamples(checks.intermediate, 2);
+    checkCTSamples(checks.closing, 1);
+    EXPECT_DOUBLE_EQ(dt, control.advance(0., 1., TimeStepping::subcycle));
+    for (size_t p = 0; p < grid.size(); ++p) {
+        EXPECT_EQ(grid.potential(p), control.potential(p));
+        for (size_t f = 0; f < grid.state(p).size(); ++f)
+            for (size_t m = 0; m < grid.state(p)[f].size(); ++m)
+                EXPECT_TRUE((grid.state(p)[f][m] == control.state(p)[f][m]).min());
+    }
+}
+
 TEST(AmrMHD, ConstantElectricFieldAtSplitEdges) {
     Settings const settings(MhdCleaning::ct);
     using Grid = amr::MHD<3, 3>;
@@ -484,8 +566,12 @@ TEST(AmrMHD, LimitedVortexAcrossThreeLevels) {
     ASSERT_TRUE(grid.regrid(amr::makeLayout<2>(16, tags, tree, 2)));
     double t = 0;
     for (int step = 0; step < 6; ++step) {
-        t += grid.advance(t, 1, TimeStepping::subcycle);
+        amr::MHD<2, 2>::CTChecks checks;
+        t += grid.advance(t, 1, TimeStepping::subcycle, &checks);
         ASSERT_EQ(grid.lastFineSteps(), 4);
+        checkCTSamples(checks.stages, 11);
+        checkCTSamples(checks.intermediate, 3);
+        checkCTSamples(checks.closing, 3);
         checkInvariants(grid, before);
     }
 }

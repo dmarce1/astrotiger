@@ -120,6 +120,82 @@ void MHD<D, N>::markInterfaces(Subcycling &work) const {
                     work.bands[lo].shared.push_back({e.cell, e.slot + k, 0, 0});
         }
     }
+    if (ct_)
+        planTraceCopies(work);
+}
+
+// A dense parent or provisional child changes just one ring. A potential
+// line on its outer rim is shared with cells outside that ring. Keep all
+// copies on the donor clock without predicting the other cells' interiors.
+// The map depends only on the mesh. An edge can have diagonal copies that
+// cannot be reached by copying just the two cells of a face.
+template <int D, int N>
+void MHD<D, N>::planTraceCopies(Subcycling &work) const {
+    auto const mask = [&](Cell c) { return work.mask[c.patch][c.index]; };
+    for (auto &band : work.bands)
+        for (auto c : band.coarse)
+            if (mask(c) & 2) {
+                band.overlapsParent = true;
+                break;
+            }
+    auto const copies = [&](int level, int bit) -> std::vector<TraceCopy> & {
+        return bit == 1 ? work.bands[level].coarseCopies : work.bands[level - 1].fineCopies;
+    };
+    faces([&](Interface const &f) {
+        if (f.half >= 0)
+            return;
+        int const different = (mask(f.left) ^ mask(f.right)) & 3;
+        for (int bit : {1, 2}) {
+            if (!(different & bit))
+                continue;
+            bool const left = mask(f.left) & bit;
+            auto &list = copies(region(f.left.patch).level, bit);
+            for (int t = 0; t < D; ++t)
+                if (t != f.axis)
+                    for (int m = 1; m < N; ++m) {
+                        auto const slot = [&](int e) {
+                            return f.axis < t ? Basis::index(f.axis, t, e, m) :
+                                                Basis::index(t, f.axis, m, e);
+                        };
+                        list.push_back({left ? f.left : f.right, left ? f.right : f.left,
+                            slot(left ? N : 0), slot(left ? 0 : N)});
+                    }
+        }
+    });
+    for (size_t i = 0; i < edges_.size();) {
+        size_t const begin = i;
+        int level = last_;
+        for (int q = 0; q < 4;) {
+            auto const &e = edges_[i++];
+            level = std::min(level, region(e.cell.patch).level);
+            if (e.completesQuadrant())
+                ++q;
+        }
+        // For split edges only the coarsest copies are independent.
+        // The hanging segments follow by prolongation after this pass.
+        for (int bit : {1, 2}) {
+            Edge const *source = nullptr;
+            for (size_t j = begin; j < i; ++j) {
+                auto const &e = edges_[j];
+                if (region(e.cell.patch).level == level && (mask(e.cell) & bit))
+                    source = &e;
+            }
+            if (!source)
+                continue;
+            for (size_t j = begin; j < i; ++j) {
+                auto const &e = edges_[j];
+                if (region(e.cell.patch).level == level && !(mask(e.cell) & bit))
+                    copies(level, bit).push_back({source->cell, e.cell, source->slot, e.slot});
+            }
+        }
+    }
+}
+
+template <int D, int N>
+void MHD<D, N>::copyTraces(std::vector<TraceCopy> const &copies) {
+    for (auto const &link : copies)
+        std::copy_n(a_[link.from.patch][link.from.index].begin() + link.source, Basis::depth,
+            a_[link.to.patch][link.to.index].begin() + link.target);
 }
 
 template <int D, int N>
@@ -333,6 +409,12 @@ void MHD<D, N>::parentStage(int level, int next, int substep, double dt, double 
             if (endpoint && !restore)
                 s.base = s.value;
         }
+    if (ct_) {
+        copyTraces(band.coarseCopies);
+        // A one-cell-wide parent can also border its own parent.
+        if (band.overlapsParent)
+            synchronize(a_, TraceAction::potential, level - 1, true);
+    }
 }
 
 // A joint Euler derivative already put fine donors at U + dt_f L.
@@ -353,8 +435,21 @@ void MHD<D, N>::provisional(int level, Prediction operation) {
                 v += extra * (v - base);
         }
     });
-    if (ct_ && operation != Prediction::restore)
+    if (!ct_)
+        return;
+    copyTraces(band.fineCopies);
+    if (operation != Prediction::restore) {
         synchronize(a_, TraceAction::potential, level + 1, true);
+        // The joint Euler update used a different dt on each descendant.
+        // Constrain waiting interfaces too. At the midpoint only a thin
+        // overlapping child ring can change another mixed trace.
+        if (operation == Prediction::euler) {
+            for (int l = level + 2; l <= last_; ++l)
+                synchronize(a_, TraceAction::potential, l, true);
+        } else if (local_.bands[level + 1].overlapsParent) {
+            synchronize(a_, TraceAction::potential, level + 2, true);
+        }
+    }
 }
 
 template <int D, int N>

@@ -141,7 +141,14 @@ private:
         int index;
         double base, value;
     };
+    struct TraceCopy {
+        Cell from, to;
+        int source, target;
+    };
     struct Band {
+        // Extend temporary donor traces across the outer rim of each ring.
+        std::vector<TraceCopy> coarseCopies, fineCopies;
+        bool overlapsParent = false;
         std::vector<Cell> coarse, fine;
         // WENO appends stencil means after the CT trace cells.
         size_t coarseTraces = 0, fineTraces = 0;
@@ -248,6 +255,8 @@ private:
     } scratch_;
     void prepareStages(Workspace &work) const;
     void markInterfaces(Subcycling &work) const;
+    void planTraceCopies(Subcycling &work) const;
+    void copyTraces(std::vector<TraceCopy> const &copies);
     void prepareLocalStages(Workspace &work) const;
     bool residentStep(Workspace &work, double dt);
     // Supply speed for CFL, fineDt for a streamed ADER predictor, or
