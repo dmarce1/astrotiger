@@ -80,6 +80,7 @@ namespace {
         {"nuclear_burn", 1.e-8, {1, 1}, runNuclearBurn, "constant-density, self-heating nuclear burn"},
 #endif
         {"linear_gr_wave", 1, {32, 3}, runLinearGr, "harmonic 1PM transverse gravitational wave"},
+        {"grhd_linear_gr", 0.25, {32, 3}, runLinearGrHydro, "Valencia GRHD + harmonic 1PM density mode"},
         {"linear_gr_source", 1, {32, 3}, runLinearGr, "harmonic 1PM moving stress-energy mode"},
         {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
         {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
