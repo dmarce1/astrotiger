@@ -2005,6 +2005,19 @@ Zero field uses the GRHD pressure solver. A nonzero magnetic field requires
 positive gas density and pressure. The GRHD limits on mesh, shock treatment
 and restart support apply here as well.
 
+With third-order DG, CFL 0.4 and $\Gamma=5/3$, the MrCharlie CPU runs
+gave the following L2 norms. The Alfvén wave ended at $t=0.5$ and the
+coupled problem at $t=0.25$. In curved spacetime the lapse terms in the
+cleaning flux and source cancel to discretization accuracy. The flat
+Alfvén wave had zero measured magnetic divergence at all four resolutions.
+
+| Cells | Alfvén field error | Coupled Hamiltonian | Coupled momentum | Coupled magnetic divergence |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 1.1544e-2 | 6.2326e-4 | 3.1920e-4 | 9.7241e-8 |
+| 16 | 1.8109e-3 | 1.6005e-4 | 8.1510e-5 | 9.5219e-8 |
+| 32 | 2.5329e-4 | 3.8997e-5 | 2.0177e-5 | 3.4760e-8 |
+| 64 | 3.2499e-5 | 9.5235e-6 | 5.0108e-6 | 9.9369e-9 |
+
 ## Visualization and restart
 
 The Newtonian Sod driver writes `X.<cycle>.silo` initially and after each
