@@ -235,7 +235,7 @@ namespace {
             for (;;) {
                 Slab trial;
                 for (int i = 0; i < 5; ++i) {
-                    trial[i] = a[i] + fraction * step[i];
+                    trial[i] = std::fma(fraction, step[i], a[i]);
                 }
                 if (fit.evaluate(trial, target) &&
                     fit.objective <= bound - 1.e-4 * fraction * descent) {

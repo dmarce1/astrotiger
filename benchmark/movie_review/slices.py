@@ -153,9 +153,10 @@ def pressure(t, planes, title, low, high):
     image, draw = canvas(title, "AstroTiger   /   80 × 80 × 80", t)
     label(draw, 48, 122, "Gas pressure   ·   logarithmic scale", 21, bold=True)
     label(draw, 1230, 122, "Three cuts through the same cube", 19, MUTED, "rm")
+    log_low, log_high = np.log(low), np.log(high)
     for i, data in enumerate(planes):
         x = 46 + i * 406
-        image.paste(field(np.log(data), np.log(high), (376, 376), "magma", np.log(low)), (x, 164))
+        image.paste(field(np.log(data), log_high, (376, 376), "magma", log_low), (x, 164))
         label(draw, x+188, 570, ["XY   /   z", "XZ   /   y", "YZ   /   x"][i]+" = 0.506", 20, WHITE, "mm")
     bar(image, 254, 610, 772, "magma", np.geomspace(low, high, 5))
     return image

@@ -44,8 +44,13 @@ double random(double const a, double const b) {
     return std::lerp(lower, upper, std::uniform_real_distribution<double>{}(rng));
 }
 
+double rand1(std::mt19937_64 &engine) {
+    auto const [lower, upper] = interior(0., 1.);
+    return std::lerp(lower, upper, std::uniform_real_distribution<double>{}(engine));
+}
+
 double rand1() {
-    return random(0.0, 1.0);
+    return rand1(rng);
 }
 
 double randomLog(double const a, double const b) {
@@ -70,11 +75,15 @@ double randomNormal(double const mean, double const stddev) {
 
 // Marsaglia (1972)
 std::array<double, 3> randomUnitVector3D() {
-    static thread_local std::uniform_real_distribution<double> dist(-1.0, 1.0);
+    return randomUnitVector3D(rng);
+}
+
+std::array<double, 3> randomUnitVector3D(std::mt19937_64 &engine) {
+    std::uniform_real_distribution<double> dist(-1.0, 1.0);
     double x1, x2, s;
     do {
-        x1 = dist(rng);
-        x2 = dist(rng);
+        x1 = dist(engine);
+        x2 = dist(engine);
         s = x1 * x1 + x2 * x2;
     } while (s >= 1.0 || s == 0.0);
     double const factor = std::sqrt(1 - s);

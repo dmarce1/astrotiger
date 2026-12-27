@@ -90,7 +90,7 @@ inline void inverseThree(double a, double b, double c, double cutoff, auto const
             kn::integrate<6>(first, last, [&](double phi, double w) {
                 double const x2 = std::clamp(1 - (center - width * std::cos(phi)) / f, cutoff, 1.);
                 double const x1 = std::clamp(2 - x3 - x2, cutoff, 1.);
-                average += wp * w * axis.average(s, {x1, x2, x3});
+                average = std::fma(wp * w, axis.average(s, {x1, x2, x3}), average);
             });
         });
         double const v = std::sqrt((s - 1) / s);
@@ -107,8 +107,10 @@ inline void inverseThree(double a, double b, double c, double cutoff, auto const
         double const mean = .5 * energy;
         double const spread = std::min(mean - 1, .5 * P * v);
         kn::integrate<6>(0., 1., [&](double u, double w) {
-            add(mean - spread * u, .5 * weight * w);
-            add(mean + spread * u, .5 * weight * w);
+            double const offset = spread * u;
+            double const contribution = .5 * weight * w;
+            add(mean - offset, contribution);
+            add(mean + offset, contribution);
         });
     });
 }
