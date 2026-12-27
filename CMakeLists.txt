@@ -298,6 +298,10 @@ add_executable(amr_radiation_overlap EXCLUDE_FROM_ALL benchmark/amr_radiation_ov
 target_link_libraries(amr_radiation_overlap PRIVATE amr_parallel)
 target_compile_options(amr_radiation_overlap PRIVATE -march=native
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+add_executable(amr_species_halos EXCLUDE_FROM_ALL benchmark/amr_species_halos.cpp)
+target_link_libraries(amr_species_halos PRIVATE amr_parallel)
+target_compile_options(amr_species_halos PRIVATE
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 add_executable(hpx_patches benchmark/hpx_patches.cpp)
 target_link_libraries(hpx_patches PRIVATE amr_hydro)
 if(BUILD_TESTING)
@@ -343,6 +347,10 @@ if(BUILD_TESTING)
     add_test(NAME AmrDistributed.RadiationOverlap COMMAND ${amr_launcher}
       $<TARGET_FILE:amr_radiation_overlap> ${amr_hpx_options})
     set_tests_properties(AmrDistributed.RadiationOverlap PROPERTIES PROCESSORS 2 TIMEOUT 60)
+    set_property(TARGET amr_species_halos PROPERTY EXCLUDE_FROM_ALL FALSE)
+    add_test(NAME AmrDistributed.SpeciesHalos COMMAND ${amr_launcher}
+      $<TARGET_FILE:amr_species_halos> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.SpeciesHalos PROPERTIES PROCESSORS 2 TIMEOUT 60)
     add_test(NAME AmrDistributed.Species COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_species_hpx.py $<TARGET_FILE:astrotiger>
       --launcher "${ASTROTIGER_AMR_LAUNCHER}")
