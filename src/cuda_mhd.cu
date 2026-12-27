@@ -373,7 +373,7 @@ namespace {
 
     // Native nodes cover the fine trace. On a coarse side, reconstruct
     // just the face in shared memory for CFL and post-stage checks.
-    template <int D, int N>
+    template <int D, int N, bool warp>
     __global__ void checkSubfaces(Basis<D, N> const *basis, Packed<D, N> cells,
         Parameters p, Seam const *faces, int mixed, FaceOperators<D, N> const *op,
         int *failed, double *speed, int first = 0, int end = 0) {
@@ -389,25 +389,63 @@ namespace {
             native[row][q] = sample<D, N>(*basis, cells[c], p, t);
         }
         __syncthreads();
-        if (i >= mixed)
-            return;
-        auto const f = faces[i];
-        int const c = f.coarseLeft ? f.left : f.right;
-        if (end && (c < first || c >= end))
-            return;
-        auto const u = subface(*op, native[row], f.half, q);
-        // Leave the existing positivity bisection and cold-cell repairs
-        // to the host if even one of these extra points needs limiting.
-        if (!interior(u, cells[c].modal[3][0])) {
-            atomicExch(failed, 1);
-        } else if (speed) {
-            double const pressure = u.pressure(p.gamma);
-            for (int d = 0; d < D; ++d) {
-                double const value = u.speed(d, p.gamma, pressure);
-                atomicMax(reinterpret_cast<unsigned long long *>(speed + d),
-                    static_cast<unsigned long long>(__double_as_longlong(value)));
+        // Ignored and failed nodes contribute zero and still participate
+        // in the shuffle. A null speed selects the post-stage check only.
+        unsigned long long high[D]{};
+        if (i < mixed) {
+            auto const f = faces[i];
+            int const c = f.coarseLeft ? f.left : f.right;
+            if (!end || (first <= c && c < end)) {
+                auto const u = subface(*op, native[row], f.half, q);
+                if (!interior(u, cells[c].modal[3][0])) {
+                    atomicExch(failed, 1);
+                } else if (speed) {
+                    double const pressure = u.pressure(p.gamma);
+                    for (int d = 0; d < D; ++d) {
+                        auto const value = static_cast<unsigned long long>(
+                            __double_as_longlong(u.speed(d, p.gamma, pressure)));
+                        if constexpr (warp)
+                            high[d] = value;
+                        else
+                            atomicMax(reinterpret_cast<unsigned long long *>(speed + d), value);
+                    }
+                }
             }
         }
+        if constexpr (warp) {
+            // The P1 2D block has 24 threads, so use three complete 8-lane
+            // groups there. All other supported blocks contain full warps.
+            constexpr int threads = plane * seamsPerBlock;
+            static_assert(threads == 24 || threads % 32 == 0);
+            constexpr int width = threads == 24 ? 8 : 32;
+            constexpr unsigned lanes = threads == 24 ? 0x00ffffffu : 0xffffffffu;
+            for (int d = 0; d < D; ++d) {
+                auto value = high[d];
+                for (int delta = width / 2; delta; delta /= 2)
+                    value = max(value, __shfl_down_sync(lanes, value, delta, width));
+                if (threadIdx.x % width == 0 && value)
+                    atomicMax(reinterpret_cast<unsigned long long *>(speed + d), value);
+            }
+        }
+    }
+
+    // PTX compiled for compute_80 can also execute on later devices.
+    // Query the actual device once when constructing a mixed mesh.
+    bool useWarpCfl() {
+        int const device = deviceIndex();
+        int major, minor;
+        check(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device),
+            "MHD device capability major");
+        if (major != 8)
+            return false;
+        check(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device),
+            "MHD device capability minor");
+        return minor == 0;
+    }
+
+    template <int D, int N>
+    auto subfaceKernel(bool warp, bool cfl) {
+        return warp && cfl ? checkSubfaces<D, N, true> : checkSubfaces<D, N, false>;
     }
 
     template <int D, int N>
@@ -592,6 +630,7 @@ namespace {
         Buffer<FaceOperators<D, N>> operators_;
         Buffer<double> moments_, registers_;
         int count_ = 0, affected_ = 0, mixed_ = 0;
+        bool warpCfl_ = false;
         static constexpr int threads = Basis<D, N>::plane * seamsPerBlock;
 
     public:
@@ -599,6 +638,7 @@ namespace {
             count_ = int(plan.faces.size());
             affected_ = int(plan.rows.size());
             mixed_ = plan.mixed;
+            warpCfl_ = mixed_ && useWarpCfl();
             faces_.upload(plan.faces.data(), count_);
             rows_.upload(plan.rows.data(), affected_);
             links_.upload(plan.links.data(), plan.links.size());
@@ -614,7 +654,8 @@ namespace {
                 return;
             Packed<D, N> const input{state, geometry, p.ct};
             int const blocks = (mixed_ + seamsPerBlock - 1) / seamsPerBlock;
-            checkSubfaces<<<blocks, threads>>>(basis, input, p, faces_.data(), mixed_,
+            auto const kernel = subfaceKernel<D, N>(warpCfl_, speed != nullptr);
+            kernel<<<blocks, threads>>>(basis, input, p, faces_.data(), mixed_,
                 operators_.data(), failed, speed, first, end);
             astro_cuda::check(cudaGetLastError(), "MHD hanging trace checks");
         }

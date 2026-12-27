@@ -1,10 +1,15 @@
-# Mixed-face MHD speed reduction on a Quadro P400
+# Mixed-face MHD speed reduction on a Quadro P400 and an A100
 
-**Decision**  Keep the existing `checkSubfaces` kernel. The experimental
-warp reduction slowed all four CFL cases by about 1.4–2.1% in the paired
+We retain direct maxima on the P400 and use a warp reduction for CFL
+only on compute capability 8.0. The [A100 follow-up](#a100-follow-up-and-device-selection)
+includes production guard timings and the device selection rule.
+
+## Original P400 experiment
+
+The experimental warp reduction slowed all four CFL cases by about
+1.4–2.1% in the paired
 medians. The largest paired median change for a complete step was 0.11%.
-This result applies to the P400 and the cases below. The candidate is
-archived here as an experiment only.
+The original unconditional patch remains here to reproduce this experiment.
 
 ## What changed
 
@@ -131,3 +136,68 @@ body byte for byte when requested. They require Python assertions.
 Reproduce sanitizer checks with `compute-sanitizer --tool synccheck
 after/probe`, repeat with `memcheck`, and use `racecheck` with
 `after/probe -1` for the isolated kernel.
+
+## A100 follow-up and device selection
+
+On Queen Bee the same experiment showed the opposite kernel result.
+[The unguarded A100 pairs](queenbee.csv) use the old `3ac1dda` host
+with the archived patch. The four CFL measurements won all 12 pairs
+and sped up by 1.352×, 1.470×, 2.124× and 3.551× in the table order above.
+The uniform step ratio was 0.99761×. Mixed step ratios ranged from
+1.00684× to 1.01520×. These wall measurements include much more than
+the hanging-face check.
+
+The solver selects the warp kernel only for CFL evaluation on a device
+with compute capability 8.0. [NVIDIA documents that the compile-time
+architecture is virtual](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html)
+and that [the driver can compile PTX for a newer GPU](https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/cuda-platform.html).
+We query the actual device when configuring a mixed face plan and cache
+the choice for the lifetime of the mesh on that device. A check with
+no speed output always uses the ordinary kernel. The reduction uses
+registers and existing global maxima. It adds no allocation, copy,
+message or kernel launch.
+
+[Production guard measurements](queenbee_guarded.csv) used the unchanged
+`3ac1dda` MHD host and the same inputs as the original A100 experiment.
+The tests ran on qbd538. The first timing attempt hit a Python 3.6
+incompatibility reversing a dictionary. Job 1292093 on qbd496 reused the
+same binaries with the ordering fixed and collected 12 new pairs.
+The initial partial pair is excluded.
+
+| A100, 48 calls per sample | Subfaces | Direct µs | Guarded µs | Median ratio | Wins |
+|---|---:|---:|---:|---:|---:|
+| 2D P1 CT | 769 | 8.318 | 5.921 | 1.40602× | 12/12 |
+| 2D P2 GLM | 769 | 9.948 | 6.558 | 1.51028× | 12/12 |
+| 3D P2 CT | 768 | 44.542 | 20.350 | 2.18802× | 12/12 |
+| 3D P2 CT | 4,097 | 185.228 | 50.098 | 3.69761× | 12/12 |
+
+Each pair compares the same case, alternating which binary runs first.
+Medians of paired ratios can differ from ratios of median times.
+
+| Whole Alfvén step | Direct ms | Guarded ms | Median ratio | Wins |
+|---|---:|---:|---:|---:|
+| Uniform control | 0.973 | 0.975 | 1.00172× | 7/12 |
+| Nested synchronized | 2.434 | 2.385 | 1.01619× | 9/12 |
+| Nested subcycled | 6.723 | 6.730 | 1.00031× | 7/12 |
+| Ragged synchronized | 1.689 | 1.670 | 1.01662× | 9/12 |
+| Ragged subcycled | 3.100 | 3.008 | 1.00143× | 6/12 |
+
+The consistent gain belongs to the CFL kernel. Whole-step ratios on
+the subcycled meshes are near parity. The guarded and direct builds
+matched exactly on all 480 probes and five Alfvén fingerprints on
+each machine, including flag, timestep and transfer counts. All 19
+MHD tests passed on each build. The probe selected direct maxima on
+the P400 and reduced maxima on the A100 for all three shapes. The
+A100 used 50, 52 and 56 registers per thread in both builds. Static
+shared memory was unchanged and local bytes were zero. The guarded
+probe passed Compute Sanitizer synchronization checks on both machines
+and memory checks on the A100. The P400 integrated CUDA suite also
+passed all 65 tests natively and under memory checking.
+
+To check the production guard, follow the reproduction instructions above
+using a fresh directory, without generating `old-body.txt`. Set
+`GUARDED_SOURCE="$REPO/src/cuda_mhd.cu"` and export it before running
+`run.sh`. Use `SM=80` for the A100. Set `CHECK_ONLY=1` for correctness
+checks without timings. The direct fixture checks the function selection
+for CFL and post-stage launches against the device properties. The
+standalone Alfvén steps exercise the solver's own dispatch.
