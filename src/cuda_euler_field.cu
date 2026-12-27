@@ -1,10 +1,11 @@
-// Volume-adjoint transfers, field work and kick constraints for gas on
+// Volume-adjoint transfers, field work and joint gas and particle kicks on
 // a fixed hierarchy. The Poisson interior never leaves the device.
 #include <algorithm>
 #include <cfloat>
 #include <climits>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <stdexcept>
@@ -15,37 +16,15 @@
 
 #include "cuda_common.cuh"
 #include "cuda_euler_field.hpp"
+#include "cuda_euler_particles.cuh"
 #include "cuda_gravity.hpp"
 
 namespace astro_cuda::hydro {
 namespace {
 
-constexpr int threads = 128;
-constexpr int tile = 4;
-
 std::size_t cube(int n) {
     return std::size_t(n) * n * n;
 }
-
-unsigned blocks(std::size_t n) {
-    return unsigned((n + threads - 1) / threads);
-}
-
-__device__ std::size_t index() {
-    return std::size_t(blockIdx.x) * blockDim.x + threadIdx.x;
-}
-
-struct Geometry {
-    int width, shift, bins;
-    double h, length;
-    // 4 pi G h^2 in mantissa-exponent form, before source normalization.
-    double units;
-    int exponent;
-
-    __device__ std::size_t flatten(int i, int j, int k) const {
-        return (std::size_t(i) * width + j) * width + k;
-    }
-};
 
 // A separate donor list per tile, in original mesh order. A field thread
 // visits just the intersecting cells in those patches. No atomic density
@@ -222,11 +201,6 @@ __global__ void physical(double *phi, std::size_t size, Scale const *s) {
     phi[p] = s->exponent ? ldexp(value, s->exponent) : value;
 }
 
-__device__ std::size_t neighbor(std::size_t p, int x, int n, int stride, int side) {
-    int const dx = ((x + side) & (n - 1)) - x;
-    return p + std::ptrdiff_t(dx) * stride;
-}
-
 // Reconstruct D = rho - mean from the normalized source. Replace it by
 // the local field work and update both endpoint arrays in the same pass.
 __global__ void finishField(Geometry g, double const *phi, double *rhs, Scale const *s,
@@ -293,10 +267,6 @@ __device__ void centroid(EulerView view, int i, double length, double *x) {
     for (int d = 0; d < 3; ++d)
         x[d] = h * (coordinate(cell, d, n) + .5 + (rho[3 - d] / rho[0]) / 6.);
 }
-
-struct Correction {
-    double center[3], translation[3], rotation[3];
-};
 
 struct Report {
     double binding, maximum;
@@ -376,11 +346,13 @@ __device__ bool fit(double const *sum, Correction &c) {
 // and axis-wise acceleration bounds while the cell data are in registers.
 constexpr int entries = 20;
 
-template <bool final>
-__global__ void moments(EulerView view, double length, double const *potential,
-    double const *acceleration, double *partial) {
+template <bool final, bool mixed = false>
+__global__ void moments(EulerView view, Geometry grid, double const *potential,
+    double const *acceleration, double *partial, EulerParticle const *bodies, int count,
+    double const *field) {
     double sums[entries]{};
-    for (auto p = index(); p < std::size_t(view.count); p += std::size_t(gridDim.x) * blockDim.x) {
+    auto const total = std::size_t(view.count) + count;
+    for (auto p = index(); p < total; p += std::size_t(gridDim.x) * blockDim.x) {
         if constexpr (final) {
 #pragma unroll
             for (int d = 0; d < entries; ++d) {
@@ -388,17 +360,28 @@ __global__ void moments(EulerView view, double length, double const *potential,
                 sums[d] = d < 17 ? sums[d] + x : fmax(sums[d], x);
             }
         } else {
-            double const *g = acceleration + 3 * p;
-            for (int d = 0; d < 3; ++d)
-                sums[17 + d] = fmax(sums[17 + d], fabs(g[d]));
-            double const rho = view.state[p].value[3][0];
-            if (rho == 0.) continue;
-            int const n = __double2int_rn(1. / view.cells[p].h);
-            double const h = length / n, mass = h * h * h * rho;
-            double x[3], f[3];
-            centroid(view, int(p), length, x);
+            double const length = grid.length;
+            double x[3], f[3], g[3]{}, mass;
+            if (!mixed || p < std::size_t(view.count)) {
+                for (int d = 0; d < 3; ++d) {
+                    g[d] = acceleration[3 * p + d];
+                    sums[17 + d] = fmax(sums[17 + d], fabs(g[d]));
+                }
+                double const rho = view.state[p].value[3][0];
+                if (rho == 0.) continue;
+                int const n = __double2int_rn(1. / view.cells[p].h);
+                double const h = length / n;
+                mass = h * h * h * rho;
+                centroid(view, int(p), length, x);
+                sums[16] += .5 * rho * potential[p] / (double(n) * n * n);
+            } else {
+                auto const &body = bodies[p - view.count];
+                mass = body.mass;
+                for (int d = 0; d < 3; ++d) x[d] = body.position[d];
+                double const phi = particle::Cloud(grid, body).gather(grid, field, g);
+                sums[16] += .5 * mass * phi / (length * length * length);
+            }
             sums[0] += mass;
-            sums[16] += .5 * rho * potential[p] / (double(n) * n * n);
             int q = 10;
 #pragma unroll
             for (int d = 0; d < 3; ++d) {
@@ -467,6 +450,7 @@ struct EulerField::Impl {
     Geometry grid;
     Gravity solver;
     Sources sources;
+    std::unique_ptr<particle::System> particles;
     std::size_t cells;
     unsigned fieldGroups, leafGroups;
     Buffer<double> previous, defect, phi, old, force, work, partial;
@@ -490,13 +474,17 @@ struct EulerField::Impl {
         return {width, shift, (width + tile - 1) / tile, h, length, units, power};
     }
 
-    Impl(int width, double length, double constant, EulerPatch const *patches, int count)
+    Impl(int width, double length, double constant, EulerPatch const *patches, int count,
+        void const *initial, int number, particle::System const *prior)
       : grid(geometry(width, length, constant))
       , solver(width, 2, true)
       , sources(grid, patches, count)
+      , particles(number || prior ? std::make_unique<particle::System>(
+            grid, sources.boxes.data(), sources.lists.data(), constant, initial, number, prior) : nullptr)
       , cells(cube(width))
       , fieldGroups(std::min(blocks(cells), 1024u))
-      , leafGroups(std::min(blocks(sources.leaves), 1024u))
+      , leafGroups(std::min(blocks(std::size_t(sources.leaves) +
+            (particles ? particles->count : 0)), 1024u))
       , previous(cells)
       , defect(cells)
       , phi(sources.leaves)
@@ -519,6 +507,7 @@ struct EulerField::Impl {
         auto const size = blocks(cells);
         deposit<<<size, threads>>>(grid, sources.boxes.data(), sources.lists.data(), view.state, rhs);
         check(cudaGetLastError(), "CUDA Euler density projection");
+        if (particles) particles->deposit(rhs);
         reduceField<Pass::mean>(rhs);
         reduceField<Pass::correct>(rhs);
         reduceField<Pass::peak>(rhs);
@@ -530,6 +519,7 @@ struct EulerField::Impl {
         auto *field = solver.solvePeriodic(norm, 1.e-11, 24, residual);
         reduceField<Pass::gauge>(field);
         physical<<<size, threads>>>(field, cells, scale.data());
+        if (particles && step) particles->transfer(previous.data(), field);
         finishField<<<size, threads>>>(grid, field, rhs, scale.data(), previous.data(), defect.data(), step);
         check(cudaGetLastError(), "CUDA Euler field work");
         if (step) std::swap(phi, old);
@@ -537,10 +527,17 @@ struct EulerField::Impl {
         interpolate<<<count, threads>>>(grid, view, field, rhs, phi.data(), force.data(), work.data());
         check(cudaGetLastError(), "CUDA Euler gravity interpolation");
 
-        moments<false><<<leafGroups, threads>>>(view, grid.length, phi.data(), force.data(), partial.data());
+        if (particles) {
+            moments<false, true><<<leafGroups, threads>>>(view, grid, phi.data(), force.data(),
+                partial.data(), particles->storage->state.data(), particles->count, field);
+        } else {
+            moments<false><<<leafGroups, threads>>>(view, grid, phi.data(), force.data(),
+                partial.data(), nullptr, 0, nullptr);
+        }
         auto totals = view;
         totals.count = int(leafGroups);
-        moments<true><<<1, threads>>>(totals, grid.length, nullptr, nullptr, partial.data());
+        moments<true><<<1, threads>>>(totals, grid, nullptr, nullptr, partial.data(),
+            nullptr, 0, nullptr);
         balance<<<1, 1>>>(partial.data(), grid.length, correction.data(), report.data());
         check(cudaGetLastError(), "CUDA Euler gravity force and torque fit");
         report.download(&diagnostics, 1);
@@ -549,12 +546,16 @@ struct EulerField::Impl {
             throw std::domain_error("Invalid CUDA gravity impulse");
         correct<<<count, threads>>>(view, grid.length, force.data(), correction.data());
         check(cudaGetLastError(), "CUDA Euler gravity acceleration correction");
+        if (particles && !step)
+            particles->finish(previous.data(), correction.data(), 0., nullptr);
         initialized = true;
     }
 };
 
-EulerField::EulerField(int width, double length, double constant, EulerPatch const *patches, int count)
-  : impl_(std::make_unique<Impl>(width, length, constant, patches, count)) {}
+EulerField::EulerField(int width, double length, double constant, EulerPatch const *patches, int count,
+    void const *particles, int number, EulerField const *prior)
+  : impl_(std::make_unique<Impl>(width, length, constant, patches, count, particles, number,
+        prior ? prior->impl_->particles.get() : nullptr)) {}
 
 EulerField::~EulerField() = default;
 
@@ -576,6 +577,55 @@ double const *EulerField::acceleration() const {
 
 double const *EulerField::residualWork() const {
     return impl_->work.data();
+}
+
+double EulerField::particleLimit() const {
+    return impl_->particles ? impl_->particles->limit : std::numeric_limits<double>::infinity();
+}
+
+void EulerField::readParticles(void *out) const {
+    if (!impl_->particles) return;
+    auto const &p = *impl_->particles;
+    auto const size = std::size_t(p.count) * sizeof(EulerParticle);
+    check(cudaMemcpy(out, p.storage->state.data(), size, cudaMemcpyDeviceToHost), "CUDA Euler particles");
+    recordTransfer(cudaMemcpyDeviceToHost, size);
+}
+
+void EulerField::readBindings(double *out) const {
+    if (!impl_->particles) return;
+    auto &p = *impl_->particles;
+    p.storage->debit.reserve(p.count);
+    particle::bindings<<<blocks(p.count), threads>>>(p.layout, p.storage->state.data(), p.count,
+        impl_->previous.data(), impl_->grid, nullptr, p.storage->debit.data(), nullptr);
+    check(cudaGetLastError(), "CUDA Euler particle bindings");
+    p.storage->debit.download(out, p.count);
+}
+
+void EulerField::particleDrift(double half, double *work) {
+    if (impl_->particles)
+        impl_->particles->drift(impl_->previous.data(), impl_->correction.data(), half, work);
+}
+
+void EulerField::particleFinish(double half, double *work) {
+    if (impl_->particles)
+        impl_->particles->finish(impl_->previous.data(), impl_->correction.data(), half, work);
+}
+
+void EulerField::particleRollback() {
+    if (impl_->particles) impl_->particles->undo();
+}
+
+void EulerField::particleRemap(EulerField const &old, double *work) const {
+    if (!impl_->particles) return;
+    auto &p = *impl_->particles;
+    if (!old.impl_->particles || p.count != old.impl_->particles->count)
+        throw std::logic_error("Mismatched Euler particle remap");
+    p.storage->debit.reserve(p.count);
+    particle::bindings<<<blocks(p.count), threads>>>(p.layout, p.storage->state.data(), p.count,
+        impl_->previous.data(), old.impl_->grid, old.impl_->previous.data(),
+        p.storage->debit.data(), p.storage->keys.data());
+    check(cudaGetLastError(), "CUDA Euler particle remap");
+    p.scatter(p.storage->debit.data(), work);
 }
 
 double EulerField::binding() const {

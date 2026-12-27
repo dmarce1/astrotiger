@@ -24,6 +24,15 @@ inline double pairMassUnit(double mu, Constants const& c) {
 // Ground-state positronium in electron rest-mass units (CODATA 2022).
 inline constexpr double fineStructure = 7.2973525643e-3;
 inline constexpr double positroniumMass = 2 - fineStructure * fineStructure / 4;
+inline constexpr double excitedPsMass = 2 - fineStructure * fineStructure / 16;
+
+inline double boundMass(std::span<double const> atoms) {
+    double mass = 0;
+    for (std::size_t i = 0; i < atoms.size(); ++i) {
+        mass += atoms[i] * (i < 2 ? positroniumMass : excitedPsMass);
+    }
+    return mass;
+}
 
 struct PairMaterial {
     double mass = 0, pressure = 0, thermal = 0;
@@ -40,9 +49,9 @@ inline PairMaterial pairMaterial(std::span<double const> bins, std::span<double 
         return m;
     }
     auto const free = gammas.empty() ? 1 : gammas.size();
-    if (bins.size() == free + 2) {
+    if (bins.size() == free + 2 || bins.size() == free + 6) {
         // Cold comoving atoms. Radiative capture thermalizes any recoil.
-        m.mass = .5 * positroniumMass * (bins[free] + bins[free + 1]);
+        m.mass = .5 * boundMass(bins.subspan(free));
         bins = bins.first(free);
     }
     if (free != bins.size()) {

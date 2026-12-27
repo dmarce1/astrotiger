@@ -245,13 +245,14 @@ ionized plasma. The result is the mass per particle in atomic mass units.
   `hydro.velocityUnit` in cm/s. The constant-γ law P = (γ − 1)ρe is unchanged.
 * With [Helmholtz](#helmholtz-equation-of-state), the local mixture sets
   both the ion and electron number densities. Molecules dissociate and
-  atoms fully ionize. The code evaluates the local mixture together with
+  atoms fully ionize by default. Set `hydro.sahaMixture=local` for
+  [equilibrium charge states](#partial-ionization). The code evaluates the mixture with
   the gas at RK stages, volume nodes and both sides of each face. This
   affects pressure recovery, acoustic speeds and fluxes. For example,
-  `H2` contributes two nuclei and two electrons.
-* For either local calculation, Silo includes `mean_molecular_weight`
-  computed from cell-average partial densities. This diagnostic needs
-  no additional checkpoint arrays.
+  fully ionized `H2` contributes two nuclei and two electrons.
+* Silo includes `mean_molecular_weight` for local compositions. This uses
+  the cell-average partial densities and, for local Saha, the cell-average
+  gas state. The diagnostic needs no additional checkpoint arrays.
 
 Silo snapshots and HDF5 checkpoints store the ordered mapping once in
 `species_composition`. In h5py, read the checkpoint text with
@@ -264,10 +265,11 @@ AMR output, restart and compatibility checks.
 #### Primordial reactions
 
 The [Abel et al. reaction network](ABEL.md) evolves eight transported
-hydrogen and helium species plus electrons at a prescribed temperature.
-Call it from C++ for one cell or a standalone parcel. The 19 collisional
-and nine radiative rates include both H₂ formation pathways. The
-radiation field defaults to zero.
+hydrogen and helium species plus electrons. Enable `--abel.hydro=true`
+for optically thin heating and cooling in Newtonian ideal-gas hydro.
+The driver reports signed `abel_heat` and includes it in the energy
+balance. The external photon flux defaults to zero. The C++ library
+also supports standalone parcels and fixed-temperature chemistry.
 
 ### Additional literature benchmarks
 
@@ -756,8 +758,8 @@ needs both Ā and Z̄ to treat ions and electrons separately. Every labelled
 field must supply positive nuclear charge, even when present on its own.
 
 Explicit `hydro.abar` or `hydro.zbar` keeps the corresponding fixed plasma
-model with the other parameter at its default if omitted. A supplied
-`hydro.sahaMixture` likewise selects its fixed nuclear abundances. These
+model with the other parameter at its default if omitted. A list of
+`hydro.sahaMixture` triples likewise fixes the nuclear abundances. These
 runs can still carry chemical labels as passive tracers. To replay an
 older labelled Helmholtz checkpoint made with the default carbon EOS,
 pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
@@ -766,7 +768,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | --- | ---: | --- |
 | `hydro.abar` | 12 | Mean mass number Ā |
 | `hydro.zbar` | 6 | Mean ion charge Z̄ |
-| `hydro.sahaMixture` | unset | Equilibrium ionization for a fixed list of X:A:Z triples |
+| `hydro.sahaMixture` | unset | Equilibrium ionization using `local` or a fixed list of X:A:Z triples |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -809,17 +811,42 @@ stage mean triggers a smaller step. This checks the sampled nodes only.
 
 Snapshots and checkpoints use the prefix `helmholtz_<problem>`. Restart
 with the same EOS, composition and unit scales. The HDF5 reader verifies
-the units and the selected composition model. Local composition stores
-zero for both fixed nuclear means and uses the checkpointed species data
-and ordered labels. Run `python3 benchmark/check_molecular_weight.py
+the units and the selected composition model. Both local modes use the
+checkpointed species data and ordered labels. The stored
+`(helmholtz_abar, helmholtz_zbar)` pair identifies local full ionization
+with `(0, 0)` and local Saha with `(-1, 0)`. Run `python3 benchmark/check_molecular_weight.py
 build_helm/astrotiger` for uniform and AMR checks with h5py and NumPy.
 Add `--launcher "hpxrun.py -p tcp"` for a two-locality comparison on
 an HPX build with the TCP parcelport.
 
 ##### Partial ionization
 
-For example, this Sod run uses 75% hydrogen, 23% helium and 2% carbon by mass
-and starts in the hydrogen ionization region.
+To solve for equilibrium ionization using the evolving gas composition,
+give each transported species a composition and select `local`.
+
+```sh
+./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.composition='H2,He-4,H,HD' --hydro.sahaMixture=local \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=1.25e6 \
+  --run.finalTime=0.00001
+```
+
+At each gas sample the solver normalizes the partial densities and sums
+nuclei per unit mass for each element. Each isotope contributes according
+to its own mass. Isotopes of the same element share the ionization stages.
+Molecules dissociate completely, so `HD` supplies two hydrogen nuclei.
+The equilibrium solve determines the free charge even for labelled ions
+such as `H+`. It leaves all transported densities unchanged.
+
+As in [SNEC §6](https://stellarcollapse.org/codes/snec_notes-1.00.pdf#page=22),
+the elemental abundances enter charge neutrality. Ā and nuclear Z̄ stay
+fixed during each thermodynamic solve. With q̄ free electrons per nucleus,
+the resulting molecular weight is μ = Ā/(1 + q̄). All constituents must
+have nuclear charge 1 through 30 (H through Zn). Omit `hydro.abar` and
+`hydro.zbar` in both Saha modes.
+
+For a fixed mixture, this example uses 75% hydrogen, 23% helium and
+2% carbon by mass and starts in the hydrogen ionization region.
 
 ```sh
 ./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
@@ -830,8 +857,7 @@ and starts in the hydrogen ionization region.
 
 Each entry gives a positive mass fraction X, mass number A and integer
 nuclear charge Z from 1 to 30 (H through Zn). Require A ≥ Z and fractions
-summing to one within 10⁻¹². Omit `hydro.abar` and `hydro.zbar` because
-the mixture determines them. The nuclear composition is uniform, independent
+summing to one within 10⁻¹². The nuclear composition is uniform, independent
 of passive tracers. The equilibrium charge varies with density and temperature.
 Leaving out `hydro.sahaMixture` selects the original fully ionized path.
 
@@ -1571,7 +1597,7 @@ photon per such event. Gas plus radiation four-momentum remains conserved.
 
 ##### Positronium, inverse absorption and kinetic Compton scattering
 
-The three additional channels are opt-in. For example, run all of them
+These channels are opt-in. For example, enable the original three
 in a boosted slab with free leptons at Lorentz factor 1.25 and both spin
 populations initially present. The same settings work with `radiation_m1`,
 `radiation_m2` and `radiation_m3`.
@@ -1599,7 +1625,7 @@ initial abundances per net electron default to zero. The columns
 `ps_para` and `ps_ortho` are additional to the free positron abundance
 `pair_fraction`. In C++ set `PairModel::positronium` and append the para,
 then ortho, populations to the free abundance span passed to `solve`
-or `stageRate`. For a thermal model the span has three entries.
+or `stageRate`. For a thermal model with only ground states the span has three entries.
 
 The [capture kernel](src/positronium.hpp) follows the reduced-mass
 prescription for free positrons and electrons in
@@ -1608,8 +1634,8 @@ For unpolarized incident particles the singlet and triplet probabilities
 are 1/4 and 3/4. We use the ground-state Coulomb dipole rate
 ([von Harling & Petraki, Eqs. 2.4–2.5](https://arxiv.org/pdf/1407.7874#page=4))
 for relative COM momenta up to `q = 0.1 mₑ c`. The model omits capture
-above that nonrelativistic range, excited levels, charge exchange with
-neutral atoms, screening and photoionization. Two kinetic particles
+above that nonrelativistic range, charge exchange with neutral atoms and
+screening. Two kinetic particles
 assigned exactly to rest use the thermal velocity dispersion to regularize
 the divergent zero-speed capture rate.
 
@@ -1620,6 +1646,40 @@ The [vacuum lifetimes](https://arxiv.org/pdf/1503.05755#page=2) of 125 ps
 and 142.05 ns run in proper time even with zero scattering opacity. The
 singlet emits two line photons. The triplet emits three photons with the
 Ore–Powell spectrum, independently of the free-pair soft cutoff.
+
+**Excited states and photoionization.** The following switches imply
+`radiation.positronium=true`. They can be used separately or together.
+
+* `--radiation.excitedPositronium=true` adds four populations, in order
+  `ps_2s_para`, `ps_2s_ortho`, `ps_2p_para`, `ps_2p_ortho`. Set their
+  initial counts per net electron with
+  `--radiation.excitedFractions=1e-7,1e-7,1e-7,1e-7` (defaults to zero).
+  In C++ enable `PairModel::excitedPositronium` with `positronium` and
+  append the four abundances in that order. The 2S and 2P levels bind
+  at about 1.70 eV and contribute their actual masses to the gas.
+  Direct capture populates each orbital with a 1:3 spin ratio.
+  The 2S annihilation lifetimes are eight times the 1S lifetimes.
+  Each 2P atom cascades to the same-spin 1S state in 3.19 ns on average
+  and emits one photon near 5.10 eV, including recoil.
+  See [Cassidy, Table 2](https://link.springer.com/content/pdf/10.1140/epjd/e2018-80721-y.pdf#page=7).
+  The model neglects weak 2P annihilation and 2S fluorescence, fine
+  structure, higher shells, resonant pumping and collisional mixing.
+* `--radiation.photoionization=true` (C++ `PairModel::photoionization`
+  with `positronium`) ionizes any tracked level. One lab photon is lost
+  from its incoming direction, and both free charges return to the bath
+  or kinetic bins. The threshold in the atom frame is
+  `(4 − M²)/(2M)` for atomic mass M in electron units. The photon
+  energy is Doppler shifted for each ray. The DG face extinction uses
+  mean level abundances at the group representatives. Resolve both
+  ionization edges with the frequency grid. The first two bands in
+  `--radiation.gasTemperature=40000 --radiation.groupEdges=1.5` have
+  representatives near 2.59 and 7.76 eV, respectively.
+
+Capture and ionization share the Coulomb dipole factors of
+[Biondini et al., Eqs. 4.22, 4.25, A.19 and A.24–25](https://arxiv.org/pdf/2304.00113#page=48).
+The inverse rates average over 2P magnetic substates and the forward
+rates sum over them. Both use the same slow-relative-motion domain.
+No stimulated recombination is included.
 
 **Three-photon absorption.** `radiation.inverseThreePhoton=true` enables
 the forward free channel with the same cutoff. In C++ set
@@ -1642,9 +1702,36 @@ group counts come from Doppler shifting the reconstructed lab rays.
 Directions in the triple integral are independent and isotropic in the
 fluid frame. This approximation can overestimate absorption for
 collimated photons. Emitted leptons use an isotropic COM marginal.
-The code neglects quantum blocking and stimulated three-body emission.
-It caches rates and lepton distributions for unordered group triples
+Both inverse models neglect quantum blocking and stimulated three-body emission.
+The isotropic model caches rates and lepton distributions for unordered group triples
 up to 4 MiB per solver, then streams the quadrature for larger tables.
+
+**Anisotropic three-photon absorption.** Set
+`--radiation.anisotropicThreePhoton=true` to enable the inverse and
+forward channels and retain the reconstructed angular distribution
+of each incident group. In C++ set `PairModel::anisotropicThreePhoton`,
+`inverseThreePhoton` and a positive `cutoff`. The solver sums unordered
+triples of lab rays with the appropriate multiplicities. A slab ray is
+a ring, so the integral includes two relative azimuths with 12 periodic
+samples each. For null photon four-vectors define
+`q_ij = E_i E_j |n_i − n_j|²/2` and `Q = q_12 + q_13 + q_23`.
+The squared COM energy is `2 Q`. The solver rejects `Q ≤ 2` and
+applies the soft cutoff to `(q_ij + q_ik)/Q` on each leg. Parallel
+pencils cannot create a pair. Each accepted event removes a photon
+from each participating ray, including repeated legs. Lab number
+density divided by lab energy is invariant for each ray. The pair
+energy uses the sum of the three Doppler-shifted energies, with an
+isotropic outgoing COM marginal as in the isotropic model.
+
+The [directional kernel](src/inverse_three.hpp) interpolates the
+orientation-averaged matrix element after removing its soft pole.
+It uses 16 samples per octave in squared COM energy and softest photon
+fraction, and 12 intervals in the remaining shape coordinate.
+The first energy cell is subdivided eightfold to resolve the onset of
+the soft contribution at threshold. The solver caches up to 4 MiB.
+Collinear endpoints and out-of-table energies use the matrix directly. The threshold, cutoff
+and number losses use the actual incident kinematics. Cost grows
+cubically with the number of occupied angular and energy nodes.
 
 **Nonthermal Compton cooling.** With `radiation.pairGammas` set,
 `radiation.nonthermalCompton=true` (C++ `PairModel::cooling`) enables the
@@ -1660,7 +1747,8 @@ induced terms. The DG face opacity uses the cell-averaged shell abundances.
 The implicit solve couples photon groups, free bins and both bound states.
 Count two constituents per atom as well as per free pair. Capture and
 three-photon decay add one photon to this count per event. Three-photon
-absorption removes one. Two-photon decay and scattering preserve it.
+absorption removes one. A 2P cascade adds one photon, and photoionization
+removes one. Two-photon decay and scattering preserve this count.
 [Tests](tests/test_pairs.cpp) include the cold capture rate, branch ratio,
 vacuum lifetimes, cubic inverse density scaling, threshold, soft-photon
 cooling and hard-photon recoil. The [profile checks](benchmark/multigroup.py)
@@ -2568,6 +2656,12 @@ transport also fail the quadrature check. The next step recomputes the CFL
 timestep and Runge–Kutta work arrays.
 
 ## Time-dependent manufactured solution
+
+For [composable physics tests](tests/mms/README.md), build `mms_physics` with
+`-DASTROTIGER_BUILD_PHYSICS_MMS=ON` and the recursive hpxfft submodule.
+Run `--physics=single --check` first, then `--physics=coupled --check` or
+select a combination such as `--physics=hydro+gravity`. These tests use a
+second-order harness. The DG refinement study below has its own driver.
 
 The recorded refinement and diffusion results used Gauss–Legendre transport.
 The solver now uses Gauss–Lobatto points for transport, manufactured forcing

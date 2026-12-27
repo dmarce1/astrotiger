@@ -1,6 +1,9 @@
 #include <array>
 #include <cmath>
+#include <experimental/simd>
 #include <initializer_list>
+#include <limits>
+#include <stdexcept>
 
 #include <gtest/gtest.h>
 #include <helmholtz/eos.hpp>
@@ -145,6 +148,114 @@ TEST(HelmholtzSaha, PressureInitializationAndCacheIncludeComposition) {
     EXPECT_GT(other.pressure, 0);
     EXPECT_GT(std::abs(other.pressure - he.pressure), 1e-3);
     h = saved;
+}
+
+struct HelmholtzLocalSaha : testing::Test {
+    Hydro saved = globalOptions.hydro;
+    void TearDown() override {
+        globalOptions.hydro = saved;
+    }
+    void select(char const* labels) {
+        auto& h = globalOptions.hydro;
+        h = Hydro{};
+        h.eos = "helmholtz";
+        h.densityUnit = 1.e-4;
+        h.velocityUnit = 1.25e6;
+        h.composition = chemistry::Composition::parse(labels);
+        h.species = int(h.composition.size());
+        h.useLocalSaha();
+    }
+};
+
+TEST_F(HelmholtzLocalSaha, DissociatesMoleculesAndGroupsIsotopesByNuclearCharge) {
+    select("H2,H+,HD,{{0.25,He-4},{0.75,D}}");
+    auto const& h = globalOptions.hydro;
+    double const hydrogen = chemistry::Particle::parse("H").mass();
+    double const deuterium = chemistry::Particle::parse("D").mass();
+    std::array const x{0.25, 0.125, 0.125, 0.5};
+    auto const samples = stellar_eos::projectPlasma<double, 1>(
+        [&](int s) { return std::array{2 * x[s]}; });
+    auto const p = samples[0];
+    ASSERT_EQ(p.elements.size(), 2u);
+    EXPECT_EQ(p.elements[0].charge, 1);
+    EXPECT_DOUBLE_EQ(p.elements[0].number,
+        0.375 / hydrogen + 0.25 / (hydrogen + deuterium) + 0.375 / deuterium);
+    EXPECT_EQ(p.elements[1].charge, 2);
+    EXPECT_DOUBLE_EQ(p.elements[1].number, 0.125 / 4);
+    auto const fixed = mixture({{0.375, hydrogen, 1}, {0.125, (hydrogen + deuterium) / 2, 1},
+        {0.375, deuterium, 1}, {0.125, 4, 2}});
+    helmholtz::Eos const eos;
+    SahaState reference{};
+    ASSERT_TRUE(evaluateSaha(eos.tableView(), fixed, h.densityUnit, 2.e4, reference));
+    double const unit = h.velocityUnit * h.velocityUnit;
+    double const energy = reference.energy.value / unit;
+    double const pressure = reference.pressure.value / (h.densityUnit * unit);
+    for (auto const gas : {stellar_eos::fromEnergy(1., energy, p),
+             stellar_eos::fromPressure(1., pressure, p)}) {
+        EXPECT_NEAR(gas.temperature / 2.e4, 1., 1.e-9);
+        EXPECT_NEAR(gas.pressure / pressure, 1., 1.e-9);
+        EXPECT_NEAR(gas.energy / energy, 1., 1.e-9);
+        EXPECT_NEAR(gas.sound * h.velocityUnit / std::sqrt(reference.soundSquared), 1., 1.e-9);
+        EXPECT_NEAR(gas.molecularWeight, p.abar / (1 + reference.freeCharge), 1.e-9);
+        EXPECT_GT(gas.molecularWeight, p.molecularWeight());
+    }
+    EXPECT_EQ(stellar_eos::fromEnergy(1., energy).pressure, 0.);
+    // Changing the ionization mode must invalidate the cached equilibrium.
+    globalOptions.hydro.localSaha = false;
+    EXPECT_DOUBLE_EQ(stellar_eos::fromEnergy(1., energy, p).molecularWeight, p.molecularWeight());
+}
+
+TEST_F(HelmholtzLocalSaha, EqualNuclearMeansKeepDistinctCacheKeysAndSimdLanes) {
+    select("O-16,{{0.375,C-12},{0.625,Ne-20}}");
+    auto const& h = globalOptions.hydro;
+    auto const samples = stellar_eos::projectPlasma<double, 2>([](int s) {
+        return std::array{double(s == 0), double(s == 1)};
+    });
+    auto const p = samples[0], other = samples[1];
+    ASSERT_EQ(p.abar, other.abar);
+    ASSERT_EQ(p.zbar, other.zbar);
+    helmholtz::Eos const eos;
+    SahaState oxygen{}, mix{};
+    auto const a = mixture({{1., 16., 8}});
+    auto const b = mixture({{0.375, 12., 6}, {0.625, 20., 10}});
+    ASSERT_TRUE(evaluateSaha(eos.tableView(), a, h.densityUnit, 2.e5, oxygen));
+    double t;
+    ASSERT_TRUE(stellar_eos::invertSaha(eos.tableView(), b, h.densityUnit,
+        oxygen.energy.value, helmholtz::Variable::energy, t, mix));
+    double const unit = h.velocityUnit * h.velocityUnit;
+    double const energy = oxygen.energy.value / unit;
+    auto const first = stellar_eos::fromEnergy(1., energy, p);
+    auto const second = stellar_eos::fromEnergy(1., energy, other);
+    EXPECT_NEAR(first.temperature / 2.e5, 1., 1.e-9);
+    EXPECT_NEAR(second.temperature / t, 1., 1.e-9);
+    EXPECT_GT(std::abs(first.pressure - second.pressure), 1.e-6);
+    EXPECT_EQ(first.pressure, stellar_eos::fromEnergy(1., energy, p).pressure);
+    using V = std::experimental::fixed_size_simd<double, 2>;
+    HelmholtzState<V, 1> u;
+    u[0] = V(0.);
+    u[1] = V(1.);
+    u[2] = V(energy);
+    auto const volume = stellar_eos::projectPlasma<V, 1>([](int s) {
+        return std::array{V([&](auto i) { return double(int(i) == s); })};
+    });
+    for (auto const gas : {u.close(volume[0]), u.close(samples.pack<V>(0))}) {
+        EXPECT_DOUBLE_EQ(gas.pressure[0], first.pressure);
+        EXPECT_DOUBLE_EQ(gas.pressure[1], second.pressure);
+    }
+}
+
+TEST_F(HelmholtzLocalSaha, RejectsMissingOrUnsupportedNuclei) {
+    Hydro h;
+    EXPECT_THROW(h.useLocalSaha(), std::invalid_argument);
+    EXPECT_THROW(select("neutron,H"), std::invalid_argument);
+    EXPECT_THROW(select("{{0.99,H},{0.01,Ga}}"), std::invalid_argument);
+    select("He-4,C-12");
+    auto const tiny = stellar_eos::projectPlasma<double, 1>([](int s) {
+        return std::array{s ? 0. : std::numeric_limits<double>::denorm_min()};
+    });
+    EXPECT_DOUBLE_EQ(tiny[0].abar, 4.);
+    EXPECT_DOUBLE_EQ(tiny[0].zbar, 2.);
+    EXPECT_DOUBLE_EQ(tiny[0].elements[0].number, 0.25);
 }
 
 }    // namespace

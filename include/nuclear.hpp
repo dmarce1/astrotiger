@@ -31,6 +31,10 @@ public:
     explicit Network(std::span<chemistry::Nuclide const> order);
     explicit Network(chemistry::Composition const& composition);
 
+    std::size_t transportSlot(std::size_t nucleus) const {
+        return slot_.at(nucleus);
+    }
+
     // Constant-density, self-heating burn. All arguments in cgs. The X_i must
     // sum to one. Invalid input or a failed solve throws without changing X_i.
     [[nodiscard]] Burn burn(
