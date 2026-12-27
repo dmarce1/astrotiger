@@ -201,7 +201,7 @@ add_executable(dg_constants_benchmark EXCLUDE_FROM_ALL benchmark/dg_constants.cp
 target_link_libraries(dg_constants_benchmark PRIVATE dg_transforms)
 target_compile_options(dg_constants_benchmark PRIVATE -ffp-contract=off -ffunction-sections -fdata-sections)
 
-add_library(amr_parallel STATIC src/amr_parallel.cpp src/amr_collectives.cpp)
+add_library(amr_parallel STATIC src/amr_parallel.cpp src/amr_collectives.cpp src/amr_poisson.cpp)
 target_link_libraries(amr_parallel PUBLIC dg_transforms HPX::hpx)
 # Use the MPI implementation selected by HPX. Keep TCP and local builds
 # independent of MPI and avoid assuming any transitive MPI link flags.
@@ -310,7 +310,7 @@ endif()
 
 # Keep the stencil arithmetic identical across scalar and packed V-cycles.
 # Contraction decisions otherwise depend on inlining and the vector width.
-set_property(SOURCE src/gravity.cpp APPEND PROPERTY COMPILE_OPTIONS
+set_property(SOURCE src/gravity.cpp src/amr_poisson.cpp APPEND PROPERTY COMPILE_OPTIONS
   $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>)
 
 function(gravity_target target)
