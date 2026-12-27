@@ -116,8 +116,15 @@ def cases():
 
 
 def traffic(output, localities, case, *, single_patch=False):
-    line = re.search(r"^localities=.*", output, re.MULTILINE)
-    counters = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line[0] if line else "")}
+    lines = re.findall(r"^localities=.*", output, re.MULTILINE)
+    if len(lines) != 1:
+        raise RuntimeError(f"Expected one distributed patch report in {case}")
+    counters = {}
+    for field in lines[0].split():
+        key, _, value = field.partition("=")
+        if key in counters or not value.isdecimal():
+            raise RuntimeError(f"Invalid distributed counter {field} in {case}")
+        counters[key] = int(value)
     required = ["transfer_bytes", "transfer_buffers"]
     if case.startswith("mhd"):
         required.append("remote_cells")
@@ -243,6 +250,18 @@ def check_cold_rejection(args, root, options):
         raise RuntimeError(f"Expected a cold gas rejection, got {result.returncode}\n{result.stdout[-2500:]}")
 
 
+def command(args, parallel):
+    launcher, distributed = [], []
+    threads = args.threads
+    if parallel and args.launcher:
+        launcher = shlex.split(args.launcher)
+        threads = args.distributed_threads
+        distributed = [f"--hpx:localities={args.localities}", "--hpx:ini=hpx.parcel.mpi.enable=1",
+                       "--amr.distributed=true", f"--amr.batchCycles={args.batch_cycles}"]
+    return [*launcher, args.driver, f"--hpx:threads={threads}", "--hpx:use-process-mask",
+            f"--amr.parallel={str(parallel).lower()}", *distributed]
+
+
 def check(args, case, options, root, *, inspect_distributed=None, level_zero_patches=None):
     checkpoints = []
     radiation = case.startswith("rad_")
@@ -261,20 +280,13 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
     for parallel in (False, True):
         destination = root / ("candidate" if parallel else "serial")
         destination.mkdir()
-        threads = args.threads
-        launcher, distributed = [], []
-        if parallel and args.launcher:
-            launcher = shlex.split(args.launcher)
-            threads = args.distributed_threads
-            distributed = [f"--hpx:localities={args.localities}", "--hpx:ini=hpx.parcel.mpi.enable=1",
-                           "--amr.distributed=true", f"--amr.batchCycles={args.batch_cycles}"]
-        command = [*launcher, args.driver, f"--hpx:threads={threads}", "--hpx:use-process-mask",
-                   f"--amr.parallel={str(parallel).lower()}", *distributed]
+        distributed = parallel and args.launcher
+        invocation = command(args, parallel)
         if args.restart and args.launcher and case in UNIFORM_GRAVITY:
             # Restore at the saved time. Exercise the diagnostic-only solve
             # with both a single hydro patch and a split hydro hierarchy.
             refresh = [o for o in options if not o.startswith(("--run.finalTime=", "--output.enabled="))]
-            output = run([*command, *refresh, f"--run.finalTime={stop}", "--output.enabled=false"],
+            output = run([*invocation, *refresh, f"--run.finalTime={stop}", "--output.enabled=false"],
                          destination)
             current = diagnostics(output)
             if "cell_updates=0" not in output.split() or "total_energy_change=0" not in output.split():
@@ -289,11 +301,11 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
                 refresh_reference = current
         if distributed and case == "gravity3_jeans_uniform" and not args.restart:
             silent = [o for o in options if not o.startswith("--output.enabled=")]
-            no_io = run([*command, *silent, "--output.enabled=false"], destination)
+            no_io = run([*invocation, *silent, "--output.enabled=false"], destination)
             gas_residency(case, no_io, False, writing=False)
             if diagnostics(no_io) != reference:
                 raise RuntimeError(f"Gas diagnostics changed with output disabled in {case}")
-        output = run([*command, *options], destination)
+        output = run([*invocation, *options], destination)
         if distributed:
             gas_residency(case, output, args.restart or migrate)
             counters = traffic(output, args.localities, case, single_patch=level_zero_patches == 1)
@@ -308,6 +320,11 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
                 if counters["transfer_buffers"] != expected:
                     raise RuntimeError(f"Expected {expected} transfers, got {counters}")
         current = diagnostics(output)
+        setup = tuple(line for line in output.splitlines() if line.startswith(("problem=", "mode=mhd ")))
+        if not parallel:
+            serial_setup = setup
+        elif setup != serial_setup:
+            raise RuntimeError(f"Different dispatch in {case}: {serial_setup} vs {setup}")
         if mixed:
             count = next(o.split("=")[1] for o in options if o.startswith("--initial.particleCount="))
             if not any(line.startswith(f"particles={count} ") for line in current):
