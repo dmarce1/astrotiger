@@ -41,10 +41,10 @@ struct Result {
 
 // Use the same independent 5 x 5 x 5 rule as the original Euler/M1 DG study.
 template <int P>
-void integrate(int width, auto const& callback) {
+void integrate(int width, auto const& callback, int cells) {
     auto const& [x, w, basis] = mms::measurementRule<P>();
     double const scale = 0.5 / width;
-    for (int cell = 0; cell < width * width * width; ++cell) {
+    for (int cell = 0; cell < cells; ++cell) {
         int const i = cell / width / width, j = cell / width % width, k = cell % width;
         for (int q = 0; q < 125; ++q) {
             int const a = q / 25, b = q / 5 % 5, c = q % 5;
@@ -53,6 +53,11 @@ void integrate(int width, auto const& callback) {
             callback(cell, position, basis[q], scale * scale * scale * w[a] * w[b] * w[c]);
         }
     }
+}
+
+template <int P>
+void integrate(int width, auto const& callback) {
+    integrate<P>(width, callback, width * width * width);
 }
 
 template <int P>

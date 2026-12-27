@@ -266,16 +266,16 @@ Result evolve(Profile const& profile, Mode const mode, double const finalTime, d
     if (mode != Mode::radiation) {
         gas = std::make_unique<Gas>();
         gas->initialize([&](auto const& x) {
-            auto const sample = profile(x, 0);
-            auto const u = conserved(sample);
+            auto const values = profile.valuesAt(x, 0);
+            auto const u = conservedValues(values);
             using Euler = EulerStateHLLC<double, 3>;
-            return Euler({u[0], u[1], u[2], u[3], u[4], Euler::entropyTracer(sample.value[4])});
+            return Euler({u[0], u[1], u[2], u[3], u[4], Euler::entropyTracer(values[4])});
         });
     }
     if (mode != Mode::hydro) {
         rad = std::make_unique<Rad>();
         rad->initialize([&](auto const& x) {
-            auto const u = conserved(profile(x, 0));
+            auto const u = conservedValues(profile.valuesAt(x, 0));
             return RadiationState<double, 3>({u[5], u[6], u[7], u[8]});
         });
     }

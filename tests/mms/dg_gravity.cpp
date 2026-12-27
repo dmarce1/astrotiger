@@ -40,7 +40,7 @@ struct Wave {
     Wave(mms::Profile const& profile, double time) {
         std::array<double, 27> rho;
         for (int i = 0; i < 27; ++i)
-            rho[i] = profile({(i / 9) / 3., (i / 3 % 3) / 3., (i % 3) / 3.}, time).value[0];
+            rho[i] = profile.valuesAt({(i / 9) / 3., (i / 3 % 3) / 3., (i % 3) / 3.}, time)[0];
         auto const coefficients = spectrum(rho);
         // Retain one member of each conjugate pair. The periodic mean is
         // omitted. With G=1 the inverse Laplacian scales by -1/(pi |k|^2).
@@ -142,7 +142,7 @@ class BodyForce final : public mms::GasSource<P> {
             for (int l = 0; l < stencil; ++l) {
                 Vector const& v = read(l);
                 for (int d = 0; d < 3; ++d)
-                    sum[d] += weights[node][l] * v[d];
+                    sum[d] = std::fma(weights[node][l], v[d], sum[d]);
             }
             return sum;
         };
@@ -207,7 +207,7 @@ public:
             for (std::size_t q = 0; q < values.size(); ++q) {
                 auto const x = getQuadraturePoint<double, 3, P, rule>(q);
                 auto const pos = position(cell, 0.5 * (1 + x[0]), 0.5 * (1 + x[1]), 0.5 * (1 + x[2]));
-                values[q] = profile(pos, time).value[0];
+                values[q] = profile.valuesAt(pos, time)[0];
             }
             auto const modes = dgAnalyze<double, 3, P, rule>(values);
             rhs[cell] = center([&](int m) { return modes[m]; });
@@ -244,7 +244,7 @@ public:
                 Vector const x = position(cell, offsets[q / points / points],
                     offsets[q / points % points], offsets[q % points]);
                 auto const ref = exact(x);
-                auto const prim = profile(x, time).value;
+                auto const prim = profile.valuesAt(x, time);
                 double work = 0;
                 for (int d = 0; d < 3; ++d) {
                     double const forceRef = prim[0] * ref.g[d];

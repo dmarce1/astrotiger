@@ -97,8 +97,8 @@ Norms measure(Profile const& profile, double const time, int const width,
             auto const& x = phase[cell / width / width][i];
             auto const& y = phase[cell / width % width][j];
             auto const& z = phase[cell % width][k];
-            auto const exact = conserved(profile.evaluate({t.cosine, x.cosine, y.cosine, z.cosine},
-                {t.sine, x.sine, y.sine, z.sine}));
+            auto const exact = conservedValues(profile.values(
+                {t.cosine, x.cosine, y.cosine, z.cosine}, {t.sine, x.sine, y.sine, z.sine}));
             double const weight = jacobian * kWeight[i] * kWeight[j] * kWeight[k];
             for (size_t f = 0; f < state.size(); ++f) {
                 if (!state[f]) {

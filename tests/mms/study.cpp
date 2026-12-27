@@ -168,11 +168,12 @@ namespace {
             }
             if (!(model.gas || model.light || model.metric))
                 return;
+            double const halfWidth = 0.5 / n;
             for (int i = 0; i < n; ++i) {
                 int const j = i + 1 == n ? 0 : i + 1;
                 for (std::size_t f = 0; f < model.fields; ++f) {
-                    left[f] = state[i][f] + 0.5 / n * gradient[i][f];
-                    right[f] = state[j][f] - 0.5 / n * gradient[j][f];
+                    left[f] = std::fma(halfWidth, gradient[i][f], state[i][f]);
+                    right[f] = std::fma(-halfWidth, gradient[j][f], state[j][f]);
                 }
                 model.face(left, right, n, rhs[i], rhs[j]);
             }
@@ -185,11 +186,11 @@ namespace {
                 for (int s = 0; s < steps; ++s) {
                     evaluate(u, s);
                     for (std::size_t j = 0; j < u.data.size(); ++j) {
-                        predictor.data[j] = u.data[j] + dt * rhs.data[j];
+                        predictor.data[j] = std::fma(dt, rhs.data[j], u.data[j]);
                     }
                     evaluate(predictor, s + 1);
                     for (std::size_t j = 0; j < u.data.size(); ++j) {
-                        u.data[j] = 0.5 * (u.data[j] + predictor.data[j] + dt * rhs.data[j]);
+                        u.data[j] = 0.5 * std::fma(dt, rhs.data[j], u.data[j] + predictor.data[j]);
                     }
                     if (model.metric) {
                         for (int i = 0; i < n; ++i)

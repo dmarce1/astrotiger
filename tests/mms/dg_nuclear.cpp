@@ -109,8 +109,6 @@ namespace {
             profile.points.reserve(5 * 5 * 5);
         Modes mass{};
         integrate<P>(width, [&](int i, auto const& x, auto const& basis, double weight) {
-            if (i >= width)
-                return;
             auto& profile = profiles[i];
             auto const& point = profile.points.emplace_back(reference(x));
             for (int m = 0; m < M; ++m) {
@@ -122,7 +120,7 @@ namespace {
                 for (std::size_t s = 0; s < nuclear::count; ++s)
                     profile.partial[s][m] += w * point.initial[s];
             }
-        });
+        }, width);
         for (auto& profile : profiles) {
             for (int m = 0; m < M; ++m) {
                 profile.rho[m] /= mass[m];
