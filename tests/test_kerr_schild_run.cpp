@@ -123,6 +123,20 @@ TEST(KerrSchild, HigherOrderReducesStationaryDrift) {
     }
 }
 
+TEST(KerrSchild, CoarseRusanovStressTestToTenMasses) {
+    // An intentionally underresolved grid stresses the local metric fields.
+    // Without their Rusanov penalty the metric lost positive definiteness
+    // before 10 M. Accuracy is assessed separately by refinement above.
+    for (double spin : {0., 0.9}) {
+        auto const r = evolve(spin, 2, 2, 10.);
+        EXPECT_DOUBLE_EQ(r.time, 10.);
+        EXPECT_GT(r.steps, 100u);
+        EXPECT_LT(r.final.fields, 1.5);
+        EXPECT_LT(r.final.hamiltonian, 1.);
+        EXPECT_LT(r.final.momentum, 1.5);
+    }
+}
+
 TEST(KerrSchild, RejectsInvalidEvolutionSettings) {
     EXPECT_THROW(evolve(0., 0, 3, 0.1), std::invalid_argument);
     EXPECT_THROW(evolve(0., 2, 1, 0.1), std::invalid_argument);
