@@ -20,6 +20,9 @@
 #include "amr_launch.hpp"
 #include "amr_partition.hpp"
 #include "amr_profile.hpp"
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+#include "options.hpp"
+#endif
 
 namespace amr::distributed {
 
@@ -53,6 +56,12 @@ struct WorkerReply {
     void serialize(auto &ar, unsigned) {
         ar & result.time & result.cycles & result.fineSteps & result.updates & result.bytes &
             result.packets & result.gravityBytes & result.gravityPackets & values;
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+        // Run options are already identical on every locality. Piggyback one
+        // scalar per reacting owner interval without another reduction.
+        if (getOptions().burn.hydro)
+            ar & result.nuclearHeat;
+#endif
         if (result.gravityPackets) {
             ar & result.poissonCells & result.poissonBytes & result.poissonPackets;
         }
@@ -186,6 +195,12 @@ Result distribute(std::vector<PatchBox<D>> const &layout, int levels, bool subcy
         }
         input[i] = std::span<double const>(replies[i].values);
         if (i) {
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+            if (getOptions().burn.hydro) {
+                result.nuclearHeat += peer.nuclearHeat;
+                result.transferBytes += sizeof(double);
+            }
+#endif
             result.bytes += peer.bytes;
             result.packets += peer.packets;
             result.gravityBytes += peer.gravityBytes;
