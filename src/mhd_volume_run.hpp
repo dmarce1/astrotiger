@@ -10,6 +10,7 @@
 #include <functional>
 #include <iomanip>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -22,11 +23,12 @@ namespace mhd::volume {
 
 inline bool refine(amr::MHD<3, 3>& grid, Case kind, double time,
     std::function<void()> const& beforeChange = {}) {
+    double const crest = grid.maxLevel() && literature::wave(kind) ?
+        std::fmod(sqrt3 * literature::speed(kind) * time, 1.) : 0.;
     std::vector<std::vector<amr::PointD<3>>> tags(grid.maxLevel());
     for (int level = 0; level < grid.maxLevel(); ++level) {
         int const n = grid.baseWidth() << level;
         if (literature::wave(kind)) {
-            double const crest = std::fmod(sqrt3 * literature::speed(kind) * time, 1.);
             tags[level].push_back({int(crest * n), 0, 0});
         } else {
             int const block = grid.blockSize();
@@ -137,6 +139,9 @@ inline void reportPatch(amr::MHD<3, 3> const& grid, Case kind, double time, doub
     for (std::size_t p = 0; p < grid.size(); ++p) {
         auto const& region = grid.region(p);
         double const h = std::ldexp(1. / grid.baseWidth(), -region.level), dv = h * h * h;
+        std::optional<WaveProfile> wave;
+        if (literature::wave(kind))
+            wave.emplace(kind, h);
         forEach(region.box, [&](auto const& point) {
             int const i = region.box.flatten(point);
             State u;
@@ -145,7 +150,9 @@ inline void reportPatch(amr::MHD<3, 3> const& grid, Case kind, double time, doub
             Point x;
             for (int d = 0; d < 3; ++d)
                 x[d] = (point[d] + .5) * h;
-            auto const ref = reference(kind, x, h, time);
+            double const phi = wave ? phase(kind, x, time) : 0.;
+            double const cosine = wave ? std::cos(phi) : 0.;
+            auto const ref = wave ? wave->mean(cosine) : reference(kind, x, h, time);
             magnetic += dv * magneticEnergy(grid, p, i, h);
             density += dv * std::abs(u[3] - ref[3]);
             pressure += dv * std::abs(u.getPressure() - ref.getPressure());
@@ -153,13 +160,11 @@ inline void reportPatch(amr::MHD<3, 3> const& grid, Case kind, double time, doub
                 velocity += dv * std::abs(u[d] / u[3] - ref[d] / ref[3]);
                 field += dv * std::abs(u[5 + d] - ref[5 + d]);
             }
-            if (literature::wave(kind)) {
+            if (wave) {
                 // Sine and cosine need not be orthogonal on an AMR layout.
-                double const sinc = std::sin(pi * h) / (pi * h);
-                double const attenuation = sinc * sinc * sinc;
-                double const c = attenuation * std::cos(phase(kind, x, time));
-                double const s = attenuation * std::sin(phase(kind, x, time));
-                double const signal = (u[3] - 1) / (literature::amplitude * literature::eigenvector(kind)[3]);
+                double const c = wave->attenuation * cosine;
+                double const s = wave->attenuation * std::sin(phi);
+                double const signal = (u[3] - 1) / (literature::amplitude * wave->mode[3]);
                 cc += dv * c * c;
                 ss += dv * s * s;
                 cs += dv * c * s;

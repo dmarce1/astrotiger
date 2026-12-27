@@ -125,7 +125,7 @@ namespace {
                 auto const &b = cells.getMagnetic(d)[0];
                 div += (b[hi] - b[lo]) * (0.5 * width);
             }
-            div2 += div * div;
+            div2 = std::fma(div, div, div2);
             maxDiv = std::max(maxDiv, std::abs(div));
         }
         double const relative = b2 > 0 ? std::sqrt(div2 / b2) / width : 0;
@@ -315,6 +315,9 @@ namespace {
             finest = std::max(finest, region.level);
             double const h = std::ldexp(1.0 / run.width, -region.level);
             double const volume = D == 2 ? h * h : h * h * h;
+            std::optional<mhd::AlfvenCellReference<D>> wave;
+            if (smooth && !problem)
+                wave.emplace(h, time);
             forEach(region.box, [&](auto const& point) {
                 auto const i = region.box.flatten(point);
                 State u;
@@ -323,14 +326,12 @@ namespace {
                 }
                 minRho = std::min(minRho, u.getDensity());
                 minP = std::min(minP, u.getPressure());
-                if constexpr (smooth) {
-                    if (problem)
-                        return;
+                if (wave) {
                     std::array<double, D> x;
                     for (int d = 0; d < D; ++d) {
                         x[d] = (point[d] + 0.5) * h;
                     }
-                    auto const local = mhd::alfvenCellError(u, x, h, time);
+                    auto const local = (*wave)(u, x);
                     error.wave += volume * local.wave;
                     error.density += volume * local.density;
                 }

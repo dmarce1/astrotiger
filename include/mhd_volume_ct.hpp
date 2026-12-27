@@ -249,8 +249,11 @@ public:
                 for (int p = 0; p < size(); ++p)
                     cells_[p] = updated(p, lambda);
                 faces_.swap(next_);
-                for (int f = 0; f < State::kPsi; ++f)
-                    expected_[f] += dt * h_ * h_ * net[f];
+                if (open_) {
+                    double const weight = dt * h_ * h_;
+                    for (int f = 0; f < State::kPsi; ++f)
+                        expected_[f] += weight * net[f];
+                }
                 return dt;
             }
         }

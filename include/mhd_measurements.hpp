@@ -319,14 +319,14 @@ inline bool refine(auto& grid, Case problem, double time, double threshold,
         return false;
     if (problem == Case::blast || problem == Case::alignedBlast || problem == Case::rotor)
         return grid.adapt(threshold, beforeChange);
+    double const crest = wave(problem) ? std::fmod(root2 * speed(problem) * time, 1.) : 0.;
     std::vector<std::vector<amr::Point>> tags(grid.maxLevel());
     for (int level = 0; level < grid.maxLevel(); ++level) {
         int const n = grid.baseWidth() << level;
         auto& cells = tags[level];
         if (wave(problem)) {
             // Follow one intersection of the wave crest with the x axis.
-            double const x = std::fmod(root2 * speed(problem) * time, 1.);
-            cells.push_back({int(x * n), 0});
+            cells.push_back({int(crest * n), 0});
         } else if (problem == Case::sheet) {
             for (int x : {n / 4, 3 * n / 4})
                 for (int j = 0; j < n; j += grid.blockSize())

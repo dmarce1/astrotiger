@@ -46,14 +46,29 @@ inline double phase(Case kind, Point const& x, double time) {
     return 2 * pi * (x[0] + x[1] + x[2] - sqrt3 * literature::speed(kind) * time);
 }
 
+struct WaveProfile {
+    State base = rotate(literature::waveBase());
+    State mode;
+    double attenuation, amplitude;
+
+    WaveProfile(Case kind, double h) : mode(rotate(literature::eigenvector(kind))) {
+        double const sinc = h ? std::sin(pi * h) / (pi * h) : 1.;
+        attenuation = sinc * sinc * sinc;
+        // Keep the same multiplication order as the analytic initial data.
+        amplitude = literature::amplitude * sinc * sinc * sinc;
+    }
+
+    State mean(double cosine) const {
+        auto u = base;
+        double const scale = amplitude * cosine;
+        for (int f = 0; f < State::kPsi; ++f)
+            u[f] += scale * mode[f];
+        return u;
+    }
+};
+
 inline State waveMean(Case kind, Point const& x, double time, double h) {
-    auto u = rotate(literature::waveBase());
-    auto const mode = rotate(literature::eigenvector(kind));
-    double const sinc = h ? std::sin(pi * h) / (pi * h) : 1.;
-    double const scale = literature::amplitude * sinc * sinc * sinc * std::cos(phase(kind, x, time));
-    for (int f = 0; f < State::kPsi; ++f)
-        u[f] += scale * mode[f];
-    return u;
+    return WaveProfile(kind, h).mean(std::cos(phase(kind, x, time)));
 }
 
 // Orthogonal distances to a periodically wrapped cylinder along (-1,0,1).

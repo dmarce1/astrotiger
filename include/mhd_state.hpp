@@ -203,16 +203,17 @@ struct MHDState : std::array<T, 9> {
         T const invRho = 1 / getDensity();
         T const vn = getMomentum(dim) * invRho;
         T const bn = getMagnetic(dim);
+        T const bnOverRho = bn * invRho;
         T const total = pressure + Scalar(0.5) * magneticSquared();
         T mb(0);
         for (int d = 0; d < 3; ++d) {
             f[d] = getMomentum(d) * vn - getMagnetic(d) * bn;
-            f[5 + d] = getMagnetic(d) * vn - getMomentum(d) * (bn * invRho);
+            f[5 + d] = getMagnetic(d) * vn - getMomentum(d) * bnOverRho;
             mb += getMomentum(d) * getMagnetic(d);
         }
         f[dim] += total;
         f[3] = getMomentum(dim);
-        f[4] = (getEnergy() + total) * vn - mb * (bn * invRho);
+        f[4] = (getEnergy() + total) * vn - mb * bnOverRho;
         f[5 + dim] = getPsi();
         f[kPsi] = cleaningFlux(ch, bn);
         return f;
@@ -267,9 +268,9 @@ struct MHDState : std::array<T, 9> {
                 for (int i = 0; i < kPsi; ++i)
                     f[i] = l * fl[i] + r * fr[i] + jump * (right[i] - left[i]);
             } else {
-                T const inverse = 1 / (hi - lo);
+                T const inverse = 1 / (hi - lo), jump = lo * hi;
                 for (int i = 0; i < kPsi; ++i)
-                    f[i] = (hi * fl[i] - lo * fr[i] + (lo * hi) * (right[i] - left[i])) * inverse;
+                    f[i] = (hi * fl[i] - lo * fr[i] + jump * (right[i] - left[i])) * inverse;
             }
             f[5 + dim] = psi;
             f[kPsi] = cleaningFlux(ch, bn);
@@ -347,6 +348,7 @@ private:
             T factor = (sm - u) / denom;
             where(!regular, factor) = 0;
 
+            T const fieldRatio = 1 + a * factor;
             T dotChange = (u - sm) * bn;
             T v2 = sm * sm, b2 = bn2;
             T const invRho = 1 / state.getDensity();
@@ -355,7 +357,7 @@ private:
                 T const v = state.getMomentum(d) * invRho, b = state.getMagnetic(d);
                 valid = valid && (regular || b * b <= tol);
                 q.v[j] = v - bn * b * factor;
-                q.b[j] = b * (1 + a * factor);
+                q.b[j] = b * fieldRatio;
                 dotChange += v * b - q.v[j] * q.b[j];
                 v2 += q.v[j] * q.v[j];
                 b2 += q.b[j] * q.b[j];
