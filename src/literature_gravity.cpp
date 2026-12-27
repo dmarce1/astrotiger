@@ -77,8 +77,8 @@ namespace {
             if (run.output)
                 csv.close();
             std::printf("case=%s", (std::string(run.name) + std::string(suffix)).c_str());
-            if (getOptions().gravity.solver == gravity::Method::fmm)
-                std::printf(" solver=fmm");
+            if (getOptions().gravity.solver != gravity::Method::multigrid)
+                std::printf(" solver=%s", gravity::methodName(getOptions().gravity.solver));
             else
                 std::printf(" cycles=%d residual=%.9g outside_expansion=%d", result.final.cycles,
                     result.final.relativeResidual, result.outsideExpansion);

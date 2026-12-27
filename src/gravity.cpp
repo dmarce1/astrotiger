@@ -477,7 +477,7 @@ struct Solver::Impl {
     double h;
     std::unique_ptr<double[]> rowScratch;
     std::vector<Level> levels;
-    std::unique_ptr<detail::Fmm> fmm;
+    std::unique_ptr<detail::CellSolver> cells;
 #ifdef OCTOII_CUDA
     std::optional<astro_cuda::Gravity> gpu;
 #endif
@@ -489,27 +489,40 @@ struct Solver::Impl {
 
     Impl(int n, double length, Options options)
       : opts(options) {
-        if ((opts.order != 2 && opts.order != 4) || n < opts.order ||
+        bool const fft = opts.method == Method::fft;
+        if ((opts.order != 2 && opts.order != 4 && !(fft && opts.order == 6)) || n < opts.order ||
             !std::has_single_bit(unsigned(n)) ||
-            std::size_t(n + 4) > std::vector<double>().max_size() / (n + 4) / (n + 4) ||
+            std::size_t(n + 6) > std::vector<double>().max_size() / (n + 6) / (n + 6) ||
             !(length > 0 && std::isfinite(length)) ||
             !(opts.gravitationalConstant > 0 && std::isfinite(opts.gravitationalConstant)) ||
             !(opts.tolerance > 0 && opts.tolerance < 1) || opts.maxCycles < 1 ||
             opts.symmetricCycles < 0) {
             throw std::invalid_argument(
-                "Gravity requires order 2 or 4, a power-of-two width at least equal to the order, "
+                "Gravity requires order 2 or 4 (also 6 for FFT), power-of-two width >= order, "
                 "positive length and G, and valid convergence limits");
         }
         h = length / n;
         if (h == 0)
             throw std::invalid_argument("Gravity cell width underflows");
-        if (opts.method == Method::fmm) {
+        if (opts.method == Method::fmm || fft) {
             if ((opts.dimensions != 2 && opts.dimensions != 3) || opts.hermiteDegree ||
                 opts.symmetricCycles || (opts.boundary != Boundary::periodic &&
                     opts.boundary != Boundary::multipole && opts.boundary != Boundary::james))
-                throw std::invalid_argument("FMM requires scalar 2D or 3D gravity, a known "
+                throw std::invalid_argument("FMM and FFT require scalar 2D or 3D gravity, a known "
                     "boundary and no fixed multigrid cycles");
             auto const& tune = opts.fmm;
+            bool const periodic = opts.boundary == Boundary::periodic;
+            if (fft) {
+#ifdef OCTOII_GRAVITY_FFTW
+                if (tune != FmmOptions{})
+                    throw std::invalid_argument("FFT gravity does not accept FMM parameters");
+                cells = detail::makeFft(n, opts.dimensions, periodic, opts.order / 2);
+                levels.emplace_back(n, n, periodic, opts.order, opts.dimensions);
+                return;
+#else
+                throw std::invalid_argument("FFT gravity requires a build with FFTW3");
+#endif
+            }
             if (tune.degree < 6 || tune.degree > 14 || tune.degree % 2 || tune.separation2 < 4 ||
                 tune.separation2 > 16 || (tune.leaf != 0 && tune.leaf != 4 && tune.leaf != 8) ||
                 (opts.dimensions == 2 && tune != FmmOptions{.degreeCuts2 = tune.degreeCuts2}) ||
@@ -528,18 +541,14 @@ struct Solver::Impl {
                     last = cut;
                 }
             }
-            if (tune.smooth &&
-                std::size_t(n + 6) > std::vector<double>().max_size() / (n + 6) / (n + 6))
-                throw std::invalid_argument("Smooth FMM mesh is too large");
-            bool const periodic = opts.boundary == Boundary::periodic;
             levels.emplace_back(n, n, periodic, tune.smooth ? 6 : opts.order, opts.dimensions);
-            fmm = detail::makeFmm(n, opts.dimensions, periodic, tune);
+            cells = detail::makeFmm(n, opts.dimensions, periodic, tune);
             return;
         }
         if (opts.fmm != FmmOptions{})
             throw std::invalid_argument("FMM parameters require the FMM gravity solver");
         if (opts.method != Method::multigrid || opts.dimensions != 3)
-            throw std::invalid_argument("Expected 3D multigrid or 2D/3D FMM gravity");
+            throw std::invalid_argument("Expected 3D multigrid or 2D/3D FMM or FFT gravity");
         if (opts.hermiteDegree < 0 || opts.hermiteDegree > 3 ||
             (opts.hermiteDegree && opts.boundary == Boundary::james))
             throw std::invalid_argument(
@@ -785,7 +794,7 @@ struct Solver::Impl {
         // arithmetic then remain well scaled even at extreme densities.
         int exponent;
         std::frexp(peak, &exponent);
-        double const scale = std::ldexp(fmm ? 1. : -1., std::clamp(-exponent, -1022, 1023));
+        double const scale = std::ldexp(cells ? 1. : -1., std::clamp(-exponent, -1022, 1023));
         double norm2 = 0;
         for (double& b : fine.rhs) {
             b *= scale;
@@ -801,8 +810,8 @@ struct Solver::Impl {
 #endif
             return {};
         }
-        if (fmm) {
-            fmm->solve(fine, fine.rhs);
+        if (cells) {
+            cells->solve(fine, fine.rhs);
             restoreUnits(scale, 1);
             return {};
         }

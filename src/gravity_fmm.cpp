@@ -458,7 +458,7 @@ namespace {
     };
 
     template <int D, int P>
-    class Tree final : public Fmm {
+    class Tree final : public CellSolver {
         using Basis = Cartesian<D, P>;
         using Tensor = typename Basis::Tensor;
         using Green = typename Basis::Green;
@@ -950,7 +950,7 @@ namespace {
 
 }    // namespace
 
-std::unique_ptr<Fmm> makeFmm(int n, int dimensions, bool periodic, FmmOptions tune) {
+std::unique_ptr<CellSolver> makeFmm(int n, int dimensions, bool periodic, FmmOptions tune) {
     if (dimensions == 2)
         return std::make_unique<Tree<2, 12>>(n, periodic, tune);
     switch (tune.degree) {
