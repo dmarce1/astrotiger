@@ -61,18 +61,27 @@ template <typename I, int D, template <typename, int> class Model>
 typename HydroImpl<I, D, Model>::Fields HydroImpl<I, D, Model>::padded(int p, Stage stage) const {
     auto const& box = region(p).box;
     auto const global = box.pad(1);
-    auto result = Grid::createSubgrid(global.volume());
+    bool const weno = getOptions().hydro.weno();
+    int const modes = weno ? 1 : Grid::kModeVolume;
+    auto result = Grid::createSubgrid(global.volume(), modes);
     // The final coordinate is contiguous. Recompute the padded offset for
     // each row so the two halo rows between successive 3D slabs are skipped.
     forEach(box.slice(D - 1, box.lowerBound(D - 1)), [&](Point const& x) {
         auto const src = box.flatten(x);
         auto const dst = global.flatten(x);
         for (int f = 0; f < Grid::kFieldCount; ++f) {
-            for (int m = 0; m < Grid::kModeVolume; ++m) {
+            for (int m = 0; m < modes; ++m) {
                 std::copy_n(&state(p)[f][m][src], box.span(D - 1), &result[f][m][dst]);
             }
         }
     });
+    if (weno) {
+        static_assert(order == 3);
+        weno_detail::fillGhostMeans<D>(result, global, exchange_.halos[p],
+            [&](size_t q) -> Fields const & { return state(q); },
+            [&](Cell c, int f, Prediction w) { return predict(c, f, w); }, stage, layout_);
+        return result;
+    }
     for (auto const& face : exchange_.halos[p].faces) {
         for (auto const& g : face) {
             int const dst = global.flatten(g.point);
@@ -114,6 +123,46 @@ auto& HydroImpl<I, D, Model>::limiterStorage(int p, int stage) {
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::limit(int scratch, Stage stage, bool check,
     std::span<Moments> budget, bool synchronized) {
+    if (getOptions().hydro.weno()) {
+        auto const block = [&](size_t p) -> species::Block & { return grids_[p].species_; };
+        auto const reconstruct = [&](int level) {
+            auto const active = [&](size_t p) {
+                return region(p).level >= stage.firstLevel &&
+                    (level < 0 || region(p).level == level);
+            };
+            onOwners([&](size_t p) {
+                if (!active(p))
+                    return;
+                auto &grid = grids_[p];
+                auto &work = limiterStorage(p, scratch);
+                grid.limiterSums(work, [&] { return padded(p, stage); }, check);
+                grid.applySums(work);
+                if (speciesCount_ > 1)
+                    weno_detail::patchSpecies<D, kAder>(p, grid.cellWidth_, speciesCount_,
+                        layout_, exchange_.halos[p], stage, block);
+                if constexpr (isSrhd)
+                    grid.enforceRealizability();
+            });
+            // Field::limit also stores means. Wait for every same-level
+            // stencil to finish reading them before bounding the mixture.
+            if (speciesCount_ > 1)
+                onOwners([&](size_t p) {
+                    if (active(p))
+                        weno_detail::partial(block(p)).template limit<D, order, Degree::total>(
+                            speciesCount_, state(p).getDensity());
+                });
+        };
+        // Intermediate subcycling stages get every mixed donor from the
+        // saved RK histories. No fresh parent coefficients are needed.
+        if (stage.firstLevel >= 0 && stage.index > 0)
+            reconstruct(-1);
+        else
+            weno_detail::reconstructLevels<D, Grid::kFieldCount>(layout_,
+                partition_ ? &*partition_ : nullptr, stage.firstLevel, reconstruct,
+                [&](auto const &work) { checkedPhase(work); },
+                [&](size_t p) -> Fields & { return state(p); }, speciesCount_, block);
+        return;
+    }
     onOwners([&](size_t p) {
         if (region(p).level >= stage.firstLevel) {
             grids_[p].limiterSums(

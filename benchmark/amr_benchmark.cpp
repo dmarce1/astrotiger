@@ -18,6 +18,7 @@
 #include "amr_hydro.hpp"
 #include "euler_state.hpp"
 #include "hyper_subgrid.hpp"
+#include "options.hpp"
 #include "util.hpp"
 
 namespace {
@@ -213,6 +214,8 @@ void benchmark(int repeats, double finalTime, std::array<char const*, N> names,
 }
 
 void runBenchmarks(hpx::program_options::variables_map const& options) {
+    globalOptions.hydro.reconstruction = options["reconstruction"].as<std::string>();
+    globalOptions.hydro.checkReconstruction();
     int const repeats = options["repeats"].as<int>();
     double const finalTime = options["final-time"].as<double>();
     if (repeats <= 0 || !(finalTime > 0 && std::isfinite(finalTime))) {
@@ -287,6 +290,7 @@ int main(int argc, char* argv[]) {
         "repeats", value<int>()->default_value(5), "Measured passes after one warm-up")(
         "final-time", value<double>()->default_value(0.012), "Common physical end time")(
         "compare-subcycling", "Compare synchronized and 2:1 subcycled AMR at matched depths")(
+        "reconstruction", value<std::string>()->default_value("modal"), "modal or weno")(
         "integrator", value<std::string>()->default_value("rk"),
         "rk or ader (ader requires --compare-subcycling)")(
         "fixed-layout", "Freeze the initial refinement in the subcycling comparison")("gridLength",

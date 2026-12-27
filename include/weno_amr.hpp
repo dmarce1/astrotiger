@@ -1,0 +1,106 @@
+// Third-order finite-volume stencils on 2:1 Cartesian patches.
+#pragma once
+
+#include <array>
+#include <bit>
+#include <cstddef>
+
+#include "amr_distribution.hpp"
+#include "amr_exchange.hpp"
+#include "amr_transfer.hpp"
+#include "weno_amr_species.hpp"
+
+namespace amr::weno_detail {
+
+// A parent P2 has zero mean on either half interval. For a total-degree
+// quadratic only slopes and bilinear modes contribute beyond the mean.
+template <int D>
+inline constexpr auto childModes = [] {
+    std::array<int, D * (D + 1) / 2> modes{};
+    auto const &pairs = DgModeTable<double, D, 3>::pairs;
+    int next = 0;
+    for (int d = 0; d < D; ++d) {
+        int const slope = pairs[d][0].high;
+        modes[next++] = slope;
+        for (int e = 0; e < d; ++e)
+            modes[next++] = pairs[e][slope].high;
+    }
+    return modes;
+}();
+
+// The parent needs only the children's means, but a child needs the
+// reconstructed parent. Finish the coarser level before descending. See
+// Dumbser et al., https://arxiv.org/abs/1212.3585, sections 3.1.3 and 3.1.4.
+template <int D, int fields>
+void reconstructLevels(auto const &layout, distributed::Partition<D> *partition, int start,
+    auto const &reconstruct, auto const &checked, auto const &state, int species,
+    auto const &block) {
+    if (species < 2)
+        species = 0;
+    unsigned levels = 0;
+    for (auto const &patch : layout)
+        if (patch.level >= start)
+            levels |= 1u << patch.level;
+    while (levels) {
+        int const level = std::countr_zero(levels);
+        levels &= levels - 1;
+        if (!partition || !levels) {
+            reconstruct(level);
+            continue;
+        }
+        // All owners, including empty ones, must agree before exchanging
+        // traces. The caller checks the last level before its next exchange.
+        checked([&] { reconstruct(level); });
+        partition->halos(level, layout, 0, (fields + species) * childModes<D>.size(),
+            [&](Cell c, bool mixed, auto const &transfer) {
+                if (!mixed)
+                    return;
+                for (auto &row : state(c.patch))
+                    for (int m : childModes<D>)
+                        transfer(row[m][c.index]);
+                if (species) {
+                    constexpr int stride = kModeSize<D, 3> - 1;
+                    auto &u = partial(block(c.patch));
+                    for (int s = 0; s < species; ++s)
+                        for (int m : childModes<D>)
+                            transfer(u.higher[(s * stride + m - 1) * u.cells + c.index]);
+                }
+            }, nullptr, level);
+    }
+}
+
+// The exchange plan already includes edges and corners for dual energy.
+// Fill these too: a face-only stencil would lose the xy, xz and yz modes.
+template <int D>
+void fillGhostMeans(auto &result, auto const &global, auto const &halo,
+    auto const &state, auto const &predict, auto const &stage, auto const &layout) {
+    auto const fill = [&](GhostD<D> const &g) {
+        auto const dst = global.flatten(g.point);
+        auto const [q, j] = g.donors[0];
+        for (int f = 0; f < int(result.size()); ++f) {
+            auto &mean = result[f][0][dst];
+            if (g.count > 1) {
+                auto const weights = stage.fine();
+                mean = 0;
+                for (int c = 0; c < (1 << D); ++c) {
+                    auto const donor = g.donors[c];
+                    double const value = weights.k0 || weights.k1 ?
+                        predict(donor, f, weights)[0] : state(donor.patch)[f][0][donor.index];
+                    mean += value * (1. / (1 << D));
+                }
+            } else if (g.child >= 0) {
+                auto const parent = predict(g.donors[0], f, stage.coarse(layout[q].level));
+                mean = prolong<D, 3>(parent, g.child)[0];
+            } else {
+                mean = state(q)[f][0][j];
+            }
+        }
+    };
+    for (auto const &side : halo.faces)
+        for (auto const &g : side)
+            fill(g);
+    for (auto const &g : halo.corners)
+        fill(g);
+}
+
+}    // namespace amr::weno_detail

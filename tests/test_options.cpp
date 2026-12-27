@@ -31,6 +31,8 @@ TEST(Options, HpxRoundTrip) {
     sent.lpt = {{0.7, 0.05, 0.24, 0.25, 2.7, 0.0}, 0.8, 0.97, 1234, true};
     sent.amr = {.layout = "octree", .blockSize = 8, .levels = 2, .threshold = 0.2, .regridInterval = 3, .subcycle = true};
     sent.amr.partition = AmrPartition::domain;
+    EXPECT_FALSE(sent.hydro.weno());
+    sent.hydro.reconstruction = "weno";
     sent.amr.radiationCellsPerAxis = 16;
     sent.amr.radiationLevels = 1;
     sent.amr.radiationThreshold = 0.04;
@@ -153,6 +155,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.amr.regridInterval, sent.amr.regridInterval);
     EXPECT_EQ(received.amr.subcycle, sent.amr.subcycle);
     EXPECT_EQ(received.amr.partition, sent.amr.partition);
+    EXPECT_TRUE(received.hydro.weno());
     EXPECT_EQ(received.hydro.integrator, sent.hydro.integrator);
     EXPECT_EQ(received.hydro.eos, sent.hydro.eos);
     EXPECT_EQ(received.hydro.sahaMixture, sent.hydro.sahaMixture);

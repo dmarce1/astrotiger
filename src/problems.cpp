@@ -340,6 +340,9 @@ void run(Options const& options) {
     if (options.hydro.species && (name == "gravity" || name == "dark_matter")) {
         throw std::invalid_argument("hydro.species requires hydrodynamics");
     }
+    if (options.hydro.weno() && (name == "dark_matter" || name == "gravity")) {
+        throw std::invalid_argument("WENO requires a transport problem");
+    }
     if (name == "dark_matter") {
         if (options.gravity.darkMatter) {
             throw std::invalid_argument("gravity.darkMatter requires an AMR gas problem");
@@ -526,11 +529,20 @@ void run(Options const& options) {
             p.solve == runGaussianM2 || p.solve == runRadiationM2 ||
             p.solve == runGaussianM3 || p.solve == runRadiationM3 ||
             p.solve == runGaussianM4 || p.solve == runRadiationM4;
+        bool const volumeP2 = volumeRad && request.order == 3 && !key.ends_with("_m4") &&
+            (key.starts_with("crossing_beams_3d_") || key.starts_with("emitting_sphere_3d_"));
+        if (options.hydro.weno()) {
+            bool const uniformRadiation = grayDG || p.solve == runGaussian ||
+                p.solve == runGaussianM1 || p.solve == runDiffusion ||
+                (p.solve == runFront && !adaptive);
+            if (!gravity && p.solve != runHydro && !(p.solve == runMHD && !fvMHD) &&
+                !coupled && !mms && !uniformRadiation && !volumeP2) {
+                throw std::invalid_argument("WENO reconstruction is unavailable for " + name);
+            }
+        }
         if (volumeRad && (adaptive || request.width > 128)) {
             throw std::invalid_argument("Cartesian gray benchmarks require a uniform grid up to 128");
         }
-        bool const volumeP2 = volumeRad && request.order == 3 && !key.ends_with("_m4") &&
-            (key.starts_with("crossing_beams_3d_") || key.starts_with("emitting_sphere_3d_"));
         if (campaign && ((!volumeP2 && request.order != 1) || request.width < 4 ||
                 (periodic && request.width > 128))) {
             throw std::invalid_argument(name + " requires order 1 and grid.cellsPerAxis " +
@@ -567,6 +579,8 @@ void run(Options const& options) {
 #endif
         std::printf("problem=%s final_time=%.12g width=%d order=%d integrator=%s\n", selected.data(),
             request.finalTime, request.width, request.order, integrator);
+        if (options.hydro.weno())
+            std::printf("hydro.reconstruction=weno\n");
         if (options.hydro.species) {
             std::printf("hydro.species=%d\n", options.hydro.species);
             if (!options.hydro.composition.empty()) {

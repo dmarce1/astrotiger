@@ -268,6 +268,8 @@ bool processOptions(int argc, char* argv[]) {
 
     po::options_description physics("Physics");
     physics.add_options()    //
+        ("hydro.reconstruction", withDefault(opts.hydro.reconstruction),
+            "spatial reconstruction (modal DG or finite-volume weno)")
         ("hydro.integrator", withDefault(opts.hydro.integrator), "hydro time integrator (rk or ader)")
         ("hydro.species", withDefault(opts.hydro.species),
             "number of advected chemical species (0 disables)")
@@ -765,6 +767,7 @@ bool processOptions(int argc, char* argv[]) {
             std::isfinite(dualEnergy.pressureSwitch) && std::isfinite(dualEnergy.updateSwitch))) {
         throw std::invalid_argument("hydro.dualEnergy switches must be finite and nonnegative");
     }
+    hydro.checkReconstruction();
     if (hydro.integrator != "rk" && hydro.integrator != "ader") {
         throw std::invalid_argument("--hydro.integrator must be rk or ader");
     }

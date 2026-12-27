@@ -164,15 +164,20 @@ public:
 
     template <typename Visit>
     void halos(int start, Layout const &layout, size_t modes, size_t increments, Visit const &visit,
-        InteriorWork const *during = nullptr) {
+        InteriorWork const *during = nullptr, int lastLevel = -1) {
         std::vector<std::vector<double>> data(exports_.size());
+        // A reconstructed parent supplies only the immediately finer stencil.
+        auto const active = [&](Cell c) {
+            int const level = layout[c.patch].level;
+            return level >= start && (lastLevel < 0 || level <= lastLevel);
+        };
         auto const length = [&](auto const &donors) {
-            if (start <= 0 && !increments) {
+            if (start <= 0 && lastLevel < 0 && !increments) {
                 return modes * donors.size();
             }
             size_t count = 0;
             for (auto const &[c, mixed] : donors) {
-                if (layout[c.patch].level >= start) {
+                if (active(c)) {
                     count += modes + (mixed ? increments : 0);
                 }
             }
@@ -182,7 +187,7 @@ public:
             auto &out = data[peer];
             out.reserve(length(exports_[peer]));
             for (auto const &[c, mixed] : exports_[peer]) {
-                if (layout[c.patch].level >= start) {
+                if (active(c)) {
                     visit(c, mixed, [&](double &value) { out.push_back(value); });
                 }
             }
@@ -194,7 +199,7 @@ public:
         for (size_t peer = 0; peer < incoming.size(); ++peer) {
             size_t pos = 0;
             for (auto const &[c, mixed] : imports_[peer]) {
-                if (layout[c.patch].level >= start) {
+                if (active(c)) {
                     visit(c, mixed, [&](double &value) { value = incoming[peer].at(pos++); });
                 }
             }

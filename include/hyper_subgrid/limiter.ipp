@@ -1,7 +1,31 @@
 // Included inside HyperSubgrid. Slope limiting, moment projection and positivity scaling.
 
+    // Finite-volume evolution owns only the means. Discard the preceding
+    // polynomial, including any DG increments left in its higher modes.
+    void wenoModes(auto const& input, auto& output) const {
+        weno::block<Type, dimensionCount, modeCount, degree, interiorWidth, kPhysical, State>(
+            interior, cellWidth_, domain, input, output, [&](int f) { return ctField(f); });
+    }
+
+    void reconstructWeno() requires(interiorWidth > 0) {
+        if constexpr (requires { np1State_.getTau(); })
+            checkMeans();
+        if constexpr (kModeVolume > 1) {
+            wenoModes(np1State_, np1State_);
+            // Keep the Bernstein bounds without projecting DG moment losses.
+            if constexpr (requires { np1State_.getTau(); })
+                applySums(np1State_);
+        }
+    }
+
     template <bool conserve = false>
     void limit(auto& alpha, Moments moments = {}) {
+        if constexpr (interiorWidth > 0) {
+            if (getOptions().hydro.weno()) {
+                reconstructWeno();
+                return;
+            }
+        }
         if constexpr (useMomentLimiter) {
             limiterSums(alpha, nullptr);
         } else {
@@ -107,6 +131,10 @@
             } else {
                 // Patch ghosts have already been transferred to this cell scale.
                 auto const padded = pad();
+                if (getOptions().hydro.weno()) {
+                    wenoModes(padded, alpha);
+                    return;
+                }
                 auto const layout = interior.pad(1);
                 if constexpr (useMomentLimiter) {
                     forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
@@ -341,20 +369,25 @@
         });
     }
 
-    void applySums(auto& alpha, Moments *budget = nullptr, bool collectWeights = true) {
+    void applySums(auto& alpha, Moments *budget = nullptr, bool collectWeights = true,
+        Subgrid *restart = nullptr) {
+        auto &target = restart ? *restart : np1State_;
         if constexpr (kModeVolume > 1) {
             Moments removed;
+            bool const reconstructed = getOptions().hydro.weno();
+            if (reconstructed)
+                budget = nullptr;
             forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
                 size_t const i = interior.flatten(point);
                 Modes<V> modes;
                 State<V> mean;
                 for (int field = 0; field < kFieldCount; ++field) {
-                    modes[field] = cell_simd::load<V>(np1State_[field], i);
+                    modes[field] = cell_simd::load<V>(target[field], i);
                     mean[field] = modes[field][0];
                     for (int mode = 1; mode < kModeVolume; ++mode) {
                         auto const change = cell_simd::load<V>(alpha[field][mode], i);
                         if constexpr (useMomentLimiter) {
-                            modes[field][mode] += change;
+                            modes[field][mode] = reconstructed ? change : modes[field][mode] + change;
                         } else {
                             modes[field][mode] = change;
                         }
@@ -378,7 +411,7 @@
                     if constexpr (kConserveMoments) {
                         if (budget) {
                             removed.accumulateLoss([&](int f, int m) {
-                                return cell_simd::load<V>(np1State_[f][m], i) - theta * modes[f][m];
+                                return cell_simd::load<V>(target[f][m], i) - theta * modes[f][m];
                             });
                             if (collectWeights) {
                                 auto const scaled = [&](int f) {
@@ -392,7 +425,7 @@
                 }
                 for (int field = 0; field < kFieldCount; ++field) {
                     for (int mode = 1; mode < kModeVolume; ++mode) {
-                        cell_simd::store(np1State_[field][mode], i, modes[field][mode] * theta);
+                        cell_simd::store(target[field][mode], i, modes[field][mode] * theta);
                     }
                 }
             });
@@ -403,7 +436,8 @@
             }
             if constexpr (kMHD) {
                 if (ct_) {
-                    ct_.limit(np1State_);
+                    if (!reconstructed)
+                        ct_.limit(target);
                 }
             }
         }

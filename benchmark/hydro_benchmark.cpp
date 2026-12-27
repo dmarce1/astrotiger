@@ -14,6 +14,7 @@
 #include "euler_state.hpp"
 #include "hyper_subgrid.hpp"
 #include "mms_problem.hpp"
+#include "options.hpp"
 #include "runge_kutta.hpp"
 
 namespace {
@@ -82,6 +83,8 @@ void benchmark(bool ader, double finalTime, double cfl) {
 }
 
 int run(hpx::program_options::variables_map& options) {
+    globalOptions.hydro.reconstruction = options["reconstruction"].as<std::string>();
+    globalOptions.hydro.checkReconstruction();
     auto const& method = options["integrator"].as<std::string>();
     int const order = options["order"].as<int>();
     double const time = options["final-time"].as<double>();
@@ -105,8 +108,9 @@ int main(int argc, char* argv[]) {
     using namespace hpx::program_options;
     options_description options("Unforced periodic Euler transport on 32^3 cells");
     options.add_options()
+        ("reconstruction", value<std::string>()->default_value("modal"), "modal or weno")
         ("integrator", value<std::string>()->default_value("rk"), "rk or ader")
-        ("order", value<int>()->default_value(3), "DG order 1-4")
+        ("order", value<int>()->default_value(3), "Spatial order 1-4")
         ("final-time", value<double>()->default_value(0.05), "End time")
         ("cfl", value<double>()->default_value(0.8), "Fraction of the integrator step bound");
     hpx::init_params params;

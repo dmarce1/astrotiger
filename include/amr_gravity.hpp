@@ -35,6 +35,7 @@
 #include "dark_matter.hpp"
 #include "gravity.hpp"
 #include "gravity_kick.hpp"
+#include "options.hpp"
 
 namespace amr {
 
@@ -539,7 +540,7 @@ class PeriodicGravity {
                 return int(!enabled);
             });
         }
-        if (!traffic_ && mixed_ == !bodies_.empty() && !batch_ &&
+        if (!getOptions().hydro.weno() && !traffic_ && mixed_ == !bodies_.empty() && !batch_ &&
             !mesh_.partitioned() && !mesh_.speciesCount() &&
             method_ == gravity::Method::multigrid &&
             mesh_.cells() <= std::numeric_limits<int>::max() && astro_cuda::enabled(mesh_.cells())) {

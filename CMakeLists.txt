@@ -170,6 +170,12 @@ set(astrotiger_header
    include/euler_state.hpp
    include/face.hpp
    include/hyper_subgrid.hpp
+   include/weno.hpp
+   include/weno_grid.hpp
+   include/weno_species.hpp
+   include/weno_amr.hpp
+   include/weno_amr_species.hpp
+   include/weno_mhd.hpp
    include/hyper_subgrid/timestep.ipp
    include/hyper_subgrid/advance.ipp
    include/hyper_subgrid/admissibility.ipp
@@ -346,7 +352,12 @@ if(BUILD_TESTING)
     add_test(NAME AmrDistributed.Species COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_species_hpx.py $<TARGET_FILE:astrotiger>
       --launcher "${ASTROTIGER_AMR_LAUNCHER}")
-    set_tests_properties(AmrDistributed.Species PROPERTIES PROCESSORS 2 TIMEOUT 600
+    add_test(NAME AmrDistributed.WenoSpecies COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_species_hpx.py $<TARGET_FILE:astrotiger>
+      --launcher "${ASTROTIGER_AMR_LAUNCHER}" --reconstruction=weno
+      --case euler2_rk_subcycle --case euler2_ader_subcycle)
+    set_tests_properties(AmrDistributed.Species AmrDistributed.WenoSpecies
+      PROPERTIES PROCESSORS 2 TIMEOUT 600
       SKIP_RETURN_CODE 77 RESOURCE_LOCK species_hpx)
   endif()
   add_test(NAME AmrParallel.Sod COMMAND hpx_patches --hpx:threads=2 --hpx:use-process-mask
@@ -1382,6 +1393,25 @@ if(BUILD_TESTING)
   problem_test(AmrSubcycleWithoutLevels --run.problem=sod --amr.subcycle=true)
   set_tests_properties(Problems.AmrSubcycleWithoutLevels PROPERTIES WILL_FAIL TRUE)
   problem_test(AmrBlast --run.problem=sedov --amr.levels=2 --grid.cellsPerAxis=32 --run.finalTime=0.0001)
+  foreach(method rk ader)
+    problem_test(WenoCoupled_${method} --run.problem=radiation_hydro_3d --grid.cellsPerAxis=4
+      --amr.levels=1 --amr.threshold=0.02 --amr.radiationLevels=0 --run.finalTime=0.001
+      --hydro.reconstruction=weno --hydro.integrator=${method})
+    problem_test(WenoSod_${method} --run.problem=sod --hydro.reconstruction=weno
+      --hydro.integrator=${method} --run.finalTime=0.001)
+    problem_test(WenoPatches_${method} --run.problem=sod_3d --hydro.reconstruction=weno
+      --hydro.integrator=${method} --grid.cellsPerAxis=4 --amr.levels=1 --amr.subcycle=true
+      --run.finalTime=0.0001)
+    problem_test(WenoMhd_${method} --run.problem=alfven_wave --hydro.reconstruction=weno
+      --hydro.integrator=${method} --amr.layout=octree --grid.cellsPerAxis=8 --run.finalTime=0.0001)
+  endforeach()
+  problem_test(WenoScattering --run.problem=gaussian_pulse_m1 --hydro.reconstruction=weno
+    --run.finalTime=0.0001)
+  problem_test(WenoBeams --run.problem=crossing_beams_3d_m2 --grid.cellsPerAxis=4 --grid.order=3
+    --hydro.reconstruction=weno --run.finalTime=0.0001)
+  problem_test(InvalidReconstruction --run.problem=sod --hydro.reconstruction=unknown)
+  problem_test(UnsupportedWeno --run.problem=marshak --hydro.reconstruction=weno)
+  set_tests_properties(Problems.InvalidReconstruction Problems.UnsupportedWeno PROPERTIES WILL_FAIL TRUE)
   problem_test(AderSod --run.problem=sod --hydro.integrator=ader --run.finalTime=0.003)
   problem_test(AmrAder --run.problem=sod --hydro.integrator=ader --amr.levels=2 --run.finalTime=0.003)
   problem_test(AmrAderSubcycle --run.problem=sod --hydro.integrator=ader --amr.levels=2 --amr.subcycle=true
@@ -1517,6 +1547,7 @@ if(BUILD_TESTING)
     tests/test_volume_hydro.cpp
     tests/test_volume_setup.cpp
     tests/test_volume_radiation_dg.cpp
+    tests/weno_volume.cpp
     src/volume_radiation_setup.cpp
     tests/test_literature_radiation.cpp
     tests/test_srhd.cpp
@@ -1600,7 +1631,10 @@ if(BUILD_TESTING)
   add_executable(mhd_tests tests/test_mhd.cpp tests/test_amr_mhd.cpp tests/test_mhd_literature.cpp)
   target_link_libraries(mhd_tests PRIVATE amr_mhd HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   target_sources(mhd_tests PRIVATE tests/test_amr_simd.cpp tests/test_volume_mhd.cpp)
-  set(astro_test_targets dg_tests astrotiger_tests mhd_tests)
+  add_executable(weno_tests tests/weno_reconstruction.cpp tests/weno_uniform.cpp
+    tests/weno_amr.cpp tests/weno_mhd.cpp tests/weno_species.cpp)
+  target_link_libraries(weno_tests PRIVATE amr_hydro amr_mhd ${ASTROTIGER_STACKTRACE_LIBRARY})
+  set(astro_test_targets dg_tests astrotiger_tests mhd_tests weno_tests)
   if(ASTROTIGER_HELMHOLTZ)
     add_executable(astro_helmholtz_tests tests/test_helmholtz.cpp tests/test_saha.cpp)
     target_link_libraries(astro_helmholtz_tests PRIVATE astro_helmholtz HPX::hpx grid_io

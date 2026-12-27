@@ -6,6 +6,8 @@ private:
     // source-free step can instead keep the entire corrector resident.
     template <bool needMeans>
     bool tryCudaAder(Type dt, Moments *budget = nullptr) requires(kAder) {
+        if (getOptions().hydro.weno())
+            return false;
         if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
             !kPhysical && (!needMeans || kPredictorMeans) &&
             !kSRHD && astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
@@ -52,6 +54,9 @@ public:
                 return;
         }
 #endif
+        if constexpr (interiorWidth > 0)
+            if (getOptions().hydro.weno())
+                reconstructWeno();
         aderVolume<useLimiter>(dt, source, sample);
         aderInterior(dt, sample);
     }
@@ -68,6 +73,8 @@ private:
         if (!species_.storage.empty())
             species_.weight = dt / cellWidth_;
         if (species_.count > 1) {
+            if constexpr (interiorWidth > 0 && kSpecies)
+                reconstructSpecies();
             species_.start(kModeVolume, 1, kModeSize<kDimensionCount + 1, kModeCount, degree>);
         }
 #ifdef ASTROTIGER_CUDA
@@ -90,7 +97,11 @@ private:
                             [&](auto& nodes) { source(point, nodes); }, motion);
                     }
                 }();
-                Local::addVolume(update, q, scale, motion, dt);
+                // Constant test functions have no volume flux derivative.
+                // Moving frames and species still consume the local update.
+                if (!getOptions().hydro.weno() || species_.count > 1 ||
+                    !std::is_same_v<std::remove_cvref_t<decltype(motion)>, std::nullptr_t>)
+                    Local::addVolume(update, q, scale, motion, dt);
                 if constexpr (kSpecies) {
                     if (species_.count > 1) {
                         // Solve only the departure from the cell's uniform
@@ -155,7 +166,8 @@ public:
         constexpr bool drift = kConserveMoments && useLimiter &&
             std::is_same_v<Source, std::nullptr_t>;
         if constexpr (drift) {
-            moments.drift(np1State_, dt * Moments::volume(cellWidth_));
+            if (!getOptions().hydro.weno())
+                moments.drift(np1State_, dt * Moments::volume(cellWidth_));
 #ifdef ASTROTIGER_CUDA
             if constexpr (std::is_void_v<PressureLimiter>) {
                 if (tryCudaAder<true>(dt, &moments)) {
@@ -167,7 +179,9 @@ public:
 #endif
         }
         aderPredict<useLimiter, Source, drift>(dt, source);
-        if constexpr (useLimiter) {
+        if (getOptions().hydro.weno()) {
+            reconstructWeno();
+        } else if constexpr (useLimiter) {
             // Correct only the integrated volume term. The face moments
             // already include the jump in position across a periodic seam.
             if constexpr (drift) {
@@ -186,6 +200,10 @@ public:
     // stage state and evaluating transport.
     Subgrid& prepareStage(int stageIndex) {
         combineStages(stageIndex, [stageIndex](int j) { return kButcherTable.a(stageIndex, j); });
+        // IMEX callers need reconstructed data before their local source solve.
+        if constexpr (interiorWidth > 0)
+            if (getOptions().hydro.weno())
+                reconstructWeno();
         return np1State_;
     }
     // Forward any uniform face data (e.g. optical depth) to the state's Riemann solver.
@@ -198,7 +216,8 @@ public:
         auto const& onScale, auto const&... faceData) {
 #ifdef ASTROTIGER_CUDA
         if constexpr (kCudaM1 && sizeof...(faceData) <= 1) {
-            if (interior.volume() <= std::numeric_limits<int>::max() &&
+            if (!getOptions().hydro.weno() &&
+                interior.volume() <= std::numeric_limits<int>::max() &&
                 astro_cuda::enabled(interior.volume()) &&
                 astro_cuda::limitedM1(cudaBatch_, astro_cuda::hydro::basis<kDimensionCount>(), np1State_,
                     &stageStates_[stageIndex], kInteriorWidth, int(interior.volume()),
@@ -214,7 +233,8 @@ public:
             !kPhysical && sizeof...(faceData) == 0 &&
             std::is_same_v<ShockControl, TransverseShocks<kDimensionCount>> &&
             astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
-            if ((!species_.count || std::is_same_v<Integrator, Rk3Stage3<double>>) &&
+            if (!getOptions().hydro.weno() &&
+                (!species_.count || std::is_same_v<Integrator, Rk3Stage3<double>>) &&
                 interior.volume() <= std::numeric_limits<int>::max() &&
                 astro_cuda::enabled(interior.volume() * std::max(1, species_.count))) {
                 auto& stage = stageStates_[stageIndex];
@@ -262,7 +282,15 @@ private:
                 }
             }
             if (species_.count > 1) {
-                species_.template prepare<dimensionCount, kModeCount, degree, Integrator>(stageIndex);
+                if constexpr (interiorWidth > 0) {
+                    if (getOptions().hydro.weno()) {
+                        weno::prepareSpecies<dimensionCount, modeCount, degree, interiorWidth, Integrator>(
+                            species_, stageIndex, interior, domain, np1State_.getDensity());
+                        return;
+                    }
+                }
+                if (interiorWidth || !getOptions().hydro.weno() || !stageIndex)
+                    species_.template prepare<dimensionCount, kModeCount, degree, Integrator>(stageIndex);
 #ifdef ASTROTIGER_CUDA
                 if constexpr (kSpeciesDevice) {
                     if (astro_cuda::enabled(species_.density.size())) {
@@ -283,7 +311,8 @@ public:
         prepareStage(stageIndex);
         if constexpr (useLimiter) {
             // This stage's increment is still free for the limiter's directional sums.
-            limit(stageStates_[stageIndex]);
+            if (!getOptions().hydro.weno())
+                limit(stageStates_[stageIndex]);
         } else if constexpr (requires { np1State_.getTau(); }) {
             checkMeans(np1State_);
         }
@@ -301,7 +330,10 @@ public:
 private:
     template <bool useLimiter>
     Subgrid& finishStep() {
-        if constexpr (useLimiter) {
+        if (getOptions().hydro.weno()) {
+            if constexpr (interiorWidth > 0)
+                reconstructWeno();
+        } else if constexpr (useLimiter) {
             limit<kConserveMoments>(stageStates_.back());
         }
         if constexpr (requires { np1State_.getTau(); }) {
@@ -343,7 +375,8 @@ public:
     void enforceRealizability() {
 #ifdef ASTROTIGER_CUDA
         if constexpr (kCudaM1) {
-            if (interior.volume() <= std::numeric_limits<int>::max() &&
+            if (!getOptions().hydro.weno() &&
+                interior.volume() <= std::numeric_limits<int>::max() &&
                 astro_cuda::enabled(interior.volume()) &&
                 astro_cuda::limitedM1(cudaBatch_, astro_cuda::hydro::basis<kDimensionCount>(), np1State_,
                     static_cast<Subgrid *>(nullptr), kInteriorWidth, int(interior.volume()), 0., 0.))
@@ -476,7 +509,8 @@ public:
                     !kPhysical && !kSource && std::is_same_v<Integrator, Rk3Stage3<double>> &&
                     std::is_same_v<ShockControl, TransverseShocks<kDimensionCount>> &&
                     astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
-                    if (interior.volume() <= std::numeric_limits<int>::max() &&
+                    if (!getOptions().hydro.weno() &&
+                        interior.volume() <= std::numeric_limits<int>::max() &&
                         astro_cuda::enabled(interior.volume() * std::max(1, species_.count))) {
                         std::span grids(this, 1);
                         auto &batch = astro_cuda::hydro::uniformBatch<kDimensionCount, State<Type>>(

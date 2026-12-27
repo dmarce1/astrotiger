@@ -58,6 +58,12 @@ void HydroImpl<I, D, Model>::exchangeTraces(
     bool const predictor = what == Trace::predictor;
     bool const first = predictor || what == Trace::limitedStart;
     bool const trace = first || what == Trace::limited;
+    // The FV stencil consumes one average per field. Reconstructed traces
+    // and the two mixed RK increments still need their full polynomials.
+    bool const weno = getOptions().hydro.weno();
+    bool const meansOnly = weno && !trace;
+    if (meansOnly)
+        count = Grid::kFieldCount + (speciesCount_ > 1 ? speciesCount_ : 0);
     if (speciesCount_ > 1) {
         size_t const n = speciesCount_;
         if (trace)
@@ -101,10 +107,21 @@ void HydroImpl<I, D, Model>::exchangeTraces(
                 return;
             }
         }
-        send(grid.np1State_);
+        if (meansOnly) {
+            if (speciesCount_ > 1) {
+                auto &u = weno_detail::partial(grid.species_);
+                for (int s = 0; s < speciesCount_; ++s)
+                    transfer(u.density[s * u.cells + c.index]);
+            }
+            for (auto &field : grid.np1State_)
+                transfer(field[0][c.index]);
+        } else {
+            send(grid.np1State_);
+        }
         if constexpr (!kAder) {
             // The two coarse increments stay resident through the child steps.
-            if (mixed && what == Trace::rkStart && !owns(c.patch)) {
+            if (mixed && what == (weno ? Trace::limitedStart : Trace::rkStart) &&
+                !owns(c.patch)) {
                 for (int f = 0; f < Grid::kFieldCount; ++f) {
                     for (int m = 0; m < Grid::kModeVolume; ++m) {
                         grid.nState_[f][m][c.index] = grid.np1State_[f][m][c.index];
@@ -353,11 +370,15 @@ void HydroImpl<I, D, Model>::initialize(Initial const& initial) {
     }
     exchangeTraces(-1, Trace::state);
     if constexpr (hasTracer) {
-        moments_.assign(size(), {});
-        checkedPhase([&] { limit(0, {0, -1}, true, moments_, true); });
-        restoreMoments(0, moments_);
+        if (getOptions().hydro.weno()) {
+            checkedPhase([&] { limit(0, {0, -1}); });
+        } else {
+            moments_.assign(size(), {});
+            checkedPhase([&] { limit(0, {0, -1}, true, moments_, true); });
+            restoreMoments(0, moments_);
+        }
     } else {
-        limit(0, {0, -1});
+        checkedPhase([&] { limit(0, {0, -1}); });
         onOwners([&](size_t p) {
             auto& grid = grids_[p];
             grid.enforceRealizability();
@@ -392,7 +413,8 @@ void HydroImpl<I, D, Model>::setSpecies(int count, Mixture const* initial) {
                 block.resize(count, cells, kAder ? 1 : Grid::kModeVolume);
                 block.remote = true;
                 block.storage.resize(2 * cells);
-                block.trial.resize(count, cells, kAder ? 1 : Grid::kModeVolume);
+                block.trial.resize(count, cells,
+                    kAder && !getOptions().hydro.weno() ? 1 : Grid::kModeVolume);
                 block.increments.resize(kAder ? 1 : 2);
                 for (auto& field : block.increments)
                     field.resize(count, cells, kAder ? kModeSize<D + 1, order> : Grid::kModeVolume);
@@ -579,12 +601,21 @@ void HydroImpl<I, D, Model>::regrid(Layout const& layout) {
 template <typename I, int D, template <typename, int> class Model>
 bool HydroImpl<I, D, Model>::tryRegrid(Layout const &layout) {
     auto plan = planFor(layout);
+    bool const weno = getOptions().hydro.weno();
+    if (weno) {
+        // A checkpoint or external source may have changed only the averages.
+        // Reconstruct before sampling children on the proposed finer mesh.
+        limit(0, {0, -1});
+        if constexpr (isHelmholtz)
+            onOwners([&](size_t p) { grids_[p].enforceRealizability(); });
+    }
     // Stage only the new solution. Release old RK storage before allocating
-    // the new stages. A pure repartition copies all modes exactly.
+    // the new stages. A pure DG repartition copies all modes exactly.
     std::vector<Fields> remapped(layout.size());
     std::vector<species::Block> partial(speciesCount_ ? layout.size() : 0);
     if constexpr (hasTracer) {
-        moments_.assign(layout.size(), {});
+        if (!weno)
+            moments_.assign(layout.size(), {});
     }
     forPatches(layout.size(), [&](size_t p) {
         auto const &[level, box] = layout[p];
@@ -603,11 +634,12 @@ bool HydroImpl<I, D, Model>::tryRegrid(Layout const &layout) {
             }
         });
         if constexpr (hasTracer) {
-            moments_[p] = removed;
+            if (!weno)
+                moments_[p] = removed;
         }
     });
     if constexpr (hasTracer) {
-        if (!correctRemap(layout, remapped, moments_)) {
+        if (!weno && !correctRemap(layout, remapped, moments_)) {
             return false;
         }
     }
@@ -622,6 +654,19 @@ bool HydroImpl<I, D, Model>::tryRegrid(Layout const &layout) {
         }
     }
     install(layout, std::move(plan), remapped, partial);
+    if (weno) {
+        // The conservative transfer chose the new averages. Regenerate
+        // the polynomial cache, including for consecutive regrids.
+        limit(0, {0, -1});
+        onOwners([&](size_t p) {
+            auto &grid = grids_[p];
+            if (speciesCount_)
+                grid.species_.template limit<D, order, Degree::total>(
+                    speciesCount_, state(p).getDensity());
+            if constexpr (isHelmholtz)
+                grid.enforceRealizability();
+        });
+    }
     return true;
 }
 
