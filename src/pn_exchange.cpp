@@ -82,7 +82,8 @@ namespace {
 static void solveStage(std::span<double const> u, std::span<double> rate,
     std::array<double, 4> const& gas, double rho, double mu, Opacities opacity, double gamma,
     double diagonalDt, double clight_rsla, std::span<double> stage, std::array<double, 4>* material) {
-    if (u.size() < 2 || u.size() != rate.size() || gas[1] != 0 || gas[2] != 0 ||
+    if (u.empty() || u.size() != rate.size() || (u.size() == 1 && gas[0] != 0) ||
+        gas[1] != 0 || gas[2] != 0 ||
         !(rho > 0 && std::isfinite(rho) && mu > 0 && std::isfinite(mu) && gamma > 1 &&
             std::isfinite(gamma) && diagonalDt >= 0 && std::isfinite(diagonalDt) &&
             clight_rsla >= 1 && std::isfinite(clight_rsla) && opacity.kappa >= 0 &&
@@ -106,6 +107,26 @@ static void solveStage(std::span<double const> u, std::span<double> rate,
     double const blackbody = opacity.kappa == 0 ?
         0 :
         c.aR / unit * temperature * temperature * temperature * temperature;
+    if (u.size() == 1) {
+        // M0 = P0. No momentum exchange or scattering contribution. Eliminate
+        // E* = (E + k B*) / (1 + k) using conservation of Eg + R E.
+        if (opacity.kappa == 0) {
+            rate[0] = 0;
+            return;
+        }
+        double const absorption = c.c / clight_rsla * opacity.kappa;
+        double const k = diagonalDt * absorption;
+        double const fraction = k > 1 ? 1 / (1 + 1 / k) : k / (1 + k);
+        double const heat = thermalRoot(heat0 + fraction * (u[0] / unit), fraction * blackbody);
+        double const B = unit * (blackbody * heat * heat * heat * heat);
+        // Evaluate the rate directly even at a zero or sub-ulp stage step.
+        rate[0] = (k > 1 ? fraction / diagonalDt : absorption / (1 + k)) * (B - u[0]);
+        if (material && diagonalDt > 0) {
+            stage[0] = u[0] / (1 + k) + fraction * B;
+            (*material)[3] = gasUnit * heat;
+        }
+        return;
+    }
     // Keep the common P1-P8 path allocation-free.
     std::array<Row, 9> local;
     std::vector<Row> extra;
