@@ -501,8 +501,13 @@ if(BUILD_TESTING)
     problem_test(NuclearBurn --run.problem=nuclear_burn --burn.fuel=He-4)
     set_tests_properties(Problems.NuclearBurn PROPERTIES
       PASS_REGULAR_EXPRESSION "network=${ASTROTIGER_NUCLEAR_NETWORK} ")
+    problem_test(NuclearMixture --run.problem=nuclear-burn --burn.density=2e7
+      --burn.temperature=1e9 "--burn.fuel={{0.98,He-4},{0.02,C-12}}" --run.finalTime=1e-8)
+    set_tests_properties(Problems.NuclearMixture PROPERTIES
+      PASS_REGULAR_EXPRESSION "network=${ASTROTIGER_NUCLEAR_NETWORK} density=20000000 ")
     problem_test(NuclearElement --run.problem=nuclear_burn --burn.fuel=He)
-    set_tests_properties(Problems.NuclearElement PROPERTIES WILL_FAIL TRUE)
+    problem_test(NuclearWrongProblem --run.problem=sod --burn.fuel=He-4)
+    set_tests_properties(Problems.NuclearElement Problems.NuclearWrongProblem PROPERTIES WILL_FAIL TRUE)
   endif()
   problem_test(GaugeWave --run.problem=gauge_wave --grid.cellsPerAxis=8 --run.finalTime=0.1)
   set_tests_properties(Problems.GaugeWave PROPERTIES PASS_REGULAR_EXPRESSION "fo_ccz4 steps=[1-9]")

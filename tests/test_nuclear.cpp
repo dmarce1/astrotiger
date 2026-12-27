@@ -56,7 +56,9 @@ TEST(Nuclear, IdentityAndInvalidSlots) {
     EXPECT_EQ(x[indexOf(carbon)], 0.4);
     EXPECT_EQ(x[indexOf(oxygen)], 0.6);
     EXPECT_THROW(fuel(Composition::parse("He-4,C-12")), std::invalid_argument);
-    EXPECT_THROW(fuel(Composition::parse("U-238")), std::invalid_argument);
+    for (auto const* invalid : {"U-238", "He", "H2", "H+"}) {
+        EXPECT_THROW(fuel(Composition::parse(invalid)), std::invalid_argument);
+    }
     auto order = isotopes();
     order[0] = order[1];
     EXPECT_THROW(Network{order}, std::invalid_argument);

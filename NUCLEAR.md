@@ -51,10 +51,11 @@ each network nucleus represented once.
   g/cm³, K and seconds. Charge neutrality determines the incoming electron
   fraction from the nuclei. The composition must have positive `Ye`.
 * `burnConserved(rho, dt, rhoX, internal, total)` takes partial mass
-  densities and two distinct energy densities in erg/cm³. The internal
-  energy must use the same Helmholtz reference. It recovers the temperature
-  and adds the same heat per volume to both energies, preserving kinetic
-  energy. Density and momentum are unchanged.
+  densities and two distinct energy densities in erg/cm³. Gather one cell's
+  values in transport order before calling it on species-major arrays.
+  Internal energy must use the same Helmholtz reference. The solve recovers
+  the temperature and adds the same heat per volume to both energies,
+  preserving kinetic energy. Density and momentum are unchanged.
 
 Both return the final temperature, net heat per mass and electron fraction.
 A zero duration leaves the state untouched. Invalid states and failed solves
