@@ -11,6 +11,7 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -131,6 +132,8 @@ bool processOptions(int argc, char* argv[]) {
         ("hydro.integrator", withDefault(opts.hydro.integrator), "hydro time integrator (rk or ader)")
         ("hydro.species", withDefault(opts.hydro.species),
             "number of passively advected chemical species (0 disables)")
+        ("hydro.composition", po::value<std::string>(),
+            "one element, molecule or mass mixture per species, e.g. {{0.75,H},{0.25,He}},H2")
         ("hydro.eos", withDefault(opts.hydro.eos), "Newtonian equation of state (ideal or helmholtz)")
         ("hydro.sahaMixture", po::value(&sahaMixture),
             "Helmholtz equilibrium ionization, comma-separated mass fraction:A:Z triples (H to Zn)")
@@ -300,6 +303,20 @@ bool processOptions(int argc, char* argv[]) {
     auto const &hydro = opts.hydro;
     if (hydro.species < 0) {
         throw std::invalid_argument("--hydro.species must be nonnegative");
+    }
+    if (values.count("hydro.composition")) {
+        try {
+            opts.hydro.composition =
+                chemistry::Composition::parse(values["hydro.composition"].as<std::string>());
+        } catch (std::invalid_argument const& error) {
+            throw std::invalid_argument(std::string("--hydro.composition ") + error.what());
+        }
+        auto const count = hydro.composition.size();
+        if (count > std::numeric_limits<int>::max() ||
+            (!values["hydro.species"].defaulted() && count != std::size_t(hydro.species))) {
+            throw std::invalid_argument("hydro.composition must match hydro.species");
+        }
+        opts.hydro.species = int(count);
     }
     if (values.count("hydro.sahaMixture")) {
         if (hydro.eos != "helmholtz" || !values["hydro.abar"].defaulted() ||
