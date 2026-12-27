@@ -77,8 +77,8 @@ void PnCartesian::flux(std::span<double const> u, std::span<double> out, int axi
     }
     std::ranges::fill(out, 0.);
     for (auto const& [i, j, weight] : links_[axis]) {
-        out[i] += weight * u[j];
-        out[j] += weight * u[i];
+        out[i] = std::fma(weight, u[j], out[i]);
+        out[j] = std::fma(weight, u[i], out[j]);
     }
 }
 
@@ -112,6 +112,7 @@ void PnCartesian::transport(std::span<double const> input, std::span<double> out
         throw std::invalid_argument("P_N Cartesian step exceeds CFL limit");
     }
     double const damping = 1 / (1 + chi * cdt);
+    double const halfCourant = .5 * courant;
     for (std::size_t offset = 0; offset < count; offset += fields_) {
         auto* out = output.data() + offset;
         for (std::size_t f = 0; f < fields_; ++f) {
@@ -130,13 +131,13 @@ void PnCartesian::transport(std::span<double const> input, std::span<double> out
             auto const* left = input.data() + (pos ? offset - stride : offset + wrap);
             auto const* right = input.data() + (pos + 1 < n ? offset + stride : offset - wrap);
             for (std::size_t f = 0; f < fields_; ++f) {
-                out[f] += .5 * courant * left[f] + .5 * courant * right[f];
+                out[f] += halfCourant * left[f] + halfCourant * right[f];
             }
             if (left != right) {
                 for (auto const& [i, j, weight] : links_[d]) {
-                    double const a = .5 * courant * weight;
-                    out[i] += a * (left[j] - right[j]);
-                    out[j] += a * (left[i] - right[i]);
+                    double const a = halfCourant * weight;
+                    out[i] = std::fma(a, left[j] - right[j], out[i]);
+                    out[j] = std::fma(a, left[i] - right[i], out[j]);
                 }
             }
             stride *= n;
