@@ -41,8 +41,19 @@ struct PairModel {
     std::size_t counts() const {
         return freeBins() + boundBins();
     }
+    // The exchange sets this from its radiation order. Preserve the
+    // count and dipole prefix, then store independent tensor components
+    // in field-major order. Only counts enter the dense reaction matrix.
+    int leptonOrder = 1;
+    std::size_t bins(int order) const {
+        return counts() + (leptonTransport ? order * (order + 2) * freeBins() : 0);
+    }
     std::size_t bins() const {
-        return counts() + (leptonTransport ? 3 * freeBins() : 0);
+        return bins(leptonOrder);
+    }
+    std::size_t index(std::size_t k, int field) const {
+        return field == 0 ? k : counts() +
+            (field < 4 ? 3 * k + field - 1 : (field - 1) * freeBins() + k);
     }
 };
 
@@ -133,7 +144,9 @@ public:
     // append four more in the order 2S para, 2S ortho, 2P para, 2P ortho.
     // For higher Ps append six more in 3S, 3P, 3D order, para then ortho.
     // In transport mode append one lab number dipole (Hx,Hy,Hz) per free
-    // bin, in gamma order. Its norm is at most the bin abundance.
+    // bin, in gamma order. Higher orders also carry raw moments in the
+    // radiation basis through the same rank. Use pairModel().bins() to
+    // allocate and pairModel().index(k,field) to locate components.
     // The stage overload replaces these values with the corresponding rates.
     int solve(std::span<Moments> state, Gas& gas, double rho, double mu, double gamma, double dt,
         double ratio, bool slab, std::span<double> bins) {
@@ -199,7 +212,8 @@ private:
         std::array<ColdTable, 2> cold;
         std::vector<double> transitions;
         std::vector<double> flux, trialFlux, fluxRate;
-        std::vector<std::array<double, 3>> photonFlux, photoFlux;
+        using AngularGain = std::array<double, (rank + 1) * (rank + 1) - 1>;
+        std::vector<AngularGain> photonFlux, photoFlux;
         std::vector<double> inverseRates, fluidCounts, fluidLoss;
         std::vector<Count> counts;
         std::vector<Node> nodes;
