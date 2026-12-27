@@ -125,6 +125,7 @@ TEST(LiteratureRadiation, CrossingBeamUnderflow) {
     check.operator()<M1>();
     check.operator()<radiation::M2>();
     check.operator()<radiation::M3>();
+    check.operator()<radiation::M4>();
 }
 
 TEST(LiteratureRadiation, CrossingAndScattering) {
@@ -144,9 +145,14 @@ TEST(LiteratureRadiation, CrossingAndScattering) {
         EXPECT_EQ(mix[0], 1.);
         EXPECT_NEAR(mix[2], .2, 1e-14);
         EXPECT_NEAR(mix[4], .34, 1e-14);
+        if constexpr (std::tuple_size_v<State> == 25) {
+            EXPECT_NEAR(mix[16], .25 * .36 * .36 + .75 / 5, 1e-14);
+            EXPECT_NEAR(mix[19], .25 * .36 * .64 + .75 / 15, 1e-14);
+        }
     };
     check.operator()<radiation::M2>();
     check.operator()<radiation::M3>();
+    check.operator()<radiation::M4>();
     EXPECT_GT(cloud(0, 0), 1e5);
     EXPECT_NEAR(cloud(.5, .3), 1, 1e-12);
     for (int n : {4, 15, 32}) {

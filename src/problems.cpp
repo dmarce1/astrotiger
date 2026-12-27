@@ -161,10 +161,14 @@ namespace {
         {key "_m3", time, {width, 1}, runLiteratureRadiation, "M3 " description}
         RADIATION_TRIPLET("emitting_sphere", 4, 64, "homogeneous emitter in vacuum"),
         RADIATION_TRIPLET("su_olson", 10, 240, "Su-Olson source slab"),
-        RADIATION_TRIPLET("crossing_beams", 6, 32, "crossing beams in vacuum"),
-        RADIATION_TRIPLET("single_shadow", 1.2, 48, "single beam shadow"),
-        RADIATION_TRIPLET("double_shadow", 1.2, 48, "two beam shadow"),
-        RADIATION_TRIPLET("line_source", 1, 16, "scattering line source"),
+#define PLANAR_RADIATION(key, time, width, description) \
+        RADIATION_TRIPLET(key, time, width, description), \
+        {key "_m4", time, {width, 1}, runLiteratureRadiation, "M4 " description}
+        PLANAR_RADIATION("crossing_beams", 6, 32, "crossing beams in vacuum"),
+        PLANAR_RADIATION("single_shadow", 1.2, 48, "single beam shadow"),
+        PLANAR_RADIATION("double_shadow", 1.2, 48, "two beam shadow"),
+        PLANAR_RADIATION("line_source", 1, 16, "scattering line source"),
+#undef PLANAR_RADIATION
         RADIATION_TRIPLET("advected_pulse", 4.8e-5, 128, "advected radiation pulse (s)"),
         RADIATION_TRIPLET("pressure_tube", 3.177e-6, 128, "radiation pressure tube (s)"),
         RADIATION_TRIPLET("radiative_acoustic", 7.5, 64, "radiation-modified sound wave"),
@@ -174,15 +178,19 @@ namespace {
         {"marshak", 1, kSlab, runMarshak, "boundary-driven M1 radiation and stationary material"},
         {"marshak_m2", 1, kSlab, runMarshakM2, "boundary-driven M2 radiation and stationary material"},
         {"marshak_m3", 1, kSlab, runMarshakM3, "boundary-driven M3 radiation and stationary material"},
+        {"marshak_m4", 1, kSlab, runMarshakM4, "boundary-driven M4 radiation and stationary material"},
         {"gaussian_diffusion_m1", 0.2, {32, 1}, runPeriodicRadiation, "M1 3D scattering Gaussian"},
         {"gaussian_diffusion_m2", 0.2, {32, 1}, runPeriodicRadiation, "M2 3D scattering Gaussian"},
         {"gaussian_diffusion_m3", 0.2, {32, 1}, runPeriodicRadiation, "M3 3D scattering Gaussian"},
+        {"gaussian_diffusion_m4", 0.2, {32, 1}, runPeriodicRadiation, "M4 3D scattering Gaussian"},
         {"streaming_front_m1", 0.2, {128, 1}, runPeriodicRadiation, "M1 streaming step"},
         {"streaming_front_m2", 0.2, {128, 1}, runPeriodicRadiation, "M2 streaming step"},
         {"streaming_front_m3", 0.2, {128, 1}, runPeriodicRadiation, "M3 streaming step"},
+        {"streaming_front_m4", 0.2, {128, 1}, runPeriodicRadiation, "M4 streaming step"},
         {"streaming_wave_m1", 0.2, {64, 1}, runPeriodicRadiation, "M1 oblique streaming wave"},
         {"streaming_wave_m2", 0.2, {64, 1}, runPeriodicRadiation, "M2 oblique streaming wave"},
         {"streaming_wave_m3", 0.2, {64, 1}, runPeriodicRadiation, "M3 oblique streaming wave"},
+        {"streaming_wave_m4", 0.2, {64, 1}, runPeriodicRadiation, "M4 oblique streaming wave"},
         {"ensman_heating_m1", 1.6e5, {80, 1}, runEnsman, "M1 Ensman heating sphere (s)"},
         {"ensman_heating_m2", 1.6e5, {80, 1}, runEnsman, "M2 Ensman heating sphere (s)"},
         {"ensman_heating_m3", 1.6e5, {80, 1}, runEnsman, "M3 Ensman heating sphere (s)"},
@@ -205,12 +213,15 @@ namespace {
         {"gaussian_pulse_m1", 0.2, kPulse, runGaussianM1, "M1 scattering with P1 comparison"},
         {"gaussian_pulse_m2", 0.2, kPulse, runGaussianM2, "M2 scattering with P1 comparison"},
         {"gaussian_pulse_m3", 0.2, kPulse, runGaussianM3, "M3 scattering with P1 comparison"},
+        {"gaussian_pulse_m4", 0.2, kPulse, runGaussianM4, "M4 scattering with P1 comparison"},
         {"radiation_m1", 0.05, kExchange, runRadiationM1,
             "M1 transport and moving material exchange"},
         {"radiation_m2", 0.05, {kExchange.width, kPulse.order}, runRadiationM2,
             "M2 transport and moving material exchange"},
         {"radiation_m3", 0.05, {kExchange.width, kPulse.order}, runRadiationM3,
             "M3 transport and moving material exchange"},
+        {"radiation_m4", 0.05, {kExchange.width, kPulse.order}, runRadiationM4,
+            "M4 transport and moving material exchange"},
         {"radiation_diffusion", 0.05, kDiffusion, runDiffusion, "optically thick M1 cosine mode"},
 #ifdef ASTROTIGER_BUILD_MMS
         {"mms_hydro", 0.05, {16, 3}, runMms<mms::Mode::hydro>, "manufactured Euler solution"},
@@ -419,7 +430,8 @@ void run(Options const& options) {
         }
         bool const grayDG = (p.solve == runRadiationM1 && options.radiation.grouped()) ||
             p.solve == runGaussianM2 || p.solve == runRadiationM2 ||
-            p.solve == runGaussianM3 || p.solve == runRadiationM3;
+            p.solve == runGaussianM3 || p.solve == runRadiationM3 ||
+            p.solve == runGaussianM4 || p.solve == runRadiationM4;
         if (volumeRad && (adaptive || request.width > 128)) {
             throw std::invalid_argument("Cartesian gray benchmarks require a uniform grid up to 128");
         }

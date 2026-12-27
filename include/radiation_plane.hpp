@@ -8,7 +8,7 @@
 #include <numbers>
 #include <stdexcept>
 
-#include "m3_closure.hpp"
+#include "m4_closure.hpp"
 #include "radiation_state.hpp"
 
 namespace problems::plane {
@@ -23,11 +23,18 @@ State beam(double x, double y) {
         u[5] = x * y;
         u[7] = y * y;
     }
-    if constexpr (std::tuple_size_v<State> == 16) {
+    if constexpr (std::tuple_size_v<State> >= 16) {
         u[9] = x * u[4];
         u[10] = y * u[4];
         u[12] = x * u[7];
         u[14] = y * u[7];
+    }
+    if constexpr (std::tuple_size_v<State> == 25) {
+        u[16] = x * u[9];
+        u[17] = x * u[10];
+        u[19] = x * u[12];
+        u[21] = x * u[14];
+        u[23] = y * u[14];
     }
     return u;
 }
@@ -53,6 +60,9 @@ std::array<State, 2> fluxes(State const& u) {
     } else if constexpr (std::tuple_size_v<State> == 9) {
         auto const q = radiation::closeM2(u);
         return {radiation::m2Flux(u, q, 0), radiation::m2Flux(u, q, 1)};
+    } else if constexpr (std::tuple_size_v<State> == 25) {
+        auto const s = radiation::closeM4(u);
+        return {radiation::m4Flux(u, s, 0), radiation::m4Flux(u, s, 1)};
     } else {
         auto const r = radiation::closeM3(u);
         return {radiation::m3Flux(u, r, 0), radiation::m3Flux(u, r, 1)};
@@ -127,6 +137,9 @@ void scatter(State& u, double depth) {
     if constexpr (std::tuple_size_v<State> > 4) {
         u[4] += (1 - d) * u[0] / 3;
         u[7] += (1 - d) * u[0] / 3;
+    }
+    if constexpr (std::tuple_size_v<State> == 25) {
+        radiation::addIsotropicFourth(u, (1 - d) * u[0]);
     }
 }
 
