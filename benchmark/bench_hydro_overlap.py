@@ -19,7 +19,7 @@ import time
 from check_hpx_patches import diagnostics, run, traffic
 
 
-PROFILE_FIELDS = ('evolve', 'exchange', 'reduction', 'exchanges', 'reductions')
+PROFILE_FIELDS = ("evolve", "exchange", "reduction", "exchanges", "reductions")
 
 
 def collect_profile(output, sites):
@@ -67,7 +67,7 @@ def compare(args, method, writer):
     if args.profile or args.peak_rss:
         # Keep each locality's diagnostics intact. The launcher can interleave
         # stderr and stdout even within a single amr_worker record.
-        driver = ["/bin/sh", "-c", 'exec "$@" 2>"amr_rank_$.log"', "rank", *driver]
+        driver = ["/bin/sh", "-c", 'exec "$@" 2>"amr_rank_$$.log"', "rank", *driver]
     for count, launch in args.launcher:
         sites = int(count)
         command = [*shlex.split(launch), *driver, f"--hpx:localities={sites}",
