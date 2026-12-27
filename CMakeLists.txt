@@ -67,6 +67,10 @@ set(ASTROTIGER_M3_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray 
 set_source_files_properties(src/m3_closure.cpp src/m3_slab.cpp tests/test_literature_radiation.cpp PROPERTIES
   COMPILE_DEFINITIONS ASTROTIGER_M3_LATITUDES=${ASTROTIGER_M3_LATITUDES})
 
+set(ASTROTIGER_M4_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray M4 (2N azimuths)")
+set_source_files_properties(src/m4_closure.cpp src/m4_slab.cpp PROPERTIES
+  COMPILE_DEFINITIONS "ASTROTIGER_M4_LATITUDES=${ASTROTIGER_M4_LATITUDES};ASTROTIGER_M3_LATITUDES=${ASTROTIGER_M3_LATITUDES}")
+
 set(astrotiger_src
   src/main.cpp
   src/problems.cpp
@@ -91,6 +95,8 @@ set(astrotiger_src
   src/m2_closure.cpp
   src/m3_closure.cpp
   src/m3_slab.cpp
+  src/m4_closure.cpp
+  src/m4_slab.cpp
   src/m2_transport.cpp
   src/multigroup.cpp
   src/planck.cpp
@@ -148,6 +154,12 @@ set(astrotiger_header
    include/m3_exchange.hpp
    include/m3_state.hpp
    include/m3_transport.hpp
+   include/m4_closure.hpp
+   include/m4_exchange.hpp
+   include/m4_state.hpp
+   include/m4_transport.hpp
+   src/gray_entropy.hpp
+   src/gray_m4.hpp
    src/gray_closure.hpp
    include/m2_closure.hpp
    include/m2_exchange.hpp
@@ -182,6 +194,9 @@ target_include_directories(dg_transforms INTERFACE ${PROJECT_SOURCE_DIR}/include
 target_compile_features(dg_transforms INTERFACE cxx_std_23)
 target_compile_options(dg_transforms INTERFACE -march=native)
 
+add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp)
+target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
+
 add_executable(box_benchmark EXCLUDE_FROM_ALL benchmark/box_benchmark.cpp)
 target_compile_options(box_benchmark PRIVATE ${CXX_FLAGS})
 
@@ -202,7 +217,7 @@ add_executable(dg_constants_benchmark EXCLUDE_FROM_ALL benchmark/dg_constants.cp
 target_link_libraries(dg_constants_benchmark PRIVATE dg_transforms)
 target_compile_options(dg_constants_benchmark PRIVATE -ffp-contract=off -ffunction-sections -fdata-sections)
 
-add_library(amr_parallel STATIC src/amr_parallel.cpp src/amr_collectives.cpp)
+add_library(amr_parallel STATIC src/amr_parallel.cpp src/amr_collectives.cpp src/amr_poisson.cpp)
 target_link_libraries(amr_parallel PUBLIC dg_transforms HPX::hpx)
 target_compile_options(amr_parallel PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -307,7 +322,7 @@ endif()
 
 # Keep the stencil arithmetic identical across scalar and packed V-cycles.
 # Contraction decisions otherwise depend on inlining and the vector width.
-set_property(SOURCE src/gravity.cpp APPEND PROPERTY COMPILE_OPTIONS
+set_property(SOURCE src/gravity.cpp src/amr_poisson.cpp APPEND PROPERTY COMPILE_OPTIONS
   $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>)
 
 function(gravity_target target)
@@ -394,6 +409,7 @@ add_hpx_executable(
     amr_hydro
     amr_mhd
     dg_transforms
+    fo_ccz4
     gravity
     dark_matter
     grid_io
@@ -434,6 +450,11 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.${name} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endfunction()
   problem_test(List --run.listProblems)
+  problem_test(GaugeWave --run.problem=gauge_wave --grid.cellsPerAxis=8 --run.finalTime=0.1)
+  set_tests_properties(Problems.GaugeWave PROPERTIES PASS_REGULAR_EXPRESSION "fo_ccz4 steps=[1-9]")
+  add_executable(fo_ccz4_tests tests/test_fo_ccz4.cpp tests/test_fo_ccz4_wave.cpp)
+  target_link_libraries(fo_ccz4_tests PRIVATE fo_ccz4 GTest::gtest_main)
+  gtest_discover_tests(fo_ccz4_tests)
   # Uniform Cartesian cases and oblique periodic MHD waves. Advance all
   # three moment hierarchies through physical faces and material updates.
   foreach(case noh gresho kelvin_helmholtz rayleigh_taylor isentropic_vortex
@@ -694,6 +715,9 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.Literature_su_olson_${order} PROPERTIES
       PASS_REGULAR_EXPRESSION "energy_residual=.*integral_material=")
   endforeach()
+  foreach(case crossing_beams single_shadow double_shadow line_source)
+    problem_test(Literature_${case}_m4 --run.problem=${case}_m4 --grid.cellsPerAxis=12 --run.finalTime=.45)
+  endforeach()
   problem_test(Literature_ShellAtmosphere --run.problem=dusty_shell_m1 --grid.cellsPerAxis=16)
   problem_test(Literature_SphereAlias --run.problem=emitting_sphere --run.mode=opaque
     --grid.cellsPerAxis=16 --run.finalTime=.1)
@@ -722,7 +746,19 @@ if(BUILD_TESTING)
   problem_test(ExchangeM3Order1 --run.problem=radiation_m3 --grid.order=1)
   problem_test(InvalidM3Order --run.problem=radiation_m3 --grid.order=5)
   set_tests_properties(Problems.InvalidM3Order PROPERTIES WILL_FAIL TRUE)
-  foreach(method m1 m2 m3)
+  problem_test(GaussianM4 --run.problem=gaussian_pulse_m4 --run.finalTime=0.01)
+  problem_test(GaussianM4Order4 --run.problem=gaussian_pulse_m4 --grid.order=4 --run.finalTime=0.001)
+  problem_test(ExchangeM4Order1 --run.problem=radiation_m4 --grid.order=1)
+  problem_test(InvalidM4Order --run.problem=radiation_m4 --grid.order=5)
+  set_tests_properties(Problems.InvalidM4Order PROPERTIES WILL_FAIL TRUE)
+  problem_test(MarshakM4 --run.problem=marshak_m4)
+  set_tests_properties(Problems.MarshakM4 PROPERTIES PASS_REGULAR_EXPRESSION
+    "material_left=3[.][0-9]+ material_right=1e-12")
+  problem_test(DiffusionM4 --run.problem=gaussian_diffusion_m4 --grid.cellsPerAxis=8 --radiation.clightRsla=2)
+  problem_test(StreamingM4 --run.problem=streaming_wave_m4)
+  problem_test(AmrFrontM4 --run.problem=streaming_front_m4 --grid.cellsPerAxis=8
+    --amr.levels=1 --amr.subcycle=true --run.finalTime=.15)
+  foreach(method m1 m2 m3 m4)
     problem_test(Exchange_${method} --run.problem=radiation_${method})
     problem_test(Exchange_${method}_rsla --run.problem=radiation_${method} --radiation.clightRsla=4)
   endforeach()
@@ -1002,6 +1038,10 @@ if(BUILD_TESTING)
     tests/test_dg_m3.cpp
     tests/test_m3_closure.cpp
     tests/test_m3_exchange.cpp
+    tests/test_m4_closure.cpp
+    tests/test_m4_slab.cpp
+    tests/test_dg_m4.cpp
+    tests/test_m4_exchange.cpp
     tests/test_m2_exchange.cpp
     tests/test_multigroup.cpp
     tests/test_planck.cpp
@@ -1011,6 +1051,8 @@ if(BUILD_TESTING)
     src/m2_closure.cpp
     src/m3_closure.cpp
     src/m3_slab.cpp
+    src/m4_closure.cpp
+    src/m4_slab.cpp
     src/m2_transport.cpp
     src/gaussian_pulse.cpp
     tests/test_subgrid.cpp

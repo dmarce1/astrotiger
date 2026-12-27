@@ -1,0 +1,212 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <stdexcept>
+#include <string>
+
+#include <gtest/gtest.h>
+
+#include "fo_ccz4_dg.hpp"
+#include "fo_ccz4_wave.hpp"
+#include "problems.hpp"
+
+namespace fo_ccz4 {
+namespace {
+
+TEST(FoCcz4, ProjectionAndInvalidMetric) {
+    auto u = minkowski();
+    u[metric(0, 0)] = 4;
+    u[metric(0, 1)] = 2;
+    u[metric(1, 1)] = 3;
+    for (int start : {at(0, 0), D(0, 0, 0), D(1, 0, 0), D(2, 0, 0)}) {
+        u[start] = 2;
+        u[start + 1] = 3;
+        u[start + 3] = -1;
+    }
+    project(u);
+    EXPECT_NEAR(u[metric(0, 0)], 2, 1e-14);
+    EXPECT_NEAR(u[metric(0, 1)], 1, 1e-14);
+    EXPECT_NEAR(u[metric(1, 1)], 1.5, 1e-14);
+    EXPECT_NEAR(u[metric(2, 2)], 0.5, 1e-14);
+    for (int start : {at(0, 0), D(0, 0, 0), D(1, 0, 0), D(2, 0, 0)}) {
+        double const tr = 0.75 * u[start] - u[start + 1] + u[start + 3] + 2 * u[start + 5];
+        EXPECT_NEAR(tr, 0, 2e-14);
+    }
+    u[metric(1, 1)] = -1;
+    u[metric(2, 2)] = -1;
+    EXPECT_THROW(project(u), std::domain_error);
+}
+
+TEST(FoCcz4, DampingAndSignalSpeeds) {
+    auto u = minkowski();
+    Parameters p;
+    p.k1 = 0.4;
+    p.k2 = 0.5;
+    u[theta] = 0.2;
+    u[gammaHat + 1] = -0.25;
+    auto const r = rhs(u, {}, p);
+    EXPECT_NEAR(r[theta], -0.2, 1e-15);
+    EXPECT_NEAR(r[K], -0.36, 1e-15);
+    EXPECT_NEAR(r[gammaHat + 1], 0.1, 1e-15);
+    EXPECT_DOUBLE_EQ(r[logAlpha], 0.4);
+    EXPECT_DOUBLE_EQ(maxSpeed(u, 0, p), 1);
+    p.harmonic = false;
+    p.frozenShift = false;
+    EXPECT_DOUBLE_EQ(maxSpeed(u, 0, p), std::sqrt(2.0));
+    p.f = 3;
+    u[beta + 1] = -0.25;
+    EXPECT_DOUBLE_EQ(maxSpeed(u, 1, p), 2.25);
+    p.mu = 18;
+    EXPECT_DOUBLE_EQ(maxSpeed(u, 1, p), 3.25);
+    p.mu = 0;
+    EXPECT_THROW(p.validate(), std::invalid_argument);
+}
+
+TEST(FoCcz4, OrderingModesAndTraceGradient) {
+    Parameters p;
+    p.frozenShift = false;
+    p.harmonic = false;
+    Gradient du{};
+    du[0][D(1, 0, 2)] = 1;
+    du[0][B(1, 2)] = 1;
+    auto const r = rhs(minkowski(), du, p);
+    EXPECT_DOUBLE_EQ(r[B(1, 2)], p.mu);
+    EXPECT_DOUBLE_EQ(r[D(1, 0, 2)], 0.25);
+    du = {};
+    du[0][at(1, 1)] = 3;
+    auto const t = rhs(minkowski(), du, p);
+    EXPECT_DOUBLE_EQ(t[A], -6);
+    EXPECT_DOUBLE_EQ(t[P], 1);
+    EXPECT_DOUBLE_EQ(t[gammaHat], 6);
+    EXPECT_DOUBLE_EQ(t[driver], 6);
+    EXPECT_DOUBLE_EQ(t[D(0, 0, 0)], 1);
+    EXPECT_DOUBLE_EQ(t[D(0, 1, 1)], -2);
+    EXPECT_DOUBLE_EQ(t[D(0, 2, 2)], 1);
+    EXPECT_DOUBLE_EQ(rhs(minkowski(), du)[D(0, 0, 0)], 1);
+}
+
+TEST(FoCcz4, PrincipalPartAndPathFluctuations) {
+    auto u = minkowski();
+    Gradient du{};
+    for (std::size_t i = 0; i < u.size(); ++i) {
+        u[i] += 0.05 * std::sin(3.7 * i);
+        for (int k = 0; k < 3; ++k) {
+            du[k][i] = std::cos(0.9 * i + k);
+        }
+    }
+    for (bool frozen : {false, true}) {
+        Parameters p;
+        p.frozenShift = frozen;
+        p.harmonic = frozen;
+        p.k0 = 0.2;
+        p.invTau = 1.5;
+        auto const source = rhs(u, {}, p);
+        auto const r = rhs(u, du, p);
+        auto sum = r;
+        for (int k = 0; k < 3; ++k) {
+            auto const action = normalProduct(u, du[k], k, p);
+            for (std::size_t f = 0; f < sum.size(); ++f) {
+                sum[f] += action[f];
+            }
+        }
+        for (std::size_t i = 0; i < u.size(); ++i) {
+            EXPECT_NEAR(sum[i], source[i], 2e-14) << i;
+        }
+        auto v = u;
+        for (int i = 0; i < firstPde; ++i) {
+            v[i] += 0.01;
+        }
+        auto const stationary = fluctuations(u, v, 1, p);
+        EXPECT_EQ(stationary.left, State{});
+        EXPECT_EQ(stationary.right, State{});
+        v[theta] += 0.1;
+        auto const a = fluctuations(u, v, 1, p);
+        auto const b = fluctuations(v, u, 1, p);
+        EXPECT_LT(a.left[theta], 0);
+        EXPECT_GT(a.right[theta], 0);
+        for (std::size_t f = 0; f < u.size(); ++f) {
+            EXPECT_NEAR(a.left[f] + b.left[f], 0, 1e-15);
+            EXPECT_NEAR(a.right[f] + b.right[f], 0, 1e-15);
+        }
+        State mid{}, jump{};
+        for (std::size_t f = 0; f < u.size(); ++f) {
+            mid[f] = (u[f] + v[f]) / 2;
+            jump[f] = v[f] - u[f];
+        }
+        auto const path = normalProduct(mid, jump, 1, p);
+        for (std::size_t f = 0; f < u.size(); ++f) {
+            EXPECT_NEAR(a.left[f] + a.right[f], path[f], 1e-15);
+        }
+    }
+}
+
+TEST(FoCcz4Dg, FlatSpacetime) {
+    Parameters p;
+    p.harmonic = p.frozenShift = false;
+    Dg<3, 3> grid(2, p);
+    EXPECT_THROW(grid.step(0.01), std::logic_error);
+    grid.initialize([](auto const &) { return minkowski(); });
+    EXPECT_THROW(grid.step(0), std::invalid_argument);
+    EXPECT_THROW(grid.stableStep(-1), std::invalid_argument);
+    double const dt = grid.stableStep(0.5);
+    EXPECT_NEAR(dt, 0.5 / (30 * std::sqrt(2.0)), 1e-15);
+    grid.step(dt);
+    double volume = 0;
+    grid.forEachNodeWithGradient([&](auto const &, State const &u, double weight, Gradient const &du) {
+        EXPECT_EQ(u, minkowski());
+        EXPECT_EQ(du, Gradient{});
+        volume += weight;
+    });
+    EXPECT_NEAR(volume, 1, 1e-14);
+}
+
+template <int dimensions, int order>
+double waveError(int cells, int axis, double end) {
+    Dg<dimensions, order> grid(cells);
+    grid.initialize([&](auto const &x) { return gaugeWave(x, 0, 0.1, axis); });
+    for (double t = 0; t < end;) {
+        double const dt = std::min(grid.stableStep(0.5), end - t);
+        grid.step(dt);
+        t += dt;
+    }
+    double error = 0;
+    grid.forEachNode([&](auto const &x, State const &u, double weight) {
+        auto const exact = gaugeWave(x, end, 0.1, axis);
+        for (std::size_t i = 0; i < u.size(); ++i) {
+            error += weight * (u[i] - exact[i]) * (u[i] - exact[i]);
+        }
+    });
+    return std::sqrt(error);
+}
+
+TEST(FoCcz4Dg, ProblemDriver) {
+    std::string const restart;
+    problems::Run run{"gauge_wave", 0.1, 8, 1, false, 0, restart, 0};
+    EXPECT_THROW(problems::runFoCcz4(run), std::invalid_argument);
+    for (int n : {2, 3, 4}) {
+        run.order = n;
+        EXPECT_NO_THROW(problems::runFoCcz4(run));
+    }
+}
+
+TEST(FoCcz4Dg, GaugeWaveRefinement) {
+    double const coarse = waveError<1, 3>(8, 0, 0.2);
+    double const fine = waveError<1, 3>(16, 0, 0.2);
+    EXPECT_LT(fine, 0.32 * coarse);
+    EXPECT_LT(fine, 0.01);
+    double const high = waveError<1, 4>(16, 0, 0.2);
+    EXPECT_LT(high, 0.2 * fine);
+}
+
+TEST(FoCcz4Dg, PeriodicFaceOrdering) {
+    // One identical step in each direction exercises all streamed face traces.
+    double const reference = waveError<1, 2>(3, 0, 0.005);
+    for (int axis = 0; axis < 3; ++axis) {
+        EXPECT_NEAR((waveError<3, 2>(3, axis, 0.005)), reference, 1e-14);
+    }
+    EXPECT_NEAR((waveError<2, 2>(3, 1, 0.005)), reference, 1e-14);
+}
+
+} // namespace
+} // namespace fo_ccz4

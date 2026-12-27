@@ -20,7 +20,7 @@ auto integrate(std::array<double, N> const& alpha) {
     std::array<V, 2 * N> sum{};
     bool const valid = angular::sphere<Rule, V>(alpha, [&](auto const& m, auto const& p) {
         for (std::size_t i = 0; i < N; ++i) {
-            bool const odd = N == 9 ? i >= 6 : (i >= 1 && i <= 3) || i >= 9;
+            bool const odd = N == 9 ? i >= 6 : (i >= 1 && i <= 3) || (i >= 9 && i < 16);
             sum[i] += m[i] * (odd ? p.odd : p.even);
             sum[i + N] += m[i] * (odd ? p.hOdd : p.hEven);
         }
@@ -46,6 +46,10 @@ TEST(GraySimd, SphereMatchesScalarMomentsAndDerivativeWeights) {
     std::array<double, 9> const m2{1, .17, -.03, .08, -.13, -.04, .08, -.2, .11};
     std::array<double, 16> const m3{
         1, .08, -.2, .11, .17, -.03, .08, -.13, -.04, .12, .02, -.04, .07, -.1, .09, .06};
+    std::array<double, 25> const m4{1, .08, -.2, .11, .17, -.03, .08, -.13, -.04, .12,
+        .02, -.04, .07, -.1, .09, .06, -.07, .12, .05, .13, .02, -.08, .07, .1, .06};
+    compareSphere<16>(m4);
+    compareSphere<10>(m4);
     compareSphere<16>(m2);
     compareSphere<16>(m3);
     compareSphere<10>(m2);
@@ -88,6 +92,9 @@ void compareSlab(std::array<double, N> const& alpha) {
 TEST(GraySimd, SlabMatchesFullPolarRuleIncludingOddHalfRule) {
     std::array<double, 3> const m2{1.2, .17, -.11};
     std::array<double, 4> const m3{1.2, -.12, .07, .08};
+    std::array<double, 5> const m4{1.2, -.12, .07, .08, -.2};
+    compareSlab<16>(m4);
+    compareSlab<10>(m4);
     compareSlab<16>(m2);
     compareSlab<16>(m3);
     compareSlab<10>(m2);
