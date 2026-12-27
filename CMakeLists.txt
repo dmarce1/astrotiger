@@ -301,6 +301,10 @@ add_executable(amr_radiation_overlap EXCLUDE_FROM_ALL benchmark/amr_radiation_ov
 target_link_libraries(amr_radiation_overlap PRIVATE amr_parallel)
 target_compile_options(amr_radiation_overlap PRIVATE -march=native
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+add_executable(amr_species_halos EXCLUDE_FROM_ALL benchmark/amr_species_halos.cpp)
+target_link_libraries(amr_species_halos PRIVATE amr_parallel)
+target_compile_options(amr_species_halos PRIVATE
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 add_executable(hpx_patches benchmark/hpx_patches.cpp)
 target_link_libraries(hpx_patches PRIVATE amr_hydro)
 if(BUILD_TESTING)
@@ -328,6 +332,20 @@ if(BUILD_TESTING)
     separate_arguments(amr_launcher NATIVE_COMMAND "${ASTROTIGER_AMR_LAUNCHER}")
     set(amr_hpx_options --hpx:localities=2 --hpx:threads=1
       --hpx:ini=hpx.parcel.mpi.enable=1 --hpx:use-process-mask)
+    add_executable(check_amr_hydro_vote tests/test_amr_hydro_vote.cpp)
+    target_link_libraries(check_amr_hydro_vote PRIVATE amr_hydro)
+    target_compile_options(check_amr_hydro_vote PRIVATE ${CXX_FLAGS})
+    add_test(NAME AmrDistributed.HydroVote COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_amr_hydro_vote> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.HydroVote PROPERTIES PROCESSORS 2 TIMEOUT 60
+      ENVIRONMENT "APEX_DISABLE=1;ASTROTIGER_CUDA=0;ASTROTIGER_AMR_PROFILE=1")
+    add_executable(check_amr_partial tests/test_amr_partial.cpp)
+    target_link_libraries(check_amr_partial PRIVATE amr_hydro)
+    target_compile_options(check_amr_partial PRIVATE ${CXX_FLAGS})
+    add_test(NAME AmrDistributed.FieldHalos COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_amr_partial> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.FieldHalos PROPERTIES PROCESSORS 2 TIMEOUT 180
+      ENVIRONMENT "APEX_DISABLE=1;ASTROTIGER_CUDA=0")
     add_executable(check_amr_slabs tests/check_amr_slabs.cpp)
     target_link_libraries(check_amr_slabs PRIVATE amr_parallel gravity)
     target_compile_options(check_amr_slabs PRIVATE
@@ -339,6 +357,10 @@ if(BUILD_TESTING)
     add_test(NAME AmrDistributed.RadiationOverlap COMMAND ${amr_launcher}
       $<TARGET_FILE:amr_radiation_overlap> ${amr_hpx_options})
     set_tests_properties(AmrDistributed.RadiationOverlap PROPERTIES PROCESSORS 2 TIMEOUT 60)
+    set_property(TARGET amr_species_halos PROPERTY EXCLUDE_FROM_ALL FALSE)
+    add_test(NAME AmrDistributed.SpeciesHalos COMMAND ${amr_launcher}
+      $<TARGET_FILE:amr_species_halos> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.SpeciesHalos PROPERTIES PROCESSORS 2 TIMEOUT 60)
     add_test(NAME AmrDistributed.Species COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_species_hpx.py $<TARGET_FILE:astrotiger>
       --launcher "${ASTROTIGER_AMR_LAUNCHER}")
@@ -1410,7 +1432,9 @@ if(BUILD_TESTING)
     problem_test(AmrHelmholtz3D --run.problem=sod_3d --hydro.eos=helmholtz --grid.cellsPerAxis=8
       --amr.levels=1 --run.finalTime=0.0001)
   endif()
-  set_tests_properties(Problems.AmrSod PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=1")
+  set_tests_properties(Problems.AmrSod PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=1.*stepping=subcycle")
+  problem_test(AmrSynchronized --run.problem=sod --amr.levels=1 --amr.subcycle=false --run.finalTime=0.003)
+  set_tests_properties(Problems.AmrSynchronized PROPERTIES PASS_REGULAR_EXPRESSION "stepping=synchronized")
   problem_test(AmrSubcycle --run.problem=sod --amr.levels=2 --amr.subcycle=true --run.finalTime=0.003 --amr.regridInterval=1)
   set_tests_properties(Problems.AmrSubcycle PROPERTIES PASS_REGULAR_EXPRESSION "stepping=subcycle")
   problem_test(AmrSubcycleWithoutLevels --run.problem=sod --amr.subcycle=true)
@@ -1547,6 +1571,7 @@ if(BUILD_TESTING)
     tests/test_scale_factor.cpp
     tests/test_moving_flux.cpp
     tests/test_rotating_hydro.cpp
+    tests/test_amr_halos.cpp
     tests/test_amr_layout.cpp
     tests/test_box.cpp
     tests/test_indices.cpp
@@ -1562,6 +1587,7 @@ if(BUILD_TESTING)
     tests/test_gaussian_pulse.cpp
     tests/test_radiation_problems.cpp
     tests/test_ensman.cpp
+    tests/test_gaussian_octant.cpp
     tests/test_periodic_radiation.cpp
     tests/test_transport_simd.cpp
     tests/test_gray_simd.cpp
@@ -1591,6 +1617,7 @@ if(BUILD_TESTING)
     src/m4_slab.cpp
     src/m2_transport.cpp
     src/gaussian_pulse.cpp
+    tests/test_uniform_limiter.cpp
     tests/test_subgrid.cpp
     tests/test_ader.cpp
     tests/test_physics.cpp

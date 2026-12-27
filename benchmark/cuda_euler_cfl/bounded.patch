@@ -1,0 +1,69 @@
+--- a/src/cuda_hydro.cu
++++ b/src/cuda_hydro.cu
+@@ -38,25 +38,32 @@
+ __global__ void rates(B const *basis, C const *cells, M const *state,
+-    Parameters params, int coarsest, Rate *partial) {
+-    int const i = blockIdx.x, q = threadIdx.x;
++    Parameters params, int coarsest, unsigned count, Rate *partial) {
++    int const q = threadIdx.x;
+     __shared__ M u;
+     __shared__ Rate high;
+-    load(u, state[i]);
+-    __syncthreads();
+-    auto const point = evaluate(*basis, u, q);
+-    auto const gas = recover(point, params, nullptr);
+-    double const sound = sqrt(params.gamma * gas.pressure * gas.inverse);
+-    bool const valid = u.value[3][0] > 0 && u.value[4][0] > 0 && u.value[5][0] > 0;
+-    Rate r;
+-    for (int d = 0; d < 3; ++d) {
+-        double const speed = fabs(point.u[d] * gas.inverse) + sound;
+-        r.axis[d] = warpMax(valid && isfinite(speed) ? speed : INFINITY);
+-        if (q == 32) high.axis[d] = r.axis[d];
+-    }
+-    __syncthreads();
+-    if (!q) {
+-        auto const &cell = cells[i];
+-        int const substeps = coarsest < 0 ? 1 : 1 << (cell.rotationSlot - coarsest);
+-        for (int d = 0; d < 3; ++d)
+-            partial[i].axis[d] = fmax(r.axis[d], high.axis[d]) / (substeps * cell.h);
++    Rate best{};
++    // The load barrier also protects the previous read of high. The
++    // second barrier finishes all shared mode reads before reloading u.
++    for (unsigned i = blockIdx.x; i < count; i += gridDim.x) {
++        load(u, state[i]);
++        __syncthreads();
++        auto const point = evaluate(*basis, u, q);
++        auto const gas = recover(point, params, nullptr);
++        double const sound = sqrt(params.gamma * gas.pressure * gas.inverse);
++        bool const valid = u.value[3][0] > 0 && u.value[4][0] > 0 && u.value[5][0] > 0;
++        Rate r;
++        for (int d = 0; d < 3; ++d) {
++            double const speed = fabs(point.u[d] * gas.inverse) + sound;
++            r.axis[d] = warpMax(valid && isfinite(speed) ? speed : INFINITY);
++            if (q == 32) high.axis[d] = r.axis[d];
++        }
++        __syncthreads();
++        if (!q) {
++            auto const &cell = cells[i];
++            int const substeps = coarsest < 0 ? 1 : 1 << (cell.rotationSlot - coarsest);
++            for (int d = 0; d < 3; ++d)
++                best.axis[d] = fmax(best.axis[d],
++                    fmax(r.axis[d], high.axis[d]) / (substeps * cell.h));
++        }
+     }
++    if (!q) partial[blockIdx.x] = best;
+ }
+@@ -345,8 +352,9 @@
+             static_assert(sizeof(euler_step::Rate) <= sizeof(Face<D, sr>));
+-            projected_.reserve(count);    // A failed growth may have released the old scratch.
++            int const groups = std::min(count, 1024);
++            projected_.reserve(groups);    // A failed growth may have released the old scratch.
+             auto *rates = reinterpret_cast<euler_step::Rate *>(projected_.data());
+-            euler_step::rates<<<count, threads>>>(basis_.data(), cells_.data(),
+-                input_.data(), params_, coarsest, rates);
++            euler_step::rates<<<groups, threads>>>(basis_.data(), cells_.data(),
++                input_.data(), params_, coarsest, count, rates);
+             check(cudaGetLastError(), "CUDA Euler nodal speeds");
+-            euler_step::maxRate<<<1, euler_step::threads>>>(rates, count);
++            euler_step::maxRate<<<1, euler_step::threads>>>(rates, groups);
+             check(cudaGetLastError(), "CUDA Euler CFL reduction");

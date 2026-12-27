@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -9,6 +10,7 @@
 #include <string>
 
 #include "amr_radiation_hydro.hpp"
+#include "amr_regrid.hpp"
 #include "constants.hpp"
 #include "options.hpp"
 #include "problems.hpp"
@@ -41,6 +43,7 @@ namespace {
         double const c = getCodeConstants().c;
         for (size_t p = 0; p < light.size(); ++p) {
             double const h = 1. / (width << light.region(p).level);
+            double const weight = ratio * h * h * h;
             std::array<long double, 4> patch{};
             for (auto const& u : light.state(p)) {
                 for (int f = 0; f < 4; ++f) {
@@ -48,7 +51,7 @@ namespace {
                 }
             }
             for (int f = 0; f < 4; ++f) {
-                sum[f == 3 ? 4 : f] += ratio * h * h * h * patch[f] / (f == 3 ? 1 : c);
+                sum[f == 3 ? 4 : f] += weight * patch[f] / (f == 3 ? 1 : c);
             }
         }
         return sum;
@@ -94,11 +97,16 @@ namespace {
         Gas gas(run.width, opt.levels, mode, opt.blockSize);
         amr::M1Mesh light(width, levels, mode, opt.blockSize);
         gas.initialize(material);
+        // On a power-of-two grid both the spacing and half-cell offsets
+        // are exact. Other widths retain the original division and rounding.
+        bool const dyadic = std::has_single_bit(unsigned(width));
+        double const h = 1. / width;
+        auto const displacement = [=](int i, double center) {
+            return dyadic ? std::fma(double(i), h, .5 * h - center) : (i + .5) / width - center;
+        };
         light.initialize([&](Point x) {
             double const e = 1.e-4 *
-                (1 +
-                    bump((x[0] + .5) / width - .75, (x[1] + .5) / width - .5,
-                        (x[2] + .5) / width - .5));
+                (1 + bump(displacement(x[0], .75), displacement(x[1], .5), displacement(x[2], .5)));
             return Light({0.2 * e, 0., 0., e});
         });
         amr::RadiationHydro coupled(gas, light, mu, Opacities{5, 8, 3}, ratio);
@@ -110,15 +118,20 @@ namespace {
 
         auto const method =
             opt.subcycle ? amr::TimeStepping::subcycle : amr::TimeStepping::synchronized;
+        auto regrid = amr::RegridSchedule::coupled(opt, gas, light);
         size_t steps = 0, cycles = 0, gasChanges = 0, lightChanges = 0;
         double time = 0;
         while (time < run.finalTime) {
             time += coupled.advance(time, run.finalTime, method);
             ++steps;
             cycles += coupled.lastRadiationCycles();
-            if (time < run.finalTime && opt.regridInterval && steps % opt.regridInterval == 0) {
-                gasChanges += gas.adapt(opt.threshold);
-                lightChanges += light.adapt(threshold);
+            if (time < run.finalTime && regrid.due(steps)) {
+                bool const gasChanged = gas.adapt(opt.threshold);
+                bool const lightChanged = light.adapt(threshold);
+                gasChanges += gasChanged;
+                lightChanges += lightChanged;
+                if (gasChanged || lightChanged)
+                    regrid = amr::RegridSchedule::coupled(opt, gas, light, steps);
             }
         }
         size_t cells = 0;

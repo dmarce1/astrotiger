@@ -15,11 +15,13 @@
 #include <vector>
 
 #include "amr_radiation_launch.hpp"
+#include "amr_regrid.hpp"
 #include "constants.hpp"
 #ifdef ASTROTIGER_CUDA
 #include "cuda_backend.hpp"
 #endif
 #include "cuda_radiation.hpp"
+#include "gaussian_octant.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
 #include "m4_transport.hpp"
@@ -316,9 +318,9 @@ namespace {
 
     template <class State>
     std::vector<State> pulse(int n, int steps, double dt, double ratio) {
-        int const h = (n + 1) / 2, pitch = h + 2;
+        int const h = (n + 1) / 2;
         double const dx = 2. / n;
-        std::vector<State> u(pitch * pitch * pitch);
+        std::vector<State> u(h * h * h);
         std::vector<double> g(h);
         for (int i = 0; i < h; ++i) {
             g[i] = gaussianAverage(n / 2 + i, n);
@@ -327,7 +329,7 @@ namespace {
             for (int j = 0; j < h; ++j) {
                 for (int i = 0; i < h; ++i) {
                     double const e = 1 + amplitude * g[i] * g[j] * g[k];
-                    auto& cell = u[(i + 1) + pitch * ((j + 1) + pitch * (k + 1))];
+                    auto& cell = u[i + h * (j + h * k)];
                     if constexpr (!std::is_same_v<State, M1>) {
                         cell = {e, 0, 0, 0, e / 3, 0, 0, e / 3, 0};
                         if constexpr (std::is_same_v<State, M4>)
@@ -338,74 +340,43 @@ namespace {
                 }
             }
         }
+        if (dt == 0) return u;
+        // An odd mesh reflects its next neighbor across the center of the
+        // innermost cell. A singleton always supplies its own image.
+        int const mirror = h == 1 ? 0 : n % 2;
+        constexpr bool m1 = std::is_same_v<State, M1>;
+        double const cdt = (m1 ? dt : getCodeConstants().c * dt) / ratio;
 #ifdef ASTROTIGER_CUDA
+        constexpr int rank = m1 ? 1 : std::is_same_v<State, M2> ? 2 : 3;
+        astro_cuda::RadiationGrid const grid{{h, h, h}, mirror, true};
         if constexpr (!std::is_same_v<State, M4>) {
-            if (n > 1 && dt > 0 && astro_cuda::enabled(std::size_t(h) * h * h)) {
-                constexpr int rank = std::is_same_v<State, M1> ? 1 : std::is_same_v<State, M2> ? 2 : 3;
-                static_assert(sizeof(State) == (rank + 1) * (rank + 1) * sizeof(double));
-                double const cdt = (rank == 1 ? dt : getCodeConstants().c * dt) / ratio;
-                auto *first = u[1 + pitch * (1 + pitch)].data();
-                if (astro_cuda::radiationTransport(rank, {{h, h, h}, n % 2}, first, first, steps,
-                        cdt / dx, 1 / (1 + chi * cdt), chi * dx, astro_cuda::angularRule(rank))) {
-                    return u;
-                }
-            }
+            static_assert(sizeof(State) == (rank + 1) * (rank + 1) * sizeof(double));
+            if (n > 1 && astro_cuda::enabled(u.size()) &&
+                astro_cuda::radiationTransport(rank, grid, u.data(), u.data(), steps,
+                    cdt / dx, 1 / (1 + chi * cdt), chi * dx, astro_cuda::angularRule(rank)))
+                return u;
         }
+        astro_cuda::GrayWorkspace workspace;
+        // Preserve automatic single-step eligibility at the old cutoff,
+        // including after a rejected resident fit, without storing a halo.
+        std::size_t const side = h + 2;
+        bool const offload = (std::is_same_v<State, M2> || std::is_same_v<State, M3>) &&
+            astro_cuda::enabled(side * side * side);
 #endif
         std::vector<State> next(u.size());
-        // Auto dispatch may offload the padded grid even when the smaller
-        // resident octant is below threshold. Reuse scratch for this pulse.
-        astro_cuda::GrayWorkspace workspace;
         for (int step = 0; step < steps; ++step) {
-            // A one-step stencil only needs one layer. On odd meshes
-            // the center cell straddles zero, so mirror its next neighbor.
-            // A one-cell periodic mesh is its own neighbor on both sides.
-            int const mirror = std::min(h, 1 + n % 2);
-            for (int d = 0, stride = 1; d < 3; ++d, stride *= pitch) {
-                for (int i = 0; i < pitch; ++i) {
-                    for (int j = 0; j < pitch; ++j) {
-                        if ((d < 2 && (j == 0 || j == h + 1)) || (d == 0 && (i == 0 || i == h + 1)))
-                            continue;
-                        int const start = d == 0 ? pitch * (i + pitch * j) :
-                                                   i + (d == 1 ? pitch * pitch : pitch) * j;
-                        int const end = start + stride * (h + 1);
-                        u[start] = u[start + stride * mirror];
-                        u[end] = u[end - stride];
-                        if constexpr (std::is_same_v<State, M1>) {
-                            u[start][d] = -u[start][d];
-                            u[end][d] = -u[end][d];
-                        } else {
-                            reflectTensor(u[start], d);
-                            reflectTensor(u[end], d);
-                        }
-                    }
-                }
-            }
-            if constexpr (!std::is_same_v<State, M1>) {
-                auto const side = static_cast<std::size_t>(pitch);
-                if constexpr (std::is_same_v<State, M3>) {
-                    radiation::transportM3(u, next, {side, side, side}, dx, dt, chi, ratio, &workspace);
-                } else if constexpr (std::is_same_v<State, M4>) {
-                    radiation::transportM4(u, next, {side, side, side}, dx, dt, chi, ratio);
-                } else {
-                    radiation::transportM2(u, next, {side, side, side}, dx, dt, chi, ratio, &workspace);
-                }
+            if constexpr (m1) {
+                octantM1(u, next, h, mirror, dt / (dx * ratio), 1 / (1 + chi * dt / ratio),
+                    chi * dx);
             } else {
-                double const courant = dt / (dx * ratio);
-                double const damping = 1 / (1 + chi * dt / ratio);
-                next = u;
-                for (int d = 0, stride = 1; d < 3; ++d, stride *= pitch) {
-                    // Each slab ends in one plane with no forward face.
-                    int const slab = stride * pitch;
-                    for (int i = 0; i < pitch * pitch * pitch; i += slab) {
-                        radiation::detail::m1Faces(u.data(), next.data(), i, i + stride,
-                            slab - stride, d, courant, chi * dx);
-                    }
+#ifdef ASTROTIGER_CUDA
+                if (offload && workspace.step(rank, grid, u.data(), next.data(), cdt / dx,
+                        1 / (1 + chi * cdt), astro_cuda::angularRule(rank))) {
+                    u.swap(next);
+                    continue;
                 }
-                for (auto& cell : next) {
-                    for (int d = 0; d < 3; ++d)
-                        cell[d] *= damping;
-                }
+#endif
+                octantGray(u, next, h, mirror, cdt / dx, 1 / (1 + chi * cdt));
             }
             u.swap(next);
         }
@@ -499,14 +470,13 @@ namespace {
                 break;
             }
         }
+        amr::RegridSchedule regrid(options, mesh);
         size_t steps = 0, fineSteps = 0, updates = 0, changes = 0;
         double time = 0;
         amr::distributed::Result traffic;
         while (time < run.finalTime) {
-            int limit = options.batchCycles ? options.batchCycles : std::numeric_limits<int>::max();
-            if (options.regridInterval) {
-                limit = std::min(limit, options.regridInterval - int(steps % options.regridInterval));
-            }
+            int limit = regrid.until(steps);
+            if (options.batchCycles) limit = std::min(limit, options.batchCycles);
             amr::distributed::RadiationInterval const interval{time, run.finalTime, limit, planar, gaussian};
             auto const result = options.distributed && mesh.size() > 1 ?
                 amr::distributed::launchRadiation(mesh, run.width, interval) :
@@ -519,8 +489,9 @@ namespace {
             traffic.packets += result.packets;
             traffic.transferBytes += result.transferBytes;
             traffic.transferPackets += result.transferPackets;
-            if (options.regridInterval && steps % options.regridInterval == 0) {
-                changes += adapt();
+            if (regrid.due(steps) && adapt()) {
+                ++changes;
+                regrid = {options, mesh, steps};
             }
         }
         int finest = 0;
@@ -690,12 +661,12 @@ namespace {
         if (gaussian) {
             auto const cells = pulse<State>(n, steps, run.finalTime / steps, ratio);
             Telegraph const ref(n, t);
-            int const pitch = (n + 1) / 2 + 2;
+            int const pitch = (n + 1) / 2;
             double const mean = 1 + amplitude * std::pow(std::sqrt(pi) * sigma / 2, 3);
             report(run, steps, Sample{mean, 0, 0, 0}, [&](int i, int j, int k) {
                 auto const fold = [&](int x) { return std::max(x, n - 1 - x) - n / 2; };
                 int const x = fold(i), y = fold(j), z = fold(k);
-                Sample value = sample(cells[x + 1 + pitch * (y + 1 + pitch * (z + 1))]);
+                Sample value = sample(cells[x + pitch * (y + pitch * z)]);
                 Sample exact = ref(x, y, z);
                 for (int d = 0; d < 3; ++d) {
                     if (std::array{i, j, k}[d] < n / 2) {

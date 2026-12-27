@@ -1180,8 +1180,8 @@ one-dimensional mesh.
 
 The periodic Alfvén wave and Orszag–Tang vortex support patch AMR. For
 the 2D cases, select a positive level limit or the octree layout. The
-3D wave always uses the patch solver. Levels share a Runge–Kutta step by
-default. Add `--amr.subcycle=true` to take two fine steps per parent step.
+3D wave always uses the patch solver. Refined levels take two fine steps
+per parent step by default. Use `--amr.subcycle=false` for a common step.
 For CT and GLM on stationary patches, select [MHD ADER](benchmark/amr_mhd_ader.md)
 with `--hydro.integrator=ader`. Both stepping modes are supported. The
 one-dimensional shock tubes and the uniform MHD solver retain Runge–Kutta.
@@ -2193,7 +2193,9 @@ one local timestep, including all its stages.
   energy jumps, with each jump divided by the larger adjacent mean.
   A jump at least `--amr.threshold` (default 0.08) tags both sides. A jump
   at least half this value retains existing refinement.
-- `--amr.regridInterval` defaults to four completed steps. Zero freezes the
+- The [default regrid schedule](#temporal-subcycling) checks tags every
+  four fine steps, or once per cycle if that takes longer. An explicit
+  `--amr.regridInterval` counts synchronized cycles. Zero freezes the
   initial layout. The runtime reports the final number of patches, active
   cells, finest occupied level and number of layout changes during the run.
 
@@ -2388,8 +2390,10 @@ Both sides use the same flux integral to conserve the interface update.
 
 ### Temporal subcycling
 
-By default all patches take a common CFL step. Add `--amr.subcycle=true` to take
-two fine steps per parent step at each refinement. Only occupied levels
+Refined hydro, self-gravity, MHD, radiation transport and coupled gas and
+M1 runs default to two fine steps per parent step at each refinement.
+Use `--amr.subcycle=false` for a common CFL step. Uniform runs and MCFLD
+keep their synchronized stepping. Only occupied levels
 count. For example, levels 0, 1 and 2 take 1, 2 and 4 steps per cycle.
 If just level 2 remains, each cycle takes one step. The CFL calculation
 samples the wave speeds at the start of a cycle and scales each patch's
@@ -2398,9 +2402,17 @@ to reach the requested end time. A failed positivity check retries the entire
 cycle at half the step size, including the fine steps already taken.
 
 Regridding, output and checkpoints occur at synchronized cycle boundaries.
-The driver counts their intervals in cycles. For a two-level refinement,
-use `--amr.regridInterval=1` to check tags every four fine steps while all
-three levels are active. The reported `steps` includes the checkpoint cycle.
+The default regrid schedule follows the active mesh, even after a restart.
+With one, two or three occupied levels, it checks tags every four, two or
+one cycles respectively. This keeps the original four-fine-step cadence.
+With deeper refinement, a whole cycle already exceeds four fine steps,
+so tags are checked at every synchronization. Coupled gas and M1 runs
+use the shorter of the two regrid intervals at shared endpoints.
+Radiation can advance several times within a gas cycle.
+
+An explicit `--amr.regridInterval` still counts cycles, with zero freezing
+the initial layout. Output and checkpoint intervals also count cycles.
+The reported `steps` includes the checkpoint cycle.
 `fine_steps` and `cell_updates` count accepted work since this invocation.
 
 For [patch MHD](benchmark/mhd.md#time-subcycling), the fine stages advance
@@ -2436,7 +2448,7 @@ Both check tags every four fine steps while all three levels are active.
 
 ```sh
 ./build/astrotiger --run.problem=sod --hydro.integrator=ader --grid.cellsPerAxis=64 --amr.levels=2 \
-  --amr.regridInterval=4 --run.finalTime=0.024 --output.enabled=false
+  --amr.subcycle=false --amr.regridInterval=4 --run.finalTime=0.024 --output.enabled=false
 ./build/astrotiger --run.problem=sod --hydro.integrator=ader --grid.cellsPerAxis=64 --amr.levels=2 \
   --amr.subcycle=true --amr.regridInterval=1 --run.finalTime=0.024 --output.enabled=false
 ```

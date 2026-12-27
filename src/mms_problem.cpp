@@ -34,7 +34,10 @@ Fields ImplicitExchange::stageRate(
 }
 
 Fields conserved(Sample const& sample) {
-    auto const& u = sample.value;
+    return conservedValues(sample.value);
+}
+
+Fields conservedValues(Fields const& u) {
     double const kinetic = 0.5 * u[0] * (sqr(u[1]) + sqr(u[2]) + sqr(u[3]));
     return {u[0] * u[1], u[0] * u[2], u[0] * u[3], u[0], u[4] + kinetic, u[5], u[6], u[7], u[8]};
 }

@@ -256,9 +256,10 @@ bool processOptions(int argc, char* argv[]) {
             "radiation_hydro_3d radiation level cap (default amr.levels)")
         ("amr.radiationThreshold", po::value<double>(&opts.amr.radiationThreshold),
             "radiation_hydro_3d radiation energy jump (default amr.threshold)")
-        ("amr.regridInterval", withDefault(opts.amr.regridInterval),
-            "synchronized steps between regrids (zero keeps the initial mesh)")
-        ("amr.subcycle", withDefault(opts.amr.subcycle), "take two fine steps per coarse step")
+        ("amr.regridInterval", po::value(&opts.amr.regridInterval),
+            "cycles per regrid (default four fine steps, zero freezes the mesh)")
+        ("amr.subcycle", po::value(&opts.amr.subcycle),
+            "take two fine steps per parent step (default on for supported AMR)")
         ("amr.parallel", withDefault(opts.amr.parallel), "schedule independent patches on HPX workers")
         ("amr.distributed", withDefault(opts.amr.distributed), "distribute AMR patches over HPX localities")
         ("amr.partition", po::value<std::string>()->default_value("level"),
@@ -813,7 +814,11 @@ bool processOptions(int argc, char* argv[]) {
             throw std::invalid_argument("Invalid radiation AMR width, levels or threshold");
         }
     }
-    if (opts.amr.subcycle && !opts.amr.levels && opts.amr.radiationLevels <= 0) {
+    bool const refined = opts.amr.levels > 0 || opts.amr.radiationLevels > 0;
+    if (!values.count("amr.subcycle"))
+        opts.amr.subcycle = refined && opts.run.problem != "mcfld";
+    opts.amr.regridByFineStep = opts.amr.subcycle && !values.count("amr.regridInterval");
+    if (opts.amr.subcycle && !refined) {
         throw std::invalid_argument("--amr.subcycle requires --amr.levels > 0");
     }
     if (opts.checkpoint.interval < 0) {

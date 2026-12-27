@@ -97,7 +97,8 @@ struct ExchangePlanD {
       : ExchangePlanD(layout, width, validateLayout(layout, width)) {}
 
     // First-order transport needs only the positive faces, with no limiter halos.
-    ExchangePlanD(Layout const& layout, int width, LayoutIndex<D> lookup, bool keepHalos = true)
+    ExchangePlanD(Layout const& layout, int width, LayoutIndex<D> lookup, bool keepHalos = true,
+        bool keepCorners = true)
       : halos(keepHalos ? layout.size() : 0)
       , index(std::move(lookup)) {
         for (int p = 0; p < int(layout.size()); ++p) {
@@ -176,7 +177,7 @@ struct ExchangePlanD {
                     });
                 }
             }
-            if (!keepHalos) {
+            if (!keepHalos || !keepCorners) {
                 continue;
             }
             // Enumerate disjoint exterior edges and corners without traversing

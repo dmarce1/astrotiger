@@ -26,9 +26,16 @@ class Profile {
     };
     std::vector<Harmonic> extra_;
 
+    template <bool slopes>
+    auto compute(std::array<double, 4> const& cosine, std::array<double, 4> const& sine) const;
+
 public:
     explicit Profile(Filter filter = Filter::original);
     Sample operator()(std::array<double, 3> const& x, double time) const;
+    // Skip all four derivative arrays when only the physical state is needed.
+    std::array<double, 9> valuesAt(std::array<double, 3> const& x, double time) const;
+    std::array<double, 9> values(
+        std::array<double, 4> const& cosine, std::array<double, 4> const& sine) const;
     // Precomputed cosines and sines of 2 pi times (t, x, y, z).
     Sample evaluate(std::array<double, 4> const& cosine, std::array<double, 4> const& sine) const;
 };
