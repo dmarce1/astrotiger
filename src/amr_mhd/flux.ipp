@@ -1,0 +1,255 @@
+// Volume quadrature, interface fluxes and edge contributions.
+// Included inside namespace amr by amr_mhd.cpp.
+
+// Project the physical induction flux onto interior potential moments.
+// Each edge receives minus one physical flux per incident cell. The
+// two incident numerical fluxes are added below, before averaging.
+template <int D, int N>
+template <bool ader>
+void MHD<D, N>::volume(Cell c, bool edgeOnly, int tick) {
+    int const span = ader && !ct_ ? ticks(c.patch) : 1;
+    double const s0 = ader ? fraction(c.patch, tick, span, 0) : 0;
+    double const s1 = ader ? fraction(c.patch, tick, span, 1) : 0;
+    auto const values = nodes(c, s0);
+    Nodes other;
+    if constexpr (ader) {
+        other = nodes(c, s1);
+    }
+    auto &r = rhs_[c.patch];
+    double const scale = (2 * span) / h(c.patch);
+    using Table = DgModeTable<double, D, N, Degree::total>;
+    using Rule = dg_detail::QuadratureMatrices<N, Q, lobatto>;
+    for (int i = 0; i < D; ++i) {
+        Nodes flux;
+        if (edgeOnly) {
+            // An idle neighbor contributes only the physical induction
+            // flux at shared edges. Avoid its fluid residual and EOS.
+            cell_simd::forEachPack<double, ipow(Q, D)>([&]<typename V>(size_t q) {
+                auto const load = [&](int f) { return cell_simd::load<V>(&values[f][q]); };
+                auto const rho = load(3);
+                if (!std::experimental::all_of(rho > 0))
+                    throw BadState{};
+                V const invRho = 1 / rho;
+                for (int j = i + 1; j < D; ++j)
+                    cell_simd::store(&flux[5 + j][q],
+                        load(5 + j) * (load(i) * invRho) - load(j) * (load(5 + i) * invRho));
+            });
+        } else {
+            cell_simd::forEachPack<double, ipow(Q, D)>([&]<typename V>(size_t q) {
+                auto const u = simd_detail::loadNode<Node<V>>(values, q);
+                if constexpr (ader) {
+                    auto const v = simd_detail::loadNode<Node<V>>(other, q);
+                    if (!u.sanityCheck() || !v.sanityCheck()) {
+                        throw BadState{};
+                    }
+                    auto average = u.flux(i, ch_);
+                    auto const right = v.flux(i, ch_);
+                    for (int f = 0; f < F; ++f) {
+                        average[f] = 0.5 * (average[f] + right[f]);
+                    }
+                    simd_detail::storeNode(flux, q, average);
+                } else {
+                    simd_detail::storeNode(flux, q, u.flux(i, ch_));
+                }
+            });
+            for (int f = 0; f < F; ++f)
+                if (!staggered(f)) {
+                    auto const v = dgAnalyzeDerivative<double, D, N, lobatto>(i, flux[f]);
+                    for (int m = 0; m < int(v.size()); ++m)
+                        r[f][Table::pairs[i][m].high][c.index] += scale * v[m];
+                }
+        }
+        if (!ct_)
+            continue;
+        for (int j = i + 1; j < D; ++j) {
+            auto &e = emf_[c.patch][c.index];
+            auto const &x = flux[5 + j];
+            int const sk = D == 3 ? stride<D, N>(3 - i - j) : 0;
+            int const tk = D == 3 ? stride<D, Q>(3 - i - j) : 0;
+            if (!edgeOnly) {
+                auto const v = dgAnalyze<double, D, N, lobatto, Degree::tensor>(x);
+                for (int a = 1; a < N; ++a)
+                    for (int b = 1; b < N; ++b) {
+                        int const start = (a - 1) * stride<D, N>(i) + (b - 1) * stride<D, N>(j);
+                        for (int k = 0; k < Basis::depth; ++k)
+                            e[Basis::index(i, j, a, b, k)] = v[start + k * sk];
+                    }
+            }
+            for (int a : {0, N})
+                for (int b : {0, N}) {
+                    int const start = a * stride<D, Q>(i) + b * stride<D, Q>(j);
+                    if constexpr (D == 2)
+                        e[Basis::index(i, j, a, b)] = -x[start];
+                    else
+                        for (int k = 0; k < N; ++k)
+                            for (int q = 0; q < Q; ++q)
+                                e[Basis::index(i, j, a, b, k)] -=
+                                    double(Rule::analysis[k][q]) * x[start + q * tk];
+                }
+        }
+    }
+    if (!ct_) {
+        for (int m = 0; m < M; ++m) {
+            double psi = u_[c.patch][State::kPsi][m][c.index];
+            if constexpr (ader) {
+                if (m < linear) {
+                    psi += 0.5 * (increment(c, State::kPsi, m, s0) + increment(c, State::kPsi, m, s1));
+                }
+            }
+            r[State::kPsi][m][c.index] -= span * State::kDamping * ch_ / h(c.patch) * psi;
+        }
+    }
+}
+
+namespace {
+    // Rows 0..N-1 integrate against the full face's normalized Legendre
+    // tests. The two child rules include the tangential half-width Jacobian.
+    template <int N>
+    constexpr auto faceRules = [] {
+        constexpr int Q = N + 1;
+        using Rule = dg_detail::Rule<Q, lobatto>;
+        std::array<std::array<std::array<double, Q>, N>, 3> rules{};
+        for (int part = 0; part < 3; ++part)
+            for (int k = 0; k < N; ++k)
+                for (int q = 0; q < Q; ++q) {
+                    auto const x = Rule::nodes[q];
+                    auto const y = part == 0 ? x : (x + 2 * part - 3) / 2;
+                    rules[part][k][q] = double(
+                        (k + 0.5L) * Rule::weights[q] * dg_detail::legendre(k, y) / (part ? 2 : 1));
+                }
+        return rules;
+    }();
+}    // namespace
+
+template <int D, int N>
+template <bool ader>
+void MHD<D, N>::interface(Interface const &f, Register *reg, double weight,
+    bool leftActive, bool rightActive, int tick) {
+    int const i = f.axis;
+    int const delta = region(f.right.patch).level - region(f.left.patch).level;
+    int const span = ader && !ct_ ? std::min(ticks(f.left.patch), ticks(f.right.patch)) : 1;
+    if constexpr (ader) {
+        if (tick % span) {
+            return;
+        }
+    }
+    auto const solve = [&](int point) {
+        double const tl = ader ? fraction(f.left.patch, tick, span, point) : 0;
+        double const tr = ader ? fraction(f.right.patch, tick, span, point) : 0;
+        auto l = trace(f.left, i, 1, delta > 0 ? f.half : -1, tl);
+        auto const r = trace(f.right, i, -1, delta < 0 ? f.half : -1, tr);
+        simd_detail::faceFlux<Node>(l, l, r, [&](auto left, auto right, size_t) {
+            if (!left.sanityCheck() || !right.sanityCheck()) {
+                throw BadState{};
+            }
+            if (ct_) {
+                if constexpr (ader) {
+                    // Independent cell predictions can disagree on B_n.
+                    // Supply one normal field without changing gas pressure.
+                    auto const bn = 0.5 * (left[5 + i] + right[5 + i]);
+                    auto const reconcile = [&](auto &u) {
+                        auto const b = u[5 + i];
+                        u[4] += 0.5 * (bn - b) * (bn + b);
+                        u[5 + i] = bn;
+                    };
+                    reconcile(left);
+                    reconcile(right);
+                } else {
+#ifndef NDEBUG
+                    using std::abs;
+                    using std::max;
+                    using V = typename decltype(right)::value_type;
+                    assert(std::experimental::all_of(abs(left[5 + i] - right[5 + i]) <=
+                        1.e-10 * max(V(1), abs(left[5 + i]))));
+#endif
+                    right[5 + i] = left[5 + i];
+                }
+            }
+            return solveRiemannProblem(left, right, i, ch_);
+        });
+        return l;
+    };
+    auto flux = solve(0);
+    if constexpr (ader) {
+        auto const next = solve(1);
+        for (int n = 0; n < F; ++n) {
+            for (size_t q = 0; q < flux[n].size(); ++q) {
+                flux[n][q] = 0.5 * (flux[n][q] + next[n][q]);
+            }
+        }
+    }
+
+    applyFlux(f, flux, reg, weight, leftActive, rightActive, span);
+}
+
+template <int D, int N>
+void MHD<D, N>::applyFlux(Interface const &f, Face const &flux, Register *reg, double weight,
+    bool leftActive, bool rightActive, int span) {
+    int const i = f.axis;
+    int const delta = region(f.right.patch).level - region(f.left.patch).level;
+    // The same mortar solve supplies both conservative lifts.
+    if (leftActive || rightActive)
+        for (int n = 0; n < F; ++n)
+            if (!staggered(n)) {
+                auto const modal = dgAnalyze<double, D - 1, N, lobatto>(flux[n]);
+                if (reg)
+                    for (size_t m = 0; m < modal.size(); ++m)
+                        (*reg)[n][m] += weight * modal[m];
+                auto const apply = [&](Cell c, int sign, bool coarse) {
+                    auto const a = coarse ? restrictChild<D - 1, N>(modal, f.half) : modal;
+                    auto const lift = dgLift<double, D, N>(dg::toFace(i, sign), a);
+                    double const scale = -2 * sign * span / h(c.patch);
+                    for (int m = 0; m < M; ++m)
+                        rhs_[c.patch][n][m][c.index] += scale * lift[m];
+                };
+                if (leftActive)
+                    apply(f.left, 1, delta > 0);
+                if (rightActive)
+                    apply(f.right, -1, delta < 0);
+            }
+    if (!ct_)
+        return;
+    for (int j = 0; j < D; ++j)
+        if (j != i) {
+            auto const &x = flux[5 + j];
+            // k is the direction along the edge in 3D.
+            int const sj = D == 3 && j < 3 - i - j ? Q : 1;
+            int const sk = sj == 1 ? Q : 1;
+            auto const add = [&](Cell c, int side, bool coarse) {
+                auto &e = emf_[c.patch][c.index];
+                int const part = coarse ? 1 + faceBit(i, j, f.half) : 0;
+                auto const &w = faceRules<N>[part];
+                for (int k = 0; k < Basis::depth; ++k) {
+                    std::array<double, Q> line{};
+                    if constexpr (D == 2)
+                        line = x;
+                    else {
+                        int const segment = coarse ? 1 + faceBit(i, 3 - i - j, f.half) : 0;
+                        for (int a = 0; a < Q; ++a)
+                            for (int b = 0; b < Q; ++b)
+                                line[a] += faceRules<N>[segment][k][b] * x[a * sj + b * sk];
+                    }
+                    auto const put = [&](int m, double value) {
+                        if (i < j)
+                            e[Basis::index(i, j, side, m, k)] += value;
+                        else
+                            e[Basis::index(j, i, m, side, k)] -= value;
+                    };
+                    // Only a subface touching an exterior endpoint contributes
+                    // to its electric edge. Interior hanging edges are slaves.
+                    if (part != 2)
+                        put(0, line[0]);
+                    if (part != 1)
+                        put(N, line[N]);
+                    for (int m = 1; m < N; ++m) {
+                        double sum = 0;
+                        for (int q = 0; q < Q; ++q)
+                            sum += w[m - 1][q] * line[q];
+                        put(m, sum);
+                    }
+                }
+            };
+            add(f.left, N, delta > 0);
+            add(f.right, 0, delta < 0);
+        }
+}

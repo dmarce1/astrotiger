@@ -4,7 +4,7 @@
 set -euo pipefail
 src=$1
 prior=$2
-flags=(-std=c++23 -O3 -march=native -DNDEBUG -I"$src/include" -I"$prior" -I.)
+flags=(-std=c++23 -O3 -march=native -DNDEBUG -I"$src/include" -iquote "$src/src" -I"$prior" -I.)
 sed '/^void MHD<D, N>::configure(.*{/a #include "diagonal.inc"
      /^template class MHD<2,/d' "$src/src/amr_mhd.cpp" > strip.cpp
 grep -q '^#include "diagonal.inc"' strip.cpp
