@@ -156,7 +156,11 @@ If an update would produce a negative mean, the solver limits the correction
 to a positive donor-cell flux with a common factor per face, following
 [Zalesak (1979)](https://doi.org/10.1016/0021-9991(79)90051-2).
 Within a cell it scales deviations from the mean mixture to bound the
-polynomials. Limiting can reduce accuracy near discontinuities. Noh inflow
+polynomials. If a component has a mean within 64 machine epsilons of zero
+relative to gas density and a negative Bernstein control, it first reverts
+to its own mean fraction of the gas polynomial. This preserves its mass
+and keeps roundoff from flattening the other components. Limiting can
+reduce accuracy near discontinuities. Noh inflow
 takes its mixture from the adjacent cell. The fractions are passive, with
 no reactions or feedback on pressure, the Helmholtz composition or opacity.
 
@@ -170,14 +174,22 @@ coefficients travel with the gas halos. If positivity correction is needed,
 owners exchange the donor fractions and correction budgets for all
 components together.
 
-In a CUDA build, set `ASTROTIGER_CUDA=1` on every GPU owner to offload the
-species DG volume terms, ADER prediction and interior face flux projection.
-The CUDA path supports total-degree orders 1–3 in 1D–3D, with the same
-runtime species count as the CPU. Order one only needs surface fluxes.
-The host computes the gas solution, applies the projected fluxes in face
-order, solves shared patch faces and limits the result. This works with
-local patches and with HPX. `ASTROTIGER_CUDA=auto` selects the GPU from the
-number of cell–species pairs per patch. Other bases use CPU transport.
+In a CUDA build, set `ASTROTIGER_CUDA=1` on every GPU owner. Third-order
+periodic Euler HLLC in 2D and 3D, and third-order 2D SRHD HLL/HLLC, use
+the CUDA gas solver with runtime mixtures. The gas and species share each
+Riemann solve. CUDA evaluates the species traces, splits the mass flux,
+lifts both sides, and applies the coarse/fine flux correction. ADER retains
+the time dependence of the upwind flux until composition has been applied.
+HPX exchanges traces and, when needed, donor fractions and limiter budgets.
+Host code still schedules the steps and handles communication, moment
+restoration, entropy synchronization and output.
+
+CUDA also supports the species volume terms, ADER prediction, interior
+face projection and lift, and positivity correction on total-degree uniform
+grids of orders 1–3 in 1D–3D. Configurations without a CUDA gas solver keep
+their gas update on the CPU. Order one only needs surface fluxes.
+`ASTROTIGER_CUDA=auto` uses the number of cell–species pairs in the batch.
+Other bases use CPU transport.
 MHD, radiation and the separate literature finite-volume drivers reject
 the species option.
 
@@ -1712,9 +1724,9 @@ The [capture kernel](src/positronium.hpp) follows the reduced-mass
 prescription for free positrons and electrons in
 [Gould (1989)](https://ntrs.nasa.gov/citations/19890064603).
 For unpolarized incident particles the singlet and triplet probabilities
-are 1/4 and 3/4. We use the ground-state Coulomb dipole rate
+are 1/4 and 3/4 in the dipole limit. By default we use the ground-state Coulomb dipole rate
 ([von Harling & Petraki, Eqs. 2.4–2.5](https://arxiv.org/pdf/1407.7874#page=4))
-for relative COM momenta up to `q = 0.1 mₑ c`. The model omits capture
+for relative COM momenta up to `q = 0.1 mₑ c`. The default model omits capture
 above that nonrelativistic range, charge exchange with neutral atoms and
 screening. Two kinetic particles
 assigned exactly to rest use the thermal velocity dispersion to regularize
@@ -1738,29 +1750,64 @@ Ore–Powell spectrum, independently of the free-pair soft cutoff.
   In C++ enable `PairModel::excitedPositronium` with `positronium` and
   append the four abundances in that order. The 2S and 2P levels bind
   at about 1.70 eV and contribute their actual masses to the gas.
-  Direct capture populates each orbital with a 1:3 spin ratio.
+  Dipole capture populates each orbital with a 1:3 spin ratio.
   The 2S annihilation lifetimes are eight times the 1S lifetimes.
   Each 2P atom cascades to the same-spin 1S state in 3.19 ns on average
   and emits one photon near 5.10 eV, including recoil.
   See [Cassidy, Table 2](https://link.springer.com/content/pdf/10.1140/epjd/e2018-80721-y.pdf#page=7).
   The model neglects weak 2P annihilation and 2S fluorescence, fine
-  structure, higher shells, resonant pumping and collisional mixing.
+  structure, shells above n=3, resonant pumping and collisional mixing.
+* `--radiation.higherPositronium=true` includes n=2 and adds the n=3
+  manifold, bound by about 0.756 eV. Seed the six populations with
+  `--radiation.thirdFractions=1e-7,1e-7,1e-7,1e-7,1e-7,1e-7` or leave
+  them at zero. The CSV and C++ order is `ps_3s_para`, `ps_3s_ortho`,
+  `ps_3p_para`, `ps_3p_ortho`, `ps_3d_para`, `ps_3d_ortho`. In C++
+  set `higherPositronium`, `excitedPositronium` and `positronium`.
+  The hydrogenic electric dipole cascades conserve spin. Both 3S and
+  3D feed 2P. The 3P state decays to 1S or to 2S, with an 11.83%
+  branch to 2S ([AEgIS](https://arxiv.org/pdf/1802.07012#page=3)).
+  Direct 3S annihilation competes with the cascade at 1/27 of the
+  corresponding ground-state rate. We neglect P and D annihilation.
 * `--radiation.photoionization=true` (C++ `PairModel::photoionization`
   with `positronium`) ionizes any tracked level. One lab photon is lost
   from its incoming direction, and both free charges return to the bath
   or kinetic bins. The threshold in the atom frame is
   `(4 − M²)/(2M)` for atomic mass M in electron units. The photon
   energy is Doppler shifted for each ray. The DG face extinction uses
-  mean level abundances at the group representatives. Resolve both
+  mean level abundances at the group representatives. Resolve the enabled
   ionization edges with the frequency grid. The first two bands in
   `--radiation.gasTemperature=40000 --radiation.groupEdges=1.5` have
   representatives near 2.59 and 7.76 eV, respectively.
 
-Capture and ionization share the Coulomb dipole factors of
-[Biondini et al., Eqs. 4.22, 4.25, A.19 and A.24–25](https://arxiv.org/pdf/2304.00113#page=48).
-The inverse rates average over 2P magnetic substates and the forward
-rates sum over them. Both use the same slow-relative-motion domain.
-No stimulated recombination is included.
+Capture and ionization use the Coulomb radial integrals in
+[Biondini et al., Appendices A and B](https://arxiv.org/pdf/2304.00113#page=49)
+with reduced mass mₑ/2. Capture sums over magnetic substates, while
+ionization averages over them. The angular dependence uses the
+[Cooper–Zare dipole asymmetry](https://zarelab.com/wp-content/uploads/2020/06/27.pdf).
+Stimulated recombination is omitted.
+
+**Relativistic continuum.** Use `--radiation.relativisticPositronium=true`
+for capture at all relative momenta. This implies bound pairs. Add
+`--radiation.photoionization=true` for its inverse. In C++ set the matching
+`PairModel` flags with `positronium`. The [spin-dependent kernel](src/ps_continuum.hpp)
+uses the leading-order relativistic nS cross sections of
+[Colpani Serri et al., Eqs. 7.7–7.8](https://arxiv.org/pdf/2510.26773#page=45).
+The polar distribution resolves the spin-projected tree diagrams
+([Martynenko & Saleev, Fig. 1](https://arxiv.org/pdf/hep-ph/9811511#page=2))
+and is normalized to the integrated rate. The continuum leptons have
+relativistic kinematics. The bound wavefunction is nonrelativistic.
+
+The matching prescription multiplies the Coulomb rate at relative
+momentum q by the hard nS result divided by its shared small-q,
+weak-Coulomb limit. In units of c σ_T the latter is
+`q v_M σ_i = g_i α⁴/(n q)³` for spin multiplicity gᵢ = 1 or 3.
+This recovers the Coulomb threshold and the leading hard nS limit.
+For P and D we approximate the hard correction by the same spin's nS
+factor and retain the orbital E1 ratios and dipole angular laws.
+These channels lack a separate relativistic orbital matrix element.
+With COM photon energy k, r = √(1+q²) and v_M = 2q/r, detailed balance
+gives `σ_ion,i = r q v_M σ_cap,i / [g_i (2ℓ+1) k²]`.
+Each spin's capture cross section here includes its initial spin weight.
 
 **Three-photon absorption.** `radiation.inverseThreePhoton=true` enables
 the forward free channel with the same cutoff. In C++ set
@@ -1802,7 +1849,7 @@ pencils cannot create a pair. Each accepted event removes a photon
 from each participating ray, including repeated legs. Lab number
 density divided by lab energy is invariant for each ray. The pair
 energy uses the sum of the three Doppler-shifted energies, with an
-isotropic outgoing COM marginal as in the isotropic model.
+isotropic outgoing COM marginal by default.
 
 The [directional kernel](src/inverse_three.hpp) interpolates the
 orientation-averaged matrix element after removing its soft pole.
@@ -1813,6 +1860,26 @@ the soft contribution at threshold. The solver caches up to 4 MiB.
 Collinear endpoints and out-of-table energies use the matrix directly. The threshold, cutoff
 and number losses use the actual incident kinematics. Cost grows
 cubically with the number of occupied angular and energy nodes.
+
+**Outgoing lepton angles.** Set `--radiation.anisotropicLeptons=true`
+with `--radiation.pairGammas=1,1.25,2.5` or a finer grid. This implies
+directional three-photon absorption. In C++ enable `anisotropicLeptons`
+with the directional flags and kinetic bins. The [differential kernel](src/photon_pairs.hpp)
+weights each possible outgoing pair axis by the crossed double Compton
+matrix element ([Ravenni & Chluba, Eq. A.1](https://arxiv.org/pdf/2005.06941#page=29),
+[Prakapenia et al., Eq. 9](https://arxiv.org/pdf/2010.14348#page=3)).
+The C++ routine `three_detail::AxisRule::directions` streams the full
+COM velocity vectors and quadrature weights with photon one on +x
+and photon two in the xy plane at nonnegative y. Divide the weights
+by the returned integral to obtain the single-charge distribution.
+It restores both signs of the component perpendicular to the photon
+plane and both charges, then boosts each lepton into the fluid frame.
+The resulting energy distribution is projected onto the kinetic bins.
+This resolves directional injection. Subsequent transport assumes local
+isotropization and has no independent lepton angular moments. Extend
+the kinetic grid over the full Doppler interval to preserve its mean.
+The angular quadrature is skipped when a single linear interval contains
+the entire spectrum. Its cost can be high for broad occupied spectra.
 
 **Nonthermal Compton cooling.** With `radiation.pairGammas` set,
 `radiation.nonthermalCompton=true` (C++ `PairModel::cooling`) enables the
@@ -1825,10 +1892,10 @@ frame in units of `mₑ c²`. Both cooling and recoil heating are allowed.
 Scattering on these shells is spontaneous. The thermal bath retains its
 induced terms. The DG face opacity uses the cell-averaged shell abundances.
 
-The implicit solve couples photon groups, free bins and both bound states.
+The implicit solve couples photon groups, free bins and all enabled bound states.
 Count two constituents per atom as well as per free pair. Capture and
 three-photon decay add one photon to this count per event. Three-photon
-absorption removes one. A 2P cascade adds one photon, and photoionization
+absorption removes one. Each E1 transition adds one photon, and photoionization
 removes one. Two-photon decay and scattering preserve this count.
 [Tests](tests/test_pairs.cpp) include the cold capture rate, branch ratio,
 vacuum lifetimes, cubic inverse density scaling, threshold, soft-photon
