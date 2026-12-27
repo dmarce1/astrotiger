@@ -15,6 +15,7 @@
 #include "amr_launch.hpp"
 #include "amr_lpt.hpp"
 #include "amr_regrid.hpp"
+#include "amr_resident.hpp"
 #include "constants.hpp"
 #include "dark_matter_run.hpp"
 #include "euler_state.hpp"
@@ -103,8 +104,10 @@ namespace {
         std::string const base = std::string(run.name) + (mixed ? "_gravity_dm" : "_gravity");
         std::vector<dark_matter::Particle> particles;
         auto const method = getOptions().gravity.solver;
-        amr::GravityCheckpoint const metadata{
-            problem.length, problem.constant, mixed ? &particles : nullptr, method};
+        std::optional<ResidentSession> session;
+        if (problem.cosmology && options.distributed) session.emplace();
+        amr::GravityCheckpoint const metadata{problem.length, problem.constant,
+            mixed && !session ? &particles : nullptr, method, session ? &*session : nullptr};
         int step = 0, changes = 0, regridOffset = 0;
         size_t fineSteps = 0, updates = 0;
         double time = 0;
@@ -118,7 +121,18 @@ namespace {
             if (mixed && !problem.cosmology) {
                 particles = initialParticles(getOptions(), problem.length);
             }
-            if (problem.cosmology) {
+            if (session) {
+                auto const projection = gasProjection(mesh.baseWidth(), problem.length);
+                int const stride = amr::refinementPower(mesh.maxLevel());
+                session->initialize(mesh.baseWidth(), problem.length, problem.constant,
+                    projection.internal, [&](int i, int j, int k, double const *values) {
+                        auto const p = mesh.leafAt({i * stride, j * stride, k * stride});
+                        auto const cell = mesh.region(p).box.flatten({i, j, k});
+                        auto &fields = mesh.state(p);
+                        for (int f = 0; f < 5; ++f) fields[f][0][cell] = values[f];
+                    });
+                finishInitialGas(mesh, projection);
+            } else if (problem.cosmology) {
                 particles = initialGasAndMatter(mesh, problem.length, problem.constant);
             } else if (problem.wave) {
                 mesh.initialize([&](auto x) { return problem.initial(x); });
@@ -144,16 +158,25 @@ namespace {
                 problem.length, problem.constant, particles);
         }
         auto const initial = mesh.totals();
-        ParticleTotals const initialDM(particles);
+        // Reuse the exact ordered totals when CSV output already visits
+        // the current state. Output-disabled runs exchange only diagnostics.
+        std::optional<ParticleTotals> recorded;
+        auto const totals = [&] {
+            if (recorded) return *recorded;
+            return session ? session->totals() : ParticleTotals(particles);
+        };
         auto const snapshot = [&](bool restart) {
-            amr::output(mesh, base, step, time, restart);
-            if (mixed) {
+            amr::output(mesh, base, step, time, restart, problem.cosmology ? problem.length : 1.);
+            if (session) {
+                recorded = session->snapshot(base, {step, time, {1., 0.}});
+            } else if (mixed) {
                 particleSnapshot(base, {step, time, {1., 0.}}, particles);
             }
         };
         if (run.output) {
             snapshot(!run.restart.empty());
         }
+        auto const initialDM = totals();
         auto const accumulate = [&report](amr::distributed::Result const &result) {
             if (!report.poissonWidth) {
                 report.initialPotential = result.initialPotential;
@@ -178,6 +201,7 @@ namespace {
         };
         amr::distributed::Endpoint endpoint;
         auto const advance = [&] {
+            recorded.reset();
             int const count = amr::distributed::batchLimit(step, options, run, regrid);
             auto const result = options.distributed ?
                 amr::distributed::advance(mesh, time, run.finalTime, count, stepping,
@@ -233,7 +257,7 @@ namespace {
         auto const final = mesh.totals();
         // Gas totals and potential energy are per physical volume. Momentum
         // can pass between species, while each species conserves its mass.
-        ParticleTotals const finalDM(particles);
+        auto const finalDM = totals();
         if (initialDM.mass != finalDM.mass) {
             throw std::runtime_error("Dark matter mass changed during AMR evolution");
         }
@@ -276,10 +300,14 @@ namespace {
         std::printf("steps=%d mass=%.15g energy=%.15g potential_energy=%.15g "
                     "total_energy_change=%.9g\n",
             step, final[3], final[4], report.finalPotential, energy - startingEnergy);
+        if (session) {
+            std::printf("resident_particles=%zu console_owned_particles=%zu console_io_peak=%zu\n",
+                session->count(), amr::distributed::resident->bodies.size(), session->peak());
+        }
         if (mixed) {
             std::printf("particles=%zu particle_mass=%.15Lg particle_kinetic=%.15g "
                         "particle_px=%.15g particle_py=%.15g particle_pz=%.15g\n",
-                particles.size(), finalDM.mass, finalDM.kinetic, finalDM.momentum[0],
+                session ? session->count() : particles.size(), finalDM.mass, finalDM.kinetic, finalDM.momentum[0],
                 finalDM.momentum[1], finalDM.momentum[2]);
         } else if (problem.wave) {
             std::printf("density_l1=%.9g\n", problem.densityError(mesh, time));

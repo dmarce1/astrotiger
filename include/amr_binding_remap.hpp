@@ -17,12 +17,14 @@
 namespace amr::gravity_work {
 
 inline auto particleCell(auto const &mesh, double length, dark_matter::Vector const &x) {
-    size_t const p = distributed::particlePatch(mesh, length, x);
+    // Re-rounding x at a coarser width can put the cell across the
+    // selected leaf's face. Coarsen the exact index used by leafAt.
+    auto cell = distributed::particleFinestCell(mesh, length, x);
+    size_t const p = mesh.leafAt(cell);
     auto const &[level, box] = mesh.region(p);
-    int const n = mesh.baseWidth() * amr::refinementPower(level);
-    PointD<3> cell;
-    for (int d = 0; d < 3; ++d) {
-        cell[d] = std::min(n - 1, int((x[d] / length) * n));
+    if (level < mesh.maxLevel()) {
+        int const stride = refinementPower(mesh.maxLevel() - level);
+        for (int &i : cell) i /= stride;
     }
     return std::pair{p, size_t(box.flatten(cell))};
 }
@@ -100,10 +102,17 @@ public:
                     0.5 * (rho[i] - background_) * phi[p][i];
             });
         });
-        for (size_t j = 0; j < bodies.size(); ++j) {
-            auto const [p, i] = particleCell(mesh, length, bodies[j].position);
+        auto const add = [&](dark_matter::Vector const &x, double delta) {
+            auto const [p, i] = particleCell(mesh, length, x);
             double const h = length / (mesh.baseWidth() * amr::refinementPower(mesh.region(p).level));
-            work[p][i] += (before[j] - after[j]) / (h * h * h);
+            work[p][i] += delta / (h * h * h);
+        };
+        if (distributed::resident && bodies.empty()) {
+            distributed::resident->visitBinding(add);
+        } else {
+            for (size_t j = 0; j < bodies.size(); ++j) {
+                add(bodies[j].position, before[j] - after[j]);
+            }
         }
         gravity_work::apply(mesh, work);
     }

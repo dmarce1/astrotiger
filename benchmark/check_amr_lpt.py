@@ -80,7 +80,30 @@ def initial(directory, fields, distributed, perturbed):
         raise RuntimeError("Unexpected initial density fluctuations or particle motion")
 
 
-def solve(args, directory, distributed, perturbed, restart=None, advance=False):
+def distributed_storage(fields, localities, restart, output_enabled):
+    # On restart the census must use the checkpoint count, even when the
+    # command line deliberately requests an invalid initial lattice.
+    count = N**3
+    peak = int(fields.get("console_io_peak", -1))
+    limit = min(8192, (count + 1) // 2)
+    if (int(fields.get("resident_particles", -1)) != count or
+            not 0 < int(fields.get("console_owned_particles", 0)) < count or
+            not (0 < peak <= limit if output_enabled else peak == 0)):
+        raise RuntimeError(f"Invalid particle residency or console I/O peak: {fields}")
+    if restart:
+        return
+
+    # The first FFT worker gets the first remainder plane on uneven splits.
+    local = ((N + localities - 1) // localities) * N**2
+    packets = int(fields.get("lpt_deposit_packets", 0))
+    if (int(fields.get("lpt_local_particles", -1)) != local or
+            int(fields.get("lpt_remote_particles", -1)) != count - local or
+            not 0 < int(fields.get("lpt_remote_cells", 0)) < N**3 or
+            not 0 < packets <= int(fields.get("lpt_deposit_bytes", 0))):
+        raise RuntimeError(f"Missing distributed lattice or gas deposition: {fields}")
+
+
+def solve(args, directory, distributed, perturbed, restart=None, advance=False, output_enabled=True):
     directory.mkdir()
     if distributed:
         command = [*shlex.split(args.launcher), args.driver, f"--hpx:localities={args.localities}",
@@ -101,6 +124,8 @@ def solve(args, directory, distributed, perturbed, restart=None, advance=False):
     else:
         command += [f"--initial.particleCount={N**3}", "--lpt.seed=12345678901",
                     "--lpt.sigma8=" + (".78" if perturbed else "0")]
+    if not output_enabled:
+        command.append("--output.enabled=false")
     output = run(command, directory)
     lines = diagnostics(output)
     fields = dict(re.findall(r"\b(\w+)=(\S+)", output))
@@ -109,14 +134,18 @@ def solve(args, directory, distributed, perturbed, restart=None, advance=False):
     close("gas mass", float(fields["mass"]) * LENGTH**3, OMEGA_B * CRITICAL_MASS)
     close("particle mass", fields["particle_mass"], OMEGA_C * CRITICAL_MASS)
     if restart:
-        if ("distributed_2lpt" in fields or bool(int(fields["cell_updates"])) != advance or
+        fresh = {"distributed_2lpt", "lpt_local_particles", "lpt_remote_particles",
+                 "lpt_remote_cells", "lpt_deposit_bytes", "lpt_deposit_packets"}
+        if (not fresh.isdisjoint(fields) or bool(int(fields["cell_updates"])) != advance or
                 (not advance and float(fields["total_energy_change"]))):
             raise RuntimeError(f"Unexpected restart initialization or advance\n{output}")
     else:
-        initial(directory, fields, distributed, perturbed)
+        if output_enabled:
+            initial(directory, fields, distributed, perturbed)
         if not int(fields["cell_updates"]) or int(fields["finest_level"]) != int(perturbed):
             raise RuntimeError(f"Unexpected AMR hierarchy or inactive gas\n{output}")
     if distributed:
+        distributed_storage(fields, args.localities, restart, output_enabled or restart is not None)
         refresh = bool(restart) and not advance
         case = "gravity3_cosmology" if refresh else "gravity3_dm_cosmology"
         counters = traffic(output, args.localities, case, single_patch=refresh)
@@ -124,6 +153,29 @@ def solve(args, directory, distributed, perturbed, restart=None, advance=False):
         if perturbed:
             check_poisson(case, output, counters, refresh=refresh)
     return lines, fields
+
+
+def compare_fresh(args, root, perturbed):
+    case = "perturbed" if perturbed else "homogeneous"
+    serial, parallel = root / f"{case}_serial", root / f"{case}_parallel"
+    reference, _ = solve(args, serial, False, perturbed)
+    candidate, result = solve(args, parallel, True, perturbed)
+    if reference != candidate:
+        raise RuntimeError(f"Serial and distributed {case} diagnostics differ")
+    if not perturbed:
+        quiet, _ = solve(args, root / "no_output", True, False, output_enabled=False)
+        if quiet != candidate:
+            raise RuntimeError("Disabling output changed initial or evolved particle totals")
+    for cycle in (0, 1):
+        name = f"{BASE}.{cycle}.csv"
+        if (serial / name).read_bytes() != (parallel / name).read_bytes():
+            raise RuntimeError(f"Different {case} particle data at cycle {cycle}")
+    checkpoint = f"{BASE}.1.chk.h5"
+    report = run([args.compare, serial / checkpoint, parallel / checkpoint], root)
+    patches, levels, datasets, _ = report.strip().split(",")
+    if datasets != "8" or (not perturbed and (patches, levels) != ("8", "0")):
+        raise RuntimeError(f"Unexpected {case} gas + DM checkpoint {report}")
+    return parallel, result
 
 
 def main():
@@ -140,24 +192,10 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="amr_lpt_") as tmp:
         root = Path(tmp)
-        serial, parallel = root / "serial", root / "parallel"
-        reference, _ = solve(args, serial, False, False)
-        candidate, _ = solve(args, parallel, True, False)
-        if reference != candidate:
-            raise RuntimeError("Serial and distributed homogeneous diagnostics differ")
-        for cycle in (0, 1):
-            name = f"{BASE}.{cycle}.csv"
-            if (serial / name).read_bytes() != (parallel / name).read_bytes():
-                raise RuntimeError(f"Different homogeneous particle data at cycle {cycle}")
+        compare_fresh(args, root, False)
+        full, result = compare_fresh(args, root, True)
+        resumed = root / "restart"
         checkpoint = f"{BASE}.1.chk.h5"
-        report = run([args.compare, serial / checkpoint, parallel / checkpoint], root)
-        patches, levels, datasets, _ = report.strip().split(",")
-        if (patches, levels, datasets) != ("8", "0", "8"):
-            raise RuntimeError(f"Unexpected homogeneous gas + DM checkpoint {report}")
-
-        # Solve the perturbed EB spectrum just once.
-        full, resumed = root / "full", root / "restart"
-        _, result = solve(args, full, True, True)
         _, restored = solve(args, resumed, True, True, full / checkpoint)
         name = f"{BASE}.1.csv"
         if (full / name).read_bytes() != (resumed / name).read_bytes():
@@ -171,9 +209,13 @@ def main():
         candidate, _ = solve(args, remote, True, True, full / checkpoint, advance=True)
         if reference != candidate:
             raise RuntimeError("Continuing the same checkpoint changed diagnostics")
+        quiet, _ = solve(args, root / "restart_no_output", True, True, full / checkpoint,
+                              advance=True, output_enabled=False)
+        if quiet != candidate:
+            raise RuntimeError("Restart without snapshots changed the evolved diagnostics")
         second = f"{BASE}.2.chk.h5"
         run([args.compare, local / second, remote / second], root)
-        print("Homogeneous ADER parity and perturbed RK gas + DM restart passed")
+        print("Serial/distributed parity passed for homogeneous ADER, perturbed RK and restart")
 
 
 if __name__ == "__main__":
