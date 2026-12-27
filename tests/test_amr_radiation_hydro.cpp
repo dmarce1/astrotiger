@@ -80,6 +80,22 @@ TEST(AmrRadiationHydro, SameMeanDifferentTemperatureProfile) {
     EXPECT_NEAR(light.state(0)[1][3], 1.e-4, 5.e-17);
 }
 
+TEST(AmrRadiationHydro, StrongCoolingRetainsHeatBelowRoundoffOfInitialEnergy) {
+    Gas gas(2, 0, amr::LayoutMode::patch, 2);
+    gas.initialize(atRest);
+    amr::M1Mesh light(4, 0);
+    light.initialize(uniform);
+    double const molecularWeight = mu() * 1.e20;
+    auto rad = uniform({});
+    std::array<double, 4> u{0, 0, 0, .01};
+    solveImplicitRadiation(rad, u, 1, molecularWeight, opacity, gammaGas, .01);
+    ASSERT_GT(u[3], 0);
+    ASSERT_EQ(.01 - u[3], .01);
+    amr::RadiationHydro(gas, light, molecularWeight, opacity).exchange(.01);
+    EXPECT_NEAR(gas.state(0)[4][0][0], u[3], 1.e-13 * u[3]);
+    EXPECT_NEAR(light.state(0)[0][3], rad[3], 1.e-15);
+}
+
 // Compare each projection direction with the same exchange on a uniform
 // fine reference. Nonuniform inputs distinguish a frozen donor from a
 // coarse state inadvertently advanced once per touching fine cell.
@@ -149,21 +165,36 @@ TEST(AmrRadiationHydro, TwoLevelsOfFineGasAcrossOctreePatchesShareFrozenRadiatio
 }
 
 TEST(AmrRadiationHydro, IndependentRegridsAndSubcyclingConserveReducedSpeedTotals) {
-    amr::AderHydro3D gas(8, 1);
+    amr::AderHydro3D gas(8, 1, amr::LayoutMode::octree, 2);
     gas.initialize([](auto const& x) {
         auto u = atRest(x);
-        if (x[0] < .25 && x[1] < .25 && x[2] < .25) {
+        if (x[0] > .125 && x[0] < .375 && x[1] > .375 && x[1] < .625 && x[2] > .375 &&
+            x[2] < .625) {
             u.setDensity(1.25);
         }
         return u;
     });
-    amr::M1Mesh light(8, 1);
+    amr::M1Mesh light(8, 1, amr::LayoutMode::octree, 2);
     light.initialize(
-        [](Point x) { return Light({1.e-5, 2.e-5, 3.e-5, x == Point{6, 6, 6} ? 2.e-4 : 1.e-4}); });
+        [](Point x) { return Light({1.e-5, 2.e-5, 3.e-5, x == Point{6, 4, 4} ? 2.e-4 : 1.e-4}); });
     amr::RadiationHydro coupled(gas, light, mu(), opacity, 2);
     auto const start = totals(gas, light, 8, 2);
     ASSERT_TRUE(gas.adapt(.1));
     ASSERT_TRUE(light.adapt(.1));
+    // Check both directions on this very same mesh pair. A level-zero
+    // patch covers a base cell only where that side is still coarse.
+    auto coarse = [](auto const& mesh, Point x) {
+        for (auto const& patch : mesh.layout()) {
+            if (patch.level == 0 && patch.box.contains(x)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    EXPECT_FALSE(coarse(gas, {2, 4, 4}));
+    EXPECT_TRUE(coarse(light, {2, 4, 4}));
+    EXPECT_TRUE(coarse(gas, {6, 4, 4}));
+    EXPECT_FALSE(coarse(light, {6, 4, 4}));
     double time = coupled.advance(0, .001, amr::TimeStepping::subcycle);
     ASSERT_TRUE(light.adapt(10));
     time += coupled.advance(time, .002);

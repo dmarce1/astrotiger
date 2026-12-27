@@ -32,7 +32,7 @@ private:
     using Polynomial = std::array<Modes, 6>;
     using Light = RadiationState<double>;
     struct Result {
-        std::array<Modes, 5> delta{};    // Momentum, total energy and tracer
+        std::array<Modes, 5> gas{};    // Momentum, total energy and tracer
         std::array<double, 4> light{};
     };
 

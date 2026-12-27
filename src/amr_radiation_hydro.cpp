@@ -53,14 +53,16 @@ RadiationHydro<Gas>::RadiationHydro(
 }
 
 // One source solve at each volume node of the finer cell. Project the
-// actual gas and radiation changes returned by the same implicit solve.
-// Deriving either one by subtracting the other medium's large energies
-// can erase the entire change in the smaller reservoir.
+// updated fields directly. Forming an increment and adding it back
+// loses the residual heat when a stiff source cools the gas almost
+// completely. Never reconstruct one reservoir from the other's change.
 template <class Gas>
 auto RadiationHydro<Gas>::solve(Polynomial const& gas, Light const& light, double dt) const
     -> Result {
     constexpr int order = Gas::order;
-    using Nodes = std::array<double, kNodeSize<3, order, kSolverQuadrature>>;
+    using QuadratureGrid =
+        DgNodal<double, 3, kNodeSize<1, order, kSolverQuadrature>, kSolverQuadrature>;
+    using Nodes = QuadratureGrid::Volume;
     std::array<Nodes, 6> nodes;
     std::array<Nodes, 4> radiation;
     for (int f = 0; f < 6; ++f) {
@@ -74,18 +76,18 @@ auto RadiationHydro<Gas>::solve(Polynomial const& gas, Light const& light, doubl
             rad, u, nodes[3][q], mu_, opacity_, Gas::State::kGamma, dt, &tau, ratio_);
         for (int f = 0; f < 4; ++f) {
             int const field = f == 3 ? 4 : f;
-            nodes[field][q] = u[f] - nodes[field][q];
+            nodes[field][q] = u[f];
             radiation[f][q] = rad[f];
         }
-        nodes[5][q] = tau - nodes[5][q];
+        nodes[5][q] = tau;
     }
     Result result;
     for (int f = 0; f < 5; ++f) {
         int const field = f < 3 ? f : f + 1;
-        result.delta[f] = dgAnalyze<double, 3, order, kSolverQuadrature>(nodes[field]);
+        result.gas[f] = dgAnalyze<double, 3, order, kSolverQuadrature>(nodes[field]);
     }
     for (int f = 0; f < 4; ++f) {
-        result.light[f] = dgAnalyze<double, 3, order, kSolverQuadrature>(radiation[f])[0];
+        result.light[f] = QuadratureGrid::mean(radiation[f]);
     }
     return result;
 }
@@ -134,9 +136,9 @@ auto RadiationHydro<Gas>::visit(
             if (gas) {
                 // The mass adjoint includes the subcell volume 1/8.
                 for (int f = 0; f < 5; ++f) {
-                    auto const contribution = restrictChild<3, order>(part.delta[f], child);
+                    auto const contribution = restrictChild<3, order>(part.gas[f], child);
                     for (size_t m = 0; m < contribution.size(); ++m) {
-                        result.delta[f][m] += contribution[m];
+                        result.gas[f][m] += contribution[m];
                     }
                 }
             } else if (light) {
@@ -150,10 +152,9 @@ auto RadiationHydro<Gas>::visit(
         auto& out = gas_.sourceScratch(g.patch);
         for (int f = 0; f < 5; ++f) {
             int const field = f < 3 ? f : f + 1;
-            auto& u = local[field];
-            for (size_t m = 0; m < u.size(); ++m) {
-                u[m] += result.delta[f][m];
-                if (!std::isfinite(u[m])) {
+            auto& u = result.gas[f];
+            for (double value : u) {
+                if (!std::isfinite(value)) {
                     throw std::runtime_error("Nonfinite AMR gas source projection");
                 }
             }

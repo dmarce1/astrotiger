@@ -1098,10 +1098,14 @@ if(BUILD_TESTING)
   problem_test(DiffusionM4 --run.problem=gaussian_diffusion_m4 --grid.cellsPerAxis=8 --radiation.clightRsla=2)
   problem_test(StreamingM4 --run.problem=streaming_wave_m4)
   problem_test(AmrCoupledFineGas --run.problem=radiation_hydro_3d --grid.cellsPerAxis=4
-    --amr.levels=1 --amr.radiationLevels=0 --run.finalTime=0.001)
+    --amr.levels=1 --amr.threshold=0.02 --amr.radiationLevels=0 --run.finalTime=0.001)
+  set_tests_properties(Problems.AmrCoupledFineGas PROPERTIES PASS_REGULAR_EXPRESSION
+    "hydro_cells=512 radiation_cells=64 ")
   problem_test(AmrCoupledFineLight --run.problem=radiation_hydro_3d --grid.cellsPerAxis=4
     --amr.radiationLevels=1 --amr.radiationThreshold=0.01 --amr.subcycle=true
     --hydro.integrator=ader --run.finalTime=0.001)
+  set_tests_properties(Problems.AmrCoupledFineLight PROPERTIES PASS_REGULAR_EXPRESSION
+    "hydro_cells=64 radiation_cells=512 ")
   problem_test(AmrCoupledBadWidth --run.problem=radiation_hydro_3d --grid.cellsPerAxis=8
     --amr.radiationCellsPerAxis=12)
   set_tests_properties(Problems.AmrCoupledBadWidth PROPERTIES WILL_FAIL TRUE)

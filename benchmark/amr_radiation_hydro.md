@@ -5,21 +5,24 @@ cube. The gas uses third-order DG with RK or ADER. Radiation uses the
 first-order finite-volume M1 solver. Even with identical level limits,
 the gas and radiation indicators can refine different regions.
 
-For example, start with a finer gas mesh and allow the radiation pulse to
-overtake it locally.
+This example refines the gas around a density enhancement and radiation
+around a separate pulse. Each mesh has 448 coarse cells and 512 fine
+cells. Gas is finer over one eighth of the volume, radiation over another
+eighth, and the resolutions match elsewhere.
 
 ```sh
 ./build/astrotiger --run.problem=radiation_hydro_3d \
-  --grid.cellsPerAxis=8 --amr.levels=1 --amr.threshold=0.08 \
-  --amr.radiationCellsPerAxis=4 --amr.radiationLevels=2 \
-  --amr.radiationThreshold=0.04 --amr.subcycle=true \
-  --amr.regridInterval=1 --run.finalTime=0.025
+  --grid.cellsPerAxis=8 --amr.layout=octree --amr.blockSize=2 \
+  --amr.levels=1 --amr.threshold=0.18 --amr.radiationLevels=1 \
+  --amr.radiationThreshold=0.18 --amr.subcycle=true --run.finalTime=0.03
 ```
 
 To keep the radiation mesh uniform while refining the gas, set
 `--amr.radiationLevels=0`. For the reverse, use `--amr.levels=0` and
 `--amr.radiationLevels=1`. A missing radiation key inherits the corresponding
-gas value. Base widths must have a power-of-two ratio, including 1. Use
+gas value. Set `--amr.radiationCellsPerAxis` for a different radiation base
+width. Both widths must be multiples of `--amr.blockSize`, and their ratio
+must be a power of two, including 1. Use
 `--amr.layout=octree` for fixed-size blocks on both meshes. A zero regrid
 interval freezes the initial adapted meshes.
 
@@ -55,7 +58,7 @@ the source update comes from the inactive buffers of the two integrators.
    finite-volume radiation state as constant. At each Gauss–Lobatto volume
    point, solve the mixed-frame implicit exchange with the same incident
    radiation and the local density, momentum, total energy and tracer.
-3. Project the nodal increments onto the overlap's Legendre basis. Sum
+3. Project the updated nodal gas states onto the overlap's Legendre basis. Sum
    the mass-adjoint child projections for a coarser gas cell. Average
    moments by volume for a coarser radiation cell. Each child restriction
    contributes a factor of 1/8 per level to the mean. All overlapping
@@ -64,7 +67,7 @@ the source update comes from the inactive buffers of the two integrators.
 4. With R = c / ĉ and H = F / c, gas receives −R ΔEᵣ in total energy and
    −R ΔH / c in momentum. Consequently the periodic integrals of
    Egas + R Eᵣ and pgas + R H / c are conserved up to rounding. Density
-   is unchanged by exchange. The tracer increment has its own projection.
+   is unchanged by exchange. The tracer has its own projection.
    Limiting energy and tracer coefficients for positivity preserves their
    means.
 
