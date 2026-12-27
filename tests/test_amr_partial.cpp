@@ -11,6 +11,7 @@
 
 #include "amr_hydro.hpp"
 #ifdef OCTOII_HELMHOLTZ
+#include "chemistry.hpp"
 #include "helmholtz_state.hpp"
 #endif
 #include "options.hpp"
@@ -18,7 +19,7 @@
 
 namespace {
 template <class Mesh>
-int compare(char const *name, amr::TimeStepping stepping, int species) {
+int compare(char const *name, amr::TimeStepping stepping, int species, bool automatic = false) {
     constexpr int D = Mesh::dimensions;
     using namespace amr::distributed;
     using State = Mesh::State;
@@ -51,11 +52,13 @@ int compare(char const *name, amr::TimeStepping stepping, int species) {
                 return u;
             }
         });
-        if (species > 0) mesh.initializeSpecies(species, [](auto const &x, std::span<double> f) {
-            f[0] = .1 + x[0] * .2;
-            f[1] = .3 + x[1] * .2;
-            f[2] = 1. - f[0] - f[1];
-        });
+        if (species > 0 && !automatic) {
+            mesh.initializeSpecies(species, [](auto const &x, std::span<double> f) {
+                f[0] = .1 + x[0] * .2;
+                f[1] = .3 + x[1] * .2;
+                f[2] = 1. - f[0] - f[1];
+            });
+        }
     };
     initialize(reference);
     initialize(worker);
@@ -64,6 +67,8 @@ int compare(char const *name, amr::TimeStepping stepping, int species) {
         double const difference = std::abs(x - y);
         error = std::isfinite(difference) ? std::max(error, difference) : 1.e30;
     };
+    check(reference.speciesCount(), species);
+    check(worker.speciesCount(), species);
     std::vector<std::vector<double>> phi(layout.size());
     for (size_t p = 0; p < layout.size(); ++p)
         if (worker.owns(p)) phi[p].assign(layout[p].box.volume(), 1. + p);
@@ -86,6 +91,9 @@ int compare(char const *name, amr::TimeStepping stepping, int species) {
             auto const &a = reference.state(p), &b = worker.state(p);
             for (size_t f = 0; f < a.size(); ++f)
                 for (size_t m = 0; m < a[f].size(); ++m) verify(a[f][m], b[f][m]);
+            size_t const values = species * layout[p].box.volume();
+            check(worker.species(p).size(), values);
+            check(worker.speciesModes(p).size(), values * (a[0].size() - 1));
             verify(reference.species(p), worker.species(p));
             verify(reference.speciesModes(p), worker.speciesModes(p));
         }
@@ -107,7 +115,19 @@ int checkPartial() {
         errors += compare<amr::AderHydro3D>("ADER", mode, 3);
         errors += compare<amr::HydroImpl<amr::Hydro::RK, 3, SRHDStateHLL>>("SRHD", mode, 0);
 #ifdef OCTOII_HELMHOLTZ
-        errors += compare<amr::HydroImpl<amr::Hydro::RK, 2, HelmholtzState>>("Helmholtz", mode, 3);
+        using Helmholtz = amr::HydroImpl<amr::Hydro::RK, 2, HelmholtzState>;
+        errors += compare<Helmholtz>("Helmholtz", mode, 3);
+        // Exercise initialize() without a later initializeSpecies() masking missing donors.
+        auto &h = globalOptions.hydro;
+        auto const saved = h;
+        h.eos = "helmholtz";
+        h.composition = chemistry::Composition::parse("C-12,O-16");
+        h.species = 2;
+        h.reconstruction = "modal";
+        errors += compare<Helmholtz>("Helmholtz-local-modal", mode, 2, true);
+        h.reconstruction = "weno";
+        errors += compare<Helmholtz>("Helmholtz-local-weno", mode, 2, true);
+        h = saved;
 #endif
     }
     // Interleaved owners split the children of one coarse donor. The
