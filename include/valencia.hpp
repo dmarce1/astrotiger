@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <stddef.h>
 
@@ -56,7 +57,8 @@ Fields hll(Fields const &ul, Fields const &ur, Fields const &fl, Fields const &f
     Fields result;
     double const weight = -lower / (upper - lower);
     for (std::size_t i = 0; i < result.size(); ++i) {
-        result[i] = fl[i] + weight * ((fr[i] - fl[i]) - upper * (ur[i] - ul[i]));
+        double const jump = (fr[i] - fl[i]) - upper * (ur[i] - ul[i]);
+        result[i] = std::fma(weight, jump, fl[i]);
     }
     return result;
 }
