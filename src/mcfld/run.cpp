@@ -7,6 +7,9 @@
 #include <stdexcept>
 #include <string>
 
+#ifdef ASTROTIGER_CUDA
+#include "cuda_backend.hpp"
+#endif
 #include "mcfld/core.hpp"
 #include "options.hpp"
 #include "problems.hpp"
@@ -41,6 +44,10 @@ namespace {
         auto const& mc = options.mcfld;
         c.packetsPerCell = mc.packetsPerCell;
         c.maxPackets = mc.maxPackets;
+        c.cuda = mc.cuda;
+        c.amrLevels = options.amr.levels;
+        c.amrThreshold = options.amr.threshold;
+        c.maxCells = mc.maxCells;
         c.seed = mc.seed;
         c.diffusionThreshold = mc.diffusionThreshold;
         c.subcellInterface = mc.subcellInterface;
@@ -68,9 +75,11 @@ namespace {
         std::ofstream file;
         file.exceptions(std::ios::badbit | std::ios::failbit);
         file.open(path);
-        file
-            << std::setprecision(17)
-            << "x,y,z,rho,vx,vy,vz,temperature,gas_energy,E0,radiation_energy,diffusion_fraction\n";
+        file << std::setprecision(17)
+             << "x,y,z,rho,vx,vy,vz,temperature,gas_energy,E0,radiation_energy,diffusion_fraction";
+        if (grid.mesh)
+            file << ",level,dx,volume";
+        file << '\n';
         for (std::size_t i = 0; i < grid.size(); ++i) {
             for (auto coordinate : grid.center(i)) {
                 file << coordinate.value() << ',';
@@ -82,8 +91,12 @@ namespace {
             }
             file << ',' << temperature(gas, c.cv).value() << ',' << gas.energy.value() << ','
                  << comovingRadiationAverage(grid, i).value() << ','
-                 << radiationEnergyAverage(grid, i).value() << ',' << diffusionFraction(grid, i)
-                 << '\n';
+                 << radiationEnergyAverage(grid, i).value() << ',' << diffusionFraction(grid, i);
+            if (grid.mesh) {
+                file << ',' << grid.level(i) << ',' << grid.spacing(i)[0].value() << ','
+                     << grid.cellVolume(i).value();
+            }
+            file << '\n';
         }
         file.close();
     }
@@ -93,7 +106,7 @@ namespace {
 void runMcfld(Run const& run) {
     using namespace mcfld;
     auto const& options = getOptions();
-    Config const c = configuration(run, options);
+    Config c = configuration(run, options);
     if (!(c.length > Length{} && units::isfinite(c.length))) {
         throw std::invalid_argument("MCFLD requires finite, positive grid.boxLength");
     }
@@ -105,6 +118,13 @@ void runMcfld(Run const& run) {
     }
     Grid grid(c);
     initializeProblem(grid, c);
+#ifdef ASTROTIGER_CUDA
+    // Honor AstroTiger's common selection once per run. A regrid must
+    // not change arithmetic backends partway through the trajectory.
+    if (!c.cuda && !c.subcellInterface) {
+        c.cuda = astro_cuda::enabled(grid.size());
+    }
+#endif
     Radiation radiation(c);
     Diagnostics diagnostics;
     radiation.initialize(grid, &diagnostics);
@@ -112,8 +132,13 @@ void runMcfld(Run const& run) {
     Energy const initial = totalEnergy(grid);
 
     std::size_t steps = 0, replays = 0, retries = 0;
+    size_t regrids = 0;
     double residual = 0;
     for (Time time{}; time < end; ++steps) {
+        if (grid.mesh && steps && options.amr.regridInterval > 0 &&
+            steps % options.amr.regridInterval == 0 && radiation.regrid(grid, diagnostics)) {
+            ++regrids;
+        }
         Time dt = std::min(limit, end - time);
         if (c.hydro) {
             dt = std::min(dt, hydroTimeStep(grid, c));
@@ -141,17 +166,22 @@ void runMcfld(Run const& run) {
         throw std::runtime_error("MCFLD energy budget failed");
     }
     auto const thick = std::count(grid.diffusion.begin(), grid.diffusion.end(), 1);
+    int deepest = 0;
+    if (grid.mesh) {
+        for (auto const& leaf : grid.mesh->leaves)
+            deepest = std::max(deepest, leaf.level);
+    }
     std::printf(
         "mcfld mode=%s transport=%s hydro=%d steps=%zu time_s=%.12g diffusion_cells=%zu "
         "packets=%zu mc_to_diffusion=%.12g diffusion_to_mc=%.12g escaped=%.12g injected=%.12g "
         "external_work=%.12g passes=%zu retries=%zu linear_residual=%.12g "
-        "relative_energy_error=%.12g\n",
+        "relative_energy_error=%.12g backend=%s leaves=%zu level=%d regrids=%zu\n",
         c.problem.c_str(), options.mcfld.transport.c_str(), int(c.hydro), steps, end.value(),
         std::size_t(thick), radiation.packets().size(), diagnostics.mcToDiffusion.value(),
         diagnostics.diffusionToMc.value(),
         (diagnostics.escapedGas + diagnostics.escapedRadiation).value(),
         diagnostics.injectedRadiation.value(), diagnostics.externalWork.value(), replays, retries,
-        residual, error);
+        residual, error, c.cuda ? "cuda" : "cpu", grid.size(), deepest, regrids);
     if (run.output) {
         writeProfile(std::string(run.name) + ".csv", grid, c);
     }

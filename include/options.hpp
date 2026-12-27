@@ -21,6 +21,7 @@
 #include "chemistry.hpp"
 #include "cosmology.hpp"
 #include "gravity.hpp"
+#include "lpt_parameters.hpp"
 #include "multigroup.hpp"
 #include "riemann_solver.hpp"
 
@@ -96,6 +97,8 @@ struct Options {
         double totalMass = 1.0e-3;
         std::size_t particleCount = 10000;
     } initial;
+
+    cosmology::LptParameters lpt;
 
     struct Amr {
         std::string layout = "patch";
@@ -217,6 +220,9 @@ struct Options {
         std::string transport = "hybrid";
         std::string boundary = "reflecting";
 
+        bool cuda = false;
+        std::size_t maxCells = 524288;
+
         bool operator==(Mcfld const&) const = default;
     } mcfld;
 
@@ -232,6 +238,10 @@ struct Options {
         ar & scale.initial & scale.rate & scale.hubbleConstant & scale.omegaRadiation;
         ar & scale.omegaMatter & scale.omegaCurvature & scale.omegaLambda & scale.contracting;
         ar & initial.totalMass & initial.particleCount;
+        auto& background = lpt.background;
+        ar & background.hubble & background.omegaB & background.omegaC;
+        ar & background.heliumMassFraction & background.cmbTemperature & background.nEff;
+        ar & lpt.sigma8 & lpt.spectralIndex & lpt.seed & lpt.closePack;
         ar & amr.layout & amr.blockSize & amr.levels & amr.threshold;
         ar & amr.regridInterval & amr.subcycle & amr.parallel & amr.distributed & amr.batchCycles;
         ar & amr.partition;
@@ -282,6 +292,7 @@ struct Options {
         ar & mcfld.packetsPerCell & mcfld.maxPackets & mcfld.seed;
         ar & mcfld.diffusionThreshold & mcfld.subcellInterface;
         ar & mcfld.hydro & mcfld.velocityX & mcfld.transport & mcfld.boundary;
+        ar & mcfld.cuda & mcfld.maxCells;
     }
 };
 
