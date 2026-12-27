@@ -570,7 +570,7 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.GrhdIncompleteFloor PROPERTIES WILL_FAIL TRUE)
   foreach(model grhd grmhd)
     problem_test(Tov_${model} --run.problem=${model}_tov --grid.cellsPerAxis=8
-      --grid.order=2 --run.finalTime=0.125)
+      --grid.order=2 --run.finalTime=0.125 --output.interval=1)
     set_tests_properties(Problems.Tov_${model} PROPERTIES
       PASS_REGULAR_EXPRESSION "${model}_tov steps=[1-9]")
   endforeach()

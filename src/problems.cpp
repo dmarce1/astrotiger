@@ -511,9 +511,9 @@ void run(Options const& options) {
         if (!snapshots && !request.restart.empty()) {
             throw std::invalid_argument("Checkpoint restart is unavailable for " + name);
         }
-        if (!snapshots && !literatureHydro && !volumeRad && request.outputEvery) {
+        if (!snapshots && !literatureHydro && !volumeRad && !star && request.outputEvery) {
             throw std::invalid_argument(
-                "--output.interval is supported for hydro, MHD and Cartesian gray snapshots only");
+                "--output.interval requires hydro, MHD, Cartesian gray snapshots or TOV histories");
         }
         auto integrator =
             volumeP2 ? "ssprk3" : spacetime ? "ader" : options.hydro.integrator.c_str();
