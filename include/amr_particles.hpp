@@ -147,7 +147,7 @@ struct ParticleStore {
         binding.resize(samples.size());
         for (std::size_t i = 0; i < samples.size(); ++i) {
             auto const &s = samples[i];
-            double const value = 0.5 * s.mass * s.potential;
+            double const value = dark_matter::detail::bindingEnergy(s.mass, s.potential);
             binding[i] = refresh ? binding[i] - value : value;
         }
     }
@@ -404,7 +404,7 @@ public:
             throw std::runtime_error("Incorrect particle moment force count");
         }
         if (store_) {
-            energy = 0.5 * store_->potential;
+            energy = store_->potential;
             return store_->moments.correction();
         }
         std::vector<double const *> remote(initial_.size());
@@ -447,13 +447,13 @@ public:
                 x[d] -= origin[d];
             }
             moments.add(x, initial_[id].mass, g);
-            sum += initial_[id].mass * potential_[id];
+            sum += dark_matter::detail::bindingEnergy(initial_[id].mass, potential_[id]);
         }
         if (local != size()) {
             throw std::runtime_error("Duplicate local particle moment");
         }
         observations_.clear();
-        energy = 0.5 * sum;
+        energy = sum;
         auto result = moments.correction();
         if (standalone) {
             result.translation = result.apply({}, {});

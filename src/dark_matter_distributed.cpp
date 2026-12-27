@@ -146,7 +146,7 @@ class Worker {
                     x[axis] -= row.origin[axis];
                 }
                 row.sums.add(x, body.mass, force_[i]);
-                row.potential += body.mass * v[3];
+                row.potential += detail::bindingEnergy(body.mass, v[3]);
                 v = v.subspan(4);
             }
         });
@@ -157,7 +157,7 @@ class Worker {
         Buffers out(sites_);
         std::exception_ptr failure;
         if (me_ + 1 == sites_) {
-            report_.potential = 0.5 * moments.potential;
+            report_.potential = moments.potential;
             try {
                 result = detail::standaloneCorrection(moments.sums, moments.origin);
             } catch (...) {

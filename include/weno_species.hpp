@@ -43,8 +43,14 @@ void speciesModes(species::Field& field, int count, Box<D, int> const& interior,
                 Point point;
                 for (int d = 0; d < D; ++d) {
                     int x = center[d] + offset[d];
-                    if (x < 0 || x >= Width)
-                        x = domain.physical(d) ? std::clamp(x, 0, Width - 1) : (x % Width + Width) % Width;
+                    if (x < 0 || x >= Width) {
+                        if (!domain.physical(d))
+                            x = (x % Width + Width) % Width;
+                        else if constexpr (radius<N> > 1 && requires { domain.ghostIndex(x, Width); })
+                            x = domain.ghostIndex(x, Width);
+                        else
+                            x = std::clamp(x, 0, Width - 1);
+                    }
                     point[d] = x;
                 }
                 return means[interior.flatten(point)];

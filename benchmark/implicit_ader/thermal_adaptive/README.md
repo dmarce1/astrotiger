@@ -6,6 +6,9 @@ in a run, then return to one interval as the source weakens. This study
 changes the [experimental thermal predictor](../thermal.hpp) and its
 driver. Production IMEX RK and the global timestep are unchanged.
 
+The [local error study](../thermal_error/README.md) compares this source
+threshold with an estimate that accounts for transport.
+
 ## Does it respond after startup?
 
 We start at homogeneous equilibrium for 28 steps. We then transfer

@@ -436,22 +436,8 @@ if(OCTOII_NUCLEAR_NETWORK AND NOT OCTOII_NUCLEAR_NETWORK MATCHES
 endif()
 
 if(OCTOII_HELMHOLTZ OR OCTOII_NUCLEAR_NETWORK)
-  # Prefer an installed package. A local checkout also works entirely offline.
-  if(NOT FETCHCONTENT_SOURCE_DIR_HELMHOLTZ)
-    find_package(helmholtz CONFIG QUIET)
-  endif()
-  if(NOT TARGET helmholtz::helmholtz)
-    include(FetchContent)
-    function(octoII_fetch_helmholtz)
-      set(BUILD_TESTING OFF)
-      FetchContent_Declare(helmholtz
-        GIT_REPOSITORY https://github.com/dmarce1/helmholtz.git
-        GIT_TAG c5ada4f1e10ee5eae159758b404b98187027ca81)
-      FetchContent_MakeAvailable(helmholtz)
-      set_property(TARGET helmholtz_example PROPERTY EXCLUDE_FROM_ALL TRUE)
-    endfunction()
-    octoII_fetch_helmholtz()
-  endif()
+  add_subdirectory(third_party/helmholtz)
+  set_property(TARGET helmholtz_example PROPERTY EXCLUDE_FROM_ALL TRUE)
 endif()
 
 if(OCTOII_NUCLEAR_NETWORK)

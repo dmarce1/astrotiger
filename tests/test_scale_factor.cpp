@@ -5,6 +5,7 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <utility>
 #include <valarray>
 
 #include <gtest/gtest.h>
@@ -51,6 +52,33 @@ TEST(Friedmann, CurvatureClockRetainsItsSignedRateAcrossConversions) {
         auto const end = model.advance(start, 0.).end;
         EXPECT_EQ(end.a, start.a);
         EXPECT_EQ(end.adot, rate);
+    }
+}
+
+TEST(Friedmann, CurvatureOnlyClocksAgreeWithLinearExpansionAcrossUnitScales) {
+    for (bool const contracting : {false, true}) {
+        for (auto const& [a, h0] : {std::pair{0x1p-32, 0x1p-1022},
+                 std::pair{0x1p-32, 0x1p1000}, std::pair{0x1p-600, 1.}, std::pair{0x1p600, 1.}}) {
+            ScaleFactor const model{a, 0., h0, 0., 0., 1., 0., contracting};
+            double const rate = contracting ? -h0 : h0;
+            ScaleFactor const linear{.initial = a, .rate = rate};
+            auto const start = model.at(0.);
+            EXPECT_EQ(start.adot, rate);
+            EXPECT_EQ(model.stepFrequency(a), linear.stepFrequency(a));
+            auto const reference = linear.advance(start, h0 < 1 ? 0x1p958 : (a / 16) / h0);
+            for (auto const clock : {Clock::physical, Clock::conformal, Clock::supercomoving}) {
+                double const dt = clock == Clock::physical ? reference.physical :
+                    clock == Clock::conformal ? reference.conformal : reference.supercomoving;
+                auto const expected = linear.advance(start, dt, clock);
+                auto const result = model.advance(start, dt, clock);
+                EXPECT_DOUBLE_EQ(result.end.a, expected.end.a);
+                EXPECT_DOUBLE_EQ(result.end.adot, rate);
+                EXPECT_DOUBLE_EQ(result.physical, expected.physical);
+                EXPECT_DOUBLE_EQ(result.conformal, expected.conformal);
+                EXPECT_DOUBLE_EQ(result.supercomoving, expected.supercomoving);
+            }
+            EXPECT_THROW(model.advance({a, 0.}, 0.), std::domain_error);
+        }
     }
 }
 

@@ -63,14 +63,21 @@ LEVEL_COLORS = ("#63c7ff", "#ffca68", "#ff84ac", "#81ebbb",
                 "#c695ff", "#efef8b", "#56e7ef", "#ff8a69")
 
 
-def _read(folder, name, row, n, levels):
+def revision(folder):
+    commit = (folder.parent / "revision").read_text().strip()
+    if len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit):
+        raise ValueError("Expected full solver revision in recording directory")
+    return commit[:8]
+
+
+def _read(folder, name, row, n, levels, *, positive=True):
     path = folder / f"{name}.{row['frame']}.xy.bin"
     with path.open("rb") as stream:
         stamp, = struct.unpack("<d", stream.read(8))
         fields = np.fromfile(stream, dtype="<f4").reshape(3, n, n)
     raw = fields[2]
     if (stamp != float(row["time"]) or not np.isfinite(fields).all() or
-            fields[0].min() <= 0 or raw.min() < 0 or raw.max() > levels or
+            (positive and fields[0].min() <= 0) or raw.min() < 0 or raw.max() > levels or
             not np.equal(raw, np.floor(raw)).all()):
         raise ValueError(f"Invalid time, field or level in {path}")
     level = raw.astype(np.uint8)

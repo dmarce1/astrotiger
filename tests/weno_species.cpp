@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include "ader.hpp"
+#include "hydro_boundary.hpp"
 #include "hyper_subgrid.hpp"
 #include "options.hpp"
 #include "runge_kutta.hpp"
@@ -35,6 +36,26 @@ using SpeciesLine = HyperSubgrid<double, 1, width, 3, Method, EulerStateHLLC>;
 
 Gas uniformFlow() {
     return Gas({.5, 1., 1.625, Gas::entropyTracer(1.5)});
+}
+
+TEST_F(WenoSpecies, FourthOrderReflectsPartialDensitiesAcrossBothWalls) {
+    constexpr int n = 5;
+    Box<2, int> const box(n);
+    species::Field field;
+    field.resize(2, n * n, kModeSize<2, 4, Degree::total>);
+    forEach(box, [&](auto const& x) {
+        auto const i = box.flatten(x);
+        field.density[i] = .2 + .1 * x[1];
+        field.density[i + field.cells] = 1. - field.density[i];
+    });
+    weno::speciesModes<2, 4, Degree::total, n>(field, 2, box, HydroBoundary{.reflectY = true});
+    for (int const end : {0, n - 1}) {
+        auto const ref = weno::reconstruct<double, 1, 4>([&](auto const& offset) {
+            int const y = end + offset[0];
+            return field.density[y < 0 ? -1 - y : y >= n ? 2 * n - 1 - y : y];
+        }, 1. / n);
+        EXPECT_NEAR(field.higher[end], ref[1], 1.e-14);
+    }
 }
 
 // Independent two-species closure for smooth positive mixtures at rho = 1.
