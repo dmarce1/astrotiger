@@ -251,10 +251,18 @@ namespace {
             double const b = radiation::pairMassUnit(mu, c);
             auto mix = options.leptonTransport ? radiation::PairMaterial{} :
                 radiation::pairMaterial(bins, pairModel.gammas, b, gamma);
-            mix.mass += b * (radiation::boundMass(bound) + radiation::excitedPsMass *
-                (excited[0] + excited[1] + excited[2] + excited[3]));
-            for (double z : third) {
-                mix.mass += b * radiation::thirdPsMass * z;
+            if (options.relativisticPositronium) {
+                std::array<double, 12> atoms{};
+                std::copy(bound.begin(), bound.end(), atoms.begin());
+                std::copy(excited.begin(), excited.end(), atoms.begin() + 2);
+                std::copy(third.begin(), third.end(), atoms.begin() + 6);
+                mix.mass += b * radiation::boundMass(atoms, true);
+            } else {
+                mix.mass += b * (radiation::boundMass(bound) + radiation::excitedPsMass *
+                    (excited[0] + excited[1] + excited[2] + excited[3]));
+                for (double z : third) {
+                    mix.mass += b * radiation::thirdPsMass * z;
+                }
             }
             double const pressure = (gamma - 1) * proper * specificEnergy / sqr(c.c) *
                 (1 + mix.thermal) + proper * mix.pressure;
