@@ -63,6 +63,24 @@ TEST(M4Slab, RejectExtremeRatiosWithoutOverflow) {
     EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
 }
 
+TEST(M4Slab, AxialClosureMatchesSlabIncludingBoundaryAndWeakMoments) {
+    for (radiation::AxialM4 const& u : {
+             radiation::AxialM4{}, radiation::AxialM4{1., 1.e-18, 1. / 3, 0., .2},
+             radiation::AxialM4{100., -28.75, 100., -28.75, 100.},
+             radiation::AxialM4{1., .375, .15625, .0703125, .033203125},
+             radiation::AxialM4{1., .2, .4, .12, .25}}) {
+        auto const full = axial(u[0], u[1], u[2], u[3], u[4]);
+        for (auto const check : {M3Check::admissible, M3Check::interior, M3Check::mean}) {
+            EXPECT_EQ(radiation::axialM4Realizable(u, check), m4Realizable(full, true, check));
+        }
+        EXPECT_EQ(radiation::closeAxialM4(u), closeM4Slab(full).s[0]);
+    }
+    radiation::AxialM4 const bad{std::numeric_limits<double>::min(), 0., 0., 0.,
+        std::numeric_limits<double>::max()};
+    EXPECT_FALSE(radiation::axialM4Realizable(bad));
+    EXPECT_THROW(radiation::closeAxialM4(bad), std::domain_error);
+}
+
 TEST(M4Slab, FourthMomentBoundsAndDiscreteGap) {
     // For H=Q=0 the continuous interval is P^2 <= R <= P.
     for (double r : {.24999, .50001}) {
@@ -81,6 +99,14 @@ TEST(M4Slab, FourthMomentBoundsAndDiscreteGap) {
     EXPECT_FALSE(m4Realizable(unresolved, true));
     EXPECT_THROW(m4Realizable(unresolved, true, M3Check::mean), std::domain_error);
     EXPECT_THROW(closeM4Slab(unresolved), std::domain_error);
+
+    // A distribution at +/-1 and zero, mixed with a little isotropic
+    // radiation. Far above the lower bound but R > max(mu_i^2) * P,
+    // so the wraparound facets still rule it out.
+    radiation::AxialM4 const poles{1, 0, .5 - mix / 6, 0, .5 - .3 * mix};
+    EXPECT_FALSE(radiation::axialM4Realizable(poles));
+    EXPECT_THROW(radiation::axialM4Realizable(poles, M3Check::mean), std::domain_error);
+    EXPECT_THROW(radiation::closeAxialM4(poles), std::domain_error);
 }
 
 TEST(M4Slab, SingularSupportsAndHemisphereSplits) {

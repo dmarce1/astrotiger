@@ -47,6 +47,12 @@ bool m4Realizable(M4 const& u, bool slab = false, M3Check check = M3Check::admis
 FifthMoment closeM4(M4 const& u, double roundoff = kMomentRoundoff<double>);
 FifthMoment closeM4Slab(M4 const& u, double roundoff = kMomentRoundoff<double>);
 
+// Axisymmetric angular data only, ordered E, Hx, Pxx, Qxxx, Rxxxx.
+using AxialM4 = std::array<double, 5>;
+bool axialM4Realizable(AxialM4 const& u, M3Check check = M3Check::admissible,
+    double roundoff = kMomentRoundoff<double>);
+double closeAxialM4(AxialM4 const& u, double roundoff = kMomentRoundoff<double>);
+
 // Outgoing hemisphere flux in +x coordinates for axial (E, Hx, Pxx, Qxxx, Rxxxx).
 std::array<double, 5> outgoingM4Slab(
     double energy, double flux, double pressure, double third, double fourth, int outward);
