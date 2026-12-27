@@ -8,6 +8,7 @@
 #include <numbers>
 #include <stdexcept>
 
+#include "gray_scattering.hpp"
 #include "m4_closure.hpp"
 #include "radiation_state.hpp"
 
@@ -130,16 +131,18 @@ double clearUnderflow(State& u) {
 
 template <class State>
 void scatter(State& u, double depth) {
-    double const d = 1 / (1 + depth);
+    auto const factors = radiation::scatteringFactors(depth);
     for (std::size_t k = 1; k < u.size(); ++k) {
-        u[k] *= d;
+        u[k] *= factors.damping;
     }
     if constexpr (std::tuple_size_v<State> > 4) {
-        u[4] += (1 - d) * u[0] / 3;
-        u[7] += (1 - d) * u[0] / 3;
-    }
-    if constexpr (std::tuple_size_v<State> == 25) {
-        radiation::addIsotropicFourth(u, (1 - d) * u[0]);
+        double const scattered = factors.fraction * u[0];
+        double const isotropic = scattered / 3;
+        u[4] += isotropic;
+        u[7] += isotropic;
+        if constexpr (std::tuple_size_v<State> == 25) {
+            radiation::addIsotropicFourth(u, scattered);
+        }
     }
 }
 

@@ -56,11 +56,14 @@ def accuracy(roots, limit):
             np.testing.assert_allclose(old, new, rtol=0, atol=1.e-12)
 
 
-def timings(roots, rounds, limit):
+def timings(roots, rounds, limit, baseline_from):
     # Rotate the positions to spread slow host drift over all cases.
     old, new = [root / "gray_study" for root in roots]
-    cases = [(new, 1), (old, 2), (new, 2), (old, 3), (new, 3), (new, 4)]
-    cases = [(binary, rank) for binary, rank in cases if rank <= limit]
+    cases = []
+    for rank in range(1, limit + 1):
+        if rank in (baseline_from, baseline_from + 1):
+            cases.append((old, rank))
+        cases.append((new, rank))
     rows = csv.writer(sys.stdout, lineterminator="\n")
     rows.writerow(("round", "build", "model", "time", "steps", "seconds"))
     for end in TIMES:
@@ -84,6 +87,8 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, default=6)
     parser.add_argument("--through", type=int, choices=(2, 3, 4), default=4,
                         help="highest moment order to compare")
+    parser.add_argument("--baseline-from", type=int, choices=(2, 3), default=2,
+                        help="time both builds for this order and the next one")
     args = parser.parse_args()
     roots = (args.baseline.resolve(strict=True), args.current.resolve(strict=True))
     if roots[0] == roots[1]:
@@ -93,4 +98,4 @@ if __name__ == "__main__":
     elif args.mode == "accuracy":
         accuracy(roots, args.through)
     else:
-        timings(roots, args.rounds, args.through)
+        timings(roots, args.rounds, args.through, args.baseline_from)

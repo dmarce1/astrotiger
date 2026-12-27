@@ -16,6 +16,7 @@
 #include "cuda_radiation.hpp"
 #include "dg/dg_matrices.hpp"
 #endif
+#include "gray_scattering.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
 #include "m4_transport.hpp"
@@ -99,12 +100,12 @@ static void transportGray(std::span<State const> input, std::span<State> output,
             static_assert(sizeof(State) == (rank + 1) * (rank + 1) * sizeof(double));
             astro_cuda::RadiationGrid const grid{
                 {static_cast<int>(shape[0]), static_cast<int>(shape[1]), static_cast<int>(shape[2])}};
-            double const damping = 1 / (1 + chi * cdt);
+            auto const factors = scatteringFactors(chi * cdt);
             auto const rule = astro_cuda::angularRule(rank);
             if (workspace ?
-                    workspace->step(rank, grid, input.data(), output.data(), courant, damping, rule) :
+                    workspace->step(rank, grid, input.data(), output.data(), courant, factors, rule) :
                     astro_cuda::radiationTransport(rank, grid, input.data(), output.data(), 1,
-                        courant, damping, 0, rule)) {
+                        courant, factors, 0, rule)) {
                 return;
             }
         }
@@ -155,13 +156,13 @@ static void transportGray(std::span<State const> input, std::span<State> output,
     }
     if (chi > 0) {
         // Damping applies to the traceless pressure and every odd moment.
-        double const damping = 1 / (1 + chi * cdt);
+        auto const factors = scatteringFactors(chi * cdt);
         for (auto& u : output) {
             cell_simd::forEachPack<double, std::tuple_size_v<State> - 1>([&]<typename V>(std::size_t f) {
                 auto* field = u.data() + 1 + f;
-                cell_simd::store(field, damping * cell_simd::load<V>(field));
+                cell_simd::store(field, factors.damping * cell_simd::load<V>(field));
             });
-            double const scattered = (1 - damping) * u[0];
+            double const scattered = factors.fraction * u[0];
             double const isotropic = scattered / 3;
             u[4] += isotropic;
             u[7] += isotropic;
@@ -196,7 +197,9 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
     using namespace moment_detail;
     if (!(rho > 0 && mu > 0 && gamma > 1 && dt >= 0 && opacity.kappa >= 0 &&
             opacity.chi >= opacity.scattering && opacity.scattering >= 0 && !opacity.marshak &&
-            clight_rsla >= 1 && std::isfinite(clight_rsla))) {
+            clight_rsla >= 1 && std::isfinite(clight_rsla) && std::isfinite(rho) &&
+            std::isfinite(mu) && std::isfinite(gamma) && std::isfinite(dt) &&
+            std::isfinite(opacity.kappa) && std::isfinite(opacity.chi))) {
         throw std::invalid_argument("Invalid radiation material parameters");
     }
     if ((dt == 0 && updatedGas) || (opacity.kappa == 0 && opacity.chi == 0)) {
@@ -206,8 +209,12 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
     auto const c = getCodeConstants();
     double const gasUnit = rho * sqr(c.c), radUnit = gasUnit / clight_rsla;
     double const cdt = c.c * dt / clight_rsla;
-    double const emission = opacity.kappa == 0 ? 0 :
-        c.aR / radUnit * sqr(sqr((gamma - 1) * mu * c.amu / c.kB * sqr(c.c)));
+    // The temperature conversion and its fourth power can be extreme
+    // even at finite equilibrium energy. Keep the coefficient wide until
+    // it is combined with the specific heat in both stage paths.
+    long double const emission = opacity.kappa == 0 ? 0 :
+        static_cast<long double>(c.aR) / radUnit *
+            sqr(sqr((gamma - 1) * static_cast<long double>(mu) * c.amu / c.kB * sqr(c.c)));
     Moments initial;
     normalize(initial, u, radUnit);
     Vector const b0{gas[0] / (rho * c.c), gas[1] / (rho * c.c), gas[2] / (rho * c.c)};
@@ -264,7 +271,8 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
         double const denom = 1 + w * (1 + s);
         double const work = dot(b, dh);
         double const available = heat0 + 0.5 * dot(dh, dh);
-        double offset, coeff, total;
+        double offset, total;
+        long double coeff;
         // (1 - b^2) J integrates (1 - n.b)^2 I, so it is bounded by
         // (1 + s) (E - g). When w >= k (1 + s), the extinction can cover
         // that absorption term in the contracted update. Below this bound

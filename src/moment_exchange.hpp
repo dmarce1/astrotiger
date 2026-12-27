@@ -161,7 +161,7 @@ inline double dot(Vector const& x, Vector const& y) {
 
 // In specific units the fourth power can vanish or overflow while
 // the blackbody energy is representable. Apply its weight first.
-inline double weightedFourth(double a, double x) {
+inline double weightedFourth(auto a, double x) {
     return a * x * x * x * x;
 }
 

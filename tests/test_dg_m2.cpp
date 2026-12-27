@@ -88,6 +88,28 @@ TEST(DgM2, PackedRejectedEnergyAvoidsOverflow) {
     EXPECT_FALSE(valid[1]);
 }
 
+template <int order>
+void checkThinDamping() {
+    // A uniform ring with zero axial pressure. The scattered component is
+    // representable even when 1/(1+depth) rounds to one at every stage.
+    Grid<4, order> full;
+    HyperSubgrid<double, 1, 4, order, ImexTransport<order>, AxialM2State> axial;
+    full.initialize([](auto const&) { return M2State<double, 1>({3, 0, 0, 0, 0, 0, 0, 1.5}); });
+    axial.initialize([](auto const&) { return AxialM2State<double, 1>({3, 0, 0}); });
+    constexpr double dt = 0x1p-10, depth = 0x1p-55;
+    problems::Scattering<order, 1, 2>{}.advance(full, dt, depth / dt, 0., 1.);
+    problems::Scattering<order, 1, 2, true>{}.advance(axial, dt, depth / dt, 0., 1.);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_NEAR(full.state()[4][0][i], depth, 5.e-13 * depth);
+        EXPECT_NEAR(axial.state()[2][0][i], depth, 5.e-13 * depth);
+    }
+}
+
+TEST(DgM2, ThinScatteringGeneratesPressureInFullAndAxialStages) {
+    checkThinDamping<1>();
+    checkThinDamping<3>();
+}
+
 TEST(DgM2, LargeUniformBeamRemainsStationary) {
     Grid<4, 1> grid;
     grid.initialize([](auto const&) { return M2State<double, 1>({1e308, 1e308, 0, 0, 1e308}); });

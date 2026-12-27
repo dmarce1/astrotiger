@@ -501,6 +501,53 @@ TEST(CudaRadiation, ResidentScatteringPreservesInvalidMeanAndCflRetries) {
 }
 
 template <class State>
+void checkGrayScattering() {
+    constexpr std::array<std::size_t, 3> shape{1, 4, 1};
+    // A beam would trigger host fallback. This positive distribution
+    // has a small enough Pxx to resolve a one-ulp isotropic contribution.
+    State const cell{3., 0., 0., 0., .125, 0., 0., 1.4375};
+    std::vector<State> input(4, cell), host(4), device(4);
+    astro_cuda::GrayWorkspace workspace;
+    auto const step = [&](Mode mode, double depth, auto& output, astro_cuda::GrayWorkspace *work) {
+        ScopedMode const select(mode);
+        if constexpr (rank<State> == 2) {
+            radiation::transportM2(input, output, shape, 1., .25, 4 * depth, 1., work);
+        } else {
+            radiation::transportM3(input, output, shape, 1., .25, 4 * depth, 1., work);
+        }
+    };
+    for (double const depth : {0., 0x1p-55, .4, 1.e200}) {
+        SCOPED_TRACE(depth);
+        auto const before = astro_cuda::radiationSteps();
+        step(Mode::cpu, depth, host, nullptr);
+        ASSERT_EQ(astro_cuda::radiationSteps(), before);
+        for (bool const reuse : {false, true}) {
+            step(Mode::gpu, depth, device, reuse ? &workspace : nullptr);
+            ASSERT_EQ(astro_cuda::radiationSteps(), before + (reuse ? 2 : 1));
+            for (std::size_t i = 0; i < device.size(); ++i) {
+                EXPECT_DOUBLE_EQ(device[i][0], 3.);
+                EXPECT_DOUBLE_EQ(device[i][4], (.125 + depth) / (1 + depth));
+                if (depth == 0x1p-55) {
+                    EXPECT_GT(host[i][4], cell[4]);
+                    EXPECT_GT(device[i][4], cell[4]);
+                }
+                for (std::size_t f = 0; f < cell.size(); ++f) {
+                    EXPECT_NEAR(device[i][f], host[i][f], 2.e-13);
+                }
+            }
+        }
+    }
+}
+
+TEST(CudaRadiation, GrayScatteringPreservesThinPressureOnDevice) {
+    if (!astro_cuda::available()) {
+        GTEST_SKIP();
+    }
+    checkGrayScattering<M2>();
+    checkGrayScattering<M3>();
+}
+
+template <class State>
 void comparePeriodic() {
     constexpr std::array<std::size_t, 3> shape{5, 1, 3};
     std::vector<State> input(15), expected(15), actual(15);
