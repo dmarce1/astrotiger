@@ -194,9 +194,11 @@ void HydroImpl<I, D, Model>::attempt(
     // not integrate the conserved total momentum. Sum the volume discrepancy
     // over one drift (after any first half kick), discarding it on a retry.
     // A rotating basis has its own velocity and source terms.
-    bool const drift = hasTracer && (local || kAder) && !omega_.rotating();
+    bool const weno = getOptions().hydro.weno();
+    bool const drift = !weno && hasTracer && (local || kAder) && !omega_.rotating();
     if constexpr (hasTracer) {
-        moments_.assign(size(), {});
+        if (!weno)
+            moments_.assign(size(), {});
         if (drift) {
             onOwners([&](size_t p) {
                 auto const &grid = grids_[p];
@@ -262,7 +264,7 @@ void HydroImpl<I, D, Model>::attempt(
             }
         }
     };
-    if (!replayCpu && !partition_ && (!kAder || !drift || Grid::kPredictorMeans)) {
+    if (!weno && !replayCpu && !partition_ && (!kAder || !drift || Grid::kPredictorMeans)) {
         prepareBatch();
     }
     // Construct distributed storage in the first checked phase. An allocation
@@ -390,7 +392,14 @@ void HydroImpl<I, D, Model>::attempt(
             auto const sample = [&](int level) -> RotationSample<order> {
                 return {.profile = varying ? &profiles[slot(level)] : nullptr};
             };
+            // The synchronized start was reconstructed before the CFL
+            // snapshot (and again after split sources). At subsequent
+            // ticks only newly active patches can overwrite predictors.
+            if (weno && tick)
+                exchangeTraces(start, Trace::state);
             checkedPhase([&] {
+                if (weno && tick)
+                    limit(0, {0, start});
 #ifdef ASTROTIGER_CUDA
                 preparePartition(start, finish);
                 if (batch) {
@@ -523,6 +532,13 @@ void HydroImpl<I, D, Model>::attempt(
                         if (!combined || (s == 0 && !closed))
 #endif
                             grids_[p].prepareStage(s);
+                        // Stage zero uses the accepted (or previous substep)
+                        // polynomial. Later stages need means before exchange.
+                        if (weno && s && speciesCount_ > 1) {
+                            auto &b = grids_[p].species_;
+                            b.template prepare<D, order, Degree::total, RK>(s);
+                            weno::boundSpeciesMeans(b, state(p).getDensity());
+                        }
                         if constexpr (hasTracer) {
                             if (drift) {
                                 moments_[p].drift(state(p), -RK::b(s) * stepSize(region(p).level) *
@@ -531,8 +547,10 @@ void HydroImpl<I, D, Model>::attempt(
                         }
                     }
                 });
-                exchangeTraces(start, !local ? Trace::state : s == 0 ? Trace::rkStart :
-                        s == 1 ? Trace::rkFirst : Trace::rkSecond);
+                bool const reconstruct = !weno || tick || s;
+                if (reconstruct)
+                    exchangeTraces(start, !local ? Trace::state : s == 0 ? Trace::rkStart :
+                            s == 1 ? Trace::rkFirst : Trace::rkSecond);
 #ifdef ASTROTIGER_CUDA
                 bool limitedStage = false;
                 auto const increment = [&](Grid &grid) -> Fields & {
@@ -563,7 +581,8 @@ void HydroImpl<I, D, Model>::attempt(
                         }
                     }
 #endif
-                    limit(s, stage, s != 0);
+                    if (reconstruct)
+                        limit(s, stage, s != 0);
 #ifdef ASTROTIGER_CUDA
                     if (batch) {
                         if constexpr (supportsBatch) {
@@ -605,6 +624,10 @@ void HydroImpl<I, D, Model>::attempt(
                                 } else {
                                     grid.stageDerivative(stepSize(level), s);
                                 }
+                                // Mixed predictors on local and remote owners must
+                                // use the same admissible start (including tau).
+                                if (weno && local && !s && (tick || !hasTracer))
+                                    grid.nState_ = grid.np1State_;
                             }
                         });
                     }
@@ -678,7 +701,7 @@ void HydroImpl<I, D, Model>::attempt(
         Stage const endpoint{0, finish};
         exchangeTraces(finish, Trace::endpoint);
         constexpr int scratch = RK::stageCount() - 1;
-        bool const synchronized = hasTracer && tick + 1 == fineSteps;
+        bool const synchronized = !weno && hasTracer && tick + 1 == fineSteps;
         // A distributed limiter reads the new neighbor state, so it must
         // follow the endpoint exchange and share the usual failure reduction.
         auto const limitEndpoint = [&] {

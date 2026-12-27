@@ -31,8 +31,9 @@ tracks whether its receivers are at the same, finer or coarser level.
 [HydroPacket](../include/amr_halo_fields.hpp) uses those masks to select
 fields and histories without another message or transmitting indices.
 
-Synchronized stepping is the default. With `--amr.subcycle=true`, the
-timestep at level L is the coarsest active step divided by 2^(L−Lmin).
+Refined hydro defaults to subcycling. Use `--amr.subcycle=false` for a
+common step. With subcycling, the timestep at level L is the coarsest
+active step divided by 2^(L−Lmin).
 A waiting parent still supplies data. A diagonal-only donor needs the
 initial energy mean and the first two RK increments, or only the P0 and P2
 time coefficients of the ADER energy mean at the midpoint. A mixed face

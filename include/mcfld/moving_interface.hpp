@@ -95,10 +95,11 @@ namespace moving_interface {
         double const mu = minimum + (1.0 - minimum) * std::sqrt(radialSample);
         double const sine = std::sqrt(std::max(0.0, 1.0 - mu * mu));
         Angle const phi = units::make<Angle>(2.0 * std::numbers::pi) * azimuthSample;
+        auto const cosinePhi = units::cos(phi);
+        auto const sinePhi = units::sin(phi);
         Vec3 result{};
         for (int d = 0; d < 3; ++d) {
-            result[d] = mu * normal[d] +
-                sine * (units::cos(phi) * tangent[d] + units::sin(phi) * bitangent[d]);
+            result[d] = mu * normal[d] + sine * (cosinePhi * tangent[d] + sinePhi * bitangent[d]);
         }
         return result;
     }
