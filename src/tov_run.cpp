@@ -43,7 +43,7 @@ class PoloidalSeed {
     static constexpr double centralField = 1.e-4;
     double scale_;
     std::array<std::array<double, 2>, points> a_;
-    int next_ = 0;
+    int next_ = 0, center_ = -1;
 
 public:
     explicit PoloidalSeed(Profile const &star) {
@@ -51,7 +51,11 @@ public:
         scale_ = centralField / (2 * phi * phi * (pc - cutoff) * (pc - cutoff));
     }
 
-    void add(Vector const &x, double pressure) {
+    void add(Vector const &x, double pressure, double length) {
+        double const tol = 2 * std::numeric_limits<double>::epsilon() * length;
+        if (std::abs(x[0]) <= tol && std::abs(x[1]) <= tol && std::abs(x[2]) <= tol) {
+            center_ = next_;
+        }
         double const excess = std::max(0., pressure - cutoff);
         double const f = scale_ * excess * excess;
         a_[next_++] = {-x[1] * f, x[0] * f};
@@ -60,7 +64,7 @@ public:
     // Curl of the continuous nodal potential gives sqrt(gamma) B^i directly.
     // Tensor-product derivatives commute, and only tangential derivatives
     // enter the face-normal field. Use the same operator as the diagnostics.
-    void apply(auto &nodes, double inverseWidth) {
+    void apply(auto &nodes, double inverseWidth, valencia::Atmosphere const &a) {
         using Spatial = dg_detail::NodalMatrices<N, Quadrature::gaussLobatto>;
         for (int p = 0; p < points; ++p) {
             auto derivative = [&](int stride, int component) {
@@ -81,9 +85,20 @@ public:
                 squared += field[i] * field[i];
             }
             // At rest, gamma_ij = delta_ij / phi^2 and sqrt(gamma) = phi^-3.
-            u[grmhd::tau] += 0.5 * std::exp(nodes[p].geometry[fo_ccz4::logPhi]) * squared;
+            double const phi = std::exp(nodes[p].geometry[fo_ccz4::logPhi]);
+            u[grmhd::tau] += 0.5 * phi * squared;
+            if (p == center_ && a.maxMagnetization > 0) {
+                // Check the discrete curl on each central trace before
+                // the first atmosphere reset. B^2 = phi^4 |sqrt(gamma) B|^2.
+                double const phi2 = phi * phi;
+                double const b2 = phi2 * phi2 * squared;
+                if (!(a.cutoff * (b2 / a.maxMagnetization) < centralDensity)) {
+                    throw std::invalid_argument("Magnetic atmosphere would reset the TOV core");
+                }
+            }
         }
         next_ = 0;
+        center_ = -1;
     }
 };
 
@@ -107,7 +122,7 @@ void initialize(fo_ccz4::Dg<3, N, Model> &grid, Profile const &star, Settings co
         auto const data = star.sample(x);
         auto const &g = data.geometry;
         if constexpr (magnetic<Model>) {
-            seed.add(x, data.pressure);
+            seed.add(x, data.pressure, s.length);
             return grmhd::State{g, grmhd::fromPrimitive(g,
                 {data.rho, {}, data.pressure, {}, 0}, gamma)};
         } else {
@@ -115,7 +130,7 @@ void initialize(fo_ccz4::Dg<3, N, Model> &grid, Profile const &star, Settings co
         }
     }, [&](auto &nodes) {
         if constexpr (magnetic<Model>) {
-            seed.apply(nodes, s.width / s.length);
+            seed.apply(nodes, s.width / s.length, s.atmosphere);
         }
     });
 }

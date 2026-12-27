@@ -1,15 +1,32 @@
 #include <cmath>
 #include <initializer_list>
 #include <stdexcept>
+#include <string>
 
 #include <gtest/gtest.h>
 
+#include "options.hpp"
+#include "problems.hpp"
 #include "tov.hpp"
 #include "tov_run.hpp"
 
 namespace {
 
 constexpr double duration = 0.04;
+
+TEST(Tov, RejectMagneticAtmosphereThatReplacesTheCore) {
+    auto const saved = globalOptions;
+    globalOptions.grid.boxLength = 20;
+    auto &h = globalOptions.hydro;
+    h.gamma = tov::gamma;
+    h.atmosphereDensity = 1.e-10;
+    h.atmospherePressure = 1.e-18;
+    h.maxMagnetization = 1.e-8;
+    std::string const restart;
+    problems::Run const run{"grmhd_tov", duration, 8, 3, false, 0, restart, 0};
+    EXPECT_THROW(problems::runTov(run), std::invalid_argument);
+    globalOptions = saved;
+}
 
 void checkEvolution(tov::Result const &run) {
     auto const &start = run.initial;
