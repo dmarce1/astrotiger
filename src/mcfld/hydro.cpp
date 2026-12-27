@@ -1,5 +1,10 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 
 #include "mcfld/reconstruction.hpp"
 
@@ -205,9 +210,113 @@ namespace {
         return true;
     }
 
+    // All leaves use the same SSP RK stage. A leaf owns its positive faces,
+    // including the periodic seam, and any negative physical boundaries.
+    // Integrate each subface once so a coarse leaf sees exactly the fluxes
+    // used by its four fine neighbors, without a separate reflux register.
+    Derivative adaptiveDerivative(Grid const& grid, Config const& config,
+        std::vector<Conserved> const& gas, std::vector<EnergyDensity> const& radiation,
+        bool coupled) {
+        Derivative result;
+        if (config.hydro) {
+            result.gas.resize(grid.size());
+            result.entropy.resize(grid.size());
+        }
+        if (coupled) {
+            result.radiation.resize(grid.size());
+        }
+        result.shockHeating.resize(grid.size());
+
+        // Piecewise constant leaf states require no Cartesian ghost stencils.
+        std::vector<Primitive> states;
+        states.reserve(grid.size());
+        for (size_t cell = 0; cell < grid.size(); ++cell) {
+            states.push_back(makeHydroPrimitive(
+                gas[cell], config.gamma, grid.diffusion[cell] ? radiation[cell] : EnergyDensity{}));
+        }
+
+        auto face = [&](size_t cell, int axis, int side, int neighbor, Area area) {
+            bool const boundary = neighbor < 0;
+            bool const wall = boundary && config.boundary == Boundary::reflecting;
+            size_t const other = boundary ? cell : static_cast<size_t>(neighbor);
+            Primitive ghost;
+            if (wall) {
+                ghost = states[cell];
+                ghost.velocity[axis] = -ghost.velocity[axis];
+            }
+            Primitive const& remote = wall ? ghost : states[other];
+            Primitive const& left = side > 0 ? states[cell] : remote;
+            Primitive const& right = side > 0 ? remote : states[cell];
+            // Transport owns the radiation current and recoil on an open
+            // boundary or a face between diffusion and streaming leaves.
+            bool const radiationFace =
+                grid.diffusion[cell] && (boundary ? wall : grid.diffusion[other]);
+            Flux const flux = rusanov(left, right, axis, config.gamma, radiationFace, config.hydro);
+            Velocity const compression = left.velocity[axis] - right.velocity[axis];
+            bool const shock = config.hydro && compression > Velocity{} &&
+                compression >
+                    0.1 * std::max(soundSpeed(left, config.gamma), soundSpeed(right, config.gamma));
+
+            auto apply = [&](size_t leaf, Area outwardArea) {
+                Volume const volume = grid.cellVolume(leaf);
+                auto const weight = outwardArea / volume;
+                if (config.hydro) {
+                    result.gas[leaf] = result.gas[leaf] - flux.gas * weight;
+                    result.entropy[leaf] -= flux.entropy * weight;
+                    result.shockHeating[leaf] |= shock;
+                }
+                if (grid.diffusion[leaf]) {
+                    // Subtracting the cell velocity leaves the closed-surface
+                    // divergence unchanged and gives zero work for a uniform
+                    // translation, even when the face is split into quarters.
+                    Frequency const divergence =
+                        (flux.velocity - states[leaf].velocity[axis]) * weight;
+                    EnergyDensityRate const work = (radiation[leaf] / 3.0) * divergence;
+                    result.radiation[leaf] -= flux.radiation * weight + work;
+                    if (config.hydro) {
+                        result.gas[leaf].energy += work;
+                    } else {
+                        result.externalWorkRate += volume * work;
+                    }
+                }
+            };
+
+            Area const outward = side > 0 ? area : -area;
+            apply(cell, outward);
+            if (boundary) {
+                result.outwardGasEnergyRate += outward * flux.gas.energy;
+                result.outwardRadiationEnergyRate += outward * flux.radiation;
+            } else {
+                apply(other, -outward);
+            }
+        };
+
+        for (size_t cell = 0; cell < grid.size(); ++cell) {
+            Position const width = grid.spacing(cell);
+            for (int axis = 0; axis < 3; ++axis) {
+                Area const area = width[(axis + 1) % 3] * width[(axis + 2) % 3];
+                if (grid.adjacent(cell, axis, -1).front() < 0) {
+                    face(cell, axis, -1, -1, area);
+                }
+                auto const neighbors = grid.adjacent(cell, axis, 1);
+                // A fine owner already spans only its share of a coarse face.
+                Area const subface = area / static_cast<double>(neighbors.size());
+                for (int const neighbor : neighbors) {
+                    if (neighbor != static_cast<int>(cell)) {
+                        face(cell, axis, 1, neighbor, subface);
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
     Derivative derivative(Grid const& grid, Config const& config, std::vector<Conserved> const& gas,
         std::vector<EnergyDensity> const& radiation, bool coupled, bool secondOrder,
         std::vector<Flux>& fluxes) {
+        if (grid.mesh) {
+            return adaptiveDerivative(grid, config, gas, radiation, coupled);
+        }
         HydroReconstruction const reconstruction =
             reconstructHydro(grid, config, gas, radiation, secondOrder);
         std::vector<EnergyDensityRate> externalWork(config.hydro ? 0 : grid.size());
@@ -390,7 +499,7 @@ namespace {
         size_t const largestFaceCount = grid.size() +
             std::max({static_cast<size_t>(grid.ny) * grid.nz,
                 static_cast<size_t>(grid.nx) * grid.nz, static_cast<size_t>(grid.nx) * grid.ny});
-        std::vector<Flux> fluxes(largestFaceCount);
+        std::vector<Flux> fluxes(grid.mesh ? 0 : largestFaceCount);
         std::vector<EnergyDensity> initialEntropy(grid.size()), entropyStage(grid.size());
         if (config.hydro) {
             for (size_t cell = 0; cell < grid.size(); ++cell) {
@@ -523,9 +632,10 @@ Time hydroTimeStep(Grid const& grid, Config const& config) {
             sqrt((config.gamma * pressure(gas, config.gamma) + (4.0 / 9.0) * radiationEnergy) /
                 gas.density) :
             Velocity{};
+        Position const width = grid.mesh ? grid.spacing(cell) : grid.h;
         Frequency rate{};
         for (int axis = 0; axis < 3; ++axis) {
-            rate += (abs(gas.momentum[axis] / gas.density) + acousticSpeed) / grid.h[axis];
+            rate += (abs(gas.momentum[axis] / gas.density) + acousticSpeed) / width[axis];
         }
         if (!grid.diffusionRegion.empty() && grid.diffusion[cell]) {
             // Explicit aperture advection evolves intrinsic E in fV.
@@ -556,7 +666,11 @@ void hydroStep(Grid& grid, Config const& config, Time dt, Diagnostics& diagnosti
         throw std::runtime_error("Hydro input contains nonphysical radiation states");
     }
     Energy escapedGas{}, escapedRadiation{}, externalWork{};
-    if (!tryStep(grid, config, dt, coupled, true, escapedGas, escapedRadiation, externalWork) &&
+    // The leaf solver is already first order in space. If positivity fails,
+    // advanceStep retries the synchronized interval at a smaller timestep.
+    if ((grid.mesh ||
+            !tryStep(
+                grid, config, dt, coupled, true, escapedGas, escapedRadiation, externalWork)) &&
         !tryStep(grid, config, dt, coupled, false, escapedGas, escapedRadiation, externalWork)) {
         throw std::runtime_error(
             "Hydro positivity failed even at first order; reduce the timestep or CFL number");
