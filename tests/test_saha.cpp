@@ -37,6 +37,36 @@ Hydro gas() {
     return mixture({{0.75, 1, 1}, {0.23, 4, 2}, {0.02, 12, 6}});
 }
 
+TEST(HelmholtzSaha, RecoversIonizationStatesAfterSlowNewtonSteps) {
+    // Hydrogen can alternate across the ionization transition for the entire
+    // Newton budget. The carbon pressure case also checks that we preserve
+    // a successful Newton path near the Coulomb switch.
+    struct Sample {
+        double mass;
+        int charge;
+        double rho, temperature;
+        helmholtz::Variable variable;
+    };
+    helmholtz::Eos const eos;
+    for (auto const& a : {
+             Sample{1, 1, 1.e-5, 24736.76829896016, helmholtz::Variable::energy},
+             Sample{12, 6, 1.e-3, 29262.028849952134, helmholtz::Variable::pressure}}) {
+        SCOPED_TRACE(a.temperature);
+        auto const h = mixture({{1., a.mass, a.charge}});
+        SahaState forward{}, inverse{};
+        ASSERT_TRUE(evaluateSaha(eos.tableView(), h, a.rho, a.temperature, forward));
+        bool const energy = a.variable == helmholtz::Variable::energy;
+        double const target = energy ? forward.energy.value : forward.pressure.value;
+        double t = 0;
+        ASSERT_TRUE(stellar_eos::invertSaha(eos.tableView(), h, a.rho, target, a.variable, t, inverse));
+        double const recovered = energy ? inverse.energy.value : inverse.pressure.value;
+        EXPECT_NEAR(recovered, target, 2.e-12 * target);
+        EXPECT_NEAR(t / a.temperature, 1., 1.e-9);
+        EXPECT_GT(inverse.energy.dTemperature, 0.);
+        EXPECT_GT(inverse.soundSquared, 0.);
+    }
+}
+
 TEST(HelmholtzSaha, TimmesIonizationReference) {
     // public_ionization.f eosion, default Coulomb and ionization terms on.
     // z_free is xnem_row/xni_row. Allow for the different constants and
