@@ -50,16 +50,115 @@ inline int shift(double peak) noexcept {
     return biased - 1023 - 30 + ((bits & fraction) >= (1ULL << 52) - (1ULL << 21));
 }
 
+// Each vector is evaluated once. Split long dependency chains into four
+// partial maxima, then reduce those in a balanced tree.
+template <std::size_t Count, class Load, class Max>
+inline auto reduce_vectors(Load load, Max maximum) {
+    static_assert(Count != 0);
+    auto a = load(0);
+    if constexpr (Count == 1) return a;
+    else if constexpr (Count < 4) {
+        auto const b = load(1);
+        if constexpr (Count == 2) return maximum(a, b);
+        else return maximum(maximum(a, b), load(2));
+    } else {
+        auto b = load(1);
+        auto c = load(2);
+        auto d = load(3);
+        for (std::size_t i = 4; i < Count / 4 * 4; i += 4) {
+            a = maximum(a, load(i));
+            b = maximum(b, load(i + 1));
+            c = maximum(c, load(i + 2));
+            d = maximum(d, load(i + 3));
+        }
+        constexpr auto tail = Count / 4 * 4;
+        if constexpr (Count % 4 >= 1) a = maximum(a, load(tail));
+        if constexpr (Count % 4 >= 2) b = maximum(b, load(tail + 1));
+        if constexpr (Count % 4 >= 3) c = maximum(c, load(tail + 2));
+        return maximum(maximum(a, b), maximum(c, d));
+    }
+}
+
+#if defined(__AVX2__) && !defined(BFP_SCALAR) && (!defined(__AVX512VL__) || defined(BFP_AVX512VL256))
+// Magnitudes and sign-cleared binary64 encodings always fit in a signed 64-bit lane.
+inline __m256i max_magnitude(__m256i x, __m256i y) noexcept {
+#ifdef BFP_AVX512VL256
+    return _mm256_max_epu64(x, y);
+#else
+    return _mm256_blendv_epi8(y, x, _mm256_cmpgt_epi64(x, y));
+#endif
+}
+
+inline std::uint64_t horizontal_magnitude(__m256i x) noexcept {
+    x = max_magnitude(x, _mm256_permute4x64_epi64(x, 0x4e));
+    x = max_magnitude(x, _mm256_permute4x64_epi64(x, 0xb1));
+    return static_cast<std::uint64_t>(_mm_cvtsi128_si64(_mm256_castsi256_si128(x)));
+}
+#endif
+
 template <std::size_t N, class T>
-inline double peak(T const *p) noexcept {
-    // Magnitude bits order NaNs above infinity, so validation needs no extra pass.
+inline auto peak_bits(T const *p) noexcept {
+    // Magnitude bits order NaNs above infinity. Unsigned integer maxima
+    // preserve nonfinite input detection regardless of reduction order.
     using U = std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
+    constexpr bool integer = std::is_same_v<T, std::int32_t>;
     U hi = 0;
-    for (std::size_t i = 0; i < N; ++i) {
+    std::size_t i = 0;
+#if defined(__AVX512F__) && !defined(BFP_SCALAR) && !defined(BFP_AVX512VL256)
+    constexpr auto lanes = 64 / sizeof(T);
+    if constexpr (N >= lanes) {
+        auto const load = [p](std::size_t k) {
+            auto const x = _mm512_loadu_si512(p + k * lanes);
+            if constexpr (integer) return _mm512_abs_epi32(x);
+            else if constexpr (sizeof(T) == 4) return _mm512_and_si512(x, _mm512_set1_epi32(INT32_MAX));
+            else return _mm512_and_si512(x, _mm512_set1_epi64(INT64_MAX));
+        };
+        if constexpr (sizeof(T) == 4) {
+            auto const v = reduce_vectors<N / lanes>(
+                load, [](__m512i a, __m512i b) { return _mm512_max_epu32(a, b); });
+            hi = _mm512_reduce_max_epu32(v);
+        } else {
+            auto const v = reduce_vectors<N / lanes>(
+                load, [](__m512i a, __m512i b) { return _mm512_max_epu64(a, b); });
+            hi = _mm512_reduce_max_epu64(v);
+        }
+        i = N / lanes * lanes;
+    }
+#elif defined(__AVX2__) && !defined(BFP_SCALAR)
+    constexpr auto lanes = 32 / sizeof(T);
+    if constexpr (N >= lanes) {
+        auto const load = [p](std::size_t k) {
+            auto const x = _mm256_loadu_si256(reinterpret_cast<__m256i const *>(p + k * lanes));
+            if constexpr (integer) return _mm256_abs_epi32(x);
+            else if constexpr (sizeof(T) == 4) return _mm256_and_si256(x, _mm256_set1_epi32(INT32_MAX));
+            else return _mm256_and_si256(x, _mm256_set1_epi64x(INT64_MAX));
+        };
+        if constexpr (sizeof(T) == 4) {
+            auto const v = reduce_vectors<N / lanes>(
+                load, [](__m256i a, __m256i b) { return _mm256_max_epu32(a, b); });
+            auto m = _mm_max_epu32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+            m = _mm_max_epu32(m, _mm_srli_si128(m, 8));
+            m = _mm_max_epu32(m, _mm_srli_si128(m, 4));
+            hi = static_cast<U>(_mm_cvtsi128_si32(m));
+        } else {
+            hi = horizontal_magnitude(reduce_vectors<N / lanes>(load, max_magnitude));
+        }
+        i = N / lanes * lanes;
+    }
+#endif
+    for (; i < N; ++i) {
         U u;
         std::memcpy(&u, p + i, sizeof(u));
-        hi = std::max(hi, U(u & (std::numeric_limits<U>::max() >> 1)));
+        if constexpr (integer) u = p[i] < 0 ? U(0) - u : u;
+        else u &= std::numeric_limits<U>::max() >> 1;
+        hi = std::max(hi, u);
     }
+    return hi;
+}
+
+template <std::size_t N, class T>
+inline double peak(T const *p) noexcept {
+    auto const hi = peak_bits<N>(p);
     T value;
     std::memcpy(&value, &hi, sizeof(value));
     return value;
@@ -67,34 +166,7 @@ inline double peak(T const *p) noexcept {
 
 template <std::size_t N>
 inline std::uint32_t int_peak(std::int32_t const *p) noexcept {
-    std::uint32_t hi = 0;
-    std::size_t i = 0;
-#if defined(__AVX512F__) && !defined(BFP_SCALAR) && !defined(BFP_AVX512VL256)
-    if constexpr (N >= 16) {
-        auto v = _mm512_setzero_si512();
-        for (; i < N / 16 * 16; i += 16) {
-            v = _mm512_max_epu32(v, _mm512_abs_epi32(_mm512_loadu_si512(p + i)));
-        }
-        hi = _mm512_reduce_max_epu32(v);
-    }
-#elif defined(__AVX2__) && !defined(BFP_SCALAR)
-    if constexpr (N >= 8) {
-        auto v = _mm256_setzero_si256();
-        for (; i < N / 8 * 8; i += 8) {
-            auto const x = _mm256_loadu_si256(reinterpret_cast<__m256i const *>(p + i));
-            v = _mm256_max_epu32(v, _mm256_abs_epi32(x));
-        }
-        auto m = _mm_max_epu32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
-        m = _mm_max_epu32(m, _mm_srli_si128(m, 8));
-        m = _mm_max_epu32(m, _mm_srli_si128(m, 4));
-        hi = static_cast<std::uint32_t>(_mm_cvtsi128_si32(m));
-    }
-#endif
-    for (; i < N; ++i) {
-        auto const u = static_cast<std::uint32_t>(p[i]);
-        hi = std::max(hi, p[i] < 0 ? 0u - u : u);
-    }
-    return hi;
+    return peak_bits<N>(p);
 }
 
 template <std::size_t N, class T>

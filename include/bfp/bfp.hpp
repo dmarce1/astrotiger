@@ -44,12 +44,20 @@ public:
     constexpr block() noexcept : mantissa{}, exponent(0) {}
 
     template <class T>
-    explicit block(std::array<T, N> const &a) : block(load(a.data())) {}
+    explicit block(std::array<T, N> const &a) { assign(a.data()); }
+
+    // All checks that can throw precede the first destination write.
+    template <class T>
+    block &assign(T const *p) {
+        static_assert(real<T>);
+        return pack(*this, p, 0);
+    }
 
     template <class T>
     static block load(T const *p) {
-        static_assert(real<T>);
-        return pack(p, 0);
+        block out(uninitialized{});
+        out.assign(p);
+        return out;
     }
 
     template <class T>
@@ -88,40 +96,82 @@ public:
         return to_array<T>();
     }
 
+    // Direct destinations may be either input, including both at once.
+    block &assign_sum(block const &a, block const &b) { return a.combine<false>(*this, b); }
+    block &assign_difference(block const &a, block const &b) { return a.combine<true>(*this, b); }
+    block &assign_product(block const &a, block const &b) { return a.product<false>(*this, b); }
+    block &assign_quotient(block const &a, block const &b) { return a.product<true>(*this, b); }
+
+    template <class S, scalar<S> = 0>
+    block &assign_product(block const &a, S x) {
+        if constexpr (std::is_void_v<scale_math>) return a.scale<false>(*this, static_cast<double>(x));
+        else return *this = scale_math::template scale<false>(a, x);
+    }
+
+    template <class S, scalar<S> = 0>
+    block &assign_quotient(block const &a, S x) {
+        if constexpr (std::is_void_v<scale_math>) return a.scale<true>(*this, static_cast<double>(x));
+        else return *this = scale_math::template scale<true>(a, x);
+    }
+
     template <class S, scalar<S> = 0>
     block operator*(S x) const {
-        if constexpr (std::is_void_v<scale_math>) return scale<false>(static_cast<double>(x));
-        else return scale_math::template scale<false>(*this, x);
+        block out(uninitialized{});
+        out.assign_product(*this, x);
+        return out;
     }
 
     template <class S, scalar<S> = 0>
     block operator/(S x) const {
-        if constexpr (std::is_void_v<scale_math>) return scale<true>(static_cast<double>(x));
-        else return scale_math::template scale<true>(*this, x);
+        block out(uninitialized{});
+        out.assign_quotient(*this, x);
+        return out;
     }
 
     template <class S, scalar<S> = 0>
     friend block operator*(S x, block const &a) { return a * x; }
 
     template <class S, scalar<S> = 0>
-    block &operator*=(S x) { return *this = *this * x; }
+    block &operator*=(S x) { return assign_product(*this, x); }
 
     template <class S, scalar<S> = 0>
-    block &operator/=(S x) { return *this = *this / x; }
+    block &operator/=(S x) { return assign_quotient(*this, x); }
 
-    block operator+(block const &b) const { return combine<false>(b); }
-    block operator-(block const &b) const { return combine<true>(b); }
-    block operator*(block const &b) const { return product<false>(b); }
-    block operator/(block const &b) const { return product<true>(b); }
+    block operator+(block const &b) const {
+        block out(uninitialized{});
+        out.assign_sum(*this, b);
+        return out;
+    }
+    block operator-(block const &b) const {
+        block out(uninitialized{});
+        out.assign_difference(*this, b);
+        return out;
+    }
+    block operator*(block const &b) const {
+        block out(uninitialized{});
+        out.assign_product(*this, b);
+        return out;
+    }
+    block operator/(block const &b) const {
+        block out(uninitialized{});
+        out.assign_quotient(*this, b);
+        return out;
+    }
 
-    block &operator+=(block const &b) { return *this = *this + b; }
-    block &operator-=(block const &b) { return *this = *this - b; }
-    block &operator*=(block const &b) { return *this = *this * b; }
-    block &operator/=(block const &b) { return *this = *this / b; }
+    block &operator+=(block const &b) { return assign_sum(*this, b); }
+    block &operator-=(block const &b) { return assign_difference(*this, b); }
+    block &operator*=(block const &b) { return assign_product(*this, b); }
+    block &operator/=(block const &b) { return assign_quotient(*this, b); }
 
 private:
     struct uninitialized {};
     explicit block(uninitialized) noexcept {}
+
+    block &clear() noexcept {
+        mantissa.fill(0);
+        exponent = 0;
+        return *this;
+    }
 
     static int checked_shift(double peak, int base) {
         int const s = detail::shift(peak);
@@ -132,19 +182,18 @@ private:
     }
 
     template <class T>
-    static block pack(T const *p, int base) {
+    static block &pack(block &out, T const *p, int base) {
         double const peak = detail::peak<N>(p);
         if (!std::isfinite(peak)) {
             throw std::domain_error("nonfinite bfp input");
         }
         if (peak == 0) {
-            return {};
+            return out.clear();
         }
         int const s = checked_shift(peak, base);
         if (base + s == INT16_MIN && std::ldexp(peak, -s) <= 0.5) {
-            return {};
+            return out.clear();
         }
-        block out(uninitialized{});
         out.exponent = static_cast<std::int16_t>(base + s);
         if (s >= -1023 && s <= 1022) {
             detail::quantize<N>(p, out.mantissa.data(), detail::power(-s));
@@ -158,12 +207,12 @@ private:
     }
 
     template <bool Divide>
-    block scale(double x) const {
+    block &scale(block &out, double x) const {
         if (!std::isfinite(x) || (Divide && x == 0)) {
             throw std::domain_error("invalid bfp scalar");
         }
         if (x == 0) {
-            return {};
+            return out.clear();
         }
         int e = int(detail::magnitude_bits(x) >> 52) - 1022;
         double const fraction = e <= -1022 || e > 1022 ? std::frexp(x, &e) : x * detail::power(-e);
@@ -171,31 +220,31 @@ private:
         double const f = Divide ? 1.0 / fraction : fraction;
         double const peak = detail::int_peak<N>(mantissa.data()) * std::abs(f);
         if (peak == 0) {
-            return {};
+            return out.clear();
         }
         int const s = checked_shift(peak, base);
         if (s > 32 || (base + s == INT16_MIN && peak <= detail::power(s - 1))) {
-            return {};
+            return out.clear();
         }
-        block out(uninitialized{});
         out.exponent = static_cast<std::int16_t>(base + s);
         detail::quantize<N>(mantissa.data(), out.mantissa.data(), f * detail::power(-s));
         return out;
     }
 
     template <bool Subtract>
-    block combine(block const &b) const {
+    block &combine(block &out, block const &b) const {
         if constexpr (!std::is_void_v<block_math>) {
-            return block_math::template combine<Subtract>(*this, b);
+            return block_math::template combine<Subtract>(out, *this, b);
         }
         // The canonical zero must not dictate the scale of a tiny nonzero block.
         int const ea = exponent;
         int const eb = b.exponent;
         if (ea == 0 && eb < 0 && detail::int_peak<N>(mantissa.data()) == 0) {
-            return Subtract ? b * -1 : b;
+            if constexpr (Subtract) return out.assign_product(b, -1);
+            else return out = b;
         }
         if (eb == 0 && ea < 0 && detail::int_peak<N>(b.mantissa.data()) == 0) {
-            return *this;
+            return out = *this;
         }
         int const base = std::max(ea, eb);
         double const fa = ea < base - 64 ? 0 : detail::power(ea - base);
@@ -205,14 +254,15 @@ private:
             double const v = b.mantissa[i] * fb;
             tmp[i] = mantissa[i] * fa + (Subtract ? -v : v);
         }
-        return pack(tmp.data(), base);
+        return pack(out, tmp.data(), base);
     }
 
     template <bool Divide>
-    block product(block const &b) const {
+    block &product(block &out, block const &b) const {
         using math = std::conditional_t<Divide, scale_math, block_math>;
         if constexpr (!std::is_void_v<math>) {
-            return math::template product<Divide>(*this, b);
+            if constexpr (Divide) return out = math::divide(*this, b);
+            else return math::template wide<true, false>(out, *this, b, exponent + b.exponent, 0, 0);
         }
         std::array<double, N> tmp;
         if constexpr (Divide) {
@@ -232,7 +282,7 @@ private:
                 tmp[i] = x * b.mantissa[i];
             }
         }
-        return pack(tmp.data(), exponent + (Divide ? -b.exponent : b.exponent));
+        return pack(out, tmp.data(), exponent + (Divide ? -b.exponent : b.exponent));
     }
 };
 

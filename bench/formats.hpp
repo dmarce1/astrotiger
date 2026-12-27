@@ -13,6 +13,7 @@
 #include <type_traits>
 
 #include <bfp/bfp.hpp>
+
 #include "buffer.hpp"
 
 namespace formats {
@@ -59,18 +60,25 @@ struct native {
     double *to_d;
 };
 
+template <op O>
+#ifdef __CUDACC__
+__host__ __device__
+#endif
+constexpr auto factor() {
+    static_assert(O >= mul_f64 && O <= div_i32);
+    if constexpr (O == mul_f64 || O == div_f64) return -1.3123456789;
+    else if constexpr (O == mul_f32 || O == div_f32) return 1.625f;
+    else return -37;
+}
+
 // Keep ordinary C++ arithmetic promotions, e.g. float * double evaluates in double.
 template <op O, class T>
 #ifdef __CUDACC__
 __host__ __device__
 #endif
 inline auto arithmetic(T const &x, T const &y) {
-    if constexpr (O == mul_f64) return x * -1.3123456789;
-    if constexpr (O == div_f64) return x / -1.3123456789;
-    if constexpr (O == mul_f32) return x * 1.625f;
-    if constexpr (O == div_f32) return x / 1.625f;
-    if constexpr (O == mul_i32) return x * -37;
-    if constexpr (O == div_i32) return x / -37;
+    if constexpr (O == mul_f64 || O == mul_f32 || O == mul_i32) return x * factor<O>();
+    if constexpr (O == div_f64 || O == div_f32 || O == div_i32) return x / factor<O>();
     if constexpr (O == add_block) return x + y;
     if constexpr (O == sub_block) return x - y;
     if constexpr (O == mul_block) return x * y;

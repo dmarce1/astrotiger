@@ -113,12 +113,11 @@ struct integer_math {
 #endif
 
     template <class B>
-    static B finish(i64 const *v, u64 peak, int base) {
-        if (!peak) return {};
+    static B &finish(B &out, i64 const *v, u64 peak, int base) {
+        if (!peak) return out.clear();
         int const s = limit(shift(peak), base);
         if (s >= 63 || (base + s == INT16_MIN && s > 0 && peak <= (u64(1) << (s - 1))))
-            return {};
-        B out(typename B::uninitialized{});
+            return out.clear();
         out.exponent = std::int16_t(base + s);
         constexpr auto N = B::width;
 #ifdef BFP_WIDE_SIMD
@@ -138,13 +137,13 @@ struct integer_math {
     // Align exactly at the smaller exponent. For gaps below 32, the
     // aligned sum and the full signed 32x32 product both fit in 63 bits.
     template <bool Multiply, bool Subtract, class B>
-    static B wide(B const &a, B const &b, int base, int sa, int sb) {
+    static B &wide(B &out, B const &a, B const &b, int base, int sa, int sb) {
         constexpr auto N = B::width;
         alignas(64) std::array<i64, N> v;
 #ifdef BFP_WIDE_SIMD
         if constexpr (N >= 4) {
-            auto hi = splat(0);
-            for (std::size_t i = 0; i < N; i += lanes) {
+            auto const compute = [&](std::size_t j) {
+                auto const i = j * lanes;
                 auto const k = mask<N>(i);
                 auto x = load(a.mantissa.data() + i, k);
                 auto y = load(b.mantissa.data() + i, k);
@@ -156,24 +155,50 @@ struct integer_math {
                     y = BFP_VEC(sll_epi64, y, _mm_cvtsi32_si128(sb));
                     z = Subtract ? BFP_VEC(sub_epi64, x, y) : BFP_VEC(add_epi64, x, y);
                 }
-                hi = BFP_VEC(max_epu64, hi, BFP_VEC(abs_epi64, z));
                 BFP_VEC(mask_storeu_epi64, v.data() + i, k, z);
-            }
-            return finish<B>(v.data(), max_u64(hi), base);
+                return BFP_VEC(abs_epi64, z);
+            };
+            auto const hi = reduce_vectors<(N + lanes - 1) / lanes>(
+                compute, [](vec x, vec y) { return BFP_VEC(max_epu64, x, y); });
+            return finish(out, v.data(), max_u64(hi), base);
         }
 #endif
         u64 peak = 0;
-        for (std::size_t i = 0; i < N; ++i) {
+        std::size_t i = 0;
+#if defined(__AVX2__) && !defined(BFP_WIDE_SIMD) && !defined(BFP_SCALAR)
+        if constexpr (N >= 4) {
+            auto const compute = [&](std::size_t j) {
+                auto const offset = j * 4;
+                auto const x = _mm256_cvtepi32_epi64(_mm_loadu_si128(
+                    reinterpret_cast<__m128i const *>(a.mantissa.data() + offset)));
+                auto const y = _mm256_cvtepi32_epi64(_mm_loadu_si128(
+                    reinterpret_cast<__m128i const *>(b.mantissa.data() + offset)));
+                __m256i z;
+                if constexpr (Multiply) z = _mm256_mul_epi32(x, y);
+                else {
+                    auto const u = _mm256_sll_epi64(x, _mm_cvtsi32_si128(sa));
+                    auto const w = _mm256_sll_epi64(y, _mm_cvtsi32_si128(sb));
+                    z = Subtract ? _mm256_sub_epi64(u, w) : _mm256_add_epi64(u, w);
+                }
+                _mm256_store_si256(reinterpret_cast<__m256i *>(v.data() + offset), z);
+                auto const sign = _mm256_cmpgt_epi64(_mm256_setzero_si256(), z);
+                return _mm256_sub_epi64(_mm256_xor_si256(z, sign), sign);
+            };
+            peak = horizontal_magnitude(reduce_vectors<N / 4>(compute, max_magnitude));
+            i = N / 4 * 4;
+        }
+#endif
+        for (; i < N; ++i) {
             i64 const x = a.mantissa[i], y = b.mantissa[i];
             if constexpr (Multiply) v[i] = x * y;
             else v[i] = x * (i64(1) << sa) + (Subtract ? -y : y) * (i64(1) << sb);
             peak = std::max(peak, magnitude(v[i]));
         }
-        return finish<B>(v.data(), peak, base);
+        return finish(out, v.data(), peak, base);
     }
 
     template <bool Subtract, class B>
-    static B combine(B const &a, B const &b) {
+    static B &combine(B &out, B const &a, B const &b) {
         int const ea = a.exponent, eb = b.exponent;
         int const base = std::min(ea, eb);
         if (std::max(ea, eb) - base >= 32) {
@@ -182,14 +207,14 @@ struct integer_math {
             bool take_b = ea < eb;
             if (std::max(ea, eb) == 0 &&
                 !int_peak<B::width>((take_b ? b : a).mantissa.data())) take_b = !take_b;
-            if (!take_b) return a;
-            B out = b;
+            if (!take_b) return out = a;
+            out = b;
             if constexpr (Subtract) {
                 for (auto &m : out.mantissa) m = -m;
             }
             return out;
         }
-        return wide<false, Subtract>(a, b, base, ea - base, eb - base);
+        return wide<false, Subtract>(out, a, b, base, ea - base, eb - base);
     }
 
 #if defined(BFP_WIDE_SIMD) && defined(__AVX512CD__)
@@ -284,9 +309,8 @@ struct integer_math {
     }
 #endif
 
-    template <bool Divide, class B>
-    static B product(B const &a, B const &b) {
-        if constexpr (!Divide) return wide<true, false>(a, b, a.exponent + b.exponent, 0, 0);
+    template <class B>
+    static B divide(B const &a, B const &b) {
         constexpr auto N = B::width;
         unsigned zero = 0;
         for (auto const m : b.mantissa) zero |= m == 0;
