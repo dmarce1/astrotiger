@@ -62,9 +62,9 @@ struct Endpoint {
         u[i][l][q] = v;
     }
 
-    auto step(double courant, double z, bool startup = true) {
-        return [this, solver = Solver(courant, z), dx = startup ? 1. / u.size() : 0., index = 0]() mutable {
-            solver.advance(u, dx, index++);
+    auto step(double courant, double z, bool adaptive = true, Work* work = nullptr) {
+        return [this, solver = Solver(courant, z, adaptive ? 1. / u.size() : 0.), work] {
+            solver.advance(u, work);
         };
     }
 };
@@ -101,7 +101,7 @@ struct RungeKutta {
         }
     }
 
-    auto step(double courant, double z, bool = true) {
+    auto step(double courant, double z, bool = true, Work* = nullptr) {
         double const dt = courant * dx / units.c;
         double const chi = z / (courant * dx);
         return [this, dt, chi] {
@@ -200,17 +200,22 @@ struct Study {
     static void samples(double z, int method, auto& small, auto& base, auto& fine) {
         emit(std::array{
             double(n), double(p), double(method), z, courant, double(steps), double(cells)});
-        // Repeated-step stability uses the stationary map after startup.
+        // Freeze K=1 for the derivative at equilibrium. A finite
+        // differencing amplitude could otherwise cross a switch.
         impulses(small, stencil, small.step(courant, z, false));
         for (int factor : {1, 2}) {
             int const count = cells * factor;
             auto& grid = factor == 1 ? base : fine;
             initialize(grid, count, true);
-            auto advance = grid.step(courant, z / factor);
+            Work work;
+            auto advance = grid.step(courant, z / factor, true, &work);
             for (int i = 1; i <= factor * steps; ++i) {
                 try {
                     advance();
                 } catch (std::exception const& e) {
+                    if (!method || i != 1 || std::string_view(e.what()) != "Invalid initial slab material") {
+                        throw;
+                    }
                     std::fprintf(stderr, "P%d p=%d z=%g %s cells=%d step=%d: %s\n", n, p, z,
                         method ? "imex" : "ader", count, i, e.what());
                     std::array<double, width> missing;
@@ -221,6 +226,10 @@ struct Study {
                     break;
                 }
                 dump(grid, count, true);
+                if (!method) {
+                    emit(std::array{double(work.split), double(work.extra), double(work.peak)});
+                    work = {};
+                }
             }
         }
     }
@@ -315,25 +324,110 @@ struct Study {
         }
     }
 
-    // In the graded layer the map at fixed z depends only on the
-    // subdivision count. Audit every distinct map used on the base grid.
+    // Freeze each admissible count on the base grid for a linearized
+    // control. Finite waves below exercise mixed counts and switching.
     static void layer() {
-        using Solver = ThermalStep<p, n>;
-        // A predictor never reads another cell, so three periodic cells
-        // distinguish all offsets (-1, 0, +1) of the one-step operator.
         Endpoint<p, n> grid(3);
         for (double z : depths) {
-            Solver const solver(courant, z);
-            int previous = 0;
-            for (int i = 0; i < steps; ++i) {
-                int const count = Solver::pieces(z, 1. / cells, i);
-                if (count == 1) {
-                    break;
+            ThermalStep<p, n> const solver(courant, z, 1. / cells);
+            for (int count = 2; count <= solver.limit(); ++count) {
+                emit(std::array{double(n), double(p), z, double(solver.limit()), double(count)});
+                impulses(grid, 3, [&] { solver.advance(grid.u, nullptr, count); });
+            }
+        }
+    }
+
+    // Rest for a full observation window, then exchange heat and light
+    // locally without changing their sum. Keep the same time stepper.
+    static void pulse(auto& grid, double z, int mode) {
+        initialize(grid, cells, false);
+        Work work;
+        auto advance = grid.step(courant, z, mode == 1, &work);
+        for (int i = 0; i < steps; ++i) {
+            advance();
+        }
+        if (work.split) {
+            throw std::runtime_error("Unexpected substeps before pulse");
+        }
+        emit(std::array{double(n), z, double(mode), double(work.split)});
+        for (int i = 0; i < cells; ++i) {
+            for (int q = 0; q < p; ++q) {
+                double const x = (i + .5 * (1 + DG::nodes[q])) / cells;
+                double const transfer = .0024 * std::cos(2 * std::numbers::pi * x);
+                grid.set(i, q, 0, grid.get(i, q, 0) - transfer);
+                grid.set(i, q, n + 1, grid.get(i, q, n + 1) + transfer);
+            }
+        }
+        for (int i = 0; i < steps; ++i) {
+            work = {};
+            try {
+                advance();
+            } catch (std::exception const& e) {
+                if (mode != 2 || i != 0 || std::string_view(e.what()) != "Invalid initial slab material") {
+                    throw;
                 }
-                if (count != previous) {
-                    emit(std::array{double(n), double(p), z, double(i), double(count)});
-                    impulses(grid, 3, [&] { solver.advance(grid.u, 1. / cells, i); });
-                    previous = count;
+                emit(std::array{-1., 0., 0.});
+                return;
+            }
+            emit(std::array{double(work.split), double(work.extra), double(work.peak)});
+            dump(grid, cells, true);
+        }
+    }
+
+    static void localChecks() {
+        // A single perturbed DG node must affect the schedule of its
+        // own cell only. Move the pulse across the periodic seam.
+        Endpoint<p, n> grid(cells);
+        initialize(grid, cells, false);
+        ThermalStep<p, n> const solver(courant, 3., 1. / cells);
+        for (int l = 0; l <= n; ++l) {
+            auto const resting = grid.u;
+            int const i = l % 2 ? 0 : cells - 1;
+            int const q = (p - 1 + l) % p;
+            grid.set(i, q, l, grid.get(i, q, l) + .001);
+            Work work;
+            solver.advance(grid.u, &work);
+            if (work.split != 1 || work.extra < 1) {
+                throw std::runtime_error("Missed single-node disequilibrium");
+            }
+            grid.u = resting;
+        }
+
+        auto invalid = grid.u.front();
+        invalid[0][0] += .002;
+        invalid[n][p - 1] = std::numeric_limits<double>::quiet_NaN();
+        bool rejected = false;
+        try {
+            solver.pieces(invalid);
+        } catch (std::domain_error const&) {
+            rejected = true;
+        }
+        if (!rejected) {
+            throw std::runtime_error("Invalid moment hidden by a saturated sensor");
+        }
+
+        // Two events in the same evolving state. First transfer heat,
+        // then momentum. Each perturbation preserves the combined totals.
+        Endpoint<p, n> one(1);
+        initialize(one, 1, false);
+        for (int event : {0, 1}) {
+            for (int q = 0; q < p; ++q) {
+                int const gas = n + 1 + event;
+                one.set(0, q, event, one.get(0, q, event) + .001);
+                one.set(0, q, gas, one.get(0, q, gas) - .001);
+            }
+            for (int i = 0; i < 8; ++i) {
+                Work work;
+                solver.advance(one.u, &work);
+                if ((i == 0 && work.split != 1) || (i == 7 && work.split != 0)) {
+                    throw std::runtime_error("Local predictor did not reactivate or settle");
+                }
+                for (int q = 0; q < p; ++q) {
+                    double const energy = one.get(0, q, 0) + one.get(0, q, n + 1);
+                    double const momentum = one.get(0, q, 1) + one.get(0, q, n + 2);
+                    if (!(std::abs(energy - (heat + light)) < 1.e-14 && std::abs(momentum) < 1.e-14)) {
+                        throw std::runtime_error("Local predictor lost energy or momentum");
+                    }
                 }
             }
         }
@@ -353,16 +447,13 @@ struct Study {
                     double const depth = z / (factor * sub);
                     Endpoint<p, n> grid(count);
                     initialize(grid, count, true);
-                    auto advance = grid.step(courant / sub, depth, variant != 0);
-                    int extra = 0;
+                    Work work;
+                    auto advance = grid.step(courant / sub, depth, variant != 0, &work);
                     int const total = steps * factor * sub;
                     for (int i = 0; i < total; ++i) {
-                        if (variant != 0) {
-                            extra += ThermalStep<p, n>::pieces(depth, 1. / count, i) - 1;
-                        }
                         advance();
                     }
-                    emit(std::array{z, double(count), double(variant), double(total), double(extra)});
+                    emit(std::array{z, double(count), double(variant), double(total), double(work.extra)});
                     dump(grid, count, true);
                 }
             }
@@ -370,6 +461,19 @@ struct Study {
     }
 
     static void run(std::string_view mode) {
+        if (mode == "pulse") {
+            if constexpr (p == 4) {
+                localChecks();
+                Endpoint<p, n> grid(cells);
+                RungeKutta<p> rk(cells, n);
+                for (double z : {1., 3., 10., 30., 100., 1000.}) {
+                    pulse(grid, z, 0);
+                    pulse(grid, z, 1);
+                    pulse(rk, z, 2);
+                }
+            }
+            return;
+        }
         if (mode == "layer") {
             layer();
             return;
@@ -445,8 +549,8 @@ int main(int argc, char** argv) {
         std::puts("degree,order,z,method,repeat,cells,steps,ns,norm_squared");
     } else if (mode == "slope") {
         std::puts("degree,order,z,method,moment,step,relative_slope");
-    } else if (mode != "sample" && mode != "layer" && mode != "refine") {
-        std::fprintf(stderr, "Usage: thermal sample|time|slope|layer|refine [equilibrium]\n");
+    } else if (mode != "sample" && mode != "layer" && mode != "refine" && mode != "pulse") {
+        std::fprintf(stderr, "Usage: thermal sample|time|slope|layer|refine|pulse [equilibrium]\n");
         return 1;
     }
     compare<1>(mode);
