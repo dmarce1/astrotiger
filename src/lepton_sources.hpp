@@ -12,53 +12,58 @@
 
 namespace radiation::leptons {
 
-// The isotropic reaction rates supply the donor losses. Count and dipole
-// receive the same particles and use the same backward Euler denominator.
-// Energy-changing Compton transitions retain the incoming first moment,
-// while pitch-angle scattering damps the dipole at fixed lab energy.
+// Split off the dense number solve. All higher moments obey the same
+// implicit loss equation. Free-to-free transitions transfer the donor
+// angular law. A particle kicked out of the rest bin starts isotropic.
 inline bool updateFlux(auto& cache, PairModel const& model, std::span<double const> initial,
     std::size_t n, double countUnit, double step, double ratio, double& maxLoss) {
     auto const free = model.freeBins(), size = model.counts();
+    double const scatter = ratio * model.leptonScattering;
     bool done = true;
     for (std::size_t k = 1; k < free; ++k) {
-        double loss = cache.leptons[k].decay + ratio * model.leptonScattering;
-        Vector gain{};
+        double loss = cache.leptons[k].decay + scatter;
+        auto gain = cache.photonFlux[k * n];
+        gain.fill(0.);
         auto const add = [&](auto const& direction, double rate) {
-            for (int d = 0; d < 3; ++d) {
-                gain[d] += rate * direction[d];
+            for (std::size_t j = 0; j < gain.size(); ++j) {
+                gain[j] += rate * direction[j];
             }
         };
         for (std::size_t g = 0; g < n; ++g) {
             add(cache.photonFlux[k * n + g], cache.counts[g].energy / countUnit);
         }
+        double isotropic = scatter * cache.trial[k];
         if (!cache.transitions.empty()) {
             for (std::size_t i = 0; i < size; ++i) {
                 loss += cache.transitions[k * size + i];
-                if (i < free) {
-                    add(cache.flux.data() + 3 * i, cache.transitions[i * size + k]);
+                if (i == 0) {
+                    isotropic += cache.trial[0] * cache.transitions[k];
+                } else if (i < free) {
+                    double const rate = cache.transitions[i * size + k];
+                    for (std::size_t j = 0; j < gain.size(); ++j) {
+                        gain[j] += rate * cache.flux[model.index(i, j + 1) - size];
+                    }
                 } else if (model.photoionization) {
                     add(cache.photoFlux[(i - free) * free + k], cache.trial[i]);
                 }
             }
         }
         maxLoss = std::max(maxLoss, loss);
-        auto target = std::span(cache.trialFlux).subspan(3 * k, 3);
-        for (int d = 0; d < 3; ++d) {
-            target[d] = (initial[3 * k + d] + step * gain[d]) / (1 + step * loss);
-        }
-        double const magnitude = norm(target);
-        double const scale = magnitude > cache.trial[k] ? cache.trial[k] / magnitude : 1.;
-        for (int d = 0; d < 3; ++d) {
-            target[d] *= scale;
-            cache.fluxRate[3 * k + d] = gain[d] - loss * target[d];
-            done &= std::abs(target[d] - cache.flux[3 * k + d]) <= 3.e-13 * cache.trial[k];
+        double const denominator = 1 + step * loss;
+        for (std::size_t j = 0; j < gain.size(); ++j) {
+            auto const i = model.index(k, j + 1) - size;
+            double const source = gain[j] + isotropic * initialMoment(j + 1, 0.);
+            double const target = (initial[i] + step * source) / denominator;
+            cache.trialFlux[i] = target;
+            cache.fluxRate[i] = source - loss * target;
+            done &= std::abs(target - cache.flux[i]) <= 3.e-13 * cache.trial[k];
         }
     }
     return done;
 }
 
 // In the thermal frame use the density N'^0 and mean energy T'^00/N'^0
-// from the lab M1 closure. For a pencil this is the exact Doppler shift.
+// using the evolved lab pressure at M2 and higher. For a pencil this is the exact Doppler shift.
 // For a broad shell retain its first two angular moments in the boost
 // before using an angle-averaged collision kernel in the fluid frame.
 struct FluidShell {
@@ -81,10 +86,45 @@ inline FluidShell fluidShell(auto const& cache, PairModel const& model, std::siz
         b2 += beta[d] * beta[d];
     }
     double const root = std::sqrt(std::max(1., 4 - 3 * f2));
-    double const variance = (root - 1) * std::max(0., b2 / 3 - bf * bf / (2 + root));
+    double variance = (root - 1) * std::max(0., b2 / 3 - bf * bf / (2 + root));
+    if (model.leptonOrder > 1 && z > 0 && k != 0) {
+        auto const pressure = [&](int f) {
+            return cache.flux[model.index(k, f) - model.counts()] / z;
+        };
+        auto const [x, y, t] = beta;
+        double const xx = pressure(4), yy = pressure(7);
+        double const second = x*x*xx + y*y*yy + t*t*(1 - xx - yy) +
+            2 * (x*y*pressure(5) + x*t*pressure(6) + y*t*pressure(8));
+        variance = std::max(0., std::fma(-bf, bf, second));
+    }
     double const shift = std::max(std::fma(-speed, bf, 1.),
         .5 * (1 / (w * w) + b2 / (g * g)));
     return {std::max(1., w * g * (shift + speed * speed * variance / shift)), w * w * shift};
+}
+
+// Complete the orthonormal COM frame even when H lies in the reaction
+// plane or along the incoming ray. The normal sign is immaterial at
+// zero projection because the unpolarized kernel includes both signs.
+inline void completeFrame(Vector const& u, Vector& v, Vector& n, bool slab, bool collinear) {
+    if (slab) {
+        if (collinear) {
+            v[0] = std::sqrt(std::max(0., 1 - u[0]*u[0]));
+            n[0] = 0.;
+        } else if (n[0] == 0) {
+            n[0] = std::sqrt(std::max(0., 1 - u[0]*u[0] - v[0]*v[0]));
+        }
+        return;
+    }
+    if (collinear) {
+        v = std::abs(u[0]) < .8 ? Vector{0., u[2], -u[1]} : Vector{-u[2], 0., u[0]};
+        double const length = norm(v);
+        for (double& x : v) {
+            x /= length;
+        }
+    }
+    if (n == Vector{}) {
+        n = {u[1]*v[2] - u[2]*v[1], u[2]*v[0] - u[0]*v[2], u[0]*v[1] - u[1]*v[0]};
+    }
 }
 
 // For a two-body reaction set H=P_lab/2, M=E_lab/2. The boost from
@@ -92,7 +132,7 @@ inline FluidShell fluidShell(auto const& cache, PairModel const& model, std::siz
 // Components perpendicular to the plane spanned by H and the incident
 // axis cancel exactly between reflected samples. A slab only uses x.
 struct PairBoost {
-    Vector h, axis, across;
+    Vector h, axis, across, normal{};
     double mean, root, along, transverse;
     bool slab;
 
@@ -108,9 +148,12 @@ struct PairBoost {
             axis[d] = (photon * ray[d] - (photon + comPhoton) * h[d] / (mean + root)) / comPhoton;
             across[d] = transverse > 0 ? (h[d] - along * axis[d]) / transverse : 0.;
         }
+        completeFrame(axis, across, normal, slab, transverse == 0);
     }
 
-    void sample(double parallel, double side, double w, auto const& add) const {
+    // The average over the azimuth must retain the variance normal to
+    // the boost plane. In a slab only the projections on x are needed.
+    void sample(double parallel, double side, double out, double w, auto const& add) const {
         double const shift = parallel * along + side * transverse;
         for (double sign : {-1., 1.}) {
             double const gamma = std::max(1., mean + sign * shift);
@@ -119,7 +162,7 @@ struct PairBoost {
             if (p > 0) {
                 for (int d = 0; d < (slab ? 1 : 3); ++d) {
                     direction[d] = (h[d] * (1 + sign * shift / (mean + root)) +
-                        sign * root * (parallel * axis[d] + side * across[d])) / p;
+                        sign * root * (parallel * axis[d] + side * across[d] + out * normal[d])) / p;
                 }
             }
             add(gamma, .5 * w, direction);
@@ -127,21 +170,75 @@ struct PairBoost {
     }
 
     void azimuth(double speed, double mu, double sine, double w, auto const& add) const {
-        if (transverse == 0) {
-            sample(speed * mu, 0., w, add);
-        } else {
-            constexpr std::array cosine{.9238795325112867, .3826834323650898,
-                -.3826834323650898, -.9238795325112867};
-            for (double cp : cosine) {
-                sample(speed * mu, speed * sine * cp, .25 * w, add);
+        if (transverse == 0 && slab && across[0] == 0) {
+            sample(speed * mu, 0., 0., w, add);
+            return;
+        }
+        constexpr std::array cosine{.9238795325112867, .3826834323650898,
+            -.3826834323650898, -.9238795325112867};
+        for (int i = 0; i < 4; ++i) {
+            double const side = speed * sine * cosine[i];
+            if (slab && normal[0] == 0) {
+                sample(speed * mu, side, 0., .25 * w, add);
+            } else {
+                double const out = speed * sine * cosine[(i + 2) % 4];
+                sample(speed * mu, side, out, .125 * w, add);
+                sample(speed * mu, side, -out, .125 * w, add);
             }
         }
     }
 };
 
-inline void deposit(Vector& target, Vector const& direction, double gain) {
-    for (int d = 0; d < 3; ++d) {
-        target[d] += gain * direction[d];
+// Deposit on the same trace-reduced basis as the photon fluxes. An
+// axial ray represents an entire azimuthal ring, not its mean direction.
+template <std::size_t size>
+inline void deposit(std::array<double, size>& target, Vector const& direction, double gain, bool slab) {
+    double x = direction[0], y = direction[1], z = direction[2];
+    if (slab) {
+        x = std::clamp(x, -1., 1.);
+        y = z = 0.;
+    } else {
+        double const r2 = x*x + y*y + z*z;
+        if (r2 > 0 && std::abs(r2 - 1) > 1.e-14) {
+            double const scale = 1 / std::sqrt(r2);
+            x *= scale;
+            y *= scale;
+            z *= scale;
+        }
+    }
+    double const gx = gain * x;
+    target[0] += gx;
+    target[1] += gain * y;
+    target[2] += gain * z;
+    if constexpr (size >= 8) {
+        double const yy = slab ? .5 * (1 - x*x) : y*y;
+        target[3] += gx * x;
+        target[4] += gx * y;
+        target[5] += gx * z;
+        target[6] += gain * yy;
+        target[7] += gain * y*z;
+        if constexpr (size >= 15) {
+            double const gxx = gx * x;
+            target[8] += gxx * x;
+            target[9] += gxx * y;
+            target[10] += gxx * z;
+            target[11] += gx * yy;
+            target[12] += gx * y*z;
+            target[13] += gain * yy*y;
+            target[14] += gain * yy*z;
+            if constexpr (size == 24) {
+                double const gxxx = gxx * x;
+                target[15] += gxxx * x;
+                target[16] += gxxx * y;
+                target[17] += gxxx * z;
+                target[18] += gxx * yy;
+                target[19] += gxx * y*z;
+                target[20] += gx * yy*y;
+                target[21] += gx * yy*z;
+                target[22] += gain * yy*yy * (slab ? 1.5 : 1.);
+                target[23] += gain * yy*y*z;
+            }
+        }
     }
 }
 

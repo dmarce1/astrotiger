@@ -185,7 +185,7 @@ inline void normalizedAngles(double q, double root, auto const& density, auto co
         double const t = q > 1.e4 ?
             (std::sinh(limit - y) / q) * (std::sinh(limit + y) / q) / std::pow(std::cosh(y), 2) :
             (1 - mu) * (1 + mu);
-        double const weight = w * density(t);
+        double const weight = w * density(t, i);
         nodes[i++] = {mu, std::sqrt(t), weight};
         norm += weight;
     });
