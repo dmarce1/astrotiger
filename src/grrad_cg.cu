@@ -115,8 +115,7 @@ void DeviceCG::update(double alpha) {
     auto &s = *data;
     correction<<<s.blocks, threads>>>(s.g.count, alpha, s.p.get(), s.ap.get(), s.x.get(), s.r.get());
     checkCuda(cudaGetLastError());
-    // HPX can resume the next iteration on another OS thread and stream.
-    checkCuda(cudaStreamSynchronize(nullptr));
+    // Immediately followed by norm() on this stream before any HPX suspension.
 }
 
 void DeviceCG::finish(double *x) { data->x.read(x); }

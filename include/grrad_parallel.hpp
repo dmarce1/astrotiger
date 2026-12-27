@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <exception>
+#include <random>
 #include <span>
 #include <stdexcept>
 #include <vector>

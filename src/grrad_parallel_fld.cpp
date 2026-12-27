@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <exception>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -158,6 +159,7 @@ int Parallel::implicitDiffusion(Vec const &dx, double dt,
     std::vector<double> p, ap, traces(ghosts);
 #ifdef GRRAD_CUDA
     std::unique_ptr<detail::DeviceCG> gpu;
+    double correction = 0;
 #endif
     checked([&] {
 #ifdef GRRAD_CUDA
@@ -179,6 +181,8 @@ int Parallel::implicitDiffusion(Vec const &dx, double dt,
         auto const sums = checked([&] {
 #ifdef GRRAD_CUDA
             if (gpu) {
+                // The next norm reads the corrected residual. One vote covers both kernels.
+                if (iterations) gpu->update(correction);
                 auto const norm = gpu->norm();
                 v[0] = norm.residual;
                 v[4] = norm.product;
@@ -202,8 +206,15 @@ int Parallel::implicitDiffusion(Vec const &dx, double dt,
         double const beta = iterations ? sums[4] / previous : 0;
         previous = sums[4];
 #ifdef GRRAD_CUDA
+        std::exception_ptr searchFailure;
         if (gpu) {
-            checked([&] { gpu->search(beta, traces.data()); });
+            // A failing site must still exchange its fixed-size trace. Discard
+            // that iteration everywhere via the existing matrix-product vote.
+            try {
+                gpu->search(beta, traces.data());
+            } catch (...) {
+                searchFailure = std::current_exception();
+            }
         } else
 #endif
         {
@@ -217,6 +228,7 @@ int Parallel::implicitDiffusion(Vec const &dx, double dt,
         double const pap = checked([&] {
 #ifdef GRRAD_CUDA
             if (gpu) {
+                if (searchFailure) std::rethrow_exception(searchFailure);
                 product[4] = gpu->apply(traces.data());
                 return;
             }
@@ -231,7 +243,7 @@ int Parallel::implicitDiffusion(Vec const &dx, double dt,
         double const alpha = previous / pap;
 #ifdef GRRAD_CUDA
         if (gpu) {
-            checked([&] { gpu->update(alpha); });
+            correction = alpha;
         } else
 #endif
         {

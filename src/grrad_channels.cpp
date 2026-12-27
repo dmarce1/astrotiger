@@ -27,9 +27,9 @@ struct Channels {
     std::size_t generation = 0, tag = 0, migration = 0;
 
     Channels(c::num_sites_arg n, c::this_site_arg id)
-      : votes(c::create_communicator("/astrotiger/grrad/votes/", n, id)),
-        routes(c::create_communicator("/astrotiger/grrad/packets/", n, id)),
-        halo(c::create_channel_communicator("/astrotiger/grrad/faces/", n, id).get()) {}
+      : votes(c::create_communicator("/octoII/grrad/votes/", n, id)),
+        routes(c::create_communicator("/octoII/grrad/packets/", n, id)),
+        halo(c::create_channel_communicator("/octoII/grrad/faces/", n, id).get()) {}
 };
 
 Channels &channels(Parallel const &p) {

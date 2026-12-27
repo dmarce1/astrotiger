@@ -212,7 +212,7 @@ int main(int argc, char **argv) {
     return hpx::init([](int, char **) {
         int rc = 0;
         try {
-            auto const *flag = std::getenv("ASTROTIGER_CUDA");
+            auto const *flag = std::getenv("OCTOII_CUDA");
             bool const cuda = flag && std::string_view(flag) == "1";
             auto const sites = hpx::find_all_localities();
             if (cuda && !grrad::gpu::available()) {

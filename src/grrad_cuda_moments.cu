@@ -159,7 +159,7 @@ namespace {
             for (int l = 0; l <= layout.degree; ++l) {
                 double& sum = (l % 2) ? odd : even;
                 for (int k = l * l; k < (l + 1) * (l + 1); ++k)
-                    sum += m[k].value * u[k];
+                    sum = fma(m[k].value, u[k], sum);
             }
             ray.mass = sample.weight * (even + odd);
         }

@@ -22,10 +22,10 @@ void runGrRad(Run const &request) {
         profile.exceptions(std::ios::badbit | std::ios::failbit);
         profile.open("grrad.csv");
     }
-    auto const *value = std::getenv("ASTROTIGER_CUDA");
+    auto const *value = std::getenv("OCTOII_CUDA");
     std::string_view const backend = value ? value : "auto";
     if (backend != "1" && backend != "0" && backend != "auto") {
-        throw std::invalid_argument("ASTROTIGER_CUDA must be 0, 1 or auto");
+        throw std::invalid_argument("OCTOII_CUDA must be 0, 1 or auto");
     }
     auto *out = request.output ? &profile : nullptr;
     if (options.amr.distributed || backend == "1") {
