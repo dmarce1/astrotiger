@@ -124,6 +124,7 @@ set(octoII_src
   src/volume_radiation.cpp
   src/periodic_radiation.cpp
   src/amr_radiation_launch.cpp
+  src/amr_light.cpp
   src/amr_radiation_hydro.cpp
   src/amr_radiation_hydro_run.cpp
   src/marshak.cpp
@@ -404,6 +405,13 @@ if(BUILD_TESTING)
       $<TARGET_FILE:check_amr_boundaries> ${amr_hpx_options})
     set_tests_properties(AmrDistributed.PhysicalBoundaries PROPERTIES PROCESSORS 2 TIMEOUT 60
       ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
+    add_executable(check_amr_light tests/test_amr_light.cpp src/amr_light.cpp)
+    target_link_libraries(check_amr_light PRIVATE amr_parallel)
+    target_compile_options(check_amr_light PRIVATE ${CXX_FLAGS})
+    add_test(NAME AmrDistributed.ResidentLight COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_amr_light> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.ResidentLight PROPERTIES PROCESSORS 2 TIMEOUT 60
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_TEST_SITES=2")
     add_executable(check_amr_slabs tests/check_amr_slabs.cpp)
     target_link_libraries(check_amr_slabs PRIVATE amr_parallel gravity)
     target_compile_options(check_amr_slabs PRIVATE
