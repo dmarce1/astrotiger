@@ -1,10 +1,14 @@
 """Independent Fourier in space and five-stage Radau IIA in time reference."""
 
 from functools import lru_cache
+import sys
 
 import numpy as np
 from numpy.polynomial import Legendre
 from numpy.polynomial.legendre import leggauss, legvander
+
+
+EQUILIBRIUM = sys.argv[1:] == ['equilibrium']
 
 
 def initial(n, x):
@@ -16,6 +20,11 @@ def initial(n, x):
         u[..., l] = .0002 * (b if l % 2 else a)
     u[..., -2] = .04 * (1 + .06 * a + .03 * b) + .5 * (.003 * b)**2
     u[..., -1] = .003 * b
+    if EQUILIBRIUM:
+        u[..., 0] = .01 * (1 + .06 * a + .03 * b)**4
+        u[..., 1:n + 1] = 0
+        u[..., -2] = .04 * (1 + .06 * a + .03 * b)
+        u[..., -1] = 0
     return u
 
 

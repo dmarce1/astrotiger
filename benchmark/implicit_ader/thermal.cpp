@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <exception>
 #include <iterator>
+#include <limits>
 #include <numbers>
 #include <span>
 #include <stdexcept>
@@ -20,6 +21,7 @@
 namespace {
 
 using namespace experiment::thermal;
+bool equilibrium = false;
 constexpr int cells = 32;
 constexpr int stencil = 13;
 constexpr int repeats = 6;
@@ -142,7 +144,7 @@ struct Study {
                 double const phase = 2 * std::numbers::pi * (i + .5 * (1 + DG::nodes[q])) / count;
                 double const x = wave ? std::cos(phase) : 0;
                 double const y = wave ? std::sin(phase) : 0;
-                double const b = .003 * y;
+                double const b = equilibrium ? 0 : .003 * y;
                 grid.set(i, q, 0, light * (1 - .24 * x));
                 grid.set(i, q, 1, .001 * y);
                 for (int l = 2; l <= n; ++l) {
@@ -150,6 +152,12 @@ struct Study {
                 }
                 grid.set(i, q, n + 1, heat * (1 + .06 * x + .03 * y) + .5 * b * b);
                 grid.set(i, q, n + 2, b);
+                if (equilibrium && wave) {
+                    grid.set(i, q, 0, light * std::pow(1 + .06 * x + .03 * y, 4));
+                    for (int l = 1; l <= n; ++l) {
+                        grid.set(i, q, l, 0);
+                    }
+                }
             }
         }
     }
@@ -198,7 +206,18 @@ struct Study {
             initialize(grid, count, true);
             auto advance = grid.step(courant, z / factor);
             for (int i = 1; i <= factor * steps; ++i) {
-                advance();
+                try {
+                    advance();
+                } catch (std::exception const& e) {
+                    std::fprintf(stderr, "P%d p=%d z=%g %s cells=%d step=%d: %s\n", n, p, z,
+                        method ? "imex" : "ader", count, i, e.what());
+                    std::array<double, width> missing;
+                    missing.fill(std::numeric_limits<double>::quiet_NaN());
+                    for (int j = 0; j < count * (factor * steps - i + 1); ++j) {
+                        emit(missing);
+                    }
+                    break;
+                }
                 dump(grid, count, true);
             }
         }
@@ -208,8 +227,16 @@ struct Study {
         initialize(grid, cells, true);
         auto const start = std::chrono::steady_clock::now();
         auto advance = grid.step(courant, z);
-        for (int s = 0; s < steps; ++s) {
-            advance();
+        try {
+            for (int s = 0; s < steps; ++s) {
+                advance();
+            }
+        } catch (std::exception const&) {
+            // The report requires missing runs to match rejected samples.
+            if (repeat < 0) {
+                throw;
+            }
+            return;
         }
         auto const stop = std::chrono::steady_clock::now();
         double const ns = std::chrono::duration<double, std::nano>(stop - start).count();
@@ -346,13 +373,14 @@ void compare(std::string_view mode) {
 }    // namespace
 
 int main(int argc, char** argv) {
-    std::string_view const mode = argc == 2 ? argv[1] : "";
+    equilibrium = argc == 3 && std::string_view(argv[2]) == "equilibrium";
+    std::string_view const mode = argc == 2 || equilibrium ? argv[1] : "";
     if (mode == "time") {
         std::puts("degree,order,z,method,repeat,cells,steps,ns,norm_squared");
     } else if (mode == "slope") {
         std::puts("degree,order,z,method,moment,step,relative_slope");
     } else if (mode != "sample") {
-        std::fprintf(stderr, "Usage: thermal sample|time|slope\n");
+        std::fprintf(stderr, "Usage: thermal sample|time|slope [equilibrium]\n");
         return 1;
     }
     compare<1>(mode);

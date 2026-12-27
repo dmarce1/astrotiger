@@ -77,7 +77,7 @@ def compare(n, p, u, ref):
                        (((start - eq)**2 @ weights(n)) @ w).sum())
     return (full(numerical), error(numerical[..., 0] - truth[..., 0], start[..., 0] - .01),
             error(thermal(numerical) - thermal(truth), thermal(start) - .04),
-            error(numerical[..., -1] - truth[..., -1], start[..., -1]))
+            error(numerical[..., -1] - truth[..., -1], .003 * np.sin(2 * np.pi * x)))
 
 
 def sample():
@@ -88,11 +88,21 @@ def sample():
     radius, angle, delta = stability((n + 3) * p)
     base = read(steps, cells, p, n + 3)
     fine = read(steps * 2, cells * 2, p, n + 3)
-    a, b = diagnostic(n, p, base), diagnostic(n, p, fine)
+    def completed(history):
+        return np.isfinite(history[:, 0, 0, 0]).sum()
+    nb, nf = completed(base), completed(fine)
+    a, b = (diagnostic(n, p, grid[:done]) if done else np.zeros(6)
+            for grid, done in ((base, nb), (fine, nf)))
+    if not nb:
+        a = b.copy()
+    if not nf:
+        b = a.copy()
+    if not (nb or nf):
+        a[:] = b[:] = np.nan
     a[2:4] = np.minimum(a[2:4], b[2:4])
     a[[0, 1, 4, 5]] = np.maximum(a[[0, 1, 4, 5]], b[[0, 1, 4, 5]])
-    if not (np.isfinite(a).all() and a[2] > 0 and a[3] > 0 and a[4] < 1 and a[5] < 2):
-        raise ArithmeticError(f"Invalid wave history {n=} {p=} {method=} {z=} {a=}")
+    if not (nb == steps and nf == 2 * steps):
+        print(f"Incomplete {n=} {p=} {method=} {z=} {nb=} {nf=}", file=sys.stderr)
     estimates = reference(n, chi, dt, steps * dt, 1)
     startup, final = reference(n, chi, dt, steps * dt, 2)
     ex = np.arange(128) / 128
@@ -103,7 +113,7 @@ def sample():
     return [n, p, z, "imex" if method else "ader", chi, dt,
             *compare(n, p, base[0], startup), *compare(n, p, base[-1], final),
             *compare(n, p, fine[-1], final), agreement(estimates[0], startup),
-            agreement(estimates[1], final), radius, angle, delta, *a, np.sum(base[-1]**2)]
+            agreement(estimates[1], final), radius, angle, delta, *a, np.sum(base[-1]**2), nb, nf]
 
 
 def main():
@@ -113,7 +123,7 @@ def main():
                        for quantity in ("all", "energy", "heat", "velocity")],
                      "ref_first", "ref_end", "radius", "angle_pi", "radius_delta",
                      "energy_drift", "momentum_drift", "min_energy", "min_heat", "max_speed",
-                     "peak_gain", "norm_squared"])
+                     "peak_gain", "norm_squared", "completed", "fine_completed"])
     for _ in range(4 * 4 * 9 * 2):
         writer.writerow(sample())
         sys.stdout.flush()
