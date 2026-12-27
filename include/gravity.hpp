@@ -101,8 +101,21 @@ struct CicStencil {
     }
 
     std::array<double, 3> gather(auto const &sample) const {
+        return accumulate<false>(sample);
+    }
+
+private:
+    friend class Solver;
+
+    template <bool fullSupport>
+    std::array<double, 3> accumulate(auto const &sample) const {
         std::array<double, 3> result{};
         visit([&](int i, int j, int k, double w) {
+            // A zero-weight neighbor can have an unrepresentable force.
+            if constexpr (!fullSupport) {
+                if (w == 0.)
+                    return;
+            }
             auto const g = sample(i, j, k);
             for (int d = 0; d < 3; ++d) {
                 result[d] += w * g[d];

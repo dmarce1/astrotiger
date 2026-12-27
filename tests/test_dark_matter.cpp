@@ -46,6 +46,28 @@ TEST(DarkMatter, PeriodicCornersAndCellCentersAddMassToExistingGas) {
     EXPECT_THROW(particles.deposit(density, 8), std::invalid_argument);
 }
 
+TEST(DarkMatter, GatherSamplesOnlyNonzeroCorners) {
+    using dark_matter::Vector;
+    dark_matter::detail::Cloud const cloud(8, 4.);
+    for (int mask = 0; mask < 8; ++mask) {
+        Vector position{3.75, .25, .25};
+        int count = 1;
+        for (int d = 0; d < 3; ++d) {
+            if (mask & (1 << d)) {
+                position[d] += .125;
+                count *= 2;
+            }
+        }
+        int calls = 0;
+        auto const force = cloud.stencil(position).gather([&](int, int, int) {
+            ++calls;
+            return Vector{1., 2., 3.};
+        });
+        EXPECT_EQ(calls, count);
+        EXPECT_EQ(force, (Vector{1., 2., 3.}));
+    }
+}
+
 TEST(DarkMatter, InvalidSourcesAreRejected) {
     std::array bodies{Particle{{0, 0, 0}, {}, 0}};
     EXPECT_THROW(Particles(bodies, 1), std::invalid_argument);
@@ -331,6 +353,52 @@ TEST(DarkMatter, ClosePairOffAxisHasNoTransverseSelfImpulse) {
     for (int d = 0; d < 3; ++d) {
         EXPECT_NEAR(3 * p[d], -bodies[1].momentum[d], 1.e-13 * scale);
     }
+}
+
+TEST(DarkMatter, EndpointMatchesSeparateBalanceAndKick) {
+    constexpr int n = 8, capacity = n * n * n / 3;
+    auto const compare = [&](int count, gravity::Method method, int order) {
+        SCOPED_TRACE(::testing::Message() << count << " particles, order " << order);
+        std::vector<Particle> expected(count);
+        for (int i = 0; i < count; ++i) {
+            expected[i] = {{(i % 8 + .5) / n, (i * 13 % 71) / 71., (i * 23 % 49) / 49.},
+                {.01, -.02, .03}, (1. + i % 3) / count};
+        }
+        auto bodies = expected;
+        Evolution run(bodies, n, 1., 1., order, method);
+        Particles reference(expected, 1.);
+        gravity::Solver field(n, 1., {.boundary = gravity::Boundary::periodic,
+            .order = order, .gravitationalConstant = 1., .tolerance = 1.e-11, .method = method});
+        auto const sync = [&](double kick) {
+            auto density = field.scalarSource();
+            std::fill(density.begin(), density.end(), 0.);
+            reference.deposit(density, n);
+            auto const result = field.solve(density);
+            reference.balance(field);
+            reference.finishKick(field, kick);
+            EXPECT_EQ(bodies, expected);
+            EXPECT_EQ(run.residual(), result.final.relativeResidual);
+            EXPECT_EQ(run.potentialEnergy(), reference.potentialEnergy(field));
+        };
+        sync(0.);
+        cosmology::ScaleFactor const model{.initial = .6, .hubbleConstant = .7};
+        auto state = model.at(0.);
+        for (int step = 0; step < 3; ++step) {
+            auto const interval = model.step(state, 1., reference.stepLimit(1., state.a));
+            double const first = model.advance(state, .5 * interval.physical).conformal;
+            reference.kickDrift(field, first, interval.supercomoving);
+            ASSERT_EQ(run.advance(model, state, 1.), interval.physical);
+            EXPECT_EQ(state.a, interval.end.a);
+            EXPECT_EQ(state.adot, interval.end.adot);
+            sync(interval.conformal - first);
+        }
+    };
+    for (int count : {capacity - 1, capacity, capacity + 1, 3 * capacity})
+        compare(count, gravity::Method::multigrid, 2);
+    compare(capacity + 1, gravity::Method::fmm, 4);
+#ifdef OCTOII_GRAVITY_FFTW
+    compare(capacity + 1, gravity::Method::fft, 6);
+#endif
 }
 
 TEST(DarkMatter, LeapfrogIsSecondOrderInAnExpandingUniverse) {

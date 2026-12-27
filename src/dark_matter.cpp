@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <span>
 #include <stdexcept>
@@ -27,7 +28,22 @@ gravity::KickCorrection Particles::balance(
     return correction_;
 }
 
+void Particles::balanceAndKick(gravity::Solver &field, double kick) {
+    // The scalar solve has consumed the RHS. Interpolation reads only phi.
+    // Keep as many raw forces as fit until the correction is known. No
+    // intervening callback can change the externally owned particles here.
+    auto const forces = field.scalarSource();
+    detail::Cloud const cloud(width_, length_, field);
+    correction_ = detail::balance(particles_, cloud, field, {}, forces);
+    finishKickFrom(field, kick, forces);
+}
+
 void Particles::finishKick(gravity::Solver const &field, double kick) {
+    finishKickFrom(field, kick, {});
+}
+
+void Particles::finishKickFrom(
+    gravity::Solver const &field, double kick, std::span<double const> forces) {
     if (!std::isfinite(kick)) {
         throw std::invalid_argument("Nonfinite dark matter kick");
     }
@@ -35,8 +51,14 @@ void Particles::finishKick(gravity::Solver const &field, double kick) {
     maxSpeed_ = -1;
     double maxSpeed = 0, maxForce = 0;
     for (auto &particle : particles_) {
-        auto const g = correction_.apply(
-            particle.position, cloud.acceleration(field, particle.position));
+        Vector raw;
+        if (forces.size() >= raw.size()) {
+            std::copy_n(forces.begin(), raw.size(), raw.begin());
+            forces = forces.subspan(raw.size());
+        } else {
+            raw = cloud.acceleration(field, particle.position);
+        }
+        auto const g = correction_.apply(particle.position, raw);
         detail::finishKick(particle, g, kick, maxSpeed, maxForce);
     }
     maxSpeed_ = maxSpeed;
@@ -87,8 +109,7 @@ void Evolution::solve(double kick) {
     std::fill(density.begin(), density.end(), 0.);
     particles_.deposit(density, width_);
     residual_ = field_.solve(density).final.relativeResidual;
-    particles_.balance(field_);
-    particles_.finishKick(field_, kick);
+    particles_.balanceAndKick(field_, kick);
 }
 
 double Evolution::advance(
