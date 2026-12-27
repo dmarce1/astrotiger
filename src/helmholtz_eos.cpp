@@ -74,16 +74,16 @@ namespace {
         Thermal gas{};
         if (h.localSaha || !h.sahaMixture.empty()) {
             SahaState state;
-            auto const mixture = h.localSaha ? SahaMixture(plasma) : SahaMixture(h);
+            auto const mixture = h.localSaha ? SahaMixture(plasma, h.sahaH2) : SahaMixture(h);
             if (invertSaha(table, mixture, density, target, variable, t, state)) {
                 gas = {state.pressure.value / pressureUnit, std::sqrt(state.soundSquared) / h.velocityUnit,
-                    state.energy.value / energyUnit, t, mixture.abar / (1 + state.freeCharge)};
+                    state.energy.value / energyUnit, t, state.molecularWeight, state.h2Fraction};
             }
         } else if (solve(table, density, target, variable, t, result, plasma) &&
             validate(result, Component::total) == Status::success) {
             gas = {result.total.pressure.value / pressureUnit,
                 result.response.newtonian_sound_speed / h.velocityUnit,
-                result.total.energy.value / energyUnit, t, plasma.molecularWeight()};
+                result.total.energy.value / energyUnit, t, plasma.molecularWeight(), 0};
         }
         if (!(gas.pressure > 0 && gas.sound > 0 && gas.energy > 0 && std::isfinite(gas.pressure) &&
                 std::isfinite(gas.sound) && std::isfinite(gas.energy))) {
@@ -100,6 +100,7 @@ Thermal fromEnergy(double rho, double energy, chemistry::Plasma<double> plasma) 
     // Reuse an exact match only, including composition and both unit scales.
     struct Last {
         double rho, energy, abar, zbar, densityUnit, velocityUnit;
+        bool sahaH2;
         Thermal gas;
     };
     thread_local Last last{};
@@ -114,7 +115,7 @@ Thermal fromEnergy(double rho, double energy, chemistry::Plasma<double> plasma) 
         plasma.elements = {};
     if (rho != last.rho || energy != last.energy || plasma.abar != last.abar || plasma.zbar != last.zbar ||
         h.densityUnit != last.densityUnit || h.velocityUnit != last.velocityUnit ||
-        mixture != h.sahaMixture || !std::ranges::equal(elements, plasma.elements)) {
+        h.sahaH2 != last.sahaH2 || mixture != h.sahaMixture || !std::ranges::equal(elements, plasma.elements)) {
         if (h.localSaha)
             elements.assign(plasma.elements.begin(), plasma.elements.end());
         else if (!elements.empty())
@@ -122,7 +123,7 @@ Thermal fromEnergy(double rho, double energy, chemistry::Plasma<double> plasma) 
         if (mixture != h.sahaMixture) {
             mixture = h.sahaMixture;
         }
-        last = {rho, energy, plasma.abar, plasma.zbar, h.densityUnit, h.velocityUnit,
+        last = {rho, energy, plasma.abar, plasma.zbar, h.densityUnit, h.velocityUnit, h.sahaH2,
             invert(rho, energy, helmholtz::Variable::energy, plasma)};
     }
     return last.gas;
