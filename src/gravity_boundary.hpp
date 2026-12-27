@@ -10,7 +10,7 @@
 
 namespace gravity::detail {
 
-// Padded cell centers 1..n, plus one or two ghost layers. Faces use
+// Padded cell centers, with 1 to 3 ghost layers per face. Faces use
 // cyclic axes (normal, row, column), e.g. (y,z,x) for a y face.
 struct Mesh {
     int n, layers, pitch;
@@ -47,7 +47,7 @@ struct Fmm {
     virtual ~Fmm() = default;
     virtual void solve(Mesh &mesh, std::span<double const> density) = 0;
 };
-std::unique_ptr<Fmm> makeFmm(int n, int dimensions, bool periodic);
+std::unique_ptr<Fmm> makeFmm(int n, int dimensions, bool periodic, FmmOptions tune);
 
 // Fold the scaled density moments once. Each field differentiates the same
 // truncated exterior potential with respect to physical target coordinates.
