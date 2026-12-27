@@ -268,6 +268,9 @@ ctest --test-dir build -R Volume --output-on-failure
 | `radiation_front` | 256 | 1 | 0.15 | Final CSV profile |
 | `marshak`, `marshak_m2`, `marshak_m3`, `marshak_m4` | 256 | 1 | 1 | Final CSV including material energy |
 | [OctoTiger M1, M2 and M3 suite](benchmark/radiation_campaign.md) | Various | 1 | By problem | Gaussian diffusion, streaming wave and front, thermal and equilibrium spheres, shocks and radiating blast |
+| [`gaussian_pulse_pN`](#linear-pn-radiation) | 256 | 3 | 0.2 | Legendre DG scattering, replace N with a positive integer |
+| [`radiation_pN`](#linear-pn-radiation) | 64 | 3 | 0.05 | Gray slab exchange with moving material |
+| [`gaussian_pulse_3d_pN`](#linear-pn-radiation) | 16 | 1 | 0.2 | Full spherical harmonics in a periodic cube |
 | `gaussian_pulse` (also `gaussian`) | 256 | 3 | 0.2 | Final CSV profile with exact P1 cell averages |
 | `gaussian_pulse_m1` | 256 | 3 | 0.2 | Final CSV profile with P1 comparison |
 | `gaussian_pulse_m2` | 256 | 3 | 0.2 | Final CSV including Pxx and P1 comparison |
@@ -1511,6 +1514,78 @@ absolute L2 differences of cell averages at radiation time t/R. For M1 through M
 also include the effect of changing closure. The M1 pulse uses the
 [whole-cell M1 limiter](#whole-cell-m1-realizability). The linear P1
 reference retains its original transport scheme.
+
+## Linear PN radiation
+
+Select angular degree at runtime. For example, the following runs use third-order
+DG with four Legendre moments, fourth-order DG with six moments, and first-order
+finite volumes with 25 spherical harmonics, respectively.
+
+```sh
+./build/astrotiger --run.problem=gaussian_pulse_p3 --grid.order=3 --grid.cellsPerAxis=128
+./build/astrotiger --run.problem=radiation_p5 --grid.order=4 --radiation.clightRsla=2
+./build/astrotiger --run.problem=gaussian_pulse_3d_p4 --grid.cellsPerAxis=16
+```
+
+The [slab kernel](include/pn_slab.hpp) stores integrals $u_l$ against Legendre
+polynomials, with $u_0=E$ and $u_1=F_x/c$. It closes the system with $u_{N+1}=0$.
+In light-speed units the flux is
+$[l u_{l-1}+(l+1)u_{l+1}]/(2l+1)$, omitting the first term at $l=0$.
+This gives a tridiagonal volume flux and exact characteristic upwinding
+at the roots of the Legendre polynomial of degree $N+1$.
+See [Seibold and Frank, Eq. 4](https://arxiv.org/pdf/1211.2205#page=3)
+and [Hauck and McClarren, p. 7](https://www.math.umd.edu/~tadmor/ki_net/pubs/files/FRG-2009-Hauck-Cory.ppn2.pdf#page=7).
+An even $N$ gives one zero-speed characteristic, which contributes zero flux.
+The interface implementation stores only the positive half of the angular rule.
+The linear expansion can produce negative intensities. No clipping or positivity
+filter is applied.
+
+On the [periodic slab grid](include/pn_dg.hpp), `grid.order` sets both the DG
+and IMEX Runge–Kutta orders from 1 through 4. The angular degree $N$ is
+independent of that choice. The pulse uses the
+same stationary scattering, reduced light speed and telegraph comparison as
+the Gaussian runs above. Only P1 solves the telegraph equation exactly.
+The [gray material update](src/pn_exchange.cpp) projects the moving gray
+collision operator of [Jiang, Eqs. 2–8](https://arxiv.org/pdf/2102.02212#page=3)
+onto the same Legendre basis. At fixed velocity a tridiagonal factorization
+serves two right-hand sides. The scalar thermal solve and an iteration on
+gas velocity close the local implicit stage. For $R=c/\hat c$ the gas
+increments are $-R$ times the radiation energy exchange and $-R/c$ times
+the exchange of $u_1$. This radiation subcycle uses a Newtonian ideal gas,
+longitudinal flow, one gray group and fixed density, with no gas transport.
+The slab CSV reports raw axial moments as in the M series, followed by
+`moment5`, `moment6`, etc. when present, and the reference or gas fields.
+
+The [Cartesian kernel](include/pn_cartesian.hpp) stores all $(N+1)^2$ real
+harmonics, using sparse multiplication by each direction cosine as in
+[Seibold and Frank, Section 3](https://arxiv.org/pdf/1211.2205#page=4).
+It uses periodic Rusanov fluxes and implicit stationary isotropic scattering.
+The cube uses the plane-parallel Gaussian initial cell averages from the
+Cartesian M series. Output is `x,y,z,E,Fx,Fy,Fz` followed by normalized
+real harmonic coefficients `Y4`, `Y5`, etc. ordered by $l(l+1)+m$.
+Here positive $m$ is cosine, negative $m$ is sine, and the angular
+measure is $d\Omega/(4\pi)$. The CPU kernel accepts arbitrary rectangular
+shapes. The example driver uses a cube up to 128 cells across.
+
+In the [MrCharlie slab refinement](benchmark/results/pn_fourier_mrcharlie.txt),
+the fourth-order runs measured 4.057, 3.930, 4.070 and 3.933 for P1 through P4
+and 3.931 for P7. These rates use all retained Legendre moments against an
+independent matrix-exponential reference on 32 and 64 cells. A separate
+[endpoint ADER study](benchmark/implicit_ader/README.md) uses the same angular
+kernel to test stiff time integration.
+
+The solver accepts any positive angular degree that fits in memory and
+for which the angular quadrature converges. These are CPU solvers for
+periodic grids. The Cartesian solver currently supports stationary
+scattering only. Moving gray material exchange is available in the slab.
+
+With `BUILD_TESTING=ON`, run the angular flux, Fourier refinement, directional
+source, reduced-light-speed profile and endpoint predictor checks with
+
+```sh
+cmake --build build --target astrotiger pn_slab_tests pn_exchange_tests pn_cartesian_tests implicit_ader_study
+ctest --test-dir build --output-on-failure -R '^(Pn\.|Ader\.ImplicitEndpoint|AmrDistributed\.HpxOnly|Problems\.(List$|GaussianP|RadiationP|CartesianP|InvalidPn|Profiles$|GaussianM|RadiationM))'
+```
 
 ## Patch-based AMR
 

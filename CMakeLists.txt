@@ -98,6 +98,10 @@ set(astrotiger_src
   src/gravity_run.cpp
   src/dark_matter_run.cpp
   src/radiation_run.cpp
+  src/pn_run.cpp
+  src/pn_slab.cpp
+  src/pn_exchange.cpp
+  src/pn_cartesian.cpp
   src/ensman.cpp
   src/literature_hydro.cpp
   src/literature_gravity.cpp
@@ -172,6 +176,10 @@ set(astrotiger_header
    include/m3_exchange.hpp
    include/m3_state.hpp
    include/m3_transport.hpp
+   include/pn_slab.hpp
+   include/pn_exchange.hpp
+   include/pn_cartesian.hpp
+   include/pn_dg.hpp
    include/m4_closure.hpp
    include/m4_exchange.hpp
    include/m4_state.hpp
@@ -864,6 +872,29 @@ if(BUILD_TESTING)
   problem_test(InvalidCampaign --run.problem=subcritical_shock_m2 --grid.order=2)
   set_tests_properties(Problems.InvalidCampaign PROPERTIES WILL_FAIL TRUE)
   problem_test(Front --run.problem=radiation-front)
+  foreach(degree 1 2 3 4 7)
+    problem_test(GaussianP${degree} --run.problem=gaussian_pulse_p${degree}
+      --grid.cellsPerAxis=32 --run.finalTime=0.02)
+    problem_test(RadiationP${degree} --run.problem=radiation_p${degree}
+      --radiation.clightRsla=2 --grid.cellsPerAxis=16 --run.finalTime=0.02)
+    problem_test(CartesianP${degree} --run.problem=gaussian_pulse_3d_p${degree}
+      --grid.cellsPerAxis=6 --run.finalTime=0.06)
+  endforeach()
+  problem_test(InvalidPn --run.problem=radiation_p0)
+  problem_test(InvalidPnSuffix --run.problem=radiation_p2_p4)
+  set_tests_properties(Problems.InvalidPn Problems.InvalidPnSuffix PROPERTIES WILL_FAIL TRUE)
+  foreach(kind slab exchange cartesian)
+    add_executable(pn_${kind}_tests tests/test_pn_${kind}.cpp src/pn_${kind}.cpp)
+    target_link_libraries(pn_${kind}_tests PRIVATE dg_transforms)
+    add_test(NAME Pn.${kind} COMMAND pn_${kind}_tests)
+  endforeach()
+  target_sources(pn_slab_tests PRIVATE src/pn_exchange.cpp src/constants.cpp)
+  target_sources(pn_exchange_tests PRIVATE src/constants.cpp)
+  add_executable(implicit_ader_study benchmark/implicit_ader/study.cpp src/gaussian_pulse.cpp
+    src/pn_slab.cpp)
+  target_link_libraries(implicit_ader_study PRIVATE dg_transforms)
+  add_test(NAME Ader.ImplicitEndpoint COMMAND implicit_ader_study)
+
   problem_test(GaussianM1 --run.problem=gaussian_pulse_m1 --run.finalTime=1)
   problem_test(GaussianM2 --run.problem=gaussian_pulse_m2 --radiation.clightRsla=2
     --run.finalTime=0.02)
