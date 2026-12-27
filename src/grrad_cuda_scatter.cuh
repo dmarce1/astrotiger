@@ -10,6 +10,7 @@
 
 #include <cuda_runtime.h>
 
+#include "compton_deposition.hpp"
 #include "grrad_cuda_kinetics.hpp"
 #include "grrad_device.cuh"
 
@@ -113,25 +114,7 @@ struct Azimuth {
         if (!positive(energy) || !nonnegative(value)) {
             return false;
         }
-        while (receiver < m.n && m.bands[receiver].photon < energy) {
-            ++receiver;
-        }
-        if (receiver == 0) {
-            row[0] += value;
-        } else if (receiver == m.n) {
-            row[std::size_t(receiver - 1) * slots] += value;
-        } else {
-            double const lo = m.bands[receiver - 1].photon;
-            double const width = m.bands[receiver].photon - lo;
-            // Elastic forward events land on the upper representative.
-            // (weight * width) / width can round above weight, leaving
-            // a negative contribution in the lower bin. Bound the split
-            // before forming its conservative complement.
-            double const fraction = fmax(0., energy - lo) / width;
-            double const up = value * fmin(1., fraction);
-            row[std::size_t(receiver - 1) * slots] += value - up;
-            row[std::size_t(receiver) * slots] += up;
-        }
+        radiation::angular::depositPhoton(row, slots, m.bands, m.n, energy, value, receiver);
         return true;
     }
 };

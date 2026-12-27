@@ -168,32 +168,22 @@ __device__ inline bool recoverMaterial(Model const &m, Zone &a) {
     a.theta = a.temperature / m.rest;
     double const t = a.temperature;
     a.bb = (m.aR / a.unit) * t * t * t * t;
-    return speed2 < 1 && t > 0 && a.theta > 0 && isfinite(a.theta) &&
-        a.bb > 0 && isfinite(a.bb) && isfinite(a.w);
+    if (!(speed2 < 1 && t > 0 && a.theta > 0 && isfinite(a.theta) &&
+            a.bb > 0 && isfinite(a.bb) && isfinite(a.w))) {
+        return false;
+    }
+    a.logBB = log(a.bb);
+    return true;
 }
 
 // Same secant and physical backtracking as angular::exchange. The caller
-// supplies the normalized lab radiation change in order (E, Fx, Fy, Fz).
-// Return +1 on acceptance, 0 for another iterate and -1 on failure.
+// has applied the mass and radiation changes in the CPU solver's order.
 __device__ inline int updateMaterial(Model const &m, Zone &a, int it, bool done,
-    double const *delta) {
+    double (&next)[5], material::Mixture candidate) {
     if (a.dt == 0) {
         return 1;
     }
-    for (int i = 0; i < m.bins; ++i) {
-        if (!(a.trial[i] >= 0 && isfinite(a.trial[i]))) {
-            return -1;
-        }
-    }
-    auto candidate = material::mixture(m, a.trial);
     double const mass = candidate.mass;
-    double next[5];
-    for (int i = 0; i < 3; ++i) {
-        next[i] = a.initialGas[i] - delta[i + 1];
-    }
-    next[3] = 1 + mass;
-    next[4] = a.initialGas[4] - (mass - a.initialMass) - delta[0];
-
     material::Cone current;
     if (!current.load(a.gas)) {
         return -1;

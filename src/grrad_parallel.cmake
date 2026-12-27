@@ -17,6 +17,7 @@ if(OCTOII_CUDA)
 endif()
 
 if(BUILD_TESTING)
+  target_sources(grrad_tests PRIVATE tests/test_grrad_deposition.cpp)
   add_test(NAME Problems.GrRadOutput COMMAND ${CMAKE_COMMAND}
     -DPROGRAM=$<TARGET_FILE:octoII> -P ${PROJECT_SOURCE_DIR}/tests/grrad_output.cmake)
   add_library(grrad_collision_checks STATIC src/multigroup.cpp src/planck.cpp src/constants.cpp
@@ -42,10 +43,12 @@ if(BUILD_TESTING)
       set_tests_properties(GrRadParallel.DistributedCuda PROPERTIES RESOURCE_LOCK gpu
         PROCESSORS 2 TIMEOUT 300 SKIP_RETURN_CODE 77 ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=1")
     endif()
-    add_executable(grrad_cuda_tests tests/test_grrad_cuda_moments.cpp
+    add_library(grrad_deposition_device STATIC tests/grrad_deposition.cu)
+    set_target_properties(grrad_deposition_device PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+    add_executable(grrad_cuda_tests tests/test_grrad_cuda_moments.cpp tests/test_grrad_deposition.cpp
       tests/test_grrad_cuda_exchange.cpp tests/test_grrad_cuda_packets.cpp
       tests/test_grrad_cuda_pairs.cpp tests/test_grrad_cuda_implicit.cpp)
-    target_link_libraries(grrad_cuda_tests PRIVATE grrad_collision_checks GTest::gtest_main)
+    target_link_libraries(grrad_cuda_tests PRIVATE grrad_collision_checks grrad_deposition_device GTest::gtest_main)
     gtest_discover_tests(grrad_cuda_tests PROPERTIES RESOURCE_LOCK gpu)
   endif()
 endif()
