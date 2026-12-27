@@ -8,6 +8,10 @@ radiation driver uses IMEX Runge–Kutta. This study assumes a linear physical
 and numerical flux so that the flux of the time average equals the average
 flux.
 
+See the [matched ADER versus IMEX RK stiffness study](stiffness/README.md)
+for P1 through P4 accuracy, fully discrete stability, the growing
+second-order P4 slope and paired single-core timings.
+
 ## MrCharlie comparison
 
 GCC 13.3, Release, revision `5ceb41b`. The [endpoint measurements](mrcharlie_endpoint.txt)

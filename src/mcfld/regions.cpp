@@ -133,7 +133,7 @@ EnergyDensity comovingRadiationAverage(Grid const& grid, size_t cell) {
 Position cellLower(Grid const& grid, size_t cell) {
     Position result = grid.center(cell);
     for (size_t axis = 0; axis < 3; ++axis) {
-        result[axis] -= 0.5 * grid.h[axis];
+        result[axis] -= 0.5 * grid.spacing(cell)[axis];
     }
     return result;
 }

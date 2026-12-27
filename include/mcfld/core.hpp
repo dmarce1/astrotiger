@@ -5,11 +5,15 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "mcfld/cut_cell.hpp"
 #include "mcfld/material.hpp"
+#include "mcfld/mesh.hpp"
 #include "mcfld/physical_constants.hpp"
 
 namespace mcfld {
@@ -43,6 +47,10 @@ struct Config {
     uint64_t seed = 42;
     Boundary boundary = Boundary::reflecting;
     RadiationMode mode = RadiationMode::hybrid;
+    bool cuda = false;
+    int amrLevels = 0;
+    double amrThreshold = 0.08;
+    size_t maxCells = 524288;
     bool subcellInterface = false;    // Reconstruct planar diffusion/MC regions inside cells.
     double subcellMinStreamingFraction =
         0.0;    // Explicit geometric regularization; zero retains exact cuts.
@@ -93,7 +101,30 @@ struct Grid {
     std::vector<ExtinctionPolynomial> absorptionExtinction, scatteringExtinction;
     std::vector<unsigned char> diffusion;
 
-    explicit Grid(Config const& config);
+    // h and volume always refer to the base lattice. Mesh topology is
+    // immutable and shared across hydro stages and transport replays.
+    std::shared_ptr<LeafMesh const> mesh;
+    explicit Grid(Config const& config, std::shared_ptr<LeafMesh const> topology = {});
+    int level(size_t cell) const {
+        return mesh ? mesh->leaves[cell].level : 0;
+    }
+    Position spacing(size_t cell) const {
+        if (!mesh)
+            return h;
+        auto const width = h[0] / double(1u << level(cell));
+        return {width, width, width};
+    }
+    Volume cellVolume(size_t cell) const {
+        return mesh ? volume / double(1u << (3 * level(cell))) : volume;
+    }
+    std::span<int const> adjacent(size_t cell, int axis, int side) const {
+        if (!mesh)
+            throw std::logic_error("Use neighbor for uniform MCFLD grids");
+        return mesh->adjacent(cell, axis, side);
+    }
+    int across(size_t cell, int axis, int side, Position const& point) const;
+    bool wraps(size_t cell, int axis, int side) const;
+    Boundary boundary;
     size_t size() const {
         return gas.size();
     }
@@ -160,6 +191,9 @@ public:
     }
     void initialize(Grid& grid, Diagnostics* diagnostics = nullptr);
     void step(Grid& grid, Time dt, Diagnostics& diagnostics);
+    // Call between completed timesteps. A failed transfer leaves both
+    // fields and the packet census at their old resolution.
+    bool regrid(Grid& grid, Diagnostics& diagnostics);
     std::vector<Packet> const& packets() const {
         return packets_;
     }
@@ -174,6 +208,7 @@ private:
     std::vector<VelocityVector>
         frameVelocity_;    // Frozen per replay; midpoint-iterated when gas evolves.
     uint64_t step_ = 0;
+    void updateSource(Grid const& grid);
     void checkGrid(Grid const& grid) const;
     void checkBatch(std::vector<Packet> const& packets) const;
     void classify(Grid& grid, Diagnostics* diagnostics = nullptr);
@@ -216,6 +251,7 @@ bool usesMaterialOpacity(Config const& config);
 // Refresh cached mass opacities from the current conserved material state.
 void updateMaterialOpacity(Grid& grid, Config const& config);
 void initializeProblem(Grid& grid, Config const& config);
+std::shared_ptr<LeafMesh const> adaptMesh(Grid const& grid, Config const& config, bool initial);
 Energy totalEnergy(Grid const& grid);
 void validateState(Grid const& grid, Config const& config);
 

@@ -175,8 +175,10 @@ State evaluate(State const &u, Gradient const &du, Parameters const &p) {
             r[logPhi] += u[beta + i] * u[P + i];
             if (shift) {
                 r[beta + i] = p.f * u[driver + i];
-                for (int k = 0; k < 3; ++k) {
-                    r[beta + i] += u[beta + k] * u[B(k, i)];
+                if (p.advectShift) {
+                    for (int k = 0; k < 3; ++k) {
+                        r[beta + i] += u[beta + k] * u[B(k, i)];
+                    }
                 }
             }
             for (int j = i; j < 3; ++j) {
@@ -274,7 +276,8 @@ State evaluate(State const &u, Gradient const &du, Parameters const &p) {
         }
         r[gammaHat + i] = advect(gammaHat + i) + rate;
         if (shift) {
-            r[driver + i] = advect(driver + i) + rate;
+            // The simplified driver uses the entire GammaHat time derivative.
+            r[driver + i] = p.advectShift ? advect(driver + i) + rate : r[gammaHat + i];
             if constexpr (full) {
                 r[driver + i] -= p.eta * u[driver + i];
             }
@@ -296,7 +299,12 @@ State evaluate(State const &u, Gradient const &du, Parameters const &p) {
                 r[P + k] += u[B(k, l)] * u[P + l];
             }
         }
-        if (shift) {
+        if (shift && !p.advectShift) {
+            // Sec. IV.D: d_t beta^i = f b^i, so d_t B_k^i = f d_k b^i.
+            for (int i = 0; i < 3; ++i) {
+                r[B(k, i)] = p.f * du[k][driver + i];
+            }
+        } else if (shift) {
             Vector curl{};
             for (int j = 0; j < 3; ++j) {
                 curl[j] = du[k][P + j] - du[j][P + k];
@@ -469,10 +477,11 @@ double maxSpeed(State const &u, int axis, Parameters const &p) {
     return std::abs(u[beta + axis]) + std::sqrt(Metric(u).inv[axis][axis]) * speed;
 }
 
-Fluctuations fluctuations(State const &left, State const &right, int axis, Parameters const &p) {
+Fluctuations fluctuations(State const &left, State const &right, int axis, Parameters const &p,
+    Viscosity viscosity) {
     checkAxis(axis);
     // Eqs. (35)-(40), midpoint quadrature on a straight path. The principal
-    // matrices depend only on the first 11 fields, which have zero viscosity.
+    // matrices depend only on the first 11 fields, with zero principal columns.
     State midpoint{}, jump{};
     for (int i = 0; i < firstPde; ++i) {
         midpoint[i] = 0.5 * (left[i] + right[i]);
@@ -483,6 +492,13 @@ Fluctuations fluctuations(State const &left, State const &right, int axis, Param
     auto const product = normalProduct(midpoint, jump, axis, p);
     double const speed = std::max(maxSpeed(left, axis, p), maxSpeed(right, axis, p));
     Fluctuations result{};
+    if (viscosity == Viscosity::rusanov) {
+        // Eq. (37) diffuses the 11 local fields too, unlike Eq. (40).
+        for (int i = 0; i < firstPde; ++i) {
+            result.right[i] = 0.5 * speed * (right[i] - left[i]);
+            result.left[i] = -result.right[i];
+        }
+    }
     for (std::size_t i = firstPde; i < jump.size(); ++i) {
         if (p.frozenShift && ((i >= driver && i < A) || (i >= B(0, 0) && i < D(0, 0, 0)))) {
             continue;
