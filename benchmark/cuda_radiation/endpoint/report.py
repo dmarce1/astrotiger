@@ -4,11 +4,12 @@ from statistics import median
 import sys
 
 root = Path(sys.argv[1])
+candidate = sys.argv[2] if len(sys.argv) > 2 else "shuffle"
 data = {}
 with (root / "samples.csv").open("w", newline="") as dest:
     writer = csv.writer(dest, lineterminator="\n")
     first = True
-    for variant in ("original", "shuffle"):
+    for variant in ("original", candidate):
         samples = {}
         rss, wall = [], []
         for path in sorted(root.glob(variant + "-*.csv")):
@@ -27,7 +28,7 @@ with (root / "samples.csv").open("w", newline="") as dest:
         data[variant] = samples
         print(variant, len(wall), "processes median seconds", median(wall), "max KiB", max(rss))
 for key, old in data["original"].items():
-    new = data["shuffle"][key]
+    new = data[candidate][key]
     assert old.keys() == new.keys()
     a, b = median(old.values()), median(new.values())
     ratios = [old[i] / new[i] for i in old]

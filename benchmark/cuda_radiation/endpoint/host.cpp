@@ -14,8 +14,9 @@
 #include "radiation_state.hpp"
 
 namespace astro_cuda {
-void endpointKernel(hydro::Basis<2> const &, RadiationModes<2> const *, RadiationModes<2> *,
-    int, double, int, int, double, double, double);
+constexpr int probeDim = ENDPOINT_DIM;
+void endpointKernel(hydro::Basis<probeDim> const &, RadiationModes<probeDim> const *,
+    RadiationModes<probeDim> *, int, double, int, int, double, double, double);
 }
 
 namespace {
@@ -40,7 +41,9 @@ void run(double depth, int repeats, std::ofstream &dump) {
         return RadiationState<double, D>(u);
     });
     grid.beginStep();
-    std::vector<Cell> input(D == 2 ? count : 0), output(dump.is_open() ? (D == 2 ? 2 : 1) * count : 0);
+    constexpr bool probe = D == ENDPOINT_DIM;
+    std::vector<Cell> input(probe ? count : 0);
+    std::vector<Cell> output(dump.is_open() ? (probe ? 2 : 1) * count : 0);
     auto const pack = [&](auto const &modes, auto &target) {
         for (int i = 0; i < count; ++i)
             for (int f = 0; f <= D; ++f)
@@ -52,12 +55,13 @@ void run(double depth, int repeats, std::ofstream &dump) {
             dump.write(reinterpret_cast<char const *>(output.data()), rows * count * sizeof(Cell));
     };
     astro_cuda::ScopedMode const device(astro_cuda::Mode::gpu);
-    if constexpr (D == 2) {
+    constexpr int launches = D == 3 ? (width == 5 ? 16 : 3) : (width == 16 ? 24 : 4);
+    if constexpr (probe) {
         pack(grid.state(), input);
         double const weight = RK::a(1, 0);
         for (int resident = 0; resident < 2; ++resident) {
             astro_cuda::endpointKernel(astro_cuda::hydro::basis<D>(), input.data(), dump.is_open() ? output.data() : nullptr,
-                width, depth, (width == 16 ? 24 : 4) * repeats, resident, weight,
+                width, depth, launches * repeats, resident, weight,
                 RK::implicitA(1, 1), RK::implicitA(1, 0) - weight);
             save(resident ? 2 : 1);
         }
@@ -74,7 +78,8 @@ void run(double depth, int repeats, std::ofstream &dump) {
     for (bool resident : {false, true}) {
         step(resident);
         double us = 0;
-        int const calls = (resident ? 1 : (width == 16 ? 12 : 4)) * repeats;
+        constexpr int splitCalls = D == 3 && probe ? launches : (width == 16 ? 12 : 4);
+        int const calls = (resident ? 1 : splitCalls) * repeats;
         auto const t = astro_cuda::transfers();
         auto const start = astro_cuda::radiationSteps();
         for (int i = 0; i < calls; ++i) {
@@ -111,10 +116,17 @@ int main(int argc, char **argv) {
     }
     std::puts("scope,mode,D,width,depth,calls,us,h2d,up_bytes,d2h,down_bytes");
     for (double depth : {0., 8.}) {
-        run<2, 16>(depth, 1, dump);
-        run<2, 64>(depth, 1, dump);
-        if (dump.is_open())
+        if constexpr (ENDPOINT_DIM == 3) {
             run<3, 5>(depth, 1, dump);
+            run<3, 16>(depth, 1, dump);
+            if (dump.is_open())
+                run<2, 5>(depth, 1, dump);
+        } else {
+            run<2, 16>(depth, 1, dump);
+            run<2, 64>(depth, 1, dump);
+            if (dump.is_open())
+                run<3, 5>(depth, 1, dump);
+        }
     }
     if (dump.is_open())
         dump.close();
