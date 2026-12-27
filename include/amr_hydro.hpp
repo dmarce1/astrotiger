@@ -15,6 +15,7 @@
 #include "amr_exchange.hpp"
 #include "amr_faces.hpp"
 #include "amr_frame.hpp"
+#include "amr_halo_fields.hpp"
 #include "amr_parallel.hpp"
 #include "cosmology.hpp"
 #include "cuda_hydro_cache.hpp"
@@ -302,7 +303,7 @@ private:
     Options::Grid::Omega omega_;
     cosmology::ScaleFactor scale_;
     std::optional<distributed::Partition<D>> partition_;
-    enum class Trace { state, predictor, rkStart, rkFirst, rkSecond, limitedStart, limited };
+    using Trace = distributed::HydroTrace;
     void exchangeTraces(int start, Trace what,
         distributed::InteriorWork const *during = nullptr);
     template <typename F>

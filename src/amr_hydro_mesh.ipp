@@ -44,78 +44,87 @@ void HydroImpl<I, D, Model>::exchangeTraces(
     if (!partition_) {
         return;
     }
-    constexpr size_t modes = Grid::kFieldCount * Grid::kModeVolume;
-    size_t count = modes;
-    if constexpr (kAder) {
-        if (what == Trace::predictor) {
-            count = Grid::kFieldCount * grids_.front().spaceTime_[0].size();
-        }
-    }
-    bool const increment = what == Trace::rkFirst || what == Trace::rkSecond;
-    // Append only the coefficients needed by the shared Riemann solve to
-    // each existing HPX packet. A waiting parent keeps its two increments.
-    size_t extra = increment ? modes : 0;
+    using distributed::HaloUse;
+    constexpr int spatial = Grid::kModeVolume;
+    constexpr int lower = hasTracer ? spatial : Grid::kLowerModes;
+    constexpr int spacetime = kModeSize<D + 1, order>;
     bool const predictor = what == Trace::predictor;
     bool const first = predictor || what == Trace::limitedStart;
-    bool const trace = first || what == Trace::limited;
-    if (speciesCount_ > 1) {
-        size_t const n = speciesCount_;
-        if (trace)
-            count += n * ((predictor ? kModeSize<D + 1, order> : Grid::kModeVolume) + first);
-        if (increment)
-            extra += n * Grid::kModeVolume;
-        if (what == Trace::limitedStart && start >= 0)
-            extra += n * (Grid::kModeVolume - 1);
-    }
-    auto const visit = [&](Cell c, bool mixed, auto const &transfer) {
+    size_t const n = speciesCount_ > 1 ? speciesCount_ : 0;
+    auto const packet = [&](Cell c, HaloUse use) {
+        return distributed::HydroPacket::select(use, what, region(c.patch).level, start,
+            predictor ? spacetime : spatial, lower);
+    };
+    auto const length = [&](Cell c, HaloUse use) -> size_t {
+        auto const p = packet(c, use);
+        size_t count = Grid::kFieldCount * (p.state + p.history);
+        count += p.energy + p.energyHistory * (predictor ? 2 : 1);
+        if (p.species) count += n * (p.state + first);
+        if (p.speciesHistory) count += n * (spatial - first);
+        return count;
+    };
+    auto const visit = [&](Cell c, HaloUse use, auto const &transfer) {
+        auto const p = packet(c, use);
         auto &grid = grids_[c.patch];
-        auto const send = [&](auto &values) {
-            for (auto &field : values) {
-                for (auto &mode : field) {
-                    transfer(mode[c.index]);
-                }
-            }
+        auto const send = [&](auto &values, int modes) {
+            for (auto &field : values)
+                for (int m = 0; m < modes; ++m)
+                    transfer(field[m][c.index]);
         };
-        if (speciesCount_ > 1 && (trace || (mixed && increment))) {
-            auto& b = grid.species_;
-            auto const plane = [&](auto& values) {
+        int const stage = what == Trace::rkFirst ? 0 : 1;
+        if (n && (p.species || p.speciesHistory)) {
+            auto &b = grid.species_;
+            auto const plane = [&](auto &values) {
                 for (size_t i = c.index; i < values.size(); i += b.cells)
                     transfer(values[i]);
             };
-            auto& field = predictor ? b.increments[0] :
-                increment ? b.increments[what == Trace::rkFirst ? 0 : 1] : b.trial;
+            auto &field = predictor ? b.increments[0] : p.species ? b.trial : b.increments[stage];
             plane(field.density);
             plane(field.higher);
             if (first) {
-                // The original means also anchor extrapolated tracer fractions.
-                // Only mixed RK faces form a polynomial from the old state.
-                auto& initial = b.substep ? b.previous : static_cast<species::Field&>(b);
+                // Original means anchor extrapolated tracer fractions.
+                auto &initial = b.substep ? b.previous : static_cast<species::Field&>(b);
                 plane(initial.density);
-                if (mixed && !predictor && start >= 0)
-                    plane(initial.higher);
+                if (p.speciesHistory) plane(initial.higher);
             }
         }
         if constexpr (kAder) {
-            if (what == Trace::predictor) {
-                send(grid.spaceTime_);
+            if (predictor) {
+                if (p.energyHistory) {
+                    // Only P0 and P2 survive at the waiting parent's midpoint.
+                    using Basis = ader::Basis<D, order, Degree::total>;
+                    constexpr int zero = Basis::average[0];
+                    constexpr int two = Basis::time[Basis::time[zero].higher].higher;
+                    auto &energy = grid.spaceTime_[D + 1];
+                    transfer(energy[zero][c.index]);
+                    transfer(energy[two][c.index]);
+                } else {
+                    send(grid.spaceTime_, p.state);
+                }
                 return;
             }
         }
-        send(grid.np1State_);
+        if (p.energy)
+            transfer(grid.np1State_[D + 1][0][c.index]);
+        else if (p.state)
+            send(grid.np1State_, p.state);
         if constexpr (!kAder) {
-            // The two coarse increments stay resident through the child steps.
-            if (mixed && what == Trace::rkStart && !owns(c.patch)) {
-                for (int f = 0; f < Grid::kFieldCount; ++f) {
-                    for (int m = 0; m < Grid::kModeVolume; ++m) {
-                        grid.nState_[f][m][c.index] = grid.np1State_[f][m][c.index];
-                    }
+            if (p.save && !owns(c.patch)) {
+                if (p.energy) {
+                    grid.nState_[D + 1][0][c.index] = grid.np1State_[D + 1][0][c.index];
+                } else {
+                    for (int f = 0; f < Grid::kFieldCount; ++f)
+                        for (int m = 0; m < p.state; ++m)
+                            grid.nState_[f][m][c.index] = grid.np1State_[f][m][c.index];
                 }
-            } else if (mixed && increment) {
-                send(grid.stageStates_[what == Trace::rkFirst ? 0 : 1]);
             }
+            if (p.history)
+                send(grid.stageStates_[stage], p.history);
+            else if (p.energyHistory)
+                transfer(grid.stageStates_[stage][D + 1][0][c.index]);
         }
     };
-    partition_->halos(start, layout_, count, extra, visit, during);
+    partition_->selectedHalos(length, visit, during);
 }
 
 template <typename I, int D, template <typename, int> class Model>
@@ -125,12 +134,12 @@ void HydroImpl<I, D, Model>::exchangeGravityPotential(std::vector<std::vector<do
     }
     for (size_t p = 0; p < size(); ++p) {
         if (!owns(p)) {
-            phi[p].resize(partition_->ghostCount(p));
+            phi[p].resize(partition_->interfaceCount(p));
         }
     }
     // Reuse the patch trace ordering, including the compact mortar
     // indices. Idle owners participate with an empty exchange.
-    partition_->halos(0, layout_, 1, 0, [&](Cell c, bool, auto const &transfer) {
+    partition_->template halos<distributed::HaloStencil::interfaces>(0, layout_, 1, 0, [&](Cell c, bool, auto const &transfer) {
         transfer(phi[c.patch][c.index]);
     });
 }
@@ -197,7 +206,7 @@ auto HydroImpl<I, D, Model>::planFor(Layout const& layout) const -> Exchange {
             }
         }
     }
-    return Exchange(layout, width_, std::move(index));
+    return Exchange(layout, width_, std::move(index), true, hasTracer);
 }
 
 template <typename I, int D, template <typename, int> class Model>
@@ -276,8 +285,46 @@ void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan,
         if (!owns(p)) {
             Point extent;
             extent.fill(1);
-            extent.back() = std::max(1, partition_->ghostCount(p));
+            // On both backends only the host energy stencil reads
+            // diagonal donors. Device limiter rows stop at the volume prefix.
+            auto const donors = partition_->ghostCount(p);
+            int const volumes = partition_->volumeCount(p);
+            extent.back() = std::max(1, volumes);
             grids_.emplace_back(Region<D>(extent), 1.0 / (width_ << level));
+            auto &remote = grids_.back();
+            // Unowned patches never advance, commit or restore an RK step.
+            if constexpr (kAder) {
+                remote.nState_ = {};
+            } else {
+                remote.stageStates_.back() = {};
+            }
+            if (!volumes) {
+                remote.np1State_ = {};
+                if constexpr (kAder) {
+                    remote.spaceTime_ = {};
+                } else {
+                    remote.nState_ = {};
+                    remote.stageStates_[0] = {};
+                    remote.stageStates_[1] = {};
+                }
+            }
+            if constexpr (hasTracer) {
+                if (donors > volumes) {
+                    remote.np1State_[D + 1][0].resize(donors);
+                    if constexpr (kAder) {
+                        using Basis = ader::Basis<D, order, Degree::total>;
+                        constexpr int zero = Basis::average[0];
+                        constexpr int two = Basis::time[Basis::time[zero].higher].higher;
+                        auto &e = remote.spaceTime_[D + 1];
+                        e[zero].resize(donors);
+                        e[two].resize(donors);
+                    } else {
+                        remote.nState_[D + 1][0].resize(donors);
+                        remote.stageStates_[0][D + 1][0].resize(donors);
+                        remote.stageStates_[1][D + 1][0].resize(donors);
+                    }
+                }
+            }
             if constexpr (D == 3 && hasTracer) {
                 for (int d = 0; d < D; ++d) {
                     grids_.back().motion_.origin[d] = box.lowerBound(d);
@@ -387,7 +434,7 @@ void HydroImpl<I, D, Model>::setSpecies(int count, Mixture const* initial) {
         if (!owns(p)) {
             // Compact donors need only the data used by the shared face.
             // ADER needs no spatial modes of the previous step.
-            size_t const cells = partition_->ghostCount(p);
+            size_t const cells = partition_->interfaceCount(p);
             if (cells && count > 1) {
                 block.resize(count, cells, kAder ? 1 : Grid::kModeVolume);
                 block.remote = true;

@@ -225,14 +225,14 @@ __device__ int coordinate(Cell<3> const &cell, int d, int n) {
 }
 
 __global__ void interpolate(Geometry g, EulerView view, double const *phi, double const *rhs,
-    double *potential, double *acceleration, double *work) {
+    double *potential, double *acceleration, double *work, double inv) {
     int const t = int(index());
     if (t >= view.count) return;
     auto const &cell = view.cells[t];
     int const n = __double2int_rn(1. / cell.h), w = g.width;
     Segment const a(coordinate(cell, 0, n), w), b(coordinate(cell, 1, n), w),
         c(coordinate(cell, 2, n), w);
-    double const inv = 1. / (double(w) * w * w), grad = 0.5 / g.h;
+    double const grad = 0.5 / g.h;
     double value = 0., adjust = 0., force[3]{};
     for (int i = a.lo / n; i * n < a.hi; ++i) {
         for (int j = b.lo / n; j * n < b.hi; ++j) {
@@ -524,7 +524,9 @@ struct EulerField::Impl {
         check(cudaGetLastError(), "CUDA Euler field work");
         if (step) std::swap(phi, old);
         auto const count = blocks(view.count);
-        interpolate<<<count, threads>>>(grid, view, field, rhs, phi.data(), force.data(), work.data());
+        // cells is the full Poisson width cubed, exactly representable for every supported grid.
+        interpolate<<<count, threads>>>(grid, view, field, rhs, phi.data(), force.data(),
+            work.data(), 1. / double(cells));
         check(cudaGetLastError(), "CUDA Euler gravity interpolation");
 
         if (particles) {

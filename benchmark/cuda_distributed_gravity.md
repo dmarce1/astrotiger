@@ -19,3 +19,27 @@ At an adaptive event the complete leaf state is already on the console. Its GPU 
 ## Correctness check
 
 Build `cuda_gravity_hpx` and run `AmrDistributed.CudaGravity` in a CUDA build configured with `ASTROTIGER_AMR_LAUNCHER`. The test needs two HPX localities with visible GPUs. It compares every gas coefficient and particle against a CPU reference, exercises coarsening and refinement with a Poisson resolution change, and checks that all reported Poisson cells took the GPU path. Box angular momentum and center of mass are checked during regrids and in a quiet-boundary subcycle. The quiet case holds CUDA hydro fixed and compares the distributed GPU gravity update with a single-locality CPU field and kicks. The eight general cases use all-CPU reference evolution. Periodic wrapping can change those two box moments during general transport.
+
+## Interpolation arithmetic on MrCharlie
+
+The interpolation weights use integer overlap lengths in all three
+directions. Dividing their product by the cube of the **global** Poisson
+width gives the fractional volume. A slab uses the same width as every
+other owner, even when it owns only one plane. The resident solver already
+knows the full cell count, a power of two at most 2048³. Both paths now
+pass the inverse count as one double per kernel launch, preserving the
+original product order in each cell. The patch adds no buffers or HPX
+traffic. It leaves the paired residual products unfused to preserve exact
+cancellation under the project's strict rounding policy.
+
+On the Quadro P400, two runs of the resident [CFL and cycle
+probe](cuda_euler_cfl/README.md) reproduced all 4,978,352 reference bytes.
+Two HPX localities sharing this GPU over loopback TCP also reproduced the
+control's printed diagnostics in all eight coupled cases and both quiet
+tests. The largest relative energy error was 4.71 × 10⁻¹⁷. The cold mortar
+and split slab checks passed. These results cover a single physical GPU.
+
+The sm_61 interpolation kernel sizes from `cuobjdump -sass`, counting
+instruction slots including padding, fell from 612 to 600 for the resident
+kernel and 804 to 750 for the slab kernel. Neither revised kernel spilled
+registers. These are static counts. No wall time speedup is inferred.

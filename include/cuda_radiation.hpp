@@ -15,6 +15,7 @@ struct RadiationGrid {
     // A reflected octant omits the outer halo on the device. On odd meshes
     // the low face cuts the central cell, so its image is the next cell.
     int mirror = -1;    // -1 periodic, 0 even octant, 1 odd octant
+    bool packedOctant = false;    // compact host pitch for mirrored grids
 };
 
 struct AngularRule {
@@ -47,8 +48,9 @@ public:
 // excluding rejected fits.
 std::size_t radiationSteps() noexcept;
 
-// Input and output point at the first interior cell. For an octant, the host
-// has one halo cell on each side. They may coincide for a resident evolution.
+// Input and output point at the first interior cell. A legacy octant has a
+// one-cell host halo. Set packedOctant for an unpadded mirror. The two
+// pointers may coincide for a resident evolution.
 // A false return leaves output untouched for the CPU's full closure solver.
 bool radiationTransport(int rank, RadiationGrid grid, void const *input, void *output,
     int steps, double courant, double damping, double faceDepth, AngularRule rule);
