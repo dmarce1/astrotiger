@@ -167,6 +167,7 @@ private:
     auto predict(Cell cell, int field, Prediction weights) const;
     Fields padded(int patch, Stage stage) const;
     auto& limiterStorage(int patch, int stage);
+    void computeLimiterSums(int scratch, Stage stage, bool check);
     void limit(int scratch, Stage stage, bool check = true,
         std::span<Moments> budget = {}, bool synchronized = false);
     void restoreMoments(int scratch, std::span<Moments> budget) requires(hasTracer);

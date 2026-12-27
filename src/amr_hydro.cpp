@@ -686,14 +686,19 @@ auto& HydroImpl<I, D, Model>::limiterStorage(int p, int stage) {
 }
 
 template <typename I, int D, template <typename, int> class Model>
-void HydroImpl<I, D, Model>::limit(int scratch, Stage stage, bool check,
-    std::span<Moments> budget, bool synchronized) {
+void HydroImpl<I, D, Model>::computeLimiterSums(int scratch, Stage stage, bool check) {
     onOwners([&](size_t p) {
         if (region(p).level >= stage.firstLevel) {
             grids_[p].limiterSums(
                 limiterStorage(p, scratch), [&] { return padded(p, stage); }, check);
         }
     });
+}
+
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::limit(int scratch, Stage stage, bool check,
+    std::span<Moments> budget, bool synchronized) {
+    computeLimiterSums(scratch, stage, check);
     onOwners([&](size_t p) {
         if (region(p).level >= stage.firstLevel) {
             grids_[p].applySums(limiterStorage(p, scratch),
@@ -1310,10 +1315,8 @@ void HydroImpl<I, D, Model>::attempt(
                             return;
                         }
                     }
-#endif
-                    limit(s, stage, s != 0);
-#ifdef ASTROTIGER_CUDA
                     if (batch) {
+                        limit(s, stage, s != 0);
                         if constexpr (supportsBatch) {
                             if (distributedGpu) {
                                 // Host fallback must also publish the final admissible trace.
@@ -1333,16 +1336,20 @@ void HydroImpl<I, D, Model>::attempt(
                                 [s](Grid &grid) -> Fields & { return grid.stageStates_[s]; },
                                 false, active, s);
                         }
-                    } else
-#endif
-                    {
-                        onOwners([&](size_t p) {
-                            int const level = region(p).level;
-                            if (level >= start) {
-                                grids_[p].stageDerivative(stepSize(level), s);
-                            }
-                        });
+                        return;
                     }
+#endif
+                    // Finish all neighbor reads before changing any patch. Each
+                    // derivative then consumes only its own limited polynomial.
+                    computeLimiterSums(s, stage, s != 0);
+                    onOwners([&](size_t p) {
+                        int const level = region(p).level;
+                        if (level >= start) {
+                            auto &grid = grids_[p];
+                            grid.applySums(limiterStorage(p, s), nullptr, false);
+                            grid.stageDerivative(stepSize(level), s);
+                        }
+                    });
                 });
                 // stageDerivative can further rescale higher modes to make
                 // SRHD quadrature states admissible. Send those final traces
