@@ -83,10 +83,11 @@ def beam_cut(field):
     return np.einsum("i,j,ijk->k", wz[z], wy[y], cells)
 
 
-def compare(root, table, cuts):
+def compare(root, table, cuts, *, cases=CASES, sphere_lines=None):
     with table.open(newline="") as stream:
         rows = list(csv.DictReader(stream))
-    for case, (_, _, end) in CASES.items():
+    for case in cases:
+        end = CASES[case][2]
         matched = {}
         for row in rows:
             if row["problem"].startswith(case + "_3d_m"):
@@ -112,6 +113,14 @@ def compare(root, table, cuts):
                 item[f"gap_{a}_{b}"] = l1(fields[a], fields[b])
             item["source_volume_relative_bias"] = None
             if case == "emitting_sphere":
+                if sphere_lines is not None:
+                    # Retain two short lines, never a view that pins the full volume.
+                    j = n//2
+                    i = np.arange(j, n)
+                    sphere_lines[n] = {
+                        "axis": {k: v[j, j, j:].copy() for k, v in fields.items()},
+                        "diagonal": {k: v[i, i, i] for k, v in fields.items()},
+                    }
                 # Match Setup::initial, including the strict cutoff at r = 1.
                 d = ((np.arange(n)+.5-.5*n)*(4/n))**2
                 count = np.count_nonzero(d[:, None, None]+d[None, :, None]+d < 1)

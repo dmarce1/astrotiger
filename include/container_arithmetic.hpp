@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <type_traits>
 #include <utility>
@@ -118,13 +119,13 @@ namespace container_detail {
 
 // Converting a scalar to the element type first can turn a divisor into zero.
 template <typename T, typename S>
-concept MixedIntegerScale = std::is_integral_v<T> && std::is_arithmetic_v<S> &&
-    !std::is_same_v<T, S>;
+concept MixedScale = std::is_arithmetic_v<T> && std::is_arithmetic_v<S> &&
+    !std::is_same_v<T, S> && (std::is_integral_v<T> || !std::is_same_v<T, decltype(T{} * S{})>);
 
 }    // namespace container_detail
 
 template <typename T, size_t N, typename S>
-    requires container_detail::MixedIntegerScale<T, S>
+    requires container_detail::MixedScale<T, S>
 constexpr auto& operator*=(std::array<T, N>& a, S scale) {
     for (auto& x : a) {
         x *= scale;
@@ -133,7 +134,7 @@ constexpr auto& operator*=(std::array<T, N>& a, S scale) {
 }
 
 template <typename T, size_t N, typename S>
-    requires container_detail::MixedIntegerScale<T, S>
+    requires container_detail::MixedScale<T, S>
 constexpr auto& operator/=(std::array<T, N>& a, S scale) {
     for (auto& x : a) {
         x /= scale;
@@ -142,7 +143,7 @@ constexpr auto& operator/=(std::array<T, N>& a, S scale) {
 }
 
 template <typename T, size_t N, typename S>
-    requires container_detail::MixedIntegerScale<T, S>
+    requires container_detail::MixedScale<T, S>
 constexpr auto operator*(std::array<T, N> const& a, S scale) {
     std::array<decltype(T{} * scale), N> result;
     for (size_t i = 0; i < N; ++i) {
@@ -152,13 +153,13 @@ constexpr auto operator*(std::array<T, N> const& a, S scale) {
 }
 
 template <typename T, size_t N, typename S>
-    requires container_detail::MixedIntegerScale<T, S>
+    requires container_detail::MixedScale<T, S>
 constexpr auto operator*(S scale, std::array<T, N> const& a) {
     return a * scale;
 }
 
 template <typename T, size_t N, typename S>
-    requires container_detail::MixedIntegerScale<T, S>
+    requires container_detail::MixedScale<T, S>
 constexpr auto operator/(std::array<T, N> const& a, S scale) {
     std::array<decltype(T{} / scale), N> result;
     for (size_t i = 0; i < N; ++i) {
@@ -209,15 +210,25 @@ inline constexpr auto dot(T const& a, T const& b) {
     // Promote small integer products, but keep owning storage for
     // vector-valued entries whose product is a lazy expression.
     using Value = typename T::value_type;
-    using Sum = std::conditional_t<std::is_integral_v<Value>, decltype(a[0] * b[0]), Value>;
-    if (a.size() == 0) {
-        return Sum{};
+    if constexpr (std::is_integral_v<Value>) {
+        // Two unsigned 16-bit operands promote to signed int, which cannot
+        // even represent their maximum product. Widen before multiplying.
+        using Sum = std::conditional_t<sizeof(Value) == sizeof(std::uint16_t),
+            std::int64_t, decltype(a[0] * b[0])>;
+        Sum sum = 0;
+        for (size_t d = 0; d < a.size(); ++d)
+            sum += Sum(a[d]) * b[d];
+        return sum;
+    } else {
+        if (a.size() == 0) {
+            return Value{};
+        }
+        Value sum = a[0] * b[0];
+        for (size_t d = 1; d < a.size(); ++d) {
+            sum += a[d] * b[d];
+        }
+        return sum;
     }
-    Sum sum = a[0] * b[0];
-    for (size_t d = 1; d < a.size(); ++d) {
-        sum += a[d] * b[d];
-    }
-    return sum;
 }
 
 namespace container_detail {

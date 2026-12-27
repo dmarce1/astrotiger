@@ -6,12 +6,14 @@
 #include <iostream>
 #include <numbers>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include "gaussian_pulse.hpp"
 #include "imex_runge_kutta.hpp"
 #include "implicit_ader.hpp"
 #include "opacities.hpp"
+#include "pn.hpp"
 #include "quadratic.hpp"
 #include "radiation_problems.hpp"
 
@@ -35,7 +37,7 @@ void checkLocal() {
     using DG = typename Radiation<N>::DG;
     using Cell = typename Radiation<N>::Cell;
     constexpr double dt = 0.05, chi = 5;
-    Radiation<N> const radiation(dt, implicit_ader::LinearDecay<N>(chi * dt));
+    Radiation<N> const radiation(dt, chi * dt);
 
     // A right-moving polynomial tests all CK coefficients, including the
     // factor of two from the reference element and the factorials.
@@ -44,7 +46,7 @@ void checkLocal() {
         u[1][i] = std::pow(DG::nodes[i], N - 1);
         u[0][i] = P1::speed * u[1][i];
     }
-    Radiation<N> const free(dt, implicit_ader::LinearDecay<N>(0));
+    Radiation<N> const free(dt, 0);
     auto const moved = free.endpoint(free.predict(u));
     for (int i = 0; i < N; ++i) {
         double const expected = std::pow(DG::nodes[i] - 2 * dt * P1::speed, N - 1);
@@ -67,15 +69,15 @@ void checkLocal() {
     }
 
     if constexpr (N == 3) {
-        // F=x^2, E=1, x=xi/2. This makes the old transport of F vanish,
-        // while its time coefficients A1=2*dt^2/3 and A2=-z*dt^2/3 do not.
-        // The endpoint shift changes the A1 weight from z/2+z^2/6 to z/3+z^2/6.
+        // F=x^2, E=1, x=xi/2. Solve the order-three backward equations
+        // for the constant, linear and quadratic polynomial coefficients.
         double const z = chi * dt;
         for (int i = 0; i < N; ++i) {
             u[0][i] = 0.25 * sqr(DG::nodes[i]);
         }
         auto const v = radiation.endpoint(radiation.predict(u));
-        double const increment = dt * dt * (1.0 / 3 - z / 9 + (2.0 / 3) * (z / 3 + z * z / 6));
+        double const h = 1 + z / 2 + z * z / 6;
+        double const increment = 2 * dt * dt * (h * h - .5 - z / 3) / (3 * denominator);
         for (int i = 0; i < N; ++i) {
             check(std::abs(v[0][i] - (u[0][i] + increment) / denominator) < 2e-14,
                 "Time-dependent forcing in the endpoint solve");
@@ -95,6 +97,42 @@ void checkLocal() {
             }
         }
     }
+}
+
+// Independent unsplit backward Taylor residual for a nonuniform scalar.
+// This specifically exercises spatial derivatives of the quadratic source.
+template <int N>
+void checkQuadratic() {
+    using DG = typename Reaction<N>::DG;
+    constexpr double courant = .1, z = .3;
+    Reaction<N> const step(courant, z);
+    typename Reaction<N>::Cell u;
+    for (int i = 0; i < N; ++i) {
+        u[0][i] = 1 + .05 * std::sin(2 * DG::nodes[i]);
+    }
+    auto const p = step.predict(u);
+    std::array<typename DG::Volume, N + 1> v;
+    v[0] = p.local[0];
+    auto sum = v[0];
+    typename DG::Volume average{};
+    for (int j = 0; j < N; ++j) {
+        auto const grad = DG::strongDerivative(0, v[j]);
+        for (int i = 0; i < N; ++i) {
+            average[i] += v[j][i] / (j + 1);
+            double square = 0;
+            for (int k = 0; k <= j; ++k) {
+                square += v[k][i] * v[j - k][i];
+            }
+            v[j + 1][i] = (2 * courant * grad[i] + z * square) / (j + 1);
+            sum[i] += v[j + 1][i];
+        }
+    }
+    for (int i = 0; i < N; ++i) {
+        check(std::abs(sum[i] - u[0][i]) < 2.e-13, "Quadratic backward CK residual");
+    }
+    check(std::abs(DG::trace(0, average)[0] - p.left[0]) < 2.e-13 &&
+            std::abs(DG::trace(1, average)[0] - p.right[0]) < 2.e-13,
+        "Quadratic implicit time-averaged traces");
 }
 
 // Same initial F_x = 1 as the affine P1 predictor below. In this invariant
@@ -127,20 +165,21 @@ void transient() {
         u[0][i] = 0.5 * DG::nodes[i];
         u[1][i] = 1;
     }
+    // At extreme depth the mean flux is small. Test the trace directly
+    // to avoid losing it in the subtraction of two O(1) energy values.
+    auto const thick = Radiation<N>(dt, 1.e8).predict(u);
+    check(std::abs(2.e8 * thick.right[0] - 1) < 1.e-12, "Thick affine P1 trace");
     for (double z : {0.01, 0.1, 1., 3., 10., 100.}) {
-        Radiation<N> const step(dt, implicit_ader::LinearDecay<N>(z));
+        Radiation<N> const step(dt, z);
         auto const v = step.endpoint(step.predict(u));
         double const transfer = (1 - DG::mean(v[1])) / dt;
         double const damp = v[0].back() / u[0].back();
-        double polynomial = 1, denominator = 1;
+        double denominator = 1;
         for (int j = N; j > 0; --j) {
             denominator = 1 + z * denominator / j;
-            if (j > 1) {
-                polynomial = 1 - z * polynomial / j;
-            }
         }
-        check(std::abs(transfer - polynomial) < 2e-11 * (1 + std::abs(polynomial)),
-            "Affine P1 explicit transfer");
+        double const expected = (1 - 1 / denominator) / z;
+        check(std::abs(transfer - expected) < 2e-11, "Affine P1 endpoint transfer");
         check(std::abs(damp - 1 / denominator) < 2e-12, "Affine P1 damping");
         std::cout << N << ',' << z << ',' << -std::expm1(-z) / z << ',' << transfer << ','
                   << imexTransfer<N>(z) << ',' << std::exp(-z) << ',' << damp << '\n';
@@ -159,44 +198,105 @@ void isotropic() {
         u[1][i] = 1 + 0.125 * sqr(DG::nodes[i]);
     }
     for (double z : {0.1, 1., 3., 10., 100.}) {
-        Radiation<N> const step(dt, implicit_ader::LinearDecay<N>(z));
+        Radiation<N> const step(dt, z);
         auto const v = step.endpoint(step.predict(u));
         double const exact = (z + std::expm1(-z)) / sqr(z);
         double const result = 3 * (DG::mean(v[1]) - DG::mean(u[1])) / sqr(dt);
-        double const polynomial = 0.5 - z / 6 + (N == 4 ? z * z / 24 : 0);
-        check(std::abs(result - polynomial) < 2e-10, "Isotropic P1 energy response");
+        double denominator = 1;
+        for (int j = N; j > 0; --j) {
+            denominator = 1 + z * denominator / j;
+        }
+        double const expected = (1 - (1 - 1 / denominator) / z) / z;
+        check(std::abs(result - expected) < 2e-10, "Isotropic P1 energy response");
         std::cout << N << ',' << z << ',' << exact << ',' << result << ','
                   << imexTransfer<N>(z, true) << '\n';
+    }
+}
+
+// Check the split against an unsplit CK expansion computed directly from
+// the solved nodal state. Include nonzero gradients in every angular moment.
+template <int N, int degree>
+void checkEndpoint() {
+    using State = experiment::Moments<degree>;
+    using Step = implicit_ader::Step<N, State>;
+    using DG = typename Step::DG;
+    using Cell = typename Step::Cell;
+    constexpr double courant = .1;
+    Cell u;
+    for (int l = 0; l <= degree; ++l) {
+        for (int i = 0; i < N; ++i) {
+            u[l][i] = std::cos(l + 2 * DG::nodes[i]) / (l + 1);
+        }
+    }
+    for (double z : {0., .5, 3., 10.}) {
+        Step const step(courant, z);
+        auto const predicted = step.predict(u);
+        Cell v = predicted.local, total = v, average{};
+        for (int j = 0; j < N; ++j) {
+            Cell flux;
+            for (int i = 0; i < N; ++i) {
+                State q;
+                for (int l = 0; l <= degree; ++l) {
+                    q[l] = v[l][i];
+                    average[l][i] += v[l][i] / (j + 1);
+                }
+                auto const f = q.flux(0);
+                for (int l = 0; l <= degree; ++l) {
+                    flux[l][i] = f[l];
+                }
+            }
+            for (int l = 0; l <= degree; ++l) {
+                auto const grad = DG::strongDerivative(0, flux[l]);
+                for (int i = 0; i < N; ++i) {
+                    v[l][i] = (2 * courant * grad[i] + (l ? z : 0) * v[l][i]) / (j + 1);
+                    total[l][i] += v[l][i];
+                }
+            }
+        }
+        for (int l = 0; l <= degree; ++l) {
+            for (int i = 0; i < N; ++i) {
+                check(std::abs(total[l][i] - u[l][i]) < 2e-11, "End-anchored CK residual");
+            }
+            check(std::abs(DG::trace(0, average[l])[0] - predicted.left[l]) < 2e-12 &&
+                    std::abs(DG::trace(1, average[l])[0] - predicted.right[l]) < 2e-12,
+                "Implicit time-averaged traces");
+        }
     }
 }
 
 // A repeated-step check including all intercell fluxes. P1 perturbation
 // energy integral (E^2 + 3 F^2) has derivative -6 chi integral F^2.
 // The zero-mean cosine is a perturbation about any uniform background.
-template <int N>
+template <int N, int degree = 1>
 void periodicWave() {
-    using DG = typename Radiation<N>::DG;
+    using State = std::conditional_t<degree == 1, P1, experiment::Moments<degree>>;
+    using Wave = implicit_ader::Step<N, State>;
+    using DG = typename Wave::DG;
+    checkEndpoint<N, degree>();
     constexpr int count = 32;
     constexpr double courant = 0.6 / (2 * N - 1);
-    std::array<typename Radiation<N>::Cell, count> initial{};
+    std::array<typename Wave::Cell, count> initial{};
     for (int i = 0; i < count; ++i) {
         for (int j = 0; j < N; ++j) {
             double const x = (i + 0.5 + 0.5 * DG::nodes[j]) / count;
-            initial[i][1][j] = std::cos(2 * std::numbers::pi * x);
+            initial[i][State::kEnergyIndex][j] = std::cos(2 * std::numbers::pi * x);
         }
     }
     auto const norm = [](auto const& grid) {
         double sum = 0;
         for (auto const& cell : grid) {
             for (int j = 0; j < N; ++j) {
-                sum += DG::weights[j] * (sqr(cell[1][j]) + 3 * sqr(cell[0][j]));
+                for (int l = 0; l <= degree; ++l) {
+                    int const field = degree == 1 ? 1 - l : l;
+                    sum += DG::weights[j] * (2 * l + 1) * sqr(cell[field][j]);
+                }
             }
         }
         return std::sqrt(sum);
     };
 
     for (double z : {0., 0.1, 1., 3., 10., 30., 100.}) {
-        Radiation<N> const step(courant, implicit_ader::LinearDecay<N>(z));
+        Wave const step(courant, z);
         auto grid = initial;
         double const base = norm(grid);
         double peak = 0, ratio = 1;
@@ -205,10 +305,14 @@ void periodicWave() {
             step.advance(grid);
             ++steps;
             ratio = norm(grid) / base;
-            check(std::isfinite(ratio), "Nonfinite P1 perturbation");
+            check(std::isfinite(ratio), "Nonfinite P_N perturbation");
             peak = std::max(peak, ratio);
         }
+        if constexpr (degree > 1) {
+            std::cout << degree << ',';
+        }
         std::cout << N << ',' << z << ',' << steps << ',' << peak << ',' << ratio << '\n';
+        check(steps == 128 && peak < 1.e6, "Stiff P_N periodic growth");
     }
 }
 
@@ -228,9 +332,8 @@ Error evolve(int count) {
     double const dx = 1.0 / count;
     int const steps = count * (2 * N - 1) / 3;    // counts are multiples of three
     double const dt = time / steps;
-    Radiation<N> const radiation(
-        dt / dx, implicit_ader::LinearDecay<N>(dt * kGaussianOpacities.chi));
-    Reaction<N> const reaction(dt / dx, {dt * reactionRate});
+    Radiation<N> const radiation(dt / dx, dt * kGaussianOpacities.chi);
+    Reaction<N> const reaction(dt / dx, dt * reactionRate);
     std::vector<typename Radiation<N>::Cell> gas(count);
     std::vector<typename Reaction<N>::Cell> scalar(count);
     long double initial = 0, final = 0;
@@ -282,6 +385,7 @@ Error evolve(int count) {
 template <int N>
 void convergence() {
     checkLocal<N>();
+    checkQuadratic<N>();
     Error old{};
     for (int count : {24, 48, 96, 192, 384}) {
         auto const e = evolve<N>(count);
@@ -324,6 +428,10 @@ int main() {
         periodicWave<2>();
         periodicWave<3>();
         periodicWave<4>();
+        std::cout << "\ndegree,order,chi_dt,steps,peak_norm_ratio,last_norm_ratio\n";
+        periodicWave<4, 2>();
+        periodicWave<4, 3>();
+        periodicWave<4, 4>();
     } catch (std::exception const& e) {
         std::cerr << e.what() << '\n';
         return 1;

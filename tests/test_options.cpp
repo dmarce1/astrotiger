@@ -13,6 +13,9 @@ TEST(Options, HpxRoundTrip) {
         .configFile = "input.ini",
         .finalTime = 0.25,
         .listProblems = true};
+#ifdef ASTROTIGER_NUCLEAR
+    sent.burn = {.density = 2.e7, .temperature = 1.5e9, .fuel = "{{0.7,C-12},{0.3,O-16}}"};
+#endif
     sent.grid = {.boxLength = 2, .cellsPerAxis = 32, .order = 4};
     EXPECT_FALSE(sent.grid.omega.rotating());
     EXPECT_EQ(sent.grid.omega.clock, RotationClock::physical);
@@ -30,6 +33,12 @@ TEST(Options, HpxRoundTrip) {
     sent.hydro.densityUnit = 1e4;
     sent.hydro.velocityUnit = 3e8;
     sent.hydro.gamma = 1.4;
+    sent.hydro.valenciaLimiter = false;
+    sent.hydro.shockThreshold = 0.35;
+    sent.hydro.atmosphereDensity = 1.e-7;
+    sent.hydro.atmospherePressure = 1.e-9;
+    sent.hydro.atmosphereCutoff = 1.3;
+    sent.hydro.maxMagnetization = 100;
     EXPECT_EQ(sent.hydro.species, 0);
     EXPECT_TRUE(sent.hydro.composition.empty());
     sent.hydro.species = 257;
@@ -80,6 +89,11 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.run.configFile, sent.run.configFile);
     EXPECT_EQ(received.run.finalTime, sent.run.finalTime);
     EXPECT_EQ(received.run.listProblems, sent.run.listProblems);
+#ifdef ASTROTIGER_NUCLEAR
+    EXPECT_EQ(received.burn.density, sent.burn.density);
+    EXPECT_EQ(received.burn.temperature, sent.burn.temperature);
+    EXPECT_EQ(received.burn.fuel, sent.burn.fuel);
+#endif
     EXPECT_EQ(received.grid.boxLength, sent.grid.boxLength);
     EXPECT_EQ(received.grid.cellsPerAxis, sent.grid.cellsPerAxis);
     EXPECT_EQ(received.grid.order, sent.grid.order);
@@ -105,6 +119,12 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.hydro.densityUnit, sent.hydro.densityUnit);
     EXPECT_EQ(received.hydro.velocityUnit, sent.hydro.velocityUnit);
     EXPECT_EQ(received.hydro.gamma, sent.hydro.gamma);
+    EXPECT_EQ(received.hydro.valenciaLimiter, sent.hydro.valenciaLimiter);
+    EXPECT_EQ(received.hydro.shockThreshold, sent.hydro.shockThreshold);
+    EXPECT_EQ(received.hydro.atmosphereDensity, sent.hydro.atmosphereDensity);
+    EXPECT_EQ(received.hydro.atmospherePressure, sent.hydro.atmospherePressure);
+    EXPECT_EQ(received.hydro.atmosphereCutoff, sent.hydro.atmosphereCutoff);
+    EXPECT_EQ(received.hydro.maxMagnetization, sent.hydro.maxMagnetization);
     EXPECT_EQ(received.hydro.species, sent.hydro.species);
     EXPECT_EQ(received.hydro.composition, sent.hydro.composition);
     EXPECT_EQ(received.hydro.srhdSolver, sent.hydro.srhdSolver);

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 #include <gtest/gtest.h>
 
@@ -47,6 +48,32 @@ TEST(LiteratureHydro, AcousticPropagationAndStandingMode) {
         }
         EXPECT_LT(error, 3e-8);
     }
+}
+
+TEST(LiteratureHydro, DomainRetainsTheSelectedBoundary) {
+    std::string name = "noh_wall";
+    Domain const d(name, 8);
+    Grid<Monatomic> grid(d);
+    name[0] = 'x';
+    EXPECT_EQ(d.name, "noh_wall");
+    double const dt = grid.advance(0, .001, 2);
+    EXPECT_NEAR(grid.balance.mass, dt, 1.e-15);
+    std::string volume = "advected_square_slow_3d";
+    Domain const cube(volume, 8);
+    volume[0] = 'x';
+    EXPECT_EQ(cube.name, "advected_square_slow");
+    EXPECT_EQ(cube.nz, 8);
+}
+
+TEST(LiteratureHydro, TubeReferencePressureAgreesAcrossDualEnergySwitches) {
+    Tube<Monatomic> const tube(false);
+    auto const check = [](Monatomic const& state) {
+        double const thermal = state.energyResidual(1. / state.getDensity());
+        EXPECT_NEAR(std::pow(state.getTau(), Monatomic::kGamma), thermal, 1.e-13 * thermal);
+    };
+    check(tube.cell(Domain("leblanc", 8), 2, 0.));
+    // At this time the shock bisects cell [7, 8].
+    check(tube.cell(Domain("leblanc", 9), 7, 4.5 / tube.shock));
 }
 
 TEST(LiteratureHydro, ExactTubeStatesAndConservativeAverages) {

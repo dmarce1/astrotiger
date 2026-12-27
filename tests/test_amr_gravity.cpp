@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <limits>
 #include <numbers>
+#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -1048,7 +1049,7 @@ TEST(AmrGravity, ParticleOwnershipUsesHalfOpenMixedLevelLeaves) {
 TEST(AmrGravity, ThreeOwnersRouteParticlesAndReuseStableIds) {
     using amr::distributed::ParticleBatch;
     using dark_matter::Particle;
-    using Buffers = std::vector<std::vector<double>>;
+    using Buffers = amr::distributed::GravityBuffers;
     struct Mesh : amr::Hydro3D {
         Mesh() : amr::Hydro3D(4, 1) {}
         size_t owner(size_t p) const { return p; }
@@ -1070,52 +1071,46 @@ TEST(AmrGravity, ThreeOwnersRouteParticlesAndReuseStableIds) {
     std::array batch{ParticleBatch(local[0], length, initial), ParticleBatch(local[1], length, {}),
         ParticleBatch(local[2], length, {})};
     std::array<amr::distributed::Result, 3> report{};
-    std::array<size_t, 3> const cells{0, 1, 2};
-    gravity::Solver field(4, length, {.boundary = gravity::Boundary::periodic});
-    Buffers forces(3);
     auto expected = initial;
-    // Build the initial field, cross the seams, then reuse the new owner order.
-    for (double dt : {0., 1., 1.}) {
+    // Initialize, cross the seams, then drift again in the new owner order.
+    for (int step = 0; step < 3; ++step) {
+        SCOPED_TRACE(step);
+        double const dt = step ? 1. : 0.;
         std::array packets{Buffers(3), Buffers(3), Buffers(3)};
         for (size_t i = 0; i < 3; ++i) {
-            packets[i][0].resize(cells[i], 42.);    // Existing gas density prefix.
-            std::fill(forces[i].begin(), forces[i].end(), 0.);    // Ballistic drift.
-            batch[i].route(mesh, i, dt, forces[i], packets[i], report[i]);
-            forces[i].clear();
+            std::vector<double> const forces(step ? 3 * batch[i].size() : 0);
+            batch[i].route(mesh, i, dt, forces, packets[i], report[i]);
+            for (size_t j = 0; j < 3; ++j) {
+                bool const moved = step == 1 && ((i == 0 && j == 1) ||
+                    (i == 1 && j != 1) || (i == 2 && j == 0));
+                EXPECT_EQ(packets[i][j].size(), moved ? amr::distributed::bodySize + 3 : 0);
+            }
             for (size_t j = 0; j < i; ++j) {
                 packets[i][j].swap(packets[j][i]);
             }
         }
-        batch[0].receiveRoot(packets[0], cells);
-        batch[1].receive(packets[1]);
-        batch[2].receive(packets[2]);
-        for (auto &body : expected) {
-            for (int d = 0; d < 3; ++d) {
-                body.position[d] = std::fmod(body.position[d] + dt * body.momentum[d], length);
-            }
+        for (size_t i = 0; i < 3; ++i) {
+            batch[i].receive(packets[i]);
+            ASSERT_EQ(batch[i].previous().size(), step ? batch[i].size() : 0);
         }
-        std::array<double, 64> rho{}, reference{};
-        batch[0].deposit(rho, 4);
-        dark_matter::Particles(expected, length).deposit(reference, 4);
-        EXPECT_EQ(rho, reference);
-        field.solve(rho);
-        batch[0].gather(field, 4, forces[0], forces);
-        dark_matter::detail::Cloud const cloud(4, length, field);
         std::array<size_t, 3> counts{};
         for (size_t id = 0; id < expected.size(); ++id) {
-            auto const &x = expected[id].position;
+            auto &x = expected[id].position;
+            auto const before = x;
+            for (int d = 0; d < 3; ++d) {
+                x[d] = std::fmod(x[d] + dt * expected[id].momentum[d], length);
+            }
             size_t const i = x[0] < 1.5 ? 0 : (x[0] < 2.25 ? 1 : 2);
             size_t const j = counts[i]++;
             ASSERT_LT(j, local[i].size());
             EXPECT_EQ(local[i][j].id, id);
             EXPECT_EQ(local[i][j].particle, expected[id]);
-            auto const g = cloud.acceleration(field, x);
-            ASSERT_GE(forces[i].size(), 3 * (j + 1));
-            EXPECT_TRUE(std::equal(g.begin(), g.end(), forces[i].begin() + 3 * j));
+            if (step) {
+                EXPECT_EQ(batch[i].previous()[j], before);
+            }
         }
         for (size_t i = 0; i < 3; ++i) {
             EXPECT_EQ(local[i].size(), counts[i]);
-            EXPECT_EQ(forces[i].size(), 3 * counts[i]);
         }
     }
     EXPECT_EQ(report[0].particleMigrations, 1u);
@@ -1143,6 +1138,12 @@ TEST(AmrGravity, PeriodicSlabMatchesEverySerialCellAndReusesStorage) {
                 .gravitationalConstant = constant, .tolerance = 1.e-11, .symmetricCycles = cycles});
             amr::distributed::PeriodicPoisson solver(n, length, constant, cycles);
             auto source = solver.scalarSource();
+            ASSERT_EQ(solver.firstPlane(), 0);
+            ASSERT_EQ(solver.planeCount(), n);
+            ASSERT_EQ(source.size(), size_t(n) * n * n);
+            for (int i = 0; i < n; ++i) {
+                EXPECT_EQ(solver.owner(i), 0u);
+            }
             for (int pass : {1, 0, 2}) {
                 SCOPED_TRACE(pass);
                 for (size_t i = 0; i < source.size(); ++i) {
@@ -1150,12 +1151,27 @@ TEST(AmrGravity, PeriodicSlabMatchesEverySerialCellAndReusesStorage) {
                 }
                 source.front() += 10 * pass;
                 source.back() += 0.5 * pass;
+                double const mean = double(std::accumulate(source.begin(), source.end(), 0.L) /
+                    source.size());
                 auto const expected = reference.solve(source).final;
                 amr::distributed::Result traffic;
                 EXPECT_EQ(solver.solve(traffic), expected.relativeResidual);
+                EXPECT_EQ(solver.background(), mean);
                 EXPECT_EQ(traffic.poissonCycles, size_t(expected.cycles));
                 EXPECT_EQ(traffic.poissonCells, pass ? source.size() : 0);
+                EXPECT_EQ(traffic.poissonBytes, 0u);
                 EXPECT_EQ(traffic.poissonPackets, 0u);
+                EXPECT_EQ(traffic.gravityBytes, 0u);
+                EXPECT_EQ(traffic.gravityPackets, 0u);
+                for (int i : {-1, n}) {
+                    for (int j = 0; j < n; ++j) {
+                        auto const row = reference.potentialRow((i + n) % n, j);
+                        ASSERT_TRUE(std::ranges::equal(solver.potentialRow(i, j), row));
+                        for (int k = 0; k < n; ++k) {
+                            ASSERT_EQ(solver.potential(i, j, k), row[k]);
+                        }
+                    }
+                }
                 for (int i = 0; i < n; ++i) {
                     for (int j = 0; j < n; ++j) {
                         for (int k = 0; k < n; ++k) {
@@ -1173,6 +1189,7 @@ TEST(AmrGravity, PeriodicSlabRejectsInvalidInputAndRecovers) {
     using amr::distributed::PeriodicPoisson;
     EXPECT_THROW(PeriodicPoisson(6, 1., 1.), std::invalid_argument);
     EXPECT_THROW(PeriodicPoisson(4, 0., 1.), std::invalid_argument);
+    EXPECT_THROW(PeriodicPoisson(4, 1., 1., -1), std::invalid_argument);
     PeriodicPoisson solver(4, 1., 1.);
     amr::distributed::Result traffic;
     auto rho = solver.scalarSource();
