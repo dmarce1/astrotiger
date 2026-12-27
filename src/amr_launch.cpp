@@ -37,7 +37,7 @@ enum class Model : std::uint8_t { euler, ader, srhdHll, srhdHllc, helmholtz };
 // Each destination gets the same level and bounds per patch, then
 // only its own modal coefficients. Both sides iterate in layout order.
 struct Job {
-    enum Flag : std::uint8_t { subcycle = 1, mixed = 2, refresh = 4 };
+    enum Flag : std::uint8_t { subcycle = 1, mixed = 2, refresh = 4, binding = 16 };
     int width, levels, dimensions, maxCycles;
     Model model;
     std::uint8_t flags;
@@ -223,6 +223,10 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {},
     size_t const count = sites();
     bool const mixed = D == 3 && Mesh::hasTracer && (job.flags & Job::mixed);
     bool const refresh = job.flags & Job::refresh;
+    Endpoint localBinding;
+    if (me && (job.flags & Job::binding)) {
+        endpoint = &localBinding;
+    }
     size_t values = job.values.size();
     size_t owned = 0;
     std::vector<Body> bodies;
@@ -389,7 +393,8 @@ Result launchInterval(Mesh &grid, double time, double end, int maxCycles, TimeSt
         }
     }();
     std::uint8_t const flags = (stepping == TimeStepping::subcycle ? Job::subcycle : 0) |
-        (particles.empty() ? 0 : Job::mixed) | (refresh ? Job::refresh : 0);
+        (particles.empty() ? 0 : Job::mixed) | (refresh ? Job::refresh : 0) |
+        (endpoint ? Job::binding : 0);
     Job common{grid.baseWidth(), grid.maxLevel(), D, maxCycles, model, flags,
         time, end, length, constant, {}, {}};
     // The Poisson solve reads starting positions and immutable masses.

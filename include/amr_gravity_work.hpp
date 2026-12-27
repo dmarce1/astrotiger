@@ -147,7 +147,10 @@ void apply(Mesh &mesh, std::vector<std::vector<double>> &work) {
                 for (std::size_t i = 0; i < share[p].size(); ++i) {
                     auto &total = share[p][i];
                     if (total > 0) {
-                        total = std::min(1., std::abs(balance[p][i]) / total);
+                        // The full offer is affordable even if dividing
+                        // by a tiny request would overflow.
+                        double const available = std::abs(balance[p][i]);
+                        total = available >= total ? 1. : available / total;
                     }
                 }
             }

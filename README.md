@@ -595,13 +595,13 @@ use `--run.problem=dark_matter` and can include expansion.
 Each locality advances the particles in its AMR leaves. After each accepted
 drift, particles crossing a partition boundary move to the new patch owner
 before the second kick. Regrids and restarts redistribute by position,
-preserving checkpoint order. HPX localities share the periodic multigrid
-solve in slabs of the auxiliary grid. Locality zero reuses one full grid
-for the combined gas and particle density and the returned potential. It
-computes the joint force and torque correction and assembles checkpoints.
-All owners share a particle timestep bound. The [communication
-details](benchmark/amr_gravity.md#gas-and-particle-batches) describe the
-remaining memory cost on locality zero and how to check migration.
+preserving checkpoint order. HPX localities split the Poisson grid into
+slabs. Each slab owner deposits gas and particle mass, solves for
+periodic gravity and samples forces on its slab.
+Locality zero computes the joint force and torque correction and assembles
+checkpoints. It never gathers the full Poisson grid. All owners share a
+particle timestep bound. The [communication details](benchmark/amr_gravity.md#gas-and-particle-batches)
+describe the remaining memory cost on locality zero and how to check migration.
 
 Mixed runs write matching `<problem>_gravity_dm.<cycle>.silo` gas snapshots
 and `.csv` particle snapshots. The version 8 AMR `.chk.h5` file holds both
