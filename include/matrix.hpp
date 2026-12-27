@@ -24,6 +24,8 @@
 
 namespace matrix_detail {
 
+using container_detail::checkedEntry;
+
 // Widen before multiplying. The product can be out of range even when
 // the complete update fits in the original matrix entry.
 template <bool subtract, typename T>
@@ -423,7 +425,7 @@ Matrix<Type, blockRows * innerSize, blockColumns * extent> matrixKroneckerProduc
             for (int m = 0; m < innerSize; m++) {
                 for (int n = 0; n < extent; n++) {
                     C(p * innerSize + m, q * extent + n) =
-                        matrix_detail::entryProduct<Type>(A(p, q), B(m, n));
+                        container_detail::entryProduct<Type>(A(p, q), B(m, n));
                 }
             }
         }
@@ -766,7 +768,7 @@ inline constexpr auto operator*(Matrix<T, extent, innerSize> const& A, Container
     for (int n = 0; n < extent; n++) {
         if constexpr (std::is_integral_v<T> &&
             std::is_integral_v<std::remove_cvref_t<decltype(B[0])>>) {
-            C[n] = matrix_detail::integerDot<Result, innerSize>(
+            C[n] = container_detail::integerDot<Result>(innerSize,
                 [&](int m) { return A(n, m); }, [&](int m) { return B[m]; });
         } else {
             C[n] = A(n, 0) * B[0];
@@ -787,7 +789,7 @@ inline constexpr auto operator*(DiagonalMatrix<T, extent> const& A, Container co
     using Result = matrix_detail::ProductValue<T, std::remove_cvref_t<decltype(B[0])>>;
     auto C = matrix_detail::productStorage<extent, extent, Result>(B);
     for (int row = 0; row < extent; row++) {
-        C[row] = matrix_detail::entryProduct<Result>(A(row, row), B[row]);
+        C[row] = container_detail::entryProduct<Result>(A(row, row), B[row]);
     }
     return C;
 }

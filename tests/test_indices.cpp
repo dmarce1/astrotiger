@@ -67,6 +67,17 @@ TEST(Arithmetic, DotPromotesBeforeMultiplyingShortEntries) {
     EXPECT_EQ(dot(low, low), 2147483648LL);
 }
 
+TEST(Arithmetic, DotKeepsTheFullSumUntilCancellation) {
+    int const high = std::numeric_limits<int>::max();
+    auto const x = std::array{high, high};
+    EXPECT_EQ(dot(x, std::array{2, -1}), high);
+    EXPECT_THROW(dot(x, (std::array{1, 1})), std::overflow_error);
+    auto const u = std::array{std::numeric_limits<std::uint64_t>::max()};
+    EXPECT_THROW(dot(u, u), std::overflow_error);
+    auto const a = std::numeric_limits<std::int64_t>::max();
+    EXPECT_EQ(dot(std::array{a, a, a, a, a, a}, std::array{a, a, a, -a, -a, -a}), 0);
+}
+
 TEST(Arithmetic, CheckFactorialAndPromoteSmallDotProducts) {
     EXPECT_THROW(factorial<int>(-1), std::domain_error);
     EXPECT_EQ(factorial<std::uint8_t>(5), 120);
@@ -408,6 +419,10 @@ TEST(Matrix, VectorValuedIntegerProductsPromoteEachEntry) {
     auto const c = b * std::array{.5, 1.};
     EXPECT_EQ(a[0], (std::array{3.5, 5.}));
     EXPECT_EQ(c[0], a[0]);
+    DiagonalMatrix<double, 2> d{};
+    d(0, 0) = .5;
+    d(1, 1) = 1.;
+    EXPECT_EQ((d * entries)[0], (std::array{.5, 1.}));
 }
 
 TEST(Matrix, VectorValuedProductsKeepTheirStorage) {

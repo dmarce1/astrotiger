@@ -5,58 +5,12 @@
 #include <array>
 #include <cassert>
 #include <cstddef>
-#include <cstdint>
 #include <initializer_list>
-#include <limits>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
 
 #include "container_arithmetic.hpp"
-
-namespace matrix_detail {
-
-template <typename T>
-constexpr T checkedEntry(auto value) {
-    if (value < std::numeric_limits<T>::lowest() || value > std::numeric_limits<T>::max()) {
-        throw std::overflow_error("Integer matrix entry out of range");
-    }
-    return static_cast<T>(value);
-}
-
-// The operand types alone do not determine the destination width. In
-// particular, two short entries promote to int before multiplication.
-template <typename Result, typename L, typename R>
-constexpr decltype(auto) entryProduct(L const& x, R const& y) {
-    if constexpr (std::is_integral_v<L> && std::is_integral_v<R> &&
-        !std::is_same_v<Result, bool>) {
-        Result value;
-        if (__builtin_mul_overflow(x, y, &value))
-            throw std::overflow_error("Integer matrix product out of range");
-        return value;
-    } else {
-        return x * y;
-    }
-}
-
-// Signed 128 bits hold every product of standard integers except for
-// large unsigned times unsigned, which cannot cancel. Track carries past
-// that width until the whole dot product has been accumulated.
-template <typename Result, int count>
-constexpr Result integerDot(auto left, auto right) {
-    __int128_t sum = 0;
-    int carry = 0;
-    for (int k = 0; k < count; ++k) {
-        auto const term = entryProduct<__int128_t>(left(k), right(k));
-        if (__builtin_add_overflow(sum, term, &sum))
-            carry += term < 0 ? -1 : 1;
-    }
-    if (carry != 0)
-        throw std::overflow_error("Integer matrix product out of range");
-    return checkedEntry<Result>(sum);
-}
-
-}    // namespace matrix_detail
 
 template <typename Type, int rows, int columns>
 struct Matrix;
@@ -191,7 +145,7 @@ struct Matrix {
     constexpr Matrix operator*(Type const& a) const {
         Matrix B;
         for (size_t k = 0; k < size(); k++) {
-            B.values_[k] = matrix_detail::entryProduct<Type>(a, values_[k]);
+            B.values_[k] = container_detail::entryProduct<Type>(a, values_[k]);
         }
         return B;
     }
@@ -348,7 +302,7 @@ struct Matrix<Type, rows, 1> {
     constexpr Matrix operator*(Type const& a) const {
         Matrix B;
         for (size_t k = 0; k < size(); k++) {
-            B.values_[k] = matrix_detail::entryProduct<Type>(a, values_[k]);
+            B.values_[k] = container_detail::entryProduct<Type>(a, values_[k]);
         }
         return B;
     }
@@ -501,7 +455,7 @@ struct Matrix<Type, 1, 1> {
 
     constexpr Matrix operator*(Type const& a) const {
         Matrix B;
-        B.value_ = matrix_detail::entryProduct<Type>(a, value_);
+        B.value_ = container_detail::entryProduct<Type>(a, value_);
         return B;
     }
     constexpr Matrix operator/(Type const& a) const {
@@ -550,7 +504,7 @@ constexpr auto operator*(Matrix<T, R, C> const& a, S scale) {
     Matrix<decltype(T{} * scale), R, C> result;
     for (int i = 0; i < R; ++i) {
         for (int j = 0; j < C; ++j) {
-            result(i, j) = matrix_detail::entryProduct<decltype(T{} * scale)>(a(i, j), scale);
+            result(i, j) = container_detail::entryProduct<decltype(T{} * scale)>(a(i, j), scale);
         }
     }
     return result;
@@ -579,7 +533,7 @@ template <typename T, int R, int C, typename S>
 constexpr auto& operator*=(Matrix<T, R, C>& a, S scale) {
     for (int i = 0; i < R; ++i) {
         for (int j = 0; j < C; ++j) {
-            a(i, j) = matrix_detail::entryProduct<T>(a(i, j), scale);
+            a(i, j) = container_detail::entryProduct<T>(a(i, j), scale);
         }
     }
     return a;
@@ -605,7 +559,7 @@ Matrix<T, extent, resultWidth> operator*(
     for (int n = 0; n < extent; n++) {
         for (int l = 0; l < resultWidth; l++) {
             if constexpr (std::is_integral_v<T>) {
-                C(n, l) = matrix_detail::integerDot<T, innerSize>(
+                C(n, l) = container_detail::integerDot<T>(innerSize,
                     [&](int m) { return A(n, m); }, [&](int m) { return B(m, l); });
             } else {
                 C(n, l) = A(n, 0) * B(0, l);
