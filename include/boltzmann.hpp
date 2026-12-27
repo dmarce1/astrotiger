@@ -11,6 +11,8 @@ See LICENSE_1_0.txt or https://www.boost.org/LICENSE_1_0.txt.
 #include <cstddef>
 #include <vector>
 
+#include "cosmology.hpp"
+
 namespace cosmology {
 
 // Flat Lambda CDM. Radiation densities follow from the present temperature
@@ -22,6 +24,10 @@ struct BoltzmannParameters {
     double heliumMassFraction = 0.2454006;
     double cmbTemperature = 2.7255;    // K
     double nEff = 3.046;
+
+    // The same flat background as the transfer solver, with time in Mpc/c.
+    // No thermal history or mode integration is needed for a restart.
+    ScaleFactor expansion(double initial) const;
 };
 
 namespace eb_detail {
