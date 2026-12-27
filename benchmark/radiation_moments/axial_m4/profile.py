@@ -79,6 +79,7 @@ def build(source, out):
             cmd[cmd.index(str(src))] = str(path)
         else:
             cmd = ["g++", "-std=c++23", "-O3", "-march=native", "-DNDEBUG",
+                   "-fno-fast-math", "-ffp-contract=off",
                    "-I" + str(source / "include"), "-c", str(path), "-o", obj]
         subprocess.run(cmd + ["-I" + str(source / "src")], check=True, cwd=out)
         args[args.index(f"CMakeFiles/gray_study.dir/src/{name}.o")] = obj

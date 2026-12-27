@@ -8,7 +8,6 @@ add_library(astro_cuda STATIC
   src/cuda_species_positivity.cu)
 target_include_directories(astro_cuda PUBLIC ${PROJECT_SOURCE_DIR}/include)
 set_target_properties(astro_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
-target_compile_options(astro_cuda PRIVATE $<$<CUDA_COMPILER_ID:NVIDIA>:--fmad=false>)
 target_compile_definitions(astro_cuda INTERFACE ASTROTIGER_CUDA)
 set_property(SOURCE src/periodic_radiation.cpp src/amr_radiation_launch.cpp src/m2_transport.cpp src/cuda_radiation.cu
   APPEND PROPERTY COMPILE_DEFINITIONS

@@ -29,7 +29,9 @@ void checkStage(int n, double velocity, double dt, double ratio, Opacities opaci
     for (int l = 0; l <= n; ++l) {
         u[l] += dt * rate[l];
     }
-    gas[0] -= ratio * dt * rate[1] / c.c;
+    if (n > 0) {
+        gas[0] -= ratio * dt * rate[1] / c.c;
+    }
     gas[3] -= ratio * dt * rate[0];
     double const b = gas[0] / (rho * c.c);
     double const thermal = gas[3] / rho - .5 * b * b * c.c * c.c;
@@ -91,6 +93,12 @@ void checkScattering() {
 
 int main() {
     checkScattering();
+    for (double const ratio : {1., 4.}) {
+        for (double const dt : {0., 1.e-20, .25}) {
+            checkStage(0, 0., dt, ratio, {3, 7, 4});
+            checkStage(0, 0., dt, ratio, {0, 35, 35});
+        }
+    }
     std::array<double, 2> const u{.001, 0};
     std::array<double, 2> output{};
     try {

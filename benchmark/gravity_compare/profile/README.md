@@ -179,11 +179,16 @@ the algebraic product count unchanged.
 
 ## Reproduction and interpretation
 
-Run on a reserved Linux x86-64 CPU with GCC, GNU binutils, Python 3,
-pkg-config and FFTW3 development files. From the repository root run
+The instrumentation patches the original scalar M2L loop. Use the profiled
+revision for these historical measurements. The [optimized solver](../tuned/README.md)
+has separate timing and verification scripts. Run on a reserved Linux x86-64
+CPU with GCC, GNU binutils, Python 3, pkg-config and FFTW3 development files.
+From the repository root run
 
 ```bash
-taskset -c 18 bash benchmark/gravity_compare/profile/run.sh build/gravity_profile
+mkdir -p build/gravity_profile/history
+git archive 27c15fb -- src include benchmark/gravity_compare | tar -x -C build/gravity_profile/history
+taskset -c 18 bash build/gravity_profile/history/benchmark/gravity_compare/profile/run.sh build/gravity_profile
 ```
 
 The [driver](measure.cpp) uses the same fourth-order periodic wave and
