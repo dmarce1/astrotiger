@@ -1,4 +1,4 @@
-"""Assemble an offline review copy from AstroTiger MP4s and their PNG posters."""
+"""Assemble an offline review copy from OctoII MP4s and their PNG posters."""
 
 import argparse
 import base64

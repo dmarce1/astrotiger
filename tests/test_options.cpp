@@ -14,7 +14,7 @@ TEST(Options, HpxRoundTrip) {
         .configFile = "input.ini",
         .finalTime = 0.25,
         .listProblems = true};
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
     sent.burn = {.density = 2.e7, .temperature = 1.5e9, .fuel = "{{0.7,C-12},{0.3,O-16}}"};
     sent.burn.timeUnit = 0.25;
     sent.burn.maxEnergyFraction = 0.075;
@@ -120,7 +120,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.run.configFile, sent.run.configFile);
     EXPECT_EQ(received.run.finalTime, sent.run.finalTime);
     EXPECT_EQ(received.run.listProblems, sent.run.listProblems);
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
     EXPECT_EQ(received.burn.density, sent.burn.density);
     EXPECT_EQ(received.burn.temperature, sent.burn.temperature);
     EXPECT_EQ(received.burn.fuel, sent.burn.fuel);
@@ -257,7 +257,7 @@ TEST(Options, HpxRebuildsLocalSahaProjection) {
     EXPECT_EQ(received.hydro.sahaProjection.weights, hydro.sahaProjection.weights);
 }
 
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
 TEST(Options, ReactingHydroUsesBaryonFractionsOnEveryLocality) {
     Options sent{};
     sent.hydro.composition = chemistry::Composition::parse("H-1,He-4");

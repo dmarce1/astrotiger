@@ -16,7 +16,7 @@
 
 #include "amr_hydro.hpp"
 #include "amr_io.hpp"
-#ifdef ASTROTIGER_NUCLEAR_CUDA
+#ifdef OCTOII_NUCLEAR_CUDA
 #include "cuda_backend.hpp"
 #include "nuclear_gpu.hpp"
 #endif
@@ -74,7 +74,7 @@ void checkUniform() {
         x[s] = 0.5 * b.initial[b.slot[s]];
     double first, heat;
     {
-#ifdef ASTROTIGER_NUCLEAR_CUDA
+#ifdef OCTOII_NUCLEAR_CUDA
         astro_cuda::ScopedMode cpu(astro_cuda::Mode::cpu);
 #endif
         first = nuclear::burnNode(0.5, e, dt / 2, x);
@@ -215,8 +215,8 @@ void checkAmr() {
 }
 
 TEST(ReactingHydro, SplitConservationFeedbackRetryAndRestart) {
-#ifdef ASTROTIGER_NUCLEAR_CUDA
-    auto const* mode = std::getenv("ASTROTIGER_CUDA");
+#ifdef OCTOII_NUCLEAR_CUDA
+    auto const* mode = std::getenv("OCTOII_CUDA");
     if (mode && std::string_view(mode) == "1" && !astro_cuda::available())
         GTEST_SKIP() << "No CUDA device";
 #endif
@@ -227,16 +227,16 @@ TEST(ReactingHydro, SplitConservationFeedbackRetryAndRestart) {
     params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=1048576"};
     EXPECT_EQ(hpx::init([](int, char**) {
         configure();
-#ifdef ASTROTIGER_NUCLEAR_CUDA
+#ifdef OCTOII_NUCLEAR_CUDA
         auto const start = nuclear::gpu::completed();
 #endif
         checkUniform();
         checkFeedback();
-#ifdef ASTROTIGER_NUCLEAR_CUDA
+#ifdef OCTOII_NUCLEAR_CUDA
         auto const uniform = nuclear::gpu::completed();
 #endif
         checkAmr();
-#ifdef ASTROTIGER_NUCLEAR_CUDA
+#ifdef OCTOII_NUCLEAR_CUDA
         if (astro_cuda::enabled(1)) {
             EXPECT_GT(uniform, start);
             EXPECT_GT(nuclear::gpu::completed(), uniform);

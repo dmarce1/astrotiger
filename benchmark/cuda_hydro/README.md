@@ -76,7 +76,7 @@ To reconstruct the wide trial, remove the `D == 2` condition in
 [Daiß et al.](https://arxiv.org/abs/2210.06438) aggregate fine-grained GPU work in
 Octo-Tiger. At upstream revision `623bf699f`, see
 `src/unitiger/hydro_impl/hydro_cuda_interface.cpp` lines 109–159 and
-220–333 and the block indexing in `flux_cuda_kernel.cpp`. The AstroTiger
+220–333 and the block indexing in `flux_cuda_kernel.cpp`. The OctoII
 batch already spans patches. Its independent work at this point is the
 set of coordinate directions. The experiment assigns each direction a
 separate plane in a single face launch. One lift kernel then visits axes

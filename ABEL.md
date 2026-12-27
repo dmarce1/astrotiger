@@ -8,7 +8,7 @@ original nine-species calculation, including its thermal terms. The default
 model when enabled is `modern`. An example with a fixed radiation field is
 
 ```sh
-build/astrotiger --hpx:threads=1 --run.problem=sod --amr.layout=octree --grid.cellsPerAxis=4 \
+build/octoII --hpx:threads=1 --run.problem=sod --amr.layout=octree --grid.cellsPerAxis=4 \
   --abel.hydro=true --abel.model=modern --abel.spectrum=20:1e8 --run.finalTime=1e-5
 ```
 
@@ -120,7 +120,7 @@ For the original model use `--abel.hydro=true --abel.model=abel97` with Newtonia
 off by default. This small octree Sod run has a prescribed ionizing field.
 
 ```sh
-build/astrotiger --hpx:threads=1 --output.enabled=false \
+build/octoII --hpx:threads=1 --output.enabled=false \
     --run.problem=sod --amr.layout=octree --grid.cellsPerAxis=4 \
     --abel.hydro=true --abel.model=abel97 --abel.spectrum=20:1e8 --run.finalTime=1e-5
 ```
@@ -291,7 +291,7 @@ the old and new species densities plus 10⁻¹⁰ times the largest initial
 density. It is a local error control. A maximum of 100,000 attempts
 bounds the work per call.
 
-Build `astrotiger`, `astrotiger_tests` and `abel_hydro_tests`, then run
+Build `octoII`, `octoII_tests` and `abel_hydro_tests`, then run
 `ctest --test-dir build -R '^(Abel|Problems[.]Abel)' --output-on-failure`.
 [Hydro tests](tests/test_abel_hydro.cpp) cover pressure feedback, retries,
 AMR subcycling, option serialization and checkpoint continuation.
@@ -304,16 +304,16 @@ helium gas cooling from 100,000 K to 54,667.929 K over 3 × 10¹⁰ s.
 ## Grackle comparison
 
 The optional [comparison test](tests/test_abel_grackle.cpp) evolves each
-parcel in AstroTiger and through Grackle's local C API. Use a double
+parcel in OctoII and through Grackle's local C API. Use a double
 precision [Grackle 3.4.1](https://github.com/grackle-project/grackle/releases/tag/grackle-3.4.1)
 installation. The reference run used the release archive with SHA-256
 `ad1d5f1999f6ca18c093de5d9ce277af6dbf17426f310fda27b9453aa76ee5da`,
 `GRACKLE_USE_DOUBLE=ON` and `GRACKLE_USE_OPENMP=OFF`. To add this test to
-a configured AstroTiger build, set `GRACKLE_PREFIX` to that installation.
+a configured OctoII build, set `GRACKLE_PREFIX` to that installation.
 
 ```sh
 export PKG_CONFIG_PATH="$GRACKLE_PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
-cmake -S . -B build -DBUILD_TESTING=ON -DASTROTIGER_GRACKLE_TESTS=ON
+cmake -S . -B build -DBUILD_TESTING=ON -DOCTOII_GRACKLE_TESTS=ON
 cmake --build build --target abel_grackle_tests
 ctest --test-dir build -V -R '^Abel[.]Grackle$'
 ```
@@ -325,14 +325,14 @@ radiative cooling, Forrey three-body formation, Lique H₂–H cooling, z = 0,
 γ = 5/3, X = 0.76 and D/H = 2.5 × 10⁻⁵ by number. No external UV, metals,
 or dust are present. The reference code units are 1.67262171 × 10⁻²⁴ g cm⁻³,
 10¹⁷ cm and 10¹² s. Grackle normalizes D as a tracer, omits D⁺ from charge
-balance, and accounts for H₂ heat capacity. AstroTiger includes D⁺ in the
+balance, and accounts for H₂ heat capacity. OctoII includes D⁺ in the
 electron count and both nuclei of HD in the element constraints.
 
 Differences below are absolute differences divided by Grackle's result.
 The formation columns compare the change per initial H nucleus, including
 the full number of molecules produced, with no factor of two.
 
-| Initial nH (cm⁻³), T (K), duration (yr) | Observable | AstroTiger | Grackle | Difference |
+| Initial nH (cm⁻³), T (K), duration (yr) | Observable | OctoII | Grackle | Difference |
 | --- | --- | ---: | ---: | ---: |
 | 10, 2000, 10⁶ | H₂/H gain | 6.75417e-5 | 7.91079e-5 | 14.62% |
 | 1000, 150, 3000 | HD/H gain | 2.00185e-7 | 2.25123e-7 | 11.08% |
@@ -347,7 +347,7 @@ Hot trace H₂/H and HD/H differ by factors of 2.26 and 2.14. Their absolute
 differences are below 10⁻⁷ and 10⁻¹¹ respectively.
 
 **Warm HD is sensitive to Grackle's code units.** In the first parcel the
-final HD/H is 5.404 × 10⁻⁹ in AstroTiger and 1.912 × 10⁻¹⁰ in Grackle,
+final HD/H is 5.404 × 10⁻⁹ in OctoII and 1.912 × 10⁻¹⁰ in Grackle,
 a factor of 28.3. Refining to 4096 external steps still gives a factor
 of 28.0. Grackle 3.4.1's [k54 function](https://github.com/grackle-project/grackle/blob/grackle-3.4.1/src/clib/rate_functions.c#L640-L655)
 returns the physical fit for D + H₂ → HD + H without dividing by the
@@ -355,7 +355,7 @@ returns the physical fit for D + H₂ → HD + H without dividing by the
 The test retains an absolute bound of 10⁻⁸ here. It repeats the warm parcel
 with a one-second time unit and the same velocity unit, so the two-body
 unit is unity. Unmodified Grackle then gives HD/H = 6.186 × 10⁻⁹, within
-12.7% of AstroTiger, checked against a 20% relative bound. Rate floors
+12.7% of OctoII, checked against a 20% relative bound. Rate floors
 also depend on code units, so this repeat is specific to the warm run.
 In a separate diagnostic, multiplying only Grackle's k54 table by 10¹²
 at the original units gave 6.145 × 10⁻⁹. The regression test leaves the
@@ -363,4 +363,4 @@ reference tables unchanged.
 
 The comparison exercises optically thin homogeneous gas. Tests for
 dense gas, shielding, hydro splitting and restart use independent
-conservation and source checks within AstroTiger.
+conservation and source checks within OctoII.

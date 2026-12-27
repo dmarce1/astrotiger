@@ -42,7 +42,7 @@ mpl.rcParams.update(
         "lines.solid_capstyle": "round",
     }
 )
-REVISION = os.environ.get("ASTROTIGER_REVISION", "")
+REVISION = os.environ.get("OCTOII_REVISION", "")
 INK = "#142D40"
 MUTED = "#4C6579"
 TEAL = "#006C76"
@@ -204,7 +204,7 @@ def details(c, i):
         fig,
         0.055,
         0.947,
-        "ASTROTIGER    /    RADIATION TRANSPORT                                       "
+        "OCTOII    /    RADIATION TRANSPORT                                       "
         + (f"{i:02d}   /   12" if i <= 12 else "SUPPLEMENT"),
         11,
         "bold",
@@ -265,7 +265,7 @@ def details(c, i):
         "normal",
         MUTED,
     )
-    title(fig, 0.955, 0.028, "AstroTiger   " + REVISION, 9.8, "bold", MUTED, "right")
+    title(fig, 0.955, 0.028, "OctoII   " + REVISION, 9.8, "bold", MUTED, "right")
     return fig
 
 
@@ -275,7 +275,7 @@ def overview(cases):
         fig,
         0.055,
         0.969,
-        "ASTROTIGER     /     COMPARATIVE RUNS                                       " + REVISION,
+        "OCTOII     /     COMPARATIVE RUNS                                       " + REVISION,
         11,
         "bold",
         TEAL,
@@ -339,8 +339,8 @@ def render():
     with PdfPages(
         ROOT / "radiation_comparison.pdf",
         metadata={
-            "Title": "AstroTiger radiation transport • M1, M2 and M3",
-            "Author": "AstroTiger",
+            "Title": "OctoII radiation transport • M1, M2 and M3",
+            "Author": "OctoII",
         },
     ) as doc:
         fig = overview(cases)

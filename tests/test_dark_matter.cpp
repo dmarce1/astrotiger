@@ -386,7 +386,7 @@ TEST(DarkMatter, KineticEnergyScalesBeforeSquaring) {
 
 TEST(DarkMatter, CheckpointBlocksPreserveGlobalParticleOrderAndPublishOnlyWhenComplete) {
     auto const path = (std::filesystem::path(testing::TempDir()) /
-        ("astrotiger_dm_blocks_" + std::to_string(getpid()) + ".h5")).string();
+        ("octoII_dm_blocks_" + std::to_string(getpid()) + ".h5")).string();
     dark_matter::Parameters const config{8, 2, 1., 1., {}};
     dark_matter::Snapshot const state{3, 0.5, config.scale.at(0.5)};
     std::vector<Particle> const bodies{
@@ -433,7 +433,7 @@ TEST(DarkMatter, CheckpointBlocksPreserveGlobalParticleOrderAndPublishOnlyWhenCo
 
 TEST(DarkMatter, PaddedEdgeChunksCannotHideMissingParticleCoordinates) {
     auto const path = (std::filesystem::path(testing::TempDir()) /
-        ("astrotiger_dm_chunks_" + std::to_string(getpid()) + ".h5")).string();
+        ("octoII_dm_chunks_" + std::to_string(getpid()) + ".h5")).string();
     dark_matter::Parameters const config{8, 4, 1., 1., {}};
     std::vector<Particle> const bodies{
         {{.1, .2, .3}, {}, 1.}, {{.4, .5, .6}, {}, 2.}, {{.7, .8, .9}, {1., 2., 3.}, 3.}};
@@ -471,7 +471,7 @@ TEST(DarkMatter, PaddedEdgeChunksCannotHideMissingParticleCoordinates) {
 
 TEST(DarkMatter, ContractingRestartRejectsWrongScaleNearCollapse) {
     auto const path = (std::filesystem::path(testing::TempDir()) /
-        ("astrotiger_dm_scale_" + std::to_string(getpid()) + ".h5")).string();
+        ("octoII_dm_scale_" + std::to_string(getpid()) + ".h5")).string();
     dark_matter::Parameters config{8, 4, 1., 1., {.rate = -1.}};
     std::vector<Particle> const bodies{{{.25, .5, .75}, {}, 1.}};
     double const t = 1. - 0x1p-40;
@@ -495,7 +495,7 @@ TEST(DarkMatter, ContractingRestartRejectsWrongScaleNearCollapse) {
 
 TEST(DarkMatter, FriedmannRestartRebuildsIdenticalForcesAndRejectsMismatches) {
     auto const path = (std::filesystem::path(testing::TempDir()) /
-        ("astrotiger_dm_" + std::to_string(getpid()) + ".h5"))
+        ("octoII_dm_" + std::to_string(getpid()) + ".h5"))
                           .string();
     dark_matter::Parameters const config{8, 4, 2., 0.5, {.initial = 0.5, .hubbleConstant = 0.7}};
     std::vector<Particle> bodies{
@@ -528,7 +528,7 @@ TEST(DarkMatter, FriedmannRestartRebuildsIdenticalForcesAndRejectsMismatches) {
     {
         H5::H5File file(path, H5F_ACC_RDWR);
         int const bad = 99;
-        file.openAttribute("astrotiger_dm_version").write(H5::PredType::NATIVE_INT, &bad);
+        file.openAttribute("octoII_dm_version").write(H5::PredType::NATIVE_INT, &bad);
     }
     EXPECT_THROW(dark_matter::readCheckpoint(path, config, 1, restored), std::runtime_error);
     EXPECT_EQ(bodies, restored);

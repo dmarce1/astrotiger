@@ -193,7 +193,7 @@ At $16^3$, the degree-3 scalar gravity time rose from 64.71 to 81.59 seconds and
 
 ## Reproduction
 
-For a matched comparison, use two source trees at `efee1f5` named `old_src` and `new_src`. Replace only `new_src/include/nodal_reciprocal.hpp` with the [updated header](../include/nodal_reciprocal.hpp). Configure both [Release builds](nodal_hermite_independent.md#reproduction) with `ASTROTIGER_JAMES=ON`, `ASTROTIGER_BUILD_MMS=OFF`, `ASTROTIGER_HELMHOLTZ=OFF`, testing enabled and identical compiler flags. Use `old` and `new` as build directories. Run these commands from the updated checkout with an available CPU assigned to `cpu`, keeping its sibling idle during field timings. Both builds use the same benchmark sources.
+For a matched comparison, use two source trees at `efee1f5` named `old_src` and `new_src`. Replace only `new_src/include/nodal_reciprocal.hpp` with the [updated header](../include/nodal_reciprocal.hpp). Configure both [Release builds](nodal_hermite_independent.md#reproduction) with `OCTOII_JAMES=ON`, `OCTOII_BUILD_MMS=OFF`, `OCTOII_HELMHOLTZ=OFF`, testing enabled and identical compiler flags. Use `old` and `new` as build directories. Run these commands from the updated checkout with an available CPU assigned to `cpu`, keeping its sibling idle during field timings. Both builds use the same benchmark sources.
 
 ```sh
 for mode in old new
@@ -201,7 +201,7 @@ do
   cmake --build "$mode" --target gravity nodal_star_multigrid nodal_star_multigrid_simd
   for driver in fields response
   do
-    g++ -O3 -DNDEBUG -std=gnu++23 -march=native -ffp-contract=off -DASTROTIGER_JAMES \
+    g++ -O3 -DNDEBUG -std=gnu++23 -march=native -ffp-contract=off -DOCTOII_JAMES \
       -I"${mode}_src/include" "benchmark/nodal_hermite_${driver}.cpp" \
       "$mode/libgravity.a" -lfftw3 -o "$mode/$driver"
   done
@@ -228,8 +228,8 @@ The [timing script](nodal_hermite_timing.py) labels the projections `reference` 
 For consecutive old/new solves in a single process, point the paired driver at the previous transfer header. It reads that header into a distinct C++ namespace and copies the two tables into the same layout.
 
 ```sh
-g++ -O3 -DNDEBUG -std=gnu++23 -march=native -ffp-contract=off -DASTROTIGER_JAMES \
-  -Inew_src/include -DASTROTIGER_HERMITE_REFERENCE="\"$PWD/old_src/include/nodal_reciprocal.hpp\"" \
+g++ -O3 -DNDEBUG -std=gnu++23 -march=native -ffp-contract=off -DOCTOII_JAMES \
+  -Inew_src/include -DOCTOII_HERMITE_REFERENCE="\"$PWD/old_src/include/nodal_reciprocal.hpp\"" \
   benchmark/nodal_hermite_pair.cpp new/libgravity.a -lfftw3 -o new/pair
 taskset -c "$cpu" new/pair > pair.csv
 ```
@@ -241,6 +241,6 @@ cmake --build build --target gravity_tests nodal_tests nodal_star_checks nodal_s
 ctest --test-dir build -R '^(Gravity|NodalGravity|NodalHydro)\.' --output-on-failure
 for degree in 1 2 3
 do
-  ASTROTIGER_GRAVITY_HERMITE=jet$degree taskset -c "$cpu" build/nodal_star_simd_checks
+  OCTOII_GRAVITY_HERMITE=jet$degree taskset -c "$cpu" build/nodal_star_simd_checks
 done
 ```

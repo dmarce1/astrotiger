@@ -210,7 +210,7 @@ Following the Fourier approach used for stiff transport by
 [Peng and Li](https://arxiv.org/abs/2006.07497), we compute the complete
 amplification matrix for every angular and spatial component. The schemes
 in that paper differ from these. We found no published comparison of this
-endpoint correction and the AstroTiger IMEX tables.
+endpoint correction and the OctoII IMEX tables.
 
 Each column of the real stencil is measured by stepping a unit impulse
 on 13 cells, enough for the six-stage RK stencil. The 13 blocks reconstruct

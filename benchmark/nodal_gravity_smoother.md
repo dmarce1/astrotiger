@@ -104,14 +104,14 @@ The benchmark uses the `gravity` worktree based on `499aadd`, GCC 15.2,
 Release, `-O3 -march=native`, FFTW 3.3.10 and a Ryzen 9 3900X.
 The stellar driver disables floating-point contraction. The gravity
 library keeps its normal compiler settings. One executable selects
-`ASTROTIGER_GRAVITY_SMOOTHER=scalar` or `simd` for each run, with one
+`OCTOII_GRAVITY_SMOOTHER=scalar` or `simd` for each run, with one
 or four double lanes respectively. Pin the script to one CPU and
 leave its SMT sibling idle. These runs used CPU 11 with CPU 23 reserved.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_JAMES=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOCTOII_JAMES=ON
 cmake --build build --target nodal_star_smoother
-ASTROTIGER_SURFACE=scalar OMP_NUM_THREADS=1 \
+OCTOII_SURFACE=scalar OMP_NUM_THREADS=1 \
     taskset -c 11 python3 benchmark/nodal_gravity_smoother.py \
     build/nodal_star_smoother timings.csv --repeats 6 > summary.csv
 ```

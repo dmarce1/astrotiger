@@ -101,15 +101,15 @@ def main():
     if args.sync_trace:
         args.profile = True
     if args.profile:
-        os.environ["ASTROTIGER_AMR_PROFILE"] = "sync" if args.sync_trace else "1"
+        os.environ["OCTOII_AMR_PROFILE"] = "sync" if args.sync_trace else "1"
     else:
-        os.environ.pop("ASTROTIGER_AMR_PROFILE", None)
+        os.environ.pop("OCTOII_AMR_PROFILE", None)
     if args.check_only:
         args.warmups = 0
         args.repeats = 1
-        os.environ.pop("ASTROTIGER_TIME_PROBLEM", None)
+        os.environ.pop("OCTOII_TIME_PROBLEM", None)
     else:
-        os.environ["ASTROTIGER_TIME_PROBLEM"] = "1"
+        os.environ["OCTOII_TIME_PROBLEM"] = "1"
     plans = {}
     if args.serial:
         plans["serial"] = [driver, "--hpx:threads=1", "--amr.parallel=false"]
@@ -152,7 +152,7 @@ def main():
             modes = list(plans)
             first = sample % len(modes)
             for mode in modes[first:] + modes[:first]:
-                with tempfile.TemporaryDirectory(prefix="astrotiger-bench-") as directory:
+                with tempfile.TemporaryDirectory(prefix="octoII-bench-") as directory:
                     if not args.check_only:
                         start = time.monotonic()
                     output = run([*plans[mode], "--hpx:use-process-mask", *options], directory)

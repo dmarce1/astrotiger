@@ -14,7 +14,7 @@
 \definecolor{teal}{HTML}{006B68}
 \definecolor{muted}{HTML}{456073}
 \usepackage[linkcolor=teal,urlcolor=teal,citecolor=teal,colorlinks=true,bookmarksnumbered=true,
- pdftitle={AstroTiger: Discontinuous Galerkin methods for gas dynamics, radiation and gravity},
+ pdftitle={OctoII: Discontinuous Galerkin methods for gas dynamics, radiation and gravity},
  pdfsubject={Numerical methods at 210d90c and verification across benchmark revisions}]{hyperref}
 \usepackage{bookmark}
 \newcommand{\rev}{\texttt{210d90c}}
@@ -54,7 +54,7 @@
 \widowpenalty=8000
 \clubpenalty=8000
 \pagestyle{fancy}\fancyhf{}
-\fancyhead[L]{\sffamily\small\bfseries\color{ink}AstroTiger\quad\textcolor{muted}{\normalfont\sffamily Methods and verification}}
+\fancyhead[L]{\sffamily\small\bfseries\color{ink}OctoII\quad\textcolor{muted}{\normalfont\sffamily Methods and verification}}
 \fancyhead[R]{\sffamily\small\color{muted}Code snapshot\enspace\rev}
 \fancyfoot[R]{\sffamily\small\bfseries\color{teal}\thepage}
 \renewcommand{\headrule}{\hbox to\headwidth{\color{teal}\leaders\hrule height 0.45pt\hfill}}
@@ -64,7 +64,7 @@
 \thispagestyle{opening}
 \noindent{\sffamily\small\bfseries\color{teal}COMPUTATIONAL ASTROPHYSICS\hfill METHODS AND VERIFICATION\par}
 \vspace{3pt}\hrule height 0.8pt\vspace{12pt}
-\noindent{\sffamily\bfseries\color{ink}\fontsize{31}{34}\selectfont AstroTiger\par}
+\noindent{\sffamily\bfseries\color{ink}\fontsize{31}{34}\selectfont OctoII\par}
 \vspace{2pt}
 \noindent{\sffamily\color{ink}\fontsize{19}{22}\selectfont Discontinuous Galerkin methods for gas dynamics,\\radiation and gravity\par}
 \vspace{9pt}
@@ -77,7 +77,7 @@ A radiation update can conserve energy while producing moments that no nonnegati
 A Poisson solve can converge to a small residual and still exchange the wrong amount of energy with the fluid.
 We therefore test conservation, admissibility and accuracy separately.
 
-AstroTiger is a C++23 collection of Cartesian solvers.
+OctoII is a C++23 collection of Cartesian solvers.
 Its modal discontinuous Galerkin (DG) discretization shares projection, face and update operators across choices of state, flux, boundary condition and time integrator.
 An experimental nodal discretization supports self-gravitating stellar calculations.
 Table~\ref{tab:scope} separates the available combinations.

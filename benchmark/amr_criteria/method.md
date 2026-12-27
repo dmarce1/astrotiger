@@ -36,11 +36,11 @@ each independently before comparing memory or error.
   Legendre orthogonality, restricting a coarse trace to each fine half
   and weighting by face length. We use the same two scalar fields as
   the other criteria in place of the paper's momentum vector. This is
-  a comparison of indicators in AstroTiger's h-adaptation machinery.
+  a comparison of indicators in OctoII's h-adaptation machinery.
 
 All policies split above or at threshold and keep the parent split at
 half threshold (one quarter for Guillet's squared score). This uses
-AstroTiger's leaf-to-parent tags and patch buffering throughout. The
+OctoII's leaf-to-parent tags and patch buffering throughout. The
 Guillet paper also describes an alternative coarsening decision on a
 projected parent. No geometry-specific forced refinement is used.
 The three experimental policies are local to this benchmark.
@@ -109,7 +109,7 @@ possible index in these runs is 9215.
 d=benchmark/amr_criteria
 cmake -S . -B build_criteria -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" -DBUILD_TESTING=OFF \
-  -DASTROTIGER_BUILD_MMS=OFF -DASTROTIGER_JAMES=OFF \
+  -DOCTOII_BUILD_MMS=OFF -DOCTOII_JAMES=OFF \
   -DCMAKE_PROJECT_INCLUDE="$PWD/$d/register.cmake"
 cmake --build build_criteria --target amr_criteria -j1
 export APEX_DISABLE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1

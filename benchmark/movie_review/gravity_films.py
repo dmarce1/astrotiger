@@ -65,7 +65,7 @@ def rebound(folder, n=64, end=1.):
         i = nearest(h,t)
         # Show the same radius interval throughout the collapse. No
         # substitution of interpolated states for the Cartesian samples.
-        image, draw = canvas("Gravity’s rebound", "AstroTiger   /   Evrard collapse", t)
+        image, draw = canvas("Gravity’s rebound", "OctoII   /   Evrard collapse", t)
         blend = np.clip((t-.52)/.1, 0., 1.)
         # Take the logarithm once per shell before expanding to screen pixels.
         if blend < 1:
@@ -126,7 +126,7 @@ def binary(folder, n=64, end=.025):
     size = 367
     p = ((np.arange(size)+.5)/size-.5)*2.18
     for t in np.linspace(0., end, 145):
-        image, draw = canvas("First contact?", f"AstroTiger   /   {n}³    ·    Initial orbital periods", t)
+        image, draw = canvas("First contact?", f"OctoII   /   {n}³    ·    Initial orbital periods", t)
         indices = [nearest(data, t) for data in runs]
         angle = -.02*np.pi*max(0., 1.-t/.02)**2
         # The camera is shared. Once locked, the one-dimensional axes

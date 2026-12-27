@@ -121,7 +121,7 @@ void runGrhdPoisson(Run const &run) {
     if (run.name == "grhd_poisson") {
         return dispatch<1>(run);
     }
-#ifdef ASTROTIGER_POISSON_FFTW
+#ifdef OCTOII_POISSON_FFTW
     if (run.name == "grhd_poisson_2d") {
         return dispatch<2>(run);
     }

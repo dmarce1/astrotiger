@@ -109,13 +109,13 @@ TEST(CudaGravity, AdaptiveMultigridMatchesScalarIncludingHalos) {
         GTEST_SKIP() << "CUDA device unavailable";
     compareGravity(2, 2, Boundary::periodic, 0);
     compareGravity(4, 4, Boundary::multipole, 0);
-#ifdef ASTROTIGER_JAMES
+#ifdef OCTOII_JAMES
     compareGravity(4, 4, Boundary::james, 0);
 #endif
     for (int order : {2, 4}) {
         compareGravity(32, order, Boundary::periodic, 0);
         compareGravity(16, order, Boundary::multipole, 0);
-#ifdef ASTROTIGER_JAMES
+#ifdef OCTOII_JAMES
         compareGravity(16, order, Boundary::james, 0);
 #endif
     }
@@ -127,7 +127,7 @@ TEST(CudaGravity, SymmetricTransferMatchesBeforeConvergence) {
     for (int order : {2, 4}) {
         compareGravity(16, order, Boundary::periodic, 1);
         compareGravity(32, order, Boundary::periodic, 3);
-#ifdef ASTROTIGER_JAMES
+#ifdef OCTOII_JAMES
         compareGravity(16, order, Boundary::james, 2);
 #endif
     }

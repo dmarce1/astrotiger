@@ -12,7 +12,7 @@ source = source.replace("#include <cmath>", "#include <chrono>\n#include <cmath>
 source = source.replace('#include "amr_collectives.hpp"', '#include <sys/resource.h>\n\n#include "amr_collectives.hpp"')
 insert = r"""
     using Clock = std::chrono::steady_clock;
-    bool const timing = std::getenv("ASTROTIGER_TIME_PROBLEM") != nullptr;
+    bool const timing = std::getenv(MHD_TIMING_KEY) != nullptr;
     struct Totals {
         Clock::duration elapsed{};
         int stages = 0;

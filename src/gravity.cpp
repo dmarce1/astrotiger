@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "cuda_backend.hpp"
 #include "cuda_gravity.hpp"
 #endif
@@ -293,7 +293,7 @@ namespace {
 
         template <int order, bool reverse = false>
         void smooth(int sweeps, Layout layout = Layout::canonical) {
-#ifdef ASTROTIGER_SMOOTHER_TIMING
+#ifdef OCTOII_SMOOTHER_TIMING
             if constexpr (order == 4) {
                 stellar_profile::SmootherTimer timer;
                 return smoothRows<order, reverse>(sweeps, layout);
@@ -433,7 +433,7 @@ namespace {
             }
         }
 
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         // The device wraps periodic indices directly, so only the compact
         // interior is downloaded. Expand in place from the last row back.
         // Each padded row starts beyond its compact counterpart's end.
@@ -478,12 +478,12 @@ struct Solver::Impl {
     std::unique_ptr<double[]> rowScratch;
     std::vector<Level> levels;
     std::unique_ptr<detail::CellSolver> cells;
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     std::optional<astro_cuda::Gravity> gpu;
 #endif
     std::vector<double> fields;
     int components = 1;
-#ifdef ASTROTIGER_JAMES
+#ifdef OCTOII_JAMES
     std::unique_ptr<detail::James> james;
 #endif
 
@@ -513,7 +513,7 @@ struct Solver::Impl {
             auto const& tune = opts.fmm;
             bool const periodic = opts.boundary == Boundary::periodic;
             if (fft) {
-#ifdef ASTROTIGER_GRAVITY_FFTW
+#ifdef OCTOII_GRAVITY_FFTW
                 if (tune != FmmOptions{})
                     throw std::invalid_argument("FFT gravity does not accept FMM parameters");
                 cells = detail::makeFft(n, opts.dimensions, periodic, opts.order / 2);
@@ -564,11 +564,11 @@ struct Solver::Impl {
             }
             break;
         case Boundary::james:
-#ifdef ASTROTIGER_JAMES
+#ifdef OCTOII_JAMES
             james = std::make_unique<detail::James>(n, opts.order / 2);
             break;
 #else
-            throw std::invalid_argument("James boundaries require ASTROTIGER_JAMES=ON and FFTW3");
+            throw std::invalid_argument("James boundaries require OCTOII_JAMES=ON and FFTW3");
 #endif
         case Boundary::periodic:
             break;
@@ -583,7 +583,7 @@ struct Solver::Impl {
                 throw std::length_error("Hermite fields too large");
             fields.resize(components * pitch * pitch * pitch);
         }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         // Select once per solver. Boundary data and the result live on the
         // host, but only the selected backend needs a coarse hierarchy.
         if (astro_cuda::enabled(std::size_t(n) * n * n)) {
@@ -608,7 +608,7 @@ struct Solver::Impl {
     template <int order>
     Convergence poisson(double sourceNorm, [[maybe_unused]] bool screening = false) {
         auto& fine = levels.front();
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (gpu) {
             using Pass = astro_cuda::Gravity::Pass;
             Pass pass = Pass::exterior;
@@ -770,7 +770,7 @@ struct Solver::Impl {
             throw std::invalid_argument("Expected one density per gravity cell");
         }
         // A nonzero periodic GPU solve overwrites the entire host field.
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (!gpu || !fine.periodic)
 #endif
             std::fill(fine.phi.begin(), fine.phi.end(), 0);
@@ -804,7 +804,7 @@ struct Solver::Impl {
             throw std::invalid_argument("Nonfinite gravity source norm");
         }
         if (norm2 == 0) {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
             if (gpu && fine.periodic)
                 std::fill(fine.phi.begin(), fine.phi.end(), 0);
 #endif
@@ -823,7 +823,7 @@ struct Solver::Impl {
         if (opts.boundary == Boundary::multipole) {
             result.outsideExpansion = detail::multipole(fine, fine.rhs, opts.degree);
         }
-#ifdef ASTROTIGER_JAMES
+#ifdef OCTOII_JAMES
         if (james) {
             result.screening = run(true);
             STELLAR_REGION(james);

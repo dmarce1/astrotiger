@@ -1,4 +1,4 @@
-# OctoTiger radiation problems in AstroTiger
+# OctoTiger radiation problems in OctoII
 
 Choose `--run.problem=<case>_m1`, `<case>_m2` or `<case>_m3`. The unsuffixed
 case selects M1. All runs write a final CSV by default. For Marshak, the
@@ -27,10 +27,10 @@ changes the coupled solution. A short run checks setup and boundaries but
 cannot establish the developed shock structure.
 
 ```sh
-./build/astrotiger --run.problem=streaming_wave_m3
-./build/astrotiger --run.problem=gaussian_diffusion_m1 --grid.cellsPerAxis=32
-./build/astrotiger --run.problem=ensman_cooling_m2 --run.finalTime=6000
-./build/astrotiger --run.problem=subcritical_shock_m1 --run.finalTime=0.05
+./build/octoII --run.problem=streaming_wave_m3
+./build/octoII --run.problem=gaussian_diffusion_m1 --grid.cellsPerAxis=32
+./build/octoII --run.problem=ensman_cooling_m2 --run.finalTime=6000
+./build/octoII --run.problem=subcritical_shock_m1 --run.finalTime=0.05
 ctest --test-dir build -R 'RadiationCampaign|Ensman|PeriodicRadiation|MarshakM[23]|Problems\.(gaussian_diffusion|radiating_blast|marshak_)' --output-on-failure
 ```
 

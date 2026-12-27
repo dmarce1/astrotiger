@@ -5,7 +5,7 @@ more HPX localities. This example assumes an MPI-enabled HPX build with
 one worker thread in each process's CPU mask.
 
 ```sh
-mpiexec -n 2 ./build/astrotiger --hpx:localities=2 \
+mpiexec -n 2 ./build/octoII --hpx:localities=2 \
   --hpx:ini=hpx.parcel.mpi.enable=1 --hpx:threads=1 --hpx:use-process-mask \
   --run.problem=alfven_wave_3d --grid.cellsPerAxis=8 --amr.levels=1 \
   --amr.distributed=true --amr.subcycle=true --hydro.integrator=ader \
@@ -26,7 +26,7 @@ between the two checkpoints.
 [Stone et al.](https://doi.org/10.3847/1538-4365/ab929b) describe the
 matching of both face fluxes and edge electromotive forces on refined MHD
 meshes. [Schive et al.](https://arxiv.org/abs/1712.07070) overlap AMR
-patch computations with transfers. AstroTiger uses these ideas with
+patch computations with transfers. OctoII uses these ideas with
 HPX actions and its [DG predictor and CT representation](amr_mhd_ader.md).
 
 The console locality assigns whole patches in weighted Morton order.

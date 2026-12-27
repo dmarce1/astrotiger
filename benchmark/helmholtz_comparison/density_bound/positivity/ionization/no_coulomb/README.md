@@ -105,7 +105,7 @@ the completed `ionstudy/` directory and the positive-scaling controls in
 `09669ab` sweep. The EOS is from `28c05ad` and the HELM dependency is
 `c5ada4f`. The build uses the original compiler settings and reuses the
 unmodified driver and adapter object files. Run the following from the
-parent of `ionstudy/` with `repo` pointing to the AstroTiger checkout.
+parent of `ionstudy/` with `repo` pointing to the OctoII checkout.
 
 ```bash
 study="$repo/benchmark/helmholtz_comparison/density_bound/positivity/ionization"

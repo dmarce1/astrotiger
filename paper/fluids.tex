@@ -29,7 +29,7 @@ For left and right bounds $S_L<0<S_R$, the two-wave fallback is
  \widehat{\vect F}_{\rm HLL} =
  \frac{S_R\vect F_L-S_L\vect F_R+S_LS_R(\vect U_R-\vect U_L)}{S_R-S_L}.
 \end{equation}
-AstroTiger also uses this additional diffusion to control disturbances transverse to a strong grid-aligned shock.
+OctoII also uses this additional diffusion to control disturbances transverse to a strong grid-aligned shock.
 On uniform RK grids the multidimensional ideal-gas detector requires compression and an adjacent mean-pressure ratio above $\sqrt{2}$.
 Across a compression itself, the normal flux widens the acoustic bounds and blends in stabilization over pressure ratios $1.98$ to $2.02$.
 The normal test uses the two face states, while the transverse test uses neighbouring cell means. Both require $v_L-v_R>0.06\max(a_L,a_R)$ along the tested axis, with $a$ the sound speed. The patch and uniform ADER paths keep the normal stabilization and omit the transverse flags.

@@ -1,6 +1,6 @@
 # Distributed Euler gravity on CUDA
 
-Use the normal distributed AMR launcher with a CUDA build. Set `ASTROTIGER_CUDA=1` in the environment of every HPX locality and expose the appropriate GPU to each process. A forced request fails collectively if any locality lacks a device. Automatic selection requires agreement across owners. Set `ASTROTIGER_CUDA=0` to run the CPU reference. Compare `gpu_poisson_cells` with `poisson_cells` in the distributed report to check coverage across intervals and regrids.
+Use the normal distributed AMR launcher with a CUDA build. Set `OCTOII_CUDA=1` in the environment of every HPX locality and expose the appropriate GPU to each process. A forced request fails collectively if any locality lacks a device. Automatic selection requires agreement across owners. Set `OCTOII_CUDA=0` to run the CPU reference. Compare `gpu_poisson_cells` with `poisson_cells` in the distributed report to check coverage across intervals and regrids.
 
 ## What runs where
 
@@ -14,11 +14,11 @@ At an adaptive event the complete leaf state is already on the console. Its GPU 
 
 ## Related approaches
 
-[Nyx](https://arxiv.org/abs/1301.4498) couples AMR gas dynamics to particle–mesh gravity with subcycling. [GAMER](https://arxiv.org/abs/0907.3390) uses GPU hydrodynamics and gravity with a host-managed adaptive hierarchy. This implementation retains AstroTiger’s existing HPX communication, DG mass fluxes and binding-energy remap.
+[Nyx](https://arxiv.org/abs/1301.4498) couples AMR gas dynamics to particle–mesh gravity with subcycling. [GAMER](https://arxiv.org/abs/0907.3390) uses GPU hydrodynamics and gravity with a host-managed adaptive hierarchy. This implementation retains OctoII’s existing HPX communication, DG mass fluxes and binding-energy remap.
 
 ## Correctness check
 
-Build `cuda_gravity_hpx` and run `AmrDistributed.CudaGravity` in a CUDA build configured with `ASTROTIGER_AMR_LAUNCHER`. The test needs two HPX localities with visible GPUs. It compares every gas coefficient and particle against a CPU reference, exercises coarsening and refinement with a Poisson resolution change, and checks that all reported Poisson cells took the GPU path. Box angular momentum and center of mass are checked during regrids and in a quiet-boundary subcycle. The quiet case holds CUDA hydro fixed and compares the distributed GPU gravity update with a single-locality CPU field and kicks. The eight general cases use all-CPU reference evolution. Periodic wrapping can change those two box moments during general transport.
+Build `cuda_gravity_hpx` and run `AmrDistributed.CudaGravity` in a CUDA build configured with `OCTOII_AMR_LAUNCHER`. The test needs two HPX localities with visible GPUs. It compares every gas coefficient and particle against a CPU reference, exercises coarsening and refinement with a Poisson resolution change, and checks that all reported Poisson cells took the GPU path. Box angular momentum and center of mass are checked during regrids and in a quiet-boundary subcycle. The quiet case holds CUDA hydro fixed and compares the distributed GPU gravity update with a single-locality CPU field and kicks. The eight general cases use all-CPU reference evolution. Periodic wrapping can change those two box moments during general transport.
 
 ## Interpolation arithmetic on MrCharlie
 

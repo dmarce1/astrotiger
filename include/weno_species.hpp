@@ -6,7 +6,7 @@
 #include <cstddef>
 
 #include "box.hpp"
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "cuda_weno.hpp"
 #endif
 #include "species.hpp"
@@ -24,7 +24,7 @@ void speciesModes(species::Field& field, int count, Box<D, int> const& interior,
         return;
     using Point = typename Box<D, int>::Point;
     constexpr int modes = kModeSize<D, N, G>;
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     if constexpr (D <= 3 && (N == 2 || N == 3) && G == Degree::total) {
         bool periodic = true;
         for (int d = 0; d < D; ++d)

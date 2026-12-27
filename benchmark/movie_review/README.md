@@ -1,10 +1,10 @@
-# AstroTiger movie review
+# OctoII movie review
 
 Build a single offline review page with Python 3.9+ and FFmpeg's `ffprobe`.
 Pass one or more directories of finished movies, in order of preference.
 
 ```sh
-python3 benchmark/movie_review/build.py /tmp/astrotiger-movies.html /path/to/volume_3d /path/to/mms
+python3 benchmark/movie_review/build.py /tmp/octoII-movies.html /path/to/volume_3d /path/to/mms
 ```
 
 Open the generated file in a browser with H.264 playback. The player uses the
@@ -50,7 +50,7 @@ of the offline HTML. Keep the file private when it includes feedback.
 ## Recording the revised cuts
 
 Use a fresh, private working directory for each build. The three serial
-drivers use AstroTiger's finite-volume steps, with no change to the
+drivers use OctoII's finite-volume steps, with no change to the
 default grids of the regular benchmarks. Each stored frame contains a
 little-endian double for simulation time followed by one or more arrays
 of single-precision values. The solver evolves double-precision states.
@@ -85,7 +85,7 @@ in `CPATH`. The Cartesian radiation driver links HPX for the shared patch
 library. The movie runs use a single process.
 
 ```bash
-work=$(mktemp -d "$HOME/astrotiger-movies.XXXXXXXX")
+work=$(mktemp -d "$HOME/octoII-movies.XXXXXXXX")
 mkdir -p "$work"
 tools=benchmark/movie_review
 flags=(-std=c++23 -O3 -march=native -DNDEBUG -Iinclude)

@@ -1,4 +1,4 @@
-# AstroTiger hydro synchronization and CPU RK trials
+# OctoII hydro synchronization and CPU RK trials
 
 The two local candidates use the same base. Each comparison isolates one change.
 
@@ -13,7 +13,7 @@ At [Octo-Tiger 623bf699f lines 621–663](https://github.com/STEllAR-GROUP/octot
 the first RK stage publishes a local step after flux correction. Each grid
 computes sources and derivatives while the global step is pending. The
 [child timestep futures at lines 821–857](https://github.com/STEllAR-GROUP/octotiger/blob/623bf699f127b42910b2b3fec2e82896d80ef66f/src/node_server_actions_3.cpp#L821-L857)
-drive a tree minimum. AstroTiger must choose a consistent device and bound
+drive a tree minimum. OctoII must choose a consistent device and bound
 the step before kicks, subcycling and time-dependent rotation. Its first
 candidate combines simultaneously ready inputs through the existing HPX
 maximum. It adds no asynchronous backend operation.
@@ -242,9 +242,9 @@ coefficient after the half step to a fresh serial step.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
-    -DASTROTIGER_CUDA=OFF -DASTROTIGER_BUILD_MMS=OFF \
-    -DASTROTIGER_AMR_LAUNCHER="$HPX_TWO_SITE_LAUNCHER"
-cmake --build build --target astrotiger compare_patch_fields check_amr_hydro_vote hpx_patches
+    -DOCTOII_CUDA=OFF -DOCTOII_BUILD_MMS=OFF \
+    -DOCTOII_AMR_LAUNCHER="$HPX_TWO_SITE_LAUNCHER"
+cmake --build build --target octoII compare_patch_fields check_amr_hydro_vote hpx_patches
 ctest --test-dir build --output-on-failure --no-tests=error \
     -R '^AmrDistributed[.](HpxOnly|HydroVote|HydroOverlap|Checkpoints)$|^AmrParallel[.](Sod|OctreeSod|Sedov)$'
 ```
@@ -257,7 +257,7 @@ experiment above reversed all three binaries on alternate samples
 within each mode and collected peak resident memory separately on each site.
 
 ```sh
-python3 benchmark/bench_distributed.py build/astrotiger --baseline "$BASE" \
+python3 benchmark/bench_distributed.py build/octoII --baseline "$BASE" \
     --launcher "$HPX_TWO_SITE_LAUNCHER" --localities 2 --threads 4 \
     --serial --case euler2 --case large_euler3 --case motion3 --repeats 6
 ```

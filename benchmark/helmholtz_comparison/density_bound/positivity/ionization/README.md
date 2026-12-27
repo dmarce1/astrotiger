@@ -114,7 +114,7 @@ with one HPX worker on MrCharlie.
 
 ## Reproduction
 
-The hydrodynamic code is pinned to AstroTiger `09669ab` with the original
+The hydrodynamic code is pinned to OctoII `09669ab` with the original
 [sweep patches](../../reproduce.sh), [positivity scaling](../repair.patch)
 and the same embedded HELM library at `c5ada4f`. The fully ionized results
 come from the stored `hll` and `hllc` runs of the positivity study at

@@ -13,7 +13,7 @@
 #include "backend.hpp"
 #include "cuda_common.cuh"
 #include "nuclear_gpu.hpp"
-#ifdef ASTROTIGER_GPU_NET90
+#ifdef OCTOII_GPU_NET90
 #include "gpu90.cuh"
 #else
 #include "gpu_micro.cuh"

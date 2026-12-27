@@ -17,7 +17,7 @@ using gravity::Boundary;
 using gravity::Method;
 using gravity::Solver;
 
-#ifndef ASTROTIGER_GRAVITY_FFTW
+#ifndef OCTOII_GRAVITY_FFTW
 TEST(GravityFft, UnavailableWithoutFftw) {
     EXPECT_THROW(Solver(8, 1., {.method = Method::fft}), std::invalid_argument);
 }

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 export APEX_DISABLE=1 HPX_NUM_THREADS=1 OMP_NUM_THREADS=1
-unset ASTROTIGER_CUDA
+unset OCTOII_CUDA
 b-main/graph_tests --gtest_filter='CudaRadiation.*' --gtest_color=no >replay-tests.log 2>&1 ||
     { tail -30 replay-tests.log; exit 1; }
 grep PASSED replay-tests.log

@@ -111,7 +111,7 @@ void predictGravityPack(
             auto const ph = dgFluxes<3, 4>(potential);
             auto const surface = [&](int j) {
                 STELLAR_REGION(dg_outer);
-#ifdef ASTROTIGER_SURFACE_TIMING
+#ifdef OCTOII_SURFACE_TIMING
                 stellar_profile::SurfaceTimer traceTimer;
 #endif
                 Gas face;

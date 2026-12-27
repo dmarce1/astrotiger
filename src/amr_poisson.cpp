@@ -21,7 +21,7 @@
 #include "amr_collectives.hpp"
 #include "amr_launch.hpp"
 #include "amr_poisson.hpp"
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "cuda_slab_poisson.hpp"
 #endif
 
@@ -175,7 +175,7 @@ struct Level {
 };
 
 int coarseWidth() {
-    auto const *value = std::getenv("ASTROTIGER_POISSON_COARSE");
+    auto const *value = std::getenv("OCTOII_POISSON_COARSE");
     if (!value) {
         return 4;
     }
@@ -184,7 +184,7 @@ int coarseWidth() {
     auto const parsed = std::from_chars(value, end, result);
     if (parsed.ec != std::errc{} || parsed.ptr != end || result < 2 ||
         !std::has_single_bit(unsigned(result))) {
-        throw std::invalid_argument("ASTROTIGER_POISSON_COARSE must be a power of two >= 2");
+        throw std::invalid_argument("OCTOII_POISSON_COARSE must be a power of two >= 2");
     }
     return result;
 }
@@ -195,7 +195,7 @@ struct PeriodicPoisson::Impl {
     int const n, fixed;
     bool const gpu;
     std::exception_ptr deviceFailure;
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     std::unique_ptr<astro_cuda::SlabPoisson> deviceGrid;
 #endif
     int const me = int(rank()), count = int(sites());
@@ -213,7 +213,7 @@ struct PeriodicPoisson::Impl {
     Impl(int width, double length, double gravitationalConstant, int cycles, bool useDevice)
       : n(width), fixed(cycles), gpu(useDevice), h(length / width), constant(gravitationalConstant),
         sends(count), receives(count) {
-#ifndef ASTROTIGER_CUDA
+#ifndef OCTOII_CUDA
         if (gpu) throw std::invalid_argument("CUDA Poisson slabs require a CUDA build");
 #endif
         if (fixed < 0 || width < 2 || !std::has_single_bit(unsigned(width)) ||
@@ -244,7 +244,7 @@ struct PeriodicPoisson::Impl {
                 workspace = std::max(workspace, (fine.x.size() / 2 + 2) * levels.back().plane);
             }
         }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (gpu) {
             std::vector<astro_cuda::SlabPoisson::Level> layout;
             for (auto const &level : levels)
@@ -404,7 +404,7 @@ struct PeriodicPoisson::Impl {
         transfer();
     }
 
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     // A failed owner still exchanges correctly sized placeholders. Latch
     // its exception until the next shared residual or completion vote.
     void onDevice(auto const &operation) {
@@ -768,7 +768,7 @@ struct PeriodicPoisson::Impl {
         long double const units = -4 * std::numbers::pi_v<long double> * constant * h * h / scale;
         bool const ordinary = units >= std::numeric_limits<double>::min() &&
             units <= std::numeric_limits<double>::max();
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (gpu && ordinary)
             onDevice([&](auto &d) { d.restore(gauge, double(units), nullptr); });
 #endif
@@ -780,7 +780,7 @@ struct PeriodicPoisson::Impl {
             for (double &v : fine.phi) {
                 v = double((v - gauge) * units);
             }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
             if (gpu) onDevice([&](auto &d) { d.restore(gauge, 0., fine.phi.data()); });
 #endif
         }
@@ -811,7 +811,7 @@ struct PeriodicPoisson::Impl {
         }
         if (maximum({double(bool(failure)), 0, 0, 0})[0]) {
             levels.erase(levels.begin() + 1, levels.end());
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
             deviceGrid.reset();
 #endif
             if (failure) {
@@ -832,7 +832,7 @@ struct PeriodicPoisson::Impl {
         };
         double scale;
         double const norm = center(scale);
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (gpu) {
             if (!deviceGrid) prepareCoarse();
             deviceFailure = {};
@@ -841,7 +841,7 @@ struct PeriodicPoisson::Impl {
 #endif
         if (!gpu || norm == 0) std::fill(fine.phi.begin(), fine.phi.end(), 0.);
         if (norm == 0) {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
             if (gpu) checkDevice();
 #endif
             account();
@@ -852,7 +852,7 @@ struct PeriodicPoisson::Impl {
         }
         double const tolerance = 1.e-11 * norm;
         for (int step = 1; step <= (fixed ? fixed : 50); ++step) {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
             if (gpu) {
                 cycleDevice(0);
                 // Preserve the ordered host residual, gauge and diagnostics.
@@ -868,7 +868,7 @@ struct PeriodicPoisson::Impl {
             double const error = residual(tolerance);
             if (error <= tolerance) {
                 restore(scale);
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
                 if (gpu) checkDevice();
 #endif
                 account();
@@ -901,7 +901,7 @@ std::span<double const> PeriodicPoisson::potentialSlab() const {
 }
 
 double const *PeriodicPoisson::deviceSlab() const {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     if (impl_->deviceGrid) return impl_->deviceGrid->potential();
 #endif
     return nullptr;

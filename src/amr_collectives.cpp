@@ -42,8 +42,8 @@ struct Sequence {
 };
 
 struct Collectives {
-    Sequence buffers{"/astrotiger/amr/exchange/"};
-    Sequence limits{"/astrotiger/amr/maximum/"};
+    Sequence buffers{"/octoII/amr/exchange/"};
+    Sequence limits{"/octoII/amr/maximum/"};
 };
 
 Collectives &collectives() {

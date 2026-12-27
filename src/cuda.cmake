@@ -9,11 +9,11 @@ add_library(astro_cuda STATIC
   src/cuda_species_positivity.cu)
 target_include_directories(astro_cuda PUBLIC ${PROJECT_SOURCE_DIR}/include)
 set_target_properties(astro_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
-target_compile_definitions(astro_cuda INTERFACE ASTROTIGER_CUDA)
+target_compile_definitions(astro_cuda INTERFACE OCTOII_CUDA)
 set_property(SOURCE src/periodic_radiation.cpp src/amr_radiation_launch.cpp src/m2_transport.cpp src/cuda_radiation.cu
   APPEND PROPERTY COMPILE_DEFINITIONS
-  ASTROTIGER_M2_LATITUDES=${ASTROTIGER_M2_LATITUDES}
-  ASTROTIGER_M3_LATITUDES=${ASTROTIGER_M3_LATITUDES})
+  OCTOII_M2_LATITUDES=${OCTOII_M2_LATITUDES}
+  OCTOII_M3_LATITUDES=${OCTOII_M3_LATITUDES})
 
 target_link_libraries(grid_io INTERFACE astro_cuda)
 foreach(target gravity amr_mhd amr_parallel)
@@ -32,7 +32,7 @@ if(BUILD_TESTING)
   add_executable(cuda_weno_tests tests/test_cuda_weno.cpp tests/test_cuda_weno_modes.cpp
     tests/test_cuda_weno_amr.cpp tests/test_cuda_weno_mhd.cpp)
   target_link_libraries(cuda_weno_tests PRIVATE astro_cuda amr_hydro amr_mhd
-    GTest::gtest_main HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+    GTest::gtest_main HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
   gtest_discover_tests(cuda_weno_tests PROPERTIES ENVIRONMENT "APEX_DISABLE=1" RESOURCE_LOCK gpu)
   add_executable(cuda_tests tests/test_cuda_backend.cpp tests/test_cuda_gravity.cpp
     tests/test_cuda_hydro.cpp tests/test_cuda_mhd.cpp tests/test_cuda_radiation.cpp
@@ -41,25 +41,25 @@ if(BUILD_TESTING)
     src/periodic_radiation.cpp src/amr_radiation_launch.cpp src/m2_transport.cpp src/m3_slab.cpp src/m2_closure.cpp
     src/m3_closure.cpp src/m4_closure.cpp src/m4_slab.cpp src/constants.cpp src/opacities.cpp src/radiation.cpp src/random.cpp)
   target_link_libraries(cuda_tests PRIVATE astro_cuda gravity amr_hydro amr_mhd
-    GTest::gtest_main HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+    GTest::gtest_main HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
   gtest_discover_tests(cuda_tests PROPERTIES ENVIRONMENT "APEX_DISABLE=1" RESOURCE_LOCK gpu)
   add_executable(cuda_gravity_hpx EXCLUDE_FROM_ALL tests/cuda_gravity_hpx.cpp
     src/amr_launch.cpp src/constants.cpp)
   target_link_libraries(cuda_gravity_hpx PRIVATE amr_hydro dark_matter gravity
-    HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
-  if(ASTROTIGER_AMR_LAUNCHER)
+    HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
+  if(OCTOII_AMR_LAUNCHER)
     set_property(TARGET cuda_gravity_hpx PROPERTY EXCLUDE_FROM_ALL FALSE)
     add_test(NAME AmrDistributed.CudaGravity COMMAND ${amr_launcher}
-      ${CMAKE_COMMAND} -E env ASTROTIGER_CUDA=1 APEX_DISABLE=1
+      ${CMAKE_COMMAND} -E env OCTOII_CUDA=1 APEX_DISABLE=1
       $<TARGET_FILE:cuda_gravity_hpx> ${amr_hpx_options})
     set_tests_properties(AmrDistributed.CudaGravity PROPERTIES PROCESSORS 2 TIMEOUT 600 RESOURCE_LOCK gpu)
     add_test(NAME AmrDistributed.CudaHydro COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_cuda_patches.py $<TARGET_FILE:astrotiger>
-      --compare $<TARGET_FILE:compare_patch_fields> --launcher "${ASTROTIGER_AMR_LAUNCHER}")
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_cuda_patches.py $<TARGET_FILE:octoII>
+      --compare $<TARGET_FILE:compare_patch_fields> --launcher "${OCTOII_AMR_LAUNCHER}")
     set_tests_properties(AmrDistributed.CudaHydro PROPERTIES PROCESSORS 2 TIMEOUT 600 RESOURCE_LOCK gpu)
     add_test(NAME AmrDistributed.CudaSpecies COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_species_hpx.py $<TARGET_FILE:astrotiger>
-      --launcher "${ASTROTIGER_AMR_LAUNCHER}" --cuda)
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_species_hpx.py $<TARGET_FILE:octoII>
+      --launcher "${OCTOII_AMR_LAUNCHER}" --cuda)
     set_tests_properties(AmrDistributed.CudaSpecies PROPERTIES PROCESSORS 2 TIMEOUT 600
       SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;species_hpx")
   endif()

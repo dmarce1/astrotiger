@@ -28,7 +28,7 @@ struct Rows {
     std::vector<std::array<int, 3>> channels;
 
     explicit Rows(int degree) {
-#ifdef ASTROTIGER_HERMITE_REFERENCE_ONLY
+#ifdef OCTOII_HERMITE_REFERENCE_ONLY
         constexpr bool mixed = false;
         constexpr auto transferIndex = [](int j, int, int, bool) { return j; };
 #else
@@ -39,7 +39,7 @@ struct Rows {
         row.reserve(count + (mixed ? 2 : 0));
         for (int j = 0; j < count; ++j)
             row.emplace_back(64, base, 1., degree, j);
-#ifndef ASTROTIGER_HERMITE_REFERENCE_ONLY
+#ifndef OCTOII_HERMITE_REFERENCE_ONLY
         if (mixed)
             for (int table : {1, 2})
                 row.emplace_back(64, base, 1., degree, 1, table);

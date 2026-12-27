@@ -1,10 +1,11 @@
 # Only for the paired gray transport builds in a fresh scratch directory.
 function(gray_targets)
+  string(TOUPPER "${PROJECT_NAME}" prefix)
   set_property(TARGET astro_cuda PROPERTY SOURCES src/cuda_backend.cu src/cuda_radiation.cu)
   add_library(gray_core STATIC src/m2_transport.cpp src/m2_closure.cpp src/m3_closure.cpp
     src/m3_slab.cpp src/m4_closure.cpp src/m4_slab.cpp src/constants.cpp
     src/opacities.cpp src/radiation.cpp src/random.cpp)
-  target_link_libraries(gray_core PUBLIC astro_cuda HPX::hpx grid_io dg_transforms ${ASTROTIGER_STACKTRACE_LIBRARY})
+  target_link_libraries(gray_core PUBLIC astro_cuda HPX::hpx grid_io dg_transforms ${${prefix}_STACKTRACE_LIBRARY})
   set_property(TARGET cuda_tests PROPERTY SOURCES tests/test_cuda_radiation.cpp)
   set_property(TARGET cuda_tests PROPERTY LINK_LIBRARIES gray_core GTest::gtest_main)
   if(EXISTS "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/gray.cpp")

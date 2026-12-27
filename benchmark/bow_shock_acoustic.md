@@ -58,7 +58,7 @@ The 25³ and 37³ pairs used one thread per run on Sagan with GCC 15.2. The 49³
 Run the [benchmark](bow_shock.py) from the repository root in a fresh scratch directory with GCC, OpenMP, NumPy and Matplotlib.
 
 ```sh
-OMP_NUM_THREADS=1 python3 benchmark/bow_shock.py --acoustic /tmp/astrotiger_bow_acoustic
+OMP_NUM_THREADS=1 python3 benchmark/bow_shock.py --acoustic /tmp/octoII_bow_acoustic
 ```
 
 Adjust the thread count to your allocation. The runner supports `--only old`, `--only new` and `--only analysis` for separate runs. Use `--output DIR` to select a different destination. The earlier `--continuous` and `--dg` options still reproduce their respective comparisons.

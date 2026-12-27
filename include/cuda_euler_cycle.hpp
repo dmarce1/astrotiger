@@ -188,6 +188,7 @@ class EulerCycle {
         bool const split = lowest_ < finest_;
         // A single fine-first ordering serves both schedules. Select all
         // cells together and retime uniformly on a synchronized step.
+        mesh.hostState();
         mesh.cudaBatch_.batch.reset();
         // A GPU remap must finish even if coarsening crosses the
         // automatic cutover. The new field has its own collective vote.
