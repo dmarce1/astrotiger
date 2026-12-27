@@ -1,0 +1,63 @@
+// Keep the CUDA interface independent of HPX headers and C++20 host mesh types.
+#pragma once
+
+#include <cstddef>
+#include <memory>
+#include <vector>
+
+#include "fld_graph.hpp"
+#include "fld_material.hpp"
+
+namespace fld {
+
+class Composite;
+
+namespace gpu {
+
+struct Topology {
+    std::size_t rows;
+    std::vector<detail::Edge> const &edges;
+    std::vector<detail::Index> const &parent;
+    std::vector<detail::Index> const &coarseFace;
+};
+
+struct Controls {
+    double dx, tolerance, maxDiffusionLength;
+    int maxCycles;
+};
+
+struct Stats {
+    std::size_t cycles = 0;
+    double relativeResidual = 0;
+};
+
+// One owner, one CUDA stream. Upload and download once per interval.
+class Engine {
+public:
+    Engine(std::vector<Topology> const &, std::vector<detail::Peer> const &,
+        detail::Vector const &side, detail::Vector const &volume,
+        std::vector<detail::Edge> const &boundary, std::vector<unsigned char> const &axes,
+        std::vector<unsigned char> const &borderAxes, Controls controls);
+    ~Engine();
+
+    void load(double const *values, std::size_t groups, bool interleaved,
+        double const *spatial = nullptr, MaterialBand const *bands = nullptr, MaterialUnits units = {});
+    Stats step(double const *extinction, double travel);
+    void store(double *values);
+    Stats transport(double *values, double const *extinction, double travel);
+    std::size_t bytes() const;
+    std::size_t packets() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+struct Access {
+    static Engine &get(Composite &);
+};
+
+bool available() noexcept;
+
+}    // namespace gpu
+}    // namespace fld

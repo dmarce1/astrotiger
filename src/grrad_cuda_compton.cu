@@ -211,6 +211,9 @@ __device__ int advance(Model const &m, Zone &a, int it) {
     double maxLoss = 0;
     for (int k = 0; k < m.bins; ++k) {
         a.trial[k] = a.energy[m.n + k] / countUnit;
+        if (!(a.trial[k] >= 0 && isfinite(a.trial[k]))) {
+            return -5;
+        }
         done &= fabs(a.trial[k] - a.z[k]) <= 3e-13 * a.trial[k];
         if (m.rate) {
             maxLoss = fmax(maxLoss, a.decay[k]);
@@ -221,7 +224,12 @@ __device__ int advance(Model const &m, Zone &a, int it) {
             a.pairRates[k] = rate;
         }
     }
-    double delta[4]{};
+    // Apply the pair mass change first, then subtract each lab band in
+    // order. Summing increments separately changes the cancellation when
+    // the gas thermal reserve is small compared with a single transfer.
+    auto const candidate = material::mixture(m, a.trial);
+    double next[5]{a.initialGas[0], a.initialGas[1], a.initialGas[2], 1 + candidate.mass,
+        a.initialGas[4] - (candidate.mass - a.initialMass)};
     for (int g = 0; g < m.n; ++g) {
         double const photon = m.bands[g].photon;
         double const energy = a.energy[g] * photon;
@@ -273,11 +281,11 @@ __device__ int advance(Model const &m, Zone &a, int it) {
             done &= fabs(value - state[f]) <= 3e-13 * energy;
             state[f] = value;
             if (f < 4) {
-                delta[f] += value - initial[f];
+                next[f ? f - 1 : 4] -= value - initial[f];
             }
         }
     }
-    int const result = updateMaterial(m, a, it, done, delta);
+    int const result = updateMaterial(m, a, it, done, next, candidate);
     if (result <= 0) {
         return result ? -5 : 0;
     }

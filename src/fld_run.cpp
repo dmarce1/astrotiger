@@ -2,15 +2,20 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "constants.hpp"
+#ifdef OCTOII_FLD_CUDA
+#include "cuda_backend.hpp"
+#endif
 #include "fld.hpp"
 #include "multigroup.hpp"
 #include "options.hpp"
@@ -20,12 +25,22 @@
 
 namespace problems {
 
-void runFldAmr(Run const &run);
+void runFldAmr(Run const &run, bool cuda);
 
 void runFld(Run const &run) {
     auto const &options = getOptions();
-    if (options.amr.distributed || options.amr.levels > 0 || options.amr.layout == "octree") {
-        return runFldAmr(run);
+#ifdef OCTOII_FLD_CUDA
+    // Select once on the console. Dispatch the same backend on every owner,
+    // including ranks with fewer cells than the automatic threshold.
+    bool const cuda = astro_cuda::enabled(std::size_t(run.width) * run.width * run.width);
+#else
+    bool const cuda = false;
+    auto const *request = std::getenv("OCTOII_CUDA");
+    if (request && std::string_view(request) == "1")
+        throw std::runtime_error("FLD CUDA requires a CUDA-enabled build");
+#endif
+    if (cuda || options.amr.distributed || options.amr.levels > 0 || options.amr.layout == "octree") {
+        return runFldAmr(run, cuda);
     }
     double const length = options.grid.boxLength;
     double const ratio = options.radiation.clightRsla;

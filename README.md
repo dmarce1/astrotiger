@@ -1457,6 +1457,8 @@ For [implicit gray or multigroup flux-limited diffusion](FLD.md) on a
 periodic 3D cube, run `./build/octoII --run.problem=radiation_fld`.
 Use `--radiation.groupEdges=2,5` for three bands. Add `--amr.levels=1`
 to refine and `--amr.distributed=true` on multiple HPX localities.
+In CUDA builds, set `OCTOII_CUDA=1` on each locality for GPU transport
+and material coupling on uniform or adaptive meshes.
 
 For the [OctoTiger benchmarks](benchmark/radiation_campaign.md), append
 `_m1`, `_m2` or `_m3` to the problem name, for example

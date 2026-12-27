@@ -89,15 +89,17 @@ __device__ void accumulate(Sums const &s, Sums *blocks, bool initial) {
 
 // Compute the target dipole drift immediately after the first kick.
 // This is one coarse interval even in levels starting several substeps.
-__global__ void startDrift(C const *cells, M const *state, Window step, Sums *blocks) {
+template <int D>
+__global__ void startDrift(Cell<D> const *cells, Modes<D, false> const *state,
+    Window step, Sums *blocks) {
     int const i = blockIdx.x * threads + threadIdx.x;
     Sums s{};
     if (i < step.active) {
         auto const &cell = cells[i];
         int const steps = step.start < 0 ? 1 : 1 << (cell.rotationSlot - step.start);
         double const h = cell.h;
-        double const w = 6 * (steps * .5 * cell.scale * h) * (h * h * h);
-        for (int d = 0; d < 3; ++d)
+        double const w = 6 * (steps * .5 * cell.scale * h) * (D == 2 ? h * h : h * h * h);
+        for (int d = 0; d < D; ++d)
             s.value[d] = w * state[i].value[d][0];
     }
     accumulate<3>(s, blocks, true);
@@ -124,31 +126,35 @@ __device__ inline void capacity(Sums &s, Modes<D, false> const &u, LimiterLoss<D
     loss.energy = room;
 }
 
-template <bool final>
-__global__ void collect(C const *cells, M const *state, M const *base, Window step,
-    Predictor<3> const *predictor, bool drift, LimiterLoss<3> *loss, double const *means,
+template <bool final, int D>
+__global__ void collect(Cell<D> const *cells, Modes<D, false> const *state,
+    Modes<D, false> const *base, Window step,
+    Predictor<D> const *predictor, bool drift, LimiterLoss<D> *loss, double const *means,
     Sums *blocks) {
     int const i = blockIdx.x * threads + threadIdx.x;
     Sums s{};
     if (i < step.active || i < step.finishing) {
         auto const &cell = cells[i];
-        double const h = cell.h, volume = h * h * h;
+        double const h = cell.h, volume = D == 2 ? h * h : h * h * h;
         if (drift && i < step.active) {
             double const w = (0.5 * cell.scale * h) * volume;
-            auto const *p = means ? means + std::size_t(i) * 3 : nullptr;
-            for (int d = 0; d < 3; ++d) {
+            auto const *p = means ? means + std::size_t(i) * D : nullptr;
+            for (int d = 0; d < D; ++d) {
                 // SSPRK3 weights are 1/6, 1/6, 2/3. ADER returns the
                 // time-averaged predictor. Defects have a factor of six.
                 double const x = predictor ? 6 * predictor[i].value[d][0] :
-                    base[i].value[d][0] + p[d] + 4 * p[std::size_t(step.active) * 3 + d];
+                    base[i].value[d][0] + p[d] + 4 * p[std::size_t(step.active) * D + d];
                 s.value[d] = -w * x;
             }
         }
         if (i < step.finishing) {
             auto &row = loss[i];
             double const h4 = h * volume;
-            for (int k = 0; k < 6; ++k)
+            for (int k = 0; k < D; ++k)
                 s.value[k] += h4 * row.removed[k];
+            // Keep the same six reduction slots. In 2D only xy is present.
+            for (int k = D; k < D * (D + 1) / 2; ++k)
+                s.value[3 + k - D] = h4 * row.removed[k];
             if constexpr (final)
                 capacity(s, state[i], row, h4);
         }
@@ -247,12 +253,12 @@ __global__ void restore(Basis<D> const *basis, Modes<D, false> *state, Weight co
     }
 }
 
+template <typename State>
 struct Storage {
-    Buffer<M> rollback;
+    Buffer<State> rollback;
     Buffer<Sums> blocks;
     Buffer<int> offsets, donors;
     Buffer<double> analyze;
-    double updateSwitch;
     int count;
 };
 
