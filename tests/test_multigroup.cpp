@@ -318,6 +318,28 @@ struct RelativisticSpectrum {
     Gas const rest{0, 0, 0, heat * density};
 };
 
+TYPED_TEST(Multigroup, RelativisticComptonScalesOnceWithComovingDonorEnergy) {
+    RelativisticSpectrum const p;
+    TypeParam solver(p.bands, radiation::Redistribution::none, radiation::Compton::relativistic);
+    constexpr bool m1 = std::tuple_size_v<typename TypeParam::Moments> == 4;
+    constexpr double v = .125, b2 = v * v;
+    double const lorentz = m1 ? 1 + .5 * b2 : 1 / std::sqrt(1 - b2);
+    double const frame = m1 ? 1 + (1 + b2) * (4. / 3) * b2 : (1 + b2 / 3) / (1 - b2);
+    Gas const moving{p.density * v, 0, 0, p.density * (heat + .5 * b2)};
+    // Match J and the gas temperature. An empty receiver has no local source
+    // or stimulated gain, so only the overall collision clock changes.
+    for (int source : {0, 3}) {
+        std::array<typename TypeParam::Moments, 4> rest{}, boosted{};
+        rest[source] = this->isotropic(.005 * p.bb);
+        boosted[source] = this->isotropic(rest[source][0] / frame);
+        solver.stageRate(rest, p.rest, p.density, p.mu, gammaGas, 0, p.ratio, true);
+        solver.stageRate(boosted, moving, p.density, p.mu, gammaGas, 0, p.ratio, true);
+        int const receiver = 3 - source;
+        ASSERT_GT(rest[receiver][0], 0);
+        EXPECT_NEAR(boosted[receiver][0] / rest[receiver][0], lorentz, 1.e-11);
+    }
+}
+
 TYPED_TEST(Multigroup, RelativisticComptonRecoversColdKleinNishinaExtinction) {
     // At h nu = m_e c^2 the angle-integrated Klein-Nishina cross section
     // divided by sigma_T is 5/3 - (9/8) ln(3). Allow O(theta) thermal corrections.
@@ -763,6 +785,17 @@ TEST(FrequencyGroup, ComptonRequiresMultipleBandsAndOneThomsonOpacity) {
     EXPECT_THROW(solver.solve(u, gas, p.density, p.mu * 1000, gammaGas, 1, p.ratio, true),
         std::domain_error);
     EXPECT_EQ(gas, p.rest);
+}
+
+TEST(FrequencyGroup, UnresolvedKleinNishinaEnergyFailsBeforeDivision) {
+    constexpr double edge = 2 * std::numeric_limits<double>::denorm_min();
+    std::array<FrequencyGroup, 2> const bands{{{edge, 0, 2}, {infinity, 0, 2}}};
+    for (auto mode : {radiation::Compton::relativistic, radiation::Compton::full}) {
+        MultigroupExchange<1> solver(bands, radiation::Redistribution::none, mode);
+        std::feclearexcept(FE_ALL_EXCEPT);
+        EXPECT_THROW(solver.updateTransport(1.e7), std::domain_error);
+        EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW), 0);
+    }
 }
 
 TEST(FrequencyGroup, UnresolvedComptonBandsFailWithoutFloatingPointTraps) {

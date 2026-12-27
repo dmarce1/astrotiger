@@ -63,7 +63,17 @@ namespace {
         auto const pressureDrop = [](auto const& l, auto const& r) {
             return l.getPressure() - r.getPressure();
         };
-        if (d.name == "leblanc") {
+        if (d.name == "noh_wall") {
+            if (auto const front = strongest(0, 0, 1, pressureDrop))
+                std::printf(" shock_x=%.9g", *front);
+            auto const post = nohWallPost<State>();
+            auto const& wall = cells.front();
+            std::printf(" shock_exact=%.12g rho_post=%.12g p_post=%.12g rho_wall=%.12g p_wall=%.12g"
+                        " e_wall=%.12g e_post=%.12g",
+                time * nohWallSpeed(), post.getDensity(), post.getPressure(), wall.getDensity(),
+                wall.getPressure(), wall.getPressure() / (State::kGammaMinusOne * wall.getDensity()),
+                post.getEnergy() / post.getDensity());
+        } else if (d.name == "leblanc") {
             double const contact = tube->x0 + time * tube->uStar;
             double const shock = tube->x0 + time * tube->shock;
             double const mid = 0.5 * (contact + shock);
@@ -169,16 +179,19 @@ namespace {
         }
         constexpr bool volume = State::kFields == 6;
         bool const exact = (d.periodic() && d.name != "kelvin_helmholtz") || d.riemann() ||
-            d.name == "keplerian_disk" || d.name == "noh";
+            d.name == "keplerian_disk" || d.name == "noh" || d.name == "noh_wall";
         std::optional<Tube<State>> tube;
         std::vector<State> tubeReference;
         if (d.riemann()) {
             tube.emplace(d.name == "double_rarefaction");
-            if constexpr (volume) {
+        }
+        if constexpr (volume) {
+            if (tube || d.name == "noh_wall") {
                 // A planar reference has only nx distinct cell averages.
                 tubeReference.reserve(d.nx);
                 for (int i = 0; i < d.nx; ++i) {
-                    tubeReference.push_back(tube->cell(d, i, time));
+                    tubeReference.push_back(tube ? tube->cell(d, i, time) :
+                        profile<State>(d, i, 0, time));
                 }
             }
         }
@@ -242,8 +255,8 @@ namespace {
                             << s.useTau(s.energyResidual(1 / rho));
                     }
                     if (exact) {
-                        State const ref = tube ? (volume ? tubeReference[i] : tube->cell(d, i, time)) :
-                            cellProfile<State>(d, i, j, k, time);
+                        State const ref = !tubeReference.empty() ? tubeReference[i] :
+                            tube ? tube->cell(d, i, time) : cellProfile<State>(d, i, j, k, time);
                         double const r = ref.getDensity(), ur = ref[0] / r, vr = ref[1] / r;
                         double const wr = volume ? ref[2] / r : 0;
                         rhoL1 += std::abs(rho - r);
@@ -337,11 +350,14 @@ namespace {
 
     template <class State>
     void evolve(Run const& run, Domain const& d) {
+        if (d.name == "noh_wall" && run.finalTime * nohWallSpeed() > 1) {
+            throw std::invalid_argument("Planar Noh shock would pass the prescribed inflow");
+        }
         Grid<State> grid(d);
         auto const initial = totals(d, grid.cells);
         double t = 0;
         size_t step = 0;
-        if (d.nz > 1 && run.output && run.outputEvery > 0) {
+        if ((d.nz > 1 || d.name == "noh_wall") && run.output && run.outputEvery > 0) {
             report(run, d, grid, initial, step, t);
         }
         do {

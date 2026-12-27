@@ -446,6 +446,65 @@ TEST(AmrGravity, OwnerBatchesPreserveEveryModeAndGravityDiagnostics) {
 }
 
 template <typename Mesh>
+void checkFailedKick(Mesh &mesh, TimeStepping stepping) {
+    mesh.initialize([](auto) { return stationary(1.); });
+    auto const before = mesh.totals();
+    typename Mesh::Kick const source{[](size_t p, auto &u, double half) {
+        u[0][0] += half;
+        if (p == 1) {
+            throw std::runtime_error("Failed half kick");
+        }
+    }, 1.};
+    constexpr double dt = 1.e-4;
+    EXPECT_THROW(mesh.advance(0., dt, stepping, source), std::runtime_error);
+    EXPECT_EQ(mesh.totals(), before);
+    EXPECT_EQ(mesh.lastCellUpdates(), 0u);
+    EXPECT_EQ(mesh.lastFineSteps(), 0);
+    ASSERT_EQ(mesh.advance(0., dt, stepping), dt);
+    EXPECT_NEAR(mesh.totals()[0], 0., 1.e-14);
+    EXPECT_EQ(mesh.lastFineSteps(), stepping == TimeStepping::subcycle ? 2 : 1);
+}
+
+TEST(AmrGravity, InvalidStepInputsLeaveTheAcceptedCountsIntact) {
+    using Mesh = amr::Hydro3D;
+    Mesh mesh(4, 1);
+    split(mesh);
+    mesh.initialize([](auto) { return stationary(1.); });
+    constexpr double dt = 1.e-4;
+    ASSERT_EQ(mesh.advance(0., dt, TimeStepping::subcycle), dt);
+    auto const updates = mesh.lastCellUpdates();
+    auto const before = mesh.totals();
+    Mesh::Kick const source{[](size_t, auto &, double) {
+        throw std::logic_error("Invalid acceleration reached the source");
+    }, -1.};
+    EXPECT_THROW(mesh.advance(dt, 2 * dt, TimeStepping::synchronized, source),
+        std::invalid_argument);
+    EXPECT_THROW(mesh.advance(dt, std::numeric_limits<double>::infinity()), std::invalid_argument);
+    EXPECT_THROW(mesh.advance(dt, dt), std::runtime_error);
+    EXPECT_EQ(mesh.totals(), before);
+    EXPECT_EQ(mesh.lastFineSteps(), 2);
+    EXPECT_EQ(mesh.lastCellUpdates(), updates);
+}
+
+template <typename Mesh>
+void checkKickOwners(TimeStepping stepping) {
+    Mesh mesh(4, 1);
+    split(mesh);
+    checkFailedKick(mesh, stepping);
+    // Exercise the collective failure path with both patches on one owner.
+    typename Mesh::Layout const layout{mesh.region(0), mesh.region(1)};
+    Mesh worker(4, 1, layout, {0, 0});
+    checkFailedKick(worker, stepping);
+}
+
+TEST(AmrGravity, FailedKickRestoresStateAndUpdateCounts) {
+    for (auto mode : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+        checkKickOwners<amr::Hydro3D>(mode);
+        checkKickOwners<amr::AderHydro3D>(mode);
+    }
+}
+
+template <typename Mesh>
 void checkRetry(TimeStepping stepping) {
     Mesh mesh(4, 1);
     split(mesh);

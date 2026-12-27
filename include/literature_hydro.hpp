@@ -14,6 +14,7 @@
 
 #include "dg/dg_matrices.hpp"
 #include "euler_state.hpp"
+#include "hydro_problems.hpp"
 
 namespace problems::literature_hydro {
 
@@ -76,10 +77,13 @@ struct Domain {
     }
     bool monatomic() const {
         return acoustic() || name == "leblanc" || name == "keplerian_disk" || name == "noh" ||
-            name == "rayleigh_taylor" || name == "kelvin_helmholtz" || name == "gresho";
+            name == "noh_wall" || name == "rayleigh_taylor" || name == "kelvin_helmholtz" ||
+            name == "gresho";
     }
     bool riemann() const { return name == "leblanc" || name == "double_rarefaction"; }
-    bool tube() const { return riemann() || name == "shu_osher" || name == "interacting_blasts"; }
+    bool tube() const {
+        return riemann() || name == "noh_wall" || name == "shu_osher" || name == "interacting_blasts";
+    }
     double x(int i) const { return x0 + (i + 0.5) * dx; }
     double y(int j) const { return ny == 1 ? 0 : y0 + (j + 0.5) * dx; }
     double z(int k) const { return nz == 1 ? 0 : (k + 0.5) * dx; }
@@ -145,6 +149,25 @@ State shuInflow() {
     return gas<State>(27.0 / 7, (20.0 / 9) * std::sqrt(1.4), 0, 31.0 / 3);
 }
 
+// Planar Noh wall shock. With unit inlet density and speed, the gas at
+// rest behind the front satisfies (s - (gamma-1)/2)(1+s) = gamma*p_in.
+// Retain the finite pressure used by the solver in the jump conditions.
+inline double nohWallSpeed() {
+    constexpr double g = Monatomic::kGamma;
+    return 0.25 * (g - 3 + std::sqrt((g + 1) * (g + 1) + 16 * g * kNohPressure));
+}
+
+template <class State>
+State nohWallInflow() {
+    return gas<State>(1, -1, 0, kNohPressure);
+}
+
+template <class State>
+State nohWallPost() {
+    double const speed = nohWallSpeed();
+    return gas<State>(1 + 1 / speed, 0, 0, kNohPressure + 1 + speed);
+}
+
 inline double omega(double x, double y) {
     // Softening length 0.1, with GM=1 and no disk self-gravity.
     return std::pow(x * x + y * y + 0.01, -0.75);
@@ -193,6 +216,18 @@ State profile(Domain const& d, int i, int j, double time = 0) {
     if (d.name == "leblanc") {
         double const f = left(3);
         return f * gas<State>(1, 0, 0, 0.2 / 3) + (1 - f) * gas<State>(1e-3, 0, 0, 2e-10 / 3);
+    }
+    if (d.name == "noh_wall") {
+        double const f = left(nohWallSpeed() * time);
+        if (f == 0)
+            return nohWallInflow<State>();
+        if (f == 1)
+            return nohWallPost<State>();
+        State mean = f * nohWallPost<State>() + (1 - f) * nohWallInflow<State>();
+        // Pressure from the exact conserved means must be independent of
+        // the numerical dual-energy switch even for a tiny shocked fraction.
+        mean.setTau(State::entropyTracer(mean.energyResidual(1 / mean.getDensity())));
+        return mean;
     }
     if (d.name == "double_rarefaction") {
         double const f = left(0.5);

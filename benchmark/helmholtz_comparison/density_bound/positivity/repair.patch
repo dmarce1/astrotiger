@@ -1,0 +1,36 @@
+--- a/hyper_subgrid.hpp
++++ b/hyper_subgrid.hpp
+@@ -25,6 +25,7 @@
+ #include "euler_state.hpp"
+ #include "face.hpp"
++#include "positivity.hpp"
+ #include "silo_output.hpp"
+ #include "simd.hpp"
+ #include "transverse_shocks.hpp"
+
+@@ -634,7 +635,7 @@
+         } else if constexpr (kHelmholtz) {
+             // A successful mean inversion does not guarantee that every Lobatto
+-            // state lies on the table. Keep the mean alone in failing cells.
++            // state lies on the table. Repair the bounded polynomial below.
+             forEachSimd<Type>(kInterior, [&]<typename V>(auto const &point) {
+                 size_t const i = kInterior.flatten(point);
+                 checkedMean<V>(grid, i);
+                 if constexpr (kModeVolume > 1) {
+@@ -735,6 +736,16 @@
+             return;
+         }
+         if constexpr (kHelmholtz) {
++            static_assert(kDimensionCount == 2 && kModeVolume == 6 && kNodeVolume == 16);
++            theta = positivity::repair<V>(
++                [&](V const &candidate) {
++                    theta = candidate;
++                    return volumeNodes<V>(scaled);
++                },
++                [](auto const &trial, int q) {
++                    return nodeState(trial, q).realizable();
++                });
++            positivity::record(theta, i);
+             density_test::countResets(theta, i);
+         }
+         (onScale(i, theta), ...);
