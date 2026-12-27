@@ -191,6 +191,17 @@ bool processOptions(int argc, char* argv[]) {
         ("radiation.excitedPositronium",
             po::value(&opts.radiation.excitedPositronium)->implicit_value(true),
             "resolve 2S and 2P positronium capture, cascade and annihilation")
+        ("radiation.higherPositronium",
+            po::value(&opts.radiation.higherPositronium)->implicit_value(true),
+            "include 3S, 3P and 3D positronium and E1 cascades through n=2")
+        ("radiation.thirdFractions", po::value(&opts.radiation.thirdFractions),
+            "initial 3S,3P,3D para/ortho fractions per net electron (six values)")
+        ("radiation.relativisticPositronium",
+            po::value(&opts.radiation.relativisticPositronium)->implicit_value(true),
+            "use relativistic continuum capture and inverse photoionization rates")
+        ("radiation.anisotropicLeptons",
+            po::value(&opts.radiation.anisotropicLeptons)->implicit_value(true),
+            "resolve the outgoing lepton angular distribution in three-photon absorption")
         ("radiation.excitedFractions", po::value(&opts.radiation.excitedFractions),
             "initial Ps per net electron (2S para,2S ortho,2P para,2P ortho)")
         ("radiation.photoionization", po::value(&opts.radiation.photoionization)->implicit_value(true),
@@ -352,15 +363,34 @@ bool processOptions(int argc, char* argv[]) {
         !(opts.radiation.gasTemperature > 0 && std::isfinite(opts.radiation.gasTemperature))) {
         throw std::invalid_argument("Expected positive finite --radiation.gasTemperature");
     }
-    if (opts.radiation.excitedPositronium || opts.radiation.photoionization) {
+    if (opts.radiation.higherPositronium) {
+        if (values.count("radiation.excitedPositronium") && !opts.radiation.excitedPositronium) {
+            throw std::invalid_argument("The n=3 cascade requires excited positronium");
+        }
+        opts.radiation.excitedPositronium = true;
+    }
+    if (values.count("radiation.thirdFractions") &&
+        (!opts.radiation.higherPositronium || opts.radiation.thirdFractions.empty())) {
+        throw std::invalid_argument("The n=3 populations require --radiation.higherPositronium");
+    }
+    if (opts.radiation.relativisticPositronium || opts.radiation.excitedPositronium ||
+        opts.radiation.photoionization) {
         if (values.count("radiation.positronium") && !opts.radiation.positronium) {
-            throw std::invalid_argument("Excitation and photoionization require positronium");
+            throw std::invalid_argument("Positronium processes require --radiation.positronium");
         }
         opts.radiation.positronium = true;
     }
     if (values.count("radiation.excitedFractions") &&
         (!opts.radiation.excitedPositronium || opts.radiation.excitedFractions.empty())) {
         throw std::invalid_argument("Excited populations require --radiation.excitedPositronium");
+    }
+    if (opts.radiation.anisotropicLeptons) {
+        if (opts.radiation.pairGammas.empty() ||
+            (values.count("radiation.anisotropicThreePhoton") && !opts.radiation.anisotropicThreePhoton)) {
+            throw std::invalid_argument(
+                "Directional leptons require pairGammas and anisotropicThreePhoton");
+        }
+        opts.radiation.anisotropicThreePhoton = true;
     }
     if (opts.radiation.anisotropicThreePhoton) {
         if (values.count("radiation.inverseThreePhoton") && !opts.radiation.inverseThreePhoton) {
