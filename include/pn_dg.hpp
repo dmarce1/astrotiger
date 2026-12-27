@@ -52,6 +52,7 @@ public:
         return angular_;
     }
 
+    // Reacquire spans after an advance.
     // x_i = (cell + (DG::nodes[node]+1)/2) dx, with zero-based indices.
     std::span<double> point(int cell, int node) {
         if (std::size_t(cell) >= u_.size() / (n_ * order) || node < 0 || node >= order) {
@@ -144,6 +145,16 @@ private:
         }
     }
 
+    // Once a node has consumed all previous stages, this storage is dead.
+    // Reuse two of its entries until all gas solves have succeeded.
+    Buffer& finalGas() {
+        if constexpr (order == 1) {
+            return transport_[0];
+        } else {
+            return source_[0];
+        }
+    }
+
     template <bool coupled>
     void advance(double dt, double ratio, std::span<Gas> gas, double rho, double mu,
         Opacities opacity, double gamma) {
@@ -200,24 +211,15 @@ private:
                         rate[l] = -z * state[l];
                     }
                 }
-                for (std::size_t l = 0; l < n_; ++l) {
-                    if (s == last) {
-                        // The source is stiffly accurate. Only the explicit
-                        // transport weights differ from the last stage row.
-                        double value = state[l];
-                        for (int a = 0; a < last; ++a) {
-                            value += (RK::b(a) - RK::a(last, a)) * transport_[a][j + l];
-                        }
-                        u_[j + l] = value;
-                    } else if constexpr (order > 1) {
-                        source_[s][j + l] = rate[l];
+                if constexpr (order > 1) {
+                    if (s < last) {
+                        std::copy(rate.begin(), rate.end(), source_[s].data() + j);
                     }
                 }
                 if constexpr (coupled) {
                     if (s == last) {
-                        material[3] -= ratio * diagonal * rate[0];
-                        material[0] -= ratio / c * diagonal * rate[1];
-                        gas[j / n_] = material;
+                        finalGas()[j] = material[3] - ratio * diagonal * rate[0];
+                        finalGas()[j + 1] = material[0] - ratio / c * diagonal * rate[1];
                     }
                 }
             }
@@ -225,9 +227,27 @@ private:
                 auto& delta = transport_[s];
                 std::fill(delta.begin(), delta.end(), 0.);
                 transport(delta, scale);
-            } else if constexpr (order > 1) {
-                transport(u_, RK::b(last) * scale);
             }
+        }
+        if constexpr (coupled) {
+            for (std::size_t j = 0; j < gas.size(); ++j) {
+                gas[j][3] = finalGas()[j * n_];
+                gas[j][0] = finalGas()[j * n_ + 1];
+            }
+        }
+        if constexpr (order == 1) {
+            u_.swap(stage_);
+        } else {
+            // Stiffly accurate source. Only the explicit transport weights
+            // differ from the last stage row.
+            for (std::size_t j = 0; j < u_.size(); ++j) {
+                double value = stage_[j];
+                for (int a = 0; a < last; ++a) {
+                    value += (RK::b(a) - RK::a(last, a)) * transport_[a][j];
+                }
+                u_[j] = value;
+            }
+            transport(u_, RK::b(last) * scale);
         }
     }
 };

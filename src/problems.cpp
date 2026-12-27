@@ -402,7 +402,9 @@ void run(Options const& options) {
         std::string_view const key = p.name;
         bool const alias = campaign && key.ends_with("_m1") && key.substr(0, key.size() - 3) == name;
         bool const pn = p.solve == runPn;
-        if (pn ? !name.starts_with(key.substr(0, key.size() - 1)) : name != key && !alias) {
+        bool const matchesPn = pn && name.starts_with(key.substr(0, key.size() - 1)) &&
+            name.rfind('_') == key.rfind('_');
+        if (name != key && !alias && !matchesPn) {
             continue;
         }
         if (options.hydro.species && !gravity && p.solve != runHydro) {
@@ -458,7 +460,8 @@ void run(Options const& options) {
         if (literatureHydro && (request.width < 4 || request.order > 2)) {
             throw std::invalid_argument(name + " requires width >= 4 and order 1 or 2");
         }
-        if (!pn && !spacetime && !mms && !fvMHD && !campaign && !literatureGravity && !literatureHydro &&
+        if (!pn && !spacetime && !mms && !fvMHD && !campaign && !literatureGravity &&
+            !literatureHydro &&
             ((!adaptive && request.width != p.mesh.width) ||
                 (grayDG ? request.order > 4 : request.order != p.mesh.order))) {
             throw std::invalid_argument(name + " requires grid.cellsPerAxis=" +

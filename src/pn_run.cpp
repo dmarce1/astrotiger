@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iomanip>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -143,14 +144,17 @@ namespace {
         if (moving) {
             gas.resize(std::size_t(run.width) * order, {velocity, 0., 0., gasEnergy});
         }
-        GaussianPulse const initialPulse(0, dx);
+        std::optional<GaussianPulse> pulse;
+        if (!moving && order == 1) {
+            pulse.emplace(0, dx);
+        }
         double initial = 0;
         for (int i = 0; i < run.width; ++i) {
             for (int a = 0; a < order; ++a) {
                 double const x = (i + .5 * (1 + DG::nodes[a])) * dx;
                 double const e = moving ?
                     background * (1 + .25 * std::cos(2 * std::numbers::pi * x)) :
-                    order == 1 ? initialPulse(x)[0] :
+                    order == 1 ? (*pulse)(x)[0] :
                                  GaussianPulse::energy(x);
                 grid.point(i, a)[0] = e;
                 initial += .5 * DG::weights[a] * e * dx;
@@ -165,7 +169,9 @@ namespace {
             }
         });
 
-        GaussianPulse const reference(run.finalTime / ratio, dx);
+        if (!moving) {
+            pulse.emplace(run.finalTime / ratio, dx);
+        }
         std::ofstream file;
         std::vector<double> u(grid.angular().fields()), raw;
         if (run.output) {
@@ -198,7 +204,7 @@ namespace {
                 total += dx * (a + ratio * u[0]);
                 momentum += dx * (b + ratio / c.c * u[1]);
             } else {
-                auto const exact = reference(x);
+                auto const exact = (*pulse)(x);
                 a = exact[0];
                 b = exact[1];
                 total += dx * u[0];

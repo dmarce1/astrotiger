@@ -139,6 +139,21 @@ void material(int n) {
     }
 }
 
+void failedStep() {
+    radiation::PnDG<1> grid(2, 2, .5);
+    grid.point(0, 0)[0] = .002;
+    grid.point(1, 0)[0] = .003;
+    std::array<std::array<double, 4>, 2> gas{{{.01, 0, 0, .01}, {0, .1, 0, .01}}};
+    auto const old = gas;
+    try {
+        grid.exchange(.01, gas, 1., 1., {0, 5, 5}, 5. / 3);
+        throw std::runtime_error("Accepted invalid gas");
+    } catch (std::invalid_argument const&) {
+        check(old == gas && grid.point(0, 0)[0] == .002 && grid.point(0, 0)[1] == 0,
+            "Partial update after a failed material solve");
+    }
+}
+
 template <int order>
 void refinement(int n) {
     material<order>(n);
@@ -158,6 +173,7 @@ int main() {
     checkWaves<4>();
     checkWaves<11>();
     checkClosures();
+    failedStep();
     for (int n : {1, 2, 3, 4, 7}) {
         refinement<1>(n);
         refinement<2>(n);
