@@ -18,11 +18,11 @@ set(CXX_FLAGS  ${ALL_FLAGS} -march=native)
 find_package(HDF5 REQUIRED COMPONENTS C CXX)
 find_path(SILO_INCLUDE_DIR silo.h REQUIRED)
 find_library(SILO_LIBRARY NAMES siloh5 silo REQUIRED)
-# Only the chemistry translation unit needs mathlib's periodic table.
+# Only src/chemistry.cpp needs mathlib's periodic table.
 find_path(MATHLIB_INCLUDE_DIR mathlib/physics/periodic_table.hpp
   HINTS "${PROJECT_SOURCE_DIR}/../mathlib/include"
   PATHS "${PROJECT_SOURCE_DIR}/include/third_party" REQUIRED)
-add_library(chemistry STATIC src/chemistry.cpp)
+add_library(chemistry STATIC src/chemistry.cpp src/abel.cpp)
 target_include_directories(chemistry PUBLIC ${PROJECT_SOURCE_DIR}/include PRIVATE ${MATHLIB_INCLUDE_DIR})
 target_compile_options(chemistry PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -145,6 +145,7 @@ set(astrotiger_header
    include/amr_transfer.hpp
    include/box.hpp
    include/checkpoint.hpp
+   include/abel.hpp
    include/chemistry.hpp
    include/stellar_composition.hpp
    include/constants.hpp
@@ -1303,6 +1304,7 @@ if(BUILD_TESTING)
     tests/test_ader.cpp
     tests/test_physics.cpp
     tests/test_options.cpp
+    tests/test_abel.cpp
     tests/test_chemistry.cpp
     tests/test_species.cpp
     tests/test_opacities.cpp
