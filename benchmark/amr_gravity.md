@@ -500,6 +500,23 @@ check. Use `--batch-cycles=1` to return the state after each cycle.
 Comparisons cover the full gas modes, layout, particle rows, final CSV
 and time and gravity diagnostics.
 
+The heavy pair exhausts the local thermal budget. An independent
+MrCharlie replay used the raw states of 3,072 cells before redistribution.
+For each cell of volume $V$, an upper bound on the energy it can provide
+after work $\Delta E$ is
+$B=V(\bar E+\Delta E-|\bar{\boldsymbol p}|^2/(2\bar\rho))$.
+This allows the full internal energy of the mean state, ignoring the
+additional thermal reserve required by the higher modes. For a cell with
+$B<0$, even giving it every positive $B$ from its face neighbors may
+leave a deficit. The following values are for cell $(10,10,1)$ at width
+24, using its six periodic face neighbors and 70-digit arithmetic on the
+binary64 inputs.
+
+| Schedule | Needed beyond own heat | Available from neighbors | Shortfall |
+| --- | ---: | ---: | ---: |
+| Synchronized | 1.70069944e-4 | 3.44210229e-5 | 1.35648921e-4 |
+| Subcycled | 1.70069944e-4 | 3.44210224e-5 | 1.35648922e-4 |
+
 The `gravity3_dm_idle` control leaves all particles on a single hydro
 patch. Two localities still split the $4^3$ Poisson grid. The initial
 and updated fields give `poisson_cells=128` and
