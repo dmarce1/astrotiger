@@ -15,9 +15,10 @@
 \definecolor{muted}{HTML}{456073}
 \usepackage[linkcolor=teal,urlcolor=teal,citecolor=teal,colorlinks=true,bookmarksnumbered=true,
  pdftitle={OctoII: Discontinuous Galerkin methods for gas dynamics, radiation and gravity},
- pdfsubject={Numerical methods at 210d90c and verification across benchmark revisions}]{hyperref}
+ pdfsubject={Numerical methods and verification through 7a9bb30}]{hyperref}
 \usepackage{bookmark}
 \newcommand{\rev}{\texttt{210d90c}}
+\newcommand{\releasecode}{\texttt{7a9bb30}}
 \newcommand{\baseline}{\texttt{05f78fb}}
 \newcommand{\code}[1]{\texttt{\detokenize{#1}}}
 \newcommand{\vect}[1]{\boldsymbol{#1}}
@@ -55,7 +56,7 @@
 \clubpenalty=8000
 \pagestyle{fancy}\fancyhf{}
 \fancyhead[L]{\sffamily\small\bfseries\color{ink}OctoII\quad\textcolor{muted}{\normalfont\sffamily Methods and verification}}
-\fancyhead[R]{\sffamily\small\color{muted}Code snapshot\enspace\rev}
+\fancyhead[R]{\sffamily\small\color{muted}Through\enspace\releasecode}
 \fancyfoot[R]{\sffamily\small\bfseries\color{teal}\thepage}
 \renewcommand{\headrule}{\hbox to\headwidth{\color{teal}\leaders\hrule height 0.45pt\hfill}}
 \fancypagestyle{opening}{\fancyhead{}\renewcommand{\headrulewidth}{0pt}\renewcommand{\headrule}{}}
@@ -68,7 +69,7 @@
 \vspace{2pt}
 \noindent{\sffamily\color{ink}\fontsize{19}{22}\selectfont Discontinuous Galerkin methods for gas dynamics,\\radiation and gravity\par}
 \vspace{9pt}
-\noindent{\sffamily\small\color{muted}Numerical methods paper\hfill Code snapshot\enspace\rev\par}
+\noindent{\sffamily\small\color{muted}Numerical methods paper\hfill Through\enspace\releasecode\par}
 \vspace{12pt}
 \input{abstract}
 \section{Scope and motivation}\label{sec:scope}
@@ -80,7 +81,8 @@ We therefore test conservation, admissibility and accuracy separately.
 OctoII is a C++23 collection of Cartesian solvers.
 Its modal discontinuous Galerkin (DG) discretization shares projection, face and update operators across choices of state, flux, boundary condition and time integrator.
 An experimental nodal discretization supports self-gravitating stellar calculations.
-Table~\ref{tab:scope} separates the available combinations.
+Table~\ref{tab:scope} summarizes the methods snapshot at \rev{}.
+Section~\ref{sec:update} extends the results through \releasecode{}, including owner-resident gas patches, higher angular ranks and the fourth refinement of the rotating blast.
 Angular moment rank determines how many moments evolve independently. Spatial degree determines how each varies within a cell.
 
 \begin{table}[htbp]

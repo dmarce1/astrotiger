@@ -380,9 +380,10 @@ For seed 12345, all three adjacent-grid density and pressure differences at $t=1
 At $t=32$ the $49^3$--$61^3$ density difference fell from 1.2951\% with field bounds to 1.2107\%.
 The simultaneous changes prevent attributing this improvement to viscosity alone.
 
+\input{update}
 \section{Interpretation and limits}
 The largest benefit of adaptive resolution in the relativistic tube was the reduction in work needed to reach a given error. At $G=0.005$ either flux required about half the uniform-grid time.
-The blast calculations illustrate a different tradeoff. In the rotating calculation the shock sharpened with refinement, but matching the stationary peak location still left a 3.90\% amplitude deficit on the finest pair of meshes.
+The blast calculations illustrate a different tradeoff. In the rotating calculation the shock sharpened with refinement, but matching the stationary peak location still left a 1.49\% amplitude deficit at $h_{\min}=1/256$.
 Neither result predicts parallel efficiency, which also depends on how the active cells are split among patches.
 
 Three distinctions affect the interpretation of the multiphysics tests.
@@ -392,18 +393,20 @@ The axial beam tests tightly constrain advection accuracy while leaving broad-an
 Second, the ratio $R$ enters the conserved exchange totals. Validation of equation~\eqref{eq:invariants} alone cannot establish that a chosen reduced light speed reproduces a physical diffusion time.
 Third, the symmetric gravity operator constrains work, while the field error depends on the transfer function, source sampling and boundary model.
 
-These distinctions also delimit the current astrophysical applications.
-The tabulated gas path assumes a fixed composition.
-The magnetic driver evolves ideal Newtonian MHD, and the relativistic solver evolves unmagnetized gas.
-The production problem catalog does not combine self-gravity, tabulated matter, relativistic magnetofluids and high-order radiation transport in a single evolution.
+These distinctions also delimit the original application tests.
+The tabulated gas tests used fixed composition.
+The magnetic tests used ideal Newtonian MHD, while the relativistic tube tests used unmagnetized gas.
+These tests do not combine self-gravity, tabulated matter, relativistic magnetofluids and high-order radiation transport in a single evolution.
 Conservation at a discrete stellar equilibrium and convergence on forced smooth data are useful prerequisites for such calculations, but neither tests accuracy in a realistic stellar disruption.
 
 \section{Reproducibility}\label{sec:repro}
-The methods describe the OctoII source at
+The updated solver snapshot is
+\href{https://github.com/dmarce1/octoII/tree/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6}{\texttt{7a9bb30a237b0d17876b6000d5da96e2b5aef1a6}}.
+The original methods sections describe
 \texttt{210d90c509a79ab70214e2e0b3735021df25f671}.
 The experiments span several revisions. The 1,491-test regression suite, the original verification calculations and the two command examples below use the earlier baseline
 \texttt{05f78fb5b3809089d349874f463aa44da68865f5}.
-We have not repeated that full suite on \rev{}.
+We have not repeated that full suite on \releasecode{}. The update uses focused tests and archived measurements.
 The clean Release build used GCC 15.2.0, C++23, CMake 4.2.3, Ninja 1.13.2, HPX 2.0.0, FFTW 3.3.10 and HDF5 1.14.6 on an AMD Ryzen 9 3900X (Sagan).
 We enabled tests, manufactured solutions, James boundaries and the optional Helmholtz library at \texttt{c5ada4f1e10ee5eae159758b404b98187027ca81}.
 CPU runs used double precision and native architecture optimization.
@@ -416,11 +419,11 @@ Performance results refer to the hardware and code versions in Section~\ref{sec:
 \runin{Reproducing one point}
 The command line, INI file and serialized C++ options use the same dotted names.
 Explicit command-line options override the file. The registry selects the compiled configuration from the problem, mode, grid width and order.
-With the executable in \code{build/}, one inexpensive check of the coupled curve in Fig.~\ref{fig:mms} is
+Set \code{EXE} to the absolute path of the executable from the pinned baseline build. To check Fig.~\ref{fig:mms}, run
 \begin{quote}
 \small
 \begin{verbatim}
-./build/octoII --hpx:threads=1 --hpx:use-process-mask \
+"$EXE" --hpx:threads=1 --hpx:use-process-mask \
   --run.problem=mms --run.mode=coupled \
   --grid.order=2 --grid.cellsPerAxis=8 --output.enabled=false
 \end{verbatim}
@@ -449,7 +452,7 @@ The configuration and analysis commands in \code{paper/README.md} use pinned loc
 The source package includes the raw profiles and test inventory for independent reductions.
 Run \code{collect.py} to rebuild the baseline tables.
 The \code{studies/} directory supplies the later measurements, including the full-duration run manifest and the paired timing data.
-The \code{study_summary.py} script recomputes the later performance ratios and spherical profile comparisons. The \code{figures.py} script reads both sets of records and regenerates all twelve vector figures without compiling the solver.
+The \code{update_tables.py} script reproduces the four tables in Section~\ref{sec:update}. The \code{study_summary.py} script recomputes the later performance ratios and spherical profile comparisons. The \code{figures.py} script reads both sets of records and regenerates all twelve vector figures without compiling the solver.
 
 \runin{Cross-checks}
 The magnetic probe measures both component errors. Their mean and the density error must match the regression output to $10^{-8}$ relative tolerance for both fluxes and both divergence treatments on three meshes.

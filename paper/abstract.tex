@@ -3,10 +3,11 @@ OctoII solves gas dynamics, radiation transport and self-gravity on Cartesian me
 A common adaptive hierarchy supports clustered patches and fixed-size octree blocks, with optional level subcycling.
 Newtonian gas can evolve on a grid that rotates and expands.
 We examine how refinement, angular closure and parallel execution affect the solutions and their cost.
-For a spherical blast during a quarter turn of the grid, the deficit in peak mean density relative to a stationary calculation fell from 9.31\% to 3.90\% as the finest spacing decreased from $1/32$ to $1/128$.
+For a spherical blast during a quarter turn of the grid, the deficit in peak mean density relative to a stationary calculation fell from 9.31\% to 1.49\% as the finest spacing decreased from $1/32$ to $1/256$.
 For a 3D Alfv\'en wave on a changing mesh, subcycling reduced cell updates by 22.9\%. After one period the largest divergence coefficient and normal field jump with constrained transport were below $\pow{1.1}{-15}$.
 For smooth coupled gas and radiation, the measured rates on the finest two grids were 0.985, 1.911, 2.937 and 3.944 at orders one through four.
 A suite of 61 full-duration runs illustrates where different angular closures predict distinct solutions.
+In a reacting shear, tightening only the reference burn raised the measured fourth-order scheme's rate from 0.07 to 2.61. Tightening the grid burns as well raised it to 4.01.
 Four HPX workers accelerated a 76-patch blast by $2.75$--$3.54\times$ but gave no gain on one patch.
 For a $32^3$ Euler problem on an A100, the speedup over one CPU core was $40.1\times$ for the volume kernel and $6.65\times$ for the Runge--Kutta spatial derivative including transfers.
 \par

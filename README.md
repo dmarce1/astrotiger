@@ -4,6 +4,10 @@
 
 # Octo II
 
+[Methods paper (PDF)](paper/octoII.pdf) · [Source and measurements (ZIP)](paper/octoII-source.zip) · [Project timeline and physics chart](docs/timeline/index.html)
+
+Download the timeline HTML and open it in a browser to explore the milestones, physics implementations and films offline.
+
 Build with GCC 13 or newer, CMake, HPX, Boost.Units headers, HDF5 (C and C++)
 and Silo with its HDF5 driver (`libsilo-dev` on Debian/Ubuntu).
 Set `HPX_DIR` to the directory containing `HPXConfig.cmake` if HPX is outside

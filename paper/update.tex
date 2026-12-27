@@ -1,0 +1,201 @@
+\input{update_tables}
+\section{Refinement and solver extensions through \releasecode}\label{sec:update}
+We extend the mesh sequence, change the reference for reacting flow and compare parallel schedules. Each experiment retains its own solver revision.
+
+\subsection{Does the rotating shock recover its peak density?}
+The additional Sedov calculation halves the smallest allowed spacing to $1/256$.
+The mesh rotates through $\pi/2$ about $(1,1,1)$ by $t=0.01$.
+For each run we average density over the same directions at 200 radii.
+Let $P_{\rm f}$ and $P_{\rm r}$ denote the maxima of the two spherical means, each taken over its own profile.
+The deficit is $100(1-P_{\rm r}/P_{\rm f})$.
+\begin{table}[h!]
+\caption{Independent fixed and rotating grids. Both runs at each spacing conserve total mass and energy to roundoff. The two step counts refer to the same elapsed physical time.}\label{tab:rotationnew}
+\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rrrrrr@{}}
+\toprule
+$1/h_{\min}$ & Fixed steps & Rotating steps & $P_{\rm f}$ & $P_{\rm r}$ & Deficit (\%)\\
+\midrule
+\rotationRows
+\bottomrule
+\end{tabular*}
+\end{table}
+
+Both fourth-level profiles peak at $r=0.1775$, but the largest pointwise difference occurs at $r=0.185$.
+There the rotating density is \emph{higher} by 0.05018.
+A single amplitude error misses this change of sign across the front.
+The rotating run changed its layout 180 times against 40 in the fixed control.
+Because both the time steps and the active meshes differ, the falling deficit does not by itself determine a spatial order.
+All eight runs use \code{bf5a487}. The first three pairs ran on Sagan with GCC 15.2 and the fourth on MrCharlie with GCC 13.3.
+The first pair repeated on MrCharlie gave a 9.30\% deficit.
+
+\runin{Velocity conversion at large scales}
+A moving mesh also creates a separate floating-point issue.
+For mesh velocity $\vect w$, scale $a$ and rotation $Q$, the inverse map contains
+$Q^T[(\vect v-\vect w)/a]$.
+When $a>1$, a component of the difference can overflow even if the quotient is representable.
+Revision \code{0eedb27} halves both operands and the divisor in the large-magnitude case.
+The forward map evaluates an at-risk component of $aQ\vect u+\vect w$ with a fused multiply--add so that cancellation precedes rounding.
+The finite-velocity regression failed before the change. All ten frame tests passed twice afterwards.
+The archived blast measurements precede this correction.
+
+\runin{Bow-shock sensitivity}
+In an independent Mach-20 sphere experiment, changing the pressure slope after acoustic startup preserved the early symmetry peaks on $49^3$ for four seeds.
+Over $28\leq t\leq32$ the range of the shock standoff on $61^3$ fell from $\pow{9.73}{-12}$ to $\pow{3.78}{-12}$ sphere radii.
+The range fell 39\% on $37^3$ but grew 38\% on $25^3$.
+Both the $37^3$ and $61^3$ ranges grew in the preceding interval.
+The standalone comparison in \code{9b544f2} therefore supports a time-dependent effect, with no uniform ranking across the meshes.
+
+\clearpage
+\subsection{Angular closure and three-dimensional transport}
+The planar inlet experiment and the thermal spheres in the earlier catalog impose different symmetries from a three-dimensional emitting mask.
+We now compare 42 three-dimensional DG runs with 42 matched finite-volume controls on Queen Bee.
+Each pair uses the same closure, initial state, domain, light speed and final time.
+The polynomial has total degree two with ten coefficients per evolved field per cell.
+The DG method uses SSPRK3 and includes emission and absorption at each stage.
+The first-order method advances transport with forward Euler and applies a backward Euler source step for the sphere.
+Thus the comparison changes space and time discretization together.
+
+\begin{table}[h!]
+\caption{Volume mean of $|E-E_{\rm ref}|$ on the finest common grids. The reduction uses the first-order error as denominator. The final column uses the last two DG grids and their actual spacing ratio.}\label{tab:closure3d}
+\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+Problem & $N$ & Rank & First order & P2 DG & Reduction (\%) & Rate\\
+\midrule
+\closureRows
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\runin{Two crossing beams}
+The domain has $N\times4N\times N$ cells.
+The reference at $t=6$ is the cell average for two ballistic rays.
+At $N=64$, changing the discretization lowers the $\M{1}$ error by only 3\%, compared with 44\% for each of $\M{2}$ and $\M{3}$.
+Yet the last two grids yield rates below 0.1 in all three cases.
+A transport reference tests the angular approximation as well as the numerical method.
+Even an exact solution of the closed moment equations could retain a discrepancy from the rays.
+
+\runin{A spherical source in vacuum}
+The $N^3$ grid assigns opacity eight and equilibrium energy one to cells with centres inside the unit sphere.
+The reference is the steady angular integral sampled at the cell centres. We compare at $t=5$.
+The apparent advantage of $\M{1}$ on $24^3$ depends on the grid.
+The volume assigned to the source exceeds its exact value by 4.45\% at $16^3$, 5.42\% at $20^3$ and 0.80\% at $24^3$.
+For both $\M{1}$ and $\M{3}$ the error first rises and then falls over these grids.
+The change under restriction from $24^3$ to $12^3$ exceeds the largest gap between closures at $24^3$ for every rank.
+Table~\ref{tab:closure3d} therefore stops at the last common resolution of this matched study (\code{39a6096}, integrated at \code{1f12c5b}).
+
+\runin{Pair reactions and higher ranks}
+The multigroup extension evolves lepton number and angular moments on energy shells.
+Through ranks one to four the independent angular counts are $4,9,16,25$.
+A massless streaming test isolates the spatial operator from local reactions.
+Its third- and fourth-order rates do not carry over to the split reactive evolution, which is first order in time.
+The bound-state calculation uses a central Coulomb model and projected amplitudes.
+Spin-dependent tensor interactions remain outside that model.
+The relativistic CUDA implementation in \code{ddf79e0} uses a separate local transport path.
+Its device tests exercise three-photon reactions, cooling and moment exchange.
+Agreement of local updates does not establish distributed accuracy for the multigroup DG scheme.
+
+\clearpage
+\subsection{Separating reference error from spatial error}
+A smooth reacting shear advects an initially uniform composition while the 13-species network evolves.
+We compare the mass fractions at $t=0.2$ with a single material parcel integrated over the entire interval.
+The mesh takes many shorter reaction steps.
+A bias common to every cell can then dominate a spatially accurate solution.
+
+Let $Y$ be the reference composition, $e_i=X_i-Y$ and $w_i$ the fractional volume of cell $i$.
+Define $\bar e=\sum_i w_i e_i$.
+The normalized squared error is
+\begin{equation}
+\frac{\sum_i w_i\|e_i\|_2^2}{\|Y\|_2^2}
+=\frac{\|\bar e\|_2^2}{\|Y\|_2^2}
++\frac{\sum_i w_i\|e_i-\bar e\|_2^2}{\|Y\|_2^2}.
+\end{equation}
+Changing a spatially constant reference shifts the first numerator but leaves the second unchanged.
+The second term therefore tests spatial variation even when a uniform offset obscures the observed order.
+
+\begin{table}[h!]
+\caption{Rates from $8^3$ to $16^3$ for the reacting shear at CFL 0.5. The last column gives the mean term's share of the squared DG4 error at $16^3$. The default and tight species absolute tolerances are $10^{-8}$ and $10^{-13}$.}\label{tab:burnnew}
+\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrr@{}}
+\toprule
+Grid & Reference & DG3 total & DG4 total & DG4 variation & Mean share (\%)\\
+\midrule
+\shearRows
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The rerun on Sagan reproduced all 24 default rows.
+Changing just the reference recovered third order for DG3.
+The DG4 rate rose to 2.61, still below the 3.5 acceptance threshold.
+The uniform component at $16^3$ was $\pow{5.992}{-10}$, close to $\pow{5.991}{-10}$ for a parcel evolved with the same partition of the reaction interval and no hydrodynamics.
+Only the calculation with tight integration on the grid as well recovered fourth order in the total error.
+The distinction matters when estimating a tolerance from a refinement study.
+
+\runin{Nested magnetic patches}
+A different tradeoff appears in a circularly polarized Alfv\'en wave propagated for one period along the unit cube's diagonal.
+The HLLD and constrained-transport calculation at \code{6fc9ece} refines one eighth of the parent volume at each level.
+At base widths 8, 10 and 12 the synchronized time divided by subcycled time ranged from 1.40 to 1.48 with two refinements and from 1.62 to 1.77 with three.
+The wave $L^1$ error increased by 1.19--2.50\%.
+All twelve endpoints had modal divergence at most $\pow{2.29}{-16}$ and normal-field mismatch at most $\pow{3.00}{-15}$.
+Each pair ran sequentially on a pinned core of a shared MrCharlie host, once per mode.
+The timings cannot resolve small differences between machines or runs.
+
+\runin{Thermodynamic reference data}
+The in-tree Helmholtz implementation in \code{85b838d} preserves the tables at \code{c5ada4f}.
+All 2,283,561 embedded double values matched the source data bit for bit.
+A separate comparison with the Fortran implementation evaluated 126 outputs in each of 2,264 cases.
+These checks test interpolation and thermodynamic quantities independently of the shock calculation.
+
+\runin{A stability limit}
+The moving-puncture study at \code{6509cd1} reached $100M$ on $4^3$ and $8^3$ meshes.
+Over $25M$--$100M$ the mean Hamiltonian and momentum constraint orders were $-0.731$ and $-0.740$.
+Reaching the final time did not imply convergence of those constraints.
+
+\clearpage
+\subsection{Ownership, communication and work per step}
+In the distributed gas driver at \code{a5ac2b6}, patch owners retain gas and species coefficients between intervals.
+Locality zero holds the layout, its own data and the required boundary values.
+Adaptation migrates affected data and output streams through the coordinator.
+For self-gravity, slabs carry deposition, the field solve and force sampling.
+A mixed gas and particle calculation adds particle motion and migration.
+The earlier scheme with gas on the Poisson locality (\code{e3cfc47}) and the local mixed solver (\code{9dbb7c1}) provide distinct controls.
+The owner-resident gas tests on Sagan compare fresh starts and restarts with two localities.
+They do not retime the earlier payload experiment.
+
+\runin{When overlap helps}
+HPX schedules interior work during a halo exchange without changing the communicated values.
+On one MrCharlie host with four single-worker localities, the median warmed radiation advance at $48^3$ fell from 109.71 to 68.86~ms.
+The result excludes process startup. With two workers per locality even the sign of the gain depended on the case.
+In a separate hydro comparison on four single-worker localities, overlap cut RK problem time by 10.9\% at $64^3$ and 13.0\% at $80^3$.
+One locality with four workers was still faster than every distributed layout in that test.
+
+\runin{Gravity and local arithmetic}
+Eight HPX localities on the same node solved the periodic fourth-order $128^3$ gravity problem in 37.2~ms.
+The isolated solve pads the field to $256^3$ and took 241.6~ms.
+A trial with direct HPX channels took 190.5~ms with the same field digest, but increased the two-locality $64^3$ time from 65.56 to 67.03~ms.
+We retained the original solver.
+A separate comparison of DG transforms on one MrCharlie core favored the retained templates over generated kernels in all 200 matched cases.
+The median time reduction was 44.84\%.
+Forcing a trace routine inline preserved all 200 wins but slowed 77 cases relative to the retained templates.
+The degree-three tensor lift on face two took 4.1180 instead of 2.7855~ns per cell.
+
+\begin{table}[h!]
+\caption{Four subcycled ADER advances starting with a cold mesh. Times are medians in milliseconds. The GPU gain is before divided by after moving entropy synchronization and moment restoration to the device. The CPU reference uses 24 physical cores on MrCharlie and 64 on Queen Bee.}\label{tab:deviceupdate}
+\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+Device & Leaves & CPU & GPU before & GPU after & Gain & Bytes saved (\%)\\
+\midrule
+\deviceRows
+\bottomrule
+\end{tabular*}
+\end{table}
+
+At 40,960 leaves both GPUs saved 81.6\% of the host transfer bytes.
+The P400 took 6.4\% longer despite the savings, whereas the A100 ran $1.76\times$ faster.
+The GPU also performs the neighbourhood checks, projection and wave-speed scan.
+This paired experiment measures their combined cost.
+Both paths used the same executable on each host, with a control switch selecting host corrections.
+The largest scaled difference between GPU states was $\pow{4.48}{-16}$.
+\clearpage
