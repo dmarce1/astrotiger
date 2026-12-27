@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -41,6 +42,7 @@ namespace {
         double const c = getCodeConstants().c;
         for (size_t p = 0; p < light.size(); ++p) {
             double const h = 1. / (width << light.region(p).level);
+            double const weight = ratio * h * h * h;
             std::array<long double, 4> patch{};
             for (auto const& u : light.state(p)) {
                 for (int f = 0; f < 4; ++f) {
@@ -48,7 +50,7 @@ namespace {
                 }
             }
             for (int f = 0; f < 4; ++f) {
-                sum[f == 3 ? 4 : f] += ratio * h * h * h * patch[f] / (f == 3 ? 1 : c);
+                sum[f == 3 ? 4 : f] += weight * patch[f] / (f == 3 ? 1 : c);
             }
         }
         return sum;
@@ -94,11 +96,16 @@ namespace {
         Gas gas(run.width, opt.levels, mode, opt.blockSize);
         amr::M1Mesh light(width, levels, mode, opt.blockSize);
         gas.initialize(material);
+        // On a power-of-two grid both the spacing and half-cell offsets
+        // are exact. Other widths retain the original division and rounding.
+        bool const dyadic = std::has_single_bit(unsigned(width));
+        double const h = 1. / width;
+        auto const displacement = [=](int i, double center) {
+            return dyadic ? std::fma(double(i), h, .5 * h - center) : (i + .5) / width - center;
+        };
         light.initialize([&](Point x) {
             double const e = 1.e-4 *
-                (1 +
-                    bump((x[0] + .5) / width - .75, (x[1] + .5) / width - .5,
-                        (x[2] + .5) / width - .5));
+                (1 + bump(displacement(x[0], .75), displacement(x[1], .5), displacement(x[2], .5)));
             return Light({0.2 * e, 0., 0., e});
         });
         amr::RadiationHydro coupled(gas, light, mu, Opacities{5, 8, 3}, ratio);
