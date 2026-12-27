@@ -16,4 +16,12 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.McfldCudaAmr PROPERTIES RESOURCE_LOCK gpu
     SKIP_REGULAR_EXPRESSION "MCFLD CUDA backend requested but no usable device is available"
     PASS_REGULAR_EXPRESSION "backend=cuda .*level=1")
+  if(ASTROTIGER_AMR_LAUNCHER)
+    add_test(NAME AmrDistributed.McfldCuda COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_mcfld_hpx.py $<TARGET_FILE:astrotiger>
+      --launcher "${ASTROTIGER_AMR_LAUNCHER}" --cuda)
+    set_tests_properties(AmrDistributed.McfldCuda PROPERTIES PROCESSORS 2 TIMEOUT 300
+      RESOURCE_LOCK gpu
+      SKIP_REGULAR_EXPRESSION "MCFLD CUDA backend requested but no usable device is available")
+  endif()
 endif()

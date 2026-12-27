@@ -84,9 +84,6 @@ void validateConfig(Config const& c) {
     if ((c.subcycle || c.distribution) && !c.amrLevels) {
         throw std::invalid_argument("MCFLD subcycling and distributed ownership require AMR");
     }
-    if (c.distribution && c.cuda) {
-        throw std::invalid_argument("Distributed MCFLD currently requires CPU transport");
-    }
     if (c.subcellInterface && (c.amrLevels || c.cuda)) {
         throw std::invalid_argument("MCFLD cut-cell reconstruction requires uniform CPU transport");
     }

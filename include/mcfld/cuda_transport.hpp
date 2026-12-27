@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -45,6 +46,7 @@ namespace cuda_detail {
         double position[3], direction[3], energy, remaining;
         std::uint64_t randomState;
         int cell;
+        unsigned events;    // Cumulative across ownership changes in this flight.
     };
 
     struct Material {
@@ -69,6 +71,7 @@ namespace cuda_detail {
         int cells[3];
         double lower[3], width[3], length, lightSpeed, dt;
         bool periodic, outflow;
+        int owned;    // The remaining entries are read-only face neighbors.
     };
 
     struct Tally {
@@ -80,9 +83,14 @@ namespace cuda_detail {
         unsigned long long crossings;
     };
 
-    Summary transport(Geometry geometry, std::vector<Ray>& rays, std::vector<Material> const& cells,
-        std::vector<Slopes> const& slopes, std::vector<DeviceLeaf> const& leaves,
-        std::vector<int> const& fine, std::vector<Tally>& tallies);
+    // Geometry lives for a mesh generation. The first batch of each replay
+    // replaces the material. Subsequent migrations send only ray state.
+    struct Patch;
+    std::shared_ptr<Patch> makePatch(Geometry geometry, std::vector<DeviceLeaf> const& leaves,
+        std::vector<int> const& fine);
+    Summary transport(Patch& patch, double dt, std::vector<Ray>& rays,
+        std::vector<Material> const& cells, std::vector<Slopes> const& slopes,
+        std::vector<Tally>& tallies);
 
 }    // namespace cuda_detail
 }    // namespace mcfld
