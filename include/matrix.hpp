@@ -563,6 +563,8 @@ constexpr auto& operator/=(Matrix<T, R, C>& a, S scale) {
 template <typename T, int extent, int innerSize, int resultWidth>
 Matrix<T, extent, resultWidth> operator*(
     Matrix<T, extent, innerSize> const& A, Matrix<T, innerSize, resultWidth> const& B) {
+    if constexpr (innerSize == 0)
+        return Matrix<T, extent, resultWidth>::zero();
     Matrix<T, extent, resultWidth> C;
     for (int n = 0; n < extent; n++) {
         for (int l = 0; l < resultWidth; l++) {
@@ -716,11 +718,12 @@ constexpr T pivotedInverse(SquareMatrix<T, extent>& A) {
                 det = -det;
             }
         }
-        T const invP = kOne / pivot;
-        for (int j = 0; j < extent; ++j) {
-            A(i, j) *= invP;
-            D(i, j) *= invP;
-        }
+        // Divide directly so equal columns give an exact unit multiplier.
+        // Only the trailing columns of A are read in subsequent iterations.
+        for (int j = i + 1; j < extent; ++j)
+            A(i, j) /= pivot;
+        for (int j = 0; j < extent; ++j)
+            D(i, j) /= pivot;
         if constexpr (determinant) {
             det *= pivot;
         }
@@ -728,11 +731,11 @@ constexpr T pivotedInverse(SquareMatrix<T, extent>& A) {
             if (r == i) {
                 continue;
             }
-            T f = A(r, i);
-            for (int j = 0; j < extent; ++j) {
+            T const f = A(r, i);
+            for (int j = i + 1; j < extent; ++j)
                 A(r, j) -= f * A(i, j);
+            for (int j = 0; j < extent; ++j)
                 D(r, j) -= f * D(i, j);
-            }
         }
     }
     A = D;
@@ -749,6 +752,8 @@ constexpr T matrixInverseAndDeterminant(SquareMatrix<T, extent>& A) {
 
 template <typename Type, int matrixSize>
 Type matrixTrace(SquareMatrix<Type, matrixSize> const& A) {
+    if constexpr (matrixSize == 0)
+        return Type(0);
     Type sum = A(0, 0);
     for (int i = 1; i < matrixSize; i++) {
         sum += A(i, i);
@@ -849,7 +854,9 @@ constexpr SquareMatrix<T, extent> matrixCofactor(SquareMatrix<T, extent> const& 
 
 template <typename T, int extent>
 constexpr T matrixDeterminant(SquareMatrix<T, extent> const& A) {
-    if constexpr (std::is_integral_v<T>) {
+    if constexpr (extent == 0) {
+        return T(1);
+    } else if constexpr (std::is_integral_v<T>) {
         return matrix_detail::checkedEntry<T>(matrix_detail::integerMinor(A));
     } else if constexpr (extent > 1) {
         T sum = A(0, 0) * matrixCofactor(A, 0, 0);
@@ -986,6 +993,12 @@ constexpr auto matrixLUDecompose(SquareMatrix<T, extent> A) {
 
 template <typename T, int extent, int innerSize>
 void matrixLUMultiply(SquareMatrix<T, extent> const& LU, Matrix<T, extent, innerSize>& X) {
+    if constexpr (extent == innerSize) {
+        if (&LU == &X) {
+            auto const factors = LU;
+            return matrixLUMultiply(factors, X);
+        }
+    }
     if constexpr (std::is_integral_v<T>) {
         // U X can exceed the entry range before the lower triangle cancels
         // it. Keep just one column wide and check before narrowing.
@@ -1041,7 +1054,13 @@ void matrixLURecompose(SquareMatrix<T, extent>& A) {
         }
         T a = A(n, n);
         for (int k = n + 1; k < extent; k++) {
-            A(k, n) *= a;
+            if constexpr (std::is_integral_v<T>) {
+                T product = 0;
+                matrix_detail::luUpdate<false>(product, A(k, n), a);
+                A(k, n) = product;
+            } else {
+                A(k, n) *= a;
+            }
         }
     }
 }
@@ -1098,6 +1117,10 @@ constexpr DiagonalMatrix<T, extent> matrixInverse(DiagonalMatrix<T, extent> cons
             if (A(r, r) != 1 && (!std::is_signed_v<T> || A(r, r) != -1)) {
                 throw std::domain_error("No integer diagonal inverse");
             }
+        }
+        if constexpr (std::is_floating_point_v<T>) {
+            if (A(r, r) == 0)
+                throw std::domain_error("Singular diagonal matrix");
         }
         inverse(r, r) = T(1) / A(r, r);
     }
@@ -1221,6 +1244,8 @@ template <typename T, int extent, int innerSize, typename Container>
 inline constexpr auto operator*(Matrix<T, extent, innerSize> const& A, Container const& B) {
     using Result = matrix_detail::ProductValue<T, std::remove_cvref_t<decltype(B[0])>>;
     auto C = matrix_detail::productStorage<extent, innerSize, Result>(B);
+    if constexpr (innerSize == 0)
+        return C;
     for (int n = 0; n < extent; n++) {
         C[n] = A(n, 0) * B[0];
         for (int m = 1; m < innerSize; m++) {

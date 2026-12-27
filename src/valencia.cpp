@@ -1,0 +1,157 @@
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+#include "srhd_state.hpp"
+#include "valencia.hpp"
+
+namespace valencia {
+namespace {
+
+void checkGamma(double gamma) {
+    if (!(gamma > 1 && gamma <= 2)) {
+        throw std::invalid_argument("Valencia requires 1 < gamma <= 2");
+    }
+}
+
+void checkAxis(int axis) {
+    if (axis < 0 || axis >= 3) {
+        throw std::invalid_argument("Valencia flux axis must be 0, 1 or 2");
+    }
+}
+
+double dot(Vector const &x, Vector const &y) {
+    return x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+}
+
+Vector contract(fo_ccz4::Metric::Matrix const &m, Vector const &x, double scale) {
+    return {scale * dot(m[0], x), scale * dot(m[1], x), scale * dot(m[2], x)};
+}
+
+// Preserve non-unit conformal determinants at intermediate predictor nodes.
+double volumeFactor(double det, double phi) {
+    double const volume = std::sqrt(det) / (phi * phi * phi);
+    if (!(volume > 0 && std::isfinite(volume))) {
+        throw std::domain_error("Valencia requires a positive finite spatial volume factor");
+    }
+    return volume;
+}
+
+} // namespace
+
+Conserved fromPrimitive(fo_ccz4::State const &g, Primitive const &v, double gamma) {
+    checkGamma(gamma);
+    fo_ccz4::Metric const metric(g);
+    double const phi = std::exp(g[fo_ccz4::logPhi]);
+    double const volume = volumeFactor(metric.det, phi);
+    if (v.rho == 0 && v.pressure == 0 && v.velocity == Vector{}) {
+        return {};
+    }
+    auto const lower = contract(metric.g, v.velocity, 1 / (phi * phi));
+    double const v2 = dot(lower, v.velocity);
+    if (!(v.rho > 0 && v.pressure > 0 && v2 >= 0 && v2 < 1)) {
+        throw std::domain_error("Valencia requires rho > 0, p > 0 and a subluminal velocity");
+    }
+    double const w = 1 / std::sqrt(1 - v2);
+    double const u2 = w * w * v2;
+    double const density = v.rho * w;
+    // As in SRHDState, avoid subtracting rest energy in a cold flow.
+    double const thermal = v.pressure / (gamma - 1);
+    double const excess = density * u2 / (w + 1) + thermal * (1 + gamma * u2);
+    double const inertia = volume * (density + excess + v.pressure);
+    return {inertia * lower[0], inertia * lower[1], inertia * lower[2], volume * density,
+        volume * excess};
+}
+
+Point::Point(fo_ccz4::State const &g, Conserved const &u, double gamma)
+  : lapse(std::exp(g[fo_ccz4::logAlpha])), metric(g) {
+    checkGamma(gamma);
+    if (!(lapse > 0 && std::isfinite(lapse))) {
+        throw std::domain_error("Valencia requires a positive finite lapse");
+    }
+    double const phi = std::exp(g[fo_ccz4::logPhi]);
+    phi2 = phi * phi;
+    volume = volumeFactor(metric.det, phi);
+    if (u == Conserved{}) {
+        return;
+    }
+    double const inverseVolume = 1 / volume;
+    for (int i = 0; i < 3; ++i) {
+        momentum[i] = u[i] * inverseVolume;
+    }
+    raised = contract(metric.inv, momentum, phi2);
+
+    // In the Eulerian frame the pressure solve depends only on D, tau and
+    // |S| = sqrt(S_i S^i). Protect that norm before SRHD's own safe scaling.
+    SRHDState<double, 1> radial;
+    radial[1] = u[mass] * inverseVolume;
+    radial[2] = u[tau] * inverseVolume;
+    energy = radial[1] + radial[2];
+    if (!(radial[1] > 0 && radial[2] > 0 && std::isfinite(energy))) {
+        throw std::domain_error("Inadmissible Valencia density or energy");
+    }
+    if (energy < 0x1p-500 || energy > 0x1p500) {
+        double ratio2 = 0;
+        for (int i = 0; i < 3; ++i) {
+            ratio2 += (momentum[i] / energy) * (raised[i] / energy);
+        }
+        radial[0] = energy * std::sqrt(ratio2);
+    } else {
+        radial[0] = std::sqrt(dot(momentum, raised));
+    }
+    auto const gas = radial.primitive(gamma);
+    primitive.rho = gas.rho;
+    primitive.pressure = gas.pressure;
+    double const inertia = energy + gas.pressure;
+    for (int i = 0; i < 3; ++i) {
+        primitive.velocity[i] = raised[i] / inertia;
+    }
+
+    // Banyuls et al. (1997), Valencia characteristics. a = c_s^2 / W^2,
+    // b = 1 - c_s^2. Evaluate b without cancellation for hot gamma = 2 gas.
+    double const thermal = (gamma / (gamma - 1)) * gas.pressure;
+    double const a = gamma * gas.pressure / inertia;
+    double const b = (gas.rho + (2 - gamma) * thermal) / (gas.rho + thermal);
+    double const inverse = 1 / (a + b);
+    acousticWeight_ = a * inverse;
+    advectiveWeight_ = b * inverse;
+}
+
+Conserved Point::flux(fo_ccz4::State const &g, Conserved const &u, int axis) const {
+    checkAxis(axis);
+    double const v = primitive.velocity[axis];
+    double const transport = lapse * v - g[fo_ccz4::beta + axis];
+    double const pressure = lapse * volume * primitive.pressure;
+    Conserved result;
+    for (int i = 0; i < 5; ++i) {
+        result[i] = u[i] * transport;
+    }
+    result[axis] += pressure;
+    result[tau] += pressure * v;
+    return result;
+}
+
+Eigenvalues<double, 5> Point::eigenvalues(fo_ccz4::State const &g, int axis) const {
+    checkAxis(axis);
+    double const v = primitive.velocity[axis];
+    double const center = v * advectiveWeight_;
+    double const inverseMetric = phi2 * metric.inv[axis][axis];
+    double const width = std::sqrt(acousticWeight_ * std::max(0., inverseMetric - v * center));
+    double const shift = g[fo_ccz4::beta + axis];
+    return {lapse * (center - width) - shift, lapse * v - shift, lapse * (center + width) - shift};
+}
+
+double Point::maxSpeed(fo_ccz4::State const &g, int axis) const {
+    auto const waves = eigenvalues(g, axis);
+    return std::max(std::abs(waves.lower()), std::abs(waves.upper()));
+}
+
+Conserved hll(fo_ccz4::State const &gl, Conserved const &ul, Point const &left,
+    fo_ccz4::State const &gr, Conserved const &ur, Point const &right, int axis) {
+    auto const l = left.eigenvalues(gl, axis);
+    auto const r = right.eigenvalues(gr, axis);
+    return hll(ul, ur, left.flux(gl, ul, axis), right.flux(gr, ur, axis),
+        std::min(l.lower(), r.lower()), std::max(l.upper(), r.upper()));
+}
+
+} // namespace valencia

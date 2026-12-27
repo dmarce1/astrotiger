@@ -15,6 +15,7 @@
 #endif
 #include "options.hpp"
 #include "problems.hpp"
+#include "valencia.hpp"
 
 namespace problems {
 namespace {
@@ -64,6 +65,10 @@ namespace {
         {"gresho", 3, kHydro, runHydro, "stationary Gresho vortex", true},
         {"isentropic_vortex", 10, {64, 2}, runLiteratureHydro, "advected isentropic vortex"},
         {"gauge_wave", 1, {32, 3}, runFoCcz4, "vacuum FO-CCZ4 harmonic gauge wave"},
+        {"grhd_flrw", 0.5, {8, 3}, runValencia, "Valencia + FO-CCZ4 homogeneous expanding gas"},
+        {"grhd_wave", 0.25, {32, 3}, runValencia, "Valencia + FO-CCZ4 perturbed expanding gas"},
+        {"grmhd_wave", 0.25, {32, 3}, runValencia, "Valencia + FO-CCZ4 magnetized expanding gas"},
+        {"grmhd_alfven", 0.5, {32, 3}, runValencia, "circular GRMHD Alfven wave on Minkowski space"},
         {"acoustic_right", 1, {128, 2}, runLiteratureHydro, "right-going sound wave"},
         {"acoustic_left", 1, {128, 2}, runLiteratureHydro, "left-going sound wave"},
         {"acoustic_standing", 1, {128, 2}, runLiteratureHydro, "stationary acoustic mode"},
@@ -298,9 +303,14 @@ void run(Options const& options) {
     bool const patchMHD = isMHD(name) && !mhdTube && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
     bool const adaptive = patchMHD || volume || options.amr.levels > 0 ||
         options.amr.layout == "octree";
-    bool const spacetime = name == "gauge_wave";
+    bool const relativisticGas = name == "grhd_flrw" || name == "grhd_wave" ||
+        name == "grmhd_wave" || name == "grmhd_alfven";
+    bool const spacetime = name == "gauge_wave" || relativisticGas;
+    if (relativisticGas && options.hydro.eos != "ideal") {
+        throw std::invalid_argument(name + " requires an ideal gas");
+    }
     if (spacetime && (adaptive || options.grid.boxLength != 1)) {
-        throw std::invalid_argument("gauge_wave requires a uniform unit domain");
+        throw std::invalid_argument(name + " requires a uniform unit domain");
     }
     bool const ader = !spacetime && options.hydro.integrator == "ader";
     bool const gravityProblem = name == "jeans_stable" || name == "jeans_unstable" ||
@@ -435,7 +445,9 @@ void run(Options const& options) {
         if (volumeRad && (adaptive || request.width > 128)) {
             throw std::invalid_argument("Cartesian gray benchmarks require a uniform grid up to 128");
         }
-        if (campaign && (request.order != 1 || request.width < 4 ||
+        bool const volumeP2 = volumeRad && request.order == 3 &&
+            (key.starts_with("crossing_beams_3d_") || key.starts_with("emitting_sphere_3d_"));
+        if (campaign && ((!volumeP2 && request.order != 1) || request.width < 4 ||
                 (periodic && request.width > 128))) {
             throw std::invalid_argument(name + " requires order 1 and grid.cellsPerAxis " +
                 (periodic ? "4-128" : "at least 4"));
@@ -463,9 +475,12 @@ void run(Options const& options) {
         }
         std::printf("problem=%s final_time=%.12g width=%d order=%d integrator=%s\n", p.name,
             request.finalTime, request.width, request.order,
-            spacetime ? "ader" : options.hydro.integrator.c_str());
+            volumeP2 ? "ssprk3" : spacetime ? "ader" : options.hydro.integrator.c_str());
         if (options.hydro.species) {
             std::printf("hydro.species=%d\n", options.hydro.species);
+            if (!options.hydro.composition.empty()) {
+                std::printf("hydro.composition=%s\n", options.hydro.composition.format().c_str());
+            }
         }
         if (srhd) {
             std::printf("mode=srhd hydro.gamma=%.12g c=1 hydro.srhdSolver=%s\n",

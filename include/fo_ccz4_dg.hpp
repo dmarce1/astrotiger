@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -17,17 +18,47 @@
 
 namespace fo_ccz4 {
 
+struct Vacuum {
+    using State = fo_ccz4::State;
+    using Parameters = fo_ccz4::Parameters;
+    using Flux = std::array<double, 0>;
+
+    static State const &spacetime(State const &u) {
+        return u;
+    }
+    static void project(State &u, Parameters const &) {
+        fo_ccz4::project(u);
+    }
+    static double maxSpeed(State const &u, int axis, Parameters const &p) {
+        return fo_ccz4::maxSpeed(u, axis, p);
+    }
+    static Fluctuations fluctuations(State const &l, State const &r, int axis, Parameters const &p) {
+        return fo_ccz4::fluctuations(l, r, axis, p);
+    }
+    template <int D>
+    static State rhs(State const &u, Gradient const &du, Parameters const &p, std::array<Flux, D> &) {
+        return fo_ccz4::rhs(u, du, p);
+    }
+};
+
 // Unit periodic box. D counts spatially varying coordinates, while all
 // tensors retain three components per index. N is the number of nodes per axis.
-template <int D, int N>
+// N=1 gives a cell-centered finite-volume Euler step.
+template <int D, int N, class System = Vacuum>
 class Dg {
-    static_assert(D >= 1 && D <= 3 && N >= 2 && N <= 4);
+    static_assert(D >= 1 && D <= 3 && N >= 1 && N <= 4);
+    using State = typename System::State;
+    using Parameters = typename System::Parameters;
+    using Flux = typename System::Flux;
+    using Fluxes = std::array<Flux, D>;
+    static constexpr bool differentiateFlux = N > 1 && !Flux{}.empty();
+    static constexpr auto rule = N == 1 ? Quadrature::gaussLegendre : Quadrature::gaussLobatto;
     static constexpr int points = kSquareSize<D, N>;
     using Element = std::array<State, points>;
     using Predictor = std::array<Element *, N>;
-    using Space = DgNodal<double, 1, N, Quadrature::gaussLobatto>;
+    using Space = DgNodal<double, 1, N, rule>;
     using Time = DgNodal<double, 1, N, Quadrature::gaussLegendre>;
-    using Spatial = dg_detail::NodalMatrices<N, Quadrature::gaussLobatto>;
+    using Spatial = dg_detail::NodalMatrices<N, rule>;
 
     // Inverse weak time operator in Eq. (43) on [-1,1], after division
     // by the diagonal time mass. The initial value lifts to a constant.
@@ -46,6 +77,9 @@ class Dg {
     Parameters parameters_;
     std::vector<Element> elements_;
     std::vector<Element> scratch_;
+    struct NoFluxStorage {};
+    [[no_unique_address]] std::conditional_t<differentiateFlux, std::vector<Fluxes>, NoFluxStorage>
+        fluxes_;
     bool ready_ = false;
 
     void requireState() const {
@@ -72,8 +106,8 @@ class Dg {
         }
     }
 
-    template <int first>
-    Gradient derivative(Element const &u, int p) const {
+    template <int first, int vectorStart = -1>
+    Gradient derivative(Element const &u, int p, double *divergence = nullptr) const {
         Gradient gradient{};
         for (int d = D - 1, stride = 1; d >= 0; --d, stride *= N) {
             int const i = p / stride % N;
@@ -83,44 +117,85 @@ class Dg {
                     continue;
                 }
                 double const factor = 2.0 * cells_ * row[j];
-                State const &other = u[p + (j - i) * stride];
+                auto const &neighbor = u[p + (j - i) * stride];
+                if constexpr (vectorStart >= 0) {
+                    *divergence += factor * (neighbor[vectorStart + d] - u[p][vectorStart + d]);
+                }
+                auto const &other = System::spacetime(neighbor);
+                auto const &center = System::spacetime(u[p]);
                 // Subtract the local value so constant derivatives vanish exactly.
-                for (std::size_t f = first; f < u[p].size(); ++f) {
-                    gradient[d][f] += factor * (other[f] - u[p][f]);
+                for (std::size_t f = first; f < center.size(); ++f) {
+                    gradient[d][f] += factor * (other[f] - center[f]);
                 }
             }
         }
         return gradient;
     }
 
-    State rate(Element const &u, int p) const {
-        // The first 11 columns of the principal matrices vanish.
-        return rhs(u[p], derivative<firstPde>(u, p), parameters_);
+    // One primitive recovery per space-time node supplies both sources and
+    // all flux components. Only the last (conservative) fields use div F.
+    void rates(Element const &u, Element &spare, auto &&consume) {
+        for (int p = 0; p < points; ++p) {
+            // The first 11 columns of the principal matrices vanish.
+            auto const du = derivative<firstPde>(u, p);
+            if constexpr (differentiateFlux) {
+                spare[p] = System::template rhs<D>(u[p], du, parameters_, fluxes_[p]);
+            } else {
+                Fluxes unused;
+                consume(p, System::template rhs<D>(u[p], du, parameters_, unused));
+            }
+        }
+        if constexpr (differentiateFlux) {
+            constexpr auto offset = fo_ccz4::State{}.size();
+            static_assert(State{}.size() == offset + Flux{}.size());
+            for (int p = 0; p < points; ++p) {
+                for (int d = D - 1, stride = 1; d >= 0; --d, stride *= N) {
+                    int const i = p / stride % N;
+                    auto const &row = dg_detail::coefficients<double, Spatial::strong>[i];
+                    auto const &center = fluxes_[p][d];
+                    for (int j = 0; j < N; ++j) {
+                        if (j == i) {
+                            continue;
+                        }
+                        auto const &other = fluxes_[p + (j - i) * stride][d];
+                        double const factor = 2.0 * cells_ * row[j];
+                        for (std::size_t f = 0; f < center.size(); ++f) {
+                            spare[p][offset + f] -= factor * (other[f] - center[f]);
+                        }
+                    }
+                }
+                consume(p, spare[p]);
+            }
+        }
     }
 
-    Predictor predict(Element const &u, double dt) {
+    Predictor predict(Element const &u, double dt, Element *&spare) {
         Predictor q;
         for (int t = 0; t < N; ++t) {
             q[t] = &scratch_[t];
         }
+        if constexpr (N == 1) {
+            *q[0] = u;
+            return q;
+        }
         // The first Picard iterate integrates a constant rate exactly.
-        for (int p = 0; p < points; ++p) {
-            auto const r = rate(u, p);
+        rates(u, *spare, [&](int p, State const &r) {
             for (int t = 0; t < N; ++t) {
                 double const scale = 0.5 * dt * (1 + Time::nodes[t]);
                 for (std::size_t f = 0; f < r.size(); ++f) {
                     (*q[t])[p][f] = u[p][f] + scale * r[f];
                 }
             }
-        }
+        });
         // N-1 Picard iterations followed by the corrector give order N.
         // Rotate a single spare slice through the space-time polynomial.
-        auto *spare = &scratch_[N];
         for (int sweep = 2; sweep < N; ++sweep) {
             for (auto &slice : q) {
-                for (int p = 0; p < points; ++p) {
-                    (*spare)[p] = rate(*slice, p);
-                }
+                rates(*slice, *spare, [&](int p, State const &r) {
+                    if constexpr (!differentiateFlux) {
+                        (*spare)[p] = r;
+                    }
+                });
                 std::swap(spare, slice);
             }
             for (int p = 0; p < points; ++p) {
@@ -159,7 +234,7 @@ class Dg {
                     double const scale = dt * cells_ * Time::weights[t] / Space::weights[0];
                     auto apply = [&](std::size_t l, std::size_t r, State const &left,
                                      State const &right) {
-                        auto const jump = fluctuations(left, right, d, parameters_);
+                        auto const jump = System::fluctuations(left, right, d, parameters_);
                         for (std::size_t f = firstPde; f < left.size(); ++f) {
                             elements_[l][hi][f] -= scale * jump.left[f];
                             elements_[r][lo][f] -= scale * jump.right[f];
@@ -200,6 +275,9 @@ public:
         }
         elements_.resize(count);
         scratch_.resize(work);
+        if constexpr (differentiateFlux) {
+            fluxes_.resize(points);
+        }
     }
 
     void initialize(auto &&initial) {
@@ -207,7 +285,7 @@ public:
         visit([&](std::size_t cell, int p, auto const &x, double) {
             auto &u = elements_[cell][p];
             u = initial(x);
-            project(u);
+            System::project(u, parameters_);
         });
         ready_ = true;
     }
@@ -219,13 +297,43 @@ public:
         });
     }
 
-    // Strong, element-interior physical derivatives, including the metric,
-    // lapse, shift and conformal factor for first-order reduction diagnostics.
+    // Geometry diagnostics include the metric and gauge. Use strong derivatives
+    // for DG and periodic centered differences between cell averages for FV.
+    // An optional vector offset also gives the coordinate divergence, e.g.
+    // d_i(sqrt(gamma) B^i), without storing gradients for every fluid field.
+    template <int vectorStart = -1>
     void forEachNodeWithGradient(auto &&action) const {
+        static_assert(vectorStart == -1 || (vectorStart >= 0 && vectorStart + D <= State{}.size()));
         requireState();
         visit([&](std::size_t cell, int p, auto const &x, double weight) {
             auto const &u = elements_[cell];
-            action(x, u[p], weight, derivative<0>(u, p));
+            double divergence = 0;
+            Gradient gradient{};
+            if constexpr (N == 1) {
+                std::size_t stride = 1;
+                for (int d = D - 1; d >= 0; --d, stride *= cells_) {
+                    int const i = cell / stride % cells_;
+                    auto const wrap = (cells_ - 1) * stride;
+                    auto const lo = i == 0 ? cell + wrap : cell - stride;
+                    auto const hi = i == cells_ - 1 ? cell - wrap : cell + stride;
+                    if constexpr (vectorStart >= 0) {
+                        divergence += 0.5 * cells_ *
+                            (elements_[hi][0][vectorStart + d] - elements_[lo][0][vectorStart + d]);
+                    }
+                    auto const &l = System::spacetime(elements_[lo][0]);
+                    auto const &r = System::spacetime(elements_[hi][0]);
+                    for (std::size_t f = 0; f < l.size(); ++f) {
+                        gradient[d][f] = 0.5 * cells_ * (r[f] - l[f]);
+                    }
+                }
+            } else {
+                gradient = derivative<0, vectorStart>(u, p, &divergence);
+            }
+            if constexpr (vectorStart >= 0) {
+                action(x, u[p], weight, gradient, divergence);
+            } else {
+                action(x, u[p], weight, gradient);
+            }
         });
     }
 
@@ -240,7 +348,7 @@ public:
             for (auto const &u : element) {
                 double local = 0;
                 for (int d = 0; d < D; ++d) {
-                    local += maxSpeed(u, d, parameters_);
+                    local += System::maxSpeed(u, d, parameters_);
                 }
                 if (!(local > 0 && std::isfinite(local))) {
                     throw std::domain_error("Invalid FO-CCZ4 signal speed");
@@ -260,21 +368,21 @@ public:
         ready_ = false;
         for (std::size_t cell = 0; cell < elements_.size(); ++cell) {
             auto &u = elements_[cell];
-            auto const q = predict(u, dt);
+            auto *spare = &scratch_[N];
+            auto const q = predict(u, dt, spare);
             for (int t = 0; t < N; ++t) {
                 double const scale = 0.5 * dt * Time::weights[t];
-                for (int p = 0; p < points; ++p) {
-                    auto const r = rate(*q[t], p);
+                rates(*q[t], *spare, [&](int p, State const &r) {
                     for (std::size_t f = 0; f < r.size(); ++f) {
                         u[p][f] += scale * r[f];
                     }
-                }
+                });
             }
             faces(cell, q, dt);
         }
         for (auto &u : elements_) {
             for (auto &node : u) {
-                project(node);
+                System::project(node, parameters_);
             }
         }
         ready_ = true;

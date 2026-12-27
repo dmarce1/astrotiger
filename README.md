@@ -138,6 +138,74 @@ still work with transport disabled.
 Run `python3 benchmark/check_species.py build/astrotiger` with h5py and NumPy
 for the end-to-end conservation, output and restart checks.
 
+#### Chemical composition of each evolved species
+
+Use `hydro.composition` to give each transported field a fixed chemical
+composition. For example, this run evolves two partial densities. Field 0
+contains 75% atomic hydrogen and 25% helium by mass. Field 1 is molecular
+hydrogen.
+
+```sh
+./build/astrotiger --run.problem=sod --hydro.composition='{{0.75,H},{0.25,He}},H2' --run.finalTime=.01
+```
+
+The equivalent INI setting is
+
+```ini
+[hydro]
+composition = {{0.75,H},{0.25,He}}, H2
+```
+
+Each entry is a pure constituent or a list of `{mass fraction, constituent}`
+pairs. Entries follow `rho_species_0`, `rho_species_1`, … in order. The count
+is inferred. An explicit `hydro.species` must match. Omitting the composition
+keeps the count-only behavior. Within each mixture, repeated constituents
+combine, zero weights drop out and finite, nonnegative fractions must sum
+to one within `1e-12`. The spatial fractions passed to `initializeSpecies`
+still specify how much of each field is present in each cell.
+
+* All 118 [mathlib elements](include/third_party/mathlib/README.md) are available
+  by name or symbol, case insensitive. Exact molecular and ion symbols take
+  precedence, so `CO` is carbon monoxide and `Co` is cobalt.
+* Use `H2`, `H2+`, `HD`, `D2`, `H3+`, `HeH+`, `LiH`, `CO`, `OH` or `H2O`
+  for molecules, and `H+`, `H-`, `D+`, `He+` or `He++` for atomic ions.
+  The primordial choices follow [Grackle](https://arxiv.org/abs/1610.09591)
+  and [Galli & Palla](https://arxiv.org/abs/astro-ph/9803315).
+* `D` means `H-2`. Explicit isotope labels such as `H-1`, `He-4` and `C-12`
+  retain their mass number A. An unqualified element has A = 0 and
+  `neutron` has (Z, A) = (0, 1). The parser checks A ≥ Z but does not check
+  isotope stability. Masses use mathlib atomic weights, [NIST masses for
+  H-1 and D](https://physics.nist.gov/cgi-bin/Compositions/stand_alone.pl?ele=H)
+  and A u for other explicit nuclides. Molecular masses sum the constituent
+  atomic masses, ignoring binding energy and electron gain or loss.
+
+The [C++ interface](include/chemistry.hpp) stores the mixtures once per run.
+Build a projection once and reuse it on uniform `grid.species()` or AMR
+`mesh.species(p)` planes. For the example above, `h2` selects field 1
+and `hydrogen` returns 0.75 times field 0 plus all of field 1.
+
+```cpp
+auto const& composition = getOptions().hydro.composition;
+auto const h2 = composition.particle("H2");
+auto const hydrogen = composition.element("H");
+double const rhoH2 = h2(grid.species(), cell);
+double const rhoH = hydrogen(grid.species(), cell);
+```
+
+This extends the mass-weighted mixing calculation of
+[Gritton et al.](https://arxiv.org/abs/1411.4902) to each constituent.
+Element totals partition a molecule according to the mass of its atoms.
+The units match the transported densities. No additional cell fields,
+reactions or equation-of-state changes are enabled by this option.
+
+Silo snapshots and HDF5 checkpoints store the ordered mapping once in
+`species_composition`. In h5py, read the checkpoint text with
+`file["species_composition"][:].tobytes().decode("ascii")`. Supply the same
+mapping on restart. A changed field order or composition is rejected.
+Count-only checkpoints remain usable with the same anonymous count.
+Run `python3 benchmark/check_chemistry.py build/astrotiger` for uniform and
+AMR output, restart and compatibility checks.
+
 ### Additional literature benchmarks
 
 The [hydro](benchmark/literature_hydro.md), [gravity](benchmark/literature_gravity.md),
@@ -1811,8 +1879,8 @@ described in Appendix A. The reference K is constant and the paper's
 parameter c is fixed at 1. Validate custom parameters once before calling
 the pointwise kernels directly. The DG constructor does this automatically.
 `stableStep` bounds the hyperbolic CFL step. Strong damping can require
-a smaller step. This CPU solver targets smooth vacuum data. Matter coupling,
-puncture limiting, AMR and nonperiodic boundaries are outside this solver.
+a smaller step. The vacuum driver targets smooth data. Puncture limiting,
+AMR and nonperiodic boundaries are outside this solver.
 
 The one-period gauge wave gave these combined field errors on MrCharlie
 (Release, amplitude 0.1, CFL 0.5). Columns are the number of nodes per cell.
@@ -1823,6 +1891,132 @@ The one-period gauge wave gave these combined field errors on MrCharlie
 | 16 | 6.4288e-2 | 7.0512e-4 | 1.8859e-5 |
 | 32 | 1.7224e-2 | 8.6879e-5 | 1.1512e-6 |
 | 64 | 4.3769e-3 | 1.0826e-5 | 7.1476e-8 |
+
+## Valencia GRHD coupled to FO-CCZ4
+
+`grhd_flrw` evolves a homogeneous expanding ideal gas. `grhd_wave` adds a
+periodic density and pressure perturbation. Both use harmonic slicing, zero
+shift and units $G=c=1$. The geometry and the fluid evolve together.
+
+```sh
+cmake --build build --target astrotiger fo_ccz4_tests
+ctest --test-dir build -R '^(Valencia|FoCcz4|Problems.Grhd)' --output-on-failure
+./build/astrotiger --run.problem=grhd_flrw --hydro.gamma=2
+./build/astrotiger --run.problem=grhd_wave --grid.cellsPerAxis=32 --grid.order=3
+```
+
+Each run reports the fractional change in integrated baryon mass and the
+L2 norms of the matter-corrected Hamiltonian and momentum constraints.
+The final nodal profiles go to `grhd_flrw.csv` or `grhd_wave.csv` unless
+`--output.enabled=false`. The velocity columns contain Eulerian $v^i$.
+Constraint diagnostics use periodic centered differences of cell averages
+at order 1 and element-interior spatial derivatives at orders 2–4.
+
+The initial slice has $K=-0.6$, $K_{ij}=K\gamma_{ij}/3$, $v^i=0$ and
+$\gamma_{ij}=\psi^4\delta_{ij}$. The wave uses
+$\psi=1+10^{-4}\sin(2\pi x)$, while the homogeneous problem uses $\psi=1$.
+The Hamiltonian constraint fixes $16\pi E=-8\psi^{-5}\Delta\psi+2K^2/3$.
+Rest mass accounts for three quarters of this initial energy. The
+homogeneous test at $\Gamma=2$ compares with the analytic Friedmann
+solution in harmonic time, $\alpha=a^3$, $\rho=\rho_0/a^3$, $p=p_0/a^6$.
+For the use of homogeneous and perturbed cosmologies as numerical
+relativity tests see [Macpherson et al.](https://arxiv.org/abs/1611.05447).
+
+On MrCharlie, the order-4 homogeneous run with 12 cells and $\Gamma=2$ at
+$t=0.5$ gave relative errors below $5\times10^{-13}$ in lapse, conformal
+factor, density, pressure and $K$. With the order-3 wave at $t=0.25$ and
+$\Gamma=5/3$, doubling the grid from 8 to 16, 32 and 64 cells reduced the
+combined L2 constraint residual by a factor of about four per refinement.
+The largest relative baryon mass change across those runs was
+$4.85\times10^{-16}$.
+
+### Variables and coupling
+
+`valencia::Dg<dimensions, order>` in `include/valencia_coupled.hpp` evolves
+58 spacetime fields and five conservative fluid fields per node. Initialize
+`valencia::State` with FO-CCZ4 data and `valencia::fromPrimitive` on that
+same geometry. The [Valencia formulation](https://doi.org/10.1086/303604)
+uses $W=(1-\gamma_{ij}v^iv^j)^{-1/2}$, $D=\rho W$,
+$E=\rho h W^2-p$ and $S_i=(E+p)v_i$. The stored order is
+$\sqrt{\det\gamma}\,(S_x,S_y,S_z,D,E-D)$. Primitive recovery uses the
+SRHD pressure solve with $|S|^2=\gamma^{ij}S_iS_j$. The ideal-gas index
+`hydro.gamma` defaults to 5/3 and must satisfy $1<\Gamma\le 2$.
+Exact vacuum is represented by five zeros. Other states require positive
+rest density and pressure and a subluminal velocity.
+
+At each predictor and corrector evaluation, the fluid sources use the
+lapse, shift, spatial metric, their first derivatives and the extrinsic
+curvature. The Einstein sources use the undensitized total energy,
+momentum and stress following
+[Dumbser et al., Eq. (34)](https://arxiv.org/pdf/1909.03455#page=7).
+The Hamiltonian and momentum residuals include $-16\pi E$ and $-8\pi S_i$.
+Setting `valencia::Parameters::fixedMetric` to true in the library holds a
+stationary background fixed for test-fluid runs.
+
+The CPU grid is a periodic unit box in one to three dimensions. Order 1
+uses a first-order finite-volume update for discontinuities. Orders 2–4
+use unlimited ADER-DG for smooth solutions. The fluid update differentiates
+the conservative fluxes and uses one HLL flux per face with the curved-space
+acoustic speeds. The spacetime update retains the FO-CCZ4 path fluctuations.
+There is no high-order shock limiter, atmosphere reset, AMR or checkpoint
+support in this solver. An inadmissible fluid state raises an error.
+
+## Ideal Valencia GRMHD coupled to FO-CCZ4
+
+```sh
+cmake --build build --target astrotiger fo_ccz4_tests
+ctest --test-dir build -R '^(Grmhd|Valencia|FoCcz4|Problems.Grmhd)' --output-on-failure
+./build/astrotiger --run.problem=grmhd_wave --grid.cellsPerAxis=32 --grid.order=3
+./build/astrotiger --run.problem=grmhd_alfven --hydro.gamma=1.3333333333333333
+```
+
+`grmhd_wave` evolves the spacetime and gas together. It starts with the
+perturbed expanding geometry of `grhd_wave`, a constant densitized normal
+field and a sinusoidal transverse field. The initial magnetic energy
+$B^2/2$ comes out of the initial energy budget so the same Hamiltonian
+constraint holds. Magnetic pressure and tension contribute to the Einstein
+sources and both constraint residuals throughout the evolution.
+
+`grmhd_alfven` isolates the fluid update on a fixed Minkowski metric. The
+right-moving circularly polarized wave has one wavelength across the box and
+uses [Del Zanna et al., Eqs. (82)–(85)](https://arxiv.org/pdf/0704.3206#page=9).
+It reports the magnetic-field L2 error against the exact solution. Both
+runs report baryon mass drift and the L2 norm of the spatial divergence
+$\partial_i(\sqrt{\gamma}B^i)/\sqrt{\gamma}$, using the same derivative
+convention as the GRHD diagnostics. The CSV columns `B_x,B_y,B_z` hold
+Eulerian contravariant components. `cleaning` is the undensitized scalar.
+
+`grmhd::Dg<dimensions, order>` in `include/grmhd_coupled.hpp` uses the same
+periodic grid, time integrator and equation of state as the GRHD solver.
+The nine densitized fields are $(S_i,D,E-D,B^i,\Phi)$ times
+$\sqrt{\gamma}$. The magnetic field absorbs $1/\sqrt{4\pi}$.
+The [ValenciaDivClean flux and source split](https://spectre-code.org/structgrmhd_1_1ValenciaDivClean_1_1System.html)
+propagates divergence errors at light speed. HLL uses the enclosing
+coordinate light speeds. `grmhd::Parameters::damping` sets the proper-time
+decay rate of $\Phi$ and defaults to 1. The auxiliary scalar carries no
+stress-energy. Cleaning controls divergence errors without enforcing a
+discrete zero-divergence constraint.
+
+Recovery brackets $\rho hW^2-D$ and uses safeguarded Newton steps with a
+bisection fallback. It combines the energy variable of
+[Mignone and McKinney, Appendix A](https://doi.org/10.1111/j.1365-2966.2007.11849.x)
+with the thermal-energy identity of [Kastaun et al.](https://arxiv.org/abs/2005.01821).
+Zero field uses the GRHD pressure solver. A nonzero magnetic field requires
+positive gas density and pressure. The GRHD limits on mesh, shock treatment
+and restart support apply here as well.
+
+With third-order DG, CFL 0.4 and $\Gamma=5/3$, the MrCharlie CPU runs
+gave the following L2 norms. The Alfvén wave ended at $t=0.5$ and the
+coupled problem at $t=0.25$. In curved spacetime the lapse terms in the
+cleaning flux and source cancel to discretization accuracy. The flat
+Alfvén wave had zero measured magnetic divergence at all four resolutions.
+
+| Cells | Alfvén field error | Coupled Hamiltonian | Coupled momentum | Coupled magnetic divergence |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 1.1544e-2 | 6.2326e-4 | 3.1920e-4 | 9.7241e-8 |
+| 16 | 1.8109e-3 | 1.6005e-4 | 8.1510e-5 | 9.5219e-8 |
+| 32 | 2.5329e-4 | 3.8997e-5 | 2.0177e-5 | 3.4760e-8 |
+| 64 | 3.2499e-5 | 9.5235e-6 | 5.0108e-6 | 9.9369e-9 |
 
 ## Visualization and restart
 
