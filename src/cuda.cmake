@@ -2,7 +2,7 @@
 # are only needed by the C++23 adapters, never by nvcc.
 enable_language(CUDA)
 add_library(astro_cuda STATIC
-  src/cuda_backend.cu src/cuda_gravity.cu src/cuda_hydro.cu
+  src/cuda_backend.cu src/cuda_gravity.cu src/cuda_hydro.cu src/cuda_weno.cu
   src/cuda_slab_poisson.cu src/cuda_slab_gas.cu src/cuda_slab_particles.cu src/cuda_owner_gravity.cu
   src/cuda_euler_field.cu src/cuda_euler_work.cu src/cuda_euler_remap.cu
   src/cuda_mhd.cu src/cuda_radiation.cu src/cuda_species.cu src/cuda_species_volume.cu
@@ -29,6 +29,11 @@ if(BUILD_TESTING)
   target_link_libraries(cuda_euler_work_checks PRIVATE astro_cuda)
   add_test(NAME AmrGravity.CudaColdMortarWork COMMAND cuda_euler_work_checks)
   set_tests_properties(AmrGravity.CudaColdMortarWork PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
+  add_executable(cuda_weno_tests tests/test_cuda_weno.cpp tests/test_cuda_weno_modes.cpp
+    tests/test_cuda_weno_amr.cpp tests/test_cuda_weno_mhd.cpp)
+  target_link_libraries(cuda_weno_tests PRIVATE astro_cuda amr_hydro amr_mhd
+    GTest::gtest_main HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+  gtest_discover_tests(cuda_weno_tests PROPERTIES ENVIRONMENT "APEX_DISABLE=1" RESOURCE_LOCK gpu)
   add_executable(cuda_tests tests/test_cuda_backend.cpp tests/test_cuda_gravity.cpp
     tests/test_cuda_hydro.cpp tests/test_cuda_mhd.cpp tests/test_cuda_radiation.cpp
     tests/test_cuda_residency.cpp tests/test_cuda_limiter.cpp tests/test_cuda_mhd_faces.cpp
