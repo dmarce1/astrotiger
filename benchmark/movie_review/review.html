@@ -322,7 +322,9 @@ function readNotes() {
     for (const entry of catalog[group]) {
       const data = {notes: entry.revision || "", pick: entry.revision ? "Revise" : entry.selection || ""};
       try {
-        const stored = JSON.parse(localStorage.getItem(key(entry.id)));
+        // Keep reviews saved in this browser before the OctoII rename.
+        const stored = JSON.parse(localStorage.getItem(key(entry.id)) ??
+          localStorage.getItem("astro" + "tiger.review.v1." + entry.id));
         if (typeof stored?.notes === "string") data.notes = stored.notes;
         if (stored?.pick === "" || choices[group].includes(stored?.pick)) data.pick = stored.pick;
       } catch {
