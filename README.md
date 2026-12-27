@@ -5,7 +5,14 @@ Header-only C++17 block floating point for CPUs and CUDA. A `bfp::block<N>` hold
 `mantissa[i] * 2^exponent`. Any positive compile-time width that fits in memory
 is allowed. The default is 32.
 
-The [1,024-value MrCharlie benchmark](docs/l1/README.md) compares all three BFP
+The [optimized hybrid comparison](docs/direct/README.md) measures direct
+destination writes and parallel SIMD reductions against the prior hybrid,
+float and double. Across eight widths and ten arithmetic operations, the
+hybrid speedups were 1.16× on AVX2, 1.29× on 256-bit AVX-512VL and 1.20×
+on AVX-512. The [per-case results](docs/direct/README.md#where-the-speedup-varies)
+include individual regressions.
+
+The [earlier 1,024-value MrCharlie benchmark](docs/l1/README.md) compares all three BFP
 policies with float and double. Each build ran first, second and third once.
 The [nine raw CSVs](docs/l1/runs/) give three-run medians for
 [AVX2](docs/l1/avx2.csv), [256-bit AVX-512VL](docs/l1/vl.csv) and
@@ -62,6 +69,31 @@ defaulted backend parameter.
 The [earlier integer experiment](docs/integer.md) explains the arithmetic
 and the cost of normalization and exact division.
 
+### Writing into an existing block
+
+The hybrid kernels can write the rounded mantissas directly to the destination.
+Use the assignment methods when you already have output storage. For example,
+with `bfp::hybrid_block<64>` inputs `a` and `b` and destination `out`,
+
+```cpp
+out.assign_product(a, 1.625f);
+out.assign_sum(a, b);
+out.assign_difference(a, b);
+out.assign_product(a, b);
+out.assign_quotient(a, b);
+```
+
+`out.assign(ptr)` packs an array of floats or doubles. Scalar multipliers and
+divisors can be integers, floats or doubles. The destination may be either
+input, including both at once. Compound assignments use these same methods.
+Invalid inputs or exponent overflow leave the destination unchanged.
+Value-returning expressions still work, though assigning their result to an
+existing object can require a temporary.
+
+The SIMD reductions use up to four independent maxima. The widened intermediate
+lanes in block arithmetic are still needed until the shared shift is known.
+The block size, exponent range and rounding rules are unchanged.
+
 ## Numerical behavior
 
 - The largest absolute mantissa normally lies in [2³⁰, 2³¹ − 1]. The sign range
@@ -102,6 +134,9 @@ ctest --test-dir build --output-on-failure
 # Five-way comparison on hosts with unsigned 128-bit integer support
 ./build/bfp_integer_bench
 ```
+
+For the optional four-format benchmark, see the [baseline extraction and
+reproduction instructions](docs/direct/README.md#reproduction).
 
 The CPU benchmarks use the largest number of complete blocks that fits
 in 1,024 values. Native arrays have the same length. This limits two
