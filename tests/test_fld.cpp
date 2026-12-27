@@ -155,8 +155,9 @@ TEST(Fld, ReflectingGroupsMatchGrayAndConserveSeparately) {
         EXPECT_GE(*std::min_element(field.begin(), field.end()), 0.);
         for (int p = 0; p < cells; ++p) {
             ASSERT_NEAR(field[p], single[p], 1.e-11);
-            if (g < 2)
+            if (g < 2) {
                 ASSERT_DOUBLE_EQ(field[p], g == 0 ? 0. : 1.25);
+            }
         }
     }
     EXPECT_EQ(result.cycles, cycles);
