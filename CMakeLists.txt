@@ -97,6 +97,7 @@ set(astrotiger_src
   src/mhd_run.cpp
   src/gravity_run.cpp
   src/dark_matter_run.cpp
+  src/dark_matter_distributed.cpp
   src/radiation_run.cpp
   src/mcfld/run.cpp
   src/pn_run.cpp
@@ -796,10 +797,21 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.DarkMatterWave PROPERTIES PASS_REGULAR_EXPRESSION "scale_factor=1[.]005 particles=32768")
   problem_test(DarkMatterEmpty --run.problem=dark_matter --initial.particleCount=0)
   problem_test(DarkMatterBadWave --run.problem=dark_matter --run.mode=wave --initial.particleCount=7)
-  problem_test(DarkMatterDistributed --run.problem=dark_matter --amr.distributed=true)
+  problem_test(DarkMatterDistributedNeedsPeers --run.problem=dark_matter --amr.distributed=true)
+  if(ASTROTIGER_AMR_LAUNCHER)
+    set(dm_check_args --launcher "${ASTROTIGER_AMR_LAUNCHER}")
+    if(ASTROTIGER_DISTRIBUTED_2LPT)
+      list(APPEND dm_check_args --lpt)
+    endif()
+    add_test(NAME AmrDistributed.DarkMatter COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_dark_matter_distributed.py
+      $<TARGET_FILE:astrotiger> ${dm_check_args})
+    set_tests_properties(AmrDistributed.DarkMatter PROPERTIES PROCESSORS 2 TIMEOUT 480
+      ENVIRONMENT "APEX_DISABLE=1")
+  endif()
   problem_test(DarkMatterBadMass --run.problem=dark_matter --initial.totalMass=-1)
   set_tests_properties(Problems.DarkMatterEmpty Problems.DarkMatterBadWave
-    Problems.DarkMatterDistributed Problems.DarkMatterBadMass PROPERTIES WILL_FAIL TRUE)
+    Problems.DarkMatterDistributedNeedsPeers Problems.DarkMatterBadMass PROPERTIES WILL_FAIL TRUE)
   add_test(NAME Problems.DarkMatterRestart COMMAND ${CMAKE_COMMAND}
     -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_dark_matter.cmake)
   set_tests_properties(Problems.DarkMatterRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")

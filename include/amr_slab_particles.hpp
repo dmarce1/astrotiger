@@ -52,20 +52,29 @@ public:
     SlabParticles(PeriodicPoisson const &field, int width, double length)
       : field_(field), n_(width), length_(length), cloud_(width, length) {}
 
+    size_t sampleOwner(Vector const &x) const {
+        return field_.owner(left(x) + 1);
+    }
+
+    size_t pack(size_t id, dark_matter::Particle const &body, GravityBuffers &out) const {
+        auto const &x = body.position;
+        int const i = left(x);
+        auto const a = field_.owner(i), b = field_.owner(i + 1);
+        auto const send = [&](size_t peer) {
+            auto &v = out[peer];
+            v.insert(v.end(), {double(id), x[0], x[1], x[2], body.mass});
+        };
+        send(b);
+        if (a != b) {
+            send(a);
+        }
+        return b;
+    }
+
     void pack(ParticleBatch const &batch, GravityBuffers &out) const {
         size_t index = 0;
         for (auto const &[id, body] : batch.bodies()) {
-            auto const &x = body.position;
-            int const i = left(x);
-            auto const a = field_.owner(i), b = field_.owner(i + 1);
-            auto const send = [&](size_t peer) {
-                auto &v = out[peer];
-                v.insert(v.end(), {double(id), x[0], x[1], x[2], body.mass});
-            };
-            send(b);
-            if (a != b) {
-                send(a);
-            }
+            pack(id, body, out);
             if (!batch.previous().empty()) {
                 auto const &old = batch.previous()[index++];
                 auto &v = out[field_.owner(left(old) + 1)];

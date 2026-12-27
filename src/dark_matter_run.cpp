@@ -1,9 +1,10 @@
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
-#include <fstream>
 #include <iomanip>
 #include <numbers>
+#include <random>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -13,10 +14,9 @@
 #include "constants.hpp"
 #include "dark_matter.hpp"
 #include "dark_matter_io.hpp"
-#include "dark_matter_run.hpp"
+#include "dark_matter_stream.hpp"
 #include "lpt.hpp"
 #include "options.hpp"
-#include "pending_output.hpp"
 #include "problems.hpp"
 #include "random.hpp"
 
@@ -25,93 +25,110 @@ namespace problems {
 using dark_matter::Particle;
 using dark_matter::Snapshot;
 
-std::vector<Particle> initialParticles(Options const &options, double length) {
+std::size_t initialWaveWidth(Options const &options) {
     auto const [total, count] = options.initial;
     if (count == 0 || count > std::vector<Particle>().max_size() ||
         !(total > 0 && std::isfinite(total))) {
         throw std::invalid_argument(
             "Dark matter requires positive particleCount and totalMass");
     }
-    double const mass = total / count;
-    std::vector<Particle> particles;
     if (options.run.mode == "wave") {
         // A cold, sinusoidally displaced lattice, with one wavelength in x.
         std::size_t const n = std::llround(std::cbrt(double(count)));
         if (n * n * n != count || n < 2) {
             throw std::invalid_argument("Dark matter wave needs a cubic particleCount >= 8");
         }
-        particles.reserve(count);
-        double const h = length / n;
-        double const k = 2 * std::numbers::pi;
-        for (std::size_t i = 0; i < n; ++i) {
-            double const q = (i + 0.5) / n;
-            double const x = length * (q - 0.05 * std::sin(k * q) / k);
-            for (std::size_t j = 0; j < n; ++j) {
-                for (std::size_t l = 0; l < n; ++l) {
-                    particles.push_back({{x, (j + 0.5) * h, (l + 0.5) * h}, {}, mass});
-                }
-            }
-        }
-    } else {
-        particles.reserve(count);
-        for (std::size_t i = 0; i < count; ++i) {
-            auto x = randomUnitVector3D();
-            double const radius = 0.25 * std::cbrt(rand1());
-            for (double &coordinate : x) {
-                coordinate = length * (0.5 + radius * coordinate);
-            }
-            particles.push_back({x, {}, mass});
-        }
+        return n;
     }
+    return 0;
+}
+
+std::vector<Particle> initialParticles(Options const &options, double length) {
+    auto const n = initialWaveWidth(options);
+    std::vector<Particle> particles(options.initial.particleCount);
+    initialParticleBlock(options, length, n, 0, particles);
     return particles;
 }
 
-void particleSnapshot(std::string const &base, Snapshot step, std::span<Particle const> particles) {
-    auto const filename = base + "." + std::to_string(step.cycle) + ".csv";
-    output_detail::PendingOutput pending(filename + ".tmp");
-    std::ofstream out;
-    out.exceptions(std::ios::badbit | std::ios::failbit);
-    out.open(pending.path, std::ios::noreplace);
-    pending.owned = true;
-    out << std::setprecision(17) << "id,time,a,mass,x,y,z,px,py,pz\n";
-    std::size_t id = 0;
-    for (auto const &[position, momentum, mass] : particles) {
-        out << id++ << ',' << step.time << ',' << step.expansion.a << ',' << mass;
-        for (double x : position) {
-            out << ',' << x;
+void initialParticleBlock(Options const &options, double length, std::size_t n, std::size_t first,
+    std::span<Particle> particles, std::mt19937_64 *engine) {
+    double const mass = options.initial.totalMass / options.initial.particleCount;
+    if (n) {
+        double const h = length / n;
+        double const k = 2 * std::numbers::pi;
+        for (std::size_t id = first; id < first + particles.size();) {
+            auto const i = id / (n * n);
+            double const q = (i + 0.5) / n;
+            double const x = length * (q - 0.05 * std::sin(k * q) / k);
+            auto const last = std::min((i + 1) * n * n, first + particles.size());
+            for (; id < last; ++id) {
+                particles[id - first] = {{x, (id / n % n + 0.5) * h, (id % n + 0.5) * h}, {}, mass};
+            }
         }
-        for (double p : momentum) {
-            out << ',' << p;
+    } else {
+        for (auto &body : particles) {
+            auto x = engine ? randomUnitVector3D(*engine) : randomUnitVector3D();
+            double const radius = 0.25 * std::cbrt(engine ? rand1(*engine) : rand1());
+            for (double &coordinate : x) {
+                coordinate = length * (0.5 + radius * coordinate);
+            }
+            body = {x, {}, mass};
         }
-        out << '\n';
     }
-    out.close();
-    pending.publish(filename);
 }
 
-namespace {
+ParticleCsv::ParticleCsv(std::string const &base, Snapshot step)
+  : filename_(base + "." + std::to_string(step.cycle) + ".csv")
+  , pending_(filename_ + ".tmp")
+  , step_(step) {
+    out_.exceptions(std::ios::badbit | std::ios::failbit);
+    out_.open(pending_.path, std::ios::noreplace);
+    pending_.owned = true;
+    out_ << std::setprecision(17) << "id,time,a,mass,x,y,z,px,py,pz\n";
+}
 
-    void report(Snapshot step, std::span<Particle const> particles,
-        dark_matter::Evolution const &evolution, gravity::Method method) {
-        double const a = step.expansion.a;
-        auto const [mass, momentum, kinetic] = ParticleTotals(particles, a);
-        std::printf("steps=%d time=%.17g scale_factor=%.15g particles=%zu mass=%.15Lg "
-                    "px=%.9g py=%.9g pz=%.9g kinetic_energy=%.15g potential_energy=%.15g ",
-            step.cycle, step.time, a, particles.size(), mass, momentum[0], momentum[1], momentum[2],
-            kinetic, evolution.potentialEnergy() / a);
-        if (method == gravity::Method::fmm)
-            std::puts("solver=fmm");
-        else
-            std::printf("residual=%.9g\n", evolution.residual());
+void ParticleCsv::append(std::span<Particle const> particles) {
+    for (auto const &[position, momentum, mass] : particles) {
+        out_ << id_++ << ',' << step_.time << ',' << step_.expansion.a << ',' << mass;
+        for (double x : position) {
+            out_ << ',' << x;
+        }
+        for (double p : momentum) {
+            out_ << ',' << p;
+        }
+        out_ << '\n';
     }
+}
 
-}    // namespace
+void ParticleCsv::finish() {
+    out_.close();
+    pending_.publish(filename_);
+}
+
+void particleSnapshot(std::string const &base, Snapshot step, std::span<Particle const> particles) {
+    ParticleCsv csv(base, step);
+    csv.append(particles);
+    csv.finish();
+}
+
+void reportParticles(Snapshot step, std::size_t count, ParticleTotals const &totals,
+    double potential, double residual, gravity::Method method) {
+    auto const &[mass, momentum, kinetic] = totals;
+    std::printf("steps=%d time=%.17g scale_factor=%.15g particles=%zu mass=%.15Lg "
+                "px=%.9g py=%.9g pz=%.9g kinetic_energy=%.15g potential_energy=%.15g ",
+        step.cycle, step.time, step.expansion.a, count, mass, momentum[0], momentum[1], momentum[2],
+        kinetic, potential / step.expansion.a);
+    if (method == gravity::Method::fmm)
+        std::puts("solver=fmm");
+    else
+        std::printf("residual=%.9g\n", residual);
+}
 
 void runDarkMatter(Options const &options) {
-    if (options.amr.distributed || options.amr.levels || options.amr.layout == "octree" ||
+    if (options.amr.levels || options.amr.layout == "octree" ||
         options.hydro.integrator != "rk" || options.hydro.eos != "ideal" ||
         options.grid.omega.rotating()) {
-        throw std::invalid_argument("Dark matter requires a uniform nonrotating local mesh");
+        throw std::invalid_argument("Dark matter requires a uniform nonrotating mesh");
     }
     auto const &mode = options.run.mode;
     if (!mode.empty() && mode != "sphere" && mode != "wave" && mode != "2lpt") {
@@ -124,6 +141,10 @@ void runDarkMatter(Options const &options) {
     double const end = options.run.finalTime ? options.run.finalTime : 1.;
     if (!(end > 0 && std::isfinite(end) && config.length > 0 && std::isfinite(config.length))) {
         throw std::invalid_argument("Invalid dark matter final time or box length");
+    }
+    if (options.amr.distributed) {
+        runDistributedDarkMatter(config, end);
+        return;
     }
     auto const &checkpoint = options.checkpoint;
     std::vector<Particle> particles;
@@ -166,7 +187,8 @@ void runDarkMatter(Options const &options) {
             }
         }
     }
-    report(step, particles, evolution, config.method);
+    reportParticles(step, particles.size(), ParticleTotals(particles, step.expansion.a),
+        evolution.potentialEnergy(), evolution.residual(), config.method);
 }
 
 }    // namespace problems
