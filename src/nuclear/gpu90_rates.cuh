@@ -87,26 +87,33 @@ HELMHOLTZ_HD inline void fittedRates(Data const& d, double temp, Rates& r) {
     double const inv = 1. / t, inv2 = inv * inv, inv13 = 1. / t13, inv23 = inv13 * inv13;
     double const inv43 = inv23 * inv23, logT = std::log(t);
     double const qScale = 11.6045 * inv, dqScale = qScale * inv * 1.e-9;
+    double const photoLog = 1.5 * logT, photoSlope = 1.5e-9 * inv;
     for (int i = 8; i <= 161; ++i) {
         auto const& a = d.fit[i];
-        double const exponent = a[2] * inv + a[3] * inv13 + a[4] * t13 + a[5] * t +
-            a[6] * t53 + a[7] * logT;
-        double const slope = (-a[2] * inv2 +
-                                 (-a[3] * inv43 + a[4] * inv23 + 5. * a[6] * t23) * third +
-                                 a[5] + a[7] * inv) * 1.e-9;
+        // Keep the fit terms in tabulated order. Only the individual
+        // multiply-adds in the exponent and its derivative are fused.
+        double exponent = std::fma(a[3], inv13, a[2] * inv);
+        exponent = std::fma(a[4], t13, exponent);
+        exponent = std::fma(a[5], t, exponent);
+        exponent = std::fma(a[6], t53, exponent);
+        exponent = std::fma(a[7], logT, exponent);
+        double powers = std::fma(a[4], inv23, -a[3] * inv43);
+        powers = std::fma(5. * a[6], t23, powers);
+        double const slope = std::fma(a[7], inv, std::fma(powers, third, -a[2] * inv2) + a[5]) * 1.e-9;
         bool const photo = photodisintegration(i);
         double const part = i >= 160 ? 1. : d.choose[d.target[i]][k] / d.choose[d.final[i]][k];
         double const direct = std::exp(a[1] + exponent);
+        double const dDirect = direct * slope;
         double const inverse = part * std::exp(a[8] + exponent - qScale * d.q[i] +
-            (photo ? 1.5 * logT : 0.));
+            (photo ? photoLog : 0.));
         double const dInverse = inverse * (slope + dqScale * d.q[i] +
-            (photo ? 1.5e-9 * inv : 0.));
+            (photo ? photoSlope : 0.));
         // These fits were tabulated for the opposite direction.
         bool const flip = (i >= 138 && i <= 154) || i == 157 || i == 158;
         r.eff[i] = flip ? inverse : direct;
-        r.deff[i] = flip ? dInverse : direct * slope;
+        r.deff[i] = flip ? dInverse : dDirect;
         r.l[i] = flip ? direct : inverse;
-        r.dl[i] = flip ? direct * slope : dInverse;
+        r.dl[i] = flip ? dDirect : dInverse;
     }
 }
 
