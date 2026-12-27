@@ -7,6 +7,7 @@
 #include <cstring>
 #include <exception>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -25,6 +26,9 @@ using namespace amr::distributed;
 using State = RadiationState<double, 3>;
 using Mesh = amr::Radiation<State>;
 using Clock = std::chrono::steady_clock;
+Clock::time_point enteredMain;
+
+enum class Trial { pairs, wait, overlap };
 
 void requireAll(bool success) {
     if (maximum({success ? 0. : 1., 0, 0, 0})[0]) {
@@ -95,15 +99,19 @@ struct Sample {
     double wall, exchange, reductions;
     size_t bytes, buffers, calls, votes, updates;
     long peak;
+    double setup = 0., first = 0., energy = 0.;
 
     void serialize(auto &ar, unsigned) {
-        ar & wall & exchange & reductions & bytes & buffers & calls & votes & updates & peak;
+        ar & wall & exchange & reductions & bytes & buffers & calls & votes & updates & peak & setup & first & energy;
     }
 };
 
-std::vector<Sample> run(int width, int block, int cycles, int repeats, bool local) {
+std::vector<Sample> run(int width, int block, int cycles, int repeats, bool local, Trial trial) {
     globalOptions.amr.parallel = true;
-    generations();
+    if (trial == Trial::pairs) {
+        generations();
+    }
+    auto const begin = Clock::now();
     std::vector<amr::PointD<3>> tags;
     forEach(amr::Region<3>(width / 2 - 1, width / 2 + 1), [&](auto x) { tags.push_back(x); });
     auto const layout = amr::makeLayout<3>(width, {tags}, amr::LayoutMode::octree, block);
@@ -126,6 +134,33 @@ std::vector<Sample> run(int width, int block, int cycles, int repeats, bool loca
     auto const advance = [&](Mesh &mesh, auto const &check) {
         mesh.advance(1., method, .25, 1., false, check);
     };
+    if (trial != Trial::pairs) {
+        // No vote or exchange before the first advance. Include the cost
+        // of creating the HPX communicators on demand in the first tick.
+        auto mesh = make(trial == Trial::overlap);
+        auto const ready = Clock::now();
+        auto const accept = [](State &) {};
+        advance(mesh, accept);
+        auto const warm = Clock::now();
+        for (int i = 0; i < cycles; ++i) {
+            advance(mesh, accept);
+        }
+        auto const end = Clock::now();
+        rusage usage{};
+        getrusage(RUSAGE_SELF, &usage);
+        double energy = 0.;
+        for (size_t p = 0; p < mesh.size(); ++p) {
+            if (mesh.owns(p)) {
+                for (auto const &v : mesh.state(p)) {
+                    energy += v[3];
+                }
+            }
+        }
+        using Seconds = std::chrono::duration<double>;
+        return {{Seconds(end - warm).count(), 0., 0., mesh.payloadBytes(), mesh.packets(),
+            profile::buffers.calls, profile::limits.calls, mesh.lastCellUpdates() * (size_t(cycles) + 1),
+            usage.ru_maxrss, Seconds(ready - begin).count(), Seconds(warm - ready).count(), energy}};
+    }
     {
         auto original = make(false);
         auto retry = make(true);
@@ -183,6 +218,7 @@ std::vector<Sample> run(int width, int block, int cycles, int repeats, bool loca
 HPX_PLAIN_ACTION(overlap::run, radiationOverlap_action);
 
 int runOverlap(hpx::program_options::variables_map &opts) {
+    auto const startup = std::chrono::duration<double>(overlap::Clock::now() - overlap::enteredMain).count();
     int status = 0;
     try {
         int const n = opts["width"].as<int>(), block = opts["block"].as<int>();
@@ -191,15 +227,31 @@ int runOverlap(hpx::program_options::variables_map &opts) {
         if (block < 2 || block % 2 || n < 4 * block || n % (2 * block) || cycles < 1 || repeats < 1) {
             throw std::invalid_argument("Expected even blocks, at least four blocks per axis and positive counts");
         }
+        using overlap::Trial;
+        auto const cold = opts["cold"].as<std::string>();
+        if (!cold.empty() && ((cold != "wait" && cold != "overlap") || repeats != 1)) {
+            throw std::invalid_argument("Use --cold=wait or --cold=overlap with one trial per process");
+        }
+        Trial const trial = cold.empty() ? Trial::pairs : cold == "wait" ? Trial::wait : Trial::overlap;
         std::vector<hpx::future<std::vector<overlap::Sample>>> tasks;
         for (auto const &id : hpx::find_all_localities()) {
-            tasks.push_back(hpx::async<radiationOverlap_action>(id, n, block, cycles, repeats, local));
+            tasks.push_back(hpx::async<radiationOverlap_action>(id, n, block, cycles, repeats, local, trial));
         }
-        std::puts("width,block,subcycle,cycles,repeat,mode,site,wall,exchange,reduction,bytes,buffers,calls,votes,updates,peak_kib");
+        if (trial == Trial::pairs) {
+            std::puts("width,block,subcycle,cycles,repeat,mode,site,wall,exchange,reduction,bytes,buffers,calls,votes,updates,peak_kib");
+        } else {
+            std::puts("width,block,subcycle,cycles,mode,site,startup,setup,first,warm,bytes,buffers,updates,peak_kib,energy");
+        }
         hpx::wait_all(tasks);
         for (size_t j = 0; j < tasks.size(); ++j) {
             size_t i = 0;
             for (auto const &s : tasks[j].get()) {
+                if (trial != Trial::pairs) {
+                    std::printf("%d,%d,%d,%d,%s,%zu,%.9f,%.9f,%.9f,%.9f,%zu,%zu,%zu,%ld,%.17g\n",
+                        n, block, int(local), cycles, cold.c_str(), j, startup, s.setup, s.first, s.wall,
+                        s.bytes, s.buffers, s.updates, s.peak, s.energy);
+                    continue;
+                }
                 std::printf("%d,%d,%d,%d,%zu,%s,%zu,%.9f,%.9f,%.9f,%zu,%zu,%zu,%zu,%zu,%ld\n",
                     n, block, int(local), cycles, 1 + i / 2, (i + i / 2) % 2 ? "overlap" : "wait",
                     j, s.wall, s.exchange, s.reductions, s.bytes, s.buffers, s.calls, s.votes,
@@ -216,12 +268,14 @@ int runOverlap(hpx::program_options::variables_map &opts) {
 }
 
 int main(int argc, char *argv[]) {
+    overlap::enteredMain = overlap::Clock::now();
     using namespace hpx::program_options;
     options_description options("Distributed radiation overlap");
     options.add_options()("width", value<int>()->default_value(16), "Base width")(
         "block", value<int>()->default_value(4), "Patch width")(
         "cycles", value<int>()->default_value(2), "Timesteps per trial")(
         "repeats", value<int>()->default_value(1), "Paired trials")(
+        "cold", value<std::string>()->default_value(""), "Time first advance and subsequent cycles (wait or overlap)")(
         "synchronized", "Disable temporal subcycling");
     hpx::init_params params;
     params.cfg = {"hpx.stacks.small_size=1048576"};
