@@ -90,9 +90,9 @@ on the coarse side in 3D, or 1/2 in 1D. The parent state supplying boundary
 values stays fixed until both child steps finish. This directly accumulates
 the [area- and time-weighted fine flux](https://amrex-codes.github.io/amrex/docs_html/AmrCore.html)
 without storing a second flux for the coarse cell.
-The default step is synchronized. With `--amr.subcycle=true`, the coarsest
-occupied level determines the cycle length, and each finer level takes
-twice as many steps as its parent. The reduced light speed ratio applies
+The coarsest occupied level sets the default cycle length. Each finer
+level takes twice as many steps as its parent. Use `--amr.subcycle=false`
+for a common step. The reduced light speed ratio applies
 to both transport and scattering.
 
 ## Tagging and diagnostics

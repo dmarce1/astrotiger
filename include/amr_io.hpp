@@ -254,7 +254,8 @@ namespace detail {
     template <bool writing, typename Hierarchy>
     checkpoint::Step checkpointTransfer(Hierarchy& mesh, std::string const& filename,
         checkpoint::Step step, std::optional<double> finalTime,
-        std::optional<GravityCheckpoint> gravity, std::optional<int> expected = std::nullopt) {
+        std::optional<GravityCheckpoint> gravity, std::optional<int> expected = std::nullopt,
+        int *regridOffset = nullptr) {
         constexpr int D = Hierarchy::dimensions;
         using Mesh = std::remove_const_t<Hierarchy>;
         using State = typename Hierarchy::State;
@@ -429,6 +430,17 @@ namespace detail {
             require("amr_threshold", getOptions().amr.threshold);
             require("regrid_interval", getOptions().amr.regridInterval);
             step.cycle = attribute("cycle", step.cycle);
+            // Older checkpoints and fixed-cycle intervals are aligned to cycle zero.
+            if (regridOffset && getOptions().amr.regridByFineStep) {
+                if constexpr (writing) {
+                    if (*regridOffset) attribute("regrid_offset", *regridOffset);
+                } else {
+                    *regridOffset = file.attrExists("regrid_offset") ? attribute("regrid_offset", 0) : 0;
+                    if (*regridOffset < 0 || *regridOffset > step.cycle ||
+                        *regridOffset >= getOptions().amr.regridInterval)
+                        throw std::runtime_error("Invalid AMR regrid offset in " + path);
+                }
+            }
             step.time = attribute("time", step.time);
             if (mesh.size() > std::numeric_limits<int>::max()) {
                 throw std::overflow_error("Too many AMR patches in " + path);
@@ -738,17 +750,18 @@ namespace detail {
 
 template <typename Hierarchy>
 void writeCheckpoint(Hierarchy const& mesh, std::string const& filename, int cycle, double time,
-    std::optional<GravityCheckpoint> gravity = std::nullopt) {
-    detail::checkpointTransfer<true>(mesh, filename, {cycle, time}, std::nullopt, gravity);
+    std::optional<GravityCheckpoint> gravity = std::nullopt, int regridOffset = 0) {
+    detail::checkpointTransfer<true>(
+        mesh, filename, {cycle, time}, std::nullopt, gravity, std::nullopt, &regridOffset);
 }
 
 template <typename Hierarchy>
 checkpoint::Step readCheckpoint(Hierarchy& mesh, std::string const& filename,
     std::optional<double> finalTime = std::nullopt,
     std::optional<GravityCheckpoint> gravity = std::nullopt,
-    std::optional<int> expectedSpecies = std::nullopt) {
+    std::optional<int> expectedSpecies = std::nullopt, int *regridOffset = nullptr) {
     return detail::checkpointTransfer<false>(
-        mesh, filename, {}, finalTime, gravity, expectedSpecies);
+        mesh, filename, {}, finalTime, gravity, expectedSpecies, regridOffset);
 }
 
 }    // namespace amr
