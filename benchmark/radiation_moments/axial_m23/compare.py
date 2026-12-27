@@ -13,17 +13,17 @@ TIMES = (".01", ".2")
 FIELDS = ("E", "F", "Pxx", "Qxxx", "Rxxxx")
 
 
-def profiles(roots):
+def profiles(roots, limit):
     for root in roots:
         for end in TIMES:
             folder = root / end
             folder.mkdir(exist_ok=True)
-            for rank in range(1, 5):
+            for rank in range(1, limit + 1):
                 subprocess.run([root / "gray_study", "gaussian_pulse", str(rank), "256",
                                 end, "0"], cwd=folder, check=True)
 
 
-def accuracy(roots):
+def accuracy(roots, limit):
     import numpy as np
     import gaussian
 
@@ -48,7 +48,7 @@ def accuracy(roots):
         refined = gaussian.slab(128, 1024, t)
         norm = np.abs(exact - [1.e-4, 0]).sum(axis=0)
         change = np.abs(refined - exact).sum(axis=0) / norm
-        for rank in range(1, 5):
+        for rank in range(1, limit + 1):
             a, b = [read(root, end, rank) for root in roots]
             old, new = [np.abs(x[:, :2] - exact).sum(axis=0) / norm for x in (a, b)]
             rows.writerow((t, rank, *old, *new, np.abs(a - b).max(), *change))
@@ -56,10 +56,11 @@ def accuracy(roots):
             np.testing.assert_allclose(old, new, rtol=0, atol=1.e-12)
 
 
-def timings(roots, rounds):
-    # Rotate the six positions to spread slow host drift over all cases.
+def timings(roots, rounds, limit):
+    # Rotate the positions to spread slow host drift over all cases.
     old, new = [root / "gray_study" for root in roots]
     cases = [(new, 1), (old, 2), (new, 2), (old, 3), (new, 3), (new, 4)]
+    cases = [(binary, rank) for binary, rank in cases if rank <= limit]
     rows = csv.writer(sys.stdout, lineterminator="\n")
     rows.writerow(("round", "build", "model", "time", "steps", "seconds"))
     for end in TIMES:
@@ -81,13 +82,15 @@ if __name__ == "__main__":
     parser.add_argument("baseline", type=Path)
     parser.add_argument("current", type=Path)
     parser.add_argument("--rounds", type=int, default=6)
+    parser.add_argument("--through", type=int, choices=(2, 3, 4), default=4,
+                        help="highest moment order to compare")
     args = parser.parse_args()
     roots = (args.baseline.resolve(strict=True), args.current.resolve(strict=True))
     if roots[0] == roots[1]:
         parser.error("The two builds must be in separate directories")
     if args.mode == "profiles":
-        profiles(roots)
+        profiles(roots, args.through)
     elif args.mode == "accuracy":
-        accuracy(roots)
+        accuracy(roots, args.through)
     else:
-        timings(roots, args.rounds)
+        timings(roots, args.rounds, args.through)
