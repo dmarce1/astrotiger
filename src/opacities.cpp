@@ -9,7 +9,7 @@ namespace {
 
 // Column density in g/cm² across one code length.
 double columnDensity(double const rho, Units const& units) {
-    return rho * (units.code2g() / sqr(units.code2cm()));
+    return static_cast<long double>(rho) * (units.code2g() / units.code2cm()) / units.code2cm();
 }
 
 }    // namespace
@@ -19,17 +19,23 @@ Opacities opacities(double const rho, double const e, double const mu, double co
     if (rho == 0 && e == 0) {
         return {};    // Vacuum has no absorbers or scatterers and no defined temperature.
     }
-    auto const constants = getCodeConstants();
+    auto const constants = getCgsConstants();
     auto const& units = getUnits();
     double const column = columnDensity(rho, units);
     double const rhoCgs = column / units.code2cm();
-    double const T = (gamma - 1) * mu * (constants.amu / constants.kB) * (e / rho) * units.code2K();
+    // Specific energy has units c^2. Use the CGS ratio directly so tiny
+    // code-unit constants do not disappear separately.
+    double const T = (gamma - 1) * mu * (constants.amu / constants.kB) * sqr(constants.c) *
+        (static_cast<long double>(e) / rho);
     double const invT = 1 / T;
-    double const ffBf = column * 4e25 * (1 + X) * rhoCgs * sqr(invT) * invT * std::sqrt(invT);
-    double const f1 = sqr(T) + 2.7e11 * rhoCgs;
+    long double const ffBf =
+        column * 4e25L * (1 + X) * rhoCgs * invT * invT * invT * std::sqrt(invT);
+    // Cancel T^2 before evaluating the scattering suppression.
+    long double const f1 = 1 + 2.7e11L * rhoCgs * invT * invT;
     double const f2 = 1 + std::pow(T / 4.5e8, 0.86);
-    double const scattering = column * (1 + X) * 0.2 * sqr(T) / (f1 * f2);
-    return {30.262 * (Z + 0.0001) * ffBf, (Z + 0.001) * ffBf + scattering, scattering};
+    double const scattering = column * (1 + X) * 0.2 / f1 / f2;
+    return {double(30.262 * (Z + 0.0001) * ffBf),
+        double((Z + 0.001) * ffBf + scattering), scattering};
 }
 
 Opacities shockOpacities(double const rho) {

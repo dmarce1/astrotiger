@@ -464,7 +464,9 @@ void run(Options const& options) {
         if (volumeRad && (adaptive || request.width > 128)) {
             throw std::invalid_argument("Cartesian gray benchmarks require a uniform grid up to 128");
         }
-        if (campaign && (request.order != 1 || request.width < 4 ||
+        bool const volumeP2 = volumeRad && request.order == 3 &&
+            (key.starts_with("crossing_beams_3d_") || key.starts_with("emitting_sphere_3d_"));
+        if (campaign && ((!volumeP2 && request.order != 1) || request.width < 4 ||
                 (periodic && request.width > 128))) {
             throw std::invalid_argument(name + " requires order 1 and grid.cellsPerAxis " +
                 (periodic ? "4-128" : "at least 4"));
@@ -490,7 +492,8 @@ void run(Options const& options) {
             throw std::invalid_argument(
                 "--output.interval is supported for hydro, MHD and Cartesian gray snapshots only");
         }
-        auto integrator = spacetime ? "ader" : options.hydro.integrator.c_str();
+        auto integrator =
+            volumeP2 ? "ssprk3" : spacetime ? "ader" : options.hydro.integrator.c_str();
 #ifdef ASTROTIGER_NUCLEAR
         if (p.solve == runNuclearBurn) {
             integrator = nuclear::name == "net90" ? "net90" : "VODE";

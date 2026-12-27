@@ -149,8 +149,11 @@ public:
         auto const r = shift(point, -1);
         Vector velocity{omega_[1] * r[2] - omega_[2] * r[1], omega_[2] * r[0] - omega_[0] * r[2],
             omega_[0] * r[1] - omega_[1] * r[0]};
+        // The Hubble rate may exceed double range even when all physical
+        // mesh velocities are finite, including zero at the center.
+        long double const expansion = static_cast<long double>(scale_.adot) / scale_.a;
         for (int d = 0; d < 3; ++d) {
-            velocity[d] += scale_.hubble() * r[d];
+            velocity[d] += expansion * r[d];
         }
         return velocity;
     }
