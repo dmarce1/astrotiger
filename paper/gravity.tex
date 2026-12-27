@@ -17,7 +17,7 @@ Even inside the domain of convergence a small algebraic residual need not imply 
 The alternative James method \citep{james,moon} first solves with zero exterior values.
 For the scaled operator $A=-h^2\nabla_h^2$ and grounded potential $\Psi$, the screening source on the exterior is $-A\Psi$.
 A second-order face requires only its nearest interior value $\Psi_1$.
-The fourth-order face requires two layers, $(16\Psi_1-\Psi_2)/12$ and $-\Psi_1/12$.
+Our fourth-order extension uses two exterior layers, $(16\Psi_1-\Psi_2)/12$ and $-\Psi_1/12$.
 Convolution with the stencil's discrete Green function supplies the correction for a second solve.
 The implementation uses zero-padded plane transforms for parallel faces and convolves along the shared axis for perpendicular faces.
 It reuses FFTW plans and kernel tables.
@@ -35,7 +35,7 @@ Each correction enters the two subcells with opposite signs.
 The flux-corrected variant limits density increments against the low-order prediction and then uses an element-wide factor to protect density, pressure, and tracer.
 
 The periodic gas benchmark supports both explicit Runge--Kutta stepping and a one-step ADER scheme.
-In the cubic ADER calculation, three Picard sweeps solve a weak local space--time problem at four Gauss times \citep{dumbser}.
+The ADER predictor solves a weak local space--time problem \citep{dumbser}. For the cubic calculation we use three Picard sweeps at four Gauss times.
 An inadmissible prediction reverts to the initial spatial polynomial in that element.
 Time-averaging the physical and interface fluxes gives a single high-order target for the correction.
 
@@ -168,6 +168,6 @@ Writing $\Delta\rho=\rho^1-\rho^0$ therefore gives the exact discrete identity
  =\frac12\,\Delta\rho^{\mathsf T}W(\Phi^0+\Phi^1).
 \end{equation}
 Thus a mass update fixes the gravitational work through a time-centered potential.
-The face update transports $F_E+\Phi_f F_\rho$ and uses identical limiting factors for mass and augmented energy, consistent with the mass-flux approach to conservative self-gravity \citep{mullen}.
+As in \citet{mullen}, the mass flux from the continuity equation determines gravitational work. Our face update transports $F_E+\Phi_f F_\rho$ and uses identical limiting factors for mass and augmented energy.
 The reciprocal James paths avoid a global thermal correction.
 The identity depends on the adjoint construction, so it does not automatically apply to ordinary multipole interpolation.

@@ -19,10 +19,10 @@ def add_files(bundle, root, prefix, *patterns):
         bundle.write(path, f"{prefix}/{path.relative_to(root).as_posix()}")
 
 
-# Unmodified class and bibliography style from the AAS 7.0.2 distribution.
+# Unmodified AASTeX 7.0.2 class and AAS v7 (2025) bibliography style.
 AAS_FILES = {
     "aastex702.cls": "0ee51ff72a4d0b608a1885e87cddad4bcb41efacb852889de97637671c74d8ad",
-    "aasjournalv7.1.bst": "7e4375aff3c06a4702f9272821e70a444ea9ed4b4db51b34933fa3ee44f2a385",
+    "aasjournalv7.bst": "ac5d72dbf3ecb36cd6c651fb514935ccd32f1365bb91085bbfb4de941ebc99a8",
 }
 
 
@@ -59,7 +59,7 @@ def package(run, destination, aastex_dir=None):
     with ZipFile(destination, "x", compression=ZIP_DEFLATED) as bundle:
         for name, content in support.items():
             bundle.writestr(f"paper/{name}", content)
-        add_files(bundle, paper, "paper", "README.md", "methods.csv", "*.tex", "*.bib", "*.py", "*.sh",
+        add_files(bundle, paper, "paper", "README.md", "citation_audit.md", "methods.csv", "*.tex", "*.bib", "*.py", "*.sh",
                   "*.cpp", "controls/wave/*", "controls/*.csv", "controls/*.py", "controls/*.cpp", "controls/*.sh",
                   "alfven/*.cpp", "alfven/CMakeLists.txt", "data/*.csv", "studies/*/*.csv", "studies/update/*.py", "figures/*.pdf")
         bundle.writestr("records/tests.xml", ET.tostring(tests))
@@ -97,6 +97,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path, help="complete run directory made by reproduce.sh")
     parser.add_argument("destination", type=Path, help="new ZIP file")
-    parser.add_argument("--aastex-dir", type=Path, help="directory with the original AAS 7.0.2 class and bibliography style")
+    parser.add_argument("--aastex-dir", type=Path, help="directory with the AASTeX 7.0.2 class and AAS v7 (2025) bibliography style")
     args = parser.parse_args()
     package(args.run, args.destination, args.aastex_dir)

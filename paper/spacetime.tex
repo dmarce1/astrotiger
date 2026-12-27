@@ -13,7 +13,7 @@ There are 50 fields per node. The vacuum and prescribed-source problems use a lo
 The two-way option uses a Picard predictor with Valencia gas, the fluid HLL flux, and exact light-speed wave fluctuations.
 The fluid responds to the metric but the wave operator omits gravitational self-interaction beyond first order.
 
-The \sourceguide{include/linear_gr_poisson_dg.hpp}{two-potential approximation} instead imposes periodic scalar constraints \citep{twopotentials}.
+The \sourceguide{include/linear_gr_poisson_dg.hpp}{two-potential approximation} uses the weak-field constraints in the zero-shear gauge \citep{twopotentials}. We reverse the signs of both potentials relative to that convention and impose periodic boundaries.
 For lapse squared $1+2\Phi$ and spatial metric $(1-2\Psi)\delta_{ij}$, write $\mathcal E$ and $S^i{}_j$ for Eulerian energy and stress.
 With the spatial mean removed from each source,
 \begin{equation}
@@ -79,7 +79,7 @@ The energy source includes $\sqrt{\gamma}(\alpha K_{ij}P^{ij}-F^i\partial_i\alph
 This contraction uses the actual angular stress. Scalar models without a dipole require a prescribed fluid.
 One spatial operator advances finite volumes with coordinate light-cone bounds. A second supplies the nodal DG residual for a caller's time integration and limiting.
 Gray moments can couple to Valencia gas and evolving FO-CCZ4 geometry.
-At fixed metric the implicit $\M{1}$ exchange eliminates the gas increments by conservation and recovers GRHD or GRMHD primitives at each trial \citep{m1gr}.
+At fixed metric, conservation eliminates the gas increments from the implicit $\M{1}$ exchange \citep{m1gr}. OctoII recovers GRHD or GRMHD primitives at each trial.
 
 \runin{Frequency as a transport coordinate}
 For Eulerian unit direction $\ell^i$ along a null ray, the rate of change of log frequency is

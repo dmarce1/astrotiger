@@ -92,7 +92,7 @@ On subcycled meshes packets share the finest clock, while a diffusion face uses 
 \subsection{Compton Scattering, Pairs, and Lepton Transport}\label{sec:pairs}
 The appropriate frequency discretization depends on the energy a photon can change in one collision.
 The Kompaneets operator in Section~\ref{sec:rad} diffuses through neighboring bands.
-The \sourceguide{src/klein_nishina.hpp}{relativistic thermal kernel} integrates a Klein--Nishina redistribution matrix over a Maxwell--J\"uttner population \citep{thermalall}.
+For isotropic media the thermal Compton kernel averages over a Maxwell--J\"uttner population and satisfies detailed balance \citep{thermalall}. OctoII's \sourceguide{src/klein_nishina.hpp}{thermal kernel} integrates the Klein--Nishina redistribution matrix over this population.
 A photon can reach any outgoing band. Pairwise rate adjustment enforces thermal detailed balance.
 Full angular exchange for grouped $\M{1}$--$\M{4}$ also resolves aberration.
 With $D_{\vect n}=W(1-\vect\beta\cdot\vect n)$ the fluid sees frequency $D_{\vect n}\nu$, solid angle $\dif\Omega/D_{\vect n}^2$ and frequency-integrated intensity $D_{\vect n}^4 I$.
@@ -102,13 +102,13 @@ The local collision step exchanges energy and momentum with material at fixed co
 \runin{Free and bound pairs}
 The full model includes two-photon production and annihilation of electron--positron pairs, optional kinetic energy bins, three-photon annihilation, and its isotropic or directional inverse.
 The \sourceguide{docs/positronium.md}{positronium calculation} distinguishes singlet and triplet populations, capture, photoionization, radiative cascades, and decay.
-In units of the electron mass and with $c=\hbar=1$, the relativistic option solves a central vector Coulomb model \citep{psmodel}.
+The relativistic option uses the equal-mass spin-singlet radial equation for a central vector Coulomb potential \citep{psmodel}. We set the electron mass, $c$, and $\hbar$ to unity.
 For invariant mass $W_{\rm pair}$ set $b^2=W_{\rm pair}^2/4-1$ and $\epsilon_W=W_{\rm pair}/2-1/W_{\rm pair}$. The radial function satisfies
 \begin{equation}
  u''+\left[b^2+\frac{2\alpha_{\rm fs}\epsilon_W}{r}
  -\frac{\ell(\ell+1)-\alpha_{\rm fs}^2}{r^2}\right]u=0 .
 \end{equation}
-The same central potential supplies both spin channels. The amplitudes retain their spin dependence.
+OctoII approximates the triplet radial states with the same singlet equation. The amplitudes retain their spin dependence.
 Long-wavelength electric dipole rates blend into finite-momentum tree amplitudes projected onto S, P, and D waves before squaring.
 A smooth partition between one and four inverse bound-state length scales avoids adding the common contribution twice.
 Measured ground-state lifetimes set the annihilation scale. The model omits triplet tensor forces, hyperfine splittings, and retardation.

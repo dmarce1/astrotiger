@@ -7,7 +7,7 @@ The ideal Euler state includes the advected tracer $\tau=u^{1/\gamma}$, where $u
  \left(\rho v_n,\ \vect m v_n+p\vect n,\ (E_g+p)v_n,\ \tau v_n\right).
 \end{equation}
 At high Mach number the thermal residual $r=E_g-|\vect m|^2/(2\rho)$ can lose precision.
-The dual-energy prescription \citep{marcello} uses
+We adapt the dual-energy prescription of \citet{marcello}. With the default thresholds, OctoII uses
 \begin{equation}
  p=(\gamma-1)
  \begin{cases}
@@ -23,7 +23,7 @@ The two thresholds are configurable.
 For the ordinary Euler update, equation~\eqref{eq:theta} bounds $\rho,E_g,\tau$ from below by $\sqrt{\epsilon_{\rm mach}}$ times their respective means.
 The 3D patch limiter uses a stronger density bound (Section~\ref{sec:amr}). A positive tracer can supply pressure even where subtraction alone would give $r\leq0$.
 
-The Harten--Lax--van Leer (HLL) solver represents the Riemann fan by two waves. Its contact-resolving extension (HLLC) \citep{hllc} uses the local and Roe-averaged acoustic speeds to bound the outer waves.
+The Harten--Lax--van Leer (HLL) solver represents the Riemann fan by two waves. HLLC restores the contact wave \citep{hllc}. OctoII bounds the outer waves using the local and Roe-averaged acoustic speeds.
 For left and right bounds $S_L<0<S_R$, the two-wave fallback with these Einfeldt bounds (HLLE) is
 \begin{equation}\label{eq:hll}
  \widehat{\vect F}_{\rm HLL} =
@@ -43,7 +43,7 @@ The work diagnostic accumulates the Runge--Kutta weighted contribution of accept
 
 \runin{Tabulated gas}
 The original fixed-composition Helmholtz study covers the four periodic problems on the square and the 3D Sod and Sedov problems on patches.
-It evolves $\rho,\vect m,E_g$ and recovers temperature, pressure, and sound speed through the linked equation-of-state library \citep{timmes}.
+The library evaluates the electron--positron free energy by table interpolation \citep{timmes}. Given the evolved $\rho,\vect m,E_g$, OctoII calls the library to recover temperature, pressure, and sound speed.
 The default mean mass number and charge are $(\bar A,\bar Z)=(12,6)$.
 At a transport node the library receives $\rho_0\rho$ and the specific thermal energy $v_0^2r/\rho$ in cgs units, with $v_0=2\times10^8$~cm\,s$^{-1}$.
 The default density scale is $10^5$~g\,cm$^{-3}$, except for the dilute Sedov setup, which uses $10^{-4}$~g\,cm$^{-3}$.
@@ -62,7 +62,7 @@ The conserved variables and flux are
  \end{gathered}
 \end{equation}
 The subtraction of rest energy is important when comparing output with a relativistic reference solution.
-The implementation requires $D>0$, $e>0$ and $e(2D+e)>|\vect S|^2$, and uses a rationalized Newton iteration for the pressure \citep{cai}.
+The implementation requires $D>0$, $e>0$ and $e(2D+e)>|\vect S|^2$, and recovers pressure by rationalizing the NR-II Newton iteration of \citet{cai}.
 At a trial $p$ the velocity is $\vect S/(e+D+p)$.
 The default relativistic HLLC solver restores a contact between the bounding waves \citep{mignone}.
 It falls back to HLL for invalid intermediate states. A runtime option selects HLL throughout.
@@ -83,7 +83,7 @@ The default divergence control is constrained transport (CT). The alternative ge
  \end{pmatrix},\qquad
  S_\psi=-0.18\,\frac{c_h}{\Delta x}\psi .
 \end{equation}
-The other source entries vanish.
+OctoII sets the dimensionless damping coefficient to 0.18. The other source entries vanish.
 CT sets $\psi=c_h=0$ and uses the shared normal field. The local ADER predictor requires a separate treatment of intermediate traces (Section~\ref{sec:amrmhd}).
 For GLM, with jumps $[q]=q_R-q_L$ and arithmetic averages $\{q\}$, the exact two-wave cleaning solution gives
 \begin{equation}
@@ -125,7 +125,7 @@ GLM propagates and damps divergence errors. Their magnitude remains an independe
 
 \subsection{Constrained Transport on Uniform Meshes}\label{sec:ct}
 CT enforces two conditions, zero divergence inside each cell and matching normal fields across each face.
-For fluid degree $k=s-1$, each spatial component $B_i$ has tensor degree $k+1$ along $i$ and degree $k$ in transverse directions, following the Raviart--Thomas construction \citep{ctdg}.
+We use the two-dimensional Raviart--Thomas construction of \citet{ctdg} and extend it by tensor products to three dimensions. For fluid degree $k=s-1$, each $B_i$ has degree $k+1$ along $i$ and degree $k$ in transverse directions.
 Two shared normal traces and the first $k$ interior moments in direction $i$ determine its reconstruction.
 In multiple dimensions we initialize these moments by overintegration, sampling each shared normal trace only once.
 The projection onto the fluid basis supplies output cell means. Fluxes and wave speeds use the full field.
@@ -135,7 +135,7 @@ Section~\ref{sec:amrmhd} describes the potential representation for adaptive gri
 For $i<j$, write $A_{ij}=v_i B_j-v_j B_i$.
 Face moments use the selected magnetic Riemann flux in consistent orientation.
 At an edge the scheme takes half the sum of four incident numerical fluxes minus one quarter of the sum of the four physical fluxes \citep[eq.~40]{gardiner}.
-This gives both faces a common edge value and reproduces the one-dimensional flux for planar flow.
+This gives both faces a common edge value and reproduces the one-dimensional flux for grid-aligned planar flow.
 The contribution to the induction equation is
 \begin{equation}
  (\dot B_i,\dot B_j)_{ij}=(D_j A_{ij},-D_i A_{ij}),\qquad

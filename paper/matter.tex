@@ -3,8 +3,7 @@
 A tracer can describe an anonymous mass fraction, a pure nuclide, or a mixture with a fixed internal composition.
 Let $X_k$ denote its mass fraction and $q$ the conserved gas density ($\rho$ for Euler, $D$ for SRHD).
 The solver represents $qX_k$ in the same space as $q$.
-For a mass flux $F_q$ the high-order candidate uses $F_k=F_qX_{k,\rm up}$ at each face node \citep{multifluid}.
-Since $\sum_k X_k=1$, these fluxes sum to $F_q$.
+Consistent advection requires that the species fluxes sum to the mass flux $F_q$ \citep{multifluid}. OctoII uses $F_k=F_qX_{k,\rm up}$ at each face node. The high-order candidate satisfies this requirement because $\sum_k X_k=1$.
 When a candidate would give a negative cell mean, a common face coefficient limits its correction to the donor-cell flux.
 A different, within-cell rescaling bounds the composition around the mean mixture.
 A trace species with a negative Bernstein control can revert to its mean fraction of the gas polynomial without flattening the abundant species.
@@ -24,7 +23,7 @@ Optional $\mathrm{HeH^+}$ and $\mathrm{HeD^+}$ draw from the helium inventory as
 Dissociation changes both particle count and binding energy. Molecular equilibrium describes a local thermodynamic state. Following a delayed chemical response requires time-dependent abundances.
 
 \runin{Different means for transport and heating}
-For the 126 GN93hz mixtures, \sourceguide{OPAL.md}{OPAL and TOPS} supply distinct gray coefficients \citep{opal,tops}.
+We pair OPAL Rosseland means \citep{opal} with Los Alamos Planck means \citep{tops}. The \sourceguide{OPAL.md}{OctoII opacity tables} match the two datasets for 126 GN93hz mixtures using the Los Alamos TOPS service.
 With $B_\nu$ the Planck intensity, the respective weightings are
 \begin{equation}
  \kappa_R^{-1}=\frac{\int\chi_\nu^{-1}\partial_T B_\nu\,\dif\nu}
@@ -34,7 +33,7 @@ With $B_\nu$ the Planck intensity, the respective weightings are
 Here $\chi_\nu$ denotes total mass extinction. OPAL's Rosseland mean already counts scattering.
 TOPS supplies Planck absorption and electron counts. Interpolation is bilinear in log temperature and log density for TOPS, with density replaced by $\rho/[T/(10^6\,{\rm K})]^3$ in the OPAL table convention (cgs).
 The code interpolates logarithms of the coefficients within the tabulated domain.
-The separate scattering estimate multiplies $\sigma_T n_e/\rho$ by a Klein--Nishina and electron-degeneracy correction \citep{poutanen}.
+For electron scattering, OctoII multiplies $\sigma_T n_e/\rho$ by a correction for Klein--Nishina effects and electron degeneracy. We use the 2--300~keV fit of \citet{poutanen} within its calibrated range. The low-temperature and strongly degenerate extensions in \sourceguide{src/tops/scattering.py}{our table generator} lie outside the published error bound.
 The transport interface caps this estimate at total extinction. Adding it again to $\kappa_R$ would count scattering twice.
 
 \subsection{Chemical and Nuclear Time Scales}\label{sec:chemistry}
@@ -63,7 +62,7 @@ This ordering separates burn integration error from transport error. Section~\re
 
 \subsection{Pressureless Dust on a Second Mesh}\label{sec:dust}
 For grains of one size the fields are $\rho_d$ and $\rho_d\vect v_d$. The flux normal to a face is $(\rho_d v_{d,n},\rho_d\vect v_d v_{d,n})$.
-In \sourceguide{include/dust_transport.hpp}{pressureless transport} an interface with streams receding from one another has zero flux.
+In \sourceguide{include/dust_transport.hpp}{pressureless transport} the flux vanishes when the two streams recede from the interface ($v_{L,n}<0<v_{R,n}$).
 For a collision, the sign of $\sqrt{\rho_L}v_{L,n}+\sqrt{\rho_R}v_{R,n}$ selects the donor \citep{dustflux}.
 A stationary collision uses the average incident flux.
 The step satisfies $\Delta t\max\|\vect v_d\|_1/h_d\leq1/2$.

@@ -15,7 +15,7 @@ Since $|\vect n|^2=1$, tracing two indices of $\mathcal U_{j+2}$ gives $\mathcal
 The full three-dimensional angular system therefore has $(N+1)^2$ independent fields.
 OctoII's $\M{2}$ and $\M{3}$ modal states keep nine and sixteen entries even in one spatial dimension. Axisymmetric finite-volume drivers can instead store three or four axial moments and recover transverse terms by symmetry.
 
-For $\M{1}$ the analytic pressure tensor \citep{levermore} can be written
+For $\M{1}$ we rewrite the standard Eddington factor \citep{levermore,monreal} in tensor form,
 \begin{equation}\label{eq:m1}
  h_r=\frac{2E_r+\sqrt{4E_r^2-3|\vect H|^2}}{3},\qquad
  \vect P=(h_r-E_r)\Id+\frac{\vect H\vect H^{\mathsf T}}{h_r}.
@@ -71,7 +71,7 @@ With pure stationary scattering, the implicit source damps $\vect H$, $\vect P-E
 Every active mode participates. If a stage limiter contracts a pressure mode, the cached diagonal pressure source must undergo the same contraction.
 
 For a moving ideal gas let $\vect\beta=\vect v/c$, $g=\vect\beta\cdot\vect H$, $B_r=a_r T^4$, and let $\kappa$ and $\chi$ denote absorption and total extinction per length.
-The $\M{1}$ mixed-frame source keeps the second-order work terms \citep{he}.
+For absorption we retain the mixed-frame work terms through second order in $|\vect\beta|$ \citep{he}. That derivation neglects scattering and leaves the angular closure open. OctoII uses $\M{1}$ and includes scattering in $\chi$.
 Define $\ell=1+\beta^2/2$, $f=1-g/h_r$ and $w=(1+\beta^2)f(g-h_r\beta^2)$.
 The implemented gas power and force per unit volume are
 \begin{equation}\label{eq:power}
@@ -87,7 +87,7 @@ The factored form makes both $w$ and the drag term vanish when $\vect H=h_r\vect
 The gray $\M{1}$ update freezes the opacity means and safeguards its energy iteration with a bracket.
 It bounds the absorbing contribution to the flux mean in streaming regimes.
 
-For ranks two and three the code integrates the gray collision term of \citet{jiang} against each angular monomial.
+For ranks two and three, we integrate the gray collision term from the discrete-ordinate formulation of \citet{jiang} against each angular monomial.
 With $L=(1-\beta^2)^{-1/2}$, define
 \begin{align}
  J&=L^2(E_r-2g+\vect\beta\cdot\vect P\vect\beta),&
@@ -155,11 +155,11 @@ The equilibrium energy and its edge term are
 \end{equation}
 The derivative holds the physical frequencies fixed.
 The code integrates the energy and its temperature derivative directly by eight-point Gauss quadrature for $x_b-x_{b-1}\leq1.25$ to avoid cancellation.
-For wider intervals it differences tail integrals evaluated by exponential series or by complementing the low-frequency integral \citep{lewisplanck}.
+For wider intervals we difference tail integrals, using the exponential series or the complement of the low-frequency integral reviewed by \citet{lewisplanck}.
 
 The collision terms start from the gray expressions evaluated on the moments of band $b$ using $\kappa_b,\chi_b,B_b$.
 For $\M{1}$ the radiation terms are the negatives of the two right-hand sides in equation~\eqref{eq:power}. The higher ranks use equation~\eqref{eq:coll}.
-Motion changes the thermal emission through the frequency edges \citep[eq.~14]{hemulti}.
+Motion modifies the thermal contribution to the radiation momentum source at each frequency edge \citep[eq.~14]{hemulti}. We also compute the corresponding third moment.
 Let $\Lambda_1=\ell$ and $\Lambda_2=\Lambda_3=L$. The implementation adds
 \begin{equation}\label{eq:bandedges}
  \begin{aligned}
@@ -177,7 +177,7 @@ The approximation assumes $|\vect\beta|\ll1$ and $|\vect\beta|x_i\ll1$ at signif
 
 \runin{Bulk Doppler shifts}
 Scattering that is coherent in the material frame can move a photon across a laboratory band edge.
-For incident and emergent direction cosines $\mu$ and $t$ along the material velocity, the shift to first order is $\Delta\ln\nu=|\vect\beta|(t-\mu)$ \citep[eqs.~19 and 25]{hubenyburrows}.
+Let $\mu$ and $t$ be the incident and emergent direction cosines along the material velocity. Applying the first-order Doppler transformation \citep[eqs.~6 and 19 in the preprint]{hubenyburrows} gives $\Delta\ln\nu=|\vect\beta|(t-\mu)$, where we subtract the incident log frequency from the emergent one.
 The default multigroup operator integrates the two signs of this shift separately.
 Within a donor band it holds the angular shape fixed and uses a Planck spectrum normalized to $E_{r,b}$.
 For isotropic scattering the angular factor for the upward transfer of axial moment $j$ is
@@ -189,7 +189,7 @@ where the average uses the normalized incident intensity in band $b$.
 The upward transfer per unit path, before limiting and the common factor $\Lambda_N$, is
 $\sigma_b|\vect\beta| E_{r,b}[\nu B_\nu(T)/B_b(T)]_{\nu_b} A_{j,b}^{+}$, with $B_\nu$ the spectral energy density of a blackbody.
 Reversing both cosines gives the downward transfer from the neighboring band.
-The split interpolates missing projected moments within their realizability bounds \citep[sec.~4]{schneiderkershaw}.
+To supply missing projected moments in this split, we interpolate between realizability bounds as in the Kershaw closure \citep[sec.~4]{schneiderkershaw}.
 Each edge contributes the same signed flux with opposite signs to its two neighbors for every retained moment.
 The outer fluxes vanish, so redistribution cancels in the sum over frequency even when a transparent band receives radiation.
 The approximation requires $2|\vect\beta|\ll\Delta\ln\nu$ in occupied finite bands.
@@ -201,7 +201,7 @@ The optional isotropic Kompaneets operator includes diffusion in frequency, reco
 Enabling it with \code{radiation.compton=true} requires at least two bands with a common positive Thomson coefficient $\sigma$.
 Let $s=h_{\rm P}\nu/k_{\rm B}$, $T_*=m_ec^2/k_{\rm B}$ and $s_b$ be the midpoint of band $b$ in $s$.
 The last midpoint uses the preceding band's width, while its Planck integral still extends to infinity.
-At an edge $s_f$ between bands denoted by $-$ and $+$, the fitted occupation and the photon flux toward higher frequency, multiplied by $k_{\rm B}$ per unit path, are
+At an edge $s_f$ between bands denoted by $-$ and $+$, our fitted occupation and photon flux toward higher frequency, multiplied by $k_{\rm B}$ per unit path, are
 \begin{equation}\label{eq:photonflux}
  \begin{aligned}
  n_b&=\frac{E_{r,b}}{B_b(T)(e^{s_b/T}-1)},\qquad
@@ -278,7 +278,7 @@ The transport-only periodic patch calculations use first-order gray finite volum
 \runin{An open beam inlet}
 In the crossing-beam problem (R03), prescribing the net flux at the bottom boundary traps any light that returns to the inlet.
 The solver prescribes only the incident beams and lets radiation escape through the outward hemisphere.
-For $\M{1}$ the reconstructed intensity can populate both hemispheres, so the boundary uses the analytic outgoing half-space flux \citep[eqs.~24--29]{kanno}.
+For $\M{1}$ the reconstructed intensity can populate both hemispheres, so the boundary uses the analytic outgoing half-space flux \citep[eqs.~24--29 in the preprint]{kanno}.
 Let $\vect b_r=\vect H/h_r$, $b_n$ its outward normal component and $q=(1-|\vect b_{r,\parallel}|^2)^{1/2}$, with $\parallel$ denoting the component tangent to the face.
 The energy flux in radiation time is
 \begin{equation}
@@ -292,7 +292,7 @@ In R03, if $0\leq E_r<2^{-1022}$ in code units and every moment has magnitude at
 This prevents rounding of subnormal components from spoiling the normalized angular checks while retaining the original tolerances.
 
 \runin{A vacuum boundary}
-The heating and cooling spheres adapt the tests of \citet{ensman}.
+Our spherical tests adapt two problems from \citet{ensman}, heating toward radiative equilibrium and cooling from equilibrium.
 At the outer radius $2.5\times10^{14}$~cm the code integrates the outgoing hemisphere of the reconstructed intensity for each flux moment and sets the incident intensity to zero.
 Positive net outward flux alone would allow a compensating inward beam.
 For example, a nonnegative outgoing distribution satisfies $P_{rr}\leq H_r$ since $\mu^2\leq\mu$ for $0\leq\mu\leq1$.
