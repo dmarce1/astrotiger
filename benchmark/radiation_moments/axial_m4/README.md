@@ -130,6 +130,32 @@ reference itself is limited by discretization. [accuracy.py](accuracy.py)
 also checks conservation, the grid, even/odd reflection, finiteness and
 moment bounds. The M3 full profile was unchanged.
 
+## Elapsed time
+
+Median wall time of [three cyclically rotated rounds](samples.csv) on
+MrCharlie, 27 December 2026 at 01:13 CST. Each solve used CPU 10 alone,
+with sibling 34 idle. Host, worker and sibling were all over 99.6% idle
+during the three-second preflight. The production binaries used the same
+GCC Release flags, including `-O3 -march=native`. No profiler or output
+files were active during the solves.
+
+| End time | Steps | M3 | Original M4 | Optimized M4 |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.01 | 22 | 74.59 ms | 2,970.94 ms | 84.90 ms |
+| 0.2 | 427 | 2.2760 s | — | 2.4602 s |
+
+At 22 steps the new M4 implementation was **35.0× faster** than the
+original. At 427 steps it took **8.1% longer than M3**. The full M3
+range was 2.255–2.276 s and the full M4 range was 2.445–2.467 s.
+The reserved window was too short to rerun the original full pulse. The [earlier
+453 s run](../pulse_shared.csv) used another CPU on a busy node, so
+there is no matched full-duration speedup here.
+
+The baseline is `3f2a305` and the optimized binary is `1358962` on
+`3039e85`. Both M3 timings use the optimized build. Both full M3
+profiles matched exactly, and the later combined M4 build reproduced
+the optimized full pulse byte for byte.
+
 ## Reproducing the comparison
 
 Use the [parent build instructions](../README.md) to build the Release
@@ -152,7 +178,7 @@ do
     python3 "$HERE/accuracy.py" "original/$t/gaussian_pulse_m4.csv" \
         "optimized/$t/gaussian_pulse_m4.csv" "$t"
 done
-python3 "$HERE/timings.py" "$OLD/gray_study" "$NEW/gray_study" > samples.csv
+python3 "$HERE/timings.py" "$OLD/gray_study" "$NEW/gray_study" --rounds 3 > samples.csv
 ```
 
 The baseline profiler compiles copies of just the M3 and M4 slab files,
