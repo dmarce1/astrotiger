@@ -540,6 +540,10 @@ void checkWorkspace(astro_cuda::GrayWorkspace &workspace, bool cold) {
 
     auto const previous = actual;
     auto const completed = astro_cuda::radiationSteps();
+    EXPECT_FALSE(workspace.step(order, {{4, 6, 1}, 0}, input.data(), actual.data(), .15, .9, rule));
+    EXPECT_FALSE(workspace.step(order, {{4, 6, 1}, 2}, input.data(), actual.data(), .15, .9, rule));
+    EXPECT_FALSE(workspace.step(order, {{4, 0, 1}}, input.data(), actual.data(), .15, .9, rule));
+    EXPECT_FALSE(workspace.step(4, {{4, 6, 1}}, input.data(), actual.data(), .15, .9, rule));
     auto const smooth = input[0];
     input[0] = {1, 1, 0, 0, 1};
     if constexpr (order == 3)

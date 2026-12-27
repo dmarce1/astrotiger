@@ -1069,8 +1069,10 @@ struct GrayWorkspace::Storage : TransportBuffers {
 
 bool GrayWorkspace::step(int rank, RadiationGrid grid, void const *input, void *output,
     double courant, double damping, AngularRule rule) {
-    if ((rank != 2 && rank != 3) || !rule.data || rule.n <= 0 || rule.n % 2 ||
-        rule.n > std::numeric_limits<int>::max() / rule.n)
+    // The caller has packed a periodic grid. Octants have different host
+    // pitches and are handled by the resident multi-step interface.
+    if (grid.mirror != -1 || !input || !output || (rank != 2 && rank != 3) ||
+        !rule.data || rule.n <= 0 || rule.n % 2 || rule.n > std::numeric_limits<int>::max() / rule.n)
         return false;
     int count = 1;
     for (int width : grid.extent) {
