@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <numbers>
 #include <span>
+#include <type_traits>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -121,10 +122,17 @@ void checkStep(int count) {
         ScopedMode const gpu(Mode::gpu);
         ASSERT_EQ(device.template advanceHydro<false>(0., dt), dt);
     }
-    // A silent CPU fallback must fail even if it matches the reference exactly.
+    // Check both paths. A face-only offload would also produce transfers.
+    // Each periodic cell has one outgoing face per axis. ADER also returns
+    // the space-time predictor, while first order has no volume terms.
+    constexpr bool aderStep = std::is_same_v<Integrator, Ader>;
+    constexpr int steps = aderStep ? 1 : Integrator::stageCount();
+    constexpr int faces = D * kModeSize<D - 1, P>;
+    constexpr int volume = P == 1 ? 0 : kModeSize<D, P> + (aderStep ? kModeSize<D + 1, P> : 0);
     auto const after = astro_cuda::transfers();
     EXPECT_GT(after.uploads, before.uploads);
-    EXPECT_GT(after.downloads, before.downloads);
+    EXPECT_EQ(after.bytesToHost - before.bytesToHost,
+        initial.size() * sizeof(double) * steps * (faces + volume));
     checkResult(host, device, initial, count);
 }
 
