@@ -320,7 +320,7 @@ function element(tag, type, content) {
 function readNotes() {
   for (const group of ["movies","ideas"]) {
     for (const entry of catalog[group]) {
-      const data = {notes: entry.revision || "", pick: entry.revision ? "Revise" : ""};
+      const data = {notes: entry.revision || "", pick: entry.revision ? "Revise" : entry.selection || ""};
       try {
         const stored = JSON.parse(localStorage.getItem(key(entry.id)));
         if (typeof stored?.notes === "string") data.notes = stored.notes;
@@ -465,6 +465,17 @@ function description(entry, index, movie) {
     reference.rel = "noopener noreferrer";
     more.append(element("summary", "", "Simulation and reference"),
                 element("p", "", entry.plan), element("code", "", entry.case), " · ", reference);
+    const film = catalog.movies.find(m => m.idea === entry.id);
+    if (film) {
+      intro.querySelector(".detail").textContent = film.detail;
+      const watch = element("button", "compare", "Watch movie →");
+      watch.type = "button";
+      watch.onclick = () => {
+        pendingFilm = film.id;
+        location.hash = "movies";
+      };
+      intro.append(watch);
+    }
     intro.append(more);
   }
   return intro;
@@ -610,7 +621,17 @@ jump.onchange = () => {
   }
   jump.selectedIndex = 0;
 };
-window.onhashchange = () => { drawList(); window.scrollTo(0,0); };
+let pendingFilm = null;
+window.onhashchange = () => {
+  drawList();
+  if (pendingFilm && section() === "movies") {
+    jump.value = "row-" + pendingFilm;
+    jump.onchange();
+  } else {
+    window.scrollTo(0,0);
+  }
+  pendingFilm = null;
+};
 readNotes();
 drawList();
 </script>

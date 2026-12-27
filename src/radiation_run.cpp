@@ -97,16 +97,20 @@ namespace {
         constexpr int rank = momentOrder<State>;
         // Isotropic initial data and stationary scattering preserve rotations
         // about x. Evolve each independent power of mu only once.
-        constexpr bool axial = std::is_same_v<State<double, 1>, AxialM4State<double, 1>>;
+        constexpr bool axial = rank > 1;
         constexpr int energyIndex = rank > 1 ? 0 : 1, fluxIndex = 1 - energyIndex;
         constexpr double chi = kGaussianOpacities.chi;
         HyperSubgrid<double, 1, width, order, ImexTransport<order>, State> grid;
         grid.initialize([](auto const& x) {
             double const e = GaussianPulse::energy(x[0]);
             if constexpr (axial) {
-                return State<double, 1>({e, 0, e / 3, 0, e / 5});
-            } else if constexpr (rank > 1) {
-                return isotropic<State>(e);
+                State<double, 1> u{};
+                u[0] = e;
+                u[2] = e / 3;
+                if constexpr (rank == 4) {
+                    u[4] = e / 5;
+                }
+                return u;
             } else {
                 return State<double, 1>({0, e});
             }
@@ -135,14 +139,8 @@ namespace {
             f2 += sqr(flux - f);
             if (run.output) {
                 file << x << ',' << energy << ',' << flux << ',';
-                if constexpr (rank > 1) {
-                    file << u[axial ? 2 : 4][0][i] << ',';
-                }
-                if constexpr (rank >= 3) {
-                    file << u[axial ? 3 : 9][0][i] << ',';
-                }
-                if constexpr (rank == 4) {
-                    file << u[axial ? 4 : 16][0][i] << ',';
+                for (int degree = 2; degree <= rank; ++degree) {
+                    file << u[degree][0][i] << ',';
                 }
                 file << e << ',' << f << '\n';
             }
@@ -589,13 +587,15 @@ void runGaussianM1(Run const& run) {
 
 void runGaussianM2(Run const& run) {
     constexpr std::array solve{
-        gaussian<M2State, 1>, gaussian<M2State, 2>, gaussian<M2State, 3>, gaussian<M2State, 4>};
+        gaussian<AxialM2State, 1>, gaussian<AxialM2State, 2>,
+        gaussian<AxialM2State, 3>, gaussian<AxialM2State, 4>};
     solve.at(run.order - 1)(run);
 }
 
 void runGaussianM3(Run const& run) {
     constexpr std::array solve{
-        gaussian<M3State, 1>, gaussian<M3State, 2>, gaussian<M3State, 3>, gaussian<M3State, 4>};
+        gaussian<AxialM3State, 1>, gaussian<AxialM3State, 2>,
+        gaussian<AxialM3State, 3>, gaussian<AxialM3State, 4>};
     solve.at(run.order - 1)(run);
 }
 
