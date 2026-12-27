@@ -3906,10 +3906,12 @@ For [OPAL and TOPS stellar opacities](OPAL.md), use
 `opalOpacities(rho, e, mu, gamma, X, Z)` or pass an EOS temperature in K
 to `opalOpacities(rho, temperatureK, X, Z)`. OPAL supplies total Rosseland
 extinction and LANL TOPS supplies Planck absorption for the same 126
-compositions. Fitted scattering is capped at the OPAL total. Both tables
-must cover the requested state or the lookup raises `std::out_of_range`.
-For individual mass coefficients in cm²/g use
-`opalRosseland(rhoCgs, temperatureK, X, Z)` or `topsPlanck(rhoCgs, temperatureK, X, Z)`.
+compositions. Electron scattering uses TOPS free-electron counts with
+Klein–Nishina and degeneracy corrections and is capped at the OPAL total.
+Both grids must cover the requested state or the lookup raises
+`std::out_of_range`. For individual mass coefficients in cm²/g use
+`opalRosseland`, `topsPlanck` or `topsScattering` with `(rhoCgs, temperatureK, X, Z)`.
+The standalone scattering lookup returns the estimate before the cap.
 
 Pass `&tau` after `dt` for dual-energy exchange. As in OctoTiger's radiation
 step, the input uses `tau^gamma` when the thermal residual is below
