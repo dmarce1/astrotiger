@@ -14,6 +14,7 @@
 #include "amr_io.hpp"
 #include "amr_launch.hpp"
 #include "amr_lpt.hpp"
+#include "amr_regrid.hpp"
 #include "constants.hpp"
 #include "dark_matter_run.hpp"
 #include "euler_state.hpp"
@@ -104,13 +105,13 @@ namespace {
         auto const method = getOptions().gravity.solver;
         amr::GravityCheckpoint const metadata{
             problem.length, problem.constant, mixed ? &particles : nullptr, method};
-        int step = 0, changes = 0;
+        int step = 0, changes = 0, regridOffset = 0;
         size_t fineSteps = 0, updates = 0;
         double time = 0;
         int const species = getOptions().hydro.species;
         if (!run.restart.empty()) {
-            auto const saved =
-                amr::readCheckpoint(mesh, run.restart, run.finalTime, metadata, species);
+            auto const saved = amr::readCheckpoint(
+                mesh, run.restart, run.finalTime, metadata, species, &regridOffset);
             time = saved.time;
             step = saved.cycle;
         } else {
@@ -132,6 +133,7 @@ namespace {
                 ++changes;
             }
         }
+        amr::RegridSchedule regrid(options, mesh, regridOffset);
         std::optional<amr::PeriodicGravity<Mesh>> gravity;
         amr::distributed::Result report;
         if (!options.distributed) {
@@ -176,12 +178,11 @@ namespace {
         };
         amr::distributed::Endpoint endpoint;
         auto const advance = [&] {
-            int const count = amr::distributed::batchLimit(step, options, run);
+            int const count = amr::distributed::batchLimit(step, options, run, regrid);
             auto const result = options.distributed ?
                 amr::distributed::advance(mesh, time, run.finalTime, count, stepping,
                     problem.length, problem.constant, particles,
-                    options.regridInterval && (step + count) % options.regridInterval == 0 ?
-                        &endpoint : nullptr) :
+                    regrid.due(step + count) ? &endpoint : nullptr) :
                 gravity->advanceBatch(time, run.finalTime, count, stepping, false);
             time = result.time;
             step += result.cycles;
@@ -191,7 +192,8 @@ namespace {
         };
         while (time < run.finalTime) {
             advance();
-            if (options.regridInterval && step % options.regridInterval == 0) {
+            if (regrid.due(step)) {
+                int const before = changes;
                 if (!options.distributed) {
                     changes += gravity->adapt(options.threshold, false);
                 } else {
@@ -202,13 +204,15 @@ namespace {
                     changes += amr::distributed::adaptGravity(mesh, options.threshold,
                         problem.length, particles, endpoint, refresh);
                 }
+                if (changes != before) regrid = {options, mesh, std::size_t(step)};
             }
             if (run.output) {
                 if (run.checkpointInterval &&
                     (step % run.checkpointInterval == 0 || time >= run.finalTime)) {
                     if (gravity) gravity->publish();
                     amr::writeCheckpoint(
-                        mesh, base + "." + std::to_string(step) + ".chk.h5", step, time, metadata);
+                        mesh, base + "." + std::to_string(step) + ".chk.h5", step, time,
+                        metadata, regrid.offset());
                 }
                 if (time >= run.finalTime || (run.outputEvery && step % run.outputEvery == 0)) {
                     if (gravity) gravity->publish();

@@ -57,6 +57,9 @@ std::size_t LeafMesh::slot(std::array<int, 3> const& index, int level) const {
 }
 
 std::size_t LeafMesh::locate(std::array<int, 3> index, int level) const {
+    if (tree_.empty()) {
+        throw std::logic_error("MCFLD transport patches support face traversal only");
+    }
     // Fine queries need only their ancestor at the deepest supported level.
     if (level > maxLevel) {
         if (level >= std::numeric_limits<int>::digits) {

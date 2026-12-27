@@ -11,6 +11,7 @@
 #include <hpx/hpx_init.hpp>
 
 #include "mms_study.hpp"
+#include "options.hpp"
 
 namespace {
 
@@ -59,6 +60,8 @@ Errors relative(mms::Norms const& norms, size_t const first, size_t const end) {
 
 void study(hpx::program_options::variables_map const& options) {
     int const order = options["order"].as<int>();
+    globalOptions.hydro.reconstruction = options["reconstruction"].as<std::string>();
+    globalOptions.hydro.checkReconstruction();
     auto const& method = options["integrator"].as<std::string>();
     if (method != "rk" && method != "ader") {
         throw std::invalid_argument("Expected --integrator=rk or --integrator=ader");
@@ -162,7 +165,8 @@ int main(int argc, char* argv[]) {
     using namespace hpx::program_options;
     options_description options("MMS convergence");
     options.add_options()
-        ("order", value<int>()->default_value(0), "DG order 1-4, or 0 for all")
+        ("order", value<int>()->default_value(0), "Spatial order 1-4, or 0 for all")
+        ("reconstruction", value<std::string>()->default_value("modal"), "modal or weno")
         ("integrator", value<std::string>()->default_value("rk"), "rk or ader (hydro only)")
         ("filter", value<std::string>()->default_value("original"), "Spatial cosine filter (original or wide)")
         ("mode", value<std::string>()->default_value("all"), "all, hydro, radiation or coupled")

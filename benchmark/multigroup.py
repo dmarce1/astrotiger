@@ -355,6 +355,39 @@ def check_excited(driver, directory):
         print(f"M{rank} n=3 four-momentum drift {drift:.5g}")
 
 
+def check_lepton_transport(driver, directory):
+    args = ("--radiation.groupEdges=0.5,1.5,3", "--radiation.gasTemperature=5e9",
+            "--radiation.absorption=0", "--radiation.gasBeta=0",
+            "--radiation.pairGammas=1,2,4,8", "--radiation.pairWeights=0,1,0,0",
+            "--radiation.pairFraction=.02", "--radiation.leptonTransport=true",
+            "--radiation.leptonFlux=-.6", "--radiation.leptonScattering=.5")
+    mass = .01 * (2 / 3) * 9.1093837139e-28 * 2.99792458e10**2 / (1.380658e-16 * 5e9)
+    free = profile(driver, directory, 1, *args, "--grid.order=1",
+                   "--radiation.scattering=0", final_time=.0001)
+    density = math.fsum(r["E"] for r in free) / 1.e-4
+    for rank in range(1, 5):
+        for order in (1, 2):
+            scatter = 1 if order == 1 else 0
+            rows = profile(driver, directory, rank, *args, f"--grid.order={order}",
+                           f"--radiation.scattering={scatter}", final_time=.0001)
+            for r in rows:
+                for k in range(4):
+                    h = math.hypot(*(r[f"pair_h{d}{k}"] for d in "xyz"))
+                    if not 0 <= h <= (1 + 1.e-12) * r[f"pair_z{k}"] or (k == 0 and h):
+                        raise ValueError(f"M{rank} lepton flux outside number cone")
+                if not scatter and abs(r["pair_hx1"] - (-.012 * math.exp(-.00005))) > 5.e-11:
+                    raise ValueError(f"M{rank} incorrect lepton scattering")
+            if scatter and max(r["pair_z2"] for r in rows) <= min(r["pair_z2"] for r in rows):
+                raise ValueError(f"M{rank} missing nonuniform pair production")
+            energy = math.fsum(r["gas_energy"] + 2*r["E"] for r in rows) / density
+            momentum = math.fsum(r["gas_momentum"] + 2*r["F"] for r in rows) / density
+            drift = max(abs(energy - (.0102 + mass * .04)),
+                        abs(momentum + mass * math.sqrt(3) * .012))
+            if drift > 2.e-12:
+                raise ValueError(f"M{rank} lepton transport four-momentum drift {drift}")
+            print(f"M{rank} DG{order} lepton transport four-momentum drift {drift:.5g}")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         for order in range(1, 4):
@@ -369,3 +402,4 @@ if __name__ == "__main__":
         check_kinetic(driver, Path(tmp))
         check_pair_physics(driver, Path(tmp))
         check_excited(driver, Path(tmp))
+        check_lepton_transport(driver, Path(tmp))

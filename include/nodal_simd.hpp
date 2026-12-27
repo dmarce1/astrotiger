@@ -545,6 +545,16 @@ private:
         return solveRiemannProblem(left, right, axis);
     }
 
+    // Accumulate the difference from the first sample so constant
+    // fluxes are unchanged even when the rounded weights do not sum to one.
+    template <typename V>
+    static void addPair(Gas<V> &a, Gas<V> &b, double wa, double wb, auto const &diff) {
+        for (int f = 0; f < fields; ++f) {
+            a[f] = dg_detail::multiplyAdd(wa, diff[f], a[f]);
+            b[f] = dg_detail::multiplyAdd(wb, diff[f], b[f]);
+        }
+    }
+
     // Integrate the same flux samples on both halves of the time step.
     template <typename V>
     auto halfAverages(auto flux) const {
@@ -554,8 +564,7 @@ private:
         Gas<V> a = first, b = first;
         for (int t = 1; t < N; ++t) {
             auto const diff = flux(time_[t - 1]) - first;
-            a += w0[t] * diff;
-            b += w1[t] * diff;
+            addPair(a, b, w0[t], w1[t], diff);
         }
         return std::pair{a, b};
     }
@@ -605,33 +614,62 @@ private:
         return average;
     }
 
-    // Both incident surface solves have consumed this pack. Compute
-    // both sets of interior targets before recycling the time slices
-    // so that every direction still sees the original predictor.
+    // The first half owns the first 24 slots. Start the second half
+    // in the last slice and wrap its final eight edges into the middle.
+    static constexpr int secondTarget(int edge) {
+        return edge < nodes ? 2 * nodes + edge : Correction::kInternalFaces + edge - nodes;
+    }
+
+    // Build the two time integrals of each directional flux together.
+    // Both incident faces have already consumed the four predictor slices.
     template <typename V>
     void cacheTargets(size_t base) {
+        static_assert(D == 2 && N == 4);
         constexpr int edges = Correction::kInternalFaces;
-        static_assert(2 * edges <= (N - 1) * nodes);
-        std::array<Gas<V>, 2 * edges> high;
-        int edge = 0;
-        Correction::forEachLine([&](int axis, int start, int stride) {
-            std::array<Gas<V>, N> first, second;
-            for (int k = 0; k < N; ++k) {
-                size_t const j = base + (start + k * stride) * fields * cells_;
-                auto const [a, b] =
-                    halfAverages<V>([&](Grid const &q) { return read<V>(q, j).flux(axis); });
-                first[k] = a;
-                second[k] = b;
+        static_assert(2 * edges == (N - 1) * nodes);
+        using LineFlux = std::array<Gas<V>, N>;
+        std::array<LineFlux, N> columns[2];
+        auto const store = [&](int edge, Gas<V> const &flux) {
+            write(time_[edge / nodes], base + (edge % nodes) * fields * cells_, flux);
+        };
+        constexpr auto w0 = Ader::intervalWeights(0, 2);
+        constexpr auto w1 = Ader::intervalWeights(1, 2);
+        for (int i = 0; i < N; ++i) {
+            LineFlux row[2];
+            for (int j = 0; j < N; ++j) {
+                size_t const offset = base + (i * N + j) * fields * cells_;
+                auto const first = read<V>(anchor_, offset).planarFluxes();
+                auto a = first, b = first;
+                for (int t = 1; t < N; ++t) {
+                    auto const flux = read<V>(time_[t - 1], offset).planarFluxes();
+                    for (int d = 0; d < D; ++d) {
+                        auto const diff = flux[d] - first[d];
+                        addPair(a[d], b[d], w0[t], w1[t], diff);
+                    }
+                }
+                columns[0][j][i] = a[0];
+                columns[1][j][i] = b[0];
+                row[0][j] = a[1];
+                row[1][j] = b[1];
             }
-            auto const a = detail::dgFluxes<D, N>(first);
-            auto const b = detail::dgFluxes<D, N>(second);
-            for (int k = 0; k < N - 1; ++k, ++edge) {
-                high[edge] = a[k];
-                high[edge + edges] = b[k];
+            auto const a = detail::dgFluxes<D, N>(row[0]);
+            auto const b = detail::dgFluxes<D, N>(row[1]);
+            for (int k = 0; k < N - 1; ++k) {
+                // Pack three edges per four consumed nodes in the first
+                // and last slices. Neither store reaches an unread sample.
+                int const edge = i * (N - 1) + k;
+                store(edge, a[k]);
+                store(2 * nodes + edge, b[k]);
             }
-        });
-        for (int i = 0; i < 2 * edges; ++i) {
-            write(time_[i / nodes], base + (i % nodes) * fields * cells_, high[i]);
+        }
+        for (int j = 0; j < N; ++j) {
+            auto const a = detail::dgFluxes<D, N>(columns[0][j]);
+            auto const b = detail::dgFluxes<D, N>(columns[1][j]);
+            for (int k = 0; k < N - 1; ++k) {
+                int const edge = edges / 2 + j * (N - 1) + k;
+                store(edge, a[k]);
+                store(secondTarget(edge), b[k]);
+            }
         }
     }
 
@@ -693,17 +731,40 @@ private:
                     return flux(input);
                 }
             };
+            // Only the two-substep ADER path needs the same LLF node
+            // flux twice without already having the physical fluxes.
+            constexpr bool reuse = paired && internal == RiemannSolver::llf;
+            V leftSpeed;
+            Gas<V> leftFlux;
+            if constexpr (reuse) {
+                leftFlux = u[start].fluxAndSpeed(axis, leftSpeed);
+            }
+            auto const lowFlux = [&](int i) {
+                if constexpr (reuse) {
+                    using std::max;
+                    V rightSpeed;
+                    auto const rightFlux = u[i + stride].fluxAndSpeed(axis, rightSpeed);
+                    auto const value = 0.5 *
+                        (leftFlux + rightFlux -
+                            max(leftSpeed, rightSpeed) * (u[i + stride] - u[i]));
+                    leftFlux = rightFlux;
+                    leftSpeed = rightSpeed;
+                    return Gas<V>(value);
+                } else {
+                    return Correction::lowFlux(u[i], u[i + stride], axis, inside);
+                }
+            };
             Gas<V> left = face(-1);
             for (int k = 0; k < N; ++k) {
                 int const i = start + k * stride;
                 Gas<V> const right =
-                    i == end ? face(1) : Correction::lowFlux(u[i], u[i + stride], axis, inside);
+                    i == end ? face(1) : lowFlux(i);
                 rate[i] += (2 / (h() * DG::weights[k])) * (left - right);
                 if constexpr (paired) {
                     if (i != end) {
                         // Subtract the flux used in this FV update.
                         // The second half may overwrite the first half's differences.
-                        int const j = (stage - 1) * Correction::kInternalFaces + edge;
+                        int const j = stage == 1 ? edge : secondTarget(edge);
                         auto const high =
                             read<V>(time_[j / nodes], p.base + (j % nodes) * fields * cells_);
                         write(time_[edge / nodes], p.base + (edge % nodes) * fields * cells_,

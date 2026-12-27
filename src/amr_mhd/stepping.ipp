@@ -33,7 +33,7 @@ void MHD<D, N>::update(int first, int last, double step, double weight) {
         double const dt = first < 0 ? step : std::ldexp(step, first - l);
         for (int f = 0; f < F; ++f)
             if (!staggered(f))
-                for (int m = 0; m < M; ++m)
+                for (int m = 0; m < evolvedModes(); ++m)
                     simd_detail::update(u_[p][f][m], saved_[p][f][m], rhs_[p][f][m], dt, weight);
         if (ct_)
             for (int c = 0; c < region(p).box.volume(); ++c)
@@ -49,7 +49,7 @@ void MHD<D, N>::finishStage(int level, int tick) {
         synchronize(a_, TraceAction::potential, level);
         projectMagnetic(level, true);
     }
-    checkNodes(level);
+    checkNodes(level, tick);
 }
 
 // Mark both rings of a level interface once per layout. The corner-only
@@ -128,18 +128,25 @@ void MHD<D, N>::prepareSubcycling() {
     if (!work.bands.empty())
         return;
     markInterfaces(work);
+    for (auto &band : work.bands) {
+        band.coarseTraces = band.coarse.size();
+        band.fineTraces = band.fine.size();
+    }
+    if (weno_)
+        extendWenoBands(work);
     work.rollback.resize(size());
     if (ct_)
         work.rollbackA.resize(size());
     work.flux.resize(coarseFineFaces());
-    size_t const stride = ct_ ? (F - D - 1) * M + std::tuple_size_v<Potential> : F * M;
+    size_t const stride = (ct_ ? F - D - 1 : F) * evolvedModes();
+    size_t const magnetic = ct_ ? std::tuple_size_v<Potential> : 0;
     size_t n = 0;
     for (auto &band : work.bands) {
         for (auto &data : band.dense)
-            data.resize(band.coarse.size() * stride);
-        n = std::max(n, band.fine.size());
+            data.resize(band.coarse.size() * stride + band.coarseTraces * magnetic);
+        n = std::max(n, band.fine.size() * stride + band.fineTraces * magnetic);
     }
-    work.temporary.resize(n * stride);
+    work.temporary.resize(n);
 }
 
 // Stage zero starts every descendant step sharing this time. Later
@@ -148,6 +155,15 @@ void MHD<D, N>::prepareSubcycling() {
 // EMF. No inactive cell advances its fluid state during this evaluation.
 template <int D, int N>
 void MHD<D, N>::derivatives(Workspace &work, int first, int last, double dt, int stage) {
+    // Provisional fine and dense parent values change the WENO stencil.
+    // Refresh both donor rings before the stage, coarse before fine.
+    if (weno_ && (first > first_ || last < last_)) {
+        for (int l = std::max(first_, first - 1); l <= std::min(last_, last + 1); ++l) {
+            if (l < first || l > last)
+                projectMagnetic(l);
+            checkNodes(l);
+        }
+    }
     auto const selected = [&](Cell c) {
         int const l = region(c.patch).level;
         if (l >= first && l <= last)
@@ -240,12 +256,18 @@ void MHD<D, N>::reflux(int level) {
             Cell const c = sign > 0 ? face.left : face.right;
             if (region(c.patch).level != level)
                 continue;
+            double const scale = 2 * sign / h(c.patch);
             for (int f = 0; f < F; ++f)
                 if (!staggered(f)) {
+                    if (weno_) {
+                        u_[c.patch][f][0][c.index] -= sign * reg[f][0] /
+                            ((1 << (D - 1)) * h(c.patch));
+                        continue;
+                    }
                     auto const modes = restrictChild<D - 1, N>(reg[f], face.half);
                     auto const lift = dgLift<double, D, N>(dg::toFace(face.axis, sign), modes);
                     for (int m = 0; m < M; ++m)
-                        u_[c.patch][f][m][c.index] -= 2 * sign / h(c.patch) * lift[m];
+                        u_[c.patch][f][m][c.index] -= scale * lift[m];
                 }
         }
 }
@@ -253,7 +275,7 @@ void MHD<D, N>::reflux(int level) {
 template <int D, int N>
 void MHD<D, N>::saveRates(int level, int stage, double dt) {
     auto &band = local_.bands[level];
-    boundaryDofs(band.coarse, [&](size_t i, double const &, double const &, double rate) {
+    boundaryDofs<true>(band, [&](size_t i, double const &, double const &, double rate) {
         band.dense[stage][i] = dt * rate;
     });
 }
@@ -288,7 +310,7 @@ void MHD<D, N>::parentStage(int level, int next, bool secondHalf, double dt, dou
             s.value = s.base + weight * ((a_[p][c][s.index] - s.base) + dt * emf_[p][c][s.index]);
     }
     auto &data = band.dense;
-    boundaryDofs(band.coarse, [&](size_t i, double &value, double base, double const &) {
+    boundaryDofs<true>(band, [&](size_t i, double &value, double base, double const &) {
         if (beginning)
             data.back()[i] = value;
         if (secondHalf && endpoint)
@@ -310,12 +332,12 @@ void MHD<D, N>::parentStage(int level, int next, bool secondHalf, double dt, dou
 // A joint Euler derivative already put fine donors at U + dt_f L.
 // For the provisional coarse Euler solve extrapolate to U + 2 dt_f L.
 // At the next (half-time) stage use the original fine Euler state.
-// Restrict changes to the adjacent ring and restore it before recursion.
+// Restore the donor cells and any WENO stencil means before recursion.
 template <int D, int N>
 void MHD<D, N>::provisional(int level, Prediction operation) {
-    auto const &fine = local_.bands[level].fine;
+    auto const &band = local_.bands[level];
     auto &tmp = local_.temporary;
-    boundaryDofs(fine, [&](size_t i, double &v, double base, double const &) {
+    boundaryDofs<false>(band, [&](size_t i, double &v, double base, double const &) {
         if (operation == Prediction::restore)
             v = tmp[i];
         else {
@@ -337,7 +359,8 @@ void MHD<D, N>::startSteps(Workspace &work, int level, double dt) {
             if (region(p).level >= level) {
                 for (int f = 0; f < F; ++f)
                     if (!staggered(f))
-                        saved_[p][f] = u_[p][f];
+                        for (int m = 0; m < evolvedModes(); ++m)
+                            saved_[p][f][m] = u_[p][f][m];
                 if (ct_)
                     savedA_[p] = a_[p];
             }
@@ -393,10 +416,10 @@ template <int D, int N>
 void MHD<D, N>::predict(Cell c, double dt) {
     static_assert(N == 2 || N == 3);
     using Table = DgModeTable<double, D, N, Degree::total>;
+    double const scale = dt / h(c.patch);
     auto const derivative = [&](double s) {
         auto const values = nodes(c, s);
         TimeModes result{};
-        double const scale = dt / h(c.patch);
         for (int d = 0; d < D; ++d) {
             Nodes flux;
             cell_simd::forEachPack<double, ipow(Q, D)>([&]<typename V>(size_t q) {
@@ -417,8 +440,9 @@ void MHD<D, N>::predict(Cell c, double dt) {
         }
         if (!ct_) {
             auto const psi = dgAnalyze<double, D, N, lobatto>(values[State::kPsi]);
+            double const damping = scale * State::kDamping * ch_;
             for (int m = 0; m < linear; ++m) {
-                result[State::kPsi][m] -= scale * State::kDamping * ch_ * psi[m];
+                result[State::kPsi][m] -= damping * psi[m];
             }
         }
         return result;
@@ -443,7 +467,11 @@ double MHD<D, N>::fraction(int p, int tick, int span, int point) const {
     // Two-point Gauss rule on the overlap of the two local time intervals.
     constexpr double offset = 0.28867513459481288225;
     int const period = ticks(p);
-    return (tick % period + span * (point == 0 ? 0.5 - offset : 0.5 + offset)) / period;
+    // Both clocks are powers of two. Scaling either Gauss node by span
+    // is exact, so fusion preserves the original rounding of the sum.
+    int const phase = tick & (period - 1);
+    double const node = point == 0 ? 0.5 - offset : 0.5 + offset;
+    return std::fma(double(span), node, double(phase)) / period;
 }
 
 template <int D, int N>
@@ -475,7 +503,7 @@ void MHD<D, N>::aderStep(double dt) {
             if ((tick + 1) % ticks(p) == 0) {
                 for (int f = 0; f < F; ++f) {
                     if (!staggered(f)) {
-                        for (int m = 0; m < M; ++m) {
+                        for (int m = 0; m < evolvedModes(); ++m) {
                             auto &row = u_[p][f][m];
                             simd_detail::update(row, row, rhs_[p][f][m], fineDt, 1.);
                         }
@@ -530,7 +558,8 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
     // including through a reference obtained before the previous step.
     Workspace host;
     auto &cache = scratch_.value;
-    bool const gpu = owners_.empty() && astro_cuda::enabled(cells());
+    // Resident DG kernels evolve spatial modes, not FV cell averages.
+    bool const gpu = !weno_ && owners_.empty() && astro_cuda::enabled(cells());
     if (gpu && !cache) {
         int const index = astro_cuda::deviceIndex();
         cache.reset(new Workspace);
@@ -543,6 +572,9 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
 #else
     Workspace work;
 #endif
+    // External callers can change cell averages through state().
+    if (weno_)
+        checkNodes();
     double dt = std::min(timeStep(work) * lastFineSteps_, finalTime - time);
 #ifdef ASTROTIGER_CUDA
     if (work.wantStages && work.staged && time + dt > time && residentStep(work, dt))
@@ -555,7 +587,8 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
         forPatches(size(), [&](size_t p) {
             for (int f = 0; f < F; ++f) {
                 if (!staggered(f)) {
-                    destination[p][f] = source[p][f];
+                    for (int m = 0; m < evolvedModes(); ++m)
+                        destination[p][f][m] = source[p][f][m];
                 }
             }
         });
@@ -588,6 +621,8 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
             if (local) {
                 startSteps(work, first_, dt);
                 finishStep(work, first_, dt, false);
+                if (weno_)
+                    checkNodes();
                 return dt;
             }
             stage(work, dt, 1);
@@ -613,6 +648,8 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
             copyFluid(u_, saved_);
             a_ = savedA_;
             projectMagnetic();
+            if (weno_)
+                checkNodes();
             dt *= 0.5;
         }
     }

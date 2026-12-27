@@ -1,0 +1,86 @@
+--- a/src/cuda_radiation.cu
++++ b/src/cuda_radiation.cu
+@@ -1005,6 +1005,14 @@
+     rows.upload(cells, count);
+     check(cudaMemset(failed.data(), 0, sizeof(int)), "CUDA M1 scattering reset");
+     double const invTau = 1 / fmax(1., depth);
++    struct Replay {
++        cudaGraphExec_t exec{};
++        ~Replay() {
++            if (exec)
++                cudaGraphExecDestroy(exec);
++        }
++    } replay;
++    int const fullSteps = steps - (lastDt < dt);
+     for (int k = 0; k < steps; ++k) {
+         double const h = k + 1 == steps ? lastDt : dt;
+         double const speedLimit = (1 - 0x1p-20) * (dx / h) / (5 * D);
+@@ -1019,7 +1027,7 @@
+                 rows.data() + 4 * std::size_t(count), initialScale.data(), failed.data(), speedLimit);
+             check(cudaGetLastError(), "CUDA M1 initial limiter");
+         }
+-        for (int s = 0; s < 4; ++s) {
++        auto const stageFor = [&](int s) {
+             ScatteringStage stage{};
+             stage.first = k == 0 && s == 0;
+             stage.initialScale = k == 0 ? initialScale.data() : nullptr;
+@@ -1038,6 +1046,59 @@
+                     stage.finalWeight[j] = table.weight[3][j];
+                 }
+             }
++            return stage;
++        };
++        // Only middle, equal-length steps have identical kernel arguments.
++        // Keep the first step (initial limiter) and a short tail on the
++        // original stream. The executable borrows this call's rows.
++        if (k == 1 && fullSteps >= 3) {
++            struct Definition {
++                cudaGraph_t graph{};
++                ~Definition() {
++                    if (graph)
++                        cudaGraphDestroy(graph);
++                }
++            } definition;
++            auto const prepare = [&] {
++                auto status = cudaGraphCreate(&definition.graph, 0);
++                if (status != cudaSuccess)
++                    return status;
++                auto *b = deviceBasis.data();
++                auto *u = rows.data();
++                auto *flag = failed.data();
++                cudaGraphNode_t previous{};
++                for (int s = 0; s < 4; ++s) {
++                    auto stage = stageFor(s);
++                    void *args[] = {&b, &u, &width, &stage, &flag};
++                    cudaKernelNodeParams node{};
++                    node.func = reinterpret_cast<void *>(scatterM1<D>);
++                    node.gridDim = dim3(count);
++                    node.blockDim = dim3(D == 3 ? 64 : 32);
++                    node.kernelParams = args;
++                    cudaGraphNode_t current{};
++                    status = cudaGraphAddKernelNode(&current, definition.graph,
++                        s ? &previous : nullptr, s ? 1 : 0, &node);
++                    if (status != cudaSuccess)
++                        return status;
++                    previous = current;
++                }
++                return cudaGraphInstantiateWithFlags(&replay.exec, definition.graph, 0);
++            };
++            auto const status = prepare();
++            if (status == cudaErrorNotSupported) {
++                auto const pending = cudaGetLastError();
++                if (pending != cudaErrorNotSupported)
++                    check(pending, "CUDA M1 pending error");
++            } else {
++                check(status, "CUDA M1 graph setup");
++            }
++        }
++        if (replay.exec && k < fullSteps) {
++            check(cudaGraphLaunch(replay.exec, nullptr), "CUDA M1 graph launch");
++            continue;
++        }
++        for (int s = 0; s < 4; ++s) {
++            auto const stage = stageFor(s);
+             scatterM1<D><<<count, D == 3 ? 64 : 32>>>(
+                 deviceBasis.data(), rows.data(), width, stage, failed.data());
+             check(cudaGetLastError(), "CUDA M1 scattering stage");

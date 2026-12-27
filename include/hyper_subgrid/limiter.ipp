@@ -1,7 +1,31 @@
 // Included inside HyperSubgrid. Slope limiting, moment projection and positivity scaling.
 
+    // Finite-volume evolution owns only the means. Discard the preceding
+    // polynomial, including any DG increments left in its higher modes.
+    void wenoModes(auto const& input, auto& output) const {
+        weno::block<Type, dimensionCount, modeCount, degree, interiorWidth, kPhysical, State>(
+            interior, cellWidth_, domain, input, output, [&](int f) { return ctField(f); });
+    }
+
+    void reconstructWeno() requires(interiorWidth > 0) {
+        if constexpr (requires { np1State_.getTau(); })
+            checkMeans();
+        if constexpr (kModeVolume > 1) {
+            wenoModes(np1State_, np1State_);
+            // Keep the Bernstein bounds without projecting DG moment losses.
+            if constexpr (requires { np1State_.getTau(); })
+                applySums(np1State_);
+        }
+    }
+
     template <bool conserve = false>
     void limit(auto& alpha, Moments moments = {}) {
+        if constexpr (interiorWidth > 0) {
+            if (getOptions().hydro.weno()) {
+                reconstructWeno();
+                return;
+            }
+        }
         if constexpr (useMomentLimiter) {
             limiterSums(alpha, nullptr);
         } else {
@@ -13,13 +37,7 @@
                 clearLimiterSums(alpha);
                 // Keep all neighbors unchanged until every direction has contributed.
                 for (int dim = 0; dim < kDimensionCount; ++dim) {
-                    auto const padded = paddedModes(dim, kLowerModes);
-                    auto const layout = interior.pad(dim, 1);
-                    size_t const stride = layout.strides()[dim];
-                    forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
-                        limitDirection<V>(alpha, padded, dim, interior.flatten(point),
-                            layout.flatten(point), stride);
-                    });
+                    limitUniformDirection(alpha, dim);
                 }
             }
         }
@@ -107,7 +125,11 @@
             } else {
                 // Patch ghosts have already been transferred to this cell scale.
                 auto const padded = pad();
-                auto const layout = interior.pad(1);
+                if (getOptions().hydro.weno()) {
+                    wenoModes(padded, alpha);
+                    return;
+                }
+                amr::simd_detail::LimiterLayout<kDimensionCount> const layout(interior);
                 if constexpr (useMomentLimiter) {
                     forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
                         limitHydro<V>(alpha, padded, layout, point);
@@ -116,10 +138,11 @@
                     // SRHD and Helmholtz use the uniform component limiter.
                     clearLimiterSums(alpha);
                     for (int dim = 0; dim < kDimensionCount; ++dim) {
-                        size_t const stride = layout.strides()[dim];
                         forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
-                            limitDirection<V>(alpha, padded, dim, interior.flatten(point),
-                                layout.flatten(point), stride);
+                            size_t const center = layout.rows.flatten(point);
+                            limitDirection<V>(alpha, dim, interior.flatten(point),
+                                {padded, layout.neighbor(point, center, dim, -1), true},
+                                {padded, layout.neighbor(point, center, dim, 1), true});
                         });
                     }
                 }
@@ -162,26 +185,25 @@
     // Gryngarten, Smith & Menon (2012), Appendix A, Eqs. (54)-(55).
     // https://msp.org/camcos/2012/7-2/camcos-v7-n2-p01-s.pdf#page=40
     template <typename V>
-    void limitHydro(auto& corrections, Subgrid const& neighbors, CellBox const& layout,
+    void limitHydro(auto& corrections, Subgrid const& neighbors, auto const& layout,
         typename CellBox::Point const& point) const {
         using std::abs;
         using std::copysign;
         using std::max;
         using std::experimental::where;
         auto const i = interior.flatten(point);
-        auto const center = layout.flatten(point);
         typename CellBox::Extents left, right;
-        for (int d = 0; d < kDimensionCount; ++d) {
-            auto const stride = layout.strides()[d];
-            left[d] = center - stride;
-            right[d] = center + stride;
-            if constexpr (interiorWidth > 0) {
-                if (point[d] == 0) {
-                    left[d] += kInteriorWidth * stride;
-                }
-                if (point[d] == kInteriorWidth - 1) {
-                    right[d] -= kInteriorWidth * stride;
-                }
+        if constexpr (interiorWidth > 0) {
+            for (int d = 0; d < kDimensionCount; ++d) {
+                auto const stride = interior.strides()[d];
+                left[d] = i + (point[d] == 0 ? kInteriorWidth - 1 : -1) * stride;
+                right[d] = i + (point[d] == kInteriorWidth - 1 ? 1 - kInteriorWidth : 1) * stride;
+            }
+        } else {
+            auto const center = layout.rows.flatten(point);
+            for (int d = 0; d < kDimensionCount; ++d) {
+                left[d] = layout.neighbor(point, center, d, -1);
+                right[d] = layout.neighbor(point, center, d, 1);
             }
         }
         State<V> mean;
@@ -341,20 +363,25 @@
         });
     }
 
-    void applySums(auto& alpha, Moments *budget = nullptr, bool collectWeights = true) {
+    void applySums(auto& alpha, Moments *budget = nullptr, bool collectWeights = true,
+        Subgrid *restart = nullptr) {
+        auto &target = restart ? *restart : np1State_;
         if constexpr (kModeVolume > 1) {
             Moments removed;
+            bool const reconstructed = getOptions().hydro.weno();
+            if (reconstructed)
+                budget = nullptr;
             forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
                 size_t const i = interior.flatten(point);
                 Modes<V> modes;
                 State<V> mean;
                 for (int field = 0; field < kFieldCount; ++field) {
-                    modes[field] = cell_simd::load<V>(np1State_[field], i);
+                    modes[field] = cell_simd::load<V>(target[field], i);
                     mean[field] = modes[field][0];
                     for (int mode = 1; mode < kModeVolume; ++mode) {
                         auto const change = cell_simd::load<V>(alpha[field][mode], i);
                         if constexpr (useMomentLimiter) {
-                            modes[field][mode] += change;
+                            modes[field][mode] = reconstructed ? change : modes[field][mode] + change;
                         } else {
                             modes[field][mode] = change;
                         }
@@ -378,7 +405,7 @@
                     if constexpr (kConserveMoments) {
                         if (budget) {
                             removed.accumulateLoss([&](int f, int m) {
-                                return cell_simd::load<V>(np1State_[f][m], i) - theta * modes[f][m];
+                                return cell_simd::load<V>(target[f][m], i) - theta * modes[f][m];
                             });
                             if (collectWeights) {
                                 auto const scaled = [&](int f) {
@@ -392,7 +419,7 @@
                 }
                 for (int field = 0; field < kFieldCount; ++field) {
                     for (int mode = 1; mode < kModeVolume; ++mode) {
-                        cell_simd::store(np1State_[field][mode], i, modes[field][mode] * theta);
+                        cell_simd::store(target[field][mode], i, modes[field][mode] * theta);
                     }
                 }
             });
@@ -403,15 +430,78 @@
             }
             if constexpr (kMHD) {
                 if (ct_) {
-                    ct_.limit(np1State_);
+                    if (!reconstructed)
+                        ct_.limit(target);
                 }
             }
         }
     }
 
+    struct LimiterSource {
+        Subgrid const &values;
+        size_t index;
+        bool compact = false;    // Only derivative modes, packed along the current axis.
+    };
+
+    // Local and wrapped neighbors already live in np1State_. A physical
+    // boundary supplies one face of lower modes without copying the volume.
+    void limitUniformDirection(Subgrid &alpha, int dim) const requires(interiorWidth > 0) {
+        size_t const stride = interior.strides()[dim];
+        size_t const wrap = (kInteriorWidth - 1) * stride;
+        auto const sweep = [&](CellBox const &cells, Subgrid const *lo = nullptr,
+                               Subgrid const *hi = nullptr) {
+            forEachSimd<Type>(cells, [&]<typename V>(auto const &point) {
+                size_t const i = interior.flatten(point);
+                auto const source = [&](Subgrid const *face, size_t j) -> LimiterSource {
+                    if constexpr (kPhysical) {
+                        if (face) return {*face, size_t(cells.flatten(point)), true};
+                    }
+                    return {np1State_, j};
+                };
+                limitDirection<V>(alpha, dim, i,
+                    source(lo, point[dim] == 0 ? i + wrap : i - stride),
+                    source(hi, point[dim] == kInteriorWidth - 1 ? i - wrap : i + stride));
+            });
+        };
+
+        // Isolate endpoints so no shifted SIMD load straddles the last-axis seam.
+        // Slower periodic axes can use a single sweep for all rows.
+        bool const physical = domain.physical(dim);
+        if (!physical && dim != kLast) {
+            sweep(interior);
+            return;
+        }
+        if constexpr (kInteriorWidth > 2) {
+            sweep(interior.shrink(dim, {1, 1}));
+        }
+        if constexpr (kPhysical) {
+            if (physical) {
+                auto const edge = [&](int side) {
+                    return boundaryHandle<true>(FaceType(dim, side))(kLowerModes).get();
+                };
+                if constexpr (kInteriorWidth == 1) {
+                    auto const lower = edge(-1);
+                    auto const upper = edge(1);
+                    sweep(interior, &lower, &upper);
+                } else {
+                    for (int side : {-1, 1}) {
+                        auto const face = edge(side);
+                        sweep(interior.slice(dim, side < 0 ? 0 : kInteriorWidth - 1),
+                            side < 0 ? &face : nullptr, side > 0 ? &face : nullptr);
+                    }
+                }
+                return;
+            }
+        }
+        sweep(interior.slice(dim, 0));
+        if constexpr (kInteriorWidth > 1) {
+            sweep(interior.slice(dim, kInteriorWidth - 1));
+        }
+    }
+
     template <typename V>
-    void limitDirection(Subgrid& alpha, Subgrid const& padded, int dim, size_t i, size_t center,
-        size_t stride) const {
+    void limitDirection(Subgrid &alpha, int dim, size_t i, LimiterSource left,
+        LimiterSource right) const {
         using std::experimental::where;
         auto const system = [&] {
             if constexpr (kComponentBasis) {
@@ -426,12 +516,14 @@
         }();
         for (int low = 0; low < kLowerModes; ++low) {
             auto const [high, factor] = ModeTable::pairs[dim][low];
+            int const mode = ModeTable::lowIndex(dim, low);
+            int const l = left.compact ? low : mode;
+            int const r = right.compact ? low : mode;
             State<V> slope, original;
             for (int field = 0; field < kFieldCount; ++field) {
-                auto const& values = padded[field][low];
-                auto const mid = cell_simd::load<V>(values, center);
-                slope[field] = minmod(cell_simd::load<V>(values, center + stride) - mid,
-                    mid - cell_simd::load<V>(values, center - stride));
+                auto const mid = cell_simd::load<V>(np1State_[field][mode], i);
+                slope[field] = minmod(cell_simd::load<V>(right.values[field][r], right.index) - mid,
+                    mid - cell_simd::load<V>(left.values[field][l], left.index));
                 original[field] = cell_simd::load<V>(np1State_[field][high], i);
             }
             auto const bounds = system.con2char(slope);

@@ -94,13 +94,19 @@ public:
         return {momentum, momentum, momentum, volume, static_cast<double>(fifth), volume};
     }
 
+    // Preserve x, y, z accumulation order for both frame transforms and
+    // Silo momentum output. Keep the antisymmetric products separate.
+    static double component(Vector const &row, double x, double y, double z) {
+        return std::fma(row[2], z, std::fma(row[1], y, row[0] * x));
+    }
+
     Vector toInertialVector(Vector const& v) const {
         if (identity_) {
             return v;
         }
         Vector result;
         for (int d = 0; d < 3; ++d) {
-            result[d] = rows_[d][0] * v[0] + rows_[d][1] * v[1] + rows_[d][2] * v[2];
+            result[d] = component(rows_[d], v[0], v[1], v[2]);
         }
         return result;
     }
@@ -111,7 +117,7 @@ public:
         }
         Vector result;
         for (int d = 0; d < 3; ++d) {
-            result[d] = rows_[0][d] * v[0] + rows_[1][d] * v[1] + rows_[2][d] * v[2];
+            result[d] = component({rows_[0][d], rows_[1][d], rows_[2][d]}, v[0], v[1], v[2]);
         }
         return result;
     }

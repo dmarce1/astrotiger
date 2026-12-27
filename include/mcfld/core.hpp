@@ -21,6 +21,9 @@ namespace mcfld {
 enum class Boundary { periodic, reflecting, outflow };
 enum class RadiationMode { hybrid, imc, diffusion };
 
+class Distribution;
+struct RadiationClock;
+
 struct Config {
     int nx = 16, ny = 8, nz = 8;
     Length length = make<Length>(100.0);
@@ -49,6 +52,8 @@ struct Config {
     RadiationMode mode = RadiationMode::hybrid;
     bool cuda = false;
     int amrLevels = 0;
+    bool subcycle = false;
+    std::shared_ptr<Distribution> distribution;
     double amrThreshold = 0.08;
     size_t maxCells = 524288;
     bool subcellInterface = false;    // Reconstruct planar diffusion/MC regions inside cells.
@@ -168,6 +173,9 @@ struct Diagnostics {
     double linearResidual = 0.0;
     int couplingIterations = 0;
     int radiationSubsteps = 0;
+    size_t hydroLeafSteps = 0;
+    size_t diffusionLeafSteps = 0;
+    size_t migrations = 0;
     int radiationRetries = 0;
     size_t stiffRadiationSteps = 0;    // Accepted L-stable retries of stiff centered relaxation.
 };
@@ -228,8 +236,9 @@ private:
     void diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
         std::vector<EnergyDensity> const& emission,
         std::vector<EnergyDensity> const& incomingMoment, Diagnostics& diagnostics,
-        double implicitness);
-    void attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, double implicitness);
+        double implicitness, RadiationClock clock);
+    void attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, double implicitness,
+        RadiationClock clock);
 };
 
 // Symmetric composition of SSP RK2 hydro and centered, coupled radiation.

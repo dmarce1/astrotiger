@@ -6,23 +6,25 @@
 // Continue its floating-point sum in the original order on the owner.
 template <int D, int N>
 size_t MHD<D, N>::termStride(bool waiting) const {
-    size_t const fluid = (ct_ ? F - D - 1 : F) * M;
-    return (waiting ? 2 : 1) * fluid + (ct_ ? std::tuple_size_v<Potential> : 0);
+    size_t const fields = ct_ ? F - D - 1 : F;
+    return fields * (M + (waiting ? evolvedModes() : 0)) +
+        (ct_ ? std::tuple_size_v<Potential> : 0);
 }
 
 template <int D, int N>
 void MHD<D, N>::packTerms(size_t p, std::vector<double> &out, bool result, int tick) const {
-    auto const append = [&](Fields const &fields) {
+    auto const append = [&](Fields const &fields, int modes) {
         for (int f = 0; f < F; ++f) {
             if (!staggered(f)) {
-                for (auto const &mode : fields[f]) {
+                for (int m = 0; m < modes; ++m) {
+                    auto const &mode = fields[f][m];
                     out.insert(out.end(), std::begin(mode), std::end(mode));
                 }
             }
         }
     };
     bool const waiting = tick >= 0 && tick % ticks(p) != 0;
-    append(result ? rhs_[p] : u_[p]);
+    append(result ? rhs_[p] : u_[p], result ? evolvedModes() : M);
     if (ct_) {
         auto const &patch = result ? emf_[p] : (waiting ? predictorA_[p] : a_[p]);
         for (auto const &cell : patch) {
@@ -30,7 +32,7 @@ void MHD<D, N>::packTerms(size_t p, std::vector<double> &out, bool result, int t
         }
     }
     if (!result && waiting) {
-        append(rhs_[p]);
+        append(rhs_[p], evolvedModes());
     }
 }
 
@@ -45,10 +47,11 @@ void MHD<D, N>::unpackTerms(size_t p, std::span<double const> &in, bool result, 
         in = in.subspan(row.size());
     };
     bool const waiting = tick >= 0 && tick % ticks(p) != 0;
-    auto const fluid = [&](Fields &fields, bool load) {
+    auto const fluid = [&](Fields &fields, int modes, bool load) {
         for (int f = 0; f < F; ++f) {
             if (!staggered(f)) {
-                for (auto &row : fields[f]) {
+                for (int m = 0; m < modes; ++m) {
+                    auto &row = fields[f][m];
                     if (row.size() != n) {
                         row.resize(n);
                     }
@@ -59,7 +62,7 @@ void MHD<D, N>::unpackTerms(size_t p, std::span<double const> &in, bool result, 
             }
         }
     };
-    fluid(result ? rhs_[p] : u_[p], true);
+    fluid(result ? rhs_[p] : u_[p], result ? evolvedModes() : M, true);
     if (ct_) {
         auto &patch = result ? emf_[p] : a_[p];
         patch.resize(n);
@@ -71,7 +74,7 @@ void MHD<D, N>::unpackTerms(size_t p, std::span<double const> &in, bool result, 
         }
     }
     if (!result) {
-        fluid(rhs_[p], waiting);
+        fluid(rhs_[p], evolvedModes(), waiting);
     }
 }
 
@@ -150,7 +153,8 @@ std::vector<double> MHD<D, N>::remoteTerms(distributed::MagneticJob job) {
 template <int D, int N>
 void MHD<D, N>::interiorTerms(int p, int tick, double fineDt, bool remote) {
     bool const ader = tick >= 0;
-    bool const start = !ader || tick % ticks(p) == 0;
+    int const period = ader ? ticks(p) : 1;
+    bool const start = !ader || tick % period == 0;
     int const n = region(p).box.volume();
     if (start) {
         for (auto &field : rhs_[p]) {
@@ -165,13 +169,14 @@ void MHD<D, N>::interiorTerms(int p, int tick, double fineDt, bool remote) {
     if (ader) {
         if (start || remote) {
             prediction_[p].resize(n);
-            if (!remote && ct_ && ticks(p) > 1) {
+            if (!remote && ct_ && period > 1) {
                 predictorA_[p] = a_[p];
             }
         }
+        double const dt = start || remote ? period * fineDt : 0.;
         for (int c = 0; c < n; ++c) {
             if (start || remote) {
-                predict({p, c}, ticks(p) * fineDt);
+                predict({p, c}, dt);
             }
             volume<true>({p, c}, false, tick);
         }
@@ -247,13 +252,15 @@ void MHD<D, N>::patchTerms(int first, int last, int tick, double fineDt) {
                 // mortars and slope limiter, keeping them off the wire.
                 auto const &box = region(p).box;
                 prediction_[p].resize(box.volume());
-                if (ct_ && ticks(p) > 1) {
+                int const period = ticks(p);
+                double const dt = period * fineDt;
+                if (ct_ && period > 1) {
                     predictorA_[p] = a_[p];
                 }
                 forEach(box, [&](Point const &x) {
                     for (int d = 0; d < D; ++d) {
                         if (x[d] == box.lowerBound(d) || x[d] + 1 == box.upperBound(d)) {
-                            predict({p, int(box.flatten(x))}, ticks(p) * fineDt);
+                            predict({p, int(box.flatten(x))}, dt);
                             break;
                         }
                     }

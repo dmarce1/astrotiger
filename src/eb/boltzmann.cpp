@@ -225,19 +225,20 @@ namespace eb_detail {
             // equations 51 and 65 give F_L'=eps F_(L-1)-(L+1)/(tau Hc)F_L, plus photon opacity.
             for (int species = 0; species < species_; ++species) {
                 double const opacity = species < 2 ? bg.opacity : 0.0;
+                double const baseDiagonal = std::fma(weight, opacity, 1.0);
                 for (int ell = options_.maxMultipole; ell >= 3; --ell) {
                     std::size_t const index = tailIndex(species, ell);
                     bool const last = ell == options_.maxMultipole;
                     double const lower =
                         -weight * bg.eps * (last ? 1.0 : double(ell) / (2 * ell + 1));
                     double const upper = weight * bg.eps * (ell + 1) / (2 * ell + 1);
-                    double diagonal = 1.0 + weight * opacity;
+                    double diagonal = baseDiagonal;
                     double value = result.values[index];
                     if (last) {
                         diagonal += weight * (ell + 1) / (result.tau * bg.expansion);
                     } else {
-                        diagonal += upper * recurrence[index + 1 - CoreSize];
-                        value -= upper * result.values[index + 1];
+                        diagonal = std::fma(upper, recurrence[index + 1 - CoreSize], diagonal);
+                        value = std::fma(-upper, result.values[index + 1], value);
                     }
                     recurrence[index - CoreSize] = -lower / diagonal;
                     result.values[index] = value / diagonal;
@@ -245,8 +246,9 @@ namespace eb_detail {
                 int const quadrupole = kQuadrupoles[species];
                 std::size_t const firstTail = tailIndex(species, 3);
                 double const upper = weight * 3.0 * bg.eps / 5.0;
-                matrix[quadrupole][quadrupole] += upper * recurrence[firstTail - CoreSize];
-                coreRhs[quadrupole] -= upper * result.values[firstTail];
+                auto& diagonal = matrix[quadrupole][quadrupole];
+                diagonal = std::fma(upper, recurrence[firstTail - CoreSize], diagonal);
+                coreRhs[quadrupole] = std::fma(-upper, result.values[firstTail], coreRhs[quadrupole]);
             }
 
             if (!solvePivoted(matrix, coreRhs, 0.0)) {
@@ -257,7 +259,8 @@ namespace eb_detail {
                 double previous = result.values[kQuadrupoles[species]];
                 for (int ell = 3; ell <= options_.maxMultipole; ++ell) {
                     std::size_t const index = tailIndex(species, ell);
-                    result.values[index] += recurrence[index - CoreSize] * previous;
+                    result.values[index] =
+                        std::fma(recurrence[index - CoreSize], previous, result.values[index]);
                     previous = result.values[index];
                 }
             }
@@ -282,15 +285,15 @@ namespace eb_detail {
             // needs the difference between its implicit solution and that RHS.
             for (std::size_t i = 0; i < start.values.size(); ++i) {
                 result.values[i] =
-                    start.values[i] + a21 / gamma * (first.values[i] - start.values[i]);
+                    std::fma(a21 / gamma, first.values[i] - start.values[i], start.values[i]);
             }
             result.tau = start.tau + a21 * stepSize / firstBg.expansion;
             second = result;
             implicitStage(second, secondBg, gamma * stepSize);
             for (std::size_t i = 0; i < start.values.size(); ++i) {
                 result.values[i] = start.values[i] +
-                    (a31 / gamma * (first.values[i] - start.values[i]) +
-                        a32 / gamma * (second.values[i] - result.values[i]));
+                    std::fma(a32 / gamma, second.values[i] - result.values[i],
+                        a31 / gamma * (first.values[i] - start.values[i]));
             }
             result.tau =
                 start.tau + stepSize * (a31 / firstBg.expansion + a32 / secondBg.expansion);

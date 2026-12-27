@@ -21,4 +21,8 @@ struct CgResult {
 CgResult solveDiffusionCuda(DiffusionMatrix const& rows, std::vector<double> const& diagonal,
     std::vector<double>& values, double target, int maxIterations);
 
+CgResult solveDiffusionHpx(DiffusionMatrix const& rows, std::vector<double> const& diagonal,
+    std::vector<double>& values, double target, int maxIterations,
+    std::vector<unsigned> const& owners, unsigned sites);
+
 }    // namespace mcfld

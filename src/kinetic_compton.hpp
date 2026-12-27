@@ -19,7 +19,7 @@ inline double shellOpacity(double gamma, double photon) {
     double const p = std::sqrt((gamma - 1) * (gamma + 1));
     double total = 0;
     kn::integrate<12>(-1., 1., [&](double mu, double wm) {
-        double const d = gamma - p * mu, x = photon * d;
+        double const d = std::fma(-p, mu, gamma), x = photon * d;
         double const flux = .5 * wm * d / gamma;
         kn::integrate<12>(0., std::log1p(2 * x), [&](double u, double w) {
             double const shift = std::expm1(u), r = 1 / (1 + shift);
@@ -56,7 +56,7 @@ inline void kick(double* row, std::span<double const> gammas, std::size_t k, dou
 // the same directional samples for both, without Maxwellian reciprocity.
 inline void cool(auto& cache, auto const& bands, auto const& work, std::span<Ray const> rays,
     auto const& moments, Vector const& beta, bool slab, double rest, double chi, double b,
-    std::span<double const> gammas) {
+    std::span<double const> gammas, bool lab = false) {
     if (chi == 0 || gammas.empty()) {
         return;
     }
@@ -65,7 +65,11 @@ inline void cool(auto& cache, auto const& bands, auto const& work, std::span<Ray
     auto const block = n * n, kicks = n * free;
     // Each slab endpoint holds at most as many doubles as one 16-group
     // thermal table. Stream one direction pair for 3D or wider grids.
-    bool const tabulate = slab && n <= 16 && free <= 64 &&
+    // Transport bins and recoil now live in the lab. The moving gas
+    // changes the lab quadrature even for a fixed shell, so never reuse
+    // the two comoving rapidity tables across different lab grids.
+    bool const moving = lab && dot(beta, beta) > 0;
+    bool const tabulate = !moving && slab && n <= 16 && free <= 64 &&
         m * free * (m * block + kicks) <= 65536;
 
     auto const apply = [&](double* data, auto const& grid, bool fill, double weight) {
@@ -95,7 +99,11 @@ inline void cool(auto& cache, auto const& bands, auto const& work, std::span<Ray
                         auto const recoil = [&](std::size_t g, double delta, double rate) {
                             kick(lepton + g * free, gammas, k, delta, rate);
                         };
-                        scatter(photon, bands, grid[i], grid[j], std::span(shell.data(), count),
+                        auto const ray = [&](std::size_t t) {
+                            auto const& r = grid[t];
+                            return moving ? Ray{r.lab, r.lab, r.weight, 1.} : r;
+                        };
+                        scatter(photon, bands, ray(i), ray(j), std::span(shell.data(), count),
                             rest, chi, slab, recoil);
                     }
                     if (scale == 0) {

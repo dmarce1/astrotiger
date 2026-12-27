@@ -202,7 +202,9 @@ std::vector<Particle> lattice(Grid grid, double length, bool closePack, double m
         p.momentum[d] = a2H * f2 * psi;
     });
     fill(modes, true);
-    gradient([&](Particle& p, int d, double psi) { p.momentum[d] += a2H * psi; });
+    gradient([&](Particle& p, int d, double psi) {
+        p.momentum[d] = std::fma(a2H, psi, p.momentum[d]);
+    });
     grid.prepare([&] { validate(particles, length); }, "Invalid distributed 2LPT particle");
     return particles;
 }

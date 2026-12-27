@@ -539,6 +539,9 @@ TEST(MixedFrame, DiluteBlackbodyStaysInEquilibrium) {
 
 TEST(MixedFrame, ThermalRootBoundsSurviveExtremeRatios) {
     std::feclearexcept(FE_ALL_EXCEPT);
+    // 1 + 2^-53 rounds to 1, but the root of x + 2^-53 x^4 = 1
+    // rounds to the double immediately below 1.
+    EXPECT_EQ(radiation::thermalRoot(1., 0x1p-53), std::nextafter(1., 0.));
     EXPECT_NEAR(radiation::thermalRoot(1.e200, 1.e-200) / 1.e100, 1., 1.e-13);
     EXPECT_EQ(radiation::thermalRoot(1.e-200, 1.e200), 1.e-200);
     EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);

@@ -26,6 +26,7 @@
 #endif
 #include "dg/dg_transforms.hpp"
 #include "runge_kutta.hpp"
+#include "weno_mhd.hpp"
 
 namespace amr {
 namespace {
@@ -450,6 +451,7 @@ void MHD<D, N>::restore(Layout const &layout, std::span<Fields> fields, bool,
     Position const &background, Potentials potentials) {
     MHD restored(width_, levels_, mode_, blockSize_);
     restored.ct_ = ct_;
+    restored.weno_ = weno_;
     restored.limited_ = limited_;
     restored.background_ = background;
     restored.configure(layout);
@@ -539,8 +541,13 @@ bool MHD<D, N>::regrid(Layout const &layout) {
             [](auto const &a, auto const &b) { return a.level == b.level && a.box == b.box; })) {
         return false;
     }
+    // Prolong only freshly reconstructed polynomials. Callers may have
+    // modified the public state since the last step or checkpoint.
+    if (weno_)
+        checkNodes();
     MHD target(width_, levels_, mode_, blockSize_);
     target.ct_ = ct_;
+    target.weno_ = weno_;
     target.limited_ = limited_;
     target.background_ = background_;
     target.configure(layout);

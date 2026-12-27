@@ -15,6 +15,7 @@
 #include "amr_parallel.hpp"
 #include "amr_potential.hpp"
 #include "mhd_state.hpp"
+#include "options.hpp"
 
 namespace amr {
 
@@ -119,7 +120,7 @@ private:
         Modes u{};
         Potential a{};
     };
-    // Only cells incident on a level transition need dense output.
+    // A shared CT trace follows the fine clock at a level transition.
     struct Shared {
         Cell cell;
         int index;
@@ -127,6 +128,8 @@ private:
     };
     struct Band {
         std::vector<Cell> coarse, fine;
+        // WENO appends stencil means after the CT trace cells.
+        size_t coarseTraces = 0, fineTraces = 0;
         // N-1 stage increments and the provisional endpoint. Store
         // only evolved variables and omit the derived CT projections.
         std::array<std::vector<double>, N> dense;
@@ -146,7 +149,10 @@ private:
     int width_, levels_;
     LayoutMode mode_;
     int blockSize_;
-    bool ct_, limited_ = false;
+    bool ct_, limited_ = false, weno_ = getOptions().hydro.weno();
+    int evolvedModes() const {
+        return weno_ ? 1 : M;
+    }
     double ch_ = 0;
     Position background_{};
     Layout layout_;
@@ -229,6 +235,7 @@ private:
     bool residentStep(Workspace &work, double dt);
     bool deviceTerms(Workspace &work, int first, int last, Position *speed);
     void prepareSubcycling();
+    void extendWenoBands(Subcycling &work) const;
     void derivatives(Workspace &work, int first, int last, double dt, int stage);
     void update(int first, int last, double dt, double weight);
     void finishStage(int level, int tick = 0);
@@ -238,15 +245,18 @@ private:
     void reflux(int level);
     enum class Prediction { euler, midpoint, restore };
     void provisional(int level, Prediction operation);
-    template <typename Visit>
-    void boundaryDofs(std::vector<Cell> const &cells, Visit const &visit) {
+    template <bool coarse, typename Visit>
+    void boundaryDofs(Band const &band, Visit const &visit) {
+        auto const &cells = coarse ? band.coarse : band.fine;
+        size_t const traces = coarse ? band.coarseTraces : band.fineTraces;
         size_t i = 0;
-        for (auto const &[p, c] : cells) {
+        for (size_t j = 0; j < cells.size(); ++j) {
+            auto const [p, c] = cells[j];
             for (int f = 0; f < F; ++f)
                 if (!staggered(f))
-                    for (int m = 0; m < M; ++m)
+                    for (int m = 0; m < evolvedModes(); ++m)
                         visit(i++, u_[p][f][m][c], saved_[p][f][m][c], rhs_[p][f][m][c]);
-            if (ct_)
+            if (ct_ && j < traces)
                 for (size_t m = 0; m < a_[p][c].size(); ++m)
                     visit(i++, a_[p][c][m], savedA_[p][c][m], emf_[p][c][m]);
         }
@@ -256,7 +266,8 @@ private:
     void limit(int level = -1, int tick = 0);
     template <typename Visit>
     void visitFluxNodes(int level, Visit const &visit, bool tracesOnly = false) const;
-    void checkNodes(int level = -1);
+    void reconstruct(int level, int tick);
+    void checkNodes(int level = -1, int tick = 0);
     double timeStep(Workspace &work);
     void stage(Workspace &work, double dt, double weight);
     template <typename Visit>

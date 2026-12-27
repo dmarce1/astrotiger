@@ -10,13 +10,23 @@ void MHD<D, N>::volume(Cell c, bool edgeOnly, int tick) {
     int const span = ader && !ct_ ? ticks(c.patch) : 1;
     double const s0 = ader ? fraction(c.patch, tick, span, 0) : 0;
     double const s1 = ader ? fraction(c.patch, tick, span, 1) : 0;
+    // FV needs only the GLM damping source or the CT electric field.
+    // The predictor still evolves the full local polynomial.
+    if (weno_ && !ct_) {
+        double psi = u_[c.patch][State::kPsi][0][c.index];
+        if constexpr (ader)
+            psi += 0.5 * (increment(c, State::kPsi, 0, s0) + increment(c, State::kPsi, 0, s1));
+        rhs_[c.patch][State::kPsi][0][c.index] -= span * State::kDamping * ch_ / h(c.patch) * psi;
+        return;
+    }
     auto const values = nodes(c, s0);
     Nodes other;
     if constexpr (ader) {
         other = nodes(c, s1);
     }
     auto &r = rhs_[c.patch];
-    double const scale = (2 * span) / h(c.patch);
+    double const dx = h(c.patch);
+    double const scale = (2 * span) / dx;
     using Table = DgModeTable<double, D, N, Degree::total>;
     using Rule = dg_detail::QuadratureMatrices<N, Q, lobatto>;
     for (int i = 0; i < D; ++i) {
@@ -52,7 +62,7 @@ void MHD<D, N>::volume(Cell c, bool edgeOnly, int tick) {
                     simd_detail::storeNode(flux, q, u.flux(i, ch_));
                 }
             });
-            for (int f = 0; f < F; ++f)
+            for (int f = 0; !weno_ && f < F; ++f)
                 if (!staggered(f)) {
                     auto const v = dgAnalyzeDerivative<double, D, N, lobatto>(i, flux[f]);
                     for (int m = 0; m < int(v.size()); ++m)
@@ -89,6 +99,7 @@ void MHD<D, N>::volume(Cell c, bool edgeOnly, int tick) {
         }
     }
     if (!ct_) {
+        double const damping = span * State::kDamping * ch_ / dx;
         for (int m = 0; m < M; ++m) {
             double psi = u_[c.patch][State::kPsi][m][c.index];
             if constexpr (ader) {
@@ -96,7 +107,7 @@ void MHD<D, N>::volume(Cell c, bool edgeOnly, int tick) {
                     psi += 0.5 * (increment(c, State::kPsi, m, s0) + increment(c, State::kPsi, m, s1));
                 }
             }
-            r[State::kPsi][m][c.index] -= span * State::kDamping * ch_ / h(c.patch) * psi;
+            r[State::kPsi][m][c.index] -= damping * psi;
         }
     }
 }
@@ -129,7 +140,7 @@ void MHD<D, N>::interface(Interface const &f, Register *reg, double weight,
     int const delta = region(f.right.patch).level - region(f.left.patch).level;
     int const span = ader && !ct_ ? std::min(ticks(f.left.patch), ticks(f.right.patch)) : 1;
     if constexpr (ader) {
-        if (tick % span) {
+        if (tick & (span - 1)) {
             return;
         }
     }
@@ -187,18 +198,36 @@ void MHD<D, N>::applyFlux(Interface const &f, Face const &flux, Register *reg, d
     bool leftActive, bool rightActive, int span) {
     int const i = f.axis;
     int const delta = region(f.right.patch).level - region(f.left.patch).level;
-    // The same mortar solve supplies both conservative lifts.
+    // The same mortar solve supplies both conservative lifts. The
+    // normalization is constant across the fields on each side.
+    double const leftScale = leftActive ? -2 * span / h(f.left.patch) : 0.;
+    double const rightScale = rightActive ? 2 * span / h(f.right.patch) : 0.;
     if (leftActive || rightActive)
         for (int n = 0; n < F; ++n)
             if (!staggered(n)) {
                 auto const modal = dgAnalyze<double, D - 1, N, lobatto>(flux[n]);
+                if (weno_) {
+                    // One face integral, scaled by the receiving cell's
+                    // volume. A mortar covers 1/2^(D-1) of a coarse face.
+                    double const amount = span * modal[0];
+                    constexpr double area = 1. / (1 << (D - 1));
+                    if (reg)
+                        (*reg)[n][0] += weight * modal[0];
+                    if (leftActive)
+                        rhs_[f.left.patch][n][0][f.left.index] -=
+                            amount * (delta > 0 ? area : 1.) / h(f.left.patch);
+                    if (rightActive)
+                        rhs_[f.right.patch][n][0][f.right.index] +=
+                            amount * (delta < 0 ? area : 1.) / h(f.right.patch);
+                    continue;
+                }
                 if (reg)
                     for (size_t m = 0; m < modal.size(); ++m)
                         (*reg)[n][m] += weight * modal[m];
                 auto const apply = [&](Cell c, int sign, bool coarse) {
                     auto const a = coarse ? restrictChild<D - 1, N>(modal, f.half) : modal;
                     auto const lift = dgLift<double, D, N>(dg::toFace(i, sign), a);
-                    double const scale = -2 * sign * span / h(c.patch);
+                    double const scale = sign > 0 ? leftScale : rightScale;
                     for (int m = 0; m < M; ++m)
                         rhs_[c.patch][n][m][c.index] += scale * lift[m];
                 };
