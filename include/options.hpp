@@ -112,6 +112,10 @@ struct Options {
         MhdCleaning mhdCleaning = MhdCleaning::ct;
         int species = 0;
         chemistry::Composition composition;
+        bool fixedPlasma = false;    // Explicit abar/zbar keep labelled tracers passive.
+        bool localPlasma() const {
+            return eos == "helmholtz" && !composition.empty() && !fixedPlasma && sahaMixture.empty();
+        }
         struct DualEnergy {
             double pressureSwitch = 0.001;
             double updateSwitch = 0.1;
@@ -126,6 +130,10 @@ struct Options {
         std::string redistribution = "doppler";
         radiation::Compton compton = radiation::Compton::none;
         bool pairs = false;
+        bool positronium = false;
+        double paraFraction = 0, orthoFraction = 0;    // Bound atoms per net electron.
+        bool nonthermalCompton = false;
+        bool inverseThreePhoton = false;
         bool threePhoton = false;
         double threePhotonCutoff = .01;    // Minimum photon energy in units of COM beam energy.
         std::string pairGammas;    // Fluid-frame lepton Lorentz factors.
@@ -176,11 +184,13 @@ struct Options {
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;
         ar & hydro.valenciaLimiter & hydro.shockThreshold & hydro.atmosphereDensity;
         ar & hydro.atmospherePressure & hydro.atmosphereCutoff & hydro.maxMagnetization;
-        ar & hydro.composition;
+        ar & hydro.composition & hydro.fixedPlasma;
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
         ar & radiation.redistribution & radiation.compton & radiation.gasTemperature
            & radiation.gasBeta & radiation.pairs & radiation.pairFraction;
+        ar & radiation.positronium & radiation.paraFraction & radiation.orthoFraction
+           & radiation.nonthermalCompton & radiation.inverseThreePhoton;
         ar & radiation.threePhoton & radiation.threePhotonCutoff
            & radiation.pairGammas & radiation.pairWeights;
         ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;

@@ -15,6 +15,7 @@
 #include "euler_state.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
+#include "m4_transport.hpp"
 #include "options.hpp"
 #include "problems.hpp"
 #include "thermal_root.hpp"
@@ -40,8 +41,16 @@ Gas fluid(State const& s) {
 
 template <class U>
 U moments(State const& s) {
-    U u;
-    std::copy_n(s.radiation.begin(), u.size(), u.begin());
+    U u{};
+    if constexpr (std::is_same_v<U, M4>) {
+        // The only M4 material setup is the sphere turning on in vacuum.
+        // The common initial state only stores moments through degree three.
+        if (s.radiation != decltype(s.radiation){}) {
+            throw std::logic_error("M4 material initialization requires vacuum");
+        }
+    } else {
+        std::copy_n(s.radiation.begin(), u.size(), u.begin());
+    }
     return u;
 }
 
@@ -96,6 +105,8 @@ void exchange(U& u, Gas& g, Setup const& p, Opacities opacity, double dt, double
         u = {v[3], v[0], v[1], v[2]};
     } else if constexpr (std::is_same_v<U, M2>) {
         radiation::solveImplicitM2(u, gas, g[3], p.mu, opacity, p.gamma, dt, &g[5], ratio, !p.radial);
+    } else if constexpr (std::is_same_v<U, M4>) {
+        radiation::solveImplicitM4(u, gas, g[3], p.mu, opacity, p.gamma, dt, &g[5], ratio, !p.radial);
     } else {
         radiation::solveImplicitM3(u, gas, g[3], p.mu, opacity, p.gamma, dt, &g[5], ratio, !p.radial);
     }
@@ -134,15 +145,19 @@ void finish(Run const& run, Box const& box, std::vector<U> const& u, long long s
     long double initial, long double net, double ratio, Point origin, Setup const* setup = nullptr,
     std::vector<Gas> const& gas = {}) {
     std::ofstream out;
-    if (run.output) {
+    bool const fullOutput = run.output && !run.movieSlice;
+    if (fullOutput) {
         out.exceptions(std::ios::badbit | std::ios::failbit);
         out.open(std::string(run.name) + ".csv");
         out << "x,y,z,E,Hx,Hy,Hz";
         if constexpr (!std::is_same_v<U, M1>) {
             out << ",Pxx,Pxy,Pxz,Pyy,Pyz";
         }
-        if constexpr (std::is_same_v<U, M3>) {
+        if constexpr (std::is_same_v<U, M3> || std::is_same_v<U, M4>) {
             out << ",Qxxx,Qxxy,Qxxz,Qxyy,Qxyz,Qyyy,Qyyz";
+        }
+        if constexpr (std::is_same_v<U, M4>) {
+            out << ",Rxxxx,Rxxxy,Rxxxz,Rxxyy,Rxxyz,Rxyyy,Rxyyz,Ryyyy,Ryyyz";
         }
         if (setup) {
             out << ",rho,vx,vy,vz,gas_energy";
@@ -164,7 +179,7 @@ void finish(Run const& run, Box const& box, std::vector<U> const& u, long long s
         if (i >= box.stride[2]) {
             jump = std::max(jump, std::abs(a[0] - u[i - box.stride[2]][0]));
         }
-        if (run.output) {
+        if (fullOutput) {
             auto const pos = box.index(i);
             for (int d = 0; d < 3; ++d) {
                 out << (origin[d] + box.h[d] * (pos[d] + .5)) / length << ',';
@@ -183,7 +198,7 @@ void finish(Run const& run, Box const& box, std::vector<U> const& u, long long s
             out << '\n';
         }
     }
-    if (run.output) {
+    if (fullOutput) {
         out.close();
     }
     double const residual = std::abs(total - initial - net) / std::max(initial, total);
@@ -227,7 +242,11 @@ void materialRun(Run const& run, Setup const& p) {
     auto const boundary = [&](int, Index pos, int d, int sign, U const& a, U const& f) {
         auto const bc = p.boundary(d, sign);
         if (bc == Boundary::marshak) {
-            return marshakFace(a, sign, p.bath(sign));
+            if constexpr (std::is_same_v<U, M4>) {
+                throw std::logic_error("No Cartesian M4 Marshak setup");
+            } else {
+                return marshakFace(a, sign, p.bath(sign));
+            }
         }
         U packet = a;
         add(packet, sign, f);
@@ -316,14 +335,30 @@ void materialRun(Run const& run, Setup const& p) {
 template <class U>
 void snapshot(Run const& run, Box const& box, std::vector<U> const& u, long long step,
     double time, double scale, bool final) {
-    if (!run.output || !run.outputEvery || (!final && step % run.outputEvery != 0)) {
+    bool const due = run.outputEvery ? final || step % run.outputEvery == 0 :
+                                      run.movieSlice && (step == 0 || final);
+    if (!run.output || !due) {
         return;
     }
-    // For movies save only the three central sections. A final full volume
-    // is always available separately for analysis.
     std::ofstream out;
     out.exceptions(std::ios::badbit | std::ios::failbit);
-    out.open(std::string(run.name) + "." + std::to_string(step) + ".slices.csv");
+    auto const base = std::string(run.name) + "." + std::to_string(step);
+    if (run.movieSlice) {
+        // Native double time, then ny rows of nx floats at k = nz/2.
+        out.open(base + ".xy.bin", std::ios::binary);
+        out.write(reinterpret_cast<char const *>(&time), sizeof(time));
+        std::vector<float> row(box.n[0]);
+        int i = (box.n[2] / 2) * box.stride[2];
+        for (int j = 0; j < box.n[1]; ++j) {
+            for (auto &e : row)
+                e = static_cast<float>(u[i++][0] / scale);
+            out.write(reinterpret_cast<char const *>(row.data()), row.size() * sizeof(float));
+        }
+        out.close();
+        return;
+    }
+    // Regular output retains the three central sections and final full CSV.
+    out.open(base + ".slices.csv");
     out << "time,i,j,k,E\n" << std::setprecision(17);
     for (int i = 0; i < box.size(); ++i) {
         auto const x = box.index(i);
@@ -515,7 +550,11 @@ void runVolumeRadiation(Run const& run) {
     auto const name = run.name.substr(0, run.name.size() - 6);
     auto const solve = [&]<class U>(int rank) {
         if (run.order == 3) {
-            volume::runP2<U>(run, name, rank);
+            if constexpr (std::is_same_v<U, volume::M4>) {
+                throw std::invalid_argument("Cartesian M4 requires grid.order=1");
+            } else {
+                volume::runP2<U>(run, name, rank);
+            }
         } else if (name == "crossing_beams" || name == "single_shadow" || name == "double_shadow" ||
             name == "line_source" || name == "point_source") {
             volume::opticalRun<U>(run, name);
@@ -527,6 +566,8 @@ void runVolumeRadiation(Run const& run) {
         solve.operator()<volume::M1>(1);
     } else if (run.name.ends_with("_m2")) {
         solve.operator()<volume::M2>(2);
+    } else if (run.name.ends_with("_m4")) {
+        solve.operator()<volume::M4>(4);
     } else {
         solve.operator()<volume::M3>(3);
     }

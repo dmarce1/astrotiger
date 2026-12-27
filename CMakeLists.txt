@@ -146,6 +146,7 @@ set(astrotiger_header
    include/box.hpp
    include/checkpoint.hpp
    include/chemistry.hpp
+   include/stellar_composition.hpp
    include/constants.hpp
    include/container_arithmetic.hpp
    include/definitions.hpp
@@ -294,6 +295,11 @@ if(BUILD_TESTING)
       --compare $<TARGET_FILE:compare_patch_fields> --threads 1 --launcher "${ASTROTIGER_AMR_LAUNCHER}"
       ${amr_check_options})
     set_tests_properties(AmrDistributed.Checkpoints PROPERTIES PROCESSORS 2 TIMEOUT 600)
+    add_test(NAME AmrDistributed.HydroOverlap COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/bench_hydro_overlap.py $<TARGET_FILE:astrotiger>
+      --comparator $<TARGET_FILE:compare_patch_fields> --threads 2 --launcher 2 "${ASTROTIGER_AMR_LAUNCHER}"
+      --verify --profile --width 16 --block 4 --end 1e-5)
+    set_tests_properties(AmrDistributed.HydroOverlap PROPERTIES PROCESSORS 2 TIMEOUT 120)
     separate_arguments(amr_launcher NATIVE_COMMAND "${ASTROTIGER_AMR_LAUNCHER}")
     set(amr_hpx_options --hpx:localities=2 --hpx:threads=1
       --hpx:ini=hpx.parcel.mpi.enable=1 --hpx:use-process-mask)
@@ -309,6 +315,11 @@ if(BUILD_TESTING)
     add_test(NAME AmrDistributed.RadiationOverlap COMMAND ${amr_launcher}
       $<TARGET_FILE:amr_radiation_overlap> ${amr_hpx_options})
     set_tests_properties(AmrDistributed.RadiationOverlap PROPERTIES PROCESSORS 2 TIMEOUT 60)
+    add_test(NAME AmrDistributed.Species COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_species_hpx.py $<TARGET_FILE:astrotiger>
+      --launcher "${ASTROTIGER_AMR_LAUNCHER}")
+    set_tests_properties(AmrDistributed.Species PROPERTIES PROCESSORS 2 TIMEOUT 600
+      SKIP_RETURN_CODE 77 RESOURCE_LOCK species_hpx)
   endif()
   add_test(NAME AmrParallel.Sod COMMAND hpx_patches --hpx:threads=2 --hpx:use-process-mask
     --width=32 --levels=2 --cycles=4 --repeats=1)
@@ -654,6 +665,11 @@ if(BUILD_TESTING)
       --hydro.densityUnit=1e-4 --hydro.velocityUnit=1.25e6 --run.finalTime=1e-5)
     problem_test(AmrHelmholtzSaha3D --run.problem=blast-3d --grid.cellsPerAxis=8 --amr.levels=1
       --hydro.eos=helmholtz --hydro.sahaMixture=0.75:1:1,0.25:4:2 --run.finalTime=1e-7)
+    problem_test(AmrHelmholtzComposition --run.problem=sod --grid.cellsPerAxis=16 --amr.levels=1
+      --hydro.integrator=rk --hydro.eos=helmholtz --hydro.composition=H2,He-4
+      --amr.subcycle=true --run.finalTime=1e-4)
+    problem_test(HelmholtzNeutrons --hydro.eos=helmholtz --hydro.composition=neutron,H)
+    set_tests_properties(Problems.HelmholtzNeutrons PROPERTIES WILL_FAIL TRUE)
     problem_test(HelmholtzSedov --run.problem=sedov --hydro.eos=helmholtz --run.finalTime=1e-6)
     problem_test(HelmholtzShear --run.problem=kelvin_helmholtz --hydro.eos=helmholtz --run.finalTime=1e-4)
     problem_test(HelmholtzGresho --run.problem=gresho --hydro.eos=helmholtz --run.finalTime=1e-4)
@@ -979,8 +995,25 @@ if(BUILD_TESTING)
       --radiation.pairGammas=1,1.5,2,4,8 --radiation.pairWeights=0,0,1,0,0)
     problem_test(ThreePhoton_${method} --run.problem=radiation_${method} ${pair_slab}
       --radiation.threePhoton=true --radiation.threePhotonCutoff=0.01)
+    problem_test(PairPhysics_${method} --run.problem=radiation_${method} ${pair_slab}
+      --radiation.positronium=true --radiation.paraFraction=.002 --radiation.orthoFraction=.003
+      --radiation.inverseThreePhoton=true --radiation.nonthermalCompton=true
+      --radiation.pairGammas=1,1.25,2.5 --radiation.pairWeights=0,1,0)
   endforeach()
   set(pair_case --run.problem=radiation_m1 --radiation.groupEdges=1,2 --run.finalTime=0.0001)
+  problem_test(PairPhysicsThermal ${pair_case} --radiation.positronium=true
+    --radiation.paraFraction=.001 --radiation.pairFraction=.002
+    --radiation.gasTemperature=5e9 --radiation.absorption=0)
+  problem_test(PairPhysicsNoBins ${pair_case} --radiation.nonthermalCompton=true)
+  problem_test(PairPhysicsNoBound ${pair_case} --radiation.paraFraction=.001)
+  problem_test(PairPhysicsNegative ${pair_case} --radiation.positronium=true
+    --radiation.orthoFraction=-.001)
+  problem_test(PairPhysicsNoForward ${pair_case} --radiation.inverseThreePhoton=true
+    --radiation.threePhoton=false)
+  problem_test(PairPhysicsNoPairs ${pair_case} --radiation.positronium=true --radiation.pairs=false)
+  set_tests_properties(Problems.PairPhysicsNoBins Problems.PairPhysicsNoBound
+    Problems.PairPhysicsNegative Problems.PairPhysicsNoForward Problems.PairPhysicsNoPairs
+    PROPERTIES WILL_FAIL TRUE)
   problem_test(KineticDisabled ${pair_case} --radiation.pairs=false --radiation.pairGammas=1,2)
   problem_test(KineticGammas ${pair_case} --radiation.pairGammas=1,3,2)
   problem_test(KineticWeights ${pair_case} --radiation.pairGammas=1,2

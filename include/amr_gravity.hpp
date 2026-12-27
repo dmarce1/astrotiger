@@ -26,6 +26,9 @@
 #include "amr_parallel.hpp"
 #include "amr_particles.hpp"
 #include "amr_poisson.hpp"
+#ifdef ASTROTIGER_CUDA
+#include "cuda_euler_cycle.hpp"
+#endif
 #include "amr_slab_gas.hpp"
 #include "amr_slab_particles.hpp"
 #include "dark_matter.hpp"
@@ -47,6 +50,9 @@ class PeriodicGravity {
     gravity::Method method_;
     int width_ = 0;
     std::unique_ptr<gravity::Solver> solver_;    // Single-locality path only.
+#ifdef ASTROTIGER_CUDA
+    std::unique_ptr<astro_cuda::hydro::EulerCycle> device_;
+#endif
     std::unique_ptr<distributed::PeriodicPoisson> poisson_;
     std::optional<distributed::SlabGas<Mesh>> slabs_;
     std::vector<size_t> counts_, offsets_;
@@ -96,10 +102,7 @@ class PeriodicGravity {
         }
     }
 
-    void prepareSolver() {
-        if (batch_.has_value() != (mixed_ && counts_.size() > 1)) {
-            throw std::invalid_argument("Distributed particle ownership must match the gravity solve");
-        }
+    int fieldWidth() const {
         // O(active cells) storage. Do not expand the entire domain to
         // the resolution of a possibly very small, deeply refined patch.
         size_t const cells = mesh_.cells();
@@ -108,6 +111,14 @@ class PeriodicGravity {
         while (size_t(width) * width * width < cells) {
             width *= 2;
         }
+        return width;
+    }
+
+    void prepareSolver() {
+        if (batch_.has_value() != (mixed_ && counts_.size() > 1)) {
+            throw std::invalid_argument("Distributed particle ownership must match the gravity solve");
+        }
+        int const width = fieldWidth();
         if (width != width_) {
             constexpr int symmetricCycles = 24;
             if (counts_.size() > 1) {
@@ -556,20 +567,69 @@ class PeriodicGravity {
         }
     }
 
+    // The device field and the host solver are mutually exclusive. A
+    // change of resolution can cross the automatic device threshold.
+    void initializeField(std::span<dark_matter::Particle> initial = {}) {
+        index();
+#ifdef ASTROTIGER_CUDA
+        if (device_) {
+            device_.reset();
+            width_ = 0;
+        }
+        if (!traffic_ && !mixed_ && initial.empty() && !batch_ &&
+            !mesh_.partitioned() && !mesh_.speciesCount() &&
+            method_ == gravity::Method::multigrid &&
+            mesh_.cells() <= std::numeric_limits<int>::max() && astro_cuda::enabled(mesh_.cells())) {
+            solver_.reset();
+            width_ = fieldWidth();
+            device_ = std::make_unique<astro_cuda::hydro::EulerCycle>(
+                mesh_, width_, length_, constant_);
+            binding_ = device_->binding();
+            residual_ = device_->residual();
+            return;
+        }
+#endif
+        solve(0, initial);
+    }
+
+    void materializePotential() {
+#ifdef ASTROTIGER_CUDA
+        if (device_) {
+            phi_.resize(mesh_.size());
+            for (size_t p = 0; p < mesh_.size(); ++p) {
+                auto const *first = device_->potential(p);
+                phi_[p].assign(first, first + mesh_.region(p).box.volume());
+            }
+        }
+#endif
+    }
+
     bool remap(auto const &change) {
         if (mesh_.partitioned()) {
             throw std::logic_error("Regrid gravity on the synchronized console hierarchy");
         }
+        materializePotential();
         gravity_work::BindingRemap const previous(mesh_, phi_);
+#ifdef ASTROTIGER_CUDA
+        if (device_) phi_.clear();
+#endif
         if (!change()) {
             return false;
         }
         std::vector<double> old, next;
-        bindings(*solver_, bodies_, old);
-        index();
-        solve();
-        bindings(*solver_, bodies_, next);
+        if (mixed_) bindings(*solver_, bodies_, old);
+        initializeField();
+        if (mixed_) bindings(*solver_, bodies_, next);
+        materializePotential();
         previous.apply(mesh_, length_, bodies_, old, next, phi_, work_);
+#ifdef ASTROTIGER_CUDA
+        if (device_) {
+            // Only the means of gas energy changed. The new field remains valid.
+            device_->upload(mesh_);
+            phi_.clear();
+            work_.clear();
+        }
+#endif
         return true;
     }
 
@@ -606,13 +666,19 @@ public:
         if (owned) {
             batch_.emplace(*owned, length_, particles);
         }
-        index();
-        solve(0, particles);
+        initializeField(particles);
     }
 
     // A regrid needs the old leaf binding, never the uniform field.
     void takeEndpoint(distributed::Endpoint &out) && {
+        materializePotential();
         out.phi = std::move(phi_);
+#ifdef ASTROTIGER_CUDA
+        if (device_) {
+            out.particles.clear();
+            return;
+        }
+#endif
         if (solver_) {
             bindings(*solver_, bodies_, out.particles);
             return;
@@ -661,6 +727,13 @@ public:
     }
 
     double potential(size_t p, size_t i) const {
+#ifdef ASTROTIGER_CUDA
+        if (device_) {
+            if (p >= mesh_.size() || i >= size_t(mesh_.region(p).box.volume()))
+                throw std::out_of_range("Expected a local AMR gravity cell");
+            return device_->potential(p)[i];
+        }
+#endif
         return phi_.at(p).at(i);
     }
 
@@ -679,10 +752,66 @@ public:
         if (p >= offsets_.size() || !mesh_.owns(p) || i >= size_t(mesh_.region(p).box.volume())) {
             throw std::out_of_range("Expected a local AMR gravity cell");
         }
+#ifdef ASTROTIGER_CUDA
+        if (device_) return device_->acceleration(p, i);
+#endif
         return localAcceleration(p, i);
     }
 
+    bool resident() const {
+#ifdef ASTROTIGER_CUDA
+        return bool(device_);
+#else
+        return false;
+#endif
+    }
+
     double advance(double time, double finalTime, TimeStepping stepping) {
+        double const dt = advanceOne(time, finalTime, stepping);
+#ifdef ASTROTIGER_CUDA
+        if (device_) device_->download(mesh_);
+#endif
+        return dt;
+    }
+
+    // A caller may keep all stages and endpoints on the device until
+    // the next event requiring an observable host state.
+    distributed::Result advanceBatch(double time, double end, int cycles, TimeStepping stepping) {
+        distributed::Result result{time};
+        result.initialPotential = binding_;
+        try {
+            while (result.time < end && result.cycles < cycles) {
+                double const dt = advanceOne(result.time, end, stepping);
+                result.time = Mesh::Grid::stepEndTime(result.time, dt, end);
+                ++result.cycles;
+                result.fineSteps += mesh_.lastFineSteps();
+                result.updates += mesh_.lastCellUpdates();
+            }
+        } catch (...) {
+#ifdef ASTROTIGER_CUDA
+            if (device_ && result.cycles) device_->download(mesh_);
+#endif
+            throw;
+        }
+#ifdef ASTROTIGER_CUDA
+        if (device_ && result.cycles) device_->download(mesh_);
+#endif
+        result.finalPotential = binding_;
+        result.residual = residual_;
+        result.poissonWidth = width_;
+        return result;
+    }
+
+private:
+    double advanceOne(double time, double finalTime, TimeStepping stepping) {
+#ifdef ASTROTIGER_CUDA
+        if (device_) {
+            double const dt = device_->advance(mesh_, time, finalTime, stepping);
+            binding_ = device_->binding();
+            residual_ = device_->residual();
+            return dt;
+        }
+#endif
         // Hydro uses a unit cube. Divide physical time by L, with velocities
         // unchanged. RAMSES-style time centering uses old and new gravity
         // on either side of a complete synchronized (possibly subcycled) step.

@@ -21,7 +21,7 @@ def inspect(path):
                 seconds=float(stream["duration"]))
 
 
-def assemble(output, directories):
+def assemble(output, directories, revisions=None):
     catalog = json.loads((HERE / "catalog.json").read_text())
     movies, files = [], []
     for movie in catalog["movies"]:
@@ -38,6 +38,15 @@ def assemble(output, directories):
         files.extend([("poster-" + name, poster), ("film-" + name, path)])
     if not movies:
         raise ValueError("No catalogued MP4s in the supplied directories")
+    if revisions is not None:
+        notes = json.loads(revisions.read_text())
+        available = {m["id"]: m for m in movies}
+        if not isinstance(notes, dict):
+            raise ValueError("Expected an object mapping original movie IDs to revision notes")
+        for name, note in notes.items():
+            if name not in available or not isinstance(note, str) or not note.strip():
+                raise ValueError(f"Invalid revision or missing movie for {name}")
+            available[name]["revision"] = note
     catalog["movies"] = movies
     head, tail = (HERE / "review.html").read_text().split("<!-- MEDIA -->")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -61,7 +70,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="destination .html file")
     parser.add_argument("directories", nargs="+", type=Path, help="folders containing movies")
+    parser.add_argument("--revisions", type=Path, help="JSON notes for films marked Revise")
     args = parser.parse_args()
     if args.output.suffix.lower() != ".html":
         parser.error("output must have an .html extension")
-    assemble(args.output, args.directories)
+    assemble(args.output, args.directories, args.revisions)

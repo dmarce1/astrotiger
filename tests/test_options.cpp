@@ -41,6 +41,7 @@ TEST(Options, HpxRoundTrip) {
     sent.hydro.maxMagnetization = 100;
     EXPECT_EQ(sent.hydro.species, 0);
     EXPECT_TRUE(sent.hydro.composition.empty());
+    sent.hydro.fixedPlasma = true;
     sent.hydro.species = 257;
     std::string mixture = "{{0.7,H},{0.3,He}},H2,C-12";
     for (int i = 3; i < sent.hydro.species; ++i) {
@@ -61,6 +62,11 @@ TEST(Options, HpxRoundTrip) {
     sent.radiation.redistribution = "none";
     sent.radiation.compton = radiation::Compton::full;
     sent.radiation.pairs = true;
+    sent.radiation.positronium = true;
+    sent.radiation.paraFraction = .01;
+    sent.radiation.orthoFraction = .03;
+    sent.radiation.inverseThreePhoton = true;
+    sent.radiation.nonthermalCompton = true;
     sent.radiation.threePhoton = true;
     sent.radiation.threePhotonCutoff = .025;
     sent.radiation.pairGammas = "1,2,5";
@@ -127,6 +133,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.hydro.maxMagnetization, sent.hydro.maxMagnetization);
     EXPECT_EQ(received.hydro.species, sent.hydro.species);
     EXPECT_EQ(received.hydro.composition, sent.hydro.composition);
+    EXPECT_EQ(received.hydro.fixedPlasma, sent.hydro.fixedPlasma);
     EXPECT_EQ(received.hydro.srhdSolver, sent.hydro.srhdSolver);
     EXPECT_EQ(received.hydro.mhdSolver, sent.hydro.mhdSolver);
     EXPECT_EQ(received.hydro.mhdCleaning, sent.hydro.mhdCleaning);
@@ -139,6 +146,11 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.radiation.redistribution, sent.radiation.redistribution);
     EXPECT_EQ(received.radiation.compton, sent.radiation.compton);
     EXPECT_EQ(received.radiation.pairs, sent.radiation.pairs);
+    EXPECT_EQ(received.radiation.positronium, sent.radiation.positronium);
+    EXPECT_EQ(received.radiation.paraFraction, sent.radiation.paraFraction);
+    EXPECT_EQ(received.radiation.orthoFraction, sent.radiation.orthoFraction);
+    EXPECT_EQ(received.radiation.inverseThreePhoton, sent.radiation.inverseThreePhoton);
+    EXPECT_EQ(received.radiation.nonthermalCompton, sent.radiation.nonthermalCompton);
     EXPECT_EQ(received.radiation.threePhoton, sent.radiation.threePhoton);
     EXPECT_EQ(received.radiation.threePhotonCutoff, sent.radiation.threePhotonCutoff);
     EXPECT_EQ(received.radiation.pairGammas, sent.radiation.pairGammas);

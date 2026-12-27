@@ -138,7 +138,7 @@ bool processOptions(int argc, char* argv[]) {
     physics.add_options()    //
         ("hydro.integrator", withDefault(opts.hydro.integrator), "hydro time integrator (rk or ader)")
         ("hydro.species", withDefault(opts.hydro.species),
-            "number of passively advected chemical species (0 disables)")
+            "number of advected chemical species (0 disables)")
         ("hydro.composition", po::value<std::string>(),
             "one element, molecule or mass mixture per species, e.g. {{0.75,H},{0.25,He}},H2")
         ("hydro.eos", withDefault(opts.hydro.eos), "Newtonian equation of state (ideal or helmholtz)")
@@ -149,7 +149,7 @@ bool processOptions(int argc, char* argv[]) {
         ("hydro.densityUnit", po::value(&opts.hydro.densityUnit),
             "Helmholtz density unit in g/cm^3 (1e5, Sedov 1e-4)")
         ("hydro.velocityUnit", withDefault(opts.hydro.velocityUnit),
-            "Helmholtz velocity unit in cm/s")
+            "velocity unit for Helmholtz and ideal-gas temperature in cm/s")
         ("hydro.gamma", withDefault(opts.hydro.gamma),
             "gas adiabatic index, SRHD (1 < gamma <= 2) or MHD (gamma > 1, Brio-Wu default 2)")
         ("hydro.valenciaLimiter", withDefault(opts.hydro.valenciaLimiter),
@@ -186,6 +186,18 @@ bool processOptions(int argc, char* argv[]) {
             "Comptonization model (false, true/kompaneets, relativistic or full)")
         ("radiation.pairs", po::value(&opts.radiation.pairs)->implicit_value(true),
             "enable two-photon pair creation and annihilation with full Comptonization")
+        ("radiation.positronium", po::value(&opts.radiation.positronium)->implicit_value(true),
+            "track radiative capture and para/ortho positronium decay")
+        ("radiation.paraFraction", po::value(&opts.radiation.paraFraction),
+            "initial para-positronium per net electron (default 0)")
+        ("radiation.orthoFraction", po::value(&opts.radiation.orthoFraction),
+            "initial ortho-positronium per net electron (default 0)")
+        ("radiation.nonthermalCompton",
+            po::value(&opts.radiation.nonthermalCompton)->implicit_value(true),
+            "scatter photons on free kinetic leptons with cooling and recoil (requires pairGammas)")
+        ("radiation.inverseThreePhoton",
+            po::value(&opts.radiation.inverseThreePhoton)->implicit_value(true),
+            "include three-photon pair creation (implies threePhoton)")
         ("radiation.threePhoton", po::value(&opts.radiation.threePhoton)->implicit_value(true),
             "include three-photon annihilation (implies radiation.pairs)")
         ("radiation.threePhotonCutoff", po::value(&opts.radiation.threePhotonCutoff),
@@ -294,6 +306,23 @@ bool processOptions(int argc, char* argv[]) {
         !(opts.radiation.gasTemperature > 0 && std::isfinite(opts.radiation.gasTemperature))) {
         throw std::invalid_argument("Expected positive finite --radiation.gasTemperature");
     }
+    if (opts.radiation.inverseThreePhoton) {
+        if (values.count("radiation.threePhoton") && !opts.radiation.threePhoton) {
+            throw std::invalid_argument("Inverse absorption requires --radiation.threePhoton");
+        }
+        opts.radiation.threePhoton = true;
+    }
+    if (opts.radiation.nonthermalCompton && opts.radiation.pairGammas.empty()) {
+        throw std::invalid_argument("Nonthermal Comptonization requires --radiation.pairGammas");
+    }
+    if (values.count("radiation.paraFraction") || values.count("radiation.orthoFraction")) {
+        if (!opts.radiation.positronium || !(opts.radiation.paraFraction >= 0 &&
+                std::isfinite(opts.radiation.paraFraction) && opts.radiation.orthoFraction >= 0 &&
+                std::isfinite(opts.radiation.orthoFraction))) {
+            throw std::invalid_argument(
+                "Bound fractions require --radiation.positronium and finite nonnegative counts");
+        }
+    }
     if (values.count("radiation.threePhotonCutoff") &&
         (!opts.radiation.threePhoton || !(opts.radiation.threePhotonCutoff >= 1e-6 &&
             opts.radiation.threePhotonCutoff < 2. / 3))) {
@@ -307,9 +336,10 @@ bool processOptions(int argc, char* argv[]) {
         (opts.radiation.pairWeights.empty() || opts.radiation.pairGammas.empty())) {
         throw std::invalid_argument("--radiation.pairWeights requires weights and pairGammas");
     }
-    if (opts.radiation.threePhoton || !opts.radiation.pairGammas.empty()) {
+    if (opts.radiation.positronium || opts.radiation.threePhoton ||
+        !opts.radiation.pairGammas.empty()) {
         if (values.count("radiation.pairs") && !opts.radiation.pairs) {
-            throw std::invalid_argument("threePhoton and pairGammas require --radiation.pairs");
+            throw std::invalid_argument("Selected lepton reactions require --radiation.pairs");
         }
         opts.radiation.pairs = true;
     }
@@ -380,6 +410,16 @@ bool processOptions(int argc, char* argv[]) {
         parseSahaMixture(sahaMixture, opts.hydro);
     }
     if (hydro.eos == "helmholtz") {
+        opts.hydro.fixedPlasma =
+            !values["hydro.abar"].defaulted() || !values["hydro.zbar"].defaulted();
+        if (hydro.localPlasma()) {
+            for (std::size_t s = 0; s < hydro.composition.size(); ++s) {
+                if (!(hydro.composition.abundances(s).protons > 0)) {
+                    throw std::invalid_argument(
+                        "Local Helmholtz requires positive nuclear charge in every hydro.composition entry");
+                }
+            }
+        }
         if (!values.count("hydro.densityUnit") &&
             (opts.run.problem == "sedov" || opts.run.problem == "blast" ||
                 opts.run.problem == "sedov_3d" || opts.run.problem == "sedov-3d" ||
@@ -398,6 +438,9 @@ bool processOptions(int argc, char* argv[]) {
         }
     } else if (hydro.eos != "ideal") {
         throw std::invalid_argument("--hydro.eos must be ideal or helmholtz");
+    } else if (!hydro.composition.empty() &&
+        !(hydro.velocityUnit > 0 && std::isnormal(hydro.velocityUnit * hydro.velocityUnit))) {
+        throw std::invalid_argument("Ideal gas temperature requires a positive finite hydro.velocityUnit");
     }
     if (values.count("hydro.srhdSolver")) {
         if (opts.run.mode != "srhd") {

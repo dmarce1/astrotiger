@@ -19,6 +19,16 @@ enum class Redistribution { none, doppler };
 struct PairModel {
     std::vector<double> gammas;
     double cutoff = 0;    // Minimum resolved COM photon fraction, 0 disables 3γ.
+    bool positronium = false;
+    bool inverseThreePhoton = false;
+    bool cooling = false;
+
+    std::size_t freeBins() const {
+        return gammas.empty() ? 1 : gammas.size();
+    }
+    std::size_t bins() const {
+        return freeBins() + (positronium ? 2 : 0);
+    }
 };
 
 struct FrequencyGroup {
@@ -67,7 +77,11 @@ public:
     bool full() const {
         return !angular_.empty();
     }
-    void updateTransport(double temperature, double pairs = 0);
+    bool cooling() const {
+        return model_.cooling;
+    }
+    void updateTransport(double temperature, double pairs = 0,
+        std::span<double const> kinetic = {});
     double transportExtinction(std::size_t g) const {
         return relativistic() ? groups_[g].absorption + kernel_.bins[g].transport :
                                 groups_[g].extinction();
@@ -93,6 +107,8 @@ public:
     }
 
     // For a kinetic PairModel pass one nonnegative abundance per gamma.
+    // For positronium append the para and ortho abundances after all
+    // free bins (one free abundance for thermal pairs).
     // The stage overload replaces these values with the corresponding rates.
     int solve(std::span<Moments> state, Gas& gas, double rho, double mu, double gamma, double dt,
         double ratio, bool slab, std::span<double> bins) {
@@ -127,7 +143,7 @@ private:
             double scattering, loss, scale, logWeight, occupation, transport, frame;
         };
         std::vector<Bin> bins;
-        std::vector<double> low, high, matrix;
+        std::vector<double> low, high, matrix, shell;
         double index = -std::numeric_limits<double>::infinity();
     } kernel_;
     std::vector<ThermalBand> thermal_;
@@ -151,6 +167,13 @@ private:
             std::array<double, 32> weight{};
             bool ready = false;
         };
+        struct ColdTable {
+            double rapidity = 0;
+            std::vector<double> rates;
+        };
+        std::array<ColdTable, 2> cold;
+        std::vector<double> transitions;
+        std::vector<double> inverseRates, fluidCounts, fluidLoss;
         std::vector<Count> counts;
         std::vector<Node> nodes;
         std::vector<PairBin> leptons;

@@ -77,8 +77,8 @@ namespace {
 Setup::Setup(std::string_view base, int order, int n, std::string_view mode)
   : rank(order)
   , width(n) {
-    if (rank < 1 || rank > 3 || width < 4)
-        throw std::invalid_argument("Cartesian radiation requires M1, M2 or M3 and width >= 4");
+    if (rank < 1 || rank > (base == "emitting_sphere" ? 4 : 3) || width < 4)
+        throw std::invalid_argument("Unsupported Cartesian material radiation rank or width below 4");
     constexpr std::string_view names[]{"ensman_heating", "ensman_cooling", "subcritical_shock",
         "supercritical_shock", "radiating_blast", "equilibrium_sphere", "emitting_sphere",
         "su_olson", "advected_pulse", "pressure_tube", "radiative_acoustic", "dusty_shell",

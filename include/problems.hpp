@@ -37,6 +37,7 @@ struct Run {
     bool srhd = false;
     RiemannSolver srhdSolver = kDefaultSrhdSolver;
     std::string_view integrator = "rk";
+    bool movieSlice = false;    // Movie driver requests a compact central section.
 };
 
 bool isMHD(std::string name);

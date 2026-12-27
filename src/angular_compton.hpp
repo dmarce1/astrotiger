@@ -13,6 +13,7 @@
 #include "compton_gas.hpp"
 #include "compton_quadrature.hpp"
 #include "constants.hpp"
+#include "kinetic_compton.hpp"
 #include "multigroup.hpp"
 #include "photon_pairs.hpp"
 
@@ -235,6 +236,9 @@ inline void assemble(auto& cache, auto const& bands, std::span<Ray const> rays, 
     for (auto& g : cache.gain) {
         g.fill(0.);
     }
+    if (opacity == 0) {
+        return;
+    }
     auto const transfer = [&](auto& donor, auto const& receiver, auto& gain, double rate) {
         donor.loss += rate;
         double const weight = rate * donor.fraction;
@@ -292,12 +296,16 @@ inline void energies(auto& matrix, auto& cache, auto const& work, auto const& ba
     for (std::size_t k = 0; k < initial.size(); ++k) {
         auto const& bin = cache.leptons[k];
         auto* row = matrix.data() + (n + k) * stride;
-        std::fill(row + n, row + stride, 0.);
+        // eliminate() includes these transfers in the donor diagonal.
+        for (std::size_t l = 0; l < initial.size(); ++l) {
+            row[n + l] = cache.transitions.empty() ? 0 :
+                step * cache.transitions[k * initial.size() + l];
+        }
         row[n + k] = 1;
         rows[n + k].energy = unit * initial[k];
-        // A 3γ event removes two leptons but adds three photons. Keep the
-        // number-conserving part implicit. Lag just the surplus in the outer
-        // nonlinear iteration so all elimination pivots remain positive.
+        // Capture and 3γ decay each add one extra photon to the
+        // constituent count. Lag just the surplus in the outer iteration
+        // so the remaining implicit transfers have positive pivots.
         double const extra = bin.extra > 0 ? bin.extra / (bin.decay + bin.extra) : 0;
         for (std::size_t i = 0; i < n; ++i) {
             matrix[i * stride + n + k] = step * cache.injection[k * n + i];
@@ -334,6 +342,18 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
     double const rest = kompaneets::electronTemperature(c);
     double const unit = rho * sqr(c.c) / ratio;
     double const step = dt * c.c / ratio;
+    // Photon density in reduced Compton volumes per unit normalized
+    // E/epsilon. Evaluate in extended range before canceling code units.
+    double density = 0;
+    if (model.inverseThreePhoton) {
+        long double const me = electronMass();
+        long double const length = c.hbar / (me * c.c);
+        long double const scale = (rho / me) * length * length * length / ratio;
+        if (!(scale > 0 && scale <= std::numeric_limits<double>::max())) {
+            throw std::domain_error("Invalid quantum density for inverse pair production");
+        }
+        density = static_cast<double>(scale);
+    }
     auto const n = bands.size();
     auto& rows = cache.counts;
     rows.resize(n + z.size());
@@ -388,8 +408,14 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
         // Keep the slab cache normalized to the pair-free opacity.
         assemble(cache, bands, rays, moments, beta, theta, rest, chi, slab, 1 + 2 * mix.thermal);
         if (!z.empty()) {
-            pairs::assemble(cache, bands, work, rays, slab, rest, theta, material[3] / fluid.rho,
-                chi, ratio, b, model);
+            double const w = material[3] / fluid.rho;
+            double const properTime =
+                model.positronium ? getUnits().code2s() * ratio / (c.c * w) : 0.;
+            pairs::assemble(cache, bands, work, rays, slab, rest, theta, w, chi, ratio, b,
+                model, density, properTime);
+            if (model.cooling) {
+                pairs::cool(cache, bands, work, rays, moments, beta, slab, rest, chi, b, model.gammas);
+            }
         }
         double const countUnit = 2 * b / rest;
         energies(matrix, cache, work, bands, step, countUnit, abundance);
@@ -403,6 +429,21 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
             bin.rate = -bin.decay * trial[k];
             for (std::size_t g = 0; g < n; ++g) {
                 bin.rate += cache.injection[k * n + g] * rows[g].energy / countUnit;
+            }
+        }
+
+        if (!cache.transitions.empty()) {
+            for (std::size_t k = 0; k < z.size(); ++k) {
+                auto& bin = cache.leptons[k];
+                double loss = bin.decay;
+                for (std::size_t l = 0; l < z.size(); ++l) {
+                    double const rate = cache.transitions[k * z.size() + l];
+                    loss += rate;
+                    double const flow = rate * trial[k];
+                    bin.rate -= flow;
+                    cache.leptons[l].rate += flow;
+                }
+                maxLoss = std::max(maxLoss, loss);
             }
         }
 

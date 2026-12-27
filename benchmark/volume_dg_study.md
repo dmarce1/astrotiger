@@ -178,3 +178,41 @@ movie slices and scalar errors use the same finest runs.
 |---|---|
 | First-order controls | `7dc1b2961093a181a3208299f395ce53e27e3dfab85596b4e14c23c7b8a647d8` |
 | P2 DG and SSPRK3 | `095a019c840bf3cb0ea5c44bb0ea6c75c16af98c7bfa0af7d09d316784223c0f` |
+
+## Extending the emitting sphere to 64³
+
+For the higher-resolution P2 study, start with the same executable and
+the existing sphere run directories (4³ through 24³). The original
+default run plan is unchanged. To add the nine fine runs and compare
+all eleven widths, use
+
+```sh
+python3 benchmark/volume_dg_study.py run build/astrotiger dg --threads 64 --sphere-only --sphere 32 48 64
+python3 benchmark/volume_dg_study.py measure dg extended --exe build/astrotiger --sphere-only --require-complete --pack-movies
+python3 benchmark/volume_dg_sphere_plots.py extended plots
+python3 benchmark/volume_dg_sphere_movies.py extended plots/sphere_energy.mp4 --poster plots/sphere_energy.png
+python3 benchmark/volume_dg_sphere_movies.py extended plots/sphere_gaps.mp4 --gaps --poster plots/sphere_gaps.png
+```
+
+Use an assigned thread count and optionally split the launch into
+disjoint jobs by width and by `--select` as above. The measurement step
+requires the complete older fields to compute 16³ → 32³ and 24³ → 48³
+by conservative restriction. The 32³ → 64³ comparison uses two new grids.
+The change between 48³ and 64³ in the scalar error gives a rate against
+the reference. Those two grids do not give a 2:1 field comparison.
+
+* The 32³, 48³ and 64³ runs take 600, 900 and 1200 steps respectively.
+  The movie cadence is 10, 15 and 20 steps respectively. This gives
+  61 common times from 0 to 5 at intervals of 1/12. The original 24³
+  movie has a different cadence. Each new row shows the central plane
+  just above z = 0, hence z = 2/N. Gaps are computed between closures
+  within each row. One color scale covers all panels and times for each
+  movie.
+* The profiles include both the near-axis line and x = y = z, as in the
+  diagonal comparison by [Radice et al., §4.5 and Fig. 6](https://iris.unitn.it/retrieve/e3835199-d5e7-72ef-e053-3705fe0ad821/stac589.pdf#page=10).
+  We retain the original κ = 8 and t = 5. Each cell is compared to the
+  same steady transport reference used for the volume errors. The cuts
+  sample different radii and help identify directional errors.
+* The optical depth of one emitting cell is κh = 32/N. At N ≥ 32 this
+  is at most one, so the thick-face correction is inactive. The emitting
+  mask still changes with resolution. Only P2 is extended beyond 24³.

@@ -38,6 +38,15 @@ State boundaryFlux(Domain const& d, State const& inside, int axis, int side, int
     if (d.riemann()) {
         return inside.flux(axis);
     }
+    if (d.name == "noh_corner") {
+        if (side < 0) {
+            return wall();
+        }
+        // At x=1 and y=1 the supersonic inflow depends on position and RK time.
+        return average(line * d.dx, (line + 1) * d.dx, [&](double s) {
+            return cornerNoh<State>(axis == 0 ? 1 : s, axis == 0 ? s : 1, t).flux(axis);
+        });
+    }
     if (d.name == "noh_wall") {
         return side < 0 ? wall() : nohWallInflow<State>().flux(0);
     }
@@ -205,7 +214,7 @@ class Grid {
             sweep(from, to, 1, t, dt / d.dx, weight, linear, budget);
         }
         if constexpr (dimensions == 3) {
-            sweep(from, to, 2, t, dt / d.dx, weight, linear, budget);
+            sweep(from, to, 2, t, dt / d.dz, weight, linear, budget);
         }
         if (!gravity.empty() || d.name == "rayleigh_taylor") {
             for (int k = 0; k < d.nz; ++k) {
@@ -256,7 +265,7 @@ public:
 
     explicit Grid(Domain const& domain)
       : d(domain), periodic{d.periodic(0), d.periodic(1), d.periodic(2)}, next(d.count()),
-        faces(d.nx), primitive(d.nx), cells(next.size()) {
+        faces(std::max(d.nx, d.nz)), primitive(faces.size()), cells(next.size()) {
         if ((dimensions == 3) != (d.nz > 1)) {
             throw std::invalid_argument("Hydro state and mesh dimensions disagree");
         }
@@ -279,6 +288,7 @@ public:
 
     double advance(double t, double remaining, int order) {
         double speed = 0;
+        double const zScale = d.dx / d.dz;
         for (auto const& s : cells) {
             double const inv = 1 / s.getDensity();
             double const sound = std::sqrt(State::kGamma * inv * s.getPressure(inv));
@@ -287,7 +297,7 @@ public:
                 local = local + std::abs(s[1]) * inv + sound;
             }
             if constexpr (dimensions == 3) {
-                local += std::abs(s[2]) * inv + sound;
+                local += zScale * (std::abs(s[2]) * inv + sound);
             }
             speed = std::max(speed, local);
         }

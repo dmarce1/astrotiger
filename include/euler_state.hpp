@@ -8,6 +8,7 @@
 #include <experimental/simd>
 #include <limits>
 #include <ratio>
+#include <span>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -81,6 +82,17 @@ struct EulerState : public std::array<T, 3 + dimensions> {
 
     T getPressure(T const& irho) const {
         return kGammaMinusOne * recoverInternalEnergy(energyResidual(irho));
+    }
+
+    // T = (P/rho) mu m_u/k_B. At fixed gamma, mu converts energy to
+    // temperature but cancels out of P = (gamma - 1) rho e.
+    double temperature(std::span<double const> species, size_t cell) const
+        requires std::is_same_v<T, double>
+    {
+        auto const& h = getOptions().hydro;
+        double const mu = h.composition.meanMolecularWeight(species, cell);
+        constexpr double gasConstant = 8.314462618e7;    // erg/(mol K)
+        return (getPressure() / getDensity()) * mu * h.velocityUnit * h.velocityUnit / gasConstant;
     }
 
     T getPressure() const {
