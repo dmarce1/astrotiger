@@ -1,0 +1,149 @@
+volume_rk24 distributed 1 amr_traffic localities=2 halo_bytes=52885504 halo_buffers=120 transfer_bytes=8359758 transfer_buffers=2
+volume_rk24 distributed 1 amr_level site=0 level=0 patches=104 cells=6656
+volume_rk24 distributed 1 amr_level site=0 level=1 patches=32 cells=2048
+volume_rk24 distributed 1 amr_worker site=0 total=0.906862713 setup=0.044632066 evolve=0.853931741 exchange=0.018530805 reduction=0.021778649 exchanges=60 reductions=69
+volume_rk24 distributed 1 amr_dispatch total=0.920838479 pack=0.006448690 execute=0.909366671 unpack=0.005023037
+volume_rk24 distributed 1 amr_level site=1 level=0 patches=104 cells=6656
+volume_rk24 distributed 1 amr_level site=1 level=1 patches=32 cells=2048
+volume_rk24 distributed 1 amr_worker site=1 total=0.903855143 setup=0.044566326 evolve=0.850077983 exchange=0.025788822 reduction=0.010876698 exchanges=60 reductions=69
+volume_rk24 morton_distributed 1 amr_traffic localities=2 halo_bytes=84223744 halo_buffers=120 transfer_bytes=9834318 transfer_buffers=2
+volume_rk24 morton_distributed 1 amr_level site=0 level=0 patches=56 cells=3584
+volume_rk24 morton_distributed 1 amr_level site=0 level=1 patches=56 cells=3584
+volume_rk24 morton_distributed 1 amr_worker site=0 total=1.134460501 setup=0.037149122 evolve=1.089229092 exchange=0.021122779 reduction=0.247296677 exchanges=60 reductions=69
+volume_rk24 morton_distributed 1 amr_dispatch total=1.148724694 pack=0.006385801 execute=1.137342620 unpack=0.004996138
+volume_rk24 morton_distributed 1 amr_level site=1 level=0 patches=152 cells=9728
+volume_rk24 morton_distributed 1 amr_level site=1 level=1 patches=8 cells=512
+volume_rk24 morton_distributed 1 amr_worker site=1 total=1.130760869 setup=0.049810753 evolve=1.071877121 exchange=0.054247907 reduction=0.180134460 exchanges=60 reductions=69
+volume_ader24 distributed 1 amr_traffic localities=2 halo_bytes=17649664 halo_buffers=40 transfer_bytes=8359758 transfer_buffers=2
+volume_ader24 distributed 1 amr_level site=0 level=0 patches=104 cells=6656
+volume_ader24 distributed 1 amr_level site=0 level=1 patches=32 cells=2048
+volume_ader24 distributed 1 amr_worker site=0 total=1.226078422 setup=0.028757367 evolve=1.191061942 exchange=0.006553755 reduction=0.027548670 exchanges=20 reductions=37
+volume_ader24 distributed 1 amr_dispatch total=1.239077312 pack=0.006506329 execute=1.227701479 unpack=0.004869432
+volume_ader24 distributed 1 amr_level site=1 level=0 patches=104 cells=6656
+volume_ader24 distributed 1 amr_level site=1 level=1 patches=32 cells=2048
+volume_ader24 distributed 1 amr_worker site=1 total=1.221904465 setup=0.032778329 evolve=1.182830860 exchange=0.012027136 reduction=0.006866344 exchanges=20 reductions=37
+volume_ader24 morton_distributed 1 amr_traffic localities=2 halo_bytes=26952064 halo_buffers=40 transfer_bytes=9834318 transfer_buffers=2
+volume_ader24 morton_distributed 1 amr_level site=0 level=0 patches=56 cells=3584
+volume_ader24 morton_distributed 1 amr_level site=0 level=1 patches=56 cells=3584
+volume_ader24 morton_distributed 1 amr_worker site=0 total=1.565565016 setup=0.027061656 evolve=1.532731894 exchange=0.007193673 reduction=0.368020400 exchanges=20 reductions=37
+volume_ader24 morton_distributed 1 amr_dispatch total=1.582439655 pack=0.006645810 execute=1.570985213 unpack=0.004808587
+volume_ader24 morton_distributed 1 amr_level site=1 level=0 patches=152 cells=9728
+volume_ader24 morton_distributed 1 amr_level site=1 level=1 patches=8 cells=512
+volume_ader24 morton_distributed 1 amr_worker site=1 total=1.561432377 setup=0.038693894 evolve=1.516333919 exchange=0.018015848 reduction=0.307948182 exchanges=20 reductions=37
+volume_ader32 distributed 1 amr_traffic localities=2 halo_bytes=19802112 halo_buffers=30 transfer_bytes=17457022 transfer_buffers=2
+volume_ader32 distributed 1 amr_level site=0 level=0 patches=252 cells=16128
+volume_ader32 distributed 1 amr_level site=0 level=1 patches=32 cells=2048
+volume_ader32 distributed 1 amr_worker site=0 total=1.778039240 setup=0.081275089 evolve=1.682297979 exchange=0.008045279 reduction=0.013451212 exchanges=15 reductions=28
+volume_ader32 distributed 1 amr_dispatch total=1.804096607 pack=0.008682974 execute=1.785288167 unpack=0.010125332
+volume_ader32 distributed 1 amr_level site=1 level=0 patches=252 cells=16128
+volume_ader32 distributed 1 amr_level site=1 level=1 patches=32 cells=2048
+volume_ader32 distributed 1 amr_worker site=1 total=1.768636350 setup=0.068444028 evolve=1.686283306 exchange=0.012081717 reduction=0.007968018 exchanges=15 reductions=28
+volume_ader32 morton_distributed 1 amr_traffic localities=2 halo_bytes=19802112 halo_buffers=30 transfer_bytes=17457022 transfer_buffers=2
+volume_ader32 morton_distributed 1 amr_level site=0 level=0 patches=252 cells=16128
+volume_ader32 morton_distributed 1 amr_level site=0 level=1 patches=32 cells=2048
+volume_ader32 morton_distributed 1 amr_worker site=0 total=1.770755832 setup=0.068380864 evolve=1.688991785 exchange=0.007826047 reduction=0.018766618 exchanges=15 reductions=28
+volume_ader32 morton_distributed 1 amr_dispatch total=1.797823448 pack=0.013189904 execute=1.774256870 unpack=0.010376506
+volume_ader32 morton_distributed 1 amr_level site=1 level=0 patches=252 cells=16128
+volume_ader32 morton_distributed 1 amr_level site=1 level=1 patches=32 cells=2048
+volume_ader32 morton_distributed 1 amr_worker site=1 total=1.762008416 setup=0.068282096 evolve=1.680201760 exchange=0.011371121 reduction=0.004789328 exchanges=15 reductions=28
+volume_rk36 distributed 1 amr_traffic localities=2 halo_bytes=84131328 halo_buffers=90 transfer_bytes=28204878 transfer_buffers=2
+volume_rk36 distributed 1 amr_level site=0 level=0 patches=104 cells=22464
+volume_rk36 distributed 1 amr_level site=0 level=1 patches=32 cells=6912
+volume_rk36 distributed 1 amr_worker site=0 total=2.195275340 setup=0.115797636 evolve=2.060155265 exchange=0.032032368 reduction=0.038388607 exchanges=45 reductions=52
+volume_rk36 distributed 1 amr_dispatch total=2.239252306 pack=0.021453340 execute=2.202620956 unpack=0.015177900
+volume_rk36 distributed 1 amr_level site=1 level=0 patches=104 cells=22464
+volume_rk36 distributed 1 amr_level site=1 level=1 patches=32 cells=6912
+volume_rk36 distributed 1 amr_worker site=1 total=2.179388222 setup=0.111387165 evolve=2.050156535 exchange=0.039029911 reduction=0.009698366 exchanges=45 reductions=52
+volume_rk36 morton_distributed 1 amr_traffic localities=2 halo_bytes=176671488 halo_buffers=90 transfer_bytes=28619598 transfer_buffers=2
+volume_rk36 morton_distributed 1 amr_level site=0 level=0 patches=100 cells=21600
+volume_rk36 morton_distributed 1 amr_level site=0 level=1 patches=34 cells=7344
+volume_rk36 morton_distributed 1 amr_worker site=0 total=2.359983289 setup=0.126228647 evolve=2.217183024 exchange=0.066449171 reduction=0.041277658 exchanges=45 reductions=52
+volume_rk36 morton_distributed 1 amr_dispatch total=2.411563319 pack=0.021714993 execute=2.374392584 unpack=0.015455509
+volume_rk36 morton_distributed 1 amr_level site=1 level=0 patches=108 cells=23328
+volume_rk36 morton_distributed 1 amr_level site=1 level=1 patches=30 cells=6480
+volume_rk36 morton_distributed 1 amr_worker site=1 total=2.347626863 setup=0.123161200 evolve=2.206030950 exchange=0.083263712 reduction=0.086882201 exchanges=45 reductions=52
+volume_sync36 distributed 1 amr_traffic localities=2 halo_bytes=135740928 halo_buffers=48 transfer_bytes=28204878 transfer_buffers=2
+volume_sync36 distributed 1 amr_level site=0 level=0 patches=100 cells=21600
+volume_sync36 distributed 1 amr_level site=0 level=1 patches=36 cells=7776
+volume_sync36 distributed 1 amr_worker site=0 total=1.841203583 setup=0.121116913 evolve=1.699648460 exchange=0.051248795 reduction=0.018012530 exchanges=24 reductions=31
+volume_sync36 distributed 1 amr_dispatch total=1.882471709 pack=0.021346443 execute=1.846019169 unpack=0.015105702
+volume_sync36 distributed 1 amr_level site=1 level=0 patches=108 cells=23328
+volume_sync36 distributed 1 amr_level site=1 level=1 patches=28 cells=6048
+volume_sync36 distributed 1 amr_worker site=1 total=1.825624234 setup=0.119372702 evolve=1.686701838 exchange=0.069099369 reduction=0.024589130 exchanges=24 reductions=31
+volume_sync36 morton_distributed 1 amr_traffic localities=2 halo_bytes=135740928 halo_buffers=48 transfer_bytes=28204878 transfer_buffers=2
+volume_sync36 morton_distributed 1 amr_level site=0 level=0 patches=100 cells=21600
+volume_sync36 morton_distributed 1 amr_level site=0 level=1 patches=36 cells=7776
+volume_sync36 morton_distributed 1 amr_worker site=0 total=1.866363413 setup=0.121992637 evolve=1.721950486 exchange=0.040659515 reduction=0.063045266 exchanges=24 reductions=31
+volume_sync36 morton_distributed 1 amr_dispatch total=1.908356282 pack=0.021201979 execute=1.871816595 unpack=0.015337627
+volume_sync36 morton_distributed 1 amr_level site=1 level=0 patches=108 cells=23328
+volume_sync36 morton_distributed 1 amr_level site=1 level=1 patches=28 cells=6048
+volume_sync36 morton_distributed 1 amr_worker site=1 total=1.851930751 setup=0.167559125 evolve=1.662129055 exchange=0.059970313 reduction=0.011947824 exchanges=24 reductions=31
+volume_rk48 distributed 1 amr_traffic localities=2 halo_bytes=144726528 halo_buffers=90 transfer_bytes=66850638 transfer_buffers=2
+volume_rk48 distributed 1 amr_level site=0 level=0 patches=104 cells=53248
+volume_rk48 distributed 1 amr_level site=0 level=1 patches=32 cells=16384
+volume_rk48 distributed 1 amr_worker site=0 total=3.728846837 setup=0.338791115 evolve=3.354870196 exchange=0.050988162 reduction=0.111558784 exchanges=45 reductions=52
+volume_rk48 distributed 1 amr_dispatch total=3.852567620 pack=0.050448627 execute=3.766208739 unpack=0.035909968
+volume_rk48 distributed 1 amr_level site=1 level=0 patches=104 cells=53248
+volume_rk48 distributed 1 amr_level site=1 level=1 patches=32 cells=16384
+volume_rk48 distributed 1 amr_worker site=1 total=3.697174609 setup=0.280164660 evolve=3.378852751 exchange=0.119229579 reduction=0.039583158 exchanges=45 reductions=52
+volume_rk48 morton_distributed 1 amr_traffic localities=2 halo_bytes=259036608 halo_buffers=90 transfer_bytes=78647118 transfer_buffers=2
+volume_rk48 morton_distributed 1 amr_level site=0 level=0 patches=56 cells=28672
+volume_rk48 morton_distributed 1 amr_level site=0 level=1 patches=56 cells=28672
+volume_rk48 morton_distributed 1 amr_worker site=0 total=4.576510093 setup=0.218012711 evolve=4.321027498 exchange=0.062529992 reduction=0.958572937 exchanges=45 reductions=52
+volume_rk48 morton_distributed 1 amr_dispatch total=4.685262487 pack=0.050731224 execute=4.598918143 unpack=0.035612920
+volume_rk48 morton_distributed 1 amr_level site=1 level=0 patches=152 cells=77824
+volume_rk48 morton_distributed 1 amr_level site=1 level=1 patches=8 cells=4096
+volume_rk48 morton_distributed 1 amr_worker site=1 total=4.541990186 setup=0.304057879 evolve=4.194835976 exchange=0.203934337 reduction=0.736422630 exchanges=45 reductions=52
+volume_ader48 distributed 1 amr_traffic localities=2 halo_bytes=49640448 halo_buffers=30 transfer_bytes=66850638 transfer_buffers=2
+volume_ader48 distributed 1 amr_level site=0 level=0 patches=104 cells=53248
+volume_ader48 distributed 1 amr_level site=0 level=1 patches=32 cells=16384
+volume_ader48 distributed 1 amr_worker site=0 total=3.602027557 setup=0.160255010 evolve=3.411449385 exchange=0.027480136 reduction=0.092117190 exchanges=15 reductions=28
+volume_ader48 distributed 1 amr_dispatch total=3.712030154 pack=0.050460903 execute=3.626493116 unpack=0.035075929
+volume_ader48 distributed 1 amr_level site=1 level=0 patches=104 cells=53248
+volume_ader48 distributed 1 amr_level site=1 level=1 patches=32 cells=16384
+volume_ader48 distributed 1 amr_worker site=1 total=3.578185466 setup=0.178788187 evolve=3.358721056 exchange=0.027270276 reduction=0.026659362 exchanges=15 reductions=28
+volume_ader48 morton_distributed 1 amr_traffic localities=2 halo_bytes=82724448 halo_buffers=30 transfer_bytes=78647118 transfer_buffers=2
+volume_ader48 morton_distributed 1 amr_level site=0 level=0 patches=56 cells=28672
+volume_ader48 morton_distributed 1 amr_level site=0 level=1 patches=56 cells=28672
+volume_ader48 morton_distributed 1 amr_worker site=0 total=4.566276624 setup=0.137333211 evolve=4.392045039 exchange=0.023581519 reduction=1.046452118 exchanges=15 reductions=28
+volume_ader48 morton_distributed 1 amr_dispatch total=4.668429943 pack=0.050402664 execute=4.582531147 unpack=0.035495937
+volume_ader48 morton_distributed 1 amr_level site=1 level=0 patches=152 cells=77824
+volume_ader48 morton_distributed 1 amr_level site=1 level=1 patches=8 cells=4096
+volume_ader48 morton_distributed 1 amr_worker site=1 total=4.524666893 setup=0.209455232 evolve=4.278568232 exchange=0.071821386 reduction=0.846275973 exchanges=15 reductions=28
+volume_gravity48 distributed 1 amr_traffic localities=2 halo_bytes=144726528 halo_buffers=90 transfer_bytes=66850638 transfer_buffers=2 gravity_bytes=9058768 gravity_buffers=22
+volume_gravity48 distributed 1 amr_level site=0 level=0 patches=104 cells=53248
+volume_gravity48 distributed 1 amr_level site=0 level=1 patches=32 cells=16384
+volume_gravity48 distributed 1 amr_worker site=0 total=4.042700410 setup=0.248196038 evolve=3.720982393 exchange=0.050532089 reduction=0.116531495 exchanges=63 reductions=52
+volume_gravity48 distributed 1 amr_dispatch total=4.128245443 pack=0.049782154 execute=4.042876945 unpack=0.035586130
+volume_gravity48 distributed 1 amr_level site=1 level=0 patches=104 cells=53248
+volume_gravity48 distributed 1 amr_level site=1 level=1 patches=32 cells=16384
+volume_gravity48 distributed 1 amr_worker site=1 total=3.968989278 setup=0.261121133 evolve=3.674032769 exchange=0.344843418 reduction=0.028416633 exchanges=63 reductions=52
+volume_gravity48 morton_distributed 1 amr_traffic localities=2 halo_bytes=259036608 halo_buffers=90 transfer_bytes=78647118 transfer_buffers=2 gravity_bytes=10632784 gravity_buffers=22
+volume_gravity48 morton_distributed 1 amr_level site=0 level=0 patches=56 cells=28672
+volume_gravity48 morton_distributed 1 amr_level site=0 level=1 patches=56 cells=28672
+volume_gravity48 morton_distributed 1 amr_worker site=0 total=5.006358372 setup=0.245695730 evolve=4.722593909 exchange=0.091429850 reduction=0.995351740 exchanges=63 reductions=52
+volume_gravity48 morton_distributed 1 amr_dispatch total=5.136334163 pack=0.050277938 execute=5.050759671 unpack=0.035296028
+volume_gravity48 morton_distributed 1 amr_level site=1 level=0 patches=152 cells=77824
+volume_gravity48 morton_distributed 1 amr_level site=1 level=1 patches=8 cells=4096
+volume_gravity48 morton_distributed 1 amr_worker site=1 total=4.970239347 setup=0.363698633 evolve=4.563828720 exchange=0.468070906 reduction=0.713645986 exchanges=63 reductions=52
+volume_rk24 distributed 1 amr_traffic localities=3 halo_bytes=131652608 halo_buffers=352 transfer_bytes=11189916 transfer_buffers=4
+volume_rk24 distributed 1 amr_level site=0 level=0 patches=69 cells=4416
+volume_rk24 distributed 1 amr_level site=0 level=1 patches=21 cells=1344
+volume_rk24 distributed 1 amr_level site=1 level=0 patches=70 cells=4480
+volume_rk24 distributed 1 amr_level site=1 level=1 patches=22 cells=1408
+volume_rk24 distributed 1 amr_level site=2 level=0 patches=69 cells=4416
+volume_rk24 distributed 1 amr_level site=2 level=1 patches=21 cells=1344
+volume_rk24 morton_distributed 1 amr_traffic localities=3 halo_bytes=137511680 halo_buffers=296 transfer_bytes=11558556 transfer_buffers=4
+volume_rk24 morton_distributed 1 amr_level site=0 level=0 patches=56 cells=3584
+volume_rk24 morton_distributed 1 amr_level site=0 level=1 patches=28 cells=1792
+volume_rk24 morton_distributed 1 amr_level site=1 level=0 patches=40 cells=2560
+volume_rk24 morton_distributed 1 amr_level site=1 level=1 patches=36 cells=2304
+volume_rk24 morton_distributed 1 amr_level site=2 level=0 patches=112 cells=7168
+volume_rk24 morton_distributed 1 amr_level site=2 level=1 patches=0 cells=0
+volume_rk24 domain_distributed 1 amr_traffic localities=3 halo_bytes=127275520 halo_buffers=352 transfer_bytes=11251356 transfer_buffers=4
+volume_rk24 domain_distributed 1 amr_level site=0 level=0 patches=66 cells=4224
+volume_rk24 domain_distributed 1 amr_level site=0 level=1 patches=23 cells=1472
+volume_rk24 domain_distributed 1 amr_level site=1 level=0 patches=68 cells=4352
+volume_rk24 domain_distributed 1 amr_level site=1 level=1 patches=22 cells=1408
+volume_rk24 domain_distributed 1 amr_level site=2 level=0 patches=74 cells=4736
+volume_rk24 domain_distributed 1 amr_level site=2 level=1 patches=19 cells=1216
