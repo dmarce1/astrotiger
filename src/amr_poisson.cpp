@@ -200,6 +200,9 @@ struct PeriodicPoisson::Impl {
 #endif
     int const me = int(rank()), count = int(sites());
     double const h, constant;
+    // Reuse the centered difference scale. Keep division on demand for
+    // subnormal spacings where it could overflow on an unused mesh.
+    double const gradientScale = h >= std::numeric_limits<double>::min() ? 0.5 / h : 0.;
     double background = 0;
     std::vector<Level> levels;
     std::vector<double> scratch;
@@ -943,7 +946,7 @@ std::array<double, 3> PeriodicPoisson::acceleration(int i, int j, int k) const {
     int const y = j & (impl_->n - 1), z = k & (impl_->n - 1);
     size_t const p = fine.at(x, y, z);
     auto const &v = fine.phi;
-    double const factor = 0.5 / impl_->h;
+    double const factor = impl_->gradientScale ? impl_->gradientScale : 0.5 / impl_->h;
     return {(v[p - fine.plane] - v[p + fine.plane]) * factor,
         (v[fine.at(x, y - 1, z)] - v[fine.at(x, y + 1, z)]) * factor,
         (v[fine.at(x, y, z - 1)] - v[fine.at(x, y, z + 1)]) * factor};

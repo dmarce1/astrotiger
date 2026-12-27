@@ -34,9 +34,10 @@ Rates shieldedRates(double t, Densities const& n, Environment const& field) {
     double const y = n[HD] * length / 8.465e13;
     double const hi = n[H] * length / 2.848e23;
     double const h2 = column / 2.339e19;
+    double const onePlusY = 1. + y;
     double const self = 0.9379 / std::pow(1. + y / (std::sqrt(2. / 3.) * b), 1.879) +
-        0.03465 * std::exp(-2.293e-4 * std::sqrt(1. + y)) / std::pow(1. + y, 0.473);
-    k.hdDissociation *= self * std::exp(-0.149 * hi - 0.00520 * h2) /
+        0.03465 * std::exp(-2.293e-4 * std::sqrt(onePlusY)) / std::pow(onePlusY, 0.473);
+    k.hdDissociation *= self * std::exp(std::fma(-0.00520, h2, -0.149 * hi)) /
         (std::pow(1. + hi, 1.620) * std::pow(1. + h2, 0.238));
     return k;
 }
@@ -47,7 +48,7 @@ ThermalRates molecularTerms(Densities const& n, double t, Rates const& rates,
     auto const& d = rates.deuterium;
     auto const lines = lineCooling(n, t, field.redshift);
     base.lines = lines.hydrogen;
-    base.ionization += 2.18e-11 * n[H] * (rates.ionizeH * n[H] + rates.ionizeHe * n[He]);
+    base.ionization += 2.18e-11 * n[H] * std::fma(rates.ionizeHe, n[He], rates.ionizeH * n[H]);
     base.photoheating += 6.4e-13 * rates.hdDissociation * n[HD];
 
     // Galli & Palla (2002), section 2. The neutral exchange energy is
@@ -59,7 +60,7 @@ ThermalRates molecularTerms(Densities const& n, double t, Rates const& rates,
     // Glover & Savin (2009), molecular formation heating. Apply the HD
     // binding-energy shift to associative detachment on deuterium as well.
     double const formation = thermalization(n, t) *
-            (eV * n[H] * (3.73 * k[7] * n[Hm] + 1.83 * k[9] * n[H2p]) +
+            (eV * n[H] * std::fma(1.83 * k[9], n[H2p], 3.73 * k[7] * n[Hm]) +
                 (3.73 * eV + 419. * kB) * d[6] * n[D] * n[Hm]) +
         4.48 * eV * n[H] * n[H] * (rates.threeH * n[H] + rates.threeH2 * n[H2]);
 
