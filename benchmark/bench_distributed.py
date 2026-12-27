@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Compare one and multiple HPX localities on the same host CPU set.
 
-Run under taskset. Pin each MPI rank to its share of that same set, e.g.
+Run under taskset. Pin each HPX locality to its share of that same set, e.g.
 --launcher "mpiexec -n 2 --bind-to none /absolute/path/to/pin-rank".
 The application clock spans problems::run with output disabled. Process time
-also covers MPI, HPX, option broadcast and shutdown.
+also covers HPX startup, option broadcast and shutdown.
 """
 import argparse
 import csv
@@ -52,11 +52,30 @@ def workloads():
     yield add("large_rad_gaussian_m1", "gaussian_diffusion_m1", 32, 0.08, None, "sync", block=4)
     yield add("large_rad_streaming_front_m2", "streaming_front_m2", 32, 0.125, None, "subcycle", block=4)
 
+    # A power-of-two control plus non-dyadic root grids. The initial Sedov
+    # signal speed grows as n**1.5. Shorten the interval as the grid grows.
+    yield add("volume_rk24", "sedov_3d", 24, 0.0002, "rk", "subcycle")
+    yield add("volume_ader24", "sedov_3d", 24, 0.0002, "ader", "subcycle")
+    yield add("volume_ader32", "sedov_3d", 32, 0.000075, "ader", "subcycle")
+    yield add("volume_rk36", "sedov_3d", 36, 0.000060, "rk", "subcycle", block=6)
+    yield add("volume_sync36", "sedov_3d", 36, 0.000030, "rk", "sync", block=6)
+    yield add("volume_rk40", "sedov_3d", 40, 0.000040, "rk", "subcycle")
+    yield add("volume_rk48", "sedov_3d", 48, 0.000025, "rk", "subcycle", block=8)
+    yield add("volume_ader48", "sedov_3d", 48, 0.000025, "ader", "subcycle", block=8)
+    yield add("volume_gravity48", "sedov_3d", 48, 0.000025, "rk", "subcycle",
+              "--gravity.selfGravity=true", block=8)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("driver", type=Path)
+    parser.add_argument("--compare-morton", action="store_true",
+                        help="also time the original distributed weighted Morton cut in this binary")
+    parser.add_argument("--compare-domain", action="store_true",
+                        help="also time a single distributed cut in normalized domain coordinates")
     parser.add_argument("--baseline", type=Path, help="also time an older binary under the same local and distributed settings")
+    parser.add_argument("--sync-trace", action="store_true",
+                        help="include per-level ownership and same-host maximum reduction timestamps on stderr")
     parser.add_argument("--profile", action="store_true",
                         help="record distributed per-rank phases on stderr, separate from normal timings")
     parser.add_argument("--launcher", required=True)
@@ -66,7 +85,9 @@ def main():
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--batch-cycles", type=int, default=0)
     parser.add_argument("--case", action="append", choices=dict(workloads()))
-    parser.add_argument("--large", action="store_true", help="use the larger problem suite by default")
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--volume", action="store_true", help="3D Sedov synchronization study")
+    suite.add_argument("--large", action="store_true", help="use the larger problem suite by default")
     parser.add_argument("--skip-helmholtz", action="store_true")
     parser.add_argument("--check-only", action="store_true",
                         help="verify the workloads once without collecting timings")
@@ -77,8 +98,10 @@ def main():
         parser.error("expected equal positive threads per locality and valid sample counts")
     driver = args.driver.resolve(strict=True)
     os.environ.update(APEX_DISABLE="1", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
+    if args.sync_trace:
+        args.profile = True
     if args.profile:
-        os.environ["ASTROTIGER_AMR_PROFILE"] = "1"
+        os.environ["ASTROTIGER_AMR_PROFILE"] = "sync" if args.sync_trace else "1"
     else:
         os.environ.pop("ASTROTIGER_AMR_PROFILE", None)
     if args.check_only:
@@ -95,6 +118,10 @@ def main():
         *shlex.split(args.launcher), driver, f"--hpx:localities={args.localities}",
         "--hpx:ini=hpx.parcel.mpi.enable=1", f"--hpx:threads={args.threads // args.localities}",
         "--amr.parallel=true", "--amr.distributed=true", f"--amr.batchCycles={args.batch_cycles}"]
+    if args.compare_morton:
+        plans["morton_distributed"] = [*plans["distributed"], "--amr.partition=morton"]
+    if args.compare_domain:
+        plans["domain_distributed"] = [*plans["distributed"], "--amr.partition=domain"]
     if args.baseline:
         baseline = args.baseline.resolve(strict=True)
         for mode in ("local", "distributed"):
@@ -107,7 +134,14 @@ def main():
         writer.writerow(["case", "mode", "repeat", "localities", "workers", "batch_cycles",
                          "problem_seconds", "process_seconds", *columns])
     for case, options in workloads():
-        selected = case in args.case if args.case else case.startswith("large_") == args.large
+        if args.case:
+            selected = case in args.case
+        elif args.volume:
+            selected = case.startswith("volume_")
+        elif args.large:
+            selected = case.startswith("large_")
+        else:
+            selected = not case.startswith(("volume_", "large_"))
         if not selected:
             continue
         if args.skip_helmholtz and case.startswith("helmholtz"):
@@ -124,6 +158,10 @@ def main():
                     output = run([*plans[mode], "--hpx:use-process-mask", *options], directory)
                     if not args.check_only:
                         elapsed = time.monotonic() - start
+                    if args.sync_trace:
+                        # Optional per-rank redirection avoids launcher interleaving.
+                        for log in sorted(Path(directory).glob("amr_rank_*.log")):
+                            output += "\n" + log.read_text()
                 summary = diagnostics(output)
                 if reference is None:
                     reference = summary
@@ -134,10 +172,16 @@ def main():
                     raise RuntimeError(f"No active patch refinement for {case}\n{output}")
                 distributed = mode.endswith("distributed")
                 if distributed:
-                    fields.update(traffic(output, args.localities, case.removeprefix("large_")))
+                    name = case.removeprefix("large_").removeprefix("volume_")
+                    counters = traffic(output, args.localities, name)
+                    fields.update(counters)
+                    if args.sync_trace and sample >= 0:
+                        print(case, mode, sample + 1, "amr_traffic",
+                              *(f"{key}={value}" for key, value in counters.items()), file=sys.stderr)
                     if args.profile and sample >= 0:
                         for line in output.splitlines():
-                            if line.startswith(("amr_dispatch ", "amr_worker ")):
+                            if line.startswith(("amr_dispatch ", "amr_worker ", "amr_level ",
+                                                "amr_maximum ")):
                                 print(case, mode, sample + 1, line, file=sys.stderr, flush=True)
                 if args.check_only:
                     if distributed:
