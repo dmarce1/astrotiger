@@ -27,6 +27,7 @@ private:
 };
 
 enum class Boundary { periodic, multipole, james };
+enum class Method { multigrid = 0, fmm = 1 };    // Checkpoint values.
 
 struct Options {
     Boundary boundary = Boundary::multipole;
@@ -41,6 +42,8 @@ struct Options {
     int symmetricCycles = 0;
     bool simdSmoother = true;    // Second- and fourth-order grids, when a whole pack fits.
     int hermiteDegree = 0;       // 1..3 solve differentiated equations, zero disables.
+    Method method = Method::multigrid;
+    int dimensions = 3;    // Scalar FMM also accepts 2 for Poisson on a square.
 };
 
 struct Convergence {
@@ -50,13 +53,14 @@ struct Convergence {
 };
 
 struct Result {
-    Convergence final;
-    Convergence screening;            // Zero unless using James.
+    Convergence final;                // Cycle counts and residuals are unused (zero) for FMM.
+    Convergence screening;            // Zero unless using James screening.
     bool outsideExpansion = false;    // Mass outside the innermost evaluation sphere.
 };
 
-// Cell-centered Newtonian gravity on a uniform cube. Reuse one instance per mesh.
-// solve() takes Box<3> order, with k contiguous and no ghosts. The fields
+// Cell-centered Newtonian gravity on a uniform cube or square. Reuse one
+// instance per mesh. solve() takes Box order, last index contiguous, no
+// ghosts. In 2D use k=0, potentialRow(i) and the first two components of g. Fields
 // stay in the solver until the next solve. A failed solve throws.
 class Solver {
 public:
@@ -94,8 +98,9 @@ public:
 
     // potential() also exposes order/2 ghost layers on each face.
     std::span<double const> potentialRow(int i, int j) const;
-    double potential(int i, int j, int k) const;
-    std::array<double, 3> acceleration(int i, int j, int k) const;
+    std::span<double const> potentialRow(int i) const;    // 2D
+    double potential(int i, int j, int k = 0) const;
+    std::array<double, 3> acceleration(int i, int j, int k = 0) const;
 
 private:
     struct Impl;

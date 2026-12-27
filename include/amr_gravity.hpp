@@ -48,6 +48,7 @@ class PeriodicGravity {
     Mesh &mesh_;
     double length_;
     double constant_;
+    gravity::Method method_;
     int width_ = 0;
     std::unique_ptr<gravity::Solver> solver_;    // Single-locality path only.
     std::unique_ptr<distributed::PeriodicPoisson> poisson_;
@@ -122,7 +123,8 @@ class PeriodicGravity {
                 solver_ = std::make_unique<gravity::Solver>(width, length_,
                     gravity::Options{.boundary = gravity::Boundary::periodic,
                         .gravitationalConstant = constant_, .tolerance = 1.e-11,
-                        .symmetricCycles = symmetricCycles});
+                        .symmetricCycles = method_ == gravity::Method::fmm ? 0 : symmetricCycles,
+                        .method = method_});
             }
             width_ = width;
         }
@@ -182,11 +184,16 @@ class PeriodicGravity {
         } else if (batch_) {
             peak_ = batch_->deposit(rho, width);
         }
-        fieldWork_.deposit(rho);
+        // FMM is a symmetric map K on the deposited masses. Its binding
+        // energy change is exactly (rho1-rho0) dot (phi0+phi1)/2. The
+        // seven-point residual correction belongs only to multigrid.
+        if (method_ == gravity::Method::multigrid)
+            fieldWork_.deposit(rho);
     }
 
     void interpolate(Buffers const &densities, Buffers &forces, auto const &field, bool step) {
-        fieldWork_.finish(field, width_, length_, constant_, step);
+        if (method_ == gravity::Method::multigrid)
+            fieldWork_.finish(field, width_, length_, constant_, step);
         int const width = width_;
         diagnostics_.resize(mesh_.size());
         for (size_t site = 0; site < counts_.size(); ++site) {
@@ -219,7 +226,7 @@ class PeriodicGravity {
                     auto const force = field.acceleration(i, j, k);
                     double const weight = volume * invVolume;
                     phi += weight * field.potential(i, j, k);
-                    if (step) {
+                    if (step && method_ == gravity::Method::multigrid) {
                         residualWork += weight * fieldWork_[(size_t(i) * width + j) * width + k];
                     }
                     for (int d = 0; d < 3; ++d) {
@@ -618,8 +625,9 @@ public:
     // go through adapt() or regrid() so the gravitational field follows.
     // Keep any supplied particle storage alive and unchanged between calls.
     PeriodicGravity(Mesh &mesh, double length, double constant,
-        std::span<dark_matter::Particle> particles)
-      : PeriodicGravity(mesh, length, constant, nullptr, particles, !particles.empty()) {}
+        std::span<dark_matter::Particle> particles, gravity::Method method = gravity::Method::multigrid)
+      : PeriodicGravity(mesh, length, constant, nullptr, particles, !particles.empty(), nullptr,
+            method) {}
 
     PeriodicGravity(Mesh &mesh, double length, double constant,
         distributed::Result *traffic = nullptr)
@@ -628,13 +636,17 @@ public:
     // An empty owner still participates in every mixed collective.
     PeriodicGravity(Mesh &mesh, double length, double constant,
         distributed::Result *traffic, std::span<dark_matter::Particle> particles, bool mixed,
-        std::vector<distributed::Body> *owned = nullptr)
+        std::vector<distributed::Body> *owned = nullptr,
+        gravity::Method method = gravity::Method::multigrid)
       : mesh_(mesh)
       , length_(length)
       , constant_(constant)
+      , method_(method)
       , traffic_(traffic)
       , mixed_(mixed)
       , bodies_(particles) {
+        if (traffic && method_ == gravity::Method::fmm)
+            throw std::invalid_argument("AMR FMM gravity requires a single locality");
         if (mesh.omega().rotating() || mesh.scale().enabled()) {
             throw std::invalid_argument("Periodic self-gravity requires a stationary mesh");
         }
@@ -735,7 +747,8 @@ public:
                 fieldWork_.save(*poisson_, width_, batch_->sources());
             }
         } else if (solver_) {
-            fieldWork_.save(*solver_, width_, bodies_);
+            if (mixed_ || method_ == gravity::Method::multigrid)
+                fieldWork_.save(*solver_, width_, bodies_);
         } else if (!distributed::rank()) {
             fieldWork_.save(*poisson_, width_, bodies_);
         }

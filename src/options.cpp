@@ -130,6 +130,10 @@ bool processOptions(int argc, char* argv[]) {
             "initial multigroup slab temperature in K (default 1e7 for kompaneets, 1e9 for relativistic/full)")
         ("radiation.redistribution", po::value(&opts.radiation.redistribution),
             "separate low-speed scattering term, doppler (default) or none, unused in full")
+        ("gravity.solver", po::value<std::string>()->default_value("multigrid"),
+            "gravity solver (multigrid or fmm)")
+        ("gravity.dimensions", withDefault(opts.gravity.dimensions),
+            "dimension of the static gravity problem (3, or 2 with fmm)")
         ("gravity.selfGravity", withDefault(opts.gravity.selfGravity), "couple periodic gravity to 3D AMR hydro")
         ("gravity.darkMatter", withDefault(opts.gravity.darkMatter),
             "include collisionless particles and self-gravity in 3D AMR hydro")
@@ -171,6 +175,18 @@ bool processOptions(int argc, char* argv[]) {
         }
     }
     po::notify(values);
+
+    auto const &gravitySolver = values["gravity.solver"].as<std::string>();
+    if (gravitySolver == "fmm") {
+        opts.gravity.solver = gravity::Method::fmm;
+    } else if (gravitySolver != "multigrid") {
+        throw std::invalid_argument("--gravity.solver must be multigrid or fmm");
+    }
+    if (opts.gravity.dimensions != 3 && !(opts.gravity.dimensions == 2 &&
+            opts.gravity.solver == gravity::Method::fmm && opts.run.problem == "gravity")) {
+        throw std::invalid_argument("2D gravity requires --run.problem=gravity --gravity.solver=fmm. "
+                                    "Otherwise use --gravity.dimensions=3");
+    }
 
     auto const& clock = values["grid.omega.clock"].as<std::string>();
     if (clock == "physical") {

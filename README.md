@@ -147,7 +147,8 @@ units and example commands. Run `--run.listProblems` for all names and defaults.
 Each radiation case has `_m1`, `_m2` and `_m3` variants. The new uniform hydro
 and Euler–Poisson cases write CSV profiles and use finite volumes. The MHD
 cases use the existing DG driver, including patch refinement in two dimensions.
-Isolated gas evolution requires the James boundary solver and FFTW3.
+Isolated gas evolution uses James boundaries with FFTW3 by default.
+Set `--gravity.solver=fmm` to use the free-space kernel without FFTW3.
 The [Queen Bee study](benchmark/literature_suite/README.md) includes all 61 runs,
 mesh choices, plotting scripts and M1, M2 and M3 comparisons.
 
@@ -231,25 +232,58 @@ each request once, before the numerical loop.
 
 ### Newtonian gravity
 
-`--run.problem=gravity` solves a static 3-D problem on a uniform cube. The default
-uses isolated multipole boundaries and a second-order stencil. The two
-isolated methods use the same interior solver. Each accepts `--grid.order=2` or
-`--grid.order=4` independently of the harmonic degree.
+`--run.problem=gravity` defaults to 3D multigrid on a uniform cube with
+isolated multipole boundaries and a second-order stencil. Select the fast
+multipole method (FMM) with `--gravity.solver=fmm`. Both solvers accept
+`--run.mode=multipole`, `james` or `periodic` and `--grid.order=2` or `4`.
+For a square mesh add `--gravity.dimensions=2` to an FMM run.
 
 ```sh
 ./build/astrotiger --run.problem=gravity --run.mode=multipole --gravity.multipoleDegree=8 --grid.order=4 --grid.cellsPerAxis=64
 ./build/astrotiger --run.problem=gravity --run.mode=james --grid.order=4 --grid.cellsPerAxis=64
 ./build/astrotiger --run.problem=gravity --run.mode=periodic --grid.order=2 --grid.cellsPerAxis=64
+./build/astrotiger --run.problem=gravity --gravity.solver=fmm --run.mode=periodic --grid.order=4
+./build/astrotiger --run.problem=gravity --gravity.solver=fmm --gravity.dimensions=2 --run.mode=james
 ```
 
 The driver uses `--grid.boxLength` for box length and `--initial.totalMass` for the mass
 in code units. Choose a power of two for `--grid.cellsPerAxis` (at least 4).
-Both isolated cases use a smooth, compact spherical density proportional
-to `(1 - r²/R²)^6` inside R = 3L/8. The periodic example uses an oblique
-cosine wave on a uniform background. Each prints the multigrid residuals
-and relative L2 errors in potential and acceleration against the analytic
-solution over the **whole cube**. `--output.enabled=false` skips the cell-centered
-`gravity_<mode>.csv` with columns `x,y,z,rho,phi,gx,gy,gz`.
+The isolated example uses a sphere or disk with density proportional to
+`(1 - r²/R²)^6` inside R = 3L/8. The periodic example uses an oblique
+cosine wave on a uniform background. Both print whole-domain relative L2
+errors in potential and acceleration. Multigrid also prints its residuals.
+`--output.enabled=false` skips the cell-centered `gravity_<mode>.csv` with
+columns `x,y,z,rho,phi,gx,gy,gz` (omit `z,gz` in 2D).
+
+#### Fast multipole gravity
+
+The [CPU FMM](src/gravity_fmm.cpp) computes a cell-centered volume potential
+for ∇²Φ = 4πGρ. Both isolated labels select the same free-space sum.
+The FMM needs neither James screening nor a single exterior expansion sphere.
+The 3D kernel is −G/r. In 2D the source is invariant along the third axis,
+mass is per unit depth and the kernel is 2G log(r/L), fixing the isolated
+potential reference at one box length. For periodic data the solver removes
+the mean density, applies an Ewald lattice correction and sets the mean
+potential to zero. `grid.order` selects the centered gradient and ghost depth.
+The [method notes](benchmark/gravity_fmm.md) describe quadrature, truncation
+and validation.
+
+```cpp
+gravity::Solver solver(width, length, {.boundary = gravity::Boundary::periodic,
+    .order = 4, .method = gravity::Method::fmm, .dimensions = 2});
+solver.solve(density);    // width² values indexed by i * width + j
+double const phi = solver.potential(i, j);
+auto const g = solver.acceleration(i, j);    // {gx, gy, 0}
+```
+
+Omit `.dimensions` for the existing 3D layout. The 3D option also works with
+the literature gravity problems, Euler–Poisson runs, dark matter and local
+AMR self-gravity. On restart select the same solver as the saved run.
+Older checkpoints use multigrid. Distributed AMR, Hermite derivative planes
+and fixed V-cycles require multigrid. The 2D command-line option applies to
+the static gravity problem.
+
+#### Multigrid gravity
 
 To use the [gravity library](include/gravity.hpp) with a 3-D
 `HyperSubgrid`, construct a solver once per mesh. The density means are
@@ -398,7 +432,8 @@ displacement $x/L=q-0.05\sin(2\pi q)/(2\pi)$ in one direction, where $q$ is
 the initial fractional coordinate. This mode defaults to $32^3$ particles
 and requires a cube count. Both examples have total mass 0.001 by default.
 The mesh width must be a power of two of at least four. `grid.order` selects
-the second- or fourth-order Poisson and gradient stencils.
+the second- or fourth-order gradient and, for multigrid, the matching
+Poisson stencil.
 
 ```sh
 ./build/astrotiger --run.problem=dark_matter --grid.cellsPerAxis=32 \

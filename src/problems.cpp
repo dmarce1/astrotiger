@@ -246,7 +246,7 @@ bool isMHD(std::string name) {
 void list() {
     std::puts("problem                    t_end   width  order  description");
     std::puts("dark_matter                1          32      2  periodic collisionless particles");
-    std::puts("gravity                    static     32      2  3-D Poisson gravity");
+    std::puts("gravity                    static     32      2  2-D or 3-D Poisson gravity");
     for (auto const& p : catalog) {
         if (p.finalTime == 0) {
             std::printf("%-26s static  %5d %6d  %s\n", p.name, p.mesh.width, p.mesh.order, p.description);

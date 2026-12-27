@@ -103,14 +103,17 @@ ParticleTotals::ParticleTotals(std::span<Particle const> particles, double a) {
 namespace {
 
     void report(Snapshot step, std::span<Particle const> particles,
-        dark_matter::Evolution const &evolution) {
+        dark_matter::Evolution const &evolution, gravity::Method method) {
         double const a = step.expansion.a;
         auto const [mass, momentum, kinetic] = ParticleTotals(particles, a);
         std::printf("steps=%d time=%.17g scale_factor=%.15g particles=%zu mass=%.15Lg "
-                    "px=%.9g py=%.9g pz=%.9g kinetic_energy=%.15g potential_energy=%.15g "
-                    "residual=%.9g\n",
+                    "px=%.9g py=%.9g pz=%.9g kinetic_energy=%.15g potential_energy=%.15g ",
             step.cycle, step.time, a, particles.size(), mass, momentum[0], momentum[1], momentum[2],
-            kinetic, evolution.potentialEnergy() / a, evolution.residual());
+            kinetic, evolution.potentialEnergy() / a);
+        if (method == gravity::Method::fmm)
+            std::puts("solver=fmm");
+        else
+            std::printf("residual=%.9g\n", evolution.residual());
     }
 
 }    // namespace
@@ -127,7 +130,8 @@ void runDarkMatter(Options const &options) {
     }
     auto const &grid = options.grid;
     dark_matter::Parameters const config{grid.cellsPerAxis ? grid.cellsPerAxis : 32,
-        grid.order ? grid.order : 2, grid.boxLength, getCodeConstants().g, grid.scale};
+        grid.order ? grid.order : 2, grid.boxLength, getCodeConstants().g, grid.scale,
+        options.gravity.solver};
     double const end = options.run.finalTime ? options.run.finalTime : 1.;
     if (!(end > 0 && std::isfinite(end) && config.length > 0 && std::isfinite(config.length))) {
         throw std::invalid_argument("Invalid dark matter final time or box length");
@@ -142,7 +146,7 @@ void runDarkMatter(Options const &options) {
         step = dark_matter::readCheckpoint(checkpoint.restart, config, end, particles);
     }
     dark_matter::Evolution evolution(
-        particles, config.width, config.length, config.constant, config.order);
+        particles, config.width, config.length, config.constant, config.order, config.method);
     std::printf("problem=dark_matter final_time=%.12g width=%d order=%d integrator=kdk "
                 "gravity=periodic\n",
         end, config.width, config.order);
@@ -170,7 +174,7 @@ void runDarkMatter(Options const &options) {
             }
         }
     }
-    report(step, particles, evolution);
+    report(step, particles, evolution, config.method);
 }
 
 }    // namespace problems

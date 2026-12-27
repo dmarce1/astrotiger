@@ -346,7 +346,8 @@ Mesh firstKick(Mesh const &mesh, amr::PeriodicGravity<Mesh> const &gravity, doub
 }
 
 template <typename Mesh>
-void checkFaceWork(bool mixed, TimeStepping stepping, int species) {
+void checkFaceWork(bool mixed, TimeStepping stepping, int species,
+    gravity::Method method = gravity::Method::multigrid) {
     SCOPED_TRACE(mixed ? "mixed" : "uniform");
     SCOPED_TRACE(stepping == TimeStepping::subcycle ? "subcycled" : "synchronized");
     SCOPED_TRACE(species);
@@ -366,7 +367,7 @@ void checkFaceWork(bool mixed, TimeStepping stepping, int species) {
     if (species)
         mesh.initializeSpecies(species);
     constexpr double length = 2., dt = 1. / 2048;
-    amr::PeriodicGravity gravity(mesh, length, .5);
+    amr::PeriodicGravity gravity(mesh, length, .5, std::span<dark_matter::Particle>{}, method);
     auto const initial = totalEnergy(mesh, gravity.potentialEnergy());
 
     // Start a separate hydro drift from the independently boosted state.
@@ -839,14 +840,14 @@ TEST(AmrGravity, RetryDiscardsEveryRejectedImpulse) {
 }
 
 template <typename Mesh>
-void checkMixedGravity(TimeStepping stepping) {
+void checkMixedGravity(TimeStepping stepping, gravity::Method method = gravity::Method::multigrid) {
     Mesh mesh(4, 1);
     split(mesh);
     mesh.initialize([](auto x) { return stationary(x[0] < 0.5 ? 2. : 1.); });
     constexpr double length = 3, volume = length * length * length;
     std::vector<dark_matter::Particle> bodies{
         {{0.73, 1.9, 0.12}, {}, 0.25}, {{1.8, 0.3, 1.5}, {}, 0.125}};
-    amr::PeriodicGravity gravity(mesh, length, 1., bodies);
+    amr::PeriodicGravity gravity(mesh, length, 1., bodies, method);
     ASSERT_EQ(gravity.width(), 8);
     double const dt = 1.e-5;
     auto const energy = totalEnergy(mesh, gravity.potentialEnergy(), length, bodies);
@@ -875,6 +876,15 @@ void checkMixedGravity(TimeStepping stepping) {
     check();
     ASSERT_EQ(gravity.advance(dt, 2 * dt, stepping), dt);
     check();
+}
+
+TEST(AmrGravity, FmmFaceWorkAndParticleRemapping) {
+    for (auto mode : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+        checkFaceWork<amr::Hydro3D>(true, mode, 0, gravity::Method::fmm);
+        checkFaceWork<amr::AderHydro3D>(true, mode, 0, gravity::Method::fmm);
+        checkMixedGravity<amr::Hydro3D>(mode, gravity::Method::fmm);
+        checkMixedGravity<amr::AderHydro3D>(mode, gravity::Method::fmm);
+    }
 }
 
 TEST(AmrGravity, DarkMatterExchangesMomentumWithGasAcrossLevelsAndRemeshing) {
@@ -1140,7 +1150,8 @@ TEST(AmrGravity, CheckpointRestoresFieldAndRejectsDifferentGravity) {
     ASSERT_TRUE(first.adapt(10.));
     amr::writeCheckpoint(mesh, path.string(), 1, time, config);
     EXPECT_THROW(amr::readCheckpoint(restored, path.string()), std::runtime_error);
-    for (auto const other : {amr::GravityCheckpoint{1., 0.25}, amr::GravityCheckpoint{3., 1.}}) {
+    for (auto const other : {amr::GravityCheckpoint{1., 0.25}, amr::GravityCheckpoint{3., 1.},
+             amr::GravityCheckpoint{3., 0.25, nullptr, gravity::Method::fmm}}) {
         EXPECT_THROW(amr::readCheckpoint(restored, path.string(), 1., other), std::runtime_error);
     }
     auto const step = amr::readCheckpoint(restored, path.string(), 1., config);

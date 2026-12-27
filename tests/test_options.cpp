@@ -49,6 +49,8 @@ TEST(Options, HpxRoundTrip) {
     sent.radiation.gasTemperature = 2e7;
     sent.gravity.multipoleDegree = 6;
     sent.gravity.darkMatter = true;
+    sent.gravity.solver = gravity::Method::fmm;
+    sent.gravity.dimensions = 2;
     sent.output = {.enabled = false, .interval = 5};
     sent.checkpoint = {.restart = "state.h5", .interval = 20};
 
@@ -108,6 +110,8 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.radiation.gasTemperature, sent.radiation.gasTemperature);
     EXPECT_EQ(received.gravity.multipoleDegree, sent.gravity.multipoleDegree);
     EXPECT_EQ(received.gravity.darkMatter, sent.gravity.darkMatter);
+    EXPECT_EQ(received.gravity.solver, sent.gravity.solver);
+    EXPECT_EQ(received.gravity.dimensions, sent.gravity.dimensions);
     EXPECT_EQ(received.output.enabled, sent.output.enabled);
     EXPECT_EQ(received.output.interval, sent.output.interval);
     EXPECT_EQ(received.checkpoint.restart, sent.checkpoint.restart);

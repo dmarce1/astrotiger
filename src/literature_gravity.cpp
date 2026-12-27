@@ -76,9 +76,12 @@ namespace {
             });
             if (run.output)
                 csv.close();
-            std::printf("case=%s cycles=%d residual=%.9g outside_expansion=%d",
-                (std::string(run.name) + std::string(suffix)).c_str(), result.final.cycles,
-                result.final.relativeResidual, result.outsideExpansion);
+            std::printf("case=%s", (std::string(run.name) + std::string(suffix)).c_str());
+            if (getOptions().gravity.solver == gravity::Method::fmm)
+                std::printf(" solver=fmm");
+            else
+                std::printf(" cycles=%d residual=%.9g outside_expansion=%d", result.final.cycles,
+                    result.final.relativeResidual, result.outsideExpansion);
             all.print("");
         }
 
@@ -207,12 +210,12 @@ void runLiteratureGravity(Run const& run) {
         throw std::invalid_argument("Static gravity mode must be james or multipole");
     double const length = opts.grid.boxLength;
     gravity::Options config;
-#ifdef ASTROTIGER_JAMES
-    if (mode != "multipole")
-        config.boundary = gravity::Boundary::james;
-#else
+    config.method = opts.gravity.solver;
     if (mode == "james")
-        throw std::invalid_argument("James gravity needs ASTROTIGER_JAMES=ON");
+        config.boundary = gravity::Boundary::james;
+#ifdef ASTROTIGER_JAMES
+    if (mode.empty())
+        config.boundary = gravity::Boundary::james;
 #endif
     config.degree = opts.gravity.multipoleDegree;
     config.order = run.order;
