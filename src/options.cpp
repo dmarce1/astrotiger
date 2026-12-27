@@ -501,7 +501,18 @@ bool processOptions(int argc, char* argv[]) {
             }
         }
     }
-    if ((benchmark == "brio_wu" || benchmark == "brio_wu_3d" || benchmark == "grmhd_shock") &&
+    bool const star = benchmark == "grhd_tov" || benchmark == "grmhd_tov";
+    if (star) {
+        if (values["grid.boxLength"].defaulted()) {
+            opts.grid.boxLength = 32;
+        }
+        if (values["hydro.atmosphereDensity"].defaulted() &&
+            values["hydro.atmospherePressure"].defaulted()) {
+            opts.hydro.atmosphereDensity = 1.e-10;
+            opts.hydro.atmospherePressure = 1.e-18;
+        }
+    }
+    if ((star || benchmark == "brio_wu" || benchmark == "brio_wu_3d" || benchmark == "grmhd_shock") &&
         values["hydro.gamma"].defaulted()) {
         opts.hydro.gamma = 2;
     }

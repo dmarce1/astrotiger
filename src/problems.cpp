@@ -18,6 +18,7 @@
 #endif
 #include "options.hpp"
 #include "problems.hpp"
+#include "tov_run.hpp"
 #include "valencia.hpp"
 
 namespace problems {
@@ -93,6 +94,8 @@ namespace {
         {"grmhd_alfven", 0.5, {32, 3}, runValencia, "circular GRMHD Alfven wave on Minkowski space"},
         {"grhd_shock", 0.1, {64, 3}, runValencia, "periodic relativistic Sod tube on Minkowski space"},
         {"grmhd_shock", 0.1, {64, 3}, runValencia, "periodic Balsara 1 tube on Minkowski space"},
+        {"grhd_tov", 0.25, {12, 3}, runTov, "3D TOV star with Valencia GRHD and FO-CCZ4"},
+        {"grmhd_tov", 0.25, {12, 3}, runTov, "3D magnetized TOV star with GRMHD and FO-CCZ4"},
         {"acoustic_right", 1, {128, 2}, runLiteratureHydro, "right-going sound wave"},
         {"acoustic_left", 1, {128, 2}, runLiteratureHydro, "left-going sound wave"},
         {"acoustic_standing", 1, {128, 2}, runLiteratureHydro, "stationary acoustic mode"},
@@ -336,8 +339,10 @@ void run(Options const& options) {
     if (relativisticGas && options.hydro.eos != "ideal") {
         throw std::invalid_argument(name + " requires an ideal gas");
     }
-    if (spacetime && (adaptive || options.grid.boxLength != 1)) {
-        throw std::invalid_argument(name + " requires a uniform unit domain");
+    bool const star = name == "grhd_tov" || name == "grmhd_tov";
+    if (spacetime && (adaptive || (!star && options.grid.boxLength != 1))) {
+        throw std::invalid_argument(name + (star ? " requires a uniform Cartesian grid"
+                                                 : " requires a uniform unit domain"));
     }
     bool const ader = !spacetime && options.hydro.integrator == "ader";
     bool const gravityProblem = name == "jeans_stable" || name == "jeans_unstable" ||
