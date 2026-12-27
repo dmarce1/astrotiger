@@ -205,12 +205,30 @@ namespace {
 
 template <int rank>
 MultigroupExchange<rank>::MultigroupExchange(
-    std::span<FrequencyGroup const> groups, Redistribution redistribution, Compton mode)
-  : doppler_(redistribution == Redistribution::doppler)
+    std::span<FrequencyGroup const> groups, Redistribution redistribution, Compton mode,
+    PairModel const& model)
+  : model_(model)
+  , doppler_(redistribution == Redistribution::doppler)
   , groups_(groups.begin(), groups.end())
   , work_(groups.size()) {
     if (rank == 4 && mode != Compton::full) {
         throw std::invalid_argument("Grouped M4 requires full relativistic collisions");
+    }
+    if ((model.cutoff != 0 && !(model.cutoff >= 1.e-6 && model.cutoff < 2. / 3)) ||
+        ((!model.gammas.empty() || model.cutoff != 0) && mode != Compton::full)) {
+        throw std::invalid_argument("Pair spectra require full Comptonization and a valid cutoff");
+    }
+    if (!model.gammas.empty()) {
+        if (model.gammas.size() < 2 || model.gammas.front() != 1.) {
+            throw std::invalid_argument("Pair gamma nodes must start at one and span two or more bins");
+        }
+        double previous = 0;
+        for (double value : model.gammas) {
+            if (!(value > previous && std::isfinite(value))) {
+                throw std::invalid_argument("Expected increasing finite pair Lorentz factors");
+            }
+            previous = value;
+        }
     }
     bool const compton = mode != Compton::none;
     double lower = 0;
@@ -236,7 +254,8 @@ MultigroupExchange<rank>::MultigroupExchange(
         }
         if (mode == Compton::full || mode == Compton::relativistic) {
             auto const n = groups.size();
-            if (n + 1 > kernel_.matrix.max_size() / (n + 1)) {
+            auto const stride = n + std::max<std::size_t>(1, model.gammas.size());
+            if (stride > kernel_.matrix.max_size() / stride) {
                 throw std::length_error("Too many groups for relativistic Comptonization");
             }
             if (mode == Compton::full) {
@@ -293,9 +312,12 @@ void MultigroupExchange<rank>::updateTransport(double temperature, double pairs)
 
 template <int rank>
 int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas, double rho,
-    double mu, double gamma, double dt, double ratio, bool slab, Gas* updated, double* pairs) {
-    if (pairs && (!full() || !(*pairs >= 0 && std::isfinite(*pairs)))) {
-        throw std::invalid_argument("A nonnegative pair abundance requires full Comptonization");
+    double mu, double gamma, double dt, double ratio, bool slab, Gas* updated, std::span<double> pairs) {
+    if ((!pairs.empty() && !full()) ||
+        (model_.gammas.empty() ? pairs.size() > 1 || (model_.cutoff && pairs.empty()) :
+                                 pairs.size() != model_.gammas.size()) ||
+        std::any_of(pairs.begin(), pairs.end(), [](double z) { return !(z >= 0 && std::isfinite(z)); })) {
+        throw std::invalid_argument("Expected nonnegative pair abundances matching the pair model");
     }
     if (state.size() != groups_.size() ||
         !(rho > 0 && mu > 0 && gamma > 1 && dt >= 0 && ratio >= 1 && std::isfinite(rho) &&
@@ -309,7 +331,7 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
 
     if (full()) {
         return angular::exchange<rank>(state, gas, rho, mu, gamma, dt, ratio, slab, updated,
-            groups_, thermal_, work_, kernel_.matrix, angular_.front(), pairs);
+            groups_, thermal_, work_, kernel_.matrix, angular_.front(), pairs, model_);
     }
     if constexpr (rank <= 3) {
         return lowSpeed(state, gas, rho, mu, gamma, dt, ratio, slab, updated);
