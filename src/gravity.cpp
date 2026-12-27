@@ -668,7 +668,7 @@ struct Solver::Impl {
             }
         }
         if (!opts.hermiteDegree)
-            wideGradient = detail::needsWideGradient(h, units, fine.phi);
+            wideGradient = detail::needsWideGradient(h, units, fine.phi, /*interpolate=*/true);
     }
 
     Result solveHermite(std::span<double const> density, MultipoleMoments *moments = nullptr) {
@@ -908,6 +908,13 @@ double Solver::potential(int i, int j, int k) const {
 }
 
 namespace {
+    auto wideCellForce(detail::Mesh const &grid, std::size_t p, int dimensions, double h) {
+        return detail::wideForce(dimensions, grid.layers, h, [&](int axis, int offset) {
+            auto const shift = grid.stride[axis] * std::abs(offset);
+            return grid.phi[offset < 0 ? p - shift : p + shift];
+        });
+    }
+
     std::array<double, 3> centeredAcceleration(detail::Mesh const &grid, std::size_t p,
         int dimensions, int layers, double h) {
         std::array<double, 3> g{};
@@ -938,11 +945,7 @@ std::array<double, 3> Solver::acceleration(int i, int j, int k) const {
     assert(impl_->opts.dimensions == 3 || k == 0);
     auto const p = grid.cell(i, j, k);
     if (impl_->wideGradient) [[unlikely]] {
-        return detail::wideAcceleration(impl_->opts.dimensions, grid.layers, impl_->h,
-            [&](int axis, int offset) {
-                auto const shift = grid.stride[axis] * std::abs(offset);
-                return grid.phi[offset < 0 ? p - shift : p + shift];
-            });
+        return detail::narrowAcceleration(wideCellForce(grid, p, impl_->opts.dimensions, impl_->h));
     }
     return centeredAcceleration(grid, p, impl_->opts.dimensions, grid.layers, impl_->h);
 }
@@ -954,6 +957,22 @@ std::array<double, 3> Solver::interpolateAcceleration(CicStencil const &cloud) c
     double const smallest = minimum(0) * minimum(1) * minimum(2);
     if (impl_->opts.hermiteDegree || impl_->opts.dimensions != 3 || impl_->wideGradient ||
         !(smallest > 0.)) {
+        if (impl_->wideGradient && !impl_->opts.hermiteDegree) [[unlikely]] {
+            // Keep each corner and the ordered partial sums wide. Opposite
+            // out-of-range forces can cancel within a single cloud.
+            auto const &grid = impl_->levels.front();
+            std::array<long double, 3> sum{};
+            cloud.visit([&](int i, int j, int k, double w) {
+                if (w == 0.)
+                    return;
+                assert(i >= 0 && i < grid.n && j >= 0 && j < grid.n && k >= 0 && k < grid.n);
+                assert(impl_->opts.dimensions == 3 || k == 0);
+                auto const g = wideCellForce(grid, grid.cell(i, j, k), impl_->opts.dimensions, impl_->h);
+                for (int d = 0; d < 3; ++d)
+                    sum[d] += w * g[d];
+            });
+            return detail::narrowAcceleration(sum);
+        }
         return cloud.gather([&](int i, int j, int k) { return acceleration(i, j, k); });
     }
     // Select the force stencil once per particle, without materializing a

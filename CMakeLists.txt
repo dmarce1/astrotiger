@@ -346,6 +346,12 @@ if(BUILD_TESTING)
     add_test(NAME AmrDistributed.Catalog COMMAND ${Python3_EXECUTABLE} -B
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_catalog.py $<TARGET_FILE:octoII>)
     set_tests_properties(AmrDistributed.Catalog PROPERTIES TIMEOUT 180)
+    add_test(NAME AmrDistributed.CoverageChecks COMMAND ${Python3_EXECUTABLE} -B
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_coverage.py)
+    add_test(NAME AmrDistributed.CatalogCoverage COMMAND ${Python3_EXECUTABLE} -B
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_amr_coverage.py $<TARGET_FILE:octoII> --check-catalog)
+    set_tests_properties(AmrDistributed.CoverageChecks AmrDistributed.CatalogCoverage
+      PROPERTIES TIMEOUT 90)
   endif()
   add_test(NAME AmrDistributed.HpxOnly
     COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_hpx_only.cmake)
@@ -679,6 +685,7 @@ add_hpx_executable(
   HEADERS
     ${octoII_header}
 )
+include(cmake/amr_noh.cmake)
 
 if(OCTOII_BUILD_MMS)
   set_source_files_properties(src/problems.cpp PROPERTIES COMPILE_DEFINITIONS OCTOII_BUILD_MMS)

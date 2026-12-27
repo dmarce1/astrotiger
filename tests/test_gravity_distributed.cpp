@@ -34,8 +34,7 @@ void check(bool success, char const *reason) {
         throw std::runtime_error(reason);
 }
 
-void fields(int dimensions, int order, Boundary boundary) {
-    constexpr int n = 8;
+void fields(int dimensions, int order, Boundary boundary, int n = 8) {
     constexpr double length = 3.25, G = 0.625;
     int const g = order / 2, nz = dimensions == 2 ? 1 : n;
     gravity::DistributedFft slab(n, length, G, boundary, dimensions, order);
@@ -58,7 +57,7 @@ void fields(int dimensions, int order, Boundary boundary) {
             if (pass == 0)
                 source[i] = 1.125 + 0.25 * std::cos(0.125 * i) + 0.125 * std::sin(0.75 * i);
             else if (pass == 1)
-                source[i] = i == n - 1 ? 1. : 0.;
+                source[i] = i == std::size_t(n - 1) ? 1. : 0.;
             else
                 source[i] = pass == 2 ? 1. : 0.;
         }
@@ -66,6 +65,8 @@ void fields(int dimensions, int order, Boundary boundary) {
             slab.scalarSource().begin());
         serial.solve(source);
         slab.solve();
+        if (pass == 3 || dist::sites() == 1)
+            ok &= slab.bytes() == 0 && slab.packets() == 0;
         if (pass == 0) {
             auto const field = slab.potentialSlab();
             if (saved)
@@ -190,6 +191,12 @@ int run(hpx::program_options::variables_map &options) {
             for (int order : {2, 4, 6})
                 for (auto boundary : {Boundary::periodic, Boundary::multipole, Boundary::james})
                     fields(d, order, boundary);
+        // More localities than source planes is valid. With three
+        // sites the source, output and spectral slabs differ in size.
+        for (int d : {2, 3}) {
+            fields(d, 2, Boundary::multipole, 2);
+            fields(d, 4, Boundary::multipole, 16);
+        }
         wideScale();
         for (int d : {2, 3})
             for (int order : {2, 4, 6})
