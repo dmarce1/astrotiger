@@ -8,9 +8,12 @@
 #include <numbers>
 #include <span>
 
+#include "compton_gas.hpp"
 #include "compton_quadrature.hpp"
+#include "inverse_three.hpp"
 #include "kinetic_angles.hpp"
 #include "multigroup.hpp"
+#include "positronium.hpp"
 #include "three_photon.hpp"
 
 namespace radiation::angular::pairs {
@@ -209,21 +212,83 @@ inline auto bath(double theta) {
     return nodes;
 }
 
+// One radiative capture photon accompanies the transition of two free
+// constituents into either ground-state atom. Both bound populations are
+// counted in the same units (two lepton counts per atom) as the free bins.
+inline void boundStates(auto& cache, PairModel const& model, std::size_t k, double theta,
+    double scale, double properTime, auto const& photon) {
+    auto const free = model.freeBins();
+    auto& bin = cache.leptons[k];
+    if (k < free) {
+        if (scale == 0) {
+            return;
+        }
+        auto const& z = cache.abundance;
+        bool const kinetic = !model.gammas.empty();
+        double rate = 0;
+        auto const capture = [&](double gb, double population) {
+            ps::capture(theta, kinetic ? model.gammas[k] : 0., gb, [&](double x, double value) {
+                double const gain = scale * population * value;
+                rate += gain;
+                photon(x, .5 * gain);
+            });
+        };
+        capture(0., kinetic ? 1. : 1 + z[0]);
+        if (kinetic) {
+            for (std::size_t j = 0; j < free; ++j) {
+                if (z[j] > 0) {
+                    capture(model.gammas[j], z[j]);
+                }
+            }
+        }
+        auto* row = cache.transitions.data() + k * z.size();
+        row[free] = .25 * rate;
+        row[free + 1] = .75 * rate;
+        bin.extra += .5 * rate;
+    } else if (k == free) {
+        photon(.5 * positroniumMass, properTime / ps::paraSeconds);
+    } else {
+        // The finite Ore-Powell spectrum at threshold needs no free-pair
+        // infrared cut. Normalize its single-photon marginal once.
+        static auto const marginal = [] {
+            std::array<double, 128> result{};
+            double total = 0;
+            threePhoton(1., 1e-6, [&](double x, double weight) {
+                double const y = x * (result.size() - 1);
+                auto const i = std::min(result.size() - 2, static_cast<std::size_t>(y));
+                result[i] += (1 - (y - i)) * weight;
+                result[i + 1] += (y - i) * weight;
+                total += weight;
+            });
+            for (double& weight : result) {
+                weight /= total;
+            }
+            return result;
+        }();
+        double const decay = properTime / ps::orthoSeconds;
+        bin.extra = .5 * decay;
+        for (std::size_t i = 0; i < marginal.size(); ++i) {
+            photon(.5 * positroniumMass * i / (marginal.size() - 1), 1.5 * decay * marginal[i]);
+        }
+    }
+}
+
 inline void annihilate(auto& cache, auto const& bands, std::span<Ray const> rays,
-    double rest, double theta, double scale, PairModel const& model) {
+    double rest, double theta, double scale, double properTime, PairModel const& model) {
     auto const n = bands.size(), stride = n * (rays.size() / 2);
     auto const& z = cache.abundance;
     auto& emission = cache.annihilation;
     bool const kinetic = !model.gammas.empty();
-    if (kinetic) {
+    if (kinetic || scale == 0) {
         emission.assign(stride * z.size(), 0.);
     } else {
         line(theta, rest, .5 * scale * (1 + z[0]), rays, bands, emission);
+        emission.resize(stride * z.size(), 0.);
     }
     cache.output.assign(n * z.size(), 0.);
     auto& knots = cache.knots;
     auto& spectrum = cache.spectrum;
-    bool const resolved = kinetic || model.cutoff > 0;
+    bool const resolved = kinetic || model.cutoff > 0 || model.positronium;
     decltype(bath(theta)) thermal;
     if (resolved) {
         thermal = bath(theta);
@@ -277,17 +342,20 @@ inline void annihilate(auto& cache, auto const& bands, std::span<Ray const> rays
                     kn::integrate<6>(-1., 1., [&](double u, double f) { at(u, .5 * f); });
                 }
             };
-            if (kinetic) {
+            if (model.positronium) {
+                boundStates(cache, model, k, theta, scale, properTime, photon);
+            }
+            if (kinetic && k < model.freeBins()) {
                 double const g = model.gammas[k];
                 for (auto const& [gb, weight] : thermal) {
                     collide(g, gb, weight);
                 }
-                for (std::size_t j = 0; j < z.size(); ++j) {
+                for (std::size_t j = 0; j < model.freeBins(); ++j) {
                     if (z[j] > 0) {
                         collide(g, model.gammas[j], z[j]);
                     }
                 }
-            } else {
+            } else if (!kinetic && k == 0 && model.cutoff > 0) {
                 for (std::size_t i = 0; i < thermal.size(); ++i) {
                     for (std::size_t j = 0; j <= i; ++j) {
                         collide(thermal[i][0], thermal[j][0], (i == j ? 1 : 2) *
@@ -310,7 +378,98 @@ inline void annihilate(auto& cache, auto const& bands, std::span<Ray const> rays
             cache.output[k * n + i % n] += value;
             bin.decay += value;
         }
-        bin.decay -= bin.extra;
+        bin.decay = std::max(0., bin.decay - bin.extra);
+    }
+}
+
+// Inverse 3γ. Approximate the three incident directions as independent
+// isotropic samples in the fluid frame. Project the lab photon *numbers*
+// with D = x_fluid/x_lab. Apply the transpose map to each donor's opacity
+// so the lepton source accounts for exactly two of every three losses.
+inline void absorbThree(auto& cache, auto const& bands, auto& work, std::span<Ray const> rays,
+    PairModel const& model, double rest, double factor, double density) {
+    auto const n = bands.size(), m = rays.size(), free = model.freeBins();
+    auto& knots = cache.knots;
+    knots.resize(n);
+    auto& counts = cache.fluidCounts;
+    counts.assign(n, 0.);
+    auto& loss = cache.fluidLoss;
+    loss.assign(n * free, 0.);
+    for (std::size_t g = 0; g < n; ++g) {
+        knots[g] = bands[g].photon / rest;
+    }
+    for (std::size_t g = 0; g < n; ++g) {
+        double const number = work[g].state[0] / knots[g];
+        for (std::size_t j = 0; j < m; ++j) {
+            double const d = rays[j].doppler;
+            double const weight = d * cache.nodes[g * m + j].fraction * number;
+            split(knots, d * knots[g], [&](std::size_t h, double f) { counts[h] += f * weight; });
+        }
+    }
+
+    // With X as in three_photon.hpp the inverse spin average is half the
+    // forward one. dPhi2=v/(8 pi), incoming flux 1/(8abc), initial 1/3!.
+    // The third density contributes n_gamma * (hbar/(m_e c))^3.
+    double const scale = factor * density * (std::numbers::pi * fineStructure / 32);
+    auto& table = cache.inverseRates;
+    // Store only unordered triples. Stream one row when the table would
+    // exceed four MiB, independently of the number of cells.
+    constexpr std::size_t limit = 524288;
+    bool const keep = n <= 146 && n * (n + 1) * (n + 2) / 6 <= limit / free;
+    auto const size = keep ? n * (n + 1) * (n + 2) / 6 * free : free;
+    if (table.empty()) {
+        table.assign(size, -1.);
+    }
+    std::size_t index = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t j = i; j < n; ++j) {
+            for (std::size_t k = j; k < n; ++k) {
+                auto* row = table.data() + index;
+                if (keep) {
+                    index += free;
+                }
+                if ((counts[i] == 0) + (counts[j] == 0) + (counts[k] == 0) >= 2) {
+                    continue;
+                }
+                if (!keep || row[0] < 0) {
+                    std::fill_n(row, free, 0.);
+                    inverseThree(knots[i], knots[j], knots[k], model.cutoff,
+                        [&](double gamma, double value) {
+                            if (model.gammas.empty()) {
+                                row[0] += value;
+                            } else {
+                                split(model.gammas, gamma, [&](std::size_t l, double f) {
+                                    row[l] += f * value;
+                                });
+                            }
+                        });
+                }
+                // Add all three incident legs, including repeated indices.
+                double const weight = scale * (i == k ? 1 : i == j || j == k ? 3 : 6);
+                for (std::size_t l = 0; l < free; ++l) {
+                    double const rate = row[l] * weight;
+                    loss[i * free + l] += rate * counts[j] * counts[k];
+                    loss[j * free + l] += rate * counts[i] * counts[k];
+                    loss[k * free + l] += rate * counts[i] * counts[j];
+                }
+            }
+        }
+    }
+    for (std::size_t g = 0; g < n; ++g) {
+        for (std::size_t j = 0; j < m; ++j) {
+            auto& donor = cache.nodes[g * m + j];
+            double const d = rays[j].doppler;
+            split(knots, d * knots[g], [&](std::size_t h, double f) {
+                double sum = 0;
+                for (std::size_t l = 0; l < free; ++l) {
+                    double const rate = d * f * loss[h * free + l];
+                    cache.injection[l * n + g] += (2. / 3) * donor.fraction * rate;
+                    sum += rate;
+                }
+                donor.loss += sum;
+                work[g].weight += donor.fraction * sum / 3;
+            });
+        }
     }
 }
 
@@ -318,12 +477,21 @@ inline void annihilate(auto& cache, auto const& bands, std::span<Ray const> rays
 // Freeze collision partners, never the population being consumed.
 inline void assemble(auto& cache, auto const& bands, auto& work, std::span<Ray const> rays,
     bool slab, double rest, double theta, double w, double chi, double ratio, double b,
-    PairModel const& model) {
+    PairModel const& model, double density, double properTime) {
     auto const m = rays.size(), n = bands.size();
-    annihilate(cache, bands, rays, rest, theta, ratio * chi / w, model);
+    if (model.positronium || model.cooling) {
+        cache.transitions.assign(model.bins() * model.bins(), 0.);
+    }
+    annihilate(cache, bands, rays, rest, theta, ratio * chi / w, properTime, model);
     auto& injection = cache.injection;
     injection.assign(cache.abundance.size() * n, 0.);
+    if (chi == 0) {
+        return;
+    }
     double const factor = chi * w / (ratio * b);
+    if (model.inverseThreePhoton) {
+        absorbThree(cache, bands, work, rays, model, rest, factor, density);
+    }
     for (std::size_t g = 0; g < n; ++g) {
         double const eg = bands[g].photon / rest;
         for (std::size_t h = g; h < n; ++h) {

@@ -112,6 +112,10 @@ struct Options {
         std::string redistribution = "doppler";
         radiation::Compton compton = radiation::Compton::none;
         bool pairs = false;
+        bool positronium = false;
+        double paraFraction = 0, orthoFraction = 0;    // Bound atoms per net electron.
+        bool nonthermalCompton = false;
+        bool inverseThreePhoton = false;
         bool threePhoton = false;
         double threePhotonCutoff = .01;    // Minimum photon energy in units of COM beam energy.
         std::string pairGammas;    // Fluid-frame lepton Lorentz factors.
@@ -162,6 +166,8 @@ struct Options {
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
         ar & radiation.redistribution & radiation.compton & radiation.gasTemperature
            & radiation.gasBeta & radiation.pairs & radiation.pairFraction;
+        ar & radiation.positronium & radiation.paraFraction & radiation.orthoFraction
+           & radiation.nonthermalCompton & radiation.inverseThreePhoton;
         ar & radiation.threePhoton & radiation.threePhotonCutoff
            & radiation.pairGammas & radiation.pairWeights;
         ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;

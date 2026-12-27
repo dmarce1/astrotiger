@@ -7,6 +7,8 @@
 
 #include <gtest/gtest.h>
 
+#include "../src/inverse_three.hpp"
+#include "../src/positronium.hpp"
 #include "../src/three_photon.hpp"
 #include "compton_gas.hpp"
 #include "constants.hpp"
@@ -481,6 +483,328 @@ TYPED_TEST(PairExchange, ThermalThreePhotonContinuumAndMultiplicity) {
     EXPECT_NEAR(this->ratio * photons / unit, 3 * events, 1e-9 * events);
     EXPECT_GT(total[0][0] - line[0][0], .1 * photons);
     EXPECT_GT(total[1][0] - line[1][0], .1 * photons);
+}
+
+TEST(ThreePhoton, InverseThresholdAndLeptonEnergies) {
+    auto const total = [](double a, double b, double c, double cutoff) {
+        double sum = 0, moment = 0;
+        radiation::angular::pairs::inverseThree(a, b, c, cutoff, [&](double g, double weight) {
+            EXPECT_GE(g, 1.);
+            EXPECT_GE(weight, 0.);
+            sum += weight;
+            moment += g * weight;
+        });
+        EXPECT_NEAR(moment, .5 * (a + b + c) * sum, 1e-13 * sum);
+        return sum;
+    };
+    EXPECT_EQ(total(.66, .66, .66, .01), 0.);
+    EXPECT_EQ(total(.001, 2., 2., .1), 0.);
+    EXPECT_GT(total(.5, .9, 1., .01), 0.);
+    EXPECT_EQ(total(.5, .9, 1., .01), total(1., .5, .9, .01));
+    // At equal energies and P < e the resultant momentum has density
+    // P²/(2e³). Integrate the threshold matrix X=27 and v≈sqrt(L²-P²)/2.
+    constexpr double e = 2. / 3 + 1e-6;
+    double const expected = 27 * pi * sqr(9 * e * e - 4) / (64 * std::pow(e, 6));
+    EXPECT_NEAR(total(e, e, e, .01), expected, 1.e-4 * expected);
+}
+
+TEST(ThreePhoton, DiluteThermalRatesAgree) {
+    // In a classical bath of unit fugacities, n_e/n_gamma=K2(1/theta)/(2 theta²)
+    // per charge and n_gamma (hbar/m_e c)^3 = 2 theta³/pi². Compare event
+    // rates in c sigma_T n_gamma², integrating the two different entrance
+    // phase spaces independently (before projection onto transport bins).
+    constexpr double theta = .5, cutoff = .1;
+    double forward = 0;
+    auto const pair = [&](double q, double weight) {
+        double const s = 1 + q * q;
+        double photons = 0;
+        radiation::angular::pairs::threePhoton(s, cutoff,
+            [&](double, double value) { photons += value; });
+        forward += weight * q * q * std::cyl_bessel_k(1., 2 * std::sqrt(s) / theta) * photons / 3;
+    };
+    radiation::kn::integrate<10>(0., 1., pair);
+    radiation::kn::integrate<10>(1., 7., pair);
+    forward /= std::pow(theta, 5);
+
+    // Draw three independent Wien photon energies with density y² exp(-y)/2.
+    std::array<std::array<double, 2>, 16> gas;
+    int index = 0;
+    auto const photon = [&](double y, double weight) {
+        gas[index++] = {theta * y, .5 * weight * y * y * std::exp(-y)};
+    };
+    radiation::kn::integrate<8>(0., 4., photon);
+    radiation::kn::integrate<8>(4., 18., photon);
+    double inverse = 0;
+    for (int i = 0; i < index; ++i) {
+        for (int j = 0; j <= i; ++j) {
+            for (int k = 0; k <= j; ++k) {
+                double const weight = gas[i][1] * gas[j][1] * gas[k][1] *
+                    (i == k ? 1 : i == j || j == k ? 3 : 6);
+                radiation::angular::pairs::inverseThree(gas[i][0], gas[j][0], gas[k][0],
+                    cutoff, [&](double, double value) { inverse += weight * value; });
+            }
+        }
+    }
+    inverse *= alpha * std::pow(theta, 3) / (16 * pi);
+    ASSERT_GT(forward, 0.);
+    EXPECT_NEAR(inverse, forward, .03 * forward);
+}
+
+TEST(ThreePhoton, RadiativeCaptureColdLimitAndRecoil) {
+    auto const capture = [](double a, double b) {
+        double sum = 0, energy = 0;
+        radiation::angular::pairs::ps::capture(1.e-12, a, b, [&](double x, double weight) {
+            EXPECT_GT(x, 0.);
+            EXPECT_GE(weight, 0.);
+            sum += weight;
+            energy += x * weight;
+        });
+        return std::array{sum, energy};
+    };
+    // Average the 1/v Coulomb limit over the relative Maxwell distribution.
+    double const asymptote = 128 * std::sqrt(pi) * alpha * std::exp(-4.) * 1e6;
+    EXPECT_NEAR(capture(0, 0)[0], asymptote, 1.e-5 * asymptote);
+    EXPECT_EQ(capture(1, 2)[0], 0.);    // Beyond the slow relative momentum domain.
+    EXPECT_GT(capture(2, 2)[0], 0.);    // Slow co-propagating pairs.
+    constexpr double q = .005, s = 1 + q * q, g = 2 * s - 1;
+    double const zeta = alpha * std::sqrt(s) / (2 * q);
+    double const rate = 128 * pi * std::pow(zeta, 5) / sqr(1 + zeta * zeta) *
+        std::exp(-4 * zeta * std::atan(1 / zeta)) / (1 - std::exp(-2 * pi * zeta)) * s / g;
+    auto const [events, energy] = capture(1, g);
+    EXPECT_NEAR(events, rate, 1e-10 * rate);
+    double const binding = sqr(alpha) / 4;
+    EXPECT_NEAR(energy / events, q * q + binding * (1 - binding / 4), 1e-15);
+}
+
+TYPED_TEST(PairExchange, PositroniumFormationBranchesAndCapturePhoton) {
+    TypeParam both(this->bands, radiation::Redistribution::none, radiation::Compton::full,
+        {{}, 0., true});
+    constexpr double seed = .02;
+    double const unit = this->b * this->rho * sqr(this->c.c);
+    typename TestFixture::Gas const gas{0., 0., 0., 2 * unit * (seed + 3.e-5 * (1 + seed))};
+    typename TestFixture::Spectrum bare{}, ps{};
+    double direct = seed;
+    this->solver.stageRate(bare, gas, this->rho, this->mu, this->gamma, 0, this->ratio, true, &direct);
+    std::array z{seed, 0., 0.};
+    both.stageRate(ps, gas, this->rho, this->mu, this->gamma, 0, this->ratio, true, z);
+    double const formed = z[1] + z[2];
+    EXPECT_GT(formed, 0.);
+    EXPECT_NEAR(z[2], 3 * z[1], 1.e-13 * formed);
+    EXPECT_NEAR(direct - z[0], formed, 1.e-12 * formed);
+    double photons = 0;
+    for (std::size_t i = 0; i < ps.size(); ++i) {
+        photons += (ps[i][0] - bare[i][0]) / this->epsilon[i];
+    }
+    EXPECT_NEAR(this->ratio * photons / unit, formed, 1.e-12 * formed);
+}
+
+TYPED_TEST(PairExchange, BoundVacuumLifetimeMultiplicityAndBulkDilation) {
+    auto bands = this->bands;
+    for (auto& band : bands) {
+        band.scattering = 0;
+    }
+    TypeParam solver(bands, radiation::Redistribution::none, radiation::Compton::full,
+        {{}, 0., true});
+    constexpr double seed = .025, beta = .6;
+    double const unit = this->rho * sqr(this->c.c);
+    double const mass = seed * this->b * (2 - sqr(alpha) / 4);
+    for (int k : {1, 2}) {
+        double const life = (k == 1 ? 125e-12 : 142.05e-9) * getUnits().s2code();
+        double const w = 1 / std::sqrt(1 - beta * beta);
+        auto gas = this->gasAt(0, beta);
+        gas[0] += unit * mass * w * beta / this->c.c;
+        gas[3] += unit * mass * w;
+        typename TestFixture::Spectrum u{};
+        std::array<double, 3> z{};
+        z[k] = seed;
+        solver.stageRate(u, gas, this->rho, this->mu, this->gamma, 0, this->ratio, true, z);
+        EXPECT_EQ(z[0], 0.);
+        EXPECT_EQ(z[3 - k], 0.);
+        EXPECT_NEAR(-z[k] * life / seed, 1 / w, 2.e-12);
+        double photons = 0;
+        for (std::size_t i = 0; i < u.size(); ++i) {
+            photons += u[i][0] / this->epsilon[i];
+        }
+        EXPECT_NEAR(this->ratio * photons / (unit * this->b), -(k + 1) * z[k], -1.e-12 * z[k]);
+
+        // In a resting bath, backward Euler at one proper lifetime
+        // leaves half of the atoms, even with no Thomson opacity.
+        gas = this->gasAt(0);
+        gas[3] += unit * mass;
+        z[k] = seed;
+        u = {};
+        solver.solve(u, gas, this->rho, this->mu, this->gamma, life, this->ratio, true, z);
+        EXPECT_NEAR(z[k], .5 * seed, 1e-13);
+        if (k == 1) {
+            EXPECT_GT(u[1][0], 10000 * u[0][0]);
+        } else {
+            EXPECT_GT(u[0][0], .1 * u[1][0]);
+        }
+    }
+}
+
+TYPED_TEST(PairExchange, InverseTripleRateCountsThresholdAndCubicScaling) {
+    // One line at 0.8 m_e c² lies below the two-photon threshold.
+    auto bands = this->bands;
+    bands[0].upper = 1.6 * this->rest;
+    bands[1].upper = 2. * this->rest;
+    bands[2].upper = 2.4 * this->rest;
+    TypeParam inverse(bands, radiation::Redistribution::none, radiation::Compton::full,
+        {{1., 1.5, 2.}, .01, false, true});
+    TypeParam direct(bands, radiation::Redistribution::none, radiation::Compton::full,
+        {{1., 1.5, 2.}, .01});
+    double integral = 0;
+    radiation::angular::pairs::inverseThree(.8, .8, .8, .01,
+        [&](double, double weight) { integral += weight; });
+    double previous = 0;
+    for (double f : {.02, .04}) {
+        typename TestFixture::Spectrum u{};
+        u[0] = this->isotropic(f * this->bb);
+        auto before = u;
+        std::array<double, 3> z{}, off{};
+        auto const gas = this->gasAt(0);
+        direct.stageRate(before, gas, this->rho, this->mu, this->gamma, 0, this->ratio, true, off);
+        inverse.stageRate(u, gas, this->rho, this->mu, this->gamma, 0, this->ratio, true, z);
+        double const pairs = z[0] + z[1] + z[2];
+        double const count = f * this->bb / (.8 * this->electron * sqr(this->c.c));
+        double const background = this->rho * this->b / this->electron;
+        double const wave = this->c.hbar / (this->electron * this->c.c);
+        double const expected = pi * alpha / 32 * integral * sqr(count / background) *
+            count * std::pow(wave, 3) * this->c.c;
+        ASSERT_GT(pairs, 0);
+        EXPECT_EQ(off[0] + off[1] + off[2], 0.);
+        EXPECT_NEAR(pairs, expected, 1e-11 * expected);
+        EXPECT_NEAR(z[0] + 1.5 * z[1] + 2 * z[2], 1.2 * pairs, 1e-11 * pairs);
+        double const lost = (before[0][0] - u[0][0]) * this->ratio /
+            (.8 * this->rho * sqr(this->c.c) * this->b);
+        EXPECT_NEAR(lost, 3 * pairs, 1e-8 * pairs);
+        if (previous > 0) {
+            EXPECT_NEAR(pairs, 8 * previous, 1e-12 * pairs);
+        }
+        previous = pairs;
+    }
+}
+
+TYPED_TEST(PairExchange, KineticComptonCoolingAndRecoil) {
+    // Put the soft incident line on an interior node and resolve all
+    // Thomson shifts for gamma=1.25, from 1/4 to 4 times the line energy.
+    for (bool cold : {false, true}) {
+        double const x = cold ? .3 : .0001;
+        std::array<radiation::FrequencyGroup, 5> bands{};
+        std::array const edges{.25, .75, 1.25, 4., std::numeric_limits<double>::infinity()};
+        constexpr std::array centers{.125, .5, 1., 2.625, 5.375};
+        for (std::size_t i = 0; i < bands.size(); ++i) {
+            bands[i] = {edges[i] * x * this->rest, 0., 1.};
+        }
+        radiation::PairModel model{{1., 1.25, 2.}};
+        TypeParam off(bands, radiation::Redistribution::none, radiation::Compton::full, model);
+        model.cooling = true;
+        TypeParam on(bands, radiation::Redistribution::none, radiation::Compton::full, model);
+        constexpr double seed = .02;
+        double const rho = 1.e-16 * this->rho, line = 1.e-17 * this->bb;
+        double const unit = rho * sqr(this->c.c) * this->b;
+        typename TestFixture::Gas const gas{0., 0., 0.,
+            2 * unit * (3 * this->theta + (cold ? 1 : 1.25) * seed)};
+        std::array<typename TestFixture::Moments, 5> u{};
+        u[2] = this->isotropic(line);
+        auto baseline = u;
+        std::array<double, 3> z{};
+        z[cold ? 0 : 1] = seed;
+        auto initial = z;
+        on.updateTransport(this->theta * this->rest, 0., z);
+        off.updateTransport(this->theta * this->rest);
+        double const extra = on.transportExtinction(2) - off.transportExtinction(2);
+        EXPECT_GT(extra, 0.);
+        EXPECT_LE(extra, 2 * seed);
+        if (!cold) {
+            EXPECT_NEAR(extra, 2 * seed, .001 * seed);
+        }
+        on.stageRate(u, gas, rho, this->mu, this->gamma, 0, this->ratio, true, z);
+        off.stageRate(baseline, gas, rho, this->mu, this->gamma, 0, this->ratio, true, initial);
+        double gain = 0, count = 0, recoil = 0, leptons = 0;
+        for (std::size_t i = 0; i < u.size(); ++i) {
+            double const diff = (u[i][0] - baseline[i][0]) * this->ratio / (line * this->c.c);
+            gain += diff;
+            count += diff / centers[i];
+        }
+        for (std::size_t i = 0; i < z.size(); ++i) {
+            double const change = (z[i] - initial[i]) * 2 * unit / (line * this->c.c);
+            leptons += change;
+            recoil += change * model.gammas[i];
+        }
+        EXPECT_NEAR(count, 0., 2e-12);
+        EXPECT_NEAR(leptons, 0., 2e-12);
+        EXPECT_NEAR(gain, -recoil, 2e-12);
+        if (cold) {
+            EXPECT_GT(recoil, 0.);
+        } else {
+            double const thomson = 2 * seed * (4. / 3) * (sqr(1.25) - 1);
+            EXPECT_NEAR(gain, thomson, .01 * thomson);
+        }
+    }
+}
+
+TYPED_TEST(PairExchange, ExtendedProcessesReflectWithTransverseBulkVelocity) {
+    TypeParam solver(this->bands, radiation::Redistribution::none, radiation::Compton::full,
+        {{1., 2.}, .01, true, true, true});
+    // Exercise the streamed 3D scattering path and all three new reactions.
+    // The free shell starts at rest, so the entire excess is cold mass.
+    constexpr double beta = .35;
+    double const w = 1 / std::sqrt(1 - beta * beta);
+    double const mass = this->b * (.03 + .003 * radiation::positroniumMass);
+    typename TestFixture::Spectrum previous{};
+    std::array<double, 4> first{};
+    for (double sign : {-1., 1.}) {
+        auto gas = this->gasAt(0, sign * beta);
+        gas[1] = gas[0] + this->rho * this->c.c * mass * w * sign * beta;
+        gas[0] = 0;
+        gas[3] += this->rho * sqr(this->c.c) * mass * w;
+        std::array z{.015, 0., .001, .002};
+        typename TestFixture::Spectrum u{};
+        for (auto& band : u) {
+            band = this->isotropic(.002 * this->bb);
+        }
+        solver.stageRate(u, gas, this->rho, this->mu, this->gamma, 0, this->ratio, false, z);
+        EXPECT_GT(z[1], 0.);
+        if (sign < 0) {
+            previous = u;
+            first = z;
+            continue;
+        }
+        for (std::size_t k = 0; k < z.size(); ++k) {
+            EXPECT_NEAR(z[k], first[k], 5e-12 * this->c.c);
+        }
+        double flux = 0;
+        double const scale = this->bb * this->c.c;
+        for (std::size_t i = 0; i < u.size(); ++i) {
+            EXPECT_NEAR(u[i][0], previous[i][0], 5e-12 * scale);
+            EXPECT_NEAR(u[i][1], 0., 5e-12 * scale);
+            EXPECT_NEAR(u[i][2], -previous[i][2], 5e-12 * scale);
+            EXPECT_NEAR(u[i][3], 0., 5e-12 * scale);
+            flux += u[i][2];
+        }
+        EXPECT_GT(flux, 0.);
+    }
+}
+
+TYPED_TEST(PairExchange, ExtendedModelRejectsInconsistentStates) {
+    for (auto const& model : {radiation::PairModel{{}, 0., false, true},
+             radiation::PairModel{{}, .01, false, false, true}}) {
+        EXPECT_THROW(TypeParam(this->bands, radiation::Redistribution::none,
+                         radiation::Compton::full, model), std::invalid_argument);
+    }
+    TypeParam solver(this->bands, radiation::Redistribution::none,
+        radiation::Compton::full, {{1., 2.}, .01, true, true, true});
+    auto gas = this->gasAt(0);
+    typename TestFixture::Spectrum u{};
+    auto const reject = [&](auto bins) {
+        auto const before = bins;
+        EXPECT_THROW(solver.solve(u, gas, this->rho, this->mu, this->gamma, .01, this->ratio,
+                         true, bins), std::invalid_argument);
+        EXPECT_EQ(before, bins);
+    };
+    reject(std::array{0., 0.});
+    reject(std::array{0., 0., 0., -.01});
 }
 
 }    // namespace

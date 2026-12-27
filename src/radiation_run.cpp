@@ -282,7 +282,9 @@ namespace {
         double const rho = background / radiationFraction, heat = specificEnergy * rho;
         double const mu = reference * c.kB / ((gamma - 1) * c.amu * specificEnergy);
         radiation::PairModel const pairModel{groupValues(options.pairGammas),
-            options.threePhoton ? options.threePhotonCutoff : 0.};
+            options.threePhoton ? options.threePhotonCutoff : 0., options.positronium,
+            options.inverseThreePhoton, options.nonthermalCompton};
+        std::array const bound{options.paraFraction, options.orthoFraction};
         auto const pairBins = initialPairBins(options, pairModel);
         std::array initialGas{rho * velocity, 0., 0., heat + 0.5 * rho * sqr(velocity)};
         if (full) {
@@ -291,8 +293,9 @@ namespace {
             double const proper = std::sqrt(1 - sqr(velocity));
             auto const bins = pairBins.empty() ? std::span(&options.pairFraction, 1) :
                                                  std::span(pairBins);
-            auto const mix = radiation::pairMaterial(
-                bins, pairModel.gammas, radiation::pairMassUnit(mu, c), gamma);
+            double const b = radiation::pairMassUnit(mu, c);
+            auto mix = radiation::pairMaterial(bins, pairModel.gammas, b, gamma);
+            mix.mass += b * radiation::positroniumMass * (bound[0] + bound[1]);
             double const pressure = (gamma - 1) * proper * specificEnergy / sqr(c.c) *
                 (1 + mix.thermal) + proper * mix.pressure;
             auto const fluid = SRHDState<double, 3>::fromPrimitive(
@@ -312,6 +315,17 @@ namespace {
             if (options.pairs) {
                 fields += ",pair_fraction";
                 std::printf("radiation.pairs=true radiation.pairFraction=%.15g\n", options.pairFraction);
+                if (options.positronium) {
+                    fields += ",ps_para,ps_ortho";
+                    std::printf("radiation.positronium=true radiation.paraFraction=%.15g "
+                                "radiation.orthoFraction=%.15g\n", bound[0], bound[1]);
+                }
+                if (options.nonthermalCompton) {
+                    std::printf("radiation.nonthermalCompton=true\n");
+                }
+                if (options.inverseThreePhoton) {
+                    std::printf("radiation.inverseThreePhoton=true\n");
+                }
                 if (options.threePhoton) {
                     std::printf("radiation.threePhoton=true radiation.threePhotonCutoff=%.15g\n",
                         pairModel.cutoff);
@@ -386,6 +400,10 @@ namespace {
                 if (run.output) {
                     if (options.pairs) {
                         file << ',' << exchange.pairFraction(i);
+                        if (options.positronium) {
+                            auto const k = pairModel.freeBins();
+                            file << ',' << exchange.pairBin(i, k) << ',' << exchange.pairBin(i, k + 1);
+                        }
                         for (std::size_t k = 0; k < pairBins.size(); ++k) {
                             file << ',' << exchange.pairBin(i, k);
                         }
@@ -415,7 +433,7 @@ namespace {
                                                                  radiation::Redistribution::doppler;
             MultigroupDG<order, 1, rank> exchange(n, initialGas, spectrum.bands, mode,
                 options.compton, options.pairs ? std::optional{options.pairFraction} : std::nullopt,
-                pairModel, pairBins);
+                pairModel, pairBins, bound);
             constexpr double cfl = rank == 1 && order == 1 ? 0.8 : 0.6;
             steps = advance(run.finalTime, cfl * spacing / (2 * order - 1),
                 [&](double dt) { exchange.advance(grids, dt, rho, mu, gamma, ratio, spacing); });

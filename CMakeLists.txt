@@ -880,8 +880,25 @@ if(BUILD_TESTING)
       --radiation.pairGammas=1,1.5,2,4,8 --radiation.pairWeights=0,0,1,0,0)
     problem_test(ThreePhoton_${method} --run.problem=radiation_${method} ${pair_slab}
       --radiation.threePhoton=true --radiation.threePhotonCutoff=0.01)
+    problem_test(PairPhysics_${method} --run.problem=radiation_${method} ${pair_slab}
+      --radiation.positronium=true --radiation.paraFraction=.002 --radiation.orthoFraction=.003
+      --radiation.inverseThreePhoton=true --radiation.nonthermalCompton=true
+      --radiation.pairGammas=1,1.25,2.5 --radiation.pairWeights=0,1,0)
   endforeach()
   set(pair_case --run.problem=radiation_m1 --radiation.groupEdges=1,2 --run.finalTime=0.0001)
+  problem_test(PairPhysicsThermal ${pair_case} --radiation.positronium=true
+    --radiation.paraFraction=.001 --radiation.pairFraction=.002
+    --radiation.gasTemperature=5e9 --radiation.absorption=0)
+  problem_test(PairPhysicsNoBins ${pair_case} --radiation.nonthermalCompton=true)
+  problem_test(PairPhysicsNoBound ${pair_case} --radiation.paraFraction=.001)
+  problem_test(PairPhysicsNegative ${pair_case} --radiation.positronium=true
+    --radiation.orthoFraction=-.001)
+  problem_test(PairPhysicsNoForward ${pair_case} --radiation.inverseThreePhoton=true
+    --radiation.threePhoton=false)
+  problem_test(PairPhysicsNoPairs ${pair_case} --radiation.positronium=true --radiation.pairs=false)
+  set_tests_properties(Problems.PairPhysicsNoBins Problems.PairPhysicsNoBound
+    Problems.PairPhysicsNegative Problems.PairPhysicsNoForward Problems.PairPhysicsNoPairs
+    PROPERTIES WILL_FAIL TRUE)
   problem_test(KineticDisabled ${pair_case} --radiation.pairs=false --radiation.pairGammas=1,2)
   problem_test(KineticGammas ${pair_case} --radiation.pairGammas=1,3,2)
   problem_test(KineticWeights ${pair_case} --radiation.pairGammas=1,2
