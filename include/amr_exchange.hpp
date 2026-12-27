@@ -94,6 +94,53 @@ struct ExchangePlanD {
 
     LayoutIndex<D> index;
 
+private:
+    // Distributed owners may release the spatial index after planning.
+    int width_ = 0;
+    Topology<D> topology_{};
+
+    int levelWidth(int level) const {
+        int const scale = refinementPower(level);
+        if (width_ <= 0 || width_ > std::numeric_limits<int>::max() / scale) {
+            throw std::invalid_argument("Invalid AMR exchange width or level");
+        }
+        return width_ * scale;
+    }
+
+public:
+    // Bit 2*d (low) or 2*d+1 (high) for each physical face crossed by
+    // this ghost. Apply the model's boundary data after level transfer.
+    unsigned physicalFaces(int level, Point const& point) const {
+        int const n = levelWidth(level);
+        unsigned mask = 0;
+        for (int d = 0; d < D; ++d) {
+            if (topology_.physical[d] && (point[d] < 0 || point[d] >= n)) {
+                mask |= 1u << (2 * d + (point[d] >= n));
+            }
+        }
+        return mask;
+    }
+
+    // Call for each owned patch. Physical faces have one interior cell,
+    // no peer and no stored interface, even on a flux-only plan.
+    void forEachPhysicalFace(Layout const& layout, int patch, auto const& visit) const {
+        auto const& [level, box] = layout.at(patch);
+        int const n = levelWidth(level);
+        for (int d = 0; d < D; ++d) {
+            if (!topology_.physical[d]) {
+                continue;
+            }
+            for (int sign : {-1, 1}) {
+                int const edge = sign < 0 ? 0 : n - 1;
+                if (sign < 0 ? box.lowerBound(d) == 0 : box.upperBound(d) == n) {
+                    forEach(box.slice(d, edge), [&](Point const& x) {
+                        visit(Cell{patch, int(box.flatten(x))}, d, sign);
+                    });
+                }
+            }
+        }
+    }
+
     Cell locate(Layout const& layout, int level, Point x) const {
         int const p = index.locate(layout, level, x);
         auto const& [l, box] = layout[p];
@@ -107,26 +154,28 @@ struct ExchangePlanD {
 
     ExchangePlanD() = default;
 
-    ExchangePlanD(Layout const& layout, int width)
-      : ExchangePlanD(layout, width, validateLayout(layout, width)) {}
+    ExchangePlanD(Layout const& layout, int width, Topology<D> topology = {})
+      : ExchangePlanD(layout, width, validateLayout(layout, width, topology)) {}
 
     // First-order transport needs only the positive faces, with no limiter halos.
     ExchangePlanD(Layout const& layout, int width, LayoutIndex<D> lookup, bool keepHalos = true,
         bool keepCorners = true)
       : halos(keepHalos ? layout.size() : 0)
-      , index(std::move(lookup)) {
+      , index(std::move(lookup))
+      , width_(width)
+      , topology_(index.topology()) {
         for (int p = 0; p < int(layout.size()); ++p) {
             auto const& [level, box] = layout[p];
             layout_detail::checkPatchSize(box);
-            int const n = width * refinementPower(level);
+            int const n = levelWidth(level);
             int const r = refinementRatio();
             auto const ghost = [&](Point point, int lower = 0) {
                 Point x = point;
-                for (int& i : x) {
-                    if (i < 0) {
-                        i += n;
-                    } else if (i >= n) {
-                        i -= n;
+                for (int d = 0; d < D; ++d) {
+                    if (!topology_.neighbor(d, x[d], n)) {
+                        // Mirror one layer normally. Tangential coordinates
+                        // may still cross a periodic seam or refinement cut.
+                        x[d] = x[d] < 0 ? 0 : n - 1;
                     }
                 }
                 Ghost g{point};
@@ -170,6 +219,19 @@ struct ExchangePlanD {
                         continue;
                     }
                     int const edge = sign < 0 ? box.lowerBound(d) - 1 : box.upperBound(d);
+                    if (topology_.physical[d] && (edge < 0 || edge == n)) {
+                        if (keepHalos) {
+                            // Preserve face slots without looking up a remote donor.
+                            forEach(box.slice(d, edge - sign), [&](Point x) {
+                                Cell const inside{p, int(box.flatten(x))};
+                                x[d] = edge;
+                                Ghost g{x};
+                                g.donors[0] = inside;
+                                halos[p].faces[d].push_back(std::move(g));
+                            });
+                        }
+                        continue;
+                    }
                     forEach(box.slice(d, edge), [&](Point x) {
                         auto g = ghost(x, lower);
                         if (sign > 0) {
