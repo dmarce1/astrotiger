@@ -179,8 +179,8 @@ $(\rho-\langle\rho\rangle)\phi/2$ by volume, or prolongs the parent
 potential at the actual child density contrast. Subtracting the uniform
 gas background leaves the volume integral unchanged in the zero-mean
 gauge and avoids heating cold uniform gas when a particle well is resolved.
-Each leaf receives its remapped binding minus
-the new binding. A stationary particle charges the corresponding CIC
+Each leaf receives its remapped binding minus the new binding.
+A stationary particle charges the corresponding CIC
 binding difference to its host. This also handles changes in Poisson
 resolution. Restart reconstructs the field without repeating the debit.
 
@@ -282,8 +282,8 @@ and [Scaling Structured Multigrid to 500K+ Cores through Coarse-Grid Redistribut
    along the contiguous axis. Coarse owners receive their restricted
    slices and return corrections with the needed ghost planes.
 3. The final ordered sum checks the relative residual against $10^{-11}$.
-   Locality zero
-   gathers the potential, removes its mean and restores physical units.
+   Locality zero gathers the potential, removes its mean and restores
+   physical units.
    It samples the potential and centered gradient for gas and particles,
    then sends the accelerations, potential, local work on an accepted
    step and the common CFL bound in one reply per owner.
@@ -400,7 +400,8 @@ restriction halos and 128 bytes in two buffers for the change of
 ownership and return of the coarse correction with ghosts. Each
 ordered residual check adds eight bytes in one buffer.
 
-For a mixed Sedov step on MrCharlie, two HPX localities split the $16^3$
+The following MrCharlie measurements **predate the fixed symmetric
+V-cycles**. For a mixed Sedov step, two HPX localities split the $16^3$
 grid evenly. The $12^3$ base mesh used one octree refinement level,
 subcycled RK, 177 particles of total mass 0.03 and final time $10^{-5}$.
 Two solves took 22 V-cycles in total. Changing the coarse cutoff preserved
@@ -412,8 +413,8 @@ the serial gas and particle checkpoint datasets and the particle CSV.
 | 4 | 983,568 | 754 |
 | 8 | 899,088 | 402 |
 
-The default of 4 keeps the $8^3$ work split. A cutoff of 8 saves 352
-buffers here by moving that level to the console. These counts measure
+The default of 4 keeps the $8^3$ work split. A cutoff of 8 saved 352
+buffers in that run by moving the level to the console. These counts measure
 logical payloads on one host. They exclude HPX overhead and do not
 predict elapsed time on a network.
 
@@ -465,6 +466,23 @@ Mixed requests add 64 bytes per remote particle. Advance replies add
 worker. Refresh replies omit both.
 
 ### Checking the result
+
+The [gravity tests](../tests/test_amr_gravity.cpp) reconstruct density
+and work in every leaf from a separate hydro replay. They also sum the
+oriented field fluxes for deliberately imperfect potentials and check
+the local balance in every Poisson cell. The regrid tests cover repeated
+refinement and coarsening, a cold gas around a particle and heat transfers
+across a coarse face split into four fine faces.
+
+On MrCharlie, ten comparisons with serial evolution covered RK and ADER,
+quiet periodic seams, mixed levels with and without particles, subcycling,
+particle migration and changes of Poisson width. At two, three and four
+HPX localities the CPU runs reproduced all gas modes and particle states
+exactly. The largest relative change in total energy was
+$4.46\times10^{-17}$. On a Quadro P400 with two localities it was
+$3.32\times10^{-17}$. The maximum absolute state difference from the
+single-locality run was $1.59\times10^{-15}$ on the P400. One ADER
+particle case differed by one unit in the last place in elapsed time.
 
 Use the [checkpoint comparison](check_hpx_patches.py) with a two-locality
 launcher. The `gravity3_dm_rk_*` and `gravity3_dm_ader_*` cases check
