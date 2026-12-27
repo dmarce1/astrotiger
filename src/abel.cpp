@@ -77,40 +77,56 @@ Rates detail::baseRates(
     }
     // Table 2. Attachment uses base-ten logarithms of kelvins. The high
     // temperature branch of radiative association uses natural logs of eV.
-    k[6] = kelvin <= 6000. ?
-        1.429e-18 * std::pow(10., u * polynomial(u, {0.7620, 0.1523, -0.03274})) :
-        3.802e-17 * std::pow(10., u2 * polynomial(u2, {0.1998, -0.005447, 4.0415e-5}));
-    k[7] = t <= 0.1 ? 1.428e-9 :
-                      fit(x,
-                          {-20.06913897, 0.22898, 3.5998377e-2, -4.55512e-3, -3.10511544e-4,
-                              1.0732940e-4, -8.36671960e-6, 2.23830623e-7});
-    if (t < 0.577) {
-        k[8] = 3.833e-16 * std::pow(t, 1.8);
-    } else {
-        double const y = std::log(0.20651 * t);
-        k[8] = 5.81e-16 * std::exp(-0.2891 * y * y);
+    if (original || attachment.outside(kelvin)) {
+        k[6] = kelvin <= 6000. ?
+            1.429e-18 * std::pow(10., u * polynomial(u, {0.7620, 0.1523, -0.03274})) :
+            3.802e-17 * std::pow(10., u2 * polynomial(u2, {0.1998, -0.005447, 4.0415e-5}));
+    }
+    if (original || kelvin > associativeDetachmentEnd) {
+        k[7] = t <= 0.1 ? 1.428e-9 :
+                          fit(x,
+                              {-20.06913897, 0.22898, 3.5998377e-2, -4.55512e-3, -3.10511544e-4,
+                                  1.0732940e-4, -8.36671960e-6, 2.23830623e-7});
+    }
+    if (original || kelvin > radiativeAssociationEnd) {
+        if (t < 0.577) {
+            k[8] = 3.833e-16 * std::pow(t, 1.8);
+        } else {
+            double const y = std::log(0.20651 * t);
+            k[8] = 5.81e-16 * std::exp(-0.2891 * y * y);
+        }
     }
     k[9] = 6.4e-10;
 
     // Table 3. Use the Dove-Mandy denominator in k13 as in Grackle case 0.
-    k[10] = fit(x,
-        {-24.24914687, 3.40082444, -3.89800396, 2.04558782, -0.541618285, 8.41077503e-2,
-            -7.87902615e-3, 4.13839842e-4, -9.36345888e-6});
-    k[11] = 5.6e-11 * root * std::exp(-102124. / kelvin);
-    k[12] = 1.067e-10 * std::pow(t, 2.012) * std::exp(-4.463 / t) /
-        std::pow(std::fma(0.2472, t, 1.), 3.512);
+    if (original || chargeTransfer.outside(kelvin)) {
+        k[10] = fit(x,
+            {-24.24914687, 3.40082444, -3.89800396, 2.04558782, -0.541618285, 8.41077503e-2,
+                -7.87902615e-3, 4.13839842e-4, -9.36345888e-6});
+    }
+    if (original || electronImpact.outside(kelvin)) {
+        k[11] = 5.6e-11 * root * std::exp(-102124. / kelvin);
+    }
+    if (original || neutralImpact.outside(kelvin)) {
+        k[12] = 1.067e-10 * std::pow(t, 2.012) * std::exp(-4.463 / t) /
+            std::pow(std::fma(0.2472, t, 1.), 3.512);
+    }
     k[13] = fit(x,
         {-18.01849334, 2.3608522, -0.28274430, 1.62331664e-2, -3.36501203e-2, 1.17832978e-2,
             -1.65619470e-3, 1.06827520e-4, -2.63128581e-6});
-    k[14] = t <= 0.1 ?
-        2.5634e-9 * std::pow(t, 1.78186) :
-        fit(x,
-            {-20.37260896, 1.13944933, -0.14210135, 8.4644554e-3, -1.4327641e-3, 2.0122503e-4,
-                8.6639632e-5, -2.5850097e-5, 2.4555012e-6, -8.0683825e-8});
+    if (original || detachment.outside(kelvin)) {
+        k[14] = t <= 0.1 ?
+            2.5634e-9 * std::pow(t, 1.78186) :
+            fit(x,
+                {-20.37260896, 1.13944933, -0.14210135, 8.4644554e-3, -1.4327641e-3, 2.0122503e-4,
+                    8.6639632e-5, -2.5850097e-5, 2.4555012e-6, -8.0683825e-8});
+    }
     k[15] = 7.e-7 / root;
     k[16] = t < 1.719 ? 2.291e-10 * std::pow(t, -0.4) :
                         8.4258e-10 * std::pow(t, -1.4) * std::exp(-1.301 / t);
-    k[17] = kelvin < 617. ? 1.e-8 : 1.32e-6 * std::pow(kelvin, -0.76);
+    if (original || kelvin > dissociativeRecombinationEnd) {
+        k[17] = kelvin < 617. ? 1.e-8 : 1.32e-6 * std::pow(kelvin, -0.76);
+    }
     k[18] = 5.e-6 / root;
     return result;
 }

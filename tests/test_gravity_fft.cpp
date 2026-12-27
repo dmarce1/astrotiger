@@ -125,6 +125,25 @@ TEST(GravityFft, FiniteCenteredForce) {
         }
 }
 
+TEST(GravityFft, CenterIgnoresOutOfRangeForceAcrossSeam) {
+    constexpr int n = 8;
+    Solver wave(n, 4., {.boundary = Boundary::periodic, .order = 2,
+        .gravitationalConstant = 2.8e307, .method = Method::fft});
+    auto rho = wave.scalarSource();
+    std::size_t p = 0;
+    each(n, 3, 0, [&](int i, int, int) { rho[p++] = std::sin((2 * std::numbers::pi / n) * i); });
+    wave.solve(rho);
+
+    // The x force fits at (3.75, .25, .25), but exceeds double at i = 0.
+    auto const center = wave.acceleration(7, 0, 0);
+    ASSERT_TRUE(std::isfinite(center[0]));
+    gravity::CicStencil const cloud{{{7, 0}, {0, 1}, {0, 1}}, {{1., 0.}, {1., 0.}, {1., 0.}}};
+    std::feclearexcept(FE_INVALID | FE_OVERFLOW);
+    auto const force = wave.interpolateAcceleration(cloud);
+    EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_OVERFLOW), 0);
+    EXPECT_EQ(force, center);
+}
+
 TEST(GravityFft, IsolatedSphereAndDiskWithOffset) {
     constexpr int n = 32;
     double const h = length / n, radius = 0.3125 * length;
