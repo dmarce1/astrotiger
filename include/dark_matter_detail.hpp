@@ -17,10 +17,12 @@ namespace dark_matter::detail {
 struct Cloud {
     int width;
     double inverseSpacing;
+    double boxLength;
 
     Cloud(int n, double length)
       : width(n)
-      , inverseSpacing(n / length) {}
+      , inverseSpacing(n / length)
+      , boxLength(length) {}
 
     Cloud(int n, double length, auto const &field)
       : Cloud(n, length) {
@@ -33,6 +35,11 @@ struct Cloud {
         int index[3][2];
         double weight[3][2];
         for (int d = 0; d < 3; ++d) {
+            // The caller owns the particle storage and may have changed a
+            // coordinate since construction. Check before conversion to int.
+            if (!(position[d] >= 0 && position[d] < boxLength)) {
+                throw std::invalid_argument("Particle outside the periodic box");
+            }
             double const u = position[d] * inverseSpacing - 0.5;
             int const left = int(std::floor(u));
             index[d][0] = left < 0 ? width - 1 : left;
@@ -90,14 +97,23 @@ double deposit(auto const &sources, std::span<double> density, int width, double
     }
     Cloud const cloud(width, length);
     double const inverseVolume = double(factor);
+    double const massLimit = std::numeric_limits<double>::max() / std::max(1., inverseVolume);
     double peak = 0;
     for (auto const &particle : sources) {
-        double const rho = particle.mass * inverseVolume;
-        cloud.visit(particle.position, [&](int i, int j, int k, double w) {
-            auto &cell = density[(std::size_t(i) * width + j) * width + k];
-            cell += w * rho;
-            peak = std::max(peak, cell);
-        });
+        auto const add = [&](auto rho) {
+            cloud.visit(particle.position, [&](int i, int j, int k, double w) {
+                auto &cell = density[(std::size_t(i) * width + j) * width + k];
+                cell += w * rho;
+                peak = std::max(peak, cell);
+            });
+        };
+        if (particle.mass < massLimit) {
+            add(particle.mass * inverseVolume);
+        } else {
+            // Only a fraction of the density goes to each corner. Keep the
+            // unweighted product wide until the cloud weight has been applied.
+            add(particle.mass * factor);
+        }
     }
     return peak;
 }
@@ -136,9 +152,11 @@ inline double stepLimit(double constant, double a, int width, double length,
     // In supercomoving time dx/ds = p and dp/ds = a g. Limit motion
     // from velocity and acceleration, and resolve cold, small-amplitude
     // modes even when the displacement constraint is initially inactive.
-    double const r = width / length;
-    double const frequency = std::max({2.5 * maxSpeed * r, std::sqrt(4 * a * maxForce * r),
-        5 * std::sqrt(4 * std::numbers::pi * constant * a * peak)});
+    // The squared frequency and even the frequency can exceed double
+    // range while the reciprocal is still a positive representable step.
+    long double const r = static_cast<long double>(width) / length;
+    long double const frequency = std::max({2.5L * maxSpeed * r, std::sqrt(4.L * a * maxForce * r),
+        5 * std::sqrt(4 * std::numbers::pi_v<long double> * constant * a * peak)});
     return frequency == 0 ? std::numeric_limits<double>::infinity() : 1 / frequency;
 }
 
