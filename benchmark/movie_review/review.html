@@ -73,7 +73,9 @@ nav a[aria-current] { border-bottom-color: currentColor }
 article { padding: 34px 0; border-bottom: 1px solid var(--edge); scroll-margin-top: 141px }
 .movie, .idea { display: grid; align-items: start; grid-template-columns: minmax(0,1.96fr) minmax(325px,1fr); gap: clamp(24px,3vw,52px) }
 .movie .notes { align-self: center }
-.player { background: #07090d; border-radius: 12px; overflow: hidden; border: 1px solid #303641; align-self: center }
+figure { margin: 0; align-self: center }
+figcaption { margin-top: 14px; padding-left: 13px; border-left: 2px solid var(--warm); color: #c4cad6; font-size: 15px }
+.player { background: #07090d; border-radius: 12px; overflow: hidden; border: 1px solid #303641 }
 video { display: block; width: 100%; height: auto; object-fit: contain; cursor: pointer }
 .player:fullscreen { display:flex; flex-direction: column; justify-content: center; border: none; background: black; border-radius: 0 }
 .player:fullscreen video { flex: 1; min-height: 0 }
@@ -423,7 +425,12 @@ function player(entry) {
   video.onerror = fail;
   update();
   state();
-  return frame;
+  const figure = document.createElement("figure");
+  const caption = element("figcaption", "", entry.cue);
+  caption.id = "cue-" + entry.id;
+  video.setAttribute("aria-describedby", "physics-" + entry.id + " " + caption.id);
+  figure.append(frame, caption);
+  return figure;
 }
 
 function description(entry, index, movie) {
@@ -432,7 +439,9 @@ function description(entry, index, movie) {
   line.prepend(element("span", "index", number(index) + "  /  "));
   const title = element("h2", "", entry.title);
   title.id = "title-" + entry.id;
-  intro.append(line, title, element("p", "detail", entry.detail), element("p", "cue", entry.cue));
+  const overview = element("p", "cue", movie ? entry.description : entry.cue);
+  if (movie) overview.id = "physics-" + entry.id;
+  intro.append(line, title, element("p", "detail", entry.detail), overview);
   if (!movie) {
     const more = document.createElement("details");
     const reference = element("a", "", entry.reference + " ↗");
