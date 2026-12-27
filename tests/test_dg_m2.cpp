@@ -11,6 +11,7 @@
 
 #include <gtest/gtest.h>
 
+#include "check_axial_transport.hpp"
 #include "hyper_subgrid.hpp"
 #include "imex_runge_kutta.hpp"
 #include "m2_state.hpp"
@@ -23,6 +24,54 @@ using radiation::M2;
 
 template <int width, int order, int dimensions = 1>
 using Grid = HyperSubgrid<double, dimensions, width, order, ImexTransport<order>, M2State>;
+
+TEST(DgM2, AxialFieldsMatchFullTransportAndScattering) {
+    radiation_test::checkAxialOrders<M2State, AxialM2State>();
+}
+
+TEST(DgM2, AxialLimiterRepairsNegativePressureControl) {
+    HyperSubgrid<double, 1, 16, 3, ImexTransport<3>, AxialM2State> grid;
+    grid.initialize([](auto const&) { return AxialM2State<double, 1>({1, 0, .5}); });
+    grid.beginStep();
+    auto& u = grid.prepareStage(0);
+    // The middle Bernstein control has pressure .5 - 2 * .375 < 0.
+    u[2][2][0] = .375;
+    grid.enforceRealizability();
+    EXPECT_EQ(u[2][0][0], .5);
+    EXPECT_GT(u[2][2][0], .2);
+    EXPECT_LE(u[2][2][0], .25);
+}
+
+TEST(DgM2, AxialCovarianceAndBoundaryFlux) {
+    using State = AxialM2State<double, 1>;
+    State const vacuum{};
+    EXPECT_TRUE(vacuum.realizable());
+    EXPECT_EQ(vacuum.close()[0], 0);
+    State const beam({1, .5, .25}), poles({100, -29, 100});
+    EXPECT_TRUE(beam.realizable());
+    EXPECT_FALSE(beam.interior(beam));
+    EXPECT_FALSE(poles.interior(poles));
+    EXPECT_EQ(beam.close()[0], .125);
+    EXPECT_EQ(poles.close()[0], -29);
+    EXPECT_FALSE(State({1, .55, .25}).realizable());
+    EXPECT_FALSE(State({1, 0, 1.01}).realizable());
+    using V = std::experimental::fixed_size_simd<double, 4>;
+    AxialM2State<V, 1> u;
+    u[0] = V(1);
+    u[1] = V(.5);
+    u[2] = V(.25);
+    u[0][1] = -std::numeric_limits<double>::max();
+    u[1][1] = std::numeric_limits<double>::max();
+    u[2][2] = .2;
+    u[2][3] = .5;
+    std::feclearexcept(FE_ALL_EXCEPT);
+    auto const valid = u.realizable();
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    EXPECT_TRUE(valid[0]);
+    EXPECT_FALSE(valid[1]);
+    EXPECT_FALSE(valid[2]);
+    EXPECT_TRUE(valid[3]);
+}
 
 TEST(DgM2, PackedRejectedEnergyAvoidsOverflow) {
     using V = std::experimental::fixed_size_simd<double, 2>;

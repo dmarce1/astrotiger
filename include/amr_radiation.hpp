@@ -26,6 +26,9 @@ namespace amr {
 
 template <class State, int D = 3>
 class Radiation {
+    template <class Gas>
+    friend class RadiationHydro;    // Reuse the spatial index and inactive transport buffer.
+
     static constexpr bool m1 = std::is_same_v<State, RadiationState<double, D>>;
     static_assert((D == 1 && m1) || (D == 3 && (m1 ||
         std::is_same_v<State, radiation::M2> || std::is_same_v<State, radiation::M3> ||
@@ -310,11 +313,12 @@ public:
         return true;
     }
 
-    // c=1 on the unit slab or [-1,1]^3. Keep the reference CFL and
+    // c=1. Default to the unit slab or [-1,1]^3. Keep the reference CFL and
     // dimensionality of each uniform driver, including the planar front.
     double advance(double remaining, TimeStepping method, double chi, double ratio, bool planar,
-        auto const& check, double time = 0.) {
-        if (layout_.empty() || !(remaining > 0 && chi >= 0 && ratio >= 1 &&
+        auto const& check, double time = 0., double length = D == 1 ? 1. : 2.) {
+        if (layout_.empty() || !(length > 0 && std::isfinite(length) &&
+                remaining > 0 && chi >= 0 && ratio >= 1 &&
                 std::isfinite(remaining) && std::isfinite(chi) && std::isfinite(ratio))) {
             throw std::invalid_argument("Invalid radiation hierarchy or time step");
         }
@@ -325,7 +329,7 @@ public:
             hi = std::max(hi, patch.level);
         }
         bool const local = method == TimeStepping::subcycle && lo < hi;
-        auto const dx = [&](int l) { return (D == 1 ? 1. : 2.) / (width_ << l); };
+        auto const dx = [&](int l) { return length / (width_ << l); };
         int const base = local ? lo : hi;
         double const cfl = D == 1 ? 0.4 : 0.8 / axes;
         double const dt = std::min(remaining, cfl * dx(base) * ratio);

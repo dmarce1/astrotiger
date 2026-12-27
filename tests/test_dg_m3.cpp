@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include "check_axial_transport.hpp"
 #include "dg/dg_matrices.hpp"
 #include "hyper_subgrid.hpp"
 #include "imex_runge_kutta.hpp"
@@ -24,6 +25,51 @@ using radiation::M3;
 
 constexpr M3 anisotropic{3, 0.1, -0.07, 0.08, 1.1, -0.03, 0.02, 0.95, 0.04, 0.06, -0.01, 0.03, 0.02,
     -0.005, -0.05, 0.01};
+
+TEST(DgM3, AxialFieldsMatchFullTransportAndScattering) {
+    radiation_test::checkAxialOrders<M3State, AxialM3State>();
+}
+
+TEST(DgM3, AxialLimiterRepairsSkewnessWithAdmissibleLowerMoments) {
+    HyperSubgrid<double, 1, 16, 3, ImexTransport<3>, AxialM3State> grid;
+    grid.initialize([](auto const&) { return AxialM3State<double, 1>({1, 0, .5, 0}); });
+    grid.beginStep();
+    auto& u = grid.prepareStage(0);
+    // Same Bernstein control as the Cartesian skewness test below.
+    u[3][2][0] = .2;
+    grid.enforceRealizability();
+    EXPECT_EQ(u[2][0][0], .5);
+    EXPECT_EQ(u[3][0][0], 0);
+    EXPECT_GT(u[3][2][0], .1);
+    EXPECT_TRUE(radiation::axialM3Realizable({1, 0, .5, -2 * u[3][2][0]}));
+}
+
+TEST(DgM3, AxialClosureSeparatesBoundaryAndUnresolvedSkew) {
+    using State = AxialM3State<double, 1>;
+    State const vacuum{};
+    EXPECT_TRUE(vacuum.realizable());
+    EXPECT_FALSE(vacuum.interior(vacuum));
+    EXPECT_EQ(vacuum.close()[0], 0);
+    for (int sign : {-1, 1}) {
+        // At fixed f=0, p=1/2 the two endpoints of q are +/-1/4.
+        State const boundary({1, 0, .5, sign * .25});
+        EXPECT_TRUE(boundary.sanityCheck());
+        EXPECT_FALSE(boundary.interior(boundary));
+        EXPECT_EQ(boundary.close()[0], .375);
+        State const unresolved({1, 0, .5, sign * (.25 - 1.e-10)});
+        EXPECT_FALSE(unresolved.realizable());
+        EXPECT_THROW(unresolved.sanityCheck(), std::domain_error);
+        EXPECT_THROW(unresolved.close(), std::domain_error);
+        State const invalid({1, 0, .5, sign * .251});
+        EXPECT_FALSE(invalid.sanityCheck());
+    }
+    State const huge({std::numeric_limits<double>::min(), 0, 0,
+        std::numeric_limits<double>::max()});
+    std::feclearexcept(FE_ALL_EXCEPT);
+    EXPECT_FALSE(huge.realizable());
+    EXPECT_THROW(huge.close(), std::domain_error);
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+}
 
 TEST(DgM3, PackedAdmissibilityMatchesIndependentScalarDecisions) {
     using V = std::experimental::native_simd<double>;

@@ -310,9 +310,10 @@ AMR output, restart and compatibility checks.
 
 #### Primordial reactions
 
-The [Abel et al. reaction network](ABEL.md) evolves eight transported
-hydrogen and helium species plus electrons. Enable `--abel.hydro=true`
-for optically thin heating and cooling in Newtonian ideal-gas hydro.
+Enable [primordial chemistry and heating and cooling](ABEL.md) with
+`--abel.hydro=true` for Newtonian ideal-gas hydro. The default modern model
+transports eleven H, He and D species including HD and infers free electrons.
+Select `--abel.model=abel97` for the original nine-species network.
 The driver reports signed `abel_heat` and includes it in the energy
 balance. The external photon flux defaults to zero. The C++ library
 also supports standalone parcels and fixed-temperature chemistry.
@@ -2183,8 +2184,13 @@ Poisson solver distributes the V-cycle independently of patch ownership,
 so a locality with no hydro patches can still own Poisson cells.
 [Distributed MHD](benchmark/amr_mhd_distributed.md) sends patch interiors
 to the owners each stage and synchronizes shared interfaces on locality zero.
-Physical boundary examples, coupled radiation hydrodynamics, multigroup
-problems and MMS keep their existing solvers.
+
+[Coupled Euler and M1](benchmark/amr_radiation_hydro.md) can also advance
+on independent patches within one HPX locality. For example,
+`--run.problem=radiation_hydro_3d --amr.levels=1 --amr.radiationLevels=0`
+refines the gas while keeping radiation uniform. The gray source uses
+volume quadrature on the finer cell at every overlap. Physical boundary
+examples, multigroup problems and MMS keep their existing solvers.
 
 ### Rigid rotation of the 3D mesh
 
