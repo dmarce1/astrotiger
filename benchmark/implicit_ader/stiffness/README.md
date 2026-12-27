@@ -193,7 +193,8 @@ g++ "${flags[@]}" "$dir/compare.cpp" src/pn_slab.cpp -o "$out/compare"
 g++ "${flags[@]}" "$dir/replay.cpp" src/pn_slab.cpp -o "$out/replay"
 "$out/compare" sample | python3 "$dir/compare.py" > "$out/accuracy.csv"
 "$out/replay" > "$out/replay.csv"
-taskset -c 18 "$out/compare" time > "$out/timings.csv"
+taskset -c 18 "$out/compare" time > "$out/raw.csv"
+python3 "$dir/report.py" --pack "$out/raw.csv" "$out/timings.csv"
 python3 "$dir/report.py" "$out" "$out/comparison.html"
 ```
 

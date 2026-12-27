@@ -40,6 +40,29 @@ def verify_slope(directory):
             raise ValueError(f"Incorrect stiff slope factor at {z}")
 
 
+def pack(source, target):
+    # Store the eight raw elapsed times for each case together. Keep the
+    # solution checksum only once after checking it is repeatable.
+    grouped = {}
+    for row in read(source):
+        repeat = int(row.pop("repeat"))
+        elapsed = row.pop("ns")
+        if repeat not in range(8):
+            raise ValueError("Out-of-range repeat")
+        entry = grouped.setdefault(key(row), dict(row))
+        if any(entry[k] != v for k, v in row.items()) or f"ns{repeat}" in entry:
+            raise ValueError(f"Inconsistent repeated case {row}")
+        entry[f"ns{repeat}"] = elapsed
+    if len(grouped) != 288 or any(len(v) != 15 for v in grouped.values()):
+        raise ValueError("Incomplete timings")
+    with target.open("w") as out:
+        cols = ["degree", "order", "z", "method", "cells", "steps",
+                "norm_squared"] + [f"ns{i}" for i in range(8)]
+        writer = csv.DictWriter(out, cols, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(grouped.values())
+
+
 def join(directory):
     verify_slope(directory)
     accuracy = read(directory / "accuracy.csv")
@@ -48,13 +71,13 @@ def join(directory):
     times = defaultdict(dict)
     for row in runs:
         case = key(row)
-        repeat = int(row["repeat"])
         expected = index[case]
         if (int(row["cells"]) != 128 or int(row["steps"]) != int(float(expected["steps"]))
                 or not math.isclose(float(row["norm_squared"]), float(expected["norm_squared"]),
-                                    rel_tol=2.e-10) or repeat in times[case]):
+                                    rel_tol=2.e-10) or case in times):
             raise ValueError(f"Unmatched run {case} {repeat}")
-        times[case][repeat] = float(row["ns"])/(128*int(row["steps"]))
+        for repeat in range(8):
+            times[case][repeat] = float(row[f"ns{repeat}"])/(128*int(row["steps"]))
     if len(accuracy) != 288 or len(times) != 288:
         raise ValueError("Incomplete comparison")
     for case, row in index.items():
@@ -78,6 +101,9 @@ def join(directory):
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--pack":
+        pack(Path(sys.argv[2]), Path(sys.argv[3]))
+        return
     rows = join(Path(sys.argv[1]))
     fields = ("degree", "order", "z", "method", "l2", "startup_l2", "rate", "energy_l2",
               "flux_l2", "decay_ratio", "rho", "headroom", "gain1", "gain128", "ns",
