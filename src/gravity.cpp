@@ -901,6 +901,27 @@ double Solver::potential(int i, int j, int k) const {
     return grid.phi[grid.cell(i, j, k)];
 }
 
+namespace {
+    std::array<double, 3> centeredAcceleration(detail::Mesh const &grid, std::size_t p,
+        int dimensions, int layers, double h) {
+        std::array<double, 3> g{};
+        for (int d = 0; d < dimensions; ++d) {
+            auto const s = grid.stride[d];
+            double const delta = grid.phi[p - s] - grid.phi[p + s];
+            if (layers == 1) {
+                g[d] = delta * (0.5 / h);
+            } else {
+                double const second = grid.phi[p - 2 * s] - grid.phi[p + 2 * s];
+                g[d] = layers == 2 ?
+                    stencilDifference<8>(delta, second) / (12 * h) :
+                    (45 * delta - 9 * second + (grid.phi[p - 3 * s] - grid.phi[p + 3 * s])) /
+                        (60 * h);
+            }
+        }
+        return g;
+    }
+}    // namespace
+
 std::array<double, 3> Solver::acceleration(int i, int j, int k) const {
     auto const& grid = impl_->levels.front();
     assert(i >= 0 && i < grid.n && j >= 0 && j < grid.n && k >= 0 && k < grid.n);
@@ -909,22 +930,28 @@ std::array<double, 3> Solver::acceleration(int i, int j, int k) const {
         return {-cell(0, 0, 0, (n + 1) * (n + 1)), -cell(0, 0, 0, n + 1), -cell(0, 0, 0, 1)};
     }
     assert(impl_->opts.dimensions == 3 || k == 0);
-    auto const p = grid.cell(i, j, k);
-    std::array<double, 3> g{};
-    for (int d = 0; d < impl_->opts.dimensions; ++d) {
-        auto const s = grid.stride[d];
-        double const delta = grid.phi[p - s] - grid.phi[p + s];
-        if (grid.layers == 1) {
-            g[d] = delta * (0.5 / impl_->h);
-        } else {
-            double const second = grid.phi[p - 2 * s] - grid.phi[p + 2 * s];
-            g[d] = grid.layers == 2 ?
-                stencilDifference<8>(delta, second) / (12 * impl_->h) :
-                (45 * delta - 9 * second + (grid.phi[p - 3 * s] - grid.phi[p + 3 * s])) /
-                    (60 * impl_->h);
-        }
+    return centeredAcceleration(
+        grid, grid.cell(i, j, k), impl_->opts.dimensions, grid.layers, impl_->h);
+}
+
+std::array<double, 3> Solver::interpolateAcceleration(CicStencil const &cloud) const {
+    if (impl_->opts.hermiteDegree || impl_->opts.dimensions != 3) {
+        return cloud.gather([&](int i, int j, int k) { return acceleration(i, j, k); });
     }
-    return g;
+    // Select the force stencil once per particle, without materializing a
+    // three-component force mesh or changing the corner reduction order.
+    auto const &grid = impl_->levels.front();
+    auto const gather = [&]<int layers>() {
+        return cloud.gather([&](int i, int j, int k) {
+            assert(i >= 0 && i < grid.n && j >= 0 && j < grid.n && k >= 0 && k < grid.n);
+            return centeredAcceleration(grid, grid.cell(i, j, k), 3, layers, impl_->h);
+        });
+    };
+    if (grid.layers == 1)
+        return gather.operator()<1>();
+    if (grid.layers == 2)
+        return gather.operator()<2>();
+    return gather.operator()<3>();
 }
 
 }    // namespace gravity

@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "dark_matter.hpp"
+#include "dark_matter_detail.hpp"
 #include "dark_matter_io.hpp"
 #include "dark_matter_run.hpp"
 
@@ -160,6 +161,35 @@ TEST(DarkMatter, FractionallyShiftedFourierModeMatchesBothCloudTransfers) {
         EXPECT_NEAR(body.momentum[0], exact, 3.e-10);
         EXPECT_NEAR(body.momentum[1], 0, 3.e-10);
         EXPECT_NEAR(body.momentum[2], 0, 3.e-10);
+    }
+}
+
+TEST(DarkMatter, GatherMatchesIndividualForcesAcrossPeriodicSeams) {
+    using dark_matter::Vector;
+    constexpr int n = 8;
+    double const hi = std::nextafter(1., 0.);
+    // Smooth FMM pairs the fourth-order solve setting with sixth-order forces.
+    constexpr auto periodic = gravity::Boundary::periodic;
+    for (auto const &opts : {gravity::Options{.boundary = periodic, .order = 2},
+             gravity::Options{.boundary = periodic, .order = 4},
+             gravity::Options{.boundary = periodic, .order = 4, .method = gravity::Method::fmm,
+                 .fmm = {.smooth = true}}}) {
+        gravity::Solver field(n, 1., opts);
+        auto density = field.scalarSource();
+        for (std::size_t i = 0; i < density.size(); ++i)
+            density[i] = 1. + std::sin(0.37 * i);
+        field.solve(density);
+        dark_matter::detail::Cloud const cloud(n, 1., field);
+        for (Vector const x : {Vector{0., hi, .31}, Vector{hi, 0., hi},
+                 Vector{.0625, .9375, .8125}, Vector{.23, .47, .81}}) {
+            Vector reference{};
+            cloud.visit(x, [&](int i, int j, int k, double w) {
+                auto const g = field.acceleration(i, j, k);
+                for (int d = 0; d < 3; ++d)
+                    reference[d] += w * g[d];
+            });
+            EXPECT_EQ(cloud.acceleration(field, x), reference);
+        }
     }
 }
 
