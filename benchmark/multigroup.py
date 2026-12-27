@@ -220,6 +220,51 @@ def check_pairs(driver, directory, rank):
         print(f"M{rank} pair fraction {seed} -> {abundance:.10g}, count drift {drift:.4g}")
 
 
+def check_kinetic(driver, directory):
+    args = ("--radiation.groupEdges=0.5,1.5,3", "--radiation.gasTemperature=5e9",
+            "--radiation.absorption=0", "--grid.order=1")
+    free = profile(driver, directory, 1, *args, "--radiation.scattering=0", final_time=.0001)
+    density = math.fsum(r["E"] for r in free) / 1e-4
+    beta = .3
+    w = 1 / math.sqrt(1 - beta**2)
+    # Mass of both leptons per unit abundance, using the slab's cgs constants.
+    mass = .01 * (2 / 3) * 9.1093837139e-28 * 2.99792458e10**2 / (1.380658e-16 * 5e9)
+
+    def photons(rows):
+        return 2 * math.fsum(r[f"E_g{i}"] / x for r in rows
+                             for i, x in enumerate((.25, 1., 2.25, 3.75))) / (.01 * (2/3) * density)
+
+    reference = photons(free)
+    for rank in range(1, 5):
+        for seed, triple in ((0., False), (.02, False), (.02, True)):
+            options = ["--radiation.pairGammas=1,1.5,2,4,8", "--radiation.gasBeta=0.3"]
+            if seed:
+                options += [f"--radiation.pairFraction={seed}", "--radiation.pairWeights=0,0,1,0,0"]
+            if triple:
+                options += ["--radiation.threePhoton=true", "--radiation.threePhotonCutoff=.01"]
+            rows = profile(driver, directory, rank, *args, *options, final_time=.0001)
+            for r in rows:
+                if any(r[f"E_g{i}"] <= abs(r[f"F_g{i}"]) for i in range(4)):
+                    raise ValueError(f"M{rank} nonphysical photon spectrum")
+                bins = [r[f"pair_z{i}"] for i in range(5)]
+                if min(bins) < 0 or abs(math.fsum(bins) - r["pair_fraction"]) > 1e-13:
+                    raise ValueError(f"M{rank} inconsistent lepton spectrum")
+                if (seed and bins[2] >= seed) or (not seed and sum(bins[1:]) <= 0):
+                    raise ValueError(f"M{rank} missing kinetic annihilation or injection")
+            # Each gamma=2 lepton contributes 2 to energy and 1/2 to pressure.
+            h = w * (1 + 5/3 * .01 + 2.5 * mass * seed)
+            tau = h - 1 - (2/3 * .01 + .5 * mass * seed) / w
+            energy = math.fsum(r["gas_energy"] + 2*r["E"] for r in rows) / density
+            momentum = math.fsum(r["gas_momentum"] + 2*r["F"] for r in rows) / density
+            if max(abs(energy - tau - 2e-4), abs(momentum - h*beta)) > 2e-12:
+                raise ValueError(f"M{rank} kinetic four-momentum drift")
+            z = math.fsum(r["pair_fraction"] for r in rows) / len(rows)
+            surplus = photons(rows) - reference + z - seed
+            if (surplus <= 2e-13 if triple else abs(surplus) > 2e-13):
+                raise ValueError(f"M{rank} unexpected photon surplus {surplus}")
+            print(f"M{rank} kinetic seed={seed} threePhoton={triple} z={z:.10g} surplus={surplus:.5g}")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         for order in range(1, 4):
@@ -231,3 +276,4 @@ if __name__ == "__main__":
             check_full(driver, Path(tmp), order)
         for rank in range(1, 5):
             check_pairs(driver, Path(tmp), rank)
+        check_kinetic(driver, Path(tmp))
