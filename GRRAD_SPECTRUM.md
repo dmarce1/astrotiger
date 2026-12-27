@@ -121,11 +121,12 @@ cell rejects the batch before any caller-owned state changes.
 * `grrad::gpu::exchangeSpectrum` and `grrad::gpu::spectrumRate` handle
   full M1–M4 spectral exchange for a batch of `Cell` states. The device
   performs metric factorization, Valencia and angular basis conversions,
-  proper-time rate conversion and the conservative gas rate. The existing
-  CPU collision solver handles angular Compton redistribution, optional
-  pair reactions and the local material iteration. This hybrid path copies
-  the local spectrum to the host and back during each call. The pair bins
-  remain scalar abundances, with their time derivatives scaled by α.
+  proper-time rate conversion and the conservative gas rate.
+  Full Compton scattering, absorption and emission, the implicit material
+  iteration and thermal or isotropic kinetic two-photon pair reactions
+  run on the device. Pair abundances are scalars and their time derivatives
+  scale by α. [Extended lepton models](GRRAD_PARALLEL.md#cuda-entropy-and-spectral-exchange)
+  use the host collision solver between the same device transforms.
   Supply one solver instance per calling worker.
 * Both implicit calls return the maximum iteration count across the batch.
   The rate call writes one conserved gas derivative per cell. Tests compare

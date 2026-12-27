@@ -115,11 +115,10 @@ void evaluate(Transport const& transport, std::size_t bands,
     }
     bool const fixed = geometry.size() == 1, uniform = matter.size() <= 1;
     int const totals = (gasGain.empty() ? 0 : 4) + (stress.empty() ? 0 : 13);
-    // Tile the batch to bound staging memory even when the angular grid is
-    // much larger than the state. Never split the bands belonging to a cell.
+    // No per-cell ordinate staging. CUDA reuses the rate buffer for the
+    // entropy multipliers. Never split the bands belonging to a cell.
     std::size_t constexpr budget = 8 * 1024 * 1024 / sizeof(double);
-    auto const extra = entropy ? nq + 1 : 0;
-    auto const perBand = (2 + (flux.empty() ? 0 : 3) + (spectral ? 2 : 0)) * nf + extra;
+    auto const perBand = (2 + (flux.empty() ? 0 : 3) + (spectral ? 2 : 0)) * nf;
     if (bands > (std::numeric_limits<std::size_t>::max() / sizeof(double) - 128) / perBand) {
         throw std::length_error("CUDA radiation cell too large");
     }
@@ -129,7 +128,7 @@ void evaluate(Transport const& transport, std::size_t bands,
     std::size_t const capacity = std::min(cells, std::max<std::size_t>(1, budget / perCell));
     std::vector<moments::Metric> metrics(fixed ? 1 : capacity);
     std::vector<moments::Medium> materials(uniform ? 1 : capacity);
-    std::vector<double> local(capacity * width), closure(capacity * bands * extra);
+    std::vector<double> local(capacity * width);
     std::vector<double> summed(capacity * totals);
     Frame const first(geometry.front());
     if (fixed)
@@ -148,20 +147,10 @@ void evaluate(Transport const& transport, std::size_t bands,
                 auto const index = c * bands + b;
                 auto x = std::span(local).subspan(index * nf, nf);
                 transport.unpack(frame, input.subspan(start * width + index * nf, nf), x);
-                if (entropy) {
-                    // Keep one canonical nonlinear solve and its exact
-                    // realizability checks. P_N reconstruction runs on device.
-                    auto data = std::span(closure).subspan(index * extra, extra);
-                    if (auto const n = angles.beam(x)) {
-                        data[0] = 1;
-                        std::ranges::copy(*n, data.begin() + 1);
-                    } else {
-                        data[0] = 0;
-                        angles.reconstruct(x, data.subspan(1));
-                    }
-                } else if (!pn) {
+                if (!pn && !entropy) {
                     validateLow(x);
-                } else if (!std::ranges::all_of(x, [](double v) { return std::isfinite(v); })) {
+                } else if (pn &&
+                    !std::ranges::all_of(x, [](double v) { return std::isfinite(v); })) {
                     throw std::domain_error("Nonfinite CUDA P_N input");
                 }
             }
@@ -172,8 +161,7 @@ void evaluate(Transport const& transport, std::size_t bands,
         };
         moments::launch({transport.degree(), int(nf), int(nq), pn, fixed, uniform, !gasGain.empty(),
                             !stress.empty(), count, bands, totals},
-            {metrics.data(), materials.data(), samples.data(), local.data(),
-                entropy ? closure.data() : nullptr},
+            {metrics.data(), materials.data(), samples.data(), local.data()},
             {dst(rhs), dst(flux, 3), dst(positive), dst(negative),
                 totals ? summed.data() : nullptr});
         for (std::size_t c = 0; totals && c < count; ++c) {

@@ -1473,6 +1473,13 @@ if(BUILD_TESTING)
     --amr.subcycle=true --hydro.integrator=ader --run.finalTime=0.00001)
   set_tests_properties(Problems.AmrRotatingOctree PROPERTIES PASS_REGULAR_EXPRESSION
     "dimensions=3 layout=octree .*finest_level=1 .*stepping=subcycle fine_steps=2 ")
+  foreach(length IN ITEMS 2 0 -1)
+    problem_test(UniformHydroInvalidBox_${length} --run.problem=sod --grid.boxLength=${length})
+    problem_test(UniformSrhdInvalidBox_${length} --run.problem=sod --run.mode=srhd --grid.boxLength=${length})
+    problem_test(UniformMhdInvalidBox_${length} --run.problem=alfven_wave --grid.boxLength=${length})
+    set_tests_properties(Problems.UniformHydroInvalidBox_${length} Problems.UniformSrhdInvalidBox_${length}
+      Problems.UniformMhdInvalidBox_${length} PROPERTIES WILL_FAIL TRUE)
+  endforeach()
   problem_test(AmrHydroInvalidBox --run.problem=sod --amr.levels=1 --grid.boxLength=2)
   problem_test(AmrSrhdInvalidBox --run.problem=sod --run.mode=srhd --amr.levels=1 --grid.boxLength=2)
   problem_test(Amr3DInvalidBox --run.problem=sod_3d --grid.boxLength=2)

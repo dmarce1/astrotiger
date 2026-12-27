@@ -51,9 +51,6 @@ struct Input {
     Medium const* medium;
     Sample const* samples;
     double const* local;
-    // High gray orders only. First slot 0 followed by intensities, or
-    // first slot 1 followed by the direction of a delta distribution.
-    double const* entropy;
 };
 
 struct Output {

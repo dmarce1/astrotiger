@@ -437,9 +437,6 @@ void run(Options const& options) {
             throw std::invalid_argument("Adaptive periodic radiation requires FV without checkpoints");
         }
     } else if (mhd) {
-        if (adaptive && options.grid.boxLength != 1) {
-            throw std::invalid_argument("Patch MHD examples require a unit domain");
-        }
         if (ader && !adaptive) {
             throw std::invalid_argument("MHD ADER requires periodic patches");
         }
@@ -518,10 +515,10 @@ void run(Options const& options) {
         if (options.hydro.species && !gravity && p.solve != runHydro) {
             throw std::invalid_argument("hydro.species is unavailable for " + name);
         }
-        bool const srhd = p.supportsSRHD && options.run.mode == "srhd";
-        if (p.solve == runHydro && adaptive && options.grid.boxLength != 1) {
-            throw std::invalid_argument("Patch hydrodynamics requires a unit domain");
+        if ((p.solve == runHydro || p.solve == runMHD) && options.grid.boxLength != 1) {
+            throw std::invalid_argument(name + " requires --grid.boxLength=1");
         }
+        bool const srhd = p.supportsSRHD && options.run.mode == "srhd";
         if (p.solve == runHydro || literatureHydro) {
             if (options.run.mode == "srhd" && !p.supportsSRHD) {
                 throw std::invalid_argument(name + " requires Newtonian hydrodynamics");
