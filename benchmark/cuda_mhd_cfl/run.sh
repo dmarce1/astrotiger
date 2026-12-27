@@ -11,6 +11,10 @@ ln -s "$root/include" "$root/src" before/
 mkdir after/src
 if [[ -n ${GUARDED_SOURCE:-} ]]; then
     cp "$GUARDED_SOURCE" after/src/cuda_mhd.cu
+    # Historical controls predate the two private kernel headers.
+    if grep -q '^#include "cuda_mhd_seams.cuh"' "$GUARDED_SOURCE"; then
+        cp "$(dirname "$GUARDED_SOURCE")"/cuda_mhd_{seams,stages}.cuh after/src/
+    fi
 else
     cp before/src/cuda_mhd.cu after/src/
     patch -d after -p1 < variant.patch
