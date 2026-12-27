@@ -60,6 +60,10 @@ namespace {
 }    // namespace
 
 PlanckBand planckBand(double lower, double upper) {
+    return PlanckBandSweep{}.integrate(lower, upper);
+}
+
+PlanckBand PlanckBandSweep::integrate(double lower, double upper) {
     if (!(lower >= 0 && upper >= lower)) {
         throw std::invalid_argument("Invalid dimensionless Planck band");
     }
@@ -69,8 +73,10 @@ PlanckBand planckBand(double lower, double upper) {
     if (upper - lower <= maxWidth) {
         return narrow(lower, upper - lower);
     }
-    auto const lo = tail(lower);
+    auto const lo = lower == edge_ ? tail_ : tail(lower);
     auto const hi = tail(upper);
+    edge_ = upper;
+    tail_ = hi;
     return {lo.fraction - hi.fraction, lo.derivative - hi.derivative};
 }
 
