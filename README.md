@@ -1648,6 +1648,72 @@ widths through 64 and requires distinct minimum and maximum widths for `--check`
 See the [hydro benchmarks](benchmark/hydro_comparison.md) for the historical
 integrator comparison and its original run settings.
 
+## Vacuum spacetime evolution with FO-CCZ4
+
+`gauge_wave` evolves a periodic wave of amplitude 0.1 on a unit interval. It uses
+harmonic slicing, zero shift and no damping, as in
+[Dumbser et al. (2018), Sec. IV B](https://arxiv.org/pdf/1707.09910#page=14).
+The exact solution has squared lapse and physical longitudinal metric
+$\alpha^2=\gamma_{xx}=1-0.1\sin(2\pi(x-t))$. The default end time is one period.
+
+```sh
+cmake --build build --target astrotiger fo_ccz4_tests
+ctest --test-dir build -R '^(FoCcz4|Problems.GaugeWave)' --output-on-failure
+./build/astrotiger --run.problem=gauge_wave --grid.cellsPerAxis=32 --grid.order=3
+```
+
+Each cell has `grid.order` Lobatto points (2, 3 or 4). This problem always
+uses ADER-DG. It prints quadrature-weighted L2 errors for the lapse and the
+combined 58 fields, and L2 norms of the Hamiltonian and momentum constraints
+from element-interior derivatives. Unless `--output.enabled=false`, it writes
+the final nodal solution and exact reference values to `gauge_wave.csv`.
+Each intercell endpoint appears twice, once for each DG trace.
+
+The `fo_ccz4` library implements the vacuum system in
+[Eqs. (12a–m) and (13–28)](https://arxiv.org/pdf/1707.09910#page=4) in geometric
+units. `include/fo_ccz4.hpp` defines the packed symmetric tensors, logarithmic
+lapse and conformal factor, auxiliary fields, local right-hand side and
+constraint diagnostics. A gradient has the physical derivative direction
+first. `fromAdm` converts a physical spatial metric and extrinsic curvature,
+lapse, shift and spatial derivatives of the metric, lapse and shift into
+all 58 fields with zero Z4 vector and zero initial shift driver. The supplied
+ADM data must already satisfy the Einstein constraints.
+`rhs` returns the source minus the nonconservative product.
+`normalProduct` returns the positive principal matrix applied to a jump.
+
+`fo_ccz4::Dg<dimensions, order>` in `include/fo_ccz4_dg.hpp` advances all
+three-dimensional tensor components on a uniform periodic unit box with
+one, two or three varying coordinates. Provide initial data, including the
+first spatial derivatives of the metric and gauge, through `initialize`.
+The local space-time predictor uses Gauss time nodes. Interface fluctuations
+use midpoint quadrature on a straight state path and the symmetric-speed
+HLLEM viscosity of Eqs. (35–40). The 11 local fields receive no numerical
+viscosity. The solver enforces unit conformal determinant and removes the
+traces of the conformal extrinsic curvature and each metric derivative at
+initialization and after each complete step. It streams face histories and
+stores a single spatial solution.
+
+`Parameters` defaults to harmonic slicing and a constant frozen shift
+(initialize B and the shift driver to zero). Set `harmonic=false` and
+`frozenShift=false` for 1+log slicing and the advective Gamma driver. The
+default driver parameter is 1 to avoid the flat-space degeneracy at 3/4
+described in Appendix A. The reference K is constant and the paper's
+parameter c is fixed at 1. Validate custom parameters once before calling
+the pointwise kernels directly. The DG constructor does this automatically.
+`stableStep` bounds the hyperbolic CFL step. Strong damping can require
+a smaller step. This CPU solver targets smooth vacuum data. Matter coupling,
+puncture limiting, AMR and nonperiodic boundaries are outside this solver.
+
+The one-period gauge wave gave these combined field errors on MrCharlie
+(Release, amplitude 0.1, CFL 0.5). Columns are the number of nodes per cell.
+
+| Cells | 2 | 3 | 4 |
+| ---: | ---: | ---: | ---: |
+| 8 | 2.0630e-1 | 5.8162e-3 | 3.2236e-4 |
+| 16 | 6.4288e-2 | 7.0512e-4 | 1.8859e-5 |
+| 32 | 1.7224e-2 | 8.6879e-5 | 1.1512e-6 |
+| 64 | 4.3769e-3 | 1.0826e-5 | 7.1476e-8 |
+
 ## Visualization and restart
 
 The Newtonian Sod driver writes `X.<cycle>.silo` initially and after each
@@ -2304,9 +2370,10 @@ require only element alignment.
   M2 and M3 pack the fields of one cell. Extreme beams use the overflow-safe
   scaling rule from `std::midpoint` before adding or subtracting.
 * Gray and multigroup material exchange pack the fields within each band
-  for unit conversions, convergence checks and rate updates. The four-field
-  M1 convergence check uses a field loop so GCC can vectorize across bands
-  when checking many independent states. M2 normalization and stiff rates
+  for unit conversions, convergence checks and rate updates. With AVX-512VL,
+  GCC checks the four M1 fields in a single 256-bit pack and can broadcast
+  the energy during the tolerance multiply. The portable field loop lets
+  the compiler vectorize across bands. M2 normalization and stiff rates
   use ordinary loops so the compiler can choose the division width.
   When GCC knows the mode at compile time, masked M2 updates use
   native packs (eight fields and a scalar tail on MrCharlie). When the

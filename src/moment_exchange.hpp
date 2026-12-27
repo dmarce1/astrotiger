@@ -8,6 +8,10 @@
 #include <experimental/simd>
 #include <limits>
 
+#if defined(__AVX512VL__) && defined(__GNUC__)
+#include <immintrin.h>
+#endif
+
 #include "m3_closure.hpp"
 #include "simd.hpp"
 #include "util.hpp"
@@ -54,11 +58,26 @@ inline MomentChange compareMoments(std::array<double, N> const& next,
         else
             change.maximum = std::max(change.maximum, diff);
     };
-    // M1 only needs the convergence flag in the multigroup loop. Let the
-    // compiler combine independent bands instead of reducing a mask per band.
     if constexpr (N == 4) {
+#if defined(__AVX512VL__) && defined(__GNUC__)
+        __m256d const value = _mm256_loadu_pd(next.data());
+        __m256d const old = _mm256_loadu_pd(current.data());
+        __m256d const sign = _mm256_set1_pd(-0.);
+        __m256d const diff = _mm256_andnot_pd(sign, _mm256_sub_pd(value, old));
+        // Keeping the multiply packed lets GCC use a memory broadcast
+        // for E instead of broadcasting a scalar product.
+        __m256d const tolerance = first ?
+            _mm256_mul_pd(_mm256_set1_pd(relative), _mm256_andnot_pd(sign, old)) :
+            _mm256_maskz_mul_pd(0xF, _mm256_set1_pd(2e-14), _mm256_set1_pd(next[0]));
+        for (std::size_t i = 0; i < 4; ++i)
+            change.maximum = std::max(change.maximum, diff[i]);
+        // A failed lane includes unordered inputs, just as in diff <= tolerance.
+        change.within = _mm256_cmp_pd_mask(diff, tolerance, _CMP_NLE_UQ) == 0;
+#else
+        // Without AVX-512VL the compiler can vectorize across M1 bands.
         for (std::size_t f = 0; f < N; ++f)
             compare.template operator()<double>(f);
+#endif
     } else {
         cell_simd::forEachPack<double, N>(compare);
     }
