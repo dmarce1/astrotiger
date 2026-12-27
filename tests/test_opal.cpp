@@ -78,6 +78,53 @@ TEST(Opal, RejectsInvalidAndUnsupportedStates) {
     EXPECT_THROW(opalOpacities(1.e-300, 1.e300, .62, 1.4, .7, .02), std::out_of_range);
 }
 
+// Independent references from the LANL TOPS ATOMIC gray output. The stored
+// log10 values are rounded to 1e-8, or at most 1.16e-8 relative in kappa.
+constexpr double kKelvinPerKev = 1.602176634e-16 / 1.380649e-23;
+constexpr double kTolerance = 1.16e-8;
+
+TEST(Tops, ReproducesPlanckAbsorptionOnTheNativeGrid) {
+    EXPECT_NEAR(topsPlanck(1.e-12, 5802.25906078, .7, .02) / 212.39, 1., kTolerance);
+    EXPECT_NEAR(topsPlanck(1.e-3, .1 * kKelvinPerKev, .7, .02) / 14.469, 1., kTolerance);
+    EXPECT_NEAR(topsPlanck(1.e-3, .1 * kKelvinPerKev, .92, .08) / 54.707, 1., kTolerance);
+    EXPECT_NEAR(topsPlanck(1.e-3, 60 * kKelvinPerKev, .7, .02) / 2.7838e-10, 1., kTolerance);
+}
+
+TEST(Tops, InterpolatesLogAbsorptionAndComposition) {
+    // Table 73 midway in both log density and log temperature.
+    double const rho = std::sqrt(1.e-3 * 3.1623e-3);
+    double const T = std::sqrt(.09 * .1) * kKelvinPerKev;
+    double const mean = std::pow(19.646 * 40.073 * 14.469 * 30.033, .25);
+    EXPECT_NEAR(topsPlanck(rho, T, .7, .02) / mean, 1., kTolerance);
+
+    // Tables 59, 60, 72, 73 and the hydrogen-rich edge of tables 124, 125.
+    double const mid = std::pow(7.9057 * 13.608 * 8.3500 * 14.469, .25);
+    EXPECT_NEAR(topsPlanck(.001, .1 * kKelvinPerKev, .6, .015) / mid, 1., kTolerance);
+    double const edge = std::sqrt(28.802 * 41.848);
+    EXPECT_NEAR(topsPlanck(.001, .1 * kKelvinPerKev, .95, .05) / edge, 1., kTolerance);
+}
+
+TEST(Tops, RequiresOnlyContributingRowsAtBandBoundaries) {
+    // The lower density limit jumps from 1e-12 to 1e-10 across these rows.
+    double const T = std::sqrt(.015 * .02) * kKelvinPerKev;
+    EXPECT_NEAR(topsPlanck(1.e-5, T, .7, .02) / std::sqrt(305.00 * 123.89), 1., kTolerance);
+    EXPECT_NEAR(topsPlanck(1.e-12, .015 * kKelvinPerKev, .7, .02) / 19.840, 1., kTolerance);
+    EXPECT_THROW(topsPlanck(1.e-12, T, .7, .02), std::out_of_range);
+    EXPECT_THROW(topsPlanck(10., T, .7, .02), std::out_of_range);
+}
+
+TEST(Tops, RejectsSubstitutionsAndUnsupportedStates) {
+    double const T = .0005 * kKelvinPerKev;
+    EXPECT_THROW(topsPlanck(1.e-8, T, 0., 0.), std::out_of_range);
+    EXPECT_THROW(topsPlanck(2.e-8, T, 0., 0.), std::out_of_range);
+    EXPECT_THROW(topsPlanck(1.e-8, T, .05, 0.), std::out_of_range);
+    EXPECT_NEAR(topsPlanck(3.1623e-8, T, 0., 0.) / 1.2856e-6, 1., kTolerance);
+    EXPECT_THROW(topsPlanck(1.e-3, 61 * kKelvinPerKev, .7, .02), std::out_of_range);
+    EXPECT_THROW(topsPlanck(1.e-13, T, .7, .02), std::out_of_range);
+    EXPECT_THROW(topsPlanck(1.e-3, T, 1., .02), std::invalid_argument);
+    EXPECT_THROW(topsPlanck(0., T, .7, .02), std::invalid_argument);
+}
+
 class OpalUnits : public testing::Test {
     double const original = getUnits().code2cm();
 
@@ -92,8 +139,11 @@ protected:
     }
 };
 
-TEST_F(OpalUnits, ReplacesOnlyTotalExtinctionInCodeUnits) {
+TEST_F(OpalUnits, ConvertsBothMassMeansToCodeUnits) {
     auto const c = getCgsConstants();
+    // Table 73 at 1e-3 g/cm³ brackets one million K at 0.08 and 0.09 keV.
+    double const f = std::log(1.e6 / (.08 * kKelvinPerKev)) / std::log(.09 / .08);
+    double const planck = 27.063 * std::pow(19.646 / 27.063, f);
     for (double const length : {1., c.pc}) {
         setLengthScale(length);
         double const rho = density(.001);
@@ -103,18 +153,27 @@ TEST_F(OpalUnits, ReplacesOnlyTotalExtinctionInCodeUnits) {
         auto const gas = opalOpacities(rho, e, .62, 1.4, .7, .02);
         for (auto const& result : {eos, gas}) {
             EXPECT_NEAR(result.chi / (.001 * length), std::pow(10., .585), 1.e-13);
-            EXPECT_NEAR(result.kappa / fit.kappa, 1., 1.e-13);
+            EXPECT_NEAR(result.kappa / (.001 * length * planck), 1., kTolerance);
+            EXPECT_GT(result.kappa, result.chi);
             EXPECT_NEAR(result.scattering / fit.scattering, 1., 1.e-13);
             EXPECT_FALSE(result.marshak);
         }
     }
 }
 
+TEST_F(OpalUnits, RequiresBothTablesWithoutAnalyticFallback) {
+    setLengthScale(1.);
+    // Valid OPAL cell below the TOPS floor. TOPS also extends above OPAL.
+    EXPECT_THROW(opalOpacities(density(1.e-10), std::pow(10., 3.75), .7, .02), std::out_of_range);
+    EXPECT_THROW(opalOpacities(density(.001), 60 * kKelvinPerKev, .7, .02), std::out_of_range);
+    EXPECT_THROW(opalOpacities(density(1.e-8), .0005 * kKelvinPerKev, 0., 0.), std::out_of_range);
+}
+
 TEST_F(OpalUnits, LimitsScatteringAndHandlesVacuum) {
     setLengthScale(1.);
-    double const rhoCgs = std::pow(10., -10.75);
-    auto const cold = opalOpacities(density(rhoCgs), std::pow(10., 3.75), 0., 0.);
-    EXPECT_NEAR(std::log10(cold.chi / rhoCgs), -6.025, 1.e-13);
+    auto const cold = opalOpacities(density(1.e-7), .0005 * kKelvinPerKev, 0., 0.);
+    EXPECT_NEAR(cold.kappa / (1.e-7 * 1.4335e-6), 1., kTolerance);
+    EXPECT_GT(cold.chi, 0.);
     EXPECT_EQ(cold.scattering, cold.chi);
     auto const vacuum = opalOpacities(0., 0., .62, 1.4, .7, .02);
     EXPECT_EQ(vacuum.chi, 0.);
