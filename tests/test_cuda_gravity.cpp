@@ -16,6 +16,18 @@ using astro_cuda::Mode;
 using astro_cuda::ScopedMode;
 using gravity::Boundary;
 
+TEST(CudaGravity, RejectsUnsupportedHierarchyBeforeAllocation) {
+    for (bool periodic : {false, true}) {
+        EXPECT_THROW(astro_cuda::Gravity(6, 2, periodic), std::invalid_argument);
+        EXPECT_THROW(astro_cuda::Gravity(4, 3, periodic), std::invalid_argument);
+        EXPECT_THROW(astro_cuda::Gravity(2, 4, periodic), std::invalid_argument);
+        EXPECT_THROW(astro_cuda::Gravity(0, 2, periodic), std::invalid_argument);
+        EXPECT_THROW(astro_cuda::Gravity(-4, 4, periodic), std::invalid_argument);
+        EXPECT_THROW(astro_cuda::Gravity(8192, 4, periodic), std::invalid_argument);
+        EXPECT_THROW(astro_cuda::Gravity(1 << 30, 2, periodic), std::invalid_argument);
+    }
+}
+
 void compareGravity(int n, int order, Boundary boundary, int fixed) {
     SCOPED_TRACE(::testing::Message() << n << "^3, order=" << order
                                      << ", boundary=" << int(boundary) << ", cycles=" << fixed);

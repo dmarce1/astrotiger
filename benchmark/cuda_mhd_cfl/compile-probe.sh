@@ -5,7 +5,9 @@ for d in before after; do
     (
         flags=()
         if [[ $d == after && -n ${GUARDED_SOURCE:-} ]]; then
-            flags=(-DGUARDED_CFL)
+            flags=(-DGUARDED_CFL -DSM86_PATH=1)
+        elif [[ $d == before && ${BASELINE_SM80_ONLY:-0} == 1 ]]; then
+            flags=(-DGUARDED_CFL -DSM86_PATH=0)
         fi
         "${CUDACXX:-nvcc}" "${flags[@]}" -std=c++17 -arch=sm_${SM:-61} -O3 -I"$d" -Ibefore/include -Ibefore/src -DASTROTIGER_CUDA -c probe.cu -o "$d/probe.o"
         "${CUDACXX:-nvcc}" "$d/probe.o" "$d/mhd.o" backend.o host.o serial.o wave_steps.o -o "$d/probe"
