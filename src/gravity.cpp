@@ -65,6 +65,19 @@ namespace {
         return peak;
     }
 
+    // The near-shell multiplier is an exact power of two. Fuse only
+    // this difference, keeping shell sums and residual reductions in order.
+    template <int weight, class V>
+    V stencilDifference(V near, V far) {
+        static_assert(weight == 8 || weight == 16);
+#ifdef FP_FAST_FMA
+        using std::fma;
+        return fma(V(double(weight)), near, -far);
+#else
+        return weight * near - far;
+#endif
+    }
+
     enum class Layout { canonical, packedInput, packedOutput };
 
     // Four-color 16-cell rows and two-color 8-cell rows have four members per color.
@@ -141,7 +154,7 @@ namespace {
                 return pair(r * stride[0]) + pair(r * stride[1]) + pair(r);
             };
             if constexpr (order == 4) {
-                return (16 * shell(1) - shell(2)) * (1.0 / 12);
+                return stencilDifference<16>(shell(1), shell(2)) * (1.0 / 12);
             }
             return shell(1);
         }
@@ -243,7 +256,7 @@ namespace {
                             Pack const b([&](auto l) { return source[order * (t + l)]; });
                             Pack values = shell(1);
                             if constexpr (order == 4)
-                                values = (16 * values - shell(2)) * (1.0 / 12);
+                                values = stencilDifference<16>(values, shell(2)) * (1.0 / 12);
                             Pack const next = (b + values) * (1.0 / diagonal<order>);
                             next.copy_to(p, flags);
                         }
@@ -958,7 +971,7 @@ std::array<double, 3> Solver::acceleration(int i, int j, int k) const {
         } else {
             double const second = grid.phi[p - 2 * s] - grid.phi[p + 2 * s];
             g[d] = grid.layers == 2 ?
-                (8 * delta - second) / (12 * impl_->h) :
+                stencilDifference<8>(delta, second) / (12 * impl_->h) :
                 (45 * delta - 9 * second + (grid.phi[p - 3 * s] - grid.phi[p + 3 * s])) /
                     (60 * impl_->h);
         }
