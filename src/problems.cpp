@@ -83,6 +83,11 @@ namespace {
 #endif
         {"linear_gr_wave", 1, {32, 3}, runLinearGr, "harmonic 1PM transverse gravitational wave"},
         {"grhd_linear_gr", 0.25, {32, 3}, runLinearGrHydro, "Valencia GRHD + harmonic 1PM density mode"},
+        {"grhd_poisson", 0.25, {32, 3}, runGrhdPoisson, "Valencia GRHD + scalar Poisson gauge"},
+#ifdef ASTROTIGER_POISSON_FFTW
+        {"grhd_poisson_2d", 0.25, {16, 3}, runGrhdPoisson, "2D Valencia + scalar Poisson gauge"},
+        {"grhd_poisson_3d", 0.25, {8, 3}, runGrhdPoisson, "3D Valencia + scalar Poisson gauge"},
+#endif
         {"linear_gr_source", 1, {32, 3}, runLinearGr, "harmonic 1PM moving stress-energy mode"},
         {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
         {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
@@ -318,6 +323,7 @@ void list() {
     std::puts("problem                    t_end   width  order  description");
     std::puts("dark_matter                1          32      2  periodic collisionless particles");
     std::puts("gravity                    static     32      2  2-D or 3-D Poisson gravity");
+    std::puts("scf                        static     32      4  single or binary stellar equilibrium");
     for (auto const& p : catalog) {
         if (p.finalTime == 0) {
             std::printf("%-26s static  %5d %6d  %s\n", p.name, p.mesh.width, p.mesh.order, p.description);
@@ -347,10 +353,10 @@ void run(Options const& options) {
         throw std::invalid_argument(
             "Nonzero grid.omega requires a 3D AMR problem on the unit cube (sod_3d or sedov_3d)");
     }
-    if (options.hydro.species && (name == "gravity" || name == "dark_matter")) {
+    if (options.hydro.species && (name == "gravity" || name == "dark_matter" || name == "scf")) {
         throw std::invalid_argument("hydro.species requires hydrodynamics");
     }
-    if (options.hydro.weno() && (name == "dark_matter" || name == "gravity")) {
+    if (options.hydro.weno() && (name == "dark_matter" || name == "gravity" || name == "scf")) {
         throw std::invalid_argument("WENO requires a transport problem");
     }
     if (name == "dark_matter") {
@@ -459,6 +465,10 @@ void run(Options const& options) {
                 "Helmholtz requires Newtonian sod, sedov, kelvin_helmholtz or gresho");
         }
 #endif
+    }
+    if (name == "scf") {
+        runScf(options);
+        return;
     }
     if (name == "gravity") {
         runGravity(options);
@@ -587,7 +597,8 @@ void run(Options const& options) {
                 "--output.interval requires hydro, MHD or Cartesian gray snapshots, or TOV or black hole histories");
         }
         auto integrator = p.solve == runFld ? "backward_euler" : p.solve == runGrRad ? "grrad" : p.solve == runMcfld ? "mcfld" :
-            (volumeP2 || puncture) ? "ssprk3" : spacetime ? "ader" : options.hydro.integrator.c_str();
+            (volumeP2 || puncture || p.solve == runGrhdPoisson) ? "ssprk3" :
+            spacetime ? "ader" : options.hydro.integrator.c_str();
 #ifdef ASTROTIGER_NUCLEAR
         if (p.solve == runNuclearBurn) {
             integrator = nuclear::name == "net90" ? "net90" : "VODE";

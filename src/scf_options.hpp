@@ -1,0 +1,48 @@
+#pragma once
+
+#include <stdexcept>
+#include <string>
+
+#include <hpx/modules/program_options.hpp>
+
+#include "scf.hpp"
+
+inline void addScfOptions(hpx::program_options::options_description &grid, scf::Parameters &p) {
+    namespace po = hpx::program_options;
+    auto const value = [](auto &field) { return po::value(&field)->default_value(field); };
+    // clang-format off
+    grid.add_options()
+        ("scf.size", value(p.size), "equatorial radius or initial separation in box lengths")
+        ("scf.axisRatio", value(p.axisRatio), "single star polar to equatorial radius")
+        ("scf.massRatio", value(p.massRatio), "binary secondary to primary mass ratio (0,1]")
+        ("scf.contact", value(p.contact), "shared envelope fill between inner and outer saddles [0,1)")
+        ("scf.relaxation", value(p.relaxation), "SCF density mixing fraction")
+        ("scf.tolerance", value(p.tolerance), "SCF relative mass defect tolerance")
+        ("scf.maxIterations", value(p.maxIterations), "SCF iteration limit");
+    for (int i = 0; i < 2; ++i) {
+        auto &s = p.star[i];
+        std::string const prefix = i ? "scf.secondary." : "scf.primary.";
+        grid.add_options()
+            ((prefix + "index").c_str(), value(s.index), "envelope polytropic index")
+            ((prefix + "coreIndex").c_str(), value(s.coreIndex), "core index (0 for a simple polytrope)")
+            ((prefix + "interface").c_str(), value(s.interface), "interface / central enthalpy")
+            ((prefix + "densityJump").c_str(), value(s.densityJump), "core / envelope density at interface")
+            ((prefix + "fill").c_str(), value(s.fill), "potential fill towards L1 for separate envelopes");
+    }
+    // clang-format on
+}
+
+inline void checkScfOptions(hpx::program_options::variables_map const &values,
+    std::string const &problem, std::string const &mode, double contact) {
+    for (auto const &[name, option] : values) {
+        if (!name.starts_with("scf.") || option.defaulted())
+            continue;
+        if (problem != "scf")
+            throw std::invalid_argument(name + " requires --run.problem=scf");
+        if (mode != "binary" && (name.starts_with("scf.secondary.") || name.ends_with(".fill") ||
+                name == "scf.massRatio" || name == "scf.contact"))
+            throw std::invalid_argument(name + " requires --run.mode=binary");
+        if (contact && name.ends_with(".fill"))
+            throw std::invalid_argument("Shared SCF surfaces use scf.contact only");
+    }
+}

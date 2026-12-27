@@ -1,0 +1,323 @@
+// Scalar sector of linearized GR in Poisson gauge, (-+++), G=c=1.
+// Hwang & Noh, arXiv:1610.05662, Eqs. (7),(10),(11), opposite potential signs.
+#pragma once
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <memory>
+#include <numbers>
+#include <span>
+#include <stdexcept>
+
+#include "valencia_coupled.hpp"
+
+namespace linear_gr::poisson {
+
+struct Potentials {
+    double phi{}, psi{};
+};
+
+struct State {
+    Potentials geometry;
+    valencia::Conserved fluid{};
+};
+static_assert(sizeof(State) == 7 * sizeof(double));
+
+template <int D>
+struct Derivatives {
+    std::array<double, D> phi{}, psi{};
+    double psiTime{};
+};
+
+struct Metric {
+    static void validate(Potentials u) {
+        if (!(std::isfinite(u.phi) && std::isfinite(u.psi) && 1 + 2 * u.phi > 0 &&
+                1 - 2 * u.psi > 0)) {
+            throw std::domain_error("Poisson gauge requires finite, positive lapse and spatial metric");
+        }
+    }
+
+    fo_ccz4::State operator()(Potentials u) const {
+        validate(u);
+        auto g = fo_ccz4::minkowski();
+        g[fo_ccz4::logAlpha] = 0.5 * std::log1p(2 * u.phi);
+        g[fo_ccz4::logPhi] = -0.5 * std::log1p(-2 * u.psi);
+        return g;
+    }
+};
+
+template <int D>
+fo_ccz4::State slice(Potentials u, Derivatives<D> const &du) {
+    auto g = Metric{}(u);
+    double const a2 = 1 + 2 * u.phi, b = 1 - 2 * u.psi;
+    for (int i = 0; i < D; ++i) {
+        g[fo_ccz4::A + i] = du.phi[i] / a2;
+        g[fo_ccz4::P + i] = du.psi[i] / b;
+    }
+    // Shift and trace-free extrinsic curvature vanish. The momentum constraint
+    // supplies d_t Psi, so no extra gravitational field is evolved.
+    g[fo_ccz4::K] = 3 * du.psiTime / (std::sqrt(a2) * b);
+    return g;
+}
+
+namespace detail {
+
+// The isotropic pressure cancels from tr(S) - 3 Delta^-1 d_i d_j S^i_j.
+// The remaining stress is the outer product of momentum and velocity.
+struct Matter {
+    double energy;
+    valencia::Vector momentum, velocity;
+
+    double stress(int i, int j) const {
+        return momentum[i] * velocity[j];
+    }
+};
+
+// Multiple right-hand sides share a single local real transform pair.
+// A null transform is sufficient for plane symmetry.
+class Fourier {
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+
+public:
+    Fourier(int dimensions, int width, double length);
+    ~Fourier();
+    std::span<double> input();
+    void energy();
+    void stress(int i, int j);
+    void momentum(int i);
+    enum Field { phi, psi, psiTime };
+    std::span<double const> output(Field field, int derivative = -1);
+};
+
+template <int N>
+inline constexpr auto rule = N == 1 ? Quadrature::gaussLegendre : Quadrature::gaussLobatto;
+
+// Integrate the interpolating Lagrange basis on the unit cell once and
+// twice. The extra row gives the outgoing trace even for a single FV node.
+template <int N>
+struct Integrals {
+    using Space = DgNodal<double, 1, N, rule<N>>;
+    std::array<std::array<double, N>, N + 1> first{}, second{};
+
+    constexpr Integrals() {
+        for (int i = 0; i < N; ++i) {
+            std::array<long double, N> a{1};
+            int degree = 0;
+            for (int j = 0; j < N; ++j) {
+                if (i == j) {
+                    continue;
+                }
+                long double const xj = (1.L + Space::nodes[j]) / 2;
+                long double const dx = (Space::nodes[i] - Space::nodes[j]) / 2.L;
+                for (int k = ++degree; k >= 0; --k) {
+                    a[k] = ((k ? a[k - 1] : 0.L) - xj * a[k]) / dx;
+                }
+            }
+            for (int p = 0; p <= N; ++p) {
+                long double const x = p == N ? 1 : (1.L + Space::nodes[p]) / 2;
+                long double b = 0, c = 0;
+                for (int k = N - 1; k >= 0; --k) {
+                    b = x * (b + a[k] / (k + 1));
+                    c = x * (c + a[k] / ((k + 1) * (k + 2)));
+                }
+                first[p][i] = b;
+                second[p][i] = x * c;
+            }
+        }
+    }
+};
+
+// For a single spatial dimension, integrate all three scalar constraints
+// together. The integration constants enforce periodicity and zero means.
+template <int N>
+void line(int cells, double length, auto const &matter, auto &&field, auto &&derivative) {
+    static constexpr Integrals<N> integral{};
+    using Space = typename Integrals<N>::Space;
+    using Triple = std::array<double, 3>;
+    auto source = [](Matter const &m) -> Triple {
+        return {m.energy - 2 * m.stress(0, 0) + m.stress(1, 1) + m.stress(2, 2),
+            m.energy, -m.momentum[0]};
+    };
+    Triple mean{}, initial = source(matter(0, 0));
+    for (int i = 0; i < cells; ++i) {
+        for (int p = 0; p < N; ++p) {
+            auto const a = source(matter(i, p));
+            for (int j = 0; j < 3; ++j) {
+                mean[j] += 0.5 * Space::weights[p] * (a[j] - initial[j]);
+            }
+        }
+    }
+    for (int j = 0; j < 3; ++j) {
+        mean[j] = initial[j] + mean[j] / cells;
+    }
+    double const dx = length / cells;
+    Triple slope{};
+    double meanTime = 0;
+    Potentials value{}, offset{};
+    for (int i = 0; i < cells; ++i) {
+        std::array<Triple, N> load;
+        for (int p = 0; p < N; ++p) {
+            auto const a = source(matter(i, p));
+            for (int j = 0; j < 3; ++j) {
+                load[p][j] = 4 * std::numbers::pi * dx * (a[j] - mean[j]);
+            }
+        }
+        for (int p = 0; p <= N; ++p) {
+            auto v = slope;
+            double const x = p == N ? 1 : 0.5 * (1 + Space::nodes[p]);
+            Potentials u{value.phi + dx * x * slope[0], value.psi + dx * x * slope[1]};
+            for (int k = 0; k < N; ++k) {
+                for (int j = 0; j < 3; ++j) {
+                    v[j] = std::fma(integral.first[p][k], load[k][j], v[j]);
+                }
+                double const w = dx * integral.second[p][k];
+                u.phi = std::fma(w, load[k][0], u.phi);
+                u.psi = std::fma(w, load[k][1], u.psi);
+            }
+            if (p == N) {
+                value = u;
+                slope = v;
+            } else {
+                double const w = 0.5 * Space::weights[p] / cells;
+                meanTime += w * v[2];
+                offset.phi += w * u.phi;
+                offset.psi += w * u.psi;
+                field(i, p) = u;
+                derivative(i, p) = Derivatives<1>{{v[0]}, {v[1]}, v[2]};
+            }
+        }
+    }
+    // Remove the affine drift before choosing the constant of integration.
+    for (int i = 0; i < cells; ++i) {
+        for (int p = 0; p < N; ++p) {
+            double const x = (i + 0.5 * (1 + Space::nodes[p])) / cells - 0.5;
+            auto &f = field(i, p);
+            auto &g = derivative(i, p);
+            f.phi -= offset.phi + x * value.phi;
+            f.psi -= offset.psi + x * value.psi;
+            g.phi[0] -= value.phi / length;
+            g.psi[0] -= value.psi / length;
+            g.psiTime -= meanTime;
+        }
+    }
+}
+
+} // namespace detail
+
+// Cells and tensor nodes both have their last coordinate contiguous.
+// Input is consumed before any output is written to the corresponding cell.
+template <int D, int N>
+class Solver {
+    static_assert(D >= 1 && D <= 3 && N >= 1 && N <= 4);
+    using Space = DgNodal<double, D, N, detail::rule<N>>;
+    static constexpr int points = kSquareSize<D, N>;
+    int cells_;
+    double length_;
+    detail::Fourier fft_;
+
+    static int width(int cells, double length) {
+        if (cells <= 0 || cells > std::numeric_limits<int>::max() / N ||
+            !(length > 0 && std::isfinite(length))) {
+            throw std::invalid_argument("Invalid periodic Poisson mesh");
+        }
+        return cells * N;
+    }
+
+    // Convert between tensor-product DG nodes and uniform subcell averages
+    // before and after the Fourier solve. This preserves each element mean.
+    template <bool forward>
+    void transfer(auto mesh, auto &&nodeValue) const {
+        std::size_t const count = mesh.size() / points;
+        for (std::size_t cell = 0; cell < count; ++cell) {
+            std::array<double, points> data{};
+            if constexpr (forward) {
+                for (int p = 0; p < points; ++p) {
+                    data[p] = nodeValue(cell, p);
+                }
+                data = Space::toSubcell(data);
+            }
+            std::size_t corner = 0, stride = 1;
+            auto c = cell;
+            for (int d = 0; d < D; ++d) {
+                corner += (c % cells_) * N * stride;
+                stride *= N * cells_;
+                c /= cells_;
+            }
+            for (int p = 0; p < points; ++p) {
+                auto index = corner;
+                int node = p;
+                stride = 1;
+                for (int d = 0; d < D; ++d) {
+                    index += (node % N) * stride;
+                    stride *= N * cells_;
+                    node /= N;
+                }
+                if constexpr (forward) {
+                    mesh[index] = data[p];
+                } else {
+                    data[p] = mesh[index];
+                }
+            }
+            if constexpr (!forward) {
+                data = Space::fromSubcell(data);
+                for (int p = 0; p < points; ++p) {
+                    nodeValue(cell, p, data[p]);
+                }
+            }
+        }
+    }
+
+public:
+    Solver(int cells, double length)
+      : cells_(cells), length_(length), fft_(D, width(cells, length), length) {}
+
+    // matter(cell,p) supplies undensitized Eulerian moments. field and
+    // derivative return references into caller-owned output buffers.
+    template <bool energyOnly = false>
+    void solve(auto &&matter, auto &&field, auto &&derivative) {
+        if constexpr (D == 1) {
+            detail::line<N>(cells_, length_, matter, field, derivative);
+        } else {
+            auto fill = [&](auto select) {
+                double const origin = select(matter(0, 0));
+                transfer<true>(fft_.input(), [&](auto c, int p) {
+                    return select(matter(c, p)) - origin;
+                });
+            };
+            fill([](auto const &m) { return m.energy; });
+            fft_.energy();
+            using F = detail::Fourier;
+            auto extract = [&](F::Field f, int axis, auto write) {
+                transfer<false>(fft_.output(f, axis), write);
+            };
+            extract(F::psi, -1, [&](auto i, int p, double v) { field(i, p).psi = v; });
+            if constexpr (energyOnly) {
+                return;
+            }
+            for (int i = 0; i < 3; ++i) {
+                for (int j = i; j < 3; ++j) {
+                    if (i != j && j >= D) {
+                        continue;
+                    }
+                    fill([&](auto const &m) { return m.stress(i, j); });
+                    fft_.stress(i, j);
+                }
+                if (i < D) {
+                    fill([&](auto const &m) { return m.momentum[i]; });
+                    fft_.momentum(i);
+                }
+            }
+            extract(F::phi, -1, [&](auto i, int p, double v) { field(i, p).phi = v; });
+            extract(F::psiTime, -1, [&](auto i, int p, double v) { derivative(i, p).psiTime = v; });
+            for (int d = 0; d < D; ++d) {
+                extract(F::phi, d, [&](auto i, int p, double v) { derivative(i, p).phi[d] = v; });
+                extract(F::psi, d, [&](auto i, int p, double v) { derivative(i, p).psi[d] = v; });
+            }
+        }
+    }
+};
+
+} // namespace linear_gr::poisson

@@ -24,6 +24,7 @@
 #include "lpt_parameters.hpp"
 #include "multigroup.hpp"
 #include "riemann_solver.hpp"
+#include "scf.hpp"
 
 enum class RotationClock : int { physical, supercomoving };
 
@@ -224,6 +225,8 @@ struct Options {
         int dimensions = 3;
     } gravity;
 
+    scf::Parameters scf;
+
     struct Output {
         bool enabled = true;
         int interval = 0;    // Endpoints only unless the problem specifies a cadence.
@@ -330,6 +333,8 @@ struct Options {
            & radiation.pairGammas & radiation.pairWeights;
         ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;
         ar & gravity.solver & gravity.dimensions;
+        if (run.problem == "scf")
+            ar & scf;
         ar & output.enabled & output.interval;
         ar & checkpoint.restart & checkpoint.interval;
         ar & mcfld.packetsPerCell & mcfld.maxPackets & mcfld.seed;

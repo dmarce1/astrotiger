@@ -97,6 +97,7 @@ set(astrotiger_src
   src/amr_launch.cpp
   src/mhd_run.cpp
   src/gravity_run.cpp
+  src/scf_run.cpp
   src/grrad_problem.cpp
   src/dark_matter_run.cpp
   src/dark_matter_distributed.cpp
@@ -262,7 +263,8 @@ add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
 target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
 include(src/grrad.cmake)
 
-add_library(linear_gr_valencia STATIC src/linear_gr_valencia.cpp src/linear_gr_valencia_run.cpp)
+add_library(linear_gr_valencia STATIC src/linear_gr_valencia.cpp src/linear_gr_valencia_run.cpp
+  src/linear_gr_poisson.cpp src/linear_gr_poisson_run.cpp)
 target_link_libraries(linear_gr_valencia PUBLIC linear_gr fo_ccz4)
 
 add_executable(box_benchmark EXCLUDE_FROM_ALL benchmark/box_benchmark.cpp)
@@ -488,6 +490,13 @@ if((ASTROTIGER_BUILD_MMS OR ASTROTIGER_JAMES) AND NOT TARGET ${ASTROTIGER_LOCAL_
   message(FATAL_ERROR "MMS and James gravity require FFTW3 via pkg-config. Disable both for a build without FFTW3.")
 endif()
 
+# Plane symmetry uses direct integration. The 2D/3D scalar projection
+# uses the same single-locality FFTW as the existing periodic transforms.
+if(TARGET ${ASTROTIGER_LOCAL_FFTW})
+  target_link_libraries(linear_gr_valencia PRIVATE ${ASTROTIGER_LOCAL_FFTW})
+  target_compile_definitions(linear_gr_valencia PUBLIC ASTROTIGER_POISSON_FFTW)
+endif()
+
 function(gravity_target target)
   add_library(${target} STATIC ${ARGN} src/gravity.cpp src/gravity_fmm.cpp src/gravity_multipole.cpp)
   target_include_directories(${target} PUBLIC ${PROJECT_SOURCE_DIR}/include)
@@ -502,6 +511,7 @@ function(gravity_target target)
 endfunction()
 
 gravity_target(gravity)
+target_sources(gravity PRIVATE src/scf.cpp)
 add_library(fld STATIC src/fld.cpp)
 target_include_directories(fld PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_compile_options(fld PRIVATE ${CXX_FLAGS}
@@ -656,6 +666,21 @@ if(BUILD_TESTING)
   add_executable(linear_gr_valencia_tests tests/test_linear_gr_valencia.cpp)
   target_link_libraries(linear_gr_valencia_tests PRIVATE linear_gr_valencia GTest::gtest_main)
   gtest_discover_tests(linear_gr_valencia_tests)
+  add_executable(linear_gr_poisson_tests tests/test_linear_gr_poisson.cpp)
+  target_link_libraries(linear_gr_poisson_tests PRIVATE linear_gr_valencia GTest::gtest_main)
+  gtest_discover_tests(linear_gr_poisson_tests)
+  problem_test(GrhdPoisson --run.problem=grhd_poisson --grid.cellsPerAxis=8
+    --grid.order=3 --run.finalTime=0.125)
+  set_tests_properties(Problems.GrhdPoisson PROPERTIES
+    PASS_REGULAR_EXPRESSION "grhd_poisson steps=[1-9]")
+  if(TARGET ${ASTROTIGER_LOCAL_FFTW})
+    foreach(dim 2 3)
+      problem_test(GrhdPoisson${dim}D --run.problem=grhd_poisson_${dim}d
+        --grid.cellsPerAxis=4 --grid.order=2 --run.finalTime=0.02)
+      set_tests_properties(Problems.GrhdPoisson${dim}D PROPERTIES
+        PASS_REGULAR_EXPRESSION "grhd_poisson_${dim}d steps=[1-9]")
+    endforeach()
+  endif()
   problem_test(GrhdLinearGr --run.problem=grhd_linear_gr --grid.cellsPerAxis=8
     --grid.order=3 --run.finalTime=0.125)
   set_tests_properties(Problems.GrhdLinearGr PROPERTIES
@@ -941,6 +966,10 @@ if(BUILD_TESTING)
     --gravity.darkMatter=true --initial.particleCount=0)
   set_tests_properties(Problems.DarkMatterPlanar Problems.DarkMatterGasExpanding
     Problems.DarkMatterGasEmpty PROPERTIES WILL_FAIL TRUE)
+  problem_test(ScfSingle --run.problem=scf --scf.primary.coreIndex=3 --scf.axisRatio=0.85)
+  problem_test(ScfContact --run.problem=scf --run.mode=binary --scf.contact=0.25)
+  problem_test(ScfBadContact --run.problem=scf --scf.contact=0.25)
+  set_tests_properties(Problems.ScfBadContact PROPERTIES WILL_FAIL TRUE)
   problem_test(Gravity --run.problem=gravity --grid.cellsPerAxis=16 --gravity.multipoleDegree=6
     --initial.totalMass=0.01 --grid.boxLength=2)
   problem_test(GravityPeriodic --run.problem=gravity --run.mode=periodic --grid.order=4
@@ -1605,6 +1634,12 @@ if(BUILD_TESTING)
   target_compile_options(dark_matter_tests PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   gtest_discover_tests(dark_matter_tests)
+
+  add_executable(scf_tests tests/test_scf.cpp)
+  target_link_libraries(scf_tests PRIVATE gravity GTest::gtest_main)
+  target_compile_options(scf_tests PRIVATE
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+  gtest_discover_tests(scf_tests)
 
   add_executable(gravity_tests tests/test_gravity.cpp tests/test_gravity_fmm.cpp tests/test_hermite.cpp
     tests/test_gravity_density.cpp tests/test_hermite_multipole.cpp tests/test_literature_gravity.cpp)
