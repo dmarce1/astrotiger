@@ -228,6 +228,8 @@ option(ASTROTIGER_HELMHOLTZ "Enable the tabulated Helmholtz EOS for Newtonian hy
 add_executable(hpx_patches benchmark/hpx_patches.cpp)
 target_link_libraries(hpx_patches PRIVATE amr_hydro)
 if(BUILD_TESTING)
+  add_test(NAME AmrDistributed.HpxOnly
+    COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_hpx_only.cmake)
   add_executable(compare_patch_fields benchmark/compare_patch_fields.cpp)
   target_link_libraries(compare_patch_fields PRIVATE HDF5::HDF5)
   set(ASTROTIGER_AMR_LAUNCHER "" CACHE STRING "Optional two-locality HPX launcher, e.g. mpiexec -n 2")
