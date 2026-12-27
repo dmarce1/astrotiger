@@ -1,5 +1,9 @@
 # Gravity on one MrCharlie CPU core
 
+See the [tuned SIMD comparison at matched accuracy](tuned/README.md) for the
+current solver. This page records the original comparison before the
+[profile](profile/README.md) and the M2L optimizations.
+
 [Fourth order](order4.png) · [Second order](order2.png) · [Per-case results](summary.csv) · [All samples](samples.csv) · [128³ accuracy](accuracy_128.csv)
 
 **Fourth-order multigrid was the fastest way to reach each tested joint
@@ -188,8 +192,10 @@ fourth-order FMM constructor on 8³ took 21.74 ms, so reuse of setup
 matters for small problems.
 
 ```bash
-d=benchmark/gravity_compare
 b=build/gravity_compare
+mkdir -p "$b/history"
+git archive 27c15fb -- src include benchmark/gravity_compare | tar -x -C "$b/history"
+d=$b/history/benchmark/gravity_compare
 bash "$d/build.sh" "$b"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 taskset -c 8 "$b/compare" 6 4 8 16 32 64 > "$b/samples.csv"

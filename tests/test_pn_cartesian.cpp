@@ -25,6 +25,23 @@ void rejects(auto action) {
     throw std::runtime_error("Missing Cartesian P_N argument check");
 }
 
+void isotropic() {
+    radiation::PnCartesian const pn(0);
+    std::array<double, 1> f;
+    for (int axis = 0; axis < 3; ++axis) {
+        f[0] = 1;
+        pn.flux(std::array{2.}, f, axis);
+        near(f[0], 0.);
+    }
+    std::array const u{1., 2., 3., 4., 5., 6., 7., 8.};
+    std::array<double, 8> out{};
+    pn.transport(u, out, {2, 2, 2}, .1, 10., 1.e6, 2.);
+    if (out != u) {
+        throw std::runtime_error("Cartesian P0 diffused a nonuniform profile");
+    }
+    rejects([&] { pn.transport(u, out, {2, 2, 2}, .1, -1.); });
+}
+
 // Independent evaluation of a beam's moments. At every degree below
 // truncation its flux is the beam direction times the moment itself.
 void beam(int degree) {
@@ -133,11 +150,12 @@ void periodic(int degree) {
 }    // namespace
 
 int main() {
+    isotropic();
     for (int degree : {1, 2, 3, 4, 8}) {
         beam(degree);
         periodic(degree);
     }
-    rejects([] { radiation::PnCartesian(0); });
+    rejects([] { radiation::PnCartesian(-1); });
     radiation::PnCartesian const pn(2);
     std::vector<double> u(18), out(18);
     rejects([&] { pn.transport(u, out, {2, 1, 1}, 1., 1.1); });

@@ -253,12 +253,22 @@ namespace {
         {"radiating_blast_m2", 22000, {64, 1}, runEnsman, "M2 radiating blast (s)"},
         {"radiating_blast_m3", 22000, {64, 1}, runEnsman, "M3 radiating blast (s)"},
         {"gaussian_pulse", 0.2, kPulse, runGaussian, "P1 scattering with exact telegraph solution"},
+        {"gaussian_pulse_m0", 0.2, kPulse, runPn, "M0 isotropic scattering with P1 comparison"},
+        {"gaussian_pulse_p0", 0.2, kPulse, runPn, "P0 isotropic scattering with P1 comparison"},
         {"gaussian_pulse_m1", 0.2, kPulse, runGaussianM1, "M1 scattering with P1 comparison"},
         {"gaussian_pulse_m2", 0.2, kPulse, runGaussianM2, "M2 scattering with P1 comparison"},
         {"gaussian_pulse_m3", 0.2, kPulse, runGaussianM3, "M3 scattering with P1 comparison"},
         {"gaussian_pulse_m4", 0.2, kPulse, runGaussianM4, "M4 scattering with P1 comparison"},
         {"gaussian_pulse_pN", 0.2, kPulse, runPn, "Slab P_N scattering (replace N by degree >=1)"},
+        {"gaussian_pulse_3d_m0", 0.2, {16, 1}, runPn, "Cartesian M0 stationary pulse"},
+        {"gaussian_pulse_3d_p0", 0.2, {16, 1}, runPn, "Cartesian P0 stationary pulse"},
         {"gaussian_pulse_3d_pN", 0.2, {16, 1}, runPn, "Cartesian P_N scattering, degree >=1"},
+        {"radiation_3d_m0", 0.05, {8, 1}, runPn, "Cartesian M0 stationary gas exchange"},
+        {"radiation_3d_p0", 0.05, {8, 1}, runPn, "Cartesian P0 stationary gas exchange"},
+        {"radiation_m0", 0.05, {kExchange.width, kPulse.order}, runPn,
+            "Gray M0 local energy exchange with stationary material"},
+        {"radiation_p0", 0.05, {kExchange.width, kPulse.order}, runPn,
+            "Gray P0 local energy exchange with stationary material"},
         {"radiation_pN", 0.05, {kExchange.width, kPulse.order}, runPn,
             "Gray slab P_N transport and moving material exchange, degree >=1"},
         {"radiation_m1", 0.05, kExchange, runRadiationM1,
@@ -314,7 +324,8 @@ void run(Options const& options) {
         name = "sedov_3d";
     } else if (name == "gaussian_3d") {
         name = "gaussian_pulse_3d";
-    } else if (name.ends_with("_m1_3d") || name.ends_with("_m2_3d") ||
+    } else if (name.ends_with("_m0_3d") || name.ends_with("_p0_3d") ||
+        name.ends_with("_m1_3d") || name.ends_with("_m2_3d") ||
         name.ends_with("_m3_3d") || name.ends_with("_m4_3d")) {
         name = name.substr(0, name.size() - 6) + "_3d" + name.substr(name.size() - 6, 3);
     }
@@ -460,7 +471,8 @@ void run(Options const& options) {
         std::string_view const key = p.name;
         bool const alias = campaign && key.ends_with("_m1") && key.substr(0, key.size() - 3) == name;
         bool const pn = p.solve == runPn;
-        bool const matchesPn = pn && name.starts_with(key.substr(0, key.size() - 1)) &&
+        bool const matchesPn = pn && key.ends_with("_pN") &&
+            name.starts_with(key.substr(0, key.size() - 1)) &&
             name.rfind('_') == key.rfind('_');
         if (name != key && !alias && !matchesPn) {
             continue;

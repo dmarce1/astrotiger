@@ -1,0 +1,429 @@
+// Included inside HyperSubgrid. Modal evaluation, physical bounds and entropy synchronization.
+
+private:
+    template <typename V>
+    using Modes = State<std::array<V, kModeVolume>>;
+
+    // A custom pressure limiter must also give the admissible size of
+    // a change to the linear modes before enabling the projection.
+    static constexpr bool kConserveMoments = kModeCount > 1 &&
+        requires { typename State<Type>::PrimitiveJumps; } &&
+        (std::is_void_v<PressureLimiter> ||
+            requires(State<Type> const &mean, Modes<Type> const &modes, Type &room) {
+                PressureLimiter::limit(mean, modes, kOne, &room);
+            });
+
+    template <typename V>
+    static auto readModes(Subgrid const& grid, size_t i) {
+        return [&grid, i](int field) { return cell_simd::load<V>(grid[field], i); };
+    }
+
+    template <typename V, size_t count, size_t fields>
+    static State<V> nodeState(
+        std::array<std::array<V, count>, fields> const& nodes, int node) {
+        State<V> state;
+        for (int field = 0; field < kFieldCount; ++field) {
+            state[field] = nodes[field][node];
+        }
+        return state;
+    }
+
+    template <typename V>
+    static auto volumeNodes(auto const &read, bool staggered = false) {
+        std::array<std::array<V, kNodeVolume>, kFieldCount> nodes;
+        for (int field = 0; field < kFieldCount; ++field) {
+            if constexpr (kMHD) {
+                if (staggered && field >= 5 && field < 5 + kDimensionCount) {
+                    nodes[field].fill(V(kZero));
+                    continue;
+                }
+            }
+            if constexpr (kModeCount == 1) {
+                nodes[field].fill(read(field)[0]);
+            } else {
+                DgKernels<V, kDimensionCount, kModeCount, kSolverQuadrature, degree>::synthesize(
+                    read(field), nodes[field]);
+            }
+        }
+        return nodes;
+    }
+
+    template <typename V>
+    auto solutionNodes(size_t i) const {
+        auto nodes = volumeNodes<V>(readModes<V>(np1State_, i), ctField(5));
+        if constexpr (kMHD) {
+            if (ct_) {
+                ct_.template nodes<V>(i, nodes);
+            }
+        }
+        return nodes;
+    }
+
+    void combineStages(int count, auto weight) {
+        if constexpr (kSpecies && !kAder) {
+            if (species_.count > 1 && !species_.deviceStages && count == kRkStageCount)
+                species_.combine(count, weight);
+        }
+        if constexpr (kMHD) {
+            if (ct_) {
+                ct_.combine(count, weight, np1State_);
+            }
+        }
+        for (int field = 0; field < kFieldCount; ++field) {
+            if (ctField(field)) {
+                continue;
+            }
+            for (int mode = 0; mode < kModeVolume; ++mode) {
+                forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
+                    size_t const i = interior.flatten(point);
+                    auto value = cell_simd::load<V>(nState_[field][mode], i);
+                    for (int j = 0; j < count; ++j) {
+                        value += weight(j) * cell_simd::load<V>(stageStates_[j][field][mode], i);
+                    }
+                    cell_simd::store(np1State_[field][mode], i, value);
+                });
+            }
+        }
+    }
+
+    static void checkRestartNodes(Subgrid const& grid, CellBox const& box) {
+        forEachSimd<Type>(box, [&]<typename V>(auto const& point) {
+            auto const nodes = volumeNodes<V>(readModes<V>(grid, box.flatten(point)));
+            for (int q = 0; q < kNodeVolume; ++q) {
+                if (!nodeState(nodes, q).sanityCheck()) {
+                    throw std::runtime_error("Inadmissible hydro node in checkpoint");
+                }
+            }
+        });
+    }
+
+    void checkMeans() const {
+        checkMeans(np1State_);
+    }
+
+    void checkMeans(Subgrid const& grid) const {
+        if constexpr (requires { grid.getTau(); }) {
+            forEachSimd<Type>(interior, [&]<typename V>(auto const &point) {
+                size_t const i = interior.flatten(point);
+                State<V> mean;
+                mean.setDensity(cell_simd::load<V>(grid.getDensity()[0], i));
+                mean.setEnergy(cell_simd::load<V>(grid.getEnergy()[0], i));
+                mean.setTau(cell_simd::load<V>(grid.getTau()[0], i));
+                if (!mean.sanityCheck()) {
+                    throw InvalidMean();
+                }
+                if constexpr (requires { PressureLimiter::checkMean(mean); }) {
+                    for (int d = 0; d < kDimensionCount; ++d) {
+                        mean[d] = cell_simd::load<V>(grid[d][0], i);
+                    }
+                    PressureLimiter::checkMean(mean);
+                }
+            });
+        } else if constexpr (kHelmholtz) {
+            forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
+                size_t const i = interior.flatten(point);
+                State<V> mean;
+                for (int f = 0; f < kFieldCount; ++f)
+                    mean[f] = cell_simd::load<V>(grid[f][0], i);
+                auto const average = plasmaMean<V>(species_, i);
+                if (!mean.sanityCheck(average[0]))
+                    throw InvalidMean();
+            });
+        } else if constexpr (kM1 || kComponentBasis) {
+            forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
+                checkedMean<V>(grid, interior.flatten(point));
+            });
+        }
+    }
+
+    template <typename V>
+    static State<V> checkedMean(Subgrid const &grid, size_t i) {
+        State<V> mean;
+        for (int f = 0; f < kFieldCount; ++f) {
+            mean[f] = cell_simd::load<V>(grid[f][0], i);
+        }
+        if (!mean.sanityCheck()) {
+            throw InvalidMean();
+        }
+        return mean;
+    }
+
+    bool ctField(int f) const {
+        if constexpr (kMHD) {
+            return ct_ && f >= 5 && f < 5 + kDimensionCount;
+        }
+        return false;
+    }
+
+    // Independent cell rescalings of the face field would destroy normal
+    // continuity. Check the actual RT field at flux nodes and scale only
+    // fluid and out-of-plane modes, leaving that field fixed. A failed
+    // mean anchor uses the same step rejection as an inadmissible mean.
+    void limitCtNodes(Subgrid &grid, auto const &...onScale) const requires(kMHD) {
+        forEachSimd<Type>(interior, [&]<typename V>(auto const &point) {
+            using std::experimental::all_of;
+            using std::min;
+            size_t const i = interior.flatten(point);
+            auto const mean = checkedMean<V>(grid, i);
+            auto nodes = volumeNodes<V>(readModes<V>(grid, i), true);
+            ct_.template nodes<V>(i, nodes);
+            V theta(kOne);
+            for (int q = 0; q < kNodeVolume; ++q) {
+                auto const state = nodeState(nodes, q);
+                auto const good = state.interior(mean);
+                if (!all_of(good)) {
+                    auto anchor = mean;
+                    for (int d = 0; d < kDimensionCount; ++d) {
+                        std::experimental::where(!good, anchor[5 + d]) = state[5 + d];
+                    }
+                    if (!anchor.sanityCheck()) {
+                        throw InvalidMean();
+                    }
+                    theta = min(theta, findPositivityPreservingTheta(anchor, state));
+                }
+            }
+            if (!all_of(theta == V(kOne))) {
+                for (int f = 0; f < kFieldCount; ++f) {
+                    if (!ctField(f)) {
+                        auto modes = cell_simd::load<V>(grid[f], i);
+                        for (int m = 1; m < kModeVolume; ++m) {
+                            modes[m] *= theta;
+                            cell_simd::store(grid[f][m], i, modes[m]);
+                        }
+                        if constexpr (kModeCount > 1) {
+                            DgKernels<V, kDimensionCount, kModeCount, kSolverQuadrature,
+                                degree>::synthesize(modes, nodes[f]);
+                        }
+                    }
+                }
+                // A previously healthy node can lose pressure when energy
+                // modes shrink but the staggered field stays fixed.
+                for (int q = 0; q < kNodeVolume; ++q) {
+                    if (!nodeState(nodes, q).sanityCheck()) {
+                        throw InvalidMean();
+                    }
+                }
+                (onScale(i, theta), ...);
+            }
+        });
+    }
+
+    template <bool checkNodes = true>
+    static void checkPlasma(Subgrid& grid, CellBox const& box, species::Field& field,
+        auto const&... onScale) requires(kHelmholtz)
+    {
+        auto const& h = getOptions().hydro;
+        bool const mixture = h.localPlasma() && h.composition.size() > 1;
+        if (mixture && (field.cells != size_t(box.volume()) ||
+                field.density.size() != field.cells * h.composition.size() ||
+                field.higher.size() != field.density.size() * (kModeVolume - 1)))
+            throw std::invalid_argument("Inconsistent local EOS species storage");
+        forEachSimd<Type>(box, [&]<typename V>(auto const& point) {
+            size_t const i = box.flatten(point);
+            State<V> mean;
+            for (int f = 0; f < kFieldCount; ++f)
+                mean[f] = cell_simd::load<V>(grid[f][0], i);
+            auto const average = plasmaMean<V>(field, i);
+            if (!mean.sanityCheck(average[0]))
+                throw InvalidMean();
+            if constexpr (checkNodes && kModeVolume > 1) {
+                auto const plasma = plasmaNodes<V>(field, i);
+                auto const nodes = volumeNodes<V>(readModes<V>(grid, i));
+                V keep(kOne);
+                for (int q = 0; q < kNodeVolume; ++q) {
+                    auto const u = nodeState(nodes, q);
+                    std::experimental::where(!u.realizable(plasma[q]), keep) = V(kZero);
+                }
+                if (std::experimental::all_of(keep == kOne))
+                    return;
+                (onScale(i, keep), ...);
+                for (auto& values : grid) {
+                    for (int m = 1; m < kModeVolume; ++m) {
+                        cell_simd::store(values[m], i, keep * cell_simd::load<V>(values[m], i));
+                    }
+                }
+                // For a single species the accepted modes remain untouched
+                // during RK stages and are copied from density on commit.
+                if (!mixture)
+                    return;
+                for (size_t offset = i; offset < field.higher.size(); offset += field.cells) {
+                    auto* plane = &field.higher[offset];
+                    cell_simd::store(plane, keep * cell_simd::load<V>(plane));
+                }
+            }
+        });
+    }
+
+    void checkSpeciesEndpoint() {
+        if constexpr (kHelmholtz) {
+            if (getOptions().hydro.localPlasma()) {
+                for (auto rho : np1State_.getDensity()[0])
+                    if (!(rho > 0))
+                        throw InvalidMean();
+                species_.trial.template limit<kDimensionCount, kModeCount, degree>(
+                    species_.count, np1State_.getDensity());
+                checkPlasma(np1State_, interior, species_.trial);
+            }
+        }
+    }
+
+    void enforceRealizability(Subgrid &grid, auto const &...onScale) {
+        if constexpr (kMHD && kDimensionCount > 1) {
+            if (ct_) {
+                limitCtNodes(grid, onScale...);
+                return;
+            }
+        }
+        if constexpr (kM1) {
+            limitRadiation(grid, onScale...);
+        } else if constexpr (kHelmholtz) {
+            checkPlasma(grid, interior, species_.started ? species_.trial : species_, onScale...);
+        } else if constexpr (kComponentBasis) {
+            limitAdmissibleModes(grid, onScale...);
+        }
+    }
+
+    // Matched Bernstein controls bound the entire polynomial. Use a common
+    // factor for all fields of a state with a convex admissible set.
+    void limitAdmissibleModes(Subgrid &grid, auto const&... onScale) const {
+        forEachSimd<Type>(interior, [&]<typename V>(auto const &point) {
+            using std::min;
+            using std::experimental::all_of;
+            size_t const i = interior.flatten(point);
+            auto const mean = checkedMean<V>(grid, i);
+            if constexpr (kModeVolume > 1) {
+                V theta(kOne);
+                bool interior = true;
+                dg_detail::visitValues<V, kDimensionCount, kModeCount, degree,
+                    dg_detail::Basis<kModeCount>::bernstein, kFieldCount>(
+                    [&](int f, int m) {
+                        return m == 0 ? mean[f] : cell_simd::load<V>(grid[f][m], i);
+                    },
+                    [&](auto const &slice) {
+                        State<V> control;
+                        for (int f = 0; f < kFieldCount; ++f) {
+                            control[f] = slice[f][0];
+                        }
+                        if (!all_of(control.interior(mean))) {
+                            interior = false;
+                            theta = min(theta, findPositivityPreservingTheta(mean, control));
+                        }
+                    });
+                if (!interior) {
+                    scaleAndCheckNodes(grid, i, theta, onScale...);
+                }
+            }
+        });
+    }
+
+    // The M1 cone is convex. Compare energy and the full flux vector at
+    // matching Bernstein indices, then use one factor for every field.
+    void limitRadiation(Subgrid &grid, auto const&... onScale) const {
+        forEachSimd<Type>(interior, [&]<typename V>(auto const &point) {
+            using std::experimental::all_of;
+            using std::experimental::where;
+            size_t const i = interior.flatten(point);
+            auto const mean = checkedMean<V>(grid, i);
+            if constexpr (kModeVolume > 1) {
+                auto const read = [&](int f, int m) {
+                    return m == 0 ? mean[f] : cell_simd::load<V>(grid[f][m], i);
+                };
+                auto const bound = dgM1MinimumTheta<V, kDimensionCount, kModeCount, degree>(read);
+                if (bound.interior) {
+                    return;
+                }
+                // Recheck scaled M1 controls near a beam.
+                V theta = bound.theta;
+                if (!all_of(theta == V(kOne))) {
+                    V const factor = theta;
+                    dg_detail::m1Controls<V, kDimensionCount, kModeCount, degree>(
+                        [&](int f, int m) { return m == 0 ? mean[f] : factor * read(f, m); },
+                        [&](auto const &control) {
+                            where(!control.realizable(), theta) = V(kZero);
+                        });
+                }
+                scaleAndCheckNodes(grid, i, theta, onScale...);
+            }
+        });
+    }
+
+    // The two transforms can round in different directions near the cone.
+    // Retain just the mean in lanes that still fail at a flux node.
+    template <typename V>
+    static void scaleAndCheckNodes(Subgrid &grid, size_t i, V theta, auto const&... onScale) {
+        using std::experimental::all_of;
+        using std::experimental::where;
+        auto const scaled = [&](int field) {
+            auto modes = cell_simd::load<V>(grid[field], i);
+            for (int m = 1; m < kModeVolume; ++m) {
+                modes[m] *= theta;
+            }
+            return modes;
+        };
+        auto const nodes = volumeNodes<V>(scaled);
+        for (int q = 0; q < kNodeVolume; ++q) {
+            where(!nodeState(nodes, q).realizable(), theta) = V(kZero);
+        }
+        if (all_of(theta == V(kOne))) {
+            return;
+        }
+        (onScale(i, theta), ...);
+        for (auto &field : grid) {
+            for (int m = 1; m < kModeVolume; ++m) {
+                cell_simd::store(field[m], i, theta * cell_simd::load<V>(field[m], i));
+            }
+        }
+    }
+
+    template <typename V, size_t count>
+    static V bernsteinMinimum(std::array<V, count> const &modes) {
+        auto const input = std::span(modes).template first<kModeVolume>();
+        return dgBernsteinMinimum<V, kDimensionCount, kModeCount, degree>(input);
+    }
+
+    // A three-point maximum along each axis includes all 3^D neighbors.
+    // At physical faces use only the in-domain energies.
+    // The last stage is spent, so its mean rows can hold the intermediate maxima.
+    void synchronizeTau(auto& scratch) {
+        auto const* energy = &np1State_.getEnergy()[0];
+        for (int d = 0; d < kDimensionCount; ++d) {
+            auto& maximum = scratch[d % 2][0];
+            amr::simd_detail::directionalMaximum(
+                *energy, maximum, interior.span(d), interior.strides()[d], domain.physical(d));
+            energy = &maximum;
+        }
+        updateTau(*energy);
+    }
+
+    void updateTau(std::valarray<Type> const& energy) {
+        forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
+            using std::experimental::where;
+            size_t const i = interior.flatten(point);
+            auto const maximum = cell_simd::load<V>(energy, i);
+            auto nodes = volumeNodes<V>(readModes<V>(np1State_, i));
+            auto& tau = nodes.back();
+            decltype(maximum != maximum) changed(false);
+            for (int q = 0; q < kNodeVolume; ++q) {
+                V const updated = nodeState(nodes, q).synchronizedTau(maximum);
+                changed = changed || updated != tau[q];
+                tau[q] = updated;
+            }
+            if (!std::experimental::any_of(changed)) {
+                return;
+            }
+            dgAnalyzeInPlace<V, kDimensionCount, kModeCount, kSolverQuadrature, degree>(tau);
+            if constexpr (kModeVolume > 1) {
+                // Projection can make tau negative at a pressure-recovery node
+                // even when smooth transport bypasses slope limiting.
+                V const theta = State<V>::positiveTheta(tau[0], bernsteinMinimum(tau));
+                for (int m = 1; m < kModeVolume; ++m) {
+                    tau[m] *= theta;
+                }
+            }
+            for (int m = 0; m < kModeVolume; ++m) {
+                auto& row = np1State_.getTau()[m];
+                where(!changed, tau[m]) = cell_simd::load<V>(row, i);
+                cell_simd::store(row, i, tau[m]);
+            }
+        });
+    }

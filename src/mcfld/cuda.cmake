@@ -3,7 +3,6 @@
 add_library(mcfld_cuda STATIC src/mcfld/cuda_transport.cu src/mcfld/cuda_diffusion.cu)
 target_include_directories(mcfld_cuda PRIVATE ${PROJECT_SOURCE_DIR}/include)
 set_target_properties(mcfld_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
-target_compile_options(mcfld_cuda PRIVATE $<$<CUDA_COMPILER_ID:NVIDIA>:--fmad=false>)
 target_sources(mcfld PRIVATE src/mcfld/cuda_transport.cpp)
 target_compile_definitions(mcfld PUBLIC ASTROTIGER_MCFLD_CUDA)
 target_link_libraries(mcfld PRIVATE mcfld_cuda)
