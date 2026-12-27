@@ -164,12 +164,17 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
         // Let those lanes fail recovery even when the driver traps overflow.
         std::fenv_t env;
         std::feholdexcept(&env);
-        T const density = getDensity();
-        T internal = getEnergy();
+        // GCC can move the divisions past fesetenv even with strict math.
+        // Read the state and materialize the result while traps are masked.
+        auto const* volatile input = this;
+        auto const& state = *input;
+        T const density = state.getDensity();
+        T internal = state.getEnergy();
         for (int d = 0; d < dimensions; ++d) {
-            internal -= 0.5 * (*this)[d] * ((*this)[d] / density);
+            internal -= 0.5 * state[d] * (state[d] / density);
         }
         T const e = internal / density;
+        [[maybe_unused]] T const volatile evaluated = e;
         std::fesetenv(&env);
         return e;
     }
