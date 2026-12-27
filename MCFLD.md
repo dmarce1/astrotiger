@@ -20,9 +20,9 @@ steps on a 100 cm box, with an optically thin half and an opaque half.
 
 Use `run.mode` to select initial data and `mcfld.transport` to choose the
 transport method independently. The default `hybrid` reclassifies material at
-the start of each synchronized radiation interval. Set `imc` for packets everywhere or `diffusion` to force
-the implicit field solve everywhere. Forced diffusion requires positive
-extinction in every cell.
+the start of each synchronized radiation interval. Set `imc` for packets
+everywhere or `diffusion` to force the implicit field solve everywhere.
+Forced diffusion requires positive extinction in every cell.
 
 | `run.mode` | Initial data | Gas dynamics by default |
 | --- | --- | --- |
@@ -99,8 +99,8 @@ of zero keeps the original uniform mesh. The examples below use the CPU.
   and random streams. The solver locates them in the new leaves and
   rebuilds the census. A change in optical depth can switch a leaf between
   transport and diffusion using the regular conservative projection.
-* By default all leaves advance together. Each coarse face is partitioned into the
-  matching fine faces. Each gas flux contributes to the two cell updates
+* By default all leaves advance together. Each coarse face is partitioned
+  into the matching fine faces. Each gas flux contributes to the two cell updates
   with opposite signs, scaled by subface area and each cell's own volume.
   The diffusion solve uses both half-cell optical resistances on every
   subface. Weighting the equations by volume makes the composite matrix

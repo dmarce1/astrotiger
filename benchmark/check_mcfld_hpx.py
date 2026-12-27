@@ -31,6 +31,7 @@ CASES = {
     "hybrid_subcycle": Case("interface", "hybrid", "morton", 2, subcycle=True, regrid=True),
     "imc_periodic": Case("streaming", "imc", "domain"),
     "diffusion": Case("diffusion", "diffusion", "morton"),
+    "hydro_sync": Case("interface", "hybrid", "domain", hydro=True),
     "hydro_subcycle": Case("interface", "hybrid", "level", subcycle=True, hydro=True),
 }
 FIELDS = ("rho", "vx", "vy", "vz", "temperature", "gas_energy", "E0", "radiation_energy")
@@ -155,6 +156,11 @@ def verify(stats, rows, case, sites):
             raise AssertionError(f"Expected {updates} gas leaf updates {stats}")
     elif stats["hydro_leaf_steps"]:
         raise AssertionError(f"Unexpected gas advances {stats}")
+    if not stats["retries"] and not case.regrid:
+        sources = steps * sum(2**level if case.subcycle else 1
+                              for (level, _), row in rows.items() if row["diffusion_fraction"])
+        if stats["diffusion_leaf_steps"] != sources:
+            raise AssertionError(f"Expected {sources} thick-cell source updates {stats}")
     if case.transport == "hybrid":
         if (not 0 < stats["diffusion_cells"] < len(rows) or not stats["packets"]
                 or min(stats["mc_to_diffusion"], stats["diffusion_to_mc"]) <= 0):

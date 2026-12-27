@@ -145,6 +145,34 @@ TEST(McfldClock, ThermalRelaxationUsesEachLeafInterval) {
     }
 }
 
+TEST(McfldClock, StiffCoarseSourceReplaysEarlierFineExchange) {
+    auto c = clockConfig();
+    c.radiationConstant *= 1.e-30;
+    auto g = clockGrid(c);
+    // The coarse cells first absorb at the second tick. Their negative
+    // centered endpoint forces both ticks to replay with backward Euler.
+    for (size_t i = 0; i < g.size(); ++i) {
+        g.radiation[i] = make<EnergyDensity>(1.);
+        g.kappaAbsorption[i] = make<MassOpacity>(g.level(i) ? .4 : 1.e5);
+        g.kappaScattering[i] = make<MassOpacity>(1.e16);
+    }
+    Radiation radiation(c);
+    radiation.initialize(g);
+    Diagnostics d;
+    auto const initial = totalEnergy(g);
+    radiation.step(g, make<Time>(.25), d);
+    EXPECT_EQ(d.radiationRetries, 1);
+    EXPECT_EQ(d.radiationSubsteps, 2);
+    EXPECT_EQ(d.stiffRadiationSteps, 2u);
+    EXPECT_EQ(d.diffusionLeafSteps, 7u + 2 * 8u);
+    for (size_t i = 0; i < g.size(); ++i) {
+        double const expected = g.level(i) ? 1. / (1.05 * 1.05) : 1. / 25001.;
+        EXPECT_NEAR(g.radiation[i].value(), expected, 1.e-12);
+        EXPECT_NEAR(g.gas[i].energy.value(), 2. - expected, 1.e-12);
+    }
+    EXPECT_NEAR((totalEnergy(g) - initial).value(), 0., 3.e-12);
+}
+
 TEST(McfldClock, SubcycleRequiresAmrAndFollowsActualDepth) {
     auto c = clockConfig();
     c.amrLevels = 0;
