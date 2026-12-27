@@ -32,3 +32,17 @@ File storage support varies by browser. Use **Export notes** to copy or
 download the review before moving the page, clearing storage or closing a
 private window. This also works if the browser blocks local storage.
 The page does not send feedback anywhere.
+
+## Reviewing revisions
+
+Keep the original MP4s in the input folders. A revised cut has a new ID
+and an `original` field that points to the earlier ID. Both cuts have
+independent playback, notes and decisions. For a single new cut that
+addresses two originals, `also` points to the second one.
+
+Optionally pass `--revisions notes.json` to the builder. Supply a JSON
+object mapping original IDs to requested changes, for example
+`{"noh_3d":"double resolution"}`. Supplied entries start at **Revise**
+only when the browser has no saved feedback for that ID. Clearing a
+decision in the browser takes precedence too. These notes become part
+of the offline HTML. Keep the file private when it includes feedback.
