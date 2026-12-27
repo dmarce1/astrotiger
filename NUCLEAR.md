@@ -33,6 +33,25 @@ prints the final temperature in K, net specific energy change `delta_e` in
 erg/g, electron fraction `Ye` and each final mass fraction `X` by charge
 `Z` and mass number `A`.
 
+### Reference output
+
+The example above gave these results on MrCharlie with the pinned sources
+in the CPU Release build at `f960629`. All five runs returned Ye = 0.5.
+The three helium-based Microphysics networks agreed at the precision shown
+for this short burn. The network-specific tests also exercise proton
+capture, oxygen-15 decay and nickel-56 electron capture to distinguish them.
+
+| Network | Final He-4 mass fraction | Final C-12 mass fraction | Temperature rise (K) | Net heat (erg/g) |
+| --- | ---: | ---: | ---: | ---: |
+| `aprox13` | 0.9799867052 | 0.0200132915 | 105339 | 7.77745 × 10¹² |
+| `he-burn-19am` | 0.9799867505 | 0.0200132439 | 104987 | 7.75149 × 10¹² |
+| `cno_he_burn_34am` | 0.9799867505 | 0.0200132439 | 104987 | 7.75149 × 10¹² |
+| `ase-iron` | 0.9799867505 | 0.0200132439 | 104987 | 7.75149 × 10¹² |
+| `net90` | 0.9799873054 | 0.0200126927 | 100581 | 7.42611 × 10¹² |
+
+These are regression values for one initial state. The last digit can vary
+with the compiler and hardware.
+
 ## Calling the library
 
 Link `astro_nuclear` and include [nuclear.hpp](include/nuclear.hpp).
