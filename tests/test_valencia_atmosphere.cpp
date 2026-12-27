@@ -126,6 +126,22 @@ TEST(ValenciaAtmosphere, FieldSupportedFloorUsesPhysicalMetricAndRetainsDensitiz
     }
 }
 
+TEST(ValenciaAtmosphere, MagneticEnergyCannotHideAPressureDeficit) {
+    auto const g = fo_ccz4::minkowski();
+    grmhd::Conserved u{};
+    u[grmhd::magnetic] = 1;
+    // Rounding 0.5 + p to nearest loses almost a third of this pressure.
+    Atmosphere const a{1., 0x1.7p-53};
+    ASSERT_TRUE(applyAtmosphere(g, u, 2., a));
+    EXPECT_GE(grmhd::Point(g, u, 2.).primitive.pressure, a.pressure);
+    EXPECT_EQ(u[grmhd::magnetic], 1.);
+    EXPECT_FALSE(applyAtmosphere(g, u, 2., a));
+
+    auto const original = u;
+    EXPECT_THROW(applyAtmosphere(g, u, 2., Atmosphere{1., 0x1p-60}), std::domain_error);
+    EXPECT_EQ(u, original);
+}
+
 TEST(ValenciaAtmosphere, CorruptInteriorOrGeometryCannotBeReplacedByAtmosphere) {
     auto g = geometry();
     Conserved bad{100, 0, 0, 5, 1};

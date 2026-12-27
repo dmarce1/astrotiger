@@ -3173,37 +3173,76 @@ This short 3D vacuum test starts from a centered, unboosted hole, with
 $G=c=M=1$, $\psi=1+1/(2r)$, $\gamma_{ij}=\psi^4\delta_{ij}$,
 $K_{ij}=0$, zero shift and driver, and $\alpha=\phi=\psi^{-2}$.
 See [Baumgarte et al., Eqs. 37–38](https://arxiv.org/pdf/1211.6632#page=10).
-The puncture stays at the origin by symmetry. The fields evolve under
+The fields evolve under
 advective 1+log slicing and the live Gamma-driver with $f=3/4$,
 $\eta=0$, $K_0=0$, $\kappa=(0.1,0,0.5)$, $\mu=0.2$ and $e=1$.
 There is no inner boundary or lapse floor.
+
+At every SSPRK3 stage a translating grid follows the puncture with
+$\dot X^i=-\beta^i(X)$, interpolating the shift from the eight nearest
+subcell centers. The evolved fields retain their inertial components.
+Advection and numerical wave speeds use $\beta^i+\dot X^i$. The grid
+origin, the analytic profile and the diagnostic mask move together.
+The run reports the largest displacement of the origin as
+`max_displacement`. No reflection symmetry is imposed. See
+[Scheel et al., §II](https://arxiv.org/pdf/gr-qc/0607056#page=3) for
+the two coordinate frames and
+[Gold and Brügmann, §II.A](https://arxiv.org/pdf/1209.4085#page=3)
+for the puncture velocity.
 
 The default box is $[-6,6]^3$, with four elements per axis and a final
 time of $0.25M$. Set `--grid.boxLength` above $1M$ to enclose the throat
 and `--grid.cellsPerAxis` to a multiple of four so the origin
 is always an element corner. The outer DG elements use four Lobatto
-points per axis (P3), path-conservative HLLEM coupling, and fixed
-initial exterior traces. As in
+points per axis (P3) with path-conservative Rusanov fluctuations and
+fixed initial exterior traces in grid coordinates. As in
 [Dumbser et al., §IV.E](https://arxiv.org/pdf/1707.09910#page=20), the
 inner half of each axis defines a permanently limited cube. Each of its
 elements stores seven **point-centered finite-difference subcells** per
-axis. This implementation uses one-sided WENO3 derivatives with local
-Lax–Friedrichs dissipation on the 47 PDE fields and evaluates the 11
-local ODEs on the same grid. To avoid differencing the initial $1/r$
-singularities in $A_i$ and $P_i$, the WENO stencils reconstruct
-$\alpha A_i$ and $\phi P_i$. The chain rule recovers logarithmic
-gradients for the existing point kernel. All 58 fields evolve freely.
+axis. One-sided WENO3 derivatives supply a local Lax–Friedrichs update.
 Cubic interpolation exchanges two ghost layers and one exterior trace
 at every SSPRK3 stage. The singular point is never sampled.
+
+The solver stores departures from the analytic initial values of
+$\log\alpha$, $\log\phi$, $A_i$ and $P_i$. It differentiates those
+departures numerically and restores the initial gradients and Hessian
+analytically before evaluating the full FO-CCZ4 right-hand side. This
+keeps numerical viscosity from acting directly on the initial $1/r$
+profiles. The wormhole is time dependent in this gauge, so its initial
+curvature rates must be retained. See
+[Gaburro et al.](https://arxiv.org/abs/2108.02960) for a related
+background split applied to stationary solutions.
+
+Interface and subcell dissipation act on all 58 fields, including the
+11 local fields whose gradients define the auxiliary variables. At each
+stage the solver adds $(\partial_i u - q_i)/M$ to the evolution of
+each auxiliary $q_i$ for $u=\log\alpha,\log\phi,\beta^j$ or
+$\tilde\gamma_{jk}/2$. These terms vanish when the reduction constraints
+hold. The solver evolves the auxiliaries throughout the run. See
+[Dumbser et al., §II](https://arxiv.org/pdf/1707.09910#page=7) for the
+first-order constraints and [Brown et al.](https://arxiv.org/abs/1202.1038)
+for damping in first-order BSSN.
 
 `schwarzschild_puncture.csv` records global extrema and coordinate-volume
 RMS Hamiltonian, momentum and first-order reduction residuals on
 $r\ge 0.5$. The last combines $A_i-\partial_i\log\alpha$ and
-$P_i-\partial_i\log\phi$. The mask only affects diagnostics. It is
-the initial throat radius and does not track the horizon. This small
-box with prescribed outer data is intended for short gauge and
-constraint regressions. Longer runs can be affected by incoming
-boundary errors.
+$P_i-\partial_i\log\phi$. The diagnostic operator differentiates
+the full physical fields independently, using the bounded products
+$\alpha A_i$ and $\phi P_i$ on subcells. The mask only affects diagnostics.
+It stays at the initial throat radius and does not track the horizon.
+The CLI stages the history in `schwarzschild_puncture.csv.tmp` and
+replaces the previous CSV only after a successful run.
+
+For a long stability check, use separate output directories for
+`--grid.cellsPerAxis=4` and `--grid.cellsPerAxis=8` with
+`--run.finalTime=100 --grid.boxLength=12 --output.interval=1`.
+Compare residuals at the same physical times. The outer boundary is only
+$6M$ away along each axis. Incoming boundary errors and the different
+sampling of the throat mask can affect refinement ratios.
+In a full-domain run at CFL 0.25 both grids reached $100M$. The final
+Hamiltonian RMS grew from 0.00669 to 0.01085 under refinement, and the
+momentum RMS from 0.00774 to 0.01323. These grids demonstrate stability
+through $100M$ without establishing constraint convergence.
 
 ## Valencia GRHD coupled to FO-CCZ4
 

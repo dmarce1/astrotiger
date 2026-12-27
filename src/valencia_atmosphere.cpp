@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 #include "valencia_atmosphere.hpp"
@@ -120,8 +121,24 @@ bool apply(fo_ccz4::State const &g, Fields &u, double gamma, Atmosphere const &a
     }
     // Do not publish a gas whose requested pressure is lost in the magnetic
     // energy at machine precision. The caller retains its original state.
-    if (!recoverable<Gas>(g, next, gamma, nullptr)) {
+    double recovered = 0;
+    if (!recoverable<Gas>(g, next, gamma, &recovered)) {
         throw std::domain_error("Atmosphere produced an inadmissible Valencia state");
+    }
+    // Rounding the combined energy and then undoing densitization
+    // can leave even a positive recovered pressure below the requested
+    // floor. Reapply the missing thermal energy, rounding upward. Limit
+    // retries and keep the original state if recovery cannot represent it.
+    for (int retry = 0; recovered < a.pressure; ++retry) {
+        if (retry == 4) {
+            throw std::domain_error("Valencia atmosphere cannot resolve the pressure floor");
+        }
+        double const missing = (a.pressure - recovered) / (gamma - 1);
+        next[tau] = std::nextafter(std::fma(frame.volume, missing, next[tau]),
+            std::numeric_limits<double>::infinity());
+        if (!recoverable<Gas>(g, next, gamma, &recovered)) {
+            throw std::domain_error("Valencia atmosphere correction failed recovery");
+        }
     }
     if (next == u) {
         return false;

@@ -10,6 +10,7 @@
 
 #include "fo_ccz4_dg.hpp"
 #include "kerr_schild.hpp"
+#include "fo_ccz4_history.hpp"
 #include "options.hpp"
 #include "problems.hpp"
 
@@ -161,16 +162,10 @@ namespace problems {
 
 void runKerrSchild(Run const &run) {
     double const spin = run.name == "kerr" ? 0.9 : 0.;
-    std::ofstream out;
-    if (run.output) {
-        out.exceptions(std::ios::failbit | std::ios::badbit);
-        out.open(std::string(run.name) + ".csv");
-    }
+    fo_ccz4::HistoryFile out(run.name, run.output);
     auto const r = fo_ccz4::kerr_schild::dispatch({spin, run.width, run.order, run.finalTime,
-        0.25, getOptions().grid.boxLength, run.outputEvery, run.output ? &out : nullptr});
-    if (out.is_open()) {
-        out.close();
-    }
+        0.25, getOptions().grid.boxLength, run.outputEvery, out.stream()});
+    out.publish();
     auto const &e = r.final;
     std::printf("%s steps=%zu t=%.12g mass=1 spin=%.12g lapse_l2=%.12g shift_l2=%.12g"
                 " phi_l2=%.12g K_l2=%.12g state_l2=%.12g hamiltonian_l2=%.12g momentum_l2=%.12g\n",
