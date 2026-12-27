@@ -219,6 +219,12 @@ MultigroupExchange<rank>::MultigroupExchange(
             mode != Compton::full)) {
         throw std::invalid_argument("Pair spectra require full Comptonization and a valid cutoff");
     }
+    if (!(model.leptonScattering >= 0 && std::isfinite(model.leptonScattering)) ||
+        (!model.leptonTransport && model.leptonScattering != 0) ||
+        (model.leptonTransport && (model.gammas.empty() ||
+            (model.inverseThreePhoton && !model.anisotropicLeptons)))) {
+        throw std::invalid_argument("Lepton transport requires kinetic bins and directional inverse rates");
+    }
     if (model.higherPositronium && !model.excitedPositronium) {
         throw std::invalid_argument("The n=3 cascade requires excited positronium");
     }
@@ -268,14 +274,15 @@ MultigroupExchange<rank>::MultigroupExchange(
         throw std::invalid_argument("The final group must extend to infinity");
     }
     if (compton) {
-        // Bound-state lifetimes remain finite in a transparent medium.
-        if (groups.size() < 2 || (groups[0].scattering == 0 && !model.positronium)) {
+        // Bound-state decay and lepton transport remain active even at zero photon opacity.
+        if (groups.size() < 2 ||
+            (groups[0].scattering == 0 && !model.positronium && !model.leptonTransport)) {
             throw std::invalid_argument(
                 "Comptonization requires multiple bands and Thomson scattering");
         }
         if (mode == Compton::full || mode == Compton::relativistic) {
             auto const n = groups.size();
-            auto const stride = n + model.bins();
+            auto const stride = n + model.counts();
             if (stride > kernel_.matrix.max_size() / stride) {
                 throw std::length_error("Too many groups for relativistic Comptonization");
             }
@@ -365,7 +372,7 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
     if ((!pairs.empty() && !full()) ||
         (pairs.empty() ? model_.positronium || !model_.gammas.empty() || model_.cutoff != 0 :
                          pairs.size() != model_.bins()) ||
-        std::any_of(pairs.begin(), pairs.end(), [](double z) { return !(z >= 0 && std::isfinite(z)); })) {
+        (!pairs.empty() && !leptons::admissible(pairs, model_))) {
         throw std::invalid_argument("Expected nonnegative pair abundances matching the pair model");
     }
     if (state.size() != groups_.size() ||

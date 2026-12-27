@@ -64,8 +64,8 @@ outside the solver's scope.
 
 ## Periodic 2LPT initial conditions
 
-With local FFTW3 available, select the generator explicitly for the uniform
-single-locality dark matter problem. For example, the following command
+With FFTW3 available, select the generator explicitly for the uniform
+dark matter problem. For example, the following command
 starts 32³ particles at redshift 49 in a 100 Mpc periodic cube.
 
 ```sh
@@ -95,9 +95,10 @@ and all Fourier work, even in builds without FFTW3.
 The [generator](include/lpt.hpp) in the `lpt` target adapts CosmicTiger's
 `src/cosmology/initialize.cpp`, `cosmictiger/cosmology/linear_power.hpp`
 and `cosmictiger/cosmology/lpt.hpp` at the revision above. This port samples
-one collisionless species on the Fourier lattice. It omits glass, gas and
-distributed initial conditions. It uses double precision and local FFTW3,
-with independent wavenumber integrations on the local HPX workers.
+one total matter field on the Fourier lattice. The standalone solver keeps
+it collisionless. The coupled solver splits it into gas and particles.
+The serial reference uses double-precision FFTW3 with independent
+wavenumber integrations on the local HPX workers.
 
 1. Solve the signed transfers at the initial epoch and today on the same
    logarithmic grid. Form δcb = (1 − fb) δc + fb δb and
@@ -115,6 +116,93 @@ with independent wavenumber integrations on the local HPX workers.
    f₂ ≈ 2 [Ωm / (Ωm + a³ (1 − Ωm))]^(6/11). The EB input already includes
    growth to the initial epoch. See [Jenkins §2.1](https://arxiv.org/pdf/0910.0258#page=2)
    and [Crocce, Pueblas and Scoccimarro, Appendix A](https://arxiv.org/pdf/astro-ph/0606505#page=13).
+
+## Gas and dark matter
+
+The [coupled driver](README.md#shared-2lpt-start-for-amr-gas-and-dark-matter)
+uses the single-species initialization described in the
+[Nyx guide](https://amrex-astro.github.io/Nyx/docs_html/ICs.html). Both
+components trace the same total-matter realization. For each mass element
+the particle keeps Ωc/(Ωb + Ωc) of its mass. The remaining Ωb/(Ωb + Ωc)
+and its share of the momentum are deposited with the same periodic
+cloud-in-cell weights on the base gas mesh. Omit `initial.totalMass`.
+Both fractions must be positive. Use enough samples to cover the base
+cells. Empty cells are rejected before evolution. Increasing the lattice
+resolution or reducing the gas mesh width improves coverage.
+
+The initial epoch a defaults to 0.02. The stationary Euler–Poisson solver
+uses physical positions a x and peculiar velocities p/a, with no subsequent
+Hubble expansion. Each gas contribution starts with the homogeneous RECFAST pressure
+to density ratio at a. The solver deposits its thermal and kinetic energy.
+The cell's energy in excess of bulk motion includes the velocity variance
+within the cell and sets the entropy tracer. This conserves the total
+deposited energy without a separate subgrid turbulence field. See
+[Schmidt et al.](https://arxiv.org/abs/1309.3996) for the distinction
+between resolved and unresolved kinetic energy in AMR.
+The initial DG data are cell means with zero higher modes. Conservative
+AMR refinement and the usual patch ownership and migration follow.
+The reported gas `mass` is the volume mean density. Multiply by the
+physical box volume before comparing it with the integrated particle mass.
+
+On a distributed start, hpxfft computes each locality's slab. The synchronized
+AMR driver assembles the initial particles in bounded batches and deposits
+straight into its base patches. This step retains the ordinary console-side
+AMR state. It gathers no Fourier fields. Gravity and hydro then run across
+the patch and Poisson owners.
+
+## Distributed generation with hpxfft
+
+Configure with `ASTROTIGER_DISTRIBUTED_2LPT=ON` for multi-locality starts.
+The default build still uses local FFTW3. The distributed build uses the
+[pinned HPX 2 FFTW3 submodule](hpxfft) for both local and distributed
+transforms. It shares a single build with `ASTROTIGER_BUILD_PHYSICS_MMS`.
+Use double precision and HPX 2 with networking enabled, the MPI parcelport
+enabled, the TCP parcelport disabled and allocator caching disabled
+(`HPX_ALLOCATOR_SUPPORT_WITH_CACHING=OFF`). The pin checks that HPX 2.0.0
+includes the scheduler shutdown fix (HPX #7864).
+
+```sh
+git submodule update --init --recursive -- hpxfft
+./hpxfft/hpx/prepare-codelets.sh
+cmake -S . -B build-lpt -DCMAKE_BUILD_TYPE=Release -DHPX_DIR="$HPX_DIR" \
+  -DASTROTIGER_DISTRIBUTED_2LPT=ON -DASTROTIGER_AMR_LAUNCHER="mpiexec -n 2"
+cmake --build build-lpt --target astrotiger lpt_tests lpt_distributed_tests
+mpiexec -n 2 ./build-lpt/astrotiger --hpx:localities=2 --hpx:threads=1 \
+  --hpx:ini=hpx.parcel.mpi.enable=1 --run.problem=dark_matter --run.mode=2lpt \
+  --initial.particleCount=32768 --grid.boxLength=100 --run.finalTime=4
+ctest --test-dir build-lpt -R '^LptDistributed[.]' --output-on-failure
+```
+
+The console starts a single collective on fresh runs with multiple HPX
+localities. Each locality solves a cyclic subset of the log-k grid, shares
+three scalars per sample and integrates σ₈ in the original order. Gaussian
+draws use global Fourier indices. The [transposed layout](https://fftw.org/fftw3_doc/Transposed-distributions.html)
+keeps the complex field in y slabs and the real field in x slabs, saving a
+redistribution per transform. Each locality stores only its own portions
+of the Fourier fields, Hessian products and particle lattice. The common
+one-dimensional spectrum and squared-radius lookup tables have no N³ term.
+
+For a distributed consumer, call `dark_matter::generate2LptSlab` once per
+initial HPX locality, in the same order with identical arguments.
+Serialize calls with other FFTW planning or cleanup. Even a site with no
+rows participates. Each block contains the particles of its original
+Lagrangian x slabs in global row order. Particle i has stable ID
+`block.firstId + i`. Displacement can move a particle outside its original
+slab. An Eulerian mesh consumer must assign owners from wrapped positions.
+
+For [distributed standalone evolution](README.md#standalone-dark-matter-on-hpx-localities),
+add `--amr.distributed=true` to the two-locality example above. Each
+worker keeps its own initial block, evolves it and routes cloud-in-cell
+queries to the field owners. The console streams output in lattice order.
+Restart reads the same checkpoint format across locality counts and
+bypasses generation. Keep the original box length and expansion settings.
+
+With local evolution and multiple HPX localities, the driver calls
+`generate2LptDistributed` on the console. After the transforms it collects
+only positions and momenta in bounded batches (default 262144 particles
+per site, tunable via `batchParticles` from 1 to 1048576). The console
+stores the complete particle array in this mode. With one locality the
+driver continues to use the original serial generator.
 
 ## Verification
 

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "amr_exchange.hpp"
+#include "amr_regrid.hpp"
 
 namespace dark_matter {
 struct Particle;
@@ -46,14 +47,13 @@ struct Result {
 
 // End an ownership interval at the first event that needs a complete mesh.
 // Each cycle includes all fine steps and any split source updates.
-inline int batchLimit(int step, auto const &options, auto const &run) {
-    int count = std::numeric_limits<int>::max() - step;
+inline int batchLimit(int step, auto const &options, auto const &run, RegridSchedule const &regrid) {
+    int count = std::min(std::numeric_limits<int>::max() - step, regrid.until(step));
     auto const stop = [&](int interval) {
         if (interval > 0) {
             count = std::min(count, interval - step % interval);
         }
     };
-    stop(options.regridInterval);
     if (run.output) {
         stop(run.outputEvery);
         stop(run.checkpointInterval);

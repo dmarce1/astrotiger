@@ -54,6 +54,15 @@ ScaleFactor BoltzmannParameters::expansion(double initial) const {
     return scale;
 }
 
+double BoltzmannParameters::baryonPressureRatio(double a) const {
+    auto const density = densities(*this);
+    eb_detail::RecombinationHistory const history(
+        {hubble, omegaB, omegaC, density.photons + density.neutrinos, heliumMassFraction, cmbTemperature},
+        {.maxScaleFactor = std::max(1.1, a)});
+    double const rho = density.critical * omegaB / (a * a * a);
+    return history.at(a).pressure / (rho * c * c);
+}
+
 double BoltzmannBackground::hubble(double a) const {
     double const matter = params.omegaB + params.omegaC;
     double const radiation = omegaGam + omegaNu;
@@ -128,7 +137,9 @@ BoltzmannBackground::ThermalSample BoltzmannBackground::thermal(double logScale)
         double const c1 = -y0 / 3.0 - 0.5 * y1 + y2 - y3 / 6.0;
         double const c2 = 0.5 * y0 - y1 + 0.5 * y2;
         double const c3 = -y0 / 6.0 + 0.5 * y1 - 0.5 * y2 + y3 / 6.0;
-        return y1 + c1 * x + c2 * x * x + c3 * x * x * x;
+        double const linear = std::fma(c1, x, y1);
+        double const quadratic = std::fma(c2 * x, x, linear);
+        return std::fma(c3 * x * x, x, quadratic);
     };
     return {interpolate(&ThermalSample::opacity), interpolate(&ThermalSample::soundSpeed2)};
 }

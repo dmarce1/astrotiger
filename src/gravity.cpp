@@ -24,6 +24,7 @@
 #include "gravity.hpp"
 #include "gravity_boundary.hpp"
 #include "gravity_simd.hpp"
+#include "multigrid.hpp"
 #include "stellar_profile.hpp"
 
 namespace gravity {
@@ -65,7 +66,21 @@ namespace {
         return peak;
     }
 
-    enum class Layout { canonical, packedInput, packedOutput };
+    // The near-shell multiplier is an exact power of two. Fuse only
+    // this difference, keeping shell sums and residual reductions in order.
+    template <int weight, class V>
+    V stencilDifference(V near, V far) {
+        static_assert(weight == 8 || weight == 16);
+#ifdef FP_FAST_FMA
+        using std::fma;
+        return fma(V(double(weight)), near, -far);
+#else
+        return weight * near - far;
+#endif
+    }
+
+    using multigrid::Layout;
+    using multigrid::cycle;
 
     // Four-color 16-cell rows and two-color 8-cell rows have four members per color.
     constexpr int packWidth(int n, int order) {
@@ -141,7 +156,7 @@ namespace {
                 return pair(r * stride[0]) + pair(r * stride[1]) + pair(r);
             };
             if constexpr (order == 4) {
-                return (16 * shell(1) - shell(2)) * (1.0 / 12);
+                return stencilDifference<16>(shell(1), shell(2)) * (1.0 / 12);
             }
             return shell(1);
         }
@@ -243,7 +258,7 @@ namespace {
                             Pack const b([&](auto l) { return source[order * (t + l)]; });
                             Pack values = shell(1);
                             if constexpr (order == 4)
-                                values = (16 * values - shell(2)) * (1.0 / 12);
+                                values = stencilDifference<16>(values, shell(2)) * (1.0 / 12);
                             Pack const next = (b + values) * (1.0 / diagonal<order>);
                             next.copy_to(p, flags);
                         }
@@ -418,52 +433,6 @@ namespace {
             }
         }
 
-        void addCorrection(Level const& coarse) {
-            auto const& v = coarse.phi;
-            auto const sx = coarse.stride[0], sy = coarse.stride[1];
-            for (int i = 0; i < n; ++i) {
-                for (int j = 0; j < n; ++j) {
-                    auto const p = index(i + 1, j + 1, 1);
-                    auto const a = coarse.index(i / 2 + 1, j / 2 + 1, 1);
-                    auto const b = (i & 1) ? a + sx : a - sx;
-                    auto const c = (j & 1) ? a + sy : a - sy;
-                    auto const d = (j & 1) ? b + sy : b - sy;
-                    auto const xy = [&]<typename V = double>(int z) {
-                        auto const read = [&](std::size_t row) {
-                            return load<V>(v.data() + row + z);
-                        };
-                        return (9 * read(a) + 3 * (read(b) + read(c)) + read(d)) * (1.0 / 64);
-                    };
-#if __has_include(<experimental/simd>)
-                    if (rowScratch && n % nativeWidth == 0) {
-                        // One interpolated coarse row feeds the even/odd fine pairs.
-                        rowScratch[0] = xy(-1);
-                        rowScratch[coarse.n + 1] = xy(coarse.n);
-                        for (int z = 0; z < coarse.n; z += HalfRow::size())
-                            store(rowScratch + z + 1, xy.template operator()<HalfRow>(z));
-                        for (int k = 0; k < n; k += nativeWidth) {
-                            auto const * const r = rowScratch + k / 2;
-                            Row const middle([&](auto l) { return r[l / 2 + 1]; });
-                            Row const side([&](auto l) { return r[l / 2 + 2 * (l % 2)]; });
-                            double * const dest = phi.data() + p + k;
-                            store(dest, load<Row>(dest) + (3 * middle + side));
-                        }
-                        continue;
-                    }
-#endif
-                    double left = xy(-1), middle = xy(0);
-                    for (int k = 0; k < n; k += 2) {
-                        double const right = xy(k / 2 + 1);
-                        phi[p + k] += 3 * middle + left;
-                        phi[p + k + 1] += 3 * middle + right;
-                        left = middle;
-                        middle = right;
-                    }
-                }
-            }
-            updateGhosts();
-        }
-
 #ifdef ASTROTIGER_CUDA
         // The device wraps periodic indices directly, so only the compact
         // interior is downloaded. Expand in place from the last row back.
@@ -500,36 +469,6 @@ namespace {
             }
         }
     };
-
-    template <int order, bool symmetric = false>
-    void cycle(Level* level, bool first = true, bool last = true) {
-        if (level->n == 2) {
-            if constexpr (symmetric) {
-                level->smooth<order>(8);
-                level->smooth<order, true>(8);
-            } else {
-                level->smooth<order>(16);
-            }
-            return;
-        }
-        // Consecutive fixed cycles have no intervening residual check.
-        // Keep the fine rows packed from post-smoothing to the next pre-sweep.
-        // Transfers and the final residual always see canonical k order.
-        level->smooth<order>(2, first ? Layout::canonical : Layout::packedInput);
-        auto& coarse = level[1];
-        if constexpr (symmetric) {
-            STELLAR_REGION(restrict_adjoint, level->n);
-            level->restrictAdjoint<order>(coarse);
-        } else {
-            level->residual<order>(&coarse);
-        }
-        std::fill(coarse.phi.begin(), coarse.phi.end(), 0);
-        // A second-order coarse operator only preconditions the fine solve.
-        cycle<2, symmetric>(&coarse);
-        STELLAR_REGION(prolong, level->n);
-        level->addCorrection(coarse);
-        level->smooth<order, symmetric>(2, last ? Layout::canonical : Layout::packedOutput);
-    }
 
 }    // namespace
 
@@ -971,7 +910,7 @@ std::array<double, 3> Solver::acceleration(int i, int j, int k) const {
         } else {
             double const second = grid.phi[p - 2 * s] - grid.phi[p + 2 * s];
             g[d] = grid.layers == 2 ?
-                (8 * delta - second) / (12 * impl_->h) :
+                stencilDifference<8>(delta, second) / (12 * impl_->h) :
                 (45 * delta - 9 * second + (grid.phi[p - 3 * s] - grid.phi[p + 3 * s])) /
                     (60 * impl_->h);
         }

@@ -172,9 +172,11 @@ inline U fan(U const &u, int a, int sign) {
     double const un = sign * u[a] / u[rho], c = std::sqrt(gammaGas * pressure(u) / u[rho]);
     if (un >= c)
         return u.flux(a);
-    if (gm * un + 2 * c <= 0)
+    // Doubling the sound speed is exact. Round gm * un as before.
+    double const head = std::fma(2., c, gm * un);
+    if (head <= 0)
         return {};
-    double const sonic = (gm * un + 2 * c) / (gammaGas + 1), q = sonic / c;
+    double const sonic = head / (gammaGas + 1), q = sonic / c;
     U v = u;
     v[a] = sign * sonic * u[rho];
     // Form velocity before squaring. A vacuum fan can carry resolved

@@ -97,6 +97,29 @@ TEST(Helmholtz, MovingFluidUsesThermalEnergyAndBothAcousticCones) {
     EXPECT_NEAR(reflected.getEnergy(), -shock.getEnergy(), 1e-13);
 }
 
+TEST(Helmholtz, NormalMomentumFluxRoundsOnceForBothSupersonicDirections) {
+    // The exact square is 1 + 2^-26 + 2^-54. The pressure is half an ulp
+    // at one, so rounding the square first would round the sum down.
+    using V = std::experimental::fixed_size_simd<double, 4>;
+    using Pack = HelmholtzState<V, 2>;
+    constexpr double expected = 1 + 0x1p-26 + 0x1p-52;
+    for (int axis : {0, 1}) {
+        for (double const sign : {-1., 1.}) {
+            Gas const u{{sign * (1 + 0x1p-27), sign * (1 + 0x1p-27), 1., 2.}};
+            Gas::Closure const gas{0x1p-53, 0.5};
+            EXPECT_EQ(u.flux(axis, gas)[axis], expected);
+            EXPECT_EQ(solveRiemannProblem(u, u, axis, gas, gas)[axis], expected);
+            Pack p;
+            for (int f = 0; f < Gas::fieldCount(); ++f)
+                p[f] = u[f];
+            Pack::Closure const packed{V(gas.pressure), V(gas.sound)};
+            auto const flux = solveRiemannProblem(p, p, axis, packed, packed);
+            for (size_t lane = 0; lane < V::size(); ++lane)
+                EXPECT_EQ(flux[axis][lane], expected);
+        }
+    }
+}
+
 TEST(Helmholtz, HllcResolvesStationaryAndMovingShearContacts) {
     for (int axis : {0, 1}) {
         for (double speed : {0.0, 0.3, -0.3}) {

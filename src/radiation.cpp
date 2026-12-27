@@ -73,14 +73,14 @@ struct ImplicitEqs {
 
     // Bound the absorbing part of the flux mean in the gas frame. The
     // Rosseland extinction used for transport remains unchanged.
-    void boundFluxMean(T const scattering) {
+    void boundFluxMean(T const scattering, T const initialSpeed2) {
         if (kappa <= chi - scattering) {
             return;
         }
         T const W = (2 * er0 + MomentNorm(er0, f0).discriminantRoot()) / 3;
         T const p = W - er0;
         T const comoving = W - dot(beta0, f0);
-        T const Jp = comoving * (comoving / W) / (1 - dot(beta0, beta0));
+        T const Jp = comoving * (comoving / W) / (1 - initialSpeed2);
         T const J = Jp - p;
         T const B = equilibrium(eps0);
         if (B < J) {
@@ -182,8 +182,8 @@ struct ImplicitEqs {
 
     // Safeguarded Newton in radiation energy. Expand the local interval
     // towards the physical bounds when the first probe misses the root.
-    int solve(Trial& y) const {
-        T const gas = eps0 + 0.5 * dot(beta0, beta0);
+    int solve(Trial& y, T const initialSpeed2) const {
+        T const gas = eps0 + 0.5 * initialSpeed2;
         T const top = er0 + gas;
         T lo = 0, hi = top, flo = 0, fhi = 0;
         T Er = er0;
@@ -349,15 +349,16 @@ int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T co
     eqs.chi = opacity.chi * cdt;
     eqs.tempFactor = (gamma - 1) * mu * cons.amu / cons.kB * sqr(cons.c);
     eqs.emission = cons.aR / radUnit;
-    eqs.boundFluxMean(opacity.scattering * cdt);
+    T const scattering = opacity.scattering * cdt;
+    eqs.boundFluxMean(scattering, beta2);
     Trial y;
-    int n = eqs.solve(y);
+    int n = eqs.solve(y, beta2);
     // Retry from the unchanged input if the moving gas invalidated the
     // initial bound. Scattering still contributes only to the flux mean.
-    T const common = eqs.kappa + opacity.scattering * cdt;
+    T const common = eqs.kappa + scattering;
     if (!causal(y.Er, y.F) && eqs.chi < common) {
         eqs.chi = common;
-        n += eqs.solve(y);
+        n += eqs.solve(y, beta2);
     }
     if (!(y.Er > 0 && y.eps > 0 && causal(y.Er, y.F))) {
         THROW("Unphysical implicit radiation solution");

@@ -90,11 +90,11 @@ inline constexpr double qMax = .1;
 inline double weightedRate(double q, double root, Channel state = Level::ground) {
     double const n = principal(state.level);
     double const ratio = multiplicity(state.level) / (n * n * n * n);
-    // Match to the hard nS rate using q (not beta) in the Coulomb factor.
-    // For P and D retain the E1 orbital ratio to nS as an approximation.
-    // The caller supplies the initial spin weight 1/4 or 3/4.
+    // Match each orbital's hard rate to its own Coulomb overlap at
+    // fixed q. The caller supplies the initial spin weight 1/4 or 3/4.
     double const x = 2 * q / (alpha * (state.relativistic ? 1. : root));
-    double const factor = state.relativistic ? continuumRatio(q, root, state.ortho) : root;
+    double const factor = state.relativistic ?
+        continuumRatio(q, root, state.ortho, multiplicity(state.level) / 2) : root;
     return 64 * std::numbers::pi * alpha * factor * ratio * dipole(state.level, x);
 }
 
@@ -152,6 +152,23 @@ inline double polarWeight(Channel state, double q, double root, double axial) {
     return .5 * (1 - .25 * beta * (3 * axial - 1));
 }
 
+// Match the angular law independently of the total rate. The overlap
+// densities per dmu are 1/2 (P) and 3(7-mu²)/40 (D). The angular rule
+// normalizes the result on the forward hemisphere for both reactions.
+inline void continuumAngles(double q, double root, Channel state, auto const& add) {
+    int const l = multiplicity(state.level) / 2;
+    if (l == 0) {
+        AngularDensity const density(q, root, state.ortho);
+        normalizedAngles(q, root, [&](double t) { return (density.z + density.x * t) * density(t); }, add);
+    } else {
+        OrbitalDensity const density(q, root, state.ortho, l);
+        normalizedAngles(q, root, [&](double t) {
+            double const overlap = l == 1 ? .5 : .075 * (6 + t);
+            return density(t) * polarWeight(state, q, root, 1 - t) / overlap;
+        }, add);
+    }
+}
+
 // Exact two-body recoil in the COM. cos2 is the squared cosine between
 // the lepton axis and the boost. Average the sin² dipole law over azimuth
 // (Petraki et al., arXiv:1611.01394, Eq. 3.6). Negative cos2 denotes an isotropic axis.
@@ -163,16 +180,18 @@ inline void photon(Channel level, double q, double root, double boost, double mo
         add(energy, rate);
         return;
     }
-    if (level.relativistic && multiplicity(level.level) == 1 && cos2 >= 0) {
+    if (level.relativistic && cos2 >= 0) {
         // For a thermal pair the boost direction is independent of the
         // relative axis. Otherwise rotate about that axis before boosting.
         double const along = std::sqrt(cos2), across = std::sqrt(1 - cos2);
-        continuumAngles(q, root, level.ortho, [&](double mu, double sine, double w) {
+        continuumAngles(q, root, level, [&](double mu, double sine, double w) {
             constexpr std::array cosine{.9238795325112867, .3826834323650898,
                 -.3826834323650898, -.9238795325112867};
             if (across == 0) {
                 add(energy * (boost + momentum * mu), .5 * rate * w);
-                add(energy * (boost - momentum * mu), .5 * rate * w);
+                double const t = momentum * sine;
+                double const backward = (1 + t * t) / (boost + momentum * mu);
+                add(energy * backward, .5 * rate * w);
                 return;
             }
             for (double cp : cosine) {
@@ -295,6 +314,16 @@ inline double photoCrossSection(Channel state, double energy) {
         d * d * detail::dipole(level, x);
 }
 
+inline void dissociationAngles(Channel level, double q, double root, auto const& add) {
+    if (level.relativistic) {
+        detail::continuumAngles(q, root, level, add);
+    } else {
+        kn::integrate<6>(0., 1., [&](double mu, double weight) {
+            add(mu, std::sqrt(1 - mu * mu), 2 * weight * detail::polarWeight(level, q, root, mu * mu));
+        });
+    }
+}
+
 inline void dissociate(Channel level, double energy, auto const& add) {
     if (energy < ionizationEdge(level.level)) {
         return;
@@ -304,17 +333,9 @@ inline void dissociate(Channel level, double energy, auto const& add) {
     double const root = std::sqrt(1 + q * q);
     double const mean = 1 + .5 * (energy - b);
     double const spread = .5 * energy * q / root;
-    if (level.relativistic && multiplicity(level.level) == 1) {
-        detail::continuumAngles(q, root, level.ortho, [&](double mu, double, double w) {
-            add(mean - spread * mu, .5 * w);
-            add(mean + spread * mu, .5 * w);
-        });
-        return;
-    }
-    kn::integrate<6>(0., 1., [&](double mu, double weight) {
-        double const w = weight * detail::polarWeight(level, q, root, mu * mu);
-        add(mean - spread * mu, w);
-        add(mean + spread * mu, w);
+    dissociationAngles(level, q, root, [&](double mu, double, double w) {
+        add(mean - spread * mu, .5 * w);
+        add(mean + spread * mu, .5 * w);
     });
 }
 

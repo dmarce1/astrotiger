@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -11,8 +10,6 @@
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <string_view>
-#include <system_error>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -23,15 +20,16 @@
 #include "gray_exchange.hpp"
 #include "hyper_subgrid.hpp"
 #include "imex_runge_kutta.hpp"
+#include "lepton_transport.hpp"
 #include "m2_state.hpp"
 #include "m3_state.hpp"
 #include "m4_state.hpp"
 #include "multigroup_dg.hpp"
 #include "opacities.hpp"
 #include "options.hpp"
-#include "planck.hpp"
 #include "problems.hpp"
 #include "radiation_problems.hpp"
+#include "radiation_spectrum.hpp"
 #include "radiation_state.hpp"
 #include "scattering.hpp"
 #include "srhd_state.hpp"
@@ -152,32 +150,6 @@ namespace {
             std::sqrt(dx * e2), std::sqrt(dx * f2));
     }
 
-    // Interior frequencies are specified relative to the initial uniform gas
-    // temperature. Only this conversion uses T_ref. The physical edges stay fixed.
-    std::vector<double> groupValues(std::string_view list) {
-        std::vector<double> values;
-        if (list.empty()) {
-            return values;
-        }
-        for (;;) {
-            auto const comma = list.find(',');
-            auto const field = list.substr(0, comma);
-            double value = 0;
-            auto const end = field.data() + field.size();
-            auto const result = std::from_chars(field.data(), end, value);
-            if (result.ec != std::errc{} || result.ptr != end ||
-                !(value >= 0 && std::isfinite(value))) {
-                throw std::invalid_argument(
-                    "Expected comma-separated nonnegative radiation group values");
-            }
-            values.push_back(value);
-            if (comma == std::string_view::npos) {
-                return values;
-            }
-            list.remove_prefix(comma + 1);
-        }
-    }
-
     std::vector<double> initialPairBins(Options::Radiation const& options,
         radiation::PairModel const& model) {
         if (model.gammas.empty()) {
@@ -214,45 +186,6 @@ namespace {
         return bins;
     }
 
-    struct Spectrum {
-        std::vector<radiation::FrequencyGroup> bands;
-        std::vector<double> fractions;
-
-        Spectrum(double temperature, double background) {
-            if (!getOptions().radiation.grouped()) {
-                return;
-            }
-            auto const& options = getOptions().radiation;
-            auto edges = groupValues(options.groupEdges);
-            edges.push_back(std::numeric_limits<double>::infinity());
-            auto const coefficients = [&](auto const& list, double fallback) {
-                auto values = groupValues(list);
-                if (values.size() > 1 && values.size() != edges.size()) {
-                    throw std::invalid_argument("Expected one opacity or one per frequency group");
-                }
-                values.resize(edges.size(), values.empty() ? fallback : values.front());
-                return values;
-            };
-            auto const absorption = coefficients(options.absorption, 10);
-            auto const scattering = coefficients(options.scattering, 30);
-            double lower = 0;
-            for (std::size_t g = 0; g < edges.size(); ++g) {
-                double const upper = edges[g];
-                if (!(upper > lower) || (g + 1 < edges.size() && upper >= 800)) {
-                    throw std::invalid_argument(
-                        "Radiation group edges must be positive and strictly increasing");
-                }
-                double const weight = radiation::planckBand(lower, upper).fraction;
-                if (!std::isnormal(weight * background)) {
-                    throw std::invalid_argument("Initial group energy is too small for transport");
-                }
-                bands.push_back({upper * temperature, absorption[g], scattering[g]});
-                fractions.push_back(weight);
-                lower = upper;
-            }
-        }
-    };
-
     template <int order, template <typename, int> typename State>
     void movingMaterial(Run const& run) {
         // One radiation subcycle with local gas exchange. No hydro fluxes.
@@ -288,7 +221,8 @@ namespace {
             options.threePhoton ? options.threePhotonCutoff : 0., options.positronium,
             options.inverseThreePhoton, options.nonthermalCompton, options.excitedPositronium,
             options.photoionization, options.anisotropicThreePhoton, options.higherPositronium,
-            options.relativisticPositronium, options.anisotropicLeptons};
+            options.relativisticPositronium, options.anisotropicLeptons,
+            options.leptonTransport, options.leptonScattering};
         std::array<double, 4> excited{};
         if (!options.excitedFractions.empty()) {
             auto const values = groupValues(options.excitedFractions);
@@ -315,7 +249,8 @@ namespace {
             auto const bins = pairBins.empty() ? std::span(&options.pairFraction, 1) :
                                                  std::span(pairBins);
             double const b = radiation::pairMassUnit(mu, c);
-            auto mix = radiation::pairMaterial(bins, pairModel.gammas, b, gamma);
+            auto mix = options.leptonTransport ? radiation::PairMaterial{} :
+                radiation::pairMaterial(bins, pairModel.gammas, b, gamma);
             mix.mass += b * (radiation::boundMass(bound) + radiation::excitedPsMass *
                 (excited[0] + excited[1] + excited[2] + excited[3]));
             for (double z : third) {
@@ -327,13 +262,21 @@ namespace {
                 proper * (1 + mix.mass), {velocity, 0, 0}, pressure, gamma);
             initialGas[0] = rho * c.c * fluid.getMomentum(0);
             initialGas[3] = rho * sqr(c.c) * (fluid.getEnergy() + mix.mass);
+            if (options.leptonTransport) {
+                for (std::size_t k = 0; k < bins.size(); ++k) {
+                    double const g = pairModel.gammas[k];
+                    double const unit = 2 * b * rho * c.c * bins[k];
+                    initialGas[0] += unit * radiation::leptons::momentum(g) * options.leptonFlux;
+                    initialGas[3] += unit * g * c.c;
+                }
+            }
         }
         auto const energy = [background](double x) {
             return background * (1 + 0.25 * std::cos(2 * std::numbers::pi * x));
         };
         constexpr int rank = momentOrder<State>;
         bool const grouped = getOptions().radiation.grouped();
-        Spectrum const spectrum(reference, background);
+        Spectrum const spectrum = grouped ? Spectrum(options, reference, background) : Spectrum{};
         std::string fields = rank == 4 ? ",Pxx,Qxxx,Rxxxx,gas_energy,gas_momentum" :
             rank == 3 ? ",Pxx,Qxxx,gas_energy,gas_momentum" : ",Pxx,gas_energy,gas_momentum";
         if (grouped) {
@@ -382,6 +325,16 @@ namespace {
                     std::printf("radiation.pairGammas=%s\n", options.pairGammas.c_str());
                     for (std::size_t k = 0; k < pairBins.size(); ++k) {
                         fields += ",pair_z" + std::to_string(k);
+                    }
+                    if (options.leptonTransport) {
+                        std::printf("radiation.leptonTransport=true radiation.leptonFlux=%.15g "
+                                    "radiation.leptonScattering=%.15g\n",
+                            options.leptonFlux, options.leptonScattering);
+                        for (std::size_t k = 0; k < pairBins.size(); ++k) {
+                            for (char d : {'x', 'y', 'z'}) {
+                                fields += std::string(",pair_h") + d + std::to_string(k);
+                            }
+                        }
                     }
                 }
             }
@@ -449,12 +402,19 @@ namespace {
                     if (options.pairs) {
                         file << ',' << exchange.pairFraction(i);
                         if (options.positronium) {
-                            for (auto k = pairModel.freeBins(); k < pairModel.bins(); ++k) {
+                            for (auto k = pairModel.freeBins(); k < pairModel.counts(); ++k) {
                                 file << ',' << exchange.pairBin(i, k);
                             }
                         }
                         for (std::size_t k = 0; k < pairBins.size(); ++k) {
                             file << ',' << exchange.pairBin(i, k);
+                        }
+                        if (options.leptonTransport) {
+                            for (std::size_t k = 0; k < pairBins.size(); ++k) {
+                                for (int d = 0; d < 3; ++d) {
+                                    file << ',' << exchange.pairFlux(i, k, d);
+                                }
+                            }
                         }
                     }
                     for (std::size_t g = 0; g < spectrum.bands.size(); ++g) {
@@ -482,7 +442,7 @@ namespace {
                                                                  radiation::Redistribution::doppler;
             MultigroupDG<order, 1, rank> exchange(n, initialGas, spectrum.bands, mode,
                 options.compton, options.pairs ? std::optional{options.pairFraction} : std::nullopt,
-                pairModel, pairBins, bound, excited, third);
+                pairModel, pairBins, bound, excited, third, options.leptonFlux);
             constexpr double cfl = rank == 1 && order == 1 ? 0.8 : 0.6;
             steps = advance(run.finalTime, cfl * spacing / (2 * order - 1),
                 [&](double dt) { exchange.advance(grids, dt, rho, mu, gamma, ratio, spacing); });

@@ -14,6 +14,7 @@
 #include "amr_collectives.hpp"
 #include "amr_io.hpp"
 #include "amr_mhd.hpp"
+#include "amr_regrid.hpp"
 #include "checkpoint.hpp"
 #include "hyper_subgrid.hpp"
 #include "mhd_measurements.hpp"
@@ -151,7 +152,7 @@ namespace {
         amr::MHD<D, order> grid(run.width, options.levels, mode, block);
         auto const stepping =
             options.subcycle ? amr::TimeStepping::subcycle : amr::TimeStepping::synchronized;
-        int step = 0, changes = 0;
+        int step = 0, changes = 0, regridOffset = 0;
         // The weak loop is a passive advection test. Applying shock
         // limiting to every cell each stage erases the transported curl.
         bool const limit = !smooth && problem != tests::Case::loop;
@@ -225,11 +226,13 @@ namespace {
             }
         } else {
             grid.setLimited(limit);
-            auto const saved = amr::readCheckpoint(grid, run.restart, run.finalTime);
+            auto const saved = amr::readCheckpoint(grid, run.restart, run.finalTime,
+                std::nullopt, std::nullopt, &regridOffset);
             time = saved.time;
             step = saved.cycle;
         }
 
+        amr::RegridSchedule regrid(options, grid, regridOffset);
         auto const start = grid.totals();
         std::string const base(run.name);
         double startMagnetic = 0;
@@ -273,8 +276,9 @@ namespace {
             traffic.bytes += batch.bytes;
             traffic.buffers += batch.buffers;
             traffic.cells += batch.cells;
-            if (options.regridInterval && step % options.regridInterval == 0) {
-                changes += adapt();
+            if (regrid.due(step) && adapt()) {
+                ++changes;
+                regrid = {options, grid, std::size_t(step)};
             }
             if (time == target && time < run.finalTime)
                 report(false);
@@ -282,7 +286,8 @@ namespace {
                 if (run.checkpointInterval > 0 &&
                     (step % run.checkpointInterval == 0 || time >= run.finalTime)) {
                     amr::writeCheckpoint(
-                        grid, base + "." + std::to_string(step) + ".chk.h5", step, time);
+                        grid, base + "." + std::to_string(step) + ".chk.h5", step, time,
+                        std::nullopt, regrid.offset());
                 }
                 if (time >= run.finalTime || (run.outputEvery && step % run.outputEvery == 0)) {
                     amr::output(grid, base, step, time);

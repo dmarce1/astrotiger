@@ -27,7 +27,17 @@ void MHD<D, N>::visitFluxNodes(int active, Visit const &visit, bool tracesOnly) 
 }
 
 template <int D, int N>
-void MHD<D, N>::checkNodes(int active) {
+void MHD<D, N>::checkNodes(int active, int tick) {
+    if (weno_) {
+        // Finish the positivity check before any finer reconstruction
+        // samples a child average from that coarse polynomial.
+        if (active < 0) {
+            for (int level = 0; level <= levels_; ++level)
+                checkNodes(level, tick);
+            return;
+        }
+        reconstruct(active, tick);
+    }
     auto const checkPhysical = []<size_t count>(Cell, Values<count> const &values) {
         cell_simd::forEachPack<double, count>([&]<typename V>(size_t q) {
             if (!simd_detail::loadNode<Node<V>>(values, q).sanityCheck())
@@ -153,8 +163,8 @@ double MHD<D, N>::timeStep(Workspace &work) {
     return dx / rate;
 }
 
-// Restrict only the zeroth mode. Loading even an unused neighbor slope
-// through sample() would race the patch task currently limiting that slope.
+// Restrict only the zeroth mode. Same-level reads of neighbor slopes
+// would race a concurrent limiter or reconstruction on that neighbor.
 template <int D, int N>
 auto MHD<D, N>::neighborMean(int level, Point x, int tick) const -> State {
     Cell const t = plan_.locate(layout_, level, x);
@@ -169,6 +179,23 @@ auto MHD<D, N>::neighborMean(int level, Point x, int tick) const -> State {
         return avg;
     }
     double const s = tick ? double(tick % ticks(t.patch)) / ticks(t.patch) : 0;
+    if (weno_ && region(t.patch).level < level) {
+        // The coarse donor is already reconstructed. A waiting ADER
+        // predictor supplies its polynomial at the start of the fine step.
+        for (int f = 0; f < F; ++f) {
+            if (staggered(f))
+                continue;
+            auto a = fieldModes(t, f, s);
+            for (int l = region(t.patch).level + 1; l <= level; ++l) {
+                auto y = x;
+                for (auto &i : y)
+                    i >>= level - l;
+                a = prolong<D, N>(a, childIndex(y));
+            }
+            avg[f] = a[0];
+        }
+        return avg;
+    }
     for (int f = 0; f < F; ++f) {
         avg[f] = u_[t.patch][f][0][t.index];
         if (s != 0 && !staggered(f)) {
@@ -181,9 +208,9 @@ auto MHD<D, N>::neighborMean(int level, Point x, int tick) const -> State {
 template <int D, int N>
 void MHD<D, N>::limit(int active, int tick) {
     // P1 vortex runs. Bound the fluid slopes by neighboring averages.
-    // All reads are of means, which are unchanged by the limiter.
+    // CWENO replaces the fluid limiter but keeps the limited CT potential.
     using Table = DgModeTable<double, D, N, Degree::total>;
-    forPatches(size(), [&](int p) {
+    if (!weno_) forPatches(size(), [&](int p) {
         if (active >= 0 && region(p).level != active)
             return;
         auto const &[level, box] = region(p);

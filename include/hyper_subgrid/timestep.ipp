@@ -170,6 +170,8 @@ public:
     // Only for complete, uncoupled stationary-scattering steps. The caller
     // supplies reduced-light-speed time intervals, as in Scattering::update.
     bool tryCudaScattering(Type dt, Type chi, Type faceDepth, int steps = 1, Type lastDt = 0) {
+        if (getOptions().hydro.weno())
+            return false;
         if constexpr (kCudaM1 && std::is_same_v<RungeKutta, ImexTransport<3>>) {
             if (lastDt == 0) {
                 lastDt = dt;

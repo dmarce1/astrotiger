@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <type_traits>
 
 namespace radiation {
 
@@ -18,7 +19,12 @@ inline double thermalRoot(auto const total, auto const a) {
         T x = std::min(energy, std::sqrt(std::sqrt(energy / coefficient)));
         for (int i = 0; i < 32; ++i) {
             T const slope = coefficient * x * x * x;
-            T const step = (x * (1 + slope) - energy) / (1 + 4 * slope);
+            // Near the gas-dominated root x - energy is exact. Include the
+            // small radiation term before rounding the residual, even when
+            // 1 + slope rounds to 1. Keep the extended-range fallback.
+            T const residual = std::is_same_v<T, double> ? std::fma(x, slope, x - energy)
+                                                         : x * (1 + slope) - energy;
+            T const step = residual / (1 + 4 * slope);
             x -= step;
             if (std::abs(step) <= 2e-14 * x) {
                 return static_cast<double>(x);

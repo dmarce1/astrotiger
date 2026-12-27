@@ -58,8 +58,8 @@ inline void tabulate(
         double const w = wt * t * t * gamma * std::sqrt(2 + kinetic) * std::exp(-t * t);
         normalization += w;
         integrate<12>(-1., 1., [&](double mu, double wm) {
-            double const d = gamma - p * mu;
-            double const cosine = (gamma * mu - p) / d;
+            double const d = std::fma(-p, mu, gamma);
+            double const cosine = std::fma(gamma, mu, -p) / d;
             double const sine = std::sqrt(1 - mu * mu) / d;
             double const flux = w * wm * 0.5 * d / gamma;
             for (std::size_t i = 0; i < n; ++i) {

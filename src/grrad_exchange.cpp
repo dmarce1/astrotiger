@@ -1,0 +1,178 @@
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+
+#include "grrad.hpp"
+
+namespace grrad {
+namespace {
+
+using Matrix = std::array<State, 4>;
+
+double norm(State const &u) {
+    return std::max({std::abs(u[0]), std::abs(u[1]), std::abs(u[2]), std::abs(u[3])});
+}
+
+State solve(Matrix a, State b) {
+    for (int k = 0; k < 4; ++k) {
+        int pivot = k;
+        for (int i = k + 1; i < 4; ++i) {
+            if (std::abs(a[i][k]) > std::abs(a[pivot][k])) {
+                pivot = i;
+            }
+        }
+        std::swap(a[k], a[pivot]);
+        std::swap(b[k], b[pivot]);
+        if (!(std::abs(a[k][k]) > 0)) {
+            throw std::runtime_error("Singular GR radiation exchange Jacobian");
+        }
+        for (int i = k + 1; i < 4; ++i) {
+            double const m = a[i][k] / a[k][k];
+            for (int j = k + 1; j < 4; ++j) {
+                a[i][j] -= m * a[k][j];
+            }
+            b[i] -= m * b[k];
+        }
+    }
+    for (int i = 3; i >= 0; --i) {
+        for (int j = i + 1; j < 4; ++j) {
+            b[i] -= a[i][j] * b[j];
+        }
+        b[i] /= a[i][i];
+    }
+    return b;
+}
+
+// Eliminate the gas unknowns by conservation. Solve in an orthonormal
+// frame so all four rows have the same units, including on skew grids.
+template <class Point, class Gas>
+int exchangeStep(fo_ccz4::State const &g, State &u, Gas &gas, Opacity const &opacity, double dt) {
+    Frame const frame(g);
+    auto const initial = frame.m1(u);
+    if (!(dt >= 0 && std::isfinite(dt))) {
+        throw std::invalid_argument("Invalid GR radiation exchange timestep");
+    }
+    auto const material = [&](Gas const &trial) {
+        Point const point(g, trial, opacity.gamma);
+        auto const &v = point.primitive;
+        return opacity.at(frame, {v.rho, v.velocity, v.pressure});
+    };
+    auto const matter = material(gas);
+    double const h = dt * frame.adm.lapse;
+    if (h == 0 || matter.absorption + matter.scattering == 0) {
+        return 0;
+    }
+    State const old{initial.energy, initial.flux[0], initial.flux[1], initial.flux[2]};
+    auto const packed = [&](State const &x) {
+        return frame.pack(x[0], {x[1], x[2], x[3]});
+    };
+    auto const remaining = [&](State const &next) {
+        Gas trial = gas;
+        trial[valencia::tau] += u[0] - next[0];
+        for (int i = 0; i < 3; ++i) {
+            trial[i] += u[i + 1] - next[i + 1];
+        }
+        return trial;
+    };
+    auto const residual = [&](State const &x, State &r) {
+        try {
+            auto const m = m1(x[0], {x[1], x[2], x[3]});
+            Force const f = interaction(m, material(remaining(packed(x))));
+            r[0] = x[0] - old[0] - h * f.energy;
+            for (int i = 0; i < 3; ++i) {
+                r[i + 1] = x[i + 1] - old[i + 1] - h * f.momentum[i];
+            }
+            return std::ranges::all_of(r, [](double a) { return std::isfinite(a); });
+        } catch (std::domain_error const &) {
+            return false;
+        }
+    };
+    double const scale = std::max(old[0], gas[valencia::tau] / frame.volume);
+    State x = old, r{};
+    if (!residual(x, r)) {
+        throw std::domain_error("Inadmissible GR radiation exchange data");
+    }
+    double const eps = std::numeric_limits<double>::epsilon();
+    for (int iteration = 0; iteration < 50; ++iteration) {
+        double const err = norm(r);
+        double const tol = 128 * eps * (scale + h * (matter.absorption + matter.scattering) * x[0]);
+        if (err <= tol) {
+            if (iteration > 0) {
+                auto const next = packed(x);
+                gas = remaining(next);
+                u = next;
+            }
+            return iteration;
+        }
+        // At vacuum and on the streaming boundary take derivatives from
+        // inside the realizable cone, including the transverse columns.
+        State center = x, rc = r;
+        double step = 1.e-7 * std::max(x[0], std::min(scale, err));
+        Matrix a{};
+        for (int trial = 0; ; ++trial, step *= 0.25) {
+            if (trial == 30 || !(step > 0)) {
+                throw std::runtime_error("GR radiation exchange has no physical Jacobian stencil");
+            }
+            center[0] = std::max(x[0], std::hypot(x[1], x[2], x[3]) + 2 * step);
+            if (!residual(center, rc)) {
+                continue;
+            }
+            bool valid = true;
+            for (int j = 0; j < 4; ++j) {
+                State test = center, side{};
+                test[j] += step;
+                if (!residual(test, side)) {
+                    valid = false;
+                    break;
+                }
+                for (int i = 0; i < 4; ++i) {
+                    a[i][j] = (side[i] - rc[i]) / step;
+                }
+            }
+            if (valid) {
+                break;
+            }
+        }
+        State const correction = solve(a, r);
+        for (double fraction = 1; ; fraction *= 0.5) {
+            if (fraction < 1.e-10) {
+                throw std::runtime_error("GR radiation exchange line search failed");
+            }
+            State trial{}, value{};
+            for (int i = 0; i < 4; ++i) {
+                trial[i] = x[i] - fraction * correction[i];
+            }
+            if (residual(trial, value) && norm(value) < err) {
+                x = trial;
+                r = value;
+                break;
+            }
+        }
+    }
+    throw std::runtime_error("GR radiation exchange failed to converge");
+}
+
+} // namespace
+
+Material Opacity::at(Frame const &frame, valencia::Primitive const &gas) const {
+    if (!(gas.rho > 0 && gas.pressure > 0 && gamma > 1 && gamma <= 2)) {
+        throw std::domain_error("GR thermal exchange requires a physical gamma-law gas");
+    }
+    double const t = gas.pressure / gas.rho;
+    Material m{frame.toLocal(gas.velocity), absorption, scattering, radiationConstant * t * t * t * t};
+    m.validate();
+    return m;
+}
+
+int exchange(fo_ccz4::State const &g, State &u, valencia::Conserved &gas,
+    Opacity const &opacity, double dt) {
+    return exchangeStep<valencia::Point>(g, u, gas, opacity, dt);
+}
+
+int exchange(fo_ccz4::State const &g, State &u, grmhd::Conserved &gas,
+    Opacity const &opacity, double dt) {
+    return exchangeStep<grmhd::Point>(g, u, gas, opacity, dt);
+}
+
+} // namespace grrad

@@ -101,6 +101,7 @@ struct Options {
     } initial;
 
     cosmology::LptParameters lpt;
+    double lptEpoch = 1;    // Initial snapshot only for stationary gas + dark matter.
 
     struct Amr {
         std::string layout = "patch";
@@ -113,6 +114,7 @@ struct Options {
         double radiationThreshold = 0;
         int regridInterval = 4;
         bool subcycle = false;
+        bool regridByFineStep = false;
         bool parallel = true;
         bool distributed = false;
         int batchCycles = 0;
@@ -121,6 +123,14 @@ struct Options {
 
     struct Hydro {
         std::string integrator = "rk";
+        std::string reconstruction = "modal";
+        bool weno() const {
+            return reconstruction == "weno";
+        }
+        void checkReconstruction() const {
+            if (reconstruction != "modal" && !weno())
+                throw std::invalid_argument("Expected reconstruction modal or weno");
+        }
         std::string eos = "ideal";
         struct Nucleus {
             double fraction;    // Mass fraction, fixed for this run.
@@ -137,6 +147,8 @@ struct Options {
         bool localSaha = false;
         bool sahaH2 = false;    // Equilibrate H2 with neutral and ionized hydrogen.
         bool sahaDeuterium = false;    // Count H, D separately and equilibrate HD and D2.
+        bool sahaHydrogenIons = false;    // Include H-, H2+ and H3+ in molecular equilibrium.
+        bool sahaDeuteriumIons = false;    // Extend equilibrium to D-bearing ions.
         chemistry::Composition::Ionization sahaProjection;
         void useLocalSaha() {
             if (composition.empty())
@@ -185,12 +197,14 @@ struct Options {
         bool higherPositronium = false, relativisticPositronium = false;
         std::string thirdFractions;    // 3S, 3P and 3D, para then ortho.
         bool anisotropicLeptons = false;
+        bool leptonTransport = false;
+        double leptonFlux = 0., leptonScattering = 0.;
         double paraFraction = 0, orthoFraction = 0;    // Bound atoms per net electron.
         bool nonthermalCompton = false;
         bool inverseThreePhoton = false;
         bool threePhoton = false;
         double threePhotonCutoff = .01;    // Minimum photon energy in units of COM beam energy.
-        std::string pairGammas;    // Fluid-frame lepton Lorentz factors.
+        std::string pairGammas;    // Lab Lorentz factors for transport, otherwise comoving.
         std::string pairWeights;   // Relative initial abundances per kinetic node.
         double pairFraction = 0;    // Initial positrons per net electron.
         double gasBeta = 0.01;    // Initial v_x/c for full relativistic exchange.
@@ -251,17 +265,19 @@ struct Options {
         auto& background = lpt.background;
         ar & background.hubble & background.omegaB & background.omegaC;
         ar & background.heliumMassFraction & background.cmbTemperature & background.nEff;
-        ar & lpt.sigma8 & lpt.spectralIndex & lpt.seed & lpt.closePack;
+        ar & lpt.sigma8 & lpt.spectralIndex & lpt.seed & lpt.closePack & lptEpoch;
         ar & amr.layout & amr.blockSize & amr.levels & amr.threshold;
         ar & amr.radiationCellsPerAxis & amr.radiationLevels & amr.radiationThreshold;
         ar & amr.regridInterval & amr.subcycle & amr.parallel & amr.distributed & amr.batchCycles;
-        ar & amr.partition;
+        ar & amr.partition & amr.regridByFineStep;
+        ar & hydro.reconstruction;
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
         ar & hydro.sahaMixture;
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;
         ar & hydro.valenciaLimiter & hydro.shockThreshold & hydro.atmosphereDensity;
         ar & hydro.atmospherePressure & hydro.atmosphereCutoff & hydro.maxMagnetization;
         ar & hydro.composition & hydro.fixedPlasma & hydro.localSaha & hydro.sahaH2 & hydro.sahaDeuterium;
+        ar & hydro.sahaHydrogenIons & hydro.sahaDeuteriumIons;
         if constexpr (requires { ar >> hydro.localSaha; }) {
             if (hydro.localSaha)
                 hydro.useLocalSaha();
@@ -307,7 +323,8 @@ struct Options {
            & radiation.excitedPositronium & radiation.photoionization
            & radiation.excitedFractions & radiation.anisotropicThreePhoton
            & radiation.higherPositronium & radiation.thirdFractions
-           & radiation.relativisticPositronium & radiation.anisotropicLeptons;
+           & radiation.relativisticPositronium & radiation.anisotropicLeptons
+           & radiation.leptonTransport & radiation.leptonFlux & radiation.leptonScattering;
         ar & radiation.threePhoton & radiation.threePhotonCutoff
            & radiation.pairGammas & radiation.pairWeights;
         ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;

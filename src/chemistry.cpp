@@ -43,7 +43,9 @@ namespace {
     constexpr Formula formulas[] = {{"H+", 1, {H}}, {"H-", -1, {H}}, {"D+", 1, {D}},
         {"He+", 1, {He}}, {"He++", 2, {He}}, {"H2", 0, {H, H}}, {"H2+", 1, {H, H}},
         {"HD", 0, {H, D}}, {"D2", 0, {D, D}}, {"H3+", 1, {H, H, H}}, {"HeH+", 1, {He, H}},
-        {"LiH", 0, {Li, H}}, {"CO", 0, {C, O}}, {"OH", 0, {O, H}}, {"H2O", 0, {H, H, O}}};
+        {"LiH", 0, {Li, H}}, {"CO", 0, {C, O}}, {"OH", 0, {O, H}}, {"H2O", 0, {H, H, O}},
+        {"D-", -1, {D}}, {"HD+", 1, {H, D}}, {"D2+", 1, {D, D}}, {"H2D+", 1, {H, H, D}},
+        {"HD2+", 1, {H, D, D}}, {"D3+", 1, {D, D, D}}};
 
     double atomMass(Nuclide atom) {
         if (atom.A == 0) {
@@ -368,10 +370,11 @@ Abundances Composition::mixture(std::span<double const> species, std::size_t cel
         double const x = species[s * cells + cell] / scale;
         mass += x;
         auto const& w = weights_[s];
-        result.particles += x * w.particles;
+        result.particles = std::fma(x, w.particles, result.particles);
+        // Preserve exact cancellation of opposite charges.
         result.charge += x * w.charge;
-        result.nuclei += x * w.nuclei;
-        result.protons += x * w.protons;
+        result.nuclei = std::fma(x, w.nuclei, result.nuclei);
+        result.protons = std::fma(x, w.protons, result.protons);
     }
     return {result.particles / mass, result.charge / mass,
         result.nuclei / mass, result.protons / mass};

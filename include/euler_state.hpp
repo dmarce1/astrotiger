@@ -265,6 +265,16 @@ struct EulerState : public std::array<T, 3 + dimensions> {
             specificTau, kOne / acoustic, fallback, dim};
     }
 
+    // The local DG predictor needs both fluxes of the same state. Use
+    // one thermodynamic recovery while retaining the directional products.
+    std::array<EulerState, 2> planarFluxes() const
+        requires(dimensions == 2)
+    {
+        T const irho = kOne / getDensity();
+        T const p = getPressure(irho);
+        return {flux(0, getMomentum(0) * irho, p), flux(1, getMomentum(1) * irho, p)};
+    }
+
     EulerState flux(int d1) const {
         T const irho = kOne / getDensity();
         T const p = getPressure(irho);

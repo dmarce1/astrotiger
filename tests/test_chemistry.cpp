@@ -1,5 +1,6 @@
 #include <array>
 #include <cstddef>
+#include <experimental/simd>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -8,6 +9,7 @@
 
 #include "chemistry.hpp"
 #include "euler_state.hpp"
+#include "stellar_composition.hpp"
 
 namespace {
 
@@ -62,13 +64,20 @@ TEST(Chemistry, MoleculesAndIsotopesHaveDistinctIdentities) {
     EXPECT_EQ(Particle::parse("He++").charge(), 2);
     EXPECT_EQ(Particle::parse("H-").charge(), -1);
     EXPECT_EQ(Particle::parse("H2+").charge(), 1);
+    EXPECT_EQ(Particle::parse("D-").charge(), -1);
+    for (auto name : {"HD+", "D2+", "H2D+", "HD2+", "D3+"}) {
+        EXPECT_EQ(Particle::parse(name).charge(), 1);
+        EXPECT_FALSE(Particle::parse(name).nuclide());
+    }
+    EXPECT_DOUBLE_EQ(Particle::parse("HD2+").mass(), hydrogen.mass() + 2 * d.mass());
     EXPECT_DOUBLE_EQ(h2.mass(), 2 * hydrogen.mass());
     EXPECT_DOUBLE_EQ(Particle::parse("HD").mass(), hydrogen.mass() + d.mass());
     EXPECT_DOUBLE_EQ(Particle::parse("HD").elementFraction(1), 1.);
     EXPECT_NE(Particle::parse("CO"), Particle::parse("Co"));
     EXPECT_EQ(Particle::parse("Co").nuclide(), (Nuclide{27, 0}));
     auto const all = Composition::parse(
-        "H,H-1,H+,H-,D,D+,He,He+,He++,H2,H2+,HD,D2,H3+,HeH+,LiH,CO,OH,H2O,neutron,Fe-56");
+        "H,H-1,H+,H-,D,D+,He,He+,He++,H2,H2+,HD,D2,H3+,HeH+,LiH,CO,OH,H2O,neutron,Fe-56,"
+        "D-,HD+,D2+,H2D+,HD2+,D3+");
     EXPECT_EQ(Composition::parse(all.format()), all);
 }
 
@@ -119,6 +128,34 @@ TEST(Chemistry, MolecularWeightsUseLocalNumberAbundances) {
     EXPECT_THROW(c.meanMolecularWeight(std::array{0., 0., 0.}, 0), std::invalid_argument);
     EXPECT_THROW(c.meanMolecularWeight(std::array{0., -1., 2.}, 0), std::invalid_argument);
     EXPECT_THROW(c.meanMolecularWeight(std::array{1., 0.}, 0), std::invalid_argument);
+}
+
+TEST(Chemistry, MixedAbundancesAgreeAcrossScalarAndSimd) {
+    auto& h = globalOptions.hydro;
+    auto const saved = h;
+    h.eos = "helmholtz";
+    h.composition = Composition::parse("H+,H-,H2,He-4");
+    h.useLocalSaha();
+    using V = std::experimental::fixed_size_simd<double, 2>;
+    std::array const x{0.13, 0.13, 0.27, 1.0};
+    auto const scalar = stellar_eos::projectPlasma<double, 1>([&](int i) { return std::array{x[i]}; });
+    auto const packed = stellar_eos::projectPlasma<V, 1>([&](int i) {
+        return std::array{V([&](auto lane) { return lane ? 0.125 * x[i] : x[i]; })};
+    });
+    auto const plasma = h.composition.plasma(x, 0);
+    double const mass = Particle::parse("H").mass();
+    long double const hydrogen = 0.53L / mass;
+    EXPECT_DOUBLE_EQ(plasma.abar, double(1.53L / (hydrogen + 0.25L)));
+    EXPECT_DOUBLE_EQ(plasma.zbar, double((hydrogen + 0.5L) / (hydrogen + 0.25L)));
+    EXPECT_DOUBLE_EQ(scalar[0].abar, plasma.abar);
+    EXPECT_DOUBLE_EQ(scalar[0].zbar, plasma.zbar);
+    for (std::size_t lane = 0; lane < 2; ++lane) {
+        EXPECT_EQ(scalar[0].abar, packed[0].abar[lane]);
+        EXPECT_EQ(scalar[0].zbar, packed[0].zbar[lane]);
+        for (std::size_t i = 0; i < scalar.elements.size(); ++i)
+            EXPECT_EQ(scalar.elements[i], packed.elements[lane * scalar.elements.size() + i]);
+    }
+    h = saved;
 }
 
 TEST(Chemistry, IdealTemperatureCountsHydrogenMolecules) {

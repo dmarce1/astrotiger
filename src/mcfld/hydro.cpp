@@ -6,22 +6,18 @@
 #include <stdexcept>
 #include <vector>
 
-#include "mcfld/reconstruction.hpp"
+#include "hydro_faces.hpp"
 
 namespace mcfld {
 namespace {
 
     using Primitive = HydroPrimitive;
-    using HydroFlux = decltype(Conserved{} * Velocity{});
+    using hydro_detail::Flux;
+    using hydro_detail::HydroFlux;
+    using hydro_detail::LeafFlux;
+    using hydro_detail::solveLeafFace;
     using GasRate = decltype(Conserved{} / Time{});
     using EnergyDensityRate = decltype(EnergyDensity{} / Time{});
-
-    struct Flux {
-        HydroFlux gas{};
-        EnergyFlux radiation{};
-        EnergyFlux entropy{};
-        Velocity velocity{};
-    };
 
     bool coupledDiffusion(Grid const& grid) {
         return std::any_of(
@@ -210,6 +206,27 @@ namespace {
         return true;
     }
 
+}    // namespace
+
+hydro_detail::LeafFlux hydro_detail::solveLeafFace(Face face, HydroPrimitive const& interior,
+    HydroPrimitive const& exterior, double gamma, bool evolveGas) {
+    int const axis = face.axis();
+    Primitive ghost;
+    if (face.wall()) {
+        ghost = interior;
+        ghost.velocity[axis] = -ghost.velocity[axis];
+    }
+    Primitive const& remote = face.wall() ? ghost : exterior;
+    Primitive const& left = face.side() > 0 ? interior : remote;
+    Primitive const& right = face.side() > 0 ? remote : interior;
+    Velocity const compression = left.velocity[axis] - right.velocity[axis];
+    bool const shock = evolveGas && compression > Velocity{} &&
+        compression > 0.1 * std::max(soundSpeed(left, gamma), soundSpeed(right, gamma));
+    return {rusanov(left, right, axis, gamma, face.radiation(), evolveGas), shock};
+}
+
+namespace {
+
     // All leaves use the same SSP RK stage. A leaf owns its positive faces,
     // including the periodic seam, and any negative physical boundaries.
     // Integrate each subface once so a coarse leaf sees exactly the fluxes
@@ -235,27 +252,11 @@ namespace {
                 gas[cell], config.gamma, grid.diffusion[cell] ? radiation[cell] : EnergyDensity{}));
         }
 
-        auto face = [&](size_t cell, int axis, int side, int neighbor, Area area) {
+        auto deposit = [&](size_t cell, int axis, int side, int neighbor, Area area,
+                           LeafFlux const& resultFace, Primitive const&) {
             bool const boundary = neighbor < 0;
-            bool const wall = boundary && config.boundary == Boundary::reflecting;
             size_t const other = boundary ? cell : static_cast<size_t>(neighbor);
-            Primitive ghost;
-            if (wall) {
-                ghost = states[cell];
-                ghost.velocity[axis] = -ghost.velocity[axis];
-            }
-            Primitive const& remote = wall ? ghost : states[other];
-            Primitive const& left = side > 0 ? states[cell] : remote;
-            Primitive const& right = side > 0 ? remote : states[cell];
-            // Transport owns the radiation current and recoil on an open
-            // boundary or a face between diffusion and streaming leaves.
-            bool const radiationFace =
-                grid.diffusion[cell] && (boundary ? wall : grid.diffusion[other]);
-            Flux const flux = rusanov(left, right, axis, config.gamma, radiationFace, config.hydro);
-            Velocity const compression = left.velocity[axis] - right.velocity[axis];
-            bool const shock = config.hydro && compression > Velocity{} &&
-                compression >
-                    0.1 * std::max(soundSpeed(left, config.gamma), soundSpeed(right, config.gamma));
+            auto const& [flux, shock] = resultFace;
 
             auto apply = [&](size_t leaf, Area outwardArea) {
                 Volume const volume = grid.cellVolume(leaf);
@@ -291,25 +292,251 @@ namespace {
             }
         };
 
-        for (size_t cell = 0; cell < grid.size(); ++cell) {
-            Position const width = grid.spacing(cell);
-            for (int axis = 0; axis < 3; ++axis) {
-                Area const area = width[(axis + 1) % 3] * width[(axis + 2) % 3];
-                if (grid.adjacent(cell, axis, -1).front() < 0) {
-                    face(cell, axis, -1, -1, area);
-                }
-                auto const neighbors = grid.adjacent(cell, axis, 1);
-                // A fine owner already spans only its share of a coarse face.
-                Area const subface = area / static_cast<double>(neighbors.size());
-                for (int const neighbor : neighbors) {
-                    if (neighbor != static_cast<int>(cell)) {
-                        face(cell, axis, 1, neighbor, subface);
+        auto visit = [&](auto const& face) {
+            for (size_t cell = 0; cell < grid.size(); ++cell) {
+                Position const width = grid.spacing(cell);
+                for (int axis = 0; axis < 3; ++axis) {
+                    Area const area = width[(axis + 1) % 3] * width[(axis + 2) % 3];
+                    if (grid.adjacent(cell, axis, -1).front() < 0) {
+                        face(cell, axis, -1, -1, area);
+                    }
+                    auto const neighbors = grid.adjacent(cell, axis, 1);
+                    // A fine owner already spans only its share of a coarse face.
+                    Area const subface = area / static_cast<double>(neighbors.size());
+                    for (int const neighbor : neighbors) {
+                        if (neighbor != static_cast<int>(cell)) {
+                            face(cell, axis, 1, neighbor, subface);
+                        }
                     }
                 }
             }
-        }
+        };
+        hydro_detail::stage(
+            grid, config, states, visit, [&](size_t i) -> Primitive const& { return states[i]; },
+            deposit);
         return result;
     }
+
+    // Each parent level takes one SSP RK2 step while its children take two.
+    // A coarse Euler prediction supplies time-interpolated ghost states. The
+    // actual coarse/fine fluxes come exclusively from the two fine steps,
+    // including their matching pressure work and entropy transfer.
+    class HydroSubcycle {
+        struct Change {
+            Conserved gas{};
+            EnergyDensity radiation{};
+            EnergyDensity entropy{};
+            bool shock = false;
+        };
+
+        Grid& grid;
+        Config const& config;
+        std::vector<std::vector<size_t>> levels;
+        // The accepted fields remain untouched until all levels succeed.
+        std::vector<Conserved> gas;
+        std::vector<EnergyDensity> radiation;
+        std::vector<Primitive> state;
+        std::vector<Change> changes;
+        Energy escapedGas{}, escapedRadiation{}, externalWork{};
+        size_t leafSteps = 0;
+
+        Primitive current(size_t i) const {
+            return makeHydroPrimitive(config.hydro ? gas[i] : grid.gas[i], config.gamma,
+                grid.diffusion[i] ? radiation[i] : EnergyDensity{});
+        }
+
+        // The parent has formed its predictor at the end of the coarse
+        // interval, but its conservative fields are still at the start.
+        Primitive parentState(size_t i, int phase) const {
+            if (phase == 2) {
+                return state[i];
+            }
+            auto const start = current(i);
+            if (phase == 0) {
+                return start;
+            }
+            return detail::combinePrimitives(
+                start, state[i], [](auto a, auto b) { return .5 * (a + b); });
+        }
+
+        void deposit(Change& change, size_t i, Primitive const& local, int axis, Area outward,
+            Time weight, LeafFlux const& face, bool predictor = false) {
+            auto const volume = grid.cellVolume(i);
+            auto const scale = weight * (outward / volume);
+            if (config.hydro) {
+                change.gas = change.gas - face.flux.gas * scale;
+                change.entropy -= face.flux.entropy * scale;
+                change.shock |= face.shock;
+            }
+            if (grid.diffusion[i]) {
+                EnergyDensity const work =
+                    (local.radiation / 3.) * (face.flux.velocity - local.velocity[axis]) * scale;
+                change.radiation -= face.flux.radiation * scale + work;
+                if (config.hydro) {
+                    change.gas.energy += work;
+                } else if (!predictor) {
+                    externalWork += volume * work;
+                }
+            }
+        }
+
+        // Same-level pairs use the positive face. At a level jump only
+        // the finer leaf owns the face, in either orientation. Its area is
+        // exactly the common subface area, including across periodic seams.
+        void sweep(int level, int phase, Time weight) {
+            if (levels[level].empty()) {
+                return;
+            }
+            auto visit = [&](auto const& face) {
+                for (size_t i : levels[level]) {
+                    auto const width = grid.spacing(i)[0];
+                    for (int axis = 0; axis < 3; ++axis) {
+                        for (int side : {-1, 1}) {
+                            auto const neighbors = grid.adjacent(i, axis, side);
+                            if (neighbors.size() > 1) {
+                                continue;
+                            }
+                            int const neighbor = neighbors.front();
+                            bool const boundary = neighbor < 0;
+                            size_t const j = boundary ? i : static_cast<size_t>(neighbor);
+                            bool const parent = grid.level(j) < level;
+                            if (!boundary && (j == i || (!parent && side < 0))) {
+                                continue;
+                            }
+                            face(i, axis, side, neighbor, width * width);
+                        }
+                    }
+                }
+            };
+            auto neighborState = [&](size_t j) {
+                return grid.level(j) < level ? parentState(j, phase) : state[j];
+            };
+            auto apply = [&](size_t i, int axis, int side, int neighbor, Area area,
+                             LeafFlux const& face, Primitive const& remote) {
+                Area const outward = side > 0 ? area : -area;
+                deposit(changes[i], i, state[i], axis, outward, weight, face);
+                if (neighbor < 0) {
+                    escapedGas += weight * outward * face.flux.gas.energy;
+                    escapedRadiation += weight * outward * face.flux.radiation;
+                } else {
+                    deposit(changes[neighbor], neighbor, remote, axis, -outward, weight, face);
+                }
+            };
+            hydro_detail::stage(grid, config, state, visit, neighborState, apply);
+        }
+
+        // Entropy includes the old pressure-root density, while conservative
+        // changes are increments from the untouched start of this interval.
+        bool update(size_t i, Change const& change, bool commit) {
+            Conserved next = config.hydro ? gas[i] + change.gas : grid.gas[i];
+            EnergyDensity entropy = change.entropy;
+            if (config.hydro &&
+                (!synchronizeEntropy(next, entropy, config.gamma, change.shock) ||
+                    !physical(next))) {
+                return false;
+            }
+            EnergyDensity energy{};
+            if (grid.diffusion[i]) {
+                energy = radiation[i] + change.radiation;
+                if (!(energy >= EnergyDensity{}) || !units::isfinite(energy)) {
+                    return false;
+                }
+            }
+            state[i] = makeHydroPrimitive(next, config.gamma, energy);
+            if (commit) {
+                if (config.hydro) {
+                    gas[i] = next;
+                }
+                if (grid.diffusion[i]) {
+                    radiation[i] = energy;
+                }
+            }
+            return true;
+        }
+
+        bool advance(int level, int phase, Time dt) {
+            for (size_t i : levels[level]) {
+                changes[i] = {};
+            }
+            sweep(level, phase, .5 * dt);
+            for (size_t i : levels[level]) {
+                // Double the first RK weight for the Euler predictor. Its
+                // subfaces only predict this level and never enter a ledger.
+                auto trial = changes[i];
+                trial.gas = trial.gas * 2.;
+                trial.radiation *= 2.;
+                trial.entropy = state[i].pressureRoot + 2. * trial.entropy;
+                changes[i].entropy += state[i].pressureRoot;
+                if (static_cast<size_t>(level + 1) < levels.size()) {
+                    auto const width = grid.spacing(i)[0];
+                    for (int axis = 0; axis < 3; ++axis) {
+                        for (int side : {-1, 1}) {
+                            auto const neighbors = grid.adjacent(i, axis, side);
+                            if (neighbors.size() == 1) {
+                                continue;
+                            }
+                            Area const area = (.25 * side) * width * width;
+                            for (int const j : neighbors) {
+                                auto const face = solveLeafFace(
+                                    hydro_detail::descriptor(grid, config, i, axis, side, j),
+                                    state[i], state[j], config.gamma, config.hydro);
+                                deposit(trial, i, state[i], axis, area, dt, face, true);
+                            }
+                        }
+                    }
+                }
+                if (!update(i, trial, false)) {
+                    return false;
+                }
+            }
+            if (static_cast<size_t>(level + 1) < levels.size() &&
+                (!advance(level + 1, 0, .5 * dt) || !advance(level + 1, 1, .5 * dt))) {
+                return false;
+            }
+            sweep(level, phase + 1, .5 * dt);
+            for (size_t i : levels[level]) {
+                if (!update(i, changes[i], true)) {
+                    return false;
+                }
+            }
+            leafSteps += levels[level].size();
+            return true;
+        }
+
+    public:
+        HydroSubcycle(Grid& meshGrid, Config const& settings, bool coupled)
+          : grid(meshGrid)
+          , config(settings)
+          , gas(config.hydro ? grid.gas : std::vector<Conserved>{})
+          , radiation(coupled ? grid.radiation : std::vector<EnergyDensity>{})
+          , changes(grid.size()) {
+            state.reserve(grid.size());
+            for (size_t i = 0; i < grid.size(); ++i) {
+                size_t const level = grid.level(i);
+                if (levels.size() <= level) {
+                    levels.resize(level + 1);
+                }
+                levels[level].push_back(i);
+                state.push_back(current(i));
+            }
+        }
+
+        void step(Time dt, Diagnostics& diagnostics) {
+            if (!advance(0, 0, dt)) {
+                throw std::runtime_error("Nonphysical subcycled hydro stage; reduce the timestep");
+            }
+            if (config.hydro) {
+                grid.gas.swap(gas);
+            }
+            if (!radiation.empty()) {
+                grid.radiation.swap(radiation);
+            }
+            diagnostics.escapedGas += escapedGas;
+            diagnostics.escapedRadiation += escapedRadiation;
+            diagnostics.externalWork += externalWork;
+            diagnostics.hydroLeafSteps += leafSteps;
+        }
+    };
 
     Derivative derivative(Grid const& grid, Config const& config, std::vector<Conserved> const& gas,
         std::vector<EnergyDensity> const& radiation, bool coupled, bool secondOrder,
@@ -642,6 +869,10 @@ Time hydroTimeStep(Grid const& grid, Config const& config) {
             // A conservative small-cell bound protects both RK stages.
             rate /= diffusionFraction(grid, cell);
         }
+        // A level-L leaf takes 2^L steps during one root interval.
+        if (config.subcycle && grid.mesh) {
+            rate /= static_cast<double>(1u << grid.level(cell));
+        }
         maximum = std::max(maximum, rate);
     }
     return maximum > Frequency{} ? config.cfl / maximum :
@@ -665,6 +896,10 @@ void hydroStep(Grid& grid, Config const& config, Time dt, Diagnostics& diagnosti
     if (coupled && !physicalRadiation(grid, grid.radiation)) {
         throw std::runtime_error("Hydro input contains nonphysical radiation states");
     }
+    if (config.subcycle && grid.mesh) {
+        HydroSubcycle(grid, config, coupled).step(dt, diagnostics);
+        return;
+    }
     Energy escapedGas{}, escapedRadiation{}, externalWork{};
     // The leaf solver is already first order in space. If positivity fails,
     // advanceStep retries the synchronized interval at a smaller timestep.
@@ -680,6 +915,7 @@ void hydroStep(Grid& grid, Config const& config, Time dt, Diagnostics& diagnosti
     }
     diagnostics.escapedRadiation += escapedRadiation;
     diagnostics.externalWork += externalWork;
+    diagnostics.hydroLeafSteps += grid.size();
 }
 
 }    // namespace mcfld

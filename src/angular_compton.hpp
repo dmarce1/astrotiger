@@ -14,6 +14,7 @@
 #include "compton_quadrature.hpp"
 #include "constants.hpp"
 #include "kinetic_compton.hpp"
+#include "lepton_sources.hpp"
 #include "multigroup.hpp"
 #include "photon_pairs.hpp"
 
@@ -324,7 +325,14 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
     typename MultigroupExchange<rank>::Gas const& gas, double rho, double mu, double gamma,
     double dt, double ratio, bool slab, typename MultigroupExchange<rank>::Gas* updated,
     auto const& groups, auto const& bands, auto& work, auto& matrix, auto& cache,
-    std::span<double> abundance, PairModel const& model) {
+    std::span<double> bins, PairModel const& model) {
+    auto abundance = bins.first(model.leptonTransport ? model.counts() : bins.size());
+    auto flux = bins.subspan(abundance.size());
+    if (model.leptonTransport) {
+        cache.flux.assign(flux.begin(), flux.end());
+        cache.trialFlux.assign(flux.size(), 0.);
+        cache.fluxRate.assign(flux.size(), 0.);
+    }
     using Moments = typename MultigroupExchange<rank>::Moments;
     if (gamma > 2) {
         throw std::invalid_argument("Relativistic gas requires 1 < gamma <= 2");
@@ -336,8 +344,10 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
     auto& trial = cache.trial;
     trial.resize(z.size());
     cache.leptons.resize(z.size());
-    auto const mix0 = pairMaterial(z, model.gammas, b, gamma);
-    auto const initial = comptonGas(gas, rho, c.c, mix0.mass);
+    auto const mix0 = leptons::mixture(z, model, b, gamma);
+    auto const initial = leptons::background(gas, rho, c.c, mix0, model, bins, b);
+    auto const original = model.leptonTransport ?
+        leptons::stress(abundance, flux, model, b) : leptons::State{};
     auto material = initial;
     double const rest = kompaneets::electronTemperature(c);
     double const unit = rho * sqr(c.c) / ratio;
@@ -386,7 +396,7 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
     for (int it = 0; it < 256; ++it) {
         auto const fluid = material.primitive(gamma);
         auto const& beta = fluid.velocity;
-        auto const mix = pairMaterial(z, model.gammas, b, gamma);
+        auto const mix = leptons::mixture(z, model, b, gamma);
         double const temperature =
             comptonTemperature(fluid, c, mu, material[3], mix.thermal, mix.pressure);
         if (!(temperature > 0)) {
@@ -412,9 +422,10 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
             double const properTime =
                 model.positronium ? getUnits().code2s() * ratio / (c.c * w) : 0.;
             pairs::assemble(cache, bands, work, rays, slab, rest, theta, w, chi, ratio, b,
-                model, density, properTime);
+                model, density, properTime, beta);
             if (model.cooling) {
-                pairs::cool(cache, bands, work, rays, moments, beta, slab, rest, chi, b, model.gammas);
+                pairs::cool(cache, bands, work, rays, moments, beta, slab, rest,
+                    model.leptonTransport ? chi * w : chi, b, model.gammas, model.leptonTransport);
             }
         }
         double const countUnit = 2 * b / rest;
@@ -448,8 +459,17 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
         }
 
         // Positive angular splitting with the updated energy and pair counts.
+        if (model.leptonTransport) {
+            done &= leptons::updateFlux(cache, model, flux, n, countUnit, step, ratio, maxLoss);
+        }
+        auto const shell = model.leptonTransport ?
+            leptons::stress(trial, cache.trialFlux, model, b) : leptons::State{};
         auto next = initial;
-        auto const nextMix = pairMaterial(trial, model.gammas, b, gamma);
+        for (int d = 0; d < 3; ++d) {
+            next[d] += original[d] - shell[d];
+        }
+        next[4] += original[3] - shell[3];
+        auto const nextMix = leptons::mixture(trial, model, b, gamma);
         next[3] = 1 + nextMix.mass;
         next[4] -= nextMix.mass - mix0.mass;
         for (std::size_t g = 0; g < n; ++g) {
@@ -523,7 +543,7 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
                 }
                 auto const primitive = next.primitive(gamma);
                 return primitive.pressure * (next[3] / primitive.rho) >
-                    pairMaterial(trial, model.gammas, b, gamma).pressure;
+                    leptons::mixture(trial, model, b, gamma).pressure;
             };
             done &= std::abs(residual) <= 2e-12 * material.margin() && admissible();
             if (!done) {
@@ -542,11 +562,17 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
                     for (std::size_t k = 0; k < z.size(); ++k) {
                         trial[k] = .5 * (z[k] + trial[k]);
                     }
+                    for (std::size_t j = 0; j < flux.size(); ++j) {
+                        cache.trialFlux[j] = .5 * (cache.flux[j] + cache.trialFlux[j]);
+                    }
                     for (int d = 0; d < 5; ++d) {
                         next[d] = .5 * (material[d] + next[d]);
                     }
                 }
                 z.swap(trial);
+                if (model.leptonTransport) {
+                    cache.flux.swap(cache.trialFlux);
+                }
                 material = next;
                 continue;
             }
@@ -566,13 +592,17 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
         }
         if (updated) {
             for (int d = 0; d < 3; ++d) {
-                (*updated)[d] = material[d] * (rho * c.c);
+                (*updated)[d] = (material[d] + shell[d]) * (rho * c.c);
             }
-            (*updated)[3] = (material[4] + nextMix.mass) * (rho * sqr(c.c));
+            (*updated)[3] = (material[4] + nextMix.mass + shell[3]) * (rho * sqr(c.c));
         }
         for (std::size_t k = 0; k < z.size(); ++k) {
             abundance[k] = updated ? trial[k] : step * maxLoss <= 1 ?
                 cache.leptons[k].rate * (c.c / ratio) : (trial[k] - abundance[k]) / dt;
+        }
+        for (std::size_t j = 0; j < flux.size(); ++j) {
+            flux[j] = updated ? cache.trialFlux[j] : step * maxLoss <= 1 ?
+                cache.fluxRate[j] * (c.c / ratio) : (cache.trialFlux[j] - flux[j]) / dt;
         }
         return dt == 0 ? 0 : it + 1;
     }

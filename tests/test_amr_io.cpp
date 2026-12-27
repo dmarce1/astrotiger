@@ -19,6 +19,7 @@
 
 #include "amr_hydro.hpp"
 #include "amr_io.hpp"
+#include "amr_regrid.hpp"
 #include "cosmology.hpp"
 #include "srhd_problems.hpp"
 
@@ -96,6 +97,26 @@ void checkFields(Mesh const& mesh, Mesh const& restored) {
             }
         }
     }
+}
+
+TEST_F(AmrIO, RestoresAutomaticRegridPhase) {
+    struct Restore {
+        Options::Amr old = globalOptions.amr;
+        ~Restore() { globalOptions.amr = old; }
+    } restore;
+    auto &options = globalOptions.amr;
+    options.subcycle = options.regridByFineStep = true;
+    options.regridInterval = 4;
+    amr::RegridSchedule const schedule(options, mesh, 5);
+    ASSERT_EQ(schedule.offset(), 1);
+    amr::writeCheckpoint(mesh, filename, 6, 0.125, std::nullopt, schedule.offset());
+    amr::Hydro restored(16, 1);
+    int offset = 0;
+    auto const step = amr::readCheckpoint(
+        restored, filename, std::nullopt, std::nullopt, std::nullopt, &offset);
+    EXPECT_EQ(offset, 1);
+    amr::RegridSchedule const resumed(options, restored, offset);
+    EXPECT_EQ(resumed.until(step.cycle), 1);
 }
 
 TEST_F(AmrIO, RestoresPatchBoundsAndAllModalFields) {
