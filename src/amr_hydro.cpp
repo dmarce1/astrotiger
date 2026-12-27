@@ -1207,11 +1207,13 @@ void sampleRotation(std::span<Schedule> levels, cosmology::ScaleFactor const& sc
 
 // The schedule is local to each worker. Both orders use the same HPX
 // generations and payloads, even on a locality with no active patches.
-bool overlapHydro() {
-    static auto const setting = std::getenv("ASTROTIGER_AMR_HYDRO_OVERLAP");
+bool overlapHydro(bool ader) {
+    auto const setting = std::getenv("ASTROTIGER_AMR_HYDRO_OVERLAP");
     if (setting && std::string_view(setting) == "0") return false;
     if (setting && std::string_view(setting) == "1") return true;
-    return patchWorkers() == 1;
+    // Only single-worker RK consistently reduced evolution time in the
+    // 3D comparisons. Keep either ordering selectable for both schemes.
+    return !ader && patchWorkers() == 1;
 }
 
 #ifdef ASTROTIGER_CUDA
@@ -1309,7 +1311,7 @@ void HydroImpl<I, D, Model>::attempt(
     [[maybe_unused]] bool distributedGpu, [[maybe_unused]] bool retainMass,
     [[maybe_unused]] bool replayCpu) {
     bool const local = finest > coarsest;
-    bool const overlap = partition_ && !distributedGpu && overlapHydro();
+    bool const overlap = partition_ && !distributedGpu && overlapHydro(kAder);
     bool const varying = varyingRotation();
     // The spatial fluxes already balance the first moments across mortars.
     // A local space-time predictor or asynchronous RK stages, however, need
