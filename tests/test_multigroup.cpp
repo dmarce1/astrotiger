@@ -76,6 +76,40 @@ TYPED_TEST(Multigroup, AllBandsSeeTheSameImplicitTemperature) {
     }
 }
 
+TYPED_TEST(Multigroup, StationaryHeatSurvivesRoundedRadiationLoss) {
+    std::array<FrequencyGroup, 1> const bands{{{infinity, 1., 0.}}};
+    TypeParam solver(bands);
+    auto const c = this->c;
+    double const mu = c.kB / c.amu / std::pow(c.aR, .25);
+    // B(h) = h^4. A depth of half an ulp above 1 is one ulp below it.
+    std::array<typename TypeParam::Moments, 1> u{this->isotropic(1.)};
+    Gas gas{0., 0., 0., 0x1p-80};
+    solver.solve(u, gas, 1., mu, 2., 0x1p-53, 1., true);
+    EXPECT_DOUBLE_EQ(gas[3], 0x1p-53 + 0x1p-80);
+    EXPECT_EQ(u[0][0], std::nextafter(1., 0.));
+
+    // The net exchange at depth one is not an integral number of radiation
+    // ulps. Verify the common temperature against the implicit heat equation.
+    u[0] = this->isotropic(1.);
+    gas[3] = 0x1p-32;
+    solver.solve(u, gas, 1., mu * 0x1.8p31, 2., 1., 1., true);
+    EXPECT_NEAR(gas[3] + .5 * std::pow(0x1.8p31 * gas[3], 4), .5 + 0x1p-32, 2.e-14);
+    EXPECT_NEAR(u[0][0] + gas[3], 1. + 0x1p-32, 2.e-14);
+}
+
+TYPED_TEST(Multigroup, UnresolvedLossesInTwoScatteringBandsHeatTheGas) {
+    std::array<FrequencyGroup, 2> const bands{{{1., 1., .5}, {infinity, 3., 2.}}};
+    TypeParam solver(bands);
+    std::array u{this->isotropic(.5), this->isotropic(.5)};
+    Gas gas{0., 0., 0., 0x1p-80};
+    // With R=2, the two absorption depths are 2^-60 and 3*2^-60.
+    // Gas gains R times the lost energy even though both bands round back.
+    solver.solve(u, gas, 1., 1., 2., 0x1p-59, 2., true);
+    EXPECT_DOUBLE_EQ(gas[3], 0x1p-80 + 0x1p-58);
+    EXPECT_EQ(u[0][0], .5);
+    EXPECT_EQ(u[1][0], .5);
+}
+
 TYPED_TEST(Multigroup, OpposingFluxesScatterWithoutAcceleratingGas) {
     std::array<FrequencyGroup, 3> const bands{{{1, 0, 8}, {2, 0, 8}, {infinity, 0, 0}}};
     TypeParam solver(bands);
