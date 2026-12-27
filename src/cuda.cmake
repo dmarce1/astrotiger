@@ -3,7 +3,7 @@
 enable_language(CUDA)
 add_library(astro_cuda STATIC
   src/cuda_backend.cu src/cuda_gravity.cu src/cuda_hydro.cu
-  src/cuda_euler_field.cu src/cuda_euler_work.cu
+  src/cuda_euler_field.cu src/cuda_euler_work.cu src/cuda_euler_remap.cu
   src/cuda_mhd.cu src/cuda_radiation.cu src/cuda_species.cu src/cuda_species_volume.cu)
 target_include_directories(astro_cuda PUBLIC ${PROJECT_SOURCE_DIR}/include)
 set_target_properties(astro_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)

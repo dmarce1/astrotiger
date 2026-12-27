@@ -54,6 +54,9 @@ static void evolveHydro(Run const &run, std::string const &base, auto initialize
         return std::array{state.getDensity()[0].sum(), state.getEnergy()[0].sum()};
     };
     auto expected = totals();
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+    double nuclearHeat = 0;
+#endif
     if (run.name == "noh") {
         auto const inflow = nohInflow(time, run.finalTime);
         for (int i = 0; i < 2; ++i) {
@@ -66,6 +69,11 @@ static void evolveHydro(Run const &run, std::string const &base, auto initialize
     while (time < run.finalTime) {
         step = checkpoint::nextCycle(step);
         double const dt = grid.advanceHydro(time, run.finalTime);
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+        if constexpr (requires { grid.lastNuclearHeat(); })
+            if (getOptions().burn.hydro)
+                nuclearHeat += grid.lastNuclearHeat();
+#endif
         time = grid.stepEndTime(time, dt, run.finalTime);
         if (run.output) {
             if (run.checkpointInterval > 0 &&
@@ -80,6 +88,12 @@ static void evolveHydro(Run const &run, std::string const &base, auto initialize
     if constexpr (requires { grid.domain.work; }) {
         expected[1] += grid.domain.work;
     }
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+    if (getOptions().burn.hydro) {
+        expected[1] += nuclearHeat;
+        std::printf("nuclear_heat=%.17g\n", nuclearHeat / (width * width));
+    }
+#endif
     auto const final = totals();
     for (int i = 0; i < 2; ++i) {
         if (!(std::abs(final[i] - expected[i]) <= 1e-10 * expected[i])) {
@@ -131,6 +145,11 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
         step = saved.cycle;
     }
     auto const initial = grid.totals();
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+    double nuclearHeat = 0;
+#else
+    constexpr double nuclearHeat = 0;
+#endif
     if (run.output) {
         amr::output(grid, base, step, time, !run.restart.empty());
     }
@@ -143,6 +162,9 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
             step += result.cycles;
             fineSteps += result.fineSteps;
             updates += result.updates;
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+            nuclearHeat += result.nuclearHeat;
+#endif
             traffic.bytes += result.bytes;
             traffic.packets += result.packets;
             traffic.transferBytes += result.transferBytes;
@@ -151,6 +173,11 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
         }
         step = checkpoint::nextCycle(step);
         double const dt = grid.advance(time, run.finalTime, stepping);
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+        if constexpr (Mesh::isHelmholtz)
+            if (getOptions().burn.hydro)
+                nuclearHeat += grid.lastNuclearHeat();
+#endif
         time = Mesh::Grid::stepEndTime(time, dt, run.finalTime);
         fineSteps += grid.lastFineSteps();
         updates += grid.lastCellUpdates();
@@ -170,6 +197,11 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
             }
         }
     }
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+    if (getOptions().burn.hydro) {
+        std::printf("nuclear_heat=%.17g\n", nuclearHeat);
+    }
+#endif
     auto const final = grid.totals();
     // In the rotating basis only momentum along the axis is invariant.
     if constexpr (D == 3) {
@@ -185,7 +217,8 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
         }
     }
     for (size_t f = omega.rotating() ? D : 0; f < initial.size(); ++f) {
-        if (!(std::abs(final[f] - initial[f]) <= 1e-10 * std::max(1.0, std::abs(initial[f])))) {
+        double const expected = initial[f] + (f == D + 1 ? nuclearHeat : 0.);
+        if (!(std::abs(final[f] - expected) <= 1e-10 * std::max(1.0, std::abs(expected)))) {
             throw std::runtime_error("AMR momentum, mass or energy conservation failed");
         }
     }
@@ -253,18 +286,34 @@ static void runHelmholtz(Run const &run) {
         }
         std::printf("\n");
     }
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+    auto const& burn = getOptions().burn;
+    if (burn.hydro)
+        std::printf("burn.network=%s burn.timeUnit=%.17g burn.maxEnergyFraction=%.17g\n",
+            nuclear::hydroNetwork(), burn.timeUnit, burn.maxEnergyFraction);
+#endif
     std::string const base = "helmholtz_" + std::string(run.name);
     // The initial tracers are exact band averages. A stripe can be narrower
     // than a cell. Use the same overlaps for the initial pressure inversion.
     auto const initialize = [&]<int D>(auto& grid) {
         using Fluid = HelmholtzState<double, D>;
-        int const count = h.localPlasma() ? run.width : 1;
+        bool striped = h.localPlasma();
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+        // A uniform fuel needs only one composition and pressure inversion
+        // per primitive state, independent of the number of grid cells.
+        striped = striped && !burn.hydro;
+#endif
+        int const count = striped ? run.width : 1;
         std::vector<stellar_eos::PlasmaSamples<double, 1>> samples(count);
         std::vector<double> x(h.localPlasma() ? h.species : 0);
         for (int i = 0; i < count; ++i) {
             if (h.localPlasma()) {
                 std::ranges::fill(x, 0.);
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+                nuclear::initializeMixture(i, count, x);
+#else
                 species::bands(i, count, x);
+#endif
             }
             samples[i] = stellar_eos::projectPlasma<double, 1>(
                 [&](int s) { return std::array{x[s]}; });

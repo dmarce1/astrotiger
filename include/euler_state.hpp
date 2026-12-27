@@ -221,13 +221,25 @@ struct EulerState : public std::array<T, 3 + dimensions> {
         }
     };
 
-    Speeds eigenvalues(int const dim) const {
+    // The dual-energy decision and sound speed are common to all axes at one node.
+    struct Acoustics {
+        T inverseDensity;
+        T sound;
+    };
+
+    Acoustics acoustics() const {
         using std::sqrt;
         T const irho = kOne / getDensity();
-        T const v = getMomentum(dim) * irho;
-        T const p = getPressure(irho);
-        T const a = sqrt(kGamma * p * irho);
-        return {v - a, v, v + a};
+        return {irho, sqrt(kGamma * getPressure(irho) * irho)};
+    }
+
+    Speeds eigenvalues(int const dim, Acoustics const &gas) const {
+        T const v = getMomentum(dim) * gas.inverseDensity;
+        return {v - gas.sound, v, v + gas.sound};
+    }
+
+    Speeds eigenvalues(int const dim) const {
+        return eigenvalues(dim, acoustics());
     }
 
     EigensysType eigenSystem(int const dim) const {

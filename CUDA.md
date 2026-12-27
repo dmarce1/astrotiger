@@ -52,7 +52,7 @@ ASTROTIGER_CUDA=1 ctest --test-dir build_gpu -R '^AmrGravity\.' --output-on-fail
 | Solver | Device work | Host work |
 | --- | --- | --- |
 | Gravity | Second- and fourth-order multigrid, colored smoothing, mean or adjoint restriction, prolongation, residual reduction and coarse solves | Source assembly, exterior boundary data, James FFT, periodic gauge and output |
-| Local periodic Euler–Poisson | Gas deposition, symmetric multigrid, gauge, interpolation, corrected kicks, RK or ADER transport, moment restoration, entropy and conservative work | Scalar timestep and schedule decisions, topology changes, output and checkpoints |
+| Local periodic Euler–Poisson | Gas and particle deposition, multigrid, joint kicks, RK or ADER transport, entropy, conservative work, tagging and conservative remap | Scalar scheduling, construction of boxes and connectivity, output and checkpoints |
 | Euler and relativistic hydro | Order-three DG volume, same-level and coarse–fine faces, SSPRK3 interpolation and reflux for 2D and 3D Euler (including rotation) and 2D relativistic HLL and HLLC, slope limiting and positivity | Mesh changes, timestep choice, global moment restoration and subcycle scheduling |
 | ADER | Local order-three Euler predictor, rotating-basis momentum source, predictor limiting, volume and face corrections including coarse–fine space-time traces | Other prescribed sources and unsupported predictor configurations |
 | Ideal MHD | 2D orders two and three and 3D order three, synchronized and subcycled RK and ADER, magnetic curl, wave bounds, volume derivatives, electric moments, HLL and HLLD faces, GLM damping, CT sharing, linear slope limiting and positivity | Stage scheduling, distributed work, rejected steps and final CT curl for diagnostics |
@@ -108,18 +108,25 @@ step, a rejected update or a source kick.
   and meshes exceeding the device memory or indexing budget keep host
   stage updates. The memory estimate leaves a quarter of the available
   memory for other allocations.
-* **Local periodic Euler–Poisson.** On one GPU, the gas-only 3D multigrid
-  solver keeps the leaf state, both endpoint fields and the accepted mass
-  fluxes on the device across coarse cycles. This includes all fine ticks
-  and the corrections at synchronization. The driver publishes one DG
-  state at the next output, checkpoint, regrid, batch limit or final time.
-  Calling `PeriodicGravity::advance` directly publishes after one cycle.
-  Requesting cell potentials or accelerations downloads that diagnostic
-  array once per endpoint. Use the gravity object's `adapt` and `regrid`
-  methods for mesh changes. Reconstruct the object after any direct
-  edits to the host state. A regrid settles the change in binding energy
-  on the host and builds the next resident hierarchy. Particle, species,
-  FMM and distributed runs keep their existing coupling paths.
+* **Local periodic Euler–Poisson.** With one GPU the 3D multigrid solver
+  keeps the gas, particles, endpoint fields and accepted fluxes on the
+  device through synchronized or subcycled steps and regrids. The host
+  constructs the patch layout and donor indices from one tag byte per
+  leaf. The device projects the DG modes, repairs clipped moments, solves
+  the new field and settles changes in gas and particle binding energy.
+  A rejected projection leaves the old hierarchy active. With
+  `ASTROTIGER_CUDA=auto`, a change crossing the device selection threshold
+  uses a host remap and publishes the synchronized state.
+
+  The driver publishes the current gas and particles at output, checkpoint
+  and final time. `PeriodicGravity::advance` publishes after one cycle.
+  `advanceBatch`, `adapt` and `regrid` publish by default. Pass `false` as
+  their final argument to defer publication and call `publish()` before
+  inspecting the host solution. An explicit request for potential or
+  acceleration downloads that array once per endpoint. Keep particle
+  storage alive and stable. Reconstruct the gravity object after direct
+  edits to either host state. Species, FMM and distributed runs retain
+  their existing coupling paths.
 * **Other gravity solves.** The multigrid hierarchy stays on the device. Periodic solves
   transfer compact interiors and reconstruct ghosts on the host. Isolated
   solves upload the exterior data around a zero interior. James screening
