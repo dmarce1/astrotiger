@@ -1,11 +1,11 @@
 #include <algorithm>
 #include <cmath>
-#include <numbers>
 #include <stdexcept>
 
 #include <gtest/gtest.h>
 
 #include "grmhd_coupled.hpp"
+#include "grmhd_wave.hpp"
 
 namespace {
 
@@ -35,6 +35,28 @@ TEST(Grmhd, CleaningSourcesUseLapseShiftAndPhysicalMetricDerivatives) {
     EXPECT_THROW(p.validate(), std::invalid_argument);
 }
 
+TEST(Grmhd, ThreeDimensionalInductionPreservesSolenoidalField) {
+    Parameters const p{.fixedMetric = true};
+    Dg<3, 2> grid(3, p);
+    auto const g = gr::minkowski();
+    grid.initialize([&](auto const &x) {
+        // Rotate the wave onto z so the normal field is the last component.
+        auto const v = alfvenWave(x[2], 0, p.gamma);
+        Primitive const rotated{v.rho, {v.velocity[1], v.velocity[2], 0}, v.pressure,
+            {v.magnetic[1], v.magnetic[2], 1}, 0};
+        return State{g, fromPrimitive(g, rotated, p.gamma)};
+    });
+    grid.step(grid.stableStep(0.2));
+    double change = 0;
+    grid.forEachNodeWithGradient<gr::State{}.size() + magnetic>(
+        [&](auto const &x, State const &u, double w, auto const &, double div) {
+            change += w * std::abs(u.fluid[magnetic] - alfvenWave(x[2], 0, p.gamma).magnetic[1]);
+            EXPECT_NEAR(div, 0, 1e-12);
+            EXPECT_NEAR(u.fluid[cleaning], 0, 1e-12);
+        });
+    EXPECT_GT(change, 1e-4);
+}
+
 TEST(Grmhd, UniformFieldDrivesAnisotropicExpansion) {
     Parameters const p{};
     Dg<1, 4> grid(2, p);
@@ -55,14 +77,20 @@ TEST(Grmhd, UniformFieldDrivesAnisotropicExpansion) {
     });
 }
 
-double waveResidual(int cells) {
+struct Residual {
+    double einstein, magnetic;
+};
+
+Residual waveResidual(int cells) {
     Parameters const p{};
     Dg<1, 3> grid(cells, p);
     grid.initialize([&](auto const &x) { return expandingGas(x[0], p.gamma, true); });
-    double mass0 = 0, mass1 = 0, norm = 0, peak = 0;
+    double mass0 = 0, mass1 = 0, norm = 0, divNorm = 0, peak = 0;
     grid.forEachNode([&](auto const &, State const &u, double w) { mass0 += w * u.fluid[mass]; });
-    for (int n = 0; n < 2 * cells; ++n) {
-        grid.step(0.05 / cells);
+    for (double time = 0; time < 0.25;) {
+        double const dt = std::min(grid.stableStep(0.4), 0.25 - time);
+        grid.step(dt);
+        time += dt;
     }
     grid.forEachNodeWithGradient<gr::State{}.size() + magnetic>(
         [&](auto const &, State const &u, double w, auto const &dg, double div) {
@@ -74,17 +102,20 @@ double waveResidual(int cells) {
                 norm += w * m * m;
             }
             peak = std::max(peak, std::abs(gas.primitive.velocity[1]));
-            EXPECT_NEAR(div, 0, 1e-12);
-            EXPECT_NEAR(u.fluid[cleaning], 0, 1e-14);
+            divNorm += w * (div / gas.volume) * (div / gas.volume);
         });
     EXPECT_NEAR(mass1 / mass0, 1, 2e-14);
     EXPECT_GT(peak, 1e-4);
-    return std::sqrt(norm);
+    return {std::sqrt(norm), std::sqrt(divNorm)};
 }
 
 TEST(Grmhd, MagnetizedWaveConservesMassAndConverges) {
-    double const coarse = waveResidual(8), fine = waveResidual(16);
-    EXPECT_LT(fine, 0.45 * coarse);
+    // With variable lapse the flux derivative of alpha B and the source
+    // B d(alpha) cancel only up to truncation error in the cleaning equation.
+    auto const coarse = waveResidual(16), fine = waveResidual(32);
+    EXPECT_LT(fine.einstein, 0.4 * coarse.einstein);
+    EXPECT_LT(fine.magnetic, 0.6 * coarse.magnetic);
+    EXPECT_LT(fine.magnetic, 1e-7);
 }
 
 } // namespace
