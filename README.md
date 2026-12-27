@@ -1518,6 +1518,58 @@ widths through 64 and requires distinct minimum and maximum widths for `--check`
 See the [hydro benchmarks](benchmark/hydro_comparison.md) for the historical
 integrator comparison and its original run settings.
 
+## Vacuum spacetime evolution with FO-CCZ4
+
+`gauge_wave` evolves a periodic wave of amplitude 0.1 on a unit interval. It uses
+harmonic slicing, zero shift and no damping, as in
+[Dumbser et al. (2018), Sec. IV B](https://arxiv.org/pdf/1707.09910#page=14).
+The exact solution has squared lapse and physical longitudinal metric
+$\alpha^2=\gamma_{xx}=1-0.1\sin(2\pi(x-t))$. The default end time is one period.
+
+```sh
+cmake --build build --target astrotiger fo_ccz4_tests
+ctest --test-dir build -R '^(FoCcz4|Problems.GaugeWave)' --output-on-failure
+./build/astrotiger --run.problem=gauge_wave --grid.cellsPerAxis=32 --grid.order=3
+```
+
+Each cell has `grid.order` Lobatto points (2, 3 or 4). This problem always
+uses ADER-DG. It prints quadrature-weighted L2 errors for the lapse and the
+combined 58 fields, and L2 norms of the Hamiltonian and momentum constraints
+from element-interior derivatives. Unless `--output.enabled=false`, it writes
+the final nodal solution and exact reference values to `gauge_wave.csv`.
+Each intercell endpoint appears twice, once for each DG trace.
+
+The `fo_ccz4` library implements the vacuum system in
+[Eqs. (12a–m) and (13–28)](https://arxiv.org/pdf/1707.09910#page=4) in geometric
+units. `include/fo_ccz4.hpp` defines the packed symmetric tensors, logarithmic
+lapse and conformal factor, auxiliary fields, local right-hand side and
+constraint diagnostics. A gradient has the physical derivative direction
+first. `rhs` returns the source minus the nonconservative product.
+`normalProduct` returns the positive principal matrix applied to a jump.
+
+`fo_ccz4::Dg<dimensions, order>` in `include/fo_ccz4_dg.hpp` advances all
+three-dimensional tensor components on a uniform periodic unit box with
+one, two or three varying coordinates. Provide initial data, including the
+first spatial derivatives of the metric and gauge, through `initialize`.
+The local space-time predictor uses Gauss time nodes. Interface fluctuations
+use midpoint quadrature on a straight state path and the symmetric-speed
+HLLEM viscosity of Eqs. (35–40). The 11 local fields receive no numerical
+viscosity. The solver enforces unit conformal determinant and removes the
+traces of the conformal extrinsic curvature and each metric derivative at
+initialization and after each complete step. It streams face histories and
+stores a single spatial solution.
+
+`Parameters` defaults to harmonic slicing and a constant frozen shift
+(initialize B and the shift driver to zero). Set `harmonic=false` and
+`frozenShift=false` for 1+log slicing and the advective Gamma driver. The
+default driver parameter is 1 to avoid the flat-space degeneracy at 3/4
+described in Appendix A. The reference K is constant and the paper's
+parameter c is fixed at 1. Validate custom parameters once before calling
+the pointwise kernels directly. The DG constructor does this automatically.
+`stableStep` bounds the hyperbolic CFL step. Strong damping can require
+a smaller step. This CPU solver targets smooth vacuum data. Matter coupling,
+puncture limiting, AMR and nonperiodic boundaries are outside this solver.
+
 ## Visualization and restart
 
 The Newtonian Sod driver writes `X.<cycle>.silo` initially and after each

@@ -61,6 +61,7 @@ namespace {
         {"kelvin_helmholtz", 1.5, kHydro, runHydro, "Kelvin-Helmholtz shear layers", true},
         {"gresho", 3, kHydro, runHydro, "stationary Gresho vortex", true},
         {"isentropic_vortex", 10, {64, 2}, runLiteratureHydro, "advected isentropic vortex"},
+        {"gauge_wave", 1, {32, 3}, runFoCcz4, "vacuum FO-CCZ4 harmonic gauge wave"},
         {"acoustic_right", 1, {128, 2}, runLiteratureHydro, "right-going sound wave"},
         {"acoustic_left", 1, {128, 2}, runLiteratureHydro, "left-going sound wave"},
         {"acoustic_standing", 1, {128, 2}, runLiteratureHydro, "stationary acoustic mode"},
@@ -279,7 +280,11 @@ void run(Options const& options) {
     bool const patchMHD = isMHD(name) && !mhdTube && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
     bool const adaptive = patchMHD || volume || options.amr.levels > 0 ||
         options.amr.layout == "octree";
-    bool const ader = options.hydro.integrator == "ader";
+    bool const spacetime = name == "gauge_wave";
+    if (spacetime && (adaptive || options.grid.boxLength != 1)) {
+        throw std::invalid_argument("gauge_wave requires a uniform unit domain");
+    }
+    bool const ader = !spacetime && options.hydro.integrator == "ader";
     bool const gravityProblem = name == "jeans_stable" || name == "jeans_unstable" ||
         name == "gravitating_slab";
     bool const gravity = (adaptive && gravityProblem) || selfGravity;
@@ -416,7 +421,7 @@ void run(Options const& options) {
         if (literatureHydro && (request.width < 4 || request.order > 2)) {
             throw std::invalid_argument(name + " requires width >= 4 and order 1 or 2");
         }
-        if (!mms && !fvMHD && !campaign && !literatureGravity && !literatureHydro &&
+        if (!spacetime && !mms && !fvMHD && !campaign && !literatureGravity && !literatureHydro &&
             ((!adaptive && request.width != p.mesh.width) ||
                 (grayDG ? request.order > 4 : request.order != p.mesh.order))) {
             throw std::invalid_argument(name + " requires grid.cellsPerAxis=" +
@@ -435,7 +440,8 @@ void run(Options const& options) {
                 "--output.interval is supported for hydro, MHD and Cartesian gray snapshots only");
         }
         std::printf("problem=%s final_time=%.12g width=%d order=%d integrator=%s\n", p.name,
-            request.finalTime, request.width, request.order, options.hydro.integrator.c_str());
+            request.finalTime, request.width, request.order,
+            spacetime ? "ader" : options.hydro.integrator.c_str());
         if (srhd) {
             std::printf("mode=srhd hydro.gamma=%.12g c=1 hydro.srhdSolver=%s\n",
                 options.hydro.gamma, request.srhdSolver == RiemannSolver::hllc ? "hllc" : "hll");

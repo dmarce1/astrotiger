@@ -42,6 +42,7 @@ struct Run {
 bool isMHD(std::string name);
 void list();
 void run(Options const& options);
+void runFoCcz4(Run const &run);
 void runGravity(Options const& options);
 void runDarkMatter(Options const &options);
 void runHydro(Run const& run);
