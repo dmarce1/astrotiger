@@ -263,17 +263,18 @@ inline void boundStates(auto& cache, PairModel const& model, std::size_t k, doub
         }
         return;
     }
-    // Spin-conserving vacuum E1 rates in s^-1. Use reduced mass m_e/2
-    // in the hydrogenic radial integrals (Biondini et al., App. B).
+    // Spin-conserving vacuum E1 rates in inverse seconds. Keep the
+    // tabulated hydrogenic values for the nonrelativistic model.
     auto const index = k - free;
-    auto const state = ps::channel(index, false);
-    double const mass = 2 - ps::energyDefect(state.level);
+    auto const state = ps::channel(index, model.relativisticPositronium);
+    double const mass = 2 - ps::energyDefect(state);
     auto const cascade = [&](ps::Level daughter, double probability) {
-        double const rate = properTime * probability;
+        double const rate = properTime * (state.relativistic ?
+            ps::radial::cascade(state.level, daughter) : probability);
         auto const dest = free + 2 * static_cast<std::size_t>(daughter) + index % 2;
         cache.transitions[k * cache.abundance.size() + dest] = rate;
         bin.extra += .5 * rate;
-        double const gap = ps::energyDefect(daughter) - ps::energyDefect(state.level);
+        double const gap = ps::energyDefect({daughter, state.relativistic}) - ps::energyDefect(state);
         photon(gap * (1 - gap / (2 * mass)), .5 * rate);
     };
     switch (state.level) {
@@ -293,7 +294,13 @@ inline void boundStates(auto& cache, PairModel const& model, std::size_t k, doub
     default: break;
     }
     int const n = ps::principal(state.level);
-    double const scaleS = properTime / (n * n * n);
+    // Ground-state lifetimes are measured. Only the relative S-state
+    // contact probability changes when the bound spectrum is resolved.
+    double scaleS = properTime / (n * n * n);
+    if (state.relativistic && n > 1) {
+        scaleS *= ps::projection::contactFactor(state.level) /
+            ps::projection::contactFactor(ps::Level::ground);
+    }
     if (index % 2 == 0) {
         photon(.5 * mass, scaleS / ps::paraSeconds);
     } else {
@@ -470,8 +477,8 @@ inline void photoionize(auto& cache, auto const& bands, auto& work, std::span<Ra
                 if (model.gammas.empty()) {
                     add(0, 1.);
                 } else if (model.leptonTransport) {
-                    double const mass = 2 - ps::energyDefect(level.level);
-                    double const q2 = .5 * mass * (d * x - ps::ionizationEdge(level.level));
+                    double const mass = 2 - ps::energyDefect(level);
+                    double const q2 = .5 * mass * (d * x - ps::ionizationEdge(level));
                     double const q = std::sqrt(q2), root = std::sqrt(1 + q2);
                     Vector h;
                     for (int t = 0; t < 3; ++t) {

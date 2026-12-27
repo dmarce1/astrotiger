@@ -2,6 +2,7 @@
 // stages are reconstructed in memory.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -35,12 +36,29 @@
 
 namespace amr {
 
+// Visit consecutive global particle IDs. A reader stages the incoming blocks
+// until the enclosing gas and particle restart has succeeded.
+struct ParticleStream {
+    virtual ~ParticleStream() = default;
+    virtual std::size_t count() const = 0;
+    virtual void beginRead(std::size_t count) = 0;
+    virtual void load(std::size_t first, std::span<dark_matter::Particle const> block) = 0;
+    virtual void fetch(std::size_t first, std::span<dark_matter::Particle> block) = 0;
+
+    std::size_t blockSize() const {
+        auto const n = count();
+        return std::min<std::size_t>(8192, n / 2 + n % 2);
+    }
+};
+
 struct GravityCheckpoint {
     double length;
     double constant;
     // A non-null vector selects a joint checkpoint, even when empty before a read.
     std::vector<dark_matter::Particle> *particles = nullptr;
     gravity::Method method = gravity::Method::multigrid;
+    // A stream selects the same joint format and takes precedence over the vector.
+    ParticleStream *stream = nullptr;
 };
 
 namespace detail {
@@ -58,10 +76,13 @@ namespace detail {
 
 }    // namespace detail
 
+// A stationary mesh can store physical densities on a non-unit box.
 template <typename Hierarchy>
-void output(
-    Hierarchy const& mesh, std::string const& base, int cycle, double time, bool restart = false) {
+void output(Hierarchy const &mesh, std::string const &base, int cycle, double time,
+    bool restart = false, double boxLength = 1) {
     constexpr int D = Hierarchy::dimensions;
+    if (!(boxLength > 0 && std::isfinite(boxLength)))
+        throw std::invalid_argument("Invalid AMR snapshot box length");
     auto const filename = base + "." + std::to_string(cycle) + ".silo";
     output_detail::PendingOutput pending(filename + ".tmp");
     // As for single-block Silo, reserve the path before passing it to DBCreate.
@@ -135,7 +156,8 @@ void output(
         check(DBMkDir(file.get(), path.c_str()));
         check(DBSetDir(file.get(), path.c_str()));
         auto const& region = mesh.region(p);
-        double const h = 1.0 / (mesh.baseWidth() * refinementPower(region.level));
+        int const width = mesh.baseWidth() * refinementPower(region.level);
+        double const h = 1.0 / width;
         std::array<int, D> cells, nodes;
         std::array<void const*, D> coordinates;
         for (int d = 0; d < D; ++d) {
@@ -156,7 +178,7 @@ void output(
                 }
                 auto const physical = frame->toInertialPosition(point);
                 for (int d = 0; d < D; ++d) {
-                    axis[d][index] = physical[d];
+                    axis[d][index] = boxLength * physical[d];
                 }
                 ++index;
             });
@@ -164,8 +186,11 @@ void output(
             for (int d = 0; d < D; ++d) {
                 axis[d].resize(nodes[d]);
                 for (int i = 0; i < nodes[d]; ++i) {
-                    double const q = (region.box.lowerBound(d) + i) * h;
-                    axis[d][i] = a == 1 ? q : 0.5 + a * (q - 0.5);
+                    auto const j = region.box.lowerBound(d) + i;
+                    // Use the same fraction on both sides of a coarse/fine
+                    // seam and hit the physical outer edge exactly.
+                    double const q = boxLength == 1 ? j * h : double(j) / width;
+                    axis[d][i] = boxLength * (a == 1 ? q : 0.5 + a * (q - 0.5));
                 }
             }
         }
@@ -263,6 +288,42 @@ void output(
 
 namespace detail {
 
+    template <bool writing>
+    void streamParticles(H5::H5File &file, std::string const &path, double length,
+        ParticleStream &stream) {
+        std::size_t count = 0;
+        if constexpr (writing) {
+            count = stream.count();
+        }
+        auto data = dark_matter::detail::particleDataset<writing>(file, path, count);
+        if constexpr (!writing) {
+            stream.beginRead(count);
+            if (stream.count() != count) {
+                throw std::runtime_error("Inconsistent AMR particle count in " + path);
+            }
+        }
+        auto space = data.getSpace();
+        auto const &type = H5::PredType::NATIVE_DOUBLE;
+        std::vector<dark_matter::Particle> buffer(stream.blockSize());
+        for (std::size_t first = 0; first < count; ) {
+            auto const block = std::span(buffer).first(std::min(buffer.size(), count - first));
+            hsize_t const rows[]{block.size(), 7}, offset[]{first, 0};
+            space.selectHyperslab(H5S_SELECT_SET, rows, offset);
+            H5::DataSpace const memory(2, rows);
+            if constexpr (writing) {
+                stream.fetch(first, block);
+                dark_matter::validate(block, length);
+                data.write(block.data(), type, memory, space);
+            } else {
+                data.read(block.data(), type, memory, space);
+                dark_matter::validate(block, length);
+                stream.load(first, block);
+            }
+            first += block.size();
+        }
+        data.close();
+    }
+
     template <bool writing, typename Hierarchy>
     checkpoint::Step checkpointTransfer(Hierarchy& mesh, std::string const& filename,
         checkpoint::Step step, std::optional<double> finalTime,
@@ -318,7 +379,7 @@ namespace detail {
                         gravity->constant > 0 && std::isfinite(gravity->constant)))) {
                 throw std::invalid_argument("Invalid AMR gravity configuration");
             }
-            bool const mixed = gravity && gravity->particles;
+            bool const mixed = gravity && (gravity->particles || gravity->stream);
             int const version = attribute(key,
                 gravity ? (mixed ? 8 : 6) : mhd ? 4 : scaled ? (omega.rotating() ? 7 : 5) :
                 omega.rotating() ? 3 : 2);
@@ -740,6 +801,9 @@ namespace detail {
                     }
                 }
                 finish(background, std::move(potentials));
+            } else if (gravity && gravity->stream) {
+                streamParticles<writing>(file, path, gravity->length, *gravity->stream);
+                finish();
             } else if (mixed) {
                 if constexpr (writing) {
                     dark_matter::detail::transferParticles<true>(

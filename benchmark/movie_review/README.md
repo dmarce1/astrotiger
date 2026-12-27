@@ -35,6 +35,13 @@ The page does not send feedback anywhere.
 
 ## Reviewing revisions
 
+Use **New** to see films linked to ideas and standalone films marked
+`"premiere": true` in the catalog. **Revised** shows new cuts of
+existing movies. **Originals** keeps the references available. Changing
+the filter leaves notes and exports intact. Jumping to a hidden movie
+returns to **All**. The page links to originals with supplied revision
+requests that have no corresponding cut yet.
+
 Keep the original MP4s in the input folders. A revised cut has a new ID
 and an `original` field that points to the earlier ID. Both cuts have
 independent playback, notes and decisions. For a single new cut that

@@ -65,6 +65,7 @@
     },
     {
       "id": "noh_corner",
+      "premiere": true,
       "title": "Noh shock at two reflecting walls",
       "field": "Hydrodynamics",
       "detail": "144 × 144 · Gas density",

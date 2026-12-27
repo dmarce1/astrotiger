@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <span>
 #include <stdexcept>
@@ -13,6 +14,47 @@
 #include "multigroup.hpp"
 
 namespace radiation::leptons {
+
+// One entropy solve per direction distribution, including the analytic
+// Levermore pressure for rank one. The same closure serves all spatial axes.
+template <int dimensions, int rank>
+inline auto closeShell(typename MultigroupExchange<rank>::Moments const& u) {
+    if constexpr (rank == 1) {
+        if (u[0] == 0) {
+            return 2.;
+        }
+        double const x = u[1] / u[0], y = u[2] / u[0], z = u[3] / u[0];
+        return std::sqrt(std::max(1., 4 - 3 * (x * x + y * y + z * z)));
+    } else if constexpr (rank == 2) {
+        return dimensions == 1 ? closeM2Slab(u) : closeM2(u);
+    } else if constexpr (rank == 3) {
+        return dimensions == 1 ? closeM3Slab(u) : closeM3(u);
+    } else {
+        return dimensions == 1 ? closeM4Slab(u) : closeM4(u);
+    }
+}
+
+template <int rank>
+inline auto shellFlux(typename MultigroupExchange<rank>::Moments const& u,
+    auto const& closure, int d) {
+    if constexpr (rank == 1) {
+        State flux{u[1 + d]};
+        if (u[0] > 0) {
+            double const scale = (3 / (2 + closure)) * (u[1 + d] / u[0]);
+            for (int j = 1; j < 4; ++j) {
+                flux[j] = scale * u[j];
+            }
+            flux[1 + d] += u[0] * ((closure - 1) / 3);
+        }
+        return flux;
+    } else if constexpr (rank == 2) {
+        return m2Flux(u, closure, d);
+    } else if constexpr (rank == 3) {
+        return m3Flux(u, closure, d);
+    } else {
+        return m4Flux(u, closure, d);
+    }
+}
 
 // The angular variable is the unit momentum direction. The shell speed
 // c p/gamma is already in courant, so the unit-speed radiation moment
@@ -53,30 +95,14 @@ inline void streamRank(std::span<typename MultigroupExchange<rank>::Moments cons
         // to its neighbors. Both split distributions are nonnegative.
         for (std::size_t i = 0; i < count; ++i) {
             auto const& u = initial[i];
-            auto const closure = [&] {
-                if constexpr (rank == 2) {
-                    return dimensions == 1 ? closeM2Slab(u) : closeM2(u);
-                } else if constexpr (rank == 3) {
-                    return dimensions == 1 ? closeM3Slab(u) : closeM3(u);
-                } else {
-                    return dimensions == 1 ? closeM4Slab(u) : closeM4(u);
-                }
-            }();
+            auto const closure = closeShell<dimensions, rank>(u);
             // Box::flatten uses the last coordinate as the fastest index.
             std::size_t stride = 1;
             for (int d = dimensions - 1; d >= 0; --d) {
                 auto const x = i / stride % width;
                 auto& lo = next[x ? i - stride : i + (width - 1) * stride];
                 auto& hi = next[x + 1 < width ? i + stride : i - (width - 1) * stride];
-                auto const flux = [&] {
-                    if constexpr (rank == 2) {
-                        return m2Flux(u, closure, d);
-                    } else if constexpr (rank == 3) {
-                        return m3Flux(u, closure, d);
-                    } else {
-                        return m4Flux(u, closure, d);
-                    }
-                }();
+                auto const flux = shellFlux<rank>(u, closure, d);
                 for (std::size_t f = 0; f < u.size(); ++f) {
                     lo[f] += side * (u[f] - flux[f]);
                     hi[f] += side * (u[f] + flux[f]);
