@@ -687,6 +687,38 @@ The [checkpoint](include/dark_matter_io.hpp) supplies all masses and phase
 coordinates, the cycle, physical time and signed expansion state. A restart
 rebuilds the field. `output.enabled=false` suppresses both file types.
 
+### Standalone dark matter on HPX localities
+
+Add `--amr.distributed=true` to the standalone `dark_matter` problem with
+at least two HPX localities. The distributed solver uses the second-order
+periodic multigrid stencil on a uniform mesh. Fourth-order and FMM runs
+use the local solver. The sphere and wave use the ordinary HPX build.
+For fresh distributed `2lpt` starts enable
+[`ASTROTIGER_DISTRIBUTED_2LPT`](BOLTZMANN.md#distributed-generation-with-hpxfft).
+
+```sh
+mpiexec -n 2 ./build-lpt/astrotiger --hpx:localities=2 --hpx:threads=1 \
+  --hpx:ini=hpx.parcel.mpi.enable=1 --run.problem=dark_matter --run.mode=2lpt \
+  --amr.distributed=true --grid.cellsPerAxis=32 --initial.particleCount=32768 \
+  --grid.boxLength=100 --run.finalTime=4 --checkpoint.interval=1
+```
+
+Each worker evolves its own consecutive particle IDs. For 2LPT these are
+the rows produced by its local transform slab. Cloud-in-cell queries follow
+the wrapped positions to the one or two Poisson slabs that own their cells.
+The slab owners deposit in ID order and return interpolated forces. The
+workers pass the running force and torque sums in ID order, then use the
+same correction and global timestep bounds for both kicks. Empty owners
+still join each exchange. See [PMFAST](https://arxiv.org/abs/astro-ph/0402443)
+for slab decomposition and [FastPM §2.2](https://arxiv.org/pdf/1603.00476#page=3)
+for particle IDs and mesh ownership.
+
+The console streams CSV and HDF5 in bounded batches and preserves the
+single-locality file format. Restart reads those rows in ID order and
+rebuilds gravity on the selected localities. It skips initial generation,
+including Fourier transforms, and permits a different locality count.
+Without `--amr.distributed=true`, evolution stays local.
+
 ### Dark matter with distributed AMR gas
 
 Set `--gravity.darkMatter=true` on a [periodic 3D Euler–Poisson
