@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <valarray>
 #include <vector>
 
@@ -263,6 +264,85 @@ TEST(AmrGravity, CoarseDebitUsesOnlyTheFourAdjacentFineCells) {
         EXPECT_NEAR(fine[i], original[i] - (donor ? .5 : 0.), kKickTolerance);
     });
 }
+
+TEST(AmrGravity, UnchangedTagsSkipBindingAndConsumeTheOldEndpoint) {
+#ifdef ASTROTIGER_CUDA
+    astro_cuda::ScopedMode const cpu(astro_cuda::Mode::cpu);
+#endif
+    using Mesh = amr::Hydro3D;
+    Mesh mesh(4, 1);
+    mesh.initialize([](auto x) { return stationary(1. + .1 * x[0]); });
+    amr::PeriodicGravity field(mesh, 1., .25);
+    auto const initial = mesh.totals();
+    double const binding = field.potentialEnergy();
+    auto const phi = field.potential(0, 0);
+    EXPECT_TRUE(mesh.taggedLayout(1.).empty());
+    EXPECT_FALSE(field.adapt(1.));
+    EXPECT_DOUBLE_EQ(binding, field.potentialEnergy());
+    EXPECT_DOUBLE_EQ(phi, field.potential(0, 0));
+    EXPECT_EQ(initial, mesh.totals());
+
+    amr::distributed::Endpoint endpoint;
+    auto const unexpected = [](auto &, auto &) { FAIL() << "No new field expected"; };
+    auto const adapt = [&](double threshold) {
+        return amr::distributed::adaptGravity(mesh, threshold, 1., {}, endpoint, unexpected);
+    };
+    std::move(field).takeEndpoint(endpoint);
+    ASSERT_FALSE(endpoint.phi.empty());
+    EXPECT_FALSE(adapt(1.));
+    EXPECT_TRUE(endpoint.phi.empty());
+
+    for (double threshold : {0., -1., std::numeric_limits<double>::infinity(),
+             std::numeric_limits<double>::quiet_NaN()}) {
+        amr::PeriodicGravity(mesh, 1., .25).takeEndpoint(endpoint);
+        EXPECT_THROW(adapt(threshold), std::invalid_argument);
+        EXPECT_TRUE(endpoint.phi.empty());
+    }
+    EXPECT_EQ(initial, mesh.totals());
+    Mesh fixed(4, 0);
+    fixed.initialize([](auto) { return stationary(1.); });
+    amr::PeriodicGravity uniform(fixed, 1., .25);
+    EXPECT_FALSE(uniform.adapt(0.));
+}
+
+TEST(AmrGravity, AcceptedAndRejectedTagsRespectTheOldBinding) {
+#ifdef ASTROTIGER_CUDA
+    astro_cuda::ScopedMode const cpu(astro_cuda::Mode::cpu);
+#endif
+    for (bool feasible : {true, false}) {
+        amr::Hydro3D mesh(4, 1);
+        mesh.reset({{1, amr::Region<3>(8)}});
+        mesh.initialize([=](auto x) {
+            // With every family near the same limiting slope there is
+            // nowhere to put the clipped moment of the coarsened solution.
+            if (feasible) return stationary(1. + .1 * x[0]);
+            double const sign = int(8 * x[0]) % 2 ? 1. : -1.;
+            return stationary(1. + sign * (1. - 1.e-6) * 2 / 3);
+        });
+        auto local = mesh;
+        amr::PeriodicGravity field(mesh, 1., .25), serial(local, 1., .25);
+        auto const energy = totalEnergy(mesh, field.potentialEnergy());
+        amr::distributed::Endpoint endpoint;
+        std::move(field).takeEndpoint(endpoint);
+        int refreshes = 0;
+        auto const update = [&](auto &next, auto &out) {
+            ++refreshes;
+            amr::PeriodicGravity(next, 1., .25).takeEndpoint(out);
+        };
+        ASSERT_EQ(amr::distributed::adaptGravity(mesh, 10., 1., {}, endpoint, update), feasible);
+        EXPECT_TRUE(endpoint.phi.empty());
+        EXPECT_EQ(refreshes, int(feasible));
+        ASSERT_EQ(serial.adapt(10.), feasible);
+        EXPECT_EQ(mesh.cells(), feasible ? 64u : 512u);
+        EXPECT_EQ(mesh.totals(), local.totals());
+        EXPECT_NEAR(totalEnergy(mesh, serial.potentialEnergy()), energy, kKickTolerance);
+        if (!feasible) {
+            EXPECT_THROW(serial.regrid({{0, amr::Region<3>(4)}}), std::domain_error);
+            EXPECT_EQ(local.cells(), 512u);
+        }
+    }
+}
+
 
 TEST(AmrGravity, RegridPreservesLocalGasAndBindingEnergyThroughMultipleLevels) {
     using Mesh = amr::Hydro3D;
