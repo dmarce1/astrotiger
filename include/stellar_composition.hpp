@@ -115,6 +115,7 @@ auto projectPlasma(auto const& sample) {
                     for (std::size_t i = 0; i < lanes; ++i) {
                         auto& element = result.elements[(q * lanes + i) * count + a.element];
                         element.charge = map.charges[a.element];
+                        element.deuterium = a.element == map.deuterium;
                         element.number += lane(values[q], i) * a.number;
                     }
                 }

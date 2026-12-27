@@ -132,11 +132,12 @@ struct Options {
         std::vector<Nucleus> sahaMixture;    // Explicit fixed composition.
         bool localSaha = false;
         bool sahaH2 = false;    // Equilibrate H2 with neutral and ionized hydrogen.
+        bool sahaDeuterium = false;    // Count H, D separately and equilibrate HD and D2.
         chemistry::Composition::Ionization sahaProjection;
         void useLocalSaha() {
             if (composition.empty())
                 throw std::invalid_argument("hydro.sahaMixture=local requires hydro.composition");
-            sahaProjection = composition.ionization();
+            sahaProjection = composition.ionization(sahaDeuterium);
             localSaha = true;
         }
         double abar = 12;
@@ -177,6 +178,9 @@ struct Options {
         bool excitedPositronium = false, photoionization = false;
         std::string excitedFractions;    // 2S and 2P, para then ortho for each.
         bool anisotropicThreePhoton = false;
+        bool higherPositronium = false, relativisticPositronium = false;
+        std::string thirdFractions;    // 3S, 3P and 3D, para then ortho.
+        bool anisotropicLeptons = false;
         double paraFraction = 0, orthoFraction = 0;    // Bound atoms per net electron.
         bool nonthermalCompton = false;
         bool inverseThreePhoton = false;
@@ -252,7 +256,7 @@ struct Options {
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;
         ar & hydro.valenciaLimiter & hydro.shockThreshold & hydro.atmosphereDensity;
         ar & hydro.atmospherePressure & hydro.atmosphereCutoff & hydro.maxMagnetization;
-        ar & hydro.composition & hydro.fixedPlasma & hydro.localSaha & hydro.sahaH2;
+        ar & hydro.composition & hydro.fixedPlasma & hydro.localSaha & hydro.sahaH2 & hydro.sahaDeuterium;
         if constexpr (requires { ar >> hydro.localSaha; }) {
             if (hydro.localSaha)
                 hydro.useLocalSaha();
@@ -296,7 +300,9 @@ struct Options {
         ar & radiation.positronium & radiation.paraFraction & radiation.orthoFraction
            & radiation.nonthermalCompton & radiation.inverseThreePhoton
            & radiation.excitedPositronium & radiation.photoionization
-           & radiation.excitedFractions & radiation.anisotropicThreePhoton;
+           & radiation.excitedFractions & radiation.anisotropicThreePhoton
+           & radiation.higherPositronium & radiation.thirdFractions
+           & radiation.relativisticPositronium & radiation.anisotropicLeptons;
         ar & radiation.threePhoton & radiation.threePhotonCutoff
            & radiation.pairGammas & radiation.pairWeights;
         ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;

@@ -138,6 +138,8 @@ static void parseSahaMixture(std::string_view text, Options::Hydro& hydro) {
                 n.mass >= n.charge && std::isfinite(n.mass))) {
             throw std::invalid_argument("Saha mixture requires 0 < X <= 1, 1 <= Z <= 30 and finite A >= Z");
         }
+        if (hydro.sahaDeuterium && n.charge == 1 && n.mass >= 2.5)
+            throw std::invalid_argument("hydro.sahaDeuterium supports only H and D for Z=1");
         hydro.sahaMixture.push_back(n);
         sum += n.fraction;
         ions += n.fraction / n.mass;
@@ -270,6 +272,8 @@ bool processOptions(int argc, char* argv[]) {
             "Helmholtz equilibrium ionization, local or comma-separated mass fraction:A:Z triples (H to Zn)")
         ("hydro.sahaH2", withDefault(opts.hydro.sahaH2),
             "solve H2 dissociation equilibrium with local or fixed hydro.sahaMixture")
+        ("hydro.sahaDeuterium", withDefault(opts.hydro.sahaDeuterium),
+            "resolve HD and D2 alongside H2 in the molecular Saha equilibrium")
         ("hydro.abar", withDefault(opts.hydro.abar), "Helmholtz mean ion mass number")
         ("hydro.zbar", withDefault(opts.hydro.zbar), "Helmholtz mean ion charge")
         ("hydro.densityUnit", po::value(&opts.hydro.densityUnit),
@@ -317,6 +321,17 @@ bool processOptions(int argc, char* argv[]) {
         ("radiation.excitedPositronium",
             po::value(&opts.radiation.excitedPositronium)->implicit_value(true),
             "resolve 2S and 2P positronium capture, cascade and annihilation")
+        ("radiation.higherPositronium",
+            po::value(&opts.radiation.higherPositronium)->implicit_value(true),
+            "include 3S, 3P and 3D positronium and E1 cascades through n=2")
+        ("radiation.thirdFractions", po::value(&opts.radiation.thirdFractions),
+            "initial 3S,3P,3D para/ortho fractions per net electron (six values)")
+        ("radiation.relativisticPositronium",
+            po::value(&opts.radiation.relativisticPositronium)->implicit_value(true),
+            "use relativistic continuum capture and inverse photoionization rates")
+        ("radiation.anisotropicLeptons",
+            po::value(&opts.radiation.anisotropicLeptons)->implicit_value(true),
+            "resolve the outgoing lepton angular distribution in three-photon absorption")
         ("radiation.excitedFractions", po::value(&opts.radiation.excitedFractions),
             "initial Ps per net electron (2S para,2S ortho,2P para,2P ortho)")
         ("radiation.photoionization", po::value(&opts.radiation.photoionization)->implicit_value(true),
@@ -501,15 +516,34 @@ bool processOptions(int argc, char* argv[]) {
         !(opts.radiation.gasTemperature > 0 && std::isfinite(opts.radiation.gasTemperature))) {
         throw std::invalid_argument("Expected positive finite --radiation.gasTemperature");
     }
-    if (opts.radiation.excitedPositronium || opts.radiation.photoionization) {
+    if (opts.radiation.higherPositronium) {
+        if (values.count("radiation.excitedPositronium") && !opts.radiation.excitedPositronium) {
+            throw std::invalid_argument("The n=3 cascade requires excited positronium");
+        }
+        opts.radiation.excitedPositronium = true;
+    }
+    if (values.count("radiation.thirdFractions") &&
+        (!opts.radiation.higherPositronium || opts.radiation.thirdFractions.empty())) {
+        throw std::invalid_argument("The n=3 populations require --radiation.higherPositronium");
+    }
+    if (opts.radiation.relativisticPositronium || opts.radiation.excitedPositronium ||
+        opts.radiation.photoionization) {
         if (values.count("radiation.positronium") && !opts.radiation.positronium) {
-            throw std::invalid_argument("Excitation and photoionization require positronium");
+            throw std::invalid_argument("Positronium processes require --radiation.positronium");
         }
         opts.radiation.positronium = true;
     }
     if (values.count("radiation.excitedFractions") &&
         (!opts.radiation.excitedPositronium || opts.radiation.excitedFractions.empty())) {
         throw std::invalid_argument("Excited populations require --radiation.excitedPositronium");
+    }
+    if (opts.radiation.anisotropicLeptons) {
+        if (opts.radiation.pairGammas.empty() ||
+            (values.count("radiation.anisotropicThreePhoton") && !opts.radiation.anisotropicThreePhoton)) {
+            throw std::invalid_argument(
+                "Directional leptons require pairGammas and anisotropicThreePhoton");
+        }
+        opts.radiation.anisotropicThreePhoton = true;
     }
     if (opts.radiation.anisotropicThreePhoton) {
         if (values.count("radiation.inverseThreePhoton") && !opts.radiation.inverseThreePhoton) {
@@ -627,6 +661,8 @@ bool processOptions(int argc, char* argv[]) {
 #endif
     }
 #endif
+    if (hydro.sahaDeuterium && !hydro.sahaH2)
+        throw std::invalid_argument("--hydro.sahaDeuterium requires --hydro.sahaH2=true");
     if (values.count("hydro.sahaMixture")) {
         if (hydro.eos != "helmholtz" || !values["hydro.abar"].defaulted() ||
             !values["hydro.zbar"].defaulted()) {

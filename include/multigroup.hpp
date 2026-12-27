@@ -25,9 +25,12 @@ struct PairModel {
     bool excitedPositronium = false;
     bool photoionization = false;
     bool anisotropicThreePhoton = false;
+    bool higherPositronium = false;
+    bool relativisticPositronium = false;
+    bool anisotropicLeptons = false;
 
     std::size_t boundBins() const {
-        return excitedPositronium ? 6 : positronium ? 2 : 0;
+        return higherPositronium ? 12 : excitedPositronium ? 6 : positronium ? 2 : 0;
     }
 
     std::size_t freeBins() const {
@@ -120,6 +123,7 @@ public:
     // For positronium append the para and ortho abundances after all
     // free bins (one free abundance for thermal pairs). For excited Ps
     // append four more in the order 2S para, 2S ortho, 2P para, 2P ortho.
+    // For higher Ps append six more in 3S, 3P, 3D order, para then ortho.
     // The stage overload replaces these values with the corresponding rates.
     int solve(std::span<Moments> state, Gas& gas, double rho, double mu, double gamma, double dt,
         double ratio, bool slab, std::span<double> bins) {
