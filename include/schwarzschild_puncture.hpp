@@ -22,13 +22,15 @@ struct Diagnostics {
 struct Result {
     Diagnostics initial, final;
     std::size_t limitedElements{}, nodes{}, steps{};
-    double time{};
+    double time{}, maxDisplacement{}; // peak distance of the grid origin from its initial location
 };
 
 // P3 DG on the outer elements and seven WENO points per dimension
-// on the inner elements. The puncture lies between subcell centers.
+// on the inner elements. A translating grid keeps the puncture between
+// subcell centers. A nonzero thetaDipole seeds an optional antisymmetric
+// constraint perturbation Theta = thetaDipole * x * exp(-r^2) at t=0.
 Result evolve(int cells, double finalTime, double length = 12., double cfl = 0.25,
-    std::ostream *history = nullptr, int interval = 0);
+    std::ostream *history = nullptr, int interval = 0, double thetaDipole = 0);
 
 } // namespace fo_ccz4::puncture
 

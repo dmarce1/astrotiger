@@ -202,6 +202,36 @@ struct Mesh {
     }
 };
 
+// A translating grid follows the puncture, dX/dt = -beta(X).
+// Keep the fields in the inertial basis. Translation adds grid velocity
+// to each advective coefficient, including those in the live gauge.
+// See Scheel et al. (gr-qc/0607056) and arXiv:1209.4085, Sec. II.
+Position gridVelocity(Mesh const &mesh, Fields const &in) {
+    Position v{};
+    // Symmetric interpolation between the eight innermost subcell centers.
+    // Neither the singular point nor its logarithmic fields are sampled.
+    for (int octant = 0; octant < 8; ++octant) {
+        Index cell{}, node{};
+        for (int d = 0; d < 3; ++d) {
+            bool const high = (octant >> d) & 1;
+            cell[d] = mesh.cells / 2 - (high ? 0 : 1);
+            node[d] = high ? 0 : fd - 1;
+        }
+        auto const &e = mesh.elements[offset(cell, strides(mesh.cells))];
+        auto const &u = in[e.base + offset(node, strides(fd))];
+        for (int d = 0; d < 3; ++d) {
+            v[d] -= 0.125 * u[beta + d];
+        }
+    }
+    return v;
+}
+
+void translate(State &u, Position const &velocity) {
+    for (int d = 0; d < 3; ++d) {
+        u[beta + d] += velocity[d];
+    }
+}
+
 // Like neighbors share tangential indices. A mixed face is already
 // interpolated into the receiving element's tangential order.
 template <int N>
@@ -265,7 +295,8 @@ void limited(State const *u, Index const &i, Faces const &faces, double invH,
 }
 
 void smooth(State const *u, Index const &i, Faces const &faces, double invH,
-    Gradient &du, State *penalty, Parameters const &p, State const &physical, Wormhole const &background) {
+    Gradient &du, State *penalty, Parameters const &p, State const &physical,
+    Wormhole const &background, Position const &velocity) {
     for (int d = 0; d < 3; ++d) {
         int const q = i[d];
         auto const &row = dg_detail::coefficients<double, Spatial::strong>[q];
@@ -288,6 +319,7 @@ void smooth(State const *u, Index const &i, Faces const &faces, double invH,
         bool const high = q == dg - 1;
         State other = faces[d][high].data ? across<dg>(faces, i, d, high ? dg : -1) : minkowski();
         background.restore(other);
+        translate(other, velocity);
         auto const jump = fluctuations(high ? physical : other, high ? other : physical, d, p,
             Viscosity::rusanov);
         double const scale = 2 * invH / Space::weights[q];
@@ -319,7 +351,7 @@ void dampReduction(State const &u, Gradient const &du, State &penalty) {
 }
 
 template <bool Evolving, class F>
-void spatial(Mesh &mesh, Fields const &in, Parameters const &p, F const &visit) {
+void spatial(Mesh &mesh, Fields const &in, Parameters const &p, Position const &velocity, F const &visit) {
     double const invH = 1 / mesh.h;
     for (auto const &e : mesh.elements) {
         auto const faces = mesh.neighbors(e, in);
@@ -331,11 +363,12 @@ void spatial(Mesh &mesh, Fields const &in, Parameters const &p, F const &visit) 
             Wormhole const background(mesh.position(e, i));
             if constexpr (Evolving) {
                 background.restore(physical);
+                translate(physical, velocity);
             }
             if (e.n == fd) {
                 limited(u, i, faces, invH, du, Evolving ? &penalty : nullptr, p, physical);
             } else {
-                smooth(u, i, faces, invH, du, Evolving ? &penalty : nullptr, p, physical, background);
+                smooth(u, i, faces, invH, du, Evolving ? &penalty : nullptr, p, physical, background, velocity);
             }
             if constexpr (Evolving) {
                 dampReduction(*u, du, penalty);
@@ -354,7 +387,7 @@ Diagnostics measure(Mesh &mesh, Fields const &in, Parameters const &p) {
     Diagnostics a{};
     a.minLapse = a.minPhi = std::numeric_limits<double>::infinity();
     double volume = 0;
-    spatial<false>(mesh, in, p, [&](Element const &e, Index const &i, std::size_t,
+    spatial<false>(mesh, in, p, {}, [&](Element const &e, Index const &i, std::size_t,
                                   Gradient const &du, State const &, State const &u) {
         if (!std::all_of(u.begin(), u.end(), [](double f) { return std::isfinite(f); })) {
             throw std::domain_error("Nonfinite FO-CCZ4 puncture state");
@@ -404,7 +437,7 @@ void record(std::ostream &out, Result const &r) {
 } // namespace
 
 Result evolve(int cells, double finalTime, double length, double cfl, std::ostream *history,
-    int interval) {
+    int interval, double thetaDipole) {
     if (cells < 4 || cells % 4 != 0 || cells > std::numeric_limits<int>::max() / cells / cells) {
         throw std::invalid_argument("Puncture grid.cellsPerAxis must be a positive multiple of four"
                                     " with a representable element count");
@@ -412,7 +445,8 @@ Result evolve(int cells, double finalTime, double length, double cfl, std::ostre
     if (!(length > 1 && std::isfinite(length))) {
         throw std::invalid_argument("Puncture box must enclose the initial throat (grid.boxLength > 1)");
     }
-    if (!(finalTime > 0 && std::isfinite(finalTime)) || !(cfl > 0 && cfl <= 1) || interval < 0) {
+    if (!(finalTime > 0 && std::isfinite(finalTime)) || !(cfl > 0 && cfl <= 1) || interval < 0
+        || !std::isfinite(thetaDipole)) {
         throw std::invalid_argument("Invalid Schwarzschild puncture time, interval or CFL");
     }
     Mesh mesh(cells, length);
@@ -433,7 +467,14 @@ Result evolve(int cells, double finalTime, double length, double cfl, std::ostre
         fastest = std::max(fastest, speed);
     };
     for (auto const &e : mesh.elements) {
-        eachNode(e, [&](Index const &i, std::size_t at) { limitStep(e, i, u[at]); });
+        eachNode(e, [&](Index const &i, std::size_t at) {
+            if (thetaDipole != 0) {
+                auto const x = mesh.position(e, i);
+                double const r2 = square(x[0]) + square(x[1]) + square(x[2]);
+                u[at][theta] = thetaDipole * x[0] * std::exp(-r2);
+            }
+            limitStep(e, i, u[at]);
+        });
     }
     auto diagnostics = [&] {
         // Reuse the idle first-stage workspace. Diagnose the actual fields
@@ -455,7 +496,14 @@ Result evolve(int cells, double finalTime, double length, double cfl, std::ostre
             << "step,t,min_lapse,min_phi,max_shift,max_abs_K,max_abs_theta,hamiltonian_rms,momentum_rms,reduction_rms\n";
         record(*history, result);
     }
+    Position origin{};
     while (result.time < finalTime) {
+        auto const v1 = gridVelocity(mesh, u);
+        // The sum of absolute speeds bounds both translated wave speeds
+        // and the transport of the eleven local fields.
+        for (double component : v1) {
+            fastest += std::abs(component);
+        }
         double const dt = std::min({cfl * mesh.h / (fd * fastest), cfl / reductionRate,
             finalTime - result.time});
         if (!(result.time + dt > result.time)) {
@@ -464,8 +512,8 @@ Result evolve(int cells, double finalTime, double length, double cfl, std::ostre
         fastest = 0;
         // SSPRK(3,3). Freeze the input to each stage while taking spatial
         // derivatives. The last stage can overwrite the original point by point.
-        auto stage = [&](Fields const &in, Fields &out, double weight) {
-            spatial<true>(mesh, in, p, [&](Element const &e, Index const &i, std::size_t at,
+        auto stage = [&](Fields const &in, Fields &out, double weight, Position const &velocity) {
+            spatial<true>(mesh, in, p, velocity, [&](Element const &e, Index const &i, std::size_t at,
                                         Gradient const &du, State const &penalty, State const &physical) {
                 auto const rate = rhs(physical, du, p);
                 auto &v = out[at];
@@ -479,9 +527,21 @@ Result evolve(int cells, double finalTime, double length, double cfl, std::ostre
                 }
             });
         };
-        stage(u, y, 1);
-        stage(y, z, 0.25);
-        stage(z, u, 2. / 3);
+        stage(u, y, 1, v1);
+        auto const v2 = gridVelocity(mesh, y);
+        stage(y, z, 0.25, v2);
+        auto const v3 = gridVelocity(mesh, z);
+        stage(z, u, 2. / 3, v3);
+        // Integrate the inertial position with the same SSPRK3 weights.
+        double r2 = 0;
+        for (int d = 0; d < 3; ++d) {
+            origin[d] = std::fma(dt / 6, v1[d] + v2[d] + 4 * v3[d], origin[d]);
+            r2 = std::fma(origin[d], origin[d], r2);
+        }
+        if (!std::isfinite(r2)) {
+            throw std::runtime_error("Invalid Schwarzschild puncture position");
+        }
+        result.maxDisplacement = std::max(result.maxDisplacement, std::sqrt(r2));
         result.time += dt;
         ++result.steps;
         if (result.time >= finalTime || (history && interval > 0 && result.steps % interval == 0)) {

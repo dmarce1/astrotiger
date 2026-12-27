@@ -19,9 +19,9 @@ void runSchwarzschildPuncture(Run const &run) {
     auto const &a = r.final;
     std::printf("schwarzschild_puncture steps=%zu t=%.12g mass=1 spin=0 limited_elements=%zu"
                 " nodes=%zu min_lapse=%.12g min_phi=%.12g max_shift=%.12g max_abs_K=%.12g"
-                " max_abs_theta=%.12g hamiltonian_rms=%.12g momentum_rms=%.12g reduction_rms=%.12g\n",
+                " max_abs_theta=%.12g hamiltonian_rms=%.12g momentum_rms=%.12g reduction_rms=%.12g max_displacement=%.12g\n",
         r.steps, r.time, r.limitedElements, r.nodes, a.minLapse, a.minPhi, a.maxShift,
-        a.maxK, a.maxTheta, a.hamiltonian, a.momentum, a.reduction);
+        a.maxK, a.maxTheta, a.hamiltonian, a.momentum, a.reduction, r.maxDisplacement);
 }
 
 } // namespace problems

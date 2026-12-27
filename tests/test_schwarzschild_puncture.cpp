@@ -157,6 +157,19 @@ TEST(Puncture, MixedMeshEvolvesWithoutExcision) {
     EXPECT_EQ(lines, r.steps + 2);
 }
 
+TEST(Puncture, GridTracksAnAsymmetricShiftWithoutImposingReflections) {
+    auto const centered = evolve(4, 0.5);
+    auto const perturbed = evolve(4, 0.5, 12., 0.25, nullptr, 0, 1.e-5);
+    EXPECT_LT(centered.maxDisplacement, 1.e-13);
+    EXPECT_GT(perturbed.initial.maxTheta, 1.e-6);
+    EXPECT_GT(perturbed.maxDisplacement, 1.e-10);
+    EXPECT_LT(perturbed.maxDisplacement, 1.e-4);
+    EXPECT_NEAR(perturbed.final.hamiltonian, centered.final.hamiltonian, 1.e-7);
+    EXPECT_THROW(evolve(4, 0.1, 12., 0.25, nullptr, 0,
+                     std::numeric_limits<double>::quiet_NaN()),
+        std::invalid_argument);
+}
+
 TEST(Puncture, InitialCurvatureRateAcrossTheMixedMesh) {
     // Initially K_t = -Delta_gamma(alpha) = -1/(2 r^4 psi^8).
     // Of the sampled radii on this mesh the innermost shell is closest

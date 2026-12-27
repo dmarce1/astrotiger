@@ -3126,17 +3126,29 @@ This short 3D vacuum test starts from a centered, unboosted hole, with
 $G=c=M=1$, $\psi=1+1/(2r)$, $\gamma_{ij}=\psi^4\delta_{ij}$,
 $K_{ij}=0$, zero shift and driver, and $\alpha=\phi=\psi^{-2}$.
 See [Baumgarte et al., Eqs. 37–38](https://arxiv.org/pdf/1211.6632#page=10).
-The puncture stays at the origin by symmetry. The fields evolve under
+The fields evolve under
 advective 1+log slicing and the live Gamma-driver with $f=3/4$,
 $\eta=0$, $K_0=0$, $\kappa=(0.1,0,0.5)$, $\mu=0.2$ and $e=1$.
 There is no inner boundary or lapse floor.
+
+At every SSPRK3 stage a translating grid follows the puncture with
+$\dot X^i=-\beta^i(X)$, interpolating the shift from the eight nearest
+subcell centers. The evolved fields retain their inertial components.
+Advection and numerical wave speeds use $\beta^i+\dot X^i$. The grid
+origin, the analytic profile and the diagnostic mask move together.
+The run reports the largest displacement of the origin as
+`max_displacement`. No reflection symmetry is imposed. See
+[Scheel et al., §II](https://arxiv.org/pdf/gr-qc/0607056#page=3) for
+the two coordinate frames and
+[Gold and Brügmann, §II.A](https://arxiv.org/pdf/1209.4085#page=3)
+for the puncture velocity.
 
 The default box is $[-6,6]^3$, with four elements per axis and a final
 time of $0.25M$. Set `--grid.boxLength` above $1M$ to enclose the throat
 and `--grid.cellsPerAxis` to a multiple of four so the origin
 is always an element corner. The outer DG elements use four Lobatto
 points per axis (P3) with path-conservative Rusanov fluctuations and
-fixed initial exterior traces. As in
+fixed initial exterior traces in grid coordinates. As in
 [Dumbser et al., §IV.E](https://arxiv.org/pdf/1707.09910#page=20), the
 inner half of each axis defines a permanently limited cube. Each of its
 elements stores seven **point-centered finite-difference subcells** per
@@ -3171,6 +3183,8 @@ $P_i-\partial_i\log\phi$. The diagnostic operator differentiates
 the full physical fields independently, using the bounded products
 $\alpha A_i$ and $\phi P_i$ on subcells. The mask only affects diagnostics.
 It stays at the initial throat radius and does not track the horizon.
+The CLI stages the history in `schwarzschild_puncture.csv.tmp` and
+replaces the previous CSV only after a successful run.
 
 For a long stability check, use separate output directories for
 `--grid.cellsPerAxis=4` and `--grid.cellsPerAxis=8` with
@@ -3178,6 +3192,10 @@ For a long stability check, use separate output directories for
 Compare residuals at the same physical times. The outer boundary is only
 $6M$ away along each axis. Incoming boundary errors and the different
 sampling of the throat mask can affect refinement ratios.
+In a full-domain run at CFL 0.25 both grids reached $100M$. The final
+Hamiltonian RMS grew from 0.00669 to 0.01085 under refinement, and the
+momentum RMS from 0.00774 to 0.01323. These grids demonstrate stability
+through $100M$ without establishing constraint convergence.
 
 ## Valencia GRHD coupled to FO-CCZ4
 
