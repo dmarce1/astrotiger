@@ -2,6 +2,7 @@
 // resident and reflects the face stencil instead of evolving ghost cells.
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <utility>
 
@@ -896,50 +897,77 @@ bool evolve(RadiationGrid grid, void const *input, void *output, int steps,
 
 }    // namespace
 
+template <int D>
+struct M1Cache<D>::Storage {
+    int device, count;
+    hydro::Basis<D> snapshot;
+    Buffer<hydro::Basis<D>> table;
+    Buffer<RadiationModes<D>> input, output;
+    Buffer<double> factors;
+    Buffer<int> failed;
+
+    Storage(int ordinal, int cells, hydro::Basis<D> const &basis)
+      : device(ordinal), count(cells), input(cells), factors(cells), failed(1) {
+        table.upload(&basis, 1);
+        std::memcpy(&snapshot, &basis, sizeof(basis));
+    }
+};
+
 // A split transport call may have a host-owned source term. Send its
 // scale factors back only if at least one cell actually changed. A null
 // derivative selects the standalone realizability pass.
 template <int D>
-bool radiationDerivative(hydro::Basis<D> const &basis, RadiationModes<D> const *cells,
+bool M1Cache<D>::run(hydro::Basis<D> const &basis, RadiationModes<D> const *cells,
     RadiationModes<D> *derivative, std::unique_ptr<double[]> &corrections, int width,
     int count, double scale, double depth) {
-    using Cell = RadiationModes<D>;
-    Buffer<hydro::Basis<D>> table;
-    Buffer<Cell> input, output(derivative ? count : 0);
-    Buffer<double> factors(count);
-    Buffer<int> failed(1);
-    table.upload(&basis, 1);
-    input.upload(cells, count);
-    check(cudaMemset(failed.data(), 0, sizeof(int)), "CUDA M1 limiter reset");
-    limitM1<D><<<count, D == 3 ? 64 : 32>>>(table.data(), input.data(),
-        derivative ? input.data() : nullptr, factors.data(), failed.data(), 0.);
+    if (width <= 0 || count <= 0 || count % width != 0 ||
+        std::size_t(count / width) != std::size_t(width) * (D == 2 ? 1 : width))
+        return false;
+    // Retain one exact-size set per solver. Release before replacing, and
+    // discard on any CUDA exception or rejected step. Basis addresses may
+    // be reused by the caller, so compare the actual table bytes.
+    auto work = std::move(storage_);
+    int const device = deviceIndex();
+    if (!work || work->device != device || work->count != count ||
+        std::memcmp(&work->snapshot, &basis, sizeof(basis)) != 0) {
+        work.reset();
+        work = std::make_shared<Storage>(device, count, basis);
+    }
+    if (derivative)
+        work->output.reserve(count);
+    work->input.upload(cells, count);
+    check(cudaMemset(work->failed.data(), 0, sizeof(int)), "CUDA M1 limiter reset");
+    auto *input = work->input.data();
+    limitM1<D><<<count, D == 3 ? 64 : 32>>>(work->table.data(), input,
+        derivative ? input : nullptr, work->factors.data(), work->failed.data(), 0.);
     check(cudaGetLastError(), "CUDA M1 limiter");
     if (derivative) {
         double const invTau = 1 / fmax(1., depth);
-        dgM1<D><<<count, D == 3 ? 64 : 32>>>(table.data(), input.data(), output.data(), width,
-            scale, invTau * invTau, failed.data());
+        dgM1<D><<<count, D == 3 ? 64 : 32>>>(work->table.data(), input, work->output.data(),
+            width, scale, invTau * invTau, work->failed.data());
         check(cudaGetLastError(), "CUDA M1 DG derivative");
     }
     int status;
-    failed.download(&status, 1);
+    work->failed.download(&status, 1);
     if (status & 1)
         return false;
     if (status & 2) {
         corrections.reset(new double[count]);
-        factors.download(corrections.get(), count);
+        work->factors.download(corrections.get(), count);
     } else {
         corrections.reset();
     }
     if (derivative) {
-        output.download(derivative, count);
+        work->output.download(derivative, count);
         ++completedSteps;
     }
+    storage_ = std::move(work);
     return true;
 }
 
-template bool radiationDerivative<2>(hydro::Basis<2> const &, RadiationModes<2> const *,
+template bool M1Cache<2>::run(hydro::Basis<2> const &, RadiationModes<2> const *,
     RadiationModes<2> *, std::unique_ptr<double[]> &, int, int, double, double);
-template bool radiationDerivative<3>(hydro::Basis<3> const &, RadiationModes<3> const *,
+template bool M1Cache<3>::run(hydro::Basis<3> const &, RadiationModes<3> const *,
     RadiationModes<3> *, std::unique_ptr<double[]> &, int, int, double, double);
 
 template <int D>
