@@ -832,6 +832,10 @@ if(BUILD_TESTING)
   endforeach()
   target_sources(pn_slab_tests PRIVATE src/pn_exchange.cpp src/constants.cpp)
   target_sources(pn_exchange_tests PRIVATE src/constants.cpp)
+  add_executable(implicit_ader_study benchmark/implicit_ader/study.cpp src/gaussian_pulse.cpp
+    src/pn_slab.cpp)
+  target_link_libraries(implicit_ader_study PRIVATE dg_transforms)
+  add_test(NAME Ader.ImplicitEndpoint COMMAND implicit_ader_study)
 
   problem_test(GaussianM1 --run.problem=gaussian_pulse_m1 --run.finalTime=1)
   problem_test(GaussianM2 --run.problem=gaussian_pulse_m2 --radiation.clightRsla=2
