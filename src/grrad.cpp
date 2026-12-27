@@ -265,6 +265,13 @@ Moments m0(double energy, Vec const &v) {
 }
 
 Moments m1(double energy, Vec const &flux) {
+    // Three-argument hypot may return zero when the leading component
+    // vanishes and an unordered component is skipped by the scale search.
+    for (double component : flux) {
+        if (!std::isfinite(component)) {
+            throw std::domain_error("M1 requires finite radiation flux");
+        }
+    }
     double const norm = std::hypot(flux[0], flux[1], flux[2]);
     if (!(energy >= 0 && std::isfinite(energy) && std::isfinite(norm)
             && norm <= energy * (1 + 64 * std::numeric_limits<double>::epsilon()))) {

@@ -154,7 +154,13 @@ TEST(GrRad, InvalidStates) {
     EXPECT_THROW(m1(1, {0.1, 1, 0}), std::domain_error);
     EXPECT_THROW(m0(1, {1, 0, 0}), std::domain_error);
     EXPECT_THROW(interaction({}, {{}, -1, 1, 0}), std::domain_error);
-    EXPECT_THROW(m1(1, {0, std::numeric_limits<double>::quiet_NaN(), 0}), std::domain_error);
+    for (int d = 0; d < 3; ++d) {
+        Vec invalid{};
+        invalid[d] = std::numeric_limits<double>::quiet_NaN();
+        EXPECT_THROW(m1(1, invalid), std::domain_error);
+        invalid[d] = std::numeric_limits<double>::infinity();
+        EXPECT_THROW(m1(1, invalid), std::domain_error);
+    }
     EXPECT_EQ(m1(0, {}).pressure, Mat{});
 }
 

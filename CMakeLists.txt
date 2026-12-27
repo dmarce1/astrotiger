@@ -1409,6 +1409,7 @@ if(BUILD_TESTING)
     tests/test_m4_exchange.cpp
     tests/test_m2_exchange.cpp
     tests/test_multigroup.cpp
+    tests/test_grrad_spectrum_exchange.cpp
     tests/test_pairs.cpp
     tests/test_planck.cpp
     src/multigroup.cpp
@@ -1434,7 +1435,7 @@ if(BUILD_TESTING)
     src/random.cpp
     src/constants.cpp
   )
-  target_link_libraries(astrotiger_tests PRIVATE gravity dark_matter amr_hydro HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+  target_link_libraries(astrotiger_tests PRIVATE gr_radiation gravity dark_matter amr_hydro HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   if(ASTROTIGER_BUILD_MMS)
     target_sources(astrotiger_tests PRIVATE tests/test_mms.cpp tests/test_imex.cpp)
     target_link_libraries(astrotiger_tests PRIVATE mms_problem mms_order_1)

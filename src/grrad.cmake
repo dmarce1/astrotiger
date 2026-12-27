@@ -29,12 +29,6 @@ if(BUILD_TESTING)
   target_link_libraries(grrad_tests PRIVATE gr_radiation GTest::gtest_main)
   gtest_discover_tests(grrad_tests)
 
-  add_executable(grrad_full_tests tests/test_grrad_spectrum_exchange.cpp src/multigroup.cpp src/planck.cpp
-    src/constants.cpp src/m2_closure.cpp src/m3_closure.cpp src/m3_slab.cpp
-    src/m4_closure.cpp src/m4_slab.cpp)
-  target_link_libraries(grrad_full_tests PRIVATE gr_radiation GTest::gtest_main)
-  gtest_discover_tests(grrad_full_tests)
-
   foreach(mode IN ITEMS m0 m1 m2 m3 m4 p0 p1 p3 p5 fld packet mcfld groups_m1 groups_m2 groups_m3 groups_m4 groups_p3)
     add_test(NAME GrRadRun.${mode} COMMAND grrad ${mode} 8 0.05)
     set_tests_properties(GrRadRun.${mode} PROPERTIES PASS_REGULAR_EXPRESSION "grrad mode=${mode} steps=[1-9]")

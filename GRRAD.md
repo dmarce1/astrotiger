@@ -1,6 +1,6 @@
 # General relativistic radiation
 
-Build `grrad` for a local CPU example and `grrad_tests` for the numerical checks.
+Build `grrad` for a local CPU example and `grrad_tests` for the core numerical checks. The full Compton and pair adapter tests share the existing collision objects in `astrotiger_tests`.
 The public C++ interfaces consume the same FO-CCZ4 geometry and densitized gas
 variables as Valencia. They do not require an HPX locality or own the mesh.
 All lengths, temperatures, inverse lengths and time intervals must be in a
