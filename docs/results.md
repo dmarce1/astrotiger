@@ -101,3 +101,33 @@ The tested CMake options were `-DBFP_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=61
 -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-8 -DCMAKE_BUILD_TYPE=Release`.
 NVIDIA Compute Sanitizer reported zero errors on the P400 in both
 `memcheck` and `synccheck` modes.
+
+### Queen Bee
+
+Job 1292523 completed successfully on one NVIDIA A100 80 GB PCIe (SM 8.0,
+CUDA 12.2.128, GCC 11.4). This exercises the hardware warp maximum.
+All eight widths passed the same bitwise comparisons. The
+[112 A100 timings](queenbee_cuda.csv) report nanoseconds per value.
+The table converts selected timings to **billions of values per second**.
+It measures throughput with device-resident arrays, including any cache
+reuse from repeated launches.
+
+| Width | Pack double | Unpack double | Multiply by double | Divide by double |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 99.8 | 108.1 | 104.8 | 104.7 |
+| 3 | 59.4 | 116.8 | 52.6 | 52.6 |
+| 7 | 84.3 | 119.5 | 70.5 | 70.7 |
+| 16 | 84.4 | 119.0 | 78.4 | 78.4 |
+| 32 | 83.9 | 119.8 | 78.5 | 78.6 |
+| 37 | 86.9 | 118.6 | 91.2 | 91.1 |
+| 64 | 117.6 | 119.7 | 143.6 | 143.9 |
+| 100 | 111.1 | 117.9 | 148.8 | 148.9 |
+
+The compute job compiled and ran the device code with the following commands
+after loading GCC and CUDA.
+
+```sh
+nvcc -std=c++17 -O3 -arch=sm_80 -ccbin "$(which g++)" -Iinclude tests/device.cu -o gpu
+./gpu
+./gpu --bench
+```
