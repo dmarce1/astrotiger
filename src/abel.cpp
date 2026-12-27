@@ -1,0 +1,491 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <numbers>
+#include <stdexcept>
+#include <string_view>
+
+#include "abel.hpp"
+
+namespace abel {
+namespace {
+
+    bool valid(double value) {
+        return value >= 0. && std::isfinite(value);
+    }
+
+    template <std::size_t N>
+    double fit(double x, double const (&coefficient)[N]) {
+        double y = coefficient[N - 1];
+        for (std::size_t i = N - 1; i > 0; --i) {
+            y = y * x + coefficient[i - 1];
+        }
+        return std::exp(y);
+    }
+
+}    // namespace
+
+Rates rates(double kelvin, PhotoRates const& photo) {
+    if (!(kelvin >= 1. && kelvin <= 1.e8) || !std::ranges::all_of(photo, valid)) {
+        throw std::invalid_argument(
+            "Abel rates require 1 to 1e8 K and finite nonnegative photorates");
+    }
+    double const t = kelvin * (1.380649e-16 / 1.602176634e-12);    // k_B T in eV
+    double const x = std::log(t);
+    double const u = std::log10(kelvin);
+    double const u2 = u * u;
+    double const root = std::sqrt(kelvin);
+    Rates result{{}, photo};
+    auto& k = result.collision;
+
+    // Table 1. Ionization cutoffs from section 3.1. Combine exponents in
+    // dielectronic recombination to avoid zero times infinity in cold gas.
+    k[0] = kelvin < 1000. ? 0. :
+                            fit(x,
+                                {-32.71396786, 13.536556, -5.73932875, 1.56315498, -0.2877056,
+                                    3.48255977e-2, -2.63197617e-3, 1.11954395e-4, -2.03914985e-6});
+    k[1] = fit(x,
+        {-28.6130338, -0.72411256, -2.02604473e-2, -2.38086188e-3, -3.21260521e-4, -1.42150291e-5,
+            4.98910892e-6, 5.75561414e-7, -1.85676704e-8, -3.07113524e-9});
+    k[2] = kelvin < 4000. ? 0. :
+                            fit(x,
+                                {-44.09864886, 23.91596563, -10.7532302, 3.05803875, -0.56851189,
+                                    6.79539123e-2, -5.00905610e-3, 2.06723616e-4, -3.64916141e-6});
+    k[3] = 3.925e-13 * std::pow(t, -0.6353) +
+        1.544e-9 / (t * std::sqrt(t)) * (std::exp(-40.496 / t) + 0.3 * std::exp(-48.596 / t));
+    k[4] = fit(x,
+        {-68.71040990, 43.93347633, -18.4806699, 4.70162649, -0.76924663, 8.113042e-2,
+            -5.32402063e-3, 1.97570531e-4, -3.16558106e-6});
+    k[5] = 3.36e-10 / root * std::pow(kelvin / 1000., -0.2) / (1. + std::pow(kelvin / 1.e6, 0.7));
+
+    // Table 2. Attachment uses base-ten logarithms of kelvins. The high
+    // temperature branch of radiative association uses natural logs of eV.
+    k[6] = kelvin <= 6000. ?
+        1.429e-18 * std::pow(10., u * (0.7620 + u * (0.1523 - 0.03274 * u))) :
+        3.802e-17 * std::pow(10., u2 * (0.1998 + u2 * (-0.005447 + 4.0415e-5 * u2)));
+    k[7] = t <= 0.1 ? 1.428e-9 :
+                      fit(x,
+                          {-20.06913897, 0.22898, 3.5998377e-2, -4.55512e-3, -3.10511544e-4,
+                              1.0732940e-4, -8.36671960e-6, 2.23830623e-7});
+    double const y = std::log(0.20651 * t);
+    k[8] = t < 0.577 ? 3.833e-16 * std::pow(t, 1.8) : 5.81e-16 * std::exp(-0.2891 * y * y);
+    k[9] = 6.4e-10;
+
+    // Table 3. Use the Dove-Mandy denominator in k13 as in Grackle case 0.
+    k[10] = fit(x,
+        {-24.24914687, 3.40082444, -3.89800396, 2.04558782, -0.541618285, 8.41077503e-2,
+            -7.87902615e-3, 4.13839842e-4, -9.36345888e-6});
+    k[11] = 5.6e-11 * root * std::exp(-102124. / kelvin);
+    k[12] =
+        1.067e-10 * std::pow(t, 2.012) * std::exp(-4.463 / t) / std::pow(1. + 0.2472 * t, 3.512);
+    k[13] = fit(x,
+        {-18.01849334, 2.3608522, -0.28274430, 1.62331664e-2, -3.36501203e-2, 1.17832978e-2,
+            -1.65619470e-3, 1.06827520e-4, -2.63128581e-6});
+    k[14] = t <= 0.1 ?
+        2.5634e-9 * std::pow(t, 1.78186) :
+        fit(x,
+            {-20.37260896, 1.13944933, -0.14210135, 8.4644554e-3, -1.4327641e-3, 2.0122503e-4,
+                8.6639632e-5, -2.5850097e-5, 2.4555012e-6, -8.0683825e-8});
+    k[15] = 7.e-7 / root;
+    k[16] = t < 1.719 ? 2.291e-10 * std::pow(t, -0.4) :
+                        8.4258e-10 * std::pow(t, -1.4) * std::exp(-1.301 / t);
+    k[17] = kelvin < 617. ? 1.e-8 : 1.32e-6 * std::pow(kelvin, -0.76);
+    k[18] = 5.e-6 / root;
+    return result;
+}
+
+namespace {
+
+    // Hydrogenic ground state, with the finite limit at threshold.
+    double hydrogenic(double ratio, double atThreshold) {
+        if (ratio <= 1.) {
+            return ratio == 1. ? atThreshold : 0.;
+        }
+        double const eps = std::sqrt(ratio - 1.);
+        double const r2 = 1. / (ratio * ratio);
+        return atThreshold * r2 * r2 * std::exp(4. - 4. * std::atan(eps) / eps) /
+            -std::expm1(-2. * std::numbers::pi / eps);
+    }
+
+    // Equations (8)-(12). Each band is restricted to the tabulated interval.
+    double directDissociation(double e, double orthoParaRatio) {
+        double para = 0., ortho = 0.;
+        if (e >= 14.675 && e < 17.7) {
+            para = std::pow(10., 13.5311 - 0.9182618 * e);
+            if (e < 16.820) {
+                para += std::pow(10., 15.1289 - 1.05139 * e);
+            } else if (e < 17.6) {
+                para += std::pow(10., -31.41 + e * e * e * (1.8042e-2 - 4.2339e-5 * e * e));
+            }
+        }
+        if (e >= 14.159 && e < 17.2) {
+            ortho = std::pow(10., 12.87367 - 0.85088597 * e) +
+                std::pow(10., e < 15.302 ? 12.0218406 - 0.819429 * e : 16.04644 - 1.082438 * e);
+        }
+        double const fraction = 1. / (1. + orthoParaRatio);
+        return 1.e-18 * (fraction * para + (1. - fraction) * ortho);
+    }
+
+}    // namespace
+
+PhotoRates photoRates(
+    std::span<PhotonBin const> bins, double lymanWernerFlux, double orthoParaRatio) {
+    if (!valid(lymanWernerFlux) || !valid(orthoParaRatio)) {
+        throw std::invalid_argument("Invalid Lyman-Werner flux or ortho/para ratio");
+    }
+    PhotoRates k{};
+    k[7] = 1.1e8 * lymanWernerFlux;
+    for (auto const [e, flux] : bins) {
+        if (!(e > 0.) || !std::isfinite(e) || !valid(flux)) {
+            throw std::invalid_argument("Invalid Abel photon bin");
+        }
+        k[0] += flux * hydrogenic(e / 13.6, 6.30e-18);
+        if (e >= 24.6) {
+            double const r = 24.6 / e;
+            k[1] += flux * 7.42e-18 * std::pow(r, 2.05) * (1.66 - 0.66 * r);
+        }
+        k[2] += flux * hydrogenic(e / 54.4, 1.575e-18);
+        if (e > 0.755) {
+            double constexpr planck = 6.62607015e-27 / 1.602176634e-12;    // eV s
+            double const a = (1. - 0.755 / e) * (planck / e);
+            k[3] += flux * (7.928e5 * a * std::sqrt(a));
+        }
+        if (e >= 15.42) {
+            double const sigma = e < 16.5 ? 6.2e-18 * e - 9.4e-17 :
+                e < 17.7                  ? 1.4e-18 * e - 1.48e-17 :
+                                            2.5e-14 * std::pow(e, -2.71);
+            k[4] += flux * sigma;
+        }
+        if (e >= 2.65) {
+            // Tegmark et al. (1997), eq. (39), fit to the same Stancil data.
+            double const x = 2.762 * std::log(e / 11.05);
+            k[5] += flux * 7.401e-18 * std::pow(10., -x * x * (1. + x * (0.0302 + 0.0158 * x)));
+        }
+        if (e > 30. && e < 90.) {
+            k[6] += flux * std::pow(10., -16.926 + e * (-0.04528 + e * (2.238e-4 + e * 4.245e-7)));
+        }
+        k[8] += flux * directDissociation(e, orthoParaRatio);
+    }
+    if (!std::ranges::all_of(k, valid)) {
+        throw std::overflow_error("Abel photorate overflow");
+    }
+    return k;
+}
+
+namespace {
+
+    // Cancel spectators and combine repeated products at compile time. "count"
+    // means a missing particle (in particular, a prescribed photon field).
+    struct Reaction {
+        struct Change {
+            unsigned char species;
+            signed char amount;
+        };
+        Species a, b;
+        std::array<Change, 4> changes{};
+        unsigned char size = 0;
+
+        consteval Reaction(
+            Species first, Species second, Species p, Species q = count, Species r = count)
+          : a(first)
+          , b(second) {
+            std::array<signed char, count + 1> net{};
+            --net[a];
+            --net[b];
+            ++net[p];
+            ++net[q];
+            ++net[r];
+            for (unsigned char i = 0; i < count; ++i) {
+                if (net[i]) {
+                    changes[size++] = {i, net[i]};
+                }
+            }
+        }
+    };
+
+    // In Appendix A order. The two dissociation channels at the end share
+    // products but have different spectra and independent incident rates.
+    constexpr Reaction collisions[] = {
+        {H, electron, Hp, electron, electron},
+        {Hp, electron, H},
+        {He, electron, Hep, electron, electron},
+        {Hep, electron, He},
+        {Hep, electron, Hepp, electron, electron},
+        {Hepp, electron, Hep},
+        {H, electron, Hm},
+        {H, Hm, H2, electron},
+        {H, Hp, H2p},
+        {H2p, H, H2, Hp},
+        {H2, Hp, H2p, H},
+        {H2, electron, H, H, electron},
+        {H2, H, H, H, H},
+        {Hm, electron, H, electron, electron},
+        {Hm, H, H, H, electron},
+        {Hm, Hp, H, H},
+        {Hm, Hp, H2p, electron},
+        {H2p, electron, H, H},
+        {H2p, Hm, H2, H},
+    };
+    constexpr Reaction radiative[] = {
+        {H, count, Hp, electron},
+        {He, count, Hep, electron},
+        {Hep, count, Hepp, electron},
+        {Hm, count, H, electron},
+        {H2, count, H2p, electron},
+        {H2p, count, H, Hp},
+        {H2p, count, Hp, Hp, electron},
+        {H2, count, H, H},
+        {H2, count, H, H},
+    };
+    static_assert(std::size(collisions) == Rates{}.collision.size());
+    static_assert(std::size(radiative) == PhotoRates{}.size());
+
+    // Anninos et al. (1997), eqs. (10)-(12). Eliminate three increments,
+    // never the densities themselves, so trace populations are retained.
+    constexpr std::array independent{Hp, Hm, H2, H2p, Hep, Hepp};
+    constexpr auto rank = independent.size();
+    constexpr auto row = [] {
+        std::array<std::size_t, count> index{};
+        index.fill(rank);
+        for (std::size_t i = 0; i < rank; ++i) {
+            index[independent[i]] = i;
+        }
+        return index;
+    }();
+    using Jacobian = std::array<Densities, rank>;
+
+    void complete(Densities& d) {
+        d[H] = -d[Hp] - d[Hm] - 2. * (d[H2] + d[H2p]);
+        d[He] = -d[Hep] - d[Hepp];
+        d[electron] = d[Hp] - d[Hm] + d[H2p] + d[Hep] + 2. * d[Hepp];
+    }
+
+    // Compute f and optionally df/dn together. Differentiating the mass
+    // action product directly also works when either reactant is absent.
+    Densities evaluate(Densities const& n, Rates const& k, Jacobian* jacobian = nullptr) {
+        Densities f{};
+        auto const apply = [&](Reaction const& reaction, double rate) {
+            auto const a = reaction.a;
+            auto const b = reaction.b;
+            double const da = b == count ? rate : rate * n[b];
+            double const flux = da * n[a];
+            for (unsigned i = 0; i < reaction.size; ++i) {
+                auto const [s, amount] = reaction.changes[i];
+                f[s] += amount * flux;
+                if (jacobian && row[s] != rank) {
+                    (*jacobian)[row[s]][a] += amount * da;
+                    if (b != count) {
+                        (*jacobian)[row[s]][b] += amount * rate * n[a];
+                    }
+                }
+            }
+        };
+        for (std::size_t i = 0; i < k.collision.size(); ++i) {
+            apply(collisions[i], k.collision[i]);
+        }
+        for (std::size_t i = 0; i < k.photo.size(); ++i) {
+            if (k.photo[i] != 0.) {
+                apply(radiative[i], k.photo[i]);
+            }
+        }
+        return f;
+    }
+
+    void checkInputs(Densities const& n, Rates const& k) {
+        if (!std::ranges::all_of(n, valid) || !std::ranges::all_of(k.collision, valid) ||
+            !std::ranges::all_of(k.photo, valid)) {
+            throw std::invalid_argument("Abel densities and rates must be finite and nonnegative");
+        }
+    }
+
+    // In-place partial-pivoted LU of I - gamma h J, shared by both stages.
+    struct Stages {
+        Jacobian a{};
+        std::array<unsigned char, rank> pivot{};
+
+        bool factor(double h) {
+            double constexpr gamma = 1. + std::numbers::sqrt2 / 2.;
+            for (std::size_t i = 0; i < rank; ++i) {
+                // Chain rule for the six independent columns of df/dn.
+                auto& r = a[i];
+                double const dh = r[H], dhe = r[He], de = r[electron];
+                r[0] = r[Hp] - dh + de;
+                r[1] = r[Hm] - dh - de;
+                r[2] = r[H2] - 2. * dh;
+                r[3] = r[H2p] - 2. * dh + de;
+                r[4] = r[Hep] - dhe + de;
+                r[5] = r[Hepp] - dhe + 2. * de;
+                for (std::size_t j = 0; j < rank; ++j) {
+                    r[j] *= -gamma * h;
+                }
+                a[i][i] += 1.;
+            }
+            for (unsigned char i = 0; i < rank; ++i) {
+                auto p = i;
+                for (unsigned char j = i + 1; j < rank; ++j) {
+                    if (std::abs(a[j][i]) > std::abs(a[p][i])) {
+                        p = j;
+                    }
+                }
+                if (a[p][i] == 0. || !std::isfinite(a[p][i])) {
+                    return false;
+                }
+                pivot[i] = p;
+                if (p != i) {
+                    std::swap(a[i], a[p]);
+                }
+                for (std::size_t j = i + 1; j < rank; ++j) {
+                    a[j][i] /= a[i][i];
+                    for (std::size_t l = i + 1; l < rank; ++l) {
+                        a[j][l] -= a[j][i] * a[i][l];
+                    }
+                }
+            }
+            return true;
+        }
+
+        void solve(Densities& b) const {
+            for (std::size_t i = 0; i < rank; ++i) {
+                std::swap(b[independent[i]], b[independent[pivot[i]]]);
+            }
+            for (std::size_t i = 0; i < rank; ++i) {
+                for (std::size_t j = 0; j < i; ++j) {
+                    b[independent[i]] -= a[i][j] * b[independent[j]];
+                }
+            }
+            for (std::size_t i = rank; i-- > 0;) {
+                for (std::size_t j = i + 1; j < rank; ++j) {
+                    b[independent[i]] -= a[i][j] * b[independent[j]];
+                }
+                b[independent[i]] /= a[i][i];
+            }
+            complete(b);
+        }
+    };
+
+    // Verwer et al. (1999), eq. (3.4), with stage increments scaled by h.
+    // The first stage supplies the embedded first-order estimate.
+    double trial(Densities const& n, Rates const& k, double h, double floor, Densities& next) {
+        double constexpr reject = std::numeric_limits<double>::infinity();
+        Stages stages;
+        auto first = evaluate(n, k, &stages.a);
+        if (!stages.factor(h)) {
+            return reject;
+        }
+        for (auto i : independent) {
+            first[i] *= h;
+        }
+        stages.solve(first);
+        for (std::size_t i = 0; i < count; ++i) {
+            next[i] = n[i] + first[i];
+            if (!valid(next[i])) {
+                return reject;
+            }
+        }
+        auto second = evaluate(next, k);
+        for (auto i : independent) {
+            second[i] = h * second[i] - 2. * first[i];
+        }
+        stages.solve(second);
+        double error = 0.;
+        for (std::size_t i = 0; i < count; ++i) {
+            double const correction = 0.5 * (first[i] + second[i]);
+            next[i] += correction;
+            if (!valid(next[i])) {
+                return reject;
+            }
+            error = std::max(error, std::abs(correction) / (floor + std::max(n[i], next[i])));
+        }
+        return error;
+    }
+
+}    // namespace
+
+Densities source(Densities const& n, Rates const& k) {
+    checkInputs(n, k);
+    return evaluate(n, k);
+}
+
+Densities advance(Densities n, Rates const& k, double seconds, double tolerance) {
+    checkInputs(n, k);
+    if (!valid(seconds) || !(tolerance > 0. && tolerance < 1.)) {
+        throw std::invalid_argument("Invalid Abel time interval or tolerance");
+    }
+    double const scale = std::ranges::max(n);
+    if (seconds == 0. || scale == 0.) {
+        return n;
+    }
+    double const floor = std::max(1.e-10 * scale, std::numeric_limits<double>::min());
+    double time = 0., h = seconds;
+    for (unsigned attempt = 0; attempt < 100000 && time + h > time; ++attempt) {
+        Densities next;
+        double const error = trial(n, k, h, floor, next);
+        if (error <= tolerance) {
+            if (h >= seconds - time) {
+                return next;
+            }
+            time += h;
+            n = next;
+        }
+        double const factor =
+            error == 0. ? 5. : std::clamp(0.9 * std::sqrt(tolerance / error), 0.1, 5.);
+        h = std::min(seconds - time, h * factor);
+    }
+    throw std::runtime_error("Abel chemistry could not complete the requested interval");
+}
+
+Network::Network(chemistry::Composition const& composition) {
+    constexpr std::array<std::string_view, electron> names{
+        "H", "H+", "H-", "H2", "H2+", "He", "He+", "He++"};
+    constexpr double amu = 1.66053906892e-24;    // g, CODATA 2022
+    if (composition.size() != names.size()) {
+        throw std::invalid_argument("Abel chemistry requires eight transported species");
+    }
+    for (std::size_t s = 0; s < names.size(); ++s) {
+        auto const particle = chemistry::Particle::parse(names[s]);
+        for (unsigned char i = 0; i < names.size(); ++i) {
+            auto const slot = composition[i];
+            if (slot.size() == 1 && slot[0].particle == particle) {
+                index_[s] = i;
+                mass_[s] = amu * particle.mass();
+                break;
+            }
+        }
+        if (mass_[s] == 0.) {
+            throw std::invalid_argument(
+                "Abel chemistry requires one pure field for each H/He species");
+        }
+    }
+}
+
+Densities Network::densities(std::span<double const> species, std::size_t cell) const {
+    std::size_t const cells = species.size() / electron;
+    if (species.size() % electron != 0 || cell >= cells) {
+        throw std::invalid_argument("Invalid Abel species planes or cell");
+    }
+    Densities n{};
+    for (std::size_t s = 0; s < electron; ++s) {
+        n[s] = species[index_[s] * cells + cell] / mass_[s];
+    }
+    n[electron] = n[Hp] + n[H2p] + n[Hep] + 2. * n[Hepp] - n[Hm];
+    if (!std::ranges::all_of(n, valid)) {
+        throw std::invalid_argument("Invalid Abel density or negative free electron count");
+    }
+    return n;
+}
+
+void Network::advance(std::span<double> species, std::size_t cell, Rates const& k, double seconds,
+    double tolerance) const {
+    auto const initial = densities(species, cell);
+    auto const final = abel::advance(initial, k, seconds, tolerance);
+    std::size_t const cells = species.size() / electron;
+    for (std::size_t s = 0; s < electron; ++s) {
+        if (final[s] != initial[s]) {
+            species[index_[s] * cells + cell] = final[s] * mass_[s];
+        }
+    }
+}
+
+}    // namespace abel
