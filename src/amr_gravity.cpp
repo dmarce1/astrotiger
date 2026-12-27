@@ -13,7 +13,9 @@
 #include "amr_gravity.hpp"
 #include "amr_io.hpp"
 #include "amr_launch.hpp"
+#include "amr_lpt.hpp"
 #include "amr_regrid.hpp"
+#include "constants.hpp"
 #include "dark_matter_run.hpp"
 #include "euler_state.hpp"
 #include "hydro_problems.hpp"
@@ -27,15 +29,25 @@ namespace {
     using std::numbers::pi;
 
     struct PeriodicProblem {
-        bool slab, unstable, wave;
+        bool slab, unstable, wave, cosmology;
         double length, constant;
 
         explicit PeriodicProblem(Run const &run)
           : slab(run.name == "gravitating_slab")
           , unstable(run.name == "jeans_unstable")
           , wave(slab || unstable || run.name == "jeans_stable")
+          , cosmology(run.name == "cosmology_3d")
           , length(slab ? 6 * pi : (wave ? 3 : 1))
-          , constant(slab ? 1 / (4 * pi) : (wave ? pi * (unstable ? 2.25 : 0.25) : 1)) {}
+          , constant(slab ? 1 / (4 * pi) : (wave ? pi * (unstable ? 2.25 : 0.25) : 1)) {
+            if (cosmology) {
+                auto const &options = getOptions();
+                length = options.lptEpoch * options.grid.boxLength;
+                constant = getCodeConstants().g;
+                if (!(options.lptEpoch > 0 && length > 0 && std::isfinite(length))) {
+                    throw std::invalid_argument("Invalid 2LPT epoch or physical box length");
+                }
+            }
+        }
 
         auto initial(self_gravity::Vec x) const {
             for (double &coordinate : x) {
@@ -103,10 +115,12 @@ namespace {
             time = saved.time;
             step = saved.cycle;
         } else {
-            if (mixed) {
+            if (mixed && !problem.cosmology) {
                 particles = initialParticles(getOptions(), problem.length);
             }
-            if (problem.wave) {
+            if (problem.cosmology) {
+                particles = initialGasAndMatter(mesh, problem.length, problem.constant);
+            } else if (problem.wave) {
                 mesh.initialize([&](auto x) { return problem.initial(x); });
             } else if (run.name == "sedov_3d") {
                 mesh.initialize([&](auto const &x) { return sedov3D(x, run.width); });
@@ -278,11 +292,11 @@ void runAmrGravity(Run const &run) {
     if (getOptions().amr.distributed && getOptions().gravity.solver == gravity::Method::fmm)
         throw std::invalid_argument("Distributed AMR gravity requires multigrid");
     PeriodicProblem const problem(run);
-    if (!problem.wave && run.name != "sod_3d" && run.name != "sedov_3d") {
+    if (!problem.wave && !problem.cosmology && run.name != "sod_3d" && run.name != "sedov_3d") {
         throw std::invalid_argument("AMR self-gravity requires a periodic 3D hydro problem");
     }
     if (run.order != kHydro.order || getOptions().grid.omega.rotating() ||
-        getOptions().grid.boxLength != 1 || getOptions().hydro.eos != "ideal") {
+        (!problem.cosmology && getOptions().grid.boxLength != 1) || getOptions().hydro.eos != "ideal") {
         throw std::invalid_argument("AMR self-gravity requires stationary order-3 ideal gas hydro "
                                     "with the problem's original domain");
     }

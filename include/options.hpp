@@ -101,6 +101,7 @@ struct Options {
     } initial;
 
     cosmology::LptParameters lpt;
+    double lptEpoch = 1;    // Initial snapshot only for stationary gas + dark matter.
 
     struct Amr {
         std::string layout = "patch";
@@ -264,7 +265,7 @@ struct Options {
         auto& background = lpt.background;
         ar & background.hubble & background.omegaB & background.omegaC;
         ar & background.heliumMassFraction & background.cmbTemperature & background.nEff;
-        ar & lpt.sigma8 & lpt.spectralIndex & lpt.seed & lpt.closePack;
+        ar & lpt.sigma8 & lpt.spectralIndex & lpt.seed & lpt.closePack & lptEpoch;
         ar & amr.layout & amr.blockSize & amr.levels & amr.threshold;
         ar & amr.radiationCellsPerAxis & amr.radiationLevels & amr.radiationThreshold;
         ar & amr.regridInterval & amr.subcycle & amr.parallel & amr.distributed & amr.batchCycles;

@@ -897,6 +897,11 @@ if(BUILD_TESTING)
     set(dm_check_args --launcher "${ASTROTIGER_AMR_LAUNCHER}")
     if(ASTROTIGER_DISTRIBUTED_2LPT)
       list(APPEND dm_check_args --lpt)
+      add_test(NAME AmrDistributed.Cosmology3D COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_amr_lpt.py $<TARGET_FILE:astrotiger>
+        --launcher "${ASTROTIGER_AMR_LAUNCHER}" --compare $<TARGET_FILE:compare_patch_fields>)
+      set_tests_properties(AmrDistributed.Cosmology3D PROPERTIES PROCESSORS 2 TIMEOUT 480
+        ENVIRONMENT "APEX_DISABLE=1")
     endif()
     add_test(NAME AmrDistributed.DarkMatter COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_dark_matter_distributed.py
@@ -914,6 +919,13 @@ if(BUILD_TESTING)
     add_test(NAME Problems.DarkMatter2Lpt COMMAND ${CMAKE_COMMAND}
       -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_lpt.cmake)
     set_tests_properties(Problems.DarkMatter2Lpt PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+    problem_test(Cosmology3D --run.problem=cosmology_3d --lpt.sigma8=0
+      --initial.particleCount=128 --lpt.closePack=true --grid.cellsPerAxis=4 --run.finalTime=1e-5)
+    set_tests_properties(Problems.Cosmology3D PROPERTIES PASS_REGULAR_EXPRESSION "particles=128 particle_mass=")
+    problem_test(Cosmology3DBadMass --run.problem=cosmology_3d --initial.totalMass=1)
+    problem_test(Cosmology3DNoColdMatter --run.problem=cosmology_3d --lpt.omegaC=0)
+    set_tests_properties(Problems.Cosmology3DBadMass Problems.Cosmology3DNoColdMatter
+      PROPERTIES WILL_FAIL TRUE)
     problem_test(DarkMatter2LptBadCount --run.problem=dark_matter --run.mode=2lpt --initial.particleCount=65)
     problem_test(DarkMatter2LptBadMass --run.problem=dark_matter --run.mode=2lpt --initial.totalMass=1)
     set_tests_properties(Problems.DarkMatter2LptBadCount Problems.DarkMatter2LptBadMass PROPERTIES WILL_FAIL TRUE)

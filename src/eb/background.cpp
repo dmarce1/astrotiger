@@ -54,6 +54,15 @@ ScaleFactor BoltzmannParameters::expansion(double initial) const {
     return scale;
 }
 
+double BoltzmannParameters::baryonPressureRatio(double a) const {
+    auto const density = densities(*this);
+    eb_detail::RecombinationHistory const history(
+        {hubble, omegaB, omegaC, density.photons + density.neutrinos, heliumMassFraction, cmbTemperature},
+        {.maxScaleFactor = std::max(1.1, a)});
+    double const rho = density.critical * omegaB / (a * a * a);
+    return history.at(a).pressure / (rho * c * c);
+}
+
 double BoltzmannBackground::hubble(double a) const {
     double const matter = params.omegaB + params.omegaC;
     double const radiation = omegaGam + omegaNu;

@@ -95,7 +95,8 @@ and all Fourier work, even in builds without FFTW3.
 The [generator](include/lpt.hpp) in the `lpt` target adapts CosmicTiger's
 `src/cosmology/initialize.cpp`, `cosmictiger/cosmology/linear_power.hpp`
 and `cosmictiger/cosmology/lpt.hpp` at the revision above. This port samples
-one collisionless species on the Fourier lattice. It omits glass and gas.
+one total matter field on the Fourier lattice. The standalone solver keeps
+it collisionless. The coupled solver splits it into gas and particles.
 The serial reference uses double-precision FFTW3 with independent
 wavenumber integrations on the local HPX workers.
 
@@ -115,6 +116,39 @@ wavenumber integrations on the local HPX workers.
    f₂ ≈ 2 [Ωm / (Ωm + a³ (1 − Ωm))]^(6/11). The EB input already includes
    growth to the initial epoch. See [Jenkins §2.1](https://arxiv.org/pdf/0910.0258#page=2)
    and [Crocce, Pueblas and Scoccimarro, Appendix A](https://arxiv.org/pdf/astro-ph/0606505#page=13).
+
+## Gas and dark matter
+
+The [coupled driver](README.md#shared-2lpt-start-for-amr-gas-and-dark-matter)
+uses the single-species initialization described in the
+[Nyx guide](https://amrex-astro.github.io/Nyx/docs_html/ICs.html). Both
+components trace the same total-matter realization. For each mass element
+the particle keeps Ωc/(Ωb + Ωc) of its mass. The remaining Ωb/(Ωb + Ωc)
+and its share of the momentum are deposited with the same periodic
+cloud-in-cell weights on the base gas mesh. Omit `initial.totalMass`.
+Both fractions must be positive. Use enough samples to cover the base
+cells. Empty cells are rejected before evolution. Increasing the lattice
+resolution or reducing the gas mesh width improves coverage.
+
+The initial epoch a defaults to 0.02. The stationary Euler–Poisson solver
+uses physical positions a x and peculiar velocities p/a, with no subsequent
+Hubble expansion. Each gas contribution starts with the homogeneous RECFAST pressure
+to density ratio at a. The solver deposits its thermal and kinetic energy.
+The cell's energy in excess of bulk motion includes the velocity variance
+within the cell and sets the entropy tracer. This conserves the total
+deposited energy without a separate subgrid turbulence field. See
+[Schmidt et al.](https://arxiv.org/abs/1309.3996) for the distinction
+between resolved and unresolved kinetic energy in AMR.
+The initial DG data are cell means with zero higher modes. Conservative
+AMR refinement and the usual patch ownership and migration follow.
+The reported gas `mass` is the volume mean density. Multiply by the
+physical box volume before comparing it with the integrated particle mass.
+
+On a distributed start, hpxfft computes each locality's slab. The synchronized
+AMR driver assembles the initial particles in bounded batches and deposits
+straight into its base patches. This step retains the ordinary console-side
+AMR state. It gathers no Fourier fields. Gravity and hydro then run across
+the patch and Poisson owners.
 
 ## Distributed generation with hpxfft
 

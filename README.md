@@ -721,6 +721,33 @@ rebuilds gravity on the selected localities. It skips initial generation,
 including Fourier transforms, and permits a different locality count.
 Without `--amr.distributed=true`, evolution stays local.
 
+### Shared 2LPT start for AMR gas and dark matter
+
+Use `cosmology_3d` for a single 2LPT realization split into an ideal gas
+and collisionless particles. The problem enables both components and
+periodic self-gravity automatically. Its default octree layout distributes
+the base mesh even before refinement. Build with
+[`ASTROTIGER_DISTRIBUTED_2LPT=ON`](BOLTZMANN.md#distributed-generation-with-hpxfft)
+for a fresh start across HPX localities.
+
+```sh
+mpiexec -n 2 ./build-lpt/astrotiger --hpx:localities=2 --hpx:threads=1 \
+  --hpx:ini=hpx.parcel.mpi.enable=1 --run.problem=cosmology_3d --run.mode=2lpt \
+  --amr.distributed=true --grid.cellsPerAxis=8 --amr.layout=octree \
+  --amr.blockSize=4 --amr.levels=1 --amr.threshold=0.001 --amr.subcycle=true \
+  --grid.scale.initial=0.02 --grid.boxLength=100 --initial.particleCount=512 \
+  --lpt.sigma8=0.78 --lpt.seed=12345678901 --run.finalTime=0.0001 --checkpoint.interval=1
+```
+
+The input length is comoving in Mpc. The coupled solver holds the epoch
+fixed and evolves physical positions and peculiar velocities in a periodic
+box of side `a × grid.boxLength` (2 Mpc here). Elapsed time is in Mpc/c.
+See the [mass split and thermal initialization](BOLTZMANN.md#gas-and-dark-matter).
+For a restart, keep the box, initial scale and mesh settings, add
+`--checkpoint.restart=cosmology_3d_gravity_dm.1.chk.h5` and increase
+`--run.finalTime`. The joint checkpoint supplies both states and the AMR
+layout. The generator and thermal history are skipped.
+
 ### Dark matter with distributed AMR gas
 
 Set `--gravity.darkMatter=true` on a [periodic 3D Euler–Poisson
