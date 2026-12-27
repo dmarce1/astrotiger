@@ -3,6 +3,10 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
+if grep -q denseM2L "$root/src/gravity_fmm.cpp"; then
+    echo "This profile instruments the original solver. See profile/README.md to run it at 27c15fb." >&2
+    exit 2
+fi
 out=${1:-build/gravity_profile}
 mkdir -p "$out"
 cd "$out"

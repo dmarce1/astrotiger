@@ -1,6 +1,69 @@
 {
   "movies": [
     {
+      "id": "dusty_shell_3d_m1",
+      "title": "When light moves matter",
+      "field": "Radiation hydrodynamics",
+      "detail": "64³ · M1 radiation and gas",
+      "description": "A bright central source illuminates a dusty gas shell. As the dust scatters light, the gas gains momentum and moves outward. The simulation begins with the radiation field already present.",
+      "cue": "The view fades from radiation energy to gas density. The dashed ring marks the initial 5 parsec radius. The graph tracks the mass-weighted radius of gas above the density floor throughout the cube.",
+      "idea": "shell"
+    },
+    {
+      "id": "radiation_m4_pairs",
+      "title": "When light becomes matter",
+      "field": "Relativistic radiation",
+      "detail": "Six photon bands · M4 pair production and annihilation",
+      "description": "Energetic photons can create electron–positron pairs. The reverse reaction returns their energy to light. Here two hot slabs start with different numbers of positrons per net electron. The left slab starts at zero and the right at 0.02.",
+      "cue": "The six bands run from high photon energy at the top to low energy at the bottom. Red means a gain from that band’s initial energy at the same position, blue a loss. The two graphs use different vertical scales so you can see both changes.",
+      "idea": "pairs"
+    },
+    {
+      "id": "evrard",
+      "title": "Gravity’s rebound",
+      "field": "Self-gravity",
+      "detail": "Evrard collapse · 1,024 radial shells and a 64³ grid",
+      "description": "A cold gas cloud falls inward under its own gravity. Compression heats the gas near the center. A shock travels out through the surrounding material even while that material continues to plunge inward.",
+      "cue": "The spherical section fades from gas density to radial velocity. Look for the sharp velocity change and the rise in entropy just inside it. The curves follow the spherical solver. Gold points show independent shell averages from the 3D grid.",
+      "idea": "bounce"
+    },
+    {
+      "id": "synchronized_binary_driven",
+      "title": "First contact?",
+      "field": "Binary stars",
+      "detail": "First 0.025 orbit · Driven and unforced 64³ runs",
+      "description": "Two stars begin in a synchronized orbit. The right simulation removes angular momentum at 1% per orbit. The left uses the same starting stars with no applied torque. The comparison tests whether the imposed torque can explain the flow between them.",
+      "cue": "The images fade to density changes. The inset stays on the initial inner Lagrange point, L1. Net flow through the mint plane includes the atmosphere. The two curves nearly coincide and the angular momentum error exceeds the applied torque. This short test cannot establish contact.",
+      "idea": "binary"
+    },
+    {
+      "id": "dark_matter_wave",
+      "title": "The first fold",
+      "field": "Dark matter",
+      "detail": "64³ particles · 32³ gravity mesh",
+      "description": "A small ripple in the density of cold dark matter starts at rest. Gravity draws particles toward the dense plane. They pass through each other, so several streams can occupy one position with different velocities.",
+      "cue": "Colors track starting positions. The left panel follows one layer of particles. The right connects neighbors from the initial middle row. Look for the first fold as the motion slows to one sixth speed.",
+      "idea": "fold"
+    },
+    {
+      "id": "double_mach",
+      "title": "Mach 10 at the wall",
+      "field": "Hydrodynamics",
+      "detail": "480 × 120 and 960 × 240 · Shock reflection",
+      "description": "An oblique shock races through gas at ten times the sound speed. When the shock hits the wall, a reflected shock forms and a short, nearly vertical shock grows from the floor. The three shocks meet at a moving point.",
+      "cue": "The gold boxes follow the shock at the wall. The lower panels brighten where density changes sharply. Compare the thin jet behind the leading shock at the two resolutions.",
+      "idea": "mach"
+    },
+    {
+      "id": "current_sheet_3d",
+      "title": "A reversal of fields",
+      "field": "Magnetohydrodynamics",
+      "detail": "32³ and 64³ · Magnetic polarity and pressure",
+      "description": "Two sheets separate regions where the magnetic field points in opposite directions. A small velocity ripple pushes the sheets sideways. Magnetic tension pulls back as the field bends.",
+      "cue": "The view tilts through the cube. Red and blue mark opposite field directions before the color map changes to magnetic pressure. The traces show magnetic energy in each whole cube relative to its starting value. Any reconnection here comes from numerical diffusion in ideal MHD.",
+      "idea": "sheet"
+    },
+    {
       "id": "noh_corner",
       "title": "Noh shock at two reflecting walls",
       "field": "Hydrodynamics",
@@ -204,7 +267,7 @@
     {
       "id": "shell", "title": "When light moves matter", "field": "Radiation hydrodynamics",
       "detail": "Needs gas snapshots", "case": "dusty_shell_3d_m1",
-      "cue": "Start with a dark shell around a newborn cluster. Show the light reaching its inner wall, then fade from radiation energy to gas density without moving the camera. Keep one thin circle at the starting radius so the acceleration is unmistakable.",
+      "cue": "Start with a dusty shell already illuminated by a central source. Fade from radiation energy to gas density without moving the camera. Keep one thin circle at the starting radius so the acceleration is unmistakable.",
       "plan": "Skinner and Ostriker follow the radius of a shell driven by radiation pressure. Save matching gas and radiation slices and check the motion against the radius history.",
       "reference": "Skinner & Ostriker · dusty shell", "url": "https://arxiv.org/pdf/1306.0010#page=25"
     },
