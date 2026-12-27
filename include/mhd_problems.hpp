@@ -77,24 +77,40 @@ struct AlfvenError {
     double density;
 };
 
+// Each coordinate contributes one sinc factor to the cell average.
+// All leaves in a patch have the same spacing and phase shift.
+template <int D>
+class AlfvenCellReference {
+    double amplitude_, shift_;
+
+public:
+    AlfvenCellReference(double h, double time) {
+        double const angle = std::numbers::pi * h;
+        double const sinc = std::sin(angle) / angle;
+        double factor = sinc * sinc;
+        if constexpr (D == 3)
+            factor *= sinc;
+        amplitude_ = 0.1 * factor;
+        shift_ = (D == 3 ? std::numbers::sqrt3 : std::numbers::sqrt2) * time;
+    }
+
+    AlfvenError operator()(MHDState<double, D> const &mean, std::array<double, D> const &x) const {
+        double phase = x[0] + x[1];
+        double m = mean.getMomentum(2), b = mean.getMagnetic(2);
+        if constexpr (D == 3) {
+            phase += x[2];
+            m = (2 * m - mean.getMomentum(0) - mean.getMomentum(1)) / std::sqrt(6.0);
+            b = (2 * b - mean.getMagnetic(0) - mean.getMagnetic(1)) / std::sqrt(6.0);
+        }
+        double const exact = amplitude_ * std::cos(2 * std::numbers::pi * (phase - shift_));
+        return {0.5 * (std::abs(m + exact) + std::abs(b - exact)), std::abs(mean.getDensity() - 1)};
+    }
+};
+
 template <int D>
 AlfvenError alfvenCellError(MHDState<double, D> const &mean,
     std::type_identity_t<std::array<double, D>> const &x, double h, double time) {
-    // Cell averages of the second transverse polarization pick up a sinc
-    // factor for each coordinate, including on coarse cells at a patch edge.
-    double const angle = std::numbers::pi * h;
-    double const sinc = std::sin(angle) / angle;
-    double phase = x[0] + x[1] - std::numbers::sqrt2 * time;
-    double factor = sinc * sinc;
-    double m = mean.getMomentum(2), b = mean.getMagnetic(2);
-    if constexpr (D == 3) {
-        phase = x[0] + x[1] + x[2] - std::numbers::sqrt3 * time;
-        factor *= sinc;
-        m = (2 * m - mean.getMomentum(0) - mean.getMomentum(1)) / std::sqrt(6.0);
-        b = (2 * b - mean.getMagnetic(0) - mean.getMagnetic(1)) / std::sqrt(6.0);
-    }
-    double const exact = 0.1 * factor * std::cos(2 * std::numbers::pi * phase);
-    return {0.5 * (std::abs(m + exact) + std::abs(b - exact)), std::abs(mean.getDensity() - 1)};
+    return AlfvenCellReference<D>(h, time)(mean, x);
 }
 
 template <int n>

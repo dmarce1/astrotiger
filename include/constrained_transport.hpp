@@ -389,15 +389,15 @@ public:
     void face(int left, int i, int j, std::array<V, size> x) {
         int const pair = pairIndex(i, j);
         T const sign = i < j ? 1 : -1;
-        int const sj = stride(j, Q) / (j < i ? Q : 1);
+        int const s = stride(i, Q), sj = stride(j, Q) / (j < i ? Q : 1);
         for (int d = 0; d < D; ++d)
             if (d != i)
                 analyze<Q>(x, stride(d, Q) / (d < i ? Q : 1), d == j);
         for (int m = 0; m < M; ++m) {
             if (m / stride(i) % N != 0)
                 continue;
-            int const s = stride(i, Q);
-            int const q = expand(m, Q) / s / Q * s + expand(m, Q) % s;
+            int const expanded = expand(m, Q);
+            int const q = expanded / s / Q * s + expanded % s;
             lanes<V>(left, [&](int l, auto value) {
                 int const c = next(l, i);
                 auto &e = emf_[stage_];
