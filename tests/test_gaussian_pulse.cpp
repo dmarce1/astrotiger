@@ -1,4 +1,5 @@
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 #include <gtest/gtest.h>
@@ -28,6 +29,19 @@ TEST(GaussianPulse, LargeIntegerTranslationsPreserveTheFourierPhase) {
         for (double shift : {-0x1p50, 0x1p50}) {
             EXPECT_EQ(pulse(shift + .5), pulse(.5));
             EXPECT_EQ(pulse(shift + .25), pulse(.25));
+        }
+    }
+}
+
+TEST(GaussianPulse, FullyDampedAndWholePeriodMeansHaveNoHarmonics) {
+    double const mean = 1e-4 + .05 * std::sqrt(2 * std::numbers::pi);
+    double const large = std::numeric_limits<double>::max();
+    for (auto const& pulse : {GaussianPulse(large), GaussianPulse(.125, 1.),
+             GaussianPulse(.125, 3.), GaussianPulse(.125, large)}) {
+        for (double x : {.125, .5, .75}) {
+            auto const [energy, flux] = pulse(x);
+            EXPECT_EQ(energy, mean);
+            EXPECT_EQ(flux, 0.);
         }
     }
 }
