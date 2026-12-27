@@ -47,7 +47,13 @@ tr:nth-child(4n+3),tr:nth-child(4n+4){background:#f4f8fa}
 <section hidden id="adaptive">
 <h2>Where ADER spends extra work</h2>
 <p id="schedule"></p>
-<div class="sheet"><table><thead><tr><th>Degree</th><th>Step 1 splits</th><th>Later splits</th><th>Last step splits</th><th>Mixed steps</th><th>Max intervals</th><th>Extra predictors</th></tr></thead><tbody id="counts"></tbody></table></div>
+<div class="sheet"><table><thead><tr><th>Degree</th><th>Step 1 splits</th><th>Later splits</th><th>Last step splits</th><th>Mixed steps</th><th>Max intervals</th><th>Extra predictors</th><th id="oldWork" hidden>Prior extras</th><th id="fineWork" hidden>64 cells, new / prior</th></tr></thead><tbody id="counts"></tbody></table></div>
+<div hidden id="balance">
+<div class="controls"><h2>Does the source balance transport?</h2>
+<label>χcΔt <select id="balanceDepth"><option>1</option><option>3</option></select></label>
+<label>Energy slope <select id="amplitude"><option>0.0004</option><option>0.0002</option></select></label></div>
+<p>At fourth order, reverse the gradient while keeping the initial source magnitude fixed. The indicator measures the estimated error in the radiation time mean relative to the cell energy scale. The target on 32 cells is 9.54 × 10⁻⁷.</p>
+<div class="sheet"><table><thead><tr><th>Degree</th><th>Balancing, estimate</th><th>Intervals</th><th>Reinforcing, estimate</th><th>Intervals</th></tr></thead><tbody id="balanceRows"></tbody></table></div></div>
 <div class="controls"><h2>Heat pulse after 28 quiet steps</h2>
 <label>χcΔt <select id="pulseDepth"><option>1</option><option>3</option><option selected>10</option><option>30</option><option>100</option><option>1000</option></select></label></div>
 <p>Fourth order, 32 cells, 28 more steps. We transfer energy between radiation and gas after the old startup schedule has ended. The control takes a single interval. Errors use the pulse amplitude for normalization.</p>
@@ -73,6 +79,7 @@ tr:nth-child(4n+3),tr:nth-child(4n+4){background:#f4f8fa}
 </details></section>
 <script>
 const data=__SAMPLES__, baseline=__BASELINE__, pulse=__PULSE__;
+const balance=__BALANCE__, estimated=balance.length>0;
 const adaptive=pulse.length>0, variant=adaptive?'adaptive':'graded';
 const state= document.getElementById('state');
 const opts={
@@ -105,6 +112,12 @@ if(baseline.length){
    elem('layerLabel').textContent='Adaptive error';
    document.querySelector('.key b').textContent='●   Adaptive ADER';
    elem('startup').textContent='The local predictor checks all angular source terms at each node every step. Purple shows the earlier startup schedule in the sweep. The four-grid control below disables local subdivision. Timings include predictor setup and extra work. Interpret small time differences cautiously.';
+   if(estimated){
+     document.querySelector('.key b').textContent='●   ADER with error estimate';
+     elem('before').textContent='■   ADER with source threshold';
+     elem('startup').textContent='ADER estimates the omitted term in the local time average, including transport and nonlinear exchange. The previous controller used only the instantaneous source. The separate four-grid control takes a single interval in every cell.';
+     for(const id of ['oldWork','fineWork','balance'])elem(id).hidden=false;
+   }
    m.value='end_all';
  }
 }
@@ -142,7 +155,7 @@ function render(){
      series.forEach(r=>{
         const i=z.indexOf(r.z);
         const extra=k==='ns'?' (IQR '+fmt(r.q1)+'–'+fmt(r.q3)+')':'';
-        g+='<g transform="translate('+x(i)+','+y(tr(r[k]))+')" fill="'+color+'"><title>'+(method==='original'&&adaptive?'STARTUP':method.toUpperCase())+' · χcΔt '+r.z+' · '+fmt(r[k])+extra+'</title>'+(method==='original'?'<rect x="-3" y="-3" width="6" height="6"/>':method==='ader'?'<circle r="3.4"/>':'<path d="M0 -5.7L5.7 0 0 5.7 -5.7 0Z"/>')+'</g>';
+        g+='<g transform="translate('+x(i)+','+y(tr(r[k]))+')" fill="'+color+'"><title>'+(method==='original'&&adaptive?(estimated?'SOURCE THRESHOLD':'STARTUP'):method.toUpperCase())+' · χcΔt '+r.z+' · '+fmt(r[k])+extra+'</title>'+(method==='original'?'<rect x="-3" y="-3" width="6" height="6"/>':method==='ader'?'<circle r="3.4"/>':'<path d="M0 -5.7L5.7 0 0 5.7 -5.7 0Z"/>')+'</g>';
      });
    }
    charts+=g+'</svg>';
@@ -153,7 +166,15 @@ function render(){
  const shown=rows.filter(r=>r.z===+d.value);
  if(adaptive){
    elem('schedule').textContent='At χcΔt = '+d.value+' on 32 cells, splits count cells taking extra intervals. Later splits sum all steps after the first. Mixed steps have both split and unsplit cells. Each step has one shared face update.';
-   elem('counts').innerHTML=shown.filter(r=>r.method==='ader').map(r=>'<tr>'+['P'+r.degree,r.split_first,r.split_later,r.split_last,r.mixed_steps,r.peak_pieces,r.extra_predictors].map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('');
+   if(estimated)elem('schedule').textContent+=' Extra predictors include discarded trials. Prior counts use the source threshold. The fine grid uses half the time step at fixed opacity.';
+   elem('counts').innerHTML=shown.filter(r=>r.method==='ader').map(r=>{
+     const cells=['P'+r.degree,r.split_first,r.split_later,r.split_last,r.mixed_steps,r.peak_pieces,r.extra_predictors];
+     if(estimated){
+       const old=baseline.find(a=>a.state===r.state&&a.order===r.order&&a.degree===r.degree&&a.z===r.z);
+       cells.push(old.extra_predictors,r.fine_extra_predictors+' / '+old.fine_extra_predictors);
+     }
+     return '<tr>'+cells.map(v=>'<td>'+v+'</td>').join('')+'</tr>';
+   }).join('');
  }
  elem('settings').textContent=shown[0].steps+' steps · χ = '+fmt(shown[0].opacity);
  elem('rows').innerHTML=shown.map(r=>'<tr>'+['P'+r.degree,r.method==='ader'?'ADER':'IMEX RK',r.completed===r.steps?fmt(r.end_all):'Rejected',fmt(r.rate),fmt(r.first_all),fmt(r.end_heat),fmt(r.end_energy),r.radius.toFixed(7),valid(r)?r.ns.toFixed(2):'—',valid(r)?fmt(r.ns*r.steps*32/1e6):'—',valid(r)&&r.method==='ader'?r.speed.toFixed(2)+'×':''].map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('');
@@ -171,6 +192,18 @@ if(adaptive){
  }
  choose.onchange=showPulse;
  showPulse();
+}
+if(estimated){
+ const depth=elem('balanceDepth'), amplitude=elem('amplitude');
+ function showBalance(){
+   const at=(n,sign)=>balance.find(r=>r.degree===n&&r.z===+depth.value&&r.amplitude===+amplitude.value&&r.sign===sign);
+   elem('balanceRows').innerHTML=[1,2,3,4].map(n=>{
+     const a=at(n,1),b=at(n,-1);
+     return '<tr>'+['P'+n,fmt(a.mean_error),a.intervals,fmt(b.mean_error),b.intervals].map(v=>'<td>'+v+'</td>').join('')+'</tr>';
+   }).join('');
+ }
+ depth.onchange=amplitude.onchange=showBalance;
+ showBalance();
 }
 const refinement=__REFINE__;
 if(refinement.length){

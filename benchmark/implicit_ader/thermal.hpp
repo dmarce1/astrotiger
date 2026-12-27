@@ -182,9 +182,9 @@ struct Work {
     int extra = 0;
     int peak = 1;
 
-    void add(int count) {
+    void add(int count, bool retried) {
         ++split;
-        extra += count - 1;
+        extra += count - 1 + int(retried);
         peak = std::max(peak, count);
     }
 };
@@ -201,13 +201,12 @@ class ThermalStep {
 public:
     using Cell = std::array<Volume, n + 3>;
 
-    // Near equilibrium, the missing nonlinear impulse scales like
-    // residual^2 * width^p. Keep the original graded layer as a bound.
     ThermalStep(double courant, double depth, double dx = 0)
       : scale_(2 * courant)
       , z_(depth)
       , span_(p > 1 && dx > 0 ? -std::expm1(-alpha * depth) : 0.)
       , budget_(span_ > 0 ? span_ / (alpha * 1.25 * dx * std::pow(depth / dx, 1. / p)) : 0.)
+      , tolerance_(budget_ > 1 ? std::pow(dx, p) : 0.)
       , thermal_(depth, 1 + 4 * light / heat)
       , drag_(depth, 1 + 4 * light / 3)
       , angular_(depth, 1) {}
@@ -216,34 +215,9 @@ public:
         return std::max(1, int(std::ceil(budget_)));
     }
 
-    int pieces(Cell const& state) const {
-        if (budget_ <= 1) {
-            return 1;
-        }
-        // Check every node. In a moving cell neither E-B nor the lab
-        // frame flux alone measures departure from material equilibrium.
-        double amplitude2 = 0;
-        for (int i = 0; i < p; ++i) {
-            Radiation<1, n> u;
-            for (int l = 0; l <= n; ++l) {
-                u[l][0] = state[l][i];
-            }
-            auto const rate = loss<1, n>(u, state[n + 1][i], state[n + 2][i]);
-            double maximum = 0;
-            for (int l = 0; l <= n; ++l) {
-                double const r = rate[l][0];
-                if (!std::isfinite(r)) {
-                    throw std::domain_error("Nonfinite thermal source in local predictor");
-                }
-                maximum = std::max(maximum, (2 * l + 1) * r * r);
-            }
-            double const scale = .125 * std::max(light, std::abs(state[0][i]));
-            double const scale2 = scale * scale;
-            amplitude2 = maximum >= scale2 ? 1. : std::max(amplitude2, maximum / scale2);
-        }
-        double const response = p == 4 ? std::sqrt(std::sqrt(amplitude2)) :
-            p == 3 ? std::cbrt(amplitude2) : std::sqrt(amplitude2);
-        return std::max(1, int(std::ceil(budget_ * response)));
+    // Independent checks of the predictor before applying face lifts.
+    double estimate(Cell const& state) const {
+        return meanError(state, predict(state).u);
     }
 
     // Fixed counts are used only for the independent stability controls.
@@ -252,11 +226,21 @@ public:
             return;
         }
         auto local = [&](Cell& state) {
-            int const count = fixed ? fixed : pieces(state);
-            if (work && count > 1) {
-                work->add(count);
+            int count = fixed;
+            if (fixed <= 1) {
+                auto trial = predict(state);
+                if (fixed || budget_ <= 1) {
+                    return trial;
+                }
+                count = pieces(meanError(state, trial.u));
+                if (count == 1) {
+                    return trial;
+                }
             }
-            return count == 1 ? predict(state) : composite(state, count);
+            if (work) {
+                work->add(count, !fixed);
+            }
+            return composite(state, count);
         };
         Prediction first = local(cells.front());
         if (cells.size() == 1) {
@@ -286,8 +270,45 @@ private:
         std::array<Volume, n + 1> lifts{};
     };
 
-    double scale_, z_, span_, budget_;
+    double scale_, z_, span_, budget_, tolerance_;
     Relaxation<p> thermal_, drag_, angular_;
+
+    // Embedded estimate for the radiation time mean. The backward CK
+    // polynomial through degree p sums to the given initial value. Its
+    // degree-p coefficient is missing from the mean used by the flux.
+    // Recover it by ordered subtraction, including transport and source.
+    static double meanError(Cell const& state, Trace const& trace) {
+        double maximum = 0;
+        for (int i = 0; i < p; ++i) {
+            double const scale = std::max(light, std::abs(state[0][i]));
+            double node = 0;
+            for (int l = 0; l <= n; ++l) {
+                double tail = state[l][i];
+                for (double const term : trace[i][l]) {
+                    tail -= term;
+                }
+                if (!std::isfinite(tail)) {
+                    throw std::domain_error("Nonfinite thermal predictor coefficient");
+                }
+                node = std::max(node, (2 * l + 1) * tail * tail);
+            }
+            maximum = std::max(maximum, node / (scale * scale));
+        }
+        return std::sqrt(maximum) / (p + 1);
+    }
+
+    // The target for a time mean on the unit slab is dx^p. The full
+    // update multiplies the flux by dt. Keep the existing graded work
+    // limit even if the estimate would call for finer subdivision.
+    int pieces(double error) const {
+        if (error <= tolerance_) {
+            return 1;
+        }
+        double const ratio = error / tolerance_;
+        double const count = p == 4 ? std::sqrt(std::sqrt(ratio)) :
+            p == 3 ? std::cbrt(ratio) : std::sqrt(ratio);
+        return int(std::ceil(std::min(budget_, count)));
+    }
 
     // Positive dt*div(AU). With no source the shifted old-time CK
     // polynomial solves this recurrence exactly since D^p vanishes.
@@ -357,6 +378,9 @@ private:
                     (*result)[n + 1][i] = energy[0] - u[0][0];
                     (*result)[n + 2][i] = momentum[0] - u[1][0];
                 }
+            }
+            if (!std::isfinite(change)) {
+                throw std::domain_error("Nonfinite thermal predictor iteration");
             }
             if (change < 1.e-32) {
                 return;
