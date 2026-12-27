@@ -19,8 +19,16 @@ inline auto withSafeScale(State const& u, auto const& evaluate) {
     using std::experimental::any_of;
     using std::experimental::where;
     constexpr int halfRange = std::numeric_limits<Scalar>::max_exponent / 2;
-    T const magnitude = max(abs(u.getDensity()), abs(u.getEnergy()));
-    auto small = magnitude > 0 && magnitude < std::ldexp(Scalar(1), 8 - halfRange);
+    T const energy = abs(u.getEnergy());
+    T const magnitude = max(abs(u.getDensity()), energy);
+    Scalar const threshold = std::ldexp(Scalar(1), 8 - halfRange);
+    auto small = magnitude > 0 && magnitude < threshold;
+    if constexpr (!requires { State::kMHD; }) {
+        // SRHD stores energy without rest mass. In cold gas the product
+        // tau * (2D + tau) can underflow even when D squared is normal.
+        // Keep the same headroom for D as for the momentum components.
+        small = energy < threshold && magnitude < Scalar(0.0625);
+    }
     auto const large = magnitude >= std::ldexp(Scalar(1), halfRange - 4);
     if (!any_of(small || large)) {
         return evaluate(u, T(1));
