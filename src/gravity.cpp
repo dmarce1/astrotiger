@@ -496,11 +496,22 @@ struct Solver::Impl {
                     opts.boundary != Boundary::multipole && opts.boundary != Boundary::james))
                 throw std::invalid_argument("FMM requires scalar 2D or 3D gravity, a known "
                     "boundary and no fixed multigrid cycles");
+            auto const& tune = opts.fmm;
+            if (tune.degree < 6 || tune.degree > 14 || tune.degree % 2 || tune.separation2 < 4 ||
+                tune.separation2 > 16 || (tune.leaf != 0 && tune.leaf != 4 && tune.leaf != 8) ||
+                (opts.dimensions == 2 && tune != FmmOptions{}) || (tune.smooth && opts.order != 4))
+                throw std::invalid_argument("Unsupported FMM expansion, separation, leaf or "
+                                            "smooth-density setting");
+            if (tune.smooth &&
+                std::size_t(n + 6) > std::vector<double>().max_size() / (n + 6) / (n + 6))
+                throw std::invalid_argument("Smooth FMM mesh is too large");
             bool const periodic = opts.boundary == Boundary::periodic;
-            levels.emplace_back(n, n, periodic, opts.order, opts.dimensions);
-            fmm = detail::makeFmm(n, opts.dimensions, periodic);
+            levels.emplace_back(n, n, periodic, tune.smooth ? 6 : opts.order, opts.dimensions);
+            fmm = detail::makeFmm(n, opts.dimensions, periodic, tune);
             return;
         }
+        if (opts.fmm != FmmOptions{})
+            throw std::invalid_argument("FMM parameters require the FMM gravity solver");
         if (opts.method != Method::multigrid || opts.dimensions != 3)
             throw std::invalid_argument("Expected 3D multigrid or 2D/3D FMM gravity");
         if (opts.hermiteDegree < 0 || opts.hermiteDegree > 3 ||
@@ -868,9 +879,15 @@ std::array<double, 3> Solver::acceleration(int i, int j, int k) const {
     for (int d = 0; d < impl_->opts.dimensions; ++d) {
         auto const s = grid.stride[d];
         double const delta = grid.phi[p - s] - grid.phi[p + s];
-        g[d] = grid.layers == 1 ?
-            delta * (0.5 / impl_->h) :
-            (8 * delta - (grid.phi[p - 2 * s] - grid.phi[p + 2 * s])) / (12 * impl_->h);
+        if (grid.layers == 1) {
+            g[d] = delta * (0.5 / impl_->h);
+        } else {
+            double const second = grid.phi[p - 2 * s] - grid.phi[p + 2 * s];
+            g[d] = grid.layers == 2 ?
+                (8 * delta - second) / (12 * impl_->h) :
+                (45 * delta - 9 * second + (grid.phi[p - 3 * s] - grid.phi[p + 3 * s])) /
+                    (60 * impl_->h);
+        }
     }
     return g;
 }

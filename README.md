@@ -345,15 +345,19 @@ ctest --test-dir build -R Volume --output-on-failure
 | `radiation_front` | 256 | 1 | 0.15 | Final CSV profile |
 | `marshak`, `marshak_m2`, `marshak_m3`, `marshak_m4` | 256 | 1 | 1 | Final CSV including material energy |
 | [OctoTiger M1, M2 and M3 suite](benchmark/radiation_campaign.md) | Various | 1 | By problem | Gaussian diffusion, streaming wave and front, thermal and equilibrium spheres, shocks and radiating blast |
-| [`gaussian_pulse_pN`](#linear-pn-radiation) | 256 | 3 | 0.2 | Legendre DG scattering, replace N with a positive integer |
-| [`radiation_pN`](#linear-pn-radiation) | 64 | 3 | 0.05 | Gray slab exchange with moving material |
+| [`gaussian_pulse_pN`](#linear-pn-radiation) | 256 | 3 | 0.2 | Legendre DG scattering, replace N with a nonnegative integer |
+| [`radiation_pN`](#linear-pn-radiation) | 64 | 3 | 0.05 | Gray slab exchange with stationary (N=0) or moving (N≥1) material |
 | [`gaussian_pulse_3d_pN`](#linear-pn-radiation) | 16 | 1 | 0.2 | Full spherical harmonics in a periodic cube |
 | `gaussian_pulse` (also `gaussian`) | 256 | 3 | 0.2 | Final CSV profile with exact P1 cell averages |
+| `gaussian_pulse_m0`, `gaussian_pulse_p0` | 256 | 3 | 0.2 | Stationary isotropic pulse with P1 comparison |
+| `gaussian_pulse_3d_m0`, `gaussian_pulse_3d_p0` | 16³ | 1 | 0.2 | Stationary isotropic pulse in a cube |
 | `gaussian_pulse_m1` | 256 | 3 | 0.2 | Final CSV profile with P1 comparison |
 | `gaussian_pulse_m2` | 256 | 3 | 0.2 | Final CSV including Pxx and P1 comparison |
 | `gaussian_pulse_m3` | 256 | 3 | 0.2 | Final CSV including Pxx, Qxxx and P1 comparison |
 | `gaussian_pulse_m4` | 256 | 3 | 0.2 | Final CSV including Pxx, Qxxx, Rxxxx and P1 comparison |
-| `radiation_fld` | 16 | 1 | 0.05 | 3D FLD pulse, gas and group energies in a final CSV |
+| `radiation_fld` | 16³ | 1 | 0.05 | 3D FLD pulse, gas and group energies in a final CSV |
+| `radiation_m0`, `radiation_p0` | 64 | 3 | 0.05 | Local absorption and emission with stationary gas |
+| `radiation_3d_m0`, `radiation_3d_p0` | 8³ | 1 | 0.05 | Local exchange with stationary gas in a cube |
 | `radiation_m1` | 64 | 1 | 0.05 | Final CSV including pressure and gas energy and momentum |
 | `radiation_m2` | 64 | 3 | 0.05 | Final CSV including pressure and gas energy and momentum |
 | `radiation_m3` | 64 | 3 | 0.05 | Final CSV including Pxx, Qxxx and gas energy and momentum |
@@ -1190,8 +1194,9 @@ An unsuffixed benchmark name selects M1.
 ./build/astrotiger --run.problem=radiation_m4 --radiation.clightRsla=4
 ```
 
-The `radiation_m*` cases perform periodic radiation transport and local
-implicit exchange with moving material. The gray M1 case uses backward Euler.
+The `radiation_m1` through `radiation_m4` cases perform periodic radiation
+transport and local implicit exchange with moving material. The gray M1 case
+uses backward Euler.
 M2 through M4 use the same DG and IMEX orders as the scattering pulse, with
 backward Euler at order 1. All four hold density fixed and omit hydrodynamic fluxes.
 A 25% cosine perturbation in radiation energy
@@ -1952,6 +1957,37 @@ also include the effect of changing closure. The M1 pulse uses the
 [whole-cell M1 limiter](#whole-cell-m1-realizability). The linear P1
 reference retains its original transport scheme.
 
+## Isotropic M0 and P0 radiation
+
+```sh
+./build/astrotiger --run.problem=radiation_m0 --radiation.clightRsla=2
+./build/astrotiger --run.problem=gaussian_pulse_p0 --grid.order=4
+./build/astrotiger --run.problem=gaussian_pulse_3d_m0 --grid.cellsPerAxis=16
+./build/astrotiger --run.problem=radiation_3d_p0 --grid.cellsPerAxis=8
+```
+
+Use either `_m0` or `_p0` on these four problems. Keeping only the constant
+angular basis function in the [entropy closure](https://arxiv.org/pdf/1208.0772#page=5)
+or the [Legendre expansion](https://arxiv.org/pdf/0902.0076#page=3) gives
+$I=cE/(4\pi)$, $\mathbf F=0$ and $P_{ij}=E\delta_{ij}/3$.
+Both selectors use one scalar radiation field. Pure scattering leaves each
+initial value unchanged, even across a discontinuity. There is no spatial
+flux or diffusion term. The slab CSV reports the reconstructed `F` and
+`Pxx`. The telegraph columns are the P1 solution for comparison.
+
+`radiation_m0` and `radiation_p0` use the same cosine perturbation and
+opacities as the higher moments. The gas stays at rest. At each node the
+[implicit source](src/pn_exchange.cpp) solves
+
+$$
+\partial_t E = (c/R)\kappa(a_R T^4-E),\qquad
+\partial_t E_g = -R\,\partial_t E,\qquad R=c/\hat c.
+$$
+
+The update conserves $E_g+R E$ locally and leaves gas momentum zero.
+The slab accepts `grid.order` 1 through 4. Both Cartesian cases use order 1
+and store one representative line along $x$ until writing the full cube.
+
 ## Linear PN radiation
 
 Select angular degree at runtime. For example, the following runs use third-order
@@ -1996,7 +2032,9 @@ The slab CSV reports raw axial moments as in the M series, followed by
 The [Cartesian kernel](include/pn_cartesian.hpp) stores all $(N+1)^2$ real
 harmonics, using sparse multiplication by each direction cosine as in
 [Seibold and Frank, Section 3](https://arxiv.org/pdf/1211.2205#page=4).
-It uses periodic Rusanov fluxes and implicit stationary isotropic scattering.
+For $N\ge 1$ it uses periodic Rusanov fluxes and implicit stationary
+isotropic scattering. At $N=0$ the wave speed vanishes, so there is no
+Rusanov penalty.
 The cube uses the plane-parallel Gaussian initial cell averages from the
 Cartesian M series. Output is `x,y,z,E,Fx,Fy,Fz` followed by normalized
 real harmonic coefficients `Y4`, `Y5`, etc. ordered by $l(l+1)+m$.
@@ -2011,17 +2049,17 @@ independent matrix-exponential reference on 32 and 64 cells. A separate
 [endpoint ADER study](benchmark/implicit_ader/README.md) uses the same angular
 kernel to test stiff time integration.
 
-The solver accepts any positive angular degree that fits in memory and
+The solver accepts any nonnegative angular degree that fits in memory and
 for which the angular quadrature converges. These are CPU solvers for
-periodic grids. The Cartesian solver currently supports stationary
-scattering only. Moving gray material exchange is available in the slab.
+periodic grids. For $N\ge 1$ the Cartesian solver supports stationary
+scattering and the slab also supports moving gray material exchange.
 
 With `BUILD_TESTING=ON`, run the angular flux, Fourier refinement, directional
 source, reduced-light-speed profile and endpoint predictor checks with
 
 ```sh
 cmake --build build --target astrotiger pn_slab_tests pn_exchange_tests pn_cartesian_tests implicit_ader_study
-ctest --test-dir build --output-on-failure -R '^(Pn\.|Ader\.ImplicitEndpoint|AmrDistributed\.HpxOnly|Problems\.(List$|GaussianP|RadiationP|CartesianP|InvalidPn|Profiles$|GaussianM|RadiationM))'
+ctest --test-dir build --output-on-failure -R '^(Pn\.|Ader\.ImplicitEndpoint|AmrDistributed\.HpxOnly|Problems\.(List$|GaussianP|RadiationP|CartesianP|CartesianM0|CartesianExchange|InvalidPn|InvalidM0|Profiles$|GaussianM|RadiationM))'
 ```
 
 ## Patch-based AMR
