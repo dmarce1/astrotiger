@@ -65,27 +65,61 @@ template <bool zeroSum = false, typename T, size_t N>
     std::array<Scalar<T>, N> const& row, T const* x, int stride = 1) {
     // Strong derivative rows sum to zero. Subtract a common value to make
     // the derivative of a constant exactly zero, including in the sensor.
-    if constexpr (zeroSum && N == 2) {
-        // A two-node slope can fit even if the unweighted difference
-        // overflows. Keep subnormal inputs in other lanes unscaled.
-        using std::abs;
-        using std::experimental::where;
-        constexpr auto halfMax = std::numeric_limits<Scalar<T>>::max() / 2;
-        auto const large = abs(x[0]) > halfMax || abs(x[stride]) > halfMax;
-        if (std::experimental::any_of(large)) [[unlikely]] {
-            T a = x[0], b = x[stride], weight(row[1]);
-            where(large, a) *= Scalar<T>(0.5);
-            where(large, b) *= Scalar<T>(0.5);
-            where(large, weight) *= Scalar<T>(2);
-            return weight * (b - a);
-        }
-    }
     T value = zeroSum ? T(0) : row[0] * x[0];
     for (int k = 1; k < int(N); ++k) {
         T const sample = zeroSum ? x[k * stride] - x[0] : x[k * stride];
         value = multiplyAdd(row[k], sample, value);
     }
     return value;
+}
+
+// Test the line once for all derivative rows. Each difference is bounded
+// by twice the largest sample, so a power of two covering twice the row
+// norm bounds every partial sum, including those that cancel later.
+template <auto const& matrix, typename T, typename Emit>
+inline void strongLine(T const* x, int stride, Emit emit) {
+    constexpr int n = matrix.size();
+    auto const& rows = coefficients<T, matrix>;
+    if constexpr (n > 1) {
+        using S = Scalar<T>;
+        using std::abs;
+        using std::experimental::where;
+        constexpr S scale = [] {
+            S factor = 2;
+            for (auto const& row : coefficients<T, matrix>) {
+                long double bound = 0;
+                for (int k = 1; k < n; ++k) {
+                    bound += 2.L * std::abs(row[k]);
+                }
+                while (factor <= bound) {
+                    factor *= 2;
+                }
+            }
+            return factor;
+        }();
+        constexpr S limit = std::numeric_limits<S>::max() / scale;
+        auto large = abs(x[0]) > limit;
+        for (int i = 1; i < n; ++i) {
+            large = large || abs(x[i * stride]) > limit;
+        }
+        if (std::experimental::any_of(large)) [[unlikely]] {
+            // Leave small values in neighboring SIMD lanes untouched.
+            std::array<T, n> scaled;
+            for (int i = 0; i < n; ++i) {
+                scaled[i] = x[i * stride];
+                where(large, scaled[i]) *= S(1) / scale;
+            }
+            for (int i = 0; i < n; ++i) {
+                T value = dot<true>(rows[i], scaled.data());
+                where(large, value) *= scale;
+                emit(i, value);
+            }
+            return;
+        }
+    }
+    for (int i = 0; i < n; ++i) {
+        emit(i, dot<true>(rows[i], x, stride));
+    }
 }
 
 // Copy before writing so the source and destination may share a prefix.
@@ -102,8 +136,13 @@ inline void sweep(int blocks, int stride, T const* input, T* output) {
             for (int k = 0; k < cols; ++k) {
                 line[k] = input[(b * cols + k) * stride + j];
             }
-            for (int k = 0; k < rows; ++k) {
-                output[(b * rows + k) * stride + j] = dot<zeroSum>(weights[k], line.data());
+            if constexpr (zeroSum) {
+                strongLine<matrix>(line.data(), 1,
+                    [&](int k, T value) { output[(b * rows + k) * stride + j] = value; });
+            } else {
+                for (int k = 0; k < rows; ++k) {
+                    output[(b * rows + k) * stride + j] = dot(weights[k], line.data());
+                }
             }
         }
     }

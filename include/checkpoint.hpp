@@ -113,6 +113,25 @@ bool speciesMetadata(
         modal = stored;
     }
     compositionMetadata<writing>(file, path, count);
+    auto const& options = getOptions();
+    auto const& abel = options.abel;
+    if constexpr (!writing) {
+        if (file.attrExists("abel_version") != abel.hydro)
+            throw std::runtime_error("Incompatible Abel hydro source in " + path);
+    }
+    if (abel.hydro) {
+        require("abel_version", 1);
+        require("abel_density_unit", options.hydro.densityUnit);
+        require("abel_velocity_unit", options.hydro.velocityUnit);
+        require("abel_time_unit", abel.timeUnit);
+        require("abel_redshift", abel.field.redshift);
+        require("abel_tolerance", abel.tolerance);
+        require("abel_max_energy_fraction", abel.maxEnergyFraction);
+        for (std::size_t i = 0; i < abel.field.photo.size(); ++i)
+            require(("abel_k" + std::to_string(i + 20)).c_str(), abel.field.photo[i]);
+        for (std::size_t i = 0; i < abel.field.heating.size(); ++i)
+            require(("abel_heating_" + std::to_string(i)).c_str(), abel.field.heating[i]);
+    }
     if (count) {
         require("species_count", count);
     }

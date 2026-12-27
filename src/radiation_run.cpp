@@ -95,12 +95,17 @@ namespace {
     template <template <typename, int> typename State, int order = kPulse.order>
     void gaussian(Run const& run) {
         constexpr int rank = momentOrder<State>;
+        // Isotropic initial data and stationary scattering preserve rotations
+        // about x. Evolve each independent power of mu only once.
+        constexpr bool axial = std::is_same_v<State<double, 1>, AxialM4State<double, 1>>;
         constexpr int energyIndex = rank > 1 ? 0 : 1, fluxIndex = 1 - energyIndex;
         constexpr double chi = kGaussianOpacities.chi;
         HyperSubgrid<double, 1, width, order, ImexTransport<order>, State> grid;
         grid.initialize([](auto const& x) {
             double const e = GaussianPulse::energy(x[0]);
-            if constexpr (rank > 1) {
+            if constexpr (axial) {
+                return State<double, 1>({e, 0, e / 3, 0, e / 5});
+            } else if constexpr (rank > 1) {
                 return isotropic<State>(e);
             } else {
                 return State<double, 1>({0, e});
@@ -108,7 +113,7 @@ namespace {
         });
         auto const& u = grid.state();
         double const initial = u[energyIndex][0].sum();
-        Scattering<order, 1, rank> scattering;
+        Scattering<order, 1, rank, axial> scattering;
         int const steps = advance(run.finalTime, 0.6 * dx / (2 * order - 1),
             [&](double dt) { scattering.advance(grid, dt, chi, chi * dx); });
         checkEnergy(u[energyIndex][0].sum(), initial);
@@ -131,13 +136,13 @@ namespace {
             if (run.output) {
                 file << x << ',' << energy << ',' << flux << ',';
                 if constexpr (rank > 1) {
-                    file << u[4][0][i] << ',';
+                    file << u[axial ? 2 : 4][0][i] << ',';
                 }
                 if constexpr (rank >= 3) {
-                    file << u[9][0][i] << ',';
+                    file << u[axial ? 3 : 9][0][i] << ',';
                 }
                 if constexpr (rank == 4) {
-                    file << u[16][0][i] << ',';
+                    file << u[axial ? 4 : 16][0][i] << ',';
                 }
                 file << e << ',' << f << '\n';
             }
@@ -572,7 +577,8 @@ void runGaussianM3(Run const& run) {
 
 void runGaussianM4(Run const& run) {
     constexpr std::array solve{
-        gaussian<M4State, 1>, gaussian<M4State, 2>, gaussian<M4State, 3>, gaussian<M4State, 4>};
+        gaussian<AxialM4State, 1>, gaussian<AxialM4State, 2>,
+        gaussian<AxialM4State, 3>, gaussian<AxialM4State, 4>};
     solve.at(run.order - 1)(run);
 }
 

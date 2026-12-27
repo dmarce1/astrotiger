@@ -10,6 +10,10 @@
 #include <mathlib/physics/periodic_table.hpp>
 
 #include "nuclear.hpp"
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+#include "nuclear_hydro.hpp"
+#include "options.hpp"
+#endif
 
 namespace {
 
@@ -151,6 +155,28 @@ TEST(Nuclear, ConservedUpdatePermutedTransport) {
         eos.evaluate({result.temperature, rho, 1 / ions, result.electronFraction / ions});
     EXPECT_NEAR(internal, rho * after.total.energy.value, 1.e-9 * internal);
 }
+
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+TEST(Nuclear, PhysicalHydroUnits) {
+    auto const saved = globalOptions;
+    auto& h = globalOptions.hydro;
+    h.densityUnit = 2 * rho;
+    h.velocityUnit = 2.e8;
+    globalOptions.burn.timeUnit = 0.25;
+    auto x = fuel(Composition::parse("He-4"));
+    auto partial = x;
+    partial[indexOf(helium)] = 0.5;
+    helmholtz::Eos const eos;
+    double const v2 = h.velocityUnit * h.velocityUnit;
+    double const e = eos.evaluate({temperature, rho, 4, 2}).total.energy.value;
+    auto const reference = Network{}.burn(rho, temperature, dt, x);
+    double const heat = burnNode(0.5, 0.5 * e / v2, 4 * dt, partial);
+    EXPECT_NEAR(heat * 2 * v2 / reference.specificHeatRelease, 1., 1.e-6);
+    for (std::size_t s = 0; s < count; ++s)
+        EXPECT_NEAR(2 * partial[s], x[s], 1.e-11);
+    globalOptions = saved;
+}
+#endif
 
 TEST(Nuclear, NetworkSpecificReactions) {
     Network const network;
