@@ -436,8 +436,12 @@ public:
             if (offset_[p] < 0 || offset_[p] >= step_.active) continue;
             auto &b = block(grids[p]);
             b.deviceStages = true;
-            b.start(Basis<D>::modes, partitioned_ ? (ader ? 1 : 2) : 1,
-                ader ? SpaceTime<D>::modes : Basis<D>::modes);
+            // Only HPX exports need host scratch. Synchronized RK sends
+            // the trial field directly, so reserve just its limiter budgets.
+            bool const history = !ader && step_.start >= 0;
+            int const stages = !partitioned_ ? 0 : history ? 2 : 1;
+            int const terms = ader ? SpaceTime<D>::modes : history ? Basis<D>::modes : 1;
+            b.start(Basis<D>::modes, stages, terms);
         }
         uploadPartial<Basis<D>::modes>(Partial::initial, false, grids,
             [&](auto &g) -> auto const & { return block(g).initial(); });
