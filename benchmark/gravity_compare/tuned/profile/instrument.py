@@ -32,27 +32,30 @@ def instrument(source):
                     if (periodic && level.dense)""")
     change("sparseM2L(level, target, valid, field);", """sparseM2L(level, target, valid, field);
                     diagnostic::current->translations += diagnostic::cpu() - tm;""")
-    change("packet(green[entry.kernel], w);", """++diagnostic::current->packets;
+    change("packet(q, green[entry.kernel], w);", """++diagnostic::current->packets;
                         diagnostic::current->occupied += lanes;
-                        packet(green[entry.kernel], w);""")
+                        packet(q, green[entry.kernel], w);""")
     change("if (live < lanes / 4 + 1) {", """if (live < lanes / 4 + 1) {
                 diagnostic::current->scalar += live;""")
-    change("packet(green, w);", """++diagnostic::current->packets;
+    change("packet(q, green, w);", """++diagnostic::current->packets;
             diagnostic::current->occupied += live;
-            packet(green, w);""")
+            packet(q, green, w);""")
     change("auto const& leaf = levels.back();\n            std::array<double, volume<D>(B)>",
            """auto const td = diagnostic::cpu();
             auto const& leaf = levels.back();
             std::array<double, volume<D>(B)>""")
-    change("auto const* weights = direct.data()", """diagnostic::data.directPairs += volume<D>(B);
-                    auto const* weights = direct.data()""")
-    change("cube<D>(0, B, [&](Index cell) {\n                Index x{};", """auto const te = diagnostic::cpu();
+    change("fmm_kernel::direct<D, B>(values.data(),", """diagnostic::data.directPairs +=
+                    std::uint64_t(size) * (end[0] - begin[0]) * (end[1] - begin[1]) * (end[2] - begin[2]);
+                fmm_kernel::direct<D, B>(values.data(),""")
+    change("// Interleave independent dot products", """auto const te = diagnostic::cpu();
             diagnostic::data.direct += te - td;
-            cube<D>(0, B, [&](Index cell) {
-                Index x{};""")
-    change("values[i] + (D == 3 ? far / B : far);\n            });", """values[i] + (D == 3 ? far / B : far);
-            });
-            diagnostic::data.evaluate += diagnostic::cpu() - te;""")
+            // Interleave independent dot products""")
+    change("        }\n\n#if defined(__AVX512F__) || defined(__AVX2__)\n        // As in CosmicTiger",
+           """            diagnostic::data.evaluate += diagnostic::cpu() - te;
+        }
+
+#if defined(__AVX512F__) || defined(__AVX2__)
+        // As in CosmicTiger""")
     # All profiled inputs hit the packed path (including dense folded levels).
     change("auto field = Basis::shiftLocal(parent, table.shift[c]);",
            """throw std::runtime_error("Unsupported scalar traversal in diagnostic");

@@ -33,10 +33,15 @@ namespace {
             V prev = 0, p = 1;
             for (int l = m; l <= degree; ++l) {
                 visit(index++, p * re, p * im);
+                if (l == degree)
+                    break;
                 V const next = ((2 * l + 1) * x[2] * p - (l + m) * r2 * prev) / (l + 1 - m);
                 prev = p;
                 p = next;
             }
+            if (m == degree)
+                break;
+            // Both products must round before a complex component cancels.
             V const newRe = (2 * m + 1) * (x[0] * re - x[1] * im);
             im = (2 * m + 1) * (x[1] * re + x[0] * im);
             re = newRe;

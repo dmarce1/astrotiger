@@ -573,9 +573,22 @@ struct Solver::Impl {
             auto const& tune = opts.fmm;
             if (tune.degree < 6 || tune.degree > 14 || tune.degree % 2 || tune.separation2 < 4 ||
                 tune.separation2 > 16 || (tune.leaf != 0 && tune.leaf != 4 && tune.leaf != 8) ||
-                (opts.dimensions == 2 && tune != FmmOptions{}) || (tune.smooth && opts.order != 4))
+                (opts.dimensions == 2 && tune != FmmOptions{.degreeCuts2 = tune.degreeCuts2}) ||
+                (tune.smooth && opts.order != 4))
                 throw std::invalid_argument("Unsupported FMM expansion, separation, leaf or "
                                             "smooth-density setting");
+            int last = tune.separation2 - 1;
+            int degree = tune.degree;
+            for (int cut : tune.degreeCuts2) {
+                if (!cut)
+                    last = std::numeric_limits<int>::max();
+                else {
+                    degree -= 2;
+                    if (cut <= last || degree < 6)
+                        throw std::invalid_argument("Invalid FMM squared degree cutoffs");
+                    last = cut;
+                }
+            }
             if (tune.smooth &&
                 std::size_t(n + 6) > std::vector<double>().max_size() / (n + 6) / (n + 6))
                 throw std::invalid_argument("Smooth FMM mesh is too large");

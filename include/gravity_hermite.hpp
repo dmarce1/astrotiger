@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cassert>
+#include <cmath>
 
 namespace gravity {
 
@@ -107,10 +108,10 @@ public:
             for (int j = 0; j < width; ++j) {
                 double line = 0;
                 for (int k = 0; k < width; ++k)
-                    line += z[k] * sample(read, i, j, k);
-                plane += y[j] * line;
+                    line = std::fma(z[k], sample(read, i, j, k), line);
+                plane = std::fma(y[j], line, plane);
             }
-            value += x[i] * plane;
+            value = std::fma(x[i], plane, value);
         }
         return value;
     }
@@ -136,7 +137,7 @@ public:
                     for (int d = 0; d < width; ++d) {
                         double sum = 0;
                         for (int k = 0; k < width; ++k)
-                            sum += matrix[d][k] * line[k];
+                            sum = std::fma(matrix[d][k], line[k], sum);
                         result[start + d * stride] = sum;
                     }
                 }

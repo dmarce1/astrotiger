@@ -57,7 +57,7 @@ def sample_report(production):
         for line in process.stdout:
             if line.rstrip().endswith(">:"):
                 label = part(line)
-                match = re.search(r"Tree<3, (\d+)>::rows<", line)
+                match = re.search(r"(?:Tree<3, |Cartesian<3, )(\d+)>[ >]*::rows<", line)
                 degree = int(match[1]) if match else None
                 continue
             if ":" not in line:
