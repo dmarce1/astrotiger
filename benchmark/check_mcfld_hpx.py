@@ -35,7 +35,7 @@ CASES = {
 }
 FIELDS = ("rho", "vx", "vy", "vz", "temperature", "gas_energy", "E0", "radiation_energy")
 COUNTERS = ("steps", "diffusion_cells", "packets", "passes", "retries", "leaves", "level",
-            "regrids", "radiation_steps", "hydro_leaf_steps")
+            "regrids", "radiation_steps", "hydro_leaf_steps", "diffusion_leaf_steps")
 BUDGET = ("mc_to_diffusion", "diffusion_to_mc", "escaped", "injected", "external_work")
 WIDTH, LENGTH = 4, 100.
 

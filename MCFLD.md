@@ -19,8 +19,8 @@ steps on a 100 cm box, with an optically thin half and an opaque half.
 ```
 
 Use `run.mode` to select initial data and `mcfld.transport` to choose the
-transport method independently. The default `hybrid` reclassifies the material
-each radiation step. Set `imc` for packets everywhere or `diffusion` to force
+transport method independently. The default `hybrid` reclassifies material at
+the start of each synchronized radiation interval. Set `imc` for packets everywhere or `diffusion` to force
 the implicit field solve everywhere. Forced diffusion requires positive
 extinction in every cell.
 
@@ -99,7 +99,7 @@ of zero keeps the original uniform mesh. The examples below use the CPU.
   and random streams. The solver locates them in the new leaves and
   rebuilds the census. A change in optical depth can switch a leaf between
   transport and diffusion using the regular conservative projection.
-* All leaves advance together. Each coarse face is partitioned into the
+* By default all leaves advance together. Each coarse face is partitioned into the
   matching fine faces. Each gas flux contributes to the two cell updates
   with opposite signs, scaled by subface area and each cell's own volume.
   The diffusion solve uses both half-cell optical resistances on every
@@ -107,9 +107,8 @@ of zero keeps the original uniform mesh. The examples below use the CPU.
   symmetric. Leakage samples the emitting subface. A crossing photon
   selects its destination from its two transverse coordinates.
 * The adaptive gas step uses piecewise constant face states and SSP RK2.
-  Material opacity is constant within each leaf. There is no time subcycling
-  or distributed AMR in this solver. The planar cut-cell option is available
-  on the uniform CPU mesh only.
+  Material opacity is constant within each leaf. The planar cut-cell option
+  is available on the uniform CPU mesh only.
 
 The adaptive CSV appends `level,dx,volume` to each row. Sum each energy
 density times the volume on **that row**. Rows contain leaves only, and
@@ -121,6 +120,69 @@ neighbor lists with tree traversal for Monte Carlo ray tracing.
 [Commerçon et al.](https://arxiv.org/abs/1102.1216) describe implicit
 diffusion and gas coupling on an adaptive grid. MCFLD retains the
 original project's ordinary diffusion coefficient.
+
+## Time subcycling
+
+Set `amr.subcycle=true` with `amr.levels>0`. For a coarse interval Δt, level
+ℓ takes steps of Δt/2^ℓ. The deepest **occupied** level sets the shortest
+interval. The solver synchronizes and can regrid after each coarse step.
+It does not batch multiple coarse cycles.
+
+* Each [gas half-step](src/mcfld/hydro.cpp) recurses through the hierarchy.
+  A coarse predictor supplies intermediate boundary values to the two fine
+  steps. Only the fine stages contribute to the accepted coarse–fine flux.
+  Their area- and time-weighted fluxes also update the coarse cell.
+* [Packets](src/mcfld/radiation.cpp) can cross many levels in one flight.
+  All packets, thin-cell emission and exchange, and hybrid leakage share
+  the finest clock. The transport mask stays fixed until synchronization.
+  Thick-cell emission and absorption use the local level interval.
+* Each [diffusion face](src/mcfld/diffusion.cpp) advances on the finer of
+  its two clocks. Both rows receive the same time-integrated conductance.
+  A coarse cell can therefore receive interface energy between its local
+  source updates. Failed radiation attempts roll back the entire interval
+  before changing centering or subdividing it.
+
+The summary counts accepted packet intervals in `radiation_steps`, gas
+leaf updates in `hydro_leaf_steps` and thick-cell source updates in
+`diffusion_leaf_steps`. A coupled run has two gas half-steps per step.
+[Commerçon et al.](https://arxiv.org/abs/1401.1112) discuss coarse–fine
+boundary conditions for implicit diffusion with adaptive time stepping.
+The mixed clocks here have no established global order of accuracy.
+
+## Distributed AMR
+
+Use an HPX build with a working parcelport, at least two localities and
+`amr.levels>0`. For example, with the launcher configured for your HPX build,
+
+```sh
+hpxrun.py -l 2 -t 1 -- ./build/astrotiger --run.problem=mcfld \
+  --grid.cellsPerAxis=4 --amr.levels=2 --amr.distributed=true \
+  --amr.partition=morton --amr.subcycle=true --run.finalTime=.04
+```
+
+The coordinator owns the complete hierarchy, accepted fields and census,
+handles regridding and replay, and writes the single output file. This
+limits the problem size to what fits on the coordinator. Each mesh change
+rebuilds an equal-leaf-count partition. Choose `amr.partition=level`
+(default), `domain` (Cartesian order) or `morton` (interleaved coordinates).
+The choice affects the number of cross-owner faces and packet migrations.
+
+* [Packet owners](src/mcfld/distributed.cpp) cache local geometry and face
+  neighbors, follow batches to their first owner crossing, and return sparse
+  tallies and unfinished histories to the coordinator for routing. A packet
+  carries its random state, remaining flight time and census index.
+  [AREPO-MCRT](https://doi.org/10.3847/1538-4357/abc47e) also groups photon
+  transfers by destination.
+* [Gas face owners](src/mcfld/hpx_hydro.cpp) evaluate batches of Riemann
+  problems. The coordinator applies the resulting fluxes and pressure work.
+* [Diffusion owners](src/mcfld/distributed_diffusion.cpp) store their matrix
+  rows and Krylov vectors. They fetch unique neighboring values per peer
+  and exchange scalar reductions through HPX. The coordinator checks the
+  returned solution against the assembled matrix.
+
+The summary reports `sites`, `active_sites` and `migrations`. Distributed
+MCFLD uses CPU solvers. Explicit `mcfld.cuda=true` requires one locality.
+Subcycling works independently of the distribution flag.
 
 ## CUDA
 
@@ -199,7 +261,7 @@ duration in seconds.
   A stiff negative endpoint triggers a backward Euler retry with α = 1 and
   M = I. Recoverable failures subdivide the interval.
 
-This is a single-locality solver with its own finite-volume gas step.
+MCFLD uses its own finite-volume gas step.
 It does not implement DG transport, reduced light speed, frequency
 groups, self-gravity, or restart. The standalone project's moving
 self-gravitating star requires additional gravity and initialization machinery.
@@ -208,12 +270,19 @@ self-gravitating star requires additional gravity and initialization machinery.
 
 ```sh
 cmake --build build --target mcfld_tests astrotiger
-ctest --test-dir build --output-on-failure -R '^(Mcfld(Amr|Mesh|Regrid)?[.]|Problems[.]Mcfld)'
+ctest --test-dir build --output-on-failure -R '^(Mcfld(Amr|Mesh|Regrid|Clock|Subcycle)?[.]|Problems[.]Mcfld|AmrDistributed[.]Mcfld)'
 ```
 
 The [octree](tests/test_mcfld_mesh.cpp), [coarse–fine](tests/test_mcfld_amr.cpp)
 and [regridding](tests/test_mcfld_regrid.cpp) tests check 2:1 balance,
-unequal-volume diffusion, gas conservation and photon ownership. The
+unequal-volume diffusion, gas conservation and photon ownership.
+[Hydro](tests/test_mcfld_hydro_subcycle.cpp) and
+[radiation](tests/test_mcfld_clock.cpp) tests check level clocks and
+coarse–fine synchronization. Configure `ASTROTIGER_AMR_LAUNCHER` for the
+[HPX comparison](benchmark/check_mcfld_hpx.py), or run it directly with
+`python3 benchmark/check_mcfld_hpx.py ./build/astrotiger --launcher hpxrun.py`.
+It compares the leaf fields, mesh, counters and energy budget against one
+locality for each partition policy. The
 [CUDA comparisons](tests/test_mcfld_cuda.cpp) require a visible GPU.
 
 The [solver regressions](tests/test_mcfld.cpp) include the 4³ comparison,
