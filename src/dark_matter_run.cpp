@@ -88,18 +88,6 @@ void particleSnapshot(std::string const &base, Snapshot step, std::span<Particle
     pending.publish(filename);
 }
 
-ParticleTotals::ParticleTotals(std::span<Particle const> particles, double a) {
-    for (auto const &body : particles) {
-        mass += body.mass;
-        for (int d = 0; d < 3; ++d) {
-            double const p = body.momentum[d];
-            momentum[d] += body.mass * p;
-            kinetic += body.mass * p * p;
-        }
-    }
-    kinetic = 0.5 * kinetic / (a * a);
-}
-
 namespace {
 
     void report(Snapshot step, std::span<Particle const> particles,

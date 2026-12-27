@@ -301,6 +301,28 @@ TEST(Matrix, VectorValuedProductsKeepTheirStorage) {
     EXPECT_EQ(reversed[0][1], 8.);
 }
 
+TEST(Matrix, EmptyInnerProductsAndMinorsUseTheirIdentities) {
+    Matrix<double, 2, 0> const rows{};
+    Matrix<double, 0, 3> const columns{};
+    EXPECT_EQ(rows * columns, (Matrix<double, 2, 3>::zero()));
+    EXPECT_EQ((rows * std::array<double, 0>{}), (std::array<double, 2>{}));
+    EXPECT_EQ(matrixTrace(SquareMatrix<double, 0>{}), 0.);
+    EXPECT_EQ(matrixDeterminant(SquareMatrix<double, 0>{}), 1.);
+    EXPECT_EQ(matrixDeterminant(SquareMatrix<int, 0>{}), 1);
+}
+
+TEST(Matrix, EqualColumnsRemainSingularAfterRowScaling) {
+    // Multiplying 49 by its rounded reciprocal does not give exactly 1.
+    SquareMatrix<double, 2> const singular{49., 49., 1., 1.};
+    auto copy = singular;
+    EXPECT_EQ(matrixInverseAndDeterminant(copy), 0.);
+    EXPECT_THROW(matrixInverse(singular), std::domain_error);
+    EXPECT_THROW(matrixInverse(DiagonalMatrix<double, 2>{}), std::domain_error);
+    auto nearby = singular;
+    nearby(1, 1) = std::nextafter(1., 2.);
+    EXPECT_NE(matrixInverseAndDeterminant(nearby), 0.);
+}
+
 TEST(Matrix, InversePivotsPastSmallNonzeroEntries) {
     SquareMatrix<double, 2> const a{0x1p-60, 1, 1, 1};
     auto inverse = a;
@@ -423,6 +445,21 @@ TEST(Matrix, LuProductCancelsBeforeNarrowing) {
     Matrix<int, 2, 1> x{-high, 2};
     matrixLUMultiply(lu, x);
     EXPECT_EQ(x, (Matrix<int, 2, 1>{high, 0}));
+}
+
+TEST(Matrix, LuAllowsTheFactorsToAliasTheProduct) {
+    auto const check = []<typename T>() {
+        SquareMatrix<T, 2> lu{2, 1, 3, 4};
+        matrixLUMultiply(lu, lu);
+        EXPECT_EQ(lu, (SquareMatrix<T, 2>{7, 6, 33, 34}));
+    };
+    check.template operator()<double>();
+    check.template operator()<int>();
+}
+
+TEST(Matrix, LuRecompositionChecksTheLowerColumn) {
+    SquareMatrix<unsigned, 2> lu{std::numeric_limits<unsigned>::max(), 0, 2, 1};
+    EXPECT_THROW(matrixLURecompose(lu), std::overflow_error);
 }
 
 TEST(Matrix, LuProductChecksIntegralRange) {

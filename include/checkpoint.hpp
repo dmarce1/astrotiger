@@ -17,6 +17,7 @@
 
 #include <H5Cpp.h>
 
+#include "checkpoint_dataset.hpp"
 #include "dg/dg_layout.hpp"
 #include "options.hpp"
 #include "pending_output.hpp"
@@ -50,48 +51,6 @@ inline bool willAdvance(Step step, std::optional<double> finalTime) {
     return true;
 }
 
-// An unallocated chunk reads as fill values even when other chunks are
-// present. Byte counts cannot tell us which chunks exist after compression.
-inline bool fullyAllocated(H5::DataSet const& data, H5::DataSpace const& space) {
-    auto const properties = data.getCreatePlist();
-    if (properties.getLayout() != H5D_CHUNKED) {
-        return data.getStorageSize() != 0;
-    }
-#if H5_VERSION_GE(1, 10, 5)
-    hsize_t chunks = 0;
-    if (H5Dget_num_chunks(data.getId(), space.getId(), &chunks) < 0 || !chunks) {
-        return false;
-    }
-    hsize_t shape[H5S_MAX_RANK], tile[H5S_MAX_RANK];
-    int const rank = space.getSimpleExtentDims(shape);
-    if (properties.getChunk(rank, tile) != rank) {
-        return false;
-    }
-    // Divide out one axis at a time so the expected product cannot overflow.
-    for (int d = 0; d < rank; ++d) {
-        hsize_t const count = 1 + (shape[d] - 1) / tile[d];
-        if (chunks % count) {
-            return false;
-        }
-        chunks /= count;
-    }
-    return chunks == 1;
-#else
-    H5D_space_status_t status;
-    data.getSpaceStatus(status);
-    return status == H5D_SPACE_STATUS_ALLOCATED;
-#endif
-}
-
-inline void requireDataset(H5::DataSet const& data, H5::DataSpace const& space,
-    H5::PredType const& type, std::string const& name, std::string const& path) {
-    auto const actual = data.getSpace();
-    if (H5Sextent_equal(actual.getId(), space.getId()) <= 0 ||
-        data.getDataType() != type || !fullyAllocated(data, actual)) {
-        throw std::runtime_error("Incompatible dataset " + name + " in " + path);
-    }
-}
-
 template <typename T>
 H5::PredType const& dataType() {
     static_assert(std::is_same_v<T, int> || std::is_same_v<T, float> || std::is_same_v<T, double>);
@@ -101,6 +60,36 @@ H5::PredType const& dataType() {
         return H5::PredType::NATIVE_FLOAT;
     } else {
         return H5::PredType::NATIVE_DOUBLE;
+    }
+}
+
+// The canonical text is stored once per file, in transported field order.
+// Compare before loading any fields, including when the new run is anonymous.
+template <bool writing>
+void compositionMetadata(H5::H5File const& file, std::string const& path, int count) {
+    constexpr auto name = "species_composition";
+    auto const expected = getOptions().hydro.composition.metadata(count);
+    if constexpr (!writing) {
+        if (file.nameExists(name) != !expected.empty()) {
+            throw std::runtime_error("Incompatible species_composition in " + path);
+        }
+    }
+    if (expected.empty()) {
+        return;
+    }
+    hsize_t const length = expected.size();
+    H5::DataSpace const space(1, &length);
+    auto const& type = H5::PredType::NATIVE_UCHAR;
+    if constexpr (writing) {
+        file.createDataSet(name, type, space).write(expected.data(), type);
+    } else {
+        auto const data = file.openDataSet(name);
+        requireDataset(data, space, type, name, path);
+        std::string stored(expected.size(), '\0');
+        data.read(stored.data(), type);
+        if (stored != expected) {
+            throw std::runtime_error("Incompatible species_composition in " + path);
+        }
     }
 }
 
@@ -123,6 +112,7 @@ bool speciesMetadata(
         }
         modal = stored;
     }
+    compositionMetadata<writing>(file, path, count);
     if (count) {
         require("species_count", count);
     }
