@@ -4,12 +4,16 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <memory>
 #include <numbers>
 #include <numeric>
 #include <span>
 #include <vector>
 
 #include "amr_parallel.hpp"
+#ifdef ASTROTIGER_CUDA
+#include "cuda_slab_gas.hpp"
+#endif
 #include "dark_matter_detail.hpp"
 
 namespace amr::gravity_work {
@@ -29,6 +33,9 @@ class FieldWork {
     std::vector<double> defect_, previous_, source_;
     std::vector<Vector> positions_;
     int first_ = 0, planes_ = 0;
+#ifdef ASTROTIGER_CUDA
+    std::unique_ptr<astro_cuda::SlabFieldWork> device_;
+#endif
 
 public:
     void save(auto const &field, int n, auto const &particles, bool distributedClouds = false) {
@@ -38,6 +45,16 @@ public:
         } else {
             planes_ = n;
         }
+#ifdef ASTROTIGER_CUDA
+        if constexpr (requires { field.device(); }) {
+            // The slab kernel keeps its own previous potential. Only
+            // the particle midpoint queries may need a host copy.
+            if (field.device() && !distributedClouds) {
+                previous_.clear();
+                return;
+            }
+        }
+#endif
         // A cloud spanning two slabs is sampled by the owner of its
         // right plane. Keep the old left ghost only for these midpoints.
         bool const ghost = planes_ && planes_ < n && distributedClouds;
@@ -74,6 +91,19 @@ public:
             }
         }();
         double const scale = (n / length) * (n / length) / (4 * std::numbers::pi * constant);
+#ifdef ASTROTIGER_CUDA
+        if constexpr (requires { field.device(); }) {
+            if (field.device()) {
+                if (planes_) {
+                    if (!device_) device_ = std::make_unique<astro_cuda::SlabFieldWork>();
+                    device_->finish(n, planes_, mean, scale, step, field.deviceSlab(), source_.data());
+                }
+                source_.clear();
+                return;
+            }
+            device_.reset();
+        }
+#endif
         defect_.resize(source_.size());
         size_t const offset = step ? previous_.size() - source_.size() : 0;
         forPatches(planes_, [&](size_t local) {
@@ -94,6 +124,14 @@ public:
                 }
             }
         });
+    }
+
+    std::span<double const> previousSlab() const { return previous_; }
+    double const *deviceResidualWork() const {
+#ifdef ASTROTIGER_CUDA
+        if (device_) return device_->data();
+#endif
+        return nullptr;
     }
 
     std::span<double const> residualWork() const { return source_; }

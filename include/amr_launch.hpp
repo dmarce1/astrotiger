@@ -20,6 +20,7 @@ namespace amr::distributed {
 struct Endpoint {
     std::vector<std::vector<double>> phi;
     std::vector<double> particles;
+    bool device = false;
 };
 
 struct Result {
@@ -37,6 +38,7 @@ struct Result {
     // Solver traffic is a subset of the gravity payload above.
     std::size_t poissonCells = 0, remotePoissonCells = 0, poissonCycles = 0;
     std::size_t poissonBytes = 0, poissonPackets = 0;
+    std::size_t gpuPoissonCells = 0;
     double initialPotential = 0, finalPotential = 0, residual = 0;
     int poissonWidth = 0;
     double sourceHeat = 0;    // Signed heat on owned leaves, integrated over accepted steps.
