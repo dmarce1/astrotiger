@@ -36,6 +36,17 @@ namespace {
         EXPECT_THROW(profile(0.5), std::out_of_range);
     }
 
+    TEST(Lpt, TopHatAcrossSeriesBoundary) {
+        // The first omitted term at the switch is below 6e-22.
+        for (double x : {std::nextafter(0.05, 0.), 0.05, std::nextafter(0.05, 1.)}) {
+            double const s = x * x;
+            double const reference = 1. - s / 10. + s * s / 280. - s * s * s / 15120. +
+                s * s * s * s / 1330560.;
+            EXPECT_NEAR(topHatWindow(x), reference, 3.e-13);
+            EXPECT_EQ(topHatWindow(-x), topHatWindow(x));
+        }
+    }
+
     TEST(Lpt, TopHatVariance) {
         EXPECT_EQ(topHatWindow(0.), 1.);
         EXPECT_NEAR(topHatWindow(1.e-7), 1. - 1.e-15, 1.e-15);

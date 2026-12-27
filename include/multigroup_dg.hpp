@@ -17,6 +17,7 @@
 #include "dg/dg_transforms.hpp"
 #include "hyper_subgrid.hpp"
 #include "imex_runge_kutta.hpp"
+#include "lepton_transport.hpp"
 #include "multigroup.hpp"
 #include "simd.hpp"
 #include "util.hpp"
@@ -40,6 +41,10 @@ struct MultigroupDG {
         return pairs.at(k)[0][0][i];
     }
 
+    double pairFlux(std::size_t i, std::size_t k, int d) const {
+        return pairBin(i, exchange.pairModel().counts() + 3 * k + d);
+    }
+
     double pairFraction(std::size_t i) const {
         double sum = 0;
         for (std::size_t k = 0; k < freeBins; ++k) {
@@ -61,7 +66,7 @@ struct MultigroupDG {
         std::optional<double> initialPairs = std::nullopt,
         radiation::PairModel const& model = {}, std::span<double const> initialBins = {},
         std::array<double, 2> initialPs = {}, std::array<double, 4> excited = {},
-        std::array<double, 6> third = {})
+        std::array<double, 6> third = {}, double initialDipole = 0.)
       : exchange(groups, redistribution, compton, model)
       , state(groups.size())
       , nodes(groups.size() * points) {
@@ -81,6 +86,9 @@ struct MultigroupDG {
                 gas[f][m].resize(cells, m == 0 ? uniformGas[f] : 0.);
                 nextGas[f][m].resize(cells);
             }
+        }
+        if (!(std::abs(initialDipole) <= 1) || (!model.leptonTransport && initialDipole != 0)) {
+            throw std::invalid_argument("Invalid lepton reduced flux");
         }
         auto const gammas = exchange.pairGammas();
         if (!initialPairs &&
@@ -128,6 +136,13 @@ struct MultigroupDG {
                     for (auto& row : field) {
                         row.resize(cells);
                     }
+                }
+                if (k >= model.counts()) {
+                    auto const j = k - model.counts();
+                    if (j % 3 == 0 && j != 0) {
+                        pairs[k][0][0] = initialDipole * pairs[j / 3][0][0];
+                    }
+                    continue;
                 }
                 pairs[k][0][0] = k >= freeBins + 6 ? third[k - freeBins - 6] :
                     k >= freeBins + 2 ? excited[k - freeBins - 2] :
@@ -183,9 +198,10 @@ struct MultigroupDG {
             auto const cells = gas[0][0].size();
             for (std::size_t i = 0; i < cells; ++i) {
                 std::array const u{gas[0][0][i], gas[1][0][i], gas[2][0][i], gas[3][0][i]};
-                auto const mix = radiation::pairMaterial(
-                    pairMeans(i), exchange.pairGammas(), b, gamma);
-                auto const state = radiation::comptonGas(u, rho, c, mix.mass);
+                auto const& model = exchange.pairModel();
+                auto const z = pairMeans(i);
+                auto const mix = radiation::leptons::mixture(z, model, b, gamma);
+                auto const state = radiation::leptons::background(u, rho, c, mix, model, z, b);
                 double const temperature = radiation::comptonTemperature(
                     state.primitive(gamma), constants, mu, state[3], mix.thermal, mix.pressure);
                 if (!(temperature > 0)) {
@@ -219,6 +235,9 @@ struct MultigroupDG {
         double time = 0;
         while (time < dt) {
             double step = dt - time;
+            if (exchange.pairModel().leptonTransport) {
+                step = std::min(step, dx / (dimensions * c));
+            }
             for (auto& grid : grids) {
                 step = std::min(step, grid.beginStep() * ratio / c);
             }
@@ -228,6 +247,9 @@ struct MultigroupDG {
                         firstOrder(grids, h, rho, mu, gamma, ratio, c, dx);
                     } else {
                         higherOrder(grids, h, rho, mu, gamma, ratio, c, dx);
+                    }
+                    if (exchange.pairModel().leptonTransport) {
+                        streamLeptons(h, rho, c, radiation::pairMassUnit(mu, constants), dx);
                     }
                 } catch (...) {
                     // advanceRadiation restores the first grid and halves h on InvalidMean.
@@ -261,6 +283,45 @@ private:
     std::vector<Modal*> state;                        // Borrow each grid's stage buffers.
     std::vector<typename Exchange::Moments> nodes;    // One cell, contiguous groups per node.
     std::array<std::vector<Modal>, RK::stageCount() - 1> source;
+
+    // Stream the accepted means on the periodic grid. The incoming cells
+    // supply constant polynomials. Retain the unstreamed fraction of every
+    // higher mode and move exactly the same stress in the material fields.
+    std::vector<radiation::leptons::State> streaming;
+    void streamLeptons(double dt, double rho, double c, double b, double dx) {
+        auto const& model = exchange.pairModel();
+        auto const cells = gas[0][0].size();
+        auto const width = std::size_t(std::llround(std::pow(cells, 1. / dimensions)));
+        streaming.resize(2 * cells);
+        auto initial = std::span(streaming).first(cells);
+        auto next = std::span(streaming).subspan(cells);
+        for (std::size_t k = 1; k < freeBins; ++k) {
+            double const g = model.gammas[k], p = radiation::leptons::momentum(g);
+            double const nu = (p / g) * (dt * c / dx);
+            auto const offset = model.counts() + 3 * k;
+            auto const field = [&](int j) -> Field& {
+                return pairs[j == 0 ? k : offset + j - 1][1];
+            };
+            for (int j = 0; j < 4; ++j) {
+                for (std::size_t i = 0; i < cells; ++i) {
+                    initial[i][j] = field(j)[0][i];
+                }
+            }
+            radiation::leptons::stream<dimensions>(initial, next, width, nu);
+            for (int j = 0; j < 4; ++j) {
+                auto& u = field(j);
+                auto& total = nextGas[j == 0 ? 3 : j - 1];
+                double const unit = 2 * b * rho * c * (j == 0 ? g * c : p);
+                for (int m = 0; m < modes; ++m) {
+                    for (std::size_t i = 0; i < cells; ++i) {
+                        double const v = m == 0 ? next[i][j] : (1 - dimensions * nu) * u[m][i];
+                        total[m][i] += unit * (v - u[m][i]);
+                        u[m][i] = v;
+                    }
+                }
+            }
+        }
+    }
 
     std::span<double> pairNode(int q) {
         return std::span(pairNodes).subspan(q * pairs.size(), pairs.size());
@@ -344,8 +405,10 @@ private:
         auto const checkMaterial = [&](std::array<Nodes, 4> const& u, int q) {
             if (exchange.full()) {
                 std::array const material{u[0][q], u[1][q], u[2][q], u[3][q]};
-                auto const mix = radiation::pairMaterial(pairNode(q), gammas, b, gamma);
-                auto const state = radiation::comptonGas(material, rho, c, mix.mass);
+                auto const& model = exchange.pairModel();
+                auto const mix = radiation::leptons::mixture(pairNode(q), model, b, gamma);
+                auto const state = radiation::leptons::background(
+                    material, rho, c, mix, model, pairNode(q), b);
                 if (!state.realizable()) {
                     throw typename Grid::InvalidMean();
                 }
@@ -366,12 +429,13 @@ private:
         // Preserve the pair mean and contract high modes only when the
         // polynomial undershoots zero at a source node.
         auto const synthesizePairs = [&](auto& modal, std::size_t k) {
-            if (!(modal[0] >= 0)) {
+            bool const signedFlux = k >= exchange.pairModel().counts();
+            if (!signedFlux && !(modal[0] >= 0)) {
                 throw typename Grid::InvalidMean();
             }
             auto values = dgSynthesize<double, dimensions, order, kSolverQuadrature>(modal);
             double const lo = *std::min_element(values.begin(), values.end());
-            if (lo < 0) {
+            if (!signedFlux && lo < 0) {
                 double const scale = (1 - 1e-12) * modal[0] / (modal[0] - lo);
                 for (int m = 1; m < modes; ++m) {
                     modal[m] *= scale;
@@ -439,6 +503,10 @@ private:
                     }
                 }
                 for (int q = 0; q < points; ++q) {
+                    if (exchange.pairModel().leptonTransport &&
+                        !radiation::leptons::admissible(pairNode(q), exchange.pairModel())) {
+                        throw typename Grid::InvalidMean();
+                    }
                     std::array<double, 4> material;
                     for (int f = 0; f < 4; ++f) {
                         material[f] = gasNodes[f][q];
@@ -516,6 +584,10 @@ private:
                         cell_simd::store(pairs[k][1], i, accepted);
                     }
                     for (int q = 0; q < points; ++q) {
+                        if (exchange.pairModel().leptonTransport &&
+                            !radiation::leptons::admissible(pairNode(q), exchange.pairModel())) {
+                            throw typename Grid::InvalidMean();
+                        }
                         checkMaterial(gasNodes, q);
                     }
                 }

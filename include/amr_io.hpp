@@ -242,6 +242,14 @@ void output(
             publish(visualization::kHDFractionName, DB_QUADVAR, DBPutMultivar);
             publish(visualization::kD2FractionName, DB_QUADVAR, DBPutMultivar);
         }
+        if (getOptions().hydro.sahaHydrogenIons) {
+            publish(visualization::kHMinusFractionName, DB_QUADVAR, DBPutMultivar);
+            publish(visualization::kH2PlusFractionName, DB_QUADVAR, DBPutMultivar);
+            publish(visualization::kH3PlusFractionName, DB_QUADVAR, DBPutMultivar);
+        }
+        if (getOptions().hydro.sahaDeuteriumIons)
+            for (auto const name : visualization::kDeuteriumIonNames)
+                publish(name, DB_QUADVAR, DBPutMultivar);
     }
     check(DBClose(file.release()));
     pending.publish(filename);

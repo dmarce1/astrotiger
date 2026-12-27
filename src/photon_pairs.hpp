@@ -12,6 +12,7 @@
 #include "compton_quadrature.hpp"
 #include "inverse_three.hpp"
 #include "kinetic_angles.hpp"
+#include "lepton_sources.hpp"
 #include "multigroup.hpp"
 #include "positronium.hpp"
 #include "three_photon.hpp"
@@ -216,7 +217,7 @@ inline auto bath(double theta) {
 // constituents into a bound atom. All spin and orbital populations are
 // counted in the same units (two lepton counts per atom) as the free bins.
 inline void boundStates(auto& cache, PairModel const& model, std::size_t k, double theta,
-    double scale, double properTime, auto const& photon) {
+    double scale, double properTime, auto const& photon, Vector const& beta, double w) {
     auto const free = model.freeBins();
     auto& bin = cache.leptons[k];
     if (k < free) {
@@ -225,6 +226,9 @@ inline void boundStates(auto& cache, PairModel const& model, std::size_t k, doub
         }
         auto const& z = cache.abundance;
         bool const kinetic = !model.gammas.empty();
+        auto const incident = kinetic ? leptons::fluidShell(cache, model, k, beta, w) :
+            leptons::FluidShell{0., 1.};
+        scale *= incident.density;
         auto* row = cache.transitions.data() + k * z.size();
         std::size_t const stride = model.relativisticPositronium ? 1 : 2;
         for (std::size_t i = 0; i < model.boundBins(); i += stride) {
@@ -232,7 +236,7 @@ inline void boundStates(auto& cache, PairModel const& model, std::size_t k, doub
             double const spin = state.relativistic ? (state.ortho ? .75 : .25) : 1.;
             double rate = 0;
             auto const capture = [&](double gb, double population) {
-                ps::capture(theta, kinetic ? model.gammas[k] : 0., gb, [&](double x, double value) {
+                ps::capture(theta, incident.gamma, gb, [&](double x, double value) {
                     double const gain = scale * spin * population * value;
                     rate += gain;
                     photon(x, .5 * gain);
@@ -242,7 +246,8 @@ inline void boundStates(auto& cache, PairModel const& model, std::size_t k, doub
             if (kinetic) {
                 for (std::size_t j = 0; j < free; ++j) {
                     if (z[j] > 0) {
-                        capture(model.gammas[j], z[j]);
+                        auto const target = leptons::fluidShell(cache, model, j, beta, w);
+                        capture(target.gamma, z[j] * target.density);
                     }
                 }
             }
@@ -316,7 +321,8 @@ inline void boundStates(auto& cache, PairModel const& model, std::size_t k, doub
 }
 
 inline void annihilate(auto& cache, auto const& bands, std::span<Ray const> rays,
-    double rest, double theta, double scale, double properTime, PairModel const& model) {
+    double rest, double theta, double scale, double properTime, PairModel const& model,
+    Vector const& beta, double w) {
     auto const n = bands.size(), stride = n * (rays.size() / 2);
     auto const& z = cache.abundance;
     auto& emission = cache.annihilation;
@@ -385,16 +391,17 @@ inline void annihilate(auto& cache, auto const& bands, std::span<Ray const> rays
                 }
             };
             if (model.positronium) {
-                boundStates(cache, model, k, theta, scale, properTime, photon);
+                boundStates(cache, model, k, theta, scale, properTime, photon, beta, w);
             }
             if (kinetic && k < model.freeBins()) {
-                double const g = model.gammas[k];
+                auto const incident = leptons::fluidShell(cache, model, k, beta, w);
                 for (auto const& [gb, weight] : thermal) {
-                    collide(g, gb, weight);
+                    collide(incident.gamma, gb, weight * incident.density);
                 }
                 for (std::size_t j = 0; j < model.freeBins(); ++j) {
                     if (z[j] > 0) {
-                        collide(g, model.gammas[j], z[j]);
+                        auto const target = leptons::fluidShell(cache, model, j, beta, w);
+                        collide(incident.gamma, target.gamma, z[j] * incident.density * target.density);
                     }
                 }
             } else if (!kinetic && k == 0 && model.cutoff > 0) {
@@ -428,8 +435,9 @@ inline void annihilate(auto& cache, auto const& bands, std::span<Ray const> rays
 // bins. At convergence the two donor opacities use the same event count.
 // Lab ray number times D is the number density seen by a comoving atom.
 inline void photoionize(auto& cache, auto const& bands, auto& work, std::span<Ray const> rays,
-    PairModel const& model, double rest, double chi, double b) {
-    auto const free = model.freeBins(), size = model.bins();
+    PairModel const& model, double rest, double chi, double b, Vector const& beta,
+    double w, bool slab) {
+    auto const free = model.freeBins(), size = model.counts();
     for (std::size_t g = 0; g < bands.size(); ++g) {
         double const x = bands[g].photon / rest;
         double const count = work[g].state[0] / (x * b);
@@ -459,6 +467,28 @@ inline void photoionize(auto& cache, auto const& bands, auto& work, std::span<Ra
                 };
                 if (model.gammas.empty()) {
                     add(0, 1.);
+                } else if (model.leptonTransport) {
+                    double const mass = 2 - ps::energyDefect(level.level);
+                    double const q2 = .5 * mass * (d * x - ps::ionizationEdge(level.level));
+                    double const q = std::sqrt(q2), root = std::sqrt(1 + q2);
+                    Vector h;
+                    for (int t = 0; t < 3; ++t) {
+                        h[t] = .5 * (mass * w * beta[t] + x * rays[j].lab[t]);
+                    }
+                    leptons::PairBoost const frame(h, .5 * (w * mass + x), root, rays[j].lab,
+                        x, .5 * mass * d * x / root, slab);
+                    ps::dissociationAngles(level, q, root, [&](double mu, double sine, double wt) {
+                        frame.azimuth(q / root, mu, sine, wt,
+                            [&](double gamma, double p, Vector const& dir) {
+                                split(model.gammas, gamma, [&](std::size_t l, double f) {
+                                    add(l, p * f);
+                                    for (std::size_t t = k; t < k + stride; ++t) {
+                                        auto& gain = cache.photoFlux[(t - free) * free + l];
+                                        leptons::deposit(gain, dir, p * f * events);
+                                    }
+                                });
+                            });
+                    });
                 } else {
                     ps::dissociate(level, d * x, [&](double gamma, double weight) {
                         split(model.gammas, gamma, [&](std::size_t l, double f) {
@@ -538,8 +568,7 @@ inline void uniformLeptons(std::span<double const> gammas, double mean, double s
 // each photon axis: H.n_i = E_i/x_i - mean. Only the absolute value of
 // the normal component is needed. Unfold reflection and charge conjugation
 // so the two leptons have exactly opposite COM momenta at every sample.
-inline double leptonDistribution(double s, std::array<double, 3> const& x,
-    std::array<double, 3> const& energies, double mean, auto const& add) {
+inline auto projection(double s, Vector const& x, Vector const& energies, double mean) {
     double const h2 = std::max(0., mean * mean - s);
     double const along = energies[0] / x[0] - mean;
     double const r2 = std::max(0., h2 - along * along);
@@ -549,6 +578,61 @@ inline double leptonDistribution(double s, std::array<double, 3> const& x,
     double const across = sine > 0 ?
         std::clamp((energies[1] / x[1] - mean - cosine * along) / sine, -r, r) : r;
     double const normal = std::sqrt(std::max(0., r2 - across * across));
+    return std::array{along, across, normal, cosine, sine};
+}
+
+// Resolve the same COM axes as AxisRule, then boost momenta as well as
+// energies. The third axis is reflected to have nonnegative H projection.
+// Its sign has no effect on the unpolarized, reflection-symmetric rule.
+inline void transportThree(std::span<double const> gammas, std::span<double> row, double s,
+    Vector const& x, Vector const& e, Ray const& a, Ray const& b, Ray const& c, bool slab, double rate) {
+    double const r = std::sqrt(s), mean = .5 * (e[0] + e[1] + e[2]);
+    auto const [along, across, normal, cosine, sine] = projection(s, x, e, mean);
+    int const dims = slab ? 1 : 3;
+    Vector h{}, u{}, v{}, n{};
+    for (int d = 0; d < dims; ++d) {
+        h[d] = .5 * (e[0] * a.lab[d] + e[1] * b.lab[d] + e[2] * c.lab[d]);
+        auto const axis = [&](Ray const& ray, int i) {
+            double const k = e[i] / x[i];
+            return (k * ray.lab[d] - (k + r) * h[d] / (mean + r)) / r;
+        };
+        u[d] = axis(a, 0);
+        v[d] = sine > 1e-10 ? (axis(b, 1) - cosine * u[d]) / sine :
+            across > 1e-10 * mean ? (h[d] - along * u[d]) / across : 0.;
+        n[d] = normal > 1e-8 * mean ?
+            (h[d] - along * u[d] - across * v[d]) / normal : 0.;
+    }
+    auto scratch = row.subspan(row.size() / 2);
+    std::fill(scratch.begin(), scratch.end(), 0.);
+    three_detail::AxisRule const rule(s);
+    double const norm = rule.directions(s, x, [&](Vector const& vel, double wt) {
+        double const shift = vel[0] * along + vel[1] * across + vel[2] * normal;
+        double const gamma = std::max(1., mean + shift), p = leptons::momentum(gamma);
+        Vector dir{};
+        if (p > 0) {
+            for (int d = 0; d < dims; ++d) {
+                dir[d] = (h[d] * (1 + shift / (mean + r)) +
+                    r * (vel[0] * u[d] + vel[1] * v[d] + vel[2] * n[d])) / p;
+            }
+        }
+        split(gammas, gamma, [&](std::size_t l, double f) {
+            scratch[l] += f * wt;
+            for (int d = 0; d < dims; ++d) {
+                scratch[gammas.size() + 3 * l + d] += f * wt * dir[d];
+            }
+        });
+    });
+    if (!(norm > 0 && std::isfinite(norm))) {
+        throw std::domain_error("Invalid three-photon lepton moments");
+    }
+    for (std::size_t l = 0; l < scratch.size(); ++l) {
+        row[l] += (rate / norm) * scratch[l];
+    }
+}
+
+inline double leptonDistribution(double s, std::array<double, 3> const& x,
+    std::array<double, 3> const& energies, double mean, auto const& add) {
+    auto const [along, across, normal, cosine, sine] = projection(s, x, energies, mean);
     three_detail::AxisRule const rule(s);
     return rule.directions(s, x, [&](auto const& velocity, double weight) {
         double const shift = velocity[0] * along + velocity[1] * across + velocity[2] * normal;
@@ -585,9 +669,10 @@ inline void absorbDirectional(auto& cache, auto const& bands, auto& work,
     auto& counts = cache.fluidCounts;
     auto& loss = cache.fluidLoss;
     counts.resize(size);
-    loss.assign(size * free, 0.);
+    auto const channels = model.leptonTransport ? 4 * free : free;
+    loss.assign(size * channels, 0.);
     auto& row = cache.spectrum;
-    row.resize(model.anisotropicLeptons ? 2 * free : free);
+    row.resize(model.anisotropicLeptons ? 2 * channels : channels);
     for (std::size_t i = 0; i < size; ++i) {
         auto const g = i / m;
         counts[i] = cache.nodes[i].fraction * (work[g].state[0] / (bands[g].photon / rest));
@@ -614,11 +699,13 @@ inline void absorbDirectional(auto& cache, auto const& bands, auto& work,
                 }
                 auto const& rc = rays[k % m];
                 double const mean = .5 * (a * ra.doppler + b * rb.doppler + c * rc.doppler);
-                std::fill_n(row.begin(), free, 0.);
+                std::fill_n(row.begin(), channels, 0.);
                 directionsThree(ra, rb, rc, slab, a * b, a * c, b * c, model.cutoff, matrix,
                     [&](double s, double speed, double rate, auto const& x) {
                         if (model.gammas.empty()) {
                             row[0] += rate;
+                        } else if (model.leptonTransport) {
+                            transportThree(model.gammas, row, s, x, {a, b, c}, ra, rb, rc, slab, rate);
                         } else {
                             double const spread = speed * std::sqrt(std::max(0., mean * mean - s));
                             auto const add = [&](std::size_t l, double wt) { row[l] += wt; };
@@ -632,11 +719,11 @@ inline void absorbDirectional(auto& cache, auto const& bands, auto& work,
                         }
                     });
                 double const weight = scale * (i == k ? 1 : i == j || j == k ? 3 : 6) / (a * b * c);
-                for (std::size_t l = 0; l < free; ++l) {
+                for (std::size_t l = 0; l < channels; ++l) {
                     double const r = weight * row[l];
-                    loss[i * free + l] += r * counts[j] * counts[k];
-                    loss[j * free + l] += r * counts[i] * counts[k];
-                    loss[k * free + l] += r * counts[i] * counts[j];
+                    loss[i * channels + l] += r * counts[j] * counts[k];
+                    loss[j * channels + l] += r * counts[i] * counts[k];
+                    loss[k * channels + l] += r * counts[i] * counts[j];
                 }
             }
         }
@@ -647,8 +734,14 @@ inline void absorbDirectional(auto& cache, auto const& bands, auto& work,
         auto& donor = cache.nodes[i];
         double rate = 0;
         for (std::size_t l = 0; l < free; ++l) {
-            double const r = loss[i * free + l];
+            double const r = loss[i * channels + l];
             cache.injection[l * n + i / m] += (2. / 3) * donor.fraction * r;
+            if (model.leptonTransport) {
+                for (int d = 0; d < 3; ++d) {
+                    cache.photonFlux[l * n + i / m][d] += (2. / 3) * donor.fraction *
+                        loss[i * channels + free + 3 * l + d];
+                }
+            }
             rate += r;
         }
         donor.loss += rate;
@@ -751,20 +844,26 @@ inline void absorbThree(auto& cache, auto const& bands, auto& work, std::span<Ra
 // Freeze collision partners, never the population being consumed.
 inline void assemble(auto& cache, auto const& bands, auto& work, std::span<Ray const> rays,
     bool slab, double rest, double theta, double w, double chi, double ratio, double b,
-    PairModel const& model, double density, double properTime) {
+    PairModel const& model, double density, double properTime, Vector const& beta) {
     auto const m = rays.size(), n = bands.size();
     if (model.positronium || model.cooling) {
-        cache.transitions.assign(model.bins() * model.bins(), 0.);
+        cache.transitions.assign(model.counts() * model.counts(), 0.);
     }
-    annihilate(cache, bands, rays, rest, theta, ratio * chi / w, properTime, model);
+    annihilate(cache, bands, rays, rest, theta, ratio * chi / w, properTime, model, beta, w);
     auto& injection = cache.injection;
     injection.assign(cache.abundance.size() * n, 0.);
+    if (model.leptonTransport) {
+        cache.photonFlux.assign(model.freeBins() * n, {});
+        if (model.photoionization) {
+            cache.photoFlux.assign(model.freeBins() * model.boundBins(), {});
+        }
+    }
     if (chi == 0) {
         return;
     }
     double const factor = chi * w / (ratio * b);
     if (model.photoionization) {
-        photoionize(cache, bands, work, rays, model, rest, chi, b);
+        photoionize(cache, bands, work, rays, model, rest, chi, b, beta, w, slab);
     }
     if (model.anisotropicThreePhoton) {
         absorbDirectional(cache, bands, work, rays, model, slab, rest,
@@ -796,6 +895,31 @@ inline void assemble(auto& cache, auto const& bands, auto& work, std::span<Ray c
                     };
                     double const rate = collision(a, d, eg * eh, slab, [&](double s, double r) {
                         if (model.gammas.empty() || common == 0 || (aRate == 0 && bRate == 0)) {
+                            return;
+                        }
+                        if (model.leptonTransport) {
+                            Vector momentum;
+                            for (int t = 0; t < 3; ++t) {
+                                momentum[t] = .5 * (eg * a.lab[t] + eh * d.lab[t]);
+                            }
+                            double const root = std::sqrt(s), v = std::sqrt((s - 1) / s);
+                            leptons::PairBoost const frame(momentum, .5 * (eg + eh), root,
+                                a.lab, eg, root, slab);
+                            auto const sample = [&](double gamma, double p, Vector const& dir) {
+                                split(model.gammas, gamma, [&](std::size_t k, double f) {
+                                    double const wt = r * p * f;
+                                    into(k, wt);
+                                    leptons::deposit(cache.photonFlux[k * n + g], dir,
+                                        common * bRate * wt);
+                                    if (i != j) {
+                                        leptons::deposit(cache.photonFlux[k * n + h], dir,
+                                            common * aRate * wt);
+                                    }
+                                });
+                            };
+                            binaryAngles(s, v, [&](double mu, double sine, double wt) {
+                                frame.azimuth(v, mu, sine, wt, sample);
+                            });
                             return;
                         }
                         products(eg * a.doppler, eh * d.doppler, s, [&](double gamma, double p) {

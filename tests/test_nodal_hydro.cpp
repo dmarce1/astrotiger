@@ -22,6 +22,24 @@ namespace {
 
 using State = EulerState<double, 1>;
 
+TEST(NodalHydro, PlanarFluxesMatchBothDirectionsWithMixedDualEnergyLanes) {
+    using V = std::experimental::fixed_size_simd<double, 4>;
+    using Gas = EulerState<V, 2>;
+    Gas u;
+    u.setDensity(V([](auto lane) { return 1.0 + 0.25 * lane; }));
+    u.setMomentum(0, V(-0.5));
+    u.setMomentum(1, V(0.25));
+    u.setTau(V(0.75));
+    u.setEnergy(V([](auto lane) { return lane % 2 ? 0.01 : 2.0; }));
+    auto const pair = u.planarFluxes();
+    for (int axis = 0; axis < 2; ++axis) {
+        auto const single = u.flux(axis);
+        for (int f = 0; f < Gas::kFields; ++f) {
+            EXPECT_TRUE(std::experimental::all_of(pair[axis][f] == single[f]));
+        }
+    }
+}
+
 State gas(double rho, double v = 0, double p = 1) {
     State u;
     u.setDensity(rho);

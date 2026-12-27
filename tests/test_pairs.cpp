@@ -1091,6 +1091,46 @@ TEST(Positronium, RelativisticSpinTracesAndIntegratedCrossSections) {
     }
 }
 
+TEST(Positronium, OrbitalRelativisticSpinProjections) {
+    // P reference from the massive e+e- results in 2607.26739 (6.3)-(6.6).
+    // D reference from a separate spinor calculation, differentiating all
+    // eight diagrams numerically and removing the spatial Hessian trace.
+    struct Ref {
+        int l;
+        double q, singlet, triplet, mu, paraDensity, orthoDensity;
+    };
+    for (auto const& test : {
+             Ref{1, 1., 3.362497256929242, 2.6570554440001424, .5, 4.46328910573, 8.17798416629},
+             Ref{2, .5, 1.49113234481, 1.53106310684, .5, .38163596841, .37715507237},
+             Ref{2, 1., 7.14050839267, 7.80342039081, .5, .217658630494, .166960720094},
+             Ref{2, 3., 1577.92656790, 2011.01757273, .5, .02087798233, .01015235056}}) {
+        double const q = test.q, r = std::sqrt(1 + q * q);
+        for (bool triplet : {false, true}) {
+            double const expected = triplet ? test.triplet : test.singlet;
+            double const ratio = ps::detail::continuumRatio(q, r, triplet, test.l);
+            EXPECT_NEAR(ratio, expected, 1e-9 * expected);
+            double const total = (triplet ? 3 : 1) * (test.l == 1 ? 16. : 1280. / 3) *
+                ratio / std::pow(r, 2 * test.l + 2);
+            ps::detail::OrbitalDensity const kernel(q, r, triplet, test.l);
+            auto const angular = [&](double mu) {
+                return kernel(1 - mu * mu) / (1 - kernel.x * mu * mu);
+            };
+            double const ref = triplet ? test.orthoDensity : test.paraDensity;
+            EXPECT_NEAR(angular(test.mu) / (test.l == 1 ? 1 : total), ref, 1e-9 * ref);
+            double integral = 0;
+            for (int i = 0; i < 32; ++i) {
+                radiation::kn::integrate<12>(i / 32., (i + 1) / 32., [&](double mu, double w) {
+                    double const value = angular(mu);
+                    EXPECT_GT(value, 0.);
+                    integral += 2 * w * value;
+                });
+            }
+            EXPECT_NEAR(integral, total, 3e-12 * total);
+            EXPECT_NEAR(ps::detail::continuumRatio(0., 1., triplet, test.l), 1., 1e-14);
+        }
+    }
+}
+
 TEST(Positronium, RelativisticMilneAndRecoil) {
     for (int i = 0; i < 12; ++i) {
         auto const state = ps::channel(i, true);
@@ -1267,6 +1307,172 @@ TYPED_TEST(PairExchange, RelativisticPhotoionizationAndCapture) {
     solver.stageRate(u, gas, this->rho, this->mu, this->gamma, 0., this->ratio, true, z);
     for (int k = 3; k < 15; ++k) {
         EXPECT_GT(z[k], 0.);
+    }
+}
+
+TEST(LeptonTransport, BoostNumberAndEnergy) {
+    using namespace radiation::leptons;
+    radiation::PairModel model{{1., 2.}};
+    model.leptonTransport = true;
+    struct {
+        std::array<double, 2> abundance{0., .01};
+        std::array<double, 6> flux{};
+    } cache;
+    double const beta = .8, w = 1 / std::sqrt(1 - beta * beta);
+    for (double f : {0., 1., -1.}) {
+        cache.flux[3] = f * cache.abundance[1];
+        auto const shell = fluidShell(cache, model, 1, {beta, 0., 0.}, w);
+        double const d = 1 - beta * f * std::sqrt(.75);
+        EXPECT_NEAR(shell.density, w * w * d, 1e-14);
+        EXPECT_NEAR(shell.gamma, 2 * w * (f == 0 ? 1 + .25 * beta * beta : d), 1e-14);
+    }
+}
+
+TEST(LeptonTransport, PeriodicStreamingChecksFluxPressureAndCone) {
+    using namespace radiation::leptons;
+    std::array<State, 9> a{}, b{};
+    a[4] = {1., 0., -1., 0.};
+    stream<2>(a, b, 3, .5);
+    EXPECT_EQ(b[3], (State{.5, 0., -.5, 0.}));
+    EXPECT_EQ(b[5], State{});
+    EXPECT_EQ(b[1], (State{.25, 0., -.25, 0.}));
+    EXPECT_EQ(b[7], b[1]);
+    a[4] = {1., 0., 0., 0.};
+    stream<2>(a, b, 3, .5);
+    EXPECT_DOUBLE_EQ(b[1][1], -1. / 12);
+    EXPECT_DOUBLE_EQ(b[5][2], 1. / 12);
+    a[4] = {1., .4, -.7, .25};
+    stream<2>(a, b, 3, .3);
+    State sum{};
+    for (auto const& v : b) {
+        EXPECT_LE(std::hypot(v[1], v[2], v[3]), v[0]);
+        for (int i = 0; i < 4; ++i) {
+            sum[i] += v[i];
+        }
+    }
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_NEAR(sum[i], a[4][i], 1e-15);
+    }
+    EXPECT_THROW(stream<2>(a, b, 3, .51), std::invalid_argument);
+
+    // x, y, z strides in a 3^3 HyperSubgrid are 9, 3, 1 respectively.
+    std::array<State, 27> initial{}, next{};
+    initial[0] = {1., -1., 0., 0.};
+    stream<3>(initial, next, 3, .25);
+    EXPECT_EQ(next[18], (State{.25, -.25, 0., 0.}));
+    EXPECT_EQ(next[9], State{});
+    EXPECT_EQ(next[6], (State{.125, -.125, 0., 0.}));
+    EXPECT_EQ(next[2], next[6]);
+}
+
+TYPED_TEST(PairExchange, LeptonTransportDipoleRelaxationAndMomentum) {
+    auto bands = this->bands;
+    for (auto& band : bands) {
+        band.scattering = 0.;
+    }
+    radiation::PairModel model{{1., 2.}};
+    model.leptonTransport = true;
+    model.leptonScattering = .5;
+    TypeParam solver(bands, radiation::Redistribution::none, radiation::Compton::full, model);
+    std::array<double, 8> z{0., .02, 0., 0., 0., .01, -.004, .005};
+    auto const before = z;
+    auto gas = this->gasAt(0.);
+    double const unit = 2 * this->b * this->rho * this->c.c;
+    gas[3] += unit * this->c.c * z[1] * 2;
+    for (int i = 0; i < 3; ++i) {
+        gas[i] += unit * std::sqrt(3.) * z[5 + i];
+    }
+    auto const conserved = gas;
+    typename TestFixture::Spectrum u{};
+    solver.solve(u, gas, this->rho, this->mu, this->gamma, .5 / this->c.c, this->ratio, false, z);
+    EXPECT_NEAR(z[1], before[1], 1e-15);
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(z[5 + d], before[5 + d] / 1.25, 1e-15);
+    }
+    for (int d = 0; d < 4; ++d) {
+        EXPECT_NEAR(gas[d], conserved[d], 1e-13 * std::abs(conserved[d]));
+    }
+    for (int k : {2, 5}) {
+        z[k] = .1;
+        EXPECT_THROW(solver.stageRate(u, gas, this->rho, this->mu, this->gamma, 0.,
+                         this->ratio, false, z), std::invalid_argument);
+        z[k] = 0.;
+    }
+}
+
+TYPED_TEST(PairExchange, LeptonTransportTwoAndThreePhotonPencils) {
+    for (bool triple : {false, true}) {
+        radiation::PairModel model{{1., 1.5, 2., 2.5, 4., 6.}, triple ? .01 : 0.};
+        model.leptonTransport = true;
+        model.inverseThreePhoton = model.anisotropicThreePhoton = model.anisotropicLeptons = triple;
+        auto bands = this->bands;
+        if (triple) {
+            // Two .55 photons against one 1.15 can produce a pair. Two cannot.
+            bands[0].upper = 1.1 * this->rest;
+            bands[1].upper = 1.2 * this->rest;
+        }
+        TypeParam test(bands, radiation::Redistribution::none, radiation::Compton::full, model);
+        auto const run = [&](double sign) {
+            typename TestFixture::Spectrum u{};
+            for (std::size_t j = 0; j * j < u[0].size(); ++j) {
+                double const x = (j % 2 ? sign : 1.);
+                u[triple ? 0 : 2][j * j] = x * .02 * this->bb;
+                u[triple ? 1 : 3][j * j] = (j % 2 ? -x : 1.) * .04 * this->bb;
+            }
+            std::vector<double> z(model.bins());
+            test.stageRate(u, this->gasAt(0.), this->rho, this->mu, this->gamma, 0.,
+                this->ratio, true, z);
+            return z;
+        };
+        auto const a = run(1.), b = run(-1.);
+        double hx = 0.;
+        for (std::size_t k = 0; k < model.freeBins(); ++k) {
+            auto const i = model.counts() + 3 * k;
+            EXPECT_NEAR(a[k], b[k], 1e-10 * a[k]);
+            EXPECT_NEAR(a[i], -b[i], 1e-10 * a[k]);
+            EXPECT_LE(std::abs(a[i]), a[k] * (1 + 1e-12));
+            EXPECT_EQ(a[i + 1], 0.);
+            EXPECT_EQ(a[i + 2], 0.);
+            hx += a[i] * radiation::leptons::momentum(model.gammas[k]);
+        }
+        EXPECT_LT(hx, 0.);
+    }
+}
+
+TYPED_TEST(PairExchange, LeptonTransportOrbitalPhotoionization) {
+    radiation::PairModel model{{1., 1.15, 1.3, 1.6}, 0., true};
+    model.excitedPositronium = model.higherPositronium = true;
+    model.leptonTransport = model.relativisticPositronium = model.photoionization = true;
+    TypeParam solver(this->bands, radiation::Redistribution::none, radiation::Compton::full, model);
+    double const unit = this->b * this->rho * sqr(this->c.c);
+    double const x = this->epsilon[0];
+    constexpr double seed = .01;
+    for (int k : {4, 5, 8, 9, 10, 11}) {
+        auto const state = ps::channel(k, true);
+        auto gas = this->gasAt(0.);
+        double const b = ps::energyDefect(state.level);
+        gas[3] += unit * seed * (2 - b);
+        double const expected = seed * .02 * ps::photoCrossSection(state, x) * this->c.c;
+        for (double sign : {-1., 1.}) {
+            std::vector<double> z(model.bins());
+            z[k + model.freeBins()] = seed;
+            typename TestFixture::Spectrum u{};
+            for (std::size_t f = 0; f * f < u[0].size(); ++f) {
+                u[0][f * f] = (f % 2 ? sign : 1.) * .02 * x * unit;
+            }
+            solver.stageRate(u, gas, this->rho, this->mu, this->gamma, 0., this->ratio, true, z);
+            double count = 0, energy = 0, momentum = 0;
+            for (std::size_t j = 0; j < model.freeBins(); ++j) {
+                auto const h = z[model.counts() + 3 * j];
+                EXPECT_LE(std::abs(h), z[j] * (1 + 1e-12));
+                count += z[j];
+                energy += z[j] * model.gammas[j];
+                momentum += h * radiation::leptons::momentum(model.gammas[j]);
+            }
+            EXPECT_NEAR(count, expected, 1e-10 * expected);
+            EXPECT_NEAR(energy / count, 1 + .5 * (x - b), 1e-12);
+            EXPECT_GT(sign * momentum, 0.);
+        }
     }
 }
 

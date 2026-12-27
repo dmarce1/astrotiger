@@ -15,7 +15,7 @@ enum class Compton { none, kompaneets, relativistic, full };
 enum class Redistribution { none, doppler };
 
 // Empty grid selects thermal pairs. Otherwise z_i counts positrons per
-// net electron on isotropic fluid-frame Lorentz-factor nodes.
+// net electron. Kinetic nodes are comoving unless leptonTransport is on.
 struct PairModel {
     std::vector<double> gammas;
     double cutoff = 0;    // Minimum resolved COM photon fraction, 0 disables 3γ.
@@ -28,6 +28,8 @@ struct PairModel {
     bool higherPositronium = false;
     bool relativisticPositronium = false;
     bool anisotropicLeptons = false;
+    bool leptonTransport = false;
+    double leptonScattering = 0.;    // Transport opacity for pitch-angle relaxation.
 
     std::size_t boundBins() const {
         return higherPositronium ? 12 : excitedPositronium ? 6 : positronium ? 2 : 0;
@@ -36,8 +38,11 @@ struct PairModel {
     std::size_t freeBins() const {
         return gammas.empty() ? 1 : gammas.size();
     }
-    std::size_t bins() const {
+    std::size_t counts() const {
         return freeBins() + boundBins();
+    }
+    std::size_t bins() const {
+        return counts() + (leptonTransport ? 3 * freeBins() : 0);
     }
 };
 
@@ -87,6 +92,9 @@ public:
     bool full() const {
         return !angular_.empty();
     }
+    PairModel const& pairModel() const {
+        return model_;
+    }
     bool cooling() const {
         return model_.cooling;
     }
@@ -124,6 +132,8 @@ public:
     // free bins (one free abundance for thermal pairs). For excited Ps
     // append four more in the order 2S para, 2S ortho, 2P para, 2P ortho.
     // For higher Ps append six more in 3S, 3P, 3D order, para then ortho.
+    // In transport mode append one lab number dipole (Hx,Hy,Hz) per free
+    // bin, in gamma order. Its norm is at most the bin abundance.
     // The stage overload replaces these values with the corresponding rates.
     int solve(std::span<Moments> state, Gas& gas, double rho, double mu, double gamma, double dt,
         double ratio, bool slab, std::span<double> bins) {
@@ -188,6 +198,8 @@ private:
         };
         std::array<ColdTable, 2> cold;
         std::vector<double> transitions;
+        std::vector<double> flux, trialFlux, fluxRate;
+        std::vector<std::array<double, 3>> photonFlux, photoFlux;
         std::vector<double> inverseRates, fluidCounts, fluidLoss;
         std::vector<Count> counts;
         std::vector<Node> nodes;

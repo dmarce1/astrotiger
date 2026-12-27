@@ -50,6 +50,8 @@
 #endif
 #include "stellar_composition.hpp"
 #include "transverse_shocks.hpp"
+#include "weno_grid.hpp"
+#include "weno_species.hpp"
 
 template <typename V>
 inline V minmod(V const& a, V const& b) {
@@ -319,6 +321,8 @@ private:
             checkPlasma(np1State_, interior, species_, [](auto, auto const&) { throw InvalidMean(); });
         }
 #endif
+        if constexpr (interiorWidth > 0 && kSpecies)
+            reconstructSpecies();
         if (substeps && step / substeps > estimateTimeStep())
             throw InvalidMean("Post-reaction CFL violation");
         return heat;
@@ -351,7 +355,8 @@ private:
     void beginSpeciesTransport() {
         if constexpr (kSpeciesDevice) {
             auto& work = deviceSpecies_;
-            work.active = species_.started && astro_cuda::enabled(species_.density.size());
+            work.active = species_.started && (!interiorWidth || !getOptions().hydro.weno()) &&
+                astro_cuda::enabled(species_.density.size());
             if (work.active)
                 work.faces.template begin<dimensionCount, modeCount, degree, kAder>(
                     species_.cells, species_.count);
@@ -450,6 +455,18 @@ private:
                         input.template load<double, M>(s, fromLeft ? l : r));
                 };
                 auto const apply = [&](int s, auto const& modal) {
+                    if constexpr (interiorWidth > 0) {
+                        if (getOptions().hydro.weno()) {
+                            // The constant face mode also averages over time for ADER.
+                            b.transfer(d, slot + j)[s] += b.weight * modal[0];
+                            double const amount = (scale * kHalf) * modal[0];
+                            if (boundary >= 0)
+                                derivative.density[s * b.cells + l] -= amount;
+                            if (boundary <= 0)
+                                derivative.density[s * b.cells + r] += amount;
+                            return;
+                        }
+                    }
                     std::array<double, kModeSurface> integral;
                     for (int m = 0; m < kModeSurface; ++m) {
                         if constexpr (spaceTime)
@@ -481,6 +498,15 @@ private:
         }
     }
 
+    void reconstructSpecies() requires(interiorWidth > 0 && kSpecies) {
+        if (species_.count && getOptions().hydro.weno()) {
+            weno::speciesModes<dimensionCount, modeCount, degree, interiorWidth>(
+                species_, species_.count, interior, domain);
+            species_.template limit<dimensionCount, modeCount, degree>(
+                species_.count, np1State_.getDensity());
+        }
+    }
+
     void advectSpecies()
         requires(interiorWidth > 0)
     {
@@ -491,11 +517,18 @@ private:
                     species_.template faces<true>(
                         interior, true, [&](int d) { return domain.physical(d); }, visit);
                 };
-                auto const validate = [&] { checkSpeciesEndpoint(); };
+                auto const validate = [&] {
+                    // Form the endpoint polynomial only after donor correction and
+                    // roundoff balancing. Check the EOS before committing the step.
+                    if (getOptions().hydro.weno())
+                        weno::speciesModes<dimensionCount, modeCount, degree, interiorWidth>(
+                            species_.trial, species_.count, interior, domain);
+                    checkSpeciesEndpoint();
+                };
 #ifdef ASTROTIGER_CUDA
                 if constexpr (kSpeciesDevice) {
-                    if (species_.deviceStages || (species_.count > 1 &&
-                            astro_cuda::enabled(species_.density.size()))) {
+                    if (!getOptions().hydro.weno() && (species_.deviceStages ||
+                            (species_.count > 1 && astro_cuda::enabled(species_.density.size())))) {
                         astro_cuda::species_device::advect(
                             species_.count, blocks, faces, false, species::Local{}, validate, [&] {
                                 astro_cuda::species_device::limit<kDimensionCount, kModeCount, degree>(
@@ -689,6 +722,11 @@ public:
                     }, true);
             }
         }
+        if constexpr (interiorWidth > 0)
+            if (getOptions().hydro.weno())
+                reconstructWeno();
+        if constexpr (interiorWidth > 0 && kHelmholtz && kSpecies)
+            reconstructSpecies();
         enforceRealizability();
         resetStepData(kZero);
     }
@@ -716,6 +754,7 @@ public:
             },
             false);
         species_ = std::move(next);
+        reconstructSpecies();
     }
 
     void initializeSpecies(int count)
@@ -735,6 +774,7 @@ public:
             },
             true);
         species_ = std::move(next);
+        reconstructSpecies();
     }
 
     std::span<double const> speciesModes() const {
@@ -783,6 +823,25 @@ public:
             kSolverQuadrature, degree>(filename, cellWidth_, nState_, State<Type>::getFieldNames(),
             {}, magnetic, std::span(incoming.density), std::span(incoming.higher), &origin);
         bool const advancing = checkpoint::willAdvance(step, finalTime);
+        // A modal checkpoint can seed a finite-volume run. Rebuild the
+        // slopes in the staging buffer before validation and the first CFL.
+        if (getOptions().hydro.weno()) {
+            if constexpr (requires { nState_.getTau(); })
+                checkMeans(nState_);
+            if constexpr (kModeVolume > 1) {
+                wenoModes(nState_, nState_);
+                if constexpr (requires { nState_.getTau(); })
+                    applySums(nState_, nullptr, false, &nState_);
+            }
+            if constexpr (kSpecies) {
+                if (count) {
+                    weno::speciesModes<dimensionCount, modeCount, degree, interiorWidth>(
+                        incoming, count, interior, domain);
+                    incoming.template limit<dimensionCount, modeCount, degree>(
+                        count, nState_.getDensity());
+                }
+            }
+        }
         if constexpr (kMHD) {
             ct_.loadCheckpoint(nState_, [&] { enforceRealizability(nState_); });
         } else if constexpr (kHelmholtz) {
