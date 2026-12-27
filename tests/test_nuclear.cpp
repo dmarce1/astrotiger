@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 #include <helmholtz/eos.hpp>
+#include <mathlib/physics/periodic_table.hpp>
 
 #include "nuclear.hpp"
 
@@ -112,7 +113,21 @@ TEST(Nuclear, TripleAlphaHeatAndMass) {
 TEST(Nuclear, ConservedUpdatePermutedTransport) {
     auto order = isotopes();
     std::ranges::reverse(order);
-    Network const mapped(order);
+    std::string slots;
+    for (auto id : order) {
+        if (!slots.empty()) {
+            slots += ',';
+        }
+        if (!id.Z) {
+            slots += "neutron";
+        } else {
+            auto const* element = mathlib::physics::PeriodicTable::find(id.Z);
+            ASSERT_NE(element, nullptr);
+            slots += element->symbol;
+            slots += '-' + std::to_string(id.A);
+        }
+    }
+    Network const mapped(Composition::parse(slots));
     auto x = fuel(Composition::parse("He-4"));
     Fractions partial{};
     partial[count - 1 - indexOf(helium)] = rho;

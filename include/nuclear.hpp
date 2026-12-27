@@ -4,15 +4,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
-#include <string_view>
 
 #include "chemistry.hpp"
+#include "nuclear_config.hpp"
 
 namespace nuclear {
 
 // One network per build. Only evolved nuclei occupy transport slots.
-inline constexpr std::size_t count = ASTROTIGER_NUCLEAR_COUNT;
-inline constexpr std::string_view name = ASTROTIGER_NUCLEAR_NAME;
 using Fractions = std::array<double, count>;
 using Isotopes = std::array<chemistry::Nuclide, count>;
 

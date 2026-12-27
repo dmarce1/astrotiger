@@ -88,10 +88,12 @@ else()
   endif()
 endif()
 
-target_compile_definitions(astro_nuclear PUBLIC
-  ASTROTIGER_NUCLEAR_NAME="${net}" ASTROTIGER_NUCLEAR_COUNT=${nuclei})
+# Changing networks only invalidates callers that include nuclear.hpp.
+configure_file(nuclear_config.hpp.in nuclear_config.hpp @ONLY)
+target_include_directories(astro_nuclear PUBLIC "${CMAKE_CURRENT_BINARY_DIR}")
 if(BUILD_TESTING)
   add_executable(nuclear_tests ../../tests/test_nuclear.cpp)
+  target_include_directories(nuclear_tests PRIVATE ${MATHLIB_INCLUDE_DIR})
   target_link_libraries(nuclear_tests PRIVATE astro_nuclear helmholtz::helmholtz GTest::gtest_main)
   gtest_discover_tests(nuclear_tests TEST_PREFIX "${net}." DISCOVERY_MODE PRE_TEST)
 endif()
