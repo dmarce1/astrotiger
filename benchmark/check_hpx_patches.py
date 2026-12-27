@@ -21,6 +21,9 @@ import subprocess
 import sys
 import tempfile
 
+# Fixed level-zero layouts: number of hydro patches and Poisson mesh width.
+UNIFORM_GRAVITY = {"gravity3_dm_idle": (1, 4), "gravity3_jeans_uniform": (27, 16)}
+
 
 def cases():
     def add(name, problem, width, method, stepping, *options, levels=1, checkpoint=1):
@@ -79,6 +82,10 @@ def cases():
                   "--initial.totalMass=0.03", "--amr.regridInterval=2", checkpoint=20)
     yield add("gravity3_dm_idle", "sod_3d", 4, "rk", "sync", "--gravity.darkMatter=true",
               "--initial.particleCount=177", "--initial.totalMass=0.03", levels=0)
+    # The Jeans problem has length 3 and a nonuniform density. Its 12-cubed
+    # hydro grid overlaps an independently partitioned 16-cubed Poisson grid.
+    yield add("gravity3_jeans_uniform", "jeans_stable", 12, "rk", "sync", octree,
+              "--amr.blockSize=4", levels=0)
 
     # Four patches and two steps. The periodic seam and the interior cut
     # each require one cell per direction, with two doubles per cell.
@@ -126,6 +133,22 @@ def traffic(output, localities, case, *, single_patch=False):
     if counters.get("localities") != localities or any(counters.get(k, 0) <= 0 for k in required):
         raise RuntimeError(f"Missing distributed patch traffic\n{output[-2500:]}")
     return counters
+
+
+def check_poisson(case, output, counters):
+    # Even with only one hydro patch, other sites must own Poisson cells.
+    cells = counters.get("poisson_cells", 0)
+    if not (0 < counters.get("remote_poisson_cells", 0) < cells
+            and counters.get("poisson_cycles", 0) > 0
+            and 0 < counters.get("poisson_bytes", 0) <= counters["gravity_bytes"]
+            and 0 < counters.get("poisson_buffers", 0) <= counters["gravity_buffers"]):
+        raise RuntimeError(f"Invalid distributed Poisson work or traffic in {case}: {counters}")
+    if case in UNIFORM_GRAVITY:
+        # Both the fresh and restarted intervals take one hydro step, with
+        # one initial solve and one updated field on the same mesh.
+        width = UNIFORM_GRAVITY[case][1]
+        if cells != 2 * width**3 or f"gravity=periodic poisson_width={width} " not in output:
+            raise RuntimeError(f"Expected two {width}^3 Poisson solves in {case}: {counters}")
 
 
 def diagnostics(output):
@@ -180,6 +203,8 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
                       f"--amr.parallel={str(parallel).lower()}", *distributed, *options], destination)
         if distributed:
             counters = traffic(output, args.localities, case, single_patch=level_zero_patches == 1)
+            if case.startswith("gravity"):
+                check_poisson(case, output, counters)
             if inspect_distributed is not None:
                 inspect_distributed(output, counters)
             if case == "rad_slab_counts" and args.localities == 2:
@@ -302,7 +327,7 @@ def main():
     for name, options in matrix.items():
         try:
             with tempfile.TemporaryDirectory(prefix="astrotiger-") as directory:
-                level_zero = 1 if name == "gravity3_dm_idle" else None
+                level_zero = UNIFORM_GRAVITY[name][0] if name in UNIFORM_GRAVITY else None
                 for row in check(args, name, options, Path(directory), level_zero_patches=level_zero):
                     writer.writerow([name, mode, *row])
                     sys.stdout.flush()

@@ -251,8 +251,7 @@ public:
 
     // Both the source loop and each owner's compacted array are in ID
     // order. No IDs or extra messages are needed on the return path.
-    void gather(gravity::Solver const &field, int width, std::vector<double> &local,
-        Buffers &forces) const {
+    void gather(auto const &field, int width, std::vector<double> &local, Buffers &forces) const {
         dark_matter::detail::Cloud const cloud(width, length_, field);
         for (auto const &source : sources_) {
             auto &out = source.owner ? forces[source.owner] : local;
@@ -261,12 +260,11 @@ public:
         }
     }
 
-    gravity::KickCorrection balance(gravity::Solver const &field, int width,
-        gravity::KickMoments moments) const {
+    gravity::KickCorrection balance(auto const &field, int width, gravity::KickMoments moments) const {
         return dark_matter::detail::balance(sources(), {width, length_, field}, field, moments);
     }
 
-    double potentialEnergy(gravity::Solver const &field, int width) const {
+    double potentialEnergy(auto const &field, int width) const {
         return dark_matter::detail::potentialEnergy(sources(), {width, length_, field}, field);
     }
 

@@ -474,9 +474,10 @@ use `--run.problem=dark_matter` and can include expansion.
 Each locality advances the particles in its AMR leaves. After each accepted
 drift, particles crossing a partition boundary move to the new patch owner
 before the second kick. Regrids and restarts redistribute by position,
-preserving checkpoint order. The periodic Poisson grid and synchronized
-checkpoint remain on locality zero. The solver combines gas and particle
-densities and computes one force and torque correction for both species.
+preserving checkpoint order. HPX localities share the periodic multigrid
+solve in slabs of the auxiliary grid. Locality zero reuses one full grid
+for the combined gas and particle density and the returned potential. It
+computes the joint force and torque correction and assembles checkpoints.
 All owners share a particle timestep bound. The [communication
 details](benchmark/amr_gravity.md#gas-and-particle-batches) describe the
 remaining memory cost on locality zero and how to check migration.
@@ -1266,8 +1267,9 @@ commands, work distribution and traffic counters.
 | [Radiation](benchmark/amr_radiation.md) | 1D front and periodic 3D M1/M2/M3 transport tests | Finite volume |
 
 Each row supports multiple HPX localities with synchronized or subcycled
-steps. Hydro and radiation advance on the patch owners. The gravity solve
-runs on locality zero and returns accelerations to those owners.
+steps. Hydro and radiation advance on the patch owners. The periodic
+Poisson solver distributes the V-cycle independently of patch ownership,
+so a locality with no hydro patches can still own Poisson cells.
 [Distributed MHD](benchmark/amr_mhd_distributed.md) sends patch interiors
 to the owners each stage and synchronizes shared interfaces on locality zero.
 Physical boundary examples, coupled radiation hydrodynamics, multigroup
