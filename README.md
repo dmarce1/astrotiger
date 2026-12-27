@@ -819,7 +819,8 @@ times compete. The standalone convergence and diffusion benchmarks use full c.
 #### Frequency groups
 
 Use `radiation_m1`, `radiation_m2` or `radiation_m3` with the same group
-options. For example, this run has three bands, from zero to 2, 2 to 5,
+options. Grouped `radiation_m4` supports full relativistic exchange with
+or without pair reactions. For example, this run has three bands, from zero to 2, 2 to 5,
 and 5 to infinity in units of `hν/(k_B T_ref)`.
 
 ```sh
@@ -846,9 +847,10 @@ and 5 to infinity in units of `hν/(k_B T_ref)`.
   supply just `--radiation.absorption=10`. Omitting all three options keeps
   the original gray solver and CSV format. Other problem drivers reject
   these options. The same keys work in the INI file.
-- All three grouped models accept `grid.order` from 1 through 4. The CSV
+- All four grouped models accept `grid.order` from 1 through 4. The CSV
   retains summed moments and the single gas state, then appends `E_g0`,
-  `F_g0`, `Pxx_g0` (also `Qxxx_g0` for M3), and so on. As in the gray
+  `F_g0`, `Pxx_g0` (also `Qxxx_g0` for M3 and M4 and `Rxxxx_g0` for M4),
+  and so on. As in the gray
   driver, F denotes the longitudinal flux divided by c. For M1 the total
   pressure is the sum of the individual closures.
 
@@ -1065,7 +1067,7 @@ thermal electrons, the fractional energy gain per Thomson depth approaches
 
 ##### Fully relativistic, angle-dependent Comptonization
 
-Select `radiation.compton=full` in any grouped M1, M2 or M3 exchange
+Select `radiation.compton=full` in any grouped M1 through M4 exchange
 problem. For example, this runs a slab moving at 0.85c along the x axis.
 
 ```sh
@@ -1101,7 +1103,8 @@ solid angle `dΩ/D_n²` and integrated intensity `D_n⁴ I_g` on the shifted
 edges. Lab and aberrated fluid quadratures share the integral with
 [balance weights](https://graphics.stanford.edu/courses/cs348b-03/papers/veach-chapter9.pdf).
 Each sphere uses eight Gauss–Lobatto cosines with azimuthal averaging
-in an axial slab, or a 26-point degree-seven Lebedev rule in 3D.
+in an axial slab. The [3D Lebedev rules](https://people.math.sc.edu/Burkardt/f77_src/sphere_lebedev_rule/sphere_lebedev_rule.html)
+use 26 points of degree seven through M3 and 38 points of degree nine for M4.
 
 For the angle-dependent thermal redistribution problem discussed by
 [Madej et al. (2017), §2](https://arxiv.org/abs/1602.05088), the code
@@ -1123,10 +1126,10 @@ Linear deposition between fixed lab representatives conserves photon
 count and interpolates scattered energy. The outer representatives collect
 the two tails. The code enforces detailed balance and includes stimulated
 scattering for every directional pair, including pairs in the same group.
-It projects the gain on E, H, P and Q as appropriate before solving the
+It projects the gain onto all retained angular moments before solving the
 implicit stage. At fixed angular shapes a dense G-by-G solve updates
 `E_g/s_g`. Gas recovery and angular reconstruction iterate together.
-With pure scattering, `Σ E_g/s_g` is conserved. The rest-frame equilibrium
+With scattering alone, `Σ E_g/s_g` is conserved. The rest-frame equilibrium
 checks cover Planck and Bose–Einstein spectra. A boosted band-integrated
 Planck function need not lie exactly in the finite angular closure.
 
@@ -1150,7 +1153,7 @@ Resolve both spectral tails and any angular peaks. The quadrature and
 finite moment order limit accuracy for narrow beams and strong boosts.
 A moment set outside the resolved positive angular cone raises an error.
 The model assumes unpolarized radiation, a single gas/electron temperature,
-and thermal electrons. It excludes pair processes and nonthermal particles.
+and thermal electrons. Pair reactions are optional. Nonthermal particles are excluded.
 
 Run `python3 benchmark/multigroup.py ./build/astrotiger` for the
 [profile checks](benchmark/multigroup.py). These compare single-band and
@@ -1160,6 +1163,81 @@ Doppler shift against a scattering-only control. They also compare thermal
 and elastic spectra at fixed initial temperature for all three closures.
 A boosted slab at 0.8c checks the photon sum against transparent transport
 and the total four-momentum against the initial SRHD values.
+
+#### Electron–positron production and annihilation
+
+Set `radiation.pairs=true` in any grouped M1 through M4 exchange run.
+This activates `radiation.compton=full` unless explicitly set. Other
+Compton selectors are incompatible. The initial abundance
+`radiation.pairFraction` defaults to zero. For example, the following
+boosted M4 slab starts with one positron per 500 net electrons.
+
+```sh
+./build/astrotiger --run.problem=radiation_m4 --grid.order=2 \
+  --radiation.groupEdges=0.5,1,2,4,8 --radiation.pairs=true \
+  --radiation.pairFraction=0.002 --radiation.gasTemperature=5e9 \
+  --radiation.gasBeta=0.6 --radiation.absorption=0 --radiation.scattering=30 \
+  --radiation.clightRsla=2 --run.finalTime=0.0005
+```
+
+The CSV field `pair_fraction` is the cell average of
+`z = n₊/(n₋ − n₊)`. Charge neutrality fixes one net electron per singly
+charged background ion. As elsewhere in the slab, μ specifies the initial
+pair-free gas particle mass in atomic mass units. The proper net electron
+density is `n₀ = D/(2 μ mᵤ W)`. Thus `n₊ = z n₀` and `n₋ = (1+z) n₀`.
+All three reactions use the same scattering scale `χ = σ_T n₀`, the
+input Thomson opacity per proper length. Compton scattering sees
+`χ (1+2z)`. The slab lets χ set the optical length independently of D.
+
+The [pair kernel](src/photon_pairs.hpp) treats two-photon reactions.
+
+- **Creation** uses the unpolarized Breit–Wheeler cross section at the
+  lab representatives `ε = hν/(mₑ c²)`. A photon moving along **a** sees
+  a partner along **b** with relative flux factor `q = 1 − a·b`. The
+  threshold is `s = ε₁ ε₂ q/2 > 1`. In a slab the code integrates the
+  allowed relative azimuth, including collisions within a single ring and
+  group. See [Poutanen & Svensson (1996), Appendix A.5](https://arxiv.org/abs/astro-ph/9605073).
+- **Annihilation** uses the inverse cross section in the thermal line
+  integral of [Svensson, Larsson & Poutanen (1996), Eq. 1](https://arxiv.org/abs/astro-ph/9607069).
+  With fluid photon energy x and `θ = k_B T/(mₑ c²)`, the substitutions
+  `s = 1 + x θ u²` and `t = (x−1)/√(x θ)` resolve the threshold and
+  the cold 511 keV line without exponentially small normalizations.
+  Emission is isotropic in the fluid frame. The solver boosts each ray
+  and integrates its photon count with linear weights between lab
+  representatives. The cold event rate tends to `(3/8) σ_T c n₊ n₋`.
+
+For direct use, pass a pointer to z after the slab argument to
+`MultigroupExchange::solve` or `stageRate`. The former returns the updated
+abundance, the latter its stage derivative. A null pointer disables pairs.
+Let `b = mₑ/(2 μ mᵤ)`. At fixed collision partners, one additional unknown
+`2 b z` couples to all photon counts in the implicit solve. Gas momentum
+and energy absorb the opposite radiation four-momentum. The conserved
+gas energy still subtracts only `D c²`, so it includes pair rest energy.
+[SRHD recovery](include/compton_gas.hpp) uses total lab rest density
+`D (1+2 b z)` and a common ideal-gas pressure for `2 n₀ (1+z)` particles.
+The DG scheme carries z through the same implicit stages and step retries.
+With true absorption off, the following additional sum is conserved locally
+by exchange and globally by periodic transport.
+
+```text
+2 b z + R Σ_g E_g / (D c² ε_g)
+```
+
+This is a single-temperature, constant-γ material model with instantaneous
+thermalization. The inverse line assumes nondegenerate leptons and
+spontaneous emission. It omits induced annihilation, pair production on ions
+or leptons, and three-photon channels. The continuum line and discrete
+absorption kernel do not impose exact finite-grid thermal equilibrium.
+Resolve the threshold and the Doppler-broadened line. The two outer
+representatives collect out-of-range photons, which can bias heat exchange
+even when discrete counts and energy are conserved. An entirely
+subthreshold spectrum cannot create pairs.
+
+[Source tests](tests/test_pairs.cpp) cover the beam threshold, absolute
+rates, cold line, boosts, four-momentum, counts, invalid material states
+and all retained angular components. The [profile script](benchmark/multigroup.py)
+checks a pair-free start and a seeded plasma against transparent transport
+for every rank.
 
 #### Streaming and Marshak waves
 

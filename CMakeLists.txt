@@ -783,6 +783,22 @@ if(BUILD_TESTING)
         --radiation.scattering=0,32 --run.finalTime=0.004)
     endforeach()
   endforeach()
+  foreach(method m1 m2 m3 m4)
+    problem_test(Pairs_${method} --run.problem=radiation_${method}
+      --radiation.groupEdges=0.5,1,2,4,8 --radiation.pairs=true --radiation.pairFraction=0.002
+      --radiation.gasTemperature=5e9 --radiation.gasBeta=0.6 --radiation.absorption=0
+      --radiation.clightRsla=2 --grid.order=2 --run.finalTime=0.0005)
+  endforeach()
+  problem_test(PairsNegative --run.problem=radiation_m2 --radiation.groupEdges=1,4
+    --radiation.pairs=true --radiation.pairFraction=-0.1)
+  problem_test(PairsWithoutFull --run.problem=radiation_m1 --radiation.groupEdges=1,4
+    --radiation.pairs=true --radiation.compton=relativistic)
+  problem_test(PairsMissingEdges --run.problem=radiation_m3 --radiation.pairs=true)
+  problem_test(PairsDisabled --run.problem=radiation_m1 --radiation.groupEdges=1,4
+    --radiation.pairFraction=0.1)
+  problem_test(M4GroupedWithoutFull --run.problem=radiation_m4 --radiation.groupEdges=1,4)
+  set_tests_properties(Problems.PairsNegative Problems.PairsWithoutFull Problems.PairsMissingEdges
+    Problems.PairsDisabled Problems.M4GroupedWithoutFull PROPERTIES WILL_FAIL TRUE)
   problem_test(ComptonSuperluminal --run.problem=radiation_m2 --radiation.groupEdges=1
     --radiation.compton=full --radiation.gasBeta=1)
   problem_test(ComptonBetaWithoutFull --run.problem=radiation_m1 --radiation.groupEdges=1
@@ -1044,6 +1060,7 @@ if(BUILD_TESTING)
     tests/test_m4_exchange.cpp
     tests/test_m2_exchange.cpp
     tests/test_multigroup.cpp
+    tests/test_pairs.cpp
     tests/test_planck.cpp
     src/multigroup.cpp
     src/planck.cpp

@@ -43,6 +43,8 @@ TEST(Options, HpxRoundTrip) {
     sent.radiation.scattering = "0,1,0";
     sent.radiation.redistribution = "none";
     sent.radiation.compton = radiation::Compton::full;
+    sent.radiation.pairs = true;
+    sent.radiation.pairFraction = .025;
     sent.radiation.gasBeta = -.85;
     sent.radiation.gasTemperature = 2e7;
     sent.gravity.multipoleDegree = 6;
@@ -100,6 +102,8 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.radiation.scattering, sent.radiation.scattering);
     EXPECT_EQ(received.radiation.redistribution, sent.radiation.redistribution);
     EXPECT_EQ(received.radiation.compton, sent.radiation.compton);
+    EXPECT_EQ(received.radiation.pairs, sent.radiation.pairs);
+    EXPECT_EQ(received.radiation.pairFraction, sent.radiation.pairFraction);
     EXPECT_EQ(received.radiation.gasBeta, sent.radiation.gasBeta);
     EXPECT_EQ(received.radiation.gasTemperature, sent.radiation.gasTemperature);
     EXPECT_EQ(received.gravity.multipoleDegree, sent.gravity.multipoleDegree);

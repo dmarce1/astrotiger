@@ -7,6 +7,7 @@
 #include <iomanip>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -15,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "compton_gas.hpp"
 #include "constants.hpp"
 #include "gaussian_pulse.hpp"
 #include "gray_exchange.hpp"
@@ -247,11 +249,13 @@ namespace {
             // Hold D = rho fixed and set the same proper specific internal
             // energy at any boost. The SRHD conversion uses D = c = 1.
             double const proper = std::sqrt(1 - sqr(velocity));
-            double const pressure = (gamma - 1) * proper * specificEnergy / sqr(c.c);
+            double const z = options.pairFraction;
+            double const mass = 2 * radiation::pairMassUnit(mu, c) * z;
+            double const pressure = (gamma - 1) * proper * specificEnergy / sqr(c.c) * (1 + z);
             auto const fluid = SRHDState<double, 3>::fromPrimitive(
-                proper, {velocity, 0, 0}, pressure, gamma);
+                proper * (1 + mass), {velocity, 0, 0}, pressure, gamma);
             initialGas[0] = rho * c.c * fluid.getMomentum(0);
-            initialGas[3] = rho * sqr(c.c) * fluid.getEnergy();
+            initialGas[3] = rho * sqr(c.c) * (fluid.getEnergy() + mass);
         }
         auto const energy = [background](double x) {
             return background * (1 + 0.25 * std::cos(2 * std::numbers::pi * x));
@@ -262,6 +266,10 @@ namespace {
         std::string fields = rank == 4 ? ",Pxx,Qxxx,Rxxxx,gas_energy,gas_momentum" :
             rank == 3 ? ",Pxx,Qxxx,gas_energy,gas_momentum" : ",Pxx,gas_energy,gas_momentum";
         if (grouped) {
+            if (options.pairs) {
+                fields += ",pair_fraction";
+                std::printf("radiation.pairs=true radiation.pairFraction=%.15g\n", options.pairFraction);
+            }
             std::printf("radiation_groups=%zu\n", spectrum.bands.size());
             if (spectrum.bands.size() > 1) {
                 std::printf("radiation.redistribution=%s\n",
@@ -278,8 +286,11 @@ namespace {
             for (std::size_t g = 0; g < spectrum.bands.size(); ++g) {
                 std::string const suffix = "_g" + std::to_string(g);
                 fields += ",E" + suffix + ",F" + suffix + ",Pxx" + suffix;
-                if constexpr (rank == 3) {
+                if constexpr (rank >= 3) {
                     fields += ",Qxxx" + suffix;
+                }
+                if constexpr (rank == 4) {
+                    fields += ",Rxxxx" + suffix;
                 }
             }
         }
@@ -309,58 +320,61 @@ namespace {
         };
         int steps;
         if (grouped) {
-            if constexpr (rank == 4) {
-                throw std::invalid_argument("M4 supports gray radiation only");
-            } else {
-                auto const recordGroups = [&](int i, double eg, double mx, auto const& sample) {
-                    std::array<double, 4> sum{};
+            auto const recordGroups = [&](int i, double eg, double mx, double z,
+                                          auto const& sample) {
+                std::array<double, 5> sum{};
+                for (std::size_t g = 0; g < spectrum.bands.size(); ++g) {
+                    auto const values = sample(g);
+                    for (int f = 0; f < 5; ++f) {
+                        sum[f] += values[f];
+                    }
+                }
+                record(i, sum[0], sum[1], sum[2], eg, mx, sum[3], sum[4]);
+                if (run.output) {
+                    if (options.pairs) {
+                        file << ',' << z;
+                    }
                     for (std::size_t g = 0; g < spectrum.bands.size(); ++g) {
                         auto const values = sample(g);
-                        for (int f = 0; f < 4; ++f) {
-                            sum[f] += values[f];
+                        for (int f = 0; f < std::max(3, rank + 1); ++f) {
+                            file << ',' << values[f];
                         }
                     }
-                    record(i, sum[0], sum[1], sum[2], eg, mx, sum[3]);
-                    if (run.output) {
-                        for (std::size_t g = 0; g < spectrum.bands.size(); ++g) {
-                            auto const values = sample(g);
-                            for (int f = 0; f < (rank == 3 ? 4 : 3); ++f) {
-                                file << ',' << values[f];
-                            }
-                        }
-                        file << '\n';
-                    }
-                };
-                using Grid = HyperSubgrid<double, 1, n, order, ImexTransport<order>, State>;
-                std::vector<Grid> grids(spectrum.bands.size());
-                for (std::size_t g = 0; g < grids.size(); ++g) {
-                    grids[g].initialize([&](auto const& x) {
-                        double const e = energy(x[0]) * spectrum.fractions[g];
-                        if constexpr (rank == 1) {
-                            return State<double, 1>({0, e});
-                        } else {
-                            return isotropic<State>(e);
-                        }
-                    });
+                    file << '\n';
                 }
-                auto const mode = options.redistribution == "none" ?
-                    radiation::Redistribution::none : radiation::Redistribution::doppler;
-                MultigroupDG<order, 1, rank> exchange(n, initialGas, spectrum.bands, mode, options.compton);
-                constexpr double cfl = rank == 1 && order == 1 ? 0.8 : 0.6;
-                steps = advance(run.finalTime, cfl * spacing / (2 * order - 1),
-                    [&](double dt) { exchange.advance(grids, dt, rho, mu, gamma, ratio, spacing); });
-                for (int i = 0; i < n; ++i) {
-                    recordGroups(i, exchange.gas[3][0][i], exchange.gas[0][0][i], [&](std::size_t g) {
+            };
+            using Grid = HyperSubgrid<double, 1, n, order, ImexTransport<order>, State>;
+            std::vector<Grid> grids(spectrum.bands.size());
+            for (std::size_t g = 0; g < grids.size(); ++g) {
+                grids[g].initialize([&](auto const& x) {
+                    double const e = energy(x[0]) * spectrum.fractions[g];
+                    if constexpr (rank == 1) {
+                        return State<double, 1>({0, e});
+                    } else {
+                        return isotropic<State>(e);
+                    }
+                });
+            }
+            auto const mode = options.redistribution == "none" ? radiation::Redistribution::none :
+                                                                 radiation::Redistribution::doppler;
+            MultigroupDG<order, 1, rank> exchange(n, initialGas, spectrum.bands, mode,
+                options.compton,
+                options.pairs ? std::optional{options.pairFraction} : std::nullopt);
+            constexpr double cfl = rank == 1 && order == 1 ? 0.8 : 0.6;
+            steps = advance(run.finalTime, cfl * spacing / (2 * order - 1),
+                [&](double dt) { exchange.advance(grids, dt, rho, mu, gamma, ratio, spacing); });
+            for (int i = 0; i < n; ++i) {
+                recordGroups(i, exchange.gas[3][0][i], exchange.gas[0][0][i],
+                    exchange.pairFraction(i), [&](std::size_t g) {
                         auto const& u = grids[g].state();
                         if constexpr (rank == 1) {
                             State<double, 1> const mean({u[0][0][i], u[1][0][i]});
-                            return std::array{mean[1], mean[0], mean.flux(0)[0], 0.};
+                            return std::array{mean[1], mean[0], mean.flux(0)[0], 0., 0.};
                         } else {
-                            return std::array{
-                                u[0][0][i], u[1][0][i], u[4][0][i], rank == 3 ? u[9][0][i] : 0.};
+                            return std::array{u[0][0][i], u[1][0][i], u[4][0][i],
+                                rank >= 3 ? u[9][0][i] : 0., rank == 4 ? u[16][0][i] : 0.};
                         }
                     });
-                }
             }
         } else if constexpr (rank > 1) {
             HyperSubgrid<double, 1, n, order, ImexTransport<order>, State> grid;
