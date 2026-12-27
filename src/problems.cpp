@@ -359,6 +359,13 @@ void run(Options const& options) {
         name.starts_with("streaming_wave") || name.starts_with("gaussian_diffusion");
     bool const planar = name == "sod" || name == "sedov" || name == "blast" ||
         name == "kelvin_helmholtz" || name == "gresho";
+    if (options.abel.hydro && ((!planar && !volume) || gravity ||
+            options.grid.scale.enabled() || options.grid.omega.rotating() ||
+            options.hydro.eos != "ideal" ||
+            (!options.run.mode.empty() && options.run.mode != "newtonian"))) {
+        throw std::invalid_argument(
+            "Abel chemistry requires Newtonian ideal-gas hydro on a fixed, non-gravitating domain");
+    }
     if (options.amr.distributed && (!adaptive || amr::distributed::sites() < 2 ||
             !(planar || volume || gravityProblem || radiation || isMHD(name)))) {
         throw std::invalid_argument(

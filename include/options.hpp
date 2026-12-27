@@ -9,12 +9,15 @@
 #ifndef INCLUDE_OPTIONS_HPP_
 #define INCLUDE_OPTIONS_HPP_
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "abel.hpp"
 #include "chemistry.hpp"
 #include "cosmology.hpp"
 #include "gravity.hpp"
@@ -53,6 +56,24 @@ struct Options {
         std::vector<double> initial;        // fuel fractions in transport order
     } burn;
 #endif
+
+    struct Abel {
+        bool hydro = false;
+        double timeUnit = 1.e11;    // seconds per code time
+        double maxEnergyFraction = 0.1;
+        double tolerance = 1.e-4;
+        ::abel::Environment field;
+        std::array<double, ::abel::electron> initial{};
+        std::optional<::abel::Network> network;
+    } abel;
+
+    bool reacting() const {
+#ifdef ASTROTIGER_NUCLEAR
+        if (burn.hydro)
+            return true;
+#endif
+        return abel.hydro;
+    }
 
     struct Grid {
         double boxLength = 1;
@@ -224,6 +245,18 @@ struct Options {
                 hydro.useLocalSaha();
             else
                 hydro.sahaProjection = {};
+        }
+        ar & abel.hydro;
+        if (abel.hydro) {
+            ar & abel.timeUnit & abel.maxEnergyFraction & abel.tolerance & abel.field.redshift;
+            for (auto& x : abel.field.photo)
+                ar & x;
+            for (auto& x : abel.field.heating)
+                ar & x;
+            for (auto& x : abel.initial)
+                ar & x;
+            if constexpr (requires { ar >> hydro.species; })
+                abel.network.emplace(hydro.composition);
         }
 #ifdef ASTROTIGER_NUCLEAR
         if constexpr (requires { ar >> hydro.species; }) {
