@@ -16,6 +16,9 @@ driver and the application are unchanged.
 
 ![Four-mesh comparisons with the selective and focused targets](results/bow_shock_oblique.png)
 
+The [acoustic startup study](bow_shock_acoustic_startup.md) follows up
+on the four early symmetry misses using this radial bound.
+
 ## How we judge recovery
 
 * On 49³, match or beat the [selective](bow_shock_selective.md)
