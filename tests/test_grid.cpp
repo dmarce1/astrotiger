@@ -69,6 +69,26 @@ struct GridFiles {
     }
 };
 
+TEST(Grid, NonfiniteClocksCannotStartAStep) {
+    HyperSubgrid<double, 2, 2, 1, Rk2Stage2<double>, EulerStateHLLC, Degree::total,
+        void, TransverseShocks<2>, HydroBoundary> grid;
+    grid.initialize([](auto const&) { return problems::hydroState(1, 0, .1, 1); });
+    int attempts = 0;
+    auto const advance = [&](double) { ++attempts; };
+    for (double invalid : {std::numeric_limits<double>::quiet_NaN(),
+             std::numeric_limits<double>::infinity()}) {
+        EXPECT_THROW(grid.advanceHydro(0., invalid), std::invalid_argument);
+        EXPECT_THROW(grid.advanceHydro(-invalid, 1.), std::invalid_argument);
+        EXPECT_THROW(grid.advanceRadiation(0., invalid, advance), std::invalid_argument);
+        EXPECT_THROW(grid.advanceRadiation(-invalid, .1, advance), std::invalid_argument);
+    }
+    constexpr double large = std::numeric_limits<double>::max();
+    EXPECT_THROW(grid.advanceRadiation(large, large, advance), std::invalid_argument);
+    EXPECT_EQ(attempts, 0);
+    EXPECT_EQ(grid.domain.time, 0.);
+    EXPECT_EQ(grid.domain.work, 0.);
+}
+
 TEST(Grid, PhysicalBoundaryTracksCheckpointTimeAndWork) {
     GridFiles files;
     auto const filename = files.base + ".chk.h5";

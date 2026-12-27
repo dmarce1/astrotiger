@@ -1,6 +1,8 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <random>
+#include <stdexcept>
 
 #include "random.hpp"
 
@@ -10,6 +12,18 @@ namespace {
 // each engine at the same seed correlates draws from different helpers.
 thread_local std::mt19937_64 rng(42);
 
+std::array<double, 2> interior(double a, double b) {
+    if (!(a < b && std::isfinite(a) && std::isfinite(b))) {
+        throw std::invalid_argument("Expected increasing finite random bounds");
+    }
+    double const lower = std::nextafter(a, b);
+    double const upper = std::nextafter(b, a);
+    if (lower > upper) {
+        throw std::invalid_argument("Random interval has no representable interior");
+    }
+    return {lower, upper};
+}
+
 }    // namespace
 
 double randomLogNormal(double const mean, double const stddev) {
@@ -18,10 +32,9 @@ double randomLogNormal(double const mean, double const stddev) {
 }
 
 double random(double const a, double const b) {
-    double const lower = std::nextafter(a, b);
-    double const upper = std::nextafter(b, a);
-    std::uniform_real_distribution<double> dist(lower, upper);
-    return dist(rng);
+    auto const [lower, upper] = interior(a, b);
+    // A direct uniform distribution requires upper - lower to fit in double.
+    return std::lerp(lower, upper, std::uniform_real_distribution<double>{}(rng));
 }
 
 double rand1() {
@@ -29,10 +42,17 @@ double rand1() {
 }
 
 double randomLog(double const a, double const b) {
-    double const logA = std::log(std::nextafter(a, b));
-    double const logB = std::log(std::nextafter(b, a));
-    std::uniform_real_distribution<double> dist(logA, logB);
-    return std::exp(dist(rng));
+    auto const [lower, upper] = interior(a, b);
+    if (lower <= 0) {
+        throw std::invalid_argument("Expected positive logarithmic sampling range");
+    }
+    double const u = std::uniform_real_distribution<double>{}(rng);
+    // Nearby bounds can have identical rounded logarithms. Interpolate the
+    // relative change there and keep rounding of the inverse inside the bounds.
+    double const width = upper - lower;
+    double const value = width < lower ? lower + lower * std::expm1(u * std::log1p(width / lower)) :
+                                        std::exp(std::lerp(std::log(lower), std::log(upper), u));
+    return std::clamp(value, lower, upper);
 }
 
 double randomNormal(double const mean, double const stddev) {

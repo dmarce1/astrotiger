@@ -29,6 +29,27 @@ TEST(Random, DistributionsDoNotReplayTheSameDraws) {
     EXPECT_FALSE(identical);
 }
 
+TEST(Random, SamplesStayInsideWideAndNarrowIntervals) {
+    constexpr double limit = std::numeric_limits<double>::max();
+    for (int i = 0; i < 8; ++i) {
+        double const value = random(-limit, limit);
+        EXPECT_GT(value, -limit);
+        EXPECT_LT(value, limit);
+    }
+    // The two log endpoints round to the same number. Only the middle
+    // double is representable in the requested open interval.
+    for (double middle : {1.e-300, 1.e300}) {
+        double const a = std::nextafter(middle, 0.);
+        double const b = std::nextafter(middle, limit);
+        EXPECT_EQ(random(a, b), middle);
+        EXPECT_EQ(randomLog(a, b), middle);
+        EXPECT_THROW(random(a, middle), std::invalid_argument);
+        EXPECT_THROW(randomLog(middle, b), std::invalid_argument);
+    }
+    EXPECT_THROW(random(2., 1.), std::invalid_argument);
+    EXPECT_THROW(randomLog(-1., 1.), std::invalid_argument);
+}
+
 TEST(Arithmetic, CheckFactorialAndPromoteSmallDotProducts) {
     EXPECT_THROW(factorial<int>(-1), std::domain_error);
     EXPECT_EQ(factorial<std::uint8_t>(5), 120);
