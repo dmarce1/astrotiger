@@ -168,6 +168,9 @@ struct Device {
     virtual void downloadPartial(Partial field, double *dst, std::size_t n) = 0;
     virtual void prepareMixture(int stage) = 0;
     virtual EulerView eulerView(int cells, int faces, int rows) = 0;
+    virtual double synchronizedRate() = 0;
+    virtual bool synchronizedStep(SpaceTime<D> const *table, double updateSwitch,
+        double const *project) = 0;
     virtual void eulerStencil(int const *offsets, int count, int const *donors,
         int entries, double updateSwitch, double const *project) = 0;
     virtual double eulerRate(int count, int coarsest) = 0;
@@ -191,7 +194,7 @@ struct Device {
         bool rotating) = 0;
     virtual bool limited(Modes<D, relativistic> *states, Limiter kind, bool patch, bool collect,
         int ghostCount, int stage, bool advance,
-        amr::RkRotation const *rotation, int levels) = 0;
+        amr::RkRotation const *rotation, int levels, bool keepEndpoint = false) = 0;
     virtual bool subcycle(Modes<D, relativistic> *states, Tick tick,
         SpaceTime<D> const *basis, amr::RkRotation const *rk,
         amr::RotationProfile<3> const *ader, int levels) = 0;
@@ -387,6 +390,7 @@ class Batch {
     std::vector<double> partials_;
 
 #include "cuda_hydro_batch_mixture.ipp"
+#include "cuda_hydro_batch_advance.ipp"
 
 private:
 

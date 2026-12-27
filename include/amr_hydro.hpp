@@ -108,9 +108,11 @@ public:
         return layout_[p];
     }
     Fields const& state(size_t p) const {
+        hostState();
         return grids_[p].state();
     }
     Fields& state(size_t p) {
+        hostState(true);
         return grids_[p].np1State_;
     }
 
@@ -129,15 +131,18 @@ public:
         setSpecies(count, nullptr);
     }
     species::Field& speciesField(size_t p) {
+        hostState(true);
         return grids_[p].species_;
     }
     int speciesCount() const {
         return speciesCount_;
     }
     std::span<double const> species(size_t p) const {
+        hostState();
         return grids_[p].species();
     }
     std::span<double const> speciesModes(size_t p) const {
+        hostState();
         return grids_[p].speciesModes();
     }
     void regrid(Layout const& layout);
@@ -349,7 +354,7 @@ private:
     FaceSchedule faces_;
     std::vector<std::array<double, D>> speeds_;
     Layout layout_;
-    std::vector<Grid> grids_;
+    mutable std::vector<Grid> grids_;
     int speciesCount_ = 0;
 #ifdef ASTROTIGER_CUDA
     bool deviceComposition_ = false;
@@ -360,7 +365,21 @@ private:
     std::vector<Fields> rollback_;
     std::vector<FaceFlux> corrections_;
     std::vector<Moments> moments_;
-    astro_cuda::hydro::Cache<D, isSrhd> cudaBatch_;
+    mutable astro_cuda::hydro::EndpointCache<D, isSrhd> cudaBatch_;
+    void hostState([[maybe_unused]] bool writable = false) const {
+#ifdef ASTROTIGER_CUDA
+        if constexpr (hasTracer) {
+            if (cudaBatch_.pending.load())
+                publishEndpoint();
+            if (writable && !cudaBatch_.exposed.load(std::memory_order_relaxed))
+                cudaBatch_.exposed.store(true, std::memory_order_relaxed);
+        }
+#endif
+    }
+#ifdef ASTROTIGER_CUDA
+    void publishEndpoint() const requires(hasTracer);
+    double advanceEndpoint(double time, double finalTime) requires(hasTracer);
+#endif
     size_t lastCellUpdates_ = 0;
     int lastFineSteps_ = 0;
 };
