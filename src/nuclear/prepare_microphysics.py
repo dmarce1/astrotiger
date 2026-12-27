@@ -40,12 +40,13 @@ def generate(micro, network, output):
     # or initialization of AMReX are needed. In particular use_tables=false
     # selects the analytic aprox13 rates.
     with (output / "extern_parameters.H").open("w") as header:
-        print("#pragma once\n#include <AMReX_REAL.H>\n", file=header)
+        print("#pragma once\n#include <AMReX_REAL.H>\n#include <AMReX_GpuQualifiers.H>\n",
+              file=header)
         for param in parameters:
             if param.dtype == "string":  # diagnostic file names only
                 continue
             value = param.default_format().removesuffix("_rt")
-            print(f"namespace {param.namespace}_rp {{ inline constexpr "
+            print(f"namespace {param.namespace}_rp {{ inline AMREX_GPU_CONSTANT constexpr "
                   f"{param.get_cxx_decl()} {param.name} = {value}; }}", file=header)
 
 

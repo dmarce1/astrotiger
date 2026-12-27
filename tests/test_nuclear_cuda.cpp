@@ -70,17 +70,20 @@ TEST(NuclearCuda, ThermalAndNetworkSpecificRates) {
 TEST(NuclearCuda, HeterogeneousConservedBatchAndRejection) {
     if (!astro_cuda::available())
         GTEST_SKIP();
-    constexpr std::size_t n = 97;    // A partially filled last block.
+    // net90 fills a tile and reuses lanes of its bounded Newton workspace.
+    // The other providers exercise a partially filled last block.
+    constexpr std::size_t states = 97;
+    constexpr std::size_t n = name == "net90" ? gpu::batchSize : states;
     constexpr double seconds = 1.e-8;
     constexpr gpu::Units units{2.e7, 4.e16, 0.05};
     std::vector<double> values((2 + count) * n);
-    std::vector<double> reference(values.size());
+    std::vector<double> reference((2 + count) * states);
     auto const initial = fuel(chemistry::Composition::parse("He-4"));
     helmholtz::Eos const table;
     Network const network;
     {
         ScopedMode cpu(Mode::cpu);
-        for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t i = 0; i < states; ++i) {
             double const rho = 1.e7 * (1. + 0.002 * i);
             double const t = 9.e8 + 2.e6 * i;
             auto x = initial;
@@ -94,11 +97,14 @@ TEST(NuclearCuda, HeterogeneousConservedBatchAndRejection) {
             double thermal = rho * e, total = thermal + 1.e22;
             auto const result = network.burnConserved(rho, seconds, x, thermal, total);
             reference[i] = result.temperature;
-            reference[n + i] = values[i] * (result.specificHeatRelease / units.velocitySquared);
+            reference[states + i] = values[i] * (result.specificHeatRelease / units.velocitySquared);
             for (std::size_t s = 0; s < count; ++s)
-                reference[(2 + s) * n + i] = x[s] / units.density;
+                reference[(2 + s) * states + i] = x[s] / units.density;
         }
     }
+    for (std::size_t f = 0; f < 2 + count; ++f)
+        for (std::size_t i = states; i < n; ++i)
+            values[f * n + i] = values[f * n + i % states];
     ScopedMode device(Mode::gpu);
     auto failed = values;
     auto limit = units;
@@ -115,16 +121,18 @@ TEST(NuclearCuda, HeterogeneousConservedBatchAndRejection) {
     EXPECT_EQ(after.bytesToDevice - traffic.bytesToDevice, values.size() * sizeof(double));
     EXPECT_EQ(after.bytesToHost - traffic.bytesToHost, values.size() * sizeof(double));
     for (std::size_t i = 0; i < n; ++i) {
-        EXPECT_NEAR(values[i], reference[i], 2.e-8 * reference[i]);
-        EXPECT_NEAR(values[n + i], reference[n + i], 2.e-6 * std::abs(reference[n + i]));
+        auto const k = i % states;
+        EXPECT_NEAR(values[i], reference[k], 2.e-8 * reference[k]);
+        double const heat = reference[states + k];
+        EXPECT_NEAR(values[n + i], heat, 2.e-6 * std::abs(heat));
         double sum = 0;
         for (std::size_t s = 0; s < count; ++s) {
             auto const j = (2 + s) * n + i;
-            EXPECT_NEAR(values[j], reference[j], 2.e-11);
+            EXPECT_NEAR(values[j], reference[(2 + s) * states + k], 2.e-11);
             EXPECT_GE(values[j], 0.);
             sum += values[j];
         }
-        EXPECT_NEAR(sum, 0.5 * (1. + 0.002 * i), 1.e-12);
+        EXPECT_NEAR(sum, 0.5 * (1. + 0.002 * k), 1.e-12);
     }
 }
 

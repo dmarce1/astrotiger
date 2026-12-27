@@ -11,7 +11,7 @@ set(gen "${CMAKE_CURRENT_BINARY_DIR}/${net}")
 add_library(astro_nuclear STATIC nuclear.cpp)
 target_link_libraries(astro_nuclear PUBLIC chemistry PRIVATE helmholtz::helmholtz)
 target_include_directories(astro_nuclear PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_compile_options(astro_nuclear PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>)
+target_compile_options(astro_nuclear PRIVATE $<$<COMPILE_LANGUAGE:CXX,Fortran>:-ffp-contract=off>)
 
 if(ASTROTIGER_HELMHOLTZ)
   target_sources(astro_nuclear PRIVATE hydro.cpp)

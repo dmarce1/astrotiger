@@ -36,7 +36,9 @@ HELMHOLTZ_HD inline bool inTable(double t, double rhoYe) {
 HELMHOLTZ_HD HELMHOLTZ_DEVICE_NOINLINE inline bool correction(Data const& d, Scratch& w,
     double rho, double temp, double dt, double cv, double dedYe, double temperatureChange) {
     auto const* y = w.y;
-    if (!inTable(temp, rho * y[iso]))
+    // Newton iterates can touch the closed upper edge of the rate table.
+    double const rhoYe = rho * y[iso];
+    if (!(temp >= 1.e7 && temp <= 1.e11 && rhoYe >= 1.e6 && rhoYe <= 1.e11))
         return false;
     auto& r = w.rate;
     ratesAt(d, temp, rho, y[iso], r, r.coulomb);

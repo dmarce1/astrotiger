@@ -95,7 +95,7 @@ HELMHOLTZ_HD inline int integrate(helmholtz::TableView const& table, Extra const
         if (status != helmholtz::Status::success)
             return 2;
         if (!gpu90::inTable(next, rho * (after.zbar / after.abar)))
-            return 1;
+            return 2;    // A shorter hydro step may stay inside the table.
 
         mix = after;
         for (int i = 0; i < gpu90::iso - 2; ++i)

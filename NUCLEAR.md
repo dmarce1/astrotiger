@@ -69,8 +69,8 @@ ctest --test-dir build_burn -R '^(ReactingHydro[.]|Problems[.]NuclearHydro$)' --
 
 * `burn.hydro` selects the local, fully ionized Helmholtz EOS. This path
   supports Newtonian Runge–Kutta hydro on a stationary mesh, including AMR.
-  The network solve runs on the CPU. Fixed plasma, Saha equilibrium, ADER,
-  rotation and expansion are incompatible with this option.
+  Fixed plasma, Saha equilibrium, ADER, rotation and expansion are
+  incompatible with this option.
 * `burn.fuel` sets the same initial mass fractions in every cell. The default
   is pure He-4. Hydro transports one partial density per evolved isotope.
   To change their order, supply all the pure isotopes exactly once in
@@ -108,6 +108,52 @@ Checkpoints contain the evolved species, so restarting does not reapply
 the initial fuel. Keep the network, isotope order, EOS, units and burn
 limit unchanged. A restart rejects switching between reacting and passive
 evolution.
+
+## CUDA burning
+
+Use a CUDA compiler and host standard library with C++20 support. The
+nuclear translation unit uses C++20 for the Microphysics concepts and
+`std::span`. The other CUDA kernels keep their own language standard.
+For example, set the architecture for the target GPU and select a network.
+
+```sh
+cmake -S . -B build_gpu -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_CUDA=ON \
+    -DASTROTIGER_HELMHOLTZ=ON -DASTROTIGER_NUCLEAR_NETWORK=net90
+cmake --build build_gpu --target astrotiger nuclear_tests nuclear_hydro_tests
+ASTROTIGER_CUDA=1 ./build_gpu/astrotiger --run.problem=nuclear_burn \
+    --burn.density=1e7 --burn.temperature=1e9 --burn.fuel=He-4 --run.finalTime=1e-8
+ctest --test-dir build_gpu -R '([.]NuclearCuda[.]|^ReactingHydro[.]Cuda$)' --output-on-failure
+```
+
+The runtime variable `ASTROTIGER_CUDA` applies to both the one-zone problem
+and the two hydro half burns. Leaving it unset or setting it to `0` selects
+the CPU. Set it to `1` to require a GPU, including for a single zone. With
+`auto`, a patch with at least 4096 quadrature points uses an available
+GPU. Smaller patches and single zones stay on the CPU. A zero-length
+one-zone burn returns without launching a kernel. CUDA tests skip when
+there is no visible device. Check the run for skips before treating it as
+a device validation.
+
+Following the [Castro GPU approach](https://amrex-astro.github.io/Castro/docs/mpi_plus_x.html),
+each CUDA thread advances an independent state. The device recovers
+temperature with the same Helmholtz table, integrates the coupled system,
+and recovers the final temperature from the new composition and energy.
+The four Microphysics networks call the device version of the same VODE
+burner. For `net90`, the [generator](src/nuclear/prepare_gpu90.py) extracts
+the rate coefficients, capture table, reaction terms and Jacobian from
+the same pinned sources as the Fortran backend. The CUDA solver stores the
+dense border and nonzero band of the Newton matrix. It checks the generated
+index pattern at build time.
+
+The host still evaluates the DG polynomials, subtracts kinetic energy,
+projects the results, limits the species and controls the timestep and
+rollback. It packs complete cells in batches of up to 4096 points. Once
+the tables are resident, each batch uses one upload and one download
+of two thermodynamic fields and the species planes. Concurrent callers
+share a serialized buffer cache per device. The explicit solver workspace
+is capped at 64 MiB per device, excluding the tables, batch storage and
+CUDA thread-local memory. Checkpoints contain no device pointers or
+solver scratch. The choice of CPU or GPU can change across restarts.
 
 ## Calling the library
 

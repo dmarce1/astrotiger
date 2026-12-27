@@ -133,10 +133,6 @@ __global__ void burn(helmholtz::TableView table, Inventory ids, Extra data, Work
     }
 }
 
-}    // namespace nuclear::gpu
-
-
-namespace nuclear::gpu {
 namespace {
 
     std::atomic<std::size_t> successful{};
