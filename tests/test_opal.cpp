@@ -125,6 +125,38 @@ TEST(Tops, RejectsSubstitutionsAndUnsupportedStates) {
     EXPECT_THROW(topsPlanck(0., T, .7, .02), std::invalid_argument);
 }
 
+TEST(Tops, ScatteringTracksIonizationRecoilAndDegeneracy) {
+    // Mixture 73. Reference values checked by direct quadrature in momentum
+    // and a bracketed root solve for the chemical potential. The No. Free
+    // count rises from 0.00026011 in the cool case to 1.1028 in the hot gas.
+    auto const check = [](double const kev, double const rho, double const expected) {
+        EXPECT_NEAR(topsScattering(rho, kev * kKelvinPerKev, .7, .02) / expected, 1., 2.e-8);
+    };
+    check(.0005, 1.e-7, 7.97757222e-5);
+    check(.1, .001, .336691203);
+    check(.1, 100., .0968174511);
+    check(10., 10., .265576561);
+    check(40., 10., .175045541);
+    check(10., 1.e5, .0746252181);    // eta = 4.56, inside the fit
+    check(10., 1.e7, .00703615572);   // eta = 65.62, strong degeneracy
+    check(60., 1.e7, .0151463933);
+}
+
+TEST(Tops, UsesThePlanckGridForElectronScattering) {
+    double const T = .0005 * kKelvinPerKev;
+    EXPECT_THROW(topsScattering(1.e-8, T, 0., 0.), std::out_of_range);
+    EXPECT_THROW(topsScattering(2.e-8, T, 0., 0.), std::out_of_range);
+    EXPECT_THROW(topsScattering(1.e-8, T, .05, 0.), std::out_of_range);
+    EXPECT_GT(topsScattering(3.1623e-8, T, 0., 0.), 0.);
+    EXPECT_THROW(topsScattering(.001, T, .99, .02), std::invalid_argument);
+    double const between = std::sqrt(.015 * .02) * kKelvinPerKev;
+    EXPECT_THROW(topsScattering(1.e-12, between, .7, .02), std::out_of_range);
+    EXPECT_GT(topsScattering(1.e-12, .015 * kKelvinPerKev, .7, .02), 0.);
+    double const a = topsScattering(.001, between, .7, .01);
+    double const b = topsScattering(.001, between, .7, .02);
+    EXPECT_NEAR(topsScattering(.001, between, .7, .015), std::sqrt(a * b), 1.e-14);
+}
+
 class OpalUnits : public testing::Test {
     double const original = getUnits().code2cm();
 
@@ -148,14 +180,14 @@ TEST_F(OpalUnits, ConvertsBothMassMeansToCodeUnits) {
         setLengthScale(length);
         double const rho = density(.001);
         double const e = rho * c.kB * 1.e6 / (.4 * .62 * c.amu * c.c * c.c);
-        auto const fit = opacities(rho, e, .62, 1.4, .7, .02);
+        double const scattering = .336589776597 * std::pow(.336640811548 / .336589776597, f);
         auto const eos = opalOpacities(rho, 1.e6, .7, .02);
         auto const gas = opalOpacities(rho, e, .62, 1.4, .7, .02);
         for (auto const& result : {eos, gas}) {
             EXPECT_NEAR(result.chi / (.001 * length), std::pow(10., .585), 1.e-13);
             EXPECT_NEAR(result.kappa / (.001 * length * planck), 1., kTolerance);
             EXPECT_GT(result.kappa, result.chi);
-            EXPECT_NEAR(result.scattering / fit.scattering, 1., 1.e-13);
+            EXPECT_NEAR(result.scattering / (.001 * length * scattering), 1., kTolerance);
             EXPECT_FALSE(result.marshak);
         }
     }
@@ -174,7 +206,12 @@ TEST_F(OpalUnits, LimitsScatteringAndHandlesVacuum) {
     auto const cold = opalOpacities(density(1.e-7), .0005 * kKelvinPerKev, 0., 0.);
     EXPECT_NEAR(cold.kappa / (1.e-7 * 1.4335e-6), 1., kTolerance);
     EXPECT_GT(cold.chi, 0.);
-    EXPECT_EQ(cold.scattering, cold.chi);
+    EXPECT_GT(cold.scattering, 0.);
+    EXPECT_LT(cold.scattering, cold.chi);
+    // At 40 keV the independent electron estimate exceeds the OPAL total.
+    auto const hot = opalOpacities(density(10.), 40 * kKelvinPerKev, .7, .02);
+    EXPECT_GT(10. * topsScattering(10., 40 * kKelvinPerKev, .7, .02), hot.chi);
+    EXPECT_EQ(hot.scattering, hot.chi);
     auto const vacuum = opalOpacities(0., 0., .62, 1.4, .7, .02);
     EXPECT_EQ(vacuum.chi, 0.);
     EXPECT_EQ(vacuum.scattering, 0.);

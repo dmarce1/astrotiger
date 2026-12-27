@@ -56,7 +56,7 @@ describe run-to-run variation. Three trials cannot establish small gains.
 | ADER 48³ | 3.856–3.929 | 5.199–5.278 | 4.292–4.403 |
 | Gravity RK 48³ | 4.298–4.447 | 5.774–5.914 | 4.871–5.342 |
 
-The global timing lock excluded other AstroTiger tasks. The initial
+The global timing lock excluded other OctoII tasks. The initial
 one-second idle sample was 100%. A five-second interval during the
 gravity measurements showed activity equivalent to 1.87 CPUs outside
 the reserved physical cores. The slowest Level trial took 5.342 s.
@@ -314,17 +314,17 @@ case "$OMPI_COMM_WORLD_LOCAL_RANK" in
     1) mask=21,22 ;;
     *) exit 2 ;;
 esac
-if [ "${ASTROTIGER_AMR_PROFILE:-}" = sync ]; then
+if [ "${OCTOII_AMR_PROFILE:-}" = sync ]; then
     exec 2>amr_rank_"$OMPI_COMM_WORLD_LOCAL_RANK".log
 fi
 exec taskset -c "$mask" "$@"
 SH
 chmod +x pin_rank
 launcher="mpiexec -n 2 --bind-to none $PWD/pin_rank"
-taskset -c 19-22 python3 benchmark/bench_distributed.py ./build/astrotiger \
+taskset -c 19-22 python3 benchmark/bench_distributed.py ./build/octoII \
   --launcher "$launcher" --threads 4 --volume --compare-morton \
   --warmups 1 --repeats 3 > timings.csv
-taskset -c 19-22 python3 benchmark/bench_distributed.py ./build/astrotiger \
+taskset -c 19-22 python3 benchmark/bench_distributed.py ./build/octoII \
   --launcher "$launcher" --threads 4 --volume --compare-morton \
   --sync-trace --check-only > checks.txt 2> trace.txt
 python3 benchmark/reduce_amr_sync.py < trace.txt > arrivals.csv

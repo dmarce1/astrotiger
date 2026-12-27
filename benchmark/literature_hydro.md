@@ -3,10 +3,10 @@
 Run a case with its published end time, or override the time and resolution for a convergence study.
 
 ```sh
-./build/astrotiger --run.problem=isentropic_vortex --grid.cellsPerAxis=64
-./build/astrotiger --run.problem=implosion --run.finalTime=0.045 --grid.cellsPerAxis=100
-./build/astrotiger --run.problem=double_mach --grid.cellsPerAxis=60 --output.interval=100
-./build/astrotiger --run.problem=leblanc --grid.cellsPerAxis=2000 --output.enabled=false
+./build/octoII --run.problem=isentropic_vortex --grid.cellsPerAxis=64
+./build/octoII --run.problem=implosion --run.finalTime=0.045 --grid.cellsPerAxis=100
+./build/octoII --run.problem=double_mach --grid.cellsPerAxis=60 --output.interval=100
+./build/octoII --run.problem=leblanc --grid.cellsPerAxis=2000 --output.enabled=false
 ```
 
 | Case | Problem name | Default grid | End time | γ | Boundary |
@@ -65,7 +65,7 @@ energy can persist in the wall cell as the volume-mean error decreases.
 To measure both effects, run the same test in separate directories.
 
 ```sh
-exe=$PWD/build/astrotiger
+exe=$PWD/build/octoII
 for n in 50 100 200 400 800
 do
     mkdir -p "study/noh_wall/$n"
@@ -75,7 +75,7 @@ done
 
 ## Solver and output
 
-These cases use a uniform finite-volume driver with AstroTiger's
+These cases use a uniform finite-volume driver with OctoII's
 `EulerState`, HLLC flux, dual-energy pressure recovery and entropy synchronization.
 Each case chooses its published γ at compile time. The SRHD/MHD option `hydro.gamma`
 has no effect here. See [profiles](../include/literature_hydro.hpp),

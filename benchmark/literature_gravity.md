@@ -5,11 +5,11 @@ Use `--run.problem=NAME` with a power-of-two `--grid.cellsPerAxis` of at least
 checks. Refine the mesh to draw conclusions about accuracy.
 
 ```sh
-./build/astrotiger --run.problem=maclaurin_spheroid --run.mode=multipole --gravity.multipoleDegree=8
-./build/astrotiger --run.problem=maclaurin_spheroid --run.mode=james --grid.order=4
-./build/astrotiger --run.problem=jeans_stable --grid.cellsPerAxis=32
-./build/astrotiger --run.problem=evrard
-./build/astrotiger --run.problem=synchronized_binary --run.mode=driven --run.finalTime=0.02
+./build/octoII --run.problem=maclaurin_spheroid --run.mode=multipole --gravity.multipoleDegree=8
+./build/octoII --run.problem=maclaurin_spheroid --run.mode=james --grid.order=4
+./build/octoII --run.problem=jeans_stable --grid.cellsPerAxis=32
+./build/octoII --run.problem=evrard
+./build/octoII --run.problem=synchronized_binary --run.mode=driven --run.finalTime=0.02
 ```
 
 | Problem | Width | End | Boundary conditions |
@@ -28,7 +28,7 @@ checks. Refine the mesh to draw conclusions about accuracy.
 
 The static cases take the box length L from `--grid.boxLength` and stencil
 order 2 or 4 from `--grid.order`. James boundaries require FFTW3 and
-`-DASTROTIGER_JAMES=ON` at configure time. They are used if available.
+`-DOCTOII_JAMES=ON` at configure time. They are used if available.
 Select `--run.mode=multipole` to test the multipole expansion instead.
 Compare both relative L2 errors, for Φ and the acceleration vector. With
 output enabled each experiment writes a CSV of cell-center fields and
@@ -55,7 +55,7 @@ references. All use G = 1 and Φ → 0 at infinity.
 
 ## Time-dependent comparisons
 
-The gas uses AstroTiger's γ = 5/3 HLLC Euler state on a uniform Cartesian
+The gas uses OctoII's γ = 5/3 HLLC Euler state on a uniform Cartesian
 mesh with second-order limited linear reconstruction and explicit midpoint
 time stepping. Each stage solves Poisson's equation for the current density
 with the second-order stencil. The periodic solve removes the mean.

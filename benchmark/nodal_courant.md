@@ -152,7 +152,7 @@ The standard translation uses M/2 full SSPRK(10,4) steps to t = 0.6 at speed +0.
 
 The [MrCharlie table](results/nodal_courant_mrcharlie.csv) combines the main sweep and two additional stationary 32³ cases. The standalone FFTW driver was built on Sagan with GCC 13. It has no HPX dependency. The code section of a separate rebuild from this worktree matched the tested executable byte for byte.
 
-Set `AT` to the AstroTiger checkout. From an empty working directory on a machine with NumPy, SciPy and FFTW, generate the reference and build the driver. Adjust CPU assignments to match the host.
+Set `AT` to the OctoII checkout. From an empty working directory on a machine with NumPy, SciPy and FFTW, generate the reference and build the driver. Adjust CPU assignments to match the host.
 
 ```bash
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1

@@ -8,6 +8,9 @@
 #include "ader.hpp"
 #include "amr_exchange.hpp"
 #include "amr_transfer.hpp"
+#ifdef OCTOII_CUDA
+#include "cuda_weno.hpp"
+#endif
 #include "species.hpp"
 #include "weno.hpp"
 
@@ -82,6 +85,14 @@ void patchSpecies(size_t p, double h, int count, auto const &layout, auto const 
         forEach(box, [&](auto const &x) {
             means[padded.flatten(x)] = field.density[s * field.cells + box.flatten(x)];
         });
+#ifdef OCTOII_CUDA
+        if (astro_cuda::enabled(field.density.size())) {
+            auto const a = astro_cuda::weno::layout<D, 3>(box, true, 1, h);
+            astro_cuda::weno::execute<D, 3>(a, means.data(),
+                field.higher.data() + s * field.cells * a.rows);
+            continue;
+        }
+#endif
         forEach(box, [&](auto const &x) {
             auto const q = weno::reconstruct<double, D, 3>([&](auto offset) {
                 for (int d = 0; d < D; ++d)

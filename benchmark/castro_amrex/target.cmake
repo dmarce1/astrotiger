@@ -1,4 +1,4 @@
-# Opt in via CMAKE_PROJECT_astrotiger_INCLUDE, without changing the normal build.
+# Opt in via CMAKE_PROJECT_octoII_INCLUDE, without changing the normal build.
 function(add_cfl_probes)
   add_library(cfl_object OBJECT EXCLUDE_FROM_ALL benchmark/castro_amrex/cfl.cpp)
   target_link_libraries(cfl_object PUBLIC dg_transforms HPX::hpx grid_io)

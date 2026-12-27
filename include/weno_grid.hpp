@@ -3,8 +3,12 @@
 
 #include <array>
 #include <cstddef>
+#include <type_traits>
 
 #include "box.hpp"
+#ifdef OCTOII_CUDA
+#include "cuda_weno.hpp"
+#endif
 #include "weno.hpp"
 
 namespace weno {
@@ -38,6 +42,54 @@ void block(Box<D, int> const& interior, T dx, auto const& domain, auto const& in
     using Point = typename Box<D, int>::Point;
     auto const layout = Width ? interior : interior.pad(radius<N>);
     T const h = Width ? T(1) / T(Width) : dx;
+#ifdef OCTOII_CUDA
+    if constexpr (std::is_same_v<T, double> && D <= 3 && G == Degree::total &&
+        (N == 2 || N == 3)) {
+        if (astro_cuda::enabled(interior.volume())) {
+            std::array<int, State<T>::fieldCount()> fields{};
+            int count = 0;
+            for (int f = 0; f < int(fields.size()); ++f)
+                if (!ctField(f))
+                    fields[count++] = f;
+            if (!count)
+                return;
+            auto const a = astro_cuda::weno::layout<D, N>(interior, !Width || Physical, count, h);
+            auto const pack = [&](double *dest) {
+                if constexpr (!Width || !Physical) {
+                    for (int j = 0; j < count; ++j)
+                        std::copy_n(&input[fields[j]][0][0], a.inputs, dest + j * a.inputs);
+                } else {
+                    // Apply the domain law in the same axis order as exterior().
+                    auto const padded = interior.pad(1);
+                    forEach(padded, [&](Point const &ghost) {
+                        Point point = ghost, side{};
+                        bool outside = false;
+                        for (int d = 0; d < D; ++d) {
+                            if (point[d] < 0 || point[d] >= Width) {
+                                if (domain.physical(d)) {
+                                    side[d] = point[d] < 0 ? -1 : 1;
+                                    point[d] = point[d] < 0 ? 0 : Width - 1;
+                                    outside = true;
+                                } else {
+                                    point[d] = point[d] < 0 ? Width - 1 : 0;
+                                }
+                            }
+                        }
+                        size_t const i = interior.flatten(point);
+                        for (int j = 0; j < count; ++j) {
+                            int const f = fields[j];
+                            dest[j * a.inputs + padded.flatten(ghost)] = outside ?
+                                exterior<T, D, State>(input, domain, f, i, side, dx) : input[f][0][i];
+                        }
+                    });
+                }
+            };
+            astro_cuda::weno::block<D, N>(a, pack,
+                [&](int j, int m) { return &output[fields[j]][m][0]; });
+            return;
+        }
+    }
+#endif
     for (int f = 0; f < State<T>::fieldCount(); ++f) {
         if (ctField(f))
             continue;

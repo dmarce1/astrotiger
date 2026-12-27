@@ -6,7 +6,7 @@ from nodal_gravity_timing import compare_kernel, timed
 
 
 def measure(binary, smoother, case):
-    os.environ["ASTROTIGER_GRAVITY_SMOOTHER"] = smoother
+    os.environ["OCTOII_GRAVITY_SMOOTHER"] = smoother
     row = timed(binary, *case)
     width = int(row["smoother_width"])
     if width < 1 or (width == 1) != (smoother == "scalar"):

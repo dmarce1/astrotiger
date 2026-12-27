@@ -1,18 +1,30 @@
 // Included inside HyperSubgrid. ADER and Runge–Kutta integration, source terms and retry.
 
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 private:
+    // Only the mean derivative is defined for a uniform finite-volume
+    // stage. IMEX callers may add a source to this buffer before combining.
+    static void clearWenoIncrements(Subgrid &stage) {
+        for (int f = 0; f < kFieldCount; ++f)
+            for (int m = 1; m < kModeVolume; ++m)
+                stage[f][m] = kZero;
+    }
+
     // A standalone predictor exposes its unlimited update. A complete
     // source-free step can instead keep the entire corrector resident.
     template <bool needMeans>
     bool tryCudaAder(Type dt, Moments *budget = nullptr) requires(kAder) {
-        if (getOptions().hydro.weno())
+        bool const weno = getOptions().hydro.weno();
+        // WENO needs its own endpoint reconstruction and species start.
+        if (weno && (budget || species_.count > 1))
             return false;
         if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
             !kPhysical && (!needMeans || kPredictorMeans) &&
             !kSRHD && astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
             if (interior.volume() <= std::numeric_limits<int>::max() &&
                 astro_cuda::enabled(interior.volume() * std::max(1, species_.count))) {
+                if (weno)
+                    reconstructWeno();
                 using Endpoint = astro_cuda::hydro::AderEndpoint;
                 auto &batch = astro_cuda::hydro::uniformBatch<kDimensionCount, State<Type>>(
                     cudaBatch_, kInteriorWidth, dt, cellWidth_, nullptr, species_.count);
@@ -48,7 +60,7 @@ public:
         amr::RotationSample<kModeCount> sample = {})
         requires(kAder)
     {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if constexpr (std::is_same_v<Source, std::nullptr_t>) {
             if ((useLimiter || species_.count > 1) && tryCudaAder<needMeans>(dt))
                 return;
@@ -77,7 +89,7 @@ private:
                 reconstructSpecies();
             species_.start(kModeVolume, 1, kModeSize<kDimensionCount + 1, kModeCount, degree>);
         }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         beginSpeciesTransport();
 #endif
         forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
@@ -111,7 +123,7 @@ private:
                         species::AderCell<V, kDimensionCount, kModeCount, degree, State> const
                             local(q, dt / cellWidth_, motion);
                         int hostCount = species_.count;
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
                         if constexpr (kSpeciesDevice && kModeCount > 1) {
                             if (deviceSpecies_.active) {
                                 hostCount = 0;
@@ -153,7 +165,7 @@ private:
                 aderFaces(dim, interior.slice(dim, 0), (kInteriorWidth - 1) * stride, scale);
             }
         }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         finishSpeciesTransport(scale);
 #endif
     }
@@ -168,7 +180,7 @@ public:
         if constexpr (drift) {
             if (!getOptions().hydro.weno())
                 moments.drift(np1State_, dt * Moments::volume(cellWidth_));
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
             if constexpr (std::is_void_v<PressureLimiter>) {
                 if (tryCudaAder<true>(dt, &moments)) {
                     synchronizeTau(spaceTime_);
@@ -214,26 +226,27 @@ public:
     // rescaling as the state, including any fallback to the mean.
     Subgrid& stageDerivativeWithScaling(Type const& timeStepSize, int stageIndex,
         auto const& onScale, auto const&... faceData) {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if constexpr (kCudaM1 && sizeof...(faceData) <= 1) {
-            if (!getOptions().hydro.weno() &&
-                interior.volume() <= std::numeric_limits<int>::max() &&
+            if (interior.volume() <= std::numeric_limits<int>::max() &&
                 astro_cuda::enabled(interior.volume()) &&
                 astro_cuda::limitedM1(cudaBatch_, astro_cuda::hydro::basis<kDimensionCount>(), np1State_,
                     &stageStates_[stageIndex], kInteriorWidth, int(interior.volume()),
                     kTwo * timeStepSize / cellWidth_, (0. + ... + faceData), onScale)) {
+                if (getOptions().hydro.weno())
+                    clearWenoIncrements(stageStates_[stageIndex]);
                 return stageStates_[stageIndex];
             }
         }
 #endif
         if constexpr (!kHelmholtz)
             enforceRealizability(np1State_, onScale);
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
             !kPhysical && sizeof...(faceData) == 0 &&
             std::is_same_v<ShockControl, TransverseShocks<kDimensionCount>> &&
             astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
-            if (!getOptions().hydro.weno() &&
+            if ((!getOptions().hydro.weno() || species_.count <= 1) &&
                 (!species_.count || std::is_same_v<Integrator, Rk3Stage3<double>>) &&
                 interior.volume() <= std::numeric_limits<int>::max() &&
                 astro_cuda::enabled(interior.volume() * std::max(1, species_.count))) {
@@ -249,6 +262,8 @@ public:
                     startUniformMixture(batch, grids);
                 batch.derivative(grids, [&](auto &) -> auto & { return stage; }, true, {},
                     species_.count > 1 ? stageIndex : 0);
+                if (getOptions().hydro.weno())
+                    clearWenoIncrements(stage);
                 if (stageIndex == 2)
                     finishUniformMixture(batch, grids);
                 return stage;
@@ -291,7 +306,7 @@ private:
                 }
                 if (interiorWidth || !getOptions().hydro.weno() || !stageIndex)
                     species_.template prepare<dimensionCount, kModeCount, degree, Integrator>(stageIndex);
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
                 if constexpr (kSpeciesDevice) {
                     if (astro_cuda::enabled(species_.density.size())) {
                         astro_cuda::species_device::limit<dimensionCount, kModeCount, degree>(
@@ -373,7 +388,7 @@ public:
 
     // Physical constraints apply even when smooth transport bypasses slope limiting.
     void enforceRealizability() {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if constexpr (kCudaM1) {
             if (!getOptions().hydro.weno() &&
                 interior.volume() <= std::numeric_limits<int>::max() &&
@@ -504,7 +519,7 @@ public:
                             nState_[kDimensionCount + 1 + f] = np1State_[kDimensionCount + 1 + f];
                     }
                 }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
                 if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
                     !kPhysical && !kSource && std::is_same_v<Integrator, Rk3Stage3<double>> &&
                     std::is_same_v<ShockControl, TransverseShocks<kDimensionCount>> &&

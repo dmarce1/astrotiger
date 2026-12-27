@@ -106,7 +106,7 @@ namespace {
     template <int D, int N, bool cfl, class Cells, bool ader = false>
     __global__ void volume(B<D, N> const *table, Cells cells, Parameters p,
         Result<D, N> *out, Traces<D, N> *traces, double *speed, int *failed,
-        Slab<D, N> slab = {}, Window window = {}) {
+        Slab<D, N> slab = {}, Window window = {}, bool meansOnly = false) {
         using T = B<D, N>;
         auto const &b = *table;
         int const c = blockIdx.x;
@@ -152,8 +152,16 @@ namespace {
         if constexpr (std::is_same_v<Cells, Packed<D, N>>) {
             // The first flux barrier makes these stores visible before
             // accumulation. The packed path never reads absent face slots.
-            for (int k = q; k < 9 * T::modes; k += T::nodes)
-                y.residual[k / T::modes][k % T::modes] = 0.;
+            if (meansOnly) {
+                // The constant test has zero spatial derivative. GLM
+                // damping is the only fluid contribution in the volume.
+                if (q < 9)
+                    y.residual[q][0] = q == 8 && !p.ct ?
+                        -p.damping * p.ch * x.inverseH * x.modal[8][0] : 0.;
+            } else {
+                for (int k = q; k < 9 * T::modes; k += T::nodes)
+                    y.residual[k / T::modes][k % T::modes] = 0.;
+            }
         }
         for (int i = 0; i < D; ++i) {
             int const stride = i == 0 ? T::plane : (i == D - 1 ? 1 : N + 1);
@@ -162,7 +170,7 @@ namespace {
                 int const t = q / (stride * (N + 1)) * stride + q % stride;
                 traces[c].u[i][digit == N][t] = base;
             }
-            if (!evaluate)
+            if (!evaluate || (meansOnly && !p.ct))
                 continue;
             auto v = u.flux(i, p.ch, pressure);
             if constexpr (ader) {
@@ -173,7 +181,7 @@ namespace {
             for (int f = 0; f < 9; ++f)
                 flux[f][q] = v.u[f];
             __syncthreads();
-            for (int k = q; k < 9 * T::lower; k += T::nodes) {
+            for (int k = q; !meansOnly && k < 9 * T::lower; k += T::nodes) {
                 int const f = k / T::lower, m = k % T::lower;
                 double a = 0;
                 for (int t = 0; t < T::nodes; ++t)
@@ -193,7 +201,7 @@ namespace {
             }
             __syncthreads();
         }
-        if (evaluate && !p.ct && q < T::modes) {
+        if (evaluate && !meansOnly && !p.ct && q < T::modes) {
             double psi = x.modal[8][q];
             if constexpr (ader)
                 if (q < T::lower) {
@@ -297,7 +305,8 @@ namespace {
     // shared Riemann solve in host order (axis, low face, high face).
     template <int D, int N>
     __global__ void gather(Basis<D, N> const *table, Geometry<D> const *geometry,
-        bool ct, Result<D, N> const *terms, int const *failed, double *output, Window window = {}) {
+        bool ct, Result<D, N> const *terms, int const *failed, double *output, Window window,
+        bool meansOnly) {
         using T = B<D, N>;
         auto const &b = *table;
         int const c = blockIdx.x, t = threadIdx.x;
@@ -307,8 +316,8 @@ namespace {
             return stride > 0 && stride <= (high ? int(gridDim.x) - 1 - c : c) &&
                 window.face(high ? c : c - stride, d, ct);
         };
-        int const width = ct ? Device<D, N>::ctSize : Device<D, N>::glmSize;
-        int const fluid = (ct ? 8 - D : 9) * T::modes;
+        int const fluid = (ct ? 8 - D : 9) * (meansOnly ? 1 : T::modes);
+        int const width = fluid + (ct ? T::dofs : 0);
         auto *result = output + c * width;
         if (!c && !t)
             output[gridDim.x * width] = *failed;
@@ -319,7 +328,8 @@ namespace {
             return;
         }
         for (int slot = t; window.active(c) && slot < fluid; slot += blockDim.x) {
-            int const field = slot / T::modes, m = slot % T::modes;
+            int const field = meansOnly ? slot : slot / T::modes;
+            int const m = meansOnly ? 0 : slot % T::modes;
             int const f = D == 2 && ct && field == 5 ? 7 : field;
             double value = terms[c].residual[f][m];
             for (int d = 0; d < D; ++d) {
@@ -463,6 +473,7 @@ namespace {
 #include "cuda_mhd_subcycle.cuh"
 
     thread_local std::size_t acceptedSteps = 0;
+    thread_local WenoWork acceptedWeno;
 
     // Include the final validation bit in the single state download.
     __global__ void stamp(double *destination, int const *failed) {
@@ -550,7 +561,7 @@ namespace {
 
         template <bool ader = false, class Data, class Layout>
         void terms(Data data, Layout const *layout, int n, Parameters p, int *failed, bool resident,
-            Slab<D, N> slab = {}, Window window = {}, Register reg = {}) {
+            Slab<D, N> slab = {}, Window window = {}, Register reg = {}, bool meansOnly = false) {
             result.reserve(n);
             // The seam and interior solves are the last readers of the
             // traces. Reuse their allocation for all compact stage rates.
@@ -563,7 +574,7 @@ namespace {
             if constexpr (!packed)
                 check(cudaMemset(result.data(), 0, n * sizeof(Result<D, N>)), "MHD residuals");
             volume<D, N, false, Data, ader><<<n, B<D, N>::nodes>>>(basis.data(), data, p,
-                result.data(), traces, nullptr, failed, slab, window);
+                result.data(), traces, nullptr, failed, slab, window, meansOnly);
             check(cudaGetLastError(), "MHD volume integration");
             int const work = n * D * B<D, N>::plane;
             faces<D, N, Layout, ader><<<(work + 127) / 128, 128>>>(
@@ -574,7 +585,7 @@ namespace {
                     stages->seams.template flux<ader>(basis.data(), p, traces, failed, slab, window, reg);
                 constexpr int threads = D == 3 ? 128 : 64;
                 gather<D, N><<<n, threads>>>(basis.data(), layout, p.ct,
-                    result.data(), failed, scratch.data(), window);
+                    result.data(), failed, scratch.data(), window, meansOnly);
                 check(cudaGetLastError(), "MHD interior lifts");
                 if (resident)
                     stages->seams.add(basis.data(), layout, p, scratch.data(), window);
@@ -583,7 +594,7 @@ namespace {
 
         template <class Data, class Layout, class Output>
         bool run(Data data, Layout const *layout, int n, Parameters p,
-            Output *out, double *maximum) {
+            Output *out, double *maximum, bool meansOnly = false) {
             check(cudaMemset(status.data(), 0, sizeof(Status)), "MHD validation and speed bounds");
             int *failed = &status.data()->failed;
             if (maximum) {
@@ -596,9 +607,9 @@ namespace {
                             failed, status.data()->speed);
                 }
             } else {
-                terms(data, layout, n, p, failed, false);
+                terms(data, layout, n, p, failed, false, {}, {}, {}, meansOnly);
                 if constexpr (std::is_same_v<Output, double>) {
-                    int const width = p.ct ? Device<D, N>::ctSize : Device<D, N>::glmSize;
+                    int const width = Device<D, N>::rateSize(p.ct, meansOnly);
                     scratch.download(out, n * width + 1);
                     return !out[n * width];
                 } else {
@@ -652,12 +663,14 @@ namespace {
         }
 
         bool applyPacked(std::size_t batch, int first, int n, double const *state,
-            Parameters p, double *out, double *maximum) override {
+            Parameters p, double *out, double *maximum, PackedOutput output, double fineDt) override {
             auto &block = blocks.at(batch);
             bool const pending = std::exchange(block.pending, false);
             bool const whole = !first && n == block.count;
             if (block.ct != p.ct || first < 0 || n <= 0 || first > block.count - n)
                 throw std::logic_error("Mismatched MHD batch geometry");
+            if ((!maximum && !out) || (maximum && output != PackedOutput::modal))
+                throw std::logic_error("Mismatched MHD batch output");
             if (stages && maximum && !whole)
                 throw std::logic_error("MHD stage CFL requires the full layout");
             auto &values = block.keep ? block.state : streaming;
@@ -668,7 +681,31 @@ namespace {
             }
             auto const *geometry = block.geometry.data() + first;
             Packed<D, N> const data{values.data(), geometry, p.ct};
-            bool const accepted = run(data, geometry, n, p, out, maximum);
+            if (output == PackedOutput::predictor || output == PackedOutput::localPredictor) {
+                // The caller selects only levels starting a new interval,
+                // so every cell in the slice starts at local phase zero.
+                constexpr int stride = Device<D, N>::predictorSize;
+                static_assert(sizeof(TimeModes<D, N>) == stride * sizeof(double));
+                int const length = n * stride;
+                scratch.reserve(length + 1);
+                int *failed = &status.data()->failed;
+                check(cudaMemset(failed, 0, sizeof(int)), "MHD predictor validation");
+                predictTime<D, N><<<n, B<D, N>::nodes>>>(basis.data(), data, p, fineDt,
+                    output == PackedOutput::localPredictor, 0,
+                    reinterpret_cast<TimeModes<D, N> *>(scratch.data()), failed);
+                check(cudaGetLastError(), "MHD streamed ADER predictor");
+                stamp<<<1, 1>>>(scratch.data() + length, failed);
+                check(cudaGetLastError(), "MHD predictor acceptance");
+                scratch.download(out, length + 1);
+                if (out[length])
+                    return false;
+                acceptedWeno.predictorCells += n;
+                return true;
+            }
+            bool const meansOnly = output == PackedOutput::means;
+            bool const accepted = run(data, geometry, n, p, out, maximum, meansOnly);
+            if (accepted && !maximum && meansOnly)
+                acceptedWeno.rkCells += n;
             block.pending = accepted && maximum && whole && block.keep;
             return accepted;
         }
@@ -873,6 +910,10 @@ namespace {
 
 std::size_t completedSteps() noexcept {
     return acceptedSteps;
+}
+
+WenoWork wenoWork() noexcept {
+    return acceptedWeno;
 }
 
 template <int D, int N>

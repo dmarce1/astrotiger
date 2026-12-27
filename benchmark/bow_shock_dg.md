@@ -6,7 +6,7 @@ The corrected corner limiter removed the large 49³ symmetry error in the shock-
 
 ## Results at 16 flow times
 
-Each pair gives original HLLC first and HLLC with shock control second. The mesh, initial perturbations, flow time, timestep and diagnostics match the [first-order finite-volume experiment](bow_shock.md). Within a DG pair only the AstroTiger flux revision changes.
+Each pair gives original HLLC first and HLLC with shock control second. The mesh, initial perturbations, flow time, timestep and diagnostics match the [first-order finite-volume experiment](bow_shock.md). Within a DG pair only the OctoII flux revision changes.
 
 | Cells | Axial density excess | Angular roughness | Standoff / R | Pressure width in cells | Nose pressure error | Peak mirror RMS |
 |---|---|---|---|---|---|---|
@@ -66,7 +66,7 @@ The underlying DG discretization is second order on this smooth test. Applying t
 
 ## Method and scope
 
-The [standalone driver](bow_shock_dg.cpp) uses the production Euler state and HLLC solver from [0927edc](https://github.com/dmarce1/astrotiger/commit/0927edc8879890a4f80f6f533a20b0e5edd77cc0) and [b0ca724](https://github.com/dmarce1/astrotiger/commit/b0ca724b7d545c4c4c92f6c70137dd36c60d0416). The original already has Einfeldt bounds and an invalid-star fallback. The newer version adds normal shock control and transverse flags. The body-fitted DG operator and boundaries are specific to the benchmark. This experiment does not exercise the application's periodic nodal or ADER drivers.
+The [standalone driver](bow_shock_dg.cpp) uses the production Euler state and HLLC solver from [0927edc](https://github.com/dmarce1/octoII/commit/0927edc8879890a4f80f6f533a20b0e5edd77cc0) and [b0ca724](https://github.com/dmarce1/octoII/commit/b0ca724b7d545c4c4c92f6c70137dd36c60d0416). The original already has Einfeldt bounds and an invalid-star fallback. The newer version adds normal shock control and transverse flags. The body-fitted DG operator and boundaries are specific to the benchmark. This experiment does not exercise the application's periodic nodal or ADER drivers.
 
 - Set R = U∞ = ρ∞ = 1 and γ = 5/3. Start with velocity (−1, 0, 0), zero slopes and a density disturbance of at most 10⁻⁶ from MT19937 seed 12345. Use the same physical vertices as in the finite-volume runs on [−60°, 60°]² × [1, 2.25]. The wall reflects the normal velocity. The outer boundary supplies freestream and the four sides use extrapolation. There are no symmetry planes or wake.
 - Each cell carries four modal coefficients per conserved field, a volume mean and three linear terms in centered reference coordinates. The trilinear map is **x** = r **q**(ξ, η), with **q** the bilinear interpolant of the four unit directions. Its Jacobian separates into radial and angular factors. The mass inverse uses the centered angular covariance and the analytic radial variance. The weak residual uses 2³ volume and 2² face Gauss points, with one shared numerical flux per face point.
@@ -79,7 +79,7 @@ The [standalone driver](bow_shock_dg.cpp) uses the production Euler state and HL
 From the repository root, use GCC with C++23 and OpenMP, NumPy, Matplotlib, and a separate scratch directory for DG. Set the thread count to the available allocation.
 
 ```sh
-OMP_NUM_THREADS=1 python3 benchmark/bow_shock.py --dg /tmp/astrotiger_bow_dg_run
+OMP_NUM_THREADS=1 python3 benchmark/bow_shock.py --dg /tmp/octoII_bow_dg_run
 ```
 
 Use `--only old` and `--only new` to build and run separately, then `--only analysis` to regenerate the figures and tables. Pass `--output DIR` to change their destination. Fields are native double-precision cell means indexed by [α, β, r, field], ordered (ρu, ρv, ρw, ρ, E, τ). The 61³ and half-timestep 25³ pairs used GCC 13.3 on MrCharlie. The other pairs used GCC 15.2 on Sagan. A repeat of the standard 25³ pair on MrCharlie matched the reported axial excess, standoff, first-cell pressure and final mirror RMS. Each pair used the same build flags and hardware for both fluxes. Thread reductions can change the last bits of the balance diagnostics.

@@ -13,7 +13,7 @@
 #include <vector>
 
 #include <fftw3.h>
-#ifdef ASTROTIGER_DISTRIBUTED_2LPT
+#ifdef OCTOII_DISTRIBUTED_2LPT
 #include <fftw3-hpx.h>
 #endif
 
@@ -27,7 +27,7 @@ namespace {
     class Transforms {
         Plan inverse{nullptr, fftw_destroy_plan};
         Plan forward{nullptr, fftw_destroy_plan};
-#ifdef ASTROTIGER_DISTRIBUTED_2LPT
+#ifdef OCTOII_DISTRIBUTED_2LPT
         using Remote = std::unique_ptr<fftw_hpx_plan_s, decltype(&fftw_hpx_destroy_plan)>;
         Remote toReal{nullptr, fftw_hpx_destroy_plan};
         Remote toComplex{nullptr, fftw_hpx_destroy_plan};
@@ -38,7 +38,7 @@ namespace {
         Transforms(Grid grid, double* real) {
             auto* fourier = reinterpret_cast<fftw_complex*>(real);
             int const n = grid.n;
-#ifdef ASTROTIGER_DISTRIBUTED_2LPT
+#ifdef OCTOII_DISTRIBUTED_2LPT
             group = grid.group;
             if (group) {
                 // hpxfft agrees on planning success across all sites. Keep
@@ -59,7 +59,7 @@ namespace {
         }
 
         void execute(bool backward) {
-#ifdef ASTROTIGER_DISTRIBUTED_2LPT
+#ifdef OCTOII_DISTRIBUTED_2LPT
             if (group) {
                 int const status = fftw_hpx_execute(backward ? toReal.get() : toComplex.get());
                 group->require(status == 0, "Distributed 2LPT transform failed");

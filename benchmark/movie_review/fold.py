@@ -1,4 +1,4 @@
-"""Colors follow the same individual particles throughout the AstroTiger wave."""
+"""Colors follow the same individual particles throughout the OctoII wave."""
 from pathlib import Path
 import struct
 
@@ -51,7 +51,7 @@ def fold(folder):
     bottom = top + box
     ticks = (-.5, -.25, 0, .25, .5)
     point_size = max(1, min(4, round(.49 * box/n)))
-    detail = f"AstroTiger   /   {n}³ particles   ·   {width}³ gravity mesh   ·   fixed box"
+    detail = f"OctoII   /   {n}³ particles   ·   {width}³ gravity mesh   ·   fixed box"
     background, base = canvas("The first fold", detail, 0)
     # Keep the frame and axes fixed. No rescaling as matter flows through x = 0.
     for x, name, axis in [(left, "Particle positions", "y"),

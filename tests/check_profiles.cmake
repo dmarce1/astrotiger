@@ -115,7 +115,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "/dev/full")
       --run.problem=${name} ${mesh} --run.finalTime=0.001
       WORKING_DIRECTORY "${full}" OUTPUT_VARIABLE log ERROR_VARIABLE err RESULT_VARIABLE status)
     file(REMOVE "${full}/${name}.csv")
-    if(NOT status EQUAL 1 OR NOT err MATCHES "astrotiger:" OR log MATCHES "steps=")
+    if(NOT status EQUAL 1 OR NOT err MATCHES "octoII:" OR log MATCHES "steps=")
       message(FATAL_ERROR "Expected the profile write to fail (status ${status})\n${log}\n${err}")
     endif()
   endforeach()

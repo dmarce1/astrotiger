@@ -183,9 +183,9 @@ Build in Release with James gravity and FFTW3. Select one available CPU
 and leave its hardware sibling idle.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_JAMES=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOCTOII_JAMES=ON
 cmake --build build --target nodal_star_multigrid_simd nodal_star_profile
-ASTROTIGER_SURFACE=scalar ASTROTIGER_GRAVITY_SMOOTHER=scalar OMP_NUM_THREADS=1 \
+OCTOII_SURFACE=scalar OCTOII_GRAVITY_SMOOTHER=scalar OMP_NUM_THREADS=1 \
     taskset -c 11 python3 benchmark/nodal_gravity_profile.py \
     build/nodal_star_multigrid_simd build/nodal_star_profile samples.csv > regions.csv
 ```

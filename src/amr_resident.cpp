@@ -69,7 +69,7 @@ struct Totals {
 // Complete the same ordered long-double folds as the local solver. Only
 // the accumulated moments cross each ID boundary, including the last one.
 struct Store final : d::ParticleStore {
-    c::channel_communicator chain = c::create_channel_communicator("/astrotiger/mixed/ordered/",
+    c::channel_communicator chain = c::create_channel_communicator("/octoII/mixed/ordered/",
         c::num_sites_arg{d::sites()}, c::this_site_arg{d::rank()}).get();
 
     template <class Row>
@@ -205,8 +205,8 @@ Packet open(std::size_t count, int width, double length, double gravity, double 
     d::resident = state.get();
     state->count = count;
     if (!width) return {};    // Restart. Stream the original ID intervals instead.
-#ifndef ASTROTIGER_DISTRIBUTED_2LPT
-    throw std::invalid_argument("Distributed 2LPT requires ASTROTIGER_DISTRIBUTED_2LPT=ON");
+#ifndef OCTOII_DISTRIBUTED_2LPT
+    throw std::invalid_argument("Distributed 2LPT requires OCTOII_DISTRIBUTED_2LPT=ON");
 #else
     auto const &o = getOptions();
     auto slab = dark_matter::generate2LptSlab(o.lpt, o.lptEpoch, o.grid.boxLength, count, gravity);

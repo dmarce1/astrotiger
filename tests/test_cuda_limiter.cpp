@@ -39,7 +39,7 @@ void compare(auto const &reference, auto const &result) {
 }
 
 template <int D, bool sr>
-void checkClosedStep(std::size_t cells, auto const &step) {
+void checkClosedStep(std::size_t cells, auto const &step, bool resident = false) {
     ScopedMode const device(Mode::gpu);
     auto const limits = gpu::completedLimits(), derivatives = gpu::completedBatches();
     auto const before = astro_cuda::transfers();
@@ -47,8 +47,9 @@ void checkClosedStep(std::size_t cells, auto const &step) {
     auto const after = astro_cuda::transfers();
     EXPECT_EQ(gpu::completedLimits() - limits, 4u);
     EXPECT_EQ(gpu::completedBatches() - derivatives, 3u);
-    EXPECT_EQ(after.downloads - before.downloads, 1u);
-    EXPECT_EQ(after.bytesToHost - before.bytesToHost, (gpu::limitedBytes<D, sr>(cells, !sr)));
+    EXPECT_EQ(after.downloads - before.downloads, resident ? 2u : 1u);
+    EXPECT_EQ(after.bytesToHost - before.bytesToHost,
+        (resident ? sizeof(double) + sizeof(int) : gpu::limitedBytes<D, sr>(cells, !sr)));
 }
 
 template <template <typename, int> class Model, bool sr>
@@ -98,7 +99,7 @@ TEST(CudaLimiter, PeriodicPatchesShareOneLimiterBatch) {
     ASSERT_EQ(reference.advance(0., .001, amr::TimeStepping::synchronized), .001);
     checkClosedStep<2, false>(64, [&] {
         return mesh.advance(0., .001, amr::TimeStepping::synchronized);
-    });
+    }, true);
     for (std::size_t p = 0; p < mesh.size(); ++p)
         compare(reference.state(p), mesh.state(p));
 }
@@ -143,7 +144,7 @@ TEST(CudaLimiter, ThreeDimensionalPatchReturnsAllSixLostMoments) {
         compare(reference.state(p), mesh.state(p));
 }
 
-void checkClosedAder(auto const &step) {
+void checkClosedAder(auto const &step, bool resident = false) {
     ScopedMode const device(Mode::gpu);
     auto const limits = gpu::completedLimits(), predictors = gpu::completedBatches();
     auto const before = astro_cuda::transfers();
@@ -151,9 +152,10 @@ void checkClosedAder(auto const &step) {
     auto const after = astro_cuda::transfers();
     EXPECT_EQ(gpu::completedLimits() - limits, 1u);
     EXPECT_EQ(gpu::completedBatches() - predictors, 1u);
-    // Predictor means for drift, then the limited endpoint and loss metadata.
     EXPECT_EQ(after.downloads - before.downloads, 2u);
-    EXPECT_EQ(after.bytesToHost - before.bytesToHost,
+    // Resident AMR reads only the rate and status. The standalone grid
+    // still reads the predictor means, limited endpoint and loss metadata.
+    EXPECT_EQ(after.bytesToHost - before.bytesToHost, resident ? sizeof(double) + sizeof(int) :
         (gpu::limitedBytes<2, false>(64, true) + 64 * 2 * sizeof(double)));
 }
 
@@ -173,7 +175,7 @@ TEST(CudaLimiter, UniformAndPatchAderSkipIntermediateCorrectorTransfer) {
     mesh.initialize(smooth);
     auto original = mesh;
     ASSERT_EQ(original.advance(0., .001, amr::TimeStepping::synchronized), .001);
-    checkClosedAder([&] { return mesh.advance(0., .001, amr::TimeStepping::synchronized); });
+    checkClosedAder([&] { return mesh.advance(0., .001, amr::TimeStepping::synchronized); }, true);
     for (std::size_t p = 0; p < mesh.size(); ++p)
         compare(original.state(p), mesh.state(p));
 }

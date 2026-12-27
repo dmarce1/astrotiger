@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 export APEX_DISABLE=1 HPX_NUM_THREADS=1 OMP_NUM_THREADS=1
-unset ASTROTIGER_CUDA
+unset OCTOII_CUDA
 out=${1:?new output directory}
 mkdir "$out"
 for ((i=1; i<=${PAIRS:-8}; ++i)); do

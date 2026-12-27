@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Matched AstroTiger volume studies. Each run gets a separate directory."""
+"""Matched OctoII volume studies. Each run gets a separate directory."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib

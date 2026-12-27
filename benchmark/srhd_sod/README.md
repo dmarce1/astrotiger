@@ -175,7 +175,7 @@ without running any simulations, use
 
 ## Exact solution
 
-This is AstroTiger's [built-in SRHD Sod problem](../../include/srhd_problems.hpp) at
+This is OctoII's [built-in SRHD Sod problem](../../include/srhd_problems.hpp) at
 *t* = 0.125, with γ = 5/3 and *c* = 1. Gas starts at rest. The high state
 (ρ, p) = (1, 1) occupies x < 0.25 and x > 0.75. The middle state is
 (0.125, 0.1). The two periodic Riemann solutions have not yet interacted.
@@ -226,7 +226,7 @@ exact integrals of x momentum, D and E − D on [0, 0.5], respectively
 
 ## Reproduce
 
-From the repository root, with AstroTiger's HPX, HDF5 and Silo dependencies
+From the repository root, with OctoII's HPX, HDF5 and Silo dependencies
 plus NumPy and Matplotlib, run the following. The experiment has a separate
 CMake project. The numerical runs need one HPX thread each.
 
@@ -251,14 +251,14 @@ and all discarded modes before writing a single planar profile.
 
 ## Validation
 
-The six runs used AstroTiger `f83bd51` on Sagan, GCC 15.2.0, Release
+The six runs used OctoII `f83bd51` on Sagan, GCC 15.2.0, Release
 (`-O3 -DNDEBUG -march=native`), double precision. The analysis used NumPy
 2.3.5 and Matplotlib 3.10.7. Each solver ran on a single HPX thread.
 The 64² planar coefficients matched the corresponding final HDF5 checkpoint
 of the production executable exactly for both choices of `solver`.
 
 ```sh
-./build/astrotiger --run.problem=sod --run.mode=srhd --hydro.srhdSolver="$solver" \
+./build/octoII --run.problem=sod --run.mode=srhd --hydro.srhdSolver="$solver" \
   --output.interval=0 --checkpoint.interval=1000 --hpx:threads=1 --hpx:use-process-mask
 ```
 

@@ -1,6 +1,6 @@
 # Distributed MHD owner scheduling
 
-This experiment compares three launch paths at local AstroTiger revision
+This experiment compares three launch paths at local OctoII revision
 `3bf932c37acb418f1a4a03a3391f8681ec3a0f91`. It targets CPU patch interiors.
 One HPX locality drives the mesh. Every active peer receives exactly one
 request per stage and returns one reply. The console still owns all

@@ -7,6 +7,9 @@
 #include <cstddef>
 
 #include "amr_mhd.hpp"
+#ifdef OCTOII_CUDA
+#include "cuda_weno.hpp"
+#endif
 #include "weno.hpp"
 
 namespace amr {
@@ -22,6 +25,43 @@ void MHD<D, N>::reconstruct(int level, int tick) {
             return;
         auto const &box = region(p).box;
         auto &fields = u_[p];
+#ifdef OCTOII_CUDA
+        if (astro_cuda::enabled(box.volume())) {
+            std::array<int, F> fluid;
+            int count = 0;
+            for (int f = 0; f < F; ++f)
+                if (!staggered(f))
+                    fluid[count++] = f;
+            auto const a = astro_cuda::weno::layout<D, N>(box, true, count, h(p));
+            auto const pack = [&](double *data) {
+                // Gather each donor once, including the periodic edges and
+                // corners. Waiting parents supply their time-interpolated mean.
+                auto const padded = box.pad(1);
+                forEach(box, [&](Point const &x) {
+                    auto const i = box.flatten(x);
+                    auto const j = padded.flatten(x);
+                    for (int k = 0; k < count; ++k)
+                        data[k * a.inputs + j] = fields[fluid[k]][0][i];
+                });
+                for (auto const &side : subtract(padded, box))
+                    forEach(side, [&](Point x) {
+                        auto const j = padded.flatten(x);
+                        for (int &i : x) {
+                            if (i < 0)
+                                i += width;
+                            else if (i >= width)
+                                i -= width;
+                        }
+                        auto const mean = neighborMean(level, x, tick);
+                        for (int k = 0; k < count; ++k)
+                            data[k * a.inputs + j] = mean[fluid[k]];
+                    });
+            };
+            astro_cuda::weno::block<D, N>(a, pack,
+                [&](int k, int m) { return &fields[fluid[k]][m][0]; });
+            return;
+        }
+#endif
         forEach(box, [&](Point const &x) {
             auto const cell = box.flatten(x);
             auto const store = [&](int f, auto const &sample) {

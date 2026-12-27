@@ -9,7 +9,7 @@ Both new runs used the same 64² total-degree P2 setup as the archived
 [zero-reset controls](../symmetry/README.md), with the eight-neighbor
 density bound and $\epsilon=10^{-2.5}$ (0.0031622776601683794).
 They used a single HPX worker each on MrCharlie, with the same Release
-build settings, AstroTiger `09669ab` and the sweep patches. The runs
+build settings, OctoII `09669ab` and the sweep patches. The runs
 paused in memory for a shared timing window. Both reached $t=0.1$
 without retries. Each reproduced its control's initial state exactly.
 Final relative mass and energy changes were below $10^{-15}$.

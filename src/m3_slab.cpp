@@ -241,7 +241,7 @@ bool axialM3Realizable(AxialM3 const& u, M3Check check, double roundoff) {
     // the mean even farther outside the grid. Report it immediately.
     if (kind == Support::unresolved && check == M3Check::mean) {
         throw std::domain_error(
-            "M3 cell average outside the polar grid, increase ASTROTIGER_M3_LATITUDES");
+            "M3 cell average outside the polar grid, increase OCTOII_M3_LATITUDES");
     }
     return kind == Support::interior || (check != M3Check::interior && kind == Support::boundary);
 }

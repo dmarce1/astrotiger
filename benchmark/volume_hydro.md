@@ -9,9 +9,9 @@ speeds. Only one line of reconstructed faces is stored at a time.
 The original `sod_3d` and `sedov_3d` retain their patch solver.
 
 ```sh
-./build/astrotiger --run.problem=noh_3d --grid.cellsPerAxis=24
-./build/astrotiger --run.problem=acoustic_right_3d --grid.cellsPerAxis=16
-./build/astrotiger --run.problem=double_mach_3d --grid.cellsPerAxis=12 --run.finalTime=0.02
+./build/octoII --run.problem=noh_3d --grid.cellsPerAxis=24
+./build/octoII --run.problem=acoustic_right_3d --grid.cellsPerAxis=16
+./build/octoII --run.problem=double_mach_3d --grid.cellsPerAxis=12 --run.finalTime=0.02
 ```
 
 Set `--grid.cellsPerAxis=N` with N ≥ 4 for N³ cells, or 4N × N × N
@@ -61,7 +61,7 @@ The exact comparison uses the fraction of each cell behind the moving
 shock. The reported wall diagnostics sample the first column.
 
 **Stratified gas and shear layers.** [Springel §8.8](https://arxiv.org/pdf/0901.4107#page=51)
-perturbs a hydrostatic two-layer gas. AstroTiger retains the unit-square
+perturbs a hydrostatic two-layer gas. OctoII retains the unit-square
 case's gravity −0.5 and multiplies its vertical velocity by 1 − cos(2πz).
 The vertical reconstruction follows [Käppeli & Mishra §2.2](https://www.sam.math.ethz.ch/sam_reports/reports_final/reports2014/2014-37_fp.pdf#page=4).
 It limits pressure differences after subtracting the hydrostatic increment
@@ -69,7 +69,7 @@ and restores ±ρgΔy/2 at the two faces. Use even N to align the density
 jump with a face for the unperturbed balance check. For Kelvin–Helmholtz,
 [McNally et al. Eqs. 1–5](https://arxiv.org/pdf/1111.1764#page=3)
 define the shear profile and sinusoidal y velocity. The volume test uses
-0.01 sin(4πx) cos(2πz). These z dependences are AstroTiger adaptations.
+0.01 sin(4πx) cos(2πz). These z dependences are OctoII adaptations.
 
 **Tilted vortices.** The principle of inclining a periodic test to exercise
 every Cartesian direction follows [Stone et al. §8.6](https://arxiv.org/pdf/0804.0402#page=19).

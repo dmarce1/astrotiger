@@ -1,6 +1,6 @@
 # Species correction halos on HPX
 
-AstroTiger's limited DG transport uses a shared face transfer to recover
+OctoII's limited DG transport uses a shared face transfer to recover
 nonnegative species densities. Each donor sweep needs the upwind fractions.
 The final correction uses outgoing budgets at the same interface endpoints.
 Neither operation reads a corner or the far half of a fine restriction
@@ -9,7 +9,7 @@ volume. A step with an admissible unlimited update can skip both exchanges.
 [AMReX FillBoundary](https://amrex-codes.github.io/amrex/doxygen/group__amrex__fabarray__communication.html)
 offers a cross stencil that excludes corner cells. The AMReX revision in
 Castro ([015c14b, FabArrayBase.cpp](https://github.com/AMReX-Codes/amrex/blob/015c14b65715b277fbc54706ebe7455b196d2254/Src/Base/AMReX_FabArrayBase.cpp#L837-L884))
-intersects ghost regions with face slabs. AstroTiger already has the exact
+intersects ghost regions with face slabs. OctoII already has the exact
 interface endpoints in its exchange plan, including each fine cell touching
 a coarse face. Marking this use per peer avoids constructing another halo plan.
 A single cell can be a face donor to one peer and a corner donor to another.
@@ -31,11 +31,11 @@ communication. Each `pinN` is an absolute path to a launcher wrapper that
 pins the process to one assigned CPU before executing its arguments.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_HELMHOLTZ=ON \
-  -DASTROTIGER_AMR_LAUNCHER="mpiexec -n 2 --bind-to none $pin2"
-cmake --build build --target amr_species_halos astrotiger compare_patch_fields
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOCTOII_HELMHOLTZ=ON \
+  -DOCTOII_AMR_LAUNCHER="mpiexec -n 2 --bind-to none $pin2"
+cmake --build build --target amr_species_halos octoII compare_patch_fields
 ctest --test-dir build -R '^AmrDistributed[.](HpxOnly|SpeciesHalos)$' --output-on-failure
-python3 benchmark/check_species_hpx.py build/astrotiger \
+python3 benchmark/check_species_hpx.py build/octoII \
   --launcher "mpiexec -n 2 --bind-to none $pin2" --localities 2
 ```
 

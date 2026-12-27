@@ -7,9 +7,9 @@ profile is named after the canonical problem, including its suffix.
 
 ```sh
 for order in m1 m2 m3; do
-    ./build/astrotiger --run.problem=emitting_sphere_${order} --run.mode=opaque
-    ./build/astrotiger --run.problem=su_olson_${order} --grid.cellsPerAxis=480
-    ./build/astrotiger --run.problem=crossing_beams_${order} --grid.cellsPerAxis=64
+    ./build/octoII --run.problem=emitting_sphere_${order} --run.mode=opaque
+    ./build/octoII --run.problem=su_olson_${order} --grid.cellsPerAxis=480
+    ./build/octoII --run.problem=crossing_beams_${order} --grid.cellsPerAxis=64
 done
 ```
 

@@ -24,7 +24,7 @@
 #include "amr_profile.hpp"
 #include "amr_workers.hpp"
 #include "dark_matter.hpp"
-#ifdef ASTROTIGER_HELMHOLTZ
+#ifdef OCTOII_HELMHOLTZ
 #include "helmholtz_state.hpp"
 #endif
 #include "options.hpp"
@@ -447,7 +447,7 @@ WorkerReply dispatch(Job job) {
     case Model::srhdHllc:
         return run<HydroImpl<Hydro::RK, D, SRHDStateHLLC>>(std::move(job));
     case Model::helmholtz:
-#ifdef ASTROTIGER_HELMHOLTZ
+#ifdef OCTOII_HELMHOLTZ
         return run<HydroImpl<Hydro::RK, D, HelmholtzState>>(std::move(job));
 #else
         break;
@@ -590,7 +590,7 @@ template Result advance(HydroImpl<Hydro::RK, 2, SRHDStateHLLC> &,
     double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>, Endpoint *);
 template Result advance(HydroImpl<Hydro::RK, 3, SRHDStateHLLC> &,
     double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>, Endpoint *);
-#ifdef ASTROTIGER_HELMHOLTZ
+#ifdef OCTOII_HELMHOLTZ
 template Result advance(HydroImpl<Hydro::RK, 2, HelmholtzState> &,
     double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>, Endpoint *);
 template Result advance(HydroImpl<Hydro::RK, 3, HelmholtzState> &,

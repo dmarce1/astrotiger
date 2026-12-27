@@ -36,7 +36,7 @@ def main():
         command.extend([f"--hpx:localities={args.localities}", "--hpx:ini=hpx.parcel.mpi.enable=1"])
     if args.synchronized:
         command.append("--synchronized")
-    os.environ.pop("ASTROTIGER_AMR_PROFILE", None)
+    os.environ.pop("OCTOII_AMR_PROFILE", None)
     writer = None
     reference = None
     for i in range(args.repeats):

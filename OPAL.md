@@ -1,9 +1,9 @@
 # OPAL and TOPS stellar opacities
 
-AstroTiger includes the 126 Type 1 GN93hz Rosseland mean tables from
+OctoII includes the 126 Type 1 GN93hz Rosseland mean tables from
 [Iglesias & Rogers (1996), ApJ 464, 943](https://doi.org/10.1086/177381).
 For the same 126 compositions, [LANL TOPS](https://aphysics2.lanl.gov/apps/)
-supplies gray Planck mean absorption from ATOMIC. See
+supplies gray Planck absorption and free-electron counts from ATOMIC. See
 [Colgan et al. (2016), §2.8](https://doi.org/10.3847/0004-637X/817/2/116)
 and [Medin et al. (2016), §4.3](https://doi.org/10.3847/0004-637X/832/2/102).
 [Jiang & Blaes (2020), p. 4](https://iopscience.iop.org/article/10.3847/1538-4357/aba4b7/pdf#page=4)
@@ -16,17 +16,18 @@ conductive opacity, or frequency groups.
 
 ## Choosing an interface
 
-Include [opacities.hpp](include/opacities.hpp). For either mass coefficient in
+Include [opacities.hpp](include/opacities.hpp). For mass coefficients in
 cm²/g, pass density in g/cm³ and temperature in K.
 
 ```cpp
 double const kR = opalRosseland(1.e-3, 1.e6, .70, .02);
 double const kP = topsPlanck(1.e-3, 1.e6, .70, .02);
+double const kS = topsScattering(1.e-3, 1.e6, .70, .02);
 ```
 
 This is table 73 at log T = 6, log R = −3. Its log opacity is 0.585,
 so `kR` is about 3.846 cm²/g. Interpolating TOPS between 0.08 and
-0.09 keV gives `kP` of about 22.11 cm²/g.
+0.09 keV gives `kP` near 22.11 cm²/g and `kS` near 0.337 cm²/g.
 
 For gray transport, pass density in code units and either an EOS temperature
 in K or ideal-gas thermal energy density in code units.
@@ -47,11 +48,56 @@ not change the thermodynamic closure in the implicit exchange solver.
 * `kappa` is the TOPS Planck mass absorption multiplied by the same
   column. The two means have different weightings and `kappa` can exceed
   `chi`.
-* `scattering` uses the existing electron scattering fit capped at `chi`.
-  Neither table supplies a separate gray scattering coefficient.
+* `scattering` uses the electron scattering mass opacity derived from TOPS
+  multiplied by that column and capped at `chi`. The standalone `topsScattering`
+  returns the independent estimate before the cap.
 
 The existing analytical model and prescribed benchmark opacities are
 unchanged. Select OPAL explicitly at the call site.
+
+## Electron scattering
+
+The [scattering generator](src/tops/scattering.py) uses the mean number
+of free electrons per atom, `No. Free`, in the archived raw responses
+([LANL, §5, Table 2](https://digital.library.unt.edu/ark%3A/67531/metadc690872/m1/4/)).
+For element mass fractions `X_i` and atomic weights `A_i`, it computes
+
+```text
+n_e / rho = (No. Free / m_u) sum_i X_i / A_i
+kS = sigma_T (n_e / rho) C(kT, eta)
+```
+
+Here `m_u` is the atomic mass constant and `sigma_T` is the Thomson
+cross section. The inputs use [CIAAW atomic weights](https://ciaaw.org/abridged-atomic-weights.htm)
+and [CODATA constants](https://physics.nist.gov/cuu/Constants/Table/allascii.txt).
+The generator solves the ideal relativistic Fermi gas density equation
+for `eta = (mu_e - m_e c²) / kT`, with the rest energy excluded. It uses
+the free electrons supplied by ionization and omits pair creation.
+
+[Poutanen (2017), arXiv Eqs. (35)–(39) and Table 1](https://arxiv.org/pdf/1606.09466#page=7)
+gives the Rosseland correction `C = 1 / Lambda_app` for Compton scattering.
+The 2–300 keV coefficients include Klein–Nishina effects and electron
+degeneracy together. The reported fit error is below 6.5% for −10 ≤ eta ≤ 7
+in that energy range. For eta below −10 the same expression approaches
+its nondegenerate limit.
+
+Outside the fit, OctoII uses a continuous approximation. The elastic
+Pauli factor `B = d ln(n_e) / d eta` at fixed T is the ratio of the
+momentum integrals of `f(1-f)` and `f` for Fermi occupancy `f`. It follows
+from the initial and final electron factors in
+[Poutanen, Eq. (A1)](https://arxiv.org/pdf/1606.09466#page=10)
+in the no-recoil limit.
+
+* For eta above 7, scale the correction at 7 by `B(T, eta) / B(T, 7)`.
+* Below 2 keV, blend `B(T, eta)` with the 2 keV correction at the same eta,
+  giving the latter weight `kT / (2 keV)`. In the strongly degenerate case
+  the blocking ratio in the first step uses the actual gas temperature.
+
+The published fit error does not cover these extensions. This is a gray
+electron scattering estimate derived from TOPS ionization. It omits
+collective plasma corrections and does not separate scattering exactly
+from OPAL extinction. The corrections are calculated only during table
+generation. The runtime solver uses the same exchange equations as before.
 
 ## Domain and interpolation
 
@@ -63,7 +109,8 @@ Inputs must satisfy 0 ≤ Z ≤ 0.10 and 0 ≤ X ≤ 1 − Z.
 OPAL interpolates log opacity bilinearly in log T and log R, as in
 [AMRVAC’s OPAL implementation](https://amrvac.org/mod__opal__opacity_8t_source.html).
 
-TOPS interpolates log absorption bilinearly in log T and log density.
+TOPS uses the same bilinear weights in log T and log density for the
+logarithms of absorption and scattering.
 The grid has 73 temperatures and 1,729 states per composition. Density
 nodes use the five significant digits printed by TOPS. Between bands, both
 rows must cover the requested density. At a temperature node only that
@@ -78,10 +125,10 @@ row contributes.
 | 0.8–2.625 | 1e−6 to 1e5 | 16 |
 | 2.75–60 | 1e−4 to 1e7 | 12 |
 
-Both means use linear composition interpolation of the logarithm as in
+All three lookups use linear composition interpolation of the logarithm as in
 [Paxton et al. (2011), §4.3, p. 7](https://doi.org/10.1088/0067-0049/192/1/3).
 For two adjacent metallicities, interpolate at fixed X through their last
-shared constant-X track (0.95 or 0.90). Closer to pure hydrogen, AstroTiger
+shared constant-X track (0.95 or 0.90). Closer to pure hydrogen, OctoII
 holds the fractional distance from that track to the helium-free edge fixed
 on each metallicity layer. This keeps both samples inside the composition
 grid, even where the upper layer ends at X = 0.90.
@@ -93,9 +140,9 @@ raises `std::out_of_range` if the affected node contributes. TOPS explicitly
 reported 24 substitutions. The [LANL FAQ, Q10](https://aphysics2.lanl.gov/static/opacdocs/opac-faq.html)
 also discusses repeated values near the limits of a table.
 
-For nonvacuum states, `opalOpacities` requires **both** lookups to succeed.
+For nonvacuum states, `opalOpacities` requires coverage by OPAL and TOPS.
 In particular, TOPS starts at about 5,802 K, above the first OPAL row at
-5,623 K. There is no extrapolation or fallback to the analytical model.
+5,623 K. There is no extrapolation beyond the grids or analytical fallback.
 The wrappers return zero coefficients in vacuum (zero density and, if
 supplied, zero thermal energy). Each standalone lookup retains its own
 domain.
@@ -123,21 +170,24 @@ GN93hz sum to 1.000001 from rounding. Each was divided by that sum and
 multiplied by Z. Elements with zero mass fraction were omitted.
 
 To regenerate the compiled TOPS data from the collected
-`TOPS_GN93_Planck.zip` archive, use Python 3.11 or newer. The archive
-is only needed for regeneration.
+`TOPS_GN93_Planck.zip` archive, use Python 3.11 or newer with NumPy.
+The archive and NumPy are only needed for regeneration.
 
 ```sh
 unzip -p TOPS_GN93_Planck.zip Planck.csv > /tmp/Planck.csv
 python3 src/tops/generate.py /tmp/Planck.csv
+python3 src/tops/scattering.py TOPS_GN93_Planck.zip
 git diff --exit-code -- src/tops
 ```
 
 The [converter](src/tops/generate.py) checks the CSV digest, table
 numbers, mass fractions and grid. It converts keV to kelvin using the
-exact SI ratio of 1.602176634e−16 J/keV to 1.380649e−23 J/K. It stores
+exact SI ratio of 1.602176634e−16 J/keV to 1.380649e−23 J/K. The scattering generator checks the archive digest and
+matches each raw temperature, density, mixture and valid Planck value to
+the CSV. Each TOPS quantity uses
 217,830 valid values and 24 missing markers as 32-bit integers in packed
-temperature rows (871,416 bytes before grid metadata). Rounding the log
-absorption to 1e−8 changes a valid node by at most 1.16e−8 in relative
+temperature rows (871,416 bytes per quantity before shared grid metadata).
+Rounding the log opacity to 1e−8 changes a valid node by at most 1.16e−8 in relative
 terms. This bound covers storage only. Interpolation and the physical
 model introduce separate uncertainties.
 

@@ -1,5 +1,5 @@
 // Microphysics Strang integrators need only the (rho,T) and (rho,e)
-// entries. Use the same embedded Timmes table as the rest of AstroTiger.
+// entries. Use the same embedded Timmes table as the rest of OctoII.
 #pragma once
 
 #include <stdexcept>

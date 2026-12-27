@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run in a fresh study directory with a pinned AstroTiger source tree in $1.
+# Run in a fresh study directory with a pinned OctoII source tree in $1.
 set -euo pipefail
 root=$1
 source_file="$root/src/amr_mhd.cpp"

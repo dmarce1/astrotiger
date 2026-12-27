@@ -39,7 +39,7 @@ Result evolveGravity(Mesh &mesh, double time, double end, int maxCycles, TimeSte
 template <typename Mesh>
 bool adaptGravity(Mesh &mesh, double threshold, double length,
     std::span<dark_matter::Particle const> particles, Endpoint &before, auto const &refresh) {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     if (before.device && !resident && !mesh.speciesCount())
         return astro_cuda::hydro::EulerCycle::adaptOwners(mesh, threshold, length, particles,
             before, refresh);

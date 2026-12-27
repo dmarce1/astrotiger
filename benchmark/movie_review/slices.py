@@ -1,4 +1,4 @@
-"""Render AstroTiger movie planes one frame at a time (NumPy, Pillow, Matplotlib, FFmpeg)."""
+"""Render OctoII movie planes one frame at a time (NumPy, Pillow, Matplotlib, FFmpeg)."""
 
 import argparse
 from functools import lru_cache
@@ -45,7 +45,7 @@ def noh(t, rho, corner):
     peak, rmax, title = ((16, 1, "Noh shock at two reflecting walls") if corner else
                          (64, .5, "Spherical Noh implosion"))
     size = 496
-    detail = f"AstroTiger   /   {n} × {n}" + ("" if corner else f" × {n}   ·   z = {0.5+0.5/n:.3f}")
+    detail = f"OctoII   /   {n} × {n}" + ("" if corner else f" × {n}   ·   z = {0.5+0.5/n:.3f}")
     image, draw = canvas(title, detail, t)
     x, y = 75, 150
     label(draw, x, 119, "Gas density", 21, bold=True)
@@ -150,7 +150,7 @@ def bar(image, x, y, width, palette, ticks):
 
 
 def pressure(t, planes, title, low, high):
-    image, draw = canvas(title, "AstroTiger   /   80 × 80 × 80", t)
+    image, draw = canvas(title, "OctoII   /   80 × 80 × 80", t)
     label(draw, 48, 122, "Gas pressure   ·   logarithmic scale", 21, bold=True)
     label(draw, 1230, 122, "Three cuts through the same cube", 19, MUTED, "rm")
     log_low, log_high = np.log(low), np.log(high)
@@ -207,7 +207,7 @@ def quartet(folder, name, shape):
 def radiation(t, data, name, maximum):
     title, shape, _, nz = RADIATION[name]
     ny, nx = shape
-    image, draw = canvas(title, f"AstroTiger   /   {nx} × {ny} × {nz}", t)
+    image, draw = canvas(title, f"OctoII   /   {nx} × {ny} × {nz}", t)
     power = 5 if name == "point_source_3d" else 2
     scale = "fifth root" if power == 5 else "square root"
     for k, a in enumerate(data):

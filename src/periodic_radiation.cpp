@@ -18,7 +18,7 @@
 #include "amr_ratio.hpp"
 #include "amr_regrid.hpp"
 #include "constants.hpp"
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "cuda_backend.hpp"
 #endif
 #include "cuda_radiation.hpp"
@@ -347,7 +347,7 @@ namespace {
         int const mirror = h == 1 ? 0 : n % 2;
         constexpr bool m1 = std::is_same_v<State, M1>;
         double const cdt = (m1 ? dt : getCodeConstants().c * dt) / ratio;
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         constexpr int rank = m1 ? 1 : std::is_same_v<State, M2> ? 2 : 3;
         astro_cuda::RadiationGrid const grid{{h, h, h}, mirror, true};
         if constexpr (!std::is_same_v<State, M4>) {
@@ -370,7 +370,7 @@ namespace {
                 octantM1(u, next, h, mirror, dt / (dx * ratio), 1 / (1 + chi * dt / ratio),
                     chi * dx);
             } else {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
                 if (offload && workspace.step(rank, grid, u.data(), next.data(), cdt / dx,
                         1 / (1 + chi * cdt), astro_cuda::angularRule(rank))) {
                     u.swap(next);

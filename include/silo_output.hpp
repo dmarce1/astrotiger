@@ -52,6 +52,9 @@ inline constexpr std::array kDeuteriumIonNames{"equilibrium_d_minus_fraction",
     "equilibrium_hd_plus_fraction", "equilibrium_d2_plus_fraction", "equilibrium_h2d_plus_fraction",
     "equilibrium_hd2_plus_fraction", "equilibrium_d3_plus_fraction"};
 
+inline constexpr char kHeHPlusFractionName[] = "equilibrium_heh_plus_fraction";
+inline constexpr char kHeDPlusFractionName[] = "equilibrium_hed_plus_fraction";
+
 inline bool hasMolecularWeight(std::size_t speciesCount) {
     auto const& hydro = getOptions().hydro;
     return hydro.sahaH2 || (speciesCount && !hydro.composition.empty() &&
@@ -75,9 +78,10 @@ inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
             auto const size = values.size();
             auto const ionStart = size * (hydro.sahaDeuterium ? 3 : 1);
             auto const dStart = ionStart + (hydro.sahaHydrogenIons ? 3 * size : 0);
+            auto const heStart = dStart + (hydro.sahaDeuteriumIons ? kDeuteriumIonNames.size() * size : 0);
             if (hydro.sahaH2)
                 fractions = std::make_unique_for_overwrite<double[]>(
-                    dStart + (hydro.sahaDeuteriumIons ? kDeuteriumIonNames.size() * size : 0));
+                    heStart + (hydro.sahaHeliumHydrides ? 2 * size : 0));
             for (std::size_t i = 0; i < values.size(); ++i) {
                 auto const gas = fields.equilibriumGas(species, i);
                 values[i] = gas.molecularWeight;
@@ -91,6 +95,10 @@ inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
                     fractions[ionStart + i] = gas.hMinusFraction;
                     fractions[ionStart + size + i] = gas.h2PlusFraction;
                     fractions[ionStart + 2 * size + i] = gas.h3PlusFraction;
+                }
+                if (hydro.sahaHeliumHydrides) {
+                    fractions[heStart + i] = gas.hehPlusFraction;
+                    fractions[heStart + size + i] = gas.hedPlusFraction;
                 }
                 if (hydro.sahaDeuteriumIons) {
                     auto const ions = std::array{gas.dMinusFraction, gas.hdPlusFraction,
@@ -115,6 +123,10 @@ inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
             if (hydro.sahaDeuteriumIons)
                 for (std::size_t j = 0; j < kDeuteriumIonNames.size(); ++j)
                     write(kDeuteriumIonNames[j], fractions.get() + dStart + j * size);
+            if (hydro.sahaHeliumHydrides) {
+                write(kHeHPlusFractionName, fractions.get() + heStart);
+                write(kHeDPlusFractionName, fractions.get() + heStart + size);
+            }
             return;
         }
     }
@@ -208,7 +220,7 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
     }
     pending.owned = true;
     std::unique_ptr<DBfile, decltype(&DBClose)> file(
-        DBCreate(pending.path.c_str(), DB_CLOBBER, DB_LOCAL, "AstroTiger", DB_HDF5), DBClose);
+        DBCreate(pending.path.c_str(), DB_CLOBBER, DB_LOCAL, "OctoII", DB_HDF5), DBClose);
     std::unique_ptr<DBoptlist, decltype(&DBFreeOptlist)> options(DBMakeOptlist(3), DBFreeOptlist);
     // Silo's column-major convention puts the last physical axis at unit stride.
     int order = DB_COLMAJOR;

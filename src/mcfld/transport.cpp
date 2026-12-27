@@ -3,7 +3,7 @@
 #include <stdexcept>
 #include <utility>
 
-#ifdef ASTROTIGER_MCFLD_CUDA
+#ifdef OCTOII_MCFLD_CUDA
 #include "mcfld/cuda_transport.hpp"
 #endif
 #include "distribution.hpp"
@@ -186,7 +186,12 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
         diagnostics.interfaceAnalogTailEncounters += tally.interfaceAnalogTailEncounters;
         diagnostics.interfaceAnalogTailConversions += tally.interfaceAnalogTailConversions;
     };
-#ifdef ASTROTIGER_MCFLD_CUDA
+    if (config_.distribution) {
+        commit(config_.distribution->stream(
+            grid, config_, packets, dt, fleck, frameVelocity_, diagnostics));
+        return;
+    }
+#ifdef OCTOII_MCFLD_CUDA
     if (config_.cuda) {
         try {
             commit(transportCuda(grid, config_, packets, fleck, frameVelocity_, dt));
@@ -196,12 +201,7 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
         return;
     }
 #endif
-    if (config_.distribution) {
-        commit(config_.distribution->stream(
-            grid, config_, packets, dt, fleck, frameVelocity_, diagnostics));
-    } else {
-        commit(tracePackets(grid, config_, faces_, packets, dt, fleck, frameVelocity_, grid.size()));
-    }
+    commit(tracePackets(grid, config_, faces_, packets, dt, fleck, frameVelocity_, grid.size()));
 }
 
 PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces const& faces,

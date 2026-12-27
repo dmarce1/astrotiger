@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "amr_parallel.hpp"
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "cuda_slab_gas.hpp"
 #endif
 #include "dark_matter_detail.hpp"
@@ -33,7 +33,7 @@ class FieldWork {
     std::vector<double> defect_, previous_, source_;
     std::vector<Vector> positions_;
     int first_ = 0, planes_ = 0;
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     std::unique_ptr<astro_cuda::SlabFieldWork> device_;
 #endif
 
@@ -45,7 +45,7 @@ public:
         } else {
             planes_ = n;
         }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if constexpr (requires { field.device(); }) {
             // The slab kernel keeps its own previous potential. Only
             // the particle midpoint queries may need a host copy.
@@ -91,7 +91,7 @@ public:
             }
         }();
         double const scale = (n / length) * (n / length) / (4 * std::numbers::pi * constant);
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if constexpr (requires { field.device(); }) {
             if (field.device()) {
                 if (planes_) {
@@ -128,7 +128,7 @@ public:
 
     std::span<double const> previousSlab() const { return previous_; }
     double const *deviceResidualWork() const {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (device_) return device_->data();
 #endif
         return nullptr;

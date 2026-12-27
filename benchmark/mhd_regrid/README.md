@@ -3,7 +3,7 @@
 AMReX [checks whether grids have changed](https://github.com/AMReX-Codes/amrex/blob/development/Src/Amr/AMReX_Amr.cpp#L2573-L2602)
 before rebuilding data structures when efficient regridding is enabled.
 The [AMReX overview](https://arxiv.org/abs/2009.12009) describes this
-block-structured hierarchy. AstroTiger already compares the full layout
+block-structured hierarchy. OctoII already compares the full layout
 in `MHD::regrid`. The change defers the old-mesh diagnostic until that
 comparison says there will be a change. The callback runs before WENO
 reconstruction or transfer. Repeated requests for the existing layout

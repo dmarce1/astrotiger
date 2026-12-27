@@ -115,7 +115,7 @@ TEST_F(WenoUniform, ModalRestartRebuildsFromAveragesBeforeCfl) {
     globalOptions.hydro.reconstruction = "modal";
     original.initialize(init);
     std::filesystem::path const file = std::filesystem::path(testing::TempDir()) /
-        ("astrotiger_weno_" + std::to_string(getpid()) + ".h5");
+        ("octoII_weno_" + std::to_string(getpid()) + ".h5");
     original.writeCheckpoint(file, 7, .125);
     globalOptions.hydro.reconstruction = "weno";
     reference.initialize(init);

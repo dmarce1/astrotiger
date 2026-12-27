@@ -3,8 +3,8 @@
 #include <cmath>
 #include <cstddef>
 #include <span>
+#include <sstream>
 #include <stdexcept>
-#include <string>
 #include <utility>
 #include <vector>
 
@@ -80,6 +80,10 @@ double Structure::pressure(double rho) const {
 namespace {
     using Pair = std::array<double, 2>;
 
+    bool commonPolytrope(Parameters const& p) {
+        return p.contact > 0 && !p.star[0].coreIndex && !p.star[1].coreIndex;
+    }
+
     bool symmetric(Parameters const& p) {
         auto const &a = p.star[0], &b = p.star[1];
         return !p.binary ||
@@ -114,8 +118,8 @@ namespace {
         if (p.contact) {
             if (p.star[0].index != p.star[1].index)
                 throw std::invalid_argument("Shared SCF envelope requires a common index");
-            if (!symmetric(p) && !(p.star[1].coreIndex > p.star[1].index))
-                throw std::invalid_argument("Asymmetric contact requires an adjustable secondary "
+            if (!symmetric(p) && !commonPolytrope(p) && !(p.star[1].coreIndex > p.star[1].index))
+                throw std::invalid_argument("Asymmetric composite contact requires a secondary "
                                             "core with coreIndex > index");
         } else {
             for (auto const& s : p.star)
@@ -173,6 +177,7 @@ namespace {
         bool mirror;
         int end, count;
         Pair target, center{};
+        double trialRatio = 1;
         Model model;
         gravity::Solver gravity;
         std::vector<double> line;
@@ -357,7 +362,18 @@ namespace {
                     throw std::runtime_error("Invalid SCF density normalization");
             }
             double mismatch = 0;
-            if (p.contact && !mirror) {
+            if (!mirror && commonPolytrope(p)) {
+                // Project the intermediate Poisson sources onto the target masses
+                // to suppress runaway transfer. One A cancels from the physical
+                // mass ratio. Only a globally normalized proposal may converge.
+                trialRatio = normal[1] / normal[0];
+                mismatch = std::abs(trialRatio / p.massRatio - 1);
+                if (mismatch <= p.tolerance) {
+                    scale[0] = scale[1] = mass / (volume * (normal[0] + normal[1]));
+                    if (!positive(scale[0]))
+                        throw std::runtime_error("Invalid SCF common density normalization");
+                }
+            } else if (p.contact && !mirror) {
                 // The secondary core boundary is free. Move it inward if the
                 // primary envelope amplitude would give too much secondary mass.
                 double const ratio = scale[0] / scale[1];
@@ -512,8 +528,13 @@ Model solve(int width, double length, double totalMass, Parameters const& parame
         if (solution.step())
             return std::move(model);
     }
-    throw std::runtime_error(
-        "SCF did not converge, final defect = " + std::to_string(model.defect));
+    std::ostringstream message;
+    message.precision(12);
+    message << "SCF did not converge, final defect = " << model.defect;
+    if (!solution.mirror && commonPolytrope(parameters))
+        message << ", requested mass ratio = " << parameters.massRatio << ", common EOS predicts "
+                << solution.trialRatio;
+    throw std::runtime_error(message.str());
 }
 
 }    // namespace scf

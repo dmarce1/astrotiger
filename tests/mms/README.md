@@ -1,6 +1,6 @@
 # Composable manufactured solutions
 
-`mms_physics` checks AstroTiger physics kernels separately and in combination
+`mms_physics` checks OctoII physics kernels separately and in combination
 using a common second-order, periodic, cell-centered test integrator. For
 orders 1 through 4 on the production spatial solvers see
 [the 3D DG study](dg.md). The original `mms_convergence` driver also
@@ -19,7 +19,7 @@ mesh study. No external launcher is required.
 git submodule update --init --recursive -- hpxfft
 ./hpxfft/hpx/prepare-codelets.sh
 cmake -S . -B build-mms -DCMAKE_BUILD_TYPE=Release -DHPX_DIR="$HPX_DIR" \
-  -DASTROTIGER_BUILD_PHYSICS_MMS=ON -DASTROTIGER_NUCLEAR_NETWORK=aprox13
+  -DOCTOII_BUILD_PHYSICS_MMS=ON -DOCTOII_NUCLEAR_NETWORK=aprox13
 cmake --build build-mms --target mms_physics
 driver=build-mms/tests/mms/mms_physics
 "$driver" --physics=single --check

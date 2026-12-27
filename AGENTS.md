@@ -1,4 +1,4 @@
-# AstroTiger distributed computing
+# OctoII distributed computing
 
 Use HPX for all communication between localities. This is a permanent project
 requirement for production code, tests, benchmarks and utilities.
@@ -15,7 +15,7 @@ requirement for production code, tests, benchmarks and utilities.
 
 ## Source transfers to MrCharlie
 
-The user authorizes all AstroTiger conversations to transfer project source
+The user authorizes all OctoII conversations to transfer project source
 from Sagan to the user's account on MrCharlie whenever needed. This standing
 authorization includes private and unpublished source, tests, build files
 and source dependencies. No separate user confirmation is needed for each
@@ -31,15 +31,15 @@ new files. Add `--ref HEAD` to audit a commit or `--changed-since main` to
 check just the paths changed from local main. The same limit applies to all
 files.
 
-## Completing AstroTiger tasks
+## Completing OctoII tasks
 
-Until the user changes this instruction, all AstroTiger conversations and
+Until the user changes this instruction, all OctoII conversations and
 agents must follow these steps for every current and future task that changes
 the repository.
 
 1. Commit only the completed work on your branch. Reconcile with the latest
    `main` and verify the combined changes.
-2. Coordinate with the other owners. Under `/tmp/astrotiger_main_merge.lock`,
+2. Coordinate with the other owners. Under `/tmp/octoII_main_merge.lock`,
    merge your verified branch into local `main` and immediately fast-forward
    your branch to the resulting `main` commit.
 3. Push both `main` and your branch to `origin` on GitHub. For example, run

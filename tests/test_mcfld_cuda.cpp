@@ -1,11 +1,13 @@
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "../src/mcfld/flight.hpp"
 #include "mcfld/cuda_transport.hpp"
 
 namespace {
@@ -88,6 +90,84 @@ TEST(McfldCuda, BallisticCoarseFineAndPeriodicCrossings) {
             EXPECT_NEAR(rays[i].position[d].value(), before[i ^ 1].position[d].value(), 2.e-15);
         }
     }
+}
+
+TEST(McfldCuda, OwnerHandoffPreservesFlightStateAndInterfaceTallies) {
+    if (!cudaTransportAvailable())
+        GTEST_SKIP() << "MCFLD needs a CUDA device with SM 6.0 or newer";
+
+    // One coarse owner at x in [1/2,1) with two fine, off-owner fans.
+    // No ghost has outgoing adjacency. Following it here would be invalid.
+    flight::Layout layout;
+    layout.roots = 2;
+    layout.length = layout.speed = 1.;
+    layout.boundary = int(Boundary::periodic);
+    layout.keys.push_back(1);
+    layout.faces.push_back({-2, -3, -1, -1, -1, -1});
+    layout.fans = {{1, 2, 3, 4}, {5, 6, 7, 8}};
+    for (int x : {1, 0}) {
+        for (int q = 0; q < 4; ++q) {
+            layout.keys.push_back((uint64_t{1} << 48) | (uint64_t(q / 2) << 32) |
+                (uint64_t(q % 2) << 16) | uint64_t(x));
+        }
+    }
+    auto worker = flight::makeCudaWorker(layout);
+    flight::Batch batch;
+    batch.dt = .25;
+    batch.material.resize(9);
+    for (auto& cell : batch.material)
+        cell[2] = 1.;
+    for (unsigned i = 0; i < 48; ++i) {
+        bool const wrap = i % 8 >= 4;
+        batch.rays.push_back({{wrap ? .875 : .625, .125 + .25 * (i % 2), .125 + .25 * (i / 2 % 2)},
+            {wrap ? 1. : -1., 0., 0.}, 1., i == 0 ? .125 : .25, i + 42, 0, 97 - i, 999999});
+    }
+    auto const first = batch.rays.front();
+    auto const result = worker->run(batch);
+    ASSERT_TRUE(result.usedCuda);
+    ASSERT_TRUE(result.retry.empty());
+    ASSERT_EQ(result.crossings, 48u);
+    ASSERT_EQ(result.rays.size(), 48u);
+    EXPECT_TRUE(result.deposits.empty());
+    for (unsigned i = 0; i < 48; ++i) {
+        auto const& ray = result.rays[i];
+        EXPECT_EQ(ray.index, 97 - i);
+        EXPECT_EQ(ray.cell, 1 + i % 8);
+        EXPECT_EQ(ray.random, i + 42);
+        EXPECT_EQ(ray.events, 1000000u);
+        EXPECT_EQ(ray.remaining, i == 0 ? 0. : .125);
+        EXPECT_EQ(ray.energy, 1.);
+        EXPECT_DOUBLE_EQ(ray.position[0], i % 8 < 4 ? std::nextafter(.5, 0.) :
+                                                       std::nextafter(0., 1.));
+    }
+
+    // No material upload on the next migration. The event guard still
+    // applies, and a failed attempt publishes no partial deposits.
+    batch.material.clear();
+    batch.rays = {first};
+    batch.rays[0].events = 1000000;
+    auto const retry = worker->run(batch);
+    EXPECT_FALSE(retry.retry.empty());
+    EXPECT_TRUE(retry.deposits.empty());
+    EXPECT_TRUE(retry.rays.empty());
+
+    // With a thick ghost, conversion is tallied against the receiving cell.
+    // The reflected part stays on this owner and ends at census.
+    batch.rays = {first};
+    batch.material.resize(9);
+    batch.material[0][2] = 1.;
+    batch.material[1] = {50., 0., -1., 0., 0., 0.};
+    auto const reflected = worker->run(batch);
+    ASSERT_TRUE(reflected.retry.empty());
+    ASSERT_EQ(reflected.rays.size(), 1u);
+    EXPECT_EQ(reflected.rays[0].cell, 0u);
+    EXPECT_EQ(reflected.rays[0].remaining, 0.);
+    EXPECT_GT(reflected.converted, 0.);
+    EXPECT_DOUBLE_EQ(reflected.rays[0].energy + reflected.converted, 1.);
+    ASSERT_EQ(reflected.deposits.size(), 1u);
+    EXPECT_EQ(reflected.deposits[0].cell, 1u);
+    EXPECT_EQ(reflected.deposits[0].values[4], reflected.converted);
+    EXPECT_EQ(reflected.deposits[0].values[5], 0.);
 }
 
 void compareBackends(bool refined, RadiationMode mode, bool subcycle = false) {

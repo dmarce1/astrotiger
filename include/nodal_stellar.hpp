@@ -116,12 +116,12 @@ struct Evolution {
     std::vector<Patch> patches;
     Values predicted;
     Stats stats;
-#ifdef ASTROTIGER_STELLAR_LIMITER_AUDIT
+#ifdef OCTOII_STELLAR_LIMITER_AUDIT
     // Diagnostic builds only. Receive the same internal face and signed
     // correction in both kernels, before the independent positivity check.
     std::function<double(Patch const &, int, int, int, int, double, double)> densityAudit;
 #endif
-#ifdef ASTROTIGER_NODAL_TIMING
+#ifdef OCTOII_NODAL_TIMING
     // Count the work of rejected steps too. The physical statistics roll back.
     std::chrono::steady_clock::duration fieldTime{};
     std::size_t fieldSolves = 0;
@@ -572,7 +572,7 @@ struct Evolution {
         settleRemainders(s, out, sum);
         STELLAR_REGION(fv_capacity);
         {
-#ifdef ASTROTIGER_SURFACE_TIMING
+#ifdef OCTOII_SURFACE_TIMING
             stellar_profile::SurfaceTimer capacityTimer;
 #endif
             for (auto &q : surface)
@@ -589,17 +589,17 @@ struct Evolution {
             for (int a = 0; a < 3; ++a)
                 sum.missing[a] += sum.dg[a];
             STELLAR_REGION(fv_transport);
-#ifdef ASTROTIGER_SURFACE_TIMING
+#ifdef OCTOII_SURFACE_TIMING
             stellar_profile::SurfaceTimer transportTimer;
 #endif
             transportMass(s, out, sum);
         }
-#ifdef ASTROTIGER_NODAL_TIMING
+#ifdef OCTOII_NODAL_TIMING
         auto const fieldStart = std::chrono::steady_clock::now();
 #endif
         STELLAR_REGION(deposit);
         m.field(out);
-#ifdef ASTROTIGER_NODAL_TIMING
+#ifdef OCTOII_NODAL_TIMING
         fieldTime += std::chrono::steady_clock::now() - fieldStart;
         ++fieldSolves;
 #endif

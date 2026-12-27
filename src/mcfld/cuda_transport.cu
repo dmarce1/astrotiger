@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -78,7 +79,6 @@ namespace cuda_detail {
         struct History {
             Ray ray;
             MaterialTransfer local;
-            unsigned events;
         };
 
         __device__ double dot3(double const* a, double const* b) {
@@ -314,9 +314,10 @@ namespace cuda_detail {
             if (ray.remaining == 0. || ray.energy == 0.) {
                 return 0;
             }
-            if (++history.events > eventLimit) {
+            if (ray.events >= eventLimit) {
                 return 1;
             }
+            ++ray.events;
             auto const& geometry = mesh.geometry;
             double const c = geometry.lightSpeed;
             int const cell = ray.cell;
@@ -445,7 +446,7 @@ namespace cuda_detail {
                     if (!assigned) {
                         ticket = start + __popc(free & lower);
                         if (ticket < count) {
-                            history = History{rays[ticket], {}, 0};
+                            history = History{rays[ticket], {}};
                             assigned = true;
                         }
                     }
@@ -462,8 +463,12 @@ namespace cuda_detail {
                             control->packet = ticket;
                             control->cell = ray.cell;
                         }
-                    } else if (ray.remaining == 0. || ray.energy == 0.) {
-                        history.local.flush(tallies[ray.cell]);
+                    } else if (ray.remaining == 0. || ray.energy == 0. ||
+                        ray.cell >= mesh.geometry.owned) {
+                        // The old cell was flushed before crossing. A ghost
+                        // has geometry and opacity but no outgoing faces.
+                        if (ray.cell < mesh.geometry.owned)
+                            history.local.flush(tallies[ray.cell]);
                         rays[ticket] = ray;
                         assigned = false;
                     }
@@ -481,10 +486,20 @@ namespace cuda_detail {
 
     }    // namespace
 
-    Summary transport(Geometry geometry, std::vector<Ray>& rays, std::vector<Material> const& cells,
-        std::vector<Slopes> const& slopes, std::vector<DeviceLeaf> const& leaves,
-        std::vector<int> const& fine, std::vector<Tally>& tallies) {
-        using astro_cuda::Buffer;
+    struct Patch {
+        Geometry geometry;
+        astro_cuda::Buffer<Material> material;
+        astro_cuda::Buffer<Slopes> gradient;
+        astro_cuda::Buffer<DeviceLeaf> topology;
+        astro_cuda::Buffer<int> neighbors;
+        std::size_t cells = 0;
+        int device = 0, capacity = 0;
+    };
+
+    constexpr int threads = 128;
+
+    std::shared_ptr<Patch> makePatch(Geometry geometry, std::vector<DeviceLeaf> const& leaves,
+        std::vector<int> const& fine) {
         using astro_cuda::check;
         int device = 0;
         cudaDeviceProp properties{};
@@ -493,7 +508,6 @@ namespace cuda_detail {
         if (properties.major < 6) {
             throw std::runtime_error("MCFLD requires CUDA compute capability >= 6.0");
         }
-        constexpr int threads = 128;
         int resident = 0;
         check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
                   &resident, transportHistories, threads, 0),
@@ -502,29 +516,48 @@ namespace cuda_detail {
         if (capacity <= 0) {
             throw std::runtime_error("MCFLD packet kernel cannot reside on this GPU");
         }
-        int const blocks = static_cast<int>(
-            std::min<std::size_t>(capacity, (rays.size() + threads - 1) / threads));
+        auto patch = std::make_shared<Patch>();
+        patch->geometry = geometry;
+        patch->device = device;
+        patch->capacity = capacity;
+        patch->topology.upload(leaves.data(), leaves.size());
+        patch->neighbors.upload(fine.data(), fine.size());
+        return patch;
+    }
 
-        // One tally per leaf regardless of launch size. Temporary buffers are
-        // owned by this replay so a suspended HPX task cannot pin a second copy.
-        Buffer<Material> material;
-        Buffer<Slopes> gradient;
-        Buffer<DeviceLeaf> topology;
-        Buffer<int> neighbors;
+    Summary transport(Patch& patch, double dt, std::vector<Ray>& rays,
+        std::vector<Material> const& cells, std::vector<Slopes> const& slopes,
+        std::vector<Tally>& tallies) {
+        using astro_cuda::Buffer;
+        using astro_cuda::check;
+        int device = 0;
+        check(cudaGetDevice(&device), "MCFLD query transport device");
+        if (device != patch.device)
+            throw std::runtime_error("MCFLD transport device changed within a locality");
+        if (!cells.empty()) {
+            patch.material.upload(cells.data(), cells.size());
+            patch.gradient.upload(slopes.data(), slopes.size());
+            patch.cells = cells.size();
+        }
+        if (patch.cells != tallies.size() || !patch.cells || rays.empty())
+            throw std::logic_error("Missing MCFLD CUDA packet batch or material");
+        auto geometry = patch.geometry;
+        geometry.dt = dt;
+        int const blocks = static_cast<int>(
+            std::min<std::size_t>(patch.capacity, (rays.size() + threads - 1) / threads));
+
+        // Keep temporary storage proportional to this batch, even when a
+        // later migration round contains only a few histories.
         Buffer<Ray> photons;
         Buffer<Tally> exchange(tallies.size());
         Buffer<Control> status(1);
-        material.upload(cells.data(), cells.size());
-        gradient.upload(slopes.data(), slopes.size());
-        topology.upload(leaves.data(), leaves.size());
-        neighbors.upload(fine.data(), fine.size());
         photons.upload(rays.data(), rays.size());
         check(
             cudaMemset(exchange.data(), 0, tallies.size() * sizeof(Tally)), "MCFLD clear tallies");
         check(cudaMemset(status.data(), 0, sizeof(Control)), "MCFLD clear packet queue");
-        MeshView const mesh{geometry, topology.data(), neighbors.data()};
-        transportHistories<<<blocks, threads>>>(photons.data(), rays.size(), material.data(),
-            gradient.data(), mesh, exchange.data(), status.data());
+        MeshView const mesh{geometry, patch.topology.data(), patch.neighbors.data()};
+        transportHistories<<<blocks, threads>>>(photons.data(), rays.size(), patch.material.data(),
+            patch.gradient.data(), mesh, exchange.data(), status.data());
         check(cudaGetLastError(), "MCFLD launch photon transport");
         Control result{};
         status.download(&result, 1);

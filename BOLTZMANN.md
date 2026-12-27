@@ -69,7 +69,7 @@ dark matter problem. For example, the following command
 starts 32³ particles at redshift 49 in a 100 Mpc periodic cube.
 
 ```sh
-./build/astrotiger --run.problem=dark_matter --run.mode=2lpt \
+./build/octoII --run.problem=dark_matter --run.mode=2lpt \
   --grid.scale.initial=0.02 --grid.boxLength=100 --initial.particleCount=32768 \
   --grid.cellsPerAxis=32 --lpt.seed=42 --run.finalTime=4 --checkpoint.interval=1
 ```
@@ -163,10 +163,10 @@ A fresh distributed run with output disabled needs no particle I/O buffer.
 
 ## Distributed generation with hpxfft
 
-Configure with `ASTROTIGER_DISTRIBUTED_2LPT=ON` for multi-locality starts.
+Configure with `OCTOII_DISTRIBUTED_2LPT=ON` for multi-locality starts.
 The default build still uses local FFTW3. The distributed build uses the
 [pinned HPX 2 FFTW3 submodule](hpxfft) for both local and distributed
-transforms. It shares a single build with `ASTROTIGER_BUILD_PHYSICS_MMS`.
+transforms. It shares a single build with `OCTOII_BUILD_PHYSICS_MMS`.
 Use double precision and HPX 2 with networking enabled, the MPI parcelport
 enabled, the TCP parcelport disabled and allocator caching disabled
 (`HPX_ALLOCATOR_SUPPORT_WITH_CACHING=OFF`). The pin checks that HPX 2.0.0
@@ -176,9 +176,9 @@ includes the scheduler shutdown fix (HPX #7864).
 git submodule update --init --recursive -- hpxfft
 ./hpxfft/hpx/prepare-codelets.sh
 cmake -S . -B build-lpt -DCMAKE_BUILD_TYPE=Release -DHPX_DIR="$HPX_DIR" \
-  -DASTROTIGER_DISTRIBUTED_2LPT=ON -DASTROTIGER_AMR_LAUNCHER="mpiexec -n 2"
-cmake --build build-lpt --target astrotiger lpt_tests lpt_distributed_tests
-mpiexec -n 2 ./build-lpt/astrotiger --hpx:localities=2 --hpx:threads=1 \
+  -DOCTOII_DISTRIBUTED_2LPT=ON -DOCTOII_AMR_LAUNCHER="mpiexec -n 2"
+cmake --build build-lpt --target octoII lpt_tests lpt_distributed_tests
+mpiexec -n 2 ./build-lpt/octoII --hpx:localities=2 --hpx:threads=1 \
   --hpx:ini=hpx.parcel.mpi.enable=1 --run.problem=dark_matter --run.mode=2lpt \
   --initial.particleCount=32768 --grid.boxLength=100 --run.finalTime=4
 ctest --test-dir build-lpt -R '^LptDistributed[.]' --output-on-failure
@@ -230,7 +230,7 @@ and the signed CAMB 1.6.5 reference values from CosmicTiger's
 the default hierarchy (ℓ = 64, relative tolerance 10⁻⁶) to ℓ = 128 at
 10⁻⁸ for six wavenumbers between 10⁻⁶ and 10 Mpc⁻¹.
 
-With FFTW3, build `lpt_tests` and `astrotiger` as well. Run
+With FFTW3, build `lpt_tests` and `octoII` as well. Run
 `ctest --test-dir build -R '^(Lpt[.]|Problems[.]DarkMatter2Lpt)' --output-on-failure`.
 The kernel tests compare both positions and momenta with analytic plane
 waves. The driver test generates nonzero EB perturbations and compares

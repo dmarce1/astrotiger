@@ -4,7 +4,7 @@ The `nodal_star_multigrid_simd` target and its scalar control
 `nodal_star_multigrid` run the [3D stellar benchmark](nodal_star_3d.cpp).
 Both use the same discrete gravity operator in initialization, equilibrium
 recovery and every forward Euler stage of SSPRK(10,4). Building that source directly
-without `ASTROTIGER_NODAL_MULTIGRID` retains the FFT convolution as a control.
+without `OCTOII_NODAL_MULTIGRID` retains the FFT convolution as a control.
 The main hydro driver and the periodic SIMD and ADER paths are unchanged.
 
 ## Map between the two grids
@@ -61,7 +61,7 @@ excluded from fixed symmetric mode.
 The [SIMD fine-grid smoother](nodal_gravity_smoother.md) retains this
 order by packing independent cells of each color. The scalar and SIMD
 hydro targets both use it by default when available. The benchmark
-environment variable `ASTROTIGER_GRAVITY_SMOOTHER` accepts `scalar` and
+environment variable `OCTOII_GRAVITY_SMOOTHER` accepts `scalar` and
 `simd` independently of the hydro choice.
 
 ## Balance and work
@@ -140,7 +140,7 @@ FV and packed DG traces use the same oriented
 [face solver](../include/nodal_surface_flux.hpp). Both paths use the
 live shock decision for internal reference subtraction.
 
-Use `run.simdSurface = false` or set `ASTROTIGER_SURFACE=scalar` in the
+Use `run.simdSurface = false` or set `OCTOII_SURFACE=scalar` in the
 benchmark to retain SIMD interior DG with the previous scalar surface.
 See the [paired surface timings](nodal_gravity_surface.md) for this
 comparison and the coverage of the vectorized kernels.
@@ -157,7 +157,7 @@ in each element. Heat redistribution keeps the scalar order of requests.
 Build the Release targets with FFTW3 and James enabled.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_JAMES=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOCTOII_JAMES=ON
 cmake --build build --target gravity_tests nodal_tests nodal_star_checks nodal_star_simd_checks
 cmake --build build --target nodal_star_multigrid nodal_star_multigrid_simd
 ctest --test-dir build -R '^(Gravity|NodalGravity|NodalHydro)\.' --output-on-failure
@@ -268,7 +268,7 @@ To repeat on Linux, select an available CPU and leave its SMT sibling idle.
 After building the two Release targets, run
 
 ```sh
-ASTROTIGER_SURFACE=scalar ASTROTIGER_GRAVITY_SMOOTHER=scalar OMP_NUM_THREADS=1 \
+OCTOII_SURFACE=scalar OCTOII_GRAVITY_SMOOTHER=scalar OMP_NUM_THREADS=1 \
     taskset -c 11 python3 benchmark/nodal_gravity_timing.py \
     build/nodal_star_multigrid build/nodal_star_multigrid_simd \
     timings.csv --repeats 6 --large > timing_summary.csv
