@@ -447,6 +447,9 @@ void run(Options const& options) {
             request.finalTime, request.width, request.order, options.hydro.integrator.c_str());
         if (options.hydro.species) {
             std::printf("hydro.species=%d\n", options.hydro.species);
+            if (!options.hydro.composition.empty()) {
+                std::printf("hydro.composition=%s\n", options.hydro.composition.format().c_str());
+            }
         }
         if (srhd) {
             std::printf("mode=srhd hydro.gamma=%.12g c=1 hydro.srhdSolver=%s\n",

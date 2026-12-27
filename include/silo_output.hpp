@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -19,10 +20,25 @@
 
 #include <silo.h>
 
+#include "options.hpp"
 #include "pending_output.hpp"
 #include "util.hpp"
 
 namespace visualization {
+
+inline void writeComposition(DBfile* file, std::size_t count, std::string const& filename) {
+    auto const text = getOptions().hydro.composition.metadata(count);
+    if (text.empty()) {
+        return;
+    }
+    if (text.size() >= std::numeric_limits<int>::max()) {
+        throw std::length_error("Species composition too long for Silo");
+    }
+    int const n = int(text.size()) + 1;
+    if (DBWrite(file, "species_composition", text.c_str(), &n, 1, DB_CHAR) < 0) {
+        throw std::runtime_error("Cannot write species_composition in " + filename);
+    }
+}
 
 inline void recordFrame(
     std::string const& index, std::string const& frame, int cycle, bool restart) {
@@ -146,6 +162,7 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
     if (species.size() % kCells) {
         throw std::runtime_error("Invalid species storage in " + filename);
     }
+    writeComposition(file.get(), species.size() / kCells, filename);
     for (size_t s = 0; s < species.size() / kCells; ++s) {
         auto const name = "rho_species_" + std::to_string(s);
         if (DBPutQuadvar1(file.get(), name.c_str(), "mesh", species.data() + s * kCells,
