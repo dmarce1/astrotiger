@@ -139,6 +139,57 @@ void material(int n) {
     }
 }
 
+// An optically thick diagonal can erase the entire residual if we rebuild
+// the implicit solution by adding the rounded source to its predictor.
+void stationaryExchange() {
+    using Grid = radiation::PnDG<1>;
+    auto const c = getCodeConstants();
+    constexpr double ratio = 4, chi = 0x1p62;
+    for (bool absorption : {false, true}) {
+        Grid grid(4, 1, 2.);
+        std::array<Grid::Gas, 1> gas{{{0., 0., 0., 1.}}};
+        std::array<double, 5> const initial{.25, 0., .125, -.0625, .03125};
+        std::copy(initial.begin(), initial.end(), grid.point(0, 0).begin());
+        grid.exchange(1., gas, 1., 1.e-20, {absorption ? chi : 0., chi, absorption ? 0. : chi},
+            2., ratio);
+        auto const u = grid.point(0, 0);
+        double const damping = 1 / (1 + chi * c.c / ratio);
+        for (int l = 2; l <= 4; ++l) {
+            check(std::abs(u[l] / (initial[l] * damping) - 1) < 2.e-14,
+                "P_N lost a damped angular moment");
+        }
+        double const expected = absorption ? initial[0] * damping : initial[0];
+        check(std::abs(u[0] / expected - 1) < 2.e-14, "P_N lost residual radiation");
+        check(u[1] == 0 && gas[0][0] == 0, "Stationary exchange introduced momentum");
+        check(std::abs(gas[0][3] + ratio * u[0] - 2.) < 2.e-14,
+            "Stationary exchange lost total energy");
+    }
+
+    // B(e) = 2^240 e^4. With unit absorption depth the gas solves
+    // e + B(e)/2 = 1.25, leaving e below one ulp of the initial energy.
+    Grid grid(1, 1, 2.);
+    std::array<Grid::Gas, 1> gas{{{0., 0., 0., 1.}}};
+    grid.point(0, 0)[0] = .5;
+    double const mu = 0x1p60 * c.kB / (c.amu * std::sqrt(std::sqrt(c.aR)));
+    grid.exchange(1., gas, 1., mu, {1., 1., 0.}, 2.);
+    double const expected = 0x1p-60 * std::sqrt(std::sqrt(2.5));
+    check(std::abs(gas[0][3] / expected - 1) < 2.e-14, "P_N lost residual heat");
+    check(std::abs(grid.point(0, 0)[0] - 1.5) < 2.e-14, "P_N emission balance");
+}
+
+void inPlaceMean() {
+    radiation::PnDG<2> grid(2, 1, 1.);
+    for (int l = 0; l < 3; ++l) {
+        grid.point(0, 0)[l] = l + 1;
+        grid.point(0, 1)[l] = l + 3;
+    }
+    auto const output = grid.point(0, 1);
+    grid.mean(0, output);
+    for (int l = 0; l < 3; ++l) {
+        check(output[l] == l + 2, "P_N mean overwrote an input node");
+    }
+}
+
 void failedStep() {
     radiation::PnDG<1> grid(2, 2, .5);
     grid.point(0, 0)[0] = .002;
@@ -173,6 +224,8 @@ int main() {
     checkWaves<4>();
     checkWaves<11>();
     checkClosures();
+    inPlaceMean();
+    stationaryExchange();
     failedStep();
     for (int n : {1, 2, 3, 4, 7}) {
         refinement<1>(n);

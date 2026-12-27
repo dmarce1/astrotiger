@@ -18,6 +18,7 @@
 #endif
 #include "options.hpp"
 #include "problems.hpp"
+#include "tov_run.hpp"
 #include "valencia.hpp"
 
 namespace problems {
@@ -94,6 +95,8 @@ namespace {
         {"grmhd_alfven", 0.5, {32, 3}, runValencia, "circular GRMHD Alfven wave on Minkowski space"},
         {"grhd_shock", 0.1, {64, 3}, runValencia, "periodic relativistic Sod tube on Minkowski space"},
         {"grmhd_shock", 0.1, {64, 3}, runValencia, "periodic Balsara 1 tube on Minkowski space"},
+        {"grhd_tov", 0.25, {12, 3}, runTov, "3D TOV star with Valencia GRHD and FO-CCZ4"},
+        {"grmhd_tov", 0.25, {12, 3}, runTov, "3D magnetized TOV star with GRMHD and FO-CCZ4"},
         {"acoustic_right", 1, {128, 2}, runLiteratureHydro, "right-going sound wave"},
         {"acoustic_left", 1, {128, 2}, runLiteratureHydro, "left-going sound wave"},
         {"acoustic_standing", 1, {128, 2}, runLiteratureHydro, "stationary acoustic mode"},
@@ -260,6 +263,8 @@ namespace {
             "M3 transport and moving material exchange"},
         {"radiation_m4", 0.05, {kExchange.width, kPulse.order}, runRadiationM4,
             "M4 transport and moving material exchange"},
+        {"mcfld", 0.6, {8, 1}, runMcfld,
+            "3D gray IMC and ordinary diffusion (box light-crossing times)"},
         {"radiation_diffusion", 0.05, kDiffusion, runDiffusion, "optically thick M1 cosine mode"},
 #ifdef ASTROTIGER_BUILD_MMS
         {"mms_hydro", 0.05, {16, 3}, runMms<mms::Mode::hydro>, "manufactured Euler solution"},
@@ -341,8 +346,10 @@ void run(Options const& options) {
     if (relativisticGas && options.hydro.eos != "ideal") {
         throw std::invalid_argument(name + " requires an ideal gas");
     }
-    if (spacetime && (adaptive || options.grid.boxLength != 1)) {
-        throw std::invalid_argument(name + " requires a uniform unit domain");
+    bool const star = name == "grhd_tov" || name == "grmhd_tov";
+    if (spacetime && (adaptive || (!star && options.grid.boxLength != 1))) {
+        throw std::invalid_argument(name + (star ? " requires a uniform Cartesian grid"
+                                                 : " requires a uniform unit domain"));
     }
     bool const ader = !spacetime && options.hydro.integrator == "ader";
     bool const gravityProblem = name == "jeans_stable" || name == "jeans_unstable" ||
@@ -429,7 +436,8 @@ void run(Options const& options) {
         bool const literatureRad = p.solve == runLiteratureRadiation || volumeRad;
         bool const literatureHydro = p.solve == runLiteratureHydro || p.solve == runVolumeHydro;
         bool const literatureGravity = p.solve == runLiteratureGravity;
-        bool const campaign = periodic || p.solve == runEnsman || literatureRad;
+        bool const campaign = periodic || p.solve == runEnsman || literatureRad ||
+            p.solve == runMcfld;
         std::string_view const key = p.name;
         bool const alias = campaign && key.ends_with("_m1") && key.substr(0, key.size() - 3) == name;
         bool const pn = p.solve == runPn;
@@ -455,7 +463,8 @@ void run(Options const& options) {
             if (srhd && !(options.hydro.gamma > 1 && options.hydro.gamma <= 2)) {
                 throw std::invalid_argument("SRHD requires 1 < hydro.gamma <= 2");
             }
-        } else if (!mmsAlias && !literatureRad && !literatureGravity && !options.run.mode.empty()) {
+        } else if (!mmsAlias && !literatureRad && !literatureGravity &&
+            p.solve != runMcfld && !options.run.mode.empty()) {
             throw std::invalid_argument("Unsupported --run.mode for " + name);
         }
         auto const selected = pn ? std::string_view(name) : key;
@@ -506,11 +515,11 @@ void run(Options const& options) {
         if (!snapshots && !request.restart.empty()) {
             throw std::invalid_argument("Checkpoint restart is unavailable for " + name);
         }
-        if (!snapshots && !literatureHydro && !volumeRad && request.outputEvery) {
+        if (!snapshots && !literatureHydro && !volumeRad && !star && request.outputEvery) {
             throw std::invalid_argument(
-                "--output.interval is supported for hydro, MHD and Cartesian gray snapshots only");
+                "--output.interval requires hydro, MHD, Cartesian gray snapshots or TOV histories");
         }
-        auto integrator =
+        auto integrator = p.solve == runMcfld ? "mcfld" :
             volumeP2 ? "ssprk3" : spacetime ? "ader" : options.hydro.integrator.c_str();
 #ifdef ASTROTIGER_NUCLEAR
         if (p.solve == runNuclearBurn) {

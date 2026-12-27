@@ -65,12 +65,14 @@ public:
         if (result.size() != n_ || std::size_t(cell) >= u_.size() / (n_ * order)) {
             throw std::invalid_argument("Wrong P_N mean size");
         }
-        std::fill(result.begin(), result.end(), 0.);
-        for (int i = 0; i < order; ++i) {
-            auto const offset = (std::size_t(cell) * order + i) * n_;
-            for (std::size_t l = 0; l < n_; ++l) {
-                result[l] += (.5 * DG::weights[i]) * u_[offset + l];
+        // The caller may use a point of this cell for the result.
+        auto const first = std::size_t(cell) * order * n_;
+        for (std::size_t l = 0; l < n_; ++l) {
+            double sum = 0;
+            for (int i = 0; i < order; ++i) {
+                sum += (.5 * DG::weights[i]) * u_[first + i * n_ + l];
             }
+            result[l] = sum;
         }
     }
 
@@ -196,12 +198,7 @@ private:
                     }
                 }
                 if constexpr (coupled) {
-                    pnStageRate(
-                        state, rate, material, rho, mu, opacity, gamma, diagonal * dt, ratio);
-                    for (std::size_t l = 0; l < n_; ++l) {
-                        rate[l] *= dt;
-                        state[l] += diagonal * rate[l];
-                    }
+                    pnStage(state, rate, material, rho, mu, opacity, gamma, diagonal * dt, ratio);
                 } else {
                     double const z = h * opacity.chi;
                     double const damping = 1 / (1 + diagonal * z);
@@ -213,13 +210,19 @@ private:
                 }
                 if constexpr (order > 1) {
                     if (s < last) {
-                        std::copy(rate.begin(), rate.end(), source_[s].data() + j);
+                        auto* dest = source_[s].data() + j;
+                        if constexpr (coupled) {
+                            std::transform(rate.begin(), rate.end(), dest,
+                                [dt](double x) { return dt * x; });
+                        } else {
+                            std::copy(rate.begin(), rate.end(), dest);
+                        }
                     }
                 }
                 if constexpr (coupled) {
                     if (s == last) {
-                        finalGas()[j] = material[3] - ratio * diagonal * rate[0];
-                        finalGas()[j + 1] = material[0] - ratio / c * diagonal * rate[1];
+                        finalGas()[j] = material[3];
+                        finalGas()[j + 1] = material[0];
                     }
                 }
             }

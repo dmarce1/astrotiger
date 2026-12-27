@@ -71,7 +71,7 @@ void exercise(int count, bool ct, int iterations) {
     check(cudaGetDeviceProperties(&prop, deviceIndex()), "probe GPU");
     auto const direct = &checkSubfaces<D, N, false>;
     auto const reduced = &checkSubfaces<D, N, true>;
-    if (warp != (prop.major == 8 && prop.minor == 0) ||
+    if (warp != (prop.major == 8 && (prop.minor == 0 || (SM86_PATH && prop.minor == 6))) ||
         subfaceKernel<D, N>(warp, false) != direct ||
         subfaceKernel<D, N>(warp, true) != (warp ? reduced : direct))
         throw std::runtime_error("Wrong mixed-face kernel");
