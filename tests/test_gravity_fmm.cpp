@@ -15,6 +15,7 @@ namespace {
 
 using Cell = std::array<int, 3>;
 using gravity::Boundary;
+using gravity::FmmOptions;
 using gravity::Solver;
 constexpr double length = 2, G = 0.75;
 
@@ -60,7 +61,7 @@ double kernel(Cell target, Cell source, int n, int dimensions, bool periodic) {
     return scale * sum;
 }
 
-void checkPair(int dimensions, Boundary boundary, int n) {
+void checkPair(int dimensions, Boundary boundary, int n, FmmOptions fmm = {}) {
     SCOPED_TRACE(::testing::Message() << "dim=" << dimensions << " boundary=" << int(boundary));
     bool const periodic = boundary == Boundary::periodic;
     auto const cell = [=](int i, int j, int k) -> Cell { return {i, j, dimensions == 2 ? 0 : k}; };
@@ -73,7 +74,8 @@ void checkPair(int dimensions, Boundary boundary, int n) {
             .order = 4,
             .gravitationalConstant = G,
             .method = gravity::Method::fmm,
-            .dimensions = dimensions});
+            .dimensions = dimensions,
+            .fmm = fmm});
     Cell const a = cell(0, 1, 0), b = cell(3 * n / 4, n / 2 + 1, n / 2 - 2);
     Cell const c = cell(n - 1, n - 1, n - 1), d = cell(n / 2, 3, n / 2 + 2);
     // Nonzero net mass also checks the additive convention for isolated 2D.
@@ -143,6 +145,87 @@ TEST(GravityFmm, PeriodicDipoleMatchesIndependentEwaldSum) {
     for (int dimensions : {2, 3})
         for (int n : {8, 16, 32})
             checkPair(dimensions, Boundary::periodic, n);
+    checkPair(3, Boundary::periodic, 16, {.degree = 14, .separation2 = 16, .leaf = 8});
+}
+
+TEST(GravityFmm, TunedTreesAreReciprocalForDenseAndSparseSources) {
+    constexpr int n = 16;
+    std::vector<double> dense(n * n * n), sparse(dense.size());
+    for (int p = 0; p < n * n * n; ++p)
+        dense[p] = 1. + (p / (n * n) - 2 * (p / n % n) + 3 * (p % n) + p % 23) / 64.;
+    // Zero mean keeps empty leaves empty even after the periodic projection.
+    sparse[2] = 3;
+    sparse[(14 * n + 13) * n + 11] = -2;
+    sparse[(3 * n + 15) * n + 9] = -1;
+    for (auto boundary : {Boundary::periodic, Boundary::james}) {
+        for (auto fmm : {FmmOptions{.degree = 6, .separation2 = 4, .leaf = 4},
+                 FmmOptions{.degree = 10, .separation2 = 10, .leaf = 8, .smooth = true}}) {
+            SCOPED_TRACE(
+                ::testing::Message() << "boundary=" << int(boundary) << " degree=" << fmm.degree);
+            Solver solver(n, length,
+                {.boundary = boundary, .order = 4, .method = gravity::Method::fmm, .fmm = fmm});
+            auto const exchange = [&](auto const& source, auto const& probe) {
+                solver.solve(source);
+                long double sum = 0;
+                std::size_t p = 0;
+                for (int i = 0; i < n; ++i)
+                    for (int j = 0; j < n; ++j)
+                        for (double phi : solver.potentialRow(i, j))
+                            sum += probe[p++] * phi;
+                return double(sum);
+            };
+            double const forward = exchange(dense, sparse);
+            ASSERT_GT(std::abs(forward), 1.e-5);
+            EXPECT_NEAR(exchange(sparse, dense), forward, 1.e-12 * (1 + std::abs(forward)));
+        }
+    }
+}
+
+TEST(GravityFmm, OversizedLeafAndSmoothCornerStencils) {
+    Solver tiny(2, length,
+        {.boundary = Boundary::periodic,
+            .method = gravity::Method::fmm,
+            .fmm = {.degree = 8, .leaf = 8}});
+    auto source = tiny.scalarSource();
+    source.front() = 1;
+    tiny.solve(source);
+    EXPECT_LT(tiny.potential(0, 0, 0), 0);
+    EXPECT_EQ(tiny.potential(-1, 2, -1), tiny.potential(1, 0, 1));
+    for (double g : tiny.acceleration(1, 0, 1))
+        EXPECT_EQ(g, 0.);
+
+    constexpr int n = 4;
+    constexpr double h = length / n;
+    for (auto boundary : {Boundary::multipole, Boundary::periodic}) {
+        Solver solver(n, length,
+            {.boundary = boundary,
+                .order = 4,
+                .gravitationalConstant = G,
+                .method = gravity::Method::fmm,
+                .fmm = {.leaf = 8, .smooth = true}});
+        auto rho = solver.scalarSource();
+        rho[(n + 2) * n + 2] = 1 / (h * h * h);
+        solver.solve(rho);
+        if (boundary == Boundary::periodic) {
+            EXPECT_EQ(solver.potential(-3, 6, -3), solver.potential(1, 2, 1));
+        } else {
+            EXPECT_NEAR(
+                solver.potential(-3, 6, -3), kernel({-3, 6, -3}, {1, 2, 2}, n, 3, false), 1.e-13);
+        }
+        for (Cell x : {Cell{0, 3, 0}, Cell{3, 0, 3}}) {
+            auto const g = solver.acceleration(x[0], x[1], x[2]);
+            for (int axis = 0; axis < 3; ++axis) {
+                auto const delta = [&](int r) {
+                    auto lo = x, hi = x;
+                    lo[axis] -= r;
+                    hi[axis] += r;
+                    return potential(solver, lo) - potential(solver, hi);
+                };
+                double const exact = (45 * delta(1) - 9 * delta(2) + delta(3)) / (60 * h);
+                EXPECT_NEAR(g[axis], exact, 1.e-13);
+            }
+        }
+    }
 }
 
 TEST(GravityFmm, CentralCorrectionAndPlanarRows) {
@@ -169,13 +252,15 @@ TEST(GravityFmm, CentralCorrectionAndPlanarRows) {
     }
 }
 
-std::array<double, 2> fieldErrors(int dimensions, bool periodic, int n, int order) {
+std::array<double, 2> fieldErrors(
+    int dimensions, bool periodic, int n, int order, FmmOptions fmm = {}) {
     Solver solver(n, length,
         {.boundary = periodic ? Boundary::periodic : Boundary::multipole,
             .order = order,
             .gravitationalConstant = G,
             .method = gravity::Method::fmm,
-            .dimensions = dimensions});
+            .dimensions = dimensions,
+            .fmm = fmm});
     auto const each = [&](auto const& visit) {
         std::size_t p = 0;
         for (int i = 0; i < n; ++i)
@@ -222,6 +307,34 @@ TEST(GravityFmm, PeriodicWaveAndCompactMassConverge) {
             EXPECT_LT(fine[0], 0.3 * coarse[0]);
             EXPECT_LT(fine[1], 0.3 * coarse[1]);
         }
+}
+
+TEST(GravityFmm, SmoothWaveAndCompactMassConverge) {
+    for (bool periodic : {false, true}) {
+        SCOPED_TRACE(::testing::Message() << "periodic=" << periodic);
+        auto const coarse = fieldErrors(3, periodic, 8, 4, {.smooth = true});
+        auto const fine = fieldErrors(3, periodic, 16, 4, {.smooth = true});
+        EXPECT_LT(fine[0], periodic ? 1.e-4 : 2.e-4);
+        EXPECT_LT(fine[1], periodic ? 1.e-4 : 4.e-3);
+        EXPECT_LT(fine[0], 0.12 * coarse[0]);
+        EXPECT_LT(fine[1], 0.12 * coarse[1]);
+    }
+}
+
+TEST(GravityFmm, InvalidTuning) {
+    using gravity::Method;
+    for (auto fmm : {FmmOptions{.degree = 4}, FmmOptions{.degree = 9}, FmmOptions{.degree = 16},
+             FmmOptions{.separation2 = 3}, FmmOptions{.separation2 = 17}, FmmOptions{.leaf = 2},
+             FmmOptions{.leaf = 6}})
+        EXPECT_THROW(Solver(8, 1., {.method = Method::fmm, .fmm = fmm}), std::invalid_argument);
+    EXPECT_THROW(
+        Solver(8, 1., {.method = Method::fmm, .fmm = {.smooth = true}}), std::invalid_argument);
+    for (auto fmm : {FmmOptions{.degree = 10}, FmmOptions{.separation2 = 5}, FmmOptions{.leaf = 4},
+             FmmOptions{.smooth = true}}) {
+        gravity::Options const planar{
+            .order = 4, .method = Method::fmm, .dimensions = 2, .fmm = fmm};
+        EXPECT_THROW(Solver(8, 1., planar), std::invalid_argument);
+    }
 }
 
 TEST(GravityFmm, InvalidCombinations) {
