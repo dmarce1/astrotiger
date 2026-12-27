@@ -137,17 +137,6 @@ double Profile::radius() const {
     return table_->nodes.back().radius;
 }
 
-double Profile::pressureAt(double r) const {
-    if (!(r >= 0 && std::isfinite(r))) {
-        throw std::invalid_argument("Invalid TOV radius");
-    }
-    if (r >= radius()) {
-        return 0;
-    }
-    double const rho = restDensity(table_->interior(r).interpolate(&Node::logH));
-    return kappa * rho * rho;
-}
-
 Sample Profile::sample(std::array<double, 3> const &x) const {
     double const r = std::hypot(x[0], x[1], x[2]);
     if (!std::isfinite(r)) {

@@ -107,4 +107,3 @@ TEST(FoCcz4Box, AtmosphereChangesIntegrateOverPhysicalVolume) {
 
 } // namespace
 } // namespace fo_ccz4
-

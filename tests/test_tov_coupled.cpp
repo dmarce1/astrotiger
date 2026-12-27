@@ -20,8 +20,11 @@ void checkEvolution(tov::Result const &run) {
     EXPECT_NEAR(start.centralDensity, 1.28e-3, 1e-9);
     EXPECT_GT(start.centralLapse, 0.4);
     EXPECT_LT(start.centralLapse, 0.95);
-    EXPECT_GT(start.baryonMass, 1.);
-    EXPECT_LT(start.baryonMass, 2.);
+    EXPECT_NEAR(start.baryonMass, 1.506, 0.01);
+    EXPECT_NEAR(start.momentumL2, 0., 1e-14);
+    EXPECT_LT(start.hamiltonianL2, 7e-4);
+    EXPECT_LT(end.hamiltonianL2, 8e-4);
+    EXPECT_LT(end.momentumL2, 1e-3);
     EXPECT_NEAR(end.centralDensity / start.centralDensity, 1., 0.05);
     EXPECT_NEAR(end.centralLapse / start.centralLapse, 1., 0.02);
     for (auto const *state : {&start, &end}) {
@@ -37,7 +40,7 @@ void checkEvolution(tov::Result const &run) {
     EXPECT_LT(end.maxAbsK, 0.1);
     // The surface is far from the outer faces. Allow for the dilute exterior
     // and account separately for mass introduced or removed by floor resets.
-    EXPECT_NEAR(end.baryonMass - run.stats.massChange, start.baryonMass, 2e-5);
+    EXPECT_NEAR(end.baryonMass - run.stats.massChange, start.baryonMass, 1e-9);
 }
 
 TEST(TovCoupled, DynamicalHydrodynamicStar) {
@@ -53,7 +56,7 @@ TEST(TovCoupled, DiscreteCurlSeedsWeakPoloidalField) {
     checkEvolution(run);
     auto const &start = run.initial;
     auto const &end = run.final;
-    ASSERT_GT(start.maxField, 0.);
+    EXPECT_NEAR(start.maxField, 1e-4, 1e-5);
     ASSERT_GT(start.magneticEnergy, 0.);
     EXPECT_LT(start.magneticEnergy, 0.01 * start.baryonMass);
     EXPECT_LT(start.divBL2, 1e-10 * start.maxField);
@@ -61,7 +64,7 @@ TEST(TovCoupled, DiscreteCurlSeedsWeakPoloidalField) {
     EXPECT_LT(end.magneticEnergy, 1.5 * start.magneticEnergy);
     EXPECT_GT(end.maxField, 0.5 * start.maxField);
     EXPECT_LT(end.maxField, 1.5 * start.maxField);
-    EXPECT_TRUE(std::isfinite(end.divBL2));
+    EXPECT_LT(end.divBL2, 1e-7);
 }
 
 TEST(TovCoupled, RejectsInvalidGridAndTimestepSettings) {

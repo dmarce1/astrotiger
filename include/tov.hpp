@@ -20,7 +20,6 @@ class Profile {
 public:
     Profile();
     Sample sample(std::array<double, 3> const &x) const;
-    double pressureAt(double isotropicRadius) const;
     double mass() const;
     double arealRadius() const;
     double radius() const; // isotropic surface radius
