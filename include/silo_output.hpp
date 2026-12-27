@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -90,7 +91,8 @@ inline void recordFrame(
 
 template <int dimensions, int width, typename T>
 void writeSilo(std::string const& base, int cycle, double time, T h, auto const& fields,
-    std::vector<std::string> const& names, bool restart = false) {
+    std::vector<std::string> const& names, bool restart = false,
+    std::span<double const> species = {}) {
     static_assert(dimensions >= 1 && dimensions <= 3);
     static_assert(std::is_same_v<T, float> || std::is_same_v<T, double>);
     using Value = std::iter_value_t<decltype(std::begin(fields[0][0]))>;
@@ -139,6 +141,16 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
                     nullptr, 0, kFieldType, DB_ZONECENT, options.get()) < 0) {
                 throw std::runtime_error("Cannot write " + name + " in " + filename);
             }
+        }
+    }
+    if (species.size() % kCells) {
+        throw std::runtime_error("Invalid species storage in " + filename);
+    }
+    for (size_t s = 0; s < species.size() / kCells; ++s) {
+        auto const name = "rho_species_" + std::to_string(s);
+        if (DBPutQuadvar1(file.get(), name.c_str(), "mesh", species.data() + s * kCells,
+                shape.data(), dimensions, nullptr, 0, DB_DOUBLE, DB_ZONECENT, options.get()) < 0) {
+            throw std::runtime_error("Cannot write " + name + " in " + filename);
         }
     }
     if (DBClose(file.release()) < 0) {

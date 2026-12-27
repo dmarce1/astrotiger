@@ -164,6 +164,7 @@ set(astrotiger_header
    include/runge_kutta.hpp
    include/silo_output.hpp
    include/simd.hpp
+   include/species.hpp
    include/srhd_problems.hpp
    include/srhd_state.hpp
    include/sod_shock_tube.hpp
@@ -554,6 +555,19 @@ if(BUILD_TESTING)
   problem_test(Noh --run.problem=noh --run.mode=newtonian --run.finalTime=0.02)
   problem_test(RayleighTaylor --run.problem=rayleigh-taylor --run.finalTime=0.01)
   problem_test(NohLate --run.problem=noh --run.finalTime=1.51)
+  problem_test(SpeciesNoh --run.problem=noh --hydro.species=3 --run.finalTime=.003)
+  problem_test(SpeciesWall --run.problem=rayleigh_taylor --hydro.species=4 --run.finalTime=.002)
+  problem_test(SpeciesAder --run.problem=sod --hydro.integrator=ader --hydro.species=9
+    --run.finalTime=.004)
+  problem_test(SpeciesSrhd --run.mode=srhd --hydro.species=5 --run.finalTime=.003)
+  problem_test(SpeciesGravity --run.problem=sod_3d --grid.cellsPerAxis=8 --hydro.species=2
+    --gravity.selfGravity=true --run.finalTime=.0001)
+  problem_test(SpeciesOctree --run.problem=sedov_3d --grid.cellsPerAxis=8 --hydro.species=7
+    --amr.levels=1 --amr.layout=octree --amr.subcycle=true --hydro.integrator=ader
+    --grid.scale.initial=0.5 --grid.scale.rate=1 --run.finalTime=.00001)
+  problem_test(SpeciesNegative --hydro.species=-1)
+  problem_test(SpeciesUnsupported --run.problem=gravity --hydro.species=3)
+  set_tests_properties(Problems.SpeciesNegative Problems.SpeciesUnsupported PROPERTIES WILL_FAIL TRUE)
   problem_test(MhdBrioWu --run.problem=brio-wu)
   set_tests_properties(Problems.MhdBrioWu PROPERTIES
     PASS_REGULAR_EXPRESSION "mode=mhd hydro[.]gamma=2 solver=hlld ")
@@ -998,6 +1012,7 @@ if(BUILD_TESTING)
     tests/test_ader.cpp
     tests/test_physics.cpp
     tests/test_options.cpp
+    tests/test_species.cpp
     tests/test_opacities.cpp
     src/opacities.cpp
     src/radiation.cpp

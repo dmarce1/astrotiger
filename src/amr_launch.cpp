@@ -326,6 +326,9 @@ Result advance(Mesh &grid, double time, double end, int maxCycles, TimeStepping 
         return evolve(grid, time, end, maxCycles, stepping, length, constant,
             particles, !particles.empty());
     }
+    if (grid.speciesCount()) {
+        throw std::invalid_argument("Species transport requires a local hierarchy");
+    }
     // Worker construction uses the run options already broadcast to all sites.
     auto const &frame = getOptions().grid;
     auto const &omega = grid.omega();
