@@ -523,14 +523,31 @@ std::vector<PatchBox<D>> makeLayout(int width, std::vector<std::vector<PointD<D>
     }
     int const maxLevel = int(tags.size());
     for (int level = 0; level < maxLevel; ++level) {
-        for (auto& tag : tags[level]) {
+        auto& cells = tags[level];
+        auto const coarsen = [&](auto& tag) {
             if (!Region<D>(width << level).contains(tag)) {
                 throw std::invalid_argument("AMR refinement tag outside its level");
             }
             for (int& x : tag) {
                 x /= tileSize;
             }
+        };
+        // Face traversal often tags several cells on the same tile in succession.
+        // Keep short lists simple. The downstream sort still handles scattered repeats.
+        if (cells.size() < 64) {
+            for (auto& tag : cells) {
+                coarsen(tag);
+            }
+            continue;
         }
+        size_t kept = 0;
+        for (auto tag : cells) {
+            coarsen(tag);
+            if (!kept || tag != cells[kept - 1]) {
+                cells[kept++] = tag;
+            }
+        }
+        cells.resize(kept);
     }
     if (mode == LayoutMode::octree) {
         return layout_detail::tree<D>(width, blockSize, tags);
