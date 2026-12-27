@@ -259,9 +259,10 @@ TEST(AmrGravity, RegridPreservesLocalGasAndBindingEnergyThroughMultipleLevels) {
     amr::PeriodicGravity gravity(mesh, 2., .5);
     auto const initial = kickIntegrals(mesh);
     auto const energy = totalEnergy(mesh, gravity.potentialEnergy());
+    double const background = mesh.totals()[3];
     auto const combined = [&](size_t p, size_t i) {
         auto const &u = mesh.state(p);
-        return u[4][0][i] + .5 * u[3][0][i] * gravity.potential(p, i);
+        return u[4][0][i] + .5 * (u[3][0][i] - background) * gravity.potential(p, i);
     };
     for (auto const &next : {mixed, deep}) {
         std::array<double, 64> phi{};
@@ -285,8 +286,8 @@ TEST(AmrGravity, RegridPreservesLocalGasAndBindingEnergyThroughMultipleLevels) {
                     d >>= level;
                 }
                 auto const j = coarse[0].box.flatten(x);
-                // The old parent potential follows the actual child mass.
-                double const expected = u[4][0][i] + .5 * u[3][0][i] * phi[j];
+                // The parent potential follows the child density contrast.
+                double const expected = u[4][0][i] + .5 * (u[3][0][i] - background) * phi[j];
                 EXPECT_NEAR(combined(p, i), expected, kKickTolerance);
                 restricted[j] += std::ldexp(combined(p, i), -3 * level);
             });
@@ -300,6 +301,27 @@ TEST(AmrGravity, RegridPreservesLocalGasAndBindingEnergyThroughMultipleLevels) {
     }
 }
 
+
+TEST(AmrGravity, ResolvingAParticleWellDoesNotHeatUniformColdGas) {
+    amr::Hydro3D mesh(4, 1);
+    split(mesh);
+    mesh.initialize([](auto) {
+        constexpr double heat = 1.e-6;
+        return Gas({0., 0., 0., 1., heat, Gas::entropyTracer(heat)});
+    });
+    auto const prior = mesh.layout();
+    std::array bodies{dark_matter::Particle{{.23, .43, .62}, {}, .03}};
+    amr::PeriodicGravity gravity(mesh, 1., 1., bodies);
+    ASSERT_EQ(gravity.width(), 8);
+    auto const energy = totalEnergy(mesh, gravity.potentialEnergy(), 1., bodies);
+    for (int pass = 0; pass < 3; ++pass) {
+        gravity.regrid({{1, {{0, 0, 0}, {8, 8, 8}}}});
+        ASSERT_EQ(gravity.width(), 8);
+        EXPECT_LE(std::abs(mesh.state(0)[4][0] - 1.e-6).max(), 2.e-15);
+        gravity.regrid(prior);
+        EXPECT_NEAR(totalEnergy(mesh, gravity.potentialEnergy(), 1., bodies), energy, kKickTolerance);
+    }
+}
 
 template <typename Mesh>
 Mesh firstKick(Mesh const &mesh, amr::PeriodicGravity<Mesh> const &gravity, double dt) {

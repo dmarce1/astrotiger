@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <iterator>
+#include <numeric>
 #include <span>
 #include <utility>
 #include <vector>
@@ -29,13 +31,14 @@ class BindingRemap {
     using Field = std::vector<std::vector<double>>;
     std::vector<PatchBox<3>> layout_;
     Field binding_, potential_;
+    double background_;
 
     double sample(ExchangePlanD<3> const &old, int level, PointD<3> x, double rho) const {
         auto const [p, i] = old.locate(layout_, level, x);
         int const source = layout_[p].level;
         if (source < level) {
             // As for species fractions, prolong the specific quantity at
-            // the actual child density, including the parent's DG slopes.
+            // the actual child density contrast, including the parent's DG slopes.
             return 0.5 * rho * potential_[p][i];
         }
         if (source == level) {
@@ -54,12 +57,22 @@ public:
     template <typename Mesh>
     BindingRemap(Mesh const &mesh, Field const &phi)
       : layout_(mesh.layout()), binding_(mesh.size()), potential_(mesh.size()) {
+        // The constant Fourier mode has no binding. With a mean-zero
+        // potential it integrates to zero, but resolving a particle well
+        // inside a uniform gas cell must not heat one half and cool the other.
+        long double mass = 0;
+        for (size_t p = 0; p < mesh.size(); ++p) {
+            auto const &rho = mesh.state(p).getDensity()[0];
+            long double const n = mesh.baseWidth() << mesh.region(p).level;
+            mass += std::accumulate(std::begin(rho), std::end(rho), 0.L) / (n * n * n);
+        }
+        background_ = double(mass);
         forPatches(mesh.size(), [&](std::size_t p) {
             auto const &rho = mesh.state(p).getDensity()[0];
             auto &values = binding_[p];
             values.reserve(rho.size());
             for (std::size_t i = 0; i < rho.size(); ++i) {
-                values.push_back(0.5 * rho[i] * phi[p][i]);
+                values.push_back(0.5 * (rho[i] - background_) * phi[p][i]);
             }
             if (layout_[p].level < mesh.maxLevel()) {
                 potential_[p] = phi[p];
@@ -82,7 +95,8 @@ public:
             work[p].resize(rho.size());
             forEach(box, [&](auto const &x) {
                 auto const i = box.flatten(x);
-                work[p][i] = sample(old, level, x, rho[i]) - 0.5 * rho[i] * phi[p][i];
+                work[p][i] = sample(old, level, x, rho[i] - background_) -
+                    0.5 * (rho[i] - background_) * phi[p][i];
             });
         });
         for (size_t j = 0; j < bodies.size(); ++j) {
