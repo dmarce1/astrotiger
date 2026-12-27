@@ -60,7 +60,7 @@ struct MultigroupDG {
         radiation::Compton compton = radiation::Compton::none,
         std::optional<double> initialPairs = std::nullopt,
         radiation::PairModel const& model = {}, std::span<double const> initialBins = {},
-        std::array<double, 2> initialPs = {})
+        std::array<double, 2> initialPs = {}, std::array<double, 4> excited = {})
       : exchange(groups, redistribution, compton, model)
       , state(groups.size())
       , nodes(groups.size() * points) {
@@ -91,6 +91,11 @@ struct MultigroupDG {
                 throw std::invalid_argument("Invalid initial positronium population");
             }
         }
+        for (double count : excited) {
+            if (!(count >= 0 && std::isfinite(count) && (model.excitedPositronium || count == 0))) {
+                throw std::invalid_argument("Invalid excited positronium population");
+            }
+        }
         if (initialPairs) {
             if (!exchange.full() || !(*initialPairs >= 0 && std::isfinite(*initialPairs))) {
                 throw std::invalid_argument("Pair abundance requires full Comptonization and z >= 0");
@@ -118,7 +123,8 @@ struct MultigroupDG {
                         row.resize(cells);
                     }
                 }
-                pairs[k][0][0] = k >= freeBins ? initialPs[k - freeBins] :
+                pairs[k][0][0] = k >= freeBins + 2 ? excited[k - freeBins - 2] :
+                    k >= freeBins ? initialPs[k - freeBins] :
                     initialBins.empty() ? *initialPairs : initialBins[k];
             }
         }
@@ -185,7 +191,11 @@ struct MultigroupDG {
             for (std::size_t k = 0; k < kinetic.size(); ++k) {
                 kinetic[k] = pairs[k][0][0].sum() / cells;
             }
-            exchange.updateTransport(sum / cells, abundance / cells, kinetic);
+            auto atoms = pairNode(0).subspan(kinetic.size(), exchange.ionizingBins());
+            for (std::size_t k = 0; k < atoms.size(); ++k) {
+                atoms[k] = pairs[freeBins + k][0][0].sum() / cells;
+            }
+            exchange.updateTransport(sum / cells, abundance / cells, kinetic, atoms);
         } else if (exchange.relativistic()) {
             double heat = 0;
             auto const cells = gas[0][0].size();

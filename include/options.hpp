@@ -141,6 +141,9 @@ struct Options {
         radiation::Compton compton = radiation::Compton::none;
         bool pairs = false;
         bool positronium = false;
+        bool excitedPositronium = false, photoionization = false;
+        std::string excitedFractions;    // 2S and 2P, para then ortho for each.
+        bool anisotropicThreePhoton = false;
         double paraFraction = 0, orthoFraction = 0;    // Bound atoms per net electron.
         bool nonthermalCompton = false;
         bool inverseThreePhoton = false;
@@ -220,7 +223,9 @@ struct Options {
         ar & radiation.redistribution & radiation.compton & radiation.gasTemperature
            & radiation.gasBeta & radiation.pairs & radiation.pairFraction;
         ar & radiation.positronium & radiation.paraFraction & radiation.orthoFraction
-           & radiation.nonthermalCompton & radiation.inverseThreePhoton;
+           & radiation.nonthermalCompton & radiation.inverseThreePhoton
+           & radiation.excitedPositronium & radiation.photoionization
+           & radiation.excitedFractions & radiation.anisotropicThreePhoton;
         ar & radiation.threePhoton & radiation.threePhotonCutoff
            & radiation.pairGammas & radiation.pairWeights;
         ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;

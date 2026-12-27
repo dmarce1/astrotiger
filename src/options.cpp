@@ -188,6 +188,16 @@ bool processOptions(int argc, char* argv[]) {
             "enable two-photon pair creation and annihilation with full Comptonization")
         ("radiation.positronium", po::value(&opts.radiation.positronium)->implicit_value(true),
             "track radiative capture and para/ortho positronium decay")
+        ("radiation.excitedPositronium",
+            po::value(&opts.radiation.excitedPositronium)->implicit_value(true),
+            "resolve 2S and 2P positronium capture, cascade and annihilation")
+        ("radiation.excitedFractions", po::value(&opts.radiation.excitedFractions),
+            "initial Ps per net electron (2S para,2S ortho,2P para,2P ortho)")
+        ("radiation.photoionization", po::value(&opts.radiation.photoionization)->implicit_value(true),
+            "photoionize all enabled positronium levels")
+        ("radiation.anisotropicThreePhoton",
+            po::value(&opts.radiation.anisotropicThreePhoton)->implicit_value(true),
+            "resolve incident directions in inverse three-photon absorption")
         ("radiation.paraFraction", po::value(&opts.radiation.paraFraction),
             "initial para-positronium per net electron (default 0)")
         ("radiation.orthoFraction", po::value(&opts.radiation.orthoFraction),
@@ -341,6 +351,22 @@ bool processOptions(int argc, char* argv[]) {
     if (values.count("radiation.gasTemperature") &&
         !(opts.radiation.gasTemperature > 0 && std::isfinite(opts.radiation.gasTemperature))) {
         throw std::invalid_argument("Expected positive finite --radiation.gasTemperature");
+    }
+    if (opts.radiation.excitedPositronium || opts.radiation.photoionization) {
+        if (values.count("radiation.positronium") && !opts.radiation.positronium) {
+            throw std::invalid_argument("Excitation and photoionization require positronium");
+        }
+        opts.radiation.positronium = true;
+    }
+    if (values.count("radiation.excitedFractions") &&
+        (!opts.radiation.excitedPositronium || opts.radiation.excitedFractions.empty())) {
+        throw std::invalid_argument("Excited populations require --radiation.excitedPositronium");
+    }
+    if (opts.radiation.anisotropicThreePhoton) {
+        if (values.count("radiation.inverseThreePhoton") && !opts.radiation.inverseThreePhoton) {
+            throw std::invalid_argument("Directional absorption requires --radiation.inverseThreePhoton");
+        }
+        opts.radiation.inverseThreePhoton = true;
     }
     if (opts.radiation.inverseThreePhoton) {
         if (values.count("radiation.threePhoton") && !opts.radiation.threePhoton) {
