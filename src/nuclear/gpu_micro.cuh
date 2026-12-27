@@ -4,10 +4,18 @@
 #include <cmath>
 
 #include <cuda_runtime.h>
-// Both compiler passes need the same declarations for CUDA to register
-// the generated isotope arrays and rate constants with the host runtime.
+// VODE's state and EOS callback are private to the device pass. NVCC also
+// needs declarations of the registered data when emitting its host stubs.
+#ifdef __CUDA_ARCH__
 #include <actual_network.H>
 #include <burner.H>
+#else
+#include <extern_parameters.H>
+#include <network_properties.H>
+#ifdef RATES
+#include <aprox_rates_data.H>
+#endif
+#endif
 
 #include "cuda_common.cuh"
 #include "gpu_micro_eos.cuh"
@@ -27,6 +35,10 @@ inline Extra upload(helmholtz::TableView const& table) {
 
 inline void release(Extra&) noexcept {}
 
+__device__ int integrate(helmholtz::TableView const&, Extra const&, Work&,
+    double rho, double temperature, double dt, double* x, double& heat);
+
+#ifdef __CUDA_ARCH__
 __device__ int integrate(helmholtz::TableView const&, Extra const&, Work&,
     double rho, double temperature, double dt, double* x, double& heat) {
     static_assert(count == NumSpec && integrator_rp::subtract_internal_energy);
@@ -50,5 +62,6 @@ __device__ int integrate(helmholtz::TableView const&, Extra const&, Work&,
     heat = state.e;
     return 0;
 }
+#endif
 
 }    // namespace nuclear::gpu
