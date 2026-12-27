@@ -259,7 +259,10 @@
             }
         }
         theta[q] = factor;
-        __syncthreads();
+        // Every node has completed validation, including failure reporting.
+        // Only a cell requiring rescaling needs the shared minimum.
+        if (!__syncthreads_or(factor < 1.))
+            return;
         if (!q)
             for (int i = 1; i < T::nodes; ++i)
                 theta[0] = fmin(theta[0], theta[i]);
