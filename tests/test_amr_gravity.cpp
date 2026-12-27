@@ -483,11 +483,10 @@ template <typename Mesh>
 void checkResidentBatch(bool mixed) {
     Mesh mesh(mixed ? 4 : 6, mixed ? 2 : 0, amr::LayoutMode::patch, 2);
     if (mixed) {
-        // Deliberately scramble level order. The center slab takes four
-        // fine ticks, with a waiting parent on either side.
-        mesh.reset({{1, {{2, 0, 0}, {4, 8, 8}}}, {0, {{3, 0, 0}, {4, 4, 4}}},
-            {2, {{8, 0, 0}, {12, 16, 16}}}, {0, {{0, 0, 0}, {1, 4, 4}}},
-            {1, {{6, 0, 0}, {8, 8, 8}}}});
+        // The four quarters of the periodic box have levels 0, 1, 2, 1.
+        // Scramble patch order to exercise the fine-first device offsets.
+        mesh.reset({{1, {{2, 0, 0}, {4, 8, 8}}}, {2, {{8, 0, 0}, {12, 16, 16}}},
+            {0, {{0, 0, 0}, {1, 4, 4}}}, {1, {{6, 0, 0}, {8, 8, 8}}}});
     }
     mesh.initialize([](auto const &x) {
         auto u = stationary(1. + .15 * std::sin(2 * pi * (x[0] + x[1])) +
