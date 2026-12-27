@@ -98,6 +98,7 @@ set(astrotiger_src
   src/gravity_run.cpp
   src/dark_matter_run.cpp
   src/radiation_run.cpp
+  src/mcfld/run.cpp
   src/pn_run.cpp
   src/pn_slab.cpp
   src/pn_exchange.cpp
@@ -222,6 +223,8 @@ add_library(dg_transforms INTERFACE)
 target_include_directories(dg_transforms INTERFACE ${PROJECT_SOURCE_DIR}/include)
 target_compile_features(dg_transforms INTERFACE cxx_std_23)
 target_compile_options(dg_transforms INTERFACE -march=native)
+
+add_subdirectory(src/mcfld)
 
 add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp
@@ -492,6 +495,7 @@ add_hpx_executable(
     amr_mhd
     dg_transforms
     fo_ccz4
+    mcfld
     gravity
     dark_matter
     grid_io
@@ -901,6 +905,18 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.HeatingAlias PROPERTIES PASS_REGULAR_EXPRESSION "problem=ensman_heating_m1")
   problem_test(InvalidCampaign --run.problem=subcritical_shock_m2 --grid.order=2)
   set_tests_properties(Problems.InvalidCampaign PROPERTIES WILL_FAIL TRUE)
+  problem_test(Mcfld --run.problem=mcfld --grid.cellsPerAxis=4 --run.finalTime=0.04)
+  set_tests_properties(Problems.Mcfld PROPERTIES PASS_REGULAR_EXPRESSION
+    "mcfld mode=interface .*diffusion_cells=32 .*packets=[1-9]")
+  problem_test(McfldHydro --run.problem=mcfld --mcfld.hydro=true --mcfld.packetsPerCell=4
+    --grid.cellsPerAxis=4 --run.finalTime=0.01 --mcfld.subcellInterface=true)
+  problem_test(McfldSphere --run.problem=mcfld --run.mode=sphere --grid.cellsPerAxis=4
+    --run.finalTime=0.005 --mcfld.seed=37 --mcfld.diffusionThreshold=4)
+  problem_test(McfldInvalidThreshold --run.problem=mcfld --mcfld.diffusionThreshold=2)
+  problem_test(McfldInvalidRsla --run.problem=mcfld --radiation.clightRsla=2)
+  problem_test(McfldWrongProblem --run.problem=sod --mcfld.seed=1)
+  set_tests_properties(Problems.McfldInvalidThreshold Problems.McfldInvalidRsla
+    Problems.McfldWrongProblem PROPERTIES WILL_FAIL TRUE)
   problem_test(Front --run.problem=radiation-front)
   foreach(degree 1 2 3 4 7)
     problem_test(GaussianP${degree} --run.problem=gaussian_pulse_p${degree}

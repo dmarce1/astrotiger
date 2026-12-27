@@ -224,6 +224,21 @@ bool processOptions(int argc, char* argv[]) {
         ("gravity.multipoleDegree", withDefault(opts.gravity.multipoleDegree),
             "maximum gravity harmonic degree (0-16)");
 
+    auto& mc = opts.mcfld;
+    po::options_description mcfld("MCFLD (interface, streaming, equilibrium, diffusion, sphere or sod)");
+    mcfld.add_options()
+        ("mcfld.packetsPerCell", withDefault(mc.packetsPerCell), "packets per cell or source sample")
+        ("mcfld.maxPackets", withDefault(mc.maxPackets), "maximum packets in one census or trial")
+        ("mcfld.seed", withDefault(mc.seed), "packet random seed")
+        ("mcfld.diffusionThreshold", withDefault(mc.diffusionThreshold),
+            "minimum cell optical depth for hybrid diffusion (>=3)")
+        ("mcfld.subcellInterface", withDefault(mc.subcellInterface), "reconstruct planar cut cells")
+        ("mcfld.hydro", po::value(&mc.hydro), "evolve gas (default off for interface and sphere)")
+        ("mcfld.velocityX", withDefault(mc.velocityX), "initial gas velocity along x in cm/s")
+        ("mcfld.transport", withDefault(mc.transport), "hybrid, imc or diffusion")
+        ("mcfld.boundary", po::value(&mc.boundary),
+            "reflecting, periodic or outflow (default outflow for sphere, reflecting otherwise)");
+
     po::options_description output("Output and checkpoints");
     output.add_options()    //
         ("output.enabled", withDefault(opts.output.enabled), "write solution files and checkpoints")
@@ -235,7 +250,7 @@ bool processOptions(int argc, char* argv[]) {
             "checkpoint hydro, MHD or particles every N steps and at completion (0 disables)");
 
     po::options_description settings;
-    settings.add(run).add(grid).add(amr).add(physics).add(output);
+    settings.add(run).add(grid).add(amr).add(physics).add(mcfld).add(output);
     command.add(settings);
 
     // Explicit values stored first take precedence over the same keys in the file.
@@ -259,6 +274,27 @@ bool processOptions(int argc, char* argv[]) {
         }
     }
     po::notify(values);
+    if (opts.run.problem == "mcfld") {
+        bool const sphere = opts.run.mode == "sphere";
+        if (values["grid.boxLength"].defaulted()) {
+            opts.grid.boxLength = sphere ? 1.e10 : 100.;
+        }
+        if (sphere && !values.count("run.finalTime")) {
+            opts.run.finalTime = 10.;
+        }
+        if (!values.count("mcfld.hydro")) {
+            mc.hydro = !sphere && !opts.run.mode.empty() && opts.run.mode != "interface";
+        }
+        if (!values.count("mcfld.boundary") && sphere) {
+            mc.boundary = "outflow";
+        }
+    } else {
+        for (auto const& [key, value] : values) {
+            if (key.starts_with("mcfld.") && !value.defaulted()) {
+                throw std::invalid_argument(key + " requires --run.problem=mcfld");
+            }
+        }
+    }
 #ifdef ASTROTIGER_NUCLEAR
     if (opts.run.problem != "nuclear_burn" && opts.run.problem != "nuclear-burn" &&
         (!values["burn.density"].defaulted() ||
