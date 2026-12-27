@@ -375,6 +375,23 @@ def check_lepton_transport(driver, directory):
                     h = math.hypot(*(r[f"pair_h{d}{k}"] for d in "xyz"))
                     if not 0 <= h <= (1 + 1.e-12) * r[f"pair_z{k}"] or (k == 0 and h):
                         raise ValueError(f"M{rank} lepton flux outside number cone")
+                    for degree, key in enumerate(("pxx", "qxxx", "rxxxx"), 2):
+                        name = f"pair_{key}{k}"
+                        if (name in r) != (degree <= rank):
+                            raise ValueError(f"M{rank} incorrect lepton moment layout")
+                        if degree > rank:
+                            continue
+                        value = r[name]
+                        if not abs(value) <= (1 + 1.e-12) * r[f"pair_z{k}"] or (k == 0 and value):
+                            raise ValueError(f"M{rank} lepton moment outside support")
+                        if not scatter and k == 1:
+                            # Isotropic background plus an x-directed pencil, with
+                            # a fixed pitch-angle opacity and no photon collisions.
+                            equilibrium = 0. if degree % 2 else 1. / (degree + 1)
+                            beam = -1. if degree % 2 else 1.
+                            expected = .02 * (equilibrium + .6 * (beam - equilibrium) * math.exp(-.00005))
+                            if abs(value - expected) > 5.e-11:
+                                raise ValueError(f"M{rank} incorrect {name} relaxation")
                 if not scatter and abs(r["pair_hx1"] - (-.012 * math.exp(-.00005))) > 5.e-11:
                     raise ValueError(f"M{rank} incorrect lepton scattering")
             if scatter and max(r["pair_z2"] for r in rows) <= min(r["pair_z2"] for r in rows):

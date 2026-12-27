@@ -9,6 +9,14 @@ namespace astro_cuda::mhd {
 // Accepted full RK or ADER steps, including all ticks on every level.
 std::size_t completedSteps() noexcept;
 
+// Count cells in accepted streaming batches, excluding CFL reductions.
+struct WenoWork {
+    std::size_t rkCells = 0, predictorCells = 0;
+};
+WenoWork wenoWork() noexcept;
+
+enum class PackedOutput { modal, means, predictor, localPredictor };
+
 template <int D>
 struct InteriorProjection {};
 
@@ -145,6 +153,10 @@ struct Device {
     // GLM evolves all nine modal fields and has no potential.
     static constexpr int ctSize = (8 - D) * Table::modes + Table::dofs;
     static constexpr int glmSize = 9 * Table::modes;
+    static constexpr int predictorSize = 9 * (Table::lower + (N == 3));
+    static constexpr int rateSize(bool ct, bool meansOnly) {
+        return (ct ? 8 - D : 9) * (meansOnly ? 1 : Table::modes) + (ct ? Table::dofs : 0);
+    }
     virtual ~Device() = default;
     static std::unique_ptr<Device> create(Basis<D, N> const &basis, int batch);
     static bool fits(std::size_t count, std::size_t interfaces, bool ct, bool mixed = false);
@@ -159,9 +171,12 @@ struct Device {
     virtual void invalidate() noexcept = 0;
     // A null state explicitly consumes the full batch retained by the
     // preceding CFL evaluation. All other calls upload fresh modal data.
-    // The output uses the same packing as the input plus one status double.
+    // Rates omit higher fluid modes for WENO but retain every CT moment.
+    // A predictor returns all nine fields in field-major order per cell.
+    // All three layouts append a single status double to the batch.
     virtual bool applyPacked(std::size_t batch, int first, int count, double const *state,
-        Parameters params, double *result, double *speed) = 0;
+        Parameters params, double *result, double *speed,
+        PackedOutput output = PackedOutput::modal, double fineDt = 0.) = 0;
     virtual void prepare(StagePlan const &plan, FacePlan<D, N> const &faces) = 0;
     virtual void prepareLocal(SubcyclePlan const &plan) = 0;
     // Consume the unchanged CFL input. On rejection the caller's original
