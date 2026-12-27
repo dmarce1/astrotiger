@@ -46,6 +46,13 @@ bool processOptions(int argc, char* argv[]) {
             "a benchmark variant (see benchmark/)")
         ("run.finalTime", po::value(&opts.run.finalTime), "override the problem end time");
 
+#ifdef ASTROTIGER_NUCLEAR
+    run.add_options()
+        ("burn.density", withDefault(opts.burn.density), "nuclear_burn density in g/cm^3")
+        ("burn.temperature", withDefault(opts.burn.temperature), "nuclear_burn temperature in K")
+        ("burn.fuel", withDefault(opts.burn.fuel), "isotope or mixture such as {{0.5,C-12},{0.5,O-16}}");
+#endif
+
     auto& scale = opts.grid.scale;
     po::options_description grid("Grid and initial conditions");
     grid.add_options()    //
@@ -167,6 +174,13 @@ bool processOptions(int argc, char* argv[]) {
         }
     }
     po::notify(values);
+#ifdef ASTROTIGER_NUCLEAR
+    if (opts.run.problem != "nuclear_burn" && opts.run.problem != "nuclear-burn" &&
+        (!values["burn.density"].defaulted() ||
+            !values["burn.temperature"].defaulted() || !values["burn.fuel"].defaulted())) {
+        throw std::invalid_argument("burn options require --run.problem=nuclear_burn");
+    }
+#endif
 
     auto const& clock = values["grid.omega.clock"].as<std::string>();
     if (clock == "physical") {

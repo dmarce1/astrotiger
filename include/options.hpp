@@ -35,6 +35,14 @@ struct Options {
         bool listProblems = false;
     } run;
 
+#ifdef ASTROTIGER_NUCLEAR
+    struct Burn {
+        double density = 1.e7;
+        double temperature = 1.e9;
+        std::string fuel = "He-4";
+    } burn;
+#endif
+
     struct Grid {
         double boxLength = 1;
         int cellsPerAxis = 0;    // Zero selects the problem default.
@@ -121,6 +129,9 @@ struct Options {
 
     void serialize(auto& ar, unsigned) {
         ar & run.problem & run.mode & run.configFile & run.finalTime & run.listProblems;
+#ifdef ASTROTIGER_NUCLEAR
+        ar & burn.density & burn.temperature & burn.fuel;
+#endif
         ar & grid.boxLength & grid.cellsPerAxis & grid.order;
         ar & grid.omega.x & grid.omega.y & grid.omega.z & grid.omega.clock;
         auto& scale = grid.scale;

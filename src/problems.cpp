@@ -12,6 +12,9 @@
 #ifdef ASTROTIGER_BUILD_MMS
 #include "mms_study.hpp"
 #endif
+#ifdef ASTROTIGER_NUCLEAR
+#include "nuclear.hpp"
+#endif
 #include "options.hpp"
 #include "problems.hpp"
 
@@ -51,7 +54,26 @@ namespace {
         bool supportsSRHD = false;
     };
 
+#ifdef ASTROTIGER_NUCLEAR
+    void runNuclearBurn(Run const& run) {
+        auto const& initial = getOptions().burn;
+        auto x = nuclear::fuel(chemistry::Composition::parse(initial.fuel));
+        auto const result =
+            nuclear::Network{}.burn(initial.density, initial.temperature, run.finalTime, x);
+        std::printf("network=%s density=%.17g temperature=%.17g delta_e=%.17g Ye=%.17g\n",
+            nuclear::name.data(), initial.density, result.temperature, result.specificHeatRelease,
+            result.electronFraction);
+        auto const& nuclei = nuclear::isotopes();
+        for (std::size_t i = 0; i < nuclei.size(); ++i) {
+            std::printf("Z=%u A=%u X=%.17g\n", nuclei[i].Z, nuclei[i].A, x[i]);
+        }
+    }
+#endif
+
     constexpr Problem catalog[] = {
+#ifdef ASTROTIGER_NUCLEAR
+        {"nuclear_burn", 1.e-8, {1, 1}, runNuclearBurn, "constant-density, self-heating nuclear burn"},
+#endif
         {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
         {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
         {"sod_3d", 0.125, {16, kHydro.order}, runHydro, "periodic 3D Sod shock tube", true},
@@ -443,8 +465,14 @@ void run(Options const& options) {
             throw std::invalid_argument(
                 "--output.interval is supported for hydro, MHD and Cartesian gray snapshots only");
         }
+        auto integrator = options.hydro.integrator.c_str();
+#ifdef ASTROTIGER_NUCLEAR
+        if (p.solve == runNuclearBurn) {
+            integrator = nuclear::name == "net90" ? "net90" : "VODE";
+        }
+#endif
         std::printf("problem=%s final_time=%.12g width=%d order=%d integrator=%s\n", p.name,
-            request.finalTime, request.width, request.order, options.hydro.integrator.c_str());
+            request.finalTime, request.width, request.order, integrator);
         if (options.hydro.species) {
             std::printf("hydro.species=%d\n", options.hydro.species);
         }

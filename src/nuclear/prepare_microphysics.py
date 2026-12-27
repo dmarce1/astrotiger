@@ -1,0 +1,42 @@
+"""Generate a single, fixed CPU network using Microphysics' own input parsers."""
+
+from pathlib import Path
+import sys
+
+
+def generate(micro, network, output):
+    generator = micro / "networks/general_null"
+    sys.path[:0] = [str(generator), str(micro / "util/build_scripts")]
+    from write_network import write_network
+    from write_probin import parse_param_file
+
+    output.mkdir(parents=True, exist_ok=True)
+    species = network / ("aprox13.net" if network.name == "aprox13" else "pynucastro.net")
+    write_network(generator / "network_header.template", species,
+                  output / "network_properties.H", "")
+
+    # AMReX Base headers only. No grid, parallel runtime or parameter parser.
+    (output / "AMReX_Config.H").write_text(
+        "#pragma once\n#define AMREX_SPACEDIM 3\n#define BL_SPACEDIM 3\n"
+        "#define BL_NO_FORT\n#define AMREX_GPU_MAX_THREADS 0\n")
+    parameters = []
+    for directory in [micro / "networks", network, micro / "integration",
+                      micro / "integration/VODE", micro / "screening", micro / "neutrinos"]:
+        if parse_param_file(parameters, directory / "_parameters"):
+            raise ValueError(f"Invalid Microphysics parameters in {directory}")
+
+    # Keep compile-time defaults so no process-wide mutable run parameters
+    # or initialization of AMReX are needed. In particular use_tables=false
+    # selects the analytic aprox13 rates.
+    with (output / "extern_parameters.H").open("w") as header:
+        print("#pragma once\n#include <AMReX_REAL.H>\n", file=header)
+        for param in parameters:
+            if param.dtype == "string":  # diagnostic file names only
+                continue
+            value = param.default_format().removesuffix("_rt")
+            print(f"namespace {param.namespace}_rp {{ inline constexpr "
+                  f"{param.get_cxx_decl()} {param.name} = {value}; }}", file=header)
+
+
+if __name__ == "__main__":
+    generate(*map(Path, sys.argv[1:]))
