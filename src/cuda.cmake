@@ -21,6 +21,7 @@ if(BUILD_TESTING)
   add_executable(cuda_tests tests/test_cuda_backend.cpp tests/test_cuda_gravity.cpp
     tests/test_cuda_hydro.cpp tests/test_cuda_mhd.cpp tests/test_cuda_radiation.cpp
     tests/test_cuda_residency.cpp tests/test_cuda_limiter.cpp tests/test_cuda_mhd_faces.cpp
+    tests/test_cuda_mhd_subcycle.cpp
     src/periodic_radiation.cpp src/amr_radiation_launch.cpp src/m2_transport.cpp src/m3_slab.cpp src/m2_closure.cpp
     src/m3_closure.cpp src/constants.cpp src/opacities.cpp src/radiation.cpp src/random.cpp)
   target_link_libraries(cuda_tests PRIVATE astro_cuda gravity amr_hydro amr_mhd
