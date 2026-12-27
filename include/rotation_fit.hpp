@@ -97,7 +97,15 @@ struct RotationFit {
                 j[i][k] = j[k][i] = first[i] * c[k] - second[i][k];
         }
         auto const shift = cross(c, force);
-        long double const scale = magnitude(shift) + magnitude(torque);
+        // A nearly radial force can lose most of its torque to cancellation
+        // after the individual moments are rounded for transport. Bound the
+        // roundoff using the products before the cross-product subtraction.
+        Impulse terms{};
+        for (int i = 0; i < 3; ++i) {
+            int const j = (i + 1) % 3, k = (i + 2) % 3;
+            terms[i] = std::abs(c[j] * force[k]) + std::abs(c[k] * force[j]);
+        }
+        long double const scale = magnitude(terms) + magnitude(torque);
         for (int i = 0; i < 3; ++i)
             torque[i] = shift[i] - torque[i];
         return solve(j, torque, scale, second[0][0] + second[1][1] + second[2][2]);
