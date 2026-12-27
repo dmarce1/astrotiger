@@ -303,6 +303,37 @@ def check_pair_physics(driver, directory):
         print(f"M{rank} coupled pair four-momentum drift {drift:.5g}")
 
 
+def check_excited(driver, directory):
+    # The two representatives are 2.59 and 7.76 eV. Only the second can
+    # ionize the ground state, while either can break up an excited atom.
+    options = ("--radiation.groupEdges=1.5", "--radiation.gasTemperature=40000",
+               "--radiation.absorption=0", "--grid.order=1")
+    free = profile(driver, directory, 1, *options, "--radiation.scattering=0", final_time=1.e-6)
+    density = math.fsum(r["E"] for r in free) / 1.e-4
+    mass = .01 * (2 / 3) * 9.1093837139e-28 * 2.99792458e10**2 / (1.380658e-16 * 40000)
+    alpha = 7.2973525643e-3
+    atoms = mass * (1.e-7 * (1 - alpha**2 / 8) + 4.e-7 * (1 - alpha**2 / 32))
+    expected = .01 + .0002 + atoms
+    for rank in range(1, 5):
+        rows = profile(driver, directory, rank, *options, "--radiation.gasBeta=0",
+                       "--radiation.excitedPositronium=true", "--radiation.photoionization=true",
+                       "--radiation.paraFraction=1e-7", "--radiation.scattering=1e-4",
+                       "--radiation.excitedFractions=1e-7,1e-7,1e-7,1e-7", final_time=1.e-6)
+        for r in rows:
+            if not 0 < r["pair_fraction"] < 5.e-7:
+                raise ValueError(f"M{rank} missing photoionization")
+            for state in ("2s", "2p"):
+                for spin in ("para", "ortho"):
+                    if not 0 < r[f"ps_{state}_{spin}"] < 1.e-7:
+                        raise ValueError(f"M{rank} invalid {state} {spin} population")
+        energy = math.fsum(r["gas_energy"] + 2*r["E"] for r in rows) / density
+        momentum = math.fsum(r["gas_momentum"] + 2*r["F"] for r in rows) / density
+        drift = max(abs(energy - expected), abs(momentum))
+        if drift > 2.e-12:
+            raise ValueError(f"M{rank} excited-state four-momentum drift {drift}")
+        print(f"M{rank} excited-state four-momentum drift {drift:.5g}")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         for order in range(1, 4):
@@ -316,3 +347,4 @@ if __name__ == "__main__":
             check_pairs(driver, Path(tmp), rank)
         check_kinetic(driver, Path(tmp))
         check_pair_physics(driver, Path(tmp))
+        check_excited(driver, Path(tmp))

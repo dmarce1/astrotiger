@@ -98,6 +98,7 @@ set(astrotiger_src
   src/gravity_run.cpp
   src/dark_matter_run.cpp
   src/radiation_run.cpp
+  src/mcfld/run.cpp
   src/pn_run.cpp
   src/pn_slab.cpp
   src/pn_exchange.cpp
@@ -223,9 +224,11 @@ target_include_directories(dg_transforms INTERFACE ${PROJECT_SOURCE_DIR}/include
 target_compile_features(dg_transforms INTERFACE cxx_std_23)
 target_compile_options(dg_transforms INTERFACE -march=native)
 
+add_subdirectory(src/mcfld)
+
 add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp
-  src/valencia_atmosphere.cpp
+  src/valencia_atmosphere.cpp src/tov.cpp src/tov_run.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
 target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
 
@@ -379,6 +382,9 @@ if(ASTROTIGER_NUCLEAR_NETWORK)
   endif()
   # All translation units must see the same Options layout.
   add_compile_definitions(ASTROTIGER_NUCLEAR)
+  if(ASTROTIGER_HELMHOLTZ)
+    add_compile_definitions(ASTROTIGER_REACTIVE_HYDRO)
+  endif()
   add_subdirectory(src/nuclear)
 endif()
 
@@ -389,6 +395,9 @@ if(ASTROTIGER_HELMHOLTZ)
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   target_link_options(astro_helmholtz INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
   target_compile_definitions(astro_helmholtz PUBLIC ASTROTIGER_HELMHOLTZ)
+  if(ASTROTIGER_NUCLEAR_NETWORK)
+    target_link_libraries(astro_helmholtz PUBLIC astro_nuclear)
+  endif()
   target_link_libraries(amr_hydro PUBLIC astro_helmholtz)
 endif()
 
@@ -492,6 +501,7 @@ add_hpx_executable(
     amr_mhd
     dg_transforms
     fo_ccz4
+    mcfld
     gravity
     dark_matter
     grid_io
@@ -547,6 +557,22 @@ if(BUILD_TESTING)
     problem_test(NuclearElement --run.problem=nuclear_burn --burn.fuel=He)
     problem_test(NuclearWrongProblem --run.problem=sod --burn.fuel=He-4)
     set_tests_properties(Problems.NuclearElement Problems.NuclearWrongProblem PROPERTIES WILL_FAIL TRUE)
+    if(ASTROTIGER_HELMHOLTZ)
+      add_executable(nuclear_hydro_tests tests/test_nuclear_hydro.cpp)
+      target_link_libraries(nuclear_hydro_tests PRIVATE amr_hydro GTest::gtest_main
+        ${ASTROTIGER_STACKTRACE_LIBRARY})
+      add_test(NAME ReactingHydro.Split COMMAND nuclear_hydro_tests)
+      set_tests_properties(ReactingHydro.Split PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+      add_test(NAME Problems.NuclearHydro COMMAND ${CMAKE_COMMAND}
+        -Ddriver=$<TARGET_FILE:astrotiger> -Dnetwork=${ASTROTIGER_NUCLEAR_NETWORK}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_nuclear_hydro.cmake)
+      set_tests_properties(Problems.NuclearHydro PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+      problem_test(NuclearWrongEos --run.problem=sod --burn.hydro=true --hydro.eos=ideal)
+      problem_test(NuclearWrongOrder --run.problem=sod --burn.hydro=true --hydro.composition=He-4,C-12)
+      problem_test(NuclearBadClock --run.problem=sod --burn.hydro=true --burn.timeUnit=0)
+      set_tests_properties(Problems.NuclearWrongEos Problems.NuclearWrongOrder
+        Problems.NuclearBadClock PROPERTIES WILL_FAIL TRUE)
+    endif()
   endif()
   problem_test(GaugeWave --run.problem=gauge_wave --grid.cellsPerAxis=8 --run.finalTime=0.1)
   set_tests_properties(Problems.GaugeWave PROPERTIES PASS_REGULAR_EXPRESSION "fo_ccz4 steps=[1-9]")
@@ -569,9 +595,19 @@ if(BUILD_TESTING)
     PASS_REGULAR_EXPRESSION "atmosphere_resets=[1-9]")
   problem_test(GrhdIncompleteFloor --run.problem=grhd_wave --hydro.atmosphereDensity=1e-6)
   set_tests_properties(Problems.GrhdIncompleteFloor PROPERTIES WILL_FAIL TRUE)
+  foreach(model grhd grmhd)
+    problem_test(Tov_${model} --run.problem=${model}_tov --grid.cellsPerAxis=8
+      --grid.order=2 --run.finalTime=0.125 --output.interval=1)
+    set_tests_properties(Problems.Tov_${model} PROPERTIES
+      PASS_REGULAR_EXPRESSION "${model}_tov steps=[1-9]")
+  endforeach()
+  problem_test(Tov_InvalidGamma --run.problem=grhd_tov --hydro.gamma=1.4)
+  problem_test(Tov_InvalidBox --run.problem=grmhd_tov --grid.boxLength=8)
+  set_tests_properties(Problems.Tov_InvalidGamma Problems.Tov_InvalidBox PROPERTIES WILL_FAIL TRUE)
   add_executable(fo_ccz4_tests tests/test_fo_ccz4.cpp tests/test_fo_ccz4_wave.cpp
     tests/test_valencia.cpp tests/test_valencia_coupled.cpp
     tests/test_valencia_shock.cpp tests/test_valencia_atmosphere.cpp
+    tests/test_fo_ccz4_box.cpp tests/test_tov.cpp tests/test_tov_coupled.cpp
     tests/test_grmhd.cpp tests/test_grmhd_wave.cpp tests/test_grmhd_coupled.cpp)
   target_link_libraries(fo_ccz4_tests PRIVATE fo_ccz4 GTest::gtest_main)
   gtest_discover_tests(fo_ccz4_tests)
@@ -901,6 +937,18 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.HeatingAlias PROPERTIES PASS_REGULAR_EXPRESSION "problem=ensman_heating_m1")
   problem_test(InvalidCampaign --run.problem=subcritical_shock_m2 --grid.order=2)
   set_tests_properties(Problems.InvalidCampaign PROPERTIES WILL_FAIL TRUE)
+  problem_test(Mcfld --run.problem=mcfld --grid.cellsPerAxis=4 --run.finalTime=0.04)
+  set_tests_properties(Problems.Mcfld PROPERTIES PASS_REGULAR_EXPRESSION
+    "mcfld mode=interface .*diffusion_cells=32 .*packets=[1-9]")
+  problem_test(McfldHydro --run.problem=mcfld --mcfld.hydro=true --mcfld.packetsPerCell=4
+    --grid.cellsPerAxis=4 --run.finalTime=0.01 --mcfld.subcellInterface=true)
+  problem_test(McfldSphere --run.problem=mcfld --run.mode=sphere --grid.cellsPerAxis=4
+    --run.finalTime=0.005 --mcfld.seed=37 --mcfld.diffusionThreshold=4)
+  problem_test(McfldInvalidThreshold --run.problem=mcfld --mcfld.diffusionThreshold=2)
+  problem_test(McfldInvalidRsla --run.problem=mcfld --radiation.clightRsla=2)
+  problem_test(McfldWrongProblem --run.problem=sod --mcfld.seed=1)
+  set_tests_properties(Problems.McfldInvalidThreshold Problems.McfldInvalidRsla
+    Problems.McfldWrongProblem PROPERTIES WILL_FAIL TRUE)
   problem_test(Front --run.problem=radiation-front)
   foreach(degree 1 2 3 4 7)
     problem_test(GaussianP${degree} --run.problem=gaussian_pulse_p${degree}

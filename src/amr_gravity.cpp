@@ -167,7 +167,7 @@ namespace {
                     problem.length, problem.constant, particles,
                     options.regridInterval && (step + count) % options.regridInterval == 0 ?
                         &endpoint : nullptr) :
-                gravity->advanceBatch(time, run.finalTime, count, stepping);
+                gravity->advanceBatch(time, run.finalTime, count, stepping, false);
             time = result.time;
             step += result.cycles;
             fineSteps += result.fineSteps;
@@ -178,7 +178,7 @@ namespace {
             advance();
             if (options.regridInterval && step % options.regridInterval == 0) {
                 if (!options.distributed) {
-                    changes += gravity->adapt(options.threshold);
+                    changes += gravity->adapt(options.threshold, false);
                 } else {
                     amr::gravity_work::BindingRemap const previous(mesh, endpoint.phi);
                     endpoint.phi.clear();
@@ -196,15 +196,18 @@ namespace {
             if (run.output) {
                 if (run.checkpointInterval &&
                     (step % run.checkpointInterval == 0 || time >= run.finalTime)) {
+                    if (gravity) gravity->publish();
                     amr::writeCheckpoint(
                         mesh, base + "." + std::to_string(step) + ".chk.h5", step, time, metadata);
                 }
                 if (time >= run.finalTime || (run.outputEvery && step % run.outputEvery == 0)) {
+                    if (gravity) gravity->publish();
                     snapshot(false);
                 }
             }
         }
         if (gravity) {
+            gravity->publish();
             report.finalPotential = gravity->potentialEnergy();
             report.poissonWidth = gravity->width();
             report.residual = gravity->residual();

@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <type_traits>
 
 #include <cuda_runtime.h>
 
@@ -201,14 +202,22 @@ __global__ void project(Sums *blocks, int n, int *error) {
     a[7] = spinAll;
 }
 
-__global__ void restore(B const *basis, M *state, LimiterLoss<3> const *loss,
+// Hydro stores the two capacities in the spent limiter losses. A remap
+// has no limiter packet and uses two idle mass-flux planes instead.
+template <typename Weight>
+__global__ void restore(B const *basis, M *state, Weight const *loss,
     int count, Sums const *projection) {
     int const cell = blockIdx.x * threads + threadIdx.x;
     auto const &a = projection[0].value;
     if (cell >= count || a[6] < 0) return;
-    auto const &weight = loss[cell];
-    double const w = a[6] ? weight.energy : weight.density;
-    double const sw = a[7] ? weight.energy : weight.density;
+    auto const weight = [&](bool all) {
+        if constexpr (std::is_same_v<Weight, double>)
+            return loss[(all ? std::size_t(count) : 0) + cell];
+        else
+            return all ? loss[cell].energy : loss[cell].density;
+    };
+    double const w = weight(a[6]);
+    double const sw = weight(a[7]);
     if (!(w + sw > 0)) return;
     auto &u = state[cell].value;
     double const rho = u[3][0], energy = u[4][0];

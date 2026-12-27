@@ -219,6 +219,12 @@ MultigroupExchange<rank>::MultigroupExchange(
             mode != Compton::full)) {
         throw std::invalid_argument("Pair spectra require full Comptonization and a valid cutoff");
     }
+    if ((model.excitedPositronium || model.photoionization) && !model.positronium) {
+        throw std::invalid_argument("Excitation and photoionization require positronium");
+    }
+    if (model.anisotropicThreePhoton && !model.inverseThreePhoton) {
+        throw std::invalid_argument("Directional three-photon absorption requires inverse rates");
+    }
     if (model.cooling && model.gammas.empty()) {
         throw std::invalid_argument("Nonthermal Compton scattering requires pair gamma bins");
     }
@@ -303,7 +309,11 @@ MultigroupExchange<rank>::MultigroupExchange(
 
 template <int rank>
 void MultigroupExchange<rank>::updateTransport(
-    double temperature, double pairs, std::span<double const> kinetic) {
+    double temperature, double pairs, std::span<double const> kinetic,
+    std::span<double const> atoms) {
+    if (atoms.size() != ionizingBins()) {
+        throw std::invalid_argument("Expected mean bound populations for transport");
+    }
     if (kinetic.size() != (model_.cooling ? model_.gammas.size() : 0)) {
         throw std::invalid_argument("Expected mean free lepton abundances for transport");
     }
@@ -330,6 +340,11 @@ void MultigroupExchange<rank>::updateTransport(
         total *= 1 + 2 * pairs;
         for (std::size_t k = 0; k < kinetic.size(); ++k) {
             total += kinetic[k] * kernel_.shell[k * n + i];
+        }
+        for (std::size_t k = 0; k < atoms.size(); k += 2) {
+            using namespace angular::pairs::ps;
+            total += groups_[i].scattering * (atoms[k] + atoms[k + 1]) *
+                photoCrossSection(static_cast<Level>(k / 2), thermal_[i].photon / rest);
         }
         kernel_.bins[i].transport = total;
     }

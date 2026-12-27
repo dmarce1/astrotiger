@@ -1,8 +1,9 @@
-// Local, gas-only work at synchronized endpoints. The register contains
+// Local work at synchronized endpoints. The register contains
 // the sum over accepted substeps, including each fine mortar separately.
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 
@@ -146,6 +147,30 @@ __global__ void gather(EulerView view, double const *previous, double const *pot
     if (bits) atomicOr(flags, bits);
 }
 
+// The density and energy jump indicator matches HydroImpl::adapt. Each
+// cell retains the strongest request from any of its incident subfaces.
+// A missing row is reported in the same byte stream as the tags.
+__global__ void mark(EulerView view, double threshold, unsigned char *tags) {
+    int const i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= view.count) return;
+    double indicator = 0;
+    bool const complete = neighbors(view, i, [&](int j, std::size_t, bool, int) {
+        for (int f = 3; f <= 4; ++f) {
+            double const a = view.state[i].value[f][0];
+            double const b = view.state[j].value[f][0];
+            indicator = fmax(indicator, fabs(b - a) / fmax(a, b));
+        }
+    });
+    tags[i] = !complete ? 255 : indicator >= threshold ? 2 : indicator >= 0.5 * threshold ? 1 : 0;
+}
+
+__global__ void checkRemap(EulerView view, double const *work, int *flags) {
+    int const i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= view.count) return;
+    int const bits = status(view.state[i], work[i]);
+    if (bits) atomicOr(flags, bits);
+}
+
 // The mass register has been fully consumed. Use its first two planes
 // for donor balances and scaling factors only on the cold-cell path.
 __global__ void balances(EulerView view, double const *work, int *flags) {
@@ -165,7 +190,7 @@ __global__ void sweep(EulerView view, double *work, int *flags) {
     double const a = view.mass[i];
     auto *share = view.mass + view.count;
     double result = transfer ? work[i] : 0;
-    neighbors(view, i, [&](int j, std::size_t, bool, int difference) {
+    bool const complete = neighbors(view, i, [&](int j, std::size_t, bool, int difference) {
         double const b = view.mass[j];
         if (!((a < 0 && b > 0) || (a > 0 && b < 0))) return;
         double const ratio = difference > 0 ? 0.125 : difference < 0 ? 8. : 1.;
@@ -178,7 +203,8 @@ __global__ void sweep(EulerView view, double *work, int *flags) {
         }
     });
     if constexpr (transfer) {
-        int const bits = status(view.state[i], result) | (result != work[i] ? moved : 0);
+        int const bits = complete ?
+            status(view.state[i], result) | (result != work[i] ? moved : 0) : incomplete;
         work[i] = result;
         if (bits) atomicOr(flags, bits);
     } else {
@@ -209,6 +235,37 @@ void EulerWork::first(EulerView view, double const *acceleration, double half) {
     check(cudaGetLastError(), "Euler first gravity kick");
 }
 
+double *EulerWork::data() const {
+    return impl_->work.data();
+}
+
+double *EulerWork::beginRemap(EulerView view) {
+    impl_->work.reserve(std::size_t(view.count) + 1);
+    return data();
+}
+
+void EulerWork::settleRemap(EulerView view) {
+    auto *flags = impl_->flags.data();
+    check(cudaMemset(flags, 0, sizeof(int)), "Euler remap status reset");
+    int const cells = 1 + (view.count - 1) / threads;
+    checkRemap<<<cells, threads>>>(view, data(), flags);
+    check(cudaGetLastError(), "Euler binding remap check");
+    settle(view);
+}
+
+void EulerWork::tag(EulerView view, double threshold, unsigned char *hostTags) {
+    if (!(threshold > 0 && std::isfinite(threshold)))
+        throw std::invalid_argument("AMR threshold must be finite and positive");
+    auto *tags = reinterpret_cast<unsigned char *>(view.mass);
+    int const cells = 1 + (view.count - 1) / threads;
+    mark<<<cells, threads>>>(view, threshold, tags);
+    check(cudaGetLastError(), "Euler refinement tags");
+    check(cudaMemcpy(hostTags, tags, view.count, cudaMemcpyDeviceToHost), "Euler tag download");
+    recordTransfer(cudaMemcpyDeviceToHost, view.count);
+    if (std::memchr(hostTags, 255, view.count))
+        throw std::logic_error("Incomplete Euler tag mortar table");
+}
+
 void EulerWork::finish(EulerView view, double const *acceleration, double half,
     double const *previous, double const *potential, double const *residualWork) {
     auto *work = impl_->work.data();
@@ -220,6 +277,14 @@ void EulerWork::finish(EulerView view, double const *acceleration, double half,
     int const cells = 1 + (view.count - 1) / threads;
     gather<<<cells, threads>>>(view, previous, potential, work, flags);
     check(cudaGetLastError(), "Euler gravitational face work");
+    settle(view);
+    ++completed;
+}
+
+void EulerWork::settle(EulerView view) {
+    auto *work = data();
+    auto *flags = impl_->flags.data();
+    int const cells = 1 + (view.count - 1) / threads;
     for (int pass = 0;; ++pass) {
         int bits;
         impl_->flags.download(&bits, 1);
@@ -238,7 +303,6 @@ void EulerWork::finish(EulerView view, double const *acceleration, double half,
     }
     commit<<<cells, threads>>>(view.state, work, view.count);
     check(cudaGetLastError(), "Euler work update");
-    ++completed;
 }
 
 std::size_t completedEulerWork() noexcept { return completed; }

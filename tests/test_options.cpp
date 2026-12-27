@@ -1,3 +1,4 @@
+#include <array>
 #include <string>
 #include <vector>
 
@@ -15,6 +16,10 @@ TEST(Options, HpxRoundTrip) {
         .listProblems = true};
 #ifdef ASTROTIGER_NUCLEAR
     sent.burn = {.density = 2.e7, .temperature = 1.5e9, .fuel = "{{0.7,C-12},{0.3,O-16}}"};
+    sent.burn.timeUnit = 0.25;
+    sent.burn.maxEnergyFraction = 0.075;
+    sent.burn.initial = {0.7, 0.3};
+    sent.burn.slot = {1, 0};
 #endif
     sent.grid = {.boxLength = 2, .cellsPerAxis = 32, .order = 4};
     EXPECT_FALSE(sent.grid.omega.rotating());
@@ -63,6 +68,10 @@ TEST(Options, HpxRoundTrip) {
     sent.radiation.compton = radiation::Compton::full;
     sent.radiation.pairs = true;
     sent.radiation.positronium = true;
+    sent.radiation.excitedPositronium = true;
+    sent.radiation.photoionization = true;
+    sent.radiation.excitedFractions = "0.01,0.02,0.03,0.04";
+    sent.radiation.anisotropicThreePhoton = true;
     sent.radiation.paraFraction = .01;
     sent.radiation.orthoFraction = .03;
     sent.radiation.inverseThreePhoton = true;
@@ -81,6 +90,7 @@ TEST(Options, HpxRoundTrip) {
     sent.output = {.enabled = false, .interval = 5};
     sent.checkpoint = {.restart = "state.h5", .interval = 20};
 
+    sent.mcfld = {32, 1234567, 9876543210ULL, 5.5, true, true, -2.e5, "imc", "periodic"};
     std::vector<char> buffer;
     {
         hpx::serialization::output_archive out(buffer);
@@ -99,6 +109,11 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.burn.density, sent.burn.density);
     EXPECT_EQ(received.burn.temperature, sent.burn.temperature);
     EXPECT_EQ(received.burn.fuel, sent.burn.fuel);
+    EXPECT_EQ(received.burn.hydro, sent.burn.hydro);
+    EXPECT_EQ(received.burn.timeUnit, sent.burn.timeUnit);
+    EXPECT_EQ(received.burn.maxEnergyFraction, sent.burn.maxEnergyFraction);
+    EXPECT_EQ(received.burn.initial, sent.burn.initial);
+    EXPECT_EQ(received.burn.slot, sent.burn.slot);
 #endif
     EXPECT_EQ(received.grid.boxLength, sent.grid.boxLength);
     EXPECT_EQ(received.grid.cellsPerAxis, sent.grid.cellsPerAxis);
@@ -147,6 +162,10 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.radiation.compton, sent.radiation.compton);
     EXPECT_EQ(received.radiation.pairs, sent.radiation.pairs);
     EXPECT_EQ(received.radiation.positronium, sent.radiation.positronium);
+    EXPECT_EQ(received.radiation.excitedPositronium, sent.radiation.excitedPositronium);
+    EXPECT_EQ(received.radiation.photoionization, sent.radiation.photoionization);
+    EXPECT_EQ(received.radiation.excitedFractions, sent.radiation.excitedFractions);
+    EXPECT_EQ(received.radiation.anisotropicThreePhoton, sent.radiation.anisotropicThreePhoton);
     EXPECT_EQ(received.radiation.paraFraction, sent.radiation.paraFraction);
     EXPECT_EQ(received.radiation.orthoFraction, sent.radiation.orthoFraction);
     EXPECT_EQ(received.radiation.inverseThreePhoton, sent.radiation.inverseThreePhoton);
@@ -166,4 +185,51 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.output.interval, sent.output.interval);
     EXPECT_EQ(received.checkpoint.restart, sent.checkpoint.restart);
     EXPECT_EQ(received.checkpoint.interval, sent.checkpoint.interval);
+    EXPECT_EQ(received.mcfld, sent.mcfld);
 }
+
+TEST(Options, HpxRebuildsLocalSahaProjection) {
+    Options sent{};
+    auto& hydro = sent.hydro;
+    hydro.eos = "helmholtz";
+    hydro.species = 2;
+    hydro.composition = chemistry::Composition::parse("HD,{{0.5,H2},{0.5,He-4}}");
+    hydro.useLocalSaha();
+
+    std::vector<char> buffer;
+    {
+        hpx::serialization::output_archive out(buffer);
+        out << sent;
+    }
+    Options received{};
+    hpx::serialization::input_archive in(buffer, buffer.size());
+    in >> received;
+    EXPECT_TRUE(received.hydro.localSaha);
+    EXPECT_TRUE(received.hydro.localPlasma());
+    EXPECT_EQ(received.hydro.sahaProjection.charges, hydro.sahaProjection.charges);
+    EXPECT_EQ(received.hydro.sahaProjection.weights, hydro.sahaProjection.weights);
+}
+
+#ifdef ASTROTIGER_NUCLEAR
+TEST(Options, ReactingHydroUsesBaryonFractionsOnEveryLocality) {
+    Options sent{};
+    sent.hydro.composition = chemistry::Composition::parse("H-1,He-4");
+    EXPECT_LT(sent.hydro.composition.abundances(0).protons, 1.);
+    sent.hydro.species = 2;
+    sent.burn.hydro = true;
+    sent.hydro.composition.useMassNumbers();
+    std::vector<char> data;
+    {
+        hpx::serialization::output_archive output(data);
+        output << sent;
+    }
+    Options copy{};
+    hpx::serialization::input_archive input(data, data.size());
+    input >> copy;
+    ASSERT_TRUE(copy.burn.hydro);
+    EXPECT_EQ(copy.hydro.composition, sent.hydro.composition);
+    auto const plasma = copy.hydro.composition.plasma(std::array{0.5, 0.5}, 0);
+    EXPECT_DOUBLE_EQ(plasma.abar, 1.6);
+    EXPECT_DOUBLE_EQ(plasma.zbar / plasma.abar, 0.75);
+}
+#endif

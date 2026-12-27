@@ -21,6 +21,9 @@
 #include <hpx/modules/program_options.hpp>
 #include <hpx/serialization/vector.hpp>
 
+#if defined(ASTROTIGER_NUCLEAR) && defined(ASTROTIGER_HELMHOLTZ)
+#include "nuclear_hydro.hpp"
+#endif
 #include "options.hpp"
 #include "problems.hpp"
 
@@ -89,6 +92,10 @@ bool processOptions(int argc, char* argv[]) {
 
 #ifdef ASTROTIGER_NUCLEAR
     run.add_options()
+        ("burn.hydro", withDefault(opts.burn.hydro), "couple nuclear burning to Helmholtz hydro")
+        ("burn.timeUnit", withDefault(opts.burn.timeUnit), "seconds per hydro code time")
+        ("burn.maxEnergyFraction", withDefault(opts.burn.maxEnergyFraction),
+            "maximum fractional heating or cooling per step, shared by the two half burns")
         ("burn.density", withDefault(opts.burn.density), "nuclear_burn density in g/cm^3")
         ("burn.temperature", withDefault(opts.burn.temperature), "nuclear_burn temperature in K")
         ("burn.fuel", withDefault(opts.burn.fuel), "isotope or mixture such as {{0.5,C-12},{0.5,O-16}}");
@@ -143,7 +150,7 @@ bool processOptions(int argc, char* argv[]) {
             "one element, molecule or mass mixture per species, e.g. {{0.75,H},{0.25,He}},H2")
         ("hydro.eos", withDefault(opts.hydro.eos), "Newtonian equation of state (ideal or helmholtz)")
         ("hydro.sahaMixture", po::value(&sahaMixture),
-            "Helmholtz equilibrium ionization, comma-separated mass fraction:A:Z triples (H to Zn)")
+            "Helmholtz equilibrium ionization, local or comma-separated mass fraction:A:Z triples (H to Zn)")
         ("hydro.abar", withDefault(opts.hydro.abar), "Helmholtz mean ion mass number")
         ("hydro.zbar", withDefault(opts.hydro.zbar), "Helmholtz mean ion charge")
         ("hydro.densityUnit", po::value(&opts.hydro.densityUnit),
@@ -188,6 +195,16 @@ bool processOptions(int argc, char* argv[]) {
             "enable two-photon pair creation and annihilation with full Comptonization")
         ("radiation.positronium", po::value(&opts.radiation.positronium)->implicit_value(true),
             "track radiative capture and para/ortho positronium decay")
+        ("radiation.excitedPositronium",
+            po::value(&opts.radiation.excitedPositronium)->implicit_value(true),
+            "resolve 2S and 2P positronium capture, cascade and annihilation")
+        ("radiation.excitedFractions", po::value(&opts.radiation.excitedFractions),
+            "initial Ps per net electron (2S para,2S ortho,2P para,2P ortho)")
+        ("radiation.photoionization", po::value(&opts.radiation.photoionization)->implicit_value(true),
+            "photoionize all enabled positronium levels")
+        ("radiation.anisotropicThreePhoton",
+            po::value(&opts.radiation.anisotropicThreePhoton)->implicit_value(true),
+            "resolve incident directions in inverse three-photon absorption")
         ("radiation.paraFraction", po::value(&opts.radiation.paraFraction),
             "initial para-positronium per net electron (default 0)")
         ("radiation.orthoFraction", po::value(&opts.radiation.orthoFraction),
@@ -224,18 +241,33 @@ bool processOptions(int argc, char* argv[]) {
         ("gravity.multipoleDegree", withDefault(opts.gravity.multipoleDegree),
             "maximum gravity harmonic degree (0-16)");
 
+    auto& mc = opts.mcfld;
+    po::options_description mcfld("MCFLD (interface, streaming, equilibrium, diffusion, sphere or sod)");
+    mcfld.add_options()
+        ("mcfld.packetsPerCell", withDefault(mc.packetsPerCell), "packets per cell or source sample")
+        ("mcfld.maxPackets", withDefault(mc.maxPackets), "maximum packets in one census or trial")
+        ("mcfld.seed", withDefault(mc.seed), "packet random seed")
+        ("mcfld.diffusionThreshold", withDefault(mc.diffusionThreshold),
+            "minimum cell optical depth for hybrid diffusion (>=3)")
+        ("mcfld.subcellInterface", withDefault(mc.subcellInterface), "reconstruct planar cut cells")
+        ("mcfld.hydro", po::value(&mc.hydro), "evolve gas (default off for interface and sphere)")
+        ("mcfld.velocityX", withDefault(mc.velocityX), "initial gas velocity along x in cm/s")
+        ("mcfld.transport", withDefault(mc.transport), "hybrid, imc or diffusion")
+        ("mcfld.boundary", po::value(&mc.boundary),
+            "reflecting, periodic or outflow (default outflow for sphere, reflecting otherwise)");
+
     po::options_description output("Output and checkpoints");
     output.add_options()    //
         ("output.enabled", withDefault(opts.output.enabled), "write solution files and checkpoints")
         ("output.interval", po::value(&opts.output.interval),
-            "hydro/MHD/particle steps between snapshots (Sod 1, others 0 for endpoints only)")
+            "steps between snapshots or TOV samples (Sod 1, others 0 for endpoints only)")
         ("checkpoint.restart", po::value(&opts.checkpoint.restart),
             "resume hydro, MHD or dark matter from an HDF5 file")
         ("checkpoint.interval", withDefault(opts.checkpoint.interval),
             "checkpoint hydro, MHD or particles every N steps and at completion (0 disables)");
 
     po::options_description settings;
-    settings.add(run).add(grid).add(amr).add(physics).add(output);
+    settings.add(run).add(grid).add(amr).add(physics).add(mcfld).add(output);
     command.add(settings);
 
     // Explicit values stored first take precedence over the same keys in the file.
@@ -259,11 +291,43 @@ bool processOptions(int argc, char* argv[]) {
         }
     }
     po::notify(values);
+    if (opts.run.problem == "mcfld") {
+        bool const sphere = opts.run.mode == "sphere";
+        if (values["grid.boxLength"].defaulted()) {
+            opts.grid.boxLength = sphere ? 1.e10 : 100.;
+        }
+        if (sphere && !values.count("run.finalTime")) {
+            opts.run.finalTime = 10.;
+        }
+        if (!values.count("mcfld.hydro")) {
+            mc.hydro = !sphere && !opts.run.mode.empty() && opts.run.mode != "interface";
+        }
+        if (!values.count("mcfld.boundary") && sphere) {
+            mc.boundary = "outflow";
+        }
+    } else {
+        for (auto const& [key, value] : values) {
+            if (key.starts_with("mcfld.") && !value.defaulted()) {
+                throw std::invalid_argument(key + " requires --run.problem=mcfld");
+            }
+        }
+    }
 #ifdef ASTROTIGER_NUCLEAR
-    if (opts.run.problem != "nuclear_burn" && opts.run.problem != "nuclear-burn" &&
-        (!values["burn.density"].defaulted() ||
-            !values["burn.temperature"].defaulted() || !values["burn.fuel"].defaulted())) {
-        throw std::invalid_argument("burn options require --run.problem=nuclear_burn");
+    bool const oneZone = opts.run.problem == "nuclear_burn" || opts.run.problem == "nuclear-burn";
+    if ((!oneZone && (!values["burn.density"].defaulted() ||
+                         !values["burn.temperature"].defaulted())) ||
+        (!oneZone && !opts.burn.hydro && !values["burn.fuel"].defaulted())) {
+        throw std::invalid_argument("Standalone burn options require --run.problem=nuclear_burn");
+    }
+    if (!opts.burn.hydro &&
+        (!values["burn.timeUnit"].defaulted() || !values["burn.maxEnergyFraction"].defaulted())) {
+        throw std::invalid_argument("Hydro burn controls require --burn.hydro=true");
+    }
+    if (opts.burn.hydro) {
+        if (oneZone)
+            throw std::invalid_argument("--burn.hydro requires a hydro problem");
+        if (values["hydro.eos"].defaulted())
+            opts.hydro.eos = "helmholtz";
     }
 #endif
 
@@ -305,6 +369,22 @@ bool processOptions(int argc, char* argv[]) {
     if (values.count("radiation.gasTemperature") &&
         !(opts.radiation.gasTemperature > 0 && std::isfinite(opts.radiation.gasTemperature))) {
         throw std::invalid_argument("Expected positive finite --radiation.gasTemperature");
+    }
+    if (opts.radiation.excitedPositronium || opts.radiation.photoionization) {
+        if (values.count("radiation.positronium") && !opts.radiation.positronium) {
+            throw std::invalid_argument("Excitation and photoionization require positronium");
+        }
+        opts.radiation.positronium = true;
+    }
+    if (values.count("radiation.excitedFractions") &&
+        (!opts.radiation.excitedPositronium || opts.radiation.excitedFractions.empty())) {
+        throw std::invalid_argument("Excited populations require --radiation.excitedPositronium");
+    }
+    if (opts.radiation.anisotropicThreePhoton) {
+        if (values.count("radiation.inverseThreePhoton") && !opts.radiation.inverseThreePhoton) {
+            throw std::invalid_argument("Directional absorption requires --radiation.inverseThreePhoton");
+        }
+        opts.radiation.inverseThreePhoton = true;
     }
     if (opts.radiation.inverseThreePhoton) {
         if (values.count("radiation.threePhoton") && !opts.radiation.threePhoton) {
@@ -401,18 +481,41 @@ bool processOptions(int argc, char* argv[]) {
         }
         opts.hydro.species = int(count);
     }
+#ifdef ASTROTIGER_NUCLEAR
+    if (opts.burn.hydro) {
+#ifdef ASTROTIGER_HELMHOLTZ
+        if (values.count("hydro.sahaMixture") || !values["hydro.abar"].defaulted() ||
+            !values["hydro.zbar"].defaulted())
+            throw std::invalid_argument("Burning requires local, fully ionized Helmholtz composition");
+        nuclear::prepareHydro(opts);
+        if (!values["hydro.species"].defaulted() && values["hydro.species"].as<int>() != hydro.species)
+            throw std::invalid_argument("--hydro.species must match the nuclear network");
+#else
+        throw std::invalid_argument("--burn.hydro requires ASTROTIGER_HELMHOLTZ=ON");
+#endif
+    }
+#endif
     if (values.count("hydro.sahaMixture")) {
         if (hydro.eos != "helmholtz" || !values["hydro.abar"].defaulted() ||
             !values["hydro.zbar"].defaulted()) {
             throw std::invalid_argument("--hydro.sahaMixture requires --hydro.eos=helmholtz "
                                         "without explicit hydro.abar or hydro.zbar");
         }
-        parseSahaMixture(sahaMixture, opts.hydro);
+        if (sahaMixture == "local")
+            opts.hydro.useLocalSaha();
+        else
+            parseSahaMixture(sahaMixture, opts.hydro);
     }
     if (hydro.eos == "helmholtz") {
         opts.hydro.fixedPlasma =
             !values["hydro.abar"].defaulted() || !values["hydro.zbar"].defaulted();
-        if (hydro.localPlasma()) {
+        // A reacting network can include a neutron slot. prepareHydro has
+        // validated the complete inventory and the charge of the actual fuel.
+        if (hydro.localPlasma()
+#ifdef ASTROTIGER_NUCLEAR
+            && !opts.burn.hydro
+#endif
+        ) {
             for (std::size_t s = 0; s < hydro.composition.size(); ++s) {
                 if (!(hydro.composition.abundances(s).protons > 0)) {
                     throw std::invalid_argument(
@@ -544,7 +647,18 @@ bool processOptions(int argc, char* argv[]) {
             }
         }
     }
-    if ((benchmark == "brio_wu" || benchmark == "brio_wu_3d" || benchmark == "grmhd_shock") &&
+    bool const star = benchmark == "grhd_tov" || benchmark == "grmhd_tov";
+    if (star) {
+        if (values["grid.boxLength"].defaulted()) {
+            opts.grid.boxLength = 32;
+        }
+        if (values["hydro.atmosphereDensity"].defaulted() &&
+            values["hydro.atmospherePressure"].defaulted()) {
+            opts.hydro.atmosphereDensity = 1.e-10;
+            opts.hydro.atmospherePressure = 1.e-18;
+        }
+    }
+    if ((star || benchmark == "brio_wu" || benchmark == "brio_wu_3d" || benchmark == "grmhd_shock") &&
         values["hydro.gamma"].defaulted()) {
         opts.hydro.gamma = 2;
     }

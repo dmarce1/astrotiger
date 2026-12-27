@@ -22,12 +22,19 @@ struct PairModel {
     bool positronium = false;
     bool inverseThreePhoton = false;
     bool cooling = false;
+    bool excitedPositronium = false;
+    bool photoionization = false;
+    bool anisotropicThreePhoton = false;
+
+    std::size_t boundBins() const {
+        return excitedPositronium ? 6 : positronium ? 2 : 0;
+    }
 
     std::size_t freeBins() const {
         return gammas.empty() ? 1 : gammas.size();
     }
     std::size_t bins() const {
-        return freeBins() + (positronium ? 2 : 0);
+        return freeBins() + boundBins();
     }
 };
 
@@ -80,8 +87,11 @@ public:
     bool cooling() const {
         return model_.cooling;
     }
+    std::size_t ionizingBins() const {
+        return model_.photoionization ? model_.boundBins() : 0;
+    }
     void updateTransport(double temperature, double pairs = 0,
-        std::span<double const> kinetic = {});
+        std::span<double const> kinetic = {}, std::span<double const> atoms = {});
     double transportExtinction(std::size_t g) const {
         return relativistic() ? groups_[g].absorption + kernel_.bins[g].transport :
                                 groups_[g].extinction();
@@ -108,7 +118,8 @@ public:
 
     // For a kinetic PairModel pass one nonnegative abundance per gamma.
     // For positronium append the para and ortho abundances after all
-    // free bins (one free abundance for thermal pairs).
+    // free bins (one free abundance for thermal pairs). For excited Ps
+    // append four more in the order 2S para, 2S ortho, 2P para, 2P ortho.
     // The stage overload replaces these values with the corresponding rates.
     int solve(std::span<Moments> state, Gas& gas, double rho, double mu, double gamma, double dt,
         double ratio, bool slab, std::span<double> bins) {

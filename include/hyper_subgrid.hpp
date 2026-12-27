@@ -34,6 +34,9 @@
 #include "euler_moments.hpp"
 #include "euler_state.hpp"
 #include "face.hpp"
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+#include "nuclear_dg.hpp"
+#endif
 #include "runge_kutta.hpp"
 #include "silo_output.hpp"
 #include "simd.hpp"
@@ -264,6 +267,20 @@ private:
     static constexpr bool kSpecies = std::is_same_v<Type, double> &&
         (kSRHD || kHelmholtz || requires { typename State<Type>::PrimitiveJumps; });
     species::Block species_;
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+    struct NoHeat {};
+    [[no_unique_address]] std::conditional_t<kHelmholtz, double, NoHeat> burnHeat_{};
+
+    double halfBurn(double step, int substeps = 0) requires(kHelmholtz) {
+        double const heat = nuclear::react<dimensionCount, modeCount, degree, InvalidMean>(
+            np1State_, species_, 0.5 * step, substeps != 0);
+        // The source may not erase gas modes to rescue its own failed solve.
+        checkPlasma(np1State_, interior, species_, [](auto, auto const&) { throw InvalidMean(); });
+        if (substeps && step / substeps > estimateTimeStep())
+            throw InvalidMean("Post-burn CFL violation");
+        return heat;
+    }
+#endif
 #ifdef ASTROTIGER_CUDA
     static constexpr bool kSpeciesDevice = kSpecies && kDimensionCount <= 3 &&
         degree == Degree::total && kModeCount <= 3;
@@ -309,7 +326,7 @@ private:
     static auto plasmaMean(species::Field const& field, size_t i) requires(kHelmholtz) {
         return stellar_eos::projectPlasma<V, 1>([&](size_t s) {
             return std::array{cell_simd::load<V>(&field.density[s * field.cells + i])};
-        })[0];
+        });
     }
 
     [[no_unique_address]] std::array<int, (interiorWidth > 0) ? dimensionCount : 0> origin_{};
@@ -592,7 +609,12 @@ public:
                 species_.resize(h.species, interior.volume(), kModeVolume);
                 species_.template initialize<dimensionCount, kModeCount, degree>(
                     np1State_.getDensity(), [&](size_t i, auto const&, auto fractions) {
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+                        nuclear::initializeMixture(
+                            (interiorWidth ? 0 : origin[0]) + int(i / stride), width, fractions);
+#else
                         species::bands((interiorWidth ? 0 : origin[0]) + int(i / stride), width, fractions);
+#endif
                     }, true);
             }
         }
@@ -821,6 +843,8 @@ private:
                         accumulate(state.primitive());
                     } else if constexpr (kMHD) {
                         accumulate(state.getPressure());
+                    } else if constexpr (requires { state.acoustics(); }) {
+                        accumulate(state.acoustics());
                     } else {
                         accumulate();
                     }
@@ -875,6 +899,11 @@ public:
         }
         return estimateTimeStep();
     }
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+    double lastNuclearHeat() const requires(kHelmholtz) {
+        return burnHeat_;    // Sum of energy density changes over cell means.
+    }
+#endif
     Subgrid const& state() const {
         return np1State_;
     }
@@ -1326,11 +1355,37 @@ public:
                 dt *= Type(0.45);
         }
         dt = std::min(dt, finalTime - time);
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+        // RK needs the half-burned state as its stage base. Keep only the
+        // original energy and isotope modes in addition to the normal snapshot.
+        struct Original {
+            std::array<std::valarray<Type>, kModeVolume> energy;
+            species::Field mixture;
+            int retries = 0;
+        };
+        std::conditional_t<kHelmholtz, std::optional<Original>, std::nullptr_t> original{};
+        if constexpr (kHelmholtz) {
+            if (getOptions().burn.hydro) {
+                original.emplace();
+                original->energy = nState_.back();
+                original->mixture = species_;
+            }
+        }
+#endif
         Type savedTime = time;
         if constexpr (kSource) {
             savedTime = domain.time;
         }
         auto const restore = [&] {
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+            if constexpr (kHelmholtz) {
+                if (original) {
+                    nState_.back() = original->energy;
+                    static_cast<species::Field&>(species_) = original->mixture;
+                    species_.started = false;
+                }
+            }
+#endif
             np1State_ = nState_;
             if constexpr (kSource) {
                 domain.time = savedTime;
@@ -1344,6 +1399,14 @@ public:
             int stage = 0;
             Type work = kZero;
             try {
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+                if constexpr (kHelmholtz) {
+                    if (original) {
+                        burnHeat_ = halfBurn(dt, 1);
+                        nState_.back() = np1State_.back();
+                    }
+                }
+#endif
 #ifdef ASTROTIGER_CUDA
                 if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
                     !kPhysical && !kSource && std::is_same_v<Integrator, Rk3Stage3<double>> &&
@@ -1409,12 +1472,29 @@ public:
                         domain.time = stepEndTime(time, dt, finalTime);
                     }
                     endStep<useLimiter>();
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+                    if constexpr (kHelmholtz) {
+                        if (original)
+                            burnHeat_ += halfBurn(dt);
+                    }
+#endif
                     if constexpr (kSource) {
                         domain.work += work;
                     }
                 }
                 return dt;
             } catch (InvalidMean const &) {
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+                if constexpr (kHelmholtz) {
+                    if (original) {
+                        restore();
+                        if (++original->retries > 24)
+                            throw;
+                        dt *= kHalf;
+                        continue;
+                    }
+                }
+#endif
                 if constexpr (kAder) {
                     restore();
                 } else if (stage == 0) {
@@ -1556,7 +1636,8 @@ private:
                 State<V> mean;
                 for (int f = 0; f < kFieldCount; ++f)
                     mean[f] = cell_simd::load<V>(grid[f][0], i);
-                if (!mean.sanityCheck(plasmaMean<V>(species_, i)))
+                auto const average = plasmaMean<V>(species_, i);
+                if (!mean.sanityCheck(average[0]))
                     throw InvalidMean();
             });
         } else if constexpr (kM1 || kComponentBasis) {
@@ -1653,7 +1734,8 @@ private:
             State<V> mean;
             for (int f = 0; f < kFieldCount; ++f)
                 mean[f] = cell_simd::load<V>(grid[f][0], i);
-            if (!mean.sanityCheck(plasmaMean<V>(field, i)))
+            auto const average = plasmaMean<V>(field, i);
+            if (!mean.sanityCheck(average[0]))
                 throw InvalidMean();
             if constexpr (checkNodes && kModeVolume > 1) {
                 auto const plasma = plasmaNodes<V>(field, i);
@@ -2329,21 +2411,14 @@ private:
     void projectEulerFlux(std::array<std::array<V, count>, kFieldCount>& left,
         std::array<std::array<V, count>, kFieldCount> const& right, int dim, size_t cell,
         amr::RotationSample<kModeCount> sample = {},
-        std::array<chemistry::Plasma<double>, count> const* facePlasma = nullptr) const {
+        stellar_eos::PlasmaSamples<double, count> const* facePlasma = nullptr) const {
         withMotion<V>(cell, [&]<typename Motion>(Motion const& motion) {
             auto const solve = [&]<typename T>(State<T> const &l, State<T> const &r, size_t q) {
                 if constexpr (kHelmholtz) {
                     auto const plasma = [&](int side) {
                         if (!facePlasma)
                             return stellar_eos::fixedPlasma<T>();
-                        auto const* start = &facePlasma[side][q];
-                        if constexpr (std::experimental::is_simd_v<T>) {
-                            return chemistry::Plasma<T>{
-                                T([&](auto lane) { return start[lane].abar; }),
-                                T([&](auto lane) { return start[lane].zbar; })};
-                        } else {
-                            return *start;
-                        }
+                        return facePlasma[side].template pack<T>(q);
                     };
                     auto const a = l.recover(plasma(0));
                     auto const b = r.recover(plasma(1));
