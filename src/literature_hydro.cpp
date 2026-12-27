@@ -18,23 +18,28 @@ namespace {
     using namespace literature_hydro;
 
     struct Totals {
-        double mass = 0, energy = 0, angular = 0;
+        double mass = 0, energy = 0, angular = 0, momentum = 0;
     };
 
     template <class State>
     Totals totals(Domain const& d, std::vector<State> const& cells) {
-        long double mass = 0, energy = 0, angular = 0;
+        long double mass = 0, energy = 0, angular = 0, momentum = 0;
+        bool const wall = d.name == "noh_wall";
         for (int k = 0; k < d.nz; ++k) {
             for (int j = 0; j < d.ny; ++j) {
                 for (int i = 0; i < d.nx; ++i) {
                     auto const& s = cells[d.index(i, j, k)];
+                    if (wall) {
+                        momentum += s[0];
+                    }
                     mass += s.getDensity();
                     energy += s.getEnergy();
                     angular += d.x(i) * s[1] - d.y(j) * s[0];
                 }
             }
         }
-        return {double(mass * d.volume()), double(energy * d.volume()), double(angular * d.volume())};
+        return {double(mass * d.volume()), double(energy * d.volume()),
+            double(angular * d.volume()), double(momentum * d.volume())};
     }
 
     // Locations from finite differences are estimates at cell faces. Keep
@@ -176,6 +181,10 @@ namespace {
         if (!(std::abs(dm) <= 1e-9 * std::max(initial.mass, final.mass) &&
             std::abs(de) <= 1e-9 * std::max(initial.energy, final.energy))) {
             throw std::runtime_error("Hydro test failed its mass or energy budget");
+        }
+        double const dp = final.momentum - initial.momentum - b.wallImpulse + b.inletMomentum;
+        if (d.name == "noh_wall" && !(std::abs(dp) <= 1e-9 * std::max(1., b.wallImpulse))) {
+            throw std::runtime_error("Noh wall failed its momentum budget");
         }
         constexpr bool volume = State::kFields == 6;
         bool const exact = (d.periodic() && d.name != "kelvin_helmholtz") || d.riemann() ||
@@ -320,6 +329,11 @@ namespace {
             b.tauUses, b.samples, grid.retries);
         if constexpr (volume) {
             std::printf(" nz=%d max_abs_vz=%.9g max_z_density_jump=%.9g", d.nz, maxVz, maxZJump);
+        }
+        if (d.name == "noh_wall") {
+            std::printf(" momentum=%.15g momentum_error=%.6g wall_impulse=%.15g"
+                        " inlet_momentum=%.15g wall_impulse_exact=%.15g",
+                final.momentum, dp, b.wallImpulse, b.inletMomentum, time * nohWallPost<State>().getPressure());
         }
         if (d.name == "noh" || d.name == "noh_corner") {
             std::printf(" shock_radius_exact=%.9g", time / 3);

@@ -73,7 +73,38 @@ do
 done
 ```
 
-## Solver and output
+The solver integrates the wall Riemann momentum flux over accepted
+Runge–Kutta stages. Compare `wall_impulse` with `wall_impulse_exact` = pt,
+where p is the stopped gas pressure. The first cell pressure `p_wall` is
+a separate diagnostic. With both face integrals oriented along positive x,
+the expected change in total momentum is `wall_impulse - inlet_momentum`.
+The reported `momentum_error` subtracts that change from the measured one.
+
+### Adaptive planar solver
+
+The [1D finite-volume driver](../src/amr_noh.cpp) advances all active cells
+with one timestep. At each scheduled regrid it updates the mesh after
+the accepted step and before checkpointing.
+It uses the same gas state, entropy switch, HLLC solve and order 1 or 2
+update as the uniform wall problem. At order 2 the wall and inlet cells
+use constant traces. Internal patch boundaries use the adjacent leaf.
+For consecutive widths h₋, h and h₊ and primitive jumps a and b, the
+half-slope is minmod(a, b, h(a + b)/(h₋ + 2h + h₊)), following
+[Zeng, Table 4.1](https://arxiv.org/pdf/1301.0967).
+The two owners of a remote interface use the same left and right traces
+in positive x order. `stage_bytes` and `stage_packets` count outgoing
+numerical payloads for the FV stages in this launch. `remote_cf_faces`
+counts coarse–fine faces across owners once per accepted step.
+
+Adaptive snapshots are restartable HDF5 files named `noh_wall.h5`
+at the end and `noh_wall.<cycle>.h5` at output intervals. Scheduled
+checkpoints use `noh_wall.<cycle>.chk.h5`. Restart restores the cycle,
+time and integrated boundary budgets. The new run may use a different
+number of HPX localities. `inlet_mass` and `inlet_energy` use the positive
+x convention and are negative for this inflow. `boundary_mass` and
+`boundary_energy` give the net transfers into the domain.
+
+## Uniform solver and output
 
 These cases use a uniform finite-volume driver with OctoII's
 `EulerState`, HLLC flux, dual-energy pressure recovery and entropy synchronization.

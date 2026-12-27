@@ -77,14 +77,18 @@ State boundaryFlux(Domain const& d, State const& inside, int axis, int side, int
 
 struct Balance {
     double mass = 0, energy = 0, work = 0;
+    double wallImpulse = 0, inletMomentum = 0;
     size_t tauUses = 0, samples = 0;
 };
 
 template <class State>
 class Grid {
+public:
     struct Faces {
         State lo, hi;
     };
+
+private:
     using Field = std::vector<State>;
     Domain const d;
     static constexpr int dimensions = State::kFields - 3;
@@ -94,6 +98,7 @@ class Grid {
     std::vector<State> primitive;
     std::vector<double> gravity;
 
+public:
     // Piecewise linear reconstruction with a monotonized central slope.
     // Reconstruct pressure separately to avoid differencing total energies
     // in the high-Mach advection and cold disk problems.
@@ -118,7 +123,8 @@ class Grid {
         return u;
     }
 
-    static Faces reconstruct(State const& prev, State const& q, State const& next, double halfGdx) {
+    static Faces reconstruct(State const& prev, State const& q, State const& next, double halfGdx,
+        double centered = 0.25) {
         State half{};
         for (int f = 0; f < State::fieldCount(); ++f) {
             double a = q[f] - prev[f], b = next[f] - q[f];
@@ -129,7 +135,7 @@ class Grid {
                 b -= halfGdx * (q.getDensity() + next.getDensity());
             }
             if ((a > 0 && b > 0) || (a < 0 && b < 0)) {
-                half[f] = std::copysign(std::min({std::abs(a), std::abs(b), 0.25 * std::abs(a + b)}), a);
+                half[f] = std::copysign(std::min({std::abs(a), std::abs(b), centered * std::abs(a + b)}), a);
             }
         }
         if (halfGdx != 0) {
@@ -139,6 +145,7 @@ class Grid {
         return {conserved(q - half), conserved(q + half)};
     }
 
+private:
     void sweep(Field const& from, Field& to, int axis, double t, double delta,
         double weight, bool linear, Balance& budget) {
         int const n = axis == 0 ? d.nx : (axis == 1 ? d.ny : d.nz);
@@ -186,6 +193,10 @@ class Grid {
                         state[f] = std::fma(delta, left[f] - right[f], state[f]);
                     }
                     left = right;
+                }
+                if (axis == 0 && d.name == "noh_wall") {
+                    budget.wallImpulse += boundaryWeight * first[0];
+                    budget.inletMomentum += boundaryWeight * left[0];
                 }
                 budget.mass += boundaryWeight * (first.getDensity() - left.getDensity());
                 budget.energy += boundaryWeight * (first.getEnergy() - left.getEnergy());
@@ -320,6 +331,8 @@ public:
             balance.mass += budget.mass;
             balance.energy += budget.energy;
             balance.work += budget.work;
+            balance.wallImpulse += budget.wallImpulse;
+            balance.inletMomentum += budget.inletMomentum;
             balance.tauUses += budget.tauUses;
             balance.samples += budget.samples;
             return dt;
