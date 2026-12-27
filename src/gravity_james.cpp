@@ -20,7 +20,8 @@ namespace {
     // of contractions across rows and quadrature nodes unchanged.
     void addScaled(double* dst, double const* src, int n, double scale) {
         forRow(0, n, [&]<typename V>(int i) {
-            store(dst + i, load<V>(dst + i) + scale * load<V>(src + i));
+            using std::fma;
+            store(dst + i, fma(V(scale), load<V>(src + i), load<V>(dst + i)));
         });
     }
 
@@ -37,14 +38,15 @@ namespace {
             double const theta = std::numbers::pi * a / m;
             double const s = std::sin(0.5 * theta);
             double const x = 2 * u * s;
-            if (x * x > 45) {
+            double const x2 = x * x;
+            if (x2 > 45) {
                 break;
             }
             // Fourth order has symbol 4 sin^2(theta/2) [1+sin^2(theta/2)/3].
-            double const symbol = x * x * (layers == 1 ? 1 : 1 + s * s / 3);
+            double const symbol = x2 * (layers == 1 ? 1 : 1 + s * s / 3);
             double const factor = ((a == 0 || a == m) ? 0.5 : 1) * std::exp(-symbol) / m;
             for (int i = 0; i < extent; ++i) {
-                k[i] += factor * std::cos(i * theta);
+                k[i] = std::fma(factor, std::cos(i * theta), k[i]);
             }
         }
         return k;

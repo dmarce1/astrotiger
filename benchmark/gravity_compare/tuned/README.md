@@ -1,5 +1,8 @@
 # MrCharlie gravity at matched accuracy
 
+A [later comparison](../optimized/README.md) adds distance-dependent orders,
+explicit FMA, a revised near field and periodic FFTs.
+
 [Results](results.csv) · [Quiet trials](timed.csv) · [All screening cases](screen.csv) ·
 [Refinement](refined.csv) · [Previous solver](../README.md) · [M2L profile](../profile/README.md)
 

@@ -30,12 +30,16 @@ enum class Boundary { periodic, multipole, james };
 enum class Method { multigrid = 0, fmm = 1 };    // Checkpoint values.
 
 // Solver-local controls. Separation is measured in box widths. A zero leaf
-// selects four cells per axis in 3D, eight in 2D. Nondefaults are 3D only.
+// selects four cells per axis in 3D, eight in 2D. Only degree cuts vary in 2D.
 struct FmmOptions {
     int degree = 12;        // Even Cartesian expansion degree, 6 through 14.
     int separation2 = 9;    // Open pairs with squared offset below this (4..16).
     int leaf = 0;           // 0, 4 or 8 cells per axis.
     bool smooth = false;    // Smooth volume sources, sixth-order quadrature and force.
+
+    // Each nonzero squared box distance drops two ranks from the M2L
+    // contraction. Increasing thresholds, then zeros. Empty keeps fixed order.
+    std::array<int, 4> degreeCuts2{};
 
     bool operator==(FmmOptions const&) const = default;
 };

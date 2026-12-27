@@ -7,13 +7,13 @@
 #include <cstddef>
 #include <memory>
 #include <numbers>
-#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
 #include "gravity_boundary.hpp"
+#include "gravity_fmm_kernels.hpp"
 
 namespace gravity::detail {
 namespace {
@@ -196,7 +196,7 @@ namespace {
             for (int j = 0; j < terms; ++j) {
                 auto const* kernel = g.data() + sums[starts[first] + j];
                 for (int k = 0; k < lanes; ++k)
-                    row[k] += kernel[k] * m[j];
+                    row[k] = std::fma(kernel[k], m[j], row[k]);
             }
             std::copy_n(row.begin(), lanes, l.data() + first);
             if constexpr (first + lanes < size)
@@ -207,8 +207,10 @@ namespace {
             for (int i = 0; i < size; ++i) {
                 int const n = rank(indices[slots[i]]);
                 double const v = child[i] / (1 << n);
-                for (int j = 0; j < count(degree - n); ++j)
-                    parent[sums[starts[i] + j]] += v * shift[j];
+                for (int j = 0; j < count(degree - n); ++j) {
+                    auto& entry = parent[sums[starts[i] + j]];
+                    entry = std::fma(v, shift[j], entry);
+                }
             }
         }
 
@@ -490,6 +492,23 @@ namespace {
         std::unique_ptr<Folded> folded2, folded4;
         std::vector<Level> levels;
         std::vector<Tensor> samples;
+        std::vector<unsigned char> orders;
+
+        // Truncate by total rank, symmetrically in the source and target.
+        // Shifts, the root and folded periodic tensors always use degree P.
+        static void translate(int q, Green const& g, Tensor const& m, Tensor& l) {
+            if (q == P) {
+                Basis::contract(g, m, l);
+                return;
+            }
+            for (int i = 0; i < Basis::count(q); ++i) {
+                auto const terms = Basis::count(q - rank(Basis::indices[Basis::slots[i]]));
+                double value = l[i];
+                for (int j = 0; j < terms; ++j)
+                    value = std::fma(g[Basis::sums[Basis::starts[i] + j]], m[j], value);
+                l[i] = value;
+            }
+        }
         struct Neighbor {
             Index delta;
             std::size_t center;
@@ -584,7 +603,7 @@ namespace {
                     leaf.active[b] = 1;
                     auto const& sample = samples[samples.size() - 1 - offset<D>(cell, side)];
                     for (int i = 0; i < Basis::size; ++i)
-                        m[i] += mass * sample[i];
+                        m[i] = std::fma(mass, sample[i], m[i]);
                 });
             });
             for (int depth = int(levels.size()) - 2; depth >= 0; --depth) {
@@ -618,6 +637,12 @@ namespace {
             Mesh& mesh, std::span<double const> rho, Index box, Tensor const& local) const {
             auto const& leaf = levels.back();
             std::array<double, volume<D>(B)> values{};
+            Index begin{}, end{};
+            for (int d = 0; d < D; ++d) {
+                begin[d] = std::max(0, -mesh.layers - B * box[d]);
+                end[d] = std::min(B, n + mesh.layers - B * box[d]);
+            }
+            std::array<fmm_kernel::Source, volume<D>(B)> sources;
             for (auto const& [delta, center] : neighbors) {
                 auto const s = sourceBox(leaf, box - delta);
                 if (s == leaf.active.size() || !leaf.active[s])
@@ -626,83 +651,52 @@ namespace {
                 for (int d = 0; d < D; ++d)
                     source[d] &= leaf.width - 1;
                 auto const start = B * offset<D>(source, n);
+                int size = 0;
                 cube<D>(0, B, [&](Index cell) {
                     double const mass = rho[start + offset<D>(cell, n)];
-                    if (mass == 0)
-                        return;
-                    auto const* weights = direct.data() + center - offset<D>(cell, pitch);
-                    for (int i = 0; i < B; ++i) {
-                        for (int j = 0; j < (D == 3 ? B : 1); ++j) {
-                            auto const row = D == 3 ? i * B + j : i;
-                            auto const* kernel = weights + (D == 3 ? i * pitch + j : i) * pitch;
-                            for (int k = 0; k < B; ++k)
-                                values[row * B + k] += mass * kernel[k];
-                        }
-                    }
+                    if (mass != 0)
+                        sources[size++] = {mass, direct.data() + center - offset<D>(cell, pitch)};
                 });
+                fmm_kernel::direct<D, B>(values.data(), sources.data(), size, pitch, begin, end);
             }
-            cube<D>(0, B, [&](Index cell) {
-                Index x{};
-                for (int d = 0; d < D; ++d) {
-                    x[d] = B * box[d] + cell[d];
-                    if (x[d] < -mesh.layers || x[d] >= n + mesh.layers)
-                        return;
+            // Interleave independent dot products along each target row.
+            // Visit coefficients in the same order for every target.
+            for (int i = begin[0]; i < end[0]; ++i)
+                for (int j = D == 3 ? begin[1] : 0; j < (D == 3 ? end[1] : 1); ++j) {
+                    int const row = (D == 3 ? i * B + j : i) * B;
+                    std::array<double, B> far{};
+                    for (int a = 0; a < Basis::size; ++a)
+                        for (int k = 0; k < B; ++k)
+                            far[k] = std::fma(local[a], samples[row + k][a], far[k]);
+                    for (int k = begin[D - 1]; k < end[D - 1]; ++k) {
+                        auto const cell = mesh.cell(B * box[0] + i, B * box[1] + (D == 3 ? j : k),
+                            D == 3 ? B * box[2] + k : 0);
+                        mesh.phi[cell] = values[row + k] + (D == 3 ? far[k] / B : far[k]);
+                    }
                 }
-                auto const i = offset<D>(cell, B);
-                double const far =
-                    std::inner_product(local.begin(), local.end(), samples[i].begin(), 0.);
-                mesh.phi[mesh.cell(x[0], x[1], x[2])] = values[i] + (D == 3 ? far / B : far);
-            });
         }
 
 #if defined(__AVX512F__) || defined(__AVX2__)
         // As in CosmicTiger, make each SIMD lane an independent interaction.
         // Here all lanes can share g: a reflection changes the signs of the
         // source and target moments but leaves the Green index unchanged.
-#if defined(__AVX512F__)
-        static constexpr int lanes = 8, rowBlock = 8;
-#else
-        static constexpr int lanes = 4, rowBlock = 4;
-#endif
-        using Lane = double __attribute__((vector_size(lanes * sizeof(double))));
-        static constexpr int count = Basis::size;
+        static constexpr int lanes = fmm_kernel::lanes, count = Basis::size;
+        using Lane = fmm_kernel::Lane;
         struct Workspace {
             Lane source[count], part[count], sign[count];
         };
         std::unique_ptr<Workspace> work;
         std::vector<std::array<Tensor, 8>> fields;
 
-        // Interleave target coefficients for each source. Completing
-        // one entire output row first makes the compiler spill long-lived
-        // source vectors and leaves only a single FMA dependency chain.
-        template <int First, int J, std::size_t... K>
-        [[gnu::always_inline]] static inline void column(
-            double const* g, Lane const* m, Lane* l, std::index_sequence<K...>) {
-            auto const v = m[J];
-            ((l[First + K] += v * g[Basis::sums[Basis::starts[First + K] + J]]), ...);
-        }
-
-        template <int First, int J>
-        static consteval int outputs() {
-            int n = 0;
-            while (n < rowBlock && First + n < count &&
-                J < Basis::starts[First + n + 1] - Basis::starts[First + n])
-                ++n;
-            return n;
-        }
-
-        template <int First, std::size_t... J>
-        [[gnu::noinline]] static void rows(double const* __restrict__ g, Lane const* __restrict__ m,
-            Lane* __restrict__ l, std::index_sequence<J...>) {
-            (column<First, J>(g, m, l, std::make_index_sequence<outputs<First, J>()>{}), ...);
-        }
-
-        template <int First = 0>
-        static void packet(Green const& g, Workspace& w) {
-            rows<First>(g.data(), w.source, w.part,
-                std::make_index_sequence<Basis::starts[First + 1] - Basis::starts[First]>{});
-            if constexpr (First + rowBlock < count)
-                packet<First + rowBlock>(g, w);
+        template <int Q = P>
+        static void packet(int q, Green const& g, Workspace& w) {
+            if constexpr (Q > 6) {
+                if (q < Q) {
+                    packet<Q - 2>(q, g, w);
+                    return;
+                }
+            }
+            fmm_kernel::Rows<Cartesian<3, Q>>::apply(g.data(), w.source, w.part);
         }
 
         // In a full periodic level each octant owns one lane. No reduction,
@@ -730,13 +724,14 @@ namespace {
                             auto const delta = Geometry::reflect(entry.delta, c);
                             input[k] = &level.moments[sourceBox(level, target[c] - delta)];
                         }
-                        for (int i = 0; i < count; ++i) {
+                        int const q = folded ? P : orders[entry.kernel];
+                        for (int i = 0; i < Basis::count(q); ++i) {
                             Lane gathered;
                             for (int k = 0; k < lanes; ++k)
                                 gathered[k] = (*input[k])[i];
                             w.source[i] = gathered * w.sign[i];
                         }
-                        packet(green[entry.kernel], w);
+                        packet(q, green[entry.kernel], w);
                     }
                     for (int i = 0; i < count; ++i) {
                         auto const value = w.part[i] * w.sign[i];
@@ -753,7 +748,7 @@ namespace {
             Tensor* output;
         };
 
-        void flush(Green const& green, Pair const* pairs, int live) const
+        void flush(int q, Green const& green, Pair const* pairs, int live) const
             requires(D == 3)
         {
             // A short tail costs less in the original single-pair loop.
@@ -761,26 +756,26 @@ namespace {
                 for (int k = 0; k < live; ++k) {
                     auto const& [input, sign, output] = pairs[k];
                     Tensor source, part{};
-                    for (int i = 0; i < count; ++i)
+                    for (int i = 0; i < Basis::count(q); ++i)
                         source[i] = (*sign)[i] * (*input)[i];
-                    Basis::contract(green, source, part);
-                    for (int i = 0; i < count; ++i)
+                    translate(q, green, source, part);
+                    for (int i = 0; i < Basis::count(q); ++i)
                         (*output)[i] += (*sign)[i] * part[i];
                 }
                 return;
             }
             auto& w = *work;
-            for (int i = 0; i < count; ++i) {
+            for (int i = 0; i < Basis::count(q); ++i) {
                 w.source[i] = Lane{};
                 w.part[i] = Lane{};
             }
             for (int k = 0; k < live; ++k)
-                for (int i = 0; i < count; ++i)
+                for (int i = 0; i < Basis::count(q); ++i)
                     w.source[i][k] = (*pairs[k].input)[i] * (*pairs[k].sign)[i];
-            packet(green, w);
+            packet(q, green, w);
             // Several lanes may contribute to the same target.
             for (int k = 0; k < live; ++k)
-                for (int i = 0; i < count; ++i)
+                for (int i = 0; i < Basis::count(q); ++i)
                     (*pairs[k].output)[i] += w.part[i][k] * (*pairs[k].sign)[i];
         }
 
@@ -803,13 +798,13 @@ namespace {
                             continue;
                         pairs[live++] = {&level.moments[s], &table.signs[mask], field + c};
                         if (live == lanes) {
-                            flush(table.green[k], pairs, live);
+                            flush(orders[k], table.green[k], pairs, live);
                             live = 0;
                         }
                     }
                 }
                 if (live)
-                    flush(table.green[k], pairs, live);
+                    flush(orders[k], table.green[k], pairs, live);
             }
         }
 #endif
@@ -881,7 +876,8 @@ namespace {
                         Tensor source;
                         for (int i = 0; i < Basis::size; ++i)
                             source[i] = sign[i] * level.moments[s][i];
-                        Basis::contract(green[entry.kernel], source, part);
+                        translate(folded ? P : orders[entry.kernel], green[entry.kernel],
+                            source, part);
                         if constexpr (D == 2)
                             if (!folded)
                                 part[0] += level.logarithm * source[0];
@@ -916,6 +912,16 @@ namespace {
             cube<D>(0, side,
                 [&](Index cell) { samples[offset<D>(cell, side)] = Basis::powers(cell, side); });
             setupDirect(tune.smooth);
+            orders.reserve(table.reflections.size());
+            for (auto const& entry : table.reflections) {
+                int q = P;
+                for (int cut : tune.degreeCuts2) {
+                    if (!cut || norm2(entry.distance) < cut)
+                        break;
+                    q -= 2;
+                }
+                orders.push_back(q);
+            }
         }
 
         void solve(Mesh& mesh, std::span<double const> rho) override {

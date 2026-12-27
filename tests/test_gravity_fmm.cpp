@@ -181,6 +181,43 @@ TEST(GravityFmm, TunedTreesAreReciprocalForDenseAndSparseSources) {
     }
 }
 
+TEST(GravityFmm, DistanceCutsPreserveReciprocity) {
+    for (int d : {2, 3})
+        for (auto boundary : {Boundary::periodic, Boundary::multipole})
+            checkPair(d, boundary, d == 2 ? 64 : 32, {.degreeCuts2 = {11, 18}});
+}
+
+TEST(GravityFmm, UniformCutMatchesLowerDegreeIncludingGhosts) {
+    // At the first far shell every translation drops exactly two ranks.
+    // Higher ranks in the shifts cannot contribute to this truncated field.
+    constexpr int n = 16;
+    for (int b : {4, 8}) {
+        FmmOptions const low{.degree = 6, .separation2 = 4, .leaf = b, .smooth = true};
+        FmmOptions const cut{
+            .degree = 8, .separation2 = 4, .leaf = b, .smooth = true, .degreeCuts2 = {4}};
+        auto const make = [](FmmOptions fmm) {
+            return Solver(n, length, {.order = 4, .method = gravity::Method::fmm, .fmm = fmm});
+        };
+        auto expected = make(low);
+        auto actual = make(cut);
+        std::vector<double> rho(n * n * n);
+        for (int i = 0; i < n * n * n; i += 2) {
+            rho[i] = (i % 11 - 5) / 32.;
+            rho[i + 1] = -rho[i];
+        }
+        for (bool sparse : {false, true}) {
+            if (sparse)
+                std::fill(rho.begin() + 32, rho.end(), 0.);
+            expected.solve(rho);
+            actual.solve(rho);
+            for (int i = -3; i < n + 3; ++i)
+                for (int j = -3; j < n + 3; ++j)
+                    for (int k = -3; k < n + 3; ++k)
+                        ASSERT_NEAR(actual.potential(i, j, k), expected.potential(i, j, k), 1.e-13);
+        }
+    }
+}
+
 TEST(GravityFmm, OversizedLeafAndSmoothCornerStencils) {
     Solver tiny(2, length,
         {.boundary = Boundary::periodic,
@@ -321,11 +358,19 @@ TEST(GravityFmm, SmoothWaveAndCompactMassConverge) {
     }
 }
 
+TEST(GravityFmm, DensePeriodicVariableOrder) {
+    auto const error = fieldErrors(3, true, 32, 4, {.smooth = true, .degreeCuts2 = {11, 18}});
+    EXPECT_LT(error[0], 1.64585e-5);
+    EXPECT_LT(error[1], 3.28604e-5);
+}
+
 TEST(GravityFmm, InvalidTuning) {
     using gravity::Method;
     for (auto fmm : {FmmOptions{.degree = 4}, FmmOptions{.degree = 9}, FmmOptions{.degree = 16},
              FmmOptions{.separation2 = 3}, FmmOptions{.separation2 = 17}, FmmOptions{.leaf = 2},
-             FmmOptions{.leaf = 6}})
+             FmmOptions{.leaf = 6}, FmmOptions{.degreeCuts2 = {8}},
+             FmmOptions{.degreeCuts2 = {11, 11}}, FmmOptions{.degreeCuts2 = {11, 0, 18}},
+             FmmOptions{.degree = 8, .degreeCuts2 = {11, 18}}})
         EXPECT_THROW(Solver(8, 1., {.method = Method::fmm, .fmm = fmm}), std::invalid_argument);
     EXPECT_THROW(
         Solver(8, 1., {.method = Method::fmm, .fmm = {.smooth = true}}), std::invalid_argument);
