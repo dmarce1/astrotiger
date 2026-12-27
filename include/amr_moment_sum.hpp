@@ -18,13 +18,13 @@ namespace amr::distributed {
 // Each owner packs in layout order. Two owners exchange directly. For
 // larger jobs, gather once on rank zero and return only the combined row.
 // A nontrivial finish runs only on the root, even with two owners, so its
-// result can include data held only on the Poisson grid. Return that result
+// result can include ordered particle moments. Return that result
 // in place of the reduced row. Console-only operations specify one site.
-template <typename Accumulator, std::size_t N, typename Finish = std::identity>
+template <typename Accumulator, std::size_t N, typename Total = double, typename Finish = std::identity>
 auto sumPatches(auto const &mesh, std::size_t sites,
     auto const &row, auto const &account, Finish finish = {}) {
     using Buffers = std::vector<std::vector<double>>;
-    std::array<double, N> total{};
+    std::array<Total, N> total{};
     bool const direct = sites == 2 && std::is_same_v<Finish, std::identity>;
     auto const exchangeRows = [&](Buffers buffers) {
         for (auto const &buffer : buffers) {
