@@ -152,7 +152,9 @@ void pnStageRate(std::span<double const> u, std::span<double> rate,
         double const lambdaRate =
             speed * ((opacity.chi - opacity.kappa) * inv * jx + opacity.kappa * q * B) / denom;
         double const drag = speed * opacity.chi * inv;
-        double const hRate = drag * (b * px - u[1] / unit) + lambdaRate * rows[1].y;
+        // X - u/unit = w/(1+w) b M X. Thus the drag part of the
+        // increment X/(1+w) - u/unit is w/(1+w) (b M X - X).
+        double const hRate = drag * (b * px - rows[1].x) + lambdaRate * rows[1].y;
         double const residual = shift + diagonalDt * hRate;
         if (std::abs(residual) <=
             32 * std::numeric_limits<double>::epsilon() * std::max(std::abs(b0), std::abs(shift))) {
@@ -162,7 +164,7 @@ void pnStageRate(std::span<double const> u, std::span<double> rate,
                 double const mx =
                     (l * rows[l - 1].x + (l + 1 < rows.size() ? (l + 1.) * rows[l + 1].x : 0.)) /
                     (2. * l + 1);
-                rate[l] = unit * (drag * (b * mx - u[l] / unit) + lambdaRate * rows[l].y);
+                rate[l] = unit * (drag * (b * mx - rows[l].x) + lambdaRate * rows[l].y);
             }
             return;
         }

@@ -1,5 +1,6 @@
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <stdexcept>
 #include <vector>
 
@@ -58,6 +59,9 @@ void checkStage(int n, double velocity, double dt, double ratio, Opacities opaci
             expected += .5 * Rule::weights[i] * source * p;
         }
         if (!(std::abs(rate[l] * ratio / c.c - expected) < 3.e-14)) {
+            std::fprintf(stderr,
+                "P%d l=%d velocity=%g dt=%g R=%g got=%.17g expected=%.17g\n", n, l, velocity,
+                dt, ratio, rate[l] * ratio / c.c, expected);
             throw std::runtime_error("P_N stage disagrees with directional gray exchange");
         }
     }
