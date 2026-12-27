@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <string>
 
+#include "chemistry.hpp"
 #include "cosmology.hpp"
 #include "multigroup.hpp"
 #include "riemann_solver.hpp"
@@ -90,6 +91,7 @@ struct Options {
         RiemannSolver mhdSolver = kDefaultMhdSolver;
         MhdCleaning mhdCleaning = MhdCleaning::ct;
         int species = 0;
+        chemistry::Composition composition;
         struct DualEnergy {
             double pressureSwitch = 0.001;
             double updateSwitch = 0.1;
@@ -143,6 +145,7 @@ struct Options {
         ar & amr.partition;
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;
+        ar & hydro.composition;
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
         ar & radiation.redistribution & radiation.compton & radiation.gasTemperature

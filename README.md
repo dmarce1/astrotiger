@@ -129,6 +129,74 @@ Restart with the same count. Older checkpoints work with transport disabled.
 Run `python3 benchmark/check_species.py build/astrotiger` with h5py and NumPy
 for the end-to-end conservation, output and restart checks.
 
+#### Chemical composition of each evolved species
+
+Use `hydro.composition` to give each transported field a fixed chemical
+composition. For example, this run evolves two partial densities. Field 0
+contains 75% atomic hydrogen and 25% helium by mass. Field 1 is molecular
+hydrogen.
+
+```sh
+./build/astrotiger --run.problem=sod --hydro.composition='{{0.75,H},{0.25,He}},H2' --run.finalTime=.01
+```
+
+The equivalent INI setting is
+
+```ini
+[hydro]
+composition = {{0.75,H},{0.25,He}}, H2
+```
+
+Each entry is a pure constituent or a list of `{mass fraction, constituent}`
+pairs. Entries follow `rho_species_0`, `rho_species_1`, … in order. The count
+is inferred. An explicit `hydro.species` must match. Omitting the composition
+keeps the count-only behavior. Within each mixture, repeated constituents
+combine, zero weights drop out and finite, nonnegative fractions must sum
+to one within `1e-12`. The spatial fractions passed to `initializeSpecies`
+still specify how much of each field is present in each cell.
+
+* All 118 [mathlib elements](include/third_party/mathlib/README.md) are available
+  by name or symbol, case insensitive. Exact molecular and ion symbols take
+  precedence, so `CO` is carbon monoxide and `Co` is cobalt.
+* Use `H2`, `H2+`, `HD`, `D2`, `H3+`, `HeH+`, `LiH`, `CO`, `OH` or `H2O`
+  for molecules, and `H+`, `H-`, `D+`, `He+` or `He++` for atomic ions.
+  The primordial choices follow [Grackle](https://arxiv.org/abs/1610.09591)
+  and [Galli & Palla](https://arxiv.org/abs/astro-ph/9803315).
+* `D` means `H-2`. Explicit isotope labels such as `H-1`, `He-4` and `C-12`
+  retain their mass number A. An unqualified element has A = 0 and
+  `neutron` has (Z, A) = (0, 1). The parser checks A ≥ Z but does not check
+  isotope stability. Masses use mathlib atomic weights, [NIST masses for
+  H-1 and D](https://physics.nist.gov/cgi-bin/Compositions/stand_alone.pl?ele=H)
+  and A u for other explicit nuclides. Molecular masses sum the constituent
+  atomic masses, ignoring binding energy and electron gain or loss.
+
+The [C++ interface](include/chemistry.hpp) stores the mixtures once per run.
+Build a projection once and reuse it on uniform `grid.species()` or AMR
+`mesh.species(p)` planes. For the example above, `h2` selects field 1
+and `hydrogen` returns 0.75 times field 0 plus all of field 1.
+
+```cpp
+auto const& composition = getOptions().hydro.composition;
+auto const h2 = composition.particle("H2");
+auto const hydrogen = composition.element("H");
+double const rhoH2 = h2(grid.species(), cell);
+double const rhoH = hydrogen(grid.species(), cell);
+```
+
+This extends the mass-weighted mixing calculation of
+[Gritton et al.](https://arxiv.org/abs/1411.4902) to each constituent.
+Element totals partition a molecule according to the mass of its atoms.
+The units match the transported densities. No additional cell fields,
+reactions or equation-of-state changes are enabled by this option.
+
+Silo snapshots and HDF5 checkpoints store the ordered mapping once in
+`species_composition`. In h5py, read the checkpoint text with
+`file["species_composition"][:].tobytes().decode("ascii")`. Supply the same
+mapping on restart. A changed field order or composition is rejected.
+Count-only checkpoints remain usable with the same anonymous count.
+Run `python3 benchmark/check_chemistry.py build/astrotiger` for uniform and
+AMR output, restart and compatibility checks.
+
 ### Additional literature benchmarks
 
 The [hydro](benchmark/literature_hydro.md), [gravity](benchmark/literature_gravity.md),

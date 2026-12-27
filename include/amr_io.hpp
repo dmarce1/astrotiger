@@ -89,6 +89,7 @@ void output(
     auto const names = Hierarchy::State::getFieldNames();
     constexpr int modes = kModeSize<D, Hierarchy::order>;
     int const speciesCount = detail::speciesCount(mesh);
+    visualization::writeComposition(file.get(), speciesCount, filename);
     auto const variables = [&](auto&& write) {
         for (size_t f = 0; f < names.size(); ++f) {
             for (int m = 0; m < modes; ++m) {
