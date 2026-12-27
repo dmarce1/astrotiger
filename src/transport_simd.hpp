@@ -40,8 +40,9 @@ inline void m1Faces(M1Cell const* u, M1Cell* next, int left, int right, int coun
         } else {
             auto const flux = solveRiemannProblem(u[a], u[b], axis, tau);
             for (int f = 0; f < M1Cell::kFields; ++f) {
-                next[a][f] -= courant * flux[f];
-                next[b][f] += courant * flux[f];
+                double const change = courant * flux[f];
+                next[a][f] -= change;
+                next[b][f] += change;
             }
         }
     });

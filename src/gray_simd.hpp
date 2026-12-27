@@ -33,7 +33,8 @@ Pair<V> massPair(V const a, V const b, V const weight) {
     V const sum = a * a + b * b, cross = 2 * a * b;
     V const even = factor * (sum * sum + cross * cross);
     V const odd = -2 * factor * sum * cross;
-    return {even, odd, 4 * inverse * (a * even - b * odd), 4 * inverse * (a * odd - b * even)};
+    V const derivative = 4 * inverse;
+    return {even, odd, derivative * (a * even - b * odd), derivative * (a * odd - b * even)};
 }
 
 // Keep only the two one-dimensional rules. Contiguous azimuths form a
@@ -132,10 +133,10 @@ bool slab(std::array<double, N> const& alpha, std::array<double, N + 1>& moments
     std::array<V, 2 * N - 1> h{};
     for (std::size_t i = 0; i < count; i += V::size()) {
         V const x(&rule[0][i], stdx::element_aligned);
-        V const x2 = x * x;
+        V const x2 = x * x, x4 = x2 * x2;
         V even = alpha[0] + x2 * alpha[2];
         if constexpr (N == 5) {
-            even += (x2 * x2) * alpha[4];
+            even += x4 * alpha[4];
         }
         V odd = alpha[1];
         if constexpr (N >= 4) {
@@ -146,7 +147,7 @@ bool slab(std::array<double, N> const& alpha, std::array<double, N + 1>& moments
             return false;
         }
         auto const p = massPair(even, odd, V(&rule[1][i], stdx::element_aligned));
-        V const flux = x * p.odd, hx = x * p.hOdd, x4 = x2 * x2;
+        V const flux = x * p.odd, hx = x * p.hOdd;
         u[0] += p.even;
         u[1] += flux;
         u[2] += x2 * p.even;
@@ -157,14 +158,15 @@ bool slab(std::array<double, N> const& alpha, std::array<double, N + 1>& moments
         h[3] += x2 * hx;
         h[4] += x4 * p.hEven;
         if constexpr (N >= 4) {
+            V const x6 = x4 * x2;
             u[4] += x4 * p.even;
             h[5] += x4 * hx;
-            h[6] += x4 * x2 * p.hEven;
-        }
-        if constexpr (N == 5) {
-            u[5] += x4 * flux;
-            h[7] += x4 * x2 * hx;
-            h[8] += x4 * x4 * p.hEven;
+            h[6] += x6 * p.hEven;
+            if constexpr (N == 5) {
+                u[5] += x4 * flux;
+                h[7] += x6 * hx;
+                h[8] += x4 * x4 * p.hEven;
+            }
         }
     }
     for (std::size_t i = 0; i < u.size(); ++i) {
