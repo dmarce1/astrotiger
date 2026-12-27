@@ -58,26 +58,58 @@ private:
         return dg_detail::inverse(matrix);
     }();
 
+    // Subtract the constant part before differentiating, just as in
+    // the conservative DG target. Visit stride-one lines first.
     template <typename V>
-    static Element<V> divergence(Element<V> const &u) {
-        Element<V> result{};
-        FluxCorrection<D, N>::forEachLine([&](int axis, int start, int stride) {
-            std::array<State<D, V>, N> flux;
+    static void differentiate(Element<V> &result, std::array<State<D, V>, N> const &flux,
+        int start, int stride) {
+        for (int f = 0; f < State<D, V>::kFields; ++f) {
+            std::array<V, N> values;
             for (int k = 0; k < N; ++k) {
-                flux[k] = u[start + k * stride].flux(axis);
+                values[k] = flux[k][f] - flux[0][f];
             }
-            for (int f = 0; f < State<D, V>::kFields; ++f) {
-                std::array<V, N> values;
-                for (int k = 0; k < N; ++k) {
-                    values[k] = flux[k][f] - flux[0][f];
-                }
-                auto const derivative = Line<N, V>::strongDerivative(0, values);
-                for (int k = 0; k < N; ++k) {
+            auto const derivative = Line<N, V>::strongDerivative(0, values);
+            for (int k = 0; k < N; ++k) {
+                if (stride == 1) {
+                    result[start + k][f] = derivative[k];
+                } else {
                     result[start + k * stride][f] += derivative[k];
                 }
             }
-        });
-        return result;
+        }
+    }
+
+    // Input and output may alias. For planar Q3, accumulate the first
+    // derivative in each consumed row. Keep the other fluxes transposed in
+    // the old divergence scratch so both directions share one gas recovery.
+    template <typename V>
+    static void divergence(Element<V> const &u, Element<V> &result) {
+        using LineFlux = std::array<State<D, V>, N>;
+        if constexpr (D == 2 && N == 4) {
+            std::array<LineFlux, N> columns;
+            for (int i = 0; i < N; ++i) {
+                LineFlux row;
+                for (int j = 0; j < N; ++j) {
+                    auto const flux = u[i * N + j].planarFluxes();
+                    columns[j][i] = flux[0];
+                    row[j] = flux[1];
+                }
+                differentiate<V>(result, row, i * N, 1);
+            }
+            for (int j = 0; j < N; ++j) {
+                differentiate<V>(result, columns[j], j, N);
+            }
+        } else {
+            Element<V> scratch;
+            FluxCorrection<D, N>::forEachLine([&](int axis, int start, int stride) {
+                LineFlux flux;
+                for (int k = 0; k < N; ++k) {
+                    flux[k] = u[start + k * stride].flux(axis);
+                }
+                differentiate<V>(scratch, flux, start, stride);
+            });
+            result = scratch;
+        }
     }
 
 public:
@@ -104,18 +136,22 @@ public:
         for (int sweep = 1; sweep < N; ++sweep) {
             if (sweep == 1) {
                 // Sweep one starts constant in time. Integrate its divergence exactly.
-                auto const first = divergence<V>(initial);
-                for (int t = 0; t < N; ++t) {
+                // Use the first time slice as scratch, writing it last.
+                divergence<V>(initial, q[0]);
+                for (int t = N - 1; t >= 0; --t) {
                     double const scale = dtOverH * (1 + Time::nodes[t]);
                     for (size_t i = 0; i < initial.size(); ++i) {
-                        q[t][i] = initial[i] - scale * first[i];
+                        for (int f = 0; f < State<D, V>::kFields; ++f) {
+                            q[t][i][f] =
+                                dg_detail::multiplyAdd(-scale, q[0][i][f], initial[i][f]);
+                        }
                     }
                 }
             } else {
                 // Reuse each time slice for its divergence. The time solve
                 // then needs only a single column of scratch per field.
                 for (auto &slice : q) {
-                    slice = divergence<V>(slice);
+                    divergence<V>(slice, slice);
                 }
                 for (size_t i = 0; i < initial.size(); ++i) {
                     for (int f = 0; f < State<D, V>::kFields; ++f) {
@@ -125,8 +161,8 @@ public:
                         }
                         for (int t = 0; t < N; ++t) {
                             auto const &row = dg_detail::coefficients<double, integral>[t];
-                            q[t][i][f] =
-                                initial[i][f] - dtOverH * dg_detail::dot(row, column.data());
+                            q[t][i][f] = dg_detail::multiplyAdd(
+                                -dtOverH, dg_detail::dot(row, column.data()), initial[i][f]);
                         }
                     }
                 }
