@@ -125,7 +125,7 @@ double MHD<D, N>::timeStep(Workspace &work) {
         dx = std::min(dx, h(p));
     bool tracesOnly = false;
     bool complete = false;
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     tracesOnly = deviceTerms(work, -1, -1, &speed);
     complete = tracesOnly && work.staged;
     if (!tracesOnly)

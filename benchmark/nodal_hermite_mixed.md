@@ -136,25 +136,25 @@ The [gravity tests](../tests/test_nodal_gravity.cpp) cover the actual production
 Use a clean reference checkout at `c35acbe` as `old_src`. Use another copy with only `include/nodal_reciprocal.hpp`, `include/nodal_gravity.hpp` and `benchmark/nodal_hermite_fields.cpp` replaced by their mixed-filter versions as `new_src`. Keep the same compiled CPU gravity library in both measurements. Run the following from the mixed-filter checkout using Bash, GCC and FFTW. Select an available hardware thread in `cpu`, pin all runs, and reserve its sibling for the four field timing passes.
 
 ```bash
-cmake -S old_src -B old -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_JAMES=ON \
-    -DASTROTIGER_BUILD_MMS=OFF -DASTROTIGER_HELMHOLTZ=OFF
+cmake -S old_src -B old -DCMAKE_BUILD_TYPE=Release -DOCTOII_JAMES=ON \
+    -DOCTOII_BUILD_MMS=OFF -DOCTOII_HELMHOLTZ=OFF
 cmake --build old --target gravity
 mkdir -p new
-flags=(-O3 -DNDEBUG -std=gnu++23 -march=native -ffp-contract=off -DASTROTIGER_JAMES)
-export ASTROTIGER_GRAVITY_SMOOTHER=simd ASTROTIGER_SURFACE=simd
+flags=(-O3 -DNDEBUG -std=gnu++23 -march=native -ffp-contract=off -DOCTOII_JAMES)
+export OCTOII_GRAVITY_SMOOTHER=simd OCTOII_SURFACE=simd
 for mode in old new
 do
   src=${mode}_src
   extra=()
-  if [[ $mode == old ]]; then extra=(-DASTROTIGER_HERMITE_REFERENCE_ONLY); fi
+  if [[ $mode == old ]]; then extra=(-DOCTOII_HERMITE_REFERENCE_ONLY); fi
   g++ "${flags[@]}" -I"$src/include" "${extra[@]}" \
       benchmark/nodal_hermite_response.cpp -o "$mode/response"
   g++ "${flags[@]}" -I"$src/include" "$src/benchmark/nodal_hermite_fields.cpp" \
       old/libgravity.a -lfftw3 -o "$mode/fields"
   for driver in scalar simd
   do
-    extra=(-DASTROTIGER_NODAL_MULTIGRID -DASTROTIGER_NODAL_TIMING)
-    if [[ $driver == simd ]]; then extra+=(-DASTROTIGER_NODAL_SIMD_GRAVITY); fi
+    extra=(-DOCTOII_NODAL_MULTIGRID -DOCTOII_NODAL_TIMING)
+    if [[ $driver == simd ]]; then extra+=(-DOCTOII_NODAL_SIMD_GRAVITY); fi
     g++ "${flags[@]}" -I"$src/include" "${extra[@]}" "$src/benchmark/nodal_star_3d.cpp" \
         old/libgravity.a -lfftw3 -o "$mode/$driver"
   done
@@ -171,7 +171,7 @@ do
   taskset -c "$cpu" "${pass%?}/fields" timing > "$pass.csv"
 done
 g++ "${flags[@]}" -Inew_src/include \
-    -DASTROTIGER_HERMITE_REFERENCE="\"$PWD/old_src/include/nodal_reciprocal.hpp\"" \
+    -DOCTOII_HERMITE_REFERENCE="\"$PWD/old_src/include/nodal_reciprocal.hpp\"" \
     benchmark/nodal_hermite_pair.cpp old/libgravity.a -lfftw3 -o paired
 taskset -c "$cpu" ./paired > paired.csv
 taskset -c "$cpu" python3 benchmark/nodal_hermite_timing.py \
@@ -186,6 +186,6 @@ cmake --build build --target gravity_tests nodal_tests nodal_star_checks nodal_s
 ctest --test-dir build -R '^(Gravity|NodalGravity|NodalHydro)\.' --output-on-failure
 for d in 2 3
 do
-  ASTROTIGER_GRAVITY_HERMITE=jet$d build/nodal_star_simd_checks
+  OCTOII_GRAVITY_HERMITE=jet$d build/nodal_star_simd_checks
 done
 ```

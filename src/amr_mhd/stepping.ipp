@@ -3,7 +3,7 @@
 
 template <int D, int N>
 void MHD<D, N>::stage(Workspace &work, double dt, double weight) {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     if (deviceTerms(work, -1, -1, nullptr)) {
         faces<true>([&](Interface const &f) {
             if (!deviceInterior(f, work.batches.size() == 1)) {
@@ -171,7 +171,7 @@ void MHD<D, N>::derivatives(Workspace &work, int first, int last, double dt, int
         auto const mask = local_.mask[c.patch][c.index];
         return ct_ && ((l == first - 1 && (mask & 1)) || (l == last + 1 && (mask & 2)));
     };
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     bool const offload = deviceTerms(work, first, last, nullptr);
 #else
     constexpr bool offload = false;
@@ -196,7 +196,7 @@ void MHD<D, N>::derivatives(Workspace &work, int first, int last, double dt, int
                     return;
                 assert(selected(face.right));
             }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
             if (offload && active && deviceInterior(face, work.batches.size() == 1))
                 return;
 #endif
@@ -482,14 +482,23 @@ double MHD<D, N>::fraction(int p, int tick, int span, int point) const {
 }
 
 template <int D, int N>
-void MHD<D, N>::aderStep(double dt) {
+void MHD<D, N>::aderStep([[maybe_unused]] Workspace &work, double dt) {
     prediction_.resize(size());
     if (ct_ && lastFineSteps_ > 1) {
         predictorA_.resize(size());
     }
     double const fineDt = dt / lastFineSteps_;
     for (int tick = 0; tick < lastFineSteps_; ++tick) {
-        patchTerms(first_, last_, tick, fineDt);
+        // Only intervals beginning on this tick need a new polynomial.
+        // Waiting parents keep their predictor and frozen CT potential.
+        bool predicted = false;
+#ifdef OCTOII_CUDA
+        if (weno_ && work.index >= 0) {
+            int const start = firstActiveLevel(tick, first_, last_);
+            predicted = deviceTerms(work, start, last_, nullptr, fineDt);
+        }
+#endif
+        patchTerms(first_, last_, tick, fineDt, predicted);
         for (auto const &face : plan_.interfaces) {
             interface<true>(face, nullptr, 0, true, true, tick);
         }
@@ -559,14 +568,13 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
         ownerSites_ = sites;
         weightByLevel_ = weighted;
     }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     // The public state() accessor may have been used between advances,
     // including through a reference obtained before the previous step.
     Workspace host;
     auto &cache = scratch_.value;
-    // Resident DG kernels evolve spatial modes, not FV cell averages.
     // Resident and streaming MHD kernels both encode binary subfaces.
-    bool const gpu = refinementRatio() == 2 && !weno_ && owners_.empty() &&
+    bool const gpu = refinementRatio() == 2 && owners_.empty() &&
         astro_cuda::enabled(cells());
     if (gpu && !cache) {
         int const index = astro_cuda::deviceIndex();
@@ -576,7 +584,8 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
     if (!gpu && cache)
         cache->invalidate();
     Workspace &work = gpu ? *cache : host;
-    work.wantStages = gpu;
+    // The host rebuilds WENO modes between stages and subcycle ticks.
+    work.wantStages = gpu && !weno_;
 #else
     Workspace work;
 #endif
@@ -584,7 +593,7 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
     if (weno_)
         checkNodes();
     double dt = std::min(timeStep(work) * lastFineSteps_, finalTime - time);
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     if (work.wantStages && work.staged && time + dt > time && residentStep(work, dt))
         return dt;
 #endif
@@ -607,8 +616,8 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
         rhs_ = saved_;
     if (ct_ && emf_.empty())
         emf_ = a_;
-#ifdef ASTROTIGER_CUDA
-    if (ader)
+#ifdef OCTOII_CUDA
+    if (ader && !weno_)
         work.invalidate();
 #endif
     if (local && !ader) {
@@ -623,7 +632,7 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
     for (int attempt = 0; attempt < 12 && time + dt > time; ++attempt) {
         try {
             if (ader) {
-                aderStep(dt);
+                aderStep(work, dt);
                 return dt;
             }
             if (local) {
@@ -642,7 +651,7 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
             }
             return dt;
         } catch (BadState const &) {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
             work.invalidate();
 #endif
             if (local && !ader) {

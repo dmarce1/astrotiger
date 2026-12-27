@@ -33,7 +33,7 @@ All rows start with exactly the same DG means and slopes at t = 7.75 and RMS 1.3
 | Blend from 1.98 to 2.02 | 1.65e−7 | 2.50e−7 | 2.71e−7 |
 | Blend from 1.90 to 2.10 | 1.65e−7 | 2.47e−7 | 2.72e−7 |
 
-Correcting the limiter late leaves the existing disturbance in the solution. Smoothing the radial decision reduced the t = 8.5 RMS by about 260×. These controls distinguish the source of the disturbance from its amplification. [Wakimura et al.](https://arxiv.org/abs/2106.01872) investigated arithmetic symmetry in high-order shock capturing. [Simon and Mandal](https://arxiv.org/abs/1803.04954) used a differentiable pressure sensor to control HLLC antidiffusion. The linear blends here are diagnostic experiments with AstroTiger's two flux paths.
+Correcting the limiter late leaves the existing disturbance in the solution. Smoothing the radial decision reduced the t = 8.5 RMS by about 260×. These controls distinguish the source of the disturbance from its amplification. [Wakimura et al.](https://arxiv.org/abs/2106.01872) investigated arithmetic symmetry in high-order shock capturing. [Simon and Mandal](https://arxiv.org/abs/1803.04954) used a differentiable pressure sensor to control HLLC antidiffusion. The linear blends here are diagnostic experiments with OctoII's two flux paths.
 
 ## Changing only the corner search from t = 0
 

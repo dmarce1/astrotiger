@@ -170,8 +170,8 @@ private:
     size_t ownerSites_ = 0;
     bool weightByLevel_ = false;
     distributed::MagneticTraffic traffic_;
-    void interiorTerms(int p, int tick, double fineDt, bool remote = false);
-    void patchTerms(int first, int last, int tick = -1, double fineDt = 0);
+    void interiorTerms(int p, int tick, double fineDt, bool remote = false, bool predicted = false);
+    void patchTerms(int first, int last, int tick = -1, double fineDt = 0, bool predicted = false);
     size_t termStride(bool waiting) const;
     void packTerms(size_t p, std::vector<double> &output, bool result, int tick) const;
     void unpackTerms(size_t p, std::span<double const> &input, bool result, int tick);
@@ -187,7 +187,8 @@ private:
     void predict(Cell c, double dt);
     int ticks(int p) const;
     double fraction(int p, int tick, int span, int point) const;
-    void aderStep(double dt);
+    struct Workspace;
+    void aderStep(Workspace &work, double dt);
 
     double h(int p) const {
         return 1.0 / (width_ * refinementPower(region(p).level));
@@ -215,7 +216,6 @@ private:
         bool leftActive = true, bool rightActive = true, int tick = 0);
     void applyFlux(Interface const &face, Face const &flux, Register *reg, double weight,
         bool leftActive, bool rightActive, int span = 1);
-    struct Workspace;
     static void release(Workspace *workspace);
     // Copies start with empty scratch. Keep the same layout in CPU-only
     // callers and the separately compiled CUDA-enabled implementation.
@@ -239,7 +239,9 @@ private:
     void markInterfaces(Subcycling &work) const;
     void prepareLocalStages(Workspace &work) const;
     bool residentStep(Workspace &work, double dt);
-    bool deviceTerms(Workspace &work, int first, int last, Position *speed);
+    // Supply speed for CFL, fineDt for a streamed ADER predictor, or
+    // neither for a Runge-Kutta derivative on the selected levels.
+    bool deviceTerms(Workspace &work, int first, int last, Position *speed, double fineDt = -1.);
     void prepareSubcycling();
     void extendWenoBands(Subcycling &work) const;
     void derivatives(Workspace &work, int first, int last, double dt, int stage);

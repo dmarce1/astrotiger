@@ -25,7 +25,7 @@ def records(folder, name, n, count, end):
 
 def reflection(rows):
     t = rows[0][0]
-    image, draw = canvas("Mach 10 at the wall", "AstroTiger   /   Double Mach reflection    ·    HLLC", t)
+    image, draw = canvas("Mach 10 at the wall", "OctoII   /   Double Mach reflection    ·    HLLC", t)
     # Locate the leading compression in the wall-adjacent row of the fine grid.
     rho = rows[1][3]
     n = len(rho)
@@ -61,7 +61,7 @@ def reflection(rows):
 
 def reversal(rows, history):
     t, _, theta, _ = rows[0]
-    image, draw = canvas("A reversal of fields", "AstroTiger   /   Ideal MHD    ·    Constrained transport", t)
+    image, draw = canvas("A reversal of fields", "OctoII   /   Ideal MHD    ·    Constrained transport", t)
     blend = np.clip((t-1.25)/.65, 0, 1)
     for i, (stamp, energy, tilt, data) in enumerate(rows):
         if theta != tilt or stamp != t or energy < 0 or np.min(data[1]) < 0:

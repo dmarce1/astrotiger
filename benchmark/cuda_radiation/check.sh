@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 export APEX_DISABLE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 HPX_NUM_THREADS=1
-unset ASTROTIGER_CUDA
+unset OCTOII_CUDA
 for name in base candidate; do
     "b-$name/cuda_tests" --gtest_color=no --gtest_filter='CudaRadiation.*' | tee "tests-$name.log"
     grep -q -E '\[  PASSED  \] [1-9]' "tests-$name.log"

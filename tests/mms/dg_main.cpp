@@ -26,11 +26,11 @@ Names cases(std::string const& choice) {
     Names singles{"hydro", "radiation", "mhd", "gravity", "gr"};
     Names combined{"hydro+radiation", "hydro+gravity", "mhd+gravity", "hydro+gr", "mhd+gr",
         "hydro+gravity+radiation"};
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
     singles.emplace_back("nuclear");
     combined.emplace_back("hydro+nuclear");
 #endif
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
     combined.emplace_back("hydro+gr+nuclear");
 #endif
     if (choice == "single")
@@ -41,7 +41,7 @@ Names cases(std::string const& choice) {
     if (choice == "all" || choice == "matrix")
         return singles;
 
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
     // Matched control for hydro+nuclear, selected explicitly.
     singles.emplace_back("hydro+passive");
 #endif
@@ -114,7 +114,7 @@ bool study(hpx::program_options::variables_map const& options) {
             Result previous;
             for (int n = first; n <= last; n *= 2) {
                 auto const advance = [&]() -> Result {
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
                     if (physics == "nuclear")
                         return burning(p, n);
                     if (physics == "hydro+nuclear" || physics == "hydro+passive") {

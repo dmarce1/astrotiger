@@ -149,7 +149,7 @@ def layout(case, shape, hi):
     def label(x, y, text, size, color=INK, **style):
         return fig.text(x, y, text, fontsize=size, color=color, va="center", **style)
 
-    label(.04, .95, "ASTROTIGER    /    3D RADIATION TRANSPORT", 9, ACCENT, weight="bold")
+    label(.04, .95, "OCTOII    /    3D RADIATION TRANSPORT", 9, ACCENT, weight="bold")
     label(.039, .895, CASES[case][0], 21, weight="bold")
     z = (shape[2]//2+.5) / shape[2]
     grid = " × ".join(map(str, shape))

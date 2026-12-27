@@ -17,8 +17,8 @@ and carbon. The measured runs use aprox13.
 git submodule update --init --recursive -- hpxfft
 ./hpxfft/hpx/prepare-codelets.sh
 cmake -S . -B build-dg -DCMAKE_BUILD_TYPE=Release -DHPX_DIR="$HPX_DIR" \
-  -DASTROTIGER_BUILD_PHYSICS_MMS=ON -DASTROTIGER_BUILD_MMS=ON \
-  -DASTROTIGER_NUCLEAR_NETWORK=aprox13 -DASTROTIGER_HELMHOLTZ=ON
+  -DOCTOII_BUILD_PHYSICS_MMS=ON -DOCTOII_BUILD_MMS=ON \
+  -DOCTOII_NUCLEAR_NETWORK=aprox13 -DOCTOII_HELMHOLTZ=ON
 cmake --build build-dg --target mms_dg
 dg=build-dg/tests/mms/mms_dg
 "$dg" --physics=single --order=0 >individual.csv

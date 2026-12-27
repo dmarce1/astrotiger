@@ -6,7 +6,7 @@ from nodal_gravity_timing import compare_kernel, timed
 
 
 def measure(binary, surface_mode, case):
-    os.environ["ASTROTIGER_SURFACE"] = surface_mode
+    os.environ["OCTOII_SURFACE"] = surface_mode
     row = timed(binary, *case)
     width, packs = int(row["surface_width"]), int(row["surface_packs"])
     if surface_mode == "scalar":
@@ -22,7 +22,7 @@ def measure(binary, surface_mode, case):
 
 
 if __name__ == "__main__":
-    os.environ["ASTROTIGER_GRAVITY_SMOOTHER"] = "simd"
+    os.environ["OCTOII_GRAVITY_SMOOTHER"] = "simd"
     # The original surface column counts gas-bearing FV elements.
     compare_kernel(__doc__, measure, phases=("surface", "hydro", "gravity", "advance"),
                    mode_column="surface_mode", counters=("surface_width", "surface_packs"),

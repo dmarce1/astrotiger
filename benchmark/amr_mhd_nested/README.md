@@ -104,7 +104,7 @@ guarantee positive pointwise pressure for arbitrary input states.
 
 ## Measurements
 
-Use local AstroTiger solver revision `6fc9ece` (change `5d18cd6`).
+Use local OctoII solver revision `6fc9ece` (change `5d18cd6`).
 The circularly polarized wave has amplitude 0.1, background pressure
 0.1, density 1, $\gamma=5/3$, and propagates along the periodic unit
 cube's diagonal. The method uses HLLD, SSPRK3 and constrained transport.
@@ -156,7 +156,7 @@ The serial adapter runs the ordinary per-patch loop and rejects calls
 requiring distributed execution. No HPX startup, checkpoint I/O or
 runtime output files are included.
 
-Use a fresh output directory. Set `REPO` to an AstroTiger checkout,
+Use a fresh output directory. Set `REPO` to an OctoII checkout,
 `STUDY` to the directory containing these files, and `CORES` to
 the allocated physical CPU IDs (here `12,13`). Retain Python assertions.
 

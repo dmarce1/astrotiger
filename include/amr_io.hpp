@@ -2,6 +2,7 @@
 // stages are reconstructed in memory.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -35,12 +36,29 @@
 
 namespace amr {
 
+// Visit consecutive global particle IDs. A reader stages the incoming blocks
+// until the enclosing gas and particle restart has succeeded.
+struct ParticleStream {
+    virtual ~ParticleStream() = default;
+    virtual std::size_t count() const = 0;
+    virtual void beginRead(std::size_t count) = 0;
+    virtual void load(std::size_t first, std::span<dark_matter::Particle const> block) = 0;
+    virtual void fetch(std::size_t first, std::span<dark_matter::Particle> block) = 0;
+
+    std::size_t blockSize() const {
+        auto const n = count();
+        return std::min<std::size_t>(8192, n / 2 + n % 2);
+    }
+};
+
 struct GravityCheckpoint {
     double length;
     double constant;
     // A non-null vector selects a joint checkpoint, even when empty before a read.
     std::vector<dark_matter::Particle> *particles = nullptr;
     gravity::Method method = gravity::Method::multigrid;
+    // A stream selects the same joint format and takes precedence over the vector.
+    ParticleStream *stream = nullptr;
 };
 
 namespace detail {
@@ -58,10 +76,13 @@ namespace detail {
 
 }    // namespace detail
 
+// A stationary mesh can store physical densities on a non-unit box.
 template <typename Hierarchy>
-void output(
-    Hierarchy const& mesh, std::string const& base, int cycle, double time, bool restart = false) {
+void output(Hierarchy const &mesh, std::string const &base, int cycle, double time,
+    bool restart = false, double boxLength = 1) {
     constexpr int D = Hierarchy::dimensions;
+    if (!(boxLength > 0 && std::isfinite(boxLength)))
+        throw std::invalid_argument("Invalid AMR snapshot box length");
     auto const filename = base + "." + std::to_string(cycle) + ".silo";
     output_detail::PendingOutput pending(filename + ".tmp");
     // As for single-block Silo, reserve the path before passing it to DBCreate.
@@ -70,7 +91,7 @@ void output(
     }
     pending.owned = true;
     std::unique_ptr<DBfile, decltype(&DBClose)> file(
-        DBCreate(pending.path.c_str(), DB_CLOBBER, DB_LOCAL, "AstroTiger AMR", DB_HDF5), DBClose);
+        DBCreate(pending.path.c_str(), DB_CLOBBER, DB_LOCAL, "OctoII AMR", DB_HDF5), DBClose);
     std::unique_ptr<DBoptlist, decltype(&DBFreeOptlist)> options(DBMakeOptlist(4), DBFreeOptlist);
     if (!file || !options) {
         throw std::runtime_error("Cannot initialize Silo output " + filename);
@@ -135,7 +156,8 @@ void output(
         check(DBMkDir(file.get(), path.c_str()));
         check(DBSetDir(file.get(), path.c_str()));
         auto const& region = mesh.region(p);
-        double const h = 1.0 / (mesh.baseWidth() * refinementPower(region.level));
+        int const width = mesh.baseWidth() * refinementPower(region.level);
+        double const h = 1.0 / width;
         std::array<int, D> cells, nodes;
         std::array<void const*, D> coordinates;
         for (int d = 0; d < D; ++d) {
@@ -156,7 +178,7 @@ void output(
                 }
                 auto const physical = frame->toInertialPosition(point);
                 for (int d = 0; d < D; ++d) {
-                    axis[d][index] = physical[d];
+                    axis[d][index] = boxLength * physical[d];
                 }
                 ++index;
             });
@@ -164,8 +186,11 @@ void output(
             for (int d = 0; d < D; ++d) {
                 axis[d].resize(nodes[d]);
                 for (int i = 0; i < nodes[d]; ++i) {
-                    double const q = (region.box.lowerBound(d) + i) * h;
-                    axis[d][i] = a == 1 ? q : 0.5 + a * (q - 0.5);
+                    auto const j = region.box.lowerBound(d) + i;
+                    // Use the same fraction on both sides of a coarse/fine
+                    // seam and hit the physical outer edge exactly.
+                    double const q = boxLength == 1 ? j * h : double(j) / width;
+                    axis[d][i] = boxLength * (a == 1 ? q : 0.5 + a * (q - 0.5));
                 }
             }
         }
@@ -250,6 +275,10 @@ void output(
         if (getOptions().hydro.sahaDeuteriumIons)
             for (auto const name : visualization::kDeuteriumIonNames)
                 publish(name, DB_QUADVAR, DBPutMultivar);
+        if (getOptions().hydro.sahaHeliumHydrides) {
+            publish(visualization::kHeHPlusFractionName, DB_QUADVAR, DBPutMultivar);
+            publish(visualization::kHeDPlusFractionName, DB_QUADVAR, DBPutMultivar);
+        }
     }
     check(DBClose(file.release()));
     pending.publish(filename);
@@ -258,6 +287,42 @@ void output(
 }
 
 namespace detail {
+
+    template <bool writing>
+    void streamParticles(H5::H5File &file, std::string const &path, double length,
+        ParticleStream &stream) {
+        std::size_t count = 0;
+        if constexpr (writing) {
+            count = stream.count();
+        }
+        auto data = dark_matter::detail::particleDataset<writing>(file, path, count);
+        if constexpr (!writing) {
+            stream.beginRead(count);
+            if (stream.count() != count) {
+                throw std::runtime_error("Inconsistent AMR particle count in " + path);
+            }
+        }
+        auto space = data.getSpace();
+        auto const &type = H5::PredType::NATIVE_DOUBLE;
+        std::vector<dark_matter::Particle> buffer(stream.blockSize());
+        for (std::size_t first = 0; first < count; ) {
+            auto const block = std::span(buffer).first(std::min(buffer.size(), count - first));
+            hsize_t const rows[]{block.size(), 7}, offset[]{first, 0};
+            space.selectHyperslab(H5S_SELECT_SET, rows, offset);
+            H5::DataSpace const memory(2, rows);
+            if constexpr (writing) {
+                stream.fetch(first, block);
+                dark_matter::validate(block, length);
+                data.write(block.data(), type, memory, space);
+            } else {
+                data.read(block.data(), type, memory, space);
+                dark_matter::validate(block, length);
+                stream.load(first, block);
+            }
+            first += block.size();
+        }
+        data.close();
+    }
 
     template <bool writing, typename Hierarchy>
     checkpoint::Step checkpointTransfer(Hierarchy& mesh, std::string const& filename,
@@ -292,11 +357,8 @@ namespace detail {
                     throw std::runtime_error("Incompatible " + std::string(name) + " in " + path);
                 }
             };
-            if constexpr (!writing) {
-                if (!file.attrExists("astrotiger_amr_version")) {
-                    throw std::runtime_error("Expected an AstroTiger AMR checkpoint in " + path);
-                }
-            }
+            auto const key = checkpoint::versionKey<writing>(
+                file, "octoII_amr_version", "astro" "tiger_amr_version");
             // Version 1 had only 2D rectangular patches and five columns per row.
             // Fixed Euler meshes use version 2. Version 3 stores the angular
             // velocity alongside the original modes in the mesh basis. Version 4
@@ -317,8 +379,8 @@ namespace detail {
                         gravity->constant > 0 && std::isfinite(gravity->constant)))) {
                 throw std::invalid_argument("Invalid AMR gravity configuration");
             }
-            bool const mixed = gravity && gravity->particles;
-            int const version = attribute("astrotiger_amr_version",
+            bool const mixed = gravity && (gravity->particles || gravity->stream);
+            int const version = attribute(key,
                 gravity ? (mixed ? 8 : 6) : mhd ? 4 : scaled ? (omega.rotating() ? 7 : 5) :
                 omega.rotating() ? 3 : 2);
             bool const hasGravity = version == 6 || version == 8;
@@ -444,14 +506,18 @@ namespace detail {
             require("regrid_interval", getOptions().amr.regridInterval);
             step.cycle = attribute("cycle", step.cycle);
             // Older checkpoints and fixed-cycle intervals are aligned to cycle zero.
-            if (regridOffset && getOptions().amr.regridByFineStep) {
+            int phase = 0;
+            bool const automatic = getOptions().amr.regridByFineStep;
+            if (automatic) {
                 if constexpr (writing) {
-                    if (*regridOffset) attribute("regrid_offset", *regridOffset);
-                } else {
-                    *regridOffset = file.attrExists("regrid_offset") ? attribute("regrid_offset", 0) : 0;
-                    if (*regridOffset < 0 || *regridOffset > step.cycle ||
-                        *regridOffset >= getOptions().amr.regridInterval)
-                        throw std::runtime_error("Invalid AMR regrid offset in " + path);
+                    if (regridOffset) phase = *regridOffset;
+                } else if (file.attrExists("regrid_offset")) {
+                    phase = attribute("regrid_offset", 0);
+                }
+                if (phase < 0 || phase > step.cycle || phase >= getOptions().amr.regridInterval)
+                    throw std::runtime_error("Invalid AMR regrid offset in " + path);
+                if constexpr (writing) {
+                    if (phase) attribute("regrid_offset", phase);
                 }
             }
             step.time = attribute("time", step.time);
@@ -735,6 +801,9 @@ namespace detail {
                     }
                 }
                 finish(background, std::move(potentials));
+            } else if (gravity && gravity->stream) {
+                streamParticles<writing>(file, path, gravity->length, *gravity->stream);
+                finish();
             } else if (mixed) {
                 if constexpr (writing) {
                     dark_matter::detail::transferParticles<true>(
@@ -749,6 +818,10 @@ namespace detail {
                 }
             } else {
                 finish();
+            }
+            // Publish the phase only after the mesh and any particles have been restored.
+            if constexpr (!writing) {
+                if (automatic && regridOffset) *regridOffset = phase;
             }
         } catch (H5::Exception const& error) {
             throw std::runtime_error("AMR checkpoint " + path + " " + error.getDetailMsg());

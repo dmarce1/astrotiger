@@ -1,4 +1,4 @@
-"""Load and verify the AstroTiger profiles. Curves are unsmoothed cell averages."""
+"""Load and verify the OctoII profiles. Curves are unsmoothed cell averages."""
 
 import csv
 import os
@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import numpy as np
 
-ROOT = Path(os.environ.get("ASTROTIGER_RESULTS", Path(__file__).resolve().parents[1]))
+ROOT = Path(os.environ.get("OCTOII_RESULTS", Path(__file__).resolve().parents[1]))
 LABELS = ("M1", "M2", "M3")
 # name, title, grid width, final time, common order
 CASES = [

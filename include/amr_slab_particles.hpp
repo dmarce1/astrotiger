@@ -15,7 +15,7 @@
 #include "amr_field_work.hpp"
 #include "amr_particles.hpp"
 #include "amr_poisson.hpp"
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "amr_gpu_vote.hpp"
 #include "cuda_slab_particles.hpp"
 #endif
@@ -56,7 +56,7 @@ class SlabParticles {
         }
     }
 
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     astro_cuda::slab::Domain domain() const {
         return {n_, field_.firstPlane(), field_.planeCount(), length_};
     }
@@ -168,7 +168,7 @@ public:
         if (!std::is_sorted(order.begin(), order.end(), byId)) {
             std::sort(order.begin(), order.end(), byId);
         }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (field_.device())
             return astro_cuda::slab::deposit(domain(), order.data(), order.size(), rho.data());
 #endif
@@ -182,7 +182,7 @@ public:
 
     void sample(Views const &queries, gravity_work::FieldWork const &work, bool step,
         GravityBuffers &out, Result &traffic) const {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (field_.device()) {
             sampleDevice(queries, work, step, out, traffic);
             return;
@@ -277,7 +277,7 @@ public:
         auto const unpack = [&] {
             phi.resize(batch.size());
             drift.resize(batch.previous().size());
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
             std::vector<double> next(field_.device() ? drift.size() : 0);
 #endif
             for (size_t i = 0; i < batch.size(); ++i) {
@@ -287,7 +287,7 @@ public:
                 phi[i] = v[3];
                 if (step) {
                     auto const old = read(batch.previous()[i], 1);
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
                     if (!next.empty()) {
                         drift[i] = old[0];
                         next[i] = v[4];
@@ -297,12 +297,12 @@ public:
                     drift[i] = 0.5 * body.mass * (old[0] - v[4]);
                 }
             }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
             if (!next.empty()) batch.driftWork(drift, next);
 #endif
             return 0;
         };
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (field_.device()) gravity_work::ownerPhase(unpack);
         else
 #endif

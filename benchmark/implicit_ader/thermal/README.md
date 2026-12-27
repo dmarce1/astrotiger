@@ -1,5 +1,9 @@
 # Nonlinear P1–P4 radiation and material exchange
 
+The [follow-up study](../thermal_layer/README.md) diagnoses the
+intermediate-stiffness plateau and compares a corrected startup with IMEX.
+The results below preserve the original single-interval predictor.
+
 **The starting state changes the result.** With an initial radiation and
 material imbalance, endpoint ADER completes all 144 trajectories. Production
 IMEX RK rejects 32 on its first step. At fourth order IMEX is more accurate

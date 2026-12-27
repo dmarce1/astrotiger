@@ -5,7 +5,7 @@
 // state is valid only until the first derivative of the same advance.
 template <int D, int N>
 struct MHD<D, N>::Workspace {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     int index = -1;
     std::unique_ptr<astro_cuda::mhd::Device<D, N>> device;
     std::vector<std::vector<Cell>> batches;
@@ -25,7 +25,7 @@ void MHD<D, N>::release(Workspace *workspace) {
     delete workspace;
 }
 
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 namespace {
     // The streaming fallback splits oversize patches only at multiples
     // of this bound. A full resident layout has no internal batch cuts.
@@ -203,7 +203,7 @@ bool MHD<D, N>::residentStep(Workspace &work, double dt) {
 }
 
 template <int D, int N>
-bool MHD<D, N>::deviceTerms(Workspace &work, int first, int last, Position *speed) {
+bool MHD<D, N>::deviceTerms(Workspace &work, int first, int last, Position *speed, double fineDt) {
     if (!owners_.empty()) {
         return false;
     }
@@ -219,6 +219,14 @@ bool MHD<D, N>::deviceTerms(Workspace &work, int first, int last, Position *spee
         work.index = current;
     }
     int const width = ct_ ? Gpu::ctSize : Gpu::glmSize;
+    bool const predicting = fineDt >= 0.;
+    static_assert(Gpu::predictorSize == F * (linear + (N == 3)));
+    static_assert(Gpu::predictorSize <= Gpu::ctSize && Gpu::predictorSize <= Gpu::glmSize);
+    auto output = PackedOutput::modal;
+    if (predicting)
+        output = lastFineSteps_ > 1 ? PackedOutput::localPredictor : PackedOutput::predictor;
+    else if (!speed && weno_)
+        output = PackedOutput::means;
     if (!work.device) {
         static auto const basis = makeBasis<D, N>(evaluate<D, Q>);
         size_t const count = cells();
@@ -310,8 +318,25 @@ bool MHD<D, N>::deviceTerms(Workspace &work, int first, int last, Position *spee
         }
         Position bounds{};
         bool const accepted = device.applyPacked(b, start, n, reuse ? nullptr : packed,
-            params, speed ? nullptr : packed, speed ? bounds.data() : nullptr);
-        if (speed) {
+            params, speed ? nullptr : packed, speed ? bounds.data() : nullptr, output, fineDt);
+        if (predicting) {
+            // Recompute every new predictor on the host if any batch fails.
+            // No waiting parent or accumulated corrector is changed here.
+            if (!accepted) {
+                device.invalidate();
+                return false;
+            }
+            auto const *value = packed;
+            for (int t = 0; t < n; ++t) {
+                auto const [p, c] = map[t];
+                if (!c)
+                    prediction_[p].resize(region(p).box.volume());
+                for (auto &field : prediction_[p][c]) {
+                    std::copy_n(value, field.size(), field.begin());
+                    value += field.size();
+                }
+            }
+        } else if (speed) {
             if (!accepted) {
                 device.invalidate();
                 return false;
@@ -326,9 +351,8 @@ bool MHD<D, N>::deviceTerms(Workspace &work, int first, int last, Position *spee
                     // Only a rejected batch needs zeroing before the host adds terms.
                     for (int f = 0; f < F; ++f) {
                         if (!staggered(f)) {
-                            for (auto &row : rhs_[p][f]) {
-                                row[c] = 0.;
-                            }
+                            for (int m = 0; m < evolvedModes(); ++m)
+                                rhs_[p][f][m][c] = 0.;
                         }
                     }
                     if (ct_) {
@@ -337,10 +361,10 @@ bool MHD<D, N>::deviceTerms(Workspace &work, int first, int last, Position *spee
                     volume(map[t]);
                     continue;
                 }
-                auto const *value = packed + t * width;
+                auto const *value = packed + t * Gpu::rateSize(ct_, weno_);
                 for (int f = 0; f < F; ++f)
                     if (!staggered(f))
-                        for (int m = 0; m < M; ++m)
+                        for (int m = 0; m < evolvedModes(); ++m)
                             rhs_[p][f][m][c] = *value++;
                 if (ct_)
                     std::copy_n(value, Basis::K * Basis::block, emf_[p][c].begin());

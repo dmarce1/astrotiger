@@ -26,7 +26,7 @@
 #include "amr_parallel.hpp"
 #include "amr_particles.hpp"
 #include "amr_poisson.hpp"
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "amr_cuda_work.hpp"
 #include "cuda_euler_cycle.hpp"
 #endif
@@ -52,7 +52,7 @@ class PeriodicGravity {
     gravity::Method method_;
     int width_ = 0;
     std::unique_ptr<gravity::Solver> solver_;    // Single-locality path only.
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     std::unique_ptr<astro_cuda::hydro::EulerCycle> device_;
     bool pendingGas_ = false, pendingParticles_ = false;
 #endif
@@ -64,7 +64,7 @@ class PeriodicGravity {
     distributed::Result *traffic_;
     bool mixed_;
     bool ownerGpu_ = false;
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     Buffers heat_;
 #endif
     double maximum_ = 0;
@@ -120,7 +120,7 @@ class PeriodicGravity {
                 solver_ = std::make_unique<gravity::Solver>(width, length_,
                     gravity::Options{.boundary = gravity::Boundary::periodic,
                         .gravitationalConstant = constant_, .tolerance = 1.e-11,
-                        .symmetricCycles = method_ == gravity::Method::fmm ? 0 : symmetricCycles,
+                        .symmetricCycles = method_ == gravity::Method::multigrid ? symmetricCycles : 0,
                         .method = method_});
             }
             width_ = width;
@@ -324,10 +324,13 @@ class PeriodicGravity {
             traffic_->gravityBytes += bytes;
             ++traffic_->gravityPackets;
         };
-        auto const finish = [&](auto const &sums) {
+        auto const moments = [](auto const &sums) {
             Sums packed;
             std::copy_n(sums.begin(), packed.size(), packed.begin());
-            auto const gas = Moments::unpack(packed);
+            return Moments::unpack(packed);
+        };
+        auto const finish = [&](auto const &sums) {
+            auto const gas = moments(sums);
             double energy = 0;
             gravity::KickCorrection c;
             if (batch_) {
@@ -346,7 +349,9 @@ class PeriodicGravity {
                 c.rotation[0], c.rotation[1], c.rotation[2]};
         };
         auto const reply = distributed::sumPatches<long double, Row{}.size(), long double>(
-            mesh_, counts_.size(), row, account, finish);
+            mesh_, counts_.size(), row, account, finish, [&](auto const &sums) {
+                if (batch_) batch_->fold(moments(sums), *traffic_);
+            });
         gravity::KickCorrection correction;
         for (int d = 0; d < 3; ++d) {
             correction.center[d] = reply[d];
@@ -378,7 +383,7 @@ class PeriodicGravity {
                 particleLimit_ = particles_->stepLimit(constant_);
             }
         }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (ownerGpu_) {
             gravity_work::ownerPhase([&] {
                 // Preserve the ordered long-double patch fold above. Keep
@@ -431,7 +436,7 @@ class PeriodicGravity {
         if (first) {
             adjust.resize(u[3][0].size());
         }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (ownerGpu_) {
             gravity_work::ownerKick(u, acceleration_.data() + 3 * offsets_[p], dt, adjust,
                 first ? nullptr : &heat_[p], previous, first ? nullptr : phi_[p].data());
@@ -526,7 +531,7 @@ class PeriodicGravity {
     // change of resolution can cross the automatic device threshold.
     void initializeField() {
         index();
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (device_) {
             device_.reset();
             width_ = 0;
@@ -558,7 +563,7 @@ class PeriodicGravity {
     }
 
     void materializePotential() {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (device_) {
             phi_.resize(mesh_.size());
             for (size_t p = 0; p < mesh_.size(); ++p) {
@@ -570,7 +575,7 @@ class PeriodicGravity {
     }
 
     void particleBindings(std::vector<double> &out) const {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (device_) {
             device_->bindings(out);
             return;
@@ -579,7 +584,7 @@ class PeriodicGravity {
         bindings(*solver_, bodies_, out);
     }
 
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     // Topology stays on the host. Only the accepted new hierarchy replaces
     // the active one, after the particle and gas work have been settled.
     bool deviceRemap(typename Mesh::Layout const &layout, bool adaptive, bool publishEnd) {
@@ -622,7 +627,7 @@ class PeriodicGravity {
         }
         materializePotential();
         gravity_work::BindingRemap const previous(mesh_, phi_);
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (device_) phi_.clear();
 #endif
         if (!change()) {
@@ -634,7 +639,7 @@ class PeriodicGravity {
         if (mixed_) particleBindings(next);
         materializePotential();
         previous.apply(mesh_, length_, bodies_, old, next, phi_, work_);
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (device_) {
             // Only the means of gas energy changed. The new field remains valid.
             device_->upload(mesh_);
@@ -670,8 +675,8 @@ public:
       , traffic_(traffic)
       , mixed_(mixed)
       , bodies_(particles) {
-        if (traffic && method_ == gravity::Method::fmm)
-            throw std::invalid_argument("AMR FMM gravity requires a single locality");
+        if (traffic && method_ != gravity::Method::multigrid)
+            throw std::invalid_argument("Distributed AMR gravity requires multigrid");
         if (mesh.omega().rotating() || mesh.scale().enabled()) {
             throw std::invalid_argument("Periodic self-gravity requires a stationary mesh");
         }
@@ -687,7 +692,7 @@ public:
         materializePotential();
         out.phi = std::move(phi_);
         out.device = ownerGpu_;
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (device_) {
             device_->bindings(out.particles);
             return;
@@ -707,6 +712,7 @@ public:
             out.phi.clear();
         }
         auto const packets = distributed::exchangeGravity(std::move(outgoing), *traffic_);
+        if (batch_) batch_->saveBinding();
         if (me) {
             return;
         }
@@ -732,7 +738,7 @@ public:
     // Deferred batches can cross any number of synchronization and topology
     // events. Publish before a host observer reads cells or particle storage.
     void publish() {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (device_ && pendingGas_) {
             device_->download(mesh_, pendingParticles_);
             pendingGas_ = pendingParticles_ = false;
@@ -741,7 +747,7 @@ public:
     }
 
     bool adapt(double threshold, bool publishEnd = true) {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (device_) {
             auto const next = device_->taggedLayout(mesh_, threshold);
             if (!next.empty()) return deviceRemap(next, true, publishEnd);
@@ -754,7 +760,7 @@ public:
     }
 
     void regrid(typename Mesh::Layout const &layout, bool publishEnd = true) {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (device_) {
             deviceRemap(layout, false, publishEnd);
             return;
@@ -767,7 +773,7 @@ public:
     }
 
     double potential(size_t p, size_t i) const {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (device_) {
             if (p >= mesh_.size() || i >= size_t(mesh_.region(p).box.volume()))
                 throw std::out_of_range("Expected a local AMR gravity cell");
@@ -792,14 +798,14 @@ public:
         if (p >= offsets_.size() || !mesh_.owns(p) || i >= size_t(mesh_.region(p).box.volume())) {
             throw std::out_of_range("Expected a local AMR gravity cell");
         }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (device_) return device_->acceleration(p, i);
 #endif
         return localAcceleration(p, i);
     }
 
     bool resident() const {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         return bool(device_);
 #else
         return false;
@@ -839,7 +845,7 @@ public:
 
 private:
     double advanceOne(double time, double finalTime, TimeStepping stepping) {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (device_) {
             double const dt = device_->advance(mesh_, time, finalTime, stepping);
             pendingGas_ = true;
@@ -874,7 +880,7 @@ private:
         } else if (mixed_ || method_ == gravity::Method::multigrid) {
             fieldWork_.save(*solver_, width_, bodies_);
         }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (ownerGpu_) {
             gravity_work::ownerPhase([&] {
                 particleKick(0.5 * physical);
@@ -927,66 +933,7 @@ private:
     }
 };
 
-namespace distributed {
-
-template <typename Mesh>
-Result evolveGravity(Mesh &mesh, double time, double end, int maxCycles, TimeStepping stepping,
-    double length, double constant, bool mixed = false,
-    std::span<dark_matter::Particle> particles = {}, std::vector<Body> *owned = nullptr,
-    Endpoint *endpoint = nullptr) {
-    Result result{time};
-    PeriodicGravity gravity(mesh, length, constant, &result, particles, mixed, owned);
-    if (rank() == 0) {
-        result.initialPotential = gravity.potentialEnergy();
-    }
-    while (result.time < end && result.cycles < maxCycles) {
-        double const dt = gravity.advance(result.time, end, stepping);
-        if (!(dt > 0 && dt <= end - result.time && std::isfinite(dt))) {
-            throw std::runtime_error("Invalid distributed Euler-Poisson time step");
-        }
-        result.time = Mesh::Grid::stepEndTime(result.time, dt, end);
-        ++result.cycles;
-        result.fineSteps += mesh.lastFineSteps();
-        result.updates += mesh.lastCellUpdates();
-    }
-    result.bytes = mesh.payloadBytes();
-    result.packets = mesh.packets();
-    if (rank() == 0) {
-        result.finalPotential = gravity.potentialEnergy();
-        result.residual = gravity.residual();
-        result.poissonWidth = gravity.width();
-    }
-    if (endpoint) {
-        std::move(gravity).takeEndpoint(*endpoint);
-    }
-    return result;
-}
-
-// A regrid is a synchronized console event. Each field evaluation,
-// including the candidate, remains a distributed slab solve.
-template <typename Mesh>
-bool adaptGravity(Mesh &mesh, double threshold, double length,
-    std::span<dark_matter::Particle const> particles, Endpoint &before, auto const &refresh) {
-#ifdef ASTROTIGER_CUDA
-    if (before.device && !mesh.speciesCount())
-        return astro_cuda::hydro::EulerCycle::adaptOwners(mesh, threshold, length, particles,
-            before, refresh);
-#endif
-    // Consume the endpoint even on unchanged layouts or a tagging exception.
-    auto phi = std::exchange(before.phi, {});
-    auto next = mesh.taggedLayout(threshold);
-    if (next.empty()) return false;
-    gravity_work::BindingRemap const previous(mesh, phi);
-    phi.clear();
-    if (!mesh.applyTaggedLayout(std::move(next))) return false;
-    Endpoint after;
-    refresh(mesh, after);
-    std::vector<std::vector<double>> work;
-    previous.apply(mesh, length, particles, before.particles, after.particles, after.phi, work);
-    return true;
-}
-
-}    // namespace distributed
+#include "amr_gravity_dispatch.ipp"
 
 }    // namespace amr
 

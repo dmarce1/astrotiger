@@ -1,0 +1,225 @@
+// Cell-centered spectral Poisson solve. Lengths below are in cells. The
+// common solver restores G h^2 after inverting the dimensionless operator.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <memory>
+#include <new>
+#include <numbers>
+#include <span>
+#include <stdexcept>
+#include <vector>
+
+#include <fftw3.h>
+
+#include "gravity_boundary.hpp"
+#include "gravity_fftw.hpp"
+
+namespace gravity::detail {
+namespace {
+
+    constexpr double pi = std::numbers::pi;
+
+    // A requested ghost can be n - 1 + layers cells from a source. Both
+    // endpoints at +/- half the period have the same even Green coefficient.
+    int paddedWidth(int n, int layers) {
+        for (int p = n - 1 + layers;; ++p) {
+            int q = p;
+            for (int factor : {2, 3, 5, 7})
+                while (q % factor == 0)
+                    q /= factor;
+            if (q == 1)
+                return 2 * p;
+        }
+    }
+
+    template <int D>
+    constexpr int planes(int width) {
+        return D == 3 ? width : 1;
+    }
+
+    template <int D>
+    std::size_t volume(int width) {
+        auto const rows = std::size_t(planes<D>(width)) * width;
+        if (rows > std::vector<double>().max_size() / width)
+            throw std::length_error("Gravity FFT mesh is too large");
+        return rows * width;
+    }
+
+    // REDFT00 on p+1 entries equals the real DFT of their length-2p even
+    // extension. No extra endpoint weights are needed in either transform.
+    template <int D>
+    void cosine(double *data, int width) {
+        int const shape[]{width, width, width};
+        fftw_r2r_kind const kind[]{FFTW_REDFT00, FFTW_REDFT00, FFTW_REDFT00};
+        auto plan = makePlan(fftw_plan_r2r, D, shape, data, data, kind);
+        fftw_execute(plan.get());
+    }
+
+    // Vico, Greengard & Ferrando (2016), with the real cosine setup of
+    // Mayani et al. (2025). The cutoff exceeds sqrt(D) * m/2, but stays
+    // below m. No period-2m copy intersects the needed displacement box.
+    template <int D>
+    void freeSpace(double *work, double *kernel, int n, int m) {
+        double const radius = 0.9375 * m;
+        double const step = pi / m;
+        auto const multiplier = [=](double norm2) {
+            // Subtract the value at the cutoff so the truncated kernel is
+            // continuous. Its zero-frequency integral is finite.
+            if (norm2 == 0)
+                return -(D == 3 ? 2. / 3 : 1.) * pi * radius * radius;
+            double const s2 = step * step * norm2;
+            double const z = radius * std::sqrt(s2);
+            if constexpr (D == 2) {
+                return 4 * pi * (std::cyl_bessel_j(0., z) - 1) / s2;
+            } else {
+                return 4 * pi * (std::sin(z) / z - 1) / s2;
+            }
+        };
+        // Reuse permuted samples instead of evaluating transcendental
+        // functions at every lattice point. Slice i=0 is the complete 2D case.
+        int const q = m + 1;
+        auto const row = [=](int i, int j) { return work + (std::size_t(i) * q + j) * q; };
+        for (int i = 0; i < planes<D>(q); ++i) {
+            for (int j = 0; j < i; ++j)
+                std::copy_n(row(j, i), q, row(i, j));
+            for (int j = i; j < q; ++j) {
+                double *dest = row(i, j);
+                for (int k = 0; k < j; ++k)
+                    dest[k] = row(i, k)[j];
+                double const r2 = double(i) * i + double(j) * j;
+                for (int k = j; k < q; ++k)
+                    dest[k] = multiplier(r2 + double(k) * k);
+            }
+        }
+        cosine<D>(work, q);
+        int const retained = m / 2 + 1;
+        // Crop physical displacements for the smaller convolution. Fold
+        // the two unnormalized inverse factors into the cached spectrum.
+        double const scale = 1. / (double(volume<D>(2 * m)) * volume<D>(m));
+        for (int i = 0; i < planes<D>(retained); ++i)
+            for (int j = 0; j < retained; ++j) {
+                auto *dest = kernel + (std::size_t(i) * retained + j) * retained;
+                auto const *src = row(i, j);
+                for (int k = 0; k < retained; ++k)
+                    dest[k] = scale * src[k];
+            }
+        cosine<D>(kernel, retained);
+        // Adding the same value to every retained displacement changes
+        // only the normalized DC multiplier. Never discard isolated mass.
+        kernel[0] += D == 2 ? 2 * std::log(radius / n) : -1 / radius;
+    }
+
+    template <int D>
+    class Fourier final : public CellSolver {
+        int const n, m, pitch;
+        std::unique_ptr<double[], decltype(&fftw_free)> work;
+        std::unique_ptr<double[]> kernel;
+        Plan forward, inverse;
+
+        fftw_complex *spectrum() {
+            return reinterpret_cast<fftw_complex *>(work.get());
+        }
+
+        void load(std::span<double const> density) {
+            // The previous inverse left a potential in the padding.
+            auto *out = work.get();
+            auto const *in = density.data();
+            for (int i = 0; i < planes<D>(n); ++i) {
+                for (int j = 0; j < n; ++j) {
+                    std::copy_n(in, n, out);
+                    in += n;
+                    if (m != n)
+                        std::fill(out + n, out + m, 0.);
+                    out += pitch;
+                }
+                auto *next = out + std::size_t(m - n) * pitch;
+                std::fill(out, next, 0.);
+                out = next;
+            }
+            if constexpr (D == 3)
+                std::fill(out, work.get() + std::size_t(m) * m * pitch, 0.);
+        }
+
+        void multiply() {
+            auto *modes = spectrum();
+            int const width = m / 2 + 1;
+            double const factor = -double(n) * n / (pi * volume<D>(n));
+            for (int i = 0; i < planes<D>(m); ++i) {
+                int const x = std::min(i, m - i);
+                for (int j = 0; j < m; ++j, modes += width) {
+                    int const y = std::min(j, m - j);
+                    if (kernel) {
+                        auto const *weights = kernel.get() + (std::size_t(x) * width + y) * width;
+                        for (int k = 0; k < width; ++k) {
+                            modes[k][0] *= weights[k];
+                            modes[k][1] *= weights[k];
+                        }
+                    } else {
+                        // Periodic continuum symbol -4 pi / |2 pi k/n|^2.
+                        // Only this branch removes the zero mode.
+                        double const r2 = double(x) * x + double(y) * y;
+                        if (r2 == 0)
+                            modes[0][0] = modes[0][1] = 0;
+                        for (int k = r2 == 0; k < width; ++k) {
+                            double const weight = factor / (r2 + double(k) * k);
+                            modes[k][0] *= weight;
+                            modes[k][1] *= weight;
+                        }
+                    }
+                }
+            }
+        }
+
+        void extract(Mesh &mesh) const {
+            int const g = mesh.layers;
+            // Negative coordinates always live at the end of the transform.
+            // Positive isolated ghosts are at n, positive periodic ones at 0.
+            auto const index = [this](int i) { return i < 0 ? m + i : i >= m ? i - m : i; };
+            for (int i = D == 3 ? -g : 0; i < (D == 3 ? n + g : 1); ++i) {
+                for (int j = -g; j < n + g; ++j) {
+                    auto const *src = work.get() + (std::size_t(index(i)) * m + index(j)) * pitch;
+                    auto *dst = mesh.phi.data() + (D == 3 ? mesh.cell(i, j, 0) : mesh.cell(j, 0));
+                    std::copy_n(src + m - g, g, dst - g);
+                    std::copy_n(src, n, dst);
+                    std::copy_n(src + (m == n ? 0 : n), g, dst + n);
+                }
+            }
+        }
+
+    public:
+        Fourier(int size, bool periodic, int layers)
+          : n(size)
+          , m(periodic ? n : paddedWidth(n, layers))
+          , pitch(m + 2)
+          , work(fftw_alloc_real(periodic ? volume<D>(n) / n * pitch : volume<D>(m + 1)), fftw_free) {
+            if (!work)
+                throw std::bad_alloc();
+            if (!periodic) {
+                kernel = std::make_unique_for_overwrite<double[]>(volume<D>(m / 2 + 1));
+                freeSpace<D>(work.get(), kernel.get(), n, m);
+            }
+            int const shape[]{m, m, m};
+            forward = makePlan(fftw_plan_dft_r2c, D, shape, work.get(), spectrum());
+            inverse = makePlan(fftw_plan_dft_c2r, D, shape, spectrum(), work.get());
+        }
+
+        void solve(Mesh &mesh, std::span<double const> density) override {
+            load(density);
+            fftw_execute(forward.get());
+            multiply();
+            fftw_execute(inverse.get());
+            extract(mesh);
+        }
+    };
+
+}    // namespace
+
+std::unique_ptr<CellSolver> makeFft(int n, int dimensions, bool periodic, int layers) {
+    if (dimensions == 2)
+        return std::make_unique<Fourier<2>>(n, periodic, layers);
+    return std::make_unique<Fourier<3>>(n, periodic, layers);
+}
+
+}    // namespace gravity::detail

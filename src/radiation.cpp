@@ -7,6 +7,7 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <utility>
 
 #include "constants.hpp"
 #include "container_arithmetic.hpp"
@@ -119,14 +120,12 @@ struct ImplicitEqs {
     }
 
     // Mixed-frame M1 four-force, He, Wibking & Krumholz (2024), equations 3–4.
-    T residual(T const Er, Trial& y, bool const linearize) const {
+    std::pair<T, bool> residual(T const Er, Trial& y, bool const linearize, int iteration) const {
         y.Er = Er;
         y.slope = 0;
         T const dEr = Er - er0;
         T drag = chi, advect = (4.0 / 3) * drag * Er;
         T work, g, beta2, W, s, t, lorentz, shift;
-        T f2 = 0;
-        bool onCone;
         for (int n = 0; ; ++n) {
             // Eliminate beta using beta + F = beta0 + f0 in all three directions.
             T const inv = 1 / (1 + drag + advect);
@@ -142,7 +141,7 @@ struct ImplicitEqs {
             // Extend only the closure to the streaming limit for off-cone
             // bracket probes. Test causality again on the accepted moments.
             MomentNorm const norm(Er, y.F);
-            onCone = norm.flux2 <= norm.energy2;
+            bool const onCone = norm.flux2 <= norm.energy2;
             if (!onCone) {
                 g *= (norm.scale * Er) / std::sqrt(norm.flux2);
             }
@@ -159,10 +158,22 @@ struct ImplicitEqs {
             // chi. Resolve the momentum balance even at moving equilibrium.
             // Leave room for cancellation in nearly light-speed states.
             if (correction <= 32 * kEpsilon * (1 + nextDrag) * (Er > 0 ? Er : er0)) {
-                if (linearize && W > 0 && onCone) {
-                    f2 = norm.flux2 / sqr(norm.scale * W);
+                y.eps = eps0 - (dEr + work);
+                T const B = equilibrium(std::max(y.eps, 0.0));
+                T const exchange = kappa * (Er - B - g - shift) + chi * shift;
+                T const f = dEr + lorentz * exchange;
+                // Test convergence before differentiating the flux equation.
+                // In a thin cell the first residual can be the whole exchange.
+                // Near a beam an energy tolerance alone can stop off the cone.
+                if (std::abs(f) <= 1e-9 * std::min(Er, eps0) &&
+                    (std::abs(f) <= 8 * kEpsilon * Er || (iteration > 0 && causal(Er, y.F)))) {
+                    return {f, true};
                 }
-                break;
+                if (linearize && W > 0 && onCone) {
+                    T const f2 = norm.flux2 / sqr(norm.scale * W);
+                    y.slope = jacobian(dEr, f2, beta2, g, lorentz, W, s, t, B, y.eps, exchange);
+                }
+                return {f, false};
             }
             // Nearly light-speed states in testRadiation can need more than 64 iterations.
             if (n == 255) {
@@ -171,13 +182,6 @@ struct ImplicitEqs {
             drag = nextDrag;
             advect = nextAdvect;
         }
-        y.eps = eps0 - (dEr + work);
-        T const B = equilibrium(std::max(y.eps, 0.0));
-        T const exchange = kappa * (Er - B - g - shift) + chi * shift;
-        if (linearize && W > 0 && onCone) {
-            y.slope = jacobian(dEr, f2, beta2, g, lorentz, W, s, t, B, y.eps, exchange);
-        }
-        return dEr + lorentz * exchange;
     }
 
     // Safeguarded Newton in radiation energy. Expand the local interval
@@ -190,15 +194,11 @@ struct ImplicitEqs {
         bool newton = true;
         for (int n = 0; n < 128; ++n) {
             newton = newton && n < 8;
-            T const f = residual(Er, y, newton);
+            auto const [f, converged] = residual(Er, y, newton, n);
             if (!std::isfinite(f)) {
                 THROW("Nonfinite implicit radiation residual");
             }
-            // The initial residual can be the entire exchange in a thin
-            // cell. Resolve it down to roundoff before accepting no update.
-            // Near a beam the energy tolerance alone can stop off the cone.
-            if (std::abs(f) <= 1e-9 * std::min(Er, eps0) &&
-                (std::abs(f) <= 8 * kEpsilon * Er || (n > 0 && causal(Er, y.F)))) {
+            if (converged) {
                 return n;
             }
             if (n == 0) {
@@ -248,7 +248,7 @@ struct ImplicitEqs {
                 // No representable interior value. Retain the smaller residual.
                 Er = -flo < fhi ? lo : hi;
                 if (Er != y.Er) {
-                    residual(Er, y, false);
+                    residual(Er, y, false, n);
                 }
                 return n + 1;
             }

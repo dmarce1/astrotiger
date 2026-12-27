@@ -1,8 +1,10 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <span>
 #include <stdexcept>
+#include <utility>
 
 #include <gtest/gtest.h>
 
@@ -109,6 +111,138 @@ TEST(CudaResidency, SynchronizedRkReusesStateAcrossSteps) {
 TEST(CudaResidency, SynchronizedAderReusesStateAcrossSteps) {
     if (!astro_cuda::available()) GTEST_SKIP();
     checkReuse<amr::AderHydro>(1);
+}
+
+template <class Mesh>
+void checkMixture(int count) {
+    Mesh device(8, 0);
+    if constexpr (Mesh::dimensions == 2)
+        device.reset({{0, {{0, 0}, {8, 4}}}, {0, {{0, 4}, {8, 8}}}});
+    device.initialize([](auto const &x) {
+        typename Mesh::State u(0.);
+        double const rho = 1 + .01 * std::cos(6. * (x[0] - x[1]));
+        u.setDensity(rho);
+        u[0] = .25 * rho;
+        u.setEnergy(1.5 + .03125 * rho);
+        u.setTau(u.entropyTracer(1.5));
+        return u;
+    });
+    device.initializeSpecies(count, [](auto const &x, std::span<double> fractions) {
+        double const delta = .2 * std::cos(6. * (x[0] + x[1]));
+        double const mean = 1. / fractions.size();
+        std::fill(fractions.begin(), fractions.end(), mean);
+        fractions.front() += delta * mean;
+        fractions.back() -= delta * mean;
+    });
+    auto host = device;
+    auto const check = [](Mesh const &expected, Mesh const &actual) {
+        for (size_t p = 0; p < expected.size(); ++p) {
+            auto const compare = [](auto a, auto b) {
+                ASSERT_EQ(a.size(), b.size());
+                for (size_t i = 0; i < a.size(); ++i)
+                    ASSERT_NEAR(a[i], b[i], 3.e-11);
+            };
+            compare(expected.species(p), actual.species(p));
+            compare(expected.speciesModes(p), actual.speciesModes(p));
+            equalFields(expected.state(p), actual.state(p));
+        }
+    };
+    auto const step = [](Mesh &mesh, Mode mode) {
+        ScopedMode const dispatch(mode);
+        ASSERT_EQ(mesh.advance(0., .0002), .0002);
+    };
+    step(device, Mode::gpu);
+    auto const warm = astro_cuda::transfers();
+    step(device, Mode::gpu);
+    step(device, Mode::gpu);
+    auto const end = astro_cuda::transfers();
+    EXPECT_EQ(end.uploads, warm.uploads);
+    EXPECT_LE(end.bytesToHost - warm.bytesToHost, 2 * (sizeof(double) + sizeof(int)));
+    EXPECT_GT(end.downloads, warm.downloads);
+    for (int i = 0; i < 3; ++i) step(host, Mode::cpu);
+
+    // Copy without touching the host solution. Stepping the original
+    // must preserve the accepted snapshot owned by the copy.
+    auto snapshot = device;
+    step(device, Mode::gpu);
+    check(host, snapshot);
+    step(host, Mode::cpu);
+    check(host, device);
+    step(snapshot, Mode::cpu);
+    check(host, snapshot);
+
+    // Retained host references and a switch to CPU must see committed
+    // fields. Preserve modal closure when changing the two fractions.
+    auto &gas = device.state(0);
+    auto &mix = device.speciesField(0);
+    for (auto *mesh : {&host, &device}) {
+        mesh->state(0)[0][0][0] += 1.e-4;
+        if (count > 1) {
+            auto &partial = mesh->speciesField(0);
+            partial.density[0] += .001;
+            partial.density[partial.cells] -= .001;
+        }
+    }
+    step(host, Mode::cpu);
+    step(device, Mode::gpu);
+    equalFields(host.state(0), gas);
+    EXPECT_NEAR(host.species(0)[0], mix.density[0], 3.e-11);
+    check(host, device);
+}
+
+TEST(CudaResidency, GasAndMixtureStayOnDevice) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    for (int count : {1, 2, 13, 90}) {
+        SCOPED_TRACE(count);
+        checkMixture<amr::Hydro>(count);
+        checkMixture<amr::AderHydro>(count);
+    }
+    checkMixture<amr::Hydro3D>(2);
+    checkMixture<amr::AderHydro3D>(2);
+}
+
+template <class Mesh>
+void checkBands() {
+    Mesh host(8, 0);
+    host.reset({{0, {{0, 0}, {4, 8}}}, {0, {{4, 0}, {8, 8}}}});
+    host.initialize([](auto const &) { return problems::hydroState(1., .5, -.25, 1.); });
+    host.initializeSpecies(4);
+    auto device = host;
+    auto const advance = [](Mesh &mesh, Mode mode) {
+        ScopedMode const dispatch(mode);
+        for (int k = 0; k < 3; ++k)
+            ASSERT_EQ(mesh.advance(0., .001), .001);
+    };
+    advance(host, Mode::cpu);
+    advance(device, Mode::gpu);
+    // Change the patch seams before inspecting the solution. Remapping
+    // must read the last accepted partial densities, including pure cells.
+    typename Mesh::Layout const layout{{0, {{0, 0}, {8, 4}}}, {0, {{0, 4}, {8, 8}}}};
+    host.regrid(layout);
+    device.regrid(layout);
+    advance(host, Mode::cpu);
+    advance(device, Mode::gpu);
+    std::array<double, 4> total{};
+    for (size_t p = 0; p < host.size(); ++p) {
+        equalFields(host.state(p), device.state(p));
+        auto const reference = host.species(p);
+        auto const result = device.species(p);
+        ASSERT_EQ(result.size(), reference.size());
+        auto const cells = result.size() / total.size();
+        for (size_t i = 0; i < result.size(); ++i) {
+            ASSERT_GE(result[i], 0.);
+            ASSERT_NEAR(result[i], reference[i], 3.e-11);
+            total[i / cells] += result[i];
+        }
+    }
+    for (double mass : total)
+        EXPECT_NEAR(mass, 16., 3.e-11);
+}
+
+TEST(CudaResidency, PureBandsSurviveRegridding) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    checkBands<amr::Hydro>();
+    checkBands<amr::AderHydro>();
 }
 
 }    // namespace

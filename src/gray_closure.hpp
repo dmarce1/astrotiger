@@ -19,10 +19,10 @@ struct UnresolvedAngularPressure : std::domain_error {
 
 FourthMoment fitM3(M3 const& u, bool interior, double roundoff);
 
-#ifndef ASTROTIGER_M3_LATITUDES
-#define ASTROTIGER_M3_LATITUDES 64
+#ifndef OCTOII_M3_LATITUDES
+#define OCTOII_M3_LATITUDES 64
 #endif
-inline constexpr int n = ASTROTIGER_M3_LATITUDES;
+inline constexpr int n = OCTOII_M3_LATITUDES;
 static_assert(n >= 4 && n % 2 == 0);
 using Rule = dg_detail::Rule<n, Quadrature::gaussLegendre>;
 inline constexpr double kRoundoff = kMomentRoundoff<double>;

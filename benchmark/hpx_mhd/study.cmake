@@ -1,5 +1,6 @@
 # Include only in a disposable benchmark build. Control sources and the
 # dispatch-only launcher are kept separate from the candidate tree.
+string(TOUPPER "${PROJECT_NAME}" prefix)
 set(study ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/hpx_mhd)
 set(trial ${CMAKE_CURRENT_SOURCE_DIR}/../trial)
 add_library(mhd_cases OBJECT src/main.cpp src/options.cpp src/util.cpp src/mhd_run.cpp
@@ -10,6 +11,7 @@ foreach(mode IN ITEMS control candidate)
   add_library(mhd_${mode}_kernels OBJECT ${trial}/${mode}/amr_mhd.cpp)
   target_link_libraries(mhd_${mode}_kernels PRIVATE amr_parallel)
   target_compile_options(mhd_${mode}_kernels PRIVATE ${CXX_FLAGS})
+  target_compile_definitions(mhd_${mode}_kernels PRIVATE MHD_TIMING_KEY="${prefix}_TIME_PROBLEM")
 endforeach()
 target_include_directories(mhd_control_kernels BEFORE PRIVATE ${trial}/control)
 foreach(variant IN ITEMS control early ready)
@@ -20,7 +22,7 @@ foreach(variant IN ITEMS control early ready)
   endif()
   add_executable(${variant} ${trial}/${variant}/amr_magnetic_launch.cpp
     $<TARGET_OBJECTS:${terms}> $<TARGET_OBJECTS:mhd_cases>)
-  target_link_libraries(${variant} PRIVATE amr_parallel grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+  target_link_libraries(${variant} PRIVATE amr_parallel grid_io ${${prefix}_STACKTRACE_LIBRARY})
   target_compile_options(${variant} PRIVATE ${CXX_FLAGS})
 endforeach()
 target_include_directories(control BEFORE PRIVATE ${trial}/control)

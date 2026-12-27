@@ -17,24 +17,32 @@
 
 namespace problems {
 
-// The synchronized AMR driver already owns the checkpoint rows and base
-// patches here. Use the same bounded slab gather as the local KDK driver.
-// No Fourier grid or additional Eulerian density array is needed here.
-inline std::vector<dark_matter::Particle> initialMatter(Options const &options, double gravity) {
-    auto const count = options.initial.particleCount;
-    auto const length = options.grid.boxLength;
-    if (options.amr.distributed) {
-#ifdef ASTROTIGER_DISTRIBUTED_2LPT
-        return dark_matter::generate2LptDistributed(options.lpt, options.lptEpoch, length, count, gravity);
-#else
-        throw std::invalid_argument("Distributed 2LPT requires ASTROTIGER_DISTRIBUTED_2LPT=ON");
-#endif
-    }
-    return dark_matter::generate2Lpt(options.lpt, options.lptEpoch, length, count, gravity);
-}
+using LptGas = EulerStateHLLC<double, 3>;
 
-std::vector<dark_matter::Particle> initialGasAndMatter(auto &mesh, double length, double gravity) {
-    using Gas = EulerStateHLLC<double, 3>;
+struct GasProjection {
+    double a, length, baryons, cold, internal;
+    long double inverseVolume;
+    dark_matter::detail::Cloud cloud;
+
+    // The same arithmetic applies to local bodies and crossing clouds.
+    void convert(dark_matter::Particle &body) const {
+        for (int d = 0; d < 3; ++d) {
+            body.position[d] = dark_matter::detail::wrap(a * body.position[d], length);
+            body.momentum[d] /= a;
+        }
+    }
+
+    void deposit(dark_matter::Particle const &body, auto const &add) const {
+        double energy = internal;
+        for (double p : body.momentum) energy += 0.5 * p * p;
+        double const density = double(inverseVolume * body.mass * baryons);
+        cloud.visit(body.position, [&](int i, int j, int k, double weight) {
+            add(i, j, k, weight * density, energy, body.momentum);
+        });
+    }
+};
+
+inline GasProjection gasProjection(int width, double length, double specificHeat = 0) {
     auto const &options = getOptions();
     auto const &bg = options.lpt.background;
     double const a = options.lptEpoch;
@@ -44,43 +52,18 @@ std::vector<dark_matter::Particle> initialGasAndMatter(auto &mesh, double length
     double const matter = bg.omegaB + bg.omegaC;
     double const baryons = bg.omegaB / matter;
     double const cold = bg.omegaC / matter;
-    double const internal = bg.baryonPressureRatio(a) * Gas::kInverseGammaMinusOne;
+    double const internal = specificHeat ? specificHeat :
+        bg.baryonPressureRatio(a) * LptGas::kInverseGammaMinusOne;
     if (!(internal > 0 && std::isfinite(internal))) {
         throw std::invalid_argument("Invalid initial gas thermal energy");
     }
-    int const width = mesh.baseWidth();
-    auto const inverseVolume = dark_matter::detail::inverseCellVolume(width, length);
-    dark_matter::detail::Cloud const cloud(width, length);
-    auto particles = initialMatter(options, gravity);
+    return {a, length, baryons, cold, internal,
+        dark_matter::detail::inverseCellVolume(width, length), {width, length}};
+}
 
-    // Fresh level-zero patches have zero coefficients. Accumulate the gas
-    // means directly in their DG storage, in global lattice ID order. The
-    // normal conservative regrid transfers these means to any refined leaves.
-    int const stride = amr::refinementPower(mesh.maxLevel());
-    for (auto &body : particles) {
-        // x is comoving and p = a^2 dx/dt. Use a physical periodic snapshot
-        // with peculiar velocities, without a nonperiodic Hubble flow.
-        double energy = internal;
-        for (int d = 0; d < 3; ++d) {
-            body.position[d] = dark_matter::detail::wrap(a * body.position[d], length);
-            body.momentum[d] /= a;
-            energy += 0.5 * body.momentum[d] * body.momentum[d];
-        }
-        double const density = double(inverseVolume * body.mass * baryons);
-        body.mass *= cold;
-        cloud.visit(body.position, [&](int i, int j, int k, double weight) {
-            auto const p = mesh.leafAt({i * stride, j * stride, k * stride});
-            auto const cell = mesh.region(p).box.flatten({i, j, k});
-            auto &fields = mesh.state(p);
-            double const rho = weight * density;
-            fields[3][0][cell] += rho;
-            fields[4][0][cell] += rho * energy;
-            for (int d = 0; d < 3; ++d) {
-                fields[d][0][cell] += rho * body.momentum[d];
-            }
-        });
-    }
-    dark_matter::validate(particles, length);
+void finishInitialGas(auto &mesh, GasProjection const &projection) {
+    auto const &options = getOptions();
+    auto const a = projection.a, length = projection.length, internal = projection.internal;
     double low = std::numeric_limits<double>::infinity(), high = 0;
     for (std::size_t p = 0; p < mesh.size(); ++p) {
         auto &fields = mesh.state(p);
@@ -104,7 +87,7 @@ std::vector<dark_matter::Particle> initialGasAndMatter(auto &mesh, double length
             if (!(heat > 0 && std::isfinite(heat))) {
                 throw std::overflow_error("Invalid initial 2LPT gas energy");
             }
-            fields[5][0][cell] = Gas::entropyTracer(heat);
+            fields[5][0][cell] = LptGas::entropyTracer(heat);
         }
     }
     auto const gas = mesh.totals();
@@ -115,6 +98,30 @@ std::vector<dark_matter::Particle> initialGasAndMatter(auto &mesh, double length
                 "gas_px=%.17g gas_py=%.17g gas_pz=%.17g gas_energy=%.17g gas_specific_internal=%.17g\n",
         a, length, int(options.amr.distributed), gasMass, low, high,
         gas[0] * volume, gas[1] * volume, gas[2] * volume, gas[4] * volume, internal);
+}
+
+// Initial higher modes are zero. Conservative regridding acts on these
+// cell means after both the local and distributed starts.
+std::vector<dark_matter::Particle> initialGasAndMatter(auto &mesh, double length, double gravity) {
+    auto const &options = getOptions();
+    auto const projection = gasProjection(mesh.baseWidth(), length);
+    auto particles = dark_matter::generate2Lpt(options.lpt, options.lptEpoch,
+        options.grid.boxLength, options.initial.particleCount, gravity);
+    int const stride = amr::refinementPower(mesh.maxLevel());
+    for (auto &body : particles) {
+        projection.convert(body);
+        projection.deposit(body, [&](int i, int j, int k, double rho, double energy, auto const &v) {
+            auto const p = mesh.leafAt({i * stride, j * stride, k * stride});
+            auto const cell = mesh.region(p).box.flatten({i, j, k});
+            auto &fields = mesh.state(p);
+            fields[3][0][cell] += rho;
+            fields[4][0][cell] += rho * energy;
+            for (int d = 0; d < 3; ++d) fields[d][0][cell] += rho * v[d];
+        });
+        body.mass *= projection.cold;
+    }
+    dark_matter::validate(particles, length);
+    finishInitialGas(mesh, projection);
     return particles;
 }
 

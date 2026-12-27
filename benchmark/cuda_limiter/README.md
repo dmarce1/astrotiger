@@ -105,7 +105,7 @@ warp   d4d108d71b3d20d6c869091a160a36c8db2ea5890f2e55bf074afce1d31f5f32
 
 ## Reproduction
 
-Use a private export of the tested AstroTiger source and copy this benchmark
+Use a private export of the tested OctoII source and copy this benchmark
 directory there. The CMake target is separate from the production build.
 The parent checkout needs the named revision and the benchmark files.
 The commands below assume Bash and the release dependencies used by

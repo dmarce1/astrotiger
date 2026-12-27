@@ -130,21 +130,21 @@ The comparison changes space and time discretization together.
 
 ## Reproduce
 
-Use a CPU build of AstroTiger. The run script takes an HPX thread count
+Use a CPU build of OctoII. The run script takes an HPX thread count
 within an assigned process mask. Run in a fresh directory tree for each
 binary. Analysis uses the [original study dependencies](volume_study.md#reproducing-the-runs).
 For a single run use, for example,
 
 ```sh
-./build/astrotiger --run.problem=emitting_sphere_3d_m3 --grid.cellsPerAxis=24 --grid.order=3
+./build/octoII --run.problem=emitting_sphere_3d_m3 --grid.cellsPerAxis=24 --grid.order=3
 ```
 
 To compare the entire set with an existing first-order data directory
 `fv`, including final volumes, run records and movie slices, use
 
 ```sh
-python3 benchmark/volume_dg_study.py run build/astrotiger dg --threads 8
-python3 benchmark/volume_dg_study.py measure dg measured --exe build/astrotiger --pack-movies
+python3 benchmark/volume_dg_study.py run build/octoII dg --threads 8
+python3 benchmark/volume_dg_study.py measure dg measured --exe build/octoII --pack-movies
 python3 benchmark/volume_dg_plots.py dg measured/results.csv measured/refinement.csv fv plots --sphere-cut
 python3 benchmark/volume_dg_movies.py fv measured crossing_beams_3d plots/crossing_beams_p2.mp4 --width 64
 python3 benchmark/volume_dg_movies.py fv measured emitting_sphere_3d plots/emitting_sphere_p2.mp4 --width 24
@@ -187,8 +187,8 @@ default run plan is unchanged. To add the nine fine runs and compare
 all eleven widths, use
 
 ```sh
-python3 benchmark/volume_dg_study.py run build/astrotiger dg --threads 64 --sphere-only --sphere 32 48 64
-python3 benchmark/volume_dg_study.py measure dg extended --exe build/astrotiger --sphere-only --require-complete --pack-movies
+python3 benchmark/volume_dg_study.py run build/octoII dg --threads 64 --sphere-only --sphere 32 48 64
+python3 benchmark/volume_dg_study.py measure dg extended --exe build/octoII --sphere-only --require-complete --pack-movies
 python3 benchmark/volume_dg_sphere_plots.py extended plots
 python3 benchmark/volume_dg_sphere_movies.py extended plots/sphere_energy.mp4 --poster plots/sphere_energy.png
 python3 benchmark/volume_dg_sphere_movies.py extended plots/sphere_gaps.mp4 --gaps --poster plots/sphere_gaps.png

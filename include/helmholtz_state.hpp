@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "eigenvalues.hpp"
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
 #include "nuclear_hydro.hpp"
 #endif
 #include "options.hpp"
@@ -32,6 +32,7 @@ struct Thermal {
     double hMinusFraction, h2PlusFraction, h3PlusFraction;
     double dMinusFraction, hdPlusFraction, d2PlusFraction;
     double h2dPlusFraction, hd2PlusFraction, d3PlusFraction;
+    double hehPlusFraction, hedPlusFraction;    // One H or D nucleus each, divided by total H+D
 };
 
 // A zero result marks an inadmissible trial state for the RK retry and limiter.
@@ -64,7 +65,7 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
         // a field also checked by older readers. Fixed mixtures use Abar > 0.
         require("helmholtz_abar", h.localSaha ? -1.0 : h.localPlasma() ? 0.0 : h.abar);
         double chargeTag = h.sahaMixture.empty() && !h.localPlasma() ? h.zbar : 0.0;
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
         auto const& burn = getOptions().burn;
         if (burn.hydro) {
             chargeTag = -2;    // Reject a passive restart of a reacting checkpoint.
@@ -77,7 +78,12 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
         // with hydrogen ions. Older readers also reject model changes.
         if (h.sahaH2)
             chargeTag = (h.sahaDeuterium ? -4.0 : -3.0) - (h.sahaHydrogenIons ? 2 : 0);
-        require("helmholtz_zbar", h.sahaDeuteriumIons ? -7.0 : chargeTag);
+        if (h.sahaDeuteriumIons)
+            chargeTag = -7;
+        // -8 through -10 distinguish the hydrides with neither, H only or both ion sets.
+        if (h.sahaHeliumHydrides)
+            chargeTag = -8 - int(h.sahaHydrogenIons) - int(h.sahaDeuteriumIons);
+        require("helmholtz_zbar", chargeTag);
         if (!h.sahaMixture.empty()) {
             require("helmholtz_saha_count", int(h.sahaMixture.size()));
             for (size_t i = 0; i < h.sahaMixture.size(); ++i) {

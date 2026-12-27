@@ -59,7 +59,7 @@
         }
     }
 
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     // Retain the host's SIMD reduction order and its global projection.
     // The final limiter exported only the lost linear moments and the two
     // lower bounds. No other pre-limiter coefficients are needed here.

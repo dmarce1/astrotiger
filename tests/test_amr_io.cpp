@@ -55,7 +55,7 @@ auto wave3D(std::array<double, 3> const& x) {
 
 struct AmrIO : testing::Test {
     std::filesystem::path const directory = std::filesystem::path(testing::TempDir()) /
-        ("astrotiger_amr_io_" + std::to_string(getpid()));
+        ("octoII_amr_io_" + std::to_string(getpid()));
     std::string const base = (directory / "X").string();
     std::string const filename = base + ".7.chk.h5";
     amr::Hydro mesh{16, 1};
@@ -145,6 +145,42 @@ TEST_F(AmrIO, RestoresAutomaticRegridPhase) {
     EXPECT_EQ(offset, 1);
     amr::RegridSchedule const resumed(options, restored, offset);
     EXPECT_EQ(resumed.until(step.cycle), 1);
+}
+
+TEST_F(AmrIO, FailedCheckpointsPreserveAutomaticRegridPhase) {
+    struct Restore {
+        Options::Amr old = globalOptions.amr;
+        ~Restore() { globalOptions.amr = old; }
+    } restore;
+    auto &options = globalOptions.amr;
+    options.subcycle = options.regridByFineStep = true;
+    options.regridInterval = 4;
+    amr::writeCheckpoint(mesh, filename, 6, .125, std::nullopt, 1);
+    amr::Hydro restored(16, 1);
+    int offset = 3;
+    auto const read = [&](std::optional<double> end = std::nullopt) {
+        return amr::readCheckpoint(restored, filename, end, std::nullopt, std::nullopt, &offset);
+    };
+    // The final time is validated after the phase has been read.
+    EXPECT_THROW(read(.0625), std::invalid_argument);
+    EXPECT_EQ(offset, 3);
+    for (int const invalid : {-1, 4}) {
+        EXPECT_THROW(amr::writeCheckpoint(mesh, filename, 6, .125, std::nullopt, invalid),
+            std::runtime_error);
+    }
+    EXPECT_THROW(amr::writeCheckpoint(mesh, filename, 0, .125, std::nullopt, 1),
+        std::runtime_error);
+    ASSERT_EQ(read().cycle, 6);
+    EXPECT_EQ(offset, 1);
+    int const bad = -1;
+    H5::H5File(filename, H5F_ACC_RDWR).openAttribute("regrid_offset").write(
+        H5::PredType::NATIVE_INT, &bad);
+    EXPECT_THROW(read(), std::runtime_error);
+    EXPECT_EQ(offset, 1);
+    EXPECT_THROW(amr::readCheckpoint(restored, filename), std::runtime_error);
+    amr::writeCheckpoint(mesh, filename, 6, .125);
+    read();
+    EXPECT_EQ(offset, 0);
 }
 
 TEST_F(AmrIO, RestoresPatchBoundsAndAllModalFields) {
@@ -259,7 +295,7 @@ TEST_F(AmrIO, ExpandingRestartPreservesModesAndRequiresTheSameScaleHistory) {
     {
         H5::H5File file(filename, H5F_ACC_RDONLY);
         int version = 0;
-        file.openAttribute("astrotiger_amr_version").read(H5::PredType::NATIVE_INT, &version);
+        file.openAttribute("octoII_amr_version").read(H5::PredType::NATIVE_INT, &version);
         EXPECT_EQ(version, 5);
     }
     auto const reject = [&]<typename Mesh>(Mesh const&, Scale const& scale) {
@@ -309,7 +345,7 @@ TEST_F(AmrIO, RotatingExpansionRestartsExactlyAndRequiresTheSameClock) {
         {
             H5::H5File file(filename, H5F_ACC_RDONLY);
             int version = 0;
-            file.openAttribute("astrotiger_amr_version").read(H5::PredType::NATIVE_INT, &version);
+            file.openAttribute("octoII_amr_version").read(H5::PredType::NATIVE_INT, &version);
             EXPECT_EQ(version, 7);
         }
         auto const reject = [&](Omega spin, cosmology::ScaleFactor law) {
@@ -340,7 +376,7 @@ TEST_F(AmrIO, VersionDowngradeCannotDiscardFrameOrGravityMetadata) {
         amr::writeCheckpoint(source, filename, 7, .125, gravity);
         {
             H5::H5File file(filename, H5F_ACC_RDWR);
-            file.openAttribute("astrotiger_amr_version").write(H5::PredType::NATIVE_INT, &version);
+            file.openAttribute("octoII_amr_version").write(H5::PredType::NATIVE_INT, &version);
         }
         EXPECT_THROW(amr::readCheckpoint(destination, filename), std::runtime_error);
     };
@@ -384,7 +420,7 @@ TEST_F(AmrIO, VersionOneRestoresOnlyTwoDimensionalPatchLayouts) {
     {
         H5::H5File file(filename, H5F_ACC_RDWR);
         int const version = 1;
-        file.openAttribute("astrotiger_amr_version").write(H5::PredType::NATIVE_INT, &version);
+        file.openAttribute("octoII_amr_version").write(H5::PredType::NATIVE_INT, &version);
     }
     amr::Hydro restored(16, 1);
     EXPECT_THROW(amr::readCheckpoint(restored, filename), std::runtime_error);
@@ -549,7 +585,7 @@ TEST_F(AmrIO, RejectsIncompatibleConfigurationAndIncompleteFieldsBeforeReset) {
 }
 
 template <typename Mesh>
-void checkSilo(Mesh const& mesh, std::string const& base, double time) {
+void checkSilo(Mesh const &mesh, std::string const &base, double time, double length = 1) {
     EXPECT_FALSE(std::filesystem::exists(base + ".7.silo.tmp"));
     std::unique_ptr<DBfile, decltype(&DBClose)> file(
         DBOpen((base + ".7.silo").c_str(), DB_HDF5, DB_READ), DBClose);
@@ -579,8 +615,9 @@ void checkSilo(Mesh const& mesh, std::string const& base, double time) {
         for (int d = 0; d < Mesh::dimensions; ++d) {
             ASSERT_EQ(block->dims[d], box.span(d) + 1);
             auto const* axis = static_cast<double const*>(block->coords[d]);
-            EXPECT_EQ(axis[0], h * box.lowerBound(d));
-            EXPECT_EQ(axis[box.span(d)], h * box.upperBound(d));
+            for (int i = 0; i < block->dims[d]; ++i) {
+                EXPECT_DOUBLE_EQ(axis[i], length * h * (box.lowerBound(d) + i));
+            }
         }
         std::unique_ptr<DBquadvar, decltype(&DBFreeQuadvar)> var(
             DBGetQuadvar(file.get(), vars->varnames[p]), DBFreeQuadvar);
@@ -639,6 +676,18 @@ TEST_F(AmrIO, SiloPreservesThreeDimensionalCoordinatesAndVerticalMomentum) {
     double const time = cube.advance(0., 1.);
     amr::output(cube, base, 7, time);
     checkSilo(cube, base, time);
+}
+
+TEST_F(AmrIO, StationaryGasUsesParticleBoxOnFreshAndRestartedSnapshots) {
+    amr::Hydro3D cube(8, 1);
+    cube.reset(split3D());
+    cube.initialize(wave3D);
+    constexpr double length = 3.25;
+    for (bool restart : {false, true}) {
+        amr::output(cube, base, 7, 0.125, restart, length);
+        checkSilo(cube, base, 0.125, length);
+    }
+    EXPECT_THROW(amr::output(cube, base, 8, 0.25, false, 0.), std::invalid_argument);
 }
 
 TEST_F(AmrIO, ExpandingSiloUsesPhysicalCoordinatesAndPeculiarConservedFields) {

@@ -25,7 +25,7 @@ def measure(args):
     cases = [(flux, initial, mode, {}) for initial, mode in CASES for flux in ("LLF", "HLLC")]
     cases.append(("HLLC", "spin", "auto", dict(side=16, duration=0.01, steps=1)))
     for repeat, period in enumerate((131, *PERIODS_US)):
-        os.environ["ASTROTIGER_SAMPLE_US"] = str(period)
+        os.environ["OCTOII_SAMPLE_US"] = str(period)
         for i, case in enumerate(cases):
             order = ("control", "profile") if (repeat + i) % 2 else ("profile", "control")
             rows = {name: timed(getattr(args, name), *case) for name in order}

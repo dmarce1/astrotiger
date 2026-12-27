@@ -21,7 +21,7 @@ FFTW3.
 
 ```bash
 tools=$(realpath benchmark/movie_review)
-work=$(mktemp -d "$HOME/astrotiger-scenes.XXXXXXXX")
+work=$(mktemp -d "$HOME/octoII-scenes.XXXXXXXX")
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export UCX_VFS_ENABLE=n APEX_DISABLE=1 CUDA_VISIBLE_DEVICES=""
 cd "$root"
@@ -31,7 +31,7 @@ g++ "${flags[@]}" "$tools/wavefronts.cpp" -o "$work/wavefronts"
 gravity=(src/gravity{,_fmm,_multipole}.cpp)
 g++ "${flags[@]}" "$tools/fold.cpp" src/{dark_matter,cosmology}.cpp "${gravity[@]}" -o "$work/fold"
 python3 "$tools/gravity_observer.py" src/self_gravity_run.cpp "$work/self_gravity_frames.inc"
-g++ "${flags[@]}" -DASTROTIGER_JAMES -I"$work" "$tools/gravity_movie.cpp" \
+g++ "${flags[@]}" -DOCTOII_JAMES -I"$work" "$tools/gravity_movie.cpp" \
     "${gravity[@]}" src/gravity_james.cpp -lfftw3 -o "$work/gravity_movie"
 ```
 

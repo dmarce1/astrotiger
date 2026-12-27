@@ -89,7 +89,7 @@ The local checks included a near-capacity impulse, unequal quadrature weights, a
 
 ## Reproduction and related work
 
-The standalone benchmark uses AstroTiger headers from `21360a7`. I built it with GCC 13 on Sagan and checked the executable SHA-256 on MrCharlie before running the 36 cases there. Each trajectory used a single CPU. With the current driver, `momentum original` selects linear momentum alone and `unprojected original` reproduces the control.
+The standalone benchmark uses OctoII headers from `21360a7`. I built it with GCC 13 on Sagan and checked the executable SHA-256 on MrCharlie before running the 36 cases there. Each trajectory used a single CPU. With the current driver, `momentum original` selects linear momentum alone and `unprojected original` reproduces the control.
 
 ```sh
 g++-13 -std=c++23 -O3 -DNDEBUG -march=x86-64-v3 -ffp-contract=off \

@@ -42,12 +42,15 @@ struct Mesh {
     }
 };
 
-// Scalar FMM works directly in cells of the finest mesh.
-struct Fmm {
-    virtual ~Fmm() = default;
+// Scalar solvers operating directly on the finest mesh, in units of G h^2.
+struct CellSolver {
+    virtual ~CellSolver() = default;
     virtual void solve(Mesh &mesh, std::span<double const> density) = 0;
 };
-std::unique_ptr<Fmm> makeFmm(int n, int dimensions, bool periodic, FmmOptions tune);
+std::unique_ptr<CellSolver> makeFmm(int n, int dimensions, bool periodic, FmmOptions tune);
+#ifdef OCTOII_GRAVITY_FFTW
+std::unique_ptr<CellSolver> makeFft(int n, int dimensions, bool periodic, int layers);
+#endif
 
 // Fold the scaled density moments once. Each field differentiates the same
 // truncated exterior potential with respect to physical target coordinates.
@@ -72,7 +75,7 @@ private:
 // The scalar stencil needs face ghosts only.
 bool multipole(Mesh &mesh, std::span<double const> source, int degree);
 
-#ifdef ASTROTIGER_JAMES
+#ifdef OCTOII_JAMES
 class James {
 public:
     James(int n, int layers);

@@ -110,15 +110,15 @@ CPU 11 was pinned and sibling CPU 23 reserved. Choose a corresponding
 available core on another machine.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_JAMES=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOCTOII_JAMES=ON
 cmake --build build --target nodal_star_surface
 OMP_NUM_THREADS=1 taskset -c 11 python3 benchmark/nodal_gravity_surface.py \
     build/nodal_star_surface surface.csv --repeats 6 > surface_summary.csv
 ```
 
 The [script](nodal_gravity_surface.py) sets
-`ASTROTIGER_GRAVITY_SMOOTHER=simd` and alternates
-`ASTROTIGER_SURFACE=scalar` and `simd` in one binary. It discards one
+`OCTOII_GRAVITY_SMOOTHER=simd` and alternates
+`OCTOII_SURFACE=scalar` and `simd` in one binary. It discards one
 warmup per case and mode. The `surface_packs` column counts active FV
 line groups, including partial groups. Each SIMD repeat processed
 593,280 such groups for the 8³ suite and 64,320 for the 16³ check.
@@ -132,5 +132,5 @@ These timings include packing and unpacking. The hydro and advance clocks
 include the cost of the inner timers in both modes. The timed advance
 excludes initialization, equilibrium recovery, diagnostics and output.
 Use `run.simdSurface = false` in the C++ SIMD solver for the scalar
-control, or set `ASTROTIGER_SURFACE=scalar` with the normal
+control, or set `OCTOII_SURFACE=scalar` with the normal
 `nodal_star_multigrid_simd` benchmark.

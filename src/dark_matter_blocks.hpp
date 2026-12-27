@@ -112,14 +112,14 @@ inline Block initial(Parameters const &config, Snapshot &step, double end) {
         throw std::invalid_argument("Invalid distributed dark matter particle count");
     }
     if (path.empty() && options.run.mode == "2lpt") {
-#ifdef ASTROTIGER_DISTRIBUTED_2LPT
+#ifdef OCTOII_DISTRIBUTED_2LPT
         auto slab = dark_matter::generate2LptSlab(options.lpt, step.expansion.a, config.length,
             total, config.constant);
         block.first = slab.firstId;
         block.particles = std::move(slab.particles);
         return block;
 #else
-        throw std::invalid_argument("Distributed 2LPT requires ASTROTIGER_DISTRIBUTED_2LPT=ON");
+        throw std::invalid_argument("Distributed 2LPT requires OCTOII_DISTRIBUTED_2LPT=ON");
 #endif
     }
 

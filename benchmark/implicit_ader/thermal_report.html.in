@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AstroTiger · Nonlinear radiation–material exchange in P₁–P₄</title>
+<title>OctoII · Nonlinear radiation–material exchange in P₁–P₄</title>
 <style>
 *{box-sizing:border-box}
 body{background:#f3f5f6;color:#152d3e;font:16px/1.45 system-ui,sans-serif;margin:auto;max-width:1240px;padding:24px}
@@ -23,7 +23,7 @@ tr:nth-child(4n+3),tr:nth-child(4n+4){background:#f4f8fa}
 @media(max-width:740px){.plots{grid-template-columns:1fr}body{padding:10px}section{padding:10px}}
 </style>
 <header>
-<div class="eyebrow">ASTROTIGER &nbsp; / &nbsp; RADIATION TRANSPORT &nbsp; / &nbsp; MRCHARLIE CPU</div>
+<div class="eyebrow">OCTOII &nbsp; / &nbsp; RADIATION TRANSPORT &nbsp; / &nbsp; MRCHARLIE CPU</div>
 <h1>Nonlinear radiation–material exchange in P₁–P₄</h1>
 <p>Gray absorption, thermal emission and momentum exchange. Adjust DG order independently of angular degree.</p>
 </header>
@@ -33,26 +33,37 @@ tr:nth-child(4n+3),tr:nth-child(4n+4){background:#f4f8fa}
 <label>Metric <select id="metric"></select></label>
 </div>
 <section>
-<div class="key"><b>● &nbsp; Implicit ADER</b><b>◆ &nbsp; IMEX RK</b><span id="axis"></span></div>
+<div class="key"><b>● &nbsp; Implicit ADER</b><b>◆ &nbsp; IMEX RK</b><b id="before" style="color:#74558d" hidden>■ &nbsp; Original ADER</b><span id="axis"></span></div>
 <div class="plots" id="plots"></div>
 <p id="desc"></p>
 </section>
 <section>
 <div class="controls"><h2>Side by side</h2><label>χcΔt <select id="depth"></select></label><small id="settings"></small></div>
 <div class="sheet"><table>
-<thead><tr><th>Degree</th><th>Method</th><th>Final L²</th><th>First step L²</th><th>Gas heat L²</th><th>Radiation L²</th><th>Max ρ¹</th><th>ns / cell-step</th><th>ms / run</th><th>RK / ADER²</th></tr></thead>
+<thead><tr><th>Degree</th><th>Method</th><th>Final L²</th><th>Order</th><th>First step L²</th><th>Gas heat L²</th><th>Radiation L²</th><th>Max ρ¹</th><th>ns / cell-step</th><th>ms / run</th><th>RK / ADER²</th></tr></thead>
 <tbody id="rows"></tbody></table></div>
 <p><small>¹ Linearized about thermal equilibrium. The conserved mean has unit gain. &nbsp; ² Median paired wall time ratio, above 1 favors ADER.</small></p>
+</section>
+<section hidden id="refinement">
+<div class="controls"><h2>Why the error plateau disappeared</h2>
+<label>Initial depth per step <select id="layerDepth"><option>1</option><option>3</option><option selected>10</option><option>30</option></select></label></div>
+<p>Fourth-order P4 with initial imbalance. The old solver misses part of the pressure impulse during rapid heat exchange. The new predictor takes shorter intervals inside each cell while the gas and radiation relax. Face exchange still happens once per global step.</p>
+<div class="plots">
+<div id="gridPlot"></div>
+<div><h2 id="gain"></h2><p id="pressure"></p>
+<div class="sheet"><table><thead><tr><th>Cells</th><th>Original error</th><th>Graded error</th><th>Order</th></tr></thead><tbody id="gridTable"></tbody></table></div>
+<p id="dtControl"></p></div></div>
 </section>
 <section><details open><summary>How to read the comparison</summary>
 <p>The relaxation wave starts out of equilibrium. The second wave begins at rest with radiation energy equal to the local blackbody energy. Gas and radiation exchange momentum and energy while radiation propagates through a periodic slab. The independent reference uses Fourier collocation, Radau IIA time integration and direct angular quadrature at the same P<sub>N</sub>.</p>
 <p>Errors integrate the reconstructed DG polynomial against the reference. Combined errors use the norm of the initial perturbation, with angular weights 2ℓ+1, unit gas energy weight and momentum weight 3. Individual fields use their initial perturbation norms. Both velocity errors use the first wave’s initial velocity norm.</p>
 <p>At order p, cΔt/Δx = 0.6/(2p−1) on 32 cells for 0.075 light crossings. Equal χcΔt at different orders corresponds to different opacity. Refinement doubles both cells and steps at fixed χ. Markers are equally spaced by case.</p>
+<p id="startup" hidden>Graded ADER resolves the initial transient with shorter predictors inside each cell. Both starts use the same schedule and one face exchange per step. Purple shows the previous study for comparison. Timing includes the additional predictors. One physical core was reserved on a shared host. Use paired ratios and interpret small differences cautiously. The spectral radius refers to repeated steps after startup.</p>
 <p>Stability uses every DG, angular and gas component at 129 Fourier angles with two perturbation amplitudes. A finite equilibrium scan cannot guarantee nonlinear stability. Peak gain tracks the actual wave at each step on both grids.</p>
-<p>Median of six paired single-core CPU measurements per case. Timings omit pairs with a rejected step or growing mode. “Rejected” means the IMEX material stage failed before completing the first step. Timing covers advancement including predictor setup and excludes initialization, allocation and diagnostics. The benchmark ADER implementation specializes N at compile time. Production IMEX accepts runtime N.</p>
+<p>Median of six paired single-core CPU measurements per case. Timings omit pairs with a rejected step or growing mode. “Rejected” means the IMEX material stage failed before completing the first step. Timing covers advancement including predictor setup and excludes grid initialization, grid allocation and diagnostics. The benchmark ADER implementation specializes N at compile time. Production IMEX accepts runtime N.</p>
 </details></section>
 <script>
-const data=__SAMPLES__;
+const data=__SAMPLES__, baseline=__BASELINE__;
 const state= document.getElementById('state');
 const opts={
  end_all:['Final error','log','All radiation and gas components at the final time. Lower is better.'],
@@ -72,13 +83,22 @@ const z=[...new Set(data.map(r=>r.z))].sort((a,b)=>a-b);
 for(const [k,v] of Object.entries(opts))m.add(new Option(v[0],k));
 for(const v of z)d.add(new Option(v,v));
 d.value='10';
-for(const r of data)r.rate=r.end_all!==null&&r.fine_all!==null?Math.log2(r.end_all/r.fine_all):null;
+if(baseline.length){
+ elem('startup').hidden=false;
+ document.querySelector('.eyebrow').textContent='OCTOII   /   RADIATION TRANSPORT   /   MRCHARLIE CPU   /   SHARED HOST';
+ document.querySelector('.key b').textContent='●   Graded ADER';
+ m.value='rate';
+}
+for(const r of [...data,...baseline])r.rate=r.end_all!==null&&r.fine_all!==null?Math.log2(r.end_all/r.fine_all):null;
 function fmt(x){return x===null||x===undefined?'—':x===0?'0':(Math.abs(x)<.001||Math.abs(x)>=1e4?x.toExponential(2):String(+x.toPrecision(4)))}
 function render(){
  const rows=data.filter(r=>r.state===state.value&&r.order===+p.value), k=m.value, [name,type,desc]=opts[k], log=type==='log';
  const valid=r=>!rows.some(a=>a.degree===r.degree&&a.z===r.z&&(a.radius>1+1e-5||a.completed<a.steps));
  const tr=x=>log?Math.log10(Math.max(1e-16,x)):x;
- const raw=rows.filter(r=>r[k]!=null&&(!log||r[k]>0)&&(k!=='ns'||valid(r))).map(r=>tr(r[k]));
+ const showOld=baseline.length>0 && Object.hasOwn(baseline[0],k);
+ elem('before').hidden=!showOld;
+ const seriesRows=showOld ? rows.concat(baseline.filter(r=>r.state===state.value&&r.order===+p.value)) : rows;
+ const raw=seriesRows.filter(r=>r[k]!=null&&(!log||r[k]>0)&&(k!=='ns'||valid(r))).map(r=>tr(r[k]));
  let lo=Math.min(...raw),hi=Math.max(...raw);
  if(log){lo=Math.floor(lo);hi=Math.ceil(hi)}
  else if(k==='ns')lo=0;
@@ -96,14 +116,14 @@ function render(){
    g+='<path stroke="#9db1bd" stroke-dasharray="2 3" d="M'+x(z.indexOf(+d.value))+' 31V199"/>';
    z.forEach((v,i)=>{g+='<text fill="#466175" text-anchor="middle" x="'+x(i)+'" y="219">'+v+'</text>'});
    g+='<text x="285" text-anchor="middle" y="239" fill="#486170">χcΔt</text>';
-   for(const method of ['imex','ader']){
-     const color=method==='ader'?'#00766e':'#ba4b1c';
-     const series=z.map(v=>rows.find(r=>r.degree===n&&r.method===method&&r.z===v)).filter(r=>r[k]!=null&&(!log||r[k]>0)&&(k!=='ns'||valid(r)));
+   for(const method of (showOld ? ['original','imex','ader'] : ['imex','ader'])){
+     const color=method==='original'?'#74558d':method==='ader'?'#00766e':'#ba4b1c';
+     const series=z.map(v=>seriesRows.find(r=>r.degree===n&&r.method===method&&r.z===v)).filter(r=>r[k]!=null&&(!log||r[k]>0)&&(k!=='ns'||valid(r)));
      g+='<polyline fill="none" stroke="'+color+'" stroke-width="2.4" '+(method==='imex'?'stroke-dasharray="6 4"':'')+' points="'+series.map(r=>x(z.indexOf(r.z))+','+y(tr(r[k]))).join(' ')+'"/>';
      series.forEach(r=>{
         const i=z.indexOf(r.z);
         const extra=k==='ns'?' (IQR '+fmt(r.q1)+'–'+fmt(r.q3)+')':'';
-        g+='<g transform="translate('+x(i)+','+y(tr(r[k]))+')" fill="'+color+'"><title>'+method.toUpperCase()+' · χcΔt '+r.z+' · '+fmt(r[k])+extra+'</title>'+(method==='ader'?'<circle r="3.4"/>':'<path d="M0 -5.7L5.7 0 0 5.7 -5.7 0Z"/>')+'</g>';
+        g+='<g transform="translate('+x(i)+','+y(tr(r[k]))+')" fill="'+color+'"><title>'+method.toUpperCase()+' · χcΔt '+r.z+' · '+fmt(r[k])+extra+'</title>'+(method==='original'?'<rect x="-3" y="-3" width="6" height="6"/>':method==='ader'?'<circle r="3.4"/>':'<path d="M0 -5.7L5.7 0 0 5.7 -5.7 0Z"/>')+'</g>';
      });
    }
    charts+=g+'</svg>';
@@ -113,8 +133,48 @@ function render(){
  elem('desc').textContent=desc+(rows.some(r=>r.completed<r.steps)?' IMEX rejected the initial step at z ≥ '+Math.min(...rows.filter(r=>r.completed<r.steps).map(r=>r.z))+'.':'')+(rows.some(r=>r.radius>1.00001)?' At P4, z = 1000, IMEX has a growing slope mode.':'');
  const shown=rows.filter(r=>r.z===+d.value);
  elem('settings').textContent=shown[0].steps+' steps · χ = '+fmt(shown[0].opacity);
- elem('rows').innerHTML=shown.map(r=>'<tr>'+['P'+r.degree,r.method==='ader'?'ADER':'IMEX RK',r.completed===r.steps?fmt(r.end_all):'Rejected',fmt(r.first_all),fmt(r.end_heat),fmt(r.end_energy),r.radius.toFixed(7),valid(r)?r.ns.toFixed(2):'—',valid(r)?fmt(r.ns*r.steps*32/1e6):'—',valid(r)&&r.method==='ader'?r.speed.toFixed(2)+'×':''].map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('');
+ elem('rows').innerHTML=shown.map(r=>'<tr>'+['P'+r.degree,r.method==='ader'?'ADER':'IMEX RK',r.completed===r.steps?fmt(r.end_all):'Rejected',fmt(r.rate),fmt(r.first_all),fmt(r.end_heat),fmt(r.end_energy),r.radius.toFixed(7),valid(r)?r.ns.toFixed(2):'—',valid(r)?fmt(r.ns*r.steps*32/1e6):'—',valid(r)&&r.method==='ader'?r.speed.toFixed(2)+'×':''].map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('');
 }
 for(const el of [m,p,d,state])el.onchange=render;
 render();
+const refinement=__REFINE__;
+if(refinement.length){
+ elem("refinement").hidden=false;
+ const selector=elem("layerDepth");
+ function examine(){
+   const depth=+selector.value;
+   const at=(cells,method)=>refinement.find(r=>r.z===depth&&r.cells===cells&&r.variant===method);
+   const grids=[32,64,128,256], X=i=>70+140*i;
+   const high=Math.ceil(Math.log10(at(32,"original").end_all));
+   const low=Math.floor(Math.log10(at(256,"graded").end_all));
+   const Y=y=>265-212*(Math.log10(y)-low)/(high-low);
+   let svg='<svg viewBox="0 0 530 330" role="img" aria-label="Fourth order P4 grid refinement">'+
+     '<text x="66" y="20" fill="#74558d">■ Original ADER</text><text x="215" y="20" fill="#00766e">● Graded ADER</text>';
+   for(let j=low;j<=high;j++){
+      const y=Y(10**j);
+      svg+='<path stroke="#dce5ea" d="M65 '+y+'H502"/><text x="55" y="'+(y+4)+'" fill="#466175" text-anchor="end">1e'+j+'</text>';
+   }
+   grids.forEach((v,i)=>svg+='<text x="'+X(i)+'" y="292" text-anchor="middle">'+v+'</text>');
+   svg+='<text x="280" y="318" text-anchor="middle" fill="#486170">Cells at fixed opacity</text>';
+   for(const method of ["original","graded"]){
+     const color=method==="graded"?"#00766e":"#74558d", points=grids.map(c=>at(c,method).end_all);
+     svg+='<polyline fill="none" stroke="'+color+'" stroke-width="2.4" points="'+points.map((v,i)=>X(i)+','+Y(v)).join(' ')+'"/>';
+     points.forEach((v,i)=>svg+='<g transform="translate('+X(i)+','+Y(v)+')" fill="'+color+'"><title>'+fmt(v)+'</title>'+
+                  (method==="graded"?'<circle r="4"/>':'<rect x="-4" y="-4" width="8" height="8"/>')+'</g>');
+   }
+   elem("gridPlot").innerHTML=svg+'</svg>';
+   elem("gridTable").innerHTML=grids.map(c=>{
+     const g=at(c,"graded");
+     return '<tr><td>'+c+'</td><td style="color:#74558d">'+fmt(at(c,"original").end_all)+'</td><td style="color:#00766e">'+fmt(g.end_all)+'</td><td>'+fmt(g.order)+'</td></tr>';
+   }).join('');
+   elem("gain").textContent="Order "+at(64,"original").order.toFixed(2)+" → "+at(64,"graded").order.toFixed(2)+" on the first refinement";
+   const poly=x=>1+x+x**2/2+x**3/6+x**4/24;
+   const R=x=>(poly(4*x)-1)/(poly(2*x)**2-1);
+   elem("pressure").textContent="The quadratic model predicts that the original solver captures "+(100*R(depth)).toPrecision(3)+"% of the nonlinear thermal impulse on 32 cells. This percentage applies only to the leading quadratic term.";
+   const base=at(32,"graded");
+   elem("dtControl").textContent="At 32 cells the "+base.steps+" global steps use "+base.extra_predictors+" additional local predictors per cell. Halving the global step on this same grid gives a final error of "+fmt(at(32,"half_dt").end_all)+".";
+ }
+ selector.onchange=examine;
+ examine();
+}
 </script></html>

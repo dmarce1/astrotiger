@@ -118,8 +118,8 @@ void reportParticles(Snapshot step, std::size_t count, ParticleTotals const &tot
                 "px=%.9g py=%.9g pz=%.9g kinetic_energy=%.15g potential_energy=%.15g ",
         step.cycle, step.time, step.expansion.a, count, mass, momentum[0], momentum[1], momentum[2],
         kinetic, potential / step.expansion.a);
-    if (method == gravity::Method::fmm)
-        std::puts("solver=fmm");
+    if (method != gravity::Method::multigrid)
+        std::printf("solver=%s\n", gravity::methodName(method));
     else
         std::printf("residual=%.9g\n", residual);
 }
@@ -153,7 +153,7 @@ void runDarkMatter(Options const &options) {
     if (!checkpoint.restart.empty()) {
         step = dark_matter::readCheckpoint(checkpoint.restart, config, end, particles);
     } else if (mode == "2lpt") {
-#ifdef ASTROTIGER_DISTRIBUTED_2LPT
+#ifdef OCTOII_DISTRIBUTED_2LPT
         particles = dark_matter::generate2LptDistributed(options.lpt, step.expansion.a,
             config.length, options.initial.particleCount, config.constant);
 #else

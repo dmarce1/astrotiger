@@ -334,6 +334,10 @@ namespace {
                             for (char d : {'x', 'y', 'z'}) {
                                 fields += std::string(",pair_h") + d + std::to_string(k);
                             }
+                            constexpr std::array names{"pxx", "qxxx", "rxxxx"};
+                            for (int j = 2; j <= rank; ++j) {
+                                fields += std::string(",pair_") + names[j - 2] + std::to_string(k);
+                            }
                         }
                     }
                 }
@@ -413,6 +417,9 @@ namespace {
                             for (std::size_t k = 0; k < pairBins.size(); ++k) {
                                 for (int d = 0; d < 3; ++d) {
                                     file << ',' << exchange.pairFlux(i, k, d);
+                                }
+                                for (int j = 2; j <= rank; ++j) {
+                                    file << ',' << exchange.pairMoment(i, k, j * j);
                                 }
                             }
                         }
@@ -657,7 +664,7 @@ void runDiffusion(Run const& run) {
     Scattering<order, 3> scattering;
     constexpr double maxStep = 0.8 / (std::numbers::sqrt3 * n * (2 * order - 1));
     int const steps = [&] {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         double const ratio = getOptions().radiation.clightRsla;
         if (run.finalTime > 0 && std::isfinite(run.finalTime) && ratio >= 1 &&
             std::isfinite(ratio) && astro_cuda::enabled(n * n * n)) {

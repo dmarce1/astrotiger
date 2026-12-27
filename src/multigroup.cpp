@@ -211,6 +211,7 @@ MultigroupExchange<rank>::MultigroupExchange(
   , doppler_(redistribution == Redistribution::doppler)
   , groups_(groups.begin(), groups.end())
   , work_(groups.size()) {
+    model_.leptonOrder = rank;
     if (rank == 4 && mode != Compton::full) {
         throw std::invalid_argument("Grouped M4 requires full relativistic collisions");
     }
@@ -372,7 +373,7 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
     if ((!pairs.empty() && !full()) ||
         (pairs.empty() ? model_.positronium || !model_.gammas.empty() || model_.cutoff != 0 :
                          pairs.size() != model_.bins()) ||
-        (!pairs.empty() && !leptons::admissible(pairs, model_))) {
+        (!pairs.empty() && !leptons::admissible(pairs, model_, slab))) {
         throw std::invalid_argument("Expected nonnegative pair abundances matching the pair model");
     }
     if (state.size() != groups_.size() ||

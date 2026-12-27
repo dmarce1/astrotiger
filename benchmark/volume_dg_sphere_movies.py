@@ -81,7 +81,7 @@ def layout(widths, hi, gaps):
     def label(x, y, text, size, color=INK, **style):
         return fig.text(x/width, y/height, text, va="center", size=size, color=color, **style)
 
-    label(.45, height-.34, "ASTROTIGER    /    3D RADIATION TRANSPORT", 9, ACCENT, weight="bold")
+    label(.45, height-.34, "OCTOII    /    3D RADIATION TRANSPORT", 9, ACCENT, weight="bold")
     title = "Emitting sphere   ·   Closure gaps" if gaps else "Emitting sphere   ·   Energy density"
     label(.43, height-.84, title, 19, weight="bold")
     label(7.70, height-.84, "P2 DG   ·   SSPRK3", 12, MUTED, ha="center")

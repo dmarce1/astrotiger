@@ -776,13 +776,13 @@ void runSelfGravity(Run const& run) {
         throw std::invalid_argument("Euler-Poisson requires order 2 and binaries need width >= 32");
     if (run.name == "cloud_freefall" && run.finalTime >= self_gravity::fallTime)
         throw std::invalid_argument("Stop the cold collapse before the free-fall singularity");
-#ifndef ASTROTIGER_JAMES
+#ifndef OCTOII_JAMES
     if (opts.gravity.solver == gravity::Method::multigrid &&
         (binary || run.name == "evrard" || run.name == "cloud_freefall"))
-        throw std::invalid_argument("Isolated Euler-Poisson requires ASTROTIGER_JAMES=ON");
+        throw std::invalid_argument("Isolated Euler-Poisson requires OCTOII_JAMES=ON");
 #endif
-    if (opts.gravity.solver == gravity::Method::fmm)
-        std::puts("gravity_solver=fmm");
+    if (opts.gravity.solver != gravity::Method::multigrid)
+        std::printf("gravity_solver=%s\n", gravity::methodName(opts.gravity.solver));
     Evolution simulation(run);
     if (driven) {
         auto const initial = simulation.u;

@@ -261,7 +261,7 @@ stayed within 9e-16 of their initial totals in relative terms.
 
 ## Method
 
-This isolated experiment uses AstroTiger `09669ab` and Helmholtz
+This isolated experiment uses OctoII `09669ab` and Helmholtz
 `c5ada4f`. It retains the [original Sedov setup](../README.md#sedov),
 including the periodic 64 × 64 grid, total-degree P2 DG, SSPRK(3,3),
 componentwise minmod and the same adaptive CFL rule. Density alone determines

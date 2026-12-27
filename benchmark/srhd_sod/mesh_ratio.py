@@ -132,7 +132,7 @@ def draw(directory, data, settings, equal_time, solver_ratio=False):
                             weight=weight, color=color if field == "geomean" else INK)
             ax.margins(x=.04, y=.08)
     cpu, revision = settings
-    fig.text(.051, .037, f"Median of five runs per point   ·   CPU {cpu}   ·   AstroTiger {revision[:7]}"
+    fig.text(.051, .037, f"Median of five runs per point   ·   CPU {cpu}   ·   OctoII {revision[:7]}"
              "   ·   Log–log interpolation within measured ranges", color=MUTED)
     fig.savefig(directory / f"{name}.png", dpi=170)
     plt.close(fig)

@@ -84,7 +84,7 @@ A run stops at the first inadmissible predictor or stage, without a retry, clipp
 
 ## Reproduction
 
-The base was AstroTiger `nodal` at `4426244`. The standalone drivers were built on Sagan with GCC 13.4, C++23, `-O3 -DNDEBUG -march=skylake-avx512 -mprefer-vector-width=512`. All comparison runs were on MrCharlie, a Xeon Gold 5118. The CFL sweep used CPUs 2–11. The serial measurements used CPU 5, leaving sibling 29 unassigned by this experiment. Cases rotated through the run order and the flux order within each pair alternated. Two warm-up passes preceded ten measured passes for each case. The solver timer includes time step selection and updates, and excludes initialization, analytic diagnostics and process launch. Parallel sweep times are excluded from the timing statistics.
+The base was OctoII `nodal` at `4426244`. The standalone drivers were built on Sagan with GCC 13.4, C++23, `-O3 -DNDEBUG -march=skylake-avx512 -mprefer-vector-width=512`. All comparison runs were on MrCharlie, a Xeon Gold 5118. The CFL sweep used CPUs 2–11. The serial measurements used CPU 5, leaving sibling 29 unassigned by this experiment. Cases rotated through the run order and the flux order within each pair alternated. Two warm-up passes preceded ten measured passes for each case. The solver timer includes time step selection and updates, and excludes initialization, analytic diagnostics and process launch. Parallel sweep times are excluded from the timing statistics.
 
 From the checkout root the following commands reproduce the matched 3/7 → 1.20 cases and the independent interior check. Each executable takes the target first, then the startup value, both divided by six. The sweep and summary use full-step CFLs.
 

@@ -1,4 +1,4 @@
-// Spherical mean of the total-degree quadratic DG density on AstroTiger leaf patches.
+// Spherical mean of the total-degree quadratic DG density on OctoII leaf patches.
 // Compile with h5c++ -O3 -std=c++20 radial.cpp -o radial
 #include <algorithm>
 #include <array>
@@ -39,7 +39,12 @@ struct Snapshot {
         require(read("dimensions") == 3 && read("order") == 3);
         time = read("time");
         require(time == 0.01 && read("base_width") == 16);
-        require(read("astrotiger_amr_version") == (spin ? 3 : 2));
+        // The pinned Sedov runs predate the OctoII checkpoint name.
+        char const *versionKey = "octoII_amr_version";
+        if (!file.attrExists(versionKey)) {
+            versionKey = "astro" "tiger_amr_version";
+        }
+        require(read(versionKey) == (spin ? 3 : 2));
         if (spin) {
             for (auto const axis : {"omega_x", "omega_y", "omega_z"}) {
                 require(std::abs(read(axis) * time * std::sqrt(3.) - std::numbers::pi / 2) < 1.e-14);

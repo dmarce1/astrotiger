@@ -5,6 +5,8 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 
 #include <gtest/gtest.h>
 
@@ -185,6 +187,41 @@ TEST(Scf, UnequalMasses) {
     EXPECT_NE(shared.star[0].eos.interfaceH, shared.star[1].eos.interfaceH);
 }
 
+TEST(Scf, AsymmetricPolytropicContact) {
+    // This finite-grid root exercises the unsymmetrized common EOS.
+    // Its contact depth depends on resolution and the gravity boundary.
+    scf::Parameters p;
+    p.binary = true;
+    p.massRatio = 0.98;
+    p.contact = 0.840235;
+    for (auto& star : p.star)
+        star.index = 0.3;
+    auto const m = scf::solve(32, 1, 1, p, field);
+    checkBalance(m, p);
+    EXPECT_LT(m.star[1].mass, m.star[0].mass);
+    EXPECT_NEAR(m.star[1].mass / m.star[0].mass, p.massRatio, p.massRatio * p.tolerance);
+}
+
+TEST(Scf, SingleEosContactMassRatio) {
+    scf::Parameters p;
+    p.binary = true;
+    p.massRatio = 0.8;
+    p.contact = 0.25;
+    p.maxIterations = 32;
+    // The mass-constrained density settles, but the unscaled enthalpy
+    // integrals give q near 0.62. A two-normalization model must fail.
+    try {
+        scf::solve(32, 1, 1, p, field);
+        FAIL() << "Accepted incompatible masses with a common polytrope";
+    } catch (std::runtime_error const& error) {
+        std::string const message = error.what();
+        constexpr std::string_view label = "common EOS predicts ";
+        auto const pos = message.find(label);
+        ASSERT_NE(pos, std::string::npos) << message;
+        EXPECT_NEAR(std::stod(message.substr(pos + label.size())), 0.619, 0.005);
+    }
+}
+
 TEST(Scf, MarginalContact) {
     // Light curves from symmetric, polytropic contact binaries, Table A4,
     // n=1.5, z_B=0. Use dimensionless ratios independent of the grid units.
@@ -212,6 +249,7 @@ TEST(Scf, RejectsInvalidAndUnconvergedModels) {
     p.star[0].index = 2;
     EXPECT_THROW(scf::solve(32, 1, 1, p), std::invalid_argument);
     p.star[0].index = 1.5;
+    p.star[0].coreIndex = 3;
     p.massRatio = 0.5;
     EXPECT_THROW(scf::solve(32, 1, 1, p), std::invalid_argument);
     p.contact = 0;
