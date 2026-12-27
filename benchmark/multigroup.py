@@ -265,6 +265,44 @@ def check_kinetic(driver, directory):
             print(f"M{rank} kinetic seed={seed} threePhoton={triple} z={z:.10g} surplus={surplus:.5g}")
 
 
+def check_pair_physics(driver, directory):
+    # All channels together, including a Doppler shift opposite to the
+    # velocity in check_kinetic. Bound particles carry their mass deficit.
+    common = ("--radiation.groupEdges=0.5,1.5", "--radiation.gasTemperature=5e9",
+              "--radiation.absorption=0", "--grid.order=1")
+    free = profile(driver, directory, 1, *common, "--radiation.scattering=0", final_time=.0001)
+    density = math.fsum(r["E"] for r in free) / 1e-4
+    beta = -.35
+    w = 1 / math.sqrt(1 - beta**2)
+    mass = .01 * (2 / 3) * 9.1093837139e-28 * 2.99792458e10**2 / (1.380658e-16 * 5e9)
+    # A gamma=1.25 shell contributes (gamma-1/gamma)/3 = .15 to pressure.
+    pressure = (2 / 3) * .01 + mass * .15 * .02
+    bound = mass * (1 - 7.2973525643e-3**2 / 8) * .005
+    h = w * (1 + (5 / 3) * .01 + mass * 1.4 * .02 + bound)
+    expected = h - 1 - pressure / w + .0002
+    for rank in range(1, 5):
+        rows = profile(driver, directory, rank, *common, "--radiation.gasBeta=-.35",
+                       "--radiation.pairGammas=1,1.25,2.5", "--radiation.pairWeights=0,1,0",
+                       "--radiation.pairFraction=.02", "--radiation.positronium=true",
+                       "--radiation.paraFraction=.002", "--radiation.orthoFraction=.003",
+                       "--radiation.inverseThreePhoton=true", "--radiation.nonthermalCompton=true",
+                       final_time=.0001)
+        for r in rows:
+            bins = [r[f"pair_z{i}"] for i in range(3)]
+            if min(bins) <= 0 or abs(math.fsum(bins) - r["pair_fraction"]) > 1e-13:
+                raise ValueError(f"M{rank} invalid free lepton counts")
+            if not (0 < r["ps_para"] < .002 and r["ps_ortho"] > 0):
+                raise ValueError(f"M{rank} invalid positronium decay")
+            if any(r[f"E_g{i}"] <= abs(r[f"F_g{i}"]) for i in range(3)):
+                raise ValueError(f"M{rank} nonphysical photon spectrum")
+        energy = math.fsum(r["gas_energy"] + 2*r["E"] for r in rows) / density
+        momentum = math.fsum(r["gas_momentum"] + 2*r["F"] for r in rows) / density
+        drift = max(abs(energy - expected), abs(momentum - h * beta))
+        if drift > 2e-12:
+            raise ValueError(f"M{rank} coupled pair four-momentum drift {drift}")
+        print(f"M{rank} coupled pair four-momentum drift {drift:.5g}")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         for order in range(1, 4):
@@ -277,3 +315,4 @@ if __name__ == "__main__":
         for rank in range(1, 5):
             check_pairs(driver, Path(tmp), rank)
         check_kinetic(driver, Path(tmp))
+        check_pair_physics(driver, Path(tmp))

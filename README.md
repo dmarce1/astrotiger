@@ -1524,10 +1524,10 @@ The background receives the energy difference. The pressure and energy
 carried by the kinetic population, per unit proper background rest energy,
 are `2 b Σ z_i (γ_i − 1/γ_i)/3` and `2 b Σ z_i γ_i`, respectively, with b
 the electron mass fraction defined above. The solver subtracts the kinetic
-pressure before inferring the gas temperature. Only thermal electrons
-contribute to the thermal Compton operator in kinetic mode. There is no
-separate lepton transport, Coulomb energy diffusion or Compton cooling
-of kinetic bins. Resolve the upper end of the lepton grid. Excess energy
+pressure before inferring the gas temperature. By default only the thermal
+bath scatters photons. Kinetic Compton scattering is available below.
+There is no separate lepton transport or Coulomb energy diffusion.
+Resolve the upper end of the lepton grid. Excess energy
 above the last node enters the thermal balance.
 
 ##### Resolved three-photon annihilation
@@ -1550,13 +1550,109 @@ energies and eight samples per octave in s. For the boost to the fluid
 frame it uses an isotropic COM marginal, neglecting correlations of
 emission angle with the pair boost. The fluid-to-lab projection uses
 the full bulk velocity and retains moments through the selected rank.
-The model excludes positronium, inverse three-photon absorption and
-virtual radiative corrections to two-photon annihilation.
+Virtual radiative corrections to two-photon annihilation are omitted.
 
 The implicit count solve adds one row per lepton bin. For three-photon
 events it includes the extra photon in the outer nonlinear iteration.
 With true absorption off, the count sum above now increases by one
 photon per such event. Gas plus radiation four-momentum remains conserved.
+
+##### Positronium, inverse absorption and kinetic Compton scattering
+
+The three additional channels are opt-in. For example, run all of them
+in a boosted slab with free leptons at Lorentz factor 1.25 and both spin
+populations initially present. The same settings work with `radiation_m1`,
+`radiation_m2` and `radiation_m3`.
+
+```sh
+./build/astrotiger --run.problem=radiation_m4 --grid.order=1 \
+  --radiation.groupEdges=0.5,1.5 --radiation.gasTemperature=5e9 \
+  --radiation.pairGammas=1,1.25,2.5 --radiation.pairWeights=0,1,0 \
+  --radiation.pairFraction=.02 --radiation.nonthermalCompton=true \
+  --radiation.positronium=true --radiation.paraFraction=.002 \
+  --radiation.orthoFraction=.003 --radiation.inverseThreePhoton=true \
+  --radiation.absorption=0 --radiation.gasBeta=-.35 \
+  --radiation.clightRsla=2 --run.finalTime=.0001
+```
+
+This small grid exercises the coupling. To measure a spectrum, resolve
+the capture photons near 6.8 eV, the annihilation feature near 511 keV,
+the three-photon continuum and the upscattered tail. Projecting photons
+outside the representative range to an endpoint transfers the energy
+mismatch to the thermal gas.
+
+**Bound pairs.** `radiation.positronium=true` enables pairs and tracks the
+singlet (para) and triplet (ortho) ground states separately. Their
+initial abundances per net electron default to zero. The columns
+`ps_para` and `ps_ortho` are additional to the free positron abundance
+`pair_fraction`. In C++ set `PairModel::positronium` and append the para,
+then ortho, populations to the free abundance span passed to `solve`
+or `stageRate`. For a thermal model the span has three entries.
+
+The [capture kernel](src/positronium.hpp) follows the reduced-mass
+prescription for free positrons and electrons in
+[Gould (1989)](https://ntrs.nasa.gov/citations/19890064603).
+For unpolarized incident particles the singlet and triplet probabilities
+are 1/4 and 3/4. We use the ground-state Coulomb dipole rate
+([von Harling & Petraki, Eqs. 2.4–2.5](https://arxiv.org/pdf/1407.7874#page=4))
+for relative COM momenta up to `q = 0.1 mₑ c`. The model omits capture
+above that nonrelativistic range, excited levels, charge exchange with
+neutral atoms, screening and photoionization. Two kinetic particles
+assigned exactly to rest use the thermal velocity dispersion to regularize
+the divergent zero-speed capture rate.
+
+Each capture emits one photon with two-body recoil and Doppler broadening.
+The atom joins the fluid at rest in its local frame and transfers its
+remaining kinetic energy to the gas. Its mass is `(2 − α²/4) mₑ`.
+The [vacuum lifetimes](https://arxiv.org/pdf/1503.05755#page=2) of 125 ps
+and 142.05 ns run in proper time even with zero scattering opacity. The
+singlet emits two line photons. The triplet emits three photons with the
+Ore–Powell spectrum, independently of the free-pair soft cutoff.
+
+**Three-photon absorption.** `radiation.inverseThreePhoton=true` enables
+the forward free channel with the same cutoff. In C++ set
+`PairModel::inverseThreePhoton` and a positive `cutoff`.
+The [inverse kernel](src/inverse_three.hpp) integrates three real photons
+into a free electron and positron using the reciprocal spin-averaged
+matrix element. For ordered triples of fluid-frame photon groups with
+energies a, b, c in electron units and physical number densities N,
+the event rate per proper volume is
+
+```text
+c_light σ_T (ℏ / (mₑ c_light))³ (πα/32) Σ N_a N_b N_c ⟨v X / (a b c)⟩ .
+```
+
+Here v is the COM lepton speed in light-speed units, and X is the
+angular average used in the forward channel. The factor includes 1/3!
+for identical incident photons. The integration enforces the invariant
+pair threshold and the cutoff on all three COM energies. The fluid-frame
+group counts come from Doppler shifting the reconstructed lab rays.
+Directions in the triple integral are independent and isotropic in the
+fluid frame. This approximation can overestimate absorption for
+collimated photons. Emitted leptons use an isotropic COM marginal.
+The code neglects quantum blocking and stimulated three-body emission.
+It caches rates and lepton distributions for unordered group triples
+up to 4 MiB per solver, then streams the quadrature for larger tables.
+
+**Nonthermal Compton cooling.** With `radiation.pairGammas` set,
+`radiation.nonthermalCompton=true` (C++ `PairModel::cooling`) enables the
+[kinetic scattering operator](src/kinetic_compton.hpp). Each free shell
+contributes both charges to the directional Klein–Nishina integral
+([Poutanen & Vurm](https://arxiv.org/abs/1006.2397)). The outgoing photon
+and the change in lepton Lorentz factor use the same scattering sample.
+The latter is the incident minus outgoing photon energy in the fluid
+frame in units of `mₑ c²`. Both cooling and recoil heating are allowed.
+Scattering on these shells is spontaneous. The thermal bath retains its
+induced terms. The DG face opacity uses the cell-averaged shell abundances.
+
+The implicit solve couples photon groups, free bins and both bound states.
+Count two constituents per atom as well as per free pair. Capture and
+three-photon decay add one photon to this count per event. Three-photon
+absorption removes one. Two-photon decay and scattering preserve it.
+[Tests](tests/test_pairs.cpp) include the cold capture rate, branch ratio,
+vacuum lifetimes, cubic inverse density scaling, threshold, soft-photon
+cooling and hard-photon recoil. The [profile checks](benchmark/multigroup.py)
+verify the gas and radiation four-momentum with all channels active.
 
 #### Streaming and Marshak waves
 

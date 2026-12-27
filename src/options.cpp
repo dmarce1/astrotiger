@@ -186,6 +186,18 @@ bool processOptions(int argc, char* argv[]) {
             "Comptonization model (false, true/kompaneets, relativistic or full)")
         ("radiation.pairs", po::value(&opts.radiation.pairs)->implicit_value(true),
             "enable two-photon pair creation and annihilation with full Comptonization")
+        ("radiation.positronium", po::value(&opts.radiation.positronium)->implicit_value(true),
+            "track radiative capture and para/ortho positronium decay")
+        ("radiation.paraFraction", po::value(&opts.radiation.paraFraction),
+            "initial para-positronium per net electron (default 0)")
+        ("radiation.orthoFraction", po::value(&opts.radiation.orthoFraction),
+            "initial ortho-positronium per net electron (default 0)")
+        ("radiation.nonthermalCompton",
+            po::value(&opts.radiation.nonthermalCompton)->implicit_value(true),
+            "scatter photons on free kinetic leptons with cooling and recoil (requires pairGammas)")
+        ("radiation.inverseThreePhoton",
+            po::value(&opts.radiation.inverseThreePhoton)->implicit_value(true),
+            "include three-photon pair creation (implies threePhoton)")
         ("radiation.threePhoton", po::value(&opts.radiation.threePhoton)->implicit_value(true),
             "include three-photon annihilation (implies radiation.pairs)")
         ("radiation.threePhotonCutoff", po::value(&opts.radiation.threePhotonCutoff),
@@ -294,6 +306,23 @@ bool processOptions(int argc, char* argv[]) {
         !(opts.radiation.gasTemperature > 0 && std::isfinite(opts.radiation.gasTemperature))) {
         throw std::invalid_argument("Expected positive finite --radiation.gasTemperature");
     }
+    if (opts.radiation.inverseThreePhoton) {
+        if (values.count("radiation.threePhoton") && !opts.radiation.threePhoton) {
+            throw std::invalid_argument("Inverse absorption requires --radiation.threePhoton");
+        }
+        opts.radiation.threePhoton = true;
+    }
+    if (opts.radiation.nonthermalCompton && opts.radiation.pairGammas.empty()) {
+        throw std::invalid_argument("Nonthermal Comptonization requires --radiation.pairGammas");
+    }
+    if (values.count("radiation.paraFraction") || values.count("radiation.orthoFraction")) {
+        if (!opts.radiation.positronium || !(opts.radiation.paraFraction >= 0 &&
+                std::isfinite(opts.radiation.paraFraction) && opts.radiation.orthoFraction >= 0 &&
+                std::isfinite(opts.radiation.orthoFraction))) {
+            throw std::invalid_argument(
+                "Bound fractions require --radiation.positronium and finite nonnegative counts");
+        }
+    }
     if (values.count("radiation.threePhotonCutoff") &&
         (!opts.radiation.threePhoton || !(opts.radiation.threePhotonCutoff >= 1e-6 &&
             opts.radiation.threePhotonCutoff < 2. / 3))) {
@@ -307,9 +336,10 @@ bool processOptions(int argc, char* argv[]) {
         (opts.radiation.pairWeights.empty() || opts.radiation.pairGammas.empty())) {
         throw std::invalid_argument("--radiation.pairWeights requires weights and pairGammas");
     }
-    if (opts.radiation.threePhoton || !opts.radiation.pairGammas.empty()) {
+    if (opts.radiation.positronium || opts.radiation.threePhoton ||
+        !opts.radiation.pairGammas.empty()) {
         if (values.count("radiation.pairs") && !opts.radiation.pairs) {
-            throw std::invalid_argument("threePhoton and pairGammas require --radiation.pairs");
+            throw std::invalid_argument("Selected lepton reactions require --radiation.pairs");
         }
         opts.radiation.pairs = true;
     }
