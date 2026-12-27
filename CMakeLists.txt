@@ -503,6 +503,17 @@ if(BUILD_TESTING)
         PASS_REGULAR_EXPRESSION "steps=[1-9][0-9]* energy_residual=")
     endforeach()
   endforeach()
+  foreach(case crossing_beams emitting_sphere)
+    foreach(rank 1 2 3)
+      problem_test(VolumeP2_${case}_m${rank} --run.problem=${case}_3d_m${rank}
+        --grid.order=3 --grid.cellsPerAxis=4 --run.finalTime=.16)
+      set_tests_properties(Problems.VolumeP2_${case}_m${rank} PROPERTIES
+        PASS_REGULAR_EXPRESSION "space=P2 time_scheme=SSPRK3 modes=10")
+    endforeach()
+  endforeach()
+  problem_test(VolumeRejectOddP2 --run.problem=crossing_beams_3d_m1 --grid.order=3 --grid.cellsPerAxis=5)
+  problem_test(VolumeRejectOtherP2 --run.problem=point_source_3d_m2 --grid.order=3 --grid.cellsPerAxis=4)
+  set_tests_properties(Problems.VolumeRejectOddP2 Problems.VolumeRejectOtherP2 PROPERTIES WILL_FAIL TRUE)
   problem_test(VolumeCanonicalSuffix --run.problem=line_source_m3_3d --grid.cellsPerAxis=4
     --run.finalTime=.03)
   problem_test(VolumeDefaultMoment --run.problem=point_source_3d --grid.cellsPerAxis=4
@@ -1082,6 +1093,7 @@ if(BUILD_TESTING)
     tests/test_literature_hydro.cpp
     tests/test_volume_hydro.cpp
     tests/test_volume_setup.cpp
+    tests/test_volume_radiation_dg.cpp
     src/volume_radiation_setup.cpp
     tests/test_literature_radiation.cpp
     tests/test_srhd.cpp

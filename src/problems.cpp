@@ -442,7 +442,9 @@ void run(Options const& options) {
         if (volumeRad && (adaptive || request.width > 128)) {
             throw std::invalid_argument("Cartesian gray benchmarks require a uniform grid up to 128");
         }
-        if (campaign && (request.order != 1 || request.width < 4 ||
+        bool const volumeP2 = volumeRad && request.order == 3 &&
+            (key.starts_with("crossing_beams_3d_") || key.starts_with("emitting_sphere_3d_"));
+        if (campaign && ((!volumeP2 && request.order != 1) || request.width < 4 ||
                 (periodic && request.width > 128))) {
             throw std::invalid_argument(name + " requires order 1 and grid.cellsPerAxis " +
                 (periodic ? "4-128" : "at least 4"));
@@ -470,7 +472,7 @@ void run(Options const& options) {
         }
         std::printf("problem=%s final_time=%.12g width=%d order=%d integrator=%s\n", p.name,
             request.finalTime, request.width, request.order,
-            spacetime ? "ader" : options.hydro.integrator.c_str());
+            volumeP2 ? "ssprk3" : spacetime ? "ader" : options.hydro.integrator.c_str());
         if (options.hydro.species) {
             std::printf("hydro.species=%d\n", options.hydro.species);
         }
