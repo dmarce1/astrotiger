@@ -7,6 +7,8 @@ python3 benchmark/check_amr_coverage.py build/octoII --launcher 'mpiexec -n 2' -
 
 Build compare_patch_fields next to octoII or pass --compare. Omit --first
 to exercise every available assignment, or repeat --case for named controls.
+The separate noh_wall suite needs compare_amr_noh beside the driver. It
+checks both layouts, migration and a two-to-one checkpoint restart.
 
 The driver must implement --run.catalog. For pre-catalog binaries only, pass
 --legacy explicitly. --first runs the four reference controls. Each JSON
@@ -73,8 +75,11 @@ def unique(entries):
 def read_manifest():
     manifest = json.loads(MANIFEST.read_text(), object_pairs_hook=unique)
     cases, pilots = manifest["cases"], manifest["pilots"]
-    if manifest["schema"] != 1 or len(cases) != 40 or set(cases) & set(pilots):
-        raise ValueError("expected 40 distinct baseline controls and separate pilots")
+    dedicated = manifest["dedicated"]
+    if (manifest["schema"] != 1 or len(cases) != 40 or set(cases) & dedicated.keys() or
+            (cases.keys() | dedicated.keys()) & pilots.keys()):
+        raise ValueError("expected distinct baseline controls, dedicated suites and pilots")
+    cases.update(dedicated)
     return cases, pilots
 
 
@@ -264,15 +269,44 @@ def compare_mc(args, root, problem, width):
     return dict(summary=stats, levels=[0, 1], comparison="rtol 3e-10 atol 1e-13", max_abs=worst)
 
 
+def noh_report(output, order):
+    data = fields(output, "case=noh_wall ")
+    if (data["sites"] != "2" or data["order"] != str(order) or data["amr"] != "1" or
+            float(data["t"]) != .6 or any(int(data[key]) <= 0 for key in (
+                "remote_cf_faces", "stage_bytes", "stage_packets", "updates", "regrids",
+                "refined", "coarsened", "migrated"))):
+        raise ValueError(f"incomplete distributed Noh wall evolution {data}")
+    return data
+
+
+def compare_noh(args, root):
+    # The dedicated comparator verifies the shock and mixed mesh, wall/inlet
+    # budgets, step history and bitwise FV state, including after restart.
+    suite = Path(__file__).resolve().parents[1] / "tests" / "check_amr_noh.py"
+    work = root / "noh"
+    output = patches.run([sys.executable, "-B", suite, args.driver,
+                          args.driver.with_name("compare_amr_noh"), "--launcher", args.launcher,
+                          "--work", work], root)
+    reports = {}
+    for layout, order in (("patch", 1), ("octree", 2)):
+        if f"PASS order={order} layout={layout} bitwise matches=2 " not in output:
+            raise ValueError(f"missing {layout} restart comparison")
+        reports[layout] = noh_report((work / layout / "two" / "run.log").read_text(), order)
+    return dict(comparison="exact fields and restart", layouts=reports)
+
+
 def rejection(args, root, name, distributed):
     command = patches.command(args, distributed)
     if not distributed:
         command.append("--amr.distributed=true")
     command.extend([f"--run.problem={name}", "--amr.levels=1", "--output.enabled=false",
                     "--grid.cellsPerAxis=8", "--run.finalTime=.00001"])
+    message = "Distributed AMR requires a patch problem and at least two HPX localities"
+    if name == "noh_wall":
+        command.append("--amr.subcycle=true")
+        message = "noh_wall AMR requires --amr.subcycle=false"
     result = subprocess.run(command, cwd=root, text=True, errors="replace",
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    message = "Distributed AMR requires a patch problem and at least two HPX localities"
     if (result.returncode != 1 or message not in result.stdout or
             re.search(r"^(?:problem|steps|localities)=", result.stdout, re.MULTILINE)):
         raise RuntimeError(f"expected pre-dispatch rejection for {name}\n{result.stdout[-1200:]}")
@@ -290,7 +324,7 @@ def main():
     selection.add_argument("--check-catalog", action="store_true")
     selection.add_argument("--first", action="store_true")
     selection.add_argument("--reject", action="store_true",
-                           help="check one-site distributed Sod and both unsupported pilots")
+                           help="check one-site distributed Sod, subcycled Noh wall and gated pilots")
     selection.add_argument("--case", action="append")
     parser.set_defaults(threads=1, distributed_threads=1, batch_cycles=0, localities=2, restart=False)
     args = parser.parse_args()
@@ -319,9 +353,10 @@ def main():
     if args.reject:
         with tempfile.TemporaryDirectory(prefix="octoII-reject-") as root:
             rejection(args, root, "sod", False)
+            rejection(args, root, "noh_wall", True)
             for name in pilots:
                 rejection(args, root, name, True)
-        print(json.dumps(dict(rejected=["one-site sod", *pilots])))
+        print(json.dumps(dict(rejected=["one-site sod", "subcycled noh_wall", *pilots])))
         return 0
     names = args.case or (list(cases)[:4] if args.first else list(cases))
     if len(set(names)) != len(names) or set(names) - cases.keys():
@@ -334,7 +369,9 @@ def main():
             continue
         try:
             with tempfile.TemporaryDirectory(prefix="octoII-amr-") as root:
-                if family == "mcfld":
+                if family == "noh":
+                    report = compare_noh(args, Path(root))
+                elif family == "mcfld":
                     report = compare_mc(args, Path(root), name, *params)
                 elif family == "fld":
                     report = compare_fld(args, Path(root), name, *params)

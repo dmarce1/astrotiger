@@ -26,9 +26,10 @@ class Coverage(unittest.TestCase):
         self.assertEqual(self.check(), set())
         self.assertEqual(list(self.cases)[:4],
                          ["sod", "alfven_wave_3d", "streaming_front_m4", "sedov_3d"])
-        self.assertEqual(set(self.pilots), {"noh_wall", "radiation_hydro_3d"})
+        self.assertEqual(self.cases["noh_wall"], ["noh"])
+        self.assertEqual(set(self.pilots), {"radiation_hydro_3d"})
         for name, (family, *params) in self.cases.items():
-            if family not in ("fld", "mcfld"):
+            if family not in ("fld", "mcfld", "noh"):
                 options = coverage.options(name, family, *params)
                 self.assertIn("--run.problem=" + name, options)
                 self.assertIn("--amr.levels=1", options)
@@ -118,6 +119,13 @@ class Traffic(unittest.TestCase):
                    "distributed_2lpt=0\n")
         with self.assertRaisesRegex(ValueError, "initial conditions"):
             self.inspect(output, "cosmology_3d", "gravity3_dm")
+
+    def test_noh_requires_remote_coarse_fine_faces(self):
+        report = ("case=noh_wall amr=1 t=0.6 sites=2 order=2 stage_bytes=512 stage_packets=2 "
+                  "remote_cf_faces=9 updates=20 regrids=2 refined=1 coarsened=1 migrated=1")
+        self.assertEqual(coverage.noh_report(report, 2)["sites"], "2")
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            coverage.noh_report(report.replace("faces=9", "faces=0"), 2)
 
     def test_changed_method(self):
         with self.assertRaisesRegex(ValueError, "method"):
