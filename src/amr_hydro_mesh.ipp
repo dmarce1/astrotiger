@@ -728,11 +728,16 @@ bool HydroImpl<I, D, Model>::tryRegrid(Layout const &layout) {
 
 template <typename I, int D, template <typename, int> class Model>
 bool HydroImpl<I, D, Model>::adapt(double threshold) {
+    return applyTaggedLayout(taggedLayout(threshold));
+}
+
+template <typename I, int D, template <typename, int> class Model>
+auto HydroImpl<I, D, Model>::taggedLayout(double threshold) const -> Layout {
     if (partition_) {
         throw std::logic_error("Adapt distributed AMR on the synchronized console mesh");
     }
     if (levels_ == 0) {
-        return false;
+        return {};
     }
     if (!(threshold > 0 && std::isfinite(threshold))) {
         throw std::invalid_argument("AMR threshold must be finite and positive");
@@ -768,13 +773,12 @@ bool HydroImpl<I, D, Model>::adapt(double threshold) {
         }
     };
     visitNeighbors(compare);
-    auto const next = makeLayout<D>(width_, std::move(tags), mode_, blockSize_);
+    auto next = makeLayout<D>(width_, std::move(tags), mode_, blockSize_);
     if (std::equal(layout_.begin(), layout_.end(), next.begin(), next.end(),
             [](auto const& a, auto const& b) { return a.level == b.level && a.box == b.box; })) {
-        return false;
+        return {};
     }
-    // Keep the current leaves if coarsening has no admissible projection.
-    return tryRegrid(next);
+    return next;
 }
 
 }    // namespace amr
