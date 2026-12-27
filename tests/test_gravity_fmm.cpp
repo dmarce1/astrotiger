@@ -60,10 +60,9 @@ double kernel(Cell target, Cell source, int n, int dimensions, bool periodic) {
     return scale * sum;
 }
 
-void checkPair(int dimensions, Boundary boundary) {
+void checkPair(int dimensions, Boundary boundary, int n) {
     SCOPED_TRACE(::testing::Message() << "dim=" << dimensions << " boundary=" << int(boundary));
     bool const periodic = boundary == Boundary::periodic;
-    int const n = dimensions == 2 ? 32 : 16;
     auto const cell = [=](int i, int j, int k) -> Cell { return {i, j, dimensions == 2 ? 0 : k}; };
     auto const index = [=](Cell p) {
         int const ij = p[0] * n + p[1];
@@ -137,12 +136,13 @@ void checkPair(int dimensions, Boundary boundary) {
 TEST(GravityFmm, IsolatedSignedPairAndGhosts) {
     for (int dimensions : {2, 3})
         for (auto boundary : {Boundary::multipole, Boundary::james})
-            checkPair(dimensions, boundary);
+            checkPair(dimensions, boundary, dimensions == 2 ? 32 : 16);
 }
 
 TEST(GravityFmm, PeriodicDipoleMatchesIndependentEwaldSum) {
     for (int dimensions : {2, 3})
-        checkPair(dimensions, Boundary::periodic);
+        for (int n : {8, 16, 32})
+            checkPair(dimensions, Boundary::periodic, n);
 }
 
 TEST(GravityFmm, CentralCorrectionAndPlanarRows) {

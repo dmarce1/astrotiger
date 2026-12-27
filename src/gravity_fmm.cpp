@@ -467,7 +467,62 @@ namespace {
         Tables<D> const& table;
         std::vector<Level> levels;
         std::vector<Tensor> samples;
+        struct Neighbor {
+            Index delta;
+            std::size_t center;
+        };
+        int pitch;
+        std::vector<Neighbor> neighbors;
         std::vector<double> direct;
+
+        void setupDirect() {
+            int const width = n / side;
+            double const shift = D == 2 ? -2 * std::log(n) : 0;
+            auto const weight = [&](Index x) {
+                int const r2 = norm2(x);
+                double const value =
+                    r2 ? (D == 3 ? -1 / std::sqrt(r2) : std::log(r2)) : table.kernel.self;
+                return value + shift;
+            };
+            if (periodic && width <= 2) {
+                // Multiple near images also coincide when the entire domain
+                // fits in one or two leaves per axis. Fold their stencils so
+                // each physical source cell is visited once per target.
+                int const center = side - 1;
+                pitch = 2 * center + 1;
+                auto const stride = volume<D>(pitch);
+                direct.resize(volume<D>(width) * stride);
+                cube<D>(0, width, [&](Index d) {
+                    neighbors.push_back({d,
+                        offset<D>(d, width) * stride + offset<D>({center, center, center}, pitch)});
+                });
+                for (auto delta : table.near) {
+                    Index d{};
+                    for (int k = 0; k < D; ++k) {
+                        d[k] = delta[k] & (width - 1);
+                        delta[k] *= side;
+                    }
+                    auto const start = offset<D>(d, width) * stride;
+                    cube<D>(-center, center + 1, [&](Index x) {
+                        auto const i = offset<D>(x + Index{center, center, center}, pitch);
+                        direct[start + i] += weight(delta + x);
+                    });
+                }
+            } else {
+                int const center = 3 * side - 1;
+                pitch = 2 * center + 1;
+                direct.resize(volume<D>(pitch));
+                cube<D>(-center, center + 1, [&](Index x) {
+                    direct[offset<D>(x + Index{center, center, center}, pitch)] = weight(x);
+                });
+                for (auto delta : table.near) {
+                    Index origin{};
+                    for (int d = 0; d < D; ++d)
+                        origin[d] = center + side * delta[d];
+                    neighbors.push_back({delta, offset<D>(origin, pitch)});
+                }
+            }
+        }
 
         // Return the physical source index while preserving the *unwrapped*
         // displacement for the corresponding kernel, including on tiny grids
@@ -527,26 +582,21 @@ namespace {
         template <int B>
         void evaluate(
             Mesh& mesh, std::span<double const> rho, Index box, Tensor const& local) const {
-            constexpr int pitch = 6 * B - 1;
-            constexpr int center = 3 * B - 1;
             auto const& leaf = levels.back();
             std::array<double, volume<D>(B)> values{};
-            for (auto delta : table.near) {
+            for (auto const& [delta, center] : neighbors) {
                 auto const s = sourceBox(leaf, box - delta);
                 if (s == leaf.active.size() || !leaf.active[s])
                     continue;
                 Index source = box - delta;
-                Index origin{};
-                for (int d = 0; d < D; ++d) {
+                for (int d = 0; d < D; ++d)
                     source[d] &= leaf.width - 1;
-                    origin[d] = center + B * delta[d];
-                }
                 auto const start = B * offset<D>(source, n);
                 cube<D>(0, B, [&](Index cell) {
                     double const mass = rho[start + offset<D>(cell, n)];
                     if (mass == 0)
                         return;
-                    auto const* weights = direct.data() + offset<D>(origin - cell, pitch);
+                    auto const* weights = direct.data() + center - offset<D>(cell, pitch);
                     for (int i = 0; i < B; ++i) {
                         for (int j = 0; j < (D == 3 ? B : 1); ++j) {
                             auto const row = D == 3 ? i * B + j : i;
@@ -631,21 +681,12 @@ namespace {
           , side(std::min(width, block))
           , periodic(wrap)
           , table(tables())
-          , samples(volume<D>(side))
-          , direct(volume<D>(6 * side - 1)) {
+          , samples(volume<D>(side)) {
             for (int w = 1; w <= n / side; w *= 2)
                 levels.emplace_back(w);
             cube<D>(0, side,
                 [&](Index cell) { samples[offset<D>(cell, side)] = Basis::powers(cell, side); });
-            int const center = 3 * side - 1;
-            double const shift = D == 2 ? -2 * std::log(n) : 0;
-            cube<D>(-center, center + 1, [&](Index x) {
-                int const r2 = norm2(x);
-                double const value =
-                    r2 ? (D == 3 ? -1 / std::sqrt(r2) : std::log(r2)) : table.kernel.self;
-                direct[offset<D>(x + Index{center, center, center}, 2 * center + 1)] =
-                    value + shift;
-            });
+            setupDirect();
         }
 
         void solve(Mesh& mesh, std::span<double const> rho) override {
