@@ -126,11 +126,10 @@ void volumeTerm(Cell<U> &rhs, std::array<U, 3> const &f, int d, int sign) {
 template <class U>
 using Packets = std::array<U, 54>;
 
-// The limiter has already removed every nonconstant mode and the
-// double-precision mean solve failed. A positive fit of the same mean on
-// the same angular grid supplies all six fluxes, or throws on failure.
-inline void prepareM3Mean(M3 const &u, Packets<M3> &out, Cell<M3> &rhs, double *trace) {
-    auto const r = radiation::closeM3MeanExtended(u);
+// With every slope zero, one closure supplies all 54 face samples.
+// Keep the six volume contributions in the ordinary quadrature order.
+inline void prepareM3Mean(M3 const &u, radiation::FourthMoment const &r,
+    Packets<M3> &out, Cell<M3> &rhs, double *trace) {
     std::array<M3, 3> f;
     for (int d = 0; d < 3; ++d)
         f[d] = radiation::m3Flux(u, r, d);
@@ -165,18 +164,24 @@ bool prepare(Cell<U> &u, Packets<U> &out,
     }
     for (int attempt = 0;; ++attempt) {
         if (attempt) {
-            if (attempt > 16) {
-                if constexpr (std::is_same_v<U, M3> && !meanOnly) {
-                    if (edge == 0) {
-                        prepareM3Mean(u[0], out, rhs, trace);
-                        return true;
-                    }
-                }
+            if (attempt > 16)
                 throw std::domain_error("P2 radiation cell mean outside closure domain");
-            }
             for (int k = 1; k < 10; ++k) {
                 for (double& x : u[k])
                     x = attempt == 16 ? 0. : .5 * x;
+            }
+            if constexpr (std::is_same_v<U, M3> && !meanOnly) {
+                if (attempt == 16 && edge == 0) {
+                    // A successful fit also certifies the center. Evaluate
+                    // one node as before, including the signs of zero terms.
+                    auto const a = evaluate(u, nodes.front().value);
+                    try {
+                        prepareM3Mean(a, radiation::closeM3(a), out, rhs, trace);
+                    } catch (std::domain_error const&) {
+                        prepareM3Mean(u[0], radiation::closeM3MeanExtended(u[0]), out, rhs, trace);
+                    }
+                    return true;
+                }
             }
         }
         if (!valid(evaluate(u, basis({}))))

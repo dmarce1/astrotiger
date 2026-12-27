@@ -208,11 +208,14 @@ inline Integral integrate(Bound const& b, int j, double q, double root) {
     now *= s;
     int const offset = b.l - j + 1;
     double unit = 0, length = 0, power = 1;
-    for (int i = 0; i <= offset+b.nodes; ++i) {
+    int const last = offset + b.nodes;
+    for (int i = 0; i <= last; ++i) {
         if (i >= offset) {
             double const coeff = power * b.laguerre[i-offset];
             unit = std::fma(coeff, prev, unit);
             length = std::fma(coeff, now, length);
+            if (i == last)
+                break;
             power *= 2*cosine;
         }
         double const t = s+i+1;
