@@ -10,4 +10,15 @@ struct PlanckBand {
 // Endpoints are h nu / (k_B T), with 0 <= lower <= upper <= infinity.
 PlanckBand planckBand(double lower, double upper);
 
+// Consecutive wide bands share a dimensionless edge. Keep only its
+// integral to infinity. A skipped band may leave a different next edge.
+class PlanckBandSweep {
+public:
+    PlanckBand integrate(double lower, double upper);
+
+private:
+    double edge_ = 0;
+    PlanckBand tail_{1, 4};
+};
+
 }    // namespace radiation
