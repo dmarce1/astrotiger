@@ -17,16 +17,16 @@ def read(*shape):
     return np.frombuffer(data, dtype=np.float64).reshape(shape)
 
 
-def stability(width):
+def stability(width, stencil=13):
     # A tiny equilibrium perturbation can take a different number of
     # iterations. Check both perturbation sizes before classification.
-    data = read(2, width, 2, 13, width)
+    data = read(2, width, 2, stencil, width)
     wave = np.linspace(0, np.pi, 129)
-    phase = np.exp(-1j * wave[:, None] * np.arange(-6, 7))
+    phase = np.exp(-1j * wave[:, None] * (np.arange(stencil) - stencil // 2))
     results = []
     for block, eps in zip(data, (2.e-6, 1.e-6)):
         jac = (block[:, 0] - block[:, 1]) / (2 * eps)
-        symbols = (phase @ jac.transpose(1, 2, 0).reshape(13, -1)).reshape(-1, width, width)
+        symbols = (phase @ jac.transpose(1, 2, 0).reshape(stencil, -1)).reshape(-1, width, width)
         radii = np.max(np.abs(np.linalg.eigvals(symbols)), axis=1)
         results.append((radii.max(), wave[radii.argmax()] / np.pi))
     return results[1][0], results[1][1], abs(results[0][0] - results[1][0])

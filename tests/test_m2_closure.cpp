@@ -1,9 +1,11 @@
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <stdexcept>
 
 #include <gtest/gtest.h>
 
+#include "dg/dg_matrices.hpp"
 #include "m2_closure.hpp"
 
 namespace {
@@ -181,6 +183,50 @@ TEST(M2Closure, SlabVacuumRaysAndSmallFlux) {
     }
     EXPECT_THROW(closeM2Slab({1, 0.9, 0, 0, 0.25, 0, 0, 0.375, 0}), std::domain_error);
     EXPECT_THROW(closeM2Slab({1, 0, 0, 0, 1e-8, 0, 0, 0.499999995, 0}), std::domain_error);
+}
+
+TEST(M2Closure, GraySlabQuadratureAndReflection) {
+    // Construct target moments directly from a smooth angular intensity.
+    // Integrate both signs independently in extended precision. Include
+    // anisotropies on both sides of the predictor's variance window.
+    using Rule = dg_detail::Rule<32, Quadrature::gaussLegendre>;
+    for (long double b : {.02L, .17L, .42L, .59L}) {
+        for (long double c : {-.12L, 0.L, .13L, .32L, .74L, 1.2L}) {
+            std::array<long double, 4> u{};
+            for (std::size_t j = 0; j < Rule::nodes.size(); ++j) {
+                long double const mu = Rule::nodes[j];
+                long double const a = 1 - b * mu + c * mu * mu;
+                long double mass = Rule::weights[j] / (a * a * a * a);
+                for (auto& value : u) {
+                    value += mass;
+                    mass *= mu;
+                }
+            }
+            double const f = u[1] / u[0], p = u[2] / u[0], q = u[3] / u[0];
+            double const third = radiation::closeAxialM2({1, f, p});
+            EXPECT_NEAR(third / f, q / f, 5.e-13);
+            EXPECT_EQ(radiation::closeAxialM2({1, -f, p}), -third);
+        }
+    }
+}
+
+TEST(M2Closure, SlabPredictionWindowAndDiffusion) {
+    for (double const f : {1.e-200, 1.e-30, 1.e-7, .03, .3, .68, .84852, .84854}) {
+        for (double const variance : {.16999, .17, .17001, .25, 1. / 3, .45999, .46, .46001}) {
+            double const p = f * f + (1 - f * f) * variance;
+            auto const third = radiation::closeAxialM2({1, f, p});
+            EXPECT_EQ(radiation::closeAxialM2({1, -f, p}), -third);
+            // The outgoing fluxes require the original nonlinear multiplier
+            // fit, independent of the predictor used in the interior.
+            auto const left = radiation::outgoingM2Slab(1, f, p, -1);
+            auto const right = radiation::outgoingM2Slab(1, f, p, 1);
+            EXPECT_NEAR(third, left[2] + right[2], 5.e-13);
+            if (f < 1.e-15) {
+                auto const larger = radiation::closeAxialM2({1, 1.e-9, p});
+                EXPECT_NEAR(third / f, larger / 1.e-9, 5.e-13);
+            }
+        }
+    }
 }
 
 }    // namespace

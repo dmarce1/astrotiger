@@ -1,0 +1,412 @@
+// Composite implicit FLD. Volume-integrated rows are symmetric even
+// when a coarse face touches r^2 leaves.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "amr_collectives.hpp"
+#include "amr_exchange.hpp"
+#include "amr_partition.hpp"
+#include "fld_amr.hpp"
+#include "fld_levels.hpp"
+#include "fld_limiter.hpp"
+
+namespace fld {
+namespace dist = amr::distributed;
+namespace detail {
+
+using Pair = std::array<double, 2>;
+using Gradient = std::array<double, 3>;
+Pair globalSum(Pair local);
+
+struct Peer {
+    std::vector<Index> send, receive;
+};
+
+struct Mesh {
+    std::vector<Peer> peers;
+    std::size_t bytes = 0, packets = 0;
+    Vector side, volume;
+    std::vector<Level> levels;
+    std::vector<Edge> boundary;
+    std::vector<unsigned char> axes, borderAxes;
+    double dx;
+
+    Mesh(Layout const &layout, int width, double length, bool distributed, Boundary bc) {
+        int depth = 0;
+        for (auto const &patch : layout)
+            depth = std::max(depth, patch.level);
+        if (layout.empty() || !amr::fitsHierarchy<3>(width, depth) || depth > 14)
+            throw std::invalid_argument("Invalid composite FLD geometry");
+        int const finest = width * amr::refinementPower(depth);
+        dx = length / finest;
+        if (!(dx > 0 && std::isfinite(dx)))
+            throw std::invalid_argument("Invalid composite FLD length");
+        auto const me = distributed ? dist::rank() : 0;
+        peers.resize(distributed ? dist::sites() : 1);
+        // The console cuts the Morton curve at the configured depth,
+        // even when the highest potential level has no active cells.
+        int const cap = distributed ? getOptions().amr.levels : depth;
+        auto const owner = dist::partition<3>(layout, cap, peers.size(), false);
+        amr::ExchangePlanD<3> plan(layout, width, amr::validateLayout(layout, width, depth), false);
+
+        // Packed owner-local indices followed by deduplicated ghost slots.
+        std::vector<Index> offset(layout.size());
+        std::vector<Point> points;
+        for (std::size_t p = 0; p < layout.size(); ++p) {
+            if (owner[p] != me)
+                continue;
+            auto const &[level, box] = layout[p];
+            int const h = amr::refinementPower(depth - level);
+            offset[p] = checked(side.size());
+            checked(side.size() + box.volume());
+            side.insert(side.end(), box.volume(), double(h));
+            volume.insert(volume.end(), box.volume(), double(h) * h * h);
+            forEach(box, [&](Point x) {
+                for (int &i : x)
+                    i *= h;
+                points.push_back(x);
+            });
+        }
+        auto &fine = levels.emplace_back(finest, volume.size());
+        fine.edges.reserve(3 * volume.size());
+        axes.reserve(3 * volume.size());
+        for (std::size_t p = 0; p < layout.size(); ++p) {
+            if (owner[p] != me)
+                continue;
+            auto const &box = layout[p].box;
+            for (int d = 0; d < 3; ++d) {
+                forEach(box.shrink(d, {0, 1}), [&](Point const &x) {
+                    Index const i = offset[p] + box.flatten(x);
+                    fine.edges.push_back({i, Index(i + box.strides()[d])});
+                    axes.push_back(d);
+                });
+            }
+        }
+
+        // Both ends traverse interfaces in the same order. The first
+        // occurrence of a donor determines its position in the packet.
+        std::unordered_map<std::uint64_t, Index> ghosts;
+        std::vector<std::unordered_set<Index>> sent(peers.size());
+        for (auto const &[left, right, d, half] : plan.interfaces) {
+            bool const local = owner[left.patch] == me;
+            bool const other = owner[right.patch] == me;
+            if (!local && !other)
+                continue;
+            if (bc == Boundary::reflecting && layout[right.patch].box.lowerBound(d) == 0)
+                continue;
+            if (local && other) {
+                fine.edges.push_back({offset[left.patch] + left.index, offset[right.patch] + right.index});
+                axes.push_back(d);
+                continue;
+            }
+            auto const a = local ? left : right;
+            auto const b = local ? right : left;
+            auto const rank = owner[b.patch];
+            Index const i = offset[a.patch] + a.index;
+            if (sent[rank].insert(i).second)
+                peers[rank].send.push_back(i);
+            auto const key = (std::uint64_t(b.patch) << 32) | unsigned(b.index);
+            auto const [it, fresh] = ghosts.try_emplace(key, checked(side.size()));
+            if (fresh) {
+                side.push_back(amr::refinementPower(depth - layout[b.patch].level));
+                peers[rank].receive.push_back(it->second);
+            }
+            boundary.push_back({i, it->second});
+            borderAxes.push_back(d + (local ? 0 : 3));
+        }
+        while (levels.back().n != 2) {
+            int const ratio = depth-- > 0 ? amr::refinementRatio() : 2;
+            levels.push_back(levels.back().aggregate(points, ratio));
+        }
+    }
+
+    template <int fields>
+    void exchange(auto access) {
+        if (peers.size() == 1)
+            return;
+        std::vector<Vector> out(peers.size());
+        for (std::size_t p = 0; p < peers.size(); ++p) {
+            if (peers[p].send.empty())
+                continue;
+            out[p].reserve(fields * peers[p].send.size());
+            for (Index i : peers[p].send)
+                for (int d = 0; d < fields; ++d)
+                    out[p].push_back(access(i, d));
+            bytes += out[p].size() * sizeof(double);
+            ++packets;
+        }
+        auto const in = dist::exchange(std::move(out));
+        for (std::size_t p = 0; p < peers.size(); ++p) {
+            std::size_t j = 0;
+            for (Index i : peers[p].receive)
+                for (int d = 0; d < fields; ++d)
+                    access(i, d) = in[p][j++];
+        }
+    }
+
+    void halos(Vector &v) {
+        exchange<1>([&](Index i, int) -> double & { return v[i]; });
+    }
+
+    Pair sum(Pair local) const {
+        return peers.size() == 1 ? local : globalSum(local);
+    }
+
+    std::array<double, 4> maximum(std::array<double, 4> local) const {
+        return peers.size() == 1 ? local : dist::maximum(local);
+    }
+
+    void faces(auto visit) {
+        auto &edges = levels.front().edges;
+        for (std::size_t i = 0; i < edges.size(); ++i)
+            visit(edges[i], axes[i]);
+        for (std::size_t i = 0; i < boundary.size(); ++i)
+            visit(boundary[i], borderAxes[i]);
+    }
+};
+
+}    // namespace detail
+
+struct Composite::Impl : detail::Mesh {
+    using Vector = detail::Vector;
+    using Edge = detail::Edge;
+    Options options;
+    Vector x, direction, product;
+    std::vector<detail::Gradient> gradient;
+
+    Impl(Layout const &layout, int width, double length, bool distributed, Options opts)
+      : Mesh(layout, width, length, distributed, opts.boundary)
+      , options(opts)
+      , x(side.size())
+      , direction(side.size())
+      , product(volume.size())
+      , gradient(side.size()) {
+        if (!(opts.tolerance > 0 && opts.tolerance < 1) || opts.maxCycles < 1 ||
+            !(opts.maxDiffusionLength > 0) ||
+            (opts.boundary != Boundary::periodic && opts.boundary != Boundary::reflecting))
+            throw std::invalid_argument("Invalid FLD boundary or convergence limits");
+    }
+
+    // Side lengths in finest cell widths. Centered slopes on each side
+    // of a coarse face are area averages of the fine subface slopes.
+    void coefficients(double chi, double courant) {
+        std::fill(gradient.begin(), gradient.end(), detail::Gradient{});
+        faces([&](Edge const &edge, int axis) {
+            auto const [a, b, unused] = edge;
+            double const h = std::min(side[a], side[b]);
+            double const diff = axis < 3 ? x[b] - x[a] : x[a] - x[b];
+            double const sum = h * h * diff / (side[a] + side[b]);
+            gradient[a][axis % 3] += sum / (side[a] * side[a]);
+            if (b < volume.size())
+                gradient[b][axis % 3] += sum / (side[b] * side[b]);
+        });
+        exchange<3>([&](auto i, int d) -> double & { return gradient[i][d]; });
+        faces([&](Edge &edge, int axis) {
+            auto const a = edge.a, b = edge.b;
+            double const distance = .5 * (side[a] + side[b]);
+            double const h = std::min(side[a], side[b]);
+            double const normal = x[b] - x[a];
+            auto const transverse = [&](int d) {
+                return .5 * distance * (gradient[a][d] + gradient[b][d]);
+            };
+            double const y = transverse((axis + 1) % 3), z = transverse((axis + 2) % 3);
+            double const jump = std::sqrt(normal * normal + y * y + z * z);
+            double const path = detail::diffusivity(.5 * (x[a] + x[b]), jump, chi * (dx * distance));
+            edge.weight = courant * h * h * std::min(path, options.maxDiffusionLength);
+        });
+    }
+
+    void rebuild() {
+        auto &fine = levels.front();
+        fine.mass = volume;
+        for (auto const &e : boundary)
+            fine.mass[e.a] += e.weight;
+        fine.prepare();
+        for (std::size_t l = 1; l < levels.size(); ++l) {
+            levels[l - 1].coarsen(levels[l]);
+            levels[l].prepare();
+        }
+    }
+
+    void apply(Vector const &v) {
+        for (std::size_t i = 0; i < volume.size(); ++i)
+            product[i] = volume[i] * v[i];
+        for (auto const &[a, b, weight] : levels.front().edges) {
+            double const flux = weight * (v[a] - v[b]);
+            product[a] += flux;
+            product[b] -= flux;
+        }
+        for (auto const &[a, b, weight] : boundary)
+            product[a] += weight * (v[a] - v[b]);
+    }
+
+    void solve(std::span<double> values, std::size_t stride, std::size_t g, double chi,
+        double courant, Result &result) {
+        auto const n = volume.size();
+        double hi = 0, lo = std::numeric_limits<double>::infinity();
+        auto const field = [&](std::size_t i) -> double & { return values[i * stride + g]; };
+        for (std::size_t i = 0; i < n; ++i) {
+            hi = std::max(hi, field(i));
+            lo = std::min(lo, field(i));
+        }
+        auto const range = maximum({hi, -lo, 0., 0.});
+        double const peak = range[0];
+        if (peak == -range[1])
+            return;
+        long double total = 0, squared = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            x[i] = field(i) / peak;
+            total += volume[i] * x[i];
+            squared += volume[i] * x[i] * x[i];
+        }
+        auto const [integral, norm] = sum({double(total), double(squared)});
+        double const target = options.tolerance * options.tolerance * norm;
+
+        halos(x);
+        coefficients(chi, courant);
+        rebuild();
+        // The cycle reads its fine RHS without modifying it.
+        auto &fine = levels.front();
+        auto &residual = fine.rhs;
+        // The residual contains the volume factor. Divide it out once
+        // in the volume-weighted L2 norm. Recompute before accepting.
+        auto const trueResidual = [&] {
+            apply(x);
+            double rr = 0;
+            for (std::size_t i = 0; i < n; ++i) {
+                residual[i] = volume[i] * (field(i) / peak) - product[i];
+                rr += residual[i] * residual[i] / volume[i];
+            }
+            return rr;
+        };
+        // Initial halos were exchanged for the limiter. Re-limiting
+        // also changes only weights, so those values remain current.
+        trueResidual();
+        double previous = 0;
+        int cycles = 0;
+        while (true) {
+            // Reduce the defect and preconditioned product together. At
+            // the budget limit only a final convergence check is needed.
+            bool const last = cycles >= options.maxCycles;
+            if (!last) {
+                std::fill(fine.phi.begin(), fine.phi.end(), 0.);
+                multigrid::cycle<2>(levels.data());
+                ++result.cycles;
+                ++cycles;
+            }
+            double rz = 0, rr = 0;
+            for (std::size_t i = 0; i < n; ++i) {
+                rz += residual[i] * fine.phi[i];
+                rr += residual[i] * residual[i] / volume[i];
+            }
+            auto const dots = sum({rz, rr});
+            if (!std::isfinite(dots[1]))
+                break;
+            if (dots[1] <= target) {
+                long double positive = 0;
+                for (std::size_t i = 0; i < n; ++i)
+                    positive += volume[i] * std::max(0., x[i]);
+                double const mass = sum({double(positive), 0})[0];
+                if (!(mass > 0))
+                    break;
+                double const factor = integral / mass;
+                if (!(factor > 0 && std::isfinite(factor)))
+                    break;
+                for (std::size_t i = 0; i < n; ++i)
+                    x[i] = factor * std::max(0., x[i]);
+                halos(x);
+                double const check = trueResidual();
+                // A lagged coefficient may violate causality at the new
+                // time. Re-limit the same subfaces on both adjacent owners.
+                bool changed = false;
+                faces([&](Edge &edge, int) {
+                    auto const [a, b, w] = edge;
+                    double const h = std::min(side[a], side[b]);
+                    double const safe = .5 * courant * h * h;
+                    if (w > safe && w * std::abs(x[a] - x[b]) > safe * (x[a] + x[b])) {
+                        edge.weight = safe;
+                        changed = true;
+                    }
+                });
+                auto const verified = sum({check, double(changed)});
+                if (!verified[1] && verified[0] <= target) {
+                    for (std::size_t i = 0; i < n; ++i)
+                        field(i) = peak * x[i];
+                    result.relativeResidual = std::max(result.relativeResidual,
+                        std::sqrt(verified[0] / norm));
+                    return;
+                }
+                if (verified[1]) {
+                    rebuild();
+                    trueResidual();
+                }
+                if (cycles >= options.maxCycles)
+                    break;
+                previous = 0;
+                continue;
+            }
+            if (last || !(dots[0] > 0))
+                break;
+            double const beta = previous ? dots[0] / previous : 0.;
+            for (std::size_t i = 0; i < n; ++i)
+                direction[i] = std::fma(beta, direction[i], fine.phi[i]);
+            halos(direction);
+            apply(direction);
+            double pAp = 0;
+            for (std::size_t i = 0; i < n; ++i)
+                pAp += direction[i] * product[i];
+            double const denominator = sum({pAp, 0})[0];
+            if (!(denominator > 0))
+                break;
+            double const alpha = dots[0] / denominator;
+            if (!(alpha > 0 && std::isfinite(alpha)))
+                break;
+            for (std::size_t i = 0; i < n; ++i) {
+                x[i] = std::fma(alpha, direction[i], x[i]);
+                residual[i] = std::fma(-alpha, product[i], residual[i]);
+            }
+            previous = dots[0];
+        }
+        throw std::runtime_error("Composite FLD multigrid PCG did not converge");
+    }
+};
+
+Composite::Composite(Layout const &layout, int width, double length, bool distributed, Options opts)
+  : impl_(std::make_unique<Impl>(layout, width, length, distributed, opts)) {}
+
+Composite::~Composite() = default;
+
+std::size_t Composite::bytes() const { return impl_->bytes; }
+std::size_t Composite::packets() const { return impl_->packets; }
+
+Result Composite::advance(std::span<double> values, std::span<double const> extinction,
+    double lightTravel) {
+    auto const fields = extinction.size() + 1;
+    double const courant = lightTravel / impl_->dx;
+    auto const valid = [](double x) { return x >= 0 && std::isfinite(x); };
+    bool const bad = extinction.empty() || values.size() % fields ||
+        values.size() / fields != impl_->volume.size() ||
+        !(courant > 0 && std::isfinite(courant)) ||
+        !std::all_of(values.begin(), values.end(), valid) ||
+        !std::all_of(extinction.begin(), extinction.end(), valid);
+    auto const vote = impl_->maximum({double(bad), double(fields), -double(fields), 0});
+    if (vote[0] || vote[1] != -vote[2])
+        throw std::invalid_argument("Invalid composite FLD state, opacity or step");
+    Result result;
+    for (std::size_t g = 0; g < extinction.size(); ++g)
+        impl_->solve(values, fields, g, extinction[g], courant, result);
+    return result;
+}
+
+}    // namespace fld
