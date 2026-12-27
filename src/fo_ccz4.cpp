@@ -175,8 +175,10 @@ State evaluate(State const &u, Gradient const &du, Parameters const &p) {
             r[logPhi] += u[beta + i] * u[P + i];
             if (shift) {
                 r[beta + i] = p.f * u[driver + i];
-                for (int k = 0; k < 3; ++k) {
-                    r[beta + i] += u[beta + k] * u[B(k, i)];
+                if (p.advectShift) {
+                    for (int k = 0; k < 3; ++k) {
+                        r[beta + i] += u[beta + k] * u[B(k, i)];
+                    }
                 }
             }
             for (int j = i; j < 3; ++j) {
@@ -274,7 +276,8 @@ State evaluate(State const &u, Gradient const &du, Parameters const &p) {
         }
         r[gammaHat + i] = advect(gammaHat + i) + rate;
         if (shift) {
-            r[driver + i] = advect(driver + i) + rate;
+            // The simplified driver uses the entire GammaHat time derivative.
+            r[driver + i] = p.advectShift ? advect(driver + i) + rate : r[gammaHat + i];
             if constexpr (full) {
                 r[driver + i] -= p.eta * u[driver + i];
             }
@@ -296,7 +299,12 @@ State evaluate(State const &u, Gradient const &du, Parameters const &p) {
                 r[P + k] += u[B(k, l)] * u[P + l];
             }
         }
-        if (shift) {
+        if (shift && !p.advectShift) {
+            // Sec. IV.D: d_t beta^i = f b^i, so d_t B_k^i = f d_k b^i.
+            for (int i = 0; i < 3; ++i) {
+                r[B(k, i)] = p.f * du[k][driver + i];
+            }
+        } else if (shift) {
             Vector curl{};
             for (int j = 0; j < 3; ++j) {
                 curl[j] = du[k][P + j] - du[j][P + k];

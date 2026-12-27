@@ -40,6 +40,7 @@ struct Parameters {
     double eta = 1, f = 1, mu = 0.2; // driver damping, speed parameter, curl coupling
     double e = 1; // Hamiltonian cleaning speed, c of Eq. (12) fixed to one
     double invTau = 0, k0 = 0; // optional algebraic damping and constant reference K
+    bool advectShift = true; // false selects the simplified driver of Sec. IV.D
     void validate() const;
 };
 

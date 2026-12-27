@@ -19,7 +19,8 @@
 namespace fo_ccz4 {
 
 // Cartesian [0,length]^D. At an open face the exterior state copies the
-// interior trace, giving zero fluctuation in the strong form.
+// interior trace, giving zero fluctuation in the strong form, unless the
+// system provides an exterior state (e.g. a stationary analytic solution).
 struct Box {
     double length = 1;
     bool periodic = true;
@@ -106,20 +107,25 @@ class Dg {
         }
     }
 
+    std::array<double, 3> coordinates(std::size_t cell, int node, double *weight = nullptr) const {
+        std::array<double, 3> x{};
+        for (int d = D - 1; d >= 0; --d) {
+            x[d] = box_.length *
+                ((cell % cells_ + 0.5 * (1 + Space::nodes[node % N])) / cells_);
+            if (weight) {
+                *weight *= 0.5 * Space::weights[node % N] / inverseWidth_;
+            }
+            cell /= cells_;
+            node /= N;
+        }
+        return x;
+    }
+
     void visit(auto &&action) const {
         for (std::size_t cell = 0; cell < elements_.size(); ++cell) {
             for (int p = 0; p < points; ++p) {
-                std::array<double, 3> x{};
                 double weight = 1;
-                auto index = cell;
-                int node = p;
-                for (int d = D - 1; d >= 0; --d) {
-                    x[d] = box_.length *
-                        ((index % cells_ + 0.5 * (1 + Space::nodes[node % N])) / cells_);
-                    weight *= 0.5 * Space::weights[node % N] / inverseWidth_;
-                    index /= cells_;
-                    node /= N;
-                }
+                auto const x = coordinates(cell, p, &weight);
                 action(cell, p, x, weight);
             }
         }
@@ -155,7 +161,7 @@ class Dg {
 
     // A troubled cell still predicts its geometry, using piecewise constant
     // conservative data. The corrector integrates the shared HLL fluxes.
-    void rates(Element const &u, Element &spare, Volume mode, auto &&consume) {
+    void rates(std::size_t cell, Element const &u, Element &spare, Volume mode, auto &&consume) {
         if constexpr (differentiateFlux) {
             if (mode != Volume::dg) {
                 auto gradient = [&](int p) { return derivative<firstPde>(u, p); };
@@ -179,6 +185,9 @@ class Dg {
             auto const du = derivative<firstPde>(u, p);
             if constexpr (differentiateFlux) {
                 spare[p] = System::template rhs<D>(u[p], du, parameters_, fluxes_[p]);
+            } else if constexpr (requires { System::rhsAt(u[p], du, parameters_, cell); }) {
+                // A prescribed spatial source is fixed for all Picard iterates.
+                consume(p, System::rhsAt(u[p], du, parameters_, cell * points + p));
             } else {
                 Fluxes unused;
                 consume(p, System::template rhs<D>(u[p], du, parameters_, unused));
@@ -208,7 +217,8 @@ class Dg {
         }
     }
 
-    Predictor predict(Element const &u, double dt, Element *&spare, bool limited) {
+    Predictor predict(std::size_t cell, double dt, Element *&spare, bool limited) {
+        auto const &u = elements_[cell];
         Predictor q;
         for (int t = 0; t < N; ++t) {
             q[t] = &scratch_[t];
@@ -226,7 +236,7 @@ class Dg {
         }
         auto const mode = limited ? Volume::geometry : Volume::dg;
         // The first Picard iterate integrates a constant rate exactly.
-        rates(u, *spare, mode, [&](int p, State const &r) {
+        rates(cell, u, *spare, mode, [&](int p, State const &r) {
             for (int t = 0; t < N; ++t) {
                 double const scale = 0.5 * dt * (1 + Time::nodes[t]);
                 for (std::size_t f = 0; f < r.size(); ++f) {
@@ -243,7 +253,7 @@ class Dg {
                         return {};
                     }
                 }
-                rates(*slice, *spare, mode, [&](int p, State const &r) {
+                rates(cell, *slice, *spare, mode, [&](int p, State const &r) {
                     if constexpr (!differentiateFlux) {
                         (*spare)[p] = r;
                     }
@@ -286,6 +296,30 @@ class Dg {
             for (int a = 0; a < points / N; ++a) {
                 int const lo = dgLobattoFaceIndex<D, N - 1>(dg::toFace(d, -1), a);
                 int const hi = dgLobattoFaceIndex<D, N - 1>(dg::toFace(d, +1), a);
+                if constexpr (requires { System::exterior(coordinates(cell, lo), parameters_); }) {
+                    // Use the same path flux and endpoint lift as on an internal
+                    // face. A stationary exterior trace is shared by all times.
+                    static_assert(N > 1);
+                    auto boundary = [&](int p, bool lower) {
+                        auto const outside = System::exterior(coordinates(cell, p), parameters_);
+                        for (int t = 0; t < N; ++t) {
+                            auto const &inside = (*q[t])[p];
+                            auto const jump = lower
+                                ? System::fluctuations(outside, inside, d, parameters_).right
+                                : System::fluctuations(inside, outside, d, parameters_).left;
+                            double const scale = dt * inverseWidth_ * Time::weights[t] / Space::weights[0];
+                            for (std::size_t f = firstPde; f < inside.size(); ++f) {
+                                elements_[cell][p][f] -= scale * jump[f];
+                            }
+                        }
+                    };
+                    if (!wrap && i == 0) {
+                        boundary(lo, true);
+                    }
+                    if (!wrap && i == cells_ - 1) {
+                        boundary(hi, false);
+                    }
+                }
                 for (int t = 0; t < N; ++t) {
                     int const j = a * N + t;
                     // Eq. (34): dt/2 times the Gauss weight and the
@@ -463,13 +497,13 @@ public:
             if constexpr (differentiateFlux) {
                 limited = limiter_.limited(cell);
             }
-            auto q = predict(u, dt, spare, limited);
+            auto q = predict(cell, dt, spare, limited);
             if constexpr (differentiateFlux) {
                 if (!q[0] && !limited && parameters_.limiter) {
                     // No update or face integral has been committed yet.
                     limited = true;
                     spare = &scratch_[N];
-                    q = predict(u, dt, spare, true);
+                    q = predict(cell, dt, spare, true);
                 }
                 if (!q[0]) {
                     throw std::domain_error("Inadmissible Valencia predictor, reduce the timestep");
@@ -482,7 +516,7 @@ public:
             bool const constant = q.front() == q.back();
             for (int t = 0; t < (constant ? 1 : N); ++t) {
                 double const scale = constant ? dt : 0.5 * dt * Time::weights[t];
-                rates(*q[t], *spare, mode, [&](int p, State const &r) {
+                rates(cell, *q[t], *spare, mode, [&](int p, State const &r) {
                     for (std::size_t f = 0; f < r.size(); ++f) {
                         u[p][f] += scale * r[f];
                     }
