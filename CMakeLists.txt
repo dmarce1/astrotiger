@@ -127,6 +127,7 @@ set(astrotiger_src
   src/options.cpp
   src/util.cpp
   src/opacities.cpp
+  src/opal.cpp
   src/radiation.cpp
   src/random.cpp
 )
@@ -1482,7 +1483,9 @@ if(BUILD_TESTING)
     tests/test_chemistry.cpp
     tests/test_species.cpp
     tests/test_opacities.cpp
+    tests/test_opal.cpp
     src/opacities.cpp
+    src/opal.cpp
     src/radiation.cpp
     src/random.cpp
     src/constants.cpp

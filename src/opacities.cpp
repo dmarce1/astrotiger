@@ -5,29 +5,10 @@
 
 #include "constants.hpp"
 #include "opacities.hpp"
+#include "stellar_opacities.hpp"
 
-namespace {
-
-// Column density in g/cm² across one code length.
-long double columnDensity(double const rho, Units const& units) {
-    return static_cast<long double>(rho) * (units.code2g() / units.code2cm()) / units.code2cm();
-}
-
-}    // namespace
-
-Opacities opacities(double const rho, double const e, double const mu, double const gamma,
-    double const X, double const Z) {
-    if (rho == 0 && e == 0) {
-        return {};    // Vacuum has no absorbers or scatterers and no defined temperature.
-    }
-    auto const constants = getCgsConstants();
-    auto const& units = getUnits();
-    long double const column = columnDensity(rho, units);
-    long double const rhoCgs = column / units.code2cm();
-    // Specific energy has units c^2. Use the CGS ratio directly so tiny
-    // code-unit constants do not disappear separately.
-    long double const T = (gamma - 1.L) * mu * (constants.amu / constants.kB) * sqr(constants.c) *
-        e / rho;
+Opacities stellar_opacity::fit(long double const column, long double const rhoCgs,
+    long double const T, double const X, double const Z) {
     long double const invT = 1 / T;
     long double const ffBf =
         column * 4e25L * (1 + X) * rhoCgs * invT * invT * invT * std::sqrt(invT);
@@ -42,14 +23,25 @@ Opacities opacities(double const rho, double const e, double const mu, double co
         double((Z + 0.001) * ffBf + scattering), scattering};
 }
 
+Opacities opacities(double const rho, double const e, double const mu, double const gamma,
+    double const X, double const Z) {
+    if (rho == 0 && e == 0) {
+        return {};    // Vacuum has no absorbers or scatterers and no defined temperature.
+    }
+    auto const& units = getUnits();
+    long double const column = stellar_opacity::columnDensity(rho, units);
+    return stellar_opacity::fit(column, column / units.code2cm(),
+        stellar_opacity::idealTemperature(rho, e, mu, gamma), X, Z);
+}
+
 Opacities shockOpacities(double const rho) {
     constexpr double kMassOpacity = 3.115e-10 / 7.78e-10;    // cm²/g
-    double const chi = kMassOpacity * columnDensity(rho, getUnits());
+    double const chi = kMassOpacity * stellar_opacity::columnDensity(rho, getUnits());
     return {chi, chi, 0};
 }
 
 Opacities sphereOpacities(double const rho, double const absorptionFraction) {
     constexpr double kMassOpacity = 1.19e-11 / 3e-11;    // cm²/g
-    double const chi = kMassOpacity * columnDensity(rho, getUnits());
+    double const chi = kMassOpacity * stellar_opacity::columnDensity(rho, getUnits());
     return {absorptionFraction * chi, chi, (1 - absorptionFraction) * chi};
 }
