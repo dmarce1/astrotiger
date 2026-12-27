@@ -18,6 +18,7 @@
 #include "amr_gravity.hpp"
 #include "amr_io.hpp"
 #include "amr_particles.hpp"
+#include "amr_poisson.hpp"
 #include "dark_matter.hpp"
 #include "dark_matter_detail.hpp"
 
@@ -710,6 +711,55 @@ TEST(AmrGravity, ThreeOwnersRouteParticlesAndReuseStableIds) {
     EXPECT_EQ(report[0].remoteParticleSteps, 0u);
     EXPECT_EQ(report[1].remoteParticleSteps, 5u);
     EXPECT_EQ(report[2].remoteParticleSteps, 4u);
+}
+
+TEST(AmrGravity, PeriodicSlabMatchesEverySerialCellAndReusesStorage) {
+    // A one-site run exercises the distributed arithmetic independently
+    // of HPX. The multi-locality comparisons also exercise halo and coarse transfers.
+    for (int n : {2, 4, 8, 16, 32}) {
+        SCOPED_TRACE(n);
+        constexpr double length = 2.75, constant = 0.75;
+        gravity::Solver reference(n, length, {.boundary = gravity::Boundary::periodic,
+            .gravitationalConstant = constant, .tolerance = 1.e-11});
+        amr::distributed::PeriodicPoisson solver(n, length, constant);
+        auto source = solver.scalarSource();
+        for (int pass : {1, 0, 2}) {
+            SCOPED_TRACE(pass);
+            for (size_t i = 0; i < source.size(); ++i) {
+                source[i] = 1. + 0.125 * pass * std::sin((i + 1.) * 0.1234);
+            }
+            source.front() += 10 * pass;
+            source.back() += 0.5 * pass;
+            auto const expected = reference.solve(source).final;
+            amr::distributed::Result traffic;
+            EXPECT_EQ(solver.solve(traffic), expected.relativeResidual);
+            EXPECT_EQ(traffic.poissonCycles, size_t(expected.cycles));
+            EXPECT_EQ(traffic.poissonCells, pass ? source.size() : 0);
+            EXPECT_EQ(traffic.poissonPackets, 0u);
+            for (int i = 0; i < n; ++i) {
+                for (int j = 0; j < n; ++j) {
+                    for (int k = 0; k < n; ++k) {
+                        ASSERT_EQ(solver.potential(i, j, k), reference.potential(i, j, k));
+                        ASSERT_EQ(solver.acceleration(i, j, k), reference.acceleration(i, j, k));
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(AmrGravity, PeriodicSlabRejectsInvalidInputAndRecovers) {
+    using amr::distributed::PeriodicPoisson;
+    EXPECT_THROW(PeriodicPoisson(6, 1., 1.), std::invalid_argument);
+    EXPECT_THROW(PeriodicPoisson(4, 0., 1.), std::invalid_argument);
+    PeriodicPoisson solver(4, 1., 1.);
+    amr::distributed::Result traffic;
+    auto rho = solver.scalarSource();
+    rho[5] = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_THROW(solver.solve(traffic), std::invalid_argument);
+    std::fill(rho.begin(), rho.end(), 3.);
+    EXPECT_EQ(solver.solve(traffic), 0.);
+    EXPECT_TRUE(std::ranges::all_of(rho, [](double x) { return x == 0.; }));
 }
 
 TEST(AmrGravity, ParticleLimitedBatchesPreserveTheCoupledSolution) {

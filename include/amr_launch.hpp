@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <limits>
+#include <optional>
 #include <span>
 #include <stdexcept>
 
@@ -25,6 +26,10 @@ struct Result {
     std::size_t gravityBytes = 0, gravityPackets = 0;
     std::size_t particleMigrations = 0, remoteParticleSteps = 0;
     // Diagnostics computed on the console by the Poisson solve.
+    // Count fine cells once per solve, including batch initialization.
+    // Solver traffic is a subset of the gravity payload above.
+    std::size_t poissonCells = 0, remotePoissonCells = 0, poissonCycles = 0;
+    std::size_t poissonBytes = 0, poissonPackets = 0;
     double initialPotential = 0, finalPotential = 0, residual = 0;
     int poissonWidth = 0;
 };
@@ -58,5 +63,12 @@ inline int batchLimit(int step, auto const &options, auto const &run) {
 template <typename Mesh>
 Result advance(Mesh &grid, double time, double end, int maxCycles, TimeStepping stepping,
     double length = 0, double constant = 0, std::span<dark_matter::Particle> particles = {});
+
+// Rebuild distributed gravity at fixed time. Only a change in layout
+// requires the old binding energy and returns corrected gas energy means.
+template <typename Mesh>
+Result refreshGravity(Mesh &grid, double time, TimeStepping stepping, double length,
+    double constant, std::span<dark_matter::Particle> particles = {},
+    std::optional<double> previous = {});
 
 }    // namespace amr::distributed
