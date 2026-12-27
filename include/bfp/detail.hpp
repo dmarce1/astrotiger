@@ -12,6 +12,10 @@
 #include <immintrin.h>
 #endif
 
+#if defined(BFP_AVX512VL256) && (!defined(__AVX512F__) || !defined(__AVX512VL__) || defined(BFP_SCALAR))
+#error "BFP_AVX512VL256 requires an AVX-512F+VL target with SIMD enabled"
+#endif
+
 namespace bfp::detail {
 
 static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
@@ -65,7 +69,7 @@ template <std::size_t N>
 inline std::uint32_t int_peak(std::int32_t const *p) noexcept {
     std::uint32_t hi = 0;
     std::size_t i = 0;
-#if defined(__AVX512F__) && !defined(BFP_SCALAR)
+#if defined(__AVX512F__) && !defined(BFP_SCALAR) && !defined(BFP_AVX512VL256)
     if constexpr (N >= 16) {
         auto v = _mm512_setzero_si512();
         for (; i < N / 16 * 16; i += 16) {
@@ -96,7 +100,7 @@ inline std::uint32_t int_peak(std::int32_t const *p) noexcept {
 template <std::size_t N, class T>
 inline void quantize(T const *p, std::int32_t *q, double factor) noexcept {
     std::size_t i = 0;
-#if defined(__AVX512F__) && !defined(BFP_SCALAR)
+#if defined(__AVX512F__) && !defined(BFP_SCALAR) && !defined(BFP_AVX512VL256)
     auto const scale = _mm512_set1_pd(factor);
     for (; i < N / 8 * 8; i += 8) {
         __m512d x;
@@ -139,6 +143,21 @@ inline void quantize(T const *p, std::int32_t *q, double factor) noexcept {
         _mm_storeu_si128(reinterpret_cast<__m128i *>(q + i),
                          _mm256_cvtpd_epi32(_mm256_mul_pd(x, scale)));
     }
+#if defined(BFP_AVX512VL256) && defined(__AVX512VL__)
+    if constexpr (N % 4) {
+        constexpr __mmask8 mask = (1u << (N % 4)) - 1;
+        __m256d x;
+        if constexpr (std::is_same_v<T, double>) {
+            x = _mm256_maskz_loadu_pd(mask, p + i);
+        } else if constexpr (std::is_same_v<T, float>) {
+            x = _mm256_cvtps_pd(_mm_maskz_loadu_ps(mask, p + i));
+        } else {
+            x = _mm256_cvtepi32_pd(_mm_maskz_loadu_epi32(mask, p + i));
+        }
+        _mm_mask_storeu_epi32(q + i, mask, _mm256_cvtpd_epi32(_mm256_mul_pd(x, scale)));
+        return;
+    }
+#endif
 #endif
     for (; i < N; ++i) {
         q[i] = static_cast<std::int32_t>(std::nearbyint(p[i] * factor));

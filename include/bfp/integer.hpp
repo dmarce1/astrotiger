@@ -52,25 +52,63 @@ struct integer_math {
     }
 
 #ifdef BFP_WIDE_SIMD
-    template <std::size_t N>
-    static __mmask8 mask(std::size_t i) {
-        if constexpr (N % 8 == 0) return 0xff;
-        return i + 8 <= N ? 0xff : (1u << (N % 8)) - 1;
+    // Each widened mantissa occupies one 64-bit lane. Loads and stores of
+    // 32-bit mantissas use the same lane mask on a half-width register.
+#ifdef BFP_AVX512VL256
+#define BFP_VEC(op, ...) _mm256_##op(__VA_ARGS__)
+#define BFP_HALF(op, ...) _mm_##op(__VA_ARGS__)
+    using vec = __m256i;
+    using half_vec = __m128i;
+
+    static vec splat(i64 x) { return _mm256_set1_epi64x(x); }
+    static vec bit_and(vec x, vec y) { return _mm256_and_si256(x, y); }
+
+    static u64 max_u64(vec v) {
+        auto x = _mm_max_epu64(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+        x = _mm_max_epu64(x, _mm_srli_si128(x, 8));
+        return u64(_mm_cvtsi128_si64(x));
     }
 
-    static __m512i load(i32 const *p, __mmask8 k) {
-        return _mm512_cvtepi32_epi64(_mm256_maskz_loadu_epi32(k, p));
+    static int max_i32(vec v) {
+        // The maximum exponent may be negative, so permute without inserting zeros.
+        auto x = _mm_max_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+        x = _mm_max_epi32(x, _mm_shuffle_epi32(x, _MM_SHUFFLE(1, 0, 3, 2)));
+        x = _mm_max_epi32(x, _mm_shuffle_epi32(x, _MM_SHUFFLE(2, 3, 0, 1)));
+        return _mm_cvtsi128_si32(x);
+    }
+#else
+#define BFP_VEC(op, ...) _mm512_##op(__VA_ARGS__)
+#define BFP_HALF(op, ...) _mm256_##op(__VA_ARGS__)
+    using vec = __m512i;
+    using half_vec = __m256i;
+
+    static vec splat(i64 x) { return _mm512_set1_epi64(x); }
+    static vec bit_and(vec x, vec y) { return _mm512_and_si512(x, y); }
+    static u64 max_u64(vec v) { return _mm512_reduce_max_epu64(v); }
+    static int max_i32(vec v) { return _mm512_reduce_max_epi32(v); }
+#endif
+    static constexpr std::size_t lanes = sizeof(vec) / sizeof(i64);
+
+    template <std::size_t N, std::size_t L = lanes>
+    static std::conditional_t<L == 16, __mmask16, __mmask8> mask(std::size_t i) {
+        constexpr auto full = (1u << L) - 1;
+        if constexpr (N % L == 0) return full;
+        return i + L <= N ? full : (1u << (N % L)) - 1;
     }
 
-    static __m256i rounded(__m512i x, int s) {
+    static vec load(i32 const *p, __mmask8 k) {
+        return BFP_VEC(cvtepi32_epi64, BFP_HALF(maskz_loadu_epi32, k, p));
+    }
+
+    static half_vec rounded(vec x, int s) {
         if (s <= 0) {
-            return _mm512_cvtepi64_epi32(_mm512_sll_epi64(x, _mm_cvtsi32_si128(-s)));
+            return BFP_VEC(cvtepi64_epi32, BFP_VEC(sll_epi64, x, _mm_cvtsi32_si128(-s)));
         }
         auto const count = _mm_cvtsi32_si128(s);
-        auto const odd = _mm512_and_si512(_mm512_sra_epi64(x, count), _mm512_set1_epi64(1));
-        auto const bias = _mm512_set1_epi64((i64(1) << (s - 1)) - 1);
-        x = _mm512_add_epi64(x, _mm512_add_epi64(bias, odd));
-        return _mm512_cvtepi64_epi32(_mm512_sra_epi64(x, count));
+        auto const odd = bit_and(BFP_VEC(sra_epi64, x, count), splat(1));
+        auto const bias = splat((i64(1) << (s - 1)) - 1);
+        x = BFP_VEC(add_epi64, x, BFP_VEC(add_epi64, bias, odd));
+        return BFP_VEC(cvtepi64_epi32, BFP_VEC(sra_epi64, x, count));
     }
 #endif
 
@@ -85,10 +123,10 @@ struct integer_math {
         constexpr auto N = B::width;
 #ifdef BFP_WIDE_SIMD
         if constexpr (N >= 4) {
-            for (std::size_t i = 0; i < N; i += 8) {
+            for (std::size_t i = 0; i < N; i += lanes) {
                 auto const k = mask<N>(i);
-                auto const x = _mm512_maskz_loadu_epi64(k, v + i);
-                _mm256_mask_storeu_epi32(out.mantissa.data() + i, k, rounded(x, s));
+                auto const x = BFP_VEC(maskz_loadu_epi64, k, v + i);
+                BFP_HALF(mask_storeu_epi32, out.mantissa.data() + i, k, rounded(x, s));
             }
             return out;
         }
@@ -105,23 +143,23 @@ struct integer_math {
         alignas(64) std::array<i64, N> v;
 #ifdef BFP_WIDE_SIMD
         if constexpr (N >= 4) {
-            auto hi = _mm512_setzero_si512();
-            for (std::size_t i = 0; i < N; i += 8) {
+            auto hi = splat(0);
+            for (std::size_t i = 0; i < N; i += lanes) {
                 auto const k = mask<N>(i);
                 auto x = load(a.mantissa.data() + i, k);
                 auto y = load(b.mantissa.data() + i, k);
-                __m512i z;
+                vec z;
                 if constexpr (Multiply) {
-                    z = _mm512_mul_epi32(x, y);
+                    z = BFP_VEC(mul_epi32, x, y);
                 } else {
-                    x = _mm512_sll_epi64(x, _mm_cvtsi32_si128(sa));
-                    y = _mm512_sll_epi64(y, _mm_cvtsi32_si128(sb));
-                    z = Subtract ? _mm512_sub_epi64(x, y) : _mm512_add_epi64(x, y);
+                    x = BFP_VEC(sll_epi64, x, _mm_cvtsi32_si128(sa));
+                    y = BFP_VEC(sll_epi64, y, _mm_cvtsi32_si128(sb));
+                    z = Subtract ? BFP_VEC(sub_epi64, x, y) : BFP_VEC(add_epi64, x, y);
                 }
-                hi = _mm512_max_epu64(hi, _mm512_abs_epi64(z));
-                _mm512_mask_storeu_epi64(v.data() + i, k, z);
+                hi = BFP_VEC(max_epu64, hi, BFP_VEC(abs_epi64, z));
+                BFP_VEC(mask_storeu_epi64, v.data() + i, k, z);
             }
-            return finish<B>(v.data(), _mm512_reduce_max_epu64(hi), base);
+            return finish<B>(v.data(), max_u64(hi), base);
         }
 #endif
         u64 peak = 0;
@@ -164,16 +202,24 @@ struct integer_math {
         return table;
     }();
 
-    static __m512i reciprocal(__m512i d) {
-        auto const index = _mm512_sub_epi64(_mm512_srli_epi64(d, 24), _mm512_set1_epi64(128));
-        auto r = _mm512_cvtepu32_epi64(_mm512_i64gather_epi32(index, seeds.data(), 4));
+    static half_vec gather_seeds(vec index) {
+#ifdef BFP_AVX512VL256
+        return _mm256_mmask_i64gather_epi32(_mm_setzero_si128(), 0x0f, index, seeds.data(), 4);
+#else
+        return _mm512_i64gather_epi32(index, seeds.data(), 4);
+#endif
+    }
+
+    static vec reciprocal(vec d) {
+        auto const index = BFP_VEC(sub_epi64, BFP_VEC(srli_epi64, d, 24), splat(128));
+        auto r = BFP_VEC(cvtepu32_epi64, gather_seeds(index));
         // Round both fixed-point multiplies down. Relative error after a
         // step is at most previous_error^2 + 2.01 * 2^-31. After two steps the
         // scaled quotient is low by less than three units (q < 2^31).
         for (int i = 0; i < 2; ++i) {
-            auto const dr = _mm512_mul_epu32(d, r);
-            auto const f = _mm512_srli_epi64(_mm512_sub_epi64(_mm512_setzero_si512(), dr), 32);
-            r = _mm512_srli_epi64(_mm512_mul_epu32(r, f), 31);
+            auto const dr = BFP_VEC(mul_epu32, d, r);
+            auto const f = BFP_VEC(srli_epi64, BFP_VEC(sub_epi64, splat(0), dr), 32);
+            r = BFP_VEC(srli_epi64, BFP_VEC(mul_epu32, r, f), 31);
         }
         return r;
     }
@@ -181,23 +227,23 @@ struct integer_math {
     template <class B>
     static bool vector_divide(B const &a, B const &b, B &out) {
         constexpr auto N = B::width;
-        auto const zero = _mm512_setzero_si512();
-        auto const one = _mm512_set1_epi64(1);
-        auto maximum = _mm512_set1_epi32(-32);
+        auto const zero = splat(0);
+        auto const one = splat(1);
+        auto maximum = BFP_VEC(set1_epi32, -32);
         // floor(log2(x/y)) via leading zeros and one aligned comparison.
-        for (std::size_t i = 0; i < N; i += 16) {
-            __mmask16 const k = i + 16 <= N ? 0xffff : (1u << (N % 16)) - 1;
-            auto const x = _mm512_abs_epi32(_mm512_maskz_loadu_epi32(k, a.mantissa.data() + i));
-            auto const y = _mm512_abs_epi32(_mm512_maskz_loadu_epi32(k, b.mantissa.data() + i));
-            auto const lx = _mm512_lzcnt_epi32(x);
-            auto const ly = _mm512_lzcnt_epi32(y);
-            auto const lt = _mm512_cmplt_epu32_mask(_mm512_sllv_epi32(x, lx),
-                                                     _mm512_sllv_epi32(y, ly));
-            auto const gap = _mm512_sub_epi32(ly, lx);
-            auto const e = _mm512_mask_sub_epi32(gap, lt, gap, _mm512_set1_epi32(1));
-            maximum = _mm512_mask_max_epi32(maximum, k, maximum, e);
+        for (std::size_t i = 0; i < N; i += 2 * lanes) {
+            auto const k = mask<N, 2 * lanes>(i);
+            auto const x = BFP_VEC(abs_epi32, BFP_VEC(maskz_loadu_epi32, k, a.mantissa.data() + i));
+            auto const y = BFP_VEC(abs_epi32, BFP_VEC(maskz_loadu_epi32, k, b.mantissa.data() + i));
+            auto const lx = BFP_VEC(lzcnt_epi32, x);
+            auto const ly = BFP_VEC(lzcnt_epi32, y);
+            auto const lt = BFP_VEC(cmplt_epu32_mask, BFP_VEC(sllv_epi32, x, lx),
+                                                      BFP_VEC(sllv_epi32, y, ly));
+            auto const gap = BFP_VEC(sub_epi32, ly, lx);
+            auto const e = BFP_VEC(mask_sub_epi32, gap, lt, gap, BFP_VEC(set1_epi32, 1));
+            maximum = BFP_VEC(mask_max_epi32, maximum, k, maximum, e);
         }
-        int const s = 30 - _mm512_reduce_max_epi32(maximum);
+        int const s = 30 - max_i32(maximum);
         if (s > 31) {
             out = {};
             return true;
@@ -207,32 +253,32 @@ struct integer_math {
         if (base - s > INT16_MAX) throw std::overflow_error("bfp exponent overflow");
         out.exponent = std::int16_t(base - s);
         __mmask8 carry = 0;
-        for (std::size_t i = 0; i < N; i += 8) {
+        for (std::size_t i = 0; i < N; i += lanes) {
             auto const k = mask<N>(i);
             auto const ax = load(a.mantissa.data() + i, k);
             auto const by = load(b.mantissa.data() + i, k);
-            auto const x = _mm512_abs_epi64(ax);
-            auto const y = _mm512_mask_mov_epi64(one, k, _mm512_abs_epi64(by));
-            auto const lz = _mm512_sub_epi64(_mm512_lzcnt_epi64(y), _mm512_set1_epi64(32));
-            auto const r = reciprocal(_mm512_sllv_epi64(y, lz));
-            auto const right = _mm512_sub_epi64(_mm512_set1_epi64(63 - s), lz);
-            auto q = _mm512_srlv_epi64(_mm512_mul_epu32(x, r), right);
-            auto rem = _mm512_sub_epi64(_mm512_sll_epi64(x, _mm_cvtsi32_si128(s)),
-                                        _mm512_mul_epu32(q, y));
+            auto const x = BFP_VEC(abs_epi64, ax);
+            auto const y = BFP_VEC(mask_mov_epi64, one, k, BFP_VEC(abs_epi64, by));
+            auto const lz = BFP_VEC(sub_epi64, BFP_VEC(lzcnt_epi64, y), splat(32));
+            auto const r = reciprocal(BFP_VEC(sllv_epi64, y, lz));
+            auto const right = BFP_VEC(sub_epi64, splat(63 - s), lz);
+            auto q = BFP_VEC(srlv_epi64, BFP_VEC(mul_epu32, x, r), right);
+            auto rem = BFP_VEC(sub_epi64, BFP_VEC(sll_epi64, x, _mm_cvtsi32_si128(s)),
+                                          BFP_VEC(mul_epu32, q, y));
             // Recover the exact quotient with two masked corrections.
-            auto const twice = _mm512_add_epi64(y, y);
-            auto const ge2 = _mm512_cmpge_epu64_mask(rem, twice);
-            rem = _mm512_mask_sub_epi64(rem, ge2, rem, twice);
-            q = _mm512_mask_add_epi64(q, ge2, q, _mm512_set1_epi64(2));
-            auto const ge1 = _mm512_cmpge_epu64_mask(rem, y);
-            rem = _mm512_mask_sub_epi64(rem, ge1, rem, y);
-            q = _mm512_mask_add_epi64(q, ge1, q, one);
-            auto const test = _mm512_add_epi64(_mm512_add_epi64(rem, rem), _mm512_and_si512(q, one));
-            q = _mm512_mask_add_epi64(q, _mm512_cmpgt_epu64_mask(test, y), q, one);
-            carry |= _mm512_cmpgt_epu64_mask(q, _mm512_set1_epi64(INT32_MAX));
-            auto const neg = _mm512_cmpgt_epi64_mask(zero, _mm512_xor_si512(ax, by));
-            auto const z = _mm512_mask_sub_epi64(q, neg, zero, q);
-            _mm256_mask_storeu_epi32(out.mantissa.data() + i, k, _mm512_cvtepi64_epi32(z));
+            auto const twice = BFP_VEC(add_epi64, y, y);
+            auto const ge2 = BFP_VEC(cmpge_epu64_mask, rem, twice);
+            rem = BFP_VEC(mask_sub_epi64, rem, ge2, rem, twice);
+            q = BFP_VEC(mask_add_epi64, q, ge2, q, splat(2));
+            auto const ge1 = BFP_VEC(cmpge_epu64_mask, rem, y);
+            rem = BFP_VEC(mask_sub_epi64, rem, ge1, rem, y);
+            q = BFP_VEC(mask_add_epi64, q, ge1, q, one);
+            auto const test = BFP_VEC(add_epi64, BFP_VEC(add_epi64, rem, rem), bit_and(q, one));
+            q = BFP_VEC(mask_add_epi64, q, BFP_VEC(cmpgt_epu64_mask, test, y), q, one);
+            carry |= BFP_VEC(cmpgt_epu64_mask, q, splat(INT32_MAX));
+            auto const neg = BFP_VEC(cmpgt_epi64_mask, zero, BFP_VEC(xor_epi64, ax, by));
+            auto const z = BFP_VEC(mask_sub_epi64, q, neg, zero, q);
+            BFP_HALF(mask_storeu_epi32, out.mantissa.data() + i, k, BFP_VEC(cvtepi64_epi32, z));
         }
         return !carry;
     }
@@ -280,22 +326,22 @@ struct integer_math {
 #ifdef BFP_WIDE_SIMD
         if constexpr (N >= 4) {
             auto const count = _mm_cvtsi32_si128(s);
-            for (std::size_t i = 0; i < N; i += 8) {
+            for (std::size_t i = 0; i < N; i += lanes) {
                 auto const k = mask<N>(i);
-                auto const x = _mm512_maskz_loadu_epi64(k, v.data() + i);
-                auto const part = _mm512_srl_epi64(x, count);
-                auto const rem = _mm512_and_si512(x, _mm512_set1_epi64((bias << 1) + 1));
-                auto const odd = _mm512_and_si512(part, _mm512_set1_epi64(1));
-                auto const up = _mm512_cmpgt_epu64_mask(_mm512_add_epi64(rem, odd),
-                                                        _mm512_set1_epi64(bias + 1));
-                auto const q = _mm512_mask_add_epi64(part, up, part, _mm512_set1_epi64(1));
-                auto const m = _mm512_cvtepi64_epi32(q);
-                auto const signs = _mm256_xor_si256(
-                    _mm256_maskz_loadu_epi32(k, a.mantissa.data() + i),
-                    _mm256_maskz_loadu_epi32(k, b.mantissa.data() + i));
-                auto const neg = _mm256_cmpgt_epi32_mask(_mm256_setzero_si256(), signs);
-                _mm256_mask_storeu_epi32(out.mantissa.data() + i, k,
-                    _mm256_mask_sub_epi32(m, neg, _mm256_setzero_si256(), m));
+                auto const x = BFP_VEC(maskz_loadu_epi64, k, v.data() + i);
+                auto const part = BFP_VEC(srl_epi64, x, count);
+                auto const rem = bit_and(x, splat((bias << 1) + 1));
+                auto const odd = bit_and(part, splat(1));
+                auto const up = BFP_VEC(cmpgt_epu64_mask, BFP_VEC(add_epi64, rem, odd),
+                                                          splat(bias + 1));
+                auto const q = BFP_VEC(mask_add_epi64, part, up, part, splat(1));
+                auto const m = BFP_VEC(cvtepi64_epi32, q);
+                auto const signs = BFP_HALF(xor_epi32,
+                    BFP_HALF(maskz_loadu_epi32, k, a.mantissa.data() + i),
+                    BFP_HALF(maskz_loadu_epi32, k, b.mantissa.data() + i));
+                auto const neg = BFP_HALF(cmpgt_epi32_mask, BFP_HALF(set1_epi32, 0), signs);
+                BFP_HALF(mask_storeu_epi32, out.mantissa.data() + i, k,
+                    BFP_HALF(mask_sub_epi32, m, neg, BFP_HALF(set1_epi32, 0), m));
             }
             return out;
         }
@@ -381,12 +427,12 @@ struct integer_math {
         constexpr auto N = B::width;
 #ifdef BFP_WIDE_SIMD
         if constexpr (N >= 4) {
-            auto const c = _mm512_set1_epi32(multiplier);
-            for (std::size_t i = 0; i < N; i += 8) {
+            auto const c = BFP_VEC(set1_epi32, multiplier);
+            for (std::size_t i = 0; i < N; i += lanes) {
                 auto const k = mask<N>(i);
                 auto const x = load(a.mantissa.data() + i, k);
-                auto const p = _mm512_mul_epi32(x, c);
-                _mm256_mask_storeu_epi32(out.mantissa.data() + i, k, rounded(p, s));
+                auto const p = BFP_VEC(mul_epi32, x, c);
+                BFP_HALF(mask_storeu_epi32, out.mantissa.data() + i, k, rounded(p, s));
             }
             return out;
         }
@@ -415,24 +461,24 @@ struct integer_math {
         constexpr auto N = B::width;
 #ifdef BFP_WIDE_SIMD
         if constexpr (N >= 4) {
-            auto const high_word = _mm512_set1_epi64(c >> 32);
-            auto const low_word = _mm512_set1_epi64(u32(c));
+            auto const high_word = splat(c >> 32);
+            auto const low_word = splat(u32(c));
             auto const count = _mm_cvtsi32_si128(s);
             __mmask8 uncertain = 0;
-            for (std::size_t i = 0; i < N; i += 8) {
+            for (std::size_t i = 0; i < N; i += lanes) {
                 auto const k = mask<N>(i);
                 auto const x = load(a.mantissa.data() + i, k);
-                auto const m = _mm512_abs_epi64(x);
-                auto const p = _mm512_add_epi64(_mm512_mul_epu32(m, high_word),
-                    _mm512_srli_epi64(_mm512_mul_epu32(m, low_word), 32));
-                auto const v = _mm512_add_epi64(p, _mm512_set1_epi64(half));
-                auto const r = _mm512_and_si512(v, _mm512_set1_epi64(low));
-                uncertain |= _mm512_cmpeq_epi64_mask(r, _mm512_setzero_si512()) |
-                             _mm512_cmpeq_epi64_mask(r, _mm512_set1_epi64(low));
-                auto const q = _mm512_srl_epi64(v, count);
-                auto const sign = _mm512_cmpgt_epi64_mask(_mm512_setzero_si512(), x);
-                auto const z = _mm512_mask_sub_epi64(q, neg ? ~sign : sign, _mm512_setzero_si512(), q);
-                _mm256_mask_storeu_epi32(out.mantissa.data() + i, k, _mm512_cvtepi64_epi32(z));
+                auto const m = BFP_VEC(abs_epi64, x);
+                auto const p = BFP_VEC(add_epi64, BFP_VEC(mul_epu32, m, high_word),
+                    BFP_VEC(srli_epi64, BFP_VEC(mul_epu32, m, low_word), 32));
+                auto const v = BFP_VEC(add_epi64, p, splat(half));
+                auto const r = bit_and(v, splat(low));
+                uncertain |= BFP_VEC(cmpeq_epi64_mask, r, splat(0)) |
+                             BFP_VEC(cmpeq_epi64_mask, r, splat(low));
+                auto const q = BFP_VEC(srl_epi64, v, count);
+                auto const sign = BFP_VEC(cmpgt_epi64_mask, splat(0), x);
+                auto const z = BFP_VEC(mask_sub_epi64, q, neg ? ~sign : sign, splat(0), q);
+                BFP_HALF(mask_storeu_epi32, out.mantissa.data() + i, k, BFP_VEC(cvtepi64_epi32, z));
             }
             if (uncertain || (e + s == INT16_MIN && middle(hi) <= half)) return fallback();
             return out;
@@ -478,5 +524,7 @@ struct integer_math {
 } // namespace bfp::detail
 
 #ifdef BFP_WIDE_SIMD
+#undef BFP_VEC
+#undef BFP_HALF
 #undef BFP_WIDE_SIMD
 #endif
