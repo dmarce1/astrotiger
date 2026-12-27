@@ -7,6 +7,7 @@
 #include <numbers>
 #include <vector>
 
+#include "grid.hpp"
 #include "lpt_parameters.hpp"
 
 namespace dark_matter::lpt {
@@ -25,7 +26,7 @@ struct Spectrum {
 };
 
 Spectrum linearSpectrum(cosmology::LptParameters const& parameters, double scaleFactor,
-    double length, int side);
+    double length, Grid grid);
 
 inline double matterTransfer(double deltaCdm, double deltaBaryon, double baryonFraction) {
     return (1.0 - baryonFraction) * deltaCdm + baryonFraction * deltaBaryon;

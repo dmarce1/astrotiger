@@ -9,6 +9,10 @@
 #include <stdexcept>
 #include <vector>
 
+#ifdef ASTROTIGER_NUCLEAR_CUDA
+#include "cuda_backend.hpp"
+#include "nuclear_gpu.hpp"
+#endif
 #include "nuclear_hydro.hpp"
 #include "options.hpp"
 #include "species.hpp"
@@ -38,56 +42,103 @@ double react(auto& gas, species::Block& species, double dt, bool before) {
     auto const n = b.slot.size();
     if (!n || n != std::size_t(species.count) || species.cells != gas[D][0].size())
         throw std::invalid_argument("Inconsistent hydro burn fields");
-    std::vector<double> nodes(n * Q);
+
+    // On the CPU keep a single cell in point-major order. On CUDA pack
+    // several cells in field-major order for coalesced device accesses.
+    std::size_t capacity = 1;
+#ifdef ASTROTIGER_NUCLEAR_CUDA
+    bool const device = astro_cuda::enabled(species.cells * Q);
+    if (device) {
+        static_assert(Q <= gpu::batchSize);
+        capacity = std::min<std::size_t>(species.cells, gpu::batchSize / Q);
+    }
+#else
+    constexpr bool device = false;
+#endif
+    std::vector<double> buffer((n + 2) * Q * capacity);
     double heat = 0;
-    for (std::size_t i = 0; i < species.cells; ++i) {
-        auto const evaluate = [&](int f) {
-            return dgSynthesize<double, D, P, rule, G>(cell_simd::load<double>(gas[f], i));
+    for (std::size_t start = 0; start < species.cells; start += capacity) {
+        auto const end = start + std::min(capacity, species.cells - start);
+        auto const points = (end - start) * Q;
+        auto const fieldStride = device ? points : 1;
+        auto const pointStride = device ? 1 : n + 2;
+        auto const field = [&](std::size_t f, std::size_t p) -> double& {
+            return buffer[f * fieldStride + p * pointStride];
         };
-        auto const rho = evaluate(D);
-        auto internal = evaluate(D + 1);
-        for (int q = 0; q < Q; ++q) {
-            if (!(rho[q] > 0))
-                throw Reject();
-        }
-        for (int d = 0; d < D; ++d) {
-            auto const momentum = evaluate(d);
-            for (int q = 0; q < Q; ++q)
-                internal[q] -= 0.5 * momentum[q] * (momentum[q] / rho[q]);
-        }
-        for (std::size_t s = 0; s < n; ++s) {
-            auto const x = dgSynthesize<double, D, P, rule, G>(
-                species.load<double, M>(b.slot[s], i));
-            for (int q = 0; q < Q; ++q)
-                nodes[q * n + s] = x[q];
-        }
-        std::array<double, Q> delta;
-        for (int q = 0; q < Q; ++q) {
-            try {
-                delta[q] = burnNode(rho[q], internal[q], dt, std::span(nodes).subspan(q * n, n));
-            } catch (std::runtime_error const& error) {
-                throw Reject(error.what());
-            } catch (std::out_of_range const& error) {
-                // A trial drift can cross a table edge. The initial state
-                // itself cannot be repaired by shrinking the hydro step.
-                if (before)
-                    throw;
-                throw Reject(error.what());
-            } catch (std::domain_error const& error) {
-                throw Reject(error.what());
+        for (std::size_t i = start; i < end; ++i) {
+            auto const first = (i - start) * Q;
+            auto const evaluate = [&](int f) {
+                return dgSynthesize<double, D, P, rule, G>(cell_simd::load<double>(gas[f], i));
+            };
+            auto const rho = evaluate(D);
+            auto internal = evaluate(D + 1);
+            for (int q = 0; q < Q; ++q) {
+                if (!(rho[q] > 0))
+                    throw Reject();
             }
-            if (std::abs(delta[q]) > 0.5 * b.maxEnergyFraction * internal[q])
-                throw Reject("Nuclear heat exceeds burn.maxEnergyFraction");
+            for (int d = 0; d < D; ++d) {
+                auto const momentum = evaluate(d);
+                for (int q = 0; q < Q; ++q)
+                    internal[q] -= 0.5 * momentum[q] * (momentum[q] / rho[q]);
+            }
+            for (int q = 0; q < Q; ++q) {
+                field(0, first + q) = rho[q];
+                field(1, first + q) = internal[q];
+            }
+            for (std::size_t s = 0; s < n; ++s) {
+                auto const x = dgSynthesize<double, D, P, rule, G>(
+                    species.load<double, M>(b.slot[s], i));
+                for (int q = 0; q < Q; ++q)
+                    field(s + 2, first + q) = x[q];
+            }
         }
-        auto const change = dgAnalyze<double, D, P, rule, G>(delta);
-        for (int m = 0; m < M; ++m)
-            gas[D + 1][m][i] += change[m];
-        heat += change[0];
-        for (std::size_t s = 0; s < n; ++s) {
-            std::array<double, Q> x;
-            for (int q = 0; q < Q; ++q)
-                x[q] = nodes[q * n + s];
-            species.store(b.slot[s], i, dgAnalyze<double, D, P, rule, G>(x));
+        try {
+#ifdef ASTROTIGER_NUCLEAR_CUDA
+            if (device) {
+                auto const& h = getOptions().hydro;
+                gpu::solve(std::span(buffer).first((n + 2) * points), points, dt * b.timeUnit,
+                    gpu::Input::conserved, {h.densityUnit, h.velocityUnit * h.velocityUnit,
+                        0.5 * b.maxEnergyFraction});
+            } else
+#endif
+            {
+                for (std::size_t q = 0; q < points; ++q) {
+                    double const delta = burnNode(field(0, q), field(1, q), dt, {&field(2, q), n});
+                    if (std::abs(delta) > 0.5 * b.maxEnergyFraction * field(1, q))
+                        throw Reject("Nuclear heat exceeds burn.maxEnergyFraction");
+                    field(1, q) = delta;
+                }
+            }
+        } catch (std::out_of_range const& error) {
+            // A trial drift can cross a table edge. The initial state
+            // itself cannot be repaired by shrinking the hydro step.
+            if (before)
+                throw;
+            throw Reject(error.what());
+        } catch (std::domain_error const& error) {
+            throw Reject(error.what());
+#ifdef ASTROTIGER_NUCLEAR_CUDA
+        } catch (gpu::Rejected const& error) {
+            throw Reject(error.what());
+#endif
+        } catch (std::runtime_error const& error) {
+            if (device)
+                throw;
+            throw Reject(error.what());
+        }
+        for (std::size_t i = start; i < end; ++i) {
+            auto const project = [&](std::size_t f) {
+                std::array<double, Q> values;
+                for (int q = 0; q < Q; ++q)
+                    values[q] = field(f, (i - start) * Q + q);
+                return dgAnalyze<double, D, P, rule, G>(values);
+            };
+            auto const change = project(1);
+            for (int m = 0; m < M; ++m)
+                gas[D + 1][m][i] += change[m];
+            heat += change[0];
+            for (std::size_t s = 0; s < n; ++s)
+                species.store(b.slot[s], i, project(s + 2));
         }
     }
     species.limit<D, P, G>(species.count, gas.getDensity());
