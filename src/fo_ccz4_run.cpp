@@ -44,13 +44,14 @@ void gaugeWaveRun(Run const &run) {
         auto const exact = gaugeWave(x, time);
         for (std::size_t i = 0; i < u.size(); ++i) {
             double const delta = u[i] - exact[i];
-            state += w * delta * delta;
+            state = std::fma(w * delta, delta, state);
         }
-        double const da = std::exp(u[logAlpha]) - std::exp(exact[logAlpha]);
-        lapse += w * da * da;
+        double const alpha = std::exp(u[logAlpha]), reference = std::exp(exact[logAlpha]);
+        double const da = alpha - reference;
+        lapse = std::fma(w * da, da, lapse);
         auto const residual = constraints(u, du);
         if (run.output) {
-            csv << x[0] << ',' << std::exp(u[logAlpha]) << ',' << std::exp(exact[logAlpha])
+            csv << x[0] << ',' << alpha << ',' << reference
                 << ',' << u[metric(0, 0)] * std::exp(-2 * u[logPhi]) << ','
                 << std::exp(2 * exact[logAlpha]) << ',' << u[K] << ',' << exact[K] << ','
                 << u[theta] << ',' << residual.hamiltonian;
@@ -59,9 +60,9 @@ void gaugeWaveRun(Run const &run) {
             }
             csv << '\n';
         }
-        h += w * residual.hamiltonian * residual.hamiltonian;
+        h = std::fma(w * residual.hamiltonian, residual.hamiltonian, h);
         for (double v : residual.momentum) {
-            m += w * v * v;
+            m = std::fma(w * v, v, m);
         }
     });
     if (run.output) {

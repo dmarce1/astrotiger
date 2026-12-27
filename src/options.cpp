@@ -250,6 +250,12 @@ bool processOptions(int argc, char* argv[]) {
         ("amr.blockSize", withDefault(opts.amr.blockSize), "cells per axis in an octree leaf")
         ("amr.levels", withDefault(opts.amr.levels), "maximum number of 2:1 refinements")
         ("amr.threshold", withDefault(opts.amr.threshold), "relative density or energy jump to refine")
+        ("amr.radiationCellsPerAxis", po::value<int>(&opts.amr.radiationCellsPerAxis),
+            "radiation_hydro_3d radiation base width (default grid.cellsPerAxis)")
+        ("amr.radiationLevels", po::value<int>(&opts.amr.radiationLevels),
+            "radiation_hydro_3d radiation level cap (default amr.levels)")
+        ("amr.radiationThreshold", po::value<double>(&opts.amr.radiationThreshold),
+            "radiation_hydro_3d radiation energy jump (default amr.threshold)")
         ("amr.regridInterval", withDefault(opts.amr.regridInterval),
             "synchronized steps between regrids (zero keeps the initial mesh)")
         ("amr.subcycle", withDefault(opts.amr.subcycle), "take two fine steps per coarse step")
@@ -396,7 +402,7 @@ bool processOptions(int argc, char* argv[]) {
     output.add_options()    //
         ("output.enabled", withDefault(opts.output.enabled), "write solution files and checkpoints")
         ("output.interval", po::value(&opts.output.interval),
-            "steps between snapshots or TOV/Kerr-Schild samples (Sod 1, others 0 for endpoints only)")
+            "steps between snapshots or TOV/black hole samples (Sod 1, others 0 for endpoints only)")
         ("checkpoint.restart", po::value(&opts.checkpoint.restart),
             "resume hydro, MHD or dark matter from an HDF5 file")
         ("checkpoint.interval", withDefault(opts.checkpoint.interval),
@@ -785,7 +791,21 @@ bool processOptions(int argc, char* argv[]) {
     if (opts.amr.batchCycles < 0 || (opts.amr.batchCycles && !opts.amr.distributed)) {
         throw std::invalid_argument("amr.batchCycles requires distributed mode and a nonnegative limit");
     }
-    if (opts.amr.subcycle && !opts.amr.levels) {
+    if (values.count("amr.radiationCellsPerAxis") || values.count("amr.radiationLevels") ||
+        values.count("amr.radiationThreshold")) {
+        auto name = opts.run.problem;
+        std::replace(name.begin(), name.end(), '-', '_');
+        if (name != "radiation_hydro_3d") {
+            throw std::invalid_argument("Independent radiation AMR requires radiation_hydro_3d");
+        }
+        if ((values.count("amr.radiationCellsPerAxis") && opts.amr.radiationCellsPerAxis <= 0) ||
+            (values.count("amr.radiationLevels") && opts.amr.radiationLevels < 0) ||
+            (values.count("amr.radiationThreshold") && !(opts.amr.radiationThreshold > 0 &&
+                std::isfinite(opts.amr.radiationThreshold)))) {
+            throw std::invalid_argument("Invalid radiation AMR width, levels or threshold");
+        }
+    }
+    if (opts.amr.subcycle && !opts.amr.levels && opts.amr.radiationLevels <= 0) {
         throw std::invalid_argument("--amr.subcycle requires --amr.levels > 0");
     }
     if (opts.checkpoint.interval < 0) {
@@ -839,6 +859,9 @@ bool processOptions(int argc, char* argv[]) {
     }
     if ((benchmark == "schwarzschild" || benchmark == "kerr") && values["grid.boxLength"].defaulted()) {
         opts.grid.boxLength = 4;
+    }
+    if (benchmark == "schwarzschild_puncture" && values["grid.boxLength"].defaulted()) {
+        opts.grid.boxLength = 12;
     }
     bool const star = benchmark == "grhd_tov" || benchmark == "grmhd_tov";
     if (star) {

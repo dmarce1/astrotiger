@@ -84,16 +84,21 @@ inline double wrap(double x, double length) {
     return x == length ? 0 : x;
 }
 
-// The same ordered CIC arithmetic applies on a full grid and on a slab.
-// A slab skips the other owner's corners of a straddling cloud.
-double depositPlanes(auto const &sources, std::span<double> density, int width, double length,
-    int first, int planes) {
+inline long double inverseCellVolume(int width, double length) {
     long double const r = static_cast<long double>(width) / length;
     long double const factor = r * r * r;
     if (factor < std::numeric_limits<double>::denorm_min() ||
         factor > std::numeric_limits<double>::max()) {
         throw std::overflow_error("Dark matter cell volume out of range");
     }
+    return factor;
+}
+
+// The same ordered CIC arithmetic applies on a full grid and on a slab.
+// A slab skips the other owner's corners of a straddling cloud.
+double depositPlanes(auto const &sources, std::span<double> density, int width, double length,
+    int first, int planes) {
+    auto const factor = inverseCellVolume(width, length);
     Cloud const cloud(width, length);
     double const inverseVolume = double(factor);
     double const massLimit = std::numeric_limits<double>::max() / std::max(1., inverseVolume);
@@ -128,6 +133,14 @@ double deposit(auto const &sources, std::span<double> density, int width, double
     return depositPlanes(sources, density, width, length, 0, width);
 }
 
+inline gravity::KickCorrection standaloneCorrection(
+    gravity::KickMoments const &moments, Vector const &origin) {
+    auto correction = moments.correction();
+    correction.translation = correction.apply({}, {});
+    correction.center = origin;
+    return correction;
+}
+
 gravity::KickCorrection balance(auto const &sources, Cloud const &cloud,
     auto const &field, gravity::KickMoments moments) {
     // Use a nearby origin for an isolated group of almost coincident
@@ -142,13 +155,7 @@ gravity::KickCorrection balance(auto const &sources, Cloud const &cloud,
         }
         moments.add(x, body.mass, cloud.acceleration(field, body.position));
     }
-    auto correction = moments.correction();
-    if (standalone) {
-        // Evaluate the affine correction relative to that same origin.
-        correction.translation = correction.apply({}, {});
-        correction.center = origin;
-    }
-    return correction;
+    return standalone ? standaloneCorrection(moments, origin) : moments.correction();
 }
 
 inline double stepLimit(double constant, double a, int width, double length,

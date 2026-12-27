@@ -101,11 +101,13 @@ void sheet(int n, int count, std::ofstream &out) {
         }
         magnetic /= grid.size() * b0 * b0;
         // A rotating section through the cube center, sampled at the closest cells.
-        double const angle = std::numbers::pi / 6 * std::pow(std::sin(std::numbers::pi * t / 10.), 2);
+        double const tilt = std::sin(std::numbers::pi * t / 10.);
+        double const angle = std::numbers::pi / 6 * (tilt * tilt);
+        double const cosine = std::cos(angle), sine = std::sin(angle);
         for (int j = 0; j < n; ++j) {
             double const y = j + .5 - n / 2;
-            int const iy = int(n / 2 + y * std::cos(angle));
-            int const iz = int(n / 2 + y * std::sin(angle));
+            int const iy = int(n / 2 + y * cosine);
+            int const iz = int(n / 2 + y * sine);
             for (int i = 0; i < n; ++i) {
                 auto const &u = grid.state((i * n + iy) * n + iz);
                 plane[j * n + i] = u[6] / b0;

@@ -2,10 +2,12 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <filesystem>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -14,6 +16,10 @@
 
 #include "amr_hydro.hpp"
 #include "amr_io.hpp"
+#ifdef ASTROTIGER_NUCLEAR_CUDA
+#include "cuda_backend.hpp"
+#include "nuclear_gpu.hpp"
+#endif
 #include "helmholtz_state.hpp"
 #include "nuclear_hydro.hpp"
 #include "options.hpp"
@@ -66,8 +72,14 @@ void checkUniform() {
     std::vector<double> x(n);
     for (std::size_t s = 0; s < n; ++s)
         x[s] = 0.5 * b.initial[b.slot[s]];
-    double const first = nuclear::burnNode(0.5, e, dt / 2, x);
-    double const heat = first + nuclear::burnNode(0.5, e + first, dt / 2, x);
+    double first, heat;
+    {
+#ifdef ASTROTIGER_NUCLEAR_CUDA
+        astro_cuda::ScopedMode cpu(astro_cuda::Mode::cpu);
+#endif
+        first = nuclear::burnNode(0.5, e, dt / 2, x);
+        heat = first + nuclear::burnNode(0.5, e + first, dt / 2, x);
+    }
     ASSERT_GT(heat, 0.);
     ASSERT_DOUBLE_EQ(grid.advanceHydro(0., dt), dt);
     EXPECT_NEAR(grid.lastNuclearHeat() / 8, heat, 1.e-7 * heat);
@@ -203,6 +215,11 @@ void checkAmr() {
 }
 
 TEST(ReactingHydro, SplitConservationFeedbackRetryAndRestart) {
+#ifdef ASTROTIGER_NUCLEAR_CUDA
+    auto const* mode = std::getenv("ASTROTIGER_CUDA");
+    if (mode && std::string_view(mode) == "1" && !astro_cuda::available())
+        GTEST_SKIP() << "No CUDA device";
+#endif
     char name[] = "nuclear_hydro_test";
     char mask[] = "--hpx:use-process-mask";
     char* argv[] = {name, mask, nullptr};
@@ -210,9 +227,21 @@ TEST(ReactingHydro, SplitConservationFeedbackRetryAndRestart) {
     params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=1048576"};
     EXPECT_EQ(hpx::init([](int, char**) {
         configure();
+#ifdef ASTROTIGER_NUCLEAR_CUDA
+        auto const start = nuclear::gpu::completed();
+#endif
         checkUniform();
         checkFeedback();
+#ifdef ASTROTIGER_NUCLEAR_CUDA
+        auto const uniform = nuclear::gpu::completed();
+#endif
         checkAmr();
+#ifdef ASTROTIGER_NUCLEAR_CUDA
+        if (astro_cuda::enabled(1)) {
+            EXPECT_GT(uniform, start);
+            EXPECT_GT(nuclear::gpu::completed(), uniform);
+        }
+#endif
         return hpx::local::finalize();
     }, 2, argv, params), 0);
 }
