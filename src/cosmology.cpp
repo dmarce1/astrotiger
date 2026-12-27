@@ -39,6 +39,14 @@ namespace {
         }
     }
 
+    // With curvature alone the Friedmann equation gives |da/dt| = H0.
+    // Neither a^2 nor an instantaneous derivative in another clock has
+    // to fit in double for a finite linear interval to exist.
+    bool curvatureOnly(ScaleFactor const& model) {
+        return model.omegaCurvature == 1 && model.omegaMatter == 0 &&
+            model.omegaRadiation == 0 && model.omegaLambda == 0;
+    }
+
     // CosmicTiger's dimensionless Friedmann variable u = a da/dt / H0 satisfies u^2 = P(a).
     // The unsigned sum gives a local scale even when signed components nearly cancel.
     struct Polynomial {
@@ -64,6 +72,8 @@ namespace {
         checkScale(a);
         if (model.hubbleConstant == 0)
             return std::abs(static_cast<long double>(model.rate)) / a;
+        if (curvatureOnly(model))
+            return static_cast<long double>(model.hubbleConstant) / a;
         return static_cast<long double>(model.hubbleConstant) *
             std::sqrt(polynomial(model, a).amplitude) / a / a;
     }
@@ -129,6 +139,8 @@ State ScaleFactor::state(double a) const {
     if (hubbleConstant == 0) {
         return {a, rate};
     }
+    if (curvatureOnly(*this))
+        return {a, contracting ? -hubbleConstant : hubbleConstant};
     auto const [p, amplitude] = polynomial(*this, a);
     if (p < -32 * std::numeric_limits<double>::epsilon() * amplitude) {
         throw std::domain_error("Scale outside the Friedmann solution");
@@ -171,6 +183,13 @@ Interval ScaleFactor::advance(State start, double elapsed, Clock clock) const {
             throw std::invalid_argument("Inconsistent linear expansion rate");
         }
         return linearInterval(start, elapsed, clock);
+    }
+
+    if (curvatureOnly(*this)) {
+        long double const u = static_cast<long double>(start.adot) / hubbleConstant;
+        if (std::abs(u * u - 1) > 1.e-10L)
+            throw std::domain_error("Initial expansion rate violates Friedmann constraint");
+        return linearInterval({start.a, std::copysign(hubbleConstant, start.adot)}, elapsed, clock);
     }
 
     // Evolve signed u using the acceleration equation, including at u=0. A
