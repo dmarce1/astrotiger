@@ -151,8 +151,18 @@ slab and deposits the gas in its assigned base-grid x planes. The particle
 lattice and the gas grid may have different widths. Wrapped clouds go only
 to the owners of planes with nonzero weight. Each owner visits contributions
 in global lattice order, including those crossing the periodic seam, and
-returns the five conserved cell means to the synchronized AMR mesh.
-The console still holds that gas mesh for refinement and output.
+sends the five conserved cell means directly to the corresponding leaf
+owners. These owners compute the entropy tracer and keep the DG modes
+and partial densities across step boundaries. They exchange the two
+means used by the refinement indicator at shared faces. The console
+combines marked tiles into the next layout. Patches that need remote
+data receive the overlapping donor cells directly, including the old
+potential when a change of binding energy must be applied.
+
+The console holds the layout, its own patches and compact halo data.
+Silo and HDF5 output visit one patch at a time. The checkpoint reader
+uses the saved layout to choose new owners before reading any gas modes.
+No global gas field is assembled during refinement, output or restart.
 
 The particles move from their lattice slabs to the owners of their AMR
 leaves and stay there between steps, migrating as needed. The distribution

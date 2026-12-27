@@ -95,6 +95,7 @@ set(octoII_src
   src/hydro_run.cpp
   src/amr_gravity.cpp
   src/amr_resident.cpp
+  src/amr_gas.cpp
   src/amr_launch.cpp
   src/mhd_run.cpp
   src/gravity_run.cpp

@@ -696,6 +696,12 @@ public:
         materializePotential();
         out.phi = std::move(phi_);
         out.device = ownerGpu_;
+        if (distributed::resident) {
+            // Mixed resident meshes settle binding changes at the new
+            // leaf owners. No locality needs the other patches' endpoints.
+            batch_->saveBinding();
+            return;
+        }
 #ifdef OCTOII_CUDA
         if (device_) {
             device_->bindings(out.particles);

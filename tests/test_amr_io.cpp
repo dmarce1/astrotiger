@@ -678,6 +678,45 @@ TEST_F(AmrIO, SiloPreservesThreeDimensionalCoordinatesAndVerticalMomentum) {
     checkSilo(cube, base, time);
 }
 
+TEST_F(AmrIO, SiloMatchesNonDyadicSeamExactlyInFixedAndRotatingFrames) {
+    struct Restore {
+        int old = globalOptions.amr.ratio;
+        ~Restore() { globalOptions.amr.ratio = old; }
+    } restore;
+    globalOptions.amr.ratio = 5;
+    constexpr double time = 0.125;
+    for (double spin : {0., 1.}) {
+        SCOPED_TRACE(spin);
+        amr::Hydro3D cube(12, 1, amr::LayoutMode::patch, 4, {spin, 0., 0.});
+        // Refine only a 2 x 2 x 2 corner. Multiplying by rounded reciprocals
+        // gives different x coordinates for 10/12 and 50/60 at the same vertex.
+        cube.reset({{0, {{0, 0, 0}, {10, 12, 12}}}, {1, {{50, 0, 0}, {60, 10, 10}}},
+            {0, {{10, 2, 0}, {12, 12, 12}}}, {0, {{10, 0, 2}, {12, 2, 12}}}});
+        cube.initialize(wave3D);
+        auto const prefix = base + (spin ? "_rotating" : "_fixed");
+        amr::output(cube, prefix, 7, time);
+        std::unique_ptr<DBfile, decltype(&DBClose)> file(
+            DBOpen((prefix + ".7.silo").c_str(), DB_HDF5, DB_READ), DBClose);
+        ASSERT_TRUE(file);
+        auto const expected = cube.frame(time).toInertialPosition({10. / 12, 0., 0.});
+        for (int p : {0, 1}) {
+            auto const path = "/patch" + std::to_string(p) + "/mesh";
+            std::unique_ptr<DBquadmesh, decltype(&DBFreeQuadmesh)> block(
+                DBGetQuadmesh(file.get(), path.c_str()), DBFreeQuadmesh);
+            ASSERT_TRUE(block);
+            ASSERT_EQ(block->datatype, DB_DOUBLE);
+            ASSERT_EQ(block->coordtype, spin ? DB_NONCOLLINEAR : DB_COLLINEAR);
+            auto const vertices = cube.region(p).box.pad({0, 1});
+            auto const node = vertices.flatten({p ? 50 : 10, 0, 0});
+            for (int d = 0; d < 3; ++d) {
+                auto const *axis = static_cast<double const *>(block->coords[d]);
+                auto const index = spin ? node : (p == 0 && d == 0 ? 10 : 0);
+                EXPECT_EQ(axis[index], expected[d]);
+            }
+        }
+    }
+}
+
 TEST_F(AmrIO, StationaryGasUsesParticleBoxOnFreshAndRestartedSnapshots) {
     amr::Hydro3D cube(8, 1);
     cube.reset(split3D());

@@ -6,7 +6,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <memory>
 #include <span>
@@ -98,8 +97,6 @@ struct ParticleStore {
     virtual ~ParticleStore() = default;
     virtual GravityBuffers transfer(GravityBuffers out) const = 0;
     virtual void fold(gravity::KickMoments gas, Result &traffic) = 0;
-    using BindingVisitor = std::function<void(Vector const &, double)>;
-    virtual void visitBinding(BindingVisitor const &add) const = 0;
 
     std::size_t block() const { return (count - 1) / sites() + 1; }
     std::size_t start(std::size_t site) const { return std::min(count, site * block()); }
