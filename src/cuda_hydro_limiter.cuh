@@ -276,6 +276,22 @@ __device__ void losses(Basis<D> const &b, Modes<D, false> const &u,
     loss.energy = e + theta * (minimum[1] - e);
 }
 
+// Only the first 9 or 27 lanes enter. An unpaired lane reads itself so
+// every source participates and an all-NaN minimum stays NaN. Only lane
+// zero consumes the result. Fold adjacent runs in control order to keep
+// the serial fmin operand order even for distinct NaN payloads.
+template <int controls>
+__device__ double controlMinimum(double x, int lane) {
+    static_assert(controls == 9 || controls == 27);
+    constexpr unsigned mask = (1u << controls) - 1;
+#pragma unroll
+    for (int step = 1; step < controls; step *= 2) {
+        int const source = lane + step < controls ? lane + step : lane;
+        x = fmin(x, __shfl_sync(mask, x, source));
+    }
+    return x;
+}
+
 // Each block reads one immutable stencil. A primitive component advances
 // to degree one iff some degree-two correction exceeded the host tolerance.
 template <int D, bool sr>
@@ -290,7 +306,7 @@ __global__ void limitModes(Basis<D> const *basis, Cell<D> const *cells, Paramete
     __shared__ M u, v;
     __shared__ Frame<D> frame;
     __shared__ unsigned changed;
-    __shared__ double theta, bound[3][controls];
+    __shared__ double theta;
     if (f < M::fields)
         u.value[f][m] = input[i].value[f][m];
     __syncthreads();
@@ -338,26 +354,19 @@ __global__ void limitModes(Basis<D> const *basis, Cell<D> const *cells, Paramete
             v.value[j][t] = a.u[j];
     }
     __syncthreads();
+    double minimum[sr ? 1 : 3];
     if (t < controls) {
         if constexpr (sr) {
             Rel control;
             for (int j = 0; j < M::fields; ++j)
                 control.u[j] = bernstein<D>(v.value[j], t);
-            bound[0][t] = srFactor(mode(u, 0), control);
+            minimum[0] = controlMinimum<controls>(srFactor(mode(u, 0), control), t);
         } else {
             for (int j = 0; j < 3; ++j)
-                bound[j][t] = bernstein<D>(v.value[D + j], t);
+                minimum[j] = controlMinimum<controls>(bernstein<D>(v.value[D + j], t), t);
         }
     }
-    __syncthreads();
     if (t == 0) {
-        double minimum[3];
-        for (int j = 0; j < (sr ? 1 : 3); ++j) {
-            double x = bound[j][0];
-            for (int k = 1; k < controls; ++k)
-                x = fmin(x, bound[j][k]);
-            minimum[j] = x;
-        }
         if constexpr (sr) {
             theta = minimum[0];
         } else {
