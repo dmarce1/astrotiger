@@ -24,12 +24,16 @@ class Case(NamedTuple):
     subcycle: bool = False
     hydro: bool = False
     regrid: bool = False
+    velocity: float = 0.
+    outflow: bool = False
 
 
 CASES = {
     "hybrid_sync": Case("interface", "hybrid", "level", 2, regrid=True),
     "hybrid_subcycle": Case("interface", "hybrid", "morton", 2, subcycle=True, regrid=True),
     "imc_periodic": Case("streaming", "imc", "domain"),
+    "imc_outflow": Case("streaming", "imc", "morton", subcycle=True, outflow=True),
+    "moving_interface": Case("interface", "hybrid", "domain", subcycle=True, velocity=1.e5),
     "diffusion": Case("diffusion", "diffusion", "morton"),
     "hydro_sync": Case("interface", "hybrid", "domain", hydro=True),
     "hydro_subcycle": Case("interface", "hybrid", "level", subcycle=True, hydro=True),
@@ -113,7 +117,7 @@ def profile(directory, stats, case):
             or sum(r["diffusion_fraction"] for r in rows.values()) != stats["diffusion_cells"]
             or sum(r["volume"] for r in rows.values()) != LENGTH**3):
         raise AssertionError(f"Inconsistent mesh or diffusion mask in {path}")
-    # All cases start at uniform density and have closed or periodic boundaries.
+    # Only the static, transparent photon test uses open boundaries.
     mass = math.fsum(r["rho"] * r["volume"] for r in rows.values())
     close(f"{path} mass", mass, .001 * LENGTH**3, rtol=2.e-12)
     if case.transport != "hybrid":
@@ -126,7 +130,7 @@ def profile(directory, stats, case):
         initial = LENGTH**3 if case.transport == "diffusion" else math.fsum(
             pulse(r) * r["volume"] for r in rows.values())
         energy = math.fsum(r["radiation_energy"] * r["volume"] for r in rows.values())
-        close(f"{path} radiation energy", energy, initial)
+        close(f"{path} radiation energy", energy + stats["escaped"], initial)
     return rows
 
 
@@ -138,7 +142,8 @@ def verify(stats, rows, case, sites):
             or (sites == 1 and stats["migrations"]) or stats["level"] != case.levels
             or bool(stats["regrids"]) != case.regrid or stats["regrids"] >= steps
             or abs(stats["relative_energy_error"]) > 1.e-8 or stats["linear_residual"] < 0
-            or stats["escaped"] != 0 or stats["injected"] != 0):
+            or stats["escaped"] < 0 or bool(stats["escaped"]) != case.outflow
+            or stats["injected"] != 0 or (case.velocity and not stats["external_work"])):
         raise AssertionError(f"Unexpected MCFLD summary {stats}")
     close("physical end time", stats["time_s"], .02 * steps * LENGTH / 2.99792458e10, atol=0.)
     if stats["radiation_steps"] < steps or stats["passes"] < stats["radiation_steps"]:
@@ -149,7 +154,7 @@ def verify(stats, rows, case, sites):
         ticks = steps * (2**case.levels if case.subcycle else 1)
         if stats["radiation_steps"] != ticks:
             raise AssertionError(f"Expected {ticks} accepted radiation intervals {stats}")
-    if case.hydro:
+    if case.hydro or case.velocity:
         # Frozen hierarchy, two gas half advances per macro step.
         updates = 2 * steps * sum(2**level if case.subcycle else 1 for level, _ in rows)
         if stats["hydro_leaf_steps"] != updates:
@@ -166,8 +171,9 @@ def verify(stats, rows, case, sites):
                 or min(stats["mc_to_diffusion"], stats["diffusion_to_mc"]) <= 0):
             raise AssertionError(f"Missing two-way packet/diffusion transfer {stats}")
     elif case.transport == "imc":
-        if stats["diffusion_cells"] or stats["packets"] != 4 * len(rows):
-            raise AssertionError(f"Periodic packet census changed {stats}")
+        lost = 4 * len(rows) - stats["packets"]
+        if stats["diffusion_cells"] or lost < 0 or bool(lost) != case.outflow:
+            raise AssertionError(f"Wrong transparent packet census {stats}")
         if sites > 1 and not stats["migrations"]:
             raise AssertionError(f"No photons crossed locality boundaries {stats}")
     elif stats["packets"] or stats["diffusion_cells"] != len(rows) or stats["migrations"]:
@@ -176,6 +182,7 @@ def verify(stats, rows, case, sites):
 
 def check(args, root, name):
     case = CASES[name]
+    boundary = "reflecting" if case.transport == "hybrid" else "periodic"
     options = ["--hpx:use-process-mask", "--run.problem=mcfld", f"--run.mode={case.mode}",
                f"--grid.cellsPerAxis={WIDTH}", f"--grid.boxLength={LENGTH}",
                f"--run.finalTime={.06 if case.regrid else .04}", "--output.enabled=true",
@@ -184,7 +191,8 @@ def check(args, root, name):
                f"--amr.regridInterval={int(case.regrid)}", "--amr.threshold=.08",
                f"--mcfld.transport={case.transport}", f"--mcfld.hydro={str(case.hydro).lower()}",
                f"--mcfld.packetsPerCell={2 if case.regrid else 4}", "--mcfld.seed=42",
-               f"--mcfld.boundary={'reflecting' if case.transport == 'hybrid' else 'periodic'}"]
+               f"--mcfld.velocityX={case.velocity}",
+               f"--mcfld.boundary={'outflow' if case.outflow else boundary}"]
     serial, parallel = root / "serial", root / "distributed"
     a = run([args.driver, "--hpx:threads=1", "--amr.distributed=false", *options], serial)
     reference = profile(serial, a, case)
