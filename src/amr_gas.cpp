@@ -214,7 +214,7 @@ d::WorkerReply run(std::unique_ptr<Mesh> &current, Command job) {
                                                       amr::TimeStepping::synchronized;
     auto result = d::evolveGravity(mesh, job.time, change ? job.time : job.end,
         change ? 0 : job.count, stepping, job.length, job.constant, true, {},
-        &d::resident->bodies, job.binding ? &endpoint : nullptr);
+        &d::resident->bodies, job.binding ? &endpoint : nullptr, getOptions().gravity.solver);
     if (change) {
         settle(mesh, job.length, mean, work, endpoint.phi, routing);
         endpoint = {};
