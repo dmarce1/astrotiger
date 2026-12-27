@@ -196,12 +196,14 @@ struct Options {
         bool higherPositronium = false, relativisticPositronium = false;
         std::string thirdFractions;    // 3S, 3P and 3D, para then ortho.
         bool anisotropicLeptons = false;
+        bool leptonTransport = false;
+        double leptonFlux = 0., leptonScattering = 0.;
         double paraFraction = 0, orthoFraction = 0;    // Bound atoms per net electron.
         bool nonthermalCompton = false;
         bool inverseThreePhoton = false;
         bool threePhoton = false;
         double threePhotonCutoff = .01;    // Minimum photon energy in units of COM beam energy.
-        std::string pairGammas;    // Fluid-frame lepton Lorentz factors.
+        std::string pairGammas;    // Lab Lorentz factors for transport, otherwise comoving.
         std::string pairWeights;   // Relative initial abundances per kinetic node.
         double pairFraction = 0;    // Initial positrons per net electron.
         double gasBeta = 0.01;    // Initial v_x/c for full relativistic exchange.
@@ -320,7 +322,8 @@ struct Options {
            & radiation.excitedPositronium & radiation.photoionization
            & radiation.excitedFractions & radiation.anisotropicThreePhoton
            & radiation.higherPositronium & radiation.thirdFractions
-           & radiation.relativisticPositronium & radiation.anisotropicLeptons;
+           & radiation.relativisticPositronium & radiation.anisotropicLeptons
+           & radiation.leptonTransport & radiation.leptonFlux & radiation.leptonScattering;
         ar & radiation.threePhoton & radiation.threePhotonCutoff
            & radiation.pairGammas & radiation.pairWeights;
         ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;

@@ -18,6 +18,31 @@ inline double annihilationRate(double ga, double gb, double s) {
     return rate / ga / gb;
 }
 
+inline void binaryAngles(double s, double v, auto const& add) {
+    double const limit = std::asinh(std::sqrt(s - 1));
+    double const inv = 1 / s;
+    struct Node {
+        double mu, sine, weight;
+    };
+    std::array<Node, 6> nodes;
+    int i = 0;
+    double norm = 0;
+    // y = atanh(v mu) absorbs the forward peak. The constant Jacobian
+    // factor cancels in the normalization. At v=0 the kernel is isotropic.
+    kn::integrate<6>(0., 1., [&](double u, double w) {
+        double const t = std::tanh(limit * u);
+        double const mu = v > 0 ? std::min(t / v, 1.) : u;
+        double const d = std::max(inv, (1 - t) * (1 + t));
+        double const weight = w * (1 + t * t + 2 * inv * (1 - inv / d));
+        nodes[i++] = {mu, std::sqrt((1 - mu) * (1 + mu)), weight};
+        norm += weight;
+    });
+
+    for (auto const& node : nodes) {
+        add(node.mu, node.sine, node.weight / norm);
+    }
+}
+
 // At fixed initial four-momentum the final energies are mean +/- the
 // projection of a vector of length width onto the outgoing COM direction.
 // Resolve that vector along and across the incident COM axis. Both directions
@@ -31,40 +56,21 @@ inline void twoBodySpectrum(double mean, double width, double axial, double floo
     }
     axial = std::min(std::abs(axial), width);
     double const transverse = std::sqrt((width - axial) * (width + axial));
-    double const limit = std::asinh(std::sqrt(s - 1));
-    double const inv = 1 / s;
-    struct Node {
-        double along, across, weight;
-    };
-    std::array<Node, 6> nodes;
-    int i = 0;
-    double norm = 0;
-    // y = atanh(v mu) absorbs the forward peak. The constant Jacobian
-    // factor cancels in the normalization. At v=0 the kernel is isotropic.
-    kn::integrate<6>(0., 1., [&](double u, double w) {
-        double const t = std::tanh(limit * u);
-        double const mu = v > 0 ? std::min(t / v, 1.) : u;
-        double const d = std::max(inv, (1 - t) * (1 + t));
-        double const weight = w * (1 + t * t + 2 * inv * (1 - inv / d));
-        nodes[i++] = {axial * mu, transverse * std::sqrt((1 - mu) * (1 + mu)), weight};
-        norm += weight;
-    });
-
     // cos((k+1/2) pi/4). Antipodes give one normalized marginal with
     // exact mean, even when the sampled azimuthal spread is unresolved.
     constexpr std::array cosine{.9238795325112867, .3826834323650898,
         -.3826834323650898, -.9238795325112867};
     int const count = transverse == 0 ? 1 : axial == 0 ? 2 : 4;
-    double const scale = .5 / (count * norm);
-    for (auto const& node : nodes) {
-        double const probability = scale * node.weight;
+    binaryAngles(s, v, [&](double mu, double sine, double w) {
+        double const parallel = axial * mu, side = transverse * sine;
+        double const probability = .5 * w / count;
         for (int j = 0; j < count; ++j) {
-            double const delta = std::abs(node.along + node.across * cosine[j]);
+            double const delta = std::abs(std::fma(side, cosine[j], parallel));
             double const low = std::max(floor, mean - delta);
             add(low, probability);
             add(2 * mean - low, probability);
         }
-    }
+    });
 }
 
 // Fluid-frame Lorentz factor distribution for either created lepton.

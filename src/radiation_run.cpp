@@ -20,6 +20,7 @@
 #include "gray_exchange.hpp"
 #include "hyper_subgrid.hpp"
 #include "imex_runge_kutta.hpp"
+#include "lepton_transport.hpp"
 #include "m2_state.hpp"
 #include "m3_state.hpp"
 #include "m4_state.hpp"
@@ -220,7 +221,8 @@ namespace {
             options.threePhoton ? options.threePhotonCutoff : 0., options.positronium,
             options.inverseThreePhoton, options.nonthermalCompton, options.excitedPositronium,
             options.photoionization, options.anisotropicThreePhoton, options.higherPositronium,
-            options.relativisticPositronium, options.anisotropicLeptons};
+            options.relativisticPositronium, options.anisotropicLeptons,
+            options.leptonTransport, options.leptonScattering};
         std::array<double, 4> excited{};
         if (!options.excitedFractions.empty()) {
             auto const values = groupValues(options.excitedFractions);
@@ -247,7 +249,8 @@ namespace {
             auto const bins = pairBins.empty() ? std::span(&options.pairFraction, 1) :
                                                  std::span(pairBins);
             double const b = radiation::pairMassUnit(mu, c);
-            auto mix = radiation::pairMaterial(bins, pairModel.gammas, b, gamma);
+            auto mix = options.leptonTransport ? radiation::PairMaterial{} :
+                radiation::pairMaterial(bins, pairModel.gammas, b, gamma);
             mix.mass += b * (radiation::boundMass(bound) + radiation::excitedPsMass *
                 (excited[0] + excited[1] + excited[2] + excited[3]));
             for (double z : third) {
@@ -259,6 +262,14 @@ namespace {
                 proper * (1 + mix.mass), {velocity, 0, 0}, pressure, gamma);
             initialGas[0] = rho * c.c * fluid.getMomentum(0);
             initialGas[3] = rho * sqr(c.c) * (fluid.getEnergy() + mix.mass);
+            if (options.leptonTransport) {
+                for (std::size_t k = 0; k < bins.size(); ++k) {
+                    double const g = pairModel.gammas[k];
+                    double const unit = 2 * b * rho * c.c * bins[k];
+                    initialGas[0] += unit * radiation::leptons::momentum(g) * options.leptonFlux;
+                    initialGas[3] += unit * g * c.c;
+                }
+            }
         }
         auto const energy = [background](double x) {
             return background * (1 + 0.25 * std::cos(2 * std::numbers::pi * x));
@@ -314,6 +325,16 @@ namespace {
                     std::printf("radiation.pairGammas=%s\n", options.pairGammas.c_str());
                     for (std::size_t k = 0; k < pairBins.size(); ++k) {
                         fields += ",pair_z" + std::to_string(k);
+                    }
+                    if (options.leptonTransport) {
+                        std::printf("radiation.leptonTransport=true radiation.leptonFlux=%.15g "
+                                    "radiation.leptonScattering=%.15g\n",
+                            options.leptonFlux, options.leptonScattering);
+                        for (std::size_t k = 0; k < pairBins.size(); ++k) {
+                            for (char d : {'x', 'y', 'z'}) {
+                                fields += std::string(",pair_h") + d + std::to_string(k);
+                            }
+                        }
                     }
                 }
             }
@@ -381,12 +402,19 @@ namespace {
                     if (options.pairs) {
                         file << ',' << exchange.pairFraction(i);
                         if (options.positronium) {
-                            for (auto k = pairModel.freeBins(); k < pairModel.bins(); ++k) {
+                            for (auto k = pairModel.freeBins(); k < pairModel.counts(); ++k) {
                                 file << ',' << exchange.pairBin(i, k);
                             }
                         }
                         for (std::size_t k = 0; k < pairBins.size(); ++k) {
                             file << ',' << exchange.pairBin(i, k);
+                        }
+                        if (options.leptonTransport) {
+                            for (std::size_t k = 0; k < pairBins.size(); ++k) {
+                                for (int d = 0; d < 3; ++d) {
+                                    file << ',' << exchange.pairFlux(i, k, d);
+                                }
+                            }
                         }
                     }
                     for (std::size_t g = 0; g < spectrum.bands.size(); ++g) {
@@ -414,7 +442,7 @@ namespace {
                                                                  radiation::Redistribution::doppler;
             MultigroupDG<order, 1, rank> exchange(n, initialGas, spectrum.bands, mode,
                 options.compton, options.pairs ? std::optional{options.pairFraction} : std::nullopt,
-                pairModel, pairBins, bound, excited, third);
+                pairModel, pairBins, bound, excited, third, options.leptonFlux);
             constexpr double cfl = rank == 1 && order == 1 ? 0.8 : 0.6;
             steps = advance(run.finalTime, cfl * spacing / (2 * order - 1),
                 [&](double dt) { exchange.advance(grids, dt, rho, mu, gamma, ratio, spacing); });

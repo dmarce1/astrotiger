@@ -343,6 +343,13 @@ bool processOptions(int argc, char* argv[]) {
         ("radiation.relativisticPositronium",
             po::value(&opts.radiation.relativisticPositronium)->implicit_value(true),
             "use relativistic continuum capture and inverse photoionization rates")
+        ("radiation.leptonTransport",
+            po::value(&opts.radiation.leptonTransport)->implicit_value(true),
+            "stream lab-frame kinetic lepton shells with a two-moment closure")
+        ("radiation.leptonFlux", po::value(&opts.radiation.leptonFlux),
+            "initial reduced x dipole of moving lepton shells in [-1,1]")
+        ("radiation.leptonScattering", po::value(&opts.radiation.leptonScattering),
+            "pitch-angle scattering opacity in inverse code lengths")
         ("radiation.anisotropicLeptons",
             po::value(&opts.radiation.anisotropicLeptons)->implicit_value(true),
             "resolve the outgoing lepton angular distribution in three-photon absorption")
@@ -555,6 +562,20 @@ bool processOptions(int argc, char* argv[]) {
     if (values.count("radiation.excitedFractions") &&
         (!opts.radiation.excitedPositronium || opts.radiation.excitedFractions.empty())) {
         throw std::invalid_argument("Excited populations require --radiation.excitedPositronium");
+    }
+    if (opts.radiation.leptonTransport) {
+        if (opts.radiation.pairGammas.empty() || !(std::abs(opts.radiation.leptonFlux) <= 1) ||
+            !(opts.radiation.leptonScattering >= 0 && std::isfinite(opts.radiation.leptonScattering))) {
+            throw std::invalid_argument("Lepton transport needs pairGammas, |flux| <= 1 and opacity >= 0");
+        }
+        if (opts.radiation.inverseThreePhoton || opts.radiation.anisotropicThreePhoton) {
+            if (values.count("radiation.anisotropicLeptons") && !opts.radiation.anisotropicLeptons) {
+                throw std::invalid_argument("Transport with inverse absorption needs directional leptons");
+            }
+            opts.radiation.anisotropicLeptons = true;
+        }
+    } else if (values.count("radiation.leptonFlux") || values.count("radiation.leptonScattering")) {
+        throw std::invalid_argument("Lepton flux and scattering require --radiation.leptonTransport");
     }
     if (opts.radiation.anisotropicLeptons) {
         if (opts.radiation.pairGammas.empty() ||
