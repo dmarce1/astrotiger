@@ -203,9 +203,11 @@ struct Anisotropy {
 
 inline Anisotropy emissionAnisotropy(double const b2) {
     if (b2 < 0.01) {
-        double const delta =
-            4.0 / 35 + b2 * (4.0 / 105 + b2 * (4.0 / 231 + b2 * (4.0 / 429 + b2 * (4.0 / 715))));
-        return {4.0 / 5 + b2 * delta, 5 * delta};
+        double delta = std::fma(b2, 4.0 / 715, 4.0 / 429);
+        delta = std::fma(b2, delta, 4.0 / 231);
+        delta = std::fma(b2, delta, 4.0 / 105);
+        delta = std::fma(b2, delta, 4.0 / 35);
+        return {std::fma(b2, delta, 4.0 / 5), 5 * delta};
     }
     double const b = std::sqrt(b2);
     double const parallel = 2 + (sqr(1 - b2) * std::atanh(b) / b - 1) / b2;
@@ -218,8 +220,10 @@ inline Anisotropy emissionAnisotropy(double const b2) {
 // 7 A_3 = |beta| (2 A_4 + 5 A_2). Expand A_4/|beta|^4 near rest.
 inline double quarticAnisotropy(double b2, double a, double cubic) {
     if (b2 < 0.01) {
-        return 8.0 / 21 + b2 * (16.0 / 77 + b2 * (120.0 / 1001 +
-            b2 * (32.0 / 429 + b2 * (120.0 / 2431))));
+        double value = std::fma(b2, 120.0 / 2431, 32.0 / 429);
+        value = std::fma(b2, value, 120.0 / 1001);
+        value = std::fma(b2, value, 16.0 / 77);
+        return std::fma(b2, value, 8.0 / 21);
     }
     return (7 * cubic - 5 * a) / (2 * b2);
 }

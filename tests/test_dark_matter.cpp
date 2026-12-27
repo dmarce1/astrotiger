@@ -6,6 +6,7 @@
 #include <limits>
 #include <numbers>
 #include <numeric>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -381,6 +382,53 @@ TEST(DarkMatter, KineticEnergyScalesBeforeSquaring) {
         std::array const bodies{Particle{{}, {a, -a, 0.}, 2.}};
         EXPECT_EQ(problems::ParticleTotals(bodies, a).kinetic, 2.);
     }
+}
+
+TEST(DarkMatter, CheckpointBlocksPreserveGlobalParticleOrderAndPublishOnlyWhenComplete) {
+    auto const path = (std::filesystem::path(testing::TempDir()) /
+        ("astrotiger_dm_blocks_" + std::to_string(getpid()) + ".h5")).string();
+    dark_matter::Parameters const config{8, 2, 1., 1., {}};
+    dark_matter::Snapshot const state{3, 0.5, config.scale.at(0.5)};
+    std::vector<Particle> const bodies{
+        {{.1, .2, .3}, {}, 1.}, {{.4, .5, .6}, {}, 2.}, {{.7, .8, .9}, {1., 2., 3.}, 3.}};
+    {
+        dark_matter::CheckpointWriter writer(path, config, state, bodies.size());
+        writer.append(std::span(bodies).first(2));
+        writer.append({});
+        writer.append(std::span(bodies).last(1));
+        EXPECT_FALSE(std::filesystem::exists(path));
+        writer.finish();
+        EXPECT_THROW(writer.finish(), std::logic_error);
+    }
+    std::vector<Particle> restored(bodies.size());
+    {
+        dark_matter::CheckpointReader reader(path, config, 1.);
+        ASSERT_EQ(reader.size(), bodies.size());
+        EXPECT_EQ(reader.state().time, state.time);
+        reader.read(1, std::span(restored).last(2));
+        reader.read(0, std::span(restored).first(1));
+        reader.read(reader.size(), {});
+        EXPECT_EQ(restored, bodies);
+        EXPECT_THROW(reader.read(1, restored), std::out_of_range);
+        EXPECT_THROW(reader.read(std::numeric_limits<std::size_t>::max(), {}), std::out_of_range);
+    }
+    {
+        dark_matter::CheckpointWriter writer(path, config, state, bodies.size());
+        writer.append(std::span(bodies).first(1));
+        EXPECT_THROW(writer.finish(), std::logic_error);
+    }
+    EXPECT_FALSE(std::filesystem::exists(path + ".tmp"));
+    {
+        dark_matter::CheckpointWriter writer(path, config, state, bodies.size());
+        writer.append(std::span(bodies).first(2));
+        restored.back().mass = 0;
+        EXPECT_THROW(writer.append(std::span(restored).last(1)), std::invalid_argument);
+        EXPECT_THROW(writer.finish(), std::logic_error);
+    }
+    EXPECT_FALSE(std::filesystem::exists(path + ".tmp"));
+    EXPECT_EQ(dark_matter::readCheckpoint(path, config, 1., restored).cycle, state.cycle);
+    EXPECT_EQ(restored, bodies);
+    std::filesystem::remove(path);
 }
 
 TEST(DarkMatter, PaddedEdgeChunksCannotHideMissingParticleCoordinates) {

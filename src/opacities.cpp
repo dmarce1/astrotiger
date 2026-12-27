@@ -7,20 +7,20 @@
 #include "opacities.hpp"
 #include "stellar_opacities.hpp"
 
-Opacities stellar_opacity::fit(long double const column, long double const rhoCgs,
-    long double const T, double const X, double const Z) {
+stellar_opacity::Fit stellar_opacity::fit(long double const column, long double const rhoCgs,
+    long double const T, double const X) {
     long double const invT = 1 / T;
+    double const hydrogenFactor = 1 + X;
     long double const ffBf =
-        column * 4e25L * (1 + X) * rhoCgs * invT * invT * invT * std::sqrt(invT);
+        column * 4e25L * hydrogenFactor * rhoCgs * invT * invT * invT * std::sqrt(invT);
     // Cancel T^2 before evaluating the scattering suppression.
     long double const f1 = 1 + 2.7e11L * rhoCgs * invT * invT;
     // Narrow only the dimensionless temperature on the usual double path.
     long double const reduced = T / 4.5e8;
     long double const f2 = 1 + (reduced <= std::numeric_limits<double>::max() ?
         std::pow(double(reduced), 0.86) : std::pow(reduced, 0.86));
-    double const scattering = column * (1 + X) * 0.2 / f1 / f2;
-    return {double(30.262 * (Z + 0.0001) * ffBf),
-        double((Z + 0.001) * ffBf + scattering), scattering};
+    double const scattering = column * hydrogenFactor * 0.2 / f1 / f2;
+    return {ffBf, scattering};
 }
 
 Opacities opacities(double const rho, double const e, double const mu, double const gamma,
@@ -30,8 +30,9 @@ Opacities opacities(double const rho, double const e, double const mu, double co
     }
     auto const& units = getUnits();
     long double const column = stellar_opacity::columnDensity(rho, units);
-    return stellar_opacity::fit(column, column / units.code2cm(),
-        stellar_opacity::idealTemperature(rho, e, mu, gamma), X, Z);
+    auto const fit = stellar_opacity::fit(column, column / units.code2cm(),
+        stellar_opacity::idealTemperature(rho, e, mu, gamma), X);
+    return {fit.planck(Z), double((Z + 0.001) * fit.ffBf + fit.scattering), fit.scattering};
 }
 
 Opacities shockOpacities(double const rho) {

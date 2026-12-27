@@ -164,7 +164,8 @@ Point::Point(fo_ccz4::State const &g, Conserved const &u, double gamma) : metric
         primitive.magnetic[i] = u[magnetic + i] * inverseVolume;
     }
     raised = contract(metric.inv, momentum, phi2);
-    lowerMagnetic = contract(metric.g, primitive.magnetic, 1 / phi2);
+    double const inversePhi2 = 1 / phi2;
+    lowerMagnetic = contract(metric.g, primitive.magnetic, inversePhi2);
     primitive.cleaning = u[cleaning] * inverseVolume;
 
     // Normalize before squaring momenta or forming the cubic invariant |S x B|^2.
@@ -187,7 +188,7 @@ Point::Point(fo_ccz4::State const &g, Conserved const &u, double gamma) : metric
         primitive.velocity[i] = (raised[i] / unit + solution.bv * b[i]) * solution.inverseInertia;
         tension[i] = z * z * primitive.magnetic[i] + magneticVelocity_ * primitive.velocity[i];
     }
-    lowerTension = contract(metric.g, tension, 1 / phi2);
+    lowerTension = contract(metric.g, tension, inversePhi2);
 }
 
 // ValenciaDivClean, SpECTRE. Phi is auxiliary and carries no stress energy.
@@ -209,7 +210,8 @@ Conserved Point::flux(fo_ccz4::State const &g, Conserved const &u, int axis) con
     }
     result[axis] += pressure;
     result[mass] = u[mass] * transport;
-    result[tau] = u[tau] * transport + pressure * v - normal * magneticVelocity_;
+    // Match the Valencia work term exactly at zero magnetic field.
+    result[tau] = std::fma(pressure, v, u[tau] * transport) - normal * magneticVelocity_;
     result[cleaning] = normal - shift * u[cleaning];
     return result;
 }

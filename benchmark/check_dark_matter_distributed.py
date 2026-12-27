@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Compare standalone HPX particle evolution and restart against serial KDK.
+
+Pass --launcher with the desired process count and absolute wrapper paths.
+Use --localities 3 to include an idle Poisson owner on the four-cell mesh.
+"""
+
+import argparse
+import csv
+import math
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import tempfile
+
+
+def run(args, directory, mode, count, options, distributed, restart=None, save=False):
+    directory.mkdir()
+    # Keep the FFT layout identical for the two 2LPT starts. The reference
+    # gathers initial slabs in lattice order and evolves them on one locality.
+    command = []
+    if distributed or mode == "2lpt":
+        command = [*shlex.split(args.launcher), str(args.driver),
+                   f"--hpx:localities={args.localities}", "--hpx:ini=hpx.parcel.mpi.enable=1"]
+    else:
+        command = [str(args.driver)]
+    command += ["--hpx:threads=1", "--hpx:use-process-mask", "--run.problem=dark_matter",
+                f"--run.mode={mode}", f"--amr.distributed={str(distributed).lower()}",
+                "--grid.order=2", "--output.interval=1", f"--checkpoint.interval={int(save)}",
+                *options]
+    if restart:
+        # Seven is invalid for fresh wave and 2LPT lattices.
+        command += [f"--checkpoint.restart={restart}", "--initial.particleCount=7"]
+        if mode == "2lpt":
+            command += ["--lpt.sigma8=0", "--lpt.seed=99"]
+    else:
+        command.append(f"--initial.particleCount={count}")
+        if mode == "2lpt":
+            command += ["--lpt.sigma8=0.78", "--lpt.seed=12345678901"]
+    result = subprocess.run(command, cwd=directory, text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, timeout=180)
+    summary = re.search(r"^steps=(\d+) .*", result.stdout, re.MULTILINE)
+    if result.returncode or not summary or int(summary[1]) < 2:
+        raise RuntimeError(f"{directory.name} failed or did not advance twice\n{result.stdout}")
+    if distributed:
+        counts = dict(re.findall(r"\b(\w+)=(\d+)\b", result.stdout))
+        if (int(counts.get("localities", 0)) != args.localities or
+                any(int(counts.get(key, 0)) <= 0 for key in
+                    ("remote_particles", "remote_particle_steps", "remote_poisson_cells",
+                     "poisson_cycles")) or
+                counts.get("distributed_2lpt") != str(int(mode == "2lpt" and not restart))):
+            raise RuntimeError(f"{directory.name} missing distributed work\n{result.stdout}")
+    return int(summary[1]), summary[0]
+
+
+def compare(reference, actual, first, last):
+    for cycle in range(first, last + 1):
+        name = f"dark_matter.{cycle}.csv"
+        if (actual / name).read_bytes() != (reference / name).read_bytes():
+            raise RuntimeError(f"{actual.name} differs from {reference.name} at cycle {cycle}")
+
+
+def check(args, mode, count, *options):
+    with tempfile.TemporaryDirectory(prefix="dark_matter_") as tmp:
+        base, full, resumed = (Path(tmp) / f"{mode}_{name}" for name in ("serial", "full", "restart"))
+        last, diagnostics = run(args, base, mode, count, options, False, save=mode == "wave")
+        if run(args, full, mode, count, options, True, save=mode != "wave") != (last, diagnostics):
+            raise RuntimeError(f"{mode} final diagnostics differ from serial")
+        compare(base, full, 0, last)
+        with (full / "dark_matter.0.csv").open(newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        if len(rows) != count or any(int(p["id"]) != i for i, p in enumerate(rows)):
+            raise RuntimeError(f"{mode} changed particle count or lattice IDs")
+        if any(not math.isfinite(float(v)) for row in rows for v in row.values()):
+            raise RuntimeError(f"{mode} produced nonfinite initial data")
+        if mode == "2lpt" and not any(float(p[key]) for p in rows for key in ("px", "py", "pz")):
+            raise RuntimeError("Expected nonzero 2LPT momenta")
+
+        # Cover both a serial checkpoint read by several sites and a
+        # distributed writer followed by a distributed reader.
+        checkpoint = (base if mode == "wave" else full) / "dark_matter.1.chk.h5"
+        if run(args, resumed, mode, count, options, True, restart=checkpoint) != (last, diagnostics):
+            raise RuntimeError(f"{mode} restart diagnostics differ")
+        compare(full, resumed, 1, last)
+        print(f"{mode} sites={args.localities} particles={count} steps={last} all CSVs identical")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("driver", type=Path)
+    parser.add_argument("--launcher", required=True)
+    parser.add_argument("--localities", type=int, default=2)
+    parser.add_argument("--lpt", action="store_true", help="include the distributed EB and 2LPT solve")
+    args = parser.parse_args()
+    args.driver = args.driver.resolve(strict=True)
+    if args.localities < 2 or not shlex.split(args.launcher):
+        parser.error("supply a launcher and at least two HPX localities")
+    check(args, "sphere", 101, "--grid.cellsPerAxis=8", "--initial.totalMass=1", "--run.finalTime=0.2")
+    check(args, "wave", 512, "--grid.cellsPerAxis=4", "--grid.scale.initial=0.5",
+          "--grid.scale.hubbleConstant=1", "--run.finalTime=0.15")
+    if args.lpt:
+        check(args, "2lpt", 512, "--grid.cellsPerAxis=8", "--run.finalTime=4")
+
+
+if __name__ == "__main__":
+    main()

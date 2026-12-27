@@ -185,8 +185,9 @@ public:
                 double const a = 2.0 * inverseWidth / Space::weights[i];
                 double const b = 2.0 * inverseWidth / Space::weights[i + 1];
                 for (std::size_t k = 0; k < f.size(); ++k) {
-                    rate[p].fluid[k] -= a * (f[k] - fl[k]);
-                    rate[q].fluid[k] -= b * (fr[k] - f[k]);
+                    auto &left = rate[p].fluid[k], &right = rate[q].fluid[k];
+                    left = std::fma(-a, f[k] - fl[k], left);
+                    right = std::fma(-b, fr[k] - f[k], right);
                 }
             }
         }

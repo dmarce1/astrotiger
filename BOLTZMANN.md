@@ -156,13 +156,18 @@ Lagrangian x slabs in global row order. Particle i has stable ID
 `block.firstId + i`. Displacement can move a particle outside its original
 slab. An Eulerian mesh consumer must assign owners from wrapped positions.
 
-The standalone driver calls `generate2LptDistributed` on the console. After
-the transforms it collects only positions and momenta in bounded batches
-(default 262144 particles per site, tunable via `batchParticles` from 1 to
-1048576). The console needs memory for the complete particle array for
-the existing single-locality evolution and checkpoints. Leave
-`--amr.distributed` off for this problem. A restart reads that checkpoint
-directly regardless of the number of localities. With one locality the
+For [distributed standalone evolution](README.md#standalone-dark-matter-on-hpx-localities),
+add `--amr.distributed=true` to the two-locality example above. Each
+worker keeps its own initial block, evolves it and routes cloud-in-cell
+queries to the field owners. The console streams output in lattice order.
+Restart reads the same checkpoint format across locality counts and
+bypasses generation. Keep the original box length and expansion settings.
+
+With local evolution and multiple HPX localities, the driver calls
+`generate2LptDistributed` on the console. After the transforms it collects
+only positions and momenta in bounded batches (default 262144 particles
+per site, tunable via `batchParticles` from 1 to 1048576). The console
+stores the complete particle array in this mode. With one locality the
 driver continues to use the original serial generator.
 
 ## Verification

@@ -22,10 +22,9 @@ static_assert(offsetof(Particle, position) == 0 &&
     offsetof(Particle, mass) == 6 * sizeof(double) && sizeof(Particle) == 7 * sizeof(double));
 
 template <bool writing>
-void transferParticles(H5::H5File &file, std::string const &path, double length,
-    std::conditional_t<writing, std::span<Particle const>, std::vector<Particle> &> particles) {
+H5::DataSet particleDataset(H5::H5File &file, std::string const &path, std::size_t &size) {
     auto const &countType = H5::PredType::NATIVE_HSIZE;
-    hsize_t count = particles.size();
+    hsize_t count = size;
     if constexpr (!writing) {
         auto const attr = file.openAttribute("particle_count");
         if (attr.getSpace().getSimpleExtentType() != H5S_SCALAR || attr.getDataType() != countType) {
@@ -40,15 +39,28 @@ void transferParticles(H5::H5File &file, std::string const &path, double length,
     H5::DataSpace const space(2, shape);
     auto const &type = H5::PredType::NATIVE_DOUBLE;
     if constexpr (writing) {
-        validate(particles, length);
         file.createAttribute("particle_count", countType, H5::DataSpace(H5S_SCALAR))
             .write(countType, &count);
-        auto data = file.createDataSet("particles", type, space);
-        data.write(particles.data(), type);
-        data.close();
+        return file.createDataSet("particles", type, space);
     } else {
         auto data = file.openDataSet("particles");
         checkpoint::requireDataset(data, space, type, "particles", path);
+        size = count;
+        return data;
+    }
+}
+
+template <bool writing>
+void transferParticles(H5::H5File &file, std::string const &path, double length,
+    std::conditional_t<writing, std::span<Particle const>, std::vector<Particle> &> particles) {
+    std::size_t count = particles.size();
+    auto data = particleDataset<writing>(file, path, count);
+    auto const &type = H5::PredType::NATIVE_DOUBLE;
+    if constexpr (writing) {
+        validate(particles, length);
+        data.write(particles.data(), type);
+        data.close();
+    } else {
         particles.resize(count);
         data.read(particles.data(), type);
         data.close();

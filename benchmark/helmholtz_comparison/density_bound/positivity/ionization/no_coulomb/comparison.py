@@ -33,7 +33,7 @@ def load_run(name, folder, initial, profiles):
     assert np.all(energy > 0.5 * (mx**2 + my**2) / rho) and np.all(rho > 0)
     drift = [math.fsum(final[:, k]) / math.fsum(start[:, k]) - 1 for k in (2, 5)]
     assert max(map(abs, drift)) < 1.e-10
-    trace, stats = history(folder, solver, final)
+    trace, stats = history(folder, solver, final, density_only=model == "density")
     # With no rejected visits every reflected partner was checked. Otherwise
     # distinguish short visits before interpreting one-sided intervention counts.
     assert stats["retries"] == 0 and stats["checked"] == (4*len(trace) + 2) * cells
@@ -41,7 +41,7 @@ def load_run(name, folder, initial, profiles):
     summary = dict(case=name, **stats, ambient_energy=start[0, 5], core=profile[0],
                    ring=profile[9], peak_annular=profile.max(), peak_inner=profile.argmax()/width,
                    peak_cell=rho.max(), mass_drift=drift[0], energy_drift=drift[1])
-    if model == "off":
+    if model in ("off", "guard", "density"):
         assert stats["temperature"] > 0
     else:
         # Exact comparisons cover all counts, all visits reduced to step history
