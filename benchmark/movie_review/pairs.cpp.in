@@ -1,0 +1,95 @@
+// Record the initialized production grid and the accepted solution after
+// each requested time interval. The solve uses its normal internal CFL bound.
+if (!(rank == 4 && order == 2 && options.pairs && full && grids.size() == 6))
+    throw std::logic_error("Expected six-group M4 pairs with order 2");
+steps = run.outputEvery;
+double const dt = run.finalTime / steps;
+if (!(dt > 0 && dt <= ratio * cfl * spacing / (2 * order - 1)))
+    throw std::invalid_argument("Requested sample interval exceeds the production CFL");
+
+bool const seeded = options.pairFraction > 0;
+std::ofstream fieldsOut, budget;
+fieldsOut.exceptions(std::ios::badbit | std::ios::failbit);
+budget.exceptions(std::ios::badbit | std::ios::failbit);
+fieldsOut.open(seeded ? "pairs_seeded.csv" : "pairs_empty.csv");
+budget.open("pairs_budget.csv", seeded ? std::ios::app : std::ios::trunc);
+fieldsOut << "step,time,x,z,E0,E1,E2,E3,E4,E5\n" << std::setprecision(17);
+if (!seeded)
+    budget << "seed,step,time,z_mean,photons,count_drift,energy_drift,momentum_drift\n";
+budget << std::setprecision(17);
+std::printf("initial_mean_E=%.17g initial_gas_density=%.17g\n", background, rho);
+
+// Same representative frequencies and count invariant as check_pairs in
+// benchmark/multigroup.py. The first frame supplies the actual reference.
+constexpr std::array frequency{.25, .75, 1.5, 3., 6., 10.};
+long double count0 = 0;
+for (int s = 0; s <= steps; ++s) {
+    if (s > 0)
+        exchange.advance(grids, dt, rho, mu, gamma, ratio, spacing);
+    double const time = run.finalTime * s / steps;
+    long double abundance = 0, photons = 0, energySum = 0, momentumSum = 0;
+    for (int i = 0; i < n; ++i) {
+        double const z = exchange.pairFraction(i);
+        if (!(z >= 0 && std::isfinite(z)))
+            throw std::runtime_error("Invalid positron fraction");
+        fieldsOut << s << ',' << time << ',' << (i + .5) * spacing << ',' << z;
+        abundance += z;
+        energySum += exchange.gas[3][0][i];
+        momentumSum += exchange.gas[0][0][i];
+        for (std::size_t g = 0; g < grids.size(); ++g) {
+            auto const &u = grids[g].state();
+            double const eg = u[0][0][i], fg = u[1][0][i];
+            if (!(std::isfinite(eg) && eg >= std::abs(fg)))
+                throw std::runtime_error("Invalid photon band");
+            fieldsOut << ',' << eg / background;
+            photons += eg / frequency[g];
+            energySum += ratio * eg;
+            momentumSum += ratio * fg / c.c;
+        }
+        fieldsOut << '\n';
+    }
+    abundance /= n;
+    photons *= ratio / ((gamma - 1) * specificEnergy * rho * n);
+    if (s == 0)
+        count0 = photons + options.pairFraction;
+    long double const countError = std::abs(photons + abundance - count0);
+    double const energy0 = initialGas[3] + ratio * background;
+    long double const energyError = std::abs(energySum / n - energy0) / energy0;
+    long double const momentumError = std::abs(momentumSum / n - initialGas[0]) /
+        std::max(std::abs(initialGas[0]), ratio * background / c.c);
+    budget << options.pairFraction << ',' << s << ',' << time << ',' << abundance << ','
+           << photons << ',' << countError << ',' << energyError << ',' << momentumError << '\n';
+    if (!(countError <= 2.e-13 && energyError <= 1.e-10 && momentumError <= 1.e-10))
+        throw std::runtime_error("Photon, pair or four-momentum budget failed");
+    if (s == steps && !(seeded ? abundance < options.pairFraction : abundance > 0))
+        throw std::runtime_error("Unexpected final pair evolution");
+}
+fieldsOut.close();
+budget.close();
+
+// MOVIE_MAIN
+}    // namespace problems
+
+int main(int argc, char **argv) {
+    if (argc != 2)
+        throw std::invalid_argument("usage: pairs number_of_intervals");
+    int const intervals = std::stoi(argv[1]);
+    if (intervals < 1 || intervals > 10000)
+        throw std::invalid_argument("Expected 1 to 10000 intervals");
+    auto &options = globalOptions.radiation;
+    options.groupEdges = "0.5,1,2,4,8";
+    options.absorption = "0";
+    options.scattering = "30";
+    options.gasTemperature = 5.e9;
+    options.gasBeta = .6;
+    options.pairs = true;
+    options.compton = radiation::Compton::full;
+    options.clightRsla = 2;
+    std::string const restart;
+    problems::Run const run{"radiation_m4", .0005, problems::kExchange.width, 2,
+        false, intervals, restart, 0};
+    for (double seed : {0., .02}) {
+        options.pairFraction = seed;
+        problems::movingMaterial<2, M4State>(run);
+    }
+}

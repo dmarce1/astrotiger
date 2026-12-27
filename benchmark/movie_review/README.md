@@ -117,3 +117,5 @@ MP4, and refreshes the HTML atomically. It reuses completed series
 marked with `.done` in the same work directory. Use a fresh directory
 after changing the executable or run settings. A failed simulation leaves
 its log for inspection and does not replace the existing movie.
+
+See [Seven additional films](PREMIERES.md) for the new simulations, selection imports and playback diagnostics.
