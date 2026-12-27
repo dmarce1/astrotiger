@@ -14,6 +14,11 @@
 
 namespace bfp {
 
+namespace detail {
+struct integer_math;
+struct hybrid_math {};
+} // namespace detail
+
 template <class T>
 inline constexpr bool real = std::is_same_v<T, float> || std::is_same_v<T, double>;
 
@@ -23,6 +28,14 @@ using scalar = std::enable_if_t<real<T> || std::is_integral_v<T>, int>;
 // A lane represents mantissa[i] * 2^exponent. No cached scale or headroom.
 template <std::size_t N = 32, class Backend = void>
 struct block {
+private:
+    // The void policy uses binary64 intermediates. No runtime tag or conversion.
+    static constexpr bool hybrid = std::is_same_v<Backend, detail::hybrid_math>;
+    using block_math = std::conditional_t<hybrid, detail::integer_math, Backend>;
+    using scale_math = std::conditional_t<hybrid, void, Backend>;
+    friend block_math;
+
+public:
     static_assert(N > 0, "a block needs at least one mantissa");
     static constexpr std::size_t width = N;
     std::array<std::int32_t, N> mantissa;
@@ -77,14 +90,14 @@ struct block {
 
     template <class S, scalar<S> = 0>
     block operator*(S x) const {
-        if constexpr (std::is_void_v<Backend>) return scale<false>(static_cast<double>(x));
-        else return Backend::template scale<false>(*this, x);
+        if constexpr (std::is_void_v<scale_math>) return scale<false>(static_cast<double>(x));
+        else return scale_math::template scale<false>(*this, x);
     }
 
     template <class S, scalar<S> = 0>
     block operator/(S x) const {
-        if constexpr (std::is_void_v<Backend>) return scale<true>(static_cast<double>(x));
-        else return Backend::template scale<true>(*this, x);
+        if constexpr (std::is_void_v<scale_math>) return scale<true>(static_cast<double>(x));
+        else return scale_math::template scale<true>(*this, x);
     }
 
     template <class S, scalar<S> = 0>
@@ -107,7 +120,6 @@ struct block {
     block &operator/=(block const &b) { return *this = *this / b; }
 
 private:
-    friend Backend;
     struct uninitialized {};
     explicit block(uninitialized) noexcept {}
 
@@ -173,8 +185,8 @@ private:
 
     template <bool Subtract>
     block combine(block const &b) const {
-        if constexpr (!std::is_void_v<Backend>) {
-            return Backend::template combine<Subtract>(*this, b);
+        if constexpr (!std::is_void_v<block_math>) {
+            return block_math::template combine<Subtract>(*this, b);
         }
         // The canonical zero must not dictate the scale of a tiny nonzero block.
         int const ea = exponent;
@@ -198,8 +210,9 @@ private:
 
     template <bool Divide>
     block product(block const &b) const {
-        if constexpr (!std::is_void_v<Backend>) {
-            return Backend::template product<Divide>(*this, b);
+        using math = std::conditional_t<Divide, scale_math, block_math>;
+        if constexpr (!std::is_void_v<math>) {
+            return math::template product<Divide>(*this, b);
         }
         std::array<double, N> tmp;
         if constexpr (Divide) {
@@ -226,6 +239,9 @@ private:
 #if defined(__SIZEOF_INT128__) && !defined(__CUDACC__)
 template <std::size_t N = 32>
 using integer_block = block<N, detail::integer_math>;
+
+template <std::size_t N = 32>
+using hybrid_block = block<N, detail::hybrid_math>;
 #endif
 
 } // namespace bfp

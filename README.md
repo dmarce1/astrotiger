@@ -32,20 +32,30 @@ elementwise `+`, `-`, `*`, `/` and compound assignments. Multiplication accepts
 a scalar on either side. Division accepts a scalar denominator. Scalars may be
 float, double or integral. Arithmetic normalizes each result separately.
 
-## Integer SIMD arithmetic on the CPU
+## CPU arithmetic policies
 
-Use `bfp::integer_block<N>` in place of `bfp::block<N>` to select integer
-arithmetic with the same storage and operators. This optional CPU policy
-requires a compiler supporting unsigned 128-bit integers. It uses AVX-512F
-and VL for wide kernels and AVX-512CD for vector division. Other CPUs use
-integer loops. Conversion to and from floating-point arrays stays unchanged.
+| Type | Block `+`, `-`, `*` | Block `/` and scalar `*`, `/` |
+| --- | --- | --- |
+| `bfp::block<N>` (default) | Binary64 | Binary64 |
+| `bfp::integer_block<N>` | Integer | Integer |
+| `bfp::hybrid_block<N>` | Integer | Binary64 |
+
+Use `bfp::hybrid_block<N>` for the split measured in the
+[five-way MrCharlie comparison](docs/hybrid.md). Operators select kernels
+at compile time and keep the same mantissas and exponent in memory. A block
+multiplier and a scalar of the same value can give different results near a
+rounding boundary. Use the integer policy when exact rounding matters for
+every arithmetic operation on represented inputs.
+
+Both optional CPU policies require compiler support for unsigned 128-bit
+integers. Their integer kernels use AVX-512F and VL where available, with
+AVX-512CD for integer block division. Other CPUs use integer loops.
+Conversion to and from floating-point arrays stays unchanged.
 Recompile consumers after upgrading because the block template now has a
 defaulted backend parameter.
 
-The [MrCharlie experiment](docs/integer.md) compares both BFP policies with
-flat float and double arrays. The default remains `bfp::block<N>`. Choose
-the integer policy for exact rounding of operations on represented inputs,
-or benchmark it for workloads dominated by block addition and multiplication.
+The [earlier integer experiment](docs/integer.md) explains the arithmetic
+and the cost of normalization and exact division.
 
 ## Numerical behavior
 
@@ -84,6 +94,8 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBFP_NATIVE=ON
 cmake --build build
 ctest --test-dir build --output-on-failure
 ./build/bfp_bench
+# Five-way comparison on hosts with unsigned 128-bit integer support
+./build/bfp_integer_bench
 ```
 
 Use `-DBFP_SCALAR=ON` to disable explicit SIMD and GCC/Clang vectorization.
