@@ -101,8 +101,8 @@ void runGravity(Options const& options) {
         csv.close();
     }
     std::printf("problem=gravity mode=%s width=%d order=%d ", mode.c_str(), n, config.order);
-    if (config.method == gravity::Method::fmm) {
-        std::printf("solver=fmm dimensions=%d ", config.dimensions);
+    if (config.method != gravity::Method::multigrid) {
+        std::printf("solver=%s dimensions=%d ", gravity::methodName(config.method), config.dimensions);
     } else {
         std::printf("screening_cycles=%d screening_residual=%.8g cycles=%d residual=%.8g ",
             result.screening.cycles, result.screening.relativeResidual, result.final.cycles,

@@ -11,6 +11,8 @@ the CMake search path.
 The manufactured solution study and James gravity boundaries use FFTW3
 via pkg-config. James is enabled by default when FFTW3 is found. Configure
 with `-DOCTOII_BUILD_MMS=OFF -DOCTOII_JAMES=OFF` to omit both.
+The gravity library includes the local FFT solver whenever the FFTW3
+target is available, including builds using the FFTW shipped with hpxfft.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -446,9 +448,10 @@ constructs a binary with a common envelope and writes `scf_binary.csv`.
 
 `--run.problem=gravity` defaults to 3D multigrid on a uniform cube with
 isolated multipole boundaries and a second-order stencil. Select the fast
-multipole method (FMM) with `--gravity.solver=fmm`. Both solvers accept
+multipole method with `--gravity.solver=fmm` or Fourier gravity with
+`--gravity.solver=fft`. All three solvers accept
 `--run.mode=multipole`, `james` or `periodic` and `--grid.order=2` or `4`.
-For a square mesh add `--gravity.dimensions=2` to an FMM run.
+For a square mesh add `--gravity.dimensions=2` to an FMM or FFT run.
 
 ```sh
 ./build/octoII --run.problem=gravity --run.mode=multipole --gravity.multipoleDegree=8 --grid.order=4 --grid.cellsPerAxis=64
@@ -456,6 +459,8 @@ For a square mesh add `--gravity.dimensions=2` to an FMM run.
 ./build/octoII --run.problem=gravity --run.mode=periodic --grid.order=2 --grid.cellsPerAxis=64
 ./build/octoII --run.problem=gravity --gravity.solver=fmm --run.mode=periodic --grid.order=4
 ./build/octoII --run.problem=gravity --gravity.solver=fmm --gravity.dimensions=2 --run.mode=james
+./build/octoII --run.problem=gravity --gravity.solver=fft --run.mode=periodic --grid.order=6 --grid.cellsPerAxis=64
+./build/octoII --run.problem=gravity --gravity.solver=fft --gravity.dimensions=2 --run.mode=multipole --grid.order=4
 ```
 
 The driver uses `--grid.boxLength` for box length and `--initial.totalMass` for the mass
@@ -466,6 +471,24 @@ cosine wave on a uniform background. Both print whole-domain relative L2
 errors in potential and acceleration. Multigrid also prints its residuals.
 `--output.enabled=false` skips the cell-centered `gravity_<mode>.csv` with
 columns `x,y,z,rho,phi,gx,gy,gz` (omit `z,gz` in 2D).
+
+#### Fourier gravity
+
+Select `gravity::Method::fft` in the [solver API](include/gravity.hpp).
+The [CPU FFT solver](src/gravity_fft.cpp) inverts the continuum Laplacian
+on periodic meshes, removing the density mean and setting the potential
+zero mode to zero. Both isolated labels use a zero-padded convolution
+with the free-space Green's function. This keeps the net mass and the
+2D reference potential at one box length. The solver caches its FFTW
+plans and isolated kernel, so reuse the solver for repeated solves.
+
+`grid.order` selects the centered gradient. FFT also accepts order 6
+with at least eight cells per axis. Use 2D for the static driver or the
+scalar API. The 3D option works on a single locality, including local
+AMR and dark matter. Restart with the same solver. Distributed gravity,
+fixed V-cycles and Hermite derivatives still require multigrid.
+See [the method and MrCharlie comparison](benchmark/gravity_compare/fft/README.md)
+for accuracy, memory use and the separate cost of kernel setup.
 
 #### Fast multipole gravity
 
@@ -1424,8 +1447,9 @@ for fluxes, the CFL bound, diagnostic definitions and reference runs.
 ### Radiation profiles
 
 For [implicit gray or multigroup flux-limited diffusion](FLD.md) on a
-uniform 3D cube, run `./build/octoII --run.problem=radiation_fld`.
-Use `--radiation.groupEdges=2,5` for three bands.
+periodic 3D cube, run `./build/octoII --run.problem=radiation_fld`.
+Use `--radiation.groupEdges=2,5` for three bands. Add `--amr.levels=1`
+to refine and `--amr.distributed=true` on multiple HPX localities.
 
 For the [OctoTiger benchmarks](benchmark/radiation_campaign.md), append
 `_m1`, `_m2` or `_m3` to the problem name, for example
@@ -2647,7 +2671,8 @@ Both sides use the same flux integral to conserve the interface update.
 
 Refined hydro, self-gravity, MHD, radiation transport and coupled gas–M1
 default to $r$ fine steps per parent step. [MCFLD](MCFLD.md#time-subcycling)
-uses two. Use `--amr.subcycle=false` for a
+uses two. Implicit [FLD](FLD.md) always advances all leaves together.
+Use `--amr.subcycle=false` for a
 common CFL step. Unrefined runs keep their synchronized stepping. MCFLD
 counts from the root level. Other solvers count only occupied levels.
 For example, at 2:1 levels 0, 1 and 2 take 1, 2 and 4 steps per cycle. If just

@@ -20,8 +20,13 @@
 
 namespace problems {
 
+void runFldAmr(Run const &run);
+
 void runFld(Run const &run) {
     auto const &options = getOptions();
+    if (options.amr.distributed || options.amr.levels > 0 || options.amr.layout == "octree") {
+        return runFldAmr(run);
+    }
     double const length = options.grid.boxLength;
     double const ratio = options.radiation.clightRsla;
     fld::Solver solver(run.width, length);
