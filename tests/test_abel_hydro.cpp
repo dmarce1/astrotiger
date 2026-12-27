@@ -27,25 +27,34 @@ constexpr double dt = 1. / 8192;
 constexpr double rho = 0.5;
 constexpr double thermal = 0.75;
 
-void configure(double flux) {
+void configure(double flux, bool modern = false) {
     globalOptions = {};
     auto& o = globalOptions;
     o.hydro.densityUnit = 1.e-24;
     o.hydro.velocityUnit = 1.e6;
-    o.hydro.composition = chemistry::Composition::parse("H,H+,H-,H2,H2+,He,He+,He++");
-    o.hydro.species = 8;
     o.abel.hydro = true;
-    o.abel.network.emplace(o.hydro.composition);
+    o.abel.modern = modern;
+    if (modern) {
+        // Interleave the deuterium fields to exercise the transport mapping.
+        o.hydro.composition = chemistry::Composition::parse("H,H+,H-,HD,H2+,He,He+,He++,D+,H2,D");
+        o.abel.modernNetwork.emplace(o.hydro.composition);
+        constexpr double d = 0x1p-15, dp = 0x1p-16, hd = 0x1p-20, h2 = 0x1p-10;
+        o.abel.initial = {0.625 - d - dp - hd - h2, 0.125, 0., hd, 0., 0.25, 0., 0., dp, h2, d};
+    } else {
+        o.hydro.composition = chemistry::Composition::parse("H,H+,H-,H2,H2+,He,He+,He++");
+        o.abel.network.emplace(o.hydro.composition);
+        o.abel.initial = {0.625, 0.125, 0., 0., 0., 0.25, 0., 0.};
+    }
+    o.hydro.species = o.hydro.composition.size();
     o.abel.timeUnit = 1.e11;
     o.abel.maxEnergyFraction = 0.1;
     o.abel.tolerance = 1.e-4;
-    o.abel.initial = {0.625, 0.125, 0., 0., 0., 0.25, 0., 0.};
     std::array const bins{abel::PhotonBin{20., flux}};
     o.abel.field = abel::environment(bins, 0., 3.);
 }
 
 void initializeMixture(auto& grid) {
-    grid.initializeSpecies(8, [](auto const&, auto fractions) {
+    grid.initializeSpecies(getOptions().hydro.species, [](auto const&, auto fractions) {
         std::ranges::copy(getOptions().abel.initial, fractions.begin());
     });
 }
@@ -56,10 +65,12 @@ std::string checkpointPath(std::string const& name) {
         .string();
 }
 
-void checkOptions() {
-    configure(1.e8);
+void checkOptions(bool modern) {
+    configure(1.e8, modern);
     globalOptions.abel.timeUnit = 3.e10;
     globalOptions.abel.field.redshift = 15.;
+    if (modern)
+        globalOptions.abel.field.shieldingLength = 1.e18;
     std::vector<char> buffer;
     {
         hpx::serialization::output_archive out(buffer);
@@ -70,18 +81,60 @@ void checkOptions() {
     in >> received;
     auto const& a = received.abel;
     ASSERT_TRUE(a.hydro);
-    ASSERT_TRUE(a.network);
+    ASSERT_EQ(a.modern, modern);
+    ASSERT_EQ(a.modernNetwork.has_value(), modern);
+    ASSERT_EQ(a.network.has_value(), !modern);
     auto const& original = getOptions().abel;
     EXPECT_EQ(a.timeUnit, original.timeUnit);
     EXPECT_EQ(a.field.redshift, original.field.redshift);
+    EXPECT_EQ(a.field.shieldingLength, original.field.shieldingLength);
     EXPECT_EQ(a.field.photo, original.field.photo);
     EXPECT_EQ(a.field.heating, original.field.heating);
     EXPECT_EQ(a.initial, original.initial);
-    EXPECT_EQ(a.network->densities(a.initial, 0), original.network->densities(original.initial, 0));
+    if (modern) {
+        EXPECT_EQ(a.modernNetwork->densities(a.initial, 0),
+            original.modernNetwork->densities(original.initial, 0));
+    } else {
+        EXPECT_EQ(
+            a.network->densities(a.initial, 0), original.network->densities(original.initial, 0));
+    }
 }
 
-void checkUniform() {
-    configure(1.e8);
+void checkDeuterium(Grid const& grid) {
+    auto const& o = getOptions();
+    auto const& network = *o.abel.modernNetwork;
+    auto before = o.abel.initial;
+    auto after = before;
+    for (std::size_t s = 0; s < before.size(); ++s) {
+        before[s] *= rho * o.hydro.densityUnit;
+        after[s] = grid.species()[8 * s] * o.hydro.densityUnit;
+    }
+    auto const initial = network.densities(before, 0);
+    auto const evolved = network.densities(after, 0);
+    auto const nuclei = [](auto const& n) {
+        return std::array{n[abel::H] + n[abel::Hp] + n[abel::Hm] +
+                2. * (n[abel::H2] + n[abel::H2p]) + n[abel::modern::HD],
+            n[abel::He] + n[abel::Hep] + n[abel::Hepp],
+            n[abel::modern::D] + n[abel::modern::Dp] + n[abel::modern::HD]};
+    };
+    auto const oldTotals = nuclei(initial);
+    auto const newTotals = nuclei(evolved);
+    for (std::size_t k = 0; k < oldTotals.size(); ++k)
+        EXPECT_NEAR(newTotals[k], oldTotals[k], 1.e-10 * oldTotals[k]);
+    EXPECT_GT(initial[abel::modern::Dp], 0.);
+    EXPECT_GT(initial[abel::modern::HD], 0.);
+    EXPECT_GT(std::abs(evolved[abel::modern::Dp] - initial[abel::modern::Dp]),
+        1.e-10 * initial[abel::modern::Dp]);
+    EXPECT_GT(std::abs(evolved[abel::modern::HD] - initial[abel::modern::HD]),
+        1.e-10 * initial[abel::modern::HD]);
+    EXPECT_NEAR(evolved[abel::electron],
+        evolved[abel::Hp] - evolved[abel::Hm] + evolved[abel::H2p] + evolved[abel::Hep] +
+            2. * evolved[abel::Hepp] + evolved[abel::modern::Dp],
+        1.e-14);
+}
+
+void checkUniform(bool modern) {
+    configure(1.e8, modern);
     State const moving{{0.25, rho, thermal + 0.0625, State::entropyTracer(thermal)}};
     Grid grid;
     grid.initialize([&](auto const&) { return moving; });
@@ -114,16 +167,28 @@ void checkUniform() {
         EXPECT_NEAR(sum, rho, 2.e-14);
     }
 
-    auto const path = checkpointPath("uniform");
+    if (modern)
+        checkDeuterium(grid);
+
+    int const fields = getOptions().hydro.species;
+    auto const path = checkpointPath(modern ? "modern_uniform" : "uniform");
     grid.writeCheckpoint(path, 1, dt);
     Grid resumed;
     a.hydro = false;
-    EXPECT_THROW(resumed.readCheckpoint(path, 2 * dt, 8), std::runtime_error);
+    EXPECT_THROW(resumed.readCheckpoint(path, 2 * dt, fields), std::runtime_error);
     a.hydro = true;
+    a.modern = !modern;
+    EXPECT_THROW(resumed.readCheckpoint(path, 2 * dt, fields), std::runtime_error);
+    a.modern = modern;
+    if (modern) {
+        a.field.shieldingLength = 1.e18;
+        EXPECT_THROW(resumed.readCheckpoint(path, 2 * dt, fields), std::runtime_error);
+        a.field.shieldingLength = 0.;
+    }
     a.timeUnit *= 2.;
-    EXPECT_THROW(resumed.readCheckpoint(path, 2 * dt, 8), std::runtime_error);
+    EXPECT_THROW(resumed.readCheckpoint(path, 2 * dt, fields), std::runtime_error);
     a.timeUnit *= 0.5;
-    auto const saved = resumed.readCheckpoint(path, 2 * dt, 8);
+    auto const saved = resumed.readCheckpoint(path, 2 * dt, fields);
     std::filesystem::remove(path);
     ASSERT_EQ(saved.time, dt);
     EXPECT_EQ(resumed.advanceHydro(dt, 2 * dt), grid.advanceHydro(dt, 2 * dt));
@@ -173,8 +238,8 @@ void checkFeedbackAndRetry() {
     EXPECT_DOUBLE_EQ(retry.lastSourceHeat(), clean.lastSourceHeat());
 }
 
-void checkAmrCooling() {
-    configure(0.);
+void checkAmrCooling(bool modern) {
+    configure(0., modern);
     Mesh mesh(4, 1);
     mesh.reset({{0, {{0, 0}, {2, 4}}}, {1, {{4, 0}, {8, 8}}}});
     mesh.initialize([](auto const&) {
@@ -198,7 +263,7 @@ void checkAmrCooling() {
                 EXPECT_NEAR(mesh.species(p)[s * cells + i], mesh.species(0)[s * 8], 1.e-11);
         }
     }
-    auto const path = checkpointPath("amr");
+    auto const path = checkpointPath(modern ? "modern_amr" : "amr");
     amr::writeCheckpoint(mesh, path, 1, dt);
     Mesh resumed(4, 1);
     amr::readCheckpoint(resumed, path, 2 * dt, std::nullopt, mesh.speciesCount());
@@ -226,10 +291,13 @@ TEST(AbelHydro, SplitSourcesFeedbackRetryAndRestart) {
     params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=1048576"};
     EXPECT_EQ(hpx::init(
                   [](int, char**) {
-                      checkOptions();
-                      checkUniform();
+                      for (bool modern : {false, true}) {
+                          SCOPED_TRACE(modern ? "modern 12-species" : "Abel 9-species");
+                          checkOptions(modern);
+                          checkUniform(modern);
+                          checkAmrCooling(modern);
+                      }
                       checkFeedbackAndRetry();
-                      checkAmrCooling();
                       globalOptions = {};
                       return hpx::local::finalize();
                   },

@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 
@@ -13,7 +14,7 @@
 namespace radiation {
 namespace {
     using namespace gray;
-    using Slab = std::array<double, 4>;
+    using Slab = AxialM3;
 
     bool axial(M3 const& u, double roundoff) {
         // Successive modal transforms round the two transverse traces
@@ -81,8 +82,23 @@ namespace {
         if (!(p < b * b)) {
             return Support::unresolved;
         }
+        // The vertical gap between a chord and x^2 never exceeds a
+        // quarter of the squared node spacing. A weighted variance above
+        // that bound certifies the chord without locating its endpoints.
+        constexpr double gap = [] {
+            long double h = 0;
+            for (int i = 1; i < n; ++i) {
+                h = std::max(h, Rule::nodes[i] - Rule::nodes[i - 1]);
+            }
+            return .25 * h * h;
+        }();
+        constexpr double guard = 4096 * std::numeric_limits<double>::epsilon();
         for (int s : {1, -1}) {
             double const mass = b + s * f, first = b * f + s * p, second = b * p + s * q;
+            if (std::abs(first) + guard < b * mass &&
+                mass * (second - gap * mass) > first * first + guard) {
+                continue;
+            }
             auto const end = Rule::nodes.end();
             auto const hi = std::upper_bound(Rule::nodes.begin(), end, first / mass);
             if (hi == end || hi == Rule::nodes.begin() ||
@@ -194,6 +210,14 @@ namespace {
         return fitSlab(f, p, q, a, mass);
     }
 
+    bool validAxial(AxialM3 const& u) {
+        // Reject unbounded ratios before division, leaving the precise
+        // roundoff and angular support checks to support().
+        double const e = u[0];
+        return e > 0 && std::isfinite(e) && .5 * std::abs(u[1]) <= e &&
+            .5 * std::abs(u[2]) <= e && .5 * std::abs(u[3]) <= e;
+    }
+
     // Rotate (x',y',z')=(y,z,x) to keep the same polar grid if transverse
     // structure requires the full entropy solve.
     M3 toPolarX(M3 const& u) {
@@ -204,6 +228,34 @@ namespace {
 
 }    // namespace
 
+bool axialM3Realizable(AxialM3 const& u, M3Check check, double roundoff) {
+    if (u[0] == 0) {
+        return check != M3Check::interior && u == AxialM3{};
+    }
+    if (!validAxial(u)) {
+        return false;
+    }
+    double fourth;
+    auto const kind = support(u[1] / u[0], u[2] / u[0], u[3] / u[0], fourth, roundoff);
+    // Halving the step after weak scattering of an exact ray drives
+    // the mean even farther outside the grid. Report it immediately.
+    if (kind == Support::unresolved && check == M3Check::mean) {
+        throw std::domain_error(
+            "M3 cell average outside the polar grid, increase ASTROTIGER_M3_LATITUDES");
+    }
+    return kind == Support::interior || (check != M3Check::interior && kind == Support::boundary);
+}
+
+double closeAxialM3(AxialM3 const& u, double roundoff) {
+    if (u == AxialM3{}) {
+        return 0;
+    }
+    if (!validAxial(u)) {
+        throw std::domain_error("Invalid M3 slab moments");
+    }
+    return u[0] * slabFourth(u[1] / u[0], u[2] / u[0], u[3] / u[0], roundoff);
+}
+
 bool m3Realizable(M3 const& u, bool slab, M3Check check, double roundoff) {
     bool const interior = check == M3Check::interior;
     if (u[0] == 0) {
@@ -213,15 +265,7 @@ bool m3Realizable(M3 const& u, bool slab, M3Check check, double roundoff) {
         return false;
     }
     if (slab && axial(u, roundoff)) {
-        double fourth;
-        auto const kind = support(u[1] / u[0], u[4] / u[0], u[9] / u[0], fourth, roundoff);
-        // Halving the step after weak scattering of an exact ray drives
-        // the mean even farther outside the grid. Report it immediately.
-        if (kind == Support::unresolved && check == M3Check::mean) {
-            throw std::domain_error(
-                "M3 cell average outside the polar grid, increase ASTROTIGER_M3_LATITUDES");
-        }
-        return kind == Support::interior || (!interior && kind == Support::boundary);
+        return axialM3Realizable({u[0], u[1], u[4], u[9]}, check, roundoff);
     }
     M3 normalized;
     for (int j = 0; j < 16; ++j) {

@@ -12,8 +12,17 @@ struct Result;
 
 class PeriodicPoisson {
 public:
-    PeriodicPoisson(int width, double length, double constant, int symmetricCycles = 0);
+    PeriodicPoisson(int width, double length, double constant, int symmetricCycles = 0,
+        bool gpu = false);
     ~PeriodicPoisson();
+    bool device() const;
+    double spacing() const;
+
+    // Physical potential after solve: low x ghost, owned planes, high
+    // x ghost. Empty owners have no ghosts. The device pointer is null
+    // when not running the CUDA solver or when there are no owned planes.
+    std::span<double const> potentialSlab() const;
+    double const *deviceSlab() const;
 
     // Consecutive global x planes, with k contiguous. Empty ranks still
     // participate in solve(). The source is consumed in place.

@@ -22,7 +22,8 @@ find_library(SILO_LIBRARY NAMES siloh5 silo REQUIRED)
 find_path(MATHLIB_INCLUDE_DIR mathlib/physics/periodic_table.hpp
   HINTS "${PROJECT_SOURCE_DIR}/../mathlib/include"
   PATHS "${PROJECT_SOURCE_DIR}/include/third_party" REQUIRED)
-add_library(chemistry STATIC src/chemistry.cpp src/abel.cpp)
+add_library(chemistry STATIC src/chemistry.cpp src/abel.cpp src/abel_rates.cpp
+  src/abel_cooling.cpp src/abel_modern.cpp)
 target_include_directories(chemistry PUBLIC ${PROJECT_SOURCE_DIR}/include PRIVATE ${MATHLIB_INCLUDE_DIR})
 target_compile_options(chemistry PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -114,6 +115,8 @@ set(astrotiger_src
   src/volume_radiation.cpp
   src/periodic_radiation.cpp
   src/amr_radiation_launch.cpp
+  src/amr_radiation_hydro.cpp
+  src/amr_radiation_hydro_run.cpp
   src/marshak.cpp
   src/m2_closure.cpp
   src/m3_closure.cpp
@@ -149,6 +152,7 @@ set(astrotiger_header
    include/box.hpp
    include/checkpoint.hpp
    include/abel.hpp
+   include/abel_modern.hpp
    include/abel_dg.hpp
    include/chemistry.hpp
    include/stellar_composition.hpp
@@ -592,6 +596,14 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.LinearGr_${mode} PROPERTIES
       PASS_REGULAR_EXPRESSION "linear_gr steps=[1-9]")
   endforeach()
+  option(ASTROTIGER_GRACKLE_TESTS "Compare primordial chemistry with installed Grackle" OFF)
+  if(ASTROTIGER_GRACKLE_TESTS)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(Grackle REQUIRED IMPORTED_TARGET grackle>=3.4)
+    add_executable(abel_grackle_tests tests/test_abel_grackle.cpp)
+    target_link_libraries(abel_grackle_tests PRIVATE chemistry PkgConfig::Grackle)
+    add_test(NAME Abel.Grackle COMMAND abel_grackle_tests)
+  endif()
   add_executable(abel_hydro_tests tests/test_abel_hydro.cpp)
   target_link_libraries(abel_hydro_tests PRIVATE amr_hydro GTest::gtest_main
     ${ASTROTIGER_STACKTRACE_LIBRARY})
@@ -601,11 +613,16 @@ if(BUILD_TESTING)
     --abel.hydro=true --abel.spectrum=20:1e8 --run.finalTime=1e-5)
   problem_test(AbelCooling --run.problem=sod --amr.layout=octree --grid.cellsPerAxis=4
     --hydro.integrator=ader --abel.hydro=true "--abel.initial={{0.625,H},{0.125,H+},{0.25,He}}"
-    --hydro.composition=He,He+,He++,H,H+,H-,H2,H2+ --run.finalTime=1e-5)
+    --abel.model=abel97 --hydro.composition=He,He+,He++,H,H+,H-,H2,H2+ --run.finalTime=1e-5)
   set_tests_properties(Problems.AbelHeating PROPERTIES PASS_REGULAR_EXPRESSION "abel_heat=([1-9]|0[.]0*[1-9])")
   set_tests_properties(Problems.AbelCooling PROPERTIES PASS_REGULAR_EXPRESSION "abel_heat=-([1-9]|0[.]0*[1-9])")
   set_tests_properties(Problems.AbelHeating Problems.AbelCooling PROPERTIES
     FAIL_REGULAR_EXPRESSION "conservation failed|[Ee]xception|[Ee]rror:")
+  problem_test(AbelBadModel --abel.hydro=true --abel.model=invalid)
+  problem_test(AbelBadFields --abel.hydro=true --hydro.species=8)
+  problem_test(AbelBadShield --abel.hydro=true --abel.model=abel97 --abel.shieldingLength=1)
+  set_tests_properties(Problems.AbelBadModel Problems.AbelBadFields Problems.AbelBadShield
+    PROPERTIES WILL_FAIL TRUE)
   problem_test(AbelBadMode --run.problem=sod --run.mode=srhd --abel.hydro=true)
   problem_test(AbelBadSpectrum --abel.hydro=true --abel.spectrum=20:-1)
   problem_test(AbelBadCharge --abel.hydro=true --abel.initial=H-)
@@ -1121,6 +1138,18 @@ if(BUILD_TESTING)
     "material_left=3[.][0-9]+ material_right=1e-12")
   problem_test(DiffusionM4 --run.problem=gaussian_diffusion_m4 --grid.cellsPerAxis=8 --radiation.clightRsla=2)
   problem_test(StreamingM4 --run.problem=streaming_wave_m4)
+  problem_test(AmrCoupledFineGas --run.problem=radiation_hydro_3d --grid.cellsPerAxis=4
+    --amr.levels=1 --amr.threshold=0.02 --amr.radiationLevels=0 --run.finalTime=0.001)
+  set_tests_properties(Problems.AmrCoupledFineGas PROPERTIES PASS_REGULAR_EXPRESSION
+    "hydro_cells=512 radiation_cells=64 ")
+  problem_test(AmrCoupledFineLight --run.problem=radiation_hydro_3d --grid.cellsPerAxis=4
+    --amr.radiationLevels=1 --amr.radiationThreshold=0.01 --amr.subcycle=true
+    --hydro.integrator=ader --run.finalTime=0.001)
+  set_tests_properties(Problems.AmrCoupledFineLight PROPERTIES PASS_REGULAR_EXPRESSION
+    "hydro_cells=64 radiation_cells=512 ")
+  problem_test(AmrCoupledBadWidth --run.problem=radiation_hydro_3d --grid.cellsPerAxis=8
+    --amr.radiationCellsPerAxis=12)
+  set_tests_properties(Problems.AmrCoupledBadWidth PROPERTIES WILL_FAIL TRUE)
   problem_test(AmrFrontM4 --run.problem=streaming_front_m4 --grid.cellsPerAxis=8
     --amr.levels=1 --amr.subcycle=true --run.finalTime=.15)
   foreach(method m1 m2 m3 m4)
@@ -1441,6 +1470,8 @@ if(BUILD_TESTING)
   add_executable(astrotiger_tests
     tests/test_amr_gravity.cpp
     tests/test_amr_radiation.cpp
+    tests/test_amr_radiation_hydro.cpp
+    src/amr_radiation_hydro.cpp
     tests/test_amr_parallel.cpp
     tests/test_amr_hydro.cpp
     tests/test_euler_moments.cpp
@@ -1498,6 +1529,9 @@ if(BUILD_TESTING)
     tests/test_physics.cpp
     tests/test_options.cpp
     tests/test_abel.cpp
+    tests/test_abel_modern.cpp
+    tests/test_abel_rates.cpp
+    tests/test_abel_cooling.cpp
     tests/test_chemistry.cpp
     tests/test_species.cpp
     tests/test_opacities.cpp
