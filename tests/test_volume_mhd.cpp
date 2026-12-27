@@ -127,6 +127,30 @@ TEST_F(VolumeMHD, MovingWaveSamplesTheOldLayoutOncePerMove) {
     EXPECT_NEAR(grid.totals()[4], energy, 1e-12);
 }
 
+TEST_F(VolumeMHD, CtReusesBothUnclippedSpeedsEvenWhenTheFanFallsBack) {
+    for (auto solver : {RiemannSolver::hll, RiemannSolver::hlld}) {
+        globalOptions.hydro.mhdSolver = solver;
+        for (double drift : {-8., 0., 8.}) {
+            for (double expansion : {0., 3.}) {
+                // At zero drift the expansion gives negative star pressure.
+                Point const b{.25, .5, 0.};
+                auto const l = State::fromPrimitive(1., {0., drift - expansion, 0.}, .6, b);
+                auto const r = State::fromPrimitive(2., {0., drift + expansion, 0.}, .6, b);
+                auto const sl = l.eigenvalues(1), sr = r.eigenvalues(1);
+                auto const reference = solveRiemannProblem(l, r, 1, 0., solver);
+                for (double prior : {0., 100.}) {
+                    double speed = prior;
+                    auto const flux = State::ctFlux(l, r, 1, speed);
+                    EXPECT_DOUBLE_EQ(speed,
+                        std::max({prior, -sl.lower(), sl.upper(), -sr.lower(), sr.upper()}));
+                    for (int f = 0; f < State::fieldCount(); ++f)
+                        EXPECT_DOUBLE_EQ(flux[f], reference[f]);
+                }
+            }
+        }
+    }
+}
+
 TEST_F(VolumeMHD, ShockTubesReduceToNormalRiemannFluxWithPhysicalEnds) {
     constexpr int n = 8;
     for (Shock kind : {Shock::brio, Shock::ryu}) {

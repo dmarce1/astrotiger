@@ -22,7 +22,8 @@ double shuffles. Unused destinations read lane zero. The neighbor is
 still evaluated at its opposite face. Low faces place the neighbor on
 the left of HLL and high faces place it on the right. The resident CFL
 check still observes all volume nodes. The 64-node 3D case spans two
-warps and keeps its original calculation.
+warps and keeps its original calculation in this comparison.
+The [3D follow-up](../endpoint_3d/README.md) measures two alternatives.
 
 ### Compiler evidence
 

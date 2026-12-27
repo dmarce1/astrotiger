@@ -271,7 +271,7 @@ namespace {
             double const remaining = (target - time) / length;
             double const dt = problem ? grid.advance(0, remaining, stepping) :
                                         grid.advance(time, target, stepping);
-            time = dt == remaining ? target : time + dt * length;
+            time = tests::stepEndTime(time, dt, target, length);
             fineSteps += grid.lastFineSteps();
             updates += grid.lastCellUpdates();
             auto const batch = grid.lastTraffic();

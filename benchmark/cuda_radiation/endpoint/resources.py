@@ -1,7 +1,7 @@
 from pathlib import Path
-import re
+import sys
 
-for variant in ("original", "shuffle"):
+for variant in ("original", sys.argv[1] if len(sys.argv) > 1 else "shuffle"):
     for path in Path("b-main/ptx_" + variant).glob("*.ptx"):
         for entry in path.read_text().split(".entry ")[1:]:
             name = entry.partition("(")[0]

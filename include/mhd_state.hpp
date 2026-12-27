@@ -222,13 +222,17 @@ struct MHDState : std::array<T, 9> {
         return flux(dim, ch, getPressure());
     }
 
+    // The uniform CT timestep uses both side bounds, including outside the fan.
+    static MHDState ctFlux(MHDState const &left, MHDState const &right, int dim, T &speed) {
+        T const pl = left.getPressure(), pr = right.getPressure();
+        auto const sl = left.eigenvalues(dim, pl), sr = right.eigenvalues(dim, pr);
+        speed = std::max({speed, -sl.lower(), sl.upper(), -sr.lower(), sr.upper()});
+        return fanFlux(left, right, dim, 0, getOptions().hydro.mhdSolver,
+            left.getMagnetic(dim), T(0), pl, pr, sl, sr);
+    }
+
     friend MHDState solveRiemannProblem(MHDState left, MHDState right, int dim, Scalar ch,
         RiemannSolver solver = getOptions().hydro.mhdSolver) {
-        using std::max;
-        using std::min;
-        using std::experimental::all_of;
-        using std::experimental::any_of;
-        using std::experimental::where;
         // CT already supplies one normal trace and has no cleaning waves.
         T bn = left.getMagnetic(dim), psi(0);
         T const pl = left.getPressure(), pr = right.getPressure();
@@ -244,6 +248,18 @@ struct MHDState : std::array<T, 9> {
         }
         auto const sl = left.eigenvalues(dim, pl);
         auto const sr = right.eigenvalues(dim, pr);
+        return fanFlux(left, right, dim, ch, solver, bn, psi, pl, pr, sl, sr);
+    }
+
+private:
+    static MHDState fanFlux(MHDState const &left, MHDState const &right, int dim, Scalar ch,
+        RiemannSolver solver, T bn, T psi, T pl, T pr, Eigenvalues<T, 2> const &sl,
+        Eigenvalues<T, 2> const &sr) {
+        using std::max;
+        using std::min;
+        using std::experimental::all_of;
+        using std::experimental::any_of;
+        using std::experimental::where;
         T const lower = min(sl.lower(), sr.lower());
         T const upper = max(sl.upper(), sr.upper());
 
@@ -294,7 +310,6 @@ struct MHDState : std::array<T, 9> {
         return f;
     }
 
-private:
     static T cleaningFlux(Scalar ch, T const &bn) {
         // ch can fit when ch^2 cannot, even for a zero normal field.
         return std::abs(ch) > std::sqrt(std::numeric_limits<Scalar>::max()) ?

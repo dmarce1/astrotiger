@@ -1,0 +1,54 @@
+diff --git a/src/cuda_radiation.cu b/src/cuda_radiation.cu
+index c0e03cb..fe84bfa 100644
+--- a/src/cuda_radiation.cu
++++ b/src/cuda_radiation.cu
+@@ -300 +300,4 @@ __device__ double dgIncrement(hydro::Basis<D> const *basis, RadiationModes<D> co
+-    __shared__ double samples[D + 1][B::nodes], projected[D + 1][2][B::surface];
++    // The resident 3D path already computes both speeds for its CFL check.
++    constexpr int speedRows = D == 3 && resident ? 2 : 0;
++    __shared__ double samples[D + 1 + speedRows][B::nodes];
++    __shared__ double projected[D + 1][2][B::surface];
+@@ -330,0 +334,4 @@ __device__ double dgIncrement(hydro::Basis<D> const *basis, RadiationModes<D> co
++            if constexpr (D == 3 && resident) {
++                samples[4][t] = local.lo;
++                samples[5][t] = local.hi;
++            }
+@@ -351,2 +357,0 @@ __device__ double dgIncrement(hydro::Basis<D> const *basis, RadiationModes<D> co
+-        __syncthreads();
+-        constexpr bool reuse = D == 2;
+@@ -354 +359,15 @@ __device__ double dgIncrement(hydro::Basis<D> const *basis, RadiationModes<D> co
+-        if constexpr (reuse) {
++        if constexpr (D == 3) {
++            // The endpoints span two warps. Read the volume rows before the
++            // barrier that permits the face fluxes to overwrite them.
++            if (t < 2 * B::faceNodes) {
++                int const node = b.endpoint[d][t / B::faceNodes][t % B::faceNodes];
++                for (int j = 0; j <= D; ++j)
++                    endpoint.flux.f[j] = samples[j][node];
++                if constexpr (resident) {
++                    endpoint.lo = samples[4][node];
++                    endpoint.hi = samples[5][node];
++                }
++            }
++        }
++        __syncthreads();
++        if constexpr (D == 2) {
+@@ -370,9 +389,5 @@ __device__ double dgIncrement(hydro::Basis<D> const *basis, RadiationModes<D> co
+-            M1 flux;
+-            if constexpr (reuse) {
+-                auto const remote = wave(other, d);
+-                flux = side ? hll(local, endpoint, other, remote, invTau2) :
+-                              hll(other, remote, local, endpoint, invTau2);
+-            } else {
+-                auto const left = side ? local : other;
+-                auto const right = side ? other : local;
+-                flux = hll(left, wave(left, d), right, wave(right, d), invTau2);
++            if constexpr (D == 3 && !resident) {
++                // Split derivatives need speeds only at faces.
++                auto const speeds = wave(local, d);
++                endpoint.lo = speeds.lo;
++                endpoint.hi = speeds.hi;
+@@ -379,0 +395,3 @@ __device__ double dgIncrement(hydro::Basis<D> const *basis, RadiationModes<D> co
++            auto const remote = wave(other, d);
++            auto const flux = side ? hll(local, endpoint, other, remote, invTau2) :
++                                     hll(other, remote, local, endpoint, invTau2);
