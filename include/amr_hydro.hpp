@@ -119,6 +119,13 @@ public:
     void initialize(Initial const& initial);
     using Mixture = std::function<void(std::array<double, D> const&, std::span<double>)>;
     void initializeSpecies(int count, Mixture const& mixture = {});
+    // HPX workers receive only the owned coefficients from the console.
+    void allocateSpecies(int count) {
+        setSpecies(count, nullptr);
+    }
+    species::Field& speciesField(size_t p) {
+        return grids_[p].species_;
+    }
     int speciesCount() const {
         return speciesCount_;
     }
@@ -196,6 +203,7 @@ public:
     std::array<double, D + 2> totals() const;
 
 private:
+    void setSpecies(int count, Mixture const* initial);
     static constexpr bool kAder = std::is_same_v<Integrator, Ader>;
     using Modes = typename Grid::template Modes<double>;
     using Moments = typename Grid::Moments;
@@ -265,7 +273,7 @@ private:
     Options::Grid::Omega omega_;
     cosmology::ScaleFactor scale_;
     std::optional<distributed::Partition<D>> partition_;
-    enum class Trace { state, predictor, rkStart, rkFirst, rkSecond };
+    enum class Trace { state, predictor, rkStart, rkFirst, rkSecond, limitedStart, limited };
     void exchangeTraces(int start, Trace what);
     template <typename F>
     void checkedPhase(F const &work);

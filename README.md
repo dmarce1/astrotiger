@@ -122,11 +122,24 @@ polynomials. Limiting can reduce accuracy near discontinuities. Noh inflow
 takes its mixture from the adjacent cell. The fractions are passive, with
 no reactions or feedback on pressure, the Helmholtz composition or opacity.
 
-The original hydro problems support species on a single host, including
-the existing RK and ADER paths, local patch and octree AMR, subcycling,
-SRHD and periodic AMR self-gravity. Species runs use CPU transport.
-Distributed AMR, MHD, radiation and the separate literature finite-volume
-drivers reject the option.
+Species work on the original uniform and adaptive hydro problems, including
+SRHD, subcycling and periodic AMR self-gravity. For distributed AMR, enable
+`--amr.parallel=true --amr.distributed=true` on two or more HPX localities.
+Workers receive the composition of their own patches. Each shared face uses
+the same gas and species traces on both owners. Species coefficients travel
+with the gas halos. If positivity correction is needed, owners exchange the
+donor fractions and correction budgets for all components together.
+
+In a CUDA build, set `ASTROTIGER_CUDA=1` on every GPU owner to offload the
+species DG volume terms, ADER prediction and interior face flux projection.
+The CUDA path supports total-degree orders 1–3 in 1D–3D, with the same
+runtime species count as the CPU. Order one only needs surface fluxes.
+The host computes the gas solution, applies the projected fluxes in face
+order, solves shared patch faces and limits the result. This works with
+local patches and with HPX. `ASTROTIGER_CUDA=auto` selects the GPU from the
+number of cell–species pairs per patch. Other bases use CPU transport.
+MHD, radiation and the separate literature finite-volume drivers reject
+the species option.
 
 Silo writes `rho_species_0` through `rho_species_N-1` as zone averages.
 HDF5 checkpoints store `species_count` and a `species` dataset with species
@@ -136,7 +149,14 @@ axis after species. Restart with the same count. Legacy means-only mixtures
 restart with cellwise constant mass fractions. Files without composition
 still work with transport disabled.
 Run `python3 benchmark/check_species.py build/astrotiger` with h5py and NumPy
-for the end-to-end conservation, output and restart checks.
+for the end-to-end conservation, output and restart checks. The HPX comparison
+checks the complete checkpoint against serial CPU transport, including
+regridding and restart. Pass `--cuda` to require GPU work on each active owner.
+
+```sh
+python3 benchmark/check_species_hpx.py build/astrotiger --launcher "hpxrun.py -p tcp"
+python3 benchmark/check_species_hpx.py build/astrotiger --launcher "hpxrun.py -p tcp" --cuda
+```
 
 ### Additional literature benchmarks
 

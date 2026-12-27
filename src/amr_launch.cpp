@@ -28,6 +28,7 @@
 #include "helmholtz_state.hpp"
 #endif
 #include "options.hpp"
+#include "species.hpp"
 #include "srhd_state.hpp"
 
 namespace amr::distributed {
@@ -37,8 +38,10 @@ enum class Model : std::uint8_t { euler, ader, srhdHll, srhdHllc, helmholtz };
 // Each destination gets the same level and bounds per patch, then
 // only its own modal coefficients. Both sides iterate in layout order.
 struct Job {
-    enum Flag : std::uint8_t { subcycle = 1, mixed = 2, refresh = 4 };
-    int width, levels, dimensions, maxCycles;
+    // The spatial dimension needs only one bit. Keep the header size fixed
+    // and carry the console mesh's species count independently of run options.
+    enum Flag : std::uint8_t { subcycle = 1, mixed = 2, refresh = 4, volume = 8 };
+    int width, levels, speciesCount, maxCycles;
     Model model;
     std::uint8_t flags;
     double time, end, length, constant;
@@ -52,7 +55,7 @@ struct Job {
     }
 
     void serialize(auto &ar, unsigned) {
-        ar & width & levels & dimensions & maxCycles & model & flags & time & end &
+        ar & width & levels & speciesCount & maxCycles & model & flags & time & end &
             length & constant & topology & values;
     }
 };
@@ -155,18 +158,24 @@ struct ParticleTransfer {
 // A diagnostic solve uses density means and the three linear modes for
 // mass centroids. The complete console mesh already has all the gas
 // modes needed to limit the remap work.
-void visitModes(auto &fields, std::uint8_t flags, auto const &visit) {
+void visitModes(auto &fields, size_t cells, std::uint8_t flags, int count,
+    species::Field *composition, auto const &visit) {
     if (flags & Job::refresh) {
         for (size_t m = 0; m < 4; ++m) {
-            visit(fields[3][m]);
+            visit(fields[3][m], cells);
         }
         return;
     }
-    size_t const count = fields.size();
-    for (size_t f = 0; f < count; ++f) {
-        for (auto &mode : fields[f]) {
-            visit(mode);
+    for (auto &field : fields) {
+        for (auto &mode : field) {
+            visit(mode, cells);
         }
+    }
+    // Two contiguous ranges per patch, before the optional particle tail.
+    if (count) {
+        size_t const means = cells * count;
+        visit(composition->density, means);
+        visit(composition->higher, means * (fields[0].size() - 1));
     }
 }
 
@@ -236,12 +245,16 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {},
         auto const &frame = getOptions().grid;
         grid = std::make_unique<Mesh>(job.width, job.levels, layout, std::move(owners),
             frame.omega, frame.scale, mixed);
+        if (job.speciesCount) {
+            grid->allocateSpecies(job.speciesCount);
+        }
         auto input = std::span<double const>(job.values);
         for (size_t p = 0; p < grid->size(); ++p) {
             if (grid->owns(p)) {
                 size_t const cells = grid->region(p).box.volume();
-                visitModes(grid->state(p), job.flags,
-                    [&](auto &mode) { unpackMode(input, mode, cells); });
+                visitModes(grid->state(p), cells, job.flags, job.speciesCount,
+                    job.speciesCount ? &grid->speciesField(p) : nullptr,
+                    [&](auto &mode, size_t n) { unpackMode(input, mode, n); });
             }
         }
         if (mixed && input.size() % bodySize == 0) {
@@ -279,9 +292,16 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {},
     // rollback states and halos before allocating the contiguous reply.
     std::vector<typename Mesh::Fields> completed;
     completed.reserve(owned);
+    std::vector<species::Field> composition;
+    if (job.speciesCount) {
+        composition.reserve(owned);
+    }
     for (size_t p = 0; p < grid->size(); ++p) {
         if (grid->owns(p)) {
             completed.push_back(std::move(grid->state(p)));
+            if (job.speciesCount) {
+                composition.push_back(std::move(grid->speciesField(p)));
+            }
         }
     }
     grid.reset();
@@ -291,10 +311,15 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {},
     } else {
         reply.values.reserve(values);
     }
-    for (auto &fields : completed) {
-        visitModes(fields, 0,
-            [&](auto const &mode) { packMode(reply.values, mode, fields[0][0].size()); });
+    for (size_t i = 0; i < completed.size(); ++i) {
+        auto &fields = completed[i];
+        visitModes(fields, fields[0][0].size(), job.flags, job.speciesCount,
+            job.speciesCount ? &composition[i] : nullptr,
+            [&](auto const &mode, size_t n) { packMode(reply.values, mode, n); });
         fields = typename Mesh::Fields{};
+        if (job.speciesCount) {
+            composition[i] = {};
+        }
     }
     if (mixed) {
         for (auto const &body : bodies) {
@@ -334,7 +359,7 @@ WorkerReply dispatch(Job job) {
 }    // namespace
 
 WorkerReply runWorker(Job job) {
-    return job.dimensions == 2 ? dispatch<2>(std::move(job)) : dispatch<3>(std::move(job));
+    return job.flags & Job::volume ? dispatch<3>(std::move(job)) : dispatch<2>(std::move(job));
 }
 
 }    // namespace amr::distributed
@@ -364,9 +389,6 @@ Result launchInterval(Mesh &grid, double time, double end, int maxCycles, TimeSt
         return evolve(grid, time, end, maxCycles, stepping, length, constant,
             particles, !particles.empty(), nullptr, endpoint);
     }
-    if (grid.speciesCount()) {
-        throw std::invalid_argument("Species transport requires a local hierarchy");
-    }
     // Worker construction uses the run options already broadcast to all sites.
     auto const &frame = getOptions().grid;
     auto const &omega = grid.omega();
@@ -376,7 +398,9 @@ Result launchInterval(Mesh &grid, double time, double end, int maxCycles, TimeSt
     }
     constexpr int D = Mesh::dimensions;
     size_t const modes = grid.state(0)[0].size();
-    size_t const coefficients = refresh ? 4 : Mesh::State::fieldCount() * modes;
+    int const speciesCount = refresh ? 0 : grid.speciesCount();
+    size_t const coefficients =
+        refresh ? 4 : (size_t(Mesh::State::fieldCount()) + speciesCount) * modes;
     constexpr bool ader = std::is_same_v<typename Mesh::Grid::RungeKutta, Ader>;
     constexpr auto model = [] {
         if constexpr (Mesh::isSrhd) {
@@ -389,8 +413,9 @@ Result launchInterval(Mesh &grid, double time, double end, int maxCycles, TimeSt
         }
     }();
     std::uint8_t const flags = (stepping == TimeStepping::subcycle ? Job::subcycle : 0) |
-        (particles.empty() ? 0 : Job::mixed) | (refresh ? Job::refresh : 0);
-    Job common{grid.baseWidth(), grid.maxLevel(), D, maxCycles, model, flags,
+        (particles.empty() ? 0 : Job::mixed) | (refresh ? Job::refresh : 0) |
+        (D == 3 ? Job::volume : 0);
+    Job common{grid.baseWidth(), grid.maxLevel(), speciesCount, maxCycles, model, flags,
         time, end, length, constant, {}, {}};
     // The Poisson solve reads starting positions and immutable masses.
     // Each worker advances only the records assigned to its patches.
@@ -402,12 +427,16 @@ Result launchInterval(Mesh &grid, double time, double end, int maxCycles, TimeSt
             stepping == TimeStepping::subcycle, coefficients, std::move(common), local,
             [&](auto &out, size_t p) {
                 size_t const cells = grid.region(p).box.volume();
-                visitModes(grid.state(p), flags, [&](auto const &mode) { packMode(out, mode, cells); });
+                visitModes(grid.state(p), cells, flags, speciesCount,
+                    speciesCount ? &grid.speciesField(p) : nullptr,
+                    [&](auto const &mode, size_t n) { packMode(out, mode, n); });
             },
             [&](auto &in, size_t p) {
                 size_t const cells = grid.region(p).box.volume();
                 if (!refresh) {
-                    visitModes(grid.state(p), 0, [&](auto &mode) { unpackMode(in, mode, cells); });
+                    visitModes(grid.state(p), cells, flags, speciesCount,
+                        speciesCount ? &grid.speciesField(p) : nullptr,
+                        [&](auto &mode, size_t n) { unpackMode(in, mode, n); });
                 }
             },
             tail...);
