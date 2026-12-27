@@ -157,7 +157,6 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
         check(DBSetDir(file.get(), path.c_str()));
         auto const& region = mesh.region(p);
         int const width = mesh.baseWidth() * refinementPower(region.level);
-        double const h = 1.0 / width;
         std::array<int, D> cells, nodes;
         std::array<void const*, D> coordinates;
         for (int d = 0; d < D; ++d) {
@@ -174,7 +173,7 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
             forEach(vertices, [&](auto const& vertex) {
                 AmrFrame::Vector point{};
                 for (int d = 0; d < D; ++d) {
-                    point[d] = vertex[d] * h;
+                    point[d] = double(vertex[d]) / width;
                 }
                 auto const physical = frame->toInertialPosition(point);
                 for (int d = 0; d < D; ++d) {
@@ -189,7 +188,7 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
                     auto const j = region.box.lowerBound(d) + i;
                     // Use the same fraction on both sides of a coarse/fine
                     // seam and hit the physical outer edge exactly.
-                    double const q = boxLength == 1 ? j * h : double(j) / width;
+                    double const q = double(j) / width;
                     axis[d][i] = boxLength * (a == 1 ? q : 0.5 + a * (q - 0.5));
                 }
             }
@@ -603,34 +602,54 @@ namespace detail {
             hsize_t const shape[] = {modes, total};
             H5::DataSpace const space(2, shape);
             auto const& type = checkpoint::dataType<double>();
+            // An owner-distributed reader stages each validated patch on its
+            // destination and commits only after the joint restart succeeds.
+            constexpr bool streaming =
+                !writing && requires { mesh.beginGasRead(layout, nSpecies); };
             std::vector<typename Hierarchy::Fields> incoming;
+            std::vector<species::Block> composition;
             {
                 std::vector<H5::DataSet> data;
                 data.reserve(State::fieldCount());
                 for (auto const& name : State::getFieldNames()) {
                     data.push_back(dataset(name, type, space));
                 }
+                // Transfer the composition alongside its patch so a remote
+                // owner supplies both the modes and partial densities once.
+                std::optional<H5::DataSpace> planes, modalSpace;
+                std::optional<H5::DataSet> speciesData, modalData;
+                if (nSpecies) {
+                    hsize_t const dimensions[] = {hsize_t(nSpecies), total};
+                    planes.emplace(2, dimensions);
+                    speciesData.emplace(dataset("species", type, *planes));
+                    if (modal) {
+                        hsize_t const modalShape[] = {hsize_t(nSpecies), modes - 1, total};
+                        modalSpace.emplace(3, modalShape);
+                        modalData.emplace(dataset("species_modes", type, *modalSpace));
+                    }
+                }
                 if constexpr (!writing) {
-                    // Stage only solution modes. Allocate the next hierarchy's
-                    // scratch arrays after all datasets and nodes are validated.
-                    incoming.resize(count);
+                    if constexpr (streaming) mesh.beginGasRead(layout, nSpecies);
+                    incoming.resize(streaming ? 1 : count);
+                    if (nSpecies) composition.resize(incoming.size());
                 }
                 hsize_t offset[] = {0, 0};
                 for (int p = 0; p < count; ++p) {
+                    int const slot = streaming ? 0 : p;
+                    auto const &box = writing ? mesh.region(p).box : layout[p].box;
+                    hsize_t const slab[] = {1, hsize_t(box.volume())};
                     auto &fields = [&]() -> auto & {
                         if constexpr (writing) {
                             return mesh.state(p);
                         } else {
-                            for (auto &field : incoming[p]) {
+                            for (auto &field : incoming[slot]) {
                                 for (auto &mode : field) {
-                                    mode.resize(layout[p].box.volume());
+                                    if (mode.size() != slab[1]) mode.resize(slab[1]);
                                 }
                             }
-                            return incoming[p];
+                            return incoming[slot];
                         }
                     }();
-                    auto const& box = writing ? mesh.region(p).box : layout[p].box;
-                    hsize_t const slab[] = {1, hsize_t(box.volume())};
                     H5::DataSpace const memory(1, slab + 1);
                     for (int m = 0; m < modes; ++m) {
                         offset[0] = m;
@@ -670,74 +689,61 @@ namespace detail {
                             }
                         }
                     }
-                    offset[1] += slab[1];
-                }
-            }
-            std::vector<species::Block> composition;
-            if constexpr (requires { mesh.species(0); }) {
-                if (nSpecies) {
-                    // One hyperslab per patch across all species, with the same
-                    // flattened cell order as the fluid modes.
-                    hsize_t const dimensions[] = {hsize_t(nSpecies), total};
-                    H5::DataSpace const planes(2, dimensions);
-                    auto const data = dataset("species", type, planes);
-                    hsize_t const modalShape[] = {hsize_t(nSpecies), modes - 1, total};
-                    H5::DataSpace const modalSpace(3, modalShape);
-                    std::optional<H5::DataSet> modalData;
-                    if (modal) {
-                        modalData.emplace(dataset("species_modes", type, modalSpace));
-                    }
-                    if constexpr (!writing) {
-                        composition.resize(count);
-                    }
-                    hsize_t start[] = {0, 0};
-                    for (int p = 0; p < count; ++p) {
-                        auto const& box = writing ? mesh.region(p).box : layout[p].box;
-                        hsize_t const slab[] = {hsize_t(nSpecies), hsize_t(box.volume())};
-                        H5::DataSpace const memory(2, slab);
-                        planes.selectHyperslab(H5S_SELECT_SET, slab, start);
-                        auto const transfer = [&](auto means, auto higher, auto const& rho) {
-                            checkpoint::checkSpeciesModeSize(
-                                means.size(), higher.size(), modes, path);
-                            if constexpr (!writing) {
-                                data.read(means.data(), type, memory, planes);
-                            }
-                            checkpoint::checkSpecies(means, nSpecies, rho[0], path);
-                            hsize_t const modalSlab[] = {slab[0], modes - 1, slab[1]};
-                            H5::DataSpace const modalMemory(3, modalSlab);
-                            if (modal) {
-                                hsize_t const offset[] = {0, 0, start[1]};
-                                modalSpace.selectHyperslab(H5S_SELECT_SET, modalSlab, offset);
+                    if constexpr (requires { mesh.species(0); }) {
+                        if (nSpecies) {
+                            auto const &rho = fields.getDensity();
+                            auto const transfer = [&](auto means, auto higher) {
+                                checkpoint::checkSpeciesModeSize(
+                                    means.size(), higher.size(), modes, path);
+                                hsize_t const size[] = {hsize_t(nSpecies), slab[1]};
+                                hsize_t const start[] = {0, offset[1]};
+                                H5::DataSpace const partialMemory(2, size);
+                                planes->selectHyperslab(H5S_SELECT_SET, size, start);
                                 if constexpr (!writing) {
-                                    modalData->read(higher.data(), type, modalMemory, modalSpace);
+                                    speciesData->read(means.data(), type, partialMemory, *planes);
                                 }
-                            }
-                            checkpoint::speciesModes<writing>(
-                                modal, means, higher, nSpecies, rho, path);
-                            if constexpr (writing) {
-                                data.write(means.data(), type, memory, planes);
+                                checkpoint::checkSpecies(means, nSpecies, rho[0], path);
+                                hsize_t const modalSlab[] = {size[0], modes - 1, size[1]};
+                                H5::DataSpace const modalMemory(3, modalSlab);
                                 if (modal) {
-                                    modalData->write(higher.data(), type, modalMemory, modalSpace);
+                                    hsize_t const origin[] = {0, 0, offset[1]};
+                                    modalSpace->selectHyperslab(H5S_SELECT_SET, modalSlab, origin);
+                                    if constexpr (!writing) {
+                                        modalData->read(
+                                            higher.data(), type, modalMemory, *modalSpace);
+                                    }
                                 }
+                                checkpoint::speciesModes<writing>(
+                                    modal, means, higher, nSpecies, rho, path);
+                                if constexpr (writing) {
+                                    speciesData->write(means.data(), type, partialMemory, *planes);
+                                    if (modal) {
+                                        modalData->write(
+                                            higher.data(), type, modalMemory, *modalSpace);
+                                    }
+                                }
+                            };
+                            if constexpr (writing) {
+                                transfer(mesh.species(p), mesh.speciesModes(p));
+                            } else {
+                                auto &block = composition[slot];
+                                block.resize(nSpecies, slab[1], modes);
+                                transfer(std::span(block.density), std::span(block.higher));
                             }
-                        };
-                        if constexpr (writing) {
-                            transfer(
-                                mesh.species(p), mesh.speciesModes(p), mesh.state(p).getDensity());
-                        } else {
-                            auto& block = composition[p];
-                            block.resize(nSpecies, slab[1], modes);
-                            transfer(std::span(block.density), std::span(block.higher),
-                                incoming[p].getDensity());
                         }
-                        start[1] += slab[1];
                     }
+                    if constexpr (streaming) {
+                        mesh.acceptGas(p, fields, nSpecies ? &composition[slot] : nullptr);
+                    }
+                    offset[1] += slab[1];
                 }
             }
             auto const finish = [&](auto &&...extra) {
                 file.close();
                 if constexpr (!writing) {
-                    if constexpr (requires { mesh.species(0); }) {
+                    if constexpr (streaming) {
+                        mesh.finishGasRead(advancing);
+                    } else if constexpr (requires { mesh.species(0); }) {
                         mesh.restore(layout, incoming, advancing, composition);
                     } else {
                         mesh.restore(

@@ -102,11 +102,16 @@ TEST(GravityFft, IsolatedSphereAndDiskWithOffset) {
         double phi = 0, force = 0;
         each(n, d, 3, [&](int i, int j, int k) {
             auto const ref = sample(i, j, k);
-            phi = std::max(phi, std::abs(solver.potential(i, j, k) - ref.potential));
+            double const difference = std::abs(solver.potential(i, j, k) - ref.potential);
+            ASSERT_TRUE(std::isfinite(difference));
+            phi = std::max(phi, difference);
             if (std::min({i,j,k}) >= 0 && std::max({i,j,k}) < n) {
                 auto const a = solver.acceleration(i, j, k);
-                for (int axis = 0; axis < 3; ++axis)
-                    force = std::max(force, std::abs(a[axis] - ref.acceleration[axis]));
+                for (int axis = 0; axis < 3; ++axis) {
+                    double const error = std::abs(a[axis] - ref.acceleration[axis]);
+                    ASSERT_TRUE(std::isfinite(error));
+                    force = std::max(force, error);
+                }
             }
         });
         EXPECT_LT(phi, 1.e-5) << d;

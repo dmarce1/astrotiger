@@ -95,6 +95,7 @@ set(octoII_src
   src/hydro_run.cpp
   src/amr_gravity.cpp
   src/amr_resident.cpp
+  src/amr_gas.cpp
   src/amr_launch.cpp
   src/mhd_run.cpp
   src/gravity_run.cpp
@@ -480,6 +481,7 @@ endif()
 
 option(OCTOII_BUILD_PHYSICS_MMS "Build composable manufactured solutions with hpxfft" OFF)
 option(OCTOII_DISTRIBUTED_2LPT "Distribute fresh 2LPT initial conditions with hpxfft" OFF)
+option(OCTOII_DISTRIBUTED_GRAVITY "Distribute periodic and isolated gravity with hpxfft" OFF)
 option(OCTOII_BUILD_MMS "Build the periodic manufactured solution study" ON)
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
@@ -498,7 +500,7 @@ function(octoII_add_hpxfft)
   endif()
   add_subdirectory("${PROJECT_SOURCE_DIR}/hpxfft" hpxfft EXCLUDE_FROM_ALL)
 endfunction()
-if(OCTOII_BUILD_PHYSICS_MMS OR OCTOII_DISTRIBUTED_2LPT)
+if(OCTOII_BUILD_PHYSICS_MMS OR OCTOII_DISTRIBUTED_2LPT OR OCTOII_DISTRIBUTED_GRAVITY)
   octoII_add_hpxfft()
   set(OCTOII_LOCAL_FFTW fftw3)
 else()
@@ -533,6 +535,21 @@ function(gravity_target target)
 endfunction()
 
 gravity_target(gravity)
+if(OCTOII_DISTRIBUTED_GRAVITY)
+  target_compile_definitions(amr_parallel PUBLIC OCTOII_DISTRIBUTED_GRAVITY)
+  target_sources(amr_parallel PRIVATE src/gravity_fft_distributed.cpp)
+  target_link_libraries(amr_parallel PRIVATE FFTW3::fftw3_hpx)
+  add_executable(gravity_distributed_tests tests/test_gravity_distributed.cpp
+    src/gravity_run.cpp src/constants.cpp)
+  target_link_libraries(gravity_distributed_tests PRIVATE amr_parallel gravity FFTW3::fftw3_hpx)
+  target_compile_options(gravity_distributed_tests PRIVATE ${CXX_FLAGS})
+  if(NOT BUILD_TESTING)
+    set_target_properties(gravity_distributed_tests PROPERTIES EXCLUDE_FROM_ALL TRUE)
+  endif()
+  add_executable(gravity_scaling EXCLUDE_FROM_ALL benchmark/gravity_compare/distributed.cpp)
+  target_link_libraries(gravity_scaling PRIVATE amr_parallel gravity FFTW3::fftw3_hpx)
+  target_compile_options(gravity_scaling PRIVATE ${CXX_FLAGS})
+endif()
 target_sources(gravity PRIVATE src/scf.cpp)
 add_library(fld STATIC src/fld.cpp src/fld_amr.cpp src/fld_regrid.cpp src/fld_reduce.cpp)
 target_link_libraries(fld PRIVATE amr_parallel)
@@ -1662,6 +1679,16 @@ if(BUILD_TESTING)
     target_compile_options(lpt_tests PRIVATE ${CXX_FLAGS}
       $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
     gtest_discover_tests(lpt_tests)
+  endif()
+  if(OCTOII_DISTRIBUTED_GRAVITY)
+    add_test(NAME GravityDistributed.One COMMAND gravity_distributed_tests
+      --hpx:threads=1 --hpx:use-process-mask --sites=1)
+    if(OCTOII_AMR_LAUNCHER)
+      add_test(NAME GravityDistributed.Two COMMAND ${amr_launcher}
+        $<TARGET_FILE:gravity_distributed_tests> ${amr_hpx_options} --sites=2)
+      set_tests_properties(GravityDistributed.Two PROPERTIES
+        PROCESSORS 2 TIMEOUT 180 ENVIRONMENT "APEX_DISABLE=1")
+    endif()
   endif()
   if(OCTOII_DISTRIBUTED_2LPT)
     add_executable(lpt_distributed_tests tests/test_lpt_distributed.cpp)
