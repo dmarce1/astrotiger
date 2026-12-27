@@ -16,7 +16,7 @@ namespace dark_matter {
 std::vector<Particle> generate2Lpt(cosmology::LptParameters const& parameters, double a,
     double length, std::size_t count, double gravityConstant);
 
-#ifdef ASTROTIGER_DISTRIBUTED_2LPT
+#ifdef OCTOII_DISTRIBUTED_2LPT
 struct LptSlab {
     std::size_t firstId;
     std::vector<Particle> particles;    // Global ID = firstId + local index.

@@ -1,6 +1,6 @@
 # OPAL and TOPS stellar opacities
 
-AstroTiger includes the 126 Type 1 GN93hz Rosseland mean tables from
+OctoII includes the 126 Type 1 GN93hz Rosseland mean tables from
 [Iglesias & Rogers (1996), ApJ 464, 943](https://doi.org/10.1086/177381).
 For the same 126 compositions, [LANL TOPS](https://aphysics2.lanl.gov/apps/)
 supplies gray Planck absorption and free-electron counts from ATOMIC. See
@@ -81,7 +81,7 @@ degeneracy together. The reported fit error is below 6.5% for −10 ≤ eta ≤ 
 in that energy range. For eta below −10 the same expression approaches
 its nondegenerate limit.
 
-Outside the fit, AstroTiger uses a continuous approximation. The elastic
+Outside the fit, OctoII uses a continuous approximation. The elastic
 Pauli factor `B = d ln(n_e) / d eta` at fixed T is the ratio of the
 momentum integrals of `f(1-f)` and `f` for Fermi occupancy `f`. It follows
 from the initial and final electron factors in
@@ -128,7 +128,7 @@ row contributes.
 All three lookups use linear composition interpolation of the logarithm as in
 [Paxton et al. (2011), §4.3, p. 7](https://doi.org/10.1088/0067-0049/192/1/3).
 For two adjacent metallicities, interpolate at fixed X through their last
-shared constant-X track (0.95 or 0.90). Closer to pure hydrogen, AstroTiger
+shared constant-X track (0.95 or 0.90). Closer to pure hydrogen, OctoII
 holds the fractional distance from that track to the helium-free edge fixed
 on each metallicity layer. This keeps both samples inside the composition
 grid, even where the upper layer ends at X = 0.90.

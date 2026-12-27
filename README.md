@@ -1,4 +1,8 @@
-# astrotiger
+<p align="center">
+  <img src="docs/images/octoII-logo.png" alt="Octo II" width="320">
+</p>
+
+# Octo II
 
 Build with GCC 13 or newer, CMake, HPX, Boost.Units headers, HDF5 (C and C++)
 and Silo with its HDF5 driver (`libsilo-dev` on Debian/Ubuntu).
@@ -6,7 +10,7 @@ Set `HPX_DIR` to the directory containing `HPXConfig.cmake` if HPX is outside
 the CMake search path.
 The manufactured solution study and James gravity boundaries use FFTW3
 via pkg-config. James is enabled by default when FFTW3 is found. Configure
-with `-DASTROTIGER_BUILD_MMS=OFF -DASTROTIGER_JAMES=OFF` to omit both.
+with `-DOCTOII_BUILD_MMS=OFF -DOCTOII_JAMES=OFF` to omit both.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -19,7 +23,7 @@ For optional GPU builds, solver coverage and CPU comparison tests, see
 [CUDA solvers](CUDA.md).
 
 For gray implicit Monte Carlo coupled to deterministic diffusion, see
-[MCFLD](MCFLD.md) or run `./build/astrotiger --run.problem=mcfld`.
+[MCFLD](MCFLD.md) or run `./build/octoII --run.problem=mcfld`.
 
 For constant-density burns, see [Nuclear networks](NUCLEAR.md).
 
@@ -47,7 +51,7 @@ on the test executables. CTest turns off APEX profiling during tests.
 ## Floating-point arithmetic
 
 All build types use the [same arithmetic rules](src/floating_point.cmake)
-for AstroTiger libraries, applications, benchmarks and tests. Release keeps
+for OctoII libraries, applications, benchmarks and tests. Release keeps
 its optimization and CPU targeting. GCC and Clang compile C++ with
 `-fno-fast-math -ffp-contract=off`. NVCC uses the same host options plus
 `--fmad=false --ftz=false --prec-div=true --prec-sqrt=true` for the device.
@@ -79,14 +83,14 @@ and the [NVIDIA floating-point guide](https://docs.nvidia.com/cuda/floating-poin
 ## Selecting a problem
 
 ```sh
-./build/astrotiger --run.listProblems
-./build/astrotiger --run.problem=sedov
-./build/astrotiger --run.problem=sod --run.mode=srhd --output.enabled=false
-./build/astrotiger --run.problem=noh
-./build/astrotiger --run.problem=rayleigh_taylor --output.interval=200
-./build/astrotiger --run.problem=kelvin_helmholtz --output.interval=100
-./build/astrotiger --run.problem=gaussian_pulse --run.finalTime=0.2
-./build/astrotiger --run.problem=mms --run.mode=coupled --grid.order=3 --grid.cellsPerAxis=16
+./build/octoII --run.listProblems
+./build/octoII --run.problem=sedov
+./build/octoII --run.problem=sod --run.mode=srhd --output.enabled=false
+./build/octoII --run.problem=noh
+./build/octoII --run.problem=rayleigh_taylor --output.interval=200
+./build/octoII --run.problem=kelvin_helmholtz --output.interval=100
+./build/octoII --run.problem=gaussian_pulse --run.finalTime=0.2
+./build/octoII --run.problem=mms --run.mode=coupled --grid.order=3 --grid.cellsPerAxis=16
 ```
 
 Use `--help` for the grouped option list. Simulation settings use the same
@@ -110,7 +114,7 @@ updateSwitch=0.1
 ```
 
 Explicit command-line settings override the file. For example,
-`./build/astrotiger --run.configFile=run.ini --run.finalTime=0.05`
+`./build/octoII --run.configFile=run.ini --run.finalTime=0.05`
 extends that run to 0.05. Use `--output.enabled=false` to skip solution
 files and checkpoints while retaining the printed diagnostics.
 
@@ -123,8 +127,8 @@ buffers scale with the number of species. A single species follows the gas
 density exactly and needs no separate flux calculations.
 
 ```sh
-./build/astrotiger --run.problem=sod --hydro.species=4 --run.finalTime=.01 --checkpoint.interval=1
-./build/astrotiger --run.problem=sod_3d --hydro.species=7 --amr.levels=1 --amr.subcycle=true
+./build/octoII --run.problem=sod --hydro.species=4 --run.finalTime=.01 --checkpoint.interval=1
+./build/octoII --run.problem=sod_3d --hydro.species=7 --amr.levels=1 --amr.subcycle=true
 ```
 
 The examples assign species in equal-width bands along x. Cells straddling a
@@ -174,21 +178,35 @@ coefficients travel with the gas halos. If positivity correction is needed,
 owners exchange the donor fractions and correction budgets for all
 components together.
 
-In a CUDA build, set `ASTROTIGER_CUDA=1` on every GPU owner. Third-order
+In a CUDA build, set `OCTOII_CUDA=1` on every GPU owner. Third-order
 periodic Euler HLLC in 2D and 3D, and third-order 2D SRHD HLL/HLLC, use
 the CUDA gas solver with runtime mixtures. The gas and species share each
 Riemann solve. CUDA evaluates the species traces, splits the mass flux,
 lifts both sides, and applies the coarse/fine flux correction. ADER retains
 the time dependence of the upwind flux until composition has been applied.
 HPX exchanges traces and, when needed, donor fractions and limiter budgets.
-Host code still schedules the steps and handles communication, moment
-restoration, entropy synchronization and output.
+The host schedules steps, communication and output.
+
+For a local, same-level periodic Euler mesh, synchronized DG3 RK and ADER
+steps keep gas and species coefficients on the GPU. CUDA computes the CFL
+rate, restores moments and synchronizes entropy. A warm step normally
+returns one double for the rate and one integer for status. If the mixture
+needs donor corrections, the solver restores the accepted state and retries
+with the full face flux registers. Mixed levels, HPX boundaries, rotation,
+expansion, split sources and explicit mass flux requests use the existing
+paths.
+
+Reading the solution, regridding or switching to CPU execution first
+makes the accepted fields available on the host. Reacquire read-only views
+after advancing the mesh. Requesting a writable state or species reference
+keeps the host copy current after subsequent steps on that layout, so use
+a const mesh for diagnostics.
 
 CUDA also supports the species volume terms, ADER prediction, interior
 face projection and lift, and positivity correction on total-degree uniform
 grids of orders 1–3 in 1D–3D. Configurations without a CUDA gas solver keep
 their gas update on the CPU. Order one only needs surface fluxes.
-`ASTROTIGER_CUDA=auto` uses the number of cell–species pairs in the batch.
+`OCTOII_CUDA=auto` uses the number of cell–species pairs in the batch.
 Other bases use CPU transport.
 MHD, radiation and the separate literature finite-volume drivers reject
 the species option.
@@ -200,7 +218,7 @@ The nonconstant coefficients are in `species_modes`, with an extra mode
 axis after species. Restart with the same count. Legacy means-only mixtures
 restart with cellwise constant mass fractions. Files without composition
 still work with transport disabled.
-Run `python3 benchmark/check_species.py build/astrotiger` with h5py and NumPy
+Run `python3 benchmark/check_species.py build/octoII` with h5py and NumPy
 for the end-to-end conservation, output and restart checks. The HPX comparison
 checks the complete checkpoint against serial CPU transport, including
 regridding and restart. Pass `--cuda` to require GPU work on each active owner
@@ -208,8 +226,8 @@ of a mixture. These examples use an HPX build with the TCP parcelport.
 Select the launcher options for the parcelport configured on your machine.
 
 ```sh
-python3 benchmark/check_species_hpx.py build/astrotiger --launcher "hpxrun.py -p tcp"
-python3 benchmark/check_species_hpx.py build/astrotiger --launcher "hpxrun.py -p tcp" --cuda
+python3 benchmark/check_species_hpx.py build/octoII --launcher "hpxrun.py -p tcp"
+python3 benchmark/check_species_hpx.py build/octoII --launcher "hpxrun.py -p tcp" --cuda
 ```
 
 #### Chemical composition of each evolved species
@@ -220,7 +238,7 @@ contains 75% atomic hydrogen and 25% helium by mass. Field 1 is molecular
 hydrogen.
 
 ```sh
-./build/astrotiger --run.problem=sod --hydro.composition='{{0.75,H},{0.25,He}},H2' --run.finalTime=.01
+./build/octoII --run.problem=sod --hydro.composition='{{0.75,H},{0.25,He}},H2' --run.finalTime=.01
 ```
 
 The equivalent INI setting is
@@ -242,7 +260,7 @@ still specify how much of each field is present in each cell.
   by name or symbol, case insensitive. Exact molecular and ion symbols take
   precedence, so `CO` is carbon monoxide and `Co` is cobalt.
 * Use `H2`, `HD`, `D2`, `H2+`, `HD+`, `D2+`, `H3+`, `H2D+`, `HD2+`, `D3+`,
-  `HeH+`, `LiH`, `CO`, `OH` or `H2O` for molecules, and `H+`, `H-`, `D+`,
+  `HeH+`, `HeD+`, `LiH`, `CO`, `OH` or `H2O` for molecules, and `H+`, `H-`, `D+`,
   `D-`, `He+` or `He++` for atomic ions.
   The primordial choices follow [Grackle](https://arxiv.org/abs/1610.09591)
   and [Galli & Palla](https://arxiv.org/abs/astro-ph/9803315).
@@ -306,7 +324,7 @@ Silo snapshots and HDF5 checkpoints store the ordered mapping once in
 `file["species_composition"][:].tobytes().decode("ascii")`. Supply the same
 mapping on restart. A changed field order or composition is rejected.
 Count-only checkpoints remain usable with the same anonymous count.
-Run `python3 benchmark/check_chemistry.py build/astrotiger` for uniform and
+Run `python3 benchmark/check_chemistry.py build/octoII` for uniform and
 AMR output, restart and compatibility checks.
 
 #### Primordial reactions
@@ -334,10 +352,10 @@ The [Queen Bee study](benchmark/literature_suite/README.md) includes all 61 runs
 mesh choices, plotting scripts and M1, M2 and M3 comparisons.
 
 ```sh
-./build/astrotiger --run.problem=shu_osher
-./build/astrotiger --run.problem=jeans_unstable
-./build/astrotiger --run.problem=mhd_rotor
-./build/astrotiger --run.problem=emitting_sphere_m3 --run.mode=opaque
+./build/octoII --run.problem=shu_osher
+./build/octoII --run.problem=jeans_unstable
+./build/octoII --run.problem=mhd_rotor
+./build/octoII --run.problem=emitting_sphere_m3 --run.mode=opaque
 ctest --test-dir build -R Literature --output-on-failure
 ```
 
@@ -352,9 +370,9 @@ already use three spatial dimensions. The [resolution study](benchmark/volume_st
 describes the reference solutions, measured rates and movie commands.
 
 ```sh
-./build/astrotiger --run.problem=rayleigh_taylor_3d --grid.cellsPerAxis=32 --output.interval=48
-./build/astrotiger --run.problem=mhd_blast_3d --grid.cellsPerAxis=40 --output.interval=2
-./build/astrotiger --run.problem=double_shadow_3d_m3 --grid.cellsPerAxis=60 --output.interval=5
+./build/octoII --run.problem=rayleigh_taylor_3d --grid.cellsPerAxis=32 --output.interval=48
+./build/octoII --run.problem=mhd_blast_3d --grid.cellsPerAxis=40 --output.interval=2
+./build/octoII --run.problem=double_shadow_3d_m3 --grid.cellsPerAxis=60 --output.interval=5
 ctest --test-dir build -R Volume --output-on-failure
 ```
 
@@ -423,7 +441,7 @@ each request once, before the numerical loop.
 
 Use [stellar SCF](SCF.md) to build a single star or synchronized binary
 with polytropic or bipolytropic structure. For example,
-`./build/astrotiger --run.problem=scf --run.mode=binary --scf.contact=0.25`
+`./build/octoII --run.problem=scf --run.mode=binary --scf.contact=0.25`
 constructs a binary with a common envelope and writes `scf_binary.csv`.
 
 `--run.problem=gravity` defaults to 3D multigrid on a uniform cube with
@@ -433,11 +451,11 @@ multipole method (FMM) with `--gravity.solver=fmm`. Both solvers accept
 For a square mesh add `--gravity.dimensions=2` to an FMM run.
 
 ```sh
-./build/astrotiger --run.problem=gravity --run.mode=multipole --gravity.multipoleDegree=8 --grid.order=4 --grid.cellsPerAxis=64
-./build/astrotiger --run.problem=gravity --run.mode=james --grid.order=4 --grid.cellsPerAxis=64
-./build/astrotiger --run.problem=gravity --run.mode=periodic --grid.order=2 --grid.cellsPerAxis=64
-./build/astrotiger --run.problem=gravity --gravity.solver=fmm --run.mode=periodic --grid.order=4
-./build/astrotiger --run.problem=gravity --gravity.solver=fmm --gravity.dimensions=2 --run.mode=james
+./build/octoII --run.problem=gravity --run.mode=multipole --gravity.multipoleDegree=8 --grid.order=4 --grid.cellsPerAxis=64
+./build/octoII --run.problem=gravity --run.mode=james --grid.order=4 --grid.cellsPerAxis=64
+./build/octoII --run.problem=gravity --run.mode=periodic --grid.order=2 --grid.cellsPerAxis=64
+./build/octoII --run.problem=gravity --gravity.solver=fmm --run.mode=periodic --grid.order=4
+./build/octoII --run.problem=gravity --gravity.solver=fmm --gravity.dimensions=2 --run.mode=james
 ```
 
 The driver uses `--grid.boxLength` for box length and `--initial.totalMass` for the mass
@@ -572,7 +590,7 @@ For the lattice Green’s function integral see
 
 The [nodal gravity coupling](benchmark/nodal_gravity.md) evolves an isolated
 star with cubic LGL elements, subcell limiting, SSPRK(10,4) and the fourth-order
-James solver. With FFTW3 and `ASTROTIGER_JAMES=ON`, run a radial expansion with
+James solver. With FFTW3 and `OCTOII_JAMES=ON`, run a radial expansion with
 
 ```sh
 cmake --build build --target nodal_star_multigrid_simd
@@ -590,10 +608,10 @@ after the CFL number. Use `positive momentum original` for linear momentum alone
 
 The [SIMD solver](include/nodal_simd_gravity.hpp) packs interior DG elements
 and [finite-volume lines at the free surface](benchmark/nodal_gravity_surface.md).
-Set `ASTROTIGER_SURFACE=scalar` to keep SIMD in the DG interior and use
+Set `OCTOII_SURFACE=scalar` to keep SIMD in the DG interior and use
 the scalar surface control. The `nodal_star_multigrid` target runs scalar
 hydro throughout. Both drivers use the same SIMD gravity smoother by
-default. Set `ASTROTIGER_GRAVITY_SMOOTHER=scalar` to select scalar smoothing.
+default. Set `OCTOII_GRAVITY_SMOOTHER=scalar` to select scalar smoothing.
 The [paired checks](benchmark/nodal_gravity.md#reproduce-the-checks)
 compare LLF and HLLC for hydrostatic, expanding, translating and rotating stars.
 The [single-core timings](benchmark/nodal_gravity.md#single-core-timings)
@@ -601,7 +619,7 @@ separate hydro and gravity for each case. The [profile](benchmark/nodal_gravity_
 shows the costs of scalar surface work, multigrid sweeps and James screening.
 
 Both stellar drivers also support [experimental tensor Hermite gravity](benchmark/nodal_hermite.md).
-Set `ASTROTIGER_GRAVITY_HERMITE=james1` for reciprocal cubic interpolation.
+Set `OCTOII_GRAVITY_HERMITE=james1` for reciprocal cubic interpolation.
 This uses one symmetric James solve and conserves energy without a global
 thermal correction. Select [`jet1`, `jet2` or `jet3`](benchmark/nodal_hermite_independent.md)
 for reciprocal, independently solved derivatives using 8, 27 or 64 James
@@ -630,10 +648,10 @@ the second- or fourth-order gradient and, for multigrid, the matching
 Poisson stencil.
 
 ```sh
-./build/astrotiger --run.problem=dark_matter --grid.cellsPerAxis=32 \
+./build/octoII --run.problem=dark_matter --grid.cellsPerAxis=32 \
   --initial.particleCount=10000 --initial.totalMass=0.001 --run.finalTime=1
 
-./build/astrotiger --run.problem=dark_matter --run.mode=wave \
+./build/octoII --run.problem=dark_matter --run.mode=wave \
   --grid.cellsPerAxis=16 --initial.particleCount=4096 --grid.order=4 \
   --grid.scale.initial=0.5 --grid.scale.hubbleConstant=1 \
   --initial.totalMass=0.03580986219567645 --run.finalTime=0.1
@@ -701,10 +719,10 @@ at least two HPX localities. The distributed solver uses the second-order
 periodic multigrid stencil on a uniform mesh. Fourth-order and FMM runs
 use the local solver. The sphere and wave use the ordinary HPX build.
 For fresh distributed `2lpt` starts enable
-[`ASTROTIGER_DISTRIBUTED_2LPT`](BOLTZMANN.md#distributed-generation-with-hpxfft).
+[`OCTOII_DISTRIBUTED_2LPT`](BOLTZMANN.md#distributed-generation-with-hpxfft).
 
 ```sh
-mpiexec -n 2 ./build-lpt/astrotiger --hpx:localities=2 --hpx:threads=1 \
+mpiexec -n 2 ./build-lpt/octoII --hpx:localities=2 --hpx:threads=1 \
   --hpx:ini=hpx.parcel.mpi.enable=1 --run.problem=dark_matter --run.mode=2lpt \
   --amr.distributed=true --grid.cellsPerAxis=32 --initial.particleCount=32768 \
   --grid.boxLength=100 --run.finalTime=4 --checkpoint.interval=1
@@ -732,11 +750,11 @@ Use `cosmology_3d` for a single 2LPT realization split into an ideal gas
 and collisionless particles. The problem enables both components and
 periodic self-gravity automatically. Its default octree layout distributes
 the base mesh even before refinement. Build with
-[`ASTROTIGER_DISTRIBUTED_2LPT=ON`](BOLTZMANN.md#distributed-generation-with-hpxfft)
+[`OCTOII_DISTRIBUTED_2LPT=ON`](BOLTZMANN.md#distributed-generation-with-hpxfft)
 for a fresh start across HPX localities.
 
 ```sh
-mpiexec -n 2 ./build-lpt/astrotiger --hpx:localities=2 --hpx:threads=1 \
+mpiexec -n 2 ./build-lpt/octoII --hpx:localities=2 --hpx:threads=1 \
   --hpx:ini=hpx.parcel.mpi.enable=1 --run.problem=cosmology_3d --run.mode=2lpt \
   --amr.distributed=true --grid.cellsPerAxis=8 --amr.layout=octree \
   --amr.blockSize=4 --amr.levels=1 --amr.threshold=0.001 --amr.subcycle=true \
@@ -762,7 +780,7 @@ control only the particles. For example, on an MPI-enabled HPX build, run
 two localities with
 
 ```sh
-mpiexec -n 2 ./build/astrotiger --hpx:localities=2 --hpx:threads=1 \
+mpiexec -n 2 ./build/octoII --hpx:localities=2 --hpx:threads=1 \
   --hpx:ini=hpx.parcel.mpi.enable=1 --amr.distributed=true \
   --run.problem=sedov_3d --gravity.darkMatter=true --grid.cellsPerAxis=12 \
   --amr.layout=octree --amr.levels=1 --amr.subcycle=true \
@@ -770,7 +788,7 @@ mpiexec -n 2 ./build/astrotiger --hpx:localities=2 --hpx:threads=1 \
 ```
 
 Run the same gas and particle problem locally by omitting the first two
-lines and invoking `./build/astrotiger` with the remaining options. The
+lines and invoking `./build/octoII` with the remaining options. The
 mixed solver uses a stationary periodic box with ideal gas. Both RK and
 ADER support synchronized steps and hydro subcycling. Particle-only runs
 use `--run.problem=dark_matter` and can include expansion.
@@ -843,7 +861,7 @@ and falls to zero at 0.4. The radial pressure gradient balances rotation.
 
 The optional Newtonian EOS uses [dmarce1/helmholtz](https://github.com/dmarce1/helmholtz/tree/c5ada4f1e10ee5eae159758b404b98187027ca81).
 The default build and `--hydro.eos=ideal` retain the original ideal-gas solver.
-With `ASTROTIGER_HELMHOLTZ=ON`, CMake looks for the installed
+With `OCTOII_HELMHOLTZ=ON`, CMake looks for the installed
 `helmholtz::helmholtz` package, then fetches the pinned revision if needed.
 For an offline source build, add
 `-DFETCHCONTENT_SOURCE_DIR_HELMHOLTZ=/path/to/helmholtz`. Building the
@@ -851,10 +869,10 @@ dependency from source requires CMake 3.25 or newer. Its embedded table
 needs no external file at runtime.
 
 ```sh
-cmake -S . -B build_helm -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_HELMHOLTZ=ON
-cmake --build build_helm --target astrotiger astro_helmholtz_tests
+cmake -S . -B build_helm -DCMAKE_BUILD_TYPE=Release -DOCTOII_HELMHOLTZ=ON
+cmake --build build_helm --target octoII astro_helmholtz_tests
 ctest --test-dir build_helm -R '^(Helmholtz|Problems\.(Amr)?Helmholtz)' --output-on-failure
-./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
   --hydro.abar=12 --hydro.zbar=6 --run.finalTime=0.001 --output.enabled=false
 ```
 
@@ -865,7 +883,7 @@ carbon. To couple the EOS to the transported composition, specify the
 chemical constituents and omit the fixed composition controls.
 
 ```sh
-./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
   --hydro.composition='{{0.75,H},{0.25,He}},H2,He-4' --run.finalTime=.001
 ```
 
@@ -893,6 +911,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.sahaDeuterium` | false | Resolve HD and D₂ separately, requires `hydro.sahaH2=true` |
 | `hydro.sahaHydrogenIons` | false | Include H⁻, H₂⁺ and H₃⁺, requires `hydro.sahaH2=true` |
 | `hydro.sahaDeuteriumIons` | false | Include D⁻, HD⁺, D₂⁺, H₂D⁺, HD₂⁺ and D₃⁺, requires `hydro.sahaDeuterium=true` and `hydro.sahaHydrogenIons=true` |
+| `hydro.sahaHeliumHydrides` | false | Include HeH⁺ and HeD⁺, requires `hydro.sahaDeuterium=true` |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -921,7 +940,7 @@ HLLC solver use the Newtonian acoustic speed at fixed nuclear composition.
 [Coleman (2020), §§3.3 and 4.4](https://arxiv.org/pdf/1909.05274#page=4)
 demonstrates HLLC for general equations of state, including Helmholtz.
 
-AstroTiger uses [Davis (1988)](https://doi.org/10.1137/0909030) estimates
+OctoII uses [Davis (1988)](https://doi.org/10.1137/0909030) estimates
 S_L = min(u_L − a_L, u_R − a_R) and S_R = max(u_L + a_L, u_R + a_R)
 with normal velocities u. The jump conditions give the contact speed and
 common pressure without another table inversion. Supersonic faces use the
@@ -944,7 +963,7 @@ local and fixed Saha, the stored second value is −3 for pooled H₂ and
 With hydrogen ions enabled the corresponding tags are −5 and −6.
 Including deuterium ions uses −7.
 Use the same settings on restart. Run `python3 benchmark/check_molecular_weight.py
-build_helm/astrotiger` for uniform and AMR checks with h5py and NumPy.
+build_helm/octoII` for uniform and AMR checks with h5py and NumPy.
 Add `--launcher "hpxrun.py -p tcp"` for a two-locality comparison on
 an HPX build with the TCP parcelport.
 
@@ -954,7 +973,7 @@ To solve for equilibrium ionization using the evolving gas composition,
 give each transported species a composition and select `local`.
 
 ```sh
-./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
   --hydro.composition='H2,He-4,H,HD' --hydro.sahaMixture=local \
   --hydro.densityUnit=1e-4 --hydro.velocityUnit=1.25e6 \
   --run.finalTime=0.00001
@@ -980,7 +999,7 @@ For a fixed mixture, this example uses 75% hydrogen, 23% helium and
 2% carbon by mass and starts in the hydrogen ionization region.
 
 ```sh
-./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
   --hydro.sahaMixture=0.75:1:1,0.23:4:2,0.02:12:6 \
   --hydro.densityUnit=1e-4 --hydro.velocityUnit=1.25e6 \
   --run.finalTime=0.00001 --output.enabled=false
@@ -1026,7 +1045,7 @@ Set `hydro.sahaH2=true` with either `hydro.sahaMixture=local` or a fixed
 list of triples. For example, this Sod run starts in a cool molecular gas.
 
 ```sh
-./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
   --hydro.composition=H2 --hydro.sahaMixture=local --hydro.sahaH2=true \
   --hydro.densityUnit=1e-4 --hydro.velocityUnit=4e5 --run.finalTime=.00001
 ```
@@ -1068,7 +1087,7 @@ Add `--hydro.sahaDeuterium=true` to a molecular Saha run to conserve H and D
 separately. For example, start with a transported mix of H and D by mass.
 
 ```sh
-./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
   --hydro.composition='{{0.75,H},{0.25,D}}' --hydro.sahaMixture=local \
   --hydro.sahaH2=true --hydro.sahaDeuterium=true \
   --hydro.densityUnit=1e-4 --hydro.velocityUnit=3e5 --run.finalTime=.00001
@@ -1112,7 +1131,7 @@ for [H](https://janaf.nist.gov/tables/H-001.html),
 Add `--hydro.sahaHydrogenIons=true` to either molecular Saha mode. For example,
 
 ```sh
-./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
   --hydro.composition=H --hydro.sahaMixture=local --hydro.sahaH2=true \
   --hydro.sahaHydrogenIons=true --hydro.densityUnit=1e-4 \
   --hydro.velocityUnit=7e5 --run.finalTime=.00001
@@ -1153,7 +1172,7 @@ Use the following settings to solve jointly for the neutral molecules,
 H⁻, H₂⁺, H₃⁺ and all six deuterium ions.
 
 ```sh
-./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
   --hydro.composition=HD --hydro.sahaMixture=local --hydro.sahaH2=true \
   --hydro.sahaDeuterium=true --hydro.sahaHydrogenIons=true \
   --hydro.sahaDeuteriumIons=true --hydro.densityUnit=1e-4 \
@@ -1197,6 +1216,39 @@ Use the ion options only where molecular equilibrium is appropriate.
 In very hot, dilute gas, electron capture can push the equilibrium below
 HELM's free-electron density floor. Above 5 × 10⁷ K the solver rejects
 such states because the dilute continuation neglects pairs.
+
+###### Helium hydride equilibrium
+
+Enable `hydro.sahaHeliumHydrides` with `hydro.sahaH2` and
+`hydro.sahaDeuterium`. You can enable the other molecular ions
+separately. For example, use an equal mass mixture
+of the two labelled ions as the starting composition.
+
+```sh
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.composition='{{0.5,HeH+},{0.5,HeD+}}' --hydro.sahaMixture=local \
+  --hydro.sahaH2=true --hydro.sahaDeuterium=true --hydro.sahaHeliumHydrides=true \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=7e5 --run.finalTime=.00001
+```
+
+A fixed Saha mixture works too. Each cell equilibrates He + H⁺ ⇌ HeH⁺
+and He + D⁺ ⇌ HeD⁺ while conserving H, D, He and charge. Only free helium
+participates in the atomic He, He⁺ and He²⁺ ladder. Each hydride contributes
+one positive charge and reduces the heavy particle count by one. The solver
+includes binding and excitation in the EOS and differentiates all three
+inventories for the thermal response. Keep the same equilibrium options
+when restarting.
+
+The Silo fields `equilibrium_heh_plus_fraction` and
+`equilibrium_hed_plus_fraction` give n(HeH⁺)/N and n(HeD⁺)/N respectively,
+where N counts all H and D nuclei. Each molecule contains one such nucleus.
+Both fields vanish without helium or when N is zero.
+
+The [molecular data](src/saha_molecules.ipp) use ⁴He for all helium
+isotopes, the dissociation energies of [HeH⁺](https://doi.org/10.1063/1.4768169)
+and [HeD⁺, Table S4](https://www.frontiersin.org/api/v4/articles/664693/file/Data_Sheet_1.PDF/664693_supplementary-materials_datasheets_1_pdf/1#page=5),
+and positive Boltzmann sums fitted to [Engel et al., Table 5](https://arxiv.org/pdf/astro-ph/0411267#page=5).
+The fits extrapolate above 9,000 K. Use these abundances for cool gas.
 
 #### Planar Noh wall shock
 
@@ -1256,9 +1308,9 @@ with c = 1 and 1 < `--hydro.gamma` ≤ 2 (default 5/3). Gravity, radiation
 exchange and the Newtonian dual-energy switches do not enter this mode.
 
 ```sh
-./build/astrotiger --run.problem=sod --run.mode=srhd --output.enabled=false
-./build/astrotiger --run.problem=sedov --run.mode=srhd --hydro.gamma=1.3333333333333333
-./build/astrotiger --run.problem=kelvin_helmholtz --run.mode=srhd --output.interval=25
+./build/octoII --run.problem=sod --run.mode=srhd --output.enabled=false
+./build/octoII --run.problem=sedov --run.mode=srhd --hydro.gamma=1.3333333333333333
+./build/octoII --run.problem=kelvin_helmholtz --run.mode=srhd --output.interval=25
 ```
 
 For rest density ρ, pressure p and velocity v, define W = (1 − |v|²)⁻¹ᐟ²
@@ -1303,10 +1355,10 @@ All three components of velocity and magnetic field evolve even on the
 one-dimensional mesh.
 
 ```sh
-./build/astrotiger --run.problem=brio_wu --output.interval=25
-./build/astrotiger --run.problem=alfven_wave --output.enabled=false
-./build/astrotiger --run.problem=orszag_tang --checkpoint.interval=50
-./build/astrotiger --run.problem=orszag_tang --checkpoint.restart=orszag_tang.50.chk.h5
+./build/octoII --run.problem=brio_wu --output.interval=25
+./build/octoII --run.problem=alfven_wave --output.enabled=false
+./build/octoII --run.problem=orszag_tang --checkpoint.interval=50
+./build/octoII --run.problem=orszag_tang --checkpoint.restart=orszag_tang.50.chk.h5
 ```
 
 The periodic Alfvén wave and Orszag–Tang vortex support patch AMR. For
@@ -1318,9 +1370,9 @@ with `--hydro.integrator=ader`. Both stepping modes are supported. The
 one-dimensional shock tubes and the uniform MHD solver retain Runge–Kutta.
 
 ```sh
-./build/astrotiger --run.problem=alfven_wave --grid.cellsPerAxis=16 \
+./build/octoII --run.problem=alfven_wave --grid.cellsPerAxis=16 \
   --amr.levels=1 --amr.regridInterval=4 --output.enabled=false
-./build/astrotiger --run.problem=alfven_wave_3d --grid.cellsPerAxis=8 \
+./build/octoII --run.problem=alfven_wave_3d --grid.cellsPerAxis=8 \
   --amr.levels=1 --amr.subcycle=true --run.finalTime=0.02 --output.enabled=false
 ```
 
@@ -1372,7 +1424,7 @@ for fluxes, the CFL bound, diagnostic definitions and reference runs.
 ### Radiation profiles
 
 For [implicit gray or multigroup flux-limited diffusion](FLD.md) on a
-uniform 3D cube, run `./build/astrotiger --run.problem=radiation_fld`.
+uniform 3D cube, run `./build/octoII --run.problem=radiation_fld`.
 Use `--radiation.groupEdges=2,5` for three bands.
 
 For the [OctoTiger benchmarks](benchmark/radiation_campaign.md), append
@@ -1381,13 +1433,13 @@ For the [OctoTiger benchmarks](benchmark/radiation_campaign.md), append
 An unsuffixed benchmark name selects M1.
 
 ```sh
-./build/astrotiger --run.problem=radiation_m1
-./build/astrotiger --run.problem=radiation_m2 --radiation.clightRsla=4
-./build/astrotiger --run.problem=gaussian_pulse_m2 --grid.order=4
-./build/astrotiger --run.problem=gaussian_pulse_m3 --grid.order=4
-./build/astrotiger --run.problem=radiation_m3 --radiation.clightRsla=4
-./build/astrotiger --run.problem=gaussian_pulse_m4 --grid.order=4
-./build/astrotiger --run.problem=radiation_m4 --radiation.clightRsla=4
+./build/octoII --run.problem=radiation_m1
+./build/octoII --run.problem=radiation_m2 --radiation.clightRsla=4
+./build/octoII --run.problem=gaussian_pulse_m2 --grid.order=4
+./build/octoII --run.problem=gaussian_pulse_m3 --grid.order=4
+./build/octoII --run.problem=radiation_m3 --radiation.clightRsla=4
+./build/octoII --run.problem=gaussian_pulse_m4 --grid.order=4
+./build/octoII --run.problem=radiation_m4 --radiation.clightRsla=4
 ```
 
 The `radiation_m1` through `radiation_m4` cases perform periodic radiation
@@ -1418,7 +1470,7 @@ or without pair reactions. For example, this run has three bands, from zero to 2
 and 5 to infinity in units of `hν/(k_B T_ref)`.
 
 ```sh
-./build/astrotiger --run.problem=radiation_m3 --grid.order=3 \
+./build/octoII --run.problem=radiation_m3 --grid.order=3 \
   --radiation.groupEdges=2,5 --radiation.absorption=1,10,40 \
   --radiation.scattering=30,3,0 --radiation.clightRsla=3
 ```
@@ -1530,7 +1582,7 @@ For example, this five-band run includes Doppler redistribution and no
 absorption.
 
 ```sh
-./build/astrotiger --run.problem=radiation_m3 --grid.order=3 \
+./build/octoII --run.problem=radiation_m3 --grid.order=3 \
   --radiation.groupEdges=1,2,4,8 --radiation.compton=true \
   --radiation.gasTemperature=1e7 --radiation.absorption=0 --radiation.scattering=100
 ```
@@ -1596,7 +1648,7 @@ electrons in `radiation_m1`, `radiation_m2` and `radiation_m3`. This example
 includes electrons and photons above the electron rest energy.
 
 ```sh
-./build/astrotiger --run.problem=radiation_m2 --grid.order=3 \
+./build/octoII --run.problem=radiation_m2 --grid.order=3 \
   --radiation.groupEdges=0.5,1,2,4,8 --radiation.compton=relativistic \
   --radiation.gasTemperature=1e10 --radiation.absorption=0 --radiation.scattering=30
 ```
@@ -1665,7 +1717,7 @@ Select `radiation.compton=full` in any grouped M1 through M4 exchange
 problem. For example, this runs a slab moving at 0.85c along the x axis.
 
 ```sh
-./build/astrotiger --run.problem=radiation_m3 --grid.order=3 \
+./build/octoII --run.problem=radiation_m3 --grid.order=3 \
   --radiation.groupEdges=0.5,1,2,4,8 --radiation.compton=full \
   --radiation.gasTemperature=1e10 --radiation.gasBeta=0.85 \
   --radiation.absorption=0 --radiation.scattering=30 --run.finalTime=0.001
@@ -1749,7 +1801,7 @@ A moment set outside the resolved positive angular cone raises an error.
 The model assumes unpolarized radiation, a single gas/electron temperature,
 and a thermal scattering bath. Pair reactions can also track nonthermal leptons.
 
-Run `python3 benchmark/multigroup.py ./build/astrotiger` for the
+Run `python3 benchmark/multigroup.py ./build/octoII` for the
 [profile checks](benchmark/multigroup.py). These compare single-band and
 gray solutions, evaluate the M1 backward Euler residual, and check CSV
 sums, conservation, independent-band transport and the sign of the
@@ -1767,7 +1819,7 @@ Compton selectors are incompatible. The initial abundance
 boosted M4 slab starts with one positron per 500 net electrons.
 
 ```sh
-./build/astrotiger --run.problem=radiation_m4 --grid.order=2 \
+./build/octoII --run.problem=radiation_m4 --grid.order=2 \
   --radiation.groupEdges=0.5,1,2,4,8 --radiation.pairs=true \
   --radiation.pairFraction=0.002 --radiation.gasTemperature=5e9 \
   --radiation.gasBeta=0.6 --radiation.absorption=0 --radiation.scattering=30 \
@@ -1841,7 +1893,7 @@ Comptonization. Either option works separately. This example uses both,
 starting with all excess electrons and positrons at Lorentz factor 2.
 
 ```sh
-./build/astrotiger --run.problem=radiation_m4 --grid.order=1 \
+./build/octoII --run.problem=radiation_m4 --grid.order=1 \
   --radiation.groupEdges=0.5,1.5,3 --radiation.gasTemperature=5e9 \
   --radiation.pairGammas=1,1.5,2,4,8 --radiation.pairFraction=0.02 \
   --radiation.pairWeights=0,0,1,0,0 --radiation.threePhoton=true \
@@ -1917,7 +1969,7 @@ populations initially present. The same settings work with `radiation_m1`,
 `radiation_m2` and `radiation_m3`.
 
 ```sh
-./build/astrotiger --run.problem=radiation_m4 --grid.order=1 \
+./build/octoII --run.problem=radiation_m4 --grid.order=1 \
   --radiation.groupEdges=0.5,1.5 --radiation.gasTemperature=5e9 \
   --radiation.pairGammas=1,1.25,2.5 --radiation.pairWeights=0,1,0 \
   --radiation.pairFraction=.02 --radiation.nonthermalCompton=true \
@@ -2007,7 +2059,7 @@ ionization averages over them. The angular dependence uses the
 [Cooper–Zare dipole asymmetry](https://zarelab.com/wp-content/uploads/2020/06/27.pdf).
 Stimulated recombination is omitted.
 
-**Relativistic continuum.** Use `--radiation.relativisticPositronium=true`
+**Relativistic continuum and bound-state projection.** Use `--radiation.relativisticPositronium=true`
 for capture at all relative momenta. This implies bound pairs. Add
 `--radiation.photoionization=true` for its inverse. In C++ set the matching
 `PairModel` flags with `positronium`. The [spin-dependent kernel](src/ps_continuum.hpp)
@@ -2016,17 +2068,21 @@ uses the leading-order relativistic nS cross sections of
 The polar distribution resolves the spin-projected tree diagrams
 ([Martynenko & Saleev, Fig. 1](https://arxiv.org/pdf/hep-ph/9811511#page=2))
 and is normalized to the integrated rate. The continuum leptons have
-relativistic kinematics. The bound wavefunction is nonrelativistic.
+relativistic kinematics. The [bound-state projector](src/ps_projection.hpp)
+uses the finite mass and the full relative momentum dependence of the spinors
+and propagators. The spectrum, radial normalization and low-energy continuum
+use the Coulomb model.
 
 The matching prescription multiplies the Coulomb rate at relative
 momentum q by the hard result for each orbital and spin divided by its shared small-q,
 weak-Coulomb limit. For S states in units of c σ_T the latter is
 `q v_M σ_i = g_i α⁴/(n q)³` for spin multiplicity gᵢ = 1 or 3.
 For 2P, 3P and 3D, independent spin-projected tree amplitudes determine
-the integrated rates and photon directions. The P rates agree with
+the integrated rates and photon directions. In the zero-binding limit,
+the P rates agree with
 [Maxia et al., Eqs. 6.3–6.6](https://arxiv.org/pdf/2607.26739#page=43).
-For D the calculation uses the trace-free second derivative of the same
-massive amplitude. See the [projection and normalization](docs/positronium.md).
+D uses the trace-free quadratic angular projection of the same amplitude.
+Its zero-binding limit is the trace-free second derivative. See the [projection and normalization](docs/positronium.md).
 The interpolation between the Coulomb and hard limits is approximate.
 With COM photon energy k, r = √(1+q²) and v_M = 2q/r, detailed balance
 gives `σ_ion,i = r q v_M σ_cap,i / [g_i (2ℓ+1) k²]`.
@@ -2105,15 +2161,15 @@ contains the entire spectrum.
 
 **Anisotropic lepton transport.** For M1 through M4 add
 `--radiation.leptonTransport=true` with `--radiation.pairGammas`.
-This evolves lab-frame number and three directional moments per kinetic
-shell. Both charges share a distribution. Set `--radiation.leptonFlux=-.6`
+Each kinetic shell evolves lab-frame number and all independent angular
+moments through the selected radiation rank. Both charges share a distribution. Set `--radiation.leptonFlux=-.6`
 for an initial x dipole of −0.6 times each moving shell's abundance.
 The allowed range is [−1,1]. A nonnegative `--radiation.leptonScattering`
 sets the pitch-angle opacity in inverse code lengths. Both default to zero.
 For example, a periodic slab with a moving lepton population can be run with
 
 ```sh
-./build/astrotiger --run.problem=radiation_m4 --grid.order=1 \
+./build/octoII --run.problem=radiation_m4 --grid.order=1 \
   --radiation.groupEdges=0.5,1.5,3 --radiation.gasTemperature=5e9 \
   --radiation.pairGammas=1,2,4,8 --radiation.pairWeights=0,1,0,0 \
   --radiation.pairFraction=.02 --radiation.leptonTransport=true \
@@ -2124,12 +2180,15 @@ For example, a periodic slab with a moving lepton population can be run with
 
 CSV columns `pair_hxK`, `pair_hyK`, `pair_hzK` give the lab number dipole
 of bin K in the same units as `pair_zK`. Multiply by the lepton speed for
-the number flux. The rest bin stays stationary. Two-photon production,
+the number flux. M2 also writes `pair_pxxK`, M3 adds `pair_qxxxK`, and M4
+adds `pair_rxxxxK`. These are the raw number moments in slab symmetry.
+The rest bin stays stationary. Two-photon production,
 photoionization and optional three-photon absorption inject directional
 moments. With transport the last channel automatically selects differential
 absorption. Its angular integration can be expensive for broad spectra.
-The [transport scheme](docs/positronium.md#transported-leptons) uses an M1
-closure at every radiation rank and first-order periodic spatial streaming.
+The [transport scheme](docs/positronium.md#transported-leptons) uses the
+same M1, M2, M3 or M4 closure as the photons, with first-order periodic
+spatial streaming at the physical speed of each shell.
 Capture, annihilation and scattering use angle-averaged collision kernels.
 
 **Nonthermal Compton cooling.** With `radiation.pairGammas` set,
@@ -2195,10 +2254,10 @@ Monte Carlo, DG, and the Valencia and FO-CCZ4 coupling interfaces.
 ## Isotropic M0 and P0 radiation
 
 ```sh
-./build/astrotiger --run.problem=radiation_m0 --radiation.clightRsla=2
-./build/astrotiger --run.problem=gaussian_pulse_p0 --grid.order=4
-./build/astrotiger --run.problem=gaussian_pulse_3d_m0 --grid.cellsPerAxis=16
-./build/astrotiger --run.problem=radiation_3d_p0 --grid.cellsPerAxis=8
+./build/octoII --run.problem=radiation_m0 --radiation.clightRsla=2
+./build/octoII --run.problem=gaussian_pulse_p0 --grid.order=4
+./build/octoII --run.problem=gaussian_pulse_3d_m0 --grid.cellsPerAxis=16
+./build/octoII --run.problem=radiation_3d_p0 --grid.cellsPerAxis=8
 ```
 
 Use either `_m0` or `_p0` on these four problems. Keeping only the constant
@@ -2230,9 +2289,9 @@ DG with four Legendre moments, fourth-order DG with six moments, and first-order
 finite volumes with 25 spherical harmonics, respectively.
 
 ```sh
-./build/astrotiger --run.problem=gaussian_pulse_p3 --grid.order=3 --grid.cellsPerAxis=128
-./build/astrotiger --run.problem=radiation_p5 --grid.order=4 --radiation.clightRsla=2
-./build/astrotiger --run.problem=gaussian_pulse_3d_p4 --grid.cellsPerAxis=16
+./build/octoII --run.problem=gaussian_pulse_p3 --grid.order=3 --grid.cellsPerAxis=128
+./build/octoII --run.problem=radiation_p5 --grid.order=4 --radiation.clightRsla=2
+./build/octoII --run.problem=gaussian_pulse_3d_p4 --grid.cellsPerAxis=16
 ```
 
 The [slab kernel](include/pn_slab.hpp) stores integrals $u_l$ against Legendre
@@ -2293,7 +2352,7 @@ With `BUILD_TESTING=ON`, run the angular flux, Fourier refinement, directional
 source, reduced-light-speed profile and endpoint predictor checks with
 
 ```sh
-cmake --build build --target astrotiger pn_slab_tests pn_exchange_tests pn_cartesian_tests implicit_ader_study
+cmake --build build --target octoII pn_slab_tests pn_exchange_tests pn_cartesian_tests implicit_ader_study
 ctest --test-dir build --output-on-failure -R '^(Pn\.|Ader\.ImplicitEndpoint|AmrDistributed\.HpxOnly|Problems\.(List$|GaussianP|RadiationP|CartesianP|CartesianM0|CartesianExchange|InvalidPn|InvalidM0|Profiles$|GaussianM|RadiationM))'
 ```
 
@@ -2311,7 +2370,7 @@ above. The Sod example uses a 32² base mesh
 with one 2:1 refinement, so the smallest cell width is 1/64.
 
 ```sh
-./build/astrotiger --run.problem=sod --run.mode=srhd --grid.cellsPerAxis=32 \
+./build/octoII --run.problem=sod --run.mode=srhd --grid.cellsPerAxis=32 \
   --amr.levels=1 --amr.layout=patch --run.finalTime=0.125 --output.enabled=false
 ```
 
@@ -2327,11 +2386,11 @@ cell width is 1/40. To save solutions, omit `--output.enabled=false` and run
 each configuration in a separate directory.
 
 ```sh
-./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+./build/octoII --hpx:threads=1 --hpx:use-process-mask \
   --run.problem=sedov_3d --grid.cellsPerAxis=20 --amr.levels=1 \
   --amr.layout=patch --amr.subcycle=true --run.finalTime=0.00001 --output.enabled=false
 
-./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+./build/octoII --hpx:threads=1 --hpx:use-process-mask \
   --run.problem=sedov_3d --grid.cellsPerAxis=20 --amr.levels=1 \
   --amr.layout=octree --amr.blockSize=4 --amr.subcycle=true \
   --run.finalTime=0.00001 --output.enabled=false
@@ -2382,7 +2441,7 @@ commands, work distribution and traffic counters.
 | --- | --- | --- |
 | Newtonian ideal gas | Periodic 2D and 3D, including rotating and expanding 3D meshes | RK or ADER |
 | Relativistic fluid | Periodic 2D and 3D with HLL or HLLC | RK |
-| Helmholtz EOS | Periodic Newtonian square or cube, build with `ASTROTIGER_HELMHOLTZ=ON` | RK |
+| Helmholtz EOS | Periodic Newtonian square or cube, build with `OCTOII_HELMHOLTZ=ON` | RK |
 | [Ideal MHD](benchmark/amr_mhd_ader.md) | Periodic CT or GLM problems | RK or ADER |
 | [Self-gravity](benchmark/amr_gravity.md) | Stationary periodic 3D Euler with an auxiliary Poisson grid | RK or ADER with split gravity |
 | [Radiation](benchmark/amr_radiation.md) | 1D front and periodic 3D M1 through M4 transport tests | Finite volume |
@@ -2401,6 +2460,11 @@ refines the gas while keeping radiation uniform. The gray source uses
 volume quadrature on the finer cell at every overlap. Physical boundary
 examples, multigroup problems and MMS keep their existing solvers.
 
+[Single-size dust](DUST.md) advances on a separate periodic finite-volume
+grid. It exchanges momentum and heat with the gas through implicit Epstein
+drag. Use `dust_hydro` for gas and dust alone, or pass the existing coupled
+Euler and M1 driver to `dust::Hydro::advanceWith` for three independent meshes.
+
 ### Rigid rotation of the 3D mesh
 
 Set any combination of `grid.omega.x`, `grid.omega.y` and `grid.omega.z` for
@@ -2411,7 +2475,7 @@ The vector points along the right-handed axis through the unit cube center
 this run rotates at 3 radians per unit time about the direction (1, −2, 2).
 
 ```sh
-./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+./build/octoII --hpx:threads=1 --hpx:use-process-mask \
   --run.problem=sedov_3d --grid.cellsPerAxis=12 --amr.levels=1 \
   --amr.layout=octree --amr.subcycle=true --hydro.integrator=ader \
   --grid.omega.x=1 --grid.omega.y=-2 --grid.omega.z=2 \
@@ -2451,7 +2515,7 @@ matter plus vacuum universe at $a_i=0.5$ (redshift 1) with $H_0=1$ in
 inverse code time units.
 
 ```sh
-./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+./build/octoII --hpx:threads=1 --hpx:use-process-mask \
   --run.problem=sod_3d --grid.cellsPerAxis=8 --amr.levels=1 \
   --grid.scale.initial=0.5 --grid.scale.hubbleConstant=1 \
   --grid.scale.omegaMatter=0.3 --grid.scale.omegaLambda=0.7 \
@@ -2490,7 +2554,7 @@ unit of supercomoving time. Its initial physical angular velocity is eight
 radians per unit of physical time.
 
 ```sh
-./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+./build/octoII --hpx:threads=1 --hpx:use-process-mask \
   --run.problem=sedov_3d --grid.cellsPerAxis=8 --amr.levels=1 \
   --grid.scale.initial=0.5 --grid.scale.hubbleConstant=1 \
   --grid.omega.y=2 --grid.omega.clock=supercomoving \
@@ -2537,7 +2601,7 @@ For example, this Sod run has one refinement and three fine steps per
 coarse step. Change `--amr.ratio` to 2 or 4 to select a different factor.
 
 ```sh
-./build/astrotiger --run.problem=sod --grid.cellsPerAxis=16 --amr.levels=1 \
+./build/octoII --run.problem=sod --grid.cellsPerAxis=16 --amr.levels=1 \
   --amr.layout=octree --amr.blockSize=2 --amr.ratio=3 --run.finalTime=0.00001 --output.enabled=false
 ```
 
@@ -2617,7 +2681,7 @@ interval in the subcycled run, or freeze both layouts with
 
 For SSPRK(3,3), [Hoang et al., Eq. (3.3)](https://arxiv.org/pdf/1905.09705#page=8)
 predict the coarse state for each fine stage from the first two coarse
-increments. AstroTiger uses those weights for the limiter and the Riemann
+increments. OctoII uses those weights for the limiter and the Riemann
 traces, and inverse stage scaling for the fine data needed by the coarse
 predictor. It limits predicted traces for positivity. Each mixed subface
 accumulates all modal fluxes from the $r$ fine steps with the RK weights.
@@ -2640,9 +2704,9 @@ The following commands compare the same spatial refinement settings.
 Both check tags every four fine steps while all three levels are active.
 
 ```sh
-./build/astrotiger --run.problem=sod --hydro.integrator=ader --grid.cellsPerAxis=64 --amr.levels=2 \
+./build/octoII --run.problem=sod --hydro.integrator=ader --grid.cellsPerAxis=64 --amr.levels=2 \
   --amr.subcycle=false --amr.regridInterval=4 --run.finalTime=0.024 --output.enabled=false
-./build/astrotiger --run.problem=sod --hydro.integrator=ader --grid.cellsPerAxis=64 --amr.levels=2 \
+./build/octoII --run.problem=sod --hydro.integrator=ader --grid.cellsPerAxis=64 --amr.levels=2 \
   --amr.subcycle=true --amr.regridInterval=1 --run.finalTime=0.024 --output.enabled=false
 ```
 
@@ -2653,7 +2717,7 @@ The periodic ideal gas hydro drivers and the manufactured solution study accept
 when the study mode is omitted and rejects radiation and coupled modes.
 
 ```sh
-APEX_DISABLE=1 ./build/astrotiger --hydro.integrator=ader --hpx:use-process-mask
+APEX_DISABLE=1 ./build/octoII --hydro.integrator=ader --hpx:use-process-mask
 APEX_DISABLE=1 ./build/mms_convergence --integrator=ader --mode=hydro --fields --check --hpx:use-process-mask > ader.csv
 ```
 
@@ -2733,10 +2797,10 @@ integrator comparison and its original run settings.
 ## Linearized gravity in harmonic coordinates
 
 ```sh
-cmake --build build --target linear_gr_tests astrotiger
+cmake --build build --target linear_gr_tests octoII
 ctest --test-dir build -R '^(LinearGr\.|Problems.LinearGr_)' --output-on-failure
-./build/astrotiger --run.problem=linear_gr_wave --grid.order=4 --grid.cellsPerAxis=32
-./build/astrotiger --run.problem=linear_gr_source --run.finalTime=0.375 --output.enabled=false
+./build/octoII --run.problem=linear_gr_wave --grid.order=4 --grid.cellsPerAxis=32
+./build/octoII --run.problem=linear_gr_source --run.finalTime=0.375 --output.enabled=false
 ```
 
 The [standard harmonic 1PM system](include/linear_gr.hpp) uses flat Cartesian
@@ -2782,9 +2846,9 @@ four gauge residuals to `<problem>.csv`.
 ### Two-way harmonic gravity and Valencia GRHD
 
 ```sh
-cmake --build build --target linear_gr_valencia_tests astrotiger
+cmake --build build --target linear_gr_valencia_tests octoII
 ctest --test-dir build -R '^(LinearGrValencia\.|Problems.GrhdLinearGr$)' --output-on-failure
-./build/astrotiger --run.problem=grhd_linear_gr --grid.order=3 --grid.cellsPerAxis=32
+./build/octoII --run.problem=grhd_linear_gr --grid.order=3 --grid.cellsPerAxis=32
 ```
 
 [linear_gr::hydro::Dg<D,N>](include/linear_gr_valencia.hpp) evolves the 50
@@ -2840,9 +2904,9 @@ norms and the change in integrated baryon mass corrected for atmosphere resets.
 ## Two scalar potentials with Valencia GRHD
 
 ```sh
-./build/astrotiger --run.problem=grhd_poisson --grid.order=3 --grid.cellsPerAxis=32
-./build/astrotiger --run.problem=grhd_poisson_2d
-./build/astrotiger --run.problem=grhd_poisson_3d
+./build/octoII --run.problem=grhd_poisson --grid.order=3 --grid.cellsPerAxis=32
+./build/octoII --run.problem=grhd_poisson_2d
+./build/octoII --run.problem=grhd_poisson_3d
 ```
 
 Use `grhd_poisson` for plane symmetry. The 2D and 3D cases are available
@@ -2902,9 +2966,9 @@ The exact solution has squared lapse and physical longitudinal metric
 $\alpha^2=\gamma_{xx}=1-0.1\sin(2\pi(x-t))$. The default end time is one period.
 
 ```sh
-cmake --build build --target astrotiger fo_ccz4_tests
+cmake --build build --target octoII fo_ccz4_tests
 ctest --test-dir build -R '^(FoCcz4|Problems.GaugeWave)' --output-on-failure
-./build/astrotiger --run.problem=gauge_wave --grid.cellsPerAxis=32 --grid.order=3
+./build/octoII --run.problem=gauge_wave --grid.cellsPerAxis=32 --grid.order=3
 ```
 
 Each cell has `grid.order` Lobatto points (2, 3 or 4). This problem always
@@ -2962,10 +3026,10 @@ The one-period gauge wave gave these combined field errors on MrCharlie
 ## Stationary Schwarzschild and Kerr tests
 
 ```sh
-cmake --build build --target fo_ccz4_tests astrotiger
+cmake --build build --target fo_ccz4_tests octoII
 ctest --test-dir build -R '^(KerrSchild|Problems.KerrSchild_)' --output-on-failure
-./build/astrotiger --run.problem=schwarzschild --output.interval=4
-./build/astrotiger --run.problem=kerr --output.interval=4
+./build/octoII --run.problem=schwarzschild --output.interval=4
+./build/octoII --run.problem=kerr --output.interval=4
 ```
 
 These vacuum tests follow [Dumbser et al., Sec. IV.D, Eqs. (55)–(56)](https://arxiv.org/pdf/1707.09910#page=18).
@@ -3013,7 +3077,7 @@ component errors before integration.
 
 ```sh
 ctest --test-dir build -R '^(Puncture|Problems.Puncture)' --output-on-failure
-./build/astrotiger --run.problem=schwarzschild_puncture --grid.order=4 --output.interval=2
+./build/octoII --run.problem=schwarzschild_puncture --grid.order=4 --output.interval=2
 ```
 
 This short 3D vacuum test starts from a centered, unboosted hole, with
@@ -3059,10 +3123,10 @@ periodic density and pressure perturbation. Both use harmonic slicing, zero
 shift and units $G=c=1$. The geometry and the fluid evolve together.
 
 ```sh
-cmake --build build --target astrotiger fo_ccz4_tests
+cmake --build build --target octoII fo_ccz4_tests
 ctest --test-dir build -R '^(Valencia|FoCcz4|Problems.Grhd)' --output-on-failure
-./build/astrotiger --run.problem=grhd_flrw --hydro.gamma=2
-./build/astrotiger --run.problem=grhd_wave --grid.cellsPerAxis=32 --grid.order=3
+./build/octoII --run.problem=grhd_flrw --hydro.gamma=2
+./build/octoII --run.problem=grhd_wave --grid.cellsPerAxis=32 --grid.order=3
 ```
 
 Each run reports the fractional change in integrated baryon mass and the
@@ -3125,10 +3189,10 @@ These uniform grids have no AMR or checkpoint support.
 ## Ideal Valencia GRMHD coupled to FO-CCZ4
 
 ```sh
-cmake --build build --target astrotiger fo_ccz4_tests
+cmake --build build --target octoII fo_ccz4_tests
 ctest --test-dir build -R '^(Grmhd|Valencia|FoCcz4|Problems.Grmhd)' --output-on-failure
-./build/astrotiger --run.problem=grmhd_wave --grid.cellsPerAxis=32 --grid.order=3
-./build/astrotiger --run.problem=grmhd_alfven --hydro.gamma=1.3333333333333333
+./build/octoII --run.problem=grmhd_wave --grid.cellsPerAxis=32 --grid.order=3
+./build/octoII --run.problem=grmhd_alfven --hydro.gamma=1.3333333333333333
 ```
 
 `grmhd_wave` evolves the spacetime and gas together. It starts with the
@@ -3183,9 +3247,9 @@ Alfvén wave had zero measured magnetic divergence at all four resolutions.
 
 ```sh
 ctest --test-dir build -R '^(Valencia|Grmhd|FoCcz4|Problems.Gr(hd|mhd))' --output-on-failure
-./build/astrotiger --run.problem=grhd_shock --grid.order=3
-./build/astrotiger --run.problem=grmhd_shock --grid.order=4
-./build/astrotiger --run.problem=grmhd_wave --hydro.atmosphereDensity=1e-6 \
+./build/octoII --run.problem=grhd_shock --grid.order=3
+./build/octoII --run.problem=grmhd_shock --grid.order=4
+./build/octoII --run.problem=grmhd_wave --hydro.atmosphereDensity=1e-6 \
   --hydro.atmospherePressure=1e-8 --hydro.maxMagnetization=100
 ```
 
@@ -3247,10 +3311,10 @@ four resolutions.
 ## TOV stars with dynamical FO-CCZ4
 
 ```sh
-cmake --build build --target astrotiger fo_ccz4_tests
+cmake --build build --target octoII fo_ccz4_tests
 ctest --test-dir build -R '^(Tov|FoCcz4Box|Problems.Tov_)' --output-on-failure
-./build/astrotiger --run.problem=grhd_tov --output.interval=1 --hydro.shockThreshold=0.95
-./build/astrotiger --run.problem=grmhd_tov --output.interval=1 --hydro.shockThreshold=0.95
+./build/octoII --run.problem=grhd_tov --output.interval=1 --hydro.shockThreshold=0.95
+./build/octoII --run.problem=grmhd_tov --output.interval=1 --hydro.shockThreshold=0.95
 ```
 
 Both tests evolve the matter and all 58 FO-CCZ4 fields on a 3D Cartesian
@@ -3349,8 +3413,8 @@ Use `--checkpoint.interval=0` to disable checkpoint writes. For example,
 run the following commands in a directory reserved for this simulation.
 
 ```sh
-APEX_DISABLE=1 ./build/astrotiger --checkpoint.interval=25 --hpx:bind=none
-APEX_DISABLE=1 ./build/astrotiger --checkpoint.restart=X.25.chk.h5 --hpx:bind=none
+APEX_DISABLE=1 ./build/octoII --checkpoint.interval=25 --hpx:bind=none
+APEX_DISABLE=1 ./build/octoII --checkpoint.restart=X.25.chk.h5 --hpx:bind=none
 ```
 
 For other hydro runs, repeat the original problem selection alongside the
@@ -3395,7 +3459,7 @@ timestep and Runge–Kutta work arrays.
 ## Time-dependent manufactured solution
 
 For [composable physics tests](tests/mms/README.md), build `mms_physics` with
-`-DASTROTIGER_BUILD_PHYSICS_MMS=ON` and the recursive hpxfft submodule.
+`-DOCTOII_BUILD_PHYSICS_MMS=ON` and the recursive hpxfft submodule.
 Run `--physics=single --check` first, then `--physics=coupled --check` or
 select a combination such as `--physics=hydro+gravity`. These tests use a
 second-order harness. The DG refinement study below has its own driver.
@@ -3494,7 +3558,7 @@ Antipodal pairs share work. The angular tables use linear storage in the
 latitude count, with no angular arrays per cell.
 
 The default rule has 64 Gauss–Legendre latitudes and 128 azimuths.
-`-DASTROTIGER_M2_LATITUDES=N` selects an even N with 2N azimuths for a
+`-DOCTOII_M2_LATITUDES=N` selects an even N with 2N azimuths for a
 whole build. A coarser rule reduces cost and can exclude more narrow beams.
 Vacuum and one or two exact beams have analytic closures. In the two-beam
 case the rank-one angular covariance fixes the chord supporting both rays.
@@ -3564,7 +3628,7 @@ positive at every ordinate. The Hessian uses the same ordinates with
 weights `4w/(m·α)^5`. Tracing the 49 quintic and sextic sums supplies
 all lower powers. The flux cache stores nine independent R components
 in multiple dimensions and seven in a slab. Set
-`-DASTROTIGER_M3_LATITUDES=N` for an even N ≥ 4 (default 64, 2N azimuths).
+`-DOCTOII_M3_LATITUDES=N` for an even N ≥ 4 (default 64, 2N azimuths).
 
 The [slab solver](src/m3_slab.cpp) uses four multipliers for axial data.
 It checks the two Hankel matrices for the weights `1 ± μ` following
@@ -3611,7 +3675,7 @@ It fits the frequency-integrated intensity proportional to
 `(α·m)⁻⁴`, with a quartic angular polynomial positive at every ordinate.
 The Newton matrix uses the same polar and azimuthal rule as the moments.
 Tracing the 36 degree-seven and 45 degree-eight sums supplies all lower
-powers. Set `-DASTROTIGER_M4_LATITUDES=N` for even N ≥ 6, default 64
+powers. Set `-DOCTOII_M4_LATITUDES=N` for even N ≥ 6, default 64
 with 2N azimuths. Vacuum and consistent one- and two-beam states have
 analytic fluxes. A finite grid can miss narrow distributions, in which
 case the solver reports a domain error.
@@ -4005,7 +4069,7 @@ the two end columns fixed, wraps transversely and checks both orientations
 after 1,200 steps at Δt/Δx = 0.2.
 
 A separate moving-shock check used the [Athena++ Quirk initial states and entropy diagnostic](https://github.com/PrincetonUniversity/athena/blob/5756e631ad52016aa6b8a27995c7cd955963a145/src/pgen/quirk.cpp).
-The AstroTiger run used 128 × 128 piecewise-constant cells, forward Euler,
+The OctoII run used 128 × 128 piecewise-constant cells, forward Euler,
 0.4 times the multidimensional CFL step, outflow end columns and periodic
 transverse boundaries. At t = 0.4 the absolute difference in `p/ρ^γ` between
 the first two rows at the original shock column was 7.63 × 10⁻⁷ with
@@ -4427,7 +4491,7 @@ normal velocity, so only three speeds are stored. The extra wave carries
 the independent tracer jump when pressure comes from total energy and
 the independent energy jump when pressure comes from the tracer. The direct projection
 uses the [ideal-gas jump decomposition in Gkeyll, equation 4](https://gkeyll.readthedocs.io/en/latest/dev/euler-eigensystem.html)
-with AstroTiger's momentum-first ordering.
+with OctoII's momentum-first ordering.
 
 M1 stores the minus, transverse and plus speeds, omitting the transverse
 speed in 1D. The transverse modes share a speed. At exact free streaming
@@ -6657,4 +6721,4 @@ C++23 templates and do not measure their performance.
 The standalone [subcell flux limiting experiment](benchmark/nodal_sod.md)
 compares collocated Lobatto DG, finite volume and two local blends on periodic
 Sod tubes. Build `nodal_sod` and `nodal_tests` separately. The normal
-`astrotiger` executable retains its existing limiter.
+`octoII` executable retains its existing limiter.

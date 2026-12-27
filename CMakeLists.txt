@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.18)
 
 option(CMAKE_EXPORT_COMPILE_COMMANDS "Generate the compilation database for C++ editors" ON)
-project(astrotiger LANGUAGES C CXX)
+project(octoII LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -38,7 +38,7 @@ if(NOT DEFINED CMAKE_CUDA_STANDARD)
   set(CMAKE_CUDA_STANDARD 20)
 endif()
 find_package(HPX CONFIG REQUIRED PATHS "$ENV{HOME}/local/hpx/${CMAKE_BUILD_TYPE}")
-find_library(ASTROTIGER_STACKTRACE_LIBRARY
+find_library(OCTOII_STACKTRACE_LIBRARY
   NAMES stdc++exp stdc++_libbacktrace
   HINTS ${CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES}
   REQUIRED
@@ -70,17 +70,17 @@ endif()
 # ------------------------------------------------------------------------------
 # SOURCES
 # ------------------------------------------------------------------------------
-set(ASTROTIGER_M2_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray M2 (2N azimuths)")
+set(OCTOII_M2_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray M2 (2N azimuths)")
 set_source_files_properties(src/m2_closure.cpp PROPERTIES
-  COMPILE_DEFINITIONS ASTROTIGER_M2_LATITUDES=${ASTROTIGER_M2_LATITUDES})
+  COMPILE_DEFINITIONS OCTOII_M2_LATITUDES=${OCTOII_M2_LATITUDES})
 
-set(ASTROTIGER_M3_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray M3 (2N azimuths)")
+set(OCTOII_M3_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray M3 (2N azimuths)")
 set_source_files_properties(src/m3_closure.cpp src/m3_slab.cpp tests/test_literature_radiation.cpp PROPERTIES
-  COMPILE_DEFINITIONS ASTROTIGER_M3_LATITUDES=${ASTROTIGER_M3_LATITUDES})
+  COMPILE_DEFINITIONS OCTOII_M3_LATITUDES=${OCTOII_M3_LATITUDES})
 
-set(ASTROTIGER_M4_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray M4 (2N azimuths)")
+set(OCTOII_M4_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray M4 (2N azimuths)")
 set_source_files_properties(src/m4_closure.cpp src/m4_slab.cpp PROPERTIES
-  COMPILE_DEFINITIONS "ASTROTIGER_M4_LATITUDES=${ASTROTIGER_M4_LATITUDES};ASTROTIGER_M3_LATITUDES=${ASTROTIGER_M3_LATITUDES}")
+  COMPILE_DEFINITIONS "OCTOII_M4_LATITUDES=${OCTOII_M4_LATITUDES};OCTOII_M3_LATITUDES=${OCTOII_M3_LATITUDES}")
 
 # GCC can otherwise skip alignment when the M1 loop needs over ten bytes
 # of padding. Align the caller since the convergence check is inlined.
@@ -89,7 +89,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x8
     $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-falign-loops=16>)
 endif()
 
-set(astrotiger_src
+set(octoII_src
   src/main.cpp
   src/problems.cpp
   src/hydro_run.cpp
@@ -142,7 +142,7 @@ set(astrotiger_src
   src/random.cpp
 )
 
-set(astrotiger_header
+set(octoII_header
    include/ader.hpp
    include/amr_exchange.hpp
    include/amr_frame.hpp
@@ -309,7 +309,23 @@ target_link_libraries(amr_hydro PUBLIC dg_transforms HPX::hpx grid_io amr_parall
 target_compile_options(amr_hydro PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(amr_hydro INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
-option(ASTROTIGER_HELMHOLTZ "Enable the tabulated Helmholtz EOS for Newtonian hydro" OFF)
+
+add_library(dust INTERFACE)
+target_link_libraries(dust INTERFACE amr_hydro)
+add_executable(dust_hydro EXCLUDE_FROM_ALL benchmark/dust_hydro.cpp)
+target_link_libraries(dust_hydro PRIVATE dust ${OCTOII_STACKTRACE_LIBRARY})
+if(BUILD_TESTING)
+  add_executable(dust_tests tests/test_dust.cpp tests/test_dust_transport.cpp)
+  target_link_libraries(dust_tests PRIVATE dust GTest::gtest_main ${OCTOII_STACKTRACE_LIBRARY})
+  add_test(NAME Dust.Hydro COMMAND dust_tests)
+  add_executable(dust_m1_tests tests/test_dust_radiation.cpp src/amr_radiation_hydro.cpp
+    src/radiation.cpp src/constants.cpp src/random.cpp)
+  target_link_libraries(dust_m1_tests PRIVATE dust GTest::gtest_main ${OCTOII_STACKTRACE_LIBRARY})
+  add_test(NAME Dust.IndependentMeshes COMMAND dust_m1_tests)
+  set_tests_properties(Dust.Hydro Dust.IndependentMeshes PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+endif()
+
+option(OCTOII_HELMHOLTZ "Enable the tabulated Helmholtz EOS for Newtonian hydro" OFF)
 add_executable(amr_radiation_overlap EXCLUDE_FROM_ALL benchmark/amr_radiation_overlap.cpp)
 target_link_libraries(amr_radiation_overlap PRIVATE amr_parallel)
 target_compile_options(amr_radiation_overlap PRIVATE -march=native
@@ -325,24 +341,24 @@ if(BUILD_TESTING)
     COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_hpx_only.cmake)
   add_executable(compare_patch_fields benchmark/compare_patch_fields.cpp)
   target_link_libraries(compare_patch_fields PRIVATE HDF5::HDF5)
-  set(ASTROTIGER_AMR_LAUNCHER "" CACHE STRING "Optional two-locality HPX launcher, e.g. mpiexec -n 2")
-  if(ASTROTIGER_AMR_LAUNCHER)
+  set(OCTOII_AMR_LAUNCHER "" CACHE STRING "Optional two-locality HPX launcher, e.g. mpiexec -n 2")
+  if(OCTOII_AMR_LAUNCHER)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(amr_check_options)
-    if(NOT ASTROTIGER_HELMHOLTZ)
+    if(NOT OCTOII_HELMHOLTZ)
       list(APPEND amr_check_options --skip-helmholtz)
     endif()
     add_test(NAME AmrDistributed.Checkpoints COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_hpx_patches.py $<TARGET_FILE:astrotiger>
-      --compare $<TARGET_FILE:compare_patch_fields> --threads 1 --launcher "${ASTROTIGER_AMR_LAUNCHER}"
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_hpx_patches.py $<TARGET_FILE:octoII>
+      --compare $<TARGET_FILE:compare_patch_fields> --threads 1 --launcher "${OCTOII_AMR_LAUNCHER}"
       ${amr_check_options})
     set_tests_properties(AmrDistributed.Checkpoints PROPERTIES PROCESSORS 2 TIMEOUT 600)
     add_test(NAME AmrDistributed.HydroOverlap COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/bench_hydro_overlap.py $<TARGET_FILE:astrotiger>
-      --comparator $<TARGET_FILE:compare_patch_fields> --threads 2 --launcher 2 "${ASTROTIGER_AMR_LAUNCHER}"
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/bench_hydro_overlap.py $<TARGET_FILE:octoII>
+      --comparator $<TARGET_FILE:compare_patch_fields> --threads 2 --launcher 2 "${OCTOII_AMR_LAUNCHER}"
       --verify --profile --width 16 --block 4 --end 1e-5)
     set_tests_properties(AmrDistributed.HydroOverlap PROPERTIES PROCESSORS 2 TIMEOUT 120)
-    separate_arguments(amr_launcher NATIVE_COMMAND "${ASTROTIGER_AMR_LAUNCHER}")
+    separate_arguments(amr_launcher NATIVE_COMMAND "${OCTOII_AMR_LAUNCHER}")
     set(amr_hpx_options --hpx:localities=2 --hpx:threads=1
       --hpx:ini=hpx.parcel.mpi.enable=1 --hpx:use-process-mask)
     add_executable(check_amr_hydro_vote tests/test_amr_hydro_vote.cpp)
@@ -351,14 +367,14 @@ if(BUILD_TESTING)
     add_test(NAME AmrDistributed.HydroVote COMMAND ${amr_launcher}
       $<TARGET_FILE:check_amr_hydro_vote> ${amr_hpx_options})
     set_tests_properties(AmrDistributed.HydroVote PROPERTIES PROCESSORS 2 TIMEOUT 60
-      ENVIRONMENT "APEX_DISABLE=1;ASTROTIGER_CUDA=0;ASTROTIGER_AMR_PROFILE=1")
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_AMR_PROFILE=1")
     add_executable(check_amr_partial tests/test_amr_partial.cpp)
     target_link_libraries(check_amr_partial PRIVATE amr_hydro)
     target_compile_options(check_amr_partial PRIVATE ${CXX_FLAGS})
     add_test(NAME AmrDistributed.FieldHalos COMMAND ${amr_launcher}
       $<TARGET_FILE:check_amr_partial> ${amr_hpx_options})
     set_tests_properties(AmrDistributed.FieldHalos PROPERTIES PROCESSORS 2 TIMEOUT 180
-      ENVIRONMENT "APEX_DISABLE=1;ASTROTIGER_CUDA=0")
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
     add_executable(check_amr_slabs tests/check_amr_slabs.cpp)
     target_link_libraries(check_amr_slabs PRIVATE amr_parallel gravity)
     target_compile_options(check_amr_slabs PRIVATE
@@ -375,11 +391,11 @@ if(BUILD_TESTING)
       $<TARGET_FILE:amr_species_halos> ${amr_hpx_options})
     set_tests_properties(AmrDistributed.SpeciesHalos PROPERTIES PROCESSORS 2 TIMEOUT 60)
     add_test(NAME AmrDistributed.Species COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_species_hpx.py $<TARGET_FILE:astrotiger>
-      --launcher "${ASTROTIGER_AMR_LAUNCHER}")
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_species_hpx.py $<TARGET_FILE:octoII>
+      --launcher "${OCTOII_AMR_LAUNCHER}")
     add_test(NAME AmrDistributed.WenoSpecies COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_species_hpx.py $<TARGET_FILE:astrotiger>
-      --launcher "${ASTROTIGER_AMR_LAUNCHER}" --reconstruction=weno
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_species_hpx.py $<TARGET_FILE:octoII>
+      --launcher "${OCTOII_AMR_LAUNCHER}" --reconstruction=weno
       --case euler2_rk_subcycle --case euler2_ader_subcycle)
     set_tests_properties(AmrDistributed.Species AmrDistributed.WenoSpecies
       PROPERTIES PROCESSORS 2 TIMEOUT 600
@@ -395,35 +411,35 @@ if(BUILD_TESTING)
     PROPERTIES ENVIRONMENT "APEX_DISABLE=1" PROCESSORS 2)
 endif()
 add_executable(amr_benchmark EXCLUDE_FROM_ALL benchmark/amr_benchmark.cpp src/util.cpp)
-target_link_libraries(amr_benchmark PRIVATE amr_hydro ${ASTROTIGER_STACKTRACE_LIBRARY})
+target_link_libraries(amr_benchmark PRIVATE amr_hydro ${OCTOII_STACKTRACE_LIBRARY})
 
 add_executable(subgrid_benchmark EXCLUDE_FROM_ALL benchmark/subgrid_benchmark.cpp src/util.cpp)
 target_compile_options(subgrid_benchmark PRIVATE ${CXX_FLAGS})
-target_link_libraries(subgrid_benchmark PRIVATE dg_transforms HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+target_link_libraries(subgrid_benchmark PRIVATE dg_transforms HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
 
 add_executable(moving_quirk EXCLUDE_FROM_ALL benchmark/moving_quirk.cpp)
-target_link_libraries(moving_quirk PRIVATE dg_transforms HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+target_link_libraries(moving_quirk PRIVATE dg_transforms HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
 
 add_executable(radiation_diffusion benchmark/radiation_diffusion.cpp)
 target_compile_options(radiation_diffusion PRIVATE ${CXX_FLAGS})
-target_link_libraries(radiation_diffusion PRIVATE dg_transforms HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+target_link_libraries(radiation_diffusion PRIVATE dg_transforms HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
 
-set(ASTROTIGER_NUCLEAR_NETWORK "off" CACHE STRING "Constant-density nuclear reaction network")
-set_property(CACHE ASTROTIGER_NUCLEAR_NETWORK PROPERTY STRINGS
+set(OCTOII_NUCLEAR_NETWORK "off" CACHE STRING "Constant-density nuclear reaction network")
+set_property(CACHE OCTOII_NUCLEAR_NETWORK PROPERTY STRINGS
   off aprox13 he-burn-19am cno_he_burn_34am ase-iron net90)
-if(ASTROTIGER_NUCLEAR_NETWORK AND NOT ASTROTIGER_NUCLEAR_NETWORK MATCHES
+if(OCTOII_NUCLEAR_NETWORK AND NOT OCTOII_NUCLEAR_NETWORK MATCHES
     "^(aprox13|he-burn-19am|cno_he_burn_34am|ase-iron|net90)$")
-  message(FATAL_ERROR "Unknown ASTROTIGER_NUCLEAR_NETWORK: ${ASTROTIGER_NUCLEAR_NETWORK}")
+  message(FATAL_ERROR "Unknown OCTOII_NUCLEAR_NETWORK: ${OCTOII_NUCLEAR_NETWORK}")
 endif()
 
-if(ASTROTIGER_HELMHOLTZ OR ASTROTIGER_NUCLEAR_NETWORK)
+if(OCTOII_HELMHOLTZ OR OCTOII_NUCLEAR_NETWORK)
   # Prefer an installed package. A local checkout also works entirely offline.
   if(NOT FETCHCONTENT_SOURCE_DIR_HELMHOLTZ)
     find_package(helmholtz CONFIG QUIET)
   endif()
   if(NOT TARGET helmholtz::helmholtz)
     include(FetchContent)
-    function(astrotiger_fetch_helmholtz)
+    function(octoII_fetch_helmholtz)
       set(BUILD_TESTING OFF)
       FetchContent_Declare(helmholtz
         GIT_REPOSITORY https://github.com/dmarce1/helmholtz.git
@@ -431,46 +447,46 @@ if(ASTROTIGER_HELMHOLTZ OR ASTROTIGER_NUCLEAR_NETWORK)
       FetchContent_MakeAvailable(helmholtz)
       set_property(TARGET helmholtz_example PROPERTY EXCLUDE_FROM_ALL TRUE)
     endfunction()
-    astrotiger_fetch_helmholtz()
+    octoII_fetch_helmholtz()
   endif()
 endif()
 
-if(ASTROTIGER_NUCLEAR_NETWORK)
-  if(ASTROTIGER_NUCLEAR_NETWORK STREQUAL "net90")
+if(OCTOII_NUCLEAR_NETWORK)
+  if(OCTOII_NUCLEAR_NETWORK STREQUAL "net90")
     enable_language(Fortran)
   endif()
   # All translation units must see the same Options layout.
-  add_compile_definitions(ASTROTIGER_NUCLEAR)
-  if(ASTROTIGER_HELMHOLTZ)
-    add_compile_definitions(ASTROTIGER_REACTIVE_HYDRO)
+  add_compile_definitions(OCTOII_NUCLEAR)
+  if(OCTOII_HELMHOLTZ)
+    add_compile_definitions(OCTOII_REACTIVE_HYDRO)
   endif()
   add_subdirectory(src/nuclear)
 endif()
 
-if(ASTROTIGER_HELMHOLTZ)
+if(OCTOII_HELMHOLTZ)
   add_library(astro_helmholtz STATIC src/helmholtz_eos.cpp src/saha.cpp)
   target_link_libraries(astro_helmholtz PUBLIC dg_transforms helmholtz::helmholtz)
   target_compile_options(astro_helmholtz PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   target_link_options(astro_helmholtz INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
-  target_compile_definitions(astro_helmholtz PUBLIC ASTROTIGER_HELMHOLTZ)
-  if(ASTROTIGER_NUCLEAR_NETWORK)
+  target_compile_definitions(astro_helmholtz PUBLIC OCTOII_HELMHOLTZ)
+  if(OCTOII_NUCLEAR_NETWORK)
     target_link_libraries(astro_helmholtz PUBLIC astro_nuclear)
   endif()
   target_link_libraries(amr_hydro PUBLIC astro_helmholtz)
 endif()
 
-option(ASTROTIGER_BUILD_PHYSICS_MMS "Build composable manufactured solutions with hpxfft" OFF)
-option(ASTROTIGER_DISTRIBUTED_2LPT "Distribute fresh 2LPT initial conditions with hpxfft" OFF)
-option(ASTROTIGER_BUILD_MMS "Build the periodic manufactured solution study" ON)
+option(OCTOII_BUILD_PHYSICS_MMS "Build composable manufactured solutions with hpxfft" OFF)
+option(OCTOII_DISTRIBUTED_2LPT "Distribute fresh 2LPT initial conditions with hpxfft" OFF)
+option(OCTOII_BUILD_MMS "Build the periodic manufactured solution study" ON)
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
   pkg_check_modules(FFTW3 QUIET IMPORTED_TARGET fftw3)
 endif()
-option(ASTROTIGER_JAMES "Enable James isolated gravity boundaries with FFTW3" ${FFTW3_FOUND})
+option(OCTOII_JAMES "Enable James isolated gravity boundaries with FFTW3" ${FFTW3_FOUND})
 # Use just one FFTW implementation in executables that also link James gravity.
-function(astrotiger_add_hpxfft)
-  # Keep upstream benchmark programs and their optional launchers out of AstroTiger.
+function(octoII_add_hpxfft)
+  # Keep upstream benchmark programs and their optional launchers out of OctoII.
   set(BUILD_TESTS OFF)
   set(BUILD_SHARED_LIBS OFF)
   set(ENABLE_HPX ON)
@@ -480,21 +496,21 @@ function(astrotiger_add_hpxfft)
   endif()
   add_subdirectory("${PROJECT_SOURCE_DIR}/hpxfft" hpxfft EXCLUDE_FROM_ALL)
 endfunction()
-if(ASTROTIGER_BUILD_PHYSICS_MMS OR ASTROTIGER_DISTRIBUTED_2LPT)
-  astrotiger_add_hpxfft()
-  set(ASTROTIGER_LOCAL_FFTW fftw3)
+if(OCTOII_BUILD_PHYSICS_MMS OR OCTOII_DISTRIBUTED_2LPT)
+  octoII_add_hpxfft()
+  set(OCTOII_LOCAL_FFTW fftw3)
 else()
-  set(ASTROTIGER_LOCAL_FFTW PkgConfig::FFTW3)
+  set(OCTOII_LOCAL_FFTW PkgConfig::FFTW3)
 endif()
-if((ASTROTIGER_BUILD_MMS OR ASTROTIGER_JAMES) AND NOT TARGET ${ASTROTIGER_LOCAL_FFTW})
+if((OCTOII_BUILD_MMS OR OCTOII_JAMES) AND NOT TARGET ${OCTOII_LOCAL_FFTW})
   message(FATAL_ERROR "MMS and James gravity require FFTW3 via pkg-config. Disable both for a build without FFTW3.")
 endif()
 
 # Plane symmetry uses direct integration. The 2D/3D scalar projection
 # uses the same single-locality FFTW as the existing periodic transforms.
-if(TARGET ${ASTROTIGER_LOCAL_FFTW})
-  target_link_libraries(linear_gr_valencia PRIVATE ${ASTROTIGER_LOCAL_FFTW})
-  target_compile_definitions(linear_gr_valencia PUBLIC ASTROTIGER_POISSON_FFTW)
+if(TARGET ${OCTOII_LOCAL_FFTW})
+  target_link_libraries(linear_gr_valencia PRIVATE ${OCTOII_LOCAL_FFTW})
+  target_compile_definitions(linear_gr_valencia PUBLIC OCTOII_POISSON_FFTW)
 endif()
 
 function(gravity_target target)
@@ -503,10 +519,10 @@ function(gravity_target target)
   target_compile_options(${target} PRIVATE ${CXX_FLAGS}
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   target_link_options(${target} INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
-  if(ASTROTIGER_JAMES)
+  if(OCTOII_JAMES)
     target_sources(${target} PRIVATE src/gravity_james.cpp)
-    target_compile_definitions(${target} PUBLIC ASTROTIGER_JAMES)
-    target_link_libraries(${target} PRIVATE ${ASTROTIGER_LOCAL_FFTW})
+    target_compile_definitions(${target} PUBLIC OCTOII_JAMES)
+    target_link_libraries(${target} PRIVATE ${OCTOII_LOCAL_FFTW})
   endif()
 endfunction()
 
@@ -517,7 +533,7 @@ target_include_directories(fld PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_compile_options(fld PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(fld INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
-if(ASTROTIGER_BUILD_PHYSICS_MMS)
+if(OCTOII_BUILD_PHYSICS_MMS)
   add_subdirectory(tests/mms)
 endif()
 # The dark-matter driver is single-locality. Use the same local FFTW as
@@ -527,15 +543,15 @@ target_link_libraries(lpt PUBLIC cosmology)
 target_compile_options(lpt PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(lpt INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
-if(TARGET ${ASTROTIGER_LOCAL_FFTW})
-  set(ASTROTIGER_HAVE_2LPT ON)
+if(TARGET ${OCTOII_LOCAL_FFTW})
+  set(OCTOII_HAVE_2LPT ON)
   target_sources(lpt PRIVATE src/lpt/lattice.cpp src/lpt/spectrum.cpp)
-  target_compile_definitions(lpt PRIVATE ASTROTIGER_2LPT)
-  target_link_libraries(lpt PRIVATE ${ASTROTIGER_LOCAL_FFTW} HPX::hpx)
+  target_compile_definitions(lpt PRIVATE OCTOII_2LPT)
+  target_link_libraries(lpt PRIVATE ${OCTOII_LOCAL_FFTW} HPX::hpx)
 endif()
-if(ASTROTIGER_DISTRIBUTED_2LPT)
+if(OCTOII_DISTRIBUTED_2LPT)
   target_sources(lpt PRIVATE src/lpt/distributed.cpp)
-  target_compile_definitions(lpt PUBLIC ASTROTIGER_DISTRIBUTED_2LPT)
+  target_compile_definitions(lpt PUBLIC OCTOII_DISTRIBUTED_2LPT)
   target_link_libraries(lpt PRIVATE FFTW3::fftw3_hpx)
 endif()
 
@@ -545,53 +561,53 @@ target_compile_options(dark_matter PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(dark_matter INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
 
-if(ASTROTIGER_JAMES)
+if(OCTOII_JAMES)
   function(nodal_star_target target source simd library)
     add_executable(${target} ${ARGN} ${source})
     target_link_libraries(${target} PRIVATE ${library})
-    target_compile_definitions(${target} PRIVATE ASTROTIGER_NODAL_MULTIGRID)
+    target_compile_definitions(${target} PRIVATE OCTOII_NODAL_MULTIGRID)
     target_compile_options(${target} PRIVATE -march=native)
     if(simd)
-      target_compile_definitions(${target} PRIVATE ASTROTIGER_NODAL_SIMD_GRAVITY)
+      target_compile_definitions(${target} PRIVATE OCTOII_NODAL_SIMD_GRAVITY)
     endif()
   endfunction()
   nodal_star_target(nodal_star_multigrid benchmark/nodal_star_3d.cpp OFF gravity EXCLUDE_FROM_ALL)
   nodal_star_target(nodal_star_multigrid_simd benchmark/nodal_star_3d.cpp ON gravity EXCLUDE_FROM_ALL)
   foreach(target nodal_star_multigrid nodal_star_multigrid_simd)
-    target_compile_definitions(${target} PRIVATE ASTROTIGER_NODAL_TIMING)
+    target_compile_definitions(${target} PRIVATE OCTOII_NODAL_TIMING)
   endforeach()
   nodal_star_target(nodal_star_surface benchmark/nodal_star_3d.cpp ON gravity EXCLUDE_FROM_ALL)
-  target_compile_definitions(nodal_star_surface PRIVATE ASTROTIGER_NODAL_TIMING
-    ASTROTIGER_SURFACE_TIMING)
+  target_compile_definitions(nodal_star_surface PRIVATE OCTOII_NODAL_TIMING
+    OCTOII_SURFACE_TIMING)
   # Clock only fine-grid smoothing in this benchmark, including row transposes.
   gravity_target(nodal_smoother_gravity EXCLUDE_FROM_ALL)
-  target_compile_definitions(nodal_smoother_gravity PUBLIC ASTROTIGER_SMOOTHER_TIMING)
+  target_compile_definitions(nodal_smoother_gravity PUBLIC OCTOII_SMOOTHER_TIMING)
   nodal_star_target(nodal_star_smoother benchmark/nodal_star_3d.cpp ON nodal_smoother_gravity
     EXCLUDE_FROM_ALL)
-  target_compile_definitions(nodal_star_smoother PRIVATE ASTROTIGER_NODAL_TIMING)
+  target_compile_definitions(nodal_star_smoother PRIVATE OCTOII_NODAL_TIMING)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Keep all sampling markers out of the normal library and timing controls.
     gravity_target(nodal_profile_gravity EXCLUDE_FROM_ALL)
-    target_compile_definitions(nodal_profile_gravity PUBLIC ASTROTIGER_NODAL_PROFILE)
+    target_compile_definitions(nodal_profile_gravity PUBLIC OCTOII_NODAL_PROFILE)
     nodal_star_target(nodal_star_profile benchmark/nodal_star_3d.cpp ON nodal_profile_gravity
       EXCLUDE_FROM_ALL benchmark/nodal_profile.cpp)
-    target_compile_definitions(nodal_star_profile PRIVATE ASTROTIGER_NODAL_TIMING)
+    target_compile_definitions(nodal_star_profile PRIVATE OCTOII_NODAL_TIMING)
     target_link_libraries(nodal_star_profile PRIVATE rt)
   endif()
 endif()
 
-if(ASTROTIGER_BUILD_MMS)
+if(OCTOII_BUILD_MMS)
   add_library(mms_problem STATIC src/mms_profile.cpp src/mms_problem.cpp)
   target_compile_options(mms_problem PRIVATE ${CXX_FLAGS})
-  target_link_libraries(mms_problem PRIVATE ${ASTROTIGER_LOCAL_FFTW})
+  target_link_libraries(mms_problem PRIVATE ${OCTOII_LOCAL_FFTW})
   add_executable(mms_convergence benchmark/mms_convergence.cpp
     src/radiation.cpp src/random.cpp src/constants.cpp)
   target_link_libraries(mms_convergence PRIVATE mms_problem dg_transforms HPX::hpx
-    grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+    grid_io ${OCTOII_STACKTRACE_LIBRARY})
   add_executable(hydro_benchmark EXCLUDE_FROM_ALL benchmark/hydro_benchmark.cpp
     src/radiation.cpp src/random.cpp src/constants.cpp)
   target_link_libraries(hydro_benchmark PRIVATE mms_problem dg_transforms HPX::hpx
-    grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+    grid_io ${OCTOII_STACKTRACE_LIBRARY})
   foreach(order RANGE 1 4)
     add_library(mms_order_${order} OBJECT src/mms_run.cpp)
     target_compile_definitions(mms_order_${order} PRIVATE MMS_ORDER=${order})
@@ -601,10 +617,10 @@ if(ASTROTIGER_BUILD_MMS)
 endif()
 
 # ------------------------------------------------------------------------------
-# ASTROTIGER EXECUTABLE
+# OCTOII EXECUTABLE
 # ------------------------------------------------------------------------------
 add_hpx_executable(
-  astrotiger
+  octoII
   DEPENDENCIES
     amr_hydro
     amr_mhd
@@ -619,36 +635,36 @@ add_hpx_executable(
     dark_matter
     lpt
     grid_io
-    ${ASTROTIGER_STACKTRACE_LIBRARY}
+    ${OCTOII_STACKTRACE_LIBRARY}
   SOURCES
-    ${astrotiger_src}
+    ${octoII_src}
   HEADERS
-    ${astrotiger_header}
+    ${octoII_header}
 )
 
-if(ASTROTIGER_BUILD_MMS)
-  set_source_files_properties(src/problems.cpp PROPERTIES COMPILE_DEFINITIONS ASTROTIGER_BUILD_MMS)
-  target_link_libraries(astrotiger PRIVATE mms_problem)
+if(OCTOII_BUILD_MMS)
+  set_source_files_properties(src/problems.cpp PROPERTIES COMPILE_DEFINITIONS OCTOII_BUILD_MMS)
+  target_link_libraries(octoII PRIVATE mms_problem)
   foreach(order RANGE 1 4)
-    target_link_libraries(astrotiger PRIVATE mms_order_${order})
+    target_link_libraries(octoII PRIVATE mms_order_${order})
   endforeach()
 endif()
 
-if(ASTROTIGER_HELMHOLTZ)
-  target_link_libraries(astrotiger PRIVATE astro_helmholtz)
+if(OCTOII_HELMHOLTZ)
+  target_link_libraries(octoII PRIVATE astro_helmholtz)
 endif()
 
-if(ASTROTIGER_NUCLEAR_NETWORK)
-  target_link_libraries(astrotiger PRIVATE astro_nuclear)
+if(OCTOII_NUCLEAR_NETWORK)
+  target_link_libraries(octoII PRIVATE astro_nuclear)
 endif()
 
-target_compile_options(astrotiger PUBLIC
+target_compile_options(octoII PUBLIC
   $<$<CONFIG:Release>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O3>>
   $<$<CONFIG:Debug>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O0 -g -fno-omit-frame-pointer -fsanitize=address>>
   $<$<CONFIG:Profile>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -g -pg -O2 -DNDEBUG>>
 )
 
-target_link_options(astrotiger PUBLIC
+target_link_options(octoII PUBLIC
   $<$<CONFIG:Debug>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -rdynamic -fsanitize=address>>
 )
 
@@ -656,7 +672,7 @@ target_link_options(astrotiger PUBLIC
 if(BUILD_TESTING)
   function(problem_test name)
     add_test(NAME Problems.${name}
-      COMMAND astrotiger --hpx:threads=1 --hpx:use-process-mask --output.enabled=false ${ARGN})
+      COMMAND octoII --hpx:threads=1 --hpx:use-process-mask --output.enabled=false ${ARGN})
     set_tests_properties(Problems.${name} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endfunction()
   problem_test(List --run.listProblems)
@@ -673,7 +689,7 @@ if(BUILD_TESTING)
     --grid.order=3 --run.finalTime=0.125)
   set_tests_properties(Problems.GrhdPoisson PROPERTIES
     PASS_REGULAR_EXPRESSION "grhd_poisson steps=[1-9]")
-  if(TARGET ${ASTROTIGER_LOCAL_FFTW})
+  if(TARGET ${OCTOII_LOCAL_FFTW})
     foreach(dim 2 3)
       problem_test(GrhdPoisson${dim}D --run.problem=grhd_poisson_${dim}d
         --grid.cellsPerAxis=4 --grid.order=2 --run.finalTime=0.02)
@@ -691,8 +707,8 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.LinearGr_${mode} PROPERTIES
       PASS_REGULAR_EXPRESSION "linear_gr steps=[1-9]")
   endforeach()
-  option(ASTROTIGER_GRACKLE_TESTS "Compare primordial chemistry with installed Grackle" OFF)
-  if(ASTROTIGER_GRACKLE_TESTS)
+  option(OCTOII_GRACKLE_TESTS "Compare primordial chemistry with installed Grackle" OFF)
+  if(OCTOII_GRACKLE_TESTS)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(Grackle REQUIRED IMPORTED_TARGET grackle>=3.4)
     add_executable(abel_grackle_tests tests/test_abel_grackle.cpp)
@@ -701,7 +717,7 @@ if(BUILD_TESTING)
   endif()
   add_executable(abel_hydro_tests tests/test_abel_hydro.cpp)
   target_link_libraries(abel_hydro_tests PRIVATE amr_hydro GTest::gtest_main
-    ${ASTROTIGER_STACKTRACE_LIBRARY})
+    ${OCTOII_STACKTRACE_LIBRARY})
   add_test(NAME AbelHydro.Split COMMAND abel_hydro_tests)
   set_tests_properties(AbelHydro.Split PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   problem_test(AbelHeating --run.problem=sod --amr.layout=octree --grid.cellsPerAxis=4
@@ -724,25 +740,25 @@ if(BUILD_TESTING)
   problem_test(AbelBadClock --abel.hydro=true --abel.timeUnit=0)
   set_tests_properties(Problems.AbelBadMode Problems.AbelBadSpectrum
     Problems.AbelBadCharge Problems.AbelBadClock PROPERTIES WILL_FAIL TRUE)
-  if(ASTROTIGER_NUCLEAR_NETWORK)
+  if(OCTOII_NUCLEAR_NETWORK)
     problem_test(NuclearBurn --run.problem=nuclear_burn --burn.fuel=He-4)
     set_tests_properties(Problems.NuclearBurn PROPERTIES
-      PASS_REGULAR_EXPRESSION "network=${ASTROTIGER_NUCLEAR_NETWORK} ")
+      PASS_REGULAR_EXPRESSION "network=${OCTOII_NUCLEAR_NETWORK} ")
     problem_test(NuclearMixture --run.problem=nuclear-burn --burn.density=2e7
       --burn.temperature=1e9 "--burn.fuel={{0.98,He-4},{0.02,C-12}}" --run.finalTime=1e-8)
     set_tests_properties(Problems.NuclearMixture PROPERTIES
-      PASS_REGULAR_EXPRESSION "network=${ASTROTIGER_NUCLEAR_NETWORK} density=20000000 ")
+      PASS_REGULAR_EXPRESSION "network=${OCTOII_NUCLEAR_NETWORK} density=20000000 ")
     problem_test(NuclearElement --run.problem=nuclear_burn --burn.fuel=He)
     problem_test(NuclearWrongProblem --run.problem=sod --burn.fuel=He-4)
     set_tests_properties(Problems.NuclearElement Problems.NuclearWrongProblem PROPERTIES WILL_FAIL TRUE)
-    if(ASTROTIGER_HELMHOLTZ)
+    if(OCTOII_HELMHOLTZ)
       add_executable(nuclear_hydro_tests tests/test_nuclear_hydro.cpp)
       target_link_libraries(nuclear_hydro_tests PRIVATE amr_hydro GTest::gtest_main
-        ${ASTROTIGER_STACKTRACE_LIBRARY})
+        ${OCTOII_STACKTRACE_LIBRARY})
       add_test(NAME ReactingHydro.Split COMMAND nuclear_hydro_tests)
-      set_tests_properties(ReactingHydro.Split PROPERTIES ENVIRONMENT "APEX_DISABLE=1;ASTROTIGER_CUDA=0")
+      set_tests_properties(ReactingHydro.Split PROPERTIES ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
       add_test(NAME Problems.NuclearHydro COMMAND ${CMAKE_COMMAND}
-        -Ddriver=$<TARGET_FILE:astrotiger> -Dnetwork=${ASTROTIGER_NUCLEAR_NETWORK}
+        -Ddriver=$<TARGET_FILE:octoII> -Dnetwork=${OCTOII_NUCLEAR_NETWORK}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_nuclear_hydro.cmake)
       set_tests_properties(Problems.NuclearHydro PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
       problem_test(NuclearWrongEos --run.problem=sod --burn.hydro=true --hydro.eos=ideal)
@@ -877,9 +893,9 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.Unknown Problems.InvalidTime PROPERTIES WILL_FAIL TRUE)
   problem_test(InvalidEos --hydro.eos=unknown)
   set_tests_properties(Problems.InvalidEos PROPERTIES WILL_FAIL TRUE)
-  if(ASTROTIGER_HELMHOLTZ)
+  if(OCTOII_HELMHOLTZ)
     add_test(NAME Problems.HelmholtzSaha COMMAND ${CMAKE_COMMAND}
-      -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_saha.cmake)
+      -Ddriver=$<TARGET_FILE:octoII> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_saha.cmake)
     set_tests_properties(Problems.HelmholtzSaha PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
     problem_test(AmrHelmholtzSaha --run.problem=sod --grid.cellsPerAxis=16 --amr.levels=1
       --hydro.eos=helmholtz --hydro.sahaMixture=0.75:1:1,0.23:4:2,0.02:12:6
@@ -901,7 +917,7 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.HelmholtzSrhd Problems.HelmholtzGravity
       Problems.HelmholtzInvalidCharge Problems.HelmholtzInvalidUnits PROPERTIES WILL_FAIL TRUE)
     add_test(NAME Problems.HelmholtzRestart COMMAND ${CMAKE_COMMAND}
-      -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_helmholtz.cmake)
+      -Ddriver=$<TARGET_FILE:octoII> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_helmholtz.cmake)
     set_tests_properties(Problems.HelmholtzRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   else()
     problem_test(HelmholtzDisabled --hydro.eos=helmholtz --run.finalTime=1e-4)
@@ -918,19 +934,19 @@ if(BUILD_TESTING)
   problem_test(DarkMatterEmpty --run.problem=dark_matter --initial.particleCount=0)
   problem_test(DarkMatterBadWave --run.problem=dark_matter --run.mode=wave --initial.particleCount=7)
   problem_test(DarkMatterDistributedNeedsPeers --run.problem=dark_matter --amr.distributed=true)
-  if(ASTROTIGER_AMR_LAUNCHER)
-    set(dm_check_args --launcher "${ASTROTIGER_AMR_LAUNCHER}")
-    if(ASTROTIGER_DISTRIBUTED_2LPT)
+  if(OCTOII_AMR_LAUNCHER)
+    set(dm_check_args --launcher "${OCTOII_AMR_LAUNCHER}")
+    if(OCTOII_DISTRIBUTED_2LPT)
       list(APPEND dm_check_args --lpt)
       add_test(NAME AmrDistributed.Cosmology3D COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_amr_lpt.py $<TARGET_FILE:astrotiger>
-        --launcher "${ASTROTIGER_AMR_LAUNCHER}" --compare $<TARGET_FILE:compare_patch_fields>)
+        ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_amr_lpt.py $<TARGET_FILE:octoII>
+        --launcher "${OCTOII_AMR_LAUNCHER}" --compare $<TARGET_FILE:compare_patch_fields>)
       set_tests_properties(AmrDistributed.Cosmology3D PROPERTIES PROCESSORS 2 TIMEOUT 480
         ENVIRONMENT "APEX_DISABLE=1")
     endif()
     add_test(NAME AmrDistributed.DarkMatter COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_dark_matter_distributed.py
-      $<TARGET_FILE:astrotiger> ${dm_check_args})
+      $<TARGET_FILE:octoII> ${dm_check_args})
     set_tests_properties(AmrDistributed.DarkMatter PROPERTIES PROCESSORS 2 TIMEOUT 480
       ENVIRONMENT "APEX_DISABLE=1")
   endif()
@@ -938,11 +954,11 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.DarkMatterEmpty Problems.DarkMatterBadWave
     Problems.DarkMatterDistributedNeedsPeers Problems.DarkMatterBadMass PROPERTIES WILL_FAIL TRUE)
   add_test(NAME Problems.DarkMatterRestart COMMAND ${CMAKE_COMMAND}
-    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_dark_matter.cmake)
+    -Ddriver=$<TARGET_FILE:octoII> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_dark_matter.cmake)
   set_tests_properties(Problems.DarkMatterRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
-  if(ASTROTIGER_HAVE_2LPT)
+  if(OCTOII_HAVE_2LPT)
     add_test(NAME Problems.DarkMatter2Lpt COMMAND ${CMAKE_COMMAND}
-      -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_lpt.cmake)
+      -Ddriver=$<TARGET_FILE:octoII> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_lpt.cmake)
     set_tests_properties(Problems.DarkMatter2Lpt PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
     problem_test(Cosmology3D --run.problem=cosmology_3d --lpt.sigma8=0
       --initial.particleCount=128 --lpt.closePack=true --grid.cellsPerAxis=4 --run.finalTime=1e-5)
@@ -999,7 +1015,7 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.GravityPeriodicMass${mass} PROPERTIES
       PASS_REGULAR_EXPRESSION "phi_relative_l2=0[.]0530[0-9]+ g_relative_l2=0[.]0519")
   endforeach()
-  if(ASTROTIGER_JAMES)
+  if(OCTOII_JAMES)
     problem_test(GravityJames --run.problem=gravity --run.mode=james --grid.order=4
       --grid.cellsPerAxis=16)
     set_tests_properties(Problems.GravityJames PROPERTIES PASS_REGULAR_EXPRESSION "screening_cycles=[1-9]")
@@ -1049,9 +1065,9 @@ if(BUILD_TESTING)
   problem_test(MhdInvalidMode --run.problem=alfven_wave --run.mode=srhd)
   set_tests_properties(Problems.MhdInvalidGamma Problems.MhdInvalidMode PROPERTIES WILL_FAIL TRUE)
   add_test(NAME Problems.MhdRestart COMMAND ${CMAKE_COMMAND}
-    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_mhd.cmake)
+    -Ddriver=$<TARGET_FILE:octoII> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_mhd.cmake)
   add_test(NAME Problems.AmrMhdRestart COMMAND ${CMAKE_COMMAND}
-    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_mhd.cmake)
+    -Ddriver=$<TARGET_FILE:octoII> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_mhd.cmake)
   set_tests_properties(Problems.MhdRestart Problems.AmrMhdRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   problem_test(SrhdNoh --run.problem=noh --run.mode=srhd)
   problem_test(SrhdRayleighTaylor --run.problem=rayleigh_taylor --run.mode=srhd)
@@ -1079,7 +1095,7 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.SrhdInvalidGamma Problems.SrhdInvalidProblem
     Problems.InvalidHydroMode PROPERTIES WILL_FAIL TRUE)
   add_test(NAME Problems.SrhdRestart COMMAND ${CMAKE_COMMAND}
-    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_srhd.cmake)
+    -Ddriver=$<TARGET_FILE:octoII> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_srhd.cmake)
   set_tests_properties(Problems.SrhdRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   problem_test(SrhdPatches --run.mode=srhd --amr.levels=1 --grid.cellsPerAxis=32 --run.finalTime=0.005)
   set_tests_properties(Problems.SrhdPatches PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=1")
@@ -1090,7 +1106,7 @@ if(BUILD_TESTING)
   problem_test(SrhdPatchesBlast --run.mode=srhd --amr.levels=1 --run.problem=sedov --grid.cellsPerAxis=16 --run.finalTime=0.0001)
   set_tests_properties(Problems.SrhdPatchesAder PROPERTIES WILL_FAIL TRUE)
   add_test(NAME Problems.RadiationCampaign COMMAND ${CMAKE_COMMAND}
-    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_radiation_campaign.cmake)
+    -Ddriver=$<TARGET_FILE:octoII> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_radiation_campaign.cmake)
   set_tests_properties(Problems.RadiationCampaign PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   foreach(method m1 m2 m3)
     problem_test(gaussian_diffusion_${method} --run.problem=gaussian_diffusion_${method}
@@ -1128,7 +1144,7 @@ if(BUILD_TESTING)
   foreach(case jeans_stable jeans_unstable gravitating_slab)
     problem_test(Literature_${case} --run.problem=${case} --grid.cellsPerAxis=8 --run.finalTime=.05)
   endforeach()
-  if(ASTROTIGER_JAMES)
+  if(OCTOII_JAMES)
     foreach(case evrard cloud_freefall synchronized_binary)
       problem_test(Literature_${case} --run.problem=${case} --run.finalTime=.001)
     endforeach()
@@ -1223,10 +1239,10 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.McfldSync PROPERTIES PASS_REGULAR_EXPRESSION "radiation_steps=2 ")
   problem_test(McfldSingleSite --run.problem=mcfld --amr.levels=1 --amr.distributed=true)
   problem_test(McfldMissingLevels --run.problem=mcfld --amr.subcycle=true)
-  if(ASTROTIGER_AMR_LAUNCHER)
+  if(OCTOII_AMR_LAUNCHER)
     add_test(NAME AmrDistributed.Mcfld COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_mcfld_hpx.py $<TARGET_FILE:astrotiger>
-      --launcher "${ASTROTIGER_AMR_LAUNCHER}")
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_mcfld_hpx.py $<TARGET_FILE:octoII>
+      --launcher "${OCTOII_AMR_LAUNCHER}")
     set_tests_properties(AmrDistributed.Mcfld PROPERTIES PROCESSORS 2 TIMEOUT 300)
   endif()
   problem_test(McfldExcessCells --run.problem=mcfld --amr.levels=1 --mcfld.maxCells=32)
@@ -1254,7 +1270,7 @@ if(BUILD_TESTING)
   problem_test(CartesianExchangeM0 --run.problem=radiation_m0_3d --grid.cellsPerAxis=6)
   problem_test(CartesianExchangeP0 --run.problem=radiation_3d_p0 --radiation.clightRsla=2)
   add_test(NAME Pn.IsotropicProfiles COMMAND ${CMAKE_COMMAND}
-    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_isotropic.cmake)
+    -Ddriver=$<TARGET_FILE:octoII> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_isotropic.cmake)
   set_tests_properties(Pn.IsotropicProfiles PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   problem_test(InvalidPn --run.problem=radiation_p00)
   problem_test(InvalidM0Suffix --run.problem=radiation_m01)
@@ -1512,7 +1528,7 @@ if(BUILD_TESTING)
     problem_test(AmrSRHD_${problem} --run.problem=${problem} --run.mode=srhd --grid.cellsPerAxis=12
       --amr.levels=1 --amr.layout=octree --amr.subcycle=true --run.finalTime=0.0001)
   endforeach()
-  if(ASTROTIGER_HELMHOLTZ)
+  if(OCTOII_HELMHOLTZ)
     problem_test(AmrHelmholtz --run.problem=sod --hydro.eos=helmholtz --grid.cellsPerAxis=32
       --amr.levels=1 --amr.layout=octree --amr.subcycle=true --run.finalTime=0.0001)
     problem_test(AmrHelmholtz3D --run.problem=sod_3d --hydro.eos=helmholtz --grid.cellsPerAxis=8
@@ -1565,7 +1581,7 @@ if(BUILD_TESTING)
     --amr.subcycle=true --run.finalTime=0.02 --amr.regridInterval=1)
   set_tests_properties(Problems.AmrFront PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=2")
   add_test(NAME Problems.AmrRadiationParallel COMMAND ${CMAKE_COMMAND}
-    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_radiation_parallel.cmake)
+    -Ddriver=$<TARGET_FILE:octoII> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_radiation_parallel.cmake)
   set_tests_properties(Problems.AmrRadiationParallel PROPERTIES ENVIRONMENT "APEX_DISABLE=1" PROCESSORS 2)
   problem_test(AmrMissingLocality --run.problem=sod --amr.levels=1 --amr.distributed=true)
   problem_test(AmrBatchWithoutDistribution --run.problem=sod --amr.levels=1 --amr.batchCycles=2)
@@ -1573,7 +1589,7 @@ if(BUILD_TESTING)
   problem_test(AmrBadWidth --run.problem=sod --amr.levels=1 --grid.cellsPerAxis=33)
   set_tests_properties(Problems.AmrUnsupported Problems.AmrBadWidth Problems.AmrMissingLocality
     Problems.AmrBatchWithoutDistribution PROPERTIES WILL_FAIL TRUE)
-  if(ASTROTIGER_BUILD_MMS)
+  if(OCTOII_BUILD_MMS)
     problem_test(Mms_coupled_rsla --run.problem=mms --run.mode=coupled --grid.order=2
       --grid.cellsPerAxis=8 --radiation.clightRsla=4)
     foreach(mode hydro radiation coupled)
@@ -1585,7 +1601,7 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.DisabledMms PROPERTIES WILL_FAIL TRUE)
   endif()
   add_test(NAME Problems.Profiles COMMAND ${CMAKE_COMMAND}
-    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_profiles.cmake)
+    -Ddriver=$<TARGET_FILE:octoII> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_profiles.cmake)
   set_tests_properties(Problems.Profiles PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
 
   add_test(NAME Radiation.ThickDiffusion
@@ -1602,7 +1618,7 @@ if(BUILD_TESTING)
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   gtest_discover_tests(boltzmann_tests)
 
-  if(ASTROTIGER_HAVE_2LPT)
+  if(OCTOII_HAVE_2LPT)
     add_executable(lpt_tests tests/test_lpt.cpp)
     target_include_directories(lpt_tests PRIVATE src/lpt)
     target_link_libraries(lpt_tests PRIVATE lpt GTest::gtest_main)
@@ -1610,7 +1626,7 @@ if(BUILD_TESTING)
       $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
     gtest_discover_tests(lpt_tests)
   endif()
-  if(ASTROTIGER_DISTRIBUTED_2LPT)
+  if(OCTOII_DISTRIBUTED_2LPT)
     add_executable(lpt_distributed_tests tests/test_lpt_distributed.cpp)
     target_include_directories(lpt_distributed_tests PRIVATE src/lpt)
     target_link_libraries(lpt_distributed_tests PRIVATE lpt FFTW3::fftw3_hpx)
@@ -1618,11 +1634,11 @@ if(BUILD_TESTING)
       $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
     add_test(NAME LptDistributed.One COMMAND lpt_distributed_tests
       --hpx:threads=1 --hpx:use-process-mask --sites=1)
-    if(ASTROTIGER_AMR_LAUNCHER)
+    if(OCTOII_AMR_LAUNCHER)
       add_test(NAME LptDistributed.Two COMMAND ${amr_launcher}
         $<TARGET_FILE:lpt_distributed_tests> ${amr_hpx_options} --sites=2)
       add_test(NAME LptDistributed.Restart COMMAND ${CMAKE_COMMAND}
-        -Ddriver=$<TARGET_FILE:astrotiger> "-Dlauncher=${ASTROTIGER_AMR_LAUNCHER}"
+        -Ddriver=$<TARGET_FILE:octoII> "-Dlauncher=${OCTOII_AMR_LAUNCHER}"
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_lpt.cmake)
       set_tests_properties(LptDistributed.Two LptDistributed.Restart PROPERTIES
         PROCESSORS 2 TIMEOUT 600 ENVIRONMENT "APEX_DISABLE=1")
@@ -1646,7 +1662,7 @@ if(BUILD_TESTING)
   target_link_libraries(gravity_tests PRIVATE gravity GTest::gtest_main)
   target_compile_options(gravity_tests PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
-  if(ASTROTIGER_JAMES)
+  if(OCTOII_JAMES)
     target_sources(gravity_tests PRIVATE tests/test_nodal_gravity.cpp)
     nodal_star_target(nodal_star_checks benchmark/check_recovery.cpp OFF gravity)
     nodal_star_target(nodal_star_simd_checks benchmark/check_recovery.cpp ON gravity)
@@ -1655,16 +1671,16 @@ if(BUILD_TESTING)
     set_tests_properties(NodalGravity.SimdStellarBalanceAndEnergy PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME NodalGravity.ReciprocalHermiteBalanceAndEnergy COMMAND nodal_star_simd_checks)
     set_tests_properties(NodalGravity.ReciprocalHermiteBalanceAndEnergy PROPERTIES
-      ENVIRONMENT "ASTROTIGER_GRAVITY_HERMITE=james1" SKIP_RETURN_CODE 77)
+      ENVIRONMENT "OCTOII_GRAVITY_HERMITE=james1" SKIP_RETURN_CODE 77)
     add_test(NAME NodalGravity.IndependentJamesBalanceAndEnergy COMMAND nodal_star_simd_checks)
     set_tests_properties(NodalGravity.IndependentJamesBalanceAndEnergy PROPERTIES
-      ENVIRONMENT "ASTROTIGER_GRAVITY_HERMITE=jet1" SKIP_RETURN_CODE 77)
+      ENVIRONMENT "OCTOII_GRAVITY_HERMITE=jet1" SKIP_RETURN_CODE 77)
     add_test(NAME NodalGravity.HermiteStellarBalanceAndEnergy COMMAND nodal_star_checks)
     add_test(NAME NodalGravity.SimdHermiteStellarBalanceAndEnergy COMMAND nodal_star_simd_checks)
     set_tests_properties(NodalGravity.HermiteStellarBalanceAndEnergy PROPERTIES
-      ENVIRONMENT "ASTROTIGER_GRAVITY_HERMITE=1")
+      ENVIRONMENT "OCTOII_GRAVITY_HERMITE=1")
     set_tests_properties(NodalGravity.SimdHermiteStellarBalanceAndEnergy PROPERTIES
-      ENVIRONMENT "ASTROTIGER_GRAVITY_HERMITE=fv1" SKIP_RETURN_CODE 77)
+      ENVIRONMENT "OCTOII_GRAVITY_HERMITE=fv1" SKIP_RETURN_CODE 77)
   endif()
   gtest_discover_tests(gravity_tests)
   add_executable(dg_tests
@@ -1678,7 +1694,7 @@ if(BUILD_TESTING)
     tests/test_dg_projected.cpp
     tests/test_dg_subcell.cpp
   )
-  add_executable(astrotiger_tests
+  add_executable(octoII_tests
     tests/test_amr_gravity.cpp
     tests/test_amr_radiation.cpp
     tests/test_amr_radiation_hydro.cpp
@@ -1760,10 +1776,10 @@ if(BUILD_TESTING)
     src/random.cpp
     src/constants.cpp
   )
-  target_link_libraries(astrotiger_tests PRIVATE gr_radiation gravity dark_matter amr_hydro HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
-  if(ASTROTIGER_BUILD_MMS)
-    target_sources(astrotiger_tests PRIVATE tests/test_mms.cpp tests/test_imex.cpp)
-    target_link_libraries(astrotiger_tests PRIVATE mms_problem mms_order_1)
+  target_link_libraries(octoII_tests PRIVATE gr_radiation gravity dark_matter amr_hydro HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
+  if(OCTOII_BUILD_MMS)
+    target_sources(octoII_tests PRIVATE tests/test_mms.cpp tests/test_imex.cpp)
+    target_link_libraries(octoII_tests PRIVATE mms_problem mms_order_1)
     problem_test(MmsReducedLightTime --run.problem=mms_radiation --grid.order=1
       --grid.cellsPerAxis=8 --run.finalTime=0.25 --radiation.clightRsla=100)
     set_tests_properties(Problems.MmsReducedLightTime PROPERTIES
@@ -1788,16 +1804,16 @@ if(BUILD_TESTING)
       PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endif()
   add_executable(mhd_tests tests/test_mhd.cpp tests/test_amr_mhd.cpp tests/test_mhd_literature.cpp)
-  target_link_libraries(mhd_tests PRIVATE amr_mhd HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+  target_link_libraries(mhd_tests PRIVATE amr_mhd HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
   target_sources(mhd_tests PRIVATE tests/test_amr_ratio_mhd.cpp tests/test_amr_simd.cpp tests/test_volume_mhd.cpp)
   add_executable(weno_tests tests/weno_reconstruction.cpp tests/weno_uniform.cpp
     tests/weno_amr.cpp tests/weno_mhd.cpp tests/weno_species.cpp)
-  target_link_libraries(weno_tests PRIVATE amr_hydro amr_mhd ${ASTROTIGER_STACKTRACE_LIBRARY})
-  set(astro_test_targets dg_tests astrotiger_tests mhd_tests weno_tests)
-  if(ASTROTIGER_HELMHOLTZ)
+  target_link_libraries(weno_tests PRIVATE amr_hydro amr_mhd ${OCTOII_STACKTRACE_LIBRARY})
+  set(astro_test_targets dg_tests octoII_tests mhd_tests weno_tests)
+  if(OCTOII_HELMHOLTZ)
     add_executable(astro_helmholtz_tests tests/test_helmholtz.cpp tests/test_saha.cpp)
     target_link_libraries(astro_helmholtz_tests PRIVATE astro_helmholtz HPX::hpx grid_io
-      ${ASTROTIGER_STACKTRACE_LIBRARY})
+      ${OCTOII_STACKTRACE_LIBRARY})
     list(APPEND astro_test_targets astro_helmholtz_tests)
   endif()
   foreach(target IN LISTS astro_test_targets)
@@ -1829,11 +1845,11 @@ foreach(target nodal_comparison modal_cfl)
   add_executable(${target} EXCLUDE_FROM_ALL benchmark/${target}.cpp)
   target_compile_options(${target} PRIVATE ${CXX_FLAGS})
   target_link_libraries(${target} PRIVATE dg_transforms HPX::hpx grid_io
-    ${ASTROTIGER_STACKTRACE_LIBRARY})
+    ${OCTOII_STACKTRACE_LIBRARY})
 endforeach()
 
-option(ASTROTIGER_CUDA "Build optional CUDA solver kernels" OFF)
-if(ASTROTIGER_CUDA)
+option(OCTOII_CUDA "Build optional CUDA solver kernels" OFF)
+if(OCTOII_CUDA)
   include(src/cuda.cmake)
   include(src/mcfld/cuda.cmake)
 elseif(BUILD_TESTING)

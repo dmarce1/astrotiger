@@ -6,7 +6,7 @@ out=${1:-build/gravity_compare}
 mkdir -p "$out"
 cxx=${CXX:-g++}
 flags=(-std=c++23 -O3 -DNDEBUG -march=native -fno-fast-math -ffp-contract=off
-       -Wall -Wno-comma-subscript -DASTROTIGER_JAMES -I"$root/include")
+       -Wall -Wno-comma-subscript -DOCTOII_JAMES -I"$root/include")
 read -r -a fftw_cflags <<< "$(pkg-config --cflags fftw3)"
 read -r -a fftw_libs <<< "$(pkg-config --libs fftw3)"
 "$cxx" "${flags[@]}" -c "$root/src/gravity.cpp" -o "$out/gravity.o"

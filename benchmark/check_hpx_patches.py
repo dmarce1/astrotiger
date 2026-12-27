@@ -2,7 +2,7 @@
 """Compare full AMR checkpoint datasets and radiation profiles with serial patch execution.
 
 (cd build && h5c++ -std=c++17 -O2 ../benchmark/compare_patch_fields.cpp -o compare_patch_fields)
-taskset -c 18-21 python3 benchmark/check_hpx_patches.py ./build/astrotiger > checks.csv
+taskset -c 18-21 python3 benchmark/check_hpx_patches.py ./build/octoII > checks.csv
 
 Use --launcher 'mpiexec -n 2' for serial vs distributed execution.
 The launcher is split into arguments, without a shell. Use absolute paths for
@@ -352,7 +352,7 @@ def main():
             print(name, *options)
         return 0
     if not args.driver:
-        parser.error("provide the astrotiger executable")
+        parser.error("provide the octoII executable")
     args.driver = args.driver.resolve()
     args.compare = (args.compare or args.driver.with_name("compare_patch_fields")).resolve()
     for executable in (args.driver, args.compare):
@@ -370,7 +370,7 @@ def main():
     failed = 0
     for name, options in matrix.items():
         try:
-            with tempfile.TemporaryDirectory(prefix="astrotiger-") as directory:
+            with tempfile.TemporaryDirectory(prefix="octoII-") as directory:
                 level_zero = UNIFORM_GRAVITY[name][0] if name in UNIFORM_GRAVITY else None
                 for row in check(args, name, options, Path(directory), level_zero_patches=level_zero):
                     writer.writerow([name, mode, *row])

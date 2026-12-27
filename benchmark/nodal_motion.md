@@ -146,9 +146,9 @@ This benchmark evolves a centered, isolated, uniformly rotating star on a fixed 
 
 ## Reproduction
 
-Use the [MrCharlie case table](results/nodal_motion_mrcharlie.csv) for the selected sweep. A row preserves the last saved sample. Select `status == ok` for endpoint analysis. The study runs a standalone FFTW benchmark with AstroTiger headers. It does not use HPX. The source was built on Sagan and executed on MrCharlie. The installed benchmark compiled to an identical executable code section. The local HLLC and LLF 8³ histories and the LLF 24³ half-step history matched the remote runs byte for byte.
+Use the [MrCharlie case table](results/nodal_motion_mrcharlie.csv) for the selected sweep. A row preserves the last saved sample. Select `status == ok` for endpoint analysis. The study runs a standalone FFTW benchmark with OctoII headers. It does not use HPX. The source was built on Sagan and executed on MrCharlie. The installed benchmark compiled to an identical executable code section. The local HLLC and LLF 8³ histories and the LLF 24³ half-step history matched the remote runs byte for byte.
 
-Start in an empty directory with `AT` set to the AstroTiger tree. The reference generator uses NumPy and SciPy. The checker requires Python 3.10 or later. Pick CPU numbers available on the host, one per concurrent case.
+Start in an empty directory with `AT` set to the OctoII tree. The reference generator uses NumPy and SciPy. The checker requires Python 3.10 or later. Pick CPU numbers available on the host, one per concurrent case.
 
 ```bash
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1

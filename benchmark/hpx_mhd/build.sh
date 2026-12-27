@@ -3,7 +3,11 @@
 # or its sibling trial/ containing frozen control and dispatch-only sources.
 set -euo pipefail
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 APEX_DISABLE=1 HPX_NUM_THREADS=1
-unset ASTROTIGER_CUDA
+# Pinned sources use their original project and option names.
+project=$(sed -nE 's/^project\(([[:alnum:]_]+).*/\1/p' CMakeLists.txt)
+: "${project:?Missing project name in archived CMakeLists.txt}"
+prefix=${project^^}
+unset "${prefix}_CUDA"
 study=benchmark/hpx_mhd
 chmod u+x "$study"/launch.py
 mkdir -p ../trial/{ready,candidate}
@@ -19,8 +23,8 @@ extra=()
 if [[ -n ${GTEST_SOURCE:-} ]]; then
     extra+=("-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=$GTEST_SOURCE")
 fi
-cmake -S . -B ../build -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_BUILD_MMS=OFF \
-  -DASTROTIGER_CUDA=OFF -DASTROTIGER_HELMHOLTZ=OFF -DASTROTIGER_JAMES=OFF \
+cmake -S . -B ../build -DCMAKE_BUILD_TYPE=Release "-D${prefix}_BUILD_MMS=OFF" \
+  "-D${prefix}_CUDA=OFF" "-D${prefix}_HELMHOLTZ=OFF" "-D${prefix}_JAMES=OFF" \
   -DBUILD_TESTING=ON \
   -DHPX_DIR="${HPX_DIR:?point to the installed HPX package}" "${extra[@]}"
 cmake --build ../build --target magnetic_study -j "${JOBS:-2}"

@@ -200,7 +200,7 @@ TEST(Species, SmoothSubcycledMixtureConvergesAtThirdOrder) {
 
 TEST(Species, UniformOutputAndReplay) {
     auto const base = (std::filesystem::path(testing::TempDir()) /
-        ("astrotiger_species_uniform_" + std::to_string(getpid())))
+        ("octoII_species_uniform_" + std::to_string(getpid())))
                           .string();
     auto const file = base + ".chk.h5";
     auto const snapshot = base + ".1.silo";
@@ -427,7 +427,7 @@ TEST(Species, PeriodicCoarseFineFluxesAndRemap) {
 
 TEST(Species, CheckpointRestoresMixtureAndRejectsCorruptionAtomically) {
     auto const file = (std::filesystem::path(testing::TempDir()) /
-        ("astrotiger_species_" + std::to_string(getpid()) + ".h5"))
+        ("octoII_species_" + std::to_string(getpid()) + ".h5"))
                           .string();
     Mesh mesh(8, 1);
     mesh.initialize(wave);

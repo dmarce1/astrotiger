@@ -48,7 +48,7 @@ The isolated rate therefore gives little indication of the change in cost of a n
 A CUDA-enabled build can send supported hydro and magnetic batches, multigrid operations and selected radiation kernels to one device per process.
 The host controls mesh changes, time steps and input and output. Unsupported configurations follow the CPU path.
 The Poisson hierarchy can stay on the device across cycles. A hydro stage can also require host limiting, coarse--fine coupling and transfers of stage data.
-With \code{ASTROTIGER_CUDA=auto} a batch of at least 4,096 cells is eligible for device execution. The appropriate threshold depends on the operation and hardware.
+With \code{OCTOII_CUDA=auto} a batch of at least 4,096 cells is eligible for device execution. The appropriate threshold depends on the operation and hardware.
 
 At \code{2bd45fd} we compared a Quadro P400 with one Xeon Gold 5118 core and an A100 PCIe 80~GB with one Xeon Platinum 8358 core.
 Each host used the available SIMD path with scalar fallbacks.

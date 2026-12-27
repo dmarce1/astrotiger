@@ -24,7 +24,7 @@ int hpx_main(int argc, char* argv[]) {
                 // Exclude HPX startup, option distribution and shutdown
                 // from matched problem timings. Leave normal CLI output alone.
                 using Clock = std::chrono::steady_clock;
-                bool const timing = std::getenv("ASTROTIGER_TIME_PROBLEM") != nullptr;
+                bool const timing = std::getenv("OCTOII_TIME_PROBLEM") != nullptr;
                 auto const start = timing ? Clock::now() : Clock::time_point{};
                 problems::run(options);
                 if (timing) {
@@ -34,7 +34,7 @@ int hpx_main(int argc, char* argv[]) {
             }
         }
     } catch (std::exception const& error) {
-        std::fprintf(stderr, "astrotiger: %s\n", error.what());
+        std::fprintf(stderr, "octoII: %s\n", error.what());
         hpx::finalize();
         return 1;
     }

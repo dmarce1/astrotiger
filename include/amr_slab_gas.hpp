@@ -16,7 +16,7 @@
 #include "amr_collectives.hpp"
 #include "amr_launch.hpp"
 #include "amr_poisson.hpp"
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "cuda_slab_gas.hpp"
 #endif
 
@@ -43,7 +43,7 @@ class SlabGas {
     int width_, begin_, end_;
     size_t me_, count_, cells_ = 0, hops_ = 0;
     std::vector<size_t> densities_, replies_;
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     std::unique_ptr<astro_cuda::SlabGas> device_;
 #endif
 
@@ -132,7 +132,7 @@ class SlabGas {
         }
     }
 
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     void sampleDevice(Buffers &out, bool step, Result &traffic, Write buffer,
         double const *work) const {
         size_t const stride = step ? 5 : 4;
@@ -199,7 +199,7 @@ public:
                 replies_[q.owner] += q.cells;
             }
         });
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (field_.device() && begin_ != end_) {
             std::vector<astro_cuda::GasPlane> rows;
             size_t offset = 0;
@@ -229,7 +229,7 @@ public:
     }
 
     void deposit(std::vector<Read> &in, Write rho) const {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         std::vector<double> packed;
         if (device_) {
             packed.reserve(device_->size());
@@ -243,7 +243,7 @@ public:
             auto const means = q.owner == me_ ?
                 Read(std::begin(mesh_.state(q.patch).getDensity()[0]) + q.offset, q.cells) :
                 take(in[q.owner], q.cells);
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
             if (device_) {
                 packed.insert(packed.end(), means.begin(), means.end());
                 return;
@@ -261,14 +261,14 @@ public:
                 }
             }
         });
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (device_) device_->deposit(packed.data(), rho.data());
 #endif
     }
 
     void sample(Buffers &out, Read work, bool step, Result &traffic, Write buffer,
         [[maybe_unused]] double const *deviceWork = nullptr) const {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (field_.device()) {
             sampleDevice(out, step, traffic, buffer, deviceWork);
             return;

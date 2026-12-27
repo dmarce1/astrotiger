@@ -1,7 +1,7 @@
 # Tensor Hermite gravity
 
 The scalar and SIMD stellar drivers share this experimental option. Leave
-`ASTROTIGER_GRAVITY_HERMITE` unset or set it to `0` to use the
+`OCTOII_GRAVITY_HERMITE` unset or set it to `0` to use the
 [trilinear James coupling](nodal_gravity.md). Select `james1`, `james2` or
 `james3` for reciprocal Hermite interpolation with a single James solution.
 For [independent reciprocal solves](nodal_hermite_independent.md) select
@@ -13,7 +13,7 @@ from subcell averages. For example, run the expanding star with
 
 ```sh
 cmake --build build --target nodal_star_multigrid_simd
-ASTROTIGER_GRAVITY_HERMITE=james1 ./build/nodal_star_multigrid_simd HLLC 8 kick wb 0.1 0.24 neighbor angular directed
+OCTOII_GRAVITY_HERMITE=james1 ./build/nodal_star_multigrid_simd HLLC 8 kick wb 0.1 0.24 neighbor angular directed
 ```
 
 ## Reciprocal Hermite transfer
@@ -90,7 +90,7 @@ multipole `degree`. The underlying solver supports periodic or ordinary
 multipole boundaries. The stellar drivers use fourth-order differences,
 degree-four multipoles and 24 fixed symmetric interior cycles. James screening
 has no derivative boundary rule here. The drivers still build with
-`ASTROTIGER_JAMES=ON` so the default control is available.
+`OCTOII_JAMES=ON` so the default control is available.
 
 Example using a span of $N_g^3$ finite-volume averages on a cube of width
 $L$ and spacing $h=L/N_g$, with `N_g` a power of two and at least four.
@@ -248,7 +248,7 @@ cmake --build build --target gravity_tests nodal_star_checks nodal_star_simd_che
 ctest --test-dir build -R '^(Gravity|NodalGravity)\.' --output-on-failure
 for source in 1 fv1 james1 james2 james3
 do
-  ASTROTIGER_GRAVITY_HERMITE=$source python3 benchmark/nodal_gravity_compare.py \
+  OCTOII_GRAVITY_HERMITE=$source python3 benchmark/nodal_gravity_compare.py \
     build/nodal_star_multigrid build/nodal_star_multigrid_simd "hermite_$source.csv"
 done
 ```
@@ -259,7 +259,7 @@ done
 transfers and eight-component Hermite data for multilevel electrostatics.
 [Stable and Accurate Filtering Procedures](https://doi.org/10.1007/s10915-019-01116-9)
 discusses removing the alternating mode with high-order differences. The
-choice of rows here accounts for AstroTiger's two-center LGL quadrature.
+choice of rows here accounts for OctoII's two-center LGL quadrature.
 The literature search found no direct precedent for this combination with
 James screening.
 

@@ -12,7 +12,7 @@ mkdir -p "$out"
 cd "$out"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 LC_ALL=C
 cxx=${CXX:-g++}
-flags=(-std=c++23 -O3 -DNDEBUG -march=native -Wall -Wno-comma-subscript -DASTROTIGER_JAMES
+flags=(-std=c++23 -O3 -DNDEBUG -march=native -Wall -Wno-comma-subscript -DOCTOII_JAMES
        -I"$root/include" -I"$root/src" -I"$here")
 read -r -a cflags <<< "$(pkg-config --cflags fftw3)"
 read -r -a libs <<< "$(pkg-config --libs fftw3)"

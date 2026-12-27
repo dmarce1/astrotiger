@@ -3,12 +3,15 @@
 # Run from a fresh scratch directory with the original solver in $1.
 set -euo pipefail
 root=$(realpath "$1")
+# This source-only archive omits the top-level CMakeLists.txt.
+prefix=$(sed -nE 's/.*getenv\("([[:alnum:]_]+)_CUDA"\).*/\1/p' "$root/src/cuda_backend.cu")
+: "${prefix:?Missing CUDA selector in archived cuda_backend.cu}"
 gt=${GTEST_SOURCE:?Set GTEST_SOURCE to GoogleTest sources}
 if [[ -d "$gt/googletest" ]]; then gt="$gt/googletest"; fi
 cxx=${CXX:-g++}
 nv=${CUDACXX:-nvcc}
-opt=(-std=c++23 -march=native -DNDEBUG -DASTROTIGER_CUDA -I"$root/include" -I"$root/src")
-cuda=(-std=c++17 -O3 -arch=sm_${SM:-61} -I"$root/include" -I"$root/src" -DASTROTIGER_CUDA)
+opt=(-std=c++23 -march=native -DNDEBUG "-D${prefix}_CUDA" -I"$root/include" -I"$root/src")
+cuda=(-std=c++17 -O3 -arch=sm_${SM:-61} -I"$root/include" -I"$root/src" "-D${prefix}_CUDA")
 mkdir -p control/src vote/src
 cp "$root/src/cuda_mhd.cu" control/src/
 cp "$root/src/cuda_mhd.cu" vote/src/

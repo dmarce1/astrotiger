@@ -10,7 +10,7 @@
 #include <mathlib/physics/periodic_table.hpp>
 
 #include "nuclear.hpp"
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
 #include "nuclear_hydro.hpp"
 #include "options.hpp"
 #endif
@@ -156,7 +156,7 @@ TEST(Nuclear, ConservedUpdatePermutedTransport) {
     EXPECT_NEAR(internal, rho * after.total.energy.value, 1.e-9 * internal);
 }
 
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
 TEST(Nuclear, PhysicalHydroUnits) {
     auto const saved = globalOptions;
     auto& h = globalOptions.hydro;

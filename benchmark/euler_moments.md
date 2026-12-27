@@ -101,4 +101,4 @@ restore angular momentum with explicit time integration.
 [Zhang and Shu](https://www.sciencedirect.com/science/article/pii/S0021999110004535)
 develop positivity-preserving scaling around Euler cell averages.
 The weighted joint correction and subcycle accounting here are specific
-to AstroTiger.
+to OctoII.

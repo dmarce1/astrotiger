@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 export APEX_DISABLE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 HPX_NUM_THREADS=1
-unset ASTROTIGER_CUDA
+unset OCTOII_CUDA
 mkdir "${1:?output directory}"
 date -Is
 for i in 1 2 3 4 5 6; do

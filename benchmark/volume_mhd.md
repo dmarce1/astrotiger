@@ -4,7 +4,7 @@ All of these cases evolve a cube of cells. The wave, vortex and loop cases
 use the existing 3D periodic patch solver. The remaining cases use a uniform
 finite-volume mesh with face-centred constrained transport (CT). This gives
 the tubes physical boundaries in x and lets the shock problems run without
-the 2D-only DG shock limiter. Both solvers use AstroTiger's MHD state and
+the 2D-only DG shock limiter. Both solvers use OctoII's MHD state and
 HLLD or HLL interface flux. The default is HLLD with CT.
 
 | Problem | Base width | Order | End time | Comparison |
@@ -26,9 +26,9 @@ Use a separate directory for each run with output enabled. Example invocations
 from the repository root follow.
 
 ```sh
-./build/astrotiger --run.problem=mhd_blast_3d --grid.cellsPerAxis=32 --output.interval=4
-./build/astrotiger --run.problem=ryu_jones_2a_3d --grid.cellsPerAxis=64 --hydro.mhdSolver=hll
-./build/astrotiger --run.problem=field_loop_3d --grid.cellsPerAxis=16 --amr.levels=1
+./build/octoII --run.problem=mhd_blast_3d --grid.cellsPerAxis=32 --output.interval=4
+./build/octoII --run.problem=ryu_jones_2a_3d --grid.cellsPerAxis=64 --hydro.mhdSolver=hll
+./build/octoII --run.problem=field_loop_3d --grid.cellsPerAxis=16 --amr.levels=1
 ./build/mhd_tests --gtest_filter='VolumeMHD.*'
 ```
 

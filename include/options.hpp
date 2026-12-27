@@ -45,7 +45,7 @@ struct Options {
         bool listProblems = false;
     } run;
 
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
     struct Burn {
         double density = 1.e7;
         double temperature = 1.e9;
@@ -72,7 +72,7 @@ struct Options {
     } abel;
 
     bool reacting() const {
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
         if (burn.hydro)
             return true;
 #endif
@@ -151,6 +151,7 @@ struct Options {
         bool sahaDeuterium = false;    // Count H, D separately and equilibrate HD and D2.
         bool sahaHydrogenIons = false;    // Include H-, H2+ and H3+ in molecular equilibrium.
         bool sahaDeuteriumIons = false;    // Extend equilibrium to D-bearing ions.
+        bool sahaHeliumHydrides = false;    // Equilibrate HeH+ and HeD+ with the resolved isotopes.
         chemistry::Composition::Ionization sahaProjection;
         void useLocalSaha() {
             if (composition.empty())
@@ -256,7 +257,7 @@ struct Options {
 
     void serialize(auto& ar, unsigned) {
         ar & run.problem & run.mode & run.configFile & run.finalTime & run.listProblems;
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
         ar & burn.density & burn.temperature & burn.fuel & burn.hydro & burn.timeUnit;
         ar & burn.maxEnergyFraction & burn.slot & burn.initial;
 #endif
@@ -281,7 +282,7 @@ struct Options {
         ar & hydro.valenciaLimiter & hydro.shockThreshold & hydro.atmosphereDensity;
         ar & hydro.atmospherePressure & hydro.atmosphereCutoff & hydro.maxMagnetization;
         ar & hydro.composition & hydro.fixedPlasma & hydro.localSaha & hydro.sahaH2 & hydro.sahaDeuterium;
-        ar & hydro.sahaHydrogenIons & hydro.sahaDeuteriumIons;
+        ar & hydro.sahaHydrogenIons & hydro.sahaDeuteriumIons & hydro.sahaHeliumHydrides;
         if constexpr (requires { ar >> hydro.localSaha; }) {
             if (hydro.localSaha)
                 hydro.useLocalSaha();
@@ -312,7 +313,7 @@ struct Options {
             for (auto& mass : abel.initial)
                 ar & mass;
         }
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
         if constexpr (requires { ar >> hydro.species; }) {
             if (burn.hydro)
                 hydro.composition.useMassNumbers();

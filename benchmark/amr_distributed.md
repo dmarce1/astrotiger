@@ -18,7 +18,7 @@ and 2:1 temporal subcycling are available.
 With an MPI-enabled HPX build, an example two-locality run is
 
 ```sh
-mpiexec -n 2 ./build/astrotiger --hpx:localities=2 --hpx:threads=1 \
+mpiexec -n 2 ./build/octoII --hpx:localities=2 --hpx:threads=1 \
   --hpx:ini=hpx.parcel.mpi.enable=1 --amr.distributed=true \
   --run.problem=sod --grid.cellsPerAxis=64 --amr.levels=2 \
   --hydro.integrator=ader --amr.subcycle=true --amr.batchCycles=2 \
@@ -34,12 +34,12 @@ diagnostics and work, and verifies nonzero remote work. Planar beams can
 need zero halo traffic. A separate four-patch slab test checks exact halo
 bytes and buffer counts. Add `--restart` for checkpoint continuations and
 `--skip-helmholtz` if that optional EOS is disabled. Set the CMake cache
-variable `ASTROTIGER_AMR_LAUNCHER` to the two-locality launcher string to
+variable `OCTOII_AMR_LAUNCHER` to the two-locality launcher string to
 enable the standard comparison in CTest.
 
 ```sh
 (cd build && h5c++ -std=c++17 -O2 ../benchmark/compare_patch_fields.cpp -o compare_patch_fields)
-python3 benchmark/check_hpx_patches.py ./build/astrotiger \
+python3 benchmark/check_hpx_patches.py ./build/octoII \
   --launcher 'mpiexec -n 2' --localities 2 --distributed-threads 1
 ```
 
@@ -93,7 +93,7 @@ The earlier RK snapshot stays available for temporal interpolation.
 Distributed CPU hydro can overlap this second RK exchange with the
 patch derivative, or the ADER predictor exchange with internal faces.
 The default is overlap for RK with one HPX worker per locality. Use
-`ASTROTIGER_AMR_HYDRO_OVERLAP=1` to force overlap for either scheme or
+`OCTOII_AMR_HYDRO_OVERLAP=1` to force overlap for either scheme or
 `0` to wait immediately. See the [3D hydro timings](amr_hydro_overlap.md)
 for checkpoint checks, trace counts and the one-locality comparison.
 
@@ -131,7 +131,7 @@ Numerical stage failures continue to use the coordinated retry protocol.
 
 ## Separating the costs
 
-Set `ASTROTIGER_AMR_PROFILE=1` for per-interval timing records on standard
+Set `OCTOII_AMR_PROFILE=1` for per-interval timing records on standard
 error. [The profiler](../include/amr_profile.hpp) uses a steady clock on
 the one driver task per locality. It records elapsed time, including
 suspensions while waiting for peers. HPX can move this task between OS
@@ -147,7 +147,7 @@ threads. The rank times overlap and must not be added together.
   The execution time includes the console worker.
 
 The timing harness turns the profiler off unless given `--profile` or
-`--sync-trace`. The latter sets `ASTROTIGER_AMR_PROFILE=sync` to log the
+`--sync-trace`. The latter sets `OCTOII_AMR_PROFILE=sync` to log the
 local patch and cell counts per level (`amr_level`) and entry and return
 times for each maximum (`amr_maximum`). Pair the ranks with
 [reduce_amr_sync.py](reduce_amr_sync.py) only when all processes share
@@ -224,7 +224,7 @@ initialization, adaptation, transport, communication and diagnostics.
 and checkpoint writes are disabled.
 
 ```sh
-python3 benchmark/bench_distributed.py ./build/astrotiger --threads 4 --serial \
+python3 benchmark/bench_distributed.py ./build/octoII --threads 4 --serial \
   --launcher 'mpiexec -n 2 --map-by slot:PE=2' --repeats 3 > timings.csv
 ```
 
@@ -259,7 +259,7 @@ for method in rk ader
 do
     for batch in 1 0
     do
-        mpiexec -n 2 --map-by slot:PE=2 ./build/astrotiger \
+        mpiexec -n 2 --map-by slot:PE=2 ./build/octoII \
           --hpx:localities=2 --hpx:threads=2 --hpx:use-process-mask \
           --hpx:ini=hpx.parcel.mpi.enable=1 --amr.distributed=true \
           --amr.parallel=true --run.problem=sod --grid.cellsPerAxis=32 \

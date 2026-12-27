@@ -18,11 +18,11 @@ partitions the uniform grid into blocks. The default of zero levels
 with `patch` retains the original drivers.
 
 ```sh
-./build/astrotiger --run.problem=radiation_front --grid.cellsPerAxis=64 \
+./build/octoII --run.problem=radiation_front --grid.cellsPerAxis=64 \
   --amr.levels=2 --amr.regridInterval=1 --amr.subcycle=true \
   --run.finalTime=0.05 --output.enabled=false
 
-./build/astrotiger --run.problem=streaming_front_m3 --grid.cellsPerAxis=16 \
+./build/octoII --run.problem=streaming_front_m3 --grid.cellsPerAxis=16 \
   --amr.layout=octree --amr.blockSize=2 --amr.levels=1 \
   --amr.subcycle=true --run.finalTime=0.01 --output.enabled=false \
   --amr.parallel=true --hpx:threads=4 --hpx:use-process-mask
@@ -40,7 +40,7 @@ All four families above support `--amr.distributed=true` with either
 time-stepping mode. For an HPX build with the MPI parcelport, try
 
 ```sh
-mpiexec -n 2 ./build/astrotiger --hpx:localities=2 --hpx:threads=1 \
+mpiexec -n 2 ./build/octoII --hpx:localities=2 --hpx:threads=1 \
   --hpx:ini=hpx.parcel.mpi.enable=1 --amr.distributed=true \
   --run.problem=radiation_front --grid.cellsPerAxis=64 --amr.levels=2 \
   --amr.subcycle=true --amr.regridInterval=4 --run.finalTime=0.05

@@ -72,7 +72,7 @@ private:
 // The scalar stencil needs face ghosts only.
 bool multipole(Mesh &mesh, std::span<double const> source, int degree);
 
-#ifdef ASTROTIGER_JAMES
+#ifdef OCTOII_JAMES
 class James {
 public:
     James(int n, int layers);

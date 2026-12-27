@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AstroTiger · Nonlinear radiation–material exchange in P₁–P₄</title>
+<title>OctoII · Nonlinear radiation–material exchange in P₁–P₄</title>
 <style>
 *{box-sizing:border-box}
 body{background:#f3f5f6;color:#152d3e;font:16px/1.45 system-ui,sans-serif;margin:auto;max-width:1240px;padding:24px}
@@ -23,7 +23,7 @@ tr:nth-child(4n+3),tr:nth-child(4n+4){background:#f4f8fa}
 @media(max-width:740px){.plots{grid-template-columns:1fr}body{padding:10px}section{padding:10px}}
 </style>
 <header>
-<div class="eyebrow">ASTROTIGER &nbsp; / &nbsp; RADIATION TRANSPORT &nbsp; / &nbsp; MRCHARLIE CPU</div>
+<div class="eyebrow">OCTOII &nbsp; / &nbsp; RADIATION TRANSPORT &nbsp; / &nbsp; MRCHARLIE CPU</div>
 <h1>Nonlinear radiation–material exchange in P₁–P₄</h1>
 <p>Gray absorption, thermal emission and momentum exchange. Adjust DG order independently of angular degree.</p>
 </header>

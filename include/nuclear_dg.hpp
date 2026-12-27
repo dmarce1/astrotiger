@@ -9,7 +9,7 @@
 #include <stdexcept>
 #include <vector>
 
-#ifdef ASTROTIGER_NUCLEAR_CUDA
+#ifdef OCTOII_NUCLEAR_CUDA
 #include "cuda_backend.hpp"
 #include "nuclear_gpu.hpp"
 #endif
@@ -46,7 +46,7 @@ double react(auto& gas, species::Block& species, double dt, bool before) {
     // On the CPU keep a single cell in point-major order. On CUDA pack
     // several cells in field-major order for coalesced device accesses.
     std::size_t capacity = 1;
-#ifdef ASTROTIGER_NUCLEAR_CUDA
+#ifdef OCTOII_NUCLEAR_CUDA
     bool const device = astro_cuda::enabled(species.cells * Q);
     if (device) {
         static_assert(Q <= gpu::batchSize);
@@ -93,7 +93,7 @@ double react(auto& gas, species::Block& species, double dt, bool before) {
             }
         }
         try {
-#ifdef ASTROTIGER_NUCLEAR_CUDA
+#ifdef OCTOII_NUCLEAR_CUDA
             if (device) {
                 auto const& h = getOptions().hydro;
                 gpu::solve(std::span(buffer).first((n + 2) * points), points, dt * b.timeUnit,
@@ -117,7 +117,7 @@ double react(auto& gas, species::Block& species, double dt, bool before) {
             throw Reject(error.what());
         } catch (std::domain_error const& error) {
             throw Reject(error.what());
-#ifdef ASTROTIGER_NUCLEAR_CUDA
+#ifdef OCTOII_NUCLEAR_CUDA
         } catch (gpu::Rejected const& error) {
             throw Reject(error.what());
 #endif

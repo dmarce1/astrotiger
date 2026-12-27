@@ -9,7 +9,7 @@ one HPX locality on the same host. It cannot predict multi-node scaling.
 
 The default for distributed CPU hydro is overlap for RK when the local
 HPX pool has one worker. ADER and larger pools keep the immediate wait.
-Set `ASTROTIGER_AMR_HYDRO_OVERLAP=1` on all localities to force overlap
+Set `OCTOII_AMR_HYDRO_OVERLAP=1` on all localities to force overlap
 for either integrator, or `0` for the immediate wait. The selection
 does not affect the HPX collective order or volume of data.
 
@@ -135,7 +135,7 @@ separate synchronized 16³ comparison on Sagan.
 [Charrier, Hazelwood and Weinzierl](https://arxiv.org/pdf/1806.07984#page=16)
 distinguish work internal to a subdomain from work on its boundary.
 The [radiation schedule](amr_radiation_overlap.md) already exploits that
-distinction in AstroTiger. Hydro has two different dependencies.
+distinction in OctoII. Hydro has two different dependencies.
 
 * **RK** retains the first exchange for limiter stencils and the coarse
   stage history. The owner limits the state, enforces realizability and
@@ -184,7 +184,7 @@ launch=(--threads 4 --launcher 2 "mpiexec -n 2 --bind-to none $PWD/pin"
 for width in 64 80; do
     repeats=3
     if [ "$width" = 80 ]; then repeats=2; fi
-    taskset -c 8-11 python3 benchmark/bench_hydro_overlap.py build/astrotiger \
+    taskset -c 8-11 python3 benchmark/bench_hydro_overlap.py build/octoII \
         "${launch[@]}" --width "$width" --block 8 --end 1e-6 --repeats "$repeats" \
         --profile --peak-rss > "hydro_$width.csv"
 done
@@ -198,4 +198,4 @@ same number of localities. With `--verify`, it compares final numeric
 checkpoint attributes and datasets using `compare_patch_fields` in
 place of timing. Add `--synchronized` to turn off subcycling.
 `AmrDistributed.HydroOverlap` runs a small checkpoint comparison when
-CMake's `ASTROTIGER_AMR_LAUNCHER` is set to a two-locality launcher.
+CMake's `OCTOII_AMR_LAUNCHER` is set to a two-locality launcher.

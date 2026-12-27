@@ -41,7 +41,7 @@ The two geometric means therefore answer different questions.
 
 ## Patch AMR versus uniform grids
 
-Both meshes used AstroTiger `49e4a5e` on Sagan CPU 8. Within each solver,
+Both meshes used OctoII `49e4a5e` on Sagan CPU 8. Within each solver,
 divide the patch value by the uniform value. Ratios below one favor AMR.
 
 AMR used less wall time at equal error and gave lower error at equal
@@ -79,7 +79,7 @@ and the process order as `position`.
 
 The launcher checked the CPU affinity of each process's live threads
 after every width. Both sibling slots (8 and 20) were reserved for this
-comparison among AstroTiger jobs. A separate low-priority process used
+comparison among OctoII jobs. A separate low-priority process used
 CPU 20 during the first two rounds. As a sensitivity check, the median
 of just the last three rounds differed from the five-run median by at
 most 4.71% (uniform HLLC at 64²) and by at most 2.10% in the other cases.
@@ -177,7 +177,7 @@ measurements are retained for the original HLLC/HLL comparisons.
 
 ## Original AMR setup and checks
 
-The [benchmark driver](patch_sod.cpp) at AstroTiger `4633fe5` uses the
+The [benchmark driver](patch_sod.cpp) at OctoII `4633fe5` uses the
 production periodic 2D patch solver, third-order modal DG, SSPRK(3,3),
 γ = 5/3 and c = 1. It evolves the [same two mirror waves](README.md#exact-solution)
 to t = 0.125 as the uniform comparison. For related relativistic shock

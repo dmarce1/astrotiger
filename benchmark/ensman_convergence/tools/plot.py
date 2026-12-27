@@ -79,7 +79,7 @@ def header(k, title, note, cols=2, rows=2, size=(13.4, 8.8), tag="MATCHED TRANSP
     fig.text(
         0.045,
         0.944,
-        f"ASTROTIGER     /     ENSMAN SPHERES      •      {tag}",
+        f"OCTOII     /     ENSMAN SPHERES      •      {tag}",
         color=TEAL,
         weight="bold",
         size=10.5,

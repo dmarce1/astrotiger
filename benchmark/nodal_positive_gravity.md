@@ -95,7 +95,7 @@ Redistribution changes only E. It preserves the element’s intended gas energy 
 
 ## Checks and reproduction
 
-The comparison uses a standalone scalar benchmark against AstroTiger headers at `0a10f6b`. One dynamical time is √(R³/GM), using R = 3.653754 and each discrete star’s quadrature mass. The requested step count is rounded up to an integer. Each SSPRK step uses ten forward Euler stages of length Δt/6. The same executable was built on Sagan with GCC 13 and FFTW and verified by SHA-256 on MrCharlie. Each trajectory ran on one CPU there. Simultaneous trajectories were used for numerical comparisons only.
+The comparison uses a standalone scalar benchmark against OctoII headers at `0a10f6b`. One dynamical time is √(R³/GM), using R = 3.653754 and each discrete star’s quadrature mass. The requested step count is rounded up to an integer. Each SSPRK step uses ten forward Euler stages of length Δt/6. The same executable was built on Sagan with GCC 13 and FFTW and verified by SHA-256 on MrCharlie. Each trajectory ran on one CPU there. Simultaneous trajectories were used for numerical comparisons only.
 
 Local tests exercised the 125-to-1 nodal volume ratio, positive and negative work assigned to an empty node, a gas node one representable increment above kinetic energy, insufficient energy, the predictor and both in-place and disjoint RK outputs. Checks against direct sums on all three grids gave potential and force differences below 1.6 × 10⁻¹⁵. Address, leak and undefined-behavior sanitizer checks passed on the focused tests and two steps of each 12³ translation.
 

@@ -1,6 +1,6 @@
 # Apply the same arithmetic to the solver, its libraries, tests and benchmarks.
 # Visit only our own targets. In particular, leave fetched dependencies alone.
-function(astrotiger_floating_point directory)
+function(octoII_floating_point directory)
   get_property(targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
   foreach(target IN LISTS targets)
     get_target_property(kind ${target} TYPE)
@@ -26,15 +26,15 @@ function(astrotiger_floating_point directory)
   foreach(child IN LISTS children)
     file(RELATIVE_PATH path "${PROJECT_SOURCE_DIR}" "${child}")
     if(path MATCHES "^(src|tests|benchmark)(/|$)")
-      astrotiger_floating_point("${child}")
+      octoII_floating_point("${child}")
     endif()
   endforeach()
 endfunction()
 
-# Benchmark hooks registered by CMAKE_PROJECT_astrotiger_INCLUDE add targets
+# Benchmark hooks registered by CMAKE_PROJECT_octoII_INCLUDE add targets
 # with DEFER. Run after them on versions of CMake that support those hooks.
 if(CMAKE_VERSION VERSION_LESS 3.19)
-  astrotiger_floating_point("${PROJECT_SOURCE_DIR}")
+  octoII_floating_point("${PROJECT_SOURCE_DIR}")
 else()
-  cmake_language(DEFER CALL astrotiger_floating_point "${PROJECT_SOURCE_DIR}")
+  cmake_language(DEFER CALL octoII_floating_point "${PROJECT_SOURCE_DIR}")
 endif()

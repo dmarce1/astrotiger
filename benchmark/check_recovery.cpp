@@ -41,7 +41,7 @@ void dryFront() {
         require(f == packet, "returning packet");
     }
 }
-#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+#ifdef OCTOII_NODAL_SIMD_GRAVITY
 void compareFields(State const &actual, State const &expected);
 
 // One incoming trace must survive line compaction, including the short final
@@ -226,7 +226,7 @@ void scaledStar(Mesh &m) {
         require(motion > 1.e-16 && !run.stats.fallbacks,
             "resolved perturbation did not cross interface");
         Totals const t0(m, pulse, pulse), t1(m, out, pulse);
-#ifdef ASTROTIGER_NODAL_MULTIGRID
+#ifdef OCTOII_NODAL_MULTIGRID
         // Separate the shared flux from reciprocity roundoff in the two
         // field solves. The sum is the change in gas plus binding energy.
         long double flux = 0, reciprocity = 0, binding = 0;
@@ -288,7 +288,7 @@ void scaledStar(Mesh &m) {
             require(std::abs(after.angular[d] - before.angular[d]) < 2.e-14,
                 "translating star angular momentum");
         }
-#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+#ifdef OCTOII_NODAL_SIMD_GRAVITY
         run.simdSurface = false;
         run.fe(pulse, b, dt);
         compareFields(out, b);
@@ -301,7 +301,7 @@ void scaledStar(Mesh &m) {
     } catch (std::domain_error const &) {
     }
 }
-#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+#ifdef OCTOII_NODAL_SIMD_GRAVITY
 // Conservation alone would miss a redistribution to the wrong nodes.
 void compareFields(State const &actual, State const &expected) {
     for (std::size_t i = 0; i < actual.u.size(); ++i) {
@@ -342,7 +342,7 @@ void liveStar(Mesh &m) {
             require(metrics.massBalance < 1.e-14 && metrics.energyBalance < 1.e-14,
                 "live star mass or total energy drift");
             if (expand) {
-#ifdef ASTROTIGER_NODAL_MULTIGRID
+#ifdef OCTOII_NODAL_MULTIGRID
                 if (m.gravity.reciprocal())
                     require(run.stats.peakBindingCorrection == 0, "unexpected thermal correction");
                 else
@@ -354,7 +354,7 @@ void liveStar(Mesh &m) {
                 require(metrics.drho < 3.e-14 && metrics.v < 3.e-14,
                     "unforced star left hydrostatic equilibrium");
             }
-#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+#ifdef OCTOII_NODAL_SIMD_GRAVITY
             require(Run::width > 1 && run.stats.simdElements > 0, "no multi-lane stellar DG work");
             Evolution<Mesh> scalar(m, hllc, true, false);
             scalar.conserveAngular = scalar.conserveMomentum = scalar.neighborHeat = true;
@@ -371,7 +371,7 @@ void liveStar(Mesh &m) {
             }
 #endif
         }
-#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+#ifdef OCTOII_NODAL_SIMD_GRAVITY
         // A large local density contrast takes just one central element
         // out of the DG set. Its neighbors now span a partial final pack.
         s = star;
@@ -411,7 +411,7 @@ void boundary(Mesh &m) {
     require(std::abs(t1.mass - t0.mass + s.escapedMass) < 3.e-15 * t0.mass, "boundary mass");
     require(std::abs(t1.etot - t0.etot + s.escapedEnergy) < 3.e-15 * std::abs(t0.etot),
         "boundary energy");
-#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+#ifdef OCTOII_NODAL_SIMD_GRAVITY
     run.simdSurface = false;
     State expected = start;
     run.advance(expected, 1.e-5, a, b, anchor);
@@ -428,19 +428,19 @@ void boundary(Mesh &m) {
 }
 }    // namespace
 int main() {
-#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+#ifdef OCTOII_NODAL_SIMD_GRAVITY
     if constexpr (Run::width == 1) {
         std::cout << "No native multi-lane SIMD double type on this target\n";
         return 77;
     }
 #endif
     globalOptions.hydro.dualEnergy.pressureSwitch = 0;
-#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+#ifdef OCTOII_NODAL_SIMD_GRAVITY
     surfaceFluxes();
 #endif
     dryFront();
     Mesh m(8);
-#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+#ifdef OCTOII_NODAL_SIMD_GRAVITY
     dryReceiver(m);
 #endif
     liveStar(m);

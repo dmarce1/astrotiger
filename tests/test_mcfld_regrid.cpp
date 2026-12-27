@@ -149,7 +149,7 @@ TEST(McfldRegrid, RejectsUnsupportedGeometry) {
     c.amrLevels = 1;
     c.nz = 3;
     EXPECT_THROW(validateConfig(c), std::invalid_argument);
-#ifndef ASTROTIGER_MCFLD_CUDA
+#ifndef OCTOII_MCFLD_CUDA
     c.nz = 2;
     c.cuda = true;
     EXPECT_THROW(validateConfig(c), std::invalid_argument);

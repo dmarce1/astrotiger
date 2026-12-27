@@ -157,7 +157,7 @@ cannot resolve the difference between a central peak and a ring.
 ### Dusty shell
 
 Use [Skinner & Ostriker §4.3.6](https://arxiv.org/pdf/1306.0010#page=25)
-and the [AstroTiger setup](../literature_radiation.md) for the shell
+and the [OctoII setup](../literature_radiation.md) for the shell
 parameters. The end time is 0.125 r₀/(2 km/s), r₀ = 5 pc, the outer radius
 is 4r₀ and the reduced light speed stays at 1,720 km/s. Radius and RMS
 width are in r₀ units, signed radial velocity in km/s. All three use
@@ -180,7 +180,7 @@ every angular quadrature and boundary effect.
 
 ## Reproduce the study
 
-The [runner](refine.py) uses [run.py](run.py) and the installed AstroTiger
+The [runner](refine.py) uses [run.py](run.py) and the installed OctoII
 executable. Use an allocated compute node, a Release build and Python with
 NumPy and Matplotlib. For a new comparison on one integrated revision, use
 the following commands from the repository root.
@@ -188,7 +188,7 @@ the following commands from the repository root.
 ```sh
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 APEX_DISABLE=1
 suite=benchmark/literature_suite
-python3 "$suite/refine.py" build/astrotiger runs --revision "$(git rev-parse HEAD)"
+python3 "$suite/refine.py" build/octoII runs --revision "$(git rev-parse HEAD)"
 python3 "$suite/measure_refinement.py" runs data
 python3 "$suite/plot_refinement.py" data plots
 ```
@@ -205,7 +205,7 @@ For the GLF control, apply `shell_flux.patch` with `patch -p1` to a separate
 checkout and build a second executable. Run the following before plotting.
 
 ```sh
-python3 "$suite/refine.py" build_control/astrotiger ctrl --revision "GLF-control" --only R09 --models M1
+python3 "$suite/refine.py" build_control/octoII ctrl --revision "GLF-control" --only R09 --models M1
 python3 "$suite/measure_refinement.py" runs data --control ctrl
 ```
 
@@ -246,7 +246,7 @@ The original angular inversion stalled on narrow M2 slab states starting at
 normalized first two moments met tolerance. The fix checks both normalized
 moments at the existing tolerances and uses the same scale for the closure
 and boundary flux. [Alldredge et al.](https://arxiv.org/abs/1306.2881)
-discuss near-boundary conditioning. This change follows AstroTiger's M3
+discuss near-boundary conditioning. This change follows OctoII's M3
 normalization. Job 1291105 passed all eight focused tests.
 
 Cold material exposed a second issue in M2 and M3. Subtracting large

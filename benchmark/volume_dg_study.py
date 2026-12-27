@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Reproduce the matched Cartesian radiation runs with P2 DG and SSPRK3.
 
-    python3 benchmark/volume_dg_study.py run build/astrotiger dg
-    python3 benchmark/volume_dg_study.py run build/astrotiger dg --beams 32 --select '^crossing_beams_3d_m1$'
-    python3 benchmark/volume_dg_study.py run build/astrotiger dg --sphere-only --sphere 32 48 64
-    python3 benchmark/volume_dg_study.py measure dg measured --exe build/astrotiger
-    python3 benchmark/volume_dg_study.py measure dg extended --sphere-only --exe build/astrotiger --pack-movies
+    python3 benchmark/volume_dg_study.py run build/octoII dg
+    python3 benchmark/volume_dg_study.py run build/octoII dg --beams 32 --select '^crossing_beams_3d_m1$'
+    python3 benchmark/volume_dg_study.py run build/octoII dg --sphere-only --sphere 32 48 64
+    python3 benchmark/volume_dg_study.py measure dg measured --exe build/octoII
+    python3 benchmark/volume_dg_study.py measure dg extended --sphere-only --exe build/octoII --pack-movies
     python3 benchmark/volume_dg_study.py measure dg dg --trust-records --beams 8 16 32 --sphere 4 8 16
 
 Run uses Python 3.6+ and the standard library, with one solver at a time inside

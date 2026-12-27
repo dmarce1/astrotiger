@@ -1,4 +1,4 @@
-# Gray Monte Carlo and diffusion in AstroTiger
+# Gray Monte Carlo and diffusion in OctoII
 
 The `mcfld` problem runs the MCFLD project's gray radiation solver on a uniform or
 adaptive three-dimensional Cartesian mesh. It follows photon packets in transparent
@@ -9,13 +9,13 @@ limiter. Use the hybrid or packet modes when the diffusion approximation fails.
 ## Running the reference problems
 
 The solver uses the header-only Boost.Units library. Build the usual
-`astrotiger` target. A small comparison with the original CPU code takes two
+`octoII` target. A small comparison with the original CPU code takes two
 steps on a 100 cm box, with an optically thin half and an opaque half.
 
 ```sh
-./build/astrotiger --run.problem=mcfld --grid.cellsPerAxis=4 --run.finalTime=.04
-./build/astrotiger --run.problem=mcfld --mcfld.hydro=true --mcfld.velocityX=1e5
-./build/astrotiger --run.problem=mcfld --run.mode=sphere --mcfld.subcellInterface=true --run.finalTime=.05
+./build/octoII --run.problem=mcfld --grid.cellsPerAxis=4 --run.finalTime=.04
+./build/octoII --run.problem=mcfld --mcfld.hydro=true --mcfld.velocityX=1e5
+./build/octoII --run.problem=mcfld --run.mode=sphere --mcfld.subcellInterface=true --run.finalTime=.05
 ```
 
 Use `run.mode` to select initial data and `mcfld.transport` to choose the
@@ -78,8 +78,8 @@ leaf and 2:1 face balance, including across periodic boundaries. The default
 of zero keeps the original uniform mesh. The examples below use the CPU.
 
 ```sh
-./build/astrotiger --run.problem=mcfld --amr.levels=2 --amr.regridInterval=1 --grid.cellsPerAxis=4 --run.finalTime=.06
-./build/astrotiger --run.problem=mcfld --run.mode=sod --amr.levels=1 --amr.layout=octree --run.finalTime=.04
+./build/octoII --run.problem=mcfld --amr.levels=2 --amr.regridInterval=1 --grid.cellsPerAxis=4 --run.finalTime=.06
+./build/octoII --run.problem=mcfld --run.mode=sod --amr.levels=1 --amr.layout=octree --run.finalTime=.04
 ```
 
 * `grid.cellsPerAxis` sets the root resolution. One refinement replaces
@@ -157,7 +157,7 @@ Use an HPX build with a working parcelport, at least two localities and
 `amr.levels>0`. For example, with the launcher configured for your HPX build,
 
 ```sh
-hpxrun.py -l 2 -t 1 -- ./build/astrotiger --run.problem=mcfld \
+hpxrun.py -l 2 -t 1 -- ./build/octoII --run.problem=mcfld \
   --grid.cellsPerAxis=4 --amr.levels=2 --amr.distributed=true \
   --amr.partition=morton --amr.subcycle=true --run.finalTime=.04
 ```
@@ -182,9 +182,42 @@ The choice affects the number of cross-owner faces and packet migrations.
   and exchange scalar reductions through HPX. The coordinator checks the
   returned solution against the assembled matrix.
 
-The summary reports `sites`, `active_sites` and `migrations`. Distributed
-MCFLD uses CPU solvers. Explicit `mcfld.cuda=true` requires one locality.
-Subcycling works independently of the distribution flag.
+Subcycling works independently of the distribution flag. Add
+`--mcfld.cuda=true` to the distributed command to run packet transport
+and diffusion on each owner's GPU. Each HPX locality needs a visible device
+of compute capability 6.0 or later. Set `CUDA_VISIBLE_DEVICES` separately
+for each locality in the launcher to select distinct GPUs. Localities can
+share a GPU for correctness checks if their combined allocations fit.
+
+```sh
+hpxrun.py -l 2 -t 1 -- ./build_gpu/octoII --run.problem=mcfld \
+  --grid.cellsPerAxis=4 --amr.levels=2 --amr.partition=morton \
+  --amr.distributed=true --mcfld.cuda=true --run.finalTime=.06
+```
+
+The summary reports `sites`, `active_sites` and `migrations`.
+`cuda_packet_sites` counts distinct owners that completed CUDA packet
+batches. `cuda_diffusion_sites` is the largest number of owners that
+solved nonempty CUDA row blocks in a single diffusion solve. Both counts
+are zero for single-locality runs and CPU runs. They count HPX owners,
+so two owners on one device can both contribute.
+
+The [CUDA worker](src/mcfld/cuda_transport.cpp) keeps geometry on the
+device until the mesh changes. It uploads material once per replay and
+returns a packet at its first crossing into a neighbor's streaming leaf,
+after applying any periodic wrap. Its remaining time, event count, random
+state and census index continue on the next owner. Conversion at a thick
+neighbor deposits energy there while the reflected packet stays local.
+[Shift](https://www.sciencedirect.com/science/article/pii/S0306454921005636)
+also partitions Monte Carlo histories by domain.
+
+Each [diffusion owner](src/mcfld/cuda_diffusion.cu) keeps its matrix and
+vectors on the device throughout a solve. As in
+[GPU HPCG](https://developer.nvidia.com/blog/optimizing-high-performance-conjugate-gradient-benchmark-gpus/),
+the matrix product uses neighboring vector entries. Here HPX transports
+only requested entries between owners during each product. The coordinator
+combines scalar contributions in locality order and makes the convergence
+and restart decisions for all owners together.
 
 ## CUDA
 
@@ -193,9 +226,9 @@ precision and require compute capability 6.0 or later. Set the CMake
 architecture to match the target GPU, for example 86 for SM 8.6.
 
 ```sh
-cmake -S . -B build_gpu -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86
-cmake --build build_gpu --target astrotiger mcfld_cuda_tests
-./build_gpu/astrotiger --run.problem=mcfld --amr.levels=1 --mcfld.cuda=true --run.finalTime=.04
+cmake -S . -B build_gpu -DCMAKE_BUILD_TYPE=Release -DOCTOII_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86
+cmake --build build_gpu --target octoII mcfld_cuda_tests
+./build_gpu/octoII --run.problem=mcfld --amr.levels=1 --mcfld.cuda=true --run.finalTime=.04
 ctest --test-dir build_gpu -R '^McfldCuda[.]' --output-on-failure
 ```
 
@@ -216,14 +249,14 @@ matrix in compressed row storage and uses Jacobi-preconditioned conjugate
 gradients. It combines matrix application and the first stage of the inner
 product, and combines solution and residual updates with the residual
 norms. [Rupp et al.](https://arxiv.org/abs/1410.4054) discuss kernel fusion
-in iterative GPU solvers. Here the host checks a small status record every
-four iterations. The GPU stops updates as soon as the tolerance is met.
+in iterative GPU solvers. On a single locality the host checks a small
+status record every four iterations. The GPU stops updates as soon as the tolerance is met.
 It recomputes the true residual before accepting convergence. The host also
 checks the final residual and positivity against the assembled system.
 
 The host owns mesh adaptation, material and gas updates, source and
-leakage sampling, coupled iteration, rollback and output. Device scratch
-is allocated per replay. The packet limit applies on both backends.
+leakage sampling, coupled iteration, rollback and output. Packet scratch
+is sized per batch. The packet limit applies on both backends.
 
 ## Numerical method
 
@@ -271,7 +304,7 @@ self-gravitating star requires additional gravity and initialization machinery.
 ## Verification and references
 
 ```sh
-cmake --build build --target mcfld_tests astrotiger
+cmake --build build --target mcfld_tests octoII
 ctest --test-dir build --output-on-failure -R '^(Mcfld(Amr|Mesh|Regrid|Clock|Subcycle)?[.]|Problems[.]Mcfld|AmrDistributed[.]Mcfld)'
 ```
 
@@ -280,12 +313,15 @@ and [regridding](tests/test_mcfld_regrid.cpp) tests check 2:1 balance,
 unequal-volume diffusion, gas conservation and photon ownership.
 [Hydro](tests/test_mcfld_hydro_subcycle.cpp) and
 [radiation](tests/test_mcfld_clock.cpp) tests check level clocks and
-coarse–fine synchronization. Configure `ASTROTIGER_AMR_LAUNCHER` for the
+coarse–fine synchronization. Configure `OCTOII_AMR_LAUNCHER` for the
 [HPX comparison](benchmark/check_mcfld_hpx.py), or run it directly with
-`python3 benchmark/check_mcfld_hpx.py ./build/astrotiger --launcher hpxrun.py`.
+`python3 benchmark/check_mcfld_hpx.py ./build/octoII --launcher hpxrun.py`.
 It compares the leaf fields, mesh, counters and energy budget against one
-locality for each partition policy. The
-[CUDA comparisons](tests/test_mcfld_cuda.cpp) require a visible GPU.
+locality for each partition policy. With a CUDA build and a GPU visible
+on every locality, add `--cuda` to compare distributed CUDA with both
+serial CPU and serial CUDA. The corresponding CTest is
+`AmrDistributed.McfldCuda`. The [device tests](tests/test_mcfld_cuda.cpp)
+also exercise the event limit and reflection at an off-owner interface.
 
 The [solver regressions](tests/test_mcfld.cpp) include the 4³ comparison,
 vacuum rays, variable-opacity diffusion, equilibrium, timed packet arrival,

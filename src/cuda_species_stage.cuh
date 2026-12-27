@@ -14,7 +14,7 @@ __device__ double stageLerp(double a, double b, double w) {
 // One warp per cell. Each modal lane accumulates its own residual in
 // species order. Each control lane bounds the same contraction factor
 // across every component, as in species::Field::limit.
-template <int D, bool sr>
+template <int D, bool sr, bool endpoint = false>
 __global__ void preparePartials(Mixture mix, Modes<D, sr> const *gas, int stage) {
     constexpr int M = Basis<D>::modes;
     constexpr int controls = D == 2 ? 9 : 27;
@@ -27,6 +27,10 @@ __global__ void preparePartials(Mixture mix, Modes<D, sr> const *gas, int stage)
         residual = rho[t];
         for (int s = 0; s < mix.count; ++s) {
             auto const k = start + std::size_t(s) * M + t;
+            if constexpr (endpoint) {
+                if (t) residual -= mix.state[k];
+                continue;
+            }
             double const base = mix.initial[k];
             double v = base;
             if (stage == 1)
@@ -51,10 +55,13 @@ __global__ void preparePartials(Mixture mix, Modes<D, sr> const *gas, int stage)
         auto const k = start + std::size_t(s) * M;
         double fraction = 0;
         if (t == 0) {
-            double const base = mix.initial[k];
-            double const x = high > 0 && sum > 0 ?
-                fmax(0., stageLerp(base, mix.state[k], weight)) / sum : base / low;
-            q[0] = mix.state[k] = rho[0] * x;
+            if constexpr (!endpoint) {
+                double const base = mix.initial[k];
+                double const x = high > 0 && sum > 0 ?
+                    fmax(0., stageLerp(base, mix.state[k], weight)) / sum : base / low;
+                mix.state[k] = rho[0] * x;
+            }
+            q[0] = mix.state[k];
             fraction = q[0] / rho[0];
         }
         fraction = __shfl_sync(0xffffffffu, fraction, 0);

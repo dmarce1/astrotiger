@@ -18,7 +18,7 @@ The last two isolated names select different boundary constructions for
 multigrid. Both lead to the same free-space problem for FMM, including
 when a source lies outside the central expansion sphere. Neither construction
 is needed to evaluate the volume integral directly. FMM works with
-`ASTROTIGER_JAMES=OFF`. Hydrodynamic boundary conditions remain independent.
+`OCTOII_JAMES=OFF`. Hydrodynamic boundary conditions remain independent.
 
 ## Discretization
 
@@ -199,7 +199,7 @@ passed the original 2e-4 absolute dipole check. At width 64, the periodic
 ### Reproduce
 
 ```sh
-cmake --build build --target gravity_tests dark_matter_tests astrotiger
+cmake --build build --target gravity_tests dark_matter_tests octoII
 ctest --test-dir build -R 'GravityFmm|GravityBadSolver' --output-on-failure
-./build/astrotiger --run.problem=gravity --gravity.solver=fmm --gravity.dimensions=2 --run.mode=periodic --grid.order=4 --grid.cellsPerAxis=64 --output.enabled=false
+./build/octoII --run.problem=gravity --gravity.solver=fmm --gravity.dimensions=2 --run.mode=periodic --grid.order=4 --grid.cellsPerAxis=64 --output.enabled=false
 ```

@@ -8,6 +8,21 @@
 
 namespace checkpoint {
 
+// Checkpoints written before the OctoII rename use the legacy attribute name.
+// Only fall back when the current key is absent, never when its value is invalid.
+template <bool writing>
+char const *versionKey(H5::H5File const &file, char const *current, char const *legacy) {
+    if constexpr (!writing) {
+        if (!file.attrExists(current)) {
+            if (file.attrExists(legacy)) {
+                return legacy;
+            }
+            throw std::runtime_error("Missing " + std::string(current) + " in " + file.getFileName());
+        }
+    }
+    return current;
+}
+
 // An unallocated chunk reads as fill values even when other chunks are
 // present. Byte counts cannot tell us which chunks exist after compression.
 inline bool fullyAllocated(H5::DataSet const& data, H5::DataSpace const& space) {

@@ -22,7 +22,7 @@ inline double tetrahedronFraction(double cut) {
 }
 
 // Sutherland (2010), Table 19. The cold solution is regularized at the
-// upstream pressure used in the planar AstroTiger problem.
+// upstream pressure used in the planar OctoII problem.
 template <class State>
 State sphericalNoh(double x, double y, double z, double t) {
     x -= 0.5;

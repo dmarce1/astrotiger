@@ -21,7 +21,7 @@
 #include <hpx/modules/program_options.hpp>
 #include <hpx/serialization/vector.hpp>
 
-#if defined(ASTROTIGER_NUCLEAR) && defined(ASTROTIGER_HELMHOLTZ)
+#if defined(OCTOII_NUCLEAR) && defined(OCTOII_HELMHOLTZ)
 #include "nuclear_hydro.hpp"
 #endif
 #include "options.hpp"
@@ -64,7 +64,7 @@ static void configureAbel(Options& opts, auto const& values, std::string const& 
                 throw std::invalid_argument(key + " requires --abel.hydro=true");
         return;
     }
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
     if (opts.burn.hydro)
         throw std::invalid_argument("Abel and nuclear hydro sources require different equations of state");
 #endif
@@ -164,7 +164,7 @@ bool processOptions(int argc, char* argv[]) {
     std::string compton, sahaMixture;
     auto const withDefault = [](auto& field) { return po::value(&field)->default_value(field); };
 
-    po::options_description command("AstroTiger");
+    po::options_description command("OctoII");
     command.add_options()    //
         ("help", "show these options and exit")
         ("run.configFile", po::value(&opts.run.configFile),
@@ -180,7 +180,7 @@ bool processOptions(int argc, char* argv[]) {
             "SCF (single, binary), or a benchmark variant (see benchmark/)")
         ("run.finalTime", po::value(&opts.run.finalTime), "override the problem end time");
 
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
     run.add_options()
         ("burn.hydro", withDefault(opts.burn.hydro), "couple nuclear burning to Helmholtz hydro")
         ("burn.timeUnit", withDefault(opts.burn.timeUnit), "seconds per hydro code time")
@@ -291,6 +291,8 @@ bool processOptions(int argc, char* argv[]) {
             "include H-, H2+ and H3+ in molecular Saha equilibrium (requires hydro.sahaH2)")
         ("hydro.sahaDeuteriumIons", withDefault(opts.hydro.sahaDeuteriumIons),
             "include D-, HD+, D2+, H2D+, HD2+ and D3+ in molecular Saha equilibrium")
+        ("hydro.sahaHeliumHydrides", withDefault(opts.hydro.sahaHeliumHydrides),
+            "include HeH+ and HeD+ in molecular Saha equilibrium (requires hydro.sahaDeuterium)")
         ("hydro.abar", withDefault(opts.hydro.abar), "Helmholtz mean ion mass number")
         ("hydro.zbar", withDefault(opts.hydro.zbar), "Helmholtz mean ion charge")
         ("hydro.densityUnit", po::value(&opts.hydro.densityUnit),
@@ -488,7 +490,7 @@ bool processOptions(int argc, char* argv[]) {
             }
         }
     }
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
     bool const oneZone = opts.run.problem == "nuclear_burn" || opts.run.problem == "nuclear-burn";
     if ((!oneZone && (!values["burn.density"].defaulted() ||
                          !values["burn.temperature"].defaulted())) ||
@@ -700,9 +702,9 @@ bool processOptions(int argc, char* argv[]) {
         opts.hydro.species = int(count);
     }
     configureAbel(opts, values, abelInitial, spectrum, lymanWernerFlux, orthoParaRatio);
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
     if (opts.burn.hydro) {
-#ifdef ASTROTIGER_HELMHOLTZ
+#ifdef OCTOII_HELMHOLTZ
         if (values.count("hydro.sahaMixture") || !values["hydro.abar"].defaulted() ||
             !values["hydro.zbar"].defaulted())
             throw std::invalid_argument("Burning requires local, fully ionized Helmholtz composition");
@@ -710,10 +712,12 @@ bool processOptions(int argc, char* argv[]) {
         if (!values["hydro.species"].defaulted() && values["hydro.species"].as<int>() != hydro.species)
             throw std::invalid_argument("--hydro.species must match the nuclear network");
 #else
-        throw std::invalid_argument("--burn.hydro requires ASTROTIGER_HELMHOLTZ=ON");
+        throw std::invalid_argument("--burn.hydro requires OCTOII_HELMHOLTZ=ON");
 #endif
     }
 #endif
+    if (hydro.sahaHeliumHydrides && !hydro.sahaDeuterium)
+        throw std::invalid_argument("--hydro.sahaHeliumHydrides requires --hydro.sahaDeuterium=true");
     if (hydro.sahaDeuteriumIons && !(hydro.sahaHydrogenIons && hydro.sahaDeuterium))
         throw std::invalid_argument("--hydro.sahaDeuteriumIons requires --hydro.sahaHydrogenIons=true "
             "and --hydro.sahaDeuterium=true");
@@ -740,7 +744,7 @@ bool processOptions(int argc, char* argv[]) {
         // A reacting network can include a neutron slot. prepareHydro has
         // validated the complete inventory and the charge of the actual fuel.
         if (hydro.localPlasma()
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
             && !opts.burn.hydro
 #endif
         ) {

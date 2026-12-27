@@ -8,6 +8,10 @@ echo "Run directory $scratch"
 cd "$scratch"
 mkdir src
 git -C "$repo" archive 09669ab3ddf717579de4bd16a8667241a2666edd | tar -xf - -C src
+# Pinned sources use their original project and option names.
+project=$(sed -nE 's/^project\(([[:alnum:]_]+).*/\1/p' src/CMakeLists.txt)
+: "${project:?Missing project name in archived CMakeLists.txt}"
+prefix=${project^^}
 patch -d src -p1 < "$here/measure.patch"
 if [[ ${REUSE:-1} == 1 ]]; then
     patch -d src -p1 < "$here/reuse.patch"
@@ -20,9 +24,9 @@ target_link_libraries(sod_reference PRIVATE astro_helmholtz)
 target_compile_options(sod_reference PRIVATE -ffp-contract=off)
 CMAKE
 cmake -S src -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
-    -DASTROTIGER_BUILD_MMS=OFF -DASTROTIGER_HELMHOLTZ=ON \
+    "-D${prefix}_BUILD_MMS=OFF" "-D${prefix}_HELMHOLTZ=ON" \
     -DCMAKE_DISABLE_FIND_PACKAGE_helmholtz=ON "$@"
-cmake --build build --target astrotiger sod_reference --parallel "${JOBS:-1}"
+cmake --build build --target "$project" sod_reference --parallel "${JOBS:-1}"
 ./build/sod_reference 16384 > fan.csv
 export APEX_DISABLE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 unset COMPARE_USE_HLL
@@ -33,7 +37,7 @@ for problem in sod sedov; do
         (
             cd "${problem}_$flux"
             if [[ $flux == hll ]]; then export COMPARE_USE_HLL=1; fi
-            ../build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+            "../build/$project" --hpx:threads=1 --hpx:use-process-mask \
                 --run.problem="$problem" --hydro.eos=helmholtz --output.interval=0 > run.log
             tail -1 run.log
         )

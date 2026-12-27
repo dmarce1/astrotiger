@@ -24,10 +24,10 @@ inline std::vector<dark_matter::Particle> initialMatter(Options const &options, 
     auto const count = options.initial.particleCount;
     auto const length = options.grid.boxLength;
     if (options.amr.distributed) {
-#ifdef ASTROTIGER_DISTRIBUTED_2LPT
+#ifdef OCTOII_DISTRIBUTED_2LPT
         return dark_matter::generate2LptDistributed(options.lpt, options.lptEpoch, length, count, gravity);
 #else
-        throw std::invalid_argument("Distributed 2LPT requires ASTROTIGER_DISTRIBUTED_2LPT=ON");
+        throw std::invalid_argument("Distributed 2LPT requires OCTOII_DISTRIBUTED_2LPT=ON");
 #endif
     }
     return dark_matter::generate2Lpt(options.lpt, options.lptEpoch, length, count, gravity);

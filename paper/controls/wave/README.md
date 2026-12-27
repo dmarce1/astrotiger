@@ -1,6 +1,6 @@
 # Historical Alfvén wave timings
 
-These files preserve the Sagan measurements of 26 December 2026 for AstroTiger `ae79442d0906ab1cf2473db85340a04eed5000f0`. That revision merged MHD subcycling from `5dee6d0822c75fd8a57e16c56e3b44b6c4b159f9`. The measured executable predates subsequent MHD fixes and vectorization. Use these times only for comparisons within this experiment.
+These files preserve the Sagan measurements of 26 December 2026 for OctoII `ae79442d0906ab1cf2473db85340a04eed5000f0`. That revision merged MHD subcycling from `5dee6d0822c75fd8a57e16c56e3b44b6c4b159f9`. The measured executable predates subsequent MHD fixes and vectorization. Use these times only for comparisons within this experiment.
 
 ## Records
 
@@ -40,10 +40,12 @@ cp runs.csv reduction/
 For fresh measurements, use an isolated source tree at the revision above with the project dependencies available. From that source tree the recorded build configuration was
 
 ```sh
+project=$(sed -nE 's/^project\(([[:alnum:]_]+).*/\1/p' ./CMakeLists.txt)
+prefix=$(printf '%s' "$project" | tr '[:lower:]' '[:upper:]')
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" -DASTROTIGER_BUILD_MMS=OFF
-cmake --build build --target astrotiger -j1
-export BINARY="$PWD/build/astrotiger"
+  -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" "-D${prefix}_BUILD_MMS"=OFF
+cmake --build build --target "$project" -j1
+export BINARY="$PWD/build/$project"
 ```
 
 In the directory containing the scripts, set `CPU` to the selected logical CPU number. The timing script uses Linux CPU accounting and the topology helper needs hwloc. The helper restricts HPX discovery to the assigned CPU. Use a fresh output directory to preserve the archive.
