@@ -67,6 +67,17 @@ TEST(Arithmetic, DotPromotesBeforeMultiplyingShortEntries) {
     EXPECT_EQ(dot(low, low), 2147483648LL);
 }
 
+TEST(Arithmetic, DotKeepsTheFullSumUntilCancellation) {
+    int const high = std::numeric_limits<int>::max();
+    auto const x = std::array{high, high};
+    EXPECT_EQ(dot(x, std::array{2, -1}), high);
+    EXPECT_THROW(dot(x, (std::array{1, 1})), std::overflow_error);
+    auto const u = std::array{std::numeric_limits<std::uint64_t>::max()};
+    EXPECT_THROW(dot(u, u), std::overflow_error);
+    auto const a = std::numeric_limits<std::int64_t>::max();
+    EXPECT_EQ(dot(std::array{a, a, a, a, a, a}, std::array{a, a, a, -a, -a, -a}), 0);
+}
+
 TEST(Arithmetic, CheckFactorialAndPromoteSmallDotProducts) {
     EXPECT_THROW(factorial<int>(-1), std::domain_error);
     EXPECT_EQ(factorial<std::uint8_t>(5), 120);
@@ -286,6 +297,97 @@ TEST(Matrix, VectorProductsReturnOneEntryPerRow) {
     EXPECT_EQ(d * (std::vector{3, 4}), (std::vector{6, 20}));
 }
 
+TEST(Matrix, IntegerProductsCheckOnlyTheFinalDotProduct) {
+    int const high = std::numeric_limits<int>::max();
+    Matrix<int, 1, 2> const row{high, high};
+    EXPECT_EQ((row * Matrix<int, 2, 1>{2, -1})(0), high);
+    EXPECT_EQ((row * std::array{2, -1})[0], high);
+    EXPECT_THROW((row * Matrix<int, 2, 1>{1, 1}), std::overflow_error);
+    EXPECT_THROW((row * std::vector{1, 1}), std::overflow_error);
+    EXPECT_EQ((Matrix<int, 1, 2>{-1, 2} * std::array{1u, 1u})[0], 1u);
+    EXPECT_THROW((Matrix<int, 1, 2>{-2, 1} * std::array{1u, 1u}), std::overflow_error);
+}
+
+TEST(Matrix, WideIntegerProductsPreserveCarries) {
+    using I = std::int64_t;
+    I const a = std::numeric_limits<I>::max();
+    // Three positive products exceed signed 128 bits before cancellation.
+    Matrix<I, 1, 6> const row{a, a, a, a, a, a};
+    EXPECT_EQ((row * std::array{a, a, a, -a, -a, -a})[0], 0);
+    EXPECT_EQ((row * std::array{-a, -a, -a, a, a, a})[0], 0);
+    using U = std::uint64_t;
+    U const b = std::numeric_limits<U>::max();
+    // (2^64 - 1)^2 + 2 (2^64 - 1) + 1 is exactly 2^128.
+    EXPECT_THROW((Matrix<U, 1, 3>{b, b, 1} * std::array<U, 3>{b, 2, 1}), std::overflow_error);
+}
+
+TEST(Matrix, IntegralTraceChecksTheFinalSum) {
+    int const high = std::numeric_limits<int>::max();
+    SquareMatrix<int, 3> a{high, 0, 0, 0, 1, 0, 0, 0, -1};
+    EXPECT_EQ(matrixTrace(a), high);
+    a(2, 2) = 0;
+    EXPECT_THROW(matrixTrace(a), std::overflow_error);
+    EXPECT_THROW(matrixTrace((SquareMatrix<unsigned, 2>{~0u, 0, 0, 1})), std::overflow_error);
+}
+
+TEST(Matrix, SingleIntegerProductsRejectOverflow) {
+    using I = std::int16_t;
+    Matrix<I, 2, 1> const a{30000, 1};
+    EXPECT_THROW((a * I(2)), std::overflow_error);
+    EXPECT_EQ((a * 2)(0), 60000);
+    EXPECT_THROW((matrixKroneckerProduct(a, Matrix<I, 1, 1>{2})), std::overflow_error);
+    DiagonalMatrix<int, 2> d{};
+    d(0, 0) = std::numeric_limits<int>::max();
+    EXPECT_THROW((d * std::array{2, 1}), std::overflow_error);
+}
+
+TEST(Matrix, TriangularInversePreservesExtremeOffDiagonalEntries) {
+    for (double const s : {0x1p700, 0x1p-700}) {
+        double const h = 1 / s;
+        SquareMatrix<double, 2> const a{s, h, 0, h};
+        SquareMatrix<double, 2> const inverse{h, -h, 0, s};
+        EXPECT_EQ(matrixInverse(a), inverse);
+        auto lower = matrixTranspose(a);
+        EXPECT_EQ(matrixInverseAndDeterminant(lower), 1.);
+        EXPECT_EQ(lower, matrixTranspose(inverse));
+        SquareMatrix<double, 2> const sameScale{s, s, 0, s};
+        EXPECT_EQ(matrixInverse(sameScale), (SquareMatrix<double, 2>{h, -h, 0, h}));
+    }
+}
+
+TEST(Matrix, DenseDeterminantCombinesScaledCofactors) {
+    constexpr double large = 0x1p700;
+    constexpr double small = 0x1p-700;
+    EXPECT_EQ(matrixDeterminant((SquareMatrix<double, 2>{large, large, large, large})), 0.);
+    EXPECT_EQ(matrixDeterminant((SquareMatrix<double, 2>{large, 1, 1, 2 * small})), 1.);
+    EXPECT_EQ(matrixDeterminant((SquareMatrix<double, 2>{1, large, 2 * small, 1})), -1.);
+    // The two products underflow individually, but their difference is representable.
+    double const tiny = std::numeric_limits<double>::denorm_min();
+    EXPECT_EQ(matrixDeterminant((SquareMatrix<double, 2>{tiny, tiny, -.5, .5})), tiny);
+}
+
+TEST(Matrix, DeterminantKeepsTheExponentUntilTheFinalProduct) {
+    for (double const s : {0x1p700, 0x1p-700}) {
+        DiagonalMatrix<double, 4> d{};
+        SquareMatrix<double, 4> a{};
+        for (int i = 0; i < 4; ++i) {
+            a(i, i) = d(i, i) = i < 2 ? s : 1 / s;
+        }
+        EXPECT_EQ(matrixDeterminant(d), 1.);
+        EXPECT_EQ(matrixDeterminant(a), 1.);
+        a(0, 1) = 2 * s;
+        EXPECT_EQ(matrixDeterminant(a), 1.);
+        std::swap(a(0, 0), a(1, 0));
+        std::swap(a(0, 1), a(1, 1));
+        EXPECT_EQ(matrixInverseAndDeterminant(a), -1.);
+        EXPECT_EQ(a(0, 0), -2 / s);
+        EXPECT_EQ(a(1, 0), 1 / s);
+        EXPECT_EQ(a(2, 2), s);
+        d(3, 3) = 0.;
+        EXPECT_EQ(matrixDeterminant(d), 0.);
+    }
+}
+
 TEST(Matrix, MixedProductsKeepFractionalResults) {
     Matrix<double, 1, 2> const a{.25, .5};
     EXPECT_EQ((a * std::array{1, 1})[0], .75);
@@ -317,6 +419,10 @@ TEST(Matrix, VectorValuedIntegerProductsPromoteEachEntry) {
     auto const c = b * std::array{.5, 1.};
     EXPECT_EQ(a[0], (std::array{3.5, 5.}));
     EXPECT_EQ(c[0], a[0]);
+    DiagonalMatrix<double, 2> d{};
+    d(0, 0) = .5;
+    d(1, 1) = 1.;
+    EXPECT_EQ((d * entries)[0], (std::array{.5, 1.}));
 }
 
 TEST(Matrix, VectorValuedProductsKeepTheirStorage) {
