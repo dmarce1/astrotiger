@@ -1,4 +1,4 @@
-// Two angular moments per lab-frame Lorentz-factor shell. Both charges
+// Radiation-order angular moments per lab-frame Lorentz-factor shell. Both charges
 // share one distribution. Material conserved variables include both.
 #pragma once
 
@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "compton_gas.hpp"
+#include "m4_closure.hpp"
 #include "multigroup.hpp"
 
 namespace radiation::leptons {
@@ -26,7 +27,24 @@ inline double norm(std::span<double const> h) {
     return std::hypot(h[0], h[1], h[2]);
 }
 
-inline bool admissible(std::span<double const> bins, PairModel const& model) {
+// A positive mixture of an x pencil and an isotropic shell. Scattering
+// relaxes all raw moments toward the isotropic values, including traces.
+inline double initialMoment(int field, double dipole) {
+    double const beam = std::abs(dipole), diffuse = 1 - beam;
+    switch (field) {
+    case 0: return 1.;
+    case 1:
+    case 9: return dipole;
+    case 4: return beam + diffuse / 3;
+    case 7: return diffuse / 3;
+    case 16: return beam + diffuse / 5;
+    case 19: return diffuse / 15;
+    case 23: return diffuse / 5;
+    default: return 0.;
+    }
+}
+
+inline bool admissible(std::span<double const> bins, PairModel const& model, bool slab = false) {
     if (bins.size() != model.bins()) {
         return false;
     }
@@ -40,6 +58,45 @@ inline bool admissible(std::span<double const> bins, PairModel const& model) {
         for (std::size_t k = 0; k < model.freeBins(); ++k) {
             double const limit = k == 0 ? 0. : (1 + 1.e-12) * bins[k];
             if (!(norm(h.subspan(3 * k, 3)) <= limit)) {
+                return false;
+            }
+            if (model.leptonOrder == 1) {
+                continue;
+            }
+            auto const valid = [&](auto u) {
+                u[0] = k == 0 ? 0. : bins[k];
+                for (std::size_t f = 1; f < u.size(); ++f) {
+                    u[f] = bins[model.index(k, f)];
+                    if (!(std::abs(u[f]) <= limit)) {
+                        return false;
+                    }
+                }
+                if constexpr (u.size() == 25) {
+                    return m4Realizable(u, slab);
+                } else if constexpr (u.size() == 16) {
+                    return m3Realizable(u, slab);
+                } else {
+                    // The covariance P/N - (H/N)(H/N)^T must be positive
+                    // semidefinite. Check its principal minors without an
+                    // additional entropy solve on every IMEX predictor.
+                    if (u[0] == 0) {
+                        return true;
+                    }
+                    for (int f = 1; f < 9; ++f) {
+                        u[f] /= u[0];
+                    }
+                    double const a = u[4] - u[1] * u[1], b = u[7] - u[2] * u[2];
+                    double const c = 1 - u[4] - u[7] - u[3] * u[3];
+                    double const d = u[5] - u[1] * u[2], e = u[6] - u[1] * u[3];
+                    double const g = u[8] - u[2] * u[3];
+                    constexpr double tol = -2.e-13;
+                    return a >= tol && b >= tol && c >= tol && a*b - d*d >= tol &&
+                        a*c - e*e >= tol && b*c - g*g >= tol &&
+                        a*(b*c - g*g) + d*(2*e*g - c*d) - b*e*e >= tol;
+                }
+            };
+            if (!(model.leptonOrder == 2 ? valid(M2{}) :
+                    model.leptonOrder == 3 ? valid(M3{}) : valid(M4{}))) {
                 return false;
             }
         }
