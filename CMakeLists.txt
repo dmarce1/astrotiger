@@ -1006,6 +1006,15 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.HeatingAlias PROPERTIES PASS_REGULAR_EXPRESSION "problem=ensman_heating_m1")
   problem_test(InvalidCampaign --run.problem=subcritical_shock_m2 --grid.order=2)
   set_tests_properties(Problems.InvalidCampaign PROPERTIES WILL_FAIL TRUE)
+  # Keep both test executables in the directory that enables CUDA so CMake
+  # propagates the device runtime through the static MCFLD library.
+  add_executable(mcfld_tests tests/test_mcfld.cpp
+    tests/test_mcfld_mesh.cpp
+    tests/test_mcfld_amr.cpp
+    tests/test_mcfld_regrid.cpp)
+  target_link_libraries(mcfld_tests PRIVATE mcfld GTest::gtest_main)
+  gtest_discover_tests(mcfld_tests)
+
   problem_test(Mcfld --run.problem=mcfld --grid.cellsPerAxis=4 --run.finalTime=0.04)
   set_tests_properties(Problems.Mcfld PROPERTIES PASS_REGULAR_EXPRESSION
     "mcfld mode=interface .*diffusion_cells=32 .*packets=[1-9]")
@@ -1013,6 +1022,16 @@ if(BUILD_TESTING)
     --grid.cellsPerAxis=4 --run.finalTime=0.01 --mcfld.subcellInterface=true)
   problem_test(McfldSphere --run.problem=mcfld --run.mode=sphere --grid.cellsPerAxis=4
     --run.finalTime=0.005 --mcfld.seed=37 --mcfld.diffusionThreshold=4)
+  problem_test(McfldAmr --run.problem=mcfld --amr.levels=2 --amr.regridInterval=1
+    --grid.cellsPerAxis=4 --run.finalTime=0.06 --mcfld.packetsPerCell=2)
+  set_tests_properties(Problems.McfldAmr PROPERTIES PASS_REGULAR_EXPRESSION "level=2 ")
+  problem_test(McfldAmrHydro --run.problem=mcfld --run.mode=sod --amr.layout=octree
+    --amr.levels=1 --grid.cellsPerAxis=4 --run.finalTime=0.04)
+  problem_test(McfldSubcycle --run.problem=mcfld --amr.levels=1 --amr.subcycle=true)
+  problem_test(McfldExcessCells --run.problem=mcfld --amr.levels=1 --mcfld.maxCells=32)
+  problem_test(McfldCutAmr --run.problem=mcfld --amr.levels=1 --mcfld.subcellInterface=true)
+  set_tests_properties(Problems.McfldSubcycle Problems.McfldExcessCells Problems.McfldCutAmr
+    PROPERTIES WILL_FAIL TRUE)
   problem_test(McfldInvalidThreshold --run.problem=mcfld --mcfld.diffusionThreshold=2)
   problem_test(McfldInvalidRsla --run.problem=mcfld --radiation.clightRsla=2)
   problem_test(McfldWrongProblem --run.problem=sod --mcfld.seed=1)
@@ -1511,4 +1530,8 @@ endforeach()
 option(ASTROTIGER_CUDA "Build optional CUDA solver kernels" OFF)
 if(ASTROTIGER_CUDA)
   include(src/cuda.cmake)
+  include(src/mcfld/cuda.cmake)
+elseif(BUILD_TESTING)
+  problem_test(McfldCudaUnavailable --run.problem=mcfld --mcfld.cuda=true)
+  set_tests_properties(Problems.McfldCudaUnavailable PROPERTIES WILL_FAIL TRUE)
 endif()
