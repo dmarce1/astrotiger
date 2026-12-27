@@ -92,8 +92,8 @@ def sample():
         width = count * p * (n + 3)
         data = read(length, width + 3)
         split, extra, peak = data[:, width:].T.astype(int)
-        if (np.any(split < 0) or np.any(split > count) or np.any(extra < split)
-                or np.any(extra > split * (peak - 1)) or np.any(peak < 1)):
+        if (np.any(split < 0) or np.any(split > count) or np.any(extra < 2 * split)
+                or np.any(extra > split * peak) or np.any(peak < 1)):
             raise ValueError("Invalid local work counters")
         stats = [split[0], split[1:].sum(), split[-1], extra.sum(), peak.max(),
                  np.count_nonzero((split > 0) & (split < count))]
