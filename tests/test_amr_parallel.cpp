@@ -32,6 +32,21 @@ TEST(AmrDistributed, MortonCutUsesActiveWorkAndLeavesSpareSitesIdle) {
     EXPECT_EQ(partition<1>(layout, 1, 6, true), (std::vector<size_t>{3, 1, 0, 2}));
 }
 
+TEST(AmrDistributed, MortonCutRetainsTheFractionalWorkTarget) {
+    using Box = amr::Region<1>;
+    using amr::distributed::partition;
+    std::vector<amr::PatchBox<1>> layout{
+        {0, Box(0, 1)}, {0, Box(1, 2)}, {0, Box(2, 4)}, {0, Box(4, 5)}};
+    // The first cut is closer to 2 than 1 at a target of 5/3.
+    EXPECT_EQ(partition<1>(layout, 0, 3, false, AmrPartition::morton),
+        (std::vector<size_t>{0, 0, 1, 2}));
+    // On an exact tie the boundary patch stays on the first site.
+    layout.pop_back();
+    layout.back().box = Box(2, 3);
+    EXPECT_EQ(partition<1>(layout, 0, 2, false, AmrPartition::morton),
+        (std::vector<size_t>{0, 0, 1}));
+}
+
 TEST(AmrDistributed, SubcycledVolumeBalancesBothTicksOnSixRootBlocksPerAxis) {
     using amr::distributed::partition;
     // Eight central parents, as in the initial 24^3 Sedov octree.
