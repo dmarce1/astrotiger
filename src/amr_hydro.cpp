@@ -968,7 +968,7 @@ typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::solve(Interfac
     requires(!kAder)
 {
     int const axis = face.axis;
-    using Side = std::array<chemistry::Plasma<double>, Grid::kNodeSurface>;
+    using Side = stellar_eos::PlasmaSamples<double, Grid::kNodeSurface>;
     std::conditional_t<isHelmholtz, std::array<Side, 2>, std::nullptr_t> plasma;
     auto const trace = [&](Cell cell, int sign, bool onCoarseSide) {
         std::array<std::array<double, Grid::kNodeSurface>, Grid::kFieldCount> values;

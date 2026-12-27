@@ -79,9 +79,9 @@ namespace {
 
 }    // namespace
 
-void pnStageRate(std::span<double const> u, std::span<double> rate,
+static void solveStage(std::span<double const> u, std::span<double> rate,
     std::array<double, 4> const& gas, double rho, double mu, Opacities opacity, double gamma,
-    double diagonalDt, double clight_rsla) {
+    double diagonalDt, double clight_rsla, std::span<double> stage, std::array<double, 4>* material) {
     if (u.size() < 2 || u.size() != rate.size() || gas[1] != 0 || gas[2] != 0 ||
         !(rho > 0 && std::isfinite(rho) && mu > 0 && std::isfinite(mu) && gamma > 1 &&
             std::isfinite(gamma) && diagonalDt >= 0 && std::isfinite(diagonalDt) &&
@@ -166,6 +166,25 @@ void pnStageRate(std::span<double const> u, std::span<double> rate,
                     (2. * l + 1);
                 rate[l] = unit * (drag * (b * mx - rows[l].x) + lambdaRate * rows[l].y);
             }
+            if (material && diagonalDt > 0) {
+                if (gas[0] == 0 && u[1] == 0) {
+                    // No boost or net force. Retain the directly solved heat
+                    // and damped moments even when dt*S rounds to -u.
+                    if (opacity.kappa > 0) {
+                        stage[0] = u[0] / (1 + k) + unit * (fraction * B);
+                        (*material)[3] = gasUnit * heat;
+                    }
+                    for (std::size_t l = 2; l < rows.size(); ++l) {
+                        stage[l] *= inv;
+                    }
+                } else {
+                    for (std::size_t l = 0; l < rows.size(); ++l) {
+                        stage[l] += diagonalDt * rate[l];
+                    }
+                    (*material)[0] -= clight_rsla / c.c * (diagonalDt * rate[1]);
+                    (*material)[3] -= clight_rsla * (diagonalDt * rate[0]);
+                }
+            }
             return;
         }
         if (residual < 0) {
@@ -183,6 +202,18 @@ void pnStageRate(std::span<double const> u, std::span<double> rate,
         }
     }
     throw std::runtime_error("Implicit P_N material exchange did not converge");
+}
+
+void pnStageRate(std::span<double const> u, std::span<double> rate,
+    std::array<double, 4> const& gas, double rho, double mu, Opacities opacity, double gamma,
+    double diagonalDt, double clight_rsla) {
+    solveStage(u, rate, gas, rho, mu, opacity, gamma, diagonalDt, clight_rsla, {}, nullptr);
+}
+
+void pnStage(std::span<double> u, std::span<double> rate,
+    std::array<double, 4>& gas, double rho, double mu, Opacities opacity, double gamma,
+    double diagonalDt, double clight_rsla) {
+    solveStage(u, rate, gas, rho, mu, opacity, gamma, diagonalDt, clight_rsla, u, &gas);
 }
 
 }    // namespace radiation

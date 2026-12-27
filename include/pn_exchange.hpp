@@ -15,4 +15,10 @@ void pnStageRate(std::span<double const> u, std::span<double> rate,
     std::array<double, 4> const& gas, double rho, double mu, Opacities opacity, double gamma,
     double diagonalDt, double clight_rsla);
 
+// Evaluate the same rate and replace u and gas with the solved stage.
+// The radiation and rate buffers must be separate.
+void pnStage(std::span<double> u, std::span<double> rate,
+    std::array<double, 4>& gas, double rho, double mu, Opacities opacity, double gamma,
+    double diagonalDt, double clight_rsla);
+
 }    // namespace radiation

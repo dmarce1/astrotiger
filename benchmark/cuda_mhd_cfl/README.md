@@ -1,7 +1,7 @@
-# Mixed-face MHD speed reduction on a Quadro P400 and an A100
+# Mixed-face MHD speed reduction on Pascal and Ampere GPUs
 
 We retain direct maxima on the P400 and use a warp reduction for CFL
-only on compute capability 8.0. The [A100 follow-up](#a100-follow-up-and-device-selection)
+on compute capabilities 8.0 and [8.6](#sagan-rtx-3090). The [A100 follow-up](#a100-follow-up-and-device-selection)
 includes production guard timings and the device selection rule.
 
 ## Original P400 experiment
@@ -147,8 +147,8 @@ The uniform step ratio was 0.99761×. Mixed step ratios ranged from
 1.00684× to 1.01520×. These wall measurements include much more than
 the hanging-face check.
 
-The solver selects the warp kernel only for CFL evaluation on a device
-with compute capability 8.0. [NVIDIA documents that the compile-time
+The initial A100 guard selected the warp kernel only for CFL evaluation
+on a device with compute capability 8.0. [NVIDIA documents that the compile-time
 architecture is virtual](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html)
 and that [the driver can compile PTX for a newer GPU](https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/cuda-platform.html).
 We query the actual device when configuring a mixed face plan and cache
@@ -201,3 +201,40 @@ using a fresh directory, without generating `old-body.txt`. Set
 checks without timings. The direct fixture checks the function selection
 for CFL and post-stage launches against the device properties. The
 standalone Alfvén steps exercise the solver's own dispatch.
+
+## Sagan RTX 3090
+
+The guard now also selects the reduction for compute capability 8.6
+during CFL evaluation. The device query, the stage kernel and the number
+of launches are unchanged. The comparison used `0429498`, a GeForce RTX
+3090, CUDA 13.1.115, native sm_86 code and one pinned physical core.
+The two builds differed only in that device selection. We alternated
+the order of two fresh processes per pair. The [first run](sagan.csv)
+used 16 pairs of 96 kernel calls. The [repeat](sagan_repeat.csv) used
+32 pairs of 192 calls. Each speedup below is the median of paired
+before/after ratios. Times are separate medians in microseconds for the repeat.
+
+| CFL check | Faces | Direct | Reduced | First run | Repeat | Repeat wins |
+|---|---:|---:|---:|---:|---:|---:|
+| 2D P1 CT | 769 | 7.771 | 7.397 | 1.052× | 1.050× | 32/32 |
+| 2D P2 GLM | 769 | 9.339 | 8.213 | 1.139× | 1.137× | 32/32 |
+| 3D P2 CT | 768 | 55.795 | 50.427 | 1.123× | 1.107× | 29/32 |
+| 3D P2 CT | 4,097 | 226.525 | 178.517 | 1.320× | 1.270× | 32/32 |
+
+Whole mixed-mesh step results were inconclusive. Paired medians were
+1.006–1.040× in the first run and 0.983–1.006× in the repeat. The
+uniform control measured 1.024× and 1.000×. The kernel gains held
+across both runs. Each shape used the same registers (50, 52 or 56),
+static shared bytes (1,728, 2,304 or 9,216) and zero local bytes.
+All 480 speed and failure probes and five Alfvén state fingerprints,
+time steps, CT diagnostics and transfer totals matched exactly. Both
+builds passed all 19 MHD tests. Compute Sanitizer reported no errors
+or hazards on the candidate probe with memcheck, synccheck and racecheck.
+
+For this comparison use a fresh directory with this kit and the
+`0429498` source as the first argument to `run.sh`. Set
+`SM=86 BASELINE_SM80_ONLY=1 GUARDED_SOURCE=$REPO/src/cuda_mhd.cu`
+in the environment, where `REPO` points to the updated checkout.
+Set `PAIRS=16 CALLS=96` on the first run and then run
+`OUT=repeat PAIRS=32 CALLS=192 python3 pairs.py` in the same directory.
+Both measurements used the optional NVCC flag `-lineinfo`.

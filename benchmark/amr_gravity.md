@@ -115,7 +115,7 @@ sources following synchronization.
 by each accepted RK stage or ADER quadrature. It records the fine flux
 on every mixed subface and discards provisional and rejected transfers.
 The register is shared with species transport. The CUDA face projections
-record the same mass. For local gas-only multigrid, each leaf gathers its
+record the same mass. For local multigrid with or without particles, each leaf gathers its
 ordinary faces and incident fine subfaces on the GPU after the final
 tick. The cold-cell transfer sweeps reuse two planes of the consumed
 mass register. Other CUDA hydro paths export the register once per
@@ -126,19 +126,62 @@ onto the periodic grid by integer overlaps and gathers the field with the
 volume adjoint. It retains the previous potential and Poisson defect for
 the local field work. Only scalar reductions and status flags return to
 the host between synchronization events that need a complete mesh.
-An adaptive topology change still uses the conservative host remap.
+
+The [device particle solver](../src/cuda_euler_particles.cuh) evaluates
+the same eight cloud-in-cell weights for deposition, force interpolation,
+binding and moving-cloud work. Each coarse cycle advances the particles
+once, after the gas transport has accepted all fine steps. A stable sort
+groups cloud corners by cell. Eight parity groups prevent overlapping
+writes, including periodic neighbors. Work at each end of the drift is
+summed in particle ID order at the corresponding leaf. The force fit
+includes both the physical gas masses and the particles. The CPU and GPU
+can differ in low bits because their summation orders differ.
+
+For a [device remap](../src/cuda_euler_remap.cu) the host builds a list
+of old leaf donors in the new cell order. Each donor records its level
+difference and the finer cell coordinates. The GPU applies the Legendre
+transfers, bounds the final coarsened polynomial and restores admissible
+moments. It also remaps the old binding and subtracts the new one after
+solving on the candidate grid. The old and new grids temporarily coexist,
+sharing the particle state and its scratch buffers. The mass flux planes
+are available for moment weights and thermal redistribution at this
+synchronized boundary. Only an accepted remap replaces the old grid.
+The host receives tags and scalar status reports, and supplies topology
+metadata. The driver can continue the next cycle without copying the
+particle or DG solution to the host.
+
+### Single-GPU transfer and conservation checks
 
 The warm-batch check on MrCharlie (Quadro P400) used 32 coarse cells
 and 256 fine cells. Three subcycled coarse steps covered six fine ticks.
-Both RK and ADER uploaded zero bytes and downloaded 138,384 bytes.
-The final DG state accounted for 138,240 bytes (288 cells × 60 doubles).
-The remaining 48 bytes per coarse step were the wave bound, source and
-residual norms, binding energy, acceleration bound and two status words.
-This count excludes initialization, diagnostics requested by the caller,
-regrids and retries. Each extra heat sweep returns one more status word.
-The regression in [test_amr_gravity.cpp](../tests/test_amr_gravity.cpp)
-also alternates schedules on three levels, with four fine ticks per
-subcycled step.
+Both RK and ADER uploaded zero bytes during each warm batch. The
+download counts include the requested final state.
+
+| Contents | Gas only | Gas and three particles |
+| --- | ---: | ---: |
+| DG endpoint (288 cells × 60 doubles) | 138,240 B | 138,240 B |
+| Particle endpoint | 0 B | 168 B |
+| Scalars per coarse step | 48 B | 56 B |
+| Total download over three steps | 138,384 B | 138,576 B |
+
+The scalars are the wave bound, source and residual norms, binding
+energy, acceleration bound, two status words and, for a mixed run, the
+particle timestep limit. These counts exclude initialization, requested
+diagnostic arrays, regrids and retries. Each extra heat sweep returns one
+more status word. The first ADER step uploads the 40,848-byte predictor
+table for its hierarchy.
+
+In the mixed conservation check, two particles crossed a level boundary
+in opposite directions. Eighteen accepted steps included coarsening after
+step six and refinement after step twelve. Relative total energy changes
+stayed below 7.28 × 10⁻¹⁷ for subcycled RK and 9.50 × 10⁻¹⁷ for subcycled
+ADER. These are measured errors for this case. Periodic crossings
+contribute seam fluxes to the center-of-mass and angular momentum budgets.
+The [regressions](../tests/test_amr_gravity.cpp) also check those budgets,
+compare individual cells and particles to the CPU, test a rejected
+coarsening and alternate schedules on three levels.
+
+### Face work
 
 The gas energy mean on **each** side of face $i\to j$ receives
 
