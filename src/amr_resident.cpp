@@ -348,6 +348,10 @@ void all(auto const &consume, auto... args) {
 }    // namespace mixed
 
 ResidentSession::~ResidentSession() {
+    cancelRead();
+}
+
+void ResidentSession::cancelRead() noexcept {
     if (!count_) return;
     for (auto const &target : amr::distributed::workerTargets()) {
         try {
@@ -356,6 +360,7 @@ ResidentSession::~ResidentSession() {
             std::fprintf(stderr, "Failed to release AMR particle owner\n");
         }
     }
+    count_ = peak_ = 0;
 }
 
 void ResidentSession::initialize(int width, double length, double gravity, double internal) {
@@ -380,6 +385,7 @@ void ResidentSession::initialize(int width, double length, double gravity, doubl
 }
 
 void ResidentSession::beginRead(std::size_t count) {
+    if (count_ || mixed::state) throw std::logic_error("Nested distributed particle session");
     if (!count || count >= (std::size_t{1} << 53))
         throw std::invalid_argument("Invalid AMR restart particle count");
     count_ = count;
