@@ -24,6 +24,25 @@ struct AngularRule {
 
 AngularRule angularRule(int rank);
 
+// One owner per sequence of single-step gray calls. Only the allocations
+// and angular rule survive a step. Never share a workspace across callers.
+class GrayWorkspace {
+    struct Storage;
+    std::shared_ptr<Storage> storage_;
+
+public:
+    GrayWorkspace() = default;
+    GrayWorkspace(GrayWorkspace const &) = delete;
+    GrayWorkspace &operator=(GrayWorkspace const &) = delete;
+    GrayWorkspace(GrayWorkspace &&) noexcept = default;
+    GrayWorkspace &operator=(GrayWorkspace &&) noexcept = default;
+    void reset() noexcept {
+        storage_.reset();
+    }
+    bool step(int rank, RadiationGrid grid, void const *input, void *output,
+        double courant, double damping, AngularRule rule);
+};
+
 // Successful GPU transport steps or DG derivatives on this calling thread,
 // excluding rejected fits.
 std::size_t radiationSteps() noexcept;

@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <utility>
 
@@ -833,16 +834,26 @@ __global__ void updateGray(RadiationGrid grid, int count, double const *input, d
     }
 }
 
+struct TransportBuffers {
+    Buffer<double> old, next, angular, closure;
+    Buffer<int> failed;
+};
+
 template <int order>
-bool evolve(RadiationGrid grid, void const *input, void *output, int steps,
+bool evolve(TransportBuffers &buffers, RadiationGrid grid, void const *input, void *output, int steps,
     double courant, double damping, double faceDepth, AngularRule rule) {
     constexpr int fields = (order + 1) * (order + 1);
     int const nx = grid.extent[0], ny = grid.extent[1], nz = grid.extent[2];
     int const count = nx * ny * nz;
     int const dimensions = (nx > 1) + (ny > 1) + (nz > 1);
     std::size_t const length = std::size_t(count) * fields;
-    Buffer<double> old(length), next(length), angular, closure;
-    Buffer<int> failed;
+    auto &old = buffers.old;
+    auto &next = buffers.next;
+    auto &angular = buffers.angular;
+    auto &closure = buffers.closure;
+    auto &failed = buffers.failed;
+    old.reserve(length);
+    next.reserve(length);
     // Copy only the active region. A halo is present on the host for
     // reflected octants, while the generic periodic API is already packed.
     int const pad = grid.mirror < 0 ? 0 : 2;
@@ -860,11 +871,15 @@ bool evolve(RadiationGrid grid, void const *input, void *output, int steps,
     };
     transfer(const_cast<void *>(input), cudaMemcpyHostToDevice);
     if constexpr (order > 1) {
-        angular.upload(rule.data, 3 * (rule.n / 2) + 4 * rule.n);
+        if (!angular.data()) {
+            angular.upload(rule.data, 3 * (rule.n / 2) + 4 * rule.n);
+            closure.reserve(std::size_t(count) * (2 * order + 3));
+            int const zero = 0;
+            failed.upload(&zero, 1);
+        } else {
+            check(cudaMemset(failed.data(), 0, sizeof(int)), "CUDA radiation status reset");
+        }
         rule.data = angular.data();
-        closure.reserve(std::size_t(count) * (2 * order + 3));
-        int const zero = 0;
-        failed.upload(&zero, 1);
     }
 
     constexpr int threads = 128;
@@ -1047,15 +1062,57 @@ std::size_t radiationSteps() noexcept {
     return completedSteps;
 }
 
+struct GrayWorkspace::Storage : TransportBuffers {
+    int device, rank, count, latitudes;
+    std::unique_ptr<double[]> snapshot;
+};
+
+bool GrayWorkspace::step(int rank, RadiationGrid grid, void const *input, void *output,
+    double courant, double damping, AngularRule rule) {
+    if ((rank != 2 && rank != 3) || !rule.data || rule.n <= 0 || rule.n % 2 ||
+        rule.n > std::numeric_limits<int>::max() / rule.n)
+        return false;
+    int count = 1;
+    for (int width : grid.extent) {
+        if (width <= 0 || width > std::numeric_limits<int>::max() / count)
+            return false;
+        count *= width;
+    }
+    // Every call rebuilds the stencil and pitches and uploads current cells.
+    // Equal-volume reshapes are safe. Never identify a rule by its address.
+    auto work = std::move(storage_);
+    int const device = deviceIndex();
+    std::size_t const length = 3 * (rule.n / 2) + 4 * rule.n;
+    if (!work || work->device != device || work->rank != rank || work->count != count ||
+        work->latitudes != rule.n ||
+        std::memcmp(work->snapshot.get(), rule.data, length * sizeof(double)) != 0) {
+        work.reset();
+        work = std::make_shared<Storage>();
+        work->device = device;
+        work->rank = rank;
+        work->count = count;
+        work->latitudes = rule.n;
+        work->snapshot.reset(new double[length]);
+        std::memcpy(work->snapshot.get(), rule.data, length * sizeof(double));
+    }
+    bool const success = rank == 2 ?
+        evolve<2>(*work, grid, input, output, 1, courant, damping, 0, rule) :
+        evolve<3>(*work, grid, input, output, 1, courant, damping, 0, rule);
+    if (success)
+        storage_ = std::move(work);
+    return success;
+}
+
 bool radiationTransport(int rank, RadiationGrid grid, void const *input, void *output, int steps,
     double courant, double damping, double faceDepth, AngularRule rule) {
+    TransportBuffers buffers;
     switch (rank) {
     case 1:
-        return evolve<1>(grid, input, output, steps, courant, damping, faceDepth, rule);
+        return evolve<1>(buffers, grid, input, output, steps, courant, damping, faceDepth, rule);
     case 2:
-        return evolve<2>(grid, input, output, steps, courant, damping, faceDepth, rule);
+        return evolve<2>(buffers, grid, input, output, steps, courant, damping, faceDepth, rule);
     case 3:
-        return evolve<3>(grid, input, output, steps, courant, damping, faceDepth, rule);
+        return evolve<3>(buffers, grid, input, output, steps, courant, damping, faceDepth, rule);
     default:
         return false;
     }

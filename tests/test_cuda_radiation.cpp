@@ -498,4 +498,68 @@ TEST(CudaRadiation, AnisotropicPeriodicTransportAndBoundaryFallback) {
     comparePeriodic<M3>();
 }
 
+template <class State>
+void checkWorkspace(astro_cuda::GrayWorkspace &workspace, bool cold) {
+    constexpr int order = rank<State>;
+    auto rule = astro_cuda::angularRule(order);
+    std::size_t const length = 3 * (rule.n / 2) + 4 * rule.n;
+    std::vector<double> table(rule.data, rule.data + length);
+    rule.data = table.data();
+    std::vector<State> input(24), actual(24), expected(24);
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        double const e = 1. + .01 * i;
+        input[i] = {e, .001, 0, 0, e / 3, 0, 0, e / 3, 0};
+    }
+    auto const run = [&](auto &owner, int x, int y, bool first) {
+        astro_cuda::RadiationGrid const grid{{x, y, 1}};
+        auto const before = astro_cuda::transfers();
+        ASSERT_TRUE(owner.step(order, grid, input.data(), actual.data(), .15, .9, rule));
+        auto const after = astro_cuda::transfers();
+        EXPECT_EQ(after.uploads - before.uploads, first ? 3u : 1u);
+        EXPECT_EQ(after.bytesToDevice - before.bytesToDevice,
+            x * y * sizeof(State) + first * (length * sizeof(double) + sizeof(int)));
+        EXPECT_EQ(after.downloads - before.downloads, 2u);
+        ASSERT_TRUE(astro_cuda::radiationTransport(order, grid, input.data(), expected.data(),
+            1, .15, .9, 0, rule));
+        EXPECT_EQ(std::memcmp(actual.data(), expected.data(), x * y * sizeof(State)), 0);
+    };
+    run(workspace, 4, 6, cold);
+    input[3][1] = -.002;
+    run(workspace, 6, 4, false);
+    auto moved = std::move(workspace);
+    run(moved, 4, 6, false);
+    run(workspace, 4, 6, true);
+    workspace = std::move(moved);
+    table[0] = std::nextafter(table[0], 1.);
+    run(workspace, 4, 6, true);
+    run(workspace, 4, 6, false);
+    table[0] = astro_cuda::angularRule(order).data[0];
+    run(workspace, 4, 6, true);
+    run(workspace, 3, 4, true);
+    run(workspace, 4, 6, true);
+
+    auto const previous = actual;
+    auto const completed = astro_cuda::radiationSteps();
+    auto const smooth = input[0];
+    input[0] = {1, 1, 0, 0, 1};
+    if constexpr (order == 3)
+        input[0][9] = 1;
+    EXPECT_FALSE(workspace.step(order, {{4, 6, 1}}, input.data(), actual.data(), .15, .9, rule));
+    EXPECT_EQ(actual, previous);
+    EXPECT_EQ(astro_cuda::radiationSteps(), completed);
+    input[0] = smooth;
+    run(workspace, 4, 6, true);
+}
+
+TEST(CudaRadiation, GrayWorkspaceOwnershipShapeRuleAndRetry) {
+    if (!astro_cuda::available())
+        GTEST_SKIP();
+    static_assert(!std::is_copy_constructible_v<astro_cuda::GrayWorkspace>);
+    astro_cuda::GrayWorkspace workspace;
+    checkWorkspace<M2>(workspace, true);
+    checkWorkspace<M3>(workspace, true);
+    checkWorkspace<M2>(workspace, true);
+    checkWorkspace<M2>(workspace, false);
+}
+
 }    // namespace
