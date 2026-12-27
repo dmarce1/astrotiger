@@ -7,6 +7,8 @@ the CMake search path.
 The manufactured solution study and James gravity boundaries use FFTW3
 via pkg-config. James is enabled by default when FFTW3 is found. Configure
 with `-DASTROTIGER_BUILD_MMS=OFF -DASTROTIGER_JAMES=OFF` to omit both.
+The gravity library includes the local FFT solver whenever the FFTW3
+target is available, including builds using the FFTW shipped with hpxfft.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -428,9 +430,10 @@ constructs a binary with a common envelope and writes `scf_binary.csv`.
 
 `--run.problem=gravity` defaults to 3D multigrid on a uniform cube with
 isolated multipole boundaries and a second-order stencil. Select the fast
-multipole method (FMM) with `--gravity.solver=fmm`. Both solvers accept
+multipole method with `--gravity.solver=fmm` or Fourier gravity with
+`--gravity.solver=fft`. All three solvers accept
 `--run.mode=multipole`, `james` or `periodic` and `--grid.order=2` or `4`.
-For a square mesh add `--gravity.dimensions=2` to an FMM run.
+For a square mesh add `--gravity.dimensions=2` to an FMM or FFT run.
 
 ```sh
 ./build/astrotiger --run.problem=gravity --run.mode=multipole --gravity.multipoleDegree=8 --grid.order=4 --grid.cellsPerAxis=64
@@ -438,6 +441,8 @@ For a square mesh add `--gravity.dimensions=2` to an FMM run.
 ./build/astrotiger --run.problem=gravity --run.mode=periodic --grid.order=2 --grid.cellsPerAxis=64
 ./build/astrotiger --run.problem=gravity --gravity.solver=fmm --run.mode=periodic --grid.order=4
 ./build/astrotiger --run.problem=gravity --gravity.solver=fmm --gravity.dimensions=2 --run.mode=james
+./build/astrotiger --run.problem=gravity --gravity.solver=fft --run.mode=periodic --grid.order=6 --grid.cellsPerAxis=64
+./build/astrotiger --run.problem=gravity --gravity.solver=fft --gravity.dimensions=2 --run.mode=multipole --grid.order=4
 ```
 
 The driver uses `--grid.boxLength` for box length and `--initial.totalMass` for the mass
@@ -448,6 +453,24 @@ cosine wave on a uniform background. Both print whole-domain relative L2
 errors in potential and acceleration. Multigrid also prints its residuals.
 `--output.enabled=false` skips the cell-centered `gravity_<mode>.csv` with
 columns `x,y,z,rho,phi,gx,gy,gz` (omit `z,gz` in 2D).
+
+#### Fourier gravity
+
+Select `gravity::Method::fft` in the [solver API](include/gravity.hpp).
+The [CPU FFT solver](src/gravity_fft.cpp) inverts the continuum Laplacian
+on periodic meshes, removing the density mean and setting the potential
+zero mode to zero. Both isolated labels use a zero-padded convolution
+with the free-space Green's function. This keeps the net mass and the
+2D reference potential at one box length. The solver caches its FFTW
+plans and isolated kernel, so reuse the solver for repeated solves.
+
+`grid.order` selects the centered gradient. FFT also accepts order 6
+with at least eight cells per axis. Use 2D for the static driver or the
+scalar API. The 3D option works on a single locality, including local
+AMR and dark matter. Restart with the same solver. Distributed gravity,
+fixed V-cycles and Hermite derivatives still require multigrid.
+See [the method and MrCharlie comparison](benchmark/gravity_compare/fft/README.md)
+for accuracy, memory use and the separate cost of kernel setup.
 
 #### Fast multipole gravity
 

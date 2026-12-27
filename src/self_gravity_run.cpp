@@ -781,8 +781,8 @@ void runSelfGravity(Run const& run) {
         (binary || run.name == "evrard" || run.name == "cloud_freefall"))
         throw std::invalid_argument("Isolated Euler-Poisson requires ASTROTIGER_JAMES=ON");
 #endif
-    if (opts.gravity.solver == gravity::Method::fmm)
-        std::puts("gravity_solver=fmm");
+    if (opts.gravity.solver != gravity::Method::multigrid)
+        std::printf("gravity_solver=%s\n", gravity::methodName(opts.gravity.solver));
     Evolution simulation(run);
     if (driven) {
         auto const initial = simulation.u;

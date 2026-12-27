@@ -27,7 +27,16 @@ private:
 };
 
 enum class Boundary { periodic, multipole, james };
-enum class Method { multigrid = 0, fmm = 1 };    // Checkpoint values.
+enum class Method { multigrid = 0, fmm = 1, fft = 2 };    // Checkpoint values.
+
+constexpr char const *methodName(Method method) {
+    switch (method) {
+    case Method::multigrid: return "multigrid";
+    case Method::fmm: return "fmm";
+    case Method::fft: return "fft";
+    }
+    return "unknown";
+}
 
 // Solver-local controls. Separation is measured in box widths. A zero leaf
 // selects four cells per axis in 3D, eight in 2D. Only degree cuts vary in 2D.
@@ -46,7 +55,7 @@ struct FmmOptions {
 
 struct Options {
     Boundary boundary = Boundary::multipole;
-    int order = 2;    // Centered Laplacian and gradient, 2 or 4.
+    int order = 2;    // Gradient order 2 or 4. FFT also accepts 6.
     double gravitationalConstant = 1;
     int degree = 4;    // Highest spherical harmonic in the exterior expansion.
     double tolerance = 1e-10;
@@ -58,7 +67,7 @@ struct Options {
     bool simdSmoother = true;    // Second- and fourth-order grids, when a whole pack fits.
     int hermiteDegree = 0;       // 1..3 solve differentiated equations, zero disables.
     Method method = Method::multigrid;
-    int dimensions = 3;    // Scalar FMM also accepts 2 for Poisson on a square.
+    int dimensions = 3;    // Scalar FMM and FFT also accept 2 for Poisson on a square.
     FmmOptions fmm{};
 };
 
@@ -69,7 +78,7 @@ struct Convergence {
 };
 
 struct Result {
-    Convergence final;                // Cycle counts and residuals are unused (zero) for FMM.
+    Convergence final;                // Cycle counts and residuals are zero for FMM and FFT.
     Convergence screening;            // Zero unless using James screening.
     bool outsideExpansion = false;    // Mass outside the innermost evaluation sphere.
 };

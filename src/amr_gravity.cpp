@@ -269,8 +269,8 @@ namespace {
             options.layout.c_str(), mesh.size(), mesh.cells(), finest, changes,
             options.subcycle ? "subcycle" : "synchronized", fineSteps, updates);
         std::printf("gravity=periodic poisson_width=%d ", report.poissonWidth);
-        if (method == gravity::Method::fmm)
-            std::printf("solver=fmm ");
+        if (method != gravity::Method::multigrid)
+            std::printf("solver=%s ", gravity::methodName(method));
         else
             std::printf("residual=%.9g ", report.residual);
         std::printf("steps=%d mass=%.15g energy=%.15g potential_energy=%.15g "
@@ -289,7 +289,7 @@ namespace {
 }    // namespace
 
 void runAmrGravity(Run const &run) {
-    if (getOptions().amr.distributed && getOptions().gravity.solver == gravity::Method::fmm)
+    if (getOptions().amr.distributed && getOptions().gravity.solver != gravity::Method::multigrid)
         throw std::invalid_argument("Distributed AMR gravity requires multigrid");
     PeriodicProblem const problem(run);
     if (!problem.wave && !problem.cosmology && run.name != "sod_3d" && run.name != "sedov_3d") {

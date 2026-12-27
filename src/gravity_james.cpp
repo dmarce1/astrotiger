@@ -11,6 +11,7 @@
 #include <fftw3.h>
 
 #include "gravity_boundary.hpp"
+#include "gravity_fftw.hpp"
 #include "gravity_simd.hpp"
 
 namespace gravity::detail {
@@ -24,8 +25,6 @@ namespace {
             store(dst + i, fma(V(scale), load<V>(src + i), load<V>(dst + i)));
         });
     }
-
-    using Plan = std::unique_ptr<fftw_plan_s, decltype(&fftw_destroy_plan)>;
 
     // K_j(u) is Fourier coefficient j of exp(-u^2 symbol(theta)). At
     // order 2 this equals exp(-2 u^2) I_j(2 u^2). Keep the first alias
@@ -100,14 +99,9 @@ struct James::Data {
       , layers(depth)
       , line(pad)
       , square(std::size_t(pad) * pad)
-      , linePlan(fftw_plan_r2r_1d(pad, line.data(), line.data(), FFTW_DHT, FFTW_ESTIMATE),
-            fftw_destroy_plan)
-      , facePlan(fftw_plan_r2r_2d(
-                     pad, pad, square.data(), square.data(), FFTW_DHT, FFTW_DHT, FFTW_ESTIMATE),
-            fftw_destroy_plan) {
-        if (!linePlan || !facePlan) {
-            throw std::runtime_error("Cannot create James boundary transforms");
-        }
+      , linePlan(makePlan(fftw_plan_r2r_1d, pad, line.data(), line.data(), FFTW_DHT))
+      , facePlan(makePlan(fftw_plan_r2r_2d, pad, pad, square.data(), square.data(),
+            FFTW_DHT, FFTW_DHT)) {
         parallel.resize(layers * layers);
         for (auto& pair : parallel) {
             for (auto& kernel : pair) {
