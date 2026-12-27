@@ -90,6 +90,13 @@ hydro stage causes all sites to retry together. The RK exchange for the shared
 Riemann problem follows both limiting and the owner’s realizability check.
 The earlier RK snapshot stays available for temporal interpolation.
 
+Distributed CPU hydro can overlap this second RK exchange with the
+patch derivative, or the ADER predictor exchange with internal faces.
+The default is overlap for RK with one HPX worker per locality. Use
+`ASTROTIGER_AMR_HYDRO_OVERLAP=1` to force overlap for either scheme or
+`0` to wait immediately. See the [3D hydro timings](amr_hydro_overlap.md)
+for checkpoint checks, trace counts and the one-locality comparison.
+
 A radiation worker with a single HPX thread starts the halo exchange,
 computes its owned patch interiors and waits for incoming states before
 updating interfaces. Workers with multiple threads keep the earlier
