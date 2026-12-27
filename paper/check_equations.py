@@ -1,0 +1,149 @@
+"""Check the audit index and independent examples of the manuscript algebra.
+
+Run with Python 3 and assertions enabled. These checks use no solver binaries.
+The implementation comparisons and their limits are in equation_audit.md.
+"""
+
+import csv
+import math
+import re
+from fractions import Fraction as F
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def inventory(name="octoII"):
+    source = (HERE / (name + ".tex")).read_text()
+    pattern = r"\\input\{([^}]+)\}|\\begin\{(equation|align)\}(.*?)\\end\{\2\}"
+    for match in re.finditer(pattern, source, re.S):
+        if match[1]:
+            yield from inventory(match[1])
+        else:
+            line = 1 + source.count("\n", 0, match.start())
+            expressions = match[3].split(r"\\") if match[2] == "align" else [match[3]]
+            for expr in expressions:
+                assert expr.strip() and r"\notag" not in expr and r"\nonumber" not in expr
+                yield f"{name}.tex#L{line}"
+
+
+def index():
+    audit = (HERE / "equation_audit.md").read_text()
+    rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
+    assert len(rows) == 81
+    assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
+    assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
+
+
+def reconstruction():
+    # For averages (0,0,1), integrate the optimum over the three cells.
+    avg = [F(j, 2) + F(j*j, 2) for j in (-1, 0, 1)]
+    assert avg == [0, 0, 1]
+    d = (F(3, 4), F(1, 8), F(1, 8))
+    right = (F(1, 3) - d[2] / 2) / d[0], 0, F(1, 2)
+    assert sum(w * u for w, u in zip(d, right)) == F(1, 3)
+    beta = (F(4, 3), 0, 1)
+    alpha = [w * (1 + (F(5, 3)/(b + F(1, 64)))**2) for w, b in zip(d, beta)]
+    assert 0 < sum(w * u for w, u in zip(alpha, right)) / sum(alpha) < F(1, 1000)
+
+    # Legendre P0, P1, P2 in child coordinates. Verify Σ Pᵀ M P / r = M.
+    mass = (1, F(1, 3), F(1, 5))
+    for r in (2, 3, 5):
+        s = F(1, r)
+        matrices = []
+        for i in range(r):
+            t = (2*i + 1 - r) * s
+            matrices.append(((1, t, (3*t*t + s*s - 1)/2), (0, s, 3*t*s), (0, 0, s*s)))
+        for i in range(3):
+            for j in range(3):
+                entry = sum(s * m[k][i] * mass[k] * m[k][j]
+                            for m in matrices for k in range(3))
+                assert entry == (mass[i] if i == j else 0)
+        for weights in ((F(1, 2), F(1, 2)), (F(1, 6), F(1, 6), F(2, 3))):
+            assert sum(weights) == 1
+            assert sum(s*b for _ in range(r) for b in weights) - sum(weights) == 0
+
+
+def fluid_and_drag():
+    # The two star pressures and mass fluxes agree across the HLLD jumps.
+    left, right = ((F(2), -3, 1, 4), (F(3), 4, -1, 2))
+    al, ar = (rho*(speed-u) for rho, speed, u, pt in (left, right))
+    middle = (ar*right[2] - al*left[2] + left[3] - right[3]) / (ar-al)
+    assert left[3] + al*(middle-left[2]) == right[3] + ar*(middle-right[2])
+    for rho, speed, u, pt in (left, right):
+        star = rho*(speed-u)/(speed-middle)
+        assert star > 0 and speed*(star-rho) == star*middle-rho*u
+
+    # Eliminate a single coarse velocity against unequal masses and drag factors.
+    mc, vc = 3, -1
+    fine = [(2, F(1, 2), 4), (1, F(4, 5), -2), (5, F(1, 3), 1)]
+    dc = sum(m*b*(v-vc) for m, b, v in fine)/(mc + sum(m*b for m, b, _ in fine))
+    assert mc*dc + sum(m*b*(vc+dc-v) for m, b, v in fine) == 0
+    # The derivative of the heated slip gives the instantaneous Epstein rate.
+    e0, w0 = 1, 0.5
+    einf = e0 + w0*w0/4
+    z = math.sqrt(e0/einf)
+    for t in (0, 0.1, 1, 4):
+        c, s = math.cosh(t), math.sinh(t)
+        w = w0/(c+z*s)
+        assert math.isclose((s+z*c)/(c+z*s), math.sqrt(1 - w*w/(4*einf)))
+
+
+def radiation():
+    for f in (0, 0.2, 0.8, 1):
+        h = (2 + math.sqrt(4 - 3*f*f))/3
+        assert math.isclose(3*(h-1) + f*f/h, 1)
+    for ratio in (1, 4):
+        for d in (F(1, 9), F(1), F(10)):
+            u, e, b = F(7), F(3), F(2)
+            eta = d/(1+d)
+            end = u + ratio*eta*(e-b)
+            assert e/(1+d) + eta*b == e - (end-u)/ratio
+    # Use exact rational values for exp(s-/T) and exp(s+/T).
+    for lam in (1, 2, 7):
+        lo, hi = F(2), F(5)
+        a = 1/(hi/lo-1)
+        minus, plus = 1/(lam*lo-1), 1/(lam*hi-1)
+        assert a*minus == (1+a+minus)*plus
+    for bn, expected in [(-1, 0), (0, F(1, 4)), (1, 1)]:
+        assert F((1+bn)**3*(3-bn), 4*(3+bn*bn)) == expected
+    for tau in (F(4, 3), F(3), F(100)):
+        k = 2/(3*tau)
+        transmission = 2*k/(k+F(1, 2))
+        assert 0 <= transmission <= 1 and transmission/4 == 2/(3*tau+4)
+
+
+def gravity_and_diagnostics():
+    # Cubic signed moments, in the order (10,30,12,32).
+    a, b, c, d = F(-1, 75), F(-1, 2400), F(-113, 16000), F(-31, 576000)
+    assert b/a == F(1, 32) and 4*(d-c/32)/a == F(-769, 15360)
+    for f in (0, 0.25, 0.5, 1):
+        for t in (0, math.pi/4, math.pi):
+            response = abs(1-f + f*complex(math.cos(t), math.sin(t)))**2
+            assert math.isclose(response, 1-2*f*(1-f)*(1-math.cos(t)), abs_tol=1e-15)
+    assert F(1, 2) - F(-1, 4) + F(1, 8) == F(7, 8)
+    with (HERE / "data/mixed_contact.csv").open() as stream:
+        prior = {}
+        for row in csv.DictReader(stream):
+            key, error = row["integrator"], float(row["density_l1"])
+            if key in prior:
+                assert math.isclose(math.log2(prior[key]/error), float(row["rate"]))
+            prior[key] = error
+        assert set(prior) == {"rk", "ader"}
+    # A constant shift changes the mean error, not the unnormalized variance.
+    samples = [(F(1, 6), 1), (F(2, 3), 2), (F(1, 6), 6)]
+    mean = sum(w*x for w, x in samples)
+    variance = sum(w*(x-mean)**2 for w, x in samples)
+    for ref in (1, 2, 7):
+        assert sum(w*(x-ref)**2 for w, x in samples) == variance + (mean-ref)**2
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Enable Python assertions to run equation checks.")
+    index()
+    reconstruction()
+    fluid_and_drag()
+    radiation()
+    gravity_and_diagnostics()
+    print("81 indexed equations and selected independent algebra checks passed.")

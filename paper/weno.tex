@@ -21,9 +21,9 @@ For stencils through seventh order the CWENOZ weights are
  \alpha_k=d_k\left[1+\left(\frac{\tau_Z}{\beta_k+\epsilon}\right)^2\right].
 \end{equation}
 Here $\beta_0$ measures smoothness of $p_{\rm opt}$, the other indicators measure the respective short fits, and $\tau_Z$ measures a stencil-wide difference of smoothness indicators.
-For example, with left and right first differences $a$ and $b$ on the three-cell stencil,
+Let $L$ be the largest absolute mean on a nonzero line. On the three-cell stencil set $a=(\bar u_0-\bar u_{-1})/L$ and $b=(\bar u_1-\bar u_0)/L$. Then
 $\beta_0=(a+b)^2/4+13(b-a)^2/12$, $\beta_1=a^2$, $\beta_2=b^2$ and $\tau_Z=5(b-a)^2/3$.
-The code scales the differences by the largest absolute mean on the line. It floors $\epsilon$ at machine precision, using $h^2$ through order three and $h^3$ above it for the supplied spacing $h$.
+The code floors $\epsilon$ at machine precision, using $h^2$ through order three and $h^3$ above it for the dimensionless spacing $h$.
 Wider stencils above order seven use inverse-square smoothness weights.
 Order one copies the mean. Even orders discard the last coefficient of the odd-width fit.
 Successive axis sweeps reconstruct tangential coefficients as well as means, retaining mixed modes in the selected total-degree or tensor space.
@@ -31,13 +31,13 @@ Successive axis sweeps reconstruct tangential coefficients as well as means, ret
 \runin{An average is not a point value}
 For $u(x)=x^2$ on cells of width $h$ centered on $jh$, the input is $(j^2+1/12)h^2$.
 In the central cell the exact polynomial is $h^2[P_0(\xi)/12+P_2(\xi)/6]$ with $\xi=2x/h$.
-A degree-two fit to point samples would lose the $h^2/12$ contribution to the input mean.
+Supplying the point values $(jh)^2$ as cell averages instead gives the optimal polynomial $x^2-h^2/12$, with zero central mean.
 The \sourceguide{tests/weno_reconstruction.cpp}{reconstruction tests} check polynomial averages, reflection, scale invariance, and face accuracy separately.
 For $e^x$ they compare the right trace to $e^{h/2}$ on halving $h$ from $1/8$ to $1/16$ at orders one through five. This tests spatial reconstruction alone.
 
 \runin{Stencil data at each stage}
 RK reconstructs each stage from that stage's unmodified means. Implicit--explicit (IMEX) radiation exchange acts on the reconstructed stage.
-ADER reconstructs once at the start of the local space--time prediction and integrates fluxes and sources for the mean \citep{aderweno}.
+ADER reconstructs before local space--time prediction, integrates fluxes and sources for the mean, and reconstructs again after correction \citep{aderweno}.
 At a level transition the coarse stencil averages child cells. A fine stencil integrates the reconstructed parent over the required subcell, including edge and corner neighbors.
 Subcycling retains the time predictors and the same conservative fine-face integrals as DG.
 

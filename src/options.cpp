@@ -1,10 +1,4 @@
 // Read simulation options and distribute them to HPX localities.
-/*
- * options.cpp
- *
- *  Created on: Jan 13, 2025
- *      Author: dmarce1
- */
 
 #include <algorithm>
 #include <charconv>
@@ -25,6 +19,7 @@
 #include "nuclear_hydro.hpp"
 #endif
 #include "options.hpp"
+#include "problem_catalog.hpp"
 #include "problems.hpp"
 #include "scf_options.hpp"
 
@@ -167,6 +162,7 @@ bool processOptions(int argc, char* argv[]) {
     po::options_description command("OctoII");
     command.add_options()    //
         ("help", "show these options and exit")
+        ("run.catalog", "print the compiled problem catalog as JSON and exit")
         ("run.configFile", po::value(&opts.run.configFile),
             "INI configuration file (command-line values take precedence)");
 
@@ -439,6 +435,10 @@ bool processOptions(int argc, char* argv[]) {
     po::store(po::parse_command_line(argc, argv, command, style), values);
     if (values.count("help")) {
         std::cout << command << '\n';
+        return false;
+    }
+    if (values.count("run.catalog")) {
+        problems::printCatalog();
         return false;
     }
     if (values.count("run.configFile")) {

@@ -95,7 +95,7 @@ We compare the mass fractions at $t=0.2$ with a single material parcel integrate
 The mesh takes many shorter reaction steps.
 A bias common to every cell can then dominate a spatially accurate solution.
 
-Let $Y$ be the reference composition, $e_i=X_i-Y$ and $w_i$ the fractional volume of cell $i$.
+Let $Y$ be the reference composition and $e_i=X_i-Y$, where $X_i$ is the vector of reconstructed partial densities divided by the reconstructed density at quadrature point $i$. The volume weights $w_i$ include the cell Jacobian and sum to unity over the domain.
 Define $\bar e=\sum_i w_i e_i$.
 The normalized squared error is
 \begin{equation}
@@ -104,7 +104,7 @@ The normalized squared error is
 +\frac{\sum_i w_i\|e_i-\bar e\|_2^2}{\|Y\|_2^2}.
 \end{equation}
 Changing a spatially constant reference shifts the first numerator but leaves the second unchanged.
-The second term therefore tests spatial variation even when a uniform offset obscures the observed order.
+The second term therefore measures spatial variation relative to the chosen reference norm. Only its normalization changes when the reference changes.
 
 Table~\ref{tab:burnnew} isolates the effect of tightening each tolerance.
 \begin{table}[h!]

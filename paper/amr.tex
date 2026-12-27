@@ -61,7 +61,7 @@ MHD keeps boundary fluxes and shared electric fields in order. The serial option
 At the earlier methods snapshot, optional distributed execution covers stationary, non-self-gravitating ideal-gas Euler flow on CPUs with at least two HPX localities.
 Both layouts, time integrators, and stepping modes are available in 2D and 3D.
 Locality zero holds the complete synchronized mesh for adaptation, output, and restart.
-It sorts patch centers in Morton order on the finest lattice and partitions contiguous ranges by cumulative cell count, weighting level $\ell$ by $2^\ell$ for subcycling.
+It sorts patch centers in Morton order on the finest lattice and partitions contiguous ranges by cumulative cell count, weighting level $\ell$ by $2^\ell$ for dyadic subcycling ($r^\ell$ in the general partitioner).
 Patches are indivisible, so a large patch can dominate the work on one locality.
 
 One HPX action per remote locality sends the common topology and ownership map, controls, and that locality's coefficients.
@@ -167,12 +167,13 @@ Restart requires matching scale parameters and, for combined motion, the same ro
 \runin{Periodic self-gravity}
 Stationary 3D ideal-gas patches support self-gravitating Sod, Sedov, Jeans, and slab calculations.
 At synchronization the periodic multigrid solver of Section~\ref{sec:gravity} solves $\nabla^2\Phi=4\pi G(\rho-\bar\rho)$ on a uniform auxiliary cube.
-Its width is the smallest power of two whose cube covers the number of leaf cells. Consequently a small refined region can resolve gas structure more finely than the force.
+For gas alone its width is the smallest power of two, at least two, whose cube covers the number of leaf cells. Consequently a small refined region can resolve gas structure more finely than the force.
 For the overlap volume $V_{ij}$ of leaf $i$ and gravity cell $j$, density deposition and force interpolation are adjoints under volume weighting,
 \begin{equation}
  \rho_j=\frac{1}{V_j}\sum_i V_{ij}\bar\rho_i,\qquad
- \vect g_i=\frac{1}{V_i}\sum_j V_{ij}\vect g_j .
+ \vect g_i^{\rm raw}=\frac{1}{V_i}\sum_j V_{ij}\vect g_j .
 \end{equation}
+Before each kick, OctoII adds a uniform term and a rotation about the mass centroid to $\vect g_i^{\rm raw}$ to cancel residual net force and torque. Denote the resulting acceleration by $\vect g_i$.
 Half-cycle kicks using the old and new accelerations bracket all hydrodynamic steps, including subcycles.
 For physical cycle duration $\Delta t$ and $\vect d=\vect g_i\Delta t/2$ each modal coefficient receives
 $\Delta\vect m=\rho\vect d$ and $\Delta E_g=\vect d\cdot(\vect m+\rho\vect d/2)$ with the old momentum.
@@ -191,7 +192,7 @@ These transport-only problems omit gas exchange and checkpoint restart. A separa
 
 \subsection{Magnetic Fields across Refinement Boundaries}\label{sec:amrmhd}
 Both MHD layouts use stationary grids. CT and GLM each support RK and ADER, with a common step or level subcycling.
-The following construction uses $r=2$. The \sourceguide{README.md}{general patch layout} also admits other integer ratios. CUDA kernels requiring dyadic refinement fall back to the CPU. The separate packet octree always uses $2:1$ and implicit FLD advances all leaves together.
+We describe the dyadic case $r=2$ unless the ratio is shown explicitly. The \sourceguide{README.md}{general patch layout} also admits other integer ratios. CUDA kernels requiring dyadic refinement fall back to the CPU. The separate packet octree always uses $2:1$ and implicit FLD advances all leaves together.
 The RK option uses SSPRK(3,3) with quadratic modes and SSPRK(2,2) with linear modes.
 The 2D and 3D circularly polarized Alfv\'en waves use quadratic fluid modes.
 Density and total energy are constant in the exact solution, so the driver follows one crest.
@@ -253,14 +254,14 @@ GLM keeps one cleaning speed throughout the cycle and uses the local width for d
 \runin{Runge--Kutta subcycling}
 Levels starting together share their initial interface flux.
 For subsequent fine stages, the parent supplies boundary data from its first increment in SSPRK(2,2) or its first two increments in SSPRK(3,3) \citep[eqs.~3.2--3.3]{hoang}.
-Let $\Delta t_c$ be the parent step and $b_r$ the RK weights.
+Let $\Delta t_c$ be the parent step and $b_j$ the RK stage weights.
 For each subface the coarse correction uses the difference of the fine and provisional coarse flux integrals,
 \begin{equation}
  \delta\vect I =
- \frac{\Delta t_c}{2}\sum_{m=1}^{2}\sum_r b_r\widehat{\vect F}^{\,f}_{m,r}
- -\Delta t_c\sum_r b_r\widehat{\vect F}^{\,c}_r .
+ \frac{\Delta t_c}{r}\sum_{m=1}^{r}\sum_j b_j\widehat{\vect F}^{\,f}_{m,j}
+ -\Delta t_c\sum_j b_j\widehat{\vect F}^{\,c}_j .
 \end{equation}
-Before final limiting the parent projects and lifts this difference for every DG mode.
+For the dyadic case the first sum covers two fine steps. Before final limiting the parent projects and lifts this difference for every DG mode.
 This includes all nine GLM fields and, in 2D CT, the independently evolved $B_z$.
 
 The shared CT potential follows the fine stages.
@@ -270,7 +271,7 @@ The resulting moments supply the fine traces and replace the provisional parent 
 If limiting changes the parent potential, the solver refreshes dependent child traces and rechecks the child states.
 
 \runin{ADER prediction and correction}
-The MHD predictor uses a local expansion in $\theta=(t-t_0)/\Delta t$ on each patch step.
+The modal MHD predictor uses a local expansion in $\theta=(t-t_0)/\Delta t$ on each patch step.
 Let $L$ denote minus the strong divergence of the projected physical flux plus any GLM damping, and $\Pi_j$ the truncation to total spatial degree $j$.
 For orders $s=2,3$ the prediction is
 \begin{equation}

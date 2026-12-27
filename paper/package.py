@@ -59,7 +59,7 @@ def package(run, destination, aastex_dir=None):
     with ZipFile(destination, "x", compression=ZIP_DEFLATED) as bundle:
         for name, content in support.items():
             bundle.writestr(f"paper/{name}", content)
-        add_files(bundle, paper, "paper", "README.md", "citation_audit.md", "methods.csv", "*.tex", "*.bib", "*.py", "*.sh",
+        add_files(bundle, paper, "paper", "README.md", "citation_audit.md", "equation_audit.md", "methods.csv", "*.tex", "*.bib", "*.py", "*.sh",
                   "*.cpp", "controls/wave/*", "controls/*.csv", "controls/*.py", "controls/*.cpp", "controls/*.sh",
                   "alfven/*.cpp", "alfven/CMakeLists.txt", "data/*.csv", "studies/*/*.csv", "studies/update/*.py", "figures/*.pdf")
         bundle.writestr("records/tests.xml", ET.tostring(tests))

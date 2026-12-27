@@ -24,8 +24,26 @@ struct RateTemperature {
     explicit RateTemperature(double temperature);
 };
 
-// Shared molecular fallback coefficients. Skip the old atomic fits in the
-// modern solver, which evaluates its own k1 through k6.
+// The modern fit has unit weight throughout this closed interval.
+// Outside it we still need the original rate for the blend or fallback.
+struct FitRange {
+    double low, high;
+    bool outside(double t) const {
+        return t < low || t > high;
+    }
+};
+
+inline constexpr FitRange attachment{10., 1.e4};
+inline constexpr FitRange chargeTransfer{100., 30000.};
+inline constexpr FitRange electronImpact{3000., 15000.};
+inline constexpr FitRange neutralImpact{500., 45000.};
+inline constexpr FitRange detachment{30., 30000.};
+inline constexpr double associativeDetachmentEnd = 1.e5;
+inline constexpr double radiativeAssociationEnd = 32000.;
+inline constexpr double dissociativeRecombinationEnd = 4000.;
+
+// Keep the full original network for abel::rates. In the modern network
+// unused slots stay zero until molecular() replaces them.
 Rates baseRates(RateTemperature const& temperature, PhotoRates const& photo, bool original);
 
 }    // namespace abel::detail

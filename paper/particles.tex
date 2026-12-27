@@ -5,9 +5,9 @@ Three field algorithms accept a cell-centered density. Multigrid solves a discre
  \quad(\vect k\ne0),\qquad \widetilde{\Phi}(\vect 0)=0 .
 \end{equation}
 For isolated data it instead evaluates a zero-padded convolution, retaining the mass of the source.
-The free-space kernels are $-G/r$ in three dimensions and $2G\log(r/L)$ for a two-dimensional source uniform along the missing axis. The latter takes mass per unit depth and sets the potential reference at one box length $L$.
+The free-space kernels are $-G/r$ in three dimensions and $2G\log(r/L)$ for a two-dimensional source uniform along the missing axis. The latter takes mass per unit depth and sets the kernel to zero at one box length $L$.
 In either geometry a centered difference of order two, four or, on supported Fourier meshes, six gives the acceleration. Thus a small potential error can coexist with a larger force error.
-The isolated calculation reuses its kernel transform. Its initial setup and the additional volume of the padded mesh affect comparisons with periodic inversion.
+The Fourier mesh width must be a power of two at least as large as the difference order. The isolated calculation reuses its kernel transform. Its initial setup and the additional volume of the padded mesh affect comparisons with periodic inversion.
 
 The \sourceguide{benchmark/gravity_fmm.md}{fast multipole method (FMM)} combines direct near interactions with Cartesian expansions for well-separated boxes. We apply the Cartesian expansion used for particles by \citet{dehnen} to a volume density.
 A corrected central quadrature weight treats the kernel singularity. Boxes with equal relative offsets share translation operators.
@@ -70,18 +70,19 @@ For particle $p$ and mesh cell $j$ write these weights as $W_{jp}$.
 The \sourceguide{include/dark_matter_detail.hpp}{particle--mesh transfers} use the same weights both ways,
 \begin{equation}
  \rho_j=\frac{1}{V_j}\sum_p m_p W_{jp},\qquad
- \vect g_p=\sum_j W_{jp}\vect g_j,\qquad
- \sum_p m_p\vect g_p=\sum_j V_j\rho_j\vect g_j .
+ \vect g_p^{\rm raw}=\sum_j W_{jp}\vect g_j,\qquad
+ \sum_p m_p\vect g_p^{\rm raw}=\sum_j V_j\rho_j\vect g_j .
 \end{equation}
 The identity follows by exchanging the sums and holds across the periodic seam.
 The mesh sets the shortest resolved force scale. There is no short-range pair correction. Distinct particles at the same position can have different velocities, unlike the single dust stream in Section~\ref{sec:dust}.
 
-For comoving position $\vect x$, comoving mass density $\rho_c$ and specific canonical momentum $\vect p=a^2\dot{\vect x}$ the particle-only system is
+For comoving position $\vect x$, comoving mass density $\rho_c$ and specific canonical momentum $\vect p=a^2\dot{\vect x}$ the continuum equations for particles are
 \begin{equation}
  \nabla_x^2\Phi=4\pi G(\rho_c-\bar\rho_c),\qquad
  \dot{\vect p}=-a^{-1}\nabla_x\Phi,\qquad
  \dot{\vect x}=a^{-2}\vect p .
 \end{equation}
+For discrete kicks the solver adds a uniform acceleration and a rigid rotation about the mass centroid to $\vect g_p^{\rm raw}$ to cancel net force and torque in box coordinates. The transfer identity holds before this correction.
 In kick--drift--kick integration \citep{gadgettwo}, the first and last impulses use $\int\dif t/a$ over their respective half intervals.
 The intervening drift uses $\int\dif t/a^2$ over the whole interval.
 The field after the drift supplies the next step's first kick, leaving one new solve per step after initialization.
@@ -91,12 +92,12 @@ The background expansion is prescribed separately from the mesh fluctuations. Th
 The \sourceguide{benchmark/amr_gravity.md}{mixed Euler--Poisson calculation} fixes the epoch and uses a stationary periodic physical box of side $aL$.
 It does not continue the cosmological expansion of the particle-only system.
 A gas leaf $i$ deposits its mean density onto the auxiliary mesh in proportion to its intersection volumes $V_{ij}$.
-The cell source and acceleration are then
+The cell source and uncorrected gas acceleration are then
 \begin{equation}
  \rho^{\rm tot}_j=\frac{\sum_i V_{ij}\rho_i+\sum_p m_p W_{jp}}{V_j},
- \qquad \vect g_i=\frac{1}{V_i}\sum_j V_{ij}\vect g_j .
+ \qquad \vect g_i^{\rm raw}=\frac{1}{V_i}\sum_j V_{ij}\vect g_j .
 \end{equation}
-The uniform Poisson width follows the number of active cells, rounded up in powers of two in linear extent.
+The uniform Poisson width follows the number of active cells, rounded up in powers of two in linear extent with a minimum width of four for the mixed system.
 Refining a small part of the gas may leave this width unchanged. The force can remain much coarser than the finest gas cells.
 
 The two synchronized kicks bracket the entire gas interval, including any fine steps.

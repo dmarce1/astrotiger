@@ -340,6 +340,12 @@ target_compile_options(amr_species_halos PRIVATE
 add_executable(hpx_patches benchmark/hpx_patches.cpp)
 target_link_libraries(hpx_patches PRIVATE amr_hydro)
 if(BUILD_TESTING)
+  find_package(Python3 QUIET COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME AmrDistributed.Catalog COMMAND ${Python3_EXECUTABLE} -B
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_catalog.py $<TARGET_FILE:octoII>)
+    set_tests_properties(AmrDistributed.Catalog PROPERTIES TIMEOUT 180)
+  endif()
   add_test(NAME AmrDistributed.HpxOnly
     COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_hpx_only.cmake)
   add_executable(compare_patch_fields benchmark/compare_patch_fields.cpp)
@@ -371,6 +377,13 @@ if(BUILD_TESTING)
       $<TARGET_FILE:check_amr_hydro_vote> ${amr_hpx_options})
     set_tests_properties(AmrDistributed.HydroVote PROPERTIES PROCESSORS 2 TIMEOUT 60
       ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_AMR_PROFILE=1")
+    add_executable(check_amr_ownership tests/test_amr_ownership.cpp)
+    target_link_libraries(check_amr_ownership PRIVATE amr_hydro)
+    target_compile_options(check_amr_ownership PRIVATE ${CXX_FLAGS})
+    add_test(NAME AmrDistributed.Ownership COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_amr_ownership> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.Ownership PROPERTIES PROCESSORS 2 TIMEOUT 60
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
     add_executable(check_amr_partial tests/test_amr_partial.cpp)
     target_link_libraries(check_amr_partial PRIVATE amr_hydro)
     target_compile_options(check_amr_partial PRIVATE ${CXX_FLAGS})
@@ -658,6 +671,7 @@ add_hpx_executable(
   HEADERS
     ${octoII_header}
 )
+include(cmake/amr_noh.cmake)
 
 if(OCTOII_BUILD_MMS)
   set_source_files_properties(src/problems.cpp PROPERTIES COMPILE_DEFINITIONS OCTOII_BUILD_MMS)

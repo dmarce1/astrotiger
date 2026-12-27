@@ -125,6 +125,83 @@ TEST(GravityFft, FiniteCenteredForce) {
         }
 }
 
+TEST(GravityFft, CenterIgnoresOutOfRangeForceAcrossSeam) {
+    constexpr int n = 8;
+    Solver wave(n, 4., {.boundary = Boundary::periodic, .order = 2,
+        .gravitationalConstant = 2.8e307, .method = Method::fft});
+    auto rho = wave.scalarSource();
+    std::size_t p = 0;
+    each(n, 3, 0, [&](int i, int, int) { rho[p++] = std::sin((2 * std::numbers::pi / n) * i); });
+    wave.solve(rho);
+
+    // The x force fits at (3.75, .25, .25), but exceeds double at i = 0.
+    auto const center = wave.acceleration(7, 0, 0);
+    ASSERT_TRUE(std::isfinite(center[0]));
+    gravity::CicStencil const cloud{{{7, 0}, {0, 1}, {0, 1}}, {{1., 0.}, {1., 0.}, {1., 0.}}};
+    std::feclearexcept(FE_INVALID | FE_OVERFLOW);
+    auto const force = wave.interpolateAcceleration(cloud);
+    EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_OVERFLOW), 0);
+    EXPECT_EQ(force, center);
+}
+
+TEST(GravityFft, PositiveCornerWeightsBeforeForceNarrowing) {
+    constexpr int n = 8;
+    constexpr double t = 2 * std::numbers::pi / n;
+    gravity::CicStencil const seam{{{7, 0}, {0, 1}, {0, 1}}, {{.75, .25}, {.5, .5}, {.5, .5}}};
+    gravity::CicStencil const peak{{{7, 0}, {0, 1}, {0, 1}}, {{.125, .875}, {.5, .5}, {.5, .5}}};
+    for (int order : {2, 4, 6}) {
+        double const symbol = order == 2 ? std::sin(t) : order == 4 ?
+            (8 * std::sin(t) - std::sin(2 * t)) / 6 :
+            (45 * std::sin(t) - 9 * std::sin(2 * t) + std::sin(3 * t)) / 30;
+        for (bool small : {false, true}) {
+            // Reducing L and increasing density keeps the same force while
+            // shrinking the potential below the numerator overflow guard.
+            double const box = small ? 1. / 128 : 4.;
+            double const largeG = small ? 7.e306 : 2.8e307;
+            Solver wave(n, box, {.boundary = Boundary::periodic, .order = order,
+                .gravitationalConstant = largeG, .method = Method::fft});
+            for (double sign : {-1., 1.}) {
+                SCOPED_TRACE(::testing::Message() << order << " L=" << box << " sign=" << sign);
+                double const amplitude = sign * (small ? 2048. : 1.);
+                auto rho = wave.scalarSource();
+                std::size_t p = 0;
+                each(n, 3, 0, [&](int i, int, int) { rho[p++] = amplitude * std::sin(t * i); });
+                wave.solve(rho);
+                double const out = sign * std::numeric_limits<double>::infinity();
+                std::feclearexcept(FE_INVALID | FE_OVERFLOW);
+                EXPECT_EQ(wave.acceleration(0, 0, 0)[0], out);
+                EXPECT_EQ(wave.interpolateAcceleration(peak)[0], out);
+                auto const force = wave.interpolateAcceleration(seam);
+                EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_OVERFLOW), 0);
+                double const expected = amplitude * box * n * symbol / std::numbers::pi *
+                    (.75 * std::cos(t) + .25);
+                EXPECT_NEAR(force[0] / largeG, expected, 1.e-12);
+                EXPECT_EQ(force[1], 0.);
+                EXPECT_EQ(force[2], 0.);
+            }
+        }
+    }
+}
+
+TEST(GravityFft, OppositeOutOfRangeCornersCancel) {
+    constexpr int n = 8;
+    Solver wave(n, 4., {.boundary = Boundary::periodic, .order = 6,
+        .gravitationalConstant = 2.8e307, .method = Method::fft});
+    auto rho = wave.scalarSource();
+    std::size_t p = 0;
+    each(n, 3, 0, [&](int i, int, int) { rho[p++] = i % 4 < 2 ? 3.5 : -3.5; });
+    wave.solve(rho);
+    // Both half-weighted planes exceed DBL_MAX, with opposite signs.
+    double const infinity = std::numeric_limits<double>::infinity();
+    ASSERT_EQ(wave.acceleration(0, 0, 0)[0], infinity);
+    ASSERT_EQ(wave.acceleration(1, 0, 0)[0], -infinity);
+    gravity::CicStencil const cloud{{{0, 1}, {0, 1}, {0, 1}}, {{.5, .5}, {1., 0.}, {1., 0.}}};
+    std::feclearexcept(FE_INVALID | FE_OVERFLOW);
+    auto const force = wave.interpolateAcceleration(cloud);
+    EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_OVERFLOW), 0);
+    EXPECT_EQ(force, (std::array<double, 3>{}));
+}
+
 TEST(GravityFft, IsolatedSphereAndDiskWithOffset) {
     constexpr int n = 32;
     double const h = length / n, radius = 0.3125 * length;
