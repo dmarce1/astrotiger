@@ -21,7 +21,38 @@ namespace {
     constexpr double hubbleUnit = 1.e7 / 3.085678e24;    // s^-1 for h=1
     constexpr double inverseMpc = 1.e7 / c;              // H0/c in Mpc^-1 for h=1
     constexpr int intervals = 4096;
+
+    struct Densities {
+        double critical, photons, neutrinos;
+    };
+
+    Densities densities(BoltzmannParameters const& p) {
+        if (!(p.hubble > 0 && p.omegaB > 0 && p.omegaC >= 0 && p.nEff >= 0 &&
+                p.cmbTemperature > 0 && p.heliumMassFraction >= 0 && p.heliumMassFraction < 1) ||
+            !std::isfinite(p.omegaB + p.omegaC)) {
+            throw std::invalid_argument("Invalid Boltzmann cosmology");
+        }
+        double const critical =
+            3.0 * std::pow(p.hubble * hubbleUnit, 2) / (8.0 * std::numbers::pi * gravity);
+        double const photons = 4.0 * stefanBoltzmann * std::pow(p.cmbTemperature, 4) /
+            (std::pow(c, 3) * critical);
+        double const neutrinos = photons * p.nEff * 7.0 / 8.0 * std::pow(4.0 / 11.0, 4.0 / 3.0);
+        if (!(photons > 0) || !std::isfinite(photons + neutrinos)) {
+            throw std::invalid_argument("Invalid Boltzmann radiation density");
+        }
+        return {critical, photons, neutrinos};
+    }
 }    // namespace
+
+ScaleFactor BoltzmannParameters::expansion(double initial) const {
+    auto const density = densities(*this);
+    double const matter = omegaB + omegaC;
+    double const radiation = density.photons + density.neutrinos;
+    ScaleFactor scale{.initial = initial, .hubbleConstant = hubble * inverseMpc,
+        .omegaRadiation = radiation, .omegaMatter = matter, .omegaLambda = 1.0 - radiation - matter};
+    scale.state(initial);
+    return scale;
+}
 
 double BoltzmannBackground::hubble(double a) const {
     double const matter = params.omegaB + params.omegaC;
@@ -35,17 +66,13 @@ BoltzmannBackground::BoltzmannBackground(BoltzmannParameters const& p, double ma
   , hubbleToday(p.hubble * inverseMpc)
   , amin(p.cmbTemperature / (0.07e6 * kelvinPerEv))
   , amax(maxScaleFactor) {
-    if (!std::isfinite(p.nEff) || p.nEff < 0 || !std::isfinite(p.hubble) || !(p.hubble > 0) ||
-        !(amin > 0) || !std::isfinite(amax) || !(amax > amin)) {
-        throw std::invalid_argument("Invalid Boltzmann radiation density or scale interval");
+    if (!std::isfinite(amax) || !(amax > amin)) {
+        throw std::invalid_argument("Invalid Boltzmann scale interval");
     }
-    double const critical =
-        3.0 * std::pow(p.hubble * hubbleUnit, 2) / (8.0 * std::numbers::pi * gravity);
-    omegaGam = 4.0 * stefanBoltzmann * std::pow(p.cmbTemperature, 4) / (std::pow(c, 3) * critical);
-    omegaNu = omegaGam * p.nEff * 7.0 / 8.0 * std::pow(4.0 / 11.0, 4.0 / 3.0);
-    if (!(omegaGam > 0) || !std::isfinite(omegaGam + omegaNu)) {
-        throw std::invalid_argument("Invalid Boltzmann radiation density");
-    }
+    auto const density = densities(p);
+    double const critical = density.critical;
+    omegaGam = density.photons;
+    omegaNu = density.neutrinos;
 
     eb_detail::RecombinationHistory const history(
         {p.hubble, p.omegaB, p.omegaC, omegaGam + omegaNu, p.heliumMassFraction, p.cmbTemperature},
