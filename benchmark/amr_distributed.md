@@ -26,7 +26,7 @@ mpiexec -n 2 ./build/astrotiger --hpx:localities=2 --hpx:threads=1 \
 ```
 
 `--amr.parallel` controls patch tasks **within** each locality. Give each
-MPI rank enough CPUs for its HPX worker threads when combining the two
+locality enough CPUs for its HPX worker threads when combining the two
 levels of parallelism. The [checkpoint comparison](check_hpx_patches.py)
 checks all numeric checkpoint attributes and datasets against serial patch
 execution. It compares radiation leaf profiles byte for byte, checks solver
@@ -47,13 +47,22 @@ python3 benchmark/check_hpx_patches.py ./build/astrotiger \
 
 Locality zero holds the complete synchronized mesh for adaptation, output
 and restart. For hydro and radiation the [partitioner](../include/amr_partition.hpp)
-sorts patch centers in Morton order on the finest coordinate system. It
-cuts contiguous ranges by cumulative work, following the locality principle
+maps patch centers to a common finest grid and computes Morton keys. It
+cuts Morton ranges by cumulative work, following the locality principle
 of [AMReX space-filling-curve load balancing](https://amrex-codes.github.io/amrex/docs_html/LoadBalancing.html).
 Weights are patch cell counts, multiplied by $2^\ell$ for level $\ell$
 when subcycling. A patch cannot be split between ranks. A single large
 patch can dominate a rank, and extra ranks remain idle if there are fewer
 patches than localities.
+
+For **subcycled 3D** work, the default `--amr.partition=level` maps
+centers to the full range of the Morton coordinates, then cuts each
+occupied level independently. This balances fine-only steps as well as
+the steps that advance every level. With fewer patches than localities
+on any occupied level the entire layout uses a single weighted cut.
+Use `--amr.partition=domain` for this contiguous cut even with dense
+levels, or `--amr.partition=morton` for the original unscaled ordering.
+Synchronized runs and lower-dimensional layouts keep the original cut.
 
 One [HPX action](https://docs.hpx.dev/latest/html/libs/full/actions_base/api/macros.html)
 per remote locality carries the layout, run controls and the fields owned
@@ -69,7 +78,7 @@ updating its synchronized mesh.
 The [exchange plan](../include/amr_distribution.hpp) sorts and deduplicates
 remote donor cells by patch and cell index for each peer. Every site derives
 the same order from the layout, so stage messages carry only coefficients.
-On the fallback path, [HPX collectives](../src/amr_collectives.cpp) transpose peer buffers
+[HPX collectives](../src/amr_collectives.cpp) transpose peer buffers
 with `all_to_all` and combine direction-dependent CFL rates and failure
 flags with componentwise `all_reduce`. Each operation has its own persistent
 communicator and increasing positive generation number across intervals.
@@ -95,22 +104,13 @@ queries AGAS for the total across localities. Calling that function from
 every phase adds remote requests and sizes the local task queue for the
 whole job.
 
-When the HPX MPI parcelport provides MPI 3 or newer, MPI_THREAD_MULTIPLE,
-and one MPI rank per HPX locality in the same order, the
-[communication code](../src/amr_collectives.cpp) uses a private duplicate
-of the parcelport communicator. All localities agree once on eligibility.
-A rank without the required features selects HPX collectives for the entire
-job. Set `ASTROTIGER_AMR_HPX_COLLECTIVES=1` to request that path explicitly.
-
-For hydro and radiation, both sides derive message lengths from the
-same sorted halo plan, including inactive levels and coarse RK increments.
-The direct path posts receives before sends, skips empty peers and splits
-only counts above the MPI integer limit. This avoids sending lengths or
-relaying data through a root. CFL and failure checks use a nonblocking
-componentwise maximum. The driver yields to HPX while testing for completion,
-including when there is only one worker thread. HPX continues to dispatch
-work and return results. Gravity and moment exchanges with variable lengths
-retain the HPX path. An MPI transport failure terminates the MPI job.
+The driver uses HPX for every inter-locality transfer and reduction.
+The optional MPI parcelport is internal to HPX. The [source check](../tests/check_hpx_only.cmake)
+guards application, benchmark and test code against direct transport
+dependencies. For hydro and radiation each owner packs only the active
+coefficients from its sorted halo plan. HPX transposes the buffers and
+the receiving site checks the number of values it consumed. Empty
+localities participate in the same sequence. Self data stay local.
 Numerical stage failures continue to use the coordinated retry protocol.
 
 ## Separating the costs
@@ -129,18 +129,21 @@ threads. The rank times overlap and must not be added together.
 - `amr_dispatch` reports the complete interval on locality zero, including
   layout partitioning, input packing, action execution and output unpacking.
   The execution time includes the console worker.
-- `amr_transport direct_mpi=1` confirms the direct path. Add
-  `--require-direct` to the checkpoint checker to require this marker for
-  every distributed hydro and radiation case. MHD uses a separate dispatch.
 
-The timing harness turns the profiler off unless given `--profile`.
-Use `--large` for the larger cases or select one with `--case`. Add
-`--baseline PATH` to run both binaries in both configurations with the
+The timing harness turns the profiler off unless given `--profile` or
+`--sync-trace`. The latter sets `ASTROTIGER_AMR_PROFILE=sync` to log the
+local patch and cell counts per level (`amr_level`) and entry and return
+times for each maximum (`amr_maximum`). Pair the ranks with
+[reduce_amr_sync.py](reduce_amr_sync.py) only when all processes share
+one monotonic clock.
+
+Use `--large` for the larger cases, `--volume` for 3D Sedov or select one
+with `--case`. Add `--baseline PATH` to run both binaries in both configurations with the
 same options. The harness rotates the order and requires matching work
 and printed diagnostics before writing a sample.
 
-The [MrCharlie comparison](amr_distributed_profile.md) includes raw timings,
-a two-rank CPU activity plot and the larger problem configurations.
+The [earlier MrCharlie profile](amr_distributed_profile.md) archives
+measurements of a retired transport.
 
 ## Traffic and tuning
 
@@ -177,7 +180,7 @@ may relay data through its root. Physical bytes and network message counts
 therefore require transport measurements.
 
 Workers use the CPU and a fixed set of connected localities. One host can
-test MPI serialization and process ownership. Inter-node scaling requires
+test HPX serialization and process ownership. Inter-node scaling requires
 separate measurements.
 
 ## Physics validation on MrCharlie

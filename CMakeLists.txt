@@ -203,12 +203,6 @@ target_compile_options(dg_constants_benchmark PRIVATE -ffp-contract=off -ffuncti
 
 add_library(amr_parallel STATIC src/amr_parallel.cpp src/amr_collectives.cpp)
 target_link_libraries(amr_parallel PUBLIC dg_transforms HPX::hpx)
-# Use the MPI implementation selected by HPX. Keep TCP and local builds
-# independent of MPI and avoid assuming any transitive MPI link flags.
-if(HPX_WITH_NETWORKING AND HPX_WITH_PARCELPORT_MPI AND TARGET Mpi::mpi)
-  target_link_libraries(amr_parallel PRIVATE Mpi::mpi)
-  target_compile_definitions(amr_parallel PRIVATE ASTROTIGER_HPX_MPI)
-endif()
 target_compile_options(amr_parallel PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 
@@ -233,9 +227,11 @@ option(ASTROTIGER_HELMHOLTZ "Enable the tabulated Helmholtz EOS for Newtonian hy
 add_executable(hpx_patches benchmark/hpx_patches.cpp)
 target_link_libraries(hpx_patches PRIVATE amr_hydro)
 if(BUILD_TESTING)
+  add_test(NAME AmrDistributed.HpxOnly
+    COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_hpx_only.cmake)
   add_executable(compare_patch_fields benchmark/compare_patch_fields.cpp)
   target_link_libraries(compare_patch_fields PRIVATE HDF5::HDF5)
-  set(ASTROTIGER_AMR_LAUNCHER "" CACHE STRING "Optional two-locality HPX/MPI launcher, e.g. mpiexec -n 2")
+  set(ASTROTIGER_AMR_LAUNCHER "" CACHE STRING "Optional two-locality HPX launcher, e.g. mpiexec -n 2")
   if(ASTROTIGER_AMR_LAUNCHER)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(amr_check_options)

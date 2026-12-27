@@ -13,6 +13,7 @@
 
 #include "amr_collectives.hpp"
 #include "amr_exchange.hpp"
+#include "amr_profile.hpp"
 
 namespace amr::distributed {
 
@@ -72,6 +73,7 @@ public:
         bool keepCoordinates = false)
       : rank_(rank()), owner_(std::move(owners)), ghosts_(layout.size()),
         exports_(sites()), imports_(sites()) {
+        profile::ownership(layout, owner_, rank_);
         // Each rank derives the same peer ordering from the exchange plan.
         // Deduplicate repeated edges and corner donors before assigning
         // compact slots. Cell coordinates never travel with stage messages.
@@ -175,9 +177,7 @@ public:
             }
             return count;
         };
-        std::vector<size_t> lengths(imports_.size());
         for (size_t peer = 0; peer < data.size(); ++peer) {
-            lengths[peer] = length(imports_[peer]);
             auto &out = data[peer];
             out.reserve(length(exports_[peer]));
             for (auto const &[c, mixed] : exports_[peer]) {
@@ -189,7 +189,7 @@ public:
             packets += !out.empty();
             bytes += out.size() * sizeof(double);
         }
-        auto const incoming = exchangeHalos(std::move(data), lengths);
+        auto const incoming = exchange(std::move(data));
         for (size_t peer = 0; peer < incoming.size(); ++peer) {
             size_t pos = 0;
             for (auto const &[c, mixed] : imports_[peer]) {
