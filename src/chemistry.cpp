@@ -368,10 +368,11 @@ Abundances Composition::mixture(std::span<double const> species, std::size_t cel
         double const x = species[s * cells + cell] / scale;
         mass += x;
         auto const& w = weights_[s];
-        result.particles += x * w.particles;
+        result.particles = std::fma(x, w.particles, result.particles);
+        // Preserve exact cancellation of opposite charges.
         result.charge += x * w.charge;
-        result.nuclei += x * w.nuclei;
-        result.protons += x * w.protons;
+        result.nuclei = std::fma(x, w.nuclei, result.nuclei);
+        result.protons = std::fma(x, w.protons, result.protons);
     }
     return {result.particles / mass, result.charge / mass,
         result.nuclei / mass, result.protons / mass};
