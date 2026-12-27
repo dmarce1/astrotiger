@@ -54,6 +54,27 @@ TEST(DustTransport, EqualIncidentMomentumFluxesCenterTheCollision) {
     EXPECT_DOUBLE_EQ(mesh[right].momentum[0], -5);
 }
 
+TEST(DustTransport, ResolveCollisionsBeyondExtendedPrecision) {
+    using dust::transport_detail::transfer;
+    auto const flux = [](State const& l, State const& r) {
+        return transfer(l, r, 0, .25, 1).rho;
+    };
+    // Both incident fluxes equal scale * a^2. Rounding a^2 alone loses
+    // the last bit before the density factor enters the comparison.
+    double const a = 1 + 0x1p-32, p = 1 + 0x1p-8;
+    for (double const scale : {0x1p-850, 1., 0x1p850}) {
+        State const l{scale * p * p, {scale * a * p, 0, 0}};
+        State const r{scale, {-scale * a, 0, 0}};
+        EXPECT_EQ(flux(l, r), .5 * (flux(l, {}) + flux({}, r)));
+        EXPECT_EQ(flux(r, l), 0.);
+    }
+    // A nonzero difference of 2^-104 in the cross products is not a tie.
+    State const l{1 + 0x1p-51, {1 + 0x1p-52, 0, 0}};
+    State const r{1, {-1, 0, 0}};
+    EXPECT_EQ(flux(l, r), flux(l, {}));
+    EXPECT_EQ(flux({1, {1, 0, 0}}, {l.rho, {-l.momentum[0], 0, 0}}), -flux(l, {}));
+}
+
 TEST(DustTransport, UniformTransportCancelsBeforeUpdatingLargeFields) {
     Mesh mesh(2);
     for (double const velocity : {-1., 1.}) {
