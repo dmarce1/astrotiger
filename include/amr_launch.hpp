@@ -39,6 +39,9 @@ struct Result {
     std::size_t poissonBytes = 0, poissonPackets = 0;
     double initialPotential = 0, finalPotential = 0, residual = 0;
     int poissonWidth = 0;
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+    double nuclearHeat = 0;    // Time-integrated heat on owned leaves.
+#endif
 };
 
 // End an ownership interval at the first event that needs a complete mesh.
