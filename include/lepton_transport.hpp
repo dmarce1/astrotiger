@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "compton_gas.hpp"
+#include "lepton_faces.hpp"
 #include "m4_closure.hpp"
 #include "multigroup.hpp"
 
@@ -196,10 +197,13 @@ inline void stream(std::span<State const> initial, std::span<State> next, std::s
             auto const x = i / stride % width;
             auto const lo = x ? i - stride : i + (width - 1) * stride;
             auto const hi = x + 1 < width ? i + stride : i - (width - 1) * stride;
-            auto const left = upwind(initial[lo], d, 1.);
-            auto const right = upwind(initial[hi], d, -1.);
+            auto left = initial[lo], right = initial[hi];
+            double const leftWeight = prepareFace(left.data(), courant);
+            double const rightWeight = prepareFace(right.data(), courant);
+            left = upwind(left, d, 1.);
+            right = upwind(right, d, -1.);
             for (int j = 0; j < 4; ++j) {
-                u[j] += .5 * courant * (left[j] + right[j]);
+                u[j] += weightedPair(leftWeight, rightWeight, left[j], right[j]);
             }
             stride *= width;
         }
