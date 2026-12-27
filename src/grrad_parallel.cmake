@@ -7,11 +7,15 @@ target_link_libraries(octoII PRIVATE grrad_execution)
 if(OCTOII_CUDA)
   add_library(grrad_kernels STATIC src/grrad_stencil.cu src/grrad_cg.cu src/grrad_cuda_moments.cu
     src/grrad_cuda_exchange.cu src/grrad_cuda_packets.cu
-    src/grrad_cuda_compton.cu src/grrad_cuda_pairs.cu)
+    src/grrad_cuda_compton.cu src/grrad_cuda_pairs.cu src/grrad_cuda_cooling.cu
+    src/grrad_cuda_ps.cu src/grrad_cuda_three.cu src/grrad_cuda_stream.cu)
   target_include_directories(grrad_kernels PRIVATE ${PROJECT_SOURCE_DIR}/include)
   set_target_properties(grrad_kernels PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
   target_sources(grrad_execution PRIVATE src/grrad_cuda_moments.cpp
-    src/grrad_cuda_exchange.cpp src/grrad_cuda_packets.cpp)
+    src/grrad_cuda_exchange.cpp src/grrad_cuda_packets.cpp src/grrad_cuda_ps.cpp
+    src/grrad_cuda_stream.cpp)
+  set_source_files_properties(src/grrad_cuda_stream.cpp PROPERTIES COMPILE_DEFINITIONS
+    "OCTOII_M2_LATITUDES=${OCTOII_M2_LATITUDES};OCTOII_M3_LATITUDES=${OCTOII_M3_LATITUDES};OCTOII_M4_LATITUDES=${OCTOII_M4_LATITUDES}")
   target_compile_definitions(grrad_execution PUBLIC GRRAD_CUDA)
   target_link_libraries(grrad_execution PRIVATE grrad_kernels)
 endif()
@@ -47,7 +51,9 @@ if(BUILD_TESTING)
     set_target_properties(grrad_deposition_device PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
     add_executable(grrad_cuda_tests tests/test_grrad_cuda_moments.cpp tests/test_grrad_deposition.cpp
       tests/test_grrad_cuda_exchange.cpp tests/test_grrad_cuda_packets.cpp
-      tests/test_grrad_cuda_pairs.cpp tests/test_grrad_cuda_implicit.cpp)
+      tests/test_grrad_cuda_pairs.cpp tests/test_grrad_cuda_implicit.cpp
+      tests/test_grrad_cuda_ps.cpp tests/test_grrad_cuda_three.cpp
+      tests/test_grrad_cuda_cooling.cpp tests/test_grrad_cuda_leptons.cpp)
     target_link_libraries(grrad_cuda_tests PRIVATE grrad_collision_checks grrad_deposition_device GTest::gtest_main)
     gtest_discover_tests(grrad_cuda_tests PROPERTIES RESOURCE_LOCK gpu)
   endif()

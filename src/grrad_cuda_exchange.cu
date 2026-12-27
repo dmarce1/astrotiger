@@ -488,7 +488,7 @@ void solve(Magnetized const *input, Result *result, std::size_t count, Physics p
 }
 
 int transform(Site const *sites, Local *local, double *bands, double *pairs,
-    Layout layout, double dt, Model const &model, Callback reaction, void *context) {
+    Layout layout, double dt, Model const &model) {
     auto const n = layout.count;
     Device<Site> metric(n);
     Device<Local> material(n);
@@ -497,33 +497,9 @@ int transform(Site const *sites, Local *local, double *bands, double *pairs,
     photons.upload(bands);
     toLaboratory<<<blocks(n), threads>>>(metric.ptr, material.ptr, photons.ptr, layout);
     check(cudaGetLastError(), "Launch GR CUDA transformation to local frame");
-    Device<double> chemistry(!reaction || layout.rate ? n * layout.abundances : 0);
-    int iterations = 0;
-    if (!reaction) {
-        chemistry.upload(pairs);
-        iterations = react(model, material.ptr, photons.ptr, chemistry.ptr, int(n), dt);
-    } else {
-        material.download(local);
-        photons.download(bands);
-
-        for (std::size_t i = 0; i < n; ++i) {
-            auto &q = local[i];
-            if (!(q.lapse > 0)) {
-                throw std::domain_error("Invalid GR CUDA spectral geometry in cell " + std::to_string(i));
-            }
-            auto *bins = layout.abundances ? pairs + i * layout.abundances : nullptr;
-            int const steps = reaction(context, bands + i * layout.width, q.gas, bins,
-                layout.abundances, q.density, q.lapse * dt);
-            if (steps > iterations) {
-                iterations = steps;
-            }
-        }
-        chemistry.upload(pairs);
-        if (!layout.rate) {
-            material.upload(local);
-        }
-        photons.upload(bands);
-    }
+    Device<double> chemistry(n * layout.abundances);
+    chemistry.upload(pairs);
+    int const iterations = react(model, material.ptr, photons.ptr, chemistry.ptr, int(n), dt);
     if (!layout.rate && dt == 0) {
         return 0;
     }
