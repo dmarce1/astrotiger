@@ -2,12 +2,14 @@
 // are in units of the current box width. All levels share the same kernels.
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <memory>
 #include <numbers>
 #include <numeric>
 #include <span>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -60,9 +62,9 @@ namespace {
     // Like CosmicTiger's Cartesian kernels, keep at most one derivative on
     // the last axis, except for the full Hessian. The periodic Green function
     // has a constant Laplacian. Only its third and higher ranks are harmonic.
-    template <int D>
+    template <int D, int P>
     struct Cartesian {
-        static constexpr int degree = 12;
+        static constexpr int degree = P;
 
         static constexpr int count(int p) {
             return (D == 3 ? (p + 1) * (p + 1) : 2 * p + 1) + (p >= 2);
@@ -104,12 +106,28 @@ namespace {
             return result;
         }();
 
+        // Store only admissible pairs. Both local and source shifts use
+        // this table. In the generated M2L rows every index is constant.
+        static constexpr auto starts = [] {
+            std::array<int, size + 1> row{};
+            for (int i = 0; i < size; ++i)
+                row[i + 1] = row[i] + count(degree - rank(indices[slots[i]]));
+            return row;
+        }();
+
         static constexpr auto sums = [] {
             static_assert(full <= 65536);
-            std::array<std::array<unsigned short, size>, size> table{};
-            for (int i = 0; i < size; ++i)
-                for (int j = 0; j < count(degree - rank(indices[slots[i]])); ++j)
-                    table[i][j] = index(indices[slots[i]] + indices[slots[j]]);
+            std::array<unsigned short, starts[size]> table{};
+            // Use raw array views to keep degree 14 within Clang's constexpr step limit.
+            auto const* powers = indices.data();
+            auto const* slot = slots.data();
+            for (int i = 0; i < size; ++i) {
+                int const terms = starts[i + 1] - starts[i];
+                auto* row = table.data() + starts[i];
+                auto const a = powers[slot[i]];
+                for (int j = 0; j < terms; ++j)
+                    row[j] = index(a + powers[slot[j]]);
+            }
             return table;
         }();
 
@@ -176,7 +194,7 @@ namespace {
             std::array<double, lanes> row;
             std::copy_n(l.data() + first, lanes, row.begin());
             for (int j = 0; j < terms; ++j) {
-                auto const* kernel = g.data() + sums[first][j];
+                auto const* kernel = g.data() + sums[starts[first] + j];
                 for (int k = 0; k < lanes; ++k)
                     row[k] += kernel[k] * m[j];
             }
@@ -190,7 +208,7 @@ namespace {
                 int const n = rank(indices[slots[i]]);
                 double const v = child[i] / (1 << n);
                 for (int j = 0; j < count(degree - n); ++j)
-                    parent[sums[i][j]] += v * shift[j];
+                    parent[sums[starts[i] + j]] += v * shift[j];
             }
         }
 
@@ -206,14 +224,12 @@ namespace {
         }
     };
 
-    // Boxes closer than three widths are opened together. At the leaves their
-    // cells interact directly. The same criterion defines the explicit lattice
-    // images subtracted from the periodic root operator.
-    constexpr int near2 = 9;
+    // Use the same separation threshold in the tree and in the subtraction
+    // of explicitly represented lattice images from the root Ewald operator.
 
-    template <int D>
+    template <int D, int P>
     struct Kernel {
-        using Basis = Cartesian<D>;
+        using Basis = Cartesian<D, P>;
         using Green = typename Basis::Green;
         static constexpr int p = Basis::degree;
         using Radial = std::array<long double, p + 1>;
@@ -262,7 +278,7 @@ namespace {
         // potential in 3D. For the planar Laplacian the real kernel is
         // Ei(-alpha^2 r^2), with the same reciprocal kernel in both dimensions.
         // The origin is analytic after removing -1/r or 2 log r.
-        Kernel() {
+        explicit Kernel(int near2) {
             constexpr long double pi = std::numbers::pi_v<long double>;
             constexpr long double a2 = 4;
             long double const prefactor = D == 3 ? 4 / std::sqrt(pi) : 2;
@@ -331,9 +347,9 @@ namespace {
         }
     };
 
-    template <int D>
+    template <int D, int P>
     struct Tables {
-        using Basis = Cartesian<D>;
+        using Basis = Cartesian<D, P>;
         using Tensor = typename Basis::Tensor;
         using Green = typename Basis::Green;
         static constexpr int children = 1 << D;
@@ -343,7 +359,14 @@ namespace {
         };
 
         using Groups = std::array<std::vector<Translation>, children>;
-        Kernel<D> kernel;
+        struct Reflections {
+            Index distance;
+            unsigned masks;
+        };
+
+        Kernel<D, P> kernel;
+        int const radius;
+        std::vector<Reflections> reflections;
         std::array<Tensor, children> shift, signs;
         std::vector<Index> near;
         Groups far;
@@ -364,8 +387,10 @@ namespace {
             return sum & 1 ? -1 : 1;
         }
 
-        Tables() {
-            cube<D>(-2, 3, [&](Index delta) {
+        explicit Tables(int near2)
+          : kernel(near2)
+          , radius(int(std::sqrt(near2 - 1))) {
+            cube<D>(-radius, radius + 1, [&](Index delta) {
                 if (norm2(delta) < near2)
                     near.push_back(delta);
             });
@@ -379,8 +404,8 @@ namespace {
             // Store the list for the low child only. Mirror it for the other
             // targets. Group by reflection so each |r| component tuple needs
             // just one kernel, and reflect each group of output moments once.
-            std::array<int, volume<D>(6)> keys{};
-            green.reserve(volume<D>(6));
+            int const width = 2 * radius + 2;
+            std::vector<int> keys(volume<D>(width));
             for (Index parent : near)
                 cube<D>(0, 2, [&](Index source) {
                     Index const r = parent + parent - source;
@@ -390,13 +415,17 @@ namespace {
                     for (int d = 0; d < D; ++d)
                         mask = 2 * mask + (r[d] < 0);
                     Index const positive = reflect(r, mask);
-                    int& key = keys[offset<D>(positive, 6)];
+                    int& key = keys[offset<D>(positive, width)];
                     if (!key) {
-                        green.push_back(Kernel<D>::freeGreen(positive));
-                        key = int(green.size());
+                        reflections.push_back({positive, 0});
+                        key = int(reflections.size());
                     }
+                    reflections[key - 1].masks |= 1u << mask;
                     far[mask].push_back({r, key - 1});
                 });
+            green.reserve(reflections.size());
+            for (auto const& entry : reflections)
+                green.push_back(Kernel<D, P>::freeGreen(entry.distance));
         }
 
         // Multiple lattice images of the same physical box occur at the
@@ -424,29 +453,22 @@ namespace {
                 }
             }
         };
-
-        Folded const& folded(int width) const {
-            if (width == 2) {
-                static Folded const first(*this, 2);
-                return first;
-            }
-            static Folded const second(*this, 4);
-            return second;
-        }
     };
 
-    template <int D>
+    template <int D, int P>
     class Tree final : public Fmm {
-        using Basis = Cartesian<D>;
+        using Basis = Cartesian<D, P>;
         using Tensor = typename Basis::Tensor;
         using Green = typename Basis::Green;
-        static constexpr int block = D == 3 ? 4 : 8;
+        using Geometry = Tables<D, P>;
+        using Folded = typename Geometry::Folded;
         static constexpr int children = 1 << D;
 
         struct Level {
             int width;    // Boxes per axis.
             std::vector<Tensor> moments;
             std::vector<unsigned char> active;
+            bool dense = false;
             double logarithm;
 
             explicit Level(int width)
@@ -456,14 +478,16 @@ namespace {
               , logarithm(D == 2 ? -2 * std::log(width) : 0) {}
         };
 
-        static Tables<D> const& tables() {
-            static Tables<D> const data;
+        static Tables<D, P> const& tables() {
+            static Geometry const data(9);
             return data;
         }
 
         int const n, side;
         bool const periodic;
-        Tables<D> const& table;
+        std::unique_ptr<Geometry const> custom;
+        Geometry const& table;
+        std::unique_ptr<Folded> folded2, folded4;
         std::vector<Level> levels;
         std::vector<Tensor> samples;
         struct Neighbor {
@@ -474,14 +498,21 @@ namespace {
         std::vector<Neighbor> neighbors;
         std::vector<double> direct;
 
-        void setupDirect() {
+        void setupDirect(bool smooth) {
             int const width = n / side;
             double const shift = D == 2 ? -2 * std::log(n) : 0;
             auto const weight = [&](Index x) {
                 int const r2 = norm2(x);
                 double const value =
                     r2 ? (D == 3 ? -1 / std::sqrt(r2) : std::log(r2)) : table.kernel.self;
-                return value + shift;
+                // Smooth 3D density samples only. Remove the leading lattice
+                // alias with the negative seven-point Laplacian. The stencil
+                // sums to zero and preserves source-target reciprocity.
+                constexpr double pi = std::numbers::pi;
+                // Cubic lattice sum of |m|^-4 over nonzero integer triples.
+                constexpr double weight2 = 16.532315959 / (12 * pi * pi * pi);
+                double const correction = r2 == 0 ? 6 * weight2 : r2 == 1 ? -weight2 : 0.;
+                return value + shift + (smooth ? correction : 0.);
             };
             if (periodic && width <= 2) {
                 // Multiple near images also coincide when the entire domain
@@ -508,7 +539,7 @@ namespace {
                     });
                 }
             } else {
-                int const center = 3 * side - 1;
+                int const center = (table.radius + 1) * side - 1;
                 pitch = 2 * center + 1;
                 direct.resize(volume<D>(pitch));
                 cube<D>(-center, center + 1, [&](Index x) {
@@ -574,6 +605,10 @@ namespace {
                     parent.moments[b] = Basis::reduce(raw);
                 });
             }
+            if constexpr (D == 3)
+                for (auto& level : levels)
+                    level.dense = std::find(level.active.begin(), level.active.end(), 0) ==
+                        level.active.end();
         }
 
         // The near field is a small, translation-invariant stencil. Process a
@@ -620,24 +655,210 @@ namespace {
             });
         }
 
-        // Depth-first traversal keeps only one local expansion per level.
+#if defined(__AVX512F__) || defined(__AVX2__)
+        // As in CosmicTiger, make each SIMD lane an independent interaction.
+        // Here all lanes can share g: a reflection changes the signs of the
+        // source and target moments but leaves the Green index unchanged.
+#if defined(__AVX512F__)
+        static constexpr int lanes = 8, rowBlock = 8;
+#else
+        static constexpr int lanes = 4, rowBlock = 4;
+#endif
+        using Lane = double __attribute__((vector_size(lanes * sizeof(double))));
+        static constexpr int count = Basis::size;
+        struct Workspace {
+            Lane source[count], part[count], sign[count];
+        };
+        std::unique_ptr<Workspace> work;
+        std::vector<std::array<Tensor, 8>> fields;
+
+        // Interleave target coefficients for each source. Completing
+        // one entire output row first makes the compiler spill long-lived
+        // source vectors and leaves only a single FMA dependency chain.
+        template <int First, int J, std::size_t... K>
+        [[gnu::always_inline]] static inline void column(
+            double const* g, Lane const* m, Lane* l, std::index_sequence<K...>) {
+            auto const v = m[J];
+            ((l[First + K] += v * g[Basis::sums[Basis::starts[First + K] + J]]), ...);
+        }
+
+        template <int First, int J>
+        static consteval int outputs() {
+            int n = 0;
+            while (n < rowBlock && First + n < count &&
+                J < Basis::starts[First + n + 1] - Basis::starts[First + n])
+                ++n;
+            return n;
+        }
+
+        template <int First, std::size_t... J>
+        [[gnu::noinline]] static void rows(double const* __restrict__ g, Lane const* __restrict__ m,
+            Lane* __restrict__ l, std::index_sequence<J...>) {
+            (column<First, J>(g, m, l, std::make_index_sequence<outputs<First, J>()>{}), ...);
+        }
+
+        template <int First = 0>
+        static void packet(Green const& g, Workspace& w) {
+            rows<First>(g.data(), w.source, w.part,
+                std::make_index_sequence<Basis::starts[First + 1] - Basis::starts[First]>{});
+            if constexpr (First + rowBlock < count)
+                packet<First + rowBlock>(g, w);
+        }
+
+        // In a full periodic level each octant owns one lane. No reduction,
+        // padding or scattered destination writes in the translation loop.
+        void denseM2L(
+            Level const& level, Folded const* folded, Index const* target, Tensor* field) const
+            requires(D == 3)
+        {
+            auto const& groups = folded ? folded->far : table.far;
+            auto const& green = folded ? folded->green : table.green;
+            auto& w = *work;
+            for (int base = 0; base < 8; base += lanes) {
+                for (int mask = 0; mask < 8; ++mask) {
+                    if (groups[mask].empty())
+                        continue;
+                    for (int i = 0; i < count; ++i) {
+                        w.part[i] = Lane{};
+                        for (int k = 0; k < lanes; ++k)
+                            w.sign[i][k] = table.signs[mask ^ (base + k)][i];
+                    }
+                    for (auto const& entry : groups[mask]) {
+                        Tensor const* input[lanes];
+                        for (int k = 0; k < lanes; ++k) {
+                            int const c = base + k;
+                            auto const delta = Geometry::reflect(entry.delta, c);
+                            input[k] = &level.moments[sourceBox(level, target[c] - delta)];
+                        }
+                        for (int i = 0; i < count; ++i) {
+                            Lane gathered;
+                            for (int k = 0; k < lanes; ++k)
+                                gathered[k] = (*input[k])[i];
+                            w.source[i] = gathered * w.sign[i];
+                        }
+                        packet(green[entry.kernel], w);
+                    }
+                    for (int i = 0; i < count; ++i) {
+                        auto const value = w.part[i] * w.sign[i];
+                        for (int k = 0; k < lanes; ++k)
+                            field[base + k][i] += value[k];
+                    }
+                }
+            }
+        }
+
+        struct Pair {
+            Tensor const* input;
+            Tensor const* sign;
+            Tensor* output;
+        };
+
+        void flush(Green const& green, Pair const* pairs, int live) const
+            requires(D == 3)
+        {
+            // A short tail costs less in the original single-pair loop.
+            if (live < lanes / 4 + 1) {
+                for (int k = 0; k < live; ++k) {
+                    auto const& [input, sign, output] = pairs[k];
+                    Tensor source, part{};
+                    for (int i = 0; i < count; ++i)
+                        source[i] = (*sign)[i] * (*input)[i];
+                    Basis::contract(green, source, part);
+                    for (int i = 0; i < count; ++i)
+                        (*output)[i] += (*sign)[i] * part[i];
+                }
+                return;
+            }
+            auto& w = *work;
+            for (int i = 0; i < count; ++i) {
+                w.source[i] = Lane{};
+                w.part[i] = Lane{};
+            }
+            for (int k = 0; k < live; ++k)
+                for (int i = 0; i < count; ++i)
+                    w.source[i][k] = (*pairs[k].input)[i] * (*pairs[k].sign)[i];
+            packet(green, w);
+            // Several lanes may contribute to the same target.
+            for (int k = 0; k < live; ++k)
+                for (int i = 0; i < count; ++i)
+                    (*pairs[k].output)[i] += w.part[i][k] * (*pairs[k].sign)[i];
+        }
+
+        // Compact active pairs from all reflections sharing one Green tensor.
+        // A signed box with vanishing monopole can still have higher moments.
+        void sparseM2L(Level const& level, Index const* target, unsigned valid, Tensor* field) const
+            requires(D == 3)
+        {
+            for (std::size_t k = 0; k < table.reflections.size(); ++k) {
+                auto const& [distance, masks] = table.reflections[k];
+                Pair pairs[lanes];
+                int live = 0;
+                for (unsigned m = masks; m; m &= m - 1) {
+                    for (unsigned bits = valid; bits; bits &= bits - 1) {
+                        int const c = std::countr_zero(bits);
+                        int const mask = std::countr_zero(m) ^ c;
+                        auto const delta = Geometry::reflect(distance, mask);
+                        auto const s = sourceBox(level, target[c] - delta);
+                        if (s == level.active.size() || !level.active[s])
+                            continue;
+                        pairs[live++] = {&level.moments[s], &table.signs[mask], field + c};
+                        if (live == lanes) {
+                            flush(table.green[k], pairs, live);
+                            live = 0;
+                        }
+                    }
+                }
+                if (live)
+                    flush(table.green[k], pairs, live);
+            }
+        }
+#endif
+
+        // Depth-first traversal bounds local storage by the tree depth.
         // Empty boxes outside the isolated domain supply the gradient ghosts.
-        void downward(Mesh& mesh, std::span<double const> rho, int depth, Index box,
-            Tensor const& local) const {
+        void downward(
+            Mesh& mesh, std::span<double const> rho, int depth, Index box, Tensor const& local) {
             if (depth + 1 == int(levels.size())) {
-                if (side == block)
-                    evaluate<block>(mesh, rho, box, local);
-                else if constexpr (D == 2) {
-                    if (side == 4)
-                        evaluate<4>(mesh, rho, box, local);
-                    else
-                        evaluate<2>(mesh, rho, box, local);
-                } else
+                if (side == 8)
+                    evaluate<8>(mesh, rho, box, local);
+                else if (side == 4)
+                    evaluate<4>(mesh, rho, box, local);
+                else
                     evaluate<2>(mesh, rho, box, local);
                 return;
             }
             Green const parent = Basis::expand(local);
             auto const& level = levels[depth + 1];
+            auto const* folded = level.width == 2 ? folded2.get() :
+                level.width == 4                  ? folded4.get() :
+                                                    nullptr;
+#if defined(__AVX512F__) || defined(__AVX2__)
+            if constexpr (D == 3) {
+                if (level.dense || !folded) {
+                    auto* field = fields[depth].data();
+                    Index target[8];
+                    unsigned valid = 0;
+                    cube<3>(0, 2, [&](Index child) {
+                        auto const c = offset<3>(child, 2);
+                        target[c] = box + box + child;
+                        for (int d = 0; d < 3; ++d)
+                            if (target[c][d] < -1 || target[c][d] > level.width)
+                                return;
+                        valid |= 1u << c;
+                        field[c] = Basis::shiftLocal(parent, table.shift[c]);
+                    });
+                    if (periodic && level.dense)
+                        denseM2L(level, folded, target, field);
+                    else
+                        sparseM2L(level, target, valid, field);
+                    for (unsigned bits = valid; bits; bits &= bits - 1) {
+                        int const c = std::countr_zero(bits);
+                        downward(mesh, rho, depth + 1, target[c], field[c]);
+                    }
+                    return;
+                }
+            }
+#endif
             cube<D>(0, 2, [&](Index child) {
                 Index const target = box + box + child;
                 for (int d = 0; d < D; ++d)
@@ -645,8 +866,6 @@ namespace {
                         return;
                 auto const c = offset<D>(child, 2);
                 auto field = Basis::shiftLocal(parent, table.shift[c]);
-                auto const* folded =
-                    periodic && level.width <= 4 ? &table.folded(level.width) : nullptr;
                 auto const& groups = folded ? folded->far : table.far;
                 auto const& green = folded ? folded->green : table.green;
                 for (int mask = 0; mask < children; ++mask) {
@@ -655,7 +874,7 @@ namespace {
                     auto const& sign = table.signs[mask ^ c];
                     Tensor part{};
                     for (auto const& entry : groups[mask]) {
-                        auto const delta = Tables<D>::reflect(entry.delta, c);
+                        auto const delta = Tables<D, P>::reflect(entry.delta, c);
                         auto const s = sourceBox(level, target - delta);
                         if (s == level.active.size() || !level.active[s])
                             continue;
@@ -675,17 +894,28 @@ namespace {
         }
 
     public:
-        Tree(int width, bool wrap)
+        Tree(int width, bool wrap, FmmOptions tune)
           : n(width)
-          , side(std::min(width, block))
+          , side(std::min(width, tune.leaf ? tune.leaf : (D == 3 ? 4 : 8)))
           , periodic(wrap)
-          , table(tables())
+          , custom(tune.separation2 == 9 ? nullptr : std::make_unique<Geometry>(tune.separation2))
+          , table(custom ? *custom : tables())
           , samples(volume<D>(side)) {
+            if (periodic && n / side >= 2)
+                folded2 = std::make_unique<Folded>(table, 2);
+            if (periodic && n / side >= 4)
+                folded4 = std::make_unique<Folded>(table, 4);
             for (int w = 1; w <= n / side; w *= 2)
                 levels.emplace_back(w);
+#if defined(__AVX512F__) || defined(__AVX2__)
+            if (D == 3 && levels.size() > 1) {
+                work = std::make_unique<Workspace>();
+                fields.resize(levels.size() - 1);
+            }
+#endif
             cube<D>(0, side,
                 [&](Index cell) { samples[offset<D>(cell, side)] = Basis::powers(cell, side); });
-            setupDirect();
+            setupDirect(tune.smooth);
         }
 
         void solve(Mesh& mesh, std::span<double const> rho) override {
@@ -714,10 +944,23 @@ namespace {
 
 }    // namespace
 
-std::unique_ptr<Fmm> makeFmm(int n, int dimensions, bool periodic) {
+std::unique_ptr<Fmm> makeFmm(int n, int dimensions, bool periodic, FmmOptions tune) {
     if (dimensions == 2)
-        return std::make_unique<Tree<2>>(n, periodic);
-    return std::make_unique<Tree<3>>(n, periodic);
+        return std::make_unique<Tree<2, 12>>(n, periodic, tune);
+    switch (tune.degree) {
+    case 6:
+        return std::make_unique<Tree<3, 6>>(n, periodic, tune);
+    case 8:
+        return std::make_unique<Tree<3, 8>>(n, periodic, tune);
+    case 10:
+        return std::make_unique<Tree<3, 10>>(n, periodic, tune);
+    case 12:
+        return std::make_unique<Tree<3, 12>>(n, periodic, tune);
+    case 14:
+        return std::make_unique<Tree<3, 14>>(n, periodic, tune);
+    default:
+        throw std::invalid_argument("Unsupported FMM degree");
+    }
 }
 
 }    // namespace gravity::detail

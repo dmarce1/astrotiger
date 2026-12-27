@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <exception>
 #include <iterator>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -14,6 +16,9 @@
 #include "amr_collectives.hpp"
 #include "amr_launch.hpp"
 #include "amr_poisson.hpp"
+#ifdef ASTROTIGER_CUDA
+#include "cuda_slab_gas.hpp"
+#endif
 
 namespace amr::distributed {
 
@@ -38,6 +43,9 @@ class SlabGas {
     int width_, begin_, end_;
     size_t me_, count_, cells_ = 0, hops_ = 0;
     std::vector<size_t> densities_, replies_;
+#ifdef ASTROTIGER_CUDA
+    std::unique_ptr<astro_cuda::SlabGas> device_;
+#endif
 
     void planes(View view, auto const &visit) const {
         size_t base = 0;
@@ -104,6 +112,73 @@ class SlabGas {
         }
     }
 
+    void reserveReplies(Buffers &out, size_t stride) const {
+        for (size_t site = 0; site < count_; ++site) {
+            out[site].reserve(out[site].size() + stride * replies_[site]);
+        }
+    }
+
+    void forward(Buffers &&next, Result &traffic, std::vector<double> &carry) const {
+        if (me_ + 1 < count_) {
+            auto const n = next[me_ + 1].size();
+            traffic.gravityBytes += n * sizeof(double);
+            traffic.gravityPackets += n != 0;
+        }
+        auto received = exchange(std::move(next));
+        if (me_) {
+            carry = std::move(received[me_ - 1]);
+        } else {
+            carry.clear();
+        }
+    }
+
+#ifdef ASTROTIGER_CUDA
+    void sampleDevice(Buffers &out, bool step, Result &traffic, Write buffer,
+        double const *work) const {
+        size_t const stride = step ? 5 : 4;
+        std::vector<double> carry;
+        std::exception_ptr failure;
+        for (size_t depth = 0; depth <= hops_; ++depth) {
+            Buffers next(depth < hops_ ? count_ : 0);
+            if (!failure) {
+                try {
+                    if (!depth) reserveReplies(out, stride);
+                    size_t const n = device_ ? stride * device_->size(depth) : 0;
+                    if (!depth) carry.resize(n);
+                    if (carry.size() != n)
+                        throw std::runtime_error("Incorrect CUDA gravity plane continuation");
+                    if (n) {
+                        if (step && !work)
+                            throw std::logic_error("Missing CUDA slab field work");
+                        device_->sample(depth, 0.5 / field_.spacing(), field_.deviceSlab(),
+                            step ? work : nullptr, carry.data());
+                    }
+                    Read values(carry);
+                    planes(View::slab, [&](Plane const &q) {
+                        if (q.first + depth != me_) return;
+                        auto const row = take(values, stride * q.cells);
+                        if (q.last == me_ && q.owner == me_) {
+                            for (size_t cell = 0; cell < q.cells; ++cell)
+                                store(buffer, q.base + q.offset + cell,
+                                    row.data() + stride * cell, step);
+                        } else {
+                            auto &dest = q.last == me_ ? out[q.owner] : next[me_ + 1];
+                            dest.insert(dest.end(), row.begin(), row.end());
+                        }
+                    });
+                } catch (...) {
+                    // Finish the same HPX forwarding rounds on all owners.
+                    // The caller votes on failures before exchanging replies.
+                    failure = std::current_exception();
+                    if (depth < hops_ && me_ + 1 < count_) next[me_ + 1].clear();
+                }
+            }
+            if (depth < hops_) forward(std::move(next), traffic, carry);
+        }
+        if (failure) std::rethrow_exception(failure);
+    }
+#endif
+
 public:
     SlabGas(Mesh const &mesh, PeriodicPoisson const &field, int width)
       : mesh_(mesh), field_(field), width_(width), begin_(field.firstPlane()),
@@ -124,6 +199,19 @@ public:
                 replies_[q.owner] += q.cells;
             }
         });
+#ifdef ASTROTIGER_CUDA
+        if (field_.device() && begin_ != end_) {
+            std::vector<astro_cuda::GasPlane> rows;
+            size_t offset = 0;
+            planes(View::slab, [&](Plane const &q) {
+                auto const &box = mesh_.region(q.patch).box;
+                rows.push_back({offset, q.n, q.x, box.lowerBound(1), box.lowerBound(2),
+                    int(box.span(1)), int(box.span(2)), int(me_ - q.first)});
+                offset += q.cells;
+            });
+            device_ = std::make_unique<astro_cuda::SlabGas>(width_, begin_, end_ - begin_, rows);
+        }
+#endif
     }
 
     void pack(Buffers &out) const {
@@ -141,12 +229,26 @@ public:
     }
 
     void deposit(std::vector<Read> &in, Write rho) const {
-        std::fill(rho.begin(), rho.end(), 0.);
+#ifdef ASTROTIGER_CUDA
+        std::vector<double> packed;
+        if (device_) {
+            packed.reserve(device_->size());
+        } else
+#endif
+        {
+            std::fill(rho.begin(), rho.end(), 0.);
+        }
         // Interleave local and remote contributions in layout order.
         planes(View::slab, [&](Plane const &q) {
             auto const means = q.owner == me_ ?
                 Read(std::begin(mesh_.state(q.patch).getDensity()[0]) + q.offset, q.cells) :
                 take(in[q.owner], q.cells);
+#ifdef ASTROTIGER_CUDA
+            if (device_) {
+                packed.insert(packed.end(), means.begin(), means.end());
+                return;
+            }
+#endif
             auto const &box = mesh_.region(q.patch).box;
             double const invVolume = 1. / (double(q.n) * q.n * q.n);
             size_t cell = 0;
@@ -159,13 +261,21 @@ public:
                 }
             }
         });
+#ifdef ASTROTIGER_CUDA
+        if (device_) device_->deposit(packed.data(), rho.data());
+#endif
     }
 
-    void sample(Buffers &out, Read work, bool step, Result &traffic, Write buffer) const {
-        size_t const stride = step ? 5 : 4;
-        for (size_t site = 0; site < count_; ++site) {
-            out[site].reserve(out[site].size() + stride * replies_[site]);
+    void sample(Buffers &out, Read work, bool step, Result &traffic, Write buffer,
+        [[maybe_unused]] double const *deviceWork = nullptr) const {
+#ifdef ASTROTIGER_CUDA
+        if (field_.device()) {
+            sampleDevice(out, step, traffic, buffer, deviceWork);
+            return;
         }
+#endif
+        size_t const stride = step ? 5 : 4;
+        reserveReplies(out, stride);
         // Continue the serial sum on the next slab at a split. Independent
         // splits start together, with one message to the right per round.
         double const invVolume = 1. / (double(width_) * width_ * width_);
@@ -211,15 +321,7 @@ public:
                 throw std::runtime_error("Unexpected AMR gravity plane continuation");
             }
             if (depth < hops_) {
-                if (me_ + 1 < count_) {
-                    auto const n = next[me_ + 1].size();
-                    traffic.gravityBytes += n * sizeof(double);
-                    traffic.gravityPackets += n != 0;
-                }
-                auto received = exchange(std::move(next));
-                if (me_) {
-                    carry = std::move(received[me_ - 1]);
-                }
+                forward(std::move(next), traffic, carry);
             }
         }
     }

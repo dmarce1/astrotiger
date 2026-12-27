@@ -1,0 +1,83 @@
+namespace {
+class ShellMovie {
+public:
+    template <class Gas, class Radiation>
+    void frame(problems::Run const &run, problems::volume::Setup const &p,
+        problems::volume::Box const &box, std::vector<Gas> const &gas,
+        std::vector<Radiation> const &u, long long step, double time, bool final,
+        double ratio, long double initial, long double net) {
+        if (!final && step % run.outputEvery != 0)
+            return;
+        int const n = p.width;
+        if (step == 0) {
+            for (int i = 0; i < box.size(); ++i) {
+                rho0_ = std::max(rho0_, gas[i][3]);
+                e0_ = std::max(e0_, u[i][0]);
+            }
+            if (!(rho0_ > 0 && e0_ > 0))
+                throw std::runtime_error("Missing initial gas or radiation");
+            std::printf("rho0_cgs=%.17g E0_cgs=%.17g R0_cm=%.17g\n",
+                rho0_ / p.densityUnit, e0_ / p.energyUnit, p.length / (8 * p.lengthUnit));
+        }
+        // Cell-center estimate of the mean radius of gas above the density floor.
+        // The box is eight initial radii across. Cell volumes cancel in the ratio.
+        long double mass = 0, moment = 0, total = 0;
+        for (int i = 0; i < box.size(); ++i) {
+            double const weight = std::max(0., gas[i][3] - p.rhoFloor);
+            auto const cell = box.index(i);
+            double r2 = 0;
+            for (int d = 0; d < 3; ++d) {
+                double const x = cell[d] + .5 - .5 * n;
+                r2 += x * x;
+            }
+            mass += weight;
+            moment += weight * std::sqrt(r2);
+            total += gas[i][4] + ratio * u[i][0];
+        }
+        double const radius = (8. / n) * double(moment / mass);
+        double const error = std::abs(total - initial - net) / std::max(initial, total);
+        if (!(radius > 0 && std::isfinite(radius) && error < 1.e-8))
+            throw std::runtime_error("Invalid shell radius or energy budget");
+        std::array<double, 3> const header{time, radius, error};
+        std::ofstream out;
+        out.exceptions(std::ios::badbit | std::ios::failbit);
+        out.open(std::string(run.name) + "." + std::to_string(step) + ".bin", std::ios::binary);
+        out.write(reinterpret_cast<char const *>(header.data()), header.size() * sizeof(double));
+        std::vector<float> row(n);
+        for (bool radiation : {false, true}) {
+            int i = (n / 2) * box.stride[2];
+            for (int j = 0; j < n; ++j) {
+                for (auto &value : row) {
+                    value = static_cast<float>(radiation ? u[i][0] / e0_ : gas[i][3] / rho0_);
+                    if (!(std::isfinite(value) && value >= 0))
+                        throw std::runtime_error("Invalid shell slice value");
+                    ++i;
+                }
+                out.write(reinterpret_cast<char const *>(row.data()), row.size() * sizeof(float));
+            }
+        }
+        out.close();
+    }
+
+private:
+    double rho0_ = 0;
+    double e0_ = 0;
+};
+}    // namespace
+
+// INSERT_CARTESIAN_SOLVER
+
+int main(int argc, char **argv) {
+    if (argc != 4)
+        throw std::invalid_argument("usage: shell N final_time output_every");
+    int const n = std::stoi(argv[1]);
+    double const end = std::stod(argv[2]);
+    int const every = std::stoi(argv[3]);
+    if (n < 4 || n > 128 || n % 2 || !(end > 0 && std::isfinite(end)) || every < 1)
+        throw std::invalid_argument("Use even width 4–128, positive time and positive cadence");
+    globalOptions.radiation.clightRsla = 2.99792458e10 / (860 * 2e5);
+    std::string const restart;
+    problems::Run const run{"dusty_shell_3d_m1", end, n, 1, false, every, restart, 0};
+    problems::volume::materialRun<problems::volume::M1>(run,
+        problems::volume::Setup("dusty_shell", 1, n));
+}

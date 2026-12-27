@@ -17,8 +17,12 @@ namespace {
 }    // namespace
 
 PnCartesian::PnCartesian(int degree) {
-    if (degree < 1) {
-        throw std::invalid_argument("P_N requires a positive angular degree");
+    if (degree < 0) {
+        throw std::invalid_argument("P_N requires a nonnegative angular degree");
+    }
+    if (degree == 0) {
+        fields_ = 1;
+        return;
     }
     std::size_t const n = degree;
     auto& [x, y, z] = links_;
@@ -95,6 +99,11 @@ void PnCartesian::transport(std::span<double const> input, std::span<double> out
             std::isfinite(dt) && std::isfinite(chi) && std::isfinite(clight_rsla) &&
             std::isfinite(clight))) {
         throw std::invalid_argument("Invalid P_N Cartesian transport arguments");
+    }
+    if (fields_ == 1) {
+        // A light-speed Rusanov penalty would spuriously diffuse the monopole.
+        std::ranges::copy(input, output.begin());
+        return;
     }
     double const cdt = clight / clight_rsla * dt;
     double const courant = axes ? cdt / dx : 0;
