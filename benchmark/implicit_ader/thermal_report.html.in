@@ -58,7 +58,7 @@ tr:nth-child(4n+3),tr:nth-child(4n+4){background:#f4f8fa}
 <p>The relaxation wave starts out of equilibrium. The second wave begins at rest with radiation energy equal to the local blackbody energy. Gas and radiation exchange momentum and energy while radiation propagates through a periodic slab. The independent reference uses Fourier collocation, Radau IIA time integration and direct angular quadrature at the same P<sub>N</sub>.</p>
 <p>Errors integrate the reconstructed DG polynomial against the reference. Combined errors use the norm of the initial perturbation, with angular weights 2ℓ+1, unit gas energy weight and momentum weight 3. Individual fields use their initial perturbation norms. Both velocity errors use the first wave’s initial velocity norm.</p>
 <p>At order p, cΔt/Δx = 0.6/(2p−1) on 32 cells for 0.075 light crossings. Equal χcΔt at different orders corresponds to different opacity. Refinement doubles both cells and steps at fixed χ. Markers are equally spaced by case.</p>
-<p id="startup" hidden>Graded ADER resolves the initial transient with shorter predictors inside each cell. Both starts use the same schedule and one face exchange per step. Purple shows the previous study for comparison. Timing includes the additional predictors. The spectral radius refers to repeated steps after startup.</p>
+<p id="startup" hidden>Graded ADER resolves the initial transient with shorter predictors inside each cell. Both starts use the same schedule and one face exchange per step. Purple shows the previous study for comparison. Timing includes the additional predictors. One physical core was reserved on a shared host. Use paired ratios and interpret small differences cautiously. The spectral radius refers to repeated steps after startup.</p>
 <p>Stability uses every DG, angular and gas component at 129 Fourier angles with two perturbation amplitudes. A finite equilibrium scan cannot guarantee nonlinear stability. Peak gain tracks the actual wave at each step on both grids.</p>
 <p>Median of six paired single-core CPU measurements per case. Timings omit pairs with a rejected step or growing mode. “Rejected” means the IMEX material stage failed before completing the first step. Timing covers advancement including predictor setup and excludes grid initialization, grid allocation and diagnostics. The benchmark ADER implementation specializes N at compile time. Production IMEX accepts runtime N.</p>
 </details></section>
@@ -85,6 +85,7 @@ for(const v of z)d.add(new Option(v,v));
 d.value='10';
 if(baseline.length){
  elem('startup').hidden=false;
+ document.querySelector('.eyebrow').textContent='OCTOII   /   RADIATION TRANSPORT   /   MRCHARLIE CPU   /   SHARED HOST';
  document.querySelector('.key b').textContent='●   Graded ADER';
  m.value='rate';
 }

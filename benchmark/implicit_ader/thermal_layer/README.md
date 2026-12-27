@@ -242,7 +242,80 @@ method still measures about 1.12 on the equilibrium wave.
   drift in integrated energy and momentum was below 1.1e-16 and
   4.6e-18 respectively.
 
+## MrCharlie runtime
+
+At fourth order and z=10, ADER took less time than IMEX for P1 and
+P2, while IMEX was faster for P3 and P4. The P4 ADER error was 60
+times smaller for 1.41 times the wall time on the imbalanced wave.
+On the initially equilibrated wave at z=1000 the two errors were
+within 0.3% and IMEX took less time.
+
+**Fourth order, initial imbalance, z=10**
+
+| Degree | ADER final error | IMEX final error | ADER ms | IMEX ms | IMEX / ADER |
+|---|---:|---:|---:|---:|---:|
+| P1 | 5.912e-7 | 3.336e-5 | 7.47 | 14.81 | 2.00 |
+| P2 | 5.525e-7 | 3.341e-5 | 12.99 | 16.03 | 1.23 |
+| P3 | 5.563e-7 | 3.334e-5 | 18.93 | 17.15 | 0.90 |
+| P4 | 5.523e-7 | 3.321e-5 | 26.12 | 18.53 | 0.71 |
+
+**Fourth-order P4, median milliseconds per run of 28 steps**
+
+| z | ADER relaxation | IMEX relaxation | ADER equilibrium | IMEX equilibrium |
+|---:|---:|---:|---:|---:|
+| 0 | 2.88 | 2.23 | 2.85 | 2.19 |
+| 0.01 | 18.14 | 16.64 | 17.67 | 16.24 |
+| 0.1 | 24.99 | 17.17 | 25.95 | 16.97 |
+| 1 | 27.73 | 17.91 | 33.26 | 17.31 |
+| 3 | 28.17 | 18.26 | 34.59 | 21.01 |
+| 10 | 26.12 | 18.53 | 32.52 | 21.99 |
+| 30 | 24.67 | 19.63 | 31.16 | 22.51 |
+| 100 | 23.76 | — | 30.59 | 24.18 |
+| 1000 | 22.33 | — | 28.01 | 22.95 |
+
+**Paired IMEX / ADER time ratio, median over nonzero depths**
+
+| Degree | Relaxation p1 | p2 | p3 | p4 | Equilibrium p1 | p2 | p3 | p4 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| P1 | 1.39 | 1.15 | 1.70 | 1.93 | 1.25 | 1.21 | 1.75 | 1.97 |
+| P2 | 1.02 | 0.93 | 1.22 | 1.21 | 0.92 | 0.99 | 1.32 | 1.20 |
+| P3 | 0.83 | 0.80 | 0.95 | 0.89 | 0.75 | 0.84 | 0.98 | 0.90 |
+| P4 | 0.64 | 0.54 | 0.80 | 0.70 | 0.57 | 0.54 | 0.83 | 0.70 |
+
+Ratios above one favor ADER. Each case uses the median of six paired
+ratios before aggregating by degree. Individual times are separate
+medians. We excluded failed or growing pairs from speed comparisons.
+These are fixed global time steps and a fixed mesh. They do not
+measure cost to achieve a specified accuracy.
+
+One pinned hardware thread on MrCharlie, Intel Xeon Gold 5118,
+CPU 17 with sibling 41 reserved, December 27, 2026,
+08:48:21–08:48:41 CST. **Shared-host measurements.** During the two-second preflight
+the two logical CPUs were 100% and 99% idle and the whole host
+was 38.0% idle. Across preflight and measurements the host was
+35.9% idle and the reserved sibling was 96.7% idle. Other groups
+were active on other cores. Small speed differences require caution.
+The [earlier exclusive benchmark](../thermal/README.md) also used
+different arithmetic. Use the paired runs here for the comparison.
+
+Warm-ups preceded the six paired trials.
+The first method alternated and the depth ordering rotated.
+Timings include advancement, setup and the additional startup
+predictors. They exclude grid initialization and diagnostics.
+ADER specializes angular degree at compile time and IMEX takes it
+at runtime. All 3,264 completed timed trajectories agreed with
+untimed final squared norms within relative tolerance 2e-11.
+The six raw measurements for each method are stored for both
+[initial imbalance](relaxation/timings.csv) and
+[initial equilibrium](equilibrium/timings.csv).
+
 ## Reproduction
+
+After integration with OctoII f023d6e the only change to the solver
+inputs relative to the measured revision was a new, unused scattering
+declaration and comments in `opacities.hpp`. A fresh Sagan rebuild
+produced byte-identical objects, executable and layer scan. The
+four-grid report regenerated exactly.
 
 The 22 source inputs to the CPU sweep correspond to
 `34bf6aea2f7bcce4b3fc080bb4b048791b783a45`, including the analysis
