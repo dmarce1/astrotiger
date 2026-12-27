@@ -1,4 +1,4 @@
-// Restart a completed DG step without storing RK scratch space or mesh coordinates.
+// Restart a completed DG step without storing RK scratch space or full mesh coordinates.
 #pragma once
 
 #include <array>
@@ -49,12 +49,44 @@ inline bool willAdvance(Step step, std::optional<double> finalTime) {
     return true;
 }
 
-// An unwritten dataset with the correct shape and type supplies fill values
-// on read. Every checkpoint field must have actual storage, even when zero.
+// An unallocated chunk reads as fill values even when other chunks are
+// present. Byte counts cannot tell us which chunks exist after compression.
+inline bool fullyAllocated(H5::DataSet const& data, H5::DataSpace const& space) {
+    auto const properties = data.getCreatePlist();
+    if (properties.getLayout() != H5D_CHUNKED) {
+        return data.getStorageSize() != 0;
+    }
+#if H5_VERSION_GE(1, 10, 5)
+    hsize_t chunks = 0;
+    if (H5Dget_num_chunks(data.getId(), space.getId(), &chunks) < 0 || !chunks) {
+        return false;
+    }
+    hsize_t shape[H5S_MAX_RANK], tile[H5S_MAX_RANK];
+    int const rank = space.getSimpleExtentDims(shape);
+    if (properties.getChunk(rank, tile) != rank) {
+        return false;
+    }
+    // Divide out one axis at a time so the expected product cannot overflow.
+    for (int d = 0; d < rank; ++d) {
+        hsize_t const count = 1 + (shape[d] - 1) / tile[d];
+        if (chunks % count) {
+            return false;
+        }
+        chunks /= count;
+    }
+    return chunks == 1;
+#else
+    H5D_space_status_t status;
+    data.getSpaceStatus(status);
+    return status == H5D_SPACE_STATUS_ALLOCATED;
+#endif
+}
+
 inline void requireDataset(H5::DataSet const& data, H5::DataSpace const& space,
     H5::PredType const& type, std::string const& name, std::string const& path) {
-    if (H5Sextent_equal(data.getSpace().getId(), space.getId()) <= 0 ||
-        data.getDataType() != type || data.getStorageSize() == 0) {
+    auto const actual = data.getSpace();
+    if (H5Sextent_equal(actual.getId(), space.getId()) <= 0 ||
+        data.getDataType() != type || !fullyAllocated(data, actual)) {
         throw std::runtime_error("Incompatible dataset " + name + " in " + path);
     }
 }
@@ -115,7 +147,9 @@ template <bool writing, int dimensions, int width, int order, Quadrature rule, D
     typename T>
 Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::string> const& names,
     Step step = {}, std::span<std::conditional_t<writing, T const, T>> ctMagnetic = {},
-    std::span<std::conditional_t<writing, double const, double>> species = {}) {
+    std::span<std::conditional_t<writing, double const, double>> species = {},
+    std::conditional_t<writing, std::array<int, dimensions> const,
+        std::array<int, dimensions>>* origin = nullptr) {
     // Publish a checkpoint only after all datasets have closed successfully.
     output_detail::PendingOutput pending(writing ? filename + ".tmp" : filename);
     auto const& path = pending.path;
@@ -158,6 +192,26 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
         require("quadrature", int(rule));
         require("degree", int(degree));
         require("cell_width", h);
+        // Legacy uniform grids start at cell zero. Store signed cell offsets,
+        // keeping the zero-origin file layout unchanged.
+        constexpr char const* originName = "cell_origin";
+        hsize_t const axes = dimensions;
+        auto const& indexType = dataType<int>();
+        if constexpr (writing) {
+            if (origin && *origin != std::array<int, dimensions>{}) {
+                file.createAttribute(originName, indexType, H5::DataSpace(1, &axes))
+                    .write(indexType, origin->data());
+            }
+        } else if (file.attrExists(originName)) {
+            auto const attr = file.openAttribute(originName);
+            if (!origin || attr.getDataType() != indexType ||
+                H5Sextent_equal(attr.getSpace().getId(), H5::DataSpace(1, &axes).getId()) <= 0) {
+                throw std::runtime_error("Incompatible cell_origin in " + path);
+            }
+            attr.read(indexType, origin->data());
+        } else if (origin) {
+            *origin = {};
+        }
         require("fields", int(fields.size()));
         if constexpr (euler) {
             if (version == 2) {

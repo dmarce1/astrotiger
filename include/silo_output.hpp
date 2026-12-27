@@ -92,7 +92,7 @@ inline void recordFrame(
 template <int dimensions, int width, typename T>
 void writeSilo(std::string const& base, int cycle, double time, T h, auto const& fields,
     std::vector<std::string> const& names, bool restart = false,
-    std::span<double const> species = {}) {
+    std::span<double const> species = {}, std::array<int, dimensions> const& origin = {}) {
     static_assert(dimensions >= 1 && dimensions <= 3);
     static_assert(std::is_same_v<T, float> || std::is_same_v<T, double>);
     using Value = std::iter_value_t<decltype(std::begin(fields[0][0]))>;
@@ -119,12 +119,23 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
         throw std::runtime_error("Cannot initialize Silo output " + filename);
     }
 
-    std::array<T, width + 1> axis;
-    for (int i = 0; i <= width; ++i) {
-        axis[i] = T(i) * h;
-    }
+    std::array<T, width + 1> first;
+    std::array<std::vector<T>, dimensions - 1> shifted;
     std::array<void const*, dimensions> coordinates;
-    coordinates.fill(axis.data());
+    auto const fillAxis = [&](auto& axis, int offset) {
+        for (int i = 0; i <= width; ++i)
+            axis[i] = (T(offset) + T(i)) * h;
+    };
+    fillAxis(first, origin[0]);
+    coordinates.fill(first.data());
+    for (int d = 1; d < dimensions; ++d) {
+        if (origin[d] != origin[0]) {
+            auto& axis = shifted[d - 1];
+            axis.resize(width + 1);
+            fillAxis(axis, origin[d]);
+            coordinates[d] = axis.data();
+        }
+    }
     std::array<int, dimensions> shape;
     shape.fill(width + 1);
     if (DBPutQuadmesh(file.get(), "mesh", nullptr, coordinates.data(), shape.data(), dimensions,
