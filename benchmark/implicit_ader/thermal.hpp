@@ -9,7 +9,6 @@
 #include <cstddef>
 #include <span>
 #include <stdexcept>
-#include <vector>
 
 #include "implicit_ader.hpp"
 #include "pn.hpp"
@@ -177,6 +176,19 @@ struct Relaxation {
     }
 };
 
+// Optional diagnostics. No record or counter per grid cell.
+struct Work {
+    int split = 0;
+    int extra = 0;
+    int peak = 1;
+
+    void add(int count) {
+        ++split;
+        extra += count - 1;
+        peak = std::max(peak, count);
+    }
+};
+
 // g and b are in slots n+1 and n+2. The angular arrays hold U0..Un.
 template <int p, int n>
 class ThermalStep {
@@ -189,78 +201,92 @@ class ThermalStep {
 public:
     using Cell = std::array<Volume, n + 3>;
 
-    ThermalStep(double courant, double depth)
+    // Near equilibrium, the missing nonlinear impulse scales like
+    // residual^2 * width^p. Keep the original graded layer as a bound.
+    ThermalStep(double courant, double depth, double dx = 0)
       : scale_(2 * courant)
       , z_(depth)
+      , span_(p > 1 && dx > 0 ? -std::expm1(-alpha * depth) : 0.)
+      , budget_(span_ > 0 ? span_ / (alpha * 1.25 * dx * std::pow(depth / dx, 1. / p)) : 0.)
       , thermal_(depth, 1 + 4 * light / heat)
       , drag_(depth, 1 + 4 * light / 3)
       , angular_(depth, 1) {}
 
-    // Uniform spacing in exp(-alpha*tau), tau=chi*c*t. The fastest
-    // changing part of the solution is confined to the first few optical
-    // depths. At fixed opacity the first width halves when dx halves.
-    static int pieces(double z, double dx, int index) {
-        if (p == 1 || z == 0 || dx == 0) {
-            return 1;
-        }
-        double const width = 1.25 * dx * std::pow(z / dx, 1. / p);
-        double const span = std::exp(-alpha * (index * z)) * (-std::expm1(-alpha * z));
-        return std::max(1, int(std::ceil(span / (alpha * width))));
+    int limit() const {
+        return std::max(1, int(std::ceil(budget_)));
     }
 
-    void advance(std::span<Cell> cells, double dx = 0, int index = 0) const {
+    int pieces(Cell const& state) const {
+        if (budget_ <= 1) {
+            return 1;
+        }
+        // Check every node. In a moving cell neither E-B nor the lab
+        // frame flux alone measures departure from material equilibrium.
+        double amplitude2 = 0;
+        for (int i = 0; i < p; ++i) {
+            Radiation<1, n> u;
+            for (int l = 0; l <= n; ++l) {
+                u[l][0] = state[l][i];
+            }
+            auto const rate = loss<1, n>(u, state[n + 1][i], state[n + 2][i]);
+            double maximum = 0;
+            for (int l = 0; l <= n; ++l) {
+                double const r = rate[l][0];
+                if (!std::isfinite(r)) {
+                    throw std::domain_error("Nonfinite thermal source in local predictor");
+                }
+                maximum = std::max(maximum, (2 * l + 1) * r * r);
+            }
+            double const scale = .125 * std::max(light, std::abs(state[0][i]));
+            double const scale2 = scale * scale;
+            amplitude2 = maximum >= scale2 ? 1. : std::max(amplitude2, maximum / scale2);
+        }
+        double const response = p == 4 ? std::sqrt(std::sqrt(amplitude2)) :
+            p == 3 ? std::cbrt(amplitude2) : std::sqrt(amplitude2);
+        return std::max(1, int(std::ceil(budget_ * response)));
+    }
+
+    // Fixed counts are used only for the independent stability controls.
+    void advance(std::span<Cell> cells, Work* work = nullptr, int fixed = 0) const {
         if (cells.empty()) {
             return;
         }
-        int const count = pieces(z_, dx, index);
-        if (count == 1) {
-            sweep(cells, {}, *this);
-            return;
+        auto local = [&](Cell& state) {
+            int const count = fixed ? fixed : pieces(state);
+            if (work && count > 1) {
+                work->add(count);
+            }
+            return count == 1 ? predict(state) : composite(state, count);
+        };
+        Prediction first = local(cells.front());
+        if (cells.size() == 1) {
+            connect(first, first);
+        } else {
+            auto previous = local(cells[1]);
+            connect(first, previous);
+            for (std::size_t i = 2; i < cells.size(); ++i) {
+                auto current = local(cells[i]);
+                connect(previous, current);
+                finish(previous, cells[i - 1]);
+                previous = current;
+            }
+            connect(previous, first);
+            finish(previous, cells.back());
         }
-        // Shared across the mesh. Only local predictors subdivide, and
-        // every cell still presents one average per face to its neighbors.
-        std::vector<ThermalStep> parts;
-        parts.reserve(count);
-        double const span = -std::expm1(-alpha * z_);
-        double start = 0;
-        for (int i = 1; i <= count; ++i) {
-            double const end = i == count ? z_ : -std::log1p(-span * i / count) / alpha;
-            parts.emplace_back(.5 * scale_ * ((end - start) / z_), end - start);
-            start = end;
-        }
-        sweep(cells, std::span(parts).first(count - 1), parts.back());
+        finish(first, cells.front());
     }
 
 private:
     static constexpr double alpha = 2. / (p + 1);
 
-    void sweep(std::span<Cell> cells, std::span<ThermalStep const> prefix,
-        ThermalStep const& last) const {
-        Prediction first = composite(cells.front(), prefix, last);
-        if (cells.size() == 1) {
-            connect(first, first);
-        } else {
-            auto previous = composite(cells[1], prefix, last);
-            connect(first, previous);
-            for (std::size_t i = 2; i < cells.size(); ++i) {
-                auto current = composite(cells[i], prefix, last);
-                connect(previous, current);
-                last.finish(previous, cells[i - 1]);
-                previous = current;
-            }
-            connect(previous, first);
-            last.finish(previous, cells.back());
-        }
-        last.finish(first, cells.front());
-    }
-
     struct Prediction {
         Trace u{}, gradient{};
+        double finalDepth;
         Ray left{}, right{};
         std::array<Volume, n + 1> lifts{};
     };
 
-    double scale_, z_;
+    double scale_, z_, span_, budget_;
     Relaxation<p> thermal_, drag_, angular_;
 
     // Positive dt*div(AU). With no source the shifted old-time CK
@@ -341,6 +367,7 @@ private:
 
     Prediction predict(Cell const& old) const {
         Prediction data;
+        data.finalDepth = z_;
         for (int l = 0; l <= n; ++l) {
             for (int i = 0; i < p; ++i) {
                 data.u[i][l][0] = old[l][i];
@@ -360,13 +387,19 @@ private:
         return data;
     }
 
-    Prediction composite(Cell& state, std::span<ThermalStep const> prefix,
-        ThermalStep const& last) const {
-        if (prefix.empty()) {
-            return predict(state);
-        }
+    ThermalStep interval(double depth) const {
+        return ThermalStep(.5 * scale_ * (depth / z_), depth);
+    }
+
+    Prediction composite(Cell& state, int count) const {
+        // The transformed interval is uniform in exp(-alpha*tau).
+        // Stream the intervals in order without storing their history.
         Ray left{}, right{};
-        for (auto const& part : prefix) {
+        double start = 0;
+        for (int j = 1; j < count; ++j) {
+            double const end = -std::log1p(-span_ * j / count) / alpha;
+            auto const part = interval(end - start);
+            start = end;
             auto const data = part.predict(state);
             double const weight = part.z_ / z_;
             for (int l = 0; l <= n; ++l) {
@@ -385,6 +418,7 @@ private:
                 }
             }
         }
+        auto const last = interval(z_ - start);
         auto data = last.predict(state);
         double const weight = last.z_ / z_;
         for (int l = 0; l <= n; ++l) {
@@ -411,7 +445,13 @@ private:
         // One local re-solve with both lifts, holding the predictor
         // gradients fixed. No nonlinear iteration across faces.
         Cell result;
-        solve<true>(data, old, &result);
+        // Adjacent cells may finish on different final intervals.
+        // The lifts above always carry the full global step weight.
+        if (data.finalDepth == z_) {
+            solve<true>(data, old, &result);
+        } else {
+            interval(data.finalDepth).template solve<true>(data, old, &result);
+        }
         for (int l = 0; l <= n; ++l) {
             for (int i = 0; i < p; ++i) {
                 result[l][i] = data.u[i][l][0];

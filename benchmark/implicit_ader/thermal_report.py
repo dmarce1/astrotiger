@@ -89,20 +89,30 @@ if __name__ == "__main__":
                       for k, v in case.items()}
             data.append(dict(sample, state=state))
     study = Path(sys.argv[1])
-    baseline, control = [], []
+    baseline, control, pulse = [], [], []
+    if (study / "pulse.csv").exists():
+        for case in rows(study / "pulse.csv"):
+            pulse.append({k: None if isinstance(v, float) and not math.isfinite(v) else v
+                          for k, v in case.items()})
+        expected = set(product(range(1, 5), (1, 3, 10, 30, 100, 1000),
+                               ("unsplit", "adaptive", "imex")))
+        if len(pulse) != len(expected) or {(r["degree"], r["z"], r["method"]) for r in pulse} != expected:
+            raise ValueError("Incomplete delayed pulse study")
     if (study / "refine.csv").exists():
         with (study / "refine.csv").open() as f:
             for row in csv.DictReader(f):
                 control.append({k: (s if k == "variant" else float(s) if s else None)
                                 for k, s in row.items()})
         for state in ("relaxation", "equilibrium"):
-            for case in rows(Path(__file__).parent / "thermal" / state / "accuracy.csv"):
+            previous = "thermal_layer" if pulse else "thermal"
+            for case in rows(Path(__file__).parent / previous / state / "accuracy.csv"):
                 if case["method"] == "ader":
                     values = {k: v for k, v in case.items() if k in (
                         "degree", "order", "z", "end_all", "fine_all", "first_all",
                         "end_energy", "end_heat", "end_velocity", "first_heat")}
                     baseline.append(dict(values, state=state, method="original"))
     template = Path(__file__).with_suffix(".html.in").read_text()
+    template = template.replace("__PULSE__", json.dumps(pulse, allow_nan=False))
     template = template.replace("__REFINE__", json.dumps(control, allow_nan=False))
     template = template.replace("__BASELINE__", json.dumps(baseline, allow_nan=False))
     Path(sys.argv[2]).write_text(template.replace("__SAMPLES__", json.dumps(data, allow_nan=False)))
