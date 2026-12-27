@@ -442,7 +442,7 @@ endif()
 # James/MMS, retaining checkpoint reads and the other ICs without FFTW.
 add_library(lpt STATIC src/lpt/generator.cpp)
 target_link_libraries(lpt PUBLIC cosmology)
-target_compile_options(lpt PRIVATE ${CXX_FLAGS} -fno-fast-math -ffp-contract=off
+target_compile_options(lpt PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(lpt INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
 if(ASTROTIGER_BUILD_PHYSICS_MMS OR TARGET PkgConfig::FFTW3)
@@ -1349,7 +1349,7 @@ if(BUILD_TESTING)
     add_executable(lpt_tests tests/test_lpt.cpp)
     target_include_directories(lpt_tests PRIVATE src/lpt)
     target_link_libraries(lpt_tests PRIVATE lpt GTest::gtest_main)
-    target_compile_options(lpt_tests PRIVATE ${CXX_FLAGS} -fno-fast-math
+    target_compile_options(lpt_tests PRIVATE ${CXX_FLAGS}
       $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
     gtest_discover_tests(lpt_tests)
   endif()
