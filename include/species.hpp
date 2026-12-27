@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <iterator>
@@ -10,6 +11,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "ader.hpp"
 #include "box.hpp"
 #include "simd.hpp"
 
@@ -27,53 +29,237 @@ inline void bands(int x, int width, std::span<double> fractions) {
     }
 }
 
-// One contiguous plane per species. Only the integrated gas mass flux
-// (in density units) is accumulated during RK stages and fine substeps.
-// A rejected step never touches the partial densities.
-struct Block {
-    int count = 0;
-    size_t cells = 0;
-    std::vector<double> density;
-    std::vector<double> storage;
-    double weight = 0;
+// Blend toward the last positive state only as far as needed. All
+// components use the same weight, so a constant fraction stays constant.
+struct Blend {
+    double high = 0., low = 0., weight = 1.;
+    void include(double value, double reference) {
+        high += value;
+        low += reference;
+        if (value < 0)
+            weight = std::min(weight, reference / (reference - value));
+    }
+    double fraction(double value, double reference) const {
+        double const denominator = std::lerp(low, high, weight);
+        return high > 0 && denominator > 0 ?
+            std::max(0., std::lerp(reference, value, weight)) / denominator :
+            reference / low;
+    }
+};
 
-    void resize(int n, size_t volume) {
-        if (n < 0 || (n && volume > density.max_size() / n)) {
+// A field has the same spatial basis as gas density. Keep means contiguous for
+// output and for the positivity correction. Extra planes are species-major.
+struct Field {
+    std::vector<double> density, higher;
+    size_t cells = 0;
+
+    void resize(int n, size_t volume, int modes) {
+        if (n < 0 || modes < 1 || (n && volume > density.max_size() / n / modes))
             throw std::length_error("Invalid hydro.species storage size");
-        }
-        density.resize(n * volume);
-        count = n;
         cells = volume;
-        if (!count) {
+        density.resize(n * volume);
+        higher.resize(n * volume * (modes - 1));
+    }
+
+    template <typename V, size_t M>
+    std::array<V, M> load(int s, size_t i) const {
+        std::array<V, M> v;
+        v[0] = cell_simd::load<V>(&density[s * cells + i]);
+        for (size_t m = 1; m < M; ++m)
+            v[m] = cell_simd::load<V>(&higher[(s * (M - 1) + m - 1) * cells + i]);
+        return v;
+    }
+
+    template <typename V, size_t M>
+    void store(int s, size_t i, std::array<V, M> const& v) {
+        cell_simd::store(&density[s * cells + i], v[0]);
+        for (size_t m = 1; m < M; ++m)
+            cell_simd::store(&higher[(s * (M - 1) + m - 1) * cells + i], v[m]);
+    }
+
+    template <typename V, size_t M>
+    void add(int s, size_t i, std::array<V, M> const& v, double scale) {
+        auto out = load<V, M>(s, i);
+        for (size_t m = 0; m < M; ++m)
+            out[m] += scale * v[m];
+        store(s, i, out);
+    }
+
+    // A gas limiter can change any nonconstant coefficient. Project that
+    // change in the cell's mean proportions, then contract deviations from
+    // a uniform mixture by ONE factor so all modes still sum to gas density.
+    template <int D, int P, Degree G>
+    void limit(int n, auto const& gas, Field const* anchor = nullptr) {
+        constexpr int M = kModeSize<D, P, G>;
+        for (size_t i = 0; i < cells; ++i) {
+            auto const rho = cell_simd::load<double>(gas, i);
+            if (n == 1) {
+                store(0, i, rho);
+                continue;
+            }
+            auto residual = rho;
+            Blend mean;
+            for (int s = 0; s < n; ++s) {
+                auto q = load<double, M>(s, i);
+                if (anchor)
+                    mean.include(q[0], anchor->density[s * cells + i]);
+                for (int m = 1; m < M; ++m)
+                    residual[m] -= q[m];
+            }
+            // Intermediate RK predictors may overshoot before reflux. Only
+            // the scratch states are normalized here. Endpoint means have
+            // already been conservatively limited and balanced.
+            double theta = 1;
+            auto const reference = dgLegendre2Bernstein<double, D, P, G>(rho);
+            for (int s = 0; s < n; ++s) {
+                auto q = load<double, M>(s, i);
+                if (anchor)
+                    q[0] = rho[0] * mean.fraction(q[0], anchor->density[s * cells + i]);
+                double const fraction = q[0] / rho[0];
+                for (int m = 1; m < M; ++m)
+                    q[m] += fraction * residual[m];
+                store(s, i, q);
+                auto const net = dgLegendre2Bernstein<double, D, P, G>(q);
+                for (size_t j = 0; j < net.size(); ++j) {
+                    if (net[j] < 0) {
+                        double const base = fraction * std::max(0., reference[j]);
+                        theta = std::min(theta, base / (base - net[j]));
+                    }
+                }
+            }
+            if (theta < 1) {
+                for (int s = 0; s < n; ++s) {
+                    auto q = load<double, M>(s, i);
+                    double const fraction = q[0] / rho[0];
+                    for (int m = 1; m < M; ++m)
+                        q[m] = std::lerp(fraction * rho[m], q[m], theta);
+                    store(s, i, q);
+                }
+            }
+        }
+    }
+};
+
+// The signed partial density increments are in fine-cell units. A coarse
+// neighbor uses the fine/coarse volume ratio. A missing side is a boundary.
+struct Transfer {
+    double* values = nullptr;
+    size_t stride = 0;
+    double left = 1, right = 1;
+
+    double& operator[](int s) const {
+        return values[s * stride];
+    }
+};
+
+struct Block : Field {
+    int count = 0;
+    std::vector<double> storage, transfers;
+    double weight = 0;
+    Field trial, previous;
+    std::vector<Field> increments;
+    int stage = 0;
+    bool started = false, substep = false, limited = false;
+
+    void resize(int n, size_t volume, int modes = 1) {
+        Field::resize(n, volume, modes);
+        count = n;
+        if (!count)
             *this = {};
+    }
+
+    static void checkFractions(std::span<double> fractions) {
+        double sum = 0;
+        for (double x : fractions) {
+            if (!(x >= 0 && x <= 1))
+                throw std::invalid_argument("Species mass fraction outside [0, 1]");
+            sum += x;
+        }
+        if (!(std::abs(sum - 1) <= 8. * fractions.size() * std::numeric_limits<double>::epsilon()))
+            throw std::invalid_argument("Species mass fractions must sum to one");
+        for (auto& x : fractions)
+            x /= sum;
+    }
+
+    template <int D, int P, Degree G>
+    void initialize(auto const& gas, auto const& initial, bool bandsOnly) {
+        if (!count)
+            return;
+        constexpr auto rule = Quadrature::gaussLegendre;
+        constexpr int Q = kNodeSize<D, P, rule>;
+        std::vector<double> fractions(count);
+        std::vector<std::array<double, Q>> nodes(bandsOnly ? 0 : count);
+        for (size_t i = 0; i < cells; ++i) {
+            auto const rho = cell_simd::load<double>(gas, i);
+            if (bandsOnly) {
+                std::ranges::fill(fractions, 0.);
+                initial(i, std::array<double, D>{}, std::span(fractions));
+                for (int s = 0; s < count; ++s) {
+                    auto q = rho;
+                    for (auto& v : q)
+                        v *= fractions[s];
+                    store(s, i, q);
+                }
+                continue;
+            }
+            auto const r = dgSynthesize<double, D, P, rule, G>(rho);
+            for (int j = 0; j < Q; ++j) {
+                std::ranges::fill(fractions, 0.);
+                initial(i, getQuadraturePoint<double, D, P, rule>(j), std::span(fractions));
+                checkFractions(fractions);
+                for (int s = 0; s < count; ++s)
+                    nodes[s][j] = r[j] * fractions[s];
+            }
+            for (int s = 0; s < count; ++s)
+                store(s, i, dgAnalyze<double, D, P, rule, G>(nodes[s]));
+        }
+        limit<D, P, G>(count, gas);
+    }
+
+    Field const& initial() const {
+        return substep ? previous : static_cast<Field const&>(*this);
+    }
+
+    void start(int modes, int stages, int terms) {
+        substep = started;
+        if (started)
+            std::swap(previous, trial);
+        started = true;
+        trial.resize(count, cells, modes);
+        increments.resize(stages);
+        for (auto& k : increments)
+            k.resize(count, cells, terms);
+    }
+
+    void combine(int stages, auto weightAt) {
+        trial = initial();
+        for (int j = 0; j < stages; ++j) {
+            double const a = weightAt(j);
+            if (!a)
+                continue;
+            auto const& k = increments[j];
+            for (size_t i = 0; i < trial.density.size(); ++i)
+                trial.density[i] += a * k.density[i];
+            for (size_t i = 0; i < trial.higher.size(); ++i)
+                trial.higher[i] += a * k.higher[i];
         }
     }
 
-    void initialize(auto const& rho, auto const& initial) {
-        if (!count)
-            return;
-        std::vector<double> fractions(count);
-        for (size_t i = 0; i < cells; ++i) {
-            std::ranges::fill(fractions, 0.);
-            initial(i, std::span(fractions));
-            double sum = 0;
-            for (double x : fractions) {
-                if (!(x >= 0 && x <= 1))
-                    throw std::invalid_argument("Species mass fraction outside [0, 1]");
-                sum += x;
-            }
-            if (!(std::abs(sum - 1) <= 8. * count * std::numeric_limits<double>::epsilon())) {
-                throw std::invalid_argument("Species mass fractions must sum to one");
-            }
-            for (int s = 0; s < count; ++s) {
-                density[s * cells + i] = rho[i] * (fractions[s] / sum);
-            }
-        }
+    template <int D, int P, Degree G, typename RK>
+    void prepare(int index, auto const& gas) {
+        constexpr int M = kModeSize<D, P, G>;
+        if (!index)
+            start(M, RK::stageCount(), M);
+        stage = index;
+        combine(index, [index](int j) { return RK::a(index, j); });
+        trial.limit<D, P, G>(count, gas, &initial());
+        std::ranges::fill(increments[index].density, 0.);
+        std::ranges::fill(increments[index].higher, 0.);
     }
 
     // Temporary planes are independent of the number of species. Reuse
     // the outgoing mass budget as a snapshot of one donor fraction.
-    double* inverse() {
+    double* total() {
         return storage.data();
     }
     double* fraction() {
@@ -90,6 +276,11 @@ struct Block {
                 throw std::length_error("Invalid species flux size");
             }
             storage.assign((dimensions + 2) * cells + dimensions * surface, 0.);
+            size_t const faces = dimensions * (cells + surface);
+            if (faces > transfers.max_size() / count)
+                throw std::length_error("Invalid species face count");
+            transfers.assign(faces * count, 0.);
+            started = limited = false;
         }
     }
 
@@ -101,18 +292,36 @@ struct Block {
         }
     }
 
+    Transfer transfer(int d, size_t i) {
+        return {transfers.data() + d * cells + i, transfers.size() / count};
+    }
+
     // Internal faces use the left cell's slot. Exterior patch slots stay
     // empty. Uniform blocks own their periodic seam or physical fluxes.
-    template <int D>
+    template <bool corrections = false, int D>
     void faces(Box<D, int> const& box, bool uniform, auto const& physical, auto const& visit) {
         auto const strides = box.strides();
         for (int d = 0; d < D; ++d) {
             size_t const stride = strides[d];
             size_t const span = box.span(d) * stride;
             auto const* f = flux(d);
+            auto const send = [&](size_t i, size_t j, double mass, int side = 0, size_t low = 0) {
+                double const l = side < 0 ? 0. : mass;
+                double const r = side > 0 ? 0. : mass;
+                if constexpr (corrections) {
+                    auto t = side < 0 ? transfer(D, low) : transfer(d, i);
+                    if (side < 0)
+                        t.left = 0;
+                    if (side > 0)
+                        t.right = 0;
+                    visit(*this, i, l, *this, j, r, t);
+                } else {
+                    visit(*this, i, l, *this, j, r);
+                }
+            };
             for (size_t j = 0; j < cells; j += span) {
                 for (size_t i = j; i < j + span - stride; ++i) {
-                    visit(*this, i, f[i], *this, i + stride, f[i]);
+                    send(i, i + stride, f[i]);
                 }
                 if (!uniform)
                     continue;
@@ -121,10 +330,10 @@ struct Block {
                     if (physical(d)) {
                         // Extrapolate composition into the prescribed inflow.
                         size_t const low = d * (cells / box.span(d)) + j / box.span(d) + (i - j);
-                        visit(*this, i, 0., *this, i, flux(D)[low]);
-                        visit(*this, last, f[last], *this, last, 0.);
+                        send(i, i, flux(D)[low], -1, low);
+                        send(last, last, f[last], 1);
                     } else {
-                        visit(*this, last, f[last], *this, i, f[last]);
+                        send(last, i, f[last]);
                     }
                 }
             }
@@ -136,7 +345,7 @@ struct Block {
 // Split each integrated face mass according to the upwind mixture. Both
 // cells receive exactly the same species mass, with different volumes
 // on coarse/fine interfaces. No independent clipping or cell renormalization.
-inline void advect(int count, auto const& blocks, auto const& faces) {
+inline void advect(int count, auto const& blocks, auto const& faces, bool retainFluxes = false) {
     if (count == 0)
         return;
     if (count == 1) {
@@ -145,20 +354,32 @@ inline void advect(int count, auto const& blocks, auto const& faces) {
         });
         return;
     }
-    double remaining = 1;
+    // The unlimited DG update is already conservative. When a component
+    // would become negative, compute the donor update and limit only the
+    // antidiffusive transfer on faces that can exhaust a component.
+    bool dg = false, trouble = false;
+    blocks([&](Block& b, auto const&) {
+        dg = b.started;
+        if (dg &&
+            (b.limited || std::ranges::any_of(b.trial.density, [](double x) { return !(x >= 0); })))
+            trouble = true;
+    });
+    if (!dg || trouble)
+        blocks([](Block& b, auto const&) { b.trial.density = b.density; });
+    double remaining = !dg || trouble ? 1. : 0.;
     while (remaining > 0) {
         blocks([](Block& b, auto const&) {
             std::fill_n(b.fraction(), b.cells, 0.);
-            std::copy_n(b.density.data(), b.cells, b.inverse());
+            std::copy_n(b.trial.density.data(), b.cells, b.total());
             for (int s = 1; s < b.count; ++s) {
                 for (size_t i = 0; i < b.cells; ++i) {
-                    b.inverse()[i] += b.density[s * b.cells + i];
+                    b.total()[i] += b.trial.density[s * b.cells + i];
                 }
             }
         });
         // A synchronized interval may contain many hydro steps on fine
         // patches. Subdivide the transfer if any donor would be exhausted.
-        faces([](Block& l, size_t i, double fl, Block& r, size_t j, double fr) {
+        faces([](Block& l, size_t i, double fl, Block& r, size_t j, double fr, Transfer = {}) {
             if (fl > 0)
                 l.fraction()[i] += fl;
             if (fr < 0)
@@ -167,14 +388,13 @@ inline void advect(int count, auto const& blocks, auto const& faces) {
         double step = remaining;
         blocks([&](Block& b, auto const&) {
             for (size_t i = 0; i < b.cells; ++i) {
-                double const rho = b.inverse()[i];
+                double const rho = b.total()[i];
                 if (!(rho > 0)) {
                     throw std::domain_error("Species donor has no mass");
                 }
                 double const out = b.fraction()[i];
                 if (out * step > 0.99 * rho)
                     step = 0.99 * rho / out;
-                b.inverse()[i] = 1. / rho;
             }
         });
         if (!(remaining - step < remaining)) {
@@ -183,39 +403,131 @@ inline void advect(int count, auto const& blocks, auto const& faces) {
         for (int s = 0; s < count; ++s) {
             blocks([&](Block& b, auto const&) {
                 for (size_t i = 0; i < b.cells; ++i) {
-                    b.fraction()[i] = step * (b.density[s * b.cells + i] * b.inverse()[i]);
+                    b.fraction()[i] = step * (b.trial.density[s * b.cells + i] / b.total()[i]);
                 }
             });
-            faces([&](Block& l, size_t i, double fl, Block& r, size_t j, double fr) {
-                double const x = fl > 0 ? l.fraction()[i] : r.fraction()[j];
-                l.density[s * l.cells + i] -= fl * x;
-                r.density[s * r.cells + j] += fr * x;
-            });
+            faces(
+                [&](Block& l, size_t i, double fl, Block& r, size_t j, double fr, Transfer t = {}) {
+                    double const x = fl > 0 ? l.fraction()[i] : r.fraction()[j];
+                    l.trial.density[s * l.cells + i] -= fl * x;
+                    r.trial.density[s * r.cells + j] += fr * x;
+                    if (t.values)
+                        t[s] -= (std::abs(fl) > std::abs(fr) ? fl : fr) * x;
+                });
         }
         remaining -= step;
     }
-    blocks([](Block& b, auto const& rho) {
-        b.storage.clear();
+    if (trouble) {
+        // Zalesak's multidimensional flux correction with a shared face
+        // factor across species. The corrections sum to zero at each face.
+        // Reuse the discarded first stage for the outgoing budgets.
+        blocks([](Block& b, auto const&) { std::ranges::fill(b.increments[0].density, 0.); });
+        faces([&](Block& l, size_t i, double, Block& r, size_t j, double, Transfer t = {}) {
+            double sum = 0;
+            int largest = 0;
+            for (int s = 0; s < count; ++s) {
+                sum += t[s];
+                if (std::abs(t[s]) > std::abs(t[largest]))
+                    largest = s;
+            }
+            t[largest] -= sum;
+            for (int s = 0; s < count; ++s) {
+                l.increments[0].density[s * l.cells + i] += t.left * std::max(0., t[s]);
+                r.increments[0].density[s * r.cells + j] -= t.right * std::min(0., t[s]);
+            }
+        });
+        blocks([](Block& b, auto const&) {
+            for (size_t k = 0; k < b.trial.density.size(); ++k) {
+                auto& out = b.increments[0].density[k];
+                double const safe =
+                    (1 - 32 * std::numeric_limits<double>::epsilon()) * b.trial.density[k];
+                out = out > safe ? safe / out : 1.;
+            }
+        });
+        faces([&](Block& l, size_t i, double, Block& r, size_t j, double, Transfer t = {}) {
+            double theta = 1;
+            for (int s = 0; s < count; ++s) {
+                if (t[s] > 0 && t.left)
+                    theta = std::min(theta, l.increments[0].density[s * l.cells + i]);
+                if (t[s] < 0 && t.right)
+                    theta = std::min(theta, r.increments[0].density[s * r.cells + j]);
+            }
+            for (int s = 0; s < count; ++s) {
+                double const q = theta * t[s];
+                l.trial.density[s * l.cells + i] -= t.left * q;
+                r.trial.density[s * r.cells + j] += t.right * q;
+            }
+        });
+    }
+    // Near-complete evacuation subtracts numbers much larger than the
+    // remainder. Use a local bound on the operands for the roundoff check.
+    blocks([](Block& b, auto const&) { std::fill_n(b.total(), b.cells, 0.); });
+    faces([](Block& l, size_t i, double fl, Block& r, size_t j, double fr, Transfer = {}) {
+        l.total()[i] = std::max(l.total()[i], std::abs(fl));
+        r.total()[j] = std::max(r.total()[j], std::abs(fr));
+    });
+    blocks([&](Block& b, auto const& rho) {
         // The gas and species sums have different accumulation orders.
         // Assign only their rounding residual to the most abundant species
         // to keep trace abundances intact even after many timesteps.
         for (size_t i = 0; i < b.cells; ++i) {
-            double total = b.density[i];
+            double total = b.trial.density[i];
             size_t largest = i;
-            for (size_t k = i + b.cells; k < b.density.size(); k += b.cells) {
-                total += b.density[k];
-                if (b.density[k] > b.density[largest])
+            for (size_t k = i + b.cells; k < b.trial.density.size(); k += b.cells) {
+                total += b.trial.density[k];
+                if (b.trial.density[k] > b.trial.density[largest])
                     largest = k;
             }
             double const residual = rho[i] - total;
             if (!(std::abs(residual) <= (256. + 8. * b.count) *
-                        std::numeric_limits<double>::epsilon() * std::max(rho[i], total)) ||
-                b.density[largest] + residual < 0) {
+                            std::numeric_limits<double>::epsilon() *
+                            std::max({rho[i], total, b.total()[i]}) +
+                        8. * b.count * std::numeric_limits<double>::denorm_min()) ||
+                b.trial.density[largest] + residual < 0) {
                 throw std::runtime_error("Species transfer differs from the gas mass balance");
             }
-            b.density[largest] += residual;
+            b.trial.density[largest] += residual;
         }
     });
+    // Commit only after every block has passed the balance check. A rejected
+    // hydro step then leaves the accepted composition intact.
+    blocks([&](Block& b, auto const&) {
+        b.density.swap(b.trial.density);
+        if (dg)
+            b.higher.swap(b.trial.higher);
+        b.started = false;
+        if (!retainFluxes)
+            b.storage.clear();
+    });
+}
+
+// Project F_rho * X_s at the hydro quadrature nodes. The normalized
+// upwind traces partition every signed nodal flux, including space-time
+// mortars with both flow directions on the same face.
+template <int D, int P, Degree G>
+void splitFlux(
+    int count, auto const& mass, auto const& trace, auto const& mean, auto const& consume) {
+    constexpr int Q = kNodeSize<D, P, kSolverQuadrature>;
+    auto const f = dgSynthesize<double, D, P, kSolverQuadrature, G>(mass);
+    auto const upwind = [&](int s) {
+        auto l = dgSynthesize<double, D, P, kSolverQuadrature, G>(trace(s, true));
+        auto const r = dgSynthesize<double, D, P, kSolverQuadrature, G>(trace(s, false));
+        for (int j = 0; j < Q; ++j)
+            l[j] = f[j] > 0 ? l[j] : r[j];
+        return l;
+    };
+    std::array<Blend, Q> sum{};
+    for (int s = 0; s < count; ++s) {
+        auto const a = upwind(s);
+        for (int j = 0; j < Q; ++j)
+            sum[j].include(a[j], mean(s, f[j] > 0));
+    }
+    for (int s = 0; s < count; ++s) {
+        auto a = upwind(s);
+        for (int j = 0; j < Q; ++j)
+            a[j] = f[j] * sum[j].fraction(a[j], mean(s, f[j] > 0));
+        consume(s, dgAnalyze<double, D, P, kSolverQuadrature, G>(a));
+    }
 }
 
 }    // namespace species

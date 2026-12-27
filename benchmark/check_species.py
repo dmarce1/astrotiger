@@ -59,6 +59,16 @@ def check_masses(path, expected):
             raise AssertionError(f"Invalid species density in {path}")
         np.testing.assert_allclose(partial.sum(axis=0), rho, rtol=2e-13, atol=1e-15,
                                    err_msg=f"local mass in {path}")
+        modes = file["species_modes"]
+        n = file["rho"].shape[0]
+        if (file.attrs["species_mode_count"] != n
+                or modes.shape != (len(expected), n - 1, *rho.shape)):
+            raise AssertionError(f"Unexpected species_modes shape {modes.shape} in {path}")
+        # Higher modes can have either sign, even for nonnegative partial densities.
+        for m in range(1, n):
+            total = modes[:, m - 1].sum(axis=0)
+            np.testing.assert_allclose(total, file["rho"][m], rtol=2e-13, atol=3e-14,
+                                       err_msg=f"density mode {m} in {path}", equal_nan=False)
         masses = amr_masses(file, partial) if "patches" in file else partial.mean(axis=(1, 2))
         np.testing.assert_allclose(masses, expected, rtol=2e-12, atol=1e-15,
                                    err_msg=f"global species masses in {path}")

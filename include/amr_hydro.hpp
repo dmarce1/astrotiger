@@ -121,6 +121,9 @@ public:
     std::span<double const> species(size_t p) const {
         return grids_[p].species();
     }
+    std::span<double const> speciesModes(size_t p) const {
+        return grids_[p].speciesModes();
+    }
     void regrid(Layout const& layout);
     bool adapt(double threshold);
     // A split source updates the state immediately before transport. Its
@@ -159,8 +162,14 @@ private:
         std::span<species::Block> remapped = {});
     void recordMass(Interface const& face, double mass);
     void advectSpecies();
-    Modes sample(int level, Point point, Moments* removed, species::Block* partial, size_t dest,
-        double weight = 1.) const;
+    Modes sample(int level, Point point, Moments* removed) const;
+    using Partial = std::array<double, Grid::kModeVolume>;
+    Partial sampleSpecies(int level, Point point, int s) const;
+    using SpeciesFlux = std::array<double, Grid::kModeSurface>;
+    using MassModes = std::array<double, kAder ? Grid::kModeVolume : Grid::kModeSurface>;
+    void transportSpecies(Interface const& face, MassModes const& mass, double dt, Stage stage,
+        int half = -1, SpeciesFlux* correction = nullptr, bool provisional = false,
+        std::array<double, 2> scale = {1., 1.});
     bool tryRegrid(Layout const &layout);
     bool correctRemap(Layout const &layout, std::span<Fields> fields,
         std::span<Moments> removed) const requires(hasTracer);
@@ -181,9 +190,10 @@ private:
         return cell.index;
     }
     FaceFlux solve(Interface const& face, Prediction coarse, Prediction fine,
-        bool provisional = false) const
+        bool provisional = false, std::array<double, 2>* scale = nullptr) const
         requires(!kAder);
-    FaceFlux aderFlux(Interface const& face, int timeHalf, RotationSample<order> sample) const
+    FaceFlux aderFlux(
+        Interface const& face, int timeHalf, RotationSample<order> sample, MassModes* mass) const
         requires(kAder);
     void lift(Interface const& face, int sign, FaceFlux const& flux, double dt, int stage);
     void subcycleFlux(Interface const& face, FaceFlux& correction, double fineDt, Stage stage)
@@ -220,7 +230,8 @@ private:
     Layout layout_;
     std::vector<Grid> grids_;
     int speciesCount_ = 0;
-    std::vector<double> interfaceMass_;
+    std::vector<double> interfaceMass_, speciesMass_;
+    std::vector<SpeciesFlux> speciesCorrections_;
     Exchange exchange_;
     std::vector<Fields> rollback_;
     std::vector<FaceFlux> corrections_;

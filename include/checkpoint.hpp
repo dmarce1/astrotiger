@@ -1,6 +1,7 @@
 // Restart a completed DG step without storing RK scratch space or mesh coordinates.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -75,17 +76,28 @@ H5::PredType const& dataType() {
 // Require both for a mixture so restarting with transport disabled cannot
 // silently discard the composition.
 template <bool writing>
-void speciesMetadata(
-    H5::H5File const& file, std::string const& path, int count, auto const& require) {
+bool speciesMetadata(
+    H5::H5File const& file, std::string const& path, int count, int modes, auto const& require) {
+    bool modal = count > 0 && modes > 1;
     if constexpr (!writing) {
         if (file.attrExists("species_count") != (count > 0) ||
             file.nameExists("species") != (count > 0)) {
             throw std::runtime_error("Incompatible species_count in " + path);
         }
+        // A mean-only species file predates both the mode count and dataset.
+        bool const stored = file.attrExists("species_mode_count");
+        if (stored != file.nameExists("species_modes") || (stored && !modal)) {
+            throw std::runtime_error("Incompatible species_modes in " + path);
+        }
+        modal = stored;
     }
     if (count) {
         require("species_count", count);
     }
+    if (modal) {
+        require("species_mode_count", modes);
+    }
+    return modal;
 }
 
 inline void checkSpecies(
@@ -111,11 +123,56 @@ inline void checkSpecies(
     }
 }
 
+inline void checkSpeciesModeSize(
+    std::size_t means, std::size_t higher, int modes, std::string const& path) {
+    if (means == 0 ? higher != 0 : higher % means || higher / means != std::size_t(modes - 1)) {
+        throw std::runtime_error("Invalid species_modes storage in " + path);
+    }
+}
+
+// Nonconstant partial densities are signed. Even when they cancel exactly,
+// roundoff in their sum scales with the mean density in the cell.
+template <bool writing>
+void speciesModes(bool stored, std::span<double const> means,
+    std::span<std::conditional_t<writing, double const, double>> higher, int count, auto const& rho,
+    std::string const& path) {
+    std::size_t const cells = rho[0].size();
+    std::size_t const stride = (rho.size() - 1) * cells;
+    if constexpr (!writing) {
+        if (!stored) {
+            // Recover a constant mass fraction within each legacy cell.
+            for (int s = 0; s < count; ++s) {
+                for (std::size_t i = 0; i < cells; ++i) {
+                    double const fraction = means[s * cells + i] / rho[0][i];
+                    for (std::size_t m = 1; m < rho.size(); ++m) {
+                        higher[s * stride + (m - 1) * cells + i] = fraction * rho[m][i];
+                    }
+                }
+            }
+        }
+    }
+    double const tolerance = (128. + 4. * count) * std::numeric_limits<double>::epsilon();
+    for (std::size_t m = 1; m < rho.size(); ++m) {
+        for (std::size_t i = 0; i < cells; ++i) {
+            double sum = 0;
+            for (int s = 0; s < count; ++s) {
+                sum += higher[s * stride + (m - 1) * cells + i];
+            }
+            double const scale = std::max(double(rho[0][i]), std::abs(double(rho[m][i])));
+            if (!(std::isfinite(sum) && std::isfinite(rho[m][i]) &&
+                    std::abs(sum - rho[m][i]) <= tolerance * scale)) {
+                throw std::runtime_error("Inconsistent species_modes density sum in " + path);
+            }
+        }
+    }
+}
+
 template <bool writing, int dimensions, int width, int order, Quadrature rule, Degree degree,
     typename T>
 Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::string> const& names,
     Step step = {}, std::span<std::conditional_t<writing, T const, T>> ctMagnetic = {},
-    std::span<std::conditional_t<writing, double const, double>> species = {}) {
+    std::span<std::conditional_t<writing, double const, double>> species = {},
+    std::span<std::conditional_t<writing, double const, double>> higher = {}) {
     // Publish a checkpoint only after all datasets have closed successfully.
     output_detail::PendingOutput pending(writing ? filename + ".tmp" : filename);
     auto const& path = pending.path;
@@ -219,11 +276,13 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
             throw std::runtime_error("Invalid species storage in " + path);
         }
         int const speciesCount = int(species.size() / kCells);
-        speciesMetadata<writing>(file, path, speciesCount, require);
+        constexpr int modes = kModeSize<dimensions, order, degree>;
+        checkSpeciesModeSize(species.size(), higher.size(), modes, path);
+        bool const modal = speciesMetadata<writing>(file, path, speciesCount, modes, require);
         // Each field has shape [mode, x, y, ...]. Each mode is already contiguous.
         std::array<hsize_t, dimensions + 1> shape, count, offset{};
         shape.fill(width);
-        shape[0] = kModeSize<dimensions, order, degree>;
+        shape[0] = modes;
         count = shape;
         count[0] = 1;
         H5::DataSpace const memory(dimensions, shape.data() + 1);
@@ -267,6 +326,26 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
                     requireDataset(data, planes, scalar, "species", path);
                     data.read(species.data(), scalar);
                     checkSpecies(species, speciesCount, fields.getDensity()[0], path);
+                }
+                if constexpr (modes > 1) {
+                    std::array<hsize_t, dimensions + 2> sizes;
+                    sizes.fill(width);
+                    sizes[0] = speciesCount;
+                    sizes[1] = modes - 1;
+                    H5::DataSpace const modalSpace(sizes.size(), sizes.data());
+                    if constexpr (!writing) {
+                        if (modal) {
+                            auto const data = file.openDataSet("species_modes");
+                            requireDataset(data, modalSpace, scalar, "species_modes", path);
+                            data.read(higher.data(), scalar);
+                        }
+                    }
+                    speciesModes<writing>(
+                        modal, species, higher, speciesCount, fields.getDensity(), path);
+                    if constexpr (writing) {
+                        file.createDataSet("species_modes", scalar, modalSpace)
+                            .write(higher.data(), scalar);
+                    }
                 }
             } else {
                 throw std::runtime_error("Species require a fluid density in " + path);

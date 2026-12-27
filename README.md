@@ -80,8 +80,9 @@ files and checkpoints while retaining the printed diagnostics.
 
 Set `hydro.species` at run time, either on the command line or as `species`
 under `[hydro]` in an INI file. Zero (the default) disables transport. Positive
-counts require one double per species per cell plus scratch space independent
-of the species count. One species follows the total gas density exactly.
+counts store one DG polynomial per species per cell. The stage and flux
+buffers scale with the number of species. A single species follows the gas
+density exactly and needs no separate flux calculations.
 
 ```sh
 ./build/astrotiger --run.problem=sod --hydro.species=4 --run.finalTime=.01 --checkpoint.interval=1
@@ -91,8 +92,9 @@ of the species count. One species follows the total gas density exactly.
 The examples assign species in equal-width bands along x. Cells straddling a
 band boundary use the fractional overlap. To initialize a physical mixture,
 call `initializeSpecies` after fluid initialization and before adapting the
-mesh. The callback receives the cell centre and a zeroed span of mass
-fractions. Entries must be nonnegative and sum to one.
+mesh. The callback receives a physical quadrature point and a zeroed span
+of mass fractions. The solver projects the partial densities at these points
+onto the hydro basis. Entries must be nonnegative and sum to one.
 
 ```cpp
 grid.initializeSpecies(3, [](auto const& x, std::span<double> fractions) {
@@ -102,17 +104,23 @@ grid.initializeSpecies(3, [](auto const& x, std::span<double> fractions) {
 });
 ```
 
-[Transport](include/species.hpp) stores cell means of ρXᵢ (DXᵢ for SRHD).
-It follows the flux consistency principle of
-[Plewa and Müller (1999), §2.3, Eqs. (3)–(9)](https://arxiv.org/pdf/astro-ph/9807241#page=3).
-Each face uses the hydro solver's accepted time-integrated mass flux times
-the upwind cell's mass fractions. This is first-order donor-cell transport,
-so sharp composition interfaces will diffuse. The gas keeps its DG order.
-A transfer is subdivided when it would exhaust a donor. Refinement keeps
-the parent's fractions, coarsening averages partial densities, and coarse
-and fine cells share the fine-face integrals. Noh inflow takes its mixture
-from the adjacent cell. The fractions are passive, with no reactions or
-feedback on pressure, the Helmholtz composition or opacity.
+[Transport](include/species.hpp) evolves ρXᵢ (DXᵢ for SRHD) in the same
+Legendre basis as gas density. The standard quadratic DG solver is third
+order in smooth flow. Each Runge–Kutta stage uses the hydro quadrature and
+the same Butcher coefficients. The [ADER predictor](include/species_ader.hpp)
+uses the gas space-time velocity to advance deviations from a uniform mixture.
+Refinement and coarsening project every partial density. Coarse and fine cells
+share the fine-face time integrals, including during subcycling.
+
+At each face quadrature point the upwind mass fractions partition the gas
+mass flux, following [Plewa and Müller (1999), §2.3](https://arxiv.org/pdf/astro-ph/9807241#page=3).
+If an update would produce a negative mean, the solver limits the correction
+to a positive donor-cell flux with a common factor per face, following
+[Zalesak (1979)](https://doi.org/10.1016/0021-9991(79)90051-2).
+Within a cell it scales deviations from the mean mixture to bound the
+polynomials. Limiting can reduce accuracy near discontinuities. Noh inflow
+takes its mixture from the adjacent cell. The fractions are passive, with
+no reactions or feedback on pressure, the Helmholtz composition or opacity.
 
 The original hydro problems support species on a single host, including
 the existing RK and ADER paths, local patch and octree AMR, subcycling,
@@ -123,7 +131,10 @@ drivers reject the option.
 Silo writes `rho_species_0` through `rho_species_N-1` as zone averages.
 HDF5 checkpoints store `species_count` and a `species` dataset with species
 first, followed by the uniform grid axes or the concatenated AMR cells.
-Restart with the same count. Older checkpoints work with transport disabled.
+The nonconstant coefficients are in `species_modes`, with an extra mode
+axis after species. Restart with the same count. Legacy means-only mixtures
+restart with cellwise constant mass fractions. Files without composition
+still work with transport disabled.
 Run `python3 benchmark/check_species.py build/astrotiger` with h5py and NumPy
 for the end-to-end conservation, output and restart checks.
 

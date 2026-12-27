@@ -38,6 +38,7 @@
 #include "silo_output.hpp"
 #include "simd.hpp"
 #include "species.hpp"
+#include "species_ader.hpp"
 #include "transverse_shocks.hpp"
 
 template <typename V>
@@ -257,9 +258,78 @@ private:
     [[no_unique_address]] std::array<int, kSpecies && (interiorWidth > 0) ? dimensionCount : 0>
         speciesOrigin_{};
 
-    void recordMass(int dim, size_t cell, auto const& flux) {
-        if constexpr (kSpecies)
-            species_.record(dim, cell, flux[kDimensionCount][0]);
+    // The DG surface integral uses the same mass-flux polynomial and
+    // orientation as the fluid lift. Sample lanes individually on periodic
+    // strips where the rightmost lane can wrap back to the first cell.
+    template <bool spaceTime = false>
+    void recordMass(int d, size_t slot, auto const& flux, size_t left, size_t right, Type scale,
+        int boundary = 0) {
+        if constexpr (kSpecies) {
+            species_.record(d, slot, flux[kDimensionCount][0]);
+            if (!species_.started)
+                return;
+            using V = std::remove_cvref_t<decltype(flux[0][0])>;
+            constexpr int D = kDimensionCount;
+            constexpr int F = D - 1 + spaceTime;
+            constexpr int M = kModeSize<F + 1, kModeCount, degree>;
+            constexpr int H = kModeSize<F, kModeCount, degree>;
+            int dim = d;
+            if constexpr (interiorWidth > 0)
+                if (d == D)
+                    dim = int(slot / (interior.volume() / kInteriorWidth));
+            auto& b = species_;
+            auto const& input = spaceTime ? b.increments[0] : b.trial;
+            auto& derivative = spaceTime ? b.trial : b.increments[b.stage];
+            auto const lane = [&](size_t j) {
+                size_t const l = left + j;
+                size_t r = right + j;
+                if constexpr (interiorWidth > 0 && !spaceTime) {
+                    if (!boundary && dim == kLast && (r % interiorWidth == 0))
+                        r -= interiorWidth;
+                }
+                std::array<double, H> mass;
+                for (int m = 0; m < H; ++m) {
+                    if constexpr (std::experimental::is_simd_v<V>)
+                        mass[m] = flux[D][m][j];
+                    else
+                        mass[m] = flux[D][m];
+                }
+                auto const trace = [&](int s, bool fromLeft) {
+                    int const side = boundary ? boundary : fromLeft ? 1 : -1;
+                    return dgTrace<double, F + 1, kModeCount, degree>(
+                        dg::toFace(dim + spaceTime, side),
+                        input.template load<double, M>(s, fromLeft ? l : r));
+                };
+                auto const apply = [&](int s, auto const& modal) {
+                    std::array<double, kModeSurface> integral;
+                    for (int m = 0; m < kModeSurface; ++m) {
+                        if constexpr (spaceTime)
+                            integral[m] = modal[ader::Basis<D - 1, kModeCount, degree>::average[m]];
+                        else
+                            integral[m] = modal[m];
+                    }
+                    b.transfer(d, slot + j)[s] += b.weight * integral[0];
+                    if (boundary >= 0)
+                        derivative.add(s, l,
+                            dgLift<double, D, kModeCount, degree>(dg::toFace(dim, 1), integral),
+                            -scale);
+                    if (boundary <= 0)
+                        derivative.add(s, r,
+                            dgLift<double, D, kModeCount, degree>(dg::toFace(dim, -1), integral),
+                            scale);
+                };
+                auto const mean = [&](int s, bool fromLeft) {
+                    return b.initial().density[s * b.cells + (fromLeft ? l : r)];
+                };
+                species::splitFlux<F, kModeCount, degree>(b.count, mass, trace, mean, apply);
+            };
+            if constexpr (std::experimental::is_simd_v<V>) {
+                for (size_t j = 0; j < V::size(); ++j)
+                    lane(j);
+            } else {
+                lane(0);
+            }
+        }
     }
 
     void advectSpecies()
@@ -270,9 +340,11 @@ private:
                 species::advect(
                     species_.count, [&](auto const& f) { f(species_, np1State_.getDensity()[0]); },
                     [&](auto const& visit) {
-                        species_.faces(
+                        species_.template faces<true>(
                             interior, true, [&](int d) { return domain.physical(d); }, visit);
                     });
+                species_.template limit<kDimensionCount, kModeCount, degree>(
+                    species_.count, np1State_.getDensity());
             }
         }
     }
@@ -446,22 +518,25 @@ public:
             species_ = {};
         resetStepData(kZero);
     }
-    // Supply a cell-centred mixture after initializing the fluid. The callback
+    // Supply a pointwise mixture after initializing the fluid. The callback
     // fills a zeroed span of mass fractions at the given physical position.
     void initializeSpecies(int count, auto const& mixture)
         requires(interiorWidth > 0 && kSpecies)
     {
         species::Block next;
-        next.resize(count, interior.volume());
+        next.resize(count, interior.volume(), kModeVolume);
         auto const stride = interior.strides();
-        next.initialize(np1State_.getDensity()[0], [&](size_t i, auto fractions) {
-            std::array<double, dimensionCount> x;
-            for (int d = 0; d < dimensionCount; ++d) {
-                double const offset = i / stride[d] % interiorWidth + 0.5;
-                x[d] = (speciesOrigin_[d] + offset) * cellWidth_;
-            }
-            mixture(x, fractions);
-        });
+        next.initialize<dimensionCount, kModeCount, degree>(
+            np1State_.getDensity(),
+            [&](size_t i, auto const& xi, auto fractions) {
+                std::array<double, dimensionCount> x;
+                for (int d = 0; d < dimensionCount; ++d) {
+                    double const offset = i / stride[d] % interiorWidth + 0.5 * (1. + xi[d]);
+                    x[d] = (speciesOrigin_[d] + offset) * cellWidth_;
+                }
+                mixture(x, fractions);
+            },
+            false);
         species_ = std::move(next);
     }
 
@@ -469,12 +544,19 @@ public:
         requires(interiorWidth > 0 && kSpecies)
     {
         species::Block next;
-        next.resize(count, interior.volume());
+        next.resize(count, interior.volume(), kModeVolume);
         size_t const stride = interior.strides()[0];
-        next.initialize(np1State_.getDensity()[0], [&](size_t i, auto fractions) {
-            species::bands(int(i / stride), interiorWidth, fractions);
-        });
+        next.initialize<dimensionCount, kModeCount, degree>(
+            np1State_.getDensity(),
+            [&](size_t i, auto const&, auto fractions) {
+                species::bands(int(i / stride), interiorWidth, fractions);
+            },
+            true);
         species_ = std::move(next);
+    }
+
+    std::span<double const> speciesModes() const {
+        return species_.higher;
     }
 
     std::span<double const> species() const {
@@ -496,7 +578,7 @@ public:
         }
         checkpoint::transfer<true, dimensionCount, interiorWidth, modeCount, kSolverQuadrature,
             degree>(filename, cellWidth_, np1State_, State<Type>::getFieldNames(), {cycle, time},
-            magnetic, species());
+            magnetic, species(), speciesModes());
     }
     checkpoint::Step readCheckpoint(std::string const& filename,
         std::optional<double> finalTime = std::nullopt,
@@ -513,10 +595,10 @@ public:
         if (count && !kSpecies) {
             throw std::invalid_argument("Species require hydrodynamics");
         }
-        incoming.resize(count, interior.volume());
+        incoming.resize(count, interior.volume(), kModeVolume);
         auto const step = checkpoint::transfer<false, dimensionCount, interiorWidth, modeCount,
             kSolverQuadrature, degree>(filename, cellWidth_, nState_, State<Type>::getFieldNames(),
-            {}, magnetic, std::span(incoming.density));
+            {}, magnetic, std::span(incoming.density), std::span(incoming.higher));
         bool const advancing = checkpoint::willAdvance(step, finalTime);
         if constexpr (kMHD) {
             ct_.loadCheckpoint(nState_, [&] { enforceRealizability(nState_); });
@@ -805,8 +887,12 @@ public:
         }
 #endif
         Type const scale = kTwo * dt / cellWidth_;
-        if (species_.count > 1)
+        if constexpr (interiorWidth > 0)
+            species_.begin(kDimensionCount, kPhysical ? interior.volume() / interiorWidth : 0);
+        if (species_.count > 1) {
             species_.weight = dt / cellWidth_;
+            species_.start(kModeVolume, 1, kModeSize<kDimensionCount + 1, kModeCount, degree>);
+        }
         forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
             using Local = ader::Predictor<V, kDimensionCount, kModeCount, degree, State>;
             size_t const i = interior.flatten(point);
@@ -825,6 +911,29 @@ public:
                     }
                 }();
                 Local::addVolume(update, q, scale, motion, dt);
+                if constexpr (kSpecies) {
+                    if (species_.count > 1) {
+                        // Solve only the departure from the cell's uniform
+                        // mixture. Its constant part follows the gas predictor
+                        // exactly, including any positivity rescaling.
+                        auto const rho = cell_simd::load<V>(np1State_.getDensity(), i);
+                        species::AderCell<V, kDimensionCount, kModeCount, degree, State> const
+                            local(q, dt / cellWidth_, motion);
+                        for (int s = 0; s < species_.count; ++s) {
+                            auto value = species_.initial().template load<V, kModeVolume>(s, i);
+                            V const fraction = value[0] / rho[0];
+                            for (int m = 0; m < kModeVolume; ++m)
+                                value[m] -= fraction * rho[m];
+                            auto st = local.predict(value);
+                            for (int m = 0; m < kModeVolume; ++m)
+                                value[m] += fraction * update[kDimensionCount][m];
+                            for (size_t m = 0; m < st.size(); ++m)
+                                st[m] += fraction * q[kDimensionCount][m];
+                            species_.increments[0].store(s, i, st);
+                            species_.trial.store(s, i, value);
+                        }
+                    }
+                }
                 for (int f = 0; f < kFieldCount; ++f) {
                     cell_simd::store(spaceTime_[f], i, q[f]);
                     cell_simd::store(np1State_[f], i, update[f]);
@@ -857,7 +966,6 @@ public:
             }
 #endif
         }
-        species_.begin(kDimensionCount, kPhysical ? interior.volume() / interiorWidth : 0);
         aderPredict<useLimiter, Source, drift>(dt, source);
         if constexpr (useLimiter) {
             // Correct only the integrated volume term. The face moments
@@ -934,6 +1042,8 @@ public:
                             kDimensionCount, kPhysical ? interior.volume() / interiorWidth : 0);
                 }
                 species_.weight = kButcherTable.b(stageIndex) * timeStepSize / cellWidth_;
+                species_.template prepare<dimensionCount, kModeCount, degree, Integrator>(
+                    stageIndex, np1State_.getDensity());
             }
         }
         computeTimeDerivative(timeStepSize, stageStates_[stageIndex], false, faceData...);
@@ -988,6 +1098,11 @@ public:
                 limit<conserve && kConserveMoments>(stageStates_.back());
             }
             enforceRealizability();
+            if constexpr (kSpecies) {
+                if (species_.count)
+                    species_.template limit<kDimensionCount, kModeCount, degree>(
+                        species_.count, np1State_.getDensity());
+            }
         } else {
             checkMeans(np1State_);
         }
@@ -1220,6 +1335,10 @@ private:
     }
 
     void combineStages(int count, auto weight) {
+        if constexpr (kSpecies && !kAder) {
+            if (species_.count > 1 && count == kRkStageCount)
+                species_.combine(count, weight);
+        }
         if constexpr (kMHD) {
             if (ct_) {
                 ct_.combine(count, weight, np1State_);
@@ -2039,7 +2158,7 @@ private:
             auto const right = aderTrace<V>(rightCell, dg::toFace(dim + 1, -1));
             projectEulerFlux<kDimensionCount>(left, right, dim, rightCell, sample);
             static_assert(FaceBasis::average[0] == 0);
-            recordMass(dim, leftCell, left);
+            recordMass<true>(dim, leftCell, left, leftCell, rightCell, scale);
             for (int f = 0; f < kFieldCount; ++f) {
                 std::array<V, kModeSurface> average;
                 for (int m = 0; m < kModeSurface; ++m) {
@@ -2262,6 +2381,24 @@ private:
                         }
                     }
                 }
+                if constexpr (kSpecies) {
+                    if (species_.started) {
+                        auto& out = species_.increments[species_.stage];
+                        for (int s = 0; s < species_.count; ++s) {
+                            auto values =
+                                dgSynthesize<V, kDimensionCount, kModeCount, kSolverQuadrature,
+                                    degree>(species_.trial.template load<V, kModeVolume>(s, i));
+                            for (int q = 0; q < kNodeVolume; ++q)
+                                values[q] *= flux[kDimensionCount][q] / nodes[kDimensionCount][q];
+                            dgAnalyzeDerivativeInPlace<V, kDimensionCount, kModeCount,
+                                kSolverQuadrature, degree>(dim, values);
+                            auto terms = out.template load<V, kModeVolume>(s, i);
+                            for (int low = 0; low < kLowerModes; ++low)
+                                terms[ModeTable::pairs[dim][low].high] += scale * values[low];
+                            out.store(s, i, terms);
+                        }
+                    }
+                }
                 for (int field = 0; field < kFieldCount; ++field) {
                     if (ctField(field)) {
                         continue;
@@ -2362,7 +2499,7 @@ private:
         FaceValues<V>& left, FaceValues<V> const& right,
         ShockControl const &shocks, auto const&... faceData) {
         projectInterface(left, right, dim, shocks, leftCell, faceData...);
-        recordMass(dim, leftCell, left);
+        recordMass(dim, leftCell, left, leftCell, rightCell, scale);
         for (int field = 0; field < kFieldCount; ++field) {
             if (ctField(field)) {
                 continue;
@@ -2470,7 +2607,7 @@ public:
                 auto left = positive.template load<V>(j);
                 projectInterface(left, negative.template load<V>(j + 1), kLast, shocks, start + j,
                     faceData...);
-                recordMass(kLast, start + j, left);
+                recordMass(kLast, start + j, left, start + j, start + j + 1, scale);
                 negative.template store<kModeSurface>(j + 1, left);
             });
             if (wrap) {
@@ -2483,8 +2620,10 @@ public:
                 auto high = positive.template load<Type>(width - 1);
                 projectBoundary(low, start, kLast, -1);
                 projectBoundary(high, start + width - 1, kLast, +1);
-                recordMass(kDimensionCount, (kLast * interior.volume() + start) / width, low);
-                recordMass(kLast, start + width - 1, high);
+                recordMass(kDimensionCount, (kLast * interior.volume() + start) / width, low, start,
+                    start, scale, -1);
+                recordMass(
+                    kLast, start + width - 1, high, start + width - 1, start + width - 1, scale, 1);
                 negative.template store<kModeSurface>(0, low);
                 negative.template store<kModeSurface>(width, high);
             }
@@ -2510,7 +2649,8 @@ public:
                     for (int j = 0; j < kInteriorWidth; ++j) {
                         auto face = strip.template load<Type>(kInteriorWidth + 1 + j);
                         projectBoundary(face, start + j, 0, side);
-                        recordMass(side < 0 ? kDimensionCount : 0, start + j, face);
+                        recordMass(side < 0 ? kDimensionCount : 0, start + j, face, start + j,
+                            start + j, scale, side);
                         for (int f = 0; f < kFieldCount; ++f) {
                             auto const flux = std::span(face[f]).template first<kModeSurface>();
                             std::array<Type, kModeVolume> lift;
