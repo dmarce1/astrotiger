@@ -1,0 +1,251 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="676" viewBox="0 0 1024 676" role="img" aria-labelledby="title desc">
+<title id="title">Time between the two ranks reaching each maximum reduction</title>
+<desc id="desc">Positive bars indicate that rank zero arrived first and negative bars indicate rank one arrived first. The first maximum at startup is omitted. Vertical divisions show coarse cycles.</desc>
+<rect fill="#fafbfc" width="1024" height="676"/>
+<g font-family="system-ui, sans-serif" fill="#132f46">
+<text x="32" y="37" font-size="25" text-anchor="start" font-weight="700" fill="#132f46">Which rank waited for its peer?</text>
+<text x="32" y="65" font-size="15" text-anchor="start" font-weight="400" fill="#132f46">Arrival difference in milliseconds. Each pair of bars represents one maximum reduction.</text>
+<rect x="651" y="22" width="16" height="16" rx="2" fill="#ba4f1b"/>
+<text x="675" y="36" font-size="16" text-anchor="start" font-weight="600" fill="#132f46">Original Morton</text>
+<rect x="843" y="22" width="16" height="16" rx="2" fill="#00767b"/>
+<text x="867" y="36" font-size="16" text-anchor="start" font-weight="600" fill="#132f46">Level</text>
+<text x="32" y="105" font-size="18" text-anchor="start" font-weight="650" fill="#132f46">RK 24³</text>
+<rect x="134.00" y="136" width="214.00" height="180" fill="#f0f4f6"/>
+<text x="241" y="124" font-size="14" text-anchor="middle" font-weight="500" fill="#132f46">Cycle 1</text>
+<rect x="348.00" y="136" width="214.00" height="180" fill="#e8eef1"/>
+<text x="455" y="124" font-size="14" text-anchor="middle" font-weight="500" fill="#132f46">Cycle 2</text>
+<rect x="562.00" y="136" width="214.00" height="180" fill="#f0f4f6"/>
+<text x="669" y="124" font-size="14" text-anchor="middle" font-weight="500" fill="#132f46">Cycle 3</text>
+<rect x="776.00" y="136" width="214.00" height="180" fill="#e8eef1"/>
+<text x="883" y="124" font-size="14" text-anchor="middle" font-weight="500" fill="#132f46">Cycle 4</text>
+<path d="M134 316 H990" stroke="#c6d4de" stroke-width="0.7"/>
+<text x="122" y="321" font-size="13" text-anchor="end" font-weight="400" fill="#132f46">-15</text>
+<path d="M134 271 H990" stroke="#c6d4de" stroke-width="0.7"/>
+<text x="122" y="276" font-size="13" text-anchor="end" font-weight="400" fill="#132f46">-7.5</text>
+<path d="M134 226 H990" stroke="#638095" stroke-width="1.2"/>
+<text x="122" y="231" font-size="13" text-anchor="end" font-weight="400" fill="#132f46">0</text>
+<path d="M134 181 H990" stroke="#c6d4de" stroke-width="0.7"/>
+<text x="122" y="186" font-size="13" text-anchor="end" font-weight="400" fill="#132f46">+7.5</text>
+<path d="M134 136 H990" stroke="#c6d4de" stroke-width="0.7"/>
+<text x="122" y="141" font-size="13" text-anchor="end" font-weight="400" fill="#132f46">+15</text>
+<text x="16" y="172" font-size="13" text-anchor="start" font-weight="600" fill="#132f46">Rank 0</text>
+<text x="16" y="188" font-size="13" text-anchor="start" font-weight="400" fill="#132f46">early</text>
+<text x="16" y="264" font-size="13" text-anchor="start" font-weight="600" fill="#132f46">Rank 1</text>
+<text x="16" y="280" font-size="13" text-anchor="start" font-weight="400" fill="#132f46">early</text>
+<rect x="140.79" y="225.73" width="4.78" height="0.27" fill="#00767b"><title>Call 2 · Level · 0.046 ms</title></rect>
+<rect x="153.38" y="225.80" width="4.78" height="0.20" fill="#00767b"><title>Call 3 · Level · 0.033 ms</title></rect>
+<rect x="165.97" y="223.98" width="4.78" height="2.02" fill="#00767b"><title>Call 4 · Level · 0.336 ms</title></rect>
+<rect x="178.56" y="223.05" width="4.78" height="2.95" fill="#00767b"><title>Call 5 · Level · 0.491 ms</title></rect>
+<rect x="191.15" y="222.85" width="4.78" height="3.15" fill="#00767b"><title>Call 6 · Level · 0.524 ms</title></rect>
+<rect x="203.74" y="223.70" width="4.78" height="2.30" fill="#00767b"><title>Call 7 · Level · 0.383 ms</title></rect>
+<rect x="216.32" y="224.43" width="4.78" height="1.57" fill="#00767b"><title>Call 8 · Level · 0.262 ms</title></rect>
+<rect x="228.91" y="224.20" width="4.78" height="1.80" fill="#00767b"><title>Call 9 · Level · 0.300 ms</title></rect>
+<rect x="241.50" y="225.02" width="4.78" height="0.98" fill="#00767b"><title>Call 10 · Level · 0.163 ms</title></rect>
+<rect x="254.09" y="225.49" width="4.78" height="0.51" fill="#00767b"><title>Call 11 · Level · 0.085 ms</title></rect>
+<rect x="266.68" y="225.51" width="4.78" height="0.49" fill="#00767b"><title>Call 12 · Level · 0.081 ms</title></rect>
+<rect x="279.26" y="225.09" width="4.78" height="0.91" fill="#00767b"><title>Call 13 · Level · 0.152 ms</title></rect>
+<rect x="291.85" y="225.13" width="4.78" height="0.87" fill="#00767b"><title>Call 14 · Level · 0.146 ms</title></rect>
+<rect x="304.44" y="224.98" width="4.78" height="1.02" fill="#00767b"><title>Call 15 · Level · 0.169 ms</title></rect>
+<rect x="317.03" y="224.65" width="4.78" height="1.35" fill="#00767b"><title>Call 16 · Level · 0.225 ms</title></rect>
+<rect x="329.62" y="224.37" width="4.78" height="1.63" fill="#00767b"><title>Call 17 · Level · 0.271 ms</title></rect>
+<rect x="342.21" y="225.35" width="4.78" height="0.65" fill="#00767b"><title>Call 18 · Level · 0.109 ms</title></rect>
+<rect x="354.79" y="225.84" width="4.78" height="0.16" fill="#00767b"><title>Call 19 · Level · 0.026 ms</title></rect>
+<rect x="367.38" y="225.85" width="4.78" height="0.15" fill="#00767b"><title>Call 20 · Level · 0.025 ms</title></rect>
+<rect x="379.97" y="224.65" width="4.78" height="1.35" fill="#00767b"><title>Call 21 · Level · 0.225 ms</title></rect>
+<rect x="392.56" y="224.25" width="4.78" height="1.75" fill="#00767b"><title>Call 22 · Level · 0.291 ms</title></rect>
+<rect x="405.15" y="225.33" width="4.78" height="0.67" fill="#00767b"><title>Call 23 · Level · 0.111 ms</title></rect>
+<rect x="417.74" y="224.27" width="4.78" height="1.73" fill="#00767b"><title>Call 24 · Level · 0.289 ms</title></rect>
+<rect x="430.32" y="225.46" width="4.78" height="0.54" fill="#00767b"><title>Call 25 · Level · 0.089 ms</title></rect>
+<rect x="442.91" y="224.24" width="4.78" height="1.76" fill="#00767b"><title>Call 26 · Level · 0.294 ms</title></rect>
+<rect x="455.50" y="225.29" width="4.78" height="0.71" fill="#00767b"><title>Call 27 · Level · 0.119 ms</title></rect>
+<rect x="468.09" y="224.97" width="4.78" height="1.03" fill="#00767b"><title>Call 28 · Level · 0.171 ms</title></rect>
+<rect x="480.68" y="225.13" width="4.78" height="0.87" fill="#00767b"><title>Call 29 · Level · 0.145 ms</title></rect>
+<rect x="493.26" y="223.87" width="4.78" height="2.13" fill="#00767b"><title>Call 30 · Level · 0.355 ms</title></rect>
+<rect x="505.85" y="225.18" width="4.78" height="0.82" fill="#00767b"><title>Call 31 · Level · 0.137 ms</title></rect>
+<rect x="518.44" y="224.44" width="4.78" height="1.56" fill="#00767b"><title>Call 32 · Level · 0.260 ms</title></rect>
+<rect x="531.03" y="224.98" width="4.78" height="1.02" fill="#00767b"><title>Call 33 · Level · 0.170 ms</title></rect>
+<rect x="543.62" y="224.27" width="4.78" height="1.73" fill="#00767b"><title>Call 34 · Level · 0.288 ms</title></rect>
+<rect x="556.21" y="225.10" width="4.78" height="0.90" fill="#00767b"><title>Call 35 · Level · 0.150 ms</title></rect>
+<rect x="568.79" y="226.00" width="4.78" height="0.26" fill="#00767b"><title>Call 36 · Level · -0.043 ms</title></rect>
+<rect x="581.38" y="225.93" width="4.78" height="0.07" fill="#00767b"><title>Call 37 · Level · 0.012 ms</title></rect>
+<rect x="593.97" y="224.79" width="4.78" height="1.21" fill="#00767b"><title>Call 38 · Level · 0.201 ms</title></rect>
+<rect x="606.56" y="224.31" width="4.78" height="1.69" fill="#00767b"><title>Call 39 · Level · 0.282 ms</title></rect>
+<rect x="619.15" y="225.01" width="4.78" height="0.99" fill="#00767b"><title>Call 40 · Level · 0.165 ms</title></rect>
+<rect x="631.74" y="224.72" width="4.78" height="1.28" fill="#00767b"><title>Call 41 · Level · 0.213 ms</title></rect>
+<rect x="644.32" y="223.75" width="4.78" height="2.25" fill="#00767b"><title>Call 42 · Level · 0.375 ms</title></rect>
+<rect x="656.91" y="223.60" width="4.78" height="2.40" fill="#00767b"><title>Call 43 · Level · 0.399 ms</title></rect>
+<rect x="669.50" y="225.34" width="4.78" height="0.66" fill="#00767b"><title>Call 44 · Level · 0.110 ms</title></rect>
+<rect x="682.09" y="225.35" width="4.78" height="0.65" fill="#00767b"><title>Call 45 · Level · 0.109 ms</title></rect>
+<rect x="694.68" y="225.15" width="4.78" height="0.85" fill="#00767b"><title>Call 46 · Level · 0.142 ms</title></rect>
+<rect x="707.26" y="225.35" width="4.78" height="0.65" fill="#00767b"><title>Call 47 · Level · 0.109 ms</title></rect>
+<rect x="719.85" y="224.93" width="4.78" height="1.07" fill="#00767b"><title>Call 48 · Level · 0.178 ms</title></rect>
+<rect x="732.44" y="225.47" width="4.78" height="0.53" fill="#00767b"><title>Call 49 · Level · 0.088 ms</title></rect>
+<rect x="745.03" y="225.24" width="4.78" height="0.76" fill="#00767b"><title>Call 50 · Level · 0.127 ms</title></rect>
+<rect x="757.62" y="224.89" width="4.78" height="1.11" fill="#00767b"><title>Call 51 · Level · 0.185 ms</title></rect>
+<rect x="770.21" y="225.20" width="4.78" height="0.80" fill="#00767b"><title>Call 52 · Level · 0.134 ms</title></rect>
+<rect x="782.79" y="225.90" width="4.78" height="0.10" fill="#00767b"><title>Call 53 · Level · 0.017 ms</title></rect>
+<rect x="795.38" y="225.87" width="4.78" height="0.13" fill="#00767b"><title>Call 54 · Level · 0.022 ms</title></rect>
+<rect x="807.97" y="225.09" width="4.78" height="0.91" fill="#00767b"><title>Call 55 · Level · 0.151 ms</title></rect>
+<rect x="820.56" y="223.72" width="4.78" height="2.28" fill="#00767b"><title>Call 56 · Level · 0.380 ms</title></rect>
+<rect x="833.15" y="225.21" width="4.78" height="0.79" fill="#00767b"><title>Call 57 · Level · 0.131 ms</title></rect>
+<rect x="845.74" y="224.45" width="4.78" height="1.55" fill="#00767b"><title>Call 58 · Level · 0.258 ms</title></rect>
+<rect x="858.32" y="224.09" width="4.78" height="1.91" fill="#00767b"><title>Call 59 · Level · 0.319 ms</title></rect>
+<rect x="870.91" y="223.35" width="4.78" height="2.65" fill="#00767b"><title>Call 60 · Level · 0.441 ms</title></rect>
+<rect x="883.50" y="224.73" width="4.78" height="1.27" fill="#00767b"><title>Call 61 · Level · 0.212 ms</title></rect>
+<rect x="896.09" y="226.00" width="4.78" height="20.18" fill="#00767b"><title>Call 62 · Level · -3.363 ms</title></rect>
+<rect x="908.68" y="223.57" width="4.78" height="2.43" fill="#00767b"><title>Call 63 · Level · 0.406 ms</title></rect>
+<rect x="921.26" y="224.81" width="4.78" height="1.19" fill="#00767b"><title>Call 64 · Level · 0.198 ms</title></rect>
+<rect x="933.85" y="225.13" width="4.78" height="0.87" fill="#00767b"><title>Call 65 · Level · 0.145 ms</title></rect>
+<rect x="946.44" y="225.05" width="4.78" height="0.95" fill="#00767b"><title>Call 66 · Level · 0.158 ms</title></rect>
+<rect x="959.03" y="225.15" width="4.78" height="0.85" fill="#00767b"><title>Call 67 · Level · 0.142 ms</title></rect>
+<rect x="971.62" y="223.01" width="4.78" height="2.99" fill="#00767b"><title>Call 68 · Level · 0.498 ms</title></rect>
+<rect x="984.21" y="225.32" width="4.78" height="0.68" fill="#00767b"><title>Call 69 · Level · 0.114 ms</title></rect>
+<rect x="135.01" y="212.67" width="4.78" height="13.33" fill="#ba4f1b"><title>Call 2 · Morton · 2.221 ms</title></rect>
+<rect x="147.60" y="225.82" width="4.78" height="0.18" fill="#ba4f1b"><title>Call 3 · Morton · 0.030 ms</title></rect>
+<rect x="160.19" y="155.50" width="4.78" height="70.50" fill="#ba4f1b"><title>Call 4 · Morton · 11.749 ms</title></rect>
+<rect x="172.78" y="192.15" width="4.78" height="33.85" fill="#ba4f1b"><title>Call 5 · Morton · 5.642 ms</title></rect>
+<rect x="185.36" y="154.79" width="4.78" height="71.21" fill="#ba4f1b"><title>Call 6 · Morton · 11.868 ms</title></rect>
+<rect x="197.95" y="200.58" width="4.78" height="25.42" fill="#ba4f1b"><title>Call 7 · Morton · 4.237 ms</title></rect>
+<rect x="210.54" y="148.77" width="4.78" height="77.23" fill="#ba4f1b"><title>Call 8 · Morton · 12.872 ms</title></rect>
+<rect x="223.13" y="197.93" width="4.78" height="28.07" fill="#ba4f1b"><title>Call 9 · Morton · 4.679 ms</title></rect>
+<rect x="235.72" y="226.00" width="4.78" height="30.65" fill="#ba4f1b"><title>Call 10 · Morton · -5.109 ms</title></rect>
+<rect x="248.30" y="226.00" width="4.78" height="58.57" fill="#ba4f1b"><title>Call 11 · Morton · -9.762 ms</title></rect>
+<rect x="260.89" y="226.00" width="4.78" height="16.58" fill="#ba4f1b"><title>Call 12 · Morton · -2.763 ms</title></rect>
+<rect x="273.48" y="226.00" width="4.78" height="58.70" fill="#ba4f1b"><title>Call 13 · Morton · -9.783 ms</title></rect>
+<rect x="286.07" y="226.00" width="4.78" height="16.75" fill="#ba4f1b"><title>Call 14 · Morton · -2.792 ms</title></rect>
+<rect x="298.66" y="226.00" width="4.78" height="58.45" fill="#ba4f1b"><title>Call 15 · Morton · -9.742 ms</title></rect>
+<rect x="311.25" y="226.00" width="4.78" height="16.01" fill="#ba4f1b"><title>Call 16 · Morton · -2.668 ms</title></rect>
+<rect x="323.83" y="210.49" width="4.78" height="15.51" fill="#ba4f1b"><title>Call 17 · Morton · 2.585 ms</title></rect>
+<rect x="336.42" y="203.76" width="4.78" height="22.24" fill="#ba4f1b"><title>Call 18 · Morton · 3.707 ms</title></rect>
+<rect x="349.01" y="212.80" width="4.78" height="13.20" fill="#ba4f1b"><title>Call 19 · Morton · 2.199 ms</title></rect>
+<rect x="361.60" y="225.90" width="4.78" height="0.10" fill="#ba4f1b"><title>Call 20 · Morton · 0.017 ms</title></rect>
+<rect x="374.19" y="164.24" width="4.78" height="61.76" fill="#ba4f1b"><title>Call 21 · Morton · 10.293 ms</title></rect>
+<rect x="386.78" y="197.02" width="4.78" height="28.98" fill="#ba4f1b"><title>Call 22 · Morton · 4.830 ms</title></rect>
+<rect x="399.36" y="159.85" width="4.78" height="66.15" fill="#ba4f1b"><title>Call 23 · Morton · 11.025 ms</title></rect>
+<rect x="411.95" y="201.61" width="4.78" height="24.39" fill="#ba4f1b"><title>Call 24 · Morton · 4.066 ms</title></rect>
+<rect x="424.54" y="157.54" width="4.78" height="68.46" fill="#ba4f1b"><title>Call 25 · Morton · 11.411 ms</title></rect>
+<rect x="437.13" y="196.87" width="4.78" height="29.13" fill="#ba4f1b"><title>Call 26 · Morton · 4.855 ms</title></rect>
+<rect x="449.72" y="226.00" width="4.78" height="33.71" fill="#ba4f1b"><title>Call 27 · Morton · -5.619 ms</title></rect>
+<rect x="462.30" y="226.00" width="4.78" height="62.15" fill="#ba4f1b"><title>Call 28 · Morton · -10.358 ms</title></rect>
+<rect x="474.89" y="226.00" width="4.78" height="17.14" fill="#ba4f1b"><title>Call 29 · Morton · -2.857 ms</title></rect>
+<rect x="487.48" y="226.00" width="4.78" height="57.94" fill="#ba4f1b"><title>Call 30 · Morton · -9.657 ms</title></rect>
+<rect x="500.07" y="226.00" width="4.78" height="16.19" fill="#ba4f1b"><title>Call 31 · Morton · -2.699 ms</title></rect>
+<rect x="512.66" y="226.00" width="4.78" height="57.10" fill="#ba4f1b"><title>Call 32 · Morton · -9.517 ms</title></rect>
+<rect x="525.25" y="226.00" width="4.78" height="16.63" fill="#ba4f1b"><title>Call 33 · Morton · -2.771 ms</title></rect>
+<rect x="537.83" y="209.84" width="4.78" height="16.16" fill="#ba4f1b"><title>Call 34 · Morton · 2.693 ms</title></rect>
+<rect x="550.42" y="203.09" width="4.78" height="22.91" fill="#ba4f1b"><title>Call 35 · Morton · 3.818 ms</title></rect>
+<rect x="563.01" y="213.10" width="4.78" height="12.90" fill="#ba4f1b"><title>Call 36 · Morton · 2.151 ms</title></rect>
+<rect x="575.60" y="225.85" width="4.78" height="0.15" fill="#ba4f1b"><title>Call 37 · Morton · 0.026 ms</title></rect>
+<rect x="588.19" y="164.84" width="4.78" height="61.16" fill="#ba4f1b"><title>Call 38 · Morton · 10.194 ms</title></rect>
+<rect x="600.78" y="197.91" width="4.78" height="28.09" fill="#ba4f1b"><title>Call 39 · Morton · 4.681 ms</title></rect>
+<rect x="613.36" y="164.57" width="4.78" height="61.43" fill="#ba4f1b"><title>Call 40 · Morton · 10.238 ms</title></rect>
+<rect x="625.95" y="201.63" width="4.78" height="24.37" fill="#ba4f1b"><title>Call 41 · Morton · 4.062 ms</title></rect>
+<rect x="638.54" y="165.09" width="4.78" height="60.91" fill="#ba4f1b"><title>Call 42 · Morton · 10.152 ms</title></rect>
+<rect x="651.13" y="198.86" width="4.78" height="27.14" fill="#ba4f1b"><title>Call 43 · Morton · 4.523 ms</title></rect>
+<rect x="663.72" y="226.00" width="4.78" height="32.17" fill="#ba4f1b"><title>Call 44 · Morton · -5.361 ms</title></rect>
+<rect x="676.30" y="226.00" width="4.78" height="58.25" fill="#ba4f1b"><title>Call 45 · Morton · -9.709 ms</title></rect>
+<rect x="688.89" y="226.00" width="4.78" height="16.69" fill="#ba4f1b"><title>Call 46 · Morton · -2.782 ms</title></rect>
+<rect x="701.48" y="226.00" width="4.78" height="56.70" fill="#ba4f1b"><title>Call 47 · Morton · -9.449 ms</title></rect>
+<rect x="714.07" y="226.00" width="4.78" height="16.58" fill="#ba4f1b"><title>Call 48 · Morton · -2.763 ms</title></rect>
+<rect x="726.66" y="226.00" width="4.78" height="62.52" fill="#ba4f1b"><title>Call 49 · Morton · -10.421 ms</title></rect>
+<rect x="739.25" y="226.00" width="4.78" height="16.04" fill="#ba4f1b"><title>Call 50 · Morton · -2.674 ms</title></rect>
+<rect x="751.83" y="208.92" width="4.78" height="17.08" fill="#ba4f1b"><title>Call 51 · Morton · 2.846 ms</title></rect>
+<rect x="764.42" y="202.85" width="4.78" height="23.15" fill="#ba4f1b"><title>Call 52 · Morton · 3.859 ms</title></rect>
+<rect x="777.01" y="212.84" width="4.78" height="13.16" fill="#ba4f1b"><title>Call 53 · Morton · 2.194 ms</title></rect>
+<rect x="789.60" y="225.90" width="4.78" height="0.10" fill="#ba4f1b"><title>Call 54 · Morton · 0.017 ms</title></rect>
+<rect x="802.19" y="160.92" width="4.78" height="65.08" fill="#ba4f1b"><title>Call 55 · Morton · 10.847 ms</title></rect>
+<rect x="814.78" y="195.71" width="4.78" height="30.29" fill="#ba4f1b"><title>Call 56 · Morton · 5.048 ms</title></rect>
+<rect x="827.36" y="160.94" width="4.78" height="65.06" fill="#ba4f1b"><title>Call 57 · Morton · 10.843 ms</title></rect>
+<rect x="839.95" y="202.70" width="4.78" height="23.30" fill="#ba4f1b"><title>Call 58 · Morton · 3.884 ms</title></rect>
+<rect x="852.54" y="141.66" width="4.78" height="84.34" fill="#ba4f1b"><title>Call 59 · Morton · 14.056 ms</title></rect>
+<rect x="865.13" y="199.62" width="4.78" height="26.38" fill="#ba4f1b"><title>Call 60 · Morton · 4.397 ms</title></rect>
+<rect x="877.72" y="226.00" width="4.78" height="28.93" fill="#ba4f1b"><title>Call 61 · Morton · -4.822 ms</title></rect>
+<rect x="890.30" y="226.00" width="4.78" height="64.00" fill="#ba4f1b"><title>Call 62 · Morton · -10.666 ms</title></rect>
+<rect x="902.89" y="226.00" width="4.78" height="16.41" fill="#ba4f1b"><title>Call 63 · Morton · -2.735 ms</title></rect>
+<rect x="915.48" y="226.00" width="4.78" height="60.50" fill="#ba4f1b"><title>Call 64 · Morton · -10.083 ms</title></rect>
+<rect x="928.07" y="226.00" width="4.78" height="17.15" fill="#ba4f1b"><title>Call 65 · Morton · -2.858 ms</title></rect>
+<rect x="940.66" y="226.00" width="4.78" height="64.76" fill="#ba4f1b"><title>Call 66 · Morton · -10.793 ms</title></rect>
+<rect x="953.25" y="226.00" width="4.78" height="18.26" fill="#ba4f1b"><title>Call 67 · Morton · -3.044 ms</title></rect>
+<rect x="965.83" y="208.60" width="4.78" height="17.40" fill="#ba4f1b"><title>Call 68 · Morton · 2.900 ms</title></rect>
+<rect x="978.42" y="201.71" width="4.78" height="24.29" fill="#ba4f1b"><title>Call 69 · Morton · 4.049 ms</title></rect>
+<text x="134" y="337" font-size="13" text-anchor="start" font-weight="400" fill="#132f46">Call 2</text>
+<text x="990" y="337" font-size="13" text-anchor="end" font-weight="400" fill="#132f46">Call 69</text>
+<text x="32" y="377" font-size="18" text-anchor="start" font-weight="650" fill="#132f46">ADER 48³</text>
+<rect x="134.00" y="408" width="285.33" height="180" fill="#f0f4f6"/>
+<text x="277" y="396" font-size="14" text-anchor="middle" font-weight="500" fill="#132f46">Cycle 1</text>
+<rect x="419.33" y="408" width="285.33" height="180" fill="#e8eef1"/>
+<text x="562" y="396" font-size="14" text-anchor="middle" font-weight="500" fill="#132f46">Cycle 2</text>
+<rect x="704.67" y="408" width="285.33" height="180" fill="#f0f4f6"/>
+<text x="847" y="396" font-size="14" text-anchor="middle" font-weight="500" fill="#132f46">Cycle 3</text>
+<path d="M134 588 H990" stroke="#c6d4de" stroke-width="0.7"/>
+<text x="122" y="593" font-size="13" text-anchor="end" font-weight="400" fill="#132f46">-250</text>
+<path d="M134 543 H990" stroke="#c6d4de" stroke-width="0.7"/>
+<text x="122" y="548" font-size="13" text-anchor="end" font-weight="400" fill="#132f46">-125</text>
+<path d="M134 498 H990" stroke="#638095" stroke-width="1.2"/>
+<text x="122" y="503" font-size="13" text-anchor="end" font-weight="400" fill="#132f46">0</text>
+<path d="M134 453 H990" stroke="#c6d4de" stroke-width="0.7"/>
+<text x="122" y="458" font-size="13" text-anchor="end" font-weight="400" fill="#132f46">+125</text>
+<path d="M134 408 H990" stroke="#c6d4de" stroke-width="0.7"/>
+<text x="122" y="413" font-size="13" text-anchor="end" font-weight="400" fill="#132f46">+250</text>
+<text x="16" y="444" font-size="13" text-anchor="start" font-weight="600" fill="#132f46">Rank 0</text>
+<text x="16" y="460" font-size="13" text-anchor="start" font-weight="400" fill="#132f46">early</text>
+<text x="16" y="536" font-size="13" text-anchor="start" font-weight="600" fill="#132f46">Rank 1</text>
+<text x="16" y="552" font-size="13" text-anchor="start" font-weight="400" fill="#132f46">early</text>
+<rect x="150.35" y="497.92" width="10.00" height="0.08" fill="#00767b"><title>Call 2 · Level · 0.213 ms</title></rect>
+<rect x="182.06" y="497.99" width="10.00" height="0.01" fill="#00767b"><title>Call 3 · Level · 0.027 ms</title></rect>
+<rect x="213.76" y="498.00" width="10.00" height="2.67" fill="#00767b"><title>Call 4 · Level · -7.414 ms</title></rect>
+<rect x="245.46" y="497.66" width="10.00" height="0.34" fill="#00767b"><title>Call 5 · Level · 0.947 ms</title></rect>
+<rect x="277.17" y="497.90" width="10.00" height="0.10" fill="#00767b"><title>Call 6 · Level · 0.275 ms</title></rect>
+<rect x="308.87" y="498.00" width="10.00" height="0.27" fill="#00767b"><title>Call 7 · Level · -0.763 ms</title></rect>
+<rect x="340.57" y="497.73" width="10.00" height="0.27" fill="#00767b"><title>Call 8 · Level · 0.762 ms</title></rect>
+<rect x="372.28" y="497.09" width="10.00" height="0.91" fill="#00767b"><title>Call 9 · Level · 2.517 ms</title></rect>
+<rect x="403.98" y="498.00" width="10.00" height="0.05" fill="#00767b"><title>Call 10 · Level · -0.130 ms</title></rect>
+<rect x="435.69" y="497.79" width="10.00" height="0.21" fill="#00767b"><title>Call 11 · Level · 0.595 ms</title></rect>
+<rect x="467.39" y="497.99" width="10.00" height="0.01" fill="#00767b"><title>Call 12 · Level · 0.040 ms</title></rect>
+<rect x="499.09" y="498.00" width="10.00" height="3.09" fill="#00767b"><title>Call 13 · Level · -8.595 ms</title></rect>
+<rect x="530.80" y="498.00" width="10.00" height="0.82" fill="#00767b"><title>Call 14 · Level · -2.264 ms</title></rect>
+<rect x="562.50" y="497.85" width="10.00" height="0.15" fill="#00767b"><title>Call 15 · Level · 0.427 ms</title></rect>
+<rect x="594.20" y="498.00" width="10.00" height="0.51" fill="#00767b"><title>Call 16 · Level · -1.403 ms</title></rect>
+<rect x="625.91" y="497.94" width="10.00" height="0.06" fill="#00767b"><title>Call 17 · Level · 0.154 ms</title></rect>
+<rect x="657.61" y="497.81" width="10.00" height="0.19" fill="#00767b"><title>Call 18 · Level · 0.532 ms</title></rect>
+<rect x="689.31" y="498.00" width="10.00" height="0.11" fill="#00767b"><title>Call 19 · Level · -0.295 ms</title></rect>
+<rect x="721.02" y="498.00" width="10.00" height="0.06" fill="#00767b"><title>Call 20 · Level · -0.164 ms</title></rect>
+<rect x="752.72" y="497.99" width="10.00" height="0.01" fill="#00767b"><title>Call 21 · Level · 0.028 ms</title></rect>
+<rect x="784.43" y="493.41" width="10.00" height="4.59" fill="#00767b"><title>Call 22 · Level · 12.737 ms</title></rect>
+<rect x="816.13" y="493.17" width="10.00" height="4.83" fill="#00767b"><title>Call 23 · Level · 13.404 ms</title></rect>
+<rect x="847.83" y="497.73" width="10.00" height="0.27" fill="#00767b"><title>Call 24 · Level · 0.750 ms</title></rect>
+<rect x="879.54" y="498.00" width="10.00" height="0.44" fill="#00767b"><title>Call 25 · Level · -1.235 ms</title></rect>
+<rect x="911.24" y="497.91" width="10.00" height="0.09" fill="#00767b"><title>Call 26 · Level · 0.243 ms</title></rect>
+<rect x="942.94" y="496.79" width="10.00" height="1.21" fill="#00767b"><title>Call 27 · Level · 3.367 ms</title></rect>
+<rect x="974.65" y="498.00" width="10.00" height="0.40" fill="#00767b"><title>Call 28 · Level · -1.101 ms</title></rect>
+<rect x="139.35" y="493.89" width="10.00" height="4.11" fill="#ba4f1b"><title>Call 2 · Morton · 11.416 ms</title></rect>
+<rect x="171.06" y="497.99" width="10.00" height="0.01" fill="#ba4f1b"><title>Call 3 · Morton · 0.026 ms</title></rect>
+<rect x="202.76" y="418.13" width="10.00" height="79.87" fill="#ba4f1b"><title>Call 4 · Morton · 221.863 ms</title></rect>
+<rect x="234.46" y="483.95" width="10.00" height="14.05" fill="#ba4f1b"><title>Call 5 · Morton · 39.022 ms</title></rect>
+<rect x="266.17" y="498.00" width="10.00" height="14.36" fill="#ba4f1b"><title>Call 6 · Morton · -39.890 ms</title></rect>
+<rect x="297.87" y="498.00" width="10.00" height="79.14" fill="#ba4f1b"><title>Call 7 · Morton · -219.840 ms</title></rect>
+<rect x="329.57" y="498.00" width="10.00" height="8.31" fill="#ba4f1b"><title>Call 8 · Morton · -23.084 ms</title></rect>
+<rect x="361.28" y="491.11" width="10.00" height="6.89" fill="#ba4f1b"><title>Call 9 · Morton · 19.149 ms</title></rect>
+<rect x="392.98" y="488.85" width="10.00" height="9.15" fill="#ba4f1b"><title>Call 10 · Morton · 25.415 ms</title></rect>
+<rect x="424.69" y="492.97" width="10.00" height="5.03" fill="#ba4f1b"><title>Call 11 · Morton · 13.968 ms</title></rect>
+<rect x="456.39" y="497.98" width="10.00" height="0.02" fill="#ba4f1b"><title>Call 12 · Morton · 0.056 ms</title></rect>
+<rect x="488.09" y="421.57" width="10.00" height="76.43" fill="#ba4f1b"><title>Call 13 · Morton · 212.299 ms</title></rect>
+<rect x="519.80" y="487.06" width="10.00" height="10.94" fill="#ba4f1b"><title>Call 14 · Morton · 30.386 ms</title></rect>
+<rect x="551.50" y="498.00" width="10.00" height="14.34" fill="#ba4f1b"><title>Call 15 · Morton · -39.837 ms</title></rect>
+<rect x="583.20" y="498.00" width="10.00" height="77.69" fill="#ba4f1b"><title>Call 16 · Morton · -215.798 ms</title></rect>
+<rect x="614.91" y="498.00" width="10.00" height="5.62" fill="#ba4f1b"><title>Call 17 · Morton · -15.619 ms</title></rect>
+<rect x="646.61" y="486.93" width="10.00" height="11.07" fill="#ba4f1b"><title>Call 18 · Morton · 30.741 ms</title></rect>
+<rect x="678.31" y="488.42" width="10.00" height="9.58" fill="#ba4f1b"><title>Call 19 · Morton · 26.616 ms</title></rect>
+<rect x="710.02" y="490.40" width="10.00" height="7.60" fill="#ba4f1b"><title>Call 20 · Morton · 21.099 ms</title></rect>
+<rect x="741.72" y="497.98" width="10.00" height="0.02" fill="#ba4f1b"><title>Call 21 · Morton · 0.060 ms</title></rect>
+<rect x="773.43" y="419.09" width="10.00" height="78.91" fill="#ba4f1b"><title>Call 22 · Morton · 219.181 ms</title></rect>
+<rect x="805.13" y="492.02" width="10.00" height="5.98" fill="#ba4f1b"><title>Call 23 · Morton · 16.604 ms</title></rect>
+<rect x="836.83" y="498.00" width="10.00" height="14.47" fill="#ba4f1b"><title>Call 24 · Morton · -40.185 ms</title></rect>
+<rect x="868.54" y="498.00" width="10.00" height="80.99" fill="#ba4f1b"><title>Call 25 · Morton · -224.965 ms</title></rect>
+<rect x="900.24" y="498.00" width="10.00" height="8.49" fill="#ba4f1b"><title>Call 26 · Morton · -23.584 ms</title></rect>
+<rect x="931.94" y="491.78" width="10.00" height="6.22" fill="#ba4f1b"><title>Call 27 · Morton · 17.286 ms</title></rect>
+<rect x="963.65" y="488.90" width="10.00" height="9.10" fill="#ba4f1b"><title>Call 28 · Morton · 25.291 ms</title></rect>
+<text x="134" y="609" font-size="13" text-anchor="start" font-weight="400" fill="#132f46">Call 2</text>
+<text x="990" y="609" font-size="13" text-anchor="end" font-weight="400" fill="#132f46">Call 28</text>
+<text x="32" y="657" font-size="14" text-anchor="start" font-weight="400" fill="#465e71">MrCharlie  •  Two HPX localities with two workers each  •  Separate diagnostic runs  •  Setup call excluded</text>
+</g></svg>

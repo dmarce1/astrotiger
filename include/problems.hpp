@@ -55,15 +55,18 @@ void runFront(Run const& run);
 void runMarshak(Run const& run);
 void runMarshakM2(Run const& run);
 void runMarshakM3(Run const& run);
+void runMarshakM4(Run const& run);
 void runPeriodicRadiation(Run const& run);
 void runEnsman(Run const& run);
 void runGaussian(Run const& run);
 void runGaussianM1(Run const& run);
 void runGaussianM2(Run const& run);
 void runGaussianM3(Run const& run);
+void runGaussianM4(Run const& run);
 void runRadiationM1(Run const& run);
 void runRadiationM2(Run const& run);
 void runRadiationM3(Run const& run);
+void runRadiationM4(Run const& run);
 void runDiffusion(Run const& run);
 
 }    // namespace problems

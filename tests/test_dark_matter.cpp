@@ -70,6 +70,63 @@ TEST(DarkMatter, RejectsMissingOrMismatchedMeshBeforeGathering) {
     EXPECT_THROW(particles.potentialEnergy(field), std::logic_error);
 }
 
+TEST(DarkMatter, ChangedPositionsAreCheckedBeforeMeshAccess) {
+    std::array bodies{Particle{{.25, .5, .75}, {}, 1.}};
+    Particles particles(bodies, 1.);
+    gravity::Solver field(4, 1., {.boundary = gravity::Boundary::periodic});
+    std::array<double, 64> density{};
+    particles.deposit(density, 4);
+    auto const prior = density;
+    // The caller owns the span and can edit a position after construction.
+    bodies[0].position[0] = 1.;
+    EXPECT_THROW(particles.deposit(density, 4), std::invalid_argument);
+    EXPECT_EQ(density, prior);
+    EXPECT_THROW(particles.potentialEnergy(field), std::invalid_argument);
+}
+
+TEST(DarkMatter, NonfiniteIntervalsCannotChangeTheKickOrStepLimit) {
+    std::array bodies{Particle{{.25, .5, .75}, {.5, 0., 0.}, 1.}};
+    Particles particles(bodies, 1.);
+    gravity::Solver field(4, 1., {.boundary = gravity::Boundary::periodic});
+    std::array<double, 64> density{};
+    particles.deposit(density, 4);
+    field.solve(density);
+    particles.finishKick(field, 0.);
+    auto const prior = bodies;
+    auto const dt = particles.stepLimit(1.);
+    for (double invalid : {std::numeric_limits<double>::quiet_NaN(),
+             std::numeric_limits<double>::infinity()}) {
+        EXPECT_THROW(particles.finishKick(field, invalid), std::invalid_argument);
+        EXPECT_THROW(particles.kickDrift(field, invalid, .1), std::invalid_argument);
+        EXPECT_THROW(particles.kickDrift(field, .1, invalid), std::invalid_argument);
+        EXPECT_EQ(bodies, prior);
+        EXPECT_EQ(particles.stepLimit(1.), dt);
+    }
+}
+
+TEST(DarkMatter, LargeMassFitsAfterCornerWeighting) {
+    std::array bodies{Particle{{}, {}, 0x1p1020}};
+    Particles particles(bodies, 1.);
+    std::array<double, 64> density{};
+    particles.deposit(density, 4);
+    EXPECT_EQ(std::count(density.begin(), density.end(), 0x1p1023), 8);
+    EXPECT_EQ(std::count(density.begin(), density.end(), 0.), 56);
+}
+
+TEST(DarkMatter, StepLimitRetainsRepresentableHighFrequencies) {
+    gravity::Solver field(4, 1., {.boundary = gravity::Boundary::periodic});
+    std::array<double, 64> density{};
+    field.solve(density);
+    std::array bodies{Particle{{.125, .125, .125}, {}, 0x1p1014}};
+    Particles particles(bodies, 1.);
+    particles.deposit(density, 4);
+    particles.finishKick(field, 0.);
+    EXPECT_DOUBLE_EQ(particles.stepLimit(2.), 0x1p-510 / (5 * std::sqrt(8 * pi)));
+    bodies[0].momentum[1] = 0x1p1022;
+    particles.finishKick(field, 0.);
+    EXPECT_DOUBLE_EQ(particles.stepLimit(2.), 0x1p-1022 / 10);
+}
+
 TEST(DarkMatter, FractionallyShiftedFourierModeMatchesBothCloudTransfers) {
     constexpr int n = 8;
     constexpr double length = 3, h = length / n, constant = 0.5;

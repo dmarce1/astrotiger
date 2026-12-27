@@ -121,9 +121,12 @@ namespace {
         }
         std::optional<amr::PeriodicGravity<Mesh>> gravity;
         amr::distributed::Result report;
-        if (!options.distributed || time >= run.finalTime) {
+        if (!options.distributed) {
             gravity.emplace(mesh, problem.length, problem.constant, particles, method);
             report.initialPotential = gravity->potentialEnergy();
+        } else if (time >= run.finalTime) {
+            report = amr::distributed::refreshGravity(mesh, time, stepping,
+                problem.length, problem.constant, particles);
         }
         auto const initial = mesh.totals();
         ParticleTotals const initialDM(particles);
@@ -136,22 +139,7 @@ namespace {
         if (run.output) {
             snapshot(!run.restart.empty());
         }
-        auto const advance = [&] {
-            if (!options.distributed) {
-                step = checkpoint::nextCycle(step);
-                double const dt = gravity->advance(time, run.finalTime, stepping);
-                time = Mesh::Grid::stepEndTime(time, dt, run.finalTime);
-                fineSteps += mesh.lastFineSteps();
-                updates += mesh.lastCellUpdates();
-                return;
-            }
-            int const count = amr::distributed::batchLimit(step, options, run);
-            auto const result = amr::distributed::advance(mesh, time, run.finalTime, count,
-                stepping, problem.length, problem.constant, particles);
-            time = result.time;
-            step += result.cycles;
-            fineSteps += result.fineSteps;
-            updates += result.updates;
+        auto const accumulate = [&report](amr::distributed::Result const &result) {
             if (!report.poissonWidth) {
                 report.initialPotential = result.initialPotential;
             }
@@ -166,21 +154,50 @@ namespace {
             report.gravityPackets += result.gravityPackets;
             report.particleMigrations += result.particleMigrations;
             report.remoteParticleSteps += result.remoteParticleSteps;
+            report.poissonCells += result.poissonCells;
+            report.remotePoissonCells += result.remotePoissonCells;
+            report.poissonCycles += result.poissonCycles;
+            report.poissonBytes += result.poissonBytes;
+            report.poissonPackets += result.poissonPackets;
+        };
+        amr::distributed::Endpoint endpoint;
+        auto const advance = [&] {
+            if (!options.distributed) {
+                step = checkpoint::nextCycle(step);
+                double const dt = gravity->advance(time, run.finalTime, stepping);
+                time = Mesh::Grid::stepEndTime(time, dt, run.finalTime);
+                fineSteps += mesh.lastFineSteps();
+                updates += mesh.lastCellUpdates();
+                return;
+            }
+            int const count = amr::distributed::batchLimit(step, options, run);
+            auto const result = amr::distributed::advance(mesh, time, run.finalTime, count,
+                stepping, problem.length, problem.constant, particles,
+                options.regridInterval && (step + count) % options.regridInterval == 0 ?
+                    &endpoint : nullptr);
+            time = result.time;
+            step += result.cycles;
+            fineSteps += result.fineSteps;
+            updates += result.updates;
+            accumulate(result);
         };
         while (time < run.finalTime) {
             advance();
             if (options.regridInterval && step % options.regridInterval == 0) {
                 if (!options.distributed) {
                     changes += gravity->adapt(options.threshold);
-                } else if (mesh.adapt(options.threshold)) {
-                    ++changes;
-                    // Settle the changed binding before any snapshot, restart
-                    // or next batch. Only the console owns the remapped state.
-                    amr::PeriodicGravity remapped(mesh, problem.length, problem.constant, particles);
-                    remapped.correctRemap(report.finalPotential);
-                    report.finalPotential = remapped.potentialEnergy();
-                    report.poissonWidth = remapped.width();
-                    report.residual = remapped.residual();
+                } else {
+                    amr::gravity_work::BindingRemap const previous(mesh, endpoint.phi);
+                    endpoint.phi.clear();
+                    if (mesh.adapt(options.threshold)) {
+                        ++changes;
+                        amr::distributed::Endpoint next;
+                        accumulate(amr::distributed::refreshGravity(mesh, time, stepping,
+                            problem.length, problem.constant, particles, &next));
+                        std::vector<std::vector<double>> work;
+                        previous.apply(mesh, problem.length, particles, endpoint.particles,
+                            next.particles, next.phi, work);
+                    }
                 }
             }
             if (run.output) {
@@ -222,9 +239,13 @@ namespace {
         }
         if (options.distributed) {
             std::printf("localities=%zu halo_bytes=%zu halo_buffers=%zu transfer_bytes=%zu "
-                        "transfer_buffers=%zu gravity_bytes=%zu gravity_buffers=%zu",
+                        "transfer_buffers=%zu gravity_bytes=%zu gravity_buffers=%zu "
+                        "poisson_cells=%zu remote_poisson_cells=%zu poisson_cycles=%zu "
+                        "poisson_bytes=%zu poisson_buffers=%zu",
                 amr::distributed::sites(), report.bytes, report.packets, report.transferBytes,
-                report.transferPackets, report.gravityBytes, report.gravityPackets);
+                report.transferPackets, report.gravityBytes, report.gravityPackets,
+                report.poissonCells, report.remotePoissonCells, report.poissonCycles,
+                report.poissonBytes, report.poissonPackets);
             if (mixed) {
                 std::printf(" particle_migrations=%zu remote_particle_steps=%zu",
                     report.particleMigrations, report.remoteParticleSteps);

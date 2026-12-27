@@ -101,6 +101,32 @@ analytically removing the central singularity. The implementation sums
 background gives the regular kernel a constant Laplacian of −4π, which
 is why the full Hessian and second moments are needed.
 
+## Work on the AMR mesh
+
+In local 3D AMR the mesh deposits the gas and particle masses together.
+Let $q$ denote those cell masses and $\Phi = Kq$ the periodic FMM
+potential. At a fixed resolution the projected map $K$ is symmetric,
+including the self term. Consequently
+
+$$
+\frac{q_1^T\Phi_1-q_0^T\Phi_0}{2}
+= (q_1-q_0)^T\frac{\Phi_1+\Phi_0}{2}.
+$$
+
+The [AMR coupling](../include/amr_gravity.hpp) uses the accepted face mass
+transfers and the midpoint potential, following the time centering in
+[Mullen, Hanawa and Gammie, equations 57–59](https://arxiv.org/pdf/2012.01340#page=8).
+The particle term uses the old and new CIC weights. The seven-point
+Laplacian residual correction applies only to multigrid. FMM skips both
+that correction and its density and residual buffers. When the grid
+changes, the AMR remap separately accounts for the change in binding
+energy.
+
+The [AMR tests](../tests/test_amr_gravity.cpp) check per-cell work across
+coarse and fine faces and total energy and momentum with moving particles
+through remeshing. They exercise RK and ADER with synchronized steps and
+subcycling.
+
 ## Accuracy and checks
 
 The FMM truncation and quadrature errors differ from a multigrid stencil
@@ -116,6 +142,19 @@ an independent periodic sum at α = 2.7, signed sources, ghost cells, a
 constant offset, reciprocity and the analytic wave, sphere and disk.
 The executable cases also exercise the solver selection and time-dependent
 gravity callers.
+
+### Integration checks on MrCharlie
+
+The CPU Release build with James enabled passed the gravity and dark matter
+unit suites, the AMR gravity and options tests, 33 application checks and
+the HPX-only source check. A separate Debug build with James disabled
+passed all 35 tests selected by `GravityFmm.*:Gravity.*` under GCC
+AddressSanitizer and UndefinedBehaviorSanitizer.
+
+The FMM dark-matter restart reproduced the uninterrupted particle CSVs
+byte for byte. A mixed 3D AMR run on a refined Jeans wave with 37 particles
+recovered the same gas and particle diagnostics at the checkpoint and
+rejected a multigrid restart of the FMM data.
 
 ### Field errors on MrCharlie
 

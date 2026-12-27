@@ -227,6 +227,7 @@ Interval ScaleFactor::advance(State start, double elapsed, Clock clock) const {
 }
 
 double ScaleFactor::stepFrequency(double a) const {
+    validate(*this);
     checkScale(a);
     return hubbleConstant == 0 ?
         std::abs(rate) / a :
@@ -236,12 +237,17 @@ double ScaleFactor::stepFrequency(double a) const {
 // Choose a common synchronization interval. The Euler CFL is in supercomoving
 // time, whereas requested output and checkpoint times are physical.
 Interval ScaleFactor::step(State start, double remaining, double cflLimit) const {
+    // A stationary mesh can supply an infinite CFL limit. The requested
+    // physical interval must still be finite before either cap is applied.
+    if (!(remaining >= 0 && std::isfinite(remaining) && cflLimit >= 0)) {
+        throw std::invalid_argument("Invalid cosmological step bounds");
+    }
     double const a = start.a;
     double const frequency = stepFrequency(a);
     double const dt = frequency == 0 ? remaining : std::min(remaining, maxStepFraction / frequency);
     // Try the likely limiting clock first. The fractional change cap keeps
     // either trial away from collapse or the finite drift horizon.
-    if (cflLimit * a * a < dt) {
+    if (static_cast<long double>(cflLimit) * a * a < dt) {
         auto const trial = advance(start, cflLimit, Clock::supercomoving);
         return trial.physical <= dt ? trial : advance(start, dt);
     }
