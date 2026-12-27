@@ -95,8 +95,18 @@ public:
     // Optional diagnostic on the old mesh, once and only for a changed layout.
     bool regrid(Layout const &layout, std::function<void()> const &beforeChange = {});
     bool adapt(double threshold, std::function<void()> const &beforeChange = {});
-    double advance(
-        double time, double finalTime, TimeStepping stepping = TimeStepping::synchronized);
+    // Optional full-mesh audit of an accepted CT interval on the host.
+    // Stages count RK flux inputs or ADER tick starts. Fine steps are
+    // classified by whether they close their parent interval.
+    struct CTChecks {
+        struct Maxima {
+            size_t count = 0;
+            double divergence = 0, jump = 0, coarseFineJump = 0;
+        };
+        Maxima stages, intermediate, closing;
+    };
+    double advance(double time, double finalTime,
+        TimeStepping stepping = TimeStepping::synchronized, CTChecks *checks = nullptr);
     int lastFineSteps() const {
         return lastFineSteps_;
     }
@@ -131,7 +141,14 @@ private:
         int index;
         double base, value;
     };
+    struct TraceCopy {
+        Cell from, to;
+        int source, target;
+    };
     struct Band {
+        // Extend temporary donor traces across the outer rim of each ring.
+        std::vector<TraceCopy> coarseCopies, fineCopies;
+        bool overlapsParent = false;
         std::vector<Cell> coarse, fine;
         // WENO appends stencil means after the CT trace cells.
         size_t coarseTraces = 0, fineTraces = 0;
@@ -198,7 +215,8 @@ private:
     }
     void configure(Layout const &layout);
     void buildEdges();
-    double normalJump(double relativeTolerance) const;
+    double normalJump(double relativeTolerance, double *coarseFine = nullptr) const;
+    void measureCT(typename CTChecks::Maxima &maxima) const;
     enum class TraceAction { potential, electric, verify };
     void synchronize(
         Potentials &values, TraceAction action, int level = -1, bool mixedOnly = false) const;
@@ -237,6 +255,8 @@ private:
     } scratch_;
     void prepareStages(Workspace &work) const;
     void markInterfaces(Subcycling &work) const;
+    void planTraceCopies(Subcycling &work) const;
+    void copyTraces(std::vector<TraceCopy> const &copies);
     void prepareLocalStages(Workspace &work) const;
     bool residentStep(Workspace &work, double dt);
     // Supply speed for CFL, fineDt for a streamed ADER predictor, or

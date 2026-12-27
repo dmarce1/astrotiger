@@ -26,6 +26,46 @@ def invoke(*args, rejection=None):
     return result.stdout
 
 
+def check_noh_wall(records):
+    row = records["noh_wall"]
+    check(row["distributed_amr_layouts"] == ["patch", "octree"] and row["modes"] == ["newtonian"],
+          "Incorrect planar Noh capabilities")
+    base = ["--run.problem=noh-wall", "--grid.cellsPerAxis=64"]
+    uniform = invoke(*base, "--run.finalTime=0.01")
+    check("case=noh_wall steps=" in uniform, "Lost uniform planar Noh")
+    invoke(*base, "--amr.layout=octree", rejection="AMR and ADER require")
+    invoke(*base, "--checkpoint.restart=missing", rejection="Checkpoint restart is unavailable")
+    refined = [*base, "--amr.levels=1"]
+    for extra in ([], ["--amr.subcycle=true"]):
+        invoke(*refined, *extra, rejection="requires --amr.subcycle=false")
+    sync = [*refined, "--amr.subcycle=false", "--checkpoint.interval=0"]
+    for order, layout, mode in [(1, "patch", []), (2, "octree", ["--run.mode=newtonian"])]:
+        log = invoke(*sync, f"--amr.layout={layout}", f"--grid.order={order}",
+                     "--run.finalTime=0.01", *mode)
+        check("case=noh_wall amr=1 " in log and f"order={order} sites=1 " in log, layout)
+    for option, message in [
+            ("run.mode=srhd", "Unsupported --run.mode"),
+            ("grid.order=3", "order 1 or 2"),
+            ("grid.boxLength=2", "requires --grid.boxLength=1"),
+            ("grid.omega.z=1", "Nonzero grid.omega"),
+            ("hydro.integrator=ader", "requires RK"),
+            ("hydro.gamma=1.4", "gamma=5/3"),
+            ("hydro.eos=helmholtz", "requires RK"),
+            ("hydro.species=1", "hydro.species is unavailable"),
+            ("hydro.reconstruction=weno", "WENO reconstruction is unavailable"),
+            ("gravity.selfGravity=true", "AMR gravity requires"),
+            ("amr.distributed=true", "at least two HPX localities"),
+            ("amr.partition=morton", "3D partitioning"),
+            ("run.finalTime=4", "shock would leave")]:
+        invoke(*sync, "--" + option, rejection=message)
+    for block in (0, 3, 6):
+        invoke(*sync, "--amr.layout=octree", f"--amr.blockSize={block}", rejection="even block size")
+    for name in ("noh", "noh_corner", "noh_3d", "noh_wall_3d"):
+        check(not records[name]["distributed_amr"], name)
+        invoke(f"--run.problem={name}", "--amr.levels=1", "--amr.subcycle=false",
+               rejection="AMR and ADER require")
+
+
 def main():
     data = json.loads(invoke("--run.catalog"))
     check(data["schema"] == 1 and data["normalize_hyphens"], "Unexpected schema")
@@ -69,7 +109,8 @@ def main():
     check(set(records["grrad"]["modes"]) == expected | {"packet", "fld", "mcfld"}, "GR modes")
     for name in ("sod", "alfven_wave_3d", "streaming_front_m4", "sedov_3d", "mcfld"):
         check(records[name]["distributed_amr"], f"Lost distributed AMR path for {name}")
-    for name in ("grrad", "gravity", "dark_matter", "radiation_hydro_3d", "noh_wall", "brio_wu"):
+    check_noh_wall(records)
+    for name in ("grrad", "gravity", "dark_matter", "radiation_hydro_3d", "brio_wu"):
         check(not records[name]["distributed_amr"], f"Unverified path for {name}")
     for degree in (1, 4, 16):
         name = f"gaussian_pulse_p{degree}"

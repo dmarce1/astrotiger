@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "dedicated": {
+    "noh_wall": ["noh"]
+  },
+  "pilots": {
+    "radiation_hydro_3d": "Independent gas and radiation owners"
+  },
+  "cases": {
+    "sod":                 ["euler", 32],
+    "alfven_wave_3d":      ["mhd", 8],
+    "streaming_front_m4":  ["rad", 12],
+    "sedov_3d":            ["gravity3_dm", 12],
+    "alfven_wave":         ["mhd", 16],
+    "cosmology_3d":        ["gravity3_dm", 8, 0.65],
+    "current_sheet":       ["mhd", 16],
+    "fast_magnetosonic":   ["mhd", 16],
+    "fast_magnetosonic_3d":["mhd", 8],
+    "field_loop":          ["mhd", 16],
+    "field_loop_3d":       ["mhd", 8],
+    "gaussian_diffusion_m1": ["rad", 8],
+    "gaussian_diffusion_m2": ["rad", 8],
+    "gaussian_diffusion_m3": ["rad", 8],
+    "gaussian_diffusion_m4": ["rad", 8],
+    "gravitating_slab":    ["gravity3", 18, 0.18],
+    "gresho":              ["euler", 32, 0.02],
+    "jeans_stable":        ["gravity3", 20, 9.4e-7],
+    "jeans_unstable":      ["gravity3", 20, 9.4e-7],
+    "kelvin_helmholtz":    ["euler", 32],
+    "mcfld":               ["mcfld", 4],
+    "mhd_blast":           ["mhd", 16],
+    "mhd_blast_axis":      ["mhd", 16],
+    "mhd_rotor":           ["mhd", 16],
+    "mhd_vortex":          ["mhd", 16],
+    "mhd_vortex_3d":       ["mhd", 8],
+    "orszag_tang":         ["mhd", 16, 0.17],
+    "radiation_fld":       ["fld", 8, 0.15],
+    "radiation_front":     ["rad", 64],
+    "sedov":               ["euler", 32],
+    "slow_magnetosonic":   ["mhd", 16],
+    "slow_magnetosonic_3d":["mhd", 8],
+    "sod_3d":              ["euler", 12],
+    "streaming_front_m1":  ["rad", 12],
+    "streaming_front_m2":  ["rad", 12],
+    "streaming_front_m3":  ["rad", 12],
+    "streaming_wave_m1":   ["rad", 18, 0.39],
+    "streaming_wave_m2":   ["rad", 18, 0.39],
+    "streaming_wave_m3":   ["rad", 18, 0.39],
+    "streaming_wave_m4":   ["rad", 18, 0.39]
+  }
+}
