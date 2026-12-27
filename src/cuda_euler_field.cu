@@ -319,7 +319,7 @@ __device__ bool fit(double const *sum, Correction &c) {
         c.rotation[i] = 0.;
     }
     int p = 10;
-    double shift[3], target[3], rhs[3];
+    double products[3], target[3], rhs[3];
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < i; ++j)
             inertia[i][j] = inertia[j][i] = first[i] * c.center[j] - sum[p++];
@@ -328,8 +328,10 @@ __device__ bool fit(double const *sum, Correction &c) {
         int const a = (i + 1) % 3, b = (i + 2) % 3;
         inertia[a][a] += diag;
         inertia[b][b] += diag;
-        shift[i] = c.center[a] * force[b] - c.center[b] * force[a];
-        target[i] = rhs[i] = shift[i] - torque[i];
+        // Estimate cancellation before subtracting a nearly radial force.
+        double const left = c.center[a] * force[b], right = c.center[b] * force[a];
+        products[i] = fabs(left) + fabs(right);
+        target[i] = rhs[i] = (left - right) - torque[i];
     }
     double matrix[3][3], largest = 0.;
     for (int i = 0; i < 3; ++i) {
@@ -367,7 +369,7 @@ __device__ bool fit(double const *sum, Correction &c) {
         for (int j = 0; j < 3; ++j)
             target[i] -= inertia[i][j] * c.rotation[j];
     return magnitude(target) <= tolerance *
-        (magnitude(shift) + magnitude(torque) + largest * magnitude(c.rotation));
+        (magnitude(products) + magnitude(torque) + largest * magnitude(c.rotation));
 }
 
 // The first 16 entries follow KickMoments::pack. Accumulate binding energy

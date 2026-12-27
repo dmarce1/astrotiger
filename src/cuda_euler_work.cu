@@ -182,7 +182,7 @@ __global__ void sweep(EulerView view, double *work, int *flags) {
         work[i] = result;
         if (bits) atomicOr(flags, bits);
     } else {
-        share[i] = result > 0 ? fmin(1., fabs(a) / result) : 0;
+        share[i] = result > 0 ? (fabs(a) >= result ? 1. : fabs(a) / result) : 0.;
     }
 }
 

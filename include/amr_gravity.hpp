@@ -623,7 +623,8 @@ class PeriodicGravity {
             device_.reset();
             width_ = 0;
         }
-        if (!traffic_ && !mixed_ && !mesh_.partitioned() && !mesh_.speciesCount() &&
+        if (!traffic_ && !mixed_ && initial.empty() && !batch_ &&
+            !mesh_.partitioned() && !mesh_.speciesCount() &&
             method_ == gravity::Method::multigrid &&
             mesh_.cells() <= std::numeric_limits<int>::max() && astro_cuda::enabled(mesh_.cells())) {
             solver_.reset();
@@ -656,6 +657,9 @@ class PeriodicGravity {
         }
         materializePotential();
         gravity_work::BindingRemap const previous(mesh_, phi_);
+#ifdef ASTROTIGER_CUDA
+        if (device_) phi_.clear();
+#endif
         if (!change()) {
             return false;
         }

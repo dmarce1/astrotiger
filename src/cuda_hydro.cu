@@ -1389,6 +1389,7 @@ public:
         if constexpr (D == 3 && !sr) {
             // Face projections are idle during the pre-kick CFL estimate.
             static_assert(sizeof(euler_step::Rate) <= sizeof(Face<D, sr>));
+            projected_.reserve(count);    // A failed growth may have released the old scratch.
             auto *rates = reinterpret_cast<euler_step::Rate *>(projected_.data());
             euler_step::rates<<<count, threads>>>(basis_.data(), cells_.data(),
                 input_.data(), params_, coarsest, rates);
