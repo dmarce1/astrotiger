@@ -821,6 +821,8 @@ private:
                         accumulate(state.primitive());
                     } else if constexpr (kMHD) {
                         accumulate(state.getPressure());
+                    } else if constexpr (requires { state.acoustics(); }) {
+                        accumulate(state.acoustics());
                     } else {
                         accumulate();
                     }
