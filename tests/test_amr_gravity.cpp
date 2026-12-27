@@ -481,7 +481,7 @@ TEST(AmrGravity, CudaMassTransfersCloseEachMixedCell) {
 
 template <typename Mesh>
 void checkResidentBatch(bool mixed) {
-    Mesh mesh(mixed ? 4 : 6, mixed ? 2 : 0);
+    Mesh mesh(mixed ? 4 : 6, mixed ? 2 : 0, amr::LayoutMode::patch, 2);
     if (mixed) {
         // Deliberately scramble level order. The center slab takes four
         // fine ticks, with a waiting parent on either side.
@@ -1130,6 +1130,11 @@ TEST(AmrGravity, ThreeOwnersRouteParticlesAndReuseStableIds) {
 TEST(AmrGravity, PeriodicSlabMatchesEverySerialCellAndReusesStorage) {
     // A one-site run exercises the distributed arithmetic independently
     // of HPX. The multi-locality comparisons also exercise halo and coarse transfers.
+#ifdef ASTROTIGER_CUDA
+    // Compare the two host reduction orders bit for bit even when CUDA
+    // is forced. CudaGravity checks the device reduction against the CPU.
+    astro_cuda::ScopedMode const cpu(astro_cuda::Mode::cpu);
+#endif
     for (int cycles : {0, 24}) {
         SCOPED_TRACE(cycles);
         for (int n : {2, 4, 8, 16, 32}) {
