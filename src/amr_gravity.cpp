@@ -166,7 +166,7 @@ namespace {
             return session ? session->totals() : ParticleTotals(particles);
         };
         auto const snapshot = [&](bool restart) {
-            amr::output(mesh, base, step, time, restart);
+            amr::output(mesh, base, step, time, restart, problem.cosmology ? problem.length : 1.);
             if (session) {
                 recorded = session->snapshot(base, {step, time, {1., 0.}});
             } else if (mixed) {

@@ -76,10 +76,13 @@ namespace detail {
 
 }    // namespace detail
 
+// A stationary mesh can store physical densities on a non-unit box.
 template <typename Hierarchy>
-void output(
-    Hierarchy const& mesh, std::string const& base, int cycle, double time, bool restart = false) {
+void output(Hierarchy const &mesh, std::string const &base, int cycle, double time,
+    bool restart = false, double boxLength = 1) {
     constexpr int D = Hierarchy::dimensions;
+    if (!(boxLength > 0 && std::isfinite(boxLength)))
+        throw std::invalid_argument("Invalid AMR snapshot box length");
     auto const filename = base + "." + std::to_string(cycle) + ".silo";
     output_detail::PendingOutput pending(filename + ".tmp");
     // As for single-block Silo, reserve the path before passing it to DBCreate.
@@ -153,7 +156,8 @@ void output(
         check(DBMkDir(file.get(), path.c_str()));
         check(DBSetDir(file.get(), path.c_str()));
         auto const& region = mesh.region(p);
-        double const h = 1.0 / (mesh.baseWidth() * refinementPower(region.level));
+        int const width = mesh.baseWidth() * refinementPower(region.level);
+        double const h = 1.0 / width;
         std::array<int, D> cells, nodes;
         std::array<void const*, D> coordinates;
         for (int d = 0; d < D; ++d) {
@@ -174,7 +178,7 @@ void output(
                 }
                 auto const physical = frame->toInertialPosition(point);
                 for (int d = 0; d < D; ++d) {
-                    axis[d][index] = physical[d];
+                    axis[d][index] = boxLength * physical[d];
                 }
                 ++index;
             });
@@ -182,8 +186,11 @@ void output(
             for (int d = 0; d < D; ++d) {
                 axis[d].resize(nodes[d]);
                 for (int i = 0; i < nodes[d]; ++i) {
-                    double const q = (region.box.lowerBound(d) + i) * h;
-                    axis[d][i] = a == 1 ? q : 0.5 + a * (q - 0.5);
+                    auto const j = region.box.lowerBound(d) + i;
+                    // Use the same fraction on both sides of a coarse/fine
+                    // seam and hit the physical outer edge exactly.
+                    double const q = boxLength == 1 ? j * h : double(j) / width;
+                    axis[d][i] = boxLength * (a == 1 ? q : 0.5 + a * (q - 0.5));
                 }
             }
         }

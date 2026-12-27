@@ -141,6 +141,8 @@ deposited energy without a separate subgrid turbulence field. See
 between resolved and unresolved kinetic energy in AMR.
 The initial DG data are cell means with zero higher modes. Conservative
 AMR refinement and the usual patch ownership and migration follow.
+Gas Silo coordinates and particle CSV coordinates use the same physical
+box from zero to `a × grid.boxLength`, including on restart.
 The reported gas `mass` is the volume mean density. Multiply by the
 physical box volume before comparing it with the integrated particle mass.
 
