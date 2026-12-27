@@ -81,6 +81,13 @@ set(ASTROTIGER_M4_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray 
 set_source_files_properties(src/m4_closure.cpp src/m4_slab.cpp PROPERTIES
   COMPILE_DEFINITIONS "ASTROTIGER_M4_LATITUDES=${ASTROTIGER_M4_LATITUDES};ASTROTIGER_M3_LATITUDES=${ASTROTIGER_M3_LATITUDES}")
 
+# GCC can otherwise skip alignment when the M1 loop needs over ten bytes
+# of padding. Align the caller since the convergence check is inlined.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+  set_property(SOURCE src/multigroup.cpp APPEND PROPERTY COMPILE_OPTIONS
+    $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-falign-loops=16>)
+endif()
+
 set(astrotiger_src
   src/main.cpp
   src/problems.cpp
@@ -215,7 +222,8 @@ target_compile_features(dg_transforms INTERFACE cxx_std_23)
 target_compile_options(dg_transforms INTERFACE -march=native)
 
 add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
-  src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp)
+  src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp
+  src/grmhd.cpp src/grmhd_coupled.cpp)
 target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
 
 add_executable(box_benchmark EXCLUDE_FROM_ALL benchmark/box_benchmark.cpp)
@@ -488,8 +496,13 @@ if(BUILD_TESTING)
   problem_test(GrhdWave --run.problem=grhd_wave --grid.cellsPerAxis=8 --grid.order=1)
   set_tests_properties(Problems.GrhdFlrw Problems.GrhdWave PROPERTIES
     PASS_REGULAR_EXPRESSION "valencia steps=[1-9]")
+  problem_test(GrmhdWave --run.problem=grmhd_wave --grid.cellsPerAxis=8)
+  problem_test(GrmhdAlfven --run.problem=grmhd_alfven --grid.cellsPerAxis=8 --grid.order=1)
+  set_tests_properties(Problems.GrmhdWave Problems.GrmhdAlfven PROPERTIES
+    PASS_REGULAR_EXPRESSION "grmhd steps=[1-9]")
   add_executable(fo_ccz4_tests tests/test_fo_ccz4.cpp tests/test_fo_ccz4_wave.cpp
-    tests/test_valencia.cpp tests/test_valencia_coupled.cpp)
+    tests/test_valencia.cpp tests/test_valencia_coupled.cpp
+    tests/test_grmhd.cpp tests/test_grmhd_wave.cpp tests/test_grmhd_coupled.cpp)
   target_link_libraries(fo_ccz4_tests PRIVATE fo_ccz4 GTest::gtest_main)
   gtest_discover_tests(fo_ccz4_tests)
   # Uniform Cartesian cases and oblique periodic MHD waves. Advance all

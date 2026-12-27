@@ -1,0 +1,140 @@
+{
+  "movies": [
+    {
+      "id": "orszag_tang_3d", "title": "Orszag–Tang vortex", "field": "Magnetohydrodynamics",
+      "detail": "40³ · Gas pressure",
+      "cue": "Watch the diagonal pressure bands form in the first slice, then look for the same structures edge-on."
+    },
+    {
+      "id": "crossing_beams_fine_3d", "title": "Crossing beams · fine grid", "field": "Radiation",
+      "detail": "64 × 256 × 64 · M1, M2 and M3",
+      "cue": "After the beams cross, look for the dark gap that should reopen between them. Compare M1 with the other two panels."
+    },
+    {
+      "id": "kelvin_helmholtz_pair_3d", "title": "Kelvin–Helmholtz · two fields", "field": "Hydrodynamics",
+      "detail": "40³ · Density and transverse velocity",
+      "cue": "Follow the rolls in the density field above and the alternating flow across the shear layer below."
+    },
+    {
+      "id": "mhd_blast_3d", "title": "Magnetized blast", "field": "Magnetohydrodynamics",
+      "detail": "40³ · Gas pressure",
+      "cue": "The initial blast is spherical. Look for the imprint of a magnetic field that runs along the diagonal of the cube."
+    },
+    {
+      "id": "rayleigh_taylor_3d", "title": "Rayleigh–Taylor instability", "field": "Hydrodynamics",
+      "detail": "32³ · Density",
+      "cue": "A small ripple separates two layers. Follow the dense gas as it sinks and the lighter gas as it rises."
+    },
+    {
+      "id": "double_shadow_3d", "title": "Double shadow", "field": "Radiation",
+      "detail": "60 × 36 × 36 · M1, M2 and M3",
+      "cue": "Two beams illuminate an absorbing cloud from different angles. Compare the edges of their shadows downstream."
+    },
+    {
+      "id": "mhd_rotor_3d", "title": "Magnetic rotor", "field": "Magnetohydrodynamics",
+      "detail": "40³ · Gas pressure",
+      "cue": "A dense sphere spins in a uniform magnetic field. Track the pressure disturbances moving away from its rim."
+    },
+    {
+      "id": "noh_3d", "title": "Spherical Noh implosion", "field": "Hydrodynamics",
+      "detail": "32³ · Density",
+      "cue": "Gas flows inward while the shock moves out. Compare the shape of the front on three perpendicular cuts."
+    },
+    {
+      "id": "emitting_sphere_3d", "title": "Emitting sphere", "field": "Radiation",
+      "detail": "24³ · M1, M2 and M3",
+      "cue": "The sphere switches on in a vacuum. Watch the leading edge of the radiation expand beyond the source."
+    },
+    {
+      "id": "point_source_3d", "title": "Scattering point source", "field": "Radiation",
+      "detail": "24³ · M1, M2 and M3",
+      "cue": "A pulse leaves the center. Compare the brightness of the outgoing shell with the light scattered into the interior."
+    },
+    {
+      "id": "noh_wall_3d", "title": "Planar Noh wall shock", "field": "Hydrodynamics",
+      "detail": "48³ · Density, pressure and velocity",
+      "cue": "Follow the reflected shock against the exact solution. Check what happens to the density right at the wall."
+    },
+    {
+      "id": "kelvin_helmholtz_3d", "title": "Kelvin–Helmholtz · velocity", "field": "Hydrodynamics",
+      "detail": "40³ · Transverse velocity",
+      "cue": "The same snapshots as the two-field cut, with more screen space for changes in the sign of the velocity."
+    },
+    {
+      "id": "crossing_beams_3d", "title": "Crossing beams · original grid", "field": "Radiation",
+      "detail": "32 × 128 × 32 · M1, M2 and M3",
+      "cue": "Look at the width of the outgoing beams on a grid with half as many cells along each axis as the fine run."
+    },
+    {
+      "id": "crossing_beams_p2", "title": "Crossing beams · P2 comparison", "field": "Radiation",
+      "detail": "Finite volume and P2 DG",
+      "cue": "Compare the width and separation of the beams as they emerge from the crossing."
+    },
+    {
+      "id": "emitting_sphere_p2", "title": "Emitting sphere · P2 comparison", "field": "Radiation",
+      "detail": "Finite volume and P2 DG",
+      "cue": "Compare how the methods resolve the surface of the sphere and the light escaping through it."
+    },
+    {
+      "id": "mms_density", "title": "A full period in the cube", "field": "Exact solution",
+      "detail": "Manufactured Euler solution · Density",
+      "cue": "Three central slices of a prescribed periodic field. Let the clip loop to see the pattern return to its starting state."
+    },
+    {
+      "id": "mms_filters", "title": "Two cosine filters", "field": "Exact solution",
+      "detail": "Manufactured Euler solution · Density",
+      "cue": "Both panels use the same seed. The wider filter admits two cycles per axis, revealing structure on smaller scales."
+    }
+  ],
+  "ideas": [
+    {
+      "id": "fold", "title": "The first fold", "field": "Dark matter",
+      "detail": "Particle snapshots supported", "case": "dark_matter · wave",
+      "cue": "Color the particles by where they started. On the left, a sheet of dark matter collapses into a thin plane. On the right, plot the same particles in position and momentum. Slow down as the line folds and several streams occupy the same place.",
+      "plan": "Run the cold wave past first crossing. Myers et al. use phase space to study pancake collapse. Our wave starts at rest, so measure the crossing time from the run.",
+      "reference": "Myers et al. · §3", "url": "https://arxiv.org/pdf/1503.05969#page=5"
+    },
+    {
+      "id": "shell", "title": "When light moves matter", "field": "Radiation hydrodynamics",
+      "detail": "Needs gas snapshots", "case": "dusty_shell_3d_m1",
+      "cue": "Start with a dark shell around a newborn cluster. Show the light reaching its inner wall, then fade from radiation energy to gas density without moving the camera. Keep one thin circle at the starting radius so the acceleration is unmistakable.",
+      "plan": "Skinner and Ostriker follow the radius of a shell driven by radiation pressure. Save matching gas and radiation slices and check the motion against the radius history.",
+      "reference": "Skinner & Ostriker · dusty shell", "url": "https://arxiv.org/pdf/1306.0010#page=25"
+    },
+    {
+      "id": "pairs", "title": "When light becomes matter", "field": "Relativistic radiation",
+      "detail": "Needs a time series", "case": "radiation_m4 · radiation.pairs=true",
+      "cue": "Run two hot slabs side by side. One starts without positrons, the other with a surplus. Show the photon spectrum as six bands across each slab. Beneath them, trace the positron abundance rising in one run and falling in the other.",
+      "plan": "Poutanen and Svensson solved radiation transport and pair balance together in a hot corona. Use the simpler AstroTiger slab and sample the two initial abundances in the multigroup benchmark. Check the combined photon and pair count.",
+      "reference": "Poutanen & Svensson · Appendix A.5", "url": "https://arxiv.org/abs/astro-ph/9605073"
+    },
+    {
+      "id": "mach", "title": "Mach 10 at the wall", "field": "Hydrodynamics",
+      "detail": "Field snapshots supported", "case": "double_mach",
+      "cue": "Open wide on a slanted shock hitting a wall. Lock the camera to the point where the shocks meet, then pull back to reveal the narrow jet racing along the floor.",
+      "plan": "Hu et al. used density contours to resolve the reflected shock. Render the density gradient at two resolutions to check which small curls persist.",
+      "reference": "Hu et al. · Fig. 6", "url": "https://arxiv.org/pdf/1210.3544#page=25"
+    },
+    {
+      "id": "sheet", "title": "A reversal of fields", "field": "Magnetohydrodynamics",
+      "detail": "Field snapshots supported", "case": "current_sheet_3d",
+      "cue": "Give opposite magnetic polarities different colors. Start edge-on to the two current sheets, then tilt the view as the ripples grow. Fade to magnetic pressure at the tightest bends.",
+      "plan": "Guillet et al. follow the magnetic energy as the sheets deform. Compare two grids and label any reconnection as numerical in this ideal MHD run.",
+      "reference": "Guillet et al. · §5.4.2", "url": "https://arxiv.org/pdf/1806.02343#page=27"
+    },
+    {
+      "id": "bounce", "title": "Gravity’s rebound", "field": "Self-gravity",
+      "detail": "Needs intermediate volumes", "case": "evrard",
+      "cue": "Hold a fixed view as a gas cloud collapses in near silence. At maximum compression, switch from density to radial velocity. Follow the outgoing shock as it meets gas still falling inward.",
+      "plan": "Springel compares radial profiles through the Evrard shock. Save those fields through the bounce and confirm the shock with the entropy jump.",
+      "reference": "Springel · §9.1", "url": "https://arxiv.org/pdf/0901.4107#page=53"
+    },
+    {
+      "id": "binary", "title": "First contact", "field": "Binary stars",
+      "detail": "Stretch goal · longer run needed", "case": "synchronized_binary · driven",
+      "cue": "Open on two stars in orbit. Turn with them until they hang still, then move in on the inner Lagrange point. If a stream forms, follow the first gas crossing from one star to the other and pull back to the pair.",
+      "plan": "Marcello et al. drove a binary into contact by removing angular momentum. Label the imposed torque, save intermediate fields and verify sustained transfer against an unforced control before using this finale.",
+      "reference": "Marcello et al. · Eq. 44", "url": "https://arxiv.org/pdf/2101.08226#page=23"
+    }
+  ]
+}
