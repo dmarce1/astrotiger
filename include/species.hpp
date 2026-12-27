@@ -160,6 +160,7 @@ struct Block : Field {
     std::vector<Field> increments;
     int stage = 0;
     bool started = false, substep = false, limited = false;
+    bool remote = false;
 
     void resize(int n, size_t volume, int modes = 1) {
         Field::resize(n, volume, modes);
@@ -345,11 +346,19 @@ struct Block : Field {
     }
 };
 
-// Consistent multifluid advection (Plewa & Mueller 1999, section 2.3).
-// Split each integrated face mass according to the upwind mixture. Both
-// cells receive exactly the same species mass, with different volumes
-// on coarse/fine interfaces. No independent clipping or cell renormalization.
-inline void advect(int count, auto const& blocks, auto const& faces, bool retainFluxes = false) {
+// Only the positivity fallback needs neighboring donor fractions and budgets.
+// The common smooth path exchanges the modal data with the gas traces.
+enum class Phase { trouble, donor, budget, balance };
+
+struct Local {
+    double operator()(Phase, double value) const {
+        return value;
+    }
+};
+
+template <class Coordinate = Local>
+inline void advect(int count, auto const& blocks, auto const& faces, bool retainFluxes = false,
+    Coordinate const& coordinate = {}) {
     if (count == 0)
         return;
     if (count == 1) {
@@ -361,13 +370,15 @@ inline void advect(int count, auto const& blocks, auto const& faces, bool retain
     // The unlimited DG update is already conservative. When a component
     // would become negative, compute the donor update and limit only the
     // antidiffusive transfer on faces that can exhaust a component.
-    bool dg = false, trouble = false;
+    // An empty HPX owner must participate in the same decisions as its peers.
+    bool dg = true, trouble = false;
     blocks([&](Block& b, auto const&) {
         dg = b.started;
         if (dg &&
             (b.limited || std::ranges::any_of(b.trial.density, [](double x) { return !(x >= 0); })))
             trouble = true;
     });
+    trouble = coordinate(Phase::trouble, trouble) != 0;
     if (!dg || trouble)
         blocks([](Block& b, auto const&) { b.trial.density = b.density; });
     double remaining = !dg || trouble ? 1. : 0.;
@@ -394,13 +405,17 @@ inline void advect(int count, auto const& blocks, auto const& faces, bool retain
             for (size_t i = 0; i < b.cells; ++i) {
                 double const rho = b.total()[i];
                 if (!(rho > 0)) {
-                    throw std::domain_error("Species donor has no mass");
+                    step = -1.;
+                    continue;
                 }
                 double const out = b.fraction()[i];
                 if (out * step > 0.99 * rho)
                     step = 0.99 * rho / out;
             }
         });
+        step = coordinate(Phase::donor, step);
+        if (step < 0)
+            throw std::domain_error("Species donor has no mass");
         if (!(remaining - step < remaining)) {
             throw std::runtime_error("Species transport stalled");
         }
@@ -412,7 +427,10 @@ inline void advect(int count, auto const& blocks, auto const& faces, bool retain
             });
             faces(
                 [&](Block& l, size_t i, double fl, Block& r, size_t j, double fr, Transfer t = {}) {
-                    double const x = fl > 0 ? l.fraction()[i] : r.fraction()[j];
+                    auto const fraction = [s](Block& b, size_t c) {
+                        return b.remote ? b.density[s * b.cells + c] : b.fraction()[c];
+                    };
+                    double const x = fl > 0 ? fraction(l, i) : fraction(r, j);
                     l.trial.density[s * l.cells + i] -= fl * x;
                     r.trial.density[s * r.cells + j] += fr * x;
                     if (t.values)
@@ -448,6 +466,7 @@ inline void advect(int count, auto const& blocks, auto const& faces, bool retain
                 out = out > safe ? safe / out : 1.;
             }
         });
+        coordinate(Phase::budget, 0.);
         faces([&](Block& l, size_t i, double, Block& r, size_t j, double, Transfer t = {}) {
             double theta = 1;
             for (int s = 0; s < count; ++s) {
@@ -470,6 +489,7 @@ inline void advect(int count, auto const& blocks, auto const& faces, bool retain
         l.total()[i] = std::max(l.total()[i], std::abs(fl));
         r.total()[j] = std::max(r.total()[j], std::abs(fr));
     });
+    bool invalid = false;
     blocks([&](Block& b, auto const& rho) {
         // The gas and species sums have different accumulation orders.
         // Assign only their rounding residual to the most abundant species
@@ -488,11 +508,14 @@ inline void advect(int count, auto const& blocks, auto const& faces, bool retain
                             std::max({rho[i], total, b.total()[i]}) +
                         8. * b.count * std::numeric_limits<double>::denorm_min()) ||
                 b.trial.density[largest] + residual < 0) {
-                throw std::runtime_error("Species transfer differs from the gas mass balance");
+                invalid = true;
+                return;
             }
             b.trial.density[largest] += residual;
         }
     });
+    if (coordinate(Phase::balance, invalid))
+        throw std::runtime_error("Species transfer differs from the gas mass balance");
     // Commit only after every block has passed the balance check. A rejected
     // hydro step then leaves the accepted composition intact.
     blocks([&](Block& b, auto const&) {

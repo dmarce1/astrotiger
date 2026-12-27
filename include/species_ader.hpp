@@ -41,6 +41,10 @@ struct AderCell {
         }
     }
 
+    V velocity(int d, int i) const {
+        return velocity_[d][i];
+    }
+
     // Retain the predicted space-time modes for the face solve and add
     // just the time-averaged weak volume term to the spatial coefficients.
     Polynomial predict(Modes& update) const {

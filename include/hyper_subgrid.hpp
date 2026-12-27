@@ -39,6 +39,10 @@
 #include "simd.hpp"
 #include "species.hpp"
 #include "species_ader.hpp"
+#ifdef ASTROTIGER_CUDA
+#include "species_faces.hpp"
+#include "species_volume.hpp"
+#endif
 #include "transverse_shocks.hpp"
 
 template <typename V>
@@ -259,6 +263,34 @@ private:
     static constexpr bool kSpecies = std::is_same_v<Type, double> &&
         (kSRHD || kHelmholtz || requires { typename State<Type>::PrimitiveJumps; });
     species::Block species_;
+#ifdef ASTROTIGER_CUDA
+    static constexpr bool kSpeciesDevice = kSpecies && kDimensionCount <= 3 &&
+        degree == Degree::total && kModeCount <= 3;
+    struct SpeciesDevice {
+        astro_cuda::species_device::Faces faces;
+        astro_cuda::species_device::Volume<dimensionCount, modeCount, kAder> volume;
+        bool active = false;
+    };
+    [[no_unique_address]] std::conditional_t<kSpeciesDevice, SpeciesDevice, NoBatch> deviceSpecies_;
+
+    void beginSpeciesTransport() {
+        if constexpr (kSpeciesDevice) {
+            auto& work = deviceSpecies_;
+            work.active = species_.started && astro_cuda::enabled(species_.density.size());
+            if (work.active)
+                work.faces.template begin<dimensionCount, modeCount, degree, kAder>(
+                    species_.cells, species_.count);
+        }
+    }
+
+    void finishSpeciesTransport(Type scale) {
+        if constexpr (kSpeciesDevice) {
+            if (deviceSpecies_.active)
+                deviceSpecies_.faces.template finish<dimensionCount, modeCount, degree, kAder>(
+                    species_, scale);
+        }
+    }
+#endif
     [[no_unique_address]] std::array<int, (interiorWidth > 0) ? dimensionCount : 0> origin_{};
 
     void updateCenters()
@@ -308,6 +340,14 @@ private:
                     else
                         mass[m] = flux[D][m];
                 }
+#ifdef ASTROTIGER_CUDA
+                if constexpr (kSpeciesDevice) {
+                    if (deviceSpecies_.active) {
+                        deviceSpecies_.faces.record(dim, d * b.cells + slot + j, l, r, boundary, mass);
+                        return;
+                    }
+                }
+#endif
                 auto const trace = [&](int s, bool fromLeft) {
                     int const side = boundary ? boundary : fromLeft ? 1 : -1;
                     return dgTrace<double, F + 1, kModeCount, degree>(
@@ -917,6 +957,9 @@ private:
         if (species_.count > 1) {
             species_.start(kModeVolume, 1, kModeSize<kDimensionCount + 1, kModeCount, degree>);
         }
+#ifdef ASTROTIGER_CUDA
+        beginSpeciesTransport();
+#endif
         forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
             using Local = ader::Predictor<V, kDimensionCount, kModeCount, degree, State>;
             size_t const i = interior.flatten(point);
@@ -943,7 +986,19 @@ private:
                         auto const rho = cell_simd::load<V>(np1State_.getDensity(), i);
                         species::AderCell<V, kDimensionCount, kModeCount, degree, State> const
                             local(q, dt / cellWidth_, motion);
-                        for (int s = 0; s < species_.count; ++s) {
+                        int hostCount = species_.count;
+#ifdef ASTROTIGER_CUDA
+                        if constexpr (kSpeciesDevice && kModeCount > 1) {
+                            if (deviceSpecies_.active) {
+                                hostCount = 0;
+                                for (int d = 0; d < kDimensionCount; ++d)
+                                    deviceSpecies_.volume.template capture<V>(species_, scale, i, d,
+                                        [&](int j) { return local.velocity(d, j); },
+                                        rho, update[kDimensionCount], q[kDimensionCount]);
+                            }
+                        }
+#endif
+                        for (int s = 0; s < hostCount; ++s) {
                             auto value = species_.initial().template load<V, kModeVolume>(s, i);
                             V const fraction = value[0] / rho[0];
                             for (int m = 0; m < kModeVolume; ++m)
@@ -974,6 +1029,9 @@ private:
                 aderFaces(dim, interior.slice(dim, 0), (kInteriorWidth - 1) * stride, scale);
             }
         }
+#ifdef ASTROTIGER_CUDA
+        finishSpeciesTransport(scale);
+#endif
     }
 public:
     template <bool useLimiter = true, typename Source = std::nullptr_t>
@@ -2419,7 +2477,19 @@ private:
                 if constexpr (kSpecies) {
                     if (species_.started) {
                         auto& out = species_.increments[species_.stage];
-                        for (int s = 0; s < species_.count; ++s) {
+                        int hostCount = species_.count;
+#ifdef ASTROTIGER_CUDA
+                        if constexpr (kSpeciesDevice) {
+                            if (deviceSpecies_.active) {
+                                hostCount = 0;
+                                deviceSpecies_.volume.template capture<V>(species_, scale, i, dim,
+                                    [&](int q) {
+                                        return flux[kDimensionCount][q] / nodes[kDimensionCount][q];
+                                    });
+                            }
+                        }
+#endif
+                        for (int s = 0; s < hostCount; ++s) {
                             auto values =
                                 dgSynthesize<V, kDimensionCount, kModeCount, kSolverQuadrature,
                                     degree>(species_.trial.template load<V, kModeVolume>(s, i));
@@ -2566,6 +2636,9 @@ public:
             }
         }
         Type const scale = kTwo * timeStepSize / cellWidth_;
+#ifdef ASTROTIGER_CUDA
+        beginSpeciesTransport();
+#endif
         auto const strides = interior.strides();
         ShockControl shocks;
         if constexpr (kShockControl) {
@@ -2699,6 +2772,9 @@ public:
                 }
             }
         }
+#ifdef ASTROTIGER_CUDA
+        finishSpeciesTransport(scale);
+#endif
         if constexpr (kMHD) {
             if (ct_) {
                 ct_.finish(kHalf * scale, stage, accumulate);
