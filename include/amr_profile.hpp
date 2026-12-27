@@ -2,15 +2,49 @@
 // may migrate that task, so these counters must not be thread-local.
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <string_view>
+
+#include "amr_collectives.hpp"
 
 namespace amr::distributed::profile {
 
 using Clock = std::chrono::steady_clock;
-inline bool const enabled = std::getenv("ASTROTIGER_AMR_PROFILE") != nullptr;
+inline auto const setting = std::getenv("ASTROTIGER_AMR_PROFILE");
+inline bool const enabled = setting != nullptr;
+inline bool const sync = enabled && std::string_view(setting) == "sync";
+
+// Use the driver's local clock only. Matching sequence numbers across ranks
+// requires no instrumentation messages. Compare timestamps on one host.
+inline long long nanoseconds(Clock::time_point time) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count();
+}
+
+inline void ownership(auto const &layout, auto const &owners, std::size_t site) {
+    if (!sync) {
+        return;
+    }
+    std::array<std::size_t, 15> cells{}, patches{};
+    unsigned populated = 0;
+    for (std::size_t p = 0; p < layout.size(); ++p) {
+        auto const &[level, box] = layout[p];
+        populated |= 1u << level;
+        if (owners[p] == site) {
+            ++patches[level];
+            cells[level] += box.volume();
+        }
+    }
+    for (std::size_t level = 0; level < cells.size(); ++level) {
+        if (populated & (1u << level)) {
+            std::fprintf(stderr, "amr_level site=%zu level=%zu patches=%zu cells=%zu\n",
+                site, level, patches[level], cells[level]);
+        }
+    }
+}
 
 inline Clock::time_point now() {
     return enabled ? Clock::now() : Clock::time_point{};
@@ -34,7 +68,13 @@ struct Measure {
     ~Measure() {
         if (enabled) {
             ++counter.calls;
-            counter.seconds += profile::seconds(start);
+            auto const end = Clock::now();
+            counter.seconds += std::chrono::duration<double>(end - start).count();
+            if (sync && &counter == &limits) {
+                std::fprintf(stderr,
+                    "amr_maximum site=%zu call=%zu begin_ns=%lld end_ns=%lld\n",
+                    rank(), counter.calls, nanoseconds(start), nanoseconds(end));
+            }
         }
     }
 };

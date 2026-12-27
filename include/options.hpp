@@ -18,6 +18,8 @@
 
 enum class RotationClock : int { physical, supercomoving };
 
+enum class AmrPartition : unsigned char { morton, domain, level };
+
 enum class MhdCleaning : int {
     ct,    // Constrained transport.
     glm    // Generalized Lagrange multiplier.
@@ -65,6 +67,7 @@ struct Options {
         bool parallel = true;
         bool distributed = false;
         int batchCycles = 0;
+        AmrPartition partition = AmrPartition::level;
     } amr;
 
     struct Hydro {
@@ -78,6 +81,7 @@ struct Options {
         RiemannSolver srhdSolver = kDefaultSrhdSolver;
         RiemannSolver mhdSolver = kDefaultMhdSolver;
         MhdCleaning mhdCleaning = MhdCleaning::ct;
+        int species = 0;
         struct DualEnergy {
             double pressureSwitch = 0.001;
             double updateSwitch = 0.1;
@@ -125,8 +129,9 @@ struct Options {
         ar & initial.totalMass & initial.particleCount;
         ar & amr.layout & amr.blockSize & amr.levels & amr.threshold;
         ar & amr.regridInterval & amr.subcycle & amr.parallel & amr.distributed & amr.batchCycles;
+        ar & amr.partition;
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
-        ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning;
+        ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
         ar & radiation.redistribution & radiation.compton & radiation.gasTemperature

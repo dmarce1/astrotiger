@@ -182,9 +182,6 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
             counters = traffic(output, args.localities, case, single_patch=level_zero_patches == 1)
             if inspect_distributed is not None:
                 inspect_distributed(output, counters)
-            if (args.require_direct and not case.startswith("mhd")
-                    and "amr_transport direct_mpi=1" not in output):
-                raise RuntimeError(f"Expected direct MPI halos and reductions for {case}")
             if case == "rad_slab_counts" and args.localities == 2:
                 expected = 4 if args.batch_cycles == 1 else 2
                 if counters["transfer_buffers"] != expected:
@@ -270,15 +267,9 @@ def main():
     parser.add_argument("--restart", action="store_true",
                         help="seed each checkpoint case on one worker and compare continuations")
     parser.add_argument("--skip-helmholtz", action="store_true")
-    parser.add_argument("--require-direct", action="store_true",
-                        help="verify the direct MPI path for distributed hydro and radiation")
     parser.add_argument("--list", action="store_true", help="show available cases and solver options")
     parser.add_argument("--case", action="append", help="run a single named case, repeatable")
     args = parser.parse_args()
-    if args.require_direct:
-        if not args.launcher:
-            parser.error("--require-direct needs a distributed launcher")
-        os.environ["ASTROTIGER_AMR_PROFILE"] = "1"
     matrix = {name: options for name, options in cases()
               if (not args.skip_helmholtz or not name.startswith("helmholtz"))
               and (not args.restart or not name.startswith("rad_"))}

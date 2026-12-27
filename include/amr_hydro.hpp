@@ -20,6 +20,7 @@
 #include "hyper_subgrid.hpp"
 #include "problems.hpp"
 #include "runge_kutta.hpp"
+#include "species.hpp"
 
 namespace amr {
 
@@ -107,10 +108,19 @@ public:
     // Reset is for fresh initial conditions and checkpoints. Regrid transfers
     // the completed solution and conserves every field's integral.
     void reset(Layout const& layout);
-    void restore(Layout const& layout, std::span<Fields> fields, bool advancing);
+    void restore(Layout const& layout, std::span<Fields> fields, bool advancing,
+        std::span<species::Block> remapped = {});
     // The callback receives comoving coordinates and returns physical peculiar
     // fields. With expansion, state() and totals() use supercomoving units.
     void initialize(Initial const& initial);
+    using Mixture = std::function<void(std::array<double, D> const&, std::span<double>)>;
+    void initializeSpecies(int count, Mixture const& mixture = {});
+    int speciesCount() const {
+        return speciesCount_;
+    }
+    std::span<double const> species(size_t p) const {
+        return grids_[p].species();
+    }
     void regrid(Layout const& layout);
     bool adapt(double threshold);
     // A split source updates the state immediately before transport. Its
@@ -145,8 +155,12 @@ private:
         Prediction fine() const;
     };
     Exchange planFor(Layout const& layout) const;
-    void install(Layout const& layout, Exchange&& plan, std::span<Fields> fields = {});
-    Modes sample(int level, Point point, Moments *removed) const;
+    void install(Layout const& layout, Exchange&& plan, std::span<Fields> fields = {},
+        std::span<species::Block> remapped = {});
+    void recordMass(Interface const& face, double mass);
+    void advectSpecies();
+    Modes sample(int level, Point point, Moments* removed, species::Block* partial, size_t dest,
+        double weight = 1.) const;
     bool tryRegrid(Layout const &layout);
     bool correctRemap(Layout const &layout, std::span<Fields> fields,
         std::span<Moments> removed) const requires(hasTracer);
@@ -205,6 +219,8 @@ private:
     std::vector<std::array<double, D>> speeds_;
     Layout layout_;
     std::vector<Grid> grids_;
+    int speciesCount_ = 0;
+    std::vector<double> interfaceMass_;
     Exchange exchange_;
     std::vector<Fields> rollback_;
     std::vector<FaceFlux> corrections_;

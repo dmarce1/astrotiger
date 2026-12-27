@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check local and distributed CUDA hydro for bit-identical AMR checkpoints.
 
-Use a CUDA and MPI-enabled HPX build with compare_patch_fields beside the driver.
+Use a CUDA and distributed HPX build with compare_patch_fields beside the driver.
 python3 benchmark/check_cuda_patches.py ./build/astrotiger --launcher 'mpiexec -n 2'
 Add --case motion3_physical_ader_subcycle --restart to check a continuation.
 """
@@ -76,7 +76,6 @@ def main():
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--distributed-threads", type=int, default=1)
     parser.add_argument("--batch-cycles", type=int, default=0)
-    parser.add_argument("--require-direct", action="store_true")
     parser.add_argument("--case", action="append", choices=suite)
     parser.add_argument("--restart", action="store_true")
     args = parser.parse_args()

@@ -57,6 +57,7 @@ namespace {
         {"sod_3d", 0.125, {16, kHydro.order}, runHydro, "periodic 3D Sod shock tube", true},
         {"sedov_3d", 0.01, {16, kHydro.order}, runHydro, "spherical Sedov blast", true},
         {"noh", 0.6, kHydro, runHydro, "cylindrical Noh implosion"},
+        {"noh_wall", 0.6, {200, 2}, runLiteratureHydro, "1D planar Noh wall shock"},
         {"rayleigh_taylor", 5, kHydro, runHydro, "Rayleigh-Taylor instability in uniform gravity"},
         {"kelvin_helmholtz", 1.5, kHydro, runHydro, "Kelvin-Helmholtz shear layers", true},
         {"gresho", 3, kHydro, runHydro, "stationary Gresho vortex", true},
@@ -98,6 +99,7 @@ namespace {
             "3D oblique circular Alfven wave"},
         {"orszag_tang", 0.5, kOrszagTang, runMHD, "periodic Orszag-Tang MHD vortex"},
         {"noh_3d", 0.6, {16, 2}, runVolumeHydro, "3D spherical Noh implosion"},
+        {"noh_wall_3d", 0.6, {24, 2}, runVolumeHydro, "3D planar Noh wall shock"},
         {"rayleigh_taylor_3d", 5, {16, 2}, runVolumeHydro, "3D Rayleigh-Taylor instability"},
         {"kelvin_helmholtz_3d", 1.5, {16, 2}, runVolumeHydro, "3D Kelvin-Helmholtz shear layers"},
         {"gresho_3d", 3, {16, 2}, runVolumeHydro, "3D tilted Gresho vortex"},
@@ -269,6 +271,10 @@ void run(Options const& options) {
         throw std::invalid_argument(
             "Nonzero grid.omega requires a 3D AMR problem on the unit cube (sod_3d or sedov_3d)");
     }
+    if (options.hydro.species &&
+        (name == "gravity" || name == "dark_matter" || options.amr.distributed)) {
+        throw std::invalid_argument("hydro.species requires local hydrodynamics");
+    }
     if (name == "dark_matter") {
         if (options.gravity.darkMatter) {
             throw std::invalid_argument("gravity.darkMatter requires an AMR gas problem");
@@ -381,6 +387,9 @@ void run(Options const& options) {
         if (name != key && !alias) {
             continue;
         }
+        if (options.hydro.species && !gravity && p.solve != runHydro) {
+            throw std::invalid_argument("hydro.species is unavailable for " + name);
+        }
         bool const srhd = p.supportsSRHD && options.run.mode == "srhd";
         if (p.solve == runHydro && adaptive && options.grid.boxLength != 1) {
             throw std::invalid_argument("Patch hydrodynamics requires a unit domain");
@@ -448,6 +457,9 @@ void run(Options const& options) {
         }
         std::printf("problem=%s final_time=%.12g width=%d order=%d integrator=%s\n", p.name,
             request.finalTime, request.width, request.order, options.hydro.integrator.c_str());
+        if (options.hydro.species) {
+            std::printf("hydro.species=%d\n", options.hydro.species);
+        }
         if (srhd) {
             std::printf("mode=srhd hydro.gamma=%.12g c=1 hydro.srhdSolver=%s\n",
                 options.hydro.gamma, request.srhdSolver == RiemannSolver::hllc ? "hllc" : "hll");

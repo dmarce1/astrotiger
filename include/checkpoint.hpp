@@ -71,10 +71,51 @@ H5::PredType const& dataType() {
     }
 }
 
+// Legacy checkpoints carry neither the species count nor a density dataset.
+// Require both for a mixture so restarting with transport disabled cannot
+// silently discard the composition.
+template <bool writing>
+void speciesMetadata(
+    H5::H5File const& file, std::string const& path, int count, auto const& require) {
+    if constexpr (!writing) {
+        if (file.attrExists("species_count") != (count > 0) ||
+            file.nameExists("species") != (count > 0)) {
+            throw std::runtime_error("Incompatible species_count in " + path);
+        }
+    }
+    if (count) {
+        require("species_count", count);
+    }
+}
+
+inline void checkSpecies(
+    std::span<double const> partial, int count, auto const& rho, std::string const& path) {
+    std::size_t const cells = rho.size();
+    if (partial.size() != cells * count) {
+        throw std::runtime_error("Invalid species storage in " + path);
+    }
+    double const tolerance = (128. + 4. * count) * std::numeric_limits<double>::epsilon();
+    for (std::size_t i = 0; i < cells; ++i) {
+        double sum = 0;
+        for (int s = 0; s < count; ++s) {
+            double const value = partial[s * cells + i];
+            if (!(value >= 0)) {
+                throw std::runtime_error("Invalid species density in " + path);
+            }
+            sum += value;
+        }
+        if (!(std::isfinite(sum) && std::isfinite(rho[i]) &&
+                std::abs(sum - rho[i]) <= tolerance * rho[i])) {
+            throw std::runtime_error("Inconsistent species density sum in " + path);
+        }
+    }
+}
+
 template <bool writing, int dimensions, int width, int order, Quadrature rule, Degree degree,
     typename T>
 Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::string> const& names,
-    Step step = {}, std::span<std::conditional_t<writing, T const, T>> ctMagnetic = {}) {
+    Step step = {}, std::span<std::conditional_t<writing, T const, T>> ctMagnetic = {},
+    std::span<std::conditional_t<writing, double const, double>> species = {}) {
     // Publish a checkpoint only after all datasets have closed successfully.
     output_detail::PendingOutput pending(writing ? filename + ".tmp" : filename);
     auto const& path = pending.path;
@@ -174,6 +215,11 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
         using Value = std::iter_value_t<decltype(std::begin(fields[0][0]))>;
         auto const& type = dataType<Value>();
         constexpr auto kCells = ipow(std::size_t(width), dimensions);
+        if (species.size() % kCells || species.size() / kCells > std::numeric_limits<int>::max()) {
+            throw std::runtime_error("Invalid species storage in " + path);
+        }
+        int const speciesCount = int(species.size() / kCells);
+        speciesMetadata<writing>(file, path, speciesCount, require);
         // Each field has shape [mode, x, y, ...]. Each mode is already contiguous.
         std::array<hsize_t, dimensions + 1> shape, count, offset{};
         shape.fill(width);
@@ -206,6 +252,24 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
                         }
                     }
                 }
+            }
+        }
+        if (speciesCount) {
+            if constexpr (requires { fields.getDensity(); }) {
+                shape[0] = speciesCount;
+                H5::DataSpace const planes(shape.size(), shape.data());
+                auto const& scalar = dataType<double>();
+                if constexpr (writing) {
+                    checkSpecies(species, speciesCount, fields.getDensity()[0], path);
+                    file.createDataSet("species", scalar, planes).write(species.data(), scalar);
+                } else {
+                    auto const data = file.openDataSet("species");
+                    requireDataset(data, planes, scalar, "species", path);
+                    data.read(species.data(), scalar);
+                    checkSpecies(species, speciesCount, fields.getDensity()[0], path);
+                }
+            } else {
+                throw std::runtime_error("Species require a fluid density in " + path);
             }
         }
         file.close();

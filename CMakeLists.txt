@@ -176,6 +176,7 @@ set(astrotiger_header
    include/runge_kutta.hpp
    include/silo_output.hpp
    include/simd.hpp
+   include/species.hpp
    include/srhd_problems.hpp
    include/srhd_state.hpp
    include/sod_shock_tube.hpp
@@ -215,12 +216,6 @@ target_compile_options(dg_constants_benchmark PRIVATE -ffp-contract=off -ffuncti
 
 add_library(amr_parallel STATIC src/amr_parallel.cpp src/amr_collectives.cpp)
 target_link_libraries(amr_parallel PUBLIC dg_transforms HPX::hpx)
-# Use the MPI implementation selected by HPX. Keep TCP and local builds
-# independent of MPI and avoid assuming any transitive MPI link flags.
-if(HPX_WITH_NETWORKING AND HPX_WITH_PARCELPORT_MPI AND TARGET Mpi::mpi)
-  target_link_libraries(amr_parallel PRIVATE Mpi::mpi)
-  target_compile_definitions(amr_parallel PRIVATE ASTROTIGER_HPX_MPI)
-endif()
 target_compile_options(amr_parallel PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 
@@ -245,9 +240,11 @@ option(ASTROTIGER_HELMHOLTZ "Enable the tabulated Helmholtz EOS for Newtonian hy
 add_executable(hpx_patches benchmark/hpx_patches.cpp)
 target_link_libraries(hpx_patches PRIVATE amr_hydro)
 if(BUILD_TESTING)
+  add_test(NAME AmrDistributed.HpxOnly
+    COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_hpx_only.cmake)
   add_executable(compare_patch_fields benchmark/compare_patch_fields.cpp)
   target_link_libraries(compare_patch_fields PRIVATE HDF5::HDF5)
-  set(ASTROTIGER_AMR_LAUNCHER "" CACHE STRING "Optional two-locality HPX/MPI launcher, e.g. mpiexec -n 2")
+  set(ASTROTIGER_AMR_LAUNCHER "" CACHE STRING "Optional two-locality HPX launcher, e.g. mpiexec -n 2")
   if(ASTROTIGER_AMR_LAUNCHER)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(amr_check_options)
@@ -490,8 +487,13 @@ if(BUILD_TESTING)
   problem_test(VolumeRejectAMR --run.problem=crossing_beams_3d_m2 --amr.levels=1)
   problem_test(VolumeRejectGrid --run.problem=current_sheet_3d --grid.cellsPerAxis=7)
   problem_test(VolumeRejectNohTime --run.problem=noh_3d --run.finalTime=1.6)
+  problem_test(Volume_noh_wall --run.problem=noh_wall_3d --grid.cellsPerAxis=8)
+  problem_test(Literature_noh_wall --run.problem=noh_wall --grid.cellsPerAxis=40)
+  set_tests_properties(Problems.Volume_noh_wall Problems.Literature_noh_wall PROPERTIES
+    PASS_REGULAR_EXPRESSION "rho_l1=.* shock_exact=0[.]2000007.* e_wall=")
+  problem_test(LiteratureRejectNohWallTime --run.problem=noh_wall --run.finalTime=3)
   set_tests_properties(Problems.VolumeRejectAMR Problems.VolumeRejectGrid
-    Problems.VolumeRejectNohTime PROPERTIES WILL_FAIL TRUE)
+    Problems.VolumeRejectNohTime Problems.LiteratureRejectNohWallTime PROPERTIES WILL_FAIL TRUE)
   set_tests_properties(Problems.List PROPERTIES PASS_REGULAR_EXPRESSION "gaussian_pulse")
   problem_test(Help --help)
   set_tests_properties(Problems.Help PROPERTIES PASS_REGULAR_EXPRESSION "hydro[.]dualEnergy[.]pressureSwitch")
@@ -570,6 +572,19 @@ if(BUILD_TESTING)
   problem_test(Noh --run.problem=noh --run.mode=newtonian --run.finalTime=0.02)
   problem_test(RayleighTaylor --run.problem=rayleigh-taylor --run.finalTime=0.01)
   problem_test(NohLate --run.problem=noh --run.finalTime=1.51)
+  problem_test(SpeciesNoh --run.problem=noh --hydro.species=3 --run.finalTime=.003)
+  problem_test(SpeciesWall --run.problem=rayleigh_taylor --hydro.species=4 --run.finalTime=.002)
+  problem_test(SpeciesAder --run.problem=sod --hydro.integrator=ader --hydro.species=9
+    --run.finalTime=.004)
+  problem_test(SpeciesSrhd --run.mode=srhd --hydro.species=5 --run.finalTime=.003)
+  problem_test(SpeciesGravity --run.problem=sod_3d --grid.cellsPerAxis=8 --hydro.species=2
+    --gravity.selfGravity=true --run.finalTime=.0001)
+  problem_test(SpeciesOctree --run.problem=sedov_3d --grid.cellsPerAxis=8 --hydro.species=7
+    --amr.levels=1 --amr.layout=octree --amr.subcycle=true --hydro.integrator=ader
+    --grid.scale.initial=0.5 --grid.scale.rate=1 --run.finalTime=.00001)
+  problem_test(SpeciesNegative --hydro.species=-1)
+  problem_test(SpeciesUnsupported --run.problem=gravity --hydro.species=3)
+  set_tests_properties(Problems.SpeciesNegative Problems.SpeciesUnsupported PROPERTIES WILL_FAIL TRUE)
   problem_test(MhdBrioWu --run.problem=brio-wu)
   set_tests_properties(Problems.MhdBrioWu PROPERTIES
     PASS_REGULAR_EXPRESSION "mode=mhd hydro[.]gamma=2 solver=hlld ")
@@ -1035,6 +1050,7 @@ if(BUILD_TESTING)
     tests/test_ader.cpp
     tests/test_physics.cpp
     tests/test_options.cpp
+    tests/test_species.cpp
     tests/test_opacities.cpp
     src/opacities.cpp
     src/radiation.cpp

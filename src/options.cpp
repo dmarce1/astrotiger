@@ -81,12 +81,16 @@ bool processOptions(int argc, char* argv[]) {
         ("amr.subcycle", withDefault(opts.amr.subcycle), "take two fine steps per coarse step")
         ("amr.parallel", withDefault(opts.amr.parallel), "schedule independent patches on HPX workers")
         ("amr.distributed", withDefault(opts.amr.distributed), "distribute AMR patches over HPX localities")
+        ("amr.partition", po::value<std::string>()->default_value("level"),
+            "3D subcycle partition (level, domain or morton)")
         ("amr.batchCycles", withDefault(opts.amr.batchCycles),
             "cap cycles per hydro or radiation gather (0 uses the next event, MHD gathers per stage)");
 
     po::options_description physics("Physics");
     physics.add_options()    //
         ("hydro.integrator", withDefault(opts.hydro.integrator), "hydro time integrator (rk or ader)")
+        ("hydro.species", withDefault(opts.hydro.species),
+            "number of passively advected chemical species (0 disables)")
         ("hydro.eos", withDefault(opts.hydro.eos), "Newtonian equation of state (ideal or helmholtz)")
         ("hydro.abar", withDefault(opts.hydro.abar), "Helmholtz mean ion mass number")
         ("hydro.zbar", withDefault(opts.hydro.zbar), "Helmholtz mean ion charge")
@@ -217,6 +221,9 @@ bool processOptions(int argc, char* argv[]) {
         }
     }
     auto const &hydro = opts.hydro;
+    if (hydro.species < 0) {
+        throw std::invalid_argument("--hydro.species must be nonnegative");
+    }
     if (hydro.eos == "helmholtz") {
         if (!values.count("hydro.densityUnit") &&
             (opts.run.problem == "sedov" || opts.run.problem == "blast" ||
@@ -292,6 +299,16 @@ bool processOptions(int argc, char* argv[]) {
     if (opts.amr.levels < 0 || opts.amr.regridInterval < 0 ||
         !(opts.amr.threshold > 0 && std::isfinite(opts.amr.threshold))) {
         throw std::invalid_argument("Expected nonnegative AMR levels and interval, positive threshold");
+    }
+    auto const &partition = values["amr.partition"].as<std::string>();
+    if (partition == "morton") {
+        opts.amr.partition = AmrPartition::morton;
+    } else if (partition == "domain") {
+        opts.amr.partition = AmrPartition::domain;
+    } else if (partition == "level") {
+        opts.amr.partition = AmrPartition::level;
+    } else {
+        throw std::invalid_argument("--amr.partition must be level, domain or morton");
     }
     if (opts.amr.batchCycles < 0 || (opts.amr.batchCycles && !opts.amr.distributed)) {
         throw std::invalid_argument("amr.batchCycles requires distributed mode and a nonnegative limit");

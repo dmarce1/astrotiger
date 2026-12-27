@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -35,13 +36,16 @@ static void evolveHydro(Run const &run, std::string const &base, auto initialize
     grid.domain = domain;
     int step = 0;
     double time = 0;
+    int const species = getOptions().hydro.species;
     if (!run.restart.empty()) {
-        auto const saved = grid.readCheckpoint(run.restart, run.finalTime);
+        auto const saved = grid.readCheckpoint(run.restart, run.finalTime, species);
         time = saved.time;
         step = saved.cycle;
     } else {
         initialize(grid);
         grid.applyLimiter();
+        if (species)
+            grid.initializeSpecies(species);
     }
     auto const& state = grid.state();
     auto const totals = [&]() {
@@ -110,13 +114,17 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
     int step = 0, changes = 0;
     size_t fineSteps = 0, updates = 0;
     double time = 0;
+    int const species = getOptions().hydro.species;
     if (run.restart.empty()) {
         initialize(grid);
+        if (species)
+            grid.initializeSpecies(species);
         while (changes < grid.maxLevel() && grid.adapt(options.threshold)) {
             ++changes;
         }
     } else {
-        auto const saved = amr::readCheckpoint(grid, run.restart, run.finalTime);
+        auto const saved =
+            amr::readCheckpoint(grid, run.restart, run.finalTime, std::nullopt, species);
         time = saved.time;
         step = saved.cycle;
     }

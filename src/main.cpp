@@ -21,7 +21,7 @@ int hpx_main(int argc, char* argv[]) {
                 problems::list();
             } else {
                 enableFPE();
-                // Exclude HPX/MPI startup, option distribution and shutdown
+                // Exclude HPX startup, option distribution and shutdown
                 // from matched problem timings. Leave normal CLI output alone.
                 using Clock = std::chrono::steady_clock;
                 bool const timing = std::getenv("ASTROTIGER_TIME_PROBLEM") != nullptr;

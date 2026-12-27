@@ -38,6 +38,9 @@ State boundaryFlux(Domain const& d, State const& inside, int axis, int side, int
     if (d.riemann()) {
         return inside.flux(axis);
     }
+    if (d.name == "noh_wall") {
+        return side < 0 ? wall() : nohWallInflow<State>().flux(0);
+    }
     if (d.name == "shu_osher") {
         // The right edge lies in the stationary entropy wave.
         return side < 0 ? shuInflow<State>().flux(0) : gas<State>(1 + 0.2 * std::sin(25.), 0, 0, 1).flux(0);

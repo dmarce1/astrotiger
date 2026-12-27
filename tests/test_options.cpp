@@ -20,6 +20,7 @@ TEST(Options, HpxRoundTrip) {
     sent.grid.scale = {0.25, 0.125, 2, 0.01, 0.4, -0.02, 0.61, true};
     sent.initial = {.totalMass = 3, .particleCount = 256};
     sent.amr = {.layout = "octree", .blockSize = 8, .levels = 2, .threshold = 0.2, .regridInterval = 3, .subcycle = true};
+    sent.amr.partition = AmrPartition::domain;
     sent.hydro.integrator = "ader";
     sent.hydro.eos = "helmholtz";
     sent.hydro.abar = 4;
@@ -27,6 +28,8 @@ TEST(Options, HpxRoundTrip) {
     sent.hydro.densityUnit = 1e4;
     sent.hydro.velocityUnit = 3e8;
     sent.hydro.gamma = 1.4;
+    EXPECT_EQ(sent.hydro.species, 0);
+    sent.hydro.species = 257;
     EXPECT_EQ(sent.hydro.srhdSolver, RiemannSolver::hllc);
     sent.hydro.srhdSolver = RiemannSolver::hll;
     EXPECT_EQ(sent.hydro.mhdSolver, RiemannSolver::hlld);
@@ -77,6 +80,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.amr.threshold, sent.amr.threshold);
     EXPECT_EQ(received.amr.regridInterval, sent.amr.regridInterval);
     EXPECT_EQ(received.amr.subcycle, sent.amr.subcycle);
+    EXPECT_EQ(received.amr.partition, sent.amr.partition);
     EXPECT_EQ(received.hydro.integrator, sent.hydro.integrator);
     EXPECT_EQ(received.hydro.eos, sent.hydro.eos);
     EXPECT_EQ(received.hydro.abar, sent.hydro.abar);
@@ -84,6 +88,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.hydro.densityUnit, sent.hydro.densityUnit);
     EXPECT_EQ(received.hydro.velocityUnit, sent.hydro.velocityUnit);
     EXPECT_EQ(received.hydro.gamma, sent.hydro.gamma);
+    EXPECT_EQ(received.hydro.species, sent.hydro.species);
     EXPECT_EQ(received.hydro.srhdSolver, sent.hydro.srhdSolver);
     EXPECT_EQ(received.hydro.mhdSolver, sent.hydro.mhdSolver);
     EXPECT_EQ(received.hydro.mhdCleaning, sent.hydro.mhdCleaning);
