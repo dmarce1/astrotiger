@@ -6,6 +6,9 @@
 #include <cstddef>
 
 #include "box.hpp"
+#ifdef ASTROTIGER_CUDA
+#include "cuda_weno.hpp"
+#endif
 #include "species.hpp"
 #include "weno.hpp"
 
@@ -21,6 +24,18 @@ void speciesModes(species::Field& field, int count, Box<D, int> const& interior,
         return;
     using Point = typename Box<D, int>::Point;
     constexpr int modes = kModeSize<D, N, G>;
+#ifdef ASTROTIGER_CUDA
+    if constexpr (D <= 3 && (N == 2 || N == 3) && G == Degree::total) {
+        bool periodic = true;
+        for (int d = 0; d < D; ++d)
+            periodic &= !domain.physical(d);
+        if (periodic && astro_cuda::enabled(field.density.size())) {
+            auto const a = astro_cuda::weno::layout<D, N>(interior, false, count, 1. / Width);
+            astro_cuda::weno::execute<D, N>(a, field.density.data(), field.higher.data());
+            return;
+        }
+    }
+#endif
     for (int s = 0; s < count; ++s) {
         double const* means = field.density.data() + s * field.cells;
         forEach(interior, [&](Point const& center) {

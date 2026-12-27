@@ -73,12 +73,12 @@ Append these fields to `scf.primary` or `scf.secondary`.
 | `fill` | 0.95 | Fraction of the effective potential difference to L1, in (0, 1] |
 
 Use `fill` only for separate binary surfaces. A shared envelope needs
-one index and one pressure normalization. For simple polytropes this
-solver constructs the symmetric equal-mass sequence. In asymmetric
-contact, the secondary needs a core index larger than its envelope index.
-Its interface is an initial guess. The iteration adjusts it to fit both the
-mass ratio and the common envelope. The core mass fractions are outputs.
-Some parameter choices admit no resolved equilibrium.
+one index and one pressure normalization. Simple polytropes accept unequal
+mass ratios. The requested ratio must be consistent with the chosen contact
+depth and the common EOS. For asymmetric **composite** contact, the secondary
+needs a core index larger than its envelope index. The iteration adjusts its
+interface to fit both the mass ratio and the common envelope. The core mass
+fractions are outputs. Some choices admit no resolved equilibrium.
 
 ## Equations
 
@@ -120,9 +120,18 @@ h_c=h_{ci}+H-H_i,\qquad
 $$
 
 This gives $dP/dH=\rho$ on both sides. The mass integral fixes $A$.
-For asymmetric contact the secondary interface moves inward when using
-the primary's $A$ would overfill the secondary mass budget. The returned
-model uses exactly the same $A$ on both sides.
+For asymmetric composite contact the secondary interface moves inward
+when the primary's $A$ would overfill the secondary mass budget.
+
+For two simple polytropes in contact, let $I_s=\int_s H^n\,dV$ on each
+side of L1. The single constant $K=A^{-1/n}/(n+1)$ fixes the same $A$
+throughout the fluid. The predicted mass ratio $q_*=I_2/I_1$ is independent
+of $A$. As in [Marcello et al. (2021), §4.1](https://arxiv.org/pdf/2101.08226#page=22),
+the iteration rescales the intermediate sources to the target masses
+to suppress runaway mass transfer. When $q_*$ agrees with the requested
+$q$, the solver uses $A=M/(I_1+I_2)$ on **both** sides and checks the
+unrelaxed density defect again with that single normalization. A fit that
+requires two different values of $K$ cannot pass.
 
 ## Using and checking a model
 
@@ -144,7 +153,8 @@ update in the output buffer during binary
 [Anderson mixing](https://doi.org/10.1137/10078356X). The stopping test
 uses the largest component integral of $|\rho_{\rm proposed}-\rho|$
 divided by that component's target mass, before damping. For asymmetric
-contact it also bounds $|A_1/A_2-1|$. The returned density is the final
+contact it also bounds $|q_*/q-1|$ for simple polytropes or $|A_1/A_2-1|$
+for composite models. The returned density is the final
 unmixed proposal, so vacuum and the core discontinuity remain sharp.
 The virial error $|2T+W+3\int P\,dV|/|W|$ uses the last Poisson field.
 It measures a separate discretization error. Refine the grid and compare
@@ -159,3 +169,30 @@ A lost saddle, a missing core or envelope, a gap on the sampled shared
 neck, and exhaustion of the iteration limit produce errors. If an outer
 saddle leaves the grid, decrease `scf.size`. If a core, surface, or
 neck spans only a few cells, increase `grid.cellsPerAxis`.
+
+## Unequal contact with one polytropic EOS
+
+This example reproduces a discrete solution on a particular grid.
+
+```sh
+./astrotiger --run.problem=scf --run.mode=binary --grid.cellsPerAxis=32 \
+  --scf.primary.index=0.3 --scf.secondary.index=0.3 --scf.massRatio=0.98 \
+  --scf.contact=0.840175 --scf.tolerance=1e-7 --gravity.multipoleDegree=4
+```
+
+On MrCharlie the iteration reached $q=0.98000008$ after 58 steps, with
+defect $8.13\times10^{-8}$ and virial error 0.0060. The returned field had
+two density maxima joined through L1. Recomputing gravity gave
+$\int\rho|H+\Psi-C|\,dV/\int\rho H\,dV=1.41\times10^{-7}$.
+
+**This result is sensitive to the grid.** The solver assigns whole cells
+by the position of their centers. Apportioning the intersected cells by
+volume at L1 changes the measured ratio to 0.955. At the same contact depth,
+the target was missed on $64^3$ after 120 iterations and on $128^3$ after
+40 iterations. The coarse solution does not establish a continuum equilibrium.
+
+For $n=1.5$, $q=0.8$ and contact 0.25, the common EOS predicted ratios
+near 0.618 after 40 iterations on all three grids. The solver reports the
+last predicted ratio when the iteration budget is exhausted. In a related
+calculation, [Rasio & Shapiro (1995), §3.1](https://arxiv.org/pdf/astro-ph/9406032#page=8)
+found Roche overflow before contact along their unequal-mass sequences.

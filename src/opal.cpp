@@ -1,4 +1,4 @@
-// OPAL Type 1 Rosseland extinction and LANL TOPS Planck absorption. See OPAL.md.
+// OPAL Type 1 Rosseland extinction and TOPS absorption and scattering. See OPAL.md.
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -50,17 +50,20 @@ constexpr auto missing = std::numeric_limits<std::int32_t>::min();
 struct Layer {
     double Z;
     std::span<Table const> tables;
-    PlanckTable const* planck;
+    TopsTable const* planck;
+    TopsTable const* scattering;
 
     template <std::size_t N>
-    constexpr Layer(double z, Table const (&rosseland)[N], PlanckTable const (&absorption)[N])
-      : Z(z), tables(rosseland), planck(absorption) {}
+    constexpr Layer(double z, Table const (&rosseland)[N], TopsTable const (&absorption)[N],
+        TopsTable const (&electrons)[N])
+      : Z(z), tables(rosseland), planck(absorption), scattering(electrons) {}
 };
 
-constexpr Layer layers[] = {{0., z0000, p0000}, {.0001, z0001, p0001}, {.0003, z0003, p0003},
-    {.001, z0010, p0010}, {.002, z0020, p0020}, {.004, z0040, p0040}, {.01, z0100, p0100},
-    {.02, z0200, p0200}, {.03, z0300, p0300}, {.04, z0400, p0400}, {.06, z0600, p0600},
-    {.08, z0800, p0800}, {.10, z1000, p1000}};
+constexpr Layer layers[] = {{0., z0000, p0000, s0000}, {.0001, z0001, p0001, s0001},
+    {.0003, z0003, p0003, s0003}, {.001, z0010, p0010, s0010}, {.002, z0020, p0020, s0020},
+    {.004, z0040, p0040, s0040}, {.01, z0100, p0100, s0100}, {.02, z0200, p0200, s0200},
+    {.03, z0300, p0300, s0300}, {.04, z0400, p0400, s0400}, {.06, z0600, p0600, s0600},
+    {.08, z0800, p0800, s0800}, {.10, z1000, p1000, s1000}};
 
 struct Interval {
     int lo;
@@ -201,7 +204,15 @@ Interval topsBracket(auto const& axis, double const value, auto const project) {
     return {hi - 1, hi, (value - lower) / (project(*upper) - lower)};
 }
 
-double planck(Point const& point) {
+// The two TOPS tables share the native thermodynamic grid and missing cells.
+struct TopsCell {
+    Interval density;
+    int low;
+    int high;
+    double weight;
+};
+
+TopsCell topsCell(Point const& point) {
     auto const t = topsBracket(temperatures, point.logT, [](TopsRow const& row) { return row.logT; });
     auto const r = topsBracket(logDensities, point.logRho, std::identity{});
     auto const rowOffset = [&](int const i) {
@@ -213,8 +224,13 @@ double planck(Point const& point) {
     };
     int const low = rowOffset(t.lo);
     int const high = t.lo == t.hi ? low : rowOffset(t.hi);
+    return {r, low, high, t.weight};
+}
+
+double topsOpacity(Point const& point, TopsCell const& cell, TopsTable const* Layer::* field) {
+    auto const r = cell.density;
     double const value = point.interpolate([&](Layer const& layer, int const i) {
-        auto const& table = layer.planck[i];
+        auto const& table = (layer.*field)[i];
         auto const sampleRow = [&](int const offset) {
             auto const a = table[offset + r.lo];
             auto const b = table[offset + r.hi];
@@ -223,8 +239,8 @@ double planck(Point const& point) {
             }
             return std::fma(r.weight, double(b) - a, double(a));
         };
-        double const a = sampleRow(low);
-        return t.lo == t.hi ? a : std::lerp(a, sampleRow(high), t.weight);
+        double const a = sampleRow(cell.low);
+        return cell.low == cell.high ? a : std::lerp(a, sampleRow(cell.high), cell.weight);
     });
     return std::pow(10., 1.e-8 * value);
 }
@@ -250,7 +266,14 @@ double opalRosseland(
 
 double topsPlanck(
     double const rhoCgs, double const temperatureK, double const X, double const Z) {
-    return planck(locate(rhoCgs, temperatureK, X, Z));
+    auto const point = locate(rhoCgs, temperatureK, X, Z);
+    return topsOpacity(point, topsCell(point), &Layer::planck);
+}
+
+double topsScattering(
+    double const rhoCgs, double const temperatureK, double const X, double const Z) {
+    auto const point = locate(rhoCgs, temperatureK, X, Z);
+    return topsOpacity(point, topsCell(point), &Layer::scattering);
 }
 
 Opacities opalOpacities(
@@ -263,10 +286,11 @@ Opacities opalOpacities(
     long double const rhoCgs = column / units.code2cm();
     auto const point = locate(positiveCgs(rhoCgs), temperatureK, X, Z);
     double const chi = column * rosseland(point);
-    double const kappa = column * planck(point);
-    // OPAL already includes scattering. The exchange solver needs an estimate
-    // of that contribution, bounded by the tabulated total.
-    double const scattering = stellar_opacity::scattering(column, rhoCgs, temperatureK, X);
+    auto const cell = topsCell(point);
+    double const kappa = column * topsOpacity(point, cell, &Layer::planck);
+    // OPAL already includes scattering. Bound the independently derived
+    // electron contribution by the total required by the exchange solver.
+    double const scattering = column * topsOpacity(point, cell, &Layer::scattering);
     return {kappa, chi, std::min(scattering, chi)};
 }
 
