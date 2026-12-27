@@ -103,6 +103,56 @@ TEST(GrRadCudaLeptons, ImplicitPitchAngleAndMaterialMomentum) {
     pitchAngle<4>();
 }
 
+// The face states can exceed DBL_MAX even when the weighted update is exact.
+template <int rank>
+void largeBeam(double direction) {
+    SCOPED_TRACE(rank);
+    SCOPED_TRACE(direction);
+    using Shell = typename radiation::MultigroupExchange<rank>::Moments;
+    std::array<Shell, 3> initial{}, expected{}, host{}, device{};
+    for (std::size_t f = 0; f < initial[0].size(); ++f) {
+        double const moment = 0x1p1023 * radiation::leptons::initialMoment(int(f), direction);
+        initial[1][f] = moment;
+        expected[1][f] = .5 * moment;
+        expected[direction > 0 ? 2 : 0][f] = .5 * moment;
+    }
+    radiation::leptons::streamRank<1, rank>(initial, host, 3, .5);
+    gpu::streamLeptons<1, rank>(initial, device, 3, .5);
+    EXPECT_EQ(host, expected);
+    EXPECT_EQ(device, expected);
+}
+
+TEST(GrRadCudaLeptonStream, FiniteUpdatesAtLargeShellDensity) {
+    if (!gpu::available()) {
+        GTEST_SKIP();
+    }
+    // Even with no net flux, adding the two neighbor densities first overflows.
+    using Shell = radiation::leptons::State;
+    std::array<Shell, 2> const uniform{Shell{0x1p1023}, Shell{0x1p1023}};
+    std::array<Shell, 2> host{}, device{};
+    radiation::leptons::stream<1>(uniform, host, 2, .5);
+    gpu::streamLeptons<1>(uniform, device, 2, .5);
+    EXPECT_EQ(host, uniform);
+    EXPECT_EQ(device, uniform);
+    // At cell 1, the large positive beam on the right streams away.
+    // Its neighbor on the left must still supply a subnormal inflow.
+    double const small = 0x1p-1072;
+    std::array<Shell, 3> const disparate{
+        Shell{small, small}, Shell{}, Shell{0x1p1023, 0x1p1023}};
+    std::array<Shell, 3> result{};
+    Shell const incoming{.5 * small, .5 * small};
+    radiation::leptons::stream<1>(disparate, result, 3, .5);
+    EXPECT_EQ(result[1], incoming);
+    gpu::streamLeptons<1>(disparate, result, 3, .5);
+    EXPECT_EQ(result[1], incoming);
+    for (double direction : {-1., 1.}) {
+        largeBeam<1>(direction);
+        largeBeam<2>(direction);
+        largeBeam<3>(direction);
+        largeBeam<4>(direction);
+    }
+}
+
 template <int dimensions, int rank>
 void compareRank() {
     constexpr int width = 3, fields = (rank + 1) * (rank + 1);
