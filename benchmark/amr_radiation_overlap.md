@@ -164,9 +164,9 @@ describe the sibling exchanges. Two related Octo-Tiger studies discuss
 [buffer lifetimes for aggregated tasks](https://arxiv.org/pdf/2210.06438#page=5).
 [Hünich and Knüpfer](https://peerj.com/articles/cs-1203.pdf#page=12)
 separate the cost of posting halos, working on interiors, waiting and
-updating boundaries. The measurements here are for AstroTiger on CPUs.
+updating boundaries. The measurements here are for OctoII on CPUs.
 
-AstroTiger at `de832a8` and the HPX-only baseline `394dde0` waited
+OctoII at `de832a8` and the HPX-only baseline `394dde0` waited
 immediately after starting each halo transpose. The experiment changes
 when the [radiation solver](../include/amr_radiation.hpp) waits. Each
 owner still packs the unique active donors for each peer once. It sets
@@ -269,7 +269,7 @@ for the run. The launcher below only starts HPX processes.
 
 ```sh
 export APEX_DISABLE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-unset ASTROTIGER_AMR_PROFILE
+unset OCTOII_AMR_PROFILE
 cat >physics_rank <<'RANK'
 #!/bin/bash
 set -eu
@@ -300,7 +300,7 @@ srun -N2 -n2 --ntasks-per-node=1 -c2 --cpu-bind=cores \
 ```
 
 Add `--synchronized` for common timesteps. Set
-`ASTROTIGER_AMR_PROFILE=1` for a separate diagnostic run. Unset it
+`OCTOII_AMR_PROFILE=1` for a separate diagnostic run. Unset it
 for wall timing. Only the profiled rows populate the exchange and
 reduction clock and call fields. Use `--repeats=2` for the profiled pairs.
 

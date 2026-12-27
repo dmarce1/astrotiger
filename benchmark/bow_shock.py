@@ -1,4 +1,4 @@
-"""Run the same 3D sphere experiment with two pinned AstroTiger Euler fluxes."""
+"""Run the same 3D sphere experiment with two pinned OctoII Euler fluxes."""
 import argparse
 import csv
 from pathlib import Path

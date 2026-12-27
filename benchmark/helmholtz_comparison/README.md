@@ -70,7 +70,7 @@ would describe a different EOS.
 ## Reproduction and checks
 
 The [summary](results/summary.csv) and [field differences](results/differences.csv)
-use AstroTiger `09669ab`, Helmholtz `c5ada4f`, GCC 15.2 Release and one HPX
+use OctoII `09669ab`, Helmholtz `c5ada4f`, GCC 15.2 Release and one HPX
 worker per run. Both solvers use order-three total-degree DG, adaptive
 SSPRK(3,3) and identical initial data, units and limiter. The EOS uses
 Ā = 12, Z̄ = 6 and a speed unit of 2 × 10⁸ cm/s. The density unit is
@@ -78,7 +78,7 @@ Ā = 12, Z̄ = 6 and a speed unit of 2 × 10⁸ cm/s. The density unit is
 matched the HDF5 checkpoints. The largest relative drift in mass or
 total energy using Python’s `math.fsum` was 8.88e-16.
 
-Run from this directory with the AstroTiger build dependencies, Python
+Run from this directory with the OctoII build dependencies, Python
 and NumPy. Optional CMake arguments can specify HPX or an offline
 Helmholtz checkout. The script prints its scratch directory. Plot its
 `results/` or the committed CSVs with Matplotlib.

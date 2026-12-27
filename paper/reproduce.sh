@@ -3,7 +3,7 @@
 # The first argument is a new scratch directory. No network or Git writes.
 set -euo pipefail
 if [ "$#" != 3 ]; then
-    echo "Usage: bash reproduce.sh NEW_DIRECTORY ASTROTIGER_REPO HELMHOLTZ_REPO" >&2
+    echo "Usage: bash reproduce.sh NEW_DIRECTORY OCTOII_REPO HELMHOLTZ_REPO" >&2
     exit 2
 fi
 paper=$(cd "$(dirname "$0")" && pwd)
@@ -24,9 +24,14 @@ jobs=${JOBS:-4}
 hpx=${HPX_DIR:-"$HOME/local/hpx/Release/lib/cmake/HPX"}
 build="$work/build"
 cd "$work"
+# Pinned sources use their original project and option names.
+project=$(sed -nE 's/^project\(([[:alnum:]_]+).*/\1/p' src/CMakeLists.txt)
+: "${project:?Missing project name in archived CMakeLists.txt}"
+prefix=${project^^}
+driver="$build/$project"
 cmake -S src -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DHPX_DIR="$hpx" \
-    -DBUILD_TESTING=ON -DASTROTIGER_JAMES=ON -DASTROTIGER_BUILD_MMS=ON \
-    -DASTROTIGER_HELMHOLTZ=ON -DFETCHCONTENT_SOURCE_DIR_HELMHOLTZ="$work/eos" \
+    -DBUILD_TESTING=ON "-D${prefix}_JAMES=ON" "-D${prefix}_BUILD_MMS=ON" \
+    "-D${prefix}_HELMHOLTZ=ON" -DFETCHCONTENT_SOURCE_DIR_HELMHOLTZ="$work/eos" \
     -DFETCHCONTENT_FULLY_DISCONNECTED=ON
 cmake --build "$build" --parallel "$jobs"
 ctest --test-dir "$build" -j "$jobs" --output-on-failure --no-tests=error \
@@ -34,7 +39,7 @@ ctest --test-dir "$build" -j "$jobs" --output-on-failure --no-tests=error \
 export APEX_DISABLE=1
 cd "$work/measurements"
 run_one() {
-    "$build/astrotiger" --hpx:use-process-mask --hpx:threads=1 --output.enabled=false "$@"
+    "$driver" --hpx:use-process-mask --hpx:threads=1 --output.enabled=false "$@"
 }
 for boundary in james multipole periodic; do
     for order in 2 4; do
@@ -45,7 +50,7 @@ for boundary in james multipole periodic; do
     done
 done >gravity.log
 {
-    "$build/astrotiger_tests" \
+    "${driver}_tests" \
         --gtest_filter='DgM2.ReconstructedBeamConvergesAtDesignOrderWithReducedLightSpeed:DgM3.CounterstreamingBeamsConvergeAtDesignOrder' \
         --gtest_output=xml:beams.xml
     "$build/mhd_tests" --gtest_filter=MHD.ObliqueAlfvenConvergence:MHD.AlfvenWithIdenticalTimeSteps
@@ -58,16 +63,16 @@ for solver in hlld hll; do
     done
 done >magnetic.log
 cmake -S "$paper/alfven" -B "$work/probe" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DHPX_DIR="$hpx" -DASTROTIGER_BUILD_DIR="$build" -DASTROTIGER_SOURCE_DIR="$work/src"
+    -DHPX_DIR="$hpx" -DOCTOII_BUILD_DIR="$build" -DOCTOII_SOURCE_DIR="$work/src"
 cmake --build "$work/probe" --parallel "$jobs"
 "$work/probe/alfven_comparison" >alfven.csv
 "$work/probe/mixed_contact" >mixed_contact.csv
-python3 "$paper/patches.py" "$build/astrotiger" "$work/probe/checkpoint_check" "$work/probe/radial" >patches.log
-bash "$paper/adaptive.sh" "$build/astrotiger" >adaptive.log
-ASTROTIGER="$build/astrotiger" RESULTS="$work/measurements/ensman" \
+python3 "$paper/patches.py" "$driver" "$work/probe/checkpoint_check" "$work/probe/radial" >patches.log
+bash "$paper/adaptive.sh" "$driver" >adaptive.log
+env "$prefix=$driver" RESULTS="$work/measurements/ensman" \
     bash "$work/src/benchmark/ensman_convergence/tools/run.sh" standard:80:{1,2,3}:{heating,cooling}
-bash "$paper/exchange.sh" "$build" "$work/measurements"
-python3 "$work/src/benchmark/multigroup.py" "$build/astrotiger" >multigroup.log
+bash "$paper/exchange.sh" "$build" "$work/measurements" "$project"
+python3 "$work/src/benchmark/multigroup.py" "$driver" >multigroup.log
 for grid in sod sod_amr; do
     flag=OFF
     if [[ "$grid" == sod_amr ]]; then flag=ON; fi

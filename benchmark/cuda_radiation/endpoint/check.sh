@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 export APEX_DISABLE=1 HPX_NUM_THREADS=1 OMP_NUM_THREADS=1
-unset ASTROTIGER_CUDA
+unset OCTOII_CUDA
 for variant in original shuffle; do
     b-main/test_"$variant" --gtest_filter='CudaRadiation.*' --gtest_color=no > "endpoint-$variant.log" 2>&1 ||
         { tail -40 "endpoint-$variant.log"; exit 1; }

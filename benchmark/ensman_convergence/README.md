@@ -56,7 +56,7 @@ For the matched Lax–Friedrichs runs the energy jump is multiplied by min(1, 1/
 
 ## Experimental design
 
-All runs use the AstroTiger sphere implementation at `81d0eba17517364ae7d726c6d2618567e9bc4817`, first-order radial finite volumes, physical light speed, the outgoing-hemisphere vacuum face and the documented [AstroTiger sphere setup](../radiation_campaign.md). Heating runs to 160,000 s and cooling to 980,000 s. The gas remains at rest. The source switches off for cooling, but its radius still enters the initial solution. See [Ensman (1994)](https://ntrs.nasa.gov/citations/19950034539) for the original problems.
+All runs use the OctoII sphere implementation at `81d0eba17517364ae7d726c6d2618567e9bc4817`, first-order radial finite volumes, physical light speed, the outgoing-hemisphere vacuum face and the documented [OctoII sphere setup](../radiation_campaign.md). Heating runs to 160,000 s and cooling to 980,000 s. The gas remains at rest. The source switches off for cooling, but its radius still enters the initial solution. See [Ensman (1994)](https://ntrs.nasa.gov/citations/19950034539) for the original problems.
 
 | Series | Shells | Models | Runs | Purpose |
 | --- | --- | --- | ---: | --- |
@@ -94,16 +94,16 @@ The acceleration was used at 1,280 shells for cooling and at 2,560, 5,120 and 10
 
 ## Reproducing the study
 
-Use the pinned source revision above. Build the standard executable and, in a separate copy, apply [controls.patch](tools/controls.patch) with `git apply` and rebuild the `astrotiger` target. For the faster runs build a third copy with both controls.patch and [cache.patch](tools/cache.patch), in that order. Every build uses the same settings. This study used Sagan, GCC 15.2 Release with native optimization, 64 polar nodes for each higher model, a single HPX worker per process and the HPX process mask. The benchmark patches are separate from the production code.
+Use the pinned source revision above. Build the standard executable and, in a separate copy, apply [controls.patch](tools/controls.patch) with `git apply` and rebuild the `octoII` target. For the faster runs build a third copy with both controls.patch and [cache.patch](tools/cache.patch), in that order. Every build uses the same settings. This study used Sagan, GCC 15.2 Release with native optimization, 64 polar nodes for each higher model, a single HPX worker per process and the HPX process mask. The benchmark patches are separate from the production code.
 
 With the complete archive, leave `STUDY` and `RESULTS` unset and run `python3 tools/plot.py` from this directory. The scripts use NumPy and Matplotlib. They check solver end times, step counts, energy budgets, angular realizability, initial data, the matching 80-shell controls, face counts and the cache diagnostics.
 
 To regenerate the profiles in an empty directory and then plot them, run
 
 ```bash
-export ASTROTIGER=/absolute/path/to/standard/astrotiger
-export TEST_DRIVER=/absolute/path/to/controlled/astrotiger
-export CACHE_DRIVER=/absolute/path/to/cached/astrotiger
+export OCTOII=/absolute/path/to/standard/octoII
+export TEST_DRIVER=/absolute/path/to/controlled/octoII
+export CACHE_DRIVER=/absolute/path/to/cached/octoII
 export STUDY="$(mktemp -d)"
 export RESULTS="$STUDY/runs"
 bash tools/run.sh

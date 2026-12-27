@@ -1,6 +1,6 @@
 # Angular momentum in a rotating Cartesian polytrope
 
-**AstroTiger · Nodal Euler–Poisson experiment · MrCharlie**
+**OctoII · Nodal Euler–Poisson experiment · MrCharlie**
 
 **Both fluxes conserved angular momentum to roundoff in moving gas.** On the 16³ mesh without a rotating reference, the linear-only update lost 1.493% of the initial angular momentum with LLF and 1.624% with HLLC in one dynamical time. The new update reduced the peak relative vector error to 1.65 × 10⁻¹⁷ and 3.81 × 10⁻¹⁷ respectively.
 
@@ -8,7 +8,7 @@
 
 ## What was measured
 
-I used the standalone three-dimensional Cartesian benchmark, its live isolated FFT gravity solver, and the AstroTiger nodal operators. This is an experiment on a uniform mesh. It does not test the production multigrid solver, AMR or distributed reductions.
+I used the standalone three-dimensional Cartesian benchmark, its live isolated FFT gravity solver, and the OctoII nodal operators. This is an experiment on a uniform mesh. It does not test the production multigrid solver, AMR or distributed reductions.
 
 The index-3/2 polytrope has γ = 5/3, unit central enthalpy and G = 1/(4π). The domain is [−5, 5]³ with open boundaries and exact exterior vacuum. Each cubic element has 4³ Gauss–Lobatto nodes. The free surface can move. The solver uses FV where the minimum nodal density is at most 2% of the element maximum and limited DG in the interior. With a rotating reference, both states must qualify for DG. Every element boundary uses HLLC. The flux label selects the **internal subcell solver**. Time stepping uses SSPRK(10,4), nominal CFL 0.48, directed first-moment transport and conservative heat repair.
 

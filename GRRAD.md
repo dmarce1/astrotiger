@@ -1,6 +1,6 @@
 # General relativistic radiation
 
-Build `grrad` for a local CPU example and `grrad_tests` for the core numerical checks. The full Compton and pair adapter tests share the existing collision objects in `astrotiger_tests`.
+Build `grrad` for a local CPU example and `grrad_tests` for the core numerical checks. The full Compton and pair adapter tests share the existing collision objects in `octoII_tests`.
 The public C++ interfaces consume the same FO-CCZ4 geometry and densitized gas
 variables as Valencia. They do not require an HPX locality or own the mesh.
 All lengths, temperatures, inverse lengths and time intervals must be in a
@@ -73,7 +73,7 @@ through `addMatter`. The stress trace of massless radiation is $E$.
 
 `Transport::pack` and `unpack` convert between this layout and the local
 angular basis. Higher fields are the densitized orthonormal moments. The
-linear expansion uses AstroTiger's Cartesian real-harmonic normalization.
+linear expansion uses OctoII's Cartesian real-harmonic normalization.
 The nonlinear basis contains the independent monomials through rank $N$,
 eliminating $n_z^2=1-n_x^2-n_y^2$. Orient a slab along x and use a one-cell
 extent on both transverse axes to preserve all three angular components.
@@ -168,7 +168,7 @@ of the frame and the angular projection.
   See [Coughlin and Begelman](https://arxiv.org/abs/1410.2892),
   [Rahman et al.](https://arxiv.org/abs/1901.10523) and
   [Foucart](https://arxiv.org/abs/1708.08452). The moving hybrid interface
-  is an adaptation of AstroTiger's half-range current matching.
+  is an adaptation of OctoII's half-range current matching.
 
 ## Verification and scope
 

@@ -154,7 +154,7 @@ observations concern the coupled flux, RK and limiter trajectories here.
 
 ## Reproduce and audit
 
-We used the [sweep build](../reproduce.sh) of AstroTiger `09669ab`
+We used the [sweep build](../reproduce.sh) of OctoII `09669ab`
 and the same Helmholtz library and compiler flags on MrCharlie. The
 observer targets this specific total-degree P2, 64², single-worker case.
 The [patch](instrument.patch) applies to scratch copies of the already

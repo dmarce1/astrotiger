@@ -62,7 +62,7 @@ namespace {
                 result = config.distribution->solve(*mesh, *matrix, diagonal, packed,
                     target.value(), config.linearIterations);
             }
-#ifdef ASTROTIGER_MCFLD_CUDA
+#ifdef OCTOII_MCFLD_CUDA
             else {
                 result = solveDiffusionCuda(
                     *matrix, diagonal, packed, target.value(), config.linearIterations);

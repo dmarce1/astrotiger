@@ -13,7 +13,7 @@ See the [matched modal DG comparison](nodal_comparison.md) for equal meshes, com
 Configure a Release build with the [project dependencies](../README.md). Build the two standalone targets.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_BUILD_MMS=OFF
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOCTOII_BUILD_MMS=OFF
 cmake --build build --target nodal_tests nodal_sod
 ```
 

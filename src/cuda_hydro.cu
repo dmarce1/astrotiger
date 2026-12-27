@@ -72,57 +72,63 @@ __global__ void rates(B const *basis, C const *cells, M const *state,
 // Cartesian walks. The compact donor lists include every refined sibling
 // and the edge and corner neighbors required by the dual-energy switch.
 // Waiting parents are read at their RK or ADER midpoint via GhostTime.
-__global__ void entropy(B const *basis, C const *cells, M *state, Parameters params,
-    GhostTime<3, false> time, int const *offsets, int const *donors, double updateSwitch,
+template <int D>
+__global__ void entropy(Basis<D> const *basis, Cell<D> const *cells, Modes<D, false> *state, Parameters params,
+    GhostTime<D, false> time, int const *offsets, int const *donors, double updateSwitch,
     double const *analyze, int *error) {
     int const i = blockIdx.x, q = threadIdx.x;
-    __shared__ M u;
-    __shared__ double maximum[2], tau[B::nodes], modes[B::modes], minimum[27], theta;
+    using Volume = Basis<D>;
+    constexpr int controls = D == 2 ? 9 : 27;
+    __shared__ Modes<D, false> u;
+    __shared__ double maximum[2], tau[Volume::nodes], modes[Volume::modes], minimum[controls], theta;
     load(u, state[i]);
     int const first = offsets ? offsets[i] : 0;
     int const end = offsets ? offsets[i + 1] : 0;
     double peak = 0;
     if (first != end) {
-        for (int k = first + q; k < end; k += B::nodes)
-            peak = fmax(peak, time.sample(state, donors[k], 4, 0, false));
-    } else if (q < 27) {
+        for (int k = first + q; k < end; k += Volume::nodes)
+            peak = fmax(peak, time.sample(state, donors[k], D + 1, 0, false));
+    } else if (q < controls) {
         int j = i;
-        for (int d = 0, a = q; d < 3; ++d, a /= 3) {
+        for (int d = 0, a = q; d < D; ++d, a /= 3) {
             if (a % 3 == 0) j = cells[j].low[d];
             else if (a % 3 == 2) j = cells[j].high[d];
         }
-        peak = state[j].value[4][0];
+        peak = state[j].value[D + 1][0];
     }
     peak = warpMax(peak);
     if (!(q % 32)) maximum[q / 32] = peak;
     __syncthreads();
-    auto const point = evaluate(*basis, u, q);
-    double const inverse = 1 / point.u[3];
+    auto const point = evaluate(*basis, u, q % Volume::nodes);
+    double const inverse = 1 / point.u[D];
     double kinetic = 0;
-    for (int d = 0; d < 3; ++d)
+    for (int d = 0; d < D; ++d)
         kinetic += .5 * inverse * point.u[d] * point.u[d];
-    double const thermal = point.u[4] - kinetic;
-    double const energy = fmax(point.u[4], fmax(maximum[0], maximum[1]));
-    tau[q] = thermal > updateSwitch * energy ? pow(thermal, 1 / params.gamma) : point.u[5];
-    if (!__syncthreads_or(tau[q] != point.u[5])) return;
-    if (q < B::modes) {
+    double const thermal = point.u[D + 1] - kinetic;
+    double const energy = fmax(point.u[D + 1], fmax(maximum[0], maximum[D - 2]));
+    if (q < Volume::nodes)
+        tau[q] = thermal > updateSwitch * energy ? pow(thermal, 1 / params.gamma) : point.u[D + 2];
+    if (!__syncthreads_or(q < Volume::nodes && tau[q] != point.u[D + 2])) return;
+    if (q < Volume::modes) {
         double x = 0;
-        for (int k = 0; k < B::nodes; ++k)
-            x += analyze[q * B::nodes + k] * tau[k];
+        for (int k = 0; k < Volume::nodes; ++k)
+            x += analyze[q * Volume::nodes + k] * tau[k];
         modes[q] = x;
     }
     __syncthreads();
-    if (q < 27) minimum[q] = bernstein<3>(modes, q);
+    if (q < controls) minimum[q] = bernstein<D>(modes, q);
     __syncthreads();
     if (!q) {
         double lower = minimum[0];
-        for (int k = 1; k < 27; ++k) lower = fmin(lower, minimum[k]);
+        for (int k = 1; k < controls; ++k) lower = fmin(lower, minimum[k]);
         if (!(modes[0] > 0 && isfinite(modes[0]))) atomicCAS(error, 0, 3);
         theta = limiter::positive(modes[0], lower);
     }
     __syncthreads();
-    if (q < B::modes) state[i].value[5][q] = q ? theta * modes[q] : modes[q];
+    if (q < Volume::modes) state[i].value[D + 2][q] = q ? theta * modes[q] : modes[q];
 }
+
+#include "cuda_hydro_endpoint.cuh"
 
 }    // namespace euler_step
 
@@ -254,7 +260,7 @@ public:
 private:
 
     int directions() const {
-        return grouped_ && !step_.owned && !massStride_ ? D : 1;
+        return grouped_ && !step_.owned && !massStride_ && !mixture_.count ? D : 1;
     }
 
     void liftFaces(int d, int axes, M *out) {
@@ -566,6 +572,8 @@ public:
         }
     }
 
+#include "cuda_hydro_advance.cuh"
+
     void saveBase() override {
         output_.reserve(count_);
         base_.reserve(count_);
@@ -739,12 +747,13 @@ public:
     }
 
     bool limited(M *packed, Limiter kind, bool patch, bool collect, int ghostCount,
-        int stage, bool advance, amr::RkRotation const *rotation, int levels) override {
+        int stage, bool advance, amr::RkRotation const *rotation, int levels,
+        bool keepEndpoint = false) override {
         // Even with no active volume the subsequent flux call must run:
         // a waiting parent can border a fine patch on another rank.
         if (!count_) return true;
         if (advance) {
-            saveBase();
+            if (!keepEndpoint) saveBase();
             if (levels)
                 stageRates_.upload(rotation, levels);
         }
@@ -760,7 +769,7 @@ public:
             // A waiting parent's RK increment and ADER update occupy the
             // suffixes of output_ and input_. Only write the active prefix.
             bool const localEndpoint = (step_.start >= 0 || step_.owned) && packed;
-            auto const size = final && packed ? (bytes + sizeof(M) - 1) / sizeof(M) : count_;
+            auto const size = final && (packed || keepEndpoint) ? (bytes + sizeof(M) - 1) / sizeof(M) : count_;
             if (localEndpoint)
                 projected_.reserve((bytes + sizeof(Face<D, sr>) - 1) / sizeof(Face<D, sr>));
             else
@@ -779,7 +788,7 @@ public:
                 check(cudaMemcpyAsync(input_.data(), dest, sizeof(M) * std::size_t(count_),
                     cudaMemcpyDeviceToDevice), "CUDA limited prefix");
             }
-            if (!packed) {
+            if (!packed && !keepEndpoint) {
                 int error;
                 error_.download(&error, 1);
                 if (!error) ++limitsCompleted;
@@ -803,6 +812,7 @@ public:
                 mixtureFinish<D>(mixture_, count_);
             combine(s);
         }
+        if (keepEndpoint) return true;
         auto *result = step_.start >= 0 || step_.owned ?
             reinterpret_cast<M *>(projected_.data()) : input_.data();
         auto *status = reinterpret_cast<unsigned char *>(result) + bytes - sizeof(int);

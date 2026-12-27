@@ -1,25 +1,25 @@
 # CUDA solvers
 
-The CUDA backend is optional. Use the normal AstroTiger build dependencies,
+The CUDA backend is optional. Use the normal OctoII build dependencies,
 plus a CUDA compiler with C++17 support. Keep a C++23 compiler for the host
 solver. Select the architecture of the GPU that will run the executable.
 For example, for an A100 use the following commands.
 
 ```sh
 cmake -S . -B build_gpu -DCMAKE_BUILD_TYPE=Release \
-  -DASTROTIGER_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=80
-cmake --build build_gpu --target astrotiger cuda_tests
+  -DOCTOII_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=80
+cmake --build build_gpu --target octoII cuda_tests
 ctest --test-dir build_gpu -R '^Cuda' --output-on-failure
 ```
 
 For a split compiler installation, set `CMAKE_CUDA_HOST_COMPILER` to a
 compiler supported by nvcc on the first configure. The ordinary project
 targets still use `CMAKE_CXX_COMPILER`. A CPU-only build uses the original
-CMake command and adds no AstroTiger CUDA dependency.
+CMake command and adds no OctoII CUDA dependency.
 
 ## Selecting a device
 
-The runtime variable `ASTROTIGER_CUDA` selects the solver backend in a
+The runtime variable `OCTOII_CUDA` selects the solver backend in a
 CUDA-enabled binary. Leave it unset or use `0` for the CPU. Use `1` to
 request the GPU for every eligible nonempty batch, including small
 validation problems. This mode reports an error if a device is unavailable
@@ -43,8 +43,8 @@ visible GPU to exercise uniform and mixed-level meshes, synchronized and
 subcycled steps, and heat exchange across a cold coarse–fine interface.
 
 ```sh
-cmake --build build_gpu --target astrotiger_tests cuda_euler_work_checks
-ASTROTIGER_CUDA=1 ctest --test-dir build_gpu -R '^AmrGravity\.' --output-on-failure
+cmake --build build_gpu --target octoII_tests cuda_euler_work_checks
+OCTOII_CUDA=1 ctest --test-dir build_gpu -R '^AmrGravity\.' --output-on-failure
 ```
 
 ## Work split
@@ -132,7 +132,7 @@ step, a rejected update or a source kick.
   leaf. The device projects the DG modes, repairs clipped moments, solves
   the new field and settles changes in gas and particle binding energy.
   A rejected projection leaves the old hierarchy active. With
-  `ASTROTIGER_CUDA=auto`, a change crossing the device selection threshold
+  `OCTOII_CUDA=auto`, a change crossing the device selection threshold
   uses a host remap and publishes the synchronized state.
 
   The driver publishes the current gas and particles at output, checkpoint
@@ -181,7 +181,7 @@ modes by the varying rate. The same coefficients drive the cell and face
 fluxes and the rotating-basis source. Constant rates need no extra upload.
 
 ```sh
-ASTROTIGER_CUDA=1 ./build_gpu/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+OCTOII_CUDA=1 ./build_gpu/octoII --hpx:threads=1 --hpx:use-process-mask \
   --run.problem=sedov_3d --grid.cellsPerAxis=8 --amr.levels=1 \
   --grid.scale.initial=0.5 --grid.scale.hubbleConstant=1 \
   --grid.omega.y=2 --grid.omega.clock=physical \
@@ -194,7 +194,7 @@ ASTROTIGER_CUDA=1 ./build_gpu/astrotiger --hpx:threads=1 --hpx:use-process-mask 
 [AMReX](https://doi.org/10.1177/10943420211022811) describes device data
 management and ghost fills across refinement levels.
 [Zanotti and Dumbser](https://arxiv.org/abs/1312.7784) describe local
-space-time prediction on adaptively refined MHD meshes. AstroTiger
+space-time prediction on adaptively refined MHD meshes. OctoII
 uses its own two-point integrations and constrained-transport traces.
 [AthenaK](https://arxiv.org/abs/2409.16053) groups block operations
 on accelerators, including MHD and adaptive mesh updates.
@@ -207,7 +207,7 @@ implements slope limiting on the device for shallow water equations.
 [ATON](https://arxiv.org/abs/1004.2503) uses GPU moment transport, and
 [Garrett et al.](https://www.sciencedirect.com/science/article/pii/S0021999115005896)
 exploit the structure of entropy-based moment systems.
-The MHD fluxes follow the existing AstroTiger implementation of
+The MHD fluxes follow the existing OctoII implementation of
 [Miyoshi and Kusano](https://doi.org/10.1016/j.jcp.2005.02.017) and
 [Mignone and Tzeferacos, equations 23–25](https://arxiv.org/abs/0911.3410).
 
@@ -243,7 +243,7 @@ and adds both contributions directly to the pending coarse update.
 Rotation uses the fine coordinates for both solvers and the parent rate
 for the provisional coarse solve.
 
-`ASTROTIGER_CUDA=auto` selects the backend once for the entire local
+`OCTOII_CUDA=auto` selects the backend once for the entire local
 hierarchy, including fine-only ticks. The host schedules levels and handles
 retries. Standalone hydro uses host donor data for entropy synchronization.
 Resident Euler–Poisson reads the waiting parent histories on the GPU.
@@ -259,8 +259,8 @@ Bind each process to its intended visible GPU. For example, on a system
 with one GPU per node and one HPX locality per node, run
 
 ```sh
-mpiexec -n 2 env ASTROTIGER_CUDA=1 ASTROTIGER_AMR_PROFILE=1 \
-  ./build_gpu/astrotiger --hpx:localities=2 --hpx:threads=1 \
+mpiexec -n 2 env OCTOII_CUDA=1 OCTOII_AMR_PROFILE=1 \
+  ./build_gpu/octoII --hpx:localities=2 --hpx:threads=1 \
   --hpx:ini=hpx.parcel.mpi.enable=1 --amr.distributed=true \
   --run.problem=sod --grid.cellsPerAxis=64 --amr.levels=2 \
   --hydro.integrator=ader --amr.subcycle=true --run.finalTime=0.005
@@ -282,7 +282,7 @@ HPX on the host. Mesh blocks are batched as in
 fixed in advance as in [GALÆXI](https://ir.cwi.nl/pub/34478/34478.pdf#page=6).
 
 The CFL reduction also selects a common backend. With
-`ASTROTIGER_CUDA=auto`, every nonempty rank must have a GPU and at
+`OCTOII_CUDA=auto`, every nonempty rank must have a GPU and at
 least 4,096 owned cells. Idle ranks still participate in collectives.
 Profiling prints `amr_cuda_hydro` with owned and imported counts on each
 owner after a successful GPU step. The host retains timestep selection,
@@ -295,8 +295,8 @@ payloads of local and distributed GPU solves. With the test targets
 built, run
 
 ```sh
-python3 benchmark/check_cuda_patches.py ./build_gpu/astrotiger --launcher 'mpiexec -n 2'
+python3 benchmark/check_cuda_patches.py ./build_gpu/octoII --launcher 'mpiexec -n 2'
 ```
 
 Add `--restart` to compare continuations. Configuring
-`ASTROTIGER_AMR_LAUNCHER` also registers `AmrDistributed.CudaHydro` in CTest.
+`OCTOII_AMR_LAUNCHER` also registers `AmrDistributed.CudaHydro` in CTest.

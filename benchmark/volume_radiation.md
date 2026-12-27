@@ -6,10 +6,10 @@ and `emitting_sphere` also accept `_3d_m4`. M4 evolves 25 independent
 components through fourth degree and closes the fifth moment once per cell.
 
 ```sh
-./build/astrotiger --run.problem=crossing_beams_3d_m3 --grid.cellsPerAxis=32 --output.interval=12
-./build/astrotiger --run.problem=double_shadow_3d_m4 --grid.cellsPerAxis=12 --output.interval=2
-./build/astrotiger --run.problem=point_source_3d_m2 --grid.cellsPerAxis=12
-./build/astrotiger --run.problem=ensman_heating_3d_m1 --grid.cellsPerAxis=8 --run.finalTime=2000
+./build/octoII --run.problem=crossing_beams_3d_m3 --grid.cellsPerAxis=32 --output.interval=12
+./build/octoII --run.problem=double_shadow_3d_m4 --grid.cellsPerAxis=12 --output.interval=2
+./build/octoII --run.problem=point_source_3d_m2 --grid.cellsPerAxis=12
+./build/octoII --run.problem=ensman_heating_3d_m1 --grid.cellsPerAxis=8 --run.finalTime=2000
 ```
 
 The suffix `_m3_3d` is also accepted, and leaving off the moment order

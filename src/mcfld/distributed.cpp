@@ -20,7 +20,7 @@
 
 #include "distribution.hpp"
 #include "flight.hpp"
-#ifdef ASTROTIGER_MCFLD_CUDA
+#ifdef OCTOII_MCFLD_CUDA
 #include "mcfld/cuda_transport.hpp"
 #endif
 #include "radiation_detail.hpp"
@@ -158,7 +158,7 @@ namespace flight {
         std::shared_ptr<Worker> patch;
         if (job.topology.roots) {
             if (job.topology.cuda) {
-#ifdef ASTROTIGER_MCFLD_CUDA
+#ifdef OCTOII_MCFLD_CUDA
                 patch = makeCudaWorker(job.topology);
 #else
                 throw std::runtime_error("MCFLD CUDA worker unavailable in CPU build");
@@ -190,7 +190,7 @@ namespace flight {
 }    // namespace mcfld
 
 HPX_PLAIN_ACTION(mcfld::flight::march, mcfldFlightAction);
-#ifdef ASTROTIGER_MCFLD_CUDA
+#ifdef OCTOII_MCFLD_CUDA
 HPX_PLAIN_ACTION(mcfld::cudaTransportAvailable, mcfldCudaAvailableAction);
 #endif
 
@@ -296,7 +296,7 @@ namespace {
             // A forced backend applies to every owner, including those that
             // receive their first packet only after a later mesh change.
             if (cuda) {
-#ifdef ASTROTIGER_MCFLD_CUDA
+#ifdef OCTOII_MCFLD_CUDA
                 std::vector<hpx::future<bool>> devices;
                 devices.reserve(nodes.size());
                 for (auto const& node : nodes)
@@ -308,7 +308,7 @@ namespace {
                                                  "on every HPX locality");
                 }
 #else
-                throw std::invalid_argument("MCFLD CUDA requires a build with ASTROTIGER_CUDA=ON");
+                throw std::invalid_argument("MCFLD CUDA requires a build with OCTOII_CUDA=ON");
 #endif
             }
             static std::atomic<uint64_t> next{1};

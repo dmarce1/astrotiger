@@ -322,7 +322,7 @@
                     if (species_.started) {
                         auto& out = species_.increments[species_.stage];
                         int hostCount = species_.count;
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
                         if constexpr (kSpeciesDevice) {
                             if (deviceSpecies_.active) {
                                 hostCount = 0;
@@ -489,7 +489,7 @@ public:
             }
         }
         Type const scale = kTwo * timeStepSize / cellWidth_;
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         beginSpeciesTransport();
 #endif
         auto const strides = interior.strides();
@@ -634,7 +634,7 @@ public:
                 }
             }
         }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         finishSpeciesTransport(scale);
 #endif
         if constexpr (kMHD) {

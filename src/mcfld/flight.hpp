@@ -76,7 +76,7 @@ struct Worker {
     virtual Result run(Batch& job) = 0;
 };
 
-#ifdef ASTROTIGER_MCFLD_CUDA
+#ifdef OCTOII_MCFLD_CUDA
 std::shared_ptr<Worker> makeCudaWorker(Layout const& layout);
 #endif
 

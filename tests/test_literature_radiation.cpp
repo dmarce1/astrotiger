@@ -165,7 +165,7 @@ TEST(LiteratureRadiation, CrossingAndScattering) {
 }
 }    // namespace
 
-#if ASTROTIGER_M3_LATITUDES == 64
+#if OCTOII_M3_LATITUDES == 64
 TEST(LiteratureRadiation, DustShellNarrowM3Distribution) {
     // Captured in the 96-shell run. The fourth moment was recomputed
     // independently with 50-digit arithmetic on the 64-point rule.

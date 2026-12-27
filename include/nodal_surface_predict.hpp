@@ -34,7 +34,7 @@ struct Lines {
 
     void advance(auto &run, State const &s, State &out, int b, double dt, V &miss,
         Impulse &boundary, Impulse &torque) const {
-#ifdef ASTROTIGER_SURFACE_TIMING
+#ifdef OCTOII_SURFACE_TIMING
         ++stellar_profile::surfacePacks;
 #endif
         auto const live = run.gravityLive(s);

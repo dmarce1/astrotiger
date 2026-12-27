@@ -3,7 +3,7 @@
 #include <stdexcept>
 #include <utility>
 
-#ifdef ASTROTIGER_MCFLD_CUDA
+#ifdef OCTOII_MCFLD_CUDA
 #include "mcfld/cuda_transport.hpp"
 #endif
 #include "radiation_detail.hpp"
@@ -558,7 +558,7 @@ void Radiation::updateSource(Grid const& grid) {
 
 void Radiation::initialize(Grid& grid, Diagnostics* diagnostics) {
     checkGrid(grid);
-#ifdef ASTROTIGER_MCFLD_CUDA
+#ifdef OCTOII_MCFLD_CUDA
     if (config_.cuda && !cudaTransportAvailable()) {
         throw std::runtime_error("MCFLD CUDA backend requested but no usable device is available");
     }

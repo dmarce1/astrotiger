@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check passive species with python3 benchmark/check_species.py ./build/astrotiger."""
+"""Check passive species with python3 benchmark/check_species.py ./build/octoII."""
 
 import argparse
 import os
@@ -16,9 +16,9 @@ def run(driver, directory, *options, reject=None):
     command = [driver, "--hpx:threads=1", "--hpx:use-process-mask", *options]
     result = subprocess.run(command, cwd=directory, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, errors="replace",
-                            env=dict(os.environ, APEX_DISABLE="1", ASTROTIGER_CUDA="0"))
+                            env=dict(os.environ, APEX_DISABLE="1", OCTOII_CUDA="0"))
     if reject:
-        if result.returncode > 0 and any("astrotiger: " in line and reject in line
+        if result.returncode > 0 and any("octoII: " in line and reject in line
                                          for line in result.stdout.splitlines()):
             return
         raise RuntimeError(f"{directory.name} expected {reject!r}\n{result.stdout[-2000:]}")
@@ -136,5 +136,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("driver", type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="astrotiger_species_") as temp:
+    with tempfile.TemporaryDirectory(prefix="octoII_species_") as temp:
         check(args.driver.resolve(), Path(temp).resolve())

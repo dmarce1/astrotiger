@@ -285,7 +285,7 @@ void HydroImpl<I, D, Model>::restore(Layout const& layout, std::span<Fields> fie
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan,
     std::span<Fields> fields, std::span<species::Block> remapped) {
-    cudaBatch_.batch.reset();
+    cudaBatch_ = {};
     rollback_.clear();
     corrections_.clear();
     interfaceMass_.clear();
@@ -403,6 +403,7 @@ static void allocateRemoteSpecies(species::Block &block, int count, size_t cells
 
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::initialize(Initial const& initial) {
+    hostState();
     speciesCount_ = 0;
     auto const initializePatch = [&](size_t p) {
         auto const& box = region(p).box;
@@ -466,6 +467,7 @@ void HydroImpl<I, D, Model>::initializeSpecies(int count, Mixture const& mixture
 
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::setSpecies(int count, Mixture const* initial) {
+    hostState();
     if constexpr (isHelmholtz) {
         if (getOptions().hydro.localPlasma() && count != getOptions().hydro.species)
             throw std::invalid_argument("Species count differs from the local EOS composition");
@@ -487,7 +489,7 @@ void HydroImpl<I, D, Model>::setSpecies(int count, Mixture const* initial) {
             continue;
         auto const& mixture = *initial;
         block.initialize<D, order, Degree::total>(
-            state(p).getDensity(),
+            grids_[p].state().getDensity(),
             [&](size_t i, auto const& xi, auto fractions) {
                 if (mixture) {
                     std::array<double, D> x;
@@ -658,6 +660,7 @@ void HydroImpl<I, D, Model>::regrid(Layout const& layout) {
 
 template <typename I, int D, template <typename, int> class Model>
 bool HydroImpl<I, D, Model>::tryRegrid(Layout const &layout) {
+    hostState();
     auto plan = planFor(layout);
     bool const weno = getOptions().hydro.weno();
     if (weno) {

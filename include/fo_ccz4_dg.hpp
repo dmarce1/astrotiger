@@ -1,5 +1,5 @@
 // Path-conservative ADER-DG. Dumbser et al., arXiv:1707.09910,
-// Sec. III, with AstroTiger's Lobatto spatial nodes and Gauss time nodes.
+// Sec. III, with OctoII's Lobatto spatial nodes and Gauss time nodes.
 #pragma once
 
 #include <algorithm>

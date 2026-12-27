@@ -6,13 +6,13 @@ source terms and Riemann solvers. The default is `modal`. The choice travels
 with the other physics options to HPX workers.
 
 ```sh
-./build/astrotiger --run.problem=sod --hydro.reconstruction=weno --hydro.integrator=rk
-./build/astrotiger --run.problem=sod_3d --amr.levels=1 --amr.subcycle=true \
+./build/octoII --run.problem=sod --hydro.reconstruction=weno --hydro.integrator=rk
+./build/octoII --run.problem=sod_3d --amr.levels=1 --amr.subcycle=true \
     --hydro.reconstruction=weno --hydro.integrator=ader
-./build/astrotiger --run.problem=alfven_wave --amr.layout=octree \
+./build/octoII --run.problem=alfven_wave --amr.layout=octree \
     --hydro.reconstruction=weno --hydro.integrator=ader
-./build/astrotiger --run.problem=gaussian_pulse_m1 --hydro.reconstruction=weno
-./build/astrotiger --run.problem=crossing_beams_3d_m2 --grid.order=3 \
+./build/octoII --run.problem=gaussian_pulse_m1 --hydro.reconstruction=weno
+./build/octoII --run.problem=crossing_beams_3d_m2 --grid.order=3 \
     --grid.cellsPerAxis=8 --hydro.reconstruction=weno
 ```
 
@@ -60,16 +60,16 @@ stages.
 
 ## CUDA
 
-Build with `-DASTROTIGER_CUDA=ON`. The same reconstruction and integrator
+Build with `-DOCTOII_CUDA=ON`. The same reconstruction and integrator
 options work with the CUDA backend.
 
 ```sh
-ASTROTIGER_CUDA=1 ./build/astrotiger --run.problem=sod --hydro.reconstruction=weno --hydro.integrator=rk
-ASTROTIGER_CUDA=1 ./build/astrotiger --run.problem=sod_3d --amr.levels=1 --amr.subcycle=true \
+OCTOII_CUDA=1 ./build/octoII --run.problem=sod --hydro.reconstruction=weno --hydro.integrator=rk
+OCTOII_CUDA=1 ./build/octoII --run.problem=sod_3d --amr.levels=1 --amr.subcycle=true \
     --hydro.reconstruction=weno --hydro.integrator=ader
 cmake --build build --target cuda_weno_tests weno_tests
 ctest --test-dir build --output-on-failure -R '^CudaWeno'
-ASTROTIGER_CUDA=1 ./build/weno_tests
+OCTOII_CUDA=1 ./build/weno_tests
 ```
 
 The [CUDA kernel](src/cuda_weno.cu) reconstructs total-degree P1 and P2
@@ -99,16 +99,16 @@ and applies the existing admissibility checks.
 ## Verification
 
 ```sh
-cmake --build build --target weno_tests astrotiger_tests astrotiger
+cmake --build build --target weno_tests octoII_tests octoII
 ctest --test-dir build --output-on-failure -R '^(Weno|Problems\.(Weno|InvalidReconstruction|UnsupportedWeno))'
 ```
 
 The standalone `amr_benchmark`, `hydro_benchmark` and `subgrid_benchmark`
-drivers accept `--reconstruction=weno`. For manufactured solutions, use a build with `ASTROTIGER_BUILD_MMS=ON`.
+drivers accept `--reconstruction=weno`. For manufactured solutions, use a build with `OCTOII_BUILD_MMS=ON`.
 The standalone convergence driver accepts `--reconstruction=weno` with
 `--integrator=rk` or, for `--mode=hydro`, `--integrator=ader`.
 
-When `ASTROTIGER_AMR_LAUNCHER` is configured, run the two-locality restart
+When `OCTOII_AMR_LAUNCHER` is configured, run the two-locality restart
 check with `ctest --test-dir build -R '^AmrDistributed.WenoSpecies$' --output-on-failure`.
 This compares serial checkpoints with distributed RK and ADER runs through
 subcycling, restart, regridding and redistribution of the partial densities.

@@ -11,7 +11,7 @@ cells. Gas is finer over one eighth of the volume, radiation over another
 eighth, and the resolutions match elsewhere.
 
 ```sh
-./build/astrotiger --run.problem=radiation_hydro_3d \
+./build/octoII --run.problem=radiation_hydro_3d \
   --grid.cellsPerAxis=8 --amr.layout=octree --amr.blockSize=2 \
   --amr.levels=1 --amr.threshold=0.18 --amr.radiationLevels=1 \
   --amr.radiationThreshold=0.18 --amr.subcycle=true --run.finalTime=0.03

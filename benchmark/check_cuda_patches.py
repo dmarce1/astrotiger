@@ -2,7 +2,7 @@
 """Check local and distributed CUDA hydro for bit-identical AMR checkpoints.
 
 Use a CUDA and distributed HPX build with compare_patch_fields beside the driver.
-python3 benchmark/check_cuda_patches.py ./build/astrotiger --launcher 'mpiexec -n 2'
+python3 benchmark/check_cuda_patches.py ./build/octoII --launcher 'mpiexec -n 2'
 Add --case motion3_physical_ader_subcycle --restart to check a continuation.
 """
 import argparse
@@ -86,17 +86,17 @@ def main():
     for executable in (args.driver, args.compare):
         if not executable.is_file() or not os.access(executable, os.X_OK):
             parser.error(f"missing executable {executable}")
-    os.environ.update(ASTROTIGER_CUDA="1", APEX_DISABLE="1", OMP_NUM_THREADS="1",
+    os.environ.update(OCTOII_CUDA="1", APEX_DISABLE="1", OMP_NUM_THREADS="1",
                       OPENBLAS_NUM_THREADS="1")
     # Pass both settings explicitly to each rank even for launchers that filter env.
-    args.launcher = shlex.join([*args.launcher, "env", "ASTROTIGER_CUDA=1", "ASTROTIGER_AMR_PROFILE=1"])
+    args.launcher = shlex.join([*args.launcher, "env", "OCTOII_CUDA=1", "OCTOII_AMR_PROFILE=1"])
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["case", "restart", "checkpoint", "patches", "levels", "datasets", "bytes"])
     selected = args.case or suite
     failed = 0
     for name in selected:
         try:
-            with tempfile.TemporaryDirectory(prefix="astrotiger-cuda-") as root:
+            with tempfile.TemporaryDirectory(prefix="octoII-cuda-") as root:
                 fixed = 1 if name == "idle_rk" else 4 if name.startswith("same_") else None
                 def inspect(output, counters):
                     require_cuda(output, counters, name.startswith("waiting_"))

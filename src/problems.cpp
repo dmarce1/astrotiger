@@ -12,10 +12,10 @@
 #include "fo_ccz4_wave.hpp"
 #include "grrad_run.hpp"
 #include "kerr_schild.hpp"
-#ifdef ASTROTIGER_BUILD_MMS
+#ifdef OCTOII_BUILD_MMS
 #include "mms_study.hpp"
 #endif
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
 #include "nuclear.hpp"
 #endif
 #include "linear_gr.hpp"
@@ -28,7 +28,7 @@
 namespace problems {
 namespace {
 
-#ifdef ASTROTIGER_BUILD_MMS
+#ifdef OCTOII_BUILD_MMS
     template <mms::Mode mode>
     void runMms(Run const& run) {
         constexpr std::array solvers{&mms::run<1>, &mms::run<2>, &mms::run<3>, &mms::run<4>};
@@ -61,7 +61,7 @@ namespace {
         bool supportsSRHD = false;
     };
 
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
     void runNuclearBurn(Run const& run) {
         auto const& initial = getOptions().burn;
         auto x = nuclear::fuel(chemistry::Composition::parse(initial.fuel));
@@ -78,13 +78,13 @@ namespace {
 #endif
 
     constexpr Problem catalog[] = {
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
         {"nuclear_burn", 1.e-8, {1, 1}, runNuclearBurn, "constant-density, self-heating nuclear burn"},
 #endif
         {"linear_gr_wave", 1, {32, 3}, runLinearGr, "harmonic 1PM transverse gravitational wave"},
         {"grhd_linear_gr", 0.25, {32, 3}, runLinearGrHydro, "Valencia GRHD + harmonic 1PM density mode"},
         {"grhd_poisson", 0.25, {32, 3}, runGrhdPoisson, "Valencia GRHD + scalar Poisson gauge"},
-#ifdef ASTROTIGER_POISSON_FFTW
+#ifdef OCTOII_POISSON_FFTW
         {"grhd_poisson_2d", 0.25, {16, 3}, runGrhdPoisson, "2D Valencia + scalar Poisson gauge"},
         {"grhd_poisson_3d", 0.25, {8, 3}, runGrhdPoisson, "3D Valencia + scalar Poisson gauge"},
 #endif
@@ -299,7 +299,7 @@ namespace {
         {"mcfld", 0.6, {8, 1}, runMcfld,
             "3D gray IMC and ordinary diffusion (box light-crossing times)"},
         {"radiation_diffusion", 0.05, kDiffusion, runDiffusion, "optically thick M1 cosine mode"},
-#ifdef ASTROTIGER_BUILD_MMS
+#ifdef OCTOII_BUILD_MMS
         {"mms_hydro", 0.05, {16, 3}, runMms<mms::Mode::hydro>, "manufactured Euler solution"},
         {"mms_radiation", 0.05, {16, 3}, runMms<mms::Mode::radiation>, "manufactured M1 solution"},
         {"mms_coupled", 0.05, {16, 3}, runMms<mms::Mode::coupled>,
@@ -457,8 +457,8 @@ void run(Options const& options) {
         }
     }
     if (options.hydro.eos == "helmholtz") {
-#ifndef ASTROTIGER_HELMHOLTZ
-        throw std::invalid_argument("Helmholtz EOS disabled. Configure with ASTROTIGER_HELMHOLTZ=ON");
+#ifndef OCTOII_HELMHOLTZ
+        throw std::invalid_argument("Helmholtz EOS disabled. Configure with OCTOII_HELMHOLTZ=ON");
 #else
         if ((!options.run.mode.empty() && options.run.mode != "newtonian") ||
             (!planar && !volume) || options.grid.omega.rotating()) {
@@ -492,10 +492,10 @@ void run(Options const& options) {
         name = "radiation_fld";
     }
     bool const mms = name.starts_with("mms_");
-#ifndef ASTROTIGER_BUILD_MMS
+#ifndef OCTOII_BUILD_MMS
     if (mms) {
         throw std::invalid_argument(
-            "MMS support is disabled. Configure with ASTROTIGER_BUILD_MMS=ON");
+            "MMS support is disabled. Configure with OCTOII_BUILD_MMS=ON");
     }
 #endif
     for (auto const& p : catalog) {
@@ -600,7 +600,7 @@ void run(Options const& options) {
         auto integrator = p.solve == runFld ? "backward_euler" : p.solve == runGrRad ? "grrad" : p.solve == runMcfld ? "mcfld" :
             (volumeP2 || puncture || p.solve == runGrhdPoisson) ? "ssprk3" :
             spacetime ? "ader" : options.hydro.integrator.c_str();
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
         if (p.solve == runNuclearBurn) {
             integrator = nuclear::name == "net90" ? "net90" : "VODE";
         }

@@ -10,7 +10,7 @@ The standard ADC exponent of 3 missed all three targets on MrCharlie. The 64² A
 
     F = F_HLLE + ω (F_HLLC − F_HLLE).
 
-For a y face the two entries are ρv and ρuv. The normal momentum, energy and AstroTiger entropy tracer retain their HLLC fluxes. The existing invalid-star fallback still uses HLLE for all fields. The [sensor](../include/hllc_adc.hpp) uses the pressure of each element's conservative mean. The two neighbors share the same face weight. It is recomputed at each RK stage and held fixed across both substeps of an ADER step. No transverse compression test gates the continuous ratio.
+For a y face the two entries are ρv and ρuv. The normal momentum, energy and OctoII entropy tracer retain their HLLC fluxes. The existing invalid-star fallback still uses HLLE for all fields. The [sensor](../include/hllc_adc.hpp) uses the pressure of each element's conservative mean. The two neighbors share the same face weight. It is recomputed at each RK stage and held fixed across both substeps of an ADER step. No transverse compression test gates the continuous ratio.
 
 The [driver](nodal_bounds_cfl.cpp) offers three settings with the same cubic density bounds.
 
@@ -18,7 +18,7 @@ The [driver](nodal_bounds_cfl.cpp) offers three settings with the same cubic den
 - `cubic_adc` uses the paper's α = 3 with the original Einfeldt bounds.
 - `cubic_adc_wide` is a local variant with α = ¼. For a compressing Riemann pair with pressure ratio above 2, the outer bounds include both acoustic cones. The contact remains active for valid star states. The stationary test and the moving shock check both use this same flux.
 
-The [wave-speed study by Simon and Mandal](https://arxiv.org/abs/1803.04922) motivates testing signal speeds separately. Our widening reuses AstroTiger's existing compression rule. The paper's HLLC-SWM method changes the diffusive contribution separately.
+The [wave-speed study by Simon and Mandal](https://arxiv.org/abs/1803.04922) motivates testing signal speeds separately. Our widening reuses OctoII's existing compression rule. The paper's HLLC-SWM method changes the diffusive contribution separately.
 
 ## Tilted Sod on MrCharlie
 

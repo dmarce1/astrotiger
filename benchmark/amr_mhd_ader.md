@@ -14,12 +14,12 @@ serialize patch work in the same executable. Use `--hydro.mhdCleaning=glm`
 in both commands to compare the alternative divergence treatment.
 
 ```sh
-./build/astrotiger --run.problem=alfven_wave --grid.cellsPerAxis=16 \
+./build/octoII --run.problem=alfven_wave --grid.cellsPerAxis=16 \
   --hydro.integrator=ader --hydro.mhdCleaning=ct --amr.levels=1 \
   --amr.regridInterval=0 --run.finalTime=0.012 --output.enabled=false \
   --hpx:threads=2 --hpx:use-process-mask
 
-./build/astrotiger --run.problem=alfven_wave --grid.cellsPerAxis=16 \
+./build/octoII --run.problem=alfven_wave --grid.cellsPerAxis=16 \
   --hydro.integrator=ader --hydro.mhdCleaning=ct --amr.levels=1 \
   --amr.regridInterval=0 --run.finalTime=0.012 --output.enabled=false \
   --amr.subcycle=true --hpx:threads=2 --hpx:use-process-mask

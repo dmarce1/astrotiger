@@ -1,4 +1,4 @@
-"""Reduce AstroTiger measurement outputs to the tables distributed with the paper."""
+"""Reduce OctoII measurement outputs to the tables distributed with the paper."""
 import argparse
 import csv
 from decimal import Decimal

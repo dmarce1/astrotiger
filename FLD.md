@@ -5,8 +5,8 @@ frequency-dependent opacities. The default cube has side 1, 16 cells per
 axis and a final time of 0.05 in code units.
 
 ```sh
-./build/astrotiger --run.problem=radiation_fld
-./build/astrotiger --run.problem=radiation_fld --grid.cellsPerAxis=32 \
+./build/octoII --run.problem=radiation_fld
+./build/octoII --run.problem=radiation_fld --grid.cellsPerAxis=32 \
   --radiation.groupEdges=2,5 --radiation.absorption=1,10,40 \
   --radiation.scattering=30,3,0 --radiation.clightRsla=3
 ```
@@ -95,8 +95,8 @@ Use the same problem and band options on a patch mesh or a blocked octree.
 For example, these are a gray patch run and a three-band octree run.
 
 ```sh
-./build/astrotiger --run.problem=fld --grid.cellsPerAxis=16 --amr.levels=1
-./build/astrotiger --run.problem=fld --grid.cellsPerAxis=8 \
+./build/octoII --run.problem=fld --grid.cellsPerAxis=16 --amr.levels=1
+./build/octoII --run.problem=fld --grid.cellsPerAxis=8 \
   --amr.layout=octree --amr.blockSize=2 --amr.levels=1 --amr.threshold=.15 \
   --radiation.groupEdges=2,5 --radiation.absorption=1,10,40 \
   --radiation.scattering=30,3,0
@@ -178,5 +178,5 @@ simplified Levermore–Pomraning expression in
 
 Run the operator and driver checks with
 `ctest --test-dir build -R '^(Fld(Amr)?\.|Problems\.Fld|AmrDistributed\.Fld)' --output-on-failure`.
-Configure `ASTROTIGER_AMR_LAUNCHER` with a two-locality HPX launcher to
+Configure `OCTOII_AMR_LAUNCHER` with a two-locality HPX launcher to
 enable the per-cell serial and distributed comparison.

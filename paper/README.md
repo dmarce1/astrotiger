@@ -1,6 +1,6 @@
-# AstroTiger methods paper
+# OctoII methods paper
 
-[Main LaTeX source](astrotiger.tex) · [References](references.bib) · [Figure script](figures.py) · [Numerical data](data/)
+[Main LaTeX source](octoII.tex) · [References](references.bib) · [Figure script](figures.py) · [Numerical data](data/)
 
 The PDF header identifies the solver snapshot at `210d90c`. The manuscript distinguishes the 1,491-test baseline at `05f78fb` from [later measurements](#measurements-from-later-studies) on named revisions. The source ZIP supplies the LaTeX manuscript, twelve vector figures, their numerical inputs and the reduction scripts. The PDF and ZIP are separate files.
 
@@ -10,10 +10,10 @@ From this directory, run the following with a full TeX Live installation includi
 
 ```sh
 mkdir -p output
-latexmk -pdf -halt-on-error -interaction=nonstopmode -outdir=output astrotiger.tex
+latexmk -pdf -halt-on-error -interaction=nonstopmode -outdir=output octoII.tex
 ```
 
-The resulting file is `output/astrotiger.pdf`. The PDF contains links to the cited works. Edit the section files included by `astrotiger.tex` and rebuild in the same way. To regenerate the vector graphics, install NumPy and Matplotlib and run `python3 figures.py` before latexmk.
+The resulting file is `output/octoII.pdf`. The PDF contains links to the cited works. Edit the section files included by `octoII.tex` and rebuild in the same way. To regenerate the vector graphics, install NumPy and Matplotlib and run `python3 figures.py` before latexmk.
 
 ## Rebuild the baseline tables from the source package
 
@@ -48,10 +48,10 @@ The rotating, expanding interface test is `RotatingHydro.ExpandingMixedFacesUseS
 
 ## Reproduce one baseline point
 
-From the AstroTiger project root after the build described below, run
+From the OctoII project root after the build described below, run
 
 ```sh
-./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+./build/octoII --hpx:threads=1 --hpx:use-process-mask \
   --run.problem=mms --run.mode=coupled \
   --grid.order=2 --grid.cellsPerAxis=8 --output.enabled=false
 ```
@@ -60,14 +60,14 @@ The tested build reported `steps=6 relative_l2=0.0009645892126374946` at time 0.
 
 ## Reproduce the baseline calculations
 
-The script pins AstroTiger `05f78fb5b3809089d349874f463aa44da68865f5` and the optional Helmholtz library `c5ada4f1e10ee5eae159758b404b98187027ca81`. It reproduces the 1,491-test suite and the original data in `data/`. The later study files have their own provenance above.
+The script pins OctoII `05f78fb5b3809089d349874f463aa44da68865f5` and the optional Helmholtz library `c5ada4f1e10ee5eae159758b404b98187027ca81`. It reproduces the 1,491-test suite and the original data in `data/`. The later study files have their own provenance above.
 
 The raw solver output is regenerated separately from the supplied CSV tables. Use Linux with a C++23 compiler, CMake 3.25 or later, Ninja, HPX, HDF5 with C++ support, Silo, FFTW3, pkg-config and an installed GoogleTest package. Use Python 3.10 or newer with NumPy for the analysis. The build enables the full test suite, manufactured solutions, James gravity and the optional tabulated EOS. Set `HPX_DIR` to the directory containing `HPXConfig.cmake` if HPX is installed outside `$HOME/local/hpx/Release`. Sagan used an HPX build with CUDA support, which also requires a working CUDA compiler at configuration time. All measurements here were CPU runs.
 
 Supply two local repositories containing the pinned commits. The first argument below must be a new directory on a filesystem with room for a build. The script uses Git archives, leaving both working copies untouched. Choose the worker count and CPU affinity to fit the host allocation.
 
 ```sh
-JOBS=6 MMS_THREADS=5 bash reproduce.sh /path/to/new-run /path/to/astrotiger /path/to/helmholtz
+JOBS=6 MMS_THREADS=5 bash reproduce.sh /path/to/new-run /path/to/octoII /path/to/helmholtz
 ```
 
 The script runs CTest, static gravity, beam and gray exchange tests, 12 multigroup and control profiles, six standard heating and cooling spheres at 80 shells, magnetic tests, 3D AMR, the uniform and adaptive SRHD comparisons and the manufactured-solution suite. Both MHD fluxes run with both divergence treatments. The [Alfvén probe](alfven/compare.cpp) measures individual component errors. The [contact probe](mixed_contact.cpp) links to the archived solver's AMR library. The [checkpoint checker](checkpoint_check.cpp) prints the leaf table and compares field bytes a row at a time. The [radial probe](radial.cpp) reads the density modes on 3D leaf patches. All four probes build from [one CMake project](alfven/CMakeLists.txt).
@@ -78,7 +78,7 @@ At base width 16 the same script compares a stationary grid with a quarter turn 
 
 The clean Sagan build used GCC 15.2, Release optimization with `-O3 -DNDEBUG`, native CPU instructions and six CTest workers. Independent measurements overlapped on separate CPUs. The two SRHD fluxes each used one worker. The manufactured runs started before the last standalone bow-shock benchmark was archived. The subsequent archive comparison and build confirmed identical solver inputs. The coupled study completed orders 1–3 with one worker. An execution time limit interrupted the largest case. We repeated the entire fourth order using five HPX workers. The 8³ and 16³ rows agreed byte for byte across the two runs. `MMS_THREADS` selects the manufactured solver worker count during replay and defaults to one. The timings in the paper come from separate, paired experiments.
 
-After a complete run, create a new ZIP with `python3 package.py /path/to/new-run output/astrotiger-source.zip`. The destination must be a new file. The package keeps only the five CTest transcripts needed to reproduce the application examples. It shortens source paths in the beam diagnostic XML.
+After a complete run, create a new ZIP with `python3 package.py /path/to/new-run output/octoII-source.zip`. The destination must be a new file. The package keeps only the five CTest transcripts needed to reproduce the application examples. It shortens source paths in the beam diagnostic XML.
 
 The new directory contains `tests.xml`, `ctest.log`, the archived sources, the isolated build, a `measurements/` directory and reduced CSVs in `data/`. To repeat only the reductions, use
 
@@ -110,7 +110,7 @@ Run with Python assertions enabled. The reducer checks the regression inventory,
 
 ## Archived controls
 
-These tables use benchmark records in the pinned archive plus the wave timings and signed force diagnostics in [controls/](controls/). Replaying the reduction does not rerun these historical jobs. The paths below are relative to the AstroTiger repository. Each report contains the original launch and measurement details.
+These tables use benchmark records in the pinned archive plus the wave timings and signed force diagnostics in [controls/](controls/). Replaying the reduction does not rerun these historical jobs. The paths below are relative to the OctoII repository. Each report contains the original launch and measurement details.
 
 | Files in `data/` | Source and revision |
 | --- | --- |
@@ -141,7 +141,7 @@ The independent control fixes the compact centred density profile and changes ei
 ```sh
 work=$(mktemp -d)
 mkdir "$work/source"
-git -C /path/to/astrotiger archive dd84c99 include src \
+git -C /path/to/octoII archive dd84c99 include src \
   benchmark/results/nodal_hermite_odd_fields.csv | tar -x -C "$work/source"
 cp -r controls "$work/diagnostic"
 (cd "$work/diagnostic" && bash run.sh "$work/source")

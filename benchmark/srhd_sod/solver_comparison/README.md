@@ -57,7 +57,7 @@ per solver. Neither curve extends outside its measured overlap.
 
 The two ratio figures use the [same five-run medians](../AMR.md#matched-measurements)
 and exact-solution errors as the mesh comparison. Both solvers and meshes
-ran on Sagan CPU 8 at AstroTiger `49e4a5e`, with finest equivalent widths
+ran on Sagan CPU 8 at OctoII `49e4a5e`, with finest equivalent widths
 64, 128 and 256 at t = 0.125. Each panel holds the mesh type fixed and
 divides HLLC by HLL. Values below one favor HLLC.
 

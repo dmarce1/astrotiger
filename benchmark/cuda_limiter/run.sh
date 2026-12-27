@@ -3,7 +3,7 @@
 # Run from the build directory, with one CPU pinned for check and time.
 set -euo pipefail
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 HPX_NUM_THREADS=1 APEX_DISABLE=1
-unset HPX_COMMANDLINE_OPTIONS ASTROTIGER_CUDA
+unset HPX_COMMANDLINE_OPTIONS OCTOII_CUDA
 
 case "$1" in
 check)

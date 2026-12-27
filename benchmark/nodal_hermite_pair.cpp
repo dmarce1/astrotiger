@@ -14,7 +14,7 @@
 // Supply the older nodal_reciprocal.hpp in a separate namespace. Both sets
 // of rows will be fed to the same compiled contractions and James hierarchy.
 #define nodal reference
-#include ASTROTIGER_HERMITE_REFERENCE
+#include OCTOII_HERMITE_REFERENCE
 #undef nodal
 
 namespace {

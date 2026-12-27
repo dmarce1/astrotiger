@@ -16,9 +16,9 @@ The nine run names below use the existing [MHD solver](mhd.md). The two wave fam
 The rotor uses γ = 1.4. The other cases use γ = 5/3. Each case checks this setting to keep the specified initial data and references consistent. Magnetic units have μ₀ = 1. The two-dimensional patch driver uses periodic boundaries, including on a uniform mesh with zero refinement levels. Keep `grid.boxLength=1` and use a base width divisible by the AMR block size. Current sheets also need a multiple of four so that their interfaces fall on cell faces. The shock tube uses its fixed one-dimensional mesh.
 
 ```sh
-APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+APEX_DISABLE=1 ./build/octoII --hpx:threads=1 --hpx:use-process-mask \
     --run.problem=mhd_vortex --amr.levels=1 --grid.cellsPerAxis=32
-APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+APEX_DISABLE=1 ./build/octoII --hpx:threads=1 --hpx:use-process-mask \
     --run.problem=field_loop --hydro.mhdSolver=hll --hydro.mhdCleaning=glm
 APEX_DISABLE=1 ./build/mhd_tests --gtest_filter='LiteratureMHD.*'
 ```
@@ -49,7 +49,7 @@ The linearized perturbation in $(p,v,B)$ projects onto the selected propagating 
 
 **B6.** [Guillet et al., §5.3.6, Figs. 20–21](https://arxiv.org/pdf/1806.02343#page=22) use pressure 10 inside radius 0.1 and 0.1 outside, a uniform unit field at 45°, unit density and zero velocity. The axis variant rotates the field to the x direction. The two reported radii are the outermost cell-center distances along each cut with density above 1.05. Zero means that no sampled cell passed this threshold. Use the CSV for field profiles and compare radii under refinement. The threshold is an operational estimate of the front position.
 
-**Pressure check for limited 2D CT.** [Chandrashekar & Kumar, §7.2](https://arxiv.org/pdf/2007.13056#page=20) discuss the conflict between local positivity limiting and preserving a shared magnetic trace. The following choice of energy slope is specific to AstroTiger. The bilinear limited potential gives an affine in-plane field. Flattening total energy while holding that field fixed can yield negative corner pressure even when the cell mean is admissible. For a troubled node the limiter uses the reference energy
+**Pressure check for limited 2D CT.** [Chandrashekar & Kumar, §7.2](https://arxiv.org/pdf/2007.13056#page=20) discuss the conflict between local positivity limiting and preserving a shared magnetic trace. The following choice of energy slope is specific to OctoII. The bilinear limited potential gives an affine in-plane field. Flattening total energy while holding that field fixed can yield negative corner pressure even when the cell mean is admissible. For a troubled node the limiter uses the reference energy
 
 $$
 E_*=\bar E+\bar{\mathbf B}_{xy}\cdot(\mathbf B_{xy}-\bar{\mathbf B}_{xy}).

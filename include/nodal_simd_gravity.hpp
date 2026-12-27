@@ -83,7 +83,7 @@ private:
         long long &active;
         stellar::Patch const *patch;
         std::array<P, nodes> phi;
-#ifdef ASTROTIGER_STELLAR_LIMITER_AUDIT
+#ifdef OCTOII_STELLAR_LIMITER_AUDIT
         Base const *owner = nullptr;
         void audit(int edge, int i, int step, int j, P &theta) const {
             if (owner->densityAudit)
@@ -122,7 +122,7 @@ private:
             std::array<P, nodes> density;
             Element<P> low, delta{};
             Transfer<P> transfer{dt, run.stats.active, &run.patches[first], {}};
-#ifdef ASTROTIGER_STELLAR_LIMITER_AUDIT
+#ifdef OCTOII_STELLAR_LIMITER_AUDIT
             transfer.owner = &run;
 #endif
             for (int j = 0; j < nodes; ++j) {

@@ -664,7 +664,7 @@ void runDiffusion(Run const& run) {
     Scattering<order, 3> scattering;
     constexpr double maxStep = 0.8 / (std::numbers::sqrt3 * n * (2 * order - 1));
     int const steps = [&] {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         double const ratio = getOptions().radiation.clightRsla;
         if (run.finalTime > 0 && std::isfinite(run.finalTime) && ratio >= 1 &&
             std::isfinite(ratio) && astro_cuda::enabled(n * n * n)) {

@@ -220,7 +220,7 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
     }
     pending.owned = true;
     std::unique_ptr<DBfile, decltype(&DBClose)> file(
-        DBCreate(pending.path.c_str(), DB_CLOBBER, DB_LOCAL, "AstroTiger", DB_HDF5), DBClose);
+        DBCreate(pending.path.c_str(), DB_CLOBBER, DB_LOCAL, "OctoII", DB_HDF5), DBClose);
     std::unique_ptr<DBoptlist, decltype(&DBFreeOptlist)> options(DBMakeOptlist(3), DBFreeOptlist);
     // Silo's column-major convention puts the last physical axis at unit stride.
     int order = DB_COLMAJOR;

@@ -2,7 +2,12 @@
 # Run in an isolated benchmark source copy under the assigned CPU masks.
 set -euo pipefail
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 APEX_DISABLE=1
-unset ASTROTIGER_CUDA ASTROTIGER_TIME_PROBLEM MHD_ACCOUNT
+# Pinned sources use their original project and option names.
+project=$(sed -nE 's/^project\(([[:alnum:]_]+).*/\1/p' CMakeLists.txt)
+: "${project:?Missing project name in archived CMakeLists.txt}"
+prefix=${project^^}
+export MHD_TIMING_KEY="${prefix}_TIME_PROBLEM"
+unset "${prefix}_CUDA" "$MHD_TIMING_KEY" MHD_ACCOUNT
 : "${HPX_LAUNCH:?set an HPX launcher accepting the executable as its next argument}"
 : "${SITES:?set the locality count}"
 mode=${1:-check}

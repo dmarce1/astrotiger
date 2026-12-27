@@ -26,7 +26,7 @@ struct Sum {
 // One driver per locality, like the AMR halo and maximum collectives.
 Pair globalSum(Pair local) {
     struct Sequence {
-        c::communicator comm = c::create_communicator("/astrotiger/fld/sum/",
+        c::communicator comm = c::create_communicator("/octoII/fld/sum/",
             c::num_sites_arg{amr::distributed::sites()}, c::this_site_arg{amr::distributed::rank()});
         std::size_t generation = 0;
     };

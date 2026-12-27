@@ -1,6 +1,7 @@
 #!/bin/bash
 set -eu
 build=$(realpath "$1")
+project=${3:-octoII}
 work=$(realpath -m "$2")
 export APEX_DISABLE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 for rank in 1 2 3; do
@@ -11,7 +12,7 @@ for rank in 1 2 3; do
       mkdir -p "$dir"
       (
         cd "$dir"
-        "$build/astrotiger" --hpx:threads=1 --hpx:use-process-mask --run.problem="radiation_m$rank" \
+        "$build/$project" --hpx:threads=1 --hpx:use-process-mask --run.problem="radiation_m$rank" \
           --grid.order="$order" --radiation.clightRsla="$ratio" >run.log 2>&1
       )
     done

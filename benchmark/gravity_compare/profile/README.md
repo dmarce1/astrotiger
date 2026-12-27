@@ -153,17 +153,17 @@ I inspected the Cartesian CPU path at CosmicTiger `62522bf3d`.
   mass. Partial exterior parents keep the original loop.
 * `tools/generate_fmm.py`, lines 339–521, shares Cartesian contractions,
   factors signs and parity, and tries different Horner orders. Its
-  single-use products can be fused into accumulations. AstroTiger already
+  single-use products can be fused into accumulations. OctoII already
   tabulates the geometry. Recomputing unit vectors, radii and angular
   polynomials per translation would give up that advantage.
 * `tools/cartesian/ewald.py`, lines 136–178, generates a contraction with
   supplied Green derivatives. This is the closer match. The
   [fixed-slot generator](prepare.py) emits the exact 5,794 products with
-  constant offsets in groups of eight outputs. It uses AstroTiger's own
+  constant offsets in groups of eight outputs. It uses OctoII's own
   indices, signs and divided powers.
 * CosmicTiger's `docs/generated_fmm.md` specifies degrees 2–8 with
   default 6 and source degree one lower. It places the extra quadratic
-  coefficient last. AstroTiger retains source degree 12 and stores that
+  coefficient last. OctoII retains source degree 12 and stores that
   coefficient within rank two. Importing the generated kernels verbatim
   would change the operator. The periodic root must retain the trace
   required by the uniform background.

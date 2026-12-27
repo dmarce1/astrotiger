@@ -14,7 +14,7 @@ import tempfile
 
 def run(command, options, groups, distributed):
     env = dict(os.environ, APEX_DISABLE="1", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
-               ASTROTIGER_CUDA="0", CUDA_VISIBLE_DEVICES="")
+               OCTOII_CUDA="0", CUDA_VISIBLE_DEVICES="")
     with tempfile.TemporaryDirectory() as directory:
         args = [*command, "--hpx:use-process-mask", "--run.problem=fld", "--grid.cellsPerAxis=8",
                 "--output.enabled=true", *options]

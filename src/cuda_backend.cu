@@ -10,14 +10,14 @@ namespace {
     thread_local Mode overrideMode = Mode::environment;
 
     Mode configuration() {
-        char const *value = std::getenv("ASTROTIGER_CUDA");
+        char const *value = std::getenv("OCTOII_CUDA");
         if (!value || !*value || std::string_view(value) == "0")
             return Mode::cpu;
         if (std::string_view(value) == "1")
             return Mode::gpu;
         if (std::string_view(value) == "auto")
             return Mode::automatic;
-        throw std::invalid_argument("ASTROTIGER_CUDA must be 0, 1 or auto");
+        throw std::invalid_argument("OCTOII_CUDA must be 0, 1 or auto");
     }
 }    // namespace
 
@@ -50,7 +50,7 @@ bool enabled(std::size_t work) {
     if (mode == Mode::automatic)
         return work >= 4096 && available();
     if (mode == Mode::gpu && !available())
-        throw std::runtime_error("ASTROTIGER_CUDA=1 requires an accessible CUDA device");
+        throw std::runtime_error("OCTOII_CUDA=1 requires an accessible CUDA device");
     return mode == Mode::gpu;
 }
 

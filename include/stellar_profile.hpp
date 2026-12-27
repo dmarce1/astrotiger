@@ -2,7 +2,7 @@
 // The normal solvers do not write markers or start a timer.
 #pragma once
 
-#if defined(ASTROTIGER_SMOOTHER_TIMING) || defined(ASTROTIGER_SURFACE_TIMING)
+#if defined(OCTOII_SMOOTHER_TIMING) || defined(OCTOII_SURFACE_TIMING)
 #include <chrono>
 #include <cstddef>
 
@@ -10,7 +10,7 @@ namespace stellar_profile {
 
 // Single-thread benchmark counters. Reset after equilibrium recovery.
 using Clock = std::chrono::steady_clock;
-#ifdef ASTROTIGER_SURFACE_TIMING
+#ifdef OCTOII_SURFACE_TIMING
 inline Clock::duration surfaceTime{};
 inline std::size_t surfacePacks = 0;
 
@@ -36,7 +36,7 @@ struct SmootherTimer {
 }    // namespace stellar_profile
 #endif
 
-#ifdef ASTROTIGER_NODAL_PROFILE
+#ifdef OCTOII_NODAL_PROFILE
 #include <csignal>
 #include <iosfwd>
 

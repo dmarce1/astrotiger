@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <vector>
 
-#ifdef ASTROTIGER_POISSON_FFTW
+#ifdef OCTOII_POISSON_FFTW
 #include <fftw3.h>
 #endif
 
@@ -15,7 +15,7 @@
 
 namespace linear_gr::poisson::detail {
 
-#ifdef ASTROTIGER_POISSON_FFTW
+#ifdef OCTOII_POISSON_FFTW
 
 struct Fourier::Impl {
     using Complex = std::complex<double>;

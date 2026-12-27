@@ -2,7 +2,9 @@
 // thread. A copied solver starts cold even if its fields initially match.
 #pragma once
 
+#include <atomic>
 #include <memory>
+#include <utility>
 
 namespace astro_cuda::hydro {
 
@@ -21,6 +23,39 @@ struct Cache {
     }
     Cache(Cache &&) noexcept = default;
     Cache &operator=(Cache &&) noexcept = default;
+};
+
+// An AMR mesh may hold its last accepted state exclusively on the GPU.
+// A copy shares that immutable snapshot until either mesh wants to write.
+// Each copy tracks its own host visibility. Empty caches remain cold.
+template <int D, bool sr>
+struct EndpointCache : Cache<D, sr> {
+    std::atomic<bool> pending{false}, exposed{false};
+
+    EndpointCache() = default;
+    EndpointCache(EndpointCache const &other) noexcept : Cache<D, sr>() {
+        *this = other;
+    }
+    EndpointCache &operator=(EndpointCache const &other) noexcept {
+        if (this != &other) {
+            bool const copy = other.pending.load();
+            this->batch = copy ? other.batch : nullptr;
+            pending = copy;
+            exposed = false;
+        }
+        return *this;
+    }
+    EndpointCache(EndpointCache &&other) noexcept {
+        *this = std::move(other);
+    }
+    EndpointCache &operator=(EndpointCache &&other) noexcept {
+        if (this != &other) {
+            this->batch = std::move(other.batch);
+            pending = other.pending.exchange(false);
+            exposed = other.exposed.exchange(false);
+        }
+        return *this;
+    }
 };
 
 }    // namespace astro_cuda::hydro

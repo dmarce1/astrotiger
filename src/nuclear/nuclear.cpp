@@ -5,7 +5,7 @@
 #include <stdexcept>
 
 #include "backend.hpp"
-#ifdef ASTROTIGER_NUCLEAR_CUDA
+#ifdef OCTOII_NUCLEAR_CUDA
 #include "cuda_backend.hpp"
 #include "nuclear_gpu.hpp"
 #endif
@@ -137,7 +137,7 @@ Burn Network::advance(double rho, double thermal, double dt, std::span<double> v
     auto const initial = detail::composition(x);
     double heat, t;
     helmholtz::Composition final;
-#ifdef ASTROTIGER_NUCLEAR_CUDA
+#ifdef OCTOII_NUCLEAR_CUDA
     if (dt > 0 && astro_cuda::enabled(1)) {
         std::array<double, count + 2> point;
         point[0] = rho;

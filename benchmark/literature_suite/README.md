@@ -1,4 +1,4 @@
-# Full-resolution AstroTiger benchmarks
+# Full-resolution OctoII benchmarks
 
 This campaign covers 34 problems in [61 runs](runs.csv). It includes the fast and slow
 flow controls, both magnetic wave families and field orientations, both Jeans
@@ -16,14 +16,14 @@ and the dusty shell, including six M1 flux controls.
 
 ## How to reproduce the plots
 
-Use a Release build with FFTW3 and `ASTROTIGER_JAMES=ON`. The driver needs
+Use a Release build with FFTW3 and `OCTOII_JAMES=ON`. The driver needs
 Python 3. The plotting scripts use NumPy and Matplotlib (tested with 1.24.3
 and 3.7.2). From the repository root in an allocated compute session, run
 
 ```sh
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 APEX_DISABLE=1
 suite=benchmark/literature_suite
-python3 "$suite/run.py" build/astrotiger runs --revision "$(git rev-parse HEAD)"
+python3 "$suite/run.py" build/octoII runs --revision "$(git rev-parse HEAD)"
 python3 "$suite/figures.py" runs plots
 python3 "$suite/quantify.py" runs plots
 python3 "$suite/fields.py" runs plots/radiation_fields.png
@@ -45,7 +45,7 @@ The [manifest](cases.tsv) gives the number passed to `grid.cellsPerAxis`.
 The table gives actual meshes, including rectangular domains. The linked
 guides provide the problem definitions and references. Some papers give a
 sequence of grids or use a different geometry. These are the corresponding
-AstroTiger choices.
+OctoII choices.
 
 | Cases | Mesh | Reason |
 | --- | --- | --- |
@@ -59,14 +59,14 @@ AstroTiger choices.
 | B03–B05 | 512², 128², 256 | [Chandrashekar & Kumar](https://arxiv.org/pdf/2007.13056#page=29) rotor, returning field loop, and the solver's fixed 1D tube |
 | B06–B07 | 256² | Both blast orientations and the [double current sheet](https://arxiv.org/pdf/1806.02343#page=26) on uniform patches |
 | [R01–R02](../literature_radiation.md) | 512 shells, 1,500 | Resolve the emitter edge at κR = 8, then the [Su-Olson source slab](https://arxiv.org/pdf/2110.01792#page=13) |
-| R03–R04 | 256 × 1,024 and 512 × 307 | Finer [Jiang et al. beam grid](https://arxiv.org/pdf/1403.6126#page=10). Keep the 512 horizontal cells of their shadow test with nearly square cells on AstroTiger's 1 × 0.6 box |
+| R03–R04 | 256 × 1,024 and 512 × 307 | Finer [Jiang et al. beam grid](https://arxiv.org/pdf/1403.6126#page=10). Keep the 512 horizontal cells of their shadow test with nearly square cells on OctoII's 1 × 0.6 box |
 | R05 | 200² | [Line source §4.4](https://arxiv.org/pdf/1510.08171#page=25) spacing 0.02 over a width of 4 |
 | R06–R07 | 512, 128 | [He et al.](https://arxiv.org/pdf/2404.08247#page=10) slow boosted pulse, and the [radiation pressure tube](https://arxiv.org/pdf/2110.01792#page=14) |
 | R08–R09 | 256, 256 shells | One small-amplitude wavelength at optical depth 0.01 and 64 radial zones per initial shell radius |
 
 ## Queen Bee run provenance
 
-The production run used AstroTiger `909d7f1d1ec919216be2c64f9af5953b2eeb7580`
+The production run used OctoII `909d7f1d1ec919216be2c64f9af5953b2eeb7580`
 on Queen Bee CPUs with GCC 13.2, Release, MMS and Helmholtz off, and James on.
 Job 1290807 built the executable and array 1290809 ran the manifest.
 The three R03 runs reached subnormal beam tails. Job 1290870 reproduced

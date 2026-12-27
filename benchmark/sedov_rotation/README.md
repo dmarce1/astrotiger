@@ -86,7 +86,7 @@ executable. The reduction compiles the repository's HDF5 readers using
 active level, conservation and sensitivity to angular sampling.
 
 ```sh
-python3 benchmark/sedov_rotation/compare.py scratch results --solver /path/to/astrotiger
+python3 benchmark/sedov_rotation/compare.py scratch results --solver /path/to/octoII
 python3 benchmark/sedov_rotation/plot.py --csv results/profiles.csv --output results
 ```
 

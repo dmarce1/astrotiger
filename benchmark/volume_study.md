@@ -49,11 +49,11 @@ an assigned CPU set. Each worker uses one hardware thread. To resume a
 partially completed batch, use the same executable and flags.
 
 ```sh
-python3 benchmark/volume_convergence.py build/astrotiger study --workers 2
+python3 benchmark/volume_convergence.py build/octoII study --workers 2
 python3 benchmark/volume_results.py study results.csv
 python3 benchmark/volume_plots.py results.csv figures
 python3 benchmark/volume_refinement.py study results.csv figures
-python3 benchmark/volume_convergence.py build/astrotiger movies --movies --workers 2
+python3 benchmark/volume_convergence.py build/octoII movies --movies --workers 2
 for name in noh noh_wall rayleigh_taylor kelvin_helmholtz mhd_blast mhd_rotor \
             orszag_tang crossing_beams double_shadow emitting_sphere point_source
 do
@@ -65,7 +65,7 @@ for m in 1 2 3
 do
     case_name=crossing_beams_3d_m$m
     mkdir -p "movies32/$case_name"
-    (cd "movies32/$case_name" && ../../build/astrotiger --run.problem="$case_name" --grid.cellsPerAxis=32 --output.enabled=true --output.interval=12)
+    (cd "movies32/$case_name" && ../../build/octoII --run.problem="$case_name" --grid.cellsPerAxis=32 --output.enabled=true --output.interval=12)
 done
 python3 benchmark/volume_movies.py movies32 crossing_beams_3d crossing_beams_original.mp4 --fps 9
 ```

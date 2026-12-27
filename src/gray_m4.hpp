@@ -5,10 +5,10 @@
 
 namespace radiation::gray {
 
-#ifndef ASTROTIGER_M4_LATITUDES
-#define ASTROTIGER_M4_LATITUDES 64
+#ifndef OCTOII_M4_LATITUDES
+#define OCTOII_M4_LATITUDES 64
 #endif
-inline constexpr int n4 = ASTROTIGER_M4_LATITUDES;
+inline constexpr int n4 = OCTOII_M4_LATITUDES;
 static_assert(n4 >= 6 && n4 % 2 == 0);
 using Rule4 = dg_detail::Rule<n4, Quadrature::gaussLegendre>;
 

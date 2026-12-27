@@ -58,5 +58,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("driver", type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="astrotiger_chemistry_") as temp:
+    with tempfile.TemporaryDirectory(prefix="octoII_chemistry_") as temp:
         check(args.driver.resolve(), Path(temp).resolve())

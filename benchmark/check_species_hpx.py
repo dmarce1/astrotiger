@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare serial CPU and distributed HPX species checkpoints.
 
-python3 benchmark/check_species_hpx.py ./build/astrotiger --launcher /path/to/hpxrun.py
+python3 benchmark/check_species_hpx.py ./build/octoII --launcher /path/to/hpxrun.py
 Add --cuda for distributed GPU owners or --case euler2_rk_subcycle for a restart and regrid.
 """
 
@@ -36,13 +36,13 @@ def cases():
 
 
 def run(command, directory, cuda=False):
-    env = dict(os.environ, ASTROTIGER_CUDA=str(int(cuda)), APEX_DISABLE="1",
+    env = dict(os.environ, OCTOII_CUDA=str(int(cuda)), APEX_DISABLE="1",
                OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
     # Presence of the variable, even with a value of zero, turns profiling on.
     if cuda:
-        env["ASTROTIGER_AMR_PROFILE"] = "1"
+        env["OCTOII_AMR_PROFILE"] = "1"
     else:
-        env.pop("ASTROTIGER_AMR_PROFILE", None)
+        env.pop("OCTOII_AMR_PROFILE", None)
     directory.mkdir()
     result = subprocess.run(command, cwd=directory, env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -228,7 +228,7 @@ def main():
         parser.error("provide an HPX launcher, at least two localities and a positive thread count")
     args.driver = args.driver.resolve()
     for name in args.case or suite:
-        with tempfile.TemporaryDirectory(prefix="astrotiger_species_hpx_") as root:
+        with tempfile.TemporaryDirectory(prefix="octoII_species_hpx_") as root:
             check(args, Path(root).resolve(), name, *suite[name])
 
 

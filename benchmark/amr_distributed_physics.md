@@ -146,7 +146,7 @@ chmod u+x physics_rank
 
 launcher="mpiexec -n 2 --bind-to none $PWD/physics_rank"
 common=(taskset -c 12,13,18,19 python3 benchmark/bench_distributed.py
-        ./build/astrotiger --threads 4 --localities 2 --launcher "$launcher"
+        ./build/octoII --threads 4 --localities 2 --launcher "$launcher"
         --warmups 1 --repeats 3)
 "${common[@]}" --serial > physics.csv
 "${common[@]}" --batch-cycles 1 --case euler2 --case srhd2 \
