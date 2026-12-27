@@ -248,6 +248,9 @@ add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
 target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
 
+add_library(linear_gr_valencia STATIC src/linear_gr_valencia.cpp src/linear_gr_valencia_run.cpp)
+target_link_libraries(linear_gr_valencia PUBLIC linear_gr fo_ccz4)
+
 add_executable(box_benchmark EXCLUDE_FROM_ALL benchmark/box_benchmark.cpp)
 target_compile_options(box_benchmark PRIVATE ${CXX_FLAGS})
 
@@ -415,6 +418,7 @@ if(ASTROTIGER_HELMHOLTZ)
 endif()
 
 option(ASTROTIGER_BUILD_PHYSICS_MMS "Build composable manufactured solutions with hpxfft" OFF)
+option(ASTROTIGER_DISTRIBUTED_2LPT "Distribute fresh 2LPT initial conditions with hpxfft" OFF)
 option(ASTROTIGER_BUILD_MMS "Build the periodic manufactured solution study" ON)
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
@@ -422,12 +426,24 @@ if(PkgConfig_FOUND)
 endif()
 option(ASTROTIGER_JAMES "Enable James isolated gravity boundaries with FFTW3" ${FFTW3_FOUND})
 # Use just one FFTW implementation in executables that also link James gravity.
-if(ASTROTIGER_BUILD_PHYSICS_MMS)
+function(astrotiger_add_hpxfft)
+  # Keep upstream benchmark programs and their optional launchers out of AstroTiger.
+  set(BUILD_TESTS OFF)
+  set(BUILD_SHARED_LIBS OFF)
+  set(ENABLE_HPX ON)
+  set(DISABLE_FORTRAN ON)
+  if(NOT EXISTS "${PROJECT_SOURCE_DIR}/hpxfft/fftw/kernel/ifftw.h")
+    message(FATAL_ERROR "Run git submodule update --init --recursive -- hpxfft and prepare its codelets")
+  endif()
+  add_subdirectory("${PROJECT_SOURCE_DIR}/hpxfft" hpxfft EXCLUDE_FROM_ALL)
+endfunction()
+if(ASTROTIGER_BUILD_PHYSICS_MMS OR ASTROTIGER_DISTRIBUTED_2LPT)
+  astrotiger_add_hpxfft()
   set(ASTROTIGER_LOCAL_FFTW fftw3)
 else()
   set(ASTROTIGER_LOCAL_FFTW PkgConfig::FFTW3)
 endif()
-if((ASTROTIGER_BUILD_MMS OR ASTROTIGER_JAMES) AND NOT ASTROTIGER_BUILD_PHYSICS_MMS AND NOT TARGET PkgConfig::FFTW3)
+if((ASTROTIGER_BUILD_MMS OR ASTROTIGER_JAMES) AND NOT TARGET ${ASTROTIGER_LOCAL_FFTW})
   message(FATAL_ERROR "MMS and James gravity require FFTW3 via pkg-config. Disable both for a build without FFTW3.")
 endif()
 
@@ -455,11 +471,16 @@ target_link_libraries(lpt PUBLIC cosmology)
 target_compile_options(lpt PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(lpt INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
-if(ASTROTIGER_BUILD_PHYSICS_MMS OR TARGET PkgConfig::FFTW3)
+if(TARGET ${ASTROTIGER_LOCAL_FFTW})
   set(ASTROTIGER_HAVE_2LPT ON)
   target_sources(lpt PRIVATE src/lpt/lattice.cpp src/lpt/spectrum.cpp)
   target_compile_definitions(lpt PRIVATE ASTROTIGER_2LPT)
   target_link_libraries(lpt PRIVATE ${ASTROTIGER_LOCAL_FFTW} HPX::hpx)
+endif()
+if(ASTROTIGER_DISTRIBUTED_2LPT)
+  target_sources(lpt PRIVATE src/lpt/distributed.cpp)
+  target_compile_definitions(lpt PUBLIC ASTROTIGER_DISTRIBUTED_2LPT)
+  target_link_libraries(lpt PRIVATE FFTW3::fftw3_hpx)
 endif()
 
 add_library(dark_matter STATIC src/dark_matter.cpp src/dark_matter_io.cpp)
@@ -534,6 +555,7 @@ add_hpx_executable(
     dg_transforms
     fo_ccz4
     linear_gr
+    linear_gr_valencia
     mcfld
     gravity
     dark_matter
@@ -583,6 +605,13 @@ if(BUILD_TESTING)
   add_executable(linear_gr_tests tests/test_linear_gr.cpp tests/test_linear_gr_dg.cpp)
   target_link_libraries(linear_gr_tests PRIVATE linear_gr GTest::gtest_main)
   gtest_discover_tests(linear_gr_tests)
+  add_executable(linear_gr_valencia_tests tests/test_linear_gr_valencia.cpp)
+  target_link_libraries(linear_gr_valencia_tests PRIVATE linear_gr_valencia GTest::gtest_main)
+  gtest_discover_tests(linear_gr_valencia_tests)
+  problem_test(GrhdLinearGr --run.problem=grhd_linear_gr --grid.cellsPerAxis=8
+    --grid.order=3 --run.finalTime=0.125)
+  set_tests_properties(Problems.GrhdLinearGr PROPERTIES
+    PASS_REGULAR_EXPRESSION "grhd_linear_gr steps=[1-9]")
   foreach(mode wave source)
     problem_test(LinearGr_${mode} --run.problem=linear_gr_${mode} --grid.cellsPerAxis=8
       --grid.order=3 --run.finalTime=0.125)
@@ -1397,6 +1426,24 @@ if(BUILD_TESTING)
     target_compile_options(lpt_tests PRIVATE ${CXX_FLAGS}
       $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
     gtest_discover_tests(lpt_tests)
+  endif()
+  if(ASTROTIGER_DISTRIBUTED_2LPT)
+    add_executable(lpt_distributed_tests tests/test_lpt_distributed.cpp)
+    target_include_directories(lpt_distributed_tests PRIVATE src/lpt)
+    target_link_libraries(lpt_distributed_tests PRIVATE lpt FFTW3::fftw3_hpx)
+    target_compile_options(lpt_distributed_tests PRIVATE ${CXX_FLAGS}
+      $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+    add_test(NAME LptDistributed.One COMMAND lpt_distributed_tests
+      --hpx:threads=1 --hpx:use-process-mask --sites=1)
+    if(ASTROTIGER_AMR_LAUNCHER)
+      add_test(NAME LptDistributed.Two COMMAND ${amr_launcher}
+        $<TARGET_FILE:lpt_distributed_tests> ${amr_hpx_options} --sites=2)
+      add_test(NAME LptDistributed.Restart COMMAND ${CMAKE_COMMAND}
+        -Ddriver=$<TARGET_FILE:astrotiger> "-Dlauncher=${ASTROTIGER_AMR_LAUNCHER}"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_lpt.cmake)
+      set_tests_properties(LptDistributed.Two LptDistributed.Restart PROPERTIES
+        PROCESSORS 2 TIMEOUT 600 ENVIRONMENT "APEX_DISABLE=1")
+    endif()
   endif()
 
   add_executable(dark_matter_tests tests/test_dark_matter.cpp)

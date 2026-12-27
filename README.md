@@ -2521,8 +2521,8 @@ covariant source at each position and time. The latter uses Gauss quadrature
 for the source moments. `stressEnergy` converts undensitized flat-background
 energy (including rest mass), momentum and spatial stress to this convention,
 including $T_{0i}=-S_i$. The caller must supply a conserved source to 1PM
-accuracy and compatible initial data. This solver has no fluid backreaction,
-AMR or distributed grid. It is independent of the Newtonian and FO-CCZ4 solvers.
+accuracy and compatible initial data. This prescribed-source driver is independent of the
+Newtonian and FO-CCZ4 solvers. For dynamical matter use the coupled grid below.
 
 The two examples run on a periodic unit interval with amplitude $10^{-6}$.
 `linear_gr_wave` propagates the plus polarization $\bar h_{yy}=-\bar h_{zz}$
@@ -2536,6 +2536,64 @@ $\Phi_i-\partial_i\bar h$. The last two diagnostics use element-interior
 gradients (centered differences for order 1). Output writes the final
 `yy` or `tt` component respectively, its exact solution, source and the
 four gauge residuals to `<problem>.csv`.
+
+### Two-way harmonic gravity and Valencia GRHD
+
+```sh
+cmake --build build --target linear_gr_valencia_tests astrotiger
+ctest --test-dir build -R '^(LinearGrValencia\.|Problems.GrhdLinearGr$)' --output-on-failure
+./build/astrotiger --run.problem=grhd_linear_gr --grid.order=3 --grid.cellsPerAxis=32
+```
+
+[linear_gr::hydro::Dg<D,N>](include/linear_gr_valencia.hpp) evolves the 50
+harmonic fields and five Valencia conserved densities per node. Use
+`hydro::fromPrimitive` to initialize a metric and gas, then call
+`grid.step(grid.stableStep(0.4))` with the step clipped at the requested end
+time. Here `hydro` abbreviates `linear_gr::hydro`. The grid supports one to
+three dimensions and orders 1–4. It shares Valencia's Picard ADER predictor,
+HLL fluid flux, shock limiter and atmosphere controls. Gravity uses the exact
+$\pm 1$ wave fluctuations. The CFL bound includes both those speeds and
+the local fluid light cone. Set `Parameters::fixedMetric` for a stationary
+background comparison. The uniform grid runs on one locality.
+
+At each volume evaluation, trace reversal gives $g=\eta+h$ and its first
+derivatives. Compute $\gamma_{ij}=g_{ij}$, $\beta_i=g_{0i}$,
+$\alpha^2=\beta^i\beta_i-g_{00}$ and
+$2\alpha K_{ij}=(\mathcal L_\beta\gamma)_{ij}-\partial_t\gamma_{ij}$.
+Valencia uses these fields in its primitive recovery, fluxes and geometric
+sources [as in Radice et al., Eqs. (23)–(27)](https://arxiv.org/pdf/1312.5004#page=5).
+The temporary slice uses unit conformal factor and stores no extra fields on
+the mesh. The same recovery supplies undensitized Eulerian energy $E$,
+momentum $S_i$ and pressure $p$. The wave source uses covariant components
+
+$$
+T_{ij}=\frac{S_i S_j}{E+p}+p\gamma_{ij},\qquad
+T_{0i}=-\alpha S_i+\beta^jT_{ij},\qquad
+T_{00}=\alpha^2E-2\alpha\beta^i S_i+\beta^i\beta^jT_{ij}.
+$$
+
+Vacuum contributes zero stress. The metric operator remains linear.
+The algebraic split and fluid response retain products of perturbations,
+but the wave equations omit gravitational self-interaction at second and
+higher post-Minkowskian orders. A covariantly conserved fluid stress can
+therefore drive a higher-order harmonic residual even at high resolution.
+Use weak fields and monitor the constraints. For comparison,
+[Dumbser et al.](https://arxiv.org/abs/2307.06629) evolve a fully nonlinear
+coupled Z4 Einstein–Euler system with ADER-DG.
+
+`grhd_linear_gr` starts a gas at rest in a periodic unit interval with
+$\rho_0=10^{-3}$, thermal energy density $e_0=0.05\rho_0$ and uniform
+$p_0=(\Gamma-1)e_0$. A positive mean energy cannot source a periodic static
+potential. This example subtracts a fixed reference
+$T^\mathrm{ref}=\mathrm{diag}(\rho_0+e_0,p_0,p_0,p_0)$ from the wave source
+only. The general `Parameters::background` defaults to zero. Initially
+$\delta T_{00}=0.1\rho_0\cos(2\pi x)$,
+$\bar h_{00}=16\pi\delta T_{00}/(2\pi)^2$ and
+$\rho=(\rho_0+e_0+\delta T_{00})/\alpha^2-e_0$.
+The initial harmonic constraint and its time derivative vanish analytically.
+Infall generates momentum and then $\bar h_{0x}$. The driver prints constraint
+norms and the change in integrated baryon mass corrected for atmosphere resets.
+`grhd_linear_gr.csv` contains the final gas, metric, source and gauge profiles.
 
 ## Vacuum spacetime evolution with FO-CCZ4
 

@@ -1,13 +1,3 @@
-# Keep upstream benchmark programs and their optional launchers out of AstroTiger.
-set(BUILD_TESTS OFF)
-set(BUILD_SHARED_LIBS OFF)
-set(ENABLE_HPX ON)
-set(DISABLE_FORTRAN ON)
-if(NOT EXISTS "${PROJECT_SOURCE_DIR}/hpxfft/fftw/kernel/ifftw.h")
-  message(FATAL_ERROR "Run git submodule update --init --recursive -- hpxfft and prepare its codelets")
-endif()
-add_subdirectory("${PROJECT_SOURCE_DIR}/hpxfft" hpxfft EXCLUDE_FROM_ALL)
-
 add_library(mms_kernels STATIC physics.cpp spacetime.cpp spectral.cpp)
 target_link_libraries(mms_kernels PUBLIC FFTW3::fftw3_hpx gravity fo_ccz4 chemistry
   ${ASTROTIGER_STACKTRACE_LIBRARY})
