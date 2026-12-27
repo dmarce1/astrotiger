@@ -17,12 +17,14 @@
 namespace amr::gravity_work {
 
 inline auto particleCell(auto const &mesh, double length, dark_matter::Vector const &x) {
-    size_t const p = distributed::particlePatch(mesh, length, x);
+    // Re-rounding x at a coarser width can put the cell across the
+    // selected leaf's face. Coarsen the exact index used by leafAt.
+    auto cell = distributed::particleFinestCell(mesh, length, x);
+    size_t const p = mesh.leafAt(cell);
     auto const &[level, box] = mesh.region(p);
-    int const n = mesh.baseWidth() * amr::refinementPower(level);
-    PointD<3> cell;
-    for (int d = 0; d < 3; ++d) {
-        cell[d] = std::min(n - 1, int((x[d] / length) * n));
+    if (level < mesh.maxLevel()) {
+        int const stride = refinementPower(mesh.maxLevel() - level);
+        for (int &i : cell) i /= stride;
     }
     return std::pair{p, size_t(box.flatten(cell))};
 }

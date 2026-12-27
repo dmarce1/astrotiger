@@ -29,7 +29,7 @@ struct Body {
 };
 
 template <typename Mesh>
-size_t particlePatch(Mesh const &mesh, double length, dark_matter::Vector const &position) {
+PointD<3> particleFinestCell(Mesh const &mesh, double length, dark_matter::Vector const &position) {
     int const n = mesh.baseWidth() * amr::refinementPower(mesh.maxLevel());
     PointD<3> cell;
     for (int d = 0; d < 3; ++d) {
@@ -38,7 +38,12 @@ size_t particlePatch(Mesh const &mesh, double length, dark_matter::Vector const 
         }
         cell[d] = std::min(n - 1, int((position[d] / length) * n));
     }
-    return mesh.leafAt(cell);
+    return cell;
+}
+
+template <typename Mesh>
+size_t particlePatch(Mesh const &mesh, double length, dark_matter::Vector const &position) {
+    return mesh.leafAt(particleFinestCell(mesh, length, position));
 }
 
 // Packet IDs are integers carried in the double-valued AMR buffers.

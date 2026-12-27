@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include "amr_binding_remap.hpp"
 #include "amr_hydro.hpp"
 #include "amr_regrid.hpp"
 #include "hydro_problems.hpp"
@@ -68,6 +69,28 @@ TEST(AmrRatio, ParentAndSubfaceDigitsAcrossPeriodicSeams) {
                         EXPECT_EQ(amr::childIndex(point(ghost.donors[c])), c);
                 }
         EXPECT_EQ(restricted, 24);
+    }
+}
+
+TEST(AmrRatio, ParticleWorkAndPatchOwnershipAgreeAtRoundedFaces) {
+    Ratio const scope(3);
+    amr::Hydro3D mesh(12, 1, amr::LayoutMode::octree, 2);
+    // Just below the face, x * 36 rounds below 30 but x * 12 rounds
+    // to 10. The patch containing fine cell 29 ends at coarse face 10.
+    double const face = 10. / 12;
+    for (int d = 0; d < 3; ++d) {
+        for (bool left : {true, false}) {
+            dark_matter::Vector x{};
+            x[d] = left ? std::nextafter(face, 0.) : face;
+            auto const [p, i] = amr::gravity_work::particleCell(mesh, 1., x);
+            ASSERT_EQ(p, amr::distributed::particlePatch(mesh, 1., x));
+            auto const &box = mesh.region(p).box;
+            ASSERT_EQ(box.lowerBound(d), left ? 8 : 10);
+            amr::PointD<3> cell{};
+            cell[d] = left ? 9 : 10;
+            EXPECT_LT(i, box.volume());
+            EXPECT_EQ(i, box.flatten(cell));
+        }
     }
 }
 
