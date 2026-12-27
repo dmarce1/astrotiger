@@ -177,6 +177,7 @@ set(astrotiger_header
    include/silo_output.hpp
    include/simd.hpp
    include/species.hpp
+   include/species_ader.hpp
    include/srhd_problems.hpp
    include/srhd_state.hpp
    include/sod_shock_tube.hpp
