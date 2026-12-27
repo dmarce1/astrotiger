@@ -28,6 +28,8 @@ TEST(Opal, ReproducesGn93hzNodes) {
 }
 
 TEST(Opal, InterpolatesLogOpacityOnTheNonuniformGrid) {
+    // Table 73 crosses zero between log R = -4 and -3.5 on this row.
+    EXPECT_NEAR(logOpacity(6, -3.75), (-.137 + .159) / 2, 2.e-14);
     EXPECT_NEAR(logOpacity(5.975, -3), (.623 + .585) / 2, 2.e-14);
     EXPECT_NEAR(logOpacity(6.05, -2.75), (.585 + 1.054 + .507 + .956) / 4, 2.e-14);
     EXPECT_NEAR(logOpacity(8.2, -3), (-.569 - .638) / 2, 2.e-14);

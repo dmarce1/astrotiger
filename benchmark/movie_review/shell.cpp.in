@@ -22,17 +22,26 @@ public:
         // Cell-center estimate of the mean radius of gas above the density floor.
         // The box is eight initial radii across. Cell volumes cancel in the ratio.
         long double mass = 0, moment = 0, total = 0;
-        for (int i = 0; i < box.size(); ++i) {
-            double const weight = std::max(0., gas[i][3] - p.rhoFloor);
-            auto const cell = box.index(i);
-            double r2 = 0;
-            for (int d = 0; d < 3; ++d) {
-                double const x = cell[d] + .5 - .5 * n;
-                r2 += x * x;
+        // The cube is x-fastest. All half-integer squares and their sums
+        // are exact at n <= 128. Fuse only the geometry, keeping each
+        // diagnostic accumulation in its original linear order.
+        double const offset = .5 - .5 * n;
+        int index = 0;
+        for (int z = 0; z < n; ++z) {
+            double const dz = z + offset;
+            double const z2 = dz * dz;
+            for (int y = 0; y < n; ++y) {
+                double const dy = y + offset;
+                double const yz2 = std::fma(dy, dy, z2);
+                for (int x = 0; x < n; ++x, ++index) {
+                    double const dx = x + offset;
+                    double const r2 = std::fma(dx, dx, yz2);
+                    double const weight = std::max(0., gas[index][3] - p.rhoFloor);
+                    mass += weight;
+                    moment += weight * std::sqrt(r2);
+                    total += gas[index][4] + ratio * u[index][0];
+                }
             }
-            mass += weight;
-            moment += weight * std::sqrt(r2);
-            total += gas[i][4] + ratio * u[i][0];
         }
         double const radius = (8. / n) * double(moment / mass);
         double const error = std::abs(total - initial - net) / std::max(initial, total);

@@ -20,6 +20,7 @@
 #include "linear_gr.hpp"
 #include "options.hpp"
 #include "problems.hpp"
+#include "schwarzschild_puncture.hpp"
 #include "tov_run.hpp"
 #include "valencia.hpp"
 
@@ -80,6 +81,7 @@ namespace {
         {"nuclear_burn", 1.e-8, {1, 1}, runNuclearBurn, "constant-density, self-heating nuclear burn"},
 #endif
         {"linear_gr_wave", 1, {32, 3}, runLinearGr, "harmonic 1PM transverse gravitational wave"},
+        {"grhd_linear_gr", 0.25, {32, 3}, runLinearGrHydro, "Valencia GRHD + harmonic 1PM density mode"},
         {"linear_gr_source", 1, {32, 3}, runLinearGr, "harmonic 1PM moving stress-energy mode"},
         {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
         {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
@@ -94,6 +96,8 @@ namespace {
         {"isentropic_vortex", 10, {64, 2}, runLiteratureHydro, "advected isentropic vortex"},
         {"schwarzschild", 0.25, {6, 3}, runKerrSchild, "stationary Schwarzschild in Kerr-Schild coordinates"},
         {"kerr", 0.25, {6, 3}, runKerrSchild, "stationary Kerr (spin 0.9) in Kerr-Schild coordinates"},
+        {"schwarzschild_puncture", 0.25, {4, 4}, runSchwarzschildPuncture,
+            "FO-CCZ4 moving puncture with WENO3 subcells"},
         {"gauge_wave", 1, {32, 3}, runFoCcz4, "vacuum FO-CCZ4 harmonic gauge wave"},
         {"grhd_flrw", 0.5, {8, 3}, runValencia, "Valencia + FO-CCZ4 homogeneous expanding gas"},
         {"grhd_wave", 0.25, {32, 3}, runValencia, "Valencia + FO-CCZ4 perturbed expanding gas"},
@@ -363,7 +367,8 @@ void run(Options const& options) {
     bool const adaptive = name != "mcfld" && (coupled || patchMHD || volume ||
         options.amr.levels > 0 || options.amr.layout == "octree");
     bool const relativisticGas = name.starts_with("grhd_") || name.starts_with("grmhd_");
-    bool const blackHole = name == "schwarzschild" || name == "kerr";
+    bool const puncture = name == "schwarzschild_puncture";
+    bool const blackHole = name == "schwarzschild" || name == "kerr" || puncture;
     bool const linearGr = name == "linear_gr_wave" || name == "linear_gr_source";
     bool const spacetime = name == "gauge_wave" || blackHole || relativisticGas || linearGr;
     if (relativisticGas && options.hydro.eos != "ideal") {
@@ -555,10 +560,10 @@ void run(Options const& options) {
         }
         if (!snapshots && !literatureHydro && !volumeRad && !star && !blackHole && request.outputEvery) {
             throw std::invalid_argument(
-                "--output.interval requires hydro, MHD, Cartesian gray snapshots or TOV/Kerr-Schild histories");
+                "--output.interval requires hydro, MHD or Cartesian gray snapshots, or TOV or black hole histories");
         }
         auto integrator = p.solve == runMcfld ? "mcfld" :
-            volumeP2 ? "ssprk3" : spacetime ? "ader" : options.hydro.integrator.c_str();
+            (volumeP2 || puncture) ? "ssprk3" : spacetime ? "ader" : options.hydro.integrator.c_str();
 #ifdef ASTROTIGER_NUCLEAR
         if (p.solve == runNuclearBurn) {
             integrator = nuclear::name == "net90" ? "net90" : "VODE";

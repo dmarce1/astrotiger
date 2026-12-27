@@ -66,6 +66,19 @@ void checkDerivatives(mms::Profile const& profile) {
     }
 }
 
+TEST(Mms, ValuesOnlyPreservesTheFullProfile) {
+    for (auto filter : {mms::Filter::original, mms::Filter::wide}) {
+        mms::Profile const profile(filter);
+        for (double t : {0., 0.17, 0.83}) {
+            std::array const x{t, 0.31, 0.69};
+            auto const sample = profile(x, t);
+            auto const values = profile.valuesAt(x, t);
+            EXPECT_EQ(values, sample.value);
+            EXPECT_EQ(mms::conservedValues(values), mms::conserved(sample));
+        }
+    }
+}
+
 TEST(Mms, PeriodicProfileHasAnalyticSpaceTimeDerivatives) {
     checkDerivatives(mms::Profile{});
     checkDerivatives(mms::Profile{mms::Filter::wide});

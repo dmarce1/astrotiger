@@ -173,7 +173,7 @@ private:
             for (int s = order == 1 ? 1 : 0; s <= last; ++s) {
                 double delta = 0;
                 for (int a = 0; a < s; ++a) {
-                    delta += RK::implicitA(s, a) * source[a];
+                    delta = std::fma(RK::implicitA(s, a), source[a], delta);
                 }
                 Gas material = gas[j];
                 material[3] -= ratio * delta;
@@ -210,6 +210,7 @@ private:
         double const c = coupled ? getCodeConstants().c : 1.;
         double const h = dt * c / ratio;
         double const scale = 2 * h / dx_;
+        double const z = coupled ? 0. : h * opacity.chi;
         if constexpr (order == 1) {
             stage_ = u_;
             std::fill(transport_[0].begin(), transport_[0].end(), 0.);
@@ -217,6 +218,7 @@ private:
         }
         for (int s = order == 1 ? 1 : 0; s <= last; ++s) {
             double const diagonal = RK::implicitA(s, s);
+            double const damping = coupled ? 1. : 1 / (1 + diagonal * z);
             for (std::size_t j = 0; j < u_.size(); j += n_) {
                 auto state = slice(stage_, j);
                 auto rate = slice(scratch_, 0);
@@ -227,9 +229,9 @@ private:
                 for (std::size_t l = 0; l < n_; ++l) {
                     double t = 0, r = 0;
                     for (int a = 0; a < s; ++a) {
-                        t += RK::a(s, a) * transport_[a][j + l];
+                        t = std::fma(RK::a(s, a), transport_[a][j + l], t);
                         if constexpr (order > 1) {
-                            r += RK::implicitA(s, a) * source_[a][j + l];
+                            r = std::fma(RK::implicitA(s, a), source_[a][j + l], r);
                         }
                     }
                     state[l] = u_[j + l] + t + r;
@@ -244,8 +246,6 @@ private:
                 if constexpr (coupled) {
                     pnStage(state, rate, material, rho, mu, opacity, gamma, diagonal * dt, ratio);
                 } else {
-                    double const z = h * opacity.chi;
-                    double const damping = 1 / (1 + diagonal * z);
                     rate[0] = 0.;
                     for (std::size_t l = 1; l < n_; ++l) {
                         state[l] *= damping;
@@ -290,7 +290,7 @@ private:
             for (std::size_t j = 0; j < u_.size(); ++j) {
                 double value = stage_[j];
                 for (int a = 0; a < last; ++a) {
-                    value += (RK::b(a) - RK::a(last, a)) * transport_[a][j];
+                    value = std::fma(RK::b(a) - RK::a(last, a), transport_[a][j], value);
                 }
                 u_[j] = value;
             }

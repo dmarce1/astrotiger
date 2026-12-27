@@ -48,6 +48,7 @@ struct RotationFit {
         std::array<int, 3> order{0, 1, 2};
         long double const largest = std::max({j[0][0], j[1][1], j[2][2]});
         constexpr long double tol = 2048 * std::numeric_limits<long double>::epsilon();
+        long double const pivotFloor = tol * std::max(raw, largest);
         int rank = 0;
         for (int k = 0; k < 3; ++k) {
             for (int i = k + 1; i < 3; ++i)
@@ -56,7 +57,7 @@ struct RotationFit {
             int const a = order[k];
             // A single off-center support can leave tiny positive diagonal entries
             // when the centroid term cancels the entire raw moment.
-            if (j[a][a] <= tol * std::max(raw, largest))
+            if (j[a][a] <= pivotFloor)
                 break;
             ++rank;
             for (int i = k + 1; i < 3; ++i) {
@@ -89,21 +90,22 @@ struct RotationFit {
             center[i] = double(c[i]);
         }
         for (int i = 0; i < 3; ++i) {
-            long double const diag = second[i][i] - first[i] * c[i];
+            long double const diag = std::max(0.L, second[i][i] - first[i] * c[i]);
             for (int k = 0; k < 3; ++k)
                 if (i != k)
-                    j[k][k] += std::max(0.L, diag);
+                    j[k][k] += diag;
             for (int k = 0; k < i; ++k)
                 j[i][k] = j[k][i] = first[i] * c[k] - second[i][k];
         }
-        auto const shift = cross(c, force);
         // A nearly radial force can lose most of its torque to cancellation
         // after the individual moments are rounded for transport. Bound the
         // roundoff using the products before the cross-product subtraction.
-        Impulse terms{};
+        Impulse shift{}, terms{};
         for (int i = 0; i < 3; ++i) {
             int const j = (i + 1) % 3, k = (i + 2) % 3;
-            terms[i] = std::abs(c[j] * force[k]) + std::abs(c[k] * force[j]);
+            long double const a = c[j] * force[k], b = c[k] * force[j];
+            shift[i] = a - b;
+            terms[i] = std::abs(a) + std::abs(b);
         }
         long double const scale = magnitude(terms) + magnitude(torque);
         for (int i = 0; i < 3; ++i)

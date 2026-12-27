@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <numbers>
 
 #include "fo_ccz4.hpp"
@@ -28,11 +29,12 @@ Fields geometricSources(fo_ccz4::State const &g, Gas const &gas) {
     double const alpha = gas.lapse;
     double const scale = alpha * gas.volume;
     auto const &v = gas.primitive.velocity;
+    double const isotropic = pressure(gas);
     for (int k = 0; k < 3; ++k) {
         result[k] = -scale * gas.energy * g[A + k];
-        result[tau] -= scale * gas.raised[k] * g[A + k];
+        result[tau] = std::fma(-scale * gas.raised[k], g[A + k], result[tau]);
         for (int i = 0; i < 3; ++i) {
-            result[k] += gas.volume * gas.momentum[i] * g[B(k, i)];
+            result[k] = std::fma(gas.volume * gas.momentum[i], g[B(k, i)], result[k]);
         }
     }
     for (int i = 0; i < 3; ++i) {
@@ -43,11 +45,11 @@ Fields geometricSources(fo_ccz4::State const &g, Gas const &gas) {
                 anisotropic -= gas.tension[i] * gas.primitive.magnetic[j];
             }
             double const stress = scale * (i == j ? 1 : 2) *
-                (anisotropic / gas.phi2 + pressure(gas) * gas.metric.inv[i][j]);
+                (anisotropic / gas.phi2 + isotropic * gas.metric.inv[i][j]);
             double const gij = gas.metric.g[i][j];
-            result[tau] += stress * (g[at(i, j)] + gij * g[K] / 3);
+            result[tau] = std::fma(stress, g[at(i, j)] + gij * g[K] / 3, result[tau]);
             for (int k = 0; k < 3; ++k) {
-                result[k] += stress * (g[D(k, i, j)] - gij * g[P + k]);
+                result[k] = std::fma(stress, g[D(k, i, j)] - gij * g[P + k], result[k]);
             }
         }
     }
@@ -69,8 +71,8 @@ void matterTerms(fo_ccz4::State &rate, Gas const &gas, fo_ccz4::Parameters const
         }
     }
     double const trace = anisotropicTrace + 3 * pressure(gas);
-    rate[K] += 0.5 * factor * (trace - 3 * gas.energy);
-    rate[theta] -= factor * p.e * p.e * gas.energy;
+    rate[K] = std::fma(0.5 * factor, trace - 3 * gas.energy, rate[K]);
+    rate[theta] = std::fma(-factor * p.e * p.e, gas.energy, rate[theta]);
     for (int i = 0; i < 3; ++i) {
         // Raise S_i with the conformal inverse in the GammaHat equation.
         double const connection = -2 * factor * gas.raised[i] / gas.phi2;
@@ -88,7 +90,9 @@ void matterTerms(fo_ccz4::State &rate, Gas const &gas, fo_ccz4::Parameters const
             if constexpr (requires { gas.tension; }) {
                 stress -= gas.phi2 * gas.lowerMagnetic[i] * gas.lowerTension[j];
             }
-            rate[at(i, j)] -= factor * (stress - gas.metric.g[i][j] * anisotropicTrace / 3);
+            auto &component = rate[at(i, j)];
+            component = std::fma(-factor, stress - gas.metric.g[i][j] * anisotropicTrace / 3,
+                component);
         }
     }
 }
