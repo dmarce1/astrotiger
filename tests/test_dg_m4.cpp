@@ -32,6 +32,64 @@ Slab perturbation(double e, double delta = 0) {
     return u;
 }
 
+template <int order>
+void checkAxialTransport() {
+    using Compact = AxialM4State<double, 1>;
+    static_assert(Compact::fieldCount() == 5 && Compact::Closure{}.size() == 1);
+    constexpr int index[]{0, 1, 4, 9, 16};
+    constexpr int n = 16;
+    Grid<n, order> full;
+    HyperSubgrid<double, 1, n, order, ImexTransport<order>, AxialM4State> compact;
+    auto const initial = [](auto const& x) {
+        double const a = std::cos(2 * std::numbers::pi * x[0]);
+        auto u = perturbation(1 + .25 * a, .01 * a);
+        u[1] = .07;
+        u[9] = .02;
+        u[12] = .025;
+        return u;
+    };
+    full.initialize(initial);
+    compact.initialize([&](auto const& x) {
+        auto const u = initial(x);
+        return Compact({u[0], u[1], u[4], u[9], u[16]});
+    });
+    problems::Scattering<order, 1, 4> general;
+    problems::Scattering<order, 1, 4, true> axial;
+    for (double chi : {0., 5., 64.}) {
+        general.advance(full, .002, chi, chi / n);
+        axial.advance(compact, .002, chi, chi / n);
+        for (int f = 0; f < 5; ++f) {
+            for (int m = 0; m < order; ++m) {
+                for (int i = 0; i < n; ++i) {
+                    EXPECT_NEAR(compact.state()[f][m][i], full.state()[index[f]][m][i], 1.e-12)
+                        << order << ' ' << chi << ' ' << f << ' ' << m << ' ' << i;
+                }
+            }
+        }
+    }
+}
+
+TEST(DgM4, AxialFieldsMatchFullTransportAndScattering) {
+    checkAxialTransport<1>();
+    checkAxialTransport<2>();
+    checkAxialTransport<3>();
+    checkAxialTransport<4>();
+}
+
+TEST(DgM4, AxialLimiterKeepsCellMeansAndRepairsFourthMoment) {
+    HyperSubgrid<double, 1, 16, 3, ImexTransport<3>, AxialM4State> grid;
+    grid.initialize([](auto const&) {
+        return AxialM4State<double, 1>({1., 0., 1. / 3, 0., .2});
+    });
+    grid.beginStep();
+    auto& u = grid.prepareStage(0);
+    u[4][2][0] = .08;
+    grid.enforceRealizability();
+    EXPECT_NEAR(u[4][0][0], .2, 1.e-15);
+    EXPECT_GT(u[4][2][0], .005);
+    EXPECT_GE(u[4][0][0] - 2 * u[4][2][0], 1. / 9);
+}
+
 TEST(DgM4, CompactFluxMatchesTwoObliqueRaysOnAllAxes) {
     auto const ray = [](double x, double y, double z) {
         double const xx = x * x, yy = y * y;
