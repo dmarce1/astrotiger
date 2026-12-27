@@ -5,8 +5,10 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace dust {
@@ -37,6 +39,44 @@ namespace transport_detail {
         return sum;
     }
 
+    // Compare mL^2 rhoR with mR^2 rhoL for opposing streams. Two products
+    // on each side can round differently even for a stationary shock.
+    inline int compareIncident(double ml, double mr, double rhoL, double rhoR) {
+        if constexpr (std::numeric_limits<long double>::max_exponent > 3224) {
+            // Every product of three finite nonzero doubles fits. Accept a
+            // sign only when the gap exceeds the rounding error on both sides.
+            long double const left = static_cast<long double>(ml) * ml * rhoR;
+            long double const right = static_cast<long double>(mr) * mr * rhoL;
+            constexpr auto margin = 1 + 8 * std::numeric_limits<long double>::epsilon();
+            if (left > right * margin)
+                return 1;
+            if (right > left * margin)
+                return -1;
+        }
+
+        // Three normalized binary64 significands give a 157–159 bit product.
+        // Align at most two exponent bits in the density before multiplying.
+        using Word = std::uint64_t;
+        using Wide = __uint128_t;
+        int el, er, dl, dr;
+        Word const l = std::frexp(ml, &el) * 0x1p53;
+        Word const r = std::frexp(-mr, &er) * 0x1p53;
+        Word const a = std::frexp(rhoR, &dr) * 0x1p53;
+        Word const b = std::frexp(rhoL, &dl) * 0x1p53;
+        int const gap = 2 * (el - er) + dr - dl;
+        if (gap > 2 || gap < -2)
+            return gap;
+        auto const product = [](Word m, Word density) {
+            Wide const square = Wide(m) * m;
+            Wide const low = Wide(Word(square)) * density;
+            Wide const high = (square >> 64) * density + (low >> 64);
+            return std::pair{high, Word(low)};
+        };
+        auto const left = product(l, a << std::max(gap, 0));
+        auto const right = product(r, b << std::max(-gap, 0));
+        return (left > right) - (left < right);
+    }
+
     // Paardekooper & Mellema (2006), Eqs. 9 and 17. Return dt/dx times
     // the flux, scaling the donor before forming any momentum products.
     inline State transfer(State const& l, State const& r, int axis, double dt, int width) {
@@ -52,13 +92,10 @@ namespace transport_detail {
         if (ml <= 0)
             return donor(r);
 
-        // For opposing streams compare m^2/rho without rounding two square roots.
-        // Widen before multiplying so the cross products retain their range.
-        long double const left = static_cast<long double>(ml) * ml * r.rho;
-        long double const right = static_cast<long double>(mr) * mr * l.rho;
-        if (left > right)
+        int const direction = compareIncident(ml, mr, l.rho, r.rho);
+        if (direction > 0)
             return donor(l);
-        if (left < right)
+        if (direction < 0)
             return donor(r);
         auto f = donor(l);
         auto const g = donor(r);

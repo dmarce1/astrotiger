@@ -69,8 +69,15 @@ Structure Structure::make(Star const& s, double centralH, double scale) {
 double Structure::density(double h) const {
     if (h <= 0)
         return 0;
-    if (coreIndex && h > interfaceH)
+    if (coreIndex && h > interfaceH) {
+        // Form the ratio in extended range too, before the density scale
+        // brings the polytropic power back into double range.
+        if (coreH < 0x1p-500 || h > 0x1p500) {
+            long double const delta = static_cast<long double>(h) - interfaceH;
+            return coreDensity * power(1 + delta / coreH, coreIndex);
+        }
         return scaledPower(coreDensity, 1 + (h - interfaceH) / coreH, coreIndex);
+    }
     return scaledPower(amplitude, h, index);
 }
 
@@ -80,7 +87,12 @@ double Structure::enthalpy(double rho) const {
     if (core(rho)) {
         if (rho < coreDensity)
             throw std::domain_error("Density inside the SCF core discontinuity");
-        return interfaceH + coreH * (inversePower(rho, coreDensity, coreIndex) - 1);
+        // The root itself may exceed double range before multiplying by coreH.
+        if (coreDensity < 0x1p-500 || rho > 0x1p500 || coreIndex < 1) {
+            long double const ratio = static_cast<long double>(rho) / coreDensity;
+            return interfaceH + coreH * (std::pow(ratio, 1.L / coreIndex) - 1);
+        }
+        return interfaceH + coreH * (power(rho / coreDensity, 1 / coreIndex) - 1);
     }
     if (!(rho > 0))
         throw std::domain_error("Invalid SCF density");

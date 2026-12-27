@@ -1123,6 +1123,30 @@ TEST(Radiation, ManufacturedExchangePreservesSpecificHeat) {
     EXPECT_EQ(exchange(0x1p-90f), expected);
 }
 
+TEST(Radiation, ManufacturedKineticRoundingIsLaneLocal) {
+    using V = std::experimental::fixed_size_simd<float, 2>;
+    // In float, 25/28 leaves one ulp of gas heat. Rounding 5/14 first erases it.
+    std::array<float, 9> const gas{5, 0, 0, 14, 14979658 * 0x1p-24f, 0, 0, 0, 0};
+    auto const reference = mms::exchange(gas);
+    ASSERT_LT(reference[4], 0);
+    for (float const rho : {1.f, 0x1p70f, 0x1p-90f}) {
+        std::array<float, 9> const other{rho == 1 ? 0 : rho / 4, 0, 0, rho, rho / 8, 0, 0, 0, 0};
+        std::array<V, 9> pair;
+        for (std::size_t f = 0; f < pair.size(); ++f) {
+            pair[f][0] = gas[f];
+            pair[f][1] = other[f];
+        }
+        auto const neighbor = mms::exchange(other);
+        std::feclearexcept(FE_OVERFLOW | FE_INVALID);
+        auto const rate = mms::exchange(pair);
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID), 0);
+        for (std::size_t f = 0; f < rate.size(); ++f) {
+            EXPECT_FLOAT_EQ(rate[f][0], reference[f]);
+            EXPECT_FLOAT_EQ(rate[f][1], neighbor[f]);
+        }
+    }
+}
+
 TEST(Radiation, IsotropicExchangeKeepsFiniteEnthalpyProducts) {
     using V = std::experimental::fixed_size_simd<float, 2>;
     V const e([](auto i) { return i == 0 ? 0x1.cp127f : 1.f; });

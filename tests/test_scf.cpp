@@ -128,6 +128,18 @@ TEST(Scf, PolytropicScaleCancelsBeforeRounding) {
     }
 }
 
+TEST(Scf, CoreRatiosRetainTheirScaleUntilTheFinalProduct) {
+    auto const e = scf::Structure::make(
+        {.index = 1, .coreIndex = 1, .interface = 0x1p-900, .densityJump = 0x1p200},
+        0x1p400, 0x1p-400);
+    ASSERT_EQ(e.coreH, 0x1p-700);
+    ASSERT_EQ(e.coreDensity, 0x1p-700);
+    // The ratios reach 2^1100, but rho, H and P all fit in double.
+    EXPECT_EQ(e.density(0x1p400), 0x1p400);
+    EXPECT_EQ(e.enthalpy(0x1p400), 0x1p400);
+    EXPECT_EQ(e.pressure(0x1p400), 0x1p799);
+}
+
 TEST(Scf, PressureRetainsFiniteQuotient) {
     auto const e = scf::Structure::make({.index = 1}, 0x1p512, 1.);
     EXPECT_EQ(e.pressure(0x1p512), 0x1p1023);
