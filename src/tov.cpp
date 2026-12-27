@@ -21,7 +21,8 @@ struct ODE {
     double u, v, logPhi; // R^2, m/R, log(r/R) up to an additive constant
 
     ODE advance(ODE const &rate, double step) const {
-        return {u + step * rate.u, v + step * rate.v, logPhi + step * rate.logPhi};
+        return {std::fma(step, rate.u, u), std::fma(step, rate.v, v),
+            std::fma(step, rate.logPhi, logPhi)};
     }
 };
 
@@ -57,8 +58,9 @@ struct Interval {
         auto const &a = left.*field;
         auto const &b = right.*field;
         double const s = 1 - t;
-        return s * s * (1 + 2 * t) * a.value + t * t * (1 + 2 * s) * b.value
-            + width * t * s * (s * a.slope - t * b.slope);
+        double const leftValue = s * s * (1 + 2 * t) * a.value;
+        double const value = std::fma(t * t * (1 + 2 * s), b.value, leftValue);
+        return std::fma(width * t * s, s * a.slope - t * b.slope, value);
     }
 };
 
@@ -169,10 +171,11 @@ Sample Profile::sample(std::array<double, 3> const &x) const {
         a = (v + fourPi * R * R * result.pressure) / s;
         p = 2 * v / (1 + s);
     }
+    double const ar = a / r, pr = p / r;
     for (int i = 0; i < 3; ++i) {
         double const n = x[i] / r;
-        g[fo_ccz4::A + i] = (a / r) * n;
-        g[fo_ccz4::P + i] = (p / r) * n;
+        g[fo_ccz4::A + i] = ar * n;
+        g[fo_ccz4::P + i] = pr * n;
     }
     return result;
 }

@@ -92,7 +92,9 @@ class Dg {
     // B_1 is the time average used by the faces and h update. B_0 includes
     // the volume corrector. The same samples serve every component and j.
     template <bool sourced>
-    void advance(std::size_t cell, double dt, Sources const *source) {
+    void advance(std::size_t cell, std::array<double, N> const &scales, double lift,
+        Sources const *source) {
+        double const dt = scales[0];
         auto &u = elements_[cell];
         Volume scratch[2];
         for (int f = 0; f < 10; ++f) {
@@ -105,7 +107,7 @@ class Dg {
                 }
             }
             for (int j = N - 1; j >= 0; --j) {
-                double const scale = dt / (j + 1);
+                double const scale = scales[j];
                 for (int p = 0; p < points; ++p) {
                     Wave rate{};
                     auto const &center = (*a)[p];
@@ -113,24 +115,29 @@ class Dg {
                         rate.pi += w * ((*a)[q].phi[d] - center.phi[d]);
                         rate.phi[d] += w * ((*a)[q].pi - center.pi);
                     });
-                    double pi = u[p].pi[f] + scale * rate.pi;
+                    // Keep the two products in a static source balance separately rounded.
+                    double pi;
                     if constexpr (sourced) {
+                        pi = u[p].pi[f] + scale * rate.pi;
                         double moment = 0;
                         for (int s = 0; s < samples; ++s) {
                             moment += weights[j][s] * (*source)[p][s][f];
                         }
                         pi += dt * moment;
+                    } else {
+                        pi = std::fma(scale, rate.pi, u[p].pi[f]);
                     }
                     if (j == 0) {
-                        u[p].h[f] += dt * center.pi;
+                        u[p].h[f] = std::fma(dt, center.pi, u[p].h[f]);
                         u[p].pi[f] = pi;
                         for (int d = 0; d < D; ++d) {
-                            u[p].phi[d][f] += dt * rate.phi[d];
+                            auto &phi = u[p].phi[d][f];
+                            phi = std::fma(dt, rate.phi[d], phi);
                         }
                     } else {
                         (*b)[p].pi = pi;
                         for (int d = 0; d < D; ++d) {
-                            (*b)[p].phi[d] = u[p].phi[d][f] + scale * rate.phi[d];
+                            (*b)[p].phi[d] = std::fma(scale, rate.phi[d], u[p].phi[d][f]);
                         }
                     }
                 }
@@ -138,14 +145,13 @@ class Dg {
                     std::swap(a, b);
                 }
             }
-            faces(cell, f, *a, dt);
+            faces(cell, f, *a, lift);
         }
     }
 
     // Keep only the first and most recent traces on each open mesh line.
     // Both cells have completed their volume update before a face is lifted.
-    void faces(std::size_t cell, int f, Volume const &avg, double dt) {
-        double const scale = 2 * dt / (dx_ * Space::weights[0]);
+    void faces(std::size_t cell, int f, Volume const &avg, double scale) {
         std::size_t stride = 1, offset = 0;
         for (int d = D - 1; d >= 0; --d) {
             int const i = cell / stride % cells_;
@@ -229,9 +235,15 @@ public:
             throw std::invalid_argument("Invalid linear GR timestep or time");
         }
         ready_ = false;
+        // These divisions depend only on the step and the quadrature rule.
+        std::array<double, N> scales;
+        for (int j = 0; j < N; ++j) {
+            scales[j] = dt / (j + 1);
+        }
+        double const lift = 2 * dt / (dx_ * Space::weights[0]);
         for (std::size_t cell = 0; cell < elements_.size(); ++cell) {
             if constexpr (std::is_same_v<Source, std::nullptr_t>) {
-                advance<false>(cell, dt, nullptr);
+                advance<false>(cell, scales, lift, nullptr);
             } else {
                 Sources data;
                 for (int p = 0; p < points; ++p) {
@@ -240,7 +252,7 @@ public:
                         data[p][s] = stress(x, time + 0.5 * dt * (1 + Time::nodes[s]));
                     }
                 }
-                advance<true>(cell, dt, &data);
+                advance<true>(cell, scales, lift, &data);
             }
         }
         ready_ = true;
