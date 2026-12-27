@@ -75,6 +75,7 @@ TEST(Abel, PhotoThresholdsAndFluxUnits) {
     EXPECT_EQ(single(90.)[6], 0.);
     EXPECT_EQ(single(14.5)[8], 0.);
     EXPECT_GT(single(14.5, 3.)[8], 0.);
+    EXPECT_DOUBLE_EQ(single(14.5, 1.e-17)[8], 2.e-17 * single(14.5, 1.)[8]);
     EXPECT_GT(single(17.)[8], 0.);
     EXPECT_EQ(single(17.8)[8], 0.);
     auto const sum = photoRates(std::array{PhotonBin{17., 2.}, PhotonBin{60., 3.}}, 1.e-21, 0.);
@@ -222,6 +223,8 @@ TEST(Abel, RejectBadInputWithoutChangingFields) {
     EXPECT_THROW(network.advance(species, 1, {}, 1.), std::invalid_argument);
     EXPECT_THROW(network.advance(species, 0, {}, -1.), std::invalid_argument);
     Rates k{};
+    k.photo[0] = std::numeric_limits<double>::max();
+    EXPECT_THROW(source({2.}, k), std::overflow_error);
     k.collision[0] = std::numeric_limits<double>::quiet_NaN();
     EXPECT_THROW(network.advance(species, 0, k, 1.), std::invalid_argument);
     EXPECT_THROW(network.advance(species, 0, {}, 1., 0.), std::invalid_argument);

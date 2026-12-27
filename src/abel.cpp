@@ -125,7 +125,8 @@ namespace {
                 std::pow(10., e < 15.302 ? 12.0218406 - 0.819429 * e : 16.04644 - 1.082438 * e);
         }
         double const fraction = 1. / (1. + orthoParaRatio);
-        return 1.e-18 * (fraction * para + (1. - fraction) * ortho);
+        // Form the ortho weight directly, even when the para fraction rounds to one.
+        return 1.e-18 * (fraction * para + (orthoParaRatio * fraction) * ortho);
     }
 
 }    // namespace
@@ -405,7 +406,11 @@ namespace {
 
 Densities source(Densities const& n, Rates const& k) {
     checkInputs(n, k);
-    return evaluate(n, k);
+    auto const f = evaluate(n, k);
+    if (!std::ranges::all_of(f, [](double value) { return std::isfinite(value); })) {
+        throw std::overflow_error("Abel source overflow");
+    }
+    return f;
 }
 
 Densities advance(Densities n, Rates const& k, double seconds, double tolerance) {
