@@ -313,7 +313,7 @@ if(ASTROTIGER_HELMHOLTZ)
     endfunction()
     astrotiger_fetch_helmholtz()
   endif()
-  add_library(astro_helmholtz STATIC src/helmholtz_eos.cpp)
+  add_library(astro_helmholtz STATIC src/helmholtz_eos.cpp src/saha.cpp)
   target_link_libraries(astro_helmholtz PUBLIC dg_transforms helmholtz::helmholtz)
   target_compile_options(astro_helmholtz PRIVATE -ffp-contract=off
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -529,6 +529,14 @@ if(BUILD_TESTING)
   problem_test(InvalidEos --hydro.eos=unknown)
   set_tests_properties(Problems.InvalidEos PROPERTIES WILL_FAIL TRUE)
   if(ASTROTIGER_HELMHOLTZ)
+    add_test(NAME Problems.HelmholtzSaha COMMAND ${CMAKE_COMMAND}
+      -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_saha.cmake)
+    set_tests_properties(Problems.HelmholtzSaha PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+    problem_test(AmrHelmholtzSaha --run.problem=sod --grid.cellsPerAxis=16 --amr.levels=1
+      --hydro.eos=helmholtz --hydro.sahaMixture=0.75:1:1,0.23:4:2,0.02:12:6
+      --hydro.densityUnit=1e-4 --hydro.velocityUnit=1.25e6 --run.finalTime=1e-5)
+    problem_test(AmrHelmholtzSaha3D --run.problem=blast-3d --grid.cellsPerAxis=8 --amr.levels=1
+      --hydro.eos=helmholtz --hydro.sahaMixture=0.75:1:1,0.25:4:2 --run.finalTime=1e-7)
     problem_test(HelmholtzSedov --run.problem=sedov --hydro.eos=helmholtz --run.finalTime=1e-6)
     problem_test(HelmholtzShear --run.problem=kelvin_helmholtz --hydro.eos=helmholtz --run.finalTime=1e-4)
     problem_test(HelmholtzGresho --run.problem=gresho --hydro.eos=helmholtz --run.finalTime=1e-4)
@@ -1146,7 +1154,7 @@ if(BUILD_TESTING)
   target_sources(mhd_tests PRIVATE tests/test_amr_simd.cpp tests/test_volume_mhd.cpp)
   set(astro_test_targets dg_tests astrotiger_tests mhd_tests)
   if(ASTROTIGER_HELMHOLTZ)
-    add_executable(astro_helmholtz_tests tests/test_helmholtz.cpp)
+    add_executable(astro_helmholtz_tests tests/test_helmholtz.cpp tests/test_saha.cpp)
     target_link_libraries(astro_helmholtz_tests PRIVATE astro_helmholtz HPX::hpx grid_io
       ${ASTROTIGER_STACKTRACE_LIBRARY})
     list(APPEND astro_test_targets astro_helmholtz_tests)

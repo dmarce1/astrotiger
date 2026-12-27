@@ -597,7 +597,7 @@ needs no external file at runtime.
 ```sh
 cmake -S . -B build_helm -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_HELMHOLTZ=ON
 cmake --build build_helm --target astrotiger astro_helmholtz_tests
-ctest --test-dir build_helm -R '^(Helmholtz\.|Problems\.Helmholtz)' --output-on-failure
+ctest --test-dir build_helm -R '^(Helmholtz|Problems\.(Amr)?Helmholtz)' --output-on-failure
 ./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
   --hydro.abar=12 --hydro.zbar=6 --run.finalTime=0.001 --output.enabled=false
 ```
@@ -612,6 +612,7 @@ Z̄ = Ā Σ(Xᵢ Zᵢ/Aᵢ), with 0 < Z̄ ≤ Ā.
 | --- | ---: | --- |
 | `hydro.abar` | 12 | Mean mass number Ā |
 | `hydro.zbar` | 6 | Mean ion charge Z̄ |
+| `hydro.sahaMixture` | unset | Equilibrium ionization for a fixed list of X:A:Z triples |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -623,7 +624,7 @@ pressure at the usual density scale. Other choices of units or composition
 can also make a prescribed state impossible. The code reports an error
 when the EOS cannot represent an initial state.
 
-The [thermodynamic adapter](src/helmholtz_eos.cpp) uses the total
+For full ionization, the [adapter](src/helmholtz_eos.cpp) uses the total
 [Timmes and Swesty EOS](https://doi.org/10.1086/313304), including ions,
 electrons, positrons, equilibrium photons and the library's Coulomb
 corrections. It inverts pressure for initialization and specific internal
@@ -636,8 +637,8 @@ can be poorly constrained by energy.
 The [conserved state](include/helmholtz_state.hpp) contains momentum,
 density and total energy. There is no gamma-law entropy tracer. Neither
 `hydro.gamma` nor the dual-energy switches enter this path. The CFL and
-HLLC solver use the Newtonian sound speed a, with a² = (∂P/∂ρ)ₛ at fixed
-composition. [Coleman (2020), §§3.3 and 4.4](https://arxiv.org/pdf/1909.05274#page=4)
+HLLC solver use the Newtonian acoustic speed at fixed nuclear composition.
+[Coleman (2020), §§3.3 and 4.4](https://arxiv.org/pdf/1909.05274#page=4)
 demonstrates HLLC for general equations of state, including Helmholtz.
 
 AstroTiger uses [Davis (1988)](https://doi.org/10.1137/0909030) estimates
@@ -654,8 +655,55 @@ stage mean triggers a smaller step. This checks the sampled nodes only.
 
 Snapshots and checkpoints use the prefix `helmholtz_<problem>`. Restart
 with the same EOS, composition and unit scales. The HDF5 reader verifies
-the four parameters above. The tests check pressure and energy inversion,
-the isentropic derivative, fluxes, conservation, limiting and restart.
+the units and either the nuclear means or the entire ordered Saha mixture.
+Fully ionized checkpoints retain their original format.
+
+##### Partial ionization
+
+For example, this Sod run uses 75% hydrogen, 23% helium and 2% carbon by mass
+and starts in the hydrogen ionization region.
+
+```sh
+./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.sahaMixture=0.75:1:1,0.23:4:2,0.02:12:6 \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=1.25e6 \
+  --run.finalTime=0.00001 --output.enabled=false
+```
+
+Each entry gives a positive mass fraction X, mass number A and integer
+nuclear charge Z from 1 to 30 (H through Zn). Require A ≥ Z and fractions
+summing to one within 10⁻¹². Omit `hydro.abar` and `hydro.zbar` because
+the mixture determines them. The nuclear composition is uniform, independent
+of passive tracers. The equilibrium charge varies with density and temperature.
+Leaving out `hydro.sahaMixture` selects the original fully ionized path.
+
+The [C++ implementation](src/saha.cpp) follows F. X. Timmes's
+[all-stage Saha and density ionization model](https://cococubed.com/code_pages/eos_ionize.shtml).
+It uses the [thresholds and statistical weights](src/saha_data.hpp) from
+[`public_ionization.f`](https://cococubed.com/codes/ionize/public_ionization.tbz).
+For each nucleus, the recombination ratio from stage q to q−1 contains
+exp(χ_q/kT + η − ρ/0.1), with ρ in g/cm³ and the reference's exponent limits.
+Charge neutrality sets the free electrons per nucleus. The correction to
+specific energy uses qχ_q per ion at stage q, with χ_q the individual threshold.
+The Coulomb fit uses nuclear Z̄ and the free-electron density.
+
+Timmes integrates Fermi functions directly. Here the HELM table supplies
+electron and positron thermodynamics and the kinetic chemical potential η.
+For cool, nearly neutral gas below the table's electron-density floor, the
+classical dilute limit is matched to its edge up to 5 × 10⁷ K. The normal
+temperature range is 10³ to 10¹³ K. Derivatives include changes in the
+equilibrium charge and hold clipped exponents fixed. The empirical model
+need not satisfy Maxwell identities. For hydro we differentiate the actual
+Euler closure along de = P dρ/ρ², giving
+a² = P_ρ + (P/ρ² − e_ρ) P_T/e_T for specific energy e. The
+[tests](tests/test_saha.cpp) check this with an acoustic perturbation and
+compare the reference Γ₁ formula separately.
+
+The safeguarded temperature solve checks the residual and rejects nonpositive
+pressure, energy, heat capacity or squared wave speed. In cold dense matter
+the density-ionization prescription and suppression of a Coulomb correction
+that would give nonpositive pressure can produce multiple roots. A pressure
+initialization must also reproduce the requested pressure after energy recovery.
 
 #### Planar Noh wall shock
 
