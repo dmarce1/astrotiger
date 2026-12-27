@@ -916,14 +916,15 @@ and falls to zero at 0.4. The radial pressure gradient balances rotation.
 
 #### Helmholtz equation of state
 
-The optional Newtonian EOS uses [dmarce1/helmholtz](https://github.com/dmarce1/helmholtz/tree/c5ada4f1e10ee5eae159758b404b98187027ca81).
-The default build and `--hydro.eos=ideal` retain the original ideal-gas solver.
-With `OCTOII_HELMHOLTZ=ON`, CMake looks for the installed
-`helmholtz::helmholtz` package, then fetches the pinned revision if needed.
-For an offline source build, add
-`-DFETCHCONTENT_SOURCE_DIR_HELMHOLTZ=/path/to/helmholtz`. Building the
-dependency from source requires CMake 3.25 or newer. Its embedded table
-needs no external file at runtime.
+The default build uses the ideal-gas solver. With `OCTOII_HELMHOLTZ=ON` or a
+nuclear network enabled, CMake 3.25 or newer builds the shared
+`helmholtz::helmholtz` target from [the bundled C++23 library](third_party/helmholtz/README.md).
+The source is a verbatim snapshot of
+[dmarce1/helmholtz at c5ada4f](https://github.com/dmarce1/helmholtz/tree/c5ada4f1e10ee5eae159758b404b98187027ca81).
+OctoII needs no separate Helmholtz package, checkout or download.
+The 21 generated files in `third_party/helmholtz/src/embedded/` supply the
+table at runtime. The original `data/helm_table.dat` in that library is for
+validation and regeneration. See the [Timmes attribution and checksums](third_party/helmholtz/THIRD_PARTY_NOTICES.md).
 
 ```sh
 cmake -S . -B build_helm -DCMAKE_BUILD_TYPE=Release -DOCTOII_HELMHOLTZ=ON
@@ -931,6 +932,17 @@ cmake --build build_helm --target octoII astro_helmholtz_tests
 ctest --test-dir build_helm -R '^(Helmholtz|Problems\.(Amr)?Helmholtz)' --output-on-failure
 ./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
   --hydro.abar=12 --hydro.zbar=6 --run.finalTime=0.001 --output.enabled=false
+```
+
+With `BUILD_TESTING=ON`, the normal build also includes the library's C++
+tests. For a standalone check against Timmes' original routines, use a
+Fortran compiler and Python 3 with the following commands.
+
+```sh
+cmake -S third_party/helmholtz -B build_eos -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTING=ON -DHELMHOLTZ_FORTRAN_VALIDATION=ON
+cmake --build build_eos
+ctest --test-dir build_eos --output-on-failure
 ```
 
 Use this option for the periodic Newtonian problems `sod`, `sedov` (alias
