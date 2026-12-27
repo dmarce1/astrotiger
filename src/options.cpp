@@ -152,7 +152,7 @@ bool processOptions(int argc, char* argv[]) {
         ("run.problem", withDefault(opts.run.problem), "problem name (see --run.listProblems)")
         ("run.mode", po::value(&opts.run.mode),
             "hydro (newtonian, srhd), MMS (hydro, radiation, coupled) or "
-            "gravity (multipole, james, periodic, driven), dark matter (sphere, wave) or "
+            "gravity (multipole, james, periodic, driven), dark matter (sphere, wave, 2lpt) or "
             "a benchmark variant (see benchmark/)")
         ("run.finalTime", po::value(&opts.run.finalTime), "override the problem end time");
 
@@ -205,6 +205,19 @@ bool processOptions(int argc, char* argv[]) {
         ("grid.scale.contracting", withDefault(scale.contracting), "start on the contracting branch")
         ("initial.totalMass", withDefault(opts.initial.totalMass), "total mass in code units")
         ("initial.particleCount", withDefault(opts.initial.particleCount), "number of particles");
+
+    auto& bg = opts.lpt.background;
+    grid.add_options()
+        ("lpt.hubble", withDefault(bg.hubble), "H0 / (100 km/s/Mpc) for dark matter 2lpt")
+        ("lpt.omegaB", withDefault(bg.omegaB), "present baryon density fraction")
+        ("lpt.omegaC", withDefault(bg.omegaC), "present cold dark matter density fraction")
+        ("lpt.heliumMassFraction", withDefault(bg.heliumMassFraction), "primordial helium mass fraction")
+        ("lpt.cmbTemperature", withDefault(bg.cmbTemperature), "CMB temperature today in K")
+        ("lpt.nEff", withDefault(bg.nEff), "effective number of massless neutrino species")
+        ("lpt.sigma8", withDefault(opts.lpt.sigma8), "linear rms at 8 Mpc/h today, zero for a uniform lattice")
+        ("lpt.spectralIndex", withDefault(opts.lpt.spectralIndex), "primordial scalar spectral index")
+        ("lpt.seed", withDefault(opts.lpt.seed), "CosmicTiger Fourier mode seed")
+        ("lpt.closePack", withDefault(opts.lpt.closePack), "use two interleaved lattices (2 N^3 particles)");
 
     po::options_description amr("Adaptive mesh refinement");
     amr.add_options()
@@ -721,6 +734,26 @@ bool processOptions(int argc, char* argv[]) {
     }
     auto benchmark = opts.run.problem;
     std::replace(benchmark.begin(), benchmark.end(), '-', '_');
+    if (opts.run.mode == "2lpt") {
+        if (benchmark != "dark_matter") {
+            throw std::invalid_argument("--run.mode=2lpt requires --run.problem=dark_matter");
+        }
+        for (auto key : {"grid.scale.rate", "grid.scale.hubbleConstant", "grid.scale.omegaMatter",
+                 "grid.scale.omegaRadiation", "grid.scale.omegaCurvature", "grid.scale.omegaLambda",
+                 "grid.scale.contracting", "initial.totalMass"}) {
+            if (!values[key].defaulted()) {
+                throw std::invalid_argument(std::string("2lpt derives --") + key +
+                    " from the flat lpt cosmology");
+            }
+        }
+        if (values["grid.scale.initial"].defaulted())
+            scale.initial = 0.02;
+        if (values["grid.boxLength"].defaulted())
+            opts.grid.boxLength = 100.;
+        if (values["initial.particleCount"].defaulted())
+            opts.initial.particleCount = (opts.lpt.closePack ? 2 : 1) * 32 * 32 * 32;
+        scale = bg.expansion(scale.initial);
+    }
     if (!benchmark.starts_with("grhd_") && !benchmark.starts_with("grmhd_")) {
         for (auto key : {"hydro.valenciaLimiter", "hydro.shockThreshold", "hydro.atmosphereDensity",
                  "hydro.atmospherePressure", "hydro.atmosphereCutoff", "hydro.maxMagnetization"}) {
