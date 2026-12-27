@@ -1,0 +1,100 @@
+# Flux-limited diffusion
+
+Run a periodic 3D Gaussian pulse in static material with either gray or
+frequency-dependent opacities. The default cube has side 1, 16 cells per
+axis and a final time of 0.05 in code units.
+
+```sh
+./build/astrotiger --run.problem=radiation_fld
+./build/astrotiger --run.problem=radiation_fld --grid.cellsPerAxis=32 \
+  --radiation.groupEdges=2,5 --radiation.absorption=1,10,40 \
+  --radiation.scattering=30,3,0 --radiation.clightRsla=3
+```
+
+`fld` is an alias. Use a power-of-two width of at least 4, `grid.order=1`
+(cell averages), and `grid.boxLength` to change the side length. The driver
+uses at most half a cell of reduced light travel per step to resolve the
+changing limiter. Its final CSV contains cell centers, total radiation energy
+density, gas energy density, and each group energy density, with z varying
+fastest. Disable the CSV with `--output.enabled=false`.
+
+The Gaussian excess has the same spectrum as the background. The initial gas
+has density 1, internal energy density 0.01 and adiabatic index 5/3. Its
+temperature satisfies $a_R T_{\rm ref}^4=10^{-4}$. The group boundaries
+are fixed photon energies in units of $k_B T_{\rm ref}$, with zero and
+infinity implicit. Without internal edges there is one gray band. Absorption
+and scattering are inverse lengths, one value for all groups or one per
+group. Defaults are 10 and 30, respectively. For pure transport set
+`--radiation.absorption=0`.
+
+## Transport
+
+`fld::Solver` in [include/fld.hpp](include/fld.hpp) advances one or more
+group-major energy fields in place. It accepts either a constant extinction
+per group or a full spatial field for each group. The argument
+`lightTravel` is $\hat c\,\Delta t$. Use periodic or reflecting (zero
+normal flux) faces on a uniform cube. Only one band of multigrid storage is
+live, regardless of group count. If convergence fails, the current band is
+unchanged and previously completed bands remain advanced.
+
+For each group, let $\chi$ be the absorption plus transport scattering
+coefficient. With $h$ the cell width, the face flux and cell equation are
+
+$$
+R_f=\frac{|\nabla E^n|_f}{\chi_f E^n_f},\quad
+\lambda(R)=\frac{2+R}{6+3R+R^2},\quad
+D_f=\frac{\hat c\lambda(R_f)}{\chi_f},\quad
+F_f=-D_f\frac{E_R^{n+1}-E_L^{n+1}}{h},
+$$
+
+$$
+E_i^{n+1}+\sum_{j\sim i}\frac{\Delta t\,D_{ij}}{h^2}
+  (E_i^{n+1}-E_j^{n+1})=E_i^n.
+$$
+
+The limiter uses arithmetic face means, the two-point normal difference and
+the average of the two centered transverse gradients. At zero extinction
+with a nonzero gradient, $D_f=\hat c E_f/|\nabla E|_f$. A dark face or a
+flat vacuum uses a free path of at most $h/2$. A single coefficient per face
+makes the fluxes equal and opposite. The lagged coefficient can be too large
+when a new gradient appears. If the solved normal flux exceeds
+$\hat c(E_L^{n+1}+E_R^{n+1})/2$, that face is reset to $D_f=\hat c h/2$
+and the system is solved again. This bound follows from
+$|E_R-E_L|\le E_R+E_L$ for nonnegative energies.
+
+The existing CPU multigrid V-cycle and trilinear prolongation are shared
+through [src/multigrid.hpp](src/multigrid.hpp). FLD supplies a separate
+red-black smoother and a conservative variable-coefficient operator.
+Restriction averages eight residuals. Coarsening face weights takes the
+four-face mean and divides by four to account for the doubled cell width.
+The coarsest grid corrects the constant mode exactly. Gravity retains its
+own scalar and SIMD kernels, storage, boundary conditions and normalization.
+
+After convergence the solver removes negative iterative roundoff and
+normalizes each band to its input integral. It checks the face bound and
+the relative L2 defect again on this result. The default tolerance is
+$10^{-11}$ with a limit of 100 V-cycles per band. The program reports
+total cycles, worst relative residual, mean total energy and relative
+energy error.
+
+## Material coupling and scope
+
+After each transport step the driver uses the existing
+`radiation::MultigroupExchange<1>` backward-Euler solve with isotropic
+moments and a single material temperature shared by all bands. Elastic
+scattering contributes only to transport. The closed-box energy budget is
+$\sum_i [e_{\rm gas}+(c/\hat c)\sum_g E_g]_i$ for equal cell volumes.
+This is a first-order split update for static material on a single CPU
+locality. It omits gas motion, radiation forces, frequency advection,
+Comptonization, pair reactions and mesh refinement.
+
+The [FLASH multigroup discretization](https://flash.pas.rochester.edu/site/flashcode/user_support/flash_ug_devel/node154.html)
+also freezes coefficients and solves diffusion implicitly by band.
+[Zhang et al., section 3.2](https://arxiv.org/abs/1207.3845) describe
+backward-Euler diffusion and matter exchange in CASTRO, where the source
+and transport equations are solved together. The rational limiter is the
+simplified Levermore–Pomraning expression in
+[Sandia SAND2004-5799, equation 29](https://www.osti.gov/servlets/purl/920771-2HxplM/#page=23).
+
+Run the operator and driver checks with
+`ctest --test-dir build -R '^(Fld\.|Problems\.Fld)' --output-on-failure`.
