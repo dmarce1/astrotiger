@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""No-launch rejection tests for the two-owner AMR controls."""
+
+import json
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmark"))
+import check_amr_coverage as coverage
+import check_hpx_patches as patches
+
+
+class Coverage(unittest.TestCase):
+    def setUp(self):
+        self.cases, self.pilots = coverage.read_manifest()
+        self.catalog = {"schema": 1, "build": {"features": ["OCTOII_DISTRIBUTED_2LPT"]},
+                        "problems": [
+            dict(name=name, available=True, distributed_amr=name in self.cases)
+            for name in (*self.cases, *self.pilots)]}
+
+    def check(self):
+        return coverage.check_catalog(self.catalog, self.cases, self.pilots)
+
+    def test_assignment(self):
+        self.assertEqual(self.check(), set())
+        self.assertEqual(list(self.cases)[:4],
+                         ["sod", "alfven_wave_3d", "streaming_front_m4", "sedov_3d"])
+        self.assertEqual(set(self.pilots), {"noh_wall", "radiation_hydro_3d"})
+        for name, (family, *params) in self.cases.items():
+            if family not in ("fld", "mcfld"):
+                options = coverage.options(name, family, *params)
+                self.assertIn("--run.problem=" + name, options)
+                self.assertIn("--amr.levels=1", options)
+                self.assertEqual(len(options), len({flag.split("=")[0] for flag in options}))
+
+    def test_missing_assignment(self):
+        del self.cases["sod"]
+        with self.assertRaisesRegex(ValueError, "unassigned.*sod"):
+            self.check()
+
+    def test_missing_catalog_row(self):
+        self.catalog["problems"].pop(0)
+        with self.assertRaisesRegex(ValueError, "stale.*sod"):
+            self.check()
+
+    def test_new_path(self):
+        self.catalog["problems"][-1]["distributed_amr"] = True
+        with self.assertRaisesRegex(ValueError, "unassigned.*radiation_hydro_3d"):
+            self.check()
+
+    def test_absent_build(self):
+        self.catalog["build"]["features"] = []
+        self.catalog["problems"][0]["available"] = False
+        self.assertEqual(self.check(), {"sod", "cosmology_3d"})
+
+    def test_duplicate(self):
+        self.catalog["problems"].append(self.catalog["problems"][0])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.check()
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            json.loads('{"sod":1,"sod":2}', object_pairs_hook=coverage.unique)
+
+
+class Traffic(unittest.TestCase):
+    front = ("problem=streaming_front_m4 final_time=1e-05 width=12 order=1 integrator=rk\n"
+             "amr dimensions=3 layout=octree patches=1224 cells=9792 finest_level=1 "
+             "layout_changes=0 stepping=synchronized fine_steps=1 cell_updates=9792\n"
+             "localities=2 halo_bytes=41600 halo_buffers=2 transfer_bytes=1975626 transfer_buffers=2\n")
+
+    def inspect(self, output, problem="streaming_front_m4", family="rad"):
+        counts = patches.traffic(output, 2, family + "_" + problem)
+        return coverage.inspect(problem, family, 12, output, counts)
+
+    def test_two_owners(self):
+        self.assertEqual(self.inspect(self.front)["traffic"]["halo_bytes"], 41600)
+
+    def test_dummy_peer(self):
+        for key in ("halo_bytes=41600", "halo_buffers=2", "transfer_bytes=1975626", "cell_updates=9792"):
+            with self.subTest(key=key), self.assertRaises((ValueError, RuntimeError)):
+                self.inspect(self.front.replace(key, key.split("=")[0] + "=0"))
+
+    def test_serial_output_is_not_distributed(self):
+        with self.assertRaisesRegex(RuntimeError, "one distributed patch report"):
+            self.inspect(self.front.split("localities=")[0])
+        with self.assertRaisesRegex(RuntimeError, "Missing distributed"):
+            self.inspect(self.front.replace("localities=2", "localities=1"))
+
+    def test_only_console_gas(self):
+        output = self.front.replace("streaming_front_m4", "sod_3d")
+        output += "resident_gas_cells=9792 console_owned_gas_cells=9792\n"
+        with self.assertRaisesRegex(ValueError, "both owners"):
+            self.inspect(output, "sod_3d", "euler")
+
+    def test_uniform_fallback(self):
+        for cells in (12**3, 24**3):
+            with self.subTest(cells=cells), self.assertRaisesRegex(ValueError, "mixed"):
+                self.inspect(self.front.replace("9792", str(cells)))
+
+    def test_no_remote_mhd_work(self):
+        output = self.front.replace("streaming_front_m4", "alfven_wave_3d").replace("order=1", "order=3")
+        output = output.replace("halo_bytes=41600 halo_buffers=2", "remote_cells=0")
+        with self.assertRaisesRegex(RuntimeError, "Missing distributed"):
+            self.inspect(output, "alfven_wave_3d", "mhd")
+
+    def test_no_remote_particles(self):
+        output = self.front.replace("halo_bytes", "gravity_bytes=16 gravity_buffers=1 "
+                                    "remote_particle_steps=0 halo_bytes")
+        with self.assertRaisesRegex(RuntimeError, "Missing distributed"):
+            patches.traffic(output, 2, "gravity3_dm_sedov_3d")
+
+    def test_distributed_initialization(self):
+        output = self.front.replace("streaming_front_m4", "cosmology_3d").replace("1e-05", "1e-04")
+        output = output.replace("halo_bytes", "gravity_bytes=16 gravity_buffers=1 "
+                                "remote_particle_steps=3 halo_bytes")
+        output += ("resident_gas_cells=9792 console_owned_gas_cells=4896\n"
+                   "resident_particles=512 console_owned_particles=256\n"
+                   "distributed_2lpt=0\n")
+        with self.assertRaisesRegex(ValueError, "initial conditions"):
+            self.inspect(output, "cosmology_3d", "gravity3_dm")
+
+    def test_changed_method(self):
+        with self.assertRaisesRegex(ValueError, "method"):
+            self.inspect(self.front.replace("front_m4", "front_m1"))
+
+    def test_invalid_counters(self):
+        for output in (self.front * 2, self.front.replace("41600", "41600.5"),
+                       self.front.replace("41600", "0 halo_bytes=41600")):
+            with self.assertRaises(RuntimeError):
+                self.inspect(output)
+
+
+if __name__ == "__main__":
+    unittest.main()

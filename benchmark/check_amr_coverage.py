@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""Compare serial and two-owner CPU AMR.
+
+python3 benchmark/check_amr_coverage.py build/octoII --check-catalog
+python3 benchmark/check_amr_coverage.py build/octoII --launcher 'mpiexec -n 2' --first
+python3 benchmark/check_amr_coverage.py build/octoII --launcher 'mpiexec -n 2' --reject
+
+Build compare_patch_fields next to octoII or pass --compare. Omit --first
+to exercise every available assignment, or repeat --case for named controls.
+
+The driver must implement --run.catalog. For pre-catalog binaries only, pass
+--legacy explicitly. --first runs the four reference controls. Each JSON
+record describes one variant. Aggregate halos alone cannot establish that
+the remote face joins different levels.
+
+Manifest entries give the driver family, root width and optional tagging
+threshold. The 12-cell streaming front cuts across x on two owners. The
+16-cell control in check_hpx_patches can split transversely with no halos.
+The oblique waves need a wider grid and a threshold near the largest jump
+to avoid tagging every block. Cosmology uses a fixed particle seed.
+Gas-only gravity waves compare solver diagnostics and density errors without
+writing thousands of Silo blocks. Use --gravity-checkpoints for full fields.
+"""
+
+import argparse
+import csv
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+
+import check_hpx_patches as patches
+import check_mcfld_hpx as mc
+
+MANIFEST = Path(__file__).with_name("amr_coverage.json")
+
+
+def options(problem, family, width, threshold=0.08):
+    # Fix one synchronized step and a static hierarchy for the comparison.
+    block = 4 if problem in ("sedov_3d", "cosmology_3d") else 2
+    stop = ".0001" if problem == "cosmology_3d" else ".00001"
+    result = [f"--run.problem={problem}", f"--grid.cellsPerAxis={width}",
+              f"--run.finalTime={stop}", "--output.enabled=true", "--amr.levels=1",
+              "--amr.subcycle=false", "--amr.regridInterval=0",
+              "--amr.layout=octree", f"--amr.blockSize={block}", f"--amr.threshold={threshold}"]
+    if family != "rad":
+        result += ["--hydro.integrator=rk", "--checkpoint.interval=1", "--output.interval=1"]
+    if family == "mhd":
+        result += ["--hydro.mhdCleaning=ct"]
+    if problem == "sedov_3d":
+        result += ["--gravity.darkMatter=true", "--initial.particleCount=177",
+                   "--initial.totalMass=0.03"]
+    elif problem == "cosmology_3d":
+        result += ["--run.mode=2lpt", "--grid.scale.initial=.02", "--grid.boxLength=100",
+                   "--initial.particleCount=512", "--lpt.seed=12345678901", "--lpt.sigma8=.78"]
+    return result
+
+
+def unique(entries):
+    result = {}
+    for key, value in entries:
+        if key in result:
+            raise ValueError(f"duplicate assignment {key}")
+        result[key] = value
+    return result
+
+
+def read_manifest():
+    manifest = json.loads(MANIFEST.read_text(), object_pairs_hook=unique)
+    cases, pilots = manifest["cases"], manifest["pilots"]
+    if manifest["schema"] != 1 or len(cases) != 40 or set(cases) & set(pilots):
+        raise ValueError("expected 40 distinct baseline controls and separate pilots")
+    return cases, pilots
+
+
+def check_catalog(catalog, cases, pilots):
+    if catalog["schema"] != 1:
+        raise ValueError("unknown catalog schema")
+    rows = unique((entry["name"], entry) for entry in catalog["problems"])
+    for name, entry in rows.items():
+        if any(type(entry[key]) is not bool for key in ("available", "distributed_amr")):
+            raise ValueError(f"non-boolean capability for {name}")
+    candidates = {name for name, row in rows.items() if row["distributed_amr"]}
+    missing = candidates - cases.keys()
+    stale = {name for name in cases if name not in rows or
+             (rows[name]["available"] and name not in candidates)}
+    if missing or stale or not pilots.keys() <= rows.keys():
+        raise ValueError(f"unassigned {sorted(missing)}, stale {sorted(stale)}, "
+                         f"missing pilots {sorted(pilots.keys() - rows.keys())}")
+    unavailable = {name for name in cases if not rows[name]["available"]}
+    if ("cosmology_3d" in cases and
+            "OCTOII_DISTRIBUTED_2LPT" not in catalog["build"]["features"]):
+        unavailable.add("cosmology_3d")
+    return unavailable
+
+
+def fields(output, prefix):
+    lines = [line for line in output.splitlines() if line.startswith(prefix)]
+    if len(lines) != 1:
+        raise ValueError(f"expected one {prefix} report")
+    return unique(re.findall(r"(\w+)=(\S+)", lines[0]))
+
+
+def inspect(problem, family, width, output, traffic):
+    setup = fields(output, "problem=")
+    mesh = fields(output, "amr dimensions=")
+    dimensions = int(mesh["dimensions"])
+    cells = int(mesh["cells"])
+    expected = 3 if (problem.endswith("_3d") or family.startswith("gravity") or
+                     family in ("rad", "fld")) else 2
+    if problem == "radiation_front":
+        expected = 1
+    stop = .01 if family == "fld" else .0001 if problem == "cosmology_3d" else .00001
+    if (dimensions != expected or setup["problem"] != problem or int(setup["width"]) != width or
+            float(setup["final_time"]) != stop or
+            setup["integrator"] != ("backward_euler" if family == "fld" else "rk")):
+        raise ValueError(f"wrong driver or method {setup}")
+    if (mesh["layout"] != "octree" or mesh["stepping"] != "synchronized" or
+            int(mesh["finest_level"]) != 1 or int(mesh["patches"]) < 2 or
+            not width**dimensions < cells < (2 * width)**dimensions or
+            int(mesh["fine_steps"]) != 1 or int(mesh["cell_updates"]) != cells):
+        raise ValueError(f"expected one step on mixed levels {mesh}")
+    if traffic["localities"] != 2 or min(traffic["transfer_buffers"], traffic["transfer_bytes"]) <= 0:
+        raise ValueError("missing two-owner transfers")
+    if family == "mhd":
+        # Synchronized RK counts remote interiors once per stage.
+        if fields(output, "mode=mhd ")["cleaning"] != "ct":
+            raise ValueError("missing constrained transport")
+        stages = int(setup["order"])
+        if (int(mesh["coarse_fine_faces"]) <= 0 or stages not in (2, 3) or
+                not 0 < traffic["remote_cells"] < stages * cells or traffic["remote_cells"] % stages):
+            raise ValueError("missing remote magnetic work or coarse/fine faces")
+    else:
+        if min(traffic["halo_bytes"], traffic["halo_buffers"]) <= 0:
+            raise ValueError("missing two-owner halos")
+        if family.startswith(("gravity", "euler")):
+            owned = int(fields(output, "resident_gas_cells=")["console_owned_gas_cells"])
+            if not 0 < owned < cells:
+                raise ValueError("expected gas cells on both owners")
+            traffic["console_owned_gas_cells"] = owned
+            if family == "gravity3_dm":
+                particles = fields(output, "resident_particles=")
+                count = 512 if problem == "cosmology_3d" else 177
+                if (int(particles["resident_particles"]) != count or
+                        not 0 < int(particles["console_owned_particles"]) < count):
+                    raise ValueError("expected particles on both owners")
+                traffic["console_owned_particles"] = int(particles["console_owned_particles"])
+                if problem == "cosmology_3d":
+                    if not re.search(r"\bdistributed_2lpt=1\b", output):
+                        raise ValueError("missing distributed initial conditions")
+                    initial = fields(output, "lpt_local_particles=")
+                    for key in ("lpt_remote_particles", "lpt_remote_cells", "lpt_deposit_bytes",
+                                "lpt_deposit_packets"):
+                        traffic[key] = int(initial[key])
+                        if traffic[key] <= 0:
+                            raise ValueError(f"missing 2LPT work {key}")
+    return {"mesh": mesh, "traffic": traffic, "setup": setup}
+
+
+def patch_control(args, root, problem, family, width, *threshold):
+    report = {}
+
+    def capture(output, counters):
+        report.update(inspect(problem, family, width, output, counters))
+
+    case = f"{family}_{problem}"
+    flags = options(problem, family, width, *threshold)
+    if family == "gravity3" and not args.gravity_checkpoints:
+        flags = [f for f in flags if not f.startswith(("--output.", "--checkpoint."))]
+        flags.append("--output.enabled=false")
+        serial = patches.run([*patches.command(args, False), *flags], root)
+        output = patches.run([*patches.command(args, True), *flags], root)
+        diagnostics = patches.diagnostics(output)
+        if (diagnostics != patches.diagnostics(serial) or
+                fields(output, "problem=") != fields(serial, "problem=")):
+            raise ValueError("different gravity wave, work or solver diagnostics")
+        if not 0 <= float(fields(output, "density_l1=")["density_l1"]) < math.inf:
+            raise ValueError("invalid density error")
+        counters = patches.traffic(output, 2, case)
+        patches.check_poisson(case, output, counters)
+        patches.gas_residency(case, output, False, writing=False)
+        capture(output, counters)
+        return dict(report, comparison="exact diagnostics", diagnostics=diagnostics)
+    rows = list(patches.check(args, case, flags, root, inspect_distributed=capture))
+    if not report or len(rows) != 1 or rows[0][2] != "0+1" or rows[0][1] != report["mesh"]["patches"]:
+        raise ValueError(f"expected complete, mixed-level output {rows}")
+    return dict(report, comparison="exact", outputs=rows)
+
+
+def compare_fld(args, root, problem, width, threshold):
+    # Reuse the multigrid tolerances from tests/check_fld_hpx.py.
+    flags = [f"--run.problem={problem}", f"--grid.cellsPerAxis={width}", "--run.finalTime=.01",
+             "--output.enabled=true", "--amr.layout=octree", "--amr.blockSize=2",
+             "--amr.levels=1", f"--amr.threshold={threshold}", "--amr.subcycle=false",
+             "--amr.regridInterval=0"]
+    reference = None
+    for distributed in (False, True):
+        directory = root / ("candidate" if distributed else "serial")
+        directory.mkdir()
+        output = patches.run([*patches.command(args, distributed), *flags], directory)
+        summary = fields(output, "radiation_groups=")
+        mesh = fields(output, "amr dimensions=")
+        if not (int(summary["steps"]) == 1 and int(summary["mg_cycles"]) > 0 and
+                0 <= float(summary["residual"]) <= 1.e-11 and
+                0 <= float(summary["energy_error"]) <= 1.e-10):
+            raise ValueError(f"invalid FLD solve {summary}")
+        cells = {}
+        with (directory / f"{problem}.csv").open() as stream:
+            for row in csv.DictReader(stream):
+                key = tuple(row[k] for k in ("x", "y", "z", "level", "dx"))
+                state = tuple(float(row[k]) for k in ("E_g0", "gas_energy", "E"))
+                if key in cells or not all(math.isfinite(x) and x >= 0 for x in state):
+                    raise ValueError(f"invalid FLD cell {row}")
+                cells[key] = state
+        if len(cells) != int(mesh["cells"]) or {key[3] for key in cells} != {"0", "1"}:
+            raise ValueError("missing mixed FLD leaves")
+        if not distributed:
+            reference = cells
+            serial_mesh = mesh
+    if serial_mesh != mesh or reference.keys() != cells.keys():
+        raise ValueError("different FLD geometry")
+    worst = 0.
+    for key, values in reference.items():
+        for a, b in zip(values, cells[key]):
+            if not math.isclose(a, b, rel_tol=5.e-10, abs_tol=1.e-16):
+                raise ValueError(f"FLD mismatch at {key}")
+            worst = max(worst, abs(a - b))
+    report = inspect(problem, "fld", width, output, patches.traffic(output, 2, problem))
+    return dict(report, comparison="rtol 5e-10 atol 1e-16", max_abs=worst)
+
+
+def compare_mc(args, root, problem, width):
+    # Preserve the existing IMC control's native, seeded MCFLD octree.
+    case = mc.CASES["imc_periodic"]
+    flags = [f"--run.problem={problem}", f"--run.mode={case.mode}", f"--grid.cellsPerAxis={width}",
+             f"--grid.boxLength={mc.LENGTH}", "--run.finalTime=.04", "--output.enabled=true",
+             "--amr.layout=octree", "--amr.levels=1", "--amr.subcycle=false",
+             "--amr.regridInterval=0", "--amr.threshold=.08", "--amr.partition=domain",
+             "--mcfld.transport=imc", "--mcfld.hydro=false", "--mcfld.packetsPerCell=4",
+             "--mcfld.seed=42", "--mcfld.boundary=periodic"]
+    for distributed in (False, True):
+        directory = root / ("candidate" if distributed else "serial")
+        stats = mc.run([*patches.command(args, distributed), *flags], directory, False)
+        rows = mc.profile(directory, stats, case)
+        mc.verify(stats, rows, case, 2 if distributed else 1, False)
+        if {level for level, _ in rows} != {0, 1}:
+            raise ValueError("missing mixed MCFLD leaves")
+        if not distributed:
+            serial, reference = stats, rows
+    if rows.keys() != reference.keys() or any(stats[k] != serial[k] for k in mc.COUNTERS):
+        raise ValueError("MCFLD geometry or work changed")
+    for key in mc.BUDGET:
+        mc.close(key, stats[key], serial[key])
+    worst = 0.
+    for cell, row in reference.items():
+        for key in (*mc.FIELDS, "diffusion_fraction"):
+            mc.close(key, rows[cell][key], row[key])
+            worst = max(worst, abs(rows[cell][key] - row[key]))
+    return dict(summary=stats, levels=[0, 1], comparison="rtol 3e-10 atol 1e-13", max_abs=worst)
+
+
+def rejection(args, root, name, distributed):
+    command = patches.command(args, distributed)
+    if not distributed:
+        command.append("--amr.distributed=true")
+    command.extend([f"--run.problem={name}", "--amr.levels=1", "--output.enabled=false",
+                    "--grid.cellsPerAxis=8", "--run.finalTime=.00001"])
+    result = subprocess.run(command, cwd=root, text=True, errors="replace",
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    message = "Distributed AMR requires a patch problem and at least two HPX localities"
+    if (result.returncode != 1 or message not in result.stdout or
+            re.search(r"^(?:problem|steps|localities)=", result.stdout, re.MULTILINE)):
+        raise RuntimeError(f"expected pre-dispatch rejection for {name}\n{result.stdout[-1200:]}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("driver", type=Path)
+    parser.add_argument("--compare", type=Path)
+    parser.add_argument("--launcher")
+    parser.add_argument("--legacy", action="store_true", help="pre-catalog binaries only")
+    parser.add_argument("--gravity-checkpoints", action="store_true",
+                        help="also write and compare checkpoints for gas-only gravity waves")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--check-catalog", action="store_true")
+    selection.add_argument("--first", action="store_true")
+    selection.add_argument("--reject", action="store_true",
+                           help="check one-site distributed Sod and both unsupported pilots")
+    selection.add_argument("--case", action="append")
+    parser.set_defaults(threads=1, distributed_threads=1, batch_cycles=0, localities=2, restart=False)
+    args = parser.parse_args()
+    args.driver = args.driver.resolve()
+    args.compare = (args.compare or args.driver.with_name("compare_patch_fields")).resolve()
+    os.environ.update(APEX_DISABLE="1", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
+                      OCTOII_CUDA="0", CUDA_VISIBLE_DEVICES="")
+    cases, pilots = read_manifest()
+    unavailable = set()
+    if args.legacy:
+        if args.check_catalog:
+            parser.error("--check-catalog requires a compiled catalog")
+        print("Pre-catalog driver, dispatch coverage unverified", file=sys.stderr)
+    else:
+        with tempfile.TemporaryDirectory() as root:
+            data = patches.run([args.driver, "--hpx:threads=1", "--hpx:use-process-mask",
+                                "--run.catalog"], root)
+        catalog = json.loads(data, object_pairs_hook=unique)
+        unavailable = check_catalog(catalog, cases, pilots)
+        print(json.dumps(dict(build=catalog["build"], assigned=len(cases),
+                              unavailable=sorted(unavailable), expected_limitations=pilots)))
+        if args.check_catalog:
+            return 0
+    if not args.launcher or not shlex.split(args.launcher):
+        parser.error("a two-locality HPX --launcher is required")
+    if args.reject:
+        with tempfile.TemporaryDirectory(prefix="octoII-reject-") as root:
+            rejection(args, root, "sod", False)
+            for name in pilots:
+                rejection(args, root, name, True)
+        print(json.dumps(dict(rejected=["one-site sod", *pilots])))
+        return 0
+    names = args.case or (list(cases)[:4] if args.first else list(cases))
+    if len(set(names)) != len(names) or set(names) - cases.keys():
+        parser.error("unknown or repeated control")
+    failed = passed = 0
+    for name in names:
+        family, *params = cases[name]
+        if name in unavailable:
+            print(json.dumps(dict(problem=name, result="unavailable")), flush=True)
+            continue
+        try:
+            with tempfile.TemporaryDirectory(prefix="octoII-amr-") as root:
+                if family == "mcfld":
+                    report = compare_mc(args, Path(root), name, *params)
+                elif family == "fld":
+                    report = compare_fld(args, Path(root), name, *params)
+                else:
+                    report = patch_control(args, Path(root), name, family, *params)
+            print(json.dumps(dict(problem=name, result="matched", **report)), flush=True)
+            passed += 1
+        except (ValueError, OSError, RuntimeError, AssertionError, KeyError) as error:
+            print(json.dumps(dict(problem=name, result="failed", reason=str(error))), flush=True)
+            failed += 1
+    print(f"{passed}/{len(names)} matched, {failed} failed, {len(names)-passed-failed} unavailable",
+          file=sys.stderr)
+    return int(bool(failed or ((args.case or args.first) and passed != len(names)) or not passed))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
