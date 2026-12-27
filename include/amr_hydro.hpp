@@ -256,7 +256,7 @@ private:
     }
     Options::Grid::Omega solverOmega(double a) const;
     void attempt(double dt, int coarsest, int finest, cosmology::State startScale,
-        bool distributedGpu, bool retainMass);
+        bool distributedGpu, bool retainMass, bool replayCpu);
 
     int width_;
     int levels_;

@@ -6,7 +6,7 @@
 
 namespace astro_cuda::mhd {
 
-// Accepted full RK steps on this host thread, excluding partial offload.
+// Accepted full RK or ADER steps, including all ticks on every level.
 std::size_t completedSteps() noexcept;
 
 template <int D>
@@ -34,6 +34,8 @@ struct Basis {
     static constexpr int dofs = pairs * block;
     static constexpr int lower = N == 2 ? 1 : D + 1;
     double synthesis[modes][nodes];
+    double analysis[modes][nodes];
+    double inverse[D][lower];
     double derivative[D][lower][nodes];
     int target[D][lower];
     double project[surface][D - 1][N + 1];
@@ -58,6 +60,8 @@ struct FacePlan;
 // Absolute potential offsets in the packed array. One member per incident
 // edge segment, in the same quadrant order as the host exchange plan.
 struct StagePlan {
+    // Sorted packed offsets of each present level and one past the end.
+    std::vector<int> levels;
     struct Member {
         int slot, half;
     };
@@ -85,6 +89,22 @@ struct StagePlan {
     std::vector<Fine> fine;
 };
 
+struct SubcyclePlan {
+    // Mark shared potential moments by line. The axial modes of a line
+    // always have the same owner. Two words cover all 48 lines in 3D.
+    struct Donor {
+        int cell;
+        unsigned shared[2];
+    };
+    struct Band {
+        int coarse, count, fine, neighbors;
+    };
+    std::vector<Band> bands;
+    std::vector<Donor> coarse;
+    std::vector<int> fine;
+    std::vector<unsigned char> mask;
+};
+
 struct Parameters {
     double gamma, ch, damping;
     double background[3];
@@ -98,6 +118,7 @@ struct Geometry {
     double inverseH;
     int next[D];
     int previous[D];
+    int period = 1;
 };
 
 template <int D, int N>
@@ -126,7 +147,7 @@ struct Device {
     static constexpr int glmSize = 9 * Table::modes;
     virtual ~Device() = default;
     static std::unique_ptr<Device> create(Basis<D, N> const &basis, int batch);
-    static bool fits(std::size_t count, std::size_t interfaces, bool ct);
+    static bool fits(std::size_t count, std::size_t interfaces, bool ct, bool mixed = false);
     // A non-null speed requests only the CFL reduction. A rejected batch
     // must be re-evaluated with the host's original basis arithmetic.
     virtual bool apply(Input<D, N> const *cells, int count, Parameters params,
@@ -142,9 +163,11 @@ struct Device {
     virtual bool applyPacked(std::size_t batch, int first, int count, double const *state,
         Parameters params, double *result, double *speed) = 0;
     virtual void prepare(StagePlan const &plan, FacePlan<D, N> const &faces) = 0;
+    virtual void prepareLocal(SubcyclePlan const &plan) = 0;
     // Consume the unchanged CFL input. On rejection the caller's original
     // fields still contain the complete state for the normal retry path.
-    virtual bool advance(Parameters params, double dt, bool limited, double *state) = 0;
+    virtual bool advance(Parameters params, double dt, bool limited, double *state,
+        bool local = false, bool ader = false) = 0;
 };
 
 }    // namespace astro_cuda::mhd

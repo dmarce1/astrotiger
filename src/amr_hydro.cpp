@@ -6,7 +6,9 @@
 #include <cstdio>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -1144,6 +1146,12 @@ void sampleRotation(std::span<Schedule> levels, cosmology::ScaleFactor const& sc
     }
 }
 
+#ifdef ASTROTIGER_CUDA
+// A GPU limiter can decline a numerically marginal stencil that the
+// production host transform can resolve without reducing the time step.
+struct ReplayLocalHydro {};
+#endif
+
 }    // namespace
 
 // The face schedule passes references into exchange_.interfaces and only
@@ -1196,7 +1204,8 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass) {
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::attempt(
     double dt, int coarsest, int finest, cosmology::State startScale,
-    [[maybe_unused]] bool distributedGpu, [[maybe_unused]] bool retainMass) {
+    [[maybe_unused]] bool distributedGpu, [[maybe_unused]] bool retainMass,
+    [[maybe_unused]] bool replayCpu) {
     bool const local = finest > coarsest;
     bool const varying = varyingRotation();
     // The spatial fluxes already balance the first moments across mortars.
@@ -1234,18 +1243,30 @@ void HydroImpl<I, D, Model>::attempt(
         if constexpr (supportsBatch) {
             constexpr bool hllc = !std::is_same_v<State, SRHDStateHLL<double, D>>;
             auto const *owners = partition_ ? &*partition_ : nullptr;
-            if (local) {
-                // A synchronized cache has a different packing order.
+            if (!owners) {
+                auto const count = cells();
+                if (count > std::numeric_limits<int>::max() || !astro_cuda::enabled(count))
+                    return;
+            }
+            if (local && !owners) {
+                auto &saved = cudaBatch_.batch;
+                if (!saved || !saved->compatible(coarsest)) {
+                    saved.reset();
+                    saved = std::make_shared<Batch>(layout_, exchange_.interfaces, coarsest,
+                        width_, batchRate, hllc, stepSize, 0, nullptr, exchange_.halos, true, kAder);
+                } else {
+                    // A rejected attempt may have left a fine-only prefix selected.
+                    saved->select(coarsest, coarsest);
+                    saved->setRate(batchRate);
+                    saved->refresh(dt);
+                }
+                batch = saved.get();
+            } else if (local) {
                 cudaBatch_.batch.reset();
                 auto &candidate = scratch.emplace(layout_, exchange_.interfaces, coarsest, width_,
                     batchRate, hllc, stepSize, 0, nullptr, exchange_.halos, true, kAder, owners);
                 if (candidate) batch = &candidate;
             } else {
-                if (!owners) {
-                    auto const count = cells();
-                    if (count > std::numeric_limits<int>::max() || !astro_cuda::enabled(count))
-                        return;
-                }
                 batch = &astro_cuda::hydro::resident<D, isSrhd>(cudaBatch_, layout_,
                     exchange_.interfaces, width_, batchRate, hllc, dt, 0, nullptr,
                     exchange_.halos, kAder, owners);
@@ -1254,7 +1275,7 @@ void HydroImpl<I, D, Model>::attempt(
                 batch->beginMassFluxes(retainMass);
         }
     };
-    if (!speciesCount_ && !partition_ && (!kAder || !drift || Grid::kPredictorMeans)) {
+    if (!replayCpu && !speciesCount_ && !partition_ && (!kAder || !drift || Grid::kPredictorMeans)) {
         prepareBatch();
     }
     // Construct distributed storage in the first checked phase. An allocation
@@ -1327,6 +1348,58 @@ void HydroImpl<I, D, Model>::attempt(
                 }
             }
         };
+        if (local && batch && !partition_) {
+            if constexpr (supportsBatch) {
+                auto const addDrift = [&](size_t p, int s, Fields const &fields) {
+                    if constexpr (hasTracer) {
+                        double const weight = kAder ? 1. : RK::b(s);
+                        moments_[p].drift(fields, -weight * stepSize(region(p).level) *
+                            Moments::volume(grids_[p].cellWidth_));
+                    }
+                };
+                if constexpr (!kAder) {
+                    onOwners([&](size_t p) {
+                        if constexpr (isSrhd)
+                            if (tick) return;    // fully resident until synchronization
+                        int const level = region(p).level;
+                        if (level < start) return;
+                        auto &grid = grids_[p];
+                        if (level > coarsest) grid.nState_.swap(grid.np1State_);
+                        grid.prepareStage(0);
+                        if (drift) addDrift(p, 0, grid.np1State_);
+                        if constexpr (D == 3 && hasTracer) {
+                            if (varying) {
+                                double const w = profiles[level].factor[2];
+                                grid.motion_.omega = {batchRate.x * w, batchRate.y * w,
+                                    batchRate.z * w, RotationClock::supercomoving};
+                            }
+                        }
+                    });
+                }
+                // synchronizeTau needs just the energy mean at the waiting
+                // parent's midpoint. Keep its two coefficients in the usual
+                // predictor slots, including donors seen only across corners.
+                auto const saveEnergy = [&](int p, int i, double a, double b) {
+                    if constexpr (kAder) {
+                        using Basis = ader::Basis<D, order, Degree::total>;
+                        int const zero = Basis::average[0];
+                        int const two = Basis::time[Basis::time[zero].higher].higher;
+                        auto &energy = grids_[p].spaceTime_[D + 1];
+                        energy[zero][i] = a;
+                        energy[two][i] = b;
+                    } else if constexpr (hasTracer) {
+                        auto &stages = grids_[p].stageStates_;
+                        stages[0][D + 1][0][i] = a;
+                        stages[1][D + 1][0][i] = b;
+                    }
+                };
+                if (!batch->template subcycle<kAder>(grids_, target, finish, drift,
+                        active, addDrift, saveEnergy))
+                    throw ReplayLocalHydro{};
+                endpointLimited = true;
+                finishLimiter(batch);
+            }
+        } else
 #endif
         if constexpr (kAder) {
             auto const sample = [&](int level) -> RotationSample<order> {
@@ -1795,6 +1868,8 @@ double HydroImpl<I, D, Model>::advance(
             }
         });
     };
+    // This choice follows the attempt across HPX suspensions.
+    bool replayCpu = false;
     while (time + dt > time) {
         try {
             if (kick.apply) {
@@ -1809,9 +1884,18 @@ double HydroImpl<I, D, Model>::advance(
                     });
                 });
             }
-            attempt(drift, coarsest, finest, start, distributedGpu, kick.recordMass);
+            attempt(drift, coarsest, finest, start, distributedGpu, kick.recordMass, replayCpu);
             if (speciesCount_)
                 advectSpecies(kick.recordMass);
+#ifdef ASTROTIGER_CUDA
+        } catch (ReplayLocalHydro const &) {
+            // No intermediate RK increments or complete ADER predictors
+            // were published. Reconstruct from the last synchronization
+            // at the same dt before deciding whether a retry is required.
+            restore();
+            replayCpu = true;
+            continue;
+#endif
         } catch (typename Grid::InvalidMean const&) {
             restore();
             drift *= 0.5;

@@ -1,5 +1,5 @@
-// A synchronized batch may be resident for many steps. A subcycled batch
-// keeps the pending parents and flux registers until synchronization.
+// Both synchronized and subcycled batches can retain the topology and
+// mirror between steps. Subcycles also keep pending parents and registers.
 #pragma once
 
 #include <cstddef>
@@ -125,6 +125,25 @@ constexpr std::size_t limitedBytes(std::size_t count, bool collect) {
     return count * (sizeof(Modes<D, sr>) + (collect ? sizeof(LimiterLoss<D>) : 0)) + sizeof(int);
 }
 
+// The two windows can have different extents. A fine-only tick may
+// complete the pending corrector of a much larger parent level.
+struct Tick {
+    int ghosts, endpointGhosts;
+    int boundary, firstWaiting;
+    bool drift, first;
+
+    std::size_t means(int active, int dimensions, bool ader) const {
+        return drift ? std::size_t(active) * dimensions * (ader ? 1 : 2) : 0;
+    }
+
+    template <int D, bool sr>
+    std::size_t bytes(Window step, bool ader) const {
+        auto const tail = means(step.active, D, ader) +
+            (sr ? 0 : std::size_t(boundary - firstWaiting) * 2);
+        return limitedBytes<D, sr>(step.finishing, !sr) + tail * sizeof(double);
+    }
+};
+
 // The same topology, basis and storage serve all three SSPRK stages.
 template <int D, bool relativistic>
 struct Device {
@@ -146,6 +165,9 @@ struct Device {
     virtual bool limited(Modes<D, relativistic> *states, Limiter kind, bool patch, bool collect,
         int ghostCount, int stage, bool advance,
         amr::RkRotation const *rotation, int levels) = 0;
+    virtual bool subcycle(Modes<D, relativistic> *states, Tick tick,
+        SpaceTime<D> const *basis, amr::RkRotation const *rk,
+        amr::RotationProfile<3> const *ader, int levels) = 0;
     virtual void configureGhosts(Donors<D> const *sources, int n) = 0;
     virtual void configureMortars(MortarBasis<D> const &basis, Mortar const *faces, int n,
         MortarRow const *rows, int nr) = 0;
@@ -306,7 +328,7 @@ class Batch {
     // packed_ doubles as an exact mirror of input_ after a successful
     // predictor or combined RK stage. Compare bits, including signed zero.
     bool mirror_ = false, hadShocks_ = false, extended_ = false;
-    int ordinal_ = -1, nextStage_ = -1;
+    int ordinal_ = -1, nextStage_ = -1, coarsest_ = -1;
     std::size_t count_ = 0;
     double dt_ = 0, gamma_ = 0, pressureSwitch_ = 0;
     std::unique_ptr<std::uint64_t[]> edits_;
@@ -326,7 +348,12 @@ class Batch {
     void reserveLimited() {
         if (extended_)
             return;
-        auto const bytes = limitedBytes<D, relativistic>(count_, !relativistic);
+        auto bytes = limitedBytes<D, relativistic>(count_, !relativistic);
+        if (!relativistic && coarsest_ >= 0 && !partitioned_) {
+            // Up to two RK momentum means per direction. Each pair of
+            // waiting energy terms replaces a whole omitted endpoint cell.
+            bytes += count_ * 2 * D * sizeof(double);
+        }
         if (bytes <= (count_ + prefix_[0].imports) * sizeof(State)) {
             extended_ = true;
             return;
@@ -346,8 +373,7 @@ public:
         double uniformSpacing = 0, TransverseShocks<D> const* shocks = nullptr,
         std::span<typename amr::ExchangePlanD<D>::Halo const> halos = {}, bool subcycle = false,
         bool ader = false, amr::distributed::Partition<D> const *partition = nullptr)
-      : partitioned_(partition != nullptr)
-      , width_(width) {
+      : partitioned_(partition != nullptr), width_(width), coarsest_(subcycle ? start : -1) {
         if (partition && ((!subcycle && start != -1) || halos.size() != layout.size()))
             throw std::invalid_argument("A CUDA partition requires the entire local exchange plan");
         if (std::size(interfaces) > std::numeric_limits<int>::max())
@@ -417,8 +443,8 @@ public:
                 }
                 cell.scale = scale;
                 cell.h = h;
+                cell.rotationSlot = slot(level);
                 if constexpr (D == 3) {
-                    cell.rotationSlot = slot(level);
                     for (int d = 0; d < 3; ++d)
                         cell.center[d] = (x[d] + 0.5) * h - 0.5;
                 }
@@ -519,7 +545,7 @@ public:
                 for (int d = 0; d < D; ++d)
                     complete_ &= cell.low[d] >= 0 && cell.high[d] >= 0;
         }
-        if (subcycle && ader && !halos.empty()) {
+        if (subcycle && (ader || (!partition && !relativistic)) && !halos.empty()) {
             // The entropy stencil can also request a waiting coarse cell
             // across a fine edge or corner, without sharing a face.
             for (std::size_t p = 0; p < layout.size(); ++p) {
@@ -622,6 +648,7 @@ public:
                 rows.data(), int(rows.size()));
         }
         step_ = {int(count), int(count), prefix_[0].faces, -1, prefix_[0].rows};
+        if (subcycle) dt_ = stepSize(start);
         if (partition) {
             boundaryCount_ = prefix_[0].boundary;
             step_.owned = int(count_);
@@ -641,13 +668,15 @@ public:
         if (start < 0 || finish < 0 || start >= int(prefix_.size()) || finish >= int(prefix_.size()))
             throw std::out_of_range("Invalid CUDA AMR tick");
         auto const &active = prefix_[start];
+        // A successful local endpoint mirrors precisely the prefix that
+        // starts next. Other selections require a complete upload.
+        mirror_ = mirror_ && !partitioned_ && step_.active == active.cells;
         step_ = {active.cells, prefix_[finish].cells, active.faces, start, active.rows};
         if (partitioned_) {
             step_.owned = int(count_);
             step_.imports = active.imports;
         }
         boundaryCount_ = active.boundary;
-        mirror_ = false;
         device_->select(step_);
     }
 
@@ -772,9 +801,9 @@ public:
             device_->setRate(omega.x, omega.y, omega.z);
     }
 
-    bool compatible() const {
+    bool compatible(int coarsest = -1) const {
         auto const &o = getOptions().hydro;
-        return ordinal_ == deviceIndex() && gamma_ == o.gamma &&
+        return coarsest_ == coarsest && ordinal_ == deviceIndex() && gamma_ == o.gamma &&
             pressureSwitch_ == o.dualEnergy.pressureSwitch;
     }
 
@@ -864,6 +893,10 @@ public:
             }
         }
         auto const words = std::size_t(n) * header;
+        // A subcycle's inactive suffix may contain pending increments
+        // or polynomials. Never stage a correction packet over them.
+        if (words + literals > std::size_t(step_.active) * width)
+            sparse = false;
         auto const *packet = sparse && n ?
             reinterpret_cast<Change<D> const *>(edits_.get() + split - words) : nullptr;
         device_->sync(sparse ? nullptr : packed_.get(), packet, sparse ? n : 0,
@@ -877,6 +910,75 @@ public:
         device_->saveBase();
         mirror_ = true;
         nextStage_ = 0;
+    }
+
+    // On one owner the entire tick can run without publishing stage
+    // states. Return the finishing prefix, plus only the data required by
+    // the host's ordered drift reduction and entropy stencil.
+    template <bool ader>
+    bool subcycle(auto &grids, auto const &state, int finish, bool drift,
+        std::span<std::conditional_t<ader, amr::RotationProfile<3>, amr::RkRotation> const> rotation,
+        auto const &addDrift, auto const &saveEnergy) {
+        static_assert(!ader || !relativistic);
+        if (partitioned_ || step_.start < 0 || prefix_.at(finish).cells != step_.finishing)
+            throw std::logic_error("Invalid local CUDA hydro tick");
+        reserveLimited();
+        Tick const tick{prefix_[step_.start].ghosts, prefix_[finish].ghosts, boundaryCount_,
+            std::min(boundaryCount_, prefix_[finish].boundary), drift && !relativistic,
+            step_.start == coarsest_};
+        // SRHD has no intermediate entropy update or moment projection.
+        // Each finished prefix is already the next tick's exact input.
+        bool const publish = !relativistic || finish == coarsest_;
+        if (!relativistic || tick.first)
+            pack(grids, true);
+        SpaceTime<D> const *table = nullptr;
+        amr::RkRotation const *rk = nullptr;
+        amr::RotationProfile<3> const *profiles = nullptr;
+        if constexpr (ader) {
+            table = &spaceTime<D>();
+            profiles = rotation.data();
+        } else {
+            rk = rotation.data();
+        }
+        if (!device_->subcycle(publish ? packed_.get() : nullptr, tick, table, rk,
+                profiles, int(rotation.size())))
+            return false;
+        if constexpr (!relativistic) {
+            auto const *tail = reinterpret_cast<unsigned char const *>(packed_.get()) +
+                limitedBytes<D, false>(step_.finishing, true) - sizeof(int);
+            auto const read = [&](std::size_t index) {
+                double value;
+                std::memcpy(&value, tail + index * sizeof(double), sizeof(double));
+                return value;
+            };
+            // Reuse the old active mean rows before unpacking the new
+            // endpoints. The same host sum sees the same cells in order.
+            if (tick.drift) {
+                for (int s = 0; s < (ader ? 1 : 2); ++s) {
+                    for (std::size_t p = 0; p < grids.size(); ++p) {
+                        if (offset_[p] < 0 || offset_[p] >= step_.active) continue;
+                        auto &fields = state(grids[p]);
+                        auto const first = std::size_t(s) * step_.active + offset_[p];
+                        for (int d = 0; d < D; ++d)
+                            for (std::size_t i = 0; i < fields[d][0].size(); ++i)
+                                fields[d][0][i] = read((first + i) * D + d);
+                        addDrift(p, s + 1, fields);
+                    }
+                }
+            }
+            auto index = tick.means(step_.active, D, ader);
+            for (int j = tick.firstWaiting; j < tick.boundary; ++j) {
+                auto const [p, i] = boundary_[j];
+                saveEnergy(p, i, read(index), read(index + 1));
+                index += 2;
+            }
+        }
+        select(finish, finish);
+        if (publish) {
+            unpack(grids, state);
+            mirror_ = true;
+        }
+        return true;
     }
 
     // Try a closed three-stage step or one halo-assisted limiter pass.
