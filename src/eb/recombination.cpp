@@ -172,8 +172,9 @@ namespace detail {
             double const heliumDensity = heliumRatio * density;
             double const expansion = hubble(scaleFactor);
             double const phaseSpace = std::pow(kSahaCoefficient * temperature, 1.5);
-            double const alphaHydrogen = 4.309e-19 * std::pow(temperature / 1.0e4, -0.6166) /
-                (1.0 + 0.6703 * std::pow(temperature / 1.0e4, 0.5300));
+            double const t4 = temperature / 1.0e4;
+            double const alphaHydrogen = 4.309e-19 * std::pow(t4, -0.6166) /
+                std::fma(0.6703, std::pow(t4, 0.5300), 1.0);
             double const betaHydrogen = alphaHydrogen * phaseSpace *
                 std::exp(-kEnergyToKelvin * (kHydrogenIonization - kHydrogenAlpha) / temperature);
             double const hydrogenNet = alphaHydrogen * electrons * hydrogen * density -
@@ -184,11 +185,11 @@ namespace detail {
                     0.079 * std::exp(-square((-logScaleFactor - 6.73) / 0.33))) /
                 (8.0 * kPi * std::pow(kHydrogenAlpha, 3) * expansion);
             double const hydrogenOptical = hydrogenEscape * density * neutralHydrogen;
-            double const hydrogenC = hydrogen > 0.985 ?
-                1.0 :
-                (1.0 + hydrogenOptical * kHydrogenTwoPhoton) /
-                    ((1.0 + hydrogenOptical * kHydrogenTwoPhoton) / 1.125 +
-                        hydrogenOptical * betaHydrogen);
+            double hydrogenC = 1.0;
+            if (!(hydrogen > 0.985)) {
+                double const escape = std::fma(hydrogenOptical, kHydrogenTwoPhoton, 1.0);
+                hydrogenC = escape / std::fma(hydrogenOptical, betaHydrogen, escape / 1.125);
+            }
             RecombinationVector result{
                 hydrogenEquilibrium ? 0.0 : -hydrogenNet * hydrogenC / expansion, 0.0, 0.0};
 
@@ -378,7 +379,7 @@ namespace detail {
         auto const firstRate = model.derivative(time + kGamma * step, first, hydrogenEquilibrium);
         auto base = initial;
         for (int i = 0; i < 3; ++i) {
-            base[i] += step * kA21 * firstRate[i];
+            base[i] = std::fma(step * kA21, firstRate[i], base[i]);
         }
         RecombinationVector second;
         if (!implicitStage(model, options, time + (kA21 + kGamma) * step, kGamma * step, base,
@@ -388,7 +389,8 @@ namespace detail {
         auto const secondRate =
             model.derivative(time + (kA21 + kGamma) * step, second, hydrogenEquilibrium);
         for (int i = 0; i < 3; ++i) {
-            base[i] = initial[i] + step * (kA31 * firstRate[i] + kA32 * secondRate[i]);
+            double const rate = std::fma(kA32, secondRate[i], kA31 * firstRate[i]);
+            base[i] = std::fma(step, rate, initial[i]);
         }
         return implicitStage(
             model, options, time + step, kGamma * step, base, hydrogenEquilibrium, result);

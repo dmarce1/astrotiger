@@ -1,14 +1,29 @@
 // Transfer and convergence checks adapted from CosmicTiger's tests/boltzmann.cpp.
+#include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 
 #include <gtest/gtest.h>
 
+#include "../src/eb/solve.hpp"
 #include "boltzmann.hpp"
 
 namespace cosmology {
 namespace {
+
+    TEST(Boltzmann, EliminationRetainsSmallResidual) {
+        // (1 - u)(1 + u) rounds to one before a separate subtraction.
+        // The exact second solution u^2/(1 + u^2) rounds to u^2.
+        constexpr double u = 0x1p-27;
+        eb_detail::Matrix<2> a{{{1., 1. + u}, {1. - u, 2.}}};
+        std::array<double, 2> rhs{1. + u, 1.};
+        ASSERT_TRUE(eb_detail::solvePivoted(a, rhs, 0.));
+        EXPECT_EQ(rhs[1], u * u);
+
+        a = {{{1., 3.}, {1., 3.}}};
+        EXPECT_FALSE(eb_detail::solvePivoted(a, rhs, 0.));
+    }
 
     TEST(Boltzmann, AdiabaticInitialMode) {
         BoltzmannBackground const bg;

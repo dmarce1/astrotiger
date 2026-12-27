@@ -42,10 +42,11 @@ inline double matterDerivative(double hPrime, double thetaBaryonOverK,
 inline double topHatWindow(double argument) {
     double const squared = argument * argument;
     if (std::abs(argument) < 0.05) {
-        return 1.0 + squared *
-            (-1.0 / 10.0 + squared * (1.0 / 280.0 + squared * (-1.0 / 15120.0 + squared / 1330560.0)));
+        double const sixth = squared / 1330560.0 - 1.0 / 15120.0;
+        double const fourth = std::fma(squared, sixth, 1.0 / 280.0);
+        return std::fma(squared, std::fma(squared, fourth, -1.0 / 10.0), 1.0);
     }
-    return 3.0 * (std::sin(argument) - argument * std::cos(argument)) / (argument * squared);
+    return 3.0 * std::fma(-argument, std::cos(argument), std::sin(argument)) / (argument * squared);
 }
 
 // Integrate the z=0 spectrum, including modes outside the particle box.
