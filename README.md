@@ -2484,6 +2484,12 @@ timestep and Runge–Kutta work arrays.
 
 ## Time-dependent manufactured solution
 
+For [composable physics tests](tests/mms/README.md), build `mms_physics` with
+`-DASTROTIGER_BUILD_PHYSICS_MMS=ON` and the recursive hpxfft submodule.
+Run `--physics=single --check` first, then `--physics=coupled --check` or
+select a combination such as `--physics=hydro+gravity`. These tests use a
+second-order harness. The DG refinement study below has its own driver.
+
 The recorded refinement and diffusion results used Gauss–Legendre transport.
 The solver now uses Gauss–Lobatto points for transport, manufactured forcing
 and nodal gas–radiation exchange. Initial projection uses interior
