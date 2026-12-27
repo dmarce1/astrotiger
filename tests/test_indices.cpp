@@ -1,5 +1,6 @@
 // Check tensor strides, permutations and arithmetic.
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -352,6 +353,43 @@ TEST(Matrix, TriangularInversePreservesExtremeOffDiagonalEntries) {
         EXPECT_EQ(lower, matrixTranspose(inverse));
         SquareMatrix<double, 2> const sameScale{s, s, 0, s};
         EXPECT_EQ(matrixInverse(sameScale), (SquareMatrix<double, 2>{h, -h, 0, h}));
+    }
+}
+
+TEST(Matrix, InversePreservesWidelySeparatedColumnScales) {
+    auto const check = []<typename T>(T s) {
+        T const h = 1 / s;
+        SquareMatrix<T, 2> const a{s, h, s, -h};
+        SquareMatrix<T, 2> const expected{h / 2, h / 2, s / 2, -s / 2};
+        auto copy = a;
+        std::feclearexcept(FE_ALL_EXCEPT);
+        EXPECT_EQ(matrixInverseAndDeterminant(copy), -2);
+        EXPECT_EQ(copy, expected);
+        EXPECT_EQ(matrixInverse(a), expected);
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    };
+    check(0x1p100f);
+    check(0x1p-100f);
+    check(0x1p700);
+    check(0x1p-700);
+}
+
+TEST(Matrix, InverseRetainsUnitDeterminantAfterCancellation) {
+    // (n+1)(n-1) and n*n round to the same double.
+    constexpr double n = 0x1p32;
+    SquareMatrix<double, 2> const a{n + 1, n, n, n - 1};
+    SquareMatrix<double, 2> const expected{1 - n, n, n, -n - 1};
+    auto copy = a;
+    EXPECT_EQ(matrixDeterminant(a), -1.);
+    EXPECT_EQ(matrixInverseAndDeterminant(copy), -1.);
+    EXPECT_EQ(copy, expected);
+    EXPECT_EQ(matrixInverse(a), expected);
+    // Exchange rows so the other product needs exponent alignment.
+    SquareMatrix<double, 2> const swapped{n, n - 1, n + 1, n};
+    EXPECT_EQ(matrixDeterminant(swapped), 1.);
+    EXPECT_EQ(matrixInverse(swapped), (SquareMatrix<double, 2>{n, 1 - n, -n - 1, n}));
+    for (double const s : {0x1p-700, 0x1p700}) {
+        EXPECT_EQ(matrixInverse(a * s), expected / s);
     }
 }
 
