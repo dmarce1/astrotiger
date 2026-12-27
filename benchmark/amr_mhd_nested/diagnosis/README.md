@@ -4,7 +4,9 @@ The 2.8 fit is a **finite-resolution effect** in the reconstructed magnetic
 field. On the uniform mesh the one-period magnetic L2 error approaches
 $1.55 h^3$ over the measured range. The coefficient is still growing on
 the original grids. It changes very little at high resolution. The same
-solver, HLLD flux, CT energy projection and CFL rule were used throughout.
+solver, HLLD flux, CT energy projection and CFL rule were used for the
+main comparison. On the refined mesh the [48³ to 64³ runs](#full-3d-amr-comparison)
+give orders **2.9791 synchronized** and **2.9797 subcycled**.
 
 ## Uniform mesh
 
@@ -107,7 +109,8 @@ All refined runs used complete 3D meshes. One static refinement covers
 the central eighth of the volume at twice the base resolution. The
 period, initial data, CFL rule and quadrature match the uniform study.
 The table gives one-period vector magnetic L2 errors. Each rate uses
-the preceding width.
+the preceding width. The uniform columns above 24 use the translation
+symmetry described below. All AMR columns use full 3D calculations.
 
 | Base width | Uniform | Rate | AMR synchronized | Rate | AMR subcycled | Rate |
 |---:|---:|---:|---:|---:|---:|---:|
@@ -117,30 +120,58 @@ the preceding width.
 | 20 | 1.7012e-4 | 2.715 | 1.61086e-4 | 2.725 | 1.61432e-4 | 2.728 |
 | 24 | 1.02649e-4 | 2.771 | 9.70188e-5 | 2.781 | 9.71863e-5 | 2.783 |
 | 32 | 4.52116e-5 | 2.850 | 4.26098e-5 | 2.860 | 4.26642e-5 | 2.862 |
+| 48 | 1.37243e-5 | 2.940 | 1.29026e-5 | 2.946 | 1.29129e-5 | 2.948 |
+| 64 | 5.82923e-6 | 2.976 | 5.47610e-6 | 2.979 | 5.47946e-6 | 2.980 |
 
-Over these six widths the fitted orders are 2.786 uniform, 2.793
+Over the first six widths the fitted orders are 2.786 uniform, 2.793
 synchronized and 2.795 subcycled. Across 16→32 the degree ≥4 share
 of the increase in scaled squared error is 82.2% synchronized and
 82.6% subcycled, close to 81.1% on the uniform mesh. Subcycling raises
-the AMR norm by 0.43% at 8 and 0.13% at 32. Both clocks follow the
-same recovery. These AMR widths do not establish the limiting order
-on refined meshes.
+the AMR norm by 0.43% at 8, 0.13% at 32, 0.080% at 48 and 0.061% at 64.
+From 48 to 64 the scaled error $n^3 E_B$ grows by only 0.60% and 0.58%
+respectively. The measured rates are consistent with third order on
+this smooth wave and static hierarchy.
 
 At 32 the cells sharing a coarse–fine face cover 6.89% of the volume.
 They account for 6.37% and 6.53% of squared error respectively. The
-interface RMS errors fall at orders 2.890 and 2.890 on 24→32. At the
-finest width they are 4.097e-5 and 4.155e-5, slightly below the RMS
-in the remaining volume (4.273e-5 and 4.275e-5). There is no indication
-of a dominant interface error in this test.
+interface RMS errors fall at order 2.890 for both methods on 24→32.
+On 48→64 they fall at orders 2.9723 and 2.9709, reaching 5.220e-6
+and 5.291e-6 at 64. Both are slightly below the corresponding global
+norms on the unit cube.
 
 All 18 overlapping AMR snapshots reproduce the published magnetic
-norms and accepted cycle counts. Across 36 AMR snapshots the largest
+norms and accepted cycle counts. Across the original 36 AMR snapshots the largest
 absolute divergence coefficient was 2.50e-16 and the maximum normal
 field mismatch was 2.34e-15 or less. The maximum P2 change on
 reprojection was 1.05e-17 or less, and the minimum sampled pressure
-was 0.09352. Across the full set of 99 primary snapshots, including
+was 0.09352. Across the original 99 primary snapshots, including
 uniform controls, the maximum normal mismatch was 3.45e-15 or less.
 These checks are at synchronized outputs, including the initial state.
+
+### Full-period checks at 48³ and 64³
+
+The refined cube $[1/4,3/4]^3$ occupies 12.5% of the domain at both
+widths, giving 207,360 and 491,520 leaf cells. The [endpoint errors
+and orders](extended_rates.csv) use $p=\log(E_{48}/E_{64})/\log(64/48)$
+for the last interval. The table gives the final maximum absolute
+Legendre coefficient of the divergence in any leaf and the largest
+absolute jump of the normal field at face nodes, including coarse–fine
+subfaces.
+
+| Base | Subcycling | Coarse steps | Fine steps | Max divergence coefficient | Max normal jump |
+|---:|:---|---:|---:|---:|---:|
+| 48³ | Off | 957 | 957 | 1.87e-16 | 3.66e-15 |
+| 48³ | On | 479 | 958 | 1.87e-16 | 3.44e-15 |
+| 64³ | Off | 1275 | 1275 | 1.11e-16 | 4.55e-15 |
+| 64³ | On | 638 | 1276 | 1.11e-16 | 5.00e-15 |
+
+Across all [112 synchronized samples](extended_samples.csv) the largest
+divergence coefficient was 2.22e-16 and the largest normal jump was
+5.66e-15. These are roundoff-level residuals. The sample times include
+initialization, every 32 coarse steps, a quarter period and one period.
+The diagnostics do not cover intermediate fine steps. The smallest
+sampled pressure was 0.099939, and the largest P2 coefficient change
+on reprojection was 7.81e-18.
 
 ## Measurement and reproduction
 
@@ -178,8 +209,10 @@ the centered AMR layout.
 
 ### Commands
 
-On MrCharlie, full 3D runs used assigned CPU pairs 12/36, 14/38 and
-20/44. Some calculations were paused during other teams' timings.
+On MrCharlie, the original 3D runs used assigned CPU pairs 12/36,
+14/38 and 20/44. The larger runs used the same solver and diagnostic
+executable, with the two 64³ cases on CPU 14 and CPU 23. Some runs
+were paused for other teams' timings.
 The results are accuracy measurements and contain no timing claims.
 
 Start in a fresh directory. Set `REPO` to the repository, `STUDY` to
@@ -221,6 +254,32 @@ The second strip sweep supplies individual shape checks for the first
 ten widths. Only these per-shape outputs were added after the first
 uniform sweep. The script verifies that both sweeps have the same
 magnetic errors. The final plotting command uses gnuplot's pngcairo terminal.
+
+### Reproduce the larger AMR runs
+
+Run `python3 -B extended.py` in this directory to recompute the
+orders from the saved samples and verify the rates table. The script
+uses `fields.csv` for the 32³ reference and the uniform comparison.
+In the CSV files `sub=0` denotes synchronized steps and `sub=1`
+denotes two fine steps per coarse step.
+
+To regenerate the two CSV files from simulations, follow the commands
+above through `bash build_modes.sh ../../source ..`. In the resulting
+`prior/diagnosis` directory, use the following commands with `STUDY`
+set to the absolute path of `benchmark/amr_mhd_nested`.
+
+~~~bash
+set -eu
+cp "$STUDY"/diagnosis/fields.csv .
+mkdir full_amr_48_64
+for n in 48 64; do
+    for sub in 0 1; do
+        ./cube "$n" 1 "$sub" 1 32 0 1 0.25 >"full_amr_48_64/cube-$n-1-$sub-hlld-cfl.log"
+    done
+done
+python3 -B extended.py full_amr_48_64
+python3 -B extended.py
+~~~
 
 [Field diagnostics](fields.csv) · [Adjacent-width rates](rates.csv) ·
 [AMR comparison](comparison.csv) · [Flux controls](fluxes.csv) ·
