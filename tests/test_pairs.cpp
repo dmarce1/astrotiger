@@ -2,10 +2,13 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 
 #include <gtest/gtest.h>
 
+#include "../src/three_photon.hpp"
+#include "compton_gas.hpp"
 #include "constants.hpp"
 #include "multigroup.hpp"
 #include "util.hpp"
@@ -246,6 +249,238 @@ TYPED_TEST(PairExchange, TrueAbsorptionIsNotPairCreation) {
     solver.stageRate(u, this->gasAt(z), this->rho, this->mu, this->gamma, 0, this->ratio, true, &z);
     EXPECT_DOUBLE_EQ(z, 0);
     EXPECT_GT(u.back()[0], 0);
+}
+
+TYPED_TEST(PairExchange, UnequalBeamsInjectAResolvedLeptonSpectrum) {
+    TypeParam solver(this->bands, radiation::Redistribution::none, radiation::Compton::full,
+        {{1., 1.5, 2., 2.5, 4.}});
+    typename TestFixture::Spectrum u{};
+    for (std::size_t k = 0; k * k < u.front().size(); ++k) {
+        u[2][k * k] = .003 * this->bb;
+        u[3][k * k] = k % 2 ? -u[2][0] : u[2][0];
+    }
+    auto thermal = u;
+    double total = 0;
+    auto const gas = this->gasAt(0);
+    this->solver.stageRate(
+        thermal, gas, this->rho, this->mu, this->gamma, 0, this->ratio, true, &total);
+    std::array<double, 5> bins{};
+    solver.stageRate(u, gas, this->rho, this->mu, this->gamma, 0, this->ratio, true, bins);
+    ASSERT_GT(total, 0);
+    EXPECT_NEAR(bins[1] + bins[2] + bins[3], total, 2e-12 * total);
+    EXPECT_NEAR(bins[0] + bins[4], 0, 2e-12 * total);
+    // For these head-on beams gamma = 2 +/- 0.4 v mu. Integrate the
+    // invariant matrix element directly in mu to predict the linear split.
+    double const s = 1.6 * 2.4, v = std::sqrt(1 - 1 / s);
+    double norm = 0, wing = 0;
+    for (int i = 0; i < 1024; ++i) {
+        double const mu = (i + .5) / 1024;
+        double const a = s * (1 - v * mu), b = s * (1 + v * mu);
+        double const r = 1 / a + 1 / b;
+        double const weight = a / b + b / a + r * (2 - r);
+        norm += weight;
+        wing += weight * .4 * v * mu;
+    }
+    EXPECT_NEAR(bins[1] / total, wing / norm, 2e-5);
+    EXPECT_NEAR(bins[3], bins[1], 2e-12 * total);
+}
+
+TYPED_TEST(PairExchange, MonoenergeticPositronsAnnihilateOnColdElectrons) {
+    auto bands = this->bands;
+    constexpr std::array eps{.25, 1., 2., 3.};
+    for (int g = 0; g < 3; ++g) {
+        bands[g].upper = (g + .5) * this->rest;
+    }
+    TypeParam solver(bands, radiation::Redistribution::none, radiation::Compton::full, {{1., 2.}});
+    constexpr double cold = 1.e-6, seed = 1.e-9;
+    double const unit = this->rho * this->b * sqr(this->c.c);
+    typename TestFixture::Gas const gas{0., 0., 0., 2 * unit * (3 * cold + 2 * seed)};
+    typename TestFixture::Spectrum u{};
+    std::array bins{0., seed};
+    solver.stageRate(u, gas, this->rho, this->mu, this->gamma, 0, this->ratio, true, bins);
+    // Dirac cross section times incident speed at gamma=2, in sigma_T c.
+    double const p = std::sqrt(3.);
+    double const rate = p / 16 * (13. / 3 * std::acosh(2.) - 5 / p);
+    EXPECT_NEAR(-bins[1] / (seed * this->c.c), rate, 5e-6 * rate);
+    double energy = 0, photons = 0;
+    for (std::size_t g = 0; g < u.size(); ++g) {
+        energy += u[g][0];
+        photons += u[g][0] / eps[g];
+    }
+    ASSERT_GT(photons, 0);
+    EXPECT_NEAR(this->ratio * photons / unit, -2 * bins[1], 1e-12 * seed * this->c.c);
+    EXPECT_NEAR(energy / photons, 1.5, 4e-6);
+    EXPECT_GT(u.back()[0], 0);
+}
+
+TYPED_TEST(PairExchange, DifferentLeptonBinsAnnihilateWithEachOther) {
+    TypeParam solver(this->bands, radiation::Redistribution::none, radiation::Compton::full,
+        {{1., 2.}});
+    double const unit = this->rho * this->b * sqr(this->c.c);
+    auto const rates = [&](double slow, double fast) {
+        // Fix the background temperature as we change the excess densities.
+        typename TestFixture::Gas const gas{
+            0., 0., 0., 2 * unit * (3 * this->theta + slow + 2 * fast)};
+        typename TestFixture::Spectrum u{};
+        std::array bins{slow, fast};
+        solver.stageRate(u, gas, this->rho, this->mu, this->gamma, 0, this->ratio, false, bins);
+        double count = 0;
+        for (std::size_t g = 0; g < u.size(); ++g) {
+            count += u[g][0] / this->epsilon[g];
+            auto const expected = this->isotropic(u[g][0]);
+            for (std::size_t f = 1; f < u[g].size(); ++f) {
+                EXPECT_NEAR(u[g][f], expected[f], 2e-13 * u[g][0]);
+            }
+        }
+        EXPECT_NEAR(this->ratio * count / unit, -2 * (bins[0] + bins[1]), 1e-13 * this->c.c);
+        return bins;
+    };
+    // Subtraction isolates the Dirac rate for collisions between unlike
+    // bins. Both charge assignments give the same cross term.
+    constexpr double slow = .3, fast = .2;
+    auto const both = rates(slow, fast);
+    double const p = std::sqrt(3.);
+    double const cross = slow * fast * p / 16 * (13. / 3 * std::acosh(2.) - 5 / p);
+    EXPECT_NEAR((rates(slow, 0)[0] - both[0]) / this->c.c, cross, 2e-12 * cross);
+    EXPECT_NEAR((rates(0, fast)[1] - both[1]) / this->c.c, cross, 2e-12 * cross);
+}
+
+TYPED_TEST(PairExchange, KineticPressureAndCombinedImplicitExchange) {
+    TypeParam solver(this->bands, radiation::Redistribution::none, radiation::Compton::full,
+        {{1., 2., 5.}, .01});
+    constexpr double beta = .35, seed = .06;
+    std::array const initialBins{0., seed, 0.};
+    // Construct the total stress tensor independently. Each gamma=2 lepton
+    // contributes p²/(3 gamma) = 1/2 to the isotropic pressure.
+    double const w = 1 / std::sqrt(1 - beta * beta);
+    double const heat = 2 * this->b * this->theta, pressure = this->b * seed;
+    double const h = w * (1 + 4 * this->b * seed + pressure + 4 * heat);
+    double const unit = this->rho * sqr(this->c.c);
+    typename TestFixture::Gas const before{h * beta * unit / this->c.c, 0., 0.,
+        (h - (pressure + heat) / w - 1) * unit};
+    auto const material = radiation::pairMaterial(
+        initialBins, solver.pairGammas(), this->b, this->gamma);
+    auto const state = radiation::comptonGas(before, this->rho, this->c.c, material.mass);
+    auto const fluid = state.primitive(this->gamma);
+    EXPECT_NEAR(material.pressure, pressure, 1e-14);
+    EXPECT_NEAR(fluid.pressure, (pressure + heat) / w, 1e-14);
+    double const temperature = radiation::comptonTemperature(
+        fluid, this->c, this->mu, state[3], material.thermal, material.pressure);
+    EXPECT_NEAR(temperature / this->rest, this->theta, 1e-10);
+
+    double const dt = .01 / this->c.c;
+    std::array const initial{this->isotropic(.001 * this->bb), this->isotropic(.002 * this->bb),
+        this->isotropic(.003 * this->bb), this->isotropic(.004 * this->bb)};
+    auto gas = before;
+    auto u = initial, stage = initial;
+    auto bins = initialBins, rates = initialBins;
+    solver.solve(u, gas, this->rho, this->mu, this->gamma, dt, this->ratio, true, bins);
+    solver.stageRate(stage, before, this->rho, this->mu, this->gamma, dt, this->ratio, true, rates);
+    typename TestFixture::Gas transfer{};
+    double surplus = 0;
+    for (std::size_t i = 0; i < bins.size(); ++i) {
+        EXPECT_GE(bins[i], 0);
+        EXPECT_NEAR(bins[i] - initialBins[i], dt * rates[i], 2e-12);
+        surplus += 2 * this->b * unit * (bins[i] - initialBins[i]);
+    }
+    for (std::size_t g = 0; g < u.size(); ++g) {
+        surplus += this->ratio * (u[g][0] - initial[g][0]) / this->epsilon[g];
+        for (std::size_t f = 0; f < u[g].size(); ++f) {
+            double const change = u[g][f] - initial[g][f];
+            EXPECT_NEAR(change, dt * stage[g][f], 2e-13 * this->bb);
+            if (f < 4) {
+                transfer[(f + 3) % 4] += this->ratio * change / (f == 0 ? 1 : this->c.c);
+            }
+        }
+    }
+    EXPECT_GT(surplus, 0);    // One extra photon for each three-photon event.
+    for (int d = 0; d < 4; ++d) {
+        EXPECT_NEAR(gas[d] - before[d], -transfer[d], 2e-13 * this->bb);
+    }
+}
+
+TYPED_TEST(PairExchange, InvalidKineticGridOrStateLeavesInputsIntact) {
+    auto const mode = radiation::Compton::full;
+    auto const redistribution = radiation::Redistribution::none;
+    for (auto const& model : {radiation::PairModel{{1.}}, radiation::PairModel{{2., 3.}},
+             radiation::PairModel{{1., 1.}}, radiation::PairModel{{1., 3., 2.}}}) {
+        EXPECT_THROW(TypeParam(this->bands, redistribution, mode, model), std::invalid_argument);
+    }
+    TypeParam solver(this->bands, redistribution, mode, {{1., 2.}});
+    auto const reject = [&](auto bins) {
+        typename TestFixture::Spectrum u{};
+        u.back() = this->isotropic(.002 * this->bb);
+        auto gas = this->gasAt(0);
+        auto const initial = u;
+        auto const seed = bins;
+        EXPECT_THROW(solver.solve(
+                         u, gas, this->rho, this->mu, this->gamma, .01, this->ratio, true, bins),
+            std::logic_error);
+        EXPECT_EQ(bins, seed);
+        EXPECT_EQ(gas, this->gasAt(0));
+        EXPECT_EQ(u, initial);
+    };
+    reject(std::array{.01});
+    reject(std::array{.01, -.01});
+    reject(std::array{0., 1.});    // Pair kinetic pressure exceeds total pressure.
+}
+
+constexpr double alpha = 7.2973525643e-3, pi = std::numbers::pi;
+constexpr double coldThreeRate = alpha * (pi * pi - 9) / (2 * pi);
+
+double threeRate(double s, double cutoff) {
+    double count = 0, energy = 0;
+    radiation::angular::pairs::threePhoton(s, cutoff, [&](double x, double weight) {
+        EXPECT_GE(x, cutoff);
+        EXPECT_LE(x, 1);
+        EXPECT_GT(weight, 0);
+        count += weight;
+        energy += weight * x;
+    });
+    EXPECT_GT(count, 0);
+    EXPECT_NEAR(energy, 2 * count / 3, 2e-13 * count);
+    return count / 3;
+}
+
+TEST(ThreePhoton, OrePowellThresholdAndPositivePhaseSpace) {
+    // The unresolved fraction at threshold starts at 5 cutoff²/(2 (pi² - 9)).
+    EXPECT_NEAR(threeRate(1, 1e-5), coldThreeRate, 1e-7 * coldThreeRate);
+    EXPECT_NEAR(threeRate(1 + 1e-9, 1e-5), coldThreeRate, 1e-7 * coldThreeRate);
+    EXPECT_GT(threeRate(25, .01), 0);
+}
+
+TEST(ThreePhoton, SoftSlopeDependsOnCollisionSpeed) {
+    // Lee (2020), Eqs. 1–2. Differencing two small cutoffs isolates the
+    // infrared logarithm. Include gamma_cm² times the Møller speed 2 beta.
+    for (double const beta : {.4, .8}) {
+        double const v2 = beta * beta, s = 1 / (1 - v2);
+        double const y = std::atanh(beta) / beta;
+        double const born = .375 * ((3 - v2 * v2) * y - (2 - v2));
+        double const delta = born * 2 * alpha / pi * ((1 + v2) * y - 1) * std::log(10.);
+        EXPECT_NEAR(threeRate(s, 1e-4) - threeRate(s, 1e-3), delta, .01 * delta);
+    }
+}
+
+TYPED_TEST(PairExchange, ThermalThreePhotonContinuumAndMultiplicity) {
+    TypeParam both(this->bands, radiation::Redistribution::none, radiation::Compton::full,
+        radiation::PairModel{{}, .01});
+    constexpr double seed = .015, cold = 1e-6;
+    double const unit = this->rho * this->b * sqr(this->c.c);
+    typename TestFixture::Gas const gas{0., 0., 0., 2 * unit * (seed + 3 * cold * (1 + seed))};
+    typename TestFixture::Spectrum line{}, total{};
+    double z2 = seed, z = seed;
+    this->solver.stageRate(line, gas, this->rho, this->mu, this->gamma, 0, this->ratio, true, &z2);
+    both.stageRate(total, gas, this->rho, this->mu, this->gamma, 0, this->ratio, true, &z);
+    double const events = z2 - z;
+    double const expected = coldThreeRate * this->c.c * seed * (1 + seed);
+    ASSERT_NEAR(events, expected, .001 * expected);    // Finite cutoff and temperature
+    double photons = 0;
+    for (std::size_t g = 0; g < total.size(); ++g) {
+        photons += (total[g][0] - line[g][0]) / this->epsilon[g];
+    }
+    EXPECT_NEAR(this->ratio * photons / unit, 3 * events, 1e-9 * events);
+    EXPECT_GT(total[0][0] - line[0][0], .1 * photons);
+    EXPECT_GT(total[1][0] - line[1][0], .1 * photons);
 }
 
 }    // namespace

@@ -118,8 +118,11 @@ struct NohLimiter {
                 // change r,e by at most w, and |m| by less than 3w. With
                 // |m| <= sqrt(2re), w <= min(r,e), the determinant
                 // re - |m|^2/2 decreases by less than 6w(r+e).
-                V const bound = u.getDensity() * thermal / (6.0 *
-                    (u.getDensity() * mean.getEnergy() + u.getEnergy() * mean.getDensity()));
+                // Normalize first: products of two dimensional densities
+                // can overflow or underflow even for constant controls.
+                V const r = u.getDensity() / mean.getDensity();
+                V const e = u.getEnergy() / mean.getEnergy();
+                V const bound = (thermal / mean.getEnergy()) * r / (6.0 * (r + e));
                 *momentRoom = min(*momentRoom, bound);
             }
             where(center <= 0, *momentRoom) = V(0.0);

@@ -1,0 +1,247 @@
+{
+  "movies": [
+    {
+      "id": "noh_corner",
+      "title": "Noh shock at two reflecting walls",
+      "field": "Hydrodynamics",
+      "detail": "144 × 144 · Gas density",
+      "description": "Cold gas streams in from the top and right toward the lower left corner. Two reflecting walls stop it there. The gas heats up and pushes a shock back against the inflow. In the cold limit its radius grows as t/3 and the gas behind it reaches 16 times its original density.",
+      "cue": "The mint lines mark the two walls. Watch the quarter-circle grow. On the right, blue dots show computed cell densities and gold shows the cold-gas prediction. The dip closest to the corner is numerical wall heating."
+    },
+    {
+      "id": "noh_3d_64",
+      "title": "Spherical Noh · finer grid",
+      "field": "Hydrodynamics",
+      "detail": "64³ · Density and radial profile",
+      "description": "In the spherical Noh test, cold gas rushes toward one point from every direction. As the gas piles up and stops, its kinetic energy becomes heat. Pressure in this growing core drives a shock outward into gas that is still rushing inward.",
+      "cue": "The right panel plots density in the slice against distance from the center. The blue points near the center fall below the gold prediction of 64. Check the shock position separately from that density deficit.",
+      "original": "noh_3d"
+    },
+    {
+      "id": "mhd_blast_3d_80",
+      "title": "Magnetized blast · finer grid",
+      "field": "Magnetohydrodynamics",
+      "detail": "80³ · Gas pressure",
+      "description": "A small ball of gas starts at 100 times the pressure of its surroundings and drives a shock outward. A magnetic field runs diagonally through the cube. Pushing across the field squeezes the field lines together, so the blast meets more resistance in some directions than others.",
+      "cue": "Each slice uses the same logarithmic scale. Follow the pressure front along the diagonal field and across it. The first frame shows where the explosion starts.",
+      "original": "mhd_blast_3d"
+    },
+    {
+      "id": "mhd_rotor_3d_80",
+      "title": "Magnetic rotor · finer grid",
+      "field": "Magnetohydrodynamics",
+      "detail": "80³ · Gas pressure",
+      "description": "A magnetic rotor is a spinning ball of dense gas threaded by a magnetic field that also passes through the surrounding gas. The spinning gas twists the field. Magnetic tension brakes the rotor and transfers some of its spin to its surroundings.",
+      "cue": "Watch the pressure waves travel away from the spinning core. Compare the XY and XZ cuts along the original field with the YZ cut across it.",
+      "original": "mhd_rotor_3d"
+    },
+    {
+      "id": "kelvin_helmholtz_3d_250",
+      "title": "Kelvin–Helmholtz · density and velocity",
+      "field": "Hydrodynamics",
+      "detail": "250 × 250 × 40 · Same slice and time",
+      "description": "The Kelvin–Helmholtz instability turns a ripple between sliding layers of gas into a rolling wave. Here a dense middle layer flows one way while lighter gas above and below flows the other. The difference in speed feeds the growing ripples along both boundaries.",
+      "cue": "Match the dense folds on the left to the red and blue patches on the right. Their colors show motion in opposite directions across the shear layer.",
+      "original": "kelvin_helmholtz_pair_3d",
+      "also": "kelvin_helmholtz_3d"
+    },
+    {
+      "id": "rayleigh_taylor_3d_250",
+      "title": "Rayleigh–Taylor · five ripples",
+      "field": "Hydrodynamics",
+      "detail": "250 × 250 × 40 · Gas density",
+      "description": "The Rayleigh–Taylor instability is the overturning of a heavy layer supported by a lighter one. Here the upper gas is twice as dense as the gas below. A small upward nudge lets light gas rise while heavier gas sinks around it. Gravity amplifies the disturbance.",
+      "cue": "Five short waves start along the interface. Watch for narrow fingers of dense gas sinking between the rising plumes of lighter gas.",
+      "original": "rayleigh_taylor_3d"
+    },
+    {
+      "id": "crossing_beams_3d_m1_m4",
+      "title": "Crossing beams · fine grid · M1–M4",
+      "field": "Radiation",
+      "detail": "64 × 256 × 64 · Radiation energy density",
+      "description": "Two light beams should pass through each other and continue on their original paths. M1 through M4 keep progressively more information about the directions light travels. Here M1 loses track of the two directions at the crossing and merges the beams.",
+      "cue": "Follow the beams from left to right. M2, M3 and M4 can represent these two directions, so look first for the gap missing from M1.",
+      "original": "crossing_beams_fine_3d"
+    },
+    {
+      "id": "double_shadow_3d_m1_m4",
+      "title": "Double shadow · M1–M4",
+      "field": "Radiation",
+      "detail": "60 × 36 × 36 · Radiation energy density",
+      "description": "Two beams shine on an absorbing cloud from slightly different angles. Each casts its own shadow. Behind the cloud, some regions receive light from only one beam and others receive none. This tests whether a radiation model can keep the two paths distinct.",
+      "cue": "Compare the shadow edges behind the cloud in each row. The angular order increases from M1 to M4.",
+      "original": "double_shadow_3d"
+    },
+    {
+      "id": "emitting_sphere_3d_m1_m4",
+      "title": "Emitting sphere · M1–M4",
+      "field": "Radiation",
+      "detail": "48³ · Radiation energy density",
+      "description": "A sphere of material emits and absorbs light. A photon made deep inside is likely to be absorbed before it reaches the surface. Light that escapes travels freely through the surrounding vacuum, filling a larger region as time passes.",
+      "cue": "Follow the bright edge of the emitting ball and compare how sharply each model separates it from the escaping light.",
+      "original": "emitting_sphere_3d"
+    },
+    {
+      "id": "point_source_3d_m1_m4",
+      "title": "Scattering point source · M1–M4",
+      "field": "Radiation",
+      "detail": "48³ · Radiation energy density",
+      "description": "One brief flash starts at the center of a medium that scatters light. Photons that travel straight ahead form an expanding shell. Those that change direction travel just as fast but end up closer to the center.",
+      "cue": "Look for light scattered into the interior behind the outgoing shell. All four panels use the same fifth-root scale to reveal the faint signal.",
+      "original": "point_source_3d"
+    },
+    {
+      "id": "orszag_tang_3d", "title": "Orszag–Tang vortex", "field": "Magnetohydrodynamics",
+      "detail": "40³ · Gas pressure",
+      "description": "The Orszag–Tang vortex is a test of how a magnetic field and swirling gas interact. The gas starts at uniform pressure, with neighboring swirls turning in opposite directions. As the flow bends the field, magnetic forces push back on the gas. Compressions steepen into shocks that collide.",
+      "cue": "The three panels slice through the same cube at right angles. Watch the bright bands of high gas pressure form where the gas is squeezed."
+    },
+    {
+      "id": "crossing_beams_fine_3d", "title": "Crossing beams · fine grid", "field": "Radiation",
+      "detail": "64 × 256 × 64 · M1, M2 and M3",
+      "description": "Two light beams should pass through each other and continue on their original paths. M1, M2 and M3 keep progressively more information about the directions light travels. Here M1 loses track of the two directions at the crossing and merges the beams.",
+      "cue": "Follow the light from left to right. After the first crossing, look for a dark gap between the outgoing beams in M2 and M3."
+    },
+    {
+      "id": "kelvin_helmholtz_pair_3d", "title": "Kelvin–Helmholtz · two fields", "field": "Hydrodynamics",
+      "detail": "40³ · Density and transverse velocity",
+      "description": "The Kelvin–Helmholtz instability turns a ripple between sliding layers of gas into a rolling wave. Here a dense middle layer flows one way while lighter gas above and below flows the other. The difference in speed feeds the growing ripples along both boundaries.",
+      "cue": "Match the bends in the dense layer above to the red and blue patches of gas moving across the layer below."
+    },
+    {
+      "id": "mhd_blast_3d", "title": "Magnetized blast", "field": "Magnetohydrodynamics",
+      "detail": "40³ · Gas pressure",
+      "description": "A small ball of gas starts at 100 times the pressure of its surroundings and drives a shock outward. A magnetic field runs diagonally through the cube. Pushing across the field squeezes the field lines together, so the blast meets more resistance in some directions than others.",
+      "cue": "Follow the bright pressure front in each slice. Where does it depart from a circle?"
+    },
+    {
+      "id": "rayleigh_taylor_3d", "title": "Rayleigh–Taylor instability", "field": "Hydrodynamics",
+      "detail": "32³ · Density",
+      "description": "The Rayleigh–Taylor instability is the overturning of a heavy layer supported by a lighter one. Here the upper gas is twice as dense as the gas below. A small upward nudge lets light gas rise while heavier gas sinks around it. Gravity amplifies the disturbance.",
+      "cue": "Yellow marks dense gas and purple marks light gas. The left panel shows the rising plume from the side and the middle panel cuts across it."
+    },
+    {
+      "id": "double_shadow_3d", "title": "Double shadow", "field": "Radiation",
+      "detail": "60 × 36 × 36 · M1, M2 and M3",
+      "description": "Two beams shine on an absorbing cloud from slightly different angles. Each casts its own shadow. Behind the cloud, some regions receive light from only one beam and others receive none. This tests whether a radiation model can keep the two paths distinct.",
+      "cue": "The cloud is the dark oval. Compare the edges of the shadows to its right across the three radiation models."
+    },
+    {
+      "id": "mhd_rotor_3d", "title": "Magnetic rotor", "field": "Magnetohydrodynamics",
+      "detail": "40³ · Gas pressure",
+      "description": "A magnetic rotor is a spinning ball of dense gas threaded by a magnetic field that also passes through the surrounding gas. The spinning gas twists the field. Magnetic tension brakes the rotor and transfers some of its spin to its surroundings.",
+      "cue": "The field initially runs left to right in the first two slices. Follow the bright pressure disturbances away from the dark center."
+    },
+    {
+      "id": "noh_3d", "title": "Spherical Noh implosion", "field": "Hydrodynamics",
+      "detail": "32³ · Density",
+      "description": "In the spherical Noh test, cold gas rushes toward one point from every direction. As the gas piles up and stops, its kinetic energy becomes heat. Pressure in this growing core drives a shock outward into gas that is still rushing inward.",
+      "cue": "The expanding yellow region is dense gas behind the shock. Compare its outline across the three slices to see how well the simulation preserves a sphere."
+    },
+    {
+      "id": "emitting_sphere_3d", "title": "Emitting sphere", "field": "Radiation",
+      "detail": "24³ · M1, M2 and M3",
+      "description": "A sphere of material emits and absorbs light. A photon made deep inside is likely to be absorbed before it reaches the surface. Light that escapes travels freely through the surrounding vacuum, filling a larger region as time passes.",
+      "cue": "The source stays the same size. The expanding glow shows radiation energy spreading into space."
+    },
+    {
+      "id": "point_source_3d", "title": "Scattering point source", "field": "Radiation",
+      "detail": "24³ · M1, M2 and M3",
+      "description": "One brief flash starts at the center of a medium that scatters light. Photons that travel straight ahead form an expanding shell. Those that change direction travel just as fast but end up closer to the center.",
+      "cue": "A perfectly thin shell would look like a ring in this slice. Compare the width of the expanding glow and the light left near the center."
+    },
+    {
+      "id": "noh_wall_3d", "title": "Planar Noh wall shock", "field": "Hydrodynamics",
+      "detail": "48³ · Density, pressure and velocity",
+      "description": "In the planar Noh test, a uniform stream of gas hits a rigid wall. The wall stops the gas, and a flat shock travels back into the oncoming stream. We can calculate its exact speed and the density, pressure and velocity on either side.",
+      "cue": "The wall is at the left edge of each plot. Compare the teal simulation points with the dashed orange prediction at the wall and at the moving jump."
+    },
+    {
+      "id": "kelvin_helmholtz_3d", "title": "Kelvin–Helmholtz · velocity", "field": "Hydrodynamics",
+      "detail": "40³ · Transverse velocity",
+      "description": "When neighboring streams slide past each other, a small sideways motion can grow into a vortex. This is the Kelvin–Helmholtz instability. This cut isolates the motion across the layers so you can see where the gas starts to turn.",
+      "cue": "Red and blue mark motion in opposite directions along the y axis. White means little motion in that direction, even if the gas is moving rapidly along the layer."
+    },
+    {
+      "id": "crossing_beams_3d", "title": "Crossing beams · original grid", "field": "Radiation",
+      "detail": "32 × 128 × 32 · M1, M2 and M3",
+      "description": "These two beams of light should cross without deflecting each other. This run uses cells twice as wide as the fine run. Averaging the light over larger cells can blur the edges of a beam, even when the model keeps its direction right.",
+      "cue": "Compare the width of the beams with the fine-grid movie. Does the bright streak between them in M1 disappear when the cells get smaller?"
+    },
+    {
+      "id": "crossing_beams_p2", "title": "Crossing beams · P2 comparison", "field": "Radiation",
+      "detail": "64 × 256 × 64 · Finite volume and P2 DG",
+      "description": "Two beams cross in empty space. Can a sharper calculation keep them separate? The method on the left represents each cell by its average. The P2 method on the right uses a quadratic profile inside each cell. Each row uses a different model for the directions of the light.",
+      "cue": "Compare left to right along each row. The dark gap sharpens in M2 and M3, but M1 still merges the beams."
+    },
+    {
+      "id": "emitting_sphere_p2", "title": "Emitting sphere · P2 comparison", "field": "Radiation",
+      "detail": "24³ · Finite volume and P2 DG",
+      "description": "Light escapes from a glowing sphere into a vacuum. The sharp change at its surface is hard to capture on a grid of cubes. Both rows use the same grid. The lower method tracks variation inside each cell and also advances the radiation differently in time.",
+      "cue": "Read down each column to compare methods. Read across a row to compare how M1, M2 and M3 spread light beyond the surface."
+    },
+    {
+      "id": "mms_density", "title": "A full period in the cube", "field": "Exact solution",
+      "detail": "Manufactured Euler solution · Density",
+      "description": "A manufactured solution is a test with a known answer. We choose how the gas should move and change density, then calculate the source terms that make the equations produce that motion. This movie shows the exact density pattern used to measure the solver’s error.",
+      "cue": "Watch one patch of red, dense gas through a full cycle. At t = 1 the entire pattern returns to its starting state."
+    },
+    {
+      "id": "mms_filters", "title": "Two cosine filters", "field": "Exact solution",
+      "detail": "Manufactured Euler solution · Density",
+      "description": "Both panels build a known density pattern by adding waves together. A cosine filter controls how much each wavelength contributes. The wider filter on the right lets shorter waves through, giving the solver finer detail to reproduce on the same grid.",
+      "cue": "Compare the size of the red and blue regions on the two sides. The colors show density in the same central slice."
+    }
+  ],
+  "ideas": [
+    {
+      "id": "fold", "title": "The first fold", "field": "Dark matter",
+      "detail": "Particle snapshots supported", "case": "dark_matter · wave",
+      "cue": "Color the particles by where they started. On the left, a sheet of dark matter collapses into a thin plane. On the right, plot the same particles in position and momentum. Slow down as the line folds and several streams occupy the same place.",
+      "plan": "Run the cold wave past first crossing. Myers et al. use phase space to study pancake collapse. Our wave starts at rest, so measure the crossing time from the run.",
+      "reference": "Myers et al. · §3", "url": "https://arxiv.org/pdf/1503.05969#page=5"
+    },
+    {
+      "id": "shell", "title": "When light moves matter", "field": "Radiation hydrodynamics",
+      "detail": "Needs gas snapshots", "case": "dusty_shell_3d_m1",
+      "cue": "Start with a dark shell around a newborn cluster. Show the light reaching its inner wall, then fade from radiation energy to gas density without moving the camera. Keep one thin circle at the starting radius so the acceleration is unmistakable.",
+      "plan": "Skinner and Ostriker follow the radius of a shell driven by radiation pressure. Save matching gas and radiation slices and check the motion against the radius history.",
+      "reference": "Skinner & Ostriker · dusty shell", "url": "https://arxiv.org/pdf/1306.0010#page=25"
+    },
+    {
+      "id": "pairs", "title": "When light becomes matter", "field": "Relativistic radiation",
+      "detail": "Needs a time series", "case": "radiation_m4 · radiation.pairs=true",
+      "cue": "Run two hot slabs side by side. One starts without positrons, the other with a surplus. Show the photon spectrum as six bands across each slab. Beneath them, trace the positron abundance rising in one run and falling in the other.",
+      "plan": "Poutanen and Svensson solved radiation transport and pair balance together in a hot corona. Use the simpler AstroTiger slab and sample the two initial abundances in the multigroup benchmark. Check the combined photon and pair count.",
+      "reference": "Poutanen & Svensson · Appendix A.5", "url": "https://arxiv.org/abs/astro-ph/9605073"
+    },
+    {
+      "id": "mach", "title": "Mach 10 at the wall", "field": "Hydrodynamics",
+      "detail": "Field snapshots supported", "case": "double_mach",
+      "cue": "Open wide on a slanted shock hitting a wall. Lock the camera to the point where the shocks meet, then pull back to reveal the narrow jet racing along the floor.",
+      "plan": "Hu et al. used density contours to resolve the reflected shock. Render the density gradient at two resolutions to check which small curls persist.",
+      "reference": "Hu et al. · Fig. 6", "url": "https://arxiv.org/pdf/1210.3544#page=25"
+    },
+    {
+      "id": "sheet", "title": "A reversal of fields", "field": "Magnetohydrodynamics",
+      "detail": "Field snapshots supported", "case": "current_sheet_3d",
+      "cue": "Give opposite magnetic polarities different colors. Start edge-on to the two current sheets, then tilt the view as the ripples grow. Fade to magnetic pressure at the tightest bends.",
+      "plan": "Guillet et al. follow the magnetic energy as the sheets deform. Compare two grids and label any reconnection as numerical in this ideal MHD run.",
+      "reference": "Guillet et al. · §5.4.2", "url": "https://arxiv.org/pdf/1806.02343#page=27"
+    },
+    {
+      "id": "bounce", "title": "Gravity’s rebound", "field": "Self-gravity",
+      "detail": "Needs intermediate volumes", "case": "evrard",
+      "cue": "Hold a fixed view as a gas cloud collapses in near silence. At maximum compression, switch from density to radial velocity. Follow the outgoing shock as it meets gas still falling inward.",
+      "plan": "Springel compares radial profiles through the Evrard shock. Save those fields through the bounce and confirm the shock with the entropy jump.",
+      "reference": "Springel · §9.1", "url": "https://arxiv.org/pdf/0901.4107#page=53"
+    },
+    {
+      "id": "binary", "title": "First contact", "field": "Binary stars",
+      "detail": "Stretch goal · longer run needed", "case": "synchronized_binary · driven",
+      "cue": "Open on two stars in orbit. Turn with them until they hang still, then move in on the inner Lagrange point. If a stream forms, follow the first gas crossing from one star to the other and pull back to the pair.",
+      "plan": "Marcello et al. drove a binary into contact by removing angular momentum. Label the imposed torque, save intermediate fields and verify sustained transfer against an unforced control before using this finale.",
+      "reference": "Marcello et al. · Eq. 44", "url": "https://arxiv.org/pdf/2101.08226#page=23"
+    }
+  ]
+}

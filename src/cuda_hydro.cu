@@ -16,6 +16,7 @@
 #include "cuda_common.cuh"
 #include "cuda_hydro.hpp"
 #include "cuda_hydro_limiter.cuh"
+#include "cuda_hydro_moments.cuh"
 #include "cuda_hydro_resident.cuh"
 
 namespace astro_cuda::hydro {
@@ -1170,6 +1171,93 @@ __global__ void tickFields(Cell<D> const *cells, int count, int firstWaiting,
     }
 }
 
+namespace euler_step {
+
+// Each block covers the same 64 Lobatto points as the volume flux.
+__global__ void rates(B const *basis, C const *cells, M const *state,
+    Parameters params, int coarsest, Rate *partial) {
+    int const i = blockIdx.x, q = threadIdx.x;
+    __shared__ M u;
+    __shared__ Rate high;
+    load(u, state[i]);
+    __syncthreads();
+    auto const point = evaluate(*basis, u, q);
+    auto const gas = recover(point, params, nullptr);
+    double const sound = sqrt(params.gamma * gas.pressure * gas.inverse);
+    bool const valid = u.value[3][0] > 0 && u.value[4][0] > 0 && u.value[5][0] > 0;
+    Rate r;
+    for (int d = 0; d < 3; ++d) {
+        double const speed = fabs(point.u[d] * gas.inverse) + sound;
+        r.axis[d] = warpMax(valid && isfinite(speed) ? speed : INFINITY);
+        if (q == 32) high.axis[d] = r.axis[d];
+    }
+    __syncthreads();
+    if (!q) {
+        auto const &cell = cells[i];
+        int const substeps = coarsest < 0 ? 1 : 1 << (cell.rotationSlot - coarsest);
+        for (int d = 0; d < 3; ++d)
+            partial[i].axis[d] = fmax(r.axis[d], high.axis[d]) / (substeps * cell.h);
+    }
+}
+
+// One block per completed cell. Same-level neighbors are reached by
+// Cartesian walks. The compact donor lists include every refined sibling
+// and the edge and corner neighbors required by the dual-energy switch.
+// Waiting parents are read at their RK or ADER midpoint via GhostTime.
+__global__ void entropy(B const *basis, C const *cells, M *state, Parameters params,
+    GhostTime<3, false> time, int const *offsets, int const *donors, double updateSwitch,
+    double const *analyze, int *error) {
+    int const i = blockIdx.x, q = threadIdx.x;
+    __shared__ M u;
+    __shared__ double maximum[2], tau[B::nodes], modes[B::modes], minimum[27], theta;
+    load(u, state[i]);
+    int const first = offsets ? offsets[i] : 0;
+    int const end = offsets ? offsets[i + 1] : 0;
+    double peak = 0;
+    if (first != end) {
+        for (int k = first + q; k < end; k += B::nodes)
+            peak = fmax(peak, time.sample(state, donors[k], 4, 0, false));
+    } else if (q < 27) {
+        int j = i;
+        for (int d = 0, a = q; d < 3; ++d, a /= 3) {
+            if (a % 3 == 0) j = cells[j].low[d];
+            else if (a % 3 == 2) j = cells[j].high[d];
+        }
+        peak = state[j].value[4][0];
+    }
+    peak = warpMax(peak);
+    if (!(q % 32)) maximum[q / 32] = peak;
+    __syncthreads();
+    auto const point = evaluate(*basis, u, q);
+    double const inverse = 1 / point.u[3];
+    double kinetic = 0;
+    for (int d = 0; d < 3; ++d)
+        kinetic += .5 * inverse * point.u[d] * point.u[d];
+    double const thermal = point.u[4] - kinetic;
+    double const energy = fmax(point.u[4], fmax(maximum[0], maximum[1]));
+    tau[q] = thermal > updateSwitch * energy ? pow(thermal, 1 / params.gamma) : point.u[5];
+    if (!__syncthreads_or(tau[q] != point.u[5])) return;
+    if (q < B::modes) {
+        double x = 0;
+        for (int k = 0; k < B::nodes; ++k)
+            x += analyze[q * B::nodes + k] * tau[k];
+        modes[q] = x;
+    }
+    __syncthreads();
+    if (q < 27) minimum[q] = bernstein<3>(modes, q);
+    __syncthreads();
+    if (!q) {
+        double lower = minimum[0];
+        for (int k = 1; k < 27; ++k) lower = fmin(lower, minimum[k]);
+        if (!(modes[0] > 0 && isfinite(modes[0]))) atomicCAS(error, 0, 3);
+        theta = limiter::positive(modes[0], lower);
+    }
+    __syncthreads();
+    if (q < B::modes) state[i].value[5][q] = q ? theta * modes[q] : modes[q];
+}
+
+}    // namespace euler_step
+
 template <int D, bool sr>
 class BatchDevice final : public Device<D, sr> {
     using M = Modes<D, sr>;
@@ -1197,6 +1285,7 @@ class BatchDevice final : public Device<D, sr> {
     Buffer<M> base_, partial_, cycleSum_;
     Buffer<SpaceTime<D>> spaceTime_;
     Buffer<Predictor<D>> polynomials_, exported_;
+    std::unique_ptr<euler_step::Storage> euler_;
     int stage_ = -1;
     std::size_t pendingTicks_ = 0, pendingFaces_ = 0;
 
@@ -1273,6 +1362,129 @@ public:
       , projected_(grouped_ ? D * count : count) {
         basis_.upload(&basis, 1);
         cells_.upload(cells, count);
+    }
+
+    EulerView eulerView(int count, int faces, int rows) override {
+        if constexpr (D == 3 && !sr) {
+            return {count, faces, rows, cells_.data(), input_.data(), mass_.data(),
+                mortars_.data(), rows_.data()};
+        }
+        throw std::logic_error("Resident gravity requires 3D Euler");
+    }
+
+    void eulerStencil(int const *offsets, int count, int const *donors, int entries,
+        double updateSwitch, double const *project) override {
+        euler_ = std::make_unique<euler_step::Storage>();
+        euler_->count = count;
+        if (entries) {
+            euler_->offsets.upload(offsets, std::size_t(count) + 1);
+            euler_->donors.upload(donors, entries);
+        }
+        euler_->updateSwitch = updateSwitch;
+        euler_->analyze.upload(project, Basis<3>::nodes * Basis<3>::modes);
+        euler_->blocks.reserve((count - 1) / euler_step::threads + 1);
+    }
+
+    double eulerRate(int count, int coarsest) override {
+        if constexpr (D == 3 && !sr) {
+            // Face projections are idle during the pre-kick CFL estimate.
+            static_assert(sizeof(euler_step::Rate) <= sizeof(Face<D, sr>));
+            projected_.reserve(count);    // A failed growth may have released the old scratch.
+            auto *rates = reinterpret_cast<euler_step::Rate *>(projected_.data());
+            euler_step::rates<<<count, threads>>>(basis_.data(), cells_.data(),
+                input_.data(), params_, coarsest, rates);
+            check(cudaGetLastError(), "CUDA Euler nodal speeds");
+            euler_step::maxRate<<<1, euler_step::threads>>>(rates, count);
+            check(cudaGetLastError(), "CUDA Euler CFL reduction");
+            double rate;
+            check(cudaMemcpy(&rate, rates, sizeof(rate), cudaMemcpyDeviceToHost),
+                "CUDA Euler CFL result");
+            recordTransfer(cudaMemcpyDeviceToHost, sizeof(rate));
+            if (!(std::isfinite(rate) && rate > 0))
+                throw std::domain_error("Invalid CUDA Euler wave speed or mean");
+            return rate;
+        }
+        throw std::logic_error("Resident gravity requires 3D Euler");
+    }
+
+    void eulerSave(int count) override {
+        if (!euler_ || euler_->count != count)
+            throw std::logic_error("Missing CUDA Euler entropy stencil");
+        euler_->rollback.reserve(count);
+        check(cudaMemcpyAsync(euler_->rollback.data(), input_.data(), sizeof(M) * std::size_t(count),
+            cudaMemcpyDeviceToDevice), "CUDA Euler pre-kick snapshot");
+    }
+
+    void eulerRestore(int count) override {
+        check(cudaMemcpyAsync(input_.data(), euler_->rollback.data(), sizeof(M) * std::size_t(count),
+            cudaMemcpyDeviceToDevice), "CUDA Euler rollback");
+    }
+
+    void eulerRead(M *dest, int count) override {
+        input_.download(dest, count);
+    }
+
+    bool eulerTick(Tick tick, SpaceTime<D> const *table) override {
+        if constexpr (D == 3 && !sr) {
+            constexpr int block = euler_step::threads;
+            auto *sums = euler_->blocks.data();
+            int const n = std::max(step_.active, step_.finishing);
+            int const blocks = (n - 1) / block + 1;
+            bool const final = step_.finishing == euler_->count;
+            if (tick.first) {
+                if (tick.drift) {
+                    euler_step::startDrift<<<blocks, block>>>(cells_.data(), input_.data(),
+                        step_, sums);
+                    check(cudaGetLastError(), "CUDA Euler initial moment drift");
+                } else {
+                    check(cudaMemset(sums, 0, blocks * sizeof(*sums)), "CUDA Euler moment reset");
+                }
+            }
+            // Read parent energy and ADER momentum directly from the
+            // waiting histories. Only RK needs the intermediate means.
+            tick.firstWaiting = tick.boundary;
+            bool const drift = tick.drift;
+            if (table) tick.drift = false;
+            subcycle(nullptr, tick, table, nullptr, nullptr, 0);
+            auto *result = reinterpret_cast<M *>(projected_.data());
+            auto *loss = reinterpret_cast<LimiterLoss<3> *>(result + step_.finishing);
+            auto const *means = tick.drift ?
+                reinterpret_cast<double const *>(loss + step_.finishing) : nullptr;
+            auto const *predictor = table ? polynomials_.data() : nullptr;
+            if (final) {
+                euler_step::collect<true><<<blocks, block>>>(cells_.data(), input_.data(),
+                    base_.data(), step_, predictor, drift, loss, means, sums);
+                check(cudaGetLastError(), "CUDA Euler final moment sums");
+                euler_step::project<<<1, block>>>(sums, blocks, error_.data());
+                check(cudaGetLastError(), "CUDA Euler moment projection");
+                euler_step::restore<<<blocks, block>>>(basis_.data(), input_.data(), loss,
+                    step_.finishing, sums);
+                check(cudaGetLastError(), "CUDA Euler moment restoration");
+            } else {
+                euler_step::collect<false><<<blocks, block>>>(cells_.data(), input_.data(),
+                    base_.data(), step_, predictor, drift, loss, means, sums);
+                check(cudaGetLastError(), "CUDA Euler partial moment sums");
+            }
+            auto endpoint = step_;
+            endpoint.active = endpoint.finishing;
+            GhostTime<3, false> const time{cells_.data(), history(), spaceTime_.data(),
+                predictor, endpoint, 0};
+            euler_step::entropy<<<endpoint.active, threads>>>(basis_.data(), cells_.data(),
+                input_.data(), params_, time, euler_->offsets.data(), euler_->donors.data(),
+                euler_->updateSwitch, euler_->analyze.data(), error_.data());
+            check(cudaGetLastError(), "CUDA Euler entropy synchronization");
+            if (!final) return true;
+            int error;
+            error_.download(&error, 1);
+            if (error) return false;
+            limitsCompleted += (table ? 1 : 4) * pendingTicks_;
+            if (!table) {
+                completed += 3 * pendingTicks_;
+                completedFaces += 3 * pendingFaces_;
+            }
+            return true;
+        }
+        throw std::logic_error("Resident gravity requires 3D Euler");
     }
 
     void configureGhosts(Donors<D> const *sources, int n) override {
@@ -1424,10 +1636,13 @@ public:
         }
     }
 
-    void combine(int stage) {
+    void combine(int stage, bool residentTick = false) {
         auto const n = stage == 2 && step_.start >= 0 ? step_.finishing : count_;
         auto const size = std::size_t(n) * M::fields * Basis<D>::modes;
-        auto *sum = step_.start >= 0 ? cycleSum_.data() : partial_.data();
+        // A gravity batch can switch between synchronized and subcycled
+        // intervals. Reuse the same full accumulator on either schedule
+        // and keep partial_ compact for the waiting boundary histories.
+        auto *sum = residentTick || step_.start >= 0 ? cycleSum_.data() : partial_.data();
         nextStage<<<(size + 127) / 128, 128>>>(input_.data(), output_.data(),
             base_.data(), sum, stage, size);
         check(cudaGetLastError(), "CUDA hydro SSPRK combination");
@@ -1471,8 +1686,9 @@ public:
         // packet, beyond the face scratch used by the next RK stage.
         // A small finishing level may require relocating that tail once.
         constexpr auto faceBytes = sizeof(Face<D, sr>);
+        bool const reflux = !predictStep && step_.start >= 0;
         auto const scratch = std::max(std::size_t(count_) * directions(), std::size_t(step_.faces) *
-            (predictStep ? 1 : 2)) * faceBytes;
+            (reflux ? 2 : 1)) * faceBytes;
         auto const offset = !predictStep && scratch > prefix ?
             std::max(scratch, prefix + extra) : prefix;
         auto const capacity = std::max({scratch, bytes, offset + extra});
@@ -1480,8 +1696,8 @@ public:
         auto *packet = reinterpret_cast<unsigned char *>(projected_.data());
         auto *tail = reinterpret_cast<double *>(packet + offset);
         error_.reserve(1);
-        if (!sr || tick.first) {
-            // With no host consumer between SRHD ticks, latch failure
+        if ((!sr && packed) || tick.first) {
+            // With no host consumer between resident ticks, latch failure
             // until the final packet and commit the counters together.
             pendingTicks_ = pendingFaces_ = 0;
             check(cudaMemset(error_.data(), 0, sizeof(int)), "CUDA hydro subcycle status");
@@ -1496,9 +1712,11 @@ public:
             base_.reserve(count_);
             cycleSum_.reserve(count_);
             output_.reserve(count_);
-            partial_.reserve(tick.boundary);
-            second_.reserve(tick.boundary);
-            corrections_.reserve(step_.faces);
+            if (reflux) {
+                partial_.reserve(tick.boundary);
+                second_.reserve(tick.boundary);
+                corrections_.reserve(step_.faces);
+            }
             check(cudaMemcpyAsync(base_.data(), input_.data(), activeBytes,
                 cudaMemcpyDeviceToDevice), "CUDA hydro subcycle base");
             if (levels) uploadRates(stageRates_, rk, levels);
@@ -1512,7 +1730,7 @@ public:
                     check(cudaMemcpyAsync(input_.data(), output_.data(), activeBytes,
                         cudaMemcpyDeviceToDevice), "CUDA hydro limited stage");
                 spatial({levels ? stageRates_.data() : nullptr, s});
-                combine(s);
+                combine(s, true);
                 if (s < 2) summarize(tick, tail, false, s);
             }
         }

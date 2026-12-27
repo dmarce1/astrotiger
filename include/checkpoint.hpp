@@ -130,16 +130,19 @@ inline void checkSpecies(
     }
     double const tolerance = (128. + 4. * count) * std::numeric_limits<double>::epsilon();
     for (std::size_t i = 0; i < cells; ++i) {
-        double sum = 0;
+        // Legacy restarts divide by this mean to recover mass fractions.
+        if (!(rho[i] > 0 && std::isfinite(rho[i]))) {
+            throw std::runtime_error("Invalid mixture density in " + path);
+        }
+        long double sum = 0;
         for (int s = 0; s < count; ++s) {
             double const value = partial[s * cells + i];
-            if (!(value >= 0)) {
+            if (!(value >= 0 && std::isfinite(value))) {
                 throw std::runtime_error("Invalid species density in " + path);
             }
             sum += value;
         }
-        if (!(std::isfinite(sum) && std::isfinite(rho[i]) &&
-                std::abs(sum - rho[i]) <= tolerance * rho[i])) {
+        if (std::abs(sum - rho[i]) > tolerance * rho[i]) {
             throw std::runtime_error("Inconsistent species density sum in " + path);
         }
     }
@@ -176,9 +179,13 @@ void speciesModes(bool stored, std::span<double const> means,
     double const tolerance = (128. + 4. * count) * std::numeric_limits<double>::epsilon();
     for (std::size_t m = 1; m < rho.size(); ++m) {
         for (std::size_t i = 0; i < cells; ++i) {
-            double sum = 0;
+            long double sum = 0;
             for (int s = 0; s < count; ++s) {
-                sum += higher[s * stride + (m - 1) * cells + i];
+                double const value = higher[s * stride + (m - 1) * cells + i];
+                if (!std::isfinite(value)) {
+                    throw std::runtime_error("Invalid species mode in " + path);
+                }
+                sum += value;
             }
             double const scale = std::max(double(rho[0][i]), std::abs(double(rho[m][i])));
             if (!(std::isfinite(sum) && std::isfinite(rho[m][i]) &&

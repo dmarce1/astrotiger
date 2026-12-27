@@ -1,0 +1,77 @@
+"""Assemble an offline review copy from AstroTiger MP4s and their PNG posters."""
+
+import argparse
+import base64
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+HERE = Path(__file__).resolve().parent
+
+
+def inspect(path):
+    result = subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=width,height,duration", "-of", "json", str(path)
+    ])
+    stream = json.loads(result)["streams"][0]
+    return dict(width=stream["width"], height=stream["height"],
+                seconds=float(stream["duration"]))
+
+
+def assemble(output, directories, revisions=None):
+    catalog = json.loads((HERE / "catalog.json").read_text())
+    movies, files = [], []
+    for movie in catalog["movies"]:
+        name = movie["id"]
+        path = next((d / f"{name}.mp4" for d in directories if (d / f"{name}.mp4").is_file()), None)
+        if path is None:
+            continue
+        poster = path.with_suffix(".png")
+        if not poster.is_file():
+            poster = path.with_name(name + "_initial.png")
+        if not poster.is_file():
+            raise FileNotFoundError(f"Missing PNG poster for {path}")
+        movies.append({**movie, **inspect(path)})
+        files.extend([("poster-" + name, poster), ("film-" + name, path)])
+    if not movies:
+        raise ValueError("No catalogued MP4s in the supplied directories")
+    if revisions is not None:
+        notes = json.loads(revisions.read_text())
+        available = {m["id"]: m for m in movies}
+        if not isinstance(notes, dict):
+            raise ValueError("Expected an object mapping original movie IDs to revision notes")
+        for name, note in notes.items():
+            if name not in available or not isinstance(note, str) or not note.strip():
+                raise ValueError(f"Invalid revision or missing movie for {name}")
+            available[name]["revision"] = note
+    catalog["movies"] = movies
+    head, tail = (HERE / "review.html").read_text().split("<!-- MEDIA -->")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # Keep the existing review usable until the entire replacement is ready.
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        target = Path(tmp) / "review.html"
+        with target.open("wb") as page:
+            page.write(head.replace("/* CATALOG */", json.dumps(catalog).replace("<", r"\u003c")).encode())
+            for key, path in files:
+                page.write(f'<script type="application/octet-stream" id="{key}">'.encode())
+                with path.open("rb") as source:
+                    while chunk := source.read(3 * 65536):
+                        page.write(base64.b64encode(chunk))
+                page.write(b"</script>\n")
+            page.write(tail.encode())
+        target.replace(output)
+    print(f"{output} · {len(movies)} movies · {len(catalog['ideas'])} ideas")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path, help="destination .html file")
+    parser.add_argument("directories", nargs="+", type=Path, help="folders containing movies")
+    parser.add_argument("--revisions", type=Path, help="JSON notes for films marked Revise")
+    args = parser.parse_args()
+    if args.output.suffix.lower() != ".html":
+        parser.error("output must have an .html extension")
+    assemble(args.output, args.directories, args.revisions)

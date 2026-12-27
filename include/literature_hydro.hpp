@@ -10,6 +10,7 @@
 #include <numbers>
 #include <ratio>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
 #include "dg/dg_matrices.hpp"
@@ -26,7 +27,7 @@ using std::numbers::pi;
 using std::numbers::sqrt3;
 
 struct Domain {
-    std::string_view name;
+    std::string name;
     int nx, ny, nz;
     double x0 = 0, y0 = 0, dx;
 
@@ -36,7 +37,7 @@ struct Domain {
             throw std::invalid_argument("Hydro grid width must be at least four and fit the domain");
         }
         if (nz > 1) {
-            name.remove_suffix(3);
+            name.resize(name.size() - 3);
         }
         dx = 1.0 / n;
         if (nz == 1 && (acoustic() || tube())) {
@@ -319,8 +320,14 @@ struct Tube {
     }
 
     State cell(Domain const& d, int i, double t) const {
+        // As for the Noh wall, derive the pressure tracer from the conserved
+        // cell average. Averaging the nonlinear tracer biases cut cells.
+        auto const reference = [](State mean) {
+            mean.setTau(State::entropyTracer(mean.energyResidual(1 / mean.getDensity())));
+            return mean;
+        };
         if (t == 0) {
-            return profile<State>(d, i, 0);
+            return reference(profile<State>(d, i, 0));
         }
         double const head = x0 + (u0 - a0) * t;
         double const tail = x0 + (uStar - aStar) * t;
@@ -339,7 +346,7 @@ struct Tube {
                 a = b;
             }
         }
-        return result;
+        return reference(result);
     }
 };
 

@@ -316,9 +316,12 @@ namespace detail {
                 if (version != 8 && (file.attrExists("particle_count") || file.nameExists("particles"))) {
                     throw std::runtime_error("Unexpected AMR particle data in " + path);
                 }
+                if (version != 4)
+                    forbid("mhd_ct");
                 if (version != 5 && version != 7)
                     forbid("scale_initial", "scale_rate", "hubble_constant", "omega_radiation",
-                        "omega_matter", "omega_curvature", "omega_lambda", "contracting");
+                        "omega_matter", "omega_curvature", "omega_lambda", "contracting",
+                        "scale_factor", "scale_derivative");
                 if (version != 3 && version != 7)
                     forbid("omega_x", "omega_y", "omega_z");
                 if (version != 7)
@@ -386,12 +389,6 @@ namespace detail {
                 require("gamma", gamma);
                 ct = mesh.useCT();
                 require("mhd_ct", int(ct));
-                if constexpr (!writing) {
-                    if (!ct &&
-                        (file.nameExists("ct_background") || file.nameExists("ct_potential"))) {
-                        throw std::runtime_error("Unexpected AMR CT data in " + path);
-                    }
-                }
             } else if constexpr (requires { requires State::kHelmholtz; }) {
                 State::checkpointEos(require);
             } else if constexpr (requires { requires State::kSRHD; }) {
@@ -404,6 +401,11 @@ namespace detail {
                 require("gamma", State::kGamma);
                 require("pressure_switch", getOptions().hydro.dualEnergy.pressureSwitch);
                 require("update_switch", getOptions().hydro.dualEnergy.updateSwitch);
+            }
+            if constexpr (!writing) {
+                if (!ct && (file.nameExists("ct_background") || file.nameExists("ct_potential"))) {
+                    throw std::runtime_error("Unexpected AMR CT data in " + path);
+                }
             }
             int const nSpecies = expected.value_or(speciesCount(mesh));
             if (nSpecies && !requires { mesh.species(0); }) {

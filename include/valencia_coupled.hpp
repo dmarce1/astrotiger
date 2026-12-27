@@ -2,11 +2,13 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 
 #include "fo_ccz4.hpp"
 #include "fo_ccz4_dg.hpp"
 #include "valencia.hpp"
+#include "valencia_limiter.hpp"
 
 namespace valencia {
 
@@ -36,6 +38,9 @@ struct Parameters {
     fo_ccz4::Parameters gravity{};
     double gamma = 5.0 / 3;
     bool fixedMetric = false; // Cowling approximation for a prescribed stationary background
+    bool limiter = true;
+    double shockThreshold = 0.2;
+    Atmosphere atmosphere{};
     void validate() const;
 };
 
@@ -52,6 +57,20 @@ struct Coupling {
     using Parameters = Options;
     using Flux = Fields;
     using Point = Gas;
+    template <int D, int N>
+    using Limiter = detail::Limiter<D, N, Fields>;
+
+    static detail::Bounds bounds(fo_ccz4::State const &g, Gas const &gas, int d) {
+        if constexpr (requires { gas.eigenvalues(g, d); }) {
+            auto const waves = gas.eigenvalues(g, d);
+            return {waves.lower(), waves.upper()};
+        } else {
+            // The light-speed GRMHD cleaning modes enclose the fast modes.
+            double const c = gas.lapse * std::sqrt(gas.phi2 * gas.metric.inv[d][d]);
+            double const shift = g[fo_ccz4::beta + d];
+            return {-shift - c, -shift + c};
+        }
+    }
 
     static fo_ccz4::State const &spacetime(State const &u) {
         return u.geometry;
@@ -71,20 +90,25 @@ struct Coupling {
     // densitized flux polynomial, including the gauge and volume factors.
     template <int D>
     static State rhs(State const &u, fo_ccz4::Gradient const &dg, Parameters const &p,
-        std::array<Flux, D> &flux) {
+        std::array<Flux, D> &flux, detail::Bounds *speeds = nullptr) {
         Point const gas(u.geometry, u.fluid, p.gamma);
         State rate{};
         if (!p.fixedMetric) {
             rate.geometry = fo_ccz4::rhs(u.geometry, dg, p.gravity);
             addMatter(rate.geometry, gas, p.gravity);
         }
-        if constexpr (requires { p.damping; }) {
+        if constexpr (D == 0) {
+            return rate; // spacetime-only predictor in a troubled cell
+        } else if constexpr (requires { p.damping; }) {
             rate.fluid = sources(u.geometry, gas, p.damping);
         } else {
             rate.fluid = sources(u.geometry, gas);
         }
         for (int d = 0; d < D; ++d) {
             flux[d] = gas.flux(u.geometry, u.fluid, d);
+            if (speeds) {
+                speeds[d] = bounds(u.geometry, gas, d);
+            }
         }
         return rate;
     }

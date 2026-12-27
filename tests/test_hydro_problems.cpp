@@ -98,6 +98,18 @@ TEST(HydroProblems, NohHasUnitRadialSpeedAndTimeDependentInflow) {
     EXPECT_NEAR(pressure(inflow), 1e-6, 1e-15);
 }
 
+TEST(HydroProblems, NohMomentRoomIsIndependentOfDensityUnits) {
+    for (double scale : {0x1p-600, 1., 0x1p600}) {
+        auto mean = problems::hydroState(scale, 0., 0., scale);
+        std::array<std::array<double, 6>, 5> modes{};
+        for (int f = 0; f < mean.fieldCount(); ++f)
+            modes[f][0] = mean[f];
+        double room = 1.;
+        EXPECT_EQ(problems::NohLimiter<3>::limit(mean, modes, 1., &room), 1.);
+        EXPECT_DOUBLE_EQ(room, 1. / 12);
+    }
+}
+
 TEST(HydroProblems, NohLimitsColdMomentumOvershootsWithoutChangingTheMean) {
     auto mean = problems::noh({0.0, 0.5});
     std::array<std::array<double, 6>, 5> modes{};

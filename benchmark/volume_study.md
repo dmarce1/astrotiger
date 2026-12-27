@@ -7,6 +7,8 @@ The [radiation refinement plot](volume_figures/refinement.png) compares
 grid changes and closure differences directly. The [first crossing](volume_figures/beam_cut.png)
 shows the light left between the beams. The [wall shock plot](volume_figures/noh_wall.png)
 compares the global error with the specific internal energy error next to the wall.
+The [P2 DG and SSPRK3 follow-up](volume_dg_study.md) compares the crossing
+beams and emitting sphere against these first-order controls at every grid width.
 
 Each row in [the error table](volume_results.csv) is one simulation.
 The table lists the physical end time, reference, error, executable digest

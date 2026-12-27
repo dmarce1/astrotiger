@@ -24,9 +24,16 @@ std::array<double, 2> interior(double a, double b) {
     return {lower, upper};
 }
 
+void checkNormal(double mean, double stddev) {
+    if (!(std::isfinite(mean) && stddev > 0 && std::isfinite(stddev))) {
+        throw std::invalid_argument("Expected a finite mean and positive finite deviation");
+    }
+}
+
 }    // namespace
 
 double randomLogNormal(double const mean, double const stddev) {
+    checkNormal(mean, stddev);
     std::lognormal_distribution<double> dist(mean, stddev);
     return dist(rng);
 }
@@ -42,10 +49,10 @@ double rand1() {
 }
 
 double randomLog(double const a, double const b) {
-    auto const [lower, upper] = interior(a, b);
-    if (lower <= 0) {
+    if (!(a > 0)) {
         throw std::invalid_argument("Expected positive logarithmic sampling range");
     }
+    auto const [lower, upper] = interior(a, b);
     double const u = std::uniform_real_distribution<double>{}(rng);
     // Nearby bounds can have identical rounded logarithms. Interpolate the
     // relative change there and keep rounding of the inverse inside the bounds.
@@ -56,6 +63,7 @@ double randomLog(double const a, double const b) {
 }
 
 double randomNormal(double const mean, double const stddev) {
+    checkNormal(mean, stddev);
     std::normal_distribution<double> dist(mean, stddev);
     return dist(rng);
 }
