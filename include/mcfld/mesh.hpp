@@ -21,6 +21,10 @@ std::vector<Leaf> uniformlyRooted(int n);
 // zero-based. Face balance includes periodic images, but excludes edges/corners.
 struct LeafMesh {
     std::vector<Leaf> leaves;
+    int deepestLevel() const {
+        return deepest_;
+    }
+
     bool compatible(int roots, bool periodic, int maxLevel) const {
         return roots == n_ && periodic == periodic_ && maxLevel >= deepest_;
     }
@@ -37,6 +41,7 @@ struct LeafMesh {
     std::size_t locate(std::array<int, 3> index, int level) const;
 
 private:
+    friend struct TransportPatch;
     int n_ = 0, deepest_ = 0;
     bool periodic_ = false;
     // The first n^3 entries are the roots. Negative entries point to an

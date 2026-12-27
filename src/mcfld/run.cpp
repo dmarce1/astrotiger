@@ -7,9 +7,11 @@
 #include <stdexcept>
 #include <string>
 
+#include "amr_regrid.hpp"
 #ifdef ASTROTIGER_CUDA
 #include "cuda_backend.hpp"
 #endif
+#include "distribution.hpp"
 #include "mcfld/core.hpp"
 #include "options.hpp"
 #include "problems.hpp"
@@ -47,6 +49,12 @@ namespace {
         c.cuda = mc.cuda;
         c.amrLevels = options.amr.levels;
         c.amrThreshold = options.amr.threshold;
+        c.subcycle = options.amr.subcycle;
+        if (options.amr.distributed) {
+            auto const policy = options.amr.partition;
+            c.distribution = makeDistribution(policy == AmrPartition::morton ? Partition::morton :
+                    policy == AmrPartition::domain ? Partition::domain : Partition::level);
+        }
         c.maxCells = mc.maxCells;
         c.seed = mc.seed;
         c.diffusionThreshold = mc.diffusionThreshold;
@@ -121,7 +129,7 @@ void runMcfld(Run const& run) {
 #ifdef ASTROTIGER_CUDA
     // Honor AstroTiger's common selection once per run. A regrid must
     // not change arithmetic backends partway through the trajectory.
-    if (!c.cuda && !c.subcellInterface) {
+    if (!c.cuda && !c.subcellInterface && !c.distribution) {
         c.cuda = astro_cuda::enabled(grid.size());
     }
 #endif
@@ -132,12 +140,15 @@ void runMcfld(Run const& run) {
     Energy const initial = totalEnergy(grid);
 
     std::size_t steps = 0, replays = 0, retries = 0;
-    size_t regrids = 0;
+    size_t regrids = 0, ticks = 0;
     double residual = 0;
+    // The MCFLD clock starts at level zero even when every root is refined.
+    auto const depth = [&] { return grid.mesh ? grid.mesh->deepestLevel() : 0; };
+    amr::RegridSchedule schedule(options.amr, depth());
     for (Time time{}; time < end; ++steps) {
-        if (grid.mesh && steps && options.amr.regridInterval > 0 &&
-            steps % options.amr.regridInterval == 0 && radiation.regrid(grid, diagnostics)) {
+        if (grid.mesh && steps && schedule.due(steps) && radiation.regrid(grid, diagnostics)) {
             ++regrids;
+            schedule = amr::RegridSchedule(options.amr, depth(), steps);
         }
         Time dt = std::min(limit, end - time);
         if (c.hydro) {
@@ -153,6 +164,7 @@ void runMcfld(Run const& run) {
         }
         advanceStep(grid, radiation, c, dt, diagnostics);
         time += dt;
+        ticks += diagnostics.radiationSubsteps;
         replays += diagnostics.couplingIterations;
         retries += diagnostics.radiationRetries;
         residual = std::max(residual, diagnostics.linearResidual);
@@ -166,22 +178,23 @@ void runMcfld(Run const& run) {
         throw std::runtime_error("MCFLD energy budget failed");
     }
     auto const thick = std::count(grid.diffusion.begin(), grid.diffusion.end(), 1);
-    int deepest = 0;
-    if (grid.mesh) {
-        for (auto const& leaf : grid.mesh->leaves)
-            deepest = std::max(deepest, leaf.level);
-    }
+    int const deepest = depth();
+    unsigned const sites = c.distribution ? c.distribution->sites() : 1;
     std::printf(
         "mcfld mode=%s transport=%s hydro=%d steps=%zu time_s=%.12g diffusion_cells=%zu "
         "packets=%zu mc_to_diffusion=%.12g diffusion_to_mc=%.12g escaped=%.12g injected=%.12g "
         "external_work=%.12g passes=%zu retries=%zu linear_residual=%.12g "
-        "relative_energy_error=%.12g backend=%s leaves=%zu level=%d regrids=%zu\n",
+        "relative_energy_error=%.12g backend=%s leaves=%zu level=%d regrids=%zu "
+        "sites=%u active_sites=%zu migrations=%zu radiation_steps=%zu hydro_leaf_steps=%zu "
+        "diffusion_leaf_steps=%zu\n",
         c.problem.c_str(), options.mcfld.transport.c_str(), int(c.hydro), steps, end.value(),
         std::size_t(thick), radiation.packets().size(), diagnostics.mcToDiffusion.value(),
         diagnostics.diffusionToMc.value(),
         (diagnostics.escapedGas + diagnostics.escapedRadiation).value(),
         diagnostics.injectedRadiation.value(), diagnostics.externalWork.value(), replays, retries,
-        residual, error, c.cuda ? "cuda" : "cpu", grid.size(), deepest, regrids);
+        residual, error, c.cuda ? "cuda" : "cpu", grid.size(), deepest, regrids,
+        sites, std::min<size_t>(sites, grid.size()), diagnostics.migrations, ticks,
+        diagnostics.hydroLeafSteps, diagnostics.diffusionLeafSteps);
     if (run.output) {
         writeProfile(std::string(run.name) + ".csv", grid, c);
     }

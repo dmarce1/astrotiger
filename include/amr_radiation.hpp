@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -35,6 +36,7 @@ class Radiation {
         std::is_same_v<State, radiation::M4>)));
     static constexpr int energy = m1 ? D : 0;
     static constexpr int children = 1 << D;
+    static constexpr int maxLevels = 14;
     using Point = PointD<D>;
     using Layout = std::vector<PatchBox<D>>;
     using Layers = std::vector<std::vector<State>>;
@@ -148,10 +150,11 @@ class Radiation {
         }
     }
 
-    static void apply(State& a, State& b, State const& face, double left, double right) {
+    static void apply(State& a, State& b, State const& face, double courant) {
         for (size_t f = 0; f < face.size(); ++f) {
-            a[f] -= left * face[f];
-            b[f] += right * face[f];
+            double const transfer = courant * face[f];
+            a[f] -= transfer;
+            b[f] += transfer;
         }
     }
 
@@ -166,11 +169,12 @@ class Radiation {
             for (size_t f = 1; f < u.size(); ++f) {
                 u[f] *= damping;
             }
-            double const isotropic = (1 - damping) * u[0] / 3;
+            double const scattered = (1 - damping) * u[0];
+            double const isotropic = scattered / 3;
             u[4] += isotropic;
             u[7] += isotropic;
             if constexpr (std::is_same_v<State, radiation::M4>) {
-                radiation::addIsotropicFourth(u, (1 - damping) * u[0]);
+                radiation::addIsotropicFourth(u, scattered);
             }
         }
     }
@@ -182,7 +186,7 @@ class Radiation {
             int const stride = box.strides()[d];
             forEach(box.shrink(d, {0, 1}), [&](Point x) {
                 int const i = box.flatten(x), j = i + stride;
-                apply(next[i], next[j], flux(old[i], old[j], d, tau), courant, courant);
+                apply(next[i], next[j], flux(old[i], old[j], d, tau), courant);
             });
         }
     }
@@ -195,7 +199,7 @@ public:
       , levels_(levels)
       , mode_(mode)
       , block_(block) {
-        if (levels < 0 || levels > 14 || width < 2 || width > (32768 >> levels) ||
+        if (levels < 0 || levels > maxLevels || width < 2 || width > (32768 >> levels) ||
             block < 2 || block % 2 || width % block) {
             throw std::invalid_argument("Invalid radiation AMR base, block size or finest width");
         }
@@ -336,7 +340,18 @@ public:
         if (!(time + dt > time)) {
             throw std::runtime_error("Adaptive radiation step stalled");
         }
-        auto const step = [&](int l) { return (dt / ratio) / (local ? 1 << (l - lo) : 1); };
+        // Patches at a level share these factors for the entire coarse step.
+        // Preserve the uniform solver's rounding of the scattering denominator.
+        struct LevelStep {
+            double spacing, courant, damping;
+        };
+        std::array<LevelStep, maxLevels + 1> factors;
+        double const reduced = dt / ratio;
+        for (int l = lo; l <= hi; ++l) {
+            double const step = local ? reduced / (1 << (l - lo)) : reduced;
+            double const spacing = dx(l);
+            factors[l] = {spacing, step / spacing, 1 / (1 + chi * step)};
+        }
         int const ticks = 1 << (hi - base);
         if (local) {
             rollback_.resize(size());
@@ -350,8 +365,8 @@ public:
             forPatches(size(), [&](size_t p) {
                 auto const& [level, box] = layout_[p];
                 if (level >= start && owns(p)) {
-                    interior(box, axes, current_[p], pending_[p], step(level) / dx(level),
-                        chi * dx(level));
+                    auto const& step = factors[level];
+                    interior(box, axes, current_[p], pending_[p], step.courant, chi * step.spacing);
                 }
             });
         };
@@ -367,9 +382,9 @@ public:
                 if (level < start || face.axis >= axes) {
                     return;
                 }
-                double const tau = 0.5 * chi * (dx(left) + dx(right));
+                double const tau = 0.5 * chi * (factors[left].spacing + factors[right].spacing);
                 auto const value = flux(current_[a][i], current_[b][j], face.axis, tau);
-                double const c = step(level) / dx(level);
+                double const c = factors[level].courant;
                 // Both owners solve a shared face in the same orientation.
                 // Apply only the local increment, avoiding a return message.
                 if (owns(a)) {
@@ -388,7 +403,7 @@ public:
             forPatches(size(), [&](size_t p) {
                 int const level = layout_[p].level;
                 if (level >= finish && owns(p)) {
-                    double const damping = 1 / (1 + chi * step(level));
+                    double const damping = factors[level].damping;
                     for (auto& u : pending_[p]) {
                         if (chi > 0) {
                             scatter(u, damping);

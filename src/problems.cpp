@@ -287,6 +287,8 @@ namespace {
             "M3 transport and moving material exchange"},
         {"radiation_m4", 0.05, {kExchange.width, kPulse.order}, runRadiationM4,
             "M4 transport and moving material exchange"},
+        {"radiation_fld", 0.05, {16, 1}, runFld,
+            "3D implicit gray or multigroup flux-limited diffusion with static gas"},
         {"mcfld", 0.6, {8, 1}, runMcfld,
             "3D gray IMC and ordinary diffusion (box light-crossing times)"},
         {"radiation_diffusion", 0.05, kDiffusion, runDiffusion, "optically thick M1 cosine mode"},
@@ -363,7 +365,8 @@ void run(Options const& options) {
     bool const fvMHD = name == "brio_wu_3d" || name == "ryu_jones_2a_3d" ||
         name == "mhd_rotor_3d" || name == "mhd_blast_3d" || name == "mhd_blast_axis_3d" ||
         name == "current_sheet_3d" || name == "orszag_tang_3d";
-    bool const patchMHD = isMHD(name) && !mhdTube && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
+    bool const mhd = isMHD(name);
+    bool const patchMHD = mhd && !mhdTube && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
     bool const coupled = name == "radiation_hydro_3d";
     // MCFLD has its own cell-centered octree and composite diffusion solve.
     bool const adaptive = name != "mcfld" && (coupled || patchMHD || volume ||
@@ -398,8 +401,9 @@ void run(Options const& options) {
         throw std::invalid_argument(
             "Abel chemistry requires Newtonian ideal-gas hydro on a fixed, non-gravitating domain");
     }
-    if (options.amr.distributed && (!adaptive || amr::distributed::sites() < 2 ||
-            !(planar || volume || gravityProblem || radiation || isMHD(name)))) {
+    bool const distributedSolver = name == "mcfld" ||
+        (adaptive && (planar || volume || gravityProblem || radiation || mhd));
+    if (options.amr.distributed && (!distributedSolver || amr::distributed::sites() < 2)) {
         throw std::invalid_argument(
             "Distributed AMR requires a patch problem and at least two HPX localities");
     }
@@ -418,7 +422,7 @@ void run(Options const& options) {
             !options.checkpoint.restart.empty()) {
             throw std::invalid_argument("Adaptive periodic radiation requires FV without checkpoints");
         }
-    } else if (isMHD(name)) {
+    } else if (mhd) {
         if (adaptive && options.grid.boxLength != 1) {
             throw std::invalid_argument("Patch MHD examples require a unit domain");
         }
@@ -466,6 +470,8 @@ void run(Options const& options) {
         name = "gaussian_pulse";
     } else if (name == "marshak_m1") {
         name = "marshak";
+    } else if (name == "fld") {
+        name = "radiation_fld";
     }
     bool const mms = name.starts_with("mms_");
 #ifndef ASTROTIGER_BUILD_MMS
@@ -481,7 +487,7 @@ void run(Options const& options) {
         bool const literatureHydro = p.solve == runLiteratureHydro || p.solve == runVolumeHydro;
         bool const literatureGravity = p.solve == runLiteratureGravity;
         bool const campaign = periodic || p.solve == runEnsman || literatureRad ||
-            p.solve == runMcfld || p.solve == runGrRad;
+            p.solve == runMcfld || p.solve == runFld || p.solve == runGrRad;
         std::string_view const key = p.name;
         bool const alias = campaign && key.ends_with("_m1") && key.substr(0, key.size() - 3) == name;
         bool const pn = p.solve == runPn;
@@ -564,7 +570,7 @@ void run(Options const& options) {
             throw std::invalid_argument(
                 "--output.interval requires hydro, MHD or Cartesian gray snapshots, or TOV or black hole histories");
         }
-        auto integrator = p.solve == runGrRad ? "grrad" : p.solve == runMcfld ? "mcfld" :
+        auto integrator = p.solve == runFld ? "backward_euler" : p.solve == runGrRad ? "grrad" : p.solve == runMcfld ? "mcfld" :
             (volumeP2 || puncture) ? "ssprk3" : spacetime ? "ader" : options.hydro.integrator.c_str();
 #ifdef ASTROTIGER_NUCLEAR
         if (p.solve == runNuclearBurn) {

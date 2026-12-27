@@ -95,6 +95,11 @@ void compareOctant(int n) {
     for (int step = 0; step < steps; ++step) {
         hostStep(full, n, dt, chi);
     }
+    std::vector<State> packed(h * h * h);
+    for (int k = 0; k < h; ++k)
+        for (int j = 0; j < h; ++j)
+            for (int i = 0; i < h; ++i)
+                packed[i + h * (j + h * k)] = octant[cell(i, j, k)];
     auto *first = octant[cell(0, 0, 0)].data();
     auto const before = astro_cuda::transfers();
     ASSERT_TRUE(astro_cuda::radiationTransport(rank<State>, {{h, h, h}, n % 2}, first, first,
@@ -103,12 +108,29 @@ void compareOctant(int n) {
     EXPECT_EQ(after.downloads - before.downloads, rank<State> == 1 ? 1u : 2u);
     EXPECT_EQ(after.bytesToHost - before.bytesToHost, h * h * h * sizeof(State) +
         (rank<State> == 1 ? 0 : sizeof(int)));
+    astro_cuda::RadiationGrid const grid{{h, h, h}, n % 2, true};
+    auto const rule = astro_cuda::angularRule(rank<State>);
+    if constexpr (rank<State> > 1) {
+        auto input = packed;
+        astro_cuda::GrayWorkspace workspace;
+        for (int step = 0; step < steps; ++step)
+            ASSERT_TRUE(workspace.step(rank<State>, grid, input.data(), input.data(),
+                dt, 1 / (1 + chi * dt), rule));
+        for (int k = 0; k < h; ++k)
+            for (int j = 0; j < h; ++j)
+                for (int i = 0; i < h; ++i)
+                    EXPECT_EQ(input[i + h * (j + h * k)], octant[cell(i, j, k)]);
+    }
+    ASSERT_TRUE(astro_cuda::radiationTransport(rank<State>, grid, packed.data(), packed.data(),
+        steps, dt, 1 / (1 + chi * dt), chi, rule));
     for (int k = n / 2; k < n; ++k) {
         for (int j = n / 2; j < n; ++j) {
             for (int i = n / 2; i < n; ++i) {
                 auto const &expected = full[i + n * (j + n * k)];
                 auto const &result = octant[cell(i - n / 2, j - n / 2, k - n / 2)];
+                auto const &compact = packed[i - n / 2 + h * (j - n / 2 + h * (k - n / 2))];
                 for (std::size_t f = 0; f < expected.size(); ++f) {
+                    EXPECT_EQ(compact[f], result[f]);
                     EXPECT_NEAR(result[f], expected[f], 2e-13) << i << ',' << j << ',' << k << ',' << f;
                 }
             }
@@ -120,7 +142,7 @@ TEST(CudaRadiation, ResidentOddAndEvenOctantsAgreeWithFullPeriodicCubes) {
     if (!astro_cuda::available()) {
         GTEST_SKIP() << "CUDA device unavailable";
     }
-    for (int n : {3, 4}) {
+    for (int n : {2, 3, 4, 9}) {
         SCOPED_TRACE(n);
         compareOctant<M1>(n);
         compareOctant<M2>(n);
@@ -541,6 +563,7 @@ void checkWorkspace(astro_cuda::GrayWorkspace &workspace, bool cold) {
     auto const previous = actual;
     auto const completed = astro_cuda::radiationSteps();
     EXPECT_FALSE(workspace.step(order, {{4, 6, 1}, 0}, input.data(), actual.data(), .15, .9, rule));
+    EXPECT_FALSE(workspace.step(order, {{4, 6, 1}, 1, true}, input.data(), actual.data(), .15, .9, rule));
     EXPECT_FALSE(workspace.step(order, {{4, 6, 1}, 2}, input.data(), actual.data(), .15, .9, rule));
     EXPECT_FALSE(workspace.step(order, {{4, 0, 1}}, input.data(), actual.data(), .15, .9, rule));
     EXPECT_FALSE(workspace.step(4, {{4, 6, 1}}, input.data(), actual.data(), .15, .9, rule));
