@@ -19,6 +19,9 @@ import time
 from check_hpx_patches import diagnostics, run, traffic
 
 
+PROFILE_FIELDS = ('evolve', 'exchange', 'reduction', 'exchanges', 'reductions')
+
+
 def collect_profile(output, sites):
     workers = {}
     for line in output.splitlines():
@@ -26,12 +29,12 @@ def collect_profile(output, sites):
             row = dict(re.findall(r"(\w+)=(\S+)", line))
             site = int(row["site"])
             total = workers.setdefault(site, {})
-            for key in ("evolve", "exchange", "reduction", "exchanges", "reductions"):
+            for key in PROFILE_FIELDS:
                 total[key] = total.get(key, 0) + float(row[key])
     if set(workers) != set(range(sites)):
         raise RuntimeError(f"Incomplete worker profile for {sites} localities")
     result = {}
-    for key in ("evolve", "exchange", "reduction", "exchanges", "reductions"):
+    for key in PROFILE_FIELDS:
         values = [s[key] for s in workers.values()]
         if key in ("exchanges", "reductions"):
             if len(set(values)) != 1:
@@ -52,10 +55,13 @@ def compare(args, method, writer):
                f"--output.enabled={str(args.verify).lower()}"]
     if args.verify:
         problem.extend(["--checkpoint.interval=100000", "--output.interval=0"])
-    plans = [(1, "local", [])]
+    driver = [args.driver]
+    if args.peak_rss:
+        driver = ["/usr/bin/time", "-f", "hydro_peak_kib=%M", *driver]
+    plans = [(1, "local", driver)]
     for count, launch in args.launcher:
         sites = int(count)
-        command = [*shlex.split(launch), args.driver, f"--hpx:localities={sites}",
+        command = [*shlex.split(launch), *driver, f"--hpx:localities={sites}",
                    "--hpx:ini=hpx.parcel.mpi.enable=1", "--amr.distributed=true"]
         for mode in ("wait", "overlap"):
             plans.append((sites, mode, command))
@@ -68,7 +74,7 @@ def compare(args, method, writer):
             order = plans[trial % len(plans):] + plans[:trial % len(plans)]
             for sites, mode, launch in (reversed(order) if trial % 2 else order):
                 threads = args.threads // sites
-                command = [*(launch or [args.driver]), f"--hpx:threads={threads}", *problem]
+                command = [*launch, f"--hpx:threads={threads}", *problem]
                 os.environ["ASTROTIGER_AMR_HYDRO_OVERLAP"] = "1" if mode == "overlap" else "0"
                 with tempfile.TemporaryDirectory(dir=root) as wd:
                     start = time.perf_counter()
@@ -86,6 +92,11 @@ def compare(args, method, writer):
                                end=args.end, trial=trial + 1, mode=mode, sites=sites, threads=threads)
                     for k in ("steps", "fine_steps", "cell_updates", "patches", "cells"):
                         row[k] = work[k]
+                    if args.peak_rss:
+                        peaks = [int(v) for v in re.findall(r"^hydro_peak_kib=(\d+)", output, re.M)]
+                        if len(peaks) != sites:
+                            raise RuntimeError(f"Expected a memory measurement from each locality: {peaks}")
+                        row.update(max_peak_kib=max(peaks), sum_peaks_kib=sum(peaks))
                     if sites > 1:
                         counts = traffic(output, sites, "sedov_3d")
                         for k in ("halo_bytes", "halo_buffers", "transfer_bytes", "transfer_buffers"):
@@ -105,9 +116,15 @@ def compare(args, method, writer):
                             if checkpoint.name != baseline.name:
                                 raise RuntimeError("Checkpoint cycles differ")
                             comparison = run([args.comparator, baseline, checkpoint], wd)
-                            row["datasets"] = int(comparison.strip().split(",")[2])
+                            patches, levels, datasets, _ = comparison.strip().split(",")
+                            if patches != work["patches"] or levels != "0+1":
+                                raise RuntimeError(f"Unexpected checkpoint layout: {comparison}")
+                            row["datasets"] = int(datasets)
                     else:
-                        row["problem"] = re.search(r"^problem_seconds=([\d.]+)", output, re.M)[1]
+                        seconds = re.search(r"^problem_seconds=([\d.]+)", output, re.M)
+                        if not seconds or float(seconds[1]) <= 0:
+                            raise RuntimeError(f"Missing problem clock\n{output[-2500:]}")
+                        row["problem"] = seconds[1]
                         row["process"] = f"{elapsed:.9f}"
                     writer.writerow(row)
                     sys.stdout.flush()
@@ -127,6 +144,7 @@ def main():
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--profile", action="store_true")
+    parser.add_argument("--peak-rss", action="store_true", help="use GNU time on each locality")
     args = parser.parse_args()
     if (args.threads < 1 or args.repeats < 1 or args.end <= 0 or
             any(int(n) < 2 or args.threads % int(n) for n, _ in args.launcher)):
@@ -148,6 +166,8 @@ def main():
     keys += " datasets" if args.verify else " problem process"
     if args.profile:
         keys += " evolve exchange reduction exchanges reductions"
+    if args.peak_rss:
+        keys += " max_peak_kib sum_peaks_kib"
     writer = csv.DictWriter(sys.stdout, fieldnames=keys.split(), lineterminator="\n")
     writer.writeheader()
     for method in ([args.method] if args.method else ["rk", "ader"]):
