@@ -24,6 +24,8 @@ from check_hpx_patches import check_poisson, traffic
 
 
 def cases():
+    yield "single_species", ("rk", False, "sod")
+    yield "idle_owner", ("ader", False, "sod")
     for method in ("rk", "ader"):
         for subcycle in (False, True):
             suffix = f"{method}_{'subcycle' if subcycle else 'sync'}"
@@ -71,12 +73,14 @@ def require_cuda(output, localities):
         raise RuntimeError(f"Expected species GPU work on {sorted(owners)}, saw {sorted(active)}")
 
 
-def check_mixture(file, expected):
+def check_mixture(file, expected, idle=False):
     # Each patch occupies one contiguous range in the checkpoint's cell axis.
     patches = file["patches"][:]
     dim = int(file.attrs["dimensions"])
     levels = patches[:, 0]
-    if set(levels) != {0, 1}:
+    if idle:
+        np.testing.assert_array_equal(levels, [0])
+    elif set(levels) != {0, 1}:
         raise AssertionError(f"Expected coarse and fine leaves in {file.filename}")
     lengths = np.prod(patches[:, dim + 1:] - patches[:, 1:dim + 1], axis=1)
     volumes = (1. / (int(file.attrs["base_width"]) << levels)) ** dim
@@ -104,7 +108,7 @@ def check_mixture(file, expected):
     return patches
 
 
-def compare(reference, candidate, expected, cuda):
+def compare(reference, candidate, expected, cuda, idle):
     # Different face and reduction orders can change the last few bits.
     tol = 3e-11 if cuda else 3e-13
     with h5py.File(reference, "r") as a, h5py.File(candidate, "r") as b:
@@ -115,8 +119,8 @@ def compare(reference, candidate, expected, cuda):
                 np.testing.assert_allclose(b.attrs[key], a.attrs[key], rtol=tol, atol=0.)
             elif a.attrs[key] != b.attrs[key]:
                 raise AssertionError(f"Different {key} in {candidate}")
-        check_mixture(a, expected)
-        patches = check_mixture(b, expected)
+        check_mixture(a, expected, idle)
+        patches = check_mixture(b, expected, idle)
         for key in a:
             if key == "patches":
                 np.testing.assert_array_equal(patches, a[key][:])
@@ -135,15 +139,19 @@ def checkpoints(directory):
 
 def check(args, root, name, method, subcycle, problem):
     restart = problem == "sod" and subcycle
-    if problem == "sod":
+    idle = name == "idle_owner"
+    width = 4 if idle else 28 if problem == "sod" else 12
+    if name == "single_species":
+        expected = [9 / 16]
+    elif problem == "sod":
         # Sod has density one in the outer quarters and 1/8 in the middle.
         expected = [1 / 4, 1 / 32, 1 / 32, 1 / 4] if restart else [25 / 96, 1 / 24, 25 / 96]
     else:
         expected = [1 / 5] * 5
     options = [f"--run.problem={problem}", f"--hydro.integrator={method}",
-               f"--hydro.species={len(expected)}", "--amr.layout=octree", "--amr.levels=1",
+               f"--hydro.species={len(expected)}", "--amr.layout=octree", f"--amr.levels={int(not idle)}",
                f"--amr.subcycle={str(subcycle).lower()}", "--amr.blockSize=4",
-               f"--grid.cellsPerAxis={28 if problem == 'sod' else 12}",
+               f"--grid.cellsPerAxis={width}",
                "--output.enabled=true", "--output.interval=0"]
     if restart:
         # Each Sod jump starts one base cell from a block edge. Restart at
@@ -170,10 +178,10 @@ def check(args, root, name, method, subcycle, problem):
     command = [*hpx_command(args), "--hpx:use-process-mask",
                "--amr.parallel=true", "--amr.distributed=true", *options]
     output = run(command, distributed, cuda=args.cuda)
-    counters = traffic(output, args.localities, name)
+    counters = traffic(output, args.localities, name, single_patch=idle)
     if name.startswith("gravity"):
         check_poisson(name, output, counters)
-    if args.cuda:
+    if args.cuda and len(expected) > 1:
         require_cuda(output, args.localities)
     candidate = checkpoints(distributed)
     if candidate.keys() != reference.keys():
@@ -183,7 +191,7 @@ def check(args, root, name, method, subcycle, problem):
         raise AssertionError(f"Expected {ticks} fine steps after cycle {start}\n{output[-1500:]}")
     changed = False
     for cycle in sorted(candidate):
-        patches = compare(reference[cycle], candidate[cycle], expected, args.cuda)
+        patches = compare(reference[cycle], candidate[cycle], expected, args.cuda, idle)
         if restart and not np.array_equal(initial, patches):
             changed = True
     if restart and not changed:

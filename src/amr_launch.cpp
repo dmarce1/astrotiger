@@ -398,7 +398,9 @@ Result launchInterval(Mesh &grid, double time, double end, int maxCycles, TimeSt
     }
     constexpr int D = Mesh::dimensions;
     size_t const modes = grid.state(0)[0].size();
-    int const speciesCount = refresh ? 0 : grid.speciesCount();
+    // A single partial density is identical to the gas on every mode.
+    // Reconstruct it on gather instead of sending it in both directions.
+    int const speciesCount = refresh || grid.speciesCount() == 1 ? 0 : grid.speciesCount();
     size_t const coefficients =
         refresh ? 4 : (size_t(Mesh::State::fieldCount()) + speciesCount) * modes;
     constexpr bool ader = std::is_same_v<typename Mesh::Grid::RungeKutta, Ader>;
@@ -437,6 +439,9 @@ Result launchInterval(Mesh &grid, double time, double end, int maxCycles, TimeSt
                     visitModes(grid.state(p), cells, flags, speciesCount,
                         speciesCount ? &grid.speciesField(p) : nullptr,
                         [&](auto &mode, size_t n) { unpackMode(in, mode, n); });
+                    if (grid.speciesCount() == 1)
+                        grid.speciesField(p).template limit<D, Mesh::order, Degree::total>(
+                            1, grid.state(p).getDensity());
                 }
             },
             tail...);
