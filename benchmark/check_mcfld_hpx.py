@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Compare single-locality and distributed MCFLD on CPU.
+"""Compare single-locality and distributed MCFLD on CPU or CUDA.
+
+Add --cuda to check both single-locality and distributed CUDA against the CPU reference.
 
 python3 benchmark/check_mcfld_hpx.py ./build/astrotiger --launcher /path/to/hpxrun.py
 """
@@ -53,9 +55,15 @@ def hpx_command(args):
             f"--hpx:threads={args.distributed_threads}"]
 
 
-def run(command, directory):
-    env = dict(os.environ, APEX_DISABLE="1", ASTROTIGER_CUDA="0", CUDA_VISIBLE_DEVICES="",
+def run(command, directory, cuda):
+    # Exercise the explicit solver option independently of automatic selection.
+    # Preserve the launcher's device assignment for both CUDA runs.
+    env = dict(os.environ, APEX_DISABLE="1", ASTROTIGER_CUDA="0",
                OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
+    if cuda:
+        command = [*command, "--mcfld.cuda=true"]
+    else:
+        env["CUDA_VISIBLE_DEVICES"] = ""
     env.pop("ASTROTIGER_AMR_PROFILE", None)
     directory.mkdir()
     result = subprocess.run(command, cwd=directory, env=env, stdout=subprocess.PIPE,
@@ -67,7 +75,8 @@ def run(command, directory):
     if len(reports) != 1:
         raise AssertionError(f"Expected one MCFLD summary in {directory}\n{result.stdout[-1500:]}")
     summary = dict(re.findall(r"(\w+)=([^\s]+)", reports[0]))
-    for key in (*COUNTERS, "sites", "active_sites", "migrations", "hydro"):
+    for key in (*COUNTERS, "sites", "active_sites", "migrations", "hydro",
+                "cuda_packet_sites", "cuda_diffusion_sites"):
         summary[key] = int(summary[key])
         if summary[key] < 0:
             raise AssertionError(f"Negative {key} in {reports[0]}")
@@ -134,9 +143,10 @@ def profile(directory, stats, case):
     return rows
 
 
-def verify(stats, rows, case, sites):
+def verify(stats, rows, case, sites, cuda):
     steps = 3 if case.regrid else 2
-    if (stats["backend"] != "cpu" or stats["mode"] != case.mode or stats["steps"] != steps
+    backend = "cuda" if cuda else "cpu"
+    if (stats["backend"] != backend or stats["mode"] != case.mode or stats["steps"] != steps
             or stats["transport"] != case.transport or stats["hydro"] != case.hydro
             or stats["sites"] != sites or not min(sites, 2) <= stats["active_sites"] <= sites
             or (sites == 1 and stats["migrations"]) or stats["level"] != case.levels
@@ -145,6 +155,21 @@ def verify(stats, rows, case, sites):
             or stats["escaped"] < 0 or bool(stats["escaped"]) != case.outflow
             or stats["injected"] != 0 or (case.velocity and not stats["external_work"])):
         raise AssertionError(f"Unexpected MCFLD summary {stats}")
+    # These are owners that actually performed device work. The hybrid
+    # partition can put all thick leaves or all packets on a single owner.
+    packets = stats["cuda_packet_sites"]
+    diffusion = stats["cuda_diffusion_sites"]
+    if not cuda or sites == 1:
+        if packets or diffusion:
+            raise AssertionError(f"Unexpected distributed CUDA work in control run {stats}")
+    elif case.transport == "imc":
+        if not 2 <= packets <= sites or diffusion:
+            raise AssertionError(f"Expected multiple CUDA packet owners only {stats}")
+    elif case.transport == "diffusion":
+        if packets or not 2 <= diffusion <= sites:
+            raise AssertionError(f"Expected multiple CUDA diffusion owners only {stats}")
+    elif not (1 <= packets <= sites and 1 <= diffusion <= sites):
+        raise AssertionError(f"Expected both CUDA packet and diffusion work {stats}")
     close("physical end time", stats["time_s"], .02 * steps * LENGTH / 2.99792458e10, atol=0.)
     if stats["radiation_steps"] < steps or stats["passes"] < stats["radiation_steps"]:
         raise AssertionError(f"Too few radiation steps or replays {stats}")
@@ -193,27 +218,45 @@ def check(args, root, name):
                f"--mcfld.packetsPerCell={2 if case.regrid else 4}", "--mcfld.seed=42",
                f"--mcfld.velocityX={case.velocity}",
                f"--mcfld.boundary={'outflow' if case.outflow else boundary}"]
-    serial, parallel = root / "serial", root / "distributed"
-    a = run([args.driver, "--hpx:threads=1", "--amr.distributed=false", *options], serial)
-    reference = profile(serial, a, case)
-    verify(a, reference, case, 1)
-    b = run([*hpx_command(args), "--amr.distributed=true", f"--amr.partition={case.partition}",
-             *options], parallel)
-    result = profile(parallel, b, case)
-    verify(b, result, case, args.localities)
-    for key in COUNTERS:
-        if a[key] != b[key]:
-            raise AssertionError(f"{name} {key} differs, serial {a[key]}, distributed {b[key]}")
-    for key in BUDGET:
-        close(f"{name} {key}", b[key], a[key])
-    if result.keys() != reference.keys():
-        raise AssertionError(f"{name} distributed leaf geometry differs")
-    for cell, expected in reference.items():
-        for key in (*FIELDS, "diffusion_fraction"):
-            close(f"{name} leaf {cell} {key}", result[cell][key], expected[key])
+    serial = [args.driver, "--hpx:threads=1", "--amr.distributed=false", *options]
+    parallel = [*hpx_command(args), "--amr.distributed=true",
+                f"--amr.partition={case.partition}", *options]
+
+    def execute(tag, command, sites, cuda):
+        directory = root / tag
+        stats = run(command, directory, cuda)
+        rows = profile(directory, stats, case)
+        verify(stats, rows, case, sites, cuda)
+        return stats, rows
+
+    def compare(label, baseline, candidate):
+        a, reference = baseline
+        b, result = candidate
+        for key in COUNTERS:
+            if a[key] != b[key]:
+                raise AssertionError(f"{name} {label} {key} differs, got {b[key]}, expected {a[key]}")
+        for key in BUDGET:
+            close(f"{name} {label} {key}", b[key], a[key])
+        if result.keys() != reference.keys():
+            raise AssertionError(f"{name} {label} leaf geometry differs")
+        for cell, expected in reference.items():
+            for key in (*FIELDS, "diffusion_fraction"):
+                close(f"{name} {label} leaf {cell} {key}", result[cell][key], expected[key])
+
+    cpu = execute("serial", serial, 1, False)
+    if args.cuda:
+        gpu = execute("serial_cuda", serial, 1, True)
+        compare("serial CUDA vs CPU", cpu, gpu)
+    distributed = execute("distributed", parallel, args.localities, args.cuda)
+    compare("distributed vs CPU", cpu, distributed)
+    if args.cuda:
+        compare("distributed vs serial CUDA", gpu, distributed)
+    b, _ = distributed
+    owners = (f" cuda_packet_sites={b['cuda_packet_sites']}"
+              f" cuda_diffusion_sites={b['cuda_diffusion_sites']}" if args.cuda else "")
     print(f"{name} passed on {b['active_sites']}/{b['sites']} sites, "
           f"partition={case.partition} leaves={b['leaves']} migrations={b['migrations']} "
-          f"radiation_steps={b['radiation_steps']} hydro_leaf_steps={b['hydro_leaf_steps']}",
+          f"radiation_steps={b['radiation_steps']} hydro_leaf_steps={b['hydro_leaf_steps']}{owners}",
           flush=True)
 
 
@@ -225,6 +268,8 @@ def main():
     parser.add_argument("--localities", type=int, default=2)
     parser.add_argument("--distributed-threads", type=int, default=1)
     parser.add_argument("--case", action="append", choices=CASES)
+    parser.add_argument("--cuda", action="store_true",
+                        help="check serial and distributed CUDA against the serial CPU solution")
     args = parser.parse_args()
     if not args.launcher or args.localities < 2 or args.distributed_threads < 1:
         parser.error("provide an HPX launcher, at least two localities and a positive thread count")

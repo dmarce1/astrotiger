@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <exception>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -71,25 +72,51 @@ struct Input {
     }
 };
 
+struct Solution {
+    Vector x;
+    bool cuda = false;
+
+    void serialize(auto& ar, unsigned) {
+        ar & x & cuda;
+    }
+};
+
 enum class Phase { restart, multiply, update };
 
 class Owner : public hpx::components::component_base<Owner> {
     Input data_;
     std::vector<hpx::id_type> sources_;
     Vector x_, residual_, direction_, product_, input_;
+#ifdef ASTROTIGER_MCFLD_CUDA
+    std::optional<CudaOwner> gpu_;
+#endif
 
     double direction(std::size_t i, double beta) const {
         return std::fma(beta, direction_[i], residual_[i] / data_.diagonal[i]);
     }
 
 public:
-    explicit Owner(Input data)
+    Owner(Input data, bool cuda)
       : data_(std::move(data))
-      , x_(data_.rhs.size())
+      , x_(cuda ? 0 : data_.rhs.size())
       , residual_(x_.size())
       , direction_(x_.size())
       , product_(x_.size())
       , input_(x_.size() + data_.ghosts) {
+        if (cuda) {
+#ifdef ASTROTIGER_MCFLD_CUDA
+            if (!data_.rhs.empty()) {
+                gpu_.emplace(data_.rows, data_.diagonal, data_.rhs, data_.exports, data_.ghosts);
+                // Retain only the HPX routing metadata and host ghost buffer.
+                Input routing;
+                routing.slots = std::move(data_.slots);
+                data_ = std::move(routing);
+            }
+            return;
+#else
+            throw std::runtime_error("MCFLD CUDA diffusion requested without CUDA support");
+#endif
+        }
         for (std::size_t i = 0; i < x_.size(); ++i) {
             x_[i] = data_.rhs[i] / data_.diagonal[i];
         }
@@ -99,6 +126,10 @@ public:
     // returned. At restart the only published field is x, so the residual
     // may be replaced locally without a second synchronization.
     Vector read(unsigned slot, bool restart, double beta) const {
+#ifdef ASTROTIGER_MCFLD_CUDA
+        if (gpu_)
+            return gpu_->read(slot, restart, beta);
+#endif
         auto const& indices = data_.exports.at(slot);
         Vector values(indices.size());
         for (std::size_t k = 0; k < indices.size(); ++k) {
@@ -110,8 +141,15 @@ public:
 
     Dots advance(Phase phase, double scalar, std::vector<hpx::id_type> sources);
 
-    Vector solution() {
-        return std::move(x_);
+    Solution solution() {
+#ifdef ASTROTIGER_MCFLD_CUDA
+        if (gpu_) {
+            auto x = gpu_->solution();
+            gpu_.reset();
+            return {std::move(x), true};
+        }
+#endif
+        return {std::move(x_), false};
     }
 
     HPX_DEFINE_COMPONENT_ACTION(Owner, read)
@@ -135,6 +173,10 @@ Dots Owner::advance(Phase phase, double scalar, std::vector<hpx::id_type> source
     }
     Dots dots{};
     if (phase == Phase::update) {
+#ifdef ASTROTIGER_MCFLD_CUDA
+        if (gpu_)
+            return gpu_->update(scalar);
+#endif
         for (std::size_t i = 0; i < x_.size(); ++i) {
             direction_[i] = input_[i];
             x_[i] = std::fma(scalar, direction_[i], x_[i]);
@@ -169,6 +211,10 @@ Dots Owner::advance(Phase phase, double scalar, std::vector<hpx::id_type> source
         throw std::runtime_error("Missing MCFLD diffusion ghost values");
     }
 
+#ifdef ASTROTIGER_MCFLD_CUDA
+    if (gpu_)
+        return gpu_->apply(restart, scalar, input_);
+#endif
     auto const& rows = data_.rows;
     for (std::size_t i = 0; i < x_.size(); ++i) {
         double ax = data_.diagonal[i] * input_[i];
@@ -279,7 +325,7 @@ namespace mcfld {
 
 CgResult solveDiffusionHpx(DiffusionMatrix const& rows, std::vector<double> const& diagonal,
     std::vector<double>& values, double target, int maxIterations,
-    std::vector<unsigned> const& owners, unsigned sites) {
+    std::vector<unsigned> const& owners, unsigned sites, bool cuda) {
     using namespace pcg;
     auto const localities = hpx::find_all_localities();
     if (!sites || sites != localities.size() || !(target >= 0. && std::isfinite(target)) ||
@@ -294,7 +340,9 @@ CgResult solveDiffusionHpx(DiffusionMatrix const& rows, std::vector<double> cons
         auto jobs = partition(rows, diagonal, values, owners, routes);
         pcg::round(
             sites,
-            [&](std::size_t i) { return hpx::new_<Owner>(localities[i], std::move(jobs[i])); },
+            [&](std::size_t i) {
+                return hpx::new_<Owner>(localities[i], std::move(jobs[i]), cuda);
+            },
             [&](std::size_t i, hpx::id_type id) { workers[i] = std::move(id); }, [] {});
     }
 
@@ -349,16 +397,21 @@ CgResult solveDiffusionHpx(DiffusionMatrix const& rows, std::vector<double> cons
         }
     }
 
+    unsigned cudaSites = 0;
     std::vector<Vector> result(sites);
     pcg::round(
         sites, [&](std::size_t i) { return hpx::async<Owner::solution_action>(workers[i]); },
-        [&](std::size_t i, Vector x) { result[i] = std::move(x); }, [] {});
+        [&](std::size_t i, Solution part) {
+            cudaSites += part.cuda;
+            result[i] = std::move(part.x);
+        },
+        [] {});
     std::vector<std::size_t> cursor(sites);
     for (std::size_t i = 0; i < values.size(); ++i) {
         unsigned const site = owners[i];
         values[i] = result[site][cursor[site]++];
     }
-    return {iterations, initial, recursive};
+    return {iterations, initial, recursive, cudaSites};
 }
 
 }    // namespace mcfld
