@@ -11,6 +11,7 @@
 #include "gray_boundary.hpp"
 #include "gray_simd.hpp"
 #include "m2_closure.hpp"
+#include "m2_predict.hpp"
 
 namespace radiation {
 namespace {
@@ -199,6 +200,68 @@ namespace {
         double mass;
     };
 
+    // Correct a trial with the Newton direction on the *same* 64-node rule.
+    // Keep the original fit for boundaries, alternate grids or a failed check.
+    bool correctedThird(double f, double p, double& result) {
+        Slab step;
+        if (!gray::predictM2(f, p, step)) {
+            return false;
+        }
+        double const descent = step[2] * (1. / 3 - p) - step[1] * f;
+        Slab const alpha{1 + step[0], step[1], step[2]};
+        std::array<double, 4> u;
+        std::array<double, 6> h;
+        if (!(descent >= 0) || !gray::angular::slab<Rule>(alpha, u, h)) {
+            return false;
+        }
+        auto const [energy, flux, pressure, q] = u;
+        double const objective = alpha[0] * (1 + energy / 3) + alpha[1] * (f + flux / 3) +
+            alpha[2] * (p + pressure / 3);
+        if (!(energy < 1.01 && objective <= 4. / 3 + kRoundoff * (7. / 3) - 1e-4 * descent)) {
+            return false;
+        }
+
+        // LDL^T for the 3x3 Hankel matrix. Retain h for residual checks.
+        Slab const r{energy - 1, flux - f, pressure - p};
+        double const inv = 1 / h[0], l10 = h[1] * inv, l20 = h[2] * inv;
+        double const d1 = std::fma(-l10, h[1], h[2]);
+        if (!(d1 > 0)) {
+            return false;
+        }
+        double const inv1 = 1 / d1;
+        double const v = std::fma(-l20, h[1], h[3]), l21 = v * inv1;
+        double const d2 = std::fma(-l21, v, std::fma(-l20, h[2], h[4]));
+        if (!(d2 > 0)) {
+            return false;
+        }
+        double const b1 = std::fma(-l10, r[0], r[1]);
+        double const b2 = std::fma(-l21, b1, std::fma(-l20, r[0], r[2]));
+        double const z = b2 / d2, y = std::fma(-l21, z, b1 * inv1);
+        double const x = std::fma(-l10, y, std::fma(-l20, z, r[0] * inv));
+        auto const product = [&](int i) {
+            return std::fma(x, h[i], std::fma(y, h[i + 1], z * h[i + 2]));
+        };
+
+        // On GL64 every w/2 > .0008, so energy < 1.01 implies every
+        // denominator exceeds .15. With |delta z| < .001 they stay positive.
+        // Taylor's theorem bounds the nonlinear remainder of each moment
+        // by 10/(4*.15)*(1-.001/.15)^-6 delta^T H delta < 20 delta^T H delta.
+        // The dual curvature increases by at most (1-.001/.15)^-5, hence
+        // a resolved Newton direction also passes the Armijo decrease test.
+        double const t0 = product(0), t1 = product(1), t2 = product(2);
+        double const curvature = x * t0 + y * t1 + z * t2;
+        double const slope = x * r[0] + y * r[1] + z * r[2];
+        double const af = std::abs(f);
+        if (!(std::abs(x) + std::abs(y) + std::abs(z) < .001 &&
+                curvature >= 0 && curvature <= 1.5 * slope && 20 * curvature <= 1.e-13 * af &&
+                std::abs(t0 - r[0]) <= 1.e-14 && std::abs(t1 - r[1]) <= 1.e-14 * af &&
+                std::abs(t2 - r[2]) <= 1.e-14)) {
+            return false;
+        }
+        result = q - product(3);
+        return true;
+    }
+
     // Monreal & Frank eq. (30), with the fixed Gauss rule and the same
     // convex dual and positive line search as the full angular inversion.
     double slabThird(
@@ -211,6 +274,12 @@ namespace {
         }
         if (f == 0 && !fitValues) {
             return 0;
+        }
+        if constexpr (n == 64) {
+            double q;
+            if (!fitValues && correctedThird(f, p, q)) {
+                return q;
+            }
         }
         Slab alpha{1, 0, 0};
         double const fluxTolerance = 3e-13 * std::abs(f);
