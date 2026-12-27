@@ -103,16 +103,16 @@ static std::vector<std::vector<double>> transfer(
         } catch (...) {
             failure = std::current_exception();
         }
+        // Count only posting and exposed wait as communication, not work
+        // done by this driver before the get.
+        if (profile::enabled) {
+            measure.start += profile::now() - begin;
+        }
         if (failure) {
             // Finish this generation before voting. An HPX suspension can
             // migrate this task, so never wait inside an active catch.
             pending.wait();
             std::rethrow_exception(failure);
-        }
-        // Count only posting and exposed wait as communication, not work
-        // done by this driver before the get.
-        if (profile::enabled) {
-            measure.start += profile::now() - begin;
         }
     }
     auto incoming = pending.get();
