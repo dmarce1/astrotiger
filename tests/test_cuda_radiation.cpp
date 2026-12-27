@@ -289,6 +289,39 @@ void compareModes(auto const &actual, auto const &expected, double tolerance) {
     EXPECT_LE(worst, tolerance);
 }
 
+TEST(CudaRadiation, ReorderedFaceNodesPreserve3DTransport) {
+    if (!astro_cuda::available())
+        GTEST_SKIP();
+    ScopedMode const select(Mode::gpu);
+    auto const &basis = astro_cuda::hydro::basis<3>();
+    auto reversed = basis;
+    // Reverse the face quadrature and its projection weights together.
+    // This also exchanges endpoints supplied by different warps.
+    for (auto &axis : reversed.endpoint)
+        for (auto &side : axis)
+            std::reverse(side, side + basis.faceNodes);
+    for (auto &row : reversed.project)
+        std::reverse(row, row + basis.faceNodes);
+
+    constexpr int width = 3, count = width * width * width;
+    using Grid = std::array<std::array<std::array<double, count>, astro_cuda::RadiationModes<3>::modes>, 4>;
+    Grid state{}, expected{}, actual{};
+    for (int i = 0; i < count; ++i) {
+        state[3][0][i] = 1 + .01 * i;
+        for (int d = 0; d < 3; ++d) {
+            state[d][0][i] = .02 * (d + 1);
+            state[d][d + 1][i] = .001 * (i + d);
+        }
+    }
+    auto copy = state;
+    ASSERT_TRUE(astro_cuda::uniformM1(basis, state, expected, width, count, .02, 8.));
+    ASSERT_TRUE(astro_cuda::uniformM1(reversed, copy, actual, width, count, .02, 8.));
+    compareModes(actual, expected, 2.e-13);
+    ASSERT_TRUE(astro_cuda::uniformScattering(basis, state, width, count, 1., .01, 8., 8., 2, .005));
+    ASSERT_TRUE(astro_cuda::uniformScattering(reversed, copy, width, count, 1., .01, 8., 8., 2, .005));
+    compareModes(copy, state, 2.e-12);
+}
+
 template <int D>
 void compareScattering() {
     constexpr int width = 5, steps = 3;
@@ -434,24 +467,37 @@ TEST(CudaRadiation, BernsteinConeLimiterScalesStateAndSourceOnDevice) {
     limitedStage<3>();
 }
 
-TEST(CudaRadiation, ResidentScatteringPreservesInvalidMeanAndCflRetries) {
-    if (!astro_cuda::available())
-        GTEST_SKIP();
-    using Grid = HyperSubgrid<double, 2, 5, 3, ImexTransport<3>, RadiationState>;
+template <int D>
+void scatteringRetries() {
+    using Grid = HyperSubgrid<double, D, 5, 3, ImexTransport<3>, RadiationState>;
     Grid grid;
     ScopedMode const select(Mode::gpu);
     auto const completed = astro_cuda::radiationSteps();
-    grid.initialize([](auto const &) { return RadiationState<double, 2>({0, 0, 1}); });
+    grid.initialize([](auto const &) {
+        std::array<double, D + 1> state{};
+        state[D] = 1;
+        return RadiationState<double, D>(state);
+    });
     double const limit = grid.beginStep();
     auto const start = grid.state();
     EXPECT_FALSE(grid.tryCudaScattering(2 * limit, 0, 0));
     compareModes(grid.state(), start, 0);
     auto &u = grid.prepareStage(0);
-    u[2][0][0] = -1;
+    u[D][0][0] = -1;
     auto const invalid = u;
     EXPECT_FALSE(grid.tryCudaScattering(.001, 0, 0, 2));
     EXPECT_EQ(astro_cuda::radiationSteps(), completed);
     compareModes(grid.state(), invalid, 0);
+    grid.prepareStage(0)[D][0][0] = 1;
+    EXPECT_TRUE(grid.tryCudaScattering(.001, 0, 0, 2));
+    EXPECT_EQ(astro_cuda::radiationSteps(), completed + 8);
+}
+
+TEST(CudaRadiation, ResidentScatteringPreservesInvalidMeanAndCflRetries) {
+    if (!astro_cuda::available())
+        GTEST_SKIP();
+    scatteringRetries<2>();
+    scatteringRetries<3>();
 }
 
 template <class State>

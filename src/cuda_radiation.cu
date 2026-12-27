@@ -297,7 +297,10 @@ __device__ double dgIncrement(hydro::Basis<D> const *basis, RadiationModes<D> co
     auto const &b = *basis;
     __shared__ Cell modes, adjacent[2], increment;
     __shared__ M1 nodes[B::nodes];
-    __shared__ double samples[D + 1][B::nodes], projected[D + 1][2][B::surface];
+    // The resident 3D path already computes both speeds for its CFL check.
+    constexpr int speedRows = D == 3 && resident ? 2 : 0;
+    __shared__ double samples[D + 1 + speedRows][B::nodes];
+    __shared__ double projected[D + 1][2][B::surface];
     if (t < entries) {
         modes.value[f][m] = input[i].value[f][m];
         increment.value[f][m] = 0;
@@ -328,6 +331,10 @@ __device__ double dgIncrement(hydro::Basis<D> const *basis, RadiationModes<D> co
             auto const local = wave(nodes[t], d);
             if constexpr (D == 2)
                 volume = local;
+            if constexpr (D == 3 && resident) {
+                samples[4][t] = local.lo;
+                samples[5][t] = local.hi;
+            }
             if constexpr (resident) {
                 // A per-direction bound at stage zero also bounds the sum
                 // of directional maxima used by HyperSubgrid::beginStep.
@@ -348,10 +355,20 @@ __device__ double dgIncrement(hydro::Basis<D> const *basis, RadiationModes<D> co
             }
             increment.value[field][b.target[d][j]] += scale * value;
         }
-        __syncthreads();
-        constexpr bool reuse = D == 2;
         Wave endpoint{};
-        if constexpr (reuse) {
+        if constexpr (D == 3 && resident) {
+            // The endpoints span two warps. Read the volume rows before the
+            // barrier that permits the face fluxes to overwrite them.
+            if (t < 2 * B::faceNodes) {
+                int const node = b.endpoint[d][t / B::faceNodes][t % B::faceNodes];
+                for (int j = 0; j <= D; ++j)
+                    endpoint.flux.f[j] = samples[j][node];
+                endpoint.lo = samples[4][node];
+                endpoint.hi = samples[5][node];
+            }
+        }
+        __syncthreads();
+        if constexpr (D == 2) {
             int const side = t / B::faceNodes, q = t % B::faceNodes;
             int const node = t < 2 * B::faceNodes ? b.endpoint[d][side][q] : 0;
             // In 2D the 16 Lobatto nodes fit in the same warp as both
@@ -368,7 +385,7 @@ __device__ double dgIncrement(hydro::Basis<D> const *basis, RadiationModes<D> co
             auto const local = nodes[b.endpoint[d][side][q]];
             auto const other = evaluate(b, adjacent[side], b.endpoint[d][1 - side][q]);
             M1 flux;
-            if constexpr (reuse) {
+            if constexpr (D == 2 || resident) {
                 auto const remote = wave(other, d);
                 flux = side ? hll(local, endpoint, other, remote, invTau2) :
                               hll(other, remote, local, endpoint, invTau2);
