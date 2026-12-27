@@ -81,12 +81,18 @@ inline Binary equilibrium(Mesh3 const& mesh, gravity::Solver& solver, std::vecto
             return phi + frame.centrifugal({mesh.point(i, j, j)[0], 0, 0});
         };
         int peak = n / 2;
+        double b = onAxis(peak);
         for (int i = 1; i < n - 1; ++i) {
             double const x = mesh.point(i, 0, 0)[0];
-            if (x > center[0] && x < center[1] && onAxis(i) > onAxis(peak))
-                peak = i;
+            if (x > center[0] && x < center[1] && i != peak) {
+                double const value = onAxis(i);
+                if (value > b) {
+                    peak = i;
+                    b = value;
+                }
+            }
         }
-        double const a = onAxis(peak - 1), b = onAxis(peak), c = onAxis(peak + 1);
+        double const a = onAxis(peak - 1), c = onAxis(peak + 1);
         if (!(b >= a && b >= c && 2 * b > a + c))
             throw std::runtime_error("Binary SCF could not bracket L1");
         double const delta = (c - a) / (2 * (2 * b - a - c));
@@ -94,17 +100,17 @@ inline Binary equilibrium(Mesh3 const& mesh, gravity::Solver& solver, std::vecto
         double const c2 = b + 0.25 * (c - a) * delta;
         double donor = 0, minimum = c2;
         accretor.clear();
+        double const r1 = .61 * separation, r2 = .49 * separation;
+        std::array<double, 2> const limit2{r1 * r1, r2 * r2};
         mesh.each([&](std::size_t p, int i, int j, int k) {
-            Vec x = mesh.point(i, j, k);
+            Vec const x = mesh.point(i, j, k);
             int const s = x[0] > frame.l1;
-            double const phi = solver.potential(i, j, k) + frame.centrifugal(x);
-            x[0] -= center[s];
             // Exclude disconnected external lobes past L2 and L3.
-            double const limit = (s ? 0.49 : 0.61) * separation;
-            if (norm2(x) > limit * limit) {
+            if (norm2({x[0] - center[s], x[1], x[2]}) > limit2[s]) {
                 potential[p] = 0;
                 return;
             }
+            double const phi = solver.potential(i, j, k) + frame.centrifugal(x);
             potential[p] = phi;
             if (s) {
                 donor += power(c2 - phi);

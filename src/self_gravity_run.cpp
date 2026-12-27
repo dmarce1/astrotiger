@@ -374,12 +374,13 @@ namespace {
                 total.thermal += dv * cell[4] - kinetic;
                 total.binding += 0.5 * m * solver.potential(i, j, k);
                 total.peak = std::max(total.peak, cell[3]);
-                if (norm2(x) < h * h)
+                double const radius2 = norm2(x);
+                if (radius2 < h * h)
                     total.center += cell[3] / 8;
                 for (int d = 0; d < 3; ++d)
                     total.momentum[d] += dv * cell[d];
                 if (evrard) {
-                    double const r = std::sqrt(norm2(x));
+                    double const r = std::sqrt(radius2);
                     int const b = int(r / h);
                     if (b < mesh.n / 2) {
                         radialMass[b] += m;
@@ -597,11 +598,13 @@ namespace {
                     if (slab) {
                         transverse += std::hypot(a[0] / a[3] - 0.8, a[1] / a[3] - 0.6, a[2] / a[3]);
                     } else {
-                        double const phase = 2 * pi * (x[0] + 2 * x[1] + 2 * x[2]) / 3;
-                        cosine += (a[3] - 1) * std::cos(phase);
-                        sine += (a[3] - 1) * std::sin(phase);
-                        refCos += (ref[3] - 1) * std::cos(phase);
-                        refSin += (ref[3] - 1) * std::sin(phase);
+                        double const axial = std::fma(2., x[2], std::fma(2., x[1], x[0]));
+                        double const phase = 2 * pi * axial / 3;
+                        double const c = std::cos(phase), s = std::sin(phase);
+                        cosine += (a[3] - 1) * c;
+                        sine += (a[3] - 1) * s;
+                        refCos += (ref[3] - 1) * c;
+                        refSin += (ref[3] - 1) * s;
                     }
                     if (run.output)
                         csv << ',' << ref[3] << ',' << ref[0] << ',' << ref[1] << ',' << ref[2]
