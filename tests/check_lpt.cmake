@@ -1,8 +1,14 @@
 # Exercise the full EB solve exactly once. A deliberately noncubic fresh-start
 # count on restart detects accidental regeneration, even for deterministic ICs.
-set(cmd "${driver}" --hpx:threads=1 --hpx:use-process-mask --run.problem=dark_matter
-  --run.mode=2lpt --grid.cellsPerAxis=8 --run.finalTime=4 --output.interval=1)
 set(dir "${CMAKE_CURRENT_BINARY_DIR}/test_lpt")
+set(start "${driver}")
+if(launcher)
+  separate_arguments(launch NATIVE_COMMAND "${launcher}")
+  set(start ${launch} "${driver}" --hpx:localities=2 --hpx:ini=hpx.parcel.mpi.enable=1)
+  set(dir "${CMAKE_CURRENT_BINARY_DIR}/test_lpt_distributed")
+endif()
+set(cmd ${start} --hpx:threads=1 --hpx:use-process-mask --run.problem=dark_matter
+  --run.mode=2lpt --grid.cellsPerAxis=8 --run.finalTime=4 --output.interval=1)
 file(MAKE_DIRECTORY "${dir}/full" "${dir}/restart")
 execute_process(COMMAND ${cmd} --initial.particleCount=512 --checkpoint.interval=1
   WORKING_DIRECTORY "${dir}/full" OUTPUT_VARIABLE full RESULT_VARIABLE status)
