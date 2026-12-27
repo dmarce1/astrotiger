@@ -213,7 +213,7 @@ TEST(Options, HpxRebuildsLocalSahaProjection) {
     hydro.eos = "helmholtz";
     hydro.species = 2;
     hydro.composition = chemistry::Composition::parse("HD,{{0.5,H2},{0.5,He-4}}");
-    hydro.sahaH2 = hydro.sahaDeuterium = true;
+    hydro.sahaH2 = hydro.sahaDeuterium = hydro.sahaHydrogenIons = true;
     hydro.useLocalSaha();
 
     std::vector<char> buffer;
@@ -227,6 +227,7 @@ TEST(Options, HpxRebuildsLocalSahaProjection) {
     EXPECT_TRUE(received.hydro.localSaha);
     EXPECT_TRUE(received.hydro.sahaH2);
     EXPECT_TRUE(received.hydro.sahaDeuterium);
+    EXPECT_TRUE(received.hydro.sahaHydrogenIons);
     EXPECT_LT(received.hydro.sahaProjection.deuterium, received.hydro.sahaProjection.charges.size());
     EXPECT_EQ(received.hydro.sahaProjection.deuterium, hydro.sahaProjection.deuterium);
     EXPECT_TRUE(received.hydro.localPlasma());

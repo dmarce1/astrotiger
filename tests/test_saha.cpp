@@ -3,6 +3,7 @@
 #include <experimental/simd>
 #include <initializer_list>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 
 #include <gtest/gtest.h>
@@ -346,6 +347,9 @@ void checkMolecularResponse(Hydro h) {
             EXPECT_NEAR(recovered.h2Fraction, s.h2Fraction, 1.e-9);
             EXPECT_NEAR(recovered.hdFraction, s.hdFraction, 1.e-9);
             EXPECT_NEAR(recovered.d2Fraction, s.d2Fraction, 1.e-9);
+            EXPECT_NEAR(recovered.hMinusFraction, s.hMinusFraction, 1.e-9 * s.hMinusFraction);
+            EXPECT_NEAR(recovered.h2PlusFraction, s.h2PlusFraction, 1.e-9 * s.h2PlusFraction);
+            EXPECT_NEAR(recovered.h3PlusFraction, s.h3PlusFraction, 1.e-9 * s.h3PlusFraction);
         }
         if (t < 2000)
             continue;
@@ -379,6 +383,123 @@ TEST(HelmholtzSahaHD, CoupledResponseAndInversion) {
     auto h = mixture({{0.2, 1, 1}, {0.55, 2, 1}, {0.25, 4, 2}});
     h.sahaDeuterium = true;
     checkMolecularResponse(h);
+}
+
+TEST(HelmholtzSahaIons, CoupledResponseAndInversion) {
+    auto h = gas();
+    h.sahaHydrogenIons = true;
+    checkMolecularResponse(h);
+    h = mixture({{0.2, 1, 1}, {0.55, 2, 1}, {0.25, 4, 2}});
+    h.sahaHydrogenIons = h.sahaDeuterium = true;
+    checkMolecularResponse(h);
+}
+
+TEST(HelmholtzSahaIons, ChargeConservationAndMassAction) {
+    auto h = mixture({{1., 1, 1}});
+    h.sahaHydrogenIons = h.sahaH2 = true;
+    helmholtz::Eos const eos;
+    constexpr double k = 1.380658e-16, avo = 6.0221367e23;
+    struct Reference {
+        double t, gibbsMinus, gibbsPair, q3;
+    };
+    constexpr Reference data[] = {{1000, 41.666, 172.464, 245.775}, {2000, 0, 75.800, 1108.539},
+        {3000, -89.048, -22.614, 3698.310}, {5000, 0, -218.892, 23905.737},
+        {8000, 0, 0, 0}, {20000, 0, 0, 0}};
+    for (double rho : {1.e-6, 0.1}) {
+        SCOPED_TRACE(rho);
+        for (auto const& [t, gibbsMinus, gibbsPair, q3] : data) {
+            SCOPED_TRACE(t);
+            SahaState s{};
+            ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, t, s));
+            double const minus = s.hMinusFraction, pair = s.h2PlusFraction / 2;
+            double const triple = s.h3PlusFraction / 3;
+            ASSERT_GT(minus, 0.);
+            ASSERT_GT(pair, 0.);
+            ASSERT_GT(triple, 0.);
+            double const atoms = 1 - s.h2Fraction - minus - 2 * pair - 3 * triple;
+            double const eta = s.eta - rho / 0.1;
+            double const p = atoms / (1 + 2 * std::exp(eta + 13.59844 * 1.602e-12 / (k * t)));
+            double const a = atoms - p;
+            EXPECT_GT(a, 0.);
+            EXPECT_NEAR((p + pair + triple) / (s.freeCharge + minus), 1., 2.e-5);
+            EXPECT_NEAR(1 / s.molecularWeight, 1 + s.freeCharge - s.h2Fraction / 2 -
+                pair - 2 * triple, 2.e-15);
+            if (rho == 0.1 && t == 8000)
+                EXPECT_GT(minus, s.freeCharge);
+            if (t == 1000)
+                EXPECT_GT(triple, 0.99 * s.freeCharge);
+            if (rho != 1.e-6 || t > 5000)
+                continue;
+            // Ideal pressure equilibrium constants at one bar from NIST-JANAF
+            // H-001, H-002, H-003 and H-051. H- -> H + e and H2+ -> H + p.
+            double const pressure = rho * avo * k * t / 1.e6;
+            auto const equilibrium = [=](double gibbs) {
+                return std::exp(-1000 * gibbs / (8.314462618 * t));
+            };
+            if (gibbsMinus != 0) {
+                double const km = equilibrium(gibbsMinus);
+                EXPECT_NEAR(pressure * a * s.freeCharge / (minus * km), 1., 0.005);
+            }
+            double const kp = equilibrium(gibbsPair);
+            EXPECT_NEAR(pressure * a * p / (pair * kp), 1., 0.02);
+
+            // Recover the spin-inclusive partition function of H3+ from
+            // 2H + p equilibrium and compare with Mizus et al. Table 3.
+            double const scale = 2 * std::numbers::pi * k * t / (avo * 6.62607015e-27 * 6.62607015e-27);
+            double const trans = std::pow(scale * std::sqrt(0.503912516 * 0.6716395), 3);
+            double const binding = 4.478007 * 1.602176634e-12 / k + 417780 / 8.314462618 + 92.25;
+            double const measured = 32 * trans * triple * std::exp(-binding / t) /
+                (rho * avo * rho * avo * a * a * p);
+            EXPECT_NEAR(measured / q3, 1., 0.002);
+        }
+    }
+}
+
+TEST(HelmholtzSahaIons, NetChargeAtPairTableEdge) {
+    auto h = mixture({{1., 1, 1}});
+    h.sahaHydrogenIons = h.sahaH2 = true;
+    helmholtz::Eos const eos;
+    SahaState s{};
+    // Near equal positive and negative charges, only their difference
+    // sets the HELM density. The cool classical fallback is inapplicable.
+    ASSERT_TRUE(evaluateSaha(eos.tableView(), h, 1.e-8, 1.e12, s));
+    EXPECT_GT(s.hMinusFraction, 50 * s.freeCharge);
+    EXPECT_GT(1.e-8 * s.freeCharge, helmholtz::minimum_electron_density);
+    EXPECT_FALSE(evaluateSaha(eos.tableView(), h, 1.e-10, 1.e12, s));
+}
+
+TEST_F(HelmholtzLocalSaha, HydrogenIonLabelsAndCache) {
+    select("H-,H2+,H3+,D2,HD,He-4");
+    auto& h = globalOptions.hydro;
+    h.sahaH2 = h.sahaDeuterium = true;
+    h.useLocalSaha();
+    auto const samples = stellar_eos::projectPlasma<double, 6>([](int i) {
+        std::array<double, 6> values{};
+        values[i] = 1;
+        return values;
+    });
+    auto fixed = mixture({{1., 1.008, 1}});
+    fixed.sahaH2 = fixed.sahaHydrogenIons = true;
+    helmholtz::Eos const eos;
+    SahaState expected{};
+    ASSERT_TRUE(evaluateSaha(eos.tableView(), fixed, h.densityUnit, 8000., expected));
+    double const e = expected.energy.value / (h.velocityUnit * h.velocityUnit);
+    auto const eval = [&](int i) { return stellar_eos::fromEnergy(1., e, samples[i]); };
+    EXPECT_EQ(eval(0).hMinusFraction, 0.);
+    h.sahaHydrogenIons = true;
+    for (int i : {0, 1, 2}) {
+        auto const local = eval(i);
+        EXPECT_NEAR(local.temperature, 8000., 1.e-5);
+        EXPECT_NEAR(local.hMinusFraction / expected.hMinusFraction, 1., 1.e-8);
+        EXPECT_NEAR(local.h2PlusFraction / expected.h2PlusFraction, 1., 1.e-8);
+        EXPECT_NEAR(local.h3PlusFraction / expected.h3PlusFraction, 1., 1.e-8);
+    }
+    for (int i : {3, 5}) {
+        auto const state = eval(i);
+        EXPECT_GT(state.temperature, 0.);
+        EXPECT_EQ(state.hMinusFraction + state.h2PlusFraction + state.h3PlusFraction, 0.);
+    }
+    EXPECT_GT(eval(4).h3PlusFraction, 0.);
 }
 
 TEST(HelmholtzSahaHD, DissociationAndIsotopeExchange) {

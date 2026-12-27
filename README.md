@@ -785,6 +785,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.sahaMixture` | unset | Equilibrium ionization using `local` or a fixed list of X:A:Z triples |
 | `hydro.sahaH2` | false | Include H₂ dissociation equilibrium with either Saha mixture |
 | `hydro.sahaDeuterium` | false | Resolve HD and D₂ separately, requires `hydro.sahaH2=true` |
+| `hydro.sahaHydrogenIons` | false | Include H⁻, H₂⁺ and H₃⁺, requires `hydro.sahaH2=true` |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -833,6 +834,7 @@ checkpointed species data and ordered labels. The stored
 with `(0, 0)` and local atomic Saha with `(-1, 0)`. For both
 local and fixed Saha, the stored second value is −3 for pooled H₂ and
 −4 for [separate HD and D₂ equilibrium](#separate-hd-and-d₂-equilibrium).
+With hydrogen ions enabled the corresponding tags are −5 and −6.
 Use the same settings on restart. Run `python3 benchmark/check_molecular_weight.py
 build_helm/astrotiger` for uniform and AMR checks with h5py and NumPy.
 Add `--launcher "hpxrun.py -p tcp"` for a two-locality comparison on
@@ -928,9 +930,9 @@ gas state. The EOS does not change the transported species. For example,
 a cell labelled `H` can form molecules and one labelled `H2` can dissociate.
 By default all hydrogen isotopes contribute to the same hydrogen pool
 by number. Enable `hydro.sahaDeuterium` to distinguish HD and D₂.
-Both modes omit molecular ions and other bound molecules.
+Both modes can also include H⁻, H₂⁺ and H₃⁺ with `hydro.sahaHydrogenIons`.
 
-At each temperature and trial electron chemical potential, let a be the
+For H₂ alone, at each temperature and trial electron potential, let a be the
 neutral fraction of the unbound hydrogen. The Saha solver finds the
 unbound fraction y from 1 − y = 2 n(H,total) a² y² / K(T), simultaneously
 with charge neutrality. K = n(H)²/n(H₂) uses the ideal-gas equilibrium
@@ -940,7 +942,7 @@ The partition sum includes bound rotational and vibrational levels of
 the electronic ground state with equilibrium ortho and para weights,
 using [Popovas & Jørgensen (2016), Eqs. 36–39 and Table 2](https://arxiv.org/pdf/1607.04479#page=15).
 
-Every molecule removes one particle from the atomic gas, giving
+Each H₂ molecule removes one particle from the atomic gas, giving
 μ = Ā / (1 + q̄ − n(H₂)/n(nuclei)). The molecular ground state sets the
 zero of hydrogen energy. Dissociated hydrogen carries half the dissociation
 energy per nucleus, including when ionized. Internal excitation, binding
@@ -975,7 +977,7 @@ unsupported in this mode.
 Silo reports `equilibrium_h2_fraction`, `equilibrium_hd_fraction` and
 `equilibrium_d2_fraction`. Each value is twice the number of molecules of
 that kind divided by the total number of H and D nuclei. Their sum is
-the bound fraction. Half the HD value belongs to each isotope. All three
+the fraction in neutral molecules. Half the HD value belongs to each isotope. All three
 are zero where neither isotope is present. The EOS leaves the transported
 species unchanged.
 
@@ -996,6 +998,46 @@ strongly as odd J. The tests use independent NIST-JANAF Gibbs energies
 for [H](https://janaf.nist.gov/tables/H-001.html),
 [D](https://janaf.nist.gov/tables/D-001.html) and
 [HD](https://janaf.nist.gov/tables/D-005.html).
+
+###### Hydrogen ion equilibrium
+
+Add `--hydro.sahaHydrogenIons=true` to either molecular Saha mode. For example,
+
+```sh
+./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.composition=H --hydro.sahaMixture=local --hydro.sahaH2=true \
+  --hydro.sahaHydrogenIons=true --hydro.densityUnit=1e-4 \
+  --hydro.velocityUnit=7e5 --run.finalTime=.00001
+```
+
+A fixed `hydro.sahaMixture` works too. The solver uses the available nuclei
+regardless of the initial charge or molecule labels. With separate isotope
+inventories, only protium forms these three ions. D⁻ and deuterated
+molecular ions are outside this model.
+
+| Silo field | Fraction of the total H + D inventory, N |
+| --- | --- |
+| `equilibrium_h_minus_fraction` | n(H⁻) / N |
+| `equilibrium_h2_plus_fraction` | 2 n(H₂⁺) / N |
+| `equilibrium_h3_plus_fraction` | 3 n(H₃⁺) / N |
+
+The [coupled equilibrium](https://arxiv.org/pdf/astro-ph/0309487#page=4)
+includes H + e ⇌ H⁻, H + H⁺ ⇌ H₂⁺ and H₂ + H⁺ ⇌ H₃⁺. Each molecular
+ion carries one positive charge. Free electrons and H⁻ together balance
+all positive charges. Relative to free nuclei, H₂⁺ removes one heavy
+particle and H₃⁺ removes two. Binding, excitation and particle counts enter
+the EOS and its derivatives. No new species are transported.
+
+The solver uses the [H electron affinity](https://webbook.nist.gov/cgi/cbook.cgi?ID=C12385136&Mask=20),
+[H₂⁺ dissociation threshold](https://nat.vu.nl/~mbeyer/molecularions/uploads/papers/beyer2019a.pdf#page=4)
+and [0 K proton affinity of H₂](https://atct.anl.gov/~ruscic/reprints/Widicus%20Weaver%202009.pdf#page=4).
+Positive sums of Boltzmann factors approximate the partition functions of
+[H₂⁺](https://doi.org/10.3847/1538-4357/aa9712) and
+[H₃⁺](https://arxiv.org/pdf/1704.04096#page=6), with additional data from
+[JANAF](https://janaf.nist.gov/tables/H-051.html) and
+[Miller et al.](https://exomol.com/static/papers/489.pdf#page=6).
+Above 25,200 K for H₂⁺ or 10,000 K for H₃⁺ these finite sums are
+extrapolations. Use the ion abundances for cool molecular gas.
 
 #### Planar Noh wall shock
 

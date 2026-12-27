@@ -16,6 +16,7 @@ FIELD = "mean_molecular_weight"
 H2 = "equilibrium_h2_fraction"
 HD = "equilibrium_hd_fraction"
 D2 = "equilibrium_d2_fraction"
+IONS = ("equilibrium_h_minus_fraction", "equilibrium_h2_plus_fraction", "equilibrium_h3_plus_fraction")
 # The two Sod fronts coincide with stripe boundaries at x = 1/4 and 3/4.
 COMPOSITION = "--hydro.composition=H2,He-4,H+,{{0.5,H-1},{0.5,He-4}}"
 
@@ -152,6 +153,8 @@ def check_hydrogen(driver, root):
             np.testing.assert_array_equal(a[field][:], b[field][:], err_msg=field)
     for path in (fixed, local):
         with h5py.File(path.with_suffix("").with_suffix(".silo"), "r") as silo:
+            if any(name in silo for name in IONS):
+                raise AssertionError("Ion diagnostics present with ionic equilibrium disabled")
             fraction = quadvar(silo, H2)
             if not np.all((fraction > 0.5) & (fraction < 1)) or np.ptp(fraction) < 0.001:
                 raise AssertionError("Expected spatially varying, predominantly molecular hydrogen")
@@ -226,6 +229,52 @@ def check_deuterium(driver, root):
             raise AssertionError("Missing deuterated molecules on AMR restart")
 
 
+def check_ions(driver, root):
+    base = ["--run.problem=sod", "--hydro.eos=helmholtz", "--hydro.integrator=rk",
+            "--hydro.densityUnit=1e-4", "--hydro.velocityUnit=7e5", "--hydro.sahaH2=true",
+            "--hydro.sahaHydrogenIons=true", "--output.interval=0", "--checkpoint.interval=1"]
+    start = [*base, "--run.finalTime=.00001"]
+    fixed = run(driver, root / "ions_fixed", *start, "--hydro.sahaMixture=1:1.008:1")[-1]
+    local = run(driver, root / "ions_local", *start, "--hydro.sahaMixture=local",
+                "--hydro.composition=H3+")[-1]
+    with h5py.File(fixed.with_suffix("").with_suffix(".silo"), "r") as a, \
+            h5py.File(local.with_suffix("").with_suffix(".silo"), "r") as b:
+        for name in (*IONS, FIELD, H2):
+            values = quadvar(a, name)
+            np.testing.assert_allclose(quadvar(b, name), values, rtol=1.e-8, equal_nan=False)
+            if not (np.all(values > 0) and np.ptp(values) > 0):
+                raise AssertionError(f"Expected varying {name} in pure hydrogen")
+
+    mesh = [*base, "--amr.layout=octree", "--amr.levels=1", "--amr.blockSize=4",
+            "--grid.cellsPerAxis=28", "--amr.subcycle=true", "--hydro.sahaMixture=local",
+            "--hydro.sahaDeuterium=true", "--hydro.composition=H-,D2,H2+,HD"]
+    first = run(driver, root / "ions_amr", *mesh, "--run.finalTime=.00001")[-1]
+    last = run(driver, root / "ions_restart", *mesh, "--run.finalTime=.00002",
+               f"--checkpoint.restart={first}")[-1]
+    with h5py.File(last, "r") as state, h5py.File(last.with_suffix("").with_suffix(".silo"), "r") as silo:
+        assert state.attrs["helmholtz_zbar"] == -6
+        def field(name):
+            if name not in silo:
+                raise AssertionError(f"Missing AMR {name}")
+            return np.concatenate([quadvar(silo[f"patch{i}"], name) for i in range(len(state["patches"]))])
+
+        s = state["species"][:]
+        h, d = 1.008, 2.01410177812
+        nh = (s[0] + s[2]) / h + s[3] / (h + d)
+        nd = s[1] / d + s[3] / (h + d)
+        bound = field(H2) + 0.5 * field(HD)
+        if not np.any(nh == 0):
+            raise AssertionError("Missing pure deuterium cell")
+        for name in IONS:
+            values = field(name)
+            if not (np.all(values >= 0) and np.any(values > 0)):
+                raise AssertionError(f"Invalid {name} on AMR restart")
+            np.testing.assert_array_equal(values[nh == 0], 0.)
+            bound += values
+        if not np.all((nh + nd) * bound <= nh + 1.e-12):
+            raise AssertionError("Ion and molecular fractions exceed local H inventory")
+
+
 def check_distributed(args, root, mode):
     from check_hpx_patches import traffic
     from check_species_hpx import checkpoints, compare, hpx_command
@@ -237,13 +286,15 @@ def check_distributed(args, root, mode):
                    "--amr.layout=octree", "--amr.levels=1", "--amr.subcycle=true",
                    "--output.interval=0", "--checkpoint.interval=1"]
         restart = mode == "saha" and len(masses) > 1
-        if mode in ("h2", "hd"):
+        if mode in ("h2", "hd", "ions"):
             if len(masses) == 1:
                 continue
             options.extend(["--hydro.sahaMixture=local", "--hydro.sahaH2=true",
                             "--hydro.densityUnit=1e-4", "--hydro.velocityUnit=4e5"])
-            if mode == "hd":
+            if mode in ("hd", "ions"):
                 options.append("--hydro.sahaDeuterium=true")
+            if mode == "ions":
+                options.append("--hydro.sahaHydrogenIons=true")
         elif mode == "saha":
             options.extend(SAHA)
         if restart:
@@ -281,6 +332,7 @@ if __name__ == "__main__":
         check_saha(args.driver, root)
         check_hydrogen(args.driver, root)
         check_deuterium(args.driver, root)
+        check_ions(args.driver, root)
         if args.launcher:
-            for mode in ("full", "saha", "h2", "hd"):
+            for mode in ("full", "saha", "h2", "hd", "ions"):
                 check_distributed(args, root, mode)

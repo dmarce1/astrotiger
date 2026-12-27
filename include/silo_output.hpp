@@ -45,6 +45,9 @@ inline constexpr char kMolecularWeightName[] = "mean_molecular_weight";
 inline constexpr char kH2FractionName[] = "equilibrium_h2_fraction";
 inline constexpr char kHDFractionName[] = "equilibrium_hd_fraction";
 inline constexpr char kD2FractionName[] = "equilibrium_d2_fraction";
+inline constexpr char kHMinusFractionName[] = "equilibrium_h_minus_fraction";
+inline constexpr char kH2PlusFractionName[] = "equilibrium_h2_plus_fraction";
+inline constexpr char kH3PlusFractionName[] = "equilibrium_h3_plus_fraction";
 
 inline bool hasMolecularWeight(std::size_t speciesCount) {
     auto const& hydro = getOptions().hydro;
@@ -67,8 +70,10 @@ inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
             // contiguous scratch allocation for the requested fractions.
             std::unique_ptr<double[]> fractions;
             auto const size = values.size();
+            auto const ionStart = size * (hydro.sahaDeuterium ? 3 : 1);
             if (hydro.sahaH2)
-                fractions = std::make_unique_for_overwrite<double[]>(size * (hydro.sahaDeuterium ? 3 : 1));
+                fractions = std::make_unique_for_overwrite<double[]>(
+                    ionStart + (hydro.sahaHydrogenIons ? 3 * size : 0));
             for (std::size_t i = 0; i < values.size(); ++i) {
                 auto const gas = fields.equilibriumGas(species, i);
                 values[i] = gas.molecularWeight;
@@ -78,6 +83,11 @@ inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
                     fractions[size + i] = gas.hdFraction;
                     fractions[2 * size + i] = gas.d2Fraction;
                 }
+                if (hydro.sahaHydrogenIons) {
+                    fractions[ionStart + i] = gas.hMinusFraction;
+                    fractions[ionStart + size + i] = gas.h2PlusFraction;
+                    fractions[ionStart + 2 * size + i] = gas.h3PlusFraction;
+                }
             }
             write(kMolecularWeightName, values.data());
             if (fractions)
@@ -85,6 +95,11 @@ inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
             if (hydro.sahaDeuterium) {
                 write(kHDFractionName, fractions.get() + size);
                 write(kD2FractionName, fractions.get() + 2 * size);
+            }
+            if (hydro.sahaHydrogenIons) {
+                write(kHMinusFractionName, fractions.get() + ionStart);
+                write(kH2PlusFractionName, fractions.get() + ionStart + size);
+                write(kH3PlusFractionName, fractions.get() + ionStart + 2 * size);
             }
             return;
         }
