@@ -104,6 +104,36 @@ H5::PredType const& dataType() {
     }
 }
 
+// The canonical text is stored once per file, in transported field order.
+// Compare before loading any fields, including when the new run is anonymous.
+template <bool writing>
+void compositionMetadata(H5::H5File const& file, std::string const& path, int count) {
+    constexpr auto name = "species_composition";
+    auto const expected = getOptions().hydro.composition.metadata(count);
+    if constexpr (!writing) {
+        if (file.nameExists(name) != !expected.empty()) {
+            throw std::runtime_error("Incompatible species_composition in " + path);
+        }
+    }
+    if (expected.empty()) {
+        return;
+    }
+    hsize_t const length = expected.size();
+    H5::DataSpace const space(1, &length);
+    auto const& type = H5::PredType::NATIVE_UCHAR;
+    if constexpr (writing) {
+        file.createDataSet(name, type, space).write(expected.data(), type);
+    } else {
+        auto const data = file.openDataSet(name);
+        requireDataset(data, space, type, name, path);
+        std::string stored(expected.size(), '\0');
+        data.read(stored.data(), type);
+        if (stored != expected) {
+            throw std::runtime_error("Incompatible species_composition in " + path);
+        }
+    }
+}
+
 // Legacy checkpoints carry neither the species count nor a density dataset.
 // Require both for a mixture so restarting with transport disabled cannot
 // silently discard the composition.
@@ -123,6 +153,7 @@ bool speciesMetadata(
         }
         modal = stored;
     }
+    compositionMetadata<writing>(file, path, count);
     if (count) {
         require("species_count", count);
     }

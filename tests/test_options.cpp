@@ -1,3 +1,4 @@
+#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -30,7 +31,13 @@ TEST(Options, HpxRoundTrip) {
     sent.hydro.velocityUnit = 3e8;
     sent.hydro.gamma = 1.4;
     EXPECT_EQ(sent.hydro.species, 0);
+    EXPECT_TRUE(sent.hydro.composition.empty());
     sent.hydro.species = 257;
+    std::string mixture = "{{0.7,H},{0.3,He}},H2,C-12";
+    for (int i = 3; i < sent.hydro.species; ++i) {
+        mixture += ",H2";
+    }
+    sent.hydro.composition = chemistry::Composition::parse(mixture);
     EXPECT_EQ(sent.hydro.srhdSolver, RiemannSolver::hllc);
     sent.hydro.srhdSolver = RiemannSolver::hll;
     EXPECT_EQ(sent.hydro.mhdSolver, RiemannSolver::hlld);
@@ -95,6 +102,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.hydro.velocityUnit, sent.hydro.velocityUnit);
     EXPECT_EQ(received.hydro.gamma, sent.hydro.gamma);
     EXPECT_EQ(received.hydro.species, sent.hydro.species);
+    EXPECT_EQ(received.hydro.composition, sent.hydro.composition);
     EXPECT_EQ(received.hydro.srhdSolver, sent.hydro.srhdSolver);
     EXPECT_EQ(received.hydro.mhdSolver, sent.hydro.mhdSolver);
     EXPECT_EQ(received.hydro.mhdCleaning, sent.hydro.mhdCleaning);
