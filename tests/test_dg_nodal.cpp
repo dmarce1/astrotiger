@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include "dg/dg_nodal.hpp"
+#include "dg/dg_tables.hpp"
 
 namespace {
 
@@ -44,6 +45,64 @@ TEST(DgNodal, TwoPointSlopesAvoidOverflowWithoutLosingTinyDifferences) {
         EXPECT_EQ(value[1], tiny);
         EXPECT_EQ(value[2], 0.);
     }
+}
+
+TEST(DgNodal, PointModeHasIndexZero) {
+    constexpr auto& modes = dg_detail::gradedPowers<0, 3>;
+    static_assert(modes.size() == 1);
+    EXPECT_EQ(dg_detail::gradedIndex(modes.front()), 0);
+}
+
+TEST(DgNodal, LargeDerivativesPreserveOtherLanesAndTheVariation) {
+    using Pack = std::experimental::fixed_size_simd<double, 3>;
+    using DG = DgNodal<Pack, 1, 3, Quadrature::gaussLobatto>;
+    double const big = .75 * std::numeric_limits<double>::max();
+    double const tiny = std::numeric_limits<double>::denorm_min();
+    DG::Volume data{Pack(big), Pack(big), Pack(big)};
+    data[0][0] = -big;
+    data[1][0] = 0;
+    data[0][1] = -tiny;
+    data[1][1] = 0;
+    data[2][1] = tiny;
+    DG::strongDerivative<Placement::inPlace>(0, data);
+    for (auto const& slope : data) {
+        EXPECT_DOUBLE_EQ(slope[0], big);
+        EXPECT_EQ(slope[1], tiny);
+        EXPECT_EQ(slope[2], 0.);
+    }
+
+    using Scalar = DgNodal<double, 1, 3, Quadrature::gaussLobatto>;
+    double const full = std::numeric_limits<double>::max();
+    double const variation = Scalar::variation(0, {-big, -.2 * full, -.1 * full});
+    EXPECT_NEAR(variation / full, Scalar::variation(0, {-.75, -.2, -.1}), 2.e-15);
+
+    using Gauss = DgNodal<double, 1, 3>;
+    auto const slope = Gauss::strongDerivative(0, {-.55 * full, 0., .55 * full});
+    for (double x : slope) {
+        EXPECT_NEAR(x / full, .55 / Gauss::nodes[2], 2.e-15);
+    }
+}
+
+TEST(DgNodal, SubnormalMeansRoundAfterSummingAndRescalingFixesConstants) {
+    using DG = DgNodal<double, 2, 2>;
+    double const tiny = std::numeric_limits<double>::denorm_min();
+    DG::Volume data{tiny, 0., tiny, tiny};
+    EXPECT_EQ(DG::mean(data), tiny);
+    data.fill(tiny);
+    DG::rescale(data, tiny, .5);
+    for (double x : data) {
+        EXPECT_EQ(x, tiny);
+    }
+
+    using Pack = std::experimental::fixed_size_simd<double, 2>;
+    using Packed = DgNodal<Pack, 2, 2>;
+    Packed::Volume lanes{Pack(-tiny), Pack(0.), Pack(-tiny), Pack(-tiny)};
+    for (int i = 0; i < 4; ++i) {
+        lanes[i][1] = (i % 2 ? -1. : 1.) * std::numeric_limits<double>::max();
+    }
+    auto const mean = Packed::mean(lanes);
+    EXPECT_EQ(mean[0], -tiny);
+    EXPECT_EQ(mean[1], 0.);
 }
 
 TEST(DgNodal, ConstantMeansAreIndependentOfOtherSimdLanes) {
