@@ -5,6 +5,8 @@ trials.** At 48³ with four physical cores, four localities fell from
 109.71 to 68.86 ms. One locality with four workers took 86.36 ms in
 the control. These are warmed advance times for one CPU host. They
 exclude process startup and do not establish scaling between nodes.
+[Fresh-process timings](#startup-and-first-advance) show why
+one locality remains the better choice for short runs on this host.
 
 Use overlap by default on single-worker localities. With two workers per
 locality the result was mixed. The 16³ run took 6.2% longer with overlap,
@@ -92,6 +94,63 @@ values. A sparse replacement would still need to deliver eight directed
 buffers per four-locality tick. These measurements do not isolate any
 cost of the four empty slots. Retain the HPX collective for these dense
 layouts and revisit sparse actions at higher locality counts.
+
+## Startup and first advance
+
+**One locality finished this short job fastest.** On four physical
+cores, 4×1 with overlap completed the four warm advances in 66.66 ms
+versus 80.82 ms for 1×4. Including launch and shutdown, 4×1 took
+726.66 ms versus 180.85 ms for 1×4. The distributed console alone
+spent over 360 ms getting from process entry to the HPX user function.
+This benchmark uses one mesh per process, a fresh HPX runtime and a
+single 48³ problem with 8³ blocks. Each launch performs one initial
+subcycled advance followed by four more, totaling 860,160 cell updates.
+
+All times below are medians in milliseconds, **wait → overlap**.
+For each phase take the largest rank time in each launch, then the
+median of six launches per schedule. Process wins count faster launches
+with overlap. The [raw records](amr_radiation_startup.csv) cover all
+60 launches. The [driver notes](#fresh-processes) define the clocks.
+
+| HPX | Whole process | HPX startup | Mesh setup | First advance | Next four | Process wins |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1×2 | 236.18 → 235.88 | 19.01 → 18.91 | 15.52 → 17.98 | 36.65 → 36.99 | 126.35 → 126.67 | 2/6 |
+| 2×1 | 828.57 → 765.45 | 346.36 → 347.81 | 10.28 → 10.35 | 43.95 → 50.44 | 193.20 → 119.57 | 6/6 |
+| 1×4 | 180.85 → 184.66 | 22.34 → 23.31 | 16.22 → 20.02 | 24.68 → 24.01 | 80.82 → 81.44 | 1/6 |
+| 2×2 | 733.09 → 736.38 | 371.64 → 369.44 | 12.95 → 12.69 | 26.74 → 24.33 | 76.14 → 75.68 | 1/6 |
+| 4×1 | 773.34 → 726.66 | 369.44 → 363.34 | 10.25 → 10.40 | 29.19 → 27.16 | 108.15 → 66.66 | 6/6 |
+
+At 2×1 and 4×1, overlap won every process and warm comparison, reducing
+total process time by 7.6% and 6.0% respectively. The first advance at
+2×1 took 14.8% longer by median, with three wins and three losses.
+At 2×2, overlap won just one of six launches. Its median process time
+rose 0.4%. The console startup and setup phases precede the schedule
+choice taking effect. Differences there indicate launch variability.
+
+All 30 pairs agreed on the per-rank energy sums, work and traffic.
+Payload counts cover all five advances across all senders. RSS is the
+median of the largest per-process high-water mark at the end of the
+advances, before shutdown. Memory used by separate processes adds up
+across localities, even when the per-process figure falls.
+
+| HPX | Halo bytes | Buffers | RSS in MiB, wait → overlap |
+| --- | ---: | ---: | ---: |
+| 1×2 | 0 | 0 | 33.61 → 33.56 |
+| 2×1 | 2,048,000 | 20 | 45.38 → 45.38 |
+| 1×4 | 0 | 0 | 33.76 → 33.54 |
+| 2×2 | 2,048,000 | 20 | 46.68 → 46.50 |
+| 4×1 | 4,096,000 | 80 | 43.80 → 43.13 |
+
+The CPU executable at `445b30c` used the production schedule code
+merged in `7c6cbed`. The driver forces both schedules. All 485 audited inputs
+matched the MrCharlie copy. This separate exclusive run used
+the same physical cores as the paired matrix. The host was 100% idle
+at preflight. The monitor saw one kernel migration thread on CPU 25
+and no competing application. Outside activity peaked at 0.238 cores
+over a five-second sample. All trials are included.
+
+* Executable SHA-256 `c268e90143450f413f1bfd486c866ad31b08ef5a7fa46e19dc8348fea1bedb6a`
+* CSV SHA-256 `f92455d6121529ff7ae93c0640a7590427f8c3768e795da8255b77939a3fd126`
 
 ## Where the wait moved
 
