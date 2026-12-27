@@ -1,0 +1,98 @@
+\section{Weak and dynamical spacetime}\label{sec:relativity}
+\subsection{Waves or instantaneous constraints}
+In this section $G=c=1$ and the metric signature is $(-+++)$. The first post-Minkowskian (1PM) solver evolves a perturbation of flat space in harmonic coordinates.
+Write $\bar h_{\mu\nu}=h_{\mu\nu}-\eta_{\mu\nu}h/2$ for the trace reversal.
+Each of the ten symmetric components obeys the \sourceguide{include/linear_gr.hpp}{first-order wave system}
+\begin{equation}
+ \partial_t\bar h=\Pi,\qquad
+ \partial_t\Pi=\partial_i\Phi_i+16\pi T,\qquad
+ \partial_t\Phi_i=\partial_i\Pi ,
+\end{equation}
+where $T$ denotes the corresponding covariant stress-energy component \citep{weakgw}.
+There are 50 fields per node. The vacuum and prescribed-source problems use a local Taylor predictor at high order.
+The two-way option uses a Picard predictor with Valencia gas, the fluid HLL flux and exact light-speed wave fluctuations.
+The fluid responds to the metric but the wave operator omits gravitational self-interaction beyond first order.
+
+The \sourceguide{include/linear_gr_poisson_dg.hpp}{two-potential approximation} instead imposes periodic scalar constraints \citep{twopotentials}.
+For lapse squared $1+2\Phi$ and spatial metric $(1-2\Psi)\delta_{ij}$, write $\mathcal E$ and $S^i{}_j$ for Eulerian energy and stress.
+With the spatial mean removed from each source,
+\begin{equation}
+ \Delta\Psi=4\pi\mathcal E,\qquad
+ \Delta\Phi=4\pi\left(\mathcal E+S^i{}_i-
+              3\Delta^{-1}\partial_i\partial_j S^i{}_j\right).
+\end{equation}
+The isotropic pressure cancels from the projected stress, so gas at rest gives $\Phi=\Psi$.
+The plane-symmetric solver integrates the DG polynomials directly. In two and three dimensions Fourier projection acts on subcell means.
+At each SSPRK3 stage the solver iterates the volume factor at fixed conserved state. This approximation excludes frame dragging and freely propagating gravitational waves.
+
+\subsection{Nonlinear geometry and black holes}
+The first-order conformal and covariant Z4 formulation (FO-CCZ4) advances 58 fields, including spatial derivatives of the metric and gauge \citep{foccz}.
+On smooth vacuum data the \sourceguide{include/fo_ccz4_dg.hpp}{nodal ADER-DG operator} forms a local prediction at Gauss times.
+It integrates nonconservative interface fluctuations along a straight path by midpoint quadrature with HLLEM viscosity.
+The default treatment excludes the eleven local fields from this viscosity. After a full step the code restores the unit conformal determinant and the trace constraints.
+A periodic gauge wave supplies an analytic spacetime error alongside Hamiltonian and momentum residuals. Stationary Schwarzschild and Kerr data in ingoing Cartesian Kerr--Schild coordinates test curved vacuum regions away from the singularity.
+
+The \sourceguide{README.md}{moving-puncture problem} uses a different update.
+A centred Schwarzschild hole starts with conformal factor $1+M/(2r)$ and zero extrinsic curvature.
+Advective $1+\log$ slicing and a live Gamma driver evolve the gauge. At each SSPRK3 stage the grid origin follows the interpolated shift, $\dot X^i=-\beta^i(X)$.
+The exterior uses cubic Lobatto elements with path-conservative Rusanov fluctuations.
+Inside the permanently limited cube each element contains seven point-centred subcells per axis. One-sided WENO3 derivatives enter a local Lax--Friedrichs update.
+Cubic interpolation couples the two representations. The singular point falls on a corner and is never sampled. These finite differences are distinct from the cell-average reconstruction of Section~\ref{sec:weno}.
+
+\subsection{Valencia gas and magnetic fields}\label{sec:valencia}
+Let $\gamma_{ij}$ be the spatial metric, $\gamma$ its determinant, $\alpha$ the lapse and $\beta^i$ the shift.
+With Eulerian velocity $v^i$, Lorentz factor $W=(1-\gamma_{ij}v^iv^j)^{-1/2}$ and gas specific enthalpy $h_g$, general relativistic hydrodynamics (GRHD) uses
+\begin{equation}
+ D=\rho W,\qquad E=\rho h_g W^2-p,\qquad S_i=(E+p)v_i,\qquad
+ \vect U=\sqrt{\gamma}\,(S_i,D,E-D).
+\end{equation}
+The metric and extrinsic curvature enter the fluid sources. In return the geometry responds to the undensitized energy, momentum and stress.
+One can hold a stationary metric fixed for a fluid check. Homogeneous expanding gas and a perturbed Friedmann--Lema\^{\i}tre--Robertson--Walker (FLRW) solution exercise the two-way coupling.
+
+The \sourceguide{include/grmhd_coupled.hpp}{ideal GRMHD system} includes magnetic pressure and tension in $E$, $S_i$ and the spatial stress, and adds three densitized magnetic components and a cleaning scalar \citep{fambri}.
+HLL bounds the fan by the coordinate light speeds. The scalar propagates divergence errors at light speed and damps them in proper time. It carries no stress-energy.
+Unlike Newtonian CT this update permits a nonzero discrete divergence.
+Primitive recovery brackets $\rho h_g W^2-D$ and uses safeguarded Newton iteration with bisection fallback. Zero field reduces to the GRHD pressure solve.
+Order one uses a finite-volume update. At orders two through four the code selects a first-order subcell update near shocks before the ADER prediction.
+The atmosphere imposes density and pressure floors. Mass diagnostics account for its corrections and open-boundary fluxes.
+
+\runin{A relativistic stellar test}
+The \sourceguide{README.md}{Tolman--Oppenheimer--Volkoff (TOV) tests} integrate the static radial equations in log enthalpy for $p=100\rho^2$ with $\rho_c=1.28\times10^{-3}$ in solar-mass units.
+The surface at $h_g=1$ matches an isotropic Schwarzschild exterior.
+The magnetic variant takes a discrete curl of a pressure-confined vector potential.
+Adding the field perturbs the Hamiltonian constraint. The initial star is in hydrostatic balance before the field is added. Its subsequent motion tests the response to the perturbation.
+
+For order three on $12^3$ cells at $t=0.25$, raising the shock threshold from 0.2 to 0.95 changed the GRMHD central density drift from $-3.82\%$ to $+0.0107\%$.
+The retained electromagnetic energy rose from $81.6\%$ to $96.7\%$ while the final rms divergence rose from $\pow{3.89}{-8}$ to $\pow{4.45}{-8}$.
+Thus reducing diffusion at the stellar surface and controlling magnetic divergence give different rankings of the two runs.
+These \sourceguide{README.md}{recorded TOV diagnostics} refer to this model, resolution and duration.
+
+\subsection{Radiation in curved spacetime}\label{sec:grrad}
+The \sourceguide{GRRAD.md}{relativistic radiation library} measures directions in the local orthonormal frame of the Eulerian observer.
+It supports $\M{0}$--$\M{4}$ and linear $P_0$--$P_8$ examples.
+For moments with an independent flux the first four conserved fields per band are $\sqrt{\gamma}(E,F_i)$.
+Their spatial fluxes in direction $k$ are
+\begin{equation}
+ \sqrt{\gamma}\left(\alpha F^k-\beta^k E,\ \alpha P^k{}_i-\beta^k F_i\right).
+\end{equation}
+The energy source includes $\sqrt{\gamma}(\alpha K_{ij}P^{ij}-F^i\partial_i\alpha)$.
+This contraction uses the actual angular stress. Scalar models without a dipole require a prescribed fluid.
+One spatial operator advances finite volumes with coordinate light-cone bounds. A second supplies the nodal DG residual for a caller's time integration and limiting.
+Gray moments can couple to Valencia gas and evolving FO-CCZ4 geometry.
+At fixed metric the implicit $\M{1}$ exchange eliminates the gas increments by conservation and recovers GRHD or GRMHD primitives at each trial \citep{m1gr}.
+
+\runin{Frequency as a transport coordinate}
+For Eulerian unit direction $\ell^i$ along a null ray, the rate of change of log frequency is
+$r_\nu=\alpha K_{ij}\ell^i\ell^j-\ell^i\partial_i\alpha$.
+The \sourceguide{GRRAD_SPECTRUM.md}{group operator} upwinds the positive and negative contributions separately at each internal frequency edge.
+The flux of $\nu r_\nu I_\nu$ enters adjoining bands with opposite signs. Summing recovers gray gravitational work.
+This cancellation does not imply separate conservation of discrete photon number.
+The grouped example is collisionless. A spectral interface applies local interactions in the orthonormal frame and supports a coupled gamma-law step without pairs.
+The wider set of collision kernels includes pair reactions as separate operations.
+
+\runin{Diffusion and rays}
+The comoving diffusion force involves the spatial projection of $\partial_\mu J+4J a_\mu$, with comoving energy $J$ and fluid four-acceleration $a_\mu$ \citep{diffGR}.
+In a static orthogonal metric with zero shift, a stationary atmosphere has zero diffusive flux when $\alpha^4J$ is constant.
+The implicit solver uses this variable and conserves the integrated Killing energy in a closed domain.
+The \sourceguide{GRRAD_DIFFUSION.md}{packet calculation} follows null geodesics, tests photon energy against the timelike Killing invariant in stationary geometry and couples a moving packet layer to a diffusive region across a planar interface.
+In the \sourceguide{GRRAD_PARALLEL.md}{parallel implementation}, HPX exchanges data between owners. CUDA can evaluate angular inversions, spectral interactions, streaming, packet stages and diffusion operations. The host retains geometry setup and spacetime evolution.

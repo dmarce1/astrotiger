@@ -45,7 +45,7 @@ The range fell 39\% on $37^3$ but grew 38\% on $25^3$.
 Both the $37^3$ and $61^3$ ranges grew in the preceding interval.
 The standalone comparison in \code{9b544f2} therefore supports a time-dependent effect, with no uniform ranking across the meshes.
 
-\clearpage
+\FloatBarrier
 \subsection{Angular closure and three-dimensional transport}
 The planar inlet experiment and the thermal spheres in the earlier catalog impose different symmetries from a three-dimensional emitting mask.
 We now compare 42 three-dimensional DG runs with 42 matched finite-volume controls on Queen Bee.
@@ -83,17 +83,6 @@ The volume assigned to the source exceeds its exact value by 4.45\% at $16^3$, 5
 For both $\M{1}$ and $\M{3}$ the error first rises and then falls over these grids.
 The change under restriction from $24^3$ to $12^3$ exceeds the largest gap between closures at $24^3$ for every rank.
 Table~\ref{tab:closure3d} therefore stops at the last common resolution of this matched study (\code{39a6096}, integrated at \code{1f12c5b}).
-
-\runin{Pair reactions and higher ranks}
-The multigroup extension evolves lepton number and angular moments on energy shells.
-Through ranks one to four the independent angular counts are $4,9,16,25$.
-A massless streaming test isolates the spatial operator from local reactions.
-Its third- and fourth-order rates do not carry over to the split reactive evolution, which is first order in time.
-The bound-state calculation uses a central Coulomb model and projected amplitudes.
-Spin-dependent tensor interactions remain outside that model.
-The relativistic CUDA implementation in \code{ddf79e0} uses a separate local transport path.
-Its device tests exercise three-photon reactions, cooling and moment exchange.
-Agreement of local updates does not establish distributed accuracy for the multigroup DG scheme.
 
 \clearpage
 \subsection{Separating reference error from spatial error}
@@ -146,6 +135,12 @@ The in-tree Helmholtz implementation in \code{85b838d} preserves the tables at \
 All 2,283,561 embedded double values matched the source data bit for bit.
 A separate comparison with the Fortran implementation evaluated 126 outputs in each of 2,264 cases.
 These checks test interpolation and thermodynamic quantities independently of the shock calculation.
+
+\runin{Lepton transport}
+In the \sourceguide{docs/positronium.md}{periodic pencil-beam test}, a massless population streams for a quarter period.
+Between 16 and 32 cells the measured orders were 2.00 for DG2 at every rank, 3.01 for DG3 with $\M{3}$ and 3.95 for DG4 with $\M{4}$.
+These rates apply to free streaming. The split reaction update is first order in time.
+The separate relativistic CUDA tests at \code{ddf79e0} check three-photon reactions, cooling and moment exchange locally.
 
 \runin{A stability limit}
 The moving-puncture study at \code{6509cd1} reached $100M$ on $4^3$ and $8^3$ meshes.

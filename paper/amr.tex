@@ -1,7 +1,8 @@
 \section{Adaptive evolution on Cartesian patches}\label{sec:amr}
 \subsection{Two ways to cover the same domain}
 OctoII uses block-structured adaptive mesh refinement (AMR) on periodic domains \citep{bergercolella}.
-A patch stores the solution only where it is active. In units of the box length its cell width at level $\ell$ is $h_\ell=2^{-\ell}/N_0$ for base width $N_0$.
+A patch stores the solution only where it is active. In units of the box length its cell width at level $\ell$ is $h_\ell=r^{-\ell}/N_0$ for base width $N_0$ and integer refinement ratio $r\geq2$.
+The ratio is common to all directions and levels. The comparisons below use the default $r=2$ unless specified.
 The disjoint leaves cover the domain once, including regions where a fine box crosses several parent boxes.
 Neighbours differ by at most one level across faces, edges and corners, including periodic images.
 The gas problems include Sod and Sedov on the unit square and cube, and Kelvin--Helmholtz and Gresho flow on the square.
@@ -15,7 +16,8 @@ For Newtonian gas the tagging statistic at each interface is
  \frac{|\bar f_L-\bar f_R|}{\max(\bar f_L,\bar f_R)} .
 \end{equation}
 By default $J\geq0.08$ tags both sides and $J\geq0.04$ retains existing refinement.
-The default regridding interval is four synchronized cycles. A zero interval freezes the initial layout.
+With $s_f$ finest steps per cycle the default interval between tag checks is $\max(1,\lfloor4/s_f\rfloor)$ synchronized cycles.
+An explicit zero interval freezes the initial layout.
 
 \runin{Clustered patches}
 The solver groups tagged cells in tiles, grows the set by one tile with periodic wrapping and clusters the result into rectangular boxes with a target fill of 70\% \citep{rigoutsos}.
@@ -23,8 +25,8 @@ Tiles span four cells per axis by default, reduced to two for SRHD and for 3D MH
 Coarser levels enclose the finer footprint and its buffer. Subtracting covered boxes leaves the active pieces.
 
 \runin{Octree mode}
-A marked block splits into $2^d$ blocks with the same cell count per axis, four by default. Untagged siblings can merge.
-A block spanning the base grid gives one root. Smaller blocks give a forest, with quadtrees in 2D.
+A marked block splits into $r^d$ blocks with the same cell count per axis, four by default. Untagged siblings can merge.
+A block spanning the base grid gives one root. Smaller blocks give a forest, with quadtrees in 2D at $r=2$.
 Both layouts use the same spatial index and exchange plan (Fig.~\ref{fig:patches}).
 
 \begin{figure}[htbp]
@@ -34,20 +36,20 @@ Both layouts use the same spatial index and exchange plan (Fig.~\ref{fig:patches
 
 \subsection{Transferring data and fluxes across levels}
 Let $P_c$ re-expand a parent polynomial in child coordinates, substituting
-$\boldsymbol\xi_P=(\boldsymbol\xi_c+\boldsymbol\sigma_c)/2$ with each sign $\sigma_{c,j}=\pm1$.
+$\xi_{P,j}=(\xi_{c,j}+2i_j+1-r)/r$ with child index $i_j\in\{0,\ldots,r-1\}$.
 With $M_{\alpha\alpha}=\prod_j(2\alpha_j+1)^{-1}$, the child projection and volume-weighted adjoint restriction are \citep{schaal}
 \begin{equation}\label{eq:amrtransfer}
  \vect a_c=P_c\vect a_P,\qquad
- \vect a_P^{\,\rm restricted}=2^{-d}\sum_c M^{-1}P_c^{\mathsf T}M\vect a_c .
+ \vect a_P^{\,\rm restricted}=r^{-d}\sum_c M^{-1}P_c^{\mathsf T}M\vect a_c .
 \end{equation}
 For the constant test function this is the volume average of the child means.
-The hydrodynamic limiters compare neighbours over equal volumes. Eight fine cells supply one coarse ghost cell in 3D.
+The hydrodynamic limiters compare neighbours over equal volumes. In 3D a coarse ghost cell covers $r^3$ fine cells.
 The ideal-gas tracer update uses donor energy maxima, retaining edge and corner neighbours.
 After coarsening, the limiter can reduce the nonconstant modes without changing the restricted mean.
 
-Four fine faces tile one coarse face in 3D.
+In 3D a coarse face spans $r^2$ fine faces.
 At each fine quadrature point the two traces enter a common Riemann solve. The two elements use opposite signs for the resulting DG flux.
-On the coarse side, projection in the two tangential coordinates includes the subface area fraction $1/4$.
+On the coarse side, projection in the two tangential coordinates includes the subface area fraction $1/r^2$.
 The two mean updates cancel after multiplication by the corresponding cell volumes. The higher modes receive the moments of that same flux in their own coordinates.
 
 \subsection{Patch execution with HPX}
@@ -69,6 +71,12 @@ Reductions combine directional wave rates and failure flags so that all localiti
 Each remote locality returns its updated arrays in one reply at the next regrid, output, checkpoint or final time.
 An optional cycle limit shortens this interval.
 
+\runin{Where the fields live at \releasecode{}}
+The \sourceguide{benchmark/amr_distributed.md}{current Euler implementation} retains gas and species data on patch owners through regridding and restart. Locality zero maintains the layout and stages one patch at a time for output.
+Poisson slabs have a separate partition, so an owner without a gas patch can still participate in a field solve.
+Distributed radiation transport advances on the patch owners. For \sourceguide{benchmark/amr_mhd_distributed.md}{distributed MHD}, owners compute stage interiors while locality zero synchronizes the shared interfaces.
+All inter-locality communication goes through HPX.
+
 \subsection{Hydrodynamic time integration}
 Newtonian ideal gas uses HLLC with either Runge--Kutta (RK) or space--time prediction.
 On 3D Euler patches, a small positive density at a corner can dominate the wave speed through $|\vect m|/\rho$.
@@ -83,7 +91,7 @@ SRHD uses HLLC by default, with HLL as an alternative.
 The SRHD solver applies $J$ to $D$ and the energy excluding rest mass $e$, and limits conserved components.
 For coarsening and predicted traces, a common rescaling about the mean enforces $D>0$, $e>0$ and $e(2D+e)>|\vect S|^2$ at matching Bernstein controls.
 
-All three models default to one common step ($n_\ell=1$). With subcycling, level $\ell$ takes $n_\ell=2^{\ell-\ell_{\min}}$ steps per cycle, measured from the coarsest occupied level.
+A synchronized advance uses $n_\ell=1$. With the default subcycling, level $\ell$ takes $n_\ell=r^{\ell-\ell_{\min}}$ steps per cycle, measured from the coarsest occupied level.
 Let $a_{pj}$ be the maximum wave speed along axis $j$ on patch $p$.
 On a stationary grid without gravity, the third-order cycle bound before final-time clipping is
 \begin{equation}
@@ -93,16 +101,16 @@ An inadmissible evolved mean rolls back the cycle, including finer steps that ha
 
 \runin{Runge--Kutta}
 With subcycling, the first two parent increments of the three-stage strong stability preserving scheme predict the coarse traces at each fine stage \citep[eq.~3.3]{hoang}.
-The solver limits the predicted traces and accumulates the stage-weighted modal fluxes over both fine steps.
+The solver limits the predicted traces and accumulates the stage-weighted modal fluxes over all $r$ fine steps.
 The coarse element replaces its provisional interface contribution by this time integral before the final limiter.
 
 \runin{Space--time prediction}
 The arbitrary high order derivative (ADER) scheme computes a local space--time polynomial of total degree two, then corrects it using neighbouring traces \citep{zanotti}.
 Starting from the old state, two Picard sweeps project the fluxes and integrate their divergence in time.
 The projection uses four Gauss--Lobatto nodes on each reference axis, including time. Each sweep updates the rotation source when present and enforces admissibility.
-The parent prediction remains available throughout both child steps.
+The parent prediction remains available throughout all child steps.
 The parent trace is split tangentially and, with subcycling, also in time.
-The two lifts use the time-averaged flux times the fine duration. Their sum on the coarse side already contains both contributions, so there is no subsequent flux replacement.
+The two lifts use the time-averaged flux times the fine duration. Their sum on the coarse side already contains all fine contributions, so there is no subsequent flux replacement.
 
 \subsection{Expansion and rotation of the 3D Euler grid}
 For the ideal-gas Sod and Sedov problems in 3D, grid coordinates $\vect q$ map to physical positions
@@ -169,20 +177,21 @@ Half-cycle kicks using the old and new accelerations bracket all hydrodynamic st
 For physical cycle duration $\Delta t$ and $\vect d=\vect g_i\Delta t/2$ each modal coefficient receives
 $\Delta\vect m=\rho\vect d$ and $\Delta E_g=\vect d\cdot(\vect m+\rho\vect d/2)$ with the old momentum.
 This preserves internal energy and the tracer during each kick. The wave bound accounts for the initial velocity kick.
-Gravity is second-order split for both integrators, with no exact gas-plus-field energy constraint.
+The kicks alone do not enforce total energy conservation. The current periodic solver also balances gravitational work at synchronization and regridding (Section~\ref{sec:particles}).
 Restart verifies the box length and gravitational constant and recomputes the field from the saved density.
 
 \runin{Radiation transport}
-A separate first-order finite-volume solver advances a periodic $\M{1}$ front in 1D and $\M{1}$--$\M{3}$ fronts, streaming waves and scattering pulses in 3D.
+A separate first-order finite-volume solver advances a periodic $\M{1}$ front in 1D and $\M{1}$--$\M{4}$ fronts, streaming waves and scattering pulses in 3D.
 It uses HLL for $\M{1}$ and a unit-speed Lax--Friedrichs flux in radiation time for the higher moments.
 For the Gaussian pulse implicit Euler damps the anisotropic moments.
 Children inherit all parent means. Coarsening volume-averages every moment.
 Each subface contributes a single flux times its area and step duration to the two neighbours with opposite signs.
-With subcycling, the parent trace stays fixed across both child steps.
-The adaptive driver omits gas exchange and checkpoint restart.
+With subcycling, the parent trace stays fixed across the child steps.
+These transport-only problems omit gas exchange and checkpoint restart. A separate driver couples two adaptive hierarchies (Section~\ref{sec:twohierarchies}).
 
 \subsection{Magnetic fields across refinement boundaries}\label{sec:amrmhd}
-Both MHD layouts use stationary grids. CT and GLM each support RK and ADER, with a common step or 2:1 time subcycling.
+Both MHD layouts use stationary grids. CT and GLM each support RK and ADER, with a common step or level subcycling.
+The following construction uses $r=2$. The \sourceguide{README.md}{general patch layout} also admits other integer ratios. CUDA kernels requiring dyadic refinement fall back to the CPU. The separate packet octree always uses $2:1$ and implicit FLD advances all leaves together.
 The RK option uses SSPRK(3,3) with quadratic modes and SSPRK(2,2) with linear modes.
 The 2D and 3D circularly polarized Alfv\'en waves use quadratic fluid modes.
 Density and total energy are constant in the exact solution, so the driver follows one crest.

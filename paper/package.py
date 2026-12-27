@@ -34,7 +34,7 @@ def package(run, destination):
         if "file" in case.attrib:
             case.set("file", Path(case.get("file")).name)
     with ZipFile(destination, "x", compression=ZIP_DEFLATED) as bundle:
-        add_files(bundle, paper, "paper", "README.md", "*.tex", "*.bib", "*.py", "*.sh",
+        add_files(bundle, paper, "paper", "README.md", "methods.csv", "*.tex", "*.bib", "*.py", "*.sh",
                   "*.cpp", "controls/wave/*", "controls/*.csv", "controls/*.py", "controls/*.cpp", "controls/*.sh",
                   "alfven/*.cpp", "alfven/CMakeLists.txt", "data/*.csv", "studies/*/*.csv", "studies/update/*.py", "figures/*.pdf")
         bundle.writestr("records/tests.xml", ET.tostring(tests))

@@ -4,7 +4,9 @@
 
 # Octo II
 
-[Methods paper (PDF)](paper/octoII.pdf) · [Source and measurements (ZIP)](paper/octoII-source.zip) · [Project timeline and physics chart](docs/timeline/index.html)
+[OctoII: High-Order Adaptive Multiphysics Methods for Computational Astrophysics (PDF)](paper/octoII.pdf)
+
+[Methods index](paper/methods.csv) · [Source and measurements (ZIP)](paper/octoII-source.zip) · [Project timeline and physics chart](docs/timeline/index.html)
 
 Download the timeline HTML and open it in a browser to explore the milestones, physics implementations and films offline.
 

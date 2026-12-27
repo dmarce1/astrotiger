@@ -386,6 +386,11 @@ The largest benefit of adaptive resolution in the relativistic tube was the redu
 The blast calculations illustrate a different tradeoff. In the rotating calculation the shock sharpened with refinement, but matching the stationary peak location still left a 1.49\% amplitude deficit at $h_{\min}=1/256$.
 Neither result predicts parallel efficiency, which also depends on how the active cells are split among patches.
 
+Different components can also set different limits on accuracy.
+In the mixed calculation, decreasing the gas cell width may leave the particle force resolution unchanged.
+In the dust calculation, a stable implicit drag step can still miss the shape of the thermal transient.
+A meaningful refinement study must vary the scale of the operator whose error it seeks to measure.
+
 Three distinctions affect the interpretation of the multiphysics tests.
 First, modal order sets polynomial resolution. Angular rank determines which radiation moments evolve independently. Frequency groups subdivide the spectrum.
 The thermal spheres compare angular closures with gray opacities. The multigroup slabs check energy and momentum exchange at fixed gas density. They leave the accuracy of spectral redistribution in a moving, stratified atmosphere open.
@@ -402,10 +407,12 @@ Conservation at a discrete stellar equilibrium and convergence on forced smooth 
 \section{Reproducibility}\label{sec:repro}
 The updated solver snapshot is
 \href{https://github.com/dmarce1/octoII/tree/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6}{\texttt{7a9bb30a237b0d17876b6000d5da96e2b5aef1a6}}.
-The original methods sections describe
-\texttt{210d90c509a79ab70214e2e0b3735021df25f671}.
-The experiments span several revisions. The 1,491-test regression suite, the original verification calculations and the two command examples below use the earlier baseline
-\texttt{05f78fb5b3809089d349874f463aa44da68865f5}.
+The original methods snapshot is
+\href{https://github.com/dmarce1/octoII/tree/210d90c509a79ab70214e2e0b3735021df25f671}{\rev{}}.
+The 1,491-test regression suite, the original verification calculations and the two command examples below use
+\href{https://github.com/dmarce1/octoII/tree/05f78fb5b3809089d349874f463aa44da68865f5}{\baseline{}}.
+Throughout the text, links to source, test definitions and solver notes point to \releasecode{}.
+They specify the available algorithms and their checks. A test definition by itself supplies no new measurement.
 We have not repeated that full suite on \releasecode{}. The update uses focused tests and archived measurements.
 The clean Release build used GCC 15.2.0, C++23, CMake 4.2.3, Ninja 1.13.2, HPX 2.0.0, FFTW 3.3.10 and HDF5 1.14.6 on an AMD Ryzen 9 3900X (Sagan).
 We enabled tests, manufactured solutions, James boundaries and the optional Helmholtz library at \texttt{c5ada4f1e10ee5eae159758b404b98187027ca81}.
@@ -452,7 +459,7 @@ The configuration and analysis commands in \code{paper/README.md} use pinned loc
 The source package includes the raw profiles and test inventory for independent reductions.
 Run \code{collect.py} to rebuild the baseline tables.
 The \code{studies/} directory supplies the later measurements, including the full-duration run manifest and the paired timing data.
-The \code{update_tables.py} script reproduces the four tables in Section~\ref{sec:update}. The \code{study_summary.py} script recomputes the later performance ratios and spherical profile comparisons. The \code{figures.py} script reads both sets of records and regenerates all twelve vector figures without compiling the solver.
+The \code{update_tables.py} script reproduces the four tables in Section~\ref{sec:update}. The \code{study_summary.py} script recomputes the later performance ratios and spherical profile comparisons. The \code{figures.py} script generates thirteen vector figures without compiling the solver. Twelve use archived data. Figure~\ref{fig:transferchecks} uses the analytical expressions in Section~\ref{sec:transferchecks}.
 
 \runin{Cross-checks}
 The magnetic probe measures both component errors. Their mean and the density error must match the regression output to $10^{-8}$ relative tolerance for both fluxes and both divergence treatments on three meshes.

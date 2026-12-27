@@ -24,7 +24,7 @@ For the ordinary Euler update, equation~\eqref{eq:theta} bounds $\rho,E_g,\tau$ 
 The 3D patch limiter uses a stronger density bound (Section~\ref{sec:amr}). A positive tracer can supply pressure even where subtraction alone would give $r\leq0$.
 
 The contact-resolving HLLC flux \citep{hllc} uses the local and Roe-averaged acoustic speeds to bound the outer waves.
-For left and right bounds $S_L<0<S_R$, the two-wave fallback is
+For left and right bounds $S_L<0<S_R$, the two-wave fallback with these Einfeldt bounds (HLLE) is
 \begin{equation}\label{eq:hll}
  \widehat{\vect F}_{\rm HLL} =
  \frac{S_R\vect F_L-S_L\vect F_R+S_LS_R(\vect U_R-\vect U_L)}{S_R-S_L}.
@@ -42,8 +42,8 @@ The corresponding momentum and energy sources are $\rho g_y$ and $m_y g_y$.
 The work diagnostic accumulates the Runge--Kutta weighted contribution of accepted steps.
 
 \runin{Tabulated gas}
-The optional Helmholtz path covers the four periodic problems on the square and the 3D Sod and Sedov problems on patches.
-It evolves $\rho,\vect m,E_g$ at fixed composition and recovers temperature, pressure and sound speed through the linked equation-of-state library \citep{timmes}.
+The original fixed-composition Helmholtz study covers the four periodic problems on the square and the 3D Sod and Sedov problems on patches.
+It evolves $\rho,\vect m,E_g$ and recovers temperature, pressure and sound speed through the linked equation-of-state library \citep{timmes}.
 The default mean mass number and charge are $(\bar A,\bar Z)=(12,6)$.
 At a transport node the library receives $\rho_0\rho$ and the specific thermal energy $v_0^2r/\rho$ in cgs units, with $v_0=2\times10^8$~cm\,s$^{-1}$.
 The default density scale is $10^5$~g\,cm$^{-3}$, except for the dilute Sedov setup, which uses $10^{-4}$~g\,cm$^{-3}$.
@@ -68,7 +68,7 @@ The default relativistic HLLC solver restores a contact between the bounding wav
 It falls back to HLL for invalid intermediate states. A runtime option selects HLL throughout.
 Both fluxes use the same ideal gas with $1<\gamma\leq2$, the same modal limiter and the same checkpoint representation.
 
-\subsection{Ideal magnetohydrodynamics}
+\subsection{Ideal magnetohydrodynamics}\label{sec:idealmhd}
 With magnetic permeability set to unity, the system retains three vector components even on the one- and two-dimensional test meshes.
 Its energy $E=p/(\gamma-1)+\rho v^2/2+B^2/2$ excludes the cleaning field $\psi$.
 Let $p_t=p+B^2/2$ and $B_n=\vect B\cdot\vect n$.

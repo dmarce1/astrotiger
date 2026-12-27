@@ -14,9 +14,10 @@
 \definecolor{teal}{HTML}{006B68}
 \definecolor{muted}{HTML}{456073}
 \usepackage[linkcolor=teal,urlcolor=teal,citecolor=teal,colorlinks=true,bookmarksnumbered=true,
- pdftitle={OctoII: Discontinuous Galerkin methods for gas dynamics, radiation and gravity},
+ pdftitle={OctoII: High-Order Adaptive Multiphysics Methods for Computational Astrophysics},
  pdfsubject={Numerical methods and verification through 7a9bb30}]{hyperref}
 \usepackage{bookmark}
+\newcommand{\sourceguide}[2]{\href{https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/#1}{#2}}
 \newcommand{\rev}{\texttt{210d90c}}
 \newcommand{\releasecode}{\texttt{7a9bb30}}
 \newcommand{\baseline}{\texttt{05f78fb}}
@@ -65,9 +66,9 @@
 \thispagestyle{opening}
 \noindent{\sffamily\small\bfseries\color{teal}COMPUTATIONAL ASTROPHYSICS\hfill METHODS AND VERIFICATION\par}
 \vspace{3pt}\hrule height 0.8pt\vspace{12pt}
-\noindent{\sffamily\bfseries\color{ink}\fontsize{31}{34}\selectfont OctoII\par}
-\vspace{2pt}
-\noindent{\sffamily\color{ink}\fontsize{19}{22}\selectfont Discontinuous Galerkin methods for gas dynamics,\\radiation and gravity\par}
+\noindent{\sffamily\bfseries\color{ink}\fontsize{24}{27}\selectfont
+\textcolor{teal}{OctoII:} High-Order Adaptive Multiphysics\\
+Methods for Computational Astrophysics\par}
 \vspace{9pt}
 \noindent{\sffamily\small\color{muted}Numerical methods paper\hfill Through\enspace\releasecode\par}
 \vspace{12pt}
@@ -78,29 +79,25 @@ A radiation update can conserve energy while producing moments that no nonnegati
 A Poisson solve can converge to a small residual and still exchange the wrong amount of energy with the fluid.
 We therefore test conservation, admissibility and accuracy separately.
 
-OctoII is a C++23 collection of Cartesian solvers.
-Its modal discontinuous Galerkin (DG) discretization shares projection, face and update operators across choices of state, flux, boundary condition and time integrator.
-An experimental nodal discretization supports self-gravitating stellar calculations.
-Table~\ref{tab:scope} summarizes the methods snapshot at \rev{}.
-Section~\ref{sec:update} extends the results through \releasecode{}, including owner-resident gas patches, higher angular ranks and the fourth refinement of the rotating blast.
-Angular moment rank determines how many moments evolve independently. Spatial degree determines how each varies within a cell.
+Consider three ways of adding a second mass component to a gas calculation.
+An isotope shares the gas velocity and takes a fraction of each face mass flux.
+A grain population has its own momentum and transfers heat to the gas through drag.
+Collisionless dark matter can pass through itself. Its particles exchange momentum with gas through a common gravitational field.
+Each model requires a different discrete conservation test, even on the same mesh.
 
-\begin{table}[htbp]
-\caption{Configurations exercised in this study. The order $s$ of a modal calculation denotes polynomial degree $s-1$. The physical dimension of a problem can be smaller than the number of velocity or angular components.}\label{tab:scope}
-\small
-\begin{tabularx}{\linewidth}{@{}L{.235\linewidth}L{.275\linewidth}Y@{}}
-\toprule
-\lab{Problem family} & \lab{Discretization} & \lab{Scope of the implementation}\\
-\midrule
-Gas dynamics & Modal DG and finite volumes & Ideal, tabulated and relativistic gas on 2D and 3D patches. Moving grids for 3D ideal gas.\\
-Ideal MHD & Uniform 1D and 2D, adaptive 2D and 3D & Constrained transport or hyperbolic cleaning with a common step or level subcycling.\\
-Radiation & Moment transport and local exchange & Gray and multigroup slabs, gray $\M{1}$--$\M{3}$ on separate transport patches and spherical and planar benchmarks.\\
-Gravity & 3D cell-centred multigrid & Periodic and isolated fields, self-gravitating 3D patches, uniform Euler--Poisson flow and a nodal stellar solver.\\
-\bottomrule
-\end{tabularx}
-\end{table}
+The distinction between a physical model and a numerical method matters equally.
+A magnetic calculation can change its treatment of field divergence without changing the Riemann solver.
+A radiation calculation can increase the angular rank at fixed spatial degree.
+Even the same face quadrature can act on a polynomial evolved by discontinuous Galerkin (DG) transport or on one reconstructed from neighbouring means by a finite-volume scheme.
 
-\section{The modal transport algorithm}\label{sec:modal}
+\runin{Reading the comparisons}
+Table~\ref{tab:scope} links each family of methods to its section.
+We describe the implementation through \releasecode{} and identify the revisions used for the measurements separately.
+Sections~\ref{sec:execution}--\ref{sec:update} give verification and performance evidence for selected combinations.
+We distinguish error in a spatial approximation from changes caused by a different physical closure, reference solution or time step.
+
+\input{guide}
+\section{Spatial representation and conservative transport}\label{sec:modal}
 \subsection{One weak form for several systems}
 On a Cartesian cell $K$, let $\vect U$ be the vector of conserved fields, $\vect F_j$ its flux along coordinate $j$, and $\vect S$ a source per unit volume.
 Map the cell to $[-1,1]^d$ and expand
@@ -157,6 +154,7 @@ For a convex constraint on several fields the code tests their controls at match
 This suffices throughout the cell in exact arithmetic and can be conservative at smooth extrema.
 The tabulated equation of state instead requires successful inversions at the mean and the transport nodes, a weaker, pointwise check.
 
+\input{weno}
 \subsection{Data layout and restart}
 The \code{HyperSubgrid} template specializes dimension, polynomial space, state and integrator at compile time. Uniform instances also specialize the cell count. Patches supply their extents at run time.
 One contiguous cell array per field and mode permits single-instruction, multiple-data (SIMD) execution across cells. On uniform grids a scalar loop handles the end of each incomplete row.
@@ -175,11 +173,16 @@ The caller must repeat the problem selection and any desired nondefault flux cho
 On stationary patches the SRHD record includes a model flag and $\gamma$. Helmholtz checkpoints preserve composition and units.
 Version three records rotating Euler data. Version four distinguishes the two magnetic representations (Section~\ref{sec:amrmhd}).
 Versions five, six and seven identify expansion, self-gravity and combined expansion and rotation, respectively.
+Version eight stores the synchronized gas and particle state. A restart preserves the refinement ratio and the order and composition of transported species.
 
 \input{fluids}
+\input{matter}
 \input{amr}
 \input{radiation}
+\input{transport}
 \input{gravity}
+\input{particles}
+\input{spacetime}
 \input{implementation}
 \input{performance}
 \input{verification}
