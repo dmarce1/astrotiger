@@ -20,6 +20,7 @@
 #endif
 
 #include "amr_rotation.hpp"
+#include "cuda_mixture.hpp"
 #include "cuda_mortar.hpp"
 #ifndef __CUDACC__
 #include "ader.hpp"
@@ -85,6 +86,7 @@ struct SpaceTime {
     Mode map[modes];
     int average[Basis<D>::modes];
     double time[3][4], weight[4];
+    double projectTime[Basis<D>::modes][Basis<D>::nodes];
     double strong[D][D + 2][nodes];
     double bernstein[controls][modes];
 };
@@ -159,6 +161,10 @@ struct Tick {
 template <int D, bool relativistic>
 struct Device {
     virtual ~Device() = default;
+    virtual void setMixture(int count, int cells, int edges, bool ader, bool local) = 0;
+    virtual void uploadPartial(Partial field, std::size_t offset, double const *src, std::size_t n) = 0;
+    virtual void downloadPartial(Partial field, double *dst, std::size_t n) = 0;
+    virtual void prepareMixture(int stage) = 0;
     virtual EulerView eulerView(int cells, int faces, int rows) = 0;
     virtual void eulerStencil(int const *offsets, int count, int const *donors,
         int entries, double updateSwitch, double const *project) = 0;
@@ -233,6 +239,14 @@ SpaceTime<D> const& spaceTime() {
             std::array<double, 4> unit{};
             unit[t] = 1;
             a.weight[t] = dgAnalyze<double, 1, 3, kSolverQuadrature>(unit)[0];
+        }
+        // An ADER face has D coordinates, including time.
+        for (int q = 0; q < Basis<D>::nodes; ++q) {
+            std::array<double, Basis<D>::nodes> unit{};
+            unit[q] = 1;
+            auto const v = dgAnalyze<double, D, 3, kSolverQuadrature>(unit);
+            for (int m = 0; m < Basis<D>::modes; ++m)
+                a.projectTime[m][q] = v[m];
         }
         // At degree two each strong derivative has exactly one source per
         // lower mode. Fold P1' = P0 and P2' = 3 P1 into the projection.
@@ -356,6 +370,163 @@ class Batch {
 
     // The same traversal packs a mortar and recovers its integral, without
     // keeping another permutation alongside the exchange plan.
+    // Partial densities use the gas batch's fine-first cell numbering. The
+    // host only packs polynomial coefficients for the existing HPX exchanges.
+    int mixtureCount_ = 0;
+    std::vector<double> partials_;
+
+    template <int M>
+    void uploadPartial(Partial field, bool remote, auto &grids, auto const &get) {
+        int const first = remote ? step_.owned : 0;
+        int const cells = remote ? step_.imports : step_.active;
+        if (!cells || !mixtureCount_) return;
+        auto const stride = std::size_t(mixtureCount_) * M;
+        partials_.resize(cells * stride);
+        for (std::size_t p = 0; p < grids.size(); ++p) {
+            if (offset_[p] < first || offset_[p] >= first + cells) continue;
+            auto const &b = get(grids[p]);
+            auto *out = partials_.data() + (offset_[p] - first) * stride;
+            for (std::size_t i = 0; i < b.cells; ++i)
+                for (int s = 0; s < mixtureCount_; ++s) {
+                    if (remote && b.higher.empty()) {
+                        *out = b.density[s * b.cells + i];
+                        std::fill_n(out + 1, M - 1, 0.);
+                        out += M;
+                        continue;
+                    }
+                    auto const v = b.template load<double, M>(s, i);
+                    out = std::copy(v.begin(), v.end(), out);
+                }
+        }
+        device_->uploadPartial(field, first * stride, partials_.data(), cells * stride);
+    }
+
+    template <int M>
+    void downloadPartial(Partial field, int cells, auto &grids, auto const &get) {
+        if (!cells || !mixtureCount_) return;
+        auto const stride = std::size_t(mixtureCount_) * M;
+        partials_.resize(cells * stride);
+        device_->downloadPartial(field, partials_.data(), cells * stride);
+        for (std::size_t p = 0; p < grids.size(); ++p) {
+            if (offset_[p] < 0 || offset_[p] >= cells) continue;
+            auto &b = get(grids[p]);
+            auto const *in = partials_.data() + offset_[p] * stride;
+            for (std::size_t i = 0; i < b.cells; ++i)
+                for (int s = 0; s < mixtureCount_; ++s, in += M) {
+                    std::array<double, M> v;
+                    std::copy_n(in, M, v.begin());
+                    b.store(s, i, v);
+                }
+        }
+    }
+
+public:
+    void setMixture(int count, bool ader, bool local) {
+        if (count < 2 && !mixtureCount_) return;
+        mixtureCount_ = count < 2 ? 0 : count;
+        if (!mixtureCount_)
+            std::vector<double>().swap(partials_);
+        device_->setMixture(mixtureCount_, int(count_ + importedCells()), prefix_[0].faces, ader, local);
+    }
+
+    void startMixture(auto &grids, auto const &block, bool ader) {
+        if (!mixtureCount_) return;
+        for (std::size_t p = 0; p < grids.size(); ++p) {
+            if (offset_[p] < 0 || offset_[p] >= step_.active) continue;
+            auto &b = block(grids[p]);
+            b.deviceStages = true;
+            b.start(Basis<D>::modes, partitioned_ ? (ader ? 1 : 2) : 1,
+                ader ? SpaceTime<D>::modes : Basis<D>::modes);
+        }
+        uploadPartial<Basis<D>::modes>(Partial::initial, false, grids,
+            [&](auto &g) -> auto const & { return block(g).initial(); });
+    }
+
+    void prepareMixture(auto &grids, auto const &block, int stage) {
+        if (!mixtureCount_) return;
+        device_->prepareMixture(stage);
+        if (partitioned_)
+            downloadPartial<Basis<D>::modes>(Partial::state, step_.active, grids,
+                [&](auto &g) -> auto & { return block(g).trial; });
+    }
+
+    void exportPrediction(auto &grids, auto const &block) {
+        if (partitioned_ && mixtureCount_)
+            downloadPartial<SpaceTime<D>::modes>(Partial::state, step_.active, grids,
+                [&](auto &g) -> auto & { return block(g).increments[0]; });
+    }
+
+    void importMixture(auto &grids, auto const &block, int stage) {
+        if (!mixtureCount_ || !step_.imports) return;
+        if (stage <= 0)
+            uploadPartial<Basis<D>::modes>(Partial::initial, true, grids,
+                [&](auto &g) -> auto const & { return block(g).initial(); });
+        if (stage < 0) {
+            uploadPartial<SpaceTime<D>::modes>(Partial::state, true, grids,
+                [&](auto &g) -> auto const & { return block(g).increments[0]; });
+        } else {
+            uploadPartial<Basis<D>::modes>(Partial::state, true, grids,
+                [&](auto &g) -> auto const & { return block(g).trial; });
+            if (stage && step_.start >= 0)
+                uploadPartial<Basis<D>::modes>(stage == 1 ? Partial::first : Partial::second,
+                    true, grids, [&](auto &g) -> auto const & { return block(g).increments[stage - 1]; });
+        }
+    }
+
+    void finishMixture(auto &grids, auto const &block, int stage) {
+        if (!mixtureCount_) return;
+        if (stage == 2 || stage < 0) {
+            downloadPartial<Basis<D>::modes>(Partial::result, step_.finishing, grids,
+                [&](auto &g) -> auto & { return block(g).trial; });
+        } else if (partitioned_ && step_.start >= 0) {
+            downloadPartial<Basis<D>::modes>(stage == 0 ? Partial::first : Partial::second,
+                step_.active, grids, [&](auto &g) -> auto & { return block(g).increments[stage]; });
+        }
+    }
+
+    void exportUniformTransfers(auto &b) {
+        if (!mixtureCount_) return;
+        device_->exportMassFluxes(b.storage.data());
+        auto const n = std::size_t(mixtureCount_);
+        partials_.resize(D * count_ * n);
+        device_->downloadPartial(Partial::transfers, partials_.data(), partials_.size());
+        for (std::size_t i = 0; i < D * count_; ++i)
+            for (std::size_t s = 0; s < n; ++s)
+                b.transfers[s * D * count_ + i] = partials_[i * n + s];
+    }
+
+    void exportMixtureTransfers(auto &grids, auto const &layout, auto const &interfaces,
+        std::span<double> results, auto const &block, bool subcycle) {
+        if (!mixtureCount_) return;
+        auto const n = std::size_t(mixtureCount_);
+        auto const stride = count_ + importedCells();
+        auto const size = (D * stride + prefix_[0].faces) * n;
+        partials_.resize(size);
+        device_->downloadPartial(Partial::transfers, partials_.data(), size);
+        for (std::size_t p = 0; p < grids.size(); ++p) {
+            if (offset_[p] < 0 || std::size_t(offset_[p]) >= count_) continue;
+            auto &b = block(grids[p]);
+            for (int d = 0; d < D; ++d) {
+                auto const *in = partials_.data() + (d * stride + offset_[p]) * n;
+                for (std::size_t i = 0; i < b.cells; ++i, in += n) {
+                    auto row = b.transfer(d, i);
+                    for (int s = 0; s < mixtureCount_; ++s)
+                        row[s] = in[s];
+                }
+            }
+        }
+        auto index = mortarIndex(subcycle);
+        for (std::size_t k = 0; k < interfaces.size(); ++k) {
+            auto const &[left, right, axis, half] = interfaces[k];
+            if (offset_[left.patch] < 0 || offset_[right.patch] < 0) continue;
+            std::size_t const j = half < 0 ? axis * stride + offset_[left.patch] + left.index :
+                D * stride + index(layout[left.patch].level, layout[right.patch].level);
+            std::copy_n(partials_.data() + j * n, n, results.data() + k * n);
+        }
+    }
+
+private:
+
     auto mortarIndex(bool subcycle) const {
         std::array<int, 15> next{};
         for (int l = 0; l < 14; ++l)
@@ -392,7 +563,7 @@ public:
         Options::Grid::Omega omega, bool hllc, auto const& stepSize,
         double uniformSpacing = 0, TransverseShocks<D> const* shocks = nullptr,
         std::span<typename amr::ExchangePlanD<D>::Halo const> halos = {}, bool subcycle = false,
-        bool ader = false, amr::distributed::Partition<D> const *partition = nullptr)
+        bool ader = false, amr::distributed::Partition<D> const *partition = nullptr, int species = 0)
       : partitioned_(partition != nullptr), width_(width), coarsest_(subcycle ? start : -1) {
         if (partition && ((!subcycle && start != -1) || halos.size() != layout.size()))
             throw std::invalid_argument("A CUDA partition requires the entire local exchange plan");
@@ -412,7 +583,7 @@ public:
         }
         // Distributed dispatch has already agreed on a common backend.
         if (!count || count + imported > std::numeric_limits<int>::max() ||
-            (!partition && !enabled(count))) {
+            (!partition && !enabled(count * std::max(1, species)))) {
             return;
         }
         auto const& options = getOptions().hydro;
@@ -1060,6 +1231,7 @@ public:
         nextStage_ = -1;
         pack(grids, true, stage);
         if (partitioned_) importStates(grids);
+        else if (mixtureCount_) device_->prepareMixture(stage);
         if (!device_->apply(packed_.get(), rotation.data(), int(rotation.size()), stage))
             throw std::logic_error("Unexpected prediction in synchronized CUDA batch");
         mirror_ = true;
@@ -1088,6 +1260,7 @@ public:
         std::span<amr::RkRotation const> rotation = {}, int stageIndex = 0) {
         pack(grids, alreadyLimited);
         if (partitioned_) importStates(grids);
+        else if (mixtureCount_) device_->prepareMixture(stageIndex);
         if (!device_->apply(packed_.get(), rotation.data(), int(rotation.size()), stageIndex)) {
             using Grid = std::remove_reference_t<decltype(grids[0])>;
             throw typename Grid::InvalidMean();
@@ -1166,11 +1339,11 @@ Batch<D, sr> &resident(Cache<D, sr> &cache, auto const &layout, auto const &inte
     int width, Options::Grid::Omega omega, bool hllc, double dt, double h = 0,
     TransverseShocks<D> const *shocks = nullptr,
     std::span<typename amr::ExchangePlanD<D>::Halo const> halos = {},
-    bool ader = false, amr::distributed::Partition<D> const *partition = nullptr) {
+    bool ader = false, amr::distributed::Partition<D> const *partition = nullptr, int species = 0) {
     if (!cache.batch || !cache.batch->compatible()) {
         cache.batch.reset();
         cache.batch = std::make_shared<Batch<D, sr>>(layout, interfaces, -1, width,
-            omega, hllc, [dt](int) { return dt; }, h, shocks, halos, false, ader, partition);
+            omega, hllc, [dt](int) { return dt; }, h, shocks, halos, false, ader, partition, species);
     } else {
         cache.batch->setRate(omega);
         cache.batch->refresh(dt, shocks);
@@ -1180,10 +1353,10 @@ Batch<D, sr> &resident(Cache<D, sr> &cache, auto const &layout, auto const &inte
 
 template <int D, class Gas, bool sr>
 Batch<D, sr> &uniformBatch(Cache<D, sr> &cache, int width, double dt, double h,
-    TransverseShocks<D> const *shocks = nullptr) {
+    TransverseShocks<D> const *shocks = nullptr, int species = 0) {
     std::array const layout{amr::PatchBox<D>{0, amr::Region<D>(width)}};
-    return resident(cache, layout, std::span<amr::Interface const>{}, width, {},
-        !std::is_same_v<Gas, SRHDStateHLL<double, D>>, dt, h, shocks);
+    return resident<D, sr>(cache, layout, std::span<amr::Interface const>{}, width, {},
+        !std::is_same_v<Gas, SRHDStateHLL<double, D>>, dt, h, shocks, {}, false, nullptr, species);
 }
 
 template <int D, class Gas>

@@ -159,7 +159,7 @@ struct Block : Field {
     Field trial, previous;
     std::vector<Field> increments;
     int stage = 0;
-    bool started = false, substep = false, limited = false;
+    bool started = false, substep = false, limited = false, deviceStages = false;
     bool remote = false;
 
     void resize(int n, size_t volume, int modes = 1) {
@@ -247,13 +247,12 @@ struct Block : Field {
     }
 
     template <int D, int P, Degree G, typename RK>
-    void prepare(int index, auto const& gas) {
+    void prepare(int index) {
         constexpr int M = kModeSize<D, P, G>;
         if (!index)
             start(M, RK::stageCount(), M);
         stage = index;
         combine(index, [index](int j) { return RK::a(index, j); });
-        trial.limit<D, P, G>(count, gas, &initial());
         std::ranges::fill(increments[index].density, 0.);
         std::ranges::fill(increments[index].higher, 0.);
     }
@@ -285,7 +284,7 @@ struct Block : Field {
             if (faces > transfers.max_size() / count)
                 throw std::length_error("Invalid species face count");
             transfers.assign(faces * count, 0.);
-            started = limited = false;
+            started = limited = deviceStages = false;
         }
     }
 

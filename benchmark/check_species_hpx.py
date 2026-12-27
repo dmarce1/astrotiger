@@ -67,10 +67,18 @@ def require_cuda(output, localities):
     if not layout:
         raise RuntimeError(f"Missing AMR diagnostics\n{output[-1500:]}")
     owners = set(range(min(localities, int(layout[1]))))
-    reports = re.findall(r"amr_cuda_species site=(\d+) owned=(\d+)", output)
-    active = {int(site) for site, cells in reports if int(cells) > 0}
-    if active != owners:
-        raise RuntimeError(f"Expected species GPU work on {sorted(owners)}, saw {sorted(active)}")
+    reports = re.findall(r"amr_cuda_species site=(\d+) owned=(\d+)(?: coupled=(\d+))?", output)
+    species = set()
+    for site, cells, coupled in reports:
+        if not int(cells) or coupled != "1":
+            raise RuntimeError(f"Expected coupled CUDA species on site {site}, "
+                               f"owned={cells} coupled={coupled or 'missing'}")
+        species.add(int(site))
+    hydro = {int(site) for site, cells in
+             re.findall(r"amr_cuda_hydro site=(\d+) owned=(\d+)", output) if int(cells) > 0}
+    if species != owners or hydro != owners:
+        raise RuntimeError(f"Expected coupled CUDA work on {sorted(owners)}, "
+                           f"saw species on {sorted(species)} and hydro on {sorted(hydro)}")
 
 
 def check_mixture(file, expected, idle=False):

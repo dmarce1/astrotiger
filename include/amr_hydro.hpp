@@ -296,6 +296,9 @@ private:
     Layout layout_;
     std::vector<Grid> grids_;
     int speciesCount_ = 0;
+#ifdef ASTROTIGER_CUDA
+    bool deviceComposition_ = false;
+#endif
     std::vector<double> interfaceMass_, speciesMass_;
     std::vector<SpeciesFlux> speciesCorrections_;
     Exchange exchange_;

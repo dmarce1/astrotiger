@@ -41,6 +41,7 @@
 #include "species_ader.hpp"
 #ifdef ASTROTIGER_CUDA
 #include "species_faces.hpp"
+#include "species_positivity.hpp"
 #include "species_volume.hpp"
 #endif
 #include "stellar_composition.hpp"
@@ -274,6 +275,21 @@ private:
     };
     [[no_unique_address]] std::conditional_t<kSpeciesDevice, SpeciesDevice, NoBatch> deviceSpecies_;
 
+    static constexpr auto composition = [](auto &grid) -> auto & { return grid.species_; };
+
+    void startUniformMixture(auto &batch, auto &grids) {
+        if (species_.count > 1)
+            species_.begin(kDimensionCount);
+        batch.beginMassFluxes(species_.count > 1);
+        batch.setMixture(species_.count, kAder, false);
+        batch.startMixture(grids, composition, kAder);
+    }
+
+    void finishUniformMixture(auto &batch, auto &grids) {
+        batch.finishMixture(grids, composition, kAder ? -1 : 2);
+        batch.exportUniformTransfers(species_);
+    }
+
     void beginSpeciesTransport() {
         if constexpr (kSpeciesDevice) {
             auto& work = deviceSpecies_;
@@ -412,12 +428,26 @@ private:
     {
         if constexpr (kSpecies) {
             if (species_.count) {
-                species::advect(
-                    species_.count, [&](auto const& f) { f(species_, np1State_.getDensity()[0]); },
-                    [&](auto const& visit) {
-                        species_.template faces<true>(
-                            interior, true, [&](int d) { return domain.physical(d); }, visit);
-                    }, false, species::Local{}, [&] { checkSpeciesEndpoint(); });
+                auto const blocks = [&](auto const& f) { f(species_, np1State_.getDensity()[0]); };
+                auto const faces = [&](auto const& visit) {
+                    species_.template faces<true>(
+                        interior, true, [&](int d) { return domain.physical(d); }, visit);
+                };
+                auto const validate = [&] { checkSpeciesEndpoint(); };
+#ifdef ASTROTIGER_CUDA
+                if constexpr (kSpeciesDevice) {
+                    if (species_.deviceStages || (species_.count > 1 &&
+                            astro_cuda::enabled(species_.density.size()))) {
+                        astro_cuda::species_device::advect(
+                            species_.count, blocks, faces, false, species::Local{}, validate, [&] {
+                                astro_cuda::species_device::limit<kDimensionCount, kModeCount, degree>(
+                                    species_.trial, species_.count, np1State_.getDensity());
+                            });
+                        return;
+                    }
+                }
+#endif
+                species::advect(species_.count, blocks, faces, false, species::Local{}, validate);
                 species_.template limit<kDimensionCount, kModeCount, degree>(
                     species_.count, np1State_.getDensity());
             }
@@ -949,15 +979,17 @@ private:
         if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
             !kPhysical && (!needMeans || kPredictorMeans) &&
             !kSRHD && astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
-            if (!species_.count && interior.volume() <= std::numeric_limits<int>::max() &&
-                astro_cuda::enabled(interior.volume())) {
+            if (interior.volume() <= std::numeric_limits<int>::max() &&
+                astro_cuda::enabled(interior.volume() * std::max(1, species_.count))) {
                 using Endpoint = astro_cuda::hydro::AderEndpoint;
                 auto &batch = astro_cuda::hydro::uniformBatch<kDimensionCount, State<Type>>(
-                    cudaBatch_, kInteriorWidth, dt, cellWidth_);
+                    cudaBatch_, kInteriorWidth, dt, cellWidth_, nullptr, species_.count);
                 std::span grids(this, 1);
+                startUniformMixture(batch, grids);
                 bool const limited = batch.predict(grids, [](auto &g) -> auto & { return g.np1State_; },
                     [](auto &g) -> auto & { return g.spaceTime_; }, {}, needMeans,
                     budget ? Endpoint::uniform : Endpoint::host);
+                finishUniformMixture(batch, grids);
                 if constexpr (needMeans && kConserveMoments) {
                     if (budget) {
                         // The projection weights reuse the space-time mean rows.
@@ -985,8 +1017,8 @@ public:
         requires(kAder)
     {
 #ifdef ASTROTIGER_CUDA
-        if constexpr (useLimiter && std::is_same_v<Source, std::nullptr_t>) {
-            if (tryCudaAder<needMeans>(dt))
+        if constexpr (std::is_same_v<Source, std::nullptr_t>) {
+            if ((useLimiter || species_.count > 1) && tryCudaAder<needMeans>(dt))
                 return;
         }
 #endif
@@ -1098,6 +1130,7 @@ public:
             if constexpr (std::is_void_v<PressureLimiter>) {
                 if (tryCudaAder<true>(dt, &moments)) {
                     synchronizeTau(spaceTime_);
+                    advectSpecies();
                     return np1State_;
                 }
             }
@@ -1151,17 +1184,23 @@ public:
             !kPhysical && sizeof...(faceData) == 0 &&
             std::is_same_v<ShockControl, TransverseShocks<kDimensionCount>> &&
             astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
-            if (!species_.count && interior.volume() <= std::numeric_limits<int>::max() &&
-                astro_cuda::enabled(interior.volume())) {
+            if ((!species_.count || std::is_same_v<Integrator, Rk3Stage3<double>>) &&
+                interior.volume() <= std::numeric_limits<int>::max() &&
+                astro_cuda::enabled(interior.volume() * std::max(1, species_.count))) {
                 auto& stage = stageStates_[stageIndex];
                 ShockControl shocks;
                 if constexpr (kShockControl) {
                     detectShocks(shocks, stage, false);
                 }
                 auto &batch = astro_cuda::hydro::uniformBatch<kDimensionCount, State<Type>>(
-                    cudaBatch_, kInteriorWidth, timeStepSize, cellWidth_, &shocks);
+                    cudaBatch_, kInteriorWidth, timeStepSize, cellWidth_, &shocks, species_.count);
                 std::span grids(this, 1);
-                batch.derivative(grids, [&](auto &) -> auto & { return stage; }, true);
+                if (stageIndex == 0)
+                    startUniformMixture(batch, grids);
+                batch.derivative(grids, [&](auto &) -> auto & { return stage; }, true, {},
+                    species_.count > 1 ? stageIndex : 0);
+                if (stageIndex == 2)
+                    finishUniformMixture(batch, grids);
                 return stage;
             }
         }
@@ -1192,9 +1231,20 @@ private:
                             throw InvalidMean();
                 }
             }
-            if (species_.count > 1)
-                species_.template prepare<dimensionCount, kModeCount, degree, Integrator>(
-                    stageIndex, np1State_.getDensity());
+            if (species_.count > 1) {
+                species_.template prepare<dimensionCount, kModeCount, degree, Integrator>(stageIndex);
+#ifdef ASTROTIGER_CUDA
+                if constexpr (kSpeciesDevice) {
+                    if (astro_cuda::enabled(species_.density.size())) {
+                        astro_cuda::species_device::limit<dimensionCount, kModeCount, degree>(
+                            species_.trial, species_.count, np1State_.getDensity(), &species_.initial());
+                        return;
+                    }
+                }
+#endif
+                species_.trial.template limit<dimensionCount, kModeCount, degree>(
+                    species_.count, np1State_.getDensity(), &species_.initial());
+            }
         }
     }
 public:
@@ -1349,12 +1399,13 @@ public:
                     !kPhysical && !kSource && std::is_same_v<Integrator, Rk3Stage3<double>> &&
                     std::is_same_v<ShockControl, TransverseShocks<kDimensionCount>> &&
                     astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
-                    if (!species_.count && interior.volume() <= std::numeric_limits<int>::max() &&
-                        astro_cuda::enabled(interior.volume())) {
+                    if (interior.volume() <= std::numeric_limits<int>::max() &&
+                        astro_cuda::enabled(interior.volume() * std::max(1, species_.count))) {
                         std::span grids(this, 1);
                         auto &batch = astro_cuda::hydro::uniformBatch<kDimensionCount, State<Type>>(
-                            cudaBatch_, kInteriorWidth, dt, cellWidth_);
+                            cudaBatch_, kInteriorWidth, dt, cellWidth_, nullptr, species_.count);
                         prepareStage(0);
+                        startUniformMixture(batch, grids);
                         if constexpr (useLimiter && std::is_void_v<PressureLimiter>) {
                             using L = astro_cuda::hydro::Limiter;
                             constexpr auto kind = kSRHD ? L::component :
@@ -1369,8 +1420,13 @@ public:
                                     projectLimited(scratch, budget);
                                     synchronizeTau(scratch);
                                 }
+                                finishUniformMixture(batch, grids);
+                                advectSpecies();
                                 return dt;
                             }
+                            // A failed fused attempt may have accumulated face registers.
+                            if (species_.count > 1)
+                                startUniformMixture(batch, grids);
                         }
                         batch.begin(grids);
                         for (; stage < kRkStageCount; ++stage) {
@@ -1388,7 +1444,9 @@ public:
                             batch.advanceStage(grids, [](auto &g) -> auto & { return g.np1State_; },
                                 stage);
                         }
+                        finishUniformMixture(batch, grids);
                         finishStep<useLimiter>();
+                        advectSpecies();
                         return dt;
                     }
                 }
@@ -1492,7 +1550,7 @@ private:
 
     void combineStages(int count, auto weight) {
         if constexpr (kSpecies && !kAder) {
-            if (species_.count > 1 && count == kRkStageCount)
+            if (species_.count > 1 && !species_.deviceStages && count == kRkStageCount)
                 species_.combine(count, weight);
         }
         if constexpr (kMHD) {
