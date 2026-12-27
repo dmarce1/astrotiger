@@ -12,10 +12,9 @@
 #include <iterator>
 #include <limits>
 #include <memory>
-#include <numeric>
+#include <optional>
 #include <span>
 #include <stdexcept>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -26,6 +25,7 @@
 #include "amr_gravity.hpp"
 #include "amr_interval.hpp"
 #include "amr_lpt.hpp"
+#include "amr_owner_transfer.hpp"
 #include "amr_wave.hpp"
 #include "amr_workers.hpp"
 #include "hydro_initial.hpp"
@@ -33,33 +33,11 @@
 
 namespace problems::gas {
 
-namespace d = amr::distributed;
-using Packet = std::vector<double>;
-using Buffers = d::GravityBuffers;
-
-void checked(auto const &work) {
-    std::exception_ptr error;
-    try {
-        work();
-    } catch (...) {
-        error = std::current_exception();
-    }
-    if (d::maximum({double(bool(error)), 0, 0, 0})[0]) {
-        if (error) std::rethrow_exception(error);
-        throw std::runtime_error("A peer rejected the owner-local AMR gas state");
-    }
-}
-
-}    // namespace problems::gas
-
-#include "amr_gas_remap.ipp"
-
-namespace problems::gas {
-
 // One console driver joins all owners between phases. Only one of
 // these grids is live, and it is released before HPX shuts down.
 template <class Mesh>
-std::unique_ptr<Mesh> grid;
+d::OwnerSlot<Mesh> grid;
+d::MeshToken active = 0;
 d::Endpoint endpoint;
 
 d::Model activeModel;
@@ -103,10 +81,15 @@ struct Command {
 
     d::Model model = d::Model::euler;
     bool volume = false;
+    d::MeshToken key = 0, next = 0;
 
     void serialize(auto &ar, unsigned) {
-        ar & phase & width & count & time & end & length & constant & binding & topology;
+        // The token takes the place of the unused interval width. Halo
+        // packets carry no identifiers and follow the committed schedule.
+        ar & phase & key & count & time & end & length & constant & binding;
+        if (phase == Phase::create || phase == Phase::change) ar & width & topology;
         if (phase == Phase::create) ar & model & volume;
+        if (phase == Phase::change) ar & next;
     }
 
     template <int D>
@@ -181,50 +164,22 @@ Packet initialize(Mesh &mesh, double length) {
     return {};
 }
 
-// On initial dispatch or a changed hierarchy, send only particles whose
-// leaf ownership changed. Ordinary intervals already end on the right owner.
-void distributeBodies(auto const &mesh, double length, bool refresh, d::Result &traffic) {
-    if (!d::resident->repartition && !refresh) return;
-    auto &bodies = d::resident->bodies;
-    auto const me = d::rank();
-    Buffers out(d::sites());
-    checked([&] {
-        size_t n = 0;
-        for (auto const &body : bodies) {
-            auto const owner = mesh.owner(d::particlePatch(mesh, length, body.particle.position));
-            if (owner == me) bodies[n++] = body;
-            else d::packBody(out[owner], body);
-        }
-        bodies.resize(n);
-    });
-    auto const packets = d::exchangeGravity(std::move(out), traffic);
-    checked([&] {
-        auto const kept = bodies.size();
-        for (auto const &packet : packets) {
-            std::span<double const> input(packet);
-            while (!input.empty()) bodies.push_back(d::unpackBody(input));
-        }
-        if (kept != bodies.size())
-            std::sort(bodies.begin(), bodies.end(), [](auto const &a, auto const &b) {
-                return a.id < b.id;
-            });
-        d::resident->repartition = false;
-    });
-}
-
 template <class Mesh>
-d::WorkerReply run(std::unique_ptr<Mesh> &current, Command job) {
+d::WorkerReply run(d::OwnerSlot<Mesh> &slot, Command job) {
     if (job.phase == Phase::close) {
-        current.reset();
-        endpoint = {};
+        if (slot.key() == job.key) {
+            slot.close(job.key);
+            active = 0;
+            endpoint = {};
+        }
         return {};
     }
     if (job.phase == Phase::create) {
-        if (current) throw std::logic_error("Nested resident gas session");
-        current = makeGrid<Mesh>(job);
+        slot.open(job.key, makeGrid<Mesh>(job));
+        active = job.key;
         return {};
     }
-    if (!current) throw std::logic_error("Missing AMR gas owner");
+    auto *current = &slot.get(job.key);
     if (job.phase == Phase::check) {
         current->checkOwnedRestart(job.count != 0);
         return {};
@@ -238,19 +193,35 @@ d::WorkerReply run(std::unique_ptr<Mesh> &current, Command job) {
     Field work;
     double mean = 0;
     bool const change = job.phase == Phase::change;
+    std::optional<typename d::OwnerSlot<Mesh>::Change> trial;
+    std::optional<ProjectionGuard<Mesh>> polynomials;
+    ParticleChange particles;
+    d::Endpoint refreshed;
+    auto const publish = [&] {
+        if (!d::commitOwners(true, *trial))
+            throw std::runtime_error("Inconsistent AMR ownership change");
+        polynomials->accept();
+        particles.accept();
+        endpoint = {};
+        active = job.next;
+    };
     if (change) {
-        std::unique_ptr<Mesh> next;
-        checked([&] { next = makeGrid<Mesh>(job); });
+        checked([&] {
+            trial.emplace(slot.prepare(job.key, job.next));
+            trial->candidate = makeGrid<Mesh>(job);
+            polynomials.emplace(*current);
+        });
         if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer)
             if (job.binding) mean = background(*current);
-        auto phi = std::exchange(endpoint.phi, {});
-        if (!project(*current, *next, phi, mean, work, routing))
+        if (!project(*current, *trial->candidate, endpoint.phi, mean, work, routing))
             return {{}, {0.}};
-        current = std::move(next);
-        if (!job.binding) return {{}, {1.}};
+        if (!job.binding) {
+            publish();
+            return {{}, {1.}};
+        }
     }
 
-    auto &mesh = *current;
+    auto &mesh = change ? *trial->candidate : *current;
     auto const bytes = mesh.payloadBytes(), packets = mesh.packets();
     auto const stepping = getOptions().amr.subcycle ? amr::TimeStepping::subcycle :
                                                       amr::TimeStepping::synchronized;
@@ -259,19 +230,15 @@ d::WorkerReply run(std::unique_ptr<Mesh> &current, Command job) {
     auto const evolve = [&] {
         if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer) {
             if (job.length > 0) {
-                if (d::resident) {
-                    d::resident->comparing = change;
-                    distributeBodies(mesh, job.length, change, routing);
-                }
+                if (d::resident)
+                    distributeBodies(mesh, job.length, change ? &particles : nullptr, routing);
                 auto result = d::evolveGravity(mesh, job.time, change ? job.time : job.end,
                     change ? 0 : job.count, stepping, job.length, job.constant,
                     bool(d::resident), {}, d::resident ? &d::resident->bodies : nullptr,
-                    job.binding ? &endpoint : nullptr, getOptions().gravity.solver, true);
-                if (change) {
-                    settle(mesh, job.length, mean, work, endpoint.phi, routing);
-                    endpoint = {};
-                    if (d::resident) d::resident->comparing = false;
-                }
+                    change ? &refreshed : job.binding ? &endpoint : nullptr,
+                    getOptions().gravity.solver, true);
+                if (change)
+                    settle(mesh, job.length, mean, work, refreshed.phi, routing);
                 return result;
             }
         }
@@ -283,6 +250,7 @@ d::WorkerReply run(std::unique_ptr<Mesh> &current, Command job) {
     result.packets = mesh.packets() - packets;
     result.gravityBytes += routing.gravityBytes;
     result.gravityPackets += routing.gravityPackets;
+    if (change) publish();
     if (!d::resident) return {result, {}};
     return {result, {double(d::resident->bodies.size()),
         std::bit_cast<double>(std::uint64_t(result.particleMigrations)),
@@ -291,6 +259,7 @@ d::WorkerReply run(std::unique_ptr<Mesh> &current, Command job) {
 
 d::WorkerReply worker(Command job) {
     if (job.phase == Phase::create) {
+        if (active) throw std::logic_error("Nested resident gas session");
         activeModel = job.model;
         volume = job.volume;
     }
@@ -323,15 +292,17 @@ void unpack(auto &fields, species::Field &parts, std::span<double const> values)
     if (!values.empty()) throw std::runtime_error("Long gas patch");
 }
 
-Packet fetch(std::size_t p) {
-    return local([&](auto &ptr) {
+Packet fetch(d::MeshToken key, std::size_t p) {
+    return local([&](auto &slot) {
+        auto *ptr = &slot.get(key);
         if (!ptr->owns(p)) throw std::runtime_error("Wrong AMR output owner");
         return pack(ptr->state(p), ptr->speciesField(p));
     });
 }
 
-void load(std::size_t p, Packet rows) {
-    local([&](auto &ptr) {
+void load(d::MeshToken key, std::size_t p, Packet rows) {
+    local([&](auto &slot) {
+        auto *ptr = &slot.get(key);
         if (!ptr->owns(p)) throw std::runtime_error("Wrong AMR restart owner");
         unpack(ptr->state(p), ptr->speciesField(p), rows);
     });
@@ -346,7 +317,8 @@ HPX_PLAIN_ACTION(problems::gas::load, loadGas_action);
 namespace problems {
 namespace gas {
 
-auto dispatch(Command job) {
+auto dispatch(d::MeshToken key, Command job) {
+    job.key = key;
     return d::execute<residentGas_action>(std::vector<Command>(d::sites(), job), worker);
 }
 
@@ -378,7 +350,8 @@ auto combine(Command job, std::vector<d::WorkerReply> const &replies) {
             result.sourceHeat += r.sourceHeat;
             result.transferBytes += sizeof(double);
         }
-        result.transferBytes += sizeof(Phase) + 2 * sizeof(int) + 4 * sizeof(double) +
+        result.transferBytes += sizeof(Phase) + sizeof(d::MeshToken) + sizeof(int) +
+            (job.phase == Phase::change ? sizeof(int) + sizeof(d::MeshToken) : 0) + 4 * sizeof(double) +
             sizeof(bool) + sizeof(std::uint16_t) * job.topology.size() +
             d::WorkerReply::headerBytes + counters.size() * sizeof(double) +
             (r.gravityPackets ? 4 * sizeof(std::size_t) : 0);
@@ -389,8 +362,9 @@ auto combine(Command job, std::vector<d::WorkerReply> const &replies) {
 }
 
 template <std::size_t N, class Mesh>
-auto reduce(Mesh const &mesh, Command job) {
-    auto const replies = dispatch(job);
+auto reduce(d::OwnerSlot<Mesh> const &slot, d::MeshToken key, Command job) {
+    auto const &mesh = slot.get(key);
+    auto const replies = dispatch(key, job);
     std::vector<std::size_t> cursor(replies.size());
     std::array<double, N> result{};
     for (std::size_t p = 0; p < mesh.size(); ++p) {
@@ -410,8 +384,8 @@ void mixed::installPlanes(int width, std::size_t first, std::size_t end, std::ve
     auto const begin = [&](std::size_t site) {
         return width / sites * site + std::min(width % sites, site);
     };
-    gas::cosmologyGrid([&](auto &ptr) {
-        auto &mesh = *ptr;
+    gas::cosmologyGrid([&](auto &slot) {
+        auto &mesh = slot.get(gas::active);
         d::GravityBuffers out(sites);
         auto const visit = [&](std::size_t p, std::size_t lo, std::size_t hi, auto const &put) {
             auto const &b = mesh.region(p).box;
@@ -455,63 +429,84 @@ void mixed::installPlanes(int width, std::size_t first, std::size_t end, std::ve
 
 template <class Base>
 ResidentMesh<Base>::~ResidentMesh() {
-    if (!open_) return;
+    cancelGasRead();
+}
+
+template <class Base>
+void ResidentMesh<Base>::cancelGasRead() noexcept {
+    if (!key_) return;
+    cache_.reset();
+    peak_ = 0;
     try {
-        gas::dispatch({gas::Phase::close});
+        gas::dispatch(key_, {gas::Phase::close});
+        key_ = 0;
     } catch (...) {
         std::fprintf(stderr, "Failed to release resident AMR gas\n");
     }
 }
 
 template <class Base>
+amr::distributed::MeshStamp ResidentMesh<Base>::stamp() const {
+    auto const &slot = gas::grid<Base>;
+    if (key_) slot.get(key_);
+    return key_ ? slot.stamp() : amr::distributed::MeshStamp{};
+}
+
+template <class Base>
 std::size_t ResidentMesh<Base>::size() const {
-    return open_ ? gas::grid<Base>->size() : 0;
+    return key_ ? gas::grid<Base>.get(key_).size() : 0;
 }
 
 template <class Base>
 std::size_t ResidentMesh<Base>::cells() const {
-    return gas::grid<Base>->cells();
+    return gas::grid<Base>.get(key_).cells();
 }
 
 template <class Base>
 auto ResidentMesh<Base>::region(std::size_t p) const -> amr::PatchBox<dimensions> const & {
-    return gas::grid<Base>->region(p);
+    return gas::grid<Base>.get(key_).region(p);
 }
 
 template <class Base>
 int ResidentMesh<Base>::speciesCount() const {
-    return open_ ? gas::grid<Base>->speciesCount() : 0;
+    return key_ ? gas::grid<Base>.get(key_).speciesCount() : 0;
 }
 
 template <class Base>
 void ResidentMesh<Base>::beginGasRead(Layout const &layout, int count) {
+    if (key_ || gas::active) throw std::logic_error("Mesh already open");
     gas::Command job{gas::Phase::create, width_, count};
     job.model = amr::distributed::hydroModel<Base>();
     job.volume = dimensions == 3;
     job.pack(layout);
-    open_ = true;
-    gas::dispatch(std::move(job));
+    key_ = amr::distributed::nextMeshToken();
+    try {
+        gas::dispatch(key_, std::move(job));
+    } catch (...) {
+        cancelGasRead();
+        throw;
+    }
 }
 
 template <class Base>
 void ResidentMesh<Base>::acceptGas(std::size_t p, Fields const &fields, species::Block const *parts) {
-    auto const peer = gas::grid<Base>->owner(p);
+    auto const peer = gas::grid<Base>.get(key_).owner(p);
     peak_ = std::max(peak_, std::size_t(region(p).box.volume()));
     if (!peer) {
-        auto &grid = *gas::grid<Base>;
+        auto &grid = gas::grid<Base>.get(key_);
         grid.state(p) = fields;
         if (parts) grid.speciesField(p) = *parts;
         return;
     }
     species::Field empty;
     auto packet = gas::pack(fields, parts ? static_cast<species::Field const &>(*parts) : empty);
-    hpx::async<loadGas_action>(amr::distributed::workerTargets()[peer], p, std::move(packet)).get();
+    hpx::async<loadGas_action>(amr::distributed::workerTargets()[peer], key_, p, std::move(packet)).get();
 }
 
 template <class Base>
 void ResidentMesh<Base>::finishGasRead(bool advancing) {
     if (advancing || Base::isHelmholtz)
-        gas::dispatch({gas::Phase::check, 0, int(advancing)});
+        gas::dispatch(key_, {gas::Phase::check, 0, int(advancing)});
 }
 
 template <class Base>
@@ -523,7 +518,7 @@ template <class Base>
 void ResidentMesh<Base>::initialize(double length) {
     gas::Command job{gas::Phase::initialize};
     job.length = length;
-    auto const replies = gas::dispatch(job);
+    auto const replies = gas::dispatch(key_, job);
     if (getOptions().run.problem != "cosmology_3d") return;
     double low = std::numeric_limits<double>::infinity(), high = 0;
     for (auto const &r : replies) {
@@ -535,12 +530,12 @@ void ResidentMesh<Base>::initialize(double length) {
 
 template <class Base>
 auto ResidentMesh<Base>::totals() const -> Totals {
-    return gas::reduce<dimensions + 2>(*gas::grid<Base>, {gas::Phase::totals});
+    return gas::reduce<dimensions + 2>(gas::grid<Base>, key_, {gas::Phase::totals});
 }
 
 template <class Base>
 double ResidentMesh<Base>::densityError(double time) const {
-    return gas::reduce<1>(*gas::grid<Base>, {gas::Phase::error, 0, 0, time})[0];
+    return gas::reduce<1>(gas::grid<Base>, key_, {gas::Phase::error, 0, 0, time})[0];
 }
 
 template <class Base>
@@ -552,7 +547,7 @@ auto ResidentMesh<Base>::advance(double time, double end, int cycles, double len
     gas::Command job{gas::Phase::step, width_, cycles, time, end, length, constant,
         binding && levels_ > 0};
     auto const packed = profile::now();
-    auto replies = gas::dispatch(job);
+    auto replies = gas::dispatch(key_, job);
     auto const joined = profile::now();
     auto result = gas::combine(job, replies);
     if (profile::enabled) {
@@ -571,7 +566,7 @@ bool ResidentMesh<Base>::adapt(double threshold, Result *refresh, double time,
     std::vector<std::vector<amr::PointD<dimensions>>> marks(levels_);
     gas::Command ask{gas::Phase::tag, 0, block_};
     ask.end = threshold;
-    for (auto const &reply : gas::dispatch(ask)) {
+    for (auto const &reply : gas::dispatch(key_, ask)) {
         for (auto value : reply.values) {
             auto key = std::uint64_t(value);
             amr::PointD<dimensions> x;
@@ -584,14 +579,17 @@ bool ResidentMesh<Base>::adapt(double threshold, Result *refresh, double time,
     }
     auto const next = amr::makeLayout<dimensions>(width_, std::move(marks), mode_, block_);
     if (next.size() == size() && std::equal(next.begin(), next.end(),
-        gas::grid<Base>->layout().begin(),
+        gas::grid<Base>.get(key_).layout().begin(),
         [](auto const &a, auto const &b) { return a.level == b.level && a.box == b.box; }))
         return false;
     gas::Command job{gas::Phase::change, width_, speciesCount(), time, time, length, constant,
         refresh != nullptr};
     job.pack(next);
-    auto const replies = gas::dispatch(job);
-    if (replies.front().values.size() == 1) return bool(replies.front().values[0]);
+    job.next = amr::distributed::nextMeshToken();
+    auto const replies = gas::dispatch(key_, job);
+    if (replies.front().values.size() == 1 && !replies.front().values[0]) return false;
+    key_ = job.next;
+    if (!refresh) return true;
     *refresh = gas::combine(std::move(job), replies);
     return true;
 }
@@ -600,8 +598,8 @@ template <class Base>
 void ResidentMesh<Base>::fetch(std::size_t p) const {
     if (cache_ && cache_->index == p) return;
     cache_.reset();
-    auto const &target = amr::distributed::workerTargets().at(gas::grid<Base>->owner(p));
-    auto const rows = hpx::async<fetchGas_action>(target, p).get();
+    auto const &target = amr::distributed::workerTargets().at(gas::grid<Base>.get(key_).owner(p));
+    auto const rows = hpx::async<fetchGas_action>(target, key_, p).get();
     auto &patch = cache_.emplace();
     patch.index = p;
     std::size_t const n = region(p).box.volume();
@@ -614,22 +612,22 @@ void ResidentMesh<Base>::fetch(std::size_t p) const {
 
 template <class Base>
 auto ResidentMesh<Base>::state(std::size_t p) const -> Fields const & {
-    if (!gas::grid<Base>->owner(p))
-        return gas::grid<Base>->state(p);
+    if (!gas::grid<Base>.get(key_).owner(p))
+        return gas::grid<Base>.get(key_).state(p);
     fetch(p);
     return cache_->fields;
 }
 
 template <class Base>
 std::span<double const> ResidentMesh<Base>::species(std::size_t p) const {
-    if (!gas::grid<Base>->owner(p)) return gas::grid<Base>->species(p);
+    if (!gas::grid<Base>.get(key_).owner(p)) return gas::grid<Base>.get(key_).species(p);
     fetch(p);
     return cache_->composition.density;
 }
 
 template <class Base>
 std::span<double const> ResidentMesh<Base>::speciesModes(std::size_t p) const {
-    if (!gas::grid<Base>->owner(p)) return gas::grid<Base>->speciesModes(p);
+    if (!gas::grid<Base>.get(key_).owner(p)) return gas::grid<Base>.get(key_).speciesModes(p);
     fetch(p);
     return cache_->composition.higher;
 }
@@ -638,7 +636,7 @@ template <class Base>
 void ResidentMesh<Base>::report() const {
     std::size_t local = 0;
     for (std::size_t p = 0; p < size(); ++p)
-        if (!gas::grid<Base>->owner(p)) local += region(p).box.volume();
+        if (!gas::grid<Base>.get(key_).owner(p)) local += region(p).box.volume();
     std::printf("resident_gas_cells=%zu console_owned_gas_cells=%zu console_gas_io_peak=%zu\n",
         cells(), local, peak_);
 }

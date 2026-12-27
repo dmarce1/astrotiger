@@ -9,6 +9,7 @@
 
 #include "amr_hydro.hpp"
 #include "amr_launch.hpp"
+#include "amr_ownership.hpp"
 
 namespace problems {
 
@@ -17,7 +18,7 @@ class ResidentMesh {
     using Result = amr::distributed::Result;
     int width_, levels_, block_;
     amr::LayoutMode mode_;
-    bool open_ = false;
+    amr::distributed::MeshToken key_ = 0;
     mutable std::size_t peak_ = 0;
 
 public:
@@ -50,9 +51,11 @@ public:
     std::span<double const> species(std::size_t p) const;
     std::span<double const> speciesModes(std::size_t p) const;
 
+    amr::distributed::MeshStamp stamp() const;
     void beginGasRead(Layout const &layout, int count);
     void acceptGas(std::size_t p, Fields const &fields, species::Block const *composition);
     void finishGasRead(bool advancing);
+    void cancelGasRead() noexcept;
     void create();
     void initialize(double length);
     using Totals = std::array<double, dimensions + 2>;

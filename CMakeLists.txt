@@ -377,6 +377,13 @@ if(BUILD_TESTING)
       $<TARGET_FILE:check_amr_hydro_vote> ${amr_hpx_options})
     set_tests_properties(AmrDistributed.HydroVote PROPERTIES PROCESSORS 2 TIMEOUT 60
       ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_AMR_PROFILE=1")
+    add_executable(check_amr_ownership tests/test_amr_ownership.cpp)
+    target_link_libraries(check_amr_ownership PRIVATE amr_hydro)
+    target_compile_options(check_amr_ownership PRIVATE ${CXX_FLAGS})
+    add_test(NAME AmrDistributed.Ownership COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_amr_ownership> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.Ownership PROPERTIES PROCESSORS 2 TIMEOUT 60
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
     add_executable(check_amr_partial tests/test_amr_partial.cpp)
     target_link_libraries(check_amr_partial PRIVATE amr_hydro)
     target_compile_options(check_amr_partial PRIVATE ${CXX_FLAGS})
