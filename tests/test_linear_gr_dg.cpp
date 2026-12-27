@@ -124,6 +124,46 @@ namespace {
         EXPECT_LT(gauge, 1.e-12);
     }
 
+    TEST(LinearGr, ObliqueWaveCouplesTangentialNodes) {
+        // k = 2 pi (1,-1,1). A pure residual harmonic gauge wave hbar = k k F
+        // exercises every component with tangentially varying interface data.
+        auto exact = [](Position const &x, double time) {
+            double const root = std::sqrt(3.);
+            std::array<double, 4> const k{-root, 1, -1, 1};
+            double const phase = 2 * std::numbers::pi * (x[0] - x[1] + x[2] - root * time);
+            double const g = 2 * std::numbers::pi * std::cos(phase);
+            State u;
+            for (int i = 0; i < 4; ++i) {
+                for (int j = i; j < 4; ++j) {
+                    int const f = index(i, j);
+                    double const a = k[i] * k[j];
+                    u.h[f] = a * std::sin(phase);
+                    u.pi[f] = a * k[0] * g;
+                    for (int d = 0; d < 3; ++d) {
+                        u.phi[d][f] = a * k[d + 1] * g;
+                    }
+                }
+            }
+            return u;
+        };
+        Dg<3, 3> mesh(5);
+        mesh.initialize([&](auto const &x) { return exact(x, 0); });
+        double const dt = mesh.stableStep();
+        for (int step = 0; step < 5; ++step) {
+            mesh.step(dt);
+        }
+        double error = 0, norm = 0;
+        mesh.forEachNode([&](Position const &x, State const &u, double w) {
+            auto const ref = exact(x, 5 * dt);
+            for (int f = 0; f < 10; ++f) {
+                double const delta = u.pi[f] - ref.pi[f];
+                error += w * delta * delta;
+                norm += w * ref.pi[f] * ref.pi[f];
+            }
+        });
+        EXPECT_LT(std::sqrt(error / norm), 0.04);
+    }
+
     TEST(LinearGr, SingleCellAndStepGuards) {
         using Mesh = Dg<1, 1>;
         EXPECT_THROW(Mesh(0), std::invalid_argument);
