@@ -250,6 +250,8 @@ ionized plasma. The result is the mass per particle in atomic mass units.
   the gas at RK stages, volume nodes and both sides of each face. This
   affects pressure recovery, acoustic speeds and fluxes. For example,
   fully ionized `H2` contributes two nuclei and two electrons.
+  With `hydro.sahaH2=true`, equilibrium hydrogen molecules each count
+  as one particle in the molecular weight.
 * Silo includes `mean_molecular_weight` for local compositions. This uses
   the cell-average partial densities and, for local Saha, the cell-average
   gas state. The diagnostic needs no additional checkpoint arrays.
@@ -769,6 +771,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.abar` | 12 | Mean mass number Ā |
 | `hydro.zbar` | 6 | Mean ion charge Z̄ |
 | `hydro.sahaMixture` | unset | Equilibrium ionization using `local` or a fixed list of X:A:Z triples |
+| `hydro.sahaH2` | false | Include H₂ dissociation equilibrium with either Saha mixture |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -814,7 +817,9 @@ with the same EOS, composition and unit scales. The HDF5 reader verifies
 the units and the selected composition model. Both local modes use the
 checkpointed species data and ordered labels. The stored
 `(helmholtz_abar, helmholtz_zbar)` pair identifies local full ionization
-with `(0, 0)` and local Saha with `(-1, 0)`. Run `python3 benchmark/check_molecular_weight.py
+with `(0, 0)` and local atomic Saha with `(-1, 0)`. When
+`hydro.sahaH2` is enabled, the stored second value is −3 for either
+local or fixed Saha. Use the same setting on restart. Run `python3 benchmark/check_molecular_weight.py
 build_helm/astrotiger` for uniform and AMR checks with h5py and NumPy.
 Add `--launcher "hpxrun.py -p tcp"` for a two-locality comparison on
 an HPX build with the TCP parcelport.
@@ -834,14 +839,16 @@ give each transported species a composition and select `local`.
 At each gas sample the solver normalizes the partial densities and sums
 nuclei per unit mass for each element. Each isotope contributes according
 to its own mass. Isotopes of the same element share the ionization stages.
-Molecules dissociate completely, so `HD` supplies two hydrogen nuclei.
+By default molecules dissociate completely, so `HD` supplies two
+hydrogen nuclei. Enable [molecular equilibrium](#molecular-hydrogen-equilibrium)
+to let those nuclei form H₂.
 The equilibrium solve determines the free charge even for labelled ions
 such as `H+`. It leaves all transported densities unchanged.
 
 As in [SNEC §6](https://stellarcollapse.org/codes/snec_notes-1.00.pdf#page=22),
 the elemental abundances enter charge neutrality. Ā and nuclear Z̄ stay
 fixed during each thermodynamic solve. With q̄ free electrons per nucleus,
-the resulting molecular weight is μ = Ā/(1 + q̄). All constituents must
+the atomic gas has molecular weight μ = Ā/(1 + q̄). All constituents must
 have nuclear charge 1 through 30 (H through Zn). Omit `hydro.abar` and
 `hydro.zbar` in both Saha modes.
 
@@ -888,6 +895,48 @@ pressure, energy, heat capacity or squared wave speed. In cold dense matter
 the density-ionization prescription and suppression of a Coulomb correction
 that would give nonpositive pressure can produce multiple roots. A pressure
 initialization must also reproduce the requested pressure after energy recovery.
+
+###### Molecular hydrogen equilibrium
+
+Set `hydro.sahaH2=true` with either `hydro.sahaMixture=local` or a fixed
+list of triples. For example, this Sod run starts in a cool molecular gas.
+
+```sh
+./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.composition=H2 --hydro.sahaMixture=local --hydro.sahaH2=true \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=4e5 --run.finalTime=.00001
+```
+
+Silo's `equilibrium_h2_fraction` gives the **fraction of hydrogen nuclei
+bound in H₂**, 2 n(H₂)/n(H,total), or zero in cells without hydrogen.
+This equilibrium diagnostic and `mean_molecular_weight` use the cell-mean
+gas state. The EOS does not change the transported species. For example,
+a cell labelled `H` can form molecules and one labelled `H2` can dissociate.
+All hydrogen isotopes contribute to the same hydrogen pool by number.
+This approximation uses the H₂ spectrum for all pairs and does not model
+separate HD or D₂ equilibria, molecular ions or other bound molecules.
+
+At each temperature and trial electron chemical potential, let a be the
+neutral fraction of the unbound hydrogen. The Saha solver finds the
+unbound fraction y from 1 − y = 2 n(H,total) a² y² / K(T), simultaneously
+with charge neutrality. K = n(H)²/n(H₂) uses the ideal-gas equilibrium
+constant and dissociation energy 4.478007 eV from
+[Barklem & Collet (2016), Eq. 7 and Table 1](https://arxiv.org/pdf/1602.03304#page=3).
+The partition sum includes bound rotational and vibrational levels of
+the electronic ground state with equilibrium ortho and para weights,
+using [Popovas & Jørgensen (2016), Eqs. 36–39 and Table 2](https://arxiv.org/pdf/1607.04479#page=15).
+
+Every molecule removes one particle from the atomic gas, giving
+μ = Ā / (1 + q̄ − n(H₂)/n(nuclei)). The molecular ground state sets the
+zero of hydrogen energy. Dissociated hydrogen carries half the dissociation
+energy per nucleus, including when ionized. Internal excitation, binding
+and particle counts enter the energy and pressure derivatives used for
+sound speed. This model retains the Saha temperature floor of 1,000 K
+and the original empirical pressure-ionization and Coulomb terms.
+The [tests](tests/test_saha.cpp) compare K to independent thermochemistry
+for [atomic H](https://webbook.nist.gov/cgi/cbook.cgi?ID=C12385136&Mask=1)
+and [H₂](https://webbook.nist.gov/cgi/cbook.cgi?ID=C1333740&Mask=1)
+from the NIST Chemistry WebBook.
 
 #### Planar Noh wall shock
 
@@ -2258,6 +2307,55 @@ widths through 64 and requires distinct minimum and maximum widths for `--check`
 See the [hydro benchmarks](benchmark/hydro_comparison.md) for the historical
 integrator comparison and its original run settings.
 
+## Linearized gravity in harmonic coordinates
+
+```sh
+cmake --build build --target linear_gr_tests astrotiger
+ctest --test-dir build -R '^(LinearGr\.|Problems.LinearGr_)' --output-on-failure
+./build/astrotiger --run.problem=linear_gr_wave --grid.order=4 --grid.cellsPerAxis=32
+./build/astrotiger --run.problem=linear_gr_source --run.finalTime=0.375 --output.enabled=false
+```
+
+The [standard harmonic 1PM system](include/linear_gr.hpp) uses flat Cartesian
+coordinates, signature $(-+++)$ and $G=c=1$. Each node stores the ten covariant
+components of $\bar h_{\mu\nu}=h_{\mu\nu}-\eta_{\mu\nu}h/2$ in `State::h`,
+their positive time derivatives $\Pi$ and three spatial derivatives $\Phi_i$.
+All tensors use the order `tt tx ty tz xx xy xz yy yz zz`. Apply `reverseTrace`
+to recover the physical perturbation. The 50 equations are
+$\dot{\bar h}=\Pi$, $\dot\Pi=\partial_i\Phi_i+16\pi T$ and
+$\dot\Phi_i=\partial_i\Pi$, with $T$ denoting the full stress-energy tensor
+[as in Flanagan & Hughes, Eqs. (2.10) and (2.15)](https://arxiv.org/pdf/gr-qc/0501041#page=6).
+
+[linear_gr::Dg<D,N>](include/linear_gr_dg.hpp) evolves a uniform periodic box
+in one to three dimensions. Order 1 uses finite volumes. Orders 2–4 use
+Lobatto nodes and an element-local Taylor predictor following
+[Käser & Dumbser (2006)](https://doi.org/10.1111/j.1365-246X.2006.03051.x).
+The upwind solve uses the time-averaged characteristics $\Pi\mp\Phi_n$
+with speeds $\pm1$. The metric and tangential derivatives have zero normal
+speed. The predictor processes one tensor component at a time.
+
+Call `initialize(initial)` with a function returning a state at a position,
+then `step(dt)` for vacuum or `step(dt, time, stress)` with a prescribed
+covariant source at each position and time. The latter uses Gauss quadrature
+for the source moments. `stressEnergy` converts undensitized flat-background
+energy (including rest mass), momentum and spatial stress to this convention,
+including $T_{0i}=-S_i$. The caller must supply a conserved source to 1PM
+accuracy and compatible initial data. This solver has no fluid backreaction,
+AMR or distributed grid. It is independent of the Newtonian and FO-CCZ4 solvers.
+
+The two examples run on a periodic unit interval with amplitude $10^{-6}$.
+`linear_gr_wave` propagates the plus polarization $\bar h_{yy}=-\bar h_{zz}$
+at light speed. `linear_gr_source` uses a signed zero-mean manufactured
+mode $\bar h_{\mu\nu}=10^{-6}w_\mu w_\nu\cos(2\pi(x-vt))$ with
+$w=(-1,v,0,0)$, $v=1/2$ and $16\pi T_{\mu\nu}=4\pi^2(1-v^2)\bar h_{\mu\nu}$.
+Both print quadrature-weighted L2 errors for the metric perturbation and
+full packed state, and norms of the harmonic constraint
+$C_\nu=\partial^\mu\bar h_{\mu\nu}$, its time derivative and
+$\Phi_i-\partial_i\bar h$. The last two diagnostics use element-interior
+gradients (centered differences for order 1). Output writes the final
+`yy` or `tt` component respectively, its exact solution, source and the
+four gauge residuals to `<problem>.csv`.
+
 ## Vacuum spacetime evolution with FO-CCZ4
 
 `gauge_wave` evolves a periodic wave of amplitude 0.1 on a unit interval. It uses
@@ -2292,13 +2390,13 @@ ADM data must already satisfy the Einstein constraints.
 `normalProduct` returns the positive principal matrix applied to a jump.
 
 `fo_ccz4::Dg<dimensions, order>` in `include/fo_ccz4_dg.hpp` advances all
-three-dimensional tensor components on a uniform periodic unit box with
-one, two or three varying coordinates. Provide initial data, including the
+three-dimensional tensor components on a uniform grid with one, two or
+three varying coordinates. The default box is periodic with unit length. Provide initial data, including the
 first spatial derivatives of the metric and gauge, through `initialize`.
 The local space-time predictor uses Gauss time nodes. Interface fluctuations
 use midpoint quadrature on a straight state path and the symmetric-speed
-HLLEM viscosity of Eqs. (35–40). The 11 local fields receive no numerical
-viscosity. The solver enforces unit conformal determinant and removes the
+HLLEM viscosity of Eqs. (35–40). By default the 11 local fields receive no
+numerical viscosity. The solver enforces unit conformal determinant and removes the
 traces of the conformal extrinsic curvature and each metric derivative at
 initialization and after each complete step. It streams face histories and
 stores a single spatial solution.
@@ -2323,6 +2421,56 @@ The one-period gauge wave gave these combined field errors on MrCharlie
 | 16 | 6.4288e-2 | 7.0512e-4 | 1.8859e-5 |
 | 32 | 1.7224e-2 | 8.6879e-5 | 1.1512e-6 |
 | 64 | 4.3769e-3 | 1.0826e-5 | 7.1476e-8 |
+
+## Stationary Schwarzschild and Kerr tests
+
+```sh
+cmake --build build --target fo_ccz4_tests astrotiger
+ctest --test-dir build -R '^(KerrSchild|Problems.KerrSchild_)' --output-on-failure
+./build/astrotiger --run.problem=schwarzschild --output.interval=4
+./build/astrotiger --run.problem=kerr --output.interval=4
+```
+
+These vacuum tests follow [Dumbser et al., Sec. IV.D, Eqs. (55)–(56)](https://arxiv.org/pdf/1707.09910#page=18).
+Both use ingoing Cartesian Kerr–Schild coordinates, $G=c=M=1$. The spin
+$J/M^2$ is zero for `schwarzschild` and $+0.9$ about the $z$ axis for
+`kerr`. The default patch $[1,5]^3$ excludes the singularity. Changing
+`--grid.boxLength` moves the upper faces and keeps the lower faces at 1.
+This is a convergence test on part of the black hole spacetime, with
+analytic data supplied on all six outer faces. It does not require a
+puncture treatment or solve for the location of the horizon.
+
+For $a=J/M^2$, let $r$ be the positive Kerr radial coordinate and
+$H=r/(r^2+a^2z^2/r^2)$. The spatial metric is
+$\gamma_{ij}=\delta_{ij}+2H l_i l_j$, with lapse
+$\alpha=(1+2H)^{-1/2}$ and shift $\beta^i=2H\alpha^2 l^i$ using the
+Euclidean spatial components of the ingoing null vector. Stationarity
+gives $K_{ij}=\mathcal{L}_{\beta}\gamma_{ij}/(2\alpha)$. The generator
+differentiates the metric, lapse and shift analytically before calling
+`fo_ccz4::fromAdm`. The library function `fo_ccz4::kerr_schild::sample`
+accepts either spin sign with $|a|<1$.
+
+All 58 fields evolve. Advective $1+\log$ slicing uses
+$K_0=K-\beta^i\partial_i\log\alpha/2$ evaluated on the initial data.
+The solver retains only $K_0$ and its three analytic spatial derivatives
+as prescribed sources. The simplified Gamma driver evolves
+$\partial_t\beta^i=0.75 b^i$ and
+$\partial_t b^i=\partial_t\hat\Gamma^i$. The constraint cleaning
+speed is $e=2$ and damping is off. These two tests use the
+path-conservative Rusanov flux of Eq. (37) on all 58 fields. The analytic
+exterior trace at each boundary enters the same flux as interior faces.
+No interior state is reset.
+
+The default short run uses $6^3$ elements, three Lobatto nodes per axis
+and element, CFL 0.25 and final time $0.25M$. Use `--grid.cellsPerAxis`,
+`--grid.order` (2, 3 or 4) and `--run.finalTime` for refinement studies.
+`schwarzschild.csv` and `kerr.csv` report the initial and final diagnostics.
+A positive `--output.interval` adds samples at that step interval.
+The errors in lapse, shift, conformal factor, trace of extrinsic curvature
+and the full state are coordinate-volume $L^2$ norms relative to the
+stationary solution. The Hamiltonian and momentum columns give $L^2$
+norms of the vacuum constraint residuals. Vector norms sum the squared
+component errors before integration.
 
 ## Valencia GRHD coupled to FO-CCZ4
 
