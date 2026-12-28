@@ -286,7 +286,7 @@ namespace {
         {"gaussian_pulse_pN", 0.2, kPulse, runPn, "Slab P_N scattering (degree >=1, AMR only CPU P1)"},
         {"gaussian_pulse_3d_m0", 0.2, {16, 1}, runPn, "Cartesian M0 stationary pulse"},
         {"gaussian_pulse_3d_p0", 0.2, {16, 1}, runPn, "Cartesian P0 stationary pulse"},
-        {"gaussian_pulse_3d_pN", 0.2, {16, 1}, runPn, "Cartesian P_N scattering, degree >=1"},
+        {"gaussian_pulse_3d_pN", 0.2, {16, 1}, runPn, "Cartesian P_N scattering (degree >=1, AMR only CPU P1)"},
         {"radiation_3d_m0", 0.05, {8, 1}, runPn, "Cartesian M0 stationary gas exchange"},
         {"radiation_3d_p0", 0.05, {8, 1}, runPn, "Cartesian P0 stationary gas exchange"},
         {"radiation_m0", 0.05, {kExchange.width, kPulse.order}, runPn,

@@ -127,8 +127,8 @@ def check_volume_m1(records, prefix):
 
 
 def check_fixed_pn(records, name):
-    pulse = name == "gaussian_pulse_p1"
-    row = records["gaussian_pulse_pN" if pulse else name]
+    pulse = name.endswith("_p1")
+    row = records[name[:-1] + "N" if pulse else name]
     degree = int(pulse)
     if pulse:
         check(row.get("distributed_amr_degrees") == [1] and type(row["distributed_amr_degrees"][0]) is int
@@ -142,7 +142,7 @@ def check_fixed_pn(records, name):
     check(row["driver"] == "runPn" and row["default_width"] == width and row["default_order"] == order
           and not row["modes"] and row["distributed_amr_layouts"] == ["patch", "octree"],
           f"Incorrect {name} capabilities")
-    end = "0.012" if pulse else "0.001"
+    end = ("0.023" if cube else "0.012") if pulse else "0.001"
     base = ["--run.problem=" + name.replace("_", "-"), "--run.finalTime=" + end]
     uniform = invoke(*base)
     diagnostic = "momentum=" if exchange else ("energy=" if cube else "telegraph_l2_E=")
@@ -150,7 +150,10 @@ def check_fixed_pn(records, name):
           and diagnostic in uniform and "amr dimensions=" not in uniform, f"Lost uniform {name}")
     if pulse:
         invoke(*base, "--hydro.reconstruction=weno", rejection="WENO reconstruction is unavailable")
-    if cube:
+    if cube and pulse:
+        check(not row["aliases"], "No alternate suffix for Cartesian P_N")
+        cells, threshold = 12, 0.35
+    elif cube:
         alias = name.replace("_3d_", "_") + "_3d"
         check(alias in row["aliases"], f"Missing alias {alias}")
         base[0] = "--run.problem=" + alias.replace("_", "-")
@@ -163,7 +166,7 @@ def check_fixed_pn(records, name):
     fixed = [*mesh, "--amr.subcycle=false", "--amr.regridInterval=0"]
     refined = [*fixed, "--amr.levels=1"]
     for layout in ("patch", "octree"):
-        block = 4 if pulse else 2
+        block = 4 if pulse and not cube else 2
         extra = ["--grid.order=1", f"--amr.blockSize={block}"] if layout == "octree" else []
         log = invoke(*refined, "--amr.layout=" + layout, *extra)
         check(f"problem={name} " in log and f"angular_degree={degree}" in log
@@ -172,7 +175,12 @@ def check_fixed_pn(records, name):
               f"Wrong {name} solver on {layout}")
     log = invoke(*fixed, "--amr.layout=octree", "--radiation.clightRsla=2")
     check(f"amr dimensions={dimensions} layout=octree " in log and "order=1 " in log, f"Lost zero-level {name}")
-    if cube:
+    if cube and pulse:
+        invoke(*fixed, "--amr.levels=2", rejection="amr.levels<=1")
+        invoke(*refined, "--amr.ratio=3", rejection="amr.ratio=2")
+        invoke(*base, "--amr.levels=1", "--amr.subcycle=false", "--amr.regridInterval=0",
+               "--grid.cellsPerAxis=68", rejection="valid hierarchy")
+    elif cube:
         invoke(*fixed, "--amr.levels=4", rejection="valid hierarchy")
     invoke(*mesh, "--amr.levels=1", "--amr.regridInterval=0", rejection="--amr.subcycle=false")
     invoke(*mesh, "--amr.levels=1", "--amr.subcycle=false", rejection="--amr.regridInterval=0")
@@ -478,16 +486,20 @@ def main():
     for prefix in ("gaussian_pulse", "radiation_front"):
         check_volume_m1(records, prefix)
     check_fixed_pn(records, "gaussian_pulse_p1")
+    check_fixed_pn(records, "gaussian_pulse_3d_p1")
     for prefix in ("gaussian_pulse", "radiation"):
         for suffix in ("m0", "p0"):
             check_fixed_pn(records, f"{prefix}_{suffix}")
             check_fixed_pn(records, f"{prefix}_3d_{suffix}")
         for degree in (1, 2):
-            invoke(f"--run.problem={prefix}_3d_p{degree}", "--amr.levels=1", rejection="AMR and ADER require")
             if prefix == "radiation" or degree > 1:
+                invoke(f"--run.problem={prefix}_3d_p{degree}", "--amr.levels=1", rejection="AMR and ADER require")
                 invoke(f"--run.problem={prefix}_p{degree}", "--amr.levels=1", rejection="AMR and ADER require")
-    invoke("--run.problem=gaussian-pulse-p16", "--amr.layout=octree", rejection="AMR and ADER require")
-    invoke("--run.problem=gaussian_pulse_p01", "--amr.levels=1", rejection="positive P_N degree")
+    for prefix in ("gaussian_pulse", "gaussian_pulse_3d"):
+        invoke(f"--run.problem={prefix}_p16", "--amr.layout=octree", rejection="AMR and ADER require")
+        invoke(f"--run.problem={prefix}_p01", "--amr.levels=1", rejection="positive P_N degree")
+    uniform = invoke("--run.problem=gaussian-pulse-3d-p2", "--grid.cellsPerAxis=8", "--run.finalTime=0.0001")
+    check("angular_degree=2" in uniform and "amr dimensions=" not in uniform, "Lost uniform Cartesian P2")
     for name in ("kelvin_helmholtz_3d", "gresho_3d"):
         check_periodic_dg(records, name)
     check_rotor(records)
