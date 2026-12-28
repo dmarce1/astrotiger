@@ -148,13 +148,17 @@ struct Header {
     double escaped = 0.;
 };
 
-Header totals(PacketClock clock, std::size_t cells, PacketPatch::Result const &state, Traffic &stats) {
+Header totals(PacketClock clock, std::size_t cells, PacketPatch::Result const &state, Traffic &stats,
+    std::size_t residentLimit = std::numeric_limits<std::size_t>::max()) {
     Buffers send(d::sites());
     send[0] = {double(state.census.size()), hi(state.tally.crossings), lo(state.tally.crossings),
         state.tally.escaped.value()};
     auto parts = d::exchange(std::move(send));
     Header h{clock, cells};
-    console([&] {
+    // Combine owner admission with the existing global ledger vote.
+    together([&] {
+        require(state.census.size() <= residentLimit, "resident packet limit");
+        if (d::rank()) return;
         for (std::size_t p = 0; p < parts.size(); ++p) {
             auto const &row = parts[p];
             if (p) account(row, stats.metadataBytes, stats.metadataBuffers);
@@ -632,6 +636,8 @@ void PacketRestart::evolveTo(std::uint64_t target, PacketPlacement const &placem
         work.resumed += flight.resumed;
         work.terminal += flight.terminal;
         work.flightBuffers += flight.batches;
+        work.flightPeers = std::max(work.flightPeers, flight.peakPeers);
+        work.handoffRounds += flight.handoffRounds;
         work.peakFlight = std::max(work.peakFlight, flight.largestBatch);
 
         auto plan = data.patch->adapt(mesh, owners, data.material, flight);
@@ -653,6 +659,7 @@ void PacketRestart::evolveTo(std::uint64_t target, PacketPlacement const &placem
             work.rays += moved->raysSent;
             work.raysReceived += moved->raysReceived;
             work.migrationBytes += moved->bytes;
+            work.migrationPeers = std::max(work.migrationPeers, moved->peers);
             work.migrationBuffers += moved->batches;
             work.peakMigration = std::max(work.peakMigration, moved->largestBatch);
         }
@@ -661,10 +668,7 @@ void PacketRestart::evolveTo(std::uint64_t target, PacketPlacement const &placem
         // parcel has arrived. Drain and validate before replacing any part
         // of the last accepted mesh, material, packet ledger or clock.
         auto const &candidate = moved ? moved->state : flight;
-        together([&] {
-            require(candidate.census.size() <= residentLimit, "resident packet limit");
-        });
-        totals(proposed, plan.mesh->leaves.size(), candidate, ignored);
+        totals(proposed, plan.mesh->leaves.size(), candidate, ignored, residentLimit);
         if (moved) {
             data = std::move(*moved);
             mesh = std::move(plan.mesh);

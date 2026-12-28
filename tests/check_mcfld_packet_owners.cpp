@@ -139,7 +139,8 @@ bool sameState(State const &a, State const &b) {
         a.tally.materialMomentum == b.tally.materialMomentum &&
         a.tally.escaped == b.tally.escaped && a.tally.crossings == b.tally.crossings &&
         a.sent == b.sent && a.received == b.received && a.batches == b.batches &&
-        a.terminal == b.terminal && a.resumed == b.resumed && a.largestBatch == b.largestBatch;
+        a.terminal == b.terminal && a.resumed == b.resumed && a.largestBatch == b.largestBatch &&
+        a.peakPeers == b.peakPeers && a.handoffRounds == b.handoffRounds;
 }
 
 // Generate the complete reference locally for this small fixture only. Use
@@ -366,6 +367,7 @@ void checkMarks(Checks &checks, Config const &c, Grid const &grid, PacketPatch c
 }
 
 #include "check_mcfld_packet_owners_checkpoint.ipp"
+#include "check_mcfld_packet_owners_three.ipp"
 #include "check_mcfld_packet_owners_run.ipp"
 
 MigrationReport adaptive(Checks &checks, bool reverse, std::string_view checkpoint = {}) {
@@ -880,7 +882,12 @@ Report checkPacketOwners(std::string const &checkpoint) {
     Checks checks;
     Report report{};
     if (checkpoint.starts_with("run_")) {
-        sustained::exercise(checks, checkpoint);
+        if (checkpoint == "run_routes") {
+            if (d::sites() == 3) three::routes(checks);
+            else checks.require(false, "expected three physical localities");
+        } else {
+            sustained::exercise(checks, checkpoint);
+        }
         report.errors = checks.errors;
         return report;
     }
