@@ -5,11 +5,13 @@ Header-only C++17 block floating point for CPUs and CUDA. A `bfp::block<N>` hold
 `mantissa[i] * 2^exponent`. Any positive compile-time width that fits in memory
 is allowed. The default is 32.
 
-The [AVX-512 assembly comparison](docs/assembly/README.md) tests handwritten
-assembly and Intel intrinsics side by side on MrCharlie. At width 100,
-assembly saved 25.5% for block addition and subtraction and 9.4% for
-multiplication. Across all eight widths the geometric mean arithmetic time
-rose 2.6%, so the assembly path is opt-in.
+The [three-way AVX-512 benchmark](docs/optimized_assembly/README.md)
+compares the optimized assembly backend with the original assembly and
+Intel intrinsics on MrCharlie. Across eight widths and ten arithmetic
+operations the optimized backend took 15.28% less time than the original
+assembly and 10.45% less than intrinsics by geometric mean. The assembly
+path remains opt-in. The [earlier comparison](docs/assembly/README.md)
+also includes native floats and doubles.
 
 The [inlining benchmark](docs/inline/README.md) compares the hybrid
 with inlined SIMD reductions against float, double and the frozen hybrid
