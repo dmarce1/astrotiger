@@ -69,9 +69,40 @@ def check_gaussian_alias(records):
     log = invoke("--run.problem=gaussian", "--amr.levels=1", "--grid.cellsPerAxis=64",
                  "--run.finalTime=0.0001")
     check("problem=gaussian_pulse " in log and "amr dimensions=1 " in log, "Lost Gaussian P1 alias")
-    for other in ("gaussian_pulse_m2", "gaussian_pulse_m3", "gaussian_pulse_m4"):
-        check(not records[other]["distributed_amr"], other)
-        invoke(f"--run.problem={other}", "--amr.levels=1", rejection="AMR and ADER require")
+
+
+def check_axial_gaussian(records, degree):
+    name = f"gaussian_pulse_m{degree}"
+    row = records[name]
+    check(row["driver"] == f"runGaussianM{degree}" and row["default_order"] == 3 and
+          row["default_width"] == 256 and row["distributed_amr_layouts"] == ["patch", "octree"]
+          and not row["modes"], f"Incorrect {name} capabilities")
+    base = ["--run.problem=" + name.replace("_", "-"), "--run.finalTime=0.0001"]
+    for order, extra in ((3, []), (1, ["--grid.order=1"]), (4, ["--grid.order=4", "--hydro.reconstruction=weno"])):
+        uniform = invoke(*base, *extra)
+        check(f"width=256 order={order} " in uniform and "telegraph_l2_E=" in uniform
+              and "amr dimensions=" not in uniform, f"Lost uniform {name}")
+    invoke(*base, "--grid.cellsPerAxis=64", rejection="requires grid.cellsPerAxis=256 and grid.order=1-4")
+    fixed = [*base, "--amr.levels=1", "--grid.cellsPerAxis=64", "--amr.threshold=0.05",
+             "--amr.subcycle=false", "--amr.regridInterval=0"]
+    for layout in ("patch", "octree"):
+        log = invoke(*fixed, f"--amr.layout={layout}")
+        check("width=64 order=1 " in log and f"amr dimensions=1 layout={layout} " in log and
+              "stepping=synchronized " in log, f"Wrong {name} AMR path for {layout}")
+    for flag, reason in [
+            ("grid.order=3", "AMR requires grid.order=1"),
+            ("grid.cellsPerAxis=4", "AMR requires grid.cellsPerAxis >= 8"),
+            ("hydro.reconstruction=weno", "WENO reconstruction is unavailable"),
+            ("grid.boxLength=2", "requires --grid.boxLength=1"),
+            ("hydro.integrator=ader", "Adaptive periodic radiation requires FV"),
+            ("checkpoint.restart=missing", "Adaptive periodic radiation requires FV"),
+            ("output.interval=1", "--output.interval requires"),
+            ("amr.partition=morton", "amr.partition=level"),
+            ("amr.batchCycles=1", "amr.batchCycles requires distributed mode"),
+            ("amr.subcycle=true", "--amr.subcycle=false"),
+            ("amr.regridInterval=1", "--amr.regridInterval=0")]:
+        args = [s for s in fixed if not s.startswith("--" + flag.split("=")[0] + "=")]
+        invoke(*args, "--" + flag, rejection=reason)
 
 
 def check_volume_moment(records, prefix, degree):
@@ -486,6 +517,8 @@ def main():
     for name in ("gaussian_pulse", "gaussian_pulse_m1"):
         check_gaussian(records, name)
     check_gaussian_alias(records)
+    for degree in (2, 3, 4):
+        check_axial_gaussian(records, degree)
     for prefix in ("gaussian_pulse", "radiation_front"):
         check_volume_moment(records, prefix, 1)
     check_volume_moment(records, "gaussian_pulse", 2)

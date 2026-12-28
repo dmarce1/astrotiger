@@ -412,6 +412,12 @@ namespace {
             return {"runGaussian", {}, Route::radiationFV};
         if (p.solve == runGaussianM1)
             return {"runGaussianM1", {}, Route::radiationFV};
+        if (p.solve == runGaussianM2)
+            return {"runGaussianM2", {}, Route::radiationFV};
+        if (p.solve == runGaussianM3)
+            return {"runGaussianM3", {}, Route::radiationFV};
+        if (p.solve == runGaussianM4)
+            return {"runGaussianM4", {}, Route::radiationFV};
         if (p.solve == runPn)
             return {"runPn", {}, detail::fixedPn(name, requested) ? Route::radiationFV : Route::none};
         if (p.solve == runMcfld)
@@ -429,9 +435,6 @@ namespace {
         LOCAL_DRIVER(runDiffusion);
         LOCAL_DRIVER(runEnsman);
         LOCAL_DRIVER(runFoCcz4);
-        LOCAL_DRIVER(runGaussianM2);
-        LOCAL_DRIVER(runGaussianM3);
-        LOCAL_DRIVER(runGaussianM4);
         LOCAL_DRIVER(runGrhdPoisson);
         LOCAL_DRIVER(runKerrSchild);
         LOCAL_DRIVER(runLinearGr);
@@ -882,7 +885,7 @@ void run(Options const& options) {
             throw std::invalid_argument("Cartesian order 3 requires the default radiation mode");
         }
         if (options.hydro.weno()) {
-            bool const uniformRadiation = grayDG || p.solve == runDiffusion ||
+            bool const uniformRadiation = (!adaptive && grayDG) || p.solve == runDiffusion ||
                 (!adaptive && (p.solve == runGaussian || p.solve == runGaussianM1 || p.solve == runFront));
             if (!gravity && (fixedHydro || p.solve != runHydro) && !(p.solve == runMHD && !fvMHD) &&
                 !coupled && !mms && !uniformRadiation && !volumeP2) {

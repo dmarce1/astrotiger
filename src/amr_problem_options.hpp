@@ -59,6 +59,10 @@ inline void requireCpu(std::string const &name) {
         throw std::invalid_argument(name + " AMR requires OCTOII_CUDA=0");
 }
 
+inline bool axialGaussian(std::string_view name) {
+    return name == "gaussian_pulse_m2" || name == "gaussian_pulse_m3" || name == "gaussian_pulse_m4";
+}
+
 inline bool volumeMomentFV(std::string_view name) {
     return name == "radiation_front_3d_m1" || name == "gaussian_pulse_3d_m1" ||
         name == "gaussian_pulse_3d_m2";
@@ -69,6 +73,8 @@ inline void checkFVMesh(std::string const &name, Options const &options, int wid
     bool const cube = stationaryCube(name) || volumeMomentFV(name) || name == "gaussian_pulse_3d_p1";
     bool const fits = cube ? amr::fitsHierarchy<3>(width, a.levels, 128) :
         corner ? amr::fitsHierarchy<2>(width, a.levels) : amr::fitsHierarchy<1>(width, a.levels);
+    if (axialGaussian(name) && width < 8)
+        throw std::invalid_argument(name + " AMR requires grid.cellsPerAxis >= 8");
     if (!fits || a.blockSize < 2 || a.blockSize % 2 || width % a.blockSize) {
         throw std::invalid_argument(
             name + " AMR requires a valid hierarchy and an even block size dividing the width");
@@ -100,6 +106,8 @@ inline void checkRadiationFV(std::string const &name, Options const &options, bo
             throw std::invalid_argument(name + " AMR requires amr.levels=1 and amr.ratio=2");
         if (options.hydro.eos != "ideal" || options.hydro.gamma != 5.0 / 3.0 || options.reacting())
             throw std::invalid_argument(name + " AMR requires default ideal gas settings");
+    } else if (axialGaussian(name)) {
+        requireCpu(name);
     } else if (!pn) {
         return;
     }
