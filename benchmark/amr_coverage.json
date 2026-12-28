@@ -59,6 +59,8 @@
     "gaussian_pulse_m4":   ["rad", 64, 0.05],
     "gaussian_pulse_p1":   ["rad", 64, 0.05],
     "gravitating_slab":    ["gravity3", 18, 0.18],
+    "double_mach":        ["physical", 12],
+    "double_mach_3d":     ["physical", 10],
     "implosion":          ["physical", 10],
     "implosion_3d":       ["physical", 10],
     "noh":                ["physical", 10],

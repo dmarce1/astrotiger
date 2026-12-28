@@ -86,11 +86,14 @@ class Coverage(unittest.TestCase):
 
     def test_physical_controls(self):
         for name in coverage.PHYSICAL:
-            width = 12 if name in coverage.RT else 10
+            width = 12 if name in coverage.RT or name == "double_mach" else 10
             self.assertEqual(self.cases[name], ["physical", width])
             flags = coverage.options(name, *self.cases[name])
             self.assertIn("--grid.order=1", flags)
-            self.assertEqual("--hydro.gamma=1.4" in flags, name.startswith("implosion"))
+            self.assertEqual("--hydro.gamma=1.4" in flags, name.startswith("implosion") or name in coverage.MACH)
+            if name in coverage.MACH:
+                self.assertIn("--run.finalTime=.02", flags)
+                self.assertIn("--amr.blockSize=4" if width == 12 else "--amr.blockSize=2", flags)
         state = dict(case="implosion", order="1", t=".001", gamma="1.4", nx="10", ny="10",
                      cells="160", fine_cells="80", steps="1", updates="160", rho_min=".125", p_min=".14")
         for field in ("mass", "energy", "mx", "my"):
@@ -107,6 +110,12 @@ class Coverage(unittest.TestCase):
         for key in ("gravity_impulse", "max_abs_vy", "kinetic_y"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_physical_state(dict(rt, **{key: "0"}), "rayleigh_taylor", 10)
+        mach = dict(state, case="double_mach", t=".02", nx="40", work="0", shock_top_x=".9749570435321427",
+                    cells="640", fine_cells="320", updates="640")
+        coverage.check_physical_state(mach, "double_mach", 10)
+        for bad in (dict(nx="10"), dict(shock_top_x="0"), dict(work="1"), dict(cells="160")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                coverage.check_physical_state(dict(mach, **bad), "double_mach", 10)
         del state["y1_normal"]
         with self.assertRaisesRegex(ValueError, "face"):
             coverage.check_physical_state(state, "implosion", 10)

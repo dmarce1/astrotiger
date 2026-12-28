@@ -58,7 +58,8 @@ VOLUME_TUBES = {"double_rarefaction_3d": [(1, 2)], "shu_osher_3d": [(1, 10)],
                 "interacting_blasts_3d": [(1, 10), (9, 10)], "leblanc_3d": [(1, 3)],
                 "noh_wall_3d": [(0, 1)]}
 RT = ("rayleigh_taylor", "rayleigh_taylor_3d")
-PHYSICAL = ("implosion", "implosion_3d", "noh", "noh_3d", *RT)
+MACH = ("double_mach", "double_mach_3d")
+PHYSICAL = ("implosion", "implosion_3d", "noh", "noh_3d", *RT, *MACH)
 GRAY_VOLUME = tuple(f"radiation_3d_m{degree}" for degree in range(1, 4))
 VOLUME_MOMENTS = GRAY_VOLUME + tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
                        for degree in (1, 2, 3))
@@ -80,7 +81,7 @@ DG_VOLUMES = ("gresho_3d", "kelvin_helmholtz_3d", ROTOR, *(name + "_3d" for name
 
 def options(problem, family, width, threshold=0.08):
     # Fix one synchronized step and a static hierarchy for the comparison.
-    block = 4 if problem in ("sedov_3d", "cosmology_3d", SLAB_P1, *AXIAL) else 2
+    block = 4 if problem in ("sedov_3d", "cosmology_3d", "double_mach", SLAB_P1, *AXIAL) else 2
     stop = ".0001" if problem == "cosmology_3d" else ".00001"
     if problem in MONOPOLES:
         stop = ".001"
@@ -92,6 +93,8 @@ def options(problem, family, width, threshold=0.08):
         stop = ".0001" if problem == "interacting_blasts_3d" else ".001"
     if problem in RT:
         stop = ".01"
+    if problem in MACH:
+        stop = ".02"
     if problem in VOLUME_MOMENTS:
         stop = ".06"
     interval = 4 if problem == ROTOR else 0
@@ -105,7 +108,7 @@ def options(problem, family, width, threshold=0.08):
         result += ["--grid.order=1", "--output.interval=5" if problem in GRAY_VOLUME else "--output.interval=11"]
     if family in ("volume_tube", "physical"):
         result += ["--grid.order=1", "--hydro.integrator=rk"]
-        if problem[:-3] in TUBES or problem.startswith("implosion"):
+        if problem[:-3] in TUBES or problem.startswith("implosion") or problem in MACH:
             result.append("--hydro.gamma=1.4")
         return result
     if family != "rad":
@@ -583,11 +586,17 @@ def compare_volume_tube(args, root, name, width):
     return dict(comparison="exact volume profiles", widths=result)
 
 
+def physical_time(name):
+    return .02 if name in MACH else .01 if name in RT else .001
+
+
 def check_physical_profile(path, name, width, cells, fine):
     axes = "xyz" if name.endswith("_3d") else "xy"
     length = .3 if name.startswith("implosion") else 1.
     side = 2 * width
-    occupied = bytearray(side**len(axes))
+    aspect = 4 if name in MACH else 1
+    occupied = bytearray(aspect * side**len(axes))
+    columns = {}
     count = refined = 0
     with path.open() as stream:
         rows = csv.DictReader(stream)
@@ -599,7 +608,7 @@ def check_physical_profile(path, name, width, cells, fine):
             raise ValueError(f"wrong physical profile columns for {name}")
         for row in rows:
             if (None in row or None in row.values() or not all(math.isfinite(float(v)) for v in row.values())
-                    or float(row["time"]) != (.01 if name in RT else .001) or min(float(row[k]) for k in ("rho", "p", "energy")) <= 0):
+                    or float(row["time"]) != physical_time(name) or min(float(row[k]) for k in ("rho", "p", "energy")) <= 0):
                 raise ValueError("invalid physical cell")
             level = int(row["level"])
             dx = float(row["dx"])
@@ -610,9 +619,16 @@ def check_physical_profile(path, name, width, cells, fine):
             for axis in axes:
                 pos = float(row[axis])
                 index = round(pos / dx - .5)
-                if not 0 <= index < width << level or pos != (index + .5) * dx:
+                extent = width * (aspect if axis == "x" else 1)
+                if not 0 <= index < extent << level or pos != (index + .5) * dx:
                     raise ValueError("misaligned physical cell")
                 spans.append(range(index * stride, (index + 1) * stride))
+            if name == "double_mach_3d":
+                # The incident shock and all refinement tags are extruded in z.
+                key = (spans[0].start, spans[1].start)
+                state = tuple(float(v) for k, v in row.items() if k != "z")
+                if float(row["vz"]) or columns.setdefault(key, state) != state:
+                    raise ValueError("nonuniform Mach column")
             for point in itertools.product(*spans):
                 index = 0
                 for coord in point:
@@ -630,15 +646,22 @@ def check_physical_state(state, name, width):
     axes = "xyz" if name.endswith("_3d") else "xy"
     cells, fine = int(state["cells"]), int(state["fine_cells"])
     ratio = 2**len(axes)
-    gamma = 1.4 if name.startswith("implosion") else 5 / 3
-    if (state["case"] != name or state["order"] != "1" or float(state["t"]) != (.01 if name in RT else .001) or
+    gamma = 1.4 if name.startswith("implosion") or name in MACH else 5 / 3
+    aspect = 4 if name in MACH else 1
+    if (state["case"] != name or state["order"] != "1" or float(state["t"]) != physical_time(name) or
             not math.isclose(float(state["gamma"]), gamma) or
-            any(int(state["n" + axis]) != width for axis in axes) or
+            any(int(state["n" + axis]) != width * (aspect if axis == "x" else 1) for axis in axes) or
             not all(math.isfinite(float(v)) for k, v in state.items() if k != "case") or
-            not 0 < fine < cells or (cells - width**len(axes))*ratio != fine*(ratio - 1) or
+            not 0 < fine < cells or (cells - aspect * width**len(axes))*ratio != fine*(ratio - 1) or
             int(state["steps"]) <= 0 or int(state["updates"]) != cells * int(state["steps"]) or
             min(float(state[k]) for k in ("rho_min", "p_min", "mass", "energy")) <= 0):
         raise ValueError("invalid physical state or mesh")
+    if name in MACH:
+        top = 1 / 6 + (1 + 20 * float(state["t"])) / math.sqrt(3)
+        if not math.isclose(float(state["shock_top_x"]), top, rel_tol=1.e-9) or float(state["work"]):
+            raise ValueError("invalid moving shock boundary")
+        if name.endswith("_3d") and (float(state["max_abs_vz"]) or float(state["max_z_density_jump"])):
+            raise ValueError("unexpected transverse Mach variation")
     if name in RT:
         # Constant vertical gravity in a closed box, periodic horizontally.
         impulse = -.5 * float(state["mass"]) * float(state["t"])
@@ -1075,7 +1098,7 @@ def rejection(args, root, name, distributed, reason=""):
         message = f"{name} AMR requires {required[reason]}"
     elif name in VOLUME_TUBES or name in PHYSICAL:
         command += ["--amr.layout=octree", "--amr.blockSize=2", "--amr.regridInterval=0"]
-        if name[:-3] in TUBES or name.startswith("implosion"):
+        if name[:-3] in TUBES or name.startswith("implosion") or name in MACH:
             command.append("--hydro.gamma=1.4")
         if reason == "subcycled":
             command += ["--grid.order=1", "--amr.subcycle=true"]
