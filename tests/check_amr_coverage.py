@@ -27,14 +27,19 @@ class Coverage(unittest.TestCase):
         self.assertEqual(self.check(), set())
         self.assertEqual(list(self.cases)[:4],
                          ["sod", "alfven_wave_3d", "streaming_front_m4", "sedov_3d"])
-        self.assertEqual(self.cases["gaussian_pulse_m1"], ["rad", 64])
+        for name in ("gaussian_pulse", "gaussian_pulse_m1"):
+            self.assertEqual(self.cases[name], ["rad", 64])
+        for name in ("gresho_3d", "kelvin_helmholtz_3d"):
+            self.assertEqual(self.cases[name][0], "euler")
+        for name in ("double_rarefaction", "interacting_blasts", "shu_osher"):
+            self.assertEqual(self.cases[name], ["tube"])
         self.assertEqual(self.cases["leblanc"], ["leblanc"])
         self.assertEqual(self.cases["noh_wall"], ["noh"])
         self.assertEqual(self.cases["noh_corner"], ["corner"])
         self.assertEqual(self.cases["radiation_hydro_3d"], ["coupled"])
         self.assertFalse(self.pilots)
         for name, (family, *params) in self.cases.items():
-            if family not in ("fld", "mcfld", "noh", "corner", "leblanc", "coupled"):
+            if family not in ("fld", "mcfld", "noh", "corner", "leblanc", "tube", "coupled"):
                 options = coverage.options(name, family, *params)
                 self.assertIn("--run.problem=" + name, options)
                 self.assertIn("--amr.levels=1", options)
@@ -127,11 +132,17 @@ class Traffic(unittest.TestCase):
                "localities=2 halo_bytes=64 halo_buffers=2 transfer_bytes=1800 transfer_buffers=2\n"
                "steps=1 energy=0.12543 flux=0\n")
 
-        def inspect(output):
-            counts = patches.traffic(output, 2, "rad_gaussian_pulse_m1")
-            return coverage.inspect("gaussian_pulse_m1", "rad", 64, output, counts)
+        def inspect(output, name="gaussian_pulse_m1"):
+            counts = patches.traffic(output, 2, "rad_" + name)
+            return coverage.inspect(name, "rad", 64, output, counts)
 
         self.assertEqual(inspect(log)["setup"]["order"], "1")
+        p1 = log.replace("gaussian_pulse_m1", "gaussian_pulse")
+        self.assertEqual(inspect(p1, "gaussian_pulse")["setup"]["order"], "1")
+        with self.assertRaisesRegex(ValueError, "method"):
+            inspect(log, "gaussian_pulse")
+        with self.assertRaisesRegex(ValueError, "FV1"):
+            inspect(p1.replace("order=1", "order=3"), "gaussian_pulse")
         for bad in ("dimensions=3", "order=3", "steps=0", "halo_bytes=16", "halo_buffers=1",
                     "transfer_buffers=1", "transfer_bytes=0"):
             with self.subTest(bad=bad), self.assertRaises((ValueError, RuntimeError)):
@@ -139,6 +150,17 @@ class Traffic(unittest.TestCase):
         for cells in ("64", "128"):
             with self.subTest(cells=cells), self.assertRaisesRegex(ValueError, "mixed"):
                 inspect(log.replace("cells=80", "cells=" + cells).replace("updates=80", "updates=" + cells))
+
+    def test_volume_order_and_owners(self):
+        for name in ("gresho_3d", "kelvin_helmholtz_3d"):
+            log = self.front.replace("streaming_front_m4", name)
+            log += "resident_gas_cells=9792 console_owned_gas_cells=4896\n"
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "third-order"):
+                self.inspect(log, name, "euler")
+            dg = log.replace("order=1", "order=3")
+            self.assertEqual(self.inspect(dg, name, "euler")["traffic"]["console_owned_gas_cells"], 4896)
+            with self.assertRaisesRegex(ValueError, "both owners"):
+                self.inspect(dg.replace("4896", "9792"), name, "euler")
 
     def test_no_remote_mhd_work(self):
         output = self.front.replace("streaming_front_m4", "alfven_wave_3d").replace("order=1", "order=3")
@@ -209,7 +231,7 @@ class Traffic(unittest.TestCase):
                      "conservation=2e-16 checkpoint_time=3.2")
 
             def check(output, **changes):
-                return coverage.leblanc_report(output, dict(logs, **changes), layout, order)
+                return coverage.tube_report("leblanc", output, dict(logs, **changes), layout, order)
 
             self.assertEqual(check(saved)["saved_migrations"], 9)
             for bad in ("", saved + "\n" + saved, saved.replace("bitwise=3", "bitwise=2"),
@@ -226,6 +248,30 @@ class Traffic(unittest.TestCase):
                 key = change.split("=")[0]
                 with self.subTest(layout=layout, run=run, change=change), self.assertRaises(ValueError):
                     check(saved, **{run: re.sub(rf"\b{key}=\S+", change, logs[run])})
+
+    def test_stationary_rarefaction_cut(self):
+        def log(sites, migrated):
+            peer = int(sites > 1)
+            return (f"case=double_rarefaction amr=1 steps=620 t=.15 nx=196 order=2 sites={sites} "
+                    f"updates=55300 regrids=120 refined=58 coarsened=42 migrated={migrated} "
+                    f"remote_cf_faces={peer} stage_bytes={64 * peer} stage_packets={2 * peer} "
+                    f"peak_ghost_cells={peer} peak_field_bytes=100 rho_min=.02 p_min=.001 "
+                    "mass_error=0 energy_error=0 momentum_error=0")
+
+        saved = "PASS order=2 layout=octree bitwise=3 conservation=2e-16 checkpoint_time=.08"
+        logs = dict(one=log(1, 0), two=log(2, 0), two_to_one=log(1, 0), two_to_three=log(3, 21))
+
+        def report(**changes):
+            return coverage.tube_report("double_rarefaction", saved, dict(logs, **changes), "octree", 2)
+
+        self.assertEqual(report()["saved_migrations"], 0)
+        report(two_to_three=log(3, 21).replace("remote_cf_faces=1", "remote_cf_faces=0"))
+        with self.assertRaises(ValueError):
+            report(two_to_three=log(3, 0))
+        for bad in ("remote_cf_faces=0", "regrids=0", "stage_packets=0", "peak_ghost_cells=0",
+                    "p_min=0", "mass_error=nan", "energy_error=1", "nx=200", "steps=413"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                report(two=re.sub(rf"\b{bad.split('=')[0]}=\S+", bad, logs["two"]))
 
     def test_changed_method(self):
         with self.assertRaisesRegex(ValueError, "method"):

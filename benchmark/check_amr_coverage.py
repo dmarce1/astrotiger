@@ -9,9 +9,10 @@ Build compare_patch_fields next to octoII or pass --compare. Omit --first
 to exercise every available assignment, or repeat --case for named controls.
 The separate noh_wall suite needs compare_amr_noh beside the driver. It
 checks both layouts, migration and a two-to-one checkpoint restart.
-For leblanc, noh_corner, radiation_hydro_3d or the full suite also pass --three
+For the gas tubes, noh_corner, radiation_hydro_3d or the full suite also pass --three
 'mpiexec -n 3' for changed-count restarts. Build compare_amr_leblanc for
-leblanc, compare_amr_corner for noh_corner and inspect_amr_coupled and
+leblanc, compare_amr_tubes for the other tubes, compare_amr_corner for
+noh_corner and inspect_amr_coupled and
 check_amr_coupling for the coupled case beside the driver.
 Configure both OCTOII_AMR_LAUNCHER and OCTOII_AMR_THREE_LAUNCHER.
 
@@ -45,6 +46,12 @@ import check_hpx_patches as patches
 import check_mcfld_hpx as mc
 
 MANIFEST = Path(__file__).with_name("amr_coverage.json")
+# Base width, end time and checkpoint cycle for the synchronized air tubes.
+TUBES = {"double_rarefaction": (196, .15, 413),
+         "interacting_blasts": (200, .038, 1301),
+         "shu_osher": (240, 1.8, 733)}
+PULSES = ("gaussian_pulse", "gaussian_pulse_m1")
+DG_VOLUMES = ("gresho_3d", "kelvin_helmholtz_3d")
 
 
 def options(problem, family, width, threshold=0.08):
@@ -81,7 +88,8 @@ def read_manifest():
     manifest = json.loads(MANIFEST.read_text(), object_pairs_hook=unique)
     cases, pilots = manifest["cases"], manifest["pilots"]
     dedicated = manifest["dedicated"]
-    if (manifest["schema"] != 1 or len(cases) != 41 or set(cases) & dedicated.keys() or
+    if (manifest["schema"] != 1 or len(cases) != 40 + len(PULSES) + len(DG_VOLUMES) or
+            set(cases) & dedicated.keys() or
             (cases.keys() | dedicated.keys()) & pilots.keys()):
         raise ValueError("expected distinct baseline controls, dedicated suites and pilots")
     cases.update(dedicated)
@@ -123,7 +131,7 @@ def inspect(problem, family, width, output, traffic):
     cells = int(mesh["cells"])
     expected = 3 if (problem.endswith("_3d") or family.startswith("gravity") or
                      family in ("rad", "fld")) else 2
-    if problem in ("radiation_front", "gaussian_pulse_m1"):
+    if problem == "radiation_front" or problem in PULSES:
         expected = 1
     stop = .01 if family == "fld" else .0001 if problem == "cosmology_3d" else .00001
     if (dimensions != expected or setup["problem"] != problem or int(setup["width"]) != width or
@@ -137,7 +145,9 @@ def inspect(problem, family, width, output, traffic):
         raise ValueError(f"expected one step on mixed levels {mesh}")
     if traffic["localities"] != 2 or min(traffic["transfer_buffers"], traffic["transfer_bytes"]) <= 0:
         raise ValueError("missing two-owner transfers")
-    if problem == "gaussian_pulse_m1":
+    if problem in DG_VOLUMES and setup["order"] != "3":
+        raise ValueError(f"expected third-order AMR for {problem}")
+    if problem in PULSES:
         if setup["order"] != "1" or fields(output, "steps=")["steps"] != "1":
             raise ValueError("expected one Gaussian FV1 step")
         # The two owners exchange at least one (F,E) pair in each direction.
@@ -333,26 +343,38 @@ def compare_corner(args, root):
     return dict(comparison="exact fields and history", restarts=[1, 3], layouts=reports)
 
 
-def leblanc_report(output, logs, layout, order):
-    # compare_amr_leblanc reads cycle 823 and compares the final mesh, all
-    # fields and the accepted history against the uninterrupted serial run.
+def tube_report(problem, output, logs, layout, order):
+    # The dedicated comparators check mesh, fields, history and signed fluxes
+    # in the checkpoint data. Also require evidence of work on each owner.
+    width, end, split = (240, 6, 823) if problem == "leblanc" else TUBES[problem]
     saved = fields(output, f"PASS order={order} ")
     if (saved["layout"] != layout or saved["bitwise"] != "3" or
-            not 0 < float(saved["checkpoint_time"]) < 6 or
+            not 0 < float(saved["checkpoint_time"]) < end or
             not 0 <= float(saved["conservation"]) < 5.e-12):
-        raise ValueError(f"incomplete {layout} LeBlanc checkpoint comparison {saved}")
+        raise ValueError(f"incomplete {layout} {problem} checkpoint comparison {saved}")
 
     history = ("steps", "updates", "regrids", "refined", "coarsened")
     remote = ("remote_cf_faces", "stage_bytes", "stage_packets")
+    # The symmetric fan can have a fixed two-way cut. After the split,
+    # three owners exchange same-level faces even when no level cut remains.
+    stationary = problem == "double_rarefaction" and layout == "octree"
     rows = {}
     for run, sites in (("one", 1), ("two", 2), ("two_to_one", 1), ("two_to_three", 3)):
-        row = fields(logs[run], "case=leblanc ")
+        row = fields(logs[run], f"case={problem} ")
         rows[run] = row
+        required = remote[1:] if stationary and sites == 3 else remote
         if (row["amr"] != "1" or int(row["order"]) != order or int(row["sites"]) != sites or
-                int(row["nx"]) != 240 or float(row["t"]) != 6 or int(row["steps"]) <= 823 or
+                int(row["nx"]) != width or float(row["t"]) != end or int(row["steps"]) <= split or
                 any(int(row[k]) <= 0 or row[k] != rows["one"][k] for k in history) or
-                any((int(row[k]) <= 0 if sites > 1 else int(row[k]) != 0) for k in remote)):
-            raise ValueError(f"incomplete {layout} LeBlanc evolution in {run}")
+                int(row["remote_cf_faces"]) < 0 or
+                any((int(row[k]) <= 0 if sites > 1 else int(row[k]) != 0) for k in required)):
+            raise ValueError(f"incomplete {layout} {problem} evolution in {run}")
+        if problem in TUBES:
+            if (any(not abs(float(row[k + "_error"])) < 5.e-12 for k in ("mass", "energy", "momentum")) or
+                    any(not 0 < float(row[k]) < math.inf for k in ("rho_min", "p_min", "peak_field_bytes")) or
+                    (int(row["peak_ghost_cells"]) > 0) != (sites > 1)):
+                raise ValueError(f"invalid {layout} {problem} budget or work in {run}")
+            continue
 
         # Reconstruct the signed change from both outflow boundaries. The
         # initial states occupy lengths 3 and 6 in the nine-unit tube.
@@ -365,27 +387,32 @@ def leblanc_report(output, logs, layout, order):
     # The single-site restart keeps the saved migration count. Resuming
     # on three sites must move additional cells after the checkpoint.
     migrated = int(rows["two_to_one"]["migrated"])
-    if (int(rows["one"]["migrated"]) != 0 or not 0 < migrated <= int(rows["two"]["migrated"]) or
+    full = int(rows["two"]["migrated"])
+    if (int(rows["one"]["migrated"]) != 0 or not 0 <= migrated <= full or
+            (not stationary and full == 0) or (problem == "leblanc" and migrated == 0) or
             int(rows["two_to_three"]["migrated"]) <= migrated):
-        raise ValueError(f"missing {layout} LeBlanc migration")
+        raise ValueError(f"missing {layout} {problem} migration")
     return dict(evolution=rows["two"], checkpoint=saved, saved_migrations=migrated,
                 three={key: rows["two_to_three"][key] for key in (*remote, "migrated")})
 
 
-def compare_leblanc(args, root):
-    suite = Path(__file__).resolve().parents[1] / "tests" / "check_amr_leblanc.py"
-    work = root / "leblanc"
+def compare_tube(args, root, problem):
+    air = problem in TUBES
+    target = "tubes" if air else "leblanc"
+    suite = Path(__file__).resolve().parents[1] / "tests" / f"check_amr_{target}.py"
+    work = root / problem
+    select = ["--case", problem] if air else []
     output = patches.run([sys.executable, "-B", suite, args.driver,
-                          args.driver.with_name("compare_amr_leblanc"), "--launcher", args.launcher,
+                          args.driver.with_name(f"compare_amr_{target}"), *select, "--launcher", args.launcher,
                           "--three", args.three, "--work", work], root)
-    for name in ("wrong_order", "invalid_last_cell"):
+    for name in ("wrong_order", "wrong_problem" if air else "invalid_last_cell"):
         if fields(output, f"PASS rejected={name} ")["sites"] != "2":
-            raise ValueError(f"missing distributed LeBlanc rejection for {name}")
+            raise ValueError(f"missing distributed {problem} rejection for {name}")
     reports = {}
     for layout, order in (("patch", 1), ("octree", 2)):
         logs = {run: (work / layout / run / "run.log").read_text()
                 for run in ("one", "two", "two_to_one", "two_to_three")}
-        reports[layout] = leblanc_report(output, logs, layout, order)
+        reports[layout] = tube_report(problem, output, logs, layout, order)
     return dict(comparison="exact fields, history and boundary fluxes", restarts=[1, 3], layouts=reports)
 
 
@@ -419,16 +446,21 @@ def rejection(args, root, name, distributed):
     command = patches.command(args, distributed)
     if not distributed:
         command.append("--amr.distributed=true")
-    width = 64 if name in ("gaussian_pulse_m1", "leblanc") else 8
+    width = 64 if name in PULSES or name == "leblanc" else 8
     command.extend([f"--run.problem={name}", "--amr.levels=1", "--output.enabled=false",
                     f"--grid.cellsPerAxis={width}", "--run.finalTime=.00001"])
     message = "Distributed AMR requires a patch problem and at least two HPX localities"
-    if name in ("noh_wall", "noh_corner", "leblanc"):
+    if name in ("noh_wall", "noh_corner", "leblanc", *TUBES):
         command.append("--amr.subcycle=true")
+        if name in TUBES:
+            command.append("--hydro.gamma=1.4")
         message = f"{name} AMR requires --amr.subcycle=false"
-    elif name == "gaussian_pulse_m1":
+    elif name in PULSES:
         command.extend(["--amr.layout=octree", "--amr.blockSize=2", "--grid.order=3"])
-        message = "gaussian_pulse_m1 AMR requires grid.order=1"
+        message = f"{name} AMR requires grid.order=1"
+    elif name in DG_VOLUMES:
+        command.extend(["--amr.layout=octree", "--amr.blockSize=2", "--grid.order=1"])
+        message = f"{name} AMR requires grid.order=3"
     elif name == "radiation_hydro_3d":
         command.append("--grid.order=2")
         message = "Coupled AMR requires grid.order=3"
@@ -452,7 +484,7 @@ def main():
     selection.add_argument("--check-catalog", action="store_true")
     selection.add_argument("--first", action="store_true")
     selection.add_argument("--reject", action="store_true",
-                           help="check unsupported settings for Sod, Noh, LeBlanc, Gaussian and coupled runs")
+                           help="check unsupported locality counts, subcycling, orders and gated routes")
     selection.add_argument("--case", action="append")
     parser.set_defaults(threads=1, distributed_threads=1, batch_cycles=0, localities=2, restart=False)
     args = parser.parse_args()
@@ -479,25 +511,23 @@ def main():
     if not args.launcher or not shlex.split(args.launcher):
         parser.error("a two-locality HPX --launcher is required")
     if args.reject:
+        rejected = ["one-site sod"]
         with tempfile.TemporaryDirectory(prefix="octoII-reject-") as root:
             rejection(args, root, "sod", False)
-            rejection(args, root, "noh_wall", True)
-            rejection(args, root, "noh_corner", True)
-            rejection(args, root, "leblanc", True)
-            rejection(args, root, "gaussian_pulse_m1", True)
-            rejection(args, root, "radiation_hydro_3d", True)
-            for name in pilots:
-                rejection(args, root, name, True)
-        print(json.dumps(dict(rejected=["one-site sod", "subcycled noh_wall", "subcycled noh_corner",
-                                        "subcycled leblanc", "order-3 gaussian_pulse_m1",
-                                        "order-2 radiation_hydro_3d", *pilots])))
+            for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES)),
+                                  ("order-3", PULSES), ("order-1", DG_VOLUMES),
+                                  ("order-2", ("radiation_hydro_3d",)), ("", pilots)):
+                for name in names:
+                    rejection(args, root, name, True)
+                    rejected.append(f"{reason} {name}".strip())
+        print(json.dumps(dict(rejected=rejected)))
         return 0
     names = args.case or (list(cases)[:4] if args.first else list(cases))
     if len(set(names)) != len(names) or set(names) - cases.keys():
         parser.error("unknown or repeated control")
     if not (args.three and shlex.split(args.three)):
         for name in names:
-            if cases[name][0] in ("corner", "leblanc", "coupled"):
+            if cases[name][0] in ("corner", "leblanc", "tube", "coupled"):
                 parser.error(f"{name} also needs a three-locality HPX --three launcher")
     failed = passed = 0
     for name in names:
@@ -511,8 +541,8 @@ def main():
                     report = compare_noh(args, Path(root))
                 elif family == "corner":
                     report = compare_corner(args, Path(root))
-                elif family == "leblanc":
-                    report = compare_leblanc(args, Path(root))
+                elif family in ("leblanc", "tube"):
+                    report = compare_tube(args, Path(root), name)
                 elif family == "coupled":
                     report = compare_coupled(args, Path(root))
                 elif family == "mcfld":

@@ -1,7 +1,10 @@
 {
   "schema": 1,
   "dedicated": {
+    "double_rarefaction": ["tube"],
+    "interacting_blasts": ["tube"],
     "leblanc": ["leblanc"],
+    "shu_osher": ["tube"],
     "noh_wall": ["noh"],
     "noh_corner": ["corner"],
     "radiation_hydro_3d": ["coupled"]
@@ -23,12 +26,15 @@
     "gaussian_diffusion_m2": ["rad", 8],
     "gaussian_diffusion_m3": ["rad", 8],
     "gaussian_diffusion_m4": ["rad", 8],
+    "gaussian_pulse":      ["rad", 64],
     "gaussian_pulse_m1":   ["rad", 64],
     "gravitating_slab":    ["gravity3", 18, 0.18],
     "gresho":              ["euler", 32, 0.02],
+    "gresho_3d":           ["euler", 12, 0.06],
     "jeans_stable":        ["gravity3", 20, 9.4e-7],
     "jeans_unstable":      ["gravity3", 20, 9.4e-7],
     "kelvin_helmholtz":    ["euler", 32],
+    "kelvin_helmholtz_3d": ["euler", 12, 0.2],
     "mcfld":               ["mcfld", 4],
     "mhd_blast":           ["mhd", 16],
     "mhd_blast_axis":      ["mhd", 16],
