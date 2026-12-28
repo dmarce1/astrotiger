@@ -7,9 +7,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <limits>
 #include <numbers>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -498,6 +501,17 @@ void transport(Checks &checks, dust::Links const &links, bool refined) {
 
 int checkDrag() {
     Checks checks;
+    // Valid coverage, but a single patch exceeds the int cell index.
+    // On two sites the non-owner must reject it as well.
+    try {
+        constexpr int width = 2048;
+        dust::LeafMesh oversized(width, 0, {{0, amr::Region<3>(width)}});
+        checks.require(false, "oversized dust patch accepted");
+    } catch (std::overflow_error const &) {
+        // Expected before field allocation.
+    } catch (std::exception const &) {
+        checks.require(false, "wrong failure for oversized dust patch");
+    }
     dust::Links links;
     for (double stiffness : {0., 1.e-8, .5, 1., 100., 1.e30})
         exercise(checks, links, false, stiffness);
@@ -523,8 +537,16 @@ int main(int argc, char **argv) {
     hpx::init_params params;
     params.cfg = {"hpx.stacks.small_size=1048576"};
     return hpx::init([](int, char **) {
+        auto const peers = hpx::find_remote_localities();
+        auto const sites = 1 + peers.size();
+        if (auto const *expected = std::getenv("OCTOII_TEST_SITES");
+            expected && std::to_string(sites) != expected) {
+            std::fprintf(stderr, "Expected %s HPX localities, found %zu\n", expected, sites);
+            hpx::finalize();
+            return 1;
+        }
         std::vector<hpx::future<int>> pending;
-        for (auto const &peer : hpx::find_remote_localities())
+        for (auto const &peer : peers)
             pending.push_back(hpx::async<checkDrag_action>(peer));
         int errors = checkDrag();
         for (auto &result : pending) errors += result.get();

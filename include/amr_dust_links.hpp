@@ -48,6 +48,8 @@ public:
             throw std::invalid_argument("Invalid or inconsistent dust interval");
     }
 
+    // The owner veto covers validation and numerical errors. Allocation
+    // failures and HPX communication failures are outside this protocol.
     static void checked(auto const &work) {
         std::exception_ptr error;
         try {
@@ -78,7 +80,8 @@ public:
         }
     };
 
-    // Each phase is drained before the next vote, including on exceptions.
+    // Once all sends are posted, collect the expected replies and wait on
+    // the send futures. A failed send can leave a peer without a packet.
     void exchange(std::vector<Peer> &peers, std::size_t tag, Traffic &traffic) const {
         namespace c = hpx::collectives;
         if (!channel_) return;

@@ -24,9 +24,12 @@ class LeafMesh {
 public:
     LeafMesh(int width, int levels, std::vector<amr::PatchBox<3>> layout)
       : width_(width), levels_(levels), layout_(std::move(layout)),
-        index_(amr::validateLayout(layout_, width, levels)),
-        owners_(amr::distributed::partition(layout_, levels, amr::distributed::sites(), false)),
-        states_(layout_.size()) {
+        index_(amr::validateLayout(layout_, width, levels)) {
+        // Both face and drag plans store patch-local cell indices as int.
+        // Reject the same layout on every owner before allocating any fields.
+        for (auto const &patch : layout_) amr::layout_detail::checkPatchSize(patch.box);
+        owners_ = amr::distributed::partition(layout_, levels, amr::distributed::sites(), false);
+        states_.resize(layout_.size());
         for (std::size_t p = 0; p < size(); ++p)
             if (owns(p)) states_[p].resize(region(p).box.volume());
     }
