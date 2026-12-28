@@ -1,5 +1,6 @@
 // Strong scaling of cell-centered, second- and fourth-order forces with one driver per
 // HPX locality. FFT_REPS=0 performs the accuracy checks without timing.
+// FFT_TUNE=1 selects the two 3D fourth-order FFTs for a packet sweep.
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -191,18 +192,25 @@ void benchmark() {
     std::array<double, 4> settings{};
     if (dist::rank() == 0) {
         int const n = parameter("FFT_N", 32), reps = parameter("FFT_REPS", 3);
-        settings = {double(n), double(reps), double(n < 4 || reps < 0), 0};
+        int const tune = parameter("FFT_TUNE", 0);
+        settings = {double(n), double(reps), double(n < 4 || reps < 0 || tune < 0 || tune > 1),
+            double(tune)};
     }
     settings = dist::maximum(settings);
     int const n = int(settings[0]), reps = int(settings[1]);
     if (settings[2] || !std::has_single_bit(unsigned(n)) ||
         std::size_t(n) > std::vector<double>().max_size() / n / n)
-        throw std::invalid_argument("FFT_N must be a power of two >= 4 and FFT_REPS nonnegative");
+        throw std::invalid_argument("FFT_N must be a power of two >= 4 and FFT_REPS nonnegative, FFT_TUNE 0 or 1");
     if (dist::rank() == 0)
         std::puts("sites,dimensions,boundary,n,order,method,reps,setup_ms,first_ms,warm_ms,"
                   "redistribute_ms,transforms_ms,phi_l2,g_l2,cycles,residual");
     for (int d : {2, 3}) {
         for (Boundary b : {Boundary::periodic, Boundary::multipole}) {
+            if (settings[3]) {
+                if (d == 3)
+                    Field{n, d, 4, b, reps}.measure<gravity::DistributedFft>("hpxfft", G, b, d, 4);
+                continue;
+            }
             Field const field{n, d, 2, b, reps};
             field.measure<gravity::DistributedFft>("hpxfft", G, b, d, 2);
             if (d != 3)

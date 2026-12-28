@@ -44,8 +44,9 @@ padding planes cross the network. The per-solve counters report uncompressed
 data bytes and logical peer blocks, independent of the number of strips
 the hpxfft transport uses to carry them.
 
-[Earlier profiling](profile.md) measures a channel-only prototype using
-the original full-width transposes. The data below also predate pruning.
+The [packet sweep and new scaling results](pruned.md) compare this version
+with the fully padded baseline below. The original [profile](profile.md)
+separates the channel-only experiment from the effect of pruning.
 
 ## Reproduction
 
