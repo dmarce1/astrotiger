@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <iterator>
 #include <limits>
 #include <numbers>
@@ -204,7 +205,12 @@ double checkProfile(Grid const &grid, Profile const &data, double gamma) {
     return worst;
 }
 
-void identical(Grid const &a, Grid const &b) {
+// The stage caches B before closing the unresolved interior modes of A.
+// A rollback restores A exactly and projects B from that saved potential.
+// Compare the derived, nonconstant modes to the fresh curl in this one
+// comparison against the untouched peer. Both rolled-back caches must
+// still match each other bitwise.
+void identical(Grid const &a, Grid const &b, double *reprojection = nullptr) {
     require(a.size() == b.size() && a.totals() == b.totals(), "different totals");
     for (size_t p = 0; p < a.size(); ++p) {
         require(a.region(p).box == b.region(p).box && a.region(p).level == b.region(p).level,
@@ -212,11 +218,30 @@ void identical(Grid const &a, Grid const &b) {
         for (int f = 0; f < 9; ++f)
             for (size_t m = 0; m < a.state(p)[f].size(); ++m) {
                 auto const &x = a.state(p)[f][m], &y = b.state(p)[f][m];
+                if (reprojection && f >= 5 && f < 8 && m)
+                    continue;
                 require(!std::memcmp(std::begin(x), std::begin(y), x.size() * sizeof(double)),
                     "different fluid modes");
             }
         auto const &x = a.potential(p), &y = b.potential(p);
         require(!std::memcmp(x.data(), y.data(), x.size() * sizeof(x.front())), "different curl");
+        if (!reprojection)
+            continue;
+        double const h = 1. / (a.baseWidth() * amr::refinementPower(a.region(p).level));
+        for (size_t c = 0; c < x.size(); ++c) {
+            auto const curl = amr::PotentialBasis<3, 3>::curl(x[c], a.background(), h);
+            for (int f = 5; f < 8; ++f)
+                for (size_t m = 1; m < a.state(p)[f].size(); ++m) {
+                    int index = 0;
+                    for (int power : dg_detail::gradedPowers<3, 3>[m])
+                        index = 4 * index + power;
+                    double const restored = a.state(p)[f][m][c];
+                    double const delta = std::abs(restored - b.state(p)[f][m][c]);
+                    require(restored == curl[f - 5][index] &&
+                        delta <= 32 * std::numeric_limits<double>::epsilon(), "rollback projection");
+                    *reprojection = std::max(*reprojection, delta);
+                }
+        }
     }
 }
 
@@ -299,9 +324,46 @@ void retryControls() {
     identical(reference, smooth);
 }
 
-void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned cap, bool retry) {
+// An admissible mean and uniform field give a strong anchor everywhere.
+// A near-zero pressure at one end of the cell still needs a correction.
+void sheetControls() {
+    using namespace volume_retry;
+    Grid grid(4, 0, amr::LayoutMode::octree, 2);
+    grid.initialize([](Point const &) {
+        return Grid::State::fromPrimitive(1, {}, .02, {0., .125, 0.});
+    }, [](Point const &) { return Point{}; }, {0., .125, 0.});
+    auto &energy = grid.state(0)[4];
+    for (size_t m = 1; m < energy.size(); ++m)
+        if (dg_detail::gradedPowers<3, 3>[m] == std::array{1, 0, 0})
+            energy[m][0] -= .03 * (1 - 1.e-6);
+    auto const original = grid;
+    Report report;
+    require(propose(grid, report, Trigger::weakAnchor).empty(), "weak anchor control");
+    int calls = 0;
+    auto const retry = [&]() -> double {
+        if (++calls == 1)
+            throw std::runtime_error(std::string(veto));
+        require(grid.totals() == original.totals() && grid.potential(0) == original.potential(0),
+            "changed CT field or conserved mean");
+        throw std::runtime_error("abort sheet retry");
+    };
+    bool aborted = false;
+    try {
+        advance(grid, report, retry, Trigger::sheetPressure);
+    } catch (std::runtime_error const &e) {
+        aborted = std::string_view(e.what()) == "abort sheet retry";
+    }
+    require(aborted && calls == 2 && !report.changed, "missed pressure-only trigger");
+    identical(original, grid);
+}
+
+void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned cap, bool retry,
+    bool sheetRetry = false) {
     Profile const data(name);
     bool const rotor = data.kind == Shock::rotor;
+    bool const sheet = data.kind == Shock::sheet;
+    require(!sheetRetry || (sheet && sustain && !hll && !sub && !retry),
+        "sheet retry requires synchronized current_sheet_3d HLLD without --retry-ct");
     double const gamma = rotor ? 1.4 : 5. / 3;
     for (size_t i = 1; i < d::sites(); ++i)
         hpx::async<configureVolumeMhd_action>(d::workerTargets()[i], gamma, hll).get();
@@ -320,9 +382,40 @@ void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned 
     unsigned step = 0, changes = 1;
     auto const method = sub ? amr::TimeStepping::subcycle : amr::TimeStepping::synchronized;
     volume_retry::Report actual, reference;
+    auto const trigger = sheetRetry ? volume_retry::Trigger::sheetPressure :
+                                      volume_retry::Trigger::weakAnchor;
+    volume_retry::Report failed;
+    double reprojection = 0;
+    std::exception_ptr rejection;
     auto const takeStep = [&](Grid &mesh, volume_retry::Report &report, double end) {
-        auto const stepOnce = [&] { return mesh.advance(time, end, method); };
-        return retry ? volume_retry::advance(mesh, report, stepOnce) : stepOnce();
+        int const fineSteps = mesh.lastFineSteps();
+        size_t const updates = mesh.lastCellUpdates();
+        failed = {};
+        auto const stepOnce = [&] {
+            try {
+                return mesh.advance(time, end, method);
+            } catch (...) {
+                failed.record(mesh.lastTraffic());
+                throw;
+            }
+        };
+        try {
+            double const dt = retry || sheetRetry ?
+                volume_retry::advance(mesh, report, stepOnce, trigger) : stepOnce();
+            require(dt > 0, "nonpositive step");
+            return dt;
+        } catch (std::runtime_error const &e) {
+            if (!sheet || e.what() != volume_retry::veto)
+                throw;
+            rejection = std::current_exception();
+        }
+        // Check the serial rollback against the peer's unadvanced state,
+        // then exercise the real distributed veto outside the handler.
+        require(mesh.lastFineSteps() == fineSteps && mesh.lastCellUpdates() == updates,
+            "changed accepted clock on rejection");
+        if (serial)
+            identical(*serial, grid, &mesh == &*serial ? &reprojection : nullptr);
+        return 0.;
     };
     auto const check = [&] {
         if (serial)
@@ -350,6 +443,18 @@ void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned 
         divergence = std::max(divergence, div);
         jump = std::max(jump, normal);
     };
+    auto const summary = [&](char const *label) {
+        if (retry || sheetRetry)
+            std::printf("CT retry count=%zu cells=%zu minimum_before=%.8g minimum_after=%.8g "
+                        "veto_bytes=%zu veto_buffers=%zu peak_edit_bytes=%zu\n",
+                actual.retries, actual.changed, actual.minBefore, actual.minAfter,
+                actual.vetoBytes, actual.vetoBuffers, actual.peakEditBytes);
+        std::printf("%s %s sites=%zu t=%.10g steps=%u changes=%u cells=%zu cf=%zu "
+                    "profile=%.4g drift=%.4g div=%.4g jump=%.4g rho=%.6g p=%.6g bytes=%zu "
+                    "buffers=%zu remote=%zu faces=%zu mixed=%zu\n", label, name.c_str(), d::sites(), time,
+            step, changes, grid.cells(), grid.coarseFineFaces(), profileError, drift, divergence,
+            jump, rho, pressure, actual.bytes, actual.buffers, actual.remote, actual.faces, actual.mixed);
+    };
     check();
     double const end = sustain ? data.endTime() : 1.e-5;
     try {
@@ -366,11 +471,25 @@ void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned 
             if (actual.retries != previous)
                 std::fprintf(stderr, "Recovered %s after %u steps at t=%.12g, corrected=%zu cf=%zu\n",
                     name.c_str(), step, time, actual.changed, grid.coarseFineFaces());
-            require(dt > 0 && dt <= end - time && time + dt > time, "invalid step");
             if (serial)
                 require(actual.retries == reference.retries && actual.changed == reference.changed &&
                     dt == referenceDt && serial->lastCellUpdates() == grid.lastCellUpdates() &&
                     serial->lastFineSteps() == grid.lastFineSteps(), "owner clock");
+            if (!dt) {
+                check();
+                if (serial)
+                    require(failed.bytes && failed.buffers && failed.remote && failed.faces,
+                        "missing owner veto traffic");
+                else
+                    require(!failed.bytes && !failed.buffers, "single-site veto traffic");
+                summary("ACCEPTED");
+                if (serial)
+                    std::printf("Serial rollback max_reprojection=%.10g\n", reprojection);
+                std::printf("Terminal veto bytes=%zu buffers=%zu remote=%zu faces=%zu mixed=%zu\n",
+                    failed.bytes, failed.buffers, failed.remote, failed.faces, failed.mixed);
+                std::rethrow_exception(rejection);
+            }
+            require(dt <= end - time && time + dt > time, "invalid step");
             time = dt == end - time ? end : time + dt;
             ++step;
             auto const t = grid.lastTraffic();
@@ -400,21 +519,11 @@ void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned 
     require(time == end, "wrong endpoint");
     if (!sustain || rotor)
         require(!actual.retries, "unexpected recovery on a control");
-    if (retry)
-        std::printf("CT retry count=%zu cells=%zu minimum_before=%.8g minimum_after=%.8g "
-                    "veto_bytes=%zu veto_buffers=%zu\n",
-            actual.retries, actual.changed, actual.minBefore, actual.minAfter,
-            actual.vetoBytes, actual.vetoBuffers);
     if ((rotor || data.kind == Shock::ot) && serial)
         require(actual.mixed, "no cross-owner mixed edge");
     if (sustain && rotor && hll && !sub)
         require(changes > 1 && grid.coarseFineFaces(), "no moving refinement");
-    std::printf("PASS %s sites=%zu t=%.10g steps=%u changes=%u cells=%zu cf=%zu "
-                "profile=%.4g drift=%.4g div=%.4g jump=%.4g rho=%.6g p=%.6g bytes=%zu "
-                "buffers=%zu remote=%zu faces=%zu mixed=%zu\n", name.c_str(), d::sites(), time,
-        step, changes, grid.cells(), grid.coarseFineFaces(), profileError, drift, divergence,
-        jump, rho, pressure, actual.bytes, actual.buffers, actual.remote,
-        actual.faces, actual.mixed);
+    summary("PASS");
 }
 
 }    // namespace
@@ -429,6 +538,7 @@ int main(int argc, char **argv) {
         ("sustain", po::value<std::string>(), "Run one profile to its published endpoint")
         ("solver", po::value<std::string>()->default_value("hlld"), "hll or hlld")
         ("retry-ct", "Try a conservative energy correction after a terminal veto")
+        ("sheet-retry", "Select by nodal pressure on the synchronized HLLD current sheet")
         ("subcycle", "Use subcycling in the diagnostic")
         ("steps", po::value<unsigned>()->default_value(1024), "Diagnostic step budget");
     params.desc_cmdline = opts;
@@ -440,9 +550,11 @@ int main(int argc, char **argv) {
                 auto const solver = vm["solver"].as<std::string>();
                 require(solver == "hlld" || solver == "hll", "unknown solver");
                 verify(vm["sustain"].as<std::string>(), true, solver == "hll", vm.count("subcycle"),
-                    vm["steps"].as<unsigned>(), vm.count("retry-ct"));
+                    vm["steps"].as<unsigned>(), vm.count("retry-ct"), vm.count("sheet-retry"));
             } else {
+                require(!vm.count("sheet-retry"), "sheet retry requires --sustain=current_sheet_3d");
                 retryControls();
+                sheetControls();
                 for (auto name : {"brio_wu_3d", "ryu_jones_2a_3d"}) {
                     bool refused = false;
                     try {
