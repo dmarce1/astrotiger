@@ -407,6 +407,8 @@ namespace {
             return {"runPeriodicRadiation", {}, Route::patches};
         if (p.solve == runFront)
             return {"runFront", {}, Route::patches};
+        if (p.solve == runGaussianM1)
+            return {"runGaussianM1", {}, Route::patches};
         if (p.solve == runMcfld)
             return {"runMcfld", detail::mcfld, Route::mcfld};
         if (p.solve == runFld)
@@ -423,7 +425,6 @@ namespace {
         LOCAL_DRIVER(runEnsman);
         LOCAL_DRIVER(runFoCcz4);
         LOCAL_DRIVER(runGaussian);
-        LOCAL_DRIVER(runGaussianM1);
         LOCAL_DRIVER(runGaussianM2);
         LOCAL_DRIVER(runGaussianM3);
         LOCAL_DRIVER(runGaussianM4);
@@ -676,8 +677,10 @@ void run(Options const& options) {
     bool const gravityProblem = gravityPatches(name);
     bool const gravity = (adaptive && gravityProblem) || selfGravity;
     bool const diffusion = name == "radiation_fld" || name == "fld";
-    bool const radiation = diffusion || name == "radiation_front" || name.starts_with("streaming_front") ||
-        name.starts_with("streaming_wave") || name.starts_with("gaussian_diffusion");
+    bool const pulseFV = adaptive && name == "gaussian_pulse_m1";
+    bool const radiation = diffusion || pulseFV || name == "radiation_front" ||
+        name.starts_with("streaming_front") || name.starts_with("streaming_wave") ||
+        name.starts_with("gaussian_diffusion");
     bool const planar = planarHydro(name);
     if (options.abel.hydro && ((!planar && !volume) || gravity ||
             options.grid.scale.enabled() || options.grid.omega.rotating() ||
@@ -738,6 +741,12 @@ void run(Options const& options) {
         if (ader || !options.run.mode.empty() ||
             !options.checkpoint.restart.empty()) {
             throw std::invalid_argument("Adaptive periodic radiation requires FV without checkpoints");
+        }
+        if (pulseFV && options.amr.partition != AmrPartition::level) {
+            throw std::invalid_argument("gaussian_pulse_m1 AMR requires amr.partition=level");
+        }
+        if (pulseFV && !options.amr.distributed && amr::distributed::sites() > 1) {
+            throw std::invalid_argument("Multiple Gaussian M1 AMR localities require amr.distributed");
         }
     } else if (mhd) {
         if (ader && !adaptive) {
@@ -809,7 +818,7 @@ void run(Options const& options) {
         if (options.hydro.species && !gravity && p.solve != runHydro) {
             throw std::invalid_argument("hydro.species is unavailable for " + name);
         }
-        if ((noh || p.solve == runHydro || p.solve == runMHD) && options.grid.boxLength != 1) {
+        if ((noh || pulseFV || p.solve == runHydro || p.solve == runMHD) && options.grid.boxLength != 1) {
             throw std::invalid_argument(name + " requires --grid.boxLength=1");
         }
         bool const srhd = p.supportsSRHD && options.run.mode == "srhd";
@@ -817,9 +826,10 @@ void run(Options const& options) {
             throw std::invalid_argument("SRHD requires 1 < hydro.gamma <= 2");
         }
         auto const selected = pn ? std::string_view(name) : key;
+        int const defaultOrder = pulseFV ? 1 : gravity ? kHydro.order : p.mesh.order;
         Run const request{selected, options.run.finalTime ? options.run.finalTime : p.finalTime,
             options.grid.cellsPerAxis ? options.grid.cellsPerAxis : p.mesh.width,
-            options.grid.order ? options.grid.order : (gravity ? kHydro.order : p.mesh.order),
+            options.grid.order ? options.grid.order : defaultOrder,
             options.output.enabled,
             options.output.interval, options.checkpoint.restart, options.checkpoint.interval, srhd,
             options.hydro.srhdSolver, options.hydro.integrator};
@@ -865,8 +875,7 @@ void run(Options const& options) {
         }
         if (options.hydro.weno()) {
             bool const uniformRadiation = grayDG || p.solve == runGaussian ||
-                p.solve == runGaussianM1 || p.solve == runDiffusion ||
-                (p.solve == runFront && !adaptive);
+                p.solve == runDiffusion || (!adaptive && (p.solve == runGaussianM1 || p.solve == runFront));
             if (!gravity && p.solve != runHydro && !(p.solve == runMHD && !fvMHD) &&
                 !coupled && !mms && !uniformRadiation && !volumeP2) {
                 throw std::invalid_argument("WENO reconstruction is unavailable for " + name);
@@ -883,7 +892,10 @@ void run(Options const& options) {
         if (literatureHydro && (request.width < 4 || request.order > 2)) {
             throw std::invalid_argument(name + " requires width >= 4 and order 1 or 2");
         }
-        if (noh) {
+        if (pulseFV && request.order != 1) {
+            throw std::invalid_argument("gaussian_pulse_m1 AMR requires grid.order=1");
+        }
+        if (noh || pulseFV) {
             int const block = options.amr.blockSize;
             bool const fits = corner ? amr::fitsHierarchy<2>(request.width, options.amr.levels) :
                 amr::fitsHierarchy<1>(request.width, options.amr.levels);
@@ -891,12 +903,12 @@ void run(Options const& options) {
                 throw std::invalid_argument(
                     name + " AMR requires a valid hierarchy and an even block size dividing the width");
             }
-            if (corner ? request.finalTime > 3 : request.finalTime * literature_hydro::nohWallSpeed() > 1) {
+            if (noh && (corner ? request.finalTime > 3 : request.finalTime * literature_hydro::nohWallSpeed() > 1)) {
                 throw std::invalid_argument(name + " AMR shock would leave the domain");
             }
         }
         if (!pn && !spacetime && !mms && !fvMHD && !campaignCase && !literatureGravity &&
-            !literatureHydro &&
+            !literatureHydro && !pulseFV &&
             ((!adaptive && request.width != p.mesh.width) ||
                 (grayDG ? request.order > 4 : request.order != p.mesh.order))) {
             throw std::invalid_argument(name + " requires grid.cellsPerAxis=" +
