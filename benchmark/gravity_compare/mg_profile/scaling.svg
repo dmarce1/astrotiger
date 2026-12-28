@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="790" viewBox="0 0 1100 790" role="img" aria-labelledby="title desc">
+<title id="title">Queen Bee 4, distributed multigrid scaling on four nodes</title>
+<desc id="desc">Speedup over a single locality. The periodic solver slows down beyond eight localities at width 128. Direct HPX transfers with a coarse cutoff of 16 peak at 32 localities at width 128 and 16 at width 64 for both boundaries.</desc>
+<rect width="1100" height="790" fill="#fff"/>
+<g font-family="DejaVu Sans,Arial,sans-serif" fill="#142e43">
+<text x="46" y="46" font-size="28" font-weight="bold">Distributed multigrid on Queen Bee 4</text>
+<text x="46" y="78" font-size="17">Four nodes   /   One worker per HPX locality   /   Speedup over one core, higher is better</text>
+<path d="M46 110 L89 110" stroke="#c0541d" stroke-width="3"/>
+<circle cx="67" cy="110" r="5" fill="#c0541d"/>
+<text x="101" y="116" font-size="16">Default</text>
+<path d="M234 110 L277 110" stroke="#006e85" stroke-width="3"/>
+<rect x="250" y="105" width="10" height="10" fill="#006e85"/>
+<text x="289" y="116" font-size="16">Direct transfers, coarse width 16</text>
+<path d="M646 110 L691 110" stroke="#778690" stroke-dasharray="5 4" stroke-width="1.6"/>
+<text x="705" y="116" font-size="16">One-core reference</text>
+<text x="94" y="164" font-size="19" font-weight="bold">128³   Periodic</text>
+<path d="M94 384 L488 384" stroke="#d7e0e7" />
+<text x="82" y="389" font-size="15" text-anchor="end">0×</text>
+<path d="M94 361.33 L488 361.33" stroke="#778690" stroke-dasharray="5 4" stroke-width="1.5"/>
+<text x="82" y="366.33" font-size="15" text-anchor="end">1×</text>
+<path d="M94 316 L488 316" stroke="#d7e0e7" />
+<text x="82" y="321" font-size="15" text-anchor="end">3×</text>
+<path d="M94 270.67 L488 270.67" stroke="#d7e0e7" />
+<text x="82" y="275.67" font-size="15" text-anchor="end">5×</text>
+<path d="M94 225.33 L488 225.33" stroke="#d7e0e7" />
+<text x="82" y="230.33" font-size="15" text-anchor="end">7×</text>
+<path d="M94 180 L488 180" stroke="#d7e0e7" />
+<text x="82" y="185" font-size="15" text-anchor="end">9×</text>
+<text x="103" y="409" text-anchor="middle" font-size="15">4</text>
+<text x="197" y="409" text-anchor="middle" font-size="15">8</text>
+<text x="291" y="409" text-anchor="middle" font-size="15">16</text>
+<text x="385" y="409" text-anchor="middle" font-size="15">32</text>
+<text x="479" y="409" text-anchor="middle" font-size="15">64</text>
+<polyline points="103,343.45 197,323.41 291,338.26 385,357.89 479,372.2" stroke="#c0541d" fill="none" stroke-width="3" stroke-linejoin="round"/>
+<circle cx="103" cy="343.45" r="5" fill="#c0541d"/>
+<circle cx="197" cy="323.41" r="5" fill="#c0541d"/>
+<circle cx="291" cy="338.26" r="5" fill="#c0541d"/>
+<circle cx="385" cy="357.89" r="5" fill="#c0541d"/>
+<circle cx="479" cy="372.2" r="5" fill="#c0541d"/>
+<polyline points="103,313.99 197,283.01 291,254.48 385,241.37 479,264.71" stroke="#006e85" fill="none" stroke-width="3" stroke-linejoin="round"/>
+<rect x="98" y="308.99" width="10" height="10" fill="#006e85"/>
+<rect x="192" y="278.01" width="10" height="10" fill="#006e85"/>
+<rect x="286" y="249.48" width="10" height="10" fill="#006e85"/>
+<rect x="380" y="236.37" width="10" height="10" fill="#006e85"/>
+<rect x="474" y="259.71" width="10" height="10" fill="#006e85"/>
+<text x="385" y="228.37" font-size="16" text-anchor="middle" font-weight="bold" paint-order="stroke" stroke="#fff" stroke-width="4" fill="#006e85">6.29×</text>
+<text x="94" y="467" font-size="19" font-weight="bold">64³   Periodic</text>
+<path d="M94 687 L488 687" stroke="#d7e0e7" />
+<text x="82" y="692" font-size="15" text-anchor="end">0×</text>
+<path d="M94 628.71 L488 628.71" stroke="#778690" stroke-dasharray="5 4" stroke-width="1.5"/>
+<text x="82" y="633.71" font-size="15" text-anchor="end">1×</text>
+<path d="M94 570.43 L488 570.43" stroke="#d7e0e7" />
+<text x="82" y="575.43" font-size="15" text-anchor="end">2×</text>
+<path d="M94 512.14 L488 512.14" stroke="#d7e0e7" />
+<text x="82" y="517.14" font-size="15" text-anchor="end">3×</text>
+<text x="103" y="712" text-anchor="middle" font-size="15">4</text>
+<text x="197" y="712" text-anchor="middle" font-size="15">8</text>
+<text x="291" y="712" text-anchor="middle" font-size="15">16</text>
+<text x="385" y="712" text-anchor="middle" font-size="15">32</text>
+<text x="479" y="712" text-anchor="middle" font-size="15">64</text>
+<polyline points="103,611.06 197,615.18 291,646.58 385,669.88 479,680.19" stroke="#c0541d" fill="none" stroke-width="3" stroke-linejoin="round"/>
+<circle cx="103" cy="611.06" r="5" fill="#c0541d"/>
+<circle cx="197" cy="615.18" r="5" fill="#c0541d"/>
+<circle cx="291" cy="646.58" r="5" fill="#c0541d"/>
+<circle cx="385" cy="669.88" r="5" fill="#c0541d"/>
+<circle cx="479" cy="680.19" r="5" fill="#c0541d"/>
+<polyline points="103,577.11 197,552.63 291,548.62 385,567.28 479,593.04" stroke="#006e85" fill="none" stroke-width="3" stroke-linejoin="round"/>
+<rect x="98" y="572.11" width="10" height="10" fill="#006e85"/>
+<rect x="192" y="547.63" width="10" height="10" fill="#006e85"/>
+<rect x="286" y="543.62" width="10" height="10" fill="#006e85"/>
+<rect x="380" y="562.28" width="10" height="10" fill="#006e85"/>
+<rect x="474" y="588.04" width="10" height="10" fill="#006e85"/>
+<text x="291" y="535.62" font-size="16" text-anchor="middle" font-weight="bold" paint-order="stroke" stroke="#fff" stroke-width="4" fill="#006e85">2.37×</text>
+<text x="619" y="164" font-size="19" font-weight="bold">128³   Isolated</text>
+<path d="M619 384 L1013 384" stroke="#d7e0e7" />
+<text x="607" y="389" font-size="15" text-anchor="end">0×</text>
+<path d="M619 361.33 L1013 361.33" stroke="#778690" stroke-dasharray="5 4" stroke-width="1.5"/>
+<text x="607" y="366.33" font-size="15" text-anchor="end">1×</text>
+<path d="M619 316 L1013 316" stroke="#d7e0e7" />
+<text x="607" y="321" font-size="15" text-anchor="end">3×</text>
+<path d="M619 270.67 L1013 270.67" stroke="#d7e0e7" />
+<text x="607" y="275.67" font-size="15" text-anchor="end">5×</text>
+<path d="M619 225.33 L1013 225.33" stroke="#d7e0e7" />
+<text x="607" y="230.33" font-size="15" text-anchor="end">7×</text>
+<path d="M619 180 L1013 180" stroke="#d7e0e7" />
+<text x="607" y="185" font-size="15" text-anchor="end">9×</text>
+<text x="628" y="409" text-anchor="middle" font-size="15">4</text>
+<text x="722" y="409" text-anchor="middle" font-size="15">8</text>
+<text x="816" y="409" text-anchor="middle" font-size="15">16</text>
+<text x="910" y="409" text-anchor="middle" font-size="15">32</text>
+<text x="1004" y="409" text-anchor="middle" font-size="15">64</text>
+<polyline points="628,309.03 722,268.82 816,227.81 910,203.88 1004,218.61" stroke="#c0541d" fill="none" stroke-width="3" stroke-linejoin="round"/>
+<circle cx="628" cy="309.03" r="5" fill="#c0541d"/>
+<circle cx="722" cy="268.82" r="5" fill="#c0541d"/>
+<circle cx="816" cy="227.81" r="5" fill="#c0541d"/>
+<circle cx="910" cy="203.88" r="5" fill="#c0541d"/>
+<circle cx="1004" cy="218.61" r="5" fill="#c0541d"/>
+<polyline points="628,306.36 722,263.18 816,218.73 910,193.58 1004,206.78" stroke="#006e85" fill="none" stroke-width="3" stroke-linejoin="round"/>
+<rect x="623" y="301.36" width="10" height="10" fill="#006e85"/>
+<rect x="717" y="258.18" width="10" height="10" fill="#006e85"/>
+<rect x="811" y="213.73" width="10" height="10" fill="#006e85"/>
+<rect x="905" y="188.58" width="10" height="10" fill="#006e85"/>
+<rect x="999" y="201.78" width="10" height="10" fill="#006e85"/>
+<text x="910" y="180.58" font-size="16" text-anchor="middle" font-weight="bold" paint-order="stroke" stroke="#fff" stroke-width="4" fill="#006e85">8.40×</text>
+<text x="619" y="467" font-size="19" font-weight="bold">64³   Isolated</text>
+<path d="M619 687 L1013 687" stroke="#d7e0e7" />
+<text x="607" y="692" font-size="15" text-anchor="end">0×</text>
+<path d="M619 628.71 L1013 628.71" stroke="#778690" stroke-dasharray="5 4" stroke-width="1.5"/>
+<text x="607" y="633.71" font-size="15" text-anchor="end">1×</text>
+<path d="M619 570.43 L1013 570.43" stroke="#d7e0e7" />
+<text x="607" y="575.43" font-size="15" text-anchor="end">2×</text>
+<path d="M619 512.14 L1013 512.14" stroke="#d7e0e7" />
+<text x="607" y="517.14" font-size="15" text-anchor="end">3×</text>
+<text x="628" y="712" text-anchor="middle" font-size="15">4</text>
+<text x="722" y="712" text-anchor="middle" font-size="15">8</text>
+<text x="816" y="712" text-anchor="middle" font-size="15">16</text>
+<text x="910" y="712" text-anchor="middle" font-size="15">32</text>
+<text x="1004" y="712" text-anchor="middle" font-size="15">64</text>
+<polyline points="628,577.94 722,551.03 816,537.69 910,549.11 1004,580.21" stroke="#c0541d" fill="none" stroke-width="3" stroke-linejoin="round"/>
+<circle cx="628" cy="577.94" r="5" fill="#c0541d"/>
+<circle cx="722" cy="551.03" r="5" fill="#c0541d"/>
+<circle cx="816" cy="537.69" r="5" fill="#c0541d"/>
+<circle cx="910" cy="549.11" r="5" fill="#c0541d"/>
+<circle cx="1004" cy="580.21" r="5" fill="#c0541d"/>
+<polyline points="628,557.29 722,515.41 816,503.33 910,521.64 1004,558.27" stroke="#006e85" fill="none" stroke-width="3" stroke-linejoin="round"/>
+<rect x="623" y="552.29" width="10" height="10" fill="#006e85"/>
+<rect x="717" y="510.40999999999997" width="10" height="10" fill="#006e85"/>
+<rect x="811" y="498.33" width="10" height="10" fill="#006e85"/>
+<rect x="905" y="516.64" width="10" height="10" fill="#006e85"/>
+<rect x="999" y="553.27" width="10" height="10" fill="#006e85"/>
+<text x="816" y="490.33" font-size="16" text-anchor="middle" font-weight="bold" paint-order="stroke" stroke="#fff" stroke-width="4" fill="#006e85">3.15×</text>
+<text x="550" y="748" font-size="17" text-anchor="middle">Total HPX localities</text>
+<text x="550" y="776" font-size="15" text-anchor="middle" fill="#41586b">Isolated gravity already uses direct transfers. At 64³ only 32 localities own paired slabs.</text>
+</g>
+</svg>
