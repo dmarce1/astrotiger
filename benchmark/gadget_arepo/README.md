@@ -1,5 +1,8 @@
 # GADGET-4 and AREPO trials
 
+[Follow-up measurements](alignment.md) show how the order-specific gather
+removed the partial-alignment slowdown and preserved the full-step gains.
+
 Keep the serial force reuse, guard zero-weight neighbors in cloud-in-cell
 (CIC) interpolation and skip fully replaced molecular fits. Drop the
 four-corner slab grouping. These choices favor the complete particle

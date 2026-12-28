@@ -915,8 +915,25 @@ namespace {
         });
     }
 
-    std::array<double, 3> centeredAcceleration(detail::Mesh const &grid, std::size_t p,
-        int dimensions, int layers, double h) {
+    [[gnu::cold, gnu::noinline]] auto wideGather(detail::Mesh const &grid,
+        CicStencil const &cloud, int dimensions, double h) {
+        // Keep each corner and the ordered partial sums wide. Opposite
+        // out-of-range forces can cancel within a single cloud.
+        std::array<long double, 3> sum{};
+        cloud.visit([&](int i, int j, int k, double w) {
+            if (w == 0.)
+                return;
+            assert(i >= 0 && i < grid.n && j >= 0 && j < grid.n && k >= 0 && k < grid.n);
+            assert(dimensions == 3 || k == 0);
+            auto const g = wideCellForce(grid, grid.cell(i, j, k), dimensions, h);
+            for (int d = 0; d < 3; ++d)
+                sum[d] += w * g[d];
+        });
+        return detail::narrowAcceleration(sum);
+    }
+
+    [[gnu::always_inline]] inline std::array<double, 3> centeredAcceleration(
+        detail::Mesh const &grid, std::size_t p, int dimensions, int layers, double h) {
         std::array<double, 3> g{};
         for (int d = 0; d < dimensions; ++d) {
             auto const s = grid.stride[d];
@@ -951,38 +968,25 @@ std::array<double, 3> Solver::acceleration(int i, int j, int k) const {
 }
 
 std::array<double, 3> Solver::interpolateAcceleration(CicStencil const &cloud) const {
+    auto const &grid = impl_->levels.front();
+    if (impl_->wideGradient && !impl_->opts.hermiteDegree) [[unlikely]]
+        return wideGather(grid, cloud, impl_->opts.dimensions, impl_->h);
+    if (impl_->opts.hermiteDegree || impl_->opts.dimensions != 3)
+        return cloud.gather([&](int i, int j, int k) { return acceleration(i, j, k); });
+
     // For a CIC cloud the smallest corner is the product of the three
     // axis minima. Use the visit order so this also catches underflow.
     auto const minimum = [&](int d) { return std::min(cloud.weight[d][0], cloud.weight[d][1]); };
     double const smallest = minimum(0) * minimum(1) * minimum(2);
-    if (impl_->opts.hermiteDegree || impl_->opts.dimensions != 3 || impl_->wideGradient ||
-        !(smallest > 0.)) {
-        if (impl_->wideGradient && !impl_->opts.hermiteDegree) [[unlikely]] {
-            // Keep each corner and the ordered partial sums wide. Opposite
-            // out-of-range forces can cancel within a single cloud.
-            auto const &grid = impl_->levels.front();
-            std::array<long double, 3> sum{};
-            cloud.visit([&](int i, int j, int k, double w) {
-                if (w == 0.)
-                    return;
-                assert(i >= 0 && i < grid.n && j >= 0 && j < grid.n && k >= 0 && k < grid.n);
-                assert(impl_->opts.dimensions == 3 || k == 0);
-                auto const g = wideCellForce(grid, grid.cell(i, j, k), impl_->opts.dimensions, impl_->h);
-                for (int d = 0; d < 3; ++d)
-                    sum[d] += w * g[d];
-            });
-            return detail::narrowAcceleration(sum);
-        }
-        return cloud.gather([&](int i, int j, int k) { return acceleration(i, j, k); });
-    }
+
     // Select the force stencil once per particle, without materializing a
     // three-component force mesh or changing the corner reduction order.
-    auto const &grid = impl_->levels.front();
     auto const gather = [&]<int layers>() {
-        return cloud.accumulate<true>([&](int i, int j, int k) {
+        auto const sample = [&] [[gnu::always_inline]] (int i, int j, int k) {
             assert(i >= 0 && i < grid.n && j >= 0 && j < grid.n && k >= 0 && k < grid.n);
             return centeredAcceleration(grid, grid.cell(i, j, k), 3, layers, impl_->h);
-        });
+        };
+        return smallest > 0. ? cloud.accumulate<true>(sample) : cloud.gather(sample);
     };
     if (grid.layers == 1)
         return gather.operator()<1>();
