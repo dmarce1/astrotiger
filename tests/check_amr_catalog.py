@@ -139,7 +139,7 @@ def check_volume_moment(records, prefix, degree):
     name = f"{prefix}_3d_m{degree}"
     row = records[name]
     exchange = prefix == "radiation"
-    width = 8 if exchange else 16
+    width = 8 if exchange else 12 if prefix == "marshak" else 16
     check(row["driver"] == "runVolumeRadiation" and row["default_order"] == 1
           and row["default_width"] == width and not row["modes"]
           and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
@@ -167,6 +167,10 @@ def check_volume_moment(records, prefix, degree):
         log = run(**args)
         check(f"problem={name} " in log and "width=24 order=1 " in log and f"volume_m{degree} " in log
               and "backend=cpu" in log and "radiation_integral=" in log, f"Wrong AMR route for {alias}")
+        if prefix == "marshak":
+            fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+            check(float(fields["boundary_left"]) > 0 and float(fields["material_integral"]) > 1e-12,
+                  f"Missing physical wall heating for {name}")
     run("amr.levels=1", **{"amr.layout": "octree", "amr.levels": 0})
     run("even block size", **{"amr.layout": "octree", "amr.blockSize": 3})
     for key, value, reason in [
@@ -558,7 +562,7 @@ def main():
         check_exchange_slab(records, degree)
     for degree in (2, 3, 4):
         check_axial_gaussian(records, degree)
-    for prefix in ("gaussian_pulse", "radiation_front", "radiation"):
+    for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak"):
         for degree in (1, 2, 3):
             check_volume_moment(records, prefix, degree)
     check_fixed_pn(records, "gaussian_pulse_p1")
