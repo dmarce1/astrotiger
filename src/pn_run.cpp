@@ -27,6 +27,8 @@
 #include "pn_dg.hpp"
 #include "problems.hpp"
 
+HPX_PLAIN_ACTION(problems::monopole::solve, amrMonopole_action);
+
 namespace problems {
 namespace {
 

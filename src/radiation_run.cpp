@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "amr_gaussian_fv.hpp"
+#include "amr_gaussian_moments.hpp"
 #include "amr_ratio.hpp"
 #include "compton_gas.hpp"
 #include "constants.hpp"
@@ -633,6 +634,10 @@ void runGaussianM1(Run const& run) {
 }
 
 void runGaussianM2(Run const& run) {
+    if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
+        moment_pulse::adaptive(run, 2, profile);
+        return;
+    }
     constexpr std::array solve{
         gaussian<AxialM2State, 1>, gaussian<AxialM2State, 2>,
         gaussian<AxialM2State, 3>, gaussian<AxialM2State, 4>};
@@ -640,6 +645,10 @@ void runGaussianM2(Run const& run) {
 }
 
 void runGaussianM3(Run const& run) {
+    if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
+        moment_pulse::adaptive(run, 3, profile);
+        return;
+    }
     constexpr std::array solve{
         gaussian<AxialM3State, 1>, gaussian<AxialM3State, 2>,
         gaussian<AxialM3State, 3>, gaussian<AxialM3State, 4>};
@@ -647,6 +656,10 @@ void runGaussianM3(Run const& run) {
 }
 
 void runGaussianM4(Run const& run) {
+    if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
+        moment_pulse::adaptive(run, 4, profile);
+        return;
+    }
     constexpr std::array solve{
         gaussian<AxialM4State, 1>, gaussian<AxialM4State, 2>,
         gaussian<AxialM4State, 3>, gaussian<AxialM4State, 4>};
