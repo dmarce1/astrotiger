@@ -23,9 +23,13 @@ def check(ok, message):
 
 def average(x, h):
     # Direct integral, independent of the driver's Fourier initialization.
-    def primitive(y):
-        return math.erf((y - 0.5) / (SIGMA * math.sqrt(2)))
-    return 1.e-4 + AREA * (primitive(x + h / 2) - primitive(x - h / 2)) / (2 * h)
+    # Center before adding the half width. Near x=1/2, rounding the two
+    # global endpoints first can lose 3e-14 of a 1/288 cell's width.
+    center = x - 0.5
+    scale = SIGMA * math.sqrt(2)
+    left = math.erf((center - h / 2) / scale)
+    right = math.erf((center + h / 2) / scale)
+    return 1.e-4 + AREA * (right - left) / (2 * h)
 
 
 def telegraph(x, h, t):
