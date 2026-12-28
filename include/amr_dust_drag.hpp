@@ -2,53 +2,31 @@
 // finite-volume leaf meshes. The driver owns the clock and both transports.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
-#include "amr_coupling_transfer.hpp"
+#include "amr_coupling.hpp"
+#include "amr_dust_links.hpp"
+#include "amr_dust_mesh.hpp"
 #include "amr_hydro.hpp"
-#include "amr_partition.hpp"
 #include "dust_drag.hpp"
 
 namespace dust {
 
-class LeafMesh {
-    int width_, levels_;
-    std::vector<amr::PatchBox<3>> layout_;
-    amr::LayoutIndex<3> index_;
-    std::vector<std::size_t> owners_;
-    std::vector<std::vector<State>> states_;
-
-public:
-    LeafMesh(int width, int levels, std::vector<amr::PatchBox<3>> layout)
-      : width_(width), levels_(levels), layout_(std::move(layout)),
-        index_(amr::validateLayout(layout_, width, levels)),
-        owners_(amr::distributed::partition(layout_, levels, amr::distributed::sites(), false)),
-        states_(layout_.size()) {
-        for (std::size_t p = 0; p < size(); ++p)
-            if (owns(p)) states_[p].resize(region(p).box.volume());
-    }
-
-    int baseWidth() const { return width_; }
-    int maxLevel() const { return levels_; }
-    std::size_t size() const { return layout_.size(); }
-    auto const &spatialIndex() const { return index_; }
-    amr::PatchBox<3> const &region(std::size_t p) const { return layout_[p]; }
-    std::size_t owner(std::size_t p) const { return owners_[p]; }
-    bool owns(std::size_t p) const { return owner(p) == amr::distributed::rank(); }
-    std::span<State> state(std::size_t p) { return states_[p]; }
-    std::span<State const> state(std::size_t p) const { return states_[p]; }
+struct DragTraffic : Traffic {
+    std::size_t gasFiner = 0, dustFiner = 0, splitGroups = 0;
 };
 
 template <class Gas>
 class OwnerDrag {
     static_assert(Gas::dimensions == 3 && Gas::hasTracer);
-    friend class amr::distributed::CouplingLinks;
     using Tile = amr::distributed::CouplingTile;
     using Stamp = amr::distributed::MeshStamp;
     using Euler = typename Gas::State;
@@ -73,6 +51,9 @@ class OwnerDrag {
     struct Mean {
         double rho, internal;
         Vector v;
+
+        explicit Mean(Values in)
+          : rho(in[0]), internal(in[4]), v{in[1], in[2], in[3]} {}
 
         explicit Mean(Euler const &u) : rho(u[3]) {
             if (!(rho > 0 && std::isfinite(rho) && std::isfinite(u[4]) &&
@@ -106,18 +87,18 @@ class OwnerDrag {
 
     // One gas donor and a whole block of fine dust. Eliminate all fine
     // velocities before solving for the common gas recoil.
-    Change coarseGas(Mean const &g, double volume, auto const &visit) {
+    Change coarseGas(Mean const &g, auto const &visit) {
         using namespace drag_detail;
         double const b = g.fraction(coefficient_, g.rho);
         Group group{g.v};
-        visit([&](State const &u, Vector &next) {
+        visit([&](State const &u, Vector &next, double volume) {
             next = u.momentum;
             if (u.rho) group.add(volume * u.rho, b, velocity(u));
         });
         if (!group.weight) return {};
         Vector const dv = group.solve(g.rho);
         double heat = .5 * g.rho * norm2(dv);
-        visit([&](State const &u, Vector &next) {
+        visit([&](State const &u, Vector &next, double volume) {
             if (!u.rho) return;
             Vector const slip = group.slip(velocity(u));
             heat += volume * dissipation(u.rho, b, slip);
@@ -144,26 +125,26 @@ class OwnerDrag {
         return result;
     }
 
-    Vector coarseDust(State const &u, double volume, auto const &visit) {
+    Vector coarseDust(State const &u, bool same, auto const &visit) {
         using namespace drag_detail;
         if (!u.rho) {
-            visit([](Mean const &, Change &next) { next = {}; });
+            visit([](Mean const &, Change &next, double) { next = {}; });
             return u.momentum;
         }
-        if (volume == 1.) {
+        if (same) {
             Vector result;
-            visit([&](Mean const &g, Change &next) { result = pair(u, g, next); });
+            visit([&](Mean const &g, Change &next, double) { result = pair(u, g, next); });
             return result;
         }
         Group group{velocity(u)};
-        visit([&](Mean const &g, Change &next) {
+        visit([&](Mean const &g, Change &next, double volume) {
             next = {};
             group.add(volume * g.rho, g.fraction(coefficient_, u.rho), g.v);
         });
         if (!group.weight) return u.momentum;
         Vector const dv = group.solve(u.rho);
         double const share = (.5 * u.rho * norm2(dv)) / group.weight;
-        visit([&](Mean const &g, Change &next) {
+        visit([&](Mean const &g, Change &next, double) {
             double const b = g.fraction(coefficient_, u.rho);
             Vector slip = group.slip(g.v);
             double const heat = dissipation(g.rho, b, slip) + share * g.rho * b;
@@ -186,15 +167,21 @@ class OwnerDrag {
         }
     }
 
-    // CouplingLinks::exchange<1> carries six gas means or four pressureless fields.
-    // A group returns only the velocity, heat and tracer increments, or a
-    // pressureless state. Neither the DG modes nor cell IDs leave the owner.
-    void read(Tile const &tile, Row out) const {
-        if (tile.depth) throw std::invalid_argument("Epstein group split across fine patches");
-        auto const [p, i] = tile.coarse;
-        if (tile.gasCoarse) {
-            auto const &fields = gas_.state(p);
-            for (int f = 0; f < 6; ++f) out[f] = fields[f][0][i];
+    Mean gasMean(int p, int i) const {
+        Euler u;
+        auto const &fields = gas_.state(p);
+        for (int f = 0; f < 6; ++f) u[f] = fields[f][0][i];
+        return Mean(u);
+    }
+
+    // Gas packets carry only rho, velocity and recovered internal energy.
+    // Replies omit density (fixed) and the entropy increment (derived).
+    void read(bool gas, int p, int i, Row out) const {
+        if (gas) {
+            auto const g = gasMean(p, i);
+            out[0] = g.rho;
+            for (int d = 0; d < 3; ++d) out[1 + d] = g.v[d];
+            out[4] = g.internal;
         } else {
             auto const &u = dust_.state(p)[i];
             out[0] = u.rho;
@@ -202,54 +189,106 @@ class OwnerDrag {
         }
     }
 
-    void solve(Tile const &tile, Values in, Row out) {
-        auto const p = tile.finePatch;
-        auto const box = tile.leaves();
-        if (tile.gasCoarse) {
-            Euler mean;
-            for (int f = 0; f < 6; ++f) mean[f] = in[f];
-            auto const change = coarseGas(Mean(mean), 1. / box.volume(), [&](auto const &fn) {
-                auto const &patch = dust_.region(p).box;
-                forEach(box, [&](auto const &x) {
-                    auto const i = patch.flatten(x);
-                    fn(dust_.state(p)[i], momentum_[p][i]);
-                });
+    void store(bool gas, int p, int i, Values in) {
+        Vector const v{in[0], in[1], in[2]};
+        if (gas) gasChange_[p][i] = gasMean(p, i).change(v, in[3]);
+        else momentum_[p][i] = v;
+    }
+
+    // Only one fragmented donor is expanded at a time. Remote pointers
+    // refer to stable spans within the two peer packets, never local fields.
+    struct Leaf {
+        std::uint64_t key;
+        int patch, index;
+        double const *input;
+        double *output;
+    };
+
+    static std::uint64_t linear(amr::PointD<3> x, std::uint64_t width) {
+        return (x[0] * width + x[1]) * width + x[2];
+    }
+
+    // dust::Hydro traverses uniform dust in x,y,z order. For fine gas it
+    // visits the first finer lattice in that order, then descends child
+    // cubes recursively. The overlap plan's Morton order is different.
+    std::uint64_t order(Tile const &t, amr::PointD<3> x) const {
+        int const p = t.finePatch;
+        if (t.gasCoarse) {
+            int const scale = amr::refinementPower(dust_.maxLevel() - dust_.region(p).level);
+            for (int &j : x) j *= scale;
+            return linear(x, dust_.baseWidth() * amr::refinementPower(dust_.maxLevel()));
+        }
+        int const r = amr::refinementRatio();
+        int const level = gas_.region(p).level;
+        int const width = gas_.baseWidth() * amr::refinementPower(level);
+        int const first = std::max(gas_.baseWidth(),
+            width / amr::refinementPower(t.depth + t.levels - 1));
+        int stride = width / first;
+        auto cell = x;
+        for (int &j : cell) j /= stride;
+        auto key = linear(cell, first);
+        while (stride > 1) {
+            stride /= r;
+            for (int d = 0; d < 3; ++d) key = key * r + (x[d] / stride) % r;
+        }
+        auto const scale = amr::refinementPower(gas_.maxLevel() - level);
+        return key * scale * scale * scale;
+    }
+
+    template <bool gas>
+    void solveFine(Tile const &root, std::span<Leaf const> group, auto const &fn) {
+        auto const sample = [&](int p, int i, double volume, double const *in, double *out) {
+            if constexpr (gas) {
+                auto const g = in ? Mean(Values(in, 5)) : gasMean(p, i);
+                Change next;
+                fn(g, next, volume);
+                if (out) {
+                    std::copy_n(next.dv.begin(), 3, out);
+                    out[3] = next.heat;
+                } else gasChange_[p][i] = next;
+            } else {
+                auto const u = in ? State{in[0], {in[1], in[2], in[3]}} : dust_.state(p)[i];
+                Vector next{};
+                fn(u, next, volume);
+                if (out) std::copy_n(next.begin(), 3, out);
+                else momentum_[p][i] = next;
+            }
+        };
+        auto const volume = [&](int p) {
+            int const ratio = gas ?
+                gas_.baseWidth() * amr::refinementPower(gas_.region(p).level) /
+                    (dust_.baseWidth() * amr::refinementPower(dust_.region(root.coarse.patch).level)) :
+                dust_.baseWidth() * amr::refinementPower(dust_.region(p).level) /
+                    (gas_.baseWidth() * amr::refinementPower(gas_.region(root.coarse.patch).level));
+            double const h = 1. / ratio;
+            return gas ? h * h * h : 1. / (double(ratio) * ratio * ratio);
+        };
+        if (group.empty()) {
+            int const p = root.finePatch;
+            auto const &patch = gas ? gas_.region(p).box : dust_.region(p).box;
+            double const vol = volume(p);
+            forEach(root.leaves(), [&](auto const &x) {
+                sample(p, int(patch.flatten(x)), vol, nullptr, nullptr);
             });
-            for (int d = 0; d < 3; ++d) out[d] = change.dv[d];
-            out[3] = change.heat;
-            out[4] = change.tracer;
         } else {
-            State const u{in[0], {in[1], in[2], in[3]}};
-            double const h = 1. / amr::refinementPower(tile.levels);
-            auto const next = coarseDust(u, h * h * h, [&](auto const &fn) {
-                auto const &patch = gas_.region(p).box;
-                auto const &fields = gas_.state(p);
-                forEach(box, [&](auto const &x) {
-                    auto const i = patch.flatten(x);
-                    Euler mean;
-                    for (int f = 0; f < 6; ++f) mean[f] = fields[f][0][i];
-                    fn(Mean(mean), gasChange_[p][i]);
-                });
-            });
-            out[0] = u.rho;
-            for (int d = 0; d < 3; ++d) out[1 + d] = next[d];
+            for (auto const &leaf : group)
+                sample(leaf.patch, leaf.index, volume(leaf.patch), leaf.input, leaf.output);
         }
     }
 
-    // Averaging independent partial solves would double-count a shared
-    // coarse velocity. Only complete groups are supported in this pilot.
-    static void restrictChild(bool, int, Values, Row) {
-        throw std::logic_error("Cannot restrict separate Epstein impulses");
-    }
-
-    void store(Tile const &tile, Values in) {
-        auto const [p, i] = tile.coarse;
+    void solve(Tile const &tile, Values in, Row out, std::span<Leaf const> group = {}) {
         if (tile.gasCoarse) {
-            gasChange_[p][i] = {{in[0], in[1], in[2]}, in[3], in[4]};
+            auto const change = coarseGas(Mean(in), [&](auto const &fn) {
+                solveFine<false>(tile, group, fn);
+            });
+            std::copy_n(change.dv.begin(), 3, out.begin());
+            out[3] = change.heat;
         } else {
-            if (in[0] != dust_.state(p)[i].rho)
-                throw std::runtime_error("Density changed during drag");
-            momentum_[p][i] = {in[1], in[2], in[3]};
+            State const u{in[0], {in[1], in[2], in[3]}};
+            auto const next = coarseDust(u, !tile.depth && !tile.levels, [&](auto const &fn) {
+                solveFine<true>(tile, group, fn);
+            });
+            std::copy_n(next.begin(), 3, out.begin());
         }
     }
 
@@ -310,16 +349,128 @@ public:
       : gas_(gas), dust_(dust), grain_(grain),
         gasChange_(gas.size()), momentum_(dust.size()) {}
 
-    amr::distributed::CouplingTraffic exchange(amr::distributed::CouplingLinks const &links,
-        amr::distributed::CouplingPlan const &plan, Stamp gas, Stamp dust, double dt) {
-        // Every locality receives the same accepted interval. A zero
-        // interval must not even round-trip momenta through velocity space.
-        if (!dt) {
-            grain_.coefficient(dt);
-            return {};
-        }
-        dt_ = dt;
-        return links.exchange<1>(plan, gas_, gas, dust_, dust, *this);
+    DragTraffic exchange(Links const &links, amr::distributed::CouplingPlan const &plan,
+        Stamp gas, Stamp dust, double dt) {
+        Links::checkInterval(dt);
+        if (!dt) return {};
+        DragTraffic traffic;
+        std::vector<Links::Peer> input(links.sites), output(links.sites);
+        // Uncut groups solve on the fine patch. For split groups the flow
+        // reverses: send individual fine means to a single coarse owner.
+        // The two cases share one request and one reply per active peer.
+        auto const visit = [&](auto const &fn) {
+            plan.visit(gas_, gas, dust_, dust, [&](Tile const &t, std::size_t coarse,
+                                                   std::size_t fine) {
+                fn(t, t.depth ? fine : coarse, t.depth ? coarse : fine);
+            });
+        };
+        auto const sentCells = [&](Tile const &t, auto const &fn) {
+            if (!t.depth) {
+                fn(t.gasCoarse, t.coarse.patch, t.coarse.index);
+                return;
+            }
+            auto const p = t.finePatch;
+            auto const &patch = t.gasCoarse ? dust_.region(p).box : gas_.region(p).box;
+            forEach(t.leaves(), [&](auto const &x) {
+                fn(!t.gasCoarse, p, int(patch.flatten(x)));
+            });
+        };
+        Links::checked([&] {
+            dt_ = dt;
+            prepare();
+            std::vector<std::size_t> sizes(links.sites);
+            visit([&](Tile const &t, auto sender, auto solver) {
+                if (sender == solver) return;
+                if (sender == links.me) {
+                    sentCells(t, [&](bool isGas, int p, int i) {
+                        read(isGas, p, i, input[solver].append(isGas ? 5 : 4));
+                        output[solver].expected += isGas ? 4 : 3;
+                    });
+                } else {
+                    std::size_t const count = t.depth ? t.leaves().volume() : 1;
+                    bool const isGas = t.depth ? !t.gasCoarse : t.gasCoarse;
+                    input[sender].expected += count * (isGas ? 5 : 4);
+                    sizes[sender] += count * (isGas ? 4 : 3);
+                }
+            });
+            // Each staged fine result keeps its address until the shared
+            // recoil is known. Reserve all outgoing replies up front.
+            for (std::size_t p = 0; p < links.sites; ++p) output[p].data.reserve(sizes[p]);
+        });
+
+        Links::checked([&] {
+            links.exchange(input, 0, traffic);
+            std::array<double, 5> local;
+            std::array<double, 4> answer;
+            std::vector<Leaf> leaves;
+            Tile root{};
+            std::size_t firstOwner = 0;
+            bool shared = false;
+            auto const finish = [&] {
+                if (leaves.empty()) return;
+                std::sort(leaves.begin(), leaves.end(),
+                    [](Leaf const &a, Leaf const &b) { return a.key < b.key; });
+                read(root.gasCoarse, root.coarse.patch, root.coarse.index, local);
+                solve(root, local, answer, leaves);
+                store(root.gasCoarse, root.coarse.patch, root.coarse.index, answer);
+                traffic.splitGroups += shared;
+                leaves.clear();
+            };
+            visit([&](Tile const &t, auto sender, auto solver) {
+                if (solver != links.me) return;
+                bool const remote = sender != solver;
+                if (remote && (t.depth || t.levels)) {
+                    auto &count = t.gasCoarse ? traffic.dustFiner : traffic.gasFiner;
+                    count += t.leaves().volume();
+                }
+                if (t.depth) {
+                    if (!leaves.empty() && root.donor() != t.donor()) finish();
+                    if (leaves.empty()) {
+                        root = t;
+                        firstOwner = sender;
+                        shared = false;
+                    }
+                    shared |= sender != firstOwner;
+                    auto const p = t.finePatch;
+                    auto const &patch = t.gasCoarse ? dust_.region(p).box : gas_.region(p).box;
+                    forEach(t.leaves(), [&](auto const &x) {
+                        auto const *in = remote ? input[sender].take(t.gasCoarse ? 4 : 5).data() : nullptr;
+                        auto *out = remote ? output[sender].append(t.gasCoarse ? 3 : 4).data() : nullptr;
+                        leaves.push_back({order(t, x), p, int(patch.flatten(x)), in, out});
+                    });
+                    return;
+                }
+                if (!remote) read(t.gasCoarse, t.coarse.patch, t.coarse.index, local);
+                Values const in = remote ? input[sender].take(t.gasCoarse ? 5 : 4) : Values(local);
+                Row const out = remote ? output[sender].append(t.gasCoarse ? 4 : 3) : Row(answer);
+                if (!t.gasCoarse && t.levels > 1 && gas_.region(t.finePatch).level) {
+                    auto const &patch = gas_.region(t.finePatch).box;
+                    forEach(t.leaves(), [&](auto const &x) {
+                        leaves.push_back({order(t, x), t.finePatch, int(patch.flatten(x)),
+                            nullptr, nullptr});
+                    });
+                    std::sort(leaves.begin(), leaves.end(),
+                        [](Leaf const &a, Leaf const &b) { return a.key < b.key; });
+                }
+                solve(t, in, out, leaves);
+                leaves.clear();
+                if (!remote) store(t.gasCoarse, t.coarse.patch, t.coarse.index, out);
+            });
+            finish();
+        });
+        input.clear();
+        Links::checked([&] {
+            links.exchange(output, 1, traffic);
+            visit([&](Tile const &t, auto sender, auto solver) {
+                if (sender != links.me || sender == solver) return;
+                sentCells(t, [&](bool isGas, int p, int i) {
+                    store(isGas, p, i, output[solver].take(isGas ? 4 : 3));
+                });
+            });
+            validate();
+        });
+        publish();
+        return traffic;
     }
 };
 
