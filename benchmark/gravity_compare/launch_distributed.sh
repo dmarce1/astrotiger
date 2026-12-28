@@ -6,6 +6,9 @@ if (( $# < 2 )); then
     echo "Usage: $0 /path/to/gravity_scaling cpu0 [cpu1 ...]" >&2
     exit 2
 fi
+# MrCharlie gravity sweep, both boundary conditions. An explicit 0
+# still requests one whole block per peer.
+export HPXFFTW_STRIP_KIB=${HPXFFTW_STRIP_KIB-512}
 program=$1
 shift
 export APEX_DISABLE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
