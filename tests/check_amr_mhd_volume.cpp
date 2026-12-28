@@ -21,6 +21,7 @@
 
 #include "amr_mhd.hpp"
 #include "amr_mhd_retry.hpp"
+#include "amr_mhd_sheet.hpp"
 #include "amr_mhd_volume.hpp"
 #include "amr_workers.hpp"
 
@@ -357,13 +358,102 @@ void sheetControls() {
     identical(original, grid);
 }
 
+// A valley in y is invisible at native Lobatto points. The four subfaces
+// include y = 0. Exercise both face orientations and a simultaneous fine
+// edit, including the case where the last allowed attempt fails.
+void mixedControls() {
+    using namespace volume_retry;
+    Grid grid(8, 1, amr::LayoutMode::octree, 2);
+    grid.initialize([](Point const &) {
+        return Grid::State::fromPrimitive(1, {}, .02, {0., .125, 0.});
+    }, [](Point const &) { return Point{}; }, {0., .125, 0.});
+    require(Profile("current_sheet_3d").refine(grid), "missing synthetic mixed grid");
+    size_t coarse = 0, fine = 0;
+    while (coarse < grid.size() && grid.region(coarse).level)
+        ++coarse;
+    while (fine < grid.size() && !grid.region(fine).level)
+        ++fine;
+    require(coarse < grid.size() && fine < grid.size(), "missing sheet level");
+
+    size_t square = 0, slope = 0;
+    for (size_t m = 1; m < kModeSize<3, 3>; ++m) {
+        auto const powers = dg_detail::gradedPowers<3, 3>[m];
+        if (powers == std::array{0, 2, 0})
+            square = m;
+        if (powers == std::array{1, 0, 0})
+            slope = m;
+    }
+    require(square && slope, "missing modal powers");
+    auto const &box = grid.region(coarse).box;
+    auto const right = box.strides()[0];
+    grid.state(coarse)[4][square][0] = .06 * (1 - 1.e-6);
+    grid.state(coarse)[4][square][right] = .06 * (1 - 1.e-6);
+    auto const before = sheet_retry::inspect(grid);
+    require(before.native > .01 && before.mortar > 0 && before.mortar < 3.e-8,
+        "mortar-only pressure valley");
+    grid.state(fine)[4][slope][0] = .03 * (1 - 1.e-6);
+    auto const original = grid;
+    Report report, failed;
+    int calls = 0;
+    bool abort = true;
+    auto const retry = [&] {
+        if (++calls <= 2)
+            throw std::runtime_error(std::string(veto));
+        auto const after = sheet_retry::inspect(grid);
+        require(after.native >= .99 * .02 / 8 && after.mortar >= .99 * .02 / 8,
+            "missed sheet samples");
+        require(grid.totals() == original.totals() &&
+            grid.maxMagneticDivergence() == original.maxMagneticDivergence() &&
+            grid.maxNormalJump() == original.maxNormalJump(), "mixed retry changed invariants");
+        if (abort)
+            throw std::runtime_error("abort mixed retry");
+        return 1.e-6;
+    };
+    bool caught = false;
+    try {
+        sheet_retry::advance(grid, report, failed, retry, false);
+    } catch (std::runtime_error const &e) {
+        caught = std::string_view(e.what()) == "abort mixed retry";
+    }
+    require(caught && calls == 3 && !report.retries && !report.changed, "mixed abort handling");
+    identical(original, grid);
+
+    abort = false;
+    calls = 0;
+    double const dt = sheet_retry::advance(grid, report, failed, retry, false);
+    require(dt == 1.e-6 && calls == 3 && report.coarseRetries == 1 && report.coarseCells == 2 &&
+        report.changed == 3 && report.retries == 1, "mixed retry accounting");
+    for (size_t p = 0; p < grid.size(); ++p) {
+        require(grid.potential(p) == original.potential(p), "changed potential");
+        for (int f = 0; f < 9; ++f)
+            for (size_t m = 0; m < grid.state(p)[f].size(); ++m)
+                if (!m || f != 4)
+                    for (int c = 0; c < grid.region(p).box.volume(); ++c)
+                        require(grid.state(p)[f][m][c] == original.state(p)[f][m][c],
+                            "changed protected sheet coefficient");
+    }
+
+    grid = original;
+    grid.state(coarse)[4][square][0] = .06 * (1 + 1.e-3);
+    caught = false;
+    try {
+        sheet_retry::inspect(grid);
+    } catch (std::runtime_error const &e) {
+        caught = std::string_view(e.what()) == "invalid coarse sheet trace";
+    }
+    require(caught, "accepted a negative subface pressure");
+}
+
 void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned cap, bool retry,
-    bool sheetRetry = false) {
+    bool sheetRetry = false, bool mixed = false, unsigned checkpoint = 0) {
     Profile const data(name);
     bool const rotor = data.kind == Shock::rotor;
     bool const sheet = data.kind == Shock::sheet;
     require(!sheetRetry || (sheet && sustain && !hll && !sub && !retry),
         "sheet retry requires synchronized current_sheet_3d HLLD without --retry-ct");
+    require(!mixed || (sheet && sustain && !hll && !sub && !retry && !sheetRetry),
+        "mixed retry requires synchronized current_sheet_3d HLLD alone");
+    require(!checkpoint || (mixed && checkpoint <= cap), "invalid mixed checkpoint");
     double const gamma = rotor ? 1.4 : 5. / 3;
     for (size_t i = 1; i < d::sites(); ++i)
         hpx::async<configureVolumeMhd_action>(d::workerTargets()[i], gamma, hll).get();
@@ -386,6 +476,7 @@ void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned 
                                       volume_retry::Trigger::weakAnchor;
     volume_retry::Report failed;
     double reprojection = 0;
+    sheet_retry::Audit audit;
     std::exception_ptr rejection;
     auto const takeStep = [&](Grid &mesh, volume_retry::Report &report, double end) {
         int const fineSteps = mesh.lastFineSteps();
@@ -400,8 +491,10 @@ void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned 
             }
         };
         try {
-            double const dt = retry || sheetRetry ?
-                volume_retry::advance(mesh, report, stepOnce, trigger) : stepOnce();
+            double const dt = mixed ?
+                sheet_retry::advance(mesh, report, failed, stepOnce, &mesh == &grid) :
+                retry || sheetRetry ? volume_retry::advance(mesh, report, stepOnce, trigger) :
+                                       stepOnce();
             require(dt > 0, "nonpositive step");
             return dt;
         } catch (std::runtime_error const &e) {
@@ -420,6 +513,13 @@ void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned 
     auto const check = [&] {
         if (serial)
             identical(*serial, grid);
+        if (sheet && sustain) {
+            auto const current = sheet_retry::inspect(grid);
+            audit.native = std::min(audit.native, current.native);
+            audit.mortar = std::min(audit.mortar, current.mortar);
+            audit.nativeCount += current.nativeCount;
+            audit.mortarCount += current.mortarCount;
+        }
         auto const totals = grid.totals();
         for (size_t f = 0; f < totals.size(); ++f) {
             require(std::abs(totals[f] - start[f]) < 2.e-12, "nonconservative step or remap");
@@ -444,7 +544,12 @@ void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned 
         jump = std::max(jump, normal);
     };
     auto const summary = [&](char const *label) {
-        if (retry || sheetRetry)
+        if (sheet && sustain)
+            std::printf("Sheet coarse_retries=%zu coarse_cells=%zu p_native=%.10g p_trace=%.10g "
+                        "native_nodes=%zu trace_nodes=%zu\n",
+                actual.coarseRetries, actual.coarseCells, audit.native, audit.mortar,
+                audit.nativeCount, audit.mortarCount);
+        if (retry || sheetRetry || mixed)
             std::printf("CT retry count=%zu cells=%zu minimum_before=%.8g minimum_after=%.8g "
                         "veto_bytes=%zu veto_buffers=%zu peak_edit_bytes=%zu\n",
                 actual.retries, actual.changed, actual.minBefore, actual.minAfter,
@@ -458,7 +563,7 @@ void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned 
     check();
     double const end = sustain ? data.endTime() : 1.e-5;
     try {
-        while (time < end) {
+        while (time < end && (!checkpoint || step < checkpoint)) {
             require(step < cap, "diagnostic step budget reached before endpoint");
             double referenceDt = 0;
             if (serial) {
@@ -473,7 +578,9 @@ void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned 
                     name.c_str(), step, time, actual.changed, grid.coarseFineFaces());
             if (serial)
                 require(actual.retries == reference.retries && actual.changed == reference.changed &&
-                    dt == referenceDt && serial->lastCellUpdates() == grid.lastCellUpdates() &&
+                    actual.coarseRetries == reference.coarseRetries &&
+                    actual.coarseCells == reference.coarseCells && dt == referenceDt &&
+                    serial->lastCellUpdates() == grid.lastCellUpdates() &&
                     serial->lastFineSteps() == grid.lastFineSteps(), "owner clock");
             if (!dt) {
                 check();
@@ -482,6 +589,8 @@ void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned 
                         "missing owner veto traffic");
                 else
                     require(!failed.bytes && !failed.buffers, "single-site veto traffic");
+                if (sheetRetry || mixed)
+                    sheet_retry::inspect(grid, nullptr, true);
                 summary("ACCEPTED");
                 if (serial)
                     std::printf("Serial rollback max_reprojection=%.10g\n", reprojection);
@@ -516,6 +625,13 @@ void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned 
         std::fprintf(stderr, "%s stopped after %u steps at t=%.10g\n", name.c_str(), step, time);
         throw;
     }
+    if (checkpoint) {
+        require(step == checkpoint && grid.coarseFineFaces(), "missed mixed checkpoint");
+        if (serial)
+            require(actual.mixed, "no mixed edge at checkpoint");
+        summary("CHECKPOINT");
+        return;
+    }
     require(time == end, "wrong endpoint");
     if (!sustain || rotor)
         require(!actual.retries, "unexpected recovery on a control");
@@ -539,6 +655,8 @@ int main(int argc, char **argv) {
         ("solver", po::value<std::string>()->default_value("hlld"), "hll or hlld")
         ("retry-ct", "Try a conservative energy correction after a terminal veto")
         ("sheet-retry", "Select by nodal pressure on the synchronized HLLD current sheet")
+        ("mixed-retry", "Also constrain coarse volume and fine-facing nodes after sheet veto")
+        ("sheet-checkpoint", po::value<unsigned>(), "Stop after N accepted mixed steps with original CFL")
         ("subcycle", "Use subcycling in the diagnostic")
         ("steps", po::value<unsigned>()->default_value(1024), "Diagnostic step budget");
     params.desc_cmdline = opts;
@@ -547,14 +665,21 @@ int main(int argc, char **argv) {
         try {
             require(d::sites() == vm["sites"].as<unsigned>(), "wrong HPX locality count");
             if (vm.count("sustain")) {
+                if (vm.count("sheet-checkpoint"))
+                    require(vm["sheet-checkpoint"].as<unsigned>() > 0, "zero sheet checkpoint");
                 auto const solver = vm["solver"].as<std::string>();
                 require(solver == "hlld" || solver == "hll", "unknown solver");
                 verify(vm["sustain"].as<std::string>(), true, solver == "hll", vm.count("subcycle"),
-                    vm["steps"].as<unsigned>(), vm.count("retry-ct"), vm.count("sheet-retry"));
+                    vm["steps"].as<unsigned>(), vm.count("retry-ct"), vm.count("sheet-retry"),
+                    vm.count("mixed-retry"), vm.count("sheet-checkpoint") ?
+                        vm["sheet-checkpoint"].as<unsigned>() : 0);
             } else {
                 require(!vm.count("sheet-retry"), "sheet retry requires --sustain=current_sheet_3d");
+                require(!vm.count("mixed-retry") && !vm.count("sheet-checkpoint"),
+                    "mixed retry requires --sustain=current_sheet_3d");
                 retryControls();
                 sheetControls();
+                mixedControls();
                 for (auto name : {"brio_wu_3d", "ryu_jones_2a_3d"}) {
                     bool refused = false;
                     try {
