@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <experimental/simd>
@@ -355,7 +356,8 @@ void checkMolecularResponse(Hydro h) {
                      &SahaState::hd2PlusFraction, &SahaState::d3PlusFraction,
                      &SahaState::hehPlusFraction, &SahaState::hedPlusFraction,
                      &SahaState::lihFraction, &SahaState::lidFraction,
-                     &SahaState::lihPlusFraction, &SahaState::lidPlusFraction})
+                     &SahaState::lihPlusFraction, &SahaState::lidPlusFraction,
+                     &SahaState::coFraction, &SahaState::ohFraction, &SahaState::h2oFraction})
                 EXPECT_NEAR(recovered.*member, s.*member, 1.e-9 * (s.*member));
         }
         if (t < 2000)
@@ -977,5 +979,7 @@ TEST_F(HelmholtzLocalSaha, MolecularHydrogenDependsOnNucleiAndThermalState) {
     EXPECT_GT(helium.pressure, 0.);
     EXPECT_EQ(helium.pressure, he.pressure);
 }
+
+#include "saha_oxygen.ipp"
 
 }    // namespace

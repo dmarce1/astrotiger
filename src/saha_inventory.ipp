@@ -1,0 +1,325 @@
+// Atomic responses and molecular inventory balances at fixed electron potential.
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+
+namespace stellar_eos {
+namespace {
+
+    // dEta is the derivative with respect to eta - rho/densityScale.
+    // Molecular mass action adds an independent density dependence.
+    struct Moment {
+        double value = 0, dEta = 0, dLogT = 0, dLogRho = 0;
+
+        void add(double valueIn, double logEta, double logT) {
+            value += valueIn;
+            dEta += valueIn * logEta;
+            dLogT += valueIn * logT;
+        }
+
+        void accumulate(Moment const& sum, Moment const& norm, double scale) {
+            double const mean = sum.value / norm.value;
+            value += scale * mean;
+            dEta += scale * ((sum.dEta - mean * norm.dEta) / norm.value);
+            dLogT += scale * ((sum.dLogT - mean * norm.dLogT) / norm.value);
+        }
+    };
+
+    struct Equilibrium {
+        Moment charge, energy;
+        Moment h2, hdGas, d2, hMinus, h2Plus, h3Plus;    // Numbers per unit mass in u
+        Moment dMinus, hdPlus, d2Plus, h2dPlus, hd2Plus, d3Plus;
+        Moment hehPlus, hedPlus;
+        Moment lih, lid, lihPlus, lidPlus;
+        Moment co, oh, h2o;
+        double freeCarbon = 1, freeOxygen = 1;
+        double freeLi = 1;
+        double freeHe = 1;    // All helium stages outside the hydrides
+        double freeH = 1, freeD = 1;    // Atoms and bare nuclei, excluding anions
+        bool valid = true;
+    };
+
+    // x + aa x^2 + aaa x^3 + ab xy = y + bb y^2 + ba xy = 1.
+    // Eliminate y by its stable quadratic root. The remaining residual
+    // increases monotonically. No subtraction of trace HD or free atoms.
+    bool freeFractions(double aa, double ab, double bb, double ba, double aaa, double& x, double& y) {
+        x = 2 / (1 + std::sqrt(1 + 4 * aa));
+        if (aaa == 0 && ab == 0 && ba == 0) {
+            y = 2 / (1 + std::sqrt(1 + 4 * bb));
+            return true;
+        }
+        if (aaa > 1)
+            x = std::min(x, 1 / std::cbrt(aaa));
+        if (aaa > 0 && ab > 0) {
+            // y decreases with x. Its lower bound tightens the upper
+            // bound on x when almost all trace H is in HD.
+            double const b = 1 + ba * x;
+            double const ymin = 2 / (b + std::sqrt(b * b + 4 * bb));
+            x = std::min(x, 1 / (1 + ab * ymin));
+        }
+        double low = 0, high = x;
+        for (int i = 0; i < 56; ++i) {
+            double const linear = 1 + ba * x;
+            double const root = std::sqrt(linear * linear + 4 * bb);
+            y = 2 / (linear + root);
+            double const residual = x * (1 + (aa + aaa * x) * x + ab * y) - 1;
+            if (std::abs(residual) <= 2e-15)
+                return true;
+            (residual > 0 ? high : low) = x;
+            double const slope = 1 + (2 * aa + 3 * aaa * x) * x +
+                ab * y * (1 - ba * x / root);
+            double const next = x - residual / slope;
+            x = next > low && next < high ? next : 0.5 * (low + high);
+        }
+        return false;
+    }
+
+    // At fixed free H fraction x and electron potential, eliminate C
+    // and O before solving the isotope balances. Both neutral fractions
+    // and ionization stages are conditional on the unbound inventory.
+    struct Oxygen {
+        struct Balance {
+            double c, o;           // Free fractions of the C and O ladders
+            double co, oh, water;  // Molecules per oxygen nucleus
+            double hOH, hWater;    // H nuclei in each, per H nucleus
+            double denominator;    // O diagonal after eliminating carbon
+            double slope;          // d(hOH+hWater)/d log x
+        };
+        double carbon, oxygen, hydrogen, kCO, kOH, kWater;
+
+        Balance at(double x) const {
+            double const a = kOH * x, b = kWater * x * x;
+            double const s = 1 + hydrogen * (a + b);
+            // c = 1/(1 + K O o), 1 = o (s + K C c).
+            // The quadratic for o is K O s o^2 + [s + K(C-O)] o = 1.
+            // Take C-O first and use the noncancelling root on each side
+            // of C/O=1, even when essentially all carbon is bound.
+            double const linear = std::fma(kCO, carbon - oxygen, s);
+            double const quadratic = kCO * oxygen * s;
+            double const root = std::sqrt(std::fma(linear, linear, 4 * quadratic));
+            double const o = linear >= 0 ? 2 / (linear + root) : (root - linear) / (2 * quadratic);
+            double const c = 1 / (1 + kCO * oxygen * o);
+            double const co = kCO * carbon * o * c;
+            double const oh = hydrogen * a * o, water = hydrogen * b * o;
+            double const hOH = oxygen * a * o, hWater = 2 * oxygen * b * o;
+            double const other = o + co * c, denominator = other + oh + water;
+            // Expanded variance of the H count. Avoid subtracting two
+            // nearly equal terms when water saturates both inventories.
+            double const slope = ((hOH + 2 * hWater) * other + hOH * water) / denominator;
+            return {c, o, co, oh, water, hOH, hWater, denominator, slope};
+        }
+    };
+
+    // Inventory of one isotope relative to its total, with free atomic
+    // fractions x (this isotope) and y (other). Coefficients include
+    // the number of nuclei of this isotope in each species.
+    struct Inventory {
+        double xx, xxx, xy, xxy, xyy;
+        double single = 1;    // Free atom and its hydrides at fixed free He and Li
+        Oxygen const* oxygen = nullptr;
+
+        double linear(double y) const {
+            return single + y * (xy + xyy * y);
+        }
+        double total(double x, double y) const {
+            return x * (linear(y) + x * (xx + xxy * y + xxx * x));
+        }
+        double diagonal(double x, double y) const {
+            return linear(y) + x * (2 * (xx + xxy * y) + 3 * xxx * x);
+        }
+        double cross(double x, double y) const {
+            return x * (xy + xxy * x + 2 * xyy * y);
+        }
+
+        // Solve b x + c x^2 + d x^3 = 1 from an upper bound. Positive
+        // coefficients make Newton monotone, including the trace limit.
+        double root(double y) const {
+            double const b = linear(y), c = xx + xxy * y;
+            double x = 2 / (b + std::sqrt(b * b + 4 * c));
+            if (xxx * x * x * x > 1)
+                x = 1 / std::cbrt(xxx);
+            for (int i = 0; i < 16; ++i) {
+                double const r = x * (b + x * (c + xxx * x)) - 1;
+                if (std::abs(r) <= 1.e-15)
+                    break;
+                x -= r / (b + x * (2 * c + 3 * xxx * x));
+            }
+            return x;
+        }
+    };
+
+    bool oxygenFractions(Inventory const& h, Inventory const& d, double& x, double& y) {
+        // All oxygen channels consume H. Omitting them gives an upper
+        // bound. Freezing free O at its maximum gives a lower bound.
+        auto const& oxygen = *h.oxygen;
+        double high = h.root(0);
+        high = h.root(d.root(high));
+        auto full = h;
+        double const available = oxygen.oxygen * oxygen.at(0).o;
+        full.single += available * oxygen.kOH;
+        full.xx += 2 * available * oxygen.kWater;
+        double low = full.root(d.root(0));
+        x = high;
+        for (int i = 0; i < 80; ++i) {
+            y = d.root(x);
+            auto const o = oxygen.at(x);
+            double const outside = h.total(x, y);
+            double r = outside + o.hOH + o.hWater - 1;
+            double scale = 1;
+            // Nearly pure water leaves very little atomic H. Subtract
+            // twice the O balance and add twice the C balance to remove
+            // both water and CO from the residual. Resolve the remaining
+            // traces relative to their own scale at H = 2 (O - C).
+            double const excess = 2 * (oxygen.oxygen - oxygen.carbon) - oxygen.hydrogen;
+            if (o.hWater > 0.5 && std::abs(excess) < oxygen.hydrogen) {
+                double const freeC = 2 * oxygen.carbon * o.c;
+                double const otherO = oxygen.oxygen * (2 * o.o + o.oh);
+                double const traces = std::abs(excess) + freeC + otherO;
+                if (traces < oxygen.hydrogen) {
+                    r = outside + ((excess + freeC) - otherO) / oxygen.hydrogen;
+                    scale = outside + traces / oxygen.hydrogen;
+                }
+            }
+            if (std::abs(r) <= 4.e-15 * scale)
+                return std::abs(d.total(y, x) - 1) <= 4.e-15;
+            (r > 0 ? high : low) = x;
+            double const slope = h.diagonal(x, y) - h.cross(x, y) * d.cross(y, x) / d.diagonal(y, x);
+            double const next = x - x * r / (x * slope + o.slope);
+            x = next > low && next < high ? next : std::sqrt(low) * std::sqrt(high);
+        }
+        return false;
+    }
+
+    bool isotopeFractions(Inventory const& h, Inventory const& d, double& x, double& y) {
+        if (h.oxygen)
+            return oxygenFractions(h, d, x, y);
+        // As x grows the D root falls. The Schur complement of the
+        // conservation Jacobian is positive. Bracket the unique root.
+        x = h.root(0);
+        x = h.root(d.root(x));
+        double low = 0, high = x;
+        for (int i = 0; i < 56; ++i) {
+            y = d.root(x);
+            double const r = h.total(x, y) - 1;
+            if (std::abs(r) <= 4.e-15)
+                return std::abs(d.total(y, x) - 1) <= 4.e-15;
+            (r > 0 ? high : low) = x;
+            double const slope = h.diagonal(x, y) - h.cross(x, y) * d.cross(y, x) / d.diagonal(y, x);
+            double const next = x - r / slope;
+            x = next > low && next < high ? next : 0.5 * (low + high);
+        }
+        return false;
+    }
+
+    // Logarithmic responses to the shifted electron potential, log T
+    // and log rho. Products in mass action become sums of responses.
+    struct Response {
+        double eta, temp, rho;
+        Response operator+(Response b) const {
+            return {eta + b.eta, temp + b.temp, rho + b.rho};
+        }
+        friend Response operator*(double a, Response b) {
+            return {a * b.eta, a * b.temp, a * b.rho};
+        }
+        Moment population(double number) const {
+            return {number, number * eta, number * temp, number * rho};
+        }
+    };
+
+    // Fractions and normalized moments of an unbound atomic ladder.
+    struct PartnerStages {
+        double atom = 0;
+        Response neutral{};
+        Moment charge, energy;
+    };
+
+    struct LithiumStages : PartnerStages {
+        double ion = 0;
+        Response positive{};
+    };
+
+    // One partner (He or Li) binds one H or D. Sum the channels
+    // sharing those nuclei before solving their inventories. At fixed
+    // free partner fraction z they are linear in x and y. The remaining
+    // balance increases monotonically by the Schur complement of the
+    // positive conservation Jacobian in log abundances.
+    struct Hydrides {
+        double hBound, dBound, boundH, boundD;    // Relative to the respective inventories
+
+        void eliminate(double x, double y, double z, double& hx, double& hy,
+            double& dx, double& dy) const {
+            // d log z has unit diagonal since each hydride binds one partner.
+            double const hz = hBound * x * z, dz = dBound * y * z;
+            double const zh = boundH * x * z, zd = boundD * y * z;
+            hx -= hz * zh;
+            hy -= hz * zd;
+            dx -= dz * zh;
+            dy -= dz * zd;
+        }
+
+        bool solve(Inventory& h, Inventory& d, bool lightFirst, double& x, double& y, double& z,
+            Hydrides const* helium = nullptr, double* freeHe = nullptr) const {
+            double const hBase = h.single, dBase = d.single;
+            double low = 0, high = 1;
+            z = 1 / (1 + boundH + boundD);
+            for (int i = 0; i < 56; ++i) {
+                h.single = std::fma(hBound, z, hBase);
+                d.single = std::fma(dBound, z, dBase);
+                // For simultaneous Li and He, solve the He balance at
+                // fixed free Li. The inner solve has no other partner.
+                if (helium) {
+                    if (!helium->solve(h, d, lightFirst, x, y, *freeHe))
+                        return false;
+                } else if (!(lightFirst ? isotopeFractions(h, d, x, y) : isotopeFractions(d, h, y, x))) {
+                    return false;
+                }
+                double const u = boundH * x, v = boundD * y;
+                double const r = std::fma(z, 1 + u + v, -1.);
+                if (std::abs(r) <= 4.e-15)
+                    return true;
+                (r > 0 ? high : low) = z;
+                double hx = x * h.diagonal(x, y), hy = y * h.cross(x, y);
+                double dx = x * d.cross(y, x), dy = y * d.diagonal(y, x);
+                if (h.oxygen)
+                    hx += h.oxygen->at(x).slope;
+                if (helium)
+                    helium->eliminate(x, y, *freeHe, hx, hy, dx, dy);
+                double const det = hx * dy - hy * dx;
+                double const hz = hBound * x * z, dz = dBound * y * z;
+                double const slope = 1 + u * (1 - (dy * hz - hy * dz) / det) +
+                    v * (1 - (hx * dz - dx * hz) / det);
+                double const next = z - r / slope;
+                z = next > low && next < high ? next : 0.5 * (low + high);
+            }
+            return false;
+        }
+    };
+
+    struct AtomicStages {
+        double atom, ion, negative, scale;
+        Response neutral, positive, capture;
+
+        AtomicStages(double a, double p, Response ladder, double offset, double binding, double t) {
+            double ratio = 0;
+            capture = {};
+            if (binding > 0) {
+                // Both anions are singlets, g(anion)/g(atom) = 1/2.
+                double const exponent = offset + binding / t;
+                if (exponent >= -200) {
+                    ratio = 0.5 * std::exp(std::min(200., exponent));
+                    if (exponent < 200)
+                        capture = {1, -binding / t, 0};
+                }
+            }
+            scale = 1 / (1 + a * ratio);
+            atom = a * scale;
+            ion = p * scale;
+            negative = atom * ratio;
+            neutral = ion * ladder + (-negative) * capture;
+            positive = (-(atom + negative)) * ladder + (-negative) * capture;
+        }
+    };
+
+}    // namespace
+}    // namespace stellar_eos

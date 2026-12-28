@@ -22,6 +22,7 @@ D_IONS = tuple(f"equilibrium_{label}_fraction" for label in
 HYDRIDES = ("equilibrium_heh_plus_fraction", "equilibrium_hed_plus_fraction")
 LI_HYDRIDES = tuple(f"equilibrium_{label}_fraction" for label in
                     ("lih", "lid", "lih_plus", "lid_plus"))
+OXYGEN = ("equilibrium_co_fraction", "equilibrium_oh_fraction", "equilibrium_h2o_fraction")
 # The two Sod fronts coincide with stripe boundaries at x = 1/4 and 3/4.
 COMPOSITION = "--hydro.composition=H2,He-4,H+,{{0.5,H-1},{0.5,He-4}}"
 
@@ -386,6 +387,57 @@ def check_hydrides(driver, root, partner):
             raise AssertionError(f"Hydrides exceed local {partner} inventory")
 
 
+def check_oxygen(driver, root):
+    base = ["--run.problem=sod", "--hydro.eos=helmholtz", "--hydro.integrator=rk",
+            "--hydro.densityUnit=1e-4", "--hydro.velocityUnit=2e5", "--hydro.sahaH2=true",
+            "--hydro.sahaDeuterium=true", "--hydro.sahaOxygenMolecules=true",
+            "--output.interval=0", "--checkpoint.interval=1"]
+    start = [*base, "--run.finalTime=.00001"]
+    h, c, o = 1.008, 12.011, 15.999
+    x, y = h / (2*h + o), 0.5*c / (c + o)
+    fixed = run(driver, root / "oxygen_fixed", *start,
+                f"--hydro.sahaMixture={x}:{h}:1,{y}:{c}:6,{1-x-y}:{o}:8")[-1]
+    local = run(driver, root / "oxygen_local", *start, "--hydro.sahaMixture=local",
+                "--hydro.composition={{0.5,CO},{0.5,H2O}}")[-1]
+    with h5py.File(fixed.with_suffix("").with_suffix(".silo"), "r") as a, \
+            h5py.File(local.with_suffix("").with_suffix(".silo"), "r") as b:
+        for name in (*OXYGEN, FIELD, H2):
+            values = quadvar(a, name)
+            np.testing.assert_allclose(quadvar(b, name), values, rtol=1.e-8, equal_nan=False)
+            if not (np.all(values > 0) and np.ptp(values) > 0):
+                raise AssertionError(f"Expected varying {name} in the C/O/H mixture")
+
+    labels = "CO,OH,H2O,He"
+    mesh = [*base, "--amr.layout=octree", "--amr.levels=1", "--amr.blockSize=4",
+            "--grid.cellsPerAxis=28", "--amr.subcycle=true", "--hydro.sahaMixture=local",
+            f"--hydro.composition={labels}"]
+    first = run(driver, root / "oxygen_amr", *mesh, "--run.finalTime=.00001")[-1]
+    last = run(driver, root / "oxygen_restart", *mesh, "--run.finalTime=.00002",
+               f"--checkpoint.restart={first}")[-1]
+    with h5py.File(last, "r") as state, h5py.File(last.with_suffix("").with_suffix(".silo"), "r") as silo:
+        assert state.attrs["helmholtz_zbar"] == -20
+        assert state["species_composition"][:].tobytes() == labels.encode("ascii")
+
+        def field(name):
+            if name not in silo:
+                raise AssertionError(f"Missing AMR {name}")
+            return np.concatenate([quadvar(silo[f"patch{i}"], name) for i in range(len(state["patches"]))])
+
+        s = state["species"][:]
+        nc = s[0] / (c + o)
+        nh = s[1] / (h + o) + 2*s[2] / (2*h + o)
+        no = nc + s[1] / (h + o) + s[2] / (2*h + o)
+        co, oh, water = (field(name) for name in OXYGEN)
+        for values, available in ((co, nc), (oh, nh), (water, nh)):
+            if not (np.all(values >= 0) and np.any(values > 0)):
+                raise AssertionError("Missing oxygen molecule on restart")
+            np.testing.assert_array_equal(values[(available == 0) | (no == 0)], 0.)
+        if np.any(co + oh + water > 1 + 1.e-12) or np.any(co*no > nc + 1.e-12):
+            raise AssertionError("Molecules exceed local oxygen or carbon inventory")
+        if np.any(no*(oh + 2*water) + nh*field(H2) > nh + 1.e-12):
+            raise AssertionError("Molecules exceed local hydrogen inventory")
+
+
 def check_distributed(args, root, mode):
     from check_hpx_patches import traffic
     from check_species_hpx import checkpoints, compare, hpx_command
@@ -397,13 +449,19 @@ def check_distributed(args, root, mode):
         cases = (("HeH+,He,HeD+", [25 / 96, 1 / 24, 25 / 96]),)
     if mode == "lithium":
         cases = (("LiH,He,LiD+", [25 / 96, 1 / 24, 25 / 96]),)
+    if mode == "oxygen":
+        cases = (("CO,OH,H2O", [25 / 96, 1 / 24, 25 / 96]),)
     for labels, masses in cases:
         options = ["--run.problem=sod", "--hydro.eos=helmholtz", "--hydro.integrator=rk",
                    f"--hydro.composition={labels}", "--grid.cellsPerAxis=28", "--amr.blockSize=4",
                    "--amr.layout=octree", "--amr.levels=1", "--amr.subcycle=true",
                    "--output.interval=0", "--checkpoint.interval=1"]
         restart = mode == "saha" and len(masses) > 1
-        if mode in ("h2", "hd", "ions", "dions", "hydrides", "lithium"):
+        if mode == "oxygen":
+            options.extend(["--hydro.sahaMixture=local", "--hydro.sahaH2=true",
+                            "--hydro.sahaDeuterium=true", "--hydro.sahaOxygenMolecules=true",
+                            "--hydro.densityUnit=1e-4", "--hydro.velocityUnit=2e5"])
+        elif mode in ("h2", "hd", "ions", "dions", "hydrides", "lithium"):
             if len(masses) == 1:
                 continue
             options.extend(["--hydro.sahaMixture=local", "--hydro.sahaH2=true",
@@ -462,6 +520,7 @@ if __name__ == "__main__":
         check_deuterium_ions(args.driver, root)
         for partner in ("He", "Li"):
             check_hydrides(args.driver, root, partner)
+        check_oxygen(args.driver, root)
         if args.launcher:
-            for mode in ("full", "saha", "h2", "hd", "ions", "dions", "hydrides", "lithium"):
+            for mode in ("full", "saha", "h2", "hd", "ions", "dions", "hydrides", "lithium", "oxygen"):
                 check_distributed(args, root, mode)

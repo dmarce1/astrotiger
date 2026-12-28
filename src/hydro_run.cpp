@@ -290,6 +290,8 @@ static void runHelmholtz(Run const &run) {
     }
     if (h.sahaH2)
         std::printf("hydro.sahaH2=true\n");
+    if (h.sahaOxygenMolecules)
+        std::printf("hydro.sahaOxygenMolecules=true\n");
     if (h.sahaLithiumHydrides)
         std::printf("hydro.sahaLithiumHydrides=true\n");
     if (h.sahaHeliumHydrides)

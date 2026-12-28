@@ -204,15 +204,16 @@ namespace {
         return a * b / (a + b);
     }
 
-    Molecule pairIon(Internal q, double n, double t, double mass, double binding,
+    Molecule associationPair(Internal q, double n, double t, double mass, double binding,
         double atomWeight = 2) {
         return {n * q.sum * std::exp(binding / t) / (atomWeight * translation(mass, t)),
             binding - q.excitation + 1.5 * t, q.cv};
     }
 
-    Molecule tripleIon(Internal q, double n, double t, double first, double second, double binding) {
+    Molecule associationTriple(Internal q, double n, double t, double first, double second, double binding,
+        double atomWeight = 4) {
         return {n * n * q.sum * std::exp(binding / t) /
-                (4 * translation(first, t) * translation(second, t)),
+                (atomWeight * translation(first, t) * translation(second, t)),
             binding - q.excitation + 3 * t, q.cv};
     }
 
@@ -252,8 +253,42 @@ namespace {
         {52.19195571 * hc, 276.0276891 * hc, 549.3650515 * hc, 798.2295408 * hc, 948.7701413 * hc},
         {64.03163075, 186.9834757, 404.4126125, 593.4455199, 539.1267612}};
 
+    // Positive Boltzmann groups for the spin-normalized internal sums.
+    // CO and OH from NASA Glenn (TP-2002-211556, CEA thermo.inp) at
+    // 200..9000 K. Remove translation at 1 bar and the 0 K enthalpy.
+    // https://ntrs.nasa.gov/citations/20020085330
+    constexpr Spectrum<10> carbonMonoxide{
+        {0, 107.790129, 589.845447, 1610.97048, 3651.92133, 7162.14374,
+            13506.776, 25183.1917, 48353.723, 109616.922},
+        {1, 99.4583539, 257.497368, 507.979839, 1618.02671, 4849.15213,
+            15743.5392, 55379.8621, 257045.557, 14706474.8}};
+    constexpr Spectrum<10> hydroxyl{
+        {0, 175.818644, 579.96793, 1403.99262, 2885.35786, 5680.03611,
+            10226.1868, 18547.474, 32858.8932, 51346.1629},
+        {8, 32.9270677, 88.8776856, 166.026058, 299.822853, 870.856237,
+            2490.25264, 8425.30098, 29695.09, 59679.9364}};
+
+    // Vidler & Tennyson (2000), Table II, 600..6000 K, para/ortho
+    // weights 1/4 and 3/4. Fit log Q, U/kT, Cv/k with weights 1,.4,.1.
+    // https://www.ucl.ac.uk/mathematical-physical-sciences/sites/mathematical_physical_sciences/files/263.pdf#page=2
+    constexpr Spectrum<8> water{
+        {414.7322908, 1782.466967, 4311.521382, 8274.641771,
+            14213.38988, 23040.15961, 35803.28302, 51939.28437},
+        {166.0666195, 828.7659483, 3753.516755, 19828.2081,
+            106974.74, 613502.6172, 3563310.189, 14682703.88}};
+
+    // Atomization to neutral atoms at 0 K, including both water bonds.
+    // CO from Gong et al. (2023), OH and H2O from ATcT v1.130 (kJ/mol).
+    // https://doi.org/10.1103/PhysRevA.108.042802
+    // https://atct.anl.gov/Thermochemical%20Data/version%201.130/
+    constexpr double coBinding = 89602.80 * hc;
+    constexpr double ohBinding = (216034 + 246844 - 37279) / 8.314462618;
+    constexpr double waterBinding = (2 * 216034 + 246844 + 238902) / 8.314462618;
+
     struct Hydrogen {
         double h = 0, d = 0, he = 0, li = 0;    // Nuclei per unit mass in u, including ions
+        double carbon = 0, oxygen = 0;
+        Molecule co, oh, h2o;
         Molecule h2, hdGas, d2, h2Plus, h3Plus;
         Molecule hdPlus, d2Plus, h2dPlus, hd2Plus, d3Plus;
         Molecule hehPlus, hedPlus;
@@ -269,6 +304,10 @@ namespace {
                     he += n.fraction / n.mass;
                 else if (mix.sahaLithiumHydrides && n.charge == 3)
                     li += n.fraction / n.mass;
+                else if (mix.sahaOxygenMolecules && n.charge == 6)
+                    carbon += n.fraction / n.mass;
+                else if (mix.sahaOxygenMolecules && n.charge == 8)
+                    oxygen += n.fraction / n.mass;
             }
             for (auto const& n : mix.local) {
                 if (n.charge == 1)
@@ -277,9 +316,28 @@ namespace {
                     he += n.number;
                 else if (mix.sahaLithiumHydrides && n.charge == 3)
                     li += n.number;
+                else if (mix.sahaOxygenMolecules && n.charge == 6)
+                    carbon += n.number;
+                else if (mix.sahaOxygenMolecules && n.charge == 8)
+                    oxygen += n.number;
+            }
+            if (oxygen > 0) {
+                // Use the neutral ground terms of the atomic ladders.
+                // Identical H spin and symmetry weights are already in Q.
+                constexpr double o16 = 15.99491461957;
+                double const n = rho * avo;
+                if (carbon > 0)
+                    co = associationPair(internal(carbonMonoxide, t), n, t, reduced(12., o16),
+                        coBinding, 9 * 9);
+                if (h > 0) {
+                    oh = associationPair(internal(hydroxyl, t), n, t, reduced(protium, o16),
+                        ohBinding, 2 * 9);
+                    h2o = associationTriple(internal(water, t), n, t, hh.reducedMass,
+                        reduced(2 * protium, o16), waterBinding, 4 * 9);
+                }
             }
             if (abundance() == 0) {
-                he = li = 0;    // No H or D. Use the ordinary atomic ladders.
+                he = li = 0;    // No H or D. CO can still form.
                 return;
             }
             if (h > 0)
@@ -298,10 +356,10 @@ namespace {
                 // https://doi.org/10.3389/fchem.2021.664693
                 constexpr double helium = 4.00260325413;
                 if (h > 0)
-                    hehPlus = pairIon(internal(hehIon, t), rho * avo, t, reduced(helium, proton),
+                    hehPlus = associationPair(internal(hehIon, t), rho * avo, t, reduced(helium, proton),
                         14874.215 * hc, 1);
                 if (d > 0)
-                    hedPlus = pairIon(internal(hedIon, t), rho * avo, t, reduced(helium, deuteron),
+                    hedPlus = associationPair(internal(hedIon, t), rho * avo, t, reduced(helium, deuteron),
                         15229.6765 * hc, 1);
             }
             if (li > 0) {
@@ -312,15 +370,15 @@ namespace {
                 constexpr double lithium = 7.0160034366, lithiumIon = 7.015455;
                 double const density = rho * avo;
                 if (h > 0) {
-                    lih = pairIon(internal(lihNeutral, t), density, t, reduced(lithium, protium),
+                    lih = associationPair(internal(lihNeutral, t), density, t, reduced(lithium, protium),
                         19589.8 * hc, 4);
-                    lihPlus = pairIon(internal(lihIon, t), density, t, reduced(lithiumIon, protium),
+                    lihPlus = associationPair(internal(lihIon, t), density, t, reduced(lithiumIon, protium),
                         921.27847 * hc, 1);
                 }
                 if (d > 0) {
-                    lid = pairIon(internal(lidNeutral, t), density, t, reduced(lithium, deuterium),
+                    lid = associationPair(internal(lidNeutral, t), density, t, reduced(lithium, deuterium),
                         19768.8 * hc, 4);
-                    lidPlus = pairIon(internal(lidIon, t), density, t, reduced(lithiumIon, deuterium),
+                    lidPlus = associationPair(internal(lidIon, t), density, t, reduced(lithiumIon, deuterium),
                         972.12285 * hc, 1);
                 }
             }
@@ -333,9 +391,9 @@ namespace {
             constexpr double binding = hh.binding + protonAffinity;
             double const n = rho * avo;
             if (h > 0) {
-                h2Plus = pairIon(internal(diatomicIon, t), n, t, reduced(protium, proton),
+                h2Plus = associationPair(internal(diatomicIon, t), n, t, reduced(protium, proton),
                     diatomicBinding);
-                h3Plus = tripleIon(q3, n, t, hh.reducedMass, reduced(2 * protium, proton), binding);
+                h3Plus = associationTriple(q3, n, t, hh.reducedMass, reduced(2 * protium, proton), binding);
             }
             if (!mix.sahaDeuteriumIons || d == 0)
                 return;
@@ -352,16 +410,20 @@ namespace {
             };
             // sqrt(det I / det I_H3) for an equilateral rotor with mD/mH=2.
             // The symmetry number falls from six to two for mixed ions.
-            d2Plus = pairIon(internal(ddIon, t), n, t, reduced(deuterium, deuteron), 21711.583095 * hc);
-            d3Plus = tripleIon(isotope(std::sqrt(8.), {2300.84, 1834.67, 1834.67}), n, t,
+            d2Plus = associationPair(internal(ddIon, t), n, t, reduced(deuterium, deuteron), 21711.583095 * hc);
+            d3Plus = associationTriple(isotope(std::sqrt(8.), {2300.84, 1834.67, 1834.67}), n, t,
                 dd.reducedMass, reduced(2 * deuterium, deuteron), binding + 1249.4 * hc);
             if (h > 0) {
-                hdPlus = pairIon(internal(hdIon, t), n, t, reduced(deuterium, proton), 21516.069612 * hc);
-                h2dPlus = tripleIon(isotope(3 * std::sqrt(1.875), {2992.51, 2205.87, 2335.45}),
+                hdPlus = associationPair(internal(hdIon, t), n, t, reduced(deuterium, proton), 21516.069612 * hc);
+                h2dPlus = associationTriple(isotope(3 * std::sqrt(1.875), {2992.51, 2205.87, 2335.45}),
                     n, t, hd.reducedMass, reduced(protium + deuterium, proton), binding + 383.6 * hc);
-                hd2Plus = tripleIon(isotope(3 * std::sqrt(3.84), {2736.98, 1968.17, 2078.43}),
+                hd2Plus = associationTriple(isotope(3 * std::sqrt(3.84), {2736.98, 1968.17, 2078.43}),
                     n, t, dd.reducedMass, reduced(2 * deuterium, proton), binding + 800.3 * hc);
             }
+        }
+
+        bool bindsOxygen() const {
+            return oxygen > 0 && (carbon > 0 || h > 0);
         }
 
         double abundance() const {

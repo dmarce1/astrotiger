@@ -34,6 +34,7 @@ struct Thermal {
     double h2dPlusFraction, hd2PlusFraction, d3PlusFraction;
     double hehPlusFraction, hedPlusFraction;    // One H or D nucleus each, divided by total H+D
     double lihFraction, lidFraction, lihPlusFraction, lidPlusFraction;
+    double coFraction, ohFraction, h2oFraction;    // Fractions of all oxygen nuclei
 };
 
 // A zero result marks an inadmissible trial state for the RK retry and limiter.
@@ -88,6 +89,8 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
         if (h.sahaLithiumHydrides)
             chargeTag = -11 - int(h.sahaHydrogenIons) - int(h.sahaDeuteriumIons) -
                 3 * int(h.sahaHeliumHydrides);
+        if (h.sahaOxygenMolecules)
+            chargeTag -= 16;    // Preserve every earlier model tag when disabled.
         require("helmholtz_zbar", chargeTag);
         if (!h.sahaMixture.empty()) {
             require("helmholtz_saha_count", int(h.sahaMixture.size()));
