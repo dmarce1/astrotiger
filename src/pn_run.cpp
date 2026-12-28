@@ -12,8 +12,10 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
+#include "amr_pn_zero.hpp"
 #include "constants.hpp"
 #include "gaussian_pulse.hpp"
 #include "opacities.hpp"
@@ -68,6 +70,100 @@ namespace {
         file.open(std::string(run.name) + ".csv");
         file << std::setprecision(17);
         return file;
+    }
+
+    void adaptiveMonopole(Run const& run) {
+        namespace d = amr::distributed;
+        auto const& options = getOptions().amr;
+        if (run.order != 1 || options.subcycle || options.regridInterval || options.batchCycles) {
+            throw std::invalid_argument("Stationary monopoles require synchronized fixed FV leaves");
+        }
+        bool const coupled = run.name.starts_with("radiation_");
+        auto const leaves = monopole::layout(run.width, coupled);
+        amr::validateLayout(leaves, run.width, options.levels);
+        auto const sites = options.distributed ? d::sites() : 1;
+        auto const active = std::min(sites, leaves.size());
+        auto const owner = d::partition<1>(leaves, options.levels, active, false);
+        int finest = 0;
+        for (auto const& patch : leaves) finest = std::max(finest, patch.level);
+        std::vector<monopole::Job> jobs(active, {run.width, finest, run.finalTime, coupled, run.output, {}});
+        std::vector<int> counts(active);
+        for (std::size_t p = 0; p < leaves.size(); ++p) {
+            auto const& [level, box] = leaves[p];
+            auto& boxes = jobs[owner[p]].boxes;
+            boxes.push_back(level);
+            boxes.push_back(box.lowerBound(0));
+            boxes.push_back(box.upperBound(0));
+            counts[owner[p]] += box.volume();
+        }
+        std::size_t bytes = 0;
+        for (std::size_t s = 1; s < active; ++s) bytes += jobs[s].bytes();
+        auto const replies = monopole::launch(std::move(jobs));
+        int const steps = replies.front().steps;
+        std::size_t cells = 0;
+        for (std::size_t s = 0; s < active; ++s) {
+            auto const& reply = replies[s];
+            if (steps < 1 || reply.steps != steps || reply.cells != counts[s]) {
+                throw std::runtime_error("Incomplete monopole owner solve");
+            }
+            if (s) bytes += reply.bytes();
+            cells += reply.cells;
+        }
+
+        double const ratio = getOptions().radiation.clightRsla;
+        std::ofstream file;
+        if (run.output) {
+            file = profile(run);
+            file << "x,E,F,Pxx," << (coupled ? "gas_energy,gas_momentum" : "E_telegraph,F_telegraph")
+                 << ",level,dx\n";
+        }
+        std::vector<std::size_t> offset(active);
+        monopole::Sums total;
+        for (std::size_t p = 0; p < leaves.size(); ++p) {
+            auto const& [level, box] = leaves[p];
+            auto const s = owner[p];
+            auto const read = [&] { return replies[s].values.at(offset[s]++); };
+            monopole::Sums patch;
+            if (run.output) {
+                double const dx = 1. / (run.width * amr::refinementPower(level));
+                forEach(box, [&](auto const& i) {
+                    double const e = read(), a = read(), b = coupled ? 0. : read();
+                    patch.add(dx, e, a, b, coupled, ratio);
+                    file << (i[0] + .5) * dx << ',' << e << ",0," << e / 3 << ',' << a << ','
+                         << b << ',' << level << ',' << dx << '\n';
+                });
+            } else {
+                patch.energy = read();
+                if (!coupled) {
+                    patch.e2 = read();
+                    patch.f2 = read();
+                }
+            }
+            total.energy += patch.energy;
+            total.e2 += patch.e2;
+            total.f2 += patch.f2;
+        }
+        if (run.output) file.close();
+        for (std::size_t s = 0; s < active; ++s) {
+            if (offset[s] != replies[s].values.size()) throw std::runtime_error("Excess monopole data");
+        }
+        checkBudget(total.energy, coupled ? monopole::heat + ratio * monopole::background :
+            GaussianPulse(0., 1.)(.5)[0]);
+        if (options.distributed) {
+            std::printf("localities=%zu halo_bytes=0 halo_buffers=0 transfer_bytes=%zu "
+                        "transfer_buffers=%zu remote_cells=%zu\n",
+                sites, bytes, 2 * (active - 1), cells - replies.front().cells);
+        }
+        std::printf("amr dimensions=1 layout=%s patches=%zu cells=%zu finest_level=%d "
+                    "layout_changes=0 stepping=synchronized fine_steps=%d cell_updates=%zu\n",
+            options.layout.c_str(), leaves.size(), cells, finest, steps, coupled ? steps * cells : 0);
+        if (coupled) {
+            std::printf("steps=%d radiation.clightRsla=%g energy=%.15g momentum=0\n",
+                steps, ratio, total.energy);
+        } else {
+            std::printf("steps=%d energy=%.15g flux=0 telegraph_l2_E=%.12g telegraph_l2_F=%.12g\n",
+                steps, total.energy, std::sqrt(total.e2), std::sqrt(total.f2));
+        }
     }
 
     void cube(Run const& run, int degree) {
@@ -290,6 +386,10 @@ void runPn(Run const& run) {
         } else {
             slab<1>(run, 0);
         }
+        return;
+    }
+    if (!degree && (getOptions().amr.levels || getOptions().amr.layout == "octree")) {
+        adaptiveMonopole(run);
         return;
     }
     if (run.order < 1 || run.order > 4) {
