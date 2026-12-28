@@ -369,6 +369,7 @@ void checkMarks(Checks &checks, Config const &c, Grid const &grid, PacketPatch c
 #include "check_mcfld_packet_owners_checkpoint.ipp"
 #include "check_mcfld_packet_owners_three.ipp"
 #include "check_mcfld_packet_owners_run.ipp"
+#include "check_mcfld_packet_owners_thermal.ipp"
 
 MigrationReport adaptive(Checks &checks, bool reverse, std::string_view checkpoint = {}) {
     Config c;
@@ -882,7 +883,9 @@ Report checkPacketOwners(std::string const &checkpoint) {
     Checks checks;
     Report report{};
     if (checkpoint.starts_with("run_")) {
-        if (checkpoint == "run_routes") {
+        if (checkpoint.starts_with("run_thermal_")) {
+            thermal::exercise(checks, checkpoint);
+        } else if (checkpoint == "run_routes") {
             if (d::sites() == 3) three::routes(checks);
             else checks.require(false, "expected three physical localities");
         } else {

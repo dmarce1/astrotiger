@@ -22,6 +22,7 @@
 
 #include "amr_collectives.hpp"
 #include "packet_owners_checkpoint.hpp"
+#include "packet_owners_thermal.hpp"
 #include "pending_output.hpp"
 
 namespace mcfld {
@@ -121,7 +122,8 @@ void checkClock(PacketClock const &c) {
 // the problem. Local storage limits are ceilings, not part of the physics.
 Buffer controls(Config const &c) {
     validateConfig(c);
-    require(c.amrLevels && c.mode == RadiationMode::imc && !usesMaterialOpacity(c) &&
+    require(c.amrLevels && c.mode == RadiationMode::imc &&
+        (!usesMaterialOpacity(c) || packet_thermal::supported(c)) &&
         !c.cuda && !c.distribution && !c.subcellInterface, "unsupported model");
     std::array<std::string_view, 6> const problems{
         "interface", "sphere", "equilibrium", "diffusion", "streaming", "sod"};
@@ -146,6 +148,7 @@ struct Header {
     std::size_t cells = 0, packets = 0;
     std::uint64_t crossings = 0;
     double escaped = 0.;
+    std::uint64_t nextID = 0;
 };
 
 Header totals(PacketClock clock, std::size_t cells, PacketPatch::Result const &state, Traffic &stats,
@@ -176,6 +179,7 @@ Header totals(PacketClock clock, std::size_t cells, PacketPatch::Result const &s
 template <bool saving>
 void header(Stream &file, Config const &config, Header &h, Traffic &stats) {
     Buffer settings, record;
+    bool const coupled = usesMaterialOpacity(config);
     together([&] { settings = controls(config); });
     console([&] {
         if constexpr (saving) {
@@ -183,19 +187,20 @@ void header(Stream &file, Config const &config, Header &h, Traffic &stats) {
             record.insert(record.end(), {hi(h.clock.steps), lo(h.clock.steps), h.clock.time.value(),
                 h.clock.last.value(), h.clock.next.value(), double(h.cells), double(h.packets),
                 hi(h.crossings), lo(h.crossings), h.escaped});
+            if (coupled) record.push_back(double(h.nextID));
             file.out.write(reinterpret_cast<char const *>(&magic), sizeof(magic));
             file.write(record);
         } else {
             std::uint64_t version{};
             file.in.read(reinterpret_cast<char *>(&version), sizeof(version));
             require(version == magic, "unknown format");
-            record.resize(settings.size() + 10);
+            record.resize(settings.size() + 10 + coupled);
             file.read(record);
         }
     });
     record = share(std::move(record), stats);
     together([&] {
-        require(record.size() == settings.size() + 10 &&
+        require(record.size() == settings.size() + 10 + coupled &&
             std::equal(settings.begin(), settings.end(), record.begin()), "incompatible controls");
         auto const *r = record.data() + settings.size();
         PacketClock const saved{wide(r[0], r[1]), make<Time>(r[2]), make<Time>(r[3]), make<Time>(r[4])};
@@ -206,7 +211,13 @@ void header(Stream &file, Config const &config, Header &h, Traffic &stats) {
         require(std::isfinite(r[9]) && r[9] >= 0., "invalid escape ledger");
         if constexpr (saving)
             require(saved == h.clock && cells == h.cells, "disagreeing epoch");
-        h = {saved, cells, packets, wide(r[7], r[8]), r[9]};
+        std::uint64_t const cursor = coupled ? integer(r[10], 1ULL << 32) : 0;
+        if (coupled) {
+            require(cursor >= packets && cursor % config.packetsPerCell == 0,
+                "invalid birth cursor");
+            if constexpr (saving) require(cursor == h.nextID, "inconsistent birth cursor");
+        }
+        h = {saved, cells, packets, wide(r[7], r[8]), r[9], cursor};
         if constexpr (!saving) {
             if (!d::rank()) {
                 auto const start = file.in.tellg();
@@ -278,22 +289,28 @@ std::shared_ptr<LeafMesh const> readMesh(Stream &file, Header const &h,
 void packCell(Buffer &out, Data const &data, std::size_t i) {
     auto const &m = data.material.at(i);
     auto const &t = data.state.tally;
-    out.insert(out.end(), {m.density.value(), m.absorption.value(), m.scattering.value(), m.fleck,
-        m.frame[0].value(), m.frame[1].value(), m.frame[2].value(), t.materialEnergy[i].value(),
+    auto const row = data.patch->coupled() ? packet_thermal::pack(data.patch->gas()[i]) :
+        packet_thermal::pack(m);
+    out.insert(out.end(), row.begin(), row.end());
+    out.insert(out.end(), {t.materialEnergy[i].value(),
         t.materialMomentum[i][0].value(), t.materialMomentum[i][1].value(),
         t.materialMomentum[i][2].value()});
 }
 
-void unpackCell(double const *row, Data &data, std::size_t i) {
+void unpackCell(double const *row, Data &data, std::size_t i, Config const &c,
+    std::span<Conserved> gas) {
     auto &m = data.material.at(i);
     auto &t = data.state.tally;
-    m.density = make<Density>(row[0]);
-    m.absorption = make<Extinction>(row[1]);
-    m.scattering = make<Extinction>(row[2]);
-    m.fleck = row[3];
+    packet_thermal::Row saved;
+    std::copy_n(row, saved.size(), saved.begin());
+    if (data.patch->coupled()) {
+        gas[i] = packet_thermal::unpack(saved);
+        m = packet_thermal::medium(gas[i], c);
+    } else {
+        m = packet_thermal::prescribed(saved);
+    }
     t.materialEnergy[i] = make<Energy>(row[7]);
     for (int a = 0; a < 3; ++a) {
-        m.frame[a] = make<Velocity>(row[4 + a]);
         t.materialMomentum[i][a] = make<Momentum>(row[8 + a]);
     }
 }
@@ -306,7 +323,8 @@ void note(Traffic &stats, std::size_t count) {
 // On disk the records are in global leaf order. The subsequence for each
 // owner is contiguous in its patch, even if it owns disconnected leaves.
 template <bool saving>
-void cells(Stream &file, std::span<unsigned const> owners, auto &data, Traffic &stats) {
+void cells(Stream &file, std::span<unsigned const> owners, auto &data, Traffic &stats,
+    Config const &config, std::span<Conserved> gas = {}) {
     std::size_t local = 0;
     for (std::size_t start = 0; start < owners.size(); start += block) {
         auto const range = owners.subspan(start, std::min(block, owners.size() - start));
@@ -344,7 +362,7 @@ void cells(Stream &file, std::span<unsigned const> owners, auto &data, Traffic &
                 require(part.size() == std::size_t(std::ranges::count(range, d::rank())) * fields,
                     "incomplete owner block");
                 for (std::size_t i = 0; i < part.size(); i += fields)
-                    unpackCell(part.data() + i, data, local++);
+                    unpackCell(part.data() + i, data, local++, config, gas);
             });
         }
     }
@@ -480,6 +498,8 @@ CheckpointTraffic PacketCheckpoint::save(std::string const &path, PacketClock co
         require(bool(accepted.patch), "missing patch");
         accepted.patch->checkAccepted(mesh, owners, accepted.material, accepted.state);
         require(accepted.state.census.size() <= UINT32_MAX, "census count");
+        if (accepted.patch->coupled() && !accepted.state.census.empty())
+            require(accepted.state.census.back().index < accepted.nextID, "unissued packet ID");
     });
     checkMap(accepted.patch->signature_);
     Traffic stats;
@@ -491,6 +511,7 @@ CheckpointTraffic PacketCheckpoint::save(std::string const &path, PacketClock co
         file.out.open(pending.path, std::ios::binary | std::ios::noreplace);
         pending.owned = true;
     });
+    h.nextID = accepted.nextID;
     header<true>(file, accepted.patch->config_, h, stats);
     console([&] {
         for (auto const &l : mesh.leaves) {
@@ -498,7 +519,7 @@ CheckpointTraffic PacketCheckpoint::save(std::string const &path, PacketClock co
             file.write({&v, 1});
         }
     });
-    cells<true>(file, owners, accepted, stats);
+    cells<true>(file, owners, accepted, stats, accepted.patch->config_);
     streamCensus(&file, accepted, h.packets, stats);
     console([&] {
         auto const crc = file.crc.checksum();
@@ -533,9 +554,13 @@ PacketRestart PacketCheckpoint::load(std::string const &path, Config const &expe
         next.emplace(PacketRestart{h.clock, mesh, std::move(owners), std::move(data), stats});
     });
     checkMap(next->data.patch->signature_);
-    cells<false>(file, next->owners, next->data, next->traffic);
+    next->data.nextID = h.nextID;
+    cells<false>(file, next->owners, next->data, next->traffic, expected,
+        next->data.patch->grid_.gas);
     readRays(file, *next, h);
     together([&] {
+        if (next->data.patch->coupled() && !next->data.state.census.empty())
+            require(next->data.state.census.back().index < h.nextID, "unissued packet ID");
         next->data.patch->checkAccepted(*mesh, next->owners, next->data.material, next->data.state);
         if (!d::rank()) {
             std::uint32_t crc{};
@@ -575,25 +600,44 @@ PacketClock proposal(PacketClock const &clock) {
     return next;
 }
 
-void prescribed(Config const &config) {
-    require(!config.hydro && !config.subcycle, "expected unsplit prescribed material");
+void driver(Config const &config) {
+    require(packet_thermal::supported(config) ||
+        (!config.hydro && !config.subcycle && !usesMaterialOpacity(config)), "unsupported driver");
 }
 
 } // namespace
 
 PacketRestart PacketRestart::start(Config const &config, std::shared_ptr<LeafMesh const> mesh,
     Time dt, PacketPlacement const &placement, PacketInitializer const &initialize) {
+    return begin(config, std::move(mesh), dt, placement, initialize, {});
+}
+
+PacketRestart PacketRestart::startThermal(Config const &config, std::shared_ptr<LeafMesh const> mesh,
+    Time dt, PacketPlacement const &placement, GasInitializer const &initialize) {
+    return begin(config, std::move(mesh), dt, placement, {}, initialize);
+}
+
+PacketRestart PacketRestart::begin(Config const &config, std::shared_ptr<LeafMesh const> mesh,
+    Time dt, PacketPlacement const &placement, PacketInitializer const &initialize,
+    GasInitializer const &gas) {
     Traffic ignored;
     std::optional<PacketRestart> initial;
     Buffer settings;
     together([&] {
         require(bool(mesh) && isfinite(dt) && dt > Time{}, "invalid initial mesh or timestep");
-        prescribed(config);
+        driver(config);
+        require(usesMaterialOpacity(config) ? bool(gas) : bool(initialize), "wrong initializer");
         settings = controls(config);
         settings.push_back(dt.value());
         auto owners = directory(*mesh, placement);
         Data data(std::make_unique<PacketPatch>(config, *mesh, owners));
-        initialize(data.patch->leaves(), data.material, data.state.census);
+        if (gas) {
+            for (std::size_t i = 0; i < data.material.size(); ++i) {
+                auto &g = data.patch->grid_.gas[i];
+                g = gas(data.patch->leaves()[i]);
+                data.material[i] = packet_thermal::medium(g, config);
+            }
+        } else initialize(data.patch->leaves(), data.material, data.state.census);
         require(data.state.census.size() <= config.maxPackets, "local initial census limit");
         data.patch->checkAccepted(*mesh, owners, data.material, data.state);
         initial.emplace(PacketRestart{{0, {}, {}, dt}, mesh, std::move(owners), std::move(data), {}});
@@ -620,27 +664,38 @@ CheckpointTraffic PacketRestart::save(std::string const &path) const {
     return PacketCheckpoint::save(path, clock, *mesh, owners, data);
 }
 
+void PacketWork::account(PacketPatch::Result const &flight) {
+    ++passes;
+    sent += flight.sent;
+    received += flight.received;
+    resumed += flight.resumed;
+    terminal += flight.terminal;
+    flightBuffers += flight.batches;
+    flightPeers = std::max(flightPeers, flight.peakPeers);
+    handoffRounds += flight.handoffRounds;
+    peakFlight = std::max(peakFlight, flight.largestBatch);
+}
+
 void PacketRestart::evolveTo(std::uint64_t target, PacketPlacement const &placement,
     PacketWork &work, std::size_t residentLimit) {
     agreeClock(clock, target, true);
     together([&] {
         require(mesh && data.patch && placement, "incomplete packet driver");
-        prescribed(data.patch->config_);
+        driver(data.patch->config_);
     });
     Traffic ignored;
     while (clock.steps < target) {
         auto const proposed = proposal(clock);
-        auto flight = data.patch->resume(data.material, data.state, clock.next);
-        work.sent += flight.sent;
-        work.received += flight.received;
-        work.resumed += flight.resumed;
-        work.terminal += flight.terminal;
-        work.flightBuffers += flight.batches;
-        work.flightPeers = std::max(work.flightPeers, flight.peakPeers);
-        work.handoffRounds += flight.handoffRounds;
-        work.peakFlight = std::max(work.peakFlight, flight.largestBatch);
-
-        auto plan = data.patch->adapt(mesh, owners, data.material, flight);
+        auto const coupled = data.patch->coupled();
+        std::vector<Conserved> trial;
+        std::vector<PacketPatch::Medium> updated;
+        auto flight = coupled ? thermalStep(trial, updated, work) :
+            data.patch->resume(data.material, data.state, clock.next);
+        if (!coupled) work.account(flight);
+        auto const nextID = coupled ? data.nextID +
+            mesh->leaves.size() * data.patch->config_.packetsPerCell : data.nextID;
+        auto const &material = coupled ? updated : data.material;
+        auto plan = data.patch->adapt(mesh, owners, material, flight);
         work.samples += plan.faceSamples;
         work.faceBytes += plan.faceBytes;
         work.faceBuffers += plan.faceBuffers;
@@ -652,7 +707,7 @@ void PacketRestart::evolveTo(std::uint64_t target, PacketPlacement const &placem
         std::vector<unsigned> placementMap;
         if (plan.mesh != mesh) {
             together([&] { placementMap = directory(*plan.mesh, placement); });
-            moved.emplace(data.patch->regrid(*plan.mesh, placementMap, data.material, flight));
+            moved.emplace(data.patch->regrid(*plan.mesh, placementMap, material, flight, trial));
             ++work.regrids;
             work.fields += moved->fieldsSent;
             work.fieldsReceived += moved->fieldsReceived;
@@ -674,8 +729,13 @@ void PacketRestart::evolveTo(std::uint64_t target, PacketPlacement const &placem
             mesh = std::move(plan.mesh);
             owners = std::move(placementMap);
         } else {
+            if (coupled) {
+                std::copy(trial.begin(), trial.end(), data.patch->grid_.gas.begin());
+                data.material = std::move(updated);
+            }
             data.state = std::move(flight);
         }
+        data.nextID = nextID;
         clock = proposed;
         ++work.accepted;
     }
@@ -683,6 +743,7 @@ void PacketRestart::evolveTo(std::uint64_t target, PacketPlacement const &placem
 
 void PacketRestart::advance() {
     agreeClock(clock, clock.steps + 1, false);
+    if (data.patch->coupled()) throw std::invalid_argument("Use evolveTo for thermal IMC");
     auto const proposed = proposal(clock);
     Traffic ignored;
     auto candidate = data.patch->resume(data.material, data.state, clock.next);

@@ -59,6 +59,9 @@ struct PacketPatch {
         std::unique_ptr<PacketPatch> patch;
         std::vector<Medium> material;
         Result state;
+        // Coupled births occupy monotonically increasing global leaf/ordinal
+        // ranges. This cursor survives escapes, changes of mesh and restart.
+        std::uint64_t nextID = 0;
         std::size_t fieldsSent = 0, raysSent = 0, batches = 0;
         std::size_t fieldsReceived = 0, raysReceived = 0;
         std::size_t bytes = 0, largestBatch = 0; // Logical payload, excluding HPX framing.
@@ -71,6 +74,11 @@ struct PacketPatch {
     PacketPatch(Config const &config, LeafMesh const &mesh, std::span<unsigned const> owners);
     std::span<std::uint32_t const> leaves() const { return global_; }
     std::size_t ghosts() const { return remote_.size(); }
+
+    // Only the coupled driver populates the conserved gas. Ghosts carry
+    // topology alone and are never part of this view.
+    std::span<Conserved const> gas() const { return {grid_.gas.data(), global_.size()}; }
+    bool coupled() const { return usesMaterialOpacity(config_); }
 
     // Frozen, prescribed material in leaves() order. IDs are unique across
     // the input census. Cell indices on input and output are global. The
@@ -87,7 +95,8 @@ struct PacketPatch {
     // directory (one native adaptation pass). No input is consumed on veto.
     // Escapes and crossing counts remain site totals, deposits follow leaves.
     Transfer regrid(LeafMesh const &mesh, std::span<unsigned const> owners,
-        std::span<Medium const> material, Result const &current) const;
+        std::span<Medium const> material, Result const &current,
+        std::span<Conserved const> evolved = {}) const;
 
     // Reset the per-interval event budget, never the packet's random stream.
     // Return cumulative tallies and this interval's traffic counters.
@@ -100,7 +109,7 @@ private:
         std::span<Medium const> material, Result const &current) const;
 
     Result trace(std::span<Medium const> material, std::span<flight::Ray const> input,
-        Time dt, PacketTally const *carry);
+        Time dt, PacketTally const *carry, std::vector<flight::Ray> work = {});
 
     struct Route {
         std::uint32_t cell;
