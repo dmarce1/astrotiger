@@ -1,0 +1,62 @@
+#pragma once
+
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+#include "amr_ratio.hpp"
+#include "options.hpp"
+#include "problems.hpp"
+
+namespace problems::catalog_detail {
+
+inline bool airTube(std::string_view name) {
+    return name == "double_rarefaction" || name == "interacting_blasts" || name == "shu_osher";
+}
+
+inline bool volumeEuler(std::string_view name) {
+    return name == "kelvin_helmholtz_3d" || name == "gresho_3d";
+}
+
+inline void checkBoundaryFV(std::string const &name, Options const &options, bool air) {
+    auto const &a = options.amr;
+    if (a.subcycle || a.regridByFineStep) {
+        throw std::invalid_argument(name + " AMR requires --amr.subcycle=false");
+    }
+    auto const &h = options.hydro;
+    if (h.integrator != "rk" || h.eos != "ideal" || h.gamma != (air ? 1.4 : 5.0 / 3.0)) {
+        throw std::invalid_argument(name + " AMR requires RK and an ideal gas with gamma=" +
+            (air ? "1.4" : "5/3"));
+    }
+    if (options.grid.boxLength != 1) {
+        if (name == "leblanc" || name == "shu_osher") {
+            throw std::invalid_argument(name + " AMR has fixed length " + (name == "leblanc" ? "9" : "10") +
+                ". Leave --grid.boxLength at its default");
+        }
+        throw std::invalid_argument(name + " requires --grid.boxLength=1");
+    }
+    if (a.batchCycles || a.partition != AmrPartition::level) {
+        throw std::invalid_argument(name + " AMR does not support batching or 3D partitioning");
+    }
+}
+
+inline void checkVolumeDG(std::string const &name, Options const &options, Run const &run) {
+    if (run.order != 3) {
+        throw std::invalid_argument(name + " AMR requires grid.order=3");
+    }
+    auto const &h = options.hydro;
+    if (h.integrator != "rk" || h.eos != "ideal" || h.weno()) {
+        throw std::invalid_argument(name + " AMR requires RK and modal DG with an ideal gas");
+    }
+    if (h.gamma != 5.0 / 3.0) {
+        throw std::invalid_argument(name + " AMR requires its published hydro.gamma");
+    }
+    auto const &a = options.amr;
+    int const block = a.blockSize;
+    if (run.width < 4 || !amr::fitsHierarchy<3>(run.width, a.levels) ||
+        block < 2 || block % 2 || run.width % block) {
+        throw std::invalid_argument(name + " AMR requires a valid hierarchy and an even block size dividing the width");
+    }
+}
+
+}    // namespace problems::catalog_detail
