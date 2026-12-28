@@ -4,11 +4,15 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -16,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include <H5Cpp.h>
 #include <hpx/hpx.hpp>
 #include <hpx/hpx_init.hpp>
 #include <hpx/serialization/array.hpp>
@@ -28,6 +33,7 @@
 #include "amr_workers.hpp"
 #include "constants.hpp"
 #include "fld_group_owner.hpp"
+#include "fld_group_owner_checkpoint.hpp"
 #include "options.hpp"
 #include "../src/radiation_spectrum.hpp"
 
@@ -384,6 +390,7 @@ void check(int scenario) {
 }    // namespace fixture
 
 #include "test_fld_group_owner_adapt.ipp"
+#include "test_fld_group_owner_checkpoint.ipp"
 
 int main(int argc, char **argv) {
     hpx::init_params params;
@@ -393,8 +400,15 @@ int main(int argc, char **argv) {
         try {
             if (auto const *count = std::getenv("OCTOII_TEST_SITES"))
                 fixture::require(fixture::d::sites() == std::stoul(count), "wrong HPX locality count");
+            if (auto const *mode = std::getenv("OCTOII_GROUP_RESTART")) {
+                fixture::restartTests(mode);
+                return hpx::finalize();
+            }
             for (int scenario = 0; scenario < 4; ++scenario) fixture::check(scenario);
             fixture::adaptiveTests();
+        } catch (H5::Exception const &e) {
+            std::fprintf(stderr, "Multigroup FLD fixture HDF5 failed: %s\n", e.getDetailMsg().c_str());
+            status = 1;
         } catch (std::exception const &e) {
             std::fprintf(stderr, "Multigroup FLD fixture failed: %s\n", e.what());
             status = 1;

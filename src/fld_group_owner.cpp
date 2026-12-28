@@ -82,7 +82,7 @@ bool energy(double x) { return x >= 0 && std::isfinite(x); }
 // These controls are invariant across all layouts of the same run.
 struct Grid {
     int levels, ratio, block, interval;
-    bool octree, distributed;
+    bool octree, distributed, fineStep;
     double threshold;
     bool operator==(Grid const &) const = default;
 };
@@ -90,7 +90,7 @@ struct Grid {
 Grid grid() {
     auto const &a = getOptions().amr;
     return {a.levels, a.ratio, a.blockSize, a.regridInterval, a.layout == "octree",
-        a.distributed, a.threshold};
+        a.distributed, a.regridByFineStep, a.threshold};
 }
 
 // Compare the exact mesh and physics once, before any halo requests. Use
@@ -124,7 +124,7 @@ Description describe(Layout const &layout, int width, double length, GroupMedium
             throw std::invalid_argument("Invalid multigroup FLD adaptation settings");
         put(a.threshold);
         put(a.blockSize);
-        data.push_back((a.layout == "octree") + 2 * a.distributed);
+        data.push_back((a.layout == "octree") + 2 * a.distributed + 4 * a.regridByFineStep);
     }
     put(opts.maxCycles);
     put(m.bands.size());
@@ -264,12 +264,13 @@ Layout const &GroupOwner::layout() const { return state_->layout; }
 int GroupOwner::width() const { return state_->width; }
 std::size_t GroupOwner::fields() const { return state_->stride; }
 
-bool GroupOwner::due() const {
-    auto const &s = *state_;
+bool GroupOwner::currentGrid() const {
     auto const &a = getOptions().amr;
-    return s.pending && s.config == grid() && !a.subcycle &&
+    return state_->config == grid() && !a.subcycle &&
         (a.layout == "patch" || a.layout == "octree");
 }
+
+bool GroupOwner::due() const { return state_->pending && currentGrid(); }
 
 int GroupOwner::untilRegrid() const {
     if (!state_->config.levels) return std::numeric_limits<int>::max();
@@ -278,20 +279,31 @@ int GroupOwner::untilRegrid() const {
 
 void GroupOwner::finishRegrid() { state_->pending = false; }
 
-// Construction is local. The candidate can fail on just one participant,
-// so only the enclosing owner transaction issues the final collective.
-std::unique_ptr<GroupOwner> GroupOwner::remap(Layout layout, std::vector<double> data) const {
+GroupSetup GroupOwner::setup() const {
     auto const &s = *state_;
     GroupMedium const medium{s.exchange ? s.exchange->groups() :
         std::span<radiation::FrequencyGroup const>(s.scattering), s.density, s.mu, s.gamma, s.ratio};
-    auto candidate = std::make_unique<Impl>(std::move(layout), s.width, s.length, medium,
+    return {s.width, s.length, medium, s.options};
+}
+
+// Local construction only. Both loading and regridding retain a fully
+// operational old mesh until all owners vote to publish the new one.
+std::unique_ptr<GroupOwner> GroupOwner::restored(GroupSetup const &s, Layout layout,
+    std::vector<double> data, double time, std::size_t steps, bool pending) {
+    auto candidate = std::make_unique<Impl>(std::move(layout), s.width, s.length, s.medium,
         nullptr, s.options, std::move(data));
-    candidate->steps = steps();
-    candidate->time = time();
-    candidate->setupBytes = setupBytes();
-    candidate->oldBytes = haloBytes();
-    candidate->oldPackets = haloPackets();
+    candidate->steps = steps;
+    candidate->time = time;
+    candidate->pending = pending;
     return std::unique_ptr<GroupOwner>(new GroupOwner(std::move(candidate)));
+}
+
+std::unique_ptr<GroupOwner> GroupOwner::remap(Layout layout, std::vector<double> data) const {
+    auto candidate = restored(setup(), std::move(layout), std::move(data), time(), steps(), false);
+    candidate->state_->setupBytes = setupBytes();
+    candidate->state_->oldBytes = haloBytes();
+    candidate->state_->oldPackets = haloPackets();
+    return candidate;
 }
 
 std::size_t GroupOwner::steps() const { return state_->steps; }
