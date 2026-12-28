@@ -45,6 +45,8 @@ struct Inbox {
 static std::array<Inbox, 2> slots;
 
 void deliver(bool parity, Rays rays) {
+    if (rays.empty() || rays.size() > PacketPatch::batchLimit)
+        throw std::logic_error("Invalid MCFLD flight batch");
     auto &box = slots[parity];
     std::lock_guard guard(box.lock);
     if (box.data.empty()) {
@@ -69,17 +71,13 @@ struct Field {
     Leaf source() const { return {{key[0], key[1], key[2]}, key[3]}; }
 };
 
-constexpr std::size_t migrationLimit = 1024;
-
 struct Migration {
     std::vector<Field> fields;
     Rays rays;
 
     std::size_t size() const { return fields.size() + rays.size(); }
     std::size_t bytes() const {
-        constexpr auto field = 4 * sizeof(std::uint16_t) + 11 * sizeof(double);
-        constexpr auto ray = 8 * sizeof(double) + sizeof(std::uint64_t) + 3 * sizeof(std::uint32_t);
-        return fields.size() * field + rays.size() * ray;
+        return fields.size() * PacketPatch::fieldBytes + rays.size() * PacketPatch::rayBytes;
     }
     void serialize(auto &ar, unsigned) { ar & fields & rays; }
 };
@@ -90,7 +88,7 @@ static std::mutex migrationLock;
 static std::vector<Migration> pending;
 
 void receive(Migration batch) {
-    if (!batch.size() || batch.size() > migrationLimit)
+    if (!batch.size() || batch.size() > PacketPatch::batchLimit)
         throw std::logic_error("Invalid MCFLD migration batch");
     std::lock_guard guard(migrationLock);
     pending.push_back(std::move(batch));
@@ -103,7 +101,6 @@ static std::vector<Migration> take() {
 
 // Read-only between the peak and completion votes. Each requester has a
 // deduplicated face stencil, including all four members of a split face.
-constexpr std::size_t faceLimit = 1024;
 struct Sample {
     double density = 0., radiation = 0.;
 };
@@ -117,7 +114,7 @@ static std::atomic<Source const *> active{nullptr};
 
 std::vector<double> faceValues(std::vector<std::uint32_t> const &ids, bool density, bool radiation) {
     auto const *source = active.load(std::memory_order_acquire);
-    if (!source || ids.empty() || ids.size() > faceLimit || !(density || radiation))
+    if (!source || ids.empty() || ids.size() > PacketPatch::batchLimit || !(density || radiation))
         throw std::invalid_argument("Invalid MCFLD face request");
     std::vector<double> result;
     result.reserve(ids.size() * (density + radiation));
@@ -356,6 +353,7 @@ PacketPatch::Result PacketPatch::trace(std::span<Medium const> material,
 
     bool parity = false, initial = true;
     for (;;) {
+        auto const previous = result->sent;
         std::vector<hpx::future<void>> sends;
         try {
             if (!initial) {
@@ -388,6 +386,18 @@ PacketPatch::Result PacketPatch::trace(std::span<Medium const> material,
             }
 
             std::map<unsigned, mail::Rays> outgoing;
+            // Full parcels apply back pressure. Each peer can have at most
+            // one final partial send outstanding at the completion fence.
+            auto send = [&](unsigned peer, mail::Rays &batch) {
+                auto const count = batch.size();
+                if (!count) return;
+                result->largestBatch = std::max(result->largestBatch, count);
+                auto sent = hpx::async<mcfldDeliverPacketsAction>(
+                    nodes.at(peer), parity, std::exchange(batch, {}));
+                ++result->batches;
+                if (count == batchLimit) sent.get();
+                else sends.push_back(std::move(sent));
+            };
             for (std::size_t i = 0; i < packets.size(); ++i) {
                 auto const &p = packets[i];
                 if (p.cell < global_.size()) {
@@ -398,17 +408,15 @@ PacketPatch::Result PacketPatch::trace(std::span<Medium const> material,
                     // A face wins a tie with the census time. Such a packet
                     // belongs to the new owner even though it needs no work.
                     auto const route = remote_.at(p.cell - global_.size());
-                    outgoing[route.owner].push_back(flight::pack(p, tickets[i], route.cell));
+                    auto &batch = outgoing[route.owner];
+                    batch.push_back(flight::pack(p, tickets[i], route.cell));
+                    if (batch.size() == batchLimit) send(route.owner, batch);
                     ++result->sent;
                     if (p.remaining == Time{}) ++result->terminal;
                 }
             }
             sends.reserve(outgoing.size());
-            for (auto &[peer, batch] : outgoing) {
-                sends.push_back(hpx::async<mcfldDeliverPacketsAction>(
-                    nodes.at(peer), parity, std::move(batch)));
-                ++result->batches;
-            }
+            for (auto &[peer, batch] : outgoing) send(peer, batch);
         } catch (...) {
             failure = std::current_exception();
         }
@@ -421,7 +429,9 @@ PacketPatch::Result PacketPatch::trace(std::span<Medium const> material,
                 if (!failure) failure = std::current_exception();
             }
         }
-        auto const vote = d::maximum({double(bool(failure)), double(!sends.empty()), 0, 0});
+        // A round of exactly full batches has no pending futures, but
+        // the receivers must still drain their newly filled inboxes.
+        auto const vote = d::maximum({double(bool(failure)), double(result->sent != previous), 0, 0});
         if (vote[0]) {
             mail::slots[parity].take();
             if (failure) std::rethrow_exception(failure);
@@ -614,7 +624,7 @@ PacketPatch::Transfer PacketPatch::regrid(LeafMesh const &mesh, std::span<unsign
                     *end++ = peer;
                     auto &batch = outgoing[peer];
                     batch.fields.push_back(f);
-                    if (batch.size() == mail::migrationLimit) send(peer, batch, true);
+                    if (batch.size() == batchLimit) send(peer, batch, true);
                     ++next->fieldsSent;
                 }
             });
@@ -638,7 +648,7 @@ PacketPatch::Transfer PacketPatch::regrid(LeafMesh const &mesh, std::span<unsign
             } else {
                 auto &batch = outgoing[peer];
                 batch.rays.push_back(ray);
-                if (batch.size() == mail::migrationLimit) send(peer, batch, true);
+                if (batch.size() == batchLimit) send(peer, batch, true);
                 ++next->raysSent;
             }
         }
@@ -859,8 +869,8 @@ PacketPatch::Adaptation PacketPatch::adapt(std::shared_ptr<LeafMesh const> const
             for (std::uint32_t g = 0; g < remote_.size(); ++g)
                 ghosts[remote_[g].owner].push_back(g);
             for (auto const &[peer, indices] : ghosts) {
-                for (std::size_t start = 0; start < indices.size(); start += mail::faceLimit) {
-                    auto const n = std::min(mail::faceLimit, indices.size() - start);
+                for (std::size_t start = 0; start < indices.size(); start += batchLimit) {
+                    auto const n = std::min(batchLimit, indices.size() - start);
                     std::vector<std::uint32_t> ids;
                     ids.reserve(n);
                     for (std::size_t j = start; j < start + n; ++j)

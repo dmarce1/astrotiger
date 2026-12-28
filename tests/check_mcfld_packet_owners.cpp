@@ -139,7 +139,7 @@ bool sameState(State const &a, State const &b) {
         a.tally.materialMomentum == b.tally.materialMomentum &&
         a.tally.escaped == b.tally.escaped && a.tally.crossings == b.tally.crossings &&
         a.sent == b.sent && a.received == b.received && a.batches == b.batches &&
-        a.terminal == b.terminal && a.resumed == b.resumed;
+        a.terminal == b.terminal && a.resumed == b.resumed && a.largestBatch == b.largestBatch;
 }
 
 // Generate the complete reference locally for this small fixture only. Use
@@ -366,6 +366,7 @@ void checkMarks(Checks &checks, Config const &c, Grid const &grid, PacketPatch c
 }
 
 #include "check_mcfld_packet_owners_checkpoint.ipp"
+#include "check_mcfld_packet_owners_run.ipp"
 
 MigrationReport adaptive(Checks &checks, bool reverse, std::string_view checkpoint = {}) {
     Config c;
@@ -877,7 +878,12 @@ Totals exercise(Checks &checks, bool collisions, bool emptyPeer) {
 
 Report checkPacketOwners(std::string const &checkpoint) {
     Checks checks;
-    Report report;
+    Report report{};
+    if (checkpoint.starts_with("run_")) {
+        sustained::exercise(checks, checkpoint);
+        report.errors = checks.errors;
+        return report;
+    }
     report.cases[0] = exercise(checks, false, false);
     report.cases[1] = exercise(checks, true, false);
     report.cases[2] = exercise(checks, false, true);
@@ -908,6 +914,10 @@ int main(int argc, char **argv) {
             report.reversed.add(peer.reversed);
             for (std::size_t i = 0; i < report.cases.size(); ++i)
                 report.cases[i].add(peer.cases[i]);
+        }
+        if (checkpoint.starts_with("run_")) {
+            hpx::finalize();
+            return int(report.errors != 0);
         }
         Checks checks{report.errors};
         report.migration.verify(checks);
