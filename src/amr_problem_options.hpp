@@ -65,7 +65,8 @@ inline bool axialGaussian(std::string_view name) {
 
 inline bool volumeMomentFV(std::string_view name) {
     return name == "radiation_front_3d_m1" || name == "gaussian_pulse_3d_m1" ||
-        name == "gaussian_pulse_3d_m2";
+        name == "radiation_front_3d_m2" || name == "gaussian_pulse_3d_m2" ||
+        name == "radiation_front_3d_m3" || name == "gaussian_pulse_3d_m3";
 }
 
 inline void checkFVMesh(std::string const &name, Options const &options, int width, bool corner) {
