@@ -17,9 +17,11 @@ void checkpointConsole(auto const &operation) {
     }
 }
 
-void traffic(Checks &checks, char const *mode, CheckpointTraffic const &s) {
+void traffic(Checks &checks, char const *mode, CheckpointTraffic const &s,
+    std::size_t expectedBlocks = 7) {
     if (d::rank()) return;
-    checks.require(s.peak <= PacketCheckpoint::rows && s.blocks >= 7, "bounded checkpoint staging");
+    checks.require(s.peak == PacketCheckpoint::rows && s.blocks == expectedBlocks,
+        "bounded checkpoint staging");
     if (d::sites() > 1)
         checks.require(s.fieldBytes && s.fieldBuffers > 1 && s.packetBytes && s.packetBuffers > 1,
             "nonempty remote checkpoint blocks");

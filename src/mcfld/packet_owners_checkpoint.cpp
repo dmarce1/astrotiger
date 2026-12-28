@@ -234,6 +234,13 @@ Leaf leaf(double raw) {
     return result;
 }
 
+std::vector<unsigned> directory(LeafMesh const &mesh, PacketPlacement const &placement) {
+    std::vector<unsigned> owners;
+    owners.reserve(mesh.leaves.size());
+    for (auto const &leaf : mesh.leaves) owners.push_back(placement(leaf));
+    return owners;
+}
+
 void checkMap(std::uint64_t signature) {
     auto const a = hi(signature), b = lo(signature);
     auto const limits = d::maximum({a, -a, b, -b});
@@ -372,18 +379,18 @@ struct Merge {
     void serialize(auto &, unsigned) {}
 };
 
-void writeRays(Stream &file, Data const &data, Header const &h, Traffic &stats) {
+void streamCensus(Stream *file, Data const &data, std::size_t count, Traffic &stats) {
     auto const &local = data.state.census;
     namespace c = hpx::collectives;
     static std::size_t epoch = 0;
     std::optional<c::communicator> comm;
-    if (d::sites() > 1 && h.packets) {
+    if (d::sites() > 1 && count) {
         auto const name = "/octoII/mcfld/checkpoint/" + std::to_string(++epoch) + "/";
         comm.emplace(c::create_communicator(name.c_str(),
             c::num_sites_arg{d::sites()}, c::this_site_arg{d::rank()}));
     }
     std::size_t at = 0;
-    for (std::size_t start = 0; start < h.packets; start += block) {
+    for (std::size_t start = 0; start < count; start += block) {
         Window prefix{};
         prefix.back() = std::min(block + 1, local.size() - at);
         for (std::size_t i = 0; i < prefix.back(); ++i) prefix[i] = local[at + i].index;
@@ -396,10 +403,14 @@ void writeRays(Stream &file, Data const &data, Header const &h, Traffic &stats) 
                 stats.metadataBytes += 2 * (d::sites() - 1) * sizeof(Window);
             }
         }
-        auto const n = std::min(block, h.packets - start);
-        require(prefix.back() == std::min(block + 1, h.packets - start), "incomplete prefix");
+        auto const n = std::min(block, count - start);
+        require(prefix.back() == std::min(block + 1, count - start), "incomplete prefix");
         for (std::size_t i = 1; i < prefix.back(); ++i)
             require(prefix[i - 1] < prefix[i], "duplicate packet ID");
+        if (!file) {
+            while (at < local.size() && local[at].index <= prefix[n - 1]) ++at;
+            continue;
+        }
         Buffers outgoing(d::sites());
         while (at < local.size() && local[at].index <= prefix[n - 1]) {
             auto const row = pack(local[at++]);
@@ -421,7 +432,7 @@ void writeRays(Stream &file, Data const &data, Header const &h, Traffic &stats) 
             }
             for (std::size_t i = 0; i < n; ++i) {
                 require(rows[i], "missing history");
-                file.write({rows[i], words});
+                file->write({rows[i], words});
             }
             note(stats, n);
         });
@@ -484,7 +495,7 @@ CheckpointTraffic PacketCheckpoint::save(std::string const &path, PacketClock co
         }
     });
     cells<true>(file, owners, accepted, stats);
-    writeRays(file, accepted, h, stats);
+    streamCensus(&file, accepted, h.packets, stats);
     console([&] {
         auto const crc = file.crc.checksum();
         file.out.write(reinterpret_cast<char const *>(&crc), sizeof(crc));
@@ -495,7 +506,7 @@ CheckpointTraffic PacketCheckpoint::save(std::string const &path, PacketClock co
 }
 
 PacketRestart PacketCheckpoint::load(std::string const &path, Config const &expected,
-    std::function<unsigned(Leaf const &)> const &placement) {
+    PacketPlacement const &placement) {
     Traffic stats;
     Stream file;
     console([&] {
@@ -507,9 +518,7 @@ PacketRestart PacketCheckpoint::load(std::string const &path, Config const &expe
     auto mesh = readMesh(file, h, expected, stats);
     std::optional<PacketRestart> next;
     together([&] {
-        std::vector<unsigned> owners;
-        owners.reserve(h.cells);
-        for (auto const &l : mesh->leaves) owners.push_back(placement(l));
+        auto owners = directory(*mesh, placement);
         Data data(std::make_unique<PacketPatch>(expected, *mesh, owners));
         // Escaped energy and crossings are global historical counters.
         // Carry them exactly once even if the console now owns no cells.
@@ -534,22 +543,144 @@ PacketRestart PacketCheckpoint::load(std::string const &path, Config const &expe
     return std::move(*next);
 }
 
-void PacketRestart::advance() {
+namespace {
+
+// Compare the loop bounds and accepted epoch before any owner can exit
+// early. Repeating the same fixed time increment then keeps every proposal
+// identical, including after a rejected interval.
+void agreeClock(PacketClock const &clock, std::uint64_t target, bool adaptive) {
     Traffic ignored;
-    auto const saved = share({hi(clock.steps), lo(clock.steps), clock.time.value(),
-        clock.last.value(), clock.next.value()}, ignored);
-    auto proposed = clock;
+    auto const shared = share({hi(clock.steps), lo(clock.steps), clock.time.value(),
+        clock.last.value(), clock.next.value(), hi(target), lo(target), double(adaptive)}, ignored);
     together([&] {
-        checkClock(clock);
-        require(clock == PacketClock{wide(saved[0], saved[1]), make<Time>(saved[2]),
-            make<Time>(saved[3]), make<Time>(saved[4])}, "inconsistent accepted clock");
-        proposed.time += clock.next;
-        proposed.last = clock.next;
-        ++proposed.steps;
-        checkClock(proposed);
+        if (!clock.steps)
+            require(clock.time == Time{} && clock.last == Time{} &&
+                isfinite(clock.next) && clock.next > Time{}, "invalid initial clock");
+        else
+            checkClock(clock);
+        require(clock == PacketClock{wide(shared[0], shared[1]), make<Time>(shared[2]),
+            make<Time>(shared[3]), make<Time>(shared[4])}, "inconsistent accepted clock");
+        require(target == wide(shared[5], shared[6]) && shared[7] == double(adaptive) &&
+            target >= clock.steps && target != UINT64_MAX, "invalid or inconsistent target");
     });
-    // Identical accepted clocks and the fixed next interval specify the
-    // same proposal everywhere. Vote on global ledgers before committing.
+}
+
+PacketClock proposal(PacketClock const &clock) {
+    PacketClock next{clock.steps + 1, clock.time + clock.next, clock.next, clock.next};
+    checkClock(next);
+    return next;
+}
+
+void prescribed(Config const &config) {
+    require(!config.hydro && !config.subcycle, "expected unsplit prescribed material");
+}
+
+} // namespace
+
+PacketRestart PacketRestart::start(Config const &config, std::shared_ptr<LeafMesh const> mesh,
+    Time dt, PacketPlacement const &placement, PacketInitializer const &initialize) {
+    Traffic ignored;
+    std::optional<PacketRestart> initial;
+    Buffer settings;
+    together([&] {
+        require(bool(mesh) && isfinite(dt) && dt > Time{}, "invalid initial mesh or timestep");
+        prescribed(config);
+        settings = controls(config);
+        settings.push_back(dt.value());
+        auto owners = directory(*mesh, placement);
+        Data data(std::make_unique<PacketPatch>(config, *mesh, owners));
+        initialize(data.patch->leaves(), data.material, data.state.census);
+        require(data.state.census.size() <= config.maxPackets, "local initial census limit");
+        data.patch->checkAccepted(*mesh, owners, data.material, data.state);
+        initial.emplace(PacketRestart{{0, {}, {}, dt}, mesh, std::move(owners), std::move(data), {}});
+    });
+    checkMap(initial->data.patch->signature_);
+    auto &data = initial->data;
+    auto const h = totals(initial->clock, mesh->leaves.size(), data.state, ignored);
+    if (!d::rank()) settings.push_back(double(h.packets));
+    auto const canonical = share(d::rank() ? Buffer{} : settings, ignored);
+    std::size_t count = 0;
+    together([&] {
+        if (d::rank()) settings.push_back(canonical.back());
+        require(settings == canonical, "inconsistent initialization");
+        count = integer(canonical.back());
+        require(count <= config.maxPackets, "global initial census limit");
+    });
+    // Prove uniqueness once at ingress. Later transport and migration
+    // only move histories. No global census or ID table is needed.
+    if (d::sites() > 1) streamCensus(nullptr, data, count, ignored);
+    return std::move(*initial);
+}
+
+CheckpointTraffic PacketRestart::save(std::string const &path) const {
+    return PacketCheckpoint::save(path, clock, *mesh, owners, data);
+}
+
+void PacketRestart::evolveTo(std::uint64_t target, PacketPlacement const &placement,
+    PacketWork &work, std::size_t residentLimit) {
+    agreeClock(clock, target, true);
+    together([&] {
+        require(mesh && data.patch && placement, "incomplete packet driver");
+        prescribed(data.patch->config_);
+    });
+    Traffic ignored;
+    while (clock.steps < target) {
+        auto const proposed = proposal(clock);
+        auto flight = data.patch->resume(data.material, data.state, clock.next);
+        work.sent += flight.sent;
+        work.received += flight.received;
+        work.resumed += flight.resumed;
+        work.terminal += flight.terminal;
+        work.flightBuffers += flight.batches;
+        work.peakFlight = std::max(work.peakFlight, flight.largestBatch);
+
+        auto plan = data.patch->adapt(mesh, owners, data.material, flight);
+        work.samples += plan.faceSamples;
+        work.faceBytes += plan.faceBytes;
+        work.faceBuffers += plan.faceBuffers;
+        work.tagBytes += plan.tagBytes;
+        work.tagBuffers += plan.tagBuffers;
+        std::vector<PacketPatch::Mark>().swap(plan.local);
+
+        std::optional<Data> moved;
+        std::vector<unsigned> placementMap;
+        if (plan.mesh != mesh) {
+            together([&] { placementMap = directory(*plan.mesh, placement); });
+            moved.emplace(data.patch->regrid(*plan.mesh, placementMap, data.material, flight));
+            ++work.regrids;
+            work.fields += moved->fieldsSent;
+            work.fieldsReceived += moved->fieldsReceived;
+            work.rays += moved->raysSent;
+            work.raysReceived += moved->raysReceived;
+            work.migrationBytes += moved->bytes;
+            work.migrationBuffers += moved->batches;
+            work.peakMigration = std::max(work.peakMigration, moved->largestBatch);
+        }
+
+        // A receiver knows its actual retained census only after every
+        // parcel has arrived. Drain and validate before replacing any part
+        // of the last accepted mesh, material, packet ledger or clock.
+        auto const &candidate = moved ? moved->state : flight;
+        together([&] {
+            require(candidate.census.size() <= residentLimit, "resident packet limit");
+        });
+        totals(proposed, plan.mesh->leaves.size(), candidate, ignored);
+        if (moved) {
+            data = std::move(*moved);
+            mesh = std::move(plan.mesh);
+            owners = std::move(placementMap);
+        } else {
+            data.state = std::move(flight);
+        }
+        clock = proposed;
+        ++work.accepted;
+    }
+}
+
+void PacketRestart::advance() {
+    agreeClock(clock, clock.steps + 1, false);
+    auto const proposed = proposal(clock);
+    Traffic ignored;
     auto candidate = data.patch->resume(data.material, data.state, clock.next);
     totals(proposed, mesh->leaves.size(), candidate, ignored);
     data.state = std::move(candidate);

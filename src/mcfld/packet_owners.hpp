@@ -22,6 +22,12 @@ namespace flight {
 }
 
 struct PacketPatch {
+    // Logical HPX payloads without the archive and action headers.
+    static constexpr std::size_t batchLimit = 1024;
+    static constexpr std::size_t rayBytes =
+        8 * sizeof(double) + sizeof(std::uint64_t) + 3 * sizeof(std::uint32_t);
+    static constexpr std::size_t fieldBytes = 4 * sizeof(std::uint16_t) + 11 * sizeof(double);
+
     struct Medium {
         Density density = make<Density>(1.);
         Extinction absorption{}, scattering{};
@@ -32,7 +38,7 @@ struct PacketPatch {
     struct Result {
         std::vector<flight::Ray> census;
         PacketTally tally;
-        std::size_t sent = 0, terminal = 0, received = 0, resumed = 0, batches = 0;
+        std::size_t sent = 0, terminal = 0, received = 0, resumed = 0, batches = 0, largestBatch = 0;
         explicit Result(std::size_t n) : tally(n) {}
     };
 
@@ -86,6 +92,7 @@ struct PacketPatch {
 
 private:
     friend struct PacketCheckpoint;
+    friend struct PacketRestart;
     void checkAccepted(LeafMesh const &mesh, std::span<unsigned const> owners,
         std::span<Medium const> material, Result const &current) const;
 

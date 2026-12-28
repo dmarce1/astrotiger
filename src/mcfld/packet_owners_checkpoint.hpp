@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -28,6 +29,22 @@ struct CheckpointTraffic {
     std::size_t blocks = 0, peak = 0;
 };
 
+// Per-owner physical payload counters. One face buffer includes its
+// request and reply. Tags count one copy per remote destination. Completed
+// exchanges are counted even if the final resident limit vetoes a step.
+struct PacketWork {
+    std::size_t accepted = 0, regrids = 0;
+    std::size_t sent = 0, received = 0, resumed = 0, terminal = 0;
+    std::size_t flightBuffers = 0, peakFlight = 0;
+    std::size_t samples = 0, faceBytes = 0, faceBuffers = 0, tagBytes = 0, tagBuffers = 0;
+    std::size_t fields = 0, fieldsReceived = 0, rays = 0, raysReceived = 0;
+    std::size_t migrationBytes = 0, migrationBuffers = 0, peakMigration = 0;
+};
+
+using PacketPlacement = std::function<unsigned(Leaf const &)>;
+using PacketInitializer = std::function<void(std::span<std::uint32_t const>,
+    std::span<PacketPatch::Medium>, std::vector<flight::Ray> &)>;
+
 struct PacketRestart {
     PacketClock clock;
     std::shared_ptr<LeafMesh const> mesh;
@@ -35,7 +52,20 @@ struct PacketRestart {
     PacketPatch::Transfer data;
     CheckpointTraffic traffic;
 
-    void advance();
+    // Private fixed-step IMC only. No material opacity update, hydro,
+    // subcycling, diffusion interface or cut cells. The initializer receives
+    // only owned global indices and supplies sorted zero-time histories.
+    static PacketRestart start(Config const &config, std::shared_ptr<LeafMesh const> mesh,
+        Time dt, PacketPlacement const &placement, PacketInitializer const &initialize);
+
+    // The placement applies on each actual regrid. On rejection the last
+    // accepted interval is intact. Retry with the same target and a revised
+    // local admission limit. No checkpoint is required between intervals.
+    void evolveTo(std::uint64_t target, PacketPlacement const &placement, PacketWork &work,
+        std::size_t residentLimit = std::numeric_limits<std::size_t>::max());
+    CheckpointTraffic save(std::string const &path) const;
+
+    void advance(); // Single fixed-mesh control.
 };
 
 struct PacketCheckpoint {
@@ -47,7 +77,7 @@ struct PacketCheckpoint {
     // Only the console opens the file. The placement is selected at read
     // time. Callers keep their previous state until load returns everywhere.
     static PacketRestart load(std::string const &path, Config const &expected,
-        std::function<unsigned(Leaf const &)> const &placement);
+        PacketPlacement const &placement);
 };
 
 } // namespace mcfld
