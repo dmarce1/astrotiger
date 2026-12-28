@@ -1,7 +1,9 @@
 # Three-dimensional ideal MHD benchmarks
 
 All of these cases evolve a cube of cells. The wave, vortex and loop cases
-use the existing 3D periodic patch solver. The remaining cases use a uniform
+use the existing 3D periodic patch solver. The [spherical rotor](amr_mhd_rotor.md)
+also supports synchronized HLL with DG3 CT on AMR. By default,
+the rotor and remaining cases use a uniform
 finite-volume mesh with face-centred constrained transport (CT). This gives
 the tubes physical boundaries in x and lets the shock problems run without
 the 2D-only DG shock limiter. Both solvers use OctoII's MHD state and

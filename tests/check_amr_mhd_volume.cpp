@@ -1,0 +1,370 @@
+// Physical profiles and actual HPX owner work for the 3D modal CT driver.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <iterator>
+#include <limits>
+#include <numbers>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <hpx/hpx.hpp>
+#include <hpx/hpx_init.hpp>
+
+#include "amr_mhd.hpp"
+#include "amr_mhd_volume.hpp"
+#include "amr_workers.hpp"
+
+namespace volume_test {
+
+void configure(double gamma, bool hll) {
+    globalOptions.hydro.mhdSolver = hll ? RiemannSolver::hll : RiemannSolver::hlld;
+    globalOptions.hydro.gamma = gamma;
+    globalOptions.hydro.mhdCleaning = MhdCleaning::ct;
+    globalOptions.hydro.integrator = "rk";
+    globalOptions.hydro.reconstruction = "modal";
+}
+
+}    // namespace volume_test
+
+HPX_PLAIN_ACTION(volume_test::configure, configureVolumeMhd_action);
+
+namespace {
+
+namespace d = amr::distributed;
+using Grid = amr::MHD<3, 3>;
+using mhd::volume::PatchRotor;
+using mhd::volume::Point;
+using mhd::volume::Shock;
+using std::numbers::pi;
+
+void require(bool yes, char const *what) {
+    if (!yes)
+        throw std::runtime_error(what);
+}
+
+// Only the rotor uses the new public initial condition. Keep the remaining
+// profiles in this test to reproduce their admissibility limits.
+struct Profile {
+    Shock kind;
+
+    explicit Profile(std::string const &name) : kind(mhd::volume::identify(name)) {
+        if (mhd::volume::tube(kind))
+            throw std::invalid_argument("Not a periodic profile");
+    }
+
+    mhd::volume::State operator()(Point const &x) const {
+        return kind == Shock::rotor ? PatchRotor{}(x) : mhd::volume::shockState(kind, x);
+    }
+
+    Point background() const {
+        if (kind == Shock::rotor)
+            return PatchRotor::background();
+        if (kind == Shock::sheet || kind == Shock::ot)
+            return {};
+        auto const u = (*this)({});
+        return {u[5], u[6], u[7]};
+    }
+
+    Point potential(Point const &x) const {
+        if (kind == Shock::rotor)
+            return PatchRotor::potential(x);
+        if (kind == Shock::sheet)
+            return {mhd::literature::potential(mhd::literature::Case::sheet, {x[0], x[1]})[0], 0., 0.};
+        if (kind != Shock::ot)
+            return {};
+        // Integrate the transverse modes of the scaled Eq. 5.21 in
+        // arXiv:1905.13722. The CT basis stores (Az, -Ay, Ax).
+        constexpr double k = 2 * pi, scale = mhd::literature::fieldUnit / k;
+        double const cx = std::cos(k * x[0]), cz = std::cos(k * x[2]);
+        return {scale * (cx + .5 * std::cos(2 * k * x[1])),
+            .5 * scale * (cx - cz), .5 * scale * (std::cos(k * x[1]) - cz)};
+    }
+
+    bool refine(Grid &grid) const {
+        if (kind != Shock::sheet)
+            return grid.adapt(kind == Shock::ot ? .30 : .08);
+        // The density and magnetic energy do not mark a sign reversal.
+        std::vector<std::vector<amr::PointD<3>>> tags(1);
+        for (int i : {2, 6})
+            for (int j = 0; j < 8; j += 2)
+                for (int k = 0; k < 8; k += 2)
+                    tags[0].push_back({i, j, k});
+        return grid.regrid(amr::makeLayout<3>(8, std::move(tags), grid.layoutMode(), 2));
+    }
+
+    double endTime() const {
+        return kind == Shock::rotor ? .15 : kind == Shock::ot ? .5 : kind == Shock::sheet ? 10 : .2;
+    }
+};
+
+// Independent of the production profile and potential. The two transverse
+// frequencies and the z polarization distinguish this from an extruded OT.
+auto reference(Point x, Shock kind, double gamma) {
+    double const b = 1. / std::sqrt(4 * pi);
+    Point velocity, magnetic;
+    double density, pressure;
+    if (kind == Shock::blast || kind == Shock::axial) {
+        double const r = std::hypot(x[0] - .5, x[1] - .5, x[2] - .5);
+        density = 1;
+        pressure = r < .1 ? 10. : .1;
+        velocity = {};
+        magnetic = {1., 0., 0.};
+        if (kind == Shock::blast)
+            magnetic.fill(std::sqrt(1. / 3));
+    } else if (kind == Shock::sheet) {
+        density = 1;
+        pressure = .05 / (4 * pi);
+        velocity = {.1 * std::sin(2 * pi * x[1]) * std::cos(2 * pi * x[2]), 0., 0.};
+        magnetic = {0., std::abs(x[0] - .5) > .25 ? b : -b, 0.};
+    } else if (kind == Shock::rotor) {
+        for (auto &a : x)
+            a -= .5;
+        double const r = std::hypot(x[0], x[1], x[2]);
+        double const f = r <= .1 ? 1 : r >= .115 ? 0 : (.115 - r) / .015;
+        density = 1 + 9 * f;
+        pressure = 1;
+        double const w = r <= .1 ? 20. : 2 * f / r;
+        velocity = {-w * x[1], w * x[0], 0.};
+        magnetic = {5 * b, 0., 0.};
+    } else {
+        double const a = std::sin(2 * pi * x[0]), c = std::sin(2 * pi * x[1]);
+        double const z = std::sin(2 * pi * x[2]);
+        density = 25 / (36 * pi);
+        pressure = 5 / (12 * pi);
+        velocity = {-c, a, 0.};
+        magnetic = {b * (.5 * z - std::sin(4 * pi * x[1])), b * (a + .5 * z), .5 * b * (a + c)};
+    }
+    std::array<double, 9> u{};
+    u[3] = density;
+    u[4] = pressure / (gamma - 1);
+    for (int i = 0; i < 3; ++i) {
+        u[i] = density * velocity[i];
+        u[5 + i] = magnetic[i];
+        u[4] += .5 * (density * velocity[i] * velocity[i] + magnetic[i] * magnetic[i]);
+    }
+    return u;
+}
+
+double checkProfile(Grid const &grid, Profile const &data, double gamma) {
+    double worst = 0;
+    auto const check = [&](double a, double b) {
+        require(std::abs(a - b) < 3.e-13, "profile or projected cell mean");
+        worst = std::max(worst, std::abs(a - b));
+    };
+    for (Point const x : {Point{.5, .5, .5}, Point{.52, .53, .60}, Point{.52, .53, .62},
+             Point{.30, .31, .77}}) {
+        auto const u = data(x);
+        auto const exact = reference(x, data.kind, gamma);
+        for (int f = 0; f < 9; ++f)
+            check(u[f], exact[f]);
+    }
+
+    double const h = 1. / grid.baseWidth();
+    double const q = std::sqrt(.6) * h / 2;
+    std::array<double, 3> const offset{-q, 0., q}, w{5. / 18, 4. / 9, 5. / 18};
+    for (size_t p = 0; p < grid.size(); ++p) {
+        auto const &box = grid.region(p).box;
+        auto const &fields = grid.state(p);
+        forEach(box, [&](auto const &idx) {
+            Point const center{h * (idx[0] + .5), h * (idx[1] + .5), h * (idx[2] + .5)};
+            std::array<double, 9> avg{};
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    for (int k = 0; k < 3; ++k) {
+                        auto const u = reference({center[0] + offset[i], center[1] + offset[j],
+                            center[2] + offset[k]}, data.kind, gamma);
+                        for (int f = 0; f < 9; ++f)
+                            avg[f] += w[i] * w[j] * w[k] * u[f];
+                    }
+            // The projected curl integrates each transverse derivative
+            // exactly by endpoint differences. Use analytic sine averages.
+            if (data.kind == Shock::ot) {
+                auto const sine = [&](int axis, double frequency) {
+                    double const a = pi * frequency;
+                    return std::sin(2 * a * center[axis]) * std::sin(a * h) / (a * h);
+                };
+                double const b = 1. / std::sqrt(4 * pi);
+                avg[5] = b * (.5 * sine(2, 1) - sine(1, 2));
+                avg[6] = b * (sine(0, 1) + .5 * sine(2, 1));
+                avg[7] = b * .5 * (sine(0, 1) + sine(1, 1));
+            }
+            for (int f = 0; f < 9; ++f)
+                check(avg[f], fields[f][0][box.flatten(idx)]);
+        });
+    }
+    return worst;
+}
+
+void identical(Grid const &a, Grid const &b) {
+    require(a.size() == b.size() && a.totals() == b.totals(), "different totals");
+    for (size_t p = 0; p < a.size(); ++p) {
+        require(a.region(p).box == b.region(p).box && a.region(p).level == b.region(p).level,
+            "different layout");
+        for (int f = 0; f < 9; ++f)
+            for (size_t m = 0; m < a.state(p)[f].size(); ++m) {
+                auto const &x = a.state(p)[f][m], &y = b.state(p)[f][m];
+                require(!std::memcmp(std::begin(x), std::begin(y), x.size() * sizeof(double)),
+                    "different fluid modes");
+            }
+        auto const &x = a.potential(p), &y = b.potential(p);
+        require(!std::memcmp(x.data(), y.data(), x.size() * sizeof(x.front())), "different curl");
+    }
+}
+
+void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned cap) {
+    Profile const data(name);
+    bool const rotor = data.kind == Shock::rotor;
+    double const gamma = rotor ? 1.4 : 5. / 3;
+    for (size_t i = 1; i < d::sites(); ++i)
+        hpx::async<configureVolumeMhd_action>(d::workerTargets()[i], gamma, hll).get();
+    volume_test::configure(gamma, hll);
+    Grid grid(8, 1, amr::LayoutMode::octree, 2);
+    grid.initialize(data, [&](Point const &x) { return data.potential(x); }, data.background());
+    auto const start = grid.totals();
+    double const profileError = checkProfile(grid, data, gamma);
+    require(data.refine(grid) && grid.coarseFineFaces(), "no initial coarse/fine boundary");
+
+    std::optional<Grid> serial;
+    if (d::sites() > 1)
+        serial.emplace(grid);
+    double time = 0, drift = 0, divergence = 0, jump = 0;
+    double rho = std::numeric_limits<double>::max(), pressure = rho;
+    unsigned step = 0, changes = 1;
+    size_t bytes = 0, buffers = 0, cells = 0, faces = 0, edges = 0;
+    auto const check = [&] {
+        if (serial)
+            identical(*serial, grid);
+        auto const totals = grid.totals();
+        for (size_t f = 0; f < totals.size(); ++f) {
+            require(std::abs(totals[f] - start[f]) < 2.e-12, "nonconservative step or remap");
+            drift = std::max(drift, std::abs(totals[f] - start[f]));
+        }
+        for (size_t p = 0; p < grid.size(); ++p) {
+            auto const &fields = grid.state(p);
+            for (int c = 0; c < grid.region(p).box.volume(); ++c) {
+                mhd::volume::State u;
+                for (int f = 0; f < 9; ++f)
+                    u[f] = fields[f][0][c];
+                double const gas = u.getPressure();
+                require(u[3] > 0 && std::isfinite(u[3]) && gas > 0 && std::isfinite(gas),
+                    "inadmissible mean");
+                rho = std::min(rho, u[3]);
+                pressure = std::min(pressure, gas);
+            }
+        }
+        double const div = grid.maxMagneticDivergence(), normal = grid.maxNormalJump();
+        require(div < 2.e-12 && normal < 2.e-12, "CT constraints");
+        divergence = std::max(divergence, div);
+        jump = std::max(jump, normal);
+    };
+    check();
+    auto const method = sub ? amr::TimeStepping::subcycle : amr::TimeStepping::synchronized;
+    double const end = sustain ? data.endTime() : 1.e-5;
+    try {
+        while (time < end) {
+            require(step < cap, "diagnostic step budget reached before endpoint");
+            double referenceDt = 0;
+            if (serial) {
+                globalOptions.amr.distributed = false;
+                referenceDt = serial->advance(time, end, method);
+            }
+            globalOptions.amr.distributed = serial.has_value();
+            double const dt = grid.advance(time, end, method);
+            require(dt > 0 && dt <= end - time && time + dt > time, "invalid step");
+            if (serial)
+                require(dt == referenceDt && serial->lastCellUpdates() == grid.lastCellUpdates() &&
+                    serial->lastFineSteps() == grid.lastFineSteps(), "owner clock");
+            time = dt == end - time ? end : time + dt;
+            ++step;
+            auto const t = grid.lastTraffic();
+            if (serial)
+                require(t.bytes && t.buffers && t.cells && t.faces, "missing owner work");
+            else
+                require(!t.bytes && !t.buffers, "single-site traffic");
+            bytes += t.bytes;
+            buffers += t.buffers;
+            cells += t.cells;
+            faces += t.faces;
+            edges += t.crossMixedEdges;
+            check();
+            if (step % 4 == 0) {
+                bool const changed = data.refine(grid);
+                if (serial)
+                    require(data.refine(*serial) == changed, "different adaptation decision");
+                if (changed) {
+                    ++changes;
+                    check();
+                }
+            }
+            if (step % 32 == 0)
+                std::fprintf(stderr, "%s step=%u t=%.10g dt=%.6g changes=%u\n",
+                    name.c_str(), step, time, dt, changes);
+        }
+    } catch (std::exception const &) {
+        std::fprintf(stderr, "%s stopped after %u steps at t=%.10g\n", name.c_str(), step, time);
+        throw;
+    }
+    require(time == end, "wrong endpoint");
+    if (rotor && serial)
+        require(edges, "no cross-owner mixed edge");
+    if (sustain && rotor && hll && !sub)
+        require(changes > 1 && grid.coarseFineFaces(), "no moving refinement");
+    std::printf("PASS %s sites=%zu t=%.10g steps=%u changes=%u cells=%zu cf=%zu "
+                "profile=%.4g drift=%.4g div=%.4g jump=%.4g rho=%.6g p=%.6g bytes=%zu "
+                "buffers=%zu remote=%zu faces=%zu mixed=%zu\n", name.c_str(), d::sites(), time,
+        step, changes, grid.cells(), grid.coarseFineFaces(), profileError, drift, divergence,
+        jump, rho, pressure, bytes, buffers, cells, faces, edges);
+}
+
+}    // namespace
+
+int main(int argc, char **argv) {
+    namespace po = hpx::program_options;
+    hpx::init_params params;
+    params.cfg = {"hpx.stacks.small_size=2097152"};
+    po::options_description opts("Volume MHD diagnostics");
+    opts.add_options()
+        ("sites", po::value<unsigned>()->default_value(1), "Expected HPX localities")
+        ("sustain", po::value<std::string>(), "Run one profile to its published endpoint")
+        ("solver", po::value<std::string>()->default_value("hlld"), "hll or hlld")
+        ("subcycle", "Use subcycling in the diagnostic")
+        ("steps", po::value<unsigned>()->default_value(1024), "Diagnostic step budget");
+    params.desc_cmdline = opts;
+    return hpx::init([](po::variables_map &vm) {
+        int status = 0;
+        try {
+            require(d::sites() == vm["sites"].as<unsigned>(), "wrong HPX locality count");
+            if (vm.count("sustain")) {
+                auto const solver = vm["solver"].as<std::string>();
+                require(solver == "hlld" || solver == "hll", "unknown solver");
+                verify(vm["sustain"].as<std::string>(), true, solver == "hll", vm.count("subcycle"),
+                    vm["steps"].as<unsigned>());
+            } else {
+                for (auto name : {"brio_wu_3d", "ryu_jones_2a_3d"}) {
+                    bool refused = false;
+                    try {
+                        Profile{name};
+                    } catch (std::invalid_argument const &) {
+                        refused = true;
+                    }
+                    require(refused, "tube accepted");
+                }
+                for (std::string const name : {"mhd_rotor_3d", "mhd_blast_3d", "mhd_blast_axis_3d",
+                         "current_sheet_3d", "orszag_tang_3d"})
+                    verify(name, false, name == "mhd_rotor_3d", false, 1);
+            }
+        } catch (std::exception const &error) {
+            std::fprintf(stderr, "Volume MHD failed %s\n", error.what());
+            status = 1;
+        }
+        hpx::finalize();
+        return status;
+    }, argc, argv, params);
+}
