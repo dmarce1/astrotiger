@@ -27,6 +27,8 @@ inline bool stationaryCube(std::string_view name) {
 
 inline bool fixedPn(std::string_view name, std::string_view requested) {
     // The catalog describes a pattern. Dispatch must match the concrete degree.
+    if (name == "gaussian_pulse_3d_pN")
+        return requested.empty() || requested == "gaussian_pulse_3d_p1";
     if (name == "gaussian_pulse_pN")
         return requested.empty() || requested == "gaussian_pulse_p1";
     return name == "gaussian_pulse_p0" || name == "gaussian_pulse_m0" ||
@@ -45,7 +47,8 @@ inline bool volumeM1(std::string_view name) {
 
 inline void checkFVMesh(std::string const &name, Options const &options, int width, bool corner) {
     auto const &a = options.amr;
-    bool const fits = stationaryCube(name) || volumeM1(name) ? amr::fitsHierarchy<3>(width, a.levels, 128) :
+    bool const cube = stationaryCube(name) || volumeM1(name) || name == "gaussian_pulse_3d_p1";
+    bool const fits = cube ? amr::fitsHierarchy<3>(width, a.levels, 128) :
         corner ? amr::fitsHierarchy<2>(width, a.levels) : amr::fitsHierarchy<1>(width, a.levels);
     if (!fits || a.blockSize < 2 || a.blockSize % 2 || width % a.blockSize) {
         throw std::invalid_argument(
@@ -69,7 +72,10 @@ inline void checkRadiationFV(std::string const &name, Options const &options, bo
     if (!a.distributed && amr::distributed::sites() > 1) {
         throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
     }
-    if (volumeM1(name)) {
+    if (name == "gaussian_pulse_3d_p1") {
+        if (a.levels > 1 || a.ratio != 2)
+            throw std::invalid_argument(name + " AMR requires amr.levels<=1 and amr.ratio=2");
+    } else if (volumeM1(name)) {
         requireCpu(name);
         if (a.levels != 1 || a.ratio != 2)
             throw std::invalid_argument(name + " AMR requires amr.levels=1 and amr.ratio=2");
