@@ -148,7 +148,7 @@ inline bool fixedVolume(std::string_view name) {
         return false;
     name.remove_suffix(3);
     return airTube(name) || name == "leblanc" || name == "noh_wall" ||
-        name == "implosion" || name == "noh" || name == "rayleigh_taylor";
+        name == "implosion" || name == "noh" || name == "rayleigh_taylor" || name == "double_mach";
 }
 
 inline void checkFixedHydro(std::string const &name, Options const &options, Run const &run, double end) {
@@ -159,6 +159,9 @@ inline void checkFixedHydro(std::string const &name, Options const &options, Run
         throw std::invalid_argument(name + " AMR requires amr.layout=octree, amr.levels=1 and amr.ratio=2");
     if (a.regridInterval)
         throw std::invalid_argument(name + " AMR requires --amr.regridInterval=0");
+    // Double Mach reflection has four times as many cells in x as in y or z.
+    if (name == "double_mach_3d" && run.width > 32)
+        throw std::invalid_argument(name + " AMR requires grid.cellsPerAxis <= 32");
     if (run.width < 4 || !amr::fitsHierarchy<3>(run.width, a.levels, 128) ||
         a.blockSize < 2 || a.blockSize % 2 || run.width % a.blockSize)
         throw std::invalid_argument(name + " AMR requires width 4-64 and an even block size dividing the width");
@@ -173,7 +176,7 @@ inline void checkBoundaryFV(std::string const &name, Options const &options) {
     std::string_view profile(name);
     if (profile.ends_with("_3d"))
         profile.remove_suffix(3);
-    bool const air = airTube(profile) || profile == "implosion";
+    bool const air = airTube(profile) || profile == "implosion" || profile == "double_mach";
     auto const &a = options.amr;
     if (a.subcycle || a.regridByFineStep) {
         throw std::invalid_argument(name + " AMR requires --amr.subcycle=false");
