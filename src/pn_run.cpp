@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "amr_pn_cube.hpp"
+#include "amr_pn_pulse.hpp"
 #include "amr_pn_zero.hpp"
 #include "constants.hpp"
 #include "gaussian_pulse.hpp"
@@ -389,6 +390,10 @@ void runPn(Run const& run) {
         } else {
             slab<1>(run, 0);
         }
+        return;
+    }
+    if (degree && (getOptions().amr.levels || getOptions().amr.layout == "octree")) {
+        pn_pulse::adaptive(run, profile);
         return;
     }
     if (!degree && (getOptions().amr.levels || getOptions().amr.layout == "octree")) {
