@@ -43,6 +43,7 @@
     "gaussian_diffusion_m4": ["rad", 8],
     "gaussian_pulse":      ["rad", 64],
     "gaussian_pulse_3d_m1": ["rad", 24],
+    "gaussian_pulse_3d_m2": ["rad", 24],
     "radiation_front_3d_m1": ["rad", 24],
     "gaussian_pulse_3d_m0": ["rad", 12, 0.35],
     "gaussian_pulse_3d_p0": ["rad", 12, 0.35],
