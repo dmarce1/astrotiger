@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <span>
 #include <vector>
@@ -62,6 +63,37 @@ amr::distributed::OwnerSlot<GroupOwner> &groupOwners();
 GroupAdapt adaptGroups(GroupToken key, GroupToken next, GroupReview const &review = {},
     GroupTagReview const &ready = {});
 
+struct GroupGoal {
+    double finalTime;
+    // Absolute accepted step. SIZE_MAX means no requested stop and is
+    // reserved by checkpoints. Reaching this limit never shortens dt.
+    std::size_t stopStep = std::numeric_limits<std::size_t>::max();
+    bool deferRegrid = false;
+};
+
+struct GroupProgress {
+    GroupToken key = 0;
+    double time = 0, lastDt = 0;
+    std::size_t steps = 0, batches = 0, regrids = 0, changes = 0;
+    int remaining = 0, largestBatch = 0;
+    bool clipped = false;
+    // Simultaneous accepted and trial field capacities in doubles,
+    // including both layouts during a change. Excludes solver internals,
+    // geometry and the separately reported migration staging buffers.
+    std::size_t peakFieldCapacity = 0;
+    GroupBatch work;
+    GroupAdapt transfers;
+};
+
+using GroupStepReview = std::function<bool(std::size_t, double, std::span<double const>)>;
+
+// All owners enter together. The batch cap is amr.batchCycles (zero
+// means no cap). Keep units and options fixed throughout an operation,
+// including local reviews. On rejection the slot's key
+// identifies the last accepted layout, even after earlier migrations.
+GroupProgress evolveGroups(GroupToken key, GroupGoal goal, GroupReview const &regrid = {},
+    GroupStepReview const &step = {});
+
 // One instance per HPX locality. Construct and advance in the same order,
 // including empty owners. The initializer fills G energies and one heat.
 // Setup takes a copy of the mesh. Stop batches at untilRegrid() and
@@ -72,6 +104,8 @@ class GroupOwner {
 
     friend GroupAdapt adaptGroups(GroupToken, GroupToken, GroupReview const &, GroupTagReview const &);
     friend class GroupCheckpoint;
+    friend GroupProgress evolveGroups(GroupToken, GroupGoal, GroupReview const &, GroupStepReview const &);
+    void interval(double maxDt, int limit, double end, GroupStepReview const &, GroupBatch &, double &lastDt);
     explicit GroupOwner(std::unique_ptr<Impl>);
     static std::unique_ptr<GroupOwner> restored(GroupSetup const &, Layout, std::vector<double>,
         double time, std::size_t steps, bool pending);
@@ -82,7 +116,7 @@ class GroupOwner {
 
 public:
     using Initial = std::function<void(int, amr::PointD<3> const &, std::span<double>)>;
-    using Review = std::function<bool(std::size_t, double, std::span<double const>)>;
+    using Review = GroupStepReview;
 
     GroupOwner(Layout const &layout, int width, double length, GroupMedium medium,
         Initial const &initial, Options options = {});

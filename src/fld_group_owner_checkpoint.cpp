@@ -547,14 +547,14 @@ GroupStream GroupCheckpoint::load(GroupToken key, GroupToken next, GroupSetup co
     std::optional<d::OwnerSlot<GroupOwner>::Change> change;
     if (key) {
         try {
-            change.emplace(slot.prepare(key, next));
+            if (slot.get(key).currentGrid()) change.emplace(slot.prepare(key, next));
         } catch (std::logic_error const &) {
             // A stale attempt contributes zero to the same vote as a missing owner.
         }
     }
     double const id = (key ? change.has_value() : slot.key() == 0) ? next : 0;
     auto const vote = d::maximum({id, -id, double(key), -double(key)});
-    require(vote[0] && vote[0] == -vote[1] && vote[2] == -vote[3], "stale restore token");
+    require(vote[0] && vote[0] == -vote[1] && vote[2] == -vote[3], "stale restore token or owner configuration");
 
     Epoch epoch;
     Layout layout;
