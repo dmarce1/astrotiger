@@ -300,7 +300,7 @@ Packet transfer(Reader &read, amr::ExchangePlanD<3> const &plan, Layout const &l
 
 namespace fld {
 
-GrayAdapt adaptGray(dist::MeshToken key, dist::MeshToken next, bool accept) {
+GrayAdapt adaptGray(dist::MeshToken key, dist::MeshToken next, bool accept, GrayReview const &review) {
     using namespace migration;
     auto &slot = grayOwners();
     // A previously abandoned attempt can have consumed next on just
@@ -372,6 +372,7 @@ GrayAdapt adaptGray(dist::MeshToken key, dist::MeshToken next, bool accept) {
         reader.reset();
         plan.reset();
         change->candidate = state.remap(std::move(layout), std::move(values));
+        if (review && !review(*change->candidate, stats)) accept = false;
     } catch (...) {
         failure = std::current_exception();
     }
