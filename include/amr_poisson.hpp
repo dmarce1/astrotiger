@@ -1,4 +1,4 @@
-// Periodic AMR Poisson solve with second-order forces, collective across patch workers.
+// Slab Poisson solvers with second-order forces, collective across HPX workers.
 #pragma once
 
 #include <array>
@@ -43,8 +43,33 @@ public:
     std::array<double, 3> acceleration(int i, int j, int k) const;
 
 private:
+    friend class IsolatedPoisson;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+// 3D free-space V-cycle with fixed multipole face values. Fill the owned
+// density slab before each solve. Empty owners participate in collectives.
+// Fields use global indices on owned cells, without periodic wrapping.
+class IsolatedPoisson {
+public:
+    IsolatedPoisson(int width, double length, double constant, int degree = 4);
+    ~IsolatedPoisson();
+    int firstPlane() const;
+    int planeCount() const;
+    std::size_t owner(int i) const;
+    double spacing() const;
+    std::span<double> scalarSource();
+    // Optional local timing covers the moment fold and physical face fill.
+    double solve(Result &traffic, double *boundarySeconds = nullptr);
+    bool outsideExpansion() const;
+    double potential(int i, int j, int k) const;
+    std::array<double, 3> acceleration(int i, int j, int k) const;
+
+private:
+    std::unique_ptr<PeriodicPoisson::Impl> impl_;
+};
+#endif
 
 }    // namespace amr::distributed

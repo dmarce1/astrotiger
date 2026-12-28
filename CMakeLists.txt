@@ -564,7 +564,7 @@ gravity_target(gravity)
 if(OCTOII_DISTRIBUTED_GRAVITY)
   target_compile_definitions(amr_parallel PUBLIC OCTOII_DISTRIBUTED_GRAVITY)
   target_sources(amr_parallel PRIVATE src/gravity_fft_distributed.cpp)
-  target_link_libraries(amr_parallel PRIVATE FFTW3::fftw3_hpx)
+  target_link_libraries(amr_parallel PRIVATE FFTW3::fftw3_hpx gravity)
   add_executable(gravity_distributed_tests tests/test_gravity_distributed.cpp
     src/gravity_run.cpp src/constants.cpp)
   target_link_libraries(gravity_distributed_tests PRIVATE amr_parallel gravity FFTW3::fftw3_hpx)

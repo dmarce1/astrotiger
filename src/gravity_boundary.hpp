@@ -56,6 +56,12 @@ std::unique_ptr<CellSolver> makeFft(int n, int dimensions, bool periodic, int la
 // truncated exterior potential with respect to physical target coordinates.
 class Multipoles {
 public:
+    // Fold successive contiguous slabs in global source order. The wire
+    // holds max radius squared followed by the (degree+1)^2 real coefficients.
+    static void appendSlab(int n, int first, std::span<double const> source,
+        int degree, std::span<double> wire);
+    static bool fillSlab(int n, int first, int count, int degree, std::span<double const> wire,
+        std::span<double> phi, std::span<double> transverse);
     static double peak(MultipoleMoments const &raw);
     Multipoles(int width, std::span<double const> source, int degree);
     Multipoles(int width, MultipoleMoments &&raw, int degree, double scale);
@@ -65,6 +71,8 @@ public:
     void fill(Mesh &mesh, std::array<int, 3> derivative, double length) const;
 
 private:
+    static MultipoleMoments unpack(int degree, std::span<double const> wire);
+    static void accumulate(int n, int first, std::span<double const> source, MultipoleMoments &raw);
     static MultipoleMoments gridMoments(int n, std::span<double const> source, int degree);
     int width_, degree_;
     bool outside_ = false;

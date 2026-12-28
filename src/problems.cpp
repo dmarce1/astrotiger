@@ -722,7 +722,9 @@ void run(Options const& options) {
     bool const distributedSolver = boundaryFV || volumeTube || periodicDG || radiationFV ||
         cap.route == Route::fld || cap.route == Route::mcfld ||
         cap.route == Route::uniform || (adaptive && cap.route == Route::patches) ||
-        (name == "gravity" && options.gravity.solver == gravity::Method::fft);
+        (name == "gravity" && (options.gravity.solver == gravity::Method::fft ||
+            (options.gravity.solver == gravity::Method::multigrid &&
+                (options.run.mode.empty() || options.run.mode == "multipole"))));
     // Resident solvers can also resume a distributed checkpoint on a single owner.
     bool const residentCoupled = coupled && options.amr.distributed;
     bool const residentFld = cap.route == Route::fld && options.amr.distributed &&

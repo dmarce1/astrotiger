@@ -119,3 +119,57 @@ std::array<double, 3> PeriodicPoisson::acceleration(int i, int j, int k) const {
         (v[fine.at(x, y - 1, z)] - v[fine.at(x, y + 1, z)]) * factor,
         (v[fine.at(x, y, z - 1)] - v[fine.at(x, y, z + 1)]) * factor};
 }
+
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+IsolatedPoisson::IsolatedPoisson(int width, double length, double constant, int degree)
+  : impl_(std::make_unique<PeriodicPoisson::Impl>(
+        width, length, constant, 0, false, gravity::Method::multigrid)) {
+    impl_->openBoundary(degree);
+}
+
+IsolatedPoisson::~IsolatedPoisson() = default;
+int IsolatedPoisson::firstPlane() const { return impl_->levels.front().x.first; }
+int IsolatedPoisson::planeCount() const { return impl_->levels.front().x.size(); }
+double IsolatedPoisson::spacing() const { return impl_->h; }
+std::span<double> IsolatedPoisson::scalarSource() { return impl_->levels.front().rhs; }
+double IsolatedPoisson::solve(Result &traffic, double *boundarySeconds) {
+    return impl_->solve<true>(traffic, boundarySeconds);
+}
+bool IsolatedPoisson::outsideExpansion() const { return impl_->outside; }
+
+size_t IsolatedPoisson::owner(int i) const {
+    if (i < 0 || i >= impl_->n)
+        throw std::out_of_range("Invalid isolated plane");
+    return impl_->levels.front().slabs.owner(i);
+}
+
+double IsolatedPoisson::potential(int i, int j, int k) const {
+    auto const &fine = impl_->levels.front();
+    if (i < fine.x.first || i >= fine.x.end || j < 0 || j >= impl_->n || k < 0 || k >= impl_->n)
+        throw std::out_of_range("Potential outside the isolated slab");
+    return fine.phi[fine.at(i - fine.x.first, j, k)];
+}
+
+std::array<double, 3> IsolatedPoisson::acceleration(int i, int j, int k) const {
+    auto const &fine = impl_->levels.front();
+    int const n = impl_->n;
+    if (i < fine.x.first || i >= fine.x.end || j < 0 || j >= n || k < 0 || k >= n)
+        throw std::out_of_range("Acceleration outside the isolated slab");
+    int const x = i - fine.x.first;
+    size_t const p = fine.at(x, j, k);
+    auto const sample = [&](int axis, int offset) {
+        if (axis == 0)
+            return fine.phi[offset < 0 ? p - fine.plane : p + fine.plane];
+        int const t = (axis == 1 ? j : k) + offset;
+        if (t < 0 || t >= n)
+            return fine.side(2 * (axis - 1) + int(t >= n), x, axis == 1 ? k : j, p);
+        return fine.phi[p + (axis == 1 ? offset * n : offset)];
+    };
+    if (impl_->wide) [[unlikely]]
+        return gravity::detail::wideAcceleration(3, 1, impl_->h, sample);
+    std::array<double, 3> result;
+    for (int d = 0; d < 3; ++d)
+        result[d] = (sample(d, -1) - sample(d, 1)) * impl_->gradientScale;
+    return result;
+}
+#endif
