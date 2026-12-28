@@ -135,7 +135,8 @@ inline bool fixedVolume(std::string_view name) {
     if (!name.ends_with("_3d"))
         return false;
     name.remove_suffix(3);
-    return airTube(name) || name == "leblanc" || name == "noh_wall" || name == "implosion" || name == "noh";
+    return airTube(name) || name == "leblanc" || name == "noh_wall" ||
+        name == "implosion" || name == "noh" || name == "rayleigh_taylor";
 }
 
 inline void checkFixedHydro(std::string const &name, Options const &options, Run const &run, double end) {
@@ -166,6 +167,11 @@ inline void checkBoundaryFV(std::string const &name, Options const &options) {
         throw std::invalid_argument(name + " AMR requires --amr.subcycle=false");
     }
     auto const &h = options.hydro;
+    // Hydrostatic reconstruction shifts face energy only. Early tracer
+    // fallback would bypass the face pressure correction.
+    if (profile == "rayleigh_taylor" &&
+        h.dualEnergy.pressureSwitch > Options::Hydro::DualEnergy{}.pressureSwitch)
+        throw std::invalid_argument(name + " AMR requires hydro.dualEnergy.pressureSwitch <= 0.001");
     if (h.integrator != "rk" || h.eos != "ideal" || h.gamma != (air ? 1.4 : 5.0 / 3.0)) {
         throw std::invalid_argument(name + " AMR requires RK and an ideal gas with gamma=" +
             (air ? "1.4" : "5/3"));
@@ -181,7 +187,7 @@ inline void checkBoundaryFV(std::string const &name, Options const &options) {
         throw std::invalid_argument(name + " AMR does not support batching or 3D partitioning");
     }
     if (!a.distributed && amr::distributed::sites() > 1) {
-        if (air || profile == "noh" || acoustic(name) || name.ends_with("_3d"))
+        if (air || profile == "noh" || profile == "rayleigh_taylor" || acoustic(name) || name.ends_with("_3d"))
             throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
         throw std::invalid_argument(name == "leblanc" ? "Multiple LeBlanc localities require amr.distributed" :
             name == "noh_corner" ? "Multiple Noh corner localities require amr.distributed" :
