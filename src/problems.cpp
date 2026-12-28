@@ -321,7 +321,7 @@ namespace {
     // These are possible distributed dispatch paths, not a guarantee that a
     // particular choice of method, refinement or backend runs on two sites.
     enum class Route {
-        none, patches, nohWall, nohCorner, leblanc, airTube, acoustic, volumeDG, slabFV, fld, mcfld, uniform
+        none, patches, nohWall, nohCorner, leblanc, airTube, acoustic, volumeDG, radiationFV, fld, mcfld, uniform
     };
 
     struct Capability {
@@ -334,7 +334,7 @@ namespace {
         bool distributedAmr() const {
             return route == Route::patches || route == Route::volumeDG || noh() ||
                 route == Route::leblanc || route == Route::airTube || route == Route::acoustic ||
-                route == Route::slabFV ||
+                route == Route::radiationFV ||
                 route == Route::fld || route == Route::mcfld;
         }
     };
@@ -419,11 +419,11 @@ namespace {
         if (p.solve == runFront)
             return {"runFront", {}, Route::patches};
         if (p.solve == runGaussian)
-            return {"runGaussian", {}, Route::slabFV};
+            return {"runGaussian", {}, Route::radiationFV};
         if (p.solve == runGaussianM1)
-            return {"runGaussianM1", {}, Route::slabFV};
+            return {"runGaussianM1", {}, Route::radiationFV};
         if (p.solve == runPn)
-            return {"runPn", {}, detail::stationarySlab(name) ? Route::slabFV : Route::none};
+            return {"runPn", {}, detail::stationaryMonopole(name) ? Route::radiationFV : Route::none};
         if (p.solve == runMcfld)
             return {"runMcfld", detail::mcfld, Route::mcfld};
         if (p.solve == runFld)
@@ -690,9 +690,9 @@ void run(Options const& options) {
     bool const gravityProblem = gravityPatches(name);
     bool const gravity = (adaptive && gravityProblem) || selfGravity;
     bool const diffusion = name == "radiation_fld" || name == "fld";
-    bool const slabFV = adaptive && cap.route == Route::slabFV;
+    bool const radiationFV = adaptive && cap.route == Route::radiationFV;
     bool const volumeDG = adaptive && cap.route == Route::volumeDG;
-    bool const radiation = diffusion || slabFV || name == "radiation_front" ||
+    bool const radiation = diffusion || radiationFV || name == "radiation_front" ||
         name.starts_with("streaming_front") || name.starts_with("streaming_wave") ||
         name.starts_with("gaussian_diffusion");
     bool const planar = planarHydro(name);
@@ -710,7 +710,7 @@ void run(Options const& options) {
     bool const airTube = cap.route == Route::airTube && options.amr.levels > 0;
     bool const acoustic = cap.route == Route::acoustic && options.amr.levels > 0;
     bool const boundaryFV = noh || leblanc || airTube || acoustic;
-    bool const distributedSolver = boundaryFV || volumeDG || slabFV ||
+    bool const distributedSolver = boundaryFV || volumeDG || radiationFV ||
         cap.route == Route::fld || cap.route == Route::mcfld ||
         cap.route == Route::uniform || (adaptive && cap.route == Route::patches) ||
         (name == "gravity" && options.gravity.solver == gravity::Method::fft);
@@ -763,8 +763,8 @@ void run(Options const& options) {
             throw std::invalid_argument(residentFld ? "Gray FLD AMR requires FV and the default mode" :
                 "Adaptive periodic radiation requires FV without checkpoints");
         }
-        if (slabFV) {
-            detail::checkSlabFV(name, options, problem->solve == runPn);
+        if (radiationFV) {
+            detail::checkRadiationFV(name, options, problem->solve == runPn);
         }
     } else if (mhd) {
         if (ader && !adaptive) {
@@ -836,7 +836,7 @@ void run(Options const& options) {
         if (options.hydro.species && !gravity && p.solve != runHydro) {
             throw std::invalid_argument("hydro.species is unavailable for " + name);
         }
-        if ((slabFV || p.solve == runHydro || p.solve == runMHD) && options.grid.boxLength != 1) {
+        if ((radiationFV || p.solve == runHydro || p.solve == runMHD) && options.grid.boxLength != 1) {
             throw std::invalid_argument(name + " requires --grid.boxLength=1");
         }
         bool const srhd = p.supportsSRHD && options.run.mode == "srhd";
@@ -844,7 +844,7 @@ void run(Options const& options) {
             throw std::invalid_argument("SRHD requires 1 < hydro.gamma <= 2");
         }
         auto const selected = pn ? std::string_view(name) : key;
-        int const defaultOrder = slabFV ? 1 : (gravity || volumeDG) ? kHydro.order : p.mesh.order;
+        int const defaultOrder = radiationFV ? 1 : (gravity || volumeDG) ? kHydro.order : p.mesh.order;
         Run const request{selected, options.run.finalTime ? options.run.finalTime : p.finalTime,
             options.grid.cellsPerAxis ? options.grid.cellsPerAxis : p.mesh.width,
             options.grid.order ? options.grid.order : defaultOrder,
@@ -912,7 +912,7 @@ void run(Options const& options) {
         if (literatureHydro && !volumeDG && (request.width < 4 || request.order > 2)) {
             throw std::invalid_argument(name + " requires width >= 4 and order 1 or 2");
         }
-        if (slabFV && request.order != 1) {
+        if (radiationFV && request.order != 1) {
             throw std::invalid_argument(name + " AMR requires grid.order=1");
         }
         if ((airTube || acoustic) && request.finalTime > p.finalTime) {
@@ -921,20 +921,14 @@ void run(Options const& options) {
         if (leblanc && request.finalTime > p.finalTime) {
             throw std::invalid_argument("leblanc AMR requires final time at most 6");
         }
-        if (boundaryFV || slabFV) {
-            int const block = options.amr.blockSize;
-            bool const fits = corner ? amr::fitsHierarchy<2>(request.width, options.amr.levels) :
-                amr::fitsHierarchy<1>(request.width, options.amr.levels);
-            if (!fits || block < 2 || block % 2 || request.width % block) {
-                throw std::invalid_argument(
-                    name + " AMR requires a valid hierarchy and an even block size dividing the width");
-            }
+        if (boundaryFV || radiationFV) {
+            detail::checkFVMesh(name, options, request.width, corner);
             if (noh && (corner ? request.finalTime > 3 : request.finalTime * literature_hydro::nohWallSpeed() > 1)) {
                 throw std::invalid_argument(name + " AMR shock would leave the domain");
             }
         }
         if (!pn && !spacetime && !mms && !fvMHD && !campaignCase && !literatureGravity &&
-            !literatureHydro && !slabFV &&
+            !literatureHydro && !radiationFV &&
             ((!adaptive && request.width != p.mesh.width) ||
                 (grayDG ? request.order > 4 : request.order != p.mesh.order))) {
             throw std::invalid_argument(name + " requires grid.cellsPerAxis=" +
