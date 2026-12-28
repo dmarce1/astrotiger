@@ -63,6 +63,11 @@ inline bool axialGaussian(std::string_view name) {
     return name == "gaussian_pulse_m2" || name == "gaussian_pulse_m3" || name == "gaussian_pulse_m4";
 }
 
+inline bool exchangeSlab(std::string_view name) {
+    return name == "radiation_m1" || name == "radiation_m2" ||
+        name == "radiation_m3" || name == "radiation_m4";
+}
+
 inline bool volumeMomentFV(std::string_view name) {
     return name == "radiation_front_3d_m1" || name == "gaussian_pulse_3d_m1" ||
         name == "radiation_front_3d_m2" || name == "gaussian_pulse_3d_m2" ||
@@ -74,6 +79,10 @@ inline void checkFVMesh(std::string const &name, Options const &options, int wid
     bool const cube = stationaryCube(name) || volumeMomentFV(name) || name == "gaussian_pulse_3d_p1";
     bool const fits = cube ? amr::fitsHierarchy<3>(width, a.levels, 128) :
         corner ? amr::fitsHierarchy<2>(width, a.levels) : amr::fitsHierarchy<1>(width, a.levels);
+    // The moving slab uses the thin face flux. At opacity 40, every
+    // cell, including an unrefined cell, must have optical depth <= 1.
+    if (exchangeSlab(name) && width < 40)
+        throw std::invalid_argument(name + " AMR requires grid.cellsPerAxis >= 40");
     if (axialGaussian(name) && width < 8)
         throw std::invalid_argument(name + " AMR requires grid.cellsPerAxis >= 8");
     if (!fits || a.blockSize < 2 || a.blockSize % 2 || width % a.blockSize) {
@@ -101,9 +110,11 @@ inline void checkRadiationFV(std::string const &name, Options const &options, bo
     if (name == "gaussian_pulse_3d_p1") {
         if (a.levels > 1 || a.ratio != 2)
             throw std::invalid_argument(name + " AMR requires amr.levels<=1 and amr.ratio=2");
-    } else if (volumeMomentFV(name)) {
+    } else if (volumeMomentFV(name) || exchangeSlab(name)) {
         requireCpu(name);
-        if (a.levels != 1 || a.ratio != 2)
+        if (exchangeSlab(name) && options.radiation.grouped())
+            throw std::invalid_argument(name + " AMR requires gray exchange with default opacities");
+        if (volumeMomentFV(name) && (a.levels != 1 || a.ratio != 2))
             throw std::invalid_argument(name + " AMR requires amr.levels=1 and amr.ratio=2");
         if (options.hydro.eos != "ideal" || options.hydro.gamma != 5.0 / 3.0 || options.reacting())
             throw std::invalid_argument(name + " AMR requires default ideal gas settings");
