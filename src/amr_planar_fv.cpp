@@ -46,6 +46,7 @@ using Index = PointD<2>;
 using Packets = std::vector<std::vector<double>>;
 
 struct Diagnostics {
+    double kineticY = 0, maxVy = 0;
     double peak = 0, peakX = 0, symmetry = 0, px = 0, py = 0, rho = 0, velocity = 0, pressure = 0;
     std::size_t bytes = 0, buffers = 0;
 
@@ -93,6 +94,7 @@ template <class State>
 Diagnostics diagnostics(Job const& job, Mesh<State> const& mesh, Domains const& domains, Report<State> const& r) {
     Diagnostics out;
     bool const implosion = job.name == "implosion";
+    bool const rt = job.name == "rayleigh_taylor";
     auto const& part = mesh.part;
     auto const read = [&](Cell c) { return r.value(mesh, c); };
     auto const sample = [&] {
@@ -105,7 +107,11 @@ Diagnostics diagnostics(Job const& job, Mesh<State> const& mesh, Domains const& 
                 auto const u = read({p, int(box.flatten(x))});
                 double const rho = u.getDensity();
                 out.maximum(rho, d.x(x[0]));
-                if (implosion) {
+                if (rt) {
+                    double const vy = u[1] / rho;
+                    out.maxVy = std::max(out.maxVy, std::abs(vy));
+                    out.kineticY += 0.5 * weight * u[1] * vy;
+                } else if (implosion) {
                     // Same triangle and strict outward momentum cut as the
                     // native core_outflow_angle_deg, weighted by cell area.
                     if (d.x(x[0]) + d.y(x[1]) < 0.15 && u[0] > 0 && u[1] > 0) {
@@ -163,13 +169,23 @@ Diagnostics diagnostics(Job const& job, Mesh<State> const& mesh, Domains const& 
         });
     }
     localPhase([&] {
-        if (distributed::rank())
+        if (!distributed::rank()) return;
+        if (rt)
+            send[0] = {out.peak, out.peakX, out.kineticY, out.maxVy};
+        else
             send[0] = {out.peak, out.peakX, out.symmetry, out.px, out.py, out.rho, out.velocity,
                 out.pressure, double(out.bytes), double(out.buffers)};
     });
     for (auto const& row : distributed::exchange(std::move(send))) {
         if (row.empty()) continue;
         out.maximum(row.at(0), row.at(1));
+        if (rt) {
+            out.kineticY += row.at(2);
+            out.maxVy = std::max(out.maxVy, row.at(3));
+            out.bytes += row.size() * sizeof(double);
+            ++out.buffers;
+            continue;
+        }
         out.symmetry += row.at(2);
         out.px += row.at(3);
         out.py += row.at(4);
@@ -217,6 +233,7 @@ template <class State>
 void report(Job const& job, Mesh<State> const& mesh, Domains const& domains, Report<State> const& r,
     Diagnostics const& diag, int cycles, std::size_t retries) {
     bool const noh = job.name == "noh";
+    bool const rt = job.name == "rayleigh_taylor";
     std::array<double, 4> boundary{};
     for (int i = 0; i < 4; ++i) {
         auto const& f = r.flux[i];
@@ -229,12 +246,14 @@ void report(Job const& job, Mesh<State> const& mesh, Domains const& domains, Rep
         if (!(std::isfinite(scale) && std::abs(r.error[k]) <= 1.e-9 * scale))
             throw std::runtime_error("Planar FV budget mismatch");
     }
+    if (rt && std::abs(r.impulse - job.end * problems::kRayleighTaylorGravity * r.initial[2]) > 1.e-9)
+        throw std::runtime_error("Planar gravity impulse mismatch");
     if (job.output) output(job, mesh, domains, r);
     std::printf("case=%s steps=%d t=%.17g nx=%d ny=%d order=1 gamma=%.12g mass=%.17g energy=%.17g"
-                " boundary_mass=%.17g boundary_energy=%.17g work=0 mass_error=%.9g energy_error=%.9g"
+                " boundary_mass=%.17g boundary_energy=%.17g work=%.17g mass_error=%.9g energy_error=%.9g"
                 " rho_min=%.9g p_min=%.9g rho_max=%.9g rho_peak_x=%.9g tau_uses=%zu samples=%zu retries=%zu",
         job.name.c_str(), cycles, job.end, job.width, job.width, State::kGamma, r.final[2],
-        r.final[3], boundary[2], boundary[3], r.error[2], r.error[3], r.minRho, r.minP, r.maxRho,
+        r.final[3], boundary[2], boundary[3], r.work, r.error[2], r.error[3], r.minRho, r.minP, r.maxRho,
         diag.peakX, r.fallback, r.cells * cycles, retries);
     for (int d = 0; d < 2; ++d) {
         char const axis = "xy"[d];
@@ -246,7 +265,10 @@ void report(Job const& job, Mesh<State> const& mesh, Domains const& domains, Rep
                 axis, s, flux[2], axis, s, flux[3], axis, s, flux[d]);
         }
     }
-    if (noh)
+    if (rt)
+        std::printf(" gravity_impulse=%.17g max_abs_vy=%.17g kinetic_y=%.17g",
+            r.impulse, diag.maxVy, diag.kineticY);
+    else if (noh)
         std::printf(" shock_radius_exact=%.9g rho_l1=%.9g velocity_l1=%.9g pressure_linf=%.9g",
             job.end / 3, diag.rho, diag.velocity, diag.pressure);
     else {
@@ -266,7 +288,8 @@ distributed::WorkerReply evolve(Job const& job, Domains const& domains) {
     std::optional<Mesh<State>> mesh;
     std::optional<Stepper<State>> step;
     localPhase([&] {
-        mesh.emplace(job.width, layout(job.width, job.name));
+        mesh.emplace(job.width, layout(job.width, job.name),
+            job.name == "rayleigh_taylor" ? physical::rtTopology<2> : physical::topology<2>);
         for (int p = 0; p < int(mesh->layout.size()); ++p) {
             if (!mesh->part.owns(p)) continue;
             auto const& [l, box] = mesh->layout[p];
@@ -312,7 +335,7 @@ distributed::WorkerReply worker(Job job) {
     localPhase([&] {
         domains.emplace(Domains{ref::Domain(job.name, job.width), ref::Domain(job.name, 2 * job.width)});
     });
-    if (job.name == "noh") return evolve<ref::Monatomic>(job, *domains);
+    if (domains->front().monatomic()) return evolve<ref::Monatomic>(job, *domains);
     return evolve<ref::Air>(job, *domains);
 }
 
@@ -326,11 +349,12 @@ void runAmrPlanarFv(Run const& run) {
     namespace d = amr::distributed;
     auto const& a = getOptions().amr;
     bool const noh = run.name == "noh";
-    if ((!noh && run.name != "implosion") || run.srhd || run.integrator != "rk" || run.order != 1 ||
-        !run.restart.empty() || run.outputEvery || run.width < 4 || run.width > 256 ||
+    bool const rt = run.name == "rayleigh_taylor";
+    if ((!noh && !rt && run.name != "implosion") || run.srhd || run.integrator != "rk" || run.order != 1 ||
+        !run.restart.empty() || run.outputEvery || run.width < 4 || run.width > (rt ? 64 : 256) ||
         a.layout != "octree" || a.levels != 1 || a.ratio != 2 || a.subcycle || a.regridInterval ||
         a.regridByFineStep || a.batchCycles || a.partition != AmrPartition::level ||
-        !(run.finalTime > 0 && run.finalTime <= (noh ? 0.6 : 2.5)))
+        !(run.finalTime > 0 && run.finalTime <= (rt ? 5 : noh ? 0.6 : 2.5)))
         throw std::invalid_argument("Invalid synchronized planar FV run");
     amr::planar::Job job{std::string(run.name), run.width, run.finalTime, run.output};
     if (d::sites() == 1) {

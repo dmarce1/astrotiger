@@ -1,11 +1,13 @@
 // Uniform controls compare all five fields against the native planar FV1 solver.
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <hpx/hpx.hpp>
@@ -139,6 +141,177 @@ void failure() {
     require(ok, "retry lost boundary flux");
 }
 
+using Gas = ref::Monatomic;
+constexpr int rtWidth = 12;
+constexpr auto rtName = "rayleigh_taylor";
+
+fv::Domains rtDomains() {
+    return {ref::Domain(rtName, rtWidth), ref::Domain(rtName, 2 * rtWidth)};
+}
+
+void visitOwned(fv::Mesh<Gas>& mesh, auto const& visit) {
+    for (int p = 0; p < int(mesh.layout.size()); ++p) {
+        if (!mesh.part.owns(p)) continue;
+        auto const& [level, box] = mesh.layout[p];
+        forEach(box, [&](auto const& x) { visit(mesh.cells[p][box.flatten(x)], level, x); });
+    }
+}
+
+// Native 2D RT uses DG. Put its cell means into the unmodified volume FV1
+// control with four identical periodic z planes. The z flux difference is
+// zero. Cap both timesteps identically, since their CFL sums differ.
+void uniformRt() {
+    auto const d = rtDomains();
+    ref::Domain const cube("rayleigh_taylor_3d", rtWidth, 4);
+    ref::Grid<ref::VolumeMonatomic> native(cube);
+    for (int i = 0; i < rtWidth; ++i)
+        for (int j = 0; j < rtWidth; ++j) {
+            auto const mean = ref::average(i * cube.dx, (i + 1) * cube.dx, [&](double x) {
+                return ref::average(j * cube.dx, (j + 1) * cube.dx, [&](double y) {
+                    return problems::rayleighTaylor({x, y});
+                });
+            });
+            for (int k = 0; k < cube.nz; ++k) {
+                auto& u = native.cells[cube.index(i, j, k)];
+                u[0] = mean[0];
+                u[1] = mean[1];
+                u[2] = 0;
+                u.setDensity(mean.getDensity());
+                u.setEnergy(mean.getEnergy());
+                u.setTau(mean.getTau());
+            }
+        }
+    fv::Mesh<Gas> mesh(rtWidth, amr::planar::layout(rtWidth, rtName), fv::rtTopology<2>);
+    visitOwned(mesh, [&](Gas& u, int l, auto const& x) { u = fv::profile<Gas>(d[l], x); });
+    fv::Stepper<Gas> step(mesh, d);
+    constexpr double dt = 1. / 256;
+    bool ok = true;
+    double peak = 0;
+    for (int cycle = 0; cycle < 5 * 256; ++cycle) {
+        double const time = cycle * dt;
+        ok &= native.advance(time, dt, 1) == dt;
+        ok &= step.advance(time, dt) == dt;
+        visitOwned(mesh, [&](Gas const& u, int, auto const& x) {
+            for (int k = 0; k < cube.nz; ++k) {
+                auto const& q = native.cells[cube.index(x[0], x[1], k)];
+                ok &= q[2] == 0;
+                for (int f = 0; f < Gas::kFields; ++f)
+                    peak = std::max(peak, std::abs(u[f] - q[f + (f >= 2)]));
+            }
+        });
+    }
+    peak = dist::maximum({peak, 0, 0, 0})[0];
+    if (!dist::rank()) std::printf("Uniform RT t=5 steps=1280 max_field_error=%.17g\n", peak);
+    require(ok && peak < 1.e-12 && !step.retries && !native.retries, "planar RT native FV1 mismatch");
+}
+
+void quietRt(bool jumpOnTransition) {
+    auto const d = rtDomains();
+    auto layout = amr::planar::layout(rtWidth, rtName);
+    if (jumpOnTransition) {
+        // Refine just above the contact to put the density jump on a
+        // hanging face instead of between two fine layers.
+        std::vector<std::vector<amr::PointD<2>>> tags(1);
+        for (int i = 0; i < rtWidth; i += 2) tags[0].push_back({i, rtWidth / 2});
+        layout = amr::makeLayout<2>(rtWidth, std::move(tags), amr::LayoutMode::octree, 2, fv::rtTopology<2>);
+    }
+    fv::Mesh<Gas> mesh(rtWidth, std::move(layout), fv::rtTopology<2>);
+    auto const exact = [&](int l, auto const& x) {
+        double const y = d[l].y(x[1]), rho = y < .5 ? 1 : 2;
+        return ref::gas<Gas>(rho, 0, 0, 2.5 - .5 * rho * (y - .5));
+    };
+    visitOwned(mesh, [&](Gas& u, int l, auto const& x) { u = exact(l, x); });
+    fv::Stepper<Gas> step(mesh, d);
+    double peak = 0;
+    constexpr double end = 1.;
+    int cycles = 0;
+    for (double time = 0; time < end; ++cycles) {
+        double const remaining = end - time;
+        double const dt = step.advance(time, remaining);
+        time = dt >= remaining ? end : time + dt;
+        visitOwned(mesh, [&](Gas const& u, int l, auto const& x) {
+            auto const q = exact(l, x);
+            for (int f = 0; f < Gas::kFields; ++f) peak = std::max(peak, std::abs(u[f] - q[f]));
+        });
+    }
+    peak = dist::maximum({peak, 0, 0, 0})[0];
+    bool ok = peak < 2.e-13 && !step.retries;
+    std::array<double, 7> totals{};
+    for (auto const& [a, b, axis, half] : mesh.plan.interfaces) {
+        if (!mesh.part.owns(a.patch)) continue;
+        if (half >= 0) {
+            ok &= axis == 1;
+            ++totals[0];
+            totals[1] += !mesh.part.owns(b.patch);
+        }
+        if (!mesh.layout[b.patch].box.lowerBound(axis)) {
+            ok &= axis == 0;
+            ++totals[2];
+        }
+    }
+    for (auto const& b : step.boundaries) {
+        ok &= b.axis == 1 && !b.total[0] && !b.total[2] && !b.total[3];
+        totals[b.sign < 0 ? 3 : 4] += b.total[1];
+    }
+    for (auto const& s : step.sources) {
+        totals[5] += s.impulse;
+        totals[6] += s.work;
+    }
+    std::vector<std::vector<double>> send(dist::sites());
+    send[0].assign(totals.begin(), totals.end());
+    totals = {};
+    for (auto const& row : dist::exchange(std::move(send)))
+        for (std::size_t i = 0; i < row.size(); ++i) totals[i] += row[i];
+    if (!dist::rank()) {
+        ok &= totals[0] == 4 * rtWidth && totals[2] == rtWidth + (jumpOnTransition ? 2 : 4);
+        if (!jumpOnTransition && dist::sites() == 2) ok &= totals[1] > 0;
+        ok &= std::abs(totals[3] - 2.75 * end) < 2.e-13 && std::abs(totals[4] - 2 * end) < 2.e-13;
+        ok &= std::abs(totals[5] + .75 * end) < 2.e-13 && std::abs(totals[6]) < 2.e-13;
+        std::printf("Quiet RT contact=%s steps=%d peak=%.9g cf=%.0f remote_cf=%.0f wrap=%.0f work=%.9g\n",
+            jumpOnTransition ? "coarse-fine" : "fine-fine", cycles, peak, totals[0], totals[1], totals[2], totals[6]);
+    }
+    require(ok, "mixed planar RT equilibrium drift");
+}
+
+void retryRt() {
+    auto const d = rtDomains();
+    fv::Mesh<Gas> mesh(rtWidth, amr::planar::layout(rtWidth, rtName), fv::rtTopology<2>);
+    int last = -1;
+    visitOwned(mesh, [&](Gas& u, int l, auto const& x) { u = fv::profile<Gas>(d[l], x); });
+    for (int p = 0; p < int(mesh.layout.size()); ++p)
+        if (mesh.part.owns(p)) last = p;
+    require(last >= 0, "missing RT owner work");
+    fv::Stepper<Gas> step(mesh, d);
+    constexpr double dt = .0001;
+    step.advance(0, dt);
+    auto const accepted = mesh.cells;
+    auto const before = step.sources;
+    auto const walls = step.boundaries;
+    if (dist::rank() + 1 == dist::sites()) mesh.cells[last].back().setTau(-1);
+    bool rejected = false;
+    try {
+        step.advance(dt, dt);
+    } catch (std::runtime_error const&) {
+        rejected = true;
+    }
+    mesh.cells[last].back().setTau(accepted[last].back().getTau());
+    bool ok = rejected && step.retries == 20;
+    for (std::size_t i = 0; i < before.size(); ++i)
+        ok &= step.sources[i].impulse == before[i].impulse && step.sources[i].work == before[i].work;
+    for (std::size_t i = 0; i < walls.size(); ++i) ok &= step.boundaries[i].total == walls[i].total;
+    for (int p = 0; p < int(mesh.layout.size()); ++p)
+        if (mesh.part.owns(p)) ok &= mesh.cells[p] == accepted[p];
+    require(ok, "rejected RT trial published state or source");
+    require(step.advance(dt, dt) == dt, "RT retry failed");
+    fv::Report<Gas> r;
+    r.collect(mesh, step, d, false);
+    if (!dist::rank()) {
+        ok &= std::abs(r.impulse + 1.5 * dt) < 1.e-15 && r.work < 0;
+        for (double e : r.error) ok &= std::abs(e) < 1.e-12;
+    }
+    require(ok, "RT retry count or balance incorrect");
+}
+
 }    // namespace
 
 void checkPlanarFv() {
@@ -152,8 +325,12 @@ void checkPlanarFv() {
     a.blockSize = 2;
     uniform<ref::Air>("implosion", 12, 2.5);
     nativeNoh();
+    uniformRt();
     a.levels = 1;
     failure();
+    quietRt(false);
+    quietRt(true);
+    retryRt();
     for (int width : {10, 16}) {
         for (std::string const name : {"implosion", "noh"}) {
             fv::Domains const d{ref::Domain(name, width), ref::Domain(name, width * 2)};

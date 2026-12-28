@@ -25,6 +25,13 @@ inline constexpr Topology<D> topology = [] {
     return t;
 }();
 
+template <int D>
+inline constexpr Topology<D> rtTopology = [] {
+    Topology<D> t;
+    t.physical[1] = true;
+    return t;
+}();
+
 template <class State>
 struct Mesh {
     static constexpr int D = State::kFields - 3;
@@ -33,11 +40,12 @@ struct Mesh {
 
     int width;
     Layout layout;
+    Topology<D> faces;
     ExchangePlanD<D> plan;
     distributed::Partition<D> part;
     Field cells;
 
-    Mesh(int n, Layout patches);
+    Mesh(int n, Layout patches, Topology<D> boundaries = topology<D>);
     Field field() const;
     PointD<D> point(Cell owned) const;
     void exchange();
@@ -45,10 +53,11 @@ struct Mesh {
 };
 
 template <class State>
-Mesh<State>::Mesh(int n, Layout patches)
+Mesh<State>::Mesh(int n, Layout patches, Topology<D> boundaries)
   : width(n)
   , layout(std::move(patches))
-  , plan(layout, n, validateLayout(layout, n, getOptions().amr.levels, topology<D>), false, false)
+  , faces(boundaries)
+  , plan(layout, n, validateLayout(layout, n, getOptions().amr.levels, faces), false, false)
   , part(layout, plan, distributed::partition(layout, getOptions().amr.levels, distributed::sites(), false)) {
     // No adaptation or coordinate lookups after building the interface list.
     plan.index = {};
@@ -135,6 +144,18 @@ State faceFlux(ref::Domain const& d, State const& u, int axis, int sign, auto co
 template <class State>
 State profile(ref::Domain const& d, auto const& x, double time = 0) {
     if constexpr (State::kFields == 5) {
+        if (d.name == "rayleigh_taylor") {
+            // Project the native unit-square variant of Springel (2010),
+            // sec. 8.8, Eq. 125. The density jump is aligned with a face.
+            return ref::average(x[0] * d.dx, (x[0] + 1) * d.dx, [&](double xx) {
+                return ref::average(x[1] * d.dx, (x[1] + 1) * d.dx, [&](double yy) {
+                    auto const q = problems::rayleighTaylor({xx, yy});
+                    State u;
+                    std::copy(q.begin(), q.end(), u.begin());
+                    return u;
+                });
+            });
+        }
         if (d.name == "noh") {
             return ref::average(x[0] * d.dx, (x[0] + 1) * d.dx, [&](double xx) {
                 return ref::average(x[1] * d.dx, (x[1] + 1) * d.dx, [&](double yy) {
@@ -152,8 +173,12 @@ struct Boundary {
     std::array<double, D + 2> trial{}, total{};
 };
 
-// Tube meshes have physical x faces and periodic transverse directions.
-// For the square and cube, all D pairs of domain faces are physical.
+struct GravityBalance {
+    double impulse = 0, work = 0, trialImpulse = 0, trialWork = 0;
+};
+
+// Tubes have physical x boundaries. Squares and cubes can also select
+// reflecting y walls with periodic lateral directions for Rayleigh-Taylor.
 template <class State, class Grid = Mesh<State>, int PhysicalAxes = State::kFields - 3>
 class Stepper {
     static constexpr int D = State::kFields - 3;
@@ -162,6 +187,7 @@ class Stepper {
     Grid& mesh;
     Domains const& domains;
     int const n, area;
+    bool const gravity;
     Field next;
     std::vector<int> slot, owned;
     std::vector<State> edges;
@@ -169,6 +195,27 @@ class Stepper {
 
     int stride(int axis) const { return axis == 0 ? area : (axis == D - 1 ? 1 : n); }
     int first(int line, int step) const { return line / step * (n * step) + line % step; }
+
+    bool wallAxis(int axis) const {
+        if constexpr (PhysicalAxes == D) return mesh.faces.physical[axis];
+        else return axis < PhysicalAxes;
+    }
+
+    // Hydrostatic pressure reconstruction, Käppeli & Mishra (2016), A&A
+    // 587 A94, secs. 2.1 and 2.3, doi:10.1051/0004-6361/201527815.
+    // As in native FV1 clamp |delta p| to 99% of the central pressure.
+    // Each donor uses its own centre-to-face distance, including at a
+    // coarse/fine y interface. HLLC then sees a stationary contact at rest.
+    double heat(State const& u, int level) const {
+        double const bound = 0.99 * u.getPressure(1 / u.getDensity());
+        double const halfGdy = 0.5 * problems::kRayleighTaylorGravity * domains[level].dx;
+        return std::clamp(halfGdy * u.getDensity(), -bound, bound) * State::kInverseGammaMinusOne;
+    }
+
+    static State shifted(State u, double du) {
+        u.setEnergy(u.getEnergy() + du);
+        return u;
+    }
 
     // One +axis flux per fine subface. Both owners use the same two
     // arguments in the same order. For a synchronized step, sum fine areas
@@ -189,11 +236,16 @@ class Stepper {
         };
         for (auto const& [a, b, d, half] : mesh.plan.interfaces) {
             if (d != axis) continue;
-            auto const flux = solveRiemannProblem(mesh.cells[a.patch][a.index], mesh.cells[b.patch][b.index], axis);
+            auto const& left = mesh.cells[a.patch][a.index];
+            auto const& right = mesh.cells[b.patch][b.index];
+            auto const flux = gravity && axis == 1 ?
+                solveRiemannProblem(shifted(left, heat(left, mesh.layout[a.patch].level)),
+                    shifted(right, -heat(right, mesh.layout[b.patch].level)), axis) :
+                solveRiemannProblem(left, right, axis);
             add(a, b, 1, flux);
             add(b, a, 0, flux);
         }
-        if (axis >= PhysicalAxes) return;
+        if (!wallAxis(axis)) return;
         for (auto& side : boundaries) {
             if (axis != side.axis) continue;
             int const p = side.patch;
@@ -202,7 +254,10 @@ class Stepper {
             side.trial = {};
             for (int line = 0; line < area; ++line) {
                 int const i = offset + first(line, step);
-                auto const flux = faceFlux(d, mesh.cells[p][i], axis, side.sign, mesh.point({p, i}), time, dt);
+                auto const& u = mesh.cells[p][i];
+                auto const flux = gravity ?
+                    ref::boundaryFlux(d, shifted(u, side.sign * heat(u, mesh.layout[p].level)), axis, side.sign, 0, time) :
+                    faceFlux(d, u, axis, side.sign, mesh.point({p, i}), time, dt);
                 edges[(2 * slot[p] + (side.sign > 0)) * area + line] = flux;
                 for (int f = 0; f < D + 2; ++f)
                     side.trial[f] += (dt / d.dx * d.volume()) * flux[f];
@@ -223,13 +278,41 @@ class Stepper {
             for (int line = 0; line < area; ++line) {
                 int i = first(line, step);
                 State left = edges[offset + line];
+                bool const vertical = gravity && axis == 1;
+                int const level = mesh.layout[p].level;
+                double dh = vertical ? heat(from[i], level) : 0;
                 for (int k = 0; k < n; ++k, i += step) {
-                    State const right = k + 1 < n ? solveRiemannProblem(from[i], from[i + step], axis) :
-                                                    edges[offset + area + line];
+                    State const right = [&] {
+                        if (k + 1 == n) return edges[offset + area + line];
+                        if (!vertical) return solveRiemannProblem(from[i], from[i + step], axis);
+                        auto const hi = shifted(from[i], dh);
+                        dh = heat(from[i + step], level);
+                        return solveRiemannProblem(hi, shifted(from[i + step], -dh), axis);
+                    }();
                     for (int f = 0; f < State::fieldCount(); ++f)
                         to[i][f] = std::fma(delta, left[f] - right[f], axis ? to[i][f] : from[i][f]);
                     left = right;
                 }
+            }
+        }
+    }
+
+    // As in Grid::advanceStage, both source terms use old cell means.
+    // Keep wall and gravity budgets provisional until all localities accept.
+    void accelerate(double dt) {
+        double const gy = dt * problems::kRayleighTaylorGravity;
+        for (int p : owned) {
+            auto& source = sources[slot[p]];
+            source.trialImpulse = source.trialWork = 0;
+            double const volume = domains[mesh.layout[p].level].volume();
+            for (int i = 0; i < n * area; ++i) {
+                auto const& old = mesh.cells[p][i];
+                auto& u = next[p][i];
+                double const impulse = gy * old.getDensity(), work = gy * old[1];
+                u[1] += impulse;
+                u.setEnergy(u.getEnergy() + work);
+                source.trialImpulse += impulse * volume;
+                source.trialWork += work * volume;
             }
         }
     }
@@ -264,7 +347,7 @@ class Stepper {
                     if (k) e = std::max(e, cells[i - step].getEnergy());
                     if (k + 1 < n) e = std::max(e, cells[i + step].getEnergy());
                     int const x = box.lowerBound(axis) + k;
-                    if (axis < PhysicalAxes && (!x || x + 1 == domains[level].nx))
+                    if (wallAxis(axis) && (!x || x + 1 == domains[level].nx))
                         e = std::max(e, u.getEnergy());
                 }
                 u.setTau(u.synchronizedTau(e));
@@ -280,11 +363,23 @@ class Stepper {
 
 public:
     std::vector<Boundary<D>> boundaries;
+    std::vector<GravityBalance> sources;
     std::size_t tauUses = 0, retries = 0;
 
     Stepper(Grid& m, Domains const& d)
-      : mesh(m), domains(d), n(getOptions().amr.blockSize), area(D == 2 ? n : n * n), next(m.field()),
-        slot(m.layout.size(), -1) {
+      : mesh(m), domains(d), n(getOptions().amr.blockSize), area(D == 2 ? n : n * n),
+        gravity(PhysicalAxes == D && d[0].name == "rayleigh_taylor"), next(m.field()), slot(m.layout.size(), -1) {
+        if constexpr (PhysicalAxes == D) {
+            if (m.faces.physical != (gravity ? rtTopology<D> : topology<D>).physical)
+                throw std::invalid_argument("Mismatched FV boundary topology");
+            // Complete horizontal layers keep the centres of all lateral
+            // neighbors at the same height. Never silently apply the 1D
+            // pressure correction to a tangential refinement transition.
+            if (gravity)
+                for (auto const& f : m.plan.interfaces)
+                    if (f.axis != 1 && f.half >= 0)
+                        throw std::invalid_argument("Rayleigh-Taylor requires horizontal refinement layers");
+        }
         for (int p = 0; p < int(m.layout.size()); ++p) {
             if (!m.part.owns(p)) continue;
             auto const& [level, box] = m.layout[p];
@@ -293,10 +388,12 @@ public:
             slot[p] = int(owned.size());
             owned.push_back(p);
             for (int a = 0; a < PhysicalAxes; ++a) {
+                if (!wallAxis(a)) continue;
                 if (!box.lowerBound(a)) boundaries.push_back({p, a, -1});
                 if (box.upperBound(a) == d[level].nx) boundaries.push_back({p, a, 1});
             }
         }
+        if (gravity) sources.resize(owned.size());
         edges.resize(owned.size() * 2 * area);
         energy.resize(owned.size() * n * area);
     }
@@ -330,6 +427,7 @@ public:
         mesh.exchange();
         for (int trial = 0; trial < 20 && time + dt > time; ++trial, dt *= 0.5) {
             for (int axis = 0; axis < D; ++axis) sweep(axis, time, dt);
+            if (gravity) accelerate(dt);
             std::size_t fallback = 0;
             if (!synchronize(fallback)) {
                 ++retries;
@@ -337,6 +435,10 @@ public:
             }
             mesh.cells.swap(next);
             tauUses += fallback;
+            for (auto& source : sources) {
+                source.impulse += source.trialImpulse;
+                source.work += source.trialWork;
+            }
             for (auto& side : boundaries)
                 for (int f = 0; f < D + 2; ++f) side.total[f] += side.trial[f];
             return dt;

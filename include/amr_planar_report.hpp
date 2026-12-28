@@ -18,6 +18,7 @@ struct Report {
     static constexpr int D = State::kFields - 3;
     using Integral = std::array<double, D + 2>;
     Integral initial{}, final{}, error{};
+    double impulse = 0, work = 0;
     std::array<Integral, 2 * D> flux{};
     std::size_t cells = 0, fine = 0, remote = 0, faces = 0, cf = 0, bytes = 0, packets = 0, fallback = 0;
     std::size_t reportBytes = 0, reportPackets = 0;
@@ -40,13 +41,14 @@ private:
                 coarse += f.half >= 0;
             }
         }
-        std::size_t size = 8 + step.boundaries.size() * (D + 2);
+        std::size_t size = 8 + 2 * step.sources.size() + step.boundaries.size() * (D + 2);
         for (int p = 0; p < int(mesh.layout.size()); ++p)
             if (mesh.part.owns(p)) size += 2 * (D + 2) + (fields ? mesh.cells[p].size() * State::kFields : 0);
         row.reserve(size);
         row = {double(cross), double(coarse), double(mesh.part.bytes), double(mesh.part.packets),
             double(step.tauUses), 0, 0, 0};
         auto b = step.boundaries.begin();
+        auto src = step.sources.begin();
         for (int p = 0; p < int(mesh.layout.size()); ++p) {
             if (!mesh.part.owns(p)) continue;
             auto const& [level, box] = mesh.layout[p];
@@ -65,6 +67,11 @@ private:
             });
             for (auto const& sum : {start, finish})
                 for (double v : sum) row.push_back(v * d.volume());
+            if (src != step.sources.end()) {
+                row.push_back(src->impulse);
+                row.push_back(src->work);
+                ++src;
+            }
             while (b != step.boundaries.end() && b->patch == p) {
                 row.insert(row.end(), b->total.begin(), b->total.end());
                 ++b;
@@ -127,7 +134,12 @@ public:
             };
             add(initial);
             add(final);
+            if (d[level].name == "rayleigh_taylor") {
+                impulse += row.at(pos++);
+                work += row.at(pos++);
+            }
             for (int a = 0; a < D; ++a) {
+                if (!mesh.faces.physical[a]) continue;
                 if (!box.lowerBound(a)) add(flux[2 * a]);
                 if (box.upperBound(a) == d[level].nx) add(flux[2 * a + 1]);
             }
@@ -142,6 +154,8 @@ public:
             error[f] = final[f] - initial[f];
             for (int a = 0; a < D; ++a) error[f] -= flux[2 * a][f] - flux[2 * a + 1][f];
         }
+        error[1] -= impulse;
+        error[D + 1] -= work;
     }
 };
 
