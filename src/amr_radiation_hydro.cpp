@@ -39,6 +39,11 @@ namespace {
 template <class Gas>
 RadiationHydro<Gas>::RadiationHydro(
     Gas& gas, M1Mesh& light, double mu, Opacities opacity, double ratio)
+  : RadiationHydro(gas, light, mu, opacity, ratio, false) {}
+
+template <class Gas>
+RadiationHydro<Gas>::RadiationHydro(
+    Gas& gas, M1Mesh& light, double mu, Opacities opacity, double ratio, bool distributed)
   : gas_(gas)
   , light_(light)
   , mu_(mu)
@@ -47,8 +52,8 @@ RadiationHydro<Gas>::RadiationHydro(
   , base_(std::min(gas.baseWidth(), light.width_))
   , gasOffset_(offset(gas.baseWidth(), base_))
   , lightOffset_(offset(light.width_, base_)) {
-    if (gas.partitioned() || light.partition_ || !light.size() || gas.omega().rotating() ||
-        gas.scale().enabled() || gas.reacting()) {
+    if (gas.partitioned() != distributed || bool(light.partition_) != distributed ||
+        !light.size() || gas.omega().rotating() || gas.scale().enabled() || gas.reacting()) {
         throw std::invalid_argument("Expected synchronized stationary Euler and M1 meshes");
     }
     if (!(mu > 0 && std::isfinite(mu) && ratio >= 1 && std::isfinite(ratio) && opacity.kappa >= 0 &&
@@ -157,34 +162,41 @@ auto RadiationHydro<Gas>::visit(
             }
         }
     }
-    if (g.patch >= 0) {
-        auto& out = gas_.sourceScratch(g.patch);
-        for (int f = 0; f < 5; ++f) {
-            int const field = f < 3 ? f : f + 1;
-            auto& u = result.gas[f];
-            for (double value : u) {
-                if (!std::isfinite(value)) {
-                    throw std::runtime_error("Nonfinite AMR gas source projection");
-                }
-            }
-            if (field >= 4) {
-                if (!(u[0] > 0)) {
-                    throw std::runtime_error("Nonpositive AMR gas energy or tracer");
-                }
-                double const theta =
-                    Gas::State::positiveTheta(u[0], dgBernsteinMinimum<double, 3, order>(u));
-                for (size_t m = 1; m < u.size(); ++m) {
-                    u[m] *= theta;
-                }
-            }
-            cell_simd::store(out[field], g.index, u);
-        }
-    }
-    if (r.patch >= 0) {
-        checkLight(result.light);
-        light_.pending_[r.patch][r.index] = result.light;
-    }
+    if (g.patch >= 0) storeGas(g, result.gas);
+    if (r.patch >= 0) storeLight(r, result.light);
     return result;
+}
+
+template <class Gas>
+void RadiationHydro<Gas>::storeGas(Cell g, std::array<Modes, 5>& fields) {
+    constexpr int order = Gas::order;
+    auto& out = gas_.sourceScratch(g.patch);
+    for (int f = 0; f < 5; ++f) {
+        int const field = f < 3 ? f : f + 1;
+        auto& u = fields[f];
+        for (double value : u) {
+            if (!std::isfinite(value)) {
+                throw std::runtime_error("Nonfinite AMR gas source projection");
+            }
+        }
+        if (field >= 4) {
+            if (!(u[0] > 0)) {
+                throw std::runtime_error("Nonpositive AMR gas energy or tracer");
+            }
+            double const theta =
+                Gas::State::positiveTheta(u[0], dgBernsteinMinimum<double, 3, order>(u));
+            for (size_t m = 1; m < u.size(); ++m) {
+                u[m] *= theta;
+            }
+        }
+        cell_simd::store(out[field], g.index, u);
+    }
+}
+
+template <class Gas>
+void RadiationHydro<Gas>::storeLight(Cell r, std::array<double, 4> const& values) {
+    checkLight(values);
+    light_.pending_[r.patch][r.index] = values;
 }
 
 template <class Gas>

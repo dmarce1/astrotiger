@@ -686,6 +686,7 @@ add_hpx_executable(
     ${octoII_header}
 )
 include(cmake/amr_noh.cmake)
+include(cmake/amr_coupling.cmake)
 
 if(OCTOII_BUILD_MMS)
   set_source_files_properties(src/problems.cpp PROPERTIES COMPILE_DEFINITIONS OCTOII_BUILD_MMS)
@@ -1791,6 +1792,7 @@ if(BUILD_TESTING)
     tests/test_amr_ratio_radiation.cpp
     tests/test_euler_moments.cpp
     tests/test_amr_io.cpp
+    tests/test_amr_coupled_io.cpp
     tests/test_amr_rotation.cpp
     tests/test_scale_factor.cpp
     tests/test_moving_flux.cpp
