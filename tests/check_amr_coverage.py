@@ -7,6 +7,7 @@ import json
 import re
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmark"))
@@ -85,7 +86,8 @@ class Coverage(unittest.TestCase):
 
     def test_physical_controls(self):
         for name in coverage.PHYSICAL:
-            self.assertEqual(self.cases[name], ["physical", 10])
+            width = 12 if name in coverage.RT else 10
+            self.assertEqual(self.cases[name], ["physical", width])
             flags = coverage.options(name, *self.cases[name])
             self.assertIn("--grid.order=1", flags)
             self.assertEqual("--hydro.gamma=1.4" in flags, name.startswith("implosion"))
@@ -99,9 +101,23 @@ class Coverage(unittest.TestCase):
         for bad in (dict(fine_cells="0"), dict(my_error="1"), dict(mass_error="nan"), dict(p_min="0")):
             with self.assertRaises(ValueError):
                 coverage.check_physical_state(dict(state, **bad), "implosion", 10)
+        rt = dict(state, case="rayleigh_taylor", t=".01", gamma=str(5 / 3), gravity_impulse="-.005",
+                  work="0", max_abs_vy=".05", kinetic_y=".0004")
+        coverage.check_physical_state(rt, "rayleigh_taylor", 10)
+        for key in ("gravity_impulse", "max_abs_vy", "kinetic_y"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_physical_state(dict(rt, **{key: "0"}), "rayleigh_taylor", 10)
         del state["y1_normal"]
         with self.assertRaisesRegex(ValueError, "face"):
             coverage.check_physical_state(state, "implosion", 10)
+
+    def test_vertical_energy(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "profile.csv"
+            path.write_text("rho,vy,dx\n2,.5,.5\n")
+            coverage.check_vertical_energy(path, 3, 8, .03125, .03125000000000001)
+            with self.assertRaisesRegex(ValueError, "vertical energy"):
+                coverage.check_vertical_energy(path, 3, 8, .03125, .0625)
 
     def test_volume_moments(self):
         for name in coverage.VOLUME_MOMENTS:
