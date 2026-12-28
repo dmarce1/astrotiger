@@ -188,7 +188,7 @@ std::shared_ptr<LeafMesh const> PacketPatch::topology(
     LeafMesh const &mesh, std::span<unsigned const> owners) {
     validateConfig(config_);
     if (!config_.amrLevels || config_.mode != RadiationMode::imc || config_.cuda ||
-        (coupled() && !packet_thermal::supported(config_)) || config_.distribution ||
+        !packet_thermal::validModel(config_) || config_.distribution ||
         !mesh.compatible(config_.nx, config_.boundary == Boundary::periodic, config_.amrLevels) ||
         mesh.leaves.size() != owners.size() || owners.size() > config_.maxCells) {
         throw std::invalid_argument("Expected a supported MCFLD IMC octree");
@@ -250,6 +250,7 @@ PacketPatch::PacketPatch(Config const &config, LeafMesh const &mesh, std::span<u
   : config_(config)
   , grid_(config_, topology(mesh, owners)) {
     if (coupled()) {
+        if (packet_thermal::illuminated(config_)) normalizeSource(mesh);
         grid_.absorptionExtinction.resize(global_.size());
         grid_.scatteringExtinction.resize(global_.size());
     } else {
@@ -323,7 +324,9 @@ PacketPatch::Result PacketPatch::stream(
 
 PacketPatch::Result PacketPatch::resume(
     std::span<Medium const> material, Result const &current, Time dt) {
-    return trace(material, current.census, dt, &current.tally);
+    auto result = trace(material, current.census, dt, &current.tally);
+    result.injected = current.injected;
+    return result;
 }
 
 PacketPatch::Result PacketPatch::trace(std::span<Medium const> material,
@@ -606,6 +609,7 @@ PacketPatch::Transfer PacketPatch::regrid(LeafMesh const &mesh, std::span<unsign
             throw std::invalid_argument("Invalid MCFLD conserved field count");
         assembly.emplace(*next, config_, std::span(next->patch->grid_.gas).first(
             coupled() ? next->material.size() : 0));
+        next->state.injected = current.injected;
         next->state.tally.escaped = current.tally.escaped;
         next->state.tally.crossings = current.tally.crossings;
         signature = next->patch->signature_;
@@ -957,6 +961,7 @@ void PacketPatch::checkAccepted(LeafMesh const &mesh, std::span<unsigned const> 
         addLeaf(signature, mesh.leaves[i], owners[i]);
     if (signature != signature_) throw std::invalid_argument("Stale MCFLD checkpoint layout");
     auto const &t = current.tally;
+    packet_thermal::checkInjection(config_, current.injected);
     checkTally(t, global_.size());
     if (t.incoming.size() != global_.size() || t.incomingMoment.size() != global_.size() ||
         t.interfaceUnderflowTerminations || t.interfaceAnalogTailEncounters ||

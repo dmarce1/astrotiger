@@ -35,7 +35,16 @@ struct PacketPatch {
         VelocityVector frame{};
     };
 
+    // Cumulative sampled laboratory four-momentum supplied by the source.
+    // Material tallies continue to contain gas exchange alone.
+    struct Injection {
+        Energy energy{};
+        MomentumVector momentum{};
+        bool operator==(Injection const &) const = default;
+    };
+
     struct Result {
+        Injection injected;
         std::vector<flight::Ray> census;
         PacketTally tally;
         std::size_t sent = 0, terminal = 0, received = 0, resumed = 0, batches = 0, largestBatch = 0;
@@ -125,6 +134,10 @@ private:
     std::vector<Route> remote_;
     std::size_t signature_ = 0;
     Grid grid_;
+    // Rebuilt from the replicated octree at construction, remap and restart.
+    double nearestSquared_ = 0., weightSum_ = 0.;
+    void normalizeSource(LeafMesh const &mesh);
+    double sourceWeight(Leaf const &leaf) const;
 };
 
 } // namespace mcfld

@@ -120,11 +120,12 @@ void verify(Checks &checks, PacketRestart const &run, Grid const &ref, Radiation
         double(w.received), double(w.resumed + w.terminal), double(w.fields),
         double(w.fieldsReceived), double(w.rays), double(w.raysReceived),
         double(w.flightBuffers), double(w.migrationBytes), double(w.migrationBuffers), double(exact),
-        heating, cooling, impulse};
+        heating, cooling, impulse, s.injected.energy.value(), s.injected.momentum[0].value(),
+        s.injected.momentum[1].value(), s.injected.momentum[2].value()};
     ledger[0].insert(ledger[0].end(), maxima.begin(), maxima.end());
     auto const parts = d::exchange(std::move(ledger));
     if (d::rank()) return;
-    std::array<double, 24> sum{};
+    std::array<double, 28> sum{};
     for (auto const &part : parts) {
         for (std::size_t i = 0; i < sum.size(); ++i) sum[i] += part.at(i);
         for (std::size_t i = 0; i < maxima.size(); ++i)
@@ -136,18 +137,24 @@ void verify(Checks &checks, PacketRestart const &run, Grid const &ref, Radiation
         "photon=%.5g position=%.5g direction=%.5g heat=%.5g cool=%.5g impulse=%.5g\n",
         d::sites(), step, maxima[0], maxima[1], maxima[2], maxima[3], maxima[4], maxima[5],
         sum[21], sum[22], sum[23]);
-    checks.require(std::abs(sum[0] - start.energy) < 3.e-12 &&
-        std::abs(sum[4]) < 1.e-13 && sum[8] == serial.packets().size() &&
+    if (diag.injectedRadiation > Energy{})
+        std::printf("MCFLD injected sites=%zu step=%u E=%.16g native=%.16g "
+            "p=(%.8g,%.8g,%.8g)\n", d::sites(), step, sum[24], diag.injectedRadiation.value(),
+            sum[25], sum[26], sum[27]);
+    checks.require(close(sum[24], diag.injectedRadiation.value()) &&
+        std::abs(sum[0] - start.energy - sum[24]) < 3.e-12 &&
+        std::abs(sum[4] - sum[24]) < 1.e-13 && sum[8] == serial.packets().size() &&
         sum[9] == diag.crossings, "thermal global census, crossings and gas energy conservation");
     for (int a = 0; a < 3; ++a)
-        checks.require(close(sum[1 + a], start.momentum[a]) && close(sum[5 + a], 0.),
+        checks.require(close(sum[1 + a], start.momentum[a] + sum[25 + a]) &&
+            close(sum[5 + a], sum[25 + a]),
             "thermal gas and cumulative recoil momentum conservation");
     checks.require(sum[10] == sum[11] && sum[11] == sum[12] &&
         sum[13] == sum[14] && sum[15] == sum[16], "closed thermal HPX transfers");
     std::printf("MCFLD thermal sites=%zu step=%u cells=%zu rays=%.0f exact=%.0f passes=%zu "
         "errE=%.4g net=%.4g sent=%.0f/%.0f fields=%.0f moved=%.0f migration=%.0f/%.0f\n",
-        d::sites(), step, ref.size(), sum[8], sum[20], w.passes, sum[0] - start.energy,
-        sum[4], sum[10], sum[17], sum[13], sum[15], sum[18], sum[19]);
+        d::sites(), step, ref.size(), sum[8], sum[20], w.passes, sum[0] - start.energy - sum[24],
+        sum[4] - sum[24], sum[10], sum[17], sum[13], sum[15], sum[18], sum[19]);
 }
 
 PacketWork veto(Checks &checks, PacketRestart &run, PacketPlacement const &place) {

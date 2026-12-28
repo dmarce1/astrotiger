@@ -65,8 +65,11 @@ struct PacketRestart {
         Time dt, PacketPlacement const &placement, PacketInitializer const &initialize);
 
     // Radiation substep only, with moving gas, Kramers absorption and a
-    // zero initial census. No gas fluxes or external luminosity. Split
-    // rejected centered steps as in Radiation::step, then regrid once.
+    // zero initial census. Positive sphere luminosity requires explicit
+    // Kramers opacity. As in Radiation::step, mix thermal and external
+    // energy in one packet ensemble, rejecting any in-support input
+    // lost to rounding. Subdivide on physical rejection and regrid
+    // once per completed interval. No gas fluxes or diffusion.
     using GasInitializer = std::function<Conserved(std::uint32_t)>;
     static PacketRestart startThermal(Config const &config, std::shared_ptr<LeafMesh const> mesh,
         Time dt, PacketPlacement const &placement, GasInitializer const &initialize);

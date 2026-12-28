@@ -16,9 +16,18 @@ void reject(double code, std::exception_ptr const &error, char const *message);
 inline constexpr unsigned subdivisionLimit = 12; // Radiation::step
 
 inline bool supported(Config const &c) {
-    return c.materialOpacity.model == OpacityModel::kramers && c.hydro &&
-        !c.subcycle && c.problem != "sphere";
+    return c.materialOpacity.model == OpacityModel::kramers && c.hydro && !c.subcycle;
 }
+
+inline bool illuminated(Config const &c) {
+    return c.problem == "sphere" && c.sphereLuminosity > Power{};
+}
+
+inline bool validModel(Config const &c) {
+    return (!usesMaterialOpacity(c) && !illuminated(c)) || supported(c);
+}
+
+void checkInjection(Config const &c, PacketPatch::Injection const &injected);
 
 // The material model in the agreed controls selects the row type. The
 // Kramers coefficients and frame are derived, so the same seven CGS words
