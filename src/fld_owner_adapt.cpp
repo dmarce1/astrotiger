@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -300,7 +301,8 @@ Packet transfer(Reader &read, amr::ExchangePlanD<3> const &plan, Layout const &l
 
 namespace fld {
 
-GrayAdapt adaptGray(dist::MeshToken key, dist::MeshToken next, bool accept, GrayReview const &review) {
+GrayAdapt adaptGray(dist::MeshToken key, dist::MeshToken next, bool accept,
+    GrayReview const &review, GrayOwner::Initial const &initial) {
     using namespace migration;
     auto &slot = grayOwners();
     // A previously abandoned attempt can have consumed next on just
@@ -324,6 +326,8 @@ GrayAdapt adaptGray(dist::MeshToken key, dist::MeshToken next, bool accept, Gray
     std::vector<Tile> tiles;
     std::exception_ptr failure;
     try {
+        if (initial && state.steps())
+            throw std::invalid_argument("Gray FLD analytic sampling requires the initial epoch");
         if (!state.periodic())
             throw std::invalid_argument("Gray FLD adaptation requires periodic boundaries");
         if (width < 4 || !std::has_single_bit(unsigned(width)) || a.levels < 0 || a.levels > 14 ||
@@ -341,7 +345,8 @@ GrayAdapt adaptGray(dist::MeshToken key, dist::MeshToken next, bool accept, Gray
     } catch (...) {
         failure = std::current_exception();
     }
-    auto const flags = dist::maximum({failure ? 1. : 0., double(a.levels), -double(a.levels), 0.});
+    double const mode = double(a.levels) * 2 + bool(initial);
+    auto const flags = dist::maximum({failure ? 1. : 0., mode, -mode, 0.});
     if (flags[0] || flags[1] != -flags[2]) {
         if (failure) std::rethrow_exception(failure);
         throw std::runtime_error("Gray FLD tagging rejected by a peer");
@@ -368,10 +373,17 @@ GrayAdapt adaptGray(dist::MeshToken key, dist::MeshToken next, bool accept, Gray
     }
 
     try {
-        auto values = transfer(*reader, *plan, layout);
+        // Initial refinement samples the analytic pulse on the new leaves.
+        // No inter-owner donor values are needed until the first solve.
+        Packet values;
+        if (!initial) values = transfer(*reader, *plan, layout);
         reader.reset();
         plan.reset();
-        change->candidate = state.remap(std::move(layout), std::move(values));
+        if (initial) {
+            auto const s = state.setup();
+            change->candidate = std::make_unique<GrayOwner>(
+                layout, s.width, s.length, s.medium, initial, s.options);
+        } else change->candidate = state.remap(std::move(layout), std::move(values));
         if (review && !review(*change->candidate, stats)) accept = false;
     } catch (...) {
         failure = std::current_exception();

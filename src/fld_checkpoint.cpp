@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <fstream>
+#include <iomanip>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -103,7 +105,7 @@ void validate(GraySetup const &setup, Epoch const &epoch, double finalTime) {
 // The accepted step uses a native uint64 attribute. Split it into two
 // exactly representable words for the double channel.
 template <bool Writing>
-void header(File &file, GraySetup const &setup, Epoch &epoch, double finalTime) {
+void header(File &file, GraySetup const &setup, Epoch &epoch, double finalTime, GrayHistory *history) {
     auto const &a = getOptions().amr;
     auto const &m = setup.medium;
     auto const &opts = setup.options;
@@ -136,6 +138,12 @@ void header(File &file, GraySetup const &setup, Epoch &epoch, double finalTime) 
             require(value == expected, name);
             data.push_back(value);
         }
+        if (history) {
+            scalar("radiation_fld_initial_mean", history->initialMean, H5::PredType::NATIVE_DOUBLE);
+            scalar("layout_changes", history->changes, H5::PredType::NATIVE_UINT64);
+            data.insert(data.end(), {history->initialMean, double(history->changes >> 32),
+                double(std::uint32_t(history->changes))});
+        }
         scalar("step", epoch.steps, H5::PredType::NATIVE_UINT64);
         scalar("time", epoch.time, H5::PredType::NATIVE_DOUBLE);
         scalar("until_regrid", epoch.remaining, H5::PredType::NATIVE_INT);
@@ -147,6 +155,11 @@ void header(File &file, GraySetup const &setup, Epoch &epoch, double finalTime) 
     collectively([&] {
         std::size_t j = 0;
         for (auto const &[name, value] : settings) require(data.at(j++) == value, name);
+        if (history) {
+            history->initialMean = data.at(j);
+            history->changes = (std::uint64_t(data.at(j + 1)) << 32) | std::uint32_t(data.at(j + 2));
+            j += 3;
+        }
         Epoch const saved{(std::uint64_t(data.at(j)) << 32) | std::uint32_t(data.at(j + 1)),
             data.at(j + 2), int(data.at(j + 3)), int(data.at(j + 4))};
         if constexpr (Writing)
@@ -154,6 +167,9 @@ void header(File &file, GraySetup const &setup, Epoch &epoch, double finalTime) 
                 epoch.remaining == saved.remaining && epoch.patches == saved.patches, "inconsistent owners");
         epoch = saved;
         validate(setup, epoch, finalTime);
+        if (history)
+            require(std::isfinite(history->initialMean) && history->initialMean > 0 &&
+                history->changes <= epoch.steps, "invalid FLD run history");
     });
 }
 
@@ -248,8 +264,67 @@ void topology(File &file, auto &layout, std::size_t count) {
     console([&] { table->close(); });
 }
 
+// Uniform patch grids (and a domain-wide root block) are cut into
+// x slabs solely for ownership. Rebuild the cut before routing rows so
+// the first scheduled regrid after a restart cannot count it as a mesh
+// change. Only the exact initialLayout/taggedLayout pattern qualifies.
+// Concatenating these slabs is the original cube's flatten order.
+void restoreUniformCut(Layout &layout, int width) {
+    auto const &a = getOptions().amr;
+    int const level = layout.front().level;
+    if (level < 0 || level > a.levels ||
+        (a.layout == "octree" && (level || width != a.blockSize))) return;
+    int const n = width * amr::refinementPower(level);
+    if (layout.size() > std::size_t(n)) return;
+    int const old = int(layout.size());
+    int const count = int(std::min<std::size_t>(n, d::sites()));
+    if (old == count) return;
+    auto const slab = [n](int i, int parts) {
+        return amr::Region<3>({i * n / parts, 0, 0}, {(i + 1) * n / parts, n, n});
+    };
+    for (int i = 0; i < old; ++i)
+        if (layout[i].level != level || layout[i].box != slab(i, old)) return;
+    layout.clear();
+    for (int i = 0; i < count; ++i) layout.push_back({level, slab(i, count)});
+}
+
+// Consume the same layout-ordered blocks as HDF5, including blocks which
+// straddle patches. Keep only the current position and the stream buffer.
+struct Profile {
+    std::ofstream out;
+    double length;
+    std::size_t patch = 0, used = 0;
+
+    void write(Layout const &layout, int width, std::span<double const> rows) {
+        while (!rows.empty()) {
+            auto const &[level, box] = layout[patch];
+            double const dx = length / (width * amr::refinementPower(level));
+            auto const n = std::min<std::size_t>(rows.size() / 2, box.volume() - used);
+            auto offset = used;
+            int x[3];
+            for (int d = 2; d >= 0; --d) {
+                x[d] = box.lowerBound(d) + int(offset % box.span(d));
+                offset /= box.span(d);
+            }
+            for (std::size_t i = 0; i < n; ++i) {
+                for (int v : x) out << (v + .5) * dx << ',';
+                out << rows[2 * i] << ',' << rows[2 * i + 1] << ',' << rows[2 * i] << ','
+                    << level << ',' << dx << '\n';
+                for (int d = 2; d >= 0 && ++x[d] == box.upperBound(d); --d)
+                    x[d] = box.lowerBound(d);
+            }
+            rows = rows.subspan(2 * n);
+            used += n;
+            if (used == std::size_t(box.volume())) {
+                ++patch;
+                used = 0;
+            }
+        }
+    }
+};
+
 template <bool Writing>
-GrayStream fields(File &file, Layout const &layout, int width, auto &values) {
+GrayStream fields(File &file, Layout const &layout, int width, auto &values, Profile *profile = nullptr) {
     auto const sites = d::sites(), me = d::rank();
     std::vector<std::size_t> owners;
     std::size_t cells = 0, local = 0;
@@ -286,7 +361,7 @@ GrayStream fields(File &file, Layout const &layout, int width, auto &values) {
     Table table;
     Buffer block;
     console([&] {
-        openTable<Writing>(table, file, "energy_heat", H5::PredType::NATIVE_DOUBLE, cells, 2);
+        if (file) openTable<Writing>(table, file, "energy_heat", H5::PredType::NATIVE_DOUBLE, cells, 2);
         block.resize(2 * std::min(cells, batch));
     });
     if constexpr (!Writing) collectively([&] { values.resize(2 * local); });
@@ -330,7 +405,10 @@ GrayStream fields(File &file, Layout const &layout, int width, auto &values) {
             for (std::size_t i = 0; i < 2 * count; i += 2)
                 require(std::isfinite(block[i]) && block[i] >= 0 &&
                     std::isfinite(block[i + 1]) && block[i + 1] > 0, "invalid energy or heat");
-            if constexpr (Writing) io();
+            if constexpr (Writing) {
+                if (table) io();
+                if (profile) profile->write(layout, width, std::span(block).first(2 * count));
+            }
         };
         if constexpr (!Writing) console(disk);
 
@@ -363,38 +441,61 @@ GrayStream fields(File &file, Layout const &layout, int width, auto &values) {
         cursor += sizes[me];
     }
     console([&] {
-        table->close();
-        file->close();
+        if (table) table->close();
+        if (file) file->close();
+        if (profile) profile->out.close();
     });
     return stats;
 }
 
 }    // namespace
 
-GrayStream GrayCheckpoint::save(Token key, std::string const &path) {
+GrayStream GrayCheckpoint::save(Token key, std::string const &path,
+    GrayHistory const *history, std::string const &csv) {
     auto &slot = grayOwners();
     double const id = key == slot.key() ? key : 0;
-    auto const vote = d::maximum({id, -id, 0., 0.});
-    require(vote[0] && vote[0] == -vote[1], "stale write source");
+    double const mode = !path.empty() + 2 * !csv.empty() + 4 * bool(history);
+    auto const vote = d::maximum({id, -id, mode, -mode});
+    require(vote[0] && vote[0] == -vote[1] && vote[2] == -vote[3] &&
+        (!path.empty() || !csv.empty()), "stale write source or inconsistent output");
     auto const &owner = slot.get(key);
     auto const &layout = owner.layout();
     Epoch epoch{owner.steps(), owner.time(), owner.untilRegrid(), int(layout.size())};
     output_detail::PendingOutput pending(path + ".tmp");
+    output_detail::PendingOutput text(csv + ".tmp");
     File file;
+    std::optional<Profile> profile;
     console([&] {
-        file.emplace(pending.path, H5F_ACC_EXCL);
-        pending.owned = true;
+        if (!path.empty()) {
+            file.emplace(pending.path, H5F_ACC_EXCL);
+            pending.owned = true;
+        }
+        if (!csv.empty()) {
+            auto &out = profile.emplace().out;
+            profile->length = owner.setup().length;
+            out.open(text.path, std::ios::noreplace);
+            require(out.is_open(), "unable to create FLD profile");
+            text.owned = true;
+            out.exceptions(std::ios::badbit | std::ios::failbit);
+            out << "x,y,z,E,gas_energy,E_g0,level,dx\n" << std::setprecision(17);
+        }
     });
-    header<true>(file, owner.setup(), epoch, owner.time());
-    topology<true>(file, layout, epoch.patches);
+    if (!path.empty()) {
+        GrayHistory copy = history ? *history : GrayHistory{};
+        header<true>(file, owner.setup(), epoch, owner.time(), history ? &copy : nullptr);
+        topology<true>(file, layout, epoch.patches);
+    }
     auto data = owner.values();
-    auto stats = fields<true>(file, layout, owner.width(), data);
-    console([&] { pending.publish(path); });
+    auto stats = fields<true>(file, layout, owner.width(), data, profile ? &*profile : nullptr);
+    console([&] {
+        if (file) pending.publish(path);
+        if (profile) text.publish(csv);
+    });
     return stats;
 }
 
 GrayStream GrayCheckpoint::load(Token key, Token next, GraySetup const &setup,
-    std::string const &path, double finalTime) {
+    std::string const &path, double finalTime, GrayHistory *history) {
     auto &slot = grayOwners();
     std::optional<d::OwnerSlot<GrayOwner>::Change> change;
     if (key) {
@@ -413,8 +514,10 @@ GrayStream GrayCheckpoint::load(Token key, Token next, GraySetup const &setup,
     Buffer values;
     File file;
     console([&] { file.emplace(path, H5F_ACC_RDONLY); });
-    header<false>(file, setup, epoch, finalTime);
+    GrayHistory restored;
+    header<false>(file, setup, epoch, finalTime, history ? &restored : nullptr);
     topology<false>(file, layout, epoch.patches);
+    if (history) collectively([&] { restoreUniformCut(layout, setup.width); });
     auto stats = fields<false>(file, layout, setup.width, values);
     std::unique_ptr<GrayOwner> candidate;
     collectively([&] {
@@ -438,6 +541,7 @@ GrayStream GrayCheckpoint::load(Token key, Token next, GraySetup const &setup,
             throw std::runtime_error("Gray FLD restart open rejected");
         }
     }
+    if (history) *history = restored;
     return stats;
 }
 

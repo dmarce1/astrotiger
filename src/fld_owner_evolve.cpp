@@ -88,7 +88,11 @@ Request describe(Token key, GrayGoal goal) {
         bits(opts.maxDiffusionLength), bits(constants.c), bits(constants.aR), bits(constants.kB), bits(constants.amu)};
 }
 
-Token nextToken() {
+}    // namespace lifecycle
+
+amr::distributed::MeshToken nextGrayToken() {
+    namespace d = amr::distributed;
+    using Token = d::MeshToken;
     Token next = 0;
     if (!d::rank()) {
         try {
@@ -101,6 +105,8 @@ Token nextToken() {
     if (!id) throw std::overflow_error("Gray FLD token exhausted");
     return Token(id);
 }
+
+namespace lifecycle {
 
 double step(GrayOwner const &owner) {
     int level = 0;
@@ -148,7 +154,7 @@ GrayProgress evolveGray(amr::distributed::MeshToken key, GrayGoal goal, GrayRevi
         auto const remaining = owner.untilRegrid();
         bool const stop = owner.time() == goal.finalTime || owner.steps() == goal.stopStep;
         if (!remaining && !(stop && goal.deferRegrid)) {
-            auto const next = lifecycle::nextToken();
+            auto const next = nextGrayToken();
             auto const transfer = adaptGray(key, next, true, review);
             lifecycle::accumulate(result.transfers, transfer);
             ++result.regrids;

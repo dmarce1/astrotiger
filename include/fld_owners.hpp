@@ -69,6 +69,11 @@ struct GrayProgress {
 };
 
 class GrayOwner {
+public:
+    // Radiation energy density and material internal energy at owned level coordinates.
+    using Initial = std::function<std::array<double, 2>(int, amr::PointD<3> const &)>;
+
+private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
     explicit GrayOwner(std::unique_ptr<Impl> state);
@@ -78,15 +83,12 @@ class GrayOwner {
     static std::unique_ptr<GrayOwner> restored(GraySetup const &setup, Layout layout,
         std::vector<double> values, double time, std::size_t steps, bool pending);
     friend GrayAdapt adaptGray(amr::distributed::MeshToken, amr::distributed::MeshToken,
-        bool, GrayReview const &);
+        bool, GrayReview const &, Initial const &);
     friend GrayProgress evolveGray(amr::distributed::MeshToken, GrayGoal, GrayReview const &);
     GrayBatch interval(double maxDt, int limit, double end, double &lastDt);
     std::unique_ptr<GrayOwner> remap(Layout layout, std::vector<double> values) const;
 
 public:
-    // Called only for owned cells, with level coordinates. The two
-    // entries are radiation energy density and material internal energy.
-    using Initial = std::function<std::array<double, 2>(int, amr::PointD<3> const &)>;
     GrayOwner(Layout const &layout, int width, double length, GrayMedium medium,
         Initial const &initial, Options options = {});
     ~GrayOwner();
@@ -117,7 +119,10 @@ public:
 // rejection, not asymmetric allocation failures or transport failures.
 amr::distributed::OwnerSlot<GrayOwner> &grayOwners();
 GrayAdapt adaptGray(amr::distributed::MeshToken key, amr::distributed::MeshToken next,
-    bool accept = true, GrayReview const &review = {});
+    bool accept = true, GrayReview const &review = {}, GrayOwner::Initial const &initial = {});
+
+// Collectively issue one console token for opening or changing an owner set.
+amr::distributed::MeshToken nextGrayToken();
 
 // Use console-issued nextMeshToken() keys and one ordered driver per mesh.
 // Enter collectively on the resident owners, including empty sites. Starting

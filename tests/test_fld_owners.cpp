@@ -35,6 +35,7 @@
 #include "fld_checkpoint.hpp"
 #include "fld_owners.hpp"
 #include "multigroup.hpp"
+#include "problems.hpp"
 
 namespace fixture {
 
@@ -543,6 +544,7 @@ int main(int argc, char **argv) {
             if (auto const *mode = std::getenv("OCTOII_FLD_RESTART")) {
                 fixture::restart(mode);
                 fixture::lifecycle(mode);
+                fixture::occupiedSlot();
                 return hpx::finalize();
             }
             for (int scenario = 0; scenario < 12; ++scenario) fixture::check(scenario);

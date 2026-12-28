@@ -12,6 +12,7 @@
 #include <string_view>
 #include <vector>
 
+#include "amr_collectives.hpp"
 #include "constants.hpp"
 #ifdef OCTOII_FLD_CUDA
 #include "cuda_backend.hpp"
@@ -26,6 +27,7 @@
 namespace problems {
 
 void runFldAmr(Run const &run, bool cuda);
+void runFldOwners(Run const &run);
 
 void runFld(Run const &run) {
     auto const &options = getOptions();
@@ -39,6 +41,14 @@ void runFld(Run const &run) {
     if (request && std::string_view(request) == "1")
         throw std::runtime_error("FLD CUDA requires a CUDA-enabled build");
 #endif
+    if (options.amr.distributed && options.amr.levels > 0 && options.radiation.groupEdges.empty()) {
+        if (!cuda) return runFldOwners(run);
+        if (!run.restart.empty() || amr::distributed::sites() < 2)
+            throw std::invalid_argument("CUDA FLD requires at least two distributed sites without restart. "
+                "Set OCTOII_CUDA=0 for resident gray checkpoints");
+        if (run.output && run.checkpointInterval)
+            std::puts("fld_checkpoint=unavailable_on_cuda use OCTOII_CUDA=0 for resident gray checkpoints");
+    }
     if (cuda || options.amr.distributed || options.amr.levels > 0 || options.amr.layout == "octree") {
         return runFldAmr(run, cuda);
     }
