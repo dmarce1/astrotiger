@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.22)
+project(CompositeGravityCheck LANGUAGES CXX)
+find_package(HPX CONFIG REQUIRED)
+add_executable(check_composite check.cpp ../../src/amr_collectives.cpp)
+target_include_directories(check_composite PRIVATE ../../include)
+target_compile_features(check_composite PRIVATE cxx_std_23)
+target_compile_options(check_composite PRIVATE -Wall -Wextra -ffp-contract=off -fno-fast-math)
+target_link_libraries(check_composite PRIVATE HPX::hpx)
