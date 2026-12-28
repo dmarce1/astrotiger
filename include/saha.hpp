@@ -27,6 +27,7 @@ struct SahaState {
     double h2dPlusFraction, hd2PlusFraction, d3PlusFraction;
     double hehPlusFraction, hedPlusFraction;    // One H or D nucleus each, divided by total H+D
     double lihFraction, lidFraction, lihPlusFraction, lidPlusFraction;
+    double coFraction, ohFraction, h2oFraction;    // Fractions of all oxygen nuclei
     double molecularWeight;    // Mass per heavy particle or free electron, u
     double eta;           // Kinetic electron chemical potential / kT
     double ionizationEnergy;
@@ -39,6 +40,7 @@ struct SahaState {
 struct SahaMixture {
     double abar, zbar;
     bool sahaH2, sahaDeuterium, sahaHydrogenIons, sahaDeuteriumIons, sahaHeliumHydrides, sahaLithiumHydrides;
+    bool sahaOxygenMolecules;
     std::span<Options::Hydro::Nucleus const> fixed;
     std::span<chemistry::IonAbundance const> local;
 
@@ -46,13 +48,14 @@ struct SahaMixture {
       : abar(h.abar), zbar(h.zbar), sahaH2(h.sahaH2), sahaDeuterium(h.sahaDeuterium),
         sahaHydrogenIons(h.sahaHydrogenIons), sahaDeuteriumIons(h.sahaDeuteriumIons),
         sahaHeliumHydrides(h.sahaHeliumHydrides), sahaLithiumHydrides(h.sahaLithiumHydrides),
-        fixed(h.sahaMixture) {}
+        sahaOxygenMolecules(h.sahaOxygenMolecules), fixed(h.sahaMixture) {}
     SahaMixture(chemistry::Plasma<double> plasma, bool molecules = false, bool isotopes = false,
         bool ions = false, bool deuteratedIons = false, bool heliumHydrides = false,
-        bool lithiumHydrides = false)
+        bool lithiumHydrides = false, bool oxygenMolecules = false)
       : abar(plasma.abar), zbar(plasma.zbar), sahaH2(molecules), sahaDeuterium(isotopes),
         sahaHydrogenIons(ions), sahaDeuteriumIons(deuteratedIons),
-        sahaHeliumHydrides(heliumHydrides), sahaLithiumHydrides(lithiumHydrides), local(plasma.elements) {}
+        sahaHeliumHydrides(heliumHydrides), sahaLithiumHydrides(lithiumHydrides),
+        sahaOxygenMolecules(oxygenMolecules), local(plasma.elements) {}
 };
 
 bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, double rho,

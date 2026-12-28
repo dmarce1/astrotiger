@@ -994,6 +994,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.sahaDeuteriumIons` | false | Include D⁻, HD⁺, D₂⁺, H₂D⁺, HD₂⁺ and D₃⁺, requires `hydro.sahaDeuterium=true` and `hydro.sahaHydrogenIons=true` |
 | `hydro.sahaHeliumHydrides` | false | Include HeH⁺ and HeD⁺, requires `hydro.sahaDeuterium=true` |
 | `hydro.sahaLithiumHydrides` | false | Include LiH, LiD, LiH⁺ and LiD⁺, requires `hydro.sahaDeuterium=true` |
+| `hydro.sahaOxygenMolecules` | false | Include CO, OH and H₂O, requires `hydro.sahaDeuterium=true` |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -1368,6 +1369,48 @@ using [Diniz et al.](https://doi.org/10.3847/1538-4365/aab431) and
 The ionic sums use [LiH⁺ vibrational energies](https://doi.org/10.1063/1.3525679)
 and approximate rotation. **LiD⁺ is an isotope-scaled estimate.** The
 neutral fits extrapolate above 9,000 K.
+
+###### Carbon monoxide, hydroxyl and water equilibrium
+
+Enable `hydro.sahaOxygenMolecules` with `hydro.sahaH2` and
+`hydro.sahaDeuterium`. For example, this supplies equal masses of CO
+and water and solves for all three abundances in each cell.
+
+```sh
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.composition='{{0.5,CO},{0.5,H2O}}' --hydro.sahaMixture=local \
+  --hydro.sahaH2=true --hydro.sahaDeuterium=true --hydro.sahaOxygenMolecules=true \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=2e5 --run.finalTime=.00001
+```
+
+A fixed Saha mixture works too. The [inventory solver](src/saha_inventory.ipp)
+balances CO, OH and H₂O against the same free neutral atoms used for
+ionization and hydrogen chemistry. CO can form without hydrogen. OH
+and water use protium only. The transported labels supply nuclei and
+remain unchanged by the equilibrium solve.
+
+The Silo fields `equilibrium_co_fraction`, `equilibrium_oh_fraction`
+and `equilibrium_h2o_fraction` each give the fraction of **all oxygen
+nuclei** in that molecule. Their sum is at most one. All three vanish
+when oxygen is absent. The EOS includes binding, excitation and the
+loss of one particle for each CO or OH and two for each H₂O. The
+energy origin assigns zero to ground-state CO and H₂O alongside H₂,
+using constant offsets per C and O nucleus even where partners are
+absent. Restart with the same settings.
+
+The existing empirical Coulomb correction can yield negative heat
+capacity, for example near C/O = 1 at 6,500 K and 0.01 g/cm³. The
+temperature inversion excludes such roots. Check the density and
+temperature range before using the model for dense gas.
+
+The [molecular data](src/saha_molecules.ipp) use ¹²C and ¹⁶O for
+molecular translation and retain the supplied masses for abundances.
+The [NASA Glenn](https://ntrs.nasa.gov/citations/20020085330) CO and OH
+partition fits extrapolate above 9,000 K and the [Vidler and Tennyson
+water fit](https://www.ucl.ac.uk/mathematical-physical-sciences/sites/mathematical_physical_sciences/files/263.pdf#page=2)
+above 6,000 K. Use these abundances for cool gas. Atomization energies
+come from [Gong et al.](https://doi.org/10.1103/PhysRevA.108.042802)
+and [ATcT v1.130](https://atct.anl.gov/Thermochemical%20Data/version%201.130/).
 
 #### Planar Noh wall shock
 
