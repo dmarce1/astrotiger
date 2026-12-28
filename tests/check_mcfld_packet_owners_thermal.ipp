@@ -44,6 +44,16 @@ void verify(Checks &checks, PacketRestart const &run, Grid const &ref, Radiation
         return;
     }
     auto const gas = data.patch->gas();
+    // The native tracer reduces into cell totals, so the parallel driver
+    // can order histories within each handoff round, not across rounds.
+    // Keep the native tracer and bounded storage. Quantify the resulting
+    // roundoff separately from exact ID, topology and RNG comparisons.
+    // See Cleveland et al., JCP (2013), doi:10.1016/j.jcp.2013.05.041.
+    std::array<double, 6> maxima{};
+    auto measure = [&](int k, double x, double y) {
+        maxima[k] = std::max(maxima[k], std::abs(x - y));
+    };
+    double heating = 0., cooling = 0., impulse = 0.;
     Budget net;
     net.sum(s);
     double energy = 0.;
@@ -55,6 +65,12 @@ void verify(Checks &checks, PacketRestart const &run, Grid const &ref, Radiation
         auto const &m = data.material[i];
         auto const volume = ref.cellVolume(j);
         energy += (volume * a.energy).value();
+        measure(0, a.energy.value(), b.energy.value());
+        measure(0, a.thermalEnergy.value(), b.thermalEnergy.value());
+        measure(2, m.absorption.value(), (b.density * ref.kappaAbsorption[j]).value());
+        double const exchange = s.tally.materialEnergy[i].value();
+        heating += std::max(0., exchange);
+        cooling += std::max(0., -exchange);
         checks.require(a.density == b.density && a.density == m.density &&
             close(a.energy.value(), b.energy.value()) &&
             close(a.thermalEnergy.value(), b.thermalEnergy.value()) &&
@@ -63,6 +79,8 @@ void verify(Checks &checks, PacketRestart const &run, Grid const &ref, Radiation
             "serial dual energy and updated Kramers rates");
         for (int d = 0; d < 3; ++d) {
             p[d] += (volume * a.momentum[d]).value();
+            measure(1, a.momentum[d].value(), b.momentum[d].value());
+            impulse += std::abs(s.tally.materialMomentum[i][d].value());
             checks.require(close(a.momentum[d].value(), b.momentum[d].value()) &&
                 m.frame[d] == a.momentum[d] / a.density, "serial moving material recoil");
         }
@@ -82,9 +100,12 @@ void verify(Checks &checks, PacketRestart const &run, Grid const &ref, Radiation
             close(ray.energy, packet.energy.value()), "serial thermal packet ID, RNG and energy");
         bool bitwise = ray.energy == packet.energy.value() && ray.direction == packet.direction;
         energy += ray.energy;
+        measure(3, ray.energy, packet.energy.value());
         for (int a = 0; a < 3; ++a) {
             bitwise = bitwise && ray.position[a] == packet.position[a].value();
             p[a] += ray.energy * ray.direction[a];
+            measure(4, ray.position[a], packet.position[a].value());
+            measure(5, ray.direction[a], packet.direction[a]);
             checks.require(close(ray.position[a], packet.position[a].value()) &&
                 close(ray.direction[a], packet.direction[a]), "serial lab packet trajectory");
         }
@@ -98,12 +119,23 @@ void verify(Checks &checks, PacketRestart const &run, Grid const &ref, Radiation
         net.momentum[2], double(net.packets), double(net.crossings), double(w.sent),
         double(w.received), double(w.resumed + w.terminal), double(w.fields),
         double(w.fieldsReceived), double(w.rays), double(w.raysReceived),
-        double(w.flightBuffers), double(w.migrationBytes), double(w.migrationBuffers), double(exact)};
+        double(w.flightBuffers), double(w.migrationBytes), double(w.migrationBuffers), double(exact),
+        heating, cooling, impulse};
+    ledger[0].insert(ledger[0].end(), maxima.begin(), maxima.end());
     auto const parts = d::exchange(std::move(ledger));
     if (d::rank()) return;
-    std::array<double, 21> sum{};
-    for (auto const &part : parts)
+    std::array<double, 24> sum{};
+    for (auto const &part : parts) {
         for (std::size_t i = 0; i < sum.size(); ++i) sum[i] += part.at(i);
+        for (std::size_t i = 0; i < maxima.size(); ++i)
+            maxima[i] = std::max(maxima[i], part.at(sum.size() + i));
+    }
+    checks.require(sum[22] > 0. && sum[23] > 0. && (step != end || sum[21] > 0.),
+        "net material heating, cooling and recoil");
+    std::printf("MCFLD deltas sites=%zu step=%u gas=%.5g momentum=%.5g opacity=%.5g "
+        "photon=%.5g position=%.5g direction=%.5g heat=%.5g cool=%.5g impulse=%.5g\n",
+        d::sites(), step, maxima[0], maxima[1], maxima[2], maxima[3], maxima[4], maxima[5],
+        sum[21], sum[22], sum[23]);
     checks.require(std::abs(sum[0] - start.energy) < 3.e-12 &&
         std::abs(sum[4]) < 1.e-13 && sum[8] == serial.packets().size() &&
         sum[9] == diag.crossings, "thermal global census, crossings and gas energy conservation");
@@ -127,11 +159,26 @@ void veto(Checks &checks, PacketRestart &run, PacketPlacement const &place) {
     auto const m = data.material;
     auto const view = data.patch->gas();
     std::vector<Conserved> const gas(view.begin(), view.end());
+    bool const last = d::rank() + 1 == d::sites();
     PacketWork w;
-    checks.rejects([&] {
-        run.evolveTo(clock.steps + 1, place, w, d::rank() + 1 == d::sites() ? 0 : SIZE_MAX);
-    }, "late thermal admission veto");
-    checks.require(w.passes > 1 && !w.accepted && (d::sites() == 1 || w.sent) &&
+    if (d::sites() == 3) {
+        if (last) run.data.nextID += 4;
+        checks.rejects([&] { run.evolveTo(clock.steps + 1, place, w); },
+            "third owner birth cursor mismatch");
+        checks.require(!w.passes && !w.sent, "no emissions before cursor agreement");
+        run.data.nextID = id;
+    }
+    bool rejected = false;
+    try {
+        run.evolveTo(clock.steps + 1, place, w, last ? 0 : SIZE_MAX);
+    } catch (std::exception const &e) {
+        rejected = std::string_view(e.what()) == (last ? "MCFLD checkpoint: resident packet limit" :
+            "MCFLD peer rejected checkpoint");
+    }
+    bool const idle = gas.empty();
+    checks.require(rejected && w.passes > 1 && !w.accepted &&
+        (idle ? !w.sent && !w.received && w.fieldsReceived && w.raysReceived :
+            d::sites() == 1 || w.sent) &&
         (clock.steps || (w.regrids && (d::sites() == 1 || w.migrationBytes))) &&
         mesh == run.mesh && run.clock == clock && id == data.nextID && sameState(saved, data.state) &&
         std::ranges::equal(m, data.material, sameMedium) &&
@@ -180,6 +227,37 @@ void outflow(Checks &checks, Config c) {
     checkpointConsole([&] { std::filesystem::remove(file); });
 }
 
+void checkTraffic(Checks &checks, PacketRestart const &run, PacketWork const &w,
+    std::size_t owned, std::size_t ghosts, unsigned step) {
+    constexpr auto limit = PacketPatch::batchLimit;
+    auto const peers = d::sites() - 1;
+    // One partial buffer per destination per active flight round, and
+    // per destination over the entire migration (including splits).
+    auto bounded = [](std::size_t rows, std::size_t buffers, std::size_t routes) {
+        if (!rows) return !buffers;
+        return routes && buffers <= rows && buffers * limit >= rows &&
+            buffers <= (rows + limit - 1) / limit + routes - 1;
+    };
+    checks.require(w.peakMigration <= limit && w.peakFlight <= limit &&
+        bounded(w.sent, w.flightBuffers, w.handoffRounds * w.flightPeers) &&
+        bounded(w.fields + w.rays, w.migrationBuffers, w.migrationPeers) &&
+        w.flightPeers <= peers && w.migrationPeers <= peers &&
+        w.migrationBytes == w.fields * 96 + w.rays * 84 && w.fields <= owned * peers &&
+        w.samples == ghosts && w.faceBytes <= ghosts * 20 && w.tagBuffers <= peers &&
+        w.tagBytes == (owned + 3) / 4 * w.tagBuffers, "per-peer thermal traffic ceilings");
+    if (!owned) {
+        checks.require(!w.sent && !w.received && !w.fields && !w.rays && w.fieldsReceived &&
+            w.raysReceived && !run.data.patch->gas().empty() && !run.data.state.census.empty(),
+            "empty owner becomes live after accepted migration");
+        std::printf("MCFLD activated site=%zu fields=%zu rays=%zu nextID=%llu\n",
+            d::rank(), w.fieldsReceived, w.raysReceived,
+            static_cast<unsigned long long>(run.data.nextID));
+    } else if (peers) {
+        checks.require(w.sent && w.resumed && (step != 1 || (w.fields && w.rays)),
+            "live thermal owner activity");
+    } else checks.require(!w.sent && !w.migrationBytes, "no one-site traffic");
+}
+
 void exercise(Checks &checks, std::string const &mode) {
     auto c = sustained::settings();
     c.hydro = true;
@@ -192,47 +270,63 @@ void exercise(Checks &checks, std::string const &mode) {
     c.amrThreshold = .5;
     c.couplingTolerance = 1.e-10;
     bool const writer = mode == "run_thermal_write";
-    bool const cold = mode == "run_thermal_one" || mode == "run_thermal_two";
-    checks.require(d::sites() == (writer || mode == "run_thermal_two" ? 2u : 1u),
-        "thermal locality count");
+    bool const empty = mode == "run_thermal_empty3";
+    bool const triple = empty || mode == "run_thermal_three" || mode == "run_thermal_restart3";
+    bool const cold = empty || mode == "run_thermal_restart3" ||
+        mode == "run_thermal_one" || mode == "run_thermal_two";
+    if (d::sites() != (triple ? 3u : writer || mode == "run_thermal_two" ? 2u : 1u)) {
+        checks.require(false, "thermal locality count");
+        return;
+    }
     auto cells = uniformlyRooted(4);
     cells.erase(cells.begin());
     for (int i = 0; i < 8; ++i) cells.push_back({{i & 1, (i >> 1) & 1, i >> 2}, 1});
     auto const mesh = LeafMesh::build(4, true, std::move(cells), c.maxCells);
-    PacketPlacement const place = [cold](Leaf const &leaf) {
-        return d::sites() > 1 && (cold != bool(leaf.index[0] & 1));
+    // Change placement at the first actual regrid. On the sparse
+    // restart only two owners hold fields until that migration succeeds.
+    PacketPlacement const placement = triple ? three::diagonal : cold ? place : sustained::stripe;
+    PacketPlacement const initialOwners = [&](Leaf const &leaf) -> unsigned {
+        if (empty) return place(leaf);
+        if (!triple) return placement(leaf);
+        return (three::diagonal(leaf) + leaf.index[1] + 1) % 3;
     };
     auto const init = [&](std::uint32_t cell) { return initial(mesh->leaves[cell]); };
     auto begin = [&] {
-        if (cold) return PacketCheckpoint::load(path, c, place);
-        return PacketRestart::startThermal(c, mesh, dt, place, init);
+        if (cold) return PacketCheckpoint::load(path, c, initialOwners);
+        return PacketRestart::startThermal(c, mesh, dt, initialOwners, init);
     };
     auto run = begin();
-    auto show = [&](CheckpointTraffic const &stats) {
-        auto blocks = [](std::size_t n) { return (n + 31) / 32; };
-        traffic(checks, cold ? "thermal-load" : "thermal-save", stats,
+    auto show = [&](char const *operation, CheckpointTraffic const &stats) {
+        auto blocks = [](std::size_t n) {
+            return (n + PacketCheckpoint::rows - 1) / PacketCheckpoint::rows;
+        };
+        traffic(checks, operation, stats,
             blocks(run.owners.size()) + blocks(run.data.nextID));
     };
     if (cold) {
-        show(run.traffic);
+        show("thermal-load", run.traffic);
         for (std::size_t i = 0; i < run.owners.size(); ++i)
-            checks.require(run.owners[i] == place(run.mesh->leaves[i]), "cold thermal placement");
+            checks.require(run.owners[i] == initialOwners(run.mesh->leaves[i]),
+                "cold thermal placement");
+        bool const idle = empty && d::rank() == 2;
+        checks.require(run.clock.steps == cut && run.data.patch->gas().empty() == idle &&
+            run.data.state.census.empty() == idle, "cold owner gas and live census");
         auto bad = c;
         if (d::rank() + 1 == d::sites()) bad.cv *= 2.;
-        checks.rejects([&] { PacketCheckpoint::load(path, bad, place); },
+        checks.rejects([&] { PacketCheckpoint::load(path, bad, initialOwners); },
             "asymmetric thermal restart physics");
     } else {
         auto bad = c;
         if (d::rank() + 1 == d::sites()) bad.maxPackets = mesh->leaves.size() * c.packetsPerCell - 1;
-        auto limited = PacketRestart::startThermal(bad, mesh, dt, place, init);
+        auto limited = PacketRestart::startThermal(bad, mesh, dt, initialOwners, init);
         PacketWork w;
-        checks.rejects([&] { limited.evolveTo(1, place, w); }, "global emission budget");
+        checks.rejects([&] { limited.evolveTo(1, placement, w); }, "global emission budget");
         checks.require(!limited.clock.steps && !w.sent && !limited.data.nextID,
             "no work or issued IDs on source veto");
         bad = c;
         bad.couplingIterations = 1;
-        auto stiff = PacketRestart::startThermal(bad, mesh, dt, place, init);
-        checks.rejects([&] { stiff.evolveTo(1, place, w); }, "unsettled recoil");
+        auto stiff = PacketRestart::startThermal(bad, mesh, dt, initialOwners, init);
+        checks.rejects([&] { stiff.evolveTo(1, placement, w); }, "unsettled recoil");
         checks.require(!stiff.clock.steps && w.passes == 1 && !stiff.data.nextID,
             "no failed replay accepted");
     }
@@ -251,9 +345,9 @@ void exercise(Checks &checks, std::string const &mode) {
         // source random stream even when the global energy ledger closed.
         auto sensitive = c;
         sensitive.amrThreshold = .24;
-        auto test = PacketRestart::startThermal(sensitive, mesh, dt, place, init);
+        auto test = PacketRestart::startThermal(sensitive, mesh, dt, initialOwners, init);
         PacketWork work;
-        test.evolveTo(1, place, work);
+        test.evolveTo(1, placement, work);
         Grid copy = ref;
         Radiation oracle(sensitive);
         Diagnostics stats;
@@ -265,7 +359,17 @@ void exercise(Checks &checks, std::string const &mode) {
     Radiation serial(c);
     Diagnostics diag;
     serial.initialize(ref);
-    veto(checks, run, place);
+    veto(checks, run, placement);
+    if (triple && cold) {
+        // After a real failed exchange, save with a different number of
+        // owners. Every byte, including the birth cursor, must round-trip.
+        auto const repeat = path + "." + mode;
+        show("thermal-resave", run.save(repeat));
+        checkpointConsole([&] {
+            checks.require(sameBytes(path, repeat), "canonical thermal checkpoint after veto");
+            std::filesystem::remove(repeat);
+        });
+    }
     for (unsigned i = 1; i <= end; ++i) {
         serial.step(ref, dt, diag);
         bool const changed = serial.regrid(ref, diag);
@@ -281,25 +385,31 @@ void exercise(Checks &checks, std::string const &mode) {
         PacketWork w;
         if (!cold || i > cut) {
             auto const owned = run.data.material.size(), ghosts = run.data.patch->ghosts();
-            run.evolveTo(i, place, w);
+            auto const before = run.data.nextID;
+            auto const births = run.owners.size() * c.packetsPerCell;
+            run.evolveTo(i, placement, w);
+            checks.require(run.data.nextID == before + births, "issue each volume birth range once");
             checks.require(w.accepted == 1 && w.regrids == changed &&
                 w.passes == std::size_t(diag.couplingIterations), "same midpoint replay count");
-            constexpr auto limit = PacketPatch::batchLimit;
-            checks.require(w.peakMigration <= limit && w.peakFlight <= limit &&
-                w.flightBuffers * limit >= w.sent && w.migrationBuffers * limit >= w.fields + w.rays &&
-                w.migrationBytes == w.fields * 96 + w.rays * 84 && w.fields <= owned &&
-                w.faceBytes <= ghosts * 20 && w.tagBytes <= (owned + 3) / 4 &&
-                (d::sites() == 1 ? !w.sent && !w.migrationBytes :
-                    w.sent && w.resumed && (i != 1 || (w.fields && w.rays))),
-                "real thermal traffic and buffer ceilings");
+            checkTraffic(checks, run, w, owned, ghosts, i);
         }
         verify(checks, run, ref, serial, diag, start, i, w);
         if (run.mesh->leaves != ref.mesh->leaves) return;
-        if (writer && i == cut) show(run.save(path));
+        if (writer && i == cut) show("thermal-save", run.save(path));
     }
     auto replay = begin();
     PacketWork w;
-    replay.evolveTo(end, place, w);
+    replay.evolveTo(end, placement, w);
+    if (triple) {
+        checks.require(w.flightPeers == 2 && w.migrationPeers == 2 && w.handoffRounds > w.passes &&
+            w.fieldsReceived && w.raysReceived && w.sent && w.resumed,
+            "three active owners, concurrent destinations and multi-round flights");
+        std::printf("MCFLD routes thermal cold=%d empty=%d site=%zu peers=%zu/%zu passes=%zu "
+            "rounds=%zu sent=%zu/%zu migration=%zu/%zu fields_in=%zu rays_in=%zu\n",
+            int(cold), int(empty), d::rank(), w.flightPeers, w.migrationPeers, w.passes,
+            w.handoffRounds, w.sent * PacketPatch::rayBytes, w.flightBuffers,
+            w.migrationBytes, w.migrationBuffers, w.fieldsReceived, w.raysReceived);
+    }
     sustained::compare(checks, run, replay);
     checks.require(run.data.nextID == replay.data.nextID &&
         std::ranges::equal(run.data.patch->gas(), replay.data.patch->gas()),
