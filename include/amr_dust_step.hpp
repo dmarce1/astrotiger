@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
@@ -79,41 +80,61 @@ public:
     double time() const { return time_; }
     std::size_t steps() const { return steps_; }
 
-    // Regrid between accepted steps. Gas and the common clock stay put.
-    // A veto leaves the caller's dust stamp and every live plan usable.
-    RegridReport adapt(Links const &links, Stamp gas, Stamp &dust, double threshold,
-        auto const &check) {
+private:
+    friend class AdaptiveRun;
+
+    // Only scratch from a completed or vetoed interval is discarded.
+    // A retry recreates it in prepare() and transport().
+    void releaseScratch() {
+        for (auto &v : transport_.next_) std::vector<State>().swap(v);
+        for (auto &v : source_.momentum_) std::vector<Vector>().swap(v);
+        for (auto &v : source_.gasChange_) decltype(source_.gasChange_)::value_type().swap(v);
+    }
+
+    std::unique_ptr<LeafMesh> stageDust(Links const &links, Stamp gas, Stamp &next,
+        double threshold, RegridReport &report) {
         namespace remap = remap_detail;
         auto &mesh = transport_.mesh_;
         int const block = mesh.region(0).box.span(0);
-        RegridReport report;
         auto const bounds = amr::distributed::maximum({time_, double(steps_), threshold, -threshold});
         std::vector<remap::Mark> marks;
         Links::checked([&] {
             if (!steps_ || bounds[0] != time_ || bounds[1] != double(steps_) ||
-                !plan_.matches(gas, dust))
+                !plan_.matches(gas, next))
                 throw std::logic_error("Stale dust regrid or missing synchronization");
             if (!(threshold > 0 && std::isfinite(threshold) && bounds[2] == -bounds[3]))
                 throw std::invalid_argument("Invalid or inconsistent dust density threshold");
             marks = remap::mark(mesh, block, threshold);
         });
-        std::optional<LeafMesh> candidate;
-        Stamp next = dust;
+        std::unique_ptr<LeafMesh> candidate;
         Links::checked([&] {
             auto layout = remap::layout(links, mesh, block, std::move(marks), report);
             if (std::equal(layout.begin(), layout.end(), mesh.layout().begin(), mesh.layout().end(),
                     [](auto const &a, auto const &b) { return a.level == b.level && a.box == b.box; }))
                 return;
             if (!++next.revision) throw std::overflow_error("Dust revision exhausted");
-            // Scratch contains the last rejected or retired states only.
-            // Release it before allocating a new set of owned fields.
-            for (auto &v : transport_.next_) std::vector<State>().swap(v);
-            for (auto &v : source_.momentum_) std::vector<Vector>().swap(v);
-            candidate.emplace(mesh.baseWidth(), mesh.maxLevel(), std::move(layout), mesh.reversed());
+            releaseScratch();
+            candidate = std::make_unique<LeafMesh>(mesh.baseWidth(), mesh.maxLevel(),
+                std::move(layout), mesh.reversed());
         });
-        if (!candidate) return report;
+        if (candidate) {
+            remap::transfer(links, mesh, *candidate, report);
+            report.changed = true;
+        }
+        return candidate;
+    }
 
-        remap::transfer(links, mesh, *candidate, report);
+public:
+    // Regrid between accepted steps. Gas and the common clock stay put.
+    // A veto leaves the caller's dust stamp and every live plan usable.
+    RegridReport adapt(Links const &links, Stamp gas, Stamp &dust, double threshold,
+        auto const &check) {
+        namespace remap = remap_detail;
+        auto &mesh = transport_.mesh_;
+        RegridReport report;
+        Stamp next = dust;
+        auto candidate = stageDust(links, gas, next, threshold, report);
+        if (!candidate) return report;
         std::optional<LeafTransport> routes;
         std::optional<remap::Plan> plan;
         std::vector<std::vector<Vector>> momentum;
@@ -121,7 +142,6 @@ public:
             routes.emplace(*candidate);
             plan.emplace(gas_, gas, *candidate, next);
             momentum.resize(candidate->size());
-            report.changed = true;
             check(std::as_const(*candidate), std::as_const(report));
         });
         // The live transport and drag keep their references to mesh.

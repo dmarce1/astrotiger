@@ -62,6 +62,8 @@ public:
         });
     }
 
+    Gas &gas() { return gas_; }
+
     void advance(Checks &checks, double time) {
         checks.same(gas_.advance(time, time + interval), interval);
         fine_.transport(interval);
@@ -112,6 +114,11 @@ public:
     }
 
     double compare(Checks &checks, Gas const &gas, dust::LeafMesh const &dust) const {
+        bool const sameGas = std::equal(gas.layout().begin(), gas.layout().end(),
+            gas_.layout().begin(), gas_.layout().end(),
+            [](auto const &a, auto const &b) { return a.level == b.level && a.box == b.box; });
+        checks.require(sameGas, "serial gas layout disagrees");
+        if (!sameGas) return std::numeric_limits<double>::infinity();
         auto const layout = tagged(root_);
         checks.require(std::equal(layout.begin(), layout.end(), dust.layout().begin(), dust.layout().end(),
             [](auto const &a, auto const &b) { return a.level == b.level && a.box == b.box; }),

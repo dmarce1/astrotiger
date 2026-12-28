@@ -14,6 +14,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -48,25 +49,35 @@ class DustCheckpoint {
 
     struct Header {
         decltype(std::declval<DustParameters>().signature()) parameters;
-        std::array<double, 4> clock;    // steps, time, regrid due, completed layout changes
+        std::array<double, 4> clock;    // steps, time, pending, dust changes
+        std::array<double, 3> adaptation{};   // gas threshold, interval, gas changes
         std::vector<Block> gas, dust;
 
         void serialize(auto &ar, unsigned) {
-            ar & parameters & clock & gas & dust;
+            ar & parameters & clock & adaptation & gas & dust;
         }
 
         void check(DustParameters const &input) const {
-            require(parameters == input.signature());
+            require(parameters == input.signature() && adaptation[0] == input.gasThreshold &&
+                adaptation[1] == input.gasInterval);
             auto const [steps, time, pending, changes] = clock;
             require(steps > 0 && steps <= Run::lastStep &&
                 steps == std::floor(steps) && time > 0 && std::isfinite(time) &&
-                (pending == 0 || (pending == 1 && int(steps) % input.interval == 0)) &&
-                changes >= 0 && changes == std::floor(changes) &&
-                changes + pending <= int(steps) / input.interval);
+                (pending == 0 || pending == 1));
+            auto const n = std::size_t(steps);
+            bool const gas = input.gasDue(n), dust = input.dustDue(n);
+            require(!pending || gas || dust);
+            auto const valid = [&](double count, int interval, bool due) {
+                return count >= 0 && count == std::floor(count) &&
+                    count + (pending && due) <= (interval ? n / interval : 0);
+            };
+            require(valid(changes, input.interval, dust));
+            require(valid(adaptation[2], input.gasInterval, gas));
         }
 
         std::size_t bytes() const {
-            return sizeof(parameters) + sizeof(clock) + (gas.size() + dust.size()) * sizeof(Block);
+            return sizeof(parameters) + sizeof(clock) + sizeof(adaptation) +
+                 (gas.size() + dust.size()) * sizeof(Block);
         }
     };
 
@@ -121,7 +132,14 @@ class DustCheckpoint {
             if constexpr (writing) data.write(row.data(), type);
             else data.read(row.data(), type);
         };
-        values("gas_dust_rk_v1", h.parameters);
+        // Preserve the fixed-gas v1 file. Never silently resume v2 as v1.
+        bool const adaptive = config.gasInterval != 0;
+        if constexpr (!writing) {
+            require(!file.nameExists(adaptive ? "gas_dust_rk_v1" : "gas_dust_rk_v2"));
+            require(file.nameExists("gas_adaptation") == adaptive);
+        }
+        values(adaptive ? "gas_dust_rk_v2" : "gas_dust_rk_v1", h.parameters);
+        if (adaptive) values("gas_adaptation", h.adaptation);
         values("clock", h.clock);
         h.check(config);
         auto const geometry = [&](char const *name, Octree grid, std::vector<Block> &list) {
@@ -268,7 +286,8 @@ public:
         output_detail::PendingOutput temp(path + ".tmp");
         std::unique_ptr<H5::H5File> file;
         Header h{run.signature_, {double(run.steps()), run.time(), double(run.pending()),
-            double(run.changes())}, {}, {}};
+            double(run.changes())}, {run.parameters_.gasThreshold,
+                double(run.parameters_.gasInterval), double(run.gasChanges())}, {}, {}};
         CheckpointTraffic stats;
         if (links.sites > 1) {
             // Agree on the entire physical signature and accepted clock,
@@ -281,22 +300,24 @@ public:
             auto const rows = links.gatherTiles(std::move(out));
             Links::checked([&] {
                 auto const &root = rows.front().front();
-                require(h.clock == root.clock && h.parameters == root.parameters);
+                require(h.clock == root.clock && h.parameters == root.parameters &&
+                    h.adaptation == root.adaptation);
             });
         }
         Links::checked([&] {
             h.check(run.parameters_);
+            run.gas_->checkOwnedRestart(true);
             if (links.me) return;
-            h.gas = blocks(run.gas_.layout(), run.parameters_.gas);
-            h.dust = blocks(run.leaves_.layout(), run.parameters_.dust);
+            h.gas = blocks(run.gas().layout(), run.parameters_.gas);
+            h.dust = blocks(run.leaves().layout(), run.parameters_.dust);
             file = std::make_unique<H5::H5File>(temp.path, H5F_ACC_EXCL);
             temp.owned = true;
             header<true>(*file, run.parameters_, h);
             std::vector<Block>().swap(h.gas);
             std::vector<Block>().swap(h.dust);
         });
-        stream<true, true>(links, file.get(), run.gas_, stats);
-        stream<true, false>(links, file.get(), run.leaves_, stats);
+        stream<true, true>(links, file.get(), run.gas(), stats);
+        stream<true, false>(links, file.get(), run.leaves(), stats);
         Links::checked([&] {
             if (links.me) return;
             file->close();
@@ -335,21 +356,25 @@ public:
             });
             auto const [steps, time, pending, changes] = h.clock;
             next = Run::open(config, gas, std::move(dust), reversed, time,
-                std::size_t(steps), bool(pending), std::size_t(changes));
+                std::size_t(steps), bool(pending), std::size_t(changes), std::size_t(h.adaptation[2]));
         }
-        stream<false, true>(links, file.get(), next->gas_, stats);
-        stream<false, false>(links, file.get(), next->leaves_, stats);
+        stream<false, true>(links, file.get(), next->gas(), stats);
+        stream<false, false>(links, file.get(), next->leaves(), stats);
         Links::checked([&] {
             if (file) file->close();
-            check(std::as_const(*next), std::as_const(stats));
+            // Finite coefficients and admissible averages alone do not
+            // guarantee admissible density and energy at every DG node.
+            next->gas().checkOwnedRestart(true);
         });
+        if constexpr (!std::is_same_v<std::remove_cvref_t<decltype(check)>, std::nullptr_t>)
+            Links::checked([&] { check(std::as_const(*next), std::as_const(stats)); });
         live.swap(next);
         return stats;
     }
 
     static CheckpointTraffic restore(Links const &links, std::unique_ptr<Run> &live,
         std::string const &path, DustParameters config, bool reversed = false) {
-        return restore(links, live, path, config, reversed, [](Run const &, CheckpointTraffic const &) {});
+        return restore(links, live, path, config, reversed, nullptr);
     }
 };
 
