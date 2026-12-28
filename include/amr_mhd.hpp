@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <span>
@@ -188,7 +189,33 @@ private:
     bool weightByLevel_ = false;
     distributed::MagneticTraffic traffic_;
     void interiorTerms(int p, int tick, double fineDt, bool remote = false, bool predicted = false);
-    void patchTerms(int first, int last, int tick = -1, double fineDt = 0, bool predicted = false);
+    struct Workspace;
+    struct FacePlan {
+        int first = -1, last = -1;
+        std::uint32_t token = 0;
+        std::vector<size_t> counts;
+        std::vector<std::vector<Cell>> donors;
+        std::vector<std::vector<double>> replies;
+        std::vector<std::span<double const>> input;
+    };
+    void patchTerms(Workspace &work, int first, int last, int tick = -1,
+        double fineDt = 0, bool predicted = false);
+    void planFaces(FacePlan &plan, std::vector<distributed::MagneticJob> &jobs,
+        int first, int last, int tick);
+    void loadDonors(distributed::MagneticPlan const &plan, std::span<double const> &data,
+        int tick, double fineDt);
+    void solveFaces(distributed::MagneticPlan const &plan, size_t patches,
+        std::vector<double> &reply, int tick);
+    size_t faceOwner(FacePlan const &plan, Interface const &face) const;
+    size_t faceModes() const {
+        return weno_ ? 1 : kModeSize<D - 1, N>;
+    }
+    size_t fluxStride() const {
+        return ct_ ? (F - D - 1) * faceModes() + (D - 1) * ipow(Q, D - 1) : F * faceModes();
+    }
+    Face receiveFlux(FacePlan &plan, size_t owner, int axis) const;
+    template <bool ader>
+    Face faceFlux(Interface const &face, int span, int tick) const;
     size_t termStride(bool waiting) const;
     void packTerms(size_t p, std::vector<double> &output, bool result, int tick) const;
     void unpackTerms(size_t p, std::span<double const> &input, bool result, int tick);
@@ -204,7 +231,6 @@ private:
     void predict(Cell c, double dt);
     int ticks(int p) const;
     double fraction(int p, int tick, int span, int point) const;
-    struct Workspace;
     void aderStep(Workspace &work, double dt);
 
     double h(int p) const {
@@ -231,7 +257,8 @@ private:
     void volume(Cell c, bool edgeOnly = false, int tick = 0);
     template <bool ader = false>
     void interface(Interface const &face, Register *reg = nullptr, double weight = 0,
-        bool leftActive = true, bool rightActive = true, int tick = 0);
+        bool leftActive = true, bool rightActive = true, int tick = 0, FacePlan *plan = nullptr);
+    template <bool projected>
     void applyFlux(Interface const &face, Face const &flux, Register *reg, double weight,
         bool leftActive, bool rightActive, int span = 1);
     static void release(Workspace *workspace);

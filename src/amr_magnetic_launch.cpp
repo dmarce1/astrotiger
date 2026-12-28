@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <exception>
 #include <functional>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -12,9 +13,28 @@
 
 #include "amr_magnetic_launch.hpp"
 #include "amr_mhd.hpp"
+#include "amr_ownership.hpp"
 #include "amr_workers.hpp"
 
 namespace amr::distributed {
+
+// One console driver, one in-flight batch per worker. Only immutable
+// indices survive a stage. A new active set supersedes the previous slot.
+MagneticPlan const &magneticPlan(MagneticJob &job) {
+    static OwnerSlot<MagneticPlan> slot;
+    if (!job.faces.empty()) {
+        if (job.token <= slot.key())
+            throw std::logic_error("Replayed MHD mortar plan");
+        auto plan = std::make_unique<MagneticPlan>(job.shape, std::move(job.faces));
+        if (slot.key())
+            slot.close(slot.key());
+        slot.open(job.token, std::move(plan));
+    }
+    auto const &plan = slot.get(job.token);
+    if (plan.shape != job.shape)
+        throw std::logic_error("MHD mortar plan does not match active patches");
+    return plan;
+}
 
 std::vector<double> magneticWorker(MagneticJob job) {
     if (job.dimensions == 2 && job.order == 2) {

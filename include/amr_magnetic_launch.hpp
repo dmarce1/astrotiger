@@ -2,32 +2,46 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <vector>
 
 namespace amr::distributed {
 
-// A batch contains only independent patch interiors. Widths and levels
-// suffice because no worker samples beyond its local rectangular boxes.
+// Resident mortar indices use the patch order in the interior batch.
+// Negative patch numbers identify a compact donor row at level -1-patch.
+using MagneticMortar = std::array<int, 6>;
+struct MagneticPlan {
+    std::vector<int> shape;
+    std::vector<MagneticMortar> faces;
+};
 struct MagneticJob {
     int dimensions, order, width, finest, fineSteps, tick;
     double fineDt, cleaningSpeed;
     std::array<double, 3> background{};
     std::vector<int> shape;
     std::vector<double> data;
+    std::uint32_t token = 0;
+    std::vector<MagneticMortar> faces{};
 
     void serialize(auto &ar, unsigned) {
         ar & dimensions & order & width & finest & fineSteps & tick & fineDt & cleaningSpeed &
-            background & shape & data;
+            background & shape & data & token;
+        if (token)
+            ar & faces;
     }
 
     size_t bytes() const {
-        return (6 + shape.size()) * sizeof(int) + (5 + data.size()) * sizeof(double);
+        return sizeof(token) + faces.size() * sizeof(MagneticMortar) +
+            (6 + shape.size()) * sizeof(int) + (5 + data.size()) * sizeof(double);
     }
 };
 
+MagneticPlan const &magneticPlan(MagneticJob &job);
+
 struct MagneticTraffic {
     size_t bytes = 0, buffers = 0, cells = 0;
+    size_t faces = 0, donors = 0, plans = 0;
 };
 
 std::vector<std::vector<double>> magneticBatches(std::vector<MagneticJob> jobs,

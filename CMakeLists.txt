@@ -377,6 +377,7 @@ if(BUILD_TESTING)
     separate_arguments(amr_launcher NATIVE_COMMAND "${OCTOII_AMR_LAUNCHER}")
     set(amr_hpx_options --hpx:localities=2 --hpx:threads=1
       --hpx:ini=hpx.parcel.mpi.enable=1 --hpx:use-process-mask)
+    include(cmake/amr_mhd_owners.cmake)
     add_executable(check_amr_hydro_vote tests/test_amr_hydro_vote.cpp)
     target_link_libraries(check_amr_hydro_vote PRIVATE amr_hydro)
     target_compile_options(check_amr_hydro_vote PRIVATE ${CXX_FLAGS})

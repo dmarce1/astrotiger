@@ -13,9 +13,9 @@ void MHD<D, N>::stage(Workspace &work, double dt, double weight) {
     } else
 #endif
     {
-        patchTerms(first_, last_);
+        patchTerms(work, first_, last_);
         for (auto const &face : plan_.interfaces) {
-            interface(face);
+            interface(face, nullptr, 0, true, true, 0, &work.faces);
         }
     }
     if (ct_)
@@ -255,11 +255,11 @@ void MHD<D, N>::derivatives(Workspace &work, int first, int last, double dt, int
     constexpr bool offload = false;
 #endif
     if (!offload) {
-        patchTerms(first, last);
+        patchTerms(work, first, last);
     }
     double const b = N == 2 ? 0.5 : (stage == 2 ? 2. / 3 : 1. / 6);
     size_t index = 0;
-    auto const solve = [&](Interface const &face) {
+    auto const solve = [&](Interface const &face, FacePlan *plan = nullptr) {
         if (face.half < 0) {
             int const l = region(face.left.patch).level;
             bool const active = l >= first && l <= last;
@@ -278,7 +278,7 @@ void MHD<D, N>::derivatives(Workspace &work, int first, int last, double dt, int
             if (offload && active && deviceInterior(face, work.batches.size() == 1))
                 return;
 #endif
-            interface(face, nullptr, 0, active, active);
+            interface(face, nullptr, 0, active, active, 0, plan);
             return;
         }
         int const l = std::min(region(face.left.patch).level, region(face.right.patch).level);
@@ -297,7 +297,8 @@ void MHD<D, N>::derivatives(Workspace &work, int first, int last, double dt, int
                 weight = -weight;
         }
         bool const left = region(face.left.patch).level == l;
-        interface(face, &reg, weight, left ? l >= first : l < last, left ? l < last : l >= first);
+        interface(face, &reg, weight, left ? l >= first : l < last,
+            left ? l < last : l >= first, 0, plan);
     };
     // Only inactive CT donors and any faces cut by CUDA batch boundaries
     // remain. Each donor patch finishes its volumes before its own faces.
@@ -318,7 +319,7 @@ void MHD<D, N>::derivatives(Workspace &work, int first, int last, double dt, int
         });
     }
     for (auto const &face : plan_.interfaces) {
-        solve(face);
+        solve(face, &work.faces);
     }
     if (ct_)
         synchronize(emf_, TraceAction::electric);
@@ -600,9 +601,9 @@ void MHD<D, N>::aderStep([[maybe_unused]] Workspace &work, double dt) {
             predicted = deviceTerms(work, start, last_, nullptr, fineDt);
         }
 #endif
-        patchTerms(first_, last_, tick, fineDt, predicted);
+        patchTerms(work, first_, last_, tick, fineDt, predicted);
         for (auto const &face : plan_.interfaces) {
-            interface<true>(face, nullptr, 0, true, true, tick);
+            interface<true>(face, nullptr, 0, true, true, tick, &work.faces);
         }
         // A constrained electric edge belongs to all four quadrants. Keep
         // its quadrature and its circulation on the finest clock, even when

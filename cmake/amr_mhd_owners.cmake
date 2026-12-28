@@ -1,0 +1,10 @@
+# Use the same HPX launcher as the other resident owner checks.
+if(BUILD_TESTING AND OCTOII_AMR_LAUNCHER)
+  add_executable(check_amr_mhd_owners tests/check_amr_mhd_owners.cpp)
+  target_link_libraries(check_amr_mhd_owners PRIVATE amr_mhd grid_io ${OCTOII_STACKTRACE_LIBRARY})
+  target_compile_options(check_amr_mhd_owners PRIVATE ${CXX_FLAGS})
+  add_test(NAME AmrDistributed.MhdOwners COMMAND ${amr_launcher}
+    $<TARGET_FILE:check_amr_mhd_owners> ${amr_hpx_options})
+  set_tests_properties(AmrDistributed.MhdOwners PROPERTIES PROCESSORS 2 TIMEOUT 90
+    ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
+endif()

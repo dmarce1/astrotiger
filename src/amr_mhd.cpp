@@ -10,10 +10,12 @@
 #include <memory>
 #include <stdexcept>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 #include "amr_collectives.hpp"
 #include "amr_mhd.hpp"
+#include "amr_ownership.hpp"
 #include "amr_partition.hpp"
 #include "amr_simd.hpp"
 #include "amr_transfer.hpp"
@@ -717,6 +719,7 @@ std::array<double, 8> MHD<D, N>::totals() const {
 #include "amr_mhd/flux.ipp"
 #include "amr_mhd/device.ipp"
 #include "amr_mhd/admissibility.ipp"
+#include "amr_mhd/owner_faces.ipp"
 #include "amr_mhd/patch_terms.ipp"
 #include "amr_mhd/stepping.ipp"
 
