@@ -4,6 +4,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -169,30 +170,41 @@ void veto(Links const &links, Run &run) {
 // Accumulate only resident means. The pre-drag observer separates FV
 // mixing from drag work. Regrids change dust kinetic energy independently.
 struct Budget {
-    long double gas = 0, dust = 0, energy = 0, kinetic = 0;
+    long double gas = 0, dust = 0, energy = 0, kinetic = 0, gasKinetic = 0;
     std::array<long double, 3> pg{}, pd{};
 };
 
+template <bool trackHeat = false>
 Budget totals(Run const &run) {
     Budget sum;
-    auto const volume = [](int level) {
-        long double const width = n * amr::refinementPower(level);
+    auto const volume = [](int base, int level) {
+        long double const width = base * amr::refinementPower(level);
         return 1 / (width * width * width);
     };
     auto const &gas = run.gas();
     for (std::size_t p = 0; p < gas.size(); ++p) {
         if (!gas.owns(p)) continue;
-        auto const dv = volume(gas.region(p).level);
+        auto const dv = volume(gas.baseWidth(), gas.region(p).level);
         auto const &a = gas.state(p);
         for (auto x : a[3][0]) sum.gas += dv * x;
         for (auto x : a[4][0]) sum.energy += dv * x;
         for (int j = 0; j < 3; ++j)
             for (auto x : a[j][0]) sum.pg[j] += dv * x;
+        if constexpr (trackHeat) {
+            for (std::size_t i = 0; i < a[3][0].size(); ++i) {
+                long double m2 = 0;
+                for (int j = 0; j < 3; ++j) {
+                    long double const m = a[j][0][i];
+                    m2 += m * m;
+                }
+                sum.gasKinetic += .5L * dv * m2 / a[3][0][i];
+            }
+        }
     }
     auto const &mesh = run.leaves();
     for (std::size_t p = 0; p < mesh.size(); ++p) {
         if (!mesh.owns(p)) continue;
-        auto const dv = volume(mesh.region(p).level);
+        auto const dv = volume(mesh.baseWidth(), mesh.region(p).level);
         for (auto const &u : mesh.state(p)) {
             sum.dust += dv * u.rho;
             for (int j = 0; j < 3; ++j) {
@@ -207,7 +219,7 @@ Budget totals(Run const &run) {
 
 struct Ledger {
     Budget start, current;
-    long double transport = 0, remap = 0, drag = 0;
+    long double transport = 0, remap = 0, drag = 0, heat = 0;
     std::size_t gasUpdates = 0, dustUpdates = 0, faces = 0, subfaces = 0;
     std::size_t gasFiner = 0, dustFiner = 0, gasMoved = 0, dustMoved = 0;
     std::size_t jointMoved = 0;
@@ -225,9 +237,10 @@ struct Ledger {
         require(t.peakRows <= 64, "Exceeded checkpoint buffer bound");
     }
 
+    template <bool trackHeat = false>
     double advance(Links const &links, Run &run, double next) {
         Budget advected;
-        auto const r = run.advance(links, next, [&](auto const &) { advected = totals(run); });
+        auto const r = run.advance(links, next, [&](auto const &) { advected = totals<trackHeat>(run); });
 
         require(r.gasUpdates == run.gas().cells(), "Wrong synchronized gas work");
         // The DG step already reports the full layout on each owner.
@@ -243,7 +256,9 @@ struct Ledger {
         dustFiner += r.drag.dustFiner;
 
         transport += current.kinetic - advected.kinetic;
-        current = totals(run);
+        current = totals<trackHeat>(run);
+        if constexpr (trackHeat)
+            heat += (current.energy - advected.energy) - (current.gasKinetic - advected.gasKinetic);
         drag += (current.energy - advected.energy) + (current.kinetic - advected.kinetic);
         return r.dt;
     }
@@ -402,6 +417,7 @@ void exercise(Links const &links, std::string const &mode) {
 }
 
 #include "seam.ipp"
+#include "wave.ipp"
 
 }    // namespace
 
@@ -410,6 +426,7 @@ int slip(std::string mode) {
         globalOptions.amr.ratio = 2;
         Links links;
         if (mode.starts_with("Seam")) seam::exercise(links, mode);
+        else if (mode.starts_with("Wave")) wave::exercise(links, mode);
         else exercise(links, mode);
         return 0;
     } catch (std::exception const &e) {
