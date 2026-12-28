@@ -1,5 +1,5 @@
 // Compare complete local fields, including every physical and slab ghost,
-// against a small independent single-locality transform.
+// against single-locality transforms and isolated multigrid.
 #include <algorithm>
 #include <array>
 #include <cfenv>
@@ -113,6 +113,88 @@ void fields(int dimensions, int order, Boundary boundary, int n = 8) {
     check(rejected, "Nonfinite source on one owner must fail on all");
 }
 
+void isolatedMultigrid(int n, int degree) {
+    constexpr double length = 3.25, G = .625, tolerance = 1.e-11;
+    dist::IsolatedPoisson slab(n, length, G, degree);
+    gravity::Solver serial(n, length, {.boundary = Boundary::multipole, .order = 2,
+        .gravitationalConstant = G, .degree = degree, .tolerance = tolerance});
+    int const first = slab.firstPlane(), end = first + slab.planeCount();
+    bool ok = first >= 0 && first <= end && end <= n && slab.spacing() == length / n &&
+        slab.scalarSource().size() == std::size_t(end - first) * n * n;
+    for (int i = 0; i < n; ++i)
+        ok &= (slab.owner(i) == dist::rank()) == (first <= i && i < end);
+    check(ok, "Isolated multigrid slab ownership mismatch");
+
+    enum class Case { compact, corner, zero, invalid, repeat };
+    std::vector<double> initial(slab.scalarSource().size());
+    for (auto pass : {Case::compact, Case::corner, Case::zero, Case::invalid, Case::repeat}) {
+        auto source = serial.scalarSource();
+        std::fill(source.begin(), source.end(), 0.);
+        if (pass == Case::compact || pass == Case::repeat) {
+            // Break reflection symmetry about all axes, including across the
+            // central slab seam. Coordinates are measured in half cells.
+            int const radius = 3 * n / 4;
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j < n; ++j)
+                    for (int k = 0; k < n; ++k) {
+                        int const x = 2 * i + 1 - n, y = 2 * j + 1 - n, z = 2 * k + 1 - n;
+                        if (x * x + y * y + z * z <= radius * radius)
+                            source[(i * n + j) * n + k] = 1. + (4 * x - 2 * y + z) / (8. * n);
+                    }
+        } else if (pass == Case::corner) {
+            source.back() = 1.;
+        } else if (pass == Case::invalid) {
+            source.back() = std::numeric_limits<double>::quiet_NaN();
+        }
+        auto local = slab.scalarSource();
+        std::copy_n(source.begin() + first * n * n, local.size(), local.begin());
+        dist::Result report{};
+        if (pass == Case::invalid) {
+            bool rejected = false;
+            try {
+                slab.solve(report);
+            } catch (std::invalid_argument const &) {
+                rejected = true;
+            }
+            check(rejected, "Nonfinite isolated source on one owner must fail on all");
+            continue;
+        }
+        double const residual = slab.solve(report);
+        auto const ref = serial.solve(source);
+        ok = std::isfinite(residual) && residual >= 0 && residual <= tolerance &&
+            slab.outsideExpansion() == ref.outsideExpansion &&
+            ref.outsideExpansion == (pass == Case::corner);
+        if (pass == Case::zero)
+            ok &= residual == 0 && report.poissonCycles == 0;
+        else
+            ok &= report.poissonCycles > 0;
+        check(ok, "Isolated multigrid residual, cycles or exterior support mismatch");
+
+        auto const compare = [&](double actual, double expected) {
+            ok &= std::isfinite(actual) && std::isfinite(expected) &&
+                std::abs(actual - expected) <= 1.e-12 * std::max(1., std::abs(expected));
+            if (pass == Case::zero)
+                ok &= actual == 0;
+        };
+        std::size_t p = 0;
+        for (int i = first; i < end; ++i)
+            for (int j = 0; j < n; ++j)
+                for (int k = 0; k < n; ++k, ++p) {
+                    double const phi = slab.potential(i, j, k);
+                    compare(phi, serial.potential(i, j, k));
+                    if (pass == Case::compact)
+                        initial[p] = phi;
+                    if (pass == Case::repeat)
+                        ok &= initial[p] == phi;
+                    auto const a = slab.acceleration(i, j, k);
+                    auto const b = serial.acceleration(i, j, k);
+                    for (int d = 0; d < 3; ++d)
+                        compare(a[d], b[d]);
+                }
+        check(ok, "Isolated multigrid potential, force or repeat mismatch");
+    }
+}
+
 void wideScale() {
     if constexpr (std::numeric_limits<long double>::max_exponent >
             std::numeric_limits<double>::max_exponent) {
@@ -202,6 +284,10 @@ int run(hpx::program_options::variables_map &options) {
             for (int order : {2, 4, 6})
                 wideForce(d, order);
         checkAdapter();
+        isolatedMultigrid(4, 0);
+        isolatedMultigrid(8, 4);
+        isolatedMultigrid(16, 4);
+        isolatedMultigrid(16, 8);
         if (!dist::rank())
             std::printf("Distributed FFT gravity verified on %zu localities\n", dist::sites());
     } catch (std::exception const &e) {
@@ -228,6 +314,20 @@ int run(hpx::program_options::variables_map &options) {
                         problems::runGravity(options);
                     }
                 }
+                options.run.mode = "multipole";
+                options.gravity.dimensions = 3;
+                options.gravity.solver = Method::multigrid;
+                options.grid.order = 2;
+                problems::runGravity(options);
+                options.grid.order = 4;
+                bool rejected = false;
+                try {
+                    problems::runGravity(options);
+                } catch (std::invalid_argument const &) {
+                    rejected = true;
+                }
+                if (!rejected)
+                    throw std::runtime_error("Distributed isolated multigrid accepted order 4");
             } catch (std::exception const &error) {
                 std::fprintf(stderr, "Distributed gravity driver failed: %s\n", error.what());
                 status = 1;

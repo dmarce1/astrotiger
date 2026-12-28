@@ -109,21 +109,30 @@ namespace {
             return V([&](auto lane) { return coordinate(start + int(lane), n); });
     }
 
-    void fillGhosts(Mesh &mesh, std::span<Moment const> moments, int degree, bool edges) {
+    // Restrict each cyclic face to the targets owned by this x slab.
+    void fillGhosts(auto &mesh, std::span<Moment const> moments, int degree, bool edges,
+        int first = 0, int end = -1) {
         int const n = mesh.n;
+        if (end < 0)
+            end = n;
+        if (first == end)
+            return;
         for (int layer = 0; layer < mesh.layers; ++layer) {
             for (int f = 0; f < 6; ++f) {
                 int const d = f / 2;
+                if (d == 0 && (f == 0 ? first != 0 : end != n))
+                    continue;
                 double const normal = coordinate(f % 2 ? n + layer : -1 - layer, n);
                 // Hermite cells need one complete ghost shell. Assign each
                 // edge and corner to its lowest-numbered exterior axis.
                 int const rows = edges && layer == 0 && d < 2;
                 int const cols = edges && layer == 0 && d == 0;
-                for (int i = -rows; i < n + rows; ++i) {
+                int const last = d == 2 ? end : n + rows;
+                for (int i = d == 2 ? first : -rows; i < last; ++i) {
                     double const row = coordinate(i, n);
                     // All targets in the pack traverse the same coefficients.
                     // The last face index is contiguous only for x faces.
-                    forRow(-cols, n + cols, [&]<typename V>(int j) {
+                    forRow(d == 1 ? first : -cols, d == 1 ? end : n + cols, [&]<typename V>(int j) {
                         using std::sqrt;
                         std::array<V, 3> x;
                         x[d] = normal;
@@ -137,7 +146,12 @@ namespace {
                             phi += moments[a][0] * re + moments[a][1] * im;
                         });
                         V const value = phi * sqrt(inv);
-                        auto *dst = mesh.phi.data() + mesh.face(f, i, j, -layer);
+                        auto *dst = [&] {
+                            if constexpr (std::is_same_v<decltype(mesh), Mesh &>)
+                                return mesh.phi.data() + mesh.face(f, i, j, -layer);
+                            else
+                                return mesh.face(f, i, j);
+                        }();
                         if constexpr (!std::is_same_v<V, double>) {
                             auto const stride = mesh.stride[(d + 2) % 3];
                             for (std::size_t lane = 0; lane < V::size(); ++lane)
@@ -157,9 +171,16 @@ MultipoleMoments Multipoles::gridMoments(int n, std::span<double const> source, 
     if (n < 1 || source.size() != std::size_t(n) * n * n)
         throw std::invalid_argument("Invalid multipole source extent");
     MultipoleMoments raw(degree);
-    for (int i = 0; i < n; ++i) {
+    accumulate(n, 0, source, raw);
+    return raw;
+}
+
+void Multipoles::accumulate(int n, int first, std::span<double const> source, MultipoleMoments &raw) {
+    int const degree = raw.degree_;
+    int const count = int(source.size() / n / n);
+    for (int i = first; i < first + count; ++i) {
         for (int j = 0; j < n; ++j) {
-            auto const* row = source.data() + (std::size_t(i) * n + j) * n;
+            auto const* row = source.data() + (std::size_t(i - first) * n + j) * n;
             forRow(0, n, [&]<typename V>(int k) {
                 if constexpr (std::is_same_v<V, double>) {
                     raw.add({coordinate(i, n), coordinate(j, n), coordinate(k, n)}, row[k]);
@@ -186,7 +207,54 @@ MultipoleMoments Multipoles::gridMoments(int n, std::span<double const> source, 
             });
         }
     }
+}
+
+MultipoleMoments Multipoles::unpack(int degree, std::span<double const> wire) {
+    MultipoleMoments raw(degree);
+    if (wire.size() != 1 + std::size_t(degree + 1) * (degree + 1))
+        throw std::invalid_argument("Invalid multipole packet size");
+    raw.maxRadius2_ = wire.front();
+    std::size_t next = 1;
+    for (std::size_t a = 0; a < raw.terms_.size(); ++a) {
+        raw.terms_[a][0] = wire[next++];
+        if (a > std::size_t(degree))
+            raw.terms_[a][1] = wire[next++];
+    }
     return raw;
+}
+
+void Multipoles::appendSlab(int n, int first, std::span<double const> source, int degree,
+    std::span<double> wire) {
+    auto raw = unpack(degree, wire);
+    accumulate(n, first, source, raw);
+    wire.front() = raw.maxRadius2_;
+    std::size_t next = 1;
+    for (std::size_t a = 0; a < raw.terms_.size(); ++a) {
+        wire[next++] = raw.terms_[a][0];
+        if (a > std::size_t(degree))
+            wire[next++] = raw.terms_[a][1];
+    }
+}
+
+bool Multipoles::fillSlab(int n, int first, int count, int degree, std::span<double const> wire,
+    std::span<double> phi, std::span<double> transverse) {
+    struct Slab {
+        int n, first, count;
+        std::span<double> phi, sides;
+        int layers = 1;
+        std::array<std::size_t, 3> stride{std::size_t(n), 1, 1};
+
+        double *face(int f, int i, int j) const {
+            if (f < 2)
+                return phi.data() + (std::size_t(f ? count + 1 : 0) * n + i) * n + j;
+            auto *p = sides.data() + std::size_t(f - 2) * count * n;
+            return f < 4 ? p + std::size_t(j - first) * n + i :
+                           p + std::size_t(i - first) * n + j;
+        }
+    } slab{n, first, count, phi, transverse};
+    Multipoles const expansion(n, unpack(degree, wire), degree, 1.);
+    fillGhosts(slab, expansion.moments_, degree, false, first, first + count);
+    return expansion.outside();
 }
 
 }    // namespace gravity::detail
