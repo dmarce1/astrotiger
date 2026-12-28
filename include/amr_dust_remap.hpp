@@ -64,7 +64,7 @@ inline std::vector<Mark> mark(LeafMesh const &mesh, int block, double threshold)
     return marks;
 }
 
-inline Layout layout(Links const &links, LeafMesh const &mesh, int block,
+inline Layout layout(Links const &links, auto const &mesh, int block,
     std::vector<Mark> marks, RegridReport &report) {
     std::vector<std::vector<Point>> tags(mesh.maxLevel());
     auto const unpack = [&](auto const &list) {

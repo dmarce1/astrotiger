@@ -1,5 +1,5 @@
-// Private synchronized pilot. The fixed gas octree and the adaptive dust
-// octree share one accepted clock. No transport may skip a due dust regrid.
+// Private synchronized pilot. Independently tagged gas and dust
+// octrees share one accepted clock. No transport may skip a due regrid.
 #pragma once
 
 #include <array>
@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "amr_dust_gas.hpp"
 #include "amr_dust_step.hpp"
 
 namespace dust {
@@ -32,6 +33,11 @@ struct DustParameters {
     Grain grain;
     double threshold;
     int interval;
+    double gasThreshold = 0;
+    int gasInterval = 0;    // Zero retains the fixed gas layout of v1.
+
+    bool gasDue(std::size_t n) const { return gasInterval && n % gasInterval == 0; }
+    bool dustDue(std::size_t n) const { return n % interval == 0; }
 
     // The pilot always uses periodic, stationary, synchronized RK DG gas
     // and pressureless FV dust with one Epstein grain size.
@@ -40,6 +46,9 @@ struct DustParameters {
         dust.check();
         grain.coefficient(0);
         auto const &hydro = getOptions().hydro;
+        if (gasInterval < 0 || !std::isfinite(gasThreshold) ||
+            (gasInterval ? gasThreshold <= 0 : gasThreshold != 0))
+            throw std::invalid_argument("Invalid gas adaptation schedule");
         if (!(threshold > 0 && std::isfinite(threshold) && interval > 0) ||
             hydro.weno() || hydro.eos != "ideal" || hydro.integrator != "rk")
             throw std::invalid_argument("Incompatible gas-dust physics or regrid policy");
@@ -61,11 +70,11 @@ class AdaptiveRun {
     DustParameters const parameters_;
     decltype(parameters_.signature()) const signature_;
     Stamp gasStamp_, dustStamp_;
-    Gas gas_;
-    LeafMesh leaves_;
-    CoupledStep step_;
+    std::unique_ptr<Gas> gas_;
+    std::unique_ptr<LeafMesh> leaves_;
+    std::unique_ptr<CoupledStep> step_;
     bool pending_;
-    std::size_t changes_;
+    std::size_t changes_, gasChanges_;
 
     static auto gasOwners(Layout const &layout, int levels, bool reversed) {
         auto const sites = amr::distributed::sites();
@@ -75,20 +84,27 @@ class AdaptiveRun {
         return owners;
     }
 
+    static auto makeGas(Octree grid, Layout const &layout, bool reversed) {
+        return std::make_unique<Gas>(grid.width, grid.levels, layout,
+            gasOwners(layout, grid.levels, reversed), Options::Grid::Omega{},
+            cosmology::ScaleFactor{}, true);
+    }
+
     AdaptiveRun(DustParameters parameters, Layout const &gas, Layout dust, bool reversed,
-        Stamp g, Stamp d, double time, std::size_t steps, bool pending, std::size_t changes)
+        Stamp g, Stamp d, double time, std::size_t steps, bool pending, std::size_t changes,
+        std::size_t gasChanges)
       : parameters_(parameters), signature_(parameters.signature()), gasStamp_(g), dustStamp_(d),
-        gas_(parameters.gas.width, parameters.gas.levels, gas,
-            gasOwners(gas, parameters.gas.levels, reversed), {}, {}, true),
-        leaves_(parameters.dust.width, parameters.dust.levels, std::move(dust), reversed),
-        step_(gas_, g, leaves_, d, parameters.grain, time, steps),
-        pending_(pending), changes_(changes) {}
+        gas_(makeGas(parameters.gas, gas, reversed)),
+        leaves_(std::make_unique<LeafMesh>(parameters.dust.width, parameters.dust.levels,
+            std::move(dust), reversed)),
+        step_(std::make_unique<CoupledStep>(*gas_, g, *leaves_, d, parameters.grain, time, steps)),
+        pending_(pending), changes_(changes), gasChanges_(gasChanges) {}
 
     // Never revive an old mesh token. The historical regrid count is
     // independent of these new, process-local plan revisions.
     static std::unique_ptr<AdaptiveRun> open(DustParameters parameters, Layout const &gas,
         Layout dust, bool reversed, double time, std::size_t steps, bool pending,
-        std::size_t changes) {
+        std::size_t changes, std::size_t gasChanges) {
         namespace d = amr::distributed;
         std::array<double, 4> ids{0., 0., double(reversed), double(getOptions().amr.partition)};
         Links::checked([&] {
@@ -104,7 +120,7 @@ class AdaptiveRun {
                 throw std::invalid_argument("Inconsistent gas-dust placement");
             run.reset(new AdaptiveRun(parameters, gas, std::move(dust), reversed,
                 {std::uint32_t(all[0]), 0}, {std::uint32_t(all[1]), 0},
-                time, steps, pending, changes));
+                time, steps, pending, changes, gasChanges));
         });
         return run;
     }
@@ -118,17 +134,18 @@ public:
 
     // As in CoupledStep, supply identical parameters and layouts on every site.
     static auto start(DustParameters parameters, Layout const &gas, Layout dust) {
-        return open(parameters, gas, std::move(dust), false, 0., 0, false, 0);
+        return open(parameters, gas, std::move(dust), false, 0., 0, false, 0, 0);
     }
 
-    Gas &gas() { return gas_; }
-    Gas const &gas() const { return gas_; }
-    LeafMesh &leaves() { return leaves_; }
-    LeafMesh const &leaves() const { return leaves_; }
+    Gas &gas() { return *gas_; }
+    Gas const &gas() const { return *gas_; }
+    LeafMesh &leaves() { return *leaves_; }
+    LeafMesh const &leaves() const { return *leaves_; }
     DustParameters const &parameters() const { return parameters_; }
-    double time() const { return step_.time(); }
-    std::size_t steps() const { return step_.steps(); }
+    double time() const { return step_->time(); }
+    std::size_t steps() const { return step_->steps(); }
     std::size_t changes() const { return changes_; }
+    std::size_t gasChanges() const { return gasChanges_; }
     bool pending() const { return pending_; }
     Stamp gasStamp() const { return gasStamp_; }
     Stamp dustStamp() const { return dustStamp_; }
@@ -139,24 +156,72 @@ public:
             if (pending_ || signature_ != parameters_.signature())
                 throw std::logic_error("Pending dust regrid or changed gas-dust parameters");
         });
-        auto result = step_.advance(links, gasStamp_, dustStamp_, finalTime);
-        pending_ = steps() % parameters_.interval == 0;
+        auto result = step_->advance(links, gasStamp_, dustStamp_, finalTime);
+        pending_ = parameters_.gasDue(steps()) || parameters_.dustDue(steps());
         return result;
     }
 
-    RegridReport regrid(Links const &links, auto const &check) {
+    // Leave the accepted meshes and old plans live throughout projection.
+    // The final owner callback sees both candidates and may veto locally.
+    JointRegrid regrid(Links const &links, auto const &check) {
+        auto const &cfg = parameters_;
+        bool const gasDue = cfg.gasDue(steps()), dustDue = cfg.dustDue(steps());
+        auto const phase = amr::distributed::maximum({time(), double(steps()),
+            double(gasDue) + 2 * double(dustDue), cfg.gasThreshold});
         Links::checked([&] {
-            if (!pending_ || signature_ != parameters_.signature())
-                throw std::logic_error("No due regrid or changed gas-dust parameters");
+            if (!pending_ || signature_ != cfg.signature() || time() != phase[0] ||
+                steps() != phase[1] || double(gasDue) + 2 * double(dustDue) != phase[2] ||
+                cfg.gasThreshold != phase[3])
+                throw std::logic_error("Missing or inconsistent gas-dust regrid phase");
         });
-        auto result = step_.adapt(links, gasStamp_, dustStamp_, parameters_.threshold, check);
-        changes_ += result.changed;
+        JointRegrid report;
+        Stamp g = gasStamp_, d = dustStamp_;
+        std::unique_ptr<Gas> gas;
+        std::unique_ptr<LeafMesh> dust;
+        if (gasDue) {
+            auto layout = remap_detail::gasLayout(links, *gas_, cfg.gas.block,
+                cfg.gasThreshold, report.gas);
+            Links::checked([&] {
+                auto const &old = gas_->layout();
+                if (layout.empty() || std::equal(layout.begin(), layout.end(), old.begin(), old.end(),
+                        [](auto const &a, auto const &b) { return a.level == b.level && a.box == b.box; }))
+                    return;
+                if (!++g.revision) throw std::overflow_error("Gas revision exhausted");
+                step_->releaseScratch();
+                gas = makeGas(cfg.gas, layout, leaves_->reversed());
+            });
+            if (gas) {
+                remap_detail::projectGas(links, *gas_, *gas, report.gas);
+                report.gas.changed = true;
+            }
+        }
+        if (dustDue)
+            dust = step_->stageDust(links, gasStamp_, d, cfg.threshold, report.dust);
+
+        if (report.changed()) {
+            std::unique_ptr<CoupledStep> next;
+            Links::checked([&] {
+                auto &a = gas ? *gas : *gas_;
+                auto &b = dust ? *dust : *leaves_;
+                next = std::make_unique<CoupledStep>(a, g, b, d, cfg.grain, time(), steps());
+                check(std::as_const(a), std::as_const(b), std::as_const(report));
+            });
+            // Only no-throw operations after the joint vote. Reuse the
+            // unchanged endpoint when a single layout changes.
+            if (gas) gas_.swap(gas);
+            if (dust) leaves_.swap(dust);
+            step_.swap(next);
+            gasStamp_ = g;
+            dustStamp_ = d;
+            gasChanges_ += report.gas.changed;
+            changes_ += report.dust.changed;
+        }
         pending_ = false;
-        return result;
+        return report;
     }
 
-    RegridReport regrid(Links const &links) {
-        return regrid(links, [](LeafMesh const &, RegridReport const &) {});
+    JointRegrid regrid(Links const &links) {
+        return regrid(links, [](Gas const &, LeafMesh const &, JointRegrid const &) {});
     }
 };
 

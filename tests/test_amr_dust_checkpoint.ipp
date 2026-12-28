@@ -22,7 +22,10 @@ auto fresh() {
 
 void equal(Checks &checks, Run const &a, Run const &b) {
     checks.require(a.steps() == b.steps() && a.pending() == b.pending() &&
-        a.changes() == b.changes() && a.parameters().signature() == b.parameters().signature(),
+        a.changes() == b.changes() && a.gasChanges() == b.gasChanges() &&
+        a.parameters().gasInterval == b.parameters().gasInterval &&
+        a.parameters().gasThreshold == b.parameters().gasThreshold &&
+        a.parameters().signature() == b.parameters().signature(),
         "different checkpoint phase or parameters");
     checks.same(a.time(), b.time());
     auto const mesh = [&](auto const &one, auto const &two) {
@@ -73,7 +76,7 @@ void payload(Checks &checks, dust::Links const &links, Run const &run,
     count(run.leaves(), 4, false);
     checks.require(t.bytes == bytes && t.packets == packets && t.batches == batches &&
         t.peakRows == 64, "incorrect checkpoint payload or staging bound");
-    std::size_t const header = (params.signature().size() + 4) * sizeof(double);
+    std::size_t const header = (params.signature().size() + 7) * sizeof(double);
     std::size_t const geometry = (run.gas().size() + run.leaves().size()) * 4 * sizeof(std::uint16_t);
     auto const metadata = links.me ? 0 : (header + (writing ? 0 : geometry)) * (links.sites - 1);
     checks.require(t.metadata == metadata, "checkpoint metadata payload");
@@ -184,7 +187,7 @@ void unchangedLayout(Checks &checks, dust::Links const &links) {
     IO::save(links, *run, path);
     IO::restore(links, copy, path, settings);
     checks.require(copy->pending() && !copy->changes(), "pending unchanged layout");
-    checks.require(!copy->regrid(links).changed && !copy->pending() && !copy->changes(),
+    checks.require(!copy->regrid(links).changed() && !copy->pending() && !copy->changes(),
         "unchanged regrid did not clear phase");
     checks.rejects([&] { IO::save(links, links.me ? *copy : *run, path); });
     IO::save(links, *copy, path);
@@ -226,7 +229,7 @@ void write(Checks &checks, dust::Links const &links) {
     serial.advance(checks, 0.);
     serial.compare(checks, run->gas(), run->leaves());
     save(before);
-    checks.require(run->regrid(links).changed, "writer did not regrid");
+    checks.require(run->regrid(links).changed(), "writer did not regrid");
     serial.change(next);
     serial.compare(checks, run->gas(), run->leaves());
     save(after);
@@ -297,12 +300,12 @@ void read(Checks &checks, dust::Links const &links, bool reversed) {
     payload(checks, links, *live, t, false, reversed);
     checks.rejects([&] { live->advance(links, 2 * interval); });
     checks.rejects([&] {
-        live->regrid(links, [&](auto const &, auto const &) {
+        live->regrid(links, [&](auto const &, auto const &, auto const &) {
             if (links.me + 1 == links.sites) throw std::domain_error("Restart regrid veto");
         });
     });
     checks.require(live->pending() && !live->changes(), "lost the pending regrid");
-    auto const move = live->regrid(links);
+    auto const move = live->regrid(links).dust;
     checks.require(move.changed && live->dustStamp().revision == 1, "missing restart adaptation");
     auto const step = finish();
     IO::restore(links, live, after, params, reversed);
@@ -329,6 +332,8 @@ void read(Checks &checks, dust::Links const &links, bool reversed) {
         v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]);
 }
 
+#include "test_amr_dust_joint.ipp"
+
 void run(Checks &checks, dust::Links const &links, int mode) {
     globalOptions.amr.ratio = 3;
     checks.require(mode >= 1 && mode <= 3 && links.sites == (mode == 2 ? 1 : 2),
@@ -337,6 +342,7 @@ void run(Checks &checks, dust::Links const &links, int mode) {
         write(checks, links);
         unchangedLayout(checks, links);
     } else read(checks, links, mode == 3);
+    joint_case::exercise(checks, links, mode);
 }
 
 }    // namespace checkpoint_case
