@@ -138,8 +138,10 @@ def check_exchange_slab(records, degree):
 def check_volume_moment(records, prefix, degree):
     name = f"{prefix}_3d_m{degree}"
     row = records[name]
+    exchange = prefix == "radiation"
+    width = 8 if exchange else 16
     check(row["driver"] == "runVolumeRadiation" and row["default_order"] == 1
-          and row["default_width"] == 16 and not row["modes"]
+          and row["default_width"] == width and not row["modes"]
           and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
     aliases = {f"{prefix}_m{degree}_3d"}
     if degree == 1:
@@ -148,10 +150,11 @@ def check_volume_moment(records, prefix, degree):
             aliases.add("gaussian_3d")
     check(set(row["aliases"]) == aliases, f"Wrong {name} aliases")
     uniform = invoke("--run.problem=" + name, "--run.finalTime=0.0001")
-    check("width=16 order=1 " in uniform and "radiation_integral=" in uniform
+    check(f"width={width} order=1 " in uniform and "radiation_integral=" in uniform
           and f"volume_m{degree} " not in uniform, f"Lost uniform {name}")
     flags = {"run.problem": name, "run.finalTime": 0.06, "grid.cellsPerAxis": 24,
-             "amr.threshold": 0.08, "amr.levels": 1, "amr.subcycle": "false", "amr.regridInterval": 0}
+             "amr.threshold": 0.0515 if exchange else 0.08, "amr.levels": 1,
+             "amr.subcycle": "false", "amr.regridInterval": 0}
 
     def run(rejection=None, **changes):
         args = [f"--{key}={value}" for key, value in {**flags, **changes}.items()]
@@ -550,7 +553,7 @@ def main():
         check_exchange_slab(records, degree)
     for degree in (2, 3, 4):
         check_axial_gaussian(records, degree)
-    for prefix in ("gaussian_pulse", "radiation_front"):
+    for prefix in ("gaussian_pulse", "radiation_front", "radiation"):
         for degree in (1, 2, 3):
             check_volume_moment(records, prefix, degree)
     check_fixed_pn(records, "gaussian_pulse_p1")
