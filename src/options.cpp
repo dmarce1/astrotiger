@@ -667,6 +667,7 @@ bool processOptions(int argc, char* argv[]) {
     }
     auto benchmark = opts.run.problem;
     std::replace(benchmark.begin(), benchmark.end(), '-', '_');
+    bool const star = benchmark == "grhd_tov" || benchmark == "grmhd_tov";
     if (opts.radiation.grouped()) {
         if (benchmark == "radiation_fld" || benchmark == "fld") {
             if (opts.radiation.compton != radiation::Compton::none ||
@@ -740,7 +741,6 @@ bool processOptions(int argc, char* argv[]) {
     } else if (hydro.sahaH2) {
         throw std::invalid_argument("--hydro.sahaH2 requires --hydro.sahaMixture");
     }
-    bool const star = benchmark == "grhd_tov" || benchmark == "grmhd_tov";
     if (hydro.eos == "helmholtz") {
         opts.hydro.fixedPlasma =
             !values["hydro.abar"].defaulted() || !values["hydro.zbar"].defaulted();
