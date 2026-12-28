@@ -28,12 +28,13 @@ class Coverage(unittest.TestCase):
         self.assertEqual(list(self.cases)[:4],
                          ["sod", "alfven_wave_3d", "streaming_front_m4", "sedov_3d"])
         self.assertEqual(self.cases["gaussian_pulse_m1"], ["rad", 64])
+        self.assertEqual(self.cases["leblanc"], ["leblanc"])
         self.assertEqual(self.cases["noh_wall"], ["noh"])
         self.assertEqual(self.cases["noh_corner"], ["corner"])
         self.assertEqual(self.cases["radiation_hydro_3d"], ["coupled"])
         self.assertFalse(self.pilots)
         for name, (family, *params) in self.cases.items():
-            if family not in ("fld", "mcfld", "noh", "corner", "coupled"):
+            if family not in ("fld", "mcfld", "noh", "corner", "leblanc", "coupled"):
                 options = coverage.options(name, family, *params)
                 self.assertIn("--run.problem=" + name, options)
                 self.assertIn("--amr.levels=1", options)
@@ -190,6 +191,41 @@ class Traffic(unittest.TestCase):
                         saved.replace("t=0.3", "t=0.6"), saved.replace(f"cycle={cycle}", "cycle=4")):
                 with self.subTest(layout=layout, output=bad), self.assertRaises(ValueError):
                     check(bad, log)
+
+    def test_leblanc_evidence(self):
+        for layout, order in (("patch", 1), ("octree", 2)):
+            def log(sites, migrated):
+                peer = int(sites > 1)
+                return (f"case=leblanc amr=1 steps=1790 t=6 nx=240 order={order} sites={sites} "
+                        f"updates=55300 regrids=120 refined=58 coarsened=42 migrated={migrated} "
+                        f"remote_cf_faces={peer} stage_bytes={64 * peer} stage_packets={2 * peer} "
+                        "mass=3.006 energy=0.3000000006 momentum=0.3999999996 "
+                        "left_mass=0 right_mass=0 left_energy=0 right_energy=0 "
+                        "left_momentum=0.4 right_momentum=4e-10 "
+                        "mass_error=0 energy_error=0 momentum_error=0")
+
+            logs = dict(one=log(1, 0), two=log(2, 18), two_to_one=log(1, 9), two_to_three=log(3, 21))
+            saved = (f"PASS order={order} layout={layout} bitwise=3 "
+                     "conservation=2e-16 checkpoint_time=3.2")
+
+            def check(output, **changes):
+                return coverage.leblanc_report(output, dict(logs, **changes), layout, order)
+
+            self.assertEqual(check(saved)["saved_migrations"], 9)
+            for bad in ("", saved + "\n" + saved, saved.replace("bitwise=3", "bitwise=2"),
+                        saved.replace("3.2", "6"), saved.replace("2e-16", "nan"),
+                        saved.replace("2e-16", "5e-12")):
+                with self.subTest(layout=layout, output=bad), self.assertRaises(ValueError):
+                    check(bad)
+            for run, change in (("two", "regrids=0"), ("two", "refined=0"), ("two", "coarsened=0"),
+                                ("two", "remote_cf_faces=0"), ("two", "stage_bytes=0"),
+                                ("two", "left_momentum=-0.4"), ("two", "energy_error=nan"),
+                                ("two_to_one", "sites=2"), ("two_to_one", "migrated=0"),
+                                ("two_to_three", "stage_packets=0"), ("two_to_three", "migrated=9"),
+                                ("two_to_three", "right_mass=1"), ("two_to_three", "steps=1789")):
+                key = change.split("=")[0]
+                with self.subTest(layout=layout, run=run, change=change), self.assertRaises(ValueError):
+                    check(saved, **{run: re.sub(rf"\b{key}=\S+", change, logs[run])})
 
     def test_changed_method(self):
         with self.assertRaisesRegex(ValueError, "method"):
