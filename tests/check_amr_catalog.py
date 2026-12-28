@@ -110,6 +110,42 @@ def check_volume_dg(records, name):
     invoke(*refined, "--grid.omega.z=1", rejection="Nonzero grid.omega")
 
 
+def check_rotor(records):
+    name = "mhd_rotor_3d"
+    row = records[name]
+    check(row["driver"] == "runMHD" and row["default_order"] == 1 and not row["modes"] and
+          row["distributed_amr_layouts"] == ["patch", "octree"], "Incorrect 3D rotor capabilities")
+    base = ["--run.problem=mhd-rotor-3d", "--grid.cellsPerAxis=8", "--run.finalTime=0.00001"]
+    log = invoke(*base)
+    check("width=8 order=1 " in log and " dimensions=3 cells=" in log and
+          "amr dimensions=" not in log, "Lost uniform FV rotor")
+    refined = [*base, "--amr.levels=1", "--amr.threshold=0.08", "--amr.regridInterval=4"]
+    flags = {"hydro.mhdSolver": "hll", "hydro.gamma": "1.4", "amr.subcycle": "false"}
+
+    def settings(overrides):
+        return [f"--{key}={value}" for key, value in {**flags, **overrides}.items() if value is not None]
+
+    for layout in ("patch", "octree"):
+        extra = ["--grid.order=3", "--amr.blockSize=2"] if layout == "octree" else []
+        log = invoke(*refined, *settings({}), f"--amr.layout={layout}", *extra)
+        check("width=8 order=3 " in log and f"amr dimensions=3 layout={layout} " in log
+              and "hydro.gamma=1.4 solver=hll cleaning=ct" in log and "stepping=synchronized " in log,
+              f"Wrong AMR rotor path for {layout}")
+    for key, value, reason in [
+            ("hydro.mhdSolver", None, "--hydro.mhdSolver=hll"),
+            ("hydro.mhdSolver", "hlld", "--hydro.mhdSolver=hll"),
+            ("amr.subcycle", None, "--amr.subcycle=false"),
+            ("amr.subcycle", "true", "--amr.subcycle=false"),
+            ("hydro.gamma", "1.5", "--hydro.gamma=1.4"),
+            ("hydro.mhdCleaning", "glm", "--hydro.mhdCleaning=ct"),
+            ("hydro.integrator", "ader", "requires RK and modal DG"),
+            ("hydro.reconstruction", "weno", "requires RK and modal DG"),
+            ("grid.order", "1", "AMR requires grid.order=3"),
+            ("grid.boxLength", "2", "requires --grid.boxLength=1"),
+            ("amr.distributed", "true", "at least two HPX localities")]:
+        invoke(*refined, *settings({key: value}), rejection=reason)
+
+
 def check_boundary_fv(records, name):
     air = name in ("double_rarefaction", "interacting_blasts", "shu_osher")
     row = records[name]
@@ -220,8 +256,8 @@ def main():
     check_gaussian_alias(records)
     for name in ("kelvin_helmholtz_3d", "gresho_3d"):
         check_volume_dg(records, name)
-    for name in ("brio_wu_3d", "ryu_jones_2a_3d",
-                 "orszag_tang_3d", "mhd_rotor_3d",
+    check_rotor(records)
+    for name in ("brio_wu_3d", "ryu_jones_2a_3d", "orszag_tang_3d",
                  "mhd_blast_3d", "mhd_blast_axis_3d", "current_sheet_3d"):
         check(not records[name]["distributed_amr"], name)
         invoke(f"--run.problem={name}", "--amr.levels=1", rejection="MHD AMR requires")

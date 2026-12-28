@@ -40,7 +40,7 @@ inline void checkBoundaryFV(std::string const &name, Options const &options, boo
     }
 }
 
-inline void checkVolumeDG(std::string const &name, Options const &options, Run const &run) {
+inline void checkVolumeDG(std::string const &name, Options const &options, Run const &run, bool rotor) {
     if (run.order != 3) {
         throw std::invalid_argument(name + " AMR requires grid.order=3");
     }
@@ -48,11 +48,20 @@ inline void checkVolumeDG(std::string const &name, Options const &options, Run c
     if (h.integrator != "rk" || h.eos != "ideal" || h.weno()) {
         throw std::invalid_argument(name + " AMR requires RK and modal DG with an ideal gas");
     }
-    if (h.gamma != 5.0 / 3.0) {
+    if (rotor) {
+        if (h.mhdSolver != RiemannSolver::hll)
+            throw std::invalid_argument(name + " AMR requires --hydro.mhdSolver=hll");
+        if (options.amr.subcycle || options.amr.regridByFineStep)
+            throw std::invalid_argument(name + " AMR requires --amr.subcycle=false");
+        if (h.mhdCleaning != MhdCleaning::ct)
+            throw std::invalid_argument(name + " AMR requires --hydro.mhdCleaning=ct");
+        if (h.gamma != 1.4)
+            throw std::invalid_argument(name + " AMR requires --hydro.gamma=1.4");
+    } else if (h.gamma != 5.0 / 3.0) {
         throw std::invalid_argument(name + " AMR requires its published hydro.gamma");
     }
     auto const &a = options.amr;
-    int const block = a.blockSize;
+    int const block = rotor && a.layout == "patch" && run.width < 16 ? 2 : a.blockSize;
     if (run.width < 4 || !amr::fitsHierarchy<3>(run.width, a.levels) ||
         block < 2 || block % 2 || run.width % block) {
         throw std::invalid_argument(name + " AMR requires a valid hierarchy and an even block size dividing the width");
