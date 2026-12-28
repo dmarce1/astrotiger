@@ -199,14 +199,7 @@ inline Reply solve(Job job) {
     return reply;
 }
 
-}    // namespace problems::monopole
-
-HPX_PLAIN_ACTION(problems::monopole::solve, amrMonopole_action);
-
-namespace problems::monopole {
-
-// Every site gets only the boxes it owns. There are no interfaces or
-// collectives, and no action to issue to an idle site.
+// Issue one job per locality and drain every outstanding future on failure.
 template <class Action, class Task>
 std::vector<Reply> launch(std::vector<Task> jobs, Reply (*local)(Task)) {
     std::vector<Reply> replies(jobs.size());
