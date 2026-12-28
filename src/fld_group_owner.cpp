@@ -1,0 +1,294 @@
+// Reuse the same composite solve and stationary multigroup exchange as
+// fld_amr_run. Synchronize acceptance across bands, matter and owners.
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+#include <hpx/collectives/all_reduce.hpp>
+#include <hpx/collectives/create_communicator.hpp>
+#include <hpx/modules/runtime_local.hpp>
+#include <hpx/serialization/array.hpp>
+#include <hpx/serialization/vector.hpp>
+
+#include "amr_collectives.hpp"
+#include "amr_partition.hpp"
+#include "amr_ratio.hpp"
+#include "constants.hpp"
+#include "fld_group_owner.hpp"
+#include "options.hpp"
+
+namespace fld {
+namespace {
+
+namespace d = amr::distributed;
+namespace c = hpx::collectives;
+using Description = std::vector<std::uint16_t>;
+using Interval = std::array<std::uint64_t, 4>;
+
+// A mismatch reduces to the invalid, empty (or all zero) request.
+struct Match {
+    template <class T>
+    T operator()(T a, T const &b) const {
+        if (a == b) return a;
+        return {};
+    }
+
+    void serialize(auto &, unsigned) {}
+};
+
+struct Agreement {
+    c::communicator comm = c::create_communicator("/octoII/fld/group_owner/",
+        c::num_sites_arg{d::sites()}, c::this_site_arg{d::rank()});
+    std::size_t generation = 0;
+};
+
+Agreement &sequence() {
+    static Agreement *active = nullptr;
+    if (!active) {
+        auto value = std::make_unique<Agreement>();
+        auto *ptr = value.get();
+        hpx::register_pre_shutdown_function([owner = std::move(value)]() mutable {
+            active = nullptr;
+            owner.reset();
+        });
+        active = ptr;
+    }
+    return *active;
+}
+
+bool agree(auto request) {
+    if (d::sites() > 1) {
+        auto &s = sequence();
+        request = c::all_reduce(s.comm, std::move(request), Match{}, c::this_site_arg{d::rank()},
+            c::generation_arg{++s.generation}).get();
+    }
+    return !request.empty() && request.front() != 0;
+}
+
+bool positive(double x) { return x > 0 && std::isfinite(x); }
+bool energy(double x) { return x >= 0 && std::isfinite(x); }
+
+// Compare the exact mesh and physics once, before any halo requests. Use
+// the existing 16-bit patch coordinates. Equal extinction alone would miss
+// a difference in absorption, and thus a different material source.
+Description describe(Layout const &layout, int width, double length, GroupMedium const &m,
+    Options const &opts) {
+    auto const &a = getOptions().amr;
+    if (width < 4 || !std::has_single_bit(unsigned(width)) || a.levels < 0 || a.levels > 14 ||
+        !amr::fitsHierarchy<3>(width, a.levels) || layout.empty() || a.subcycle ||
+        opts.cuda || opts.boundary != Boundary::periodic || !positive(length) ||
+        !positive(m.density) || !positive(m.molecularWeight) || !positive(m.gamma - 1.) ||
+        !positive(m.lightRatio) || m.lightRatio < 1. || m.bands.size() < 2)
+        throw std::invalid_argument("Invalid fixed multigroup FLD setup");
+
+    Description data;
+    auto const put = [&](auto x) {
+        auto const words = std::bit_cast<std::array<std::uint16_t, sizeof(x) / 2>>(x);
+        data.insert(data.end(), words.begin(), words.end());
+    };
+    auto const cgs = getCodeConstants();
+    data.reserve(64 + 12 * m.bands.size() + 7 * layout.size());
+    data.push_back(width);
+    data.push_back(a.levels);
+    put(a.ratio);
+    put(opts.maxCycles);
+    put(m.bands.size());
+    for (auto v : {length, m.density, m.molecularWeight, m.gamma, m.lightRatio,
+             opts.tolerance, opts.maxDiffusionLength, cgs.c, cgs.aR, cgs.kB, cgs.amu}) put(v);
+    double lower = 0;
+    for (auto const &g : m.bands) {
+        if (!(g.upper > lower && energy(g.absorption) && energy(g.scattering) &&
+                g.absorption <= std::numeric_limits<double>::max() - g.scattering))
+            throw std::invalid_argument("Invalid fixed FLD band");
+        lower = g.upper;
+        put(g.upper);
+        put(g.absorption);
+        put(g.scattering);
+    }
+    if (!std::isinf(lower)) throw std::invalid_argument("Missing last FLD band");
+    for (auto const &[level, box] : layout) {
+        data.push_back(level);
+        for (int axis = 0; axis < 3; ++axis) {
+            data.push_back(box.lowerBound(axis));
+            data.push_back(box.upperBound(axis));
+        }
+    }
+    return data;
+}
+
+}    // namespace
+
+struct GroupOwner::Impl {
+    using Exchange = radiation::MultigroupExchange<1>;
+    struct Patch {
+        std::size_t end;
+        long double volume;
+    };
+
+    Composite rows;
+    std::size_t const stride;
+    double const density, mu, gamma, ratio, speed;
+    std::size_t steps = 0, setupBytes = 0;
+    double time = 0;
+    std::vector<double> extinction, values, trial;
+    std::vector<Patch> patches;
+    std::optional<Exchange> exchange;
+    std::vector<Exchange::Moments> moments;
+
+    Impl(Layout const &layout, int width, double length, GroupMedium const &m,
+        Initial const &initial, Options opts)
+      : rows(layout, width, length, true, opts), stride(m.bands.size() + 1),
+        density(m.density), mu(m.molecularWeight), gamma(m.gamma),
+        ratio(m.lightRatio), speed(getCodeConstants().c) {
+        extinction.reserve(m.bands.size());
+        bool absorbs = false;
+        for (auto const &g : m.bands) {
+            extinction.push_back(g.extinction());
+            absorbs |= g.absorption > 0;
+        }
+        if (absorbs) {
+            exchange.emplace(m.bands, radiation::Redistribution::none);
+            moments.resize(m.bands.size());
+        }
+
+        auto const owners = d::partition<3>(layout, getOptions().amr.levels, d::sites(), false);
+        auto const me = d::rank();
+        std::size_t cells = 0;
+        for (std::size_t p = 0; p < layout.size(); ++p)
+            if (owners[p] == me) cells += layout[p].box.volume();
+        if (cells > values.max_size() / stride) throw std::length_error("Too many local FLD groups");
+        values.resize(cells * stride);
+        trial.resize(values.size());
+        std::size_t start = 0;
+        for (std::size_t p = 0; p < layout.size(); ++p) {
+            if (owners[p] != me) continue;
+            auto const &[level, box] = layout[p];
+            forEach(box, [&](auto const &x) {
+                auto row = std::span(values).subspan(start + stride * box.flatten(x), stride);
+                initial(level, x, row);
+                if (!positive(row.back()) || !std::all_of(row.begin(), row.end() - 1, energy))
+                    throw std::invalid_argument("Invalid initial multigroup FLD cell");
+            });
+            start += stride * box.volume();
+            long double const h = static_cast<long double>(length) / (width * amr::refinementPower(level));
+            patches.push_back({start, h * h * h});
+        }
+    }
+
+    void couple(double dt) {
+        for (std::size_t i = 0; i < trial.size(); i += stride) {
+            for (std::size_t g = 0; g < moments.size(); ++g)
+                moments[g] = {trial[i + g], 0., 0., 0.};
+            auto &heat = trial[i + moments.size()];
+            Exchange::Gas gas{0., 0., 0., heat};
+            exchange->solve(moments, gas, density, mu, gamma, dt, ratio);
+            if (!positive(gas[3])) throw std::runtime_error("Invalid FLD material energy");
+            heat = gas[3];
+            for (std::size_t g = 0; g < moments.size(); ++g) {
+                if (!energy(moments[g][0])) throw std::runtime_error("Invalid FLD band energy");
+                trial[i + g] = moments[g][0];
+            }
+        }
+    }
+};
+
+GroupOwner::GroupOwner(Layout const &layout, int width, double length, GroupMedium medium,
+    Initial const &initial, Options options) {
+    Description description;
+    std::exception_ptr failure;
+    try {
+        description = describe(layout, width, length, medium, options);
+        state_ = std::make_unique<Impl>(layout, width, length, medium, initial, options);
+        if (d::sites() > 1) state_->setupBytes = description.size() * sizeof(description.front());
+    } catch (...) {
+        failure = std::current_exception();
+        description.clear();
+    }
+    if (!agree(std::move(description))) {
+        if (failure) std::rethrow_exception(failure);
+        throw std::invalid_argument("Inconsistent multigroup FLD setup");
+    }
+}
+
+GroupOwner::~GroupOwner() = default;
+
+std::size_t GroupOwner::steps() const { return state_->steps; }
+double GroupOwner::time() const { return state_->time; }
+std::size_t GroupOwner::cells() const { return state_->values.size() / state_->stride; }
+std::span<double const> GroupOwner::values() const { return state_->values; }
+std::size_t GroupOwner::setupBytes() const { return state_->setupBytes; }
+std::size_t GroupOwner::haloBytes() const { return state_->rows.bytes(); }
+std::size_t GroupOwner::haloPackets() const { return state_->rows.packets(); }
+
+long double GroupOwner::localEnergy() const {
+    auto const &s = *state_;
+    long double total = 0;
+    std::size_t i = 0;
+    for (auto const &[end, volume] : s.patches) {
+        long double patch = 0;
+        while (i < end) {
+            long double radiation = 0;
+            for (std::size_t g = 0; g < s.extinction.size(); ++g) radiation += s.values[i++];
+            patch += s.values[i++] + s.ratio * radiation;
+        }
+        total += patch * volume;
+    }
+    return total;
+}
+
+GroupBatch GroupOwner::advance(double dt, int count, Review const &review) {
+    auto &s = *state_;
+    Interval request{};
+    if (positive(dt) && count > 0 && std::size_t(count) <= std::numeric_limits<std::size_t>::max() - s.steps)
+        request = {std::bit_cast<std::uint64_t>(dt), 2u * unsigned(count) + bool(review),
+            s.steps, std::bit_cast<std::uint64_t>(s.time)};
+    if (!agree(request)) throw std::invalid_argument("Invalid multigroup FLD interval");
+
+    auto const bytes = haloBytes(), packets = haloPackets();
+    GroupBatch batch;
+    double const travel = s.speed * dt / s.ratio;
+    for (int i = 0; i < count; ++i) {
+        double const next = s.time + dt;
+        if (!(std::isfinite(next) && next > s.time)) throw std::runtime_error("FLD clock stalled");
+        // Composite may finish one group before a later group fails.
+        // Retain the old state even in the pure scattering case.
+        std::copy(s.values.begin(), s.values.end(), s.trial.begin());
+        auto const result = s.rows.advance(s.trial, s.extinction, travel);
+        if (s.exchange || review) {
+            std::exception_ptr failure;
+            bool accepted = true;
+            try {
+                if (s.exchange) s.couple(dt);
+                if (review) accepted = review(s.steps + 1, next, s.trial);
+            } catch (...) {
+                failure = std::current_exception();
+            }
+            if (d::maximum({double(failure || !accepted), 0., 0., 0.})[0]) {
+                if (failure) std::rethrow_exception(failure);
+                throw std::runtime_error("Multigroup FLD step rejected");
+            }
+        }
+        s.trial.swap(s.values);
+        ++s.steps;
+        s.time = next;
+        batch.updates += cells();
+        if (s.exchange) batch.materialSolves += cells();
+        batch.diffusion.cycles += result.cycles;
+        batch.diffusion.relativeResidual = std::max(batch.diffusion.relativeResidual, result.relativeResidual);
+    }
+    batch.haloBytes = haloBytes() - bytes;
+    batch.haloPackets = haloPackets() - packets;
+    return batch;
+}
+
+}    // namespace fld
