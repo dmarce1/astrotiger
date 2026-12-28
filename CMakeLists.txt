@@ -686,6 +686,7 @@ add_hpx_executable(
     ${octoII_header}
 )
 include(cmake/amr_noh.cmake)
+include(cmake/amr_coupling.cmake)
 
 if(OCTOII_BUILD_MMS)
   set_source_files_properties(src/problems.cpp PROPERTIES COMPILE_DEFINITIONS OCTOII_BUILD_MMS)
