@@ -153,12 +153,6 @@ def check_volume_moment(records, prefix, degree):
             ("checkpoint.restart", "missing", "Adaptive periodic radiation requires FV"),
             ("radiation.clightRsla", 0.5, "must be finite and at least 1")]:
         run(reason, **{key: value})
-    if degree == 1 and prefix == "gaussian_pulse":
-        return
-    for higher in range(degree + 1, 4):
-        other = f"{prefix}_3d_m{higher}"
-        check(not records[other]["distributed_amr"], other)
-        run("AMR and ADER require", **{"run.problem": other})
 
 
 def check_fixed_pn(records, name):
@@ -520,8 +514,8 @@ def main():
     for degree in (2, 3, 4):
         check_axial_gaussian(records, degree)
     for prefix in ("gaussian_pulse", "radiation_front"):
-        check_volume_moment(records, prefix, 1)
-    check_volume_moment(records, "gaussian_pulse", 2)
+        for degree in (1, 2, 3):
+            check_volume_moment(records, prefix, degree)
     check_fixed_pn(records, "gaussian_pulse_p1")
     check_fixed_pn(records, "gaussian_pulse_3d_p1")
     for prefix in ("gaussian_pulse", "radiation"):
