@@ -59,13 +59,14 @@ inline void requireCpu(std::string const &name) {
         throw std::invalid_argument(name + " AMR requires OCTOII_CUDA=0");
 }
 
-inline bool volumeM1(std::string_view name) {
-    return name == "radiation_front_3d_m1" || name == "gaussian_pulse_3d_m1";
+inline bool volumeMomentFV(std::string_view name) {
+    return name == "radiation_front_3d_m1" || name == "gaussian_pulse_3d_m1" ||
+        name == "gaussian_pulse_3d_m2";
 }
 
 inline void checkFVMesh(std::string const &name, Options const &options, int width, bool corner) {
     auto const &a = options.amr;
-    bool const cube = stationaryCube(name) || volumeM1(name) || name == "gaussian_pulse_3d_p1";
+    bool const cube = stationaryCube(name) || volumeMomentFV(name) || name == "gaussian_pulse_3d_p1";
     bool const fits = cube ? amr::fitsHierarchy<3>(width, a.levels, 128) :
         corner ? amr::fitsHierarchy<2>(width, a.levels) : amr::fitsHierarchy<1>(width, a.levels);
     if (!fits || a.blockSize < 2 || a.blockSize % 2 || width % a.blockSize) {
@@ -93,7 +94,7 @@ inline void checkRadiationFV(std::string const &name, Options const &options, bo
     if (name == "gaussian_pulse_3d_p1") {
         if (a.levels > 1 || a.ratio != 2)
             throw std::invalid_argument(name + " AMR requires amr.levels<=1 and amr.ratio=2");
-    } else if (volumeM1(name)) {
+    } else if (volumeMomentFV(name)) {
         requireCpu(name);
         if (a.levels != 1 || a.ratio != 2)
             throw std::invalid_argument(name + " AMR requires amr.levels=1 and amr.ratio=2");
