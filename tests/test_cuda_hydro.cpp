@@ -56,6 +56,22 @@ TEST(CudaHydro, HostTablesMatchDgTransforms) {
     checkBasis<3>();
 }
 
+TEST(CudaHydro, AderPlanarBasisHasUnitConstantAndGradedTimeModes) {
+    namespace h = astro_cuda::hydro;
+    auto const &b = h::basis<2>();
+    auto const &a = h::spaceTime<2>();
+    for (double v : b.evaluate[0]) EXPECT_EQ(v, 1.);
+    for (double v : a.time[0]) EXPECT_EQ(v, 1.);
+    // The planar predictor takes its first samples directly from the
+    // spatial polynomial, then visits these ten modes in the same order.
+    constexpr int spatial[] = {0, 1, 2, 0, 3, 4, 5, 1, 2, 0};
+    constexpr int power[] = {0, 0, 0, 1, 0, 0, 0, 1, 1, 2};
+    for (int m = 0; m < h::SpaceTime<2>::modes; ++m) {
+        EXPECT_EQ(a.map[m].spatial, spatial[m]);
+        EXPECT_EQ(a.map[m].power, power[m]);
+    }
+}
+
 TEST(CudaHydro, ResidentEulerCflRejectsInvalidMeans) {
     if (!astro_cuda::available()) GTEST_SKIP();
     ScopedMode const gpu(Mode::gpu);
@@ -194,6 +210,18 @@ double checkStep(Mesh& mesh, amr::TimeStepping stepping, std::size_t subfaces = 
 auto planarGas(std::array<double, 2> const& x) {
     return problems::hydroState(1 + 0.08 * std::sin(7 * x[0] + x[1]),
         0.1 + 0.02 * x[1], 0.13 * std::cos(5 * x[0]), 1 + 0.07 * std::sin(x[0] - 3 * x[1]));
+}
+
+TEST(CudaHydro, ResidentAderOddPrefixWithPeriodicCornerMortars) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    amr::AderHydro mesh(4, 1);
+    // Refine just the top right cell. The first tick has an unpaired
+    // nineteenth cell, the fine-only tick has four, and both see mortars.
+    mesh.reset({{0, {{0, 0}, {3, 4}}}, {0, {{3, 0}, {4, 3}}}, {1, {{6, 6}, {8, 8}}}});
+    mesh.initialize(planarGas);
+    ASSERT_EQ(mesh.cells(), 19u);
+    checkStep(mesh, amr::TimeStepping::subcycle, 4 * 2 * 2);
+    EXPECT_EQ(mesh.lastFineSteps(), 2);
 }
 
 TEST(CudaHydro, SubcyclingRetainsBothCoarseFineOrientations) {

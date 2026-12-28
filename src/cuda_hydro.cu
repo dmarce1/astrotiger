@@ -1,5 +1,5 @@
 // The host supplies the exact order-three DG operators. A block handles a
-// cell (volume) or a face (Riemann solve), with one thread per Lobatto node.
+// volume or a face, or two planar faces on Pascal. Lanes sample Lobatto nodes.
 // Faces are projected just once and gathered by their two owners, avoiding
 // atomics on conserved quantities, including at periodic patch boundaries.
 #include <algorithm>
@@ -10,6 +10,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 #include <cuda_runtime.h>
@@ -68,66 +69,6 @@ __global__ void rates(B const *basis, C const *cells, M const *state,
     }
 }
 
-// One block per completed cell. Same-level neighbors are reached by
-// Cartesian walks. The compact donor lists include every refined sibling
-// and the edge and corner neighbors required by the dual-energy switch.
-// Waiting parents are read at their RK or ADER midpoint via GhostTime.
-template <int D>
-__global__ void entropy(Basis<D> const *basis, Cell<D> const *cells, Modes<D, false> *state, Parameters params,
-    GhostTime<D, false> time, int const *offsets, int const *donors, double updateSwitch,
-    double const *analyze, int *error) {
-    int const i = blockIdx.x, q = threadIdx.x;
-    using Volume = Basis<D>;
-    constexpr int controls = D == 2 ? 9 : 27;
-    __shared__ Modes<D, false> u;
-    __shared__ double maximum[2], tau[Volume::nodes], modes[Volume::modes], minimum[controls], theta;
-    load(u, state[i]);
-    int const first = offsets ? offsets[i] : 0;
-    int const end = offsets ? offsets[i + 1] : 0;
-    double peak = 0;
-    if (first != end) {
-        for (int k = first + q; k < end; k += Volume::nodes)
-            peak = fmax(peak, time.sample(state, donors[k], D + 1, 0, false));
-    } else if (q < controls) {
-        int j = i;
-        for (int d = 0, a = q; d < D; ++d, a /= 3) {
-            if (a % 3 == 0) j = cells[j].low[d];
-            else if (a % 3 == 2) j = cells[j].high[d];
-        }
-        peak = state[j].value[D + 1][0];
-    }
-    peak = warpMax(peak);
-    if (!(q % 32)) maximum[q / 32] = peak;
-    __syncthreads();
-    auto const point = evaluate(*basis, u, q % Volume::nodes);
-    double const inverse = 1 / point.u[D];
-    double kinetic = 0;
-    for (int d = 0; d < D; ++d)
-        kinetic += .5 * inverse * point.u[d] * point.u[d];
-    double const thermal = point.u[D + 1] - kinetic;
-    double const energy = fmax(point.u[D + 1], fmax(maximum[0], maximum[D - 2]));
-    if (q < Volume::nodes)
-        tau[q] = thermal > updateSwitch * energy ? pow(thermal, 1 / params.gamma) : point.u[D + 2];
-    if (!__syncthreads_or(q < Volume::nodes && tau[q] != point.u[D + 2])) return;
-    if (q < Volume::modes) {
-        double x = 0;
-        for (int k = 0; k < Volume::nodes; ++k)
-            x += analyze[q * Volume::nodes + k] * tau[k];
-        modes[q] = x;
-    }
-    __syncthreads();
-    if (q < controls) minimum[q] = bernstein<D>(modes, q);
-    __syncthreads();
-    if (!q) {
-        double lower = minimum[0];
-        for (int k = 1; k < controls; ++k) lower = fmin(lower, minimum[k]);
-        if (!(modes[0] > 0 && isfinite(modes[0]))) atomicCAS(error, 0, 3);
-        theta = limiter::positive(modes[0], lower);
-    }
-    __syncthreads();
-    if (q < Volume::modes) state[i].value[D + 2][q] = q ? theta * modes[q] : modes[q];
-}
-
 #include "cuda_hydro_endpoint.cuh"
 
 }    // namespace euler_step
@@ -140,6 +81,7 @@ class BatchDevice final : public Device<D, sr> {
     int count_;
     Window step_;
     bool const grouped_;
+    bool paired_ = false;    // Two planar cells per warp on compute capability 6.1.
     Buffer<MortarBasis<D>> mortarBasis_;
     Buffer<Mortar> mortars_;
     Buffer<MortarRow> rows_;
@@ -327,6 +269,13 @@ public:
       , params_(params)
       , input_(count)
       , projected_(grouped_ ? D * count : count) {
+        if constexpr (!sr && D == 2) {
+            int major, minor;
+            int const device = deviceIndex();
+            check(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device), "CUDA major version");
+            check(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device), "CUDA minor version");
+            paired_ = major == 6 && minor == 1;
+        }
         basis_.upload(&basis, 1);
         cells_.upload(cells, count);
     }
@@ -360,6 +309,9 @@ public:
             if constexpr (D == 3)
                 euler_step::rates<<<count, threads>>>(basis_.data(), cells_.data(),
                     input_.data(), params_, coarsest, rates);
+            else if (paired_)
+                euler_step::planarRates<true><<<(count - 1) / 2 + 1, threads>>>(basis_.data(), cells_.data(),
+                    input_.data(), params_, coarsest, rates, count);
             else
                 euler_step::planarRates<<<count, threads>>>(basis_.data(), cells_.data(),
                     input_.data(), params_, coarsest, rates);
@@ -439,9 +391,16 @@ public:
             endpoint.active = endpoint.finishing;
             GhostTime<D, false> const time{cells_.data(), history(), spaceTime_.data(),
                 predictor, endpoint, 0};
-            euler_step::entropy<<<endpoint.active, threads>>>(basis_.data(), cells_.data(),
-                input_.data(), params_, time, euler_->offsets.data(), euler_->donors.data(),
-                updateSwitch, euler_->analyze.data(), error_.data());
+            if (paired_) {
+                if constexpr (D == 2)
+                    euler_step::planarEntropy<<<(endpoint.active - 1) / 2 + 1, threads>>>(
+                        basis_.data(), cells_.data(), input_.data(), params_, time, euler_->offsets.data(),
+                        euler_->donors.data(), updateSwitch, euler_->analyze.data(), error_.data(), endpoint.active);
+            } else {
+                euler_step::entropy<<<endpoint.active, threads>>>(basis_.data(), cells_.data(),
+                    input_.data(), params_, time, euler_->offsets.data(), euler_->donors.data(),
+                    updateSwitch, euler_->analyze.data(), error_.data());
+            }
             check(cudaGetLastError(), "CUDA Euler entropy synchronization");
             if (!final) return true;
             int error;
@@ -925,9 +884,18 @@ public:
             auto const *active = rotating ? profiles_.data() : nullptr;
             int const axes = directions();
             for (int d = 0; count_ && d < D; d += axes) {
-                predictFaces<<<dim3(count_ + step_.imports, axes), 2 * threads>>>(basis_.data(), spaceTime_.data(),
-                    cells_.data(), params_, d, polynomials_.data(), projected_.data(), active,
-                    step_, massPlane(d), mixtureMass_);
+                // The paired launch only writes local fluxes. Imported faces and
+                // auxiliary mass projections retain their one-face indexing.
+                if (paired_ && !step_.owned && !step_.imports && !massStride_ && !mixture_.count) {
+                    if constexpr (D == 2)
+                        predictPlanarFaces<<<dim3((count_ - 1) / 2 + 1, axes), 32>>>(basis_.data(),
+                            spaceTime_.data(), cells_.data(), params_, d, polynomials_.data(),
+                            projected_.data(), step_.active);
+                } else {
+                    predictFaces<<<dim3(count_ + step_.imports, axes), 2 * threads>>>(basis_.data(),
+                        spaceTime_.data(), cells_.data(), params_, d, polynomials_.data(), projected_.data(), active,
+                        step_, massPlane(d), mixtureMass_);
+                }
                 check(cudaGetLastError(), "AMR ADER face projection");
                 if (mixture_.count)
                     mixtureFaces<D, sr, true>(mixture_, basis_.data(), spaceTime_.data(),

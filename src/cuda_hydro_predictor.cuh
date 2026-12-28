@@ -1,14 +1,39 @@
 // ADER prediction and time-averaged fluxes in the private namespace of cuda_hydro.cu.
 
+// Tune only the measured 2D Pascal target. The other device images keep
+// the general evaluation and the original shared-memory layout.
+template <int D>
+constexpr bool planarPascal =
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 610
+    D == 2;
+#else
+    false;
+#endif
+
 template <int D>
 __device__ State<D, false> evaluate(Basis<D> const& b, SpaceTime<D> const& a,
     Predictor<D> const& poly, int node, int time) {
     State<D, false> state{};
-    for (int m = 0; m < SpaceTime<D>::modes; ++m) {
-        auto const map = a.map[m];
-        double const phi = b.evaluate[map.spatial][node] * a.time[map.power][time];
-        for (int f = 0; f < state.fields; ++f) {
-            state.u[f] += phi * poly.value[f][m];
+    if constexpr (planarPascal<D>) {
+        // Degree two has just two space-time cross terms. Leave all ten
+        // accumulations in graded order, including the constant mode.
+        #pragma unroll
+        for (int m = 0; m < 10; ++m) {
+            constexpr int space[10] = {0, 1, 2, 0, 3, 4, 5, 1, 2, 0};
+            constexpr int power[10] = {0, 0, 0, 1, 0, 0, 0, 1, 1, 2};
+            double const phi = power[m] == 0 ? b.evaluate[space[m]][node] :
+                space[m] == 0 ? a.time[power[m]][time] :
+                b.evaluate[space[m]][node] * a.time[power[m]][time];
+            for (int f = 0; f < state.fields; ++f)
+                state.u[f] += phi * poly.value[f][m];
+        }
+    } else {
+        for (int m = 0; m < SpaceTime<D>::modes; ++m) {
+            auto const map = a.map[m];
+            double const phi = b.evaluate[map.spatial][node] * a.time[map.power][time];
+            for (int f = 0; f < state.fields; ++f) {
+                state.u[f] += phi * poly.value[f][m];
+            }
         }
     }
     return state;
@@ -89,7 +114,12 @@ __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTi
     double const dt = 0.5 * c.scale * c.h;
     __shared__ M base, update;
     __shared__ Predictor<D> q, rhs;
-    __shared__ double samples[M::fields][A::nodes], limits[3];
+    // A stride of 64 doubles sends all five fields to the same banks
+    // during the projection. Shift consecutive rows by one double.
+    struct Row { double value[A::nodes]; };
+    struct PaddedRow { double value[A::nodes], pad; };
+    __shared__ std::conditional_t<planarPascal<D>, PaddedRow, Row> samples[M::fields];
+    __shared__ double limits[3];
     // No other block reads this cell's initial modes. Capture them before
     // overwriting the same slot with the corrected modes below.
     load(base, states[i]);
@@ -97,11 +127,13 @@ __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTi
     if (baseRho && t < B::modes)
         baseRho[std::size_t(i) * B::modes + t] = base.value[D][t];
     int const f = t / A::modes, k = t % A::modes;
-    if (f < M::fields) {
-        auto const map = a.map[k];
-        q.value[f][k] = map.power == 0 ? base.value[f][map.spatial] : 0;
+    if constexpr (!planarPascal<D>) {
+        if (f < M::fields) {
+            auto const map = a.map[k];
+            q.value[f][k] = map.power == 0 ? base.value[f][map.spatial] : 0;
+        }
+        __syncthreads();
     }
-    __syncthreads();
     for (int sweep = 0; sweep < 3; ++sweep) {
         bool const correcting = sweep == 2;
         if (!correcting && f < M::fields) {
@@ -117,24 +149,39 @@ __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTi
             }
             update.value[field][m] = value;
         }
-        auto const state = evaluate(b, a, q, node, time);
-        auto const gas = recover(state, params, nullptr);
+        // On the first sweep all temporal modes are zero. Without a
+        // rotating frame each spatial point has four identical fluxes.
+        // Repeat the samples, not the quadrature sum: its order matters.
+        bool const repeated = planarPascal<D> && sweep == 0;
+        bool const active = !repeated || time == 0;
+        State<D, false> state;
+        Gas gas;
+        if (active) {
+            state = repeated ? evaluate(b, base, node) : evaluate(b, a, q, node, time);
+            gas = recover(state, params, nullptr);
+        }
         for (int d = 0; d < D; ++d) {
-            double const v = state.u[d] * gas.inverse;
-            double const w = factor * speed(params, b, c, d, node);
-            auto const physical = flux(state, d, v, gas.pressure, w, params.moving);
-            for (int j = 0; j < M::fields; ++j) {
-                samples[j][t] = physical.u[j];
+            if (active) {
+                double const v = state.u[d] * gas.inverse;
+                double const w = factor * speed(params, b, c, d, node);
+                auto const physical = flux(state, d, v, gas.pressure, w, params.moving);
+                for (int j = 0; j < M::fields; ++j) {
+                    samples[j].value[t] = physical.u[j];
+                    if (repeated) {
+                        for (int n = 1; n < 4; ++n)
+                            samples[j].value[t + n * B::nodes] = physical.u[j];
+                    }
+                }
             }
             __syncthreads();
             if (!correcting && t < M::fields * (D + 2)) {
                 int const field = t / (D + 2), j = t % (D + 2);
-                rhs.value[field][j] += dot(a.strong[d][j], samples[field]);
+                rhs.value[field][j] += dot(a.strong[d][j], samples[field].value);
             }
             if (correcting && t < M::fields * B::lower) {
                 int const field = t / B::lower, j = t % B::lower;
                 update.value[field][b.target[d][j]] += c.scale *
-                    average(a.weight, b.derivative[d][j], samples[field]);
+                    average(a.weight, b.derivative[d][j], samples[field].value);
             }
             __syncthreads();
         }
@@ -239,4 +286,51 @@ __global__ void predictFaces(Basis<D> const* basis, SpaceTime<D> const* spaceTim
     }
     if (partialMass)
         projectMixtureMass(b, a, samples[D], partialMass, i);
+}
+
+// SM61 local faces only. Keep the general kernel above independent:
+// extra per-slot predicates also cost instructions on a single-face block.
+__global__ void predictPlanarFaces(Basis<2> const *basis, SpaceTime<2> const *spaceTime,
+    Cell<2> const *cells, Parameters params, int d, Predictor<2> const *polynomials,
+    Face<2, false> *projected, int active) {
+    using A = SpaceTime<2>;
+    using B = Basis<2>;
+    using M = Modes<2, false>;
+    constexpr int width = 4 * B::faceNodes;
+    static_assert(width == 16 && M::fields * B::surface <= width);
+    int const slot = threadIdx.x / width, t = threadIdx.x % width;
+    int const i = 2 * blockIdx.x + slot;
+    d += blockIdx.y;
+    projected += blockIdx.y * active;
+    int const r = i < active ? cells[i].high[d] : -1;
+    // Even masked mortars and an odd trailing slot reach both barriers.
+    if (!__any_sync(0xffffffffu, r >= 0)) return;
+    auto const &b = *basis;
+    auto const &a = *spaceTime;
+    __shared__ Predictor<2> left[2], right[2];
+    struct Row { double value[width], pad; };
+    __shared__ Row rows[2][M::fields];
+    auto &samples = rows[slot];
+    if (r >= 0) {
+        for (int j = t; j < M::fields * A::modes; j += width) {
+            int const f = j / A::modes, k = j % A::modes;
+            left[slot].value[f][k] = polynomials[i].value[f][k];
+            right[slot].value[f][k] = polynomials[r].value[f][k];
+        }
+    }
+    __syncthreads();
+    if (r >= 0) {
+        int const j = t % B::faceNodes, time = t / B::faceNodes;
+        int const q = b.endpoint[d][1][j];
+        auto const lState = evaluate(b, a, left[slot], q, time);
+        auto const rState = evaluate(b, a, right[slot], b.endpoint[d][0][j], time);
+        double const w = speed(params, b, cells[i], d, q);
+        auto const value = riemann(lState, rState, d, params, w, false, nullptr);
+        for (int f = 0; f < M::fields; ++f) samples[f].value[t] = value.u[f];
+    }
+    __syncthreads();
+    if (r >= 0 && t < M::fields * B::surface) {
+        int const f = t / B::surface, j = t % B::surface;
+        projected[i].value[f][j] = average(a.weight, b.project[j], samples[f].value);
+    }
 }
