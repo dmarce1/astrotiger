@@ -714,10 +714,13 @@ void run(Options const& options) {
         cap.route == Route::fld || cap.route == Route::mcfld ||
         cap.route == Route::uniform || (adaptive && cap.route == Route::patches) ||
         (name == "gravity" && options.gravity.solver == gravity::Method::fft);
-    // The coupled driver also runs on one owner to resume joint checkpoints.
+    // Resident solvers can also resume a distributed checkpoint on a single owner.
     bool const residentCoupled = coupled && options.amr.distributed;
+    bool const residentFld = cap.route == Route::fld && options.amr.distributed &&
+        options.amr.levels > 0 && options.radiation.groupEdges.empty();
+    bool const resident = residentCoupled || residentFld;
     if (options.amr.distributed && (!distributedSolver ||
-            amr::distributed::sites() < (residentCoupled ? 1u : 2u))) {
+            amr::distributed::sites() < (resident ? 1u : 2u))) {
         throw std::invalid_argument(
             "Distributed AMR requires a patch problem and at least two HPX localities");
     }
@@ -756,9 +759,9 @@ void run(Options const& options) {
             throw std::invalid_argument("Coupled AMR requires an ideal gas with gamma=5/3");
         }
     } else if (adaptive && radiation) {
-        if (ader || !options.run.mode.empty() ||
-            !options.checkpoint.restart.empty()) {
-            throw std::invalid_argument("Adaptive periodic radiation requires FV without checkpoints");
+        if (ader || !options.run.mode.empty() || (!residentFld && !options.checkpoint.restart.empty())) {
+            throw std::invalid_argument(residentFld ? "Gray FLD AMR requires FV and the default mode" :
+                "Adaptive periodic radiation requires FV without checkpoints");
         }
         if (slabFV) {
             detail::checkSlabFV(name, options, problem->solve == runPn);
@@ -942,7 +945,7 @@ void run(Options const& options) {
             throw std::invalid_argument("AMR gravity requires third-order DG");
         }
         bool const snapshots = gravity || boundaryFV || volumeDG || p.solve == runHydro || p.solve == runMHD;
-        if (!snapshots && !residentCoupled && !request.restart.empty()) {
+        if (!snapshots && !resident && !request.restart.empty()) {
             throw std::invalid_argument("Checkpoint restart is unavailable for " + name);
         }
         if (!snapshots && !literatureHydro && !volumeRad && !star && !blackHole && request.outputEvery) {

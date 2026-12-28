@@ -248,6 +248,30 @@ def check_unsupported_hydro(records):
                rejection="AMR and ADER require")
 
 
+def check_resident_fld():
+    locality = "at least two HPX localities"
+    gray = ["--grid.cellsPerAxis=8", "--amr.layout=octree", "--amr.blockSize=2",
+            "--amr.levels=1", "--amr.threshold=0.15", "--amr.regridInterval=1", "--run.finalTime=0.01"]
+    distributed = "--amr.distributed=true"
+    scalar = ["--radiation.absorption=10", "--radiation.scattering=30"]
+    for name, extra in [("fld", scalar), ("radiation_fld", [])]:
+        log = invoke("--run.problem=" + name, *gray, distributed, "--amr.subcycle=false", *extra)
+        check("problem=radiation_fld " in log and "radiation_groups=1 " in log and
+              "fld_backend=resident_gray" in log and "localities=1 " in log, f"Lost resident {name}")
+
+    base = ["--run.problem=fld", *gray]
+    invoke("--run.problem=fld", distributed, rejection=locality)
+    invoke(*base, distributed, "--radiation.groupEdges=1", rejection=locality)
+    invoke(*base, "--checkpoint.restart=missing", rejection="Adaptive periodic radiation requires FV")
+    for key, reason in [
+            ("amr.subcycle=true", "FLD solves all occupied levels"),
+            ("hydro.integrator=ader", "Gray FLD AMR requires FV"),
+            ("run.mode=newtonian", "Gray FLD AMR requires FV"),
+            ("grid.order=2", "requires order 1"),
+            ("output.interval=1", "--output.interval requires")]:
+        invoke(*base, distributed, "--" + key, rejection=reason)
+
+
 def main():
     data = json.loads(invoke("--run.catalog"))
     check(data["schema"] == 1 and data["normalize_hyphens"], "Unexpected schema")
@@ -298,6 +322,7 @@ def main():
         check_boundary_fv(records, "acoustic_" + direction)
         check_volume_dg(records, f"acoustic_{direction}_3d")
     check_unsupported_hydro(records)
+    check_resident_fld()
     for name in ("gaussian_pulse", "gaussian_pulse_m1"):
         check_gaussian(records, name)
     check_gaussian_alias(records)
