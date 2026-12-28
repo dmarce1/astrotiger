@@ -23,6 +23,7 @@ namespace amr::distributed {
 
 struct CouplingTraffic {
     std::size_t bytes = 0, packets = 0, inputs = 0, replies = 0;
+    std::size_t gasFiner = 0, lightFiner = 0;
 };
 
 class CouplingLinks {
@@ -157,6 +158,12 @@ public:
                 auto const in = Values(requests[src]).subspan(cursor.offset - n, n);
                 source.solve(tile, in, append(replies[src], outputs(tile)));
                 ++traffic.replies;
+                // Count completed remote fine leaves at the solver only. Ties
+                // need an exchange too, but are neither refinement direction.
+                if (tile.depth || tile.levels) {
+                    auto &count = tile.gasCoarse ? traffic.lightFiner : traffic.gasFiner;
+                    count += tile.leaves().volume();
+                }
             });
         });
         requests.clear();
