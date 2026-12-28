@@ -1,5 +1,5 @@
 // Owner-local finite-volume transport for the two periodic Cartesian
-// M1 and Gaussian M2 setups. The base and refined patches use the native gray state order.
+// M1, M2 and M3 setups. The base and refined patches use the native gray state order.
 #pragma once
 
 #include <algorithm>
@@ -80,39 +80,58 @@ inline Layout layout(Job const& job, Setup const& base) {
 
 template <class U>
 inline bool valid(U const& u) {
-    return std::ranges::all_of(u, [](double a) { return std::isfinite(a); }) && admissible(u, false);
+    return std::ranges::all_of(u, [](double a) { return std::isfinite(a); }) && admissible(u, true);
 }
+
+template <class U>
+inline constexpr int momentOrder = std::is_same_v<U, M1> ? 1 : std::is_same_v<U, M2> ? 2 : 3;
+
+// Keep both transverse traces as independent data, even when their
+// analytic values could be inferred by symmetry.
+template <class U>
+inline constexpr auto planarFields = [] {
+    if constexpr (std::is_same_v<U, M3>) return std::array{0, 1, 4, 7, 9, 12};
+    else if constexpr (std::is_same_v<U, M2>) return std::array{0, 1, 4, 7};
+    else return std::array{0, 1};
+}();
 
 // Each planar x column usually needs just one inversion per level.
 // Reuse the polar-axis closure only on exact equality of all moments,
 // including the off-diagonal stresses. Nonaxial input takes the native
-// full angular inversion in closeM2Slab.
+// full angular inversion in closeM2Slab or closeM3Slab.
+template <class U>
 struct Closure {
+    using Higher = std::conditional_t<std::is_same_v<U, M2>, radiation::ThirdMoment, radiation::FourthMoment>;
     struct Entry {
-        M2 state{};
-        radiation::ThirdMoment q{};
+        U state{};
+        Higher q{};
     };
     std::vector<Entry> columns;
     bool compact = false;
 
     // Allow exact reconstruction of every omitted field, even for a
     // later return to a full packet. Preserve negative zero as data.
-    static bool transverse(M2 const& u) {
-        auto const bits = std::bit_cast<std::array<std::uint64_t, 9>>(u);
-        return (bits[2] | bits[3] | bits[5] | bits[6] | bits[8]) != 0;
+    static bool transverse(U const& u) {
+        auto const bits = std::bit_cast<std::array<std::uint64_t, U{}.size()>>(u);
+        auto flags = bits[2] | bits[3] | bits[5] | bits[6] | bits[8];
+        if constexpr (std::is_same_v<U, M3>)
+            flags |= bits[10] | bits[11] | bits[13] | bits[14] | bits[15];
+        return flags != 0;
     }
 
-    radiation::ThirdMoment const& at(int key, M2 const& u) {
+    Higher const& at(int key, U const& u) {
         auto& e = columns[key];
         if (u != e.state) {
-            e.q = radiation::closeM2Slab(u);
+            if constexpr (std::is_same_v<U, M2>) e.q = radiation::closeM2Slab(u);
+            else e.q = radiation::closeM3Slab(u);
             e.state = u;
         }
         return e.q;
     }
 
-    M2 flux(M2 const& u, int axis, int key) {
-        return radiation::m2Flux(u, at(key, u), axis);
+    U flux(U const& u, int axis, int key) {
+        if constexpr (std::is_same_v<U, M2>) return radiation::m2Flux(u, at(key, u), axis);
+        else return radiation::m3Flux(u, at(key, u), axis);
     }
 };
 
@@ -138,7 +157,7 @@ inline bool glf(U const& a, U const& b, int axis, double tau, double left, doubl
         U donor = forward ? a : b;
         add(donor, forward ? 1. : -1., forward ? fa : fb);
         isotropic(donor, -loss);
-        if (admissible(donor, false)) {
+        if (admissible(donor, true)) {
             isotropic(jump, forward ? loss : -loss);
             thick = true;
         }
@@ -158,10 +177,9 @@ struct Traffic {
 
 template <class U>
 class OwnerGrid {
-    static_assert(std::is_same_v<U, M1> || std::is_same_v<U, M2>);
-    static constexpr bool second = std::is_same_v<U, M2>;
-    static constexpr int order = second ? 2 : 1;
-    [[no_unique_address]] std::conditional_t<second, Closure, FirstMoment> closure_;
+    static_assert(std::is_same_v<U, M1> || std::is_same_v<U, M2> || std::is_same_v<U, M3>);
+    static constexpr int order = momentOrder<U>;
+    [[no_unique_address]] std::conditional_t<(order > 1), Closure<U>, FirstMoment> closure_;
     Job job_;
     Layout layout_;
     std::vector<amr::Interface> interfaces_;
@@ -196,7 +214,7 @@ class OwnerGrid {
     }
 
     bool commitAllowed(bool bad, bool transverse) {
-        if constexpr (second) {
+        if constexpr (order > 1) {
             // The initialization / trial vote also selects the next
             // packet format. An aborted vote retains the previous format.
             std::array<double, 4> const local{double(bad), double(transverse), 0, 0};
@@ -250,10 +268,7 @@ public:
         double units = 0;
         try {
             job.check();
-            if constexpr (second) {
-                if (job.front) throw std::invalid_argument("M2 AMR requires the Gaussian pulse");
-                closure_.columns.resize(3 * job.width);
-            }
+            if constexpr (order > 1) closure_.columns.resize(3 * job.width);
             base.emplace(job.name(), order, job.width);
             fine.emplace(job.name(), order, 2 * job.width);
             units = getUnits().code2cm();
@@ -316,8 +331,8 @@ public:
                 forEach(box, [&](Index const& x) {
                     auto const u = profile(level, x);
                     bad |= !valid(u);
-                    if constexpr (second) {
-                        transverse |= Closure::transverse(u);
+                    if constexpr (order > 1) {
+                        transverse |= Closure<U>::transverse(u);
                         if (!bad) closure_.at(job_.width * level + x[0], u);
                     }
                     trial_[p][box.flatten(x)] = u;
@@ -349,18 +364,16 @@ public:
             // Partition checks packet sizes after exchange. If unpacking
             // fails, join the same vote as peers with completed trial fields.
             try {
-                std::size_t fields = 4;
-                if constexpr (second) fields = closure_.compact ? 4 : 9;
+                std::size_t fields = U{}.size();
+                if constexpr (order > 1)
+                    if (closure_.compact) fields = planarFields<U>.size();
                 part_->halos<d::HaloStencil::interfaces>(0, layout_, fields, 0,
                     [&](Cell c, bool, auto const& transfer) {
                         auto& u = state_[c.patch][c.index];
-                        if constexpr (second) {
+                        if constexpr (order > 1) {
                             if (closure_.compact) {
                                 if (!owns(c.patch)) u = {};
-                                transfer(u[0]);
-                                transfer(u[1]);
-                                transfer(u[4]);
-                                transfer(u[7]);
+                                for (int f : planarFields<U>) transfer(u[f]);
                                 return;
                             }
                         }
@@ -394,13 +407,13 @@ public:
                 }
                 for (int p = 0; p < patches(); ++p) {
                     if (!owns(p)) continue;
-                    if constexpr (second) {
+                    if constexpr (order > 1) {
                         auto const& [level, box] = layout_[p];
                         forEach(box, [&](Index const& x) {
                             auto& u = trial_[p][box.flatten(x)];
                             plane::scatter(u, dt * chi_ / job_.ratio);
                             veto |= !valid(u);
-                            transverse |= Closure::transverse(u);
+                            transverse |= Closure<U>::transverse(u);
                             if (!veto) closure_.at(job_.width * level + x[0], u);
                         });
                     } else {
@@ -430,5 +443,6 @@ public:
 
 using Grid = OwnerGrid<M1>;
 using M2Grid = OwnerGrid<M2>;
+using M3Grid = OwnerGrid<M3>;
 
 }    // namespace problems::volume::adaptive_m1
