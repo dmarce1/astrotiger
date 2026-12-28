@@ -67,6 +67,22 @@ class Coverage(unittest.TestCase):
                 self.assertIn("--amr.levels=1", options)
                 self.assertEqual(len(options), len({flag.split("=")[0] for flag in options}))
 
+    def test_volume_tube_tags_and_work(self):
+        for name, width, fine in (("double_rarefaction_3d", 12, {4, 5, 6, 7}),
+                                  ("shu_osher_3d", 12, {0, 1}),
+                                  ("interacting_blasts_3d", 14, {0, 1, 12, 13}),
+                                  ("leblanc_3d", 12, {2, 3, 4, 5}),
+                                  ("noh_wall_3d", 12, {0, 1})):
+            self.assertEqual(self.cases[name], ["volume_tube", width])
+            self.assertEqual(coverage.volume_columns(name, width), fine)
+        state = dict.fromkeys(coverage.TUBE_TRAFFIC, "1")
+        state.update(steps="2", localities="2", remote_updates="2")
+        coverage.tube_work(state.copy(), 10, True)
+        for key in coverage.TUBE_TRAFFIC:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.tube_work(dict(state, **{key: "0"}), 10, True)
+        coverage.tube_work(dict(state, remote_cf="0"), 10, False)
+
     def test_slab_degrees(self):
         self.assertEqual(self.cases["gaussian_pulse_p1"], ["rad", 64, .05])
         family = self.catalog["problems"][-1]
