@@ -106,3 +106,81 @@ These temporary reference grids exist only in the one-owner test.
   replacement field on one owner in bytes. `live` is the largest per-owner
   sum of both accepted fields and the replacement. These are logical
   field sizes. They exclude scratch, geometry, plan storage and I/O buffers.
+
+## DUSTYWAVE amplitude, phase and energy
+
+Select `-R AmrDistributed.DustSlipWave` to run just the acoustic test. It
+uses one right-going mode of [Laibe & Price (2011), equations 19–24 and
+section 3.5](https://arxiv.org/pdf/1106.1736#page=4). In a unit periodic
+cube the equilibrium gas and dust densities, sound speed and drag coefficient
+are all one. The ideal gas uses pressure $1/\gamma$. Setting the grain column
+to $\sqrt{8/(\pi\gamma)}$ matches the Epstein coefficient to that equilibrium.
+Variations of the coefficient multiply a first-order slip and enter at second
+order. This is a linear reference for small perturbations of the adiabatic
+solver. Its accuracy limits include splitting, backward Euler drag, spatial
+discretization and nonlinear effects.
+
+Write the perturbation as $A\,\mathrm{Re}[\hat q\exp(st+ikz)]$, with $A=10^{-4}$
+and $k=2\pi$. The reference factors the dispersion polynomial
+
+$$
+s^3 + 2s^2 + k^2(s+1) = 0
+$$
+
+using its real root in $[-2,-1]$. For the oscillatory root with negative
+imaginary part the gas density, gas axial momentum, dust density and dust
+axial momentum coefficients are
+
+$$
+\left(1,\; is/k,\; 1/(s+1),\; is/[k(s+1)]\right).
+$$
+
+The pressure perturbation equals the gas density perturbation. At unit
+equilibrium density and zero bulk speed the linear momentum perturbations
+are also the velocity perturbations. The simulation initializes gas with
+DG quadrature and dust with exact cell means. To recover each complex mode,
+fit volume-weighted leaf means to the cell-averaged cosine and negative
+sine. Each owner sends seven numbers per mesh to the console for the fit.
+The two columns share a two-by-two Gram matrix. This accounts for unequal
+cell widths without reconstructing a uniform mesh.
+
+The two-owner writer uses base widths 6 and 12, blocks of width 2 and 4,
+and one level of 2:1 refinement. The initial cuts cover the same physical
+volumes at both resolutions. The 24 and 48 synchronized steps end at
+$t=1/8$. Both meshes independently retag at the midpoint. The files store
+the pending state before retagging at the midpoint and at the terminal
+step. One owner repeats the fresh run. One and, when enabled, three owners
+restart from the midpoint and compare endpoint clocks, layouts and every
+resident coefficient bit for bit with the writer.
+
+- `amp_err` is signed relative amplitude error and `phase_err` is the
+  wrapped phase difference in radians. `mid` and `final` give the maximum
+  relative complex error over all four fields for each resolution.
+- `heat` measures the increase in gas internal energy across the source
+  update alone. A constant velocity kick on each gas cell makes the
+  change in kinetic energy of its mean sufficient for this diagnostic.
+  The reference integrates the squared linear slip over volume and time
+  on just the segment that ran. `fv` and `remap` account separately for
+  dust kinetic energy lost in transport and adaptation.
+- `gas`, `dust`, `source`, `grid` and `io` report outgoing logical bytes
+  and packets. Checkpoint metadata is separate. The counters exclude
+  comparison reads, fit reductions, votes and HPX framing.
+
+### MrCharlie CPU check
+
+For the fresh two-owner run at $t=1/8$, errors relative to the analytic
+mode are signed. Phase differences are in radians.
+
+| Field | Amplitude, 6 | Amplitude, 12 | Phase, 6 | Phase, 12 |
+| --- | ---: | ---: | ---: | ---: |
+| Gas density | −0.3065% | +0.0430% | −0.00900 | −0.00129 |
+| Gas axial momentum | −0.2098% | +0.0633% | −0.00618 | +0.00080 |
+| Dust density | −1.2850% | +0.3593% | +0.11279 | +0.02985 |
+| Dust axial momentum | −1.6217% | −0.8135% | −0.00226 | −0.00236 |
+
+The tests require the worst amplitude, phase and complex errors across
+the four fields to decrease at both sampled times. The small phase error
+of the dust momentum increased slightly at the endpoint. Integrated drag
+heating differed from the linear solution by 4.63% and 1.10%. These
+two resolutions check improvement over one eighth of a sound crossing.
+They do not establish an asymptotic order of convergence.
