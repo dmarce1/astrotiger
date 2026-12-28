@@ -5,6 +5,7 @@ if(BUILD_TESTING AND OCTOII_AMR_LAUNCHER)
   target_compile_options(check_amr_mhd_owners PRIVATE ${CXX_FLAGS})
   add_test(NAME AmrDistributed.MhdOwners COMMAND ${amr_launcher}
     $<TARGET_FILE:check_amr_mhd_owners> ${amr_hpx_options})
-  set_tests_properties(AmrDistributed.MhdOwners PROPERTIES PROCESSORS 2 TIMEOUT 90
+  # The 3D ratio-three cases also run with unoptimized builds.
+  set_tests_properties(AmrDistributed.MhdOwners PROPERTIES PROCESSORS 2 TIMEOUT 300
     ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
 endif()
