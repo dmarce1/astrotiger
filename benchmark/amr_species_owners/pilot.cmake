@@ -14,13 +14,17 @@ function(add_species_owner_check)
   target_link_options(check_amr_species_owners PRIVATE -Wl,--gc-sections)
   if(BUILD_TESTING)
     add_test(NAME AmrSpecies.Parcels COMMAND check_amr_species_owners
-      --hpx:threads=1 --hpx:use-process-mask)
-    set_tests_properties(AmrSpecies.Parcels PROPERTIES TIMEOUT 90
+      --hpx:threads=1 --hpx:use-process-mask --sites=1)
+    add_test(NAME AmrSpecies.Evolve COMMAND check_amr_species_owners
+      --hpx:threads=1 --hpx:use-process-mask --sites=1 --evolve)
+    set_tests_properties(AmrSpecies.Parcels AmrSpecies.Evolve PROPERTIES TIMEOUT 90
       ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
     if(OCTOII_AMR_LAUNCHER)
       add_test(NAME AmrSpecies.TwoOwners COMMAND ${amr_launcher}
-        $<TARGET_FILE:check_amr_species_owners> ${amr_hpx_options})
-      set_tests_properties(AmrSpecies.TwoOwners PROPERTIES PROCESSORS 2 TIMEOUT 120
+        $<TARGET_FILE:check_amr_species_owners> ${amr_hpx_options} --sites=2)
+      add_test(NAME AmrSpecies.EvolveTwo COMMAND ${amr_launcher}
+        $<TARGET_FILE:check_amr_species_owners> ${amr_hpx_options} --sites=2 --evolve)
+      set_tests_properties(AmrSpecies.TwoOwners AmrSpecies.EvolveTwo PROPERTIES PROCESSORS 2 TIMEOUT 120
         ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
     endif()
   endif()
