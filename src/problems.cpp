@@ -384,7 +384,8 @@ namespace {
                 patches ? Route::patches : Route::none};
         }
         if (p.solve == runMHD)
-            return {"runMHD", {}, tube(name) || finiteVolumeMHD(name) ? Route::none : Route::patches};
+            return {"runMHD", {}, name == "mhd_rotor_3d" ? Route::volumeDG :
+                tube(name) || finiteVolumeMHD(name) ? Route::none : Route::patches};
         if (p.solve == runAmrGravity)
             return {"runAmrGravity", detail::cosmology, Route::patches};
         if (p.solve == runLiteratureGravity) {
@@ -848,7 +849,7 @@ void run(Options const& options) {
             throw std::invalid_argument("Invalid end time, order or grid width");
         }
         if (volumeDG) {
-            detail::checkVolumeDG(name, options, request);
+            detail::checkVolumeDG(name, options, request, mhd);
         } else if (residentCoupled) {
             auto const &a = options.amr;
             int const lightWidth = a.radiationCellsPerAxis ? a.radiationCellsPerAxis : request.width;
@@ -968,7 +969,7 @@ void run(Options const& options) {
         }
         if (gravity) {
             runAmrGravity(request);
-        } else if (volumeDG) {
+        } else if (volumeDG && !mhd) {
             runHydro(request);
         } else if (airTube) {
             runAmrTube(request);
