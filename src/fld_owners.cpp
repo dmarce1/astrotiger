@@ -1,0 +1,167 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <exception>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <vector>
+
+#include "amr_collectives.hpp"
+#include "amr_partition.hpp"
+#include "amr_ratio.hpp"
+#include "constants.hpp"
+#include "fld_owners.hpp"
+#include "multigroup.hpp"
+#include "options.hpp"
+
+namespace fld {
+namespace dist = amr::distributed;
+
+struct GrayOwner::Impl {
+    using Exchange = radiation::MultigroupExchange<1>;
+    struct Patch {
+        std::size_t end;
+        long double volume;
+    };
+
+    GrayMedium medium;
+    double speed = getCodeConstants().c;
+    double time = 0;
+    std::size_t steps = 0;
+    std::vector<Patch> patches;
+    std::vector<double> values, trial;
+    std::optional<Exchange> exchange;
+    Composite rows;
+
+    Impl(Layout const &layout, int width, double length, GrayMedium m,
+        Initial const &initial, Options options)
+      : medium(m), rows(layout, width, length, true, options) {
+        auto const positive = [](double x) { return x > 0 && std::isfinite(x); };
+        if (options.cuda || !positive(m.density) || !positive(m.molecularWeight) ||
+            !positive(m.gamma - 1) || !(m.lightRatio >= 1 && std::isfinite(m.lightRatio)) ||
+            !(m.absorption >= 0 && m.scattering >= 0 && std::isfinite(m.absorption + m.scattering)))
+            throw std::invalid_argument("Invalid stationary gray FLD medium or backend");
+        if (m.absorption > 0) {
+            std::array const band{radiation::FrequencyGroup{
+                std::numeric_limits<double>::infinity(), m.absorption, m.scattering}};
+            exchange.emplace(band, radiation::Redistribution::none);
+        }
+        // Match the composite row packing even when the configured maximum
+        // depth is currently empty. No offset table for nonlocal patches.
+        auto const owners = dist::partition<3>(layout, getOptions().amr.levels, dist::sites(), false);
+        auto const me = dist::rank();
+        std::size_t n = 0;
+        for (std::size_t p = 0; p < layout.size(); ++p)
+            if (owners[p] == me) n += layout[p].box.volume();
+        values.resize(2 * n);
+        if (exchange) trial.resize(values.size());
+        std::size_t start = 0;
+        for (std::size_t p = 0; p < layout.size(); ++p) {
+            if (owners[p] != me) continue;
+            auto const &[level, box] = layout[p];
+            forEach(box, [&](auto const &x) {
+                auto const u = initial(level, x);
+                if (!(u[0] >= 0 && std::isfinite(u[0]) && positive(u[1])))
+                    throw std::invalid_argument("Invalid initial FLD energy");
+                auto const i = start + 2 * box.flatten(x);
+                values[i] = u[0];
+                values[i + 1] = u[1];
+            });
+            start += 2 * box.volume();
+            long double const h = static_cast<long double>(length) / (width * amr::refinementPower(level));
+            patches.push_back({start, h * h * h});
+        }
+    }
+
+    // The diffusion solve commits its single band only on convergence.
+    // With absorption, use a local candidate until every material solve
+    // has succeeded. Empty sites vote before the next Krylov iteration.
+    void couple(double dt) {
+        std::exception_ptr failure;
+        try {
+            for (std::size_t i = 0; i < trial.size(); i += 2) {
+                std::array<Exchange::Moments, 1> radiation{{{trial[i], 0., 0., 0.}}};
+                Exchange::Gas gas{0., 0., 0., trial[i + 1]};
+                exchange->solve(radiation, gas, medium.density, medium.molecularWeight,
+                    medium.gamma, dt, medium.lightRatio);
+                double const energy = radiation[0][0];
+                if (!(gas[3] > 0 && std::isfinite(gas[3]) && energy >= 0 && std::isfinite(energy)))
+                    throw std::runtime_error("Invalid gray FLD source result");
+                trial[i] = energy;
+                trial[i + 1] = gas[3];
+            }
+        } catch (...) {
+            failure = std::current_exception();
+        }
+        if (dist::maximum({failure ? 1. : 0., 0., 0., 0.})[0]) {
+            if (failure) std::rethrow_exception(failure);
+            throw std::runtime_error("Another owner rejected gray FLD exchange");
+        }
+        values.swap(trial);
+    }
+};
+
+GrayOwner::GrayOwner(Layout const &layout, int width, double length, GrayMedium medium,
+    Initial const &initial, Options options)
+  : impl_(std::make_unique<Impl>(layout, width, length, medium, initial, options)) {}
+
+GrayOwner::~GrayOwner() = default;
+
+double GrayOwner::time() const { return impl_->time; }
+std::size_t GrayOwner::steps() const { return impl_->steps; }
+std::size_t GrayOwner::cells() const { return impl_->values.size() / 2; }
+std::span<double const> GrayOwner::values() const { return impl_->values; }
+
+long double GrayOwner::localEnergy() const {
+    long double total = 0;
+    std::size_t i = 0;
+    for (auto const &[end, volume] : impl_->patches) {
+        long double sum = 0;
+        for (; i < end; i += 2)
+            sum += impl_->values[i + 1] +
+                static_cast<long double>(impl_->medium.lightRatio) * impl_->values[i];
+        total += sum * volume;
+    }
+    return total;
+}
+
+GrayBatch GrayOwner::advance(double dt, int steps) {
+    auto &state = *impl_;
+    // A mismatched interval must fail before anyone enters the first solve.
+    double const step = dt > 0 && std::isfinite(dt) ? dt : 0.;
+    auto const vote = dist::maximum({step, -step, double(steps), -double(steps)});
+    if (!(vote[0] > 0 && vote[0] == -vote[1] && vote[2] > 0 && vote[2] == -vote[3]))
+        throw std::invalid_argument("Invalid or inconsistent gray FLD interval");
+    auto const &m = state.medium;
+    std::array const extinction{m.absorption + m.scattering};
+    double const travel = state.speed * dt / m.lightRatio;
+    auto const bytes = state.rows.bytes(), packets = state.rows.packets();
+    GrayBatch batch;
+    for (int stepIndex = 0; stepIndex < steps; ++stepIndex) {
+        double const next = state.time + dt;
+        if (!(next > state.time && std::isfinite(next)))
+            throw std::runtime_error("Gray FLD clock stalled");
+        auto &target = state.exchange ? state.trial : state.values;
+        if (state.exchange) std::copy(state.values.begin(), state.values.end(), target.begin());
+        auto const result = state.rows.advance(target, extinction, travel);
+        if (state.exchange) {
+            state.couple(dt);
+            batch.materialSolves += cells();
+        }
+        state.time = next;
+        ++state.steps;
+        batch.updates += cells();
+        batch.diffusion.cycles += result.cycles;
+        batch.diffusion.relativeResidual = std::max(
+            batch.diffusion.relativeResidual, result.relativeResidual);
+    }
+    batch.haloBytes = state.rows.bytes() - bytes;
+    batch.haloPackets = state.rows.packets() - packets;
+    return batch;
+}
+
+}    // namespace fld
