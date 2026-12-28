@@ -58,6 +58,8 @@ STATIONARY = ("gaussian_pulse_p0", "gaussian_pulse_m0", "radiation_p0", "radiati
 CUBES = ("gaussian_pulse_3d_p0", "gaussian_pulse_3d_m0", "radiation_3d_p0", "radiation_3d_m0")
 MONOPOLES = STATIONARY + CUBES
 ROTOR = "mhd_rotor_3d"
+AIR = ("advected_square", "advected_square_slow", "isentropic_vortex")
+ADVECTED = (*AIR, *(name + "_3d" for name in AIR))
 DG_VOLUMES = ("gresho_3d", "kelvin_helmholtz_3d", ROTOR, *(name + "_3d" for name in ACOUSTIC))
 
 
@@ -76,6 +78,8 @@ def options(problem, family, width, threshold=0.08):
         result += ["--hydro.integrator=rk", "--checkpoint.interval=1", "--output.interval=1"]
     if family == "mhd":
         result += ["--hydro.mhdCleaning=ct"]
+    if problem in ADVECTED:
+        result += ["--hydro.gamma=1.4", "--grid.order=3"]
     if problem == ROTOR:
         result += ["--grid.order=3", "--hydro.gamma=1.4", "--hydro.mhdSolver=hll"]
     if problem == "sedov_3d":
@@ -100,7 +104,7 @@ def read_manifest():
     manifest = json.loads(MANIFEST.read_text(), object_pairs_hook=unique)
     cases, pilots = manifest["cases"], manifest["pilots"]
     dedicated = manifest["dedicated"]
-    if (manifest["schema"] != 1 or len(cases) != 40 + len(PULSES) + len(MONOPOLES) + len(DG_VOLUMES) or
+    if (manifest["schema"] != 1 or len(cases) != 40 + len(PULSES) + len(MONOPOLES) + len(DG_VOLUMES) + len(ADVECTED) or
             set(cases) & dedicated.keys() or
             (cases.keys() | dedicated.keys()) & pilots.keys()):
         raise ValueError("expected distinct baseline controls, dedicated suites and pilots")
@@ -136,6 +140,28 @@ def fields(output, prefix):
     return unique(re.findall(r"(\w+)=(\S+)", lines[0]))
 
 
+def check_advection(problem, dimensions, output):
+    state = fields(output, "steps=")
+    mass, energy = float(state["mass"]), float(state["energy"])
+    if state["steps"] != "1" or not 0 < energy < math.inf:
+        raise ValueError("invalid advected gas diagnostics")
+    if problem.startswith("isentropic_vortex"):
+        # The minimum density is at the center of the published vortex.
+        rho_min = (1 - 25 * math.e / (28 * math.pi**2))**2.5
+        if not rho_min < mass / 10**dimensions < 1:
+            raise ValueError("invalid physical vortex mass")
+    else:
+        # The contact of density four occupies half the unit box in each
+        # direction. Both 3D cases have a third velocity component of one.
+        expected = 1 + 3 / 2**dimensions
+        speed2 = 2 if "_slow" in problem else 142.3**2 + 31.4**2
+        total = 2.5 / .4 + .5 * expected * (speed2 + dimensions - 2)
+        if not (math.isclose(mass, expected, rel_tol=1.e-10) and
+                math.isclose(energy, total, rel_tol=1.e-10)):
+            raise ValueError("invalid advected contact budget")
+    return state
+
+
 def inspect(problem, family, width, output, traffic):
     setup = fields(output, "problem=")
     mesh = fields(output, "amr dimensions=")
@@ -161,7 +187,7 @@ def inspect(problem, family, width, output, traffic):
         raise ValueError(f"expected one step on mixed levels {mesh}")
     if traffic["localities"] != 2 or min(traffic["transfer_buffers"], traffic["transfer_bytes"]) <= 0:
         raise ValueError("missing two-owner transfers")
-    if problem in DG_VOLUMES and setup["order"] != "3":
+    if (problem in DG_VOLUMES or problem in ADVECTED) and setup["order"] != "3":
         raise ValueError(f"expected third-order AMR for {problem}")
     if problem in PULSES:
         if setup["order"] != "1" or fields(output, "steps=")["steps"] != "1":
@@ -222,7 +248,10 @@ def inspect(problem, family, width, output, traffic):
                         traffic[key] = int(initial[key])
                         if traffic[key] <= 0:
                             raise ValueError(f"missing 2LPT work {key}")
-    return {"mesh": mesh, "traffic": traffic, "setup": setup}
+    report = {"mesh": mesh, "traffic": traffic, "setup": setup}
+    if problem in ADVECTED:
+        report["diagnostics"] = check_advection(problem, dimensions, output)
+    return report
 
 
 def patch_control(args, root, problem, family, width, *threshold):
@@ -622,6 +651,13 @@ def rejection(args, root, name, distributed, reason=""):
         required = {"hlld": "--hydro.mhdSolver=hll", "subcycled": "--amr.subcycle=false",
                     "order-1": "grid.order=3"}
         message = f"{name} AMR requires {required[reason]}"
+    elif name in ADVECTED:
+        command.extend(["--amr.layout=octree", "--amr.blockSize=2"])
+        if reason == "order-1":
+            command.extend(["--hydro.gamma=1.4", "--grid.order=1"])
+            message = f"{name} AMR requires grid.order=3"
+        else:
+            message = f"{name} AMR requires --hydro.gamma=1.4"
     elif name in DG_VOLUMES:
         command.extend(["--amr.layout=octree", "--amr.blockSize=2", "--grid.order=1"])
         message = f"{name} AMR requires grid.order=3"
@@ -680,7 +716,8 @@ def main():
             rejection(args, root, "sod", False)
             for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC, ROTOR)),
                                   ("hlld", (ROTOR,)),
-                                  ("order-3", (*PULSES, *MONOPOLES)), ("order-1", DG_VOLUMES),
+                                  ("order-3", (*PULSES, *MONOPOLES)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
+                                  ("missing-gamma", ADVECTED),
                                   ("order-2", ("radiation_hydro_3d",)), ("", pilots)):
                 for name in names:
                     rejection(args, root, name, True, reason)

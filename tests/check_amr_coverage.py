@@ -33,6 +33,11 @@ class Coverage(unittest.TestCase):
             self.assertEqual(self.cases[name], ["rad", 64])
         for name in ("gaussian_pulse_p0", "gaussian_pulse_m0", "radiation_p0", "radiation_m0"):
             self.assertEqual(self.cases[name][:2], ["rad", 64])
+        for name in coverage.ADVECTED:
+            self.assertEqual(self.cases[name][0], "euler")
+            flags = coverage.options(name, *self.cases[name])
+            self.assertIn("--grid.order=3", flags)
+            self.assertIn("--hydro.gamma=1.4", flags)
         for name in coverage.CUBES:
             self.assertEqual(self.cases[name], ["rad", 12, .35 if name.startswith("gaussian_") else .46])
         for name in ("gresho_3d", "kelvin_helmholtz_3d"):
@@ -212,6 +217,19 @@ class Traffic(unittest.TestCase):
                 with self.subTest(name=name, bad=bad), self.assertRaises(ValueError):
                     text = re.sub(rf"\b{bad.split('=')[0]}=\S+", bad, output)
                     coverage.inspect(name, "rad", 64, text, traffic)
+
+    def test_advection_budget(self):
+        for name, dim, mass, energy in (("advected_square_slow", 2, 1.75, 8),
+                                        ("advected_square_slow_3d", 3, 1.375, 8.3125),
+                                        ("isentropic_vortex", 2, 98, 350),
+                                        ("isentropic_vortex_3d", 3, 980, 3500)):
+            line = f"steps=1 mass={mass} energy={energy}"
+            coverage.check_advection(name, dim, line)
+            for bad in ("steps=0", "mass=1", "energy=nan"):
+                with self.subTest(name=name, bad=bad), self.assertRaises(ValueError):
+                    coverage.check_advection(name, dim, re.sub(bad.split("=")[0] + r"=\S+", bad, line))
+        with self.assertRaises(ValueError):
+            coverage.check_advection("advected_square", 2, "steps=1 mass=1.75 energy=8")
 
     def test_stationary_cube_work(self):
         for name in coverage.CUBES:
