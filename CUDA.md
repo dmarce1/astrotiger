@@ -115,6 +115,12 @@ step, a rejected update or a source kick.
   solver. Rotation, scaling, split sources, recorded mass fluxes, WENO,
   multiple species and distributed subcycles retain their existing
   routes. See the [full-node comparison](benchmark/cuda_hydro/ader_entropy.md).
+* **2D Euler on compute capability 6.1.** Each half-warp evaluates a
+  separate cell in the entropy and CFL kernels or a separate local
+  ADER face. Imported or mass-recording faces keep the original launch.
+  The native SM61 predictor reuses time-independent fluxes on the first
+  Picard sweep and keeps the quadrature sum in its original order.
+  See the [P400 and A100 measurements](benchmark/cuda_hydro/ader_pascal.md).
 * **ADER prediction and packing.** The order-three space-time predictor
   uses one lane per output coefficient for the time integral. Each source
   is scaled once. Contributions from the lower neighbor, weak final
