@@ -59,3 +59,23 @@ if(OCTOII_AMR_LAUNCHER)
       FIXTURES_REQUIRED DiffusionCheckpoint)
   endif()
 endif()
+
+# Periodic Cartesian GLF M1 front and pulse.
+add_executable(check_amr_volume_m1 ${root}/tests/check_amr_volume_m1.cpp
+  ${root}/src/amr_collectives.cpp ${root}/src/volume_radiation_setup.cpp
+  ${root}/src/gaussian_pulse.cpp ${root}/src/constants.cpp ${root}/src/opacities.cpp
+  ${root}/src/m2_closure.cpp)
+target_include_directories(check_amr_volume_m1 PRIVATE ${root}/include ${root}/src ${SILO_INCLUDE_DIR})
+target_link_libraries(check_amr_volume_m1 PRIVATE HPX::hpx)
+target_compile_options(check_amr_volume_m1 PRIVATE -Wall -fno-fast-math -ffp-contract=off)
+add_test(NAME VolumeM1.OneOwner COMMAND check_amr_volume_m1 --sites=1 ${args})
+if(OCTOII_AMR_LAUNCHER)
+  add_test(NAME VolumeM1.TwoOwners COMMAND ${launcher} $<TARGET_FILE:check_amr_volume_m1>
+    --sites=2 ${args} --hpx:localities=2 --hpx:ini=hpx.parcel.mpi.enable=1)
+  set_tests_properties(VolumeM1.TwoOwners PROPERTIES PROCESSORS 2)
+endif()
+if(OCTOII_AMR_THREE AND OCTOII_AMR_LAUNCHER)
+  add_test(NAME VolumeM1.ThreeOwners COMMAND ${three} $<TARGET_FILE:check_amr_volume_m1>
+    --sites=3 ${args} --hpx:localities=3 --hpx:ini=hpx.parcel.mpi.enable=1)
+  set_tests_properties(VolumeM1.ThreeOwners PROPERTIES PROCESSORS 3)
+endif()
