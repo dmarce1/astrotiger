@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <numbers>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -18,6 +19,7 @@
 #include "options.hpp"
 #include "species.hpp"
 #include "srhd_problems.hpp"
+#include "volume_hydro.hpp"
 
 namespace problems {
 
@@ -158,10 +160,25 @@ void initializePatchGas(Mesh &mesh, std::string_view name) {
     } else if constexpr (Mesh::dimensions == 2) {
         initializeEuler(mesh, name, width);
     } else {
-        if (name == "sedov_3d")
+        using State = typename Mesh::State;
+        if (name == "sedov_3d") {
             mesh.initialize([&](auto const &x) { return sedov3D(x, width); });
-        else
+        } else if (name == "sod_3d") {
             mesh.initialize(initSodShockTube<double, 3>);
+        } else if (name == "kelvin_helmholtz_3d") {
+            // Sample the FV profile at the DG projection nodes, before averaging.
+            mesh.initialize([](auto const &x) {
+                return kelvinHelmholtzProfile({x[0], x[1]}, [&](double rho, double u, double v, double p) {
+                    return literature_hydro::gas<State>(rho, u, v * std::cos(2 * std::numbers::pi * x[2]), p);
+                });
+            });
+        } else if (name == "gresho_3d") {
+            mesh.initialize([](auto const &x) {
+                return literature_hydro::tiltedVortex<State>(true, x[0], x[1], x[2], 0.);
+            });
+        } else {
+            throw std::invalid_argument("No 3D Euler initial data for " + std::string(name));
+        }
     }
     initializeSpecies(mesh);
 }
