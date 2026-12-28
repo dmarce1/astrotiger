@@ -346,17 +346,22 @@ def check_boundary_fv(records, name):
            *(["--hydro.gamma=1.4"] if air else []), rejection="valid hierarchy")
 
 
-def check_volume_tube(records, name):
+def check_fixed_hydro(records, name):
     row = records[name]
-    check(row["driver"] == "runVolumeHydro" and row["default_order"] == 2
+    volume = name.endswith("_3d")
+    driver = "runVolumeHydro" if volume else "runHydro" if name == "noh" else "runLiteratureHydro"
+    order = 3 if name == "noh" else 2
+    check(row["driver"] == driver and row["default_order"] == order
           and row["distributed_amr_layouts"] == ["octree"] and row["modes"] == ["newtonian"],
           f"Incorrect {name} capabilities")
-    air = name not in ("leblanc_3d", "noh_wall_3d")
+    air = name not in ("leblanc_3d", "noh_wall_3d", "noh", "noh_3d")
     end = "0.0001" if name == "interacting_blasts_3d" else "0.001"
     problem = "--run.problem=" + name.replace("_", "-")
-    uniform = invoke(problem, "--grid.cellsPerAxis=16", f"--run.finalTime={end}")
-    check(f"case={name} steps=" in uniform and "width=16 order=2 " in uniform and "remote_cells=" not in uniform,
-          f"Lost uniform {name}")
+    width = 64 if name == "noh" else 16
+    uniform = invoke(problem, f"--grid.cellsPerAxis={width}", f"--run.finalTime={end}")
+    result = "steps=" if name == "noh" else f"case={name} steps="
+    check(result in uniform and f"width={width} order={order} " in uniform
+          and "remote_cells=" not in uniform, f"Lost uniform {name}")
     flags = {"run.finalTime": end, "grid.cellsPerAxis": 16, "grid.order": 1, "amr.layout": "octree",
              "amr.levels": 1, "amr.blockSize": 2, "amr.threshold": 0.08, "amr.regridInterval": 0,
              "amr.subcycle": "false", "hydro.gamma": 1.4 if air else None}
@@ -368,7 +373,7 @@ def check_volume_tube(records, name):
 
     log = run()
     check(f"problem={name} " in log and "width=16 order=1 " in log and "remote_cells=" in log
-          and "nz=16 " in log and "mass_error=" in log, f"Wrong {name} solver")
+          and ("nz=16 " if volume else "ny=16 ") in log and "mass_error=" in log, f"Wrong {name} solver")
     layout = "requires amr.layout=octree"
     run(layout, **{"amr.layout": "patch", "amr.blockSize": None})
     length = {"leblanc_3d": "fixed length 9", "shu_osher_3d": "fixed length 10"}
@@ -391,13 +396,6 @@ def check_volume_tube(records, name):
             ("output.interval", 1, "does not support --output.interval"),
             ("amr.distributed", "true", "at least two HPX localities")]:
         run(reason, **{key: value})
-
-
-def check_unsupported_hydro(records):
-    for name in ("noh", "noh_3d"):
-        check(not records[name]["distributed_amr"], name)
-        invoke(f"--run.problem={name}", "--amr.levels=1", "--amr.subcycle=false",
-               rejection="AMR and ADER require")
 
 
 def check_resident_fld():
@@ -477,8 +475,9 @@ def main():
         check_periodic_dg(records, profile, air=True)
         check_periodic_dg(records, profile + "_3d", air=True)
     for name in ("double_rarefaction_3d", "shu_osher_3d", "interacting_blasts_3d", "leblanc_3d", "noh_wall_3d"):
-        check_volume_tube(records, name)
-    check_unsupported_hydro(records)
+        check_fixed_hydro(records, name)
+    for name in ("noh", "noh_3d", "implosion", "implosion_3d"):
+        check_fixed_hydro(records, name)
     check_resident_fld()
     for name in ("gaussian_pulse", "gaussian_pulse_m1"):
         check_gaussian(records, name)
