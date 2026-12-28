@@ -437,6 +437,10 @@ def check_fixed_hydro(records, name):
     log = run()
     check(f"problem={name} " in log and "width=16 order=1 " in log and "remote_cells=" in log
           and ("nz=16 " if volume else "ny=16 ") in log and "mass_error=" in log, f"Wrong {name} solver")
+    if name.startswith("double_mach"):
+        check("nx=64 " in log and "ny=16 " in log, f"Lost 4:1 aspect ratio for {name}")
+        if volume:
+            run("grid.cellsPerAxis <= 32", **{"grid.cellsPerAxis": 34})
     if name.startswith("rayleigh_taylor"):
         check("work=" in log and "gravity_impulse=" in log and "kinetic_y=" in log,
               f"Missing gravity terms for {name}")
@@ -452,7 +456,7 @@ def check_fixed_hydro(records, name):
             ("amr.regridInterval", 1, "--amr.regridInterval=0"),
             ("amr.partition", "morton", "3D partitioning"),
             ("amr.blockSize", 3, "even block size"),
-            ("grid.cellsPerAxis", 66, "even block size"),
+            ("grid.cellsPerAxis", 66, "grid.cellsPerAxis <= 32" if name == "double_mach_3d" else "even block size"),
             ("grid.boxLength", 2, length.get(name, "requires --grid.boxLength=1")),
             ("hydro.gamma", None if air else 1.4, "gamma=1.4" if air else "gamma=5/3"),
             ("hydro.integrator", "ader", "requires RK"),
@@ -543,7 +547,8 @@ def main():
         check_periodic_dg(records, profile + "_3d", air=True)
     for name in ("double_rarefaction_3d", "shu_osher_3d", "interacting_blasts_3d", "leblanc_3d", "noh_wall_3d"):
         check_fixed_hydro(records, name)
-    for name in ("noh", "noh_3d", "implosion", "implosion_3d", "rayleigh_taylor", "rayleigh_taylor_3d"):
+    for name in ("noh", "noh_3d", "implosion", "implosion_3d", "rayleigh_taylor", "rayleigh_taylor_3d",
+                 "double_mach", "double_mach_3d"):
         check_fixed_hydro(records, name)
     check_resident_fld()
     for name in ("gaussian_pulse", "gaussian_pulse_m1"):
