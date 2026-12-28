@@ -57,7 +57,8 @@ ACOUSTIC = ("acoustic_left", "acoustic_right", "acoustic_standing")
 VOLUME_TUBES = {"double_rarefaction_3d": [(1, 2)], "shu_osher_3d": [(1, 10)],
                 "interacting_blasts_3d": [(1, 10), (9, 10)], "leblanc_3d": [(1, 3)],
                 "noh_wall_3d": [(0, 1)]}
-PHYSICAL = ("implosion", "implosion_3d", "noh", "noh_3d")
+RT = ("rayleigh_taylor", "rayleigh_taylor_3d")
+PHYSICAL = ("implosion", "implosion_3d", "noh", "noh_3d", *RT)
 VOLUME_MOMENTS = tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
                        for degree in (1, 2, 3))
 SLAB_P1 = "gaussian_pulse_p1"
@@ -87,6 +88,8 @@ def options(problem, family, width, threshold=0.08):
         stop = ".023"
     if problem in VOLUME_TUBES or problem in PHYSICAL:
         stop = ".0001" if problem == "interacting_blasts_3d" else ".001"
+    if problem in RT:
+        stop = ".01"
     if problem in VOLUME_MOMENTS:
         stop = ".06"
     interval = 4 if problem == ROTOR else 0
@@ -574,7 +577,7 @@ def check_physical_profile(path, name, width, cells, fine):
             raise ValueError(f"wrong physical profile columns for {name}")
         for row in rows:
             if (None in row or None in row.values() or not all(math.isfinite(float(v)) for v in row.values())
-                    or float(row["time"]) != .001 or min(float(row[k]) for k in ("rho", "p", "energy")) <= 0):
+                    or float(row["time"]) != (.01 if name in RT else .001) or min(float(row[k]) for k in ("rho", "p", "energy")) <= 0):
                 raise ValueError("invalid physical cell")
             level = int(row["level"])
             dx = float(row["dx"])
@@ -606,7 +609,7 @@ def check_physical_state(state, name, width):
     cells, fine = int(state["cells"]), int(state["fine_cells"])
     ratio = 2**len(axes)
     gamma = 1.4 if name.startswith("implosion") else 5 / 3
-    if (state["case"] != name or state["order"] != "1" or float(state["t"]) != .001 or
+    if (state["case"] != name or state["order"] != "1" or float(state["t"]) != (.01 if name in RT else .001) or
             not math.isclose(float(state["gamma"]), gamma) or
             any(int(state["n" + axis]) != width for axis in axes) or
             not all(math.isfinite(float(v)) for k, v in state.items() if k != "case") or
@@ -614,6 +617,12 @@ def check_physical_state(state, name, width):
             int(state["steps"]) <= 0 or int(state["updates"]) != cells * int(state["steps"]) or
             min(float(state[k]) for k in ("rho_min", "p_min", "mass", "energy")) <= 0):
         raise ValueError("invalid physical state or mesh")
+    if name in RT:
+        # Constant vertical gravity in a closed box, periodic horizontally.
+        impulse = -.5 * float(state["mass"]) * float(state["t"])
+        if (not math.isclose(float(state["gravity_impulse"]), impulse, rel_tol=1.e-9) or
+                "work" not in state or min(float(state["kinetic_y"]), float(state["max_abs_vy"])) <= 0):
+            raise ValueError("invalid Rayleigh-Taylor source or perturbation")
     for key in ("mass", "energy", *("m" + axis for axis in axes)):
         scale = max(1., abs(float(state[key])), abs(float(state["boundary_" + key])))
         if abs(float(state[key + "_error"])) > 1.e-9 * scale:
@@ -623,6 +632,17 @@ def check_physical_state(state, name, width):
             for key in ("mass", "energy", "normal"):
                 if axis + side + "_" + key not in state:
                     raise ValueError("missing face budget")
+
+
+def check_vertical_energy(path, dimensions, cells, *values):
+    # Sum the profile independently. Owner-local sums of positive terms
+    # can round differently from one serial sum, even for identical fields.
+    with path.open() as stream:
+        energy = math.fsum(.5 * float(u["rho"]) * float(u["vy"])**2 * float(u["dx"])**dimensions
+                           for u in csv.DictReader(stream))
+    if not energy > 0 or any(not math.isclose(float(v), energy, rel_tol=cells * sys.float_info.epsilon)
+                             for v in values):
+        raise ValueError("vertical energy differs from the physical profile")
 
 
 def compare_physical(args, root, name, width):
@@ -644,10 +664,17 @@ def compare_physical(args, root, name, width):
             for key in (*TUBE_TRAFFIC, "diagnostic_bytes", "diagnostic_buffers"):
                 del state[key]
             reference = setup, state
-    if reference != (setup, state) or setup["problem"] != name or not filecmp.cmp(*profiles, shallow=False):
+    differences = {key for key in reference[1].keys() | state.keys() if reference[1].get(key) != state.get(key)}
+    if name == "rayleigh_taylor_3d":
+        differences.discard("kinetic_y")  # Checked against the CSV below.
+    if (differences or reference[0] != setup or setup["problem"] != name or
+            not filecmp.cmp(*profiles, shallow=False)):
         raise ValueError(f"different physical profiles or budgets for {name}")
     check_physical_state(state, name, width)
     check_physical_profile(profiles[0], name, width, int(state["cells"]), int(state["fine_cells"]))
+    if name in RT:
+        check_vertical_energy(profiles[0], 3 if name.endswith("_3d") else 2, int(state["cells"]),
+                              reference[1]["kinetic_y"], state["kinetic_y"])
     return dict(comparison="exact physical profiles and budgets", traffic=work, diagnostics=state)
 
 
