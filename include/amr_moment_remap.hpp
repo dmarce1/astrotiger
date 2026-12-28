@@ -1,16 +1,19 @@
-// Two moving, mirrored fine bands for the periodic Gaussian M1 slab.
+// Synchronized periodic M1 transport on moving dyadic bands.
 // All layout changes occur between complete, synchronized IMEX steps.
 #pragma once
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
 #include "amr_moment_owners.hpp"
+#include "amr_moment_tags.hpp"
 #include "amr_transfer.hpp"
 
 namespace amr::moments {
@@ -18,6 +21,8 @@ namespace amr::moments {
 struct RemapTraffic {
     // Local sent payload including failed attempts. Excludes checkpoints.
     std::size_t bytes = 0, buffers = 0, exchanges = 0, reductions = 0;
+    // Scalar face averages transferred for energy-jump decisions.
+    std::size_t haloBytes = 0, haloBuffers = 0, haloExchanges = 0;
     // Committed counts only. Count refinement and coarsening by donor
     // parent footprint, and migration only for unchanged-level leaves.
     std::size_t refined = 0, coarsened = 0, migrated = 0;
@@ -43,7 +48,7 @@ private:
 
     // Each patch spans complete base cells. Both siblings therefore
     // always have one donor and one destination, even at a moving cut.
-    static Line::Layout layout(int gap) {
+    static Line::Layout symmetric(int gap) {
         if (refinementRatio() != 2 || gap < 0 || gap > center - band || gap % tile)
             throw std::invalid_argument("Invalid M1 band geometry");
         Line::Layout patches;
@@ -63,8 +68,88 @@ private:
         return patches;
     }
 
+    struct Geometry {
+        int gap = 0;
+        double threshold = 0;    // Zero selects the original mirrored profile.
+        std::uint64_t mask = 0;
+    };
+
+    // Emit complete parents in physical order. Bound runs at 32 leaves
+    // to preserve load balance even on the initially uniform slab.
+    static Line::Layout layout(Geometry g) {
+        if (g.threshold == 0) return symmetric(g.gap);
+        if (!(g.threshold > 0 && std::isfinite(g.threshold)) || refinementRatio() != 2)
+            throw std::invalid_argument("Invalid M1 tagging parameters");
+        static_assert(width == 64 * tile);
+        Line::Layout patches;
+        auto const level = [&](int i) { return int((g.mask >> i) & 1); };
+        for (int i = 0; i < width / tile;) {
+            int const l = level(i), first = i++;
+            while (i < width / tile && level(i) == l && ((i - first) * tile << l) < 32) ++i;
+            patches.push_back({l, {(first * tile) << l, (i * tile) << l}});
+        }
+        return patches;
+    }
+
+    // Match Radiation::adapt for the unit-height Gaussian. Both sides
+    // of a face see the same jump and tag only their own leaf. Existing
+    // refinement is retained at half the coarse threshold.
+    std::uint64_t tags() {
+        std::uint64_t local = 0;
+        auto const& energy = line_.accepted_[1][0];
+        auto const mark = [&](Line::Patch const& p, int i, double jump) {
+            if (jump >= (p.level ? 0.5 * geometry_.threshold : geometry_.threshold)) {
+                int const parent = (p.lower + i) >> p.level;
+                local |= std::uint64_t{1} << (parent / tile);
+            }
+        };
+        auto const edge = [&](int slot, bool last) {
+            auto const& p = line_.patches_[slot];
+            return energy[p.first + (last ? p.count - 1 : 0)];
+        };
+        Packets received;
+        std::vector<std::size_t> offset;
+        if (line_.sites_ > 1) {
+            Packets send(line_.sites_);
+            for (auto const& face : line_.links_) {
+                if (face.left >= 0 && face.right >= 0) continue;
+                auto& row = send[face.peer];
+                traffic_.haloBuffers += row.empty();
+                traffic_.haloBytes += sizeof(double);
+                row.push_back(face.left >= 0 ? edge(face.left, true) : edge(face.right, false));
+            }
+            ++traffic_.haloExchanges;
+            received = distributed::exchange(std::move(send));
+            offset.resize(line_.sites_);
+        }
+        for (auto const& p : line_.patches_)
+            for (int i = 1; i < p.count; ++i) {
+                double const jump = std::abs(energy[p.first + i] - energy[p.first + i - 1]);
+                mark(p, i - 1, jump);
+                mark(p, i, jump);
+            }
+        for (auto const& face : line_.links_) {
+            auto const endpoint = [&](int slot, bool last) {
+                if (slot >= 0) return edge(slot, last);
+                return received[face.peer].at(offset[face.peer]++);
+            };
+            double const jump = std::abs(endpoint(face.left, true) - endpoint(face.right, false));
+            if (face.left >= 0) {
+                auto const& p = line_.patches_[face.left];
+                mark(p, p.count - 1, jump);
+            }
+            if (face.right >= 0) mark(line_.patches_[face.right], 0, jump);
+        }
+        // Periodic one-tile buffer as in layout_detail::bufferTiles.
+        // At the fine CFL a front can travel 3.84 base cells in 64 steps.
+        local |= std::rotl(local, 1) | std::rotr(local, 1);
+        if (line_.sites_ == 1) return local;
+        ++traffic_.reductions;
+        return unionTags(local);
+    }
+
     Placement placement_;
-    int gap_ = 0;
+    Geometry geometry_;
     int cycle_ = 0;
     bool pending_ = false;
     double time_ = 0;
@@ -95,7 +180,7 @@ private:
             }
         }
         double const global = maximum(peak);
-        if (global == 0) return gap_;
+        if (global == 0) return geometry_.gap;
         int const radius = int(maximum(peak == global ? index : -1)) - center;
         int const shift = ((radius + tile / 2) / tile) * tile - band / 2;
         return std::clamp(shift, 0, center - band);
@@ -108,17 +193,19 @@ private:
 
     // Walk intersections in physical order. Local indices are meaningful
     // only at the corresponding owner. No cell route table or IDs on wire.
-    void overlaps(int gap, auto const& visit) const {
-        auto const old = layout(gap_), next = layout(gap);
+    bool overlaps(Line::Layout const& next, auto const& visit) const {
+        auto const old = layout(geometry_);
         auto const from = Line::owners(old, 1, line_.sites_, placement_);
         auto const to = Line::owners(next, 1, line_.sites_, placement_);
         std::size_t const me = rank();
+        bool remote = false;
         std::size_t a = 0, b = 0;
         int i = 0, j = 0;
         for (int x = 0; x < width;) {
             auto const end = [](auto const& patch) { return patch.box.upperBound(0) >> patch.level; };
             int const left = end(old[a]), right = end(next[b]);
             int const count = std::min(left, right) - x;
+            remote |= from[a] != to[b];
             if (from[a] == me || to[b] == me)
                 visit(Span{from[a], i, old[a].level}, Span{to[b], j, next[b].level}, count);
             if (from[a] == me) i += count << old[a].level;
@@ -127,6 +214,7 @@ private:
             a += x == left;
             b += x == right;
         }
+        return remote;
     }
 
     static Cell load(Line const& line, int i) {
@@ -181,8 +269,9 @@ private:
 
     // A locality can veto after staging, including after a real exchange.
     // The accepted state, ownership and clock stay live for a retry.
-    bool move(int gap, bool veto) {
-        Line next(layout(gap), placement_, true);
+    bool move(Geometry proposed, auto const& veto) {
+        auto const patches = layout(proposed);
+        Line next(patches, placement_, true);
         auto const me = rank();
         std::size_t refined = 0, coarsened = 0, migrated = 0;
         struct Import {
@@ -192,7 +281,7 @@ private:
         };
         std::vector<Import> imports;
         Packets send(line_.sites_);
-        overlaps(gap, [&](Span src, Span dst, int count) {
+        bool const remote = overlaps(patches, [&](Span src, Span dst, int count) {
             bool const up = src.level < dst.level, down = src.level > dst.level;
             int const rows = count << std::min(src.level, dst.level);
             if (src.owner != me) {
@@ -208,7 +297,9 @@ private:
                 else pack(send[dst.owner], u);
             }
         });
-        if (line_.sites_ > 1) {
+        // Every owner derives the same decision from the replicated
+        // intervals. A layout change need not move the owner cuts.
+        if (remote) {
             for (auto const& packet : send) {
                 traffic_.bytes += packet.size() * sizeof(double);
                 traffic_.buffers += !packet.empty();
@@ -222,9 +313,9 @@ private:
                     deposit(next, first + (k << up), u, up);
                 }
             }
-            ++traffic_.reductions;
         }
-        if (!next.limit(veto)) {
+        traffic_.reductions += line_.sites_ > 1;
+        if (!next.limit(veto(!imports.empty()))) {
             ++traffic_.vetoes;
             return false;
         }
@@ -233,7 +324,7 @@ private:
         line_.workspace();
         line_.accepted_.swap(line_.trial_);
         line_.ready_ = true;
-        gap_ = gap;
+        geometry_ = proposed;
         ++traffic_.moves;
         traffic_.refined += refined;
         traffic_.coarsened += coarsened;
@@ -241,13 +332,32 @@ private:
         return true;
     }
 
-    MovingPulse(Placement placement, int gap, int cycle, double time)
-      : placement_(placement), gap_(gap), cycle_(cycle), time_(time), line_(layout(gap), placement) {}
+    MovingPulse(Placement placement, Geometry g, int cycle, double time)
+      : placement_(placement), geometry_(g), cycle_(cycle), time_(time), line_(layout(g), placement) {}
 
 public:
     explicit MovingPulse(Placement placement = Placement::natural)
-      : MovingPulse(placement, 0, 0, 0.) {
+      : MovingPulse(placement, Geometry{}, 0, 0.) {
         line_.initialize();
+    }
+
+    // All participants provide the same profile and placement. Start
+    // coarse and make the first decision from the accepted evolution.
+    static MovingPulse adaptive(auto const& profile, double threshold,
+        Placement placement = Placement::natural) {
+        bool const valid = threshold > 0 && std::isfinite(threshold) && refinementRatio() == 2;
+        if (placement != Placement::serial && distributed::sites() > 1) {
+            // Fold placement into the sign of the positive threshold.
+            double const value = placement == Placement::reversed ? -threshold : threshold;
+            auto const bounds = distributed::maximum({valid ? value : 0.,
+                valid ? -value : 0., double(!valid), 0});
+            if (bounds[2] || bounds[0] != -bounds[1])
+                throw std::invalid_argument("Inconsistent M1 tagging threshold or placement");
+        }
+        if (!valid) throw std::invalid_argument("Invalid M1 tagging threshold");
+        MovingPulse run(placement, Geometry{0, threshold, 0}, 0, 0.);
+        run.line_.initialize(profile);
+        return run;
     }
 
     void step(double dt) {
@@ -258,16 +368,27 @@ public:
         pending_ = cycle_ % interval == 0;
     }
 
-    bool adapt(bool veto = false) {
+    // Once unpacked, a local policy may reject incoming work. It must
+    // not throw across the collective acceptance decision.
+    bool adaptUnless(auto const& veto) {
+        static_assert(noexcept(veto(false)));
         if (!pending_) return true;
-        int const gap = target();
-        if (gap != gap_ && !move(gap, veto)) return false;
+        auto next = geometry_;
+        if (next.threshold > 0) next.mask = tags();
+        else next.gap = target();
+        if ((next.mask != geometry_.mask || next.gap != geometry_.gap) && !move(next, veto))
+            return false;
         pending_ = false;
         return true;
     }
 
+    bool adapt(bool veto = false) {
+        return adaptUnless([veto](bool) noexcept { return veto; });
+    }
+
     Line const& line() const { return line_; }
-    int gap() const { return gap_; }
+    int gap() const { return geometry_.gap; }
+    std::uint64_t mask() const { return geometry_.mask; }
     int cycle() const { return cycle_; }
     double time() const { return time_; }
     RemapTraffic const& traffic() const { return traffic_; }
