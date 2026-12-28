@@ -121,7 +121,7 @@ struct Totals {
 using State = PacketPatch::Result;
 
 bool sameMedium(Medium const &a, Medium const &b) {
-    return a.absorption == b.absorption && a.scattering == b.scattering &&
+    return a.density == b.density && a.absorption == b.absorption && a.scattering == b.scattering &&
         a.fleck == b.fleck && a.frame == b.frame;
 }
 
@@ -152,8 +152,6 @@ struct Serial {
             grid.gas[i].density = make<Density>(1.);
             grid.kappaAbsorption[i] = make<MassOpacity>(m.absorption.value());
             grid.kappaScattering[i] = make<MassOpacity>(m.scattering.value());
-            for (int axis = 0; axis < 3; ++axis)
-                grid.gas[i].momentum[axis] = grid.gas[i].density * m.frame[axis];
             frame[i] = m.frame;
             fleck[i] = m.fleck;
         }
@@ -168,6 +166,9 @@ struct Serial {
         state.tally.escaped += t.escaped;
         state.tally.crossings += t.crossings;
         for (std::size_t i = 0; i < grid.size(); ++i) {
+            grid.gas[i].density = medium[i].density;
+            for (int axis = 0; axis < 3; ++axis)
+                grid.gas[i].momentum[axis] = grid.gas[i].density * medium[i].frame[axis];
             state.tally.materialEnergy[i] += t.materialEnergy[i];
             for (int a = 0; a < 3; ++a)
                 state.tally.materialMomentum[i][a] += t.materialMomentum[i][a];
@@ -185,7 +186,10 @@ struct Serial {
     // Integrate on a uniform level-one overlay, independently of the
     // owner's sender-side copy, split and sibling restriction logic.
     void project(Serial const &old) {
-        for (auto &m : medium) m.fleck = 0.;
+        for (auto &m : medium) {
+            m.density = Density{};
+            m.fleck = 0.;
+        }
         for (int z = 0; z < 8; ++z)
             for (int y = 0; y < 8; ++y)
                 for (int x = 0; x < 8; ++x) {
@@ -195,18 +199,22 @@ struct Serial {
                     double const targetShare = grid.level(dst) ? 1. : .125;
                     auto const &s = old.medium[src];
                     auto &m = medium[dst];
+                    m.density += targetShare * s.density;
                     m.absorption += targetShare * s.absorption;
                     m.scattering += targetShare * s.scattering;
                     m.fleck += targetShare * s.fleck * s.absorption.value();
                     state.tally.materialEnergy[dst] +=
                         sourceShare * old.state.tally.materialEnergy[src];
                     for (int a = 0; a < 3; ++a) {
-                        m.frame[a] += targetShare * s.frame[a];
+                        m.frame[a] += (targetShare * s.density.value()) * s.frame[a];
                         state.tally.materialMomentum[dst][a] +=
                             sourceShare * old.state.tally.materialMomentum[src][a];
                     }
                 }
-        for (auto &m : medium) m.fleck /= m.absorption.value();
+        for (auto &m : medium) {
+            m.fleck /= m.absorption.value();
+            for (auto &v : m.frame) v /= m.density.value();
+        }
         state.tally.crossings = old.state.tally.crossings;
         state.tally.escaped = old.state.tally.escaped;
         for (auto ray : old.state.census) {
@@ -316,7 +324,40 @@ struct MigrationReport {
     }
 };
 
-MigrationReport adaptive(Checks &checks) {
+// Compare raw pre-balance decisions against full-grid face jumps. The
+// production candidate and owner cut must already exist before this call.
+void checkMarks(Checks &checks, Config const &c, Grid const &grid, PacketPatch const &patch,
+    PacketPatch::Adaptation const &plan, bool initial = false) {
+    double rho = 0., peak = 0.;
+    for (std::size_t i = 0; i < grid.size(); ++i) {
+        rho = std::max(rho, grid.gas[i].density.value());
+        peak = std::max(peak, grid.radiation[i].value());
+    }
+    using Mark = PacketPatch::Mark;
+    checks.require(plan.local.size() == patch.leaves().size(), "one marker per owned leaf");
+    for (std::size_t k = 0; k < patch.leaves().size(); ++k) {
+        auto const i = patch.leaves()[k];
+        double jump = 0.;
+        for (int axis = 0; axis < 3; ++axis)
+            for (int side : {-1, 1})
+                for (int j : grid.adjacent(i, axis, side)) {
+                    if (j < 0) continue;
+                    jump = std::max(jump,
+                        std::abs((grid.gas[i].density - grid.gas[j].density).value()) / rho);
+                    if (peak > 0.) jump = std::max(jump,
+                        std::abs((grid.radiation[i] - grid.radiation[j]).value()) / peak);
+                }
+        Mark const expected = jump > c.amrThreshold && grid.level(i) < c.amrLevels ?
+            Mark::refine : !initial && grid.level(i) && jump < .25 * c.amrThreshold ?
+            Mark::eligible : Mark::keep;
+        checks.require(plan.local.at(k) == expected, "serial raw marker");
+    }
+    auto const serial = adaptMesh(grid, c, initial);
+    checks.require(plan.mesh->leaves == serial->leaves &&
+        (plan.mesh == grid.mesh) == (serial == grid.mesh), "serial balanced leaf order and no-op");
+}
+
+MigrationReport adaptive(Checks &checks, bool reverse) {
     Config c;
     c.nx = c.ny = c.nz = 4;
     c.amrLevels = 1;
@@ -342,9 +383,10 @@ MigrationReport adaptive(Checks &checks) {
     };
     for (std::size_t i = 0; i < mesh->leaves.size(); ++i) {
         auto const &leaf = mesh->leaves[i];
-        owners.push_back(d::sites() > 1 && (leaf.index[0] & 1));
+        owners.push_back(d::sites() > 1 && (bool(leaf.index[0] & 1) != reverse));
         bool const pulse = leaf == Leaf{{2, 2, 2}, 0};
         auto &m = old.medium[i];
+        if (reverse) m.density = make<Density>(1. + (i % 4) / 256.);
         m.absorption = make<Extinction>((1 + i % 4) / 32.);
         m.scattering = make<Extinction>(pulse ? 0. : (1 + i % 3) / 4.);
         m.fleck = pulse ? 1. : (4 + i % 4) / 8.;
@@ -362,20 +404,30 @@ MigrationReport adaptive(Checks &checks) {
     for (auto const &r : old.state.census)
         if (owners[r.cell] == d::rank()) input.push_back(r);
     auto const first = patch.stream(material, input, dt);
+    // Decide and repartition from the live owner census before even
+    // advancing the independent serial reference.
+    auto const plan = patch.adapt(mesh, owners, material, first);
+    auto const &mesh2 = plan.mesh;
+    std::vector<unsigned> moved;
+    for (auto const &leaf : mesh2->leaves)
+        moved.push_back(d::sites() > 1 && (bool(leaf.index[0] & 1) == reverse));
+    checks.require(plan.faceSamples == patch.ghosts() &&
+        plan.faceBytes == patch.ghosts() * (reverse ? 20 : 12) &&
+        plan.faceBuffers == std::size_t(patch.ghosts() != 0) &&
+        plan.tagBytes == ((material.size() + 3) / 4) * (d::sites() - 1),
+        "deduplicated ghost samples, constant density elision and packed tags");
+    std::printf("MCFLD mark site=%zu reverse=%d owned=%zu ghosts=%zu buffers=%zu "
+        "face_bytes=%zu tag_buffers=%zu tag_bytes=%zu leaves=%zu\n",
+        d::rank(), int(reverse), material.size(), plan.faceSamples, plan.faceBuffers,
+        plan.faceBytes, plan.tagBuffers, plan.tagBytes, mesh2->leaves.size());
     old.step(c, dt);
     old.compare(checks, patch, material, first, owners);
-
-    // Native radiation jump tagging of the independent reference supplies
-    // only topology. No old or new reference fields enter the owner exchange.
-    auto const mesh2 = adaptMesh(old.grid, c, false);
+    checkMarks(checks, c, old.grid, patch, plan);
     checks.require(mesh2->leaves.size() == 113 &&
         mesh2->leaves[mesh2->locate({0, 0, 0}, 0)].level == 0 &&
         mesh2->leaves[mesh2->locate({2, 2, 2}, 0)].level == 1, "native split and collapse");
-    Serial next(c, mesh2);
+    Serial next(c, adaptMesh(old.grid, c, false));
     next.project(old);
-    std::vector<unsigned> moved;
-    for (auto const &leaf : mesh2->leaves)
-        moved.push_back(d::sites() > 1 && !(leaf.index[0] & 1));
     auto const original = first;
     auto const savedMaterial = material;
     auto const transfer = patch.regrid(*mesh2, moved, material, first);
@@ -439,8 +491,12 @@ MigrationReport adaptive(Checks &checks) {
     auto repeat = patch.stream(material, input, dt);
     checks.require(sameState(first, repeat), "reversed first interval");
     std::reverse(repeat.census.begin(), repeat.census.end());
-    auto const retry = patch.regrid(*mesh2, moved, material, repeat);
-    checks.require(sameState(transfer.state, retry.state) &&
+    auto const retryPlan = patch.adapt(mesh, owners, material, repeat);
+    checks.require(retryPlan.mesh->leaves == mesh2->leaves && retryPlan.local == plan.local,
+        "reversed census reproduces owner marks and layout");
+    auto const retry = patch.regrid(*retryPlan.mesh, moved, material, repeat);
+    checks.require(transfer.bytes == transfer.fieldsSent * 96 + transfer.raysSent * 84 &&
+        transfer.bytes == retry.bytes && sameState(transfer.state, retry.state) &&
         std::ranges::equal(transfer.material, retry.material, sameMedium) &&
         transfer.fieldsSent == retry.fieldsSent && transfer.raysSent == retry.raysSent &&
         transfer.batches == retry.batches, "regrid after veto and reversed census");
@@ -463,12 +519,187 @@ MigrationReport adaptive(Checks &checks) {
     return report;
 }
 
+void markerControls(Checks &checks) {
+    Config c;
+    c.nx = c.ny = c.nz = 13;
+    c.length = make<Length>(13.);
+    c.lightSpeed = make<Velocity>(1.);
+    c.amrLevels = 1;
+    c.mode = RadiationMode::imc;
+    c.amrThreshold = .5;
+    auto const mesh = LeafMesh::build(13, false, uniformlyRooted(13), c.maxCells);
+    std::vector<unsigned> owners;
+    for (std::size_t i = 0; i < mesh->leaves.size(); ++i)
+        owners.push_back(d::sites() > 1 && (i & 1));
+    PacketPatch patch(c, *mesh, owners);
+    State empty(patch.leaves().size());
+    std::vector<Medium> medium(patch.leaves().size());
+    auto const uniform = patch.adapt(mesh, owners, medium, empty);
+    checks.require(uniform.mesh == mesh && !uniform.faceBytes && !uniform.faceBuffers &&
+        !uniform.tagBytes && !uniform.tagBuffers,
+        "uniform dark grid needs no remote fields");
+
+    if (d::sites() > 1) {
+        // Each individual patch is valid and the leaf keys are identical.
+        // Only the agreement check can detect the different physical boxes.
+        for (int mismatch = 0; mismatch < 3; ++mismatch) {
+            auto other = c;
+            if (d::rank() == 1) {
+                if (mismatch == 0) other.boundary = Boundary::periodic;
+                if (mismatch == 1) other.boundary = Boundary::outflow;
+                if (mismatch == 2) {
+                    other.problem = "sphere";
+                    other.materialOpacity.model = OpacityModel::prescribed;
+                }
+            }
+            auto const topology = other.boundary == Boundary::periodic ?
+                LeafMesh::build(13, true, mesh->leaves, other.maxCells) : mesh;
+            PacketPatch inconsistent(other, *topology, owners);
+            checks.rejects([&] { inconsistent.adapt(topology, owners, medium, empty); },
+                "collective seam, wall or origin mismatch");
+            checks.rejects([&] { inconsistent.regrid(*topology, owners, medium, empty); },
+                "regrid with inconsistent box");
+            auto const consistent = patch.adapt(mesh, owners, medium, empty);
+            checks.require(consistent.mesh == mesh && consistent.local == uniform.local,
+                "successful marker retry after geometry mismatch");
+        }
+    }
+
+    auto const center = mesh->locate({6, 6, 6}, 0);
+    auto setPeak = [&](double rho) {
+        for (std::size_t i = 0; i < medium.size(); ++i)
+            if (patch.leaves()[i] == center) medium[i].density = make<Density>(rho);
+    };
+    setPeak(2.);
+    auto const tie = patch.adapt(mesh, owners, medium, empty);
+    checks.require(tie.mesh == mesh, "strict refinement threshold");
+    setPeak(std::nextafter(2., 3.));
+    auto const sharp = patch.adapt(mesh, owners, medium, empty);
+    Grid serial(c, mesh);
+    for (auto &gas : serial.gas) gas.density = make<Density>(1.);
+    serial.gas[center].density = make<Density>(std::nextafter(2., 3.));
+    checkMarks(checks, c, serial, patch, sharp);
+    checks.require(sharp.mesh->leaves.size() == 2197 + 7 * 7 &&
+        sharp.faceSamples == patch.ghosts() && sharp.faceBytes == 12 * patch.ghosts() &&
+        sharp.faceBuffers == (patch.ghosts() + 1023) / 1024, "bounded density-only replies");
+    if (d::sites() == 2) checks.require(sharp.faceBuffers == 2, "split large request");
+    std::printf("MCFLD mark density site=%zu ghosts=%zu buffers=%zu face_bytes=%zu "
+        "tag_buffers=%zu tag_bytes=%zu leaves=%zu\n", d::rank(), sharp.faceSamples,
+        sharp.faceBuffers, sharp.faceBytes, sharp.tagBuffers, sharp.tagBytes,
+        sharp.mesh->leaves.size());
+
+    // Only the last owner runs out of leaf storage, after remote reads and
+    // tag sharing. The same instance can accept a later no-op and reject
+    // bad local material without stranding a peer in a face request.
+    auto limited = c;
+    if (d::rank() + 1 == d::sites()) limited.maxCells = owners.size();
+    PacketPatch constrained(limited, *mesh, owners);
+    bool failed = false;
+    try {
+        constrained.adapt(mesh, owners, medium, empty);
+    } catch (std::exception const &e) {
+        failed = std::string_view(e.what()) == (d::rank() + 1 == d::sites() ?
+            "MCFLD adaptation exceeds leaf limit" : "MCFLD peer rejected adapted mesh");
+    }
+    checks.require(failed, "collective veto after tag exchange");
+    setPeak(std::numeric_limits<double>::quiet_NaN());
+    checks.rejects([&] { constrained.adapt(mesh, owners, medium, empty); }, "one invalid density");
+    setPeak(2.);
+    auto const retry = constrained.adapt(mesh, owners, medium, empty);
+    checks.require(retry.mesh == mesh && retry.local == tie.local && retry.faceBytes == tie.faceBytes,
+        "same marker retry after cap and invalid material");
+
+    // Lab radiation is constant. The comoving dip is solely due to both
+    // Doppler factors in the census. A single factor would miss this jump.
+    setPeak(1.);
+    State light(medium.size());
+    for (std::size_t i = 0; i < medium.size(); ++i) {
+        auto const id = patch.leaves()[i];
+        auto const p = serial.center(id);
+        if (id == center) medium[i].frame[0] = make<Velocity>(.5);
+        light.census.push_back({{p[0].value(), p[1].value(), p[2].value()},
+            {1., 0., 0.}, 1., 0., 17 + id, id, id, 0});
+    }
+    auto const moving = patch.adapt(mesh, owners, medium, light);
+    serial.gas[center].density = make<Density>(1.);
+    std::ranges::fill(serial.radiation, make<EnergyDensity>(1.));
+    serial.radiation[center] = make<EnergyDensity>(1. / 3.);
+    checkMarks(checks, c, serial, patch, moving);
+    checks.require(moving.mesh->leaves == sharp.mesh->leaves, "two-factor Doppler mark");
+
+    // Reverse all parent owners. Each source sends one record per leaf,
+    // even when that record supplies eight children on the destination.
+    std::vector<unsigned> moved;
+    for (auto const &leaf : moving.mesh->leaves)
+        moved.push_back(d::sites() > 1 && !owners[mesh->locate(leaf.index, leaf.level)]);
+    auto bad = light;
+    if (d::rank() == 0) bad.census.back().remaining = .25;
+    checks.rejects([&] { patch.regrid(*moving.mesh, moved, medium, bad); },
+        "late source rejection after full buffers");
+    auto const migrated = patch.regrid(*moving.mesh, moved, medium, light);
+    std::size_t const sent = d::sites() == 2 ? medium.size() : 0;
+    if (d::sites() <= 2) {
+        checks.require(migrated.fieldsSent == sent && migrated.raysSent == sent &&
+            migrated.bytes == sent * (96 + 84) && migrated.batches == (2 * sent + 1023) / 1024 &&
+            migrated.largestBatch == std::min<std::size_t>(1024, 2 * sent),
+            "bounded field and live packet traffic");
+        std::size_t const expected = d::sites() == 1 ? owners.size() : owners.size() - sent;
+        checks.require(migrated.state.census.size() == expected, "all bounded histories received");
+        for (auto const &ray : migrated.state.census) {
+            auto const &leaf = moving.mesh->leaves.at(ray.cell);
+            auto const old = mesh->locate(leaf.index, leaf.level);
+            checks.require(ray.index == old && ray.random == old + 17 && ray.energy == 1. &&
+                moved[ray.cell] == d::rank(), "bounded remap ID and owner");
+        }
+    }
+    std::printf("MCFLD remap site=%zu fields=%zu rays=%zu bytes=%zu batches=%zu max=%zu\n",
+        d::rank(), migrated.fieldsSent, migrated.raysSent, migrated.bytes, migrated.batches,
+        migrated.largestBatch);
+}
+
+void balancedMarker(Checks &checks) {
+    Config c;
+    c.nx = c.ny = c.nz = 4;
+    c.amrLevels = 2;
+    c.mode = RadiationMode::imc;
+    c.boundary = Boundary::periodic;
+    auto cells = uniformlyRooted(4);
+    cells.erase(cells.begin());
+    for (int i = 7; i >= 0; --i)
+        cells.push_back({{i & 1, (i >> 1) & 1, i >> 2}, 1});
+    auto const mesh = LeafMesh::build(4, true, std::move(cells), c.maxCells);
+    std::vector<unsigned> owners;
+    for (auto const &leaf : mesh->leaves)
+        owners.push_back(d::sites() > 1 && (leaf.index[1] >> leaf.level) >= 2);
+    PacketPatch patch(c, *mesh, owners);
+    std::vector<Medium> material(patch.leaves().size());
+    State dark(material.size());
+    Grid serial(c, mesh);
+    for (auto &gas : serial.gas) gas.density = make<Density>(1.);
+    auto const initial = patch.adapt(mesh, owners, material, dark, true);
+    checkMarks(checks, c, serial, patch, initial, true);
+    auto const flat = patch.adapt(mesh, owners, material, dark);
+    checkMarks(checks, c, serial, patch, flat);
+    checks.require(initial.mesh == mesh && flat.mesh->leaves.size() == 64,
+        "initial mode suppresses sibling collapse");
+    auto const peak = mesh->locate({0, 0, 0}, 1);
+    for (std::size_t i = 0; i < material.size(); ++i)
+        if (patch.leaves()[i] == peak) material[i].density = make<Density>(3.);
+    auto const balanced = patch.adapt(mesh, owners, material, dark);
+    serial.gas[peak].density = make<Density>(3.);
+    checkMarks(checks, c, serial, patch, balanced);
+    checks.require(balanced.mesh->deepestLevel() == 2 && balanced.mesh->leaves.size() > 71 + 7 * 7,
+        "periodic face balancing adds untagged splits");
+    if (d::sites() == 2) checks.require(balanced.faceSamples && balanced.faceSamples < 71,
+        "partial remote face stencil");
+}
+
 struct Report {
     int errors = 0;
     std::array<Totals, 3> cases;
-    MigrationReport migration;
+    MigrationReport migration, reversed;
 
-    void serialize(auto &ar, unsigned) { ar & errors & cases & migration; }
+    void serialize(auto &ar, unsigned) { ar & errors & cases & migration & reversed; }
 };
 
 Totals exercise(Checks &checks, bool collisions, bool emptyPeer) {
@@ -627,7 +858,10 @@ Report checkPacketOwners() {
     report.cases[0] = exercise(checks, false, false);
     report.cases[1] = exercise(checks, true, false);
     report.cases[2] = exercise(checks, false, true);
-    report.migration = adaptive(checks);
+    report.migration = adaptive(checks, false);
+    report.reversed = adaptive(checks, true);
+    markerControls(checks);
+    balancedMarker(checks);
     report.errors = checks.errors;
     return report;
 }
@@ -646,11 +880,13 @@ int main(int argc, char **argv) {
             auto const peer = worker.get();
             report.errors += peer.errors;
             report.migration.add(peer.migration);
+            report.reversed.add(peer.reversed);
             for (std::size_t i = 0; i < report.cases.size(); ++i)
                 report.cases[i].add(peer.cases[i]);
         }
         Checks checks{report.errors};
         report.migration.verify(checks);
+        report.reversed.verify(checks);
         for (auto const &t : report.cases) {
             checks.require(t.start == 9 && t.end == t.start && t.sent == t.received &&
                 t.terminal + t.resumed == t.received, "every history accounted for");

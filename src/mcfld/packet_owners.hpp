@@ -23,6 +23,7 @@ namespace flight {
 
 struct PacketPatch {
     struct Medium {
+        Density density = make<Density>(1.);
         Extinction absorption{}, scattering{};
         double fleck = 1.;
         VelocityVector frame{};
@@ -35,12 +36,24 @@ struct PacketPatch {
         explicit Result(std::size_t n) : tally(n) {}
     };
 
+    enum class Mark : unsigned char { keep, refine, eligible };
+
+    // One face buffer is one request/reply pair. Byte totals count
+    // requested indices, returned values and delivered tag payloads.
+    struct Adaptation {
+        std::shared_ptr<LeafMesh const> mesh;
+        std::vector<Mark> local; // Raw decisions before sibling closure and balancing.
+        std::size_t faceSamples = 0, faceBuffers = 0, faceBytes = 0;
+        std::size_t tagBuffers = 0, tagBytes = 0;
+    };
+
     struct Transfer {
         std::unique_ptr<PacketPatch> patch;
         std::vector<Medium> material;
         Result state;
         std::size_t fieldsSent = 0, raysSent = 0, batches = 0;
         std::size_t fieldsReceived = 0, raysReceived = 0;
+        std::size_t bytes = 0, largestBatch = 0; // Logical payload, excluding HPX framing.
         explicit Transfer(std::unique_ptr<PacketPatch> next)
           : patch(std::move(next)), material(patch->leaves().size()), state(material.size()) {}
     };
@@ -54,6 +67,12 @@ struct PacketPatch {
     // the input census. Cell indices on input and output are global. The
     // caller retains its starting census for retries and coupling replays.
     Result stream(std::span<Medium const> material, std::span<flight::Ray const> input, Time dt);
+
+    // Only geometry and the directory are replicated. Rebuild the radiation
+    // field from this owner's completed census, then apply native jump tags.
+    Adaptation adapt(std::shared_ptr<LeafMesh const> const &mesh,
+        std::span<unsigned const> owners, std::span<Medium const> material,
+        Result const &current, bool initial = false) const;
 
     // At a completed census, all sites supply the same next topology and
     // directory (one native adaptation pass). No input is consumed on veto.
@@ -80,6 +99,7 @@ private:
     std::vector<std::uint32_t> global_;
     std::unordered_map<std::uint32_t, std::uint32_t> local_;
     std::vector<Route> remote_;
+    std::size_t signature_ = 0;
     Grid grid_;
 };
 

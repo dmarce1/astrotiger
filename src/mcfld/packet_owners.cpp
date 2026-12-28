@@ -1,17 +1,22 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include <boost/functional/hash.hpp>
+#include <hpx/collectives/all_gather.hpp>
+#include <hpx/collectives/create_communicator.hpp>
 #include <hpx/hpx.hpp>
 #include <hpx/serialization/array.hpp>
 #include <hpx/serialization/vector.hpp>
@@ -54,20 +59,28 @@ void deliver(bool parity, Rays rays) {
 // deposited energy and momentum use the same CGS convention as flight::Ray.
 struct Field {
     std::array<std::uint16_t, 4> key; // x, y, z, level (at most 128 << 6)
-    double absorption, scattering, fleck, energy;
+    double density, absorption, scattering, fleck, energy;
     Vec3 frame, momentum;
 
     void serialize(auto &ar, unsigned) {
-        ar & key & absorption & scattering & fleck & energy & frame & momentum;
+        ar & key & density & absorption & scattering & fleck & energy & frame & momentum;
     }
 
     Leaf source() const { return {{key[0], key[1], key[2]}, key[3]}; }
 };
 
+constexpr std::size_t migrationLimit = 1024;
+
 struct Migration {
     std::vector<Field> fields;
     Rays rays;
 
+    std::size_t size() const { return fields.size() + rays.size(); }
+    std::size_t bytes() const {
+        constexpr auto field = 4 * sizeof(std::uint16_t) + 11 * sizeof(double);
+        constexpr auto ray = 8 * sizeof(double) + sizeof(std::uint64_t) + 3 * sizeof(std::uint32_t);
+        return fields.size() * field + rays.size() * ray;
+    }
     void serialize(auto &ar, unsigned) { ar & fields & rays; }
 };
 
@@ -77,6 +90,8 @@ static std::mutex migrationLock;
 static std::vector<Migration> pending;
 
 void receive(Migration batch) {
+    if (!batch.size() || batch.size() > migrationLimit)
+        throw std::logic_error("Invalid MCFLD migration batch");
     std::lock_guard guard(migrationLock);
     pending.push_back(std::move(batch));
 }
@@ -86,13 +101,76 @@ static std::vector<Migration> take() {
     return std::exchange(pending, {});
 }
 
+// Read-only between the peak and completion votes. Each requester has a
+// deduplicated face stencil, including all four members of a split face.
+constexpr std::size_t faceLimit = 1024;
+struct Sample {
+    double density = 0., radiation = 0.;
+};
+
+struct Source {
+    std::unordered_map<std::uint32_t, std::uint32_t> const &local;
+    std::vector<Sample> const &samples;
+};
+
+static std::atomic<Source const *> active{nullptr};
+
+std::vector<double> faceValues(std::vector<std::uint32_t> const &ids, bool density, bool radiation) {
+    auto const *source = active.load(std::memory_order_acquire);
+    if (!source || ids.empty() || ids.size() > faceLimit || !(density || radiation))
+        throw std::invalid_argument("Invalid MCFLD face request");
+    std::vector<double> result;
+    result.reserve(ids.size() * (density + radiation));
+    for (auto id : ids) {
+        auto const &v = source->samples[source->local.at(id)];
+        if (density) result.push_back(v.density);
+        if (radiation) result.push_back(v.radiation);
+    }
+    return result;
+}
+
 } // namespace mcfld::mail
 
+HPX_PLAIN_ACTION(mcfld::mail::faceValues, mcfldMarkerFaceAction);
 HPX_PLAIN_ACTION(mcfld::mail::deliver, mcfldDeliverPacketsAction);
 HPX_PLAIN_ACTION(mcfld::mail::receive, mcfldMigrateCensusAction);
 
 namespace mcfld {
 namespace d = amr::distributed;
+
+namespace {
+
+void addLeaf(std::size_t &signature, Leaf const &leaf, unsigned owner) {
+    for (int j : leaf.index) boost::hash_combine(signature, j);
+    boost::hash_combine(signature, leaf.level);
+    boost::hash_combine(signature, owner);
+}
+
+void addGeometry(std::size_t &signature, Config const &config, Grid const &grid) {
+    // A face across a periodic seam and a physical wall can have identical
+    // leaf keys. The sphere also shifts the physical box at fixed length.
+    boost::hash_combine(signature, static_cast<unsigned>(grid.boundary));
+    for (auto const &x : grid.lower) boost::hash_combine(signature, x.value());
+    boost::hash_combine(signature, config.nx);
+    boost::hash_combine(signature, config.length.value());
+    boost::hash_combine(signature, config.lightSpeed.value());
+    boost::hash_combine(signature, config.amrLevels);
+    // maxCells is an owner-local storage budget, checked on the candidate.
+}
+
+void agree(std::size_t signature, std::exception_ptr failure) {
+    // All ranks must make the same decision. Reduce both extrema of
+    // each half of the signature without rounding through a double.
+    double const lo = failure ? -1. : double(std::uint32_t(signature));
+    double const hi = double(std::uint64_t(signature) >> 32);
+    auto const setup = d::maximum({lo, -lo, hi, -hi});
+    if (setup[1] > 0 || setup[0] != -setup[1] || setup[2] != -setup[3]) {
+        if (failure) std::rethrow_exception(failure);
+        throw std::runtime_error("Invalid or inconsistent MCFLD regrid");
+    }
+}
+
+} // namespace
 
 std::shared_ptr<LeafMesh const> PacketPatch::topology(
     LeafMesh const &mesh, std::span<unsigned const> owners) {
@@ -114,6 +192,7 @@ std::shared_ptr<LeafMesh const> PacketPatch::topology(
         patch->leaves.push_back(leaf);
     };
     for (std::uint32_t i = 0; i < owners.size(); ++i) {
+        addLeaf(signature_, mesh.leaves[i], owners[i]);
         if (owners[i] >= sites)
             throw std::invalid_argument("Unknown MCFLD leaf owner");
         if (owners[i] == rank) {
@@ -186,7 +265,8 @@ void validate(flight::Ray const &ray, Grid const &grid, std::size_t cell, Time d
 }
 
 void checkMedium(PacketPatch::Medium const &m, Velocity speed) {
-    if (!(m.absorption >= Extinction{} && isfinite(m.absorption) &&
+    if (!(m.density > Density{} && isfinite(m.density) &&
+            m.absorption >= Extinction{} && isfinite(m.absorption) &&
             m.scattering >= Extinction{} && isfinite(m.scattering) &&
             m.fleck >= 0. && m.fleck <= 1.))
         throw std::invalid_argument("Invalid MCFLD frozen opacity");
@@ -393,6 +473,7 @@ mail::Field field(Leaf const &leaf, PacketPatch::Medium const &m,
     PacketTally const &tally, std::size_t i) {
     mail::Field f{};
     f.key[3] = std::uint16_t(leaf.level);
+    f.density = m.density.value();
     f.absorption = m.absorption.value();
     f.scattering = m.scattering.value();
     f.fleck = m.fleck;
@@ -429,6 +510,7 @@ struct Assembly {
         mask = 255;
         auto &m = next.material[i];
         auto &t = next.state.tally;
+        m.density = make<Density>(f.density);
         m.absorption = make<Extinction>(f.absorption);
         m.scattering = make<Extinction>(f.scattering);
         m.fleck = f.fleck;
@@ -446,10 +528,13 @@ struct Assembly {
         auto &t = next.state.tally;
         for (auto const &[i, family] : families) {
             auto &m = next.material[i];
-            // Equal volumes and unit density. Restrict the two IMC rates
+            // Equal volumes. Restrict density and momentum, the two IMC rates
             // (sigma_a and f sigma_a), and sum extensive deposits intact.
             double effective = 0., meanFleck = 0.;
+            m.density = Density{};
+            MomentumDensityVector momentum{};
             for (auto const &f : family) {
+                m.density += make<Density>(.125 * f.density);
                 double const weight = .125 * f.absorption;
                 m.absorption += make<Extinction>(weight);
                 m.scattering += make<Extinction>(.125 * f.scattering);
@@ -457,10 +542,11 @@ struct Assembly {
                 meanFleck += .125 * f.fleck;
                 t.materialEnergy[i] += make<Energy>(f.energy);
                 for (int d = 0; d < 3; ++d) {
-                    m.frame[d] += make<Velocity>(.125 * f.frame[d]);
+                    momentum[d] += make<MomentumDensity>((.125 * f.density) * f.frame[d]);
                     t.materialMomentum[i][d] += make<Momentum>(f.momentum[d]);
                 }
             }
+            for (int d = 0; d < 3; ++d) m.frame[d] = momentum[d] / m.density;
             m.fleck = m.absorption > Extinction{} ? effective / m.absorption.value() : meanFleck;
             checkMedium(m, speed);
         }
@@ -486,30 +572,32 @@ PacketPatch::Transfer PacketPatch::regrid(LeafMesh const &mesh, std::span<unsign
         assembly.emplace(*next);
         next->state.tally.escaped = current.tally.escaped;
         next->state.tally.crossings = current.tally.crossings;
-        // Check for stale replicated directories before accepting any mail.
-        for (std::size_t i = 0; i < owners.size(); ++i) {
-            auto const &leaf = mesh.leaves[i];
-            for (int j : leaf.index) boost::hash_combine(signature, j);
-            boost::hash_combine(signature, leaf.level);
-            boost::hash_combine(signature, owners[i]);
-        }
+        signature = next->patch->signature_;
+        boost::hash_combine(signature, signature_);
+        addGeometry(signature, config_, grid_);
     } catch (...) {
         failure = std::current_exception();
     }
-    // All ranks must make the same decision. Reduce both extrema of
-    // each half of the signature without rounding through a double.
-    double const lo = failure ? -1. : double(std::uint32_t(signature));
-    double const hi = double(std::uint64_t(signature) >> 32);
-    auto const setup = d::maximum({lo, -lo, hi, -hi});
-    if (setup[1] > 0 || setup[0] != -setup[1] || setup[2] != -setup[3]) {
-        if (failure) std::rethrow_exception(failure);
-        throw std::runtime_error("Invalid or inconsistent MCFLD regrid");
-    }
+    agree(signature, failure);
 
     auto const &local = next->patch->local_;
     std::vector<hpx::future<void>> sends;
     try {
         std::map<unsigned, mail::Migration> outgoing;
+        std::vector<hpx::id_type> nodes;
+        auto send = [&](unsigned peer, mail::Migration &batch, bool full) {
+            if (!batch.size()) return;
+            if (nodes.empty()) nodes = hpx::find_all_localities();
+            next->largestBatch = std::max(next->largestBatch, batch.size());
+            next->bytes += batch.bytes();
+            auto sent = hpx::async<mcfldMigrateCensusAction>(
+                nodes.at(peer), std::exchange(batch, {}));
+            ++next->batches;
+            // Back-pressure on full buffers. Only the last partial parcel
+            // to each peer may still be in flight during the final drain.
+            if (full) sent.get();
+            else sends.push_back(std::move(sent));
+        };
         for (std::size_t i = 0; i < global_.size(); ++i) {
             auto const &old = grid_.mesh->leaves[i];
             checkMedium(material[i], config_.lightSpeed);
@@ -522,7 +610,9 @@ PacketPatch::Transfer PacketPatch::regrid(LeafMesh const &mesh, std::span<unsign
                     assembly->accept(local.at(target), change, f);
                 } else if (std::find(peers.begin(), end, peer) == end) {
                     *end++ = peer;
-                    outgoing[peer].fields.push_back(f);
+                    auto &batch = outgoing[peer];
+                    batch.fields.push_back(f);
+                    if (batch.size() == mail::migrationLimit) send(peer, batch, true);
                     ++next->fieldsSent;
                 }
             });
@@ -544,18 +634,14 @@ PacketPatch::Transfer PacketPatch::regrid(LeafMesh const &mesh, std::span<unsign
             if (peer == rank) {
                 next->state.census.push_back(ray);
             } else {
-                outgoing[peer].rays.push_back(ray);
+                auto &batch = outgoing[peer];
+                batch.rays.push_back(ray);
+                if (batch.size() == mail::migrationLimit) send(peer, batch, true);
                 ++next->raysSent;
             }
         }
-        if (!outgoing.empty()) {
-            auto const nodes = hpx::find_all_localities();
-            sends.reserve(outgoing.size());
-            for (auto &[peer, batch] : outgoing) {
-                sends.push_back(hpx::async<mcfldMigrateCensusAction>(nodes.at(peer), std::move(batch)));
-                ++next->batches;
-            }
-        }
+        sends.reserve(outgoing.size());
+        for (auto &[peer, batch] : outgoing) send(peer, batch, false);
     } catch (...) {
         failure = std::current_exception();
     }
@@ -601,6 +687,246 @@ PacketPatch::Transfer PacketPatch::regrid(LeafMesh const &mesh, std::span<unsign
         throw std::runtime_error("MCFLD peer rejected remap destination");
     }
     return std::move(*next);
+}
+
+namespace {
+
+using Mark = PacketPatch::Mark;
+using Tags = std::vector<unsigned char>;
+
+void vote(std::exception_ptr failure, char const *message) {
+    if (d::maximum({double(bool(failure)), 0, 0, 0})[0]) {
+        if (failure) std::rethrow_exception(failure);
+        throw std::runtime_error(message);
+    }
+}
+
+// Owner indices are ordered by global cell. No geometry, indices, or
+// physical fields are needed in this collective, just two bits per leaf.
+std::vector<Tags> share(Tags tags) {
+    std::vector<Tags> result;
+    if (d::sites() == 1) {
+        result.push_back(std::move(tags));
+        return result;
+    }
+    namespace c = hpx::collectives;
+    static std::size_t epoch = 0; // One ordered AMR driver per locality.
+    auto const name = "/octoII/mcfld/marks/" + std::to_string(++epoch) + "/";
+    auto const comm = c::create_communicator(name.c_str(),
+        c::num_sites_arg{d::sites()}, c::this_site_arg{d::rank()});
+    return c::all_gather(comm, std::move(tags),
+        c::this_site_arg{d::rank()}, c::generation_arg{1}).get();
+}
+
+// Same complete-family test, leaf ordering, balancing and no-op rule as
+// adaptMesh. The prescribed IMC pilot has no diffusion leaves to mix.
+std::shared_ptr<LeafMesh const> rebuild(std::shared_ptr<LeafMesh const> const &mesh,
+    std::span<unsigned const> owners, Config const &config, std::vector<Tags> const &all) {
+    auto const &leaves = mesh->leaves;
+    enum Decision : unsigned char { keep, refine, eligible, collapse, remove };
+    std::vector<Decision> tag(owners.size());
+    std::vector<std::size_t> offset(all.size());
+    std::size_t count = owners.size();
+    for (std::size_t i = 0; i < tag.size(); ++i) {
+        auto const peer = owners[i];
+        auto const n = offset.at(peer)++;
+        auto const code = (all[peer].at(n / 4) >> (2 * (n % 4))) & 3;
+        if (code > eligible) throw std::logic_error("Invalid MCFLD mark");
+        tag[i] = Decision(code);
+        if (tag[i] == refine) count += 7;
+    }
+    for (std::size_t i = 0; i < tag.size(); ++i) {
+        if (tag[i] != eligible) continue;
+        auto parent = leaves[i];
+        auto &x = parent.index;
+        if ((x[0] | x[1] | x[2]) & 1) continue;
+        for (int &j : x) j /= 2;
+        --parent.level;
+        std::array<std::size_t, 8> family;
+        bool complete = true;
+        for (int n = 0; n < 8; ++n) {
+            auto const key = child(parent, n);
+            auto const id = mesh->locate(key.index, key.level);
+            if (leaves[id] != key || tag[id] != eligible) {
+                complete = false;
+                break;
+            }
+            family[n] = id;
+        }
+        if (!complete) continue;
+        for (auto id : family) tag[id] = remove;
+        tag[i] = collapse;
+        count -= 7;
+    }
+    if (count > config.maxCells) throw std::length_error("MCFLD adaptation exceeds leaf limit");
+    if (std::none_of(tag.begin(), tag.end(), [](auto t) { return t == refine || t == collapse; }))
+        return mesh;
+    std::vector<Leaf> target;
+    target.reserve(count);
+    for (std::size_t i = 0; i < tag.size(); ++i) {
+        auto leaf = leaves[i];
+        if (tag[i] == refine) {
+            for (int n = 0; n < 8; ++n) target.push_back(child(leaf, n));
+        } else if (tag[i] != remove) {
+            if (tag[i] == collapse) {
+                for (int &j : leaf.index) j /= 2;
+                --leaf.level;
+            }
+            target.push_back(leaf);
+        }
+    }
+    auto candidate = LeafMesh::build(config.nx, config.boundary == Boundary::periodic,
+        std::move(target), config.maxCells);
+    if (candidate->leaves.size() == leaves.size() &&
+        std::all_of(leaves.begin(), leaves.end(), [&](Leaf const &leaf) {
+            return candidate->leaves[candidate->locate(leaf.index, leaf.level)] == leaf;
+        }))
+        return mesh;
+    return candidate;
+}
+
+} // namespace
+
+PacketPatch::Adaptation PacketPatch::adapt(std::shared_ptr<LeafMesh const> const &mesh,
+    std::span<unsigned const> owners, std::span<Medium const> material,
+    Result const &current, bool initial) const {
+    Adaptation result;
+    std::vector<mail::Sample> samples;
+    std::exception_ptr failure;
+    std::size_t signature = 0;
+    double rho = 0., energy = 0., minimum = std::numeric_limits<double>::max();
+    try {
+        if (!mesh || owners.size() != mesh->leaves.size() || material.size() != global_.size() ||
+            !mesh->compatible(config_.nx, config_.boundary == Boundary::periodic, config_.amrLevels))
+            throw std::invalid_argument("Invalid MCFLD marker input");
+        for (std::size_t i = 0; i < owners.size(); ++i)
+            addLeaf(signature, mesh->leaves[i], owners[i]);
+        if (signature != signature_) throw std::invalid_argument("Stale MCFLD marker directory");
+        boost::hash_combine(signature, config_.amrThreshold);
+        addGeometry(signature, config_, grid_);
+        boost::hash_combine(signature, initial);
+        checkTally(current.tally, global_.size());
+        samples.resize(grid_.size());
+        for (std::size_t i = 0; i < material.size(); ++i) {
+            checkMedium(material[i], config_.lightSpeed);
+            double const value = material[i].density.value();
+            samples[i].density = value;
+            rho = std::max(rho, value);
+            minimum = std::min(minimum, value);
+        }
+        // Match updateCensus: divide by volume before applying both
+        // Doppler factors. Accepted results are already in packet ID order.
+        std::optional<std::uint32_t> last;
+        auto deposit = [&](flight::Ray const &ray) {
+            if (last == ray.index) throw std::invalid_argument("Duplicate MCFLD census ID");
+            last = ray.index;
+            auto const i = local_.at(ray.cell);
+            validate(ray, grid_, i, Time{});
+            double const factor = radiation_frame::doppler(
+                ray.direction, material[i].frame, config_.lightSpeed);
+            double const density = ray.energy / grid_.cellVolume(i).value();
+            auto &value = samples[i].radiation;
+            value += (factor * factor) * density;
+            if (!std::isfinite(value)) throw std::overflow_error("MCFLD marker census overflow");
+            energy = std::max(energy, value);
+        };
+        if (std::ranges::is_sorted(current.census, {}, &flight::Ray::index)) {
+            for (auto const &ray : current.census) deposit(ray);
+        } else {
+            std::vector<flight::Ray const *> sorted;
+            sorted.reserve(current.census.size());
+            for (auto const &ray : current.census) sorted.push_back(&ray);
+            std::ranges::sort(sorted, {}, &flight::Ray::index);
+            for (auto const *ray : sorted) deposit(*ray);
+        }
+    } catch (...) {
+        failure = std::current_exception();
+    }
+    agree(signature, failure);
+
+    mail::Source const source{local_, samples};
+    mail::active.store(&source, std::memory_order_release);
+    auto const peaks = d::maximum({rho, energy, -minimum, 0});
+    bool const varying = peaks[0] != -peaks[2], lit = peaks[1] > 0.;
+    Tags tags;
+    bool changed = false;
+    try {
+        if ((varying || lit) && !remote_.empty()) {
+            auto const nodes = hpx::find_all_localities();
+            std::map<unsigned, std::vector<std::uint32_t>> ghosts;
+            for (std::uint32_t g = 0; g < remote_.size(); ++g)
+                ghosts[remote_[g].owner].push_back(g);
+            for (auto const &[peer, indices] : ghosts) {
+                for (std::size_t start = 0; start < indices.size(); start += mail::faceLimit) {
+                    auto const n = std::min(mail::faceLimit, indices.size() - start);
+                    std::vector<std::uint32_t> ids;
+                    ids.reserve(n);
+                    for (std::size_t j = start; j < start + n; ++j)
+                        ids.push_back(remote_[indices[j]].cell);
+                    auto values = hpx::async<mcfldMarkerFaceAction>(
+                        nodes.at(peer), std::move(ids), varying, lit).get();
+                    if (values.size() != n * (varying + lit))
+                        throw std::logic_error("Truncated MCFLD marker reply");
+                    ++result.faceBuffers;
+                    result.faceSamples += n;
+                    result.faceBytes += n * sizeof(std::uint32_t) + values.size() * sizeof(double);
+                    auto cursor = values.begin();
+                    for (std::size_t j = start; j < start + n; ++j) {
+                        auto &s = samples[global_.size() + indices[j]];
+                        if (varying) s.density = *cursor++;
+                        if (lit) s.radiation = *cursor++;
+                    }
+                }
+            }
+        }
+        result.local.resize(global_.size());
+        tags.resize((global_.size() + 3) / 4);
+        for (std::size_t i = 0; i < global_.size(); ++i) {
+            double jump = 0.;
+            for (int a = 0; a < 3; ++a) {
+                for (int side : {-1, 1}) {
+                    for (auto j : grid_.adjacent(i, a, side)) {
+                        if (j < 0) continue;
+                        if (varying) jump = std::max(jump,
+                            std::abs(samples[i].density - samples[j].density) / peaks[0]);
+                        if (lit) jump = std::max(jump,
+                            std::abs(samples[i].radiation - samples[j].radiation) / peaks[1]);
+                    }
+                }
+            }
+            auto &mark = result.local[i];
+            if (jump > config_.amrThreshold && grid_.level(i) < config_.amrLevels)
+                mark = Mark::refine;
+            else if (!initial && grid_.level(i) && jump < .25 * config_.amrThreshold)
+                mark = Mark::eligible;
+            changed |= mark != Mark::keep;
+            tags[i / 4] |= static_cast<unsigned char>(mark) << (2 * (i % 4));
+        }
+    } catch (...) {
+        failure = std::current_exception();
+    }
+    // No sender drops its source until every peer has drained its last
+    // request, including when another peer failed validation.
+    auto const marking = d::maximum({double(bool(failure)), double(changed), 0, 0});
+    mail::active.store(nullptr, std::memory_order_release);
+    if (marking[0]) {
+        if (failure) std::rethrow_exception(failure);
+        throw std::runtime_error("MCFLD peer rejected marker data");
+    }
+    if (!marking[1]) {
+        result.mesh = mesh;
+        return result;
+    }
+    std::vector<mail::Sample>().swap(samples);
+    try {
+        result.tagBuffers = tags.empty() ? 0 : d::sites() - 1;
+        result.tagBytes = tags.size() * result.tagBuffers;
+        result.mesh = rebuild(mesh, owners, config_, share(std::move(tags)));
+    } catch (...) {
+        failure = std::current_exception();
+    }
+    vote(failure, "MCFLD peer rejected adapted mesh");
+    return result;
 }
 
 } // namespace mcfld
