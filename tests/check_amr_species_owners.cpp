@@ -1,4 +1,4 @@
-// Owner-local source and conservative remap pilot. No hydro step is taken.
+// Isolated parcel and remap checks plus one evolving reactive gas interval.
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <helmholtz/eos.hpp>
@@ -40,7 +41,9 @@ void near(long double x, long double y, long double limit, char const *what) {
     }
 }
 
-void configure(int ratio) {
+double heatCap();
+
+void configure(int ratio, bool limit) {
     globalOptions = {};
     globalOptions.amr.ratio = ratio;
     auto &o = globalOptions;
@@ -63,6 +66,9 @@ void configure(int ratio) {
     o.hydro.composition = chemistry::Composition::parse(reversed);
     nuclear::prepareHydro(o);
     check(o.burn.slot.front() == count - 1, "transport permutation");
+    // Only the final locality can veto on the tightened heat limit.
+    if (limit && d::rank() + 1 == d::sites())
+        o.burn.maxEnergyFraction = heatCap();
 }
 
 struct Parcel {
@@ -105,7 +111,14 @@ bool active(bool mixed, amr::PatchBox<2> const &patch) {
         patch.box.lowerBound(1) < width / 2;
 }
 
-void seed(Mesh &mesh, bool mixed) {
+auto const &streams() {
+    static std::array const initial{
+        parcel(1., .5, "{{0.975,He-4},{0.025,C-12}}"),
+        parcel(1., -.5, "{{0.98,He-4},{0.02,C-12}}")};
+    return initial;
+}
+
+void seed(Mesh &mesh, bool mixed, bool collide = false) {
     auto const &slots = getOptions().burn.slot;
     for (std::size_t p = 0; p < mesh.size(); ++p) {
         if (!mesh.owns(p)) continue;
@@ -116,7 +129,9 @@ void seed(Mesh &mesh, bool mixed) {
             for (auto &m : field) m = 0.;
         forEach(patch.box, [&](auto const &point) {
             auto const i = patch.box.flatten(point);
-            auto const &a = parcels()[material(mixed, patch, point)];
+            auto const &a = collide ?
+                streams()[point[0] >= width / 2 * amr::refinementPower(patch.level)] :
+                parcels()[material(mixed, patch, point)];
             gas[0][0][i] = a.rho * a.u;
             gas[2][0][i] = a.rho;
             gas[3][0][i] = a.energy;
@@ -127,7 +142,20 @@ void seed(Mesh &mesh, bool mixed) {
     mesh.checkOwnedRestart(true);
 }
 
-enum class Phase { seed, invalid, stale, mismatch, rejectHeat, source };
+enum class Phase { seed, invalid, stale, mismatch, rejectHeat, source, streams, observe };
+
+// Place a heat limit just above the largest uncompressed first half-burn.
+double heatCap() {
+    double cap = 0;
+    for (auto const &a : streams()) {
+        double const e = a.energy - .5 * a.rho * a.u * a.u;
+        auto partial = a.x;
+        for (auto &x : partial) x *= a.rho;
+        double const heat = nuclear::burnNode(a.rho, e, dt / 2, partial);
+        cap = std::max(cap, 2 * std::abs(heat) / e);
+    }
+    return cap * 1.00001;
+}
 
 struct Job {
     d::MeshToken key;
@@ -137,11 +165,21 @@ struct Job {
 };
 
 d::WorkerReply work(Job job) {
-    if (job.phase == Phase::seed) {
-        seed(problems::gasMesh<Mesh>(job.key), job.mixed);
+    bool const last = d::rank() + 1 == d::sites();
+    if (job.phase == Phase::seed || job.phase == Phase::streams) {
+        seed(problems::gasMesh<Mesh>(job.key), job.mixed, job.phase == Phase::streams);
         return {};
     }
-    bool const last = d::rank() + 1 == d::sites();
+    if (job.phase == Phase::observe) {
+        auto const &mesh = problems::gasMesh<Mesh>(job.key);
+        d::Result r;
+        r.updates = mesh.lastCellUpdates() ? problems::gasOwnedUpdates(mesh) : 0;
+        r.fineSteps = mesh.lastFineSteps();
+        r.sourceHeat = mesh.lastSourceHeat();
+        r.bytes = mesh.payloadBytes();
+        r.packets = mesh.packets();
+        return {r, {}};
+    }
     double const interval = job.phase == Phase::invalid ? std::numeric_limits<double>::quiet_NaN() :
         job.phase == Phase::mismatch && last ? .5 * dt : dt;
     auto &fraction = globalOptions.burn.maxEnergyFraction;
@@ -193,9 +231,8 @@ long double volume(int level) {
 
 // The console fetches patches solely for validation. Owner actions never
 // send a patch through the console to perform the remap or source step.
-Budget compare(Resident const &gas, Mesh const &serial) {
-    check(gas.size() == serial.size() && gas.cells() == serial.cells(), "layout counts");
-    check(gas.speciesCount() == count && serial.speciesCount() == count, "isotope count");
+Budget measure(auto const &gas, Mesh const *serial = nullptr) {
+    check(gas.speciesCount() == count, "isotope count");
     auto const equal = [](auto const &a, auto const &b) {
         check(a.size() == b.size(), "field size");
         for (std::size_t i = 0; i < a.size(); ++i)
@@ -203,16 +240,18 @@ Budget compare(Resident const &gas, Mesh const &serial) {
                 "serial vs resident coefficient");
     };
     Budget sum;
-    for (std::size_t p = 0; p < serial.size(); ++p) {
-        auto const &[level, box] = serial.region(p);
-        check(gas.region(p).level == level && gas.region(p).box == box, "different leaves");
+    for (std::size_t p = 0; p < gas.size(); ++p) {
+        auto const &[level, box] = gas.region(p);
         auto const &a = gas.state(p);
-        auto const &b = serial.state(p);
-        for (std::size_t f = 0; f < b.size(); ++f)
-            for (std::size_t m = 0; m < b[f].size(); ++m)
-                equal(a[f][m], b[f][m]);
-        equal(gas.species(p), serial.species(p));
-        equal(gas.speciesModes(p), serial.speciesModes(p));
+        if (serial) {
+            check(serial->region(p).level == level && serial->region(p).box == box, "different leaves");
+            auto const &b = serial->state(p);
+            for (std::size_t f = 0; f < b.size(); ++f)
+                for (std::size_t m = 0; m < b[f].size(); ++m)
+                    equal(a[f][m], b[f][m]);
+            equal(gas.species(p), serial->species(p));
+            equal(gas.speciesModes(p), serial->speciesModes(p));
+        }
         auto const parts = gas.species(p);
         auto const cells = std::size_t(box.volume());
         long double const dv = volume(level);
@@ -231,6 +270,12 @@ Budget compare(Resident const &gas, Mesh const &serial) {
         }
     }
     return sum;
+}
+
+Budget compare(Resident const &gas, Mesh const &serial) {
+    check(gas.size() == serial.size() && gas.cells() == serial.cells(), "layout counts");
+    check(serial.speciesCount() == count, "serial isotope count");
+    return measure(gas, &serial);
 }
 
 void balance(Budget const &before, Budget const &after, Budget const &source = {}) {
@@ -349,6 +394,169 @@ struct Traffic {
     }
 };
 
+// The control advances each operator separately. The owner run uses the
+// unmodified resident RK step, including its own Strang split and retry.
+template <class T>
+struct Override {
+    T &field;
+    T saved;
+
+    Override(T &value, T replacement) : field(value), saved(std::exchange(value, replacement)) {}
+    ~Override() { field = saved; }
+};
+
+Budget staged(Mesh &serial, Resident const &gas, double start, double step) {
+    auto const &layout = problems::gasMesh<Mesh>(gas.key());
+    bool late = false;
+    auto const cap = heatCap();
+    Budget change;
+    auto const half = [&](bool before) {
+        auto const initial = measure(serial);
+        long double heat = 0;
+        for (std::size_t p = 0; p < serial.size(); ++p) {
+            auto &fields = serial.state(p);
+            auto &parts = serial.speciesField(p);
+            species::Block block;
+            block.count = count;
+            static_cast<species::Field &>(block) = std::move(parts);
+            auto const burn = [&](auto &a, auto &x) {
+                return nuclear::react<2, Mesh::order, Degree::total, Mesh::Grid::InvalidMean>(
+                    a, x, .5 * step, before);
+            };
+            // On a full step, prove the same limit passed everywhere before
+            // transport and fails specifically on the last owner's second burn.
+            bool const last = layout.owner(p) + 1 == d::sites();
+            if (step == dt && !before && last && !late) {
+                auto test = fields;
+                auto mixture = block;
+                Override limit(globalOptions.burn.maxEnergyFraction, cap);
+                try {
+                    burn(test, mixture);
+                } catch (Mesh::Grid::InvalidMean const &e) {
+                    check(std::string_view(e.what()).contains("burn.maxEnergyFraction"), "late failure cause");
+                    late = true;
+                }
+            }
+            Override limit(globalOptions.burn.maxEnergyFraction,
+                before || step < dt ? cap : getOptions().burn.maxEnergyFraction);
+            heat += volume(serial.region(p).level) * burn(fields, block);
+            parts = std::move(static_cast<species::Field &>(block));
+        }
+        auto const final = measure(serial);
+        check(heat > 0, "missing staged heat");
+        near(final.energy - initial.energy, heat, 3.e-13L, "staged heat");
+        change.energy += heat;
+        for (std::size_t s = 0; s < count; ++s)
+            change.isotope[s] += final.isotope[s] - initial.isotope[s];
+        return final;
+    };
+
+    auto const first = half(true);
+    {
+        // Only the serial control runs here, with no owner action in flight.
+        Override passive(globalOptions.burn.hydro, false);
+        check(serial.advance(start, start + step) == step, "serial transport clipped");
+    }
+    balance(first, measure(serial));
+    half(false);
+    if (step == dt) check(late, "no post-transport cap violation on last owner");
+    serial.checkOwnedRestart(true);
+    return change;
+}
+
+struct Halos {
+    std::size_t bytes, packets;
+};
+
+Halos evolve(bool reject, Halos clean = {}) {
+    Mesh serial(width, 1, mode, tile);
+    serial.reset(amr::makeLayout<2>(width, {{{1, 1}}}, mode, tile));
+    serial.allocateSpecies(count);
+    seed(serial, false, true);
+    Resident gas(width, 1, mode, tile, {});
+    gas.beginGasRead(serial.layout(), count);
+    call(Phase::streams, gas.key(), false);
+    gas.finishGasRead(true);
+    auto const initial = compare(gas, serial);
+    auto const key = gas.key();
+    // At this diagnostic clock the full interval is one representable tick.
+    // A veto exits the actual retry loop before it can hide the restored state.
+    double const tick = std::ldexp(dt, 52);
+    check(tick + dt > tick && (tick + dt) - tick == dt && tick + dt / 2 == tick,
+        "invalid clock fixture");
+    d::Result clock{tick};
+    if (reject) {
+        auto const baseline = call(Phase::observe, key, false);
+        try {
+            clock = gas.advance(clock.time, tick + dt, 1, 0., 0., false);
+            check(false, "late veto accepted");
+        } catch (std::runtime_error const &e) {
+            check(std::string_view(e.what()).contains("AMR hydro time step stalled"), "unexpected veto");
+        }
+        check(clock.time == tick && !clock.cycles && !clock.updates && !clock.sourceHeat &&
+            gas.key() == key, "rejected clock or mesh changed");
+        gas.invalidateCache();
+        balance(initial, compare(gas, serial));
+        auto const failed = call(Phase::observe, key, false);
+        Halos spent{};
+        for (std::size_t i = 0; i < failed.size(); ++i) {
+            auto const &r = failed[i].result;
+            check(!r.updates && !r.fineSteps && r.sourceHeat == 0, "rejected work committed");
+            spent.bytes += r.bytes - baseline[i].result.bytes;
+            spent.packets += r.packets - baseline[i].result.packets;
+        }
+        check(spent.bytes == clean.bytes && spent.packets == clean.packets, "incomplete failed transport");
+        // Same restored fields and same cap at a normal clock. This time
+        // the native retry can take a half interval.
+        clock.time = .125;
+    }
+
+    double const start = clock.time, accepted = reject ? dt / 2 : dt;
+    clock = gas.advance(start, start + dt, 1, 0., 0., false);
+    check(clock.cycles == 1 && clock.time == start + accepted && clock.fineSteps == 1 &&
+        clock.updates == gas.cells() && clock.sourceHeat > 0 && gas.key() == key, "accepted clock");
+    if (reject)
+        check(clock.bytes == 2 * clean.bytes && clock.packets == 2 * clean.packets, "retry traffic");
+
+    auto const reports = call(Phase::observe, key, false);
+    std::size_t updates = 0;
+    double heat = 0;
+    for (auto const &reply : reports) {
+        auto const &r = reply.result;
+        check(r.updates && r.fineSteps == 1 && r.sourceHeat > 0, "missing owner transport or heat");
+        updates += r.updates;
+        heat += r.sourceHeat;
+    }
+    check(updates == clock.updates && heat == clock.sourceHeat, "owner budget mismatch");
+    auto const remote = updates - reports.front().result.updates;
+    check(d::sites() == 1 ? !remote && !clock.bytes && !clock.packets :
+        remote && clock.bytes && clock.packets, "unexpected remote work");
+
+    auto const change = staged(serial, gas, start, accepted);
+    auto const final = compare(gas, serial);
+    balance(initial, final, change);
+    near(clock.sourceHeat, change.energy, 3.e-13L, "integrated source heat");
+    long double isotopeError = 0;
+    for (std::size_t s = 0; s < count; ++s)
+        isotopeError = std::max(isotopeError,
+            std::abs(final.isotope[s] - initial.isotope[s] - change.isotope[s]));
+    // The compared state must move on the owner that exercised the veto.
+    auto const &layout = problems::gasMesh<Mesh>(key);
+    double motion = 0;
+    for (std::size_t p = 0; p < serial.size(); ++p)
+        if (layout.owner(p) + 1 == reports.size())
+            for (double rho : serial.state(p)[2][0])
+                motion = std::max(motion, std::abs(rho - 1));
+    check(motion > 1.e-5, "no transport on last owner");
+    std::printf("EVOLVE sites=%zu retry=%d dt=%.17g updates=%zu remote=%zu heat=%.17g "
+        "lastHeat=%.17g lastDensityChange=%.8g energyError=%.3Lg isotopeError=%.3Lg "
+        "bytes=%zu packets=%zu controlBytes=%zu controlPackets=%zu\n",
+        d::sites(), int(reject), accepted, updates, remote, heat, reports.back().result.sourceHeat,
+        motion, std::abs(final.energy - initial.energy - heat), isotopeError,
+        clock.bytes, clock.packets, clock.transferBytes, clock.transferPackets);
+    return {clock.bytes, clock.packets};
+}
+
 void run(bool mixed) {
     Mesh serial(width, 1, mode, tile);
     if (!mixed)
@@ -377,7 +585,8 @@ void run(bool mixed) {
     };
     if (mixed) adapt(.2);
     auto const refined = gas.cells();
-    check(refined > width * width && refined < width * width * amr::refinementPower(2),
+    constexpr std::size_t baseCells = width * width;
+    check(refined > baseCells && refined < baseCells * amr::refinementPower(2),
         "expected mixed levels");
     for (auto phase : {Phase::invalid, Phase::rejectHeat, Phase::mismatch}) {
         if (phase == Phase::mismatch && d::sites() == 1) continue;
@@ -436,16 +645,32 @@ void run(bool mixed) {
 int main(int argc, char **argv) {
     hpx::init_params params;
     params.cfg = {"hpx.stacks.small_size=2097152"};
-    return hpx::init([](int, char **) {
+    hpx::program_options::options_description options("AMR species pilot");
+    options.add_options()("evolve", "Check a coupled step and late veto")
+        ("sites", hpx::program_options::value<int>(), "Required number of localities");
+    params.desc_cmdline = options;
+    return hpx::init([](hpx::program_options::variables_map &vm) {
         int rc = 0;
         try {
             auto const &targets = amr::distributed::workerTargets();
-            for (int ratio : {2, 3}) {
-                pilot::configure(ratio);
+            if (vm.count("sites"))
+                pilot::check(vm["sites"].as<int>() == int(targets.size()), "wrong locality count");
+            auto const setup = [&](int ratio, bool limit) {
+                pilot::configure(ratio, limit);
                 for (std::size_t i = 1; i < targets.size(); ++i)
-                    hpx::async<configureSpeciesPilotAction>(targets[i], ratio).get();
-                pilot::run(false);
-                pilot::run(true);
+                    hpx::async<configureSpeciesPilotAction>(targets[i], ratio, limit).get();
+            };
+            if (vm.count("evolve")) {
+                setup(2, false);
+                auto const clean = pilot::evolve(false);
+                setup(2, true);
+                pilot::evolve(true, clean);
+            } else {
+                for (int ratio : {2, 3}) {
+                    setup(ratio, false);
+                    pilot::run(false);
+                    pilot::run(true);
+                }
             }
         } catch (std::exception const &e) {
             std::fprintf(stderr, "AMR species owner check failed: %s\n", e.what());

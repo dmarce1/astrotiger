@@ -1,4 +1,6 @@
-# Owner-local nuclear source on a refined gas mesh
+# Owner-local nuclear burning and reactive transport
+
+## Isolated parcel and remap checks
 
 On MrCharlie, the one- and two-locality checks passed twice on the candidate
 based on `df2c7b9`. The repeated [budget lines](results.txt) were identical.
@@ -6,11 +8,11 @@ All resident gas and isotope coefficients agreed bit for bit with serial
 execution after each accepted step, rejection and regrid. The two localities
 were on one host, on CPUs 14 and 16 with one HPX thread each.
 
-This pilot isolates constant-density self-heating on synchronized leaves.
+The parcel check isolates constant-density self-heating on synchronized leaves.
 It leaves the `nuclear_burn` one-zone problem unchanged. It does not advance
 hydrodynamics, advection, subcycling or reflux, or expose a new runtime mode.
 
-## Controls
+### Controls
 
 [CASTRO §6.2.1](https://arxiv.org/pdf/1005.0114#page=16) describes replacing
 covered coarse data with volume averages of conserved fine data. Its
@@ -50,7 +52,7 @@ and inconsistent intervals across owners. No rejected step changed the
 fields. Sixteen coarse cells in the mixed upper-right quadrant remained
 inactive and unchanged during the source.
 
-## Results
+### Results
 
 | Two-owner case | Ratio | Leaves | Active | On second owner | Donor rows | Logical bytes | Peer buffers |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -83,11 +85,74 @@ coarsening. The test covers one isolated step with piecewise constant
 initial states. Longer evolutions, file restart, other networks and
 performance remain untested.
 
+## Coupled RK transport and burning
+
+The `AmrSpecies.Evolve` and `AmrSpecies.EvolveTwo` checks exercise
+[`ResidentMesh::advance`](../../src/amr_gas.cpp) and the
+[existing reactive RK step](../../src/amr_hydro.cpp). The periodic
+2D mesh has 76 active cells at two levels with refinement ratio 2.
+Both streams start at 10⁹ K and 10⁷ g/cm³. The left stream moves right
+at 10⁸ cm/s with 97.5% He-4 and 2.5% C-12 by mass. The right stream moves
+left at the same speed with 98% He-4 and 2% C-12. The proposed interval
+is 1/8192 code time units or 10⁻⁸ s.
+
+[Almgren et al. §5](https://arxiv.org/pdf/1005.0114#page=5) describe
+putting half a reaction step on either side of the transport update.
+[Castro's retry procedure](https://amrex-astro.github.io/Castro/docs/timestepping.html)
+discards failed steps and retries with a shorter interval. Here the serial
+control calls each half burn explicitly and disables reactions during the
+intervening serial RK transport. This checks the coupling and distributed
+execution using the same physical kernels. It measures both sets of
+isotope changes and released heat separately, and checks conservation
+of mass, both momenta, energy and all 13 isotope masses during transport.
+
+Only the last locality gets a tighter heat limit. Its allowed fractional
+release per half step is 1.00001 times the largest initial value. In the
+serial control the first half passes everywhere. A copy of a patch on
+the last locality fails the heat check after compression. The driver
+checks the collective veto and retry in two ways.
+
+1. Starting at `ldexp(dt, 52)`, a single representable clock tick spans
+   the full step. An unrestricted step succeeds. Under the tighter cap,
+   the solver restores the fields and reports a stalled step because
+   half a tick cannot advance time. The test reads the owners again,
+   compares every mode with the initial data, and checks that neither
+   accepted work nor heat was recorded. The driver owns the clock and
+   commits a new time only on a successful return.
+2. Starting at 0.125 with the restored fields and the same cap, the solver
+   rejects the proposed interval, then accepts 1/16384. Its gas and
+   isotope modes must match a fresh serial run for that shorter interval.
+   The same bitwise comparison applies to the unrestricted full step.
+
+On MrCharlie the four tests passed twice on the candidate based on
+`0c7e0cf`. Repeated [evolution output](evolution.txt) matched exactly,
+as did all 60 original parcel and remap rows. A single locality with
+`--sites=2 --evolve` failed as expected. Both owners performed transport
+and released heat. The largest absolute energy and individual isotope
+balance errors were 8.96e−17 and 8.93e−17 in code units. The heat totals
+from one and two localities differ in the last digits due to the grouping
+of sums by owner. All compared field coefficients matched bitwise.
+
+| Two-owner call | Accepted updates on second owner | Heat on second owner | Halo bytes | Nonempty peer buffers |
+| --- | ---: | ---: | ---: | ---: |
+| Full interval | 36 | 1.08676224e−4 | 113,872 | 14 |
+| Veto at one tick | 0 | 0 | 113,872 | 14 |
+| Veto and successful half step | 36 | 5.43358154e−5 | 227,744 | 28 |
+
+The [halo counters](../../include/amr_distribution.hpp) cover outgoing
+packed doubles across both owners, including rejected attempts. Each
+successful driver call reports an additional 110 logical control bytes
+in two messages. These totals exclude HPX overhead, collective votes,
+test probes and validation reads. Single-locality exchange counts were
+zero. This is one synchronized step on a fixed mixed-level hierarchy.
+Subcycling, longer evolution, restart and network wire traffic remain
+outside this check.
+
 ## Reproduce
 
 Use the project dependencies and set `HPX_TWO_SITE_LAUNCHER` to the site's
-two-locality HPX launcher command. Omitting it registers only the single
-locality check. The optional hook leaves the default build unchanged.
+two-locality HPX launcher command. Omitting it registers only the two
+single-locality checks. The optional hook leaves the default build unchanged.
 
 ```sh
 build=/var/tmp/octoII_species_owners
