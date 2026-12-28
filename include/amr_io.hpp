@@ -325,11 +325,79 @@ namespace detail {
         data.close();
     }
 
-    template <bool writing, typename Hierarchy>
+    template <bool writing, int D, bool mhd = false>
+    hsize_t transferPatchTable(auto const &mesh, std::vector<PatchBox<D>> &layout,
+        int count, int span, char const *name, std::string const &path, auto const &dataset) {
+        // Level, lower bounds, then exclusive upper bounds in level-local indices.
+        {
+            constexpr int columns = 1 + 2 * D;
+            hsize_t const shape[] = {hsize_t(count), columns};
+            auto const& type = checkpoint::dataType<int>();
+            H5::DataSpace const tableSpace(2, shape);
+            auto const table = dataset(name, type, tableSpace);
+            // The file describes logical patches, independent of the runtime owners.
+            // Bound the duplicate table to 28 KiB even for a large 3D hierarchy.
+            constexpr int batch = 1024;
+            using Row = std::array<int, columns>;
+            auto const rows = std::make_unique_for_overwrite<Row[]>(std::min(batch, count));
+            if constexpr (!writing) layout.reserve(count);
+            for (int first = 0; first < count; ) {
+                int const n = std::min(batch, count - first);
+                hsize_t const slab[] = {hsize_t(n), columns};
+                hsize_t const offset[] = {hsize_t(first), 0};
+                H5::DataSpace const memory(2, slab);
+                tableSpace.selectHyperslab(H5S_SELECT_SET, slab, offset);
+                if constexpr (writing) {
+                    for (int i = 0; i < n; ++i) {
+                        auto const &r = mesh.region(first + i);
+                        rows[i][0] = r.level;
+                        for (int d = 0; d < D; ++d) {
+                            rows[i][1 + d] = r.box.lowerBound(d);
+                            rows[i][1 + D + d] = r.box.upperBound(d);
+                        }
+                    }
+                    table.write(rows.get(), type, memory, tableSpace);
+                } else {
+                    table.read(rows.get(), type, memory, tableSpace);
+                    for (int i = 0; i < n; ++i) {
+                        auto const &row = rows[i];
+                        PointD<D> lo, hi;
+                        for (int d = 0; d < D; ++d) {
+                            lo[d] = row[1 + d];
+                            hi[d] = row[1 + D + d];
+                            if (mesh.layoutMode() == LayoutMode::octree &&
+                                (lo[d] % span || std::ptrdiff_t(hi[d]) - lo[d] != span)) {
+                                throw std::runtime_error("Invalid AMR block in " + path);
+                            }
+                        }
+                        layout.push_back({row[0], {lo, hi}});
+                    }
+                }
+                first += n;
+            }
+        }
+        if constexpr (!writing) validateLayout(layout, mesh.baseWidth(), mesh.maxLevel());
+        // Concatenate row-major patches in table order along the cell axis.
+        // Each hyperslab is one contiguous mode of the destination patch.
+        hsize_t total = 0;
+        for (int p = 0; p < count; ++p) {
+            auto const& box = writing ? mesh.region(p).box : layout[p].box;
+            if constexpr (!writing) {
+                // Validate the same index range as the destination solver
+                // before sizing any mode from untrusted checkpoint data.
+                layout_detail::checkPatchSize(mhd ? box : box.pad(1));
+            }
+            total += box.volume();
+        }
+        return total;
+    }
+
+    template <bool writing, typename Hierarchy, class Companion = std::nullptr_t>
     checkpoint::Step checkpointTransfer(Hierarchy& mesh, std::string const& filename,
         checkpoint::Step step, std::optional<double> finalTime,
         std::optional<GravityCheckpoint> gravity, std::optional<int> expected = std::nullopt,
-        int *regridOffset = nullptr) {
+        int *regridOffset = nullptr, Companion companion = nullptr) {
+        constexpr bool coupled = !std::is_same_v<Companion, std::nullptr_t>;
         constexpr int D = Hierarchy::dimensions;
         using Mesh = std::remove_const_t<Hierarchy>;
         using State = typename Hierarchy::State;
@@ -381,9 +449,16 @@ namespace detail {
                 throw std::invalid_argument("Invalid AMR gravity configuration");
             }
             bool const mixed = gravity && (gravity->particles || gravity->stream);
+            // Version 9 stores the independent M1 hierarchy at the same accepted step.
+            if (coupled && (gravity || scaled || omega.rotating() || mhd || D != 3))
+                throw std::invalid_argument("Invalid coupled AMR configuration");
             int const version = attribute(key,
-                gravity ? (mixed ? 8 : 6) : mhd ? 4 : scaled ? (omega.rotating() ? 7 : 5) :
+                coupled ? 9 : gravity ? (mixed ? 8 : 6) : mhd ? 4 : scaled ? (omega.rotating() ? 7 : 5) :
                 omega.rotating() ? 3 : 2);
+            if ((version == 9) != coupled || (!writing && !coupled &&
+                    (file.nameExists("radiation_patches") || file.nameExists("radiation_moments") ||
+                        file.attrExists("radiation_width"))))
+                throw std::runtime_error("Incompatible AMR radiation checkpoint in " + path);
             bool const hasGravity = version == 6 || version == 8;
             if constexpr (!writing) {
                 // A downgraded version must not silently reinterpret the
@@ -428,7 +503,7 @@ namespace detail {
             if ((version == 5 || version == 7) != scaled) {
                 throw std::runtime_error("Incompatible AMR grid scale in " + path);
             }
-            if (version >= 2 && version <= 8) {
+            if (version >= 2 && version <= 9) {
                 require("dimensions", D);
                 require("layout_mode", int(mesh.layoutMode()));
                 require("block_size", mesh.blockSize());
@@ -509,6 +584,10 @@ namespace detail {
             // Older checkpoints and fixed-cycle intervals are aligned to cycle zero.
             int phase = 0;
             bool const automatic = getOptions().amr.regridByFineStep;
+            if constexpr (!writing && coupled) {
+                if (!automatic && file.attrExists("regrid_offset"))
+                    throw std::runtime_error("Unexpected fixed regrid offset in " + path);
+            }
             if (automatic) {
                 if constexpr (writing) {
                     if (regridOffset) phase = *regridOffset;
@@ -553,68 +632,9 @@ namespace detail {
                     return data;
                 }
             };
-            // Level, lower bounds, then exclusive upper bounds in level-local indices.
             std::vector<PatchBox<D>> layout;
-            {
-                constexpr int columns = 1 + 2 * D;
-                hsize_t const shape[] = {hsize_t(count), columns};
-                auto const& type = checkpoint::dataType<int>();
-                H5::DataSpace const tableSpace(2, shape);
-                auto const table = dataset("patches", type, tableSpace);
-                // The file describes logical patches, independent of the runtime owners.
-                // Bound the duplicate table to 28 KiB even for a large 3D hierarchy.
-                constexpr int batch = 1024;
-                using Row = std::array<int, columns>;
-                auto const rows = std::make_unique_for_overwrite<Row[]>(std::min(batch, count));
-                if constexpr (!writing) layout.reserve(count);
-                for (int first = 0; first < count; ) {
-                    int const n = std::min(batch, count - first);
-                    hsize_t const slab[] = {hsize_t(n), columns};
-                    hsize_t const offset[] = {hsize_t(first), 0};
-                    H5::DataSpace const memory(2, slab);
-                    tableSpace.selectHyperslab(H5S_SELECT_SET, slab, offset);
-                    if constexpr (writing) {
-                        for (int i = 0; i < n; ++i) {
-                            auto const &r = mesh.region(first + i);
-                            rows[i][0] = r.level;
-                            for (int d = 0; d < D; ++d) {
-                                rows[i][1 + d] = r.box.lowerBound(d);
-                                rows[i][1 + D + d] = r.box.upperBound(d);
-                            }
-                        }
-                        table.write(rows.get(), type, memory, tableSpace);
-                    } else {
-                        table.read(rows.get(), type, memory, tableSpace);
-                        for (int i = 0; i < n; ++i) {
-                            auto const &row = rows[i];
-                            PointD<D> lo, hi;
-                            for (int d = 0; d < D; ++d) {
-                                lo[d] = row[1 + d];
-                                hi[d] = row[1 + D + d];
-                                if (mesh.layoutMode() == LayoutMode::octree &&
-                                    (lo[d] % span || std::ptrdiff_t(hi[d]) - lo[d] != span)) {
-                                    throw std::runtime_error("Invalid AMR block in " + path);
-                                }
-                            }
-                            layout.push_back({row[0], {lo, hi}});
-                        }
-                    }
-                    first += n;
-                }
-            }
-            if constexpr (!writing) validateLayout(layout, mesh.baseWidth(), mesh.maxLevel());
-            // Concatenate row-major patches in table order along the cell axis.
-            // Each hyperslab is one contiguous mode of the destination patch.
-            hsize_t total = 0;
-            for (int p = 0; p < count; ++p) {
-                auto const& box = writing ? mesh.region(p).box : layout[p].box;
-                if constexpr (!writing) {
-                    // Validate the same index range as the destination solver
-                    // before sizing any mode from untrusted checkpoint data.
-                    layout_detail::checkPatchSize(mhd ? box : box.pad(1));
-                }
-                total += box.volume();
-            }
+            hsize_t const total = transferPatchTable<writing, D, mhd>(
+                mesh, layout, count, span, "patches", path, dataset);
             hsize_t const shape[] = {modes, total};
             H5::DataSpace const space(2, shape);
             auto const& type = checkpoint::dataType<double>();
@@ -753,6 +773,11 @@ namespace detail {
                     }
                     offset[1] += slab[1];
                 }
+            }
+            if constexpr (coupled) {
+                // The gas is still staged. Any failure in the companion stream or the
+                // final gas commit is rolled back by the joint reader.
+                companion(step, phase, attribute, require, dataset);
             }
             auto const finish = [&](auto &&...extra) {
                 file.close();

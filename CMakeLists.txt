@@ -1792,6 +1792,7 @@ if(BUILD_TESTING)
     tests/test_amr_ratio_radiation.cpp
     tests/test_euler_moments.cpp
     tests/test_amr_io.cpp
+    tests/test_amr_coupled_io.cpp
     tests/test_amr_rotation.cpp
     tests/test_scale_factor.cpp
     tests/test_moving_flux.cpp
