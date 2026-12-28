@@ -36,6 +36,8 @@ def main():
             "--amr.ratio=2", "--amr.threshold=0.08", "--amr.subcycle=false", "--amr.regridInterval=4",
             f"--amr.distributed={'true' if sites > 1 else 'false'}", f"--checkpoint.interval={cycle}",
             f"--output.enabled={'true' if output else 'false'}"]
+        if not output:
+            command.append("--output.interval=17")
         if layout == "octree":
             command.append("--amr.blockSize=4")
         if restart:
