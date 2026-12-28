@@ -25,6 +25,7 @@
 #include "mcfld/radiation_frame.hpp"
 #include "packet_owners.hpp"
 #include "packet_owners_routes.hpp"
+#include "packet_owners_thermal.hpp"
 
 namespace mcfld::mail {
 
@@ -73,11 +74,12 @@ void deliver(bool parity, Rays rays) {
 // deposited energy and momentum use the same CGS convention as flight::Ray.
 struct Field {
     std::array<std::uint16_t, 4> key; // x, y, z, level (at most 128 << 6)
-    double density, absorption, scattering, fleck, energy;
-    Vec3 frame, momentum;
+    packet_thermal::Row material;
+    double energy;
+    Vec3 momentum;
 
     void serialize(auto &ar, unsigned) {
-        ar & key & density & absorption & scattering & fleck & energy & frame & momentum;
+        ar & key & material & energy & momentum;
     }
 
     Leaf source() const { return {{key[0], key[1], key[2]}, key[3]}; }
@@ -164,6 +166,7 @@ void addGeometry(std::size_t &signature, Config const &config, Grid const &grid)
     boost::hash_combine(signature, config.length.value());
     boost::hash_combine(signature, config.lightSpeed.value());
     boost::hash_combine(signature, config.amrLevels);
+    boost::hash_combine(signature, usesMaterialOpacity(config));
     // maxCells is an owner-local storage budget, checked on the candidate.
 }
 
@@ -185,10 +188,10 @@ std::shared_ptr<LeafMesh const> PacketPatch::topology(
     LeafMesh const &mesh, std::span<unsigned const> owners) {
     validateConfig(config_);
     if (!config_.amrLevels || config_.mode != RadiationMode::imc || config_.cuda ||
-        usesMaterialOpacity(config_) || config_.distribution ||
+        (coupled() && !packet_thermal::supported(config_)) || config_.distribution ||
         !mesh.compatible(config_.nx, config_.boundary == Boundary::periodic, config_.amrLevels) ||
         mesh.leaves.size() != owners.size() || owners.size() > config_.maxCells) {
-        throw std::invalid_argument("Expected a prescribed-opacity MCFLD IMC octree");
+        throw std::invalid_argument("Expected a supported MCFLD IMC octree");
     }
 
     auto const rank = d::rank(), sites = d::sites();
@@ -246,7 +249,12 @@ std::shared_ptr<LeafMesh const> PacketPatch::topology(
 PacketPatch::PacketPatch(Config const &config, LeafMesh const &mesh, std::span<unsigned const> owners)
   : config_(config)
   , grid_(config_, topology(mesh, owners)) {
-    for (auto &gas : grid_.gas) gas.density = make<Density>(1.);
+    if (coupled()) {
+        grid_.absorptionExtinction.resize(global_.size());
+        grid_.scatteringExtinction.resize(global_.size());
+    } else {
+        for (auto &gas : grid_.gas) gas.density = make<Density>(1.);
+    }
 }
 
 namespace {
@@ -319,11 +327,10 @@ PacketPatch::Result PacketPatch::resume(
 }
 
 PacketPatch::Result PacketPatch::trace(std::span<Medium const> material,
-    std::span<flight::Ray const> input, Time dt, PacketTally const *carry) {
+    std::span<flight::Ray const> input, Time dt, PacketTally const *carry, mail::Rays work) {
     std::vector<double> fleck;
     std::vector<VelocityVector> frame;
     std::vector<hpx::id_type> nodes;
-    mail::Rays work;
     std::optional<Result> result;
     std::exception_ptr failure;
     try {
@@ -338,10 +345,14 @@ PacketPatch::Result PacketPatch::trace(std::span<Medium const> material,
             checkMedium(m, config_.lightSpeed);
             grid_.kappaAbsorption[i] = m.absorption / grid_.gas[i].density;
             grid_.kappaScattering[i] = m.scattering / grid_.gas[i].density;
+            if (coupled()) {
+                grid_.absorptionExtinction[i].mean = m.absorption;
+                grid_.scatteringExtinction[i].mean = m.scattering;
+            }
             fleck[i] = m.fleck;
             frame[i] = m.frame;
         }
-        work.assign(input.begin(), input.end());
+        if (!input.empty()) work.assign(input.begin(), input.end());
         if (carry) {
             checkTally(*carry, global_.size());
             accumulate(result->tally, *carry);
@@ -481,17 +492,13 @@ void overlaps(LeafMesh const &mesh, Leaf const &old, auto const &visit) {
 }
 
 mail::Field field(Leaf const &leaf, PacketPatch::Medium const &m,
-    PacketTally const &tally, std::size_t i) {
+    PacketTally const &tally, std::size_t i, std::span<Conserved const> gas) {
     mail::Field f{};
     f.key[3] = std::uint16_t(leaf.level);
-    f.density = m.density.value();
-    f.absorption = m.absorption.value();
-    f.scattering = m.scattering.value();
-    f.fleck = m.fleck;
+    f.material = gas.empty() ? packet_thermal::pack(m) : packet_thermal::pack(gas[i]);
     f.energy = tally.materialEnergy[i].value();
     for (int d = 0; d < 3; ++d) {
         f.key[d] = std::uint16_t(leaf.index[d]);
-        f.frame[d] = m.frame[d].value();
         f.momentum[d] = tally.materialMomentum[i][d].value();
     }
     return f;
@@ -505,8 +512,10 @@ struct Assembly {
     std::vector<unsigned char> coverage;
     std::map<std::size_t, std::array<mail::Field, 8>> families;
 
-    explicit Assembly(PacketPatch::Transfer &transfer)
-      : next(transfer), coverage(transfer.material.size()) {}
+    Config const &config;
+    std::span<Conserved> gas;
+    Assembly(PacketPatch::Transfer &transfer, Config const &c, std::span<Conserved> g)
+      : next(transfer), coverage(transfer.material.size()), config(c), gas(g) {}
 
     void accept(std::size_t i, int change, mail::Field const &f) {
         auto &mask = coverage[i];
@@ -521,14 +530,15 @@ struct Assembly {
         mask = 255;
         auto &m = next.material[i];
         auto &t = next.state.tally;
-        m.density = make<Density>(f.density);
-        m.absorption = make<Extinction>(f.absorption);
-        m.scattering = make<Extinction>(f.scattering);
-        m.fleck = f.fleck;
+        if (!gas.empty()) {
+            gas[i] = packet_thermal::unpack(f.material);
+            m = packet_thermal::medium(gas[i], config);
+        } else {
+            m = packet_thermal::prescribed(f.material);
+        }
         double const fraction = change ? .125 : 1.;
         t.materialEnergy[i] = make<Energy>(fraction * f.energy);
         for (int d = 0; d < 3; ++d) {
-            m.frame[d] = make<Velocity>(f.frame[d]);
             t.materialMomentum[i][d] = make<Momentum>(fraction * f.momentum[d]);
         }
     }
@@ -539,21 +549,32 @@ struct Assembly {
         auto &t = next.state.tally;
         for (auto const &[i, family] : families) {
             auto &m = next.material[i];
+            if (!gas.empty()) {
+                gas[i] = packet_thermal::restrictGas(family);
+                m = packet_thermal::medium(gas[i], config);
+                for (auto const &f : family) {
+                    t.materialEnergy[i] += make<Energy>(f.energy);
+                    for (int a = 0; a < 3; ++a)
+                        t.materialMomentum[i][a] += make<Momentum>(f.momentum[a]);
+                }
+                continue;
+            }
             // Equal volumes. Restrict density and momentum, the two IMC rates
             // (sigma_a and f sigma_a), and sum extensive deposits intact.
             double effective = 0., meanFleck = 0.;
             m.density = Density{};
             MomentumDensityVector momentum{};
             for (auto const &f : family) {
-                m.density += make<Density>(.125 * f.density);
-                double const weight = .125 * f.absorption;
+                auto const sub = packet_thermal::prescribed(f.material);
+                m.density += .125 * sub.density;
+                double const weight = .125 * sub.absorption.value();
                 m.absorption += make<Extinction>(weight);
-                m.scattering += make<Extinction>(.125 * f.scattering);
-                effective = std::fma(weight, f.fleck, effective);
-                meanFleck += .125 * f.fleck;
+                m.scattering += .125 * sub.scattering;
+                effective = std::fma(weight, sub.fleck, effective);
+                meanFleck += .125 * sub.fleck;
                 t.materialEnergy[i] += make<Energy>(f.energy);
                 for (int d = 0; d < 3; ++d) {
-                    momentum[d] += make<MomentumDensity>((.125 * f.density) * f.frame[d]);
+                    momentum[d] += (.125 * sub.density) * sub.frame[d];
                     t.materialMomentum[i][d] += make<Momentum>(f.momentum[d]);
                 }
             }
@@ -568,7 +589,8 @@ struct Assembly {
 } // namespace
 
 PacketPatch::Transfer PacketPatch::regrid(LeafMesh const &mesh, std::span<unsigned const> owners,
-    std::span<Medium const> material, Result const &current) const {
+    std::span<Medium const> material, Result const &current,
+    std::span<Conserved const> evolved) const {
     std::optional<Transfer> next;
     std::optional<Assembly> assembly;
     std::exception_ptr failure;
@@ -580,7 +602,10 @@ PacketPatch::Transfer PacketPatch::regrid(LeafMesh const &mesh, std::span<unsign
             throw std::invalid_argument("Invalid MCFLD remap field count");
         checkTally(current.tally, global_.size());
         next.emplace(std::make_unique<PacketPatch>(config_, mesh, owners));
-        assembly.emplace(*next);
+        if (evolved.size() != (coupled() ? global_.size() : 0))
+            throw std::invalid_argument("Invalid MCFLD conserved field count");
+        assembly.emplace(*next, config_, std::span(next->patch->grid_.gas).first(
+            coupled() ? next->material.size() : 0));
         next->state.tally.escaped = current.tally.escaped;
         next->state.tally.crossings = current.tally.crossings;
         signature = next->patch->signature_;
@@ -607,7 +632,7 @@ PacketPatch::Transfer PacketPatch::regrid(LeafMesh const &mesh, std::span<unsign
         for (std::size_t i = 0; i < global_.size(); ++i) {
             auto const &old = grid_.mesh->leaves[i];
             checkMedium(material[i], config_.lightSpeed);
-            auto const f = field(old, material[i], current.tally, i);
+            auto const f = field(old, material[i], current.tally, i, evolved);
             std::array<unsigned, 8> peers;
             auto end = peers.begin();
             overlaps(mesh, old, [&](std::size_t target, int change) {
@@ -719,7 +744,7 @@ std::vector<Tags> share(Tags tags) {
 }
 
 // Same complete-family test, leaf ordering, balancing and no-op rule as
-// adaptMesh. The prescribed IMC pilot has no diffusion leaves to mix.
+// adaptMesh. The IMC pilot has no diffusion leaves to mix.
 std::shared_ptr<LeafMesh const> rebuild(std::shared_ptr<LeafMesh const> const &mesh,
     std::span<unsigned const> owners, Config const &config, std::vector<Tags> const &all) {
     auto const &leaves = mesh->leaves;

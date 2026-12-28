@@ -3,7 +3,7 @@
 if(BUILD_TESTING)
   add_executable(check_mcfld_packet_owners tests/check_mcfld_packet_owners.cpp
     src/mcfld/packet_owners.cpp src/mcfld/packet_owners_checkpoint.cpp
-    src/mcfld/distributed.cpp
+    src/mcfld/packet_owners_thermal.cpp src/mcfld/distributed.cpp
     src/mcfld/distributed_diffusion.cpp src/mcfld/hpx_hydro.cpp)
   target_include_directories(check_mcfld_packet_owners PRIVATE src/mcfld)
   target_link_libraries(check_mcfld_packet_owners PRIVATE mcfld amr_parallel HPX::hpx)
@@ -16,6 +16,10 @@ if(BUILD_TESTING)
     --hpx:threads=1 --hpx:use-process-mask)
   set_tests_properties(Mcfld.PacketRun PROPERTIES TIMEOUT 120
     ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_local")
+  add_test(NAME Mcfld.ThermalOwners COMMAND check_mcfld_packet_owners
+    --hpx:threads=1 --hpx:use-process-mask)
+  set_tests_properties(Mcfld.ThermalOwners PROPERTIES TIMEOUT 120
+    ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_thermal_local")
   if(OCTOII_AMR_LAUNCHER)
     add_test(NAME AmrDistributed.McfldPacketOwners COMMAND ${amr_launcher}
       $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
@@ -51,6 +55,21 @@ if(BUILD_TESTING)
     set_tests_properties(AmrDistributed.McfldPacketRunRestart2 PROPERTIES PROCESSORS 2 TIMEOUT 120
       FIXTURES_REQUIRED mcfld_sustained
       ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_two")
+    add_test(NAME AmrDistributed.McfldThermalOwners COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
+    add_test(NAME Mcfld.ThermalRestart1 COMMAND check_mcfld_packet_owners
+      --hpx:threads=1 --hpx:use-process-mask)
+    add_test(NAME AmrDistributed.McfldThermalRestart2 COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.McfldThermalOwners PROPERTIES PROCESSORS 2 TIMEOUT 120
+      FIXTURES_SETUP mcfld_thermal
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_thermal_write")
+    set_tests_properties(Mcfld.ThermalRestart1 PROPERTIES TIMEOUT 120
+      FIXTURES_REQUIRED mcfld_thermal
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_thermal_one")
+    set_tests_properties(AmrDistributed.McfldThermalRestart2 PROPERTIES PROCESSORS 2 TIMEOUT 120
+      FIXTURES_REQUIRED mcfld_thermal
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_thermal_two")
     if(OCTOII_AMR_THREE_LAUNCHER)
       separate_arguments(mcfld_three NATIVE_COMMAND "${OCTOII_AMR_THREE_LAUNCHER}")
       set(mcfld_three_options ${amr_hpx_options})

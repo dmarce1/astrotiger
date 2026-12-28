@@ -1,4 +1,4 @@
-// Private, collective restart of the accepted prescribed-opacity IMC pilot.
+// Private, collective restart of the accepted fixed-step IMC pilot.
 #pragma once
 
 #include <cstddef>
@@ -34,6 +34,8 @@ struct CheckpointTraffic {
 // exchanges are counted even if the final resident limit vetoes a step.
 struct PacketWork {
     std::size_t accepted = 0, regrids = 0;
+    std::size_t passes = 0; // Includes every recoil replay.
+    void account(PacketPatch::Result const &flight);
     std::size_t sent = 0, received = 0, resumed = 0, terminal = 0;
     std::size_t flightBuffers = 0, peakFlight = 0;
     std::size_t flightPeers = 0, migrationPeers = 0, handoffRounds = 0;
@@ -59,6 +61,13 @@ struct PacketRestart {
     static PacketRestart start(Config const &config, std::shared_ptr<LeafMesh const> mesh,
         Time dt, PacketPlacement const &placement, PacketInitializer const &initialize);
 
+    // Radiation substep only, with moving gas, Kramers absorption and a
+    // zero initial census. No gas fluxes or external luminosity. A rejected
+    // centered step is reported to the caller, never silently subdivided.
+    using GasInitializer = std::function<Conserved(std::uint32_t)>;
+    static PacketRestart startThermal(Config const &config, std::shared_ptr<LeafMesh const> mesh,
+        Time dt, PacketPlacement const &placement, GasInitializer const &initialize);
+
     // The placement applies on each actual regrid. On rejection the last
     // accepted interval is intact. Retry with the same target and a revised
     // local admission limit. No checkpoint is required between intervals.
@@ -66,7 +75,13 @@ struct PacketRestart {
         std::size_t residentLimit = std::numeric_limits<std::size_t>::max());
     CheckpointTraffic save(std::string const &path) const;
 
-    void advance(); // Single fixed-mesh control.
+    void advance(); // Single fixed-mesh prescribed control.
+
+private:
+    static PacketRestart begin(Config const &, std::shared_ptr<LeafMesh const>, Time,
+        PacketPlacement const &, PacketInitializer const &, GasInitializer const &);
+    PacketPatch::Result thermalStep(std::vector<Conserved> &trial,
+        std::vector<PacketPatch::Medium> &medium, PacketWork &work) const;
 };
 
 struct PacketCheckpoint {
