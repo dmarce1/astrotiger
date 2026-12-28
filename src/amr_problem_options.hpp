@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -57,8 +58,14 @@ inline void checkRadiationFV(std::string const &name, Options const &options, bo
         throw std::invalid_argument(name + " AMR requires an ideal gas with gamma=5/3");
 }
 
+inline bool advectedAir(std::string_view name) {
+    if (name.ends_with("_3d"))
+        name.remove_suffix(3);
+    return name == "isentropic_vortex" || name == "advected_square" || name == "advected_square_slow";
+}
+
 inline bool volumeEuler(std::string_view name) {
-    return name == "kelvin_helmholtz_3d" || name == "gresho_3d" ||
+    return name == "kelvin_helmholtz_3d" || name == "gresho_3d" || advectedAir(name) ||
         (name.ends_with("_3d") && acoustic(name.substr(0, name.size() - 3)));
 }
 
@@ -84,8 +91,10 @@ inline void checkBoundaryFV(std::string const &name, Options const &options, boo
     }
 }
 
-inline void checkVolumeDG(std::string const &name, Options const &options, Run const &run, bool rotor) {
+inline void checkPeriodicDG(std::string const &name, Options const &options, Run const &run, bool rotor) {
     if (options.grid.boxLength != 1) {
+        if (name.starts_with("isentropic_vortex"))
+            throw std::invalid_argument(name + " AMR has fixed length 10. Leave --grid.boxLength at its default");
         if (name.starts_with("acoustic_"))
             throw std::invalid_argument(name + " AMR has fixed length sqrt(3). Leave --grid.boxLength at its default");
         throw std::invalid_argument(name + " requires --grid.boxLength=1");
@@ -104,6 +113,17 @@ inline void checkVolumeDG(std::string const &name, Options const &options, Run c
             throw std::invalid_argument(name + " AMR requires --amr.subcycle=false");
         if (h.mhdCleaning != MhdCleaning::ct)
             throw std::invalid_argument(name + " AMR requires --hydro.mhdCleaning=ct");
+    }
+    bool const air = advectedAir(name);
+    if (air) {
+        // Initial DG quadrature assumes both contact faces fall on base cell boundaries.
+        if (name.starts_with("advected_square") && run.width % 4)
+            throw std::invalid_argument(name + " AMR requires grid.cellsPerAxis divisible by four");
+        auto const *cuda = std::getenv("OCTOII_CUDA");
+        if (cuda && *cuda && std::string_view(cuda) != "0")
+            throw std::invalid_argument(name + " AMR requires OCTOII_CUDA=0");
+    }
+    if (rotor || air) {
         if (h.gamma != 1.4)
             throw std::invalid_argument(name + " AMR requires --hydro.gamma=1.4");
     } else if (h.gamma != 5.0 / 3.0) {
@@ -111,8 +131,12 @@ inline void checkVolumeDG(std::string const &name, Options const &options, Run c
     }
     auto const &a = options.amr;
     int const block = rotor && a.layout == "patch" && run.width < 16 ? 2 : a.blockSize;
-    if (run.width < 4 || !amr::fitsHierarchy<3>(run.width, a.levels) ||
-        block < 2 || block % 2 || run.width % block) {
+    bool const planar = !name.ends_with("_3d");
+    if (planar && a.partition != AmrPartition::level)
+        throw std::invalid_argument(name + " AMR requires amr.partition=level");
+    bool const fits = planar ? amr::fitsHierarchy<2>(run.width, a.levels) :
+        amr::fitsHierarchy<3>(run.width, a.levels);
+    if (run.width < 4 || !fits || block < 2 || block % 2 || run.width % block) {
         throw std::invalid_argument(name + " AMR requires a valid hierarchy and an even block size dividing the width");
     }
 }

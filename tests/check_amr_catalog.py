@@ -129,34 +129,55 @@ def check_stationary_monopole(records, name):
         invoke(*refined, "--hydro.eos=helmholtz", rejection="gamma=5/3")
 
 
-def check_volume_dg(records, name):
-    acoustic = name.startswith("acoustic_")
+def check_periodic_dg(records, name, air=False):
+    dimensions = 3 if name.endswith("_3d") else 2
+    width = 8 if dimensions == 3 else 16
     row = records[name]
-    expected = ("runVolumeHydro", 2, ["newtonian"])
+    driver = "runVolumeHydro" if dimensions == 3 else "runLiteratureHydro"
+    expected = (driver, 2, ["newtonian"])
     check((row["driver"], row["default_order"], row["modes"]) == expected and
           row["distributed_amr_layouts"] == ["patch", "octree"], f"Incorrect {name} capabilities")
-    base = ["--run.problem=" + name.replace("_", "-"), "--grid.cellsPerAxis=8",
+    base = ["--run.problem=" + name.replace("_", "-"), f"--grid.cellsPerAxis={width}",
             "--run.finalTime=0.00001"]
     uniform = invoke(*base)
     marker = f"case={name} steps="
     check(marker in uniform and f"order={row['default_order']} " in uniform
           and "amr dimensions=" not in uniform, f"Lost uniform {name}")
-    refined = [*base, "--amr.levels=1", "--amr.subcycle=false"]
+    gamma_error = "--hydro.gamma=1.4" if air else "published hydro.gamma"
+    invoke(*base, "--amr.levels=1", "--hydro.gamma=1.5", rejection=gamma_error)
+    if air:
+        invoke(*base, "--amr.levels=1", rejection=gamma_error)
+        invoke(*base, "--checkpoint.restart=missing", rejection="Checkpoint restart is unavailable")
+        base.append("--hydro.gamma=1.4")
+        if name.startswith("advected_square"):
+            invoke(base[0], "--grid.cellsPerAxis=10", "--amr.layout=octree", "--amr.blockSize=2",
+                   "--hydro.gamma=1.4", rejection="divisible by four")
+    refined = [*base, "--amr.levels=1"]
     for layout in ("patch", "octree"):
         extra = ["--grid.order=3", "--amr.blockSize=2"] if layout == "octree" else []
+        if air and layout == "octree":
+            extra.append("--run.mode=newtonian")
+        else:
+            extra.append("--amr.subcycle=false")
         log = invoke(*refined, f"--amr.layout={layout}", *extra)
-        check("width=8 order=3 " in log and f"amr dimensions=3 layout={layout} " in log,
+        check(f"problem={name} " in log and f"width={width} order=3 " in log
+              and f"amr dimensions={dimensions} layout={layout} " in log,
               f"Wrong {name} {layout} solver")
     log = invoke(*base, "--amr.layout=octree", "--amr.blockSize=2")
-    check("width=8 order=3 " in log and "amr dimensions=3 layout=octree " in log,
+    check(f"width={width} order=3 " in log and f"amr dimensions={dimensions} layout=octree " in log,
           f"Zero-level {name} octree lost its DG path")
+    if dimensions == 2:
+        invoke(*refined, "--amr.partition=morton", rejection="amr.partition=level")
     invoke(*refined, "--amr.layout=octree", "--amr.blockSize=3", rejection="even block size")
-    length = "fixed length sqrt(3)" if acoustic else "requires --grid.boxLength=1"
+    length = "requires --grid.boxLength=1"
+    if name.startswith("acoustic_"):
+        length = "fixed length sqrt(3)"
+    if name.startswith("isentropic_vortex"):
+        length = "fixed length 10"
     for flag, reason in [
             ("grid.order=1", f"{name} AMR requires grid.order=3"),
             ("hydro.integrator=ader", "requires RK and modal DG"),
             ("hydro.reconstruction=weno", "requires RK and modal DG"),
-            ("hydro.gamma=1.5", "published hydro.gamma"),
             ("hydro.species=1", "hydro.species is unavailable"),
             ("grid.scale.rate=1", "grid.scale requires"),
             ("grid.boxLength=2", length),
@@ -333,7 +354,10 @@ def main():
         check_boundary_fv(records, name)
     for direction in ("left", "right", "standing"):
         check_boundary_fv(records, "acoustic_" + direction)
-        check_volume_dg(records, f"acoustic_{direction}_3d")
+        check_periodic_dg(records, f"acoustic_{direction}_3d")
+    for profile in ("isentropic_vortex", "advected_square", "advected_square_slow"):
+        check_periodic_dg(records, profile, air=True)
+        check_periodic_dg(records, profile + "_3d", air=True)
     check_unsupported_hydro(records)
     check_resident_fld()
     for name in ("gaussian_pulse", "gaussian_pulse_m1"):
@@ -347,7 +371,7 @@ def main():
             invoke(f"--run.problem={prefix}_3d_p{degree}", "--amr.levels=1", rejection="AMR and ADER require")
             invoke(f"--run.problem={prefix}_p{degree}", "--amr.levels=1", rejection="AMR and ADER require")
     for name in ("kelvin_helmholtz_3d", "gresho_3d"):
-        check_volume_dg(records, name)
+        check_periodic_dg(records, name)
     check_rotor(records)
     for name in ("brio_wu_3d", "ryu_jones_2a_3d", "orszag_tang_3d",
                  "mhd_blast_3d", "mhd_blast_axis_3d", "current_sheet_3d"):
