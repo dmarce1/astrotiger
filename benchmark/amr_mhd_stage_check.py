@@ -172,7 +172,7 @@ def verify(audit, control):
 
 
 
-def check_probe(audit, probe):
+def check_probe(audit, probe, *, step_limit=176):
     """Validate paired work from the terminal step, without storing two traces."""
     base, last = trace(audit)
     require(last.event == "R" and base["3"] == 171, "expected the step-172 rejection")
@@ -236,12 +236,13 @@ def check_probe(audit, probe):
     negative = "failure" in result
     tag = "ACCEPTED " if negative else "CHECKPOINT "
     require(final.event == ("R" if negative else "3"), "wrong probe termination")
-    require(int(result[tag]["steps"]) == 171 + events["3"] <= 176, "probe step count")
+    require(int(result[tag]["steps"]) == 171 + events["3"] <= step_limit, "probe step count")
     remote = result["Terminal veto "] if negative else result[tag]
     require(all(int(remote[k]) > 0 for k in ("remote", "bytes", "buffers", "faces", "mixed")),
             "probe did not exercise a remote owner")
     print("Matched original audit and paired probe events", dict(events))
     print("Probe result", result[tag])
+    return events
 
 
 if __name__ == "__main__":

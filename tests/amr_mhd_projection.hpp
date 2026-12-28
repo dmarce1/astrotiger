@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <stdexcept>
@@ -11,10 +12,32 @@
 
 namespace sheet_probe {
 
+// An inadmissible intermediate polynomial returns a failed Margin with
+// pressureRatio still set to its initializer. Report the actual minimum
+// without letting this diagnostic participate in acceptance.
+inline double reportedRatio(volume_retry::Margin const &margin, volume_retry::Nodes const &nodes,
+    volume_retry::State const &mean) {
+    if (margin.minimum > 0)
+        return margin.pressureRatio;
+    double lowest = mean.getPressure();
+    for (size_t q = 0; q < nodes[0].size(); ++q) {
+        volume_retry::State u{};
+        for (int f = 0; f < 8; ++f)
+            u[f] = nodes[f][q];
+        if (!(u[3] > 0 && std::isfinite(u[3])))
+            throw std::runtime_error("invalid intermediate density");
+        double const pressure = u.getPressure();
+        if (!std::isfinite(pressure))
+            throw std::runtime_error("nonfinite intermediate pressure");
+        lowest = std::min(lowest, pressure);
+    }
+    return lowest / mean.getPressure();
+}
+
 // The prior retry can edit other cells while a cold fine cell misses the
 // pressure target within 32 iterations. Continue only those projections.
 inline double retry(volume_retry::Grid &grid, volume_retry::Report &report,
-    volume_retry::Report const &failed, auto const &step) {
+    volume_retry::Report const &failed, auto const &step, bool extended = false) {
     using namespace volume_retry;
     Report attempt = report;
     auto edits = propose(grid, attempt, Trigger::sheetPressure);
@@ -47,16 +70,17 @@ inline double retry(volume_retry::Grid &grid, volume_retry::Report &report,
                 std::fprintf(stderr, "Cold patch=%zu cell=%d level=%d q=%d p=%.12g anchor=%.12g "
                     "mean=%.12g ratio=%.12g ratio32=%.12g\n", p, c, grid.region(p).level,
                     old.node, old.pressure, old.anchor, mean.getPressure(),
-                    old.pressureRatio, first.pressureRatio);
+                    old.pressureRatio, reportedRatio(first, nodes, mean));
             }
             // Each block begins by checking the last iterate, including
             // the update made on iteration 32 of the preceding block.
-            for (int block = 2; block <= 8; ++block) {
+            int const limit = extended ? 32 : 8;
+            for (int block = 2; block <= limit; ++block) {
                 bool const accepted = project(u[4], nodes, mean);
                 auto const next = margin(u, nodes, mean);
                 if (exhausted == 1)
                     std::fprintf(stderr, "Projection block=%d accepted=%d ratio=%.12g\n",
-                        block, int(accepted), next.pressureRatio);
+                        block, int(accepted), reportedRatio(next, nodes, mean));
                 if (!accepted)
                     continue;
                 if (next.minimum > Margin::threshold && next.pressureRatio > old.pressureRatio) {
