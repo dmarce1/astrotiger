@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 400" role="img" aria-labelledby="title">
+<title id="title">Gravity on 128 cubed. Fourth-order periodic FFT takes 34.7 ms on eight localities versus 363 ms for multigrid. Isolated FFT takes 129 ms. Isolated multigrid is serial.</title>
+<rect width="900" height="400" fill="white"/>
+<g font-family="DejaVu Sans, sans-serif" fill="#192c40">
+<text x="25" y="29.0" font-size="21" fill="#192c40" text-anchor="start" font-weight="700">128³ gravity on MrCharlie</text>
+<text x="25" y="52.0" font-size="14" fill="#192c40" text-anchor="start" font-weight="400">Warm solve time in ms   ·   Log scale   ·   Lower is better</text>
+<rect x="25" y="68" width="23" height="4" fill="#006d73"/>
+<text x="57" y="75.0" font-size="14" fill="#006d73" text-anchor="start" font-weight="600">FFT4</text>
+<rect x="138" y="68" width="23" height="4" fill="#b64c11"/>
+<text x="170" y="75.0" font-size="14" fill="#b64c11" text-anchor="start" font-weight="600">Multigrid</text>
+<rect x="284" y="68" width="23" height="4" fill="#66628c"/>
+<text x="316" y="75.0" font-size="14" fill="#66628c" text-anchor="start" font-weight="600">Previous isolated FFT4</text>
+<text x="76" y="105.0" font-size="17" fill="#192c40" text-anchor="start" font-weight="700">Periodic</text>
+<text x="66" y="345.0" font-size="12" fill="#526079" text-anchor="end" font-weight="400">32</text>
+<path d="M76 341L346 341" fill="none" stroke="#d7e1e9"/>
+<text x="66" y="301.0" font-size="12" fill="#526079" text-anchor="end" font-weight="400">64</text>
+<path d="M76 297L346 297" fill="none" stroke="#d7e1e9"/>
+<text x="66" y="257.0" font-size="12" fill="#526079" text-anchor="end" font-weight="400">128</text>
+<path d="M76 253L346 253" fill="none" stroke="#d7e1e9"/>
+<text x="66" y="213.0" font-size="12" fill="#526079" text-anchor="end" font-weight="400">256</text>
+<path d="M76 209L346 209" fill="none" stroke="#d7e1e9"/>
+<text x="66" y="169.0" font-size="12" fill="#526079" text-anchor="end" font-weight="400">512</text>
+<path d="M76 165L346 165" fill="none" stroke="#d7e1e9"/>
+<text x="66" y="125.0" font-size="12" fill="#526079" text-anchor="end" font-weight="400">1024</text>
+<path d="M76 121L346 121" fill="none" stroke="#d7e1e9"/>
+<text x="76" y="365.0" font-size="13" fill="#192c40" text-anchor="middle" font-weight="400">1</text>
+<text x="166" y="365.0" font-size="13" fill="#192c40" text-anchor="middle" font-weight="400">2</text>
+<text x="256" y="365.0" font-size="13" fill="#192c40" text-anchor="middle" font-weight="400">4</text>
+<text x="346" y="365.0" font-size="13" fill="#192c40" text-anchor="middle" font-weight="400">8</text>
+<text x="211" y="388.0" font-size="13" fill="#192c40" text-anchor="middle" font-weight="400">HPX localities</text>
+<polyline points="76,145.2 166,143.2 256,174.4 346,186.8" stroke="#b64c11" stroke-width="3" fill="none"/>
+<circle cx="76" cy="145.2" r="4.5" fill="#b64c11" stroke="white"/>
+<circle cx="166" cy="143.2" r="4.5" fill="#b64c11" stroke="white"/>
+<circle cx="256" cy="174.4" r="4.5" fill="#b64c11" stroke="white"/>
+<circle cx="346" cy="186.8" r="4.5" fill="#b64c11" stroke="white"/>
+<text x="357" y="191.8" font-size="14" fill="#b64c11" text-anchor="start" font-weight="700">363</text>
+<polyline points="76,220.5 166,258.2 256,298.1 346,335.9" stroke="#006d73" stroke-width="3" fill="none"/>
+<circle cx="76" cy="220.5" r="4.5" fill="#006d73" stroke="white"/>
+<circle cx="166" cy="258.2" r="4.5" fill="#006d73" stroke="white"/>
+<circle cx="256" cy="298.1" r="4.5" fill="#006d73" stroke="white"/>
+<circle cx="346" cy="335.9" r="4.5" fill="#006d73" stroke="white"/>
+<text x="357" y="340.9" font-size="14" fill="#006d73" text-anchor="start" font-weight="700">34.7</text>
+<text x="512" y="105.0" font-size="17" fill="#192c40" text-anchor="start" font-weight="700">Isolated</text>
+<text x="502" y="345.0" font-size="12" fill="#526079" text-anchor="end" font-weight="400">32</text>
+<path d="M512 341L782 341" fill="none" stroke="#d7e1e9"/>
+<text x="502" y="301.0" font-size="12" fill="#526079" text-anchor="end" font-weight="400">64</text>
+<path d="M512 297L782 297" fill="none" stroke="#d7e1e9"/>
+<text x="502" y="257.0" font-size="12" fill="#526079" text-anchor="end" font-weight="400">128</text>
+<path d="M512 253L782 253" fill="none" stroke="#d7e1e9"/>
+<text x="502" y="213.0" font-size="12" fill="#526079" text-anchor="end" font-weight="400">256</text>
+<path d="M512 209L782 209" fill="none" stroke="#d7e1e9"/>
+<text x="502" y="169.0" font-size="12" fill="#526079" text-anchor="end" font-weight="400">512</text>
+<path d="M512 165L782 165" fill="none" stroke="#d7e1e9"/>
+<text x="502" y="125.0" font-size="12" fill="#526079" text-anchor="end" font-weight="400">1024</text>
+<path d="M512 121L782 121" fill="none" stroke="#d7e1e9"/>
+<text x="512" y="365.0" font-size="13" fill="#192c40" text-anchor="middle" font-weight="400">1</text>
+<text x="602" y="365.0" font-size="13" fill="#192c40" text-anchor="middle" font-weight="400">2</text>
+<text x="692" y="365.0" font-size="13" fill="#192c40" text-anchor="middle" font-weight="400">4</text>
+<text x="782" y="365.0" font-size="13" fill="#192c40" text-anchor="middle" font-weight="400">8</text>
+<text x="647" y="388.0" font-size="13" fill="#192c40" text-anchor="middle" font-weight="400">HPX localities</text>
+<polyline points="512,123.9 602,153.8 692,176.4 782,214.1" stroke="#66628c" stroke-width="3" fill="none" stroke-dasharray="6 5"/>
+<circle cx="512" cy="123.9" r="4.5" fill="#66628c" stroke="white"/>
+<circle cx="602" cy="153.8" r="4.5" fill="#66628c" stroke="white"/>
+<circle cx="692" cy="176.4" r="4.5" fill="#66628c" stroke="white"/>
+<circle cx="782" cy="214.1" r="4.5" fill="#66628c" stroke="white"/>
+<text x="793" y="219.1" font-size="14" fill="#66628c" text-anchor="start" font-weight="700">236</text>
+<circle cx="512" cy="167.3" r="4.5" fill="#b64c11" stroke="white"/>
+<path d="M512 173V202" fill="none" stroke="#b64c11"/>
+<text x="510" y="216" font-size="14" fill="#b64c11" text-anchor="start" font-weight="700">494 ms</text>
+<text x="510" y="232" font-size="13" fill="#b64c11">serial</text>
+<polyline points="512,146.2 602,186.6 692,222.2 782,252.5" stroke="#006d73" stroke-width="3" fill="none"/>
+<circle cx="512" cy="146.2" r="4.5" fill="#006d73" stroke="white"/>
+<circle cx="602" cy="186.6" r="4.5" fill="#006d73" stroke="white"/>
+<circle cx="692" cy="222.2" r="4.5" fill="#006d73" stroke="white"/>
+<circle cx="782" cy="252.5" r="4.5" fill="#006d73" stroke="white"/>
+<text x="793" y="257.5" font-size="14" fill="#006d73" text-anchor="start" font-weight="700">129</text>
+</g></svg>
