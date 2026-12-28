@@ -57,6 +57,7 @@ ACOUSTIC = ("acoustic_left", "acoustic_right", "acoustic_standing")
 VOLUME_TUBES = {"double_rarefaction_3d": [(1, 2)], "shu_osher_3d": [(1, 10)],
                 "interacting_blasts_3d": [(1, 10), (9, 10)], "leblanc_3d": [(1, 3)],
                 "noh_wall_3d": [(0, 1)]}
+PHYSICAL = ("implosion", "implosion_3d", "noh", "noh_3d")
 VOLUME_M1 = ("radiation_front_3d_m1", "gaussian_pulse_3d_m1")
 SLAB_P1 = "gaussian_pulse_p1"
 CUBE_P1 = "gaussian_pulse_3d_p1"
@@ -81,7 +82,7 @@ def options(problem, family, width, threshold=0.08):
         stop = ".012"
     if problem == CUBE_P1:
         stop = ".023"
-    if problem in VOLUME_TUBES:
+    if problem in VOLUME_TUBES or problem in PHYSICAL:
         stop = ".0001" if problem == "interacting_blasts_3d" else ".001"
     if problem in VOLUME_M1:
         stop = ".06"
@@ -92,9 +93,9 @@ def options(problem, family, width, threshold=0.08):
               "--amr.layout=octree", f"--amr.blockSize={block}", f"--amr.threshold={threshold}"]
     if problem in VOLUME_M1:
         result += ["--grid.order=1", "--output.interval=11"]
-    if family == "volume_tube":
+    if family in ("volume_tube", "physical"):
         result += ["--grid.order=1", "--hydro.integrator=rk"]
-        if problem[:-3] in TUBES:
+        if problem[:-3] in TUBES or problem.startswith("implosion"):
             result.append("--hydro.gamma=1.4")
         return result
     if family != "rad":
@@ -128,7 +129,7 @@ def read_manifest():
     cases, pilots = manifest["cases"], manifest["pilots"]
     dedicated = manifest["dedicated"]
     if (manifest["schema"] != 1 or len(cases) != 40 + len(PULSES) + len(MONOPOLES) + len(DG_VOLUMES) +
-            len(ADVECTED) + len(VOLUME_TUBES) + len(VOLUME_M1) or
+            len(ADVECTED) + len(VOLUME_TUBES) + len(VOLUME_M1) + len(PHYSICAL) or
             set(cases) & dedicated.keys() or
             (cases.keys() | dedicated.keys()) & pilots.keys()):
         raise ValueError("expected distinct baseline controls, dedicated suites and pilots")
@@ -540,6 +541,99 @@ def compare_volume_tube(args, root, name, width):
     return dict(comparison="exact volume profiles", widths=result)
 
 
+def check_physical_profile(path, name, width, cells, fine):
+    axes = "xyz" if name.endswith("_3d") else "xy"
+    length = .3 if name.startswith("implosion") else 1.
+    side = 2 * width
+    occupied = bytearray(side**len(axes))
+    count = refined = 0
+    with path.open() as stream:
+        rows = csv.DictReader(stream)
+        fields = ["time", *axes, "rho", *("v" + a for a in axes), "p", "energy", "tau",
+                  "specific_internal_energy", "using_tau"]
+        if name.startswith("noh"):
+            fields.extend(["rho_reference", *("v" + a + "_reference" for a in axes), "p_reference"])
+        if rows.fieldnames != [*fields, "level", "dx"]:
+            raise ValueError(f"wrong physical profile columns for {name}")
+        for row in rows:
+            if (None in row or None in row.values() or not all(math.isfinite(float(v)) for v in row.values())
+                    or float(row["time"]) != .001 or min(float(row[k]) for k in ("rho", "p", "energy")) <= 0):
+                raise ValueError("invalid physical cell")
+            level = int(row["level"])
+            dx = float(row["dx"])
+            if level not in (0, 1) or dx != length / (width << level):
+                raise ValueError("invalid physical level or spacing")
+            spans = []
+            stride = 2 >> level
+            for axis in axes:
+                pos = float(row[axis])
+                index = round(pos / dx - .5)
+                if not 0 <= index < width << level or pos != (index + .5) * dx:
+                    raise ValueError("misaligned physical cell")
+                spans.append(range(index * stride, (index + 1) * stride))
+            for point in itertools.product(*spans):
+                index = 0
+                for coord in point:
+                    index = index * side + coord
+                if occupied[index]:
+                    raise ValueError("overlapping physical cells")
+                occupied[index] = 1
+            count += 1
+            refined += level
+    if 0 in occupied or count != cells or refined != fine:
+        raise ValueError("incomplete physical mesh")
+
+
+def check_physical_state(state, name, width):
+    axes = "xyz" if name.endswith("_3d") else "xy"
+    cells, fine = int(state["cells"]), int(state["fine_cells"])
+    ratio = 2**len(axes)
+    gamma = 1.4 if name.startswith("implosion") else 5 / 3
+    if (state["case"] != name or state["order"] != "1" or float(state["t"]) != .001 or
+            not math.isclose(float(state["gamma"]), gamma) or
+            any(int(state["n" + axis]) != width for axis in axes) or
+            not all(math.isfinite(float(v)) for k, v in state.items() if k != "case") or
+            not 0 < fine < cells or (cells - width**len(axes))*ratio != fine*(ratio - 1) or
+            int(state["steps"]) <= 0 or int(state["updates"]) != cells * int(state["steps"]) or
+            min(float(state[k]) for k in ("rho_min", "p_min", "mass", "energy")) <= 0):
+        raise ValueError("invalid physical state or mesh")
+    for key in ("mass", "energy", *("m" + axis for axis in axes)):
+        scale = max(1., abs(float(state[key])), abs(float(state["boundary_" + key])))
+        if abs(float(state[key + "_error"])) > 1.e-9 * scale:
+            raise ValueError(f"physical {key} budget failure")
+    for axis in axes:
+        for side in ("0", "1"):
+            for key in ("mass", "energy", "normal"):
+                if axis + side + "_" + key not in state:
+                    raise ValueError("missing face budget")
+
+
+def compare_physical(args, root, name, width):
+    flags = options(name, "physical", width)
+    profiles = []
+    for distributed in (False, True):
+        folder = root / ("two" if distributed else "one")
+        folder.mkdir()
+        output = patches.run([*patches.command(args, distributed), *flags], folder)
+        profiles.append(folder / f"{name}.csv")
+        setup, state = fields(output, "problem="), fields(output, "case=")
+        if distributed:
+            work = tube_work(state, int(state["cells"]), True)
+            for key in ("diagnostic_bytes", "diagnostic_buffers"):
+                work[key] = int(state.pop(key))
+        else:
+            if state["localities"] != "1":
+                raise ValueError("expected one physical owner")
+            for key in (*TUBE_TRAFFIC, "diagnostic_bytes", "diagnostic_buffers"):
+                del state[key]
+            reference = setup, state
+    if reference != (setup, state) or setup["problem"] != name or not filecmp.cmp(*profiles, shallow=False):
+        raise ValueError(f"different physical profiles or budgets for {name}")
+    check_physical_state(state, name, width)
+    check_physical_profile(profiles[0], name, width, int(state["cells"]), int(state["fine_cells"]))
+    return dict(comparison="exact physical profiles and budgets", traffic=work, diagnostics=state)
+
+
 def check_volume_m1(report, diagnostics, n):
     if (report["backend"] != "cpu" or int(report["sites"]) != 2 or
             not n**3 < int(report["cells"]) < (2*n)**3 or
@@ -857,9 +951,9 @@ def rejection(args, root, name, distributed, reason=""):
         required = {"hlld": "--hydro.mhdSolver=hll", "subcycled": "--amr.subcycle=false",
                     "order-1": "grid.order=3"}
         message = f"{name} AMR requires {required[reason]}"
-    elif name in VOLUME_TUBES:
+    elif name in VOLUME_TUBES or name in PHYSICAL:
         command += ["--amr.layout=octree", "--amr.blockSize=2", "--amr.regridInterval=0"]
-        if name[:-3] in TUBES:
+        if name[:-3] in TUBES or name.startswith("implosion"):
             command.append("--hydro.gamma=1.4")
         if reason == "subcycled":
             command += ["--grid.order=1", "--amr.subcycle=true"]
@@ -930,11 +1024,11 @@ def main():
         rejected = ["one-site sod"]
         with tempfile.TemporaryDirectory(prefix="octoII-reject-") as root:
             rejection(args, root, "sod", False)
-            for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC, ROTOR, *VOLUME_TUBES)),
+            for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC, ROTOR, *VOLUME_TUBES, *PHYSICAL)),
                                   ("hlld", (ROTOR,)),
                                   ("order-3", (*PULSES, *MONOPOLES, *VOLUME_M1)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
                                   ("missing-gamma", ADVECTED),
-                                  ("order-2", ("radiation_hydro_3d", *VOLUME_TUBES)), ("", pilots)):
+                                  ("order-2", ("radiation_hydro_3d", *VOLUME_TUBES, *PHYSICAL)), ("", pilots)):
                 for name in names:
                     rejection(args, root, name, True, reason)
                     rejected.append(f"{reason} {name}".strip())
@@ -967,6 +1061,8 @@ def main():
                     report = compare_pn(args, Path(root), name, *params)
                 elif name in VOLUME_M1:
                     report = compare_volume_m1(args, Path(root), name, *params)
+                elif family == "physical":
+                    report = compare_physical(args, Path(root), name, *params)
                 elif family == "volume_tube":
                     report = compare_volume_tube(args, Path(root), name, *params)
                 elif family == "mcfld":

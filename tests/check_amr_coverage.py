@@ -83,6 +83,26 @@ class Coverage(unittest.TestCase):
                 coverage.tube_work(dict(state, **{key: "0"}), 10, True)
         coverage.tube_work(dict(state, remote_cf="0"), 10, False)
 
+    def test_physical_controls(self):
+        for name in coverage.PHYSICAL:
+            self.assertEqual(self.cases[name], ["physical", 10])
+            flags = coverage.options(name, *self.cases[name])
+            self.assertIn("--grid.order=1", flags)
+            self.assertEqual("--hydro.gamma=1.4" in flags, name.startswith("implosion"))
+        state = dict(case="implosion", order="1", t=".001", gamma="1.4", nx="10", ny="10",
+                     cells="160", fine_cells="80", steps="1", updates="160", rho_min=".125", p_min=".14")
+        for field in ("mass", "energy", "mx", "my"):
+            state.update({field: "1", "boundary_" + field: "0", field + "_error": "0"})
+        for side in ("x0", "x1", "y0", "y1"):
+            state.update({side + "_" + field: "0" for field in ("mass", "energy", "normal")})
+        coverage.check_physical_state(state, "implosion", 10)
+        for bad in (dict(fine_cells="0"), dict(my_error="1"), dict(mass_error="nan"), dict(p_min="0")):
+            with self.assertRaises(ValueError):
+                coverage.check_physical_state(dict(state, **bad), "implosion", 10)
+        del state["y1_normal"]
+        with self.assertRaisesRegex(ValueError, "face"):
+            coverage.check_physical_state(state, "implosion", 10)
+
     def test_volume_m1(self):
         work = dict(backend="cpu", sites="2", cells="25920", fine_cells="13824",
                     remote_faces="25", remote_mixed="12", active_mixed="1", halo_bytes="50",
