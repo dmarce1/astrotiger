@@ -30,17 +30,18 @@ void uniform(std::string const& name, int width, double end) {
     fv::Domains const domains{ref::Domain(name, width), ref::Domain(name, width * 2)};
     auto const& d = domains[0];
     ref::Grid<State> native(d);
-    fv::Mesh<State> mesh(width, amr::planar::layout(width, name));
+    fv::Mesh<State> mesh(width, amr::planar::layout(width, name), fv::topology<2>,
+        name == "double_mach" ? 4 : 1);
     auto const visit = [&](auto const& fn) {
         for (int p = 0; p < int(mesh.layout.size()); ++p) {
             if (!mesh.part.owns(p)) continue;
             auto const& box = mesh.layout[p].box;
             forEach(box, [&](auto const& x) {
-                fn(mesh.cells[p][box.flatten(x)], native.cells[d.index(x[0], x[1])]);
+                fn(mesh.cells[p][box.flatten(x)], native.cells[d.index(x[0], x[1])], x);
             });
         }
     };
-    visit([](auto& u, auto const& q) { u = q; });
+    visit([&](auto& u, auto const&, auto const& x) { u = fv::profile<State>(d, x); });
     fv::Stepper<State> step(mesh, domains);
     double time = 0;
     int cycles = 0;
@@ -49,7 +50,7 @@ void uniform(std::string const& name, int width, double end) {
         double const expected = native.advance(time, left, 1);
         double const dt = step.advance(time, left);
         bool ok = expected == dt && native.retries == step.retries;
-        visit([&](auto const& u, auto const& q) {
+        visit([&](auto const& u, auto const& q, auto const&) {
             for (int f = 0; f < State::fieldCount(); ++f)
                 ok &= std::bit_cast<std::uint64_t>(u[f]) == std::bit_cast<std::uint64_t>(q[f]);
         });
@@ -149,7 +150,8 @@ fv::Domains rtDomains() {
     return {ref::Domain(rtName, rtWidth), ref::Domain(rtName, 2 * rtWidth)};
 }
 
-void visitOwned(fv::Mesh<Gas>& mesh, auto const& visit) {
+template <class State>
+void visitOwned(fv::Mesh<State>& mesh, auto const& visit) {
     for (int p = 0; p < int(mesh.layout.size()); ++p) {
         if (!mesh.part.owns(p)) continue;
         auto const& [level, box] = mesh.layout[p];
@@ -273,15 +275,64 @@ void quietRt(bool jumpOnTransition) {
     require(ok, "mixed planar RT equilibrium drift");
 }
 
-void retryRt() {
-    auto const d = rtDomains();
-    fv::Mesh<Gas> mesh(rtWidth, amr::planar::layout(rtWidth, rtName), fv::rtTopology<2>);
+// Put a single post-shock state on the whole mesh. A cut face is an
+// area-weighted sum of two fluxes, including at a nonzero stage time.
+// Check all components of the integrated flux on each of the four sides.
+void machFaces() {
+    using State = ref::Air;
+    constexpr int w = 8;
+    fv::Domains const d{ref::Domain("double_mach", w), ref::Domain("double_mach", 2 * w)};
+    fv::Mesh<State> mesh(w, fv::machLayout<2>(w), fv::machTopology<2>, 4);
+    auto const post = ref::machState<State>(true);
+    visitOwned(mesh, [&](State& u, int, auto const&) { u = post; });
+    fv::Stepper<State> step(mesh, d);
+    constexpr double t = .103, dt = .0002;
+    require(step.advance(t, dt) == dt, "unexpected Mach face test step");
+    std::array<State, 4> expected{};
+    double const foot = 1. / 6, top = foot + (1 + 20 * t) / std::sqrt(3.);
+    auto mirror = post;
+    mirror[1] *= -1;
+    State wall{};
+    wall[1] = solveRiemannProblem(mirror, post, 1)[1];
+    expected[0] = expected[1] = post.flux(0);
+    expected[2] = foot * post.flux(1) + (4 - foot) * wall;
+    expected[3] = top * post.flux(1) + (4 - top) * solveRiemannProblem(post, ref::machState<State>(false), 1);
+    // This manufactured constant state differs from the native initial
+    // profile, so only the accepted boundary integrals are used here.
+    fv::Report<State> report;
+    report.collect(mesh, step, d, false);
+    bool ok = true;
+    if (!dist::rank()) {
+        for (int side = 0; side < 4; ++side)
+            for (int f = 0; f < 4; ++f)
+                ok &= std::abs(report.flux[side][f] - dt * expected[side][f]) < 2.e-13;
+        std::printf("Mach split faces t=%.3f foot=%.8g top=%.8g\n", t, foot, top);
+    }
+    require(ok, "incorrect double Mach boundary integrals");
+
+    auto bad = fv::machLayout<2>(w);
+    bad.pop_back();
+    bool rejected = false;
+    try {
+        fv::machPlan(bad, w, fv::machTopology<2>);
+    } catch (std::invalid_argument const&) {
+        rejected = true;
+    }
+    require(rejected, "accepted missing block at the downstream boundary");
+}
+
+template <class State>
+void retry(std::string const& name, int width) {
+    bool const mach = name == "double_mach";
+    fv::Domains const d{ref::Domain(name, width), ref::Domain(name, width * 2)};
+    fv::Mesh<State> mesh(width, amr::planar::layout(width, name),
+        mach ? fv::machTopology<2> : fv::rtTopology<2>, mach ? 4 : 1);
     int last = -1;
-    visitOwned(mesh, [&](Gas& u, int l, auto const& x) { u = fv::profile<Gas>(d[l], x); });
+    visitOwned(mesh, [&](State& u, int l, auto const& x) { u = fv::profile<State>(d[l], x); });
     for (int p = 0; p < int(mesh.layout.size()); ++p)
         if (mesh.part.owns(p)) last = p;
-    require(last >= 0, "missing RT owner work");
-    fv::Stepper<Gas> step(mesh, d);
+    require(last >= 0, "missing owner work");
+    fv::Stepper<State> step(mesh, d);
     constexpr double dt = .0001;
     step.advance(0, dt);
     auto const accepted = mesh.cells;
@@ -301,15 +352,18 @@ void retryRt() {
     for (std::size_t i = 0; i < walls.size(); ++i) ok &= step.boundaries[i].total == walls[i].total;
     for (int p = 0; p < int(mesh.layout.size()); ++p)
         if (mesh.part.owns(p)) ok &= mesh.cells[p] == accepted[p];
-    require(ok, "rejected RT trial published state or source");
-    require(step.advance(dt, dt) == dt, "RT retry failed");
-    fv::Report<Gas> r;
+    require(ok, "rejected trial published state or source");
+    require(step.advance(dt, dt) == dt, "planar retry failed");
+    fv::Report<State> r;
     r.collect(mesh, step, d, false);
     if (!dist::rank()) {
-        ok &= std::abs(r.impulse + 1.5 * dt) < 1.e-15 && r.work < 0;
+        if (mach)
+            ok &= r.flux[0][2] > 0 && r.flux[2][2] < 0 && r.flux[3][2] < 0 && !r.impulse && !r.work;
+        else
+            ok &= std::abs(r.impulse + 1.5 * dt) < 1.e-15 && r.work < 0;
         for (double e : r.error) ok &= std::abs(e) < 1.e-12;
     }
-    require(ok, "RT retry count or balance incorrect");
+    require(ok, "planar retry count or balance incorrect");
 }
 
 }    // namespace
@@ -324,13 +378,18 @@ void checkPlanarFv() {
     uniform<ref::Air>("implosion", 4, 0.045);
     a.blockSize = 2;
     uniform<ref::Air>("implosion", 12, 2.5);
+    uniform<ref::Air>("double_mach", 16, .2);
     nativeNoh();
     uniformRt();
     a.levels = 1;
     failure();
     quietRt(false);
     quietRt(true);
-    retryRt();
+    retry<Gas>(rtName, rtWidth);
+    a.blockSize = 4;
+    machFaces();
+    retry<ref::Air>("double_mach", 8);
+    a.blockSize = 2;
     for (int width : {10, 16}) {
         for (std::string const name : {"implosion", "noh"}) {
             fv::Domains const d{ref::Domain(name, width), ref::Domain(name, width * 2)};

@@ -1,4 +1,4 @@
-// Fixed physical tiles on a square. Only the pilot controls use L0.
+// Fixed physical tiles on a plane. Only the pilot controls use L0.
 #pragma once
 
 #include <algorithm>
@@ -12,6 +12,7 @@
 namespace amr::planar {
 
 inline auto layout(int n, std::string_view name) {
+    if (name == "double_mach") return physical::machLayout<2>(n);
     auto const& a = getOptions().amr;
     int const b = a.blockSize;
     bool const rt = name == "rayleigh_taylor";

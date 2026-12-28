@@ -95,6 +95,7 @@ Diagnostics diagnostics(Job const& job, Mesh<State> const& mesh, Domains const& 
     Diagnostics out;
     bool const implosion = job.name == "implosion";
     bool const rt = job.name == "rayleigh_taylor";
+    bool const mach = job.name == "double_mach";
     auto const& part = mesh.part;
     auto const read = [&](Cell c) { return r.value(mesh, c); };
     auto const sample = [&] {
@@ -118,7 +119,7 @@ Diagnostics diagnostics(Job const& job, Mesh<State> const& mesh, Domains const& 
                         out.px += weight * u[0];
                         out.py += weight * u[1];
                     }
-                } else {
+                } else if (!mach) {
                     auto const exact = physical::profile<State>(d, x, job.end);
                     double const den = exact.getDensity();
                     out.rho += weight * std::abs(rho - den);
@@ -170,7 +171,9 @@ Diagnostics diagnostics(Job const& job, Mesh<State> const& mesh, Domains const& 
     }
     localPhase([&] {
         if (!distributed::rank()) return;
-        if (rt)
+        if (mach)
+            send[0] = {out.peak, out.peakX};
+        else if (rt)
             send[0] = {out.peak, out.peakX, out.kineticY, out.maxVy};
         else
             send[0] = {out.peak, out.peakX, out.symmetry, out.px, out.py, out.rho, out.velocity,
@@ -179,9 +182,11 @@ Diagnostics diagnostics(Job const& job, Mesh<State> const& mesh, Domains const& 
     for (auto const& row : distributed::exchange(std::move(send))) {
         if (row.empty()) continue;
         out.maximum(row.at(0), row.at(1));
-        if (rt) {
-            out.kineticY += row.at(2);
-            out.maxVy = std::max(out.maxVy, row.at(3));
+        if (rt || mach) {
+            if (rt) {
+                out.kineticY += row.at(2);
+                out.maxVy = std::max(out.maxVy, row.at(3));
+            }
             out.bytes += row.size() * sizeof(double);
             ++out.buffers;
             continue;
@@ -234,10 +239,12 @@ void report(Job const& job, Mesh<State> const& mesh, Domains const& domains, Rep
     Diagnostics const& diag, int cycles, std::size_t retries) {
     bool const noh = job.name == "noh";
     bool const rt = job.name == "rayleigh_taylor";
+    bool const mach = job.name == "double_mach";
     std::array<double, 4> boundary{};
     for (int i = 0; i < 4; ++i) {
         auto const& f = r.flux[i];
-        if (noh ? !(i % 2 ? f[2] < 0 && f[3] < 0 : f[2] > 0 && f[3] > 0) : f[2] != 0 || f[3] != 0)
+        if (mach ? !std::ranges::all_of(f, [](double v) { return std::isfinite(v); }) :
+            noh ? !(i % 2 ? f[2] < 0 && f[3] < 0 : f[2] > 0 && f[3] > 0) : f[2] != 0 || f[3] != 0)
             throw std::runtime_error("Invalid planar FV boundary flux");
         for (int k = 0; k < 4; ++k) boundary[k] += i % 2 ? -f[k] : f[k];
     }
@@ -252,7 +259,7 @@ void report(Job const& job, Mesh<State> const& mesh, Domains const& domains, Rep
     std::printf("case=%s steps=%d t=%.17g nx=%d ny=%d order=1 gamma=%.12g mass=%.17g energy=%.17g"
                 " boundary_mass=%.17g boundary_energy=%.17g work=%.17g mass_error=%.9g energy_error=%.9g"
                 " rho_min=%.9g p_min=%.9g rho_max=%.9g rho_peak_x=%.9g tau_uses=%zu samples=%zu retries=%zu",
-        job.name.c_str(), cycles, job.end, job.width, job.width, State::kGamma, r.final[2],
+        job.name.c_str(), cycles, job.end, domains[0].nx, domains[0].ny, State::kGamma, r.final[2],
         r.final[3], boundary[2], boundary[3], r.work, r.error[2], r.error[3], r.minRho, r.minP, r.maxRho,
         diag.peakX, r.fallback, r.cells * cycles, retries);
     for (int d = 0; d < 2; ++d) {
@@ -265,7 +272,9 @@ void report(Job const& job, Mesh<State> const& mesh, Domains const& domains, Rep
                 axis, s, flux[2], axis, s, flux[3], axis, s, flux[d]);
         }
     }
-    if (rt)
+    if (mach)
+        std::printf(" shock_top_x=%.17g", ref::machFront(1, job.end));
+    else if (rt)
         std::printf(" gravity_impulse=%.17g max_abs_vy=%.17g kinetic_y=%.17g",
             r.impulse, diag.maxVy, diag.kineticY);
     else if (noh)
@@ -289,7 +298,8 @@ distributed::WorkerReply evolve(Job const& job, Domains const& domains) {
     std::optional<Stepper<State>> step;
     localPhase([&] {
         mesh.emplace(job.width, layout(job.width, job.name),
-            job.name == "rayleigh_taylor" ? physical::rtTopology<2> : physical::topology<2>);
+            job.name == "rayleigh_taylor" ? physical::rtTopology<2> : physical::topology<2>,
+            job.name == "double_mach" ? 4 : 1);
         for (int p = 0; p < int(mesh->layout.size()); ++p) {
             if (!mesh->part.owns(p)) continue;
             auto const& [l, box] = mesh->layout[p];
@@ -350,11 +360,12 @@ void runAmrPlanarFv(Run const& run) {
     auto const& a = getOptions().amr;
     bool const noh = run.name == "noh";
     bool const rt = run.name == "rayleigh_taylor";
-    if ((!noh && !rt && run.name != "implosion") || run.srhd || run.integrator != "rk" || run.order != 1 ||
-        !run.restart.empty() || run.outputEvery || run.width < 4 || run.width > (rt ? 64 : 256) ||
+    bool const mach = run.name == "double_mach";
+    if ((!noh && !rt && !mach && run.name != "implosion") || run.srhd || run.integrator != "rk" || run.order != 1 ||
+        !run.restart.empty() || run.outputEvery || run.width < 4 || run.width > (rt || mach ? 64 : 256) ||
         a.layout != "octree" || a.levels != 1 || a.ratio != 2 || a.subcycle || a.regridInterval ||
         a.regridByFineStep || a.batchCycles || a.partition != AmrPartition::level ||
-        !(run.finalTime > 0 && run.finalTime <= (rt ? 5 : noh ? 0.6 : 2.5)))
+        !(run.finalTime > 0 && run.finalTime <= (mach ? 0.2 : rt ? 5 : noh ? 0.6 : 2.5)))
         throw std::invalid_argument("Invalid synchronized planar FV run");
     amr::planar::Job job{std::string(run.name), run.width, run.finalTime, run.output};
     if (d::sites() == 1) {

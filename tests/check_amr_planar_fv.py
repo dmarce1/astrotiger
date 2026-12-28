@@ -13,8 +13,9 @@ import subprocess
 import tempfile
 
 
-# Each Morton cut puts coarse/fine faces across owners at these widths, B2.
+# The Morton cuts cross coarse/fine faces at these widths and block sizes.
 CASES = {
+    "double_mach": (16, 0.2, 1.4, 1.0),
     "implosion": (10, 2.5, 1.4, 0.3),
     "noh": (10, 0.6, 5 / 3, 1.0),
     "rayleigh_taylor": (12, 5.0, 5 / 3, 1.0),
@@ -32,6 +33,8 @@ def close(x, y, tol=2e-11):
 
 def inspect(case, path, stats):
     width, end, gamma, length = CASES[case]
+    aspect = 4 if case == "double_mach" else 1
+    require(stats["nx"] == aspect * width and stats["ny"] == width, "wrong aspect ratio")
     rows = {}
     covered = set()
     conserved = [[], [], [], []]
@@ -51,8 +54,8 @@ def inspect(case, path, stats):
             close(q["time"], end)
             close(q["dx"], dx)
             i, j = (math.floor(q[axis] / dx) for axis in "xy")
-            for k, axis in zip((i, j), "xy"):
-                require(0 <= k < n, "cell outside domain")
+            for k, axis, size in zip((i, j), "xy", (aspect * n, n)):
+                require(0 <= k < size, "cell outside domain")
                 close(q[axis], (k + 0.5) * dx)
             scale = 2 >> level
             for a in range(scale):
@@ -66,13 +69,35 @@ def inspect(case, path, stats):
             close(q["specific_internal_energy"], q["p"] / ((gamma - 1) * rho))
             for values, v in zip(conserved, (rho*q["vx"], rho*q["vy"], rho, q["energy"])):
                 values.append(dx * dx * v)
-    require(len(covered) == 4 * width**2 and len(rows) == stats["cells"], "incomplete square")
+    require(len(covered) == 4 * aspect * width**2 and len(rows) == stats["cells"], "incomplete domain")
     require(sum(level for level, _, _ in rows) == stats["fine_cells"], "wrong fine count")
     require(0 < stats["fine_cells"] < stats["cells"], "not mixed")
     close(stats["gamma"], gamma)
     for values, field in zip(conserved, ("mx", "my", "mass", "energy")):
         close(math.fsum(values), stats[field])
         close(stats[field + "_error"], 0)
+    if case == "double_mach":
+        # Woodward & Colella (1984), IVc. The shocked area at t=0
+        # is the integral of x=1/6+y/sqrt(3), without cell sampling.
+        area = 1/6 + 0.5/math.sqrt(3)
+        energy = 701/6/(gamma-1) + 4*8.25**2
+        initial = {"mx": 33*math.sqrt(3)*area, "my": -33*area,
+                   "mass": 8*area + 1.4*(4-area),
+                   "energy": energy*area + (4-area)/(gamma-1)}
+        for field, value in initial.items():
+            close(stats[field], value + stats["boundary_" + field])
+        for field in ("mass", "energy"):
+            balance = math.fsum(stats[f"{a}0_{field}"] - stats[f"{a}1_{field}"] for a in "xy")
+            close(balance, stats["boundary_" + field])
+            require(stats["x0_" + field] > 0 > stats["y0_" + field] and stats["y1_" + field] < 0,
+                    "unexpected open boundary flux")
+        close(stats["work"], 0)
+        close(stats["shock_top_x"], 1/6 + (1 + 20*end)/math.sqrt(3))
+        # The pressure front has moved beyond the first unit square.
+        wall = [q for (_, _, j), q in rows.items() if j == 0]
+        require(max(q["p"] for q in wall if 1.5 < q["x"] < 2) > 10 and
+                max(q["p"] for q in wall if q["x"] > 3.75) < 2, "lost wall shock")
+        return
     if case == "rayleigh_taylor":
         # Native unit square. Integrate rho=(1,2), p=2.5-.5*rho*(y-.5)
         # and vy=.0025*(1-cos(2*pi*x))*(1-cos(2*pi*y)) independently.
@@ -139,6 +164,7 @@ def main():
 
     def run(root, case, sites, silent=False):
         width, end, gamma, _ = CASES[case]
+        block = 8 if case == "double_mach" else 2
         name = case
         folder = root / (case + ("_silent" if silent else str(sites)))
         folder.mkdir()
@@ -149,7 +175,7 @@ def main():
         problem = case if sites == 1 else case.replace("_", "-")
         command += [f"--run.problem={problem}", f"--run.finalTime={end}", "--grid.order=1",
                     f"--grid.cellsPerAxis={width}", f"--hydro.gamma={gamma}", "--amr.layout=octree",
-                    "--amr.levels=1", "--amr.ratio=2", "--amr.blockSize=2", "--amr.threshold=0.08",
+                    "--amr.levels=1", "--amr.ratio=2", f"--amr.blockSize={block}", "--amr.threshold=0.08",
                     "--amr.regridInterval=0", "--amr.subcycle=false", "--amr.partition=level",
                     f"--amr.distributed={str(sites > 1).lower()}", f"--output.enabled={str(not silent).lower()}"]
         proc = subprocess.run(command, cwd=folder, env=env, text=True, stdout=subprocess.PIPE,

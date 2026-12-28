@@ -141,7 +141,7 @@ public:
             for (int a = 0; a < D; ++a) {
                 if (!mesh.faces.physical[a]) continue;
                 if (!box.lowerBound(a)) add(flux[2 * a]);
-                if (box.upperBound(a) == d[level].nx) add(flux[2 * a + 1]);
+                if (box.upperBound(a) == extent(d[level], a)) add(flux[2 * a + 1]);
             }
             if (output && s) {
                 offset[p] = pos;
