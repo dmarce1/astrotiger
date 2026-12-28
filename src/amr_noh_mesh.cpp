@@ -22,12 +22,29 @@ Layout build(int width, Tags tags) {
     return makeLayout<1>(width, std::move(tags), mode, a.blockSize, topology);
 }
 
-// Test the relative density jump across every real face once. A coarse
-// neighbor and a fine neighbor use their own coordinates for tagging.
-Layout tagged(Mesh& mesh) {
+// Teyssier, A&A 385 (2002), §2.5 uses multiple flow gradients.
+// For the air tubes test relative density and pressure jumps and the
+// signed velocity difference in units of the larger sound speed. Taking
+// the magnitude *after* subtraction also detects symmetric expansion.
+template <class Gas>
+Layout tagged(LineMesh<Gas>& mesh) {
     auto const& a = getOptions().amr;
-    mesh.part.halos<distributed::HaloStencil::interfaces>(0, mesh.layout, 1, 0,
-        [&](Cell c, bool, auto const& transfer) { transfer(mesh.cells[c.patch][c.index][2]); });
+    constexpr bool mixed = std::is_same_v<Gas, Air>;
+    mesh.part.template halos<distributed::HaloStencil::interfaces>(0, mesh.layout, mixed ? 3 : 1, 0,
+        [&](Cell c, bool, auto const& transfer) {
+            auto& u = mesh.cells[c.patch][c.index];
+            transfer(u[2]);
+            if constexpr (mixed) {
+                // During tagging, remote slots hold only rho, mx and pressure.
+                transfer(u[0]);
+                if (mesh.part.owns(c.patch)) {
+                    double p = u.getPressure();
+                    transfer(p);
+                } else {
+                    transfer(u[3]);
+                }
+            }
+        });
     std::vector<int> keys;
     auto const tag = [&](Cell c, bool high) {
         auto const& [level, box] = mesh.layout[c.patch];
@@ -40,9 +57,20 @@ Layout tagged(Mesh& mesh) {
         if (keys.empty() || keys.back() != key) keys.push_back(key);
     };
     auto const jump = [&](Cell left, Cell right) {
-        double const l = mesh.cells[left.patch][left.index][2];
-        double const r = mesh.cells[right.patch][right.index][2];
-        if (std::abs(l - r) > a.threshold * std::max(l, r)) {
+        auto const& l = mesh.cells[left.patch][left.index];
+        auto const& r = mesh.cells[right.patch][right.index];
+        bool refine = std::abs(l[2] - r[2]) > a.threshold * std::max(l[2], r[2]);
+        if constexpr (mixed) {
+            if (!refine) {
+                // Only the left owner evaluates each face.
+                double const pl = l.getPressure();
+                double const pr = mesh.part.owns(right.patch) ? r.getPressure() : r[3];
+                double const du = l[0] / l[2] - r[0] / r[2];
+                refine = std::abs(pl - pr) > a.threshold * std::max(pl, pr) ||
+                    du * du > a.threshold * a.threshold * Gas::kGamma * std::max(pl / l[2], pr / r[2]);
+            }
+        }
+        if (refine) {
             tag(left, true);
             tag(right, false);
         }
@@ -93,7 +121,8 @@ std::vector<Span> spans(Layout const& layout) {
     return result;
 }
 
-void remap(Mesh const& old, Mesh& next, History& h) {
+template <class Gas>
+void remap(LineMesh<Gas> const& old, LineMesh<Gas>& next, History& h) {
     auto const before = spans(old.layout);
     auto const after = spans(next.layout);
     auto const sweep = [&](auto const& visit) {
@@ -132,7 +161,7 @@ void remap(Mesh const& old, Mesh& next, History& h) {
     auto const receive = distributed::exchange(std::move(send));
     std::vector<std::size_t> pos(sites);
     int previous = -1;
-    State donor;
+    Gas donor;
     sweep([&](Span a, Span b, int lo, int hi) {
         if (!next.part.owns(b.patch)) return;
         auto const src = old.part.owner(a.patch);
@@ -170,60 +199,75 @@ void remap(Mesh const& old, Mesh& next, History& h) {
 
 }    // namespace
 
-Mesh::Mesh(int n, Layout patches, Problem kind)
+template <class Gas>
+LineMesh<Gas>::LineMesh(int n, Layout patches, Problem kind)
   : width(n)
   , problem(kind)
   , layout(std::move(patches))
   , plan(layout, width, validateLayout(layout, width, getOptions().amr.levels, topology), false, false)
   , part(layout, plan, distributed::partition(layout, getOptions().amr.levels, distributed::sites(), false))
-  , cells(field()) {}
+  , cells(field()) {
+    if (air(problem) != std::is_same_v<Gas, Air>)
+        throw std::invalid_argument("Incompatible 1D equation of state");
+}
 
-Field Mesh::field() const {
+template <class Gas>
+typename LineMesh<Gas>::Field LineMesh<Gas>::field() const {
     Field result(layout.size());
     for (std::size_t p = 0; p < layout.size(); ++p)
         result[p].resize(part.owns(p) ? layout[p].box.volume() : part.ghostCount(p));
     return result;
 }
 
-Mesh initial(int width, Problem problem) {
+template <class Gas>
+LineMesh<Gas> initial(int width, Problem problem) {
     int const levels = getOptions().amr.levels;
     if (width < 4 || !fitsHierarchy<1>(width, levels))
         throw std::invalid_argument("Invalid 1D FV hierarchy");
     Tags tags(levels);
     if (levels) {
-        // LeBlanc starts at x=3 on [0,9]. Tag both sides of an aligned
-        // face or the single cut cell on the last parent level.
+        // Tag both sides of aligned jumps or the one cut cell. All
+        // fractions refer to the full interval, including Shu's [-5,5].
+        auto const seed = [&](int numerator, int denominator) {
+            auto const n = std::int64_t(width) * refinementPower(levels - 1) * numerator;
+            tags.back().push_back({int((n - 1) / denominator)});
+            if (n % denominator == 0) tags.back().push_back({int(n / denominator)});
+        };
         if (problem == Problem::wall) {
             tags.back().push_back({0});
+        } else if (problem == Problem::leblanc) {
+            seed(1, 3);
+        } else if (problem == Problem::rarefaction) {
+            seed(1, 2);
         } else {
-            int const n = width * refinementPower(levels - 1);
-            tags.back().push_back({(n - 1) / 3});
-            if (n % 3 == 0) tags.back().push_back({n / 3});
+            seed(1, 10);
+            if (problem == Problem::blasts) seed(9, 10);
         }
     }
-    Mesh mesh(width, build(width, std::move(tags)), problem);
+    LineMesh<Gas> mesh(width, build(width, std::move(tags)), problem);
     namespace ref = problems::literature_hydro;
     for (std::size_t p = 0; p < mesh.layout.size(); ++p) {
         if (!mesh.part.owns(p)) continue;
         if (problem == Problem::wall) {
-            std::ranges::fill(mesh.cells[p], ref::nohWallInflow<State>());
+            std::ranges::fill(mesh.cells[p], ref::nohWallInflow<Gas>());
         } else {
             auto const& [level, box] = mesh.layout[p];
             ref::Domain const domain(name(problem), width * refinementPower(level));
             for (int i = 0; i < box.volume(); ++i)
-                mesh.cells[p][i] = ref::profile<State>(domain, box.lowerBound(0) + i, 0);
+                mesh.cells[p][i] = ref::profile<Gas>(domain, box.lowerBound(0) + i, 0);
         }
     }
     return mesh;
 }
 
-void adapt(Mesh& mesh, History& history) {
+template <class Gas>
+void adapt(LineMesh<Gas>& mesh, History& history) {
     if (!getOptions().amr.levels) return;
     auto layout = tagged(mesh);
     if (std::ranges::equal(layout, mesh.layout, [](auto const& a, auto const& b) {
             return a.level == b.level && a.box == b.box;
         })) return;
-    Mesh next(mesh.width, std::move(layout), mesh.problem);
+    LineMesh<Gas> next(mesh.width, std::move(layout), mesh.problem);
     History accepted = history;
     remap(mesh, next, accepted);
     ++accepted.regrids;
@@ -268,7 +312,8 @@ void mergeStep(History& global, History const& local) {
     }
 }
 
-Integral totals(Mesh const& mesh) {
+template <class Gas>
+Integral totals(LineMesh<Gas> const& mesh) {
     // Sum patch integrals in layout order, including on empty localities.
     std::vector<double> partial;
     for (std::size_t p = 0; p < mesh.layout.size(); ++p) {
@@ -288,5 +333,14 @@ Integral totals(Mesh const& mesh) {
     }
     return total;
 }
+
+template struct LineMesh<State>;
+template struct LineMesh<Air>;
+template Mesh initial<State>(int, Problem);
+template AirMesh initial<Air>(int, Problem);
+template void adapt(Mesh&, History&);
+template void adapt(AirMesh&, History&);
+template Integral totals(Mesh const&);
+template Integral totals(AirMesh const&);
 
 }    // namespace amr::noh

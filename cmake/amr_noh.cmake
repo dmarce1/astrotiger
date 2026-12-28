@@ -1,4 +1,4 @@
-# Synchronized planar Noh and LeBlanc FV. Use the same AMR communication and FP policy
+# Synchronized planar FV. Use the same AMR communication and FP policy
 # in the solver and in the offline checkpoint comparison.
 add_library(amr_noh STATIC src/amr_noh_mesh.cpp src/amr_noh_checkpoint.cpp)
 target_link_libraries(amr_noh PUBLIC amr_parallel HDF5::HDF5)
@@ -16,13 +16,17 @@ if(BUILD_TESTING)
   add_executable(compare_amr_leblanc tests/check_amr_leblanc.cpp)
   target_link_libraries(compare_amr_leblanc PRIVATE amr_noh)
   target_compile_options(compare_amr_leblanc PRIVATE ${CXX_FLAGS})
+  add_executable(compare_amr_tubes tests/check_amr_tubes.cpp)
+  target_link_libraries(compare_amr_tubes PRIVATE amr_noh)
+  target_compile_options(compare_amr_tubes PRIVATE ${CXX_FLAGS})
 endif()
 
 function(octoii_noh_enable_driver)
   target_sources(octoII PRIVATE src/amr_noh.cpp)
   target_link_libraries(octoII PRIVATE amr_noh)
   if(BUILD_TESTING)
-    target_sources(amr_noh_tests PRIVATE tests/test_amr_noh_fv.cpp tests/test_amr_leblanc.cpp)
+    target_sources(amr_noh_tests PRIVATE tests/test_amr_noh_fv.cpp tests/test_amr_leblanc.cpp
+      tests/test_amr_tubes.cpp)
   endif()
 endfunction()
 
@@ -47,6 +51,12 @@ function(octoii_leblanc_enable_evolution_test)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_leblanc.py $<TARGET_FILE:octoII>
       $<TARGET_FILE:compare_amr_leblanc> ${launch})
     set_tests_properties(AmrDistributed.LeBlanc PROPERTIES PROCESSORS ${sites} TIMEOUT 300)
+    foreach(problem IN ITEMS double_rarefaction interacting_blasts shu_osher)
+      add_test(NAME AmrDistributed.Tube_${problem} COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_tubes.py $<TARGET_FILE:octoII>
+        $<TARGET_FILE:compare_amr_tubes> --case ${problem} ${launch})
+      set_tests_properties(AmrDistributed.Tube_${problem} PROPERTIES PROCESSORS ${sites} TIMEOUT 420)
+    endforeach()
   endif()
 endfunction()
 

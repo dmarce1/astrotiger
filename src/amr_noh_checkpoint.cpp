@@ -22,6 +22,7 @@ namespace {
 using Buffer = std::vector<double>;
 using Packets = std::vector<Buffer>;
 constexpr hsize_t fields = State::fieldCount();
+static_assert(Air::fieldCount() == fields);
 constexpr hsize_t batchSize = 256;
 using Row = std::array<int, 3>;
 
@@ -68,10 +69,12 @@ void metadata(H5::H5File& file, Problem problem, int width, int order, History& 
         scalar(key, value, std::is_same_v<decltype(value), int> ?
             H5::PredType::NATIVE_INT : H5::PredType::NATIVE_DOUBLE);
         if (value != expected) {
-            throw std::runtime_error(std::string(wall ? "Noh checkpoint " : "LeBlanc checkpoint ") + key);
+            throw std::runtime_error(std::string(wall ? "Noh" : problem == Problem::leblanc ?
+                "LeBlanc" : name(problem)) + " checkpoint " + key);
         }
     };
-    char const* const format = wall ? "octoII_noh_wall_fv" : "octoII_leblanc_fv";
+    std::string const tag = std::string("octoII_") + name(problem) + "_fv";
+    char const* const format = tag.c_str();
     if constexpr (!writing) require(file.attrExists(format), "problem mismatch");
     match(format, 1);
     match("physical_axes_mask", 1);
@@ -83,9 +86,12 @@ void metadata(H5::H5File& file, Problem problem, int width, int order, History& 
     match("block_size", a.blockSize);
     match("regrid_interval", a.regridInterval);
     match("threshold", a.threshold);
-    match("gamma", State::kGamma);
+    match("gamma", air(problem) ? Air::kGamma : State::kGamma);
     if (wall) {
         match("inflow_pressure", problems::kNohPressure);
+    } else if (air(problem)) {
+        match("length", length(problem));
+        match("origin", problem == Problem::shu ? -5. : 0.);
     } else {
         match("length", 9.);
         match("discontinuity", 3.);
@@ -131,6 +137,10 @@ void metadata(H5::H5File& file, Problem problem, int width, int order, History& 
     if (wall) {
         require(h.wall[2] == 0 && h.wall[3] == 0, "wall leakage");
     } else {
+        if (problem == Problem::blasts) {
+            require(h.wall[2] == 0 && h.wall[3] == 0 && h.inlet[2] == 0 && h.inlet[3] == 0,
+                "blast wall leakage");
+        }
         require(h.samples == order * h.updates && h.updates >= std::uint64_t(width) * h.cycle &&
             h.updates <= std::uint64_t(width) * refinementPower(a.levels) * h.cycle, "update history");
     }
@@ -198,7 +208,7 @@ void share(Layout& layout, History& h) {
     }
 }
 
-bool physical(State const& u) {
+bool physical(auto const& u) {
     if (!std::ranges::all_of(u, [](double x) { return std::isfinite(x); }) ||
         !u.sanityCheck() || u[1] != 0) return false;
     double const p = u.getPressure();
@@ -295,7 +305,8 @@ void checkSetup(int width, int order) {
 
 }    // namespace
 
-void writeCheckpoint(Mesh const& mesh, History const& history, int order, std::string const& path) {
+template <class Gas>
+void writeCheckpoint(LineMesh<Gas> const& mesh, History const& history, int order, std::string const& path) {
     checkSetup(mesh.width, order);
     output_detail::PendingOutput pending(path + ".tmp");
     std::optional<H5::H5File> file;
@@ -309,7 +320,8 @@ void writeCheckpoint(Mesh const& mesh, History const& history, int order, std::s
     console([&] { pending.publish(path); });
 }
 
-Mesh readCheckpoint(int width, int order, std::string const& path, double finalTime, History& history,
+template <class Gas>
+LineMesh<Gas> readCheckpoint(int width, int order, std::string const& path, double finalTime, History& history,
     Problem problem) {
     checkSetup(width, order);
     require(std::isfinite(finalTime), "invalid final time");
@@ -323,10 +335,15 @@ Mesh readCheckpoint(int width, int order, std::string const& path, double finalT
     share(layout, restored);
     // The constructor validates physical (nonperiodic) coverage, overlap
     // and one-level balance on every site before allocating any field.
-    Mesh mesh(width, std::move(layout), problem);
+    LineMesh<Gas> mesh(width, std::move(layout), problem);
     transfer<false>(file, mesh);
     history = restored;
     return mesh;
 }
+
+template void writeCheckpoint(Mesh const&, History const&, int, std::string const&);
+template void writeCheckpoint(AirMesh const&, History const&, int, std::string const&);
+template Mesh readCheckpoint<State>(int, int, std::string const&, double, History&, Problem);
+template AirMesh readCheckpoint<Air>(int, int, std::string const&, double, History&, Problem);
 
 }    // namespace amr::noh
