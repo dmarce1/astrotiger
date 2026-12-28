@@ -237,7 +237,7 @@ bool processOptions(int argc, char* argv[]) {
             "number of advected chemical species (0 disables)")
         ("hydro.composition", po::value<std::string>(),
             "one element, molecule or mass mixture per species, e.g. {{0.75,H},{0.25,He}},H2")
-        ("hydro.eos", withDefault(opts.hydro.eos), "Newtonian equation of state (ideal or helmholtz)")
+        ("hydro.eos", withDefault(opts.hydro.eos), "ideal, helmholtz or bsk24 (TOV only)")
         ("hydro.sahaMixture", po::value(&sahaMixture),
             "Helmholtz equilibrium ionization, local or comma-separated mass fraction:A:Z triples (H to Zn)")
         ("hydro.sahaH2", withDefault(opts.hydro.sahaH2),
@@ -259,7 +259,7 @@ bool processOptions(int argc, char* argv[]) {
         ("hydro.velocityUnit", withDefault(opts.hydro.velocityUnit),
             "velocity unit for Helmholtz and ideal-gas temperature in cm/s")
         ("hydro.gamma", withDefault(opts.hydro.gamma),
-            "gas adiabatic index, SRHD (1 < gamma <= 2) or MHD (gamma > 1, Brio-Wu default 2)")
+            "gas index (SRHD 1 < gamma <= 2, MHD > 1, Brio-Wu 2) or BSk24 thermal index (default 1.75)")
         ("hydro.valenciaLimiter", withDefault(opts.hydro.valenciaLimiter),
             "enable local Valencia shock limiting and conservative rescaling")
         ("hydro.shockThreshold", withDefault(opts.hydro.shockThreshold),
@@ -630,6 +630,7 @@ bool processOptions(int argc, char* argv[]) {
     }
     auto benchmark = opts.run.problem;
     std::replace(benchmark.begin(), benchmark.end(), '-', '_');
+    bool const star = benchmark == "grhd_tov" || benchmark == "grmhd_tov";
     if (opts.radiation.grouped()) {
         if (benchmark == "radiation_fld" || benchmark == "fld") {
             if (opts.radiation.compton != radiation::Compton::none ||
@@ -714,8 +715,8 @@ bool processOptions(int argc, char* argv[]) {
                 pressureUnit > 0 && std::isnormal(pressureUnit))) {
             throw std::invalid_argument("Helmholtz requires positive finite density and velocity units");
         }
-    } else if (hydro.eos != "ideal") {
-        throw std::invalid_argument("--hydro.eos must be ideal or helmholtz");
+    } else if (hydro.eos != "ideal" && !(star && hydro.eos == "bsk24")) {
+        throw std::invalid_argument("--hydro.eos must be ideal, helmholtz or bsk24 (TOV only)");
     } else if (!hydro.composition.empty() &&
         !(hydro.velocityUnit > 0 && std::isnormal(hydro.velocityUnit * hydro.velocityUnit))) {
         throw std::invalid_argument("Ideal gas temperature requires a positive finite hydro.velocityUnit");
@@ -891,7 +892,6 @@ bool processOptions(int argc, char* argv[]) {
     if (benchmark == "schwarzschild_puncture" && values["grid.boxLength"].defaulted()) {
         opts.grid.boxLength = 12;
     }
-    bool const star = benchmark == "grhd_tov" || benchmark == "grmhd_tov";
     if (star) {
         if (values["grid.boxLength"].defaulted()) {
             opts.grid.boxLength = 32;
@@ -904,7 +904,7 @@ bool processOptions(int argc, char* argv[]) {
     }
     if ((star || benchmark == "brio_wu" || benchmark == "brio_wu_3d" || benchmark == "grmhd_shock") &&
         values["hydro.gamma"].defaulted()) {
-        opts.hydro.gamma = 2;
+        opts.hydro.gamma = hydro.eos == "bsk24" ? 1.75 : 2;
     }
     if ((benchmark == "mhd_rotor" || benchmark == "mhd_rotor_3d" || benchmark == "grhd_shock") &&
         values["hydro.gamma"].defaulted()) {

@@ -4,6 +4,7 @@
 #include <stdexcept>
 
 #include "grmhd.hpp"
+#include "hybrid_recovery.hpp"
 
 namespace grmhd {
 namespace {
@@ -78,12 +79,13 @@ Solution recover(double d, double excess, double s2, double b2, double sb, doubl
 
 } // namespace
 
-Conserved fromPrimitive(fo_ccz4::State const &g, Primitive const &v, double gamma) {
+Conserved fromPrimitive(fo_ccz4::State const &g, Primitive const &v, valencia::Eos eos) {
+    double const gamma = eos.gamma;
     if (!std::isfinite(v.cleaning)) {
         throw std::domain_error("Invalid GRMHD cleaning field");
     }
     if (v.magnetic == Vector{}) {
-        auto const u = valencia::fromPrimitive(g, {v.rho, v.velocity, v.pressure}, gamma);
+        auto const u = valencia::fromPrimitive(g, {v.rho, v.velocity, v.pressure}, eos);
         Conserved result{u[0], u[1], u[2], u[mass], u[tau]};
         if (v.cleaning != 0) {
             double const phi = std::exp(g[fo_ccz4::logPhi]);
@@ -111,8 +113,7 @@ Conserved fromPrimitive(fo_ccz4::State const &g, Primitive const &v, double gamm
     double const w = 1 / std::sqrt(1 - v2);
     double const u2 = w * w * v2;
     double const density = v.rho * w;
-    double const thermal = v.pressure / (gamma - 1);
-    double const excess = density * u2 / (w + 1) + thermal * (1 + gamma * u2);
+    double const excess = valencia::detail::fluidExcess(v.rho, v.pressure, w, u2, eos);
     double const inertia = density + excess + v.pressure;
     Conserved u;
     for (int i = 0; i < 3; ++i) {
@@ -125,7 +126,13 @@ Conserved fromPrimitive(fo_ccz4::State const &g, Primitive const &v, double gamm
     return u;
 }
 
-Point::Point(fo_ccz4::State const &g, Conserved const &u, double gamma) : metric(g) {
+Point::Point(fo_ccz4::State const &g, Conserved const &u, valencia::Eos eos,
+    double *correctedTau)
+  : metric(g) {
+    double const gamma = eos.gamma;
+    if (correctedTau) {
+        *correctedTau = u[tau];
+    }
     if (!(gamma > 1 && gamma <= 2)) {
         throw std::invalid_argument("GRMHD requires 1 < gamma <= 2");
     }
@@ -133,7 +140,7 @@ Point::Point(fo_ccz4::State const &g, Conserved const &u, double gamma) : metric
         throw std::domain_error("Invalid GRMHD cleaning field");
     }
     if (u[magnetic] == 0 && u[magnetic + 1] == 0 && u[magnetic + 2] == 0) {
-        valencia::Point const gas(g, {u[0], u[1], u[2], u[mass], u[tau]}, gamma);
+        valencia::Point const gas(g, {u[0], u[1], u[2], u[mass], u[tau]}, eos, correctedTau);
         lapse = gas.lapse;
         volume = gas.volume;
         phi2 = gas.phi2;
@@ -178,10 +185,20 @@ Point::Point(fo_ccz4::State const &g, Conserved const &u, double gamma) : metric
     }
     double const s2 = dot(s, raised) / unit;
     double const b2 = dot(b, lowerMagnetic) / fieldUnit;
-    auto const solution = recover(density / unit, excess / unit, s2, b2, dot(s, b), gamma);
+    Solution solution;
+    if (eos.hybrid) {
+        auto const gas = valencia::detail::recoverHybrid<true>(
+            gamma, u[mass], volume, unit, excess / unit, s2, b2, dot(s, b));
+        gas.correct(energy, volume, correctedTau);
+        primitive.rho = gas.rho;
+        primitive.pressure = gas.pressure;
+        solution = {gas.inverseW, gas.pressure / unit, gas.bv, gas.inverseInertia};
+    } else {
+        solution = recover(density / unit, excess / unit, s2, b2, dot(s, b), gamma);
+        primitive.rho = density * solution.inverseW;
+        primitive.pressure = unit * solution.pressure;
+    }
     double const z = solution.inverseW;
-    primitive.rho = density * z;
-    primitive.pressure = unit * solution.pressure;
     magneticVelocity_ = fieldUnit * solution.bv;
     totalPressure = primitive.pressure + 0.5 * unit * (b2 * z * z + solution.bv * solution.bv);
     for (int i = 0; i < 3; ++i) {

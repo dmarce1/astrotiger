@@ -39,17 +39,19 @@ struct Settings {
 template <int N>
 class PoloidalSeed {
     static constexpr int points = N * N * N;
-    static constexpr double pc = kappa * centralDensity * centralDensity;
-    static constexpr double cutoff = 0.04 * pc;
     static constexpr double centralField = 1.e-4;
-    double scale_;
+    double scale_, cutoff_, centralDensity_;
     std::array<std::array<double, 2>, points> a_;
     int next_ = 0, center_ = -1;
 
 public:
     explicit PoloidalSeed(Profile const &star) {
-        double const phi = std::exp(star.sample({}).geometry[fo_ccz4::logPhi]);
-        scale_ = centralField / (2 * phi * phi * (pc - cutoff) * (pc - cutoff));
+        auto const core = star.sample({});
+        double const phi = std::exp(core.geometry[fo_ccz4::logPhi]);
+        centralDensity_ = core.rho;
+        cutoff_ = 0.04 * core.pressure;
+        double const excess = core.pressure - cutoff_;
+        scale_ = centralField / (2 * phi * phi * excess * excess);
     }
 
     void add(Vector const &x, double pressure, double length) {
@@ -57,7 +59,7 @@ public:
         if (std::abs(x[0]) <= tol && std::abs(x[1]) <= tol && std::abs(x[2]) <= tol) {
             center_ = next_;
         }
-        double const excess = std::max(0., pressure - cutoff);
+        double const excess = std::max(0., pressure - cutoff_);
         double const f = scale_ * excess * excess;
         a_[next_++] = {-x[1] * f, x[0] * f};
     }
@@ -93,7 +95,7 @@ public:
                 // the first atmosphere reset. B^2 = phi^4 |sqrt(gamma) B|^2.
                 double const phi2 = phi * phi;
                 double const b2 = phi2 * phi2 * squared;
-                if (!(a.cutoff * (b2 / a.maxMagnetization) < centralDensity)) {
+                if (!(a.cutoff * (b2 / a.maxMagnetization) < centralDensity_)) {
                     throw std::invalid_argument("Magnetic atmosphere would reset the TOV core");
                 }
             }
@@ -125,9 +127,10 @@ void initialize(fo_ccz4::Dg<3, N, Model> &grid, Profile const &star, Settings co
         if constexpr (magnetic<Model>) {
             seed.add(x, data.pressure, s.length);
             return grmhd::State{g, grmhd::fromPrimitive(g,
-                {data.rho, {}, data.pressure, {}, 0}, gamma)};
+                {data.rho, {}, data.pressure, {}, 0}, star.eos())};
         } else {
-            return valencia::State{g, valencia::fromPrimitive(g, {data.rho, {}, data.pressure}, gamma)};
+            return valencia::State{g,
+                valencia::fromPrimitive(g, {data.rho, {}, data.pressure}, star.eos())};
         }
     }, [&](auto &nodes) {
         if constexpr (magnetic<Model>) {
@@ -137,7 +140,7 @@ void initialize(fo_ccz4::Dg<3, N, Model> &grid, Profile const &star, Settings co
 }
 
 template <int N, class Model>
-Diagnostics measure(fo_ccz4::Dg<3, N, Model> const &grid, double length) {
+Diagnostics measure(fo_ccz4::Dg<3, N, Model> const &grid, double length, valencia::Eos eos) {
     Diagnostics d;
     int centers = 0;
     double const mid = 0.5 * length;
@@ -145,7 +148,7 @@ Diagnostics measure(fo_ccz4::Dg<3, N, Model> const &grid, double length) {
     grid.template forEachNodeWithGradient<offset>([&](Vector const &x, auto const &u, double w,
         fo_ccz4::Gradient const &du, double div = 0) {
         auto const &g = u.geometry;
-        typename Model::Point const gas(g, u.fluid, gamma);
+        typename Model::Point const gas(g, u.fluid, eos);
         auto const &v = gas.primitive;
         bool center = true;
         for (double coordinate : x) {
@@ -211,12 +214,13 @@ void record(std::ofstream &out, Result const &r) {
 
 template <int N, class Model>
 Result runModel(Profile const &star, Settings const &s) {
-    typename Model::Parameters const p{.gamma = gamma, .fixedMetric = false, .limiter = s.limiter,
-        .shockThreshold = s.shockThreshold, .atmosphere = s.atmosphere};
+    auto const eos = star.eos();
+    typename Model::Parameters const p{.gamma = eos.gamma, .fixedMetric = false, .limiter = s.limiter,
+        .shockThreshold = s.shockThreshold, .atmosphere = s.atmosphere, .hybrid = eos.hybrid};
     fo_ccz4::Dg<3, N, Model> grid(s.width, p, {.length = s.length, .periodic = false});
     initialize(grid, star, s);
     Result r;
-    r.initial = r.final = measure(grid, s.length);
+    r.initial = r.final = measure(grid, s.length, eos);
     if (magnetic<Model> && !(r.initial.maxField > 0)) {
         throw std::invalid_argument("TOV mesh does not resolve the magnetic seed");
     }
@@ -241,7 +245,7 @@ Result runModel(Profile const &star, Settings const &s) {
             r.stats.massChange -= start.massChange;
             r.stats.energyChange -= start.energyChange;
             r.stats.atmosphereResets -= start.atmosphereResets;
-            r.final = measure(grid, s.length);
+            r.final = measure(grid, s.length, eos);
             if (s.history) {
                 record(*s.history, r);
             }
@@ -260,8 +264,9 @@ Result dispatch(bool magnetized, Profile const &star, Settings const &s) {
     if (!(s.finalTime > 0 && std::isfinite(s.finalTime))) {
         throw std::invalid_argument("TOV requires a finite positive final time");
     }
-    if (!(s.atmosphere.enabled() && s.atmosphere.density * s.atmosphere.cutoff < centralDensity
-            && s.atmosphere.pressure < kappa * centralDensity * centralDensity)) {
+    auto const core = star.sample({});
+    if (!(s.atmosphere.enabled() && s.atmosphere.density * s.atmosphere.cutoff < core.rho
+            && s.atmosphere.pressure < core.pressure)) {
         throw std::invalid_argument("TOV requires a dilute atmosphere below the stellar core");
     }
     auto solve = [&]<int N>() {
@@ -282,8 +287,9 @@ Result dispatch(bool magnetized, Profile const &star, Settings const &s) {
 
 } // namespace
 
-Result evolve(bool magnetized, int width, int order, double length, double finalTime, double cfl) {
-    return dispatch(magnetized, Profile{}, {width, order, length, finalTime, cfl});
+Result evolve(bool magnetized, int width, int order, double length, double finalTime, double cfl,
+    valencia::Eos eos) {
+    return dispatch(magnetized, Profile{eos}, {width, order, length, finalTime, cfl});
 }
 
 } // namespace tov
@@ -293,14 +299,15 @@ namespace problems {
 void runTov(Run const &run) {
     auto const &opts = getOptions();
     auto const &h = opts.hydro;
-    if (h.gamma != tov::gamma) {
-        throw std::invalid_argument("The TOV polytrope requires hydro.gamma=2");
+    if (h.eos != "ideal" && h.eos != "bsk24") {
+        throw std::invalid_argument("TOV requires hydro.eos=ideal or bsk24");
     }
     if (!run.restart.empty()) {
         throw std::invalid_argument("TOV has no checkpoint support");
     }
     bool const magnetic = run.name == "grmhd_tov";
-    tov::Profile const star;
+    valencia::Eos const eos{h.gamma, h.eos == "bsk24"};
+    tov::Profile const star(eos);
     fo_ccz4::HistoryFile out(run.name, run.output);
     tov::Settings const s{run.width, run.order, opts.grid.boxLength, run.finalTime, 0.25,
         h.valenciaLimiter, h.shockThreshold, {h.atmosphereDensity, h.atmospherePressure,
@@ -319,6 +326,9 @@ void runTov(Run const &run) {
             r.initial.centralDensity, d.centralLapse, d.baryonMass, dm / r.initial.baryonMass,
         r.stats.massChange, (dm - r.stats.massChange) / r.initial.baryonMass, d.maxSpeed,
         d.maxAbsK, d.hamiltonianL2, d.momentumL2, r.stats.limitedCells, r.stats.atmosphereResets);
+    if (eos.hybrid) {
+        std::printf(" eos=bsk24 gamma_th=%.12g", eos.gamma);
+    }
     if (magnetic) {
         std::printf(" initial_max_B=%.12g max_B=%.12g em_energy=%.12g"
                     " initial_div_B_l2=%.12g div_B_l2=%.12g",

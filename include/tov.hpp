@@ -1,8 +1,10 @@
-// Canonical cold, nonrotating Gamma=2 star in G=c=M_sun=1 units.
+// Cold, nonrotating stars in G=c=M_sun=1 units.
 #pragma once
 
 #include <array>
+#include <memory>
 
+#include "bsk24.hpp"
 #include "fo_ccz4.hpp"
 
 namespace tov {
@@ -14,11 +16,15 @@ struct Sample {
     double rho, pressure; // rest-mass density and gas pressure, zero in vacuum
 };
 
-// All instances share one immutable radial table. Input coordinates are
+// The two reference models cache immutable radial tables. Coordinates are
 // isotropic, relative to the stellar center, with no numerical atmosphere.
 class Profile {
 public:
-    Profile();
+    Profile(valencia::Eos eos = gamma);
+    Profile(valencia::Eos eos, double rhoC);
+    valencia::Eos eos() const {
+        return eos_;
+    }
     Sample sample(std::array<double, 3> const &x) const;
     double mass() const;
     double arealRadius() const;
@@ -26,7 +32,8 @@ public:
 
 private:
     struct Table;
-    Table const *table_;
+    valencia::Eos eos_;
+    std::shared_ptr<Table const> table_;
 };
 
 } // namespace tov

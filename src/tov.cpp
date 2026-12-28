@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <memory>
 #include <numbers>
 #include <stdexcept>
 
@@ -12,9 +13,38 @@ namespace {
 constexpr double fourPi = 4 * std::numbers::pi;
 constexpr int intervals = 1024;
 
-// h = 1 + 2 K rho for this polytrope. expm1 retains the small surface density.
-double restDensity(double logH) {
-    return std::expm1(logH) / (2 * kappa);
+struct Matter {
+    double rho, pressure, energy; // total rest-frame energy density, including rest mass
+};
+
+Matter matter(double logH, bool hybrid) {
+    if (hybrid) {
+        if (logH <= 0) {
+            return {};
+        }
+        double const rho = valencia::densityFromLogH(logH);
+        auto const gas = valencia::cold(rho);
+        return {rho, gas.pressure, rho * (1 + gas.epsilon)};
+    }
+    // h = 1 + 2 K rho for the polytrope. Preserve the small surface density.
+    double const rho = std::expm1(logH) / (2 * kappa);
+    double const p = kappa * rho * rho;
+    return {rho, p, rho + p};
+}
+
+struct Center {
+    double logH;
+    Matter core;
+    bool hybrid;
+};
+
+Center center(double rho, bool hybrid) {
+    if (hybrid) {
+        auto const gas = valencia::cold(rho);
+        return {std::log1p(gas.epsilon + gas.pressure / rho),
+            {rho, gas.pressure, rho * (1 + gas.epsilon)}, true};
+    }
+    return {std::log1p(2 * kappa * rho), {rho, kappa * rho * rho, rho * (1 + kappa * rho)}, false};
 }
 
 struct ODE {
@@ -29,15 +59,12 @@ struct ODE {
 // Lindblom's enthalpy equations (see SpECTRE TovSolution) and the isotropic
 // radius equation in Einstein Toolkit TOVSolver, Sec. 2. R is areal, r isotropic.
 // log h = (1-t^2) log h_c regularizes the center and locates the surface at t=1.
-ODE rate(double t, ODE const &state, double logHc) {
-    double const rho = restDensity(logHc * (1 - t * t));
-    double const p = kappa * rho * rho;
-    double const centerEnergy = centralDensity * (1 + kappa * centralDensity);
-    double const mOverR3 = state.u > 0 ? state.v / state.u : fourPi * centerEnergy / 3;
+ODE rate(double t, ODE const &state, Center const &c, Matter const &gas) {
+    double const mOverR3 = state.u > 0 ? state.v / state.u : fourPi * c.core.energy / 3;
     double const s2 = 1 - 2 * state.v;
     double const s = std::sqrt(s2);
-    double const factor = 2 * logHc * t / (fourPi * p + mOverR3);
-    return {2 * factor * s2, factor * s2 * (fourPi * (rho + p) - mOverR3),
+    double const factor = 2 * c.logH * t / (fourPi * gas.pressure + mOverR3);
+    return {2 * factor * s2, factor * s2 * (fourPi * gas.energy - mOverR3),
         2 * factor * s * mOverR3 / (1 + s)};
 }
 
@@ -70,27 +97,43 @@ struct Profile::Table {
     std::array<Node, intervals + 1> nodes{};
     double areal, mass, surfaceLogAlpha;
 
-    Table() {
-        double const logHc = std::log1p(2 * kappa * centralDensity);
+    explicit Table(Center const &c) {
         constexpr double dt = 1. / intervals;
         ODE state{};
-        nodes.front().logH.value = logHc;
+        nodes.front().logH.value = c.logH;
+        // The matter state depends only on t. Reuse the RK midpoint and the
+        // previous endpoint so a step needs only two cold EOS inversions.
+        auto gas = c.core;
+        auto logH = [&](double t) { return c.logH * (1 - t * t); };
         for (int i = 0; i < intervals; ++i) {
             double const t = i * dt;
-            auto const k1 = rate(t, state, logHc);
-            auto const k2 = rate(t + dt / 2, state.advance(k1, dt / 2), logHc);
-            auto const k3 = rate(t + dt / 2, state.advance(k2, dt / 2), logHc);
-            auto const k4 = rate(t + dt, state.advance(k3, dt), logHc);
+            double const mid = t + dt / 2;
+            auto const k1 = rate(t, state, c, gas);
+            auto const half = matter(logH(mid), c.hybrid);
+            auto const k2 = rate(mid, state.advance(k1, dt / 2), c, half);
+            auto const k3 = rate(mid, state.advance(k2, dt / 2), c, half);
+            auto &node = nodes[i + 1];
+            node.logH.value = logH(t + dt);
+            gas = matter(node.logH.value, c.hybrid);
+            auto const k4 = rate(t + dt, state.advance(k3, dt), c, gas);
             state = state.advance(k1, dt / 6).advance(k2, dt / 3).advance(k3, dt / 3)
                         .advance(k4, dt / 6);
-            auto &node = nodes[i + 1];
             node.radius = std::sqrt(state.u); // still areal until surface matching
-            node.logH.value = logHc * (1 - (t + dt) * (t + dt));
             node.logPhi.value = state.logPhi;
             node.compactness.value = state.v;
+            // Store d/d(log r) before the surface fixes the scale of r.
+            double const v = state.v;
+            double const s = std::sqrt(1 - 2 * v);
+            double const area = fourPi * state.u;
+            node.logH.slope = -(area * gas.pressure + v) / s;
+            node.logPhi.slope = 2 * v / (1 + s);
+            node.compactness.slope = (area * gas.energy - v) * s;
         }
         areal = nodes.back().radius;
         mass = state.v * areal;
+        if (!(mass > 0 && 2 * mass < areal && std::isfinite(areal))) {
+            throw std::domain_error("Invalid TOV surface");
+        }
         double const alpha = std::sqrt(1 - 2 * state.v);
         surfaceLogAlpha = std::log(alpha);
         // r_s / R_s from the asymptotically flat Schwarzschild branch.
@@ -103,13 +146,10 @@ struct Profile::Table {
             }
             double const r = R * std::exp(node.logPhi.value);
             node.radius = r;
-            double const v = node.compactness.value;
-            double const s = std::sqrt(1 - 2 * v);
-            double const rho = restDensity(node.logH.value);
-            double const p = kappa * rho * rho;
-            node.logH.slope = -(fourPi * R * R * p + v) / (r * s);
-            node.logPhi.slope = 2 * v / (r * (1 + s));
-            node.compactness.slope = (fourPi * R * R * (rho + p) - v) * s / r;
+            double const inverseRadius = 1 / r;
+            node.logH.slope *= inverseRadius;
+            node.logPhi.slope *= inverseRadius;
+            node.compactness.slope *= inverseRadius;
         }
     }
 
@@ -122,9 +162,29 @@ struct Profile::Table {
     }
 };
 
-Profile::Profile() {
-    static Table const table;
-    table_ = &table;
+Profile::Profile(valencia::Eos eos)
+  : Profile(eos, eos.hybrid ? valencia::bsk24CentralDensity : centralDensity) {
+}
+
+Profile::Profile(valencia::Eos eos, double rhoC)
+  : eos_(eos) {
+    if (eos.hybrid ? !(eos.gamma > 1 && eos.gamma <= 2) : eos.gamma != gamma) {
+        throw std::invalid_argument(eos.hybrid ? "BSk24 requires 1 < hydro.gamma <= 2"
+                                               : "The TOV polytrope requires hydro.gamma=2");
+    }
+    if (!(rhoC > 0 && std::isfinite(rhoC)) || (eos.hybrid && rhoC > valencia::maxDensity())) {
+        throw std::invalid_argument("TOV central density outside EOS domain");
+    }
+    // The cold structure is independent of the thermal index.
+    if (eos.hybrid && rhoC == valencia::bsk24CentralDensity) {
+        static auto const table = std::make_shared<Table const>(center(rhoC, true));
+        table_ = table;
+    } else if (!eos.hybrid && rhoC == centralDensity) {
+        static auto const table = std::make_shared<Table const>(center(rhoC, false));
+        table_ = table;
+    } else {
+        table_ = std::make_shared<Table const>(center(rhoC, eos.hybrid));
+    }
 }
 
 double Profile::mass() const {
@@ -157,8 +217,9 @@ Sample Profile::sample(std::array<double, 3> const &x) const {
     } else {
         auto const segment = table_->interior(r);
         double const logH = segment.interpolate(&Node::logH);
-        result.rho = restDensity(logH);
-        result.pressure = kappa * result.rho * result.rho;
+        auto const gas = matter(logH, eos_.hybrid);
+        result.rho = gas.rho;
+        result.pressure = gas.pressure;
         g[fo_ccz4::logAlpha] = table_->surfaceLogAlpha - logH;
         g[fo_ccz4::logPhi] = segment.interpolate(&Node::logPhi);
         if (r == 0) {

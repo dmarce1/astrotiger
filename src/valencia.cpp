@@ -2,6 +2,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "hybrid_recovery.hpp"
 #include "srhd_state.hpp"
 #include "valencia.hpp"
 
@@ -39,7 +40,8 @@ double volumeFactor(double det, double phi) {
 
 } // namespace
 
-Conserved fromPrimitive(fo_ccz4::State const &g, Primitive const &v, double gamma) {
+Conserved fromPrimitive(fo_ccz4::State const &g, Primitive const &v, Eos eos) {
+    double const gamma = eos.gamma;
     checkGamma(gamma);
     fo_ccz4::Metric const metric(g);
     double const phi = std::exp(g[fo_ccz4::logPhi]);
@@ -56,15 +58,19 @@ Conserved fromPrimitive(fo_ccz4::State const &g, Primitive const &v, double gamm
     double const u2 = w * w * v2;
     double const density = v.rho * w;
     // As in SRHDState, avoid subtracting rest energy in a cold flow.
-    double const thermal = v.pressure / (gamma - 1);
-    double const excess = density * u2 / (w + 1) + thermal * (1 + gamma * u2);
+    double const excess = detail::fluidExcess(v.rho, v.pressure, w, u2, eos);
     double const inertia = volume * (density + excess + v.pressure);
     return {inertia * lower[0], inertia * lower[1], inertia * lower[2], volume * density,
         volume * excess};
 }
 
-Point::Point(fo_ccz4::State const &g, Conserved const &u, double gamma)
+Point::Point(fo_ccz4::State const &g, Conserved const &u, Eos eos,
+    double *correctedTau)
   : lapse(std::exp(g[fo_ccz4::logAlpha])), metric(g) {
+    double const gamma = eos.gamma;
+    if (correctedTau) {
+        *correctedTau = u[tau];
+    }
     checkGamma(gamma);
     if (!(lapse > 0 && std::isfinite(lapse))) {
         throw std::domain_error("Valencia requires a positive finite lapse");
@@ -89,6 +95,24 @@ Point::Point(fo_ccz4::State const &g, Conserved const &u, double gamma)
     energy = radial[1] + radial[2];
     if (!(radial[1] > 0 && radial[2] > 0 && std::isfinite(energy))) {
         throw std::domain_error("Inadmissible Valencia density or energy");
+    }
+    if (eos.hybrid) {
+        double const unit = std::max(radial[1], radial[2]);
+        double s2 = 0;
+        for (int i = 0; i < 3; ++i) {
+            s2 += (momentum[i] / unit) * (raised[i] / unit);
+        }
+        auto const gas = detail::recoverHybrid<false>(
+            gamma, u[mass], volume, unit, radial[2] / unit, s2);
+        gas.correct(energy, volume, correctedTau);
+        primitive.rho = gas.rho;
+        primitive.pressure = gas.pressure;
+        for (int i = 0; i < 3; ++i) {
+            primitive.velocity[i] = (raised[i] / unit) * gas.inverseInertia;
+        }
+        acousticWeight_ = gas.acoustic;
+        advectiveWeight_ = gas.advective;
+        return;
     }
     if (energy < 0x1p-500 || energy > 0x1p500) {
         double ratio2 = 0;

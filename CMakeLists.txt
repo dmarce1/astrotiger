@@ -267,7 +267,7 @@ add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/kerr_schild.cpp src/kerr_schild_run.cpp
   src/schwarzschild_puncture.cpp src/schwarzschild_puncture_run.cpp
   src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp
-  src/valencia_atmosphere.cpp src/tov.cpp src/tov_run.cpp
+  src/valencia_atmosphere.cpp src/bsk24.cpp src/tov.cpp src/tov_run.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
 target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
 include(src/grrad.cmake)
@@ -865,7 +865,14 @@ if(BUILD_TESTING)
       --grid.order=2 --run.finalTime=0.125 --output.interval=1)
     set_tests_properties(Problems.Tov_${model} PROPERTIES
       PASS_REGULAR_EXPRESSION "${model}_tov steps=[1-9]")
+    problem_test(Tov_BSk24_${model} --run.problem=${model}_tov --hydro.eos=bsk24
+      --grid.cellsPerAxis=8 --grid.order=2 --run.finalTime=0.125)
+    set_tests_properties(Problems.Tov_BSk24_${model} PROPERTIES
+      PASS_REGULAR_EXPRESSION "${model}_tov steps=[1-9].*eos=bsk24 gamma_th=1.75")
   endforeach()
+  problem_test(Tov_InvalidThermal --run.problem=grhd_tov --hydro.eos=bsk24 --hydro.gamma=2.1)
+  problem_test(Tov_InvalidEos --run.problem=grhd_wave --hydro.eos=bsk24)
+  set_tests_properties(Problems.Tov_InvalidThermal Problems.Tov_InvalidEos PROPERTIES WILL_FAIL TRUE)
   problem_test(Tov_InvalidGamma --run.problem=grhd_tov --hydro.gamma=1.4)
   problem_test(Tov_InvalidBox --run.problem=grmhd_tov --grid.boxLength=8)
   set_tests_properties(Problems.Tov_InvalidGamma Problems.Tov_InvalidBox PROPERTIES WILL_FAIL TRUE)
@@ -874,7 +881,7 @@ if(BUILD_TESTING)
     tests/test_valencia_shock.cpp tests/test_valencia_atmosphere.cpp
     tests/test_kerr_schild.cpp tests/test_kerr_schild_run.cpp
     tests/test_schwarzschild_puncture.cpp
-    tests/test_fo_ccz4_box.cpp tests/test_tov.cpp tests/test_tov_coupled.cpp
+    tests/test_fo_ccz4_box.cpp tests/test_bsk24.cpp tests/test_tov.cpp tests/test_tov_coupled.cpp
     tests/test_grmhd.cpp tests/test_grmhd_wave.cpp tests/test_grmhd_coupled.cpp)
   target_link_libraries(fo_ccz4_tests PRIVATE fo_ccz4 GTest::gtest_main)
   gtest_discover_tests(fo_ccz4_tests)
