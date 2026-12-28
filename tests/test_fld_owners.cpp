@@ -44,6 +44,16 @@ using Token = d::MeshToken;
 using Fields = std::vector<double>;
 constexpr int width = 8;
 constexpr double tolerance = 1.e-11;
+
+// The hot-cell lifecycle spans three meshes. Resolve the faint cells
+// more tightly than the default global residual stopping criterion.
+constexpr double lifecycleTolerance = 1.e-12;
+fld::Options solveOptions(int scenario) {
+    fld::Options options;
+    if (scenario == 15) options.tolerance = lifecycleTolerance;
+    if (scenario == 12) options.boundary = fld::Boundary::reflecting;
+    return options;
+}
 constexpr double heat = .01, floorEnergy = 1.e-4;
 auto &active = fld::grayOwners();
 
@@ -70,11 +80,12 @@ fld::Layout geometry(int scenario) {
             opts.regridInterval = 3;
             return fld::initialLayout(width);
         }
-        if (scenario == 13) {
+        if (scenario == 13 || scenario == 15) {
             opts.layout = "octree";
             opts.levels = 2;
             opts.threshold = .4;
-            opts.regridInterval = 1;
+            opts.regridInterval = scenario == 13 ? 1 : 2;
+            if (scenario == 15) opts.batchCycles = 0;
             return fld::initialLayout(width);
         }
         if (scenario == 4) {
@@ -148,7 +159,7 @@ fld::GrayOwner::Initial initialFields(int scenario) {
             double const factor = scenario == 10 ? 8. : 3.;
             return {(x == Point{1, 1, 1} ? factor : 1.) * floorEnergy, gas};
         }
-        if (scenario == 13) return {floorEnergy, x == Point{1, 1, 1} ? 4 * heat : heat};
+        if (scenario == 13 || scenario == 15) return {floorEnergy, x == Point{1, 1, 1} ? 4 * heat : heat};
         if (scenario == 11) return {0., 0x1p-7};
         // Keep even the global energy sum exact in either reduction order.
         if (scenario == 7) return {0x1p-13, x[1] ? 0x1p-7 : 0x1p-4};
@@ -181,8 +192,7 @@ Report owner(Token key, Op op, int arg, double dt, Token next) {
     }
     if (op == Op::open) {
         auto const layout = geometry(arg);
-        fld::Options options;
-        if (arg == 12) options.boundary = fld::Boundary::reflecting;
+        auto const options = solveOptions(arg);
         active.open(key, std::make_unique<fld::GrayOwner>(
             layout, width, 1., medium(arg), initialFields(arg), options));
     }
@@ -307,7 +317,7 @@ struct Reference {
     long double initial = 0;
 
     Reference(fld::Layout const &layout, fld::GrayMedium material, int scenario)
-      : rows(std::make_unique<fld::Composite>(layout, width, 1., false)), m(material),
+      : rows(std::make_unique<fld::Composite>(layout, width, 1., false, solveOptions(scenario))), m(material),
         bands{{{std::numeric_limits<double>::infinity(), m.absorption, m.scattering}}},
         source(bands, radiation::Redistribution::none) {
         auto const initialize = initialFields(scenario);
@@ -520,6 +530,7 @@ void check(int scenario) {
 }    // namespace fixture
 
 #include "test_fld_checkpoint.ipp"
+#include "test_fld_evolve.ipp"
 
 int main(int argc, char **argv) {
     hpx::init_params params;
@@ -531,6 +542,7 @@ int main(int argc, char **argv) {
                 fixture::require(fixture::d::sites() == std::stoul(count), "wrong HPX locality count");
             if (auto const *mode = std::getenv("OCTOII_FLD_RESTART")) {
                 fixture::restart(mode);
+                fixture::lifecycle(mode);
                 return hpx::finalize();
             }
             for (int scenario = 0; scenario < 12; ++scenario) fixture::check(scenario);

@@ -173,23 +173,30 @@ long double GrayOwner::localEnergy() const {
 }
 
 GrayBatch GrayOwner::advance(double dt, int steps) {
-    auto &state = *impl_;
     // A mismatched interval must fail before anyone enters the first solve.
     bool const fits = steps > 0 && steps <= untilRegrid() &&
-        std::size_t(steps) < std::numeric_limits<std::size_t>::max() - state.steps;
+        std::size_t(steps) < std::numeric_limits<std::size_t>::max() - this->steps();
     double const step = fits && dt > 0 && std::isfinite(dt) ? dt : 0.;
     auto const vote = dist::maximum({step, -step, double(steps), -double(steps)});
     if (!(vote[0] > 0 && vote[0] == -vote[1] && vote[2] > 0 && vote[2] == -vote[3]))
         throw std::invalid_argument("Invalid or inconsistent gray FLD interval");
+    double lastDt;
+    return interval(dt, steps, std::numeric_limits<double>::infinity(), lastDt);
+}
+
+GrayBatch GrayOwner::interval(double maxDt, int limit, double end, double &lastDt) {
+    auto &state = *impl_;
     auto const &m = state.medium;
     std::array const extinction{m.absorption + m.scattering};
-    double const travel = state.speed * dt / m.lightRatio;
     auto const bytes = state.rows.bytes(), packets = state.rows.packets();
     GrayBatch batch;
     auto const &a = getOptions().amr;
     amr::RegridSchedule const schedule(a, 0);
-    for (int stepIndex = 0; stepIndex < steps; ++stepIndex) {
-        double const next = state.time + dt;
+    for (int i = 0; i < limit && state.time < end; ++i) {
+        double const remaining = end - state.time;
+        double const dt = std::min(remaining, maxDt);
+        double const next = dt == remaining ? end : state.time + dt;
+        double const travel = state.speed * dt / m.lightRatio;
         if (!(next > state.time && std::isfinite(next)))
             throw std::runtime_error("Gray FLD clock stalled");
         auto &target = state.exchange ? state.trial : state.values;
@@ -200,6 +207,7 @@ GrayBatch GrayOwner::advance(double dt, int steps) {
             batch.materialSolves += cells();
         }
         state.time = next;
+        lastDt = dt;
         ++state.steps;
         state.pending = a.levels && schedule.due(state.steps);
         batch.updates += cells();

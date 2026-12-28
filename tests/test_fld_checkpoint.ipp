@@ -29,7 +29,7 @@ struct Snapshot {
     }
 };
 
-Counters fileOwner(Token key, Token next, FileOp op, std::string const &path, int index) {
+Counters fileOwner(Token key, Token next, FileOp op, std::string const &path, int index, int scenario) {
     static std::array<Snapshot, 4> saved;
     if (op == FileOp::remember || op == FileOp::verify) {
         auto const &s = active.get(key);
@@ -50,7 +50,7 @@ Counters fileOwner(Token key, Token next, FileOp op, std::string const &path, in
         require(refused && saved.at(index).exact(s), "advance skipped the saved regrid boundary");
         return {};
     }
-    auto setup = fld::GraySetup{width, 1., medium(13), {}};
+    auto setup = fld::GraySetup{width, 1., medium(scenario), solveOptions(scenario)};
     if (op == FileOp::badMedium && d::rank() + 1 == d::sites()) setup.medium.density *= 2;
     if (op == FileOp::stale && d::rank() + 1 == d::sites()) {
         if (key) (void)active.prepare(key, next);
@@ -87,16 +87,16 @@ HPX_PLAIN_ACTION(fixture::fileOwner, grayFile_action);
 
 namespace fixture {
 
-Counters fileOp(Token key, Token next, FileOp op, std::string const &path = {}, int index = 0) {
+Counters fileOp(Token key, Token next, FileOp op, std::string const &path = {}, int index = 0, int scenario = 13) {
     std::vector<hpx::future<Counters>> futures;
     auto const &targets = d::workerTargets();
     for (std::size_t i = 1; i < targets.size(); ++i)
-        futures.push_back(hpx::async<grayFile_action>(targets[i], key, next, op, path, index));
+        futures.push_back(hpx::async<grayFile_action>(targets[i], key, next, op, path, index, scenario));
     Counters stats{};
     std::exception_ptr failure;
     for (std::size_t i = 0; i < targets.size(); ++i) {
         try {
-            if (!i) stats = fileOwner(key, next, op, path, index);
+            if (!i) stats = fileOwner(key, next, op, path, index, scenario);
             else require(stats == futures[i - 1].get(), "inconsistent gray stream accounting");
         } catch (...) {
             if (!failure) failure = std::current_exception();
@@ -154,7 +154,7 @@ void corrupt(std::string const &path, bool raw) {
 
 // Compare on each owner using only bounded test-oracle slices. The serial
 // reference owns its own independent field and never reads the checkpoint.
-double serialError(Token key, fld::Layout const &layout, Reference const &reference) {
+double fieldError(Token key, fld::Layout const &layout, auto read) {
     auto const owners = d::partition<3>(layout, getOptions().amr.levels, d::sites(), false);
     auto const expected = boxes(layout);
     auto const &targets = d::workerTargets();
@@ -169,7 +169,7 @@ double serialError(Token key, fld::Layout const &layout, Reference const &refere
         auto const end = start + 2 * layout[p].box.volume();
         while (start < end) {
             auto const n = std::min(end - start, 2 * FileIO::blockRows);
-            Fields data(reference.values.begin() + start, reference.values.begin() + start + n);
+            Fields data = read(start, n);
             auto const diff = site ? hpx::async<compareGrayOwner_action>(
                 targets[site], key, cursor[site], std::move(data)).get() : compare(key, cursor[site], data);
             peak = std::max({peak, diff[0], diff[1]});
@@ -178,6 +178,12 @@ double serialError(Token key, fld::Layout const &layout, Reference const &refere
         }
     }
     return peak;
+}
+
+double serialError(Token key, fld::Layout const &layout, Reference const &reference) {
+    return fieldError(key, layout, [&](std::size_t start, std::size_t n) {
+        return Fields(reference.values.begin() + start, reference.values.begin() + start + n);
+    });
 }
 
 void restart(std::string const &mode) {

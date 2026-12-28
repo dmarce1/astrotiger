@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <span>
 #include <vector>
@@ -46,6 +47,27 @@ struct GrayAdapt {
     bool changed = false;
 };
 
+class GrayOwner;
+using GrayReview = std::function<bool(GrayOwner const &, GrayAdapt const &)>;
+
+struct GrayGoal {
+    double finalTime;
+    // Absolute accepted step. A step stop does not shorten the physical dt.
+    std::size_t stopStep = std::numeric_limits<std::size_t>::max();
+    // Leave a due regrid pending only when returning at a requested stop.
+    bool deferRegrid = false;
+};
+
+struct GrayProgress {
+    amr::distributed::MeshToken key = 0;
+    double time = 0, lastDt = 0;
+    std::size_t steps = 0, batches = 0, regrids = 0, changes = 0;
+    int remaining = 0;
+    bool clipped = false;
+    GrayBatch work;
+    GrayAdapt transfers;
+};
+
 class GrayOwner {
     struct Impl;
     std::unique_ptr<Impl> impl_;
@@ -55,7 +77,10 @@ class GrayOwner {
     friend class GrayCheckpoint;
     static std::unique_ptr<GrayOwner> restored(GraySetup const &setup, Layout layout,
         std::vector<double> values, double time, std::size_t steps, bool pending);
-    friend GrayAdapt adaptGray(amr::distributed::MeshToken, amr::distributed::MeshToken, bool);
+    friend GrayAdapt adaptGray(amr::distributed::MeshToken, amr::distributed::MeshToken,
+        bool, GrayReview const &);
+    friend GrayProgress evolveGray(amr::distributed::MeshToken, GrayGoal, GrayReview const &);
+    GrayBatch interval(double maxDt, int limit, double end, double &lastDt);
     std::unique_ptr<GrayOwner> remap(Layout layout, std::vector<double> values) const;
 
 public:
@@ -92,6 +117,15 @@ public:
 // rejection, not asymmetric allocation failures or transport failures.
 amr::distributed::OwnerSlot<GrayOwner> &grayOwners();
 GrayAdapt adaptGray(amr::distributed::MeshToken key, amr::distributed::MeshToken next,
-    bool accept = true);
+    bool accept = true, GrayReview const &review = {});
+
+// Use console-issued nextMeshToken() keys and one ordered driver per mesh.
+// Enter collectively on the resident owners, including empty sites. Starting
+// after a restore uses the saved step and phase. A review runs locally after
+// staging a changed mesh and before its collective commit. It must not enter
+// any collectives. Rejection leaves the accepted step pending for retry via
+// grayOwners().key(). Work and transfer counters are local to this call.
+GrayProgress evolveGray(amr::distributed::MeshToken key, GrayGoal goal,
+    GrayReview const &review = {});
 
 }    // namespace fld
