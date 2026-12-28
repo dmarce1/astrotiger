@@ -13,6 +13,7 @@ OPERATIONS = (
 )
 HEADER = ["width", "operation", "float_ns", "double_ns", "bfp_ns", "integer_ns", "hybrid_ns"]
 HYBRID_HEADER = [*HEADER[:4], "baseline_ns", "hybrid_ns"]
+ASM_HEADER = [*HEADER[:4], "intrinsics_ns", "assembly_ns"]
 CASES = [(str(width), op) for width in WIDTHS for op in OPERATIONS]
 
 
@@ -39,8 +40,10 @@ def main(paths):
     header = HEADER
     if paths[:1] == ["--hybrid"]:
         header, paths = HYBRID_HEADER, paths[1:]
+    elif paths[:1] == ["--asm"]:
+        header, paths = ASM_HEADER, paths[1:]
     if not paths:
-        raise SystemExit("usage: python3 bench/median.py [--hybrid] cpu1.csv [cpu2.csv ...]")
+        raise SystemExit("usage: python3 bench/median.py [--hybrid|--asm] cpu1.csv [cpu2.csv ...]")
     runs = [read_run(path, header) for path in paths]
     result = csv.writer(sys.stdout, lineterminator="\n")
     result.writerow(header)

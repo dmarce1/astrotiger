@@ -139,6 +139,14 @@ struct integer_math {
     template <bool Multiply, bool Subtract, class B>
     static B &wide(B &out, B const &a, B const &b, int base, int sa, int sb) {
         constexpr auto N = B::width;
+        if constexpr (B::custom) {
+            int const e = B::vectors::template wide<Multiply, Subtract, N>(out.mantissa.data(),
+                a.mantissa.data(), b.mantissa.data(), base, sa, sb);
+            if (e > INT16_MAX) throw std::overflow_error("bfp exponent overflow");
+            if (e < INT16_MIN) return out.clear();
+            out.exponent = std::int16_t(e);
+            return out;
+        }
         alignas(64) std::array<i64, N> v;
 #ifdef BFP_WIDE_SIMD
         if constexpr (N >= 4) {

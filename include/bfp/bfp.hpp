@@ -12,11 +12,21 @@
 #include "integer.hpp"
 #endif
 
+#if defined(__x86_64__) && defined(__GNUC__) && defined(__SIZEOF_INT128__) && !defined(__CUDACC__) && \
+    defined(__AVX512F__) && defined(__AVX512VL__) && defined(__AVX512DQ__) && defined(__AVX512BW__) && \
+    !defined(BFP_SCALAR) && !defined(BFP_AVX512VL256)
+#include "asm_vectors.hpp"
+namespace bfp { inline constexpr bool avx512_asm_available = true; }
+#else
+namespace bfp { inline constexpr bool avx512_asm_available = false; }
+#endif
+
 namespace bfp {
 
 namespace detail {
 struct integer_math;
 struct hybrid_math {};
+struct asm_hybrid_math;
 } // namespace detail
 
 template <class T>
@@ -30,7 +40,9 @@ template <std::size_t N = 32, class Backend = void>
 struct block {
 private:
     // The void policy uses binary64 intermediates. No runtime tag or conversion.
-    static constexpr bool hybrid = std::is_same_v<Backend, detail::hybrid_math>;
+    using vectors = Backend;
+    static constexpr bool custom = std::is_same_v<Backend, detail::asm_hybrid_math>;
+    static constexpr bool hybrid = custom || std::is_same_v<Backend, detail::hybrid_math>;
     using block_math = std::conditional_t<hybrid, detail::integer_math, Backend>;
     using scale_math = std::conditional_t<hybrid, void, Backend>;
     friend block_math;
@@ -66,6 +78,7 @@ public:
         if constexpr (std::is_same_v<T, float>) {
             if (exponent >= -126 && exponent <= 96) {
                 auto const f = static_cast<float>(detail::power(exponent));
+                if constexpr (custom) return vectors::template unpack<N>(mantissa.data(), out, f);
                 for (std::size_t i = 0; i < N; ++i) {
                     out[i] = static_cast<float>(mantissa[i]) * f;
                 }
@@ -74,6 +87,8 @@ public:
         }
         if (exponent >= -1022 && exponent <= 993) {
             double const f = detail::power(exponent);
+            if constexpr (custom && std::is_same_v<T, double>)
+                return vectors::template unpack<N>(mantissa.data(), out, f);
             for (std::size_t i = 0; i < N; ++i) {
                 out[i] = static_cast<T>(mantissa[i] * f);
             }
@@ -183,7 +198,10 @@ private:
 
     template <class T>
     static block &pack(block &out, T const *p, int base) {
-        double const peak = detail::peak<N>(p);
+        double const peak = [p] {
+            if constexpr (custom) return vectors::template peak<N>(p);
+            else return detail::peak<N>(p);
+        }();
         if (!std::isfinite(peak)) {
             throw std::domain_error("nonfinite bfp input");
         }
@@ -196,7 +214,8 @@ private:
         }
         out.exponent = static_cast<std::int16_t>(base + s);
         if (s >= -1023 && s <= 1022) {
-            detail::quantize<N>(p, out.mantissa.data(), detail::power(-s));
+            if constexpr (custom) vectors::template quantize<N>(p, out.mantissa.data(), detail::power(-s));
+            else detail::quantize<N>(p, out.mantissa.data(), detail::power(-s));
         } else {
             for (std::size_t i = 0; i < N; ++i) {
                 double const x = std::ldexp(double(p[i]), -s);
@@ -218,7 +237,11 @@ private:
         double const fraction = e <= -1022 || e > 1022 ? std::frexp(x, &e) : x * detail::power(-e);
         int const base = exponent + (Divide ? -e : e);
         double const f = Divide ? 1.0 / fraction : fraction;
-        double const peak = detail::int_peak<N>(mantissa.data()) * std::abs(f);
+        auto const magnitude = [this] {
+            if constexpr (custom) return vectors::template int_peak<N>(mantissa.data());
+            else return detail::int_peak<N>(mantissa.data());
+        }();
+        double const peak = magnitude * std::abs(f);
         if (peak == 0) {
             return out.clear();
         }
@@ -227,7 +250,9 @@ private:
             return out.clear();
         }
         out.exponent = static_cast<std::int16_t>(base + s);
-        detail::quantize<N>(mantissa.data(), out.mantissa.data(), f * detail::power(-s));
+        double const factor = f * detail::power(-s);
+        if constexpr (custom) vectors::template quantize<N>(mantissa.data(), out.mantissa.data(), factor);
+        else detail::quantize<N>(mantissa.data(), out.mantissa.data(), factor);
         return out;
     }
 
@@ -265,6 +290,11 @@ private:
             else return math::template wide<true, false>(out, *this, b, exponent + b.exponent, 0, 0);
         }
         std::array<double, N> tmp;
+        if constexpr (Divide && custom) {
+            if (!vectors::template quotients<N>(mantissa.data(), b.mantissa.data(), tmp.data()))
+                throw std::domain_error("zero bfp denominator");
+            return pack(out, tmp.data(), exponent - b.exponent);
+        }
         if constexpr (Divide) {
             unsigned zero = 0;
             for (auto const m : b.mantissa) {
@@ -292,6 +322,11 @@ using integer_block = block<N, detail::integer_math>;
 
 template <std::size_t N = 32>
 using hybrid_block = block<N, detail::hybrid_math>;
+
+// One ZMM per eight widened lanes. Keep the C++ path for larger blocks.
+template <std::size_t N = 32>
+using asm_hybrid_block = std::conditional_t<avx512_asm_available && N <= 128,
+    block<N, detail::asm_hybrid_math>, hybrid_block<N>>;
 #endif
 
 } // namespace bfp

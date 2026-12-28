@@ -20,6 +20,10 @@
 
 namespace formats {
 
+#ifdef BFP_COMPARE_ASM
+static_assert(bfp::avx512_asm_available, "The assembly benchmark requires full-width x86-64 AVX-512");
+#endif
+
 template <op O>
 using unpack_type = std::conditional_t<O == unpack_f32, float, double>;
 
@@ -122,15 +126,20 @@ struct suite {
     inputs src{n};
     field<float> f{src};
     field<double> d{src};
-#ifdef BFP_COMPARE_HYBRID
+#ifdef BFP_COMPARE_ASM
+    static constexpr int formats = 4;
+    field<bfp::hybrid_block<N>, true> old{src};
+    field<bfp::asm_hybrid_block<N>, true> hybrid{src};
+#elif defined(BFP_COMPARE_HYBRID)
     static constexpr int formats = 4;
     field<baseline::hybrid_block<N>> old{src};
+    field<bfp::hybrid_block<N>, true> hybrid{src};
 #else
     static constexpr int formats = 5;
     field<bfp::block<N>> old{src};
     field<bfp::integer_block<N>> integer{src};
-#endif
     field<bfp::hybrid_block<N>, true> hybrid{src};
+#endif
 
     template <op O>
     static auto destinations() {
@@ -152,7 +161,7 @@ struct suite {
         std::array<sample, formats> timers{
             f.template timer<O>(n, dst[0].data()), d.template timer<O>(n, dst[1].data()),
             old.template timer<O>(n, dst[2].data()),
-#ifndef BFP_COMPARE_HYBRID
+#if !defined(BFP_COMPARE_HYBRID) && !defined(BFP_COMPARE_ASM)
             integer.template timer<O>(n, dst[3].data()),
 #endif
             hybrid.template timer<O>(n, dst.back().data())};
@@ -172,12 +181,12 @@ struct suite {
             auto const x = read(f, 0);
             auto const y = read(d, 1);
             check_result<O>(src, i, x, y, read(old, 2));
-#ifndef BFP_COMPARE_HYBRID
+#if !defined(BFP_COMPARE_HYBRID) && !defined(BFP_COMPARE_ASM)
             check_result<O>(src, i, x, y, read(integer, 3));
 #endif
             check_result<O>(src, i, x, y, read(hybrid, formats - 1));
         }
-#ifdef BFP_COMPARE_HYBRID
+#if defined(BFP_COMPARE_HYBRID) || defined(BFP_COMPARE_ASM)
         if constexpr (unpack) {
             if (dst[2] != dst.back()) throw std::runtime_error("hybrid unpack mismatch");
         } else {
@@ -234,7 +243,10 @@ int main(int argc, char **argv) {
         std::string_view const mode = argv[2];
         if (mode == "float") formats::profile<float>(argv[3]);
         else if (mode == "double") formats::profile<double>(argv[3]);
-#ifdef BFP_COMPARE_HYBRID
+#ifdef BFP_COMPARE_ASM
+        else if (mode == "intrinsics") formats::profile<bfp::hybrid_block<64>, true>(argv[3]);
+        else if (mode == "assembly") formats::profile<bfp::asm_hybrid_block<64>, true>(argv[3]);
+#elif defined(BFP_COMPARE_HYBRID)
         else if (mode == "baseline") formats::profile<baseline::hybrid_block<64>>(argv[3]);
 #else
         else if (mode == "old") formats::profile<bfp::block<64>>(argv[3]);
@@ -247,7 +259,9 @@ int main(int argc, char **argv) {
     bool const check_layout = argc == 2 && std::string_view(argv[1]) == "--check-layout";
     if (argc != 1 && !check_layout) return 1;
     if (!check_layout) {
-#ifdef BFP_COMPARE_HYBRID
+#ifdef BFP_COMPARE_ASM
+        std::cout << "width,operation,float_ns,double_ns,intrinsics_ns,assembly_ns\n";
+#elif defined(BFP_COMPARE_HYBRID)
         std::cout << "width,operation,float_ns,double_ns,baseline_ns,hybrid_ns\n";
 #else
         std::cout << "width,operation,float_ns,double_ns,bfp_ns,integer_ns,hybrid_ns\n";
