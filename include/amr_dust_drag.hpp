@@ -353,6 +353,14 @@ public:
         Stamp gas, Stamp dust, double dt) {
         Links::checkInterval(dt);
         if (!dt) return {};
+        return exchangeChecked(links, plan, gas, dust, dt, [](DragTraffic const &) {});
+    }
+
+private:
+    friend class CoupledStep;
+
+    DragTraffic exchangeChecked(Links const &links, amr::distributed::CouplingPlan const &plan,
+        Stamp gas, Stamp dust, double dt, auto const &check) {
         DragTraffic traffic;
         std::vector<Links::Peer> input(links.sites), output(links.sites);
         // Uncut groups solve on the fine patch. For split groups the flow
@@ -468,6 +476,8 @@ public:
                 });
             });
             validate();
+            // The final owner vote covers the whole coupled interval.
+            check(traffic);
         });
         publish();
         return traffic;
