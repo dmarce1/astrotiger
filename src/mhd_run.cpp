@@ -14,6 +14,7 @@
 #include "amr_collectives.hpp"
 #include "amr_io.hpp"
 #include "amr_mhd.hpp"
+#include "amr_mhd_volume.hpp"
 #include "amr_ratio.hpp"
 #include "amr_regrid.hpp"
 #include "checkpoint.hpp"
@@ -156,7 +157,9 @@ namespace {
         int step = 0, changes = 0, regridOffset = 0;
         // The weak loop is a passive advection test. Applying shock
         // limiting to every cell each stage erases the transported curl.
-        bool const limit = !smooth && problem != tests::Case::loop;
+        // The optional P1 slope limiter is two-dimensional. DG3 uses
+        // the existing positivity check on volume and mortar nodes.
+        bool const limit = D == 2 && !smooth && problem != tests::Case::loop;
         std::size_t fineSteps = 0, updates = 0;
         amr::distributed::MagneticTraffic traffic;
         double time = 0;
@@ -406,6 +409,17 @@ namespace {
             auto const state = [kind](volume::Point const& x) { return volume::smoothState(kind, x); };
             auto const potential = [kind](volume::Point const& x) { return volume::potential(kind, x); };
             evolvePatchMHD<3, 3, true>(run, state, potential, volume::background(kind), kind);
+        } else if (getOptions().amr.levels || getOptions().amr.layout == "octree") {
+            auto const &hydro = getOptions().hydro;
+            if (run.name != "mhd_rotor_3d" || run.width < 4 || run.order != 3 ||
+                hydro.gamma != 1.4 || hydro.eos != "ideal" || hydro.reconstruction != "modal" ||
+                hydro.mhdSolver != RiemannSolver::hll || hydro.mhdCleaning != MhdCleaning::ct ||
+                hydro.integrator != "rk" || getOptions().amr.subcycle)
+                throw std::invalid_argument(
+                    "3D rotor AMR requires width >= 4, ideal gas with gamma=1.4, "
+                    "modal DG3, HLL, CT and synchronized RK");
+            using Rotor = volume::PatchRotor;
+            evolvePatchMHD<3, 3, false>(run, Rotor{}, Rotor::potential, Rotor::background());
         } else {
             evolveVolumeFV(run, volume::identify(run.name));
         }
