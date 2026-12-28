@@ -11,13 +11,22 @@
 namespace amr::volume_physical {
 
 inline constexpr Topology<3> boundaries(std::string_view name) {
+    if (name == "double_mach_3d") return physical::machTopology<3>;
     return name == "rayleigh_taylor_3d" ? physical::rtTopology<3> : physical::topology<3>;
+}
+
+inline constexpr int aspect(std::string_view name) {
+    return name == "double_mach_3d" ? 4 : 1;
 }
 
 // The tetrahedral and spherical cuts are invariant under axis swaps.
 // The spherical Noh shock reaches r = t/3 = 1/5 at the native end time
 // (Sutherland 2010, section 7.3, Table 19). Shorter runs use the same mesh.
 inline std::vector<PatchBox<3>> layout(int w, std::string_view name) {
+    if (name == "double_mach_3d") {
+        if (w > 32) throw std::invalid_argument("Double Mach volume width exceeds 32");
+        return physical::machLayout<3>(w);
+    }
     auto const& a = getOptions().amr;
     int const b = a.blockSize;
     bool const noh = name == "noh_3d";

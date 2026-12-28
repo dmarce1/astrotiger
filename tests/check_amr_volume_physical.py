@@ -15,7 +15,7 @@ import tempfile
 
 W = 10
 CASES = {"implosion_3d": (0.025, 1.4, 0.3), "noh_3d": (0.12, 5 / 3, 1.0),
-         "rayleigh_taylor_3d": (0.1, 5 / 3, 1.0)}
+         "rayleigh_taylor_3d": (0.1, 5 / 3, 1.0), "double_mach_3d": (0.02, 1.4, 1.0)}
 
 
 def require(condition, message):
@@ -30,6 +30,9 @@ def close(x, y, rel=2e-11):
 def inspect(name, path, stats):
     noh = name == "noh_3d"
     rt = name == "rayleigh_taylor_3d"
+    mach = name == "double_mach_3d"
+    aspect = 4 if mach else 1
+    require((stats["nx"], stats["ny"], stats["nz"]) == (aspect * W, W, W), "wrong domain")
     _, gamma, length = CASES[name]
     close(stats["gamma"], gamma)
     cells = {}
@@ -48,12 +51,15 @@ def inspect(name, path, stats):
             close(u["specific_internal_energy"], u["p"] / ((gamma - 1) * u["rho"]))
             x = tuple(math.floor(u[k] / dx) for k in "xyz")
             for k, i in zip("xyz", x):
-                require(0 <= i < n, "cell outside cube")
+                require(0 <= i < (aspect if k == "x" else 1) * n, "cell outside box")
                 close(u[k], (i + 0.5) * dx)
-            # Test the closed tile against the density jump, shock sphere
-            # or low-density tetrahedron, independently of the mesh builder.
+            # Test the initial cuts independently of the mesh builder.
             tile = tuple((i >> level) // 2 * 2 for i in x)
-            if rt:
+            if mach:
+                left, bottom, _ = tile
+                split = (left <= W / 6 + (bottom + 2) / math.sqrt(3) and
+                         left + 2 >= W / 6 + bottom / math.sqrt(3))
+            elif rt:
                 split = tile[1] <= W / 2 <= tile[1] + 2
             elif noh:
                 d2 = sum(max(0, abs(i + 1 - W / 2) - 1) ** 2 for i in tile)
@@ -66,13 +72,19 @@ def inspect(name, path, stats):
             for q in itertools.product(*(range(i * stride, (i + 1) * stride) for i in x)):
                 require(q not in fine, "overlapping leaves")
                 fine[q] = u["rho"]
-    require(len(fine) == (2 * W) ** 3, "uncovered volume")
+    require(len(fine) == aspect * (2 * W) ** 3, "uncovered volume")
     require(len(cells) == stats["cells"], "cell count")
     require(0 < sum(l for l, _ in cells) == stats["fine_cells"] < len(cells), "not mixed")
     jump = max(abs(v - fine[i, j, k - 1]) for (i, j, k), v in fine.items() if k)
     close(jump, stats["max_z_density_jump"], 1e-8)
     close(max(abs(u["vz"]) for u in cells.values()), stats["max_abs_vz"], 1e-8)
-    require(jump > 0 and stats["max_abs_vz"] > 0, "missing transverse variation")
+    if mach:
+        require(jump == stats["max_abs_vz"] == 0, "spurious transverse flow")
+        for (level, (i, j, _)), u in cells.items():
+            base = cells[level, (i, j, 0)]
+            require(all(u[k] == base[k] for k in u if k != "z"), "different Mach slices")
+    else:
+        require(jump > 0 and stats["max_abs_vz"] > 0, "missing transverse variation")
 
     def integral(value):
         return math.fsum(value(u) * u["dx"]**3 for u in cells.values())
@@ -81,14 +93,18 @@ def inspect(name, path, stats):
     energy = integral(lambda u: u["energy"])
     close(mass, stats["mass"])
     close(energy, stats["energy"])
+    # Integral of the shocked area x < 1/6 + y/sqrt(3), extruded to depth 1.
+    shocked = 1 / 6 + 0.5 / math.sqrt(3)
     for axis in "xyz":
         momentum = integral(lambda u: u["rho"] * u["v" + axis])
         close(momentum, stats["m" + axis])
         source = 0.00375 + stats["gravity_impulse"] if rt and axis == "y" else 0
+        if mach:
+            source = shocked * {"x": 33 * math.sqrt(3), "y": -33, "z": 0}[axis]
         close(momentum, stats["boundary_m" + axis] + source)
         for side in "01":
             key = axis + side
-            if rt and axis != "y":
+            if (rt and axis != "y") or (mach and axis == "z"):
                 require(stats[key + "_normal"] == 0, "periodic boundary impulse")
             else:
                 require(stats[key + "_normal"] > 0, "missing normal impulse")
@@ -97,13 +113,24 @@ def inspect(name, path, stats):
                 if noh:
                     require((1 - 2 * int(side)) * flux > 0, "wrong inflow direction")
                     close(flux, -stats[axis + str(1 - int(side)) + "_" + field])
+                elif mach and axis != "z":
+                    if axis == "y":
+                        require(flux < 0, "wrong lower or upper cut direction")
+                    elif not int(side):
+                        require(flux > 0, "missing postshock inflow")
                 else:
-                    require(flux == 0, "leaking wall")
+                    require(flux == 0, "leaking wall or periodic face")
     for field in ("mass", "energy"):
         net = math.fsum(stats[a + "0_" + field] - stats[a + "1_" + field] for a in "xyz")
         close(net, stats["boundary_" + field])
         close(stats[field + "_error"], 0)
-    if rt:
+    if mach:
+        close(stats["shock_top_x"], 1 / 6 + (1 + 20 * stats["t"]) / math.sqrt(3))
+        close(stats["work"], 0)
+        close(mass, 5.6 + 6.6 * shocked + stats["boundary_mass"])
+        post_energy = (701 / 6) / (gamma - 1) + 4 * 8.25**2
+        close(energy, (4 - shocked) / (gamma - 1) + shocked * post_energy + stats["boundary_energy"])
+    elif rt:
         # Native initial mode is 0.0025 times three (1 - cos) factors.
         # Their means are 1 and their squared means are 3/2. Reflection
         # about y=1/2 weights each half equally despite the density jump.
