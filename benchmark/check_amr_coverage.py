@@ -59,7 +59,8 @@ VOLUME_TUBES = {"double_rarefaction_3d": [(1, 2)], "shu_osher_3d": [(1, 10)],
                 "noh_wall_3d": [(0, 1)]}
 RT = ("rayleigh_taylor", "rayleigh_taylor_3d")
 PHYSICAL = ("implosion", "implosion_3d", "noh", "noh_3d", *RT)
-VOLUME_MOMENTS = tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
+GRAY_VOLUME = tuple(f"radiation_3d_m{degree}" for degree in range(1, 4))
+VOLUME_MOMENTS = GRAY_VOLUME + tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
                        for degree in (1, 2, 3))
 SLAB_P1 = "gaussian_pulse_p1"
 CUBE_P1 = "gaussian_pulse_3d_p1"
@@ -101,7 +102,7 @@ def options(problem, family, width, threshold=0.08):
     if problem in AXIAL or problem in GRAY_SLAB:
         result.append("--grid.order=1")
     if problem in VOLUME_MOMENTS:
-        result += ["--grid.order=1", "--output.interval=11"]
+        result += ["--grid.order=1", "--output.interval=5" if problem in GRAY_VOLUME else "--output.interval=11"]
     if family in ("volume_tube", "physical"):
         result += ["--grid.order=1", "--hydro.integrator=rk"]
         if problem[:-3] in TUBES or problem.startswith("implosion"):
@@ -734,6 +735,15 @@ def check_axial_third(row):
             raise ValueError("unrealizable axial third moment")
 
 
+def check_moving_cell(row):
+    vx = float(row["vx"])
+    if (float(row["rho"]) != 1 or float(row["vy"]) or float(row["vz"]) or
+            not float(row["gas_energy"]) > .5 * vx * vx or
+            not abs(float(row["Hx"])) <= float(row["E"]) or float(row["E"]) <= 0):
+        raise ValueError("invalid Cartesian radiation or moving gas")
+    return vx
+
+
 def compare_volume_moments(args, root, name, width, *threshold):
     flags = options(name, "rad", width, *threshold)
     for distributed in (False, True):
@@ -754,6 +764,10 @@ def compare_volume_moments(args, root, name, width, *threshold):
             paths != {p.name for p in (root / "one").iterdir()} or
             any(not filecmp.cmp(root / "one" / p, folder / p, shallow=False) for p in paths)):
         raise ValueError(f"different Cartesian volume or slices for {name}")
+    if name in GRAY_VOLUME:
+        expected = {name + f".{step}.slices.csv" for step in (0, 5, 10, 11)}
+        if paths != expected | {name + ".csv"} or float(state["c_over_chat"]) != 1:
+            raise ValueError("incomplete Cartesian exchange output")
     with (folder / (name + ".csv")).open() as stream:
         rows = csv.DictReader(stream)
         pressure = [] if name.endswith("_m1") else "Pxx Pxy Pxz Pyy Pyz".split()
@@ -762,16 +776,27 @@ def compare_volume_moments(args, root, name, width, *threshold):
                               "rho", "vx", "vy", "vz", "gas_energy"]:
             raise ValueError("wrong Cartesian moment columns")
         count = 0
+        energy = momentum = 0.
+        changed = False
         for row in rows:
             if (None in row or None in row.values() or not all(math.isfinite(float(v)) for v in row.values())
                     or float(row["E"]) < 0 or float(row["Hy"]) or float(row["Hz"])
                     or (pressure and any(float(row[key]) for key in ("Pxy", "Pxz", "Pyz")))):
                 raise ValueError("invalid Cartesian moment output")
+            if name in GRAY_VOLUME:
+                vx = check_moving_cell(row)
+                changed |= abs(vx - .01) > 1.e-12
+                energy += float(row["gas_energy"]) + float(row["E"])
+                momentum += vx + float(row["Hx"])
             if third:
                 check_axial_third(row)
             count += 1
         if count != width**3:
             raise ValueError("incomplete Cartesian moment output")
+        if name in GRAY_VOLUME and (not changed or
+                not math.isclose(energy / count, .01015, rel_tol=1.e-11) or
+                not math.isclose(momentum / count, .01, rel_tol=1.e-11)):
+            raise ValueError("invalid Cartesian gas exchange or budget")
     return dict(comparison="exact Cartesian moment volume and slices", traffic=report, diagnostics=state)
 
 

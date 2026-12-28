@@ -121,7 +121,8 @@ class Coverage(unittest.TestCase):
 
     def test_volume_moments(self):
         for name in coverage.VOLUME_MOMENTS:
-            self.assertEqual(self.cases[name], ["rad", 24])
+            expected = ["rad", 24, .0515] if name in coverage.GRAY_VOLUME else ["rad", 24]
+            self.assertEqual(self.cases[name], expected)
         row = dict(E=1, Hx=.5, Pxx=.4, Pyy=.3, Qxxx=.25, Qxyy=.125, Qxxy=0, Qxxz=0, Qxyz=0, Qyyy=0, Qyyz=0)
         coverage.check_axial_third(row)
         with self.assertRaisesRegex(ValueError, "unrealizable"):
@@ -143,6 +144,18 @@ class Coverage(unittest.TestCase):
         for key in ("energy_residual", "radiation_integral"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_volume_moments(work, dict(state, **{key: "nan"}), 24)
+
+    def test_moving_volume(self):
+        for degree in range(1, 4):
+            name = f"radiation_3d_m{degree}"
+            flags = coverage.options(name, *self.cases[name])
+            for flag in ("--amr.threshold=0.0515", "--output.interval=5", "--amr.blockSize=2"):
+                self.assertIn(flag, flags)
+        row = dict(rho=1, vx=.01, vy=0, vz=0, gas_energy=.01005, E=.0001, Hx=0)
+        self.assertEqual(coverage.check_moving_cell(row), .01)
+        for bad in (dict(rho=2), dict(vy=.01), dict(vz=.01), dict(gas_energy=0), dict(Hx=.01)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                coverage.check_moving_cell(dict(row, **bad))
 
     def test_pulse_degrees(self):
         self.assertEqual(self.cases["gaussian_pulse_p1"], ["rad", 64, .05])
