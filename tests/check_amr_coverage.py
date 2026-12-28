@@ -318,6 +318,29 @@ class Traffic(unittest.TestCase):
             with self.assertRaises(ValueError):
                 coverage.inspect(name, "rad", 64, log, dict(counts, halo_bytes=192))
 
+    def test_moving_slab(self):
+        cases, _ = coverage.read_manifest()
+        for degree, size in enumerate((192, 384, 576, 864), 1):
+            name = f"radiation_m{degree}"
+            self.assertEqual(cases[name], ["rad", 64, .085])
+            flags = coverage.options(name, *cases[name])
+            for flag in ("--grid.order=1", "--run.finalTime=.014", "--amr.blockSize=2"):
+                self.assertIn(flag, flags)
+            log = (f"problem={name} final_time=.014 width=64 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=44 cells=88 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=3 cell_updates=264\n"
+                   f"angular_degree={degree}\nsteps=3 radiation.clightRsla=1 energy=.01015 momentum=.01\n")
+            counts = dict(localities=2, halo_bytes=size, halo_buffers=6, transfer_bytes=1800,
+                          transfer_buffers=2, remote_cells=44, mixed_faces=2, remote_mixed_faces=0,
+                          validation_reductions=4)
+            coverage.inspect(name, "rad", 64, log, counts)
+            for key in ("angular_degree", "energy", "momentum", "clightRsla", "cell_updates", "order"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 64, re.sub(rf"{key}=\S+", f"{key}=0", log), counts)
+            for key in ("halo_bytes", "remote_cells", "mixed_faces", "validation_reductions"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 64, log, {**counts, key: 0})
+
     def test_volume_order_and_owners(self):
         for name in ("gresho_3d", "kelvin_helmholtz_3d"):
             log = self.front.replace("streaming_front_m4", name)
