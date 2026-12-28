@@ -18,6 +18,15 @@ struct GroupMedium {
     double density, molecularWeight, gamma, lightRatio;
 };
 
+// As with GroupMedium, the bands span is borrowed. The owner always
+// copies the physical data needed to evolve a restored mesh.
+struct GroupSetup {
+    int width;
+    double length;
+    GroupMedium medium;
+    Options options;
+};
+
 struct GroupBatch {
     Result diffusion;
     std::size_t updates = 0, materialSolves = 0;
@@ -62,7 +71,11 @@ class GroupOwner {
     std::unique_ptr<Impl> state_;
 
     friend GroupAdapt adaptGroups(GroupToken, GroupToken, GroupReview const &, GroupTagReview const &);
+    friend class GroupCheckpoint;
     explicit GroupOwner(std::unique_ptr<Impl>);
+    static std::unique_ptr<GroupOwner> restored(GroupSetup const &, Layout, std::vector<double>,
+        double time, std::size_t steps, bool pending);
+    bool currentGrid() const;
     std::unique_ptr<GroupOwner> remap(Layout, std::vector<double>) const;
     bool due() const;
     void finishRegrid();
@@ -79,6 +92,7 @@ public:
     // only and runs after diffusion and material exchange on the trial state.
     GroupBatch advance(double dt, int count, Review const &review = {});
 
+    GroupSetup setup() const;
     Layout const &layout() const;
     int width() const;
     std::size_t fields() const;
