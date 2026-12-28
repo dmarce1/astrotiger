@@ -7,6 +7,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -35,7 +36,7 @@ struct Job {
 namespace {
 
 struct Traffic {
-    size_t bytes = 0, packets = 0, remoteFaces = 0;
+    size_t bytes = 0, packets = 0, remoteFaces = 0, peakGhosts = 0, peakSlots = 0;
 };
 
 struct Front {
@@ -142,15 +143,78 @@ Diagnostics measure(Mesh& mesh, double t, Traffic traffic, std::optional<Tube> c
     return all;
 }
 
-void report(Mesh& mesh, History const& h, int order, Traffic traffic) {
+// On the three air tubes no face data are required by the diagnostics.
+// Only the Einfeldt problem has an exact time-dependent reference.
+Diagnostics measure(AirMesh const& mesh, double t, Traffic traffic,
+    std::optional<reference::Tube<Air>> const& exact) {
+    Diagnostics d;
+    for (size_t p = 0; p < mesh.layout.size(); ++p) {
+        if (!mesh.part.owns(p)) continue;
+        auto const& [level, box] = mesh.layout[p];
+        reference::Domain const domain(name(mesh.problem), mesh.width * refinementPower(level));
+        for (int i = 0; i < box.volume(); ++i) {
+            auto const& u = mesh.cells[p][i];
+            double const rho = u[2], pressure = u.getPressure();
+            d.minRho = std::min(d.minRho, rho);
+            d.minP = std::min(d.minP, pressure);
+            d.peak = std::max(d.peak, rho);
+            if (exact) {
+                auto const ref = exact->cell(domain, box.lowerBound(0) + i, t);
+                d.mass += domain.dx * std::abs(rho - ref[2]);
+                d.velocity += domain.dx * std::abs(u[0] / rho - ref[0] / ref[2]);
+                d.pressure = std::max(d.pressure, std::abs(pressure - ref.getPressure()));
+            }
+        }
+    }
+    std::vector<std::vector<double>> packets(distributed::sites());
+    packets[0] = {d.minRho, d.minP, d.peak, double(traffic.bytes), double(traffic.packets),
+        double(traffic.remoteFaces), double(traffic.peakGhosts), double(traffic.peakSlots)};
+    if (exact) packets[0].insert(packets[0].end(), {d.mass, d.velocity, d.pressure});
+    Diagnostics result;
+    auto& totals = result.traffic;
+    for (auto const& row : distributed::exchange(std::move(packets))) {
+        if (row.empty()) continue;
+        result.minRho = std::min(result.minRho, row[0]);
+        result.minP = std::min(result.minP, row[1]);
+        result.peak = std::max(result.peak, row[2]);
+        totals.bytes += size_t(row[3]);
+        totals.packets += size_t(row[4]);
+        totals.remoteFaces += size_t(row[5]);
+        totals.peakGhosts = std::max(totals.peakGhosts, size_t(row[6]));
+        totals.peakSlots = std::max(totals.peakSlots, size_t(row[7]));
+        if (exact) {
+            result.mass += row[8];
+            result.velocity += row[9];
+            result.pressure = std::max(result.pressure, row[10]);
+        }
+    }
+    return result;
+}
+
+// Exact initial integrals, independent of the AMR layout or restart.
+Air initialAir(Problem problem) {
+    if (problem == Problem::rarefaction)
+        return 0.5 * (reference::gas<Air>(1, -2, 0, 0.4) + reference::gas<Air>(1, 2, 0, 0.4));
+    if (problem == Problem::blasts)
+        return reference::gas<Air>(1, 0, 0, 0.1 * 1000 + 0.8 * 0.01 + 0.1 * 100);
+    // Integrate 1 + 0.2 sin(5x) on [-4,5] in the stationary state.
+    double const mass = 9 + 0.04 * (std::cos(20.) - std::cos(25.));
+    return reference::shuInflow<Air>() + reference::gas<Air>(mass, 0, 0, 9);
+}
+
+template <class Gas>
+void report(LineMesh<Gas>& mesh, History const& h, int order, Traffic traffic) {
     auto const total = totals(mesh);
-    std::optional<Tube> tube;
-    if (mesh.problem == Problem::leblanc) tube.emplace(false);
-    // The jump is at x=3 on [0,9]. Integrate the two unperturbed states
-    // analytically, independently of the hierarchy or checkpoint time.
-    auto const initial = tube ? tube->x0 * tube->sample(-tube->a0) +
-        (9. - tube->x0) * tube->sample(tube->shock) :
-        reference::nohWallInflow<State>();
+    std::optional<reference::Tube<Gas>> tube;
+    Gas initial;
+    if constexpr (std::is_same_v<Gas, Air>) {
+        if (mesh.problem == Problem::rarefaction) tube.emplace(true);
+        initial = initialAir(mesh.problem);
+    } else {
+        if (mesh.problem == Problem::leblanc) tube.emplace(false);
+        initial = tube ? tube->x0 * tube->sample(-tube->a0) +
+            (9. - tube->x0) * tube->sample(tube->shock) : reference::nohWallInflow<State>();
+    }
     Integral error{};
     for (size_t f = 0; f < error.size(); ++f) {
         error[f] = total[f] - initial[f] - h.wall[f] + h.inlet[f];
@@ -173,7 +237,7 @@ void report(Mesh& mesh, History const& h, int order, Traffic traffic) {
         name(mesh.problem), h.cycle, h.time, mesh.width, order, distributed::sites(), mesh.layout.size(), cells,
         size_t(h.updates), size_t(h.regrids), size_t(h.refined), size_t(h.coarsened), size_t(h.migrated),
         d.traffic.remoteFaces, d.traffic.bytes, d.traffic.packets, total[2], total[3], total[0]);
-    std::printf(tube ?
+    std::printf(mesh.problem != Problem::wall ?
         " left_mass=%.15g left_energy=%.15g left_momentum=%.15g"
         " right_mass=%.15g right_energy=%.15g right_momentum=%.15g" :
         " wall_mass=%.15g wall_energy=%.15g wall_impulse=%.15g"
@@ -182,8 +246,14 @@ void report(Mesh& mesh, History const& h, int order, Traffic traffic) {
     std::printf(" boundary_mass=%.15g boundary_energy=%.15g mass_error=%.6g energy_error=%.6g"
                 " momentum_error=%.6g rho_min=%.9g p_min=%.9g",
         h.wall[2] - h.inlet[2], h.wall[3] - h.inlet[3], error[2], error[3], error[0], d.minRho, d.minP);
-    double const length = tube ? 9. : 1.;
-    if (tube) {
+    double const extent = length(mesh.problem);
+    if constexpr (std::is_same_v<Gas, Air>) {
+        std::printf(" rho_max=%.9g peak_ghost_cells=%zu peak_field_bytes=%zu",
+            d.peak, d.traffic.peakGhosts, d.traffic.peakSlots * sizeof(Gas) * (order + 1));
+        if (tube) {
+            std::printf(" rho_star=%.12g p_star=%.12g", tube->sample(0.)[2], tube->pStar);
+        }
+    } else if (tube) {
         std::printf(" shock_x=%.12g shock_exact=%.12g contact_x=%.12g contact_exact=%.12g e_overshoot=%.9g",
             d.shock.x, tube->x0 + h.time * tube->shock, d.contact.x, tube->x0 + h.time * tube->uStar,
             d.peak - tube->pStar / (State::kGammaMinusOne * tube->rhoShock));
@@ -192,17 +262,19 @@ void report(Mesh& mesh, History const& h, int order, Traffic traffic) {
             d.wallRho, d.wallP, d.shock.x, h.time * reference::nohWallSpeed(),
             h.time * reference::nohWallPost<State>().getPressure());
     }
-    std::printf(" rho_l1=%.9g velocity_l1=%.9g pressure_linf=%.9g tau_uses=%zu samples=%zu retries=%zu\n",
-        d.mass / length, d.velocity / length, d.pressure, size_t(h.tauUses), size_t(h.samples), size_t(h.retries));
+    if (tube || mesh.problem == Problem::wall)
+        std::printf(" rho_l1=%.9g velocity_l1=%.9g pressure_linf=%.9g", d.mass / extent, d.velocity / extent, d.pressure);
+    std::printf(" tau_uses=%zu samples=%zu retries=%zu\n", size_t(h.tauUses), size_t(h.samples), size_t(h.retries));
 }
 
 }    // namespace
 
-distributed::WorkerReply worker(Job job) {
+template <class Gas>
+distributed::WorkerReply evolve(Job const& job) {
     History h;
     std::string const prefix(name(job.problem));
-    Mesh mesh = job.restart.empty() ? initial(job.width, job.problem) :
-        readCheckpoint(job.width, job.order, job.restart, job.end, h, job.problem);
+    auto mesh = job.restart.empty() ? initial<Gas>(job.width, job.problem) :
+        readCheckpoint<Gas>(job.width, job.order, job.restart, job.end, h, job.problem);
     int const interval = getOptions().amr.regridInterval;
     Traffic traffic;
     auto const snapshot = [&]() {
@@ -215,11 +287,20 @@ distributed::WorkerReply worker(Job job) {
     if (h.time >= job.end || (!h.cycle && job.output && job.outputEvery)) {
         snapshot();
     }
-    std::optional<Stepper> step;
+    std::optional<LineStepper<Gas>> step;
     size_t remote = 0;
     while (h.time < job.end) {
         if (!step) {
             step.emplace(mesh, job.order);
+            if constexpr (std::is_same_v<Gas, Air>) {
+                size_t ghosts = 0, slots = 0;
+                for (size_t p = 0; p < mesh.layout.size(); ++p) {
+                    slots += mesh.cells[p].size();
+                    if (!mesh.part.owns(p)) ghosts += mesh.cells[p].size();
+                }
+                traffic.peakGhosts = std::max(traffic.peakGhosts, ghosts);
+                traffic.peakSlots = std::max(traffic.peakSlots, slots);
+            }
             remote = 0;
             for (auto const& face : mesh.plan.interfaces) {
                 if (face.half >= 0 && mesh.part.owns(face.left.patch) && !mesh.part.owns(face.right.patch)) {
@@ -258,6 +339,10 @@ distributed::WorkerReply worker(Job job) {
     return reply;
 }
 
+distributed::WorkerReply worker(Job job) {
+    return air(job.problem) ? evolve<Air>(job) : evolve<State>(job);
+}
+
 }    // namespace amr::noh
 
 HPX_PLAIN_ACTION(amr::noh::worker, amrNohWorker_action);
@@ -270,7 +355,10 @@ void runTube(Run const& run, amr::noh::Problem problem) {
     namespace d = amr::distributed;
     auto const& opts = getOptions().amr;
     bool const wall = problem == amr::noh::Problem::wall;
-    bool const inRange = wall ? run.finalTime * literature_hydro::nohWallSpeed() <= 1 : run.finalTime <= 6;
+    using amr::noh::Problem;
+    bool const inRange = wall ? run.finalTime * literature_hydro::nohWallSpeed() <= 1 :
+        run.finalTime <= (problem == Problem::leblanc ? 6. : problem == Problem::rarefaction ? 0.15 :
+            problem == Problem::blasts ? 0.038 : 1.8);
     if (run.name != amr::noh::name(problem) || run.srhd || run.integrator != "rk" ||
         (run.order != 1 && run.order != 2) || opts.subcycle || opts.regridByFineStep || opts.levels < 1 ||
         run.width < 4 || !amr::fitsHierarchy<1>(run.width, opts.levels) ||
@@ -299,6 +387,14 @@ void runAmrNoh(Run const& run) {
 
 void runAmrLeBlanc(Run const& run) {
     runTube(run, amr::noh::Problem::leblanc);
+}
+
+void runAmrTube(Run const& run) {
+    using amr::noh::Problem;
+    for (auto problem : {Problem::rarefaction, Problem::blasts, Problem::shu}) {
+        if (run.name == amr::noh::name(problem)) return runTube(run, problem);
+    }
+    throw std::invalid_argument("Unknown 1D air tube");
 }
 
 }    // namespace problems

@@ -17,6 +17,7 @@
 namespace problems {
 void runAmrNoh(Run const& run);
 void runAmrLeBlanc(Run const& run);
+void runAmrTube(Run const& run);
 }
 
 namespace amr::noh {
@@ -24,15 +25,16 @@ namespace amr::noh {
 namespace reference = problems::literature_hydro;
 using Uniform = reference::Grid<State>;
 
-inline void exchangeMeans(Mesh& mesh, Field& field, bool energyOnly = false) {
+template <class Gas>
+void exchangeMeans(LineMesh<Gas>& mesh, typename LineMesh<Gas>::Field& field, bool energyOnly = false) {
     if (distributed::sites() == 1) {
         return;
     }
-    mesh.part.halos<distributed::HaloStencil::interfaces>(0, mesh.layout,
-        energyOnly ? 1 : State::fieldCount(), 0, [&](Cell c, bool, auto const& transfer) {
+    mesh.part.template halos<distributed::HaloStencil::interfaces>(0, mesh.layout,
+        energyOnly ? 1 : Gas::fieldCount(), 0, [&](Cell c, bool, auto const& transfer) {
             auto& u = field[c.patch][c.index];
             if (energyOnly) {
-                transfer(u[State::fieldCount() - 2]);
+                transfer(u[Gas::fieldCount() - 2]);
             } else {
                 for (double& v : u) {
                     transfer(v);
@@ -44,7 +46,12 @@ inline void exchangeMeans(Mesh& mesh, Field& field, bool energyOnly = false) {
 // Rebuild after each regrid. No stage arrays for covered cells or remote
 // interiors. One flux per interface suffices even across a refinement jump
 // since all leaves advance together and the 1D face has unit area.
-class Stepper {
+template <class Gas>
+class LineStepper {
+    using State = Gas;
+    using Mesh = LineMesh<Gas>;
+    using Field = typename Mesh::Field;
+    using Uniform = reference::Grid<Gas>;
     struct Patch {
         int index;
         double dx;
@@ -90,7 +97,7 @@ class Stepper {
             }
         }
         for (int i = 0; i <= last; ++i) {
-            Uniform::Faces face{u[i], u[i]};
+            typename Uniform::Faces face{u[i], u[i]};
             if (linear) {
                 State after;
                 if (i < last) {
@@ -168,8 +175,7 @@ class Stepper {
         for (auto& patch : owned) {
             int const p = patch.index;
             double const delta = dt / patch.dx;
-            // The stock boundary operator returns the reflected momentum flux
-            // for a Noh wall or the endpoint state flux for LeBlanc.
+            // Use the same wall, imposed flux or outflow as the stock FV grid.
             mesh.plan.forEachPhysicalFace(mesh.layout, p, [&](Cell c, int axis, int side) {
                 auto& flux = side < 0 ? patch.lo : patch.hi;
                 flux = reference::boundaryFlux(domain, from[p][c.index], axis, side, 0, t);
@@ -219,7 +225,7 @@ class Stepper {
     }
 
 public:
-    Stepper(Mesh& m, int requestedOrder)
+    LineStepper(Mesh& m, int requestedOrder)
       : mesh(m), order(requestedOrder), domain(name(m.problem), m.width),
         stage(order == 2 ? m.field() : Field{}), next(m.field()), slot(m.layout.size(), -1) {
         if (order != 1 && order != 2) {
@@ -274,5 +280,8 @@ public:
         throw std::runtime_error("1D FV could not advance with positive cell means");
     }
 };
+
+using Stepper = LineStepper<State>;
+using AirStepper = LineStepper<Air>;
 
 }    // namespace amr::noh

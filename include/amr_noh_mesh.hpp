@@ -2,7 +2,9 @@
 
 #include <array>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "amr_distribution.hpp"
@@ -12,18 +14,36 @@ namespace amr::noh {
 
 // The reference planar test uses the two-momentum HLLC shock control.
 using State = problems::literature_hydro::Monatomic;
+using Air = problems::literature_hydro::Air;
 using Layout = std::vector<PatchBox<1>>;
 using Field = std::vector<std::vector<State>>;
 using Integral = std::array<double, 4>;    // mx, my, rho, E
 inline constexpr Topology<1> topology{{true}};
 
-enum class Problem { wall, leblanc };
+enum class Problem { wall, leblanc, rarefaction, blasts, shu };
 
 inline char const* name(Problem problem) {
-    return problem == Problem::wall ? "noh_wall" : "leblanc";
+    switch (problem) {
+    case Problem::wall: return "noh_wall";
+    case Problem::leblanc: return "leblanc";
+    case Problem::rarefaction: return "double_rarefaction";
+    case Problem::blasts: return "interacting_blasts";
+    case Problem::shu: return "shu_osher";
+    }
+    throw std::invalid_argument("Unknown 1D gas problem");
 }
 
-struct Mesh {
+inline bool air(Problem p) {
+    return p == Problem::rarefaction || p == Problem::blasts || p == Problem::shu;
+}
+
+inline double length(Problem p) {
+    return p == Problem::leblanc ? 9. : p == Problem::shu ? 10. : 1.;
+}
+
+template <class Gas>
+struct LineMesh {
+    using Field = std::vector<std::vector<Gas>>;
     int width;
     Problem problem;
     Layout layout;
@@ -31,12 +51,15 @@ struct Mesh {
     distributed::Partition<1> part;
     Field cells;
 
-    Mesh(int width, Layout layout, Problem problem = Problem::wall);
+    LineMesh(int width, Layout layout, Problem problem = Problem::wall);
     double dx(int level) const {
-        return (problem == Problem::wall ? 1. : 9.) / (width * refinementPower(level));
+        return length(problem) / (width * refinementPower(level));
     }
     Field field() const;
 };
+
+using Mesh = LineMesh<State>;
+using AirMesh = LineMesh<Air>;
 
 // Replicated only at accepted step boundaries. Both boundary fluxes use +x.
 struct History {
@@ -49,14 +72,19 @@ struct History {
     std::uint64_t regrids = 0, refined = 0, coarsened = 0, migrated = 0;
 };
 
-Mesh initial(int width, Problem problem = Problem::wall);
+template <class Gas = State>
+LineMesh<Gas> initial(int width, Problem problem = Problem::wall);
 void mergeStep(History& global, History const& local);
-Integral totals(Mesh const& mesh);
-void adapt(Mesh& mesh, History& history);
+template <class Gas>
+Integral totals(LineMesh<Gas> const& mesh);
+template <class Gas>
+void adapt(LineMesh<Gas>& mesh, History& history);
 
 // All localities participate. Only the console opens the file.
-void writeCheckpoint(Mesh const& mesh, History const& history, int order, std::string const& path);
-Mesh readCheckpoint(int width, int order, std::string const& path, double finalTime, History& history,
+template <class Gas>
+void writeCheckpoint(LineMesh<Gas> const& mesh, History const& history, int order, std::string const& path);
+template <class Gas = State>
+LineMesh<Gas> readCheckpoint(int width, int order, std::string const& path, double finalTime, History& history,
     Problem problem = Problem::wall);
 
 }    // namespace amr::noh
