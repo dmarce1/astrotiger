@@ -22,6 +22,7 @@
 #include "m2_closure.hpp"
 #include "m3_closure.hpp"
 #include "m4_closure.hpp"
+#include "radiation_problems.hpp"
 #include "radiation_state.hpp"
 
 namespace amr {
@@ -31,11 +32,13 @@ class Radiation {
     template <class Gas>
     friend class RadiationHydro;    // Reuse the spatial index and inactive transport buffer.
 
-    static constexpr bool m1 = std::is_same_v<State, RadiationState<double, D>>;
-    static_assert((D == 1 && m1) || (D == 3 && (m1 ||
+    // Slab P1 and M1 both store (F, E). ADL selects the state's own face solver.
+    static constexpr bool twoMoment = std::is_same_v<State, RadiationState<double, D>> ||
+        (D == 1 && std::is_same_v<State, problems::P1State<double, 1>>);
+    static_assert((D == 1 && twoMoment) || (D == 3 && (twoMoment ||
         std::is_same_v<State, radiation::M2> || std::is_same_v<State, radiation::M3> ||
         std::is_same_v<State, radiation::M4>)));
-    static constexpr int energy = m1 ? D : 0;
+    static constexpr int energy = twoMoment ? D : 0;
     static constexpr int maxLevels = 14;
     using Point = PointD<D>;
     using Layout = std::vector<PatchBox<D>>;
@@ -128,10 +131,10 @@ class Radiation {
         pending_.resize(layout_.size());
     }
 
-    // HLL for M1 and unit-speed Lax-Friedrichs for the higher moments,
+    // Upwind for P1, HLL for M1 and unit-speed Lax-Friedrichs for higher moments,
     // matching the corresponding uniform finite-volume solvers.
     static State flux(State const& a, State const& b, int axis, double tau) {
-        if constexpr (m1) {
+        if constexpr (twoMoment) {
             return solveRiemannProblem(a, b, axis, tau);
         } else {
             auto const physical = [axis](State const& u) {
@@ -164,7 +167,7 @@ class Radiation {
     // Backward Euler for stationary isotropic scattering. The trace of
     // the second moment is E, so only the traceless part relaxes.
     static void scatter(State& u, radiation::ScatteringFactors factors) {
-        if constexpr (m1) {
+        if constexpr (twoMoment) {
             for (int d = 0; d < D; ++d) {
                 u[d] *= factors.damping;
             }
