@@ -1,4 +1,4 @@
-// Owner-local finite-volume transport for the two periodic Cartesian
+// Owner-local finite-volume transport for the periodic Cartesian
 // M1, M2 and M3 setups. The base and refined patches use the native gray state order.
 #pragma once
 
@@ -18,6 +18,7 @@
 
 #include "amr_distribution.hpp"
 #include "amr_partition.hpp"
+#include "amr_volume_exchange.hpp"
 #include "constants.hpp"
 #include "volume_radiation.hpp"
 
@@ -34,16 +35,19 @@ struct Job {
     bool front, tree;
     double threshold, ratio, end;
     int interval = 0;
-    bool movie = false;
+    bool movie = false, moving = false;
 
     void serialize(auto& ar, unsigned) {
-        ar & width & block & front & tree & threshold & ratio & end & interval & movie;
+        ar & width & block & front & tree & threshold & ratio & end & interval & movie & moving;
     }
 
-    std::string_view name() const { return front ? "radiation_front" : "gaussian_pulse"; }
+    std::string_view name() const {
+        if (moving) return "radiation";
+        return front ? "radiation_front" : "gaussian_pulse";
+    }
 
     void check() const {
-        if (width < 4 || width > limit / 2 || block < 2 || block % 2 || width % block || interval < 0 ||
+        if ((moving && front) || width < 4 || width > limit / 2 || block < 2 || block % 2 || width % block || interval < 0 ||
             amr::refinementRatio() != 2 || !(threshold > 0 && std::isfinite(threshold)) ||
             !(ratio >= 1 && std::isfinite(ratio) && end > 0 && std::isfinite(end) && end / ratio > 0))
             throw std::invalid_argument("Invalid Cartesian moment AMR configuration");
@@ -185,6 +189,7 @@ class OwnerGrid {
     std::vector<amr::Interface> interfaces_;
     std::optional<d::Partition<3>> part_;
     std::vector<std::vector<U>> state_, trial_;
+    std::optional<MovingGas<U>> gas_;
     double chi_ = 0, maxStep_ = 0, time_ = 0;
     long long steps_ = 0;
     Traffic stats_;
@@ -228,10 +233,11 @@ class OwnerGrid {
 
     void prepare(Setup const& base, bool distributed) {
         auto const& job = job_;
-        auto const opacity = base.opacity(0);
-        if (base.material != Material::none || base.radial || opacity.kappa != 0 ||
-            opacity.scattering != opacity.chi || base.length != 1 || base.timeUnit != 1)
-            throw std::invalid_argument("Expected periodic Cartesian moment scattering or vacuum");
+        auto const opacity = base.opacity(job.moving ? 1 : 0);
+        auto const expected = job.moving ? Material::exchange : Material::none;
+        if (base.material != expected || base.radial || base.length != 1 || base.timeUnit != 1 ||
+            (!job.moving && (opacity.kappa != 0 || opacity.scattering != opacity.chi)))
+            throw std::invalid_argument("Unexpected Cartesian moment material");
         chi_ = opacity.chi;
         layout_ = layout(job, base);
         amr::ExchangePlanD<3> plan(layout_, job.width, amr::validateLayout(layout_, job.width, 1), false);
@@ -273,6 +279,8 @@ public:
             fine.emplace(job.name(), order, 2 * job.width);
             units = getUnits().code2cm();
             prepare(*base, distributed);
+            if (job.moving)
+                gas_.emplace(std::move(*base), layout_, [&](int p) { return owns(p); });
         } catch (...) {
             if (!distributed) throw;
             bad = true;
@@ -281,7 +289,7 @@ public:
             // Exact integer keys for shape and output cadence. Vote even
             // when local shape or opacity validation failed before partition.
             double const shape = 16384. * order + 128. * job.width + job.block;
-            double const cadence = 8. * job.interval + 4 * job.movie + 2 * job.tree + job.front;
+            double const cadence = 16. * job.interval + 8 * job.moving + 4 * job.movie + 2 * job.tree + job.front;
             std::array<double, 4> const settings{shape, cadence, job.threshold, job.ratio};
             bad |= settings != d::maximum(settings);
             auto const agree = d::maximum({double(bad), job.end, -job.end, units});
@@ -289,11 +297,14 @@ public:
             if (d::maximum({double(bad), 0, 0, 0})[0])
                 throw std::invalid_argument("Inconsistent Cartesian moment setup");
         }
+        auto const& coarse = gas_ ? gas_->setup : *base;
         initialize([&](int l, Index const& x) {
-            auto const s = (l ? *fine : *base).initial(x[0], x[1], x[2]);
+            auto const s = (l ? *fine : coarse).initial(x[0], x[1], x[2]);
             U u;
             std::copy_n(s.radiation.begin(), u.size(), u.begin());
             return u;
+        }, [&](int l, Index const& x) {
+            return fluid((l ? *fine : coarse).initial(x[0], x[1], x[2]));
         });
     }
 
@@ -312,6 +323,11 @@ public:
         return state_[p][layout_[p].box.flatten(x)];
     }
 
+    Gas const& material(int p, Index const& x) const {
+        if (!gas_ || !owns(p)) throw std::logic_error("No local Cartesian gas");
+        return gas_->at(p, layout_[p].box.flatten(x));
+    }
+
     void visit(auto const& fn) const {
         for (int p = 0; p < patches(); ++p) {
             if (!owns(p)) continue;
@@ -322,7 +338,8 @@ public:
 
     // Used also to test all axes with nonplanar perturbations. Bad input
     // on one owner leaves every accepted field unchanged.
-    void initialize(auto const& profile) {
+    template <class Init = std::nullptr_t>
+    void initialize(auto const& profile, Init const& materialProfile = nullptr) {
         bool bad = steps_ != 0, transverse = false;
         try {
             for (int p = 0; p < patches(); ++p) {
@@ -335,7 +352,14 @@ public:
                         transverse |= Closure<U>::transverse(u);
                         if (!bad) closure_.at(job_.width * level + x[0], u);
                     }
-                    trial_[p][box.flatten(x)] = u;
+                    auto const i = box.flatten(x);
+                    trial_[p][i] = u;
+                    if (gas_) {
+                        if constexpr (std::is_same_v<Init, std::nullptr_t>)
+                            bad |= !gas_->initialize(p, i, gas_->at(p, i));
+                        else
+                            bad |= !gas_->initialize(p, i, materialProfile(level, x));
+                    }
                 });
             }
         } catch (...) {
@@ -345,6 +369,7 @@ public:
             throw std::invalid_argument("Invalid Cartesian moment initial state");
         for (int p = 0; p < patches(); ++p)
             if (owns(p)) state_[p].swap(trial_[p]);
+        if (gas_) gas_->commit();
     }
 
     bool step(double dt, bool veto = false) {
@@ -353,6 +378,11 @@ public:
                 steps_ == std::numeric_limits<long long>::max()), dt, -dt, 0}))
             throw std::invalid_argument("Invalid Cartesian moment step");
 
+        bool const lateVeto = veto && gas_.has_value();
+        if (gas_) {
+            gas_->begin();
+            veto = false;
+        }
         double const h[] = {1. / job_.width, 0.5 / job_.width};
         double const lambda[] = {dt / (job_.ratio * h[0]), dt / (job_.ratio * h[1])};
         auto const work = [&] {
@@ -407,34 +437,42 @@ public:
                 }
                 for (int p = 0; p < patches(); ++p) {
                     if (!owns(p)) continue;
-                    if constexpr (order > 1) {
-                        auto const& [level, box] = layout_[p];
-                        forEach(box, [&](Index const& x) {
-                            auto& u = trial_[p][box.flatten(x)];
-                            plane::scatter(u, dt * chi_ / job_.ratio);
-                            veto |= !valid(u);
-                            transverse |= Closure<U>::transverse(u);
-                            if (!veto) closure_.at(job_.width * level + x[0], u);
-                        });
-                    } else {
-                        for (auto& u : trial_[p]) {
-                            plane::scatter(u, dt * chi_ / job_.ratio);
-                            veto |= !valid(u);
+                    if constexpr (order == 1) {
+                        if (!gas_) {
+                            for (auto& u : trial_[p]) {
+                                plane::scatter(u, dt * chi_ / job_.ratio);
+                                veto |= !valid(u);
+                            }
+                            continue;
                         }
                     }
+                    auto const& [level, box] = layout_[p];
+                    forEach(box, [&](Index const& x) {
+                        auto const i = box.flatten(x);
+                        auto& u = trial_[p][i];
+                        int const key = job_.width * level + x[0];
+                        if (gas_) gas_->apply(p, i, key, u, dt, job_.ratio);
+                        else plane::scatter(u, dt * chi_ / job_.ratio);
+                        veto |= !valid(u);
+                        if constexpr (order > 1) {
+                            transverse |= Closure<U>::transverse(u);
+                            if (!veto) closure_.at(key, u);
+                        }
+                    });
                 }
             }
-        } catch (std::domain_error const&) {
-            // An admissible continuous covariance can still fail the
-            // discrete angular solve. No owner may publish that trial.
+        } catch (std::exception const&) {
+            // Either the discrete closure or the implicit material solve
+            // can fail locally. Vote before publishing either field.
             veto = true;
         }
-        if (!commitAllowed(veto, transverse)) {
+        if (!commitAllowed(veto || lateVeto, transverse)) {
             ++stats_.vetoes;
             return false;
         }
         for (int p = 0; p < patches(); ++p)
             if (owns(p)) state_[p].swap(trial_[p]);
+        if (gas_) gas_->commit();
         time_ += dt;
         ++steps_;
         return true;
