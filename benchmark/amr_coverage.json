@@ -39,6 +39,7 @@
     "mhd_blast":           ["mhd", 16],
     "mhd_blast_axis":      ["mhd", 16],
     "mhd_rotor":           ["mhd", 16],
+    "mhd_rotor_3d":        ["mhd", 8],
     "mhd_vortex":          ["mhd", 16],
     "mhd_vortex_3d":       ["mhd", 8],
     "orszag_tang":         ["mhd", 16, 0.17],

@@ -33,6 +33,11 @@ class Coverage(unittest.TestCase):
             self.assertEqual(self.cases[name][0], "euler")
         for name in ("double_rarefaction", "interacting_blasts", "shu_osher"):
             self.assertEqual(self.cases[name], ["tube"])
+        self.assertEqual(self.cases["mhd_rotor_3d"], ["mhd", 8])
+        rotor = coverage.options("mhd_rotor_3d", "mhd", 8)
+        for flag in ("--hydro.gamma=1.4", "--grid.order=3", "--hydro.mhdSolver=hll",
+                     "--hydro.mhdCleaning=ct", "--amr.subcycle=false", "--amr.regridInterval=4"):
+            self.assertIn(flag, rotor)
         self.assertEqual(self.cases["leblanc"], ["leblanc"])
         self.assertEqual(self.cases["noh_wall"], ["noh"])
         self.assertEqual(self.cases["noh_corner"], ["corner"])
@@ -161,6 +166,22 @@ class Traffic(unittest.TestCase):
             self.assertEqual(self.inspect(dg, name, "euler")["traffic"]["console_owned_gas_cells"], 4896)
             with self.assertRaisesRegex(ValueError, "both owners"):
                 self.inspect(dg.replace("4896", "9792"), name, "euler")
+
+    def test_rotor_dispatch(self):
+        name = "mhd_rotor_3d"
+        output = ("problem=mhd_rotor_3d final_time=1e-05 width=8 order=3 integrator=rk\n"
+                  "mode=mhd hydro.gamma=1.4 solver=hll cleaning=ct\n"
+                  "amr dimensions=3 layout=octree patches=120 cells=960 finest_level=1 "
+                  "stepping=synchronized coarse_fine_faces=64 fine_steps=1 cell_updates=960\n"
+                  "steps=1 min_rho=0.8 min_p=0.35 divB_modal_max=1e-16 Bn_jump_max=1e-15\n"
+                  "localities=2 remote_cells=1440 transfer_bytes=1000 transfer_buffers=8\n")
+        counts = patches.traffic(output, 2, "mhd_" + name)
+        coverage.inspect(name, "mhd", 8, output, counts)
+        for old, new in [("hll", "hlld"), ("1.4", "1.5"), ("ct", "glm"), ("order=3", "order=2"),
+                         ("min_p=0.35", "min_p=0"), ("1e-16", "nan"), ("1e-15", "2e-12"),
+                         ("synchronized", "subcycle"), ("coarse_fine_faces=64", "coarse_fine_faces=0")]:
+            with self.subTest(change=new), self.assertRaises(ValueError):
+                coverage.inspect(name, "mhd", 8, output.replace(old, new), counts)
 
     def test_no_remote_mhd_work(self):
         output = self.front.replace("streaming_front_m4", "alfven_wave_3d").replace("order=1", "order=3")
