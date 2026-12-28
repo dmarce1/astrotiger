@@ -13,11 +13,11 @@ import subprocess
 import tempfile
 
 
-# Both Morton cuts put coarse/fine faces across the owners at W10, B2.
-# Run through the late implosion jet and cylindrical shock snapshots.
+# Each Morton cut puts coarse/fine faces across owners at these widths, B2.
 CASES = {
     "implosion": (10, 2.5, 1.4, 0.3),
     "noh": (10, 0.6, 5 / 3, 1.0),
+    "rayleigh_taylor": (12, 5.0, 5 / 3, 1.0),
 }
 
 
@@ -73,6 +73,31 @@ def inspect(case, path, stats):
     for values, field in zip(conserved, ("mx", "my", "mass", "energy")):
         close(math.fsum(values), stats[field])
         close(stats[field + "_error"], 0)
+    if case == "rayleigh_taylor":
+        # Native unit square. Integrate rho=(1,2), p=2.5-.5*rho*(y-.5)
+        # and vy=.0025*(1-cos(2*pi*x))*(1-cos(2*pi*y)) independently.
+        close(stats["mass"], 1.5)
+        close(stats["mx"], 0)
+        close(stats["gravity_impulse"], -.75 * end)
+        close(stats["my"], .00375 + stats["boundary_my"] + stats["gravity_impulse"])
+        close(stats["energy"], 3.656260546875 + stats["work"])
+        close(stats["boundary_my"], stats["y0_normal"] - stats["y1_normal"])
+        for field in ("boundary_mass", "boundary_energy", "boundary_mx", "x0_normal", "x1_normal"):
+            close(stats[field], 0)
+        for side in ("x0", "x1", "y0", "y1"):
+            close(stats[side + "_mass"], 0)
+            close(stats[side + "_energy"], 0)
+        require(min(stats["y0_normal"], stats["y1_normal"]) > 0, "missing wall impulse")
+        kinetic = math.fsum(.5*q["rho"]*q["vy"]**2*q["dx"]**2 for q in rows.values())
+        close(stats["kinetic_y"], kinetic)
+        close(stats["max_abs_vy"], max(abs(q["vy"]) for q in rows.values()))
+        require(kinetic > 1.0546875e-5, "vertical kinetic energy did not grow")
+        require(stats["max_abs_vy"] > .01, "peak vertical velocity did not grow")
+        # The interface should rise near the middle and fall at the periodic seam.
+        n = 2 * width
+        require(rows[1, 0, width]["rho"] > rows[1, width, width]["rho"],
+                "wrong phase of the rising light fluid")
+        return
     if case == "implosion":
         # Initial triangle area = .15^2/2 in a .3 square. All walls reflect.
         close(stats["mass"], .08015625)
@@ -121,7 +146,8 @@ def main():
         command += [driver, "--hpx:threads=1", "--hpx:use-process-mask"]
         if sites > 1:
             command += ["--hpx:ini=hpx.parcel.mpi.enable=1", "--hpx:localities=2"]
-        command += [f"--run.problem={case}", f"--run.finalTime={end}", "--grid.order=1",
+        problem = case if sites == 1 else case.replace("_", "-")
+        command += [f"--run.problem={problem}", f"--run.finalTime={end}", "--grid.order=1",
                     f"--grid.cellsPerAxis={width}", f"--hydro.gamma={gamma}", "--amr.layout=octree",
                     "--amr.levels=1", "--amr.ratio=2", "--amr.blockSize=2", "--amr.threshold=0.08",
                     "--amr.regridInterval=0", "--amr.subcycle=false", "--amr.partition=level",
