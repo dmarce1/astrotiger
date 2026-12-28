@@ -42,8 +42,35 @@ inline void initializeSpecies(auto& grid) {
     }
 }
 
-inline void initializeEuler(auto &grid, std::string_view name, int width) {
-    if (name == "sedov") {
+template <class Grid>
+inline void initializeEuler(Grid &grid, std::string_view name, int width) {
+    // Resident meshes expose State directly. Uniform HyperSubgrid has State<T>.
+    if constexpr (requires { requires std::is_same_v<typename Grid::State, literature_hydro::Air>; }) {
+        using State = literature_hydro::Air;
+        if (name == "isentropic_vortex") {
+            // Zhao, Pan & Wang (2017), §4.1. Project point values on [0,10]^2.
+            grid.initialize([](auto const &q) {
+                double const x = 10 * q[0] - 5, y = 10 * q[1] - 5;
+                double const w = 5 / (2 * std::numbers::pi) * std::exp(0.5 * (1 - x * x - y * y));
+                double const T = 1 - State::kGammaMinusOne * w * w / (2 * State::kGamma);
+                double const rho = std::pow(T, State::kInverseGammaMinusOne);
+                return literature_hydro::gas<State>(rho, 1 - w * y, 1 + w * x, rho * T);
+            });
+        } else if (name == "advected_square" || name == "advected_square_slow") {
+            // Hopkins (2015), §4.2.2, Fig. 3 and the slower literature_hydro variant.
+            bool const slow = name == "advected_square_slow";
+            auto const state = [slow](double rho) {
+                return literature_hydro::gas<State>(rho, slow ? 1. : 142.3, slow ? -1. : -31.4, 2.5);
+            };
+            grid.initialize([inner = state(4), outer = state(1)](auto const &q) {
+                return std::abs(q[0] - 0.5) < 0.25 && std::abs(q[1] - 0.5) < 0.25 ? inner : outer;
+            });
+        } else {
+            throw std::invalid_argument("No 2D air initial data for " + std::string(name));
+        }
+    } else if (name == "advected_square" || name == "advected_square_slow" || name == "isentropic_vortex") {
+        throw std::invalid_argument("Planar advection requires the gamma=1.4 air model");
+    } else if (name == "sedov") {
         grid.initialize([&](auto const& x) { return sedov(x, width); });
     } else if (name == "kelvin_helmholtz") {
         grid.initialize(kelvinHelmholtz);
