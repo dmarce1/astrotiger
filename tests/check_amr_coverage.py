@@ -272,6 +272,26 @@ class Traffic(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.inspect(name, "rad", 64, log.replace(key, key.split("=")[0] + "=0"), counts)
 
+    def test_axial_gaussian(self):
+        cases, _ = coverage.read_manifest()
+        for name, degree in coverage.AXIAL.items():
+            self.assertEqual(cases[name], ["rad", 64, .05])
+            self.assertIn("--grid.order=1", coverage.options(name, *cases[name]))
+            log = (f"problem={name} final_time=.012 width=64 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=20 cells=80 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=3 cell_updates=240\n"
+                   f"angular_degree={degree}\nsteps=3 energy=0.12543 flux=0\n")
+            counts = dict(localities=2, halo_bytes=96 * (degree + 1), halo_buffers=6,
+                          transfer_bytes=1800, transfer_buffers=2, remote_cells=40,
+                          mixed_faces=2, remote_mixed_faces=0)
+            coverage.inspect(name, "rad", 64, log, counts)
+            for key in ("angular_degree", "flux", "energy"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    bad = re.sub(rf"{key}=\S+", f"{key}=nan", log)
+                    coverage.inspect(name, "rad", 64, bad, counts)
+            with self.assertRaises(ValueError):
+                coverage.inspect(name, "rad", 64, log, dict(counts, halo_bytes=192))
+
     def test_volume_order_and_owners(self):
         for name in ("gresho_3d", "kelvin_helmholtz_3d"):
             log = self.front.replace("streaming_front_m4", name)
