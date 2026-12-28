@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """No-launch rejection tests for the two-owner AMR controls."""
 
+import csv
+import itertools
 import json
 import re
 from pathlib import Path
@@ -31,6 +33,8 @@ class Coverage(unittest.TestCase):
             self.assertEqual(self.cases[name], ["rad", 64])
         for name in ("gaussian_pulse_p0", "gaussian_pulse_m0", "radiation_p0", "radiation_m0"):
             self.assertEqual(self.cases[name][:2], ["rad", 64])
+        for name in coverage.CUBES:
+            self.assertEqual(self.cases[name], ["rad", 12, .35 if name.startswith("gaussian_") else .46])
         for name in ("gresho_3d", "kelvin_helmholtz_3d"):
             self.assertEqual(self.cases[name][0], "euler")
         for name in ("acoustic_left", "acoustic_right", "acoustic_standing"):
@@ -208,6 +212,44 @@ class Traffic(unittest.TestCase):
                 with self.subTest(name=name, bad=bad), self.assertRaises(ValueError):
                     text = re.sub(rf"\b{bad.split('=')[0]}=\S+", bad, output)
                     coverage.inspect(name, "rad", 64, text, traffic)
+
+    def test_stationary_cube_work(self):
+        for name in coverage.CUBES:
+            output = (f"problem={name} final_time=.001 width=12 order=1 integrator=rk\n"
+                      "angular_degree=0\n"
+                      "amr dimensions=3 layout=octree patches=300 cells=2400 finest_level=1 "
+                      "layout_changes=0 stepping=synchronized fine_steps=1 cell_updates=2400\n"
+                      "steps=1 energy=1\n")
+            if name.startswith("gaussian_"):
+                output = output.replace("cell_updates=2400", "cell_updates=0")
+            traffic = dict(localities=2, remote_cells=1200, remote_patches=150,
+                           transfer_bytes=800, transfer_buffers=2, halo_bytes=0, halo_buffers=0)
+            coverage.inspect(name, "rad", 12, output, traffic)
+            for change in (dict(remote_cells=0), dict(remote_patches=0), dict(remote_patches=300),
+                           dict(halo_buffers=1), dict(transfer_bytes=0)):
+                with self.subTest(name=name, change=change), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 12, output, dict(traffic, **change))
+            with self.assertRaises(ValueError):
+                coverage.inspect(name, "rad", 12, output.replace("dimensions=3", "dimensions=1"), traffic)
+
+    def test_stationary_cube_geometry(self):
+        header = "x,y,z,E,Fx,Fy,Fz,level,dx"
+        rows = []
+        for level in (0, 1):
+            dx = .5 / (1 << level)
+            for i, j, k in itertools.product(range(2), repeat=3):
+                if level or i or j or k:
+                    x, y, z = ((a + .5) * dx for a in (i, j, k))
+                    rows.append(f"{x},{y},{z},1,0,0,0,{level},{dx}")
+
+        def check(records):
+            coverage.check_cube(csv.DictReader([header, *records]), "gaussian_pulse_3d_m0", 2, len(records))
+
+        check(rows)
+        for end in ([], [rows[0]], [rows[-1].replace(",1,0,0,0,", ",1,0,0,1,")],
+                    [rows[-1].replace("0.375", "0.35")], [rows[-1].replace(",1,0,0,0,", ",nan,0,0,0,")]):
+            with self.subTest(end=end), self.assertRaises(ValueError):
+                check(rows[:-1] + end)
 
     def test_no_remote_mhd_work(self):
         output = self.front.replace("streaming_front_m4", "alfven_wave_3d").replace("order=1", "order=3")
