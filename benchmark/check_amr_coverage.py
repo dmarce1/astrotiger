@@ -33,6 +33,7 @@ writing thousands of Silo blocks. Use --gravity-checkpoints for full fields.
 import argparse
 import csv
 import filecmp
+import itertools
 import json
 import math
 import os
@@ -54,6 +55,8 @@ TUBES = {"double_rarefaction": (196, .15, 413),
 ACOUSTIC = ("acoustic_left", "acoustic_right", "acoustic_standing")
 PULSES = ("gaussian_pulse", "gaussian_pulse_m1")
 STATIONARY = ("gaussian_pulse_p0", "gaussian_pulse_m0", "radiation_p0", "radiation_m0")
+CUBES = ("gaussian_pulse_3d_p0", "gaussian_pulse_3d_m0", "radiation_3d_p0", "radiation_3d_m0")
+MONOPOLES = STATIONARY + CUBES
 ROTOR = "mhd_rotor_3d"
 DG_VOLUMES = ("gresho_3d", "kelvin_helmholtz_3d", ROTOR, *(name + "_3d" for name in ACOUSTIC))
 
@@ -62,7 +65,7 @@ def options(problem, family, width, threshold=0.08):
     # Fix one synchronized step and a static hierarchy for the comparison.
     block = 4 if problem in ("sedov_3d", "cosmology_3d") else 2
     stop = ".0001" if problem == "cosmology_3d" else ".00001"
-    if problem in STATIONARY:
+    if problem in MONOPOLES:
         stop = ".001"
     interval = 4 if problem == ROTOR else 0
     result = [f"--run.problem={problem}", f"--grid.cellsPerAxis={width}",
@@ -97,7 +100,7 @@ def read_manifest():
     manifest = json.loads(MANIFEST.read_text(), object_pairs_hook=unique)
     cases, pilots = manifest["cases"], manifest["pilots"]
     dedicated = manifest["dedicated"]
-    if (manifest["schema"] != 1 or len(cases) != 40 + len(PULSES) + len(STATIONARY) + len(DG_VOLUMES) or
+    if (manifest["schema"] != 1 or len(cases) != 40 + len(PULSES) + len(MONOPOLES) + len(DG_VOLUMES) or
             set(cases) & dedicated.keys() or
             (cases.keys() | dedicated.keys()) & pilots.keys()):
         raise ValueError("expected distinct baseline controls, dedicated suites and pilots")
@@ -143,14 +146,14 @@ def inspect(problem, family, width, output, traffic):
     if problem == "radiation_front" or problem in PULSES or problem in STATIONARY:
         expected = 1
     stop = .01 if family == "fld" else .0001 if problem == "cosmology_3d" else .00001
-    if problem in STATIONARY:
+    if problem in MONOPOLES:
         stop = .001
     if (dimensions != expected or setup["problem"] != problem or int(setup["width"]) != width or
             float(setup["final_time"]) != stop or
             setup["integrator"] != ("backward_euler" if family == "fld" else "rk")):
         raise ValueError(f"wrong driver or method {setup}")
     # Pure scattering at degree zero samples static leaves without a source update.
-    updates = 0 if problem in STATIONARY and problem.startswith("gaussian_") else cells
+    updates = 0 if problem in MONOPOLES and problem.startswith("gaussian_") else cells
     if (mesh["layout"] != "octree" or mesh["stepping"] != "synchronized" or
             int(mesh["finest_level"]) != 1 or int(mesh["patches"]) < 2 or
             not width**dimensions < cells < (2 * width)**dimensions or
@@ -167,14 +170,16 @@ def inspect(problem, family, width, output, traffic):
         if (traffic["halo_buffers"] < 2 or traffic["halo_bytes"] < 2 * 2 * 8 or
                 traffic["transfer_buffers"] < 2):
             raise ValueError("incomplete Gaussian owner exchange")
-    if problem in STATIONARY:
+    if problem in MONOPOLES:
         # Degree zero has no spatial flux. Count off-console updates and
         # result transfers, and reject a transport solver that sends halos.
         if (setup["order"] != "1" or fields(output, "angular_degree=")["angular_degree"] != "0" or
                 fields(output, "steps=")["steps"] != "1" or int(mesh["layout_changes"]) != 0 or
                 traffic["halo_bytes"] != 0 or traffic["halo_buffers"] != 0 or
                 not 0 < traffic["remote_cells"] < cells):
-            raise ValueError(f"invalid stationary slab or remote work for {problem}")
+            raise ValueError(f"invalid stationary state or remote work for {problem}")
+        if problem in CUBES and not 0 < traffic["remote_patches"] < int(mesh["patches"]):
+            raise ValueError("missing Cartesian patch ownership")
     elif family == "mhd":
         # Synchronized RK counts remote interiors once per stage.
         mode = fields(output, "mode=mhd ")
@@ -250,6 +255,48 @@ def patch_control(args, root, problem, family, width, *threshold):
     return dict(report, comparison="exact", outputs=rows)
 
 
+def check_cube(rows, problem, width, cells):
+    # The same finest-cell mask used by check_amr_coupled detects holes
+    # and overlaps even if both output files have the same row count.
+    gas = problem.startswith("radiation_")
+    state = (["Hx", "Hy", "Hz", "rho", "vx", "vy", "vz", "gas_energy"] if gas
+             else ["Fx", "Fy", "Fz"])
+    if rows.fieldnames != ["x", "y", "z", "E", *state, "level", "dx"]:
+        raise ValueError(f"wrong moment fields for {problem}")
+    side = 2 * width
+    occupied = bytearray(side**3)
+    levels, count = set(), 0
+    for row in rows:
+        if None in row or None in row.values() or any(not math.isfinite(float(v)) for v in row.values()):
+            raise ValueError("invalid Cartesian profile")
+        level = int(row["level"])
+        dx = float(row["dx"])
+        if level not in (0, 1) or dx != 1 / (width << level):
+            raise ValueError("invalid Cartesian spacing")
+        if float(row["E"]) <= 0 or any(float(row[k]) != 0 for k in state[:3]):
+            raise ValueError("invalid stationary moments")
+        if gas and (float(row["rho"]) != 1 or float(row["gas_energy"]) <= 0 or
+                    any(float(row[k]) != 0 for k in state[4:7])):
+            raise ValueError("invalid stationary gas")
+        stride = 2 >> level
+        spans = []
+        for axis in "xyz":
+            pos = float(row[axis])
+            index = round(pos / dx - .5)
+            if not 0 <= index < width << level or pos != (index + .5) * dx:
+                raise ValueError("misaligned Cartesian cell")
+            spans.append(range(index * stride, (index + 1) * stride))
+        for i, j, k in itertools.product(*spans):
+            idx = (k * side + j) * side + i
+            if occupied[idx]:
+                raise ValueError("overlapping Cartesian cells")
+            occupied[idx] = 1
+        levels.add(level)
+        count += 1
+    if count != cells or levels != {0, 1} or 0 in occupied:
+        raise ValueError("incomplete Cartesian mesh")
+
+
 def compare_stationary(args, root, problem, width, *threshold):
     flags = options(problem, "rad", width, *threshold)
     profiles = []
@@ -271,6 +318,9 @@ def compare_stationary(args, root, problem, width, *threshold):
     # Both sides can agree on a truncated output. Check the physical mesh too.
     with profiles[0].open() as stream:
         rows = csv.DictReader(stream)
+        if problem in CUBES:
+            check_cube(rows, problem, width, int(report["mesh"]["cells"]))
+            return dict(report, comparison="exact Cartesian profile", diagnostics=fields(output, "steps="))
         extra = ("gas_energy", "gas_momentum") if problem.startswith("radiation_") else (
             "E_telegraph", "F_telegraph")
         if rows.fieldnames != ["x", "E", "F", "Pxx", *extra, "level", "dx"]:
@@ -558,8 +608,8 @@ def rejection(args, root, name, distributed, reason=""):
         if name in TUBES:
             command.append("--hydro.gamma=1.4")
         message = f"{name} AMR requires --amr.subcycle=false"
-    elif name in PULSES or name in STATIONARY:
-        if name in STATIONARY:
+    elif name in PULSES or name in MONOPOLES:
+        if name in MONOPOLES:
             command.extend(["--amr.subcycle=false", "--amr.regridInterval=0"])
         command.extend(["--amr.layout=octree", "--amr.blockSize=2", "--grid.order=3"])
         message = f"{name} AMR requires grid.order=1"
@@ -630,7 +680,7 @@ def main():
             rejection(args, root, "sod", False)
             for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC, ROTOR)),
                                   ("hlld", (ROTOR,)),
-                                  ("order-3", (*PULSES, *STATIONARY)), ("order-1", DG_VOLUMES),
+                                  ("order-3", (*PULSES, *MONOPOLES)), ("order-1", DG_VOLUMES),
                                   ("order-2", ("radiation_hydro_3d",)), ("", pilots)):
                 for name in names:
                     rejection(args, root, name, True, reason)
@@ -660,7 +710,7 @@ def main():
                     report = compare_tube(args, Path(root), name)
                 elif family == "coupled":
                     report = compare_coupled(args, Path(root))
-                elif name in STATIONARY:
+                elif name in MONOPOLES:
                     report = compare_stationary(args, Path(root), name, *params)
                 elif family == "mcfld":
                     report = compare_mc(args, Path(root), name, *params)
