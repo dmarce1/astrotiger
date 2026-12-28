@@ -2,6 +2,7 @@
 """No-launch rejection tests for the two-owner AMR controls."""
 
 import json
+import re
 from pathlib import Path
 import sys
 import unittest
@@ -27,10 +28,11 @@ class Coverage(unittest.TestCase):
         self.assertEqual(list(self.cases)[:4],
                          ["sod", "alfven_wave_3d", "streaming_front_m4", "sedov_3d"])
         self.assertEqual(self.cases["noh_wall"], ["noh"])
+        self.assertEqual(self.cases["noh_corner"], ["corner"])
         self.assertEqual(self.cases["radiation_hydro_3d"], ["coupled"])
         self.assertFalse(self.pilots)
         for name, (family, *params) in self.cases.items():
-            if family not in ("fld", "mcfld", "noh", "coupled"):
+            if family not in ("fld", "mcfld", "noh", "corner", "coupled"):
                 options = coverage.options(name, family, *params)
                 self.assertIn("--run.problem=" + name, options)
                 self.assertIn("--amr.levels=1", options)
@@ -144,6 +146,29 @@ class Traffic(unittest.TestCase):
         self.assertEqual(coverage.noh_report(report, 2)["sites"], "2")
         with self.assertRaisesRegex(ValueError, "incomplete"):
             coverage.noh_report(report.replace("faces=9", "faces=0"), 2)
+
+    def test_corner_evidence(self):
+        for layout, order, width, cycle in (("patch", 1, 128, 413), ("octree", 2, 32, 137)):
+            log = (f"case=noh_corner amr=1 steps=500 t=0.6 nx={width} order={order} sites=2 "
+                   "updates=99 regrids=8 refined=4 coarsened=3 migrated=20 "
+                   "remote_cf_faces=400 stage_bytes=512 stage_packets=12")
+            saved = (f"PASS order={order} layout={layout} bitwise=3 cycle={cycle} "
+                     "t=0.3 migrated=8 remote_cf=4")
+
+            def check(output, live):
+                return coverage.corner_report(output, live, layout, order, width, cycle)
+
+            self.assertEqual(check(saved, log)["checkpoint"]["cycle"], str(cycle))
+            for key in ("sites", "remote_cf_faces", "stage_bytes", "stage_packets", "updates",
+                        "regrids", "refined", "coarsened", "migrated"):
+                with self.subTest(layout=layout, key=key), self.assertRaises(ValueError):
+                    check(saved, re.sub(rf"\b{key}=\d+", f"{key}=0", log))
+            for bad in ("", saved + "\n" + saved, saved.replace("bitwise=3", "bitwise=2"),
+                        saved.replace("remote_cf=4", "remote_cf=0"),
+                        saved.replace("migrated=8", "migrated=0"),
+                        saved.replace("t=0.3", "t=0.6"), saved.replace(f"cycle={cycle}", "cycle=4")):
+                with self.subTest(layout=layout, output=bad), self.assertRaises(ValueError):
+                    check(bad, log)
 
     def test_changed_method(self):
         with self.assertRaisesRegex(ValueError, "method"):
