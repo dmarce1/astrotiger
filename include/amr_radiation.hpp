@@ -49,6 +49,7 @@ class Radiation {
     FaceSchedule faces_;
     std::optional<distributed::Partition<D>> partition_;
     bool sharedFaces_ = false;
+    bool vote_ = false;
     bool overlap_ = false;
     Layers current_, pending_;
     // Only patches taking multiple steps need a third buffer.
@@ -59,7 +60,7 @@ class Radiation {
     // Every owner enters the same exchanges, even if it has no active
     // patches at this tick. A failed closure must stop all peers together.
     void checkedStep(int start, auto const& interiors, auto const& update) {
-        if (!sharedFaces_) {
+        if (!vote_) {
             interiors();
             update();
             return;
@@ -68,13 +69,13 @@ class Radiation {
         try {
             // Inactive coarse states stay cached until their next step.
             distributed::InteriorWork const work(interiors);
-            partition_->halos(start, layout_, State{}.size(), 0,
+            if (sharedFaces_) partition_->halos(start, layout_, State{}.size(), 0,
                 [&](Cell c, bool, auto const& transfer) {
                     for (double& value : current_[c.patch][c.index]) {
                         transfer(value);
                     }
                 }, overlap_ ? &work : nullptr);
-            if (!overlap_) {
+            if (!sharedFaces_ || !overlap_) {
                 interiors();
             }
             update();
@@ -247,6 +248,8 @@ private:
         sharedFaces_ = std::ranges::any_of(plan_.interfaces, [&](Interface const& face) {
             return owners[face.left.patch] != owners[face.right.patch];
         });
+        // Even an empty resident owner must observe a rejected step.
+        vote_ = sharedFaces_ || (keepIndex && distributed::sites() > 1);
         partition_.emplace(layout_, plan_, std::move(owners));
         plan_.interfaces.shrink_to_fit();
         current_.resize(size());
@@ -273,6 +276,29 @@ public:
     std::vector<State> const& state(size_t p) const { return current_[p]; }
     int lastFineSteps() const { return fineSteps_; }
     size_t lastCellUpdates() const { return updates_; }
+
+    // The owner of each endpoint tags only its own cells. The other
+    // endpoint can be a compact ghost, so exchange just the scalar energy.
+    void visitEnergyFaces(auto const &visit) {
+        if (!partition_) throw std::logic_error("Missing radiation partition");
+        if (sharedFaces_) {
+            partition_->halos(0, layout_, 1, 0, [&](Cell c, bool, auto const &copy) {
+                copy(current_[c.patch][c.index][energy]);
+            });
+        }
+        for (size_t p = 0; p < size(); ++p) {
+            if (!owns(p)) continue;
+            auto const &box = layout_[p].box;
+            for (int d = 0; d < D; ++d) {
+                int const stride = box.strides()[d];
+                forEach(box.shrink(d, {0, 1}), [&](Point x) {
+                    int const i = box.flatten(x);
+                    visit(Cell{int(p), i}, Cell{int(p), i + stride});
+                });
+            }
+        }
+        for (auto const &face : plan_.interfaces) visit(face.left, face.right);
+    }
 
     bool adapt(double threshold, double energyScale = 0) {
         if (partition_) {

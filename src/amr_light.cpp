@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -7,13 +8,18 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <tuple>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include <hpx/hpx.hpp>
+#include <hpx/serialization/array.hpp>
+#include <hpx/serialization/shared_ptr.hpp>
 #include <hpx/serialization/vector.hpp>
 
 #include "amr_light.hpp"
+#include "amr_light_initial.hpp"
 #include "amr_workers.hpp"
 
 namespace amr::distributed::light {
@@ -28,10 +34,22 @@ struct Owner {
     LightMesh mesh;
     std::size_t patch = 0, first = 0;
     bool sealed = false;
+    int block;
+    LightStats stats;
+    std::size_t subcycled = 0;
 
     Owner(int width, int levels, LayoutMode mode, int block, Layout layout, bool subcycle)
-      : mesh(width, levels, mode, block, std::move(layout), subcycle) {
+      : mesh(width, levels, mode, block, std::move(layout), subcycle), block(block) {
         skipRemote();
+        int lo = levels;
+        for (auto const &region : mesh.layout()) lo = std::min(lo, region.level);
+        for (std::size_t p = 0; p < mesh.size(); ++p) {
+            if (!mesh.owns(p)) continue;
+            auto const &r = mesh.region(p);
+            auto const count = std::size_t(r.box.volume());
+            stats.cells += count;
+            subcycled += count * refinementPower(r.level - lo);
+        }
     }
 
     void skipRemote() {
@@ -46,6 +64,19 @@ struct Setup {
     LayoutMode mode;
     bool subcycle;
     std::vector<std::uint16_t> topology;
+
+    Setup() = default;
+    Setup(int width, int levels, int block, LayoutMode mode, bool subcycle, Layout const &layout)
+      : width(width), levels(levels), block(block), mode(mode), subcycle(subcycle) {
+        topology.reserve(7 * layout.size());
+        for (auto const &[level, box] : layout) {
+            topology.push_back(level);
+            for (int d = 0; d < 3; ++d) {
+                topology.push_back(box.lowerBound(d));
+                topology.push_back(box.upperBound(d));
+            }
+        }
+    }
 
     void serialize(auto &ar, unsigned) {
         ar & width & levels & block & mode & subcycle & topology;
@@ -189,15 +220,7 @@ void ResidentLight::beginLightRead(Layout const &layout) {
     if (sites() == 1) return;
     std::exception_ptr failure;
     try {
-        light::Setup job{width_, levels_, block_, mode_, subcycle_, {}};
-        job.topology.reserve(7 * layout.size());
-        for (auto const &[level, box] : layout) {
-            job.topology.push_back(level);
-            for (int d = 0; d < 3; ++d) {
-                job.topology.push_back(box.lowerBound(d));
-                job.topology.push_back(box.upperBound(d));
-            }
-        }
+        light::Setup job(width_, levels_, block_, mode_, subcycle_, layout);
         // Send one compact geometry at a time. No field travels here.
         auto const &targets = workerTargets();
         for (std::size_t i = 1; i < targets.size(); ++i)
@@ -271,6 +294,236 @@ void ResidentLight::fetchLight(
     } else {
         light::copy(token_, p, firstCell, values);
     }
+}
+
+}    // namespace amr::distributed
+
+#include "amr_light_remap.ipp"
+
+namespace amr::distributed::light {
+
+enum class Phase { pulse, totals, tag, change };
+
+struct Job {
+    Phase phase;
+    MeshToken key;
+    double threshold = 0;
+    MeshToken next = 0;
+    std::shared_ptr<Setup> setup{};
+
+    void serialize(auto &ar, unsigned) {
+        ar & phase & key;
+        if (phase == Phase::tag) ar & threshold;
+        if (phase == Phase::change) ar & next & setup;
+    }
+};
+
+// Only distinct tile keys travel. As in makeLayout, a keep tag on a
+// refined cell applies to the tile containing its parent.
+Packet tags(LightMesh &mesh, int block, double threshold) {
+    std::unordered_set<std::uint64_t> keys;
+    auto const mark = [&](Cell c, bool split) {
+        if (!mesh.owns(c.patch)) return;
+        auto const &[level, box] = mesh.region(c.patch);
+        auto const tile = [&](int l, int scale) {
+            std::uint64_t key = l;
+            for (int d = 0; d < 3; ++d) {
+                int const x = box.lowerBound(d) + c.index / box.strides()[d] % box.span(d);
+                key = (key << 15) | (x / scale);
+            }
+            keys.insert(key);
+        };
+        if (level) tile(level - 1, block * refinementRatio());
+        if (split && level < mesh.maxLevel()) tile(level, block);
+    };
+    mesh.visitEnergyFaces([&](Cell a, Cell b) {
+        double const left = mesh.state(a.patch)[a.index][3];
+        double const right = mesh.state(b.patch)[b.index][3];
+        if (left == right) return;
+        double const jump = std::abs(right - left) / std::max(left, right);
+        if (jump >= .5 * threshold) {
+            mark(a, jump >= threshold);
+            mark(b, jump >= threshold);
+        }
+    });
+    return Packet(keys.begin(), keys.end());
+}
+
+using Sums = std::array<long double, fields>;
+
+Sums sumPatch(LightMesh const &mesh, std::size_t p) {
+    Sums sum{};
+    for (auto const &u : mesh.state(p))
+        for (std::size_t f = 0; f < fields; ++f) sum[f] += u[f];
+    return sum;
+}
+
+WorkerReply worker(Job job) {
+    auto &owner = slot.get(job.key);
+    auto &mesh = owner.mesh;
+    if (job.phase == Phase::pulse) {
+        if (owner.sealed || owner.first) throw std::logic_error("Unexpected pulse initialization");
+        for (std::size_t p = 0; p < mesh.size(); ++p) {
+            if (!mesh.owns(p)) continue;
+            auto const &box = mesh.region(p).box;
+            auto &cells = mesh.state(p);
+            forEach(box, [&](Point x) { cells[box.flatten(x)] = coupling::pulse(x, mesh.baseWidth()); });
+        }
+        owner.patch = mesh.size();
+        seal(job.key);
+        return {};
+    }
+    if (!owner.sealed) throw std::logic_error("Incomplete M1 owner");
+    if (job.phase == Phase::tag)
+        return {{}, tags(mesh, owner.block, job.threshold)};
+    if (job.phase == Phase::totals) {
+        Packet sums;
+        if (rank()) {
+            // Preserve extended-precision patch sums in the double wire format.
+            for (std::size_t p = 0; p < mesh.size(); ++p) {
+                if (!mesh.owns(p)) continue;
+                for (auto const value : sumPatch(mesh, p)) {
+                    sums.push_back(double(value));
+                    sums.push_back(double(value - sums.back()));
+                }
+            }
+        }
+        return {{}, std::move(sums)};
+    }
+
+    auto change = slot.prepare(job.key, job.next);
+    std::exception_ptr failure;
+    try {
+        auto &config = *job.setup;
+        auto layout = unpackLayout<3>(config.topology, config.levels);
+        change.candidate = std::make_unique<Owner>(config.width, config.levels, config.mode,
+            config.block, std::move(layout), config.subcycle);
+        auto &next = *change.candidate;
+        auto const count = next.stats.cells;
+        next.stats = owner.stats;
+        next.stats.cells = count;
+        next.stats.haloBytes += mesh.payloadBytes();
+        next.stats.packets += mesh.packets();
+        Remap(job.key, mesh, next.stats).fill(next.mesh);
+        next.patch = next.mesh.size();
+        next.sealed = true;
+    } catch (...) {
+        failure = std::current_exception();
+    }
+    // The old slot also serves pull requests from slower peers. The
+    // collective is after the last reply, including on a local veto.
+    if (!commitOwners(!failure, change)) {
+        if (failure) std::rethrow_exception(failure);
+        throw std::runtime_error("M1 remap rejected on another owner");
+    }
+    return {};
+}
+
+}    // namespace amr::distributed::light
+
+HPX_PLAIN_ACTION(amr::distributed::light::worker, evolveAmrLight_action);
+
+namespace amr::distributed {
+
+namespace light {
+
+auto dispatch(Job job) {
+    return execute<evolveAmrLight_action>(std::vector<Job>(sites(), job), worker);
+}
+
+}    // namespace light
+
+LightStats lightStats(MeshToken key) {
+    auto const &mesh = lightMesh(key);
+    auto stats = light::slot.get(key).stats;
+    stats.haloBytes += mesh.payloadBytes();
+    stats.packets += mesh.packets();
+    return stats;
+}
+
+double advanceLight(MeshToken key, double remaining, TimeStepping method, double ratio,
+    double elapsed) {
+    auto &mesh = lightMesh(key);
+    auto const step = mesh.advance(remaining, method, 0., ratio, false, light::checkMoment, elapsed, 1.);
+    auto &owner = light::slot.get(key);
+    owner.stats.updates += method == TimeStepping::subcycle ? owner.subcycled : owner.stats.cells;
+    return step;
+}
+
+std::size_t ResidentLight::cells() const {
+    std::size_t count = 0;
+    for (std::size_t p = 0; p < size(); ++p) count += region(p).box.volume();
+    return count;
+}
+
+void ResidentLight::initialize() {
+    beginLightRead(makeLayout<3>(width_, {}, mode_, block_));
+    std::exception_ptr error;
+    try {
+        light::dispatch({light::Phase::pulse, token_});
+        patch_ = size();
+        ready_ = true;
+    } catch (...) {
+        error = std::current_exception();
+    }
+    if (error) {
+        cancelLightRead();
+        std::rethrow_exception(error);
+    }
+}
+
+bool ResidentLight::adapt(double threshold) {
+    auto const &old = lightMesh(key());
+    if (!levels_) return false;
+    if (!(threshold > 0 && std::isfinite(threshold)))
+        throw std::invalid_argument("Invalid radiation refinement criterion");
+    std::vector<std::vector<PointD<3>>> tags(levels_);
+    for (auto const &reply : light::dispatch({light::Phase::tag, token_, threshold})) {
+        for (auto const code : reply.values) {
+            auto tile = std::uint64_t(code);
+            PointD<3> x;
+            for (int d = 2; d >= 0; --d) {
+                x[d] = block_ * int(tile & 32767);
+                tile >>= 15;
+            }
+            tags.at(tile).push_back(x);
+        }
+    }
+    auto const layout = makeLayout<3>(width_, std::move(tags), mode_, block_);
+    if (std::ranges::equal(layout, old.layout(), [](auto const &a, auto const &b) {
+            return a.level == b.level && a.box == b.box;
+        })) return false;
+    auto const next = nextMeshToken();
+    auto setup = std::make_shared<light::Setup>(width_, levels_, block_, mode_, subcycle_, layout);
+    light::dispatch({light::Phase::change, token_, 0., next, std::move(setup)});
+    token_ = next;
+    return true;
+}
+
+void ResidentLight::addTotals(std::array<double, 5> &sum, double ratio, double c) const {
+    auto const &mesh = lightMesh(key());
+    auto const replies = light::dispatch({light::Phase::totals, token_});
+    std::vector<std::size_t> cursor(replies.size());
+    for (std::size_t p = 0; p < mesh.size(); ++p) {
+        auto const peer = mesh.owner(p);
+        light::Sums patch;
+        if (!peer) {
+            patch = light::sumPatch(mesh, p);
+        } else {
+            auto const &data = replies[peer].values;
+            auto &pos = cursor[peer];
+            for (auto &v : patch) {
+                v = static_cast<long double>(data.at(pos)) + data.at(pos + 1);
+                pos += 2;
+            }
+        }
+        double const h = 1. / (width_ * refinementPower(mesh.region(p).level));
+        double const weight = ratio * h * h * h;
+        for (std::size_t f = 0; f < fields; ++f)
+            sum[f == 3 ? 4 : f] += weight * patch[f] / (f == 3 ? 1 : c);
+    }
+    for (std::size_t i = 1; i < replies.size(); ++i)
+        if (cursor[i] != replies[i].values.size()) throw std::runtime_error("M1 totals length");
 }
 
 }    // namespace amr::distributed
