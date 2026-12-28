@@ -6,7 +6,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <limits>
+#include <memory>
 #include <stdexcept>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <hpx/hpx.hpp>
@@ -14,6 +18,7 @@
 #include <hpx/serialization/array.hpp>
 
 #include "amr_collectives.hpp"
+#include "mcfld/radiation_frame.hpp"
 #include "packet_owners.hpp"
 
 namespace {
@@ -113,11 +118,357 @@ struct Totals {
     }
 };
 
+using State = PacketPatch::Result;
+
+bool sameMedium(Medium const &a, Medium const &b) {
+    return a.absorption == b.absorption && a.scattering == b.scattering &&
+        a.fleck == b.fleck && a.frame == b.frame;
+}
+
+bool sameState(State const &a, State const &b) {
+    return std::ranges::equal(a.census, b.census, same) &&
+        a.tally.materialEnergy == b.tally.materialEnergy &&
+        a.tally.materialMomentum == b.tally.materialMomentum &&
+        a.tally.escaped == b.tally.escaped && a.tally.crossings == b.tally.crossings &&
+        a.sent == b.sent && a.received == b.received && a.batches == b.batches &&
+        a.terminal == b.terminal && a.resumed == b.resumed;
+}
+
+// Generate the complete reference locally for this small fixture only. Use
+// native serial flight without a patch, an owner directory or peer transfers.
+struct Serial {
+    Grid grid;
+    std::vector<Medium> medium;
+    State state;
+
+    Serial(Config const &c, std::shared_ptr<LeafMesh const> mesh)
+      : grid(c, std::move(mesh)), medium(grid.size()), state(grid.size()) {}
+
+    void step(Config const &c, Time dt) {
+        std::vector<VelocityVector> frame(grid.size());
+        std::vector<double> fleck(grid.size());
+        for (std::size_t i = 0; i < grid.size(); ++i) {
+            auto const &m = medium[i];
+            grid.gas[i].density = make<Density>(1.);
+            grid.kappaAbsorption[i] = make<MassOpacity>(m.absorption.value());
+            grid.kappaScattering[i] = make<MassOpacity>(m.scattering.value());
+            for (int axis = 0; axis < 3; ++axis)
+                grid.gas[i].momentum[axis] = grid.gas[i].density * m.frame[axis];
+            frame[i] = m.frame;
+            fleck[i] = m.fleck;
+        }
+        std::vector<Packet> packets;
+        std::vector<Ticket> tickets;
+        for (auto const &ray : state.census) {
+            packets.push_back(flight::unpack(ray, ray.cell));
+            packets.back().remaining = dt;
+            tickets.push_back({ray.index, 0});
+        }
+        auto const t = tracePackets(grid, c, {}, packets, dt, fleck, frame, grid.size(), &tickets);
+        state.tally.escaped += t.escaped;
+        state.tally.crossings += t.crossings;
+        for (std::size_t i = 0; i < grid.size(); ++i) {
+            state.tally.materialEnergy[i] += t.materialEnergy[i];
+            for (int a = 0; a < 3; ++a)
+                state.tally.materialMomentum[i][a] += t.materialMomentum[i][a];
+        }
+        state.census.clear();
+        std::ranges::fill(grid.radiation, EnergyDensity{});
+        for (std::size_t i = 0; i < packets.size(); ++i) {
+            auto const &p = packets[i];
+            state.census.push_back(flight::pack(p, tickets[i], p.cell));
+            grid.radiation[p.cell] += radiation_frame::comovingCensusEnergy(p, grid.gas[p.cell],
+                c.lightSpeed) / grid.cellVolume(p.cell);
+        }
+    }
+
+    // Integrate on a uniform level-one overlay, independently of the
+    // owner's sender-side copy, split and sibling restriction logic.
+    void project(Serial const &old) {
+        for (auto &m : medium) m.fleck = 0.;
+        for (int z = 0; z < 8; ++z)
+            for (int y = 0; y < 8; ++y)
+                for (int x = 0; x < 8; ++x) {
+                    auto const src = old.grid.mesh->locate({x, y, z}, 1);
+                    auto const dst = grid.mesh->locate({x, y, z}, 1);
+                    double const sourceShare = old.grid.level(src) ? 1. : .125;
+                    double const targetShare = grid.level(dst) ? 1. : .125;
+                    auto const &s = old.medium[src];
+                    auto &m = medium[dst];
+                    m.absorption += targetShare * s.absorption;
+                    m.scattering += targetShare * s.scattering;
+                    m.fleck += targetShare * s.fleck * s.absorption.value();
+                    state.tally.materialEnergy[dst] +=
+                        sourceShare * old.state.tally.materialEnergy[src];
+                    for (int a = 0; a < 3; ++a) {
+                        m.frame[a] += targetShare * s.frame[a];
+                        state.tally.materialMomentum[dst][a] +=
+                            sourceShare * old.state.tally.materialMomentum[src][a];
+                    }
+                }
+        for (auto &m : medium) m.fleck /= m.absorption.value();
+        state.tally.crossings = old.state.tally.crossings;
+        state.tally.escaped = old.state.tally.escaped;
+        for (auto ray : old.state.census) {
+            auto const &p = ray.position;
+            ray.cell = grid.mesh->locate({int(2*p[0]), int(2*p[1]), int(2*p[2])}, 1);
+            state.census.push_back(ray);
+        }
+    }
+
+    void compare(Checks &checks, PacketPatch const &patch, std::vector<Medium> const &local,
+        State const &result, std::vector<unsigned> const &owners) const {
+        Rays expected;
+        for (auto const &ray : state.census)
+            if (owners[ray.cell] == d::rank()) expected.push_back(ray);
+        checks.require(std::ranges::equal(expected, result.census, same),
+            "adaptive serial packet IDs, trajectories and random streams");
+        checks.require(result.tally.escaped == Energy{}, "periodic loss");
+        for (std::size_t i = 0; i < patch.leaves().size(); ++i) {
+            auto const cell = patch.leaves()[i];
+            checks.require(sameMedium(local[i], medium[cell]), "serial frozen material");
+            checks.require(std::abs((state.tally.materialEnergy[cell] -
+                result.tally.materialEnergy[i]).value()) < 1.e-12, "adaptive serial energy tally");
+            for (int a = 0; a < 3; ++a)
+                checks.require(std::abs((state.tally.materialMomentum[cell][a] -
+                    result.tally.materialMomentum[i][a]).value()) < 1.e-12, "adaptive serial recoil");
+        }
+    }
+};
+
+struct Budget {
+    std::uint64_t packets = 0, crossings = 0;
+    double energy = 0.;
+    Vec3 momentum{};
+
+    void serialize(auto &ar, unsigned) { ar & packets & crossings & energy & momentum; }
+
+    void add(Budget const &b) {
+        packets += b.packets;
+        crossings += b.crossings;
+        energy += b.energy;
+        for (int a = 0; a < 3; ++a) momentum[a] += b.momentum[a];
+    }
+
+    // The fixture uses c = 1, so photon momentum is energy times direction.
+    void sum(State const &s) {
+        packets = s.census.size();
+        energy = s.tally.escaped.value();
+        crossings = s.tally.crossings;
+        for (auto const &ray : s.census) {
+            energy += ray.energy;
+            for (int a = 0; a < 3; ++a) momentum[a] += ray.energy * ray.direction[a];
+        }
+        for (std::size_t i = 0; i < s.tally.materialEnergy.size(); ++i) {
+            energy += s.tally.materialEnergy[i].value();
+            for (int a = 0; a < 3; ++a)
+                momentum[a] += s.tally.materialMomentum[i][a].value();
+        }
+    }
+};
+
+struct MigrationReport {
+    std::array<Budget, 3> stages;
+    std::uint64_t fields = 0, receivedFields = 0, rays = 0, receivedRays = 0, batches = 0;
+    std::uint64_t first = 0, second = 0, resumed = 0, expectedCrossings = 0;
+    double initial = 0.;
+
+    void serialize(auto &ar, unsigned) {
+        ar & stages & fields & receivedFields & rays & receivedRays & batches;
+        ar & first & second & resumed & expectedCrossings & initial;
+    }
+
+    void add(MigrationReport const &p) {
+        for (std::size_t i = 0; i < stages.size(); ++i) stages[i].add(p.stages[i]);
+        fields += p.fields;
+        receivedFields += p.receivedFields;
+        rays += p.rays;
+        receivedRays += p.receivedRays;
+        batches += p.batches;
+        first += p.first;
+        second += p.second;
+        resumed += p.resumed;
+    }
+
+    void verify(Checks &checks) const {
+        for (auto const &b : stages) {
+            checks.require(b.packets == 72 && std::abs(b.energy - initial) < 3.e-12,
+                "complete adaptive packet and energy ledger");
+            for (int a = 0; a < 3; ++a)
+                checks.require(std::abs(b.momentum[a] - (a == 0 ? initial : 0.)) < 3.e-12,
+                    "complete adaptive momentum ledger");
+        }
+        checks.require(stages[0].crossings == stages[1].crossings &&
+            stages[2].crossings == expectedCrossings, "cumulative crossings");
+        checks.require(fields == receivedFields && rays == receivedRays, "balanced migration");
+        if (d::sites() > 1)
+            // Each of the 63 old coarse leaves has one remote destination
+            // owner, even for splits. Four old siblings migrate to the parent.
+            checks.require(fields == 67 && rays > 0 && batches == 2 && first > 0 &&
+                second > 0 && resumed > 0, "owner changes and remote continuation");
+        else
+            checks.require(!(fields || rays || batches || first || second), "single-site migration");
+        std::printf("MCFLD adapt sites=%zu packets=%zu fields=%zu rays=%zu batches=%zu "
+            "first=%zu second=%zu resumed=%zu energy=%.17g residuals=%.4g,%.4g,%.4g\n",
+            d::sites(), std::size_t(stages[2].packets), std::size_t(fields), std::size_t(rays),
+            std::size_t(batches), std::size_t(first), std::size_t(second), std::size_t(resumed),
+            initial, stages[0].energy - initial, stages[1].energy - initial, stages[2].energy - initial);
+    }
+};
+
+MigrationReport adaptive(Checks &checks) {
+    Config c;
+    c.nx = c.ny = c.nz = 4;
+    c.amrLevels = 1;
+    c.length = make<Length>(4.);
+    c.lightSpeed = make<Velocity>(1.);
+    c.mode = RadiationMode::imc;
+    c.boundary = Boundary::periodic;
+    auto cells = uniformlyRooted(4);
+    cells.erase(cells.begin());
+    for (int i = 0; i < 8; ++i)
+        cells.push_back({{i & 1, (i >> 1) & 1, i >> 2}, 1});
+    auto const mesh = LeafMesh::build(4, true, std::move(cells), c.maxCells);
+    Serial old(c, mesh);
+    std::vector<unsigned> owners;
+    auto const dt = make<Time>(.125);
+    auto const later = make<Time>(1.375);
+    MigrationReport report;
+    auto add = [&](std::uint32_t cell, Vec3 position, double energy) {
+        std::uint32_t const id = 4000000000u + 17 * old.state.census.size();
+        old.state.census.push_back({position, {1., 0., 0.}, energy, dt.value(),
+            0xade0789e83a12b7dULL + id, cell, id, 0});
+        report.initial += energy;
+    };
+    for (std::size_t i = 0; i < mesh->leaves.size(); ++i) {
+        auto const &leaf = mesh->leaves[i];
+        owners.push_back(d::sites() > 1 && (leaf.index[0] & 1));
+        bool const pulse = leaf == Leaf{{2, 2, 2}, 0};
+        auto &m = old.medium[i];
+        m.absorption = make<Extinction>((1 + i % 4) / 32.);
+        m.scattering = make<Extinction>(pulse ? 0. : (1 + i % 3) / 4.);
+        m.fleck = pulse ? 1. : (4 + i % 4) / 8.;
+        m.frame[1] = make<Velocity>((i % 3) / 64.);
+        auto const center = old.grid.center(i);
+        // The bright packet lands exactly on all three subdivision planes.
+        add(i, {center[0].value() - (pulse ? .125 : 0.), center[1].value(),
+            center[2].value()}, pulse ? 512. : .5 + (i % 4) / 8.);
+    }
+    add(mesh->locate({0, 3, 3}, 0), {.9375, 3.25, 3.25}, .625);
+    PacketPatch patch(c, *mesh, owners);
+    std::vector<Medium> material;
+    for (auto cell : patch.leaves()) material.push_back(old.medium[cell]);
+    Rays input;
+    for (auto const &r : old.state.census)
+        if (owners[r.cell] == d::rank()) input.push_back(r);
+    auto const first = patch.stream(material, input, dt);
+    old.step(c, dt);
+    old.compare(checks, patch, material, first, owners);
+
+    // Native radiation jump tagging of the independent reference supplies
+    // only topology. No old or new reference fields enter the owner exchange.
+    auto const mesh2 = adaptMesh(old.grid, c, false);
+    checks.require(mesh2->leaves.size() == 113 &&
+        mesh2->leaves[mesh2->locate({0, 0, 0}, 0)].level == 0 &&
+        mesh2->leaves[mesh2->locate({2, 2, 2}, 0)].level == 1, "native split and collapse");
+    Serial next(c, mesh2);
+    next.project(old);
+    std::vector<unsigned> moved;
+    for (auto const &leaf : mesh2->leaves)
+        moved.push_back(d::sites() > 1 && !(leaf.index[0] & 1));
+    auto const original = first;
+    auto const savedMaterial = material;
+    auto const transfer = patch.regrid(*mesh2, moved, material, first);
+    next.compare(checks, *transfer.patch, transfer.material, transfer.state, moved);
+    auto const second = transfer.patch->resume(transfer.material, transfer.state, later);
+    auto const before = next.state.census;
+    next.step(c, later);
+    next.compare(checks, *transfer.patch, transfer.material, second, moved);
+    checks.require(next.state.census.size() == before.size() &&
+        !std::ranges::equal(next.state.census, before, {}, &flight::Ray::random, &flight::Ray::random),
+        "continued scattering histories");
+
+    // A real late arithmetic failure on the receiving owner, only after
+    // remote siblings and their packets have arrived. Inputs stay reusable.
+    auto bad = first;
+    for (std::size_t i = 0; i < patch.leaves().size(); ++i)
+        if (mesh->leaves[patch.leaves()[i]].level)
+            bad.tally.materialEnergy[i] = make<Energy>(std::numeric_limits<double>::max());
+    auto const damaged = bad;
+    bool rejected = false;
+    try {
+        patch.regrid(*mesh2, moved, material, bad);
+    } catch (std::exception const &e) {
+        bool const receiver = moved[mesh2->locate({0, 0, 0}, 0)] == d::rank();
+        rejected = std::string_view(e.what()) == (receiver ? "Nonfinite MCFLD deposit" :
+            "MCFLD peer rejected remap destination");
+    }
+    checks.require(rejected && sameState(damaged, bad),
+        "collective rejection after sibling aggregation");
+
+    // Two distinct old sibling owners each carry a valid, locally unique
+    // history. The collision is visible only at the new shared parent.
+    auto duplicate = first;
+    for (auto &ray : duplicate.census)
+        if (mesh->leaves[ray.cell].level && mesh->leaves[ray.cell].index[1] == 0 &&
+            mesh->leaves[ray.cell].index[2] == 0)
+            ray.index = 42;
+    bool duplicateRejected = false;
+    try {
+        patch.regrid(*mesh2, moved, material, duplicate);
+    } catch (std::exception const &e) {
+        bool const destination = moved[mesh2->locate({0, 0, 0}, 0)] == d::rank();
+        duplicateRejected = std::string_view(e.what()) == (destination ?
+            "Duplicate MCFLD packet ID" : "MCFLD peer rejected remap destination");
+    }
+    checks.require(duplicateRejected, "colliding IDs at the new owner");
+    auto const receiver = d::sites() > 1 ? 1u : 0u;
+    auto stale = moved;
+    if (d::rank() == receiver) stale.front() = d::sites() > 1 ? 1 - stale.front() : 1;
+    checks.rejects([&] { patch.regrid(*mesh2, stale, material, first); }, "stale directory");
+    auto incomplete = first;
+    if (d::rank() == receiver) incomplete.census.at(0).remaining = .125;
+    checks.rejects([&] { patch.regrid(*mesh2, moved, material, incomplete); }, "unfinished history");
+    auto invalid = transfer.material;
+    if (d::rank() == receiver) invalid.at(0).fleck = -1.;
+    checks.rejects([&] { transfer.patch->resume(invalid, transfer.state, later); }, "resume veto");
+    checks.require(sameState(first, original) &&
+        std::ranges::equal(material, savedMaterial, sameMedium), "retained accepted state");
+
+    std::reverse(input.begin(), input.end());
+    auto repeat = patch.stream(material, input, dt);
+    checks.require(sameState(first, repeat), "reversed first interval");
+    std::reverse(repeat.census.begin(), repeat.census.end());
+    auto const retry = patch.regrid(*mesh2, moved, material, repeat);
+    checks.require(sameState(transfer.state, retry.state) &&
+        std::ranges::equal(transfer.material, retry.material, sameMedium) &&
+        transfer.fieldsSent == retry.fieldsSent && transfer.raysSent == retry.raysSent &&
+        transfer.batches == retry.batches, "regrid after veto and reversed census");
+    auto const replay = retry.patch->resume(retry.material, retry.state, later);
+    auto const resumed = transfer.patch->resume(transfer.material, transfer.state, later);
+    checks.require(sameState(second, resumed), "resume after veto on the same patch");
+    checks.require(sameState(second, replay), "identical continued replay");
+    report.stages[0].sum(first);
+    report.stages[1].sum(transfer.state);
+    report.stages[2].sum(second);
+    report.fields = transfer.fieldsSent;
+    report.receivedFields = transfer.fieldsReceived;
+    report.rays = transfer.raysSent;
+    report.receivedRays = transfer.raysReceived;
+    report.batches = transfer.batches;
+    report.first = first.sent;
+    report.second = second.sent;
+    report.resumed = second.resumed;
+    report.expectedCrossings = next.state.tally.crossings;
+    return report;
+}
+
 struct Report {
     int errors = 0;
     std::array<Totals, 3> cases;
+    MigrationReport migration;
 
-    void serialize(auto &ar, unsigned) { ar & errors & cases; }
+    void serialize(auto &ar, unsigned) { ar & errors & cases & migration; }
 };
 
 Totals exercise(Checks &checks, bool collisions, bool emptyPeer) {
@@ -276,6 +627,7 @@ Report checkPacketOwners() {
     report.cases[0] = exercise(checks, false, false);
     report.cases[1] = exercise(checks, true, false);
     report.cases[2] = exercise(checks, false, true);
+    report.migration = adaptive(checks);
     report.errors = checks.errors;
     return report;
 }
@@ -293,10 +645,12 @@ int main(int argc, char **argv) {
         for (auto &worker : workers) {
             auto const peer = worker.get();
             report.errors += peer.errors;
+            report.migration.add(peer.migration);
             for (std::size_t i = 0; i < report.cases.size(); ++i)
                 report.cases[i].add(peer.cases[i]);
         }
         Checks checks{report.errors};
+        report.migration.verify(checks);
         for (auto const &t : report.cases) {
             checks.require(t.start == 9 && t.end == t.start && t.sent == t.received &&
                 t.terminal + t.resumed == t.received, "every history accounted for");
