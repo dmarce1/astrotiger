@@ -58,7 +58,8 @@ VOLUME_TUBES = {"double_rarefaction_3d": [(1, 2)], "shu_osher_3d": [(1, 10)],
                 "interacting_blasts_3d": [(1, 10), (9, 10)], "leblanc_3d": [(1, 3)],
                 "noh_wall_3d": [(0, 1)]}
 PHYSICAL = ("implosion", "implosion_3d", "noh", "noh_3d")
-VOLUME_MOMENTS = ("radiation_front_3d_m1", "gaussian_pulse_3d_m1", "gaussian_pulse_3d_m2")
+VOLUME_MOMENTS = tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
+                       for degree in (1, 2, 3))
 SLAB_P1 = "gaussian_pulse_p1"
 CUBE_P1 = "gaussian_pulse_3d_p1"
 P1_FAMILIES = {"gaussian_pulse_pN": SLAB_P1, "gaussian_pulse_3d_pN": CUBE_P1}
@@ -666,6 +667,25 @@ def check_volume_moments(report, diagnostics, n):
         raise ValueError("invalid Cartesian moment solution")
 
 
+def check_axial_third(row):
+    if any(float(row[k]) for k in ("Qxxy", "Qxxz", "Qxyz", "Qyyy", "Qyyz")):
+        raise ValueError("transverse third moment")
+    energy = float(row["E"])
+    axial = [float(row[k]) for k in ("Hx", "Pxx", "Pyy", "Qxxx", "Qxyy")]
+    if not energy:
+        if any(axial):
+            raise ValueError("nonzero moments in vacuum")
+        return
+    # Normalize before taking products so the bounds hold even in the tails.
+    h, p, py, q, qy = (value / energy for value in axial)
+    if (not all(abs(v) <= 1 + 3.e-13 for v in (h, p, py, q, qy)) or
+            abs(2 * py - (1 - p)) > 2.e-14 or abs(2 * qy - (h - q)) > 3.e-13):
+        raise ValueError("invalid axial moment symmetry")
+    for sign in (-1, 1):
+        if (1 + sign * h) * (p + sign * q) < (h + sign * p)**2 - 3.e-14:
+            raise ValueError("unrealizable axial third moment")
+
+
 def compare_volume_moments(args, root, name, width, *threshold):
     flags = options(name, "rad", width, *threshold)
     for distributed in (False, True):
@@ -685,11 +705,12 @@ def compare_volume_moments(args, root, name, width, *threshold):
     if (name + ".csv" not in paths or not any(p.endswith(".slices.csv") for p in paths) or
             paths != {p.name for p in (root / "one").iterdir()} or
             any(not filecmp.cmp(root / "one" / p, folder / p, shallow=False) for p in paths)):
-        raise ValueError(f"different M1 volume or slices for {name}")
+        raise ValueError(f"different Cartesian volume or slices for {name}")
     with (folder / (name + ".csv")).open() as stream:
         rows = csv.DictReader(stream)
-        pressure = "Pxx Pxy Pxz Pyy Pyz".split() if name.endswith("_m2") else []
-        if rows.fieldnames != ["x", "y", "z", "E", "Hx", "Hy", "Hz", *pressure,
+        pressure = [] if name.endswith("_m1") else "Pxx Pxy Pxz Pyy Pyz".split()
+        third = "Qxxx Qxxy Qxxz Qxyy Qxyz Qyyy Qyyz".split() if name.endswith("_m3") else []
+        if rows.fieldnames != ["x", "y", "z", "E", "Hx", "Hy", "Hz", *pressure, *third,
                               "rho", "vx", "vy", "vz", "gas_energy"]:
             raise ValueError("wrong Cartesian moment columns")
         count = 0
@@ -698,6 +719,8 @@ def compare_volume_moments(args, root, name, width, *threshold):
                     or float(row["E"]) < 0 or float(row["Hy"]) or float(row["Hz"])
                     or (pressure and any(float(row[key]) for key in ("Pxy", "Pxz", "Pyz")))):
                 raise ValueError("invalid Cartesian moment output")
+            if third:
+                check_axial_third(row)
             count += 1
         if count != width**3:
             raise ValueError("incomplete Cartesian moment output")

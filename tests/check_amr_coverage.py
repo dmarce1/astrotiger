@@ -104,7 +104,17 @@ class Coverage(unittest.TestCase):
             coverage.check_physical_state(state, "implosion", 10)
 
     def test_volume_moments(self):
-        self.assertEqual(self.cases["gaussian_pulse_3d_m2"], ["rad", 24])
+        for name in coverage.VOLUME_MOMENTS:
+            self.assertEqual(self.cases[name], ["rad", 24])
+        row = dict(E=1, Hx=.5, Pxx=.4, Pyy=.3, Qxxx=.25, Qxyy=.125, Qxxy=0, Qxxz=0, Qxyz=0, Qyyy=0, Qyyz=0)
+        coverage.check_axial_third(row)
+        with self.assertRaisesRegex(ValueError, "unrealizable"):
+            coverage.check_axial_third(dict(row, Qxxx=.5, Qxyy=0))
+        with self.assertRaisesRegex(ValueError, "vacuum"):
+            coverage.check_axial_third(dict(row, E=0))
+        for key in ("Pyy", "Qxxx", "Qxyy", "Qxxy", "Qxxz", "Qxyz", "Qyyy", "Qyyz"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_axial_third(dict(row, **{key: .01}))
         work = dict(backend="cpu", sites="2", cells="25920", fine_cells="13824",
                     remote_faces="25", remote_mixed="12", active_mixed="1", halo_bytes="50",
                     halo_packets="4", report_bytes="32", report_packets="2", steps="11")
