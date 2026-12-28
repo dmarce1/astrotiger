@@ -2,7 +2,7 @@
 
 This is a private CPU test for `gaussian_pulse_m1`. It registers no public
 driver. The production reference is `gaussian<RadiationState>` in
-`src/radiation_run.cpp`. The unit-periodic slab has 256 base cells, order
+`src/radiation_run.cpp`. The default unit-periodic slab has 256 base cells, order
 3 DG, zero initial flux and stationary scattering with extinction 5.
 `RadiationState<double, 1>` stores flux before energy. There are six
 coefficients per cell. This test uses unit light speed through t = 0.2.
@@ -147,8 +147,8 @@ also uses radiation gradients for adaptive refinement.
 At a remote face the two owners exchange one scalar mean each. Each
 owner marks its own four-base-cell tiles and includes one adjacent tile
 at each end, with periodic wrap. At the fine time step a signal travels
-up to 3.84 base cells between decisions. One HPX bitwise OR combines 64
-tag bits. Adjacent tiles at the same level form patches
+up to 3.84 base cells between decisions. At width 256, one HPX bitwise OR
+combines 64 tag bits. Adjacent tiles at the same level form patches
 of at most 32 leaves. The number, positions and shapes of fine bands
 are unrestricted within this one-level tile geometry. The periodic
 seam is treated like an internal face. The existing partitioner chooses
@@ -230,6 +230,87 @@ then retried from the same state. Counts include the failed transfer.
 Tests also reject inconsistent thresholds and placements, negative
 tail energy, and a swap of one coarse and one fine tile in the saved
 mask that preserves the row count.
+
+## Configurable asymmetric meshes
+
+Pass the base width as the fourth argument to
+`MovingPulse::adaptive(profile, threshold, placement, width)` and to
+`PulseCheckpoint::load(path, placement, traffic, width)`. Both default to
+256. This pilot uses one factor-two refinement and the existing hierarchy
+limit of 32,768 fine cells. The mirrored profile keeps its original grid.
+
+As in [RAMSES](https://ramses-organisation.readthedocs.io/en/latest/dev_docs/lecture/refinement.html),
+extend the flagged region by a physical buffer. A partial last tile may
+require the buffer to reach through it and past the periodic seam.
+The mask uses one bit per four base cells, rounding up the last tile.
+[Lu et al.](https://www.mcs.anl.gov/papers/P5226-1114.pdf#page=2) used
+bitmaps to reduce distributed graph traffic. Here one HPX bitwise OR
+combines the packed tile words. Each owner contributes
+`8 * ceil(width / 256)` bytes per decision. `RemapTraffic::tagBytes`
+counts logical contributions to this collective, including retries.
+The actual network traffic depends on HPX. Read the packed result with
+`tileWords()`. The original `mask()` accessor rejects multiword masks.
+
+At width 256, checkpoints retain both original formats. Other widths
+use `gaussian_pulse_m1_dg_tiles_v2`, a ten-value header plus a
+`refined_tiles` dataset of 64-bit words and their complements. With
+the hierarchy limit, the dataset takes at most 1,024 bytes. Mode
+payloads still stream through the console in batches of at most 64 rows.
+The owners agree on width and placement before reading. Tests reject
+a 304-cell file requested as 303 cells and nonzero padding with an
+otherwise matching complement. Both preserve the dataset dimensions.
+Two restored clocks also test refusal before any stage when a positive
+step would leave the timestamp unchanged or advance beyond the last
+restartable cycle. All saved modes and the clock must remain unchanged.
+
+### Wider pulse on MrCharlie
+
+The three-peak case uses 304 base cells, 76 tiles and two words.
+The coarse jump input is 0.006 for the smaller cell-to-cell differences
+at this resolution. The fine threshold is 0.003. We kept the same
+accuracy limits and compared to independent 304- and 608-cell controls
+and a mapped solution. The largest mapped discrepancy was 4.205e-15.
+Peak energy drift was 7.7716e-16 and the largest change in a base
+mean across a remap was 2.7756e-17.
+
+| Maximum L¹ error against 608 cells | Flux | Energy |
+| --- | ---: | ---: |
+| Fixed base means | 4.1248e-5 | 1.1081e-4 |
+| Adaptive base means | 8.7104e-8 | 4.211e-7 |
+| Leaf constant mode | 1.7951e-7 | 7.3049e-7 |
+| Leaf linear mode | 3.9966e-7 | 1.7092e-6 |
+| Leaf quadratic mode | 6.1367e-7 | 1.8955e-6 |
+
+| Quantity | Two owners | Restart on three owners |
+| --- | ---: | ---: |
+| Step interval | 0–1,014 | 384–1,014 |
+| Leaf checks | 515,240 | 312,960 |
+| Leaves after mesh changes | 424–572 | 424–556 |
+| Committed changes | 15 | 9 |
+| Refined / coarsened parents | 336 / 216 | 56 / 204 |
+| Unchanged-level leaves migrated | 136 | 88 |
+| Remote coarse–fine traces | 2,560 | 5,472 |
+| Collective tag input bytes per owner | 256 | 144 |
+| Tag mean bytes / buffers | 512 / 32 | 432 / 54 |
+| Remap bytes / buffers | 8,640 / 13 | 5,760 / 11 |
+| Stage trace bytes / buffers | 259,584 / 8,112 | 241,920 / 15,120 |
+| Checkpoint bytes / buffers | 14,400 / 5 | 19,008 / 8 |
+
+The checkpoint took nine batches in each direction. The two-owner
+counts include a veto after receiving remote modes and a successful
+retry. Both runs matched the uninterrupted serial solution bit for bit
+with no violations of the polynomial cone.
+
+The three peaks put both ends of the periodic slab at the same level.
+Separate 257- and 513-cell tests place a narrow pulse 15 cells from
+the left boundary and use a jump threshold of 0.004. Each end owner
+sent 12 traces across the mixed periodic seam in three steps. Moving
+the initial peak to seven cells from the right boundary also exercised
+refinement of the one-cell tail. Independent single-tag scans check
+buffering and wrap through the maximum width of 16,384 base cells.
+
+On MrCharlie, the focused build based on `cf0e788` passed all four
+tests twice, with identical results for 97 sorted diagnostic rows.
 
 ## Reproduce
 

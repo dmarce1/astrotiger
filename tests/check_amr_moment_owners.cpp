@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <type_traits>
@@ -18,412 +19,11 @@
 #include <hpx/serialization/vector.hpp>
 
 #include "amr_moment_checkpoint.hpp"
+#include "check_amr_moment_owners_reference.hpp"
 #include "hyper_subgrid.hpp"
 
 namespace {
 
-using Line = amr::moments::PulseLine;
-using State = Line::State;
-namespace dist = amr::distributed;
-constexpr int n = Line::width, order = Line::kModeCount;
-constexpr double chi = kGaussianOpacities.chi;
-// The first omitted image is below a background ulp.
-double const initialEnergy = 1.e-4 + 0.05 * std::sqrt(2 * std::numbers::pi);
-static_assert(n % 4 == 0 && chi / n <= 1);
-
-// A separate serial control. Map the central refined half to a uniform
-// computational line of fine-width cells. The outer cells are twice as
-// wide physically. Scale only their transport residual by the inverse
-// Jacobian, before Scattering adds its local implicit increment. All HLL
-// faces are optically thin here, so the flux itself needs no correction.
-template <bool refined>
-struct Reference : HyperSubgrid<double, 1, refined ? 3 * n / 2 : n, order,
-                       ImexTransport<order>, RadiationState> {
-    static constexpr int size = refined ? 3 * n / 2 : n;
-    static constexpr double dx = refined ? 0.5 / n : 1. / n;
-    using Base = HyperSubgrid<double, 1, size, order, ImexTransport<order>, RadiationState>;
-
-    Reference() : Base(size * dx) {
-        this->initialize([](auto const& x) {
-            double y = x[0];
-            if constexpr (refined) {
-                if (y < 0.125) y *= 2;
-                else if (y < 0.625) y += 0.125;
-                else y = 1 - 2 * (0.75 - y);
-            }
-            return State({0., problems::GaussianPulse::energy(y)});
-        });
-    }
-
-    auto& stageDerivativeWithScaling(double dt, int s, auto const& onScale, double depth) {
-        auto& delta = Base::stageDerivativeWithScaling(dt, s, onScale, depth);
-        if constexpr (refined) {
-            for (auto& field : delta)
-                for (auto& row : field)
-                    for (int i = 0; i < n / 4; ++i) {
-                        row[i] *= 0.5;
-                        row[size - 1 - i] *= 0.5;
-                    }
-        }
-        return delta;
-    }
-
-    static int index(int level, int cell) {
-        if (!refined) return cell;
-        if (level == 1) return cell - n / 4;
-        return cell < n / 4 ? cell : cell + n / 2;
-    }
-};
-
-Line::Layout layout(bool refined) {
-    if (!refined) return {{0, {0, n / 2}}, {0, {n / 2, n}}};
-    return {{0, {0, n / 4}}, {1, {n / 2, 3 * n / 2}}, {0, {3 * n / 4, n}}};
-}
-
-using Cell = std::array<Line::Modes, State::kFields>;
-
-// In the slab Pxx/E=(3+4f^2)/(5+2 sqrt(4-3f^2)), f=F/E. Compare to
-// this form independently of RadiationState::flux's boosted velocity.
-double pressureError(State const& u) {
-    double const f = u[0] / u[1];
-    double const factor = (3 + 4 * f * f) / (5 + 2 * std::sqrt(4 - 3 * f * f));
-    auto const flux = u.flux(0);
-    if (!(flux[1] == u[0] && std::isfinite(flux[0]))) return 1.;
-    return std::abs(flux[0] - factor * u[1]);
-}
-
-bool angular() {
-    for (double f : {-1., -0.8, -0.2, 0., 0.2, 0.8, 1.}) {
-        State const u({f, 1.}), v({0.35, 0.7});
-        State const reflectedU({-f, 1.}), reflectedV({-0.35, 0.7});
-        auto const a = solveRiemannProblem(u, v, 0);
-        auto const b = solveRiemannProblem(reflectedV, reflectedU, 0);
-        if (!(pressureError(u) < 2e-15 && std::abs(a[0] - b[0]) < 2e-15 &&
-                std::abs(a[1] + b[1]) < 2e-15)) return false;
-    }
-    return true;
-}
-
-// The minima of these three quadratics test the full polynomial, without
-// reusing the solver's Bernstein control test or its Lobatto samples.
-bool cone(Cell const& u) {
-    static_assert(order == 3);
-    for (int sign : {-1, 0, 1}) {
-        auto const mode = [&](int m) { return u[1][m] + sign * u[0][m]; };
-        double const a = mode(0), b = mode(1), c = mode(2);
-        double const x = c > 0 ? std::clamp(-b / (3 * c), -1., 1.) : (b > 0 ? -1. : 1.);
-        double const y = a + b * x + 0.5 * c * (3 * x * x - 1);
-        if (!std::isfinite(y) || !(sign ? y >= 0 : y > 0)) return false;
-    }
-    return true;
-}
-
-bool identical(Cell const& a, Cell const& b) {
-    for (int f = 0; f < State::kFields; ++f)
-        for (int m = 0; m < order; ++m)
-            if (std::bit_cast<std::uint64_t>(a[f][m]) != std::bit_cast<std::uint64_t>(b[f][m]))
-                return false;
-    return true;
-}
-
-bool rejection() {
-    Line line(layout(true));
-    line.initialize();
-    std::vector<Cell> saved;
-    line.visit([&](int, int, double, Cell const& u) { saved.push_back(u); });
-    bool badInitial = false, badStep = false;
-    try {
-        // Only the owner of the last patch sees the invalid samples.
-        line.initialize([](double x) { return State({0., x > 0.875 ? -1. : 2.}); });
-    } catch (std::invalid_argument const&) {
-        badInitial = true;
-    }
-    try {
-        line.step(dist::sites() == 1 ? 0. : line.maxStep() / (1 + dist::rank()));
-    } catch (std::invalid_argument const&) {
-        badStep = true;
-    }
-    bool ok = badInitial && badStep && !line.traffic().bytes;
-    std::size_t i = 0;
-    line.visit([&](int, int, double, Cell const& u) { ok &= identical(u, saved.at(i++)); });
-    line.step(line.maxStep());
-    return ok && i == saved.size();
-}
-
-struct Result {
-    std::size_t steps = 0;
-    double reference = 0, parity = 0, energy = 0, angular = 0, netFlux = 0;
-    std::size_t violations = 0, changed = 0, checked = 0;
-
-    template <class Ref>
-    void sample(Line const& line, Line const& serial, Ref const& control) {
-        std::array<Cell, Ref::size> cells;
-        double total = 0, signedFlux = 0;
-        serial.visit([&](int l, int i, double h, Cell const& u) {
-            cells[control.index(l, i)] = u;
-            total += h * u[1][0];
-            signedFlux += h * u[0][0];
-        });
-        energy = std::max(energy, std::abs(total - initialEnergy));
-        netFlux = std::max(netFlux, std::abs(signedFlux));
-        line.visit([&](int l, int i, double, Cell const& u) {
-            int const j = control.index(l, i);
-            ++checked;
-            changed += !identical(u, cells[j]);
-            violations += !cone(u);
-            angular = std::max(angular, pressureError(State({u[0][0], u[1][0]})));
-            for (int f = 0; f < State::kFields; ++f) {
-                for (int m = 0; m < order; ++m) {
-                    double const v = u[f][m];
-                    double const expected = control.state()[f][m][j];
-                    violations += !std::isfinite(expected) || !std::isfinite(v);
-                    reference = std::max(reference, std::abs(v - expected));
-                    double const mirror = cells[Ref::size - 1 - j][f][m];
-                    // Reflected odd Legendre modes change sign, as does F_x.
-                    double const sign = (m % 2 == 0) == (f == 1) ? 1. : -1.;
-                    parity = std::max(parity, std::abs(v - sign * mirror));
-                }
-            }
-        });
-    }
-};
-
-// Independently total the actual owner fields at the final time. These
-// three scalars per worker are test diagnostics, outside the step counters.
-bool ownerBudget(Line const& line, int expectedCells) {
-    std::vector<std::vector<double>> send(dist::sites());
-    send[0] = {double(line.size()), 0., 0.};
-    line.visit([&](int, int, double dx, Cell const& u) {
-        send[0][1] += dx * u[1][0];
-        send[0][2] += dx * u[0][0];
-    });
-    auto const received = dist::exchange(std::move(send));
-    if (dist::rank() != 0) return true;
-    double count = 0, energy = 0, flux = 0;
-    for (auto const& row : received) {
-        count += row.at(0);
-        energy += row.at(1);
-        flux += row.at(2);
-    }
-    std::printf("owner_cells=%.0f energy_error=%.4g signed_flux=%.4g\n",
-        count, energy - initialEnergy, flux);
-    return count == expectedCells && std::abs(energy - initialEnergy) < 5e-13 &&
-        std::abs(flux) < 5e-13;
-}
-
-template <bool refined>
-bool run(bool reversed) {
-    using Ref = Reference<refined>;
-    auto const patches = layout(refined);
-    Line line(patches, reversed ? Line::Placement::reversed : Line::Placement::natural);
-    Line serial(patches, Line::Placement::serial);
-    Ref control;
-    problems::Scattering<order, 1> source;
-    Result result;
-    line.initialize();
-    serial.initialize();
-    result.sample(line, serial, control);
-    double t = 0;
-    constexpr double end = 0.2;
-    while (t < end) {
-        double const dt = std::min(end - t, 0.6 * Ref::dx / (2 * order - 1));
-        line.step(dt);
-        serial.step(dt);
-        source.advance(control, dt, chi, chi * Ref::dx);
-        t += dt;
-        ++result.steps;
-        result.sample(line, serial, control);
-    }
-    auto const& traffic = line.traffic();
-    auto const stages = result.steps * Line::RungeKutta::stageCount();
-    // Two cuts between owners: the periodic seam and one internal
-    // interface. For the mixed mesh only the latter is coarse/fine.
-    auto const packets = dist::sites() == 2 ? stages : 0;
-    auto const reductions = dist::sites() == 2 ? 2 * result.steps + stages : 0;
-    bool const ok = ownerBudget(line, Ref::size) && line.size() > 0 && result.checked == (result.steps + 1) * line.size() &&
-        !result.changed && !result.violations && result.reference < 5e-12 &&
-        result.parity < 5e-12 && result.energy < 5e-13 && result.netFlux < 5e-13 &&
-        result.angular < 5e-15 && traffic.buffers == packets && traffic.traces == 2 * packets &&
-        traffic.mixed == (refined ? packets : 0) && traffic.bytes == 4 * sizeof(double) * packets &&
-        traffic.exchanges == packets && traffic.reductions == reductions;
-    std::printf("sites=%zu rank=%zu refined=%d reversed=%d cells=%d steps=%zu checks=%zu "
-        "changed=%zu bad=%zu control=%.4g parity=%.4g energy=%.4g net_flux=%.4g "
-        "closure=%.4g traces=%zu remote_cf=%zu bytes=%zu buffers=%zu exchanges=%zu "
-        "reductions=%zu ok=%d\n", dist::sites(), dist::rank(), int(refined), int(reversed),
-        line.size(), result.steps, result.checked, result.changed, result.violations,
-        result.reference, result.parity, result.energy, result.netFlux, result.angular,
-        traffic.traces, traffic.mixed, traffic.bytes, traffic.buffers, traffic.exchanges,
-        traffic.reductions, int(ok));
-    std::fflush(stdout);
-    return ok;
-}
-
-// A second physical transport calculation, independent of PulseLine's
-// geometry, ownership, transfer matrices and stage residuals.
-template <int capacity>
-struct Mapped : HyperSubgrid<double, 1, capacity, order, ImexTransport<order>, RadiationState> {
-    static constexpr int size = capacity;
-    static constexpr double dx = 0.5 / n;
-    using Base = HyperSubgrid<double, 1, size, order, ImexTransport<order>, RadiationState>;
-    using Starts = std::array<int, n + 1>;
-    static Starts offsets(int gap) {
-        Starts row{};
-        for (int i = 0; i < n; ++i) {
-            int const r = i < n / 2 ? n / 2 - 1 - i : i - n / 2;
-            row[i + 1] = row[i] + 1 + (r >= gap && r < gap + n / 8);
-        }
-        return row;
-    }
-    Starts row = offsets(0);
-
-    Mapped() : Base(size * dx) {
-        this->initialize([](auto const& x) {
-            double const y = x[0];
-            double const physical = y < 3. / 16 ? 2 * y :
-                (y < 7. / 16 ? y + 3. / 16 : 1 - 2 * (5. / 8 - y));
-            return Line::State({0., problems::GaussianPulse::energy(physical)});
-        });
-    }
-
-    explicit Mapped(auto profile) : Base(size * dx) {
-        for (int i = 0; i <= n; ++i) row[i] = i;
-        this->initialize([&](auto const& x) {
-            return x[0] < 0.5 ? profile(2 * x[0]) : Line::State({0., 1.});
-        });
-    }
-
-    // HyperSubgrid has a compile-time capacity. In the variable layout,
-    // fill the two periodic ghosts each stage. The unused tail is inert.
-    using Field = std::remove_reference_t<decltype(std::declval<Base&>().prepareStage(0))>;
-    Field* stage = nullptr;
-    auto& prepareStage(int s) {
-        stage = &Base::prepareStage(s);
-        return *stage;
-    }
-
-    int index(int level, int i) const {
-        int const base = i >> level;
-        if (row[base + 1] - row[base] != (1 << level))
-            throw std::logic_error("Wrong physical M1 leaf");
-        return row[base] + (level && (i & 1));
-    }
-
-    auto& stageDerivativeWithScaling(double dt, int s, auto const& onScale, double depth) {
-        int const active = row.back();
-        if (active < size) {
-            for (auto& field : *stage)
-                for (auto& mode : field) {
-                    mode[active] = mode[0];
-                    mode[size - 1] = mode[active - 1];
-                }
-        }
-        auto& delta = Base::stageDerivativeWithScaling(dt, s, onScale, depth);
-        if (active < size) {
-            for (int f = 0; f < 2; ++f)
-                for (int m = 0; m < order; ++m) {
-                    auto& u = (*stage)[f][m];
-                    u[active] = u[size - 1] = double(f == 1 && !m);
-                    for (int j = active; j < size; ++j) delta[f][m][j] = 0;
-                }
-        }
-        for (int i = 0; i < n; ++i)
-            if (row[i + 1] - row[i] == 1)
-                for (auto& field : delta)
-                    for (auto& mode : field) mode[row[i]] *= 0.5;
-        return delta;
-    }
-
-    int target() const {
-        int peak = 0;
-        double largest = 0;
-        for (int i = n / 2; i < n; ++i) {
-            double sum = 0;
-            for (int j = row[i]; j < row[i + 1]; ++j) sum += this->state()[0][0][j];
-            double const value = std::abs(sum / (row[i + 1] - row[i]));
-            if (value >= largest) {
-                largest = value;
-                peak = i;
-            }
-        }
-        return std::clamp(int(std::round((peak - n / 2) / 4.)) * 4 - n / 16, 0, 3 * n / 8);
-    }
-
-    // Integrate each degree-four product on the physical intersection
-    // with three Gauss points. Normalize by the receiving Legendre mass.
-    void project(int gap) { project(offsets(gap)); }
-
-    void project(Starts const& next) {
-        auto const old = this->state();
-        this->beginStep();
-        auto& out = this->prepareStage(0);
-        long double const z = std::sqrt(3.L / 5);
-        auto const basis = [](long double x) { return std::array{1.L, x, (3 * x * x - 1) / 2}; };
-        for (int i = 0; i < n; ++i) {
-            int const a = row[i + 1] - row[i], b = next[i + 1] - next[i];
-            for (int f = 0; f < Line::State::kFields; ++f) {
-                for (int j = 0; j < b; ++j) {
-                    if (a == b) {
-                        for (int m = 0; m < order; ++m)
-                            out[f][m][next[i] + j] = old[f][m][row[i] + j];
-                        continue;
-                    }
-                    std::array<long double, order> integral{};
-                    for (int k = 0; k < a; ++k) {
-                        for (auto x : {-z, 0.L, z}) {
-                            auto const src = basis(a == 1 ? (x + 2 * j - 1) / 2 : x);
-                            auto const dst = basis(b == 1 ? (x + 2 * k - 1) / 2 : x);
-                            long double u = 0;
-                            for (int m = 0; m < order; ++m) u += src[m] * old[f][m][row[i] + k];
-                            long double const weight = (x == 0 ? 8.L : 5.L) / (18 * a);
-                            for (int m = 0; m < order; ++m) integral[m] += weight * u * dst[m];
-                        }
-                    }
-                    for (int m = 0; m < order; ++m)
-                        out[f][m][next[i] + j] = double((2 * m + 1) * integral[m]);
-                }
-            }
-        }
-        for (int f = 0; f < 2; ++f)
-            for (int m = 0; m < order; ++m)
-                for (int j = next.back(); j < size; ++j)
-                    out[f][m][j] = double(f == 1 && !m);
-        row = next;
-    }
-};
-
-using MovingReference = Mapped<5 * n / 4>;
-using Moving = amr::moments::MovingPulse;
-
-// Rebuild the expected sender budgets from the observed cut positions,
-// without walking solver patches. The initial natural cut moves through
-// fine cells that remain fine. A reversed restart must not count as a move.
-struct Budget {
-    std::size_t refined = 0, coarsened = 0, migrated = 0, bytes = 0, buffers = 0;
-    int cut = 0;
-    bool reversed = false;
-
-    void observe(Moving const& run, int before, bool retried) {
-        bool const left = (dist::rank() == 0) != reversed;
-        int const next = left ? run.line().size() : MovingReference::size - run.line().size();
-        auto const a = MovingReference::offsets(before), b = MovingReference::offsets(run.gap());
-        std::size_t rows = 0;
-        for (int i = 0; i < n; ++i) {
-            if ((a[i] < cut) != left) continue;
-            int const from = a[i + 1] - a[i], to = b[i + 1] - b[i];
-            refined += from < to;
-            coarsened += from > to;
-            if ((b[i] < next) != left) {
-                rows += std::min(from, to);
-                if (from == to) migrated += from;
-            }
-        }
-        bytes += rows * 6 * sizeof(double) * (1 + retried);
-        buffers += (rows > 0) * (1 + retried);
-        cut = next;
-    }
-};
-
-using Checkpoint = amr::moments::PulseCheckpoint;
 constexpr int savedStep = 704;
 constexpr char checkpointPath[] = "moving_m1_two.h5";
 
@@ -524,10 +124,11 @@ bool corruptCheckpoint(char const* path, bool swapTags = false) {
 
 // Integrals per base footprint detect local errors that a symmetric
 // total could hide. Bit comparisons separately cover all higher modes.
+template <int n>
 auto baseMeans(Moving const& serial) {
     std::array<std::array<double, 2>, n> means{};
-    serial.line().visit([&](int l, int i, double h, Cell const& u) {
-        for (int f = 0; f < 2; ++f) means[i >> l][f] += (n * h) * u[f][0];
+    serial.line().visit([&](int l, int i, double, Cell const& u) {
+        for (int f = 0; f < 2; ++f) means[i >> l][f] += (l ? 0.5 : 1.) * u[f][0];
     });
     return means;
 }
@@ -551,7 +152,7 @@ bool moving() {
         result.sample(run.line(), serial.line(), control);
         if (serial.cycle() % Moving::interval) continue;
         int const old = serial.gap();
-        auto const before = baseMeans(serial);
+        auto const before = baseMeans<n>(serial);
         ok &= serial.adapt();
         ok &= serial.gap() == control.target();
         bool const retry = serial.gap() != old && !rejected;
@@ -579,7 +180,7 @@ bool moving() {
         ok &= run.gap() == serial.gap() && run.cycle() == serial.cycle() && run.time() == serial.time();
         if (dist::sites() == 2 && serial.cycle() == savedStep) Checkpoint::save(run, checkpointPath);
         if (serial.gap() == old) continue;
-        auto const after = baseMeans(serial);
+        auto const after = baseMeans<n>(serial);
         for (int i = 0; i < n; ++i)
             for (int f = 0; f < 2; ++f)
                 remapError = std::max(remapError, std::abs(after[i][f] - before[i][f]));
@@ -620,10 +221,13 @@ bool moving() {
 
 // Three unequal peaks with one front crossing the periodic seam. Keep
 // the Gaussian width, background, unit light speed and scattering law.
-constexpr double threshold = 0.008;
+constexpr int wide = 304;
+constexpr char widePath[] = "multiband_wide.h5";
 constexpr int multiSaved = 384;
 constexpr char multiPath[] = "multiband_m1_two.h5";
-using Fine = HyperSubgrid<double, 1, 2 * n, order, ImexTransport<order>, RadiationState>;
+template <int width>
+using Uniform = HyperSubgrid<double, 1, width, order, ImexTransport<order>, RadiationState>;
+using Words = amr::moments::TagWords;
 using IOTraffic = amr::moments::CheckpointTraffic;
 
 State asymmetric(double x) {
@@ -633,27 +237,31 @@ State asymmetric(double x) {
 
 // Test-only rescan, including the seam. Check the two neighbor jumps
 // from each cell independently of the local/remote face traversal.
-std::uint64_t expectedTags(Moving const& serial) {
+Words expectedTags(Moving const& serial, double threshold) {
+    int const n = serial.baseWidth();
     struct Row { double energy; int level, tile; };
-    std::array<Row, 2 * n> data;
+    std::vector<Row> data(2 * n);
     int size = 0;
     serial.line().visit([&](int l, int i, double, Cell const& u) {
         data[size++] = {u[1][0], l, (i >> l) / 4};
     });
-    std::uint64_t mask = 0;
+    Words mask((n + 255) / 256);
     for (int j = 0; j < size; ++j) {
         auto const [e, level, tile] = data[j];
         double const left = data[(j + size - 1) % size].energy;
         double const right = data[(j + 1) % size].energy;
         if ((1 + level) * std::max(std::abs(e - left), std::abs(e - right)) >= threshold)
-            for (int d : {-1, 0, 1}) mask |= std::uint64_t{1} << ((tile + d + 64) % 64);
+            for (int x = 4 * tile - 4; x < std::min(n, 4 * tile + 4) + 4; ++x) {
+                int const t = ((x + n) % n) / 4;
+                mask[t / 64] |= std::uint64_t{1} << (t % 64);
+            }
     }
     return mask;
 }
 
-// Independent physical reference on all 512 fine cells. Integrate both
+// Independent physical reference on twice the base width. Integrate both
 // fine siblings against the parent basis for the coarse comparisons.
-Line::Modes fineModes(Fine const& grid, int f, int level, int i) {
+Line::Modes fineModes(auto const& grid, int f, int level, int i) {
     auto const& modes = grid.state()[f];
     if (level) return {modes[0][i], modes[1][i], modes[2][i]};
     Line::Modes value{};
@@ -672,6 +280,7 @@ Line::Modes fineModes(Fine const& grid, int f, int level, int i) {
     return value;
 }
 
+template <int n>
 struct MultibandErrors {
     std::size_t checked = 0, changed = 0, invalid = 0;
     double energy = 0, flux = 0, remap = 0;
@@ -679,8 +288,8 @@ struct MultibandErrors {
     double mapped = 0;
     std::array<double, 2> base{}, adaptive{};
 
-    void compare(Moving const& run, Moving const& serial, Fine const& fine,
-        Reference<false> const& coarse, Mapped<2 * n> const& control) {
+    void compare(Moving const& run, Moving const& serial, Uniform<2 * n> const& fine,
+        Uniform<n> const& coarse, Mapped<2 * n, n> const& control) {
         std::array<Cell, 2 * n> reference{};
         int ordinal = 0;
         double total = 0, signedFlux = 0;
@@ -700,8 +309,8 @@ struct MultibandErrors {
             }
             ++ordinal;
         });
-        // Compare physical means on the same 256 footprints for all three grids.
-        auto const averages = baseMeans(serial);
+        // Compare physical means on the same base footprints for all three grids.
+        auto const averages = baseMeans<n>(serial);
         for (int f = 0; f < 2; ++f) {
             double fixed = 0, moving = 0;
             for (int j = 0; j < n; ++j) {
@@ -722,7 +331,7 @@ struct MultibandErrors {
             invalid += !cone(u) || pressureError(State({u[0][0], u[1][0]})) > 5e-15;
             changed += !identical(u, reference[i << (1 - l)]);
         });
-        invalid += run.cycle() != serial.cycle() || run.time() != serial.time() || run.mask() != serial.mask();
+        invalid += run.cycle() != serial.cycle() || run.time() != serial.time() || run.tileWords() != serial.tileWords();
     }
 };
 
@@ -730,12 +339,13 @@ struct MultibandErrors {
 // interval. Predict payload sizes separately from the solver's routes.
 struct Cuts {
     std::array<int, 4> end{};
-    std::uint64_t mask;
-    int level(int i) const { return int((mask >> (i / 4)) & 1); }
+    Words mask;
+    int level(int i) const { return int((mask[i / 256] >> ((i / 4) % 64)) & 1); }
     int site(int i) const { return int(std::upper_bound(end.begin() + 1, end.end(), i) - end.begin() - 1); }
 
     bool read(Moving const& run) {
-        mask = run.mask();
+        int const n = run.baseWidth();
+        mask = run.tileWords();
         int first = -1, next = -1;
         bool ok = run.line().size() > 0;
         run.line().visit([&](int l, int i, double, Cell const&) {
@@ -764,7 +374,7 @@ struct Transfers {
         exchanges += (1 + retry) * (a.end != b.end);
         unsigned peers = 0;
         auto const me = int(dist::rank());
-        for (int i = 0; i < n; ++i) {
+        for (int i = 0; i < a.end.back(); ++i) {
             int const src = a.site(i), dst = b.site(i);
             if (src == dst) continue;
             if (retry && dst == me) receivedVeto = true;
@@ -778,16 +388,18 @@ struct Transfers {
     }
 };
 
-bool multiband() {
+template <int n>
+bool multiband(char const* path, double threshold) {
     bool const resumed = dist::sites() == 3;
     bool const parallel = dist::sites() > 1;
     bool ok = true;
     if (parallel) {
-        for (bool disagree : {true, false}) {
+        for (int disagree : {0, 1, 2}) {
             bool refused = false;
             try {
-                (void)Moving::adaptive(asymmetric, !disagree && dist::rank() ? threshold / 2 : threshold,
-                    disagree && dist::rank() ? Line::Placement::reversed : Line::Placement::natural);
+                (void)Moving::adaptive(asymmetric, disagree == 0 && dist::rank() ? threshold / 2 : threshold,
+                    disagree == 1 && dist::rank() ? Line::Placement::reversed : Line::Placement::natural,
+                    disagree == 2 && dist::rank() ? n + 1 : n);
             } catch (std::invalid_argument const&) {
                 refused = true;
             }
@@ -795,45 +407,47 @@ bool multiband() {
         }
     }
     IOTraffic io;
-    Moving run = resumed ? Checkpoint::load(multiPath, Line::Placement::natural, &io) :
-        Moving::adaptive(asymmetric, threshold);
-    auto serial = Moving::adaptive(asymmetric, threshold, Line::Placement::serial);
-    Fine fine(1.);
-    Reference<false> coarse;
-    Mapped<2 * n> control(asymmetric);
+    Moving run = resumed ? Checkpoint::load(path, Line::Placement::natural, &io, n) :
+        Moving::adaptive(asymmetric, threshold, Line::Placement::natural, n);
+    auto serial = Moving::adaptive(asymmetric, threshold, Line::Placement::serial, n);
+    Uniform<2 * n> fine(1.);
+    Uniform<n> coarse(1.);
+    Mapped<2 * n, n> control(asymmetric);
     auto const profile = [](auto const& x) { return asymmetric(x[0]); };
     fine.initialize(profile);
     coarse.initialize(profile);
     problems::Scattering<order, 1> source, fixedSource, mappedSource;
-    MultibandErrors errors;
+    MultibandErrors<n> errors;
     Cuts cuts;
     ok &= cuts.read(run);
     Transfers sent;
     int const start = resumed ? multiSaved : 0;
     int minSize = 2 * n, maxSize = 0, bands = 0;
     bool asymmetricMesh = false, seam = false, rejected = false, voted = false;
-    std::size_t decisions = 0;
+    std::size_t decisions = 0, seamTraces = 0;
     if (!resumed) errors.compare(run, serial, fine, coarse, control);
     while (serial.time() < 0.2) {
-        double const dt = std::min(0.2 - serial.time(), 0.6 / (2 * n * (2 * order - 1)));
+        double const dt = std::min(0.2 - serial.time(), 0.6 * (0.5 / n) / (2 * order - 1));
         serial.step(dt);
         source.advance(fine, dt, chi, chi / (2 * n));
         fixedSource.advance(coarse, dt, chi, chi / n);
         mappedSource.advance(control, dt, chi, chi / (2 * n));
         if (serial.cycle() > start) {
+            if (parallel && (dist::rank() == 0 || dist::rank() + 1 == dist::sites()) &&
+                cuts.level(0) != cuts.level(n - 1)) seamTraces += Line::RungeKutta::stageCount();
             run.step(dt);
             errors.compare(run, serial, fine, coarse, control);
         }
         if (serial.cycle() % Moving::interval) continue;
-        auto const previous = serial.mask();
-        auto const expected = expectedTags(serial);
-        auto const before = baseMeans(serial);
+        auto const previous = serial.tileWords();
+        auto const expected = expectedTags(serial, threshold);
+        auto const before = baseMeans<n>(serial);
         ok &= serial.adapt();
-        ok &= serial.mask() == expected;
+        ok &= serial.tileWords() == expected;
         if (previous != expected) {
-            Mapped<2 * n>::Starts next{};
+            typename Mapped<2 * n, n>::Starts next{};
             for (int i = 0; i < n; ++i)
-                next[i + 1] = next[i] + 1 + int((expected >> (i / 4)) & 1);
+                next[i + 1] = next[i] + 1 + int((expected[i / 256] >> ((i / 4) % 64)) & 1);
             control.project(next);
         }
         if (serial.cycle() <= start) {
@@ -852,41 +466,46 @@ bool multiband() {
                 return voted;
             });
             ok &= rejected && run.time() == clock && run.cycle() == step &&
-                run.mask() == previous && run.traffic().moves == 0;
+                run.tileWords() == previous && run.traffic().moves == 0;
             std::size_t j = 0;
             run.line().visit([&](int, int, double, Cell const& u) { ok &= identical(u, saved.at(j++)); });
             ok &= j == saved.size();
         }
         decisions += 1 + retry;
         ok &= run.adapt();
-        ok &= run.mask() == expected;
-        if (dist::sites() == 2 && run.cycle() == multiSaved) io = Checkpoint::save(run, multiPath);
+        ok &= run.tileWords() == expected;
+        if (dist::sites() == 2 && run.cycle() == multiSaved) io = Checkpoint::save(run, path);
         if (!changed) continue;
         auto const prior = cuts;
         ok &= cuts.read(run);
         sent.record(prior, cuts, retry);
-        auto const after = baseMeans(serial);
+        auto const after = baseMeans<n>(serial);
         for (int i = 0; i < n; ++i) {
             asymmetricMesh |= cuts.level(i) != cuts.level(n - 1 - i);
             for (int f = 0; f < 2; ++f)
                 errors.remap = std::max(errors.remap, std::abs(before[i][f] - after[i][f]));
         }
         seam |= cuts.level(0) || cuts.level(n - 1);
-        bands = std::max(bands, std::popcount(expected & ~std::rotl(expected, 1)));
+        int groups = 0;
+        for (int i = 0; i < n; ++i) groups += cuts.level(i) && !cuts.level((i + n - 1) % n);
+        bands = std::max(bands, groups);
         minSize = std::min(minSize, serial.line().size());
         maxSize = std::max(maxSize, serial.line().size());
         errors.compare(run, serial, fine, coarse, control);
     }
     auto const& t = run.traffic();
     auto const& step = run.line().traffic();
-    std::size_t const stages = parallel ? (854 - start) * Line::RungeKutta::stageCount() : 0;
+    int const cycles = (10 * n + 2) / 3;
+    std::size_t const stages = parallel ? (cycles - start) * Line::RungeKutta::stageCount() : 0;
     auto const flags = dist::maximum({double(step.mixed), double(t.migrated),
         double(t.refined), double(t.coarsened)});
     auto const votes = parallel ? t.moves + t.vetoes : 0;
     auto const peers = dist::sites() - 1;
-    ok &= run.cycle() == 854 && t.moves >= 2 && flags[2] && flags[3] &&
+    ok &= run.cycle() == cycles && run.baseWidth() == n && t.moves >= 2 && flags[2] && flags[3] &&
         asymmetricMesh && bands >= 3 && minSize < maxSize &&
         (resumed || (seam && rejected && t.vetoes == 1 && voted == (!parallel || sent.receivedVeto))) &&
+        step.mixedSeam == seamTraces &&
+        t.tagBytes == (parallel ? decisions * ((n + 255) / 256) * sizeof(std::uint64_t) : 0) &&
         t.migrated == sent.moved && t.bytes == sent.bytes && t.buffers == sent.buffers &&
         t.exchanges == sent.exchanges && t.haloExchanges == (parallel ? decisions : 0) &&
         t.reductions == (parallel ? decisions + votes : 0) &&
@@ -902,11 +521,11 @@ bool multiband() {
     ok &= errors.mapped < 5.e-12;
     std::printf("physical rank=%zu mapped=%.5g base_F_E=%.5g/%.5g adaptive_F_E=%.5g/%.5g\n",
         dist::rank(), errors.mapped, errors.base[0], errors.base[1], errors.adaptive[0], errors.adaptive[1]);
-    std::printf("multiband sites=%zu rank=%zu start=%d steps=%d cells=%d..%d bands=%d seam=%d "
-        "moves=%zu up=%zu down=%zu migrated=%zu veto=%zu received=%d mixed=%zu "
+    std::printf("multiband width=%d sites=%zu rank=%zu start=%d steps=%d cells=%d..%d bands=%d seam=%d "
+        "moves=%zu up=%zu down=%zu migrated=%zu veto=%zu received=%d mixed=%zu mixed_seam=%zu mask_bytes=%zu "
         "remap=%zu/%zu exchanges=%zu tags=%zu/%zu stages=%zu/%zu io=%zu/%zu batches=%zu peak=%zu ok=%d\n",
-        dist::sites(), dist::rank(), start, run.cycle(), minSize, maxSize, bands, int(seam),
-        t.moves, t.refined, t.coarsened, t.migrated, t.vetoes, int(sent.receivedVeto), step.mixed,
+        n, dist::sites(), dist::rank(), start, run.cycle(), minSize, maxSize, bands, int(seam),
+        t.moves, t.refined, t.coarsened, t.migrated, t.vetoes, int(sent.receivedVeto), step.mixed, step.mixedSeam, t.tagBytes,
         t.bytes, t.buffers, t.exchanges, t.haloBytes, t.haloBuffers, step.bytes, step.buffers, io.bytes, io.buffers,
         io.batches, io.peakRows, int(ok));
     auto const& e = errors.l1;
@@ -918,19 +537,170 @@ bool multiband() {
     return ok;
 }
 
+// Cross each word boundary with a single tag, including every possible
+// number of cells in the last tile. Check against physical cell offsets.
+bool bufferChecks() {
+    for (int width : {1, 2, 3, 4, 5, 249, 252, 253, 254, 255, 256, 257, 258, 259, 260,
+             304, 508, 512, 513, 1025, 16384}) {
+        int const tiles = (width + 3) / 4;
+        for (int i = 0; i < tiles; ++i) {
+            Words actual((tiles + 63) / 64), expected(actual.size());
+            actual[i / 64] = std::uint64_t{1} << (i % 64);
+            for (int x = 4 * i - 4; x < std::min(width, 4 * i + 4) + 4; ++x) {
+                int const t = ((x % width + width) % width) / 4;
+                expected[t / 64] |= std::uint64_t{1} << (t % 64);
+            }
+            amr::moments::bufferTags(actual, width);
+            if (actual != expected) return false;
+        }
+    }
+    return true;
+}
+
+// Exercise the mixed seam and then refine the one-cell tail itself.
+bool partialTile(int width, bool refineTail) {
+    auto const bump = [width, refineTail](double x) {
+        double const center = refineTail ? width - 7. : 15.;
+        double const z = std::remainder(width * x - center, double(width)) / 2;
+        return State({0., 0.1 + 0.5 * std::exp(-0.5 * z * z)});
+    };
+    constexpr double jump = 0.004;
+    auto run = Moving::adaptive(bump, jump, Line::Placement::natural, width);
+    auto serial = Moving::adaptive(bump, jump, Line::Placement::serial, width);
+    double const dt = 0.6 * (0.5 / width) / (2 * order - 1);
+    for (int j = 0; j < Moving::interval; ++j) {
+        run.step(dt);
+        serial.step(dt);
+    }
+    auto const expected = expectedTags(serial, jump);
+    bool ok = serial.adapt();
+    ok &= run.adapt();
+    Cuts cuts;
+    ok &= cuts.read(run);
+    ok &= run.tileWords() == expected && serial.tileWords() == expected &&
+        cuts.level(0) == 1 && cuts.level(width - 1) == int(refineTail);
+    std::vector<Cell> control(2 * width);
+    for (int j = 0; j < 3; ++j) {
+        serial.step(dt);
+        run.step(dt);
+        serial.line().visit([&](int l, int i, double, Cell const& u) { control[i << (1 - l)] = u; });
+        run.line().visit([&](int l, int i, double, Cell const& u) {
+            ok &= identical(control[i << (1 - l)], u) && cone(u);
+        });
+    }
+    auto const actual = run.line().traffic().mixedSeam;
+    bool const edge = !refineTail && dist::sites() > 1 && (!dist::rank() || dist::rank() + 1 == dist::sites());
+    ok &= actual == (edge ? 3u * Line::RungeKutta::stageCount() : 0u);
+    std::printf("tail width=%d rank=%zu words=%zu levels=%d/%d remote_mixed_seam=%zu ok=%d\n",
+        width, dist::rank(), expected.size(), cuts.level(0), cuts.level(width - 1), actual, int(ok));
+    return ok;
+}
+
+// Restore a valid end state that cannot take another step. Both the
+// non-advancing timestamp and the last storable cycle must fail cleanly.
+bool clockBoundary(bool lastCycle) {
+    constexpr char path[] = "multiband_clock.h5";
+    int const cycle = lastCycle ? std::numeric_limits<int>::max() - 1 : multiSaved;
+    double const time = lastCycle ? 0.1 : 0x1p60;
+    bool failed = false;
+    if (!dist::rank()) {
+        try {
+            std::filesystem::copy_file(widePath, path);
+            H5::H5File file(path, H5F_ACC_RDWR);
+            auto data = file.openDataSet("gaussian_pulse_m1_dg_tiles_v2");
+            auto const& type = H5::PredType::NATIVE_DOUBLE;
+            std::array<double, 10> header;
+            data.read(header.data(), type);
+            header[1] = cycle;
+            header[2] = time;
+            data.write(header.data(), type);
+        } catch (...) {
+            failed = true;
+        }
+    }
+    if (dist::maximum({double(failed), 0, 0, 0})[0]) return false;
+    auto run = Checkpoint::load(path, Line::Placement::natural, nullptr, wide);
+    auto const mask = run.tileWords();
+    std::vector<Cell> saved;
+    run.line().visit([&](int, int, double, Cell const& u) { saved.push_back(u); });
+    bool rejected = false;
+    try {
+        run.step(run.line().maxStep());
+    } catch (std::invalid_argument const&) {
+        rejected = true;
+    }
+    bool ok = rejected && run.time() == time && run.cycle() == cycle &&
+        run.tileWords() == mask && !run.line().traffic().traces;
+    std::size_t i = 0;
+    run.line().visit([&](int, int, double, Cell const& u) { ok &= identical(u, saved.at(i++)); });
+    if (!dist::rank()) std::filesystem::remove(path);
+    return ok && i == saved.size();
+}
+
+// Faults that leave the size of the tile dataset unchanged. Also
+// update the complement so only the unused-bit check catches the tail.
+bool badWidthOrPadding() {
+    auto const refused = [](char const* path, int width) {
+        try {
+            (void)Checkpoint::load(path, Line::Placement::natural, nullptr, width);
+        } catch (std::runtime_error const&) {
+            return true;
+        }
+        return false;
+    };
+    bool ok = clockBoundary(true);
+    ok &= clockBoundary(false);
+    ok &= refused(widePath, wide - 1);
+    ok &= refused(widePath, dist::rank() ? wide : wide + 4);
+    constexpr char bad[] = "multiband_padding.h5";
+    bool failed = false;
+    if (!dist::rank()) {
+        try {
+            std::filesystem::copy_file(widePath, bad);
+            H5::H5File file(bad, H5F_ACC_RDWR);
+            auto data = file.openDataSet("refined_tiles");
+            auto space = data.getSpace();
+            hsize_t const count[] = {1, 2}, offset[] = {amr::moments::wordCount(wide) - 1, 0};
+            space.selectHyperslab(H5S_SELECT_SET, count, offset);
+            auto const& type = H5::PredType::NATIVE_UINT64;
+            H5::DataSpace row(2, count);
+            std::uint64_t pair[2];
+            data.read(pair, type, row, space);
+            pair[0] |= std::uint64_t{1} << 63;
+            pair[1] = ~pair[0];
+            data.write(pair, type, row, space);
+        } catch (...) {
+            failed = true;
+        }
+    }
+    if (dist::maximum({double(failed), 0, 0, 0})[0]) return false;
+    ok &= refused(bad, wide);
+    if (!dist::rank()) std::filesystem::remove(bad);
+    std::printf("width_and_padding rank=%zu ok=%d\n", dist::rank(), int(ok));
+    return ok;
+}
+
 }    // namespace
 
 bool checkMomentOwners() {
-    if (dist::sites() == 3) return multiband();
+    bool ok = bufferChecks();
+    for (int width : {257, 513})
+        for (bool refine : {false, true}) ok &= partialTile(width, refine);
+    if (dist::sites() == 3) {
+        ok &= multiband<n>(multiPath, 0.008);
+        ok &= multiband<wide>(widePath, 0.006);
+        return ok;
+    }
     bool const pressure = angular();
     bool const rejected = rejection();
-    bool ok = pressure && rejected;
+    ok &= pressure && rejected;
     std::printf("rank=%zu angular=%d rejection=%d\n", dist::rank(), int(pressure), int(rejected));
     ok &= run<false>(false);
     ok &= run<true>(false);
     if (dist::sites() == 2) ok &= run<true>(true);
     ok &= moving();
-    ok &= multiband();
+    ok &= multiband<n>(multiPath, 0.008);
+    ok &= multiband<wide>(widePath, 0.006);
     if (dist::sites() == 2) {
         bool mismatch = false;
         try {
@@ -940,6 +710,7 @@ bool checkMomentOwners() {
             mismatch = true;
         }
         ok &= mismatch;
+        ok &= badWidthOrPadding();
         ok &= corruptCheckpoint(checkpointPath);
         ok &= corruptCheckpoint(multiPath);
         ok &= corruptCheckpoint(multiPath, true);

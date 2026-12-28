@@ -4,10 +4,10 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -23,6 +23,8 @@ struct RemapTraffic {
     std::size_t bytes = 0, buffers = 0, exchanges = 0, reductions = 0;
     // Scalar face averages transferred for energy-jump decisions.
     std::size_t haloBytes = 0, haloBuffers = 0, haloExchanges = 0;
+    // Local logical input to packed tag reductions, excluding HPX transport.
+    std::size_t tagBytes = 0;
     // Committed counts only. Count refinement and coarsening by donor
     // parent footprint, and migration only for unchanged-level leaves.
     std::size_t refined = 0, coarsened = 0, migrated = 0;
@@ -43,7 +45,7 @@ private:
     using Cell = std::array<Line::Modes, Line::State::kFields>;
     using Packets = std::vector<std::vector<double>>;
     static constexpr int center = width / 2;
-    static constexpr int tile = 4;
+    static constexpr int tile = tileSize;
     static_assert(width % (8 * tile) == 0);
 
     // Each patch spans complete base cells. Both siblings therefore
@@ -71,22 +73,25 @@ private:
     struct Geometry {
         int gap = 0;
         double threshold = 0;    // Zero selects the original mirrored profile.
-        std::uint64_t mask = 0;
+        int base = width;
+        TagWords mask;
     };
 
     // Emit complete parents in physical order. Bound runs at 32 leaves
     // to preserve load balance even on the initially uniform slab.
-    static Line::Layout layout(Geometry g) {
+    static Line::Layout layout(Geometry const& g) {
         if (g.threshold == 0) return symmetric(g.gap);
         if (!(g.threshold > 0 && std::isfinite(g.threshold)) || refinementRatio() != 2)
             throw std::invalid_argument("Invalid M1 tagging parameters");
-        static_assert(width == 64 * tile);
+        if (!fitsHierarchy<1>(g.base, 1) || !validTags(g.mask, g.base))
+            throw std::invalid_argument("Invalid M1 tile mask");
+        int const count = tileCount(g.base);
         Line::Layout patches;
-        auto const level = [&](int i) { return int((g.mask >> i) & 1); };
-        for (int i = 0; i < width / tile;) {
+        auto const level = [&](int i) { return int(taggedTile(g.mask, i)); };
+        for (int i = 0; i < count;) {
             int const l = level(i), first = i++;
-            while (i < width / tile && level(i) == l && ((i - first) * tile << l) < 32) ++i;
-            patches.push_back({l, {(first * tile) << l, (i * tile) << l}});
+            while (i < count && level(i) == l && ((i - first) * tile << l) < 32) ++i;
+            patches.push_back({l, {(first * tile) << l, std::min(i * tile, g.base) << l}});
         }
         return patches;
     }
@@ -94,13 +99,14 @@ private:
     // Match Radiation::adapt for the unit-height Gaussian. Both sides
     // of a face see the same jump and tag only their own leaf. Existing
     // refinement is retained at half the coarse threshold.
-    std::uint64_t tags() {
-        std::uint64_t local = 0;
+    TagWords tags() {
+        TagWords local(geometry_.mask.size());
         auto const& energy = line_.accepted_[1][0];
         auto const mark = [&](Line::Patch const& p, int i, double jump) {
             if (jump >= (p.level ? 0.5 * geometry_.threshold : geometry_.threshold)) {
                 int const parent = (p.lower + i) >> p.level;
-                local |= std::uint64_t{1} << (parent / tile);
+                int const t = parent / tile;
+                local[t / 64] |= std::uint64_t{1} << (t % 64);
             }
         };
         auto const edge = [&](int slot, bool last) {
@@ -142,10 +148,11 @@ private:
         }
         // Periodic one-tile buffer as in layout_detail::bufferTiles.
         // At the fine CFL a front can travel 3.84 base cells in 64 steps.
-        local |= std::rotl(local, 1) | std::rotr(local, 1);
+        bufferTags(local, geometry_.base);
         if (line_.sites_ == 1) return local;
         ++traffic_.reductions;
-        return unionTags(local);
+        traffic_.tagBytes += local.size() * sizeof(std::uint64_t);
+        return unionTags(std::move(local));
     }
 
     Placement placement_;
@@ -201,7 +208,7 @@ private:
         bool remote = false;
         std::size_t a = 0, b = 0;
         int i = 0, j = 0;
-        for (int x = 0; x < width;) {
+        for (int x = 0; x < geometry_.base;) {
             auto const end = [](auto const& patch) { return patch.box.upperBound(0) >> patch.level; };
             int const left = end(old[a]), right = end(next[b]);
             int const count = std::min(left, right) - x;
@@ -271,7 +278,7 @@ private:
     // The accepted state, ownership and clock stay live for a retry.
     bool move(Geometry proposed, auto const& veto) {
         auto const patches = layout(proposed);
-        Line next(patches, placement_, true);
+        Line next(patches, placement_, true, proposed.base);
         auto const me = rank();
         std::size_t refined = 0, coarsened = 0, migrated = 0;
         struct Import {
@@ -324,7 +331,7 @@ private:
         line_.workspace();
         line_.accepted_.swap(line_.trial_);
         line_.ready_ = true;
-        geometry_ = proposed;
+        geometry_ = std::move(proposed);
         ++traffic_.moves;
         traffic_.refined += refined;
         traffic_.coarsened += coarsened;
@@ -333,7 +340,8 @@ private:
     }
 
     MovingPulse(Placement placement, Geometry g, int cycle, double time)
-      : placement_(placement), geometry_(g), cycle_(cycle), time_(time), line_(layout(g), placement) {}
+      : placement_(placement), geometry_(std::move(g)), cycle_(cycle), time_(time),
+        line_(layout(geometry_), placement, geometry_.base) {}
 
 public:
     explicit MovingPulse(Placement placement = Placement::natural)
@@ -344,26 +352,34 @@ public:
     // All participants provide the same profile and placement. Start
     // coarse and make the first decision from the accepted evolution.
     static MovingPulse adaptive(auto const& profile, double threshold,
-        Placement placement = Placement::natural) {
-        bool const valid = threshold > 0 && std::isfinite(threshold) && refinementRatio() == 2;
+        Placement placement = Placement::natural, int baseWidth = width) {
+        bool const valid = threshold > 0 && std::isfinite(threshold) && refinementRatio() == 2 &&
+            fitsHierarchy<1>(baseWidth, 1);
         if (placement != Placement::serial && distributed::sites() > 1) {
             // Fold placement into the sign of the positive threshold.
             double const value = placement == Placement::reversed ? -threshold : threshold;
+            // Agree on the reduction length before allocating variable masks.
+            double const span = valid ? baseWidth : 0;
             auto const bounds = distributed::maximum({valid ? value : 0.,
-                valid ? -value : 0., double(!valid), 0});
-            if (bounds[2] || bounds[0] != -bounds[1])
-                throw std::invalid_argument("Inconsistent M1 tagging threshold or placement");
+                valid ? -value : 0., span, -span});
+            if (bounds[0] != -bounds[1] || !bounds[2] || bounds[2] != -bounds[3])
+                throw std::invalid_argument("Inconsistent M1 threshold, placement or width");
         }
         if (!valid) throw std::invalid_argument("Invalid M1 tagging threshold");
-        MovingPulse run(placement, Geometry{0, threshold, 0}, 0, 0.);
+        MovingPulse run(placement, Geometry{0, threshold, baseWidth, TagWords(wordCount(baseWidth))}, 0, 0.);
         run.line_.initialize(profile);
         return run;
     }
 
     void step(double dt) {
         if (pending_) throw std::logic_error("M1 regrid decision pending");
-        line_.step(dt, 1.);
-        time_ += dt;
+        double const next = time_ + dt;
+        // Reject stalled clocks and non-restartable cycles through the
+        // existing collective step vote, before constructing any stages.
+        bool const valid = cycle_ < std::numeric_limits<int>::max() - 1 &&
+            next > time_ && std::isfinite(next);
+        line_.step(valid ? dt : 0., 1.);
+        time_ = next;
         ++cycle_;
         pending_ = cycle_ % interval == 0;
     }
@@ -373,10 +389,10 @@ public:
     bool adaptUnless(auto const& veto) {
         static_assert(noexcept(veto(false)));
         if (!pending_) return true;
-        auto next = geometry_;
+        Geometry next{0, geometry_.threshold, geometry_.base, {}};
         if (next.threshold > 0) next.mask = tags();
         else next.gap = target();
-        if ((next.mask != geometry_.mask || next.gap != geometry_.gap) && !move(next, veto))
+        if ((next.mask != geometry_.mask || next.gap != geometry_.gap) && !move(std::move(next), veto))
             return false;
         pending_ = false;
         return true;
@@ -388,7 +404,12 @@ public:
 
     Line const& line() const { return line_; }
     int gap() const { return geometry_.gap; }
-    std::uint64_t mask() const { return geometry_.mask; }
+    int baseWidth() const { return geometry_.base; }
+    TagWords const& tileWords() const { return geometry_.mask; }
+    std::uint64_t mask() const {
+        if (geometry_.mask.size() > 1) throw std::logic_error("Use tileWords for multiword masks");
+        return geometry_.mask.empty() ? 0 : geometry_.mask.front();
+    }
     int cycle() const { return cycle_; }
     double time() const { return time_; }
     RemapTraffic const& traffic() const { return traffic_; }
