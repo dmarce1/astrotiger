@@ -1,0 +1,40 @@
+# Optional CPU-only check, enabled via CMAKE_PROJECT_octoII_INCLUDE.
+function(add_planar_profile_check)
+  set(target check_amr_planar_profiles)
+  add_executable(${target} EXCLUDE_FROM_ALL tests/check_amr_planar_profiles.cpp
+    src/amr_gas.cpp src/amr_resident.cpp src/amr_launch.cpp src/constants.cpp src/random.cpp src/util.cpp)
+  target_include_directories(${target} PRIVATE src)
+  target_compile_options(${target} PRIVATE ${CXX_FLAGS} -ffunction-sections -fdata-sections)
+  target_link_libraries(${target} PRIVATE amr_hydro lpt gravity dark_matter amr_parallel
+    ${OCTOII_STACKTRACE_LIBRARY})
+  if(TARGET astro_nuclear)
+    target_link_libraries(${target} PRIVATE astro_nuclear)
+  endif()
+  target_link_options(${target} PRIVATE -Wl,--gc-sections)
+  if(BUILD_TESTING)
+    set(common --hpx:threads=1 --hpx:use-process-mask --prefix=${CMAKE_CURRENT_BINARY_DIR}/planar_)
+    set(env "APEX_DISABLE=1;OCTOII_CUDA=0")
+    set(parcel --hpx:ini=hpx.parcel.mpi.enable=1)
+    if(OCTOII_AMR_LAUNCHER)
+      separate_arguments(two NATIVE_COMMAND "${OCTOII_AMR_LAUNCHER}")
+      add_test(NAME AmrPlanar.Two COMMAND ${two} $<TARGET_FILE:${target}>
+        ${common} ${parcel} --hpx:localities=2 --sites=2)
+      set_tests_properties(AmrPlanar.Two PROPERTIES FIXTURES_SETUP planar_two
+        PROCESSORS 2 ENVIRONMENT "${env}" TIMEOUT 600)
+      if(OCTOII_AMR_THREE_LAUNCHER)
+        separate_arguments(three NATIVE_COMMAND "${OCTOII_AMR_THREE_LAUNCHER}")
+        add_test(NAME AmrPlanar.Three COMMAND ${three} $<TARGET_FILE:${target}>
+          ${common} ${parcel} --hpx:localities=3 --sites=3 --resume)
+        set_tests_properties(AmrPlanar.Three PROPERTIES FIXTURES_REQUIRED planar_two
+          PROCESSORS 3 ENVIRONMENT "${env}" TIMEOUT 600)
+      endif()
+      list(APPEND common --resume)
+    endif()
+    add_test(NAME AmrPlanar.One COMMAND ${target} ${common} --sites=1)
+    set_tests_properties(AmrPlanar.One PROPERTIES ENVIRONMENT "${env}" TIMEOUT 600)
+    if(OCTOII_AMR_LAUNCHER)
+      set_tests_properties(AmrPlanar.One PROPERTIES FIXTURES_REQUIRED planar_two)
+    endif()
+  endif()
+endfunction()
+cmake_language(DEFER CALL add_planar_profile_check)
