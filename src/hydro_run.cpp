@@ -345,7 +345,8 @@ void runHydro(Run const &run) {
     }
     std::string const base = run.name == "sod" ? "X" : run.name.data();
     auto const integrate = [&]<typename Integrator>() {
-        if (run.name == "sod_3d" || run.name == "sedov_3d") {
+        if (run.name == "sod_3d" || run.name == "sedov_3d" ||
+            run.name == "kelvin_helmholtz_3d" || run.name == "gresho_3d") {
             evolvePatches<amr::HydroImpl<Integrator, 3>>(run, base);
         } else if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
             evolvePatches<amr::HydroImpl<Integrator>>(run, base);

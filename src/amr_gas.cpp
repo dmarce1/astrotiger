@@ -30,6 +30,7 @@
 #include "amr_workers.hpp"
 #include "hydro_initial.hpp"
 #include "options.hpp"
+#include "problem_catalog.hpp"
 
 namespace problems::gas {
 
@@ -144,7 +145,7 @@ Packet diagnostics(Mesh const &mesh, Command const &job) {
 template <class Mesh>
 Packet initialize(Mesh &mesh, double length) {
     auto const &options = getOptions();
-    auto const &name = options.run.problem;
+    auto const name = catalog_detail::normalize(options.run.problem);
     if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer) {
         if (name == "cosmology_3d") {
             auto const [lo, hi] = initialEntropy(mesh);
@@ -531,7 +532,7 @@ void ResidentMesh<Base>::initialize(double length) {
     gas::Command job{gas::Phase::initialize};
     job.length = length;
     auto const replies = gas::dispatch(key_, job);
-    if (getOptions().run.problem != "cosmology_3d") return;
+    if (catalog_detail::normalize(getOptions().run.problem) != "cosmology_3d") return;
     double low = std::numeric_limits<double>::infinity(), high = 0;
     for (auto const &r : replies) {
         low = std::min(low, r.values.at(0));
