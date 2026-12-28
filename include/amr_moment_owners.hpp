@@ -97,7 +97,7 @@ private:
 
     // Follow HyperSubgrid::limitRadiation, including its near-beam fallback.
     // All owners take the same retry before any invalid trace can be sent.
-    bool limit(bool bad = false) {
+    bool limit(bool bad = false, bool validateOnly = false) {
         for (int i = 0; i < count_; ++i) {
             auto const read = [&](int f, int m) { return trial_[f][m][i]; };
             bool valid = State({read(0, 0), read(1, 0)}).realizable();
@@ -115,13 +115,23 @@ private:
             };
             bool fallback = false;
             if (bound.theta != 1) {
+                if (validateOnly) {
+                    bad = true;
+                    break;
+                }
                 scale(bound.theta);
                 dg_detail::m1Controls<double, 1, kModeCount, Degree::total>(read,
                     [&](auto const& control) { fallback |= !control.realizable(); });
             }
             auto const u = values(i);
             for (int q = 0; q < nodes; ++q) fallback |= !node(u, q).realizable();
-            if (fallback) scale(0);
+            if (fallback) {
+                if (validateOnly) {
+                    bad = true;
+                    break;
+                }
+                scale(0);
+            }
         }
         return !vote({double(bad), 0, 0, 0})[0];
     }

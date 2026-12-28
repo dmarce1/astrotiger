@@ -94,8 +94,8 @@ footprint across remaps.
 
 A private HDF5 checkpoint stores the accepted clock, band geometry,
 schema and 320 × 6 values in increasing physical order. The console
-stages at most 15,360 bytes of mode payload and maps contiguous slabs to
-the new owners. The two-locality test writes at step 704, rejects a copy
+streams the rows in bounded batches and maps contiguous slabs to the
+new owners. The two-locality test writes at step 704, rejects a copy
 with a negative final energy mean and reloads the intact file with
 reversed ownership. A separate one-locality test restarts that same file.
 Both compare every mode against uninterrupted serial evolution through
@@ -132,17 +132,116 @@ exclude HPX framing, file I/O and test diagnostics. The pilot covers a
 periodic 1D slab with one dyadic refinement level. Public DG dispatch,
 subcycling and other closures remain outside its scope.
 
+## Asymmetric DG refinement
+
+`MovingPulse::adaptive` accepts a pulse profile and a positive threshold.
+The test uses three Gaussian peaks of heights 1, 0.65 and 0.35 at
+x = 0.055, 0.41 and 0.73. The first pulse crosses the periodic seam.
+The initial 256-cell line advances with the fine time step from the
+outset. Every 64 accepted steps, neighboring energy means drive the
+same unit-height jump criterion as `Radiation::adapt` for a Gaussian slab.
+A coarse leaf tags at 0.008. A fine leaf retains refinement at 0.004.
+These thresholds are test inputs. [RAMSES-RT](https://arxiv.org/abs/1304.7126)
+also uses radiation gradients for adaptive refinement.
+
+At a remote face the two owners exchange one scalar mean each. Each
+owner marks its own four-base-cell tiles and includes one adjacent tile
+at each end, with periodic wrap. At the fine time step a signal travels
+up to 3.84 base cells between decisions. One HPX bitwise OR combines 64
+tag bits. Adjacent tiles at the same level form patches
+of at most 32 leaves. The number, positions and shapes of fine bands
+are unrestricted within this one-level tile geometry. The periodic
+seam is treated like an internal face. The existing partitioner chooses
+new cuts and the DG remap transfers only rows changing owners.
+If all cuts are unchanged, the remap skips the payload exchange.
+
+Following the processor-independent restart principle described in the
+[FLASH user guide, §9.9](https://flash.rochester.edu/site/flashcode/user_support/flash_ug_devel.pdf#page=201),
+HDF5 stores the geometry and all six coefficients in physical order.
+The tagged header adds the threshold and exact tile mask. Complement
+words detect a changed mask even when the number of fine cells is
+unchanged. They provide a consistency check for this metadata only. Both formats
+now stream at most 64 rows (3,072 bytes of mode payload) per exchange
+with the console. Neither driver nor restart collects a full grid.
+Only the tests maintain full reference solutions.
+
+The test rebuilds tags from a separate periodic scan of the serial
+leaves. It compares bit patterns to the serial adaptive run and checks
+the cone on entire cells. A separate, uniformly fine 512-cell
+`HyperSubgrid` evolves the same initial data. For coarse comparisons,
+three-point Gauss integration projects both reference siblings onto
+the parent. The reported errors are the maximum over sampled times of
+the volume-weighted absolute difference of each mode. The grids have
+different truncation errors.
+
+A second `HyperSubgrid` reproduces the variable layout with the same
+inverse-Jacobian scaling and independent overlap quadrature as the
+symmetric test. It fills two periodic ghost cells before the transport
+residual on partially filled grids, following the periodic boundary
+treatment in [Clawpack](https://www.clawpack.org/v5.5.x/amr_algorithm.html).
+Any remaining unused capacity is inert. For the resolution comparison,
+we project the uniform 512-cell and adaptive solutions onto the same
+256 base footprints and compare their means to a separate 256-cell run.
+
+### Choice of refinement threshold
+
+The preliminary threshold 0.012 without a buffer gave a peak mode
+error of 1.1566e-4. Adding one tile of buffer reduced that to
+2.0152e-5, still above the 1e-5 target. Of the buffered thresholds tested
+(0.012, 0.008, 0.006, 0.004, 0.002), 0.008 met the target with the
+smallest peak leaf count. This choice applies to the three-peak test only.
+
+| Maximum L¹ error against the fine control | Flux | Energy |
+| --- | ---: | ---: |
+| Fixed base means | 4.2272e-5 | 1.3955e-4 |
+| Adaptive base means | 1.6594e-7 | 7.4435e-7 |
+| Leaf constant mode | 3.6577e-7 | 1.5276e-6 |
+| Leaf linear mode | 8.2821e-7 | 3.5969e-6 |
+| Leaf quadratic mode | 1.0264e-6 | 3.7157e-6 |
+
+### Asymmetric validation on MrCharlie
+
+With the focused target based on `9337c2b`, all four CTests passed twice
+and the 53 sorted diagnostic rows were identical. The changing mesh
+matched the independent mapped solution within 5.0376e-15. The maximum
+energy error was 4.4409e-16 and the maximum change in either base-cell
+mean across a remap was 8.6736e-19. There were no cone violations or
+serial bit mismatches. Every leaf check covers all six coefficients.
+
+| Quantity | Two owners | Restart on three owners |
+| --- | ---: | ---: |
+| Step interval | 0–854 | 384–854 |
+| Leaf checks | 360,656 | 190,096 |
+| Leaves after mesh changes | 352–480 | 352–440 |
+| Maximum separate fine bands | 4 | 3 |
+| Committed changes | 13 | 7 |
+| Refined / coarsened parents | 284 / 188 | 40 / 116 |
+| Unchanged-level leaves migrated | 96 | 48 |
+| Remote coarse–fine traces | 3,248 | 5,472 |
+| Tag mean bytes / buffers | 448 / 28 | 336 / 42 |
+| Remap bytes / buffers | 5,760 / 9 | 3,648 / 8 |
+| Stage trace bytes / buffers | 218,624 / 6,832 | 180,480 / 11,280 |
+| Checkpoint bytes / buffers | 10,560 / 4 sent to console | 13,056 / 6 sent by console |
+
+These logical payload totals exclude self copies, collective reductions
+and test diagnostics. The checkpoint took seven batches each way.
+The first receiving owner vetoed the two-owner remap after unpacking,
+then retried from the same state. Counts include the failed transfer.
+Tests also reject inconsistent thresholds and placements, negative
+tail energy, and a swap of one coarse and one fine tile in the saved
+mask that preserves the row count.
+
 ## Reproduce
 
 Use an HPX installation with the MPI parcelport enabled and TCP disabled.
-Set `HPX_DIR` and supply a two-locality HPX launcher with one worker per
-process. Each process must have its assigned CPU mask.
+Set `HPX_DIR` and supply two- and three-locality HPX launchers with one
+worker per process. Each process must have its assigned CPU mask.
 
 ```sh
 cmake -S benchmark/amr_radiation_moments -B "$build" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG -march=native" \
   -DHPX_DIR="$HPX_DIR" \
-  -DOCTOII_AMR_LAUNCHER="$launcher"
+  -DOCTOII_AMR_LAUNCHER="$launcher" -DOCTOII_AMR_THREE="$three"
 cmake --build "$build" --target check_amr_moment_owners
 ctest --test-dir "$build" -V --no-tests=error -R '^Moments[.]'
 ```

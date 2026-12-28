@@ -6,10 +6,13 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <H5Cpp.h>
 
@@ -19,51 +22,23 @@
 
 namespace amr::moments {
 
+struct CheckpointTraffic {
+    // Per owner. Exclude local copies, HDF5 metadata and HPX framing.
+    std::size_t bytes = 0, buffers = 0, batches = 0, peakRows = 0;
+};
+
 class PulseCheckpoint {
     using Run = MovingPulse;
     using Placement = Run::Placement;
     using Packets = Run::Packets;
+    using Geometry = Run::Geometry;
     static constexpr hsize_t columns = PulseLine::kModeCount * PulseLine::State::kFields;
-    static constexpr char key[] = "gaussian_pulse_m1_dg_v1";
-    static constexpr auto schema = std::array{double(Run::width), double(PulseLine::kModeCount),
-        2., double(Run::band), double(Run::interval), kGaussianOpacities.chi};
+    static constexpr char original[] = "gaussian_pulse_m1_dg_v1";
+    static constexpr char tagged[] = "gaussian_pulse_m1_dg_tiles_v1";
+    static constexpr int batch = 64;
 
     static void require(bool ok) {
         if (!ok) throw std::runtime_error("Invalid moving M1 checkpoint");
-    }
-
-    // Root groups one contiguous slab per owner in spatial order. Total
-    // staging on the console is bounded by 320 rows of six doubles.
-    template <bool writing>
-    static void rows(H5::H5File& file, int gap, Placement placement, Packets& packets) {
-        auto const& type = H5::PredType::NATIVE_DOUBLE;
-        hsize_t shape[] = {Run::cells, columns};
-        H5::DataSpace space(2, shape);
-        auto data = writing ? file.createDataSet("modes", type, space) : file.openDataSet("modes");
-        if constexpr (!writing)
-            checkpoint::requireDataset(data, space, type, "modes", file.getFileName());
-        auto const patches = Run::layout(gap);
-        auto const owner = PulseLine::owners(patches, 1, packets.size(), placement);
-        hsize_t offset[] = {0, 0};
-        for (std::size_t p = 0; p < patches.size();) {
-            auto const site = owner[p];
-            hsize_t count[] = {0, columns};
-            do {
-                count[0] += patches[p++].box.volume();
-            } while (p < patches.size() && owner[p] == site);
-            space.selectHyperslab(H5S_SELECT_SET, count, offset);
-            H5::DataSpace slab(2, count);
-            auto& packet = packets[site];
-            if constexpr (writing) {
-                require(packet.size() == count[0] * columns);
-                data.write(packet.data(), type, slab, space);
-            } else {
-                packet.resize(count[0] * columns);
-                data.read(packet.data(), type, slab, space);
-            }
-            offset[0] += count[0];
-        }
-        require(offset[0] == Run::cells);
     }
 
     // Always leave HDF5 and exception handlers before an HPX suspension.
@@ -81,70 +56,178 @@ class PulseCheckpoint {
         return status;
     }
 
-    using Header = std::array<double, schema.size() + 3>;
-
-public:
-    static void save(Run const& run, std::string const& path) {
-        require(run.placement_ != Placement::serial && run.cycle_ > 0 && !run.pending_);
-        Packets send(distributed::sites());
-        send[0].reserve(columns * run.line_.size());
-        run.line_.visit([&](int, int, double, auto const& u) { Run::pack(send[0], u); });
-        auto packets = distributed::exchange(std::move(send));
-        console([&](auto&) {
-            output_detail::PendingOutput temp(path + ".tmp");
-            H5::H5File file(temp.path, H5F_ACC_EXCL);
-            temp.owned = true;
-            Header header{double(run.gap_), double(run.cycle_), run.time_};
-            std::copy(schema.begin(), schema.end(), header.begin() + 3);
-            hsize_t count = header.size();
-            auto const& type = H5::PredType::NATIVE_DOUBLE;
-            file.createDataSet(key, type, H5::DataSpace(1, &count)).write(header.data(), type);
-            rows<true>(file, run.gap_, run.placement_, packets);
-            file.close();
-            temp.publish(path);
-        });
+    // Keep the original symmetric schema. The general case encodes all
+    // tile decisions exactly as two 32-bit integers, including bit 63.
+    // Complement words detect changes to the mask with unchanged cell
+    // count. The record does not authenticate the checkpoint.
+    static auto header(Geometry g, int cycle, double time) {
+        return std::array{double(g.gap), double(cycle), time, double(Run::width),
+            double(PulseLine::kModeCount), 2., double(g.threshold ? Run::tile : Run::band),
+            double(Run::interval), kGaussianOpacities.chi, g.threshold,
+            double(std::uint32_t(g.mask)), double(g.mask >> 32),
+            double(std::uint32_t(~g.mask)), double(~g.mask >> 32)};
     }
 
-    static Run load(std::string const& path, Placement placement = Placement::natural) {
-        // The console chooses packet sizes using this placement. Reject
-        // inconsistent reader choices before any locality starts unpacking.
+    static hsize_t length(bool adaptive) { return adaptive ? 14 : 9; }
+
+    struct Slice {
+        int first = 0, end = 0;
+    };
+
+    // Partition in increasing physical order. Each owner holds a single
+    // interval even when the locality labels run in reverse order.
+    static auto slices(Run const& run) {
+        auto const patches = Run::layout(run.geometry_);
+        auto const owner = PulseLine::owners(patches, 1, distributed::sites(), run.placement_);
+        std::vector<Slice> result(distributed::sites());
+        int at = 0;
+        for (std::size_t p = 0; p < patches.size(); ++p) {
+            auto& s = result[owner[p]];
+            if (s.end == 0) s.first = at;
+            else require(s.end == at);
+            at += int(patches[p].box.volume());
+            s.end = at;
+        }
+        return std::pair{std::move(result), at};
+    }
+
+    // The console stages only the current hyperslab. Each peer packs
+    // directly from its local interval and unpacks into the trial field.
+    template <bool writing>
+    static void transfer(auto& run, H5::H5File* file, std::string const& path, CheckpointTraffic& stats) {
+        auto const [ranges, rows] = slices(run);
+        auto const me = distributed::rank();
+        auto const& type = H5::PredType::NATIVE_DOUBLE;
+        H5::DataSet data;
+        console([&](auto&) {
+            hsize_t const shape[] = {hsize_t(rows), columns};
+            H5::DataSpace space(2, shape);
+            if constexpr (writing) data = file->createDataSet("modes", type, space);
+            else {
+                data = file->openDataSet("modes");
+                checkpoint::requireDataset(data, space, type, "modes", path);
+            }
+        });
+        for (int start = 0; start < rows; start += batch) {
+            int const end = std::min(start + batch, rows);
+            ++stats.batches;
+            stats.peakRows = std::max(stats.peakRows, std::size_t(end - start));
+            auto const local = ranges[me];
+            int const first = std::max(start, local.first), last = std::min(end, local.end);
+            Packets buffers(ranges.size());
+            auto const exchange = [&] {
+                for (std::size_t peer = 0; peer < buffers.size(); ++peer) {
+                    if (peer == me || buffers[peer].empty()) continue;
+                    ++stats.buffers;
+                    stats.bytes += buffers[peer].size() * sizeof(double);
+                }
+                buffers = distributed::exchange(std::move(buffers));
+            };
+            if constexpr (writing) {
+                if (first < last) buffers[0].reserve(columns * (last - first));
+                for (int i = first; i < last; ++i)
+                    Run::pack(buffers[0], Run::load(run.line_, i - local.first));
+                exchange();
+            }
+            console([&](auto&) {
+                auto space = data.getSpace();
+                for (std::size_t site = 0; site < ranges.size(); ++site) {
+                    int const a = std::max(start, ranges[site].first);
+                    int const b = std::min(end, ranges[site].end);
+                    if (a >= b) continue;
+                    hsize_t const offset[] = {hsize_t(a), 0}, shape[] = {hsize_t(b - a), columns};
+                    space.selectHyperslab(H5S_SELECT_SET, shape, offset);
+                    H5::DataSpace slab(2, shape);
+                    auto& packet = buffers[site];
+                    if constexpr (writing) {
+                        require(packet.size() == shape[0] * columns);
+                        data.write(packet.data(), type, slab, space);
+                    } else {
+                        packet.resize(shape[0] * columns);
+                        data.read(packet.data(), type, slab, space);
+                    }
+                }
+            });
+            if constexpr (!writing) {
+                exchange();
+                std::size_t at = 0;
+                for (int i = first; i < last; ++i)
+                    Run::store(run.line_, i - local.first, Run::unpack(buffers[0], at));
+            }
+        }
+    }
+
+public:
+    static CheckpointTraffic save(Run const& run, std::string const& path) {
+        require(run.placement_ != Placement::serial && run.cycle_ > 0 && !run.pending_);
+        output_detail::PendingOutput temp(path + ".tmp");
+        std::unique_ptr<H5::H5File> file;
+        console([&](auto&) {
+            file = std::make_unique<H5::H5File>(temp.path, H5F_ACC_EXCL);
+            temp.owned = true;
+            auto const values = header(run.geometry_, run.cycle_, run.time_);
+            bool const adaptive = run.geometry_.threshold > 0;
+            auto const count = length(adaptive);
+            auto const& type = H5::PredType::NATIVE_DOUBLE;
+            file->createDataSet(adaptive ? tagged : original, type, H5::DataSpace(1, &count))
+                .write(values.data(), type);
+        });
+        CheckpointTraffic stats;
+        transfer<true>(run, file.get(), path, stats);
+        console([&](auto&) {
+            file->close();
+            temp.publish(path);
+        });
+        return stats;
+    }
+
+    static Run load(std::string const& path, Placement placement = Placement::natural,
+        CheckpointTraffic* traffic = nullptr) {
         auto const bounds = distributed::maximum({double(placement == Placement::serial ||
             refinementRatio() != 2), double(placement == Placement::natural),
             double(placement == Placement::reversed), 0});
         require(!bounds[0] && bounds[1] + bounds[2] == 1);
-        Packets packets(distributed::sites());
+        std::unique_ptr<H5::H5File> file;
+        std::array<double, 4> tags{};
         auto const state = console([&](auto& status) {
-            H5::H5File file(path, H5F_ACC_RDONLY);
-            Header header{};
-            hsize_t count = header.size();
-            auto const data = file.openDataSet(key);
+            file = std::make_unique<H5::H5File>(path, H5F_ACC_RDONLY);
+            bool const adaptive = file->nameExists(tagged);
+            require(adaptive != file->nameExists(original));
+            auto const* key = adaptive ? tagged : original;
+            auto const count = length(adaptive);
+            auto const data = file->openDataSet(key);
             auto const& type = H5::PredType::NATIVE_DOUBLE;
             checkpoint::requireDataset(data, H5::DataSpace(1, &count), type, key, path);
-            data.read(header.data(), type);
-            require(std::equal(schema.begin(), schema.end(), header.begin() + 3));
-            double const gap = header[0], cycle = header[1], time = header[2];
-            require(gap >= 0 && gap <= Run::width && gap == std::floor(gap) &&
-                cycle > 0 && cycle < std::numeric_limits<int>::max() && cycle == std::floor(cycle) &&
+            auto values = header({}, 0, 0);
+            data.read(values.data(), type);
+            double const gap = values[0], cycle = values[1], time = values[2];
+            require(cycle > 0 && cycle < std::numeric_limits<int>::max() && cycle == std::floor(cycle) &&
                 time > 0 && std::isfinite(time));
-            rows<false>(file, int(gap), placement, packets);
+            if (adaptive) {
+                require(gap == 0 && values[9] > 0 && std::isfinite(values[9]));
+                for (int i : {10, 11}) {
+                    constexpr double full = std::numeric_limits<std::uint32_t>::max();
+                    require(values[i] >= 0 && values[i] <= full && values[i] == std::floor(values[i]) &&
+                        values[i + 2] == full - values[i]);
+                }
+                tags = {values[9], values[10], values[11], 0};
+            } else {
+                require(gap >= 0 && gap <= Run::width && gap == std::floor(gap));
+            }
+            auto const schema = header(Geometry{0, tags[0], 0}, 0, 0);
+            require(std::equal(values.begin() + 3, values.begin() + 9, schema.begin() + 3));
             status = {0, gap, cycle, time};
         });
-        Run run(placement, int(state[1]), int(state[2]), state[3]);
-        auto const input = distributed::exchange(std::move(packets));
-        std::size_t at = 0;
-        for (int i = 0; i < run.line_.size(); ++i)
-            Run::store(run.line_, i, Run::unpack(input[0], at));
-        // Never silently repair an inadmissible checkpoint by limiting it.
-        require(run.line_.limit());
-        bool changed = false;
-        at = 0;
-        for (int i = 0; i < run.line_.size(); ++i)
-            for (auto const& field : run.line_.trial_)
-                for (auto const& mode : field) changed |= mode[i] != input[0][at++];
-        require(!distributed::maximum({double(changed), 0, 0, 0})[0]);
+        tags = distributed::maximum(tags);
+        Geometry const g{int(state[1]), tags[0], std::uint64_t(tags[1]) | (std::uint64_t(tags[2]) << 32)};
+        Run run(placement, g, int(state[2]), state[3]);
+        CheckpointTraffic stats;
+        transfer<false>(run, file.get(), path, stats);
+        require(run.line_.limit(false, true));
         run.line_.accepted_.swap(run.line_.trial_);
         run.line_.ready_ = true;
         run.line_.traffic_ = {};
+        if (traffic) *traffic = stats;
         return run;
     }
 };

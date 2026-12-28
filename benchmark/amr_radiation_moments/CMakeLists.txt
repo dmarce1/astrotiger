@@ -29,3 +29,12 @@ if(OCTOII_AMR_LAUNCHER)
   add_test(NAME Moments.RestartOnOne COMMAND check_amr_moment_owners --sites=1 --from-two ${args})
   set_tests_properties(Moments.RestartOnOne PROPERTIES TIMEOUT 120 FIXTURES_REQUIRED MovingM1Checkpoint)
 endif()
+
+set(OCTOII_AMR_THREE "" CACHE STRING "Three-locality HPX launcher for the moving DG restart")
+if(OCTOII_AMR_THREE AND OCTOII_AMR_LAUNCHER)
+  separate_arguments(three NATIVE_COMMAND "${OCTOII_AMR_THREE}")
+  add_test(NAME Moments.RestartOnThree COMMAND ${three} $<TARGET_FILE:check_amr_moment_owners>
+    --sites=3 ${args} --hpx:localities=3 --hpx:ini=hpx.parcel.mpi.enable=1)
+  set_tests_properties(Moments.RestartOnThree PROPERTIES TIMEOUT 180 PROCESSORS 3
+    FIXTURES_REQUIRED MovingM1Checkpoint)
+endif()
