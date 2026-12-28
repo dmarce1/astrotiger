@@ -12,6 +12,7 @@
 #include "amr_collectives.hpp"
 #include "amr_gravity.hpp"
 #include "amr_noh_fv.hpp"
+#include "amr_ratio.hpp"
 #include "fo_ccz4_wave.hpp"
 #include "grrad_case.hpp"
 #include "grrad_run.hpp"
@@ -396,6 +397,8 @@ namespace {
             return {"runVolumeRadiation", detail::radiationModes(name)};
         if (p.solve == runLiteratureRadiation)
             return {"runLiteratureRadiation", detail::radiationModes(name)};
+        if (p.solve == runRadiationHydro)
+            return {"runRadiationHydro", {}, Route::patches};
         if (p.solve == runPeriodicRadiation)
             return {"runPeriodicRadiation", {}, Route::patches};
         if (p.solve == runFront)
@@ -429,7 +432,6 @@ namespace {
         LOCAL_DRIVER(runMarshakM3);
         LOCAL_DRIVER(runMarshakM4);
         LOCAL_DRIVER(runPn);
-        LOCAL_DRIVER(runRadiationHydro);
         LOCAL_DRIVER(runRadiationM1);
         LOCAL_DRIVER(runRadiationM2);
         LOCAL_DRIVER(runRadiationM3);
@@ -685,7 +687,10 @@ void run(Options const& options) {
     bool const distributedSolver = nohWall || cap.route == Route::fld || cap.route == Route::mcfld ||
         cap.route == Route::uniform || (adaptive && cap.route == Route::patches) ||
         (name == "gravity" && options.gravity.solver == gravity::Method::fft);
-    if (options.amr.distributed && (!distributedSolver || amr::distributed::sites() < 2)) {
+    // The coupled driver also runs on one owner to resume joint checkpoints.
+    bool const residentCoupled = coupled && options.amr.distributed;
+    if (options.amr.distributed && (!distributedSolver ||
+            amr::distributed::sites() < (residentCoupled ? 1u : 2u))) {
         throw std::invalid_argument(
             "Distributed AMR requires a patch problem and at least two HPX localities");
     }
@@ -713,6 +718,15 @@ void run(Options const& options) {
         if (options.grid.boxLength != 1 || options.hydro.eos != "ideal" ||
             !options.run.mode.empty() || options.reacting() || options.radiation.grouped()) {
             throw std::invalid_argument("Independent AMR requires gray M1 and ideal gas on the unit cube");
+        }
+        if (!residentCoupled && amr::distributed::sites() > 1) {
+            throw std::invalid_argument("Multiple radiation_hydro_3d localities require --amr.distributed=true");
+        }
+        if (residentCoupled && (options.amr.batchCycles || options.amr.partition != AmrPartition::level)) {
+            throw std::invalid_argument("Coupled AMR requires amr.batchCycles=0 and amr.partition=level");
+        }
+        if (residentCoupled && options.hydro.gamma != 5.0 / 3.0) {
+            throw std::invalid_argument("Coupled AMR requires an ideal gas with gamma=5/3");
         }
     } else if (adaptive && radiation) {
         if (ader || !options.run.mode.empty() ||
@@ -807,6 +821,28 @@ void run(Options const& options) {
             request.order < 1 || request.width < 1) {
             throw std::invalid_argument("Invalid end time, order or grid width");
         }
+        if (residentCoupled) {
+            auto const &a = options.amr;
+            int const lightWidth = a.radiationCellsPerAxis ? a.radiationCellsPerAxis : request.width;
+            int const lightLevels = a.radiationLevels < 0 ? a.levels : a.radiationLevels;
+            if (request.order != kHydro.order) {
+                throw std::invalid_argument("Coupled AMR requires grid.order=3");
+            }
+            if (a.ratio < 2 || a.blockSize < 2 || a.blockSize % 2 || request.width % a.blockSize ||
+                lightWidth % a.blockSize || !amr::fitsHierarchy<3>(request.width, a.levels) ||
+                !amr::fitsHierarchy<3>(lightWidth, lightLevels)) {
+                throw std::invalid_argument("Invalid coupled AMR base, block size or finest width");
+            }
+            int const smaller = std::min(request.width, lightWidth);
+            int larger = std::max(request.width, lightWidth);
+            while (larger > smaller && larger % a.ratio == 0) {
+                larger /= a.ratio;
+            }
+            if (larger != smaller) {
+                throw std::invalid_argument(
+                    "Hydro and radiation base widths must differ by a power of the AMR ratio");
+            }
+        }
         // The two Sod jumps are at x=1/4 and 3/4. The initial quadrature
         // assumes each discontinuity lies on a base-cell boundary.
         if ((name == "sod" || name == "sod_3d" || (adaptive && name == "radiation_front")) && request.width % 4) {
@@ -864,7 +900,7 @@ void run(Options const& options) {
             throw std::invalid_argument("AMR gravity requires third-order DG");
         }
         bool const snapshots = gravity || nohWall || p.solve == runHydro || p.solve == runMHD;
-        if (!snapshots && !request.restart.empty()) {
+        if (!snapshots && !residentCoupled && !request.restart.empty()) {
             throw std::invalid_argument("Checkpoint restart is unavailable for " + name);
         }
         if (!snapshots && !literatureHydro && !volumeRad && !star && !blackHole && request.outputEvery) {

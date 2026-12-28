@@ -107,10 +107,11 @@ def main():
     expected = {prefix + family + str(i) for prefix in ("", "groups_")
                 for family, count in (("m", 5), ("p", 9)) for i in range(count)}
     check(set(records["grrad"]["modes"]) == expected | {"packet", "fld", "mcfld"}, "GR modes")
-    for name in ("sod", "alfven_wave_3d", "streaming_front_m4", "sedov_3d", "mcfld"):
+    for name in ("sod", "alfven_wave_3d", "streaming_front_m4", "sedov_3d", "mcfld",
+                 "radiation_hydro_3d"):
         check(records[name]["distributed_amr"], f"Lost distributed AMR path for {name}")
     check_noh_wall(records)
-    for name in ("grrad", "gravity", "dark_matter", "radiation_hydro_3d", "brio_wu"):
+    for name in ("grrad", "gravity", "dark_matter", "brio_wu"):
         check(not records[name]["distributed_amr"], f"Unverified path for {name}")
     for degree in (1, 4, 16):
         name = f"gaussian_pulse_p{degree}"

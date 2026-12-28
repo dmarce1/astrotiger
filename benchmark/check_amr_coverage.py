@@ -9,6 +9,9 @@ Build compare_patch_fields next to octoII or pass --compare. Omit --first
 to exercise every available assignment, or repeat --case for named controls.
 The separate noh_wall suite needs compare_amr_noh beside the driver. It
 checks both layouts, migration and a two-to-one checkpoint restart.
+For radiation_hydro_3d or the full suite also pass --three 'mpiexec -n 3'
+and build inspect_amr_coupled and check_amr_coupling beside the driver.
+Configure both OCTOII_AMR_LAUNCHER and OCTOII_AMR_THREE_LAUNCHER.
 
 The driver must implement --run.catalog. For pre-catalog binaries only, pass
 --legacy explicitly. --first runs the four reference controls. Each JSON
@@ -295,6 +298,32 @@ def compare_noh(args, root):
     return dict(comparison="exact fields and restart", layouts=reports)
 
 
+def coupled_report(output):
+    records = [json.loads(line, object_pairs_hook=unique) for line in output.splitlines()
+               if line.startswith("{")]
+    complete = unique((row["case"], row) for row in records if "passed" in row)
+    work = unique((row["case"], row["traffic"]) for row in records if row.get("run") == "two")
+    expected = {"gas", "light", "both"}
+    if set(complete) != expected or set(work) != expected:
+        raise ValueError("incomplete gas and radiation coverage")
+    for name, row in complete.items():
+        if (row["passed"] is not True or row["restarts"] != [1, 3] or
+                row["rejection"] != "clight_rsla"):
+            raise ValueError(f"missing coupled restart or rejection for {name}")
+    return dict(comparison="exact native fields and full resident trajectory",
+                restarts=[1, 3], traffic=work)
+
+
+def compare_coupled(args, root):
+    suite = Path(__file__).resolve().parents[1] / "tests" / "check_amr_coupled.py"
+    output = patches.run([sys.executable, "-B", suite, args.driver, "--compare", args.compare,
+                          "--source", args.driver.with_name("check_amr_coupling"),
+                          "--inspect", args.driver.with_name("inspect_amr_coupled"),
+                          "--launcher", args.launcher, "--three", args.three,
+                          "--work", root / "coupled"], root)
+    return coupled_report(output)
+
+
 def rejection(args, root, name, distributed):
     command = patches.command(args, distributed)
     if not distributed:
@@ -305,6 +334,9 @@ def rejection(args, root, name, distributed):
     if name == "noh_wall":
         command.append("--amr.subcycle=true")
         message = "noh_wall AMR requires --amr.subcycle=false"
+    elif name == "radiation_hydro_3d":
+        command.append("--grid.order=2")
+        message = "Coupled AMR requires grid.order=3"
     result = subprocess.run(command, cwd=root, text=True, errors="replace",
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if (result.returncode != 1 or message not in result.stdout or
@@ -317,6 +349,7 @@ def main():
     parser.add_argument("driver", type=Path)
     parser.add_argument("--compare", type=Path)
     parser.add_argument("--launcher")
+    parser.add_argument("--three", help="three-locality HPX launcher for coupled restarts")
     parser.add_argument("--legacy", action="store_true", help="pre-catalog binaries only")
     parser.add_argument("--gravity-checkpoints", action="store_true",
                         help="also write and compare checkpoints for gas-only gravity waves")
@@ -324,7 +357,7 @@ def main():
     selection.add_argument("--check-catalog", action="store_true")
     selection.add_argument("--first", action="store_true")
     selection.add_argument("--reject", action="store_true",
-                           help="check one-site distributed Sod, subcycled Noh wall and gated pilots")
+                           help="check unsupported Sod, Noh and coupled settings and gated pilots")
     selection.add_argument("--case", action="append")
     parser.set_defaults(threads=1, distributed_threads=1, batch_cycles=0, localities=2, restart=False)
     args = parser.parse_args()
@@ -354,13 +387,17 @@ def main():
         with tempfile.TemporaryDirectory(prefix="octoII-reject-") as root:
             rejection(args, root, "sod", False)
             rejection(args, root, "noh_wall", True)
+            rejection(args, root, "radiation_hydro_3d", True)
             for name in pilots:
                 rejection(args, root, name, True)
-        print(json.dumps(dict(rejected=["one-site sod", "subcycled noh_wall", *pilots])))
+        print(json.dumps(dict(rejected=["one-site sod", "subcycled noh_wall",
+                                        "order-2 radiation_hydro_3d", *pilots])))
         return 0
     names = args.case or (list(cases)[:4] if args.first else list(cases))
     if len(set(names)) != len(names) or set(names) - cases.keys():
         parser.error("unknown or repeated control")
+    if "radiation_hydro_3d" in names and not (args.three and shlex.split(args.three)):
+        parser.error("radiation_hydro_3d also needs a three-locality HPX --three launcher")
     failed = passed = 0
     for name in names:
         family, *params = cases[name]
@@ -371,6 +408,8 @@ def main():
             with tempfile.TemporaryDirectory(prefix="octoII-amr-") as root:
                 if family == "noh":
                     report = compare_noh(args, Path(root))
+                elif family == "coupled":
+                    report = compare_coupled(args, Path(root))
                 elif family == "mcfld":
                     report = compare_mc(args, Path(root), name, *params)
                 elif family == "fld":

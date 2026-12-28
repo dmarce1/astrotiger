@@ -1,11 +1,10 @@
 {
   "schema": 1,
   "dedicated": {
-    "noh_wall": ["noh"]
+    "noh_wall": ["noh"],
+    "radiation_hydro_3d": ["coupled"]
   },
-  "pilots": {
-    "radiation_hydro_3d": "Independent gas and radiation owners"
-  },
+  "pilots": {},
   "cases": {
     "sod":                 ["euler", 32],
     "alfven_wave_3d":      ["mhd", 8],
