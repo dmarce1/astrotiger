@@ -99,7 +99,7 @@ void startControls(Checks &checks, Config const &c, std::shared_ptr<LeafMesh con
         PacketRestart::start(c, mesh, interval, stripe, [](auto owned, auto material, Rays &rays) {
             populate(owned, material, rays);
             if (d::sites() == 1) rays[1].index = rays[0].index;
-            else rays[0].index = 1;
+            else if (!rays.empty()) rays.front().index = 1;
         });
     }, "duplicate initial ID");
 }
@@ -107,17 +107,26 @@ void startControls(Checks &checks, Config const &c, std::shared_ptr<LeafMesh con
 void checkWork(Checks &checks, PacketWork const &w, std::size_t owned, std::size_t ghosts) {
     constexpr auto limit = PacketPatch::batchLimit;
     auto const peers = d::sites() - 1;
-    checks.require((peers || !w.sent) && w.flightBuffers <= w.sent &&
+    // Final partial batches are per destination, not per locality.
+    auto const bounded = [&](std::size_t n, std::size_t buffers, std::size_t destinations) {
+        if (!n) return !buffers;
+        auto const full = (n + limit - 1) / limit;
+        return destinations && destinations <= peers && buffers >= full &&
+            buffers >= destinations && buffers <= n && buffers <= full + destinations - 1;
+    };
+    checks.require(w.flightPeers <= peers && (!w.sent ||
+        w.flightBuffers < (w.sent + limit - 1) / limit + w.handoffRounds * w.flightPeers) &&
+        (peers || !w.sent) && w.flightBuffers <= w.sent &&
         w.peakFlight <= limit && w.flightBuffers * limit >= w.sent &&
         w.received >= w.resumed && w.sent >= w.terminal, "bounded flight buffers");
     checks.require(w.samples == ghosts && w.faceBytes == 20 * ghosts &&
-        w.faceBuffers == (ghosts + limit - 1) / limit &&
+        bounded(ghosts, w.faceBuffers, std::min(peers, w.faceBuffers)) &&
         w.tagBuffers <= peers && w.tagBytes == ((owned + 3) / 4) * w.tagBuffers,
         "bounded face samples and packed marks");
     auto const records = w.fields + w.rays;
     checks.require(w.regrids <= 1 && w.fields <= owned * peers && w.rays <= population * peers &&
         w.migrationBytes == 96 * w.fields + 84 * w.rays && w.peakMigration <= limit &&
-        w.migrationBuffers == (records + limit - 1) / limit, "bounded migration payloads");
+        bounded(records, w.migrationBuffers, w.migrationPeers), "bounded migration payloads");
 }
 
 void retry(Checks &checks, PacketRestart &run, PacketPlacement const &placement) {
@@ -128,7 +137,7 @@ void retry(Checks &checks, PacketRestart &run, PacketPlacement const &placement)
     auto const fields = run.data.material;
     auto const *patch = run.data.patch.get();
     PacketWork rejected;
-    if (d::sites() == 2) {
+    if (d::sites() > 1) {
         checks.rejects([&] { run.evolveTo(end - d::rank(), placement, rejected); },
             "inconsistent stop on restart");
         checks.require(!rejected.accepted && !rejected.sent, "early target veto");
@@ -142,7 +151,8 @@ void retry(Checks &checks, PacketRestart &run, PacketPlacement const &placement)
             "MCFLD peer rejected checkpoint");
     }
     checks.require(veto && !rejected.accepted && rejected.regrids == 1 &&
-        (d::sites() == 1 || (rejected.received && rejected.fieldsReceived)),
+        (d::sites() == 1 || ((fields.empty() || rejected.received) &&
+            (!receiver || rejected.fieldsReceived))),
         "collective veto after flight and remap exchanges");
     checks.require(run.clock == clock && run.mesh == layout && run.owners == owners &&
         run.data.patch.get() == patch && sameState(before, run.data.state) &&
@@ -200,6 +210,12 @@ void report(Checks &checks, PacketWork const &w, bool cold, std::size_t changes)
         checks.require(!(w.sent || w.received || w.faceBytes || w.tagBytes || w.migrationBytes),
             "one-site run has no remote payloads");
     }
+    if (d::sites() == 3) {
+        checks.require(w.flightPeers == 2 && w.migrationPeers == 2 && w.handoffRounds > w.accepted,
+            "both direct destinations and multi-round trajectories");
+        std::printf("MCFLD three cold=%d site=%zu peers=%zu/%zu rounds=%zu\n",
+            int(cold), d::rank(), w.flightPeers, w.migrationPeers, w.handoffRounds);
+    }
     std::printf("MCFLD sustained cold=%d sites=%zu site=%zu steps=%zu changes=%zu "
         "flight=%zu/%zu/%zu resumed=%zu faces=%zu/%zu tags=%zu/%zu "
         "migration=%zu/%zu/%zu fields=%zu rays=%zu\n", int(cold), d::sites(), d::rank(),
@@ -209,15 +225,24 @@ void report(Checks &checks, PacketWork const &w, bool cold, std::size_t changes)
 }
 
 void exercise(Checks &checks, std::string const &mode) {
-    bool const cold = mode == "run_one" || mode == "run_two";
+    bool const empty = mode == "run_empty3";
+    bool const triple = empty || mode == "run_restart3" || mode == "run_three";
+    bool const cold = empty || mode == "run_restart3" || mode == "run_one" || mode == "run_two";
     bool const writer = mode == "run_write";
-    checks.require(d::sites() == ((writer || mode == "run_two") ? 2 : 1), "driver locality count");
+    auto const count = triple ? 3u : (writer || mode == "run_two") ? 2u : 1u;
+    if (d::sites() != count) {
+        checks.require(false, "driver locality count");
+        return;
+    }
     auto const c = settings();
-    PacketPlacement const placement = cold ? place : stripe;
+    PacketPlacement const placement = triple ? three::diagonal : cold ? place : stripe;
+    // In the empty case owner 2 participates in restart and the first
+    // flight with no leaves, then receives live cells at the first regrid.
+    PacketPlacement const initialOwners = empty ? PacketPlacement(place) : placement;
     auto const root = LeafMesh::build(4, true, uniformlyRooted(4), c.maxCells);
     auto begin = [&] {
-        if (cold) return PacketCheckpoint::load(path, c, placement);
-        return PacketRestart::start(c, root, interval, placement, populate);
+        if (cold) return PacketCheckpoint::load(path, c, initialOwners);
+        return PacketRestart::start(c, root, interval, initialOwners, populate);
     };
     // Cold readers load before generating any reference cells or rays.
     auto run = begin();
@@ -229,11 +254,18 @@ void exercise(Checks &checks, std::string const &mode) {
     if (cold) {
         checks.require(run.clock.steps == cut, "cold run starts at accepted interval");
         for (std::size_t i = 0; i < run.owners.size(); ++i)
-            checks.require(run.owners[i] == (d::sites() == 2 ? 1 - stripe(run.mesh->leaves[i]) : 0),
-                "reversed or collapsed placement");
+            checks.require(run.owners[i] == initialOwners(run.mesh->leaves[i]),
+                "cold owner directory");
+        if (triple) {
+            bool const idle = empty && d::rank() == 2;
+            checks.require(idle == run.data.material.empty() && idle == run.data.state.census.empty(),
+                "cold three-owner participation");
+            std::printf("MCFLD three cold site=%zu empty=%d cells=%zu census=%zu\n",
+                d::rank(), int(empty), run.data.material.size(), run.data.state.census.size());
+        }
         traffic(checks, "continuous-read", run.traffic, blocks());
         retry(checks, run, placement);
-    } else {
+    } else if (!triple) {
         startControls(checks, c, root);
         boundaryBatches(checks, c, root);
     }
@@ -250,6 +282,15 @@ void exercise(Checks &checks, std::string const &mode) {
             auto const owned = segmented.data.material.size(), ghosts = segmented.data.patch->ghosts();
             segmented.evolveTo(step, placement, w);
             checkWork(checks, w, owned, ghosts);
+            if (triple) {
+                checks.require(!segmented.data.material.empty() &&
+                    segmented.owners.size() > population && segmented.owners.size() < 8 * population,
+                    "active three-way mixed mesh");
+                if (empty && step == cut + 1 && d::rank() == 2)
+                    checks.require(!owned && !w.sent && !w.received && w.fieldsReceived &&
+                        w.raysReceived && !segmented.data.state.census.empty(),
+                        "empty to live by migration");
+            }
         }
         auto const previous = ref.state.tally.crossings;
         ref.step(c, interval);

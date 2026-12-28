@@ -51,5 +51,18 @@ if(BUILD_TESTING)
     set_tests_properties(AmrDistributed.McfldPacketRunRestart2 PROPERTIES PROCESSORS 2 TIMEOUT 120
       FIXTURES_REQUIRED mcfld_sustained
       ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_two")
+    if(OCTOII_AMR_THREE_LAUNCHER)
+      separate_arguments(mcfld_three NATIVE_COMMAND "${OCTOII_AMR_THREE_LAUNCHER}")
+      set(mcfld_three_options ${amr_hpx_options})
+      list(TRANSFORM mcfld_three_options REPLACE "^--hpx:localities=2$" "--hpx:localities=3")
+      foreach(mode IN ITEMS routes three restart3 empty3)
+        add_test(NAME AmrDistributed.McfldPacket_${mode} COMMAND ${mcfld_three}
+          $<TARGET_FILE:check_mcfld_packet_owners> ${mcfld_three_options})
+        set_tests_properties(AmrDistributed.McfldPacket_${mode} PROPERTIES PROCESSORS 3 TIMEOUT 120
+          ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_${mode}")
+      endforeach()
+      set_tests_properties(AmrDistributed.McfldPacket_restart3 AmrDistributed.McfldPacket_empty3
+        PROPERTIES FIXTURES_REQUIRED mcfld_sustained)
+    endif()
   endif()
 endif()
