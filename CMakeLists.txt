@@ -688,6 +688,8 @@ add_hpx_executable(
 include(cmake/amr_noh.cmake)
 include(cmake/amr_corner.cmake)
 include(cmake/amr_coupling.cmake)
+include(cmake/amr_coupled_checks.cmake)
+include(cmake/amr_coupled_options.cmake)
 
 if(OCTOII_BUILD_MMS)
   set_source_files_properties(src/problems.cpp PROPERTIES COMPILE_DEFINITIONS OCTOII_BUILD_MMS)

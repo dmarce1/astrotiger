@@ -27,9 +27,10 @@ class Coverage(unittest.TestCase):
         self.assertEqual(list(self.cases)[:4],
                          ["sod", "alfven_wave_3d", "streaming_front_m4", "sedov_3d"])
         self.assertEqual(self.cases["noh_wall"], ["noh"])
-        self.assertEqual(set(self.pilots), {"radiation_hydro_3d"})
+        self.assertEqual(self.cases["radiation_hydro_3d"], ["coupled"])
+        self.assertFalse(self.pilots)
         for name, (family, *params) in self.cases.items():
-            if family not in ("fld", "mcfld", "noh"):
+            if family not in ("fld", "mcfld", "noh", "coupled"):
                 options = coverage.options(name, family, *params)
                 self.assertIn("--run.problem=" + name, options)
                 self.assertIn("--amr.levels=1", options)
@@ -46,9 +47,26 @@ class Coverage(unittest.TestCase):
             self.check()
 
     def test_new_path(self):
-        self.catalog["problems"][-1]["distributed_amr"] = True
-        with self.assertRaisesRegex(ValueError, "unassigned.*radiation_hydro_3d"):
+        self.catalog["problems"].append(
+            dict(name="new_case", available=True, distributed_amr=True))
+        with self.assertRaisesRegex(ValueError, "unassigned.*new_case"):
             self.check()
+
+    def test_incomplete_coupled_suite(self):
+        records = []
+        for name in ("gas", "light", "both"):
+            records.append(dict(case=name, run="two", traffic={"localities": "2"}))
+            records.append(dict(case=name, passed=True, restarts=[1, 3], rejection="clight_rsla"))
+
+        def report(rows):
+            return coverage.coupled_report("\n".join(map(json.dumps, rows)))
+
+        self.assertEqual(report(records)["restarts"], [1, 3])
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            report(records[:-2])
+        records[-1]["restarts"] = [1]
+        with self.assertRaisesRegex(ValueError, "restart"):
+            report(records)
 
     def test_absent_build(self):
         self.catalog["build"]["features"] = []
