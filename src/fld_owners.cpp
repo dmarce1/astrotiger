@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "amr_collectives.hpp"
@@ -28,6 +29,10 @@ struct GrayOwner::Impl {
         long double volume;
     };
 
+    Layout layout;
+    int width;
+    double length;
+    Options options;
     GrayMedium medium;
     double speed = getCodeConstants().c;
     double time = 0;
@@ -37,9 +42,10 @@ struct GrayOwner::Impl {
     std::optional<Exchange> exchange;
     Composite rows;
 
-    Impl(Layout const &layout, int width, double length, GrayMedium m,
-        Initial const &initial, Options options)
-      : medium(m), rows(layout, width, length, true, options) {
+    Impl(Layout mesh, int width, double length, GrayMedium m, Options options,
+        Initial const *initial, std::vector<double> data = {})
+      : layout(std::move(mesh)), width(width), length(length), options(options), medium(m),
+        values(std::move(data)), rows(layout, width, length, true, options) {
         auto const positive = [](double x) { return x > 0 && std::isfinite(x); };
         if (options.cuda || !positive(m.density) || !positive(m.molecularWeight) ||
             !positive(m.gamma - 1) || !(m.lightRatio >= 1 && std::isfinite(m.lightRatio)) ||
@@ -57,24 +63,28 @@ struct GrayOwner::Impl {
         std::size_t n = 0;
         for (std::size_t p = 0; p < layout.size(); ++p)
             if (owners[p] == me) n += layout[p].box.volume();
-        values.resize(2 * n);
+        if (initial) values.resize(2 * n);
+        if (values.size() != 2 * n) throw std::invalid_argument("Invalid remapped FLD row count");
         if (exchange) trial.resize(values.size());
         std::size_t start = 0;
         for (std::size_t p = 0; p < layout.size(); ++p) {
             if (owners[p] != me) continue;
             auto const &[level, box] = layout[p];
-            forEach(box, [&](auto const &x) {
-                auto const u = initial(level, x);
-                if (!(u[0] >= 0 && std::isfinite(u[0]) && positive(u[1])))
-                    throw std::invalid_argument("Invalid initial FLD energy");
-                auto const i = start + 2 * box.flatten(x);
-                values[i] = u[0];
-                values[i + 1] = u[1];
-            });
+            if (initial) {
+                forEach(box, [&](auto const &x) {
+                    auto const u = (*initial)(level, x);
+                    auto const i = start + 2 * box.flatten(x);
+                    values[i] = u[0];
+                    values[i + 1] = u[1];
+                });
+            }
             start += 2 * box.volume();
             long double const h = static_cast<long double>(length) / (width * amr::refinementPower(level));
             patches.push_back({start, h * h * h});
         }
+        for (std::size_t i = 0; i < values.size(); i += 2)
+            if (!(values[i] >= 0 && std::isfinite(values[i]) && positive(values[i + 1])))
+                throw std::invalid_argument("Invalid gray FLD energy");
     }
 
     // The diffusion solve commits its single band only on convergence.
@@ -107,9 +117,22 @@ struct GrayOwner::Impl {
 
 GrayOwner::GrayOwner(Layout const &layout, int width, double length, GrayMedium medium,
     Initial const &initial, Options options)
-  : impl_(std::make_unique<Impl>(layout, width, length, medium, initial, options)) {}
+  : impl_(std::make_unique<Impl>(layout, width, length, medium, options, &initial)) {}
 
+GrayOwner::GrayOwner(std::unique_ptr<Impl> state) : impl_(std::move(state)) {}
 GrayOwner::~GrayOwner() = default;
+
+Layout const &GrayOwner::layout() const { return impl_->layout; }
+int GrayOwner::width() const { return impl_->width; }
+bool GrayOwner::periodic() const { return impl_->options.boundary == Boundary::periodic; }
+
+std::unique_ptr<GrayOwner> GrayOwner::remap(Layout layout, std::vector<double> values) const {
+    auto state = std::make_unique<Impl>(std::move(layout), impl_->width, impl_->length,
+        impl_->medium, impl_->options, nullptr, std::move(values));
+    state->time = impl_->time;
+    state->steps = impl_->steps;
+    return std::unique_ptr<GrayOwner>(new GrayOwner(std::move(state)));
+}
 
 double GrayOwner::time() const { return impl_->time; }
 std::size_t GrayOwner::steps() const { return impl_->steps; }
