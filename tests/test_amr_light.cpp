@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <limits>
 #include <span>
@@ -17,6 +18,7 @@
 #include <hpx/serialization/array.hpp>
 
 #include "amr_light.hpp"
+#include "amr_light_initial.hpp"
 
 namespace {
 
@@ -72,7 +74,113 @@ std::array<std::size_t, 3> stepLightOwner(d::MeshToken key) {
 
 HPX_PLAIN_ACTION(stepLightOwner, stepLightOwner_action);
 
+// The ratio belongs to each locality's run configuration.
+void setLightRatio(int ratio) {
+    globalOptions.amr.ratio = ratio;
+}
+
+HPX_PLAIN_ACTION(setLightRatio, setLightRatio_action);
+
+std::array<std::size_t, 4> cycleOwner(d::MeshToken key, double dt) {
+    require(d::advanceLight(key, dt, amr::TimeStepping::subcycle, 2., 0.) == dt,
+        "wrong coupled interval");
+    auto const s = d::lightStats(key);
+    return {s.cells, s.updates, s.migrated, s.transferBytes};
+}
+
+HPX_PLAIN_ACTION(cycleOwner, cycleLightOwner_action);
+
+void damageOwner(d::MeshToken key, std::size_t p, bool damage) {
+    auto &mesh = d::lightMesh(key);
+    require(mesh.owns(p), "incorrect M1 owner");
+    auto &u = mesh.state(p).back();
+    // The undisturbed pulse has zero transverse flux.
+    u[2] = damage ? 1. : 0.;
+}
+
+HPX_PLAIN_ACTION(damageOwner, damageLightOwner_action);
+
 namespace {
+
+void checkFields(Stream const &, d::LightMesh const &);
+
+void regrid(int ratio, amr::LayoutMode layout) {
+    for (auto const &id : hpx::find_remote_localities())
+        hpx::async<setLightRatio_action>(id, ratio).get();
+    setLightRatio(ratio);
+    constexpr int width = 6;
+    Stream stream(width, 2, layout, 2, true);
+    d::LightMesh oracle(width, 2, layout, 2);
+    oracle.initialize([](Point x) { return amr::coupling::pulse(x, width); });
+    stream.initialize();
+    require(stream.cells() == width * width * width, "wrong pulse resolution");
+    auto const start = stream.stamp();
+    auto check = [&] {
+        require(oracle.size() == stream.size(), "layout cardinality");
+        checkFields(stream, oracle);
+        std::array<double, 5> expected{.01, 0., 0., 1., .02};
+        auto actual = expected;
+        stream.addTotals(actual, 2., 3.);
+        for (std::size_t p = 0; p < oracle.size(); ++p) {
+            std::array<long double, 4> patch{};
+            double const h = 1. / (width * amr::refinementPower(oracle.region(p).level));
+            for (auto const &v : oracle.state(p))
+                for (int f = 0; f < 4; ++f) patch[f] += v[f];
+            for (int f = 0; f < 4; ++f)
+                expected[f == 3 ? 4 : f] += 2. * h * h * h * patch[f] / (f == 3 ? 1 : 3.);
+        }
+        require(actual == expected, "changed ordered totals");
+    };
+    check();
+    auto adapt = [&](double threshold) {
+        bool const changed = oracle.adapt(threshold);
+        require(stream.adapt(threshold) == changed, "tagging parity");
+        check();
+        return changed;
+    };
+    require(adapt(.1), "pulse did not refine");
+    require(stream.stamp() == d::MeshStamp{start.id, 1}, "first layout clock");
+    // Two levels then a single coarsening step. At ratio 3, groups
+    // of 27 children span several independently owned blocks of 2³.
+    if (layout == mode) {
+        require(adapt(.1), "missing second refinement");
+        require(stream.stamp().revision == 2, "second layout clock");
+    }
+    auto const saved = stream.stamp();
+    auto const key = stream.key();
+    auto const targets = hpx::find_all_localities();
+    auto const p = stream.size() - 1;
+    auto const id = targets.at(stream.owner(p));
+    hpx::async<damageLightOwner_action>(id, key, p, true).get();
+    rejects([&] { stream.adapt(4.); }, "accepted corrupt old subtree");
+    require(key == stream.key() && saved == stream.stamp(), "failed remap published");
+    hpx::async<damageLightOwner_action>(id, key, p, false).get();
+    check();
+    require(adapt(4.), "expected derefinement");
+    auto const stable = stream.key();
+    require(!adapt(4.) && stream.key() == stable, "redundant layout change");
+    rejects([&] { d::lightMesh(key); }, "reused superseded M1 slot");
+    require(adapt(.1), "second refinement");
+    auto const dt = oracle.advance(.0005, amr::TimeStepping::subcycle, 0., 2., false,
+        [](auto const &u) { require(u.sanityCheck(), "invalid pulse"); }, 0., 1.);
+    std::vector<hpx::future<std::array<std::size_t, 4>>> pending;
+    for (auto const &peer : hpx::find_remote_localities())
+        pending.push_back(hpx::async<cycleLightOwner_action>(peer, stream.key(), dt));
+    auto totals = cycleOwner(stream.key(), dt);
+    std::size_t remote = 0;
+    for (auto &task : pending) {
+        auto const reply = task.get();
+        remote += reply[1];
+        for (int k = 0; k < 4; ++k) totals[k] += reply[k];
+    }
+    require(totals[0] == stream.cells() && totals[1] == oracle.lastCellUpdates(),
+        "replicated work count");
+    if (d::sites() > 1 && layout == mode)
+        require(remote && totals[2] && totals[3], "no remote M1 migration or steps");
+    check();
+    std::printf("ratio=%d cells=%zu updates=%zu remote=%zu donors=%zu remap_bytes=%zu\n",
+        ratio, totals[0], totals[1], remote, totals[2], totals[3]);
+}
 
 using Block = std::array<double, 12>;
 
@@ -99,7 +207,8 @@ void checkFields(Stream const &stream, d::LightMesh const &reference) {
         Block result{};
         auto out = std::span(result).first(expected.size());
         stream.fetchLight(p, i, out);
-        require(std::ranges::equal(out, expected), "M1 coefficients differ");
+        require(std::memcmp(out.data(), expected.data(), out.size_bytes()) == 0,
+            "M1 coefficients differ");
     });
 }
 
@@ -185,6 +294,10 @@ void exercise() {
     if (auto const *expected = std::getenv("OCTOII_TEST_SITES"))
         require(d::sites() == std::stoul(expected), "wrong locality count");
     largePatch();
+    regrid(2, mode);
+    regrid(3, mode);
+    regrid(3, amr::LayoutMode::patch);
+    regrid(2, amr::LayoutMode::patch);
     d::LightMesh reference(n, 1, mode, 2);
     reference.initialize([](Point x) {
         return Light({1.e-5, 2.e-5, 3.e-5, x == Point{6, 4, 4} ? 2.e-4 : 1.e-4});

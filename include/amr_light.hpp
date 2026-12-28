@@ -1,6 +1,7 @@
 // Console-side checkpoint stream for the independent, unit-cube M1 mesh.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <span>
 #include <vector>
@@ -15,6 +16,18 @@ using LightMesh = Radiation<RadiationState<double, 3>>;
 // On each locality only, between coordinated HPX phases. A stale key or
 // unfinished read cannot expose the coefficients to a coupled source solve.
 LightMesh &lightMesh(MeshToken key);
+
+// Counts are local to one owner over this invocation. Restoring a
+// checkpoint starts new traffic counters without resetting the joint clock.
+struct LightStats {
+    std::size_t cells = 0, updates = 0, haloBytes = 0, packets = 0;
+    std::size_t migrated = 0, transferBytes = 0;
+};
+
+LightStats lightStats(MeshToken key);
+// Called by all owners, once per radiation cycle inside a gas step.
+double advanceLight(MeshToken key, double remaining, TimeStepping method, double ratio,
+    double elapsed);
 
 class ResidentLight {
     int width_, levels_, block_;
@@ -38,6 +51,12 @@ public:
     int maxLevel() const { return levels_; }
     int blockSize() const { return block_; }
     LayoutMode layoutMode() const { return mode_; }
+    bool subcycle() const { return subcycle_; }
+    std::size_t cells() const;
+    void initialize();
+    bool adapt(double threshold);
+    void addTotals(std::array<double, 5> &sum, double ratio, double c) const;
+
     MeshToken key() const { return ready_ ? token_ : 0; }
     MeshStamp stamp() const;
     std::size_t size() const;
