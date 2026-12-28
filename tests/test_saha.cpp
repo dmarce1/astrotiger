@@ -353,7 +353,9 @@ void checkMolecularResponse(Hydro h) {
             for (auto member : {&SahaState::dMinusFraction, &SahaState::hdPlusFraction,
                      &SahaState::d2PlusFraction, &SahaState::h2dPlusFraction,
                      &SahaState::hd2PlusFraction, &SahaState::d3PlusFraction,
-                     &SahaState::hehPlusFraction, &SahaState::hedPlusFraction})
+                     &SahaState::hehPlusFraction, &SahaState::hedPlusFraction,
+                     &SahaState::lihFraction, &SahaState::lidFraction,
+                     &SahaState::lihPlusFraction, &SahaState::lidPlusFraction})
                 EXPECT_NEAR(recovered.*member, s.*member, 1.e-9 * (s.*member));
         }
         if (t < 2000)
@@ -731,6 +733,111 @@ TEST_F(HelmholtzLocalSaha, HeliumHydrideCacheAndIsotopeLabels) {
     }
     h.sahaHeliumHydrides = false;
     EXPECT_EQ(stellar_eos::fromEnergy(1., 1., samples[2]).pressure, original.pressure);
+}
+
+TEST(HelmholtzSahaLithiumHydrides, MassActionAndCharge) {
+    // Equal H, D and Li inventories. Dissociation constants (cm^-3)
+    // independently summed over the uncompressed rovibrational levels
+    // with CODATA constants. LiX+ dissociates to Li+ and neutral X.
+    struct Reference {
+        double t, kh, kd, khPlus, kdPlus;
+    };
+    auto h = mixture({{0.1, 1, 1}, {0.2, 2, 1}, {0.7, 7, 3}});
+    h.sahaH2 = h.sahaDeuterium = h.sahaLithiumHydrides = true;
+    helmholtz::Eos const eos;
+    for (auto [t, kh, kd, khPlus, kdPlus] : {
+             Reference{1000., 1.00065371e11, 9.29139394e10, 4.17363497e21, 4.13661777e21},
+             {3000., 1.26010660e19, 1.24848823e19, 2.97316159e22, 2.95420216e22},
+             {5000., 4.27690738e20, 4.26267957e20, 6.76270605e22, 6.72076951e22},
+             {9000., 4.31861564e21, 4.31703912e21, 1.69260771e23, 1.68222891e23}}) {
+        SCOPED_TRACE(t);
+        double const rho = t == 1000 ? 1.e-12 : 0.002;
+        SahaState s{};
+        ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, t, s));
+        double const pairs = s.lihFraction + s.lidFraction + s.lihPlusFraction + s.lidPlusFraction;
+        double const x = 0.5 - s.h2Fraction - s.hdFraction / 2 - s.lihFraction - s.lihPlusFraction;
+        double const y = 0.5 - s.d2Fraction - s.hdFraction / 2 - s.lidFraction - s.lidPlusFraction;
+        ASSERT_GT(x, 0);
+        ASSERT_GT(y, 0);
+        ASSERT_LT(pairs, 0.5);
+        double const q = s.eta - rho / 0.1;
+        double const beta = 1.602e-12 / (1.380658e-16 * t);
+        double const proton = 1 / (1 + 2 * std::exp(q + 13.59844 * beta));
+        // Higher lithium ionization stages are negligible at these temperatures.
+        double const ratio = 0.5 * std::exp(-q - 5.39172 * beta);
+        double const li = (0.5 - pairs) / (1 + ratio);
+        double const scale = rho * 6.02214076e23 * 0.2 * li * (1 - proton);
+        EXPECT_NEAR(scale * x / (s.lihFraction * kh), 1., 5.e-4);
+        EXPECT_NEAR(scale * y / (s.lidFraction * kd), 1., 5.e-4);
+        EXPECT_NEAR(scale * x * ratio / (s.lihPlusFraction * khPlus), 1., 5.e-4);
+        EXPECT_NEAR(scale * y * ratio / (s.lidPlusFraction * kdPlus), 1., 5.e-4);
+        double const hCharge = (x + y) * proton;
+        double const liCharge = li * ratio + s.lihPlusFraction + s.lidPlusFraction;
+        EXPECT_NEAR((hCharge + liCharge) / (1.5 * s.freeCharge), 1., 1.e-8);
+        double const energy = 0.2 * 6.0221367e23 * 1.602e-12 *
+            (13.59844 * hCharge + 5.39172 * liCharge);
+        EXPECT_NEAR(s.ionizationEnergy / energy, 1., 1.e-8);
+        double const lost = (s.h2Fraction + s.d2Fraction + s.hdFraction) / 2 + pairs;
+        EXPECT_NEAR(h.abar / s.molecularWeight, 1 + s.freeCharge - lost / 1.5, 2.e-15);
+    }
+}
+
+TEST(HelmholtzSahaLithiumHydrides, CoupledResponseAndMissingElements) {
+    helmholtz::Eos const eos;
+    for (auto h : {mixture({{1., 7, 3}}), gas(),
+             mixture({{0.1, 1, 1}, {0.9, 7, 3}}), mixture({{0.1, 2, 1}, {0.9, 7, 3}}),
+             mixture({{0.1, 1, 1}, {0.2, 2, 1}, {0.35, 4, 2}, {0.35, 7, 3}}),
+             mixture({{0.749, 1, 1}, {0.001, 2, 1}, {0.249999999, 4, 2}, {1.e-9, 7, 3}})}) {
+        h.sahaH2 = h.sahaDeuterium = h.sahaHydrogenIons = h.sahaDeuteriumIons = true;
+        h.sahaHeliumHydrides = true;
+        SahaState off{}, on{};
+        ASSERT_TRUE(evaluateSaha(eos.tableView(), h, 0.1, 9500., off));
+        h.sahaLithiumHydrides = true;
+        ASSERT_TRUE(evaluateSaha(eos.tableView(), h, 0.1, 9500., on));
+        bool hydrogen = false, deuterium = false, lithium = false;
+        for (auto const& n : h.sahaMixture) {
+            hydrogen |= n.mass == 1;
+            deuterium |= n.mass == 2;
+            lithium |= n.charge == 3;
+        }
+        EXPECT_EQ(on.lihFraction > 0, lithium && hydrogen);
+        EXPECT_EQ(on.lihPlusFraction > 0, lithium && hydrogen);
+        EXPECT_EQ(on.lidFraction > 0, lithium && deuterium);
+        EXPECT_EQ(on.lidPlusFraction > 0, lithium && deuterium);
+        if (!lithium || !(hydrogen || deuterium)) {
+            EXPECT_EQ(on.pressure.value, off.pressure.value);
+            EXPECT_EQ(on.energy.value, off.energy.value);
+            EXPECT_EQ(on.freeCharge, off.freeCharge);
+            EXPECT_EQ(on.soundSquared, off.soundSquared);
+        } else {
+            checkMolecularResponse(h);
+        }
+    }
+}
+
+TEST_F(HelmholtzLocalSaha, LithiumHydrideLabelsAndCache) {
+    select("LiH,LiD,LiH+,LiD+");
+    auto& h = globalOptions.hydro;
+    h.sahaH2 = h.sahaDeuterium = true;
+    h.useLocalSaha();
+    auto const samples = stellar_eos::projectPlasma<double, 4>([](int i) {
+        std::array<double, 4> values{};
+        values[i] = 1;
+        return values;
+    });
+    auto const original = stellar_eos::fromEnergy(1., 1., samples[0]);
+    ASSERT_GT(original.pressure, 0);
+    EXPECT_EQ(original.lihFraction + original.lihPlusFraction, 0);
+    h.sahaLithiumHydrides = true;
+    for (int i : {0, 1, 2, 3}) {
+        auto const state = stellar_eos::fromEnergy(1., 1., samples[i]);
+        EXPECT_EQ(state.lihFraction > 0, i % 2 == 0);
+        EXPECT_EQ(state.lihPlusFraction > 0, i % 2 == 0);
+        EXPECT_EQ(state.lidFraction > 0, i % 2 == 1);
+        EXPECT_EQ(state.lidPlusFraction > 0, i % 2 == 1);
+    }
+    h.sahaLithiumHydrides = false;
+    EXPECT_EQ(stellar_eos::fromEnergy(1., 1., samples[0]).pressure, original.pressure);
 }
 
 TEST(HelmholtzSahaHD, DissociationAndIsotopeExchange) {

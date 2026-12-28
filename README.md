@@ -268,8 +268,8 @@ still specify how much of each field is present in each cell.
   by name or symbol, case insensitive. Exact molecular and ion symbols take
   precedence, so `CO` is carbon monoxide and `Co` is cobalt.
 * Use `H2`, `HD`, `D2`, `H2+`, `HD+`, `D2+`, `H3+`, `H2D+`, `HD2+`, `D3+`,
-  `HeH+`, `HeD+`, `LiH`, `CO`, `OH` or `H2O` for molecules, and `H+`, `H-`, `D+`,
-  `D-`, `He+` or `He++` for atomic ions.
+  `HeH+`, `HeD+`, `LiH`, `LiD`, `LiH+`, `LiD+`, `CO`, `OH` or `H2O` for molecules,
+  and `H+`, `H-`, `D+`, `D-`, `He+` or `He++` for atomic ions.
   The primordial choices follow [Grackle](https://arxiv.org/abs/1610.09591)
   and [Galli & Palla](https://arxiv.org/abs/astro-ph/9803315).
 * `D` means `H-2`. Explicit isotope labels such as `H-1`, `He-4` and `C-12`
@@ -993,6 +993,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.sahaHydrogenIons` | false | Include H⁻, H₂⁺ and H₃⁺, requires `hydro.sahaH2=true` |
 | `hydro.sahaDeuteriumIons` | false | Include D⁻, HD⁺, D₂⁺, H₂D⁺, HD₂⁺ and D₃⁺, requires `hydro.sahaDeuterium=true` and `hydro.sahaHydrogenIons=true` |
 | `hydro.sahaHeliumHydrides` | false | Include HeH⁺ and HeD⁺, requires `hydro.sahaDeuterium=true` |
+| `hydro.sahaLithiumHydrides` | false | Include LiH, LiD, LiH⁺ and LiD⁺, requires `hydro.sahaDeuterium=true` |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -1330,6 +1331,43 @@ isotopes, the dissociation energies of [HeH⁺](https://doi.org/10.1063/1.476816
 and [HeD⁺, Table S4](https://www.frontiersin.org/api/v4/articles/664693/file/Data_Sheet_1.PDF/664693_supplementary-materials_datasheets_1_pdf/1#page=5),
 and positive Boltzmann sums fitted to [Engel et al., Table 5](https://arxiv.org/pdf/astro-ph/0411267#page=5).
 The fits extrapolate above 9,000 K. Use these abundances for cool gas.
+
+###### Lithium hydride equilibrium
+
+Enable `hydro.sahaLithiumHydrides` with `hydro.sahaH2` and
+`hydro.sahaDeuterium`. For example, this evolves equal mass fractions
+of LiH and LiD⁺ and computes all four equilibrium abundances locally.
+
+```sh
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.composition='{{0.5,LiH},{0.5,LiD+}}' --hydro.sahaMixture=local \
+  --hydro.sahaH2=true --hydro.sahaDeuterium=true --hydro.sahaLithiumHydrides=true \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=7e5 --run.finalTime=.00001
+```
+
+A fixed Saha mixture works too. Each LiX and LiX⁺ binds one lithium
+nucleus and one X (H or D). Neutral Li and X form LiX, while Li⁺ and
+neutral X form LiX⁺. Only unbound lithium participates in the atomic
+ionization ladder. Each ion carries one positive charge, with the
+[Li⁺ + X dissociation threshold](https://discovery.ucl.ac.uk/id/eprint/1305680/1/MNRAS-2011-Coppola-487-93.pdf#page=5).
+Enable helium hydrides and the other molecular ion sets independently
+with their usual prerequisites. Restart with the same options.
+
+The Silo fields `equilibrium_lih_fraction`, `equilibrium_lid_fraction`,
+`equilibrium_lih_plus_fraction` and `equilibrium_lid_plus_fraction` give
+the number of each molecule divided by the total number of H and D
+nuclei. They vanish where the required nuclei are absent. These are
+equilibrium diagnostics. The transported labels supply the nuclei.
+
+The [molecular model](src/saha_molecules.ipp) uses ⁷Li spectra for all
+lithium, retaining the supplied masses for the inventories. The neutral
+binding energies come from [Tung et al., Table VII](https://doi.org/10.1063/1.3554211).
+The partition sums approximate bound ground-electronic-state levels
+using [Diniz et al.](https://doi.org/10.3847/1538-4365/aab431) and
+[NIST rotational constants](https://webbook.nist.gov/cgi/cbook.cgi?ID=C7580678&Mask=1000).
+The ionic sums use [LiH⁺ vibrational energies](https://doi.org/10.1063/1.3525679)
+and approximate rotation. **LiD⁺ is an isotope-scaled estimate.** The
+neutral fits extrapolate above 9,000 K.
 
 #### Planar Noh wall shock
 

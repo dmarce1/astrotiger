@@ -152,6 +152,7 @@ struct Options {
         bool sahaHydrogenIons = false;    // Include H-, H2+ and H3+ in molecular equilibrium.
         bool sahaDeuteriumIons = false;    // Extend equilibrium to D-bearing ions.
         bool sahaHeliumHydrides = false;    // Equilibrate HeH+ and HeD+ with the resolved isotopes.
+        bool sahaLithiumHydrides = false;    // LiH, LiD, LiH+ and LiD+.
         chemistry::Composition::Ionization sahaProjection;
         void useLocalSaha() {
             if (composition.empty())
@@ -283,6 +284,7 @@ struct Options {
         ar & hydro.atmospherePressure & hydro.atmosphereCutoff & hydro.maxMagnetization;
         ar & hydro.composition & hydro.fixedPlasma & hydro.localSaha & hydro.sahaH2 & hydro.sahaDeuterium;
         ar & hydro.sahaHydrogenIons & hydro.sahaDeuteriumIons & hydro.sahaHeliumHydrides;
+        ar & hydro.sahaLithiumHydrides;
         if constexpr (requires { ar >> hydro.localSaha; }) {
             if (hydro.localSaha)
                 hydro.useLocalSaha();

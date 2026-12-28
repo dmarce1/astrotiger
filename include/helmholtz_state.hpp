@@ -33,6 +33,7 @@ struct Thermal {
     double dMinusFraction, hdPlusFraction, d2PlusFraction;
     double h2dPlusFraction, hd2PlusFraction, d3PlusFraction;
     double hehPlusFraction, hedPlusFraction;    // One H or D nucleus each, divided by total H+D
+    double lihFraction, lidFraction, lihPlusFraction, lidPlusFraction;
 };
 
 // A zero result marks an inadmissible trial state for the RK retry and limiter.
@@ -83,6 +84,10 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
         // -8 through -10 distinguish the hydrides with neither, H only or both ion sets.
         if (h.sahaHeliumHydrides)
             chargeTag = -8 - int(h.sahaHydrogenIons) - int(h.sahaDeuteriumIons);
+        // -11 through -16 encode the same three ion choices, with or without He hydrides.
+        if (h.sahaLithiumHydrides)
+            chargeTag = -11 - int(h.sahaHydrogenIons) - int(h.sahaDeuteriumIons) -
+                3 * int(h.sahaHeliumHydrides);
         require("helmholtz_zbar", chargeTag);
         if (!h.sahaMixture.empty()) {
             require("helmholtz_saha_count", int(h.sahaMixture.size()));
