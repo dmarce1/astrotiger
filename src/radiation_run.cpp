@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "amr_gaussian_fv.hpp"
+#include "amr_ratio.hpp"
 #include "compton_gas.hpp"
 #include "constants.hpp"
 #include "gaussian_pulse.hpp"
@@ -148,6 +150,66 @@ namespace {
         }
         std::printf("steps=%d telegraph_l2_E=%.12g telegraph_l2_F=%.12g\n", steps,
             std::sqrt(dx * e2), std::sqrt(dx * f2));
+    }
+
+    // A single Fourier series per contiguous run of like-sized leaves.
+    // The telegraph solution is a P1 comparison, not an exact M1 solution.
+    void pulseAverages(PulseMesh& mesh, int n, double time, auto const& visit) {
+        std::optional<GaussianPulse> reference;
+        int previous = -1;
+        double h = 0;
+        for (size_t p = 0; p < mesh.size(); ++p) {
+            auto const& [level, box] = mesh.region(p);
+            if (level != previous) {
+                h = 1. / (n * amr::refinementPower(level));
+                reference.emplace(time, h);
+                previous = level;
+            }
+            forEach(box, [&](auto const& index) {
+                double const x = (index[0] + .5) * h;
+                visit(mesh.state(p)[box.flatten(index)], x, (*reference)(x), level, h);
+            });
+        }
+    }
+
+    void adaptiveGaussianM1(Run const& run) {
+        auto const& options = getOptions().amr;
+        auto const mode = options.layout == "octree" ? amr::LayoutMode::octree : amr::LayoutMode::patch;
+        PulseMesh mesh(run.width, options.levels, mode, options.blockSize);
+        GaussianPulse const initial(0., 1. / run.width);
+        mesh.initialize([&](auto const& i) {
+            return Moments({0., initial((i[0] + .5) / run.width)[0]});
+        });
+        auto const steps = evolveGaussianFV(run, mesh, [](PulseMesh& leaves, int n) {
+            pulseAverages(leaves, n, 0., [](Moments& u, double, auto const& ef, int, double) {
+                u = Moments({0., ef[0]});
+            });
+        });
+
+        auto file = profile(run, ",E_telegraph,F_telegraph,level,dx");
+        long double energy = 0, flux = 0;
+        double e2 = 0, f2 = 0;
+        double const time = run.finalTime / getOptions().radiation.clightRsla;
+        pulseAverages(mesh, run.width, time,
+            [&](Moments const& u, double x, auto const& ef, int level, double h) {
+                if (!std::isfinite(u[1]) || !u.sanityCheck()) {
+                    throw std::runtime_error("Invalid adaptive Gaussian pulse moments");
+                }
+                energy += h * u[1];
+                flux += h * u[0];
+                e2 += h * sqr(u[1] - ef[0]);
+                f2 += h * sqr(u[0] - ef[1]);
+                if (run.output) {
+                    file << x << ',' << u[1] << ',' << u[0] << ',' << ef[0] << ',' << ef[1]
+                         << ',' << level << ',' << h << '\n';
+                }
+            });
+        if (run.output) file.close();
+        checkEnergy(static_cast<double>(energy), GaussianPulse(0., 1.)(.5)[0]);
+        // Scattering damps flux on each level's own clock. Only energy
+        // is conserved for arbitrary asymmetric, subcycled layouts.
+        std::printf("steps=%zu energy=%.15Lg flux=%.15Lg telegraph_l2_E=%.12g telegraph_l2_F=%.12g\n",
+            steps, energy, flux, std::sqrt(e2), std::sqrt(f2));
     }
 
     std::vector<double> initialPairBins(Options::Radiation const& options,
@@ -557,6 +619,10 @@ void runGaussian(Run const& run) {
 }
 
 void runGaussianM1(Run const& run) {
+    if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
+        adaptiveGaussianM1(run);
+        return;
+    }
     gaussian<RadiationState>(run);
 }
 
