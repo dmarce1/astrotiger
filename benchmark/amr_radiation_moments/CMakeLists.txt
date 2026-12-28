@@ -60,22 +60,30 @@ if(OCTOII_AMR_LAUNCHER)
   endif()
 endif()
 
-# Periodic Cartesian GLF M1 front and pulse.
-add_executable(check_amr_volume_m1 ${root}/tests/check_amr_volume_m1.cpp
+# Periodic Cartesian FV1 GLF controls share native closure and setup objects.
+add_library(volume_owner_support STATIC
   ${root}/src/amr_collectives.cpp ${root}/src/volume_radiation_setup.cpp
   ${root}/src/gaussian_pulse.cpp ${root}/src/constants.cpp ${root}/src/opacities.cpp
   ${root}/src/m2_closure.cpp)
-target_include_directories(check_amr_volume_m1 PRIVATE ${root}/include ${root}/src ${SILO_INCLUDE_DIR})
-target_link_libraries(check_amr_volume_m1 PRIVATE HPX::hpx)
-target_compile_options(check_amr_volume_m1 PRIVATE -Wall -fno-fast-math -ffp-contract=off)
-add_test(NAME VolumeM1.OneOwner COMMAND check_amr_volume_m1 --sites=1 ${args})
-if(OCTOII_AMR_LAUNCHER)
-  add_test(NAME VolumeM1.TwoOwners COMMAND ${launcher} $<TARGET_FILE:check_amr_volume_m1>
-    --sites=2 ${args} --hpx:localities=2 --hpx:ini=hpx.parcel.mpi.enable=1)
-  set_tests_properties(VolumeM1.TwoOwners PROPERTIES PROCESSORS 2)
-endif()
-if(OCTOII_AMR_THREE AND OCTOII_AMR_LAUNCHER)
-  add_test(NAME VolumeM1.ThreeOwners COMMAND ${three} $<TARGET_FILE:check_amr_volume_m1>
-    --sites=3 ${args} --hpx:localities=3 --hpx:ini=hpx.parcel.mpi.enable=1)
-  set_tests_properties(VolumeM1.ThreeOwners PROPERTIES PROCESSORS 3)
-endif()
+target_include_directories(volume_owner_support PUBLIC ${root}/include ${root}/src ${SILO_INCLUDE_DIR})
+target_link_libraries(volume_owner_support PUBLIC HPX::hpx)
+target_compile_options(volume_owner_support PUBLIC -Wall -fno-fast-math -ffp-contract=off)
+
+foreach(rank IN ITEMS 1 2)
+  set(target check_amr_volume_m${rank})
+  set(prefix VolumeM${rank})
+  add_executable(${target} ${root}/tests/${target}.cpp)
+  target_link_libraries(${target} PRIVATE volume_owner_support)
+  add_test(NAME ${prefix}.OneOwner COMMAND ${target} --sites=1 ${args})
+  set_tests_properties(${prefix}.OneOwner PROPERTIES TIMEOUT 120)
+  if(OCTOII_AMR_LAUNCHER)
+    add_test(NAME ${prefix}.TwoOwners COMMAND ${launcher} $<TARGET_FILE:${target}>
+      --sites=2 ${args} --hpx:localities=2 --hpx:ini=hpx.parcel.mpi.enable=1)
+    set_tests_properties(${prefix}.TwoOwners PROPERTIES TIMEOUT 120 PROCESSORS 2)
+    if(OCTOII_AMR_THREE)
+      add_test(NAME ${prefix}.ThreeOwners COMMAND ${three} $<TARGET_FILE:${target}>
+        --sites=3 ${args} --hpx:localities=3 --hpx:ini=hpx.parcel.mpi.enable=1)
+      set_tests_properties(${prefix}.ThreeOwners PROPERTIES TIMEOUT 120 PROCESSORS 3)
+    endif()
+  endif()
+endforeach()

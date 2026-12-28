@@ -1,4 +1,4 @@
-# M1 owner checks
+# M1 and M2 owner checks
 
 ## Gaussian pulse
 
@@ -529,6 +529,80 @@ the 36 final CSVs, slice CSVs and binary movie frames per run had identical
 contents. Silent runs wrote no files. Public option parsing and catalog
 activation are checked separately.
 
+## Periodic Cartesian FV1 M2 Gaussian pulse
+
+`VolumeM2` covers `gaussian_pulse_3d_m2`. The owner grid shares the M1
+geometry, synchronous GLF update and fixed-mesh scope above. The nine
+evolved moments are E, Hx, Hy, Hz, Pxx, Pxy, Pxz, Pyy and Pyz. The trace
+determines Pzz. The native rank-two setup supplies exact initial cell
+averages. The native `closeM2Slab` uses the axial inversion only when
+the state has that symmetry. Other states use the full angular solve
+with x as the polar axis. A per-level, per-x cache reuses a successful
+closure only when all nine inputs agree. The thick-cell correction
+transfers energy and one third of that amount to each stored diagonal
+pressure. The corrected donor must pass the native realizability check.
+Scattering damps flux and relaxes the pressure toward isotropy.
+
+[Alldredge et al.](https://epubs.siam.org/doi/10.1137/11084772X) discuss
+realizability and convergence of the entropy inversion in slab geometry.
+Here both the continuous covariance and the native discrete closure
+must succeed before committing a state. The tests include a negative
+covariance and a realizable pressure outside the polar grid's support.
+A veto retains the previous fields, physical time and packet format.
+The setup vote also checks moment order, code length and reduced light speed.
+
+[Parthenon](https://parthenon-hpc-lab.github.io/parthenon/develop/src/boundary_communication.html)
+uses sparse communication for unallocated fields. Here all fields stay
+allocated on the owner. The initialization or step vote checks whether
+Hy, Hz, Pxy, Pxz and Pyz are all positive zero throughout the mesh. In
+that case the next halo carries E, Hx, Pxx and Pyy, without a separate
+format message. Any nonzero bit pattern in the five omitted fields
+selects all nine components on every owner. The test perturbs one
+interface donor by the smallest positive subnormal, rejects a trial,
+and checks both a full retry and a return to compact data. Output
+profiles also retain Pyy independently after checking every plane.
+
+The uniform comparison uses the original native 3D transport and source
+on a 16-cell-wide pulse and two optically thick width-four cases. One
+of those breaks axial symmetry with transverse fluxes and shear. For
+the mixed pulse, an independent native check evolves one transverse
+copy on a uniformly fine x grid, re-averaging each pair of children
+representing a coarse cell after every step. This uses periodicity,
+planarity, optically thin cells and constant linear scattering. The
+owner grid evolves the entire 3D mesh. Each accepted step must match
+the serial mesh bitwise in all nine moments.
+
+### M2 verification on MrCharlie
+
+The focused tests use the same 24-cell base width, block size 2 and
+threshold 0.08 as the M1 mixed controls. The following logical halo
+counts cover the 11 accepted steps to t = 0.12 at r = 2. Both formats
+send the same number of packets. The smaller packets save 55.6% of the
+halo payload for this pulse.
+
+| Layout | Sites | Remote coarse/fine subfaces | Nine-field bytes | Compact bytes | Packets |
+|---|---:|---:|---:|---:|---:|
+| Patch | 2 | 2304 | 3193344 | 1419264 | 22 |
+| Octree | 2 | 256 | 5437872 | 2416832 | 22 |
+| Patch | 3 | 4608 | 5474304 | 2433024 | 66 |
+| Octree | 3 | 1024 | 7333920 | 3259520 | 66 |
+
+The largest uniform error normalized by peak magnitude was 4.32e-16,
+including the asymmetric case. The mixed comparison with the independent
+fine reference differed by at most 3.43e-16 on the same scale. The
+largest energy or signed flux residual relative to initial energy was
+3.64e-16. On one, two and three sites the direct AMR driver produced
+identical final CSVs, slice CSVs and movie frames with both packet
+formats. These file checks used the patch layout at r = 1 and the
+octree at r = 2.
+
+An initial test expected the native closure to accept a state in which
+the entire flux was one transverse subnormal. With double precision at
+unit energy the native relative flux tolerance underflows for that input.
+The test now compares the acceptance decision against `closeM2Slab`.
+The packet check keeps Hx = 0.1 and perturbs Hy at only one donor by
+the smallest positive double. The other four transverse fields are zero.
+
 ## Reproduce
 
 Use an HPX installation with the MPI parcelport enabled and TCP disabled.
@@ -540,6 +614,6 @@ cmake -S benchmark/amr_radiation_moments -B "$build" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG -march=native" \
   -DHPX_DIR="$HPX_DIR" \
   -DOCTOII_AMR_LAUNCHER="$launcher" -DOCTOII_AMR_THREE="$three"
-cmake --build "$build" --target check_amr_moment_owners check_amr_moment_diffusion check_amr_volume_m1
-ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM1)[.]'
+cmake --build "$build" --target check_amr_moment_owners check_amr_moment_diffusion check_amr_volume_m1 check_amr_volume_m2
+ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM[12])[.]'
 ```
