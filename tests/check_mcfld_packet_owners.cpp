@@ -137,7 +137,7 @@ bool sameMedium(Medium const &a, Medium const &b) {
 }
 
 bool sameState(State const &a, State const &b) {
-    return std::ranges::equal(a.census, b.census, same) &&
+    return a.injected == b.injected && std::ranges::equal(a.census, b.census, same) &&
         a.tally.materialEnergy == b.tally.materialEnergy &&
         a.tally.materialMomentum == b.tally.materialMomentum &&
         a.tally.escaped == b.tally.escaped && a.tally.crossings == b.tally.crossings &&
@@ -374,6 +374,7 @@ void checkMarks(Checks &checks, Config const &c, Grid const &grid, PacketPatch c
 #include "check_mcfld_packet_owners_run.ipp"
 #include "check_mcfld_packet_owners_thermal.ipp"
 #include "check_mcfld_packet_owners_retry.ipp"
+#include "check_mcfld_packet_owners_source.ipp"
 
 MigrationReport adaptive(Checks &checks, bool reverse, std::string_view checkpoint = {}) {
     Config c;
@@ -580,6 +581,7 @@ void markerControls(Checks &checks) {
                 if (mismatch == 1) other.boundary = Boundary::outflow;
                 if (mismatch == 2) {
                     other.problem = "sphere";
+                    other.sphereLuminosity = Power{}; // Geometry-only prescribed control.
                     other.materialOpacity.model = OpacityModel::prescribed;
                 }
             }
@@ -896,7 +898,9 @@ Report checkPacketOwners(std::string const &checkpoint) {
     }
 #endif
     if (checkpoint.starts_with("run_")) {
-        if (checkpoint.starts_with("run_retry_")) {
+        if (checkpoint.starts_with("run_source_")) {
+            thermal::source(checks, checkpoint);
+        } else if (checkpoint.starts_with("run_retry_")) {
             thermal::retry(checks, checkpoint);
         } else if (checkpoint.starts_with("run_thermal_")) {
             thermal::exercise(checks, checkpoint);

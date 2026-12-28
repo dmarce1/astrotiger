@@ -24,6 +24,10 @@ if(BUILD_TESTING)
     --hpx:threads=1 --hpx:use-process-mask)
   set_tests_properties(Mcfld.RetryOwners PROPERTIES TIMEOUT 120
     ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_retry_local")
+  add_test(NAME Mcfld.SourceOwners COMMAND check_mcfld_packet_owners
+    --hpx:threads=1 --hpx:use-process-mask)
+  set_tests_properties(Mcfld.SourceOwners PROPERTIES TIMEOUT 120
+    ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_source_local")
   if(OCTOII_AMR_LAUNCHER)
     add_test(NAME AmrDistributed.McfldPacketOwners COMMAND ${amr_launcher}
       $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
@@ -89,6 +93,21 @@ if(BUILD_TESTING)
     set_tests_properties(AmrDistributed.McfldRetryRestart2 PROPERTIES PROCESSORS 2 TIMEOUT 120
       FIXTURES_REQUIRED mcfld_retry
       ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_retry_two")
+    add_test(NAME AmrDistributed.McfldSourceOwners COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
+    add_test(NAME Mcfld.SourceRestart1 COMMAND check_mcfld_packet_owners
+      --hpx:threads=1 --hpx:use-process-mask)
+    add_test(NAME AmrDistributed.McfldSourceRestart2 COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.McfldSourceOwners PROPERTIES PROCESSORS 2 TIMEOUT 120
+      FIXTURES_SETUP mcfld_source
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_source_write")
+    set_tests_properties(Mcfld.SourceRestart1 PROPERTIES TIMEOUT 120
+      FIXTURES_REQUIRED mcfld_source
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_source_one")
+    set_tests_properties(AmrDistributed.McfldSourceRestart2 PROPERTIES PROCESSORS 2 TIMEOUT 120
+      FIXTURES_REQUIRED mcfld_source
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_source_two")
     if(OCTOII_AMR_THREE_LAUNCHER)
       separate_arguments(mcfld_three NATIVE_COMMAND "${OCTOII_AMR_THREE_LAUNCHER}")
       set(mcfld_three_options ${amr_hpx_options})

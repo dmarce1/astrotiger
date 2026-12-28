@@ -35,8 +35,9 @@ using Data = PacketPatch::Transfer;
 using Traffic = CheckpointTraffic;
 constexpr std::size_t block = PacketCheckpoint::rows, fields = 11, words = 12;
 constexpr std::uint64_t magic = 0x01434d494949434dULL; // MCIIIMC, version 1
-// Retain the original format unless a subdivision changed the emission epoch.
+// Keep the original and split-only formats when there is no external input.
 constexpr std::uint64_t splitMagic = 0x02434d494949434dULL;
+constexpr std::uint64_t sourceMagic = 0x03434d494949434dULL; // Epoch and external input.
 static_assert(std::endian::native == std::endian::little &&
     sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
 
@@ -125,7 +126,7 @@ void checkClock(PacketClock const &c) {
 Buffer controls(Config const &c) {
     validateConfig(c);
     require(c.amrLevels && c.mode == RadiationMode::imc &&
-        (!usesMaterialOpacity(c) || packet_thermal::supported(c)) &&
+        packet_thermal::validModel(c) &&
         !c.cuda && !c.distribution && !c.subcellInterface, "unsupported model");
     std::array<std::string_view, 6> const problems{
         "interface", "sphere", "equilibrium", "diffusion", "streaming", "sod"};
@@ -151,13 +152,27 @@ struct Header {
     std::uint64_t crossings = 0;
     double escaped = 0.;
     std::uint64_t nextID = 0, thermalSteps = 0;
+    PacketPatch::Injection injected{};
 };
 
-Header totals(PacketClock clock, std::size_t cells, PacketPatch::Result const &state, Traffic &stats,
+void appendInjection(Buffer &row, PacketPatch::Injection const &input) {
+    row.push_back(input.energy.value());
+    for (auto const &p : input.momentum) row.push_back(p.value());
+}
+
+PacketPatch::Injection injection(double const *row) {
+    return {make<Energy>(row[0]),
+        {make<Momentum>(row[1]), make<Momentum>(row[2]), make<Momentum>(row[3])}};
+}
+
+Header totals(Config const &config, PacketClock clock, std::size_t cells,
+    PacketPatch::Result const &state, Traffic &stats,
     std::size_t residentLimit = std::numeric_limits<std::size_t>::max()) {
     Buffers send(d::sites());
     send[0] = {double(state.census.size()), hi(state.tally.crossings), lo(state.tally.crossings),
         state.tally.escaped.value()};
+    // Piggyback nonzero owner totals on the existing acceptance vote.
+    if (state.injected != PacketPatch::Injection{}) appendInjection(send[0], state.injected);
     auto parts = d::exchange(std::move(send));
     Header h{clock, cells};
     // Combine owner admission with the existing global ledger vote.
@@ -173,7 +188,16 @@ Header totals(PacketClock clock, std::size_t cells, PacketPatch::Result const &s
             h.packets += integer(row.at(0));
             h.escaped += row.at(3);
             require(std::isfinite(h.escaped), "escape total overflow");
+            if (row.size() == 4) continue;
+            require(row.size() == 8, "invalid source ledger");
+            auto const input = injection(row.data() + 4);
+            packet_thermal::checkInjection(config, input);
+            h.injected.energy += input.energy;
+            for (int a = 0; a < 3; ++a) h.injected.momentum[a] += input.momentum[a];
         }
+        packet_thermal::checkInjection(config, h.injected);
+        if (clock.steps && packet_thermal::illuminated(config))
+            require(h.injected.energy > Energy{}, "missing external source");
     });
     return h;
 }
@@ -197,6 +221,7 @@ template <bool saving>
 void header(Stream &file, Config const &config, Header &h, Traffic &stats) {
     Buffer settings, record;
     bool const coupled = usesMaterialOpacity(config);
+    bool const source = packet_thermal::illuminated(config);
     together([&] { settings = controls(config); });
     console([&] {
         if constexpr (saving) {
@@ -206,22 +231,24 @@ void header(Stream &file, Config const &config, Header &h, Traffic &stats) {
                 hi(h.crossings), lo(h.crossings), h.escaped});
             if (coupled) record.push_back(double(h.nextID));
             bool const split = coupled && h.thermalSteps != h.clock.steps;
-            if (split) record.push_back(double(h.thermalSteps));
-            auto const version = split ? splitMagic : magic;
+            if (split || source) record.push_back(double(h.thermalSteps));
+            if (source) appendInjection(record, h.injected);
+            auto const version = source ? sourceMagic : split ? splitMagic : magic;
             file.out.write(reinterpret_cast<char const *>(&version), sizeof(version));
             file.write(record);
         } else {
             std::uint64_t version{};
             file.in.read(reinterpret_cast<char *>(&version), sizeof(version));
-            require(version == magic || (coupled && version == splitMagic), "unknown format");
-            record.resize(settings.size() + 10 + coupled + (version == splitMagic));
+            require(source ? version == sourceMagic :
+                version == magic || (coupled && version == splitMagic), "unknown format");
+            record.resize(settings.size() + 10 + coupled + (version == splitMagic) + 5 * source);
             file.read(record);
         }
     });
     record = share(std::move(record), stats);
     together([&] {
         bool const split = coupled && record.size() == settings.size() + 12;
-        require(record.size() == settings.size() + 10 + coupled + split &&
+        require(record.size() == settings.size() + 10 + coupled + split + 5 * source &&
             std::equal(settings.begin(), settings.end(), record.begin()), "incompatible controls");
         auto const *r = record.data() + settings.size();
         PacketClock const saved{wide(r[0], r[1]), make<Time>(r[2]), make<Time>(r[3]), make<Time>(r[4])};
@@ -235,7 +262,7 @@ void header(Stream &file, Config const &config, Header &h, Traffic &stats) {
         std::uint64_t const cursor = coupled ? integer(r[10], 1ULL << 32) : 0;
         std::uint64_t epoch = 0;
         if (coupled) {
-            epoch = split ? integer(r[11], 1ULL << 32) : saved.steps;
+            epoch = split || source ? integer(r[11], 1ULL << 32) : saved.steps;
             checkEpoch(config, saved.steps, cursor, epoch);
             require(!split || epoch > saved.steps, "redundant split header");
             if constexpr (saving)
@@ -244,6 +271,11 @@ void header(Stream &file, Config const &config, Header &h, Traffic &stats) {
             if constexpr (saving) require(cursor == h.nextID, "inconsistent birth cursor");
         }
         h = {saved, cells, packets, wide(r[7], r[8]), r[9], cursor, epoch};
+        if (source) {
+            h.injected = injection(r + 12);
+            packet_thermal::checkInjection(config, h.injected);
+            require(h.injected.energy > Energy{}, "missing checkpoint source");
+        }
         if constexpr (!saving) {
             if (!d::rank()) {
                 auto const start = file.in.tellg();
@@ -529,7 +561,7 @@ CheckpointTraffic PacketCheckpoint::save(std::string const &path, PacketClock co
     });
     checkMap(accepted.patch->signature_);
     Traffic stats;
-    auto h = totals(clock, owners.size(), accepted.state, stats);
+    auto h = totals(accepted.patch->config_, clock, owners.size(), accepted.state, stats);
     output_detail::PendingOutput pending(path + ".tmp");
     Stream file;
     console([&] {
@@ -572,9 +604,10 @@ PacketRestart PacketCheckpoint::load(std::string const &path, Config const &expe
     together([&] {
         auto owners = directory(*mesh, placement);
         Data data(std::make_unique<PacketPatch>(expected, *mesh, owners));
-        // Escaped energy and crossings are global historical counters.
+        // External input, escaped energy and crossings are global historical counters.
         // Carry them exactly once even if the console now owns no cells.
         if (!d::rank()) {
+            data.state.injected = h.injected;
             data.state.tally.escaped = make<Energy>(h.escaped);
             data.state.tally.crossings = h.crossings;
         }
@@ -679,7 +712,7 @@ PacketRestart PacketRestart::begin(Config const &config, std::shared_ptr<LeafMes
     });
     checkMap(initial->data.patch->signature_);
     auto &data = initial->data;
-    auto const h = totals(initial->clock, mesh->leaves.size(), data.state, ignored);
+    auto const h = totals(config, initial->clock, mesh->leaves.size(), data.state, ignored);
     if (!d::rank()) settings.push_back(double(h.packets));
     auto const canonical = share(d::rank() ? Buffer{} : settings, ignored);
     std::size_t count = 0;
@@ -759,7 +792,8 @@ void PacketRestart::evolveTo(std::uint64_t target, PacketPlacement const &placem
         // parcel has arrived. Drain and validate before replacing any part
         // of the last accepted mesh, material, packet ledger or clock.
         auto const &candidate = moved ? moved->state : flight;
-        totals(proposed, plan.mesh->leaves.size(), candidate, ignored, residentLimit);
+        totals(data.patch->config_, proposed, plan.mesh->leaves.size(), candidate, ignored,
+            residentLimit);
         if (moved) {
             data = std::move(*moved);
             mesh = std::move(plan.mesh);
@@ -784,7 +818,7 @@ void PacketRestart::advance() {
     auto const proposed = proposal(clock);
     Traffic ignored;
     auto candidate = data.patch->resume(data.material, data.state, clock.next);
-    totals(proposed, mesh->leaves.size(), candidate, ignored);
+    totals(data.patch->config_, proposed, mesh->leaves.size(), candidate, ignored);
     data.state = std::move(candidate);
     clock = proposed;
 }
