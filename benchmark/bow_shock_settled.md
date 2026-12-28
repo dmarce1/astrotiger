@@ -11,6 +11,9 @@ These gains depend on the time window. The 37³ and 61³ standoff
 ranges increased over $24\leq t\leq28$, and the 25³ range
 increased in the final window.
 
+See the [two-stage pressure adjustment](bow_shock_shaped.md) for
+a follow-up comparing both windows on all four meshes.
+
 The [standalone P1 solver](bow_shock_dg.cpp) adds
 `--settled-viscosity`. It keeps the acoustic startup and changes
 only the radial pressure slope limit once the density residual

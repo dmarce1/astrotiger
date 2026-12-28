@@ -99,6 +99,20 @@ struct Rotation {
     }
 };
 
+// Angular coefficients in the radial pressure bound. Both profiles
+// use one set per stage for all columns. See bow_shock_shaped.md.
+struct PressureProfile {
+    double band = 12., flank = 6., nose = 1.;
+
+    static PressureProfile shaped(double level, bool tail) {
+        // First ramp the bound up, then apply a pulse with zero endpoints.
+        double const weight = tail ? level * (1 - level) : 1 - level;
+        return {14.0 + weight * (tail ? 10.0 : 159.0),
+            7.0 + weight * (tail ? 0.0 : 97.0),
+            2.0 + weight * (tail ? 26.0 : -113.0)};
+    }
+};
+
 // Shock treatment for the body-fitted forebody. See bow_shock_directional.md.
 // Compare pressures at the inner and outer ends of this radial column.
 struct ColumnWeights {
@@ -111,7 +125,7 @@ struct ColumnWeights {
     double radialPressure = 1.;
 
     void set(double nx, double inner, double outer, bool relaxed = false,
-        bool oblique = false, double level = 0.) {
+        bool oblique = false, double level = 0., PressureProfile const &profile = {}) {
         double const compression = std::clamp(2 - 2 * outer / inner, 0., 1.);
         double const nx2 = nx * nx;
         double const z = 16 * (1 - nx2);
@@ -128,12 +142,11 @@ struct ColumnWeights {
             double const flank = compression * f;
             radialPressure += 0.25 * flank;
             radialPressure -= 0.125 * (alignment * compression);
-            // Relax the radial pressure bound in the transition band
-            // and tighten it on either side. See bow_shock_settled.md.
+            // The settled and shaped options share the same angular basis.
             if (level > 0.) {
                 double const band = 4 * f * (1 - f);
                 radialPressure += (level * compression / 8192) *
-                    (12 * band - (6 * f + alignment));
+                    (profile.band * band - (profile.flank * f + profile.nose * alignment));
             }
         }
         if (!relaxed) {
@@ -427,15 +440,18 @@ void angularCorrection(Gas &flux, Gas const &left, Gas const &right, State const
 // of every face. Continue once started even if the residual rebounds.
 struct Startup {
     static constexpr double settlingRate = 0.0035;
+    static constexpr double shapedRate = 1. / 64;
     double fraction = 0.;
 
-    void finishStep(double change, double dt, double rate = 0.4) {
+    void finishStep(double change, double dt, double rate = 0.4, bool shaped = false) {
         if (fraction > 0. || change <= rate * dt)
-            fraction = std::min(1., fraction + dt);
+            fraction = shaped ? std::min(2., fraction + 0.5 * dt) : std::min(1., fraction + dt);
     }
 
     double projection() const {
-        return fraction * fraction * (3. - 2. * fraction);
+        // The shaped option has two consecutive smooth ramps.
+        double const y = fraction > 1. ? fraction - 1. : fraction;
+        return y * y * (3. - 2. * y);
     }
 };
 
@@ -627,6 +643,50 @@ void checkCorners() {
             throw std::runtime_error("incorrect partial pressure bound");
     }
 
+    Startup shaped;
+    shaped.finishStep(1., 1., Startup::shapedRate, true);
+    if (shaped.projection() != 0.)
+        throw std::runtime_error("premature shaped ramp");
+    for (int i = 1; i <= 5; ++i) {
+        shaped.finishStep(i == 1 ? Startup::shapedRate : 1., 1., Startup::shapedRate, true);
+        if (shaped.fraction != std::min(2., i * 0.5) ||
+            shaped.projection() != (i == 1 || i == 3 ? 0.5 : 1.))
+            throw std::runtime_error("incorrect shaped ramp");
+    }
+    struct Expected {
+        double level;
+        bool tail;
+        PressureProfile values;
+    };
+    for (auto const &[level, tail, expected] : {
+        Expected{0.0, false, {173.0, 104.0, -111.0}},
+        Expected{0.25, false, {133.25, 79.75, -82.75}},
+        Expected{0.5, false, {93.5, 55.5, -54.5}},
+        Expected{1.0, false, {14.0, 7.0, 2.0}},
+        Expected{0.0, true, {14.0, 7.0, 2.0}},
+        Expected{0.25, true, {15.875, 7.0, 6.875}},
+        Expected{0.5, true, {16.5, 7.0, 8.5}},
+        Expected{1.0, true, {14.0, 7.0, 2.0}}}) {
+        auto const profile = PressureProfile::shaped(level, tail);
+        if (profile.band != expected.band || profile.flank != expected.flank ||
+            profile.nose != expected.nose)
+            throw std::runtime_error("incorrect shaped profile");
+        double const scale = tail ? 1. : level;
+        for (double nx : {1., 0.75, 0.5}) {
+            check.set(nx, 1., 1., true, true, scale, profile);
+            if (check.radialPressure != 1.)
+                throw std::runtime_error("shaped pressure change without compression");
+            check.set(nx, 4., 3., true, true);
+            double const initial = check.radialPressure;
+            check.set(nx, 4., 3., true, true, scale, profile);
+            double const delta = (0.5 * scale / 8192) * (nx == 1. ? -expected.nose :
+                (nx == 0.75 ? 0.75 * (expected.band - expected.flank) - expected.nose / 50 :
+                    -expected.flank - expected.nose / 145));
+            if (std::abs(check.radialPressure - initial - delta) > 2e-16)
+                throw std::runtime_error("incorrect shaped pressure bound");
+        }
+    }
+
     Rotation rot;
     rot.h = {V(1.), V(0.), V(0.)};
     Gas momentum{}, opposite{};
@@ -780,7 +840,7 @@ void checkCorners() {
     }
 }
 
-enum class Viscosity { none, directional, relaxed, selective, projected, focused, oblique, acoustic, settled };
+enum class Viscosity { none, directional, relaxed, selective, projected, focused, oblique, acoustic, settled, shaped };
 
 using Grid = std::vector<Poly>;
 class Solver {
@@ -939,10 +999,15 @@ class Solver {
         // Both stages use the same ramp level. Only monitor the
         // second threshold after the acoustic transition has ended.
         bool const first = viscosity >= Viscosity::acoustic && startup.fraction < 1.;
-        bool const second = viscosity == Viscosity::settled && !first && settling.fraction < 1.;
+        bool const shaped = viscosity == Viscosity::shaped;
+        bool const second = viscosity >= Viscosity::settled && !first &&
+            settling.fraction < (shaped ? 2. : 1.);
         bool const monitor = last && ((first && startup.fraction == 0.) ||
             (second && settling.fraction == 0.));
+        double const rate = shaped ? Startup::shapedRate : Startup::settlingRate;
+        bool const tail = settling.fraction > 1.;
         double const level = settling.projection();
+        auto const profile = shaped ? PressureProfile::shaped(level, tail) : PressureProfile{};
 #pragma omp parallel reduction(min : fraction) reduction(+ : count, bad) reduction(max : change)
         {
             State boundary;
@@ -954,7 +1019,7 @@ class Solver {
                     if (viscosity != Viscosity::none)
                         col[row].weights.set(col[row].normal[0], pressure[row * w + 1],
                             pressure[row * w + n], viscosity >= Viscosity::relaxed,
-                            viscosity >= Viscosity::oblique, level);
+                            viscosity >= Viscosity::oblique, tail ? 1. : level, profile);
 #endif
                     for (int k = 1; k <= n; ++k) {
                         int const x = row * w + k;
@@ -1018,7 +1083,7 @@ class Solver {
         if (last && first)
             startup.finishStep(change, dt);
         else if (last && second)
-            settling.finishStep(change, dt, Startup::settlingRate);
+            settling.finishStep(change, dt, rate, shaped);
     }
     template <class F>
     void each(F f) const {
@@ -1164,7 +1229,9 @@ int main(int argc, char** argv) {
     }
     std::string_view const option = argc > 1 ? argv[argc - 1] : "";
     Viscosity viscosity = Viscosity::none;
-    if (option == "--settled-viscosity")
+    if (option == "--shaped-viscosity")
+        viscosity = Viscosity::shaped;
+    else if (option == "--settled-viscosity")
         viscosity = Viscosity::settled;
     else if (option == "--acoustic-viscosity")
         viscosity = Viscosity::acoustic;
@@ -1193,7 +1260,7 @@ int main(int argc, char** argv) {
                      "          [--field-bounds|--directional-viscosity|"
                      "--relaxed-viscosity|--selective-viscosity|--projected-viscosity|"
                      "--focused-viscosity|--oblique-viscosity|--acoustic-viscosity|"
-                     "--settled-viscosity]\n"
+                     "--settled-viscosity|--shaped-viscosity]\n"
                      "       dg --check-corners\n";
         return 1;
     }
