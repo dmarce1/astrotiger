@@ -686,6 +686,7 @@ add_hpx_executable(
     ${octoII_header}
 )
 include(cmake/amr_noh.cmake)
+include(cmake/amr_corner.cmake)
 include(cmake/amr_coupling.cmake)
 
 if(OCTOII_BUILD_MMS)
