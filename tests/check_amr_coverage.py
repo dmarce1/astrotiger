@@ -20,7 +20,10 @@ class Coverage(unittest.TestCase):
         self.catalog = {"schema": 1, "build": {"features": ["OCTOII_DISTRIBUTED_2LPT"]},
                         "problems": [
             dict(name=name, available=True, distributed_amr=name in self.cases)
-            for name in (*self.cases, *self.pilots)]}
+            for name in (*self.cases, *self.pilots) if name != "gaussian_pulse_p1"]}
+        self.catalog["problems"].append(dict(name="gaussian_pulse_pN", available=True,
+                                             distributed_amr=True, distributed_amr_degrees=[1],
+                                             distributed_amr_backends=["cpu"]))
 
     def check(self):
         return coverage.check_catalog(self.catalog, self.cases, self.pilots)
@@ -63,6 +66,17 @@ class Coverage(unittest.TestCase):
                 self.assertIn("--run.problem=" + name, options)
                 self.assertIn("--amr.levels=1", options)
                 self.assertEqual(len(options), len({flag.split("=")[0] for flag in options}))
+
+    def test_slab_degrees(self):
+        self.assertEqual(self.cases["gaussian_pulse_p1"], ["rad", 64, .05])
+        family = self.catalog["problems"][-1]
+        for degrees in ([], [True], [1.0], [1, 2], [2], [1, 1]):
+            family["distributed_amr_degrees"] = degrees
+            with self.subTest(degrees=degrees), self.assertRaisesRegex(ValueError, "degree"):
+                self.check()
+        del family["distributed_amr_degrees"]
+        with self.assertRaisesRegex(ValueError, "degree"):
+            self.check()
 
     def test_missing_assignment(self):
         del self.cases["sod"]
@@ -169,6 +183,23 @@ class Traffic(unittest.TestCase):
         for cells in ("64", "128"):
             with self.subTest(cells=cells), self.assertRaisesRegex(ValueError, "mixed"):
                 inspect(log.replace("cells=80", "cells=" + cells).replace("updates=80", "updates=" + cells))
+
+    def test_slab_p1(self):
+        name = "gaussian_pulse_p1"
+        log = ("problem=gaussian_pulse_p1 final_time=.012 width=64 order=1 integrator=rk\n"
+               "angular_degree=1\n"
+               "amr dimensions=1 layout=octree patches=20 cells=80 finest_level=1 "
+               "layout_changes=0 stepping=synchronized fine_steps=3 cell_updates=240\n"
+               "steps=3 energy=0.12543\n")
+        counts = dict(localities=2, halo_bytes=192, halo_buffers=6, transfer_bytes=1800,
+                      transfer_buffers=2, remote_cells=40, mixed_faces=2, remote_mixed_faces=0)
+        coverage.inspect(name, "rad", 64, log, counts)
+        for key in ("remote_cells", "mixed_faces", "halo_bytes", "halo_buffers"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.inspect(name, "rad", 64, log, {**counts, key: 0})
+        for key in ("angular_degree=1", "fine_steps=3", "cell_updates=240"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.inspect(name, "rad", 64, log.replace(key, key.split("=")[0] + "=0"), counts)
 
     def test_volume_order_and_owners(self):
         for name in ("gresho_3d", "kelvin_helmholtz_3d"):
