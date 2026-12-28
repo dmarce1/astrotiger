@@ -83,14 +83,14 @@ bool energy(double x) { return x >= 0 && std::isfinite(x); }
 struct Grid {
     int levels, ratio, block, interval;
     bool octree, distributed, fineStep;
-    double threshold;
+    double threshold, code2cm;
     bool operator==(Grid const &) const = default;
 };
 
 Grid grid() {
     auto const &a = getOptions().amr;
     return {a.levels, a.ratio, a.blockSize, a.regridInterval, a.layout == "octree",
-        a.distributed, a.regridByFineStep, a.threshold};
+        a.distributed, a.regridByFineStep, a.threshold, getUnits().code2cm()};
 }
 
 // Compare the exact mesh and physics once, before any halo requests. Use
@@ -129,7 +129,7 @@ Description describe(Layout const &layout, int width, double length, GroupMedium
     put(opts.maxCycles);
     put(m.bands.size());
     for (auto v : {length, m.density, m.molecularWeight, m.gamma, m.lightRatio,
-             opts.tolerance, opts.maxDiffusionLength, cgs.c, cgs.aR, cgs.kB, cgs.amu}) put(v);
+             opts.tolerance, opts.maxDiffusionLength, getUnits().code2cm(), cgs.c, cgs.aR, cgs.kB, cgs.amu}) put(v);
     double lower = 0;
     for (auto const &g : m.bands) {
         if (!(g.upper > lower && energy(g.absorption) && energy(g.scattering) &&
@@ -172,7 +172,12 @@ struct GroupOwner::Impl {
     std::size_t const stride;
     double const density, mu, gamma, ratio, speed;
     std::size_t steps = 0, setupBytes = 0;
-    double time = 0;
+    double time = 0, maxDt = 0;
+    // Initial construction agrees on the entire spectrum and layout.
+    // Retain the generation to detect later mismatched slot selections.
+    // Collectively published checkpoints and remaps instead have their
+    // unique, agreed mesh token and use generation zero.
+    std::size_t generation = 0;
     std::vector<double> extinction, values, trial;
     std::vector<Patch> patches;
     std::optional<Exchange> exchange;
@@ -199,8 +204,14 @@ struct GroupOwner::Impl {
         auto const owners = d::partition<3>(layout, getOptions().amr.levels, d::sites(), false);
         auto const me = d::rank();
         std::size_t cells = 0;
-        for (std::size_t p = 0; p < layout.size(); ++p)
+        int finest = 0;
+        for (std::size_t p = 0; p < layout.size(); ++p) {
+            finest = std::max(finest, layout[p].level);
             if (owners[p] == me) cells += layout[p].box.volume();
+        }
+        // Match fld_amr_run on every site, including empty owners.
+        double const dx = length / (width * amr::refinementPower(finest));
+        maxDt = double(.5L * dx * ratio / speed);
         if (cells > values.max_size() / stride) throw std::length_error("Too many local FLD groups");
         if (initial) values.resize(cells * stride);
         else if (values.size() != cells * stride)
@@ -255,6 +266,7 @@ GroupOwner::GroupOwner(Layout const &layout, int width, double length, GroupMedi
         if (failure) std::rethrow_exception(failure);
         throw std::invalid_argument("Inconsistent multigroup FLD setup");
     }
+    if (d::sites() > 1) state_->generation = sequence().generation;
 }
 
 GroupOwner::GroupOwner(std::unique_ptr<Impl> state) : state_(std::move(state)) {}
@@ -333,17 +345,31 @@ long double GroupOwner::localEnergy() const {
 GroupBatch GroupOwner::advance(double dt, int count, Review const &review) {
     auto &s = *state_;
     Interval request{};
-    if (positive(dt) && count > 0 && count <= untilRegrid() &&
-        std::size_t(count) <= std::numeric_limits<std::size_t>::max() - s.steps)
+    // The checkpoint format reserves SIZE_MAX. Even the last accepted
+    // step must remain writable, including a direct fixed-step batch.
+    if (currentGrid() && positive(dt) && count > 0 && count <= untilRegrid() &&
+        std::size_t(count) < std::numeric_limits<std::size_t>::max() - s.steps)
         request = {std::bit_cast<std::uint64_t>(dt), 2u * unsigned(count) + bool(review),
             s.steps, std::bit_cast<std::uint64_t>(s.time)};
     if (!agree(request)) throw std::invalid_argument("Invalid multigroup FLD interval");
 
-    auto const bytes = haloBytes(), packets = haloPackets();
     GroupBatch batch;
-    double const travel = s.speed * dt / s.ratio;
-    for (int i = 0; i < count; ++i) {
-        double const next = s.time + dt;
+    double lastDt = 0;
+    interval(dt, count, std::numeric_limits<double>::infinity(), review, batch, lastDt);
+    return batch;
+}
+
+// Both entry points have already agreed on their bounds. Do not repeat
+// the agreement or ship a field at an internal batch boundary.
+void GroupOwner::interval(double maxDt, int limit, double end, GroupStepReview const &review,
+    GroupBatch &batch, double &lastDt) {
+    auto &s = *state_;
+    auto const bytes = haloBytes(), packets = haloPackets();
+    for (int i = 0; i < limit && s.time < end; ++i) {
+        double const remaining = end - s.time;
+        double const dt = std::min(remaining, maxDt);
+        double const next = dt == remaining ? end : s.time + dt;
+        double const travel = s.speed * dt / s.ratio;
         if (!(std::isfinite(next) && next > s.time)) throw std::runtime_error("FLD clock stalled");
         // Composite may finish one group before a later group fails.
         // Retain the old state even in the pure scattering case.
@@ -367,14 +393,111 @@ GroupBatch GroupOwner::advance(double dt, int count, Review const &review) {
         ++s.steps;
         s.pending = s.config.levels && s.schedule.due(s.steps);
         s.time = next;
+        lastDt = dt;
         batch.updates += cells();
         if (s.exchange) batch.materialSolves += cells();
         batch.diffusion.cycles += result.cycles;
         batch.diffusion.relativeResidual = std::max(batch.diffusion.relativeResidual, result.relativeResidual);
     }
-    batch.haloBytes = haloBytes() - bytes;
-    batch.haloPackets = haloPackets() - packets;
-    return batch;
+    batch.haloBytes += haloBytes() - bytes;
+    batch.haloPackets += haloPackets() - packets;
+}
+
+namespace {
+
+GroupToken nextGroupToken() {
+    GroupToken next = 0;
+    if (!d::rank()) {
+        try {
+            next = d::nextMeshToken();
+        } catch (std::overflow_error const &) {
+            // Publish exhaustion so no peer enters an unpaired regrid.
+        }
+    }
+    next = GroupToken(d::maximum({double(next), 0., 0., 0.})[0]);
+    if (!next) throw std::overflow_error("Multigroup FLD token exhausted");
+    return next;
+}
+
+void accumulate(GroupAdapt &total, GroupAdapt const &part) {
+    auto const add = [](GroupPulls &a, GroupPulls const &b) {
+        a.bytes += b.bytes;
+        a.packets += b.packets;
+        a.donors += b.donors;
+    };
+    add(total.faces, part.faces);
+    add(total.migration, part.migration);
+    total.tileBytes += part.tileBytes;
+    total.tileDeliveries += part.tileDeliveries;
+    total.peakRows = std::max(total.peakRows, part.peakRows);
+    total.peakDoubles = std::max(total.peakDoubles, part.peakDoubles);
+    total.peakCapacity = std::max(total.peakCapacity, part.peakCapacity);
+    total.changed |= part.changed;
+}
+
+}    // namespace
+
+GroupProgress evolveGroups(GroupToken key, GroupGoal goal, GroupReview const &regrid,
+    GroupStepReview const &step) {
+    auto &slot = groupOwners();
+    int const cap = getOptions().amr.batchCycles;
+    // Reuse the owner communicator. Preserve full-width counters and
+    // distinguish a pending regrid from a completed one at the same step.
+    std::array<std::uint64_t, 7> request{};
+    if (key && key == slot.key() && cap >= 0 && std::isfinite(goal.finalTime)) {
+        auto const &s = slot.get(key);
+        if (s.currentGrid() && s.time() <= goal.finalTime && s.steps() <= goal.stopStep) {
+            auto const bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
+            auto const flags = unsigned(goal.deferRegrid) + 2u * bool(regrid) + 4u * bool(step);
+            request = {(std::uint64_t(key) << 32) | unsigned(cap), s.state_->generation,
+                s.steps(), bits(s.time()), (std::uint64_t(s.untilRegrid()) << 3) | flags,
+                goal.stopStep, bits(goal.finalTime)};
+        }
+    }
+    if (!agree(request)) throw std::invalid_argument("Invalid or inconsistent multigroup FLD goal");
+
+    auto const capacity = [](GroupOwner const &s) {
+        return s.state_->values.capacity() + s.state_->trial.capacity();
+    };
+    GroupProgress result;
+    result.peakFieldCapacity = capacity(slot.get(key));
+    for (;;) {
+        auto &owner = slot.get(key);
+        int const remaining = owner.untilRegrid();
+        bool const stop = owner.time() == goal.finalTime || owner.steps() == goal.stopStep;
+        if (!remaining && !(stop && goal.deferRegrid)) {
+            auto const previous = capacity(owner);
+            auto const next = nextGroupToken();
+            auto const transfer = adaptGroups(key, next, regrid);
+            accumulate(result.transfers, transfer);
+            ++result.regrids;
+            if (transfer.changed) {
+                key = next;
+                ++result.changes;
+                result.peakFieldCapacity = std::max(result.peakFieldCapacity,
+                    previous + capacity(slot.get(key)));
+            }
+            continue;
+        }
+        if (stop) {
+            result.key = key;
+            result.time = owner.time();
+            result.steps = owner.steps();
+            result.remaining = remaining;
+            return result;
+        }
+
+        auto const before = owner.steps();
+        auto const room = std::numeric_limits<std::size_t>::max() - 1 - before;
+        auto const limit = std::min<std::size_t>(cap ? std::min(cap, remaining) : remaining,
+            std::min(room, goal.stopStep - before));
+        auto const maxDt = owner.state_->maxDt;
+        if (!limit || !(maxDt > 0.)) throw std::overflow_error("Multigroup FLD step exhausted");
+        owner.interval(maxDt, int(limit), goal.finalTime, step, result.work, result.lastDt);
+        ++result.batches;
+        result.largestBatch = std::max(result.largestBatch, int(owner.steps() - before));
+        result.clipped = result.lastDt < maxDt;
+    }
 }
 
 }    // namespace fld
