@@ -24,9 +24,12 @@ using Nodes = std::array<std::array<double, 64>, 8>;
 constexpr auto lobatto = Quadrature::gaussLobatto;
 constexpr std::string_view veto = "No admissible patch MHD timestep";
 
+enum class Trigger { weakAnchor, sheetPressure };
+
 struct Report {
     size_t retries = 0, changed = 0, vetoBytes = 0, vetoBuffers = 0;
     size_t bytes = 0, buffers = 0, remote = 0, faces = 0, mixed = 0;
+    size_t peakEditBytes = 0;
     double minBefore = 1, minAfter = 1;
 
     void record(amr::distributed::MagneticTraffic const &t) {
@@ -71,7 +74,9 @@ inline Nodes magnetic(Grid const &grid, size_t p, int c) {
 struct Margin {
     // Diagnostic trigger relative to the local mean. Never clip a state.
     static constexpr double threshold = 1.e-4;
+    static constexpr double sheetThreshold = 1. / 64;
     double minimum = 1;
+    double pressureRatio = 1;
     bool weakAnchor = false;
 };
 
@@ -89,8 +94,10 @@ inline Margin margin(Fluid const &u, Nodes &v, State const &mean) {
         if (!anchor.sanityCheck() || anchor.getPressure() < Margin::threshold * pressure)
             result.weakAnchor = true;
         if (!trial.sanityCheck() || !(trial.getPressure() > 0) || !std::isfinite(trial.getPressure()))
-            return {-1, false};
-        result.minimum = std::min({result.minimum, trial[3] / mean[3], trial.getPressure() / pressure});
+            return {-1};
+        double const ratio = trial.getPressure() / pressure;
+        result.minimum = std::min({result.minimum, trial[3] / mean[3], ratio});
+        result.pressureRatio = std::min(result.pressureRatio, ratio);
     }
     return result;
 }
@@ -139,7 +146,7 @@ inline bool project(Modes &energy, Nodes &v, State const &mean) {
     return false;
 }
 
-inline std::vector<Edit> propose(Grid const &grid, Report &report) {
+inline std::vector<Edit> propose(Grid const &grid, Report &report, Trigger trigger) {
     std::vector<Edit> edits;
     if (!grid.useCT())
         return edits;
@@ -164,12 +171,20 @@ inline std::vector<Edit> propose(Grid const &grid, Report &report) {
             if (!(old.minimum > 0))
                 return {};
 
-            if (!old.weakAnchor || old.minimum > Margin::threshold)
+            // With a cold sheet the anchor can still look safe at rollback
+            // while the actual pressure is about to vanish. Only the private
+            // sheet control selects on the nodal pressure ratio alone.
+            if (trigger == Trigger::sheetPressure) {
+                if (old.pressureRatio > Margin::sheetThreshold)
+                    continue;
+            } else if (!old.weakAnchor || old.minimum > Margin::threshold) {
                 continue;
+            }
             if (!project(u[4], values, mean))
                 continue;
             auto const next = margin(u, values, mean);
-            if (!(next.minimum > Margin::threshold))
+            if (!(next.minimum > Margin::threshold) ||
+                (trigger == Trigger::sheetPressure && !(next.pressureRatio > old.pressureRatio)))
                 continue;
             edits.push_back({p, c, u[4]});
             report.minBefore = std::min(report.minBefore, old.minimum);
@@ -179,7 +194,8 @@ inline std::vector<Edit> propose(Grid const &grid, Report &report) {
     return edits;
 }
 
-inline double advance(Grid &grid, Report &report, auto const &step) {
+inline double advance(Grid &grid, Report &report, auto const &step,
+    Trigger trigger = Trigger::weakAnchor) {
     std::exception_ptr rejection;
     try {
         return step();
@@ -194,7 +210,7 @@ inline double advance(Grid &grid, Report &report, auto const &step) {
     attempt.record(failed);
     attempt.vetoBytes += failed.bytes;
     attempt.vetoBuffers += failed.buffers;
-    auto edits = propose(grid, attempt);
+    auto edits = propose(grid, attempt, trigger);
     if (edits.empty())
         std::rethrow_exception(rejection);
     for (auto &edit : edits)
@@ -203,6 +219,7 @@ inline double advance(Grid &grid, Report &report, auto const &step) {
         double const dt = step();
         ++attempt.retries;
         attempt.changed += edits.size();
+        attempt.peakEditBytes = std::max(attempt.peakEditBytes, edits.capacity() * sizeof(Edit));
         report = attempt;
         return dt;
     } catch (...) {

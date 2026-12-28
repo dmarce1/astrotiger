@@ -3,7 +3,9 @@
 This experiment runs only in [check_amr_mhd_volume](../tests/check_amr_mhd_volume.cpp).
 The solver, public problem list, defaults and uniform finite-volume cases
 are unchanged. The original [sustained failures](amr_mhd_rotor.md) remain
-reproducible with the diagnostic's default settings.
+reproducible with the diagnostic's default settings. The
+[current-sheet follow-up](amr_mhd_sheet.md) adds a separate
+`--sheet-retry` control and checks both localities at terminal rejection.
 
 ## Motivation and scope
 
@@ -115,8 +117,9 @@ used explicit tags on both reversals with γ = 5/3.
   face count alone cannot locate the edits relative to those faces. The
   run still failed after ten steps at t = 0.01948426724, far short of
   t = 10. The two-locality check matched all ten accepted steps, including
-  the recovery. Its serial reference then rejected the next step before the
-  peer call. The sheet stays excluded from public AMR.
+  the recovery. In this original test at `1b750ac`, the serial reference
+  rejected the next step before the peer call. The sheet stays excluded
+  from public AMR.
 
 ## Why limit the correction to energy?
 
@@ -166,6 +169,6 @@ no bound between nodes and leave convergence and accuracy open.
 The total counts requests and replies recorded by the MHD solver, excluding
 HPX overhead. It includes 3,956,160 remote cell evaluations, 5,962,320
 remote face evaluations and 11,256 mixed-level edge visits across owners.
-For an unsuccessful diagnostic, attempted traffic on the terminal failed
-interval is absent from the summary. Keep this correction experimental
+The current-sheet diagnostic now reports terminal failed traffic on
+a separate line. Keep this correction experimental
 pending stronger controls for cold states and convergence through shocks.
