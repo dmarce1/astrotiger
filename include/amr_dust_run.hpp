@@ -150,15 +150,21 @@ public:
     Stamp gasStamp() const { return gasStamp_; }
     Stamp dustStamp() const { return dustStamp_; }
 
-    StepReport advance(Links const &links, double finalTime) {
+    // As in CoupledStep, the local observer sees transported states before
+    // publishing drag. It must not mutate the fields or enter a collective.
+    StepReport advance(Links const &links, double finalTime, auto const &check) {
         Links::checked([&] {
             if (steps() >= lastStep) throw std::overflow_error("Gas-dust step count exhausted");
             if (pending_ || signature_ != parameters_.signature())
                 throw std::logic_error("Pending dust regrid or changed gas-dust parameters");
         });
-        auto result = step_->advance(links, gasStamp_, dustStamp_, finalTime);
+        auto result = step_->advance(links, gasStamp_, dustStamp_, finalTime, check);
         pending_ = parameters_.gasDue(steps()) || parameters_.dustDue(steps());
         return result;
+    }
+
+    StepReport advance(Links const &links, double finalTime) {
+        return advance(links, finalTime, [](StepReport const &) {});
     }
 
     // Leave the accepted meshes and old plans live throughout projection.
