@@ -12,6 +12,24 @@
 
 namespace problems::catalog_detail {
 
+inline bool planarHydro(std::string_view name) {
+    return name == "sod" || name == "sedov" || name == "kelvin_helmholtz" || name == "gresho";
+}
+
+inline bool gravityPatches(std::string_view name) {
+    return name == "jeans_stable" || name == "jeans_unstable" || name == "gravitating_slab";
+}
+
+inline bool tube(std::string_view name) {
+    return name == "brio_wu" || name == "ryu_jones_2a";
+}
+
+inline bool finiteVolumeMHD(std::string_view name) {
+    return name == "brio_wu_3d" || name == "ryu_jones_2a_3d" || name == "mhd_rotor_3d" ||
+        name == "mhd_blast_3d" || name == "mhd_blast_axis_3d" || name == "current_sheet_3d" ||
+        name == "orszag_tang_3d";
+}
+
 inline bool airTube(std::string_view name) {
     return name == "double_rarefaction" || name == "interacting_blasts" || name == "shu_osher";
 }
@@ -103,14 +121,14 @@ inline bool volumeEuler(std::string_view name) {
         (name.ends_with("_3d") && acoustic(name.substr(0, name.size() - 3)));
 }
 
-inline bool volumeTube(std::string_view name) {
+inline bool fixedVolume(std::string_view name) {
     if (!name.ends_with("_3d"))
         return false;
     name.remove_suffix(3);
-    return airTube(name) || name == "leblanc" || name == "noh_wall";
+    return airTube(name) || name == "leblanc" || name == "noh_wall" || name == "implosion" || name == "noh";
 }
 
-inline void checkVolumeTube(std::string const &name, Options const &options, Run const &run, double end) {
+inline void checkFixedHydro(std::string const &name, Options const &options, Run const &run, double end) {
     auto const &a = options.amr;
     if (run.order != 1)
         throw std::invalid_argument(name + " AMR requires grid.order=1");
@@ -132,7 +150,7 @@ inline void checkBoundaryFV(std::string const &name, Options const &options) {
     std::string_view profile(name);
     if (profile.ends_with("_3d"))
         profile.remove_suffix(3);
-    bool const air = airTube(profile);
+    bool const air = airTube(profile) || profile == "implosion";
     auto const &a = options.amr;
     if (a.subcycle || a.regridByFineStep) {
         throw std::invalid_argument(name + " AMR requires --amr.subcycle=false");
@@ -153,7 +171,7 @@ inline void checkBoundaryFV(std::string const &name, Options const &options) {
         throw std::invalid_argument(name + " AMR does not support batching or 3D partitioning");
     }
     if (!a.distributed && amr::distributed::sites() > 1) {
-        if (air || acoustic(name) || name.ends_with("_3d"))
+        if (air || profile == "noh" || acoustic(name) || name.ends_with("_3d"))
             throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
         throw std::invalid_argument(name == "leblanc" ? "Multiple LeBlanc localities require amr.distributed" :
             name == "noh_corner" ? "Multiple Noh corner localities require amr.distributed" :
