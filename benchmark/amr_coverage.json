@@ -22,6 +22,7 @@
     "gaussian_diffusion_m2": ["rad", 8],
     "gaussian_diffusion_m3": ["rad", 8],
     "gaussian_diffusion_m4": ["rad", 8],
+    "gaussian_pulse_m1":   ["rad", 64],
     "gravitating_slab":    ["gravity3", 18, 0.18],
     "gresho":              ["euler", 32, 0.02],
     "jeans_stable":        ["gravity3", 20, 9.4e-7],
