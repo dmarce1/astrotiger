@@ -1,4 +1,4 @@
-// Private CPU flight interval on a fixed, face-balanced MCFLD octree.
+// Private CPU flight intervals on face-balanced MCFLD octrees.
 // All sites enter in order, even those with no packets or no owned leaves.
 #pragma once
 
@@ -7,6 +7,7 @@
 #include <memory>
 #include <span>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "distribution.hpp"
@@ -34,6 +35,16 @@ struct PacketPatch {
         explicit Result(std::size_t n) : tally(n) {}
     };
 
+    struct Transfer {
+        std::unique_ptr<PacketPatch> patch;
+        std::vector<Medium> material;
+        Result state;
+        std::size_t fieldsSent = 0, raysSent = 0, batches = 0;
+        std::size_t fieldsReceived = 0, raysReceived = 0;
+        explicit Transfer(std::unique_ptr<PacketPatch> next)
+          : patch(std::move(next)), material(patch->leaves().size()), state(material.size()) {}
+    };
+
     // Only topology and the owner directory are shared at construction.
     PacketPatch(Config const &config, LeafMesh const &mesh, std::span<unsigned const> owners);
     std::span<std::uint32_t const> leaves() const { return global_; }
@@ -44,7 +55,20 @@ struct PacketPatch {
     // caller retains its starting census for retries and coupling replays.
     Result stream(std::span<Medium const> material, std::span<flight::Ray const> input, Time dt);
 
+    // At a completed census, all sites supply the same next topology and
+    // directory (one native adaptation pass). No input is consumed on veto.
+    // Escapes and crossing counts remain site totals, deposits follow leaves.
+    Transfer regrid(LeafMesh const &mesh, std::span<unsigned const> owners,
+        std::span<Medium const> material, Result const &current) const;
+
+    // Reset the per-interval event budget, never the packet's random stream.
+    // Return cumulative tallies and this interval's traffic counters.
+    Result resume(std::span<Medium const> material, Result const &current, Time dt);
+
 private:
+    Result trace(std::span<Medium const> material, std::span<flight::Ray const> input,
+        Time dt, PacketTally const *carry);
+
     struct Route {
         std::uint32_t cell;
         unsigned owner;
