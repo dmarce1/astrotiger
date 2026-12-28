@@ -33,7 +33,7 @@ void uniform(std::string const& name, int width, double end, int ripples = 1) {
     auto const& d = domains[0];
     ref::Grid<State> native(d);
     fv::Mesh<State> mesh(width, amr::volume_physical::layout(width, name),
-        amr::volume_physical::boundaries(name));
+        amr::volume_physical::boundaries(name), amr::volume_physical::aspect(name));
     auto const visit = [&](auto const& fn) {
         for (int p = 0; p < int(mesh.layout.size()); ++p) {
             if (!mesh.part.owns(p)) continue;
@@ -285,6 +285,101 @@ void gravityBudget() {
     require(ok, "incorrect RT source integral");
 }
 
+// On a uniform postshock field the four imposed flux integrals reduce
+// to a single face value per region. The lower cut stays at x=1/6 and
+// the upper cut moves at 20/sqrt(3), evaluated at the old FV1 time.
+// Test the subsonic y flux with a two-state Riemann solve, not an
+// imposed physical flux (Woodward & Colella 1984, double Mach reflection).
+void machBudget() {
+    using State = ref::VolumeAir;
+    // At width four the initial shock tags the upper half of the last
+    // block column in the first cube, so x=1 has both face sizes.
+    constexpr int w = 4;
+    constexpr double time = 0.073, dt = 1.e-5;
+    std::string const name = "double_mach_3d";
+    fv::Domains const d{ref::Domain(name, w), ref::Domain(name, 2 * w)};
+    fv::Mesh<State> mesh(w, amr::volume_physical::layout(w, name), fv::machTopology<3>, 4);
+    auto const post = ref::machState<State>(true);
+    State* last = nullptr;
+    for (int p = 0; p < int(mesh.layout.size()); ++p) {
+        if (!mesh.part.owns(p)) continue;
+        std::ranges::fill(mesh.cells[p], post);
+        last = &mesh.cells[p].back();
+    }
+    require(last != nullptr, "missing double Mach owner work");
+    // A complete periodic z seam has area four, with no tangential
+    // refinement jumps. Count each oriented face only on its left owner.
+    std::vector<std::vector<double>> send(dist::sites());
+    std::array<double, 5> area{};
+    bool ok = true;
+    for (auto const& [a, b, axis, half] : mesh.plan.interfaces) {
+        if (!mesh.part.owns(a.patch)) continue;
+        auto const& left = mesh.layout[a.patch];
+        auto const& right = mesh.layout[b.patch];
+        auto const& level = d[left.level];
+        if (axis == 2) {
+            ok &= half < 0;
+            if (!right.box.lowerBound(2)) {
+                ok &= left.box.upperBound(2) == level.nz;
+                area[0] += level.dx * level.dx;
+            }
+        } else if (axis == 0 && left.box.upperBound(0) % level.ny == 0) {
+            int const seam = left.box.upperBound(0) / level.ny;
+            ok &= seam >= 1 && seam <= 3 && !right.level && right.box.lowerBound(0) == w * seam;
+            area.at(seam) += level.dx * level.dx;
+            if (half >= 0) area[4] += level.dx * level.dx;
+        }
+    }
+    send[0].assign(area.begin(), area.end());
+    area = {};
+    for (auto const& row : dist::exchange(std::move(send)))
+        for (std::size_t i = 0; i < row.size(); ++i) area[i] += row[i];
+    require(ok && (dist::rank() || area == std::array<double, 5>{4, 1, 1, 1, 0.5}),
+        "bad double Mach periodic or internal seams");
+
+    fv::Stepper<State> step(mesh, d);
+    if (dist::rank() + 1 == dist::sites()) last->setTau(-1.);
+    bool rejected = false;
+    try {
+        step.advance(time, dt);
+    } catch (std::runtime_error const&) {
+        rejected = true;
+    }
+    last->setTau(post.getTau());
+    ok &= rejected && step.retries == 20 && !step.tauUses;
+    for (auto const& side : step.boundaries)
+        for (double f : side.total) ok &= f == 0;
+    for (int p = 0; p < int(mesh.layout.size()); ++p)
+        if (mesh.part.owns(p))
+            for (auto const& u : mesh.cells[p]) ok &= u == post;
+    require(ok, "rejected double Mach step changed fields or budgets");
+    require(step.advance(time, dt) == dt, "double Mach retry failed");
+
+    fv::Report<State> r;
+    r.collect(mesh, step, d, false);
+    if (!dist::rank()) {
+        State mirror = post;
+        mirror[1] *= -1;
+        double const wall = solveRiemannProblem(mirror, post, 1)[1];
+        auto const top = solveRiemannProblem(post, ref::machState<State>(false), 1);
+        double const foot = 1. / 6, front = foot + (1 + 20 * time) / std::sqrt(3.);
+        auto const x = post.flux(0), y = post.flux(1);
+        for (int f = 0; f < 5; ++f) {
+            double const bottom = foot * y[f] + (f == 1 ? (4 - foot) * wall : 0);
+            double const upper = front * y[f] + (4 - front) * top[f];
+            auto const close = [](double a, double b) {
+                return std::abs(a - b) <= 2.e-12 * std::max(1., std::abs(b));
+            };
+            ok &= close(r.flux[0][f] / dt, x[f]) && close(r.flux[1][f] / dt, x[f]);
+            ok &= close(r.flux[2][f] / dt, bottom) && close(r.flux[3][f] / dt, upper);
+            ok &= !r.flux[4][f] && !r.flux[5][f] && close(r.final[f], 4 * post[f] + dt * (bottom - upper));
+        }
+        std::printf("Double Mach seam=%.12g mixed=%.12g front=%.12g bottom_mass=%.12g top_mass=%.12g retries=%zu\n",
+            area[0], area[4], front, r.flux[2][3], r.flux[3][3], step.retries);
+    }
+    require(ok, "incorrect double Mach boundary integral");
+}
+
 }    // namespace
 
 void checkVolumePhysical() {
@@ -297,6 +392,7 @@ void checkVolumePhysical() {
     uniform<ref::VolumeAir>("implosion_3d", 4, 0.012);
     a.blockSize = 2;
     uniform<ref::VolumeAir>("implosion_3d", 8, 2.5);
+    uniform<ref::VolumeAir>("double_mach_3d", 8, 0.2);
     uniform<ref::VolumeMonatomic>("noh_3d", 8, 0.6);
     uniform<ref::VolumeMonatomic>("rayleigh_taylor_3d", 8, 0.25);
     uniform<ref::VolumeMonatomic>("rayleigh_taylor_3d", 8, 0.25, 3);
@@ -310,6 +406,7 @@ void checkVolumePhysical() {
     failure();
     hydrostatic();
     gravityBudget();
+    machBudget();
     if (!dist::rank()) std::puts("PASS global failure votes, rollback, retry and wall impulse");
 }
 
@@ -322,6 +419,7 @@ int main(int argc, char** argv) {
     options.add_options()("sites", po::value<int>()->required(), "Required localities");
     options.add_options()("full", "Write both nominal-time volume solutions");
     options.add_options()("fine", "Write the higher-resolution Noh solution");
+    options.add_options()("mach", "Write the nominal-time double Mach solution");
     options.add_options()("rt", "Write the nominal-time Rayleigh-Taylor solution");
     params.desc_cmdline = options;
     return hpx::init([](po::variables_map& vm) {
@@ -349,6 +447,10 @@ int main(int argc, char** argv) {
                     problems::runAmrVolumePhysical({name, noh ? 0.6 : 2.5, width, 1, true, 0, restart, 0});
                 }
             });
+        }
+        if (!failed && vm.count("mach")) {
+            std::string const restart;
+            run([&] { problems::runAmrVolumePhysical({"double_mach_3d", 0.2, 10, 1, true, 0, restart, 0}); });
         }
         if (!failed && vm.count("rt")) {
             std::string const restart;
