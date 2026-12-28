@@ -39,12 +39,35 @@ struct MagneticJob {
 
 MagneticPlan const &magneticPlan(MagneticJob &job);
 
+// For 2D vertices just four scalars per edge. For 3D lines each bit
+// marks one quadrant containing r ordered fine segments instead of one.
+struct ElectricJob {
+    int ratio = 0;
+    std::vector<unsigned char> split;
+    std::vector<double> data;
+
+    void serialize(auto &ar, unsigned) {
+        ar & ratio & split & data;
+    }
+
+    size_t bytes() const {
+        return sizeof(ratio) + split.size() + data.size() * sizeof(double);
+    }
+};
+
 struct MagneticTraffic {
     size_t bytes = 0, buffers = 0, cells = 0;
     size_t faces = 0, donors = 0, plans = 0;
+    // Subsets of total traffic. Interior edge sums ride the patch reply.
+    size_t edgeBytes = 0, edgeBuffers = 0;
+    size_t interiorEdges = 0, boundaryEdges = 0, mixedEdges = 0;
+    size_t crossEdges = 0, crossMixedEdges = 0;
 };
 
 std::vector<std::vector<double>> magneticBatches(std::vector<MagneticJob> jobs,
     MagneticTraffic &traffic, std::function<void()> const &local);
+
+std::vector<std::vector<double>> electricBatches(
+    std::vector<ElectricJob> jobs, MagneticTraffic &traffic);
 
 }    // namespace amr::distributed

@@ -12,7 +12,8 @@ size_t MHD<D, N>::termStride(bool waiting) const {
 }
 
 template <int D, int N>
-void MHD<D, N>::packTerms(size_t p, std::vector<double> &out, bool result, int tick) const {
+void MHD<D, N>::packTerms(size_t p, std::vector<double> &out, bool result, int tick,
+    bool ownerEdges) const {
     auto const append = [&](Fields const &fields, int modes) {
         for (int f = 0; f < F; ++f) {
             if (!staggered(f)) {
@@ -27,8 +28,11 @@ void MHD<D, N>::packTerms(size_t p, std::vector<double> &out, bool result, int t
     append(result ? rhs_[p] : u_[p], result ? evolvedModes() : M);
     if (ct_) {
         auto const &patch = result ? emf_[p] : (waiting ? predictorA_[p] : a_[p]);
-        for (auto const &cell : patch) {
-            out.insert(out.end(), cell.begin(), cell.end());
+        if (result && ownerEdges) {
+            electricRows(p, patch, [&](auto row) { out.insert(out.end(), row.begin(), row.end()); });
+        } else {
+            for (auto const &cell : patch)
+                out.insert(out.end(), cell.begin(), cell.end());
         }
     }
     if (!result && waiting) {
@@ -66,10 +70,11 @@ void MHD<D, N>::unpackTerms(size_t p, std::span<double const> &in, bool result, 
     if (ct_) {
         auto &patch = result ? emf_[p] : a_[p];
         patch.resize(n);
-        for (auto &cell : patch) {
-            read(cell);
-        }
-        if (!result) {
+        if (result) {
+            electricRows(p, patch, [&](auto row) { read(row); });
+        } else {
+            for (auto &cell : patch)
+                read(cell);
             emf_[p].resize(n);
         }
     }
@@ -79,7 +84,7 @@ void MHD<D, N>::unpackTerms(size_t p, std::span<double const> &in, bool result, 
 }
 
 template <int D, int N>
-std::vector<double> MHD<D, N>::remoteTerms(distributed::MagneticJob job) {
+std::vector<double> MHD<D, N>::remoteTerms(distributed::MagneticJob job, bool ownerEdges) {
     if (job.dimensions != D || job.order != N || job.shape.empty() || job.shape.size() % (D + 1) ||
         job.shape.size() / (D + 1) > size_t(std::numeric_limits<int>::max())) {
         throw std::invalid_argument("Invalid distributed MHD patch sizes");
@@ -158,9 +163,11 @@ std::vector<double> MHD<D, N>::remoteTerms(distributed::MagneticJob job) {
         }
         forPatches(patches, [&](int p) {
             mesh.interiorTerms(p, job.tick, job.fineDt, true);
+            if (ownerEdges && mesh.ct_)
+                mesh.interiorElectric(p);
         });
         for (size_t p = 0; p < patches; ++p)
-            mesh.packTerms(p, job.data, true, job.tick);
+            mesh.packTerms(p, job.data, true, job.tick, ownerEdges);
         if (plan)
             mesh.solveFaces(*plan, patches, job.data, job.tick);
     } catch (BadState const &) {
