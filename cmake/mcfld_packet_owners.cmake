@@ -82,6 +82,14 @@ if(BUILD_TESTING)
       endforeach()
       set_tests_properties(AmrDistributed.McfldPacket_restart3 AmrDistributed.McfldPacket_empty3
         PROPERTIES FIXTURES_REQUIRED mcfld_sustained)
+      foreach(mode IN ITEMS three restart3 empty3)
+        add_test(NAME AmrDistributed.McfldThermal_${mode} COMMAND ${mcfld_three}
+          $<TARGET_FILE:check_mcfld_packet_owners> ${mcfld_three_options})
+        set_tests_properties(AmrDistributed.McfldThermal_${mode} PROPERTIES PROCESSORS 3 TIMEOUT 120
+          ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_thermal_${mode}")
+      endforeach()
+      set_tests_properties(AmrDistributed.McfldThermal_restart3 AmrDistributed.McfldThermal_empty3
+        PROPERTIES FIXTURES_REQUIRED mcfld_thermal)
     endif()
   endif()
 endif()
