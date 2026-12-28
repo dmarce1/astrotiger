@@ -47,3 +47,4 @@ function(octoii_corner_enable_driver)
 endfunction()
 
 octoii_corner_enable_driver()
+octoii_corner_enable_evolution_test()
