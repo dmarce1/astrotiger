@@ -9,10 +9,10 @@ Build compare_patch_fields next to octoII or pass --compare. Omit --first
 to exercise every available assignment, or repeat --case for named controls.
 The separate noh_wall suite needs compare_amr_noh beside the driver. It
 checks both layouts, migration and a two-to-one checkpoint restart.
-For the gas tubes, noh_corner, radiation_hydro_3d or the full suite also pass --three
+For 1D acoustic waves, gas tubes, noh_corner, radiation_hydro_3d or the full suite pass --three
 'mpiexec -n 3' for changed-count restarts. Build compare_amr_leblanc for
-leblanc, compare_amr_tubes for the other tubes, compare_amr_corner for
-noh_corner and inspect_amr_coupled and
+leblanc, compare_amr_tubes for the other tubes, compare_amr_acoustic for
+1D sound waves, compare_amr_corner for noh_corner and inspect_amr_coupled and
 check_amr_coupling for the coupled case beside the driver.
 Configure both OCTOII_AMR_LAUNCHER and OCTOII_AMR_THREE_LAUNCHER.
 
@@ -32,6 +32,7 @@ writing thousands of Silo blocks. Use --gravity-checkpoints for full fields.
 
 import argparse
 import csv
+import filecmp
 import json
 import math
 import os
@@ -50,15 +51,19 @@ MANIFEST = Path(__file__).with_name("amr_coverage.json")
 TUBES = {"double_rarefaction": (196, .15, 413),
          "interacting_blasts": (200, .038, 1301),
          "shu_osher": (240, 1.8, 733)}
+ACOUSTIC = ("acoustic_left", "acoustic_right", "acoustic_standing")
 PULSES = ("gaussian_pulse", "gaussian_pulse_m1")
+STATIONARY = ("gaussian_pulse_p0", "gaussian_pulse_m0", "radiation_p0", "radiation_m0")
 ROTOR = "mhd_rotor_3d"
-DG_VOLUMES = ("gresho_3d", "kelvin_helmholtz_3d", ROTOR)
+DG_VOLUMES = ("gresho_3d", "kelvin_helmholtz_3d", ROTOR, *(name + "_3d" for name in ACOUSTIC))
 
 
 def options(problem, family, width, threshold=0.08):
     # Fix one synchronized step and a static hierarchy for the comparison.
     block = 4 if problem in ("sedov_3d", "cosmology_3d") else 2
     stop = ".0001" if problem == "cosmology_3d" else ".00001"
+    if problem in STATIONARY:
+        stop = ".001"
     interval = 4 if problem == ROTOR else 0
     result = [f"--run.problem={problem}", f"--grid.cellsPerAxis={width}",
               f"--run.finalTime={stop}", "--output.enabled=true", "--amr.levels=1",
@@ -92,7 +97,7 @@ def read_manifest():
     manifest = json.loads(MANIFEST.read_text(), object_pairs_hook=unique)
     cases, pilots = manifest["cases"], manifest["pilots"]
     dedicated = manifest["dedicated"]
-    if (manifest["schema"] != 1 or len(cases) != 40 + len(PULSES) + len(DG_VOLUMES) or
+    if (manifest["schema"] != 1 or len(cases) != 40 + len(PULSES) + len(STATIONARY) + len(DG_VOLUMES) or
             set(cases) & dedicated.keys() or
             (cases.keys() | dedicated.keys()) & pilots.keys()):
         raise ValueError("expected distinct baseline controls, dedicated suites and pilots")
@@ -135,17 +140,21 @@ def inspect(problem, family, width, output, traffic):
     cells = int(mesh["cells"])
     expected = 3 if (problem.endswith("_3d") or family.startswith("gravity") or
                      family in ("rad", "fld")) else 2
-    if problem == "radiation_front" or problem in PULSES:
+    if problem == "radiation_front" or problem in PULSES or problem in STATIONARY:
         expected = 1
     stop = .01 if family == "fld" else .0001 if problem == "cosmology_3d" else .00001
+    if problem in STATIONARY:
+        stop = .001
     if (dimensions != expected or setup["problem"] != problem or int(setup["width"]) != width or
             float(setup["final_time"]) != stop or
             setup["integrator"] != ("backward_euler" if family == "fld" else "rk")):
         raise ValueError(f"wrong driver or method {setup}")
+    # Pure scattering at degree zero samples static leaves without a source update.
+    updates = 0 if problem in STATIONARY and problem.startswith("gaussian_") else cells
     if (mesh["layout"] != "octree" or mesh["stepping"] != "synchronized" or
             int(mesh["finest_level"]) != 1 or int(mesh["patches"]) < 2 or
             not width**dimensions < cells < (2 * width)**dimensions or
-            int(mesh["fine_steps"]) != 1 or int(mesh["cell_updates"]) != cells):
+            int(mesh["fine_steps"]) != 1 or int(mesh["cell_updates"]) != updates):
         raise ValueError(f"expected one step on mixed levels {mesh}")
     if traffic["localities"] != 2 or min(traffic["transfer_buffers"], traffic["transfer_bytes"]) <= 0:
         raise ValueError("missing two-owner transfers")
@@ -158,7 +167,15 @@ def inspect(problem, family, width, output, traffic):
         if (traffic["halo_buffers"] < 2 or traffic["halo_bytes"] < 2 * 2 * 8 or
                 traffic["transfer_buffers"] < 2):
             raise ValueError("incomplete Gaussian owner exchange")
-    if family == "mhd":
+    if problem in STATIONARY:
+        # Degree zero has no spatial flux. Count off-console updates and
+        # result transfers, and reject a transport solver that sends halos.
+        if (setup["order"] != "1" or fields(output, "angular_degree=")["angular_degree"] != "0" or
+                fields(output, "steps=")["steps"] != "1" or int(mesh["layout_changes"]) != 0 or
+                traffic["halo_bytes"] != 0 or traffic["halo_buffers"] != 0 or
+                not 0 < traffic["remote_cells"] < cells):
+            raise ValueError(f"invalid stationary slab or remote work for {problem}")
+    elif family == "mhd":
         # Synchronized RK counts remote interiors once per stage.
         mode = fields(output, "mode=mhd ")
         if problem == ROTOR:
@@ -231,6 +248,55 @@ def patch_control(args, root, problem, family, width, *threshold):
     if not report or len(rows) != 1 or rows[0][2] != "0+1" or rows[0][1] != report["mesh"]["patches"]:
         raise ValueError(f"expected complete, mixed-level output {rows}")
     return dict(report, comparison="exact", outputs=rows)
+
+
+def compare_stationary(args, root, problem, width, *threshold):
+    flags = options(problem, "rad", width, *threshold)
+    profiles = []
+    for distributed in (False, True):
+        folder = root / ("two" if distributed else "one")
+        folder.mkdir()
+        output = patches.run([*patches.command(args, distributed), *flags], folder)
+        profiles.append(folder / f"{problem}.csv")
+        diagnostics = (fields(output, "problem="), fields(output, "angular_degree="),
+                       patches.diagnostics(output))
+        if not distributed:
+            reference = diagnostics
+    if diagnostics != reference or not filecmp.cmp(*profiles, shallow=False):
+        raise ValueError(f"different stationary profile or diagnostics for {problem}")
+    counters = fields(output, "localities=")
+    if any(not value.isdecimal() for value in counters.values()):
+        raise ValueError("invalid stationary traffic")
+    report = inspect(problem, "rad", width, output, {k: int(v) for k, v in counters.items()})
+    # Both sides can agree on a truncated output. Check the physical mesh too.
+    with profiles[0].open() as stream:
+        rows = csv.DictReader(stream)
+        extra = ("gas_energy", "gas_momentum") if problem.startswith("radiation_") else (
+            "E_telegraph", "F_telegraph")
+        if rows.fieldnames != ["x", "E", "F", "Pxx", *extra, "level", "dx"]:
+            raise ValueError(f"wrong moment fields for {problem}")
+        levels, count = set(), 0
+        occupied = bytearray(2 * width)
+        for row in rows:
+            level = int(row["level"])
+            dx = float(row["dx"])
+            if (None in row or None in row.values() or level not in (0, 1) or dx != 1 / (width << level) or
+                    any(not math.isfinite(float(v)) for v in row.values()) or float(row["F"]) != 0 or
+                    float(row["E"]) <= 0 or float(row["Pxx"]) != float(row["E"]) / 3):
+                raise ValueError(f"invalid stationary cell {row}")
+            index = float(row["x"]) / dx - .5
+            if not index.is_integer() or not 0 <= index < width << level:
+                raise ValueError("misaligned stationary cell")
+            first = int(index) << (1 - level)
+            for i in range(first, first + (2 >> level)):
+                if occupied[i]:
+                    raise ValueError("overlapping stationary cells")
+                occupied[i] = 1
+            levels.add(level)
+            count += 1
+    if levels != {0, 1} or not all(occupied) or count != int(report["mesh"]["cells"]):
+        raise ValueError(f"incomplete stationary mesh for {problem}")
+    return dict(report, comparison="exact stationary profile", diagnostics=fields(output, "steps="))
 
 
 def compare_fld(args, root, problem, width, threshold):
@@ -360,7 +426,12 @@ def compare_corner(args, root):
 def tube_report(problem, output, logs, layout, order):
     # The dedicated comparators check mesh, fields, history and signed fluxes
     # in the checkpoint data. Also require evidence of work on each owner.
-    width, end, split = (240, 6, 823) if problem == "leblanc" else TUBES[problem]
+    wave = problem in ACOUSTIC
+    standing = problem == "acoustic_standing"
+    if wave:
+        width, end, split = 128, 1, 631 if standing else 313
+    else:
+        width, end, split = (240, 6, 823) if problem == "leblanc" else TUBES[problem]
     saved = fields(output, f"PASS order={order} ")
     if (saved["layout"] != layout or saved["bitwise"] != "3" or
             not 0 < float(saved["checkpoint_time"]) < end or
@@ -369,21 +440,34 @@ def tube_report(problem, output, logs, layout, order):
 
     history = ("steps", "updates", "regrids", "refined", "coarsened")
     remote = ("remote_cf_faces", "stage_bytes", "stage_packets")
+    if wave:
+        remote += ("remote_seam_faces", "remote_mixed_seam_faces")
     # The symmetric fan can have a fixed two-way cut. After the split,
     # three owners exchange same-level faces even when no level cut remains.
-    stationary = problem == "double_rarefaction" and layout == "octree"
+    stationary = (problem == "double_rarefaction" or standing) and layout == "octree"
     rows = {}
     for run, sites in (("one", 1), ("two", 2), ("two_to_one", 1), ("two_to_three", 3)):
         row = fields(logs[run], f"case={problem} ")
         rows[run] = row
-        required = remote[1:] if stationary and sites == 3 else remote
+        required = remote[:-1] if standing else remote
+        if stationary and sites == 3:
+            required = required[1:]
         if (row["amr"] != "1" or int(row["order"]) != order or int(row["sites"]) != sites or
                 int(row["nx"]) != width or float(row["t"]) != end or int(row["steps"]) <= split or
-                any(int(row[k]) <= 0 or row[k] != rows["one"][k] for k in history) or
+                any(row[k] != rows["one"][k] or int(row[k]) < (0 if standing and k == "coarsened" else 1)
+                    for k in history) or
                 int(row["remote_cf_faces"]) < 0 or
                 any((int(row[k]) <= 0 if sites > 1 else int(row[k]) != 0) for k in required)):
             raise ValueError(f"incomplete {layout} {problem} evolution in {run}")
-        if problem in TUBES:
+        if wave:
+            # Count actual coarse/fine exchanges across the periodic seam.
+            # The standing crest can keep the seam entirely on one level.
+            joint = int(row["remote_mixed_seam_faces"])
+            if (int(row["mixed_faces"]) <= 0 or
+                    not 0 <= joint <= min(int(row["remote_cf_faces"]), int(row["remote_seam_faces"])) or
+                    any(not math.isfinite(float(row[k])) for k in ("phase_error", "amplitude_loss"))):
+                raise ValueError(f"invalid periodic wave in {run}")
+        if wave or problem in TUBES:
             if (any(not abs(float(row[k + "_error"])) < 5.e-12 for k in ("mass", "energy", "momentum")) or
                     any(not 0 < float(row[k]) < math.inf for k in ("rho_min", "p_min", "peak_field_bytes")) or
                     (int(row["peak_ghost_cells"]) > 0) != (sites > 1)):
@@ -399,27 +483,30 @@ def tube_report(problem, output, logs, layout, order):
                 raise ValueError(f"invalid {layout} LeBlanc {key} budget in {run}")
 
     # The single-site restart keeps the saved migration count. Resuming
-    # on three sites must move additional cells after the checkpoint.
+    # on three sites moves more cells unless the crest has stopped moving.
     migrated = int(rows["two_to_one"]["migrated"])
     full = int(rows["two"]["migrated"])
+    resumed = int(rows["two_to_three"]["migrated"])
     if (int(rows["one"]["migrated"]) != 0 or not 0 <= migrated <= full or
             (not stationary and full == 0) or (problem == "leblanc" and migrated == 0) or
-            int(rows["two_to_three"]["migrated"]) <= migrated):
+            resumed < migrated or (not standing and resumed == migrated)):
         raise ValueError(f"missing {layout} {problem} migration")
     return dict(evolution=rows["two"], checkpoint=saved, saved_migrations=migrated,
                 three={key: rows["two_to_three"][key] for key in (*remote, "migrated")})
 
 
 def compare_tube(args, root, problem):
-    air = problem in TUBES
-    target = "tubes" if air else "leblanc"
+    target = "acoustic" if problem in ACOUSTIC else "tubes" if problem in TUBES else "leblanc"
     suite = Path(__file__).resolve().parents[1] / "tests" / f"check_amr_{target}.py"
     work = root / problem
-    select = ["--case", problem] if air else []
+    select = ["--case", problem] if target != "leblanc" else []
     output = patches.run([sys.executable, "-B", suite, args.driver,
                           args.driver.with_name(f"compare_amr_{target}"), *select, "--launcher", args.launcher,
                           "--three", args.three, "--work", work], root)
-    for name in ("wrong_order", "wrong_problem" if air else "invalid_last_cell"):
+    rejections = ("wrong_order", "wrong_problem" if select else "invalid_last_cell")
+    if problem in ACOUSTIC:
+        rejections = ("wrong_profile", "wrong_topology")
+    for name in rejections:
         if fields(output, f"PASS rejected={name} ")["sites"] != "2":
             raise ValueError(f"missing distributed {problem} rejection for {name}")
     reports = {}
@@ -427,7 +514,9 @@ def compare_tube(args, root, problem):
         logs = {run: (work / layout / run / "run.log").read_text()
                 for run in ("one", "two", "two_to_one", "two_to_three")}
         reports[layout] = tube_report(problem, output, logs, layout, order)
-    return dict(comparison="exact fields, history and boundary fluxes", restarts=[1, 3], layouts=reports)
+    comparison = ("exact wave fields and history" if problem in ACOUSTIC else
+                  "exact fields, history and boundary fluxes")
+    return dict(comparison=comparison, restarts=[1, 3], layouts=reports)
 
 
 def coupled_report(output):
@@ -460,16 +549,18 @@ def rejection(args, root, name, distributed, reason=""):
     command = patches.command(args, distributed)
     if not distributed:
         command.append("--amr.distributed=true")
-    width = 64 if name in PULSES or name == "leblanc" else 8
+    width = 64 if name in PULSES or name in STATIONARY or name == "leblanc" else 8
     command.extend([f"--run.problem={name}", "--amr.levels=1", "--output.enabled=false",
                     f"--grid.cellsPerAxis={width}", "--run.finalTime=.00001"])
     message = "Distributed AMR requires a patch problem and at least two HPX localities"
-    if name in ("noh_wall", "noh_corner", "leblanc", *TUBES):
+    if name in ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC):
         command.append("--amr.subcycle=true")
         if name in TUBES:
             command.append("--hydro.gamma=1.4")
         message = f"{name} AMR requires --amr.subcycle=false"
-    elif name in PULSES:
+    elif name in PULSES or name in STATIONARY:
+        if name in STATIONARY:
+            command.extend(["--amr.subcycle=false", "--amr.regridInterval=0"])
         command.extend(["--amr.layout=octree", "--amr.blockSize=2", "--grid.order=3"])
         message = f"{name} AMR requires grid.order=1"
     elif name == ROTOR:
@@ -537,9 +628,9 @@ def main():
         rejected = ["one-site sod"]
         with tempfile.TemporaryDirectory(prefix="octoII-reject-") as root:
             rejection(args, root, "sod", False)
-            for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES, ROTOR)),
+            for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC, ROTOR)),
                                   ("hlld", (ROTOR,)),
-                                  ("order-3", PULSES), ("order-1", DG_VOLUMES),
+                                  ("order-3", (*PULSES, *STATIONARY)), ("order-1", DG_VOLUMES),
                                   ("order-2", ("radiation_hydro_3d",)), ("", pilots)):
                 for name in names:
                     rejection(args, root, name, True, reason)
@@ -551,7 +642,7 @@ def main():
         parser.error("unknown or repeated control")
     if not (args.three and shlex.split(args.three)):
         for name in names:
-            if cases[name][0] in ("corner", "leblanc", "tube", "coupled"):
+            if cases[name][0] in ("corner", "leblanc", "tube", "acoustic", "coupled"):
                 parser.error(f"{name} also needs a three-locality HPX --three launcher")
     failed = passed = 0
     for name in names:
@@ -565,10 +656,12 @@ def main():
                     report = compare_noh(args, Path(root))
                 elif family == "corner":
                     report = compare_corner(args, Path(root))
-                elif family in ("leblanc", "tube"):
+                elif family in ("leblanc", "tube", "acoustic"):
                     report = compare_tube(args, Path(root), name)
                 elif family == "coupled":
                     report = compare_coupled(args, Path(root))
+                elif name in STATIONARY:
+                    report = compare_stationary(args, Path(root), name, *params)
                 elif family == "mcfld":
                     report = compare_mc(args, Path(root), name, *params)
                 elif family == "fld":

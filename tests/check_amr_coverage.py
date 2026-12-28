@@ -29,8 +29,13 @@ class Coverage(unittest.TestCase):
                          ["sod", "alfven_wave_3d", "streaming_front_m4", "sedov_3d"])
         for name in ("gaussian_pulse", "gaussian_pulse_m1"):
             self.assertEqual(self.cases[name], ["rad", 64])
+        for name in ("gaussian_pulse_p0", "gaussian_pulse_m0", "radiation_p0", "radiation_m0"):
+            self.assertEqual(self.cases[name][:2], ["rad", 64])
         for name in ("gresho_3d", "kelvin_helmholtz_3d"):
             self.assertEqual(self.cases[name][0], "euler")
+        for name in ("acoustic_left", "acoustic_right", "acoustic_standing"):
+            self.assertEqual(self.cases[name], ["acoustic"])
+            self.assertEqual(self.cases[name + "_3d"][:2], ["euler", 12])
         for name in ("double_rarefaction", "interacting_blasts", "shu_osher"):
             self.assertEqual(self.cases[name], ["tube"])
         self.assertEqual(self.cases["mhd_rotor_3d"], ["mhd", 8])
@@ -44,7 +49,7 @@ class Coverage(unittest.TestCase):
         self.assertEqual(self.cases["radiation_hydro_3d"], ["coupled"])
         self.assertFalse(self.pilots)
         for name, (family, *params) in self.cases.items():
-            if family not in ("fld", "mcfld", "noh", "corner", "leblanc", "tube", "coupled"):
+            if family not in ("fld", "mcfld", "noh", "corner", "leblanc", "tube", "acoustic", "coupled"):
                 options = coverage.options(name, family, *params)
                 self.assertIn("--run.problem=" + name, options)
                 self.assertIn("--amr.levels=1", options)
@@ -183,6 +188,27 @@ class Traffic(unittest.TestCase):
             with self.subTest(change=new), self.assertRaises(ValueError):
                 coverage.inspect(name, "mhd", 8, output.replace(old, new), counts)
 
+    def test_stationary_requires_remote_cells_without_halos(self):
+        for name in coverage.STATIONARY:
+            output = (f"problem={name} final_time=0.001 width=64 order=1 integrator=rk\n"
+                      "angular_degree=0\n"
+                      "amr dimensions=1 layout=octree patches=40 cells=80 finest_level=1 "
+                      "layout_changes=0 stepping=synchronized fine_steps=1 cell_updates=80\n"
+                      "steps=1 energy=1 flux=0\n")
+            if name.startswith("gaussian_"):
+                output = output.replace("cell_updates=80", "cell_updates=0")
+            traffic = dict(localities=2, remote_cells=40, transfer_bytes=640, transfer_buffers=2,
+                           halo_bytes=0, halo_buffers=0)
+            coverage.inspect(name, "rad", 64, output, traffic)
+            for change in (dict(remote_cells=0), dict(remote_cells=80), dict(transfer_bytes=0),
+                           dict(transfer_buffers=0), dict(halo_bytes=8), dict(halo_buffers=1)):
+                with self.subTest(name=name, change=change), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 64, output, dict(traffic, **change))
+            for bad in ("order=3", "angular_degree=1", "steps=2", "layout_changes=1"):
+                with self.subTest(name=name, bad=bad), self.assertRaises(ValueError):
+                    text = re.sub(rf"\b{bad.split('=')[0]}=\S+", bad, output)
+                    coverage.inspect(name, "rad", 64, text, traffic)
+
     def test_no_remote_mhd_work(self):
         output = self.front.replace("streaming_front_m4", "alfven_wave_3d").replace("order=1", "order=3")
         output = output.replace("halo_bytes=41600 halo_buffers=2", "remote_cells=0")
@@ -293,6 +319,38 @@ class Traffic(unittest.TestCase):
                     "p_min=0", "mass_error=nan", "energy_error=1", "nx=200", "steps=413"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 report(two=re.sub(rf"\b{bad.split('=')[0]}=\S+", bad, logs["two"]))
+
+    def test_periodic_wave_work(self):
+        saved = "PASS order=2 layout=octree bitwise=3 conservation=2e-16 checkpoint_time=.25"
+
+        def check(standing, change=None):
+            name = "acoustic_standing" if standing else "acoustic_left"
+
+            def log(sites, migrated):
+                peer = int(sites > 1)
+                cf = int(sites == 2 or (sites == 3 and not standing))
+                return (f"case={name} amr=1 steps=1200 t=1 nx=128 order=2 sites={sites} "
+                        f"updates=5000 regrids=3 refined=4 coarsened={int(not standing)} migrated={migrated} "
+                        f"remote_cf_faces={cf} stage_bytes={64 * peer} stage_packets={2 * peer} "
+                        f"mixed_faces=1 remote_seam_faces={peer} remote_mixed_seam_faces={int(not standing) * peer} "
+                        f"peak_ghost_cells={peer} peak_field_bytes=100 rho_min=.99 p_min=.6 "
+                        "phase_error=0 amplitude_loss=0 mass_error=0 energy_error=0 momentum_error=0")
+
+            logs = dict(one=log(1, 0), two=log(2, 8), two_to_one=log(1, 8),
+                        two_to_three=log(3, 8 if standing else 16))
+            if change:
+                key = change.split("=")[0]
+                logs["two"] = re.sub(rf"\b{key}=\S+", change, logs["two"])
+            return coverage.tube_report(name, saved, logs, "octree", 2)
+
+        self.assertEqual(check(True)["three"]["remote_cf_faces"], "0")
+        self.assertEqual(check(False)["three"]["remote_mixed_seam_faces"], "1")
+        for bad in ("remote_mixed_seam_faces=0", "remote_mixed_seam_faces=2",
+                    "mixed_faces=0", "phase_error=nan"):
+            with self.subTest(change=bad), self.assertRaises(ValueError):
+                check(False, bad)
+        with self.assertRaises(ValueError):
+            check(True, "remote_seam_faces=0")
 
     def test_changed_method(self):
         with self.assertRaisesRegex(ValueError, "method"):
