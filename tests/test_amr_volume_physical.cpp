@@ -13,6 +13,7 @@
 #include <hpx/hpx.hpp>
 #include <hpx/hpx_init.hpp>
 
+#include "amr_planar_report.hpp"
 #include "amr_planar_step.hpp"
 #include "amr_volume_physical_mesh.hpp"
 #include "amr_volume_physical_run.hpp"
@@ -27,11 +28,12 @@ void require(bool ok, char const* message) {
 }
 
 template <class State>
-void uniform(std::string const& name, int width, double end) {
-    fv::Domains const domains{ref::Domain(name, width), ref::Domain(name, width * 2)};
+void uniform(std::string const& name, int width, double end, int ripples = 1) {
+    fv::Domains const domains{ref::Domain(name, width, 0, ripples), ref::Domain(name, width * 2, 0, ripples)};
     auto const& d = domains[0];
     ref::Grid<State> native(d);
-    fv::Mesh<State> mesh(width, amr::volume_physical::layout(width, name));
+    fv::Mesh<State> mesh(width, amr::volume_physical::layout(width, name),
+        amr::volume_physical::boundaries(name));
     auto const visit = [&](auto const& fn) {
         for (int p = 0; p < int(mesh.layout.size()); ++p) {
             if (!mesh.part.owns(p)) continue;
@@ -64,7 +66,8 @@ void uniform(std::string const& name, int width, double end) {
         time = dt >= left ? end : time + dt;
         ++cycles;
     }
-    if (!dist::rank()) std::printf("Uniform %s width=%d cycles=%d bitwise\n", name.c_str(), width, cycles);
+    if (!dist::rank()) std::printf("Uniform %s width=%d ripples=%d cycles=%d bitwise\n",
+        name.c_str(), width, ripples, cycles);
 }
 
 // Independent two-by-two quadrature of the upstream spherical solution on
@@ -107,7 +110,8 @@ void failure() {
     constexpr int width = 10;
     std::string const name = "implosion_3d";
     fv::Domains const domains{ref::Domain(name, width), ref::Domain(name, 2 * width)};
-    fv::Mesh<State> mesh(width, amr::volume_physical::layout(width, name));
+    fv::Mesh<State> mesh(width, amr::volume_physical::layout(width, name),
+        amr::volume_physical::boundaries(name));
     auto const target = dist::sites() - 1;
     auto const checkVote = [&] {
         bool rejected = false;
@@ -152,6 +156,135 @@ void failure() {
     require(ok, "retry lost boundary flux");
 }
 
+// A discrete hydrostatic contact with the native pressure slope and no
+// perturbation. Pressure forces must balance gravity on each level and at
+// both coarse/fine cuts. Use the accepted source totals, not a perturbed
+// initial state recomputed by the production output routine.
+void hydrostatic() {
+    using State = ref::VolumeMonatomic;
+    constexpr int w = 12;
+    std::string const name = "rayleigh_taylor_3d";
+    fv::Domains const domains{ref::Domain(name, w), ref::Domain(name, 2 * w)};
+    fv::Mesh<State> mesh(w, amr::volume_physical::layout(w, name), fv::rtTopology<3>);
+    auto const visit = [&](auto const& fn) {
+        for (int p = 0; p < int(mesh.layout.size()); ++p) {
+            if (!mesh.part.owns(p)) continue;
+            auto const& [level, box] = mesh.layout[p];
+            forEach(box, [&](auto const& x) {
+                double const y = domains[level].y(x[1]);
+                double const rho = y < 0.5 ? 1 : 2;
+                fn(mesh.cells[p][box.flatten(x)], rho, 2.5 - 0.5 * rho * (y - 0.5));
+            });
+        }
+    };
+    visit([](State& u, double rho, double pressure) { u = ref::gas<State>(rho, 0, 0, pressure); });
+    bool ok = true;
+    std::array<double, 8> totals{};
+    for (auto const& [a, b, axis, half] : mesh.plan.interfaces) {
+        if (!mesh.part.owns(a.patch)) continue;
+        if (half >= 0) {
+            ok &= axis == 1;
+            ++totals[0];
+            totals[1] += !mesh.part.owns(b.patch);
+        }
+        if (!mesh.layout[b.patch].box.lowerBound(axis)) {
+            ok &= axis != 1;
+            ++totals[axis == 0 ? 2 : 3];
+        }
+    }
+    fv::Stepper<State> step(mesh, domains);
+    constexpr double end = 0.25;
+    double time = 0;
+    double residual = 0;
+    int cycles = 0;
+    while (time < end) {
+        double const left = end - time;
+        double const dt = step.advance(time, left);
+        time = dt >= left ? end : time + dt;
+        ++cycles;
+        visit([&](State const& u, double rho, double pressure) {
+            ok &= u.sanityCheck() && std::isfinite(u.getPressure());
+            residual = std::max({residual, std::abs(u.getDensity() - rho), std::abs(u.getPressure() - pressure),
+                std::abs(u[0]), std::abs(u[1]), std::abs(u[2])});
+        });
+    }
+    for (auto const& side : step.boundaries) {
+        ok &= side.axis == 1 && !side.total[0] && !side.total[2] && !side.total[3] && !side.total[4];
+        totals[side.sign < 0 ? 4 : 5] += side.total[1];
+    }
+    for (auto const& source : step.sources) {
+        totals[6] += source.impulse;
+        totals[7] += source.work;
+    }
+    std::vector<std::vector<double>> send(dist::sites());
+    send[0].assign(totals.begin(), totals.end());
+    totals = {};
+    for (auto const& row : dist::exchange(std::move(send)))
+        for (std::size_t i = 0; i < row.size(); ++i) totals[i] += row[i];
+    double const peak = dist::maximum({residual, 0, 0, 0})[0];
+    if (!dist::rank()) {
+        // Eight coarse and eight fine y layers. Two transitions each touch
+        // (2w)^2 subfaces. Count every periodic wrap in both directions.
+        ok &= totals[0] == 8 * w * w && (dist::sites() == 1 || totals[1] > 0);
+        ok &= totals[2] == 24 * w && totals[3] == 24 * w;
+        ok &= std::abs(totals[4] - 2.75 * end) < 2.e-13 && std::abs(totals[5] - 2 * end) < 2.e-13;
+        ok &= std::abs(totals[6] + 0.75 * end) < 2.e-13 && std::abs(totals[7]) < 2.e-13;
+        std::printf("RT quiet cycles=%d peak=%.9g cf=%.0f remote_cf=%.0f wrap_x=%.0f wrap_z=%.0f "
+                    "impulse=%.15g work=%.9g\n",
+            cycles, peak, totals[0], totals[1], totals[2], totals[3], totals[6], totals[7]);
+    }
+    require(ok && step.retries == 0 && peak < 2.e-13, "mixed RT equilibrium drift");
+}
+
+// Use the native perturbed state for an independent work check. A rejected
+// trial at one site must leave both gravity totals untouched on every site.
+void gravityBudget() {
+    using State = ref::VolumeMonatomic;
+    std::string const name = "rayleigh_taylor_3d";
+    constexpr int w = 12;
+    fv::Domains const d{ref::Domain(name, w), ref::Domain(name, 2 * w)};
+    fv::Mesh<State> mesh(w, amr::volume_physical::layout(w, name), fv::rtTopology<3>);
+    State* last = nullptr;
+    for (int p = 0; p < int(mesh.layout.size()); ++p) {
+        if (!mesh.part.owns(p)) continue;
+        auto const& [l, box] = mesh.layout[p];
+        forEach(box, [&](auto const& x) {
+            last = &mesh.cells[p][box.flatten(x)];
+            *last = ref::cellProfile<State>(d[l], x[0], x[1], x[2]);
+        });
+    }
+    require(last != nullptr, "missing RT owner work");
+    fv::Stepper<State> step(mesh, d);
+    double const tau = last->getTau();
+    if (dist::rank() + 1 == dist::sites()) last->setTau(-1.);
+    constexpr double dt = 1.e-4;
+    bool rejected = false;
+    try {
+        step.advance(0, dt);
+    } catch (std::runtime_error const&) {
+        rejected = true;
+    }
+    last->setTau(tau);
+    bool ok = rejected && step.retries == 20;
+    for (auto const& s : step.sources) ok &= s.impulse == 0 && s.work == 0;
+    for (auto const& side : step.boundaries) ok &= side.total[1] == 0;
+    require(ok, "rejected RT source leaked");
+    require(step.advance(0, dt) == dt, "RT retry failed");
+    fv::Report<State> report;
+    report.collect(mesh, step, d, false);
+    if (!dist::rank()) {
+        // Each 1-cos factor integrates to one. The two half-height
+        // layers have densities 1 and 2 and the profile is symmetric in y.
+        ok &= std::abs(report.initial[1] - 0.00375) < 2.e-14;
+        ok &= std::abs(report.initial[3] - 1.5) < 2.e-13;
+        ok &= std::abs(report.work + 0.001875 * dt) < 1.e-17;
+        ok &= std::abs(report.impulse + 0.75 * dt) < 1.e-16;
+        for (double r : report.error) ok &= std::abs(r) < 2.e-13;
+        std::printf("RT retry work=%.16g impulse=%.16g\n", report.work, report.impulse);
+    }
+    require(ok, "incorrect RT source integral");
+}
+
 }    // namespace
 
 void checkVolumePhysical() {
@@ -165,6 +298,8 @@ void checkVolumePhysical() {
     a.blockSize = 2;
     uniform<ref::VolumeAir>("implosion_3d", 8, 2.5);
     uniform<ref::VolumeMonatomic>("noh_3d", 8, 0.6);
+    uniform<ref::VolumeMonatomic>("rayleigh_taylor_3d", 8, 0.25);
+    uniform<ref::VolumeMonatomic>("rayleigh_taylor_3d", 8, 0.25, 3);
     a.levels = 1;
     a.subcycle = false;
     a.regridByFineStep = false;
@@ -173,6 +308,8 @@ void checkVolumePhysical() {
     a.distributed = dist::sites() > 1;
     inflow();
     failure();
+    hydrostatic();
+    gravityBudget();
     if (!dist::rank()) std::puts("PASS global failure votes, rollback, retry and wall impulse");
 }
 
@@ -185,6 +322,7 @@ int main(int argc, char** argv) {
     options.add_options()("sites", po::value<int>()->required(), "Required localities");
     options.add_options()("full", "Write both nominal-time volume solutions");
     options.add_options()("fine", "Write the higher-resolution Noh solution");
+    options.add_options()("rt", "Write the nominal-time Rayleigh-Taylor solution");
     params.desc_cmdline = options;
     return hpx::init([](po::variables_map& vm) {
         bool failed = vm["sites"].as<int>() != int(dist::sites());
@@ -211,6 +349,10 @@ int main(int argc, char** argv) {
                     problems::runAmrVolumePhysical({name, noh ? 0.6 : 2.5, width, 1, true, 0, restart, 0});
                 }
             });
+        }
+        if (!failed && vm.count("rt")) {
+            std::string const restart;
+            run([&] { problems::runAmrVolumePhysical({"rayleigh_taylor_3d", 5, 12, 1, true, 0, restart, 0}); });
         }
         hpx::finalize();
         return int(failed);
