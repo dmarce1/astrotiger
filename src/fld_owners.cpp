@@ -14,6 +14,7 @@
 #include "amr_collectives.hpp"
 #include "amr_partition.hpp"
 #include "amr_ratio.hpp"
+#include "amr_regrid.hpp"
 #include "constants.hpp"
 #include "fld_owners.hpp"
 #include "multigroup.hpp"
@@ -37,6 +38,7 @@ struct GrayOwner::Impl {
     double speed = getCodeConstants().c;
     double time = 0;
     std::size_t steps = 0;
+    bool pending = false;
     std::vector<Patch> patches;
     std::vector<double> values, trial;
     std::optional<Exchange> exchange;
@@ -126,11 +128,29 @@ Layout const &GrayOwner::layout() const { return impl_->layout; }
 int GrayOwner::width() const { return impl_->width; }
 bool GrayOwner::periodic() const { return impl_->options.boundary == Boundary::periodic; }
 
+GraySetup GrayOwner::setup() const {
+    return {impl_->width, impl_->length, impl_->medium, impl_->options};
+}
+
+int GrayOwner::untilRegrid() const {
+    auto const &a = getOptions().amr;
+    if (!a.levels) return std::numeric_limits<int>::max();
+    return impl_->pending ? 0 : amr::RegridSchedule(a, 0).until(steps());
+}
+
+void GrayOwner::finishRegrid() { impl_->pending = false; }
+
 std::unique_ptr<GrayOwner> GrayOwner::remap(Layout layout, std::vector<double> values) const {
-    auto state = std::make_unique<Impl>(std::move(layout), impl_->width, impl_->length,
-        impl_->medium, impl_->options, nullptr, std::move(values));
-    state->time = impl_->time;
-    state->steps = impl_->steps;
+    return restored(setup(), std::move(layout), std::move(values), time(), steps(), false);
+}
+
+std::unique_ptr<GrayOwner> GrayOwner::restored(GraySetup const &setup, Layout layout,
+    std::vector<double> values, double time, std::size_t steps, bool pending) {
+    auto state = std::make_unique<Impl>(std::move(layout), setup.width, setup.length,
+        setup.medium, setup.options, nullptr, std::move(values));
+    state->time = time;
+    state->steps = steps;
+    state->pending = pending;
     return std::unique_ptr<GrayOwner>(new GrayOwner(std::move(state)));
 }
 
@@ -155,7 +175,9 @@ long double GrayOwner::localEnergy() const {
 GrayBatch GrayOwner::advance(double dt, int steps) {
     auto &state = *impl_;
     // A mismatched interval must fail before anyone enters the first solve.
-    double const step = dt > 0 && std::isfinite(dt) ? dt : 0.;
+    bool const fits = steps > 0 && steps <= untilRegrid() &&
+        std::size_t(steps) < std::numeric_limits<std::size_t>::max() - state.steps;
+    double const step = fits && dt > 0 && std::isfinite(dt) ? dt : 0.;
     auto const vote = dist::maximum({step, -step, double(steps), -double(steps)});
     if (!(vote[0] > 0 && vote[0] == -vote[1] && vote[2] > 0 && vote[2] == -vote[3]))
         throw std::invalid_argument("Invalid or inconsistent gray FLD interval");
@@ -164,6 +186,8 @@ GrayBatch GrayOwner::advance(double dt, int steps) {
     double const travel = state.speed * dt / m.lightRatio;
     auto const bytes = state.rows.bytes(), packets = state.rows.packets();
     GrayBatch batch;
+    auto const &a = getOptions().amr;
+    amr::RegridSchedule const schedule(a, 0);
     for (int stepIndex = 0; stepIndex < steps; ++stepIndex) {
         double const next = state.time + dt;
         if (!(next > state.time && std::isfinite(next)))
@@ -177,6 +201,7 @@ GrayBatch GrayOwner::advance(double dt, int steps) {
         }
         state.time = next;
         ++state.steps;
+        state.pending = a.levels && schedule.due(state.steps);
         batch.updates += cells();
         batch.diffusion.cycles += result.cycles;
         batch.diffusion.relativeResidual = std::max(
