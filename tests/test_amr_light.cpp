@@ -290,9 +290,29 @@ void largePatch() {
     require(two[7] == count, "truncated final slab");
 }
 
+// A valid restart can have a patch sum outside double's range. Weighting
+// by the cell volume brings all four global moments back into range.
+void largeMoments() {
+    if constexpr (std::numeric_limits<long double>::max_exponent <=
+        std::numeric_limits<double>::max_exponent) return;
+
+    d::LightMesh reference(4, 0, mode, 2);
+    reference.initialize([](Point) { return Light({0x1p1022, -0x1p1022, 0x1p1021, 0x1p1023}); });
+    Stream stream(4, 0, mode, 2, false);
+    restore(stream, reference);
+    bool remote = false;
+    for (std::size_t p = 0; p < stream.size(); ++p) remote |= stream.owner(p) != 0;
+    require(d::sites() == 1 || remote, "no remote large-moment patch");
+    std::array<double, 5> sum{};
+    stream.addTotals(sum, 1., 1.);
+    require(sum == std::array<double, 5>{0x1p1022, -0x1p1022, 0x1p1021, 0., 0x1p1023},
+        "remote M1 patch sum overflowed before volume weighting");
+}
+
 void exercise() {
     if (auto const *expected = std::getenv("OCTOII_TEST_SITES"))
         require(d::sites() == std::stoul(expected), "wrong locality count");
+    largeMoments();
     largePatch();
     regrid(2, mode);
     regrid(3, mode);

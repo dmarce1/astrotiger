@@ -302,7 +302,7 @@ void ResidentLight::fetchLight(
 
 namespace amr::distributed::light {
 
-enum class Phase { pulse, totals, tag, change };
+enum class Phase { pulse, tag, change };
 
 struct Job {
     Phase phase;
@@ -358,6 +358,17 @@ Sums sumPatch(LightMesh const &mesh, std::size_t p) {
     return sum;
 }
 
+// A patch sum can exceed DBL_MAX before the cell volume is applied.
+// Use HPX's native long-double serialization and retain global patch
+// order, including the rounding of each addition to the gas totals.
+std::vector<Sums> patchSums(MeshToken key) {
+    auto const &mesh = lightMesh(key);
+    std::vector<Sums> sums;
+    for (std::size_t p = 0; p < mesh.size(); ++p)
+        if (mesh.owns(p)) sums.push_back(sumPatch(mesh, p));
+    return sums;
+}
+
 WorkerReply worker(Job job) {
     auto &owner = slot.get(job.key);
     auto &mesh = owner.mesh;
@@ -376,20 +387,6 @@ WorkerReply worker(Job job) {
     if (!owner.sealed) throw std::logic_error("Incomplete M1 owner");
     if (job.phase == Phase::tag)
         return {{}, tags(mesh, owner.block, job.threshold)};
-    if (job.phase == Phase::totals) {
-        Packet sums;
-        if (rank()) {
-            // Preserve extended-precision patch sums in the double wire format.
-            for (std::size_t p = 0; p < mesh.size(); ++p) {
-                if (!mesh.owns(p)) continue;
-                for (auto const value : sumPatch(mesh, p)) {
-                    sums.push_back(double(value));
-                    sums.push_back(double(value - sums.back()));
-                }
-            }
-        }
-        return {{}, std::move(sums)};
-    }
 
     auto change = slot.prepare(job.key, job.next);
     std::exception_ptr failure;
@@ -421,6 +418,7 @@ WorkerReply worker(Job job) {
 
 }    // namespace amr::distributed::light
 
+HPX_PLAIN_ACTION(amr::distributed::light::patchSums, sumAmrLight_action);
 HPX_PLAIN_ACTION(amr::distributed::light::worker, evolveAmrLight_action);
 
 namespace amr::distributed {
@@ -502,28 +500,27 @@ bool ResidentLight::adapt(double threshold) {
 
 void ResidentLight::addTotals(std::array<double, 5> &sum, double ratio, double c) const {
     auto const &mesh = lightMesh(key());
-    auto const replies = light::dispatch({light::Phase::totals, token_});
-    std::vector<std::size_t> cursor(replies.size());
+    std::vector<hpx::shared_future<std::vector<light::Sums>>> sums(sites());
+    std::vector<std::size_t> cursor(sums.size());
     for (std::size_t p = 0; p < mesh.size(); ++p) {
         auto const peer = mesh.owner(p);
-        light::Sums patch;
-        if (!peer) {
-            patch = light::sumPatch(mesh, p);
-        } else {
-            auto const &data = replies[peer].values;
-            auto &pos = cursor[peer];
-            for (auto &v : patch) {
-                v = static_cast<long double>(data.at(pos)) + data.at(pos + 1);
-                pos += 2;
-            }
-        }
+        if (peer && !sums[peer].valid())
+            sums[peer] = hpx::async<sumAmrLight_action>(workerTargets()[peer], token_).share();
+    }
+    // Drain all reads before a failure can release the resident mesh.
+    for (auto const &reply : sums)
+        if (reply.valid()) reply.wait();
+    for (std::size_t p = 0; p < mesh.size(); ++p) {
+        auto const peer = mesh.owner(p);
+        auto const patch = peer ? sums[peer].get().at(cursor[peer]++) : light::sumPatch(mesh, p);
         double const h = 1. / (width_ * refinementPower(mesh.region(p).level));
         double const weight = ratio * h * h * h;
         for (std::size_t f = 0; f < fields; ++f)
             sum[f == 3 ? 4 : f] += weight * patch[f] / (f == 3 ? 1 : c);
     }
-    for (std::size_t i = 1; i < replies.size(); ++i)
-        if (cursor[i] != replies[i].values.size()) throw std::runtime_error("M1 totals length");
+    for (std::size_t i = 1; i < sums.size(); ++i)
+        if (sums[i].valid() && cursor[i] != sums[i].get().size())
+            throw std::runtime_error("M1 totals length");
 }
 
 }    // namespace amr::distributed
