@@ -16,6 +16,7 @@
 
 namespace problems {
 void runAmrNoh(Run const& run);
+void runAmrLeBlanc(Run const& run);
 }
 
 namespace amr::noh {
@@ -62,7 +63,7 @@ class Stepper {
     }
 
     double width(int p) const {
-        return 1. / (mesh.width * refinementPower(mesh.layout[p].level));
+        return mesh.dx(mesh.layout[p].level);
     }
 
     // Zeng, arXiv:1301.0967, Table 4.1. The nonuniform MC half-slope
@@ -167,8 +168,8 @@ class Stepper {
         for (auto& patch : owned) {
             int const p = patch.index;
             double const delta = dt / patch.dx;
-            // Mirrored wall Riemann flux retains only normal momentum.
-            // Integrate accepted RK fluxes, not the first cell pressure.
+            // The stock boundary operator returns the reflected momentum flux
+            // for a Noh wall or the endpoint state flux for LeBlanc.
             mesh.plan.forEachPhysicalFace(mesh.layout, p, [&](Cell c, int axis, int side) {
                 auto& flux = side < 0 ? patch.lo : patch.hi;
                 flux = reference::boundaryFlux(domain, from[p][c.index], axis, side, 0, t);
@@ -219,10 +220,10 @@ class Stepper {
 
 public:
     Stepper(Mesh& m, int requestedOrder)
-      : mesh(m), order(requestedOrder), domain("noh_wall", m.width),
+      : mesh(m), order(requestedOrder), domain(name(m.problem), m.width),
         stage(order == 2 ? m.field() : Field{}), next(m.field()), slot(m.layout.size(), -1) {
         if (order != 1 && order != 2) {
-            throw std::invalid_argument("Noh wall FV requires order 1 or 2");
+            throw std::invalid_argument("1D FV requires order 1 or 2");
         }
         for (int p = 0; p < int(mesh.layout.size()); ++p) {
             if (mesh.part.owns(p)) {
@@ -270,7 +271,7 @@ public:
             history.time += dt;
             return dt;
         }
-        throw std::runtime_error("Noh wall could not advance with positive cell means");
+        throw std::runtime_error("1D FV could not advance with positive cell means");
     }
 };
 

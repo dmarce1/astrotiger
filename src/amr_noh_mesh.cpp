@@ -17,7 +17,7 @@ using Tags = std::vector<std::vector<PointD<1>>>;
 Layout build(int width, Tags tags) {
     auto const& a = getOptions().amr;
     if (a.layout != "patch" && a.layout != "octree")
-        throw std::invalid_argument("Unknown Noh mesh layout");
+        throw std::invalid_argument("Unknown 1D FV mesh layout");
     auto const mode = a.layout == "patch" ? LayoutMode::patch : LayoutMode::octree;
     return makeLayout<1>(width, std::move(tags), mode, a.blockSize, topology);
 }
@@ -165,13 +165,14 @@ void remap(Mesh const& old, Mesh& next, History& h) {
             for (auto const& u : next.cells[p])
                 failed |= !u.sanityCheck() || !std::isfinite(u.getPressure()) || u[1] != 0;
     if (distributed::maximum({double(failed), 0, 0, 0})[0])
-        throw std::runtime_error("Invalid Noh remap");
+        throw std::runtime_error("Invalid 1D FV remap");
 }
 
 }    // namespace
 
-Mesh::Mesh(int n, Layout patches)
+Mesh::Mesh(int n, Layout patches, Problem kind)
   : width(n)
+  , problem(kind)
   , layout(std::move(patches))
   , plan(layout, width, validateLayout(layout, width, getOptions().amr.levels, topology), false, false)
   , part(layout, plan, distributed::partition(layout, getOptions().amr.levels, distributed::sites(), false))
@@ -184,16 +185,35 @@ Field Mesh::field() const {
     return result;
 }
 
-Mesh initial(int width) {
+Mesh initial(int width, Problem problem) {
     int const levels = getOptions().amr.levels;
     if (width < 4 || !fitsHierarchy<1>(width, levels))
-        throw std::invalid_argument("Invalid Noh hierarchy");
+        throw std::invalid_argument("Invalid 1D FV hierarchy");
     Tags tags(levels);
-    if (levels) tags.back().push_back({0});
-    Mesh mesh(width, build(width, std::move(tags)));
-    auto const u = problems::literature_hydro::nohWallInflow<State>();
-    for (std::size_t p = 0; p < mesh.layout.size(); ++p)
-        if (mesh.part.owns(p)) std::ranges::fill(mesh.cells[p], u);
+    if (levels) {
+        // LeBlanc starts at x=3 on [0,9]. Tag both sides of an aligned
+        // face or the single cut cell on the last parent level.
+        if (problem == Problem::wall) {
+            tags.back().push_back({0});
+        } else {
+            int const n = width * refinementPower(levels - 1);
+            tags.back().push_back({(n - 1) / 3});
+            if (n % 3 == 0) tags.back().push_back({n / 3});
+        }
+    }
+    Mesh mesh(width, build(width, std::move(tags)), problem);
+    namespace ref = problems::literature_hydro;
+    for (std::size_t p = 0; p < mesh.layout.size(); ++p) {
+        if (!mesh.part.owns(p)) continue;
+        if (problem == Problem::wall) {
+            std::ranges::fill(mesh.cells[p], ref::nohWallInflow<State>());
+        } else {
+            auto const& [level, box] = mesh.layout[p];
+            ref::Domain const domain(name(problem), width * refinementPower(level));
+            for (int i = 0; i < box.volume(); ++i)
+                mesh.cells[p][i] = ref::profile<State>(domain, box.lowerBound(0) + i, 0);
+        }
+    }
     return mesh;
 }
 
@@ -203,7 +223,7 @@ void adapt(Mesh& mesh, History& history) {
     if (std::ranges::equal(layout, mesh.layout, [](auto const& a, auto const& b) {
             return a.level == b.level && a.box == b.box;
         })) return;
-    Mesh next(mesh.width, std::move(layout));
+    Mesh next(mesh.width, std::move(layout), mesh.problem);
     History accepted = history;
     remap(mesh, next, accepted);
     ++accepted.regrids;
@@ -256,7 +276,7 @@ Integral totals(Mesh const& mesh) {
         Integral sum{};
         for (auto const& u : mesh.cells[p])
             for (int k = 0; k < 4; ++k) sum[k] += u[k];
-        double const dx = 1.0 / (mesh.width * refinementPower(mesh.layout[p].level));
+        double const dx = mesh.dx(mesh.layout[p].level);
         for (auto const v : sum) partial.push_back(dx * v);
     }
     auto const receive = distributed::exchange(Packets(distributed::sites(), partial));

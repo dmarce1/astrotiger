@@ -26,7 +26,7 @@ constexpr hsize_t batchSize = 256;
 using Row = std::array<int, 3>;
 
 void require(bool valid, char const* message) {
-    if (!valid) throw std::runtime_error(std::string("Noh checkpoint ") + message);
+    if (!valid) throw std::runtime_error(std::string("1D FV checkpoint ") + message);
 }
 
 // Never strand peers after a failed root-only HDF5 operation. In particular,
@@ -39,17 +39,18 @@ void console(auto const& work) {
         } catch (H5::Exception const& e) {
             error = "HDF5: " + e.getDetailMsg();
         } catch (std::exception const& e) {
-            error = std::string("Noh checkpoint: ") + e.what();
+            error = std::string("1D FV checkpoint: ") + e.what();
         } catch (...) {
-            error = "Unknown Noh checkpoint error";
+            error = "Unknown 1D FV checkpoint error";
         }
     }
     if (distributed::maximum({double(!error.empty()), 0, 0, 0})[0])
-        throw std::runtime_error(error.empty() ? "Noh checkpoint failed on console" : error);
+        throw std::runtime_error(error.empty() ? "1D FV checkpoint failed on console" : error);
 }
 
 template <bool writing>
-void metadata(H5::H5File& file, int width, int order, History& h, auto& layout, double finalTime) {
+void metadata(H5::H5File& file, Problem problem, int width, int order, History& h,
+    auto& layout, double finalTime) {
     auto const& a = getOptions().amr;
     auto const& dual = getOptions().hydro.dualEnergy;
     auto const scalar = [&](char const* key, auto& value, H5::PredType const& type) {
@@ -61,13 +62,18 @@ void metadata(H5::H5File& file, int width, int order, History& h, auto& layout, 
             attr.read(type, &value);
         }
     };
+    bool const wall = problem == Problem::wall;
     auto const match = [&](char const* key, auto expected) {
         auto value = expected;
         scalar(key, value, std::is_same_v<decltype(value), int> ?
             H5::PredType::NATIVE_INT : H5::PredType::NATIVE_DOUBLE);
-        require(value == expected, key);
+        if (value != expected) {
+            throw std::runtime_error(std::string(wall ? "Noh checkpoint " : "LeBlanc checkpoint ") + key);
+        }
     };
-    match("octoII_noh_wall_fv", 1);
+    char const* const format = wall ? "octoII_noh_wall_fv" : "octoII_leblanc_fv";
+    if constexpr (!writing) require(file.attrExists(format), "problem mismatch");
+    match(format, 1);
     match("physical_axes_mask", 1);
     match("width", width);
     match("order", order);
@@ -78,7 +84,12 @@ void metadata(H5::H5File& file, int width, int order, History& h, auto& layout, 
     match("regrid_interval", a.regridInterval);
     match("threshold", a.threshold);
     match("gamma", State::kGamma);
-    match("inflow_pressure", problems::kNohPressure);
+    if (wall) {
+        match("inflow_pressure", problems::kNohPressure);
+    } else {
+        match("length", 9.);
+        match("discontinuity", 3.);
+    }
     match("pressure_switch", dual.pressureSwitch);
     match("update_switch", dual.updateSwitch);
     scalar("cycle", h.cycle, H5::PredType::NATIVE_INT);
@@ -112,11 +123,17 @@ void metadata(H5::H5File& file, int width, int order, History& h, auto& layout, 
             ds.read(data, type);
         }
     };
-    dataset("wall", h.wall.data(), H5::PredType::NATIVE_DOUBLE, 1, 4);
-    dataset("inlet", h.inlet.data(), H5::PredType::NATIVE_DOUBLE, 1, 4);
+    dataset(wall ? "wall" : "left_flux", h.wall.data(), H5::PredType::NATIVE_DOUBLE, 1, 4);
+    dataset(wall ? "inlet" : "right_flux", h.inlet.data(), H5::PredType::NATIVE_DOUBLE, 1, 4);
     for (int k = 0; k < 4; ++k)
         require(std::isfinite(h.wall[k]) && std::isfinite(h.inlet[k]), "boundary integral");
-    require(h.wall[1] == 0 && h.wall[2] == 0 && h.wall[3] == 0 && h.inlet[1] == 0, "wall or inflow");
+    require(h.wall[1] == 0 && h.inlet[1] == 0, "transverse momentum flux");
+    if (wall) {
+        require(h.wall[2] == 0 && h.wall[3] == 0, "wall leakage");
+    } else {
+        require(h.samples == order * h.updates && h.updates >= std::uint64_t(width) * h.cycle &&
+            h.updates <= std::uint64_t(width) * refinementPower(a.levels) * h.cycle, "update history");
+    }
 
     int count = int(layout.size());
     scalar("patch_count", count, H5::PredType::NATIVE_INT);
@@ -286,13 +303,14 @@ void writeCheckpoint(Mesh const& mesh, History const& history, int order, std::s
         file.emplace(pending.path, H5F_ACC_EXCL);
         pending.owned = true;
         History copy = history;
-        metadata<true>(*file, mesh.width, order, copy, mesh.layout, history.time);
+        metadata<true>(*file, mesh.problem, mesh.width, order, copy, mesh.layout, history.time);
     });
     transfer<true>(file, mesh);
     console([&] { pending.publish(path); });
 }
 
-Mesh readCheckpoint(int width, int order, std::string const& path, double finalTime, History& history) {
+Mesh readCheckpoint(int width, int order, std::string const& path, double finalTime, History& history,
+    Problem problem) {
     checkSetup(width, order);
     require(std::isfinite(finalTime), "invalid final time");
     History restored;
@@ -300,12 +318,12 @@ Mesh readCheckpoint(int width, int order, std::string const& path, double finalT
     std::optional<H5::H5File> file;
     console([&] {
         file.emplace(path, H5F_ACC_RDONLY);
-        metadata<false>(*file, width, order, restored, layout, finalTime);
+        metadata<false>(*file, problem, width, order, restored, layout, finalTime);
     });
     share(layout, restored);
     // The constructor validates physical (nonperiodic) coverage, overlap
     // and one-level balance on every site before allocating any field.
-    Mesh mesh(width, std::move(layout));
+    Mesh mesh(width, std::move(layout), problem);
     transfer<false>(file, mesh);
     history = restored;
     return mesh;
