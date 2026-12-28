@@ -11,6 +11,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -18,6 +19,7 @@
 #include <hpx/hpx_init.hpp>
 
 #include "amr_mhd.hpp"
+#include "amr_mhd_retry.hpp"
 #include "amr_mhd_volume.hpp"
 #include "amr_workers.hpp"
 
@@ -218,7 +220,86 @@ void identical(Grid const &a, Grid const &b) {
     }
 }
 
-void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned cap) {
+// Exercise a retry and an aborted retry without integrating a shock in
+// the quick test. Linear By(x) is exactly representable by the curl.
+// A small energy slope puts one node close to the pressure boundary.
+void retryControls() {
+    volume_test::configure(5. / 3, false);
+    globalOptions.amr.distributed = false;
+    Grid grid(4, 0, amr::LayoutMode::octree, 2);
+    constexpr double pressure = .02;
+    grid.initialize([](Point const &x) {
+        return Grid::State::fromPrimitive(1, {}, pressure, {0., .5 + x[0], 0.});
+    }, [](Point const &x) { return Point{.5 * x[0] * (1 - x[0]), 0., 0.}; }, {0., 1., 0.});
+    for (size_t m = 1; m < grid.state(0)[4].size(); ++m)
+        if (dg_detail::gradedPowers<3, 3>[m] == std::array{1, 0, 0})
+            grid.state(0)[4][m][0] -= 1.5 * pressure * (1 - 1.e-6);
+
+    auto const original = grid;
+    using volume_retry::advance;
+    volume_retry::Report report;
+    int calls = 0;
+    auto const failOnce = [&] {
+        if (++calls == 1)
+            throw std::runtime_error(std::string(volume_retry::veto));
+    };
+    bool caught = false;
+    try {
+        advance(grid, report, [&]() -> double {
+            failOnce();
+            throw std::runtime_error("injected retry failure");
+        });
+    } catch (std::runtime_error const &error) {
+        caught = std::string_view(error.what()) == "injected retry failure";
+    }
+    require(caught && calls == 2 && !report.retries, "retry failure handling");
+    identical(original, grid);
+    calls = 0;
+    double const dt = advance(grid, report, [&] {
+        failOnce();
+        return 1.e-5;
+    });
+    require(dt == 1.e-5 && calls == 2 && report.retries == 1 && report.changed == 1 &&
+        report.minAfter > report.minBefore, "missing local pressure correction");
+    for (size_t p = 0; p < grid.size(); ++p) {
+        require(grid.potential(p) == original.potential(p), "modified CT potential");
+        for (int c = 0; c < grid.region(p).box.volume(); ++c)
+            for (int f = 0; f < 9; ++f)
+                for (size_t m = 0; m < grid.state(p)[f].size(); ++m)
+                    if (p || c || !m || f != 4)
+                        require(grid.state(p)[f][m][c] == original.state(p)[f][m][c],
+                            "modified mean, magnetic or unrelated mode");
+    }
+    require(grid.maxMagneticDivergence() == original.maxMagneticDivergence() &&
+        grid.maxNormalJump() == original.maxNormalJump(), "modified CT constraints");
+    grid = original;
+    grid.state(0)[3][0][1] = -1;
+    calls = 0;
+    caught = false;
+    try {
+        advance(grid, report, [&] {
+            failOnce();
+            return 1.e-5;
+        });
+    } catch (std::runtime_error const &error) {
+        caught = error.what() == volume_retry::veto;
+    }
+    require(caught && calls == 1 && grid.state(0)[3][0][1] == -1, "masked invalid mean");
+
+    using namespace mhd::volume;
+    constexpr auto wave = Case::fast;
+    Grid smooth(4, 0, amr::LayoutMode::octree, 2);
+    smooth.initialize([](Point const &x) { return smoothState(wave, x); },
+        [](Point const &x) { return mhd::volume::potential(wave, x); }, mhd::volume::background(wave));
+    auto reference = smooth;
+    double const exact = reference.advance(0., 1.e-5);
+    report = {};
+    require(advance(smooth, report, [&] { return smooth.advance(0., 1.e-5); }) == exact &&
+        !report.retries, "changed smooth step");
+    identical(reference, smooth);
+}
+
+void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned cap, bool retry) {
     Profile const data(name);
     bool const rotor = data.kind == Shock::rotor;
     double const gamma = rotor ? 1.4 : 5. / 3;
@@ -237,7 +318,12 @@ void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned 
     double time = 0, drift = 0, divergence = 0, jump = 0;
     double rho = std::numeric_limits<double>::max(), pressure = rho;
     unsigned step = 0, changes = 1;
-    size_t bytes = 0, buffers = 0, cells = 0, faces = 0, edges = 0;
+    auto const method = sub ? amr::TimeStepping::subcycle : amr::TimeStepping::synchronized;
+    volume_retry::Report actual, reference;
+    auto const takeStep = [&](Grid &mesh, volume_retry::Report &report, double end) {
+        auto const stepOnce = [&] { return mesh.advance(time, end, method); };
+        return retry ? volume_retry::advance(mesh, report, stepOnce) : stepOnce();
+    };
     auto const check = [&] {
         if (serial)
             identical(*serial, grid);
@@ -265,7 +351,6 @@ void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned 
         jump = std::max(jump, normal);
     };
     check();
-    auto const method = sub ? amr::TimeStepping::subcycle : amr::TimeStepping::synchronized;
     double const end = sustain ? data.endTime() : 1.e-5;
     try {
         while (time < end) {
@@ -273,13 +358,18 @@ void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned 
             double referenceDt = 0;
             if (serial) {
                 globalOptions.amr.distributed = false;
-                referenceDt = serial->advance(time, end, method);
+                referenceDt = takeStep(*serial, reference, end);
             }
             globalOptions.amr.distributed = serial.has_value();
-            double const dt = grid.advance(time, end, method);
+            size_t const previous = actual.retries;
+            double const dt = takeStep(grid, actual, end);
+            if (actual.retries != previous)
+                std::fprintf(stderr, "Recovered %s after %u steps at t=%.12g, corrected=%zu cf=%zu\n",
+                    name.c_str(), step, time, actual.changed, grid.coarseFineFaces());
             require(dt > 0 && dt <= end - time && time + dt > time, "invalid step");
             if (serial)
-                require(dt == referenceDt && serial->lastCellUpdates() == grid.lastCellUpdates() &&
+                require(actual.retries == reference.retries && actual.changed == reference.changed &&
+                    dt == referenceDt && serial->lastCellUpdates() == grid.lastCellUpdates() &&
                     serial->lastFineSteps() == grid.lastFineSteps(), "owner clock");
             time = dt == end - time ? end : time + dt;
             ++step;
@@ -288,11 +378,7 @@ void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned 
                 require(t.bytes && t.buffers && t.cells && t.faces, "missing owner work");
             else
                 require(!t.bytes && !t.buffers, "single-site traffic");
-            bytes += t.bytes;
-            buffers += t.buffers;
-            cells += t.cells;
-            faces += t.faces;
-            edges += t.crossMixedEdges;
+            actual.record(t);
             check();
             if (step % 4 == 0) {
                 bool const changed = data.refine(grid);
@@ -312,15 +398,23 @@ void verify(std::string const &name, bool sustain, bool hll, bool sub, unsigned 
         throw;
     }
     require(time == end, "wrong endpoint");
-    if (rotor && serial)
-        require(edges, "no cross-owner mixed edge");
+    if (!sustain || rotor)
+        require(!actual.retries, "unexpected recovery on a control");
+    if (retry)
+        std::printf("CT retry count=%zu cells=%zu minimum_before=%.8g minimum_after=%.8g "
+                    "veto_bytes=%zu veto_buffers=%zu\n",
+            actual.retries, actual.changed, actual.minBefore, actual.minAfter,
+            actual.vetoBytes, actual.vetoBuffers);
+    if ((rotor || data.kind == Shock::ot) && serial)
+        require(actual.mixed, "no cross-owner mixed edge");
     if (sustain && rotor && hll && !sub)
         require(changes > 1 && grid.coarseFineFaces(), "no moving refinement");
     std::printf("PASS %s sites=%zu t=%.10g steps=%u changes=%u cells=%zu cf=%zu "
                 "profile=%.4g drift=%.4g div=%.4g jump=%.4g rho=%.6g p=%.6g bytes=%zu "
                 "buffers=%zu remote=%zu faces=%zu mixed=%zu\n", name.c_str(), d::sites(), time,
         step, changes, grid.cells(), grid.coarseFineFaces(), profileError, drift, divergence,
-        jump, rho, pressure, bytes, buffers, cells, faces, edges);
+        jump, rho, pressure, actual.bytes, actual.buffers, actual.remote,
+        actual.faces, actual.mixed);
 }
 
 }    // namespace
@@ -334,6 +428,7 @@ int main(int argc, char **argv) {
         ("sites", po::value<unsigned>()->default_value(1), "Expected HPX localities")
         ("sustain", po::value<std::string>(), "Run one profile to its published endpoint")
         ("solver", po::value<std::string>()->default_value("hlld"), "hll or hlld")
+        ("retry-ct", "Try a conservative energy correction after a terminal veto")
         ("subcycle", "Use subcycling in the diagnostic")
         ("steps", po::value<unsigned>()->default_value(1024), "Diagnostic step budget");
     params.desc_cmdline = opts;
@@ -345,8 +440,9 @@ int main(int argc, char **argv) {
                 auto const solver = vm["solver"].as<std::string>();
                 require(solver == "hlld" || solver == "hll", "unknown solver");
                 verify(vm["sustain"].as<std::string>(), true, solver == "hll", vm.count("subcycle"),
-                    vm["steps"].as<unsigned>());
+                    vm["steps"].as<unsigned>(), vm.count("retry-ct"));
             } else {
+                retryControls();
                 for (auto name : {"brio_wu_3d", "ryu_jones_2a_3d"}) {
                     bool refused = false;
                     try {
@@ -358,7 +454,7 @@ int main(int argc, char **argv) {
                 }
                 for (std::string const name : {"mhd_rotor_3d", "mhd_blast_3d", "mhd_blast_axis_3d",
                          "current_sheet_3d", "orszag_tang_3d"})
-                    verify(name, false, name == "mhd_rotor_3d", false, 1);
+                    verify(name, false, name == "mhd_rotor_3d", false, 1, true);
             }
         } catch (std::exception const &error) {
             std::fprintf(stderr, "Volume MHD failed %s\n", error.what());
