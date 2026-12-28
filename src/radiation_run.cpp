@@ -153,8 +153,9 @@ namespace {
     }
 
     // A single Fourier series per contiguous run of like-sized leaves.
-    // The telegraph solution is a P1 comparison, not an exact M1 solution.
-    void pulseAverages(PulseMesh& mesh, int n, double time, auto const& visit) {
+    // The telegraph solution is exact for P1 and a comparison for M1.
+    template <class State>
+    void pulseAverages(PulseMesh<State>& mesh, int n, double time, auto const& visit) {
         std::optional<GaussianPulse> reference;
         int previous = -1;
         double h = 0;
@@ -172,17 +173,18 @@ namespace {
         }
     }
 
-    void adaptiveGaussianM1(Run const& run) {
+    template <class State>
+    void adaptiveGaussian(Run const& run) {
         auto const& options = getOptions().amr;
         auto const mode = options.layout == "octree" ? amr::LayoutMode::octree : amr::LayoutMode::patch;
-        PulseMesh mesh(run.width, options.levels, mode, options.blockSize);
+        PulseMesh<State> mesh(run.width, options.levels, mode, options.blockSize);
         GaussianPulse const initial(0., 1. / run.width);
         mesh.initialize([&](auto const& i) {
-            return Moments({0., initial((i[0] + .5) / run.width)[0]});
+            return State({0., initial((i[0] + .5) / run.width)[0]});
         });
-        auto const steps = evolveGaussianFV(run, mesh, [](PulseMesh& leaves, int n) {
-            pulseAverages(leaves, n, 0., [](Moments& u, double, auto const& ef, int, double) {
-                u = Moments({0., ef[0]});
+        auto const steps = evolveGaussianFV<State>(run, mesh, [](PulseMesh<State>& leaves, int n) {
+            pulseAverages(leaves, n, 0., [](State& u, double, auto const& ef, int, double) {
+                u = State({0., ef[0]});
             });
         });
 
@@ -191,7 +193,7 @@ namespace {
         double e2 = 0, f2 = 0;
         double const time = run.finalTime / getOptions().radiation.clightRsla;
         pulseAverages(mesh, run.width, time,
-            [&](Moments const& u, double x, auto const& ef, int level, double h) {
+            [&](State const& u, double x, auto const& ef, int level, double h) {
                 if (!std::isfinite(u[1]) || !u.sanityCheck()) {
                     throw std::runtime_error("Invalid adaptive Gaussian pulse moments");
                 }
@@ -615,12 +617,16 @@ void runRadiationM4(Run const& run) {
 }
 
 void runGaussian(Run const& run) {
+    if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
+        adaptiveGaussian<P1State<double, 1>>(run);
+        return;
+    }
     gaussian<P1State>(run);
 }
 
 void runGaussianM1(Run const& run) {
     if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
-        adaptiveGaussianM1(run);
+        adaptiveGaussian<Moments>(run);
         return;
     }
     gaussian<RadiationState>(run);

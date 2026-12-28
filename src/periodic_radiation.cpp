@@ -702,9 +702,15 @@ namespace {
 
 }    // namespace
 
-std::size_t evolveGaussianFV(Run const& run, PulseMesh& mesh, void (*resample)(PulseMesh&, int)) {
+template <class State>
+std::size_t evolveGaussianFV(Run const& run, PulseMesh<State>& mesh,
+    void (*resample)(PulseMesh<State>&, int)) {
     return evolve(run, mesh, true, true, resample);
 }
+
+template std::size_t evolveGaussianFV(Run const&, PulseMesh<Moments>&, void (*)(PulseMesh<Moments>&, int));
+using P1Mesh = PulseMesh<P1State<double, 1>>;
+template std::size_t evolveGaussianFV(Run const&, P1Mesh&, void (*)(P1Mesh&, int));
 
 void runPeriodicRadiation(Run const& run) {
     if (run.name == "radiation_front") {
@@ -737,6 +743,12 @@ Result evolveRadiation(Radiation<State, D>& mesh, RadiationInterval const& inter
             if (!std::isfinite(cell[1]) || !cell.sanityCheck()) {
                 throw std::runtime_error("Invalid adaptive slab moments");
             }
+            if constexpr (!State::kM1) {
+                // Both P1 characteristic populations must stay nonnegative.
+                if (std::abs(cell[0]) > State::speed * cell[1]) {
+                    throw std::runtime_error("Invalid adaptive P1 characteristic");
+                }
+            }
         } else if (!interval.gaussian) {
             problems::checkBeam(cell);
         } else {
@@ -762,6 +774,7 @@ Result evolveRadiation(Radiation<State, D>& mesh, RadiationInterval const& inter
     return result;
 }
 
+template Result evolveRadiation(Radiation<problems::P1State<double, 1>, 1>&, RadiationInterval const&);
 template Result evolveRadiation(Radiation<RadiationState<double, 1>, 1>&, RadiationInterval const&);
 template Result evolveRadiation(Radiation<RadiationState<double, 3>>&, RadiationInterval const&);
 template Result evolveRadiation(Radiation<radiation::M2>&, RadiationInterval const&);

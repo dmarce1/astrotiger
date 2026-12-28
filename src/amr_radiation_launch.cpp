@@ -5,6 +5,7 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -16,12 +17,17 @@
 #include "amr_profile.hpp"
 #include "amr_workers.hpp"
 #include "options.hpp"
+#include "radiation_problems.hpp"
 
 namespace amr::distributed {
 
+// M1 through M4 are identified by their field count. P1 has the same
+// payload as slab M1, so give it a distinct tag in the existing header.
+constexpr int slabP1 = 1;
+
 struct RadiationJob {
     RadiationInterval interval;
-    int width, fields;
+    int width, model;
     static constexpr size_t headerBytes = 3 * sizeof(int) + 2 * sizeof(bool) + 2 * sizeof(double);
     // Levels and both cell bounds fit in 16 bits (finest width <= 32768).
     // Each site reconstructs the same weighted Morton map from these bounds.
@@ -29,7 +35,7 @@ struct RadiationJob {
     std::vector<double> values;
 
     void serialize(auto& ar, unsigned) {
-        ar & interval & width & fields & topology & values;
+        ar & interval & width & model & topology & values;
     }
 };
 
@@ -97,13 +103,14 @@ WorkerReply runRadiation(RadiationJob job) {
 }    // namespace
 
 WorkerReply radiationWorker(RadiationJob job) {
-    switch (job.fields) {
+    switch (job.model) {
+    case slabP1: return runRadiation<problems::P1State<double, 1>, 1>(std::move(job));
     case 2: return runRadiation<RadiationState<double, 1>, 1>(std::move(job));
     case 4: return runRadiation<RadiationState<double, 3>>(std::move(job));
     case 9: return runRadiation<radiation::M2>(std::move(job));
     case 16: return runRadiation<radiation::M3>(std::move(job));
     case 25: return runRadiation<radiation::M4>(std::move(job));
-    default: throw std::invalid_argument("Unknown radiation moment count");
+    default: throw std::invalid_argument("Unknown radiation moment model");
     }
 }
 
@@ -124,13 +131,15 @@ Result launchRadiation(Radiation<State, D>& mesh, int width, RadiationInterval c
     }
     auto const &options = getOptions().amr;
     size_t const fields = State{}.size();
-    RadiationJob common{interval, width, int(fields), {}, {}};
+    int const model = std::is_same_v<State, problems::P1State<double, 1>> ? slabP1 : int(fields);
+    RadiationJob common{interval, width, model, {}, {}};
     return distribute<amrRadiationWorker_action>(mesh.layout(), options.levels, options.subcycle,
         fields, std::move(common), radiationWorker,
         [&](auto &out, size_t p) { packRadiation(out, mesh.state(p)); },
         [&](auto &in, size_t p) { unpackRadiation(in, mesh.state(p)); });
 }
 
+template Result launchRadiation(Radiation<problems::P1State<double, 1>, 1>&, int, RadiationInterval const&);
 template Result launchRadiation(Radiation<RadiationState<double, 1>, 1>&, int, RadiationInterval const&);
 template Result launchRadiation(Radiation<RadiationState<double, 3>>&, int, RadiationInterval const&);
 template Result launchRadiation(Radiation<radiation::M2>&, int, RadiationInterval const&);

@@ -8,10 +8,13 @@
 
 namespace problems {
 
-using PulseMesh = amr::Radiation<Moments, 1>;
+template <class State>
+using PulseMesh = amr::Radiation<State, 1>;
 
 // Keep the Fourier reference in the slab driver. The standalone CUDA
 // radiation target links the periodic integrator without gaussian_pulse.cpp.
-std::size_t evolveGaussianFV(Run const& run, PulseMesh& mesh, void (*resample)(PulseMesh&, int));
+template <class State>
+std::size_t evolveGaussianFV(Run const& run, PulseMesh<State>& mesh,
+    void (*resample)(PulseMesh<State>&, int));
 
 }    // namespace problems

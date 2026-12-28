@@ -1,4 +1,4 @@
-"""Check the adaptive M1 pulse against an independent first step and P1 series."""
+"""Check adaptive P1 and M1 pulses against independent FV updates and a P1 series."""
 
 import argparse
 import csv
@@ -54,7 +54,27 @@ def first_step(rows, dt):
               f"Incorrect HLL update or scattering at {row['x']}")
 
 
-def inspect(path, t, report, work):
+def p1_steps(rows, t):
+    # The first step from zero flux alone cannot distinguish P1 from M1.
+    # Upwind E +/- sqrt(3) F separately, then damp F at fixed E.
+    speed = 1 / math.sqrt(3)
+    u = [(average(r["x"], r["dx"]), 0.) for r in rows]
+    dt = 0.4 * min(r["dx"] for r in rows)
+    check(dt < t <= 2 * dt, "Expected exactly two synchronized P1 steps")
+    for step in (dt, t - dt):
+        plus = [e + f / speed for e, f in u]
+        minus = [e - f / speed for e, f in u]
+        for i, row in enumerate(rows):
+            c = speed * step / row["dx"]
+            right = (1 - c) * plus[i] + c * plus[i - 1]
+            left = (1 - c) * minus[i] + c * minus[(i + 1) % len(rows)]
+            u[i] = (right + left) / 2, speed * (right - left) / (2 * (1 + 5 * step))
+    for row, (e, f) in zip(rows, u):
+        check(abs(row["E"] - e) < 2.e-14 and abs(row["F"] - f) < 2.e-14,
+              f"Incorrect P1 transport or scattering at {row['x']}")
+
+
+def inspect(path, t, report, work, p1):
     with path.open() as stream:
         rows = sorted(({k: float(v) for k, v in r.items()} for r in csv.DictReader(stream)),
                       key=lambda r: r["x"])
@@ -67,7 +87,8 @@ def inspect(path, t, report, work):
         h, x = r["dx"], r["x"]
         check(h == 1 / (WIDTH * 2**r["level"]) and x == edge + h / 2, "Invalid leaf tiling")
         edge += h
-        check(math.isfinite(r["E"]) and r["E"] > 0 and abs(r["F"]) <= r["E"], "M1 cone")
+        limit = r["E"] / math.sqrt(3) if p1 else r["E"]
+        check(math.isfinite(r["E"]) and r["E"] > 0 and abs(r["F"]) <= limit, "Invalid moments")
         e, f = telegraph(x, h, t)
         check(abs(r["E_telegraph"] - e) < 2.e-14 and abs(r["F_telegraph"] - f) < 2.e-14,
               f"Incorrect telegraph average at {x}")
@@ -81,8 +102,12 @@ def inspect(path, t, report, work):
                            abs_tol=1.e-16), field + " norm")
     check(abs(float(report["energy"]) - MEAN) < 2.e-14, "Energy changed")
     if work["stepping"] == "synchronized":
-        check(int(report["steps"]) == 1 and abs(float(report["flux"])) < 2.e-14, "Flux balance")
-        first_step(rows, t)
+        check(int(report["steps"]) == (2 if p1 else 1), "Unexpected step count")
+        check(abs(float(report["flux"])) < 2.e-14, "Flux balance")
+        if p1:
+            p1_steps(rows, t)
+        else:
+            first_step(rows, t)
     else:
         check(int(work["fine_steps"]) > int(report["steps"]) > 1, "No subcycling")
         check(int(work["layout_changes"]) > 0, "No regrid")
@@ -93,21 +118,26 @@ def main():
     parser.add_argument("driver", type=Path)
     parser.add_argument("--one", default="", help="optional one-locality HPX launcher")
     parser.add_argument("--launcher", help="optional two-locality HPX launcher")
+    parser.add_argument("--three", help="optional three-locality HPX launcher")
+    cases = ("gaussian_pulse", "gaussian_pulse_m1")
+    parser.add_argument("--case", choices=cases, help="default checks both closures")
     args = parser.parse_args()
+    launch = {1: args.one, 2: args.launcher, 3: args.three}
 
-    def run(root, name, subcycle, ratio=1, distributed=False):
-        folder = root / name
-        folder.mkdir()
-        t = 0.05 if subcycle else 0.001
-        cmd = shlex.split(args.launcher if distributed else args.one) + [
+    def run(root, case, name, subcycle, ratio=1, sites=1):
+        folder = root / case / name
+        folder.mkdir(parents=True)
+        p1 = case == "gaussian_pulse"
+        t = 0.05 if subcycle else (0.005 if p1 else 0.001)
+        cmd = shlex.split(launch[sites]) + [
             str(args.driver.resolve()), "--hpx:threads=1", "--hpx:use-process-mask",
-            "--run.problem=gaussian_pulse_m1", f"--grid.cellsPerAxis={WIDTH}",
+            f"--run.problem={case}", f"--grid.cellsPerAxis={WIDTH}",
             f"--run.finalTime={t * ratio}", f"--radiation.clightRsla={ratio}",
             "--output.enabled=true", "--amr.layout=octree", "--amr.blockSize=2",
             f"--amr.levels={2 if subcycle else 1}", "--amr.ratio=2", "--amr.threshold=0.08",
             f"--amr.subcycle={str(subcycle).lower()}", f"--amr.regridInterval={int(subcycle)}"]
-        if distributed:
-            cmd += ["--hpx:localities=2", "--hpx:ini=hpx.parcel.mpi.enable=1", "--amr.distributed=true"]
+        if sites > 1:
+            cmd += [f"--hpx:localities={sites}", "--hpx:ini=hpx.parcel.mpi.enable=1", "--amr.distributed=true"]
         env = dict(os.environ, APEX_DISABLE="1", OCTOII_CUDA="0", OMP_NUM_THREADS="1")
         result = subprocess.run(cmd, cwd=folder, env=env, text=True, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, timeout=60)
@@ -116,26 +146,29 @@ def main():
         def fields(prefix):
             line = next((s for s in result.stdout.splitlines() if s.startswith(prefix)), None)
             check(line, result.stdout)
-            print(name, line, flush=True)
+            print(case, name, line, flush=True)
             return dict(item.split("=", 1) for item in line.split() if "=" in item)
 
         work, report = fields("amr dimensions=1 "), fields("steps=")
         check(work["stepping"] == ("subcycle" if subcycle else "synchronized"), "Wrong stepping")
-        if distributed:
-            traffic = fields("localities=2 ")
+        if sites > 1:
+            traffic = fields(f"localities={sites} ")
             for key in ("halo_bytes", "halo_buffers", "transfer_bytes", "transfer_buffers"):
                 check(int(traffic[key]) > 0, "No " + key)
-        profile = folder / "gaussian_pulse_m1.csv"
-        inspect(profile, t, report, work)
+        profile = folder / f"{case}.csv"
+        inspect(profile, t, report, work, p1)
         return work, report, profile.read_bytes()
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        run(root, "first", False)
-        reference = run(root, "subcycle", True)
-        check(run(root, "rsla", True, 2) == reference, "Reduced-time mismatch")
-        if args.launcher:
-            check(run(root, "owners", True, 2, True) == reference, "HPX owner mismatch")
+        for case in ([args.case] if args.case else cases):
+            run(root, case, "sync", False)
+            reference = run(root, case, "subcycle", True)
+            check(run(root, case, "rsla", True, 2) == reference, "Reduced-time mismatch")
+            for sites in (2, 3):
+                if launch[sites]:
+                    owned = run(root, case, f"owners{sites}", True, 2, sites)
+                    check(owned == reference, f"HPX owner mismatch on {sites} localities")
         print("Gaussian FV checks passed")
 
 
