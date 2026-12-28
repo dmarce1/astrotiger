@@ -19,6 +19,13 @@ struct GrayMedium {
     double density, molecularWeight, gamma, lightRatio;
 };
 
+struct GraySetup {
+    int width;
+    double length;
+    GrayMedium medium;
+    Options options;
+};
+
 struct GrayBatch {
     Result diffusion;
     std::size_t updates = 0, materialSolves = 0;
@@ -44,6 +51,10 @@ class GrayOwner {
     std::unique_ptr<Impl> impl_;
     explicit GrayOwner(std::unique_ptr<Impl> state);
     bool periodic() const;
+    void finishRegrid();
+    friend class GrayCheckpoint;
+    static std::unique_ptr<GrayOwner> restored(GraySetup const &setup, Layout layout,
+        std::vector<double> values, double time, std::size_t steps, bool pending);
     friend GrayAdapt adaptGray(amr::distributed::MeshToken, amr::distributed::MeshToken, bool);
     std::unique_ptr<GrayOwner> remap(Layout layout, std::vector<double> values) const;
 
@@ -61,6 +72,10 @@ public:
     GrayBatch advance(double dt, int steps);
     Layout const &layout() const;
     int width() const;
+    GraySetup setup() const;
+    // The synchronized driver limits each batch to this many accepted
+    // steps. Zero means that the current step still needs a regrid vote.
+    int untilRegrid() const;
     double time() const;
     std::size_t steps() const;
     std::size_t cells() const;

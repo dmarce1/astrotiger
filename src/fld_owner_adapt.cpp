@@ -315,7 +315,7 @@ GrayAdapt adaptGray(dist::MeshToken key, dist::MeshToken next, bool accept) {
     auto const ids = dist::maximum({source, -source, double(next), -double(next)});
     if (!ids[0] || ids[0] != -ids[1] || ids[2] <= ids[0] || ids[2] != -ids[3])
         throw std::invalid_argument("Inconsistent gray FLD mesh tokens");
-    auto const &state = slot.get(key);
+    auto &state = slot.get(key);
     auto const &a = getOptions().amr;
     int const width = state.width();
     GrayAdapt stats;
@@ -362,7 +362,10 @@ GrayAdapt adaptGray(dist::MeshToken key, dist::MeshToken next, bool accept) {
         if (failure) std::rethrow_exception(failure);
         throw std::runtime_error("Gray FLD layout rejected by a peer");
     }
-    if (!stats.changed) return stats;
+    if (!stats.changed) {
+        state.finishRegrid();
+        return stats;
+    }
 
     try {
         auto values = transfer(*reader, *plan, layout);

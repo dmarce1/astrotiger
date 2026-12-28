@@ -3,11 +3,16 @@
 // comparison sends bounded slices of the serial oracle to the owners.
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <span>
@@ -16,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include <H5Cpp.h>
 #include <hpx/hpx.hpp>
 #include <hpx/hpx_init.hpp>
 #include <hpx/serialization/array.hpp>
@@ -26,6 +32,7 @@
 #include "amr_partition.hpp"
 #include "amr_workers.hpp"
 #include "constants.hpp"
+#include "fld_checkpoint.hpp"
 #include "fld_owners.hpp"
 #include "multigroup.hpp"
 
@@ -46,6 +53,9 @@ void require(bool ok, char const *message) {
 
 fld::Layout geometry(int scenario) {
     auto &opts = globalOptions.amr;
+    // The original fixed and manually regridded controls choose their
+    // batch boundaries explicitly. The restart fixture uses the scheduler.
+    opts.regridInterval = 0;
     if (scenario >= 4) {
         opts.distributed = true;
         opts.blockSize = 2;
@@ -54,6 +64,19 @@ fld::Layout geometry(int scenario) {
         opts.ratio = scenario == 9 || scenario == 10 ? 3 : 2;
         opts.threshold = .5;
         opts.parallel = false;
+        if (scenario == 14) {
+            opts.layout = "octree";
+            opts.blockSize = width;
+            opts.regridInterval = 3;
+            return fld::initialLayout(width);
+        }
+        if (scenario == 13) {
+            opts.layout = "octree";
+            opts.levels = 2;
+            opts.threshold = .4;
+            opts.regridInterval = 1;
+            return fld::initialLayout(width);
+        }
         if (scenario == 4) {
             // Place the x-periodic jump on different sites before
             // switching to the adaptively refined Morton partition.
@@ -125,6 +148,7 @@ fld::GrayOwner::Initial initialFields(int scenario) {
             double const factor = scenario == 10 ? 8. : 3.;
             return {(x == Point{1, 1, 1} ? factor : 1.) * floorEnergy, gas};
         }
+        if (scenario == 13) return {floorEnergy, x == Point{1, 1, 1} ? 4 * heat : heat};
         if (scenario == 11) return {0., 0x1p-7};
         // Keep even the global energy sum exact in either reduction order.
         if (scenario == 7) return {0x1p-13, x[1] ? 0x1p-7 : 0x1p-4};
@@ -495,6 +519,8 @@ void check(int scenario) {
 
 }    // namespace fixture
 
+#include "test_fld_checkpoint.ipp"
+
 int main(int argc, char **argv) {
     hpx::init_params params;
     params.cfg = {"hpx.stacks.small_size=1048576"};
@@ -503,12 +529,19 @@ int main(int argc, char **argv) {
         try {
             if (auto const *count = std::getenv("OCTOII_TEST_SITES"))
                 fixture::require(fixture::d::sites() == std::stoul(count), "wrong HPX locality count");
+            if (auto const *mode = std::getenv("OCTOII_FLD_RESTART")) {
+                fixture::restart(mode);
+                return hpx::finalize();
+            }
             for (int scenario = 0; scenario < 12; ++scenario) fixture::check(scenario);
             auto const key = fixture::d::nextMeshToken();
             fixture::dispatch(key, fixture::Op::open, 12);
             fixture::dispatch(key, fixture::Op::boundary, 0, 0., fixture::d::nextMeshToken());
             fixture::dispatch(key, fixture::Op::close);
             std::printf("gray_boundary_rejected sites=%zu\n", fixture::d::sites());
+        } catch (H5::Exception const &e) {
+            std::fprintf(stderr, "Gray FLD HDF5 fixture failed: %s\n", e.getDetailMsg().c_str());
+            status = 1;
         } catch (std::exception const &e) {
             std::fprintf(stderr, "Gray FLD pilot failed: %s\n", e.what());
             status = 1;
