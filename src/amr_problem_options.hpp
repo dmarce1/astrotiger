@@ -19,12 +19,27 @@ inline bool acoustic(std::string_view name) {
     return name == "acoustic_left" || name == "acoustic_right" || name == "acoustic_standing";
 }
 
-inline bool stationarySlab(std::string_view name) {
-    return name == "gaussian_pulse_p0" || name == "gaussian_pulse_m0" ||
-        name == "radiation_p0" || name == "radiation_m0";
+inline bool stationaryCube(std::string_view name) {
+    return name == "gaussian_pulse_3d_p0" || name == "gaussian_pulse_3d_m0" ||
+        name == "radiation_3d_p0" || name == "radiation_3d_m0";
 }
 
-inline void checkSlabFV(std::string const &name, Options const &options, bool stationary) {
+inline bool stationaryMonopole(std::string_view name) {
+    return name == "gaussian_pulse_p0" || name == "gaussian_pulse_m0" ||
+        name == "radiation_p0" || name == "radiation_m0" || stationaryCube(name);
+}
+
+inline void checkFVMesh(std::string const &name, Options const &options, int width, bool corner) {
+    auto const &a = options.amr;
+    bool const fits = stationaryCube(name) ? amr::fitsHierarchy<3>(width, a.levels, 128) :
+        corner ? amr::fitsHierarchy<2>(width, a.levels) : amr::fitsHierarchy<1>(width, a.levels);
+    if (!fits || a.blockSize < 2 || a.blockSize % 2 || width % a.blockSize) {
+        throw std::invalid_argument(
+            name + " AMR requires a valid hierarchy and an even block size dividing the width");
+    }
+}
+
+inline void checkRadiationFV(std::string const &name, Options const &options, bool stationary) {
     auto const &a = options.amr;
     if (a.partition != AmrPartition::level) {
         throw std::invalid_argument(name + " AMR requires amr.partition=level");

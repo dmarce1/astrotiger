@@ -74,29 +74,42 @@ def check_gaussian_alias(records):
         invoke(f"--run.problem={other}", "--amr.levels=1", rejection="AMR and ADER require")
 
 
-def check_stationary_slab(records, name):
+def check_stationary_monopole(records, name):
     row = records[name]
     exchange = name.startswith("radiation_")
-    width = 64 if exchange else 256
-    check(row["driver"] == "runPn" and row["default_width"] == width and row["default_order"] == 3
+    cube = "_3d_" in name
+    dimensions = 3 if cube else 1
+    width = (8 if exchange else 16) if cube else (64 if exchange else 256)
+    order = 1 if cube else 3
+    check(row["driver"] == "runPn" and row["default_width"] == width and row["default_order"] == order
           and not row["modes"] and row["distributed_amr_layouts"] == ["patch", "octree"],
           f"Incorrect {name} capabilities")
     base = ["--run.problem=" + name.replace("_", "-"), "--run.finalTime=0.001"]
     uniform = invoke(*base)
-    diagnostic = "momentum=" if exchange else "telegraph_l2_E="
-    check(f"width={width} order=3 " in uniform and "angular_degree=0" in uniform
+    diagnostic = "momentum=" if exchange else ("energy=" if cube else "telegraph_l2_E=")
+    check(f"width={width} order={order} " in uniform and "angular_degree=0" in uniform
           and diagnostic in uniform and "amr dimensions=" not in uniform, f"Lost uniform {name}")
-    mesh = [*base, "--grid.cellsPerAxis=64", "--amr.threshold=" + ("0.085" if exchange else "0.08")]
+    if cube:
+        alias = name.replace("_3d_", "_") + "_3d"
+        check(alias in row["aliases"], f"Missing alias {alias}")
+        base[0] = "--run.problem=" + alias.replace("_", "-")
+        cells, threshold = 12, (0.46 if exchange else 0.35)
+    else:
+        cells, threshold = 64, (0.085 if exchange else 0.08)
+    mesh = [*base, f"--grid.cellsPerAxis={cells}", f"--amr.threshold={threshold}"]
     fixed = [*mesh, "--amr.subcycle=false", "--amr.regridInterval=0"]
     refined = [*fixed, "--amr.levels=1"]
     for layout in ("patch", "octree"):
         extra = ["--grid.order=1", "--amr.blockSize=2"] if layout == "octree" else []
         log = invoke(*refined, "--amr.layout=" + layout, *extra)
-        check("angular_degree=0" in log and "width=64 order=1 " in log and diagnostic in log
-              and f"amr dimensions=1 layout={layout} " in log and "stepping=synchronized " in log,
+        check(f"problem={name} " in log and "angular_degree=0" in log
+              and f"width={cells} order=1 " in log and diagnostic in log
+              and f"amr dimensions={dimensions} layout={layout} " in log and "stepping=synchronized " in log,
               f"Wrong {name} solver on {layout}")
     log = invoke(*fixed, "--amr.layout=octree", "--radiation.clightRsla=2")
-    check("amr dimensions=1 layout=octree " in log and "order=1 " in log, f"Lost zero-level {name}")
+    check(f"amr dimensions={dimensions} layout=octree " in log and "order=1 " in log, f"Lost zero-level {name}")
+    if cube:
+        invoke(*fixed, "--amr.levels=4", rejection="valid hierarchy")
     invoke(*mesh, "--amr.levels=1", "--amr.regridInterval=0", rejection="--amr.subcycle=false")
     invoke(*mesh, "--amr.levels=1", "--amr.subcycle=false", rejection="--amr.regridInterval=0")
     for key, reason in [
@@ -328,11 +341,10 @@ def main():
     check_gaussian_alias(records)
     for prefix in ("gaussian_pulse", "radiation"):
         for suffix in ("m0", "p0"):
-            check_stationary_slab(records, f"{prefix}_{suffix}")
-            cube = f"{prefix}_3d_{suffix}"
-            check(not records[cube]["distributed_amr"], cube)
-            invoke(f"--run.problem={cube}", "--amr.levels=1", rejection="AMR and ADER require")
+            check_stationary_monopole(records, f"{prefix}_{suffix}")
+            check_stationary_monopole(records, f"{prefix}_3d_{suffix}")
         for degree in (1, 2):
+            invoke(f"--run.problem={prefix}_3d_p{degree}", "--amr.levels=1", rejection="AMR and ADER require")
             invoke(f"--run.problem={prefix}_p{degree}", "--amr.levels=1", rejection="AMR and ADER require")
     for name in ("kelvin_helmholtz_3d", "gresho_3d"):
         check_volume_dg(records, name)
