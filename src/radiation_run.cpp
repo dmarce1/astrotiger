@@ -16,6 +16,7 @@
 
 #include "amr_gaussian_fv.hpp"
 #include "amr_gaussian_moments.hpp"
+#include "amr_gray_slab.hpp"
 #include "amr_ratio.hpp"
 #include "compton_gas.hpp"
 #include "constants.hpp"
@@ -594,24 +595,40 @@ namespace {
 }    // namespace
 
 void runRadiationM1(Run const& run) {
+    if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
+        gray_slab::adaptive(run, 1, profile);
+        return;
+    }
     constexpr std::array solve{movingMaterial<1, RadiationState>, movingMaterial<2, RadiationState>,
         movingMaterial<3, RadiationState>, movingMaterial<4, RadiationState>};
     solve.at(run.order - 1)(run);
 }
 
 void runRadiationM2(Run const& run) {
+    if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
+        gray_slab::adaptive(run, 2, profile);
+        return;
+    }
     constexpr std::array solve{movingMaterial<1, M2State>, movingMaterial<2, M2State>,
         movingMaterial<3, M2State>, movingMaterial<4, M2State>};
     solve.at(run.order - 1)(run);
 }
 
 void runRadiationM3(Run const& run) {
+    if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
+        gray_slab::adaptive(run, 3, profile);
+        return;
+    }
     constexpr std::array solve{movingMaterial<1, M3State>, movingMaterial<2, M3State>,
         movingMaterial<3, M3State>, movingMaterial<4, M3State>};
     solve.at(run.order - 1)(run);
 }
 
 void runRadiationM4(Run const& run) {
+    if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
+        gray_slab::adaptive(run, 4, profile);
+        return;
+    }
     constexpr std::array solve{movingMaterial<1, M4State>, movingMaterial<2, M4State>,
         movingMaterial<3, M4State>, movingMaterial<4, M4State>};
     solve.at(run.order - 1)(run);

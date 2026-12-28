@@ -62,26 +62,21 @@ struct Sums {
     }
 };
 
-template <int n>
-struct Line {
-    using State = GrayState<double, 1, n, true>;
-    struct Traces {
-        State minus{}, plus{};
-    };
+template <class State>
+struct Endpoints {
+    State minus{}, plus{};
+};
+
+struct Ring {
     std::size_t const rank = d::rank(), sites = d::sites();
-    std::vector<State> cells;
     std::size_t bytes = 0, packets = 0;
 
-    // W >= 8 implies chi*dx < 1 on both sides of every face. The native
-    // split has unit jump coefficient throughout this optical-depth range.
-    static Traces traces(State const& u) {
-        auto const q = u.close();
-        return {u.template splitFlux<true>(0, -1, q), u.template splitFlux<true>(0, 1, q)};
-    }
-
-    // Exchange outgoing half fluxes only. A two-owner ring packs both
-    // faces in a single buffer per direction, low endpoint first.
-    Traces halo(std::size_t active, Traces const& first, Traces const& last) {
+    // A two-owner ring packs both faces in one buffer per direction.
+    // Low endpoint first, including when the payload holds HLL states.
+    template <class State>
+    Endpoints<State> halo(std::size_t active, Endpoints<State> const& first,
+        Endpoints<State> const& last) {
+        auto const count = first.minus.size();
         if (active == 1) return {first.minus, last.plus};
         auto const prev = (rank + active - 1) % active, next = (rank + 1) % active;
         std::vector<std::vector<double>> send(sites);
@@ -91,20 +86,46 @@ struct Line {
             packet.insert(packet.end(), u.begin(), u.end());
             bytes += u.size() * sizeof(double);
         };
-        if (!cells.empty()) {
+        if (rank < active) {
             append(prev, first.minus);
             append(next, last.plus);
         }
         auto const received = d::exchange(std::move(send));
-        if (cells.empty()) return {};
+        if (rank >= active) return {};
         auto const& a = received[prev];
         auto const& b = received[next];
-        if (a.size() != (prev == next ? 2 : 1) * (n + 1) || b.size() != a.size())
-            throw std::runtime_error("Incomplete Gaussian half flux");
-        Traces result;
-        std::copy_n(a.end() - (n + 1), n + 1, result.plus.begin());
-        std::copy_n(b.begin(), n + 1, result.minus.begin());
+        if (a.size() != (prev == next ? 2 : 1) * count || b.size() != a.size())
+            throw std::runtime_error("Incomplete slab trace");
+        Endpoints<State> result;
+        std::copy_n(a.end() - count, count, result.plus.begin());
+        std::copy_n(b.begin(), count, result.minus.begin());
         return result;
+    }
+
+    void check(bool ok) const {
+        if (sites > 1) ok = !d::maximum({double(!ok), 0, 0, 0})[0];
+        if (!ok) throw std::runtime_error("Invalid slab moment owner state");
+    }
+
+    void verify(Job const& job, Reply const& reply, std::size_t fields) const {
+        std::size_t const exchanges = reply.cells && job.active > 1 ? reply.steps : 0;
+        if (bytes != 2 * fields * sizeof(double) * exchanges ||
+            packets != (job.active == 2 ? 1 : 2) * exchanges)
+            throw std::runtime_error("Incomplete slab endpoint exchange");
+    }
+};
+
+template <int n>
+struct Line : Ring {
+    using State = GrayState<double, 1, n, true>;
+    using Traces = Endpoints<State>;
+    std::vector<State> cells;
+
+    // W >= 8 implies chi*dx < 1 on both sides of every face. The native
+    // split has unit jump coefficient throughout this optical-depth range.
+    static Traces traces(State const& u) {
+        auto const q = u.close();
+        return {u.template splitFlux<true>(0, -1, q), u.template splitFlux<true>(0, 1, q)};
     }
 
     bool step(Job const& job, Layout const& owned, double h) {
@@ -196,11 +217,7 @@ Reply evolve(Job job) {
     } catch (...) {
         valid = false;
     }
-    auto const check = [&](bool ok) {
-        if (line.sites > 1) ok = !d::maximum({double(!ok), 0, 0, 0})[0];
-        if (!ok) throw std::runtime_error("Invalid Gaussian moment owner state");
-    };
-    check(valid);
+    line.check(valid);
     for (double time = 0; time < job.end; ++reply.steps) {
         double const dt = std::min(job.end - time, limit);
         if (!(time + dt > time) || reply.steps == std::numeric_limits<int>::max())
@@ -210,13 +227,10 @@ Reply evolve(Job job) {
         } catch (...) {
             valid = false;
         }
-        check(valid);
+        line.check(valid);
         time += dt;
     }
-    std::size_t const exchanges = reply.cells && job.active > 1 ? reply.steps : 0;
-    if (line.bytes != 2 * (n + 1) * sizeof(double) * exchanges ||
-        line.packets != (job.active == 2 ? 1 : 2) * exchanges)
-        throw std::runtime_error("Incomplete Gaussian endpoint exchange");
+    line.verify(job, reply, n + 1);
     auto& data = reply.values;
     if (job.output) {
         data.reserve((n + 1) * line.cells.size());
@@ -254,12 +268,20 @@ HPX_PLAIN_ACTION(problems::moment_pulse::solve, amrMomentPulse_action);
 
 namespace problems::moment_pulse {
 
-inline void adaptive(Run const& run, int degree, std::ofstream (*profile)(Run const&, std::string const&)) {
+struct Solution {
+    Layout leaves;
+    std::vector<std::size_t> owner;
+    std::vector<Reply> replies;
+    int finest, steps;
+};
+
+template <class Action>
+Solution distribute(Run const& run, int degree, bool coupled, std::size_t fields, Reply (*worker)(Job)) {
     auto const& a = getOptions().amr;
-    if (run.width < 8 || run.order != 1 || a.subcycle || a.regridInterval || a.regridByFineStep ||
+    if (run.width < (coupled ? 40 : 8) || run.order != 1 || a.subcycle || a.regridInterval || a.regridByFineStep ||
         a.batchCycles || a.partition != AmrPartition::level || getOptions().hydro.weno())
-        throw std::invalid_argument("Gaussian moments need fixed synchronized FV1 leaves and width >= 8");
-    auto leaves = monopole::layout(run.width, false);
+        throw std::invalid_argument("Slab moments require thin fixed synchronized FV1 leaves");
+    auto leaves = monopole::layout(run.width, coupled);
     amr::validateLayout(leaves, run.width, a.levels);
     auto const start = [&](auto const& p) {
         return p.box.lowerBound(0) * amr::refinementPower(a.levels - p.level);
@@ -269,7 +291,7 @@ inline void adaptive(Run const& run, int degree, std::ofstream (*profile)(Run co
     if (sites > 1 && !a.distributed)
         throw std::invalid_argument("Multiple moment owners require distributed AMR");
     auto const active = std::min(sites, leaves.size());
-    auto const owner = d::partition<1>(leaves, a.levels, active, false);
+    auto owner = d::partition<1>(leaves, a.levels, active, false);
     int finest = 0;
     for (auto const& p : leaves) finest = std::max(finest, p.level);
     std::vector<Job> jobs(sites, {run.width, finest, int(active), degree, run.finalTime, run.output, {}});
@@ -284,7 +306,7 @@ inline void adaptive(Run const& run, int degree, std::ofstream (*profile)(Run co
             remoteMixed += s != owner[q];
         }
         if (q && (owner[q] < s || owner[q] > s + 1))
-            throw std::runtime_error("Noncontiguous Gaussian owner interval");
+            throw std::runtime_error("Noncontiguous slab owner interval");
         auto& boxes = jobs[s].boxes;
         boxes.push_back(level);
         boxes.push_back(box.lowerBound(0));
@@ -292,16 +314,35 @@ inline void adaptive(Run const& run, int degree, std::ofstream (*profile)(Run co
         counts[s] += box.volume();
     }
     for (std::size_t s = 1; s < sites; ++s) bytes += jobs[s].bytes();
-    auto const replies = monopole::launch<amrMomentPulse_action>(std::move(jobs), solve);
+    auto replies = monopole::launch<Action>(std::move(jobs), worker);
     int const steps = replies.front().steps;
     std::size_t cells = 0;
     for (std::size_t s = 0; s < sites; ++s) {
         auto const& r = replies[s];
         if (steps < 1 || r.steps != steps || r.cells != counts[s])
-            throw std::runtime_error("Incomplete Gaussian owner work");
+            throw std::runtime_error("Incomplete slab owner work");
         if (s) bytes += r.bytes();
         cells += r.cells;
     }
+    if (a.distributed) {
+        std::size_t const exchanges = active > 1 ? active * steps : 0;
+        std::printf("localities=%zu halo_bytes=%zu halo_buffers=%zu transfer_bytes=%zu "
+                    "transfer_buffers=%zu remote_cells=%zu mixed_faces=%zu remote_mixed_faces=%zu "
+                    "validation_reductions=%zu\n", sites, exchanges * 2 * fields * sizeof(double),
+            exchanges * (active == 2 ? 1 : 2), bytes, 2 * (sites - 1), cells - replies.front().cells,
+            mixed, remoteMixed, sites > 1 ? std::size_t(steps) + 1 : 0);
+    }
+    std::printf("amr dimensions=1 layout=%s patches=%zu cells=%zu finest_level=%d "
+                "layout_changes=0 stepping=synchronized fine_steps=%d cell_updates=%zu\n",
+        a.layout.c_str(), leaves.size(), cells, finest, steps, cells * steps);
+    std::printf("angular_degree=%d\n", degree);
+    return {std::move(leaves), std::move(owner), std::move(replies), finest, steps};
+}
+
+inline void adaptive(Run const& run, int degree, std::ofstream (*profile)(Run const&, std::string const&)) {
+    auto const [leaves, owner, replies, finest, steps] =
+        distribute<amrMomentPulse_action>(run, degree, false, degree + 1, solve);
+    auto const sites = replies.size();
     std::ofstream file;
     if (run.output) {
         std::string const fields = degree == 2 ? ",Pxx" : degree == 3 ? ",Pxx,Qxxx" : ",Pxx,Qxxx,Rxxxx";
@@ -348,18 +389,6 @@ inline void adaptive(Run const& run, int degree, std::ofstream (*profile)(Run co
     }
     if (!(std::abs(total.energy - initial) <= 1.e-10 * initial && std::abs(total.flux) <= 1.e-10 * initial))
         throw std::runtime_error("Gaussian pulse energy or flux budget failed");
-    if (a.distributed) {
-        std::size_t const exchanges = active > 1 ? active * steps : 0;
-        std::printf("localities=%zu halo_bytes=%zu halo_buffers=%zu transfer_bytes=%zu "
-                    "transfer_buffers=%zu remote_cells=%zu mixed_faces=%zu remote_mixed_faces=%zu "
-                    "validation_reductions=%zu\n", sites, exchanges * 2 * (degree + 1) * sizeof(double),
-            exchanges * (active == 2 ? 1 : 2), bytes, 2 * (sites - 1), cells - replies.front().cells,
-            mixed, remoteMixed, sites > 1 ? std::size_t(steps) + 1 : 0);
-    }
-    std::printf("amr dimensions=1 layout=%s patches=%zu cells=%zu finest_level=%d "
-                "layout_changes=0 stepping=synchronized fine_steps=%d cell_updates=%zu\n",
-        a.layout.c_str(), leaves.size(), cells, finest, steps, cells * steps);
-    std::printf("angular_degree=%d\n", degree);
     std::printf("steps=%d energy=%.15g flux=%.15g telegraph_l2_E=%.12g telegraph_l2_F=%.12g\n",
         steps, total.energy, total.flux, std::sqrt(total.e2), std::sqrt(total.f2));
 }
