@@ -5,7 +5,13 @@ Header-only C++17 block floating point for CPUs and CUDA. A `bfp::block<N>` hold
 `mantissa[i] * 2^exponent`. Any positive compile-time width that fits in memory
 is allowed. The default is 32.
 
-The [latest MrCharlie benchmark](docs/inline/README.md) compares the hybrid
+The [AVX-512 assembly comparison](docs/assembly/README.md) tests handwritten
+assembly and Intel intrinsics side by side on MrCharlie. At width 100,
+assembly saved 25.5% for block addition and subtraction and 9.4% for
+multiplication. Across all eight widths the geometric mean arithmetic time
+rose 2.6%, so the assembly path is opt-in.
+
+The [inlining benchmark](docs/inline/README.md) compares the hybrid
 with inlined SIMD reductions against float, double and the frozen hybrid
 at `2d4d9bd`. Across eight widths and ten arithmetic operations, hybrid
 speedups over that baseline were 1.12× on AVX2, 1.30× on 256-bit AVX-512VL
@@ -60,7 +66,7 @@ multiplier and a scalar of the same value can give different results near a
 rounding boundary. Use the integer policy when exact rounding matters for
 every arithmetic operation on represented inputs.
 
-Both optional CPU policies require compiler support for unsigned 128-bit
+The integer and hybrid policies require compiler support for unsigned 128-bit
 integers. Their integer kernels use AVX-512F and VL where available, with
 AVX-512CD for integer block division. Other CPUs use integer loops.
 Conversion to and from floating-point arrays stays unchanged.
@@ -69,6 +75,28 @@ defaulted backend parameter.
 
 The [earlier integer experiment](docs/integer.md) explains the arithmetic
 and the cost of normalization and exact division.
+
+### Choosing a hybrid implementation
+
+- `bfp::hybrid_block<N>` keeps the original C++ implementation, including
+  Intel intrinsics on supported x86 targets.
+- `bfp::asm_hybrid_block<N>` selects [handwritten assembly](include/bfp/asm_wide.hpp)
+  for widths 1–128 on a GNU-compatible x86-64 build with AVX-512F, VL, DQ
+  and BW enabled, using AT&T syntax. Up to 16 ZMM registers hold widened
+  mantissas. Other widths, targets and 256-bit builds use the fallback
+  described below. The dedicated benchmark requires full-width AVX-512.
+- `bfp::simd_hybrid_block<N>` selects the [portable SIMD implementation](include/bfp/simd_vectors.hpp)
+  when built with `-DBFP_EXPERIMENTAL_SIMD` (CMake option
+  `-DBFP_EXPERIMENTAL_SIMD=ON`) and a standard library providing
+  [`<experimental/simd>`](https://gcc.gnu.org/onlinedocs/gcc-13.3.0/libstdc%2B%2B/api/a01637.html).
+  It uses native vectors with scalar tails. This is also the assembly
+  fallback when enabled. Otherwise these aliases fall back to the
+  original C++ hybrid, or to `bfp::block<N>` when the hybrid is unavailable.
+
+Selection is compile-time. Build for the target CPU and keep flags consistent
+across translation units. The booleans `bfp::avx512_asm_available` and
+`bfp::experimental_simd_available` describe the build. The assembly flag
+does not check the block width or the running CPU.
 
 ### Writing into an existing block
 
