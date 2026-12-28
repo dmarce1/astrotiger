@@ -319,7 +319,7 @@ namespace {
 
     // These are possible distributed dispatch paths, not a guarantee that a
     // particular choice of method, refinement or backend runs on two sites.
-    enum class Route { none, patches, nohWall, nohCorner, fld, mcfld, uniform };
+    enum class Route { none, patches, nohWall, nohCorner, leblanc, fld, mcfld, uniform };
 
     struct Capability {
         std::string_view driver;
@@ -329,7 +329,7 @@ namespace {
             return route == Route::nohWall || route == Route::nohCorner;
         }
         bool distributedAmr() const {
-            return route == Route::patches || noh() ||
+            return route == Route::patches || noh() || route == Route::leblanc ||
                 route == Route::fld || route == Route::mcfld;
         }
     };
@@ -392,9 +392,12 @@ namespace {
                 return {"runLiteratureGravity", detail::binary};
             return {"runLiteratureGravity", p.finalTime == 0 ? Modes(isolatedModes) : Modes{}};
         }
-        if (p.solve == runLiteratureHydro)
-            return {"runLiteratureHydro", detail::newtonian,
-                name == "noh_wall" ? Route::nohWall : name == "noh_corner" ? Route::nohCorner : Route::none};
+        if (p.solve == runLiteratureHydro) {
+            auto const route = name == "noh_wall" ? Route::nohWall :
+                name == "noh_corner" ? Route::nohCorner :
+                name == "leblanc" ? Route::leblanc : Route::none;
+            return {"runLiteratureHydro", detail::newtonian, route};
+        }
         if (p.solve == runVolumeHydro)
             return {"runVolumeHydro", detail::newtonian};
         if (p.solve == runVolumeRadiation)
@@ -692,7 +695,9 @@ void run(Options const& options) {
     // Zero levels retain the uniform reference, which has no octree or restart.
     bool const noh = cap.noh() && options.amr.levels > 0;
     bool const corner = noh && cap.route == Route::nohCorner;
-    bool const distributedSolver = noh || cap.route == Route::fld || cap.route == Route::mcfld ||
+    bool const leblanc = cap.route == Route::leblanc && options.amr.levels > 0;
+    bool const boundaryFV = noh || leblanc;
+    bool const distributedSolver = boundaryFV || cap.route == Route::fld || cap.route == Route::mcfld ||
         cap.route == Route::uniform || (adaptive && cap.route == Route::patches) ||
         (name == "gravity" && options.gravity.solver == gravity::Method::fft);
     // The coupled driver also runs on one owner to resume joint checkpoints.
@@ -708,7 +713,7 @@ void run(Options const& options) {
             (cosmology ? options.run.mode != "2lpt" : !options.run.mode.empty())) {
             throw std::invalid_argument("AMR gravity requires stationary 3D ideal gas hydro");
         }
-    } else if (noh) {
+    } else if (boundaryFV) {
         if (options.amr.subcycle || options.amr.regridByFineStep) {
             throw std::invalid_argument(name + " AMR requires --amr.subcycle=false");
         }
@@ -720,7 +725,8 @@ void run(Options const& options) {
             throw std::invalid_argument(name + " AMR does not support batching or 3D partitioning");
         }
         if (!options.amr.distributed && amr::distributed::sites() > 1) {
-            throw std::invalid_argument(corner ? "Multiple Noh corner localities require amr.distributed" :
+            throw std::invalid_argument(leblanc ? "Multiple LeBlanc localities require amr.distributed" :
+                corner ? "Multiple Noh corner localities require amr.distributed" :
                 "Multiple Noh wall localities require amr.distributed");
         }
     } else if (coupled) {
@@ -818,6 +824,10 @@ void run(Options const& options) {
         if (options.hydro.species && !gravity && p.solve != runHydro) {
             throw std::invalid_argument("hydro.species is unavailable for " + name);
         }
+        if (leblanc && options.grid.boxLength != 1) {
+            throw std::invalid_argument(
+                "leblanc AMR has fixed length 9. Leave --grid.boxLength at its default");
+        }
         if ((noh || pulseFV || p.solve == runHydro || p.solve == runMHD) && options.grid.boxLength != 1) {
             throw std::invalid_argument(name + " requires --grid.boxLength=1");
         }
@@ -895,7 +905,10 @@ void run(Options const& options) {
         if (pulseFV && request.order != 1) {
             throw std::invalid_argument("gaussian_pulse_m1 AMR requires grid.order=1");
         }
-        if (noh || pulseFV) {
+        if (leblanc && request.finalTime > p.finalTime) {
+            throw std::invalid_argument("leblanc AMR requires final time at most 6");
+        }
+        if (boundaryFV || pulseFV) {
             int const block = options.amr.blockSize;
             bool const fits = corner ? amr::fitsHierarchy<2>(request.width, options.amr.levels) :
                 amr::fitsHierarchy<1>(request.width, options.amr.levels);
@@ -918,7 +931,7 @@ void run(Options const& options) {
         if (gravity && request.order != kHydro.order) {
             throw std::invalid_argument("AMR gravity requires third-order DG");
         }
-        bool const snapshots = gravity || noh || p.solve == runHydro || p.solve == runMHD;
+        bool const snapshots = gravity || boundaryFV || p.solve == runHydro || p.solve == runMHD;
         if (!snapshots && !residentCoupled && !request.restart.empty()) {
             throw std::invalid_argument("Checkpoint restart is unavailable for " + name);
         }
@@ -950,6 +963,8 @@ void run(Options const& options) {
         }
         if (gravity) {
             runAmrGravity(request);
+        } else if (leblanc) {
+            runAmrLeBlanc(request);
         } else if (corner) {
             runAmrCorner(request);
         } else if (noh) {
