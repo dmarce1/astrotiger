@@ -70,10 +70,11 @@ writing files, density generation and analytic error evaluation are excluded.
 Relative L2 errors use all cells and force components, accumulated in long
 double. Double precision with strict compiler arithmetic is used throughout.
 
-The distributed multigrid implementation supports the 3D periodic case
-at order two and converges to a relative residual of 1e-11. For isolated
-3D the comparison uses single-locality multigrid with degree-four exterior
-multipoles. There is no 2D multigrid solver here. The fourth-order FFT
+Distributed 3D multigrid supports periodic and multipole boundaries at order
+two with a relative residual target of 1e-11. Use `FFT_ISOLATED=1` for the
+[isolated multigrid and FFT comparison](isolated.md). The original sweep
+below retains the single-locality multigrid control for isolated gravity.
+There is no 2D multigrid solver here. The fourth-order FFT
 rows change the force stencil and required padding only. Compare force
 errors as well as times because an equal stencil order does not imply
 equal errors on the two potential operators.

@@ -1,6 +1,7 @@
 // Strong scaling of cell-centered, second- and fourth-order forces with one driver per
 // HPX locality. FFT_REPS=0 performs the accuracy checks without timing.
 // FFT_TUNE=1 selects the two 3D fourth-order FFTs for a packet sweep.
+// FFT_ISOLATED=1 compares 3D isolated FFTs with distributed and serial MG.
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -58,6 +59,7 @@ struct Field {
     int n, dimensions, order;
     Boundary boundary;
     int reps;
+    bool isolatedStudy = false;
 
     problems::GravitySample exact(int i, int j, int k) const {
         double const h = length / n;
@@ -105,7 +107,8 @@ struct Field {
         };
 
         std::size_t cycles = 0;
-        double residual = 0;
+        double residual = 0, boundaryMs = 0;
+        std::size_t bytes = 0, packets = 0;
         using Timings = gravity::DistributedFft::Timings;
         auto const run = [&](Timings &times) {
             // Each solver consumes its source. Refill only this site's
@@ -120,9 +123,20 @@ struct Field {
                     throw std::runtime_error("Mass outside the multipole expansion");
                 cycles = stats.final.cycles;
                 residual = stats.final.relativeResidual;
-            } else if constexpr (std::is_same_v<Solver, dist::PeriodicPoisson>) {
-                dist::Result stats;
-                residual = solver.solve(stats);
+            } else if constexpr (std::is_same_v<Solver, dist::PeriodicPoisson> ||
+                                 std::is_same_v<Solver, dist::IsolatedPoisson>) {
+                dist::Result stats{};
+                if constexpr (std::is_same_v<Solver, dist::IsolatedPoisson>) {
+                    double seconds = 0;
+                    residual = solver.solve(stats, reps ? &seconds : nullptr);
+                    if (solver.outsideExpansion())
+                        throw std::runtime_error("Mass outside the multipole expansion");
+                    bytes = stats.poissonBytes;
+                    packets = stats.poissonPackets;
+                    boundaryMs = 1000 * seconds;
+                } else {
+                    residual = solver.solve(stats);
+                }
                 cycles = stats.poissonCycles;
             } else {
                 solver.solve(reps ? &times : nullptr);
@@ -134,10 +148,13 @@ struct Field {
                 for (int d = 0; d < dimensions; ++d)
                     norm += a[d] * a[d];
             });
-            double const elapsed = finish(ready, std::isfinite(norm) && std::isfinite(residual));
+            double const elapsed = finish(ready, std::isfinite(norm) && std::isfinite(residual) &&
+                std::isfinite(times.redistribute) && std::isfinite(times.transforms) &&
+                std::isfinite(boundaryMs));
             if (reps) {
-                auto const peak = dist::maximum({times.redistribute, times.transforms, 0, 0});
+                auto const peak = dist::maximum({times.redistribute, times.transforms, boundaryMs, 0});
                 times = {peak[0], peak[1]};
+                boundaryMs = peak[2];
             }
             return elapsed;
         };
@@ -145,10 +162,25 @@ struct Field {
         Timings parts;
         double const cold = run(parts);
         std::vector<double> times(reps), exchanges(reps), transforms(reps);
+        std::vector<double> boundaries(isolatedStudy ? reps : 0);
         for (int sample = 0; sample < reps; ++sample) {
             times[sample] = run(parts);
             exchanges[sample] = parts.redistribute;
             transforms[sample] = parts.transforms;
+            if (isolatedStudy)
+                boundaries[sample] = boundaryMs;
+        }
+
+        // Logical payloads in the final solve, excluding HPX collective internals.
+        // Compute each maximum independently, outside the timed interval.
+        if (isolatedStudy) {
+            if constexpr (std::is_same_v<Solver, gravity::DistributedFft>) {
+                bytes = solver.bytes();
+                packets = solver.packets();
+            }
+            auto const peak = dist::maximum({double(bytes), double(packets), 0, 0});
+            bytes = std::size_t(peak[0]);
+            packets = std::size_t(peak[1]);
         }
 
         Error phi, g;
@@ -167,10 +199,13 @@ struct Field {
                 std::sort(samples.begin(), samples.end());
                 return reps ? .5 * (samples[(reps - 1) / 2] + samples[reps / 2]) : 0.;
             };
-            std::printf("%zu,%d,%s,%d,%d,%s,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.16g,%.16g,%zu,%.10g\n",
+            std::printf("%zu,%d,%s,%d,%d,%s,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.16g,%.16g,%zu,%.10g",
                 dist::sites(), dimensions, boundary == Boundary::periodic ? "periodic" : "isolated",
                 n, order, method, reps, setup, cold, median(times), median(exchanges),
                 median(transforms), ep, eg, cycles, residual);
+            if (isolatedStudy)
+                std::printf(",%.9g,%zu,%zu", median(boundaries), bytes, packets);
+            std::putchar('\n');
             std::fflush(stdout);
         }
     }
@@ -193,33 +228,45 @@ void benchmark() {
     if (dist::rank() == 0) {
         int const n = parameter("FFT_N", 32), reps = parameter("FFT_REPS", 3);
         int const tune = parameter("FFT_TUNE", 0);
-        settings = {double(n), double(reps), double(n < 4 || reps < 0 || tune < 0 || tune > 1),
-            double(tune)};
+        int const isolated = parameter("FFT_ISOLATED", 0);
+        bool const invalidMode = tune < 0 || tune > 1 || isolated < 0 || isolated > 1 ||
+            (tune && isolated);
+        settings = {double(n), double(reps), double(n < 4 || reps < 0 || invalidMode),
+            isolated ? 2. : double(tune)};
     }
     settings = dist::maximum(settings);
     int const n = int(settings[0]), reps = int(settings[1]);
     if (settings[2] || !std::has_single_bit(unsigned(n)) ||
         std::size_t(n) > std::vector<double>().max_size() / n / n)
-        throw std::invalid_argument("FFT_N must be a power of two >= 4 and FFT_REPS nonnegative, FFT_TUNE 0 or 1");
+        throw std::invalid_argument("FFT_N must be a power of two >= 4 and FFT_REPS nonnegative, "
+                                    "FFT_TUNE and FFT_ISOLATED are mutually exclusive 0/1 flags");
+    bool const isolatedStudy = settings[3] == 2;
     if (dist::rank() == 0)
-        std::puts("sites,dimensions,boundary,n,order,method,reps,setup_ms,first_ms,warm_ms,"
-                  "redistribute_ms,transforms_ms,phi_l2,g_l2,cycles,residual");
+        std::printf("sites,dimensions,boundary,n,order,method,reps,setup_ms,first_ms,warm_ms,"
+                    "redistribute_ms,transforms_ms,phi_l2,g_l2,cycles,residual%s\n",
+            isolatedStudy ? ",boundary_ms,max_bytes,max_packets" : "");
     for (int d : {2, 3}) {
         for (Boundary b : {Boundary::periodic, Boundary::multipole}) {
-            if (settings[3]) {
+            if (isolatedStudy && (d != 3 || b == Boundary::periodic))
+                continue;
+            if (settings[3] == 1) {
                 if (d == 3)
                     Field{n, d, 4, b, reps}.measure<gravity::DistributedFft>("hpxfft", G, b, d, 4);
                 continue;
             }
-            Field const field{n, d, 2, b, reps};
+            Field const field{n, d, 2, b, reps, isolatedStudy};
             field.measure<gravity::DistributedFft>("hpxfft", G, b, d, 2);
             if (d != 3)
                 continue;
-            Field const higher{n, d, 4, b, reps};
+            Field const higher{n, d, 4, b, reps, isolatedStudy};
             higher.measure<gravity::DistributedFft>("hpxfft", G, b, d, 4);
             if (b == Boundary::periodic) {
                 field.measure<dist::PeriodicPoisson>("mg_distributed", G);
-            } else if (dist::sites() == 1) {
+                continue;
+            }
+            if (isolatedStudy)
+                field.measure<dist::IsolatedPoisson>("mg_distributed", G, 4);
+            if (dist::sites() == 1) {
                 gravity::Options const options{.boundary = b, .order = 2,
                     .gravitationalConstant = G, .degree = 4, .tolerance = 1.e-11};
                 field.measure<gravity::Solver>("mg_multipole", options);

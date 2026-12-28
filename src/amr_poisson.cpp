@@ -1,9 +1,10 @@
-// Slab-distributed periodic V-cycle. Match the order-two stencil, colors,
+// Slab-distributed V-cycle. Match the order-two stencil, colors,
 // 2x2x2 defect fold and trilinear correction in gravity.cpp.
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -16,10 +17,17 @@
 #endif
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+#include <hpx/collectives/channel_communicator.hpp>
+#include <hpx/collectives/create_communicator.hpp>
+#include <hpx/serialization/vector.hpp>
+#endif
 
 #include "amr_collectives.hpp"
 #include "amr_launch.hpp"
@@ -29,9 +37,14 @@
 #endif
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
 #include "distributed_fft.hpp"
+#include "gravity_boundary.hpp"
+#include "gravity_gradient.hpp"
 #endif
 
 namespace amr::distributed {
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+namespace c = hpx::collectives;
+#endif
 namespace {
 
 using Buffers = std::vector<std::vector<double>>;
@@ -71,114 +84,7 @@ struct Slabs {
     }
 };
 
-struct Level {
-    Slabs slabs;
-    Range x;
-    size_t plane;
-    std::vector<double> phi, rhs;
-
-    Level(int n, int sites, int me, bool host = true)
-      : slabs{n, sites}
-      , x(slabs.range(me))
-      , plane(size_t(n) * n)
-      , phi(host && x.size() ? (x.size() + 2) * plane : 0)
-      , rhs(host ? x.size() * plane : 0) {}
-
-    int localPlane(int i, bool ghosts) const {
-        int const mask = slabs.n - 1;
-        int const offset = ((i & mask) - x.first) & mask;
-        if (offset < x.size()) {
-            return offset;
-        }
-        if (ghosts && x.size()) {
-            if (offset == mask) {
-                return -1;
-            }
-            if (offset == x.size()) {
-                return offset;
-            }
-        }
-        throw std::out_of_range("Poisson plane outside the local slab");
-    }
-
-    // i is local, with ghost planes at -1 and x.size(). The two remaining
-    // axes are contiguous periodic rows, including on the coarsest grid.
-    size_t at(int i, int j, int k) const {
-        int const mask = slabs.n - 1;
-        return size_t(i + 1) * plane + size_t(j & mask) * slabs.n + (k & mask);
-    }
-
-    double stencil(int i, int j, int k, size_t p) const {
-        auto const dx = phi[p - plane] + phi[p + plane];
-        auto const dy = phi[at(i, j - 1, k)] + phi[at(i, j + 1, k)];
-        auto const dz = phi[at(i, j, k - 1)] + phi[at(i, j, k + 1)];
-        return rhs[p - plane] + ((dx + dy) + dz);
-    }
-
-    // One pass serves both restriction and the final residual check.
-    // The sum may continue a preceding slab's serial floating-point fold.
-    double residual(Write coarse = {}, double sum = 0.) const {
-        int const n = slabs.n;
-        size_t out = 0;
-        for (int i = 0; i < x.size(); i += 2) {
-            for (int j = 0; j < n; j += 2) {
-                for (int k = 0; k < n; k += 2) {
-                    double block = 0;
-                    for (int a = i; a < std::min(i + 2, x.size()); ++a) {
-                        for (int b = j; b < j + 2; ++b) {
-                            for (int c = k; c < k + 2; ++c) {
-                                auto const p = at(a, b, c);
-                                double const defect = stencil(a, b, c, p) - 6 * phi[p];
-                                if (coarse.empty()) {
-                                    sum += defect * defect;
-                                } else {
-                                    block += defect;
-                                }
-                            }
-                        }
-                    }
-                    if (!coarse.empty()) {
-                        coarse[out++] = 0.5 * block;
-                    }
-                }
-            }
-        }
-        return sum;
-    }
-
-    void prolong(Read v) {
-        int const n = slabs.n, m = n / 2;
-        // The coarse slice includes one ghost on either side. Correct
-        // the fine ghosts too, avoiding another boundary exchange before
-        // the first post-sweep. Idle owners have no ghost storage.
-        if (!x.size()) {
-            return;
-        }
-        for (int i = -1; i <= x.size(); ++i) {
-            int const a = (i + 2) / 2;
-            int const b = (i & 1) ? a + 1 : a - 1;
-            for (int j = 0; j < n; ++j) {
-                int const c = j / 2;
-                int const d = (c + ((j & 1) ? 1 : -1)) & (m - 1);
-                auto const xy = [&](int k) {
-                    auto const get = [&](int u, int w) {
-                        return v[(size_t(u) * m + w) * m + (k & (m - 1))];
-                    };
-                    return (9 * get(a, c) + 3 * (get(b, c) + get(a, d)) + get(b, d)) * (1. / 64);
-                };
-                double left = xy(-1), middle = xy(0);
-                auto p = at(i, j, 0);
-                for (int k = 0; k < m; ++k) {
-                    double const right = xy(k + 1);
-                    phi[p++] += 3 * middle + left;
-                    phi[p++] += 3 * middle + right;
-                    left = middle;
-                    middle = right;
-                }
-            }
-        }
-    }
-};
+#include "amr_poisson_level.ipp"
 
 int coarseWidth() {
     auto const *value = std::getenv("OCTOII_POISSON_COARSE");
@@ -203,6 +109,7 @@ struct PeriodicPoisson::Impl {
     std::exception_ptr deviceFailure;
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
     std::optional<gravity::DistributedFft> fft;
+#include "amr_poisson_isolated.ipp"
 #endif
 #ifdef OCTOII_CUDA
     std::unique_ptr<astro_cuda::SlabPoisson> deviceGrid;
@@ -229,7 +136,7 @@ struct PeriodicPoisson::Impl {
         if (fixed < 0 || width < 2 || !std::has_single_bit(unsigned(width)) ||
             size_t(width) + 2 > scratch.max_size() / width / width ||
             !(h > 0 && std::isfinite(length) && constant > 0 && std::isfinite(constant))) {
-            throw std::invalid_argument("Invalid distributed periodic Poisson mesh");
+            throw std::invalid_argument("Invalid distributed Poisson mesh");
         }
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
         if (method == gravity::Method::fft) {
@@ -280,6 +187,10 @@ struct PeriodicPoisson::Impl {
     // Slab and level transfers may include a local intersection. Copy
     // it directly and construct HPX packets only for remote slices.
     void transfer() {
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+        if (degree >= 0)
+            return openTransfer();
+#endif
         Buffers outgoing(count);
         for (int peer = 0; peer < count; ++peer) {
             auto const slice = sends[peer];
@@ -356,6 +267,7 @@ struct PeriodicPoisson::Impl {
         }
     }
 
+    template <bool isolated>
     void smooth(Level &level, int sweeps, bool reverse = false) {
         int const m = level.slabs.n;
         int const planes = level.x.size();
@@ -365,7 +277,7 @@ struct PeriodicPoisson::Impl {
                 for (int j = 0; j < m; ++j) {
                     for (int k = (level.x.first + i + j + color) & 1; k < m; k += 2) {
                         auto const p = level.at(i, j, k);
-                        level.phi[p] = level.stencil(i, j, k, p) * (1. / 6.);
+                        level.phi[p] = level.stencil<isolated>(i, j, k, p) * (1. / 6.);
                     }
                 }
             };
@@ -385,7 +297,15 @@ struct PeriodicPoisson::Impl {
                     interior();
                 }
             }
-            halos(level, color, interior);
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+            if constexpr (isolated) {
+                level.reflect();
+                openHalos(level, color, interior);
+            } else
+#endif
+            {
+                halos(level, color, interior);
+            }
         }
     }
 
@@ -544,7 +464,7 @@ struct PeriodicPoisson::Impl {
             for (int j = 0; j < width; ++j) {
                 auto const defect = [&](int k) {
                     size_t const p = fine.at(i, j, k);
-                    return fine.stencil(i, j, k, p) - 6 * fine.phi[p];
+                    return fine.stencil<false>(i, j, k, p) - 6 * fine.phi[p];
                 };
                 double prev = 0, low = defect(0);
                 emit(j, m - 1, low);
@@ -624,36 +544,37 @@ struct PeriodicPoisson::Impl {
         }
     }
 
+    template <bool isolated>
     void cycle(size_t depth) {
         auto &level = levels[depth];
         if (level.slabs.n == 2) {
-            smooth(level, fixed ? 8 : 16);
+            smooth<isolated>(level, fixed ? 8 : 16);
             if (fixed) {
-                smooth(level, 8, true);
+                smooth<isolated>(level, 8, true);
             }
             return;
         }
-        smooth(level, 2);
+        smooth<isolated>(level, 2);
         auto &coarse = levels[depth + 1];
         bool const local = aligned(level, coarse);
         auto const output = local ? Write(coarse.rhs) : Write(scratch);
         if (fixed) {
             restrictAdjoint(level, output);
         } else {
-            level.residual(output);
+            level.residual<isolated>(output);
         }
         if (!local) {
             redistribute(level, coarse, false);
         }
         std::fill(coarse.phi.begin(), coarse.phi.end(), 0.);
-        cycle(depth + 1);
+        cycle<isolated>(depth + 1);
         if (local) {
-            level.prolong(coarse.phi);
+            level.prolong<isolated>(coarse.phi, coarse.reflection);
         } else {
             redistribute(level, coarse, true);
-            level.prolong(scratch);
+            level.prolong<isolated>(scratch, coarse.reflection);
         }
-        smooth(level, 2, fixed != 0);
+        smooth<isolated>(level, 2, fixed != 0);
     }
 
     // Pass the running sum along contiguous slabs in global x order.
@@ -734,9 +655,10 @@ struct PeriodicPoisson::Impl {
     // below the tolerance, a maximum is sufficient to reject the cycle.
     // For a candidate endpoint pass just one running sum along the slabs,
     // so the accepted norm and cycle exactly reproduce the serial fold.
+    template <bool isolated>
     double residual(double tolerance) {
         auto const &fine = levels.front();
-        double const sum = deviceFailure ? 0. : fine.residual();
+        double const sum = deviceFailure ? 0. : fine.residual<isolated>();
         auto const bound = maximum({sum, double(!std::isfinite(sum)), double(bool(deviceFailure)), 0});
         if (bound[2]) {
             if (deviceFailure) std::rethrow_exception(deviceFailure);
@@ -748,19 +670,28 @@ struct PeriodicPoisson::Impl {
         if (std::sqrt(bound[0]) > tolerance) {
             return std::sqrt(bound[0]);
         }
-        return std::sqrt(ordered<double>([&](double previous) {
-            return me ? fine.residual({}, previous) : sum;
+        return std::sqrt(ordered<double>([this, sum](double previous) {
+            return me ? levels.front().residual<isolated>({}, previous) : sum;
         }));
     }
 
     // Center twice in the same order as the scalar periodic solver.
-    double center(double &scale) {
+    template <bool isolated>
+    double normalize(double &scale) {
         auto &rhs = levels.front().rhs;
-        background = mean(rhs);
-        double const correction = mean(rhs, background);
+        double correction = 0;
+        if constexpr (!isolated) {
+            background = mean(rhs);
+            correction = mean(rhs, background);
+        }
         double peak = 0;
         for (double &rho : rhs) {
-            rho = (rho - background) - correction;
+            if constexpr (!isolated)
+                rho = (rho - background) - correction;
+            if (!std::isfinite(rho)) {
+                peak = std::numeric_limits<double>::infinity();
+                break;
+            }
             peak = std::max(peak, std::abs(rho));
         }
         peak = maximum({peak, 0, 0, 0})[0];
@@ -779,12 +710,13 @@ struct PeriodicPoisson::Impl {
         }));
     }
 
+    template <bool isolated>
     void restore(double scale) {
         auto &fine = levels.front();
         // The final sweep left both parity halos current. They receive
         // the same gauge and unit conversion but do not enter the mean.
         auto const offset = fine.x.size() ? fine.plane : 0;
-        double const gauge = mean(Read(fine.phi).subspan(offset, fine.rhs.size()));
+        double const gauge = isolated ? 0. : mean(Read(fine.phi).subspan(offset, fine.rhs.size()));
         long double const units = -4 * std::numbers::pi_v<long double> * constant * h * h / scale;
         bool const ordinary = units >= std::numeric_limits<double>::min() &&
             units <= std::numeric_limits<double>::max();
@@ -792,6 +724,10 @@ struct PeriodicPoisson::Impl {
         if (gpu && ordinary)
             onDevice([&](auto &d) { d.restore(gauge, double(units), nullptr); });
 #endif
+        if constexpr (isolated) {
+            for (double &v : fine.sides)
+                v = ordinary ? v * double(units) : double(v * units);
+        }
         if (ordinary) {
             for (double &v : fine.phi) {
                 v = (v - gauge) * double(units);
@@ -804,6 +740,11 @@ struct PeriodicPoisson::Impl {
             if (gpu) onDevice([&](auto &d) { d.restore(gauge, 0., fine.phi.data()); });
 #endif
         }
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+        if constexpr (isolated)
+            wide = gravity::detail::needsWideGradient(h, units, fine.phi) ||
+                gravity::detail::needsWideGradient(h, units, fine.sides);
+#endif
     }
 
     void prepareCoarse() {
@@ -841,7 +782,8 @@ struct PeriodicPoisson::Impl {
         }
     }
 
-    double solve(Result &report) {
+    template <bool isolated = false>
+    double solve(Result &report, [[maybe_unused]] double *boundarySeconds = nullptr) {
         packets = bytes = 0;
         auto &fine = levels.front();
         auto const account = [&] {
@@ -851,7 +793,7 @@ struct PeriodicPoisson::Impl {
             report.gravityPackets += packets;
         };
         double scale;
-        double const norm = center(scale);
+        double const norm = normalize<isolated>(scale);
 #ifdef OCTOII_CUDA
         if (gpu) {
             if (!deviceGrid) prepareCoarse();
@@ -860,6 +802,10 @@ struct PeriodicPoisson::Impl {
         }
 #endif
         if (!gpu || norm == 0) std::fill(fine.phi.begin(), fine.phi.end(), 0.);
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+        if constexpr (isolated)
+            boundaries(norm, boundarySeconds);
+#endif
         if (norm == 0) {
 #ifdef OCTOII_CUDA
             if (gpu) checkDevice();
@@ -869,6 +815,10 @@ struct PeriodicPoisson::Impl {
         }
         if (n > 2 && levels.size() == 1) {
             prepareCoarse();
+            if constexpr (isolated) {
+                for (auto &level : levels)
+                    level.reflection = double(level.slabs.n - n) / (level.slabs.n + n);
+            }
         }
         double const tolerance = 1.e-11 * norm;
         for (int step = 1; step <= (fixed ? fixed : 50); ++step) {
@@ -880,14 +830,14 @@ struct PeriodicPoisson::Impl {
             } else
 #endif
             {
-                cycle(0);
+                cycle<isolated>(0);
             }
             if (step < fixed) {
                 continue;
             }
-            double const error = residual(tolerance);
+            double const error = residual<isolated>(tolerance);
             if (error <= tolerance) {
-                restore(scale);
+                restore<isolated>(scale);
 #ifdef OCTOII_CUDA
                 if (gpu) checkDevice();
 #endif
@@ -898,7 +848,7 @@ struct PeriodicPoisson::Impl {
                 return error / norm;
             }
         }
-        throw std::runtime_error("Distributed periodic Poisson solve did not converge");
+        throw std::runtime_error("Distributed Poisson solve did not converge");
     }
 };
 

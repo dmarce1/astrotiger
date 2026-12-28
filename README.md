@@ -508,10 +508,16 @@ mpiexec -n 2 ./build-fft/octoII --hpx:localities=2 --hpx:threads=1 \
   --grid.cellsPerAxis=64 --grid.order=4
 ```
 
-The static driver accepts `periodic`, `multipole` or `james` in 2D and 3D.
-Each locality owns a consecutive range of x planes, writes its own optional
-CSV shard and returns four norm sums. Source, Green function and field stay
-distributed. For periodic 3D AMR, mixed gas and particles, and standalone
+The distributed static driver accepts FFT with `periodic`, `multipole` or
+`james` in 2D and 3D. For [isolated multigrid](benchmark/gravity_compare/isolated.md)
+use the same build and launch with `--gravity.solver=multigrid`,
+`--run.mode=multipole`, `--gravity.dimensions=3` and `--grid.order=2`.
+The exterior degree is set by `--gravity.multipoleDegree` (0 through 16).
+Keep the mass inside the expansion sphere for a convergent exterior series.
+
+Each locality owns a consecutive range of x planes and writes its own optional
+CSV shard. Both solvers keep the density and field distributed. For periodic
+3D AMR, mixed gas and particles, and standalone
 dark matter, the same flag selects CPU FFT slabs with second-order forces.
 Multigrid remains the default. See [strong scaling](benchmark/gravity_compare/distributed.md).
 

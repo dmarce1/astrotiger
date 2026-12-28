@@ -15,6 +15,8 @@
 
 #include "constants.hpp"
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
+#include "amr_launch.hpp"
+#include "amr_poisson.hpp"
 #include "distributed_fft.hpp"
 #endif
 #include "gravity.hpp"
@@ -28,9 +30,11 @@ namespace problems::static_gravity {
 // Retain the full exponent range even if squaring a field overflows double.
 struct Errors {
     long double ep = 0, np = 0, eg = 0, ng = 0;
+    int cycles = 0;
+    double residual = 0;
 
     void serialize(auto &ar, unsigned) {
-        ar & ep & np & eg & ng;
+        ar & ep & np & eg & ng & cycles & residual;
     }
 };
 
@@ -39,9 +43,11 @@ struct Example {
     double length, mass, G;
     gravity::Boundary boundary;
     bool output;
+    gravity::Method method;
+    int degree;
 
     void serialize(auto &ar, unsigned) {
-        ar & n & dimensions & order & length & mass & G & boundary & output;
+        ar & n & dimensions & order & length & mass & G & boundary & output & method & degree;
     }
 
     char const *mode() const {
@@ -116,6 +122,16 @@ struct Example {
 
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
 Errors solveSlab(Example const &p) {
+    if (p.method == gravity::Method::multigrid) {
+        amr::distributed::IsolatedPoisson solver(p.n, p.length, p.G, p.degree);
+        amr::distributed::Result report{};
+        double residual = 0;
+        auto errors = p.evaluate(solver, solver.firstPlane(), solver.planeCount(),
+            int(hpx::get_locality_id()), [&](auto) { residual = solver.solve(report); });
+        errors.cycles = int(report.poissonCycles);
+        errors.residual = residual;
+        return errors;
+    }
     gravity::DistributedFft solver(p.n, p.length, p.G, p.boundary, p.dimensions, p.order);
     return p.evaluate(solver, solver.firstPlane(), solver.planeCount(), int(hpx::get_locality_id()),
         [&](auto) { solver.solve(); });
@@ -150,7 +166,8 @@ void runGravity(Options const &options) {
     config.gravitationalConstant = getCodeConstants().g;
     int const n = options.grid.cellsPerAxis ? options.grid.cellsPerAxis : 32;
     static_gravity::Example const p{n, config.dimensions, config.order, options.grid.boxLength,
-        options.initial.totalMass, config.gravitationalConstant, config.boundary, options.output.enabled};
+        options.initial.totalMass, config.gravitationalConstant, config.boundary,
+        options.output.enabled, config.method, config.degree};
     if (!(p.mass > 0 && std::isfinite(p.mass)) || n < 4) {
         throw std::invalid_argument(
             "Gravity example needs positive mass and at least 4 cells per axis");
@@ -162,8 +179,13 @@ void runGravity(Options const &options) {
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
         auto const sites = hpx::find_all_localities();
         localities = sites.size();
-        if (localities < 2 || config.method != gravity::Method::fft)
-            throw std::invalid_argument("Distributed static gravity requires FFT and multiple HPX localities");
+        if (localities < 2)
+            throw std::invalid_argument("Distributed static gravity requires multiple HPX localities");
+        if (config.method != gravity::Method::fft &&
+            !(config.method == gravity::Method::multigrid && config.boundary == gravity::Boundary::multipole &&
+                config.dimensions == 3 && config.order == 2))
+            throw std::invalid_argument(
+                "Distributed static gravity supports FFT or 3D order-two multipole multigrid");
         std::vector<hpx::future<static_gravity::Errors>> jobs(localities);
         for (auto const &site : sites) {
             auto const rank = hpx::naming::get_locality_id_from_id(site);
@@ -178,6 +200,8 @@ void runGravity(Options const &options) {
                 errors.np += part.np;
                 errors.eg += part.eg;
                 errors.ng += part.ng;
+                // Every slab reports the same globally accepted residual.
+                result.final = {part.cycles, part.residual};
             } catch (...) {
                 if (!failure)
                     failure = std::current_exception();
@@ -186,7 +210,7 @@ void runGravity(Options const &options) {
         if (failure)
             std::rethrow_exception(failure);
 #else
-        throw std::invalid_argument("Distributed FFT gravity requires OCTOII_DISTRIBUTED_GRAVITY=ON");
+        throw std::invalid_argument("Distributed static gravity requires OCTOII_DISTRIBUTED_GRAVITY=ON");
 #endif
     } else {
         gravity::Solver solver(n, p.length, config);
@@ -195,9 +219,9 @@ void runGravity(Options const &options) {
     std::printf("problem=gravity mode=%s width=%d order=%d ", p.mode(), n, config.order);
     if (options.amr.distributed)
         std::printf("localities=%zu ", localities);
-    if (config.method != gravity::Method::multigrid) {
+    if (options.amr.distributed || config.method != gravity::Method::multigrid)
         std::printf("solver=%s dimensions=%d ", gravity::methodName(config.method), config.dimensions);
-    } else {
+    if (config.method == gravity::Method::multigrid) {
         std::printf("screening_cycles=%d screening_residual=%.8g cycles=%d residual=%.8g ",
             result.screening.cycles, result.screening.relativeResidual, result.final.cycles,
             result.final.relativeResidual);
