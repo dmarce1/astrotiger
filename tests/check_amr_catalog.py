@@ -286,9 +286,55 @@ def check_boundary_fv(records, name):
            *(["--hydro.gamma=1.4"] if air else []), rejection="valid hierarchy")
 
 
+def check_volume_tube(records, name):
+    row = records[name]
+    check(row["driver"] == "runVolumeHydro" and row["default_order"] == 2
+          and row["distributed_amr_layouts"] == ["octree"] and row["modes"] == ["newtonian"],
+          f"Incorrect {name} capabilities")
+    air = name not in ("leblanc_3d", "noh_wall_3d")
+    end = "0.0001" if name == "interacting_blasts_3d" else "0.001"
+    problem = "--run.problem=" + name.replace("_", "-")
+    uniform = invoke(problem, "--grid.cellsPerAxis=16", f"--run.finalTime={end}")
+    check(f"case={name} steps=" in uniform and "width=16 order=2 " in uniform and "remote_cells=" not in uniform,
+          f"Lost uniform {name}")
+    flags = {"run.finalTime": end, "grid.cellsPerAxis": 16, "grid.order": 1, "amr.layout": "octree",
+             "amr.levels": 1, "amr.blockSize": 2, "amr.threshold": 0.08, "amr.regridInterval": 0,
+             "amr.subcycle": "false", "hydro.gamma": 1.4 if air else None}
+
+    def run(rejection=None, **changes):
+        settings = {**flags, **changes}
+        args = [f"--{key}={value}" for key, value in settings.items() if value is not None]
+        return invoke(problem, *args, rejection=rejection)
+
+    log = run()
+    check(f"problem={name} " in log and "width=16 order=1 " in log and "remote_cells=" in log
+          and "nz=16 " in log and "mass_error=" in log, f"Wrong {name} solver")
+    layout = "requires amr.layout=octree"
+    run(layout, **{"amr.layout": "patch", "amr.blockSize": None})
+    length = {"leblanc_3d": "fixed length 9", "shu_osher_3d": "fixed length 10"}
+    for key, value, reason in [
+            ("grid.order", None, "AMR requires grid.order=1"),
+            ("grid.order", 2, "AMR requires grid.order=1"),
+            ("amr.levels", 0, layout), ("amr.levels", 2, layout), ("amr.ratio", 3, layout),
+            ("amr.subcycle", "true", "--amr.subcycle=false"),
+            ("amr.regridInterval", 1, "--amr.regridInterval=0"),
+            ("amr.partition", "morton", "3D partitioning"),
+            ("amr.blockSize", 3, "even block size"),
+            ("grid.cellsPerAxis", 66, "even block size"),
+            ("grid.boxLength", 2, length.get(name, "requires --grid.boxLength=1")),
+            ("hydro.gamma", None if air else 1.4, "gamma=1.4" if air else "gamma=5/3"),
+            ("hydro.integrator", "ader", "requires RK"),
+            ("hydro.reconstruction", "weno", "WENO reconstruction is unavailable"),
+            ("run.finalTime", 7, "exceeds the benchmark final time"),
+            ("run.mode", "srhd", "Unsupported --run.mode"),
+            ("checkpoint.restart", "missing", "Checkpoint restart is unavailable"),
+            ("output.interval", 1, "does not support --output.interval"),
+            ("amr.distributed", "true", "at least two HPX localities")]:
+        run(reason, **{key: value})
+
+
 def check_unsupported_hydro(records):
-    for name in ("noh", "noh_3d", "noh_wall_3d", "leblanc_3d", "double_rarefaction_3d",
-                 "interacting_blasts_3d", "shu_osher_3d"):
+    for name in ("noh", "noh_3d"):
         check(not records[name]["distributed_amr"], name)
         invoke(f"--run.problem={name}", "--amr.levels=1", "--amr.subcycle=false",
                rejection="AMR and ADER require")
@@ -370,6 +416,8 @@ def main():
     for profile in ("isentropic_vortex", "advected_square", "advected_square_slow"):
         check_periodic_dg(records, profile, air=True)
         check_periodic_dg(records, profile + "_3d", air=True)
+    for name in ("double_rarefaction_3d", "shu_osher_3d", "interacting_blasts_3d", "leblanc_3d", "noh_wall_3d"):
+        check_volume_tube(records, name)
     check_unsupported_hydro(records)
     check_resident_fld()
     for name in ("gaussian_pulse", "gaussian_pulse_m1"):

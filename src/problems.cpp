@@ -15,6 +15,7 @@
 #include "amr_noh_fv.hpp"
 #include "amr_problem_options.hpp"
 #include "amr_ratio.hpp"
+#include "amr_volume_tube_run.hpp"
 #include "fo_ccz4_wave.hpp"
 #include "grrad_case.hpp"
 #include "grrad_run.hpp"
@@ -321,7 +322,8 @@ namespace {
     // These are possible distributed dispatch paths, not a guarantee that a
     // particular choice of method, refinement or backend runs on two sites.
     enum class Route {
-        none, patches, nohWall, nohCorner, leblanc, airTube, acoustic, periodicDG, radiationFV, fld, mcfld, uniform
+        none, patches, nohWall, nohCorner, leblanc, airTube, acoustic, volumeTube,
+        periodicDG, radiationFV, fld, mcfld, uniform
     };
 
     struct Capability {
@@ -334,7 +336,7 @@ namespace {
         bool distributedAmr() const {
             return route == Route::patches || route == Route::periodicDG || noh() ||
                 route == Route::leblanc || route == Route::airTube || route == Route::acoustic ||
-                route == Route::radiationFV ||
+                route == Route::volumeTube || route == Route::radiationFV ||
                 route == Route::fld || route == Route::mcfld;
         }
     };
@@ -408,7 +410,8 @@ namespace {
             return {"runLiteratureHydro", detail::newtonian, route};
         }
         if (p.solve == runVolumeHydro)
-            return {"runVolumeHydro", detail::newtonian, detail::volumeEuler(name) ? Route::periodicDG : Route::none};
+            return {"runVolumeHydro", detail::newtonian, detail::volumeTube(name) ? Route::volumeTube :
+                detail::volumeEuler(name) ? Route::periodicDG : Route::none};
         if (p.solve == runVolumeRadiation)
             return {"runVolumeRadiation", detail::radiationModes(name)};
         if (p.solve == runLiteratureRadiation)
@@ -483,7 +486,7 @@ namespace {
             << R"(,"available":)" << (available ? "true" : "false")
             << R"(,"distributed_amr":)" << (cap.distributedAmr() ? "true" : "false")
             << R"(,"distributed_amr_layouts":)";
-        if (cap.route == Route::mcfld)
+        if (cap.route == Route::mcfld || cap.route == Route::volumeTube)
             out << R"(["octree"])";
         else if (cap.distributedAmr())
             out << R"(["patch","octree"])";
@@ -714,7 +717,8 @@ void run(Options const& options) {
     bool const airTube = cap.route == Route::airTube && options.amr.levels > 0;
     bool const acoustic = cap.route == Route::acoustic && options.amr.levels > 0;
     bool const boundaryFV = noh || leblanc || airTube || acoustic;
-    bool const distributedSolver = boundaryFV || periodicDG || radiationFV ||
+    bool const volumeTube = adaptive && cap.route == Route::volumeTube;
+    bool const distributedSolver = boundaryFV || volumeTube || periodicDG || radiationFV ||
         cap.route == Route::fld || cap.route == Route::mcfld ||
         cap.route == Route::uniform || (adaptive && cap.route == Route::patches) ||
         (name == "gravity" && options.gravity.solver == gravity::Method::fft);
@@ -734,16 +738,8 @@ void run(Options const& options) {
             (cosmology ? options.run.mode != "2lpt" : !options.run.mode.empty())) {
             throw std::invalid_argument("AMR gravity requires stationary 3D ideal gas hydro");
         }
-    } else if (boundaryFV) {
-        detail::checkBoundaryFV(name, options, airTube);
-        if (!options.amr.distributed && amr::distributed::sites() > 1) {
-            if (airTube || acoustic) {
-                throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
-            }
-            throw std::invalid_argument(leblanc ? "Multiple LeBlanc localities require amr.distributed" :
-                corner ? "Multiple Noh corner localities require amr.distributed" :
-                "Multiple Noh wall localities require amr.distributed");
-        }
+    } else if (boundaryFV || volumeTube) {
+        detail::checkBoundaryFV(name, options);
     } else if (periodicDG) {
         if (!options.amr.distributed && amr::distributed::sites() > 1) {
             throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
@@ -859,7 +855,9 @@ void run(Options const& options) {
             request.order < 1 || request.width < 1) {
             throw std::invalid_argument("Invalid end time, order or grid width");
         }
-        if (periodicDG) {
+        if (volumeTube) {
+            detail::checkVolumeTube(name, options, request, p.finalTime);
+        } else if (periodicDG) {
             detail::checkPeriodicDG(name, options, request, mhd);
         } else if (residentCoupled) {
             auto const &a = options.amr;
@@ -976,6 +974,8 @@ void run(Options const& options) {
             runAmrGravity(request);
         } else if (periodicDG && !mhd) {
             runHydro(request);
+        } else if (volumeTube) {
+            runAmrVolumeTube(request);
         } else if (acoustic) {
             runAmrAcoustic(request);
         } else if (airTube) {
