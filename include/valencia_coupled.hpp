@@ -41,6 +41,10 @@ struct Parameters {
     bool limiter = true;
     double shockThreshold = 0.2;
     Atmosphere atmosphere{};
+    bool hybrid = false;
+    valencia::Eos eos() const {
+        return {gamma, hybrid};
+    }
     void validate() const;
 };
 
@@ -91,7 +95,7 @@ struct Coupling {
     template <int D>
     static State rhs(State const &u, fo_ccz4::Gradient const &dg, Parameters const &p,
         std::array<Flux, D> &flux, detail::Bounds *speeds = nullptr) {
-        Point const gas(u.geometry, u.fluid, p.gamma);
+        Point const gas(u.geometry, u.fluid, p.eos());
         State rate{};
         if (!p.fixedMetric) {
             rate.geometry = fo_ccz4::rhs(u.geometry, dg, p.gravity);

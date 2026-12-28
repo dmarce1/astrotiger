@@ -20,7 +20,7 @@ struct Primitive {
     double cleaning;
 };
 
-Conserved fromPrimitive(fo_ccz4::State const &g, Primitive const &v, double gamma);
+Conserved fromPrimitive(fo_ccz4::State const &g, Primitive const &v, valencia::Eos eos);
 
 struct Point {
     Primitive primitive{};
@@ -31,7 +31,10 @@ struct Point {
     double totalPressure{}; // p + b^2/2
     Vector tension{}, lowerTension{}, lowerMagnetic{}; // b^i/W in Eulerian frame, b_i/W, B_i
 
-    Point(fo_ccz4::State const &g, Conserved const &u, double gamma);
+    // Pass correctedTau to permit a cold-floor repair at fixed D and S_i.
+    // It receives the densitized tau to use in subsequent flux calculations.
+    Point(fo_ccz4::State const &g, Conserved const &u, valencia::Eos eos,
+        double *correctedTau = nullptr);
     Conserved flux(fo_ccz4::State const &g, Conserved const &u, int axis) const;
 
 private:

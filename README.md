@@ -3557,6 +3557,59 @@ below $5\times10^{-22}$. These coarse grids resolve the magnetic seed
 differently, especially at order 2. The evolution is dissipative and the
 short runs do not establish long-term stability.
 
+### BSk24 neutron stars
+
+Both TOV problems accept a cold [BSk24 crust and core](third_party/bsk24/README.md)
+with a gamma-law thermal extension. The original polytrope remains the
+default. For the hybrid EOS, `hydro.gamma` sets $1<\Gamma_{\rm th}\le2$
+and defaults to 1.75. For example,
+
+```sh
+./build/octoII --run.problem=grhd_tov --hydro.eos=bsk24
+./build/octoII --run.problem=grmhd_tov --hydro.eos=bsk24 --hydro.gamma=1.75
+ctest --test-dir build -R '^(BSk24|Tov|Problems.Tov_)' --output-on-failure
+```
+
+The radial integration uses the cold pressure and total energy density
+$e_c=\rho(1+\epsilon_c)$. It analytically inverts $\log h_c$ on each
+segment. The equilibrium is independent of the thermal index. The default
+central density $0.00109478934$ gives $1.4\,M_\odot$ and an areal radius
+of 12.575 km. To generate a sequence in C++, construct `tov::Profile(eos, rhoC)` with
+`valencia::Eos const eos{1.75, true};` and central rest density in code units.
+
+For a comparison with [CompOSE table 253](https://compose.obspm.fr/eos/253),
+we solved for the central density at each of the 110 masses in the supplied
+`eos.mr` file between 0.8 and 2.2 solar masses. The areal radii differed by
+12.0 m RMS and at most 19.1 m. The regression test samples four masses from
+that sequence with a 50 m tolerance.
+
+The evolution uses $P=P_c+P_{\rm th}$ with
+
+$$
+P_{\rm th}=(\Gamma_{\rm th}-1)\rho(\epsilon-\epsilon_c),\qquad
+c_s^2=\frac{\rho P_c'+\Gamma_{\rm th}P_{\rm th}}{\rho(1+\epsilon)+P}.
+$$
+
+Both solvers recover the primitives with a safeguarded scalar solve for
+$\rho h W^2-D$ in the Eulerian frame, following
+[Mignone & McKinney (2007), Appendix A](https://arxiv.org/abs/0704.1679).
+When the thermal energy undershoots zero, the atmosphere pass can raise
+the energy to the cold curve at fixed rest mass, momentum and magnetic
+field, following the physical bounds in
+[Kastaun et al. (2021)](https://arxiv.org/abs/2005.01821).
+This change contributes to the atmosphere energy diagnostic. A low-density
+reset uses the greater of the configured pressure floor and the local cold
+pressure. States above the causal table limit are rejected.
+
+In the two default BSk24 runs above ($12^3$ elements, order 3, six steps
+to $t=0.25$), the central density decreased by 1.39% for GRHD and 2.30% for
+GRMHD. The relative baryon mass changes were below $8\times10^{-10}$ in
+magnitude, or $1.1\times10^{-13}$ after subtracting atmosphere changes.
+These short runs test the coupling. Long-term stability remains untested.
+
+This closure adds approximate shock heating to a cold beta-equilibrium curve.
+It does not return a temperature or evolve the electron fraction.
+
 ## Visualization and restart
 
 The Newtonian Sod driver writes `X.<cycle>.silo` initially and after each

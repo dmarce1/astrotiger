@@ -1,4 +1,4 @@
-// Valencia GRHD on FO-CCZ4 slices, with a gamma-law ideal gas and G = c = 1.
+// Valencia GRHD on FO-CCZ4 slices, with gamma-law or BSk24 hybrid gas and G = c = 1.
 #pragma once
 
 #include <array>
@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <stddef.h>
 
+#include "bsk24.hpp"
 #include "eigenvalues.hpp"
 #include "fo_ccz4.hpp"
 #include "fo_ccz4_metric.hpp"
@@ -23,7 +24,7 @@ struct Primitive {
 };
 
 // Exact vacuum is the all-zero state. Otherwise rho, p > 0 and 1 < gamma <= 2.
-Conserved fromPrimitive(fo_ccz4::State const &g, Primitive const &v, double gamma);
+Conserved fromPrimitive(fo_ccz4::State const &g, Primitive const &v, Eos eos);
 
 // Recover once per quadrature point and share the geometry and Eulerian
 // projections of the stress tensor among fluxes, sources and backreaction.
@@ -34,7 +35,10 @@ struct Point {
     double lapse, volume, phi2;    // alpha, sqrt(det gamma), phi^2
     fo_ccz4::Metric metric;        // conformal metric
 
-    Point(fo_ccz4::State const &g, Conserved const &u, double gamma);
+    // Pass correctedTau to permit a cold-floor repair at fixed D and S_i.
+    // It receives the densitized tau to use in subsequent flux calculations.
+    Point(fo_ccz4::State const &g, Conserved const &u, Eos eos,
+        double *correctedTau = nullptr);
     Conserved flux(fo_ccz4::State const &g, Conserved const &u, int axis) const;
     Eigenvalues<double, 5> eigenvalues(fo_ccz4::State const &g, int axis) const;
     double maxSpeed(fo_ccz4::State const &g, int axis) const;

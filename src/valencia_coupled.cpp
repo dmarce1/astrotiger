@@ -41,7 +41,7 @@ Coupled::Fluctuations Coupled::fluctuations(State const &l, State const &r, int 
         result.left.geometry = jump.left;
         result.right.geometry = jump.right;
     }
-    Point const left(l.geometry, l.fluid, p.gamma), right(r.geometry, r.fluid, p.gamma);
+    Point const left(l.geometry, l.fluid, p.eos()), right(r.geometry, r.fluid, p.eos());
     auto const fl = left.flux(l.geometry, l.fluid, axis);
     auto const fr = right.flux(r.geometry, r.fluid, axis);
     auto const a = bounds(l.geometry, left, axis), b = bounds(r.geometry, right, axis);

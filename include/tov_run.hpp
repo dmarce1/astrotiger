@@ -3,6 +3,7 @@
 
 #include <cstddef>
 
+#include "tov.hpp"
 #include "valencia_limiter.hpp"
 
 namespace tov {
@@ -22,7 +23,7 @@ struct Result {
 
 // Canonical test settings, with no filesystem output.
 Result evolve(bool magnetized, int width, int order, double length, double finalTime,
-    double cfl = 0.25);
+    double cfl = 0.25, valencia::Eos eos = gamma);
 
 } // namespace tov
 

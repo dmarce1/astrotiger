@@ -91,7 +91,7 @@ class Limiter {
 
     // Contract every conservative component by the same factor about the
     // quadrature mean. Check recovery in the actual metric of each node.
-    static bool rescale(auto &u, double gamma) {
+    static bool rescale(auto &u, Eos eos) {
         Fields mean{};
         for (int p = 0; p < points; ++p) {
             for (std::size_t f = 0; f < mean.size(); ++f) {
@@ -111,16 +111,16 @@ class Limiter {
         double factor = 1;
         for (int p = 0; p < points; ++p) {
             auto const &g = metric(u[p].geometry);
-            if (!admissible(g, mean, gamma)) {
+            if (!admissible(g, mean, eos)) {
                 return false;
             }
-            if (admissible(g, trial(p, factor), gamma)) {
+            if (admissible(g, trial(p, factor), eos)) {
                 continue;
             }
             double lo = 0, hi = factor;
             for (int i = 0; i < 32; ++i) {
                 double const mid = 0.5 * (lo + hi);
-                if (admissible(g, trial(p, mid), gamma)) {
+                if (admissible(g, trial(p, mid), eos)) {
                     lo = mid;
                 } else {
                     hi = mid;
@@ -129,7 +129,7 @@ class Limiter {
             factor = lo * (1 - 1.e-10);
         }
         for (int p = 0; p < points; ++p) {
-            if (!admissible(metric(u[p].geometry), trial(p, factor), gamma)) {
+            if (!admissible(metric(u[p].geometry), trial(p, factor), eos)) {
                 factor = 0;
                 break;
             }
@@ -237,6 +237,15 @@ private:
         }
     }
 
+    // Linearized gravity uses the same limiter with a gamma-law fluid.
+    static Eos closure(auto const &params) {
+        if constexpr (requires { params.eos(); }) {
+            return params.eos();
+        } else {
+            return params.gamma;
+        }
+    }
+
 public:
     // Limit the completed state before it is used by either the next
     // predictor or a diagnostic. Initialization never silently rescales data.
@@ -252,13 +261,15 @@ public:
         if (detect) {
             flags_.assign(elements.size(), 0);
         }
+        auto const eos = closure(params);
         double const volume = ipow(box.length, D) / elements.size();
         for (std::size_t cell = 0; cell < elements.size(); ++cell) {
             auto &u = elements[cell];
             std::array<double, points> pressure;
-            auto recover = [&] {
+            auto recover = [&](bool allowColdCorrection) {
                 for (int p = 0; p < points; ++p) {
-                    if (!admissible(metric(u[p].geometry), u[p].fluid, params.gamma, &pressure[p])) {
+                    if (!admissible(metric(u[p].geometry), u[p].fluid, eos, &pressure[p],
+                            allowColdCorrection)) {
                         return false;
                     }
                 }
@@ -266,9 +277,11 @@ public:
             };
             bool check = detect;
             if (detect && !initial) {
-                if (recover()) {
+                // The atmosphere pass below repairs sub-cold energy at fixed
+                // mass and momentum. Check the repaired state strictly.
+                if (recover(eos.hybrid && params.atmosphere.enabled())) {
                     check = false;
-                } else if (rescale(u, params.gamma)) {
+                } else if (rescale(u, eos)) {
                     ++stats.rescaledCells;
                     mark(cell, cells, box.periodic);
                 } else if (!params.atmosphere.enabled()) {
@@ -279,7 +292,7 @@ public:
                 for (int p = 0; p < points; ++p) {
                     auto &node = u[p];
                     double const d = node.fluid[mass], t = node.fluid[tau];
-                    if (applyAtmosphere(metric(node.geometry), node.fluid, params.gamma, params.atmosphere)) {
+                    if (applyAtmosphere(metric(node.geometry), node.fluid, eos, params.atmosphere)) {
                         ++stats.atmosphereResets;
                         stats.massChange += volume * weights[p] * (node.fluid[mass] - d);
                         stats.energyChange += volume * weights[p] * (node.fluid[tau] - t);
@@ -287,7 +300,7 @@ public:
                     }
                 }
             }
-            if (check && !recover()) {
+            if (check && !recover(false)) {
                 throw std::domain_error("Inadmissible Valencia state");
             }
             if (detect) {
@@ -299,16 +312,17 @@ public:
     // Space-time predictions are transient. A failed high-order recovery
     // requests a fresh subcell predictor before a face flux has been used.
     bool prepare(auto &slice, auto const &params) const {
+        auto const eos = closure(params);
         for (auto &node : slice) {
             if (params.atmosphere.enabled()) {
                 try {
-                    applyAtmosphere(metric(node.geometry), node.fluid, params.gamma, params.atmosphere);
+                    applyAtmosphere(metric(node.geometry), node.fluid, eos, params.atmosphere);
                 } catch (std::domain_error const &) {
                     return false;
                 } catch (std::runtime_error const &) {
                     return false;
                 }
-            } else if (params.limiter && !admissible(metric(node.geometry), node.fluid, params.gamma)) {
+            } else if (params.limiter && !admissible(metric(node.geometry), node.fluid, eos)) {
                 return false;
             }
         }

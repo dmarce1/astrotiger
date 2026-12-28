@@ -34,13 +34,14 @@ double lower(Point const &frame, Vector const &v, int i) {
 }
 
 template <class Gas, class Fields>
-bool recoverable(fo_ccz4::State const &g, Fields const &u, double gamma,
-    double *pressure) {
+bool recoverable(fo_ccz4::State const &g, Fields const &u, Eos eos,
+    double *pressure, bool allowColdCorrection = false) {
     if (!allFinite(u) || !allFinite(g)) {
         return false;
     }
     try {
-        Gas const gas(g, u, gamma);
+        double corrected;
+        Gas const gas(g, u, eos, allowColdCorrection ? &corrected : nullptr);
         auto const &v = gas.primitive;
         if constexpr (requires { v.magnetic; }) {
             if (!allFinite(v.magnetic) || !std::isfinite(v.cleaning)) {
@@ -62,7 +63,7 @@ bool recoverable(fo_ccz4::State const &g, Fields const &u, double gamma,
 // Static atmosphere as in Fields et al. (arXiv:2409.10384, p. 4). Here the
 // magnetic ceiling bounds Eulerian B^2/rho, and the thermal floor is on p.
 template <class Gas, class Fields>
-bool apply(fo_ccz4::State const &g, Fields &u, double gamma, Atmosphere const &a) {
+bool apply(fo_ccz4::State const &g, Fields &u, Eos eos, Atmosphere const &a) {
     if (!a.enabled()) {
         return false;
     }
@@ -71,7 +72,8 @@ bool apply(fo_ccz4::State const &g, Fields &u, double gamma, Atmosphere const &a
     }
     // D = rho W bounds rho from above even before primitive recovery. This
     // permits low-D repairs without attempting a solve on invalid matter.
-    Point const frame(g, {}, gamma);
+    double const gamma = eos.gamma;
+    Point const frame(g, {}, eos);
     double floor = a.density;
     double b2 = 0;
     if constexpr (requires(Gas const &gas) { gas.lowerMagnetic; }) {
@@ -96,12 +98,17 @@ bool apply(fo_ccz4::State const &g, Fields &u, double gamma, Atmosphere const &a
     if (!reset) {
         // A fast dilute flow can have large D. Propagate any failure here
         // so that the limiter or timestep controller can handle the interior.
-        Gas const gas(g, u, gamma);
+        Gas const gas(g, u, eos, eos.hybrid ? &next[tau] : nullptr);
         auto const &v = gas.primitive;
         reset = v.rho <= threshold;
         if (!reset) {
             if (v.pressure >= a.pressure) {
-                return false;
+                if (next[tau] == u[tau]) {
+                    return false;
+                }
+                // A cold correction preserves mass, momentum and field.
+                u[tau] = next[tau];
+                return true;
             }
             // At fixed rho, v and B, delta(rho h) = gamma delta(p)/(gamma-1).
             // Update only S_i and tau, leaving the mass exactly unchanged.
@@ -117,12 +124,14 @@ bool apply(fo_ccz4::State const &g, Fields &u, double gamma, Atmosphere const &a
     if (reset) {
         next[0] = next[1] = next[2] = 0;
         next[mass] = frame.volume * floor;
-        next[tau] = frame.volume * (a.pressure / (gamma - 1) + 0.5 * b2);
+        auto const c = eos.hybrid ? cold(floor) : Cold{};
+        double const thermal = std::max(0., a.pressure - c.pressure) / (gamma - 1);
+        next[tau] = frame.volume * (floor * c.epsilon + thermal + 0.5 * b2);
     }
     // Do not publish a gas whose requested pressure is lost in the magnetic
     // energy at machine precision. The caller retains its original state.
     double recovered = 0;
-    if (!recoverable<Gas>(g, next, gamma, &recovered)) {
+    if (!recoverable<Gas>(g, next, eos, &recovered)) {
         throw std::domain_error("Atmosphere produced an inadmissible Valencia state");
     }
     // Rounding the combined energy and then undoing densitization
@@ -136,7 +145,7 @@ bool apply(fo_ccz4::State const &g, Fields &u, double gamma, Atmosphere const &a
         double const missing = (a.pressure - recovered) / (gamma - 1);
         next[tau] = std::nextafter(std::fma(frame.volume, missing, next[tau]),
             std::numeric_limits<double>::infinity());
-        if (!recoverable<Gas>(g, next, gamma, &recovered)) {
+        if (!recoverable<Gas>(g, next, eos, &recovered)) {
             throw std::domain_error("Valencia atmosphere correction failed recovery");
         }
     }
@@ -149,23 +158,23 @@ bool apply(fo_ccz4::State const &g, Fields &u, double gamma, Atmosphere const &a
 
 } // namespace
 
-bool applyAtmosphere(fo_ccz4::State const &g, Conserved &u, double gamma, Atmosphere const &a) {
-    return apply<Point>(g, u, gamma, a);
+bool applyAtmosphere(fo_ccz4::State const &g, Conserved &u, Eos eos, Atmosphere const &a) {
+    return apply<Point>(g, u, eos, a);
 }
 
 bool applyAtmosphere(
-    fo_ccz4::State const &g, grmhd::Conserved &u, double gamma, Atmosphere const &a) {
-    return apply<grmhd::Point>(g, u, gamma, a);
+    fo_ccz4::State const &g, grmhd::Conserved &u, Eos eos, Atmosphere const &a) {
+    return apply<grmhd::Point>(g, u, eos, a);
 }
 
-bool admissible(fo_ccz4::State const &g, Conserved const &u, double gamma,
-    double *pressure) {
-    return recoverable<Point>(g, u, gamma, pressure);
+bool admissible(fo_ccz4::State const &g, Conserved const &u, Eos eos,
+    double *pressure, bool allowColdCorrection) {
+    return recoverable<Point>(g, u, eos, pressure, allowColdCorrection);
 }
 
-bool admissible(fo_ccz4::State const &g, grmhd::Conserved const &u, double gamma,
-    double *pressure) {
-    return recoverable<grmhd::Point>(g, u, gamma, pressure);
+bool admissible(fo_ccz4::State const &g, grmhd::Conserved const &u, Eos eos,
+    double *pressure, bool allowColdCorrection) {
+    return recoverable<grmhd::Point>(g, u, eos, pressure, allowColdCorrection);
 }
 
 } // namespace valencia

@@ -16,6 +16,10 @@ struct Parameters {
     bool limiter = true;
     double shockThreshold = 0.2;
     valencia::Atmosphere atmosphere{};
+    bool hybrid = false;
+    valencia::Eos eos() const {
+        return {gamma, hybrid};
+    }
     void validate() const;
 };
 

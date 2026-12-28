@@ -677,10 +677,10 @@ void run(Options const& options) {
     bool const blackHole = name == "schwarzschild" || name == "kerr" || puncture;
     bool const linearGr = name == "linear_gr_wave" || name == "linear_gr_source";
     bool const spacetime = name == "gauge_wave" || blackHole || relativisticGas || linearGr;
-    if (relativisticGas && options.hydro.eos != "ideal") {
-        throw std::invalid_argument(name + " requires an ideal gas");
-    }
     bool const star = name == "grhd_tov" || name == "grmhd_tov";
+    if (relativisticGas && options.hydro.eos != "ideal" && !(star && options.hydro.eos == "bsk24")) {
+        throw std::invalid_argument(name + (star ? " requires ideal or bsk24" : " requires an ideal gas"));
+    }
     if (spacetime && adaptive) {
         throw std::invalid_argument(name + " requires a uniform Cartesian grid");
     }
