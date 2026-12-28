@@ -378,17 +378,18 @@ def check_boundary_fv(records, name):
 def check_fixed_hydro(records, name):
     row = records[name]
     volume = name.endswith("_3d")
-    driver = "runVolumeHydro" if volume else "runHydro" if name == "noh" else "runLiteratureHydro"
-    order = 3 if name == "noh" else 2
+    planar_dg = name in ("noh", "rayleigh_taylor")
+    driver = "runVolumeHydro" if volume else "runHydro" if planar_dg else "runLiteratureHydro"
+    order = 3 if planar_dg else 2
     check(row["driver"] == driver and row["default_order"] == order
           and row["distributed_amr_layouts"] == ["octree"] and row["modes"] == ["newtonian"],
           f"Incorrect {name} capabilities")
-    air = name not in ("leblanc_3d", "noh_wall_3d", "noh", "noh_3d")
+    air = name not in ("leblanc_3d", "noh_wall_3d", "noh", "noh_3d", "rayleigh_taylor", "rayleigh_taylor_3d")
     end = "0.0001" if name == "interacting_blasts_3d" else "0.001"
     problem = "--run.problem=" + name.replace("_", "-")
-    width = 64 if name == "noh" else 16
+    width = 64 if planar_dg else 16
     uniform = invoke(problem, f"--grid.cellsPerAxis={width}", f"--run.finalTime={end}")
-    result = "steps=" if name == "noh" else f"case={name} steps="
+    result = "steps=" if planar_dg else f"case={name} steps="
     check(result in uniform and f"width={width} order={order} " in uniform
           and "remote_cells=" not in uniform, f"Lost uniform {name}")
     flags = {"run.finalTime": end, "grid.cellsPerAxis": 16, "grid.order": 1, "amr.layout": "octree",
@@ -403,6 +404,10 @@ def check_fixed_hydro(records, name):
     log = run()
     check(f"problem={name} " in log and "width=16 order=1 " in log and "remote_cells=" in log
           and ("nz=16 " if volume else "ny=16 ") in log and "mass_error=" in log, f"Wrong {name} solver")
+    if name.startswith("rayleigh_taylor"):
+        check("work=" in log and "gravity_impulse=" in log and "kinetic_y=" in log,
+              f"Missing gravity terms for {name}")
+        run("pressureSwitch <= 0.001", **{"hydro.dualEnergy.pressureSwitch": 1})
     layout = "requires amr.layout=octree"
     run(layout, **{"amr.layout": "patch", "amr.blockSize": None})
     length = {"leblanc_3d": "fixed length 9", "shu_osher_3d": "fixed length 10"}
@@ -505,7 +510,7 @@ def main():
         check_periodic_dg(records, profile + "_3d", air=True)
     for name in ("double_rarefaction_3d", "shu_osher_3d", "interacting_blasts_3d", "leblanc_3d", "noh_wall_3d"):
         check_fixed_hydro(records, name)
-    for name in ("noh", "noh_3d", "implosion", "implosion_3d"):
+    for name in ("noh", "noh_3d", "implosion", "implosion_3d", "rayleigh_taylor", "rayleigh_taylor_3d"):
         check_fixed_hydro(records, name)
     check_resident_fld()
     for name in ("gaussian_pulse", "gaussian_pulse_m1"):

@@ -370,7 +370,8 @@ namespace {
         if (p.solve == runHydro) {
             bool const patches = detail::planarHydro(name) || name == "sod_3d" || name == "sedov_3d";
             return {"runHydro", p.supportsSRHD ? Modes(detail::hydro) : Modes(detail::newtonian),
-                patches ? Route::patches : name == "noh" ? Route::fixedHydro : Route::none};
+                patches ? Route::patches :
+                (name == "noh" || name == "rayleigh_taylor") ? Route::fixedHydro : Route::none};
         }
         if (p.solve == runMHD)
             return {"runMHD", {}, name == "mhd_rotor_3d" ? Route::periodicDG :
@@ -967,7 +968,7 @@ void run(Options const& options) {
         } else if (fixedHydro) {
             if (!name.ends_with("_3d"))
                 runAmrPlanarFv(request);
-            else if (name == "implosion_3d" || name == "noh_3d")
+            else if (name == "implosion_3d" || name == "noh_3d" || name == "rayleigh_taylor_3d")
                 runAmrVolumePhysical(request);
             else
                 runAmrVolumeTube(request);
