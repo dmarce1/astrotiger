@@ -67,7 +67,7 @@ def check_gaussian_m1(records):
         invoke(f"--run.problem={other}", "--amr.levels=1", rejection="AMR and ADER require")
 
 
-def check_noh(records, name):
+def check_boundary_fv(records, name):
     row = records[name]
     check(row["distributed_amr_layouts"] == ["patch", "octree"] and row["modes"] == ["newtonian"],
           f"Incorrect {name} capabilities")
@@ -88,7 +88,7 @@ def check_noh(records, name):
     for option, message in [
             ("run.mode=srhd", "Unsupported --run.mode"),
             ("grid.order=3", "order 1 or 2"),
-            ("grid.boxLength=2", "requires --grid.boxLength=1"),
+            ("grid.boxLength=2", "fixed length 9" if name == "leblanc" else "requires --grid.boxLength=1"),
             ("grid.omega.z=1", "Nonzero grid.omega"),
             ("hydro.integrator=ader", "requires RK"),
             ("hydro.gamma=1.4", "gamma=5/3"),
@@ -97,16 +97,19 @@ def check_noh(records, name):
             ("hydro.reconstruction=weno", "WENO reconstruction is unavailable"),
             ("gravity.selfGravity=true", "AMR gravity requires"),
             ("amr.distributed=true", "at least two HPX localities"),
-            ("amr.partition=morton", "3D partitioning"),
-            ("run.finalTime=4", "shock would leave")]:
+            ("amr.partition=morton", "3D partitioning")]:
         invoke(*sync, "--" + option, rejection=message)
+    if name == "leblanc":
+        invoke(*sync, "--run.finalTime=6.01", rejection="leblanc AMR requires final time at most 6")
+    else:
+        invoke(*sync, "--run.finalTime=4", rejection="shock would leave")
     for block in (0, 3, 6):
         invoke(*sync, "--amr.layout=octree", f"--amr.blockSize={block}", rejection="even block size")
     invoke(*base, "--amr.levels=10", "--amr.subcycle=false", rejection="valid hierarchy")
 
 
-def check_unsupported_noh(records):
-    for name in ("noh", "noh_3d", "noh_wall_3d"):
+def check_unsupported_hydro(records):
+    for name in ("noh", "noh_3d", "noh_wall_3d", "leblanc_3d", "double_rarefaction"):
         check(not records[name]["distributed_amr"], name)
         invoke(f"--run.problem={name}", "--amr.levels=1", "--amr.subcycle=false",
                rejection="AMR and ADER require")
@@ -156,9 +159,9 @@ def main():
     for name in ("sod", "alfven_wave_3d", "streaming_front_m4", "sedov_3d", "mcfld",
                  "radiation_hydro_3d"):
         check(records[name]["distributed_amr"], f"Lost distributed AMR path for {name}")
-    for name in ("noh_wall", "noh_corner"):
-        check_noh(records, name)
-    check_unsupported_noh(records)
+    for name in ("noh_wall", "noh_corner", "leblanc"):
+        check_boundary_fv(records, name)
+    check_unsupported_hydro(records)
     check_gaussian_m1(records)
     for name in ("grrad", "gravity", "dark_matter", "brio_wu"):
         check(not records[name]["distributed_amr"], f"Unverified path for {name}")
