@@ -18,6 +18,7 @@ namespace problems {
 void runAmrNoh(Run const& run);
 void runAmrLeBlanc(Run const& run);
 void runAmrTube(Run const& run);
+void runAmrAcoustic(Run const& run);
 }
 
 namespace amr::noh {

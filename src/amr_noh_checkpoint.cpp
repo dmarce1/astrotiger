@@ -77,7 +77,7 @@ void metadata(H5::H5File& file, Problem problem, int width, int order, History& 
     char const* const format = tag.c_str();
     if constexpr (!writing) require(file.attrExists(format), "problem mismatch");
     match(format, 1);
-    match("physical_axes_mask", 1);
+    match("physical_axes_mask", acoustic(problem) ? 0 : 1);
     match("width", width);
     match("order", order);
     match("octree", int(a.layout == "octree"));
@@ -89,6 +89,11 @@ void metadata(H5::H5File& file, Problem problem, int width, int order, History& 
     match("gamma", air(problem) ? Air::kGamma : State::kGamma);
     if (wall) {
         match("inflow_pressure", problems::kNohPressure);
+    } else if (acoustic(problem)) {
+        match("length", 1.);
+        match("wave_amplitude", waveAmplitude);
+        match("wave_drift", problem == Problem::standing ? -1. : 0.);
+        match("wave_family", problem == Problem::left ? -1 : 1);
     } else if (air(problem)) {
         match("length", length(problem));
         match("origin", problem == Problem::shu ? -5. : 0.);
@@ -137,6 +142,8 @@ void metadata(H5::H5File& file, Problem problem, int width, int order, History& 
     if (wall) {
         require(h.wall[2] == 0 && h.wall[3] == 0, "wall leakage");
     } else {
+        if (acoustic(problem))
+            require(h.wall == Integral{} && h.inlet == Integral{}, "periodic boundary flux");
         if (problem == Problem::blasts) {
             require(h.wall[2] == 0 && h.wall[3] == 0 && h.inlet[2] == 0 && h.inlet[3] == 0,
                 "blast wall leakage");
@@ -333,7 +340,7 @@ LineMesh<Gas> readCheckpoint(int width, int order, std::string const& path, doub
         metadata<false>(*file, problem, width, order, restored, layout, finalTime);
     });
     share(layout, restored);
-    // The constructor validates physical (nonperiodic) coverage, overlap
+    // The constructor validates the problem topology, coverage, overlap
     // and one-level balance on every site before allocating any field.
     LineMesh<Gas> mesh(width, std::move(layout), problem);
     transfer<false>(file, mesh);
