@@ -26,23 +26,24 @@ def invoke(*args, rejection=None):
     return result.stdout
 
 
-def check_noh_wall(records):
-    row = records["noh_wall"]
+def check_noh(records, name):
+    row = records[name]
     check(row["distributed_amr_layouts"] == ["patch", "octree"] and row["modes"] == ["newtonian"],
-          "Incorrect planar Noh capabilities")
-    base = ["--run.problem=noh-wall", "--grid.cellsPerAxis=64"]
+          f"Incorrect {name} capabilities")
+    base = ["--run.problem=" + name.replace("_", "-"), "--grid.cellsPerAxis=64"]
     uniform = invoke(*base, "--run.finalTime=0.01")
-    check("case=noh_wall steps=" in uniform, "Lost uniform planar Noh")
+    check(f"case={name} steps=" in uniform, f"Lost uniform {name}")
     invoke(*base, "--amr.layout=octree", rejection="AMR and ADER require")
     invoke(*base, "--checkpoint.restart=missing", rejection="Checkpoint restart is unavailable")
+    invoke(*base, "--amr.distributed=true", rejection="at least two HPX localities")
     refined = [*base, "--amr.levels=1"]
     for extra in ([], ["--amr.subcycle=true"]):
-        invoke(*refined, *extra, rejection="requires --amr.subcycle=false")
+        invoke(*refined, *extra, rejection=f"{name} AMR requires --amr.subcycle=false")
     sync = [*refined, "--amr.subcycle=false", "--checkpoint.interval=0"]
     for order, layout, mode in [(1, "patch", []), (2, "octree", ["--run.mode=newtonian"])]:
         log = invoke(*sync, f"--amr.layout={layout}", f"--grid.order={order}",
                      "--run.finalTime=0.01", *mode)
-        check("case=noh_wall amr=1 " in log and f"order={order} sites=1 " in log, layout)
+        check(f"case={name} amr=1 " in log and f"order={order} sites=1 " in log, layout)
     for option, message in [
             ("run.mode=srhd", "Unsupported --run.mode"),
             ("grid.order=3", "order 1 or 2"),
@@ -60,7 +61,11 @@ def check_noh_wall(records):
         invoke(*sync, "--" + option, rejection=message)
     for block in (0, 3, 6):
         invoke(*sync, "--amr.layout=octree", f"--amr.blockSize={block}", rejection="even block size")
-    for name in ("noh", "noh_corner", "noh_3d", "noh_wall_3d"):
+    invoke(*base, "--amr.levels=10", "--amr.subcycle=false", rejection="valid hierarchy")
+
+
+def check_unsupported_noh(records):
+    for name in ("noh", "noh_3d", "noh_wall_3d"):
         check(not records[name]["distributed_amr"], name)
         invoke(f"--run.problem={name}", "--amr.levels=1", "--amr.subcycle=false",
                rejection="AMR and ADER require")
@@ -110,7 +115,9 @@ def main():
     for name in ("sod", "alfven_wave_3d", "streaming_front_m4", "sedov_3d", "mcfld",
                  "radiation_hydro_3d"):
         check(records[name]["distributed_amr"], f"Lost distributed AMR path for {name}")
-    check_noh_wall(records)
+    for name in ("noh_wall", "noh_corner"):
+        check_noh(records, name)
+    check_unsupported_noh(records)
     for name in ("grrad", "gravity", "dark_matter", "brio_wu"):
         check(not records[name]["distributed_amr"], f"Unverified path for {name}")
     for degree in (1, 4, 16):

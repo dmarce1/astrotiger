@@ -10,6 +10,7 @@
 #include <string_view>
 
 #include "amr_collectives.hpp"
+#include "amr_corner_fv.hpp"
 #include "amr_gravity.hpp"
 #include "amr_noh_fv.hpp"
 #include "amr_ratio.hpp"
@@ -318,14 +319,17 @@ namespace {
 
     // These are possible distributed dispatch paths, not a guarantee that a
     // particular choice of method, refinement or backend runs on two sites.
-    enum class Route { none, patches, nohWall, fld, mcfld, uniform };
+    enum class Route { none, patches, nohWall, nohCorner, fld, mcfld, uniform };
 
     struct Capability {
         std::string_view driver;
         Modes modes{};
         Route route = Route::none;
+        bool noh() const {
+            return route == Route::nohWall || route == Route::nohCorner;
+        }
         bool distributedAmr() const {
-            return route == Route::patches || route == Route::nohWall ||
+            return route == Route::patches || noh() ||
                 route == Route::fld || route == Route::mcfld;
         }
     };
@@ -390,7 +394,7 @@ namespace {
         }
         if (p.solve == runLiteratureHydro)
             return {"runLiteratureHydro", detail::newtonian,
-                name == "noh_wall" ? Route::nohWall : Route::none};
+                name == "noh_wall" ? Route::nohWall : name == "noh_corner" ? Route::nohCorner : Route::none};
         if (p.solve == runVolumeHydro)
             return {"runVolumeHydro", detail::newtonian};
         if (p.solve == runVolumeRadiation)
@@ -683,8 +687,9 @@ void run(Options const& options) {
             "Abel chemistry requires Newtonian ideal-gas hydro on a fixed, non-gravitating domain");
     }
     // Zero levels retain the uniform reference, which has no octree or restart.
-    bool const nohWall = cap.route == Route::nohWall && options.amr.levels > 0;
-    bool const distributedSolver = nohWall || cap.route == Route::fld || cap.route == Route::mcfld ||
+    bool const noh = cap.noh() && options.amr.levels > 0;
+    bool const corner = noh && cap.route == Route::nohCorner;
+    bool const distributedSolver = noh || cap.route == Route::fld || cap.route == Route::mcfld ||
         cap.route == Route::uniform || (adaptive && cap.route == Route::patches) ||
         (name == "gravity" && options.gravity.solver == gravity::Method::fft);
     // The coupled driver also runs on one owner to resume joint checkpoints.
@@ -700,19 +705,20 @@ void run(Options const& options) {
             (cosmology ? options.run.mode != "2lpt" : !options.run.mode.empty())) {
             throw std::invalid_argument("AMR gravity requires stationary 3D ideal gas hydro");
         }
-    } else if (nohWall) {
+    } else if (noh) {
         if (options.amr.subcycle || options.amr.regridByFineStep) {
-            throw std::invalid_argument("noh_wall AMR requires --amr.subcycle=false");
+            throw std::invalid_argument(name + " AMR requires --amr.subcycle=false");
         }
         if (options.hydro.integrator != "rk" || options.hydro.eos != "ideal" ||
             options.hydro.gamma != 5.0 / 3.0) {
-            throw std::invalid_argument("noh_wall AMR requires RK and an ideal gas with gamma=5/3");
+            throw std::invalid_argument(name + " AMR requires RK and an ideal gas with gamma=5/3");
         }
         if (options.amr.batchCycles || options.amr.partition != AmrPartition::level) {
-            throw std::invalid_argument("noh_wall AMR does not support batching or 3D partitioning");
+            throw std::invalid_argument(name + " AMR does not support batching or 3D partitioning");
         }
         if (!options.amr.distributed && amr::distributed::sites() > 1) {
-            throw std::invalid_argument("Multiple Noh wall localities require amr.distributed");
+            throw std::invalid_argument(corner ? "Multiple Noh corner localities require amr.distributed" :
+                "Multiple Noh wall localities require amr.distributed");
         }
     } else if (coupled) {
         if (options.grid.boxLength != 1 || options.hydro.eos != "ideal" ||
@@ -803,7 +809,7 @@ void run(Options const& options) {
         if (options.hydro.species && !gravity && p.solve != runHydro) {
             throw std::invalid_argument("hydro.species is unavailable for " + name);
         }
-        if ((nohWall || p.solve == runHydro || p.solve == runMHD) && options.grid.boxLength != 1) {
+        if ((noh || p.solve == runHydro || p.solve == runMHD) && options.grid.boxLength != 1) {
             throw std::invalid_argument(name + " requires --grid.boxLength=1");
         }
         bool const srhd = p.supportsSRHD && options.run.mode == "srhd";
@@ -877,15 +883,16 @@ void run(Options const& options) {
         if (literatureHydro && (request.width < 4 || request.order > 2)) {
             throw std::invalid_argument(name + " requires width >= 4 and order 1 or 2");
         }
-        if (nohWall) {
+        if (noh) {
             int const block = options.amr.blockSize;
-            if (block < 2 || block % 2 || request.width % block ||
-                !amr::fitsHierarchy<1>(request.width, options.amr.levels)) {
+            bool const fits = corner ? amr::fitsHierarchy<2>(request.width, options.amr.levels) :
+                amr::fitsHierarchy<1>(request.width, options.amr.levels);
+            if (!fits || block < 2 || block % 2 || request.width % block) {
                 throw std::invalid_argument(
-                    "noh_wall AMR requires a valid hierarchy and an even block size dividing the width");
+                    name + " AMR requires a valid hierarchy and an even block size dividing the width");
             }
-            if (request.finalTime * literature_hydro::nohWallSpeed() > 1) {
-                throw std::invalid_argument("noh_wall AMR shock would leave the domain");
+            if (corner ? request.finalTime > 3 : request.finalTime * literature_hydro::nohWallSpeed() > 1) {
+                throw std::invalid_argument(name + " AMR shock would leave the domain");
             }
         }
         if (!pn && !spacetime && !mms && !fvMHD && !campaignCase && !literatureGravity &&
@@ -899,7 +906,7 @@ void run(Options const& options) {
         if (gravity && request.order != kHydro.order) {
             throw std::invalid_argument("AMR gravity requires third-order DG");
         }
-        bool const snapshots = gravity || nohWall || p.solve == runHydro || p.solve == runMHD;
+        bool const snapshots = gravity || noh || p.solve == runHydro || p.solve == runMHD;
         if (!snapshots && !residentCoupled && !request.restart.empty()) {
             throw std::invalid_argument("Checkpoint restart is unavailable for " + name);
         }
@@ -931,7 +938,9 @@ void run(Options const& options) {
         }
         if (gravity) {
             runAmrGravity(request);
-        } else if (nohWall) {
+        } else if (corner) {
+            runAmrCorner(request);
+        } else if (noh) {
             runAmrNoh(request);
         } else {
             p.solve(request);

@@ -58,7 +58,7 @@ def check_rejections(driver, resident):
         (["--run.problem=sod", DISTRIBUTED, "--amr.levels=1"], LOCALITY_ERROR),
         (["--run.problem=noh-wall", DISTRIBUTED, "--amr.levels=1", "--amr.subcycle=false"],
          LOCALITY_ERROR),
-        (["--run.problem=noh_corner", "--amr.levels=1"], "AMR and ADER require"),
+        (["--run.problem=noh_corner", "--amr.levels=1"], "noh_corner AMR requires --amr.subcycle=false"),
     ]
     if resident:
         controls += [(BASE + [DISTRIBUTED, flag], msg) for flag, msg in cases]
