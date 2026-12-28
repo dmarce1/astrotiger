@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <functional>
 #include <optional>
+#include <ratio>
 #include <span>
 #include <type_traits>
 #include <vector>
@@ -19,6 +20,7 @@
 #include "amr_parallel.hpp"
 #include "cosmology.hpp"
 #include "cuda_hydro_cache.hpp"
+#include "euler_state.hpp"
 #include "hyper_subgrid.hpp"
 #include "problems.hpp"
 #include "runge_kutta.hpp"
@@ -34,6 +36,9 @@ class CoupledStep;
 
 namespace amr {
 
+template <typename T, int D>
+using AirState = EulerState<T, D, RiemannSolver::hllc, std::ratio<7, 5>>;
+
 template <typename Integrator, int D = 2, template <typename, int> class Model = EulerStateHLLC>
 class HydroImpl {
     static_assert(D == 2 || D == 3);
@@ -48,6 +53,7 @@ public:
     using State = Model<double, D>;
     static constexpr bool isSrhd = requires { requires State::kSRHD; };
     static constexpr bool isHelmholtz = requires { requires State::kHelmholtz; };
+    static constexpr bool isAir = std::is_same_v<State, AirState<double, D>>;
     static constexpr bool hasTracer = !isSrhd && !isHelmholtz;
     static_assert(hasTracer || std::is_same_v<Integrator, RK>);
     using Grid = HyperSubgrid<double, D, 0, order, Integrator, Model, Degree::total, void,
@@ -404,6 +410,8 @@ private:
 };
 
 using Hydro = HydroImpl<RungeKutta<double, problems::kHydro.order>::type>;
+template <int D>
+using AirHydro = HydroImpl<Hydro::RK, D, AirState>;
 using AderHydro = HydroImpl<Ader>;
 using Hydro3D = HydroImpl<Hydro::RK, 3>;
 using AderHydro3D = HydroImpl<Ader, 3>;

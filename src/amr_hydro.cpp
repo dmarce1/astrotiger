@@ -102,7 +102,7 @@ double HydroImpl<I, D, Model>::advance(
     // rate, including after a restart or an external source update.
     bool const weno = getOptions().hydro.weno();
 #ifdef OCTOII_CUDA
-    if constexpr (hasTracer) {
+    if constexpr (hasTracer && !isAir) {
         if (!partition_ && (!local || (kAder && speciesCount_ < 2)) &&
             !scaled && !split && !weno && !omega_.rotating() &&
             !kick.recordMass && refinementRatio() == 2) {
@@ -144,7 +144,7 @@ double HydroImpl<I, D, Model>::advance(
             clearMassFluxes();
         }
 #ifdef OCTOII_CUDA
-        if constexpr (!isHelmholtz && (!isSrhd || D == 2)) {
+        if constexpr (!isAir && !isHelmholtz && (!isSrhd || D == 2)) {
             if (partition_) {
                 std::size_t owned = 0;
                 for (size_t p = 0; p < size(); ++p)
@@ -348,6 +348,8 @@ template class HydroImpl<Hydro::RK, 3, SRHDStateHLL>;
 template class HydroImpl<Hydro::RK, 3, SRHDStateHLLC>;
 template class HydroImpl<Hydro::RK, 2, SRHDStateHLL>;
 template class HydroImpl<Hydro::RK, 2, SRHDStateHLLC>;
+template class HydroImpl<Hydro::RK, 2, AirState>;
+template class HydroImpl<Hydro::RK, 3, AirState>;
 template class HydroImpl<Hydro::RK>;
 template class HydroImpl<Ader>;
 template class HydroImpl<Hydro::RK, 3>;

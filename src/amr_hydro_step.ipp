@@ -219,7 +219,8 @@ void HydroImpl<I, D, Model>::attempt(
     std::optional<Batch> scratch;
     Batch *batch = nullptr;
     // Pressure recovery supports SRHD only in two dimensions.
-    constexpr bool supportsBatch = !isHelmholtz && (!isSrhd || D == 2);
+    // Device Euler kernels assume a monatomic gas.
+    constexpr bool supportsBatch = !isAir && !isHelmholtz && (!isSrhd || D == 2);
     auto const prepareBatch = [&] {
         if (refinementRatio() != 2)
             return;

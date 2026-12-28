@@ -325,6 +325,8 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {},
 template <int D>
 WorkerReply dispatch(Job job) {
     switch (job.model) {
+    case Model::air:
+        throw std::invalid_argument("Air requires resident AMR owners");
     case Model::euler:
         return run<HydroImpl<Hydro::RK, D>>(std::move(job));
     case Model::ader:

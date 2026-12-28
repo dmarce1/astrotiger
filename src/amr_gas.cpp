@@ -48,6 +48,7 @@ template <int D>
 decltype(auto) visit(auto const &f) {
     using RK = amr::Hydro::RK;
     switch (activeModel) {
+    case d::Model::air: return f(grid<amr::AirHydro<D>>);
     case d::Model::euler: return f(grid<amr::HydroImpl<RK, D>>);
     case d::Model::ader: return f(grid<amr::HydroImpl<Ader, D>>);
     case d::Model::srhdHll: return f(grid<amr::HydroImpl<RK, D, SRHDStateHLL>>);
@@ -126,7 +127,7 @@ Packet diagnostics(Mesh const &mesh, Command const &job) {
     Packet result;
     for (std::size_t p = 0; p < mesh.size(); ++p) {
         if (!mesh.owns(p)) continue;
-        if constexpr (D == 3 && Mesh::hasTracer) {
+        if constexpr (D == 3 && Mesh::hasTracer && !Mesh::isAir) {
             if (job.phase == Phase::error) {
                 auto const &name = getOptions().run.problem;
                 result.push_back(waveError(mesh, p, job.time,
@@ -146,7 +147,7 @@ template <class Mesh>
 Packet initialize(Mesh &mesh, double length) {
     auto const &options = getOptions();
     auto const name = catalog_detail::normalize(options.run.problem);
-    if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer) {
+    if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer && !Mesh::isAir) {
         if (name == "cosmology_3d") {
             auto const [lo, hi] = initialEntropy(mesh);
             initializeSpecies(mesh);
@@ -212,7 +213,7 @@ d::WorkerReply run(d::OwnerSlot<Mesh> &slot, Command job) {
             trial->candidate = makeGrid<Mesh>(job);
             polynomials.emplace(*current);
         });
-        if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer)
+        if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer && !Mesh::isAir)
             if (job.binding) mean = background(*current);
         if (!project(*current, *trial->candidate, endpoint.phi, mean, work, routing))
             return {{}, {0.}};
@@ -229,7 +230,7 @@ d::WorkerReply run(d::OwnerSlot<Mesh> &slot, Command job) {
     d::profile::Worker timing{d::rank()};
     timing.initialized = d::profile::now();
     auto const evolve = [&] {
-        if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer) {
+        if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer && !Mesh::isAir) {
             if (job.length > 0) {
                 if (d::resident)
                     distributeBodies(mesh, job.length, change ? &particles : nullptr, routing);
@@ -433,6 +434,8 @@ Base &gasMesh(amr::distributed::MeshToken key) {
     return gas::grid<Base>.get(key);
 }
 
+template amr::AirHydro<2> &gasMesh<amr::AirHydro<2>>(amr::distributed::MeshToken);
+template amr::AirHydro<3> &gasMesh<amr::AirHydro<3>>(amr::distributed::MeshToken);
 template amr::Hydro3D &gasMesh<amr::Hydro3D>(amr::distributed::MeshToken);
 template amr::AderHydro3D &gasMesh<amr::AderHydro3D>(amr::distributed::MeshToken);
 #ifdef OCTOII_HELMHOLTZ
@@ -654,6 +657,8 @@ void ResidentMesh<Base>::report() const {
         cells(), local, peak_);
 }
 
+template class ResidentMesh<amr::AirHydro<2>>;
+template class ResidentMesh<amr::AirHydro<3>>;
 template class ResidentMesh<amr::Hydro>;
 template class ResidentMesh<amr::AderHydro>;
 template class ResidentMesh<amr::Hydro3D>;

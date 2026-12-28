@@ -7,6 +7,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "ader.hpp"
@@ -105,6 +106,14 @@ static void evolveHydro(Run const &run, std::string const &base, auto initialize
         final[1] / (width * width));
 }
 
+static amr::Advection advection(std::string_view name) {
+    if (name.ends_with("_3d")) name.remove_suffix(3);
+    if (name == "advected_square") return amr::Advection::fast;
+    if (name == "advected_square_slow") return amr::Advection::slow;
+    if (name == "isentropic_vortex") return amr::Advection::vortex;
+    return amr::Advection::none;
+}
+
 template <typename Mesh>
 static void evolveGas(Run const &run, std::string const &base) {
     constexpr bool owned = requires { typename Mesh::Owner; };
@@ -123,14 +132,16 @@ static void evolveGas(Run const &run, std::string const &base) {
     // separate even on the 32² base grid used for the convergence study.
     int const blockSize = Mesh::isSrhd && mode == amr::LayoutMode::patch ? 2 : options.blockSize;
     Mesh grid(run.width, options.levels, mode, blockSize, omega, scale);
-    std::optional<amr::AcousticClock> wave;
-    if (auto const direction = volumeWave(run.name)) wave.emplace(*direction);
+    std::optional<amr::ProfileClock> profile;
+    if (auto const kind = advection(run.name); kind != amr::Advection::none)
+        profile.emplace(0, 0., kind);
+    if (auto const direction = volumeWave(run.name)) profile.emplace(*direction);
     // The source-free Euler equations are unchanged under q=X/L, tau=t/L.
     // Keep the logical clock across all batches and clip physical output exactly.
-    double const length = wave ? amr::AcousticClock::length : 1.;
+    double const length = profile ? profile->boxLength() : 1.;
     double const stop = run.finalTime / length;
-    if (wave && run.finalTime > 0 && stop == 0)
-        throw std::runtime_error("AMR acoustic time step stalled");
+    if (profile && run.finalTime > 0 && stop == 0)
+        throw std::runtime_error("AMR profile time step stalled");
     if (omega.rotating()) {
         std::printf("grid.omega=(%.12g,%.12g,%.12g) grid.omega.clock=%s\n", omega.x, omega.y,
             omega.z, omega.clock == RotationClock::physical ? "physical" : "supercomoving");
@@ -153,13 +164,13 @@ static void evolveGas(Run const &run, std::string const &base) {
         }
     } else {
         auto const saved = amr::readCheckpoint(
-            grid, run.restart, run.finalTime, std::nullopt, species, &regridOffset, wave ? &*wave : nullptr);
+            grid, run.restart, run.finalTime, std::nullopt, species, &regridOffset, profile ? &*profile : nullptr);
         time = saved.time;
         step = saved.cycle;
     }
-    double clock = wave ? wave->tau : time;
+    double clock = profile ? profile->tau : time;
     if (time < run.finalTime && !(clock < stop))
-        throw std::runtime_error("AMR acoustic time step stalled");
+        throw std::runtime_error("AMR profile time step stalled");
     amr::RegridSchedule regrid(options, grid, regridOffset);
     auto const initial = grid.totals();
     double sourceHeat = 0;
@@ -193,7 +204,7 @@ static void evolveGas(Run const &run, std::string const &base) {
     };
     while (time < run.finalTime) {
         advance();
-        if (wave) wave->tau = clock;
+        if (profile) profile->tau = clock;
         time = clock == stop ? run.finalTime : length * clock;
         if (regrid.due(step) && grid.adapt(options.threshold)) {
             ++changes;
@@ -203,7 +214,7 @@ static void evolveGas(Run const &run, std::string const &base) {
             if (run.checkpointInterval > 0 &&
                 (step % run.checkpointInterval == 0 || time >= run.finalTime)) {
                 amr::writeCheckpoint(grid, base + "." + std::to_string(step) + ".chk.h5", step, time,
-                    std::nullopt, regrid.offset(), wave);
+                    std::nullopt, regrid.offset(), profile);
             }
             if (time >= run.finalTime || (run.outputEvery && step % run.outputEvery == 0)) {
                 amr::output(grid, base, step, time, false, length);
@@ -253,7 +264,7 @@ static void evolveGas(Run const &run, std::string const &base) {
                     "adot=%.15g hubble=%.15g\n",
             step, final[D], final[D + 1], end.a, end.adot, end.hubble());
     } else {
-        double const volume = length * length * length;
+        double const volume = D == 2 ? length * length : length * length * length;
         std::printf("steps=%d mass=%.15g energy=%.15g\n", step, volume * final[D], volume * final[D + 1]);
     }
 }
@@ -358,6 +369,12 @@ void runHydro(Run const &run) {
             HydroBoundary{.reflectY = true, .gravity = kRayleighTaylorGravity});
     }
     std::string const base = run.name == "sod" ? "X" : run.name.data();
+    if (advection(run.name) != amr::Advection::none) {
+        if (run.integrator != "rk" || getOptions().hydro.gamma != 1.4)
+            throw std::invalid_argument("Advected AMR profiles require RK and gamma=1.4");
+        if (run.name.ends_with("_3d")) return evolvePatches<amr::AirHydro<3>>(run, base);
+        return evolvePatches<amr::AirHydro<2>>(run, base);
+    }
     auto const integrate = [&]<typename Integrator>() {
         if (run.name == "sod_3d" || run.name == "sedov_3d" ||
             run.name == "kelvin_helmholtz_3d" || run.name == "gresho_3d" || volumeWave(run.name)) {

@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #ifdef OCTOII_HELMHOLTZ
@@ -196,7 +197,27 @@ void initializePatchGas(Mesh &mesh, std::string_view name) {
         initializeEuler(mesh, name, width);
     } else {
         using State = typename Mesh::State;
-        if (name == "sedov_3d") {
+        if constexpr (std::is_same_v<State, literature_hydro::VolumeAir>) {
+            if (name == "isentropic_vortex_3d") {
+                mesh.initialize([](auto const &q) {
+                    return literature_hydro::tiltedVortex<State>(false, 10 * q[0], 10 * q[1], 10 * q[2], 0.);
+                });
+            } else if (name == "advected_square_3d" || name == "advected_square_slow_3d") {
+                if (width % 4)
+                    throw std::invalid_argument("Advected cube needs a width divisible by four");
+                bool const slow = name == "advected_square_slow_3d";
+                auto const state = [slow](double rho) {
+                    return literature_hydro::gas<State>(rho, slow ? 1 : 142.3, slow ? -1 : -31.4, 2.5, 1);
+                };
+                auto const inside = state(4), outside = state(1);
+                mesh.initialize([&](auto const &q) {
+                    return std::ranges::all_of(q, [](double x) { return x > 0.25 && x < 0.75; })
+                        ? inside : outside;
+                });
+            } else {
+                throw std::invalid_argument("No 3D air initial data for " + std::string(name));
+            }
+        } else if (name == "sedov_3d") {
             mesh.initialize([&](auto const &x) { return sedov3D(x, width); });
         } else if (name == "sod_3d") {
             mesh.initialize(initSodShockTube<double, 3>);
