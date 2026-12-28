@@ -123,7 +123,7 @@ public:
         return u;
     }
 
-    static Faces reconstruct(State const& prev, State const& q, State const& next, double halfGdx,
+    static State halfSlope(State const& prev, State const& q, State const& next, double halfGdx,
         double centered = 0.25) {
         State half{};
         for (int f = 0; f < State::fieldCount(); ++f) {
@@ -142,6 +142,12 @@ public:
             double const bound = 0.99 * q.getEnergy();
             half.setEnergy(std::clamp(half.getEnergy() + halfGdx * q.getDensity(), -bound, bound));
         }
+        return half;
+    }
+
+    static Faces reconstruct(State const& prev, State const& q, State const& next, double halfGdx,
+        double centered = 0.25) {
+        auto const half = halfSlope(prev, q, next, halfGdx, centered);
         return {conserved(q - half), conserved(q + half)};
     }
 
