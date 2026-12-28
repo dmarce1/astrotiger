@@ -419,6 +419,14 @@ namespace {
             return {"runGaussianM3", {}, Route::radiationFV};
         if (p.solve == runGaussianM4)
             return {"runGaussianM4", {}, Route::radiationFV};
+        if (p.solve == runRadiationM1)
+            return {"runRadiationM1", {}, Route::radiationFV};
+        if (p.solve == runRadiationM2)
+            return {"runRadiationM2", {}, Route::radiationFV};
+        if (p.solve == runRadiationM3)
+            return {"runRadiationM3", {}, Route::radiationFV};
+        if (p.solve == runRadiationM4)
+            return {"runRadiationM4", {}, Route::radiationFV};
         if (p.solve == runPn)
             return {"runPn", {}, detail::fixedPn(name, requested) ? Route::radiationFV : Route::none};
         if (p.solve == runMcfld)
@@ -444,10 +452,6 @@ namespace {
         LOCAL_DRIVER(runMarshakM2);
         LOCAL_DRIVER(runMarshakM3);
         LOCAL_DRIVER(runMarshakM4);
-        LOCAL_DRIVER(runRadiationM1);
-        LOCAL_DRIVER(runRadiationM2);
-        LOCAL_DRIVER(runRadiationM3);
-        LOCAL_DRIVER(runRadiationM4);
         LOCAL_DRIVER(runSchwarzschildPuncture);
         LOCAL_DRIVER(runTov);
         LOCAL_DRIVER(runValencia);

@@ -105,6 +105,36 @@ def check_axial_gaussian(records, degree):
         invoke(*args, "--" + flag, rejection=reason)
 
 
+def check_exchange_slab(records, degree):
+    name = f"radiation_m{degree}"
+    row = records[name]
+    order = 1 if degree == 1 else 3
+    check(row["driver"] == f"runRadiationM{degree}" and row["default_order"] == order
+          and row["default_width"] == 64 and not row["modes"]
+          and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
+    flags = ["--run.problem=" + name.replace("_", "-"), "--run.finalTime=0.0001"]
+    uniform = invoke(*flags)
+    check(f"width=64 order={order} " in uniform and "amr dimensions=" not in uniform,
+          f"Lost uniform {name}")
+    fixed = [*flags, "--amr.levels=1", "--amr.threshold=0.085",
+             "--amr.regridInterval=0", "--amr.subcycle=false"]
+    for layout in ("patch", "octree"):
+        log = invoke(*fixed, "--amr.layout=" + layout)
+        check(f"problem={name} " in log and "width=64 order=1 " in log and
+              f"amr dimensions=1 layout={layout} " in log and f"angular_degree={degree}" in log
+              and "energy=" in log and "momentum=" in log, f"Wrong exchange path for {name}")
+    if degree < 4:
+        invoke(*fixed, "--radiation.absorption=10", rejection="gray exchange with default opacities")
+    for flag, reason in [
+            ("grid.order=2", "AMR requires grid.order=1"),
+            ("grid.cellsPerAxis=36", "grid.cellsPerAxis >= 40"),
+            ("hydro.gamma=1.4", "requires default ideal gas"),
+            ("amr.partition=morton", "amr.partition=level"),
+            ("hydro.reconstruction=weno", "WENO reconstruction is unavailable"),
+            ("checkpoint.restart=missing", "Adaptive periodic radiation requires FV")]:
+        invoke(*fixed, "--" + flag, rejection=reason)
+
+
 def check_volume_moment(records, prefix, degree):
     name = f"{prefix}_3d_m{degree}"
     row = records[name]
@@ -516,6 +546,8 @@ def main():
     for name in ("gaussian_pulse", "gaussian_pulse_m1"):
         check_gaussian(records, name)
     check_gaussian_alias(records)
+    for degree in (1, 2, 3, 4):
+        check_exchange_slab(records, degree)
     for degree in (2, 3, 4):
         check_axial_gaussian(records, degree)
     for prefix in ("gaussian_pulse", "radiation_front"):
