@@ -83,6 +83,20 @@ class Coverage(unittest.TestCase):
                 coverage.tube_work(dict(state, **{key: "0"}), 10, True)
         coverage.tube_work(dict(state, remote_cf="0"), 10, False)
 
+    def test_volume_m1(self):
+        work = dict(backend="cpu", sites="2", cells="25920", fine_cells="13824",
+                    remote_faces="25", remote_mixed="12", active_mixed="1", halo_bytes="50",
+                    halo_packets="4", report_bytes="32", report_packets="2", steps="11")
+        state = dict(nx="24", ny="24", nz="24", steps="11", energy_residual="1e-16",
+                     radiation_integral=".1", max_abs_Hz="0", max_z_energy_jump="0")
+        coverage.check_volume_m1(work, state, 24)
+        for key in ("active_mixed", "remote_mixed", "cells", "fine_cells", "halo_packets", "sites"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_volume_m1(dict(work, **{key: "0"}), state, 24)
+        for key in ("energy_residual", "radiation_integral"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_volume_m1(work, dict(state, **{key: "nan"}), 24)
+
     def test_slab_degrees(self):
         self.assertEqual(self.cases["gaussian_pulse_p1"], ["rad", 64, .05])
         family = self.catalog["problems"][-1]
