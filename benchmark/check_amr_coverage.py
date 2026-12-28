@@ -57,6 +57,7 @@ ACOUSTIC = ("acoustic_left", "acoustic_right", "acoustic_standing")
 VOLUME_TUBES = {"double_rarefaction_3d": [(1, 2)], "shu_osher_3d": [(1, 10)],
                 "interacting_blasts_3d": [(1, 10), (9, 10)], "leblanc_3d": [(1, 3)],
                 "noh_wall_3d": [(0, 1)]}
+VOLUME_M1 = ("radiation_front_3d_m1", "gaussian_pulse_3d_m1")
 SLAB_P1 = "gaussian_pulse_p1"
 PULSES = ("gaussian_pulse", "gaussian_pulse_m1", SLAB_P1)
 STATIONARY = ("gaussian_pulse_p0", "gaussian_pulse_m0", "radiation_p0", "radiation_m0")
@@ -78,11 +79,15 @@ def options(problem, family, width, threshold=0.08):
         stop = ".012"
     if problem in VOLUME_TUBES:
         stop = ".0001" if problem == "interacting_blasts_3d" else ".001"
+    if problem in VOLUME_M1:
+        stop = ".06"
     interval = 4 if problem == ROTOR else 0
     result = [f"--run.problem={problem}", f"--grid.cellsPerAxis={width}",
               f"--run.finalTime={stop}", "--output.enabled=true", "--amr.levels=1",
               "--amr.subcycle=false", f"--amr.regridInterval={interval}",
               "--amr.layout=octree", f"--amr.blockSize={block}", f"--amr.threshold={threshold}"]
+    if problem in VOLUME_M1:
+        result += ["--grid.order=1", "--output.interval=11"]
     if family == "volume_tube":
         result += ["--grid.order=1", "--hydro.integrator=rk"]
         if problem[:-3] in TUBES:
@@ -119,7 +124,7 @@ def read_manifest():
     cases, pilots = manifest["cases"], manifest["pilots"]
     dedicated = manifest["dedicated"]
     if (manifest["schema"] != 1 or len(cases) != 40 + len(PULSES) + len(MONOPOLES) + len(DG_VOLUMES) +
-            len(ADVECTED) + len(VOLUME_TUBES) or
+            len(ADVECTED) + len(VOLUME_TUBES) + len(VOLUME_M1) or
             set(cases) & dedicated.keys() or
             (cases.keys() | dedicated.keys()) & pilots.keys()):
         raise ValueError("expected distinct baseline controls, dedicated suites and pilots")
@@ -512,6 +517,50 @@ def compare_volume_tube(args, root, name, width):
     return dict(comparison="exact volume profiles", widths=result)
 
 
+def check_volume_m1(report, diagnostics, n):
+    if (report["backend"] != "cpu" or int(report["sites"]) != 2 or
+            not n**3 < int(report["cells"]) < (2*n)**3 or
+            8 * (int(report["cells"]) - n**3) != 7 * int(report["fine_cells"]) or
+            not 0 < int(report["remote_mixed"]) <= int(report["remote_faces"]) or
+            min(int(report[k]) for k in ("halo_bytes", "halo_packets", "report_bytes", "report_packets",
+                                          "active_mixed")) <= 0):
+        raise ValueError("missing mixed Cartesian M1 work")
+    if (any(int(diagnostics[k]) != n for k in ("nx", "ny", "nz")) or
+            diagnostics["steps"] != report["steps"] or int(report["steps"]) != 11 or
+            not 0 <= float(diagnostics["energy_residual"]) < 1.e-8 or
+            not 0 < float(diagnostics["radiation_integral"]) < math.inf or
+            any(float(diagnostics[k]) for k in ("max_abs_Hz", "max_z_energy_jump"))):
+        raise ValueError("invalid Cartesian M1 solution")
+
+
+def compare_volume_m1(args, root, name, width, *threshold):
+    flags = options(name, "rad", width, *threshold)
+    for distributed in (False, True):
+        folder = root / ("two" if distributed else "one")
+        folder.mkdir()
+        output = patches.run([*patches.command(args, distributed), *flags], folder)
+        setup, state = fields(output, "problem="), fields(output, "nx=")
+        report = fields(output, "volume_m1 ")
+        if not distributed:
+            reference = setup, state
+            mesh = report["cells"], report["fine_cells"], report["corrected"]
+    if (setup["problem"] != name or setup["order"] != "1" or float(setup["final_time"]) != .06 or
+            reference != (setup, state) or mesh != (report["cells"], report["fine_cells"], report["corrected"])):
+        raise ValueError(f"different Cartesian M1 diagnostics for {name}")
+    check_volume_m1(report, state, width)
+    paths = {p.name for p in folder.iterdir()}
+    if (name + ".csv" not in paths or not any(p.endswith(".slices.csv") for p in paths) or
+            paths != {p.name for p in (root / "one").iterdir()} or
+            any(not filecmp.cmp(root / "one" / p, folder / p, shallow=False) for p in paths)):
+        raise ValueError(f"different M1 volume or slices for {name}")
+    with (folder / (name + ".csv")).open() as stream:
+        rows = csv.DictReader(stream)
+        if (rows.fieldnames != "x y z E Hx Hy Hz rho vx vy vz gas_energy".split() or
+                sum(1 for _ in rows) != width**3):
+            raise ValueError("incomplete Cartesian M1 output")
+    return dict(comparison="exact Cartesian M1 volume and slices", traffic=report, diagnostics=state)
+
+
 def compare_fld(args, root, problem, width, threshold):
     # Reuse the multigrid tolerances from tests/check_fld_hpx.py.
     flags = [f"--run.problem={problem}", f"--grid.cellsPerAxis={width}", "--run.finalTime=.01",
@@ -771,8 +820,8 @@ def rejection(args, root, name, distributed, reason=""):
         if name in TUBES:
             command.append("--hydro.gamma=1.4")
         message = f"{name} AMR requires --amr.subcycle=false"
-    elif name in PULSES or name in MONOPOLES:
-        if name in MONOPOLES or name == SLAB_P1:
+    elif name in PULSES or name in MONOPOLES or name in VOLUME_M1:
+        if name in MONOPOLES or name == SLAB_P1 or name in VOLUME_M1:
             command.extend(["--amr.subcycle=false", "--amr.regridInterval=0"])
         command.extend(["--amr.layout=octree", "--amr.blockSize=2", "--grid.order=3"])
         message = f"{name} AMR requires grid.order=1"
@@ -860,7 +909,7 @@ def main():
             rejection(args, root, "sod", False)
             for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC, ROTOR, *VOLUME_TUBES)),
                                   ("hlld", (ROTOR,)),
-                                  ("order-3", (*PULSES, *MONOPOLES)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
+                                  ("order-3", (*PULSES, *MONOPOLES, *VOLUME_M1)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
                                   ("missing-gamma", ADVECTED),
                                   ("order-2", ("radiation_hydro_3d", *VOLUME_TUBES)), ("", pilots)):
                 for name in names:
@@ -893,6 +942,8 @@ def main():
                     report = compare_coupled(args, Path(root))
                 elif name in MONOPOLES or name == SLAB_P1:
                     report = compare_pn(args, Path(root), name, *params)
+                elif name in VOLUME_M1:
+                    report = compare_volume_m1(args, Path(root), name, *params)
                 elif family == "volume_tube":
                     report = compare_volume_tube(args, Path(root), name, *params)
                 elif family == "mcfld":
