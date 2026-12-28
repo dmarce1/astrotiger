@@ -286,6 +286,8 @@ void checkTally(PacketTally const &tally, std::size_t size) {
 }
 
 void accumulate(PacketTally &total, PacketTally const &part) {
+    if (part.crossings > std::numeric_limits<std::size_t>::max() - total.crossings)
+        throw std::overflow_error("MCFLD crossing counter overflow");
     total.escaped += part.escaped;
     total.crossings += part.crossings;
     for (std::size_t i = 0; i < total.materialEnergy.size(); ++i) {
@@ -927,6 +929,35 @@ PacketPatch::Adaptation PacketPatch::adapt(std::shared_ptr<LeafMesh const> const
     }
     vote(failure, "MCFLD peer rejected adapted mesh");
     return result;
+}
+
+void PacketPatch::checkAccepted(LeafMesh const &mesh, std::span<unsigned const> owners,
+    std::span<Medium const> material, Result const &current) const {
+    if (!mesh.compatible(config_.nx, config_.boundary == Boundary::periodic, config_.amrLevels) ||
+        owners.size() != mesh.leaves.size() || material.size() != global_.size())
+        throw std::invalid_argument("Invalid MCFLD checkpoint shape");
+    std::size_t signature = 0;
+    for (std::size_t i = 0; i < owners.size(); ++i)
+        addLeaf(signature, mesh.leaves[i], owners[i]);
+    if (signature != signature_) throw std::invalid_argument("Stale MCFLD checkpoint layout");
+    auto const &t = current.tally;
+    checkTally(t, global_.size());
+    if (t.incoming.size() != global_.size() || t.incomingMoment.size() != global_.size() ||
+        t.interfaceUnderflowTerminations || t.interfaceAnalogTailEncounters ||
+        t.interfaceAnalogTailConversions)
+        throw std::invalid_argument("Expected an IMC-only checkpoint");
+    for (std::size_t i = 0; i < material.size(); ++i) {
+        checkMedium(material[i], config_.lightSpeed);
+        if (t.incoming[i] != Energy{} || t.incomingMoment[i] != Energy{})
+            throw std::invalid_argument("Unexpected MCFLD diffusion transfer");
+    }
+    std::optional<std::uint32_t> last;
+    for (auto const &r : current.census) {
+        validate(r, grid_, local_.at(r.cell), Time{});
+        if ((last && *last >= r.index) || r.events > 1000000)
+            throw std::invalid_argument("Invalid accepted MCFLD history");
+        last = r.index;
+    }
 }
 
 } // namespace mcfld

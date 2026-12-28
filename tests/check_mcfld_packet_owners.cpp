@@ -5,21 +5,29 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include <boost/crc.hpp>
 #include <hpx/hpx.hpp>
 #include <hpx/hpx_init.hpp>
 #include <hpx/serialization/array.hpp>
+#include <hpx/serialization/string.hpp>
 
 #include "amr_collectives.hpp"
 #include "mcfld/radiation_frame.hpp"
 #include "packet_owners.hpp"
+#include "packet_owners_checkpoint.hpp"
 
 namespace {
 
@@ -357,7 +365,9 @@ void checkMarks(Checks &checks, Config const &c, Grid const &grid, PacketPatch c
         (plan.mesh == grid.mesh) == (serial == grid.mesh), "serial balanced leaf order and no-op");
 }
 
-MigrationReport adaptive(Checks &checks, bool reverse) {
+#include "check_mcfld_packet_owners_checkpoint.ipp"
+
+MigrationReport adaptive(Checks &checks, bool reverse, std::string_view checkpoint = {}) {
     Config c;
     c.nx = c.ny = c.nz = 4;
     c.amrLevels = 1;
@@ -365,6 +375,9 @@ MigrationReport adaptive(Checks &checks, bool reverse) {
     c.lightSpeed = make<Velocity>(1.);
     c.mode = RadiationMode::imc;
     c.boundary = Boundary::periodic;
+    std::optional<PacketRestart> restart;
+    if (checkpoint == "one" || checkpoint == "two")
+        restart.emplace(restoreAccepted(checks, c, checkpoint == "two"));
     auto cells = uniformlyRooted(4);
     cells.erase(cells.begin());
     for (int i = 0; i < 8; ++i)
@@ -430,11 +443,21 @@ MigrationReport adaptive(Checks &checks, bool reverse) {
     next.project(old);
     auto const original = first;
     auto const savedMaterial = material;
-    auto const transfer = patch.regrid(*mesh2, moved, material, first);
+    auto transfer = patch.regrid(*mesh2, moved, material, first);
+    if (checkpoint == "write") saveAccepted(checks, *mesh2, moved, transfer);
+    if (restart) {
+        checks.require(restart->mesh->leaves == mesh2->leaves, "restored topology");
+        for (std::size_t i = 0; i < moved.size(); ++i)
+            checks.require(restart->owners[i] == (d::sites() > 1 ? 1 - moved[i] : 0),
+                "changed restart partition");
+        next.compare(checks, *restart->data.patch, restart->data.material, restart->data.state,
+            restart->owners);
+    }
     next.compare(checks, *transfer.patch, transfer.material, transfer.state, moved);
     auto const second = transfer.patch->resume(transfer.material, transfer.state, later);
     auto const before = next.state.census;
     next.step(c, later);
+    if (restart) restoredStep(checks, c, *restart, next, second);
     next.compare(checks, *transfer.patch, transfer.material, second, moved);
     checks.require(next.state.census.size() == before.size() &&
         !std::ranges::equal(next.state.census, before, {}, &flight::Ray::random, &flight::Ray::random),
@@ -852,14 +875,14 @@ Totals exercise(Checks &checks, bool collisions, bool emptyPeer) {
 
 } // namespace
 
-Report checkPacketOwners() {
+Report checkPacketOwners(std::string const &checkpoint) {
     Checks checks;
     Report report;
     report.cases[0] = exercise(checks, false, false);
     report.cases[1] = exercise(checks, true, false);
     report.cases[2] = exercise(checks, false, true);
     report.migration = adaptive(checks, false);
-    report.reversed = adaptive(checks, true);
+    report.reversed = adaptive(checks, true, checkpoint);
     markerControls(checks);
     balancedMarker(checks);
     report.errors = checks.errors;
@@ -872,10 +895,12 @@ int main(int argc, char **argv) {
     hpx::init_params params;
     params.cfg = {"hpx.stacks.small_size=2097152"};
     return hpx::init([](int, char **) {
+        auto const *mode = std::getenv("OCTOII_MCFLD_CHECKPOINT");
+        std::string const checkpoint = mode ? mode : "";
         std::vector<hpx::future<Report>> workers;
         for (auto const &site : hpx::find_remote_localities())
-            workers.push_back(hpx::async<checkPacketOwnersAction>(site));
-        auto report = checkPacketOwners();
+            workers.push_back(hpx::async<checkPacketOwnersAction>(site, checkpoint));
+        auto report = checkPacketOwners(checkpoint);
         for (auto &worker : workers) {
             auto const peer = worker.get();
             report.errors += peer.errors;
