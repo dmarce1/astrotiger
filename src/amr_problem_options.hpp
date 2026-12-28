@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 
+#include "amr_collectives.hpp"
 #include "amr_ratio.hpp"
 #include "options.hpp"
 #include "problems.hpp"
@@ -14,8 +15,36 @@ inline bool airTube(std::string_view name) {
     return name == "double_rarefaction" || name == "interacting_blasts" || name == "shu_osher";
 }
 
+inline bool acoustic(std::string_view name) {
+    return name == "acoustic_left" || name == "acoustic_right" || name == "acoustic_standing";
+}
+
+inline bool stationarySlab(std::string_view name) {
+    return name == "gaussian_pulse_p0" || name == "gaussian_pulse_m0" ||
+        name == "radiation_p0" || name == "radiation_m0";
+}
+
+inline void checkSlabFV(std::string const &name, Options const &options, bool stationary) {
+    auto const &a = options.amr;
+    if (a.partition != AmrPartition::level) {
+        throw std::invalid_argument(name + " AMR requires amr.partition=level");
+    }
+    if (!a.distributed && amr::distributed::sites() > 1) {
+        throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
+    }
+    if (!stationary)
+        return;
+    if (a.subcycle || a.regridByFineStep)
+        throw std::invalid_argument(name + " AMR requires --amr.subcycle=false");
+    if (a.regridInterval || a.batchCycles)
+        throw std::invalid_argument(name + " AMR requires --amr.regridInterval=0 and --amr.batchCycles=0");
+    if (name.starts_with("radiation_") && (options.hydro.eos != "ideal" || options.hydro.gamma != 5.0 / 3.0))
+        throw std::invalid_argument(name + " AMR requires an ideal gas with gamma=5/3");
+}
+
 inline bool volumeEuler(std::string_view name) {
-    return name == "kelvin_helmholtz_3d" || name == "gresho_3d";
+    return name == "kelvin_helmholtz_3d" || name == "gresho_3d" ||
+        (name.ends_with("_3d") && acoustic(name.substr(0, name.size() - 3)));
 }
 
 inline void checkBoundaryFV(std::string const &name, Options const &options, bool air) {
@@ -41,6 +70,11 @@ inline void checkBoundaryFV(std::string const &name, Options const &options, boo
 }
 
 inline void checkVolumeDG(std::string const &name, Options const &options, Run const &run, bool rotor) {
+    if (options.grid.boxLength != 1) {
+        if (name.starts_with("acoustic_"))
+            throw std::invalid_argument(name + " AMR has fixed length sqrt(3). Leave --grid.boxLength at its default");
+        throw std::invalid_argument(name + " requires --grid.boxLength=1");
+    }
     if (run.order != 3) {
         throw std::invalid_argument(name + " AMR requires grid.order=3");
     }
