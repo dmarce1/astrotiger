@@ -1,0 +1,28 @@
+# Focused, CPU-only M1 owner pilot. No catalog or production target changes.
+cmake_minimum_required(VERSION 3.20)
+project(MomentOwners LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(HPX 2 CONFIG REQUIRED)
+find_package(HDF5 REQUIRED COMPONENTS CXX)
+find_path(SILO_INCLUDE_DIR silo.h REQUIRED)
+get_filename_component(root "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+add_executable(check_amr_moment_owners
+  ${root}/tests/check_amr_moment_owners.cpp
+  ${root}/src/gaussian_pulse.cpp
+  ${root}/src/amr_collectives.cpp)
+target_include_directories(check_amr_moment_owners PRIVATE ${root}/include ${SILO_INCLUDE_DIR})
+target_link_libraries(check_amr_moment_owners PRIVATE HPX::hpx HDF5::HDF5)
+target_compile_options(check_amr_moment_owners PRIVATE -Wall -fno-fast-math -ffp-contract=off)
+
+enable_testing()
+set(OCTOII_AMR_LAUNCHER "" CACHE STRING "Two-locality HPX launcher")
+set(args --hpx:threads=1 --hpx:use-process-mask)
+add_test(NAME Moments.OneOwner COMMAND check_amr_moment_owners --sites=1 ${args})
+set_tests_properties(Moments.OneOwner PROPERTIES TIMEOUT 120)
+if(OCTOII_AMR_LAUNCHER)
+  separate_arguments(launcher NATIVE_COMMAND "${OCTOII_AMR_LAUNCHER}")
+  add_test(NAME Moments.TwoOwners COMMAND ${launcher} $<TARGET_FILE:check_amr_moment_owners>
+    --sites=2 ${args} --hpx:localities=2 --hpx:ini=hpx.parcel.mpi.enable=1)
+  set_tests_properties(Moments.TwoOwners PROPERTIES TIMEOUT 180 PROCESSORS 2)
+endif()
