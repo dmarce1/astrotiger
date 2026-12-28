@@ -37,6 +37,7 @@ namespace {
 
 struct Traffic {
     size_t bytes = 0, packets = 0, remoteFaces = 0, peakGhosts = 0, peakSlots = 0;
+    size_t seam = 0, mixed = 0, mixedSeam = 0;
 };
 
 struct Front {
@@ -56,12 +57,101 @@ struct Diagnostics {
     double mass = 0, velocity = 0, pressure = 0;
     double minRho = std::numeric_limits<double>::max(), minP = minRho;
     double wallRho = 0, wallP = 0;
-    double peak = 0;
+    double peak = 0, phase = 0, loss = 0;
     Front shock, contact;
     Traffic traffic;
 };
 
+// Stone et al. (2008), ApJS 178, §8.1. The positive family is stationary
+// in the lab when the background flow cancels its unit propagation speed.
+State acousticInitial(Problem problem) {
+    double const drift = problem == Problem::standing ? -1. : 0.;
+    double const sign = problem == Problem::left ? -1. : 1.;
+    double const variance = 0.5 * waveAmplitude * waveAmplitude;
+    auto mean = reference::gas<State>(1, drift, 0, 0.6);
+    // Include the quadratic terms in the conserved integrals.
+    mean[0] += sign * variance;
+    mean[3] += (0.5 + drift * sign) * variance;
+    return mean;
+}
+
+Diagnostics measureWave(Mesh const& mesh, double t, Traffic traffic) {
+    // Weighted sine/cosine fit (Zechmeister & Kürster, A&A 496, 2009,
+    // §2). Integrate each basis function over the actual leaf. On a
+    // mixed grid a single uniform sinc and orthogonal modes would bias
+    // both amplitude and phase. The mean is orthogonal over one period.
+    double ss = 0, cc = 0, sc = 0, sy = 0, cy = 0;
+    Diagnostics d;
+    for (size_t p = 0; p < mesh.layout.size(); ++p) {
+        if (!mesh.part.owns(p)) continue;
+        auto const& [level, box] = mesh.layout[p];
+        reference::Domain const domain(name(mesh.problem), mesh.width * refinementPower(level));
+        double const h = domain.dx, z = reference::pi * h;
+        double const sinc = std::sin(z) / z;
+        for (int i = 0; i < box.volume(); ++i) {
+            int const x = box.lowerBound(0) + i;
+            auto const& u = mesh.cells[p][i];
+            auto const ref = reference::profile<State>(domain, x, 0, t);
+            double const pressure = u.getPressure();
+            d.minRho = std::min(d.minRho, u[2]);
+            d.minP = std::min(d.minP, pressure);
+            d.peak = std::max(d.peak, u[2]);
+            d.mass += h * std::abs(u[2] - ref[2]);
+            d.velocity += h * std::abs(u[0] / u[2] - ref[0] / ref[2]);
+            d.pressure = std::max(d.pressure, std::abs(pressure - ref.getPressure()));
+            double const angle = 2 * reference::pi * domain.x(x);
+            double const s = sinc * std::sin(angle), c = sinc * std::cos(angle);
+            ss += h * s * s;
+            cc += h * c * c;
+            sc += h * s * c;
+            sy += h * s * (u[2] - 1.);
+            cy += h * c * (u[2] - 1.);
+        }
+    }
+    std::vector<std::vector<double>> packets(distributed::sites());
+    packets[0] = {ss, cc, sc, sy, cy, d.mass, d.velocity, d.pressure, d.minRho, d.minP, d.peak,
+        double(traffic.bytes), double(traffic.packets), double(traffic.remoteFaces),
+        double(traffic.peakGhosts), double(traffic.peakSlots), double(traffic.seam), double(traffic.mixed),
+        double(traffic.mixedSeam)};
+    Diagnostics result;
+    auto& work = result.traffic;
+    ss = cc = sc = sy = cy = 0;
+    for (auto const& row : distributed::exchange(std::move(packets))) {
+        if (row.empty()) continue;
+        ss += row[0];
+        cc += row[1];
+        sc += row[2];
+        sy += row[3];
+        cy += row[4];
+        result.mass += row[5];
+        result.velocity += row[6];
+        result.pressure = std::max(result.pressure, row[7]);
+        result.minRho = std::min(result.minRho, row[8]);
+        result.minP = std::min(result.minP, row[9]);
+        result.peak = std::max(result.peak, row[10]);
+        work.bytes += size_t(row[11]);
+        work.packets += size_t(row[12]);
+        work.remoteFaces += size_t(row[13]);
+        work.peakGhosts = std::max(work.peakGhosts, size_t(row[14]));
+        work.peakSlots = std::max(work.peakSlots, size_t(row[15]));
+        work.seam += size_t(row[16]);
+        work.mixed += size_t(row[17]);
+        work.mixedSeam += size_t(row[18]);
+    }
+    if (distributed::rank() == 0) {
+        double const det = ss * cc - sc * sc;
+        double const sine = (cc * sy - sc * cy) / det;
+        double const cosine = (ss * cy - sc * sy) / det;
+        double const k = 2 * reference::pi;
+        double const speed = mesh.problem == Problem::standing ? 0 : mesh.problem == Problem::left ? -1 : 1;
+        result.phase = std::remainder(std::atan2(cosine, sine) + k * speed * t, k);
+        result.loss = 1. - std::hypot(sine, cosine) / waveAmplitude;
+    }
+    return result;
+}
+
 Diagnostics measure(Mesh& mesh, double t, Traffic traffic, std::optional<Tube> const& tube) {
+    if (acoustic(mesh.problem)) return measureWave(mesh, t, traffic);
     Diagnostics d;
     // Guermond et al., SIAM J. Sci. Comput. 40 (2018), §5.4, Table 4.
     // The fan can have the largest raw jumps on a coarse mesh. Estimate
@@ -210,6 +300,8 @@ void report(LineMesh<Gas>& mesh, History const& h, int order, Traffic traffic) {
     if constexpr (std::is_same_v<Gas, Air>) {
         if (mesh.problem == Problem::rarefaction) tube.emplace(true);
         initial = initialAir(mesh.problem);
+    } else if (acoustic(mesh.problem)) {
+        initial = acousticInitial(mesh.problem);
     } else {
         if (mesh.problem == Problem::leblanc) tube.emplace(false);
         initial = tube ? tube->x0 * tube->sample(-tube->a0) +
@@ -253,6 +345,12 @@ void report(LineMesh<Gas>& mesh, History const& h, int order, Traffic traffic) {
         if (tube) {
             std::printf(" rho_star=%.12g p_star=%.12g", tube->sample(0.)[2], tube->pStar);
         }
+    } else if (acoustic(mesh.problem)) {
+        std::printf(" rho_max=%.12g peak_ghost_cells=%zu peak_field_bytes=%zu"
+                    " remote_seam_faces=%zu mixed_faces=%zu remote_mixed_seam_faces=%zu"
+                    " phase_error=%.12g amplitude_loss=%.12g",
+            d.peak, d.traffic.peakGhosts, d.traffic.peakSlots * sizeof(Gas) * (order + 1),
+            d.traffic.seam, d.traffic.mixed, d.traffic.mixedSeam, d.phase, d.loss);
     } else if (tube) {
         std::printf(" shock_x=%.12g shock_exact=%.12g contact_x=%.12g contact_exact=%.12g e_overshoot=%.9g",
             d.shock.x, tube->x0 + h.time * tube->shock, d.contact.x, tube->x0 + h.time * tube->uStar,
@@ -262,7 +360,7 @@ void report(LineMesh<Gas>& mesh, History const& h, int order, Traffic traffic) {
             d.wallRho, d.wallP, d.shock.x, h.time * reference::nohWallSpeed(),
             h.time * reference::nohWallPost<State>().getPressure());
     }
-    if (tube || mesh.problem == Problem::wall)
+    if (tube || !air(mesh.problem))
         std::printf(" rho_l1=%.9g velocity_l1=%.9g pressure_linf=%.9g", d.mass / extent, d.velocity / extent, d.pressure);
     std::printf(" tau_uses=%zu samples=%zu retries=%zu\n", size_t(h.tauUses), size_t(h.samples), size_t(h.retries));
 }
@@ -288,11 +386,11 @@ distributed::WorkerReply evolve(Job const& job) {
         snapshot();
     }
     std::optional<LineStepper<Gas>> step;
-    size_t remote = 0;
+    size_t remote = 0, seam = 0, mixed = 0, mixedSeam = 0;
     while (h.time < job.end) {
         if (!step) {
             step.emplace(mesh, job.order);
-            if constexpr (std::is_same_v<Gas, Air>) {
+            if (air(mesh.problem) || acoustic(mesh.problem)) {
                 size_t ghosts = 0, slots = 0;
                 for (size_t p = 0; p < mesh.layout.size(); ++p) {
                     slots += mesh.cells[p].size();
@@ -301,10 +399,18 @@ distributed::WorkerReply evolve(Job const& job) {
                 traffic.peakGhosts = std::max(traffic.peakGhosts, ghosts);
                 traffic.peakSlots = std::max(traffic.peakSlots, slots);
             }
-            remote = 0;
+            remote = seam = mixed = mixedSeam = 0;
             for (auto const& face : mesh.plan.interfaces) {
-                if (face.half >= 0 && mesh.part.owns(face.left.patch) && !mesh.part.owns(face.right.patch)) {
-                    ++remote;
+                if (!mesh.part.owns(face.left.patch)) continue;
+                mixed += face.half >= 0;
+                if (mesh.part.owns(face.right.patch)) continue;
+                remote += face.half >= 0;
+                auto const& left = mesh.layout[face.left.patch];
+                // Count the intersection on the same owned +x interface,
+                // once per accepted step irrespective of RK stage count.
+                if (left.box.upperBound(0) == mesh.width * refinementPower(left.level)) {
+                    ++seam;
+                    mixedSeam += face.half >= 0;
                 }
             }
         }
@@ -316,6 +422,9 @@ distributed::WorkerReply evolve(Job const& job) {
         traffic.bytes += mesh.part.bytes - bytes;
         traffic.packets += mesh.part.packets - packets;
         traffic.remoteFaces += remote;
+        traffic.seam += seam;
+        traffic.mixed += mixed;
+        traffic.mixedSeam += mixedSeam;
         if (interval && h.cycle % interval == 0) {
             auto const count = h.regrids;
             adapt(mesh, h);
@@ -357,7 +466,7 @@ void runTube(Run const& run, amr::noh::Problem problem) {
     bool const wall = problem == amr::noh::Problem::wall;
     using amr::noh::Problem;
     bool const inRange = wall ? run.finalTime * literature_hydro::nohWallSpeed() <= 1 :
-        run.finalTime <= (problem == Problem::leblanc ? 6. : problem == Problem::rarefaction ? 0.15 :
+        run.finalTime <= (amr::noh::acoustic(problem) ? 1. : problem == Problem::leblanc ? 6. : problem == Problem::rarefaction ? 0.15 :
             problem == Problem::blasts ? 0.038 : 1.8);
     if (run.name != amr::noh::name(problem) || run.srhd || run.integrator != "rk" ||
         (run.order != 1 && run.order != 2) || opts.subcycle || opts.regridByFineStep || opts.levels < 1 ||
@@ -395,6 +504,14 @@ void runAmrTube(Run const& run) {
         if (run.name == amr::noh::name(problem)) return runTube(run, problem);
     }
     throw std::invalid_argument("Unknown 1D air tube");
+}
+
+void runAmrAcoustic(Run const& run) {
+    using amr::noh::Problem;
+    for (auto problem : {Problem::left, Problem::right, Problem::standing}) {
+        if (run.name == amr::noh::name(problem)) return runTube(run, problem);
+    }
+    throw std::invalid_argument("Unknown periodic 1D acoustic problem");
 }
 
 }    // namespace problems

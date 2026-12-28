@@ -14,12 +14,12 @@ namespace {
 using Packets = std::vector<std::vector<double>>;
 using Tags = std::vector<std::vector<PointD<1>>>;
 
-Layout build(int width, Tags tags) {
+Layout build(int width, Tags tags, Problem problem) {
     auto const& a = getOptions().amr;
     if (a.layout != "patch" && a.layout != "octree")
         throw std::invalid_argument("Unknown 1D FV mesh layout");
     auto const mode = a.layout == "patch" ? LayoutMode::patch : LayoutMode::octree;
-    return makeLayout<1>(width, std::move(tags), mode, a.blockSize, topology);
+    return makeLayout<1>(width, std::move(tags), mode, a.blockSize, boundaries(problem));
 }
 
 // Teyssier, A&A 385 (2002), §2.5 uses multiple flow gradients.
@@ -30,7 +30,8 @@ template <class Gas>
 Layout tagged(LineMesh<Gas>& mesh) {
     auto const& a = getOptions().amr;
     constexpr bool mixed = std::is_same_v<Gas, Air>;
-    mesh.part.template halos<distributed::HaloStencil::interfaces>(0, mesh.layout, mixed ? 3 : 1, 0,
+    bool const wave = acoustic(mesh.problem);
+    if (!wave) mesh.part.template halos<distributed::HaloStencil::interfaces>(0, mesh.layout, mixed ? 3 : 1, 0,
         [&](Cell c, bool, auto const& transfer) {
             auto& u = mesh.cells[c.patch][c.index];
             transfer(u[2]);
@@ -77,10 +78,21 @@ Layout tagged(LineMesh<Gas>& mesh) {
     };
     for (int p = 0; p < int(mesh.layout.size()); ++p) {
         if (!mesh.part.owns(p)) continue;
-        for (int i = 1; i < int(mesh.cells[p].size()); ++i) jump({p, i - 1}, {p, i});
+        if (wave) {
+            // Stone et al., AthenaK, ApJS 283:27 (2026), Fig. 22. The
+            // threshold is a fraction of the linear perturbation amplitude,
+            // not the background density. Only owned means are needed.
+            double const limit = 1. + a.threshold * waveAmplitude;
+            for (int i = 0; i < int(mesh.cells[p].size()); ++i)
+                if (mesh.cells[p][i][2] > limit) tag({p, i}, false);
+        } else {
+            for (int i = 1; i < int(mesh.cells[p].size()); ++i) jump({p, i - 1}, {p, i});
+        }
     }
-    for (auto const& f : mesh.plan.interfaces)
-        if (mesh.part.owns(f.left.patch)) jump(f.left, f.right);
+    if (!wave) {
+        for (auto const& f : mesh.plan.interfaces)
+            if (mesh.part.owns(f.left.patch)) jump(f.left, f.right);
+    }
 
     std::sort(keys.begin(), keys.end());
     keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
@@ -94,13 +106,14 @@ Layout tagged(LineMesh<Gas>& mesh) {
             tags[l].push_back({x});
             // Clustered layouts already buffer each tagged tile.
             if (a.layout == "octree") {
-                if (x > 0) tags[l].push_back({x - a.blockSize});
-                if (x + a.blockSize < mesh.width * refinementPower(l))
-                    tags[l].push_back({x + a.blockSize});
+                int const n = mesh.width * refinementPower(l);
+                for (int neighbor : {x - a.blockSize, x + a.blockSize})
+                    if (boundaries(mesh.problem).neighbor(0, neighbor, n))
+                        tags[l].push_back({neighbor});
             }
         }
     }
-    return build(mesh.width, std::move(tags));
+    return build(mesh.width, std::move(tags), mesh.problem);
 }
 
 // Physical order on the finest integer lattice, independent of the partition.
@@ -204,7 +217,7 @@ LineMesh<Gas>::LineMesh(int n, Layout patches, Problem kind)
   : width(n)
   , problem(kind)
   , layout(std::move(patches))
-  , plan(layout, width, validateLayout(layout, width, getOptions().amr.levels, topology), false, false)
+  , plan(layout, width, validateLayout(layout, width, getOptions().amr.levels, boundaries(kind)), false, false)
   , part(layout, plan, distributed::partition(layout, getOptions().amr.levels, distributed::sites(), false))
   , cells(field()) {
     if (air(problem) != std::is_same_v<Gas, Air>)
@@ -233,7 +246,19 @@ LineMesh<Gas> initial(int width, Problem problem) {
             tags.back().push_back({int((n - 1) / denominator)});
             if (n % denominator == 0) tags.back().push_back({int(n / denominator)});
         };
-        if (problem == Problem::wall) {
+        if (acoustic(problem)) {
+            // Start at the crest on the base grid and allow further
+            // subdivision on each adaptation. For a frozen layout use
+            // the requested finest level from the start.
+            auto const& a = getOptions().amr;
+            int const l = a.regridInterval ? 0 : levels - 1;
+            int const n = width * refinementPower(l);
+            double const z = problems::literature_hydro::pi / n;
+            double const sinc = std::sin(z) / z;
+            for (int i = 0; i < n; ++i)
+                if (sinc * std::sin((2 * i + 1) * z) > a.threshold)
+                    tags[l].push_back({i});
+        } else if (problem == Problem::wall) {
             tags.back().push_back({0});
         } else if (problem == Problem::leblanc) {
             seed(1, 3);
@@ -244,7 +269,7 @@ LineMesh<Gas> initial(int width, Problem problem) {
             if (problem == Problem::blasts) seed(9, 10);
         }
     }
-    LineMesh<Gas> mesh(width, build(width, std::move(tags)), problem);
+    LineMesh<Gas> mesh(width, build(width, std::move(tags), problem), problem);
     namespace ref = problems::literature_hydro;
     for (std::size_t p = 0; p < mesh.layout.size(); ++p) {
         if (!mesh.part.owns(p)) continue;

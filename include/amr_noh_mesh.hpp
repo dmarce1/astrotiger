@@ -20,7 +20,7 @@ using Field = std::vector<std::vector<State>>;
 using Integral = std::array<double, 4>;    // mx, my, rho, E
 inline constexpr Topology<1> topology{{true}};
 
-enum class Problem { wall, leblanc, rarefaction, blasts, shu };
+enum class Problem { wall, leblanc, rarefaction, blasts, shu, left, right, standing };
 
 inline char const* name(Problem problem) {
     switch (problem) {
@@ -29,8 +29,21 @@ inline char const* name(Problem problem) {
     case Problem::rarefaction: return "double_rarefaction";
     case Problem::blasts: return "interacting_blasts";
     case Problem::shu: return "shu_osher";
+    case Problem::left: return "acoustic_left";
+    case Problem::right: return "acoustic_right";
+    case Problem::standing: return "acoustic_standing";
     }
     throw std::invalid_argument("Unknown 1D gas problem");
+}
+
+inline constexpr double waveAmplitude = 1.e-6;
+
+inline bool acoustic(Problem p) {
+    return p == Problem::left || p == Problem::right || p == Problem::standing;
+}
+
+inline Topology<1> boundaries(Problem p) {
+    return acoustic(p) ? Topology<1>{} : topology;
 }
 
 inline bool air(Problem p) {
