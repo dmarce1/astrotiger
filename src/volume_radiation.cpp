@@ -554,7 +554,8 @@ void runP2(Run const &run, std::string_view name, int rank) {
     }
 }
 
-void adaptiveM1(Run const& run, std::string_view name) {
+template <class U>
+void adaptiveMoments(Run const& run, std::string_view name) {
     auto const& options = getOptions();
     auto const& a = options.amr;
     if (run.order != 1 || run.integrator != "rk" || !run.restart.empty() ||
@@ -562,14 +563,15 @@ void adaptiveM1(Run const& run, std::string_view name) {
         a.levels != 1 || a.ratio != 2 || a.regridInterval || a.batchCycles || a.subcycle ||
         a.regridByFineStep || a.partition != AmrPartition::level ||
         (!a.distributed && amr::distributed::sites() > 1))
-        throw std::invalid_argument("Expected fixed periodic FV1 M1 AMR with one 2:1 level");
+        throw std::invalid_argument("Expected fixed periodic FV1 AMR with one 2:1 level");
 
     int const n = run.width;
     double const ratio = options.radiation.clightRsla;
     adaptive_m1::Job const job{n, a.blockSize, name == "radiation_front", a.layout == "octree",
         a.threshold, ratio, run.finalTime, run.output ? run.outputEvery : 0, run.output && run.movieSlice};
     job.check();
-    Setup const setup(name, 1, n);
+    constexpr int rank = std::is_same_v<U, M1> ? 1 : 2;
+    Setup const setup(name, rank, n);
     Box const box({n, n, n}, {1, 1, 1});
     long double initial = 0;
     for (int x = 0; x < n; ++x)
@@ -579,23 +581,26 @@ void adaptiveM1(Run const& run, std::string_view name) {
         std::array<double, 5> operator[](int) const { return {}; }
     };
     long long steps = 0;
-    auto const summary = adaptive_m1::launch(job, [&](auto const& rows, long long step, double t, bool final) {
+    auto const summary = adaptive_m1::launch<U>(job, [&](auto const& rows, long long step, double t, bool final) {
         snapshot(run, box, rows, step, t / setup.timeUnit, setup.energyUnit, final);
         if (final) {
             finish(run, box, rows, step, initial, 0., ratio, {}, &setup, EmptyGas{});
             steps = step;
         }
     });
-    summary.print(steps);
+    summary.print(steps, rank);
 }
 
 }    // namespace volume
 
 void runVolumeRadiation(Run const& run) {
     auto const name = run.name.substr(0, run.name.size() - 6);
-    if ((run.name == "radiation_front_3d_m1" || run.name == "gaussian_pulse_3d_m1") &&
-        (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree"))
-        return volume::adaptiveM1(run, name);
+    if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
+        if (run.name == "radiation_front_3d_m1" || run.name == "gaussian_pulse_3d_m1")
+            return volume::adaptiveMoments<volume::M1>(run, name);
+        if (run.name == "gaussian_pulse_3d_m2")
+            return volume::adaptiveMoments<volume::M2>(run, name);
+    }
     auto const solve = [&]<class U>(int rank) {
         if (run.order == 3) {
             if constexpr (std::is_same_v<U, volume::M4>) {

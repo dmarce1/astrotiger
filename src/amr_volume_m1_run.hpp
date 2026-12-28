@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <exception>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -18,43 +19,48 @@
 
 namespace problems::volume::adaptive_m1 {
 
-struct Profile {
-    using value_type = M1;
-    std::vector<M1> base;
-    M1 const& operator[](std::size_t i) const { return base[i % base.size()]; }
+template <class U>
+struct ProfileRows {
+    using value_type = U;
+    std::vector<U> base;
+    U const& operator[](std::size_t i) const { return base[i % base.size()]; }
 };
+
+using Profile = ProfileRows<M1>;
 
 struct Summary {
     std::size_t cells = 0, fine = 0;
     std::size_t faces = 0, mixed = 0, active = 0, bytes = 0, packets = 0, corrected = 0;
     std::size_t outputBytes = 0, outputPackets = 0;
 
-    void print(long long steps) const {
-        std::printf("volume_m1 sites=%zu cells=%zu fine_cells=%zu remote_faces=%zu "
+    void print(long long steps, int rank = 1) const {
+        std::printf("volume_m%d sites=%zu cells=%zu fine_cells=%zu remote_faces=%zu "
             "remote_mixed=%zu active_mixed=%zu halo_bytes=%zu halo_packets=%zu "
             "report_bytes=%zu report_packets=%zu corrected=%zu steps=%lld backend=cpu\n",
-            d::sites(), cells, fine, faces, mixed, active, bytes, packets,
+            rank, d::sites(), cells, fine, faces, mixed, active, bytes, packets,
             outputBytes, outputPackets, corrected, steps);
     }
 };
 
-inline void collect(Grid const& grid, bool final, Summary& summary, auto const& output) {
+template <class U>
+inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto const& output) {
     auto const me = d::rank();
     auto const sites = d::sites();
     int const n = grid.job().width;
     // Disjoint keys [0,n) and [n,3n). Planes are packed in key order.
     constexpr int capacity = 3 * limit / 2;
-    std::array<M1, capacity> planes{};
+    std::array<U, capacity> planes{};
     std::array<bool, capacity> filled{};
     bool bad = false;
-    auto const record = [&](int key, M1 const& u) {
+    auto const record = [&](int key, U const& u) {
         bad |= u[2] != 0 || u[3] != 0 || (filled[key] && u != planes[key]);
+        if constexpr (std::is_same_v<U, M2>) bad |= u[5] != 0 || u[6] != 0 || u[8] != 0;
         filled[key] = true;
         planes[key] = u;
     };
-    grid.visit([&](int, int level, Index const& x, M1 const& u) { record(n * level + x[0], u); });
+    grid.visit([&](int, int level, Index const& x, U const& u) { record(n * level + x[0], u); });
     if (sites > 1 && d::maximum({double(bad), 0, 0, 0})[0])
-        throw std::runtime_error("Cartesian M1 transverse symmetry was lost");
+        throw std::runtime_error("Cartesian moment transverse symmetry was lost");
     auto const& t = grid.traffic();
     auto const addStats = [&](std::size_t remote, std::size_t mixed, std::size_t active,
                               std::size_t bytes, std::size_t packets, std::size_t corrected) {
@@ -76,6 +82,10 @@ inline void collect(Grid const& grid, bool final, Summary& summary, auto const& 
             if (filled[i]) {
                 buf.push_back(planes[i][0]);
                 buf.push_back(planes[i][1]);
+                if constexpr (std::is_same_v<U, M2>) {
+                    buf.push_back(planes[i][4]);
+                    buf.push_back(planes[i][7]);
+                }
             }
     }
     if (sites > 1) data = d::exchange(std::move(data));
@@ -105,8 +115,13 @@ inline void collect(Grid const& grid, bool final, Summary& summary, auto const& 
                 }
                 for (int i = 0; i < 3 * n; ++i)
                     if (used[s][i]) {
-                        record(i, {packet.at(pos), packet.at(pos + 1), 0., 0.});
+                        U state{packet.at(pos), packet.at(pos + 1)};
                         pos += 2;
+                        if constexpr (std::is_same_v<U, M2>) {
+                            state[4] = packet.at(pos++);
+                            state[7] = packet.at(pos++);
+                        }
+                        record(i, state);
                     }
                 bad |= pos != packet.size();
             }
@@ -115,7 +130,7 @@ inline void collect(Grid const& grid, bool final, Summary& summary, auto const& 
                 summary.mixed /= 2;
                 summary.active /= 2;
             }
-            Profile rows;
+            ProfileRows<U> rows;
             rows.base.resize(n);
             for (int i = 0; i < n; ++i) {
                 int const j = n + 2 * i;
@@ -124,7 +139,7 @@ inline void collect(Grid const& grid, bool final, Summary& summary, auto const& 
                     rows.base[i] = planes[i];
                 } else {
                     bad |= !filled[j] || !filled[j + 1];
-                    for (int f = 0; f < 4; ++f)
+                    for (std::size_t f = 0; f < rows.base[i].size(); ++f)
                         rows.base[i][f] = 0.5 * (planes[j][f] + planes[j + 1][f]);
                 }
             }
@@ -136,12 +151,13 @@ inline void collect(Grid const& grid, bool final, Summary& summary, auto const& 
     }
     if (d::maximum({double(bad), 0, 0, 0})[0]) {
         if (failure) std::rethrow_exception(failure);
-        throw std::runtime_error("Cartesian M1 output failed or transverse symmetry was lost");
+        throw std::runtime_error("Cartesian moment output failed or transverse symmetry was lost");
     }
 }
 
+template <class U>
 inline Summary evolve(Job const& job, auto const& output) {
-    Grid grid(job);
+    OwnerGrid<U> grid(job);
     Summary summary;
     auto const report = [&](bool final) {
         if (final || (job.interval ? grid.steps() % job.interval == 0 : job.movie && !grid.steps()))
@@ -150,31 +166,38 @@ inline Summary evolve(Job const& job, auto const& output) {
     report(false);
     while (grid.time() < job.end) {
         if (!grid.step(std::min(job.end - grid.time(), grid.maxStep())))
-            throw std::runtime_error("Nonrealizable Cartesian M1 update");
+            throw std::runtime_error("Nonrealizable Cartesian moment update");
         report(grid.time() == job.end);
     }
     return summary;
 }
 
 inline void remote(Job job) {
-    evolve(job, [](auto const&, long long, double, bool) {});
+    evolve<M1>(job, [](auto const&, long long, double, bool) {});
+}
+
+inline void remoteM2(Job job) {
+    evolve<M2>(job, [](auto const&, long long, double, bool) {});
 }
 
 }    // namespace problems::volume::adaptive_m1
 
 HPX_PLAIN_ACTION(problems::volume::adaptive_m1::remote, amrVolumeM1_action);
+HPX_PLAIN_ACTION(problems::volume::adaptive_m1::remoteM2, amrVolumeM2_action);
 
 namespace problems::volume::adaptive_m1 {
 
+template <class U = M1>
 inline Summary launch(Job const& job, auto const& output) {
+    using Action = std::conditional_t<std::is_same_v<U, M1>, amrVolumeM1_action, amrVolumeM2_action>;
     job.check();
     std::vector<hpx::future<void>> replies;
     for (auto const& site : hpx::find_remote_localities())
-        replies.push_back(hpx::async<amrVolumeM1_action>(site, job));
+        replies.push_back(hpx::async<Action>(site, job));
     Summary result;
     std::exception_ptr failure;
     try {
-        result = evolve(job, output);
+        result = evolve<U>(job, output);
     } catch (...) {
         failure = std::current_exception();
     }
