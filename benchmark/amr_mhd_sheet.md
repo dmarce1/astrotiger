@@ -4,6 +4,8 @@ This is a private [volume test](../tests/check_amr_mhd_volume.cpp) on
 `1b750ac` plus the changes in this diagnostic. The pressure trigger recovers
 the step at t = 0.01948426724. The run still fails well before the target
 t = 10. The public solver, uniform cases and AMR catalog are unchanged.
+The [coarse-cell follow-up](amr_mhd_coarse_sheet.md) tests an additional
+retry with constraints on both native and fine-facing samples.
 
 ## Where the previous retry missed
 
