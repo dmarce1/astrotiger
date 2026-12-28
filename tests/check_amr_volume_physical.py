@@ -13,9 +13,13 @@ import subprocess
 import tempfile
 
 
-W = 10
 CASES = {"implosion_3d": (0.025, 1.4, 0.3), "noh_3d": (0.12, 5 / 3, 1.0),
-         "rayleigh_taylor_3d": (0.1, 5 / 3, 1.0), "double_mach_3d": (0.02, 1.4, 1.0)}
+         "rayleigh_taylor_3d": (0.1, 5 / 3, 1.0), "double_mach_3d": (0.02, 1.4, 1.0),
+         "keplerian_disk_3d": (0.02, 5 / 3, 5.0)}
+
+
+def width(name):
+    return 12 if name == "keplerian_disk_3d" else 10
 
 
 def require(condition, message):
@@ -27,12 +31,53 @@ def close(x, y, rel=2e-11):
     require(math.isclose(x, y, abs_tol=2e-11, rel_tol=rel), f"{x} != {y}")
 
 
-def inspect(name, path, stats):
+def disk_integrals(cells, integral, stats, mass, energy):
+    # Sample the native softened equilibrium at the actual leaf centres.
+    # Cell averages of the shear would add unresolved kinetic energy.
+    def ring(u):
+        return abs(u["r"] - 1) <= max(0.1, u["dx"] / 2) and u["r"] > 0
+
+    for u in cells.values():
+        x, y = u["x"], u["y"]
+        r = math.hypot(x, y)
+        omega = (r**2 + 0.01)**(-0.75)
+        rho = 0.01 + ((2*r)**3 if r < 0.5 else (1 + 10 * (r - 2))**(-3) if r > 2 else 1)
+        close(u["rho_reference"], rho)
+        close(u["vx_reference"], -y * omega)
+        close(u["vy_reference"], x * omega)
+        close(u["vz_reference"], 0)
+        close(u["p_reference"], 1e-6)
+        close(u["r"], r)
+        close(u["circular_velocity"], r * omega)
+        close(u["specific_angular_momentum"], x * u["vy"] - y * u["vx"])
+    close(integral(lambda u: 1), 125)
+    close(mass, integral(lambda u: u["rho_reference"]) + stats["boundary_mass"])
+    e0 = integral(lambda u: 1.5e-6 + 0.5 * u["rho_reference"] * u["circular_velocity"]**2)
+    close(energy, e0 + stats["boundary_energy"] + stats["work"])
+    angular = integral(lambda u: u["rho"] * u["specific_angular_momentum"])
+    initial = integral(lambda u: u["rho_reference"] * u["r"] * u["circular_velocity"])
+    close(angular, stats["angular_momentum"])
+    close(angular - initial, stats["angular_change"])
+    close(integral(lambda u: abs(u["rho"] - u["rho_reference"])) / 125, stats["rho_l1"])
+    close(integral(lambda u: math.hypot(u["vx"] - u["vx_reference"],
+                                      u["vy"] - u["vy_reference"], u["vz"])) / 125, stats["velocity_l1"])
+    close(max(abs(u["p"] - u["p_reference"]) for u in cells.values()), stats["pressure_linf"])
+    weight = integral(ring)
+    require(weight > 0, "empty Keplerian diagnostic ring")
+    error = integral(lambda u: abs(u["specific_angular_momentum"] / u["r"] - u["circular_velocity"])
+                     if ring(u) else 0)
+    close(error / weight, stats["circular_speed_l1"])
+
+
+def inspect(name, path, stats, w=None):
+    disk = name == "keplerian_disk_3d"
+    w = width(name) if w is None else w
+    origin = (-2.5, -2.5, 0) if disk else (0, 0, 0)
     noh = name == "noh_3d"
     rt = name == "rayleigh_taylor_3d"
     mach = name == "double_mach_3d"
     aspect = 4 if mach else 1
-    require((stats["nx"], stats["ny"], stats["nz"]) == (aspect * W, W, W), "wrong domain")
+    require((stats["nx"], stats["ny"], stats["nz"]) == (aspect * w, w, w), "wrong domain")
     _, gamma, length = CASES[name]
     close(stats["gamma"], gamma)
     cells = {}
@@ -44,45 +89,46 @@ def inspect(name, path, stats):
             require(min(u["rho"], u["p"], u["tau"]) > 0, "nonphysical cell")
             require(u["level"] in (0, 1), "bad level")
             level = int(u["level"])
-            n = W << level
+            n = w << level
             dx = length / n
             close(u["time"], stats["t"])
             close(u["dx"], dx)
             close(u["specific_internal_energy"], u["p"] / ((gamma - 1) * u["rho"]))
-            x = tuple(math.floor(u[k] / dx) for k in "xyz")
-            for k, i in zip("xyz", x):
+            x = tuple(math.floor((u[k] - start) / dx) for k, start in zip("xyz", origin))
+            for k, i, start in zip("xyz", x, origin):
                 require(0 <= i < (aspect if k == "x" else 1) * n, "cell outside box")
-                close(u[k], (i + 0.5) * dx)
+                close(u[k], start + (i + 0.5) * dx)
             # Test the initial cuts independently of the mesh builder.
             tile = tuple((i >> level) // 2 * 2 for i in x)
             if mach:
                 left, bottom, _ = tile
-                split = (left <= W / 6 + (bottom + 2) / math.sqrt(3) and
-                         left + 2 >= W / 6 + bottom / math.sqrt(3))
+                split = (left <= w / 6 + (bottom + 2) / math.sqrt(3) and
+                         left + 2 >= w / 6 + bottom / math.sqrt(3))
             elif rt:
-                split = tile[1] <= W / 2 <= tile[1] + 2
-            elif noh:
-                d2 = sum(max(0, abs(i + 1 - W / 2) - 1) ** 2 for i in tile)
-                split = d2 < (W / 5) ** 2
+                split = tile[1] <= w / 2 <= tile[1] + 2
+            elif disk or noh:
+                coords = tile[:2] if disk else tile
+                d2 = sum(max(0, abs(i + 1 - w / 2) - 1) ** 2 for i in coords)
+                split = 25 * d2 <= w**2 if disk else 25 * d2 < w**2
             else:
-                split = sum(tile) < W / 2
+                split = sum(tile) < w / 2
             require(level == split, "wrong static refinement")
             cells[level, x] = u
             stride = 2 >> level
             for q in itertools.product(*(range(i * stride, (i + 1) * stride) for i in x)):
                 require(q not in fine, "overlapping leaves")
                 fine[q] = u["rho"]
-    require(len(fine) == aspect * (2 * W) ** 3, "uncovered volume")
+    require(len(fine) == aspect * (2 * w) ** 3, "uncovered volume")
     require(len(cells) == stats["cells"], "cell count")
     require(0 < sum(l for l, _ in cells) == stats["fine_cells"] < len(cells), "not mixed")
     jump = max(abs(v - fine[i, j, k - 1]) for (i, j, k), v in fine.items() if k)
     close(jump, stats["max_z_density_jump"], 1e-8)
     close(max(abs(u["vz"]) for u in cells.values()), stats["max_abs_vz"], 1e-8)
-    if mach:
+    if mach or disk:
         require(jump == stats["max_abs_vz"] == 0, "spurious transverse flow")
         for (level, (i, j, _)), u in cells.items():
             base = cells[level, (i, j, 0)]
-            require(all(u[k] == base[k] for k in u if k != "z"), "different Mach slices")
+            require(all(u[k] == base[k] for k in u if k != "z"), "inconsistent depth slices")
     else:
         require(jump > 0 and stats["max_abs_vz"] > 0, "missing transverse variation")
 
@@ -101,10 +147,12 @@ def inspect(name, path, stats):
         source = 0.00375 + stats["gravity_impulse"] if rt and axis == "y" else 0
         if mach:
             source = shocked * {"x": 33 * math.sqrt(3), "y": -33, "z": 0}[axis]
+        if disk and axis != "z":
+            source = stats["gravity_impulse_" + axis]
         close(momentum, stats["boundary_m" + axis] + source)
         for side in "01":
             key = axis + side
-            if (rt and axis != "y") or (mach and axis == "z"):
+            if (rt and axis != "y") or ((mach or disk) and axis == "z"):
                 require(stats[key + "_normal"] == 0, "periodic boundary impulse")
             else:
                 require(stats[key + "_normal"] > 0, "missing normal impulse")
@@ -113,6 +161,8 @@ def inspect(name, path, stats):
                 if noh:
                     require((1 - 2 * int(side)) * flux > 0, "wrong inflow direction")
                     close(flux, -stats[axis + str(1 - int(side)) + "_" + field])
+                elif disk and axis != "z":
+                    require(math.isfinite(flux), "invalid disk exterior flux")
                 elif mach and axis != "z":
                     if axis == "y":
                         require(flux < 0, "wrong lower or upper cut direction")
@@ -124,7 +174,9 @@ def inspect(name, path, stats):
         net = math.fsum(stats[a + "0_" + field] - stats[a + "1_" + field] for a in "xyz")
         close(net, stats["boundary_" + field])
         close(stats[field + "_error"], 0)
-    if mach:
+    if disk:
+        disk_integrals(cells, integral, stats, mass, energy)
+    elif mach:
         close(stats["shock_top_x"], 1 / 6 + (1 + 20 * stats["t"]) / math.sqrt(3))
         close(stats["work"], 0)
         close(mass, 5.6 + 6.6 * shocked + stats["boundary_mass"])
@@ -176,7 +228,7 @@ def main():
             command += ["--hpx:ini=hpx.parcel.mpi.enable=1", "--hpx:localities=2"]
         problem = name if sites == 1 else name.replace("_", "-")
         command += [f"--run.problem={problem}", f"--run.finalTime={end}", "--grid.order=1",
-                    f"--grid.cellsPerAxis={W}", f"--hydro.gamma={gamma}", "--amr.layout=octree",
+                    f"--grid.cellsPerAxis={width(name)}", f"--hydro.gamma={gamma}", "--amr.layout=octree",
                     "--amr.levels=1", "--amr.ratio=2", "--amr.blockSize=2", "--amr.threshold=0.08",
                     "--amr.regridInterval=0", "--amr.subcycle=false", "--amr.partition=level",
                     f"--amr.distributed={str(sites > 1).lower()}", f"--output.enabled={str(not silent).lower()}"]
