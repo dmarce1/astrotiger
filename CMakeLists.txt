@@ -685,6 +685,7 @@ add_hpx_executable(
   HEADERS
     ${octoII_header}
 )
+include(cmake/amr_spacetime.cmake)
 include(cmake/amr_noh.cmake)
 include(cmake/amr_corner.cmake)
 include(cmake/amr_coupling.cmake)
