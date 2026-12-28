@@ -22,8 +22,8 @@ record describes one variant. Aggregate halos alone cannot establish that
 the remote face joins different levels.
 
 Manifest entries give the driver family, root width and optional tagging
-threshold. Only degree 1 of the slab gaussian_pulse_pN family has an
-AMR assignment. The 12-cell streaming front cuts across x on two owners. The
+threshold. Only degree 1 of gaussian_pulse_pN and gaussian_pulse_3d_pN
+has an AMR assignment. The 12-cell streaming front cuts across x on two owners. The
 16-cell control in check_hpx_patches can split transversely with no halos.
 The oblique waves need a wider grid and a threshold near the largest jump
 to avoid tagging every block. Cosmology uses a fixed particle seed.
@@ -59,7 +59,9 @@ VOLUME_TUBES = {"double_rarefaction_3d": [(1, 2)], "shu_osher_3d": [(1, 10)],
                 "noh_wall_3d": [(0, 1)]}
 VOLUME_M1 = ("radiation_front_3d_m1", "gaussian_pulse_3d_m1")
 SLAB_P1 = "gaussian_pulse_p1"
-PULSES = ("gaussian_pulse", "gaussian_pulse_m1", SLAB_P1)
+CUBE_P1 = "gaussian_pulse_3d_p1"
+P1_FAMILIES = {"gaussian_pulse_pN": SLAB_P1, "gaussian_pulse_3d_pN": CUBE_P1}
+PULSES = ("gaussian_pulse", "gaussian_pulse_m1", *P1_FAMILIES.values())
 STATIONARY = ("gaussian_pulse_p0", "gaussian_pulse_m0", "radiation_p0", "radiation_m0")
 CUBES = ("gaussian_pulse_3d_p0", "gaussian_pulse_3d_m0", "radiation_3d_p0", "radiation_3d_m0")
 MONOPOLES = STATIONARY + CUBES
@@ -77,6 +79,8 @@ def options(problem, family, width, threshold=0.08):
         stop = ".001"
     if problem == SLAB_P1:
         stop = ".012"
+    if problem == CUBE_P1:
+        stop = ".023"
     if problem in VOLUME_TUBES:
         stop = ".0001" if problem == "interacting_blasts_3d" else ".001"
     if problem in VOLUME_M1:
@@ -141,13 +145,14 @@ def check_catalog(catalog, cases, pilots):
             raise ValueError(f"non-boolean capability for {name}")
     # The catalog lists the family once. Test the concrete degree, and
     # fail if dispatch broadens without a corresponding numerical control.
-    pulse = rows.pop("gaussian_pulse_pN", {})
-    degrees = pulse.get("distributed_amr_degrees")
-    if (SLAB_P1 in rows or degrees != [1] or type(degrees[0]) is not int or
-            pulse.get("distributed_amr_backends") != ["cpu"] or not pulse["distributed_amr"] or
-            not pulse["available"]):
-        raise ValueError("expected only degree 1 for distributed gaussian_pulse_pN")
-    rows[SLAB_P1] = pulse
+    for pattern, concrete in P1_FAMILIES.items():
+        pulse = rows.pop(pattern, {})
+        degrees = pulse.get("distributed_amr_degrees")
+        if (concrete in rows or degrees != [1] or type(degrees[0]) is not int or
+                pulse.get("distributed_amr_backends") != ["cpu"] or not pulse["distributed_amr"] or
+                not pulse["available"]):
+            raise ValueError(f"expected only degree 1 for distributed {pattern}")
+        rows[concrete] = pulse
     candidates = {name for name, row in rows.items() if row["distributed_amr"]}
     missing = candidates - cases.keys()
     stale = {name for name in cases if name not in rows or
@@ -198,19 +203,22 @@ def inspect(problem, family, width, output, traffic):
     cells = int(mesh["cells"])
     expected = 3 if (problem.endswith("_3d") or family.startswith("gravity") or
                      family in ("rad", "fld")) else 2
-    if problem == "radiation_front" or problem in PULSES or problem in STATIONARY:
+    if (problem == "radiation_front" or problem in STATIONARY or
+            (problem in PULSES and problem != CUBE_P1)):
         expected = 1
     stop = .01 if family == "fld" else .0001 if problem == "cosmology_3d" else .00001
     if problem in MONOPOLES:
         stop = .001
     if problem == SLAB_P1:
         stop = .012
+    if problem == CUBE_P1:
+        stop = .023
     if (dimensions != expected or setup["problem"] != problem or int(setup["width"]) != width or
             float(setup["final_time"]) != stop or
             setup["integrator"] != ("backward_euler" if family == "fld" else "rk")):
         raise ValueError(f"wrong driver or method {setup}")
     # Pure scattering at degree zero samples static leaves without a source update.
-    steps = 3 if problem == SLAB_P1 else 1
+    steps = 3 if problem == SLAB_P1 else 2 if problem == CUBE_P1 else 1
     updates = 0 if problem in MONOPOLES and problem.startswith("gaussian_") else cells * steps
     if (mesh["layout"] != "octree" or mesh["stepping"] != "synchronized" or
             int(mesh["finest_level"]) != 1 or int(mesh["patches"]) < 2 or
@@ -235,6 +243,14 @@ def inspect(problem, family, width, output, traffic):
                 not 0 <= traffic["remote_mixed_faces"] <= traffic["mixed_faces"] or
                 traffic["halo_bytes"] != 64 * steps or traffic["halo_buffers"] != 2 * steps):
             raise ValueError("invalid slab P1 degree, ownership or exchange")
+    if problem == CUBE_P1:
+        if (fields(output, "angular_degree=")["angular_degree"] != "1" or
+                int(mesh["layout_changes"]) or not 0 < traffic["remote_cells"] < cells or
+                not 0 < traffic["active_mixed_faces"] <= traffic["remote_mixed_faces"] <= traffic["remote_faces"] or
+                traffic["halo_buffers"] != 2 * steps or
+                8 * (cells - width**3) != 7 * int(mesh["fine_cells"]) or
+                not 0 < float(fields(output, "steps=")["energy"]) < math.inf):
+            raise ValueError("invalid Cartesian P1 evolution or remote coarse-fine work")
     if problem in MONOPOLES:
         # Degree zero has no spatial flux. Count off-console updates and
         # result transfers, and reject a transport solver that sends halos.
@@ -334,6 +350,7 @@ def check_cube(rows, problem, width, cells):
     side = 2 * width
     occupied = bytearray(side**3)
     levels, count = set(), 0
+    left = right = False
     for row in rows:
         if None in row or None in row.values() or any(not math.isfinite(float(v)) for v in row.values()):
             raise ValueError("invalid Cartesian profile")
@@ -341,8 +358,12 @@ def check_cube(rows, problem, width, cells):
         dx = float(row["dx"])
         if level not in (0, 1) or dx != 1 / (width << level):
             raise ValueError("invalid Cartesian spacing")
-        if float(row["E"]) <= 0 or any(float(row[k]) != 0 for k in state[:3]):
-            raise ValueError("invalid stationary moments")
+        flux = float(row[state[0]])
+        if (float(row["E"]) <= 0 or (problem != CUBE_P1 and flux != 0) or
+                any(float(row[k]) != 0 for k in state[1:3])):
+            raise ValueError("invalid Cartesian moments")
+        left |= flux < 0
+        right |= flux > 0
         if gas and (float(row["rho"]) != 1 or float(row["gas_energy"]) <= 0 or
                     any(float(row[k]) != 0 for k in state[4:7])):
             raise ValueError("invalid stationary gas")
@@ -363,6 +384,8 @@ def check_cube(rows, problem, width, cells):
         count += 1
     if count != cells or levels != {0, 1} or 0 in occupied:
         raise ValueError("incomplete Cartesian mesh")
+    if problem == CUBE_P1 and not (left and right):
+        raise ValueError("missing bilateral pulse transport")
 
 
 def compare_pn(args, root, problem, width, *threshold):
@@ -386,7 +409,7 @@ def compare_pn(args, root, problem, width, *threshold):
     # Both sides can agree on a truncated output. Check the physical mesh too.
     with profiles[0].open() as stream:
         rows = csv.DictReader(stream)
-        if problem in CUBES:
+        if problem in CUBES or problem == CUBE_P1:
             check_cube(rows, problem, width, int(report["mesh"]["cells"]))
             return dict(report, comparison="exact Cartesian profile", diagnostics=fields(output, "steps="))
         extra = ("gas_energy", "gas_momentum") if problem.startswith("radiation_") else (
@@ -811,7 +834,7 @@ def rejection(args, root, name, distributed, reason=""):
     command = patches.command(args, distributed)
     if not distributed:
         command.append("--amr.distributed=true")
-    width = 64 if name in PULSES or name in STATIONARY or name == "leblanc" else 8
+    width = 64 if (name in PULSES and name != CUBE_P1) or name in STATIONARY or name == "leblanc" else 8
     command.extend([f"--run.problem={name}", "--amr.levels=1", "--output.enabled=false",
                     f"--grid.cellsPerAxis={width}", "--run.finalTime=.00001"])
     message = "Distributed AMR requires a patch problem and at least two HPX localities"
@@ -821,7 +844,7 @@ def rejection(args, root, name, distributed, reason=""):
             command.append("--hydro.gamma=1.4")
         message = f"{name} AMR requires --amr.subcycle=false"
     elif name in PULSES or name in MONOPOLES or name in VOLUME_M1:
-        if name in MONOPOLES or name == SLAB_P1 or name in VOLUME_M1:
+        if name in MONOPOLES or name in P1_FAMILIES.values() or name in VOLUME_M1:
             command.extend(["--amr.subcycle=false", "--amr.regridInterval=0"])
         command.extend(["--amr.layout=octree", "--amr.blockSize=2", "--grid.order=3"])
         message = f"{name} AMR requires grid.order=1"
@@ -940,7 +963,7 @@ def main():
                     report = compare_tube(args, Path(root), name)
                 elif family == "coupled":
                     report = compare_coupled(args, Path(root))
-                elif name in MONOPOLES or name == SLAB_P1:
+                elif name in MONOPOLES or name in P1_FAMILIES.values():
                     report = compare_pn(args, Path(root), name, *params)
                 elif name in VOLUME_M1:
                     report = compare_volume_m1(args, Path(root), name, *params)

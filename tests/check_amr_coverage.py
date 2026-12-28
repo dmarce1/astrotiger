@@ -20,10 +20,10 @@ class Coverage(unittest.TestCase):
         self.catalog = {"schema": 1, "build": {"features": ["OCTOII_DISTRIBUTED_2LPT"]},
                         "problems": [
             dict(name=name, available=True, distributed_amr=name in self.cases)
-            for name in (*self.cases, *self.pilots) if name != "gaussian_pulse_p1"]}
-        self.catalog["problems"].append(dict(name="gaussian_pulse_pN", available=True,
-                                             distributed_amr=True, distributed_amr_degrees=[1],
-                                             distributed_amr_backends=["cpu"]))
+            for name in (*self.cases, *self.pilots) if name not in coverage.P1_FAMILIES.values()]}
+        for pattern in coverage.P1_FAMILIES:
+            self.catalog["problems"].append(dict(name=pattern, available=True, distributed_amr=True,
+                                                 distributed_amr_degrees=[1], distributed_amr_backends=["cpu"]))
 
     def check(self):
         return coverage.check_catalog(self.catalog, self.cases, self.pilots)
@@ -97,16 +97,18 @@ class Coverage(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_volume_m1(work, dict(state, **{key: "nan"}), 24)
 
-    def test_slab_degrees(self):
+    def test_pulse_degrees(self):
         self.assertEqual(self.cases["gaussian_pulse_p1"], ["rad", 64, .05])
-        family = self.catalog["problems"][-1]
-        for degrees in ([], [True], [1.0], [1, 2], [2], [1, 1]):
-            family["distributed_amr_degrees"] = degrees
-            with self.subTest(degrees=degrees), self.assertRaisesRegex(ValueError, "degree"):
+        self.assertEqual(self.cases["gaussian_pulse_3d_p1"], ["rad", 12, .35])
+        for family in self.catalog["problems"][-2:]:
+            for degrees in ([], [True], [1.0], [1, 2], [2], [1, 1]):
+                family["distributed_amr_degrees"] = degrees
+                with self.subTest(degrees=degrees), self.assertRaisesRegex(ValueError, "degree"):
+                    self.check()
+            del family["distributed_amr_degrees"]
+            with self.assertRaisesRegex(ValueError, "degree"):
                 self.check()
-        del family["distributed_amr_degrees"]
-        with self.assertRaisesRegex(ValueError, "degree"):
-            self.check()
+            family["distributed_amr_degrees"] = [1]
 
     def test_missing_assignment(self):
         del self.cases["sod"]
@@ -213,6 +215,24 @@ class Traffic(unittest.TestCase):
         for cells in ("64", "128"):
             with self.subTest(cells=cells), self.assertRaisesRegex(ValueError, "mixed"):
                 inspect(log.replace("cells=80", "cells=" + cells).replace("updates=80", "updates=" + cells))
+
+    def test_cartesian_p1(self):
+        name = "gaussian_pulse_3d_p1"
+        log = (f"problem={name} final_time=.023 width=12 order=1 integrator=rk\n"
+               "angular_degree=1\n"
+               "amr dimensions=3 layout=octree patches=720 cells=5760 finest_level=1 "
+               "layout_changes=0 fine_cells=4608 stepping=synchronized fine_steps=2 cell_updates=11520\n"
+               "steps=2 energy=0.12543\n")
+        counts = dict(localities=2, halo_bytes=65536, halo_buffers=4, transfer_bytes=1800,
+                      transfer_buffers=2, remote_cells=2880,
+                      remote_faces=128, remote_mixed_faces=64, active_mixed_faces=32)
+        coverage.inspect(name, "rad", 12, log, counts)
+        for key in ("remote_cells", "remote_mixed_faces", "active_mixed_faces", "halo_bytes", "halo_buffers"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.inspect(name, "rad", 12, log, {**counts, key: 0})
+        for key in ("angular_degree=1", "fine_steps=2", "fine_cells=4608", "cell_updates=11520", "energy=0.12543"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.inspect(name, "rad", 12, log.replace(key, key.split("=")[0] + "=0"), counts)
 
     def test_slab_p1(self):
         name = "gaussian_pulse_p1"
@@ -325,6 +345,8 @@ class Traffic(unittest.TestCase):
             coverage.check_cube(csv.DictReader([header, *records]), "gaussian_pulse_3d_m0", 2, len(records))
 
         check(rows)
+        with self.assertRaisesRegex(ValueError, "pulse transport"):
+            coverage.check_cube(csv.DictReader([header, *rows]), coverage.CUBE_P1, 2, len(rows))
         for end in ([], [rows[0]], [rows[-1].replace(",1,0,0,0,", ",1,0,0,1,")],
                     [rows[-1].replace("0.375", "0.35")], [rows[-1].replace(",1,0,0,0,", ",nan,0,0,0,")]):
             with self.subTest(end=end), self.assertRaises(ValueError):
