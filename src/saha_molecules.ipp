@@ -226,11 +226,38 @@ namespace {
         {427.29457, 2608.45328, 6864.71949, 13899.4803, 21724.3519},
         {39.464247, 139.344046, 588.233192, 2213.14639, 4878.25864}};
 
+    // Spin-free 7LiX ground-state sums (X = H,D). Positive Boltzmann
+    // groups fitted to log Q, U/kT and Cv/k (weights 1,.4,.1, every
+    // 100 K from 700 to 9000 K). Diniz et al., tables 1,3 (EFF) and
+    // 7, with NIST LiH X-state rotation scaled by reduced mass.
+    // https://doi.org/10.3847/1538-4365/aab431
+    // https://webbook.nist.gov/cgi/cbook.cgi?ID=C7580678&Mask=1000
+    constexpr Spectrum<6> lihNeutral{
+        {363.246715, 2169.944695, 5330.486544, 10365.92287, 17646.84513, 25577.70436},
+        {90.51403502, 377.7510325, 1379.190769, 4413.98642, 12269.88708, 18815.18527}};
+    constexpr Spectrum<6> lidNeutral{
+        {380.305512, 2206.106322, 5386.865993, 10435.77254, 17753.26718, 25763.32391},
+        {168.2247023, 841.1795153, 3155.036155, 10253.15018, 28864.27622, 44807.38199}};
+
+    // 7LiX+ X doublet. Five-point Gaussian quadrature of the bound
+    // rigid-rotor levels weighted by 2J+1, with Bv from the mean radii.
+    // Bubin et al. JCP 134 024103 Table I and 125 064309 Table III.
+    // For LiD+ interpolate the six binding energies and radii with
+    // local quadratics at (v+1/2)*sqrt(mu_H/mu_D)-1/2, v=0,...,7.
+    // Keep Bv J(J+1) below each binding energy (63 H, 112 D levels).
+    constexpr Spectrum<5> lihIon{
+        {47.31562155 * hc, 244.7102332 * hc, 506.1269335 * hc, 746.1429529 * hc, 892.6913417 * hc},
+        {33.74165876, 76.20840598, 169.0115158, 239.4513736, 232.5870458}};
+    constexpr Spectrum<5> lidIon{
+        {52.19195571 * hc, 276.0276891 * hc, 549.3650515 * hc, 798.2295408 * hc, 948.7701413 * hc},
+        {64.03163075, 186.9834757, 404.4126125, 593.4455199, 539.1267612}};
+
     struct Hydrogen {
-        double h = 0, d = 0, he = 0;    // Nuclei per unit mass in u, including ions
+        double h = 0, d = 0, he = 0, li = 0;    // Nuclei per unit mass in u, including ions
         Molecule h2, hdGas, d2, h2Plus, h3Plus;
         Molecule hdPlus, d2Plus, h2dPlus, hd2Plus, d3Plus;
         Molecule hehPlus, hedPlus;
+        Molecule lih, lid, lihPlus, lidPlus;
 
         Hydrogen(SahaMixture const& mix, double rho, double t) {
             if (!mix.sahaH2)
@@ -240,15 +267,19 @@ namespace {
                     (mix.sahaDeuterium && std::round(n.mass) == 2 ? d : h) += n.fraction / n.mass;
                 else if (mix.sahaHeliumHydrides && n.charge == 2)
                     he += n.fraction / n.mass;
+                else if (mix.sahaLithiumHydrides && n.charge == 3)
+                    li += n.fraction / n.mass;
             }
             for (auto const& n : mix.local) {
                 if (n.charge == 1)
                     (mix.sahaDeuterium && n.deuterium ? d : h) += n.number;
                 else if (mix.sahaHeliumHydrides && n.charge == 2)
                     he += n.number;
+                else if (mix.sahaLithiumHydrides && n.charge == 3)
+                    li += n.number;
             }
             if (abundance() == 0) {
-                he = 0;    // No coupling. Leave He entirely in the ordinary atomic solve.
+                he = li = 0;    // No H or D. Use the ordinary atomic ladders.
                 return;
             }
             if (h > 0)
@@ -272,6 +303,26 @@ namespace {
                 if (d > 0)
                     hedPlus = pairIon(internal(hedIon, t), rho * avo, t, reduced(helium, deuteron),
                         15229.6765 * hc, 1);
+            }
+            if (li > 0) {
+                // Li + X -> LiX (singlet from two doublets). Experimental
+                // D0 from Tung et al., Table VII, doi:10.1063/1.3554211.
+                // Li+ + X -> LiX+ (doublets cancel). These energies are
+                // relative to the ionic asymptote, not the neutral atoms.
+                constexpr double lithium = 7.0160034366, lithiumIon = 7.015455;
+                double const density = rho * avo;
+                if (h > 0) {
+                    lih = pairIon(internal(lihNeutral, t), density, t, reduced(lithium, protium),
+                        19589.8 * hc, 4);
+                    lihPlus = pairIon(internal(lihIon, t), density, t, reduced(lithiumIon, protium),
+                        921.27847 * hc, 1);
+                }
+                if (d > 0) {
+                    lid = pairIon(internal(lidNeutral, t), density, t, reduced(lithium, deuterium),
+                        19768.8 * hc, 4);
+                    lidPlus = pairIon(internal(lidIon, t), density, t, reduced(lithiumIon, deuterium),
+                        972.12285 * hc, 1);
+                }
             }
             if (!mix.sahaHydrogenIons || (h == 0 && (!mix.sahaDeuteriumIons || d == 0)))
                 return;
