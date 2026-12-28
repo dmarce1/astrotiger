@@ -48,21 +48,27 @@ using Packets = std::vector<std::vector<double>>;
 
 struct Diagnostics {
     double peak = 0, peakX = 0, vz = 0, jump = 0, symmetry = 0, rho = 0, velocity = 0, pressure = 0;
+    double vy = 0, kineticY = 0;
     std::size_t bytes = 0, buffers = 0;
 
-    void merge(std::vector<double> const& row) {
+    void merge(std::vector<double> const& row, bool rt) {
         if (row.at(0) > peak || (row[0] == peak && row[1] < peakX)) {
             peak = row[0];
             peakX = row[1];
         }
         vz = std::max(vz, row[2]);
         jump = std::max(jump, row[3]);
-        symmetry += row[4];
-        rho += row[5];
-        velocity += row[6];
-        pressure = std::max(pressure, row[7]);
-        bytes += std::size_t(row[8]) + row.size() * sizeof(double);
-        buffers += std::size_t(row[9]) + 1;
+        if (rt) {
+            vy = std::max(vy, row[4]);
+            kineticY += row[5];
+        } else {
+            symmetry += row[4];
+            rho += row[5];
+            velocity += row[6];
+            pressure = std::max(pressure, row[7]);
+        }
+        bytes += std::size_t(row[row.size() - 2]) + row.size() * sizeof(double);
+        buffers += std::size_t(row.back()) + 1;
     }
 };
 
@@ -72,7 +78,8 @@ struct Diagnostics {
 template <class State>
 void pairs(Mesh<State> const& mesh, bool implosion, auto const& visit) {
     for (auto const& f : mesh.plan.interfaces)
-        if (f.axis == 2) visit(f.left, f.right, 0.);
+        // The native z-jump diagnostic compares consecutive slices only.
+        if (f.axis == 2 && mesh.layout[f.right.patch].box.lowerBound(2)) visit(f.left, f.right, 0.);
     if (!implosion) return;
 
     int const b = getOptions().amr.blockSize;
@@ -112,6 +119,7 @@ template <class State>
 Diagnostics diagnostics(Job const& job, Mesh<State> const& mesh, Domains const& domains) {
     Diagnostics out;
     bool const implosion = job.name == "implosion_3d";
+    bool const rt = job.name == "rayleigh_taylor_3d";
     auto const& part = mesh.part;
     auto const density = [&](Cell c) { return mesh.cells[c.patch][c.index].getDensity(); };
     auto const compare = [&](double a, Cell b, double weight) {
@@ -148,6 +156,12 @@ Diagnostics diagnostics(Job const& job, Mesh<State> const& mesh, Domains const& 
                 if (x[2] > box.lowerBound(2))
                     out.jump = std::max(out.jump, std::abs(rho - mesh.cells[p][i - 1].getDensity()));
                 if (implosion) return;
+                if (rt) {
+                    double const vy = u[1] / rho;
+                    out.vy = std::max(out.vy, std::abs(vy));
+                    out.kineticY += 0.5 * weight * u[1] * vy;
+                    return;
+                }
                 auto const exact = ref::cellProfile<State>(d, x[0], x[1], x[2], job.end);
                 double const r = exact.getDensity();
                 out.rho += weight * std::abs(rho - r);
@@ -171,12 +185,16 @@ Diagnostics diagnostics(Job const& job, Mesh<State> const& mesh, Domains const& 
             if (pos[p] != incoming[p].size()) throw std::runtime_error("Volume diagnostic count mismatch");
         send.clear();
         send.resize(incoming.size());
-        if (distributed::rank())
+        if (!distributed::rank()) return;
+        if (rt)
+            send[0] = {out.peak, out.peakX, out.vz, out.jump, out.vy, out.kineticY,
+                double(out.bytes), double(out.buffers)};
+        else
             send[0] = {out.peak, out.peakX, out.vz, out.jump, out.symmetry, out.rho, out.velocity,
                 out.pressure, double(out.bytes), double(out.buffers)};
     });
     for (auto const& row : distributed::exchange(std::move(send)))
-        if (!row.empty()) out.merge(row);
+        if (!row.empty()) out.merge(row, rt);
     return out;
 }
 
@@ -215,9 +233,12 @@ template <class State>
 void report(Job const& job, Mesh<State> const& mesh, Domains const& domains, Report<State> const& r,
     Diagnostics const& diag, int cycles, std::size_t retries) {
     bool const noh = job.name == "noh_3d";
+    bool const rt = job.name == "rayleigh_taylor_3d";
     std::array<double, 5> boundary{};
     for (int i = 0; i < 6; ++i) {
         auto const& f = r.flux[i];
+        if (rt && i / 2 != 1 && std::ranges::any_of(f, [](double v) { return v != 0; }))
+            throw std::runtime_error("Flux through periodic Rayleigh-Taylor boundary");
         if (noh ? !(i % 2 ? f[3] < 0 && f[4] < 0 : f[3] > 0 && f[4] > 0) : f[3] != 0 || f[4] != 0)
             throw std::runtime_error("Invalid physical volume boundary flux");
         for (int k = 0; k < 5; ++k) boundary[k] += i % 2 ? -f[k] : f[k];
@@ -229,11 +250,11 @@ void report(Job const& job, Mesh<State> const& mesh, Domains const& domains, Rep
     }
     if (job.output) output(job, mesh, domains, r);
     std::printf("case=%s steps=%d t=%.17g nx=%d ny=%d nz=%d order=1 gamma=%.12g mass=%.17g energy=%.17g"
-                " boundary_mass=%.17g boundary_energy=%.17g work=0 mass_error=%.9g energy_error=%.9g"
+                " boundary_mass=%.17g boundary_energy=%.17g work=%.17g mass_error=%.9g energy_error=%.9g"
                 " rho_min=%.9g p_min=%.9g rho_max=%.9g rho_peak_x=%.9g tau_uses=%zu samples=%zu retries=%zu"
                 " max_abs_vz=%.9g max_z_density_jump=%.9g",
         job.name.c_str(), cycles, job.end, job.width, job.width, job.width, State::kGamma, r.final[3],
-        r.final[4], boundary[3], boundary[4], r.error[3], r.error[4], r.minRho, r.minP, r.maxRho,
+        r.final[4], boundary[3], boundary[4], r.work, r.error[3], r.error[4], r.minRho, r.minP, r.maxRho,
         diag.peakX, r.fallback, r.cells * cycles, retries, diag.vz, diag.jump);
     for (int d = 0; d < 3; ++d) {
         char const axis = "xyz"[d];
@@ -248,6 +269,9 @@ void report(Job const& job, Mesh<State> const& mesh, Domains const& domains, Rep
     if (noh)
         std::printf(" shock_radius_exact=%.9g rho_l1=%.9g velocity_l1=%.9g pressure_linf=%.9g",
             job.end / 3, diag.rho, diag.velocity, diag.pressure);
+    else if (rt)
+        std::printf(" gravity_impulse=%.17g max_abs_vy=%.17g kinetic_y=%.17g",
+            r.impulse, diag.vy, diag.kineticY);
     else std::printf(" symmetry_l1=%.9g", diag.symmetry);
     std::printf(" localities=%zu cells=%zu fine_cells=%zu updates=%zu remote_cells=%zu remote_updates=%zu"
                 " remote_faces=%zu remote_cf=%zu halo_bytes=%zu halo_buffers=%zu report_bytes=%zu report_buffers=%zu"
@@ -261,7 +285,7 @@ distributed::WorkerReply evolve(Job const& job, Domains const& domains) {
     std::optional<Mesh<State>> mesh;
     std::optional<Stepper<State>> step;
     localPhase([&] {
-        mesh.emplace(job.width, layout(job.width, job.name));
+        mesh.emplace(job.width, layout(job.width, job.name), boundaries(job.name));
         for (int p = 0; p < int(mesh->layout.size()); ++p) {
             if (!mesh->part.owns(p)) continue;
             auto const& [l, box] = mesh->layout[p];
@@ -303,7 +327,7 @@ distributed::WorkerReply worker(Job job) {
     localPhase([&] {
         domains.emplace(Domains{ref::Domain(job.name, job.width), ref::Domain(job.name, 2 * job.width)});
     });
-    if (job.name == "noh_3d") return evolve<ref::VolumeMonatomic>(job, *domains);
+    if (domains->front().monatomic()) return evolve<ref::VolumeMonatomic>(job, *domains);
     return evolve<ref::VolumeAir>(job, *domains);
 }
 
@@ -317,11 +341,12 @@ void runAmrVolumePhysical(Run const& run) {
     namespace d = amr::distributed;
     auto const& a = getOptions().amr;
     bool const noh = run.name == "noh_3d";
-    if ((!noh && run.name != "implosion_3d") || run.srhd || run.integrator != "rk" || run.order != 1 ||
+    bool const rt = run.name == "rayleigh_taylor_3d";
+    if ((!noh && !rt && run.name != "implosion_3d") || run.srhd || run.integrator != "rk" || run.order != 1 ||
         !run.restart.empty() || run.outputEvery || run.width < 4 || run.width > 64 ||
         a.layout != "octree" || a.levels != 1 || a.ratio != 2 || a.subcycle || a.regridInterval ||
         a.regridByFineStep || a.batchCycles || a.partition != AmrPartition::level ||
-        !(run.finalTime > 0 && run.finalTime <= (noh ? 0.6 : 2.5)))
+        !(run.finalTime > 0 && run.finalTime <= (noh ? 0.6 : rt ? 5. : 2.5)))
         throw std::invalid_argument("Invalid synchronized physical volume run");
     amr::volume_physical::Job job{std::string(run.name), run.width, run.finalTime, run.output};
     if (d::sites() == 1) {

@@ -14,7 +14,8 @@ import tempfile
 
 
 W = 10
-CASES = {"implosion_3d": (0.025, 1.4, 0.3), "noh_3d": (0.12, 5 / 3, 1.0)}
+CASES = {"implosion_3d": (0.025, 1.4, 0.3), "noh_3d": (0.12, 5 / 3, 1.0),
+         "rayleigh_taylor_3d": (0.1, 5 / 3, 1.0)}
 
 
 def require(condition, message):
@@ -28,6 +29,7 @@ def close(x, y, rel=2e-11):
 
 def inspect(name, path, stats):
     noh = name == "noh_3d"
+    rt = name == "rayleigh_taylor_3d"
     _, gamma, length = CASES[name]
     close(stats["gamma"], gamma)
     cells = {}
@@ -48,10 +50,12 @@ def inspect(name, path, stats):
             for k, i in zip("xyz", x):
                 require(0 <= i < n, "cell outside cube")
                 close(u[k], (i + 0.5) * dx)
-            # Closed tile closest to the sphere centre, or lower corner of
-            # the low-density tetrahedron. Neither cut is grid-aligned here.
+            # Test the closed tile against the density jump, shock sphere
+            # or low-density tetrahedron, independently of the mesh builder.
             tile = tuple((i >> level) // 2 * 2 for i in x)
-            if noh:
+            if rt:
+                split = tile[1] <= W / 2 <= tile[1] + 2
+            elif noh:
                 d2 = sum(max(0, abs(i + 1 - W / 2) - 1) ** 2 for i in tile)
                 split = d2 < (W / 5) ** 2
             else:
@@ -80,10 +84,14 @@ def inspect(name, path, stats):
     for axis in "xyz":
         momentum = integral(lambda u: u["rho"] * u["v" + axis])
         close(momentum, stats["m" + axis])
-        close(momentum, stats["boundary_m" + axis])
+        source = 0.00375 + stats["gravity_impulse"] if rt and axis == "y" else 0
+        close(momentum, stats["boundary_m" + axis] + source)
         for side in "01":
             key = axis + side
-            require(stats[key + "_normal"] > 0, "missing normal impulse")
+            if rt and axis != "y":
+                require(stats[key + "_normal"] == 0, "periodic boundary impulse")
+            else:
+                require(stats[key + "_normal"] > 0, "missing normal impulse")
             for field in ("mass", "energy"):
                 flux = stats[key + "_" + field]
                 if noh:
@@ -95,7 +103,19 @@ def inspect(name, path, stats):
         net = math.fsum(stats[a + "0_" + field] - stats[a + "1_" + field] for a in "xyz")
         close(net, stats["boundary_" + field])
         close(stats[field + "_error"], 0)
-    if noh:
+    if rt:
+        # Native initial mode is 0.0025 times three (1 - cos) factors.
+        # Their means are 1 and their squared means are 3/2. Reflection
+        # about y=1/2 weights each half equally despite the density jump.
+        initial = 2.4375 / (gamma - 1) + 0.5 * 0.0025**2 * 1.5**4
+        close(mass, 1.5)
+        close(stats["boundary_my"], stats["y0_normal"] - stats["y1_normal"])
+        close(stats["gravity_impulse"], -0.75 * stats["t"])
+        close(energy, initial + stats["work"])
+        close(max(abs(u["vy"]) for u in cells.values()), stats["max_abs_vy"])
+        close(integral(lambda u: 0.5 * u["rho"] * u["vy"]**2), stats["kinetic_y"])
+        require(stats["kinetic_y"] > 0 and stats["work"] != 0, "inactive gravity or perturbation")
+    elif noh:
         close(mass, 1 + stats["boundary_mass"])
         close(energy, 0.5 + 1.5e-6 + stats["boundary_energy"])
         close(stats["shock_radius_exact"], stats["t"] / 3, 1e-8)
@@ -164,7 +184,7 @@ def main():
                     require(silent[key] == b[key], f"silent changed {key}")
                 if key.startswith(("remote", "halo", "report", "diagnostic", "localities")):
                     continue
-                if key in ("symmetry_l1", "rho_l1", "velocity_l1"):
+                if key in ("symmetry_l1", "rho_l1", "velocity_l1", "kinetic_y"):
                     close(a[key], b[key], 1e-8)
                 else:
                     require(a[key] == b[key], f"owner changed {key}")
