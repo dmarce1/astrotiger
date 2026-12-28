@@ -202,6 +202,33 @@ TEST(GravityFft, OppositeOutOfRangeCornersCancel) {
     EXPECT_EQ(force, (std::array<double, 3>{}));
 }
 
+TEST(GravityFft, PartiallyAlignedCloudsMatchSeparateCornerForces) {
+    constexpr int n = 8;
+    for (int order : {2, 4, 6}) {
+        Solver field(n, 1., {.boundary = Boundary::periodic, .order = order, .method = Method::fft});
+        auto rho = field.scalarSource();
+        for (std::size_t p = 0; p < rho.size(); ++p)
+            rho[p] = std::sin(.19 * p) + std::cos(.034 * p);
+        field.solve(rho);
+
+        // Two bits per direction. Include both sides of an exact center,
+        // signed zero and products that vanish only after multiplication.
+        for (int mask = 0; mask < 64; ++mask) {
+            SCOPED_TRACE(::testing::Message() << order << " mask " << mask);
+            gravity::CicStencil cloud{{{7, 0}, {3, 4}, {7, 0}}, {}};
+            for (int d = 0; d < 3; ++d) {
+                double const weights[]{.125 * (d + 1), -0., 1., std::numeric_limits<double>::min()};
+                double const right = weights[(mask >> (2 * d)) & 3];
+                cloud.weight[d][0] = 1. - right;
+                cloud.weight[d][1] = right;
+            }
+            auto const reference = cloud.gather(
+                [&](int i, int j, int k) { return field.acceleration(i, j, k); });
+            EXPECT_EQ(field.interpolateAcceleration(cloud), reference);
+        }
+    }
+}
+
 TEST(GravityFft, IsolatedSphereAndDiskWithOffset) {
     constexpr int n = 32;
     double const h = length / n, radius = 0.3125 * length;

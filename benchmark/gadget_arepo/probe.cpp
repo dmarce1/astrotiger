@@ -82,7 +82,7 @@ void deposit(bool check, int planes) {
     });
 }
 
-void forces(bool check, int order) {
+void forces(bool check, int order, bool axes) {
     constexpr int n = 32;
     gravity::Solver field(n, 1., {.boundary = gravity::Boundary::periodic,
         .order = order, .method = gravity::Method::fft});
@@ -92,12 +92,21 @@ void forces(bool check, int order) {
     field.solve(rho);
     dark_matter::detail::Cloud const cloud(n, 1., field);
     int const count = check ? 8192 : 131072;
-    auto bodies = particles(count);
-    for (int aligned : {0, 1, 3}) {
-        for (auto &p : bodies)
-            for (int d = 0; d < aligned; ++d)
-                p.position[d] = (std::floor(n * p.position[d]) + .5) / n;
-        auto const name = "force" + std::to_string(order) + "_" + std::to_string(aligned);
+    // Keep the original case names. The extended run adds the other
+    // planes, all three edges and an interleaved mix of all supports.
+    constexpr char const *suffix[]{"0", "1", "y", "xy", "z", "xz", "yz", "3", "mix"};
+    for (int mask : {0, 1, 7, 2, 4, 3, 5, 6, 8}) {
+        if (!axes && mask == 2)
+            break;
+        auto bodies = particles(count);
+        for (int i = 0; i < count; ++i) {
+            int const aligned = mask == 8 ? i % 8 : mask;
+            auto &x = bodies[i].position;
+            for (int d = 0; d < 3; ++d)
+                if (aligned & (1 << d))
+                    x[d] = (std::floor(n * x[d]) + .5) / n;
+        }
+        auto const name = "force" + std::to_string(order) + "_" + suffix[mask];
         exercise(check, name, count, [&] {
             double sum = 0.;
             for (auto const &p : bodies) {
@@ -222,7 +231,8 @@ void chemistryCases(bool check) {
 }    // namespace
 
 int main(int argc, char **argv) {
-    if (argc != 2)
+    bool const axes = argc == 3 && std::string_view(argv[2]) == "--axes";
+    if (argc != 2 && !axes)
         return 2;
     bool const check = std::string_view(argv[1]) == "--check";
     if (!check && std::string_view(argv[1]) != "--time")
@@ -230,7 +240,7 @@ int main(int argc, char **argv) {
     for (int planes : {32, 7, 1})
         deposit(check, planes);
     for (int order : {2, 4, 6})
-        forces(check, order);
+        forces(check, order, axes);
     for (int count : {8192, 32768})
         leapfrog(check, count);
     chemistryCases(check);
