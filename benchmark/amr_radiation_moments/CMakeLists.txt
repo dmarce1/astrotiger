@@ -24,5 +24,8 @@ if(OCTOII_AMR_LAUNCHER)
   separate_arguments(launcher NATIVE_COMMAND "${OCTOII_AMR_LAUNCHER}")
   add_test(NAME Moments.TwoOwners COMMAND ${launcher} $<TARGET_FILE:check_amr_moment_owners>
     --sites=2 ${args} --hpx:localities=2 --hpx:ini=hpx.parcel.mpi.enable=1)
-  set_tests_properties(Moments.TwoOwners PROPERTIES TIMEOUT 180 PROCESSORS 2)
+  set_tests_properties(Moments.TwoOwners PROPERTIES TIMEOUT 180 PROCESSORS 2
+    FIXTURES_SETUP MovingM1Checkpoint)
+  add_test(NAME Moments.RestartOnOne COMMAND check_amr_moment_owners --sites=1 --from-two ${args})
+  set_tests_properties(Moments.RestartOnOne PROPERTIES TIMEOUT 120 FIXTURES_REQUIRED MovingM1Checkpoint)
 endif()

@@ -42,6 +42,8 @@ public:
     using Modes = std::array<double, kModeCount>;
 
 private:
+    friend class MovingPulse;
+    friend class PulseCheckpoint;
     friend struct problems::Scattering<kModeCount, 1>;
     using Field = std::array<std::array<std::valarray<double>, kModeCount>, State::kFields>;
     static constexpr auto rule = Quadrature::gaussLobatto;
@@ -95,8 +97,7 @@ private:
 
     // Follow HyperSubgrid::limitRadiation, including its near-beam fallback.
     // All owners take the same retry before any invalid trace can be sent.
-    bool limit() {
-        bool bad = false;
+    bool limit(bool bad = false) {
         for (int i = 0; i < count_; ++i) {
             auto const read = [&](int f, int m) { return trial_[f][m][i]; };
             bool valid = State({read(0, 0), read(1, 0)}).realizable();
@@ -254,17 +255,31 @@ private:
         accepted_.swap(trial_);
     }
 
-public:
-    // The layout and placement must be identical on all participants.
-    // Empty owners join every collective without allocating any cell modes.
-    explicit PulseLine(Layout const& layout, Placement placement = Placement::natural)
+    static auto owners(Layout const& layout, int levels, std::size_t sites, Placement placement) {
+        auto owner = distributed::partition(layout, levels, sites, false);
+        if (placement == Placement::reversed)
+            for (auto& rank : owner) rank = sites - 1 - rank;
+        return owner;
+    }
+
+    void allocate(Field& u) const {
+        for (auto& field : u)
+            for (auto& mode : field) mode.resize(count_);
+    }
+
+    void workspace() {
+        allocate(accepted_);
+        for (auto& u : increments_) allocate(u);
+    }
+
+    // A candidate layout only needs the projected trial field until all
+    // participants accept it. Retire the previous stages before resizing.
+    PulseLine(Layout const& layout, Placement placement, bool staging)
       : sites_(placement == Placement::serial ? 1 : distributed::sites()), finest_(1. / width) {
         int levels = 0;
         for (auto const& p : layout) levels = std::max(levels, p.level);
         ExchangePlanD<1> plan(layout, width, validateLayout(layout, width), false);
-        auto owner = distributed::partition(layout, levels, sites_, false);
-        if (placement == Placement::reversed)
-            for (auto& rank : owner) rank = sites_ - 1 - rank;
+        auto const owner = owners(layout, levels, sites_, placement);
         auto const me = sites_ == 1 ? 0 : distributed::rank();
         std::vector<int> slot(layout.size(), -1);
         sizes_.resize(sites_);
@@ -287,14 +302,15 @@ public:
             links_.push_back({slot[a], slot[b], peer, 0.5 * chi * (dx(l) + dx(r)), l != r});
             if (peer != me) sizes_[peer] += State::kFields;
         }
-        auto const allocate = [&](Field& u) {
-            for (auto& field : u)
-                for (auto& mode : field) mode.resize(count_);
-        };
-        allocate(accepted_);
         allocate(trial_);
-        for (auto& u : increments_) allocate(u);
+        if (!staging) workspace();
     }
+
+public:
+    // The layout and placement must be identical on all participants.
+    // Empty owners join every collective without allocating any cell modes.
+    explicit PulseLine(Layout const& layout, Placement placement = Placement::natural)
+      : PulseLine(layout, placement, false) {}
 
     void initialize(auto const& profile) {
         bool failed = false;
