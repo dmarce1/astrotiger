@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "dedicated": {
+    "leblanc": ["leblanc"],
     "noh_wall": ["noh"],
     "noh_corner": ["corner"],
     "radiation_hydro_3d": ["coupled"]

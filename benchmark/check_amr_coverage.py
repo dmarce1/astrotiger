@@ -9,10 +9,10 @@ Build compare_patch_fields next to octoII or pass --compare. Omit --first
 to exercise every available assignment, or repeat --case for named controls.
 The separate noh_wall suite needs compare_amr_noh beside the driver. It
 checks both layouts, migration and a two-to-one checkpoint restart.
-For noh_corner, radiation_hydro_3d or the full suite also pass --three
-'mpiexec -n 3' for changed-count restarts. Build compare_amr_corner for
-noh_corner and inspect_amr_coupled and check_amr_coupling for the coupled case
-beside the driver.
+For leblanc, noh_corner, radiation_hydro_3d or the full suite also pass --three
+'mpiexec -n 3' for changed-count restarts. Build compare_amr_leblanc for
+leblanc, compare_amr_corner for noh_corner and inspect_amr_coupled and
+check_amr_coupling for the coupled case beside the driver.
 Configure both OCTOII_AMR_LAUNCHER and OCTOII_AMR_THREE_LAUNCHER.
 
 The driver must implement --run.catalog. For pre-catalog binaries only, pass
@@ -333,6 +333,62 @@ def compare_corner(args, root):
     return dict(comparison="exact fields and history", restarts=[1, 3], layouts=reports)
 
 
+def leblanc_report(output, logs, layout, order):
+    # compare_amr_leblanc reads cycle 823 and compares the final mesh, all
+    # fields and the accepted history against the uninterrupted serial run.
+    saved = fields(output, f"PASS order={order} ")
+    if (saved["layout"] != layout or saved["bitwise"] != "3" or
+            not 0 < float(saved["checkpoint_time"]) < 6 or
+            not 0 <= float(saved["conservation"]) < 5.e-12):
+        raise ValueError(f"incomplete {layout} LeBlanc checkpoint comparison {saved}")
+
+    history = ("steps", "updates", "regrids", "refined", "coarsened")
+    remote = ("remote_cf_faces", "stage_bytes", "stage_packets")
+    rows = {}
+    for run, sites in (("one", 1), ("two", 2), ("two_to_one", 1), ("two_to_three", 3)):
+        row = fields(logs[run], "case=leblanc ")
+        rows[run] = row
+        if (row["amr"] != "1" or int(row["order"]) != order or int(row["sites"]) != sites or
+                int(row["nx"]) != 240 or float(row["t"]) != 6 or int(row["steps"]) <= 823 or
+                any(int(row[k]) <= 0 or row[k] != rows["one"][k] for k in history) or
+                any((int(row[k]) <= 0 if sites > 1 else int(row[k]) != 0) for k in remote)):
+            raise ValueError(f"incomplete {layout} LeBlanc evolution in {run}")
+
+        # Reconstruct the signed change from both outflow boundaries. The
+        # initial states occupy lengths 3 and 6 in the nine-unit tube.
+        for key, initial in (("mass", 3.006), ("energy", .3000000006), ("momentum", 0.)):
+            change = float(row["left_" + key]) - float(row["right_" + key])
+            if (not abs(float(row[key]) - initial - change) < 5.e-12 or
+                    not abs(float(row[key + "_error"])) < 5.e-12):
+                raise ValueError(f"invalid {layout} LeBlanc {key} budget in {run}")
+
+    # The single-site restart keeps the saved migration count. Resuming
+    # on three sites must move additional cells after the checkpoint.
+    migrated = int(rows["two_to_one"]["migrated"])
+    if (int(rows["one"]["migrated"]) != 0 or not 0 < migrated <= int(rows["two"]["migrated"]) or
+            int(rows["two_to_three"]["migrated"]) <= migrated):
+        raise ValueError(f"missing {layout} LeBlanc migration")
+    return dict(evolution=rows["two"], checkpoint=saved, saved_migrations=migrated,
+                three={key: rows["two_to_three"][key] for key in (*remote, "migrated")})
+
+
+def compare_leblanc(args, root):
+    suite = Path(__file__).resolve().parents[1] / "tests" / "check_amr_leblanc.py"
+    work = root / "leblanc"
+    output = patches.run([sys.executable, "-B", suite, args.driver,
+                          args.driver.with_name("compare_amr_leblanc"), "--launcher", args.launcher,
+                          "--three", args.three, "--work", work], root)
+    for name in ("wrong_order", "invalid_last_cell"):
+        if fields(output, f"PASS rejected={name} ")["sites"] != "2":
+            raise ValueError(f"missing distributed LeBlanc rejection for {name}")
+    reports = {}
+    for layout, order in (("patch", 1), ("octree", 2)):
+        logs = {run: (work / layout / run / "run.log").read_text()
+                for run in ("one", "two", "two_to_one", "two_to_three")}
+        reports[layout] = leblanc_report(output, logs, layout, order)
+    return dict(comparison="exact fields, history and boundary fluxes", restarts=[1, 3], layouts=reports)
+
+
 def coupled_report(output):
     records = [json.loads(line, object_pairs_hook=unique) for line in output.splitlines()
                if line.startswith("{")]
@@ -363,11 +419,11 @@ def rejection(args, root, name, distributed):
     command = patches.command(args, distributed)
     if not distributed:
         command.append("--amr.distributed=true")
-    width = 64 if name == "gaussian_pulse_m1" else 8
+    width = 64 if name in ("gaussian_pulse_m1", "leblanc") else 8
     command.extend([f"--run.problem={name}", "--amr.levels=1", "--output.enabled=false",
                     f"--grid.cellsPerAxis={width}", "--run.finalTime=.00001"])
     message = "Distributed AMR requires a patch problem and at least two HPX localities"
-    if name in ("noh_wall", "noh_corner"):
+    if name in ("noh_wall", "noh_corner", "leblanc"):
         command.append("--amr.subcycle=true")
         message = f"{name} AMR requires --amr.subcycle=false"
     elif name == "gaussian_pulse_m1":
@@ -388,7 +444,7 @@ def main():
     parser.add_argument("driver", type=Path)
     parser.add_argument("--compare", type=Path)
     parser.add_argument("--launcher")
-    parser.add_argument("--three", help="three-locality HPX launcher for corner and coupled restarts")
+    parser.add_argument("--three", help="three-locality HPX launcher for changed-count restarts")
     parser.add_argument("--legacy", action="store_true", help="pre-catalog binaries only")
     parser.add_argument("--gravity-checkpoints", action="store_true",
                         help="also write and compare checkpoints for gas-only gravity waves")
@@ -396,7 +452,7 @@ def main():
     selection.add_argument("--check-catalog", action="store_true")
     selection.add_argument("--first", action="store_true")
     selection.add_argument("--reject", action="store_true",
-                           help="check unsupported Sod, Noh, Gaussian and coupled settings and gated pilots")
+                           help="check unsupported settings for Sod, Noh, LeBlanc, Gaussian and coupled runs")
     selection.add_argument("--case", action="append")
     parser.set_defaults(threads=1, distributed_threads=1, batch_cycles=0, localities=2, restart=False)
     args = parser.parse_args()
@@ -427,19 +483,21 @@ def main():
             rejection(args, root, "sod", False)
             rejection(args, root, "noh_wall", True)
             rejection(args, root, "noh_corner", True)
+            rejection(args, root, "leblanc", True)
             rejection(args, root, "gaussian_pulse_m1", True)
             rejection(args, root, "radiation_hydro_3d", True)
             for name in pilots:
                 rejection(args, root, name, True)
         print(json.dumps(dict(rejected=["one-site sod", "subcycled noh_wall", "subcycled noh_corner",
-                                        "order-3 gaussian_pulse_m1", "order-2 radiation_hydro_3d", *pilots])))
+                                        "subcycled leblanc", "order-3 gaussian_pulse_m1",
+                                        "order-2 radiation_hydro_3d", *pilots])))
         return 0
     names = args.case or (list(cases)[:4] if args.first else list(cases))
     if len(set(names)) != len(names) or set(names) - cases.keys():
         parser.error("unknown or repeated control")
     if not (args.three and shlex.split(args.three)):
         for name in names:
-            if cases[name][0] in ("corner", "coupled"):
+            if cases[name][0] in ("corner", "leblanc", "coupled"):
                 parser.error(f"{name} also needs a three-locality HPX --three launcher")
     failed = passed = 0
     for name in names:
@@ -453,6 +511,8 @@ def main():
                     report = compare_noh(args, Path(root))
                 elif family == "corner":
                     report = compare_corner(args, Path(root))
+                elif family == "leblanc":
+                    report = compare_leblanc(args, Path(root))
                 elif family == "coupled":
                     report = compare_coupled(args, Path(root))
                 elif family == "mcfld":
