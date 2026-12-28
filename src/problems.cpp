@@ -15,6 +15,7 @@
 #include "amr_noh_fv.hpp"
 #include "amr_problem_options.hpp"
 #include "amr_ratio.hpp"
+#include "amr_volume_tube_run.hpp"
 #include "fo_ccz4_wave.hpp"
 #include "grrad_case.hpp"
 #include "grrad_run.hpp"
@@ -282,7 +283,7 @@ namespace {
         {"gaussian_pulse_m2", 0.2, kPulse, runGaussianM2, "M2 scattering with P1 comparison"},
         {"gaussian_pulse_m3", 0.2, kPulse, runGaussianM3, "M3 scattering with P1 comparison"},
         {"gaussian_pulse_m4", 0.2, kPulse, runGaussianM4, "M4 scattering with P1 comparison"},
-        {"gaussian_pulse_pN", 0.2, kPulse, runPn, "Slab P_N scattering (replace N by degree >=1)"},
+        {"gaussian_pulse_pN", 0.2, kPulse, runPn, "Slab P_N scattering (degree >=1, AMR only CPU P1)"},
         {"gaussian_pulse_3d_m0", 0.2, {16, 1}, runPn, "Cartesian M0 stationary pulse"},
         {"gaussian_pulse_3d_p0", 0.2, {16, 1}, runPn, "Cartesian P0 stationary pulse"},
         {"gaussian_pulse_3d_pN", 0.2, {16, 1}, runPn, "Cartesian P_N scattering, degree >=1"},
@@ -321,7 +322,8 @@ namespace {
     // These are possible distributed dispatch paths, not a guarantee that a
     // particular choice of method, refinement or backend runs on two sites.
     enum class Route {
-        none, patches, nohWall, nohCorner, leblanc, airTube, acoustic, periodicDG, radiationFV, fld, mcfld, uniform
+        none, patches, nohWall, nohCorner, leblanc, airTube, acoustic, volumeTube,
+        periodicDG, radiationFV, fld, mcfld, uniform
     };
 
     struct Capability {
@@ -334,7 +336,7 @@ namespace {
         bool distributedAmr() const {
             return route == Route::patches || route == Route::periodicDG || noh() ||
                 route == Route::leblanc || route == Route::airTube || route == Route::acoustic ||
-                route == Route::radiationFV ||
+                route == Route::volumeTube || route == Route::radiationFV ||
                 route == Route::fld || route == Route::mcfld;
         }
     };
@@ -379,7 +381,7 @@ namespace {
         return key.ends_with("_m1") && campaign(p) ? key.substr(0, key.size() - 3) : std::string_view{};
     }
 
-    Capability describe(Problem const &p) {
+    Capability describe(Problem const &p, std::string_view requested = {}) {
         std::string_view const name = p.name;
         if (p.solve == runHydro) {
             bool const patches = planarHydro(name) || name == "sod_3d" || name == "sedov_3d";
@@ -408,9 +410,11 @@ namespace {
             return {"runLiteratureHydro", detail::newtonian, route};
         }
         if (p.solve == runVolumeHydro)
-            return {"runVolumeHydro", detail::newtonian, detail::volumeEuler(name) ? Route::periodicDG : Route::none};
+            return {"runVolumeHydro", detail::newtonian, detail::volumeTube(name) ? Route::volumeTube :
+                detail::volumeEuler(name) ? Route::periodicDG : Route::none};
         if (p.solve == runVolumeRadiation)
-            return {"runVolumeRadiation", detail::radiationModes(name)};
+            return {"runVolumeRadiation", detail::radiationModes(name),
+                detail::volumeM1(name) ? Route::radiationFV : Route::none};
         if (p.solve == runLiteratureRadiation)
             return {"runLiteratureRadiation", detail::radiationModes(name)};
         if (p.solve == runRadiationHydro)
@@ -424,7 +428,7 @@ namespace {
         if (p.solve == runGaussianM1)
             return {"runGaussianM1", {}, Route::radiationFV};
         if (p.solve == runPn)
-            return {"runPn", {}, detail::stationaryMonopole(name) ? Route::radiationFV : Route::none};
+            return {"runPn", {}, detail::fixedPn(name, requested) ? Route::radiationFV : Route::none};
         if (p.solve == runMcfld)
             return {"runMcfld", detail::mcfld, Route::mcfld};
         if (p.solve == runFld)
@@ -483,7 +487,7 @@ namespace {
             << R"(,"available":)" << (available ? "true" : "false")
             << R"(,"distributed_amr":)" << (cap.distributedAmr() ? "true" : "false")
             << R"(,"distributed_amr_layouts":)";
-        if (cap.route == Route::mcfld)
+        if (cap.route == Route::mcfld || cap.route == Route::volumeTube)
             out << R"(["octree"])";
         else if (cap.distributedAmr())
             out << R"(["patch","octree"])";
@@ -515,8 +519,11 @@ namespace {
             alias(alternate);
         }
         out << ']';
-        if (name.ends_with("_pN"))
+        if (name.ends_with("_pN")) {
             out << R"(,"degree_min":1,"degree_placeholder":"N")";
+            if (cap.distributedAmr())
+                out << R"(,"distributed_amr_degrees":[1],"distributed_amr_backends":["cpu"])";
+        }
         out << '}';
     }
 
@@ -663,7 +670,7 @@ void run(Options const& options) {
             "grid.scale requires ideal-gas Euler AMR on the unit cube without self-gravity");
     }
     auto const *problem = findProblem(name);
-    auto const cap = problem ? describe(*problem) : Capability{};
+    auto const cap = problem ? describe(*problem, name) : Capability{};
     bool const mhdTube = tube(name);
     bool const fvMHD = finiteVolumeMHD(name);
     bool const mhd = problem && problem->solve == runMHD;
@@ -711,7 +718,8 @@ void run(Options const& options) {
     bool const airTube = cap.route == Route::airTube && options.amr.levels > 0;
     bool const acoustic = cap.route == Route::acoustic && options.amr.levels > 0;
     bool const boundaryFV = noh || leblanc || airTube || acoustic;
-    bool const distributedSolver = boundaryFV || periodicDG || radiationFV ||
+    bool const volumeTube = adaptive && cap.route == Route::volumeTube;
+    bool const distributedSolver = boundaryFV || volumeTube || periodicDG || radiationFV ||
         cap.route == Route::fld || cap.route == Route::mcfld ||
         cap.route == Route::uniform || (adaptive && cap.route == Route::patches) ||
         (name == "gravity" && options.gravity.solver == gravity::Method::fft);
@@ -731,16 +739,8 @@ void run(Options const& options) {
             (cosmology ? options.run.mode != "2lpt" : !options.run.mode.empty())) {
             throw std::invalid_argument("AMR gravity requires stationary 3D ideal gas hydro");
         }
-    } else if (boundaryFV) {
-        detail::checkBoundaryFV(name, options, airTube);
-        if (!options.amr.distributed && amr::distributed::sites() > 1) {
-            if (airTube || acoustic) {
-                throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
-            }
-            throw std::invalid_argument(leblanc ? "Multiple LeBlanc localities require amr.distributed" :
-                corner ? "Multiple Noh corner localities require amr.distributed" :
-                "Multiple Noh wall localities require amr.distributed");
-        }
+    } else if (boundaryFV || volumeTube) {
+        detail::checkBoundaryFV(name, options);
     } else if (periodicDG) {
         if (!options.amr.distributed && amr::distributed::sites() > 1) {
             throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
@@ -760,11 +760,9 @@ void run(Options const& options) {
             throw std::invalid_argument("Coupled AMR requires an ideal gas with gamma=5/3");
         }
     } else if (adaptive && radiation) {
-        if (ader || !options.run.mode.empty() || (!residentFld && !options.checkpoint.restart.empty())) {
-            throw std::invalid_argument(residentFld ? "Gray FLD AMR requires FV and the default mode" :
-                "Adaptive periodic radiation requires FV without checkpoints");
-        }
+        detail::checkRadiationMode(options, residentFld);
         if (radiationFV) {
+            if (problem->solve == runVolumeRadiation) name = problem->name;
             detail::checkRadiationFV(name, options, problem->solve == runPn);
         }
     } else if (mhd) {
@@ -856,7 +854,9 @@ void run(Options const& options) {
             request.order < 1 || request.width < 1) {
             throw std::invalid_argument("Invalid end time, order or grid width");
         }
-        if (periodicDG) {
+        if (volumeTube) {
+            detail::checkVolumeTube(name, options, request, p.finalTime);
+        } else if (periodicDG) {
             detail::checkPeriodicDG(name, options, request, mhd);
         } else if (residentCoupled) {
             auto const &a = options.amr;
@@ -902,7 +902,10 @@ void run(Options const& options) {
                 throw std::invalid_argument("WENO reconstruction is unavailable for " + name);
             }
         }
-        if (volumeRad && (adaptive || request.width > 128)) {
+        if (radiationFV && request.order != 1) {
+            throw std::invalid_argument(name + " AMR requires grid.order=1");
+        }
+        if (volumeRad && !radiationFV && (adaptive || request.width > 128)) {
             throw std::invalid_argument("Cartesian gray benchmarks require a uniform grid up to 128");
         }
         if (campaignCase && ((!volumeP2 && request.order != 1) || request.width < 4 ||
@@ -912,9 +915,6 @@ void run(Options const& options) {
         }
         if (literatureHydro && !periodicDG && (request.width < 4 || request.order > 2)) {
             throw std::invalid_argument(name + " requires width >= 4 and order 1 or 2");
-        }
-        if (radiationFV && request.order != 1) {
-            throw std::invalid_argument(name + " AMR requires grid.order=1");
         }
         if ((airTube || acoustic) && request.finalTime > p.finalTime) {
             throw std::invalid_argument(name + " AMR exceeds the benchmark final time");
@@ -973,6 +973,8 @@ void run(Options const& options) {
             runAmrGravity(request);
         } else if (periodicDG && !mhd) {
             runHydro(request);
+        } else if (volumeTube) {
+            runAmrVolumeTube(request);
         } else if (acoustic) {
             runAmrAcoustic(request);
         } else if (airTube) {

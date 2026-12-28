@@ -12,6 +12,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "amr_volume_m1_run.hpp"
 #include "euler_state.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
@@ -140,10 +141,11 @@ double stationary(U& u, Gas& g, Setup const& p, Opacities opacity, double dt, do
     return p.material == Material::bath ? ratio * (energy - before) : 0;
 }
 
-template <class U>
-void finish(Run const& run, Box const& box, std::vector<U> const& u, long long steps,
+template <class Rows, class GasRows = std::vector<Gas>>
+void finish(Run const& run, Box const& box, Rows const& u, long long steps,
     long double initial, long double net, double ratio, Point origin, Setup const* setup = nullptr,
-    std::vector<Gas> const& gas = {}) {
+    GasRows const& gas = {}) {
+    using U = typename Rows::value_type;
     std::ofstream out;
     bool const fullOutput = run.output && !run.movieSlice;
     if (fullOutput) {
@@ -212,8 +214,8 @@ void finish(Run const& run, Box const& box, std::vector<U> const& u, long long s
         maxHz / scale, jump / scale, ratio);
 }
 
-template <class U>
-void snapshot(Run const& run, Box const& box, std::vector<U> const& u, long long step, double time, double scale, bool final);
+template <class Rows>
+void snapshot(Run const& run, Box const& box, Rows const& u, long long step, double time, double scale, bool final);
 
 template <class U>
 void materialRun(Run const& run, Setup const& p) {
@@ -332,8 +334,8 @@ void materialRun(Run const& run, Setup const& p) {
     finish(run, box, u, steps, initial, net, ratio, {p.origin, p.origin, p.origin}, &p, gas);
 }
 
-template <class U>
-void snapshot(Run const& run, Box const& box, std::vector<U> const& u, long long step,
+template <class Rows>
+void snapshot(Run const& run, Box const& box, Rows const& u, long long step,
     double time, double scale, bool final) {
     bool const due = run.outputEvery ? final || step % run.outputEvery == 0 :
                                       run.movieSlice && (step == 0 || final);
@@ -552,10 +554,48 @@ void runP2(Run const &run, std::string_view name, int rank) {
     }
 }
 
+void adaptiveM1(Run const& run, std::string_view name) {
+    auto const& options = getOptions();
+    auto const& a = options.amr;
+    if (run.order != 1 || run.integrator != "rk" || !run.restart.empty() ||
+        !options.run.mode.empty() || (a.layout != "patch" && a.layout != "octree") ||
+        a.levels != 1 || a.ratio != 2 || a.regridInterval || a.batchCycles || a.subcycle ||
+        a.regridByFineStep || a.partition != AmrPartition::level ||
+        (!a.distributed && amr::distributed::sites() > 1))
+        throw std::invalid_argument("Expected fixed periodic FV1 M1 AMR with one 2:1 level");
+
+    int const n = run.width;
+    double const ratio = options.radiation.clightRsla;
+    adaptive_m1::Job const job{n, a.blockSize, name == "radiation_front", a.layout == "octree",
+        a.threshold, ratio, run.finalTime, run.output ? run.outputEvery : 0, run.output && run.movieSlice};
+    job.check();
+    Setup const setup(name, 1, n);
+    Box const box({n, n, n}, {1, 1, 1});
+    long double initial = 0;
+    for (int x = 0; x < n; ++x)
+        initial += static_cast<long double>(n) * n * (ratio * setup.initial(x, 0, 0).radiation[0]);
+    // The two vacuum / scattering profiles have zero material fields.
+    struct EmptyGas {
+        std::array<double, 5> operator[](int) const { return {}; }
+    };
+    long long steps = 0;
+    auto const summary = adaptive_m1::launch(job, [&](auto const& rows, long long step, double t, bool final) {
+        snapshot(run, box, rows, step, t / setup.timeUnit, setup.energyUnit, final);
+        if (final) {
+            finish(run, box, rows, step, initial, 0., ratio, {}, &setup, EmptyGas{});
+            steps = step;
+        }
+    });
+    summary.print(steps);
+}
+
 }    // namespace volume
 
 void runVolumeRadiation(Run const& run) {
     auto const name = run.name.substr(0, run.name.size() - 6);
+    if ((run.name == "radiation_front_3d_m1" || run.name == "gaussian_pulse_3d_m1") &&
+        (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree"))
+        return volume::adaptiveM1(run, name);
     auto const solve = [&]<class U>(int rank) {
         if (run.order == 3) {
             if constexpr (std::is_same_v<U, volume::M4>) {

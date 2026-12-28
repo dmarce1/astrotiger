@@ -39,6 +39,8 @@ struct PacketPatch {
         std::vector<flight::Ray> census;
         PacketTally tally;
         std::size_t sent = 0, terminal = 0, received = 0, resumed = 0, batches = 0, largestBatch = 0;
+        // Largest number of different destinations posted in a round.
+        std::size_t peakPeers = 0, handoffRounds = 0;
         explicit Result(std::size_t n) : tally(n) {}
     };
 
@@ -60,6 +62,7 @@ struct PacketPatch {
         std::size_t fieldsSent = 0, raysSent = 0, batches = 0;
         std::size_t fieldsReceived = 0, raysReceived = 0;
         std::size_t bytes = 0, largestBatch = 0; // Logical payload, excluding HPX framing.
+        std::size_t peers = 0;
         explicit Transfer(std::unique_ptr<PacketPatch> next)
           : patch(std::move(next)), material(patch->leaves().size()), state(material.size()) {}
     };

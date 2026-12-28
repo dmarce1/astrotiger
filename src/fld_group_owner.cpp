@@ -23,6 +23,7 @@
 #include "amr_collectives.hpp"
 #include "amr_partition.hpp"
 #include "amr_ratio.hpp"
+#include "amr_regrid.hpp"
 #include "constants.hpp"
 #include "fld_group_owner.hpp"
 #include "options.hpp"
@@ -78,6 +79,20 @@ bool agree(auto request) {
 bool positive(double x) { return x > 0 && std::isfinite(x); }
 bool energy(double x) { return x >= 0 && std::isfinite(x); }
 
+// These controls are invariant across all layouts of the same run.
+struct Grid {
+    int levels, ratio, block, interval;
+    bool octree, distributed;
+    double threshold;
+    bool operator==(Grid const &) const = default;
+};
+
+Grid grid() {
+    auto const &a = getOptions().amr;
+    return {a.levels, a.ratio, a.blockSize, a.regridInterval, a.layout == "octree",
+        a.distributed, a.threshold};
+}
+
 // Compare the exact mesh and physics once, before any halo requests. Use
 // the existing 16-bit patch coordinates. Equal extinction alone would miss
 // a difference in absorption, and thus a different material source.
@@ -89,7 +104,7 @@ Description describe(Layout const &layout, int width, double length, GroupMedium
         opts.cuda || opts.boundary != Boundary::periodic || !positive(length) ||
         !positive(m.density) || !positive(m.molecularWeight) || !positive(m.gamma - 1.) ||
         !positive(m.lightRatio) || m.lightRatio < 1. || m.bands.size() < 2)
-        throw std::invalid_argument("Invalid fixed multigroup FLD setup");
+        throw std::invalid_argument("Invalid multigroup FLD setup");
 
     Description data;
     auto const put = [&](auto x) {
@@ -101,6 +116,16 @@ Description describe(Layout const &layout, int width, double length, GroupMedium
     data.push_back(width);
     data.push_back(a.levels);
     put(a.ratio);
+    if (a.regridInterval < 0) throw std::invalid_argument("Invalid FLD regrid interval");
+    put(a.regridInterval);
+    if (a.levels && a.regridInterval) {
+        if (a.blockSize < 2 || a.blockSize % 2 || width % a.blockSize ||
+            (a.layout != "octree" && a.layout != "patch") || !positive(a.threshold))
+            throw std::invalid_argument("Invalid multigroup FLD adaptation settings");
+        put(a.threshold);
+        put(a.blockSize);
+        data.push_back((a.layout == "octree") + 2 * a.distributed);
+    }
     put(opts.maxCycles);
     put(m.bands.size());
     for (auto v : {length, m.density, m.molecularWeight, m.gamma, m.lightRatio,
@@ -109,7 +134,7 @@ Description describe(Layout const &layout, int width, double length, GroupMedium
     for (auto const &g : m.bands) {
         if (!(g.upper > lower && energy(g.absorption) && energy(g.scattering) &&
                 g.absorption <= std::numeric_limits<double>::max() - g.scattering))
-            throw std::invalid_argument("Invalid fixed FLD band");
+            throw std::invalid_argument("Invalid FLD band");
         lower = g.upper;
         put(g.upper);
         put(g.absorption);
@@ -135,6 +160,14 @@ struct GroupOwner::Impl {
         long double volume;
     };
 
+    Layout const layout;
+    int const width;
+    double const length;
+    Options const options;
+    Grid const config = grid();
+    amr::RegridSchedule const schedule{getOptions().amr, 0};
+    bool pending = false;
+    std::size_t oldBytes = 0, oldPackets = 0;
     Composite rows;
     std::size_t const stride;
     double const density, mu, gamma, ratio, speed;
@@ -144,12 +177,14 @@ struct GroupOwner::Impl {
     std::vector<Patch> patches;
     std::optional<Exchange> exchange;
     std::vector<Exchange::Moments> moments;
+    std::vector<radiation::FrequencyGroup> scattering;
 
-    Impl(Layout const &layout, int width, double length, GroupMedium const &m,
-        Initial const &initial, Options opts)
-      : rows(layout, width, length, true, opts), stride(m.bands.size() + 1),
+    Impl(Layout mesh, int width, double length, GroupMedium const &m,
+        Initial const *initial, Options opts, std::vector<double> data = {})
+      : layout(std::move(mesh)), width(width), length(length), options(opts),
+        rows(layout, width, length, true, opts), stride(m.bands.size() + 1),
         density(m.density), mu(m.molecularWeight), gamma(m.gamma),
-        ratio(m.lightRatio), speed(getCodeConstants().c) {
+        ratio(m.lightRatio), speed(getCodeConstants().c), values(std::move(data)) {
         extinction.reserve(m.bands.size());
         bool absorbs = false;
         for (auto const &g : m.bands) {
@@ -159,7 +194,7 @@ struct GroupOwner::Impl {
         if (absorbs) {
             exchange.emplace(m.bands, radiation::Redistribution::none);
             moments.resize(m.bands.size());
-        }
+        } else scattering.assign(m.bands.begin(), m.bands.end());
 
         auto const owners = d::partition<3>(layout, getOptions().amr.levels, d::sites(), false);
         auto const me = d::rank();
@@ -167,7 +202,9 @@ struct GroupOwner::Impl {
         for (std::size_t p = 0; p < layout.size(); ++p)
             if (owners[p] == me) cells += layout[p].box.volume();
         if (cells > values.max_size() / stride) throw std::length_error("Too many local FLD groups");
-        values.resize(cells * stride);
+        if (initial) values.resize(cells * stride);
+        else if (values.size() != cells * stride)
+            throw std::invalid_argument("Wrong remapped multigroup row count");
         trial.resize(values.size());
         std::size_t start = 0;
         for (std::size_t p = 0; p < layout.size(); ++p) {
@@ -175,9 +212,9 @@ struct GroupOwner::Impl {
             auto const &[level, box] = layout[p];
             forEach(box, [&](auto const &x) {
                 auto row = std::span(values).subspan(start + stride * box.flatten(x), stride);
-                initial(level, x, row);
+                if (initial) (*initial)(level, x, row);
                 if (!positive(row.back()) || !std::all_of(row.begin(), row.end() - 1, energy))
-                    throw std::invalid_argument("Invalid initial multigroup FLD cell");
+                    throw std::invalid_argument("Invalid multigroup FLD cell");
             });
             start += stride * box.volume();
             long double const h = static_cast<long double>(length) / (width * amr::refinementPower(level));
@@ -208,7 +245,7 @@ GroupOwner::GroupOwner(Layout const &layout, int width, double length, GroupMedi
     std::exception_ptr failure;
     try {
         description = describe(layout, width, length, medium, options);
-        state_ = std::make_unique<Impl>(layout, width, length, medium, initial, options);
+        state_ = std::make_unique<Impl>(layout, width, length, medium, &initial, options);
         if (d::sites() > 1) state_->setupBytes = description.size() * sizeof(description.front());
     } catch (...) {
         failure = std::current_exception();
@@ -220,15 +257,50 @@ GroupOwner::GroupOwner(Layout const &layout, int width, double length, GroupMedi
     }
 }
 
+GroupOwner::GroupOwner(std::unique_ptr<Impl> state) : state_(std::move(state)) {}
 GroupOwner::~GroupOwner() = default;
+
+Layout const &GroupOwner::layout() const { return state_->layout; }
+int GroupOwner::width() const { return state_->width; }
+std::size_t GroupOwner::fields() const { return state_->stride; }
+
+bool GroupOwner::due() const {
+    auto const &s = *state_;
+    auto const &a = getOptions().amr;
+    return s.pending && s.config == grid() && !a.subcycle &&
+        (a.layout == "patch" || a.layout == "octree");
+}
+
+int GroupOwner::untilRegrid() const {
+    if (!state_->config.levels) return std::numeric_limits<int>::max();
+    return state_->pending ? 0 : state_->schedule.until(steps());
+}
+
+void GroupOwner::finishRegrid() { state_->pending = false; }
+
+// Construction is local. The candidate can fail on just one participant,
+// so only the enclosing owner transaction issues the final collective.
+std::unique_ptr<GroupOwner> GroupOwner::remap(Layout layout, std::vector<double> data) const {
+    auto const &s = *state_;
+    GroupMedium const medium{s.exchange ? s.exchange->groups() :
+        std::span<radiation::FrequencyGroup const>(s.scattering), s.density, s.mu, s.gamma, s.ratio};
+    auto candidate = std::make_unique<Impl>(std::move(layout), s.width, s.length, medium,
+        nullptr, s.options, std::move(data));
+    candidate->steps = steps();
+    candidate->time = time();
+    candidate->setupBytes = setupBytes();
+    candidate->oldBytes = haloBytes();
+    candidate->oldPackets = haloPackets();
+    return std::unique_ptr<GroupOwner>(new GroupOwner(std::move(candidate)));
+}
 
 std::size_t GroupOwner::steps() const { return state_->steps; }
 double GroupOwner::time() const { return state_->time; }
 std::size_t GroupOwner::cells() const { return state_->values.size() / state_->stride; }
 std::span<double const> GroupOwner::values() const { return state_->values; }
 std::size_t GroupOwner::setupBytes() const { return state_->setupBytes; }
-std::size_t GroupOwner::haloBytes() const { return state_->rows.bytes(); }
-std::size_t GroupOwner::haloPackets() const { return state_->rows.packets(); }
+std::size_t GroupOwner::haloBytes() const { return state_->oldBytes + state_->rows.bytes(); }
+std::size_t GroupOwner::haloPackets() const { return state_->oldPackets + state_->rows.packets(); }
 
 long double GroupOwner::localEnergy() const {
     auto const &s = *state_;
@@ -249,7 +321,8 @@ long double GroupOwner::localEnergy() const {
 GroupBatch GroupOwner::advance(double dt, int count, Review const &review) {
     auto &s = *state_;
     Interval request{};
-    if (positive(dt) && count > 0 && std::size_t(count) <= std::numeric_limits<std::size_t>::max() - s.steps)
+    if (positive(dt) && count > 0 && count <= untilRegrid() &&
+        std::size_t(count) <= std::numeric_limits<std::size_t>::max() - s.steps)
         request = {std::bit_cast<std::uint64_t>(dt), 2u * unsigned(count) + bool(review),
             s.steps, std::bit_cast<std::uint64_t>(s.time)};
     if (!agree(request)) throw std::invalid_argument("Invalid multigroup FLD interval");
@@ -280,6 +353,7 @@ GroupBatch GroupOwner::advance(double dt, int count, Review const &review) {
         }
         s.trial.swap(s.values);
         ++s.steps;
+        s.pending = s.config.levels && s.schedule.due(s.steps);
         s.time = next;
         batch.updates += cells();
         if (s.exchange) batch.materialSolves += cells();

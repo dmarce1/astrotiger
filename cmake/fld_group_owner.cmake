@@ -1,6 +1,7 @@
-# Opt-in fixed-layout multigroup owner proof. Load after root targets.
+# Opt-in adaptive multigroup owner proof. Load after root targets.
 if(BUILD_TESTING)
   add_executable(check_fld_group_owner tests/test_fld_group_owner.cpp src/fld_group_owner.cpp
+    src/fld_group_owner_adapt.cpp
     src/multigroup.cpp src/planck.cpp src/constants.cpp src/m2_closure.cpp
     src/m3_slab.cpp src/m4_slab.cpp src/m3_closure.cpp src/m4_closure.cpp)
   target_link_libraries(check_fld_group_owner PRIVATE fld amr_parallel)

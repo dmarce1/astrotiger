@@ -36,6 +36,7 @@ struct PacketWork {
     std::size_t accepted = 0, regrids = 0;
     std::size_t sent = 0, received = 0, resumed = 0, terminal = 0;
     std::size_t flightBuffers = 0, peakFlight = 0;
+    std::size_t flightPeers = 0, migrationPeers = 0, handoffRounds = 0;
     std::size_t samples = 0, faceBytes = 0, faceBuffers = 0, tagBytes = 0, tagBuffers = 0;
     std::size_t fields = 0, fieldsReceived = 0, rays = 0, raysReceived = 0;
     std::size_t migrationBytes = 0, migrationBuffers = 0, peakMigration = 0;

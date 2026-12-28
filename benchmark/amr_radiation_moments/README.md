@@ -1,4 +1,4 @@
-# DG M1 owner pilots
+# M1 owner checks
 
 ## Gaussian pulse
 
@@ -436,6 +436,99 @@ On MrCharlie, the focused build based on `1b750ac` passed all seven
 tests. The three diffusion tests passed again with the same 20 sorted
 diagnostic rows.
 
+## Periodic Cartesian FV1 M1
+
+The focused `VolumeM1` tests cover `radiation_front_3d_m1` and
+`gaussian_pulse_3d_m1`. These use the native finite-volume solver's
+state order (E, Hx, Hy, Hz), cell averages and unit-periodic box.
+The front streams in vacuum with a nonzero x flux. Its hot energy
+uses the radiation constant in local code units. The initially stationary
+pulse scatters at extinction 5. Both have zero gas fields.
+
+[RAMSES-RT](https://arxiv.org/pdf/1304.7126#page=8) discusses GLF
+transport with the M1 closure. [Clawpack's AMR algorithm](https://www.clawpack.org/v5.5.x/amr_algorithm.html)
+describes using the fine-grid flux integral on the coarse side of a
+refinement interface. Here both levels step together. At a coarse/fine
+face, the four oriented fine subfaces enter the coarse update with
+one-quarter weight each. Every update uses its own physical cell width.
+Subtracting each cell's physical flux on all its outward faces leaves
+the sum unchanged and cancels equal states exactly. The native isotropic
+jump correction uses the distance between centers times the extinction
+and the native donating half-state test. Scattering follows transport.
+For ratio r = c / c_hat the physical step limit is 0.8 r h_min / 3.
+The scattering depth is dt times the extinction divided by r.
+
+This CPU path uses a fixed ratio-two hierarchy with one allowed fine
+level. A jump in adjacent initial x energies at least `amr.threshold`
+times the peak tags both tiles, including across the periodic seam.
+The existing patch or octree builder determines the actual leaves.
+The focused mixed cases use 24 base cells per axis, block size 2 and
+threshold 0.08. Each runs 11 steps to t = 0.06 at r = 1 and compares
+output to t = 0.12 at r = 2. A 32-cell octree put all coarse/fine
+subfaces on the same owner as their neighbor in the two-owner test.
+That case alone could not verify remote coarse/fine transport.
+There is no regridding, subcycling, migration or checkpoint support here.
+
+The solver advances all three directions on owner-local volumes. A peer
+packet holds four doubles per distinct donor cell. The final CSV and
+sections use averages on the base mesh. At each requested output, each
+owner checks transverse symmetry and supplies one (E, Hx) pair per occupied
+(level, x) plane. The root checks cross-owner copies and combines the
+two x children of each refined base cell. The final packet from each
+non-root owner also holds six diagnostic counts. No global leaf field
+is assembled by the solver. The tests alone keep a full serial reference.
+`remote_mixed` counts unique subfaces across levels and owners.
+`active_mixed` counts their unequal-state evaluations across steps.
+Byte counts sum the logical double payloads and packet counts count
+nonempty peer buffers. They exclude reductions, HPX framing and routing.
+
+For both problems the tests compare all four components at every step
+to the original uniform transport and scattering code, including
+nonplanar perturbations. A width-four Gaussian activates the thick-cell
+correction. Mixed cases require bitwise agreement with all accepted
+serial leaf values, transverse symmetry, the flux cone, energy and
+signed momentum balance, and independently counted donor traffic.
+In a separate nonplanar test all faces are optically thin. It compares
+a mixed step against the native uniform solver at twice the resolution,
+copying each coarse state to its eight children before the step and
+averaging their results afterward. The internal child fluxes cancel
+and the constant linear scattering factor commutes with the average.
+The tests also exercise inconsistent setup and times, a local
+initialization error, a rejected trial and an output exception, followed
+by successful reuse. These checks cover solver decisions after working
+collectives and assume functioning HPX communication and allocation.
+
+### MrCharlie results
+
+With the focused Release flags below and one HPX worker per site, all
+three `VolumeM1` tests passed. The largest uniform difference normalized
+by peak magnitude was 1.17e-15. The nonplanar mixed step differed from
+the restricted native step by at most 8.89e-16 in absolute units.
+The largest mixed energy or momentum residual relative to initial
+energy was 5.69e-16.
+
+The following counts cover the 11 accepted steps at r = 2, without
+the separate injected rejection. Each row had 22 halo packets on two
+sites or 66 on three sites. Reports at steps 0, 5, 10 and 11 sent 4 or
+8 additional packets respectively.
+
+| Problem | Layout | Sites | Remote coarse/fine subfaces | Unequal evaluations | Halo bytes | Report bytes |
+|---|---|---:|---:|---:|---:|---:|
+| Front | patch | 2 | 2304 | 6912 | 1419264 | 176 |
+| Front | octree | 2 | 256 | 1792 | 2287296 | 2096 |
+| Pulse | patch | 2 | 2304 | 25344 | 1419264 | 432 |
+| Pulse | octree | 2 | 256 | 2816 | 2416832 | 2096 |
+| Front | patch | 3 | 4608 | 13824 | 2433024 | 2784 |
+| Front | octree | 3 | 560 | 3920 | 3003616 | 4192 |
+| Pulse | patch | 3 | 4608 | 50688 | 2433024 | 2016 |
+| Pulse | octree | 3 | 1024 | 11264 | 3259520 | 4192 |
+
+A separate direct call to the production AMR driver used the patch
+layout at r = 1 and the octree at r = 2. Across one, two and three sites
+the 36 final CSVs, slice CSVs and binary movie frames per run had identical
+contents. Silent runs wrote no files. Public option parsing and catalog
+activation are checked separately.
+
 ## Reproduce
 
 Use an HPX installation with the MPI parcelport enabled and TCP disabled.
@@ -447,6 +540,6 @@ cmake -S benchmark/amr_radiation_moments -B "$build" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG -march=native" \
   -DHPX_DIR="$HPX_DIR" \
   -DOCTOII_AMR_LAUNCHER="$launcher" -DOCTOII_AMR_THREE="$three"
-cmake --build "$build" --target check_amr_moment_owners check_amr_moment_diffusion
-ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion)[.]'
+cmake --build "$build" --target check_amr_moment_owners check_amr_moment_diffusion check_amr_volume_m1
+ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM1)[.]'
 ```
