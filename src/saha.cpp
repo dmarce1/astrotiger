@@ -43,6 +43,8 @@ namespace {
         Moment h2, hdGas, d2, hMinus, h2Plus, h3Plus;    // Numbers per unit mass in u
         Moment dMinus, hdPlus, d2Plus, h2dPlus, hd2Plus, d3Plus;
         Moment hehPlus, hedPlus;
+        Moment lih, lid, lihPlus, lidPlus;
+        double freeLi = 1;
         double freeHe = 1;    // All helium stages outside the hydrides
         double freeH = 1, freeD = 1;    // Atoms and bare nuclei, excluding anions
         bool valid = true;
@@ -88,7 +90,7 @@ namespace {
     // the number of nuclei of this isotope in each species.
     struct Inventory {
         double xx, xxx, xy, xxy, xyy;
-        double single = 1;    // Free atom and, at fixed free He, its helium hydride
+        double single = 1;    // Free atom and its hydrides at fixed free He and Li
 
         double linear(double y) const {
             return single + y * (xy + xyy * y);
@@ -154,37 +156,64 @@ namespace {
         }
     };
 
-    // Fractions and normalized moments of the unbound He ladder.
-    struct HeliumStages {
+    // Fractions and normalized moments of an unbound He or Li ladder.
+    struct PartnerStages {
         double atom = 0;
         Response neutral{};
         Moment charge, energy;
     };
 
-    // x, y, z are free fractions of H, D and He. At fixed z the two
-    // hydrides are linear in x and y and the existing cubic solve applies.
-    // The remaining He balance increases monotonically (Schur complement
-    // of the positive conservation Jacobian in log abundances).
-    struct Hydrides {
-        double hHe, dHe, heH, heD;    // Pair coefficients relative to each inventory
+    struct LithiumStages : PartnerStages {
+        double ion = 0;
+        Response positive{};
+    };
 
-        bool solve(Inventory& h, Inventory& d, bool lightFirst, double& x, double& y, double& z) const {
+    // One partner (He or Li) binds one H or D. Sum the channels
+    // sharing those nuclei before solving their inventories. At fixed
+    // free partner fraction z they are linear in x and y. The remaining
+    // balance increases monotonically by the Schur complement of the
+    // positive conservation Jacobian in log abundances.
+    struct Hydrides {
+        double hBound, dBound, boundH, boundD;    // Relative to the respective inventories
+
+        void eliminate(double x, double y, double z, double& hx, double& hy,
+            double& dx, double& dy) const {
+            // d log z has unit diagonal since each hydride binds one partner.
+            double const hz = hBound * x * z, dz = dBound * y * z;
+            double const zh = boundH * x * z, zd = boundD * y * z;
+            hx -= hz * zh;
+            hy -= hz * zd;
+            dx -= dz * zh;
+            dy -= dz * zd;
+        }
+
+        bool solve(Inventory& h, Inventory& d, bool lightFirst, double& x, double& y, double& z,
+            Hydrides const* helium = nullptr, double* freeHe = nullptr) const {
+            double const hBase = h.single, dBase = d.single;
             double low = 0, high = 1;
-            z = 1 / (1 + heH + heD);
+            z = 1 / (1 + boundH + boundD);
             for (int i = 0; i < 56; ++i) {
-                h.single = std::fma(hHe, z, 1.);
-                d.single = std::fma(dHe, z, 1.);
-                if (!(lightFirst ? isotopeFractions(h, d, x, y) : isotopeFractions(d, h, y, x)))
+                h.single = std::fma(hBound, z, hBase);
+                d.single = std::fma(dBound, z, dBase);
+                // For simultaneous Li and He, solve the He balance at
+                // fixed free Li. The inner solve has no other partner.
+                if (helium) {
+                    if (!helium->solve(h, d, lightFirst, x, y, *freeHe))
+                        return false;
+                } else if (!(lightFirst ? isotopeFractions(h, d, x, y) : isotopeFractions(d, h, y, x))) {
                     return false;
-                double const u = heH * x, v = heD * y;
+                }
+                double const u = boundH * x, v = boundD * y;
                 double const r = std::fma(z, 1 + u + v, -1.);
                 if (std::abs(r) <= 4.e-15)
                     return true;
                 (r > 0 ? high : low) = z;
-                double const hx = x * h.diagonal(x, y), hy = y * h.cross(x, y);
-                double const dx = x * d.cross(y, x), dy = y * d.diagonal(y, x);
+                double hx = x * h.diagonal(x, y), hy = y * h.cross(x, y);
+                double dx = x * d.cross(y, x), dy = y * d.diagonal(y, x);
+                if (helium)
+                    helium->eliminate(x, y, *freeHe, hx, hy, dx, dy);
                 double const det = hx * dy - hy * dx;
-                double const hz = hHe * x * z, dz = dHe * y * z;
+                double const hz = hBound * x * z, dz = dBound * y * z;
                 double const slope = 1 + u * (1 - (dy * hz - hy * dz) / det) +
                     v * (1 - (hx * dz - dx * hz) / det);
                 double const next = z - r / slope;
@@ -221,7 +250,8 @@ namespace {
 
     template <bool ions, bool isotopes = false>
     void hydrogenPopulations(Hydrogen const& gas, double t, double abar, double neutralWeight,
-        double logEta, double logT, double offset, HeliumStages const& he, Equilibrium& result) {
+        double logEta, double logT, double offset, PartnerStages const& he, LithiumStages const& li,
+        Equilibrium& result) {
         double const p = 1 / (1 + neutralWeight), a = neutralWeight * p;
         Response const ladder{logEta, logT, 0};
         AtomicStages const h(a, p, ladder, offset, ions ? affinity : 0, t);
@@ -248,12 +278,24 @@ namespace {
             heavy.xxy = 2 * hdd * gas.h * gas.d;
             heavy.xyy = hhd * gas.h * gas.h;
         }
-        Hydrides hydrides{};
+        Hydrides hydrides{}, lithium{};
         if (gas.he > 0) {
             // One dissociation channel per molecule, He + H+ or He + D+.
             double const ah = gas.hehPlus.association * he.atom * h.ion;
             double const ad = gas.hedPlus.association * he.atom * d.ion;
             hydrides = {ah * gas.he, ad * gas.he, ah * gas.h, ad * gas.d};
+        }
+        double lh = 0, ld = 0, lp = 0, ldp = 0;
+        if (gas.li > 0) {
+            lh = gas.lih.association * li.atom * h.atom;
+            ld = gas.lid.association * li.atom * d.atom;
+            lp = gas.lihPlus.association * li.ion * h.atom;
+            ldp = gas.lidPlus.association * li.ion * d.atom;
+            double const ah = lh + lp, ad = ld + ldp;
+            lithium = {ah * gas.li, ad * gas.li, ah * gas.h, ad * gas.d};
+            result.valid = lithium.solve(light, heavy, gas.h >= gas.d, x, y, result.freeLi,
+                gas.he > 0 ? &hydrides : nullptr, &result.freeHe);
+        } else if (gas.he > 0) {
             result.valid = hydrides.solve(light, heavy, gas.h >= gas.d, x, y, result.freeHe);
         } else if constexpr (isotopes) {
             result.valid = gas.h >= gas.d ? isotopeFractions(light, heavy, x, y) :
@@ -307,18 +349,34 @@ namespace {
         if (gas.he > 0) {
             hehRate = he.neutral + h.positive + rate(gas.hehPlus);
             hedRate = he.neutral + d.positive + rate(gas.hedPlus);
-            double const hz = hydrides.hHe * x * z, dz = hydrides.dHe * y * z;
-            zh = hydrides.heH * x * z;
-            zd = hydrides.heD * y * z;
+            double const hz = hydrides.hBound * x * z, dz = hydrides.dBound * y * z;
+            zh = hydrides.boundH * x * z;
+            zd = hydrides.boundD * y * z;
             // Eliminate d log z from the H and D equations. The diagonal
             // of the He row is one since both hydrides contain one He.
             w = zh * hehRate + zd * hedRate;
-            hx -= hz * zh;
-            hy -= hz * zd;
-            dx -= dz * zh;
-            dy -= dz * zd;
+            hydrides.eliminate(x, y, z, hx, hy, dx, dy);
             u = u + hz * (hehRate + (-1) * w);
             v = v + dz * (hedRate + (-1) * w);
+        }
+        double const l = result.freeLi;
+        Response lhRate{}, ldRate{}, lpRate{}, ldpRate{}, liRate{};
+        double lH = 0, lD = 0;
+        if (gas.li > 0) {
+            // Eliminate the independent Li row just as for He, but
+            // retain both charge channels for its explicit response.
+            lhRate = li.neutral + h.neutral + rate(gas.lih);
+            ldRate = li.neutral + d.neutral + rate(gas.lid);
+            lpRate = li.positive + h.neutral + rate(gas.lihPlus);
+            ldpRate = li.positive + d.neutral + rate(gas.lidPlus);
+            Response const dh = (x * l) * (lh * lhRate + lp * lpRate);
+            Response const dd = (y * l) * (ld * ldRate + ldp * ldpRate);
+            liRate = gas.h * dh + gas.d * dd;
+            lH = lithium.boundH * x * l;
+            lD = lithium.boundD * y * l;
+            lithium.eliminate(x, y, l, hx, hy, dx, dy);
+            u = u + gas.li * dh + (-lithium.hBound * x * l) * liRate;
+            v = v + gas.li * dd + (-lithium.dBound * y * l) * liRate;
         }
         double const det = hx * dy - hy * dx;
         Response const lx = (1 / det) * (hy * v + (-dy) * u);
@@ -332,23 +390,39 @@ namespace {
             m.dLogT += factor * n.dLogT;
             m.dLogRho += factor * n.dLogRho;
         };
+        // Only the free fraction of each partner occupies atomic stages.
+        auto const freeStages = [](Moment const& m, double fraction, Response slope) {
+            Moment free = slope.population(fraction * m.value);
+            free.dEta += fraction * m.dEta;
+            free.dLogT += fraction * m.dLogT;
+            return free;
+        };
         Moment charged = (lx + h.positive).population(gas.h * x * h.ion);
         add(charged, (ly + d.positive).population(gas.d * y * d.ion), 1);
         if (gas.he > 0) {
             Response const lz = (-1) * (w + zh * lx + zd * ly);
-            result.hehPlus = (hehRate + lx + lz).population(gas.h * hydrides.hHe * x * z);
-            result.hedPlus = (hedRate + ly + lz).population(gas.d * hydrides.dHe * y * z);
+            result.hehPlus = (hehRate + lx + lz).population(gas.h * hydrides.hBound * x * z);
+            result.hedPlus = (hedRate + ly + lz).population(gas.d * hydrides.dBound * y * z);
             add(charged, result.hehPlus, 1);
             add(charged, result.hedPlus, 1);
-            // The ionization ladder describes only the remaining free helium.
-            auto const freeHelium = [&](Moment const& m) {
-                Moment free = lz.population(z * m.value);
-                free.dEta += z * m.dEta;
-                free.dLogT += z * m.dLogT;
-                return free;
-            };
-            result.charge = freeHelium(he.charge);
-            result.energy = freeHelium(he.energy);
+            result.charge = freeStages(he.charge, z, lz);
+            result.energy = freeStages(he.energy, z, lz);
+        }
+        if (gas.li > 0) {
+            Response const ll = (-1) * (liRate + lH * lx + lD * ly);
+            double const hLi = gas.h * gas.li * x * l, dLi = gas.d * gas.li * y * l;
+            result.lih = (lhRate + lx + ll).population(lh * hLi);
+            result.lid = (ldRate + ly + ll).population(ld * dLi);
+            result.lihPlus = (lpRate + lx + ll).population(lp * hLi);
+            result.lidPlus = (ldpRate + ly + ll).population(ldp * dLi);
+            add(result.charge, freeStages(li.charge, l, ll), 1);
+            add(result.energy, freeStages(li.energy, l, ll), 1);
+            // The positive hydrides dissociate into Li+ and a neutral
+            // atom, so charge the Li threshold instead of hydrogen's.
+            Moment positive = result.lihPlus;
+            add(positive, result.lidPlus, 1);
+            add(result.charge, positive, abar);
+            add(result.energy, positive, avo * ev * atomic::potential[3]);
         }
         if constexpr (isotopes) {
             result.dMinus = (ly + d.neutral + d.capture).population(gas.d * y * d.negative);
@@ -372,8 +446,8 @@ namespace {
             add(charged, result.h3Plus, 1);
             add(result.energy, result.hMinus, -avo * k * affinity);
         }
-        // Each molecular ion has one stripped electron. Subtract its
-        // binding energy separately in molecularCorrection.
+        // The remaining ions carry one stripped H or D electron. Subtract
+        // their binding energy separately in molecularCorrection.
         add(result.charge, charged, abar);
         add(result.energy, charged, avo * ev * atomic::potential[0]);
     }
@@ -383,7 +457,8 @@ namespace {
         double const offset = eta - rho / densityScale;
         double const beta = ev / (k * t);
         Equilibrium result;
-        HeliumStages he;
+        PartnerStages he;
+        LithiumStages li;
         auto const addElement = [&](int z, double abundance) {
             auto const* chi = atomic::potential + z * (z - 1) / 2;
             auto const* g = atomic::weight + (z - 1) * (z + 2) / 2;
@@ -394,6 +469,10 @@ namespace {
             // normalized moments, including the response of the denominator.
             double w = 1, logEta = 0, logT = 0;
             for (int q = z; q > 0; --q) {
+                if (z == 3 && h2.li > 0 && q == 1) {
+                    li.ion = w;
+                    li.positive = {logEta, logT, 0};
+                }
                 norm.add(w, logEta, logT);
                 charge.add(q * w, logEta, logT);
                 // Timmes uses q times the individual threshold at stage q.
@@ -418,14 +497,24 @@ namespace {
             }
             if (z == 1 && h2.abundance() > 0) {
                 if (h.sahaDeuteriumIons && h2.d > 0)
-                    hydrogenPopulations<true, true>(h2, t, h.abar, w, logEta, logT, offset, he, result);
+                    hydrogenPopulations<true, true>(h2, t, h.abar, w, logEta, logT, offset, he, li, result);
                 else if (h.sahaHydrogenIons && h2.h > 0)
-                    hydrogenPopulations<true>(h2, t, h.abar, w, logEta, logT, offset, he, result);
+                    hydrogenPopulations<true>(h2, t, h.abar, w, logEta, logT, offset, he, li, result);
                 else
-                    hydrogenPopulations<false>(h2, t, h.abar, w, logEta, logT, offset, he, result);
+                    hydrogenPopulations<false>(h2, t, h.abar, w, logEta, logT, offset, he, li, result);
                 return;
             }
             norm.add(w, logEta, logT);    // Neutral atoms
+            if (z == 3 && h2.li > 0) {
+                Response const minusNorm{-norm.dEta / norm.value, -norm.dLogT / norm.value, 0};
+                li.atom = w / norm.value;
+                li.neutral = Response{logEta, logT, 0} + minusNorm;
+                li.ion /= norm.value;
+                li.positive = li.positive + minusNorm;
+                li.charge.accumulate(charge, norm, h.abar * abundance);
+                li.energy.accumulate(energy, norm, avo * ev * abundance);
+                return;
+            }
             if (z == 2 && h2.he > 0) {
                 he.atom = w / norm.value;
                 he.neutral = {logEta - norm.dEta / norm.value, logT - norm.dLogT / norm.value, 0};
@@ -436,14 +525,17 @@ namespace {
             result.charge.accumulate(charge, norm, h.abar * abundance);
             result.energy.accumulate(energy, norm, avo * ev * abundance);
         };
-        // Compute the He ladder first when hydrides couple it to H and D.
+        // Compute the participating ladders before the coupled H/D solve.
+        if (h2.li > 0)
+            addElement(3, h2.li);
         if (h2.he > 0)
             addElement(2, h2.he);
         // Count the shared charge ladder only once, including both isotopes.
         if (h2.abundance() > 0)
             addElement(1, h2.abundance());
         auto const separate = [&](int charge) {
-            return (charge != 1 || h2.abundance() == 0) && (charge != 2 || h2.he == 0);
+            return (charge != 1 || h2.abundance() == 0) && (charge != 2 || h2.he == 0) &&
+                (charge != 3 || h2.li == 0);
         };
         for (auto const& n : h.fixed)
             if (separate(n.charge))
@@ -570,6 +662,13 @@ namespace {
             correct(gas.hehPlus, eq.hehPlus);
             correct(gas.hedPlus, eq.hedPlus);
         }
+        if (gas.li > 0) {
+            s.entropy -= unit * gas.li * std::log(eq.freeLi);
+            correct(gas.lih, eq.lih);
+            correct(gas.lid, eq.lid);
+            correct(gas.lihPlus, eq.lihPlus);
+            correct(gas.lidPlus, eq.lidPlus);
+        }
         if (gas.h > 0)
             correct(gas.h2, eq.h2);
         if (gas.h2Plus.association > 0) {
@@ -636,7 +735,7 @@ namespace {
 
 bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, double rho,
     double t, SahaState& s) {
-    if (h.sahaHeliumHydrides && !(h.sahaH2 && h.sahaDeuterium))
+    if ((h.sahaHeliumHydrides || h.sahaLithiumHydrides) && !(h.sahaH2 && h.sahaDeuterium))
         return false;
     if (h.sahaDeuteriumIons && !(h.sahaH2 && h.sahaDeuterium && h.sahaHydrogenIons))
         return false;
@@ -684,7 +783,12 @@ bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, doubl
     s.d3PlusFraction = 3 * eq.d3Plus.value / totalH;
     s.hehPlusFraction = eq.hehPlus.value / totalH;
     s.hedPlusFraction = eq.hedPlus.value / totalH;
-    double const loss = eq.hehPlus.value + eq.hedPlus.value + eq.h2.value + eq.hdGas.value +
+    s.lihFraction = eq.lih.value / totalH;
+    s.lidFraction = eq.lid.value / totalH;
+    s.lihPlusFraction = eq.lihPlus.value / totalH;
+    s.lidPlusFraction = eq.lidPlus.value / totalH;
+    double const loss = eq.lih.value + eq.lid.value + eq.lihPlus.value + eq.lidPlus.value +
+        eq.hehPlus.value + eq.hedPlus.value + eq.h2.value + eq.hdGas.value +
         eq.d2.value + eq.h2Plus.value +
         eq.hdPlus.value + eq.d2Plus.value +
         2 * (eq.h3Plus.value + eq.h2dPlus.value + eq.hd2Plus.value + eq.d3Plus.value);

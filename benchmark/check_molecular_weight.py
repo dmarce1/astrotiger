@@ -20,6 +20,8 @@ IONS = ("equilibrium_h_minus_fraction", "equilibrium_h2_plus_fraction", "equilib
 D_IONS = tuple(f"equilibrium_{label}_fraction" for label in
                ("d_minus", "hd_plus", "d2_plus", "h2d_plus", "hd2_plus", "d3_plus"))
 HYDRIDES = ("equilibrium_heh_plus_fraction", "equilibrium_hed_plus_fraction")
+LI_HYDRIDES = tuple(f"equilibrium_{label}_fraction" for label in
+                    ("lih", "lid", "lih_plus", "lid_plus"))
 # The two Sod fronts coincide with stripe boundaries at x = 1/4 and 3/4.
 COMPOSITION = "--hydro.composition=H2,He-4,H+,{{0.5,H-1},{0.5,He-4}}"
 
@@ -326,36 +328,41 @@ def check_deuterium_ions(driver, root):
             np.testing.assert_array_equal(bound[total == 0], 0.)
 
 
-def check_helium_hydrides(driver, root):
+def check_hydrides(driver, root, partner):
+    if partner == "He":
+        flag, mass, charge, fields, tag = "sahaHeliumHydrides", 4.0026, 2, HYDRIDES, -10
+    else:
+        flag, mass, charge, fields, tag = "sahaLithiumHydrides", 6.94, 3, LI_HYDRIDES, -13
+    labels = f"H,{partner},{partner}H+,{partner}D+"
     base = ["--run.problem=sod", "--hydro.eos=helmholtz", "--hydro.integrator=rk",
             "--hydro.densityUnit=1e-4", "--hydro.velocityUnit=7e5", "--hydro.sahaH2=true",
-            "--hydro.sahaDeuterium=true", "--hydro.sahaHeliumHydrides=true",
+            "--hydro.sahaDeuterium=true", f"--hydro.{flag}=true",
             "--output.interval=0", "--checkpoint.interval=1"]
     start = [*base, "--run.finalTime=.00001"]
-    h, d, he = 1.008, 2.01410177812, 4.0026
-    x, y = 0.5 * h / (h + he), 0.5 * d / (d + he)
-    fixed = run(driver, root / "he_fixed", *start,
-                f"--hydro.sahaMixture={x}:{h}:1,{y}:{d}:1,{1-x-y}:{he}:2")[-1]
-    local = run(driver, root / "he_local", *start, "--hydro.sahaMixture=local",
-                "--hydro.composition={{0.5,HeH+},{0.5,HeD+}}")[-1]
+    h, d = 1.008, 2.01410177812
+    x, y = 0.5 * h / (h + mass), 0.5 * d / (d + mass)
+    fixed = run(driver, root / f"{partner}_fixed", *start,
+                f"--hydro.sahaMixture={x}:{h}:1,{y}:{d}:1,{1-x-y}:{mass}:{charge}")[-1]
+    local = run(driver, root / f"{partner}_local", *start, "--hydro.sahaMixture=local",
+                "--hydro.composition={{0.5,%sH+},{0.5,%sD+}}" % (partner, partner))[-1]
     with h5py.File(fixed.with_suffix("").with_suffix(".silo"), "r") as a, \
             h5py.File(local.with_suffix("").with_suffix(".silo"), "r") as b:
-        for name in (*HYDRIDES, FIELD, H2, HD, D2):
+        for name in (*fields, FIELD, H2, HD, D2):
             values = quadvar(a, name)
             np.testing.assert_allclose(quadvar(b, name), values, rtol=1.e-8, equal_nan=False)
             if not (np.all(values > 0) and np.ptp(values) > 0):
-                raise AssertionError(f"Expected varying {name} in the helium mixture")
+                raise AssertionError(f"Expected varying {name} in the {partner} mixture")
 
     mesh = [*base, "--amr.layout=octree", "--amr.levels=1", "--amr.blockSize=4",
             "--grid.cellsPerAxis=28", "--amr.subcycle=true", "--hydro.sahaMixture=local",
             "--hydro.sahaHydrogenIons=true", "--hydro.sahaDeuteriumIons=true",
-            "--hydro.composition=H,He,HeH+,HeD+"]
-    first = run(driver, root / "he_amr", *mesh, "--run.finalTime=.00001")[-1]
-    last = run(driver, root / "he_restart", *mesh, "--run.finalTime=.00002",
+            f"--hydro.composition={labels}"]
+    first = run(driver, root / f"{partner}_amr", *mesh, "--run.finalTime=.00001")[-1]
+    last = run(driver, root / f"{partner}_restart", *mesh, "--run.finalTime=.00002",
                f"--checkpoint.restart={first}")[-1]
     with h5py.File(last, "r") as state, h5py.File(last.with_suffix("").with_suffix(".silo"), "r") as silo:
-        assert state.attrs["helmholtz_zbar"] == -10
-        assert state["species_composition"][:].tobytes() == b"H,He,HeH+,HeD+"
+        assert state.attrs["helmholtz_zbar"] == tag
+        assert state["species_composition"][:].tobytes() == labels.encode("ascii")
 
         def field(name):
             if name not in silo:
@@ -363,16 +370,20 @@ def check_helium_hydrides(driver, root):
             return np.concatenate([quadvar(silo[f"patch{i}"], name) for i in range(len(state["patches"]))])
 
         s = state["species"][:]
-        nh = s[0] / h + s[2] / (he + h)
-        nd = s[3] / (he + d)
-        nhe = s[1] / he + s[2] / (he + h) + nd
-        heh, hed = map(field, HYDRIDES)
-        for values, isotope in ((heh, nh), (hed, nd)):
+        nh = s[0] / h + s[2] / (mass + h)
+        nd = s[3] / (mass + d)
+        available = s[1] / mass + s[2] / (mass + h) + nd
+        used_h, used_d = np.zeros_like(nh), np.zeros_like(nd)
+        for name, isotope, used in zip(fields, (nh, nd) * 2, (used_h, used_d) * 2):
+            values = field(name)
             if not (np.all(values >= 0) and np.any(values > 0)):
-                raise AssertionError("Missing helium hydrides on restart")
-            np.testing.assert_array_equal(values[(isotope == 0) | (nhe == 0)], 0.)
-        if np.any((heh + hed) * (nh + nd) > nhe + 1.e-12):
-            raise AssertionError("Hydrides exceed local helium inventory")
+                raise AssertionError(f"Missing {name} on restart")
+            np.testing.assert_array_equal(values[(isotope == 0) | (available == 0)], 0.)
+            used += values * (nh + nd)
+        if np.any(used_h > nh + 1.e-12) or np.any(used_d > nd + 1.e-12):
+            raise AssertionError("Hydrides exceed local isotope inventory")
+        if np.any(used_h + used_d > available + 1.e-12):
+            raise AssertionError(f"Hydrides exceed local {partner} inventory")
 
 
 def check_distributed(args, root, mode):
@@ -384,24 +395,28 @@ def check_distributed(args, root, mode):
     if mode == "hydrides":
         # Two hydride stripes around pure helium, each occupying a third of the box.
         cases = (("HeH+,He,HeD+", [25 / 96, 1 / 24, 25 / 96]),)
+    if mode == "lithium":
+        cases = (("LiH,He,LiD+", [25 / 96, 1 / 24, 25 / 96]),)
     for labels, masses in cases:
         options = ["--run.problem=sod", "--hydro.eos=helmholtz", "--hydro.integrator=rk",
                    f"--hydro.composition={labels}", "--grid.cellsPerAxis=28", "--amr.blockSize=4",
                    "--amr.layout=octree", "--amr.levels=1", "--amr.subcycle=true",
                    "--output.interval=0", "--checkpoint.interval=1"]
         restart = mode == "saha" and len(masses) > 1
-        if mode in ("h2", "hd", "ions", "dions", "hydrides"):
+        if mode in ("h2", "hd", "ions", "dions", "hydrides", "lithium"):
             if len(masses) == 1:
                 continue
             options.extend(["--hydro.sahaMixture=local", "--hydro.sahaH2=true",
                             "--hydro.densityUnit=1e-4", "--hydro.velocityUnit=4e5"])
-            if mode in ("hd", "ions", "dions", "hydrides"):
+            if mode in ("hd", "ions", "dions", "hydrides", "lithium"):
                 options.append("--hydro.sahaDeuterium=true")
-            if mode in ("ions", "dions", "hydrides"):
+            if mode in ("ions", "dions", "hydrides", "lithium"):
                 options.append("--hydro.sahaHydrogenIons=true")
-            if mode == "hydrides":
+            if mode == "lithium":
+                options.append("--hydro.sahaLithiumHydrides=true")
+            if mode in ("hydrides", "lithium"):
                 options.append("--hydro.sahaHeliumHydrides=true")
-            if mode in ("dions", "hydrides"):
+            if mode in ("dions", "hydrides", "lithium"):
                 options.append("--hydro.sahaDeuteriumIons=true")
         elif mode == "saha":
             options.extend(SAHA)
@@ -445,7 +460,8 @@ if __name__ == "__main__":
         check_deuterium(args.driver, root)
         check_ions(args.driver, root)
         check_deuterium_ions(args.driver, root)
-        check_helium_hydrides(args.driver, root)
+        for partner in ("He", "Li"):
+            check_hydrides(args.driver, root, partner)
         if args.launcher:
-            for mode in ("full", "saha", "h2", "hd", "ions", "dions", "hydrides"):
+            for mode in ("full", "saha", "h2", "hd", "ions", "dions", "hydrides", "lithium"):
                 check_distributed(args, root, mode)

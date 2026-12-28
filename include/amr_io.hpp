@@ -295,6 +295,9 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
         if (getOptions().hydro.sahaDeuteriumIons)
             for (auto const name : visualization::kDeuteriumIonNames)
                 publish(name, DB_QUADVAR, DBPutMultivar);
+        if (getOptions().hydro.sahaLithiumHydrides)
+            for (auto const name : visualization::kLithiumHydrideNames)
+                publish(name, DB_QUADVAR, DBPutMultivar);
         if (getOptions().hydro.sahaHeliumHydrides) {
             publish(visualization::kHeHPlusFractionName, DB_QUADVAR, DBPutMultivar);
             publish(visualization::kHeDPlusFractionName, DB_QUADVAR, DBPutMultivar);
