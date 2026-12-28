@@ -1,6 +1,7 @@
-// Only this test collects a field, once at the end of each case. The
+// Only the fixed-mesh test collects a field, once after each case. The
 // serial oracle uses the native composite transport and material solve.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -8,6 +9,7 @@
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -16,6 +18,7 @@
 
 #include <hpx/hpx.hpp>
 #include <hpx/hpx_init.hpp>
+#include <hpx/serialization/array.hpp>
 #include <hpx/serialization/vector.hpp>
 
 #include "amr_collectives.hpp"
@@ -240,34 +243,48 @@ HPX_PLAIN_ACTION(fixture::runLocal, testGroupOwner_action);
 
 namespace fixture {
 
-Fields serial(Problem const &p) {
-    auto const m = p.medium();
-    auto const stride = m.bands.size() + 1;
-    Fields field, extinction;
-    for (auto const &[level, box] : p.layout) {
+Fields seed(fld::Layout const &layout, std::size_t stride, auto const &initial) {
+    Fields field;
+    for (auto const &[level, box] : layout) {
         auto const i = field.size();
         field.resize(i + box.volume() * stride);
         forEach(box, [&](Point const &x) {
-            p(level, x, std::span(field).subspan(i + box.flatten(x) * stride, stride));
+            initial(level, x, std::span(field).subspan(i + box.flatten(x) * stride, stride));
         });
     }
+    return field;
+}
+
+double advanceNative(Problem const &p, fld::Layout const &layout, Fields &field,
+    double dt, int count, fld::Options options, bool distributed = false) {
+    auto const m = p.medium();
+    auto const stride = m.bands.size() + 1;
+    Fields extinction;
+    double worst = 0.;
     for (auto const &band : m.bands) extinction.push_back(band.extinction());
-    fld::Composite solver(p.layout, width, 1., false, controls);
+    fld::Composite solver(layout, width, 1., distributed, options);
     Exchange material(m.bands, radiation::Redistribution::none);
     std::vector<Exchange::Moments> radiation(m.bands.size());
-    for (int step = 0; step < steps; ++step) {
-        auto const r = solver.advance(field, extinction, getCodeConstants().c * p.dt / m.lightRatio);
-        require(r.relativeResidual <= controls.tolerance, "serial residual");
+    for (int step = 0; step < count; ++step) {
+        auto const r = solver.advance(field, extinction, getCodeConstants().c * dt / m.lightRatio);
+        require(r.relativeResidual <= options.tolerance, "native residual");
+        worst = std::max(worst, r.relativeResidual);
         if (p.id == 2) continue;
         for (std::size_t i = 0; i < field.size(); i += stride) {
             for (std::size_t g = 0; g < radiation.size(); ++g)
                 radiation[g] = {field[i + g], 0., 0., 0.};
             Exchange::Gas gas{0., 0., 0., field[i + stride - 1]};
-            material.solve(radiation, gas, m.density, m.molecularWeight, m.gamma, p.dt, m.lightRatio);
+            material.solve(radiation, gas, m.density, m.molecularWeight, m.gamma, dt, m.lightRatio);
             for (std::size_t g = 0; g < radiation.size(); ++g) field[i + g] = radiation[g][0];
             field[i + stride - 1] = gas[3];
         }
     }
+    return worst;
+}
+
+Fields serial(Problem const &p) {
+    auto field = seed(p.layout, p.spectrum.bands.size() + 1, p);
+    advanceNative(p, p.layout, field, p.dt, steps, controls);
     return field;
 }
 
@@ -366,6 +383,8 @@ void check(int scenario) {
 
 }    // namespace fixture
 
+#include "test_fld_group_owner_adapt.ipp"
+
 int main(int argc, char **argv) {
     hpx::init_params params;
     params.cfg = {"hpx.stacks.small_size=1048576"};
@@ -375,6 +394,7 @@ int main(int argc, char **argv) {
             if (auto const *count = std::getenv("OCTOII_TEST_SITES"))
                 fixture::require(fixture::d::sites() == std::stoul(count), "wrong HPX locality count");
             for (int scenario = 0; scenario < 4; ++scenario) fixture::check(scenario);
+            fixture::adaptiveTests();
         } catch (std::exception const &e) {
             std::fprintf(stderr, "Multigroup FLD fixture failed: %s\n", e.what());
             status = 1;
