@@ -12,6 +12,7 @@
 
 #include "amr_distribution.hpp"
 #include "amr_partition.hpp"
+#include "amr_planar_mach.hpp"
 #include "literature_hydro_fv.hpp"
 
 namespace amr::physical {
@@ -38,14 +39,14 @@ struct Mesh {
     using Field = std::vector<std::vector<State>>;
     using Layout = std::vector<PatchBox<D>>;
 
-    int width;
+    int width, aspect;
     Layout layout;
     Topology<D> faces;
     ExchangePlanD<D> plan;
     distributed::Partition<D> part;
     Field cells;
 
-    Mesh(int n, Layout patches, Topology<D> boundaries = topology<D>);
+    Mesh(int n, Layout patches, Topology<D> boundaries = topology<D>, int aspectRatio = 1);
     Field field() const;
     PointD<D> point(Cell owned) const;
     void exchange();
@@ -53,11 +54,13 @@ struct Mesh {
 };
 
 template <class State>
-Mesh<State>::Mesh(int n, Layout patches, Topology<D> boundaries)
+Mesh<State>::Mesh(int n, Layout patches, Topology<D> boundaries, int aspectRatio)
   : width(n)
+  , aspect(aspectRatio)
   , layout(std::move(patches))
   , faces(boundaries)
-  , plan(layout, n, validateLayout(layout, n, getOptions().amr.levels, faces), false, false)
+  , plan(aspect == 4 ? machPlan(layout, n, faces) :
+        ExchangePlanD<D>(layout, n, validateLayout(layout, n, getOptions().amr.levels, faces), false, false))
   , part(layout, plan, distributed::partition(layout, getOptions().amr.levels, distributed::sites(), false)) {
     // No adaptation or coordinate lookups after building the interface list.
     plan.index = {};
@@ -105,6 +108,10 @@ void Mesh<State>::exchangeEnergy(Field& field) {
 }
 
 using Domains = std::array<ref::Domain, 2>;
+
+inline int extent(ref::Domain const& d, int axis) {
+    return axis == 0 ? d.nx : axis == 1 ? d.ny : d.nz;
+}
 
 // Run only local work here. Idle sites also vote before any peer enters
 // the next exchange. Transport failures remain the responsibility of HPX.
@@ -347,7 +354,7 @@ class Stepper {
                     if (k) e = std::max(e, cells[i - step].getEnergy());
                     if (k + 1 < n) e = std::max(e, cells[i + step].getEnergy());
                     int const x = box.lowerBound(axis) + k;
-                    if (wallAxis(axis) && (!x || x + 1 == domains[level].nx))
+                    if (wallAxis(axis) && (!x || x + 1 == extent(domains[level], axis)))
                         e = std::max(e, u.getEnergy());
                 }
                 u.setTau(u.synchronizedTau(e));
@@ -370,7 +377,9 @@ public:
       : mesh(m), domains(d), n(getOptions().amr.blockSize), area(D == 2 ? n : n * n),
         gravity(PhysicalAxes == D && d[0].name == "rayleigh_taylor"), next(m.field()), slot(m.layout.size(), -1) {
         if constexpr (PhysicalAxes == D) {
-            if (m.faces.physical != (gravity ? rtTopology<D> : topology<D>).physical)
+            bool const mach = d[0].name == "double_mach";
+            auto const expected = gravity ? rtTopology<D> : mach ? machTopology<D> : topology<D>;
+            if (m.faces.physical != expected.physical || m.aspect != (mach ? 4 : 1))
                 throw std::invalid_argument("Mismatched FV boundary topology");
             // Complete horizontal layers keep the centres of all lateral
             // neighbors at the same height. Never silently apply the 1D
@@ -390,7 +399,7 @@ public:
             for (int a = 0; a < PhysicalAxes; ++a) {
                 if (!wallAxis(a)) continue;
                 if (!box.lowerBound(a)) boundaries.push_back({p, a, -1});
-                if (box.upperBound(a) == d[level].nx) boundaries.push_back({p, a, 1});
+                if (box.upperBound(a) == extent(d[level], a)) boundaries.push_back({p, a, 1});
             }
         }
         if (gravity) sources.resize(owned.size());
