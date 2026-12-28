@@ -27,3 +27,5 @@ function(octoii_corner_enable_driver)
     target_sources(amr_corner_tests PRIVATE tests/test_amr_corner_fv.cpp)
   endif()
 endfunction()
+
+octoii_corner_enable_driver()
