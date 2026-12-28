@@ -46,7 +46,9 @@ void configure(std::string name, int n, double threshold) {
     o.amr.levels = 1;
     o.amr.blockSize = tile;
     o.amr.threshold = threshold;
-    o.amr.regridInterval = name.starts_with("acoustic") ? 4 : 1;
+    bool const air = name.starts_with("advected") || name.starts_with("isentropic");
+    if (air) o.hydro.gamma = 1.4;
+    o.amr.regridInterval = air || name.starts_with("acoustic") ? 4 : 1;
 }
 
 std::size_t accepted(d::MeshToken key) {
@@ -75,6 +77,8 @@ struct Probe {
 };
 
 void acoustic(std::string const &prefix, double end);
+void transport(std::string const &prefix, bool sustained);
+void vortexReference(std::string const &prefix, bool coarse);
 
 void profiles() {
     // McNally shear at the crest, on the interface and inside either layer.
@@ -118,7 +122,7 @@ void setup(std::string name, int n, double threshold) {
         hpx::async<configureVolumeCheck>(targets[i], name, n, threshold).get();
 }
 
-void compare(Mesh const &serial, Resident const &gas) {
+void sameFields(auto const &serial, auto const &gas) {
     check(serial.size() == gas.size() && serial.cells() == gas.cells(), "leaf counts");
     for (std::size_t p = 0; p < gas.size(); ++p) {
         auto const &[level, box] = gas.region(p);
@@ -136,6 +140,14 @@ void compare(Mesh const &serial, Resident const &gas) {
             }
         }
     }
+}
+
+void compare(Mesh const &serial, Resident const &gas) {
+    sameFields(serial, gas);
+}
+
+void compare(amr::AirHydro<3> const &serial, problems::ResidentMesh<amr::AirHydro<3>> const &gas) {
+    sameFields(serial, gas);
 }
 
 void alias(std::string canonical, std::string spelling) {
@@ -288,6 +300,10 @@ int main(int argc, char **argv) {
         ("end", hpx::program_options::value<double>()->default_value(0.005), "Final time")
         ("prefix", hpx::program_options::value<std::string>()->required(), "Checkpoint prefix");
     options.add_options()("acoustic", "Check diagonal acoustic profiles and phase");
+    options.add_options()("transport", "Check cube and tilted vortex transport")
+        ("sustain", "Extend the two-owner cube interval")
+        ("vortex-reference", "Measure the tilted vortex density error")
+        ("coarse", "Reproduce the coarse full-period accuracy test");
     params.desc_cmdline = options;
     return hpx::init([](hpx::program_options::variables_map &vm) {
         int rc = 0;
@@ -302,7 +318,11 @@ int main(int argc, char **argv) {
             auto const end = vm["end"].as<double>();
             v::check(std::isfinite(end) && end > v::dt, "invalid end time");
             auto const prefix = vm["prefix"].as<std::string>();
-            if (vm.count("acoustic")) {
+            if (vm.count("vortex-reference")) {
+                v::vortexReference(prefix, vm.count("coarse"));
+            } else if (vm.count("transport")) {
+                v::transport(prefix, vm.count("sustain"));
+            } else if (vm.count("acoustic")) {
                 v::acoustic(prefix, end);
             } else {
                 v::run("kelvin_helmholtz_3d", 0.2, end, prefix);

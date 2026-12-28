@@ -13,6 +13,7 @@
 #include <memory>
 #include <numbers>
 #include <optional>
+#include <ratio>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -38,13 +39,21 @@
 
 namespace amr {
 
-// The oblique Euler wave uses q = X / length and tau = t / length.
+// Fixed Euler profiles use q = X / length and tau = t / length.
 // Retain tau exactly across a restart, even when t / length rounds differently.
-struct AcousticClock {
+enum class Advection { none, fast, slow, vortex };
+
+struct ProfileClock {
     static constexpr double length = std::numbers::sqrt3;
     int direction;
     double tau = 0;
+    Advection advection = Advection::none;
+    double boxLength() const {
+        if (advection == Advection::none) return length;
+        return advection == Advection::vortex ? 10. : 1.;
+    }
 };
+using AcousticClock = ProfileClock;
 
 // Visit consecutive global particle IDs. A reader stages the incoming blocks
 // until the enclosing gas and particle restart has succeeded.
@@ -406,7 +415,7 @@ namespace detail {
     checkpoint::Step checkpointTransfer(Hierarchy& mesh, std::string const& filename,
         checkpoint::Step step, std::optional<double> finalTime,
         std::optional<GravityCheckpoint> gravity, std::optional<int> expected = std::nullopt,
-        int *regridOffset = nullptr, Companion companion = nullptr, AcousticClock *wave = nullptr) {
+        int *regridOffset = nullptr, Companion companion = nullptr, ProfileClock *profile = nullptr) {
         constexpr bool coupled = !std::is_same_v<Companion, std::nullptr_t>;
         constexpr int D = Hierarchy::dimensions;
         using Mesh = std::remove_const_t<Hierarchy>;
@@ -463,15 +472,21 @@ namespace detail {
             if (coupled && (gravity || scaled || omega.rotating() || mhd || D != 3))
                 throw std::invalid_argument("Invalid coupled AMR configuration");
             // Version 10 adds a fixed physical domain and the absolute solver clock.
-            if (wave && (wave->direction < -1 || wave->direction > 1 || D != 3 || mhd ||
+            // Version 11 distinguishes both cube speeds and the advected vortex.
+            bool const advected = profile && profile->advection != Advection::none;
+            constexpr bool air = std::is_same_v<State, EulerState<double, D, RiemannSolver::hllc, std::ratio<7, 5>>>;
+            if (advected != air || (advected && (profile->direction || profile->advection < Advection::fast ||
+                    profile->advection > Advection::vortex)))
+                throw std::invalid_argument("Invalid advected AMR profile");
+            if (profile && ((!advected && (profile->direction < -1 || profile->direction > 1 || D != 3)) || mhd ||
                     gravity || coupled || scaled || omega.rotating() || requires { requires State::kSRHD; } ||
                     requires { requires State::kHelmholtz; }))
-                throw std::invalid_argument("Invalid AMR acoustic configuration");
+                throw std::invalid_argument("Invalid fixed AMR profile configuration");
             int const version = attribute(key,
-                wave ? 10 : coupled ? 9 : gravity ? (mixed ? 8 : 6) : mhd ? 4 :
+                advected ? 11 : profile ? 10 : coupled ? 9 : gravity ? (mixed ? 8 : 6) : mhd ? 4 :
                 scaled ? (omega.rotating() ? 7 : 5) : omega.rotating() ? 3 : 2);
-            if ((version == 10) != bool(wave))
-                throw std::runtime_error("Incompatible AMR acoustic checkpoint in " + path);
+            if ((version == 11) != advected || (version == 10) != (profile && !advected))
+                throw std::runtime_error("Incompatible AMR profile checkpoint in " + path);
             if ((version == 9) != coupled || (!writing && !coupled &&
                     (file.nameExists("radiation_patches") || file.nameExists("radiation_moments") ||
                         file.attrExists("radiation_width"))))
@@ -487,7 +502,9 @@ namespace detail {
                 };
                 if (version == 1)
                     forbid("dimensions", "layout_mode", "block_size");
-                if (!wave)
+                if (!advected)
+                    forbid("advected_profile", "advected_length", "advected_tau");
+                if (version != 10)
                     forbid("acoustic_length", "acoustic_direction", "acoustic_tau");
                 if (!hasGravity)
                     forbid("gravity_box_length", "gravity_constant", "gravity_solver");
@@ -522,7 +539,7 @@ namespace detail {
             if ((version == 5 || version == 7) != scaled) {
                 throw std::runtime_error("Incompatible AMR grid scale in " + path);
             }
-            if (version >= 2 && version <= 10) {
+            if (version >= 2 && version <= 11) {
                 require("dimensions", D);
                 require("layout_mode", int(mesh.layoutMode()));
                 require("block_size", mesh.blockSize());
@@ -556,7 +573,7 @@ namespace detail {
             require("base_width", mesh.baseWidth());
             require("max_level", mesh.maxLevel());
             // Legacy checkpoints used a fixed 2:1 refinement.
-            if (writing || file.attrExists("refinement_ratio"))
+            if (writing || advected || file.attrExists("refinement_ratio"))
                 require("refinement_ratio", refinementRatio());
             else if (refinementRatio() != 2)
                 throw std::runtime_error("Legacy AMR checkpoint requires ratio 2 in " + path);
@@ -603,37 +620,41 @@ namespace detail {
             // Older checkpoints and fixed-cycle intervals are aligned to cycle zero.
             int phase = 0;
             bool const automatic = getOptions().amr.regridByFineStep;
-            if (wave) {
+            if (profile) {
                 require("subcycle", int(getOptions().amr.subcycle));
                 require("regrid_by_fine_step", int(automatic));
                 if (writing && !automatic && regridOffset && *regridOffset)
                     throw std::runtime_error("Unexpected fixed regrid offset in " + path);
             }
-            if (!writing && (coupled || wave) && !automatic && file.attrExists("regrid_offset"))
+            if (!writing && (coupled || profile) && !automatic && file.attrExists("regrid_offset"))
                 throw std::runtime_error("Unexpected fixed regrid offset in " + path);
             if (automatic) {
                 if constexpr (writing) {
                     if (regridOffset) phase = *regridOffset;
-                } else if (wave || file.attrExists("regrid_offset")) {
+                } else if (profile || file.attrExists("regrid_offset")) {
                     phase = attribute("regrid_offset", 0);
                 }
                 if (phase < 0 || phase > step.cycle || phase >= getOptions().amr.regridInterval)
                     throw std::runtime_error("Invalid AMR regrid offset in " + path);
                 if constexpr (writing) {
-                    if (phase || wave) attribute("regrid_offset", phase);
+                    if (phase || profile) attribute("regrid_offset", phase);
                 }
             }
             step.time = attribute("time", step.time);
             double tau = 0;
-            if (wave) {
-                require("acoustic_direction", wave->direction);
-                require("acoustic_length", AcousticClock::length);
-                tau = attribute("acoustic_tau", wave->tau);
+            if (profile) {
+                double const length = profile->boxLength();
+                if (advected)
+                    require("advected_profile", int(profile->advection));
+                else
+                    require("acoustic_direction", profile->direction);
+                require(advected ? "advected_length" : "acoustic_length", length);
+                tau = attribute(advected ? "advected_tau" : "acoustic_tau", profile->tau);
                 // Intermediate outputs multiply the solver clock by L. A clipped
                 // endpoint instead starts from the requested physical time.
                 if (!(std::isfinite(tau) && tau >= 0 && (tau == 0) == (step.time == 0) &&
-                        (step.time == tau * AcousticClock::length || tau == step.time / AcousticClock::length)))
-                    throw std::runtime_error("Inconsistent AMR acoustic clock in " + path);
+                        (step.time == tau * length || tau == step.time / length)))
+                    throw std::runtime_error("Inconsistent AMR profile clock in " + path);
             }
             if (mesh.size() > std::numeric_limits<int>::max()) {
                 throw std::overflow_error("Too many AMR patches in " + path);
@@ -643,7 +664,8 @@ namespace detail {
             int const span = mesh.layoutMode() == LayoutMode::octree ? mesh.blockSize() : 1;
             hsize_t const width = (hsize_t(mesh.baseWidth()) * refinementPower(mesh.maxLevel())) / span;
             hsize_t const maxCount = width * width * (D == 3 ? width : 1);
-            if (step.cycle < 0 || !std::isfinite(step.time) || step.time < 0 || count <= 0 ||
+            if ((advected && (step.cycle == 0) != (step.time == 0)) ||
+                step.cycle < 0 || !std::isfinite(step.time) || step.time < 0 || count <= 0 ||
                 hsize_t(count) > maxCount) {
                 throw std::runtime_error("Invalid AMR checkpoint metadata in " + path);
             }
@@ -669,7 +691,7 @@ namespace detail {
             std::vector<PatchBox<D>> layout;
             hsize_t const total = transferPatchTable<writing, D, mhd>(
                 mesh, layout, count, span, "patches", path, dataset);
-            if (wave && phase) {
+            if (profile && phase) {
                 int lo = mesh.maxLevel(), hi = 0;
                 for (int p = 0; p < count; ++p) {
                     int const level = writing ? mesh.region(p).level : layout[p].level;
@@ -677,7 +699,7 @@ namespace detail {
                     hi = std::max(hi, level);
                 }
                 if (RegridSchedule(getOptions().amr, hi - lo, phase).offset() != phase)
-                    throw std::runtime_error("Invalid acoustic regrid phase in " + path);
+                    throw std::runtime_error("Invalid profile regrid phase in " + path);
             }
             hsize_t const shape[] = {modes, total};
             H5::DataSpace const space(2, shape);
@@ -913,7 +935,7 @@ namespace detail {
             // Publish the phase only after the mesh and any particles have been restored.
             if constexpr (!writing) {
                 if (automatic && regridOffset) *regridOffset = phase;
-                if (wave) wave->tau = tau;
+                if (profile) profile->tau = tau;
             }
         } catch (H5::Exception const& error) {
             throw std::runtime_error("AMR checkpoint " + path + " " + error.getDetailMsg());
@@ -929,9 +951,9 @@ namespace detail {
 template <typename Hierarchy>
 void writeCheckpoint(Hierarchy const& mesh, std::string const& filename, int cycle, double time,
     std::optional<GravityCheckpoint> gravity = std::nullopt, int regridOffset = 0,
-    std::optional<AcousticClock> wave = std::nullopt) {
+    std::optional<ProfileClock> profile = std::nullopt) {
     detail::checkpointTransfer<true>(mesh, filename, {cycle, time}, std::nullopt, gravity,
-        std::nullopt, &regridOffset, nullptr, wave ? &*wave : nullptr);
+        std::nullopt, &regridOffset, nullptr, profile ? &*profile : nullptr);
 }
 
 template <typename Hierarchy>
@@ -939,7 +961,7 @@ checkpoint::Step readCheckpoint(Hierarchy& mesh, std::string const& filename,
     std::optional<double> finalTime = std::nullopt,
     std::optional<GravityCheckpoint> gravity = std::nullopt,
     std::optional<int> expectedSpecies = std::nullopt, int *regridOffset = nullptr,
-    AcousticClock *wave = nullptr) {
+    ProfileClock *profile = nullptr) {
     // Streams load directly into fresh owner stores. Never tear down a live
     // session if a caller accidentally tries to restart on top of it.
     constexpr bool staged = requires { mesh.cancelGasRead(); };
@@ -951,7 +973,7 @@ checkpoint::Step readCheckpoint(Hierarchy& mesh, std::string const& filename,
     if (stream && stream->count()) throw std::logic_error("Active AMR particle restart destination");
     try {
         return detail::checkpointTransfer<false>(
-            mesh, filename, {}, finalTime, gravity, expectedSpecies, regridOffset, nullptr, wave);
+            mesh, filename, {}, finalTime, gravity, expectedSpecies, regridOffset, nullptr, profile);
     } catch (...) {
         // A late particle error or final gas check invalidates both streams.
         if (stream) stream->cancelRead();

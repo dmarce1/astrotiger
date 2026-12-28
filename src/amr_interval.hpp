@@ -12,7 +12,7 @@
 
 namespace amr::distributed {
 
-enum class Model : std::uint8_t { euler, ader, srhdHll, srhdHllc, helmholtz };
+enum class Model : std::uint8_t { euler, ader, srhdHll, srhdHllc, helmholtz, air };
 
 template <class Mesh>
 constexpr Model hydroModel() {
@@ -23,6 +23,9 @@ constexpr Model hydroModel() {
             Model::srhdHll : Model::srhdHllc;
     } else if constexpr (Mesh::isHelmholtz) {
         return Model::helmholtz;
+    } else if constexpr (Mesh::isAir) {
+        static_assert(!ader);
+        return Model::air;
     } else {
         return ader ? Model::ader : Model::euler;
     }
