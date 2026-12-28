@@ -26,16 +26,17 @@ def invoke(*args, rejection=None):
     return result.stdout
 
 
-def check_gaussian_m1(records):
-    row = records["gaussian_pulse_m1"]
-    check(row["driver"] == "runGaussianM1" and row["default_order"] == 3 and
+def check_gaussian(records, name):
+    row = records[name]
+    driver = "runGaussianM1" if name == "gaussian_pulse_m1" else "runGaussian"
+    check(row["driver"] == driver and row["default_order"] == 3 and
           row["default_width"] == 256 and row["distributed_amr_layouts"] == ["patch", "octree"]
-          and not row["modes"], "Incorrect Gaussian M1 capabilities")
-    base = ["--run.problem=gaussian-pulse-m1", "--run.finalTime=0.0001"]
+          and not row["modes"], f"Incorrect {name} capabilities")
+    base = ["--run.problem=" + name.replace("_", "-"), "--run.finalTime=0.0001"]
     for extra in ([], ["--hydro.reconstruction=weno"]):
         log = invoke(*base, *extra)
         check("width=256 order=3 " in log and "telegraph_l2_E=" in log and
-              "amr dimensions=" not in log, "Lost uniform Gaussian M1")
+              "amr dimensions=" not in log, f"Lost uniform {name}")
     for option in ("grid.order=1", "grid.cellsPerAxis=64"):
         invoke(*base, "--" + option, rejection="requires grid.cellsPerAxis=256 and grid.order=3")
     refined = [*base, "--amr.levels=1", "--grid.cellsPerAxis=64"]
@@ -45,12 +46,12 @@ def check_gaussian_m1(records):
                                         "--radiation.clightRsla=2"])]:
         log = invoke(*refined, f"--amr.layout={layout}", *extra)
         check("width=64 order=1 " in log and f"amr dimensions=1 layout={layout} " in log
-              and f"stepping={stepping} " in log, f"Wrong Gaussian M1 AMR path for {layout}")
+              and f"stepping={stepping} " in log, f"Wrong {name} AMR path for {layout}")
     log = invoke(*base, "--amr.layout=octree", "--grid.cellsPerAxis=64")
     check("width=64 order=1 " in log and "amr dimensions=1 layout=octree " in log,
-          "Zero-level Gaussian M1 octree lost its FV path")
+          f"Zero-level {name} octree lost its FV path")
     for option, message in [
-            ("grid.order=3", "gaussian_pulse_m1 AMR requires grid.order=1"),
+            ("grid.order=3", f"{name} AMR requires grid.order=1"),
             ("hydro.reconstruction=weno", "WENO reconstruction is unavailable"),
             ("grid.boxLength=2", "requires --grid.boxLength=1"),
             ("run.mode=newtonian", "Adaptive periodic radiation requires FV"),
@@ -62,12 +63,55 @@ def check_gaussian_m1(records):
         invoke(*refined, "--" + option, rejection=message)
     invoke(*refined, "--amr.layout=octree", "--amr.blockSize=3", rejection="even block size")
     invoke(*base, "--amr.levels=8", rejection="valid hierarchy")
-    for other in ("gaussian_pulse", "gaussian_pulse_m2", "gaussian_pulse_3d_m1"):
+
+
+def check_gaussian_alias(records):
+    log = invoke("--run.problem=gaussian", "--amr.levels=1", "--grid.cellsPerAxis=64",
+                 "--run.finalTime=0.0001")
+    check("problem=gaussian_pulse " in log and "amr dimensions=1 " in log, "Lost Gaussian P1 alias")
+    for other in ("gaussian_pulse_m2", "gaussian_pulse_m3", "gaussian_pulse_m4", "gaussian_pulse_3d_m1"):
         check(not records[other]["distributed_amr"], other)
         invoke(f"--run.problem={other}", "--amr.levels=1", rejection="AMR and ADER require")
 
 
+def check_volume_dg(records, name):
+    row = records[name]
+    expected = ("runVolumeHydro", 2, ["newtonian"])
+    check((row["driver"], row["default_order"], row["modes"]) == expected and
+          row["distributed_amr_layouts"] == ["patch", "octree"], f"Incorrect {name} capabilities")
+    base = ["--run.problem=" + name.replace("_", "-"), "--grid.cellsPerAxis=8",
+            "--run.finalTime=0.00001"]
+    uniform = invoke(*base)
+    marker = f"case={name} steps="
+    check(marker in uniform and f"order={row['default_order']} " in uniform
+          and "amr dimensions=" not in uniform, f"Lost uniform {name}")
+    refined = [*base, "--amr.levels=1", "--amr.subcycle=false"]
+    for layout in ("patch", "octree"):
+        extra = ["--grid.order=3", "--amr.blockSize=2"] if layout == "octree" else []
+        log = invoke(*refined, f"--amr.layout={layout}", *extra)
+        check("width=8 order=3 " in log and f"amr dimensions=3 layout={layout} " in log,
+              f"Wrong {name} {layout} solver")
+    log = invoke(*base, "--amr.layout=octree", "--amr.blockSize=2")
+    check("width=8 order=3 " in log and "amr dimensions=3 layout=octree " in log,
+          f"Zero-level {name} octree lost its DG path")
+    invoke(*refined, "--amr.layout=octree", "--amr.blockSize=3", rejection="even block size")
+    for flag, reason in [
+            ("grid.order=1", f"{name} AMR requires grid.order=3"),
+            ("hydro.integrator=ader", "requires RK and modal DG"),
+            ("hydro.reconstruction=weno", "requires RK and modal DG"),
+            ("hydro.gamma=1.5", "published hydro.gamma"),
+            ("hydro.species=1", "hydro.species is unavailable"),
+            ("grid.scale.rate=1", "grid.scale requires"),
+            ("grid.boxLength=2", "requires --grid.boxLength=1"),
+            ("amr.distributed=true", "at least two HPX localities")]:
+        invoke(*refined, "--" + flag, rejection=reason)
+    invoke(*refined, "--run.mode=srhd", rejection="Unsupported --run.mode")
+    invoke(*refined, "--gravity.selfGravity=true", rejection="AMR gravity requires")
+    invoke(*refined, "--grid.omega.z=1", rejection="Nonzero grid.omega")
+
+
 def check_boundary_fv(records, name):
+    air = name in ("double_rarefaction", "interacting_blasts", "shu_osher")
     row = records[name]
     check(row["distributed_amr_layouts"] == ["patch", "octree"] and row["modes"] == ["newtonian"],
           f"Incorrect {name} capabilities")
@@ -81,6 +125,10 @@ def check_boundary_fv(records, name):
     for extra in ([], ["--amr.subcycle=true"]):
         invoke(*refined, *extra, rejection=f"{name} AMR requires --amr.subcycle=false")
     sync = [*refined, "--amr.subcycle=false", "--checkpoint.interval=0"]
+    if air:
+        invoke(*sync, rejection="gamma=1.4")
+        sync.append("--hydro.gamma=1.4")
+    box_error = {"leblanc": "fixed length 9", "shu_osher": "fixed length 10"}
     for order, layout, mode in [(1, "patch", []), (2, "octree", ["--run.mode=newtonian"])]:
         log = invoke(*sync, f"--amr.layout={layout}", f"--grid.order={order}",
                      "--run.finalTime=0.01", *mode)
@@ -88,28 +136,33 @@ def check_boundary_fv(records, name):
     for option, message in [
             ("run.mode=srhd", "Unsupported --run.mode"),
             ("grid.order=3", "order 1 or 2"),
-            ("grid.boxLength=2", "fixed length 9" if name == "leblanc" else "requires --grid.boxLength=1"),
+            ("grid.boxLength=2", box_error.get(name, "requires --grid.boxLength=1")),
             ("grid.omega.z=1", "Nonzero grid.omega"),
             ("hydro.integrator=ader", "requires RK"),
-            ("hydro.gamma=1.4", "gamma=5/3"),
+            ("hydro.gamma=1.5", "gamma=1.4" if air else "gamma=5/3"),
             ("hydro.eos=helmholtz", "requires RK"),
             ("hydro.species=1", "hydro.species is unavailable"),
             ("hydro.reconstruction=weno", "WENO reconstruction is unavailable"),
             ("gravity.selfGravity=true", "AMR gravity requires"),
             ("amr.distributed=true", "at least two HPX localities"),
             ("amr.partition=morton", "3D partitioning")]:
-        invoke(*sync, "--" + option, rejection=message)
-    if name == "leblanc":
+        args = sync[:-1] if air and option.startswith("hydro.gamma=") else sync
+        invoke(*args, "--" + option, rejection=message)
+    if air:
+        invoke(*sync, "--run.finalTime=2", rejection="exceeds the benchmark final time")
+    elif name == "leblanc":
         invoke(*sync, "--run.finalTime=6.01", rejection="leblanc AMR requires final time at most 6")
     else:
         invoke(*sync, "--run.finalTime=4", rejection="shock would leave")
     for block in (0, 3, 6):
         invoke(*sync, "--amr.layout=octree", f"--amr.blockSize={block}", rejection="even block size")
-    invoke(*base, "--amr.levels=10", "--amr.subcycle=false", rejection="valid hierarchy")
+    invoke(*base, "--amr.levels=10", "--amr.subcycle=false",
+           *(["--hydro.gamma=1.4"] if air else []), rejection="valid hierarchy")
 
 
 def check_unsupported_hydro(records):
-    for name in ("noh", "noh_3d", "noh_wall_3d", "leblanc_3d", "double_rarefaction"):
+    for name in ("noh", "noh_3d", "noh_wall_3d", "leblanc_3d", "double_rarefaction_3d",
+                 "interacting_blasts_3d", "shu_osher_3d"):
         check(not records[name]["distributed_amr"], name)
         invoke(f"--run.problem={name}", "--amr.levels=1", "--amr.subcycle=false",
                rejection="AMR and ADER require")
@@ -159,10 +212,19 @@ def main():
     for name in ("sod", "alfven_wave_3d", "streaming_front_m4", "sedov_3d", "mcfld",
                  "radiation_hydro_3d"):
         check(records[name]["distributed_amr"], f"Lost distributed AMR path for {name}")
-    for name in ("noh_wall", "noh_corner", "leblanc"):
+    for name in ("noh_wall", "noh_corner", "leblanc", "double_rarefaction", "interacting_blasts", "shu_osher"):
         check_boundary_fv(records, name)
     check_unsupported_hydro(records)
-    check_gaussian_m1(records)
+    for name in ("gaussian_pulse", "gaussian_pulse_m1"):
+        check_gaussian(records, name)
+    check_gaussian_alias(records)
+    for name in ("kelvin_helmholtz_3d", "gresho_3d"):
+        check_volume_dg(records, name)
+    for name in ("brio_wu_3d", "ryu_jones_2a_3d",
+                 "orszag_tang_3d", "mhd_rotor_3d",
+                 "mhd_blast_3d", "mhd_blast_axis_3d", "current_sheet_3d"):
+        check(not records[name]["distributed_amr"], name)
+        invoke(f"--run.problem={name}", "--amr.levels=1", rejection="MHD AMR requires")
     for name in ("grrad", "gravity", "dark_matter", "brio_wu"):
         check(not records[name]["distributed_amr"], f"Unverified path for {name}")
     for degree in (1, 4, 16):
