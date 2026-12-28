@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "amr_pn_cartesian_run.hpp"
 #include "amr_pn_cube.hpp"
 #include "amr_pn_pulse.hpp"
 #include "amr_pn_zero.hpp"
@@ -383,7 +384,9 @@ void runPn(Run const& run) {
         if (run.width < 1 || run.width > 128 || run.order != 1) {
             throw std::invalid_argument("Cartesian moments require order 1 and width 1-128");
         }
-        if (degree) {
+        if (degree && (getOptions().amr.levels || getOptions().amr.layout == "octree")) {
+            cartesian_p1::adaptive(run, profile);
+        } else if (degree) {
             cube(run, degree);
         } else if (getOptions().amr.levels || getOptions().amr.layout == "octree") {
             pn_cube::adaptive(run, profile);
