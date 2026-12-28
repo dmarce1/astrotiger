@@ -1,0 +1,23 @@
+--- nodal_hermite_radial.cpp
++++ nodal_hermite_radial.cpp
+@@ -7 +6,0 @@
+-#include <limits>
+@@ -27 +26 @@
+-    double vmax = 0, pressureError = 0, roundoff = 0;
++    double vmax = 0, pressureError = 0;
+@@ -36,8 +35 @@
+-        // In cold surface gas the small internal energy is recovered by
+-        // subtracting kinetic energy from total energy. Bound the absolute
+-        // change at the scale of that subtraction, and track relative error too.
+-        double const after = internalEnergy(u);
+-        if (!(heat > 0 && after > 0 && std::isfinite(after)))
+-            throw std::runtime_error("Invalid pressure after impulse");
+-        pressureError = std::max(pressureError, std::abs(after / heat - 1));
+-        roundoff = std::max(roundoff, std::abs(after - heat) / u[E]);
++        pressureError = std::max(pressureError, std::abs(internalEnergy(u) / heat - 1));
+@@ -46,3 +38,2 @@
+-    std::cerr << "Maximum fractional pressure change " << pressureError
+-              << " max |delta heat|/E " << roundoff << '\n';
+-    if (!(roundoff <= 8 * std::numeric_limits<double>::epsilon()))
++    std::cerr << "Maximum fractional pressure change " << pressureError << '\n';
++    if (!(pressureError < 1.e-11))

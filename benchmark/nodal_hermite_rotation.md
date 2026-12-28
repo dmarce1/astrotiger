@@ -4,6 +4,8 @@
 
 These are four trajectories of a recovered equilibrium at one resolution, with no imposed perturbation. Small differences accumulate. The experiment cannot separate roundoff from truncation error, measure the decay rate of an excited mode or exclude slower damping over many rotations.
 
+The [radial perturbation experiment](nodal_hermite_radial.md) measures how the amplitude decays after a small outward velocity kick using these same four configurations.
+
 ![Kinetic loss and spin changes with and without the limiter, followed by the paired kinetic and thermal differences through one turn](results/nodal_hermite_rotation.png)
 
 ## End of the turn
