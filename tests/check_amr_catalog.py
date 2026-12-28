@@ -26,6 +26,47 @@ def invoke(*args, rejection=None):
     return result.stdout
 
 
+def check_gaussian_m1(records):
+    row = records["gaussian_pulse_m1"]
+    check(row["driver"] == "runGaussianM1" and row["default_order"] == 3 and
+          row["default_width"] == 256 and row["distributed_amr_layouts"] == ["patch", "octree"]
+          and not row["modes"], "Incorrect Gaussian M1 capabilities")
+    base = ["--run.problem=gaussian-pulse-m1", "--run.finalTime=0.0001"]
+    for extra in ([], ["--hydro.reconstruction=weno"]):
+        log = invoke(*base, *extra)
+        check("width=256 order=3 " in log and "telegraph_l2_E=" in log and
+              "amr dimensions=" not in log, "Lost uniform Gaussian M1")
+    for option in ("grid.order=1", "grid.cellsPerAxis=64"):
+        invoke(*base, "--" + option, rejection="requires grid.cellsPerAxis=256 and grid.order=3")
+    refined = [*base, "--amr.levels=1", "--grid.cellsPerAxis=64"]
+    for layout, stepping, extra in [
+            ("patch", "subcycle", []),
+            ("octree", "synchronized", ["--grid.order=1", "--amr.subcycle=false",
+                                        "--radiation.clightRsla=2"])]:
+        log = invoke(*refined, f"--amr.layout={layout}", *extra)
+        check("width=64 order=1 " in log and f"amr dimensions=1 layout={layout} " in log
+              and f"stepping={stepping} " in log, f"Wrong Gaussian M1 AMR path for {layout}")
+    log = invoke(*base, "--amr.layout=octree", "--grid.cellsPerAxis=64")
+    check("width=64 order=1 " in log and "amr dimensions=1 layout=octree " in log,
+          "Zero-level Gaussian M1 octree lost its FV path")
+    for option, message in [
+            ("grid.order=3", "gaussian_pulse_m1 AMR requires grid.order=1"),
+            ("hydro.reconstruction=weno", "WENO reconstruction is unavailable"),
+            ("grid.boxLength=2", "requires --grid.boxLength=1"),
+            ("run.mode=newtonian", "Adaptive periodic radiation requires FV"),
+            ("hydro.integrator=ader", "Adaptive periodic radiation requires FV"),
+            ("checkpoint.restart=missing", "Adaptive periodic radiation requires FV"),
+            ("output.interval=1", "--output.interval requires"),
+            ("amr.partition=morton", "amr.partition=level"),
+            ("amr.distributed=true", "at least two HPX localities")]:
+        invoke(*refined, "--" + option, rejection=message)
+    invoke(*refined, "--amr.layout=octree", "--amr.blockSize=3", rejection="even block size")
+    invoke(*base, "--amr.levels=8", rejection="valid hierarchy")
+    for other in ("gaussian_pulse", "gaussian_pulse_m2", "gaussian_pulse_3d_m1"):
+        check(not records[other]["distributed_amr"], other)
+        invoke(f"--run.problem={other}", "--amr.levels=1", rejection="AMR and ADER require")
+
+
 def check_noh(records, name):
     row = records[name]
     check(row["distributed_amr_layouts"] == ["patch", "octree"] and row["modes"] == ["newtonian"],
@@ -118,6 +159,7 @@ def main():
     for name in ("noh_wall", "noh_corner"):
         check_noh(records, name)
     check_unsupported_noh(records)
+    check_gaussian_m1(records)
     for name in ("grrad", "gravity", "dark_matter", "brio_wu"):
         check(not records[name]["distributed_amr"], f"Unverified path for {name}")
     for degree in (1, 4, 16):
