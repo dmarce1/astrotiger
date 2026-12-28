@@ -11,6 +11,7 @@
 #include <exception>
 #include <limits>
 #include <numbers>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -755,6 +756,8 @@ void displaced(Checks &checks, dust::Links const &links) {
         v[14], v[15], v[0], v[1], std::hypot(v[2], v[3], v[4]), v[5], v[16]);
 }
 
+#include "test_amr_dust_regrid.ipp"
+
 }    // namespace
 
 int checkDrag() {
@@ -790,6 +793,9 @@ int checkDrag() {
         joint(checks, links, 2, cut, true);
     }
     displaced(checks, links);
+    for (int ratio : {2, 3})
+        for (int origin : {0, 2}) regrid_case::run(checks, links, ratio, origin);
+    regrid_case::nested(checks, links);
     globalOptions.amr.ratio = 2;
     return checks.errors;
 }

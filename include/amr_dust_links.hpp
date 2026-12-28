@@ -12,7 +12,9 @@
 #include <utility>
 #include <vector>
 
+#include <hpx/collectives/all_gather.hpp>
 #include <hpx/collectives/channel_communicator.hpp>
+#include <hpx/collectives/create_communicator.hpp>
 #include <hpx/hpx.hpp>
 #include <hpx/serialization/vector.hpp>
 
@@ -27,6 +29,8 @@ struct Traffic {
 class Links {
     using Packet = std::vector<double>;
     std::optional<hpx::collectives::channel_communicator> channel_;
+    mutable std::optional<hpx::collectives::communicator> tiles_;
+    mutable std::size_t generation_ = 0;
 
 public:
     std::size_t const me = amr::distributed::rank(), sites = amr::distributed::sites();
@@ -36,6 +40,18 @@ public:
         if (sites > 1)
             channel_.emplace(c::create_channel_communicator("/octoII/dust/leaves/",
                 c::num_sites_arg{sites}, c::this_site_arg{me}).get());
+    }
+
+    // Only the sparse block marks are replicated. Retry uses a fresh
+    // collective generation even though the mesh revision has not moved.
+    template <class Tile>
+    auto gatherTiles(std::vector<Tile> local) const {
+        namespace c = hpx::collectives;
+        if (!tiles_)
+            tiles_.emplace(c::create_communicator("/octoII/dust/tiles/",
+                c::num_sites_arg{sites}, c::this_site_arg{me}));
+        return c::all_gather(*tiles_, std::move(local), c::this_site_arg{me},
+            c::generation_arg{++generation_}).get();
     }
 
     // Agree before the zero-step shortcut too. A mismatched owner must
