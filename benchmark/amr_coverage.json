@@ -2,6 +2,7 @@
   "schema": 1,
   "dedicated": {
     "noh_wall": ["noh"],
+    "noh_corner": ["corner"],
     "radiation_hydro_3d": ["coupled"]
   },
   "pilots": {},

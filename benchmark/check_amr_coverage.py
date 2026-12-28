@@ -9,8 +9,10 @@ Build compare_patch_fields next to octoII or pass --compare. Omit --first
 to exercise every available assignment, or repeat --case for named controls.
 The separate noh_wall suite needs compare_amr_noh beside the driver. It
 checks both layouts, migration and a two-to-one checkpoint restart.
-For radiation_hydro_3d or the full suite also pass --three 'mpiexec -n 3'
-and build inspect_amr_coupled and check_amr_coupling beside the driver.
+For noh_corner, radiation_hydro_3d or the full suite also pass --three
+'mpiexec -n 3' for changed-count restarts. Build compare_amr_corner for
+noh_corner and inspect_amr_coupled and check_amr_coupling for the coupled case
+beside the driver.
 Configure both OCTOII_AMR_LAUNCHER and OCTOII_AMR_THREE_LAUNCHER.
 
 The driver must implement --run.catalog. For pre-catalog binaries only, pass
@@ -272,13 +274,13 @@ def compare_mc(args, root, problem, width):
     return dict(summary=stats, levels=[0, 1], comparison="rtol 3e-10 atol 1e-13", max_abs=worst)
 
 
-def noh_report(output, order):
-    data = fields(output, "case=noh_wall ")
+def noh_report(output, order, problem="noh_wall"):
+    data = fields(output, f"case={problem} ")
     if (data["sites"] != "2" or data["order"] != str(order) or data["amr"] != "1" or
             float(data["t"]) != .6 or any(int(data[key]) <= 0 for key in (
                 "remote_cf_faces", "stage_bytes", "stage_packets", "updates", "regrids",
                 "refined", "coarsened", "migrated"))):
-        raise ValueError(f"incomplete distributed Noh wall evolution {data}")
+        raise ValueError(f"incomplete distributed {problem} evolution {data}")
     return data
 
 
@@ -296,6 +298,32 @@ def compare_noh(args, root):
             raise ValueError(f"missing {layout} restart comparison")
         reports[layout] = noh_report((work / layout / "two" / "run.log").read_text(), order)
     return dict(comparison="exact fields and restart", layouts=reports)
+
+
+def corner_report(output, log, layout, order, width, cycle):
+    # The comparator reconstructs the remote coarse/fine cut at the saved
+    # cycle and compares both changed-count restarts with the serial run.
+    saved = fields(output, f"PASS order={order} ")
+    live = noh_report(log, order, "noh_corner")
+    if (saved["layout"] != layout or saved["bitwise"] != "3" or
+            int(saved["cycle"]) != cycle or not 0 < float(saved["t"]) < .6 or
+            int(saved["remote_cf"]) <= 0 or not 0 < int(saved["migrated"]) <= int(live["migrated"]) or
+            int(live["nx"]) != width or int(live["steps"]) <= cycle):
+        raise ValueError(f"incomplete {layout} Noh corner restart {saved}")
+    return dict(evolution=live, checkpoint=saved)
+
+
+def compare_corner(args, root):
+    suite = Path(__file__).resolve().parents[1] / "tests" / "check_amr_corner_evolution.py"
+    work = root / "corner"
+    output = patches.run([sys.executable, "-B", suite, args.driver,
+                          args.driver.with_name("compare_amr_corner"), "--launcher", args.launcher,
+                          "--three", args.three, "--work", work], root)
+    reports = {}
+    for layout, order, width, cycle in (("patch", 1, 128, 413), ("octree", 2, 32, 137)):
+        log = (work / layout / "two" / "run.log").read_text()
+        reports[layout] = corner_report(output, log, layout, order, width, cycle)
+    return dict(comparison="exact fields and history", restarts=[1, 3], layouts=reports)
 
 
 def coupled_report(output):
@@ -331,9 +359,9 @@ def rejection(args, root, name, distributed):
     command.extend([f"--run.problem={name}", "--amr.levels=1", "--output.enabled=false",
                     "--grid.cellsPerAxis=8", "--run.finalTime=.00001"])
     message = "Distributed AMR requires a patch problem and at least two HPX localities"
-    if name == "noh_wall":
+    if name in ("noh_wall", "noh_corner"):
         command.append("--amr.subcycle=true")
-        message = "noh_wall AMR requires --amr.subcycle=false"
+        message = f"{name} AMR requires --amr.subcycle=false"
     elif name == "radiation_hydro_3d":
         command.append("--grid.order=2")
         message = "Coupled AMR requires grid.order=3"
@@ -349,7 +377,7 @@ def main():
     parser.add_argument("driver", type=Path)
     parser.add_argument("--compare", type=Path)
     parser.add_argument("--launcher")
-    parser.add_argument("--three", help="three-locality HPX launcher for coupled restarts")
+    parser.add_argument("--three", help="three-locality HPX launcher for corner and coupled restarts")
     parser.add_argument("--legacy", action="store_true", help="pre-catalog binaries only")
     parser.add_argument("--gravity-checkpoints", action="store_true",
                         help="also write and compare checkpoints for gas-only gravity waves")
@@ -387,17 +415,20 @@ def main():
         with tempfile.TemporaryDirectory(prefix="octoII-reject-") as root:
             rejection(args, root, "sod", False)
             rejection(args, root, "noh_wall", True)
+            rejection(args, root, "noh_corner", True)
             rejection(args, root, "radiation_hydro_3d", True)
             for name in pilots:
                 rejection(args, root, name, True)
-        print(json.dumps(dict(rejected=["one-site sod", "subcycled noh_wall",
+        print(json.dumps(dict(rejected=["one-site sod", "subcycled noh_wall", "subcycled noh_corner",
                                         "order-2 radiation_hydro_3d", *pilots])))
         return 0
     names = args.case or (list(cases)[:4] if args.first else list(cases))
     if len(set(names)) != len(names) or set(names) - cases.keys():
         parser.error("unknown or repeated control")
-    if "radiation_hydro_3d" in names and not (args.three and shlex.split(args.three)):
-        parser.error("radiation_hydro_3d also needs a three-locality HPX --three launcher")
+    if not (args.three and shlex.split(args.three)):
+        for name in names:
+            if cases[name][0] in ("corner", "coupled"):
+                parser.error(f"{name} also needs a three-locality HPX --three launcher")
     failed = passed = 0
     for name in names:
         family, *params = cases[name]
@@ -408,6 +439,8 @@ def main():
             with tempfile.TemporaryDirectory(prefix="octoII-amr-") as root:
                 if family == "noh":
                     report = compare_noh(args, Path(root))
+                elif family == "corner":
+                    report = compare_corner(args, Path(root))
                 elif family == "coupled":
                     report = compare_coupled(args, Path(root))
                 elif family == "mcfld":
