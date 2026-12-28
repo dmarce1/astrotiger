@@ -1282,6 +1282,7 @@ if(BUILD_TESTING)
     tests/test_mcfld_clock.cpp)
   target_link_libraries(mcfld_tests PRIVATE mcfld GTest::gtest_main)
   gtest_discover_tests(mcfld_tests)
+  include(cmake/mcfld_packet_owners.cmake)
 
   problem_test(Mcfld --run.problem=mcfld --grid.cellsPerAxis=4 --run.finalTime=0.04)
   set_tests_properties(Problems.Mcfld PROPERTIES PASS_REGULAR_EXPRESSION

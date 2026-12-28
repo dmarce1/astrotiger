@@ -1,0 +1,62 @@
+// Private CPU flight interval on a fixed, face-balanced MCFLD octree.
+// All sites enter in order, even those with no packets or no owned leaves.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <unordered_map>
+#include <vector>
+
+#include "distribution.hpp"
+#include "flight.hpp"
+
+namespace mcfld {
+
+namespace flight {
+    // The same CGS wire format as the native distributed flight worker.
+    Ray pack(Packet const &packet, Ticket ticket, std::uint32_t cell);
+    Packet unpack(Ray const &ray, std::uint32_t cell);
+}
+
+struct PacketPatch {
+    struct Medium {
+        Extinction absorption{}, scattering{};
+        double fleck = 1.;
+        VelocityVector frame{};
+    };
+
+    struct Result {
+        std::vector<flight::Ray> census;
+        PacketTally tally;
+        std::size_t sent = 0, terminal = 0, received = 0, resumed = 0, batches = 0;
+        explicit Result(std::size_t n) : tally(n) {}
+    };
+
+    // Only topology and the owner directory are shared at construction.
+    PacketPatch(Config const &config, LeafMesh const &mesh, std::span<unsigned const> owners);
+    std::span<std::uint32_t const> leaves() const { return global_; }
+    std::size_t ghosts() const { return remote_.size(); }
+
+    // Frozen, prescribed material in leaves() order. IDs are unique across
+    // the input census. Cell indices on input and output are global. The
+    // caller retains its starting census for retries and coupling replays.
+    Result stream(std::span<Medium const> material, std::span<flight::Ray const> input, Time dt);
+
+private:
+    struct Route {
+        std::uint32_t cell;
+        unsigned owner;
+    };
+
+    std::shared_ptr<LeafMesh const> topology(LeafMesh const &mesh, std::span<unsigned const> owners);
+
+    Config config_;
+    std::vector<std::uint32_t> global_;
+    std::unordered_map<std::uint32_t, std::uint32_t> local_;
+    std::vector<Route> remote_;
+    Grid grid_;
+};
+
+} // namespace mcfld

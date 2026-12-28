@@ -1,0 +1,20 @@
+# Internal packet-owner verification only. The MCFLD problem retains its
+# existing transport driver and the uniform CPU restriction on planar cuts.
+if(BUILD_TESTING)
+  add_executable(check_mcfld_packet_owners tests/check_mcfld_packet_owners.cpp
+    src/mcfld/packet_owners.cpp src/mcfld/distributed.cpp
+    src/mcfld/distributed_diffusion.cpp src/mcfld/hpx_hydro.cpp)
+  target_include_directories(check_mcfld_packet_owners PRIVATE src/mcfld)
+  target_link_libraries(check_mcfld_packet_owners PRIVATE mcfld amr_parallel HPX::hpx)
+  target_compile_options(check_mcfld_packet_owners PRIVATE ${CXX_FLAGS})
+  add_test(NAME Mcfld.PacketOwners COMMAND check_mcfld_packet_owners
+    --hpx:threads=1 --hpx:use-process-mask)
+  set_tests_properties(Mcfld.PacketOwners PROPERTIES TIMEOUT 120
+    ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
+  if(OCTOII_AMR_LAUNCHER)
+    add_test(NAME AmrDistributed.McfldPacketOwners COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.McfldPacketOwners PROPERTIES PROCESSORS 2 TIMEOUT 120
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
+  endif()
+endif()

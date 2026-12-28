@@ -42,6 +42,7 @@ struct LeafMesh {
 
 private:
     friend struct TransportPatch;
+    friend struct PacketPatch;
     int n_ = 0, deepest_ = 0;
     bool periodic_ = false;
     // The first n^3 entries are the roots. Negative entries point to an
