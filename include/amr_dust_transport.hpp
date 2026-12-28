@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -183,18 +184,35 @@ public:
     TransportTraffic step(Links const &links, double dt) {
         Links::checkInterval(dt);
         if (!dt) return {};
+        return transport(links, dt, false);
+    }
+
+private:
+    friend class CoupledStep;
+
+    // The coupled clock reduces the minimum of these owner limits
+    // before gas transport. An idle owner imposes no restriction.
+    double localLimit() const {
+        if (amr::refinementRatio() != ratio_)
+            throw std::invalid_argument("Stale dust transport ratio");
+        double limit = std::numeric_limits<double>::infinity();
+        for (std::size_t p = 0; p < mesh_.size(); ++p) {
+            if (!mesh_.owns(p)) continue;
+            int const n = mesh_.baseWidth() * amr::refinementPower(mesh_.region(p).level);
+            double speed = 0;
+            for (auto const &u : mesh_.state(p)) speed = std::max(speed, transport_detail::speed(u));
+            if (speed) limit = std::min(limit, (.5 / n) / speed);
+        }
+        return limit;
+    }
+
+    void undo() noexcept { mesh_.states_.swap(next_); }
+
+    TransportTraffic transport(Links const &links, double dt, bool checkedCfl) {
         std::vector<Links::Peer> peers;
         Links::checked([&] {
-            if (amr::refinementRatio() != ratio_)
-                throw std::invalid_argument("Stale dust transport ratio");
-            for (std::size_t p = 0; p < mesh_.size(); ++p) {
-                if (!mesh_.owns(p)) continue;
-                int const n = mesh_.baseWidth() * amr::refinementPower(mesh_.region(p).level);
-                double speed = 0;
-                for (auto const &u : mesh_.state(p)) speed = std::max(speed, transport_detail::speed(u));
-                if (speed && dt > (.5 / n) / speed)
-                    throw std::invalid_argument("Dust transport exceeds the CFL limit");
-            }
+            if (!checkedCfl && dt > localLimit())
+                throw std::invalid_argument("Dust transport exceeds the CFL limit");
             peers.resize(routes_.size());
             for (std::size_t site = 0; site < routes_.size(); ++site) {
                 auto &peer = peers[site];

@@ -28,6 +28,10 @@ namespace astro_cuda::hydro {
 class EulerCycle;
 }
 
+namespace dust {
+class CoupledStep;
+}
+
 namespace amr {
 
 template <typename Integrator, int D = 2, template <typename, int> class Model = EulerStateHLLC>
@@ -255,6 +259,7 @@ private:
     friend class astro_cuda::hydro::EulerCycle;
     template <class Gas>
     friend class RadiationHydro;
+    friend class ::dust::CoupledStep;
     // Between completed cycles, nState_ is free until the next stage zero.
     Fields &sourceScratch(size_t p) {
         return grids_[p].nState_;

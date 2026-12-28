@@ -20,6 +20,7 @@
 #include <hpx/hpx_init.hpp>
 
 #include "amr_dust_drag.hpp"
+#include "amr_dust_step.hpp"
 #include "amr_dust_transport.hpp"
 #include "dust.hpp"
 
@@ -83,10 +84,38 @@ void initialize(Gas &gas, bool variable) {
     }
 }
 
+void compareLevel(Gas const &gas, dust::LeafMesh const &leaves, Gas const &reference,
+    dust::Mesh const &mesh, int level, auto const &match) {
+    for (std::size_t p = 0; p < gas.size(); ++p) {
+        if (!gas.owns(p)) continue;
+        auto const &[l, box] = gas.region(p);
+        auto const &a = gas.state(p);
+        auto const &b = reference.state(p);
+        forEach(box, [&](Point const &x) {
+            auto const q = !leaves.maxLevel() ? 0 : leaves.spatialIndex().locate(leaves.layout(), l, x);
+            if (leaves.region(q).level != level) return;
+            auto const i = box.flatten(x);
+            for (int f = 0; f < 6; ++f)
+                for (std::size_t m = 0; m < a[f].size(); ++m)
+                    match(a[f][m][i], b[f][m][i]);
+        });
+    }
+    for (std::size_t p = 0; p < leaves.size(); ++p) {
+        if (!leaves.owns(p) || leaves.region(p).level != level) continue;
+        auto const &box = leaves.region(p).box;
+        forEach(box, [&](Point const &x) {
+            auto const &a = leaves.state(p)[box.flatten(x)];
+            auto const &b = mesh[mesh.index(x)];
+            match(a.rho, b.rho);
+            for (int j = 0; j < 3; ++j) match(a.momentum[j], b.momentum[j]);
+        });
+    }
+}
+
 // Dust is uniform in the existing reference code. Each implicit group
 // in this fixture falls entirely within one of its two resolutions.
 void compare(Checks &checks, Gas const &gas, dust::LeafMesh const &leaves,
-    auto const &dustLayout, bool variable, double dt, bool transported = false) {
+    bool variable, double dt, bool transported = false) {
     int const n = gas.baseWidth();
     for (int level = 0; level <= leaves.maxLevel(); ++level) {
         Gas reference(n, gas.maxLevel(), tree, 2);
@@ -98,30 +127,8 @@ void compare(Checks &checks, Gas const &gas, dust::LeafMesh const &leaves,
         });
         if (transported) mesh.transport(dt);
         dust::Hydro(reference, mesh, grain).exchange(dt);
-        for (std::size_t p = 0; p < gas.size(); ++p) {
-            if (!gas.owns(p)) continue;
-            auto const &[l, box] = gas.region(p);
-            auto const &a = gas.state(p);
-            auto const &b = reference.state(p);
-            forEach(box, [&](Point const &x) {
-                auto const q = !leaves.maxLevel() ? 0 : leaves.spatialIndex().locate(dustLayout, l, x);
-                if (leaves.region(q).level != level) return;
-                auto const i = box.flatten(x);
-                for (int f = 0; f < 6; ++f)
-                    for (std::size_t m = 0; m < a[f].size(); ++m)
-                        checks.same(a[f][m][i], b[f][m][i]);
-            });
-        }
-        for (std::size_t p = 0; p < leaves.size(); ++p) {
-            if (!leaves.owns(p) || leaves.region(p).level != level) continue;
-            auto const &box = leaves.region(p).box;
-            forEach(box, [&](Point const &x) {
-                auto const &a = leaves.state(p)[box.flatten(x)];
-                auto const &b = mesh[mesh.index(x)];
-                checks.same(a.rho, b.rho);
-                for (int j = 0; j < 3; ++j) checks.same(a.momentum[j], b.momentum[j]);
-            });
-        }
+        compareLevel(gas, leaves, reference, mesh, level,
+            [&](double a, double b) { checks.same(a, b); });
     }
 }
 
@@ -205,10 +212,10 @@ void exercise(Checks &checks, dust::Links const &links, bool variable, double st
             checks.same(gas.state(p)[5][0][0], -1.);
             gas.state(p)[5][0][0] = saved;
         }
-        compare(checks, gas, leaves, dustLayout, variable, 0.);
+        compare(checks, gas, leaves, variable, 0.);
     }
     auto const traffic = source.exchange(links, plan, g, s, dt);
-    compare(checks, gas, leaves, dustLayout, variable, dt);
+    compare(checks, gas, leaves, variable, dt);
     checks.require(!gas.lastCellUpdates(), "drag advanced gas transport");
     auto const after = budget(gas, leaves);
     double const decay = 1. / (1. + stiffness);
@@ -315,7 +322,7 @@ void fragmented(Checks &checks, dust::Links const &links, bool fineGas, int rati
         checks.same(gas.state(last)[5][0][0], -1.);
         gas.state(last)[5][0][0] = saved;
     }
-    compare(checks, gas, leaves, grains, true, 0.);
+    compare(checks, gas, leaves, true, 0.);
     if (!fineGas && ratio == 3) {
         // This bad mode is absent from both packets. Its owner vetoes
         // the update only after the reply and the other owner's solve.
@@ -326,10 +333,10 @@ void fragmented(Checks &checks, dust::Links const &links, bool fineGas, int rati
             checks.same(gas.state(0)[4][1][0], bad);
             gas.state(0)[4][1][0] = saved;
         }
-        compare(checks, gas, leaves, grains, true, 0.);
+        compare(checks, gas, leaves, true, 0.);
     }
     auto const t = source.exchange(links, plan, g, s, dt);
-    compare(checks, gas, leaves, grains, true, dt);
+    compare(checks, gas, leaves, true, dt);
     auto const after = budget(gas, leaves);
     checks.require(!gas.lastCellUpdates(), "duplicate gas step");
     std::vector<std::vector<double>> stats(links.sites);
@@ -471,7 +478,7 @@ void transport(Checks &checks, dust::Links const &links, bool refined) {
         d::CouplingPlan const plan(gas, g, leaves, s);
         dust::OwnerDrag source(gas, leaves, grain);
         source.exchange(links, plan, g, s, dt);
-        compare(checks, gas, leaves, layout, true, dt, true);
+        compare(checks, gas, leaves, true, dt, true);
         checks.require(!gas.lastCellUpdates(), "dust transport advanced gas");
     }
     std::vector<std::vector<double>> stats(links.sites);
@@ -495,6 +502,257 @@ void transport(Checks &checks, dust::Links const &links, bool refined) {
     std::printf("transport sites=%zu refined=%d ratio=%d faces=%.0f subfaces=%.0f "
                 "bytes=%.0f packets=%.0f error=%g dm=%g dp=%g\n",
         links.sites, int(refined), r, v[4], v[5], v[6], v[7], v[8], v[0], dp);
+}
+
+// Step budgets use actual owner volumes. Pressureless transport only
+// evolves mass and momentum, so separately measure kinetic mixing.
+std::array<long double, 3> masses(Gas const &gas, dust::LeafMesh const &leaves) {
+    std::array<long double, 3> sum{};
+    for (std::size_t p = 0; p < gas.size(); ++p) {
+        if (!gas.owns(p)) continue;
+        long double const n = gas.baseWidth() * amr::refinementPower(gas.region(p).level);
+        auto const &rho = gas.state(p)[3][0];
+        for (std::size_t i = 0; i < rho.size(); ++i) sum[0] += rho[i] / (n * n * n);
+    }
+    for (std::size_t p = 0; p < leaves.size(); ++p) {
+        long double const n = leaves.baseWidth() * amr::refinementPower(leaves.region(p).level);
+        for (auto const &u : leaves.state(p)) {
+            sum[1] += u.rho / (n * n * n);
+            if (u.rho)
+                for (long double m : u.momentum) sum[2] += .5L * m * m / (u.rho * n * n * n);
+        }
+    }
+    return sum;
+}
+
+void joint(Checks &checks, dust::Links const &links, int ratio, AmrPartition cut, bool fast) {
+    globalOptions.amr.ratio = ratio;
+    int constexpr ng = 6;
+    int const nd = fast ? ng * ratio : ng;
+    auto const layout = amr::makeLayout<3>(ng, {{{1, 1, 1}}}, tree, 2);
+    // Vary the actual work split, keeping the transport synchronized.
+    auto owners = d::partition(layout, 1, links.sites, true, cut);
+    if (links.sites > 1 && cut == AmrPartition::domain)
+        checks.require(owners != d::partition(layout, 1, links.sites, true, AmrPartition::level),
+            "expected distinct owner cuts");
+    Gas gas(ng, 1, layout, std::move(owners), {}, {}, true);
+    Gas serial(ng, 1, tree, 2);
+    serial.reset(layout);
+    initialize(gas, true);
+    initialize(serial, true);
+    dust::LeafMesh leaves(nd, 0, amr::makeLayout<3>(nd, {}, tree, 2));
+    dust::Mesh mesh(nd);
+    forEach(amr::Region<3>(nd), [&](Point const &x) { mesh[mesh.index(x)] = initialDust(x, true); });
+    if (fast) {
+        Point const x{nd - 1, nd - 1, nd - 1};
+        auto const p = leaves.spatialIndex().locate(leaves.layout(), 0, x);
+        checks.require(leaves.owner(p) == links.sites - 1, "fast grain has wrong owner");
+        mesh[mesh.index(x)] = {0x1p-20, {0x1p-11, 0., 0.}};
+    }
+    for (std::size_t p = 0; p < leaves.size(); ++p) {
+        if (!leaves.owns(p)) continue;
+        auto const &box = leaves.region(p).box;
+        forEach(box, [&](Point const &x) { leaves.state(p)[box.flatten(x)] = mesh[mesh.index(x)]; });
+    }
+    double time = .125;
+    dust::Hydro oracle(serial, mesh, grain);
+    dust::CoupledStep cycle(gas, g, leaves, s, grain, time);
+    if (links.sites > 1) {
+        checks.rejects([&] { cycle.advance(links, g, s, links.me ? 1. : .375); });
+        checks.rejects([&] { cycle.advance(links, g, links.me ? d::MeshStamp{s.id, 1} : s, 1.); });
+    }
+    // A bad dust donor must be rejected before its peers enter gas
+    // transport. A CFL interval below the clock spacing must be too.
+    auto const p = leaves.size() - 1;
+    auto const bytesBefore = gas.payloadBytes();
+    for (auto const bad : {dust::State{-1., {}}, dust::State{1., {0x1p60, 0., 0.}}}) {
+        dust::State saved{};
+        if (leaves.owns(p)) saved = std::exchange(leaves.state(p)[0], bad);
+        checks.rejects([&] { cycle.advance(links, g, s, 1.); });
+        if (leaves.owns(p)) leaves.state(p)[0] = saved;
+    }
+    checks.require(gas.payloadBytes() == bytesBefore && gas.lastCellUpdates() == 0,
+        "invalid dust interval reached gas");
+    for (std::size_t step = 0; step < 2; ++step) {
+        double const finalTime = step ? time + 0x1p-22 : 1.;
+        auto const before = budget(gas, leaves);
+        auto const mass = masses(gas, leaves);
+        auto const savedUpdates = gas.lastCellUpdates();
+        auto const savedFine = gas.lastFineSteps();
+        auto const bytes = gas.payloadBytes(), packets = gas.packets();
+        // Both transports and the drag replies have completed when the
+        // final owner vetoes. Retry in place on the very same channels.
+        int votes = 0;
+        dust::StepReport trial;
+        checks.rejects([&] {
+            cycle.advance(links, g, s, finalTime, [&](dust::StepReport const &r) {
+                ++votes;
+                trial = r;
+                if (links.me + 1 == links.sites) throw std::domain_error("Late dust veto");
+            });
+        });
+        checks.require(votes == 1, "missed late vote");
+        checks.same(cycle.time(), time);
+        checks.require(cycle.steps() == step && gas.lastCellUpdates() == savedUpdates &&
+            gas.lastFineSteps() == savedFine, "veto published update count");
+        compareLevel(gas, leaves, serial, mesh, 0, [&](double a, double b) { checks.same(a, b); });
+
+        double const limit = mesh.timeStep();
+        double const dt = oracle.advance(time, finalTime);
+        if (step) checks.same(dt, finalTime - time);
+        else if (fast) {
+            double const rounded = time + limit;
+            checks.require(rounded - time > limit, "dust CFL fixture should round up");
+            checks.same(dt, std::nextafter(rounded, time) - time);
+        } else checks.require(dt < std::min(limit, finalTime - time), "expected gas CFL");
+
+        Budget advected{};
+        long double mixing = 0;
+        auto const result = cycle.advance(links, g, s, finalTime, [&](dust::StepReport const &) {
+            advected = budget(gas, leaves);
+            mixing = masses(gas, leaves)[2] - mass[2];
+        });
+        time += dt;
+        checks.same(cycle.time(), time);
+        checks.same(trial.dt, dt);
+        checks.same(result.dt, dt);
+        checks.require(cycle.steps() == step + 1 && gas.lastFineSteps() == 1 &&
+            result.gasUpdates == gas.cells() && gas.lastCellUpdates() == serial.lastCellUpdates(),
+            "wrong accepted gas schedule");
+        checks.require(trial.gas.bytes == result.gas.bytes && trial.gas.packets == result.gas.packets &&
+            gas.payloadBytes() - bytes == 2 * result.gas.bytes &&
+            gas.packets() - packets == 2 * result.gas.packets, "unexpected gas replay traffic");
+        compareLevel(gas, leaves, serial, mesh, 0, [&](double a, double b) { checks.same(a, b); });
+        auto const after = budget(gas, leaves);
+        auto const endMass = masses(gas, leaves);
+        long double const heat = after[4] - advected[4];
+        std::vector<std::vector<double>> stats(links.sites);
+        auto &row = stats.front();
+        row = {double(endMass[0] - mass[0]), double(endMass[1] - mass[1]),
+            double(after[0] - before[0]), double(after[1] - before[1]), double(after[2] - before[2]),
+            double(after[3] - before[3] - mixing), double(heat + after[5] - advected[5]),
+            double(heat), double(mixing)};
+        for (auto n : {result.gas.bytes, result.gas.packets, result.dust.bytes, result.dust.packets,
+                 result.dust.remoteFaces, result.drag.bytes, result.drag.packets,
+                 result.drag.gasFiner, result.drag.dustFiner})
+            row.push_back(double(n));
+        auto rows = d::exchange(std::move(stats));
+        if (links.me) continue;
+        auto &v = rows.front();
+        for (std::size_t i = 1; i < rows.size(); ++i)
+            for (std::size_t j = 0; j < v.size(); ++j) v[j] += rows[i][j];
+        for (int i = 0; i < 7; ++i)
+            checks.require(std::abs(v[i]) < 5.e-14, "gas-dust step conservation");
+        checks.require(v[7] > 0 && v[8] < 0, "missing heat or transport mixing");
+        for (int i = 9; i < 16; ++i)
+            checks.require((v[i] > 0) == (links.sites > 1), "missing or unexpected joint traffic");
+        if (links.sites > 1) checks.require(v[fast ? 17 : 16] > 0, "missing remote drag direction");
+        std::printf("joint sites=%zu r=%d cut=%s fast=%d step=%zu dt=%.17g gas_updates=%zu "
+                    "gas=%.0f/%.0f dust=%.0f/%.0f faces=%.0f drag=%.0f/%.0f finer=%.0f/%.0f "
+                    "dm=%g/%g dp=%g dE=%g heat=%g residual=%g mixing=%g\n",
+            links.sites, ratio, cut == AmrPartition::level ? "level" : "domain", int(fast),
+            cycle.steps(), dt, result.gasUpdates,
+            v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[0], v[1],
+            std::hypot(v[2], v[3], v[4]), v[5], v[7], v[6], v[8]);
+    }
+}
+
+// When both fields refine different blocks, use an independent fine
+// lattice for FV, then the uniform serial drag solver at each occupied
+// dust resolution. Each recoil group belongs entirely to one resolution.
+void displaced(Checks &checks, dust::Links const &links) {
+    constexpr int n = 6, r = 3;
+    constexpr double end = 0x1p-12;
+    globalOptions.amr.ratio = r;
+    auto const layout = amr::makeLayout<3>(n, {{{1, 1, 1}}}, tree, 2);
+    Gas gas(n, 1, layout, d::partition(layout, 1, links.sites, true), {}, {}, true);
+    initialize(gas, true);
+    dust::LeafMesh leaves(n, 1, amr::makeLayout<3>(n, {{{4, 4, 4}, {2, 2, 2}, {2, 4, 4}}}, tree, 2));
+    dust::Mesh fine(n * r);
+    for (std::size_t p = 0; p < leaves.size(); ++p) {
+        auto const &[level, box] = leaves.region(p);
+        forEach(box, [&](Point const &x) {
+            auto const u = initialDust(x, true);
+            if (leaves.owns(p)) leaves.state(p)[box.flatten(x)] = u;
+            if (level) fine[fine.index(x)] = u;
+            else for (int c = 0; c < r * r * r; ++c) fine[fine.index(amr::childPoint(x, c))] = u;
+        });
+    }
+    auto const before = budget(gas, leaves);
+    auto const mass = masses(gas, leaves);
+    dust::CoupledStep cycle(gas, g, leaves, s, grain);
+    bool visited = false;
+    checks.rejects([&] {
+        cycle.advance(links, g, s, end, [&](dust::StepReport const &) {
+            visited = true;
+            if (links.me + 1 == links.sites) throw std::domain_error("Late mixed veto");
+        });
+    });
+    checks.require(visited && cycle.time() == 0 && !cycle.steps() && !gas.lastCellUpdates() &&
+        !gas.lastFineSteps(), "mixed step clock rollback");
+    compare(checks, gas, leaves, true, 0.);
+    long double mixing = 0;
+    auto const result = cycle.advance(links, g, s, end, [&](dust::StepReport const &) {
+        mixing = masses(gas, leaves)[2] - mass[2];
+    });
+    checks.same(cycle.time(), end);
+    checks.require(cycle.steps() == 1 && result.gasUpdates == gas.cells(), "mixed gas clock");
+    Gas serial(n, 1, tree, 2);
+    serial.reset(layout);
+    initialize(serial, true);
+    checks.same(serial.advance(0., end), result.dt);
+    fine.transport(end);
+    double error = 0;
+    auto const match = [&](double a, double b) {
+        checks.require(std::abs(a - b) < 1.e-14, "mixed step differs from serial projection");
+        error = std::max(error, std::abs(a - b));
+    };
+    {
+        Gas coarseGas(n, 1, tree, 2);
+        coarseGas.reset(layout);
+        for (std::size_t p = 0; p < layout.size(); ++p) coarseGas.state(p) = serial.state(p);
+        dust::Mesh coarse(n);
+        forEach(amr::Region<3>(n), [&](Point const &x) {
+            auto &u = coarse[coarse.index(x)];
+            for (int c = 0; c < r * r * r; ++c) {
+                auto const &v = fine[fine.index(amr::childPoint(x, c))];
+                u.rho += v.rho;
+                for (int j = 0; j < 3; ++j) u.momentum[j] += v.momentum[j];
+            }
+            u.rho /= r * r * r;
+            for (double &m : u.momentum) m /= r * r * r;
+        });
+        dust::Hydro(coarseGas, coarse, grain).exchange(end);
+        compareLevel(gas, leaves, coarseGas, coarse, 0, match);
+    }
+    dust::Hydro(serial, fine, grain).exchange(end);
+    compareLevel(gas, leaves, serial, fine, 1, match);
+    auto const after = budget(gas, leaves);
+    auto const endMass = masses(gas, leaves);
+    std::vector<std::vector<double>> stats(links.sites);
+    auto &row = stats.front();
+    row = {double(endMass[0] - mass[0]), double(endMass[1] - mass[1]),
+        double(after[0] - before[0]), double(after[1] - before[1]), double(after[2] - before[2]),
+        double(after[3] - before[3] - mixing)};
+    for (auto v : {result.gas.bytes, result.gas.packets, result.dust.bytes, result.dust.packets,
+             result.dust.remoteSubfaces, result.drag.bytes, result.drag.packets,
+             result.drag.gasFiner, result.drag.dustFiner, result.drag.splitGroups})
+        row.push_back(double(v));
+    row.push_back(error);
+    auto rows = d::exchange(std::move(stats));
+    if (links.me) return;
+    auto &v = rows.front();
+    for (std::size_t i = 1; i < rows.size(); ++i) {
+        for (int j = 0; j < 16; ++j) v[j] += rows[i][j];
+        v[16] = std::max(v[16], rows[i][16]);
+    }
+    for (int i = 0; i < 6; ++i) checks.require(std::abs(v[i]) < 5.e-14, "mixed step conservation");
+    for (int i = 6; i < 16; ++i)
+        checks.require((v[i] > 0) == (links.sites > 1), "mixed remote coverage");
+    std::printf("mixed sites=%zu gas_updates=%zu gas=%.0f/%.0f dust=%.0f/%.0f subfaces=%.0f "
+                "drag=%.0f/%.0f finer=%.0f/%.0f shared=%.0f dm=%g/%g dp=%g dE=%g error=%g\n",
+        links.sites, result.gasUpdates, v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13],
+        v[14], v[15], v[0], v[1], std::hypot(v[2], v[3], v[4]), v[5], v[16]);
 }
 
 }    // namespace
@@ -527,6 +785,11 @@ int checkDrag() {
         transport(checks, links, true);
     }
     transport(checks, links, false);
+    for (auto cut : {AmrPartition::level, AmrPartition::domain}) {
+        joint(checks, links, 3, cut, false);
+        joint(checks, links, 2, cut, true);
+    }
+    displaced(checks, links);
     globalOptions.amr.ratio = 2;
     return checks.errors;
 }
