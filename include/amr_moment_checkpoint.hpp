@@ -35,6 +35,8 @@ class PulseCheckpoint {
     static constexpr hsize_t columns = PulseLine::kModeCount * PulseLine::State::kFields;
     static constexpr char original[] = "gaussian_pulse_m1_dg_v1";
     static constexpr char tagged[] = "gaussian_pulse_m1_dg_tiles_v1";
+    static constexpr char variable[] = "gaussian_pulse_m1_dg_tiles_v2";
+    static constexpr char flags[] = "refined_tiles";
     static constexpr int batch = 64;
 
     static void require(bool ok) {
@@ -56,19 +58,43 @@ class PulseCheckpoint {
         return status;
     }
 
-    // Keep the original symmetric schema. The general case encodes all
-    // tile decisions exactly as two 32-bit integers, including bit 63.
+    // Both original schemas use width 256. Other widths store the
+    // packed flags in a dataset with one row per 64 tiles.
     // Complement words detect changes to the mask with unchanged cell
     // count. The record does not authenticate the checkpoint.
-    static auto header(Geometry g, int cycle, double time) {
-        return std::array{double(g.gap), double(cycle), time, double(Run::width),
+    static auto header(Geometry const& g, int cycle, double time) {
+        auto const first = g.mask.empty() ? 0 : g.mask.front();
+        return std::array{double(g.gap), double(cycle), time, double(g.base),
             double(PulseLine::kModeCount), 2., double(g.threshold ? Run::tile : Run::band),
             double(Run::interval), kGaussianOpacities.chi, g.threshold,
-            double(std::uint32_t(g.mask)), double(g.mask >> 32),
-            double(std::uint32_t(~g.mask)), double(~g.mask >> 32)};
+            double(std::uint32_t(first)), double(first >> 32),
+            double(std::uint32_t(~first)), double(~first >> 32)};
     }
 
-    static hsize_t length(bool adaptive) { return adaptive ? 14 : 9; }
+    using WordRow = std::array<std::uint64_t, 2>;
+
+    static void writeTags(H5::H5File& file, TagWords const& mask) {
+        std::vector<WordRow> rows;
+        rows.reserve(mask.size());
+        for (auto word : mask) rows.push_back({word, ~word});
+        hsize_t const shape[] = {rows.size(), 2};
+        auto const& type = H5::PredType::NATIVE_UINT64;
+        file.createDataSet(flags, type, H5::DataSpace(2, shape)).write(rows.data(), type);
+    }
+
+    static void readTags(H5::H5File& file, TagWords& mask, int base) {
+        hsize_t const shape[] = {wordCount(base), 2};
+        auto const& type = H5::PredType::NATIVE_UINT64;
+        auto data = file.openDataSet(flags);
+        checkpoint::requireDataset(data, H5::DataSpace(2, shape), type, flags, file.getFileName());
+        std::vector<WordRow> rows(shape[0]);
+        data.read(rows.data(), type);
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            require(rows[i][0] == ~rows[i][1]);
+            mask[i] = rows[i][0];
+        }
+        require(validTags(mask, base));
+    }
 
     struct Slice {
         int first = 0, end = 0;
@@ -167,10 +193,12 @@ public:
             temp.owned = true;
             auto const values = header(run.geometry_, run.cycle_, run.time_);
             bool const adaptive = run.geometry_.threshold > 0;
-            auto const count = length(adaptive);
+            bool const packed = run.baseWidth() != Run::width;
+            hsize_t const count = packed ? 10 : adaptive ? 14 : 9;
             auto const& type = H5::PredType::NATIVE_DOUBLE;
-            file->createDataSet(adaptive ? tagged : original, type, H5::DataSpace(1, &count))
-                .write(values.data(), type);
+            file->createDataSet(packed ? variable : adaptive ? tagged : original,
+                type, H5::DataSpace(1, &count)).write(values.data(), type);
+            if (packed) writeTags(*file, run.tileWords());
         });
         CheckpointTraffic stats;
         transfer<true>(run, file.get(), path, stats);
@@ -182,19 +210,25 @@ public:
     }
 
     static Run load(std::string const& path, Placement placement = Placement::natural,
-        CheckpointTraffic* traffic = nullptr) {
-        auto const bounds = distributed::maximum({double(placement == Placement::serial ||
-            refinementRatio() != 2), double(placement == Placement::natural),
-            double(placement == Placement::reversed), 0});
-        require(!bounds[0] && bounds[1] + bounds[2] == 1);
+        CheckpointTraffic* traffic = nullptr, int expectedWidth = Run::width) {
+        bool const valid = placement != Placement::serial && refinementRatio() == 2 &&
+            fitsHierarchy<1>(expectedWidth, 1);
+        double const span = valid ? expectedWidth : 0;
+        auto const bounds = distributed::maximum({span, -span, double(placement == Placement::natural),
+            double(placement == Placement::reversed)});
+        require(bounds[0] > 0 && bounds[0] == -bounds[1] && bounds[2] + bounds[3] == 1);
+        bool const packed = expectedWidth != Run::width;
+        TagWords mask(packed ? wordCount(expectedWidth) : 0);
         std::unique_ptr<H5::H5File> file;
         std::array<double, 4> tags{};
         auto const state = console([&](auto& status) {
             file = std::make_unique<H5::H5File>(path, H5F_ACC_RDONLY);
-            bool const adaptive = file->nameExists(tagged);
-            require(adaptive != file->nameExists(original));
-            auto const* key = adaptive ? tagged : original;
-            auto const count = length(adaptive);
+            bool const legacy = file->nameExists(tagged);
+            bool const adaptive = packed || legacy;
+            require(packed == file->nameExists(variable) &&
+                int(legacy) + int(packed) + int(file->nameExists(original)) == 1);
+            auto const* key = packed ? variable : legacy ? tagged : original;
+            hsize_t const count = packed ? 10 : adaptive ? 14 : 9;
             auto const data = file->openDataSet(key);
             auto const& type = H5::PredType::NATIVE_DOUBLE;
             checkpoint::requireDataset(data, H5::DataSpace(1, &count), type, key, path);
@@ -203,24 +237,36 @@ public:
             double const gap = values[0], cycle = values[1], time = values[2];
             require(cycle > 0 && cycle < std::numeric_limits<int>::max() && cycle == std::floor(cycle) &&
                 time > 0 && std::isfinite(time));
+            require(values[3] == expectedWidth);
             if (adaptive) {
                 require(gap == 0 && values[9] > 0 && std::isfinite(values[9]));
-                for (int i : {10, 11}) {
+                if (packed) {
+                    readTags(*file, mask, expectedWidth);
+                } else {
                     constexpr double full = std::numeric_limits<std::uint32_t>::max();
-                    require(values[i] >= 0 && values[i] <= full && values[i] == std::floor(values[i]) &&
-                        values[i + 2] == full - values[i]);
+                    for (int i : {10, 11})
+                        require(values[i] >= 0 && values[i] <= full && values[i] == std::floor(values[i]) &&
+                            values[i + 2] == full - values[i]);
                 }
                 tags = {values[9], values[10], values[11], 0};
             } else {
                 require(gap >= 0 && gap <= Run::width && gap == std::floor(gap));
             }
-            auto const schema = header(Geometry{0, tags[0], 0}, 0, 0);
+            auto const schema = header(Geometry{0, tags[0], expectedWidth, {}}, 0, 0);
             require(std::equal(values.begin() + 3, values.begin() + 9, schema.begin() + 3));
-            status = {0, gap, cycle, time};
+            status = {0, packed ? tags[0] : gap, cycle, time};
         });
-        tags = distributed::maximum(tags);
-        Geometry const g{int(state[1]), tags[0], std::uint64_t(tags[1]) | (std::uint64_t(tags[2]) << 32)};
-        Run run(placement, g, int(state[2]), state[3]);
+        int gap = 0;
+        if (packed) {
+            tags[0] = state[1];
+            if (distributed::sites() > 1) mask = unionTags(std::move(mask));
+        } else {
+            gap = int(state[1]);
+            tags = distributed::maximum(tags);
+            if (tags[0]) mask.push_back(std::uint64_t(tags[1]) | (std::uint64_t(tags[2]) << 32));
+        }
+        Run run(placement, Geometry{gap, tags[0], expectedWidth, std::move(mask)},
+            int(state[2]), state[3]);
         CheckpointTraffic stats;
         transfer<false>(run, file.get(), path, stats);
         require(run.line_.limit(false, true));

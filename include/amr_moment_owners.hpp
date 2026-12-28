@@ -27,7 +27,7 @@ struct Traffic {
     // Per owner. Count only numeric trace payloads and nonempty peer
     // buffers here. HPX collective participation is accounted separately.
     std::size_t bytes = 0, buffers = 0, mixed = 0, traces = 0;
-    std::size_t exchanges = 0, reductions = 0;
+    std::size_t exchanges = 0, reductions = 0, mixedSeam = 0;
 };
 
 class PulseLine {
@@ -60,7 +60,7 @@ private:
         int left, right; // Local patch slots. A missing slot denotes a remote trace.
         std::size_t peer;
         double depth;
-        bool mixed;
+        bool mixed, seam;
     };
     struct Retry {};
 
@@ -68,6 +68,7 @@ private:
     std::vector<Link> links_;
     std::vector<std::size_t> sizes_;
     std::size_t sites_;
+    int width_;
     double finest_;
     int count_ = 0;
     bool ready_ = false;
@@ -156,6 +157,7 @@ private:
                 auto& packet = send[edge.peer];
                 packet.insert(packet.end(), u.begin(), u.end());
                 traffic_.mixed += edge.mixed;
+                traffic_.mixedSeam += edge.mixed && edge.seam;
                 ++traffic_.traces;
             }
             for (auto const& packet : send) {
@@ -284,16 +286,16 @@ private:
 
     // A candidate layout only needs the projected trial field until all
     // participants accept it. Retire the previous stages before resizing.
-    PulseLine(Layout const& layout, Placement placement, bool staging)
-      : sites_(placement == Placement::serial ? 1 : distributed::sites()), finest_(1. / width) {
+    PulseLine(Layout const& layout, Placement placement, bool staging, int baseWidth)
+      : sites_(placement == Placement::serial ? 1 : distributed::sites()), width_(baseWidth), finest_(0.) {
         int levels = 0;
         for (auto const& p : layout) levels = std::max(levels, p.level);
-        ExchangePlanD<1> plan(layout, width, validateLayout(layout, width), false);
+        ExchangePlanD<1> plan(layout, width_, validateLayout(layout, width_), false);
         auto const owner = owners(layout, levels, sites_, placement);
         auto const me = sites_ == 1 ? 0 : distributed::rank();
         std::vector<int> slot(layout.size(), -1);
         sizes_.resize(sites_);
-        auto const dx = [](int level) { return 1. / (width * refinementPower(level)); };
+        auto const dx = [this](int level) { return 1. / (width_ * refinementPower(level)); };
         finest_ = dx(levels);
         for (std::size_t p = 0; p < layout.size(); ++p) {
             if (owner[p] != me) continue;
@@ -309,7 +311,8 @@ private:
             auto const peer = owner[a] == me ? owner[b] : owner[a];
             int const l = layout[a].level, r = layout[b].level;
             // The same centre-to-centre optical depth as amr::Radiation.
-            links_.push_back({slot[a], slot[b], peer, 0.5 * chi * (dx(l) + dx(r)), l != r});
+            links_.push_back({slot[a], slot[b], peer, 0.5 * chi * (dx(l) + dx(r)),
+                l != r, layout[b].box.lowerBound(0) == 0});
             if (peer != me) sizes_[peer] += State::kFields;
         }
         allocate(trial_);
@@ -319,8 +322,9 @@ private:
 public:
     // The layout and placement must be identical on all participants.
     // Empty owners join every collective without allocating any cell modes.
-    explicit PulseLine(Layout const& layout, Placement placement = Placement::natural)
-      : PulseLine(layout, placement, false) {}
+    explicit PulseLine(Layout const& layout, Placement placement = Placement::natural,
+        int baseWidth = width)
+      : PulseLine(layout, placement, false, baseWidth) {}
 
     void initialize(auto const& profile) {
         bool failed = false;
@@ -365,7 +369,7 @@ public:
             valid ? lightRatio : 0., valid ? -lightRatio : 0.});
         if (!(bounds[0] > 0 && bounds[0] == -bounds[1] && bounds[2] == -bounds[3]))
             throw std::invalid_argument("Invalid or inconsistent M1 pulse step");
-        scattering_.advance(*this, dt, chi, chi / width, lightRatio);
+        scattering_.advance(*this, dt, chi, chi / width_, lightRatio);
     }
 
     void visit(auto const& consume) const {
