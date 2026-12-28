@@ -1,6 +1,6 @@
 # Periodic gas and dust slip on adaptive meshes
 
-This private CPU check uses the concentration, initial velocities and grain
+The cosine case in this private CPU check uses the concentration, initial velocities and grain
 parameters from [dust_hydro.cpp](../dust_hydro.cpp). Start both meshes on
 a uniform 6³ grid of 2³ blocks. Cap each synchronized interval at the next
 of 32 equally spaced times through 0.05. Check the gas jump indicator every
@@ -14,7 +14,7 @@ Set `work` to an existing absolute scratch directory and `two` and `three`
 to the launcher commands. Use an empty `three` for a two-site build.
 In a private test build, supply the normal HPX and HDF5 dependencies,
 enable testing and provide a two-locality HPX launcher. The optional second
-launcher adds the three-locality restart. Each launcher takes the executable
+launcher adds three-locality checks. Each launcher takes the executable
 and its arguments and places one HPX worker per assigned physical core.
 
 ```sh
@@ -58,3 +58,51 @@ and remapping. `drag_residual` isolates the source exchange.
   Checkpoint metadata bytes are separate. These counters exclude the
   verification reads, rejected remap, diagnostic reduction, collective
   votes and HPX framing. They measure work and payload only.
+
+## Moving peaks across the periodic boundary
+
+The `DustSlipSeam` cases run with the command above. To select only these
+cases use `-R AmrDistributed.DustSlipSeam`. This test follows the periodic
+density advection example in [Deiterding's AMROC notes](https://rdeiterding.website/pub/AMROC/lecture2.pdf#page=79).
+The two interacting fluids have different velocities, so this case uses
+flux balance and serial field comparisons instead of an imposed rigid shift.
+
+Both meshes begin at 6³ and allow one 3:1 refinement. The gas starts at
+unit density with a single denser cell at (3,3,5), constant pressure and
+axial velocity 0.5. The dust starts at density 0.1 with an offset peak
+at (1,1,5), a shoulder at (1,1,0) and axial velocity 0.525. A synchronized
+step is capped at 0.005 through time 0.26. Gas tags are due every third
+step and dust tags every fourth. These schedules exercise separate changes
+of ownership as well as steps on which both meshes reconsider refinement.
+
+The two-owner writer saves both fields on either side of the gas remap at
+step 21 and the dust remap at step 32, then saves the final state. One and
+three owners each run a fresh trajectory and a continuation from the
+pending step 21. On continuation the last owner rejects each of these
+remaps after projection. The checks compare all resident coefficients,
+clocks and layouts before retry and after acceptance with the uninterrupted
+writer. They also require the same traffic and candidate size on retry.
+
+The one-owner fresh run checks the two mixed steps ending at 21 and 32
+against the unpartitioned DG solver. It expands the old dust onto a uniform
+18³ grid, takes one finite-volume step and averages over coarse cells. The
+serial `dust::Hydro` source runs separately at each dust resolution. Each
+gas mode and dust component is checked against the matching resolution.
+These temporary reference grids exist only in the one-owner test.
+
+- `peak` and `gas_peak` show the lower and upper half-box density maxima
+  before and after the segment. `balance` compares the dust mass change
+  in the lower half with the integrated donor flux at z = 1 minus that
+  at z = 0.5. All normal dust velocities must remain positive.
+- `collapse` measures kinetic energy lost during dust remaps. On one owner
+  `variance` independently sums half the mass of each collapsed child times
+  its squared velocity difference from the parent. The `variance` and
+  `maxerr` controls are inactive on distributed runs.
+- `changes` gives cumulative layout changes. `migrations` counts changes
+  that moved same-resolution cells during this segment. `moved` counts
+  those cells. Gas precedes dust.
+- `failed` gives logical remap bytes and packets for the rejected attempts,
+  separate from accepted traffic. On retry runs `extra` is the largest
+  replacement field on one owner in bytes. `live` is the largest per-owner
+  sum of both accepted fields and the replacement. These are logical
+  field sizes. They exclude scratch, geometry, plan storage and I/O buffers.

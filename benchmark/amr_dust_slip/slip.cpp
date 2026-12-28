@@ -121,7 +121,7 @@ void serialPrefix(Run const &run) {
 
 void compare(Links const &links, Run const &run, char const *path) {
     std::unique_ptr<Run> expected;
-    IO::restore(links, expected, path, cfg, run.leaves().reversed());
+    IO::restore(links, expected, path, run.parameters(), run.leaves().reversed());
     Links::checked([&] {
         auto const &other = std::as_const(*expected);
         same(run.time(), other.time());
@@ -225,11 +225,10 @@ struct Ledger {
         require(t.peakRows <= 64, "Exceeded checkpoint buffer bound");
     }
 
-    void advance(Links const &links, Run &run) {
-        auto const next = endpoint(run.steps() + 1);
+    double advance(Links const &links, Run &run, double next) {
         Budget advected;
         auto const r = run.advance(links, next, [&](auto const &) { advected = totals(run); });
-        same(run.time(), next);
+
         require(r.gasUpdates == run.gas().cells(), "Wrong synchronized gas work");
         // The DG step already reports the full layout on each owner.
         if (!links.me) gasUpdates += r.gasUpdates;
@@ -246,12 +245,18 @@ struct Ledger {
         transport += current.kinetic - advected.kinetic;
         current = totals(run);
         drag += (current.energy - advected.energy) + (current.kinetic - advected.kinetic);
+        return r.dt;
     }
 
-    void regrid(Links const &links, Run &run) {
-        auto const r = run.regrid(links);
+    static dust::Traffic payload(dust::JointRegrid const &r) {
+        dust::Traffic traffic;
         for (auto const t : {r.gas.halos, r.gas.marks, r.gas.transfer, r.gas.repair,
-                 r.dust.marks, r.dust.transfer}) add(grid, t);
+                 r.dust.marks, r.dust.transfer}) add(traffic, t);
+        return traffic;
+    }
+
+    void record(Run const &run, dust::JointRegrid const &r) {
+        add(grid, payload(r));
         gasMoved += r.gas.migrated;
         dustMoved += r.dust.migrated;
         if (run.steps() == checkpoint) jointMoved = r.dust.migrated;
@@ -365,7 +370,7 @@ void evolve(Links const &links, bool write, bool restart, bool reversed) {
                 compare(links, *run, due);
                 serialPrefix(*run);
             }
-            ledger.regrid(links, *run);
+            ledger.record(*run, run->regrid(links));
             if (joint) {
                 require(run->gasChanges() == 1 && run->changes() == 1,
                     "Expected both slip grids to change together");
@@ -374,7 +379,9 @@ void evolve(Links const &links, bool write, bool restart, bool reversed) {
             }
         }
         if (run->steps() == steps) break;
-        ledger.advance(links, *run);
+        auto const next = endpoint(run->steps() + 1);
+        ledger.advance(links, *run, next);
+        same(run->time(), next);
     }
     if (write) ledger.record(IO::save(links, *run, end));
     else compare(links, *run, end);
@@ -394,13 +401,16 @@ void exercise(Links const &links, std::string const &mode) {
     if (!links.me) std::printf("slip sites=%zu rollback=exact retry=exact endpoint=exact\n", links.sites);
 }
 
+#include "seam.ipp"
+
 }    // namespace
 
 int slip(std::string mode) {
     try {
         globalOptions.amr.ratio = 2;
         Links links;
-        exercise(links, mode);
+        if (mode.starts_with("Seam")) seam::exercise(links, mode);
+        else exercise(links, mode);
         return 0;
     } catch (std::exception const &e) {
         std::fprintf(stderr, "Slip on owner %zu: %s\n", d::rank(), e.what());
