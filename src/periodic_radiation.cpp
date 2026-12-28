@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "amr_gaussian_fv.hpp"
 #include "amr_radiation_launch.hpp"
 #include "amr_ratio.hpp"
 #include "amr_regrid.hpp"
@@ -461,17 +462,22 @@ namespace {
     }
 
     template <class State, int D>
-    size_t evolve(Run const& run, amr::Radiation<State, D>& mesh, bool planar, bool gaussian) {
+    size_t evolve(Run const& run, amr::Radiation<State, D>& mesh, bool planar, bool gaussian,
+        void (*resample)(amr::Radiation<State, D>&, int) = nullptr) {
         auto const& options = getOptions().amr;
-        // Measure Gaussian jumps against its perturbation amplitude. The
-        // nearly uniform unit background otherwise suppresses refinement.
+        // Tag on the pulse height above background: unity in the slab,
+        // a small perturbation on a unit background in the diffusion cube.
+        constexpr double height = D == 1 ? 1. : amplitude;
         auto const adapt = [&] {
-            return mesh.adapt(options.threshold, gaussian ? amplitude : 0.);
+            return mesh.adapt(options.threshold, gaussian ? height : 0.);
         };
         for (int l = 0; l < options.levels; ++l) {
             if (!adapt()) {
                 break;
             }
+            // Only the initial mesh has analytic data. Later regrids must
+            // transfer the evolved averages conservatively.
+            if (resample) resample(mesh, run.width);
         }
         amr::RegridSchedule regrid(options, mesh);
         size_t steps = 0, fineSteps = 0, updates = 0, changes = 0;
@@ -696,6 +702,10 @@ namespace {
 
 }    // namespace
 
+std::size_t evolveGaussianFV(Run const& run, PulseMesh& mesh, void (*resample)(PulseMesh&, int)) {
+    return evolve(run, mesh, true, true, resample);
+}
+
 void runPeriodicRadiation(Run const& run) {
     if (run.name == "radiation_front") {
         adaptiveFront(run);
@@ -724,8 +734,8 @@ Result evolveRadiation(Radiation<State, D>& mesh, RadiationInterval const& inter
     auto const stepping = options.amr.subcycle ? TimeStepping::subcycle : TimeStepping::synchronized;
     auto const check = [&](State& cell) {
         if constexpr (D == 1) {
-            if (!cell.sanityCheck()) {
-                throw std::runtime_error("Invalid adaptive front moments");
+            if (!std::isfinite(cell[1]) || !cell.sanityCheck()) {
+                throw std::runtime_error("Invalid adaptive slab moments");
             }
         } else if (!interval.gaussian) {
             problems::checkBeam(cell);
