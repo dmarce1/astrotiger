@@ -27,6 +27,7 @@ class Coverage(unittest.TestCase):
         self.assertEqual(self.check(), set())
         self.assertEqual(list(self.cases)[:4],
                          ["sod", "alfven_wave_3d", "streaming_front_m4", "sedov_3d"])
+        self.assertEqual(self.cases["gaussian_pulse_m1"], ["rad", 64])
         self.assertEqual(self.cases["noh_wall"], ["noh"])
         self.assertEqual(self.cases["noh_corner"], ["corner"])
         self.assertEqual(self.cases["radiation_hydro_3d"], ["coupled"])
@@ -117,6 +118,26 @@ class Traffic(unittest.TestCase):
         for cells in (12**3, 24**3):
             with self.subTest(cells=cells), self.assertRaisesRegex(ValueError, "mixed"):
                 self.inspect(self.front.replace("9792", str(cells)))
+
+    def test_gaussian_fv(self):
+        log = ("problem=gaussian_pulse_m1 final_time=1e-05 width=64 order=1 integrator=rk\n"
+               "amr dimensions=1 layout=octree patches=40 cells=80 finest_level=1 "
+               "layout_changes=0 stepping=synchronized fine_steps=1 cell_updates=80\n"
+               "localities=2 halo_bytes=64 halo_buffers=2 transfer_bytes=1800 transfer_buffers=2\n"
+               "steps=1 energy=0.12543 flux=0\n")
+
+        def inspect(output):
+            counts = patches.traffic(output, 2, "rad_gaussian_pulse_m1")
+            return coverage.inspect("gaussian_pulse_m1", "rad", 64, output, counts)
+
+        self.assertEqual(inspect(log)["setup"]["order"], "1")
+        for bad in ("dimensions=3", "order=3", "steps=0", "halo_bytes=16", "halo_buffers=1",
+                    "transfer_buffers=1", "transfer_bytes=0"):
+            with self.subTest(bad=bad), self.assertRaises((ValueError, RuntimeError)):
+                inspect(re.sub(rf"\b{bad.split('=')[0]}=\d+", bad, log))
+        for cells in ("64", "128"):
+            with self.subTest(cells=cells), self.assertRaisesRegex(ValueError, "mixed"):
+                inspect(log.replace("cells=80", "cells=" + cells).replace("updates=80", "updates=" + cells))
 
     def test_no_remote_mhd_work(self):
         output = self.front.replace("streaming_front_m4", "alfven_wave_3d").replace("order=1", "order=3")

@@ -81,7 +81,7 @@ def read_manifest():
     manifest = json.loads(MANIFEST.read_text(), object_pairs_hook=unique)
     cases, pilots = manifest["cases"], manifest["pilots"]
     dedicated = manifest["dedicated"]
-    if (manifest["schema"] != 1 or len(cases) != 40 or set(cases) & dedicated.keys() or
+    if (manifest["schema"] != 1 or len(cases) != 41 or set(cases) & dedicated.keys() or
             (cases.keys() | dedicated.keys()) & pilots.keys()):
         raise ValueError("expected distinct baseline controls, dedicated suites and pilots")
     cases.update(dedicated)
@@ -123,7 +123,7 @@ def inspect(problem, family, width, output, traffic):
     cells = int(mesh["cells"])
     expected = 3 if (problem.endswith("_3d") or family.startswith("gravity") or
                      family in ("rad", "fld")) else 2
-    if problem == "radiation_front":
+    if problem in ("radiation_front", "gaussian_pulse_m1"):
         expected = 1
     stop = .01 if family == "fld" else .0001 if problem == "cosmology_3d" else .00001
     if (dimensions != expected or setup["problem"] != problem or int(setup["width"]) != width or
@@ -137,6 +137,13 @@ def inspect(problem, family, width, output, traffic):
         raise ValueError(f"expected one step on mixed levels {mesh}")
     if traffic["localities"] != 2 or min(traffic["transfer_buffers"], traffic["transfer_bytes"]) <= 0:
         raise ValueError("missing two-owner transfers")
+    if problem == "gaussian_pulse_m1":
+        if setup["order"] != "1" or fields(output, "steps=")["steps"] != "1":
+            raise ValueError("expected one Gaussian FV1 step")
+        # The two owners exchange at least one (F,E) pair in each direction.
+        if (traffic["halo_buffers"] < 2 or traffic["halo_bytes"] < 2 * 2 * 8 or
+                traffic["transfer_buffers"] < 2):
+            raise ValueError("incomplete Gaussian owner exchange")
     if family == "mhd":
         # Synchronized RK counts remote interiors once per stage.
         if fields(output, "mode=mhd ")["cleaning"] != "ct":
@@ -356,12 +363,16 @@ def rejection(args, root, name, distributed):
     command = patches.command(args, distributed)
     if not distributed:
         command.append("--amr.distributed=true")
+    width = 64 if name == "gaussian_pulse_m1" else 8
     command.extend([f"--run.problem={name}", "--amr.levels=1", "--output.enabled=false",
-                    "--grid.cellsPerAxis=8", "--run.finalTime=.00001"])
+                    f"--grid.cellsPerAxis={width}", "--run.finalTime=.00001"])
     message = "Distributed AMR requires a patch problem and at least two HPX localities"
     if name in ("noh_wall", "noh_corner"):
         command.append("--amr.subcycle=true")
         message = f"{name} AMR requires --amr.subcycle=false"
+    elif name == "gaussian_pulse_m1":
+        command.extend(["--amr.layout=octree", "--amr.blockSize=2", "--grid.order=3"])
+        message = "gaussian_pulse_m1 AMR requires grid.order=1"
     elif name == "radiation_hydro_3d":
         command.append("--grid.order=2")
         message = "Coupled AMR requires grid.order=3"
@@ -385,7 +396,7 @@ def main():
     selection.add_argument("--check-catalog", action="store_true")
     selection.add_argument("--first", action="store_true")
     selection.add_argument("--reject", action="store_true",
-                           help="check unsupported Sod, Noh and coupled settings and gated pilots")
+                           help="check unsupported Sod, Noh, Gaussian and coupled settings and gated pilots")
     selection.add_argument("--case", action="append")
     parser.set_defaults(threads=1, distributed_threads=1, batch_cycles=0, localities=2, restart=False)
     args = parser.parse_args()
@@ -416,11 +427,12 @@ def main():
             rejection(args, root, "sod", False)
             rejection(args, root, "noh_wall", True)
             rejection(args, root, "noh_corner", True)
+            rejection(args, root, "gaussian_pulse_m1", True)
             rejection(args, root, "radiation_hydro_3d", True)
             for name in pilots:
                 rejection(args, root, name, True)
         print(json.dumps(dict(rejected=["one-site sod", "subcycled noh_wall", "subcycled noh_corner",
-                                        "order-2 radiation_hydro_3d", *pilots])))
+                                        "order-3 gaussian_pulse_m1", "order-2 radiation_hydro_3d", *pilots])))
         return 0
     names = args.case or (list(cases)[:4] if args.first else list(cases))
     if len(set(names)) != len(names) or set(names) - cases.keys():
