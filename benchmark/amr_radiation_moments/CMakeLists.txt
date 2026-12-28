@@ -38,3 +38,24 @@ if(OCTOII_AMR_THREE AND OCTOII_AMR_LAUNCHER)
   set_tests_properties(Moments.RestartOnThree PROPERTIES TIMEOUT 180 PROCESSORS 3
     FIXTURES_REQUIRED MovingM1Checkpoint)
 endif()
+
+# The thick diagonal wave is a three-dimensional DG problem.
+add_executable(check_amr_moment_diffusion
+  ${root}/tests/check_amr_moment_diffusion.cpp ${root}/src/amr_collectives.cpp)
+target_include_directories(check_amr_moment_diffusion PRIVATE ${root}/include ${SILO_INCLUDE_DIR})
+target_link_libraries(check_amr_moment_diffusion PRIVATE HPX::hpx HDF5::HDF5)
+target_compile_options(check_amr_moment_diffusion PRIVATE -Wall -fno-fast-math -ffp-contract=off)
+add_test(NAME Diffusion.OneOwner COMMAND check_amr_moment_diffusion --sites=1 ${args})
+set_tests_properties(Diffusion.OneOwner PROPERTIES TIMEOUT 300)
+if(OCTOII_AMR_LAUNCHER)
+  add_test(NAME Diffusion.TwoOwners COMMAND ${launcher} $<TARGET_FILE:check_amr_moment_diffusion>
+    --sites=2 ${args} --hpx:localities=2 --hpx:ini=hpx.parcel.mpi.enable=1)
+  set_tests_properties(Diffusion.TwoOwners PROPERTIES TIMEOUT 300 PROCESSORS 2
+    FIXTURES_SETUP DiffusionCheckpoint)
+  if(OCTOII_AMR_THREE)
+    add_test(NAME Diffusion.RestartOnThree COMMAND ${three} $<TARGET_FILE:check_amr_moment_diffusion>
+      --sites=3 ${args} --hpx:localities=3 --hpx:ini=hpx.parcel.mpi.enable=1)
+    set_tests_properties(Diffusion.RestartOnThree PROPERTIES TIMEOUT 300 PROCESSORS 3
+      FIXTURES_REQUIRED DiffusionCheckpoint)
+  endif()
+endif()

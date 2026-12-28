@@ -1,4 +1,6 @@
-# Gaussian M1 owner pilot
+# DG M1 owner pilots
+
+## Gaussian pulse
 
 This is a private CPU test for `gaussian_pulse_m1`. It registers no public
 driver. The production reference is `gaussian<RadiationState>` in
@@ -312,6 +314,128 @@ buffering and wrap through the maximum width of 16,384 base cells.
 On MrCharlie, the focused build based on `cf0e788` passed all four
 tests twice, with identical results for 97 sorted diagnostic rows.
 
+## Thick 3D cosine mode
+
+The separate `Diffusion.*` tests reproduce the physical setup of
+`problems::runDiffusion` in `src/radiation_run.cpp`. This private pilot
+uses the periodic unit cube, the default light speed ratio of one and
+physical time through 0.05. It rejects other speed ratios. The named
+uniform grid is 16³, with optical depth 10,000 per base cell and
+extinction χ = 160,000. The resolution study holds χ fixed. The initial
+energy is 1 + 0.1 cos φ and each flux component is 0.1 k sin φ / (3χ),
+where k = 2π and φ = k(x + y + z). Both paths call
+`problems::diffusion::initialize` and `Scattering<3,3>`. The independent
+uniform `HyperSubgrid` check compares all 40 coefficients per cell after
+initialization and every accepted step.
+
+The spatial operator uses total degree two, Lobatto volume and face
+quadrature, and the existing thick HLL flux with centre-to-centre optical
+depth. [Bloch et al.](https://arxiv.org/abs/2011.13926) treat the
+optically thick M1 limit with finite volumes.
+[DG-IMEX two-moment calculations](https://arxiv.org/abs/2309.04429)
+also separate explicit transport and implicit collisions. This test
+keeps the native four-stage method. A stage outside the interior of
+the Bernstein realizability cone fails collectively before transport.
+
+Each patch spans 4³ base cells. One prescribed patch contains 8³ fine
+cells. At width 16, the other 63 retain their 4³ coarse cells. All axes participate
+in the flux solve. Each owner sends its 24 face coefficients once per
+remote face and stage, grouped by peer. On refinement boundaries, one
+coarse trace supplies the four fine subfaces. Following
+[Schaal et al.](https://arxiv.org/abs/1506.06140), the fine-side
+integration and the coarse-side mass adjoint account for the face area
+exactly once. Each owner recomputes the same oriented flux.
+
+The schedule moves the refined patch from the low corner to the high
+corner after step 6, then back after step 12. This prescribed change
+tests both projections and migration. It does not model a moving peak.
+The Morton partition is recomputed after each move. Only patches
+changing owner transfer volume coefficients. The sender coarsens and
+the receiver refines when needed. A rejected move discards the trial
+field everywhere and the next attempt starts from the same modes.
+
+A two-locality run saves step 9 to HDF5. The reader repartitions the
+physical patches on three localities. No runtime owner labels are
+stored. The header records the unit speed, order, opacity, grid and
+accepted clock. A redundant patch index checks the location of the
+refined volume. Each transfer contains up to 512 rows, or 163,840 bytes
+of coefficients. This is a bound on logical row data per batch.
+HPX framing, HDF5 metadata and allocator overhead are excluded.
+
+### Diffusion diagnostics
+
+The continuum diffusion limit predicts decay rate k²/χ and a flux
+amplitude k/(3χ) times the energy amplitude for each component.
+We project the cell means onto the cosine and sine as in
+`benchmark/radiation_diffusion.cpp`. On a mixed mesh the volume weights
+are the actual cell volumes. Decay is measured only between states on
+the same grid. The reference is the diffusion limit of M1 at large χ.
+The separate full-field check directly evaluates all ten Legendre modes,
+including xy, xz and yz, at six Gauss points per axis. It integrates
+the squared error against the decaying wave over physical volume.
+Flux errors are scaled by 3χ/k.
+
+### MrCharlie checks for the 3D case
+
+Directly integrating the initial profile on each leaf gave a total
+energy error of 4.35469e-12. A separate product of one-dimensional
+Gauss sums over the refined corner predicts a shift of 4.35462e-12
+before the first step. The solver now projects each base cell as in
+the named uniform run, then splits the initial refined patch with the
+conservative DG transfer. The initial error dropped to 1.01e-17 and
+the peak error over all 18 steps was 8.41e-17 or less. The absolute
+energy tolerance stayed at 5e-13. The largest change in any of the
+four parent means across either move was 2.23e-16 or less.
+
+On the unrefined 16³ run the maximum coefficient discrepancy with the
+native solver was 4.45e-16 or less. Each row below reaches t = 0.05
+with a shortened final step. Decay ratios are relative to k²/χ.
+The later interval starts after step 1. The last column shows the
+maximum scaled L² error over the three flux components.
+
+| Mesh | Steps | First decay ratio | Later decay ratio | Energy L² | Scaled flux L² |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8³ | 5 | 1.00452125 | 1.00451960 | 1.18775e-3 | 4.58720e-3 |
+| 12³ | 7 | 1.00094350 | 1.00094236 | 3.59884e-4 | 2.16479e-3 |
+| 16³ | 9 | 1.00030430 | 1.00030349 | 1.53019e-4 | 1.24526e-3 |
+
+Halving all 18 mixed-grid steps, including the final shortened one,
+kept the moves at the same physical times. Across all final modes the
+largest absolute changes were 1.60e-12 for energy and 2.26e-5 for
+scaled flux. This is a step sensitivity check at fixed spatial resolution.
+
+On the moving grid, the first ratio was 1.00016329 and the maximum
+subsequent single-step ratio error was 1.633e-4. The largest relative
+flux amplitude error was 6.724e-5. Full-field errors at the end were
+1.53017e-4 for energy and 1.27993e-3 for scaled flux. These are
+separate diagnostics. A small error in a single Fourier projection
+does not establish full-field convergence.
+
+| Moving case | Two localities | Restart on three |
+| --- | ---: | ---: |
+| Steps | 0–18 | 9–18 |
+| Bitwise leaf comparisons with serial evolution | 86,336 | 45,440 |
+| Committed moves / vetoes | 2 / 1 | 1 / 1 |
+| Parents refined / coarsened | 128 / 128 | 64 / 64 |
+| Unchanged-level leaves migrated | 896 | 896 |
+| Remote mixed subfaces counted at both ends | 9,216 | 9,216 |
+| Stage bytes / peer buffers | 18,358,272 / 144 | 15,704,064 / 216 |
+| Migration bytes / peer buffers | 430,080 / 3 | 573,440 / 4 |
+| Checkpoint bytes / peer buffers | 716,800 / 9 | 962,560 / 11 |
+
+Every local coefficient matched the uninterrupted serial run bitwise.
+Communication totals sum the logical numeric payloads sent by owners,
+including failed moves. Each owner independently reconstructs the
+expected numbers from its patch neighbors, partition cuts and checkpoint
+batches in the test. The tests reject mismatched widths, an altered
+patch index and negative energy in the last remote checkpoint row.
+They also check for unchanged accepted fields after an invalid time
+step, inconsistent regrid, or one-sided veto.
+
+On MrCharlie, the focused build based on `1b750ac` passed all seven
+tests. The three diffusion tests passed again with the same 20 sorted
+diagnostic rows.
+
 ## Reproduce
 
 Use an HPX installation with the MPI parcelport enabled and TCP disabled.
@@ -323,6 +447,6 @@ cmake -S benchmark/amr_radiation_moments -B "$build" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG -march=native" \
   -DHPX_DIR="$HPX_DIR" \
   -DOCTOII_AMR_LAUNCHER="$launcher" -DOCTOII_AMR_THREE="$three"
-cmake --build "$build" --target check_amr_moment_owners
-ctest --test-dir "$build" -V --no-tests=error -R '^Moments[.]'
+cmake --build "$build" --target check_amr_moment_owners check_amr_moment_diffusion
+ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion)[.]'
 ```
