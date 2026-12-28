@@ -321,7 +321,7 @@ namespace {
     // These are possible distributed dispatch paths, not a guarantee that a
     // particular choice of method, refinement or backend runs on two sites.
     enum class Route {
-        none, patches, nohWall, nohCorner, leblanc, airTube, acoustic, volumeDG, radiationFV, fld, mcfld, uniform
+        none, patches, nohWall, nohCorner, leblanc, airTube, acoustic, periodicDG, radiationFV, fld, mcfld, uniform
     };
 
     struct Capability {
@@ -332,7 +332,7 @@ namespace {
             return route == Route::nohWall || route == Route::nohCorner;
         }
         bool distributedAmr() const {
-            return route == Route::patches || route == Route::volumeDG || noh() ||
+            return route == Route::patches || route == Route::periodicDG || noh() ||
                 route == Route::leblanc || route == Route::airTube || route == Route::acoustic ||
                 route == Route::radiationFV ||
                 route == Route::fld || route == Route::mcfld;
@@ -387,7 +387,7 @@ namespace {
                 patches ? Route::patches : Route::none};
         }
         if (p.solve == runMHD)
-            return {"runMHD", {}, name == "mhd_rotor_3d" ? Route::volumeDG :
+            return {"runMHD", {}, name == "mhd_rotor_3d" ? Route::periodicDG :
                 tube(name) || finiteVolumeMHD(name) ? Route::none : Route::patches};
         if (p.solve == runAmrGravity)
             return {"runAmrGravity", detail::cosmology, Route::patches};
@@ -403,11 +403,12 @@ namespace {
                 name == "noh_corner" ? Route::nohCorner :
                 name == "leblanc" ? Route::leblanc :
                 detail::airTube(name) ? Route::airTube :
-                detail::acoustic(name) ? Route::acoustic : Route::none;
+                detail::acoustic(name) ? Route::acoustic :
+                detail::advectedAir(name) ? Route::periodicDG : Route::none;
             return {"runLiteratureHydro", detail::newtonian, route};
         }
         if (p.solve == runVolumeHydro)
-            return {"runVolumeHydro", detail::newtonian, detail::volumeEuler(name) ? Route::volumeDG : Route::none};
+            return {"runVolumeHydro", detail::newtonian, detail::volumeEuler(name) ? Route::periodicDG : Route::none};
         if (p.solve == runVolumeRadiation)
             return {"runVolumeRadiation", detail::radiationModes(name)};
         if (p.solve == runLiteratureRadiation)
@@ -691,7 +692,7 @@ void run(Options const& options) {
     bool const gravity = (adaptive && gravityProblem) || selfGravity;
     bool const diffusion = name == "radiation_fld" || name == "fld";
     bool const radiationFV = adaptive && cap.route == Route::radiationFV;
-    bool const volumeDG = adaptive && cap.route == Route::volumeDG;
+    bool const periodicDG = adaptive && cap.route == Route::periodicDG;
     bool const radiation = diffusion || radiationFV || name == "radiation_front" ||
         name.starts_with("streaming_front") || name.starts_with("streaming_wave") ||
         name.starts_with("gaussian_diffusion");
@@ -710,7 +711,7 @@ void run(Options const& options) {
     bool const airTube = cap.route == Route::airTube && options.amr.levels > 0;
     bool const acoustic = cap.route == Route::acoustic && options.amr.levels > 0;
     bool const boundaryFV = noh || leblanc || airTube || acoustic;
-    bool const distributedSolver = boundaryFV || volumeDG || radiationFV ||
+    bool const distributedSolver = boundaryFV || periodicDG || radiationFV ||
         cap.route == Route::fld || cap.route == Route::mcfld ||
         cap.route == Route::uniform || (adaptive && cap.route == Route::patches) ||
         (name == "gravity" && options.gravity.solver == gravity::Method::fft);
@@ -740,7 +741,7 @@ void run(Options const& options) {
                 corner ? "Multiple Noh corner localities require amr.distributed" :
                 "Multiple Noh wall localities require amr.distributed");
         }
-    } else if (volumeDG) {
+    } else if (periodicDG) {
         if (!options.amr.distributed && amr::distributed::sites() > 1) {
             throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
         }
@@ -844,7 +845,7 @@ void run(Options const& options) {
             throw std::invalid_argument("SRHD requires 1 < hydro.gamma <= 2");
         }
         auto const selected = pn ? std::string_view(name) : key;
-        int const defaultOrder = radiationFV ? 1 : (gravity || volumeDG) ? kHydro.order : p.mesh.order;
+        int const defaultOrder = radiationFV ? 1 : (gravity || periodicDG) ? kHydro.order : p.mesh.order;
         Run const request{selected, options.run.finalTime ? options.run.finalTime : p.finalTime,
             options.grid.cellsPerAxis ? options.grid.cellsPerAxis : p.mesh.width,
             options.grid.order ? options.grid.order : defaultOrder,
@@ -855,8 +856,8 @@ void run(Options const& options) {
             request.order < 1 || request.width < 1) {
             throw std::invalid_argument("Invalid end time, order or grid width");
         }
-        if (volumeDG) {
-            detail::checkVolumeDG(name, options, request, mhd);
+        if (periodicDG) {
+            detail::checkPeriodicDG(name, options, request, mhd);
         } else if (residentCoupled) {
             auto const &a = options.amr;
             int const lightWidth = a.radiationCellsPerAxis ? a.radiationCellsPerAxis : request.width;
@@ -909,7 +910,7 @@ void run(Options const& options) {
             throw std::invalid_argument(name + " requires order 1 and grid.cellsPerAxis " +
                 (periodic ? "4-128" : "at least 4"));
         }
-        if (literatureHydro && !volumeDG && (request.width < 4 || request.order > 2)) {
+        if (literatureHydro && !periodicDG && (request.width < 4 || request.order > 2)) {
             throw std::invalid_argument(name + " requires width >= 4 and order 1 or 2");
         }
         if (radiationFV && request.order != 1) {
@@ -938,7 +939,7 @@ void run(Options const& options) {
         if (gravity && request.order != kHydro.order) {
             throw std::invalid_argument("AMR gravity requires third-order DG");
         }
-        bool const snapshots = gravity || boundaryFV || volumeDG || p.solve == runHydro || p.solve == runMHD;
+        bool const snapshots = gravity || boundaryFV || periodicDG || p.solve == runHydro || p.solve == runMHD;
         if (!snapshots && !resident && !request.restart.empty()) {
             throw std::invalid_argument("Checkpoint restart is unavailable for " + name);
         }
@@ -970,7 +971,7 @@ void run(Options const& options) {
         }
         if (gravity) {
             runAmrGravity(request);
-        } else if (volumeDG && !mhd) {
+        } else if (periodicDG && !mhd) {
             runHydro(request);
         } else if (acoustic) {
             runAmrAcoustic(request);
