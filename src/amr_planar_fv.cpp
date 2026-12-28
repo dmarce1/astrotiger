@@ -95,7 +95,7 @@ Diagnostics diagnostics(Job const& job, Mesh<State> const& mesh, Domains const& 
     Diagnostics out;
     bool const implosion = job.name == "implosion";
     bool const rt = job.name == "rayleigh_taylor";
-    bool const mach = job.name == "double_mach";
+    bool const compact = job.name == "double_mach" || job.name == "keplerian_disk";
     auto const& part = mesh.part;
     auto const read = [&](Cell c) { return r.value(mesh, c); };
     auto const sample = [&] {
@@ -119,7 +119,7 @@ Diagnostics diagnostics(Job const& job, Mesh<State> const& mesh, Domains const& 
                         out.px += weight * u[0];
                         out.py += weight * u[1];
                     }
-                } else if (!mach) {
+                } else if (!compact) {
                     auto const exact = physical::profile<State>(d, x, job.end);
                     double const den = exact.getDensity();
                     out.rho += weight * std::abs(rho - den);
@@ -171,7 +171,7 @@ Diagnostics diagnostics(Job const& job, Mesh<State> const& mesh, Domains const& 
     }
     localPhase([&] {
         if (!distributed::rank()) return;
-        if (mach)
+        if (compact)
             send[0] = {out.peak, out.peakX};
         else if (rt)
             send[0] = {out.peak, out.peakX, out.kineticY, out.maxVy};
@@ -182,7 +182,7 @@ Diagnostics diagnostics(Job const& job, Mesh<State> const& mesh, Domains const& 
     for (auto const& row : distributed::exchange(std::move(send))) {
         if (row.empty()) continue;
         out.maximum(row.at(0), row.at(1));
-        if (rt || mach) {
+        if (rt || compact) {
             if (rt) {
                 out.kineticY += row.at(2);
                 out.maxVy = std::max(out.maxVy, row.at(3));
@@ -209,8 +209,10 @@ void output(Job const& job, Mesh<State> const& mesh, Domains const& domains, Rep
     csv.exceptions(std::ios::badbit | std::ios::failbit);
     csv.open(job.name + ".csv");
     bool const noh = job.name == "noh";
+    bool const disk = job.name == "keplerian_disk";
     csv << "time,x,y,rho,vx,vy,p,energy,tau,specific_internal_energy,using_tau";
-    if (noh) csv << ",rho_reference,vx_reference,vy_reference,p_reference";
+    if (noh || disk) csv << ",rho_reference,vx_reference,vy_reference,p_reference";
+    if (disk) csv << ",r,specific_angular_momentum,circular_velocity";
     csv << ",level,dx\n" << std::setprecision(17);
     for (int p = 0; p < int(mesh.layout.size()); ++p) {
         auto const& [level, box] = mesh.layout[p];
@@ -222,11 +224,17 @@ void output(Job const& job, Mesh<State> const& mesh, Domains const& domains, Rep
                 << rho << ',' << u[0] / rho << ',' << u[1] / rho << ','
                 << pressure << ',' << u.getEnergy() << ',' << u.getTau() << ','
                 << pressure / (State::kGammaMinusOne * rho) << ',' << u.useTau(u.energyResidual(1 / rho));
-            if (noh) {
+            if (noh || disk) {
                 auto const q = physical::profile<State>(d, x, job.end);
                 double const den = q.getDensity();
                 csv << ',' << den << ',' << q[0] / den << ',' << q[1] / den
                     << ',' << q.getPressure();
+            }
+            if (disk) {
+                double const xx = d.x(x[0]), yy = d.y(x[1]);
+                double const radius = std::sqrt(xx * xx + yy * yy);
+                csv << ',' << radius << ',' << (xx * u[1] - yy * u[0]) / rho
+                    << ',' << radius * ref::omega(xx, yy);
             }
             csv << ',' << level << ',' << d.dx << '\n';
         });
@@ -240,11 +248,14 @@ void report(Job const& job, Mesh<State> const& mesh, Domains const& domains, Rep
     bool const noh = job.name == "noh";
     bool const rt = job.name == "rayleigh_taylor";
     bool const mach = job.name == "double_mach";
+    bool const disk = job.name == "keplerian_disk";
     std::array<double, 4> boundary{};
     for (int i = 0; i < 4; ++i) {
         auto const& f = r.flux[i];
-        if (mach ? !std::ranges::all_of(f, [](double v) { return std::isfinite(v); }) :
-            noh ? !(i % 2 ? f[2] < 0 && f[3] < 0 : f[2] > 0 && f[3] > 0) : f[2] != 0 || f[3] != 0)
+        if (!std::ranges::all_of(f, [](double v) { return std::isfinite(v); }))
+            throw std::runtime_error("Nonfinite planar FV boundary flux");
+        if (!mach && !disk && (noh ? !(i % 2 ? f[2] < 0 && f[3] < 0 : f[2] > 0 && f[3] > 0) :
+                f[2] != 0 || f[3] != 0))
             throw std::runtime_error("Invalid planar FV boundary flux");
         for (int k = 0; k < 4; ++k) boundary[k] += i % 2 ? -f[k] : f[k];
     }
@@ -255,6 +266,7 @@ void report(Job const& job, Mesh<State> const& mesh, Domains const& domains, Rep
     }
     if (rt && std::abs(r.impulse - job.end * problems::kRayleighTaylorGravity * r.initial[2]) > 1.e-9)
         throw std::runtime_error("Planar gravity impulse mismatch");
+    if (disk && !(r.disk.annulus > 0)) throw std::runtime_error("Empty Keplerian diagnostic annulus");
     if (job.output) output(job, mesh, domains, r);
     std::printf("case=%s steps=%d t=%.17g nx=%d ny=%d order=1 gamma=%.12g mass=%.17g energy=%.17g"
                 " boundary_mass=%.17g boundary_energy=%.17g work=%.17g mass_error=%.9g energy_error=%.9g"
@@ -274,6 +286,11 @@ void report(Job const& job, Mesh<State> const& mesh, Domains const& domains, Rep
     }
     if (mach)
         std::printf(" shock_top_x=%.17g", ref::machFront(1, job.end));
+    else if (disk)
+        std::printf(" gravity_impulse_x=%.17g gravity_impulse_y=%.17g angular_momentum=%.17g"
+                    " angular_change=%.17g circular_speed_l1=%.17g rho_l1=%.17g velocity_l1=%.17g pressure_linf=%.17g",
+            r.impulseX, r.impulse, r.disk.angular, r.disk.angular - r.disk.initial,
+            r.disk.circular / r.disk.annulus, r.disk.rho, r.disk.velocity, r.disk.pressure);
     else if (rt)
         std::printf(" gravity_impulse=%.17g max_abs_vy=%.17g kinetic_y=%.17g",
             r.impulse, diag.maxVy, diag.kineticY);
@@ -361,11 +378,14 @@ void runAmrPlanarFv(Run const& run) {
     bool const noh = run.name == "noh";
     bool const rt = run.name == "rayleigh_taylor";
     bool const mach = run.name == "double_mach";
-    if ((!noh && !rt && !mach && run.name != "implosion") || run.srhd || run.integrator != "rk" || run.order != 1 ||
-        !run.restart.empty() || run.outputEvery || run.width < 4 || run.width > (rt || mach ? 64 : 256) ||
+    bool const disk = run.name == "keplerian_disk";
+    double const end = disk ? 6.3302505361864325 : mach ? 0.2 : rt ? 5 : noh ? 0.6 : 2.5;
+    if ((!noh && !rt && !mach && !disk && run.name != "implosion") ||
+        run.srhd || run.integrator != "rk" || run.order != 1 ||
+        !run.restart.empty() || run.outputEvery || run.width < 4 || run.width > (rt || mach || disk ? 64 : 256) ||
         a.layout != "octree" || a.levels != 1 || a.ratio != 2 || a.subcycle || a.regridInterval ||
         a.regridByFineStep || a.batchCycles || a.partition != AmrPartition::level ||
-        !(run.finalTime > 0 && run.finalTime <= (mach ? 0.2 : rt ? 5 : noh ? 0.6 : 2.5)))
+        !(run.finalTime > 0 && run.finalTime <= end))
         throw std::invalid_argument("Invalid synchronized planar FV run");
     amr::planar::Job job{std::string(run.name), run.width, run.finalTime, run.output};
     if (d::sites() == 1) {
