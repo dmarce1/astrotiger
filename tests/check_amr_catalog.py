@@ -74,19 +74,21 @@ def check_gaussian_alias(records):
         invoke(f"--run.problem={other}", "--amr.levels=1", rejection="AMR and ADER require")
 
 
-def check_volume_m1(records, prefix):
-    name = prefix + "_3d_m1"
+def check_volume_moment(records, prefix, degree):
+    name = f"{prefix}_3d_m{degree}"
     row = records[name]
     check(row["driver"] == "runVolumeRadiation" and row["default_order"] == 1
           and row["default_width"] == 16 and not row["modes"]
           and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
-    aliases = {prefix + "_3d", prefix + "_m1_3d"}
-    if prefix == "gaussian_pulse":
-        aliases.add("gaussian_3d")
+    aliases = {f"{prefix}_m{degree}_3d"}
+    if degree == 1:
+        aliases.add(prefix + "_3d")
+        if prefix == "gaussian_pulse":
+            aliases.add("gaussian_3d")
     check(set(row["aliases"]) == aliases, f"Wrong {name} aliases")
     uniform = invoke("--run.problem=" + name, "--run.finalTime=0.0001")
     check("width=16 order=1 " in uniform and "radiation_integral=" in uniform
-          and "volume_m1 " not in uniform, f"Lost uniform {name}")
+          and f"volume_m{degree} " not in uniform, f"Lost uniform {name}")
     flags = {"run.problem": name, "run.finalTime": 0.06, "grid.cellsPerAxis": 24,
              "amr.threshold": 0.08, "amr.levels": 1, "amr.subcycle": "false", "amr.regridInterval": 0}
 
@@ -99,7 +101,7 @@ def check_volume_m1(records, prefix):
         if i:
             args.update({"amr.layout": "octree", "amr.blockSize": 2, "radiation.clightRsla": 2, "run.finalTime": 0.12})
         log = run(**args)
-        check(f"problem={name} " in log and "width=24 order=1 " in log and "volume_m1 " in log
+        check(f"problem={name} " in log and "width=24 order=1 " in log and f"volume_m{degree} " in log
               and "backend=cpu" in log and "radiation_integral=" in log, f"Wrong AMR route for {alias}")
     run("amr.levels=1", **{"amr.layout": "octree", "amr.levels": 0})
     run("even block size", **{"amr.layout": "octree", "amr.blockSize": 3})
@@ -120,8 +122,10 @@ def check_volume_m1(records, prefix):
             ("checkpoint.restart", "missing", "Adaptive periodic radiation requires FV"),
             ("radiation.clightRsla", 0.5, "must be finite and at least 1")]:
         run(reason, **{key: value})
-    for degree in (2, 3):
-        other = f"{prefix}_3d_m{degree}"
+    if degree == 1 and prefix == "gaussian_pulse":
+        return
+    for higher in range(degree + 1, 4):
+        other = f"{prefix}_3d_m{higher}"
         check(not records[other]["distributed_amr"], other)
         run("AMR and ADER require", **{"run.problem": other})
 
@@ -483,7 +487,8 @@ def main():
         check_gaussian(records, name)
     check_gaussian_alias(records)
     for prefix in ("gaussian_pulse", "radiation_front"):
-        check_volume_m1(records, prefix)
+        check_volume_moment(records, prefix, 1)
+    check_volume_moment(records, "gaussian_pulse", 2)
     check_fixed_pn(records, "gaussian_pulse_p1")
     check_fixed_pn(records, "gaussian_pulse_3d_p1")
     for prefix in ("gaussian_pulse", "radiation"):

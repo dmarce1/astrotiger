@@ -399,7 +399,7 @@ namespace {
                 detail::volumeEuler(name) ? Route::periodicDG : Route::none};
         if (p.solve == runVolumeRadiation)
             return {"runVolumeRadiation", detail::radiationModes(name),
-                detail::volumeM1(name) ? Route::radiationFV : Route::none};
+                detail::volumeMomentFV(name) ? Route::radiationFV : Route::none};
         if (p.solve == runLiteratureRadiation)
             return {"runLiteratureRadiation", detail::radiationModes(name)};
         if (p.solve == runRadiationHydro)
