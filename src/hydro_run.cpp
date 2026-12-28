@@ -123,6 +123,14 @@ static void evolveGas(Run const &run, std::string const &base) {
     // separate even on the 32² base grid used for the convergence study.
     int const blockSize = Mesh::isSrhd && mode == amr::LayoutMode::patch ? 2 : options.blockSize;
     Mesh grid(run.width, options.levels, mode, blockSize, omega, scale);
+    std::optional<amr::AcousticClock> wave;
+    if (auto const direction = volumeWave(run.name)) wave.emplace(*direction);
+    // The source-free Euler equations are unchanged under q=X/L, tau=t/L.
+    // Keep the logical clock across all batches and clip physical output exactly.
+    double const length = wave ? amr::AcousticClock::length : 1.;
+    double const stop = run.finalTime / length;
+    if (wave && run.finalTime > 0 && stop == 0)
+        throw std::runtime_error("AMR acoustic time step stalled");
     if (omega.rotating()) {
         std::printf("grid.omega=(%.12g,%.12g,%.12g) grid.omega.clock=%s\n", omega.x, omega.y,
             omega.z, omega.clock == RotationClock::physical ? "physical" : "supercomoving");
@@ -145,22 +153,25 @@ static void evolveGas(Run const &run, std::string const &base) {
         }
     } else {
         auto const saved = amr::readCheckpoint(
-            grid, run.restart, run.finalTime, std::nullopt, species, &regridOffset);
+            grid, run.restart, run.finalTime, std::nullopt, species, &regridOffset, wave ? &*wave : nullptr);
         time = saved.time;
         step = saved.cycle;
     }
+    double clock = wave ? wave->tau : time;
+    if (time < run.finalTime && !(clock < stop))
+        throw std::runtime_error("AMR acoustic time step stalled");
     amr::RegridSchedule regrid(options, grid, regridOffset);
     auto const initial = grid.totals();
     double sourceHeat = 0;
     if (run.output) {
-        amr::output(grid, base, step, time, !run.restart.empty());
+        amr::output(grid, base, step, time, !run.restart.empty(), length);
     }
     amr::distributed::Result traffic;
     auto const advance = [&] {
         if constexpr (owned) {
             int const count = amr::distributed::batchLimit(step, options, run, regrid);
-            auto const result = grid.advance(time, run.finalTime, count, 0., 0., false);
-            time = result.time;
+            auto const result = grid.advance(clock, stop, count, 0., 0., false);
+            clock = result.time;
             step += result.cycles;
             fineSteps += result.fineSteps;
             updates += result.updates;
@@ -171,17 +182,19 @@ static void evolveGas(Run const &run, std::string const &base) {
             traffic.transferPackets += result.transferPackets;
         } else {
             step = checkpoint::nextCycle(step);
-            double const dt = grid.advance(time, run.finalTime, stepping);
+            double const dt = grid.advance(clock, stop, stepping);
             if constexpr (requires { grid.lastSourceHeat(); })
                 if (getOptions().reacting())
                     sourceHeat += grid.lastSourceHeat();
-            time = Mesh::Grid::stepEndTime(time, dt, run.finalTime);
+            clock = Mesh::Grid::stepEndTime(clock, dt, stop);
             fineSteps += grid.lastFineSteps();
             updates += grid.lastCellUpdates();
         }
     };
     while (time < run.finalTime) {
         advance();
+        if (wave) wave->tau = clock;
+        time = clock == stop ? run.finalTime : length * clock;
         if (regrid.due(step) && grid.adapt(options.threshold)) {
             ++changes;
             regrid = {options, grid, std::size_t(step)};
@@ -190,10 +203,10 @@ static void evolveGas(Run const &run, std::string const &base) {
             if (run.checkpointInterval > 0 &&
                 (step % run.checkpointInterval == 0 || time >= run.finalTime)) {
                 amr::writeCheckpoint(grid, base + "." + std::to_string(step) + ".chk.h5", step, time,
-                    std::nullopt, regrid.offset());
+                    std::nullopt, regrid.offset(), wave);
             }
             if (time >= run.finalTime || (run.outputEvery && step % run.outputEvery == 0)) {
-                amr::output(grid, base, step, time);
+                amr::output(grid, base, step, time, false, length);
             }
         }
     }
@@ -240,7 +253,8 @@ static void evolveGas(Run const &run, std::string const &base) {
                     "adot=%.15g hubble=%.15g\n",
             step, final[D], final[D + 1], end.a, end.adot, end.hubble());
     } else {
-        std::printf("steps=%d mass=%.15g energy=%.15g\n", step, final[D], final[D + 1]);
+        double const volume = length * length * length;
+        std::printf("steps=%d mass=%.15g energy=%.15g\n", step, volume * final[D], volume * final[D + 1]);
     }
 }
 
@@ -346,7 +360,7 @@ void runHydro(Run const &run) {
     std::string const base = run.name == "sod" ? "X" : run.name.data();
     auto const integrate = [&]<typename Integrator>() {
         if (run.name == "sod_3d" || run.name == "sedov_3d" ||
-            run.name == "kelvin_helmholtz_3d" || run.name == "gresho_3d") {
+            run.name == "kelvin_helmholtz_3d" || run.name == "gresho_3d" || volumeWave(run.name)) {
             evolvePatches<amr::HydroImpl<Integrator, 3>>(run, base);
         } else if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
             evolvePatches<amr::HydroImpl<Integrator>>(run, base);

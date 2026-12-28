@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <numbers>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -22,6 +23,13 @@
 #include "volume_hydro.hpp"
 
 namespace problems {
+
+inline std::optional<int> volumeWave(std::string_view name) {
+    if (name == "acoustic_left_3d") return -1;
+    if (name == "acoustic_right_3d") return 1;
+    if (name == "acoustic_standing_3d") return 0;
+    return std::nullopt;
+}
 
 inline void initializeSpecies(auto& grid) {
     auto const& o = getOptions();
@@ -165,6 +173,16 @@ void initializePatchGas(Mesh &mesh, std::string_view name) {
             mesh.initialize([&](auto const &x) { return sedov3D(x, width); });
         } else if (name == "sod_3d") {
             mesh.initialize(initSodShockTube<double, 3>);
+        } else if (auto const wave = volumeWave(name)) {
+            // q = X / sqrt(3), so the physical phase coordinate is sum(q).
+            double const drift = *wave == 0 ? -1 : 0;
+            double const sign = *wave < 0 ? -1 : 1;
+            mesh.initialize([=](auto const &q) {
+                double const s = q[0] + q[1] + q[2];
+                double const delta = 1.e-6 * std::sin(2 * std::numbers::pi * s);
+                double const u = (drift + sign * delta) / std::numbers::sqrt3;
+                return literature_hydro::gas<State>(1 + delta, u, u, 0.6 + delta, u);
+            });
         } else if (name == "kelvin_helmholtz_3d") {
             // Sample the FV profile at the DG projection nodes, before averaging.
             mesh.initialize([](auto const &x) {
