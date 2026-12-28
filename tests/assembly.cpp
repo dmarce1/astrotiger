@@ -75,7 +75,12 @@ void scalar(A const &a, H const &h, S factor) {
 
 template <std::size_t N>
 void test() {
+#ifdef BFP_TEST_SIMD
+    static_assert(bfp::experimental_simd_available);
+    using A = bfp::simd_hybrid_block<N>;
+#else
     using A = bfp::asm_hybrid_block<N>;
+#endif
     using H = bfp::hybrid_block<N>;
     static_assert(sizeof(A) == sizeof(H));
     at_boundary<std::array<double, N>> doubles;
@@ -147,6 +152,27 @@ void test() {
                 throw std::runtime_error("ties to even");
         }
     }
+    // Just below a power of two, the rounded peak carries into a new exponent.
+    a.mantissa.fill(INT32_MAX);
+    b.mantissa.fill(u);
+    a.exponent = b.exponent = 0;
+    h.mantissa = a.mantissa;
+    k.mantissa = b.mantissa;
+    h.exponent = k.exponent = 0;
+    b.exponent = k.exponent = -31;
+    same(a + b, h + k, "rounded exponent carry");
+    a.mantissa.fill(u + 1);
+    h.mantissa = a.mantissa;
+    b.exponent = k.exponent = 0;
+    same(a - b, h - k, "cancellation and left shift");
+    a.exponent = h.exponent = INT16_MIN;
+    b.exponent = k.exponent = -61;
+    a.mantissa.fill(u);
+    h.mantissa = a.mantissa;
+    same(a * b, h * k, "half of the least representable value");
+    a.mantissa.back() = h.mantissa.back() = u + 1;
+    same(a * b, h * k, "just above the underflow tie");
+
     a.exponent = INT16_MAX;
     b.exponent = INT16_MIN;
     out = a;
@@ -179,5 +205,5 @@ int main() {
     test<37>();
     test<64>();
     test<100>();
-    std::cout << "AVX-512 assembly comparison tests passed\n";
+    std::cout << "Hybrid backend comparison tests passed\n";
 }

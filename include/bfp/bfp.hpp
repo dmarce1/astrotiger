@@ -21,12 +21,21 @@ namespace bfp { inline constexpr bool avx512_asm_available = true; }
 namespace bfp { inline constexpr bool avx512_asm_available = false; }
 #endif
 
+#if defined(BFP_EXPERIMENTAL_SIMD) && defined(__SIZEOF_INT128__) && !defined(__CUDACC__) && \
+    !defined(BFP_SCALAR) && __has_include(<experimental/simd>)
+#include "simd_vectors.hpp"
+namespace bfp { inline constexpr bool experimental_simd_available = true; }
+#else
+namespace bfp { inline constexpr bool experimental_simd_available = false; }
+#endif
+
 namespace bfp {
 
 namespace detail {
 struct integer_math;
 struct hybrid_math {};
 struct asm_hybrid_math;
+struct simd_hybrid_math;
 } // namespace detail
 
 template <class T>
@@ -41,7 +50,8 @@ struct block {
 private:
     // The void policy uses binary64 intermediates. No runtime tag or conversion.
     using vectors = Backend;
-    static constexpr bool custom = std::is_same_v<Backend, detail::asm_hybrid_math>;
+    static constexpr bool custom = std::is_same_v<Backend, detail::asm_hybrid_math> ||
+                                   std::is_same_v<Backend, detail::simd_hybrid_math>;
     static constexpr bool hybrid = custom || std::is_same_v<Backend, detail::hybrid_math>;
     using block_math = std::conditional_t<hybrid, detail::integer_math, Backend>;
     using scale_math = std::conditional_t<hybrid, void, Backend>;
@@ -323,10 +333,18 @@ using integer_block = block<N, detail::integer_math>;
 template <std::size_t N = 32>
 using hybrid_block = block<N, detail::hybrid_math>;
 
+template <std::size_t N = 32>
+using simd_hybrid_block = std::conditional_t<experimental_simd_available,
+    block<N, detail::simd_hybrid_math>, hybrid_block<N>>;
+#else
+// Platforms without an unsigned 128-bit type retain the binary64 policy.
+template <std::size_t N = 32>
+using simd_hybrid_block = block<N>;
+#endif
+
 // One ZMM per eight widened lanes. Keep the C++ path for larger blocks.
 template <std::size_t N = 32>
 using asm_hybrid_block = std::conditional_t<avx512_asm_available && N <= 128,
-    block<N, detail::asm_hybrid_math>, hybrid_block<N>>;
-#endif
+    block<N, detail::asm_hybrid_math>, simd_hybrid_block<N>>;
 
 } // namespace bfp
