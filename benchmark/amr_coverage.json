@@ -42,6 +42,7 @@
     "gaussian_pulse_m0":   ["rad", 64],
     "gaussian_pulse_p0":   ["rad", 64],
     "gaussian_pulse_m1":   ["rad", 64],
+    "gaussian_pulse_p1":   ["rad", 64, 0.05],
     "gravitating_slab":    ["gravity3", 18, 0.18],
     "isentropic_vortex":   ["euler", 16, 0.04],
     "isentropic_vortex_3d":["euler", 8, 0.04],

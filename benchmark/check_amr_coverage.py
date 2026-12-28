@@ -22,7 +22,8 @@ record describes one variant. Aggregate halos alone cannot establish that
 the remote face joins different levels.
 
 Manifest entries give the driver family, root width and optional tagging
-threshold. The 12-cell streaming front cuts across x on two owners. The
+threshold. Only degree 1 of the slab gaussian_pulse_pN family has an
+AMR assignment. The 12-cell streaming front cuts across x on two owners. The
 16-cell control in check_hpx_patches can split transversely with no halos.
 The oblique waves need a wider grid and a threshold near the largest jump
 to avoid tagging every block. Cosmology uses a fixed particle seed.
@@ -53,7 +54,8 @@ TUBES = {"double_rarefaction": (196, .15, 413),
          "interacting_blasts": (200, .038, 1301),
          "shu_osher": (240, 1.8, 733)}
 ACOUSTIC = ("acoustic_left", "acoustic_right", "acoustic_standing")
-PULSES = ("gaussian_pulse", "gaussian_pulse_m1")
+SLAB_P1 = "gaussian_pulse_p1"
+PULSES = ("gaussian_pulse", "gaussian_pulse_m1", SLAB_P1)
 STATIONARY = ("gaussian_pulse_p0", "gaussian_pulse_m0", "radiation_p0", "radiation_m0")
 CUBES = ("gaussian_pulse_3d_p0", "gaussian_pulse_3d_m0", "radiation_3d_p0", "radiation_3d_m0")
 MONOPOLES = STATIONARY + CUBES
@@ -65,10 +67,12 @@ DG_VOLUMES = ("gresho_3d", "kelvin_helmholtz_3d", ROTOR, *(name + "_3d" for name
 
 def options(problem, family, width, threshold=0.08):
     # Fix one synchronized step and a static hierarchy for the comparison.
-    block = 4 if problem in ("sedov_3d", "cosmology_3d") else 2
+    block = 4 if problem in ("sedov_3d", "cosmology_3d", SLAB_P1) else 2
     stop = ".0001" if problem == "cosmology_3d" else ".00001"
     if problem in MONOPOLES:
         stop = ".001"
+    if problem == SLAB_P1:
+        stop = ".012"
     interval = 4 if problem == ROTOR else 0
     result = [f"--run.problem={problem}", f"--grid.cellsPerAxis={width}",
               f"--run.finalTime={stop}", "--output.enabled=true", "--amr.levels=1",
@@ -119,6 +123,15 @@ def check_catalog(catalog, cases, pilots):
     for name, entry in rows.items():
         if any(type(entry[key]) is not bool for key in ("available", "distributed_amr")):
             raise ValueError(f"non-boolean capability for {name}")
+    # The catalog lists the family once. Test the concrete degree, and
+    # fail if dispatch broadens without a corresponding numerical control.
+    pulse = rows.pop("gaussian_pulse_pN", {})
+    degrees = pulse.get("distributed_amr_degrees")
+    if (SLAB_P1 in rows or degrees != [1] or type(degrees[0]) is not int or
+            pulse.get("distributed_amr_backends") != ["cpu"] or not pulse["distributed_amr"] or
+            not pulse["available"]):
+        raise ValueError("expected only degree 1 for distributed gaussian_pulse_pN")
+    rows[SLAB_P1] = pulse
     candidates = {name for name, row in rows.items() if row["distributed_amr"]}
     missing = candidates - cases.keys()
     stale = {name for name in cases if name not in rows or
@@ -174,28 +187,38 @@ def inspect(problem, family, width, output, traffic):
     stop = .01 if family == "fld" else .0001 if problem == "cosmology_3d" else .00001
     if problem in MONOPOLES:
         stop = .001
+    if problem == SLAB_P1:
+        stop = .012
     if (dimensions != expected or setup["problem"] != problem or int(setup["width"]) != width or
             float(setup["final_time"]) != stop or
             setup["integrator"] != ("backward_euler" if family == "fld" else "rk")):
         raise ValueError(f"wrong driver or method {setup}")
     # Pure scattering at degree zero samples static leaves without a source update.
-    updates = 0 if problem in MONOPOLES and problem.startswith("gaussian_") else cells
+    steps = 3 if problem == SLAB_P1 else 1
+    updates = 0 if problem in MONOPOLES and problem.startswith("gaussian_") else cells * steps
     if (mesh["layout"] != "octree" or mesh["stepping"] != "synchronized" or
             int(mesh["finest_level"]) != 1 or int(mesh["patches"]) < 2 or
             not width**dimensions < cells < (2 * width)**dimensions or
-            int(mesh["fine_steps"]) != 1 or int(mesh["cell_updates"]) != updates):
-        raise ValueError(f"expected one step on mixed levels {mesh}")
+            int(mesh["fine_steps"]) != steps or int(mesh["cell_updates"]) != updates):
+        raise ValueError(f"expected {steps} steps on mixed levels {mesh}")
     if traffic["localities"] != 2 or min(traffic["transfer_buffers"], traffic["transfer_bytes"]) <= 0:
         raise ValueError("missing two-owner transfers")
     if (problem in DG_VOLUMES or problem in ADVECTED) and setup["order"] != "3":
         raise ValueError(f"expected third-order AMR for {problem}")
     if problem in PULSES:
-        if setup["order"] != "1" or fields(output, "steps=")["steps"] != "1":
-            raise ValueError("expected one Gaussian FV1 step")
+        if setup["order"] != "1" or fields(output, "steps=")["steps"] != str(steps):
+            raise ValueError(f"expected {steps} Gaussian FV1 steps")
         # The two owners exchange at least one (F,E) pair in each direction.
         if (traffic["halo_buffers"] < 2 or traffic["halo_bytes"] < 2 * 2 * 8 or
                 traffic["transfer_buffers"] < 2):
             raise ValueError("incomplete Gaussian owner exchange")
+    if problem == SLAB_P1:
+        if (fields(output, "angular_degree=")["angular_degree"] != "1" or
+                int(mesh["layout_changes"]) != 0 or not 0 < traffic["remote_cells"] < cells or
+                traffic["mixed_faces"] <= 0 or
+                not 0 <= traffic["remote_mixed_faces"] <= traffic["mixed_faces"] or
+                traffic["halo_bytes"] != 64 * steps or traffic["halo_buffers"] != 2 * steps):
+            raise ValueError("invalid slab P1 degree, ownership or exchange")
     if problem in MONOPOLES:
         # Degree zero has no spatial flux. Count off-console updates and
         # result transfers, and reject a transport solver that sends halos.
@@ -326,7 +349,7 @@ def check_cube(rows, problem, width, cells):
         raise ValueError("incomplete Cartesian mesh")
 
 
-def compare_stationary(args, root, problem, width, *threshold):
+def compare_pn(args, root, problem, width, *threshold):
     flags = options(problem, "rad", width, *threshold)
     profiles = []
     for distributed in (False, True):
@@ -339,10 +362,10 @@ def compare_stationary(args, root, problem, width, *threshold):
         if not distributed:
             reference = diagnostics
     if diagnostics != reference or not filecmp.cmp(*profiles, shallow=False):
-        raise ValueError(f"different stationary profile or diagnostics for {problem}")
+        raise ValueError(f"different moment profile or diagnostics for {problem}")
     counters = fields(output, "localities=")
     if any(not value.isdecimal() for value in counters.values()):
-        raise ValueError("invalid stationary traffic")
+        raise ValueError("invalid moment traffic")
     report = inspect(problem, "rad", width, output, {k: int(v) for k, v in counters.items()})
     # Both sides can agree on a truncated output. Check the physical mesh too.
     with profiles[0].open() as stream:
@@ -352,30 +375,37 @@ def compare_stationary(args, root, problem, width, *threshold):
             return dict(report, comparison="exact Cartesian profile", diagnostics=fields(output, "steps="))
         extra = ("gas_energy", "gas_momentum") if problem.startswith("radiation_") else (
             "E_telegraph", "F_telegraph")
-        if rows.fieldnames != ["x", "E", "F", "Pxx", *extra, "level", "dx"]:
+        moments = ["x", "E", "F"] if problem == SLAB_P1 else ["x", "E", "F", "Pxx"]
+        if rows.fieldnames != [*moments, *extra, "level", "dx"]:
             raise ValueError(f"wrong moment fields for {problem}")
         levels, count = set(), 0
         occupied = bytearray(2 * width)
+        moving = False
         for row in rows:
             level = int(row["level"])
             dx = float(row["dx"])
             if (None in row or None in row.values() or level not in (0, 1) or dx != 1 / (width << level) or
-                    any(not math.isfinite(float(v)) for v in row.values()) or float(row["F"]) != 0 or
-                    float(row["E"]) <= 0 or float(row["Pxx"]) != float(row["E"]) / 3):
+                    any(not math.isfinite(float(v)) for v in row.values()) or float(row["E"]) <= 0):
+                raise ValueError(f"invalid moment cell {row}")
+            moving |= float(row["F"]) != 0
+            if problem != SLAB_P1 and (moving or float(row["Pxx"]) != float(row["E"]) / 3):
                 raise ValueError(f"invalid stationary cell {row}")
             index = float(row["x"]) / dx - .5
             if not index.is_integer() or not 0 <= index < width << level:
-                raise ValueError("misaligned stationary cell")
+                raise ValueError("misaligned moment cell")
             first = int(index) << (1 - level)
             for i in range(first, first + (2 >> level)):
                 if occupied[i]:
-                    raise ValueError("overlapping stationary cells")
+                    raise ValueError("overlapping moment cells")
                 occupied[i] = 1
             levels.add(level)
             count += 1
     if levels != {0, 1} or not all(occupied) or count != int(report["mesh"]["cells"]):
-        raise ValueError(f"incomplete stationary mesh for {problem}")
-    return dict(report, comparison="exact stationary profile", diagnostics=fields(output, "steps="))
+        raise ValueError(f"incomplete moment mesh for {problem}")
+    if problem == SLAB_P1 and not moving:
+        raise ValueError("stationary fallback for slab P1")
+    label = "exact slab P1 profile" if problem == SLAB_P1 else "exact stationary profile"
+    return dict(report, comparison=label, diagnostics=fields(output, "steps="))
 
 
 def compare_fld(args, root, problem, width, threshold):
@@ -638,7 +668,7 @@ def rejection(args, root, name, distributed, reason=""):
             command.append("--hydro.gamma=1.4")
         message = f"{name} AMR requires --amr.subcycle=false"
     elif name in PULSES or name in MONOPOLES:
-        if name in MONOPOLES:
+        if name in MONOPOLES or name == SLAB_P1:
             command.extend(["--amr.subcycle=false", "--amr.regridInterval=0"])
         command.extend(["--amr.layout=octree", "--amr.blockSize=2", "--grid.order=3"])
         message = f"{name} AMR requires grid.order=1"
@@ -747,8 +777,8 @@ def main():
                     report = compare_tube(args, Path(root), name)
                 elif family == "coupled":
                     report = compare_coupled(args, Path(root))
-                elif name in MONOPOLES:
-                    report = compare_stationary(args, Path(root), name, *params)
+                elif name in MONOPOLES or name == SLAB_P1:
+                    report = compare_pn(args, Path(root), name, *params)
                 elif family == "mcfld":
                     report = compare_mc(args, Path(root), name, *params)
                 elif family == "fld":
