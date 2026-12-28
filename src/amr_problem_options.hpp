@@ -33,9 +33,19 @@ inline bool fixedPn(std::string_view name, std::string_view requested) {
         name == "radiation_p0" || name == "radiation_m0" || stationaryCube(name);
 }
 
+inline void requireCpu(std::string const &name) {
+    auto const *cuda = std::getenv("OCTOII_CUDA");
+    if (cuda && *cuda && std::string_view(cuda) != "0")
+        throw std::invalid_argument(name + " AMR requires OCTOII_CUDA=0");
+}
+
+inline bool volumeM1(std::string_view name) {
+    return name == "radiation_front_3d_m1" || name == "gaussian_pulse_3d_m1";
+}
+
 inline void checkFVMesh(std::string const &name, Options const &options, int width, bool corner) {
     auto const &a = options.amr;
-    bool const fits = stationaryCube(name) ? amr::fitsHierarchy<3>(width, a.levels, 128) :
+    bool const fits = stationaryCube(name) || volumeM1(name) ? amr::fitsHierarchy<3>(width, a.levels, 128) :
         corner ? amr::fitsHierarchy<2>(width, a.levels) : amr::fitsHierarchy<1>(width, a.levels);
     if (!fits || a.blockSize < 2 || a.blockSize % 2 || width % a.blockSize) {
         throw std::invalid_argument(
@@ -43,7 +53,15 @@ inline void checkFVMesh(std::string const &name, Options const &options, int wid
     }
 }
 
-inline void checkRadiationFV(std::string const &name, Options const &options, bool fixedMesh) {
+inline void checkRadiationMode(Options const &options, bool residentFld) {
+    if (options.hydro.integrator == "ader" || !options.run.mode.empty() ||
+        (!residentFld && !options.checkpoint.restart.empty())) {
+        throw std::invalid_argument(residentFld ? "Gray FLD AMR requires FV and the default mode" :
+            "Adaptive periodic radiation requires FV without checkpoints");
+    }
+}
+
+inline void checkRadiationFV(std::string const &name, Options const &options, bool pn) {
     auto const &a = options.amr;
     if (a.partition != AmrPartition::level) {
         throw std::invalid_argument(name + " AMR requires amr.partition=level");
@@ -51,13 +69,20 @@ inline void checkRadiationFV(std::string const &name, Options const &options, bo
     if (!a.distributed && amr::distributed::sites() > 1) {
         throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
     }
-    if (!fixedMesh)
+    if (volumeM1(name)) {
+        requireCpu(name);
+        if (a.levels != 1 || a.ratio != 2)
+            throw std::invalid_argument(name + " AMR requires amr.levels=1 and amr.ratio=2");
+        if (options.hydro.eos != "ideal" || options.hydro.gamma != 5.0 / 3.0 || options.reacting())
+            throw std::invalid_argument(name + " AMR requires default ideal gas settings");
+    } else if (!pn) {
         return;
+    }
     if (a.subcycle || a.regridByFineStep)
         throw std::invalid_argument(name + " AMR requires --amr.subcycle=false");
     if (a.regridInterval || a.batchCycles)
         throw std::invalid_argument(name + " AMR requires --amr.regridInterval=0 and --amr.batchCycles=0");
-    if (name.starts_with("radiation_") && (options.hydro.eos != "ideal" || options.hydro.gamma != 5.0 / 3.0))
+    if (pn && name.starts_with("radiation_") && (options.hydro.eos != "ideal" || options.hydro.gamma != 5.0 / 3.0))
         throw std::invalid_argument(name + " AMR requires an ideal gas with gamma=5/3");
 }
 
@@ -70,12 +95,6 @@ inline bool advectedAir(std::string_view name) {
 inline bool volumeEuler(std::string_view name) {
     return name == "kelvin_helmholtz_3d" || name == "gresho_3d" || advectedAir(name) ||
         (name.ends_with("_3d") && acoustic(name.substr(0, name.size() - 3)));
-}
-
-inline void requireCpu(std::string const &name) {
-    auto const *cuda = std::getenv("OCTOII_CUDA");
-    if (cuda && *cuda && std::string_view(cuda) != "0")
-        throw std::invalid_argument(name + " AMR requires OCTOII_CUDA=0");
 }
 
 inline bool volumeTube(std::string_view name) {

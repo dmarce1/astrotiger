@@ -69,9 +69,61 @@ def check_gaussian_alias(records):
     log = invoke("--run.problem=gaussian", "--amr.levels=1", "--grid.cellsPerAxis=64",
                  "--run.finalTime=0.0001")
     check("problem=gaussian_pulse " in log and "amr dimensions=1 " in log, "Lost Gaussian P1 alias")
-    for other in ("gaussian_pulse_m2", "gaussian_pulse_m3", "gaussian_pulse_m4", "gaussian_pulse_3d_m1"):
+    for other in ("gaussian_pulse_m2", "gaussian_pulse_m3", "gaussian_pulse_m4"):
         check(not records[other]["distributed_amr"], other)
         invoke(f"--run.problem={other}", "--amr.levels=1", rejection="AMR and ADER require")
+
+
+def check_volume_m1(records, prefix):
+    name = prefix + "_3d_m1"
+    row = records[name]
+    check(row["driver"] == "runVolumeRadiation" and row["default_order"] == 1
+          and row["default_width"] == 16 and not row["modes"]
+          and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
+    aliases = {prefix + "_3d", prefix + "_m1_3d"}
+    if prefix == "gaussian_pulse":
+        aliases.add("gaussian_3d")
+    check(set(row["aliases"]) == aliases, f"Wrong {name} aliases")
+    uniform = invoke("--run.problem=" + name, "--run.finalTime=0.0001")
+    check("width=16 order=1 " in uniform and "radiation_integral=" in uniform
+          and "volume_m1 " not in uniform, f"Lost uniform {name}")
+    flags = {"run.problem": name, "run.finalTime": 0.06, "grid.cellsPerAxis": 24,
+             "amr.threshold": 0.08, "amr.levels": 1, "amr.subcycle": "false", "amr.regridInterval": 0}
+
+    def run(rejection=None, **changes):
+        args = [f"--{key}={value}" for key, value in {**flags, **changes}.items()]
+        return invoke(*args, rejection=rejection)
+
+    for i, alias in enumerate([name, *sorted(aliases)]):
+        args = {"run.problem": alias.replace("_", "-")}
+        if i:
+            args.update({"amr.layout": "octree", "amr.blockSize": 2, "radiation.clightRsla": 2, "run.finalTime": 0.12})
+        log = run(**args)
+        check(f"problem={name} " in log and "width=24 order=1 " in log and "volume_m1 " in log
+              and "backend=cpu" in log and "radiation_integral=" in log, f"Wrong AMR route for {alias}")
+    run("amr.levels=1", **{"amr.layout": "octree", "amr.levels": 0})
+    run("even block size", **{"amr.layout": "octree", "amr.blockSize": 3})
+    for key, value, reason in [
+            ("grid.order", 3, "AMR requires grid.order=1"),
+            ("grid.cellsPerAxis", 68, "valid hierarchy"),
+            ("amr.levels", 2, "amr.levels=1"),
+            ("amr.ratio", 3, "amr.ratio=2"),
+            ("amr.subcycle", "true", "--amr.subcycle=false"),
+            ("amr.regridInterval", 1, "--amr.regridInterval=0"),
+            ("amr.partition", "morton", "amr.partition=level"),
+            ("amr.distributed", "true", "at least two HPX localities"),
+            ("grid.boxLength", 2, "requires --grid.boxLength=1"),
+            ("hydro.reconstruction", "weno", "WENO reconstruction is unavailable"),
+            ("hydro.gamma", 1.4, "requires default ideal gas"),
+            ("hydro.integrator", "ader", "Adaptive periodic radiation requires FV"),
+            ("run.mode", "newtonian", "Adaptive periodic radiation requires FV"),
+            ("checkpoint.restart", "missing", "Adaptive periodic radiation requires FV"),
+            ("radiation.clightRsla", 0.5, "must be finite and at least 1")]:
+        run(reason, **{key: value})
+    for degree in (2, 3):
+        other = f"{prefix}_3d_m{degree}"
+        check(not records[other]["distributed_amr"], other)
+        run("AMR and ADER require", **{"run.problem": other})
 
 
 def check_fixed_pn(records, name):
@@ -423,6 +475,8 @@ def main():
     for name in ("gaussian_pulse", "gaussian_pulse_m1"):
         check_gaussian(records, name)
     check_gaussian_alias(records)
+    for prefix in ("gaussian_pulse", "radiation_front"):
+        check_volume_m1(records, prefix)
     check_fixed_pn(records, "gaussian_pulse_p1")
     for prefix in ("gaussian_pulse", "radiation"):
         for suffix in ("m0", "p0"):

@@ -413,7 +413,8 @@ namespace {
             return {"runVolumeHydro", detail::newtonian, detail::volumeTube(name) ? Route::volumeTube :
                 detail::volumeEuler(name) ? Route::periodicDG : Route::none};
         if (p.solve == runVolumeRadiation)
-            return {"runVolumeRadiation", detail::radiationModes(name)};
+            return {"runVolumeRadiation", detail::radiationModes(name),
+                detail::volumeM1(name) ? Route::radiationFV : Route::none};
         if (p.solve == runLiteratureRadiation)
             return {"runLiteratureRadiation", detail::radiationModes(name)};
         if (p.solve == runRadiationHydro)
@@ -759,11 +760,9 @@ void run(Options const& options) {
             throw std::invalid_argument("Coupled AMR requires an ideal gas with gamma=5/3");
         }
     } else if (adaptive && radiation) {
-        if (ader || !options.run.mode.empty() || (!residentFld && !options.checkpoint.restart.empty())) {
-            throw std::invalid_argument(residentFld ? "Gray FLD AMR requires FV and the default mode" :
-                "Adaptive periodic radiation requires FV without checkpoints");
-        }
+        detail::checkRadiationMode(options, residentFld);
         if (radiationFV) {
+            if (problem->solve == runVolumeRadiation) name = problem->name;
             detail::checkRadiationFV(name, options, problem->solve == runPn);
         }
     } else if (mhd) {
@@ -903,7 +902,10 @@ void run(Options const& options) {
                 throw std::invalid_argument("WENO reconstruction is unavailable for " + name);
             }
         }
-        if (volumeRad && (adaptive || request.width > 128)) {
+        if (radiationFV && request.order != 1) {
+            throw std::invalid_argument(name + " AMR requires grid.order=1");
+        }
+        if (volumeRad && !radiationFV && (adaptive || request.width > 128)) {
             throw std::invalid_argument("Cartesian gray benchmarks require a uniform grid up to 128");
         }
         if (campaignCase && ((!volumeP2 && request.order != 1) || request.width < 4 ||
@@ -913,9 +915,6 @@ void run(Options const& options) {
         }
         if (literatureHydro && !periodicDG && (request.width < 4 || request.order > 2)) {
             throw std::invalid_argument(name + " requires width >= 4 and order 1 or 2");
-        }
-        if (radiationFV && request.order != 1) {
-            throw std::invalid_argument(name + " AMR requires grid.order=1");
         }
         if ((airTube || acoustic) && request.finalTime > p.finalTime) {
             throw std::invalid_argument(name + " AMR exceeds the benchmark final time");
