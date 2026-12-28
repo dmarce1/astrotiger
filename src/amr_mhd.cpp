@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <experimental/simd>
 #include <iterator>
 #include <limits>
@@ -230,7 +231,7 @@ void MHD<D, N>::buildEdges() {
 template <int D, int N>
 void MHD<D, N>::synchronize(
     Potentials &values, TraceAction action, int level, bool mixedOnly) const {
-    bool const electric = action == TraceAction::electric;
+    bool const electric = action == TraceAction::electric || action == TraceAction::hanging;
     // Checkpoint validation uses the same trace map without modifying data.
     // A patchwise gauge offset can pass a curl-only check, then pollute B
     // when the next stage imposes the shared potential.
@@ -269,7 +270,7 @@ void MHD<D, N>::synchronize(
     // For A the coarsest trace is authoritative. For dA/dt accumulate
     // one quarter from each quadrant, integrating split segments first.
     size_t first = 0;
-    while (first < edges_.size()) {
+    while (action != TraceAction::hanging && first < edges_.size()) {
         size_t end = first;
         Line common{};
         int quadrants = 0;
@@ -720,6 +721,7 @@ std::array<double, 8> MHD<D, N>::totals() const {
 #include "amr_mhd/device.ipp"
 #include "amr_mhd/admissibility.ipp"
 #include "amr_mhd/owner_faces.ipp"
+#include "amr_mhd/owner_edges.ipp"
 #include "amr_mhd/patch_terms.ipp"
 #include "amr_mhd/stepping.ipp"
 

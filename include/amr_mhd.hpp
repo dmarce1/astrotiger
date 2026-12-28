@@ -105,6 +105,10 @@ public:
             double divergence = 0, jump = 0, coarseFineJump = 0;
         };
         Maxima stages, intermediate, closing;
+        // Optional audit of a particular cut and its owner replies.
+        std::function<void(Potentials const &)> inspectElectric{};
+        std::span<size_t const> owners{};
+        std::function<decltype(distributed::electricBatches)> exchange{};
     };
     double advance(double time, double finalTime,
         TimeStepping stepping = TimeStepping::synchronized, CTChecks *checks = nullptr);
@@ -117,7 +121,9 @@ public:
     distributed::MagneticTraffic lastTraffic() const {
         return traffic_;
     }
-    static std::vector<double> remoteTerms(distributed::MagneticJob job);
+    // Direct patch requests return all unsynchronized traces. Only the
+    // owner action has a matching decoder for compact interior sums.
+    static std::vector<double> remoteTerms(distributed::MagneticJob job, bool ownerEdges = false);
     std::array<double, 8> totals() const;
     double maxMagneticDivergence() const;
     double maxNormalJump() const;
@@ -186,10 +192,13 @@ private:
     Potentials a_, savedA_, emf_;
     std::vector<size_t> owners_;
     size_t ownerSites_ = 0;
-    bool weightByLevel_ = false;
+    bool weightByLevel_ = false, explicitOwners_ = false;
     distributed::MagneticTraffic traffic_;
     void interiorTerms(int p, int tick, double fineDt, bool remote = false, bool predicted = false);
     struct Workspace;
+    void interiorElectric(int p);
+    void electricRows(size_t p, auto &patch, auto const &visit) const;
+    void synchronizeElectric(Workspace &work, int first, int last);
     struct FacePlan {
         int first = -1, last = -1;
         std::uint32_t token = 0;
@@ -217,7 +226,8 @@ private:
     template <bool ader>
     Face faceFlux(Interface const &face, int span, int tick) const;
     size_t termStride(bool waiting) const;
-    void packTerms(size_t p, std::vector<double> &output, bool result, int tick) const;
+    void packTerms(size_t p, std::vector<double> &output, bool result, int tick,
+        bool ownerEdges = false) const;
     void unpackTerms(size_t p, std::span<double const> &input, bool result, int tick);
 
     // Continuous local prediction in the fraction s of a patch step.
@@ -243,7 +253,7 @@ private:
     void buildEdges();
     double normalJump(double relativeTolerance, double *coarseFine = nullptr) const;
     void measureCT(typename CTChecks::Maxima &maxima) const;
-    enum class TraceAction { potential, electric, verify };
+    enum class TraceAction { potential, electric, verify, hanging };
     void synchronize(
         Potentials &values, TraceAction action, int level = -1, bool mixedOnly = false) const;
     void projectMagnetic(int level = -1, bool finishStage = false);
@@ -323,6 +333,7 @@ private:
     void visitFluxNodes(int level, Visit const &visit, bool tracesOnly = false) const;
     void reconstruct(int level, int tick);
     void checkNodes(int level = -1, int tick = 0);
+    double advanceInterval(double time, double finalTime, TimeStepping stepping, CTChecks *checks);
     double timeStep(Workspace &work);
     void stage(Workspace &work, double dt, double weight);
     template <typename Visit>

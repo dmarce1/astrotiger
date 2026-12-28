@@ -19,7 +19,7 @@ void MHD<D, N>::stage(Workspace &work, double dt, double weight) {
         }
     }
     if (ct_)
-        synchronize(emf_, TraceAction::electric);
+        synchronizeElectric(work, first_, last_);
     update(-1, -1, dt, weight);
     finishStage(-1);
 }
@@ -322,7 +322,7 @@ void MHD<D, N>::derivatives(Workspace &work, int first, int last, double dt, int
         solve(face, &work.faces);
     }
     if (ct_)
-        synchronize(emf_, TraceAction::electric);
+        synchronizeElectric(work, first, last);
 }
 
 template <int D, int N>
@@ -610,7 +610,7 @@ void MHD<D, N>::aderStep([[maybe_unused]] Workspace &work, double dt) {
         // one of those cells uses a longer fluid predictor. GLM has no such
         // constraint and integrates each face on its own overlap interval.
         if (ct_) {
-            synchronize(emf_, TraceAction::electric);
+            synchronizeElectric(work, first_, last_);
         }
         forPatches(size(), [&](int p) {
             if (ct_) {
@@ -645,6 +645,22 @@ void MHD<D, N>::aderStep([[maybe_unused]] Workspace &work, double dt) {
 
 template <int D, int N>
 double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping, CTChecks *checks) {
+    // The integrators need the proposed fine clock during the attempt,
+    // but observers must see the last accepted interval after any failure.
+    int const steps = lastFineSteps_;
+    size_t const updates = lastCellUpdates_;
+    try {
+        return advanceInterval(time, finalTime, stepping, checks);
+    } catch (...) {
+        lastFineSteps_ = steps;
+        lastCellUpdates_ = updates;
+        throw;
+    }
+}
+
+template <int D, int N>
+double MHD<D, N>::advanceInterval(
+    double time, double finalTime, TimeStepping stepping, CTChecks *checks) {
     if (!(time < finalTime))
         throw std::invalid_argument("AMR MHD requires an increasing time interval");
     first_ = levels_;
@@ -667,7 +683,15 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping, 
     // CT ADER evaluates every interior on the finest clock. Other
     // subcycled solvers visit deeper patches r times as often per level.
     bool const weighted = local && !(ct_ && ader);
-    if (sites != ownerSites_ || weighted != weightByLevel_) {
+    if (checks && !checks->owners.empty()) {
+        auto const cut = checks->owners;
+        if (sites < 2 || cut.size() != size() ||
+            std::ranges::any_of(cut, [sites](size_t i) { return i >= sites; }))
+            throw std::invalid_argument("Invalid MHD audit owner map");
+        owners_.assign(cut.begin(), cut.end());
+        ownerSites_ = sites;
+        explicitOwners_ = true;
+    } else if (explicitOwners_ || sites != ownerSites_ || weighted != weightByLevel_) {
         if (sites > 1) {
             owners_ = distributed::partition<D>(layout_, levels_, sites, weighted);
         } else {
@@ -675,6 +699,7 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping, 
         }
         ownerSites_ = sites;
         weightByLevel_ = weighted;
+        explicitOwners_ = false;
     }
 #ifdef OCTOII_CUDA
     // The public state() accessor may have been used between advances,
@@ -741,9 +766,10 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping, 
             }
     }
     for (int attempt = 0; attempt < 12 && time + dt > time; ++attempt) {
+        std::exception_ptr error;
         try {
             if (checks)
-                *checks = {};
+                checks->stages = checks->intermediate = checks->closing = {};
             if (ader) {
                 aderStep(work, dt);
                 return dt;
@@ -764,24 +790,30 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping, 
             }
             return dt;
         } catch (BadState const &) {
-#ifdef OCTOII_CUDA
-            work.invalidate();
-#endif
-            if (local && !ader) {
-                for (size_t p = 0; p < size(); ++p)
-                    if (region(p).level > first_) {
-                        saved_[p] = local_.rollback[p];
-                        if (ct_)
-                            savedA_[p] = local_.rollbackA[p];
-                    }
-            }
-            copyFluid(u_, saved_);
-            a_ = savedA_;
-            projectMagnetic();
-            if (weno_)
-                checkNodes();
-            dt *= 0.5;
+            // Retry a physical veto, including an empty owner reply.
+        } catch (...) {
+            error = std::current_exception();
         }
+        // HPX can suspend during restoration. Leave the handler first.
+#ifdef OCTOII_CUDA
+        work.invalidate();
+#endif
+        if (local && !ader) {
+            for (size_t p = 0; p < size(); ++p)
+                if (region(p).level > first_) {
+                    saved_[p] = local_.rollback[p];
+                    if (ct_)
+                        savedA_[p] = local_.rollbackA[p];
+                }
+        }
+        copyFluid(u_, saved_);
+        a_ = savedA_;
+        projectMagnetic();
+        if (weno_)
+            checkNodes();
+        if (error)
+            std::rethrow_exception(error);
+        dt *= 0.5;
     }
     throw std::runtime_error("No admissible patch MHD timestep");
 }
