@@ -1,0 +1,60 @@
+PASS sites=1 ratio=2 uniform refined=76 updates=76 remote=0 heat=0.00020578723338880001 parcelHeatError=7.56e-16 isotopeError=2.55e-17 donors=0 logicalBytes=0 peerBuffers=0
+PASS sites=1 ratio=2 mixed refined=100 updates=84 remote=0 heat=0.00021143080330965626 parcelHeatError=2.82e-15 isotopeError=3.59e-16 donors=0 logicalBytes=0 peerBuffers=0
+  Z=2 A=4 mass=0.823739559727455 source=-1.044027254485e-05
+  Z=6 A=12 mass=0.0629749627288628 source=6.21272886275159e-06
+  Z=8 A=16 mass=0.121076864326014 source=-1.68856739860231e-05
+  Z=10 A=20 mass=2.11121450948426e-05 source=2.11121450948426e-05
+  Z=12 A=24 mass=1.07255532315849e-09 source=1.07255532315849e-09
+  Z=14 A=28 mass=1.80066878862835e-14 source=1.80066878862835e-14
+  Z=16 A=32 mass=1.10204629912578e-21 source=1.10204629912578e-21
+  Z=18 A=36 mass=9.10053656155819e-30 source=9.10053656155819e-30
+  Z=20 A=40 mass=7.578125e-31 source=7.578125e-31
+  Z=22 A=44 mass=7.578125e-31 source=7.578125e-31
+  Z=24 A=48 mass=7.578125e-31 source=7.578125e-31
+  Z=26 A=52 mass=7.578125e-31 source=7.578125e-31
+  Z=28 A=56 mass=7.578125e-31 source=7.578125e-31
+PASS sites=1 ratio=3 uniform refined=96 updates=96 remote=0 heat=0.00020578723338880001 parcelHeatError=7.56e-16 isotopeError=2.55e-17 donors=0 logicalBytes=0 peerBuffers=0
+PASS sites=1 ratio=3 mixed refined=160 updates=144 remote=0 heat=0.00021143080330965626 parcelHeatError=2.82e-15 isotopeError=3.59e-16 donors=0 logicalBytes=0 peerBuffers=0
+  Z=2 A=4 mass=0.823739559727455 source=-1.044027254485e-05
+  Z=6 A=12 mass=0.0629749627288628 source=6.21272886275159e-06
+  Z=8 A=16 mass=0.121076864326014 source=-1.68856739860231e-05
+  Z=10 A=20 mass=2.11121450948426e-05 source=2.11121450948426e-05
+  Z=12 A=24 mass=1.07255532315849e-09 source=1.07255532315849e-09
+  Z=14 A=28 mass=1.80066878862835e-14 source=1.80066878862835e-14
+  Z=16 A=32 mass=1.10204629912578e-21 source=1.10204629912578e-21
+  Z=18 A=36 mass=9.10053656155819e-30 source=9.10053656155819e-30
+  Z=20 A=40 mass=7.578125e-31 source=7.578125e-31
+  Z=22 A=44 mass=7.578125e-31 source=7.578125e-31
+  Z=24 A=48 mass=7.578125e-31 source=7.578125e-31
+  Z=26 A=52 mass=7.578125e-31 source=7.578125e-31
+  Z=28 A=56 mass=7.578125e-31 source=7.578125e-31
+PASS sites=2 ratio=2 uniform refined=76 updates=76 remote=36 heat=0.00020578723338880001 parcelHeatError=7.56e-16 isotopeError=2.55e-17 donors=4 logicalBytes=3264 peerBuffers=1
+PASS sites=2 ratio=2 mixed refined=100 updates=84 remote=32 heat=0.00021143080330965626 parcelHeatError=2.82e-15 isotopeError=3.59e-16 donors=32 logicalBytes=26112 peerBuffers=2
+  Z=2 A=4 mass=0.823739559727455 source=-1.044027254485e-05
+  Z=6 A=12 mass=0.0629749627288628 source=6.21272886275159e-06
+  Z=8 A=16 mass=0.121076864326014 source=-1.68856739860231e-05
+  Z=10 A=20 mass=2.11121450948426e-05 source=2.11121450948426e-05
+  Z=12 A=24 mass=1.07255532315849e-09 source=1.07255532315849e-09
+  Z=14 A=28 mass=1.80066878862835e-14 source=1.80066878862835e-14
+  Z=16 A=32 mass=1.10204629912578e-21 source=1.10204629912578e-21
+  Z=18 A=36 mass=9.10053656155819e-30 source=9.10053656155819e-30
+  Z=20 A=40 mass=7.578125e-31 source=7.578125e-31
+  Z=22 A=44 mass=7.578125e-31 source=7.578125e-31
+  Z=24 A=48 mass=7.578125e-31 source=7.578125e-31
+  Z=26 A=52 mass=7.578125e-31 source=7.578125e-31
+  Z=28 A=56 mass=7.578125e-31 source=7.578125e-31
+PASS sites=2 ratio=3 uniform refined=96 updates=96 remote=48 heat=0.0002057872333888 parcelHeatError=7.56e-16 isotopeError=2.55e-17 donors=16 logicalBytes=13056 peerBuffers=1
+PASS sites=2 ratio=3 mixed refined=160 updates=144 remote=64 heat=0.00021143080330965626 parcelHeatError=2.82e-15 isotopeError=3.59e-16 donors=70 logicalBytes=57120 peerBuffers=2
+  Z=2 A=4 mass=0.823739559727455 source=-1.044027254485e-05
+  Z=6 A=12 mass=0.0629749627288628 source=6.21272886275159e-06
+  Z=8 A=16 mass=0.121076864326014 source=-1.68856739860231e-05
+  Z=10 A=20 mass=2.11121450948426e-05 source=2.11121450948426e-05
+  Z=12 A=24 mass=1.07255532315849e-09 source=1.07255532315849e-09
+  Z=14 A=28 mass=1.80066878862835e-14 source=1.80066878862835e-14
+  Z=16 A=32 mass=1.10204629912578e-21 source=1.10204629912578e-21
+  Z=18 A=36 mass=9.10053656155819e-30 source=9.10053656155819e-30
+  Z=20 A=40 mass=7.578125e-31 source=7.578125e-31
+  Z=22 A=44 mass=7.578125e-31 source=7.578125e-31
+  Z=24 A=48 mass=7.578125e-31 source=7.578125e-31
+  Z=26 A=52 mass=7.578125e-31 source=7.578125e-31
+  Z=28 A=56 mass=7.578125e-31 source=7.578125e-31

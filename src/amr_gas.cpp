@@ -434,6 +434,10 @@ Base &gasMesh(amr::distributed::MeshToken key) {
 
 template amr::Hydro3D &gasMesh<amr::Hydro3D>(amr::distributed::MeshToken);
 template amr::AderHydro3D &gasMesh<amr::AderHydro3D>(amr::distributed::MeshToken);
+#ifdef OCTOII_HELMHOLTZ
+using GasHelmholtz2D = amr::HydroImpl<amr::Hydro::RK, 2, HelmholtzState>;
+template GasHelmholtz2D &gasMesh<GasHelmholtz2D>(amr::distributed::MeshToken);
+#endif
 
 template <class Base>
 ResidentMesh<Base>::~ResidentMesh() {
