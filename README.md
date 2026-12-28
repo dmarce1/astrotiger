@@ -5,12 +5,13 @@ Header-only C++17 block floating point for CPUs and CUDA. A `bfp::block<N>` hold
 `mantissa[i] * 2^exponent`. Any positive compile-time width that fits in memory
 is allowed. The default is 32.
 
-The [optimized hybrid comparison](docs/direct/README.md) measures direct
-destination writes and parallel SIMD reductions against the prior hybrid,
-float and double. Across eight widths and ten arithmetic operations, the
-hybrid speedups were 1.16× on AVX2, 1.29× on 256-bit AVX-512VL and 1.20×
-on AVX-512. The [per-case results](docs/direct/README.md#where-the-speedup-varies)
-include individual regressions.
+The [latest MrCharlie benchmark](docs/inline/README.md) compares the hybrid
+with inlined SIMD reductions against float, double and the frozen hybrid
+at `2d4d9bd`. Across eight widths and ten arithmetic operations, hybrid
+speedups over that baseline were 1.12× on AVX2, 1.30× on 256-bit AVX-512VL
+and 1.20× on AVX-512. Width-100 AVX-512 block multiplication went from
+25.3% slower in the [previous comparison](docs/direct/README.md) to 4.0%
+faster in the [three rotated rounds](docs/inline/README.md#width-100-block-multiplication).
 
 The [earlier 1,024-value MrCharlie benchmark](docs/l1/README.md) compares all three BFP
 policies with float and double. Each build ran first, second and third once.
