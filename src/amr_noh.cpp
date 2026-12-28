@@ -201,7 +201,8 @@ distributed::WorkerReply worker(Job job) {
             }
         }
         bool const last = h.time >= job.end;
-        if (job.checkpointInterval && (last || h.cycle % job.checkpointInterval == 0)) {
+        if (job.output && job.checkpointInterval &&
+            (last || h.cycle % job.checkpointInterval == 0)) {
             writeCheckpoint(mesh, h, job.order, "noh_wall." + std::to_string(h.cycle) + ".chk.h5");
         }
         if (last || (job.output && job.outputEvery && h.cycle % job.outputEvery == 0)) {
