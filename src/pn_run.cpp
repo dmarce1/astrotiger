@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "amr_pn_cube.hpp"
 #include "amr_pn_zero.hpp"
 #include "constants.hpp"
 #include "gaussian_pulse.hpp"
@@ -98,7 +99,7 @@ namespace {
         }
         std::size_t bytes = 0;
         for (std::size_t s = 1; s < active; ++s) bytes += jobs[s].bytes();
-        auto const replies = monopole::launch(std::move(jobs));
+        auto const replies = monopole::launch<amrMonopole_action>(std::move(jobs), monopole::solve);
         int const steps = replies.front().steps;
         std::size_t cells = 0;
         for (std::size_t s = 0; s < active; ++s) {
@@ -383,6 +384,8 @@ void runPn(Run const& run) {
         }
         if (degree) {
             cube(run, degree);
+        } else if (getOptions().amr.levels || getOptions().amr.layout == "octree") {
+            pn_cube::adaptive(run, profile);
         } else {
             slab<1>(run, 0);
         }

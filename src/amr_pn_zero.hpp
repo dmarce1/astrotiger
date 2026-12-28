@@ -207,7 +207,8 @@ namespace problems::monopole {
 
 // Every site gets only the boxes it owns. There are no interfaces or
 // collectives, and no action to issue to an idle site.
-inline std::vector<Reply> launch(std::vector<Job> jobs) {
+template <class Action, class Task>
+std::vector<Reply> launch(std::vector<Task> jobs, Reply (*local)(Task)) {
     std::vector<Reply> replies(jobs.size());
     std::vector<hpx::future<Reply>> pending(jobs.size() - 1);
     std::exception_ptr failure;
@@ -215,10 +216,10 @@ inline std::vector<Reply> launch(std::vector<Job> jobs) {
         if (jobs.size() > 1) {
             auto const& targets = amr::distributed::workerTargets();
             for (std::size_t site = 1; site < jobs.size(); ++site) {
-                pending[site - 1] = hpx::async<amrMonopole_action>(targets.at(site), std::move(jobs[site]));
+                pending[site - 1] = hpx::async<Action>(targets.at(site), std::move(jobs[site]));
             }
         }
-        replies[0] = solve(std::move(jobs[0]));
+        replies[0] = local(std::move(jobs[0]));
     } catch (...) {
         failure = std::current_exception();
     }
