@@ -1,6 +1,7 @@
 // Synchronized driver view of owner-resident AMR fields.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <optional>
@@ -12,6 +13,32 @@
 #include "amr_ownership.hpp"
 
 namespace problems {
+
+// Borrow the current owner's RK or ADER gas mesh for one coupled action.
+// Reacquire it with the new token after any regrid or restart.
+template <class Base>
+Base &gasMesh(amr::distributed::MeshToken key);
+
+// lastCellUpdates() covers the complete hierarchy on every locality.
+// Count just this owner's accepted work, before adapting the layout.
+inline std::size_t gasOwnedUpdates(auto const &mesh) {
+    bool const local = mesh.lastFineSteps() > 1;
+    int coarsest = mesh.maxLevel();
+    if (local) {
+        for (auto const &patch : mesh.layout()) {
+            coarsest = std::min(coarsest, patch.level);
+        }
+    }
+    std::size_t updates = 0;
+    for (std::size_t p = 0; p < mesh.size(); ++p) {
+        if (mesh.owns(p)) {
+            auto const &[level, box] = mesh.region(p);
+            auto const steps = local ? amr::refinementPower(level - coarsest) : 1;
+            updates += std::size_t(box.volume()) * steps;
+        }
+    }
+    return updates;
+}
 
 template <class Base>
 class ResidentMesh {
@@ -52,6 +79,9 @@ public:
     std::span<double const> speciesModes(std::size_t p) const;
 
     amr::distributed::MeshStamp stamp() const;
+    amr::distributed::MeshToken key() const { return key_; }
+    // Drop a fetched remote patch before an action can change its fields.
+    void invalidateCache() const noexcept { cache_.reset(); }
     void beginGasRead(Layout const &layout, int count);
     void acceptGas(std::size_t p, Fields const &fields, species::Block const *composition);
     void finishGasRead(bool advancing);
