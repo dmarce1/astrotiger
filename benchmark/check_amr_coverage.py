@@ -51,21 +51,25 @@ TUBES = {"double_rarefaction": (196, .15, 413),
          "interacting_blasts": (200, .038, 1301),
          "shu_osher": (240, 1.8, 733)}
 PULSES = ("gaussian_pulse", "gaussian_pulse_m1")
-DG_VOLUMES = ("gresho_3d", "kelvin_helmholtz_3d")
+ROTOR = "mhd_rotor_3d"
+DG_VOLUMES = ("gresho_3d", "kelvin_helmholtz_3d", ROTOR)
 
 
 def options(problem, family, width, threshold=0.08):
     # Fix one synchronized step and a static hierarchy for the comparison.
     block = 4 if problem in ("sedov_3d", "cosmology_3d") else 2
     stop = ".0001" if problem == "cosmology_3d" else ".00001"
+    interval = 4 if problem == ROTOR else 0
     result = [f"--run.problem={problem}", f"--grid.cellsPerAxis={width}",
               f"--run.finalTime={stop}", "--output.enabled=true", "--amr.levels=1",
-              "--amr.subcycle=false", "--amr.regridInterval=0",
+              "--amr.subcycle=false", f"--amr.regridInterval={interval}",
               "--amr.layout=octree", f"--amr.blockSize={block}", f"--amr.threshold={threshold}"]
     if family != "rad":
         result += ["--hydro.integrator=rk", "--checkpoint.interval=1", "--output.interval=1"]
     if family == "mhd":
         result += ["--hydro.mhdCleaning=ct"]
+    if problem == ROTOR:
+        result += ["--grid.order=3", "--hydro.gamma=1.4", "--hydro.mhdSolver=hll"]
     if problem == "sedov_3d":
         result += ["--gravity.darkMatter=true", "--initial.particleCount=177",
                    "--initial.totalMass=0.03"]
@@ -156,7 +160,17 @@ def inspect(problem, family, width, output, traffic):
             raise ValueError("incomplete Gaussian owner exchange")
     if family == "mhd":
         # Synchronized RK counts remote interiors once per stage.
-        if fields(output, "mode=mhd ")["cleaning"] != "ct":
+        mode = fields(output, "mode=mhd ")
+        if problem == ROTOR:
+            if mode["solver"] != "hll" or float(mode["gamma"]) != 1.4:
+                raise ValueError("expected HLL with gamma=1.4 for the 3D rotor")
+            state = fields(output, "steps=")
+            if (state["steps"] != "1" or
+                    any(not 0 < float(state[k]) < math.inf for k in ("min_rho", "min_p")) or
+                    any(not 0 <= float(state[k]) < 2.e-12 for k in ("divB_modal_max", "Bn_jump_max"))):
+                raise ValueError(f"invalid rotor state or CT constraints {state}")
+            traffic["remote_cells_per_stage"] = traffic["remote_cells"] // 3
+        if mode["cleaning"] != "ct":
             raise ValueError("missing constrained transport")
         stages = int(setup["order"])
         if (int(mesh["coarse_fine_faces"]) <= 0 or stages not in (2, 3) or
@@ -442,7 +456,7 @@ def compare_coupled(args, root):
     return coupled_report(output)
 
 
-def rejection(args, root, name, distributed):
+def rejection(args, root, name, distributed, reason=""):
     command = patches.command(args, distributed)
     if not distributed:
         command.append("--amr.distributed=true")
@@ -458,6 +472,15 @@ def rejection(args, root, name, distributed):
     elif name in PULSES:
         command.extend(["--amr.layout=octree", "--amr.blockSize=2", "--grid.order=3"])
         message = f"{name} AMR requires grid.order=1"
+    elif name == ROTOR:
+        command.extend(["--amr.layout=octree", "--amr.blockSize=2", "--hydro.gamma=1.4",
+                        "--hydro.integrator=rk", "--hydro.mhdCleaning=ct", "--amr.regridInterval=4",
+                        "--grid.order=1" if reason == "order-1" else "--grid.order=3",
+                        "--hydro.mhdSolver=hlld" if reason == "hlld" else "--hydro.mhdSolver=hll",
+                        "--amr.subcycle=true" if reason == "subcycled" else "--amr.subcycle=false"])
+        required = {"hlld": "--hydro.mhdSolver=hll", "subcycled": "--amr.subcycle=false",
+                    "order-1": "grid.order=3"}
+        message = f"{name} AMR requires {required[reason]}"
     elif name in DG_VOLUMES:
         command.extend(["--amr.layout=octree", "--amr.blockSize=2", "--grid.order=1"])
         message = f"{name} AMR requires grid.order=3"
@@ -514,11 +537,12 @@ def main():
         rejected = ["one-site sod"]
         with tempfile.TemporaryDirectory(prefix="octoII-reject-") as root:
             rejection(args, root, "sod", False)
-            for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES)),
+            for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES, ROTOR)),
+                                  ("hlld", (ROTOR,)),
                                   ("order-3", PULSES), ("order-1", DG_VOLUMES),
                                   ("order-2", ("radiation_hydro_3d",)), ("", pilots)):
                 for name in names:
-                    rejection(args, root, name, True)
+                    rejection(args, root, name, True, reason)
                     rejected.append(f"{reason} {name}".strip())
         print(json.dumps(dict(rejected=rejected)))
         return 0
