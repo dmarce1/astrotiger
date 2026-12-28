@@ -35,6 +35,9 @@ struct CheckpointTraffic {
 struct PacketWork {
     std::size_t accepted = 0, regrids = 0;
     std::size_t passes = 0; // Includes every recoil replay.
+    // Successful halves count here even if a later owner vetoes publication.
+    std::size_t substeps = 0, retries = 0, acceptedPasses = 0;
+    unsigned maxDepth = 0;
     void account(PacketPatch::Result const &flight);
     std::size_t sent = 0, received = 0, resumed = 0, terminal = 0;
     std::size_t flightBuffers = 0, peakFlight = 0;
@@ -62,8 +65,8 @@ struct PacketRestart {
         Time dt, PacketPlacement const &placement, PacketInitializer const &initialize);
 
     // Radiation substep only, with moving gas, Kramers absorption and a
-    // zero initial census. No gas fluxes or external luminosity. A rejected
-    // centered step is reported to the caller, never silently subdivided.
+    // zero initial census. No gas fluxes or external luminosity. Split
+    // rejected centered steps as in Radiation::step, then regrid once.
     using GasInitializer = std::function<Conserved(std::uint32_t)>;
     static PacketRestart startThermal(Config const &config, std::shared_ptr<LeafMesh const> mesh,
         Time dt, PacketPlacement const &placement, GasInitializer const &initialize);
@@ -81,6 +84,11 @@ private:
     static PacketRestart begin(Config const &, std::shared_ptr<LeafMesh const>, Time,
         PacketPlacement const &, PacketInitializer const &, GasInitializer const &);
     PacketPatch::Result thermalStep(std::vector<Conserved> &trial,
+        std::vector<PacketPatch::Medium> &medium, PacketWork &work,
+        std::uint64_t &cursor, std::uint64_t &epoch) const;
+    PacketPatch::Result thermalAttempt(Time dt, std::uint64_t cursor, std::uint64_t epoch,
+        std::span<Conserved const> initial, std::vector<PacketPatch::Medium> const &material,
+        PacketPatch::Result const &old, std::vector<Conserved> &trial,
         std::vector<PacketPatch::Medium> &medium, PacketWork &work) const;
 };
 

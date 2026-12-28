@@ -23,6 +23,9 @@
 #include <hpx/hpx_init.hpp>
 #include <hpx/serialization/array.hpp>
 #include <hpx/serialization/string.hpp>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 
 #include "amr_collectives.hpp"
 #include "mcfld/radiation_frame.hpp"
@@ -370,6 +373,7 @@ void checkMarks(Checks &checks, Config const &c, Grid const &grid, PacketPatch c
 #include "check_mcfld_packet_owners_three.ipp"
 #include "check_mcfld_packet_owners_run.ipp"
 #include "check_mcfld_packet_owners_thermal.ipp"
+#include "check_mcfld_packet_owners_retry.ipp"
 
 MigrationReport adaptive(Checks &checks, bool reverse, std::string_view checkpoint = {}) {
     Config c;
@@ -882,8 +886,19 @@ Totals exercise(Checks &checks, bool collisions, bool emptyPeer) {
 Report checkPacketOwners(std::string const &checkpoint) {
     Checks checks;
     Report report{};
+#if defined(__linux__)
+    if (std::getenv("OCTOII_MCFLD_CHECK_AFFINITY")) {
+        cpu_set_t mask{};
+        int const cpu = sched_getcpu();
+        checks.require(sched_getaffinity(0, sizeof(mask), &mask) == 0 &&
+            CPU_COUNT(&mask) == 1 && cpu >= 0 && CPU_ISSET(cpu, &mask), "HPX worker affinity");
+        std::printf("MCFLD HPX site=%zu cpu=%d width=%d\n", d::rank(), cpu, CPU_COUNT(&mask));
+    }
+#endif
     if (checkpoint.starts_with("run_")) {
-        if (checkpoint.starts_with("run_thermal_")) {
+        if (checkpoint.starts_with("run_retry_")) {
+            thermal::retry(checks, checkpoint);
+        } else if (checkpoint.starts_with("run_thermal_")) {
             thermal::exercise(checks, checkpoint);
         } else if (checkpoint == "run_routes") {
             if (d::sites() == 3) three::routes(checks);

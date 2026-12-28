@@ -35,6 +35,8 @@ using Data = PacketPatch::Transfer;
 using Traffic = CheckpointTraffic;
 constexpr std::size_t block = PacketCheckpoint::rows, fields = 11, words = 12;
 constexpr std::uint64_t magic = 0x01434d494949434dULL; // MCIIIMC, version 1
+// Retain the original format unless a subdivision changed the emission epoch.
+constexpr std::uint64_t splitMagic = 0x02434d494949434dULL;
 static_assert(std::endian::native == std::endian::little &&
     sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
 
@@ -148,7 +150,7 @@ struct Header {
     std::size_t cells = 0, packets = 0;
     std::uint64_t crossings = 0;
     double escaped = 0.;
-    std::uint64_t nextID = 0;
+    std::uint64_t nextID = 0, thermalSteps = 0;
 };
 
 Header totals(PacketClock clock, std::size_t cells, PacketPatch::Result const &state, Traffic &stats,
@@ -176,6 +178,21 @@ Header totals(PacketClock clock, std::size_t cells, PacketPatch::Result const &s
     return h;
 }
 
+void checkEpoch(Config const &c, std::uint64_t steps, std::uint64_t cursor, std::uint64_t epoch) {
+    // Each substep reserves one ID block per global leaf, even for zero
+    // emission. Bound the epoch before shifting the interval count.
+    auto const roots = std::uint64_t(c.nx) * c.ny * c.nz;
+    // Each octree split replaces one leaf with eight. Sum that identity
+    // across all accepted source ranges, independently of escaped rays.
+    require(cursor <= (1ULL << 32) && cursor % c.packetsPerCell == 0 && (epoch || !cursor),
+        "invalid birth cursor");
+    auto const blocks = cursor / c.packetsPerCell;
+    require(steps <= epoch && epoch <= (1ULL << 32) &&
+        epoch <= (steps << packet_thermal::subdivisionLimit) &&
+        blocks >= epoch * roots && (blocks - epoch * roots) % 7 == 0,
+        "invalid emission epoch");
+}
+
 template <bool saving>
 void header(Stream &file, Config const &config, Header &h, Traffic &stats) {
     Buffer settings, record;
@@ -188,19 +205,23 @@ void header(Stream &file, Config const &config, Header &h, Traffic &stats) {
                 h.clock.last.value(), h.clock.next.value(), double(h.cells), double(h.packets),
                 hi(h.crossings), lo(h.crossings), h.escaped});
             if (coupled) record.push_back(double(h.nextID));
-            file.out.write(reinterpret_cast<char const *>(&magic), sizeof(magic));
+            bool const split = coupled && h.thermalSteps != h.clock.steps;
+            if (split) record.push_back(double(h.thermalSteps));
+            auto const version = split ? splitMagic : magic;
+            file.out.write(reinterpret_cast<char const *>(&version), sizeof(version));
             file.write(record);
         } else {
             std::uint64_t version{};
             file.in.read(reinterpret_cast<char *>(&version), sizeof(version));
-            require(version == magic, "unknown format");
-            record.resize(settings.size() + 10 + coupled);
+            require(version == magic || (coupled && version == splitMagic), "unknown format");
+            record.resize(settings.size() + 10 + coupled + (version == splitMagic));
             file.read(record);
         }
     });
     record = share(std::move(record), stats);
     together([&] {
-        require(record.size() == settings.size() + 10 + coupled &&
+        bool const split = coupled && record.size() == settings.size() + 12;
+        require(record.size() == settings.size() + 10 + coupled + split &&
             std::equal(settings.begin(), settings.end(), record.begin()), "incompatible controls");
         auto const *r = record.data() + settings.size();
         PacketClock const saved{wide(r[0], r[1]), make<Time>(r[2]), make<Time>(r[3]), make<Time>(r[4])};
@@ -212,12 +233,17 @@ void header(Stream &file, Config const &config, Header &h, Traffic &stats) {
         if constexpr (saving)
             require(saved == h.clock && cells == h.cells, "disagreeing epoch");
         std::uint64_t const cursor = coupled ? integer(r[10], 1ULL << 32) : 0;
+        std::uint64_t epoch = 0;
         if (coupled) {
-            require(cursor >= packets && cursor % config.packetsPerCell == 0,
-                "invalid birth cursor");
+            epoch = split ? integer(r[11], 1ULL << 32) : saved.steps;
+            checkEpoch(config, saved.steps, cursor, epoch);
+            require(!split || epoch > saved.steps, "redundant split header");
+            if constexpr (saving)
+                require(epoch == h.thermalSteps, "inconsistent emission epoch");
+            require(cursor >= packets, "census exceeds issued birth range");
             if constexpr (saving) require(cursor == h.nextID, "inconsistent birth cursor");
         }
-        h = {saved, cells, packets, wide(r[7], r[8]), r[9], cursor};
+        h = {saved, cells, packets, wide(r[7], r[8]), r[9], cursor, epoch};
         if constexpr (!saving) {
             if (!d::rank()) {
                 auto const start = file.in.tellg();
@@ -512,6 +538,7 @@ CheckpointTraffic PacketCheckpoint::save(std::string const &path, PacketClock co
         pending.owned = true;
     });
     h.nextID = accepted.nextID;
+    h.thermalSteps = accepted.thermalSteps;
     header<true>(file, accepted.patch->config_, h, stats);
     console([&] {
         for (auto const &l : mesh.leaves) {
@@ -555,6 +582,7 @@ PacketRestart PacketCheckpoint::load(std::string const &path, Config const &expe
     });
     checkMap(next->data.patch->signature_);
     next->data.nextID = h.nextID;
+    next->data.thermalSteps = h.thermalSteps;
     cells<false>(file, next->owners, next->data, next->traffic, expected,
         next->data.patch->grid_.gas);
     readRays(file, *next, h);
@@ -577,10 +605,14 @@ namespace {
 // Compare the loop bounds and accepted epoch before any owner can exit
 // early. Repeating the same fixed time increment then keeps every proposal
 // identical, including after a rejected interval.
-void agreeClock(PacketClock const &clock, std::uint64_t target, bool adaptive) {
+void agreeClock(PacketClock const &clock, std::uint64_t target, bool adaptive,
+    std::uint64_t epoch = 0) {
     Traffic ignored;
-    auto const shared = share({hi(clock.steps), lo(clock.steps), clock.time.value(),
-        clock.last.value(), clock.next.value(), hi(target), lo(target), double(adaptive)}, ignored);
+    Buffer bounds{hi(clock.steps), lo(clock.steps), clock.time.value(),
+        clock.last.value(), clock.next.value(), hi(target), lo(target), double(adaptive),
+        double(epoch)};
+    if (!epoch || epoch == clock.steps) bounds.pop_back();
+    auto const shared = share(std::move(bounds), ignored);
     together([&] {
         if (!clock.steps)
             require(clock.time == Time{} && clock.last == Time{} &&
@@ -589,6 +621,9 @@ void agreeClock(PacketClock const &clock, std::uint64_t target, bool adaptive) {
             checkClock(clock);
         require(clock == PacketClock{wide(shared[0], shared[1]), make<Time>(shared[2]),
             make<Time>(shared[3]), make<Time>(shared[4])}, "inconsistent accepted clock");
+        require(epoch <= (1ULL << 32) && (shared.size() == 8 ?
+            !epoch || epoch == clock.steps : shared[8] == double(epoch)),
+            "inconsistent emission epoch");
         require(target == wide(shared[5], shared[6]) && shared[7] == double(adaptive) &&
             target >= clock.steps && target != UINT64_MAX, "invalid or inconsistent target");
     });
@@ -678,10 +713,12 @@ void PacketWork::account(PacketPatch::Result const &flight) {
 
 void PacketRestart::evolveTo(std::uint64_t target, PacketPlacement const &placement,
     PacketWork &work, std::size_t residentLimit) {
-    agreeClock(clock, target, true);
+    agreeClock(clock, target, true, data.thermalSteps);
     together([&] {
         require(mesh && data.patch && placement, "incomplete packet driver");
         driver(data.patch->config_);
+        if (data.patch->coupled())
+            checkEpoch(data.patch->config_, clock.steps, data.nextID, data.thermalSteps);
     });
     Traffic ignored;
     while (clock.steps < target) {
@@ -689,11 +726,10 @@ void PacketRestart::evolveTo(std::uint64_t target, PacketPlacement const &placem
         auto const coupled = data.patch->coupled();
         std::vector<Conserved> trial;
         std::vector<PacketPatch::Medium> updated;
-        auto flight = coupled ? thermalStep(trial, updated, work) :
+        auto nextID = data.nextID, epoch = data.thermalSteps;
+        auto flight = coupled ? thermalStep(trial, updated, work, nextID, epoch) :
             data.patch->resume(data.material, data.state, clock.next);
         if (!coupled) work.account(flight);
-        auto const nextID = coupled ? data.nextID +
-            mesh->leaves.size() * data.patch->config_.packetsPerCell : data.nextID;
         auto const &material = coupled ? updated : data.material;
         auto plan = data.patch->adapt(mesh, owners, material, flight);
         work.samples += plan.faceSamples;
@@ -736,6 +772,7 @@ void PacketRestart::evolveTo(std::uint64_t target, PacketPlacement const &placem
             data.state = std::move(flight);
         }
         data.nextID = nextID;
+        data.thermalSteps = epoch;
         clock = proposed;
         ++work.accepted;
     }
