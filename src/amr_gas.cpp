@@ -428,6 +428,14 @@ void mixed::installPlanes(int width, std::size_t first, std::size_t end, std::ve
 }
 
 template <class Base>
+Base &gasMesh(amr::distributed::MeshToken key) {
+    return gas::grid<Base>.get(key);
+}
+
+template amr::Hydro3D &gasMesh<amr::Hydro3D>(amr::distributed::MeshToken);
+template amr::AderHydro3D &gasMesh<amr::AderHydro3D>(amr::distributed::MeshToken);
+
+template <class Base>
 ResidentMesh<Base>::~ResidentMesh() {
     cancelGasRead();
 }
@@ -435,7 +443,7 @@ ResidentMesh<Base>::~ResidentMesh() {
 template <class Base>
 void ResidentMesh<Base>::cancelGasRead() noexcept {
     if (!key_) return;
-    cache_.reset();
+    invalidateCache();
     peak_ = 0;
     try {
         gas::dispatch(key_, {gas::Phase::close});
@@ -543,7 +551,7 @@ auto ResidentMesh<Base>::advance(double time, double end, int cycles, double len
     bool binding) -> Result {
     namespace profile = amr::distributed::profile;
     auto const start = profile::now();
-    cache_.reset();
+    invalidateCache();
     gas::Command job{gas::Phase::step, width_, cycles, time, end, length, constant,
         binding && levels_ > 0};
     auto const packed = profile::now();
@@ -562,7 +570,7 @@ template <class Base>
 bool ResidentMesh<Base>::adapt(double threshold, Result *refresh, double time,
     double length, double constant) {
     if (!levels_) return false;
-    cache_.reset();
+    invalidateCache();
     std::vector<std::vector<amr::PointD<dimensions>>> marks(levels_);
     gas::Command ask{gas::Phase::tag, 0, block_};
     ask.end = threshold;
@@ -597,7 +605,7 @@ bool ResidentMesh<Base>::adapt(double threshold, Result *refresh, double time,
 template <class Base>
 void ResidentMesh<Base>::fetch(std::size_t p) const {
     if (cache_ && cache_->index == p) return;
-    cache_.reset();
+    invalidateCache();
     auto const &target = amr::distributed::workerTargets().at(gas::grid<Base>.get(key_).owner(p));
     auto const rows = hpx::async<fetchGas_action>(target, key_, p).get();
     auto &patch = cache_.emplace();
