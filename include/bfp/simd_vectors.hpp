@@ -79,14 +79,17 @@ struct simd_hybrid_math {
     }
 
     template <std::size_t N>
-    static bool quotients(i32 const *a, i32 const *b, double *out) {
+    using quotient_buffer = std::array<double, N>;
+
+    template <std::size_t N>
+    static bool quotients(i32 const *a, i32 const *b, quotient_buffer<N> &out) {
         using V = sx::native_simd<double>;
         constexpr auto end = N - N % V::size();
         for (std::size_t i = 0; i < end; i += V::size()) {
             V const y(b + i, sx::element_aligned);
             if (sx::any_of(y == 0.0)) return false;
             V const x(a + i, sx::element_aligned);
-            (x / y).copy_to(out + i, sx::element_aligned);
+            (x / y).copy_to(out.data() + i, sx::element_aligned);
         }
         for (std::size_t i = end; i < N; ++i) {
             if (!b[i]) return false;

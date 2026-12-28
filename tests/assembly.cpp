@@ -198,8 +198,12 @@ void test() {
 
 int main() {
     test<1>();
+    test<2>();
     test<3>();
+    test<4>();
     test<7>();
+    test<8>();
+    test<9>();
     test<16>();
     test<32>();
     test<37>();

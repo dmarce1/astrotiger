@@ -80,11 +80,13 @@ and the cost of normalization and exact division.
 
 - `bfp::hybrid_block<N>` keeps the original C++ implementation, including
   Intel intrinsics on supported x86 targets.
-- `bfp::asm_hybrid_block<N>` selects [handwritten assembly](include/bfp/asm_wide.hpp)
-  for widths 1–128 on a GNU-compatible x86-64 build with AVX-512F, VL, DQ
-  and BW enabled, using AT&T syntax. Up to 16 ZMM registers hold widened
-  mantissas. Other widths, targets and 256-bit builds use the fallback
-  described below. The dedicated benchmark requires full-width AVX-512.
+- `bfp::asm_hybrid_block<N>` uses [GNU inline assembly](include/bfp/asm_wide.hpp)
+  in AT&T syntax on x86-64 with AVX-512F, VL, DQ and BW enabled. Width 1
+  uses C++ hybrid operations. Widths 2 and 3 use assembly for float
+  conversions and scalar scaling. Widths 4–128 use the full assembly
+  backend with up to 16 ZMM registers for widened mantissas. Larger
+  widths, other targets and 256-bit builds use the fallback below.
+  The dedicated benchmark requires full-width AVX-512.
 - `bfp::simd_hybrid_block<N>` selects the [portable SIMD implementation](include/bfp/simd_vectors.hpp)
   when built with `-DBFP_EXPERIMENTAL_SIMD` (CMake option
   `-DBFP_EXPERIMENTAL_SIMD=ON`) and a standard library providing

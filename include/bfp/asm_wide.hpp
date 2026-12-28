@@ -96,9 +96,14 @@ struct asm_integer {
             "jz 4f\n\t"
             "subl $30, %%ecx\n\t"
             "jle 1f\n\t"
+#if defined(__BMI2__)
+            "decl %%ecx\n\t"
+            "shrxq %%rcx, %%r8, %%rax\n\t"
+#else
             "movq %%r8, %%rax\n\t"
             "decl %%ecx\n\t"
             "shrq %%cl, %%rax\n\t"
+#endif
             "incl %%ecx\n\t"
             "cmpl $-1, %%eax\n\t"
             "sete %%al\n\t"
@@ -120,7 +125,11 @@ struct asm_integer {
             "movl $1, %%eax\n\t"
             "vpbroadcastq %%rax, %%zmm17\n\t"
             "decl %%ecx\n\t"
+#if defined(__BMI2__)
+            "shlxq %%rcx, %%rax, %%rax\n\t"
+#else
             "shlq %%cl, %%rax\n\t"
+#endif
             "cmpq %%rax, %%r8\n\t"
             "jbe 4f\n\t"
             "decq %%rax\n\t"

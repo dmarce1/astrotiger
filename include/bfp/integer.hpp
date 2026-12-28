@@ -137,9 +137,12 @@ struct integer_math {
     // Align exactly at the smaller exponent. For gaps below 32, the
     // aligned sum and the full signed 32x32 product both fit in 63 bits.
     template <bool Multiply, bool Subtract, class B>
+#if defined(BFP_WIDE_SIMD) && !defined(BFP_AVX512VL256)
+    [[gnu::always_inline]]
+#endif
     static B &wide(B &out, B const &a, B const &b, int base, int sa, int sb) {
         constexpr auto N = B::width;
-        if constexpr (B::custom) {
+        if constexpr (B::wide_vectors) {
             int const e = B::vectors::template wide<Multiply, Subtract, N>(out.mantissa.data(),
                 a.mantissa.data(), b.mantissa.data(), base, sa, sb);
             if (e > INT16_MAX) throw std::overflow_error("bfp exponent overflow");

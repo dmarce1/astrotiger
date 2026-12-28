@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -135,7 +136,7 @@ struct asm_hybrid_math : asm_integer {
     [[gnu::always_inline]] static void quantize(T const *p, std::int32_t *out, double factor) noexcept {
         __m512d scale;
         asm("vbroadcastsd %1, %0" : "=v"(scale) : "v"(factor));
-        chunks<N, 8>([&](std::size_t i, auto count) {
+        chunks<N, 8>([&](std::size_t i, auto count) __attribute__((always_inline)) {
             auto const x = as_double<count.value>(p + i);
             __m512d product;
             __m256i result;
@@ -151,7 +152,7 @@ struct asm_hybrid_math : asm_integer {
         if constexpr (sizeof(T) == 4) {
             __m512 scale;
             asm("vbroadcastss %1, %0" : "=v"(scale) : "v"(factor));
-            chunks<N, lanes>([&](std::size_t i, auto count) {
+            chunks<N, lanes>([&](std::size_t i, auto count) __attribute__((always_inline)) {
                 auto x = as_float<count.value>(p + i);
                 asm("vmulps %1, %0, %0" : "+v"(x) : "v"(scale));
                 write<count.value>(out + i, x);
@@ -159,7 +160,7 @@ struct asm_hybrid_math : asm_integer {
         } else {
             __m512d scale;
             asm("vbroadcastsd %1, %0" : "=v"(scale) : "v"(factor));
-            chunks<N, lanes>([&](std::size_t i, auto count) {
+            chunks<N, lanes>([&](std::size_t i, auto count) __attribute__((always_inline)) {
                 auto x = as_double<count.value>(p + i);
                 asm("vmulpd %1, %0, %0" : "+v"(x) : "v"(scale));
                 write<count.value>(out + i, x);
@@ -167,11 +168,16 @@ struct asm_hybrid_math : asm_integer {
         }
     }
 
+    // Pack immediately rereads these quotients. A full final store allows
+    // store forwarding. The extra zero lanes never reach the public block.
+    template <std::size_t N>
+    using quotient_buffer = std::array<double, (N + 7) / 8 * 8>;
+
     template <std::size_t N>
     [[gnu::always_inline]] static bool quotients(std::int32_t const *a, std::int32_t const *b,
-                                                 double *out) noexcept {
+                                                 quotient_buffer<N> &out) noexcept {
         unsigned valid = 0xff;
-        chunks<N, 8>([&](std::size_t i, auto count) {
+        chunks<N, 8>([&](std::size_t i, auto count) __attribute__((always_inline)) {
             auto const x = as_double<count.value>(a + i);
             auto const y = as_double<count.value>(b + i);
             // Exact integer-to-double conversion gives all-zero bits for zero.
@@ -181,7 +187,7 @@ struct asm_hybrid_math : asm_integer {
             __m512d result;
             asm("vdivpd %2, %1, %0%{%3%}%{z%}" : "=v"(result) : "v"(x), "v"(y), "Yk"(nonzero));
             valid &= nonzero | ~unsigned(low_mask<count.value>);
-            write<count.value>(out + i, result);
+            write<8>(out.data() + i, result);
         }, std::make_index_sequence<N / 8>{});
         return valid == 0xff;
     }

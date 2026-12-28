@@ -16,8 +16,11 @@
     defined(__AVX512F__) && defined(__AVX512VL__) && defined(__AVX512DQ__) && defined(__AVX512BW__) && \
     !defined(BFP_SCALAR) && !defined(BFP_AVX512VL256)
 #include "asm_vectors.hpp"
+// Keep per-block setup and constant scalar factors visible at assembly call sites.
+#define BFP_ASM_INLINE [[gnu::always_inline]]
 namespace bfp { inline constexpr bool avx512_asm_available = true; }
 #else
+#define BFP_ASM_INLINE
 namespace bfp { inline constexpr bool avx512_asm_available = false; }
 #endif
 
@@ -50,9 +53,13 @@ struct block {
 private:
     // The void policy uses binary64 intermediates. No runtime tag or conversion.
     using vectors = Backend;
-    static constexpr bool custom = std::is_same_v<Backend, detail::asm_hybrid_math> ||
-                                   std::is_same_v<Backend, detail::simd_hybrid_math>;
-    static constexpr bool hybrid = custom || std::is_same_v<Backend, detail::hybrid_math>;
+    static constexpr bool assembly = std::is_same_v<Backend, detail::asm_hybrid_math>;
+    static constexpr bool portable = std::is_same_v<Backend, detail::simd_hybrid_math>;
+    static constexpr bool hybrid = assembly || portable || std::is_same_v<Backend, detail::hybrid_math>;
+    // Avoid a masked ZMM and horizontal reduction for a single lane. For
+    // two or three lanes keep float conversions and scaling on the fast path.
+    static constexpr bool custom = portable || (assembly && N > 1);
+    static constexpr bool wide_vectors = portable || (assembly && N >= 4);
     using block_math = std::conditional_t<hybrid, detail::integer_math, Backend>;
     using scale_math = std::conditional_t<hybrid, void, Backend>;
     friend block_math;
@@ -83,7 +90,7 @@ public:
     }
 
     template <class T>
-    void store(T *out) const noexcept {
+    BFP_ASM_INLINE void store(T *out) const noexcept {
         static_assert(real<T>);
         if constexpr (std::is_same_v<T, float>) {
             if (exponent >= -126 && exponent <= 96) {
@@ -97,7 +104,7 @@ public:
         }
         if (exponent >= -1022 && exponent <= 993) {
             double const f = detail::power(exponent);
-            if constexpr (custom && std::is_same_v<T, double>)
+            if constexpr (wide_vectors && std::is_same_v<T, double>)
                 return vectors::template unpack<N>(mantissa.data(), out, f);
             for (std::size_t i = 0; i < N; ++i) {
                 out[i] = static_cast<T>(mantissa[i] * f);
@@ -124,17 +131,21 @@ public:
     // Direct destinations may be either input, including both at once.
     block &assign_sum(block const &a, block const &b) { return a.combine<false>(*this, b); }
     block &assign_difference(block const &a, block const &b) { return a.combine<true>(*this, b); }
-    block &assign_product(block const &a, block const &b) { return a.product<false>(*this, b); }
-    block &assign_quotient(block const &a, block const &b) { return a.product<true>(*this, b); }
+    BFP_ASM_INLINE block &assign_product(block const &a, block const &b) {
+        return a.product<false>(*this, b);
+    }
+    BFP_ASM_INLINE block &assign_quotient(block const &a, block const &b) {
+        return a.product<true>(*this, b);
+    }
 
     template <class S, scalar<S> = 0>
-    block &assign_product(block const &a, S x) {
+    BFP_ASM_INLINE block &assign_product(block const &a, S x) {
         if constexpr (std::is_void_v<scale_math>) return a.scale<false>(*this, static_cast<double>(x));
         else return *this = scale_math::template scale<false>(a, x);
     }
 
     template <class S, scalar<S> = 0>
-    block &assign_quotient(block const &a, S x) {
+    BFP_ASM_INLINE block &assign_quotient(block const &a, S x) {
         if constexpr (std::is_void_v<scale_math>) return a.scale<true>(*this, static_cast<double>(x));
         else return *this = scale_math::template scale<true>(a, x);
     }
@@ -208,8 +219,9 @@ private:
 
     template <class T>
     static block &pack(block &out, T const *p, int base) {
+        constexpr bool vector_pack = std::is_same_v<T, double> ? wide_vectors : custom;
         double const peak = [p] {
-            if constexpr (custom) return vectors::template peak<N>(p);
+            if constexpr (vector_pack) return vectors::template peak<N>(p);
             else return detail::peak<N>(p);
         }();
         if (!std::isfinite(peak)) {
@@ -224,7 +236,7 @@ private:
         }
         out.exponent = static_cast<std::int16_t>(base + s);
         if (s >= -1023 && s <= 1022) {
-            if constexpr (custom) vectors::template quantize<N>(p, out.mantissa.data(), detail::power(-s));
+            if constexpr (vector_pack) vectors::template quantize<N>(p, out.mantissa.data(), detail::power(-s));
             else detail::quantize<N>(p, out.mantissa.data(), detail::power(-s));
         } else {
             for (std::size_t i = 0; i < N; ++i) {
@@ -236,7 +248,7 @@ private:
     }
 
     template <bool Divide>
-    block &scale(block &out, double x) const {
+    BFP_ASM_INLINE block &scale(block &out, double x) const {
         if (!std::isfinite(x) || (Divide && x == 0)) {
             throw std::domain_error("invalid bfp scalar");
         }
@@ -293,18 +305,19 @@ private:
     }
 
     template <bool Divide>
-    block &product(block &out, block const &b) const {
+    BFP_ASM_INLINE block &product(block &out, block const &b) const {
         using math = std::conditional_t<Divide, scale_math, block_math>;
         if constexpr (!std::is_void_v<math>) {
             if constexpr (Divide) return out = math::divide(*this, b);
             else return math::template wide<true, false>(out, *this, b, exponent + b.exponent, 0, 0);
         }
-        std::array<double, N> tmp;
-        if constexpr (Divide && custom) {
-            if (!vectors::template quotients<N>(mantissa.data(), b.mantissa.data(), tmp.data()))
+        if constexpr (Divide && wide_vectors) {
+            typename vectors::template quotient_buffer<N> tmp;
+            if (!vectors::template quotients<N>(mantissa.data(), b.mantissa.data(), tmp))
                 throw std::domain_error("zero bfp denominator");
             return pack(out, tmp.data(), exponent - b.exponent);
         }
+        std::array<double, N> tmp;
         if constexpr (Divide) {
             unsigned zero = 0;
             for (auto const m : b.mantissa) {
@@ -348,3 +361,5 @@ using asm_hybrid_block = std::conditional_t<avx512_asm_available && N <= 128,
     block<N, detail::asm_hybrid_math>, simd_hybrid_block<N>>;
 
 } // namespace bfp
+
+#undef BFP_ASM_INLINE
