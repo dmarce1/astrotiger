@@ -2,7 +2,8 @@
 # existing transport driver and the uniform CPU restriction on planar cuts.
 if(BUILD_TESTING)
   add_executable(check_mcfld_packet_owners tests/check_mcfld_packet_owners.cpp
-    src/mcfld/packet_owners.cpp src/mcfld/distributed.cpp
+    src/mcfld/packet_owners.cpp src/mcfld/packet_owners_checkpoint.cpp
+    src/mcfld/distributed.cpp
     src/mcfld/distributed_diffusion.cpp src/mcfld/hpx_hydro.cpp)
   target_include_directories(check_mcfld_packet_owners PRIVATE src/mcfld)
   target_link_libraries(check_mcfld_packet_owners PRIVATE mcfld amr_parallel HPX::hpx)
@@ -16,5 +17,20 @@ if(BUILD_TESTING)
       $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
     set_tests_properties(AmrDistributed.McfldPacketOwners PROPERTIES PROCESSORS 2 TIMEOUT 120
       ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
+    add_test(NAME AmrDistributed.McfldSave2 COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
+    add_test(NAME Mcfld.Restore1 COMMAND check_mcfld_packet_owners
+      --hpx:threads=1 --hpx:use-process-mask)
+    add_test(NAME AmrDistributed.McfldRestore2 COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.McfldSave2 PROPERTIES PROCESSORS 2 TIMEOUT 120
+      FIXTURES_SETUP mcfld_owner_restart
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=write")
+    set_tests_properties(Mcfld.Restore1 PROPERTIES TIMEOUT 120
+      FIXTURES_REQUIRED mcfld_owner_restart
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=one")
+    set_tests_properties(AmrDistributed.McfldRestore2 PROPERTIES PROCESSORS 2 TIMEOUT 120
+      FIXTURES_REQUIRED mcfld_owner_restart
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=two")
   endif()
 endif()

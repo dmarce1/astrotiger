@@ -85,6 +85,10 @@ struct PacketPatch {
     Result resume(std::span<Medium const> material, Result const &current, Time dt);
 
 private:
+    friend struct PacketCheckpoint;
+    void checkAccepted(LeafMesh const &mesh, std::span<unsigned const> owners,
+        std::span<Medium const> material, Result const &current) const;
+
     Result trace(std::span<Medium const> material, std::span<flight::Ray const> input,
         Time dt, PacketTally const *carry);
 

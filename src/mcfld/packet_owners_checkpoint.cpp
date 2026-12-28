@@ -1,0 +1,559 @@
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <exception>
+#include <fstream>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <boost/crc.hpp>
+#include <hpx/collectives/all_reduce.hpp>
+#include <hpx/collectives/create_communicator.hpp>
+#include <hpx/serialization/array.hpp>
+
+#include "amr_collectives.hpp"
+#include "packet_owners_checkpoint.hpp"
+#include "pending_output.hpp"
+
+namespace mcfld {
+namespace {
+
+namespace d = amr::distributed;
+using Buffer = std::vector<double>;
+using Buffers = std::vector<Buffer>;
+using Data = PacketPatch::Transfer;
+using Traffic = CheckpointTraffic;
+constexpr std::size_t block = PacketCheckpoint::rows, fields = 11, words = 12;
+constexpr std::uint64_t magic = 0x01434d494949434dULL; // MCIIIMC, version 1
+static_assert(std::endian::native == std::endian::little &&
+    sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
+
+void require(bool ok, char const *what) {
+    if (!ok) throw std::runtime_error(std::string("MCFLD checkpoint: ") + what);
+}
+
+void together(auto const &work) {
+    std::exception_ptr error;
+    try {
+        work();
+    } catch (...) {
+        error = std::current_exception();
+    }
+    if (d::maximum({double(bool(error)), 0., 0., 0.})[0]) {
+        if (error) std::rethrow_exception(error);
+        throw std::runtime_error("MCFLD peer rejected checkpoint");
+    }
+}
+
+void console(auto const &work) {
+    together([&] { if (!d::rank()) work(); });
+}
+
+// The file is a stream of fixed-width little-endian words. CRC covers
+// header, ordered leaf keys, material, deposits and the entire census.
+// Validate file dimensions before allocating a layout or particle storage.
+struct Stream {
+    std::ifstream in;
+    std::ofstream out;
+    boost::crc_32_type crc;
+
+    void write(std::span<double const> values) {
+        crc.process_bytes(values.data(), values.size_bytes());
+        out.write(reinterpret_cast<char const *>(values.data()), values.size_bytes());
+    }
+
+    void read(std::span<double> values) {
+        in.read(reinterpret_cast<char *>(values.data()), values.size_bytes());
+        crc.process_bytes(values.data(), values.size_bytes());
+    }
+};
+
+void account(Buffer const &data, std::size_t &bytes, std::size_t &buffers) {
+    if (data.empty()) return;
+    bytes += data.size() * sizeof(double);
+    ++buffers;
+}
+
+// Only metadata is replicated. Keep HPX transfers and packet indices
+// lossless on the project's double-valued AMR exchange channel.
+Buffer share(Buffer data, Traffic &stats) {
+    if (d::sites() == 1) return data;
+    Buffers send(d::sites());
+    if (!d::rank()) {
+        for (std::size_t p = 1; p < send.size(); ++p) {
+            send[p] = data;
+            account(data, stats.metadataBytes, stats.metadataBuffers);
+        }
+    }
+    auto incoming = d::exchange(std::move(send));
+    return d::rank() ? std::move(incoming[0]) : std::move(data);
+}
+
+std::uint64_t integer(double x, std::uint64_t max = UINT32_MAX) {
+    require(x >= 0. && x <= double(max) && std::trunc(x) == x, "invalid integer");
+    return std::uint64_t(x);
+}
+
+double hi(std::uint64_t x) { return double(x >> 32); }
+double lo(std::uint64_t x) { return double(std::uint32_t(x)); }
+
+std::uint64_t wide(double high, double low) {
+    return (integer(high) << 32) | integer(low);
+}
+
+void checkClock(PacketClock const &c) {
+    require(c.steps && c.steps != UINT64_MAX && isfinite(c.time) && isfinite(c.last) &&
+        c.last > Time{} && c.time >= c.last && (c.steps == 1) == (c.time == c.last) &&
+        isfinite(c.next) && c.next > Time{} && isfinite(c.time + c.next) &&
+        c.time + c.next > c.time, "invalid interval boundary");
+}
+
+// Match the physical setup, including the effective origin selected by
+// the problem. Local storage limits are ceilings, not part of the physics.
+Buffer controls(Config const &c) {
+    validateConfig(c);
+    require(c.amrLevels && c.mode == RadiationMode::imc && !usesMaterialOpacity(c) &&
+        !c.cuda && !c.distribution && !c.subcellInterface, "unsupported model");
+    std::array<std::string_view, 6> const problems{
+        "interface", "sphere", "equilibrium", "diffusion", "streaming", "sod"};
+    auto const problem = std::ranges::find(problems, c.problem);
+    require(problem != problems.end(), "unknown problem");
+    Buffer result{double(problem - problems.begin()), double(c.nx), double(c.ny), double(c.nz),
+        c.length.value(), c.lightSpeed.value(), double(c.boundary), double(c.mode),
+        double(c.amrLevels), c.amrThreshold, double(c.subcycle), double(c.hydro),
+        hi(c.seed), lo(c.seed), double(c.packetsPerCell), double(c.materialOpacity.model),
+        c.materialOpacity.kramersCoefficient.value(), c.materialOpacity.scattering.value(),
+        c.gamma, c.cv.value(), c.radiationConstant.value(), c.sphereDensity.value(),
+        c.sphereExteriorDensity.value(), c.sphereTemperature.value(), c.sphereLuminosity.value(),
+        c.cfl, c.diffusionThreshold, c.linearTolerance, double(c.linearIterations),
+        c.couplingTolerance, double(c.couplingIterations), c.interfaceTailFraction,
+        c.subcellMinStreamingFraction};
+    for (auto v : c.initialVelocity) result.push_back(v.value());
+    return result;
+}
+
+struct Header {
+    PacketClock clock{};
+    std::size_t cells = 0, packets = 0;
+    std::uint64_t crossings = 0;
+    double escaped = 0.;
+};
+
+Header totals(PacketClock clock, std::size_t cells, PacketPatch::Result const &state, Traffic &stats) {
+    Buffers send(d::sites());
+    send[0] = {double(state.census.size()), hi(state.tally.crossings), lo(state.tally.crossings),
+        state.tally.escaped.value()};
+    auto parts = d::exchange(std::move(send));
+    Header h{clock, cells};
+    console([&] {
+        for (std::size_t p = 0; p < parts.size(); ++p) {
+            auto const &row = parts[p];
+            if (p) account(row, stats.metadataBytes, stats.metadataBuffers);
+            auto const n = wide(row.at(1), row.at(2));
+            require(n <= UINT64_MAX - h.crossings, "crossing counter overflow");
+            h.crossings += n;
+            h.packets += integer(row.at(0));
+            h.escaped += row.at(3);
+            require(std::isfinite(h.escaped), "escape total overflow");
+        }
+    });
+    return h;
+}
+
+template <bool saving>
+void header(Stream &file, Config const &config, Header &h, Traffic &stats) {
+    Buffer settings, record;
+    together([&] { settings = controls(config); });
+    console([&] {
+        if constexpr (saving) {
+            record = settings;
+            record.insert(record.end(), {hi(h.clock.steps), lo(h.clock.steps), h.clock.time.value(),
+                h.clock.last.value(), h.clock.next.value(), double(h.cells), double(h.packets),
+                hi(h.crossings), lo(h.crossings), h.escaped});
+            file.out.write(reinterpret_cast<char const *>(&magic), sizeof(magic));
+            file.write(record);
+        } else {
+            std::uint64_t version{};
+            file.in.read(reinterpret_cast<char *>(&version), sizeof(version));
+            require(version == magic, "unknown format");
+            record.resize(settings.size() + 10);
+            file.read(record);
+        }
+    });
+    record = share(std::move(record), stats);
+    together([&] {
+        require(record.size() == settings.size() + 10 &&
+            std::equal(settings.begin(), settings.end(), record.begin()), "incompatible controls");
+        auto const *r = record.data() + settings.size();
+        PacketClock const saved{wide(r[0], r[1]), make<Time>(r[2]), make<Time>(r[3]), make<Time>(r[4])};
+        checkClock(saved);
+        auto const cells = integer(r[5]), packets = integer(r[6]);
+        require(cells >= std::size_t(config.nx) * config.ny * config.nz &&
+            cells <= config.maxCells && packets <= config.maxPackets, "storage limits");
+        require(std::isfinite(r[9]) && r[9] >= 0., "invalid escape ledger");
+        if constexpr (saving)
+            require(saved == h.clock && cells == h.cells, "disagreeing epoch");
+        h = {saved, cells, packets, wide(r[7], r[8]), r[9]};
+        if constexpr (!saving) {
+            if (!d::rank()) {
+                auto const start = file.in.tellg();
+                file.in.seekg(0, std::ios::end);
+                auto const bytes = (cells * (fields + 1) + words * packets) * sizeof(double) +
+                    sizeof(std::uint32_t);
+                require(file.in.tellg() - start == std::streamoff(bytes), "inconsistent file length");
+                file.in.seekg(start);
+            }
+        }
+    });
+}
+
+// 13 bits per coordinate + three bits of level fit exactly in a double.
+double key(Leaf const &leaf) {
+    std::uint64_t value = leaf.level;
+    for (int a = 2; a >= 0; --a) value = (value << 13) | unsigned(leaf.index[a]);
+    return double(value);
+}
+
+Leaf leaf(double raw) {
+    auto value = integer(raw, (1ULL << 42) - 1);
+    Leaf result{};
+    for (auto &x : result.index) {
+        x = int(value & 8191);
+        value >>= 13;
+    }
+    result.level = int(value);
+    return result;
+}
+
+void checkMap(std::uint64_t signature) {
+    auto const a = hi(signature), b = lo(signature);
+    auto const limits = d::maximum({a, -a, b, -b});
+    require(limits[0] == -limits[1] && limits[2] == -limits[3], "inconsistent directory");
+}
+
+std::shared_ptr<LeafMesh const> readMesh(Stream &file, Header const &h,
+    Config const &c, Traffic &stats) {
+    std::vector<Leaf> leaves;
+    together([&] { leaves.reserve(h.cells); });
+    for (std::size_t start = 0; start < h.cells; start += block) {
+        Buffer chunk;
+        console([&] {
+            chunk.resize(std::min(block, h.cells - start));
+            file.read(chunk);
+        });
+        chunk = share(std::move(chunk), stats);
+        together([&] {
+            for (auto v : chunk) leaves.push_back(leaf(v));
+        });
+    }
+    std::shared_ptr<LeafMesh const> mesh;
+    together([&] {
+        mesh = LeafMesh::build(c.nx, c.boundary == Boundary::periodic, std::move(leaves), c.maxCells);
+        require(mesh->leaves.size() == h.cells && mesh->deepestLevel() <= c.amrLevels,
+            "checkpoint topology requires balancing");
+    });
+    return mesh;
+}
+
+void packCell(Buffer &out, Data const &data, std::size_t i) {
+    auto const &m = data.material.at(i);
+    auto const &t = data.state.tally;
+    out.insert(out.end(), {m.density.value(), m.absorption.value(), m.scattering.value(), m.fleck,
+        m.frame[0].value(), m.frame[1].value(), m.frame[2].value(), t.materialEnergy[i].value(),
+        t.materialMomentum[i][0].value(), t.materialMomentum[i][1].value(),
+        t.materialMomentum[i][2].value()});
+}
+
+void unpackCell(double const *row, Data &data, std::size_t i) {
+    auto &m = data.material.at(i);
+    auto &t = data.state.tally;
+    m.density = make<Density>(row[0]);
+    m.absorption = make<Extinction>(row[1]);
+    m.scattering = make<Extinction>(row[2]);
+    m.fleck = row[3];
+    t.materialEnergy[i] = make<Energy>(row[7]);
+    for (int a = 0; a < 3; ++a) {
+        m.frame[a] = make<Velocity>(row[4 + a]);
+        t.materialMomentum[i][a] = make<Momentum>(row[8 + a]);
+    }
+}
+
+void note(Traffic &stats, std::size_t count) {
+    ++stats.blocks;
+    stats.peak = std::max(stats.peak, count);
+}
+
+// On disk the records are in global leaf order. The subsequence for each
+// owner is contiguous in its patch, even if it owns disconnected leaves.
+template <bool saving>
+void cells(Stream &file, std::span<unsigned const> owners, auto &data, Traffic &stats) {
+    std::size_t local = 0;
+    for (std::size_t start = 0; start < owners.size(); start += block) {
+        auto const range = owners.subspan(start, std::min(block, owners.size() - start));
+        bool const remote = std::ranges::any_of(range, [](auto p) { return p != 0; });
+        Buffers buffers(d::sites());
+        note(stats, range.size());
+        if constexpr (saving) {
+            for (auto p : range)
+                if (p == d::rank()) packCell(buffers[0], data, local++);
+            if (remote) buffers = d::exchange(std::move(buffers));
+            console([&] {
+                std::vector<std::size_t> offset(buffers.size());
+                for (auto p : range) {
+                    auto const &part = buffers[p];
+                    require(offset[p] + fields <= part.size(), "missing material");
+                    file.write(std::span(part).subspan(offset[p], fields));
+                    offset[p] += fields;
+                }
+                for (std::size_t p = 1; p < buffers.size(); ++p)
+                    account(buffers[p], stats.fieldBytes, stats.fieldBuffers);
+            });
+        } else {
+            console([&] {
+                for (auto p : range) {
+                    auto &part = buffers[p];
+                    part.resize(part.size() + fields);
+                    file.read(std::span(part).last(fields));
+                }
+                for (std::size_t p = 1; p < buffers.size(); ++p)
+                    account(buffers[p], stats.fieldBytes, stats.fieldBuffers);
+            });
+            if (remote) buffers = d::exchange(std::move(buffers));
+            together([&] {
+                auto const &part = buffers.front();
+                require(part.size() == std::size_t(std::ranges::count(range, d::rank())) * fields,
+                    "incomplete owner block");
+                for (std::size_t i = 0; i < part.size(); i += fields)
+                    unpackCell(part.data() + i, data, local++);
+            });
+        }
+    }
+}
+
+using Row = std::array<double, words>;
+
+Row pack(flight::Ray const &r) {
+    // The accepted census has exactly zero remaining flight time.
+    return {double(r.index), double(r.cell), hi(r.random), lo(r.random), double(r.events),
+        r.energy, r.position[0], r.position[1], r.position[2],
+        r.direction[0], r.direction[1], r.direction[2]};
+}
+
+flight::Ray unpack(double const *r) {
+    return {{r[6], r[7], r[8]}, {r[9], r[10], r[11]}, r[5], 0., wide(r[2], r[3]),
+        std::uint32_t(integer(r[1])), std::uint32_t(integer(r[0])), std::uint32_t(integer(r[4]))};
+}
+
+// Merge only IDs, not histories. Keep one lookahead ID to catch a
+// collision straddling the 32nd record before selecting a payload prefix.
+// This associative reduction needs ceil(N/32) rounds even with >32 sites.
+// Last word = number of valid IDs, so UINT32_MAX remains a valid ID.
+using Window = std::array<std::uint32_t, block + 2>;
+
+struct Merge {
+    Window operator()(Window const &a, Window const &b) const {
+        Window out{};
+        std::size_t i = 0, j = 0;
+        while (out.back() < block + 1 && (i < a.back() || j < b.back())) {
+            bool const left = j == b.back() || (i < a.back() && a[i] <= b[j]);
+            out[out.back()++] = left ? a[i++] : b[j++];
+        }
+        return out;
+    }
+    void serialize(auto &, unsigned) {}
+};
+
+void writeRays(Stream &file, Data const &data, Header const &h, Traffic &stats) {
+    auto const &local = data.state.census;
+    namespace c = hpx::collectives;
+    static std::size_t epoch = 0;
+    std::optional<c::communicator> comm;
+    if (d::sites() > 1 && h.packets) {
+        auto const name = "/octoII/mcfld/checkpoint/" + std::to_string(++epoch) + "/";
+        comm.emplace(c::create_communicator(name.c_str(),
+            c::num_sites_arg{d::sites()}, c::this_site_arg{d::rank()}));
+    }
+    std::size_t at = 0;
+    for (std::size_t start = 0; start < h.packets; start += block) {
+        Window prefix{};
+        prefix.back() = std::min(block + 1, local.size() - at);
+        for (std::size_t i = 0; i < prefix.back(); ++i) prefix[i] = local[at + i].index;
+        if (comm) {
+            prefix = c::all_reduce(*comm, std::move(prefix), Merge{},
+                c::this_site_arg{d::rank()}, c::generation_arg{1 + start / block}).get();
+            if (!d::rank()) {
+                // Logical contributions and returned windows, not implementation-specific routes.
+                stats.metadataBuffers += 2 * (d::sites() - 1);
+                stats.metadataBytes += 2 * (d::sites() - 1) * sizeof(Window);
+            }
+        }
+        auto const n = std::min(block, h.packets - start);
+        require(prefix.back() == std::min(block + 1, h.packets - start), "incomplete prefix");
+        for (std::size_t i = 1; i < prefix.back(); ++i)
+            require(prefix[i - 1] < prefix[i], "duplicate packet ID");
+        Buffers outgoing(d::sites());
+        while (at < local.size() && local[at].index <= prefix[n - 1]) {
+            auto const row = pack(local[at++]);
+            outgoing[0].insert(outgoing[0].end(), row.begin(), row.end());
+        }
+        auto incoming = d::exchange(std::move(outgoing));
+        console([&] {
+            std::array<double const *, block> rows{};
+            for (std::size_t p = 0; p < incoming.size(); ++p) {
+                auto const &part = incoming[p];
+                if (p) account(part, stats.packetBytes, stats.packetBuffers);
+                require(part.size() % words == 0, "partial packet");
+                std::size_t dst = 0;
+                for (std::size_t j = 0; j < part.size(); j += words) {
+                    while (dst < n && prefix[dst] < part[j]) ++dst;
+                    require(dst < n && prefix[dst] == part[j] && !rows[dst], "packet order");
+                    rows[dst++] = part.data() + j;
+                }
+            }
+            for (std::size_t i = 0; i < n; ++i) {
+                require(rows[i], "missing history");
+                file.write({rows[i], words});
+            }
+            note(stats, n);
+        });
+    }
+}
+
+void readRays(Stream &file, PacketRestart &next, Header const &h) {
+    auto &stats = next.traffic;
+    double last = -1.;
+    for (std::size_t start = 0; start < h.packets; start += block) {
+        auto const count = std::min(block, h.packets - start);
+        Buffers outgoing(d::sites());
+        console([&] {
+            for (std::size_t i = 0; i < count; ++i) {
+                Row row;
+                file.read(row);
+                require(integer(row[0]) > last, "packet order");
+                last = row[0];
+                auto &part = outgoing.at(next.owners.at(integer(row[1])));
+                part.insert(part.end(), row.begin(), row.end());
+            }
+            for (std::size_t p = 1; p < outgoing.size(); ++p)
+                account(outgoing[p], stats.packetBytes, stats.packetBuffers);
+            note(stats, count);
+        });
+        auto incoming = d::exchange(std::move(outgoing));
+        together([&] {
+            auto const &part = incoming[0];
+            require(part.size() % words == 0, "truncated history");
+            for (std::size_t i = 0; i < part.size(); i += words)
+                next.data.state.census.push_back(unpack(part.data() + i));
+        });
+    }
+}
+
+} // namespace
+
+CheckpointTraffic PacketCheckpoint::save(std::string const &path, PacketClock const &clock,
+    LeafMesh const &mesh, std::span<unsigned const> owners, PacketPatch::Transfer const &accepted) {
+    together([&] {
+        require(bool(accepted.patch), "missing patch");
+        accepted.patch->checkAccepted(mesh, owners, accepted.material, accepted.state);
+        require(accepted.state.census.size() <= UINT32_MAX, "census count");
+    });
+    checkMap(accepted.patch->signature_);
+    Traffic stats;
+    auto h = totals(clock, owners.size(), accepted.state, stats);
+    output_detail::PendingOutput pending(path + ".tmp");
+    Stream file;
+    console([&] {
+        file.out.exceptions(std::ios::badbit | std::ios::failbit);
+        file.out.open(pending.path, std::ios::binary | std::ios::noreplace);
+        pending.owned = true;
+    });
+    header<true>(file, accepted.patch->config_, h, stats);
+    console([&] {
+        for (auto const &l : mesh.leaves) {
+            auto const v = key(l);
+            file.write({&v, 1});
+        }
+    });
+    cells<true>(file, owners, accepted, stats);
+    writeRays(file, accepted, h, stats);
+    console([&] {
+        auto const crc = file.crc.checksum();
+        file.out.write(reinterpret_cast<char const *>(&crc), sizeof(crc));
+        file.out.close();
+        pending.publish(path);
+    });
+    return stats;
+}
+
+PacketRestart PacketCheckpoint::load(std::string const &path, Config const &expected,
+    std::function<unsigned(Leaf const &)> const &placement) {
+    Traffic stats;
+    Stream file;
+    console([&] {
+        file.in.exceptions(std::ios::badbit | std::ios::failbit);
+        file.in.open(path, std::ios::binary);
+    });
+    Header h;
+    header<false>(file, expected, h, stats);
+    auto mesh = readMesh(file, h, expected, stats);
+    std::optional<PacketRestart> next;
+    together([&] {
+        std::vector<unsigned> owners;
+        owners.reserve(h.cells);
+        for (auto const &l : mesh->leaves) owners.push_back(placement(l));
+        Data data(std::make_unique<PacketPatch>(expected, *mesh, owners));
+        // Escaped energy and crossings are global historical counters.
+        // Carry them exactly once even if the console now owns no cells.
+        if (!d::rank()) {
+            data.state.tally.escaped = make<Energy>(h.escaped);
+            data.state.tally.crossings = h.crossings;
+        }
+        next.emplace(PacketRestart{h.clock, mesh, std::move(owners), std::move(data), stats});
+    });
+    checkMap(next->data.patch->signature_);
+    cells<false>(file, next->owners, next->data, next->traffic);
+    readRays(file, *next, h);
+    together([&] {
+        next->data.patch->checkAccepted(*mesh, next->owners, next->data.material, next->data.state);
+        if (!d::rank()) {
+            std::uint32_t crc{};
+            file.in.read(reinterpret_cast<char *>(&crc), sizeof(crc));
+            require(file.crc.checksum() == crc, "corrupt stream");
+            file.in.close();
+        }
+    });
+    return std::move(*next);
+}
+
+void PacketRestart::advance() {
+    Traffic ignored;
+    auto const saved = share({hi(clock.steps), lo(clock.steps), clock.time.value(),
+        clock.last.value(), clock.next.value()}, ignored);
+    auto proposed = clock;
+    together([&] {
+        checkClock(clock);
+        require(clock == PacketClock{wide(saved[0], saved[1]), make<Time>(saved[2]),
+            make<Time>(saved[3]), make<Time>(saved[4])}, "inconsistent accepted clock");
+        proposed.time += clock.next;
+        proposed.last = clock.next;
+        ++proposed.steps;
+        checkClock(proposed);
+    });
+    // Identical accepted clocks and the fixed next interval specify the
+    // same proposal everywhere. Vote on global ledgers before committing.
+    auto candidate = data.patch->resume(data.material, data.state, clock.next);
+    totals(proposed, mesh->leaves.size(), candidate, ignored);
+    data.state = std::move(candidate);
+    clock = proposed;
+}
+
+} // namespace mcfld
