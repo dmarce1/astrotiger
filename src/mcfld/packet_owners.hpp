@@ -62,6 +62,7 @@ struct PacketPatch {
         // Coupled births occupy monotonically increasing global leaf/ordinal
         // ranges. This cursor survives escapes, changes of mesh and restart.
         std::uint64_t nextID = 0;
+        std::uint64_t thermalSteps = 0; // Accepted RNG epochs, including both halves of a split.
         std::size_t fieldsSent = 0, raysSent = 0, batches = 0;
         std::size_t fieldsReceived = 0, raysReceived = 0;
         std::size_t bytes = 0, largestBatch = 0; // Logical payload, excluding HPX framing.

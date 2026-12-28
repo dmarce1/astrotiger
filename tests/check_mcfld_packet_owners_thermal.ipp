@@ -150,19 +150,20 @@ void verify(Checks &checks, PacketRestart const &run, Grid const &ref, Radiation
         sum[4], sum[10], sum[17], sum[13], sum[15], sum[18], sum[19]);
 }
 
-void veto(Checks &checks, PacketRestart &run, PacketPlacement const &place) {
+PacketWork veto(Checks &checks, PacketRestart &run, PacketPlacement const &place) {
     auto const &data = run.data;
     auto const saved = data.state;
     auto const mesh = run.mesh;
     auto const clock = run.clock;
-    auto const id = data.nextID;
+    auto const id = data.nextID, epoch = data.thermalSteps;
     auto const m = data.material;
     auto const view = data.patch->gas();
     std::vector<Conserved> const gas(view.begin(), view.end());
     bool const last = d::rank() + 1 == d::sites();
     PacketWork w;
     if (d::sites() == 3) {
-        if (last) run.data.nextID += 4;
+        // Retain the octree block congruence to reach the cursor vote.
+        if (last) run.data.nextID += 7 * 4;
         checks.rejects([&] { run.evolveTo(clock.steps + 1, place, w); },
             "third owner birth cursor mismatch");
         checks.require(!w.passes && !w.sent, "no emissions before cursor agreement");
@@ -182,7 +183,9 @@ void veto(Checks &checks, PacketRestart &run, PacketPlacement const &place) {
         (clock.steps || (w.regrids && (d::sites() == 1 || w.migrationBytes))) &&
         mesh == run.mesh && run.clock == clock && id == data.nextID && sameState(saved, data.state) &&
         std::ranges::equal(m, data.material, sameMedium) &&
-        std::ranges::equal(gas, data.patch->gas()), "unchanged gas and RNG on rejection");
+        std::ranges::equal(gas, data.patch->gas()) && data.thermalSteps == epoch,
+        "unchanged gas and RNG on rejection");
+    return w;
 }
 
 // Escapes leave holes in the live IDs. A cold start on another owner
@@ -215,7 +218,7 @@ void outflow(Checks &checks, Config c) {
         (!cold.data.state.census.empty() && cold.data.state.census.back().index >= 32)),
         "escape cursor survives placement change");
     auto const before = cold.data.state;
-    if (d::rank()) cold.data.nextID += 32;
+    if (d::rank()) cold.data.nextID += 7 * 32;
     checks.rejects([&] { cold.evolveTo(3, local, w); }, "differing cursor vote");
     cold.data.nextID = 1ULL << 32;
     checks.rejects([&] { cold.evolveTo(3, local, w); }, "exhausted birth IDs");
@@ -258,7 +261,7 @@ void checkTraffic(Checks &checks, PacketRestart const &run, PacketWork const &w,
     } else checks.require(!w.sent && !w.migrationBytes, "no one-site traffic");
 }
 
-void exercise(Checks &checks, std::string const &mode) {
+Config settings() {
     auto c = sustained::settings();
     c.hydro = true;
     c.cv = make<SpecificHeat>(1.);
@@ -269,6 +272,18 @@ void exercise(Checks &checks, std::string const &mode) {
     c.packetsPerCell = 4;
     c.amrThreshold = .5;
     c.couplingTolerance = 1.e-10;
+    return c;
+}
+
+std::shared_ptr<LeafMesh const> initialMesh(Config const &c) {
+    auto cells = uniformlyRooted(4);
+    cells.erase(cells.begin());
+    for (int i = 0; i < 8; ++i) cells.push_back({{i & 1, (i >> 1) & 1, i >> 2}, 1});
+    return LeafMesh::build(4, true, std::move(cells), c.maxCells);
+}
+
+void exercise(Checks &checks, std::string const &mode) {
+    auto const c = settings();
     bool const writer = mode == "run_thermal_write";
     bool const empty = mode == "run_thermal_empty3";
     bool const triple = empty || mode == "run_thermal_three" || mode == "run_thermal_restart3";
@@ -278,10 +293,7 @@ void exercise(Checks &checks, std::string const &mode) {
         checks.require(false, "thermal locality count");
         return;
     }
-    auto cells = uniformlyRooted(4);
-    cells.erase(cells.begin());
-    for (int i = 0; i < 8; ++i) cells.push_back({{i & 1, (i >> 1) & 1, i >> 2}, 1});
-    auto const mesh = LeafMesh::build(4, true, std::move(cells), c.maxCells);
+    auto const mesh = initialMesh(c);
     // Change placement at the first actual regrid. On the sparse
     // restart only two owners hold fields until that migration succeeds.
     PacketPlacement const placement = triple ? three::diagonal : cold ? place : sustained::stripe;
@@ -327,8 +339,9 @@ void exercise(Checks &checks, std::string const &mode) {
         bad.couplingIterations = 1;
         auto stiff = PacketRestart::startThermal(bad, mesh, dt, initialOwners, init);
         checks.rejects([&] { stiff.evolveTo(1, placement, w); }, "unsettled recoil");
-        checks.require(!stiff.clock.steps && w.passes == 1 && !stiff.data.nextID,
-            "no failed replay accepted");
+        checks.require(!stiff.clock.steps && !stiff.data.thermalSteps && !stiff.data.nextID &&
+            w.passes == 13 && w.retries == 13 && w.maxDepth == 12 && !w.substeps,
+            "no failed replay accepted at the subdivision limit");
     }
 
     Grid ref(c, mesh);
@@ -389,7 +402,8 @@ void exercise(Checks &checks, std::string const &mode) {
             auto const births = run.owners.size() * c.packetsPerCell;
             run.evolveTo(i, placement, w);
             checks.require(run.data.nextID == before + births, "issue each volume birth range once");
-            checks.require(w.accepted == 1 && w.regrids == changed &&
+            checks.require(w.accepted == 1 && w.regrids == changed && w.substeps == 1 &&
+                !w.retries && run.data.thermalSteps == i &&
                 w.passes == std::size_t(diag.couplingIterations), "same midpoint replay count");
             checkTraffic(checks, run, w, owned, ghosts, i);
         }

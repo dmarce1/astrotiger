@@ -20,6 +20,10 @@ if(BUILD_TESTING)
     --hpx:threads=1 --hpx:use-process-mask)
   set_tests_properties(Mcfld.ThermalOwners PROPERTIES TIMEOUT 120
     ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_thermal_local")
+  add_test(NAME Mcfld.RetryOwners COMMAND check_mcfld_packet_owners
+    --hpx:threads=1 --hpx:use-process-mask)
+  set_tests_properties(Mcfld.RetryOwners PROPERTIES TIMEOUT 120
+    ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_retry_local")
   if(OCTOII_AMR_LAUNCHER)
     add_test(NAME AmrDistributed.McfldPacketOwners COMMAND ${amr_launcher}
       $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
@@ -70,6 +74,21 @@ if(BUILD_TESTING)
     set_tests_properties(AmrDistributed.McfldThermalRestart2 PROPERTIES PROCESSORS 2 TIMEOUT 120
       FIXTURES_REQUIRED mcfld_thermal
       ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_thermal_two")
+    add_test(NAME AmrDistributed.McfldRetryOwners COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
+    add_test(NAME Mcfld.RetryRestart1 COMMAND check_mcfld_packet_owners
+      --hpx:threads=1 --hpx:use-process-mask)
+    add_test(NAME AmrDistributed.McfldRetryRestart2 COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.McfldRetryOwners PROPERTIES PROCESSORS 2 TIMEOUT 120
+      FIXTURES_SETUP mcfld_retry
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_retry_write")
+    set_tests_properties(Mcfld.RetryRestart1 PROPERTIES TIMEOUT 120
+      FIXTURES_REQUIRED mcfld_retry
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_retry_one")
+    set_tests_properties(AmrDistributed.McfldRetryRestart2 PROPERTIES PROCESSORS 2 TIMEOUT 120
+      FIXTURES_REQUIRED mcfld_retry
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_retry_two")
     if(OCTOII_AMR_THREE_LAUNCHER)
       separate_arguments(mcfld_three NATIVE_COMMAND "${OCTOII_AMR_THREE_LAUNCHER}")
       set(mcfld_three_options ${amr_hpx_options})
@@ -90,6 +109,14 @@ if(BUILD_TESTING)
       endforeach()
       set_tests_properties(AmrDistributed.McfldThermal_restart3 AmrDistributed.McfldThermal_empty3
         PROPERTIES FIXTURES_REQUIRED mcfld_thermal)
+      foreach(mode IN ITEMS three restart3)
+        add_test(NAME AmrDistributed.McfldRetry_${mode} COMMAND ${mcfld_three}
+          $<TARGET_FILE:check_mcfld_packet_owners> ${mcfld_three_options})
+        set_tests_properties(AmrDistributed.McfldRetry_${mode} PROPERTIES PROCESSORS 3 TIMEOUT 120
+          ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_retry_${mode}")
+      endforeach()
+      set_tests_properties(AmrDistributed.McfldRetry_restart3
+        PROPERTIES FIXTURES_REQUIRED mcfld_retry)
     endif()
   endif()
 endif()

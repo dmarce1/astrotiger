@@ -3,7 +3,10 @@
 #include <cstdint>
 #include <exception>
 #include <limits>
+#include <optional>
+#include <span>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -14,18 +17,41 @@
 
 namespace mcfld {
 
+double packet_thermal::severity(std::exception_ptr const &error) {
+    if (!error) return 0.;
+    try {
+        std::rethrow_exception(error);
+    } catch (radiation_detail::RetryRadiationStep const &) {
+        return 1.;
+    } catch (...) {
+        return 2.;
+    }
+}
+
+void packet_thermal::reject(double code, std::exception_ptr const &error, char const *message) {
+    if (!code) return;
+    // A hard failure anywhere must prevent even owners with a local
+    // retryable error from entering the next collective.
+    if (severity(error) == code) std::rethrow_exception(error);
+    if (code == 1.) throw radiation_detail::RetryRadiationStep(message);
+    throw std::runtime_error(message);
+}
+
 PacketPatch::Medium packet_thermal::medium(Conserved const &gas, Config const &c) {
     if (!(gas.energy > EnergyDensity{} && isfinite(gas.energy) &&
             gas.thermalEnergy >= EnergyDensity{} && isfinite(gas.thermalEnergy) &&
             gas.density > Density{} && isfinite(gas.density)))
-        throw std::invalid_argument("Invalid MCFLD owner energy or density");
+        throw std::runtime_error("Invalid MCFLD owner energy or density");
     auto const p = pressure(gas, c.gamma);
-    auto const opacity = evaluateOpacity(c.materialOpacity, gas.density, temperature(gas, c.cv));
+    auto const temp = temperature(gas, c.cv);
+    if (!(temp > Temperature{}) || !isfinite(temp))
+        throw std::runtime_error("Invalid MCFLD owner temperature");
+    auto const opacity = evaluateOpacity(c.materialOpacity, gas.density, temp);
     auto const velocity = radiation_frame::velocity(gas);
     radiation_frame::lorentzFactor(velocity, c.lightSpeed);
     auto const a = gas.density * opacity.absorption, s = gas.density * opacity.scattering;
     if (!(p > Pressure{} && isfinite(p) && isfinite(a) && isfinite(s)))
-        throw std::invalid_argument("Invalid MCFLD owner pressure or extinction");
+        throw std::runtime_error("Invalid MCFLD owner pressure or extinction");
     return {gas.density, a, s, 1., velocity};
 }
 
@@ -37,12 +63,10 @@ using Rays = std::vector<flight::Ray>;
 
 // Return true only when every owner reached the midpoint tolerance.
 bool agree(std::exception_ptr const &failure, bool settled = true, double cursor = 0.) {
-    auto const result = d::maximum({double(bool(failure)), double(!settled), cursor, -cursor});
+    auto const result = d::maximum({
+        packet_thermal::severity(failure), double(!settled), cursor, -cursor});
     if (result[2] != -result[3]) throw std::runtime_error("Inconsistent MCFLD birth cursor");
-    if (result[0]) {
-        if (failure) std::rethrow_exception(failure);
-        throw std::runtime_error("MCFLD peer rejected thermal radiation step");
-    }
+    packet_thermal::reject(result[0], failure, "MCFLD peer rejected thermal radiation step");
     return !result[1];
 }
 
@@ -101,7 +125,9 @@ bool correct(Conserved const &initial, Conserved const &trial, Config const &c,
     Medium &m, Source &s, int pass) {
     auto const before = radiation_frame::velocity(initial);
     auto const after = radiation_frame::velocity(trial);
-    radiation_frame::lorentzFactor(after, c.lightSpeed);
+    auto const speedSquared = radiation_frame::dot(after, after);
+    if (!isfinite(speedSquared) || speedSquared >= c.lightSpeed * c.lightSpeed)
+        throw radiation_detail::RetryRadiationStep("Invalid MCFLD recoil velocity");
     VelocityVector correction{};
     for (int a = 0; a < 3; ++a)
         correction[a] = .5 * (before[a] + after[a]) - m.frame[a];
@@ -116,26 +142,25 @@ bool correct(Conserved const &initial, Conserved const &trial, Config const &c,
 
 } // namespace
 
-PacketPatch::Result PacketRestart::thermalStep(std::vector<Conserved> &trial,
+PacketPatch::Result PacketRestart::thermalAttempt(Time dt, std::uint64_t cursor,
+    std::uint64_t epoch, std::span<Conserved const> initial, std::vector<Medium> const &material,
+    PacketPatch::Result const &old, std::vector<Conserved> &trial,
     std::vector<Medium> &medium, PacketWork &work) const {
     auto &patch = *data.patch;
     auto const &grid = patch.grid_;
     auto const &c = patch.config_;
-    auto const initial = patch.gas();
-    auto const dt = clock.next;
-    auto const &old = data.state;
     std::vector<Source> sources;
     std::exception_ptr failure;
     std::size_t count = old.census.size();
     try {
         constexpr std::uint64_t limit = 1ULL << 32;
-        if (data.nextID > limit || mesh->leaves.size() > (limit - data.nextID) / c.packetsPerCell ||
-            (!old.census.empty() && old.census.back().index >= data.nextID))
+        if (cursor > limit || mesh->leaves.size() > (limit - cursor) / c.packetsPerCell ||
+            (!old.census.empty() && old.census.back().index >= cursor))
             throw std::overflow_error("MCFLD packet ID space exhausted");
-        if (initial.size() != data.material.size() || old.tally.materialEnergy.size() != initial.size() ||
-            old.tally.materialMomentum.size() != initial.size() || data.nextID % c.packetsPerCell)
+        if (initial.size() != material.size() || old.tally.materialEnergy.size() != initial.size() ||
+            old.tally.materialMomentum.size() != initial.size() || cursor % c.packetsPerCell)
             throw std::invalid_argument("Invalid MCFLD thermal state");
-        medium = data.material;
+        medium = material;
         trial.resize(initial.size());
         sources.resize(initial.size());
         for (std::size_t i = 0; i < initial.size(); ++i) {
@@ -157,7 +182,7 @@ PacketPatch::Result PacketRestart::thermalStep(std::vector<Conserved> &trial,
     } catch (...) {
         failure = std::current_exception();
     }
-    // One count and one local ceiling per remote owner, once per interval.
+    // One count and one local ceiling per remote owner, once per attempt.
     // Check global live storage before building any source histories.
     if (d::sites() > 1) {
         std::vector<std::vector<double>> ledger(d::sites());
@@ -175,7 +200,7 @@ PacketPatch::Result PacketRestart::thermalStep(std::vector<Conserved> &trial,
     } else if (count > c.maxPackets) {
         failure = std::make_exception_ptr(std::length_error("MCFLD packet limit"));
     }
-    agree(failure, true, double(data.nextID));
+    agree(failure, true, double(cursor));
     for (int pass = 0; pass < c.couplingIterations; ++pass) {
         Rays input;
         try {
@@ -189,8 +214,8 @@ PacketPatch::Result PacketRestart::thermalStep(std::vector<Conserved> &trial,
             for (std::size_t i = 0; i < initial.size(); ++i) {
                 trial[i] = initial[i];
                 auto const cell = patch.global_[i];
-                emit(input, c, grid, i, cell, data.nextID + cell * c.packetsPerCell,
-                    7 * (clock.steps + 1) + 2, dt, medium[i].frame, sources[i], trial[i]);
+                emit(input, c, grid, i, cell, cursor + cell * c.packetsPerCell,
+                    7 * (epoch + 1) + 2, dt, medium[i].frame, sources[i], trial[i]);
             }
         } catch (...) {
             failure = std::current_exception();
@@ -217,10 +242,15 @@ PacketPatch::Result PacketRestart::thermalStep(std::vector<Conserved> &trial,
             t.crossings += old.tally.crossings;
             t.escaped += old.tally.escaped;
             for (std::size_t i = 0; i < initial.size(); ++i) {
+                auto const u = trial[i].thermalEnergy;
                 if (initial[i].thermalEnergy != EnergyDensity{} &&
-                    !(trial[i].thermalEnergy > EnergyDensity{}))
-                    throw std::runtime_error("Invalid MCFLD auxiliary thermal endpoint");
-                medium[i] = packet_thermal::medium(trial[i], c);
+                    (!(u > EnergyDensity{}) || !isfinite(u)))
+                    throw radiation_detail::RetryRadiationStep("Invalid MCFLD thermal endpoint");
+                try {
+                    medium[i] = packet_thermal::medium(trial[i], c);
+                } catch (std::runtime_error const &error) {
+                    throw radiation_detail::RetryRadiationStep(error.what());
+                }
                 // Cumulative net lab transfer includes the emission debit.
                 t.materialEnergy[i] = old.tally.materialEnergy[i] +
                     (t.materialEnergy[i] - sources[i].lab);
@@ -233,9 +263,46 @@ PacketPatch::Result PacketRestart::thermalStep(std::vector<Conserved> &trial,
             failure = std::current_exception();
         }
         agree(failure);
+        ++work.substeps;
+        work.acceptedPasses += pass + 1;
         return flight;
     }
-    throw std::runtime_error("MCFLD thermal recoil failed to converge");
+    throw radiation_detail::RetryRadiationStep("MCFLD thermal recoil failed to converge");
+}
+
+PacketPatch::Result PacketRestart::thermalStep(std::vector<Conserved> &trial,
+    std::vector<Medium> &medium, PacketWork &work, std::uint64_t &cursor,
+    std::uint64_t &epoch) const {
+    // As in Radiation::step, advance the first half before the second.
+    // The published state is immutable. Roll a single successful candidate
+    // forward, so no recursion level retains a failed census or gas copy.
+    std::optional<PacketPatch::Result> accepted;
+    std::vector<Conserved> candidate;
+    std::vector<Medium> updated;
+    auto advance = [&](auto &&self, Time dt, unsigned depth) -> void {
+        work.maxDepth = std::max(work.maxDepth, depth);
+        try {
+            auto flight = thermalAttempt(dt, cursor, epoch,
+                accepted ? std::span<Conserved const>(trial) : data.patch->gas(),
+                accepted ? medium : data.material, accepted ? *accepted : data.state,
+                candidate, updated, work);
+            accepted.emplace(std::move(flight));
+            trial.swap(candidate);
+            medium.swap(updated);
+            cursor += mesh->leaves.size() * data.patch->config_.packetsPerCell;
+            ++epoch;
+            return;
+        } catch (radiation_detail::RetryRadiationStep const &error) {
+            ++work.retries;
+            if (depth >= packet_thermal::subdivisionLimit || .5 * dt == Time{})
+                throw std::runtime_error(std::string("MCFLD radiation subdivision limit reached: ") +
+                    error.what());
+        }
+        self(self, .5 * dt, depth + 1);
+        self(self, .5 * dt, depth + 1);
+    };
+    advance(advance, clock.next, 0);
+    return std::move(*accepted);
 }
 
 } // namespace mcfld

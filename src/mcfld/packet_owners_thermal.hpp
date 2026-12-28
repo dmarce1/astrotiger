@@ -2,12 +2,18 @@
 
 #include <array>
 #include <cstdint>
+#include <exception>
 #include <stdexcept>
 
 #include "mcfld/radiation_frame.hpp"
 #include "packet_owners.hpp"
 
 namespace mcfld::packet_thermal {
+
+// Carry retry vs permanent failure in the existing owner maximum vote.
+double severity(std::exception_ptr const &error);
+void reject(double code, std::exception_ptr const &error, char const *message);
+inline constexpr unsigned subdivisionLimit = 12; // Radiation::step
 
 inline bool supported(Config const &c) {
     return c.materialOpacity.model == OpacityModel::kramers && c.hydro &&

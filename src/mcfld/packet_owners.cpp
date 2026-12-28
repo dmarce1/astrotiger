@@ -440,11 +440,11 @@ PacketPatch::Result PacketPatch::trace(std::span<Medium const> material,
         }
         mail::drain(outgoing, failure);
         // Vote on actual sends, including rounds without partial parcels.
-        auto const vote = d::maximum({double(bool(failure)), double(result->sent != previous), 0, 0});
+        auto const vote = d::maximum({packet_thermal::severity(failure),
+            double(result->sent != previous), 0, 0});
         if (vote[0]) {
             mail::slots[parity].take();
-            if (failure) std::rethrow_exception(failure);
-            throw std::runtime_error("MCFLD flight rejected by another owner");
+            packet_thermal::reject(vote[0], failure, "MCFLD flight rejected by another owner");
         }
         if (!vote[1]) break;
         ++result->handoffRounds;
