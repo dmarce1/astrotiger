@@ -1,0 +1,356 @@
+// Coupled periodic RK gas and FV dust, single-file private checkpoint.
+// Only the console opens HDF5. All sites participate in the votes, even
+// if their only local state is the replicated octree geometry.
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <H5Cpp.h>
+#include <hpx/serialization/array.hpp>
+#include <hpx/serialization/vector.hpp>
+
+#include "amr_dust_run.hpp"
+#include "checkpoint_dataset.hpp"
+#include "pending_output.hpp"
+
+namespace dust {
+
+struct CheckpointTraffic : Traffic {
+    // Outgoing logical field payload only. Geometry and clock are sent
+    // separately. No local copies, votes or HPX framing.
+    std::size_t metadata = 0, batches = 0, peakRows = 0;
+};
+
+class DustCheckpoint {
+    using Run = AdaptiveRun;
+    using Block = remap_detail::Mark;
+    using Layout = remap_detail::Layout;
+    using Gas = amr::Hydro3D;
+    static constexpr int modes = kModeSize<3, Gas::order>;
+    static constexpr int fields = Gas::State::fieldCount();
+    static constexpr std::size_t batch = 64;
+
+    static void require(bool ok) {
+        if (!ok) throw std::runtime_error("Invalid coupled gas-dust checkpoint");
+    }
+
+    struct Header {
+        decltype(std::declval<DustParameters>().signature()) parameters;
+        std::array<double, 4> clock;    // steps, time, regrid due, completed layout changes
+        std::vector<Block> gas, dust;
+
+        void serialize(auto &ar, unsigned) {
+            ar & parameters & clock & gas & dust;
+        }
+
+        void check(DustParameters const &input) const {
+            require(parameters == input.signature());
+            auto const [steps, time, pending, changes] = clock;
+            require(steps > 0 && steps <= Run::lastStep &&
+                steps == std::floor(steps) && time > 0 && std::isfinite(time) &&
+                (pending == 0 || (pending == 1 && int(steps) % input.interval == 0)) &&
+                changes >= 0 && changes == std::floor(changes) &&
+                changes + pending <= int(steps) / input.interval);
+        }
+
+        std::size_t bytes() const {
+            return sizeof(parameters) + sizeof(clock) + (gas.size() + dust.size()) * sizeof(Block);
+        }
+    };
+
+    // Store only the level and lower corner. The fixed block sizes and
+    // finest-width bound make all four coordinates exactly representable.
+    static auto blocks(Layout const &layout, Octree grid) {
+        std::vector<Block> out;
+        out.reserve(layout.size());
+        for (auto const &[level, box] : layout) {
+            require(level >= 0 && level <= grid.levels);
+            Block block{std::uint16_t(level)};
+            for (int d = 0; d < 3; ++d) {
+                int const i = box.lowerBound(d);
+                require(i >= 0 && i < 32768 && i % grid.block == 0 && box.span(d) == grid.block);
+                block[d + 1] = std::uint16_t(i);
+            }
+            out.push_back(block);
+        }
+        return out;
+    }
+
+    static Layout layout(std::vector<Block> const &blocks, Octree grid) {
+        Layout result;
+        result.reserve(blocks.size());
+        for (auto const &[level, x, y, z] : blocks) {
+            require(level <= grid.levels);
+            amr::PointD<3> const corner{x, y, z};
+            int const width = grid.width * amr::refinementPower(level);
+            for (int i : corner) require(i % grid.block == 0 && i <= width - grid.block);
+            result.push_back({level, amr::Region<3>(grid.block).shift(corner)});
+        }
+        // The two mesh constructors validate coverage and balance
+        // before the first field transfer.
+        return result;
+    }
+
+    template <bool writing>
+    static auto dataset(H5::H5File &file, char const *key, H5::PredType const &type,
+        H5::DataSpace const &space) {
+        if constexpr (writing) return file.createDataSet(key, type, space);
+        auto data = file.openDataSet(key);
+        checkpoint::requireDataset(data, space, type, key, file.getFileName());
+        return data;
+    }
+
+    template <bool writing>
+    static void header(H5::H5File &file, DustParameters const &config, Header &h) {
+        auto const values = [&](char const *name, auto &row) {
+            auto const &type = H5::PredType::NATIVE_DOUBLE;
+            hsize_t const n = row.size();
+            auto data = dataset<writing>(file, name, type, H5::DataSpace(1, &n));
+            if constexpr (writing) data.write(row.data(), type);
+            else data.read(row.data(), type);
+        };
+        values("gas_dust_rk_v1", h.parameters);
+        values("clock", h.clock);
+        h.check(config);
+        auto const geometry = [&](char const *name, Octree grid, std::vector<Block> &list) {
+            static_assert(sizeof(Block) == 4 * sizeof(std::uint16_t));
+            auto const &type = H5::PredType::NATIVE_UINT16;
+            hsize_t shape[] = {list.size(), 4};
+            if constexpr (!writing) {
+                auto space = file.openDataSet(name).getSpace();
+                require(space.getSimpleExtentNdims() == 2);
+                space.getSimpleExtentDims(shape);
+                hsize_t const side = grid.width * amr::refinementPower(grid.levels) / grid.block;
+                require(shape[0] > 0 && shape[0] <= side * side * side &&
+                    shape[0] <= std::numeric_limits<int>::max() && shape[1] == 4);
+            }
+            auto data = dataset<writing>(file, name, type, H5::DataSpace(2, shape));
+            if constexpr (writing) data.write(list.data(), type);
+            else {
+                list.resize(shape[0]);
+                data.read(list.data(), type);
+            }
+        };
+        geometry("gas_blocks", config.gas, h.gas);
+        geometry("dust_blocks", config.dust, h.dust);
+    }
+
+    template <bool writing, bool gas>
+    static void row(auto &mesh, std::size_t patch, std::size_t cell, auto data) {
+        auto const transfer = [&](auto &value) {
+            if constexpr (writing) data.front() = value;
+            else value = data.front();
+            require(std::isfinite(value));
+            data = data.subspan(1);
+        };
+        if constexpr (gas) {
+            Gas::State mean;
+            auto &u = mesh.state(patch);
+            for (int f = 0; f < fields; ++f) {
+                for (int m = 0; m < modes; ++m) transfer(u[f][m][cell]);
+                mean[f] = u[f][0][cell];
+            }
+            require(mean.sanityCheck());
+            double const e = mean.recoverInternalEnergy(mean.energyResidual(1 / mean[3]));
+            require(e > 0 && std::isfinite(e));
+        } else {
+            auto &u = mesh.state(patch)[cell];
+            transfer(u.rho);
+            for (auto &m : u.momentum) transfer(m);
+            validate(u);
+        }
+    }
+
+    // Physical patch order is independent of owner labels. Combine all
+    // pieces for a remote owner into one packet per window, without IDs.
+    template <bool writing, bool gas>
+    static void stream(Links const &links, H5::H5File *file, auto &mesh, CheckpointTraffic &stats) {
+        constexpr std::size_t columns = gas ? fields * modes : 4;
+        auto const cells = std::size_t(mesh.region(0).box.volume());
+        auto const count = cells * mesh.size();
+        auto const &type = H5::PredType::NATIVE_DOUBLE;
+        std::optional<H5::DataSet> data;
+        Links::checked([&] {
+            if (links.me) return;
+            hsize_t const shape[] = {count, columns};
+            data.emplace(dataset<writing>(*file, gas ? "gas_modes" : "dust_conserved",
+                type, H5::DataSpace(2, shape)));
+        });
+        std::vector<Links::Peer> peers(links.sites);
+        for (std::size_t start = 0; start < count; start += batch) {
+            auto const end = std::min(count, start + batch);
+            ++stats.batches;
+            stats.peakRows = std::max(stats.peakRows, end - start);
+            // A peer can disappear from subsequent windows. Retaining
+            // its previous receive buffer would cost a window per site.
+            for (auto &peer : peers) peer = {};
+            // Each locality only needs the runs touching it. The console
+            // reads or writes contiguous ranges directly in the peer buffers.
+            auto const visit = [&](auto const &piece) {
+                for (auto i = start; i < end;) {
+                    auto const owner = mesh.owner(i / cells);
+                    auto j = std::min(end, (i / cells + 1) * cells);
+                    while (j < end && mesh.owner(j / cells) == owner)
+                        j = std::min(end, j + cells);
+                    piece(owner, i, j);
+                    i = j;
+                }
+            };
+            visit([&](std::size_t owner, auto a, auto b) {
+                if (links.me && owner != links.me) return;
+                peers[links.me ? 0 : owner].expected += columns * (b - a);
+            });
+            for (std::size_t p = 0; p < peers.size(); ++p) {
+                auto &peer = peers[p];
+                if (!peer.expected) continue;
+                bool const local = !p && !links.me;
+                bool const sender = writing ? links.me != 0 : links.me == 0;
+                if (local || sender) {
+                    peer.data.reserve(peer.expected);
+                    peer.expected = 0;
+                }
+            }
+            auto const local = [&](std::size_t owner, auto a, auto b) {
+                if (owner != links.me) return;
+                for (auto i = a; i < b; ++i) {
+                    if constexpr (writing)
+                        row<true, gas>(mesh, i / cells, i % cells, peers[0].append(columns));
+                    else
+                        row<false, gas>(mesh, i / cells, i % cells, peers[0].take(columns));
+                }
+            };
+            auto const disk = [&] {
+                if (links.me) return;
+                auto space = data->getSpace();
+                visit([&](std::size_t owner, auto a, auto b) {
+                    hsize_t const offset[] = {a, 0}, shape[] = {b - a, columns};
+                    space.selectHyperslab(H5S_SELECT_SET, shape, offset);
+                    H5::DataSpace slab(2, shape);
+                    auto &peer = peers[owner];
+                    auto const size = (b - a) * columns;
+                    if constexpr (writing) data->write(peer.take(size).data(), type, slab, space);
+                    else data->read(peer.append(size).data(), type, slab, space);
+                });
+            };
+            Links::checked([&] {
+                if constexpr (writing) visit(local);
+                else disk();
+            });
+            // Keep the console's local segment out of the channel.
+            std::vector<double> own;
+            if (!links.me) own.swap(peers[0].data);
+            Links::checked([&] {
+                links.exchange(peers, 4, stats);
+                if (!links.me) own.swap(peers[0].data);
+                if constexpr (writing) disk();
+                else visit(local);
+            });
+        }
+        Links::checked([&] {
+            if (data) data->close();
+        });
+    }
+
+public:
+    static CheckpointTraffic save(Links const &links, Run const &run, std::string const &path) {
+        output_detail::PendingOutput temp(path + ".tmp");
+        std::unique_ptr<H5::H5File> file;
+        Header h{run.signature_, {double(run.steps()), run.time(), double(run.pending()),
+            double(run.changes())}, {}, {}};
+        CheckpointTraffic stats;
+        if (links.sites > 1) {
+            // Agree on the entire physical signature and accepted clock,
+            // including the phase, before opening a file or routing fields.
+            std::vector<Header> out;
+            if (!links.me) {
+                stats.metadata = h.bytes() * (links.sites - 1);
+                out.push_back(h);
+            }
+            auto const rows = links.gatherTiles(std::move(out));
+            Links::checked([&] {
+                auto const &root = rows.front().front();
+                require(h.clock == root.clock && h.parameters == root.parameters);
+            });
+        }
+        Links::checked([&] {
+            h.check(run.parameters_);
+            if (links.me) return;
+            h.gas = blocks(run.gas_.layout(), run.parameters_.gas);
+            h.dust = blocks(run.leaves_.layout(), run.parameters_.dust);
+            file = std::make_unique<H5::H5File>(temp.path, H5F_ACC_EXCL);
+            temp.owned = true;
+            header<true>(*file, run.parameters_, h);
+            std::vector<Block>().swap(h.gas);
+            std::vector<Block>().swap(h.dust);
+        });
+        stream<true, true>(links, file.get(), run.gas_, stats);
+        stream<true, false>(links, file.get(), run.leaves_, stats);
+        Links::checked([&] {
+            if (links.me) return;
+            file->close();
+            temp.publish(path);
+        });
+        return stats;
+    }
+
+    // The last owner callback is a local veto only. Both meshes, their
+    // plans and the phase become visible through one no-throw pointer swap.
+    static CheckpointTraffic restore(Links const &links, std::unique_ptr<Run> &live,
+        std::string const &path, DustParameters config, bool reversed, auto const &check) {
+        std::unique_ptr<H5::H5File> file;
+        std::vector<Header> out;
+        Links::checked([&] {
+            if (links.me) return;
+            file = std::make_unique<H5::H5File>(path, H5F_ACC_RDONLY);
+            header<false>(*file, config, out.emplace_back());
+        });
+        CheckpointTraffic stats;
+        std::unique_ptr<Run> next;
+        {
+            // This is the sole replicated message. It contains geometry
+            // and scalars only, and all incoming peer lists but one are empty.
+            if (links.sites > 1) {
+                if (!links.me) stats.metadata = out.front().bytes() * (links.sites - 1);
+                auto all = links.gatherTiles(std::move(out));
+                out = std::move(all.front());
+            }
+            auto const &h = out.at(0);
+            Layout gas, dust;
+            Links::checked([&] {
+                h.check(config);
+                gas = layout(h.gas, config.gas);
+                dust = layout(h.dust, config.dust);
+            });
+            auto const [steps, time, pending, changes] = h.clock;
+            next = Run::open(config, gas, std::move(dust), reversed, time,
+                std::size_t(steps), bool(pending), std::size_t(changes));
+        }
+        stream<false, true>(links, file.get(), next->gas_, stats);
+        stream<false, false>(links, file.get(), next->leaves_, stats);
+        Links::checked([&] {
+            if (file) file->close();
+            check(std::as_const(*next), std::as_const(stats));
+        });
+        live.swap(next);
+        return stats;
+    }
+
+    static CheckpointTraffic restore(Links const &links, std::unique_ptr<Run> &live,
+        std::string const &path, DustParameters config, bool reversed = false) {
+        return restore(links, live, path, config, reversed, [](Run const &, CheckpointTraffic const &) {});
+    }
+};
+
+}    // namespace dust

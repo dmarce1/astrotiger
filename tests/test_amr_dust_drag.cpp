@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <numbers>
 #include <set>
 #include <stdexcept>
@@ -17,9 +18,11 @@
 #include <utility>
 #include <vector>
 
+#include <H5Cpp.h>
 #include <hpx/hpx.hpp>
 #include <hpx/hpx_init.hpp>
 
+#include "amr_dust_checkpoint.hpp"
 #include "amr_dust_drag.hpp"
 #include "amr_dust_step.hpp"
 #include "amr_dust_transport.hpp"
@@ -757,11 +760,17 @@ void displaced(Checks &checks, dust::Links const &links) {
 }
 
 #include "test_amr_dust_regrid.ipp"
+#include "test_amr_dust_checkpoint.ipp"
 
 }    // namespace
 
-int checkDrag() {
+int checkDrag(int mode) {
     Checks checks;
+    if (mode) {
+        dust::Links links;
+        checkpoint_case::run(checks, links, mode);
+        return checks.errors;
+    }
     // Valid coverage, but a single patch exceeds the int cell index.
     // On two sites the non-owner must reject it as well.
     try {
@@ -814,10 +823,12 @@ int main(int argc, char **argv) {
             hpx::finalize();
             return 1;
         }
+        auto const *mode = std::getenv("OCTOII_DUST_CHECKPOINT");
+        int const operation = mode ? std::stoi(mode) : 0;
         std::vector<hpx::future<int>> pending;
         for (auto const &peer : peers)
-            pending.push_back(hpx::async<checkDrag_action>(peer));
-        int errors = checkDrag();
+            pending.push_back(hpx::async<checkDrag_action>(peer, operation));
+        int errors = checkDrag(operation);
         for (auto &result : pending) errors += result.get();
         hpx::finalize();
         return errors ? 1 : 0;

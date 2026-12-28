@@ -1,0 +1,342 @@
+// Shares the evolving R4 concentration pair and its independent serial control.
+namespace checkpoint_case {
+
+using namespace regrid_case;
+using Run = dust::AdaptiveRun;
+using IO = dust::DustCheckpoint;
+constexpr dust::DustParameters params{{n, 1, 2}, {n, 1, 2}, grain, 1., 1};
+constexpr Point old{2, 2, 2}, next{4, 4, 4};
+constexpr char before[] = "dust_due.h5", after[] = "dust_regridded.h5", final[] = "dust_final.h5";
+
+auto fresh() {
+    auto run = Run::start(params, tagged({0, 4, 0}), tagged(old));
+    initialize(run->gas(), true);
+    auto &dust = run->leaves();
+    for (std::size_t p = 0; p < dust.size(); ++p) {
+        if (!dust.owns(p)) continue;
+        auto const &[level, box] = dust.region(p);
+        forEach(box, [&](Point const &x) { dust.state(p)[box.flatten(x)] = seed(x, level, old, next); });
+    }
+    return run;
+}
+
+void equal(Checks &checks, Run const &a, Run const &b) {
+    checks.require(a.steps() == b.steps() && a.pending() == b.pending() &&
+        a.changes() == b.changes() && a.parameters().signature() == b.parameters().signature(),
+        "different checkpoint phase or parameters");
+    checks.same(a.time(), b.time());
+    auto const mesh = [&](auto const &one, auto const &two) {
+        checks.require(one.size() == two.size(), "different patch counts");
+        for (std::size_t p = 0; p < std::min(one.size(), two.size()); ++p)
+            checks.require(one.region(p).level == two.region(p).level &&
+                one.region(p).box == two.region(p).box && one.owner(p) == two.owner(p),
+                "different checkpoint mesh");
+    };
+    mesh(a.gas(), b.gas());
+    mesh(a.leaves(), b.leaves());
+    auto const u = snapshot(a.gas(), a.leaves()), v = snapshot(b.gas(), b.leaves());
+    checks.require(u.size() == v.size(), "different restored field sizes");
+    for (std::size_t i = 0; i < std::min(u.size(), v.size()); ++i) checks.same(u[i], v[i]);
+}
+
+void payload(Checks &checks, dust::Links const &links, Run const &run,
+    dust::CheckpointTraffic const &t, bool writing, bool reversed) {
+    std::size_t bytes = 0, packets = 0, batches = 0;
+    auto const count = [&](auto const &mesh, std::size_t columns, bool gas) {
+        auto const writers = d::partition(mesh.layout(), 1, 2, gas);
+        std::size_t moved = 0, rows = 0;
+        bool send = false;
+        for (std::size_t p = 0; p < mesh.size(); ++p) {
+            auto const owner = mesh.owner(p);
+            if (owner != writers[p]) ++moved;
+            checks.require(owner == (links.sites == 1 ? 0 : reversed ? 1 - writers[p] : writers[p]),
+                "unexpected restart cut");
+            for (std::size_t k = 0; k < std::size_t(mesh.region(p).box.volume()); ++k) {
+                if (owner && (writing ? owner == links.me : !links.me)) {
+                    send = true;
+                    bytes += columns * sizeof(double);
+                }
+                if (++rows % 64 == 0) {
+                    ++batches;
+                    packets += send;
+                    send = false;
+                }
+            }
+        }
+        checks.require(rows % 64 != 0, "missing short checkpoint batch");
+        ++batches;
+        packets += send;
+        if (!writing && (reversed || links.sites == 1))
+            checks.require(moved && (!reversed || moved == mesh.size()), "no owner change");
+    };
+    count(run.gas(), 6 * kModeSize<3, Gas::order>, true);
+    count(run.leaves(), 4, false);
+    checks.require(t.bytes == bytes && t.packets == packets && t.batches == batches &&
+        t.peakRows == 64, "incorrect checkpoint payload or staging bound");
+    std::size_t const header = (params.signature().size() + 4) * sizeof(double);
+    std::size_t const geometry = (run.gas().size() + run.leaves().size()) * 4 * sizeof(std::uint16_t);
+    auto const metadata = links.me ? 0 : (header + (writing ? 0 : geometry)) * (links.sites - 1);
+    checks.require(t.metadata == metadata, "checkpoint metadata payload");
+}
+
+// Mutate only this private scratch file. A failed save must leave the
+// previous endpoint readable even if the last remote dust row is bad.
+void boundaries(Checks &checks, dust::Links const &links, Run &run) {
+    constexpr char path[] = "dust_rejection.h5";
+    IO::save(links, run, path);
+    std::unique_ptr<Run> due;
+    IO::restore(links, due, before, params);
+    checks.rejects([&] { IO::save(links, links.me ? *due : run, path); });
+    auto &dust = run.leaves();
+    auto p = dust.size();
+    while (p && dust.owner(p - 1) != 1) --p;
+    checks.require(p != 0, "missing remote dust owner");
+    double original = 0.;
+    if (links.me && p) {
+        auto &m = dust.state(p - 1).back().momentum[2];
+        original = std::exchange(m, std::numeric_limits<double>::quiet_NaN());
+    }
+    checks.rejects([&] { IO::save(links, run, path); });
+    if (links.me && p) dust.state(p - 1).back().momentum[2] = original;
+    std::unique_ptr<Run> live;
+    IO::restore(links, live, path, params);
+    equal(checks, run, *live);
+    auto const *previous = live.get();
+    auto const modify = [&](auto const &fn) {
+        dust::Links::checked([&] {
+            if (links.me) return;
+            H5::H5File file(path, H5F_ACC_RDWR);
+            fn(file);
+            file.close();
+        });
+    };
+    auto const reject = [&] {
+        checks.rejects([&] { IO::restore(links, live, path, params); });
+        checks.require(previous == live.get(), "bad file replaced live run");
+        equal(checks, run, *live);
+    };
+    auto const clock = [&](double steps, double pending) {
+        modify([&](H5::H5File &file) {
+            std::array<double, 4> const row{steps, interval, pending, 1.};
+            file.openDataSet("clock").write(row.data(), H5::PredType::NATIVE_DOUBLE);
+        });
+    };
+    clock(2., 2.);
+    reject();
+    clock(1., 1.);    // The one due change cannot be both committed and pending.
+    reject();
+    clock(double(Run::lastStep) + 1., 0.);
+    reject();
+    clock(double(Run::lastStep), 0.);
+    IO::restore(links, live, path, params);
+    auto const saved = snapshot(live->gas(), live->leaves());
+    auto const g = live->gasStamp(), s = live->dustStamp();
+    checks.rejects([&] { live->advance(links, 2 * interval); });
+    checks.require(live->steps() == Run::lastStep && !live->pending() && live->changes() == 1 &&
+        live->gasStamp() == g && live->dustStamp() == s, "advanced past checkpoint step limit");
+    checks.same(live->time(), interval);
+    auto const now = snapshot(live->gas(), live->leaves());
+    checks.require(saved.size() == now.size(), "clock limit changed field size");
+    for (std::size_t i = 0; i < std::min(saved.size(), now.size()); ++i) checks.same(saved[i], now[i]);
+    IO::save(links, *live, path);
+    IO::restore(links, due, path, params);
+    equal(checks, *live, *due);
+
+    // A finite metadata record cannot excuse invalid late field data.
+    modify([&](H5::H5File &file) {
+        auto data = file.openDataSet("dust_conserved");
+        auto space = data.getSpace();
+        hsize_t const shape[] = {1, 1}, offset[] = {p * 8 - 1, 3};
+        space.selectHyperslab(H5S_SELECT_SET, shape, offset);
+        double const bad = std::numeric_limits<double>::infinity();
+        data.write(&bad, H5::PredType::NATIVE_DOUBLE, H5::DataSpace(2, shape), space);
+    });
+    checks.rejects([&] { IO::restore(links, live, path, params); });
+    equal(checks, *live, *due);
+    IO::save(links, run, path);
+    IO::restore(links, live, path, params);
+    equal(checks, *live, run);
+}
+
+// Step two is due, but all blocks stay coarse. The revision cannot tell
+// a deferred no-op apart from a completed one.
+void unchangedLayout(Checks &checks, dust::Links const &links) {
+    constexpr char path[] = "dust_unchanged.h5";
+    auto settings = params;
+    settings.threshold = 10.;
+    settings.interval = 2;
+    auto const coarse = amr::makeLayout<3>(n, {{}}, tree, 2);
+    auto run = Run::start(settings, coarse, coarse);
+    initialize(run->gas(), false);
+    for (std::size_t p = 0; p < run->leaves().size(); ++p)
+        for (auto &u : run->leaves().state(p)) u = initialDust({}, false);
+    checks.same(run->advance(links, interval).dt, interval);
+    checks.require(!run->pending(), "regrid due too soon");
+    IO::save(links, *run, path);
+    std::unique_ptr<Run> copy;
+    auto incompatible = settings;
+    incompatible.threshold *= 2;
+    checks.rejects([&] { IO::restore(links, copy, path, incompatible); });
+    checks.require(!copy, "published an incompatible first restart");
+    IO::restore(links, copy, path, settings);
+    equal(checks, *run, *copy);
+    checks.same(run->advance(links, 2 * interval).dt, interval);
+    IO::save(links, *run, path);
+    IO::restore(links, copy, path, settings);
+    checks.require(copy->pending() && !copy->changes(), "pending unchanged layout");
+    checks.require(!copy->regrid(links).changed && !copy->pending() && !copy->changes(),
+        "unchanged regrid did not clear phase");
+    checks.rejects([&] { IO::save(links, links.me ? *copy : *run, path); });
+    IO::save(links, *copy, path);
+    IO::restore(links, run, path, settings);
+    checks.rejects([&] { run->regrid(links); });
+    equal(checks, *run, *copy);
+
+    dust::Links::checked([&] {
+        if (links.me) return;
+        H5::H5File file(path, H5F_ACC_RDWR);
+        auto data = file.openDataSet("gas_blocks");
+        auto space = data.getSpace();
+        hsize_t const shape[] = {1, 1}, offset[] = {0, 1};
+        space.selectHyperslab(H5S_SELECT_SET, shape, offset);
+        std::uint16_t const bad = 1;   // Unaligned corner.
+        data.write(&bad, H5::PredType::NATIVE_UINT16, H5::DataSpace(2, shape), space);
+    });
+    checks.rejects([&] { IO::restore(links, run, path, settings); });
+    equal(checks, *run, *copy);
+    IO::save(links, *run, path);
+}
+
+void write(Checks &checks, dust::Links const &links) {
+    auto run = fresh();
+    Reference serial(run->gas().layout(), old, next);
+    auto const save = [&](char const *path) {
+        auto const t = IO::save(links, *run, path);
+        payload(checks, links, *run, t, true, false);
+        std::unique_ptr<Run> read;
+        auto const r = IO::restore(links, read, path, params);
+        payload(checks, links, *read, r, false, false);
+        equal(checks, *read, *run);
+        if (links.me)
+            std::printf("dust write %s step=%zu pending=%d changes=%zu bytes=%zu packets=%zu "
+                "batches=%zu peak_rows=%zu\n", path, run->steps(), int(run->pending()),
+                run->changes(), t.bytes, t.packets, t.batches, t.peakRows);
+    };
+    checks.same(run->advance(links, interval).dt, interval);
+    serial.advance(checks, 0.);
+    serial.compare(checks, run->gas(), run->leaves());
+    save(before);
+    checks.require(run->regrid(links).changed, "writer did not regrid");
+    serial.change(next);
+    serial.compare(checks, run->gas(), run->leaves());
+    save(after);
+    boundaries(checks, links, *run);
+    checks.same(run->advance(links, 2 * interval).dt, interval);
+    serial.advance(checks, interval);
+    auto const error = serial.compare(checks, run->gas(), run->leaves());
+    save(final);
+    if (!links.me) std::printf("dust uninterrupted serial_error=%g\n", error);
+}
+
+void read(Checks &checks, dust::Links const &links, bool reversed) {
+    std::unique_ptr<Run> live;
+    IO::restore(links, live, after, params, reversed);
+    auto const *previous = live.get();
+    auto const saved = snapshot(live->gas(), live->leaves());
+    auto const g0 = live->gasStamp(), d0 = live->dustStamp();
+    auto const unchanged = [&] {
+        checks.require(live.get() == previous && live->gasStamp() == g0 && live->dustStamp() == d0 &&
+            !live->pending() && live->changes() == 1 && live->steps() == 1, "partial restart");
+        checks.same(live->time(), interval);
+        auto const now = snapshot(live->gas(), live->leaves());
+        checks.require(now.size() == saved.size(), "partial field replacement");
+        for (std::size_t i = 0; i < std::min(saved.size(), now.size()); ++i)
+            checks.same(saved[i], now[i]);
+    };
+    for (int i = 0; i < 5; ++i) {
+        auto bad = params;
+        if (!i) bad.grain.radius *= 2;
+        if (i == 1) bad.grain.materialDensity *= 2;
+        if (i == 2) bad.gas.width += 2;
+        if (i == 3) bad.interval = 2;
+        if (i == 4 && links.me + 1 == links.sites) bad.threshold = .5;
+        checks.rejects([&] { IO::restore(links, live, before, bad, reversed); });
+        unchanged();
+    }
+    if (links.sites > 1) {
+        checks.rejects([&] { IO::restore(links, live, before, params, bool(links.me)); });
+        unchanged();
+    }
+    int visits = 0;
+    checks.rejects([&] {
+        IO::restore(links, live, before, params, reversed, [&](Run const &trial, auto const &t) {
+            ++visits;
+            payload(checks, links, trial, t, false, reversed);
+            checks.require(trial.pending() && !trial.changes() && trial.steps() == 1 &&
+                trial.gasStamp().id != g0.id && trial.dustStamp().id != d0.id,
+                "incomplete restart trial");
+            if (links.me + 1 == links.sites) throw std::domain_error("Late restart veto");
+        });
+    });
+    checks.require(visits == 1, "missed final checkpoint vote");
+    unchanged();
+    std::unique_ptr<Run> expected;
+    IO::restore(links, expected, final, params, reversed);
+    auto const finish = [&] {
+        checks.require(!live->pending() && live->changes() == 1 && live->steps() == 1,
+            "wrong completed regrid phase");
+        checks.rejects([&] { live->regrid(links); });
+        auto const result = live->advance(links, 2 * interval);
+        checks.same(result.dt, interval);
+        checks.require(live->pending() && live->steps() == 2, "missing next phase");
+        equal(checks, *live, *expected);
+        return result;
+    };
+    finish();    // Rejected replacement left the old plans usable.
+    auto const t = IO::restore(links, live, before, params, reversed);
+    payload(checks, links, *live, t, false, reversed);
+    checks.rejects([&] { live->advance(links, 2 * interval); });
+    checks.rejects([&] {
+        live->regrid(links, [&](auto const &, auto const &) {
+            if (links.me + 1 == links.sites) throw std::domain_error("Restart regrid veto");
+        });
+    });
+    checks.require(live->pending() && !live->changes(), "lost the pending regrid");
+    auto const move = live->regrid(links);
+    checks.require(move.changed && live->dustStamp().revision == 1, "missing restart adaptation");
+    auto const step = finish();
+    IO::restore(links, live, after, params, reversed);
+    finish();
+    std::vector<std::vector<double>> totals(links.sites);
+    for (auto n : {move.migrated, move.splitParents, move.transfer.bytes, move.transfer.packets,
+             step.gas.bytes, step.gas.packets, step.dust.bytes, step.dust.packets,
+             step.drag.bytes, step.drag.packets})
+        totals[0].push_back(double(n));
+    auto rows = d::exchange(std::move(totals));
+    if (links.me) return;
+    auto &v = rows.front();
+    auto const route = routing(old, next, links.sites);
+    for (std::size_t i = 1; i < rows.size(); ++i)
+        for (std::size_t j = 0; j < v.size(); ++j) v[j] += rows[i][j];
+    checks.require(v[0] == route.moved && v[1] == route.splits &&
+        v[2] == route.rows * 4 * sizeof(double) && v[3] == route.peers.size(), "wrong migration");
+    for (double value : v)
+        checks.require(links.sites == 1 ? value == 0 : value > 0, "restart remote activity");
+    std::printf("dust restart 2->%zu reversed=%d due+completed late_veto retry "
+        "bytes=%zu packets=%zu metadata=%zu batches=%zu peak_rows=%zu "
+        "migrated=%.0f split=%.0f remap=%.0f/%.0f gas=%.0f/%.0f dust=%.0f/%.0f drag=%.0f/%.0f\n",
+        links.sites, int(reversed), t.bytes, t.packets, t.metadata, t.batches, t.peakRows,
+        v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]);
+}
+
+void run(Checks &checks, dust::Links const &links, int mode) {
+    globalOptions.amr.ratio = 3;
+    checks.require(mode >= 1 && mode <= 3 && links.sites == (mode == 2 ? 1 : 2),
+        "wrong checkpoint mode or locality count");
+    if (mode == 1) {
+        write(checks, links);
+        unchangedLayout(checks, links);
+    } else read(checks, links, mode == 3);
+}
+
+}    // namespace checkpoint_case
