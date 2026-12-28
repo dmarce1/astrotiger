@@ -418,6 +418,7 @@ void exercise(Links const &links, std::string const &mode) {
 
 #include "seam.ipp"
 #include "wave.ipp"
+#include "stiff.ipp"
 
 }    // namespace
 
@@ -427,6 +428,7 @@ int slip(std::string mode) {
         Links links;
         if (mode.starts_with("Seam")) seam::exercise(links, mode);
         else if (mode.starts_with("Wave")) wave::exercise(links, mode);
+        else if (mode.starts_with("Stiff")) stiff::exercise(links, mode);
         else exercise(links, mode);
         return 0;
     } catch (std::exception const &e) {

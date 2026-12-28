@@ -184,3 +184,124 @@ of the dust momentum increased slightly at the endpoint. Integrated drag
 heating differed from the linear solution by 4.63% and 1.10%. These
 two resolutions check improvement over one eighth of a sound crossing.
 They do not establish an asymptotic order of convergence.
+
+## Stiff DUSTYBOX with gas heating
+
+Run `ctest --test-dir "$work/build" -R DustSlipStiff -V` with the private
+registration above. This is a spatially uniform test on *different* initial
+gas and dust octrees. [Laibe and Price, section 2](https://arxiv.org/pdf/1106.1736#page=2)
+use conservation of the barycentric velocity and solve for the relative
+motion. Their constant linear drag gives exponential decay. Here gas heating
+changes the subsonic Epstein rate in [the solver](../../include/dust_drag.hpp).
+We derive the reference for that thermal feedback below.
+
+The unit box has $\rho_g=1$, $\rho_d=1/2$, gas internal energy density
+$U_0=3/8$, barycentric velocity $(4,-2,1)/32$ and initial dust minus gas
+velocity $w_0=(3,0,-6)/32$. Write $w=f w_0$. With $\rho=\rho_g+\rho_d$,
+the available relative kinetic energy density is
+$Q=\rho_g\rho_d |w_0|^2/(2\rho)$. Conservation gives $U=U_0+Q(1-f^2)$.
+For grain mass column $a\rho_\mathrm{mat}$, define the initial stopping time
+of the **relative** motion by
+
+$$
+t_0^{-1}=\frac{\rho}{a\rho_\mathrm{mat}}
+\sqrt{\frac{8(\gamma-1)U_0}{\pi\rho_g}}.
+$$
+
+Then $t_0\,df/dt=-f\sqrt{U/U_0}$. With $b=\sqrt{1+Q/U_0}$ and
+$z=\exp(-bt/t_0)$ the solution is
+
+$$
+f(t)=\frac{2bz}{b+1+(b-1)z^2}.
+$$
+
+The discrete reference freezes the thermal speed at the beginning
+of each step and uses backward Euler,
+$f_{j+1}=f_j/(1+r\sqrt{1+(Q/U_0)(1-f_j^2)})$, where $r=\Delta t/t_0$.
+Every resident cell mean is checked against this recurrence after each
+step and remap. The comparison includes all three momentum components
+of each phase and the gas total energy. The integrated slip diagnostic
+projects the measured velocity difference onto $w_0$ and divides by
+$|w_0|^2$. This stays well defined even when the exact slip vanishes.
+
+The two-owner writer saves step 2 before the pending dust coarsening.
+Gas coarsens at step 3. Each mesh uses 2³ cells per block and a base
+width of 6, with 2:1 refinement on displaced patches. The density threshold
+and gas jump indicator remove all initial refinement in this uniform
+problem. The schedules continue every two and three steps respectively.
+A fresh one-owner run compares the pre-remap and final states. Restarts
+on one and optionally three owners compare final layouts, regrid counts,
+pending flags, clocks and every gas and dust coefficient bit for bit.
+
+`heat` is the measured gain in gas internal energy across drag alone
+on the segment advanced. For restarts this excludes the first two steps.
+`drag_err` measures the change in gas total plus dust kinetic energy
+across drag. `fv` and `remap` account separately for any dust kinetic
+loss in advection and coarsening. These should vanish for a uniform
+solution. `dE` adds the losses back before comparing against the
+initial thermal, barycentric and relative energy. `dv` is the norm
+of the final barycentric velocity error. Each owner contributes one
+diagnostic row at the endpoint. The byte and packet counts exclude
+that reduction, agreement votes, comparison reads and HPX framing.
+
+### Accuracy and step limits on MrCharlie
+
+Use $t_0=1/64$ for the resolved cases and compare the states at $t=t_0$.
+The table gives absolute errors in slip divided by $|w_0|$ and in
+heating divided by $Q$ for the two-owner writer.
+
+| Steps per initial stopping time | Slip error | Heat error |
+| ---: | ---: | ---: |
+| 4 | 0.0424067 | 0.0328271 |
+| 8 | 0.0222286 | 0.0167587 |
+| 16 | 0.0113933 | 0.00846626 |
+| 32 | 0.00576960 | 0.00425488 |
+
+For this setup 16 steps miss a 1% slip target. Even the scalar
+implicit solution exceeds the original trial bound $0.18/16=0.01125$.
+The test retains this miss as a negative control. It checks for less
+than 1% error at 32 steps and for improvement at each halving.
+
+For $r\ge 1$ keep $\Delta t=1/256$, change the grain column and take
+four steps. Compare the **first** accepted step to expose transient
+errors that can disappear at the final checkpoint.
+
+| $r$ | Numerical slip fraction | Analytic slip fraction | Heat error divided by $Q$ |
+| ---: | ---: | ---: | ---: |
+| 1 | 0.5 | 0.36584849 | 0.116155 |
+| 8 | 0.11111111 | 0.00031187 | 0.0123456 |
+| 1024 | 0.00097561 | Below binary64 range | 0.000000951814 |
+
+The implicit source sets no explicit stopping-time ceiling. In a separate
+run with $t_0=1/262144$ and a requested endpoint of 1, the first step
+was 0.00762256123437, about 1,998 initial stopping times. It matched
+the synchronized RK gas bound
+$1/[(2p-1)N(3c+\sum_i |v_{g,i}|)]$ for DG order $p=3$,
+finest width $N=12$ and sound speed $c$. The dust bound
+$1/(2N\sum_i |v_{d,i}|)$ was 0.121212121212. Meeting these transport
+conditions alone does not resolve the drag transient.
+
+Across the seven two-owner runs the largest absolute discrepancy in a
+checked cell mean from the discrete solution was $1.67\times10^{-16}$
+or less. The barycentric error stayed below $3\times10^{-17}$. The
+drag energy residual stayed below $4\times10^{-17}$, and the reported
+total energy error, FV loss and coarsening loss were zero.
+
+In the 32-step run, 8 gas and 32 dust cells migrated without changing
+resolution. The drag exchange counted 192 remote gas-finer and 80
+remote dust-finer contributions. The three-owner continuation began
+at the pending dust collapse, so only the gas-finer direction remained
+remote. It migrated 8 gas and 48 dust cells. The following counts are
+outgoing logical bytes and packets for the segment that ran.
+
+| Operation | Two-owner writer | Three-owner continuation |
+| --- | ---: | ---: |
+| Gas transport | 19,629,120 / 512 | 26,739,464 / 1,380 |
+| Dust transport | 177,344 / 64 | 245,760 / 180 |
+| Drag | 87,632 / 128 | 201,936 / 302 |
+| Regrid | 64,512 / 23 | 103,728 / 65 |
+| Checkpoint data | 163,840 / 21 | 147,712 / 21 |
+
+Checkpoint metadata added 352 and 2,112 bytes respectively. The
+writer saved both the pending and the terminal states. The continuation
+read the pending state and advanced the remaining 30 steps.
