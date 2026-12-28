@@ -6,6 +6,7 @@
 template <int D, int N>
 struct MHD<D, N>::Workspace {
     CTChecks *checks = nullptr;
+    FacePlan faces;
 #ifdef OCTOII_CUDA
     int index = -1;
     std::unique_ptr<astro_cuda::mhd::Device<D, N>> device;

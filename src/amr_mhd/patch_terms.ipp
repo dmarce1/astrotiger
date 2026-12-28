@@ -121,9 +121,12 @@ std::vector<double> MHD<D, N>::remoteTerms(distributed::MagneticJob job) {
         }
         remaining -= size_t(box.volume()) * stride;
     }
-    if (remaining) {
+    auto const *plan = job.token ? &distributed::magneticPlan(job) : nullptr;
+    if (!plan && (remaining || !job.faces.empty()))
         throw std::runtime_error("Unused distributed MHD input");
-    }
+    if (plan && mesh.ct_ && refinementRatio() != 2)
+        for (int i = 0; i < refinementRatio(); ++i)
+            mesh.childMaps_.emplace_back(i, refinementRatio());
     mesh.u_.resize(mesh.size());
     mesh.rhs_.resize(mesh.size());
     if (mesh.ct_) {
@@ -139,16 +142,29 @@ std::vector<double> MHD<D, N>::remoteTerms(distributed::MagneticJob job) {
     }
     // Reuse the received buffer for the reply. An empty reply is reserved
     // for a physical rejection and triggers the usual whole-interval retry.
-    job.data.clear();
+    size_t const patches = mesh.size();
     try {
-        forPatches(mesh.size(), [&](int p) {
+        if (plan)
+            mesh.loadDonors(*plan, input, job.tick, job.fineDt);
+        job.data.clear();
+        if (plan) {
+            size_t const rows = mesh.ct_ ? F - D - 1 : F;
+            size_t const stride = rows * mesh.evolvedModes() +
+                (mesh.ct_ ? std::tuple_size_v<Potential> : 0);
+            size_t size = plan->faces.size() * mesh.fluxStride();
+            for (size_t p = 0; p < patches; ++p)
+                size += mesh.region(p).box.volume() * stride;
+            job.data.reserve(size);
+        }
+        forPatches(patches, [&](int p) {
             mesh.interiorTerms(p, job.tick, job.fineDt, true);
         });
+        for (size_t p = 0; p < patches; ++p)
+            mesh.packTerms(p, job.data, true, job.tick);
+        if (plan)
+            mesh.solveFaces(*plan, patches, job.data, job.tick);
     } catch (BadState const &) {
         return {};
-    }
-    for (size_t p = 0; p < mesh.size(); ++p) {
-        mesh.packTerms(p, job.data, true, job.tick);
     }
     return std::move(job.data);
 }
@@ -195,7 +211,8 @@ void MHD<D, N>::interiorTerms(int p, int tick, double fineDt, bool remote, bool 
 }
 
 template <int D, int N>
-void MHD<D, N>::patchTerms(int first, int last, int tick, double fineDt, bool predicted) {
+void MHD<D, N>::patchTerms(Workspace &work, int first, int last, int tick, double fineDt,
+    bool predicted) {
     auto const active = [&](size_t p) {
         int const level = region(p).level;
         return level >= first && level <= last && (tick < 0 || ct_ || tick % ticks(p) == 0);
@@ -225,6 +242,8 @@ void MHD<D, N>::patchTerms(int first, int last, int tick, double fineDt, bool pr
             traffic_.cells += box.volume();
         }
     }
+    auto &plan = work.faces;
+    planFaces(plan, jobs, first, last, tick);
     for (size_t i = 1; i < count; ++i) {
         auto &job = jobs[i];
         job.dimensions = D;
@@ -236,14 +255,29 @@ void MHD<D, N>::patchTerms(int first, int last, int tick, double fineDt, bool pr
         job.fineDt = fineDt;
         job.cleaningSpeed = ch_;
         std::copy_n(background_.begin(), D, job.background.begin());
-        job.data.reserve(sizes[i]);
+        job.data.reserve(sizes[i] + plan.donors[i].size() * termStride(false));
     }
     for (size_t p = 0; p < size(); ++p) {
         if (owners_[p] && active(p)) {
             packTerms(p, jobs[owners_[p]].data, false, tick);
         }
     }
-    auto const replies = distributed::magneticBatches(std::move(jobs), traffic_, [&] {
+    for (size_t i = 1; i < count; ++i) {
+        auto &data = jobs[i].data;
+        for (auto [p, c] : plan.donors[i]) {
+            for (int f = 0; f < F; ++f)
+                if (!staggered(f))
+                    for (auto const &row : u_[p][f])
+                        data.push_back(row[c]);
+            if (ct_) {
+                bool const waiting = tick >= 0 && tick % ticks(p) != 0;
+                auto const &a = (waiting ? predictorA_ : a_)[p][c];
+                data.insert(data.end(), a.begin(), a.end());
+            }
+        }
+    }
+    auto &replies = plan.replies;
+    replies = distributed::magneticBatches(std::move(jobs), traffic_, [&] {
         forPatches(size(), [&](int p) {
             if (!active(p)) {
                 return;
@@ -271,7 +305,8 @@ void MHD<D, N>::patchTerms(int first, int last, int tick, double fineDt, bool pr
             }
         });
     });
-    std::vector<std::span<double const>> input(count);
+    auto &input = plan.input;
+    input.resize(count);
     for (size_t i = 1; i < count; ++i) {
         input[i] = std::span<double const>(replies[i]);
     }
@@ -283,9 +318,11 @@ void MHD<D, N>::patchTerms(int first, int last, int tick, double fineDt, bool pr
             unpackTerms(p, input[owners_[p]], true, tick);
         }
     }
-    for (auto const &rest : input) {
-        if (!rest.empty()) {
-            throw std::runtime_error("Unused distributed MHD residuals");
-        }
+    for (size_t i = 1; i < count; ++i) {
+        size_t const stride = fluxStride();
+        if (input[i].size() % stride || input[i].size() / stride != plan.counts[i])
+            throw std::runtime_error("Invalid distributed MHD flux count");
+        if (input[i].empty())
+            std::vector<double>().swap(replies[i]);
     }
 }

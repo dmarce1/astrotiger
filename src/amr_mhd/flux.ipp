@@ -136,15 +136,26 @@ namespace {
 template <int D, int N>
 template <bool ader>
 void MHD<D, N>::interface(Interface const &f, Register *reg, double weight,
-    bool leftActive, bool rightActive, int tick) {
-    int const i = f.axis;
-    int const delta = region(f.right.patch).level - region(f.left.patch).level;
+    bool leftActive, bool rightActive, int tick, FacePlan *plan) {
     int const span = ader && !ct_ ? std::min(ticks(f.left.patch), ticks(f.right.patch)) : 1;
     if constexpr (ader) {
         if (span > 1 && tick % span) {
             return;
         }
     }
+    size_t const owner = plan && plan->token ? faceOwner(*plan, f) : 0;
+    if (owner) {
+        applyFlux<true>(f, receiveFlux(*plan, owner, f.axis), reg, weight, leftActive, rightActive, span);
+    } else {
+        applyFlux<false>(f, faceFlux<ader>(f, span, tick), reg, weight, leftActive, rightActive, span);
+    }
+}
+
+template <int D, int N>
+template <bool ader>
+auto MHD<D, N>::faceFlux(Interface const &f, int span, int tick) const -> Face {
+    int const i = f.axis;
+    int const delta = region(f.right.patch).level - region(f.left.patch).level;
     auto const solve = [&](int point) {
         double const tl = ader ? fraction(f.left.patch, tick, span, point) : 0;
         double const tr = ader ? fraction(f.right.patch, tick, span, point) : 0;
@@ -190,11 +201,11 @@ void MHD<D, N>::interface(Interface const &f, Register *reg, double weight,
             }
         }
     }
-
-    applyFlux(f, flux, reg, weight, leftActive, rightActive, span);
+    return flux;
 }
 
 template <int D, int N>
+template <bool projected>
 void MHD<D, N>::applyFlux(Interface const &f, Face const &flux, Register *reg, double weight,
     bool leftActive, bool rightActive, int span) {
     int const i = f.axis;
@@ -206,7 +217,15 @@ void MHD<D, N>::applyFlux(Interface const &f, Face const &flux, Register *reg, d
     if (leftActive || rightActive)
         for (int n = 0; n < F; ++n)
             if (!staggered(n)) {
-                auto const modal = dgAnalyze<double, D - 1, N, lobatto>(flux[n]);
+                auto const modal = [&] {
+                    if constexpr (projected) {
+                        std::array<double, kModeSize<D - 1, N>> coefficients;
+                        std::copy_n(flux[n].begin(), coefficients.size(), coefficients.begin());
+                        return coefficients;
+                    } else {
+                        return dgAnalyze<double, D - 1, N, lobatto>(flux[n]);
+                    }
+                }();
                 if (weno_) {
                     // One face integral, scaled by the receiving cell's
                     // volume. A mortar covers 1/r^(D-1) of a coarse face.
