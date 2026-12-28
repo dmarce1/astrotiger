@@ -53,7 +53,7 @@ inline int shift(double peak) noexcept {
 // Each vector is evaluated once. Split long dependency chains into four
 // partial maxima, then reduce those in a balanced tree.
 template <std::size_t Count, class Load, class Max>
-inline auto reduce_vectors(Load load, Max maximum) {
+[[gnu::always_inline]] inline auto reduce_vectors(Load load, Max maximum) {
     static_assert(Count != 0);
     auto a = load(0);
     if constexpr (Count == 1) return a;
