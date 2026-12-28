@@ -74,8 +74,14 @@ def check_gaussian_alias(records):
         invoke(f"--run.problem={other}", "--amr.levels=1", rejection="AMR and ADER require")
 
 
-def check_stationary_monopole(records, name):
-    row = records[name]
+def check_fixed_pn(records, name):
+    pulse = name == "gaussian_pulse_p1"
+    row = records["gaussian_pulse_pN" if pulse else name]
+    degree = int(pulse)
+    if pulse:
+        check(row.get("distributed_amr_degrees") == [1] and type(row["distributed_amr_degrees"][0]) is int
+              and row.get("distributed_amr_backends") == ["cpu"]
+              and row["degree_min"] == 1 and row["degree_placeholder"] == "N", "Wrong P_N AMR degrees")
     exchange = name.startswith("radiation_")
     cube = "_3d_" in name
     dimensions = 3 if cube else 1
@@ -84,25 +90,31 @@ def check_stationary_monopole(records, name):
     check(row["driver"] == "runPn" and row["default_width"] == width and row["default_order"] == order
           and not row["modes"] and row["distributed_amr_layouts"] == ["patch", "octree"],
           f"Incorrect {name} capabilities")
-    base = ["--run.problem=" + name.replace("_", "-"), "--run.finalTime=0.001"]
+    end = "0.012" if pulse else "0.001"
+    base = ["--run.problem=" + name.replace("_", "-"), "--run.finalTime=" + end]
     uniform = invoke(*base)
     diagnostic = "momentum=" if exchange else ("energy=" if cube else "telegraph_l2_E=")
-    check(f"width={width} order={order} " in uniform and "angular_degree=0" in uniform
+    check(f"width={width} order={order} " in uniform and f"angular_degree={degree}" in uniform
           and diagnostic in uniform and "amr dimensions=" not in uniform, f"Lost uniform {name}")
+    if pulse:
+        invoke(*base, "--hydro.reconstruction=weno", rejection="WENO reconstruction is unavailable")
     if cube:
         alias = name.replace("_3d_", "_") + "_3d"
         check(alias in row["aliases"], f"Missing alias {alias}")
         base[0] = "--run.problem=" + alias.replace("_", "-")
         cells, threshold = 12, (0.46 if exchange else 0.35)
+    elif pulse:
+        cells, threshold = 64, 0.05
     else:
         cells, threshold = 64, (0.085 if exchange else 0.08)
     mesh = [*base, f"--grid.cellsPerAxis={cells}", f"--amr.threshold={threshold}"]
     fixed = [*mesh, "--amr.subcycle=false", "--amr.regridInterval=0"]
     refined = [*fixed, "--amr.levels=1"]
     for layout in ("patch", "octree"):
-        extra = ["--grid.order=1", "--amr.blockSize=2"] if layout == "octree" else []
+        block = 4 if pulse else 2
+        extra = ["--grid.order=1", f"--amr.blockSize={block}"] if layout == "octree" else []
         log = invoke(*refined, "--amr.layout=" + layout, *extra)
-        check(f"problem={name} " in log and "angular_degree=0" in log
+        check(f"problem={name} " in log and f"angular_degree={degree}" in log
               and f"width={cells} order=1 " in log and diagnostic in log
               and f"amr dimensions={dimensions} layout={layout} " in log and "stepping=synchronized " in log,
               f"Wrong {name} solver on {layout}")
@@ -363,13 +375,17 @@ def main():
     for name in ("gaussian_pulse", "gaussian_pulse_m1"):
         check_gaussian(records, name)
     check_gaussian_alias(records)
+    check_fixed_pn(records, "gaussian_pulse_p1")
     for prefix in ("gaussian_pulse", "radiation"):
         for suffix in ("m0", "p0"):
-            check_stationary_monopole(records, f"{prefix}_{suffix}")
-            check_stationary_monopole(records, f"{prefix}_3d_{suffix}")
+            check_fixed_pn(records, f"{prefix}_{suffix}")
+            check_fixed_pn(records, f"{prefix}_3d_{suffix}")
         for degree in (1, 2):
             invoke(f"--run.problem={prefix}_3d_p{degree}", "--amr.levels=1", rejection="AMR and ADER require")
-            invoke(f"--run.problem={prefix}_p{degree}", "--amr.levels=1", rejection="AMR and ADER require")
+            if prefix == "radiation" or degree > 1:
+                invoke(f"--run.problem={prefix}_p{degree}", "--amr.levels=1", rejection="AMR and ADER require")
+    invoke("--run.problem=gaussian-pulse-p16", "--amr.layout=octree", rejection="AMR and ADER require")
+    invoke("--run.problem=gaussian_pulse_p01", "--amr.levels=1", rejection="positive P_N degree")
     for name in ("kelvin_helmholtz_3d", "gresho_3d"):
         check_periodic_dg(records, name)
     check_rotor(records)
@@ -379,7 +395,7 @@ def main():
         invoke(f"--run.problem={name}", "--amr.levels=1", rejection="MHD AMR requires")
     for name in ("grrad", "gravity", "dark_matter", "brio_wu"):
         check(not records[name]["distributed_amr"], f"Unverified path for {name}")
-    for degree in (1, 4, 16):
+    for degree in (1, 2, 4, 16):
         name = f"gaussian_pulse_p{degree}"
         result = invoke(f"--run.problem={name}", "--grid.cellsPerAxis=8", "--grid.order=1",
                         "--run.finalTime=0.0001")

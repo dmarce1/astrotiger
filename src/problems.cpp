@@ -282,7 +282,7 @@ namespace {
         {"gaussian_pulse_m2", 0.2, kPulse, runGaussianM2, "M2 scattering with P1 comparison"},
         {"gaussian_pulse_m3", 0.2, kPulse, runGaussianM3, "M3 scattering with P1 comparison"},
         {"gaussian_pulse_m4", 0.2, kPulse, runGaussianM4, "M4 scattering with P1 comparison"},
-        {"gaussian_pulse_pN", 0.2, kPulse, runPn, "Slab P_N scattering (replace N by degree >=1)"},
+        {"gaussian_pulse_pN", 0.2, kPulse, runPn, "Slab P_N scattering (degree >=1, AMR only CPU P1)"},
         {"gaussian_pulse_3d_m0", 0.2, {16, 1}, runPn, "Cartesian M0 stationary pulse"},
         {"gaussian_pulse_3d_p0", 0.2, {16, 1}, runPn, "Cartesian P0 stationary pulse"},
         {"gaussian_pulse_3d_pN", 0.2, {16, 1}, runPn, "Cartesian P_N scattering, degree >=1"},
@@ -379,7 +379,7 @@ namespace {
         return key.ends_with("_m1") && campaign(p) ? key.substr(0, key.size() - 3) : std::string_view{};
     }
 
-    Capability describe(Problem const &p) {
+    Capability describe(Problem const &p, std::string_view requested = {}) {
         std::string_view const name = p.name;
         if (p.solve == runHydro) {
             bool const patches = planarHydro(name) || name == "sod_3d" || name == "sedov_3d";
@@ -424,7 +424,7 @@ namespace {
         if (p.solve == runGaussianM1)
             return {"runGaussianM1", {}, Route::radiationFV};
         if (p.solve == runPn)
-            return {"runPn", {}, detail::stationaryMonopole(name) ? Route::radiationFV : Route::none};
+            return {"runPn", {}, detail::fixedPn(name, requested) ? Route::radiationFV : Route::none};
         if (p.solve == runMcfld)
             return {"runMcfld", detail::mcfld, Route::mcfld};
         if (p.solve == runFld)
@@ -515,8 +515,11 @@ namespace {
             alias(alternate);
         }
         out << ']';
-        if (name.ends_with("_pN"))
+        if (name.ends_with("_pN")) {
             out << R"(,"degree_min":1,"degree_placeholder":"N")";
+            if (cap.distributedAmr())
+                out << R"(,"distributed_amr_degrees":[1],"distributed_amr_backends":["cpu"])";
+        }
         out << '}';
     }
 
@@ -663,7 +666,7 @@ void run(Options const& options) {
             "grid.scale requires ideal-gas Euler AMR on the unit cube without self-gravity");
     }
     auto const *problem = findProblem(name);
-    auto const cap = problem ? describe(*problem) : Capability{};
+    auto const cap = problem ? describe(*problem, name) : Capability{};
     bool const mhdTube = tube(name);
     bool const fvMHD = finiteVolumeMHD(name);
     bool const mhd = problem && problem->solve == runMHD;

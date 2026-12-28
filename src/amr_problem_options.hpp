@@ -25,7 +25,10 @@ inline bool stationaryCube(std::string_view name) {
         name == "radiation_3d_p0" || name == "radiation_3d_m0";
 }
 
-inline bool stationaryMonopole(std::string_view name) {
+inline bool fixedPn(std::string_view name, std::string_view requested) {
+    // The catalog describes a pattern. Dispatch must match the concrete degree.
+    if (name == "gaussian_pulse_pN")
+        return requested.empty() || requested == "gaussian_pulse_p1";
     return name == "gaussian_pulse_p0" || name == "gaussian_pulse_m0" ||
         name == "radiation_p0" || name == "radiation_m0" || stationaryCube(name);
 }
@@ -40,7 +43,7 @@ inline void checkFVMesh(std::string const &name, Options const &options, int wid
     }
 }
 
-inline void checkRadiationFV(std::string const &name, Options const &options, bool stationary) {
+inline void checkRadiationFV(std::string const &name, Options const &options, bool fixedMesh) {
     auto const &a = options.amr;
     if (a.partition != AmrPartition::level) {
         throw std::invalid_argument(name + " AMR requires amr.partition=level");
@@ -48,7 +51,7 @@ inline void checkRadiationFV(std::string const &name, Options const &options, bo
     if (!a.distributed && amr::distributed::sites() > 1) {
         throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
     }
-    if (!stationary)
+    if (!fixedMesh)
         return;
     if (a.subcycle || a.regridByFineStep)
         throw std::invalid_argument(name + " AMR requires --amr.subcycle=false");
