@@ -46,7 +46,7 @@ void configure(std::string name, int n, double threshold) {
     o.amr.levels = 1;
     o.amr.blockSize = tile;
     o.amr.threshold = threshold;
-    o.amr.regridInterval = 1;
+    o.amr.regridInterval = name.starts_with("acoustic") ? 4 : 1;
 }
 
 std::size_t accepted(d::MeshToken key) {
@@ -73,6 +73,8 @@ struct Probe {
             check(std::abs(sample[f] - expected[f]) < 3.e-14, "wrong analytic point value");
     }
 };
+
+void acoustic(std::string const &prefix, double end);
 
 void profiles() {
     // McNally shear at the crest, on the interface and inside either layer.
@@ -285,6 +287,7 @@ int main(int argc, char **argv) {
     options.add_options()("sites", hpx::program_options::value<int>()->required(), "Required localities")
         ("end", hpx::program_options::value<double>()->default_value(0.005), "Final time")
         ("prefix", hpx::program_options::value<std::string>()->required(), "Checkpoint prefix");
+    options.add_options()("acoustic", "Check diagonal acoustic profiles and phase");
     params.desc_cmdline = options;
     return hpx::init([](hpx::program_options::variables_map &vm) {
         int rc = 0;
@@ -299,8 +302,12 @@ int main(int argc, char **argv) {
             auto const end = vm["end"].as<double>();
             v::check(std::isfinite(end) && end > v::dt, "invalid end time");
             auto const prefix = vm["prefix"].as<std::string>();
-            v::run("kelvin_helmholtz_3d", 0.2, end, prefix);
-            v::run("gresho_3d", 0.06, end, prefix);
+            if (vm.count("acoustic")) {
+                v::acoustic(prefix, end);
+            } else {
+                v::run("kelvin_helmholtz_3d", 0.2, end, prefix);
+                v::run("gresho_3d", 0.06, end, prefix);
+            }
         } catch (std::exception const &e) {
             std::fprintf(stderr, "Volume profile failure: %s\n", e.what());
             rc = 1;
