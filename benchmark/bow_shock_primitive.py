@@ -19,9 +19,10 @@ STUDIES = {
     "oblique": ("focused", "Focused", "Oblique"),
     "acoustic": ("oblique", "Oblique", "Acoustic"),
     "settled": ("acoustic", "Acoustic", "Settled"),
+    "shaped": ("settled", "Settled", "Shaped"),
 }
 
-TARGET_STUDIES = ("selective", "projected", "focused", "oblique", "acoustic", "settled")
+TARGET_STUDIES = ("selective", "projected", "focused", "oblique", "acoustic", "settled", "shaped")
 
 
 def result_stem(method):
@@ -103,6 +104,45 @@ def compare(work, out, method="primitive"):
         mesh.write(out / f"{result_stem(method)}{suffix}.csv", rows)
 
 
+def plot_windows(out, plt, table):
+    """Compare both time windows to the acoustic startup baseline."""
+    style = (("settled", "Settled", "#ae502d", "s"),
+             ("shaped", "Shaped", "#067569", "D"))
+    nrows = len(mesh.SIZES)
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.75), sharex=True)
+    fig.subplots_adjust(left=.082, right=.97, top=.72, bottom=.185, wspace=.22)
+    navy, gray = "#162f46", "#486176"
+    fig.text(.034, .91, "Mach 20 sphere    /    Axial standoff variation", color=navy,
+             fontsize=16, weight="bold")
+    fig.text(.034, .84, "Range divided by the acoustic startup range on the same grid."
+             "  Smaller is better.", color=gray, fontsize=11)
+    windows = {}
+    for method in ("acoustic", "settled", "shaped"):
+        windows[method] = {(int(r["n"]), int(r["end"])): float(r[method + "_range"])
+                           for r in table(method, "_standoff")}
+    for ax, end in zip(axes, (28, 32), strict=True):
+        ax.set_title(f"t = {end - 4}–{end}", loc="left", color=navy,
+                     weight="bold", fontsize=12)
+        ax.axvline(1., lw=1.3, color="#47668c", ls="--", zorder=0)
+        ax.set_yticks(range(nrows), [f"{n}³" for n in mesh.SIZES])
+        ax.set_ylim(nrows-.5, -.5)
+        ax.grid(axis="x", color="#dfe6ed")
+        for j, (method, label, color, mark) in enumerate(style):
+            values = [windows[method][n, end] / windows["acoustic"][n, end]
+                      for n in mesh.SIZES]
+            ax.scatter(values, [k + (j-.5)*.26 for k in range(nrows)], label=label,
+                       s=48, color=color, marker=mark, zorder=3)
+        ax.set_xlim(left=0.)
+        ax.tick_params(colors=gray, axis="both", labelsize=10, length=0, pad=6)
+        ax.spines[:].set_visible(False)
+    fig.legend(*axes[0].get_legend_handles_labels(), frameon=False, loc="upper right",
+               bbox_to_anchor=(.98, .986), ncol=2, columnspacing=1., handletextpad=.3)
+    fig.text(.034, .045, "Each range includes both endpoints and every intervening step."
+             "  The dashed line marks acoustic startup.", color=gray, fontsize=10)
+    fig.savefig(out / "bow_shock_shaped.png", dpi=160)
+    plt.close(fig)
+
+
 def plot_targets(out, plt, study):
     """Compare each diagnostic to its target at the matching time and seed."""
     def table(method, suffix=""):
@@ -111,6 +151,9 @@ def plot_targets(out, plt, study):
             path = Path(__file__).parent / "results" / path.name
         with path.open() as f:
             return list(csv.DictReader(f))
+
+    if study == "shaped":
+        return plot_windows(out, plt, table)
 
     standoff_grids = (37, 61) if study == "settled" else (37,)
 
@@ -253,6 +296,8 @@ if __name__ == "__main__":
     parser.add_argument("--no-plot", action="store_true")
     parser.set_defaults(method="primitive")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--shaped", dest="method", action="store_const", const="shaped",
+                       help="Compare both standoff windows with acoustic startup and settled")
     group.add_argument("--settled", dest="method", action="store_const", const="settled",
                        help="Compare acoustic startup and the subsequent pressure adjustment")
     group.add_argument("--acoustic", dest="method", action="store_const", const="acoustic",

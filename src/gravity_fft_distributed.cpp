@@ -16,10 +16,13 @@
 #include <vector>
 
 #include <fftw3-hpx.h>
+#include <fftw3-hpx-pruned.hpp>
 #include <hpx/collectives/all_reduce.hpp>
+#include <hpx/collectives/channel_communicator.hpp>
 #include <hpx/collectives/create_communicator.hpp>
 #include <hpx/modules/runtime_local.hpp>
 #include <hpx/modules/threading_base.hpp>
+#include <hpx/serialization/vector.hpp>
 
 #include "amr_collectives.hpp"
 #include "distributed_fft.hpp"
@@ -81,13 +84,16 @@ struct DistributedFft::Impl {
     double const h, G;
     double const gradient = std::isnormal(h) ? 0.5 / h : 0.;
     int const rank = int(dist::rank()), sites = int(dist::sites());
-    Partition const physical{n, sites}, real{m, sites}, modes{d == 3 ? m : r, sites};
+    Partition const physical{n, sites}, output{side, sites}, modes{d == 3 ? m : r, sites};
     int const first = physical.begin(rank), count = physical.count(rank);
     std::size_t const plane = std::size_t(side) * (d == 3 ? side : 1);
     std::vector<double> rho, phi, kernel;
     Buffer work{nullptr, fftw_free};
     Plan forward{nullptr, fftw_hpx_destroy_plan}, inverse{nullptr, fftw_hpx_destroy_plan};
+    std::unique_ptr<fftw_hpx::PrunedPlan> pruned;
     c::communicator sums;
+    c::channel_communicator channels;
+    std::size_t pass = 0;
     std::size_t generation = 0, bytes = 0, packets = 0;
     double background = 0;
     bool wideGradient = detail::needsWideGradient(h);
@@ -101,11 +107,13 @@ struct DistributedFft::Impl {
     }
 
     // Derive sender and order at both ends. No indices, requests or padding
-    // go over the wire. A missing plane (-1) represents zero padding.
+    // go over the wire. Each nonempty pair exchanges one direct message.
     template <class Map, class Pack, class Unpack>
     void transfer(Partition from, Partition to, int halo, std::size_t size,
         Map map, Pack pack, Unpack unpack) {
-        std::vector<std::vector<double>> send(sites);
+        using Packet = std::vector<double>;
+        std::vector<hpx::future<Packet>> incoming(sites);
+        std::vector<hpx::future<void>> outgoing;
         std::vector<double> local;
         auto const visit = [&](int dst, auto handle) {
             if (to.count(dst) == 0)
@@ -113,11 +121,23 @@ struct DistributedFft::Impl {
             int const lo = to.begin(dst);
             for (int i = -halo; i < to.count(dst) + halo; ++i) {
                 int const src = map(lo + i);
-                if (src >= 0)
-                    handle(from.owner(src), src, i + halo);
+                handle(from.owner(src), src, i + halo);
             }
         };
+        c::tag_arg const tag(++pass);
+        visit(rank, [&](int origin, int, int) {
+            if (origin != rank && !incoming[origin].valid())
+                incoming[origin] = c::get<Packet>(channels, c::that_site_arg(origin), tag);
+        });
         for (int dst = 0; dst < sites; ++dst) {
+            Packet out;
+            if (dst != rank) {
+                std::size_t count = 0;
+                visit(dst, [&](int origin, int, int) { count += origin == rank; });
+                if (!count)
+                    continue;
+                out.reserve(count * size);
+            }
             visit(dst, [&](int origin, int src, int target) {
                 if (origin != rank)
                     return;
@@ -126,20 +146,25 @@ struct DistributedFft::Impl {
                     pack(src - from.begin(rank), local.data());
                     unpack(target, local.data());
                 } else {
-                    auto &out = send[dst];
                     auto const start = out.size();
                     out.resize(start + size);
                     pack(src - from.begin(rank), out.data() + start);
                 }
             });
-            if (!send[dst].empty()) {
-                bytes += send[dst].size() * sizeof(double);
+            if (!out.empty()) {
+                bytes += out.size() * sizeof(double);
                 ++packets;
+                outgoing.push_back(c::set(channels, c::that_site_arg(dst), std::move(out), tag));
             }
         }
         if (sites == 1)
             return;
-        auto const received = dist::exchange(std::move(send));
+        std::vector<Packet> received(sites);
+        for (int p = 0; p < sites; ++p)
+            if (incoming[p].valid())
+                received[p] = incoming[p].get();
+        for (auto &sent : outgoing)
+            sent.get();
         std::vector<std::size_t> offset(sites);
         visit(rank, [&](int origin, int, int target) {
             if (origin != rank) {
@@ -210,6 +235,12 @@ struct DistributedFft::Impl {
       , r(m / 2 + 1), pad(n == m ? 0 : g), side(n + 2 * pad)
       , h(length / width), G(constant) {
         startThreads();
+        if (sites > 1) {
+            static std::size_t id = 0;
+            auto const name = "/octoII/gravity/fft/planes/" + std::to_string(++id) + "/";
+            channels = c::create_channel_communicator(hpx::launch::sync, name.c_str(),
+                c::num_sites_arg{std::size_t(sites)}, c::this_site_arg{std::size_t(rank)});
+        }
         if (sites > 1 && n == m) {
             static std::size_t id = 0;
             auto const name = "/octoII/gravity/fft/sum/" + std::to_string(++id) + "/";
@@ -217,28 +248,37 @@ struct DistributedFft::Impl {
                 c::this_site_arg{std::size_t(rank)});
         }
         volume(2 * m);
-        std::ptrdiff_t nx, x0, ny, y0;
-        std::ptrdiff_t const packed[]{m, modes.width, r};
-        auto const capacity = fftw_hpx_local_size_transposed(d, packed, &nx, &x0, &ny, &y0);
-        require(capacity >= 0 && nx == real.count(rank) && x0 == real.begin(rank) &&
-            ny == modes.count(rank) && y0 == modes.begin(rank), "Unexpected hpxfft slab partition");
-        std::size_t const setup = n == m ? 0 : Partition{m + 1, sites}.count(rank) * area(m + 1);
-        work.reset(fftw_alloc_real(std::max({std::size_t(1), 2 * std::size_t(capacity), setup})));
-        require(bool(work), "Cannot allocate gravity hpxfft workspace");
+        std::size_t space;
         if (m != n) {
+            pruned = std::make_unique<fftw_hpx::PrunedPlan>(d, n, m, g);
+            auto const setup = Partition{m + 1, sites}.count(rank) * area(m + 1);
+            space = std::max(setup, std::size_t(pruned->doubles()));
+        } else {
+            std::ptrdiff_t nx, x0, ny, y0;
+            std::ptrdiff_t const packed[]{m, modes.width, r};
+            auto const capacity = fftw_hpx_local_size_transposed(d, packed, &nx, &x0, &ny, &y0);
+            require(capacity >= 0 && nx == count && x0 == first &&
+                ny == modes.count(rank) && y0 == modes.begin(rank), "Unexpected hpxfft slab partition");
+            space = std::max<std::size_t>(1, 2 * capacity);
+        }
+        work.reset(fftw_alloc_real(space));
+        require(bool(work), "Cannot allocate gravity hpxfft workspace");
+        if (pruned) {
             if (d == 3)
                 freeSpace<3>();
             else
                 freeSpace<2>();
+            require(pruned->bind(work.get()), "Cannot plan pruned gravity transforms");
+        } else {
+            std::ptrdiff_t const shape[]{m, m, m};
+            auto *const spectrum = reinterpret_cast<fftw_complex *>(work.get());
+            forward.reset(fftw_hpx_plan_dft_r2c(d, shape, work.get(), spectrum,
+                FFTW_ESTIMATE | FFTW_HPX_TRANSPOSED_OUT));
+            inverse.reset(fftw_hpx_plan_dft_c2r(d, shape, spectrum, work.get(),
+                FFTW_ESTIMATE | FFTW_HPX_TRANSPOSED_IN));
+            if (!forward || !inverse)
+                throw std::runtime_error("Cannot plan gravity transforms");
         }
-        std::ptrdiff_t const shape[]{m, m, m};
-        auto *const spectrum = reinterpret_cast<fftw_complex *>(work.get());
-        forward.reset(fftw_hpx_plan_dft_r2c(d, shape, work.get(), spectrum,
-            FFTW_ESTIMATE | FFTW_HPX_TRANSPOSED_OUT));
-        inverse.reset(fftw_hpx_plan_dft_c2r(d, shape, spectrum, work.get(),
-            FFTW_ESTIMATE | FFTW_HPX_TRANSPOSED_IN));
-        if (!forward || !inverse)
-            throw std::runtime_error("Cannot plan gravity transforms");
         rho.resize(count * area(n));
         if (count)
             phi.resize((count + 2 * g) * plane);
@@ -285,21 +325,16 @@ struct DistributedFft::Impl {
 
     void load(double scale) {
         std::size_t const pitch = m + 2;
-        auto const input = area(n), output = rows(m) * pitch;
-        auto const write = [&](int i, double const *src) {
-            auto *dest = work.get() + i * output;
+        if (pruned) {
+            pruned->load(rho.data(), scale);
+            return;
+        }
+        auto *dest = work.get();
+        auto const *src = rho.data();
+        for (int i = 0; i < count; ++i)
             for (int j = 0; j < rows(n); ++j, src += n, dest += pitch)
                 for (int k = 0; k < n; ++k)
                     dest[k] = src[k] * scale;
-        };
-        if (n == m) {
-            for (int i = 0; i < count; ++i)
-                write(i, rho.data() + i * input);
-        } else {
-            std::fill_n(work.get(), real.count(rank) * output, 0.);
-            transfer(physical, real, 0, input, [&](int i) { return i < n ? i : -1; },
-                [&](int i, double *dest) { std::copy_n(rho.data() + i * input, input, dest); }, write);
-        }
     }
 
     void multiply() {
@@ -331,8 +366,8 @@ struct DistributedFft::Impl {
         for (int peer = 0; peer < sites; ++peer) {
             if (peer == rank)
                 continue;
-            auto const a = std::size_t(real.count(rank)) * modes.count(peer);
-            auto const b = std::size_t(modes.count(rank)) * real.count(peer);
+            auto const a = std::size_t(physical.count(rank)) * modes.count(peer);
+            auto const b = std::size_t(modes.count(rank)) * output.count(peer);
             bytes += (a + b) * strip * sizeof(fftw_complex);
             packets += (a != 0) + (b != 0);
         }
@@ -341,13 +376,11 @@ struct DistributedFft::Impl {
     void extract(double scale) {
         long double const units = static_cast<long double>(G) * h * h / scale;
         std::size_t const pitch = m + 2;
+        auto const *data = pruned ? pruned->spatial() : work.get();
         auto const pack = [&](int i, double *out) {
-            auto const *base = work.get() + i * rows(m) * pitch;
-            for (int j = 0; j < rows(side); ++j, out += side) {
-                auto const *src = base + (d == 3 ? wrap(j - pad) : 0) * pitch;
-                std::copy_n(src + m - pad, pad, out);
-                std::copy_n(src, n + pad, out + pad);
-            }
+            auto const *src = data + i * rows(m) * pitch;
+            for (int j = 0; j < rows(side); ++j, out += side, src += pitch)
+                std::copy_n(src, side, out);
         };
         // As in the local solve, the multiplier can exceed double range
         // even when every product is representable.
@@ -355,7 +388,7 @@ struct DistributedFft::Impl {
             units <= std::numeric_limits<double>::max();
         double const factor = normal ? double(units) : 0.;
         bool valid = true;
-        transfer(real, physical, g, plane, [&](int i) { return wrap(i); }, pack,
+        transfer(output, physical, g, plane, [&](int i) { return pad ? i + pad : wrap(i); }, pack,
             [&](int i, double const *src) {
                 auto *dst = phi.data() + i * plane;
                 if (normal) {
@@ -391,9 +424,15 @@ struct DistributedFft::Impl {
         auto const start = stamp();
         load(scale);
         auto const ready = stamp();
-        execute(forward);
+        if (pruned)
+            pruned->forward();
+        else
+            execute(forward);
         multiply();
-        execute(inverse);
+        if (pruned)
+            pruned->inverse();
+        else
+            execute(inverse);
         auto const done = stamp();
         extract(scale);
         if (timings) {

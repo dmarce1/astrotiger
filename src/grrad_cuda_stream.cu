@@ -9,6 +9,7 @@
 #include "grrad_cuda_entropy.cuh"
 #include "grrad_cuda_stream.hpp"
 #include "grrad_device.cuh"
+#include "lepton_faces.hpp"
 
 namespace grrad::gpu::lepton_detail {
 namespace {
@@ -50,10 +51,14 @@ __global__ void stream(Shell const *initial, Shell *next, std::size_t count, std
             auto const x = i / stride % width;
             auto const lo = x ? i - stride : i + (width - 1) * stride;
             auto const hi = x + 1 < width ? i + stride : i - (width - 1) * stride;
-            auto const left = upwind(initial[lo], d, 1.);
-            auto const right = upwind(initial[hi], d, -1.);
+            auto left = initial[lo], right = initial[hi];
+            double const leftWeight = radiation::leptons::prepareFace(left.u, courant);
+            double const rightWeight = radiation::leptons::prepareFace(right.u, courant);
+            left = upwind(left, d, 1.);
+            right = upwind(right, d, -1.);
             for (int f = 0; f < 4; ++f) {
-                a.u[f] += .5 * courant * (left.u[f] + right.u[f]);
+                a.u[f] += radiation::leptons::weightedPair(
+                    leftWeight, rightWeight, left.u[f], right.u[f]);
             }
             stride *= width;
         }
@@ -158,10 +163,11 @@ __global__ void gather(double const *initial, double *next, std::size_t count, s
             auto const upwind = [&](std::size_t j, double sign) {
                 auto const *u = initial + j * fields;
                 auto const *top = flux + (j * dimensions + d) * (2 * rank + 1);
-                return u[f] + sign * shellFlux(u, top, rank, d, f);
+                double const signedFlux = sign * shellFlux(u, top, rank, d, f);
+                return radiation::leptons::weightedFace(u[f], signedFlux, courant);
             };
-            value += (.5 * courant) * upwind(lo, 1.);
-            value += (.5 * courant) * upwind(hi, -1.);
+            value += upwind(lo, 1.);
+            value += upwind(hi, -1.);
             stride *= width;
         }
         next[k] = value;

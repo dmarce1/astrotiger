@@ -130,10 +130,11 @@ TEST(Puncture, MixedMeshEvolvesWithoutExcision) {
     std::ostringstream out;
     auto const r = evolve(4, 0.1, 12., 0.25, &out, 1);
     EXPECT_EQ(r.limitedElements, 8u);
-    EXPECT_EQ(r.nodes, 56u * 64 + 8u * 343);
+    EXPECT_EQ(r.nodes, 208u * 64 + 8u * 343);
     EXPECT_GE(r.steps, 2u);
     EXPECT_DOUBLE_EQ(r.time, 0.1);
-    double const rMin = std::sqrt(3.) * 3 / 14;
+    double const q = 1. / 14 / 2;
+    double const rMin = std::sqrt(3.) * 6 * q * (0.25 + 0.75 * q * q);
     EXPECT_NEAR(r.initial.minLapse, std::pow(1 + 0.5 / rMin, -2), 2.e-14);
     EXPECT_DOUBLE_EQ(r.initial.maxK, 0.);
     EXPECT_DOUBLE_EQ(r.initial.maxShift, 0.);
@@ -172,9 +173,13 @@ TEST(Puncture, GridTracksAnAsymmetricShiftWithoutImposingReflections) {
 
 TEST(Puncture, InitialCurvatureRateAcrossTheMixedMesh) {
     // Initially K_t = -Delta_gamma(alpha) = -1/(2 r^4 psi^8).
-    // Of the sampled radii on this mesh the innermost shell is closest
-    // to the maximum at r = 1/2 in |log(2 r)|.
-    double const r = std::sqrt(3.) * 3 / 14;
+    // On the mapped 4-cell grid (1,1,3) is closest to the maximum
+    // at the throat in |log(2 r)|, numbering the positive subcells from 0.
+    auto x = [](int i) {
+        double const q = (i + 0.5) / 14;
+        return 6 * q * (0.25 + 0.75 * q * q);
+    };
+    double const r = std::hypot(x(1), x(1), x(3));
     double const expected = 0.5 / (std::pow(r, 4) * std::pow(1 + 0.5 / r, 8));
     double const dt = 1.e-5;
     auto const step = evolve(4, dt);
@@ -190,26 +195,45 @@ TEST(Puncture, InitialCurvatureRateAcrossTheMixedMesh) {
 TEST(Puncture, ShortTimeConstraintsImproveWithResolution) {
     // Compare at the same physical time using the same initial-throat
     // mask and box. Do not assume smooth convergence at a puncture.
-    auto const coarse = evolve(4, 0.01);
-    auto const fine = evolve(8, 0.01);
+    auto run = [](int n) { return evolve(n, 0.01, 12., 0.25, nullptr, 0, 0., Symmetry::cubic); };
+    auto const coarse = run(4);
+    auto const fine = run(8);
     EXPECT_EQ(fine.nodes, 8 * coarse.nodes);
     EXPECT_LT(fine.initial.hamiltonian, 0.75 * coarse.initial.hamiltonian);
     EXPECT_LT(fine.final.hamiltonian, 0.75 * coarse.final.hamiltonian);
     EXPECT_LT(fine.final.maxTheta, 0.6 * coarse.final.maxTheta);
     EXPECT_LT(fine.final.reduction, 0.75 * coarse.final.reduction);
 
-    // Even sampling the exact initial curvature rates on these stencils
-    // gives a larger momentum RMS on 8 than on 4 elements per axis.
-    // Bound both absolute errors and test the decrease on the next mesh.
     EXPECT_LT(coarse.final.momentum, 1.e-5);
-    EXPECT_LT(fine.final.momentum, 1.e-5);
-    auto const finer = evolve(12, 0.01);
+    EXPECT_LT(fine.final.momentum, 0.4 * coarse.final.momentum);
+    auto const finer = run(12);
     EXPECT_LT(finer.final.momentum, 0.6 * fine.final.momentum);
     EXPECT_LT(finer.final.hamiltonian, 0.75 * fine.final.hamiltonian);
     EXPECT_LT(finer.final.reduction, 0.75 * fine.final.reduction);
 }
 
+TEST(Puncture, CubicSymmetryMatchesUnrestrictedEvolution) {
+    auto run = [](Symmetry symmetry) { return evolve(4, 0.1, 12., 0.85, nullptr, 0, 0., symmetry); };
+    auto const full = run(Symmetry::none);
+    auto const reduced = run(Symmetry::cubic);
+    ASSERT_EQ(full.nodes, reduced.nodes);
+    ASSERT_EQ(full.steps, reduced.steps);
+    ASSERT_EQ(full.limitedElements, reduced.limitedElements);
+    auto const &a = full.final;
+    auto const &b = reduced.final;
+    EXPECT_NEAR(a.hamiltonian, b.hamiltonian, 1.e-14);
+    EXPECT_NEAR(a.momentum, b.momentum, 1.e-14);
+    EXPECT_NEAR(a.reduction, b.reduction, 1.e-14);
+    EXPECT_NEAR(a.maxTheta, b.maxTheta, 1.e-14);
+    EXPECT_NEAR(a.maxK, b.maxK, 1.e-14);
+    EXPECT_NEAR(a.maxShift, b.maxShift, 1.e-14);
+    EXPECT_NEAR(a.minLapse, b.minLapse, 1.e-14);
+    EXPECT_NEAR(a.minPhi, b.minPhi, 1.e-14);
+    EXPECT_THROW(evolve(4, 0.1, 12., 0.85, nullptr, 0, 1.e-5, Symmetry::cubic), std::invalid_argument);
+}
+
 TEST(Puncture, RejectInvalidGeometryAndTime) {
+    EXPECT_THROW(evolve(1024, 0.1), std::invalid_argument);
     EXPECT_THROW(evolve(2, 0.1), std::invalid_argument);
     EXPECT_THROW(evolve(6, 0.1), std::invalid_argument);
     EXPECT_THROW(evolve(4, 0.), std::invalid_argument);

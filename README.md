@@ -3175,7 +3175,7 @@ ctest --test-dir build -R '^(Puncture|Problems.Puncture)' --output-on-failure
 ./build/octoII --run.problem=schwarzschild_puncture --grid.order=4 --output.interval=2
 ```
 
-This short 3D vacuum test starts from a centered, unboosted hole, with
+This 3D vacuum test starts from a centered, unboosted hole, with
 $G=c=M=1$, $\psi=1+1/(2r)$, $\gamma_{ij}=\psi^4\delta_{ij}$,
 $K_{ij}=0$, zero shift and driver, and $\alpha=\phi=\psi^{-2}$.
 See [Baumgarte et al., Eqs. 37–38](https://arxiv.org/pdf/1211.6632#page=10).
@@ -3190,24 +3190,32 @@ subcell centers. The evolved fields retain their inertial components.
 Advection and numerical wave speeds use $\beta^i+\dot X^i$. The grid
 origin, the analytic profile and the diagnostic mask move together.
 The run reports the largest displacement of the origin as
-`max_displacement`. No reflection symmetry is imposed. See
+`max_displacement`. The CLI evolves the full grid. See
 [Scheel et al., §II](https://arxiv.org/pdf/gr-qc/0607056#page=3) for
 the two coordinate frames and
 [Gold and Brügmann, §II.A](https://arxiv.org/pdf/1209.4085#page=3)
 for the puncture velocity.
 
-The default box is $[-6,6]^3$, with four elements per axis and a final
-time of $0.25M$. Set `--grid.boxLength` above $1M$ to enclose the throat
-and `--grid.cellsPerAxis` to a multiple of four so the origin
-is always an element corner. The outer DG elements use four Lobatto
-points per axis (P3) with path-conservative Rusanov fluctuations and
+The analysis box defaults to $[-6,6]^3$ with four elements per axis
+and a final time of $0.25M$. Choose `--grid.boxLength` $L>1M$ and
+`--grid.cellsPerAxis` $N$ divisible by four. For each axis let $q$
+run uniformly in element coordinates from $-1$ to $1$. The map
+$x = (L/2) q (1+3q^2)/4$ reduces the central spacing by a factor of four. A further $N/4$ elements at each end
+extend this map to $|q|=3/2$, placing the fixed boundary at
+$|x|=17.4375M$ for $L=12M$. See
+[Eq. 72 of the first-order BSSNOK study](https://arxiv.org/pdf/2406.12055#page=9)
+for related cubic stretching. Both spatial operators differentiate in
+the logical coordinate, applying the inverse map derivative at each
+point. The CFL bound uses the smallest map derivative.
+The outer DG elements use four Lobatto points per axis (P3) with
+path-conservative Rusanov fluctuations and
 fixed initial exterior traces in grid coordinates. As in
 [Dumbser et al., §IV.E](https://arxiv.org/pdf/1707.09910#page=20), the
-inner half of each axis defines a permanently limited cube. Each of its
+region $|q|<1/2$ on each axis defines a permanently limited cube. Each of its
 elements stores seven **point-centered finite-difference subcells** per
 axis. One-sided WENO3 derivatives supply a local Lax–Friedrichs update.
-Cubic interpolation exchanges two ghost layers and one exterior trace
-at every SSPRK3 stage. The singular point is never sampled.
+Cubic interpolation in logical coordinates exchanges two ghost layers
+and one exterior trace at every SSPRK3 stage. The singular point is never sampled.
 
 The solver stores departures from the analytic initial values of
 $\log\alpha$, $\log\phi$, $A_i$ and $P_i$. It differentiates those
@@ -3224,14 +3232,18 @@ Interface and subcell dissipation act on all 58 fields, including the
 stage the solver adds $(\partial_i u - q_i)/M$ to the evolution of
 each auxiliary $q_i$ for $u=\log\alpha,\log\phi,\beta^j$ or
 $\tilde\gamma_{jk}/2$. These terms vanish when the reduction constraints
-hold. The solver evolves the auxiliaries throughout the run. See
+hold. On DG faces the derivative in this source includes a central
+trace correction in addition to the element derivative, as in the
+[BR1 gradient](https://arxiv.org/abs/1704.03646). The solver evolves the
+auxiliaries throughout the run. See
 [Dumbser et al., §II](https://arxiv.org/pdf/1707.09910#page=7) for the
 first-order constraints and [Brown et al.](https://arxiv.org/abs/1202.1038)
 for damping in first-order BSSN.
 
 `schwarzschild_puncture.csv` records global extrema and coordinate-volume
-RMS Hamiltonian, momentum and first-order reduction residuals on
-$r\ge 0.5$. The last combines $A_i-\partial_i\log\alpha$ and
+RMS Hamiltonian, momentum and first-order reduction residuals in the
+analysis box for $r\ge 0.5$. Quadrature includes the spatial Jacobian.
+The last combines $A_i-\partial_i\log\alpha$ and
 $P_i-\partial_i\log\phi$. The diagnostic operator differentiates
 the full physical fields independently, using the bounded products
 $\alpha A_i$ and $\phi P_i$ on subcells. The mask only affects diagnostics.
@@ -3239,16 +3251,38 @@ It stays at the initial throat radius and does not track the horizon.
 The CLI stages the history in `schwarzschild_puncture.csv.tmp` and
 replaces the previous CSV only after a successful run.
 
-For a long stability check, use separate output directories for
-`--grid.cellsPerAxis=4` and `--grid.cellsPerAxis=8` with
-`--run.finalTime=100 --grid.boxLength=12 --output.interval=1`.
-Compare residuals at the same physical times. The outer boundary is only
-$6M$ away along each axis. Incoming boundary errors and the different
-sampling of the throat mask can affect refinement ratios.
-In a full-domain run at CFL 0.25 both grids reached $100M$. The final
-Hamiltonian RMS grew from 0.00669 to 0.01085 under refinement, and the
-momentum RMS from 0.00774 to 0.01323. These grids demonstrate stability
-through $100M$ without establishing constraint convergence.
+For a refinement test use separate output directories for
+`--grid.cellsPerAxis=4`, `8` and `12` with
+`--run.finalTime=100 --grid.boxLength=12 --output.interval=20`.
+The CLI uses CFL 0.25. For a centered run the library also offers
+`fo_ccz4::puncture::Symmetry::cubic` as the last argument to `evolve`.
+It advances the same 3D operators on $x\ge y\ge z\ge 0$, filling
+neighbor values by signed axis permutations at each stage. Norms use
+orbit multiplicities and node counts refer to the full grid, including
+the exterior buffer. This option fixes the origin by symmetry and
+rejects an asymmetric seed.
+
+On MrCharlie, the symmetry-reduced runs with $L=12M$ and CFL 0.85 gave
+these coordinate-volume RMS residuals at $t=100M$. The library call was
+`evolve(N, 100., 12., 0.85, &history, stride, 0., Symmetry::cubic)` with
+output strides 12, 20 and 32 for the time averages.
+
+| $N$ | Hamiltonian | Momentum | Lapse and conformal gradients |
+| ---: | ---: | ---: | ---: |
+| 4 | 0.009225 | 0.011246 | 0.002888 |
+| 8 | 0.006668 | 0.008517 | 0.000927 |
+| 12 | 0.004570 | 0.004687 | 0.000489 |
+
+All three time-averaged norms also decreased on $25M$–$100M$. The
+Hamiltonian means were 0.009240, 0.006342 and 0.005653. Halving the
+step on the two coarser meshes changed the final norms by less than
+0.002%. On the coarsest mesh the unrestricted run agreed within
+$3\times10^{-8}$ relative at $100M$. These results apply to the stated
+window and mask. The fine-grid Hamiltonian exceeded the middle-grid
+value during part of the evolution. The global maximum of $|\Theta|$
+at $100M$ grew with refinement (0.117, 0.325, 0.416). Incoming boundary
+errors are still possible, and these three grids give only empirical
+orders.
 
 ## Valencia GRHD coupled to FO-CCZ4
 
