@@ -24,6 +24,7 @@
 #include "amr_collectives.hpp"
 #include "mcfld/radiation_frame.hpp"
 #include "packet_owners.hpp"
+#include "packet_owners_routes.hpp"
 
 namespace mcfld::mail {
 
@@ -34,11 +35,26 @@ using Rays = std::vector<flight::Ray>;
 // cannot lap it twice. Only a nonempty peer batch creates an action.
 struct Inbox {
     std::mutex lock;
-    Rays data;
+    std::vector<Rays> parcels;
 
-    Rays take() {
+    std::vector<Rays> take() {
         std::lock_guard guard(lock);
-        return std::exchange(data, {});
+        return std::exchange(parcels, {});
+    }
+
+    Rays collect() {
+        auto incoming = take();
+        if (incoming.empty()) return {};
+        if (incoming.size() == 1) return std::move(incoming.front());
+        std::size_t size = 0;
+        for (auto const &part : incoming) size += part.size();
+        Rays result;
+        result.reserve(size);
+        for (auto &part : incoming) {
+            result.insert(result.end(), part.begin(), part.end());
+            Rays{}.swap(part);
+        }
+        return result;
     }
 };
 
@@ -49,11 +65,7 @@ void deliver(bool parity, Rays rays) {
         throw std::logic_error("Invalid MCFLD flight batch");
     auto &box = slots[parity];
     std::lock_guard guard(box.lock);
-    if (box.data.empty()) {
-        box.data.swap(rays);
-    } else {
-        box.data.insert(box.data.end(), rays.begin(), rays.end());
-    }
+    box.parcels.push_back(std::move(rays));
 }
 
 // One field record per source leaf and destination owner, even when
@@ -354,10 +366,10 @@ PacketPatch::Result PacketPatch::trace(std::span<Medium const> material,
     bool parity = false, initial = true;
     for (;;) {
         auto const previous = result->sent;
-        std::vector<hpx::future<void>> sends;
+        std::map<unsigned, mail::Route<mail::Rays>> outgoing;
         try {
             if (!initial) {
-                work = mail::slots[!parity].take();
+                work = mail::slots[!parity].collect();
                 result->received += work.size();
             }
             order(work);
@@ -385,18 +397,13 @@ PacketPatch::Result PacketPatch::trace(std::span<Medium const> material,
                 accumulate(result->tally, tally);
             }
 
-            std::map<unsigned, mail::Rays> outgoing;
-            // Full parcels apply back pressure. Each peer can have at most
-            // one final partial send outstanding at the completion fence.
-            auto send = [&](unsigned peer, mail::Rays &batch) {
-                auto const count = batch.size();
-                if (!count) return;
-                result->largestBatch = std::max(result->largestBatch, count);
-                auto sent = hpx::async<mcfldDeliverPacketsAction>(
-                    nodes.at(peer), parity, std::exchange(batch, {}));
-                ++result->batches;
-                if (count == batchLimit) sent.get();
-                else sends.push_back(std::move(sent));
+            auto send = [&](unsigned peer, auto &route) {
+                route.post([&](mail::Rays batch) {
+                    result->largestBatch = std::max(result->largestBatch, batch.size());
+                    ++result->batches;
+                    return hpx::async<mcfldDeliverPacketsAction>(
+                        nodes.at(peer), parity, std::move(batch));
+                });
             };
             for (std::size_t i = 0; i < packets.size(); ++i) {
                 auto const &p = packets[i];
@@ -408,29 +415,20 @@ PacketPatch::Result PacketPatch::trace(std::span<Medium const> material,
                     // A face wins a tie with the census time. Such a packet
                     // belongs to the new owner even though it needs no work.
                     auto const route = remote_.at(p.cell - global_.size());
-                    auto &batch = outgoing[route.owner];
-                    batch.push_back(flight::pack(p, tickets[i], route.cell));
-                    if (batch.size() == batchLimit) send(route.owner, batch);
+                    auto &dest = outgoing[route.owner];
+                    dest.batch.push_back(flight::pack(p, tickets[i], route.cell));
+                    if (dest.batch.size() == batchLimit) send(route.owner, dest);
                     ++result->sent;
                     if (p.remaining == Time{}) ++result->terminal;
                 }
             }
-            sends.reserve(outgoing.size());
-            for (auto &[peer, batch] : outgoing) send(peer, batch);
+            for (auto &[peer, dest] : outgoing) send(peer, dest);
+            result->peakPeers = std::max(result->peakPeers, outgoing.size());
         } catch (...) {
             failure = std::current_exception();
         }
-        // Drain every launched action before voting, including on a failed
-        // owner. No receiver waits for a message that may never be sent.
-        for (auto &sent : sends) {
-            try {
-                sent.get();
-            } catch (...) {
-                if (!failure) failure = std::current_exception();
-            }
-        }
-        // A round of exactly full batches has no pending futures, but
-        // the receivers must still drain their newly filled inboxes.
+        mail::drain(outgoing, failure);
+        // Vote on actual sends, including rounds without partial parcels.
         auto const vote = d::maximum({double(bool(failure)), double(result->sent != previous), 0, 0});
         if (vote[0]) {
             mail::slots[parity].take();
@@ -438,6 +436,7 @@ PacketPatch::Result PacketPatch::trace(std::span<Medium const> material,
             throw std::runtime_error("MCFLD flight rejected by another owner");
         }
         if (!vote[1]) break;
+        ++result->handoffRounds;
         initial = false;
         parity = !parity;
     }
@@ -593,22 +592,17 @@ PacketPatch::Transfer PacketPatch::regrid(LeafMesh const &mesh, std::span<unsign
     agree(signature, failure);
 
     auto const &local = next->patch->local_;
-    std::vector<hpx::future<void>> sends;
+    std::map<unsigned, mail::Route<mail::Migration>> outgoing;
     try {
-        std::map<unsigned, mail::Migration> outgoing;
         std::vector<hpx::id_type> nodes;
-        auto send = [&](unsigned peer, mail::Migration &batch, bool full) {
-            if (!batch.size()) return;
-            if (nodes.empty()) nodes = hpx::find_all_localities();
-            next->largestBatch = std::max(next->largestBatch, batch.size());
-            next->bytes += batch.bytes();
-            auto sent = hpx::async<mcfldMigrateCensusAction>(
-                nodes.at(peer), std::exchange(batch, {}));
-            ++next->batches;
-            // Back-pressure on full buffers. Only the last partial parcel
-            // to each peer may still be in flight during the final drain.
-            if (full) sent.get();
-            else sends.push_back(std::move(sent));
+        auto send = [&](unsigned peer, auto &dest) {
+            dest.post([&](mail::Migration batch) {
+                if (nodes.empty()) nodes = hpx::find_all_localities();
+                next->largestBatch = std::max(next->largestBatch, batch.size());
+                next->bytes += batch.bytes();
+                ++next->batches;
+                return hpx::async<mcfldMigrateCensusAction>(nodes.at(peer), std::move(batch));
+            });
         };
         for (std::size_t i = 0; i < global_.size(); ++i) {
             auto const &old = grid_.mesh->leaves[i];
@@ -622,9 +616,9 @@ PacketPatch::Transfer PacketPatch::regrid(LeafMesh const &mesh, std::span<unsign
                     assembly->accept(local.at(target), change, f);
                 } else if (std::find(peers.begin(), end, peer) == end) {
                     *end++ = peer;
-                    auto &batch = outgoing[peer];
-                    batch.fields.push_back(f);
-                    if (batch.size() == batchLimit) send(peer, batch, true);
+                    auto &dest = outgoing[peer];
+                    dest.batch.fields.push_back(f);
+                    if (dest.batch.size() == batchLimit) send(peer, dest);
                     ++next->fieldsSent;
                 }
             });
@@ -646,24 +640,18 @@ PacketPatch::Transfer PacketPatch::regrid(LeafMesh const &mesh, std::span<unsign
             if (peer == rank) {
                 next->state.census.push_back(ray);
             } else {
-                auto &batch = outgoing[peer];
-                batch.rays.push_back(ray);
-                if (batch.size() == batchLimit) send(peer, batch, true);
+                auto &dest = outgoing[peer];
+                dest.batch.rays.push_back(ray);
+                if (dest.batch.size() == batchLimit) send(peer, dest);
                 ++next->raysSent;
             }
         }
-        sends.reserve(outgoing.size());
-        for (auto &[peer, batch] : outgoing) send(peer, batch, false);
+        for (auto &[peer, dest] : outgoing) send(peer, dest);
+        next->peers = outgoing.size();
     } catch (...) {
         failure = std::current_exception();
     }
-    for (auto &sent : sends) {
-        try {
-            sent.get();
-        } catch (...) {
-            if (!failure) failure = std::current_exception();
-        }
-    }
+    mail::drain(outgoing, failure);
     // All deliveries are complete, including on a failed attempt.
     auto const rejected = d::maximum({double(bool(failure)), 0, 0, 0})[0];
     auto batches = mail::take();
@@ -865,31 +853,24 @@ PacketPatch::Adaptation PacketPatch::adapt(std::shared_ptr<LeafMesh const> const
     try {
         if ((varying || lit) && !remote_.empty()) {
             auto const nodes = hpx::find_all_localities();
-            std::map<unsigned, std::vector<std::uint32_t>> ghosts;
-            for (std::uint32_t g = 0; g < remote_.size(); ++g)
-                ghosts[remote_[g].owner].push_back(g);
-            for (auto const &[peer, indices] : ghosts) {
-                for (std::size_t start = 0; start < indices.size(); start += batchLimit) {
-                    auto const n = std::min(batchLimit, indices.size() - start);
-                    std::vector<std::uint32_t> ids;
-                    ids.reserve(n);
-                    for (std::size_t j = start; j < start + n; ++j)
-                        ids.push_back(remote_[indices[j]].cell);
-                    auto values = hpx::async<mcfldMarkerFaceAction>(
-                        nodes.at(peer), std::move(ids), varying, lit).get();
-                    if (values.size() != n * (varying + lit))
+            mail::pullFaces(remote_, batchLimit,
+                [&](unsigned peer, auto ids) {
+                    return hpx::async<mcfldMarkerFaceAction>(
+                        nodes.at(peer), std::move(ids), varying, lit);
+                },
+                [&](auto indices, auto const &values) {
+                    if (values.size() != indices.size() * (varying + lit))
                         throw std::logic_error("Truncated MCFLD marker reply");
                     ++result.faceBuffers;
-                    result.faceSamples += n;
-                    result.faceBytes += n * sizeof(std::uint32_t) + values.size() * sizeof(double);
+                    result.faceSamples += indices.size();
+                    result.faceBytes += indices.size_bytes() + values.size() * sizeof(double);
                     auto cursor = values.begin();
-                    for (std::size_t j = start; j < start + n; ++j) {
-                        auto &s = samples[global_.size() + indices[j]];
+                    for (auto g : indices) {
+                        auto &s = samples[global_.size() + g];
                         if (varying) s.density = *cursor++;
                         if (lit) s.radiation = *cursor++;
                     }
-                }
-            }
+                });
         }
         result.local.resize(global_.size());
         tags.resize((global_.size() + 3) / 4);

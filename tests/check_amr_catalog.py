@@ -69,13 +69,71 @@ def check_gaussian_alias(records):
     log = invoke("--run.problem=gaussian", "--amr.levels=1", "--grid.cellsPerAxis=64",
                  "--run.finalTime=0.0001")
     check("problem=gaussian_pulse " in log and "amr dimensions=1 " in log, "Lost Gaussian P1 alias")
-    for other in ("gaussian_pulse_m2", "gaussian_pulse_m3", "gaussian_pulse_m4", "gaussian_pulse_3d_m1"):
+    for other in ("gaussian_pulse_m2", "gaussian_pulse_m3", "gaussian_pulse_m4"):
         check(not records[other]["distributed_amr"], other)
         invoke(f"--run.problem={other}", "--amr.levels=1", rejection="AMR and ADER require")
 
 
-def check_stationary_monopole(records, name):
+def check_volume_m1(records, prefix):
+    name = prefix + "_3d_m1"
     row = records[name]
+    check(row["driver"] == "runVolumeRadiation" and row["default_order"] == 1
+          and row["default_width"] == 16 and not row["modes"]
+          and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
+    aliases = {prefix + "_3d", prefix + "_m1_3d"}
+    if prefix == "gaussian_pulse":
+        aliases.add("gaussian_3d")
+    check(set(row["aliases"]) == aliases, f"Wrong {name} aliases")
+    uniform = invoke("--run.problem=" + name, "--run.finalTime=0.0001")
+    check("width=16 order=1 " in uniform and "radiation_integral=" in uniform
+          and "volume_m1 " not in uniform, f"Lost uniform {name}")
+    flags = {"run.problem": name, "run.finalTime": 0.06, "grid.cellsPerAxis": 24,
+             "amr.threshold": 0.08, "amr.levels": 1, "amr.subcycle": "false", "amr.regridInterval": 0}
+
+    def run(rejection=None, **changes):
+        args = [f"--{key}={value}" for key, value in {**flags, **changes}.items()]
+        return invoke(*args, rejection=rejection)
+
+    for i, alias in enumerate([name, *sorted(aliases)]):
+        args = {"run.problem": alias.replace("_", "-")}
+        if i:
+            args.update({"amr.layout": "octree", "amr.blockSize": 2, "radiation.clightRsla": 2, "run.finalTime": 0.12})
+        log = run(**args)
+        check(f"problem={name} " in log and "width=24 order=1 " in log and "volume_m1 " in log
+              and "backend=cpu" in log and "radiation_integral=" in log, f"Wrong AMR route for {alias}")
+    run("amr.levels=1", **{"amr.layout": "octree", "amr.levels": 0})
+    run("even block size", **{"amr.layout": "octree", "amr.blockSize": 3})
+    for key, value, reason in [
+            ("grid.order", 3, "AMR requires grid.order=1"),
+            ("grid.cellsPerAxis", 68, "valid hierarchy"),
+            ("amr.levels", 2, "amr.levels=1"),
+            ("amr.ratio", 3, "amr.ratio=2"),
+            ("amr.subcycle", "true", "--amr.subcycle=false"),
+            ("amr.regridInterval", 1, "--amr.regridInterval=0"),
+            ("amr.partition", "morton", "amr.partition=level"),
+            ("amr.distributed", "true", "at least two HPX localities"),
+            ("grid.boxLength", 2, "requires --grid.boxLength=1"),
+            ("hydro.reconstruction", "weno", "WENO reconstruction is unavailable"),
+            ("hydro.gamma", 1.4, "requires default ideal gas"),
+            ("hydro.integrator", "ader", "Adaptive periodic radiation requires FV"),
+            ("run.mode", "newtonian", "Adaptive periodic radiation requires FV"),
+            ("checkpoint.restart", "missing", "Adaptive periodic radiation requires FV"),
+            ("radiation.clightRsla", 0.5, "must be finite and at least 1")]:
+        run(reason, **{key: value})
+    for degree in (2, 3):
+        other = f"{prefix}_3d_m{degree}"
+        check(not records[other]["distributed_amr"], other)
+        run("AMR and ADER require", **{"run.problem": other})
+
+
+def check_fixed_pn(records, name):
+    pulse = name == "gaussian_pulse_p1"
+    row = records["gaussian_pulse_pN" if pulse else name]
+    degree = int(pulse)
+    if pulse:
+        check(row.get("distributed_amr_degrees") == [1] and type(row["distributed_amr_degrees"][0]) is int
+              and row.get("distributed_amr_backends") == ["cpu"]
+              and row["degree_min"] == 1 and row["degree_placeholder"] == "N", "Wrong P_N AMR degrees")
     exchange = name.startswith("radiation_")
     cube = "_3d_" in name
     dimensions = 3 if cube else 1
@@ -84,25 +142,31 @@ def check_stationary_monopole(records, name):
     check(row["driver"] == "runPn" and row["default_width"] == width and row["default_order"] == order
           and not row["modes"] and row["distributed_amr_layouts"] == ["patch", "octree"],
           f"Incorrect {name} capabilities")
-    base = ["--run.problem=" + name.replace("_", "-"), "--run.finalTime=0.001"]
+    end = "0.012" if pulse else "0.001"
+    base = ["--run.problem=" + name.replace("_", "-"), "--run.finalTime=" + end]
     uniform = invoke(*base)
     diagnostic = "momentum=" if exchange else ("energy=" if cube else "telegraph_l2_E=")
-    check(f"width={width} order={order} " in uniform and "angular_degree=0" in uniform
+    check(f"width={width} order={order} " in uniform and f"angular_degree={degree}" in uniform
           and diagnostic in uniform and "amr dimensions=" not in uniform, f"Lost uniform {name}")
+    if pulse:
+        invoke(*base, "--hydro.reconstruction=weno", rejection="WENO reconstruction is unavailable")
     if cube:
         alias = name.replace("_3d_", "_") + "_3d"
         check(alias in row["aliases"], f"Missing alias {alias}")
         base[0] = "--run.problem=" + alias.replace("_", "-")
         cells, threshold = 12, (0.46 if exchange else 0.35)
+    elif pulse:
+        cells, threshold = 64, 0.05
     else:
         cells, threshold = 64, (0.085 if exchange else 0.08)
     mesh = [*base, f"--grid.cellsPerAxis={cells}", f"--amr.threshold={threshold}"]
     fixed = [*mesh, "--amr.subcycle=false", "--amr.regridInterval=0"]
     refined = [*fixed, "--amr.levels=1"]
     for layout in ("patch", "octree"):
-        extra = ["--grid.order=1", "--amr.blockSize=2"] if layout == "octree" else []
+        block = 4 if pulse else 2
+        extra = ["--grid.order=1", f"--amr.blockSize={block}"] if layout == "octree" else []
         log = invoke(*refined, "--amr.layout=" + layout, *extra)
-        check(f"problem={name} " in log and "angular_degree=0" in log
+        check(f"problem={name} " in log and f"angular_degree={degree}" in log
               and f"width={cells} order=1 " in log and diagnostic in log
               and f"amr dimensions={dimensions} layout={layout} " in log and "stepping=synchronized " in log,
               f"Wrong {name} solver on {layout}")
@@ -274,9 +338,55 @@ def check_boundary_fv(records, name):
            *(["--hydro.gamma=1.4"] if air else []), rejection="valid hierarchy")
 
 
+def check_volume_tube(records, name):
+    row = records[name]
+    check(row["driver"] == "runVolumeHydro" and row["default_order"] == 2
+          and row["distributed_amr_layouts"] == ["octree"] and row["modes"] == ["newtonian"],
+          f"Incorrect {name} capabilities")
+    air = name not in ("leblanc_3d", "noh_wall_3d")
+    end = "0.0001" if name == "interacting_blasts_3d" else "0.001"
+    problem = "--run.problem=" + name.replace("_", "-")
+    uniform = invoke(problem, "--grid.cellsPerAxis=16", f"--run.finalTime={end}")
+    check(f"case={name} steps=" in uniform and "width=16 order=2 " in uniform and "remote_cells=" not in uniform,
+          f"Lost uniform {name}")
+    flags = {"run.finalTime": end, "grid.cellsPerAxis": 16, "grid.order": 1, "amr.layout": "octree",
+             "amr.levels": 1, "amr.blockSize": 2, "amr.threshold": 0.08, "amr.regridInterval": 0,
+             "amr.subcycle": "false", "hydro.gamma": 1.4 if air else None}
+
+    def run(rejection=None, **changes):
+        settings = {**flags, **changes}
+        args = [f"--{key}={value}" for key, value in settings.items() if value is not None]
+        return invoke(problem, *args, rejection=rejection)
+
+    log = run()
+    check(f"problem={name} " in log and "width=16 order=1 " in log and "remote_cells=" in log
+          and "nz=16 " in log and "mass_error=" in log, f"Wrong {name} solver")
+    layout = "requires amr.layout=octree"
+    run(layout, **{"amr.layout": "patch", "amr.blockSize": None})
+    length = {"leblanc_3d": "fixed length 9", "shu_osher_3d": "fixed length 10"}
+    for key, value, reason in [
+            ("grid.order", None, "AMR requires grid.order=1"),
+            ("grid.order", 2, "AMR requires grid.order=1"),
+            ("amr.levels", 0, layout), ("amr.levels", 2, layout), ("amr.ratio", 3, layout),
+            ("amr.subcycle", "true", "--amr.subcycle=false"),
+            ("amr.regridInterval", 1, "--amr.regridInterval=0"),
+            ("amr.partition", "morton", "3D partitioning"),
+            ("amr.blockSize", 3, "even block size"),
+            ("grid.cellsPerAxis", 66, "even block size"),
+            ("grid.boxLength", 2, length.get(name, "requires --grid.boxLength=1")),
+            ("hydro.gamma", None if air else 1.4, "gamma=1.4" if air else "gamma=5/3"),
+            ("hydro.integrator", "ader", "requires RK"),
+            ("hydro.reconstruction", "weno", "WENO reconstruction is unavailable"),
+            ("run.finalTime", 7, "exceeds the benchmark final time"),
+            ("run.mode", "srhd", "Unsupported --run.mode"),
+            ("checkpoint.restart", "missing", "Checkpoint restart is unavailable"),
+            ("output.interval", 1, "does not support --output.interval"),
+            ("amr.distributed", "true", "at least two HPX localities")]:
+        run(reason, **{key: value})
+
+
 def check_unsupported_hydro(records):
-    for name in ("noh", "noh_3d", "noh_wall_3d", "leblanc_3d", "double_rarefaction_3d",
-                 "interacting_blasts_3d", "shu_osher_3d"):
+    for name in ("noh", "noh_3d"):
         check(not records[name]["distributed_amr"], name)
         invoke(f"--run.problem={name}", "--amr.levels=1", "--amr.subcycle=false",
                rejection="AMR and ADER require")
@@ -358,18 +468,26 @@ def main():
     for profile in ("isentropic_vortex", "advected_square", "advected_square_slow"):
         check_periodic_dg(records, profile, air=True)
         check_periodic_dg(records, profile + "_3d", air=True)
+    for name in ("double_rarefaction_3d", "shu_osher_3d", "interacting_blasts_3d", "leblanc_3d", "noh_wall_3d"):
+        check_volume_tube(records, name)
     check_unsupported_hydro(records)
     check_resident_fld()
     for name in ("gaussian_pulse", "gaussian_pulse_m1"):
         check_gaussian(records, name)
     check_gaussian_alias(records)
+    for prefix in ("gaussian_pulse", "radiation_front"):
+        check_volume_m1(records, prefix)
+    check_fixed_pn(records, "gaussian_pulse_p1")
     for prefix in ("gaussian_pulse", "radiation"):
         for suffix in ("m0", "p0"):
-            check_stationary_monopole(records, f"{prefix}_{suffix}")
-            check_stationary_monopole(records, f"{prefix}_3d_{suffix}")
+            check_fixed_pn(records, f"{prefix}_{suffix}")
+            check_fixed_pn(records, f"{prefix}_3d_{suffix}")
         for degree in (1, 2):
             invoke(f"--run.problem={prefix}_3d_p{degree}", "--amr.levels=1", rejection="AMR and ADER require")
-            invoke(f"--run.problem={prefix}_p{degree}", "--amr.levels=1", rejection="AMR and ADER require")
+            if prefix == "radiation" or degree > 1:
+                invoke(f"--run.problem={prefix}_p{degree}", "--amr.levels=1", rejection="AMR and ADER require")
+    invoke("--run.problem=gaussian-pulse-p16", "--amr.layout=octree", rejection="AMR and ADER require")
+    invoke("--run.problem=gaussian_pulse_p01", "--amr.levels=1", rejection="positive P_N degree")
     for name in ("kelvin_helmholtz_3d", "gresho_3d"):
         check_periodic_dg(records, name)
     check_rotor(records)
@@ -379,7 +497,7 @@ def main():
         invoke(f"--run.problem={name}", "--amr.levels=1", rejection="MHD AMR requires")
     for name in ("grrad", "gravity", "dark_matter", "brio_wu"):
         check(not records[name]["distributed_amr"], f"Unverified path for {name}")
-    for degree in (1, 4, 16):
+    for degree in (1, 2, 4, 16):
         name = f"gaussian_pulse_p{degree}"
         result = invoke(f"--run.problem={name}", "--grid.cellsPerAxis=8", "--grid.order=1",
                         "--run.finalTime=0.0001")

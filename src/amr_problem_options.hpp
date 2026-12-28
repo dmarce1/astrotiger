@@ -25,14 +25,27 @@ inline bool stationaryCube(std::string_view name) {
         name == "radiation_3d_p0" || name == "radiation_3d_m0";
 }
 
-inline bool stationaryMonopole(std::string_view name) {
+inline bool fixedPn(std::string_view name, std::string_view requested) {
+    // The catalog describes a pattern. Dispatch must match the concrete degree.
+    if (name == "gaussian_pulse_pN")
+        return requested.empty() || requested == "gaussian_pulse_p1";
     return name == "gaussian_pulse_p0" || name == "gaussian_pulse_m0" ||
         name == "radiation_p0" || name == "radiation_m0" || stationaryCube(name);
 }
 
+inline void requireCpu(std::string const &name) {
+    auto const *cuda = std::getenv("OCTOII_CUDA");
+    if (cuda && *cuda && std::string_view(cuda) != "0")
+        throw std::invalid_argument(name + " AMR requires OCTOII_CUDA=0");
+}
+
+inline bool volumeM1(std::string_view name) {
+    return name == "radiation_front_3d_m1" || name == "gaussian_pulse_3d_m1";
+}
+
 inline void checkFVMesh(std::string const &name, Options const &options, int width, bool corner) {
     auto const &a = options.amr;
-    bool const fits = stationaryCube(name) ? amr::fitsHierarchy<3>(width, a.levels, 128) :
+    bool const fits = stationaryCube(name) || volumeM1(name) ? amr::fitsHierarchy<3>(width, a.levels, 128) :
         corner ? amr::fitsHierarchy<2>(width, a.levels) : amr::fitsHierarchy<1>(width, a.levels);
     if (!fits || a.blockSize < 2 || a.blockSize % 2 || width % a.blockSize) {
         throw std::invalid_argument(
@@ -40,7 +53,15 @@ inline void checkFVMesh(std::string const &name, Options const &options, int wid
     }
 }
 
-inline void checkRadiationFV(std::string const &name, Options const &options, bool stationary) {
+inline void checkRadiationMode(Options const &options, bool residentFld) {
+    if (options.hydro.integrator == "ader" || !options.run.mode.empty() ||
+        (!residentFld && !options.checkpoint.restart.empty())) {
+        throw std::invalid_argument(residentFld ? "Gray FLD AMR requires FV and the default mode" :
+            "Adaptive periodic radiation requires FV without checkpoints");
+    }
+}
+
+inline void checkRadiationFV(std::string const &name, Options const &options, bool pn) {
     auto const &a = options.amr;
     if (a.partition != AmrPartition::level) {
         throw std::invalid_argument(name + " AMR requires amr.partition=level");
@@ -48,13 +69,20 @@ inline void checkRadiationFV(std::string const &name, Options const &options, bo
     if (!a.distributed && amr::distributed::sites() > 1) {
         throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
     }
-    if (!stationary)
+    if (volumeM1(name)) {
+        requireCpu(name);
+        if (a.levels != 1 || a.ratio != 2)
+            throw std::invalid_argument(name + " AMR requires amr.levels=1 and amr.ratio=2");
+        if (options.hydro.eos != "ideal" || options.hydro.gamma != 5.0 / 3.0 || options.reacting())
+            throw std::invalid_argument(name + " AMR requires default ideal gas settings");
+    } else if (!pn) {
         return;
+    }
     if (a.subcycle || a.regridByFineStep)
         throw std::invalid_argument(name + " AMR requires --amr.subcycle=false");
     if (a.regridInterval || a.batchCycles)
         throw std::invalid_argument(name + " AMR requires --amr.regridInterval=0 and --amr.batchCycles=0");
-    if (name.starts_with("radiation_") && (options.hydro.eos != "ideal" || options.hydro.gamma != 5.0 / 3.0))
+    if (pn && name.starts_with("radiation_") && (options.hydro.eos != "ideal" || options.hydro.gamma != 5.0 / 3.0))
         throw std::invalid_argument(name + " AMR requires an ideal gas with gamma=5/3");
 }
 
@@ -69,7 +97,36 @@ inline bool volumeEuler(std::string_view name) {
         (name.ends_with("_3d") && acoustic(name.substr(0, name.size() - 3)));
 }
 
-inline void checkBoundaryFV(std::string const &name, Options const &options, bool air) {
+inline bool volumeTube(std::string_view name) {
+    if (!name.ends_with("_3d"))
+        return false;
+    name.remove_suffix(3);
+    return airTube(name) || name == "leblanc" || name == "noh_wall";
+}
+
+inline void checkVolumeTube(std::string const &name, Options const &options, Run const &run, double end) {
+    auto const &a = options.amr;
+    if (run.order != 1)
+        throw std::invalid_argument(name + " AMR requires grid.order=1");
+    if (a.layout != "octree" || a.levels != 1 || a.ratio != 2)
+        throw std::invalid_argument(name + " AMR requires amr.layout=octree, amr.levels=1 and amr.ratio=2");
+    if (a.regridInterval)
+        throw std::invalid_argument(name + " AMR requires --amr.regridInterval=0");
+    if (run.width < 4 || !amr::fitsHierarchy<3>(run.width, a.levels, 128) ||
+        a.blockSize < 2 || a.blockSize % 2 || run.width % a.blockSize)
+        throw std::invalid_argument(name + " AMR requires width 4-64 and an even block size dividing the width");
+    if (run.finalTime > end)
+        throw std::invalid_argument(name + " AMR exceeds the benchmark final time");
+    if (run.outputEvery)
+        throw std::invalid_argument(name + " AMR does not support --output.interval");
+    requireCpu(name);
+}
+
+inline void checkBoundaryFV(std::string const &name, Options const &options) {
+    std::string_view profile(name);
+    if (profile.ends_with("_3d"))
+        profile.remove_suffix(3);
+    bool const air = airTube(profile);
     auto const &a = options.amr;
     if (a.subcycle || a.regridByFineStep) {
         throw std::invalid_argument(name + " AMR requires --amr.subcycle=false");
@@ -80,14 +137,21 @@ inline void checkBoundaryFV(std::string const &name, Options const &options, boo
             (air ? "1.4" : "5/3"));
     }
     if (options.grid.boxLength != 1) {
-        if (name == "leblanc" || name == "shu_osher") {
-            throw std::invalid_argument(name + " AMR has fixed length " + (name == "leblanc" ? "9" : "10") +
+        if (profile == "leblanc" || profile == "shu_osher") {
+            throw std::invalid_argument(name + " AMR has fixed length " + (profile == "leblanc" ? "9" : "10") +
                 ". Leave --grid.boxLength at its default");
         }
         throw std::invalid_argument(name + " requires --grid.boxLength=1");
     }
     if (a.batchCycles || a.partition != AmrPartition::level) {
         throw std::invalid_argument(name + " AMR does not support batching or 3D partitioning");
+    }
+    if (!a.distributed && amr::distributed::sites() > 1) {
+        if (air || acoustic(name) || name.ends_with("_3d"))
+            throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
+        throw std::invalid_argument(name == "leblanc" ? "Multiple LeBlanc localities require amr.distributed" :
+            name == "noh_corner" ? "Multiple Noh corner localities require amr.distributed" :
+            "Multiple Noh wall localities require amr.distributed");
     }
 }
 
@@ -119,9 +183,7 @@ inline void checkPeriodicDG(std::string const &name, Options const &options, Run
         // Initial DG quadrature assumes both contact faces fall on base cell boundaries.
         if (name.starts_with("advected_square") && run.width % 4)
             throw std::invalid_argument(name + " AMR requires grid.cellsPerAxis divisible by four");
-        auto const *cuda = std::getenv("OCTOII_CUDA");
-        if (cuda && *cuda && std::string_view(cuda) != "0")
-            throw std::invalid_argument(name + " AMR requires OCTOII_CUDA=0");
+        requireCpu(name);
     }
     if (rotor || air) {
         if (h.gamma != 1.4)

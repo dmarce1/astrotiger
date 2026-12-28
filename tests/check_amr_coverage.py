@@ -20,7 +20,10 @@ class Coverage(unittest.TestCase):
         self.catalog = {"schema": 1, "build": {"features": ["OCTOII_DISTRIBUTED_2LPT"]},
                         "problems": [
             dict(name=name, available=True, distributed_amr=name in self.cases)
-            for name in (*self.cases, *self.pilots)]}
+            for name in (*self.cases, *self.pilots) if name != "gaussian_pulse_p1"]}
+        self.catalog["problems"].append(dict(name="gaussian_pulse_pN", available=True,
+                                             distributed_amr=True, distributed_amr_degrees=[1],
+                                             distributed_amr_backends=["cpu"]))
 
     def check(self):
         return coverage.check_catalog(self.catalog, self.cases, self.pilots)
@@ -63,6 +66,47 @@ class Coverage(unittest.TestCase):
                 self.assertIn("--run.problem=" + name, options)
                 self.assertIn("--amr.levels=1", options)
                 self.assertEqual(len(options), len({flag.split("=")[0] for flag in options}))
+
+    def test_volume_tube_tags_and_work(self):
+        for name, width, fine in (("double_rarefaction_3d", 12, {4, 5, 6, 7}),
+                                  ("shu_osher_3d", 12, {0, 1}),
+                                  ("interacting_blasts_3d", 14, {0, 1, 12, 13}),
+                                  ("leblanc_3d", 12, {2, 3, 4, 5}),
+                                  ("noh_wall_3d", 12, {0, 1})):
+            self.assertEqual(self.cases[name], ["volume_tube", width])
+            self.assertEqual(coverage.volume_columns(name, width), fine)
+        state = dict.fromkeys(coverage.TUBE_TRAFFIC, "1")
+        state.update(steps="2", localities="2", remote_updates="2")
+        coverage.tube_work(state.copy(), 10, True)
+        for key in coverage.TUBE_TRAFFIC:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.tube_work(dict(state, **{key: "0"}), 10, True)
+        coverage.tube_work(dict(state, remote_cf="0"), 10, False)
+
+    def test_volume_m1(self):
+        work = dict(backend="cpu", sites="2", cells="25920", fine_cells="13824",
+                    remote_faces="25", remote_mixed="12", active_mixed="1", halo_bytes="50",
+                    halo_packets="4", report_bytes="32", report_packets="2", steps="11")
+        state = dict(nx="24", ny="24", nz="24", steps="11", energy_residual="1e-16",
+                     radiation_integral=".1", max_abs_Hz="0", max_z_energy_jump="0")
+        coverage.check_volume_m1(work, state, 24)
+        for key in ("active_mixed", "remote_mixed", "cells", "fine_cells", "halo_packets", "sites"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_volume_m1(dict(work, **{key: "0"}), state, 24)
+        for key in ("energy_residual", "radiation_integral"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_volume_m1(work, dict(state, **{key: "nan"}), 24)
+
+    def test_slab_degrees(self):
+        self.assertEqual(self.cases["gaussian_pulse_p1"], ["rad", 64, .05])
+        family = self.catalog["problems"][-1]
+        for degrees in ([], [True], [1.0], [1, 2], [2], [1, 1]):
+            family["distributed_amr_degrees"] = degrees
+            with self.subTest(degrees=degrees), self.assertRaisesRegex(ValueError, "degree"):
+                self.check()
+        del family["distributed_amr_degrees"]
+        with self.assertRaisesRegex(ValueError, "degree"):
+            self.check()
 
     def test_missing_assignment(self):
         del self.cases["sod"]
@@ -169,6 +213,23 @@ class Traffic(unittest.TestCase):
         for cells in ("64", "128"):
             with self.subTest(cells=cells), self.assertRaisesRegex(ValueError, "mixed"):
                 inspect(log.replace("cells=80", "cells=" + cells).replace("updates=80", "updates=" + cells))
+
+    def test_slab_p1(self):
+        name = "gaussian_pulse_p1"
+        log = ("problem=gaussian_pulse_p1 final_time=.012 width=64 order=1 integrator=rk\n"
+               "angular_degree=1\n"
+               "amr dimensions=1 layout=octree patches=20 cells=80 finest_level=1 "
+               "layout_changes=0 stepping=synchronized fine_steps=3 cell_updates=240\n"
+               "steps=3 energy=0.12543\n")
+        counts = dict(localities=2, halo_bytes=192, halo_buffers=6, transfer_bytes=1800,
+                      transfer_buffers=2, remote_cells=40, mixed_faces=2, remote_mixed_faces=0)
+        coverage.inspect(name, "rad", 64, log, counts)
+        for key in ("remote_cells", "mixed_faces", "halo_bytes", "halo_buffers"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.inspect(name, "rad", 64, log, {**counts, key: 0})
+        for key in ("angular_degree=1", "fine_steps=3", "cell_updates=240"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.inspect(name, "rad", 64, log.replace(key, key.split("=")[0] + "=0"), counts)
 
     def test_volume_order_and_owners(self):
         for name in ("gresho_3d", "kelvin_helmholtz_3d"):

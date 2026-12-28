@@ -694,6 +694,7 @@ add_hpx_executable(
 include(cmake/amr_spacetime.cmake)
 include(cmake/amr_noh.cmake)
 include(cmake/amr_corner.cmake)
+include(cmake/amr_volume_tube.cmake)
 include(cmake/amr_coupling.cmake)
 include(cmake/amr_coupled_checks.cmake)
 include(cmake/amr_coupled_options.cmake)
