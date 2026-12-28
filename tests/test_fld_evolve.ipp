@@ -1,3 +1,7 @@
+namespace problems {
+void runFldOwners(Run const &run);
+}
+
 // The two-site writer produces both a partial interval and a due regrid
 // after real diffusion, exchange and migration. Readers change owner count.
 namespace fixture {
@@ -90,6 +94,50 @@ StepReport evolveOwner(Token key, double end, std::size_t stop, bool defer, Phas
 HPX_PLAIN_ACTION(fixture::evolveOwner, evolveGray_action);
 
 namespace fixture {
+
+void holdLast(Token key, bool open) {
+    static Snapshot held;
+    if (open) globalOptions.amr.batchCycles = 0;
+    if (d::rank() + 1 != d::sites()) {
+        require(!active.key(), "gray setup left an owner behind");
+    } else if (open) {
+        owner(key, Op::open, 15, 0., 0);
+        held.remember(active.get(key));
+    } else {
+        require(held.exact(active.get(key)), "gray setup overwrote occupied owner");
+        active.close(key);
+    }
+}
+
+}    // namespace fixture
+
+HPX_PLAIN_ACTION(fixture::holdLast, holdGray_action);
+
+namespace fixture {
+
+void occupiedSlot() {
+    auto const key = d::nextMeshToken();
+    auto const hold = [&](bool open) {
+        auto const &sites = d::workerTargets();
+        holdLast(key, open);
+        for (std::size_t i = 1; i < sites.size(); ++i)
+            hpx::async<holdGray_action>(sites[i], key, open).get();
+    };
+    std::string const empty;
+    problems::Run const request{"radiation_fld", .01, width, 1, false, 0, empty, 0};
+    hold(true);
+    bool refused = false;
+    try {
+        problems::runFldOwners(request);
+    } catch (std::exception const &e) {
+        std::string const why = e.what();
+        refused = why == "Another gray FLD run is active" || why == "Another owner rejected gray FLD setup";
+    }
+    hold(false);
+    require(refused, "failed to reject occupied gray owner");
+    problems::runFldOwners(request);
+    std::printf("gray_setup_rejected sites=%zu retry=1\n", d::sites());
+}
 
 auto drive(Token &key, fld::GrayGoal goal, Phase phase) {
     auto const &targets = d::workerTargets();

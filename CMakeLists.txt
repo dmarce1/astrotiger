@@ -106,6 +106,11 @@ set(octoII_src
   src/radiation_run.cpp
   src/fld_run.cpp
   src/fld_amr_run.cpp
+  src/fld_owner_run.cpp
+  src/fld_owners.cpp
+  src/fld_owner_adapt.cpp
+  src/fld_owner_evolve.cpp
+  src/fld_checkpoint.cpp
   src/mcfld/run.cpp
   src/mcfld/distributed.cpp
   src/mcfld/distributed_diffusion.cpp
@@ -1245,6 +1250,7 @@ if(BUILD_TESTING)
   problem_test(GrRadInvalidSpeed --run.problem=grrad --radiation.clightRsla=2)
   set_tests_properties(Problems.GrRadInvalidSpeed PROPERTIES WILL_FAIL TRUE)
 
+  include(cmake/fld_owners.cmake)
   problem_test(FldGray --run.problem=radiation_fld --grid.cellsPerAxis=8)
   problem_test(FldMultigroup --run.problem=fld --grid.cellsPerAxis=8
     --radiation.groupEdges=2,5 --radiation.absorption=1,10,40
