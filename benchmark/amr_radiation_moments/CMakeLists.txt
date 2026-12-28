@@ -64,12 +64,12 @@ endif()
 add_library(volume_owner_support STATIC
   ${root}/src/amr_collectives.cpp ${root}/src/volume_radiation_setup.cpp
   ${root}/src/gaussian_pulse.cpp ${root}/src/constants.cpp ${root}/src/opacities.cpp
-  ${root}/src/m2_closure.cpp)
+  ${root}/src/m2_closure.cpp ${root}/src/m3_closure.cpp ${root}/src/m3_slab.cpp)
 target_include_directories(volume_owner_support PUBLIC ${root}/include ${root}/src ${SILO_INCLUDE_DIR})
 target_link_libraries(volume_owner_support PUBLIC HPX::hpx)
 target_compile_options(volume_owner_support PUBLIC -Wall -fno-fast-math -ffp-contract=off)
 
-foreach(rank IN ITEMS 1 2)
+foreach(rank IN ITEMS 1 2 3)
   set(target check_amr_volume_m${rank})
   set(prefix VolumeM${rank})
   add_executable(${target} ${root}/tests/${target}.cpp)

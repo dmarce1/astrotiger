@@ -1,4 +1,4 @@
-# M1 and M2 owner checks
+# M1, M2 and M3 owner checks
 
 ## Gaussian pulse
 
@@ -603,6 +603,82 @@ The test now compares the acceptance decision against `closeM2Slab`.
 The packet check keeps Hx = 0.1 and perturbs Hy at only one donor by
 the smallest positive double. The other four transverse fields are zero.
 
+## Periodic Cartesian FV1 front and pulse with higher moments
+
+The same fixed, one-level owner solver now covers `radiation_front_3d_m2`,
+`radiation_front_3d_m3` and `gaussian_pulse_3d_m3`. The front uses
+the native directed initial flux and zero opacity. The pulse starts at
+rest and scatters with extinction 5. The rank-three state adds Qxxx,
+Qxxy, Qxxz, Qxyy, Qxyz, Qyyy and Qyyz to the nine M2 fields.
+The native `closeM3Slab` returns the fourth moment used by `m3Flux`
+along all three axes. The polar axis is x, including for the full
+angular solve. Each cache entry compares all 16 inputs.
+
+For a planar M3 profile, halos and plane reports retain Qxxx and Qxyy
+in addition to the four M2 components. This uses 48 bytes per donor,
+saving 62.5% of the full payload at the same packet count.
+A nonzero bit in any omitted field selects the full format collectively.
+The test changes Qxyz at one remote donor by one subnormal and checks
+the packet sizes across a veto and a successful retry. Full angular
+transport supports nonplanar data. The two named problems and their
+output reduction require planar data.
+
+The uniform checks compare all components to native 3D transport,
+including transparent and optically thick nonplanar perturbations.
+For the mixed checks, the serial mesh and the independent fine-grid
+control above use the same native initial averages and closure.
+Each accepted step must match the serial mesh bitwise. For M3, two
+additional determinant checks test the axial moment matrices weighted
+by 1 + μ and 1 − μ, following the slab realizability conditions reviewed
+by [Schneider, section 3](https://doi.org/10.1016/j.jcp.2016.02.080).
+These are additional checks on the projected moments. The solver still
+requires the native full-state tests and a successful closure. A separate
+exact check sends two opposing unit beams into one vacuum cell and
+verifies cancellation of the odd moments and preservation of the
+remaining vacuum. The collective rejection test sets isotropic pressure,
+unit energy, zero flux, Qxxx = 1/4 and Qxyy = −1/8 on one owner.
+The 1 − μ determinant is then −1/36. All owners must retain their prior
+state.
+
+### Higher-moment checks on MrCharlie
+
+The table gives upper bounds rounded up from the measured errors
+on three localities for the added profiles.
+Uniform and mixed errors are maximum component differences relative
+to peak energy, measured against the native uniform update and the
+independent fine-grid control respectively. The last column gives the
+largest change in integrated energy or signed flux relative to initial
+energy on either mixed layout.
+
+| Case | Uniform | Mixed | Conservation residual |
+|---|---:|---:|---:|
+| M2 front | 1.07e-15 | 1.46e-15 | 4.30e-16 |
+| M3 front | 1.66e-15 | 1.27e-15 | 4.17e-16 |
+| M3 pulse | 4.32e-16 | 3.43e-16 | 4.07e-16 |
+
+The traffic below covers 11 accepted steps with base width 24, block
+size 2, threshold 0.08 and r = 2 at t = 0.12 on three localities.
+Each run sent 66 halo packets and 8 report packets. Byte counts are
+logical application payloads. The injected veto runs separately.
+
+| Case | Layout | Remote coarse/fine subfaces | Unequal evaluations | Halo bytes | Report bytes |
+|---|---|---:|---:|---:|---:|
+| M2 front | Patch | 4608 | 13824 | 2433024 | 5472 |
+| M2 front | Octree | 560 | 3920 | 3003616 | 8288 |
+| M3 front | Patch | 4608 | 13824 | 3649536 | 8160 |
+| M3 front | Octree | 560 | 3920 | 4505424 | 12384 |
+| M3 pulse | Patch | 4608 | 50688 | 3649536 | 5856 |
+| M3 pulse | Octree | 1024 | 11264 | 4889280 | 12384 |
+
+A direct driver check used the patch layout at r = 1 and octree
+at r = 2. On each of one, two and three HPX localities, the six
+front and pulse cases produced the same 108 files in total. These
+include final CSVs with all components, slice CSVs and binary movie
+frames at steps 0, 5, 10 and 11. Silent calls wrote no files. The M1
+cases and Gaussian M2 matched the previous files byte for byte. This
+check called `adaptiveMoments` directly. The combined command-line
+dispatch and catalog have a separate integration test.
+
 ## Reproduce
 
 Use an HPX installation with the MPI parcelport enabled and TCP disabled.
@@ -614,6 +690,7 @@ cmake -S benchmark/amr_radiation_moments -B "$build" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG -march=native" \
   -DHPX_DIR="$HPX_DIR" \
   -DOCTOII_AMR_LAUNCHER="$launcher" -DOCTOII_AMR_THREE="$three"
-cmake --build "$build" --target check_amr_moment_owners check_amr_moment_diffusion check_amr_volume_m1 check_amr_volume_m2
-ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM[12])[.]'
+cmake --build "$build" --target check_amr_moment_owners check_amr_moment_diffusion \
+  check_amr_volume_m1 check_amr_volume_m2 check_amr_volume_m3
+ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM[123])[.]'
 ```

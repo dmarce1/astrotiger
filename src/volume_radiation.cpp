@@ -570,7 +570,7 @@ void adaptiveMoments(Run const& run, std::string_view name) {
     adaptive_m1::Job const job{n, a.blockSize, name == "radiation_front", a.layout == "octree",
         a.threshold, ratio, run.finalTime, run.output ? run.outputEvery : 0, run.output && run.movieSlice};
     job.check();
-    constexpr int rank = std::is_same_v<U, M1> ? 1 : 2;
+    constexpr int rank = adaptive_m1::momentOrder<U>;
     Setup const setup(name, rank, n);
     Box const box({n, n, n}, {1, 1, 1});
     long double initial = 0;
@@ -598,8 +598,10 @@ void runVolumeRadiation(Run const& run) {
     if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
         if (run.name == "radiation_front_3d_m1" || run.name == "gaussian_pulse_3d_m1")
             return volume::adaptiveMoments<volume::M1>(run, name);
-        if (run.name == "gaussian_pulse_3d_m2")
+        if (run.name == "radiation_front_3d_m2" || run.name == "gaussian_pulse_3d_m2")
             return volume::adaptiveMoments<volume::M2>(run, name);
+        if (run.name == "radiation_front_3d_m3" || run.name == "gaussian_pulse_3d_m3")
+            return volume::adaptiveMoments<volume::M3>(run, name);
     }
     auto const solve = [&]<class U>(int rank) {
         if (run.order == 3) {

@@ -54,7 +54,9 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
     bool bad = false;
     auto const record = [&](int key, U const& u) {
         bad |= u[2] != 0 || u[3] != 0 || (filled[key] && u != planes[key]);
-        if constexpr (std::is_same_v<U, M2>) bad |= u[5] != 0 || u[6] != 0 || u[8] != 0;
+        if constexpr (momentOrder<U> > 1) bad |= u[5] != 0 || u[6] != 0 || u[8] != 0;
+        if constexpr (momentOrder<U> == 3)
+            bad |= u[10] != 0 || u[11] != 0 || u[13] != 0 || u[14] != 0 || u[15] != 0;
         filled[key] = true;
         planes[key] = u;
     };
@@ -79,14 +81,8 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
                 double(t.bytes), double(t.packets), double(t.corrected)};
         }
         for (int i = 0; i < 3 * n; ++i)
-            if (filled[i]) {
-                buf.push_back(planes[i][0]);
-                buf.push_back(planes[i][1]);
-                if constexpr (std::is_same_v<U, M2>) {
-                    buf.push_back(planes[i][4]);
-                    buf.push_back(planes[i][7]);
-                }
-            }
+            if (filled[i])
+                for (int f : planarFields<U>) buf.push_back(planes[i][f]);
     }
     if (sites > 1) data = d::exchange(std::move(data));
     std::exception_ptr failure;
@@ -115,12 +111,8 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
                 }
                 for (int i = 0; i < 3 * n; ++i)
                     if (used[s][i]) {
-                        U state{packet.at(pos), packet.at(pos + 1)};
-                        pos += 2;
-                        if constexpr (std::is_same_v<U, M2>) {
-                            state[4] = packet.at(pos++);
-                            state[7] = packet.at(pos++);
-                        }
+                        U state{};
+                        for (int f : planarFields<U>) state[f] = packet.at(pos++);
                         record(i, state);
                     }
                 bad |= pos != packet.size();
@@ -180,16 +172,22 @@ inline void remoteM2(Job job) {
     evolve<M2>(job, [](auto const&, long long, double, bool) {});
 }
 
+inline void remoteM3(Job job) {
+    evolve<M3>(job, [](auto const&, long long, double, bool) {});
+}
+
 }    // namespace problems::volume::adaptive_m1
 
 HPX_PLAIN_ACTION(problems::volume::adaptive_m1::remote, amrVolumeM1_action);
 HPX_PLAIN_ACTION(problems::volume::adaptive_m1::remoteM2, amrVolumeM2_action);
+HPX_PLAIN_ACTION(problems::volume::adaptive_m1::remoteM3, amrVolumeM3_action);
 
 namespace problems::volume::adaptive_m1 {
 
 template <class U = M1>
 inline Summary launch(Job const& job, auto const& output) {
-    using Action = std::conditional_t<std::is_same_v<U, M1>, amrVolumeM1_action, amrVolumeM2_action>;
+    using Action = std::conditional_t<momentOrder<U> == 1, amrVolumeM1_action,
+        std::conditional_t<momentOrder<U> == 2, amrVolumeM2_action, amrVolumeM3_action>>;
     job.check();
     std::vector<hpx::future<void>> replies;
     for (auto const& site : hpx::find_remote_localities())
