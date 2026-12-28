@@ -71,8 +71,10 @@ class CoupledStep {
     }
 
 public:
-    CoupledStep(Gas &gas, Stamp g, LeafMesh &dust, Stamp d, Grain grain, double time = 0)
-      : gas_(gas), transport_(dust), source_(gas, dust, grain), plan_(gas, g, dust, d), time_(time) {}
+    CoupledStep(Gas &gas, Stamp g, LeafMesh &dust, Stamp d, Grain grain, double time = 0,
+        std::size_t steps = 0)
+      : gas_(gas), transport_(dust), source_(gas, dust, grain), plan_(gas, g, dust, d),
+        time_(time), steps_(steps) {}
 
     double time() const { return time_; }
     std::size_t steps() const { return steps_; }
@@ -107,7 +109,7 @@ public:
             // Release it before allocating a new set of owned fields.
             for (auto &v : transport_.next_) std::vector<State>().swap(v);
             for (auto &v : source_.momentum_) std::vector<Vector>().swap(v);
-            candidate.emplace(mesh.baseWidth(), mesh.maxLevel(), std::move(layout));
+            candidate.emplace(mesh.baseWidth(), mesh.maxLevel(), std::move(layout), mesh.reversed());
         });
         if (!candidate) return report;
 
