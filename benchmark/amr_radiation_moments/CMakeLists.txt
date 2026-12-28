@@ -1,4 +1,4 @@
-# Focused, CPU-only M1 owner pilot. No catalog or production target changes.
+# Focused, CPU-only moment owner tests. No catalog or production target changes.
 cmake_minimum_required(VERSION 3.20)
 project(MomentOwners LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 23)
@@ -64,14 +64,16 @@ endif()
 add_library(volume_owner_support STATIC
   ${root}/src/amr_collectives.cpp ${root}/src/volume_radiation_setup.cpp
   ${root}/src/gaussian_pulse.cpp ${root}/src/constants.cpp ${root}/src/opacities.cpp
+  ${root}/src/radiation.cpp ${root}/src/random.cpp ${root}/src/m2_transport.cpp
+  ${root}/src/m4_closure.cpp ${root}/src/m4_slab.cpp
   ${root}/src/m2_closure.cpp ${root}/src/m3_closure.cpp ${root}/src/m3_slab.cpp)
 target_include_directories(volume_owner_support PUBLIC ${root}/include ${root}/src ${SILO_INCLUDE_DIR})
 target_link_libraries(volume_owner_support PUBLIC HPX::hpx)
 target_compile_options(volume_owner_support PUBLIC -Wall -fno-fast-math -ffp-contract=off)
 
-foreach(rank IN ITEMS 1 2 3)
-  set(target check_amr_volume_m${rank})
-  set(prefix VolumeM${rank})
+foreach(kind IN ITEMS m1 m2 m3 material)
+  set(target check_amr_volume_${kind})
+  string(REGEX REPLACE "^m" "VolumeM" prefix "${kind}")
   add_executable(${target} ${root}/tests/${target}.cpp)
   target_link_libraries(${target} PRIVATE volume_owner_support)
   add_test(NAME ${prefix}.OneOwner COMMAND ${target} --sites=1 ${args})

@@ -679,6 +679,97 @@ cases and Gaussian M2 matched the previous files byte for byte. This
 check called `adaptiveMoments` directly. The combined command-line
 dispatch and catalog have a separate integration test.
 
+## Periodic Cartesian FV1 moving material
+
+`radiation_3d_m1`, `radiation_3d_m2` and `radiation_3d_m3` use
+the native `Material::exchange` problem on the same fixed periodic
+one-level mesh. The initial radiation energy is the cell average of
+`1e-4 (1 + 0.25 cos(2πx))`, with zero initial radiation flux. Gas
+density is one, velocity is (0.01, 0, 0), thermal energy is 0.01 and
+total gas energy is 0.01005. Absorption, extinction and scattering
+are 10, 40 and 30 per code length respectively. This problem exchanges
+momentum and heat locally and has no gas advection step.
+
+[Wibking and Krumholz](https://www.mso.anu.edu.au/~krumholz/publications/2022/wibking22a.pdf#page=6)
+describe explicit moment transport followed by implicit gas and
+radiation source updates on AMR with reduced light speed. The code here
+keeps the native unsplit GLF update, optical correction and the existing
+M1, M2 or M3 implicit solve. The source receives the physical timestep,
+the local gas momentum, density, total energy and entropy tracer,
+the original material parameters and the requested light speed ratio r.
+The periodic budgets are the volume means of `gas_energy + r E` and
+`gas_momentum + r H` in units with c = 1.
+
+Each owner keeps accepted and trial gas fields only for its own cells.
+The implicit exchange may reuse a solved cell on the same level and x
+during the current trial only if every radiation and gas input agrees
+bitwise. A collective veto discards the trial for both fields. One test
+vetoes after the exchange and retries at a different timestep. Another
+breaks transverse symmetry only in the gas, keeping the radiation inputs
+identical across each plane. The halo still carries radiation alone.
+Final planar reports add two doubles per reported plane for x momentum
+and total gas energy, after checking density and the two transverse
+momenta. Earlier radiation-only snapshots need no material data.
+
+The uniform reference uses native Cartesian transport in three
+dimensions. The mixed reference orders the true leaf intervals along
+x and forms one complete GLF flux at each interface with the physical
+centre spacing. It checks the optically thick correction on the donating
+half-state. Each interval receives its own implicit source update after
+transport. Both references call the native source solvers independently
+of the AMR adapter. They compare all radiation components and all six
+gas components, including the entropy tracer. A second comparison checks
+every accepted leaf against a single-owner mesh bit for bit.
+
+### Moving-material checks on MrCharlie
+
+Use base width 24, block size 2, threshold 0.0515 and refinement ratio
+2. The cosine has a smaller relative jump than the pulse or front.
+This threshold marks the two steepest interfaces at base indices 6
+and 18. The patch check runs to t = 0.06 at r = 1 and the octree
+check to t = 0.12 at r = 2. Each takes 11 accepted steps.
+
+The single-owner controls use width 8 for the native profile and
+width 4 for the asymmetric perturbations. The largest component
+differences were 4.07e-16 for radiation and 5.30e-21 for gas, scaled
+by 1e-4 and 0.01 respectively. The mixed-grid table uses those same
+scales. The budget column gives the maximum absolute deviation of the
+volume means of total energy and x momentum from their initial values
+over the run. Each bound is rounded upward from the test diagnostics.
+
+| Order | Layout | Radiation | Gas | Budget |
+|---|---|---:|---:|---:|
+| M1 | Patch | 8.14e-16 | 0 | 3.38e-18 |
+| M1 | Octree | 6.78e-16 | 0 | 3.61e-18 |
+| M2 | Patch | 5.43e-16 | 0 | 4.16e-18 |
+| M2 | Octree | 6.78e-16 | 1.39e-15 | 4.73e-18 |
+| M3 | Patch | 5.43e-16 | 0 | 4.51e-18 |
+| M3 | Octree | 6.78e-16 | 0 | 3.53e-18 |
+
+Across all six runs, peak material momentum changes exceeded 2.78e-6
+and peak material energy changes exceeded 1.07e-5.
+
+All 12 volume checks passed across one, two and three localities.
+All mixed layouts matched the serial control bitwise after each accepted
+step, including a retry at twice the vetoed timestep. The table counts
+logical bytes for the 11 accepted steps without the separate injected
+veto. Two sites sent 22 halo packets and four report packets. Three
+sites sent 66 and eight respectively. The last column lists the report
+payloads in component order M1, M2, M3.
+
+| Sites | Layout | Remote coarse/fine subfaces | Unequal evaluations | M1 or M2 halo bytes | M3 halo bytes | Report bytes |
+|---:|---|---:|---:|---:|---:|---|
+| 2 | Patch | 2304 | 25344 | 1419264 | 2128896 | 208, 336, 464 |
+| 2 | Octree | 256 | 2816 | 2287296 | 3430944 | 2608, 4656, 6704 |
+| 3 | Patch | 4608 | 50688 | 2433024 | 3649536 | 3456, 6144, 8832 |
+| 3 | Octree | 560 | 6160 | 3003616 | 4505424 | 5216, 9312, 13408 |
+
+A direct `adaptiveMoments` check on each locality count produced 162
+byte-identical files, including 54 new material outputs and the previous
+108 front and pulse files. It checked the final radiation and gas fields,
+budgets, slice times and binary frame values. Silent runs wrote no files.
+The public command-line checks run separately.
+
 ## Reproduce
 
 Use an HPX installation with the MPI parcelport enabled and TCP disabled.
@@ -691,6 +782,6 @@ cmake -S benchmark/amr_radiation_moments -B "$build" \
   -DHPX_DIR="$HPX_DIR" \
   -DOCTOII_AMR_LAUNCHER="$launcher" -DOCTOII_AMR_THREE="$three"
 cmake --build "$build" --target check_amr_moment_owners check_amr_moment_diffusion \
-  check_amr_volume_m1 check_amr_volume_m2 check_amr_volume_m3
-ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM[123])[.]'
+  check_amr_volume_m1 check_amr_volume_m2 check_amr_volume_m3 check_amr_volume_material
+ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM([123]|aterial))[.]'
 ```

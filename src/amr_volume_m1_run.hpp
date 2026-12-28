@@ -20,10 +20,15 @@
 namespace problems::volume::adaptive_m1 {
 
 template <class U>
-struct ProfileRows {
+struct RepeatedRows {
     using value_type = U;
     std::vector<U> base;
     U const& operator[](std::size_t i) const { return base[i % base.size()]; }
+};
+
+template <class U>
+struct ProfileRows : RepeatedRows<U> {
+    RepeatedRows<std::array<double, 5>> gas;
 };
 
 using Profile = ProfileRows<M1>;
@@ -51,8 +56,17 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
     constexpr int capacity = 3 * limit / 2;
     std::array<U, capacity> planes{};
     std::array<bool, capacity> filled{};
+    // Only the final native CSV and budget need material. Density stays
+    // one and the two transverse momenta vanish on these planar profiles.
+    bool const moving = grid.job().moving && final;
+    using MaterialRow = std::array<double, 2>;
+    std::vector<MaterialRow> material(moving ? 3 * n : 0);
     bool bad = false;
-    auto const record = [&](int key, U const& u) {
+    auto const record = [&](int key, U const& u, MaterialRow const& g) {
+        if (moving) {
+            bad |= filled[key] && material[key] != g;
+            material[key] = g;
+        }
         bad |= u[2] != 0 || u[3] != 0 || (filled[key] && u != planes[key]);
         if constexpr (momentOrder<U> > 1) bad |= u[5] != 0 || u[6] != 0 || u[8] != 0;
         if constexpr (momentOrder<U> == 3)
@@ -60,7 +74,15 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
         filled[key] = true;
         planes[key] = u;
     };
-    grid.visit([&](int, int level, Index const& x, U const& u) { record(n * level + x[0], u); });
+    grid.visit([&](int p, int level, Index const& x, U const& u) {
+        MaterialRow row{};
+        if (moving) {
+            auto const& g = grid.material(p, x);
+            bad |= g[1] != 0 || g[2] != 0 || g[3] != 1;
+            row = {g[0], g[4]};
+        }
+        record(n * level + x[0], u, row);
+    });
     if (sites > 1 && d::maximum({double(bad), 0, 0, 0})[0])
         throw std::runtime_error("Cartesian moment transverse symmetry was lost");
     auto const& t = grid.traffic();
@@ -81,8 +103,11 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
                 double(t.bytes), double(t.packets), double(t.corrected)};
         }
         for (int i = 0; i < 3 * n; ++i)
-            if (filled[i])
+            if (filled[i]) {
                 for (int f : planarFields<U>) buf.push_back(planes[i][f]);
+                if (moving)
+                    for (double v : material[i]) buf.push_back(v);
+            }
     }
     if (sites > 1) data = d::exchange(std::move(data));
     std::exception_ptr failure;
@@ -113,7 +138,10 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
                     if (used[s][i]) {
                         U state{};
                         for (int f : planarFields<U>) state[f] = packet.at(pos++);
-                        record(i, state);
+                        MaterialRow row{};
+                        if (moving)
+                            for (auto& v : row) v = packet.at(pos++);
+                        record(i, state, row);
                     }
                 bad |= pos != packet.size();
             }
@@ -124,6 +152,7 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
             }
             ProfileRows<U> rows;
             rows.base.resize(n);
+            if (moving) rows.gas.base.resize(n);
             for (int i = 0; i < n; ++i) {
                 int const j = n + 2 * i;
                 if (filled[i]) {
@@ -133,6 +162,12 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
                     bad |= !filled[j] || !filled[j + 1];
                     for (std::size_t f = 0; f < rows.base[i].size(); ++f)
                         rows.base[i][f] = 0.5 * (planes[j][f] + planes[j + 1][f]);
+                }
+                if (moving) {
+                    auto const avg = [&](int f) {
+                        return filled[i] ? material[i][f] : .5 * (material[j][f] + material[j + 1][f]);
+                    };
+                    rows.gas.base[i] = {avg(0), 0., 0., 1., avg(1)};
                 }
             }
             if (!bad) output(rows, grid.steps(), grid.time(), final);
