@@ -73,7 +73,7 @@ def scenario(args, root, boundary, corner, diagnostics, comparisons):
     if corner:
         options["amr.blockSize"] = 2
 
-    def run(stage, sites, previous, start, cut, block=False):
+    def run(stage, sites, previous, start, cut, block=False, failure=None):
         stop, end = cut
         name = f"{case}_{boundary}_{stage}{stop}_{sites}"
         folder = root / name
@@ -92,8 +92,8 @@ def scenario(args, root, boundary, corner, diagnostics, comparisons):
             marker.write_text("occupied")
         code, log = invoke(folder, cmd, sites)
         require(not list(folder.glob("*.tmp")), (name, "leaked staging file", log))
-        if stage == "invalid":
-            require(code > 0 and "Multigroup FLD checkpoint: invalid material energy or pressure" in log
+        if failure:
+            require(code > 0 and f"Multigroup FLD checkpoint: {failure}" in log
                     and {p.name for p in folder.iterdir()} == {"command.txt", "run.log"}, (name, code, log))
             return
         if block:
@@ -135,24 +135,23 @@ def scenario(args, root, boundary, corner, diagnostics, comparisons):
         diagnostics.append({"case": case, "boundary": boundary, "stage": stage, **r})
         return path, cells
 
-    def check_late_read(source, cut, control):
-        # A normal HDF5 write recomputes the checksum. The reader must
-        # reject the material state in the last block, after redistribution
-        # of earlier blocks, without publishing a partial restart.
-        staging = root / f"damage_{boundary}"
+    def check_rejection(source, cut, control, fault, message):
+        # Both mutations use normal HDF5 writes. Require the specific
+        # history or material rejection, not a generic read error.
+        staging = root / f"{fault}_{boundary}"
         staging.mkdir()
         damaged = staging / "copy.h5"
         original = digest(source)
         code, log = invoke(staging, command(args.fixture, 1, []), 1,
-                           OCTOII_GROUP_CHAIN="damage", OCTOII_GROUP_SOURCE=str(source))
+                           OCTOII_GROUP_CHAIN=fault, OCTOII_GROUP_SOURCE=str(source))
         require(code == 0, (source, log))
         modified = digest(damaged)
         require(modified != original, (source, "checkpoint copy was not changed"))
-        run("invalid", 2, damaged, 6, cut)
+        run(f"{fault}_invalid", 2, damaged, 6, cut, failure=message)
         require(digest(source) == original and digest(damaged) == modified, "rejection changed input")
-        path, recovered = run("retry", 2, source, 6, cut)
-        require(digest(source) == original and recovered == control, (source, "late read retry diverged"))
-        print(case, boundary, "rejected final material row, recovered 6 to 7 exactly", flush=True)
+        path, recovered = run(f"{fault}_retry", 2, source, 6, cut)
+        require(digest(source) == original and recovered == control, (source, "restart retry diverged"))
+        print(case, boundary, "rejected", fault, "recovered 6 to 7 exactly", flush=True)
         return path
 
     previous = seed
@@ -163,7 +162,8 @@ def scenario(args, root, boundary, corner, diagnostics, comparisons):
         if corner and start == 6:
             # Continue the chain from the retry, comparing the final result
             # with all three uninterrupted runs below.
-            path = check_late_read(previous, cut, chain)
+            check_rejection(previous, cut, chain, "damage", "invalid material energy or pressure")
+            path = check_rejection(previous, cut, chain, "history", "invalid FLD run history")
         if corner and stop in (6, 9):
             prior = run("blocked", sites, previous, start, cut, block=True)
             before = digest(prior)
