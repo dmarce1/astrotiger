@@ -7,7 +7,7 @@ private:
     // A custom pressure limiter must also give the admissible size of
     // a change to the linear modes before enabling the projection.
     static constexpr bool kConserveMoments = kModeCount > 1 &&
-        requires { typename State<Type>::PrimitiveJumps; } &&
+        useMomentLimiter && !kHelmholtz &&
         (std::is_void_v<PressureLimiter> ||
             requires(State<Type> const &mean, Modes<Type> const &modes, Type &room) {
                 PressureLimiter::limit(mean, modes, kOne, &room);

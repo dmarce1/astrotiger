@@ -30,11 +30,10 @@ void save(Buffer<T> const &buffer, int count) {
 }
 
 template <int D, bool sr>
-void sample(Basis<D> const *table, int n, Limiter kind, bool timing) {
+void sample(Basis<D> const *table, int n, bool patch, bool timing) {
     using M = Modes<D, sr>;
-    bool const patch = kind == Limiter::moments;
-    bool const acoustic = kind == Limiter::characteristic;
-    char const *label = sr ? "SR" : patch ? "moments" : "characteristic";
+    bool const acoustic = !sr && !patch;
+    char const *label = sr ? "SR" : patch ? "moments" : "uniform_moments";
     constexpr int threads = D == 3 ? 64 : 32;
     std::vector<Cell<D>> cells(n);
     std::vector<M> state(n);
@@ -87,10 +86,10 @@ void sample(Basis<D> const *table, int n, Limiter kind, bool timing) {
     if (patch)
         ghost.upload(ghosts, 2);
     check(cudaMemset(error.data(), 0, sizeof(int)), "reset status");
-    Parameters const params{5. / 3., .001};
+    Parameters const params{5. / 3., .001, {}, false, true, 0.};
     auto const launch = [&] {
         limiter::limitModes<D, sr><<<n, threads>>>(basis.data(), topology.data(), params,
-            input.data(), ghost.data(), output.data(), kind, patch, losses.data(),
+            input.data(), ghost.data(), output.data(), patch, losses.data(),
             pressure.data(), error.data());
     };
     launch();
@@ -144,10 +143,10 @@ int main(int argc, char **argv) {
     else
         std::fprintf(stderr, "dimension,limiter,cells,registers,shared_bytes,local_bytes\n");
     for (int n : {64, 512, 4096}) {
-        for (auto kind : {Limiter::characteristic, Limiter::moments}) {
-            sample<2, false>(basis2(), n, kind, timing);
-            sample<3, false>(basis3(), n, kind, timing);
+        for (bool patch : {false, true}) {
+            sample<2, false>(basis2(), n, patch, timing);
+            sample<3, false>(basis3(), n, patch, timing);
         }
-        sample<2, true>(basis2(), n, Limiter::component, timing);
+        sample<2, true>(basis2(), n, false, timing);
     }
 }

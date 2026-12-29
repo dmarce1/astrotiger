@@ -102,17 +102,31 @@
     // Across a patch hierarchy all directions must read the same stage snapshot.
     void limiterSums(auto& alpha, auto const& pad, bool check = true) {
         // The Helmholtz pressure check needs the matching RK partial-density
-        // predictor, prepared immediately after these componentwise slopes.
+        // predictor, prepared immediately after the primitive-jump sweep.
         if (check && !(kHelmholtz && getOptions().hydro.localPlasma())) {
             checkMeans();
         }
         if constexpr (kModeVolume > 1) {
+            Type const threshold = Type(getOptions().hydro.fuShuThreshold);
             if constexpr (interiorWidth > 0) {
-                // The uniform grid can read directly from its periodic state.
+                // Only physical boundaries need storage. Both sides participate
+                // in the same sweep, including when the domain is one cell wide.
+                std::conditional_t<kPhysical, std::array<Subgrid, 2 * kDimensionCount>,
+                    std::nullptr_t> edges{};
+                if constexpr (kPhysical) {
+                    for (int d = 0; d < kDimensionCount; ++d) {
+                        if (domain.physical(d)) {
+                            for (int side : {-1, 1}) {
+                                edges[2 * d + (side > 0)] =
+                                    boundaryHandle<true>(FaceType(d, side))().get();
+                            }
+                        }
+                    }
+                }
                 // Exclude the last-axis endpoints from shifted SIMD loads.
                 auto const sweep = [&](CellBox const& cells) {
                     forEachSimd<Type>(cells, [&]<typename V>(auto const& point) {
-                        limitHydro<V>(alpha, np1State_, interior, point);
+                        limitHydro<V>(alpha, np1State_, edges, point, threshold);
                     });
                 };
                 sweep(interior.slice(kLast, 0));
@@ -132,10 +146,10 @@
                 amr::simd_detail::LimiterLayout<kDimensionCount> const layout(interior);
                 if constexpr (useMomentLimiter) {
                     forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
-                        limitHydro<V>(alpha, padded, layout, point);
+                        limitHydro<V>(alpha, padded, layout, point, threshold);
                     });
                 } else {
-                    // SRHD and Helmholtz use the uniform component limiter.
+                    // SRHD uses the uniform component limiter.
                     clearLimiterSums(alpha);
                     for (int dim = 0; dim < kDimensionCount; ++dim) {
                         forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
@@ -179,6 +193,55 @@
         return moments;
     }();
 
+    // Kochi & Ramakrishna, arXiv:2309.11973, Eqs. (9)-(11), FS2.
+    // Extend the target onto each face neighbor. Integrating in the
+    // tangential directions leaves only pure normal Legendre modes.
+    // The right weights are integral_1^3 P_n(x) dx / 2, the left (-1)^n
+    // times these weights. AMR donors already represent target-sized cells.
+    static constexpr auto kExtension = [] {
+        struct Term {
+            int mode;
+            Type weight;
+        };
+        std::array<std::array<Term, kModeCount>, kDimensionCount> table{};
+        for (int d = 0; d < kDimensionCount; ++d) {
+            for (int n = 1; n < kModeCount; ++n) {
+                int m;
+                if constexpr (degree == Degree::total) {
+                    std::array<int, kDimensionCount> powers{};
+                    powers[d] = n;
+                    m = dg_detail::gradedIndex(powers);
+                } else {
+                    m = n * ipow(kModeCount, kDimensionCount - d - 1);
+                }
+                auto const integral = dg_detail::legendre(n + 1, 3) - dg_detail::legendre(n - 1, 3);
+                table[d][n] = {m, Type(integral / (2 * (2 * n + 1)))};
+            }
+        }
+        return table;
+    }();
+
+    template <typename V>
+    auto fuShu(std::size_t i, int f, V center, Type threshold, auto const &read) const {
+        using std::abs;
+        using std::max;
+        V error(kZero);
+        V scale = abs(center);
+        for (int d = 0; d < kDimensionCount; ++d) {
+            V even(kZero), odd(kZero);
+            for (int n = 1; n < kModeCount; ++n) {
+                auto const [mode, weight] = kExtension[d][n];
+                (n % 2 ? odd : even) += weight * cell_simd::load<V>(np1State_[f][mode], i);
+            }
+            auto const l = read(d, false, f, 0);
+            auto const r = read(d, true, f, 0);
+            error += abs((center - l) + (even - odd)) + abs((center - r) + (even + odd));
+            scale = max(scale, max(abs(l), abs(r)));
+        }
+        // Cross multiplication also handles an identically zero field.
+        return error > threshold * scale;
+    }
+
     // Biswas, Devine & Flaherty, Appl. Numer. Math. 14 (1994), 255-283.
     // Rossmanith, RMMC 2010, slide 16 (total-degree groups and mixed modes).
     // https://faculty.sites.iastate.edu/rossmani/files/inline-files/lecture5.pdf#page=18
@@ -186,18 +249,35 @@
     // https://msp.org/camcos/2012/7-2/camcos-v7-n2-p01-s.pdf#page=40
     template <typename V>
     void limitHydro(auto& corrections, Subgrid const& neighbors, auto const& layout,
-        typename CellBox::Point const& point) const {
+        typename CellBox::Point const& point, Type threshold) const {
         using std::abs;
         using std::copysign;
         using std::max;
         using std::experimental::where;
         auto const i = interior.flatten(point);
         typename CellBox::Extents left, right;
+        std::conditional_t<kPhysical, std::array<Subgrid const *, 2 * kDimensionCount>,
+            std::nullptr_t> faces{};
         if constexpr (interiorWidth > 0) {
             for (int d = 0; d < kDimensionCount; ++d) {
                 auto const stride = interior.strides()[d];
-                left[d] = i + (point[d] == 0 ? kInteriorWidth - 1 : -1) * stride;
-                right[d] = i + (point[d] == kInteriorWidth - 1 ? 1 - kInteriorWidth : 1) * stride;
+                bool const lo = point[d] == 0;
+                bool const hi = point[d] == kInteriorWidth - 1;
+                left[d] = i + (lo ? kInteriorWidth - 1 : -1) * stride;
+                right[d] = i + (hi ? 1 - kInteriorWidth : 1) * stride;
+                if constexpr (kPhysical) {
+                    if ((lo || hi) && domain.physical(d)) {
+                        auto const j = interior.slice(d, point[d]).flatten(point);
+                        if (lo) {
+                            left[d] = j;
+                            faces[2 * d] = &layout[2 * d];
+                        }
+                        if (hi) {
+                            right[d] = j;
+                            faces[2 * d + 1] = &layout[2 * d + 1];
+                        }
+                    }
+                }
             }
         } else {
             auto const center = layout.rows.flatten(point);
@@ -206,14 +286,40 @@
                 right[d] = layout.neighbor(point, center, d, 1);
             }
         }
+        auto const read = [&](int d, bool plus, int f, int m) {
+            auto const j = plus ? right[d] : left[d];
+            if constexpr (kPhysical) {
+                if (auto const *edge = faces[2 * d + plus])
+                    return cell_simd::load<V>((*edge)[f][m], j);
+            }
+            return cell_simd::load<V>(neighbors[f][m], j);
+        };
+        using Mask = decltype(V{} == V{});
+        Mask troubled(true);
         State<V> mean;
-        for (int f = 0; f < kFieldCount; ++f) {
+        for (int f = 0; f < kFieldCount; ++f)
             mean[f] = cell_simd::load<V>(np1State_[f][0], i);
+        if (threshold > kZero) {
+            constexpr int rho = kDimensionCount;
+            troubled = fuShu(i, rho, mean[rho], threshold, read) ||
+                fuShu(i, rho + 1, mean[rho + 1], threshold, read);
+            // The scratch rows may contain old RK increments. Clear skipped
+            // corrections so applySums still enforces the physical bounds.
+            if (std::experimental::none_of(troubled)) {
+                for (auto &field : corrections)
+                    for (int m = 1; m < kModeVolume; ++m)
+                        cell_simd::store(field[m], i, V(kZero));
+                return;
+            }
+        }
+        if constexpr (kHelmholtz) {
+            // Stage compositions may not yet be available for full recovery.
+            if (!std::experimental::all_of(mean.getDensity() > kZero))
+                throw InvalidMean();
         }
         typename State<V>::PrimitiveJumps const frame(mean);
-        using Mask = decltype(V{} == V{});
         std::array<Mask, kFieldCount> active, changed;
-        active.fill(Mask(true));
+        active.fill(troubled);
         changed.fill(Mask(false));
         // The mean is the final entry and serves only as the end of degree one.
         for (int n = 0; n < kModeVolume - 1; ++n) {
@@ -231,15 +337,13 @@
                 auto const [d, low, factor] = m.bounds[j];
                 State<V> dl, dr, fl, fr;
                 for (int f = 0; f < kFieldCount; ++f) {
-                    auto const& base = neighbors[f][low];
-                    auto const& high = neighbors[f][m.high];
                     auto const mid = cell_simd::load<V>(np1State_[f][low], i);
-                    dl[f] = (mid - cell_simd::load<V>(base, left[d])) * factor;
-                    dr[f] = (cell_simd::load<V>(base, right[d]) - mid) * factor;
+                    dl[f] = (mid - read(d, false, f, low)) * factor;
+                    dr[f] = (read(d, true, f, low) - mid) * factor;
                     // As in RKDGFMM without gravity, subtract the facing
                     // neighbor moment on both sides after scaling by 1/(2k-1).
-                    fl[f] = dl[f] - cell_simd::load<V>(high, left[d]);
-                    fr[f] = dr[f] - cell_simd::load<V>(high, right[d]);
+                    fl[f] = dl[f] - read(d, false, f, m.high);
+                    fr[f] = dr[f] - read(d, true, f, m.high);
                 }
                 auto const l = frame.decompose(dl);
                 auto const r = frame.decompose(dr);
@@ -253,7 +357,7 @@
             // Apply the 1D face relaxation once to the two joint candidates.
             // Burbeau, Sagaut & Bruneau, ECCOMAS 2000, Eqs. (14)-(24).
             // https://congress2.cimne.com/eccomas/proceedings/eccomas2000/pdf/93.pdf#page=8
-            State<V> delta(kZero);
+            State<V> delta{};
             for (int f = 0; f < kFieldCount; ++f) {
                 V const kept = copysign(max(abs(means[f]), abs(faces[f])), a[f]);
                 where(active[f], delta[f]) = kept - a[f];
@@ -392,7 +496,10 @@
                     auto const lower = lowerBounds<V>(modes);
                     V thermalRoom(kOne);
                     if constexpr (useMomentLimiter) {
-                        theta = hydroScale(mean, lower);
+                        // Preserve the uniform finite-volume density safeguard.
+                        theta = reconstructed && !patchFlux
+                            ? findPositivityPreservingTheta(mean, lower)
+                            : hydroScale(mean, lower);
                     } else {
                         theta = findPositivityPreservingTheta(mean, lower);
                     }

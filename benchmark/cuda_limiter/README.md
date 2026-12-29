@@ -105,9 +105,10 @@ warp   d4d108d71b3d20d6c869091a160a36c8db2ea5890f2e55bf074afce1d31f5f32
 
 ## Reproduction
 
-Use a private export of the tested OctoII source and copy this benchmark
-directory there. The CMake target is separate from the production build.
-The parent checkout needs the named revision and the benchmark files.
+Use a private export of the tested OctoII source. The commands pin the
+benchmark and warp header to `7f36bea4` for the historical comparison.
+Current Euler kernels use moment limiting on both uniform and patch meshes.
+The CMake target is separate from the production build.
 The commands below assume Bash and the release dependencies used by
 `benchmark/cuda_hydro`, including HPX, HDF5, Silo and CUDA.
 Choose the CUDA host compiler and architecture appropriate to the device.
@@ -117,8 +118,8 @@ base=d658cd9c789f22ed4dcc76911a574cf5aa3d2ad1
 export TMPDIR=/var/tmp
 study=$(mktemp -d "$TMPDIR/limiter-study.XXXXXXXX")
 git archive "$base" include src tests benchmark/cuda_hydro | tar -C "$study" -xf -
-cp -R benchmark/cuda_limiter "$study/benchmark/"
-cp src/cuda_hydro_limiter.cuh "$study/warp.cuh"
+git archive 7f36bea4 benchmark/cuda_limiter | tar -C "$study" -xf -
+git show 7f36bea4:src/cuda_hydro_limiter.cuh > "$study/warp.cuh"
 cd "$study"
 cp src/cuda_hydro_limiter.cuh serial.cuh
 cp warp.cuh src/cuda_hydro_limiter.cuh

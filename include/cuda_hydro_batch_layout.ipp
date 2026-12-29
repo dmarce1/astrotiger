@@ -32,8 +32,9 @@
         ordinal_ = deviceIndex();
         gamma_ = options.gamma;
         pressureSwitch_ = options.dualEnergy.pressureSwitch;
+        fuShuThreshold_ = options.fuShuThreshold;
         Parameters const params{relativistic ? options.gamma : EulerStateHLLC<double, D>::kGamma,
-            options.dualEnergy.pressureSwitch, {omega.x, omega.y, omega.z}, omega.rotating(), hllc};
+            pressureSwitch_, {omega.x, omega.y, omega.z}, omega.rotating(), hllc, fuShuThreshold_};
         CellMetrics metrics;
         std::vector<Cell<D>> cells(count + imported);
         offset_.resize(layout.size(), -1);

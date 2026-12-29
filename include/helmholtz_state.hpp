@@ -17,6 +17,7 @@
 #include "nuclear_hydro.hpp"
 #endif
 #include "options.hpp"
+#include "primitive_jumps.hpp"
 #include "stellar_composition.hpp"
 
 namespace stellar_eos {
@@ -131,14 +132,7 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
         return gas;
     }
 
-    struct ComponentBasis {
-        HelmholtzState con2char(HelmholtzState const& u) const {
-            return u;
-        }
-        HelmholtzState char2con(HelmholtzState const& u) const {
-            return u;
-        }
-    };
+    using PrimitiveJumps = NewtonianPrimitiveJumps<HelmholtzState, T, dimensions>;
 
     static HelmholtzState fromPrimitive(
         double rho, std::array<double, dimensions> const& velocity, double pressure,

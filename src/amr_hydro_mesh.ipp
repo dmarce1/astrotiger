@@ -47,7 +47,8 @@ void HydroImpl<I, D, Model>::exchangeTraces(
     }
     using distributed::HaloUse;
     constexpr int spatial = Grid::kModeVolume;
-    constexpr int lower = hasTracer ? spatial : Grid::kLowerModes;
+    // Face relaxation compares matching high moments as well as lower modes.
+    constexpr int lower = isSrhd ? Grid::kLowerModes : spatial;
     constexpr int spacetime = kModeSize<D + 1, order>;
     bool const predictor = what == Trace::predictor;
     bool const first = predictor || what == Trace::limitedStart;

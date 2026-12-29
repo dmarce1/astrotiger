@@ -30,30 +30,26 @@ __device__ inline double minmod(double a, double b) {
     return (copysign(.5, a) + copysign(.5, b)) * fmin(fabs(a), fabs(b));
 }
 
-// Both Euler stencils freeze their frame at the central mean. In the
-// moment limiter, the thermal jump always uses the energy residual.
+// Freeze the primitive jumps at the central mean. The energy residual
+// supplies the thermal jump even if the shock sensor uses the tracer.
 template <int D>
 struct Frame {
-    double v[D], kinetic, sound, enthalpy, tau, invAcoustic, pressure;
-    bool fallback;
+    double v[D], kinetic;
 
-    __device__ void set(Vector<D> const &mean, Parameters p, bool characteristic) {
+    __device__ void set(Vector<D> const &mean, Parameters const &p, double *pressure) {
         double const inv = 1 / mean.u[D];
         kinetic = 0;
-        double k = 0;
         for (int d = 0; d < D; ++d) {
             v[d] = mean.u[d] * inv;
             kinetic += .5 * (v[d] * v[d]);
-            k += .5 * inv * mean.u[d] * mean.u[d];
         }
-        if (characteristic) {
+        if (pressure) {
+            double k = 0;
+            for (int d = 0; d < D; ++d)
+                k += .5 * inv * mean.u[d] * mean.u[d];
             double const residual = mean.u[D + 1] - k;
-            fallback = residual <= p.pressureSwitch * mean.u[D + 1];
-            pressure = (p.gamma - 1) * (fallback ? pow(mean.u[D + 2], p.gamma) : residual);
-            sound = sqrt(p.gamma * pressure * inv);
-            enthalpy = (residual + pressure) * inv;
-            tau = mean.u[D + 2] * inv;
-            invAcoustic = 1 / (fallback ? tau : enthalpy);
+            bool const fallback = residual <= p.pressureSwitch * mean.u[D + 1];
+            *pressure = (p.gamma - 1) * (fallback ? pow(mean.u[D + 2], p.gamma) : residual);
         }
     }
 
@@ -74,37 +70,6 @@ struct Frame {
         }
         return a;
     }
-
-    __device__ Vector<D> waves(Vector<D> jump, int axis) const {
-        auto const a = primitive(jump);
-        double const difference = a.u[axis] * (1 / sound);
-        double const sum = (fallback ? a.u[D + 2] : a.u[D + 1]) * invAcoustic;
-        Vector<D> w;
-        for (int j = 0; j < D; ++j)
-            w.u[j + 1] = a.u[j];
-        w.u[axis + 1] = a.u[D - 1];
-        w.u[0] = .5 * (sum - difference);
-        w.u[D] = a.u[D] - sum;
-        w.u[D + 1] = fallback ? a.u[D + 1] - enthalpy * sum : a.u[D + 2] - tau * sum;
-        w.u[D + 2] = .5 * (sum + difference);
-        return w;
-    }
-
-    __device__ Vector<D> reconstruct(Vector<D> const &w, int axis) const {
-        double const sum = w.u[0] + w.u[D + 2];
-        Vector<D> jump;
-        jump.u[D] = w.u[D] + sum;
-        jump.u[D + 1] = kinetic * jump.u[D] + enthalpy * sum;
-        jump.u[D + 2] = tau * sum;
-        jump.u[fallback ? D + 1 : D + 2] += w.u[D + 1];
-        for (int d = 0; d < D; ++d) {
-            double const residual = d == axis ? sound * (w.u[D + 2] - w.u[0]) :
-                w.u[1 + (d == D - 1 ? axis : d)];
-            jump.u[d] = v[d] * jump.u[D] + residual;
-            jump.u[D + 1] += v[d] * residual;
-        }
-        return jump;
-    }
 };
 
 template <int D, bool sr>
@@ -113,15 +78,43 @@ __device__ Modes<D, sr> const &neighbor(
     return i < 0 ? ghosts[-1 - i] : input[i];
 }
 
-// For a total-degree-two basis every parent is a mean or a linear
-// coefficient. Only the x_d^2 child has derivative factor 1/3. The
-// mixed modes each collect two candidates, in increasing axis order.
-template <int D, bool sr>
-__device__ Vector<D, sr> directional(Basis<D> const &b, Cell<D> const &cell,
-    Modes<D, sr> const *input, Modes<D, sr> const *ghosts, Modes<D, sr> const &u,
-    Frame<D> const &frame, int high) {
-    Vector<D, sr> sum{};
-    auto const original = mode(u, high);
+// Extrapolate the central polynomial to each face neighbor's cell mean.
+// On equal-size cells only pure normal Legendre modes survive averaging.
+// The device ghost transfer has already made coarse/fine neighbors local.
+template <int D>
+__device__ bool fuShu(Basis<D> const &b, Cell<D> const &cell,
+    Modes<D, false> const *input, Modes<D, false> const *ghosts, Modes<D, false> const &u,
+    double threshold, int *error) {
+    bool marginal = false;
+    for (int f = D; f <= D + 1; ++f) {
+        auto const &q = u.value[f];
+        double sum = 0, scale = fabs(q[0]);
+        for (int d = 0; d < D; ++d) {
+            int const linear = b.target[d][0];
+            double const even = 6 * q[b.target[d][linear]];
+            double const odd = 2 * q[linear];
+            double const left = neighbor(input, ghosts, cell.low[d]).value[f][0];
+            double const right = neighbor(input, ghosts, cell.high[d]).value[f][0];
+            sum += fabs((q[0] - left) + (even - odd)) + fabs((q[0] - right) + (even + odd));
+            scale = fmax(scale, fmax(fabs(left), fabs(right)));
+        }
+        double const cutoff = threshold * scale;
+        if (fabs(sum - cutoff) <= 32 * DBL_EPSILON * fmax(scale, cutoff))
+            marginal = true;
+        else if (sum > cutoff)
+            return true;
+    }
+    // Replay on the host if roundoff could flip the combined decision.
+    if (marginal)
+        atomicCAS(error, 0, 3);
+    return false;
+}
+
+// The SRHD limiter averages the two directional candidates for mixed modes.
+template <int D>
+__device__ Vector<D, true> directional(Basis<D> const &b, Cell<D> const &cell,
+    Modes<D, true> const *input, Modes<D, true> const *ghosts, Modes<D, true> const &u, int high) {
+    Vector<D, true> sum{};
     for (int d = 0; d < D; ++d) {
         for (int j = 0; j <= D; ++j) {
             if (b.target[d][j] != high)
@@ -130,24 +123,10 @@ __device__ Vector<D, sr> directional(Basis<D> const &b, Cell<D> const &cell,
             auto const &right = neighbor(input, ghosts, cell.high[d]);
             double const factor = j == b.target[d][0] ? 1. / 3 : 1.;
             double const weight = j && j != b.target[d][0] ? .5 : 1.;
-            Vector<D, sr> slope;
             for (int f = 0; f < u.fields; ++f) {
                 double const mid = u.value[f][j];
-                slope.u[f] = minmod(right.value[f][j] - mid, mid - left.value[f][j]);
-            }
-            auto limited = original;
-            if constexpr (!sr) {
-                slope = frame.waves(slope, d);
-                limited = frame.waves(original, d);
-            }
-            for (int f = 0; f < u.fields; ++f)
-                limited.u[f] = minmod(limited.u[f], slope.u[f] * factor);
-            if constexpr (!sr)
-                limited = frame.reconstruct(limited, d);
-            for (int f = 0; f < u.fields; ++f) {
-                double const x = original.u[f], y = limited.u[f];
-                if (sr || (x > 0 && y > 0) || (x < 0 && y < 0))
-                    sum.u[f] += y * weight;
+                double const slope = minmod(right.value[f][j] - mid, mid - left.value[f][j]);
+                sum.u[f] += minmod(u.value[f][high], slope * factor) * weight;
             }
         }
     }
@@ -297,7 +276,7 @@ __device__ double controlMinimum(double x, int lane) {
 template <int D, bool sr>
 __global__ void limitModes(Basis<D> const *basis, Cell<D> const *cells, Parameters params,
     Modes<D, sr> const *input, Modes<D, sr> const *ghosts, Modes<D, sr> *output,
-    Limiter kind, bool patch, LimiterLoss<D> *loss, double *pressure, int *error) {
+    bool patch, LimiterLoss<D> *loss, double *pressure, int *error) {
     using M = Modes<D, sr>;
     constexpr int modes = Basis<D>::modes;
     constexpr int controls = D == 3 ? 27 : 9;
@@ -306,6 +285,7 @@ __global__ void limitModes(Basis<D> const *basis, Cell<D> const *cells, Paramete
     __shared__ M u, v;
     __shared__ Frame<D> frame;
     __shared__ unsigned changed;
+    __shared__ bool troubled;
     __shared__ double theta;
     if (f < M::fields)
         u.value[f][m] = input[i].value[f][m];
@@ -319,27 +299,25 @@ __global__ void limitModes(Basis<D> const *basis, Cell<D> const *cells, Paramete
         } else {
             if (!(mean.u[D] > 0 && mean.u[D + 1] > 0 && mean.u[D + 2] > 0))
                 atomicCAS(error, 0, 3);
-            frame.set(mean, params, kind == Limiter::characteristic);
-            if (pressure)
-                pressure[i] = frame.pressure;
+            frame.set(mean, params, pressure ? pressure + i : nullptr);
+            troubled = params.fuShuThreshold <= 0 ||
+                fuShu(*basis, cells[i], input, ghosts, u, params.fuShuThreshold, error);
         }
     }
     __syncthreads();
     Vector<D, sr> a;
     if (t < modes) {
-        if (t == 0)
-            a = mode(u, 0);
-        else if constexpr (sr)
-            a = directional(*basis, cells[i], input, ghosts, u, frame, t);
-        else if (kind == Limiter::moments)
+        if constexpr (sr)
+            a = t ? directional(*basis, cells[i], input, ghosts, u, t) : mode(u, 0);
+        else if (t && troubled)
             a = moment(*basis, cells[i], input, ghosts, u, frame, t, changed);
         else
-            a = directional(*basis, cells[i], input, ghosts, u, frame, t);
+            a = mode(u, t);
     }
     __syncthreads();
     if (t < modes) {
         if constexpr (!sr) {
-            if (t && kind == Limiter::moments) {
+            if (t && troubled) {
                 if (t <= D) {
                     for (int j = 0; j < M::fields; ++j)
                         if (!(changed & (1u << j)))
@@ -374,7 +352,7 @@ __global__ void limitModes(Basis<D> const *basis, Cell<D> const *cells, Paramete
             theta = fmin(positive(rho, minimum[0], patch && D == 3 ? .1 : 0x1p-26),
                 fmin(positive(u.value[D + 1][0], minimum[1]),
                     positive(u.value[D + 2][0], minimum[2])));
-            if (kind == Limiter::moments && minimum[0] < 0x1p-26 * rho)
+            if (minimum[0] < 0x1p-26 * rho)
                 theta = 0;
             if (loss)
                 losses(*basis, u, v, theta, minimum, loss[i]);
