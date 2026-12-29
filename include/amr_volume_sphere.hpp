@@ -22,30 +22,57 @@ namespace d = amr::distributed;
 using m::Cell;
 using m::Layout;
 
+enum class Pulse { none, point, line };
+
 struct Job {
     int width, block;
     bool tree, opaque;
     double threshold, ratio, end;
     int interval = 0;
     bool movie = false, full = false, equilibrium = false;
+    Pulse pulse = Pulse::none;
+
+    bool optical() const { return pulse != Pulse::none; }
+    bool bath() const { return !equilibrium && !optical(); }
+    amr::Topology<3> topology() const { return {{true, true, pulse != Pulse::line}}; }
+
+    // Match opticalRun's reduced clock. Only physical durations enter
+    // transport, energy budgets and snapshots.
+    double stop() const { return optical() ? end / ratio : end; }
+    double physical(double t) const { return optical() ? t * ratio : t; }
 
     void serialize(auto& ar, unsigned) {
-        ar & width & block & tree & opaque & threshold & ratio & end & interval & movie & full & equilibrium;
+        ar & width & block & tree & opaque & threshold & ratio & end & interval & movie & full & equilibrium & pulse;
     }
 
     void check() const {
         m::Job{width, block, false, tree, threshold, ratio, end, interval}.check();
-        if ((movie && full) || (equilibrium && opaque))
+        if ((movie && full) || (opaque && !bath()) || (equilibrium && optical()) ||
+            (optical() && pulse != Pulse::point && pulse != Pulse::line) || !std::isfinite(physical(stop())))
             throw std::invalid_argument("Inconsistent sphere mode");
     }
 
     Setup setup(int order, int level = 0) const {
+        if (optical()) throw std::logic_error("No material setup for an optical pulse");
         return Setup(equilibrium ? "equilibrium_sphere" : "emitting_sphere",
             order, width << level, opaque ? "opaque" : "");
     }
 };
 
-constexpr amr::Topology<3> walls{{true, true, true}};
+// The unit isotropic pulse occupies the central two cells in each
+// transverse dimension at the resolution of the emitting leaves.
+inline Layout pulseLayout(Job const& job) {
+    std::vector<std::vector<Index>> tags(1);
+    if (job.threshold <= 1) {
+        int const mid = job.width / 2;
+        bool const line = job.pulse == Pulse::line;
+        for (int k = line ? 0 : mid - 1; k < (line ? job.width : mid + 1); k += line ? job.block : 1)
+            for (int j : {mid - 1, mid})
+                for (int i : {mid - 1, mid}) tags[0].push_back({i, j, k});
+    }
+    auto const mode = job.tree ? amr::LayoutMode::octree : amr::LayoutMode::patch;
+    return amr::makeLayout<3>(job.width, std::move(tags), mode, job.block, job.topology());
+}
 
 // Use the closest cell to the centre of each tile. For the light bulb,
 // compare its cell-averaged source to the peak. For the vacuum turn-on,
@@ -68,7 +95,7 @@ inline Layout layout(Job const& job, Setup const& base) {
             tags[0].push_back(x);
     });
     auto const mode = job.tree ? amr::LayoutMode::octree : amr::LayoutMode::patch;
-    return amr::makeLayout<3>(n, std::move(tags), mode, b, walls);
+    return amr::makeLayout<3>(n, std::move(tags), mode, b, job.topology());
 }
 
 // Cache only the missing tensor. A full angular solve is reused for
@@ -131,7 +158,7 @@ class Grid {
     void boundary(int p, auto const& visit) const {
         auto const& [l, box] = layout_[p];
         int const n = job_.width << l;
-        for (int a = 0; a < 3; ++a)
+        for (int a = 0; a < (job_.pulse == Pulse::line ? 2 : 3); ++a)
             for (int sign : {-1, 1}) {
                 int const edge = sign < 0 ? 0 : n - 1;
                 if (edge < box.lowerBound(a) || edge >= box.upperBound(a)) continue;
@@ -161,8 +188,22 @@ class Grid {
         });
     }
 
-    void prepare(bool distributed) {
-        auto const base = job_.setup(order), fine = job_.setup(order, 1);
+    void initializePulse(int p) {
+        auto const& [level, box] = layout_[p];
+        int const mid = (job_.width << level) / 2;
+        bool const line = job_.pulse == Pulse::line;
+        double const h = h_ / (1 << level), size = 2 * h;
+        double const density = 1 / (size * size * (line ? 4 : size));
+        forEach(box, [&](Index const& x) {
+            auto const central = [mid](int i) { return i == mid - 1 || i == mid; };
+            if (central(x[0]) && central(x[1]) && (line || central(x[2]))) {
+                isotropic(state_[offset_[p] + box.flatten(x)], density);
+                initial_ += static_cast<long double>(job_.ratio) * h * h * h * density;
+            }
+        });
+    }
+
+    void prepareMaterial(Setup const& base) {
         auto const opacity = base.opacity(1);
         if (job_.equilibrium) {
             if (base.material != Material::none || !base.radial || base.length != 2 ||
@@ -180,8 +221,23 @@ class Grid {
         chi_ = opacity.chi;
         h_ = base.length / job_.width;
         layout_ = layout(job_, base);
+    }
+
+    void prepare(bool distributed) {
+        std::optional<Setup> base, fine;
+        if (job_.optical()) {
+            if (order == 4 && job_.pulse == Pulse::line)
+                throw std::invalid_argument("Line source supports M1 through M3");
+            h_ = 4. / job_.width;
+            layout_ = pulseLayout(job_);
+            refresh_ = true;
+        } else {
+            base.emplace(job_.setup(order));
+            fine.emplace(job_.setup(order, 1));
+            prepareMaterial(*base);
+        }
         amr::ExchangePlanD<3> plan(layout_, job_.width,
-            amr::validateLayout(layout_, job_.width, 1, walls), false);
+            amr::validateLayout(layout_, job_.width, 1, job_.topology()), false);
         if (distributed)
             part_.emplace(layout_, plan, d::partition(layout_, 1, d::sites(), false, AmrPartition::level), true);
         interfaces_ = std::move(plan.interfaces);
@@ -215,11 +271,15 @@ class Grid {
             for (int p = 0; p < patches(); ++p)
                 if (owns(p)) boundary(p, [&](Index const&, int, int, int) { ++count; });
             incoming_.reserve(count);
-        } else bath_.resize(cells);
+        } else if (job_.bath()) bath_.resize(cells);
         if constexpr (order > 1) closure_.tensor.resize(cells);
         for (int p = 0; p < patches(); ++p) {
             auto const& [l, box] = layout_[p];
-            auto const& setup = l ? fine : base;
+            if (job_.optical()) {
+                if (owns(p)) initializePulse(p);
+                continue;
+            }
+            auto const& setup = l ? *fine : *base;
             auto const stride = box.strides();
             if (job_.equilibrium) {
                 if (owns(p)) initializeBulb(p, setup);
@@ -239,7 +299,9 @@ class Grid {
         }
         int const n = job_.width << finest;
         if (!std::isfinite(initial_)) throw std::invalid_argument("Nonfinite sphere energy");
-        maxStep_ = Box({n, n, n}, {base.length, base.length, base.length}).step() / (1 / job_.ratio);
+        double const length = job_.optical() ? 4 : base->length;
+        double const step = Box({n, n, n}, {length, length, length}).step();
+        maxStep_ = job_.optical() ? step : step / (1 / job_.ratio);
     }
 
     void close(int i, U const& u) {
@@ -262,7 +324,7 @@ class Grid {
     }
 
     void face(int i, int j, int a, double tau, double left, double right) {
-        bool const material = job_.equilibrium || (bath_[i] && bath_[j]);
+        bool const material = job_.equilibrium || (job_.bath() && bath_[i] && bath_[j]);
         bool const applied = m::glf(state_[i], state_[j], a, material ? tau : 0.,
             left, right, left ? &trial_[i] : nullptr, right ? &trial_[j] : nullptr, closure_, i, j, false);
         stats_.corrected += applied && left != 0;
@@ -309,7 +371,8 @@ public:
         }
         if (distributed) {
             double const shape = 16384. * order + 128. * job.width + job.block;
-            double const cadence = 32. * job.interval + 16 * job.equilibrium + 8 * job.full +
+            double const cadence = 128. * job.interval + 32 * int(job.pulse) +
+                16 * job.equilibrium + 8 * job.full +
                 4 * job.movie + 2 * job.tree + job.opaque;
             std::array<double, 4> const settings{shape, cadence, job.threshold, job.ratio};
             bad |= settings != d::maximum(settings);
@@ -336,10 +399,11 @@ public:
         return state_[offset_[p] + layout_[p].box.flatten(x)];
     }
 
-    bool step(double dt, bool veto = false) {
-        bool const bad = !(dt > 0 && dt <= maxStep_ && dt / job_.ratio > 0 &&
-            time_ + dt > time_ && std::isfinite(time_ + dt)) || steps_ == std::numeric_limits<long long>::max();
-        std::array<double, 4> const local{double(bad), dt, -dt, 0};
+    bool step(double tick, bool veto = false) {
+        double const dt = job_.physical(tick);
+        bool const bad = !(tick > 0 && tick <= maxStep_ && std::isfinite(dt) && dt / job_.ratio > 0 &&
+            time_ + tick > time_ && std::isfinite(time_ + tick)) || steps_ == std::numeric_limits<long long>::max();
+        std::array<double, 4> const local{double(bad), tick, -tick, 0};
         auto const check = part_ ? d::maximum(local) : local;
         if (check[0] || check[1] != -check[2]) throw std::invalid_argument("Invalid sphere step");
 
@@ -374,7 +438,7 @@ public:
             }
             // A finite physical step can have an unrepresentable dt * chi.
             // Keep the usual rounding order away from the overflow boundary.
-            double const z = dt < std::numeric_limits<double>::max() / chi_ ?
+            double const z = job_.optical() ? tick : dt < std::numeric_limits<double>::max() / chi_ ?
                 dt * chi_ / job_.ratio : (dt / job_.ratio) * chi_;
             for (int p = 0; p < patches(); ++p) {
                 if (!owns(p)) continue;
@@ -383,7 +447,9 @@ public:
                 int const end = offset_[p] + box.volume();
                 for (int i = offset_[p]; i < end; ++i) {
                     auto& u = trial_[i];
-                    if (job_.equilibrium) {
+                    if (job_.optical()) {
+                        plane::scatter(u, tick);
+                    } else if (job_.equilibrium) {
                         double const power = power_[i] * dt;
                         isotropic(u, power / job_.ratio);
                         plane::scatter(u, z);
@@ -411,7 +477,7 @@ public:
         refresh_ = false;
         source_ += source;
         escape_ += escaped;
-        time_ += dt;
+        time_ += tick;
         ++steps_;
         return true;
     }

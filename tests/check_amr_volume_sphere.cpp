@@ -219,6 +219,7 @@ struct Reference {
 
     int n;
     double h;
+    bool optical, line;
     std::vector<Leaf> mesh;
     std::vector<int> map;
     std::vector<U> state, trial;
@@ -230,7 +231,8 @@ struct Reference {
     int index(Index x) const { return x[0] + n * (x[1] + n * x[2]); }
 
     explicit Reference(s::Grid<U> const& grid)
-      : n(2 * grid.job().width), h((grid.job().equilibrium ? 2. : 4.) / n), map(n * n * n, -1) {
+      : n(2 * grid.job().width), h((grid.job().equilibrium ? 2. : 4.) / n), optical(grid.job().optical()),
+        line(grid.job().pulse == s::Pulse::line), map(n * n * n, -1) {
         for (int p = 0; p < grid.patches(); ++p) {
             auto const& [l, box] = grid.mesh()[p];
             int const b = l ? 1 : 2;
@@ -255,6 +257,20 @@ struct Reference {
         if (std::ranges::find(map,-1) != map.end()) throw std::logic_error("Gap in sphere mesh");
         state.resize(mesh.size());
         trial.resize(mesh.size());
+        if (optical) {
+            // Unit impulse distributed over the central 8 fine cells
+            // or over a 2-by-2 column along the entire z axis.
+            for (std::size_t i = 0; i < mesh.size(); ++i) {
+                auto& a = mesh[i];
+                a.chi = 0;
+                auto const central = [&](int x) { return std::abs(2*x+1-n) == 1; };
+                if (!central(a.base[0]) || !central(a.base[1]) || (!line && !central(a.base[2]))) continue;
+                if (a.side != 1) throw std::logic_error("Coarse pulse leaf");
+                double const e = 1 / ((line ? 4*n : 8) * h * h * h);
+                v::isotropic(state[i], e);
+                initial += static_cast<long double>(grid.job().ratio) * e * h * h * h;
+            }
+        }
         if (grid.job().equilibrium) {
             v::Setup const coarse("equilibrium_sphere", order<U>, n / 2);
             v::Setup const fine("equilibrium_sphere", order<U>, n);
@@ -294,6 +310,7 @@ struct Reference {
                     v::add(packet, sign, flux[axis]);
                     Index origin = a.base;
                     origin[axis] += sign < 0 ? -1 : a.side;
+                    if (line && axis == 2) origin[axis] = (origin[axis] + n) % n;
                     if (origin[axis] < 0 || origin[axis] >= n) {
                         if (!power.empty()) {
                             auto x = a.x;
@@ -336,7 +353,15 @@ struct Reference {
         state.swap(trial);
         for (std::size_t i = 0; i < mesh.size(); ++i) {
             double const width = h * mesh[i].side;
-            if (power.empty()) {
+            if (optical) {
+                // Independent backward Euler scattering toward isotropy.
+                auto& u = state[i];
+                for (std::size_t k = 1; k < u.size(); ++k) {
+                    double const fraction = (k == 4 || k == 7) ? 1. / 3 :
+                        (k == 16 || k == 23) ? .2 : k == 19 ? 1. / 15 : 0.;
+                    u[k] = (u[k] + dt / ratio * fraction * u[0]) / (1 + dt / ratio);
+                }
+            } else if (power.empty()) {
                 emitted += width * width * width * ratio * source(state[i], mesh[i].chi, dt / ratio);
             } else {
                 // Independently damp deviations from an isotropic tensor.
@@ -357,30 +382,34 @@ struct Reference {
 // Each owner checks all its own leaves. Check every restricted field
 // on the console. Repeat a rejected step collectively.
 template <class U>
-bool mixed(bool tree, bool bulb = false) {
-    double const ratio = tree ? 2. : 1.;
-    Job const job{12, 2, tree, tree && !bulb, .08, ratio, ratio * (bulb ? .06 : .25), 0, false, true, bulb};
+bool mixed(bool tree, bool bulb = false, s::Pulse pulse = s::Pulse::none) {
+    bool const optical = pulse != s::Pulse::none, line = pulse == s::Pulse::line;
+    double const ratio = optical ? (tree ? 1. : 2.) : (tree ? 2. : 1.);
+    double const duration = optical ? (tree ? .20 : .35) : (bulb ? .06 : .25);
+    Job const job{optical && !tree ? 10 : 12, 2, tree, tree && !bulb && !optical, .08,
+        ratio, ratio * duration, 0, false, true, bulb, pulse};
     s::Grid<U> grid(job);
     bool const root = !d::rank();
     Reference<U> ref(grid);
     bool ok = true;
     double worst = 0;
     v::adaptive_m1::Summary stats;
-    while (grid.time() < job.end) {
-        double const dt = std::min(job.end - grid.time(), grid.maxStep());
-        if (grid.steps() == 2) {
+    while (grid.time() < job.stop()) {
+        double const dt = std::min(job.stop() - grid.time(), grid.maxStep());
+        auto const beforeSteps = grid.steps();
+        if (optical ? grid.time() + dt == job.stop() : beforeSteps == 2) {
             auto const time = grid.time();
             auto const src = grid.source(), esc = grid.escape();
             std::vector<U> before;
             for (auto const& a : ref.mesh)
                 if (grid.owns(a.p)) before.push_back(grid.sample(a.p, a.x));
             ok &= !grid.step(dt, d::rank() + 1 == d::sites());
-            ok &= grid.time() == time && grid.steps() == 2 && grid.source() == src && grid.escape() == esc;
+            ok &= grid.time() == time && grid.steps() == beforeSteps && grid.source() == src && grid.escape() == esc;
             std::size_t j = 0;
             for (auto const& a : ref.mesh)
                 if (grid.owns(a.p)) ok &= before[j++] == grid.sample(a.p, a.x);
         }
-        ref.advance(dt, job.ratio);
+        ref.advance(job.physical(dt), job.ratio);
         if (!grid.step(dt)) throw std::runtime_error("Rejected mixed sphere step");
         for (std::size_t i = 0; i < ref.mesh.size(); ++i) {
             auto const& a = ref.mesh[i];
@@ -396,7 +425,7 @@ bool mixed(bool tree, bool bulb = false) {
     long double esc = 0;
     for (auto a : ref.escaped) {
         esc += a;
-        ok &= a > 0 && std::abs(a - ref.escaped[0]) < 1.e-13;
+        ok &= optical ? a == 0 : a > 0 && std::abs(a - ref.escaped[0]) < 1.e-13;
     }
     s::collect(grid, true, stats, [&](auto const& rows, auto, auto, auto) {
         int const n = job.width;
@@ -408,7 +437,7 @@ bool mixed(bool tree, bool bulb = false) {
             int const j = x[0] / 2 + n * (x[1] / 2 + n * (x[2] / 2));
             double const w = a.side == 1 ? .125 : 1.;
             v::add(expected[j], w, ref.state[i]);
-            if (!bulb) rho[j] += w * (a.chi != 0);
+            if (job.bath()) rho[j] += w * (a.chi != 0);
         }
         long double energy = 0;
         std::array<double,3> flux{};
@@ -418,6 +447,7 @@ bool mixed(bool tree, bool bulb = false) {
             energy += u[0];
             ok &= rows.gas[i][3] == rho[i] && difference(u, expected[i]) < 2.e-11;
             for (int a = 0; a < 3; ++a) flux[a] = std::max(flux[a], std::abs(u[a+1]));
+            if (line) ok &= difference(u, rows[i % (n*n)]) < 2.e-11;
             if constexpr (order<U> > 1) transverse = std::max(transverse, std::abs(u[5]));
             if constexpr (order<U> == 4) {
                 int const x = i % n, y = i / n % n;
@@ -435,7 +465,12 @@ bool mixed(bool tree, bool bulb = false) {
             ok &= std::abs(rows.source - .01 * job.end) < 1.e-14 &&
                 std::abs(rows.initial - ref.initial) < 1.e-13 && grid.steps() == 3;
         }
-        ok &= flux[0] > 0 && std::abs(flux[0]-flux[1]) < 2.e-11 && std::abs(flux[0]-flux[2]) < 2.e-11;
+        if (optical) {
+            ok &= std::abs(rows.initial - ratio) < 1.e-13 && std::abs(ref.initial - ratio) < 1.e-13 &&
+                rows.source == 0 && rows.escape == 0 && grid.steps() == (tree ? 5 : 7);
+        }
+        ok &= flux[0] > 0 && std::abs(flux[0]-flux[1]) < 2.e-11;
+        ok &= line ? flux[2] < 2.e-11 : std::abs(flux[0]-flux[2]) < 2.e-11;
         if constexpr (order<U> > 1) ok &= transverse > 0;
         if constexpr (order<U> == 4) {
             ok &= fourth > 1.e-10;
@@ -443,13 +478,14 @@ bool mixed(bool tree, bool bulb = false) {
         }
         ok &= std::abs(energy - rows.initial + rows.escape - rows.source) < 1.e-12 &&
             std::abs(rows.source - ref.emitted) < 2.e-11 && std::abs(rows.escape - esc) < 2.e-11;
+        if (optical) std::printf("%s ", line ? "line" : "point");
         std::printf("sphere M%d tree=%d max=%.3g seam=%.6g src=%.12Lg escape=%.8Lg "
             "balance=%.3Lg flux=%.8g Pxy=%.6g\n", order<U>, tree, worst, peak, rows.source, rows.escape,
             energy - rows.initial + rows.escape - rows.source, flux[0], transverse);
     });
     if (root) {
         stats.print(grid.steps(), order<U>);
-        ok &= stats.fine > 0 && stats.fine < stats.cells && (bulb ? !stats.corrected : stats.corrected > 0);
+        ok &= stats.fine > 0 && stats.fine < stats.cells && (job.bath() ? stats.corrected > 0 : !stats.corrected);
         if (bulb) {
             ok &= stats.cells == (tree ? 2176u : 5312u) && stats.fine == (tree ? 512u : 4096u);
             if (d::sites() > 1) {
@@ -464,7 +500,7 @@ bool mixed(bool tree, bool bulb = false) {
         else ok &= !stats.active && !stats.mixed && !stats.bytes && !stats.packets;
     }
     if constexpr (order<U> == 4) {
-        if (root && d::sites() > 1) {
+        if (!optical && root && d::sites() > 1) {
             // W12 B2, six accepted steps plus one rejected trial. Count
             // deduplicated angular donors, excluding the final report.
             auto const donors = d::sites() == 2 ? (tree ? 517 : 1106) : (tree ? 845 : 2042);
@@ -545,7 +581,79 @@ bool largeRatio() {
         std::abs(emitted - control.source()) < 1.e-13;
 }
 
-bool verify(bool fourth, bool bulb) {
+// One coarse patch leaves the additional HPX localities idle. The
+// native vacuum stencil loses energy on this run, including for M4.
+template <class U>
+bool opticalUniform(s::Pulse pulse) {
+    bool const line = pulse == s::Pulse::line;
+    Job const job{4, 4, false, false, 2., 1.5, .90, 0, false, true, false, pulse};
+    s::Grid<U> grid(job);
+    v::Box const box({4,4,4}, {4,4,4});
+    std::vector<U> state(box.size()), trial(box.size());
+    for (int k = line ? 0 : 1; k < (line ? 4 : 3); ++k)
+        for (int j : {1,2})
+            for (int i : {1,2}) v::isotropic(state[i + 4*j + 16*k], line ? 1./16 : 1./8);
+    auto const vacuum = [](int, Index, int, int sign, U const& u, U const& f) {
+        U out{};
+        v::add(out, .5, u);
+        v::add(out, .5 * sign, f);
+        return out;
+    };
+    long double escaped = 0;
+    bool ok = grid.maxStep() == box.step() && grid.patches() == 1;
+    for (double t = 0; t < job.end / job.ratio;) {
+        double const dt = std::min(job.end / job.ratio - t, box.step());
+        escaped -= v::transport(box, state, trial, {}, {false,false,line}, dt * job.ratio,
+            job.ratio, false, vacuum);
+        for (auto& u : trial) problems::plane::scatter(u, dt);
+        state.swap(trial);
+        if (!grid.step(dt)) throw std::runtime_error("Rejected optical step");
+        t += dt;
+    }
+    v::adaptive_m1::Summary stats;
+    s::collect(grid, true, stats, [&](auto const& rows, auto steps, double t, bool) {
+        double worst = 0;
+        for (int i = 0; i < box.size(); ++i)
+            worst = std::max(worst, difference(rows[i], state[i]));
+        ok &= worst < 2.e-11 && steps == 3 && t == job.physical(job.stop()) &&
+            rows.initial == job.ratio && rows.source == 0 && escaped > 0 &&
+            std::abs(escaped - rows.escape) < 1.e-13 && !stats.packets && !stats.bytes;
+        std::printf("%s M%d native max=%.6g escape=%.9Lg idle=%zu\n",
+            line ? "line" : "point", order<U>, worst, rows.escape, std::size_t(d::sites()-1));
+    });
+    return ok;
+}
+
+bool opticalChecks() {
+    Job job{8, 2, true, false, .08, 1., .06};
+    job.pulse = s::Pulse::line;
+    bool ok = true;
+    try {
+        s::Grid<v::M4> invalid(job);
+        ok = false;
+    } catch (std::invalid_argument const&) {}
+    if (d::sites() > 1) {
+        if (!d::rank()) job.pulse = s::Pulse::point;
+        try {
+            s::Grid<v::M1> mismatch(job);
+            ok = false;
+        } catch (std::invalid_argument const&) {}
+    }
+    auto const check = [&]<class U>(s::Pulse pulse) {
+        ok &= opticalUniform<U>(pulse);
+        for (bool tree : {true, false}) ok &= mixed<U>(tree, false, pulse);
+    };
+    for (auto pulse : {s::Pulse::point, s::Pulse::line}) {
+        check.operator()<v::M1>(pulse);
+        check.operator()<v::M2>(pulse);
+        check.operator()<v::M3>(pulse);
+        if (pulse == s::Pulse::point) check.operator()<v::M4>(pulse);
+    }
+    return ok;
+}
+
+bool verify(bool fourth, bool bulb, bool optical) {
+    if (optical) return opticalChecks();
     bool ok = negative();
     if (bulb) {
         Job job{8, 2, true, false, .08, 1., .06};
@@ -602,6 +710,7 @@ int main(int argc, char** argv) {
     options.add_options()("sites", hpx::program_options::value<int>()->default_value(1),
         "Expected number of HPX localities");
     options.add_options()("m4", "Run the full angular M4 controls");
+    options.add_options()("optical", "Check the point and line pulses");
     options.add_options()("equilibrium", "Check the Gaussian scattering sphere");
     params.desc_cmdline = options;
     return hpx::init([](hpx::program_options::variables_map& vm) {
@@ -610,10 +719,11 @@ int main(int argc, char** argv) {
         if (ok) {
             bool const fourth = vm.count("m4");
             bool const bulb = vm.count("equilibrium");
+            bool const optical = vm.count("optical");
             std::vector<hpx::future<bool>> results;
             for (auto const& peer : hpx::find_remote_localities())
-                results.push_back(hpx::async<checkSphereAction>(peer, fourth, bulb));
-            ok = sphere_test::verify(fourth, bulb);
+                results.push_back(hpx::async<checkSphereAction>(peer, fourth, bulb, optical));
+            ok = sphere_test::verify(fourth, bulb, optical);
             for (auto& result : results) ok &= result.get();
         }
         hpx::finalize();
