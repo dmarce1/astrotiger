@@ -115,6 +115,9 @@
     "streaming_wave_m1":   ["rad", 18, 0.39],
     "streaming_wave_m2":   ["rad", 18, 0.39],
     "streaming_wave_m3":   ["rad", 18, 0.39],
-    "streaming_wave_m4":   ["rad", 18, 0.39]
+    "streaming_wave_m4":   ["rad", 18, 0.39],
+    "su_olson_m1":         ["rad", 12, 0.05],
+    "su_olson_m2":         ["rad", 12, 0.05],
+    "su_olson_m3":         ["rad", 12, 0.05]
   }
 }
