@@ -18,6 +18,7 @@
 #if defined(OCTOII_NUCLEAR) && defined(OCTOII_HELMHOLTZ)
 #include "nuclear_hydro.hpp"
 #endif
+#include "amr_problem_options.hpp"
 #include "options.hpp"
 #include "problem_catalog.hpp"
 #include "problems.hpp"
@@ -210,7 +211,8 @@ bool processOptions(int argc, char* argv[]) {
         ("amr.blockSize", withDefault(opts.amr.blockSize), "cells per axis in an octree leaf")
         ("amr.levels", withDefault(opts.amr.levels), "maximum number of refinements")
         ("amr.ratio", withDefault(opts.amr.ratio), "integer refinement factor per axis and subcycled level")
-        ("amr.threshold", withDefault(opts.amr.threshold), "relative density or energy jump to refine")
+        ("amr.threshold", withDefault(opts.amr.threshold), "relative density or energy jump or shadow discrepancy to refine")
+        ("amr.shadow", withDefault(opts.amr.shadow), "tag periodic Euler patches using an independently evolved 2:1 shadow")
         ("amr.radiationCellsPerAxis", po::value<int>(&opts.amr.radiationCellsPerAxis),
             "radiation_hydro_3d radiation base width (default grid.cellsPerAxis)")
         ("amr.radiationLevels", po::value<int>(&opts.amr.radiationLevels),
@@ -798,6 +800,18 @@ bool processOptions(int argc, char* argv[]) {
     if (opts.amr.levels < 0 || opts.amr.regridInterval < 0 ||
         !(opts.amr.threshold > 0 && std::isfinite(opts.amr.threshold))) {
         throw std::invalid_argument("Expected nonnegative AMR levels and interval, positive threshold");
+    }
+    if (opts.amr.shadow) {
+        namespace catalog = problems::catalog_detail;
+        auto const name = catalog::normalize(benchmark);
+        if (!opts.amr.levels || opts.amr.ratio != 2 || !opts.amr.regridInterval ||
+            (opts.grid.cellsPerAxis && opts.grid.cellsPerAxis < 4))
+            throw std::invalid_argument("--amr.shadow requires levels>0, ratio=2, regridInterval>0 and width>=4");
+        if (!(catalog::planarHydro(name) || name == "sod_3d" || name == "sedov_3d" ||
+                catalog::volumeEuler(name)) || opts.gravity.selfGravity || opts.gravity.darkMatter ||
+            opts.run.mode == "srhd" || hydro.eos != "ideal" || hydro.weno() ||
+            hydro.species || opts.reacting())
+            throw std::invalid_argument("--amr.shadow requires periodic modal ideal Euler without gravity, species or reactions");
     }
     auto const &partition = values["amr.partition"].as<std::string>();
     if (partition == "morton") {
