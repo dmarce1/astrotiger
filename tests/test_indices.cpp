@@ -331,6 +331,45 @@ TEST(Matrix, IntegralTraceChecksTheFinalSum) {
     EXPECT_THROW(matrixTrace((SquareMatrix<unsigned, 2>{~0u, 0, 0, 1})), std::overflow_error);
 }
 
+TEST(Matrix, IntegerArithmeticRejectsUnrepresentableEntries) {
+    auto const check = []<typename M>() {
+        constexpr int high = std::numeric_limits<int>::max(), low = std::numeric_limits<int>::min();
+        constexpr M big(high), small(low), one(1);
+        static_assert(big + small == M(-1));
+        static_assert(small - small == M(0));
+        static_assert(-big == M(-high));
+        EXPECT_THROW(big + one, std::overflow_error);
+        EXPECT_THROW(small - one, std::overflow_error);
+        EXPECT_THROW(-small, std::overflow_error);
+        EXPECT_THROW(small / -1, std::overflow_error);
+        EXPECT_THROW(one / 0, std::domain_error);
+        auto copy = big;
+        EXPECT_THROW(copy += one, std::overflow_error);
+        EXPECT_EQ(copy, big);
+    };
+    check.template operator()<Matrix<int, 1, 1>>();
+    check.template operator()<Matrix<int, 2, 1>>();
+    check.template operator()<Matrix<int, 2, 3>>();
+    Matrix<unsigned, 2, 1> const positive{0, 1};
+    EXPECT_THROW(-positive, std::overflow_error);
+    EXPECT_THROW(positive - positive * 2u, std::overflow_error);
+}
+
+TEST(Matrix, IntegerDivisionChecksTheDestinationWidth) {
+    using I = std::int16_t;
+    Matrix<I, 2, 1> x{-32768, 3};
+    EXPECT_EQ((x / -1)(0), 32768);
+    EXPECT_THROW(x / I(-1), std::overflow_error);
+    EXPECT_THROW(x /= -1, std::overflow_error);
+    EXPECT_THROW(x /= 0u, std::domain_error);
+    EXPECT_EQ((x / std::int64_t(-2))(1), -1);
+    EXPECT_THROW(x / 2u, std::overflow_error);
+    x /= 2u;
+    EXPECT_EQ(x, (Matrix<I, 2, 1>{-16384, 1}));
+    Matrix<unsigned, 2, 1> u{2, 4};
+    EXPECT_THROW(u /= -2, std::overflow_error);
+}
+
 TEST(Matrix, SingleIntegerProductsRejectOverflow) {
     using I = std::int16_t;
     Matrix<I, 2, 1> const a{30000, 1};

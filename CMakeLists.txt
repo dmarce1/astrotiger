@@ -691,6 +691,7 @@ add_hpx_executable(
   HEADERS
     ${octoII_header}
 )
+include(cmake/binary_puncture.cmake)
 include(cmake/amr_spacetime.cmake)
 include(cmake/amr_noh.cmake)
 include(cmake/amr_corner.cmake)
