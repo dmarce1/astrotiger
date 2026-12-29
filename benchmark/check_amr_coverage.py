@@ -61,7 +61,8 @@ RT = ("rayleigh_taylor", "rayleigh_taylor_3d")
 MACH = ("double_mach", "double_mach_3d")
 PHYSICAL = ("implosion", "implosion_3d", "noh", "noh_3d", *RT, *MACH)
 GRAY_VOLUME = tuple(f"radiation_3d_m{degree}" for degree in range(1, 4))
-VOLUME_MOMENTS = GRAY_VOLUME + tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
+WALL_VOLUME = tuple(f"marshak_3d_m{degree}" for degree in range(1, 4))
+VOLUME_MOMENTS = GRAY_VOLUME + WALL_VOLUME + tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
                        for degree in (1, 2, 3))
 SLAB_P1 = "gaussian_pulse_p1"
 CUBE_P1 = "gaussian_pulse_3d_p1"
@@ -96,7 +97,7 @@ def options(problem, family, width, threshold=0.08):
     if problem in MACH:
         stop = ".02"
     if problem in VOLUME_MOMENTS:
-        stop = ".06"
+        stop = ".25" if problem in WALL_VOLUME else ".06"
     interval = 4 if problem == ROTOR else 0
     result = [f"--run.problem={problem}", f"--grid.cellsPerAxis={width}",
               f"--run.finalTime={stop}", "--output.enabled=true", "--amr.levels=1",
@@ -105,7 +106,7 @@ def options(problem, family, width, threshold=0.08):
     if problem in AXIAL or problem in GRAY_SLAB:
         result.append("--grid.order=1")
     if problem in VOLUME_MOMENTS:
-        result += ["--grid.order=1", "--output.interval=5" if problem in GRAY_VOLUME else "--output.interval=11"]
+        result += ["--grid.order=1", "--output.interval=5" if problem in GRAY_VOLUME + WALL_VOLUME else "--output.interval=11"]
     if family in ("volume_tube", "physical"):
         result += ["--grid.order=1", "--hydro.integrator=rk"]
         if problem[:-3] in TUBES or problem.startswith("implosion") or problem in MACH:
@@ -723,7 +724,7 @@ def compare_physical(args, root, name, width):
     return dict(comparison="exact physical profiles and budgets", traffic=work, diagnostics=state)
 
 
-def check_volume_moments(report, diagnostics, n):
+def check_volume_moments(report, diagnostics, n, steps=11):
     if (report["backend"] != "cpu" or int(report["sites"]) != 2 or
             not n**3 < int(report["cells"]) < (2*n)**3 or
             8 * (int(report["cells"]) - n**3) != 7 * int(report["fine_cells"]) or
@@ -732,7 +733,7 @@ def check_volume_moments(report, diagnostics, n):
                                           "active_mixed")) <= 0):
         raise ValueError("missing mixed Cartesian moment work")
     if (any(int(diagnostics[k]) != n for k in ("nx", "ny", "nz")) or
-            diagnostics["steps"] != report["steps"] or int(report["steps"]) != 11 or
+            diagnostics["steps"] != report["steps"] or int(report["steps"]) != steps or
             not 0 <= float(diagnostics["energy_residual"]) < 1.e-8 or
             not 0 < float(diagnostics["radiation_integral"]) < math.inf or
             any(float(diagnostics[k]) for k in ("max_abs_Hz", "max_z_energy_jump"))):
@@ -767,28 +768,53 @@ def check_moving_cell(row):
     return vx
 
 
+def check_wall_residuals(serial, distributed):
+    key = "energy_residual"
+    if (any(not 0 <= float(s[key]) <= 1.e-12 for s in (serial, distributed)) or
+            serial != {**distributed, key: serial[key]}):
+        raise ValueError("inconsistent Marshak diagnostics")
+
+
+def check_marshak_volume(state, radiation, heat):
+    left, right, material = (float(state[k]) for k in ("boundary_left", "boundary_right", "material_integral"))
+    if (not 0 < left < math.inf or not math.isfinite(right) or
+            not math.isclose(radiation, float(state["radiation_integral"]), rel_tol=1.e-9) or
+            not math.isclose(heat, material, rel_tol=1.e-12) or
+            not math.isclose(radiation + heat, 2.e-12 + left + right, rel_tol=1.e-10)):
+        raise ValueError("invalid Marshak volume energy balance")
+
+
 def compare_volume_moments(args, root, name, width, *threshold):
     flags = options(name, "rad", width, *threshold)
+    wall = name in WALL_VOLUME
     for distributed in (False, True):
         folder = root / ("two" if distributed else "one")
         folder.mkdir()
         output = patches.run([*patches.command(args, distributed), *flags], folder)
         setup, state = fields(output, "problem="), fields(output, "nx=")
         report = fields(output, f"volume_{name[-2:]} ")
+        if wall:
+            state.update(fields(output, "boundary_left="))
         if not distributed:
             reference = setup, state
             mesh = report["cells"], report["fine_cells"], report["corrected"]
-    if (setup["problem"] != name or setup["order"] != "1" or float(setup["final_time"]) != .06 or
-            reference != (setup, state) or mesh != (report["cells"], report["fine_cells"], report["corrected"])):
+    # Wall energy is summed per owner, with remote terms rounded to double.
+    # Check both residuals and retain the raw values, even when the fields match.
+    serial = reference[1]
+    if wall:
+        check_wall_residuals(serial, state)
+    if (setup["problem"] != name or setup["order"] != "1" or float(setup["final_time"]) != (.25 if wall else .06) or
+            reference[0] != setup or (not wall and serial != state) or mesh != (report["cells"], report["fine_cells"], report["corrected"])):
         raise ValueError(f"different Cartesian moment diagnostics for {name}")
-    check_volume_moments(report, state, width)
+    steps = 23 if wall else 11
+    check_volume_moments(report, state, width, steps)
     paths = {p.name for p in folder.iterdir()}
     if (name + ".csv" not in paths or not any(p.endswith(".slices.csv") for p in paths) or
             paths != {p.name for p in (root / "one").iterdir()} or
             any(not filecmp.cmp(root / "one" / p, folder / p, shallow=False) for p in paths)):
         raise ValueError(f"different Cartesian volume or slices for {name}")
-    if name in GRAY_VOLUME:
-        expected = {name + f".{step}.slices.csv" for step in (0, 5, 10, 11)}
+    if name in GRAY_VOLUME or wall:
+        expected = {name + f".{step}.slices.csv" for step in (*range(0, steps, 5), steps)}
         if paths != expected | {name + ".csv"} or float(state["c_over_chat"]) != 1:
             raise ValueError("incomplete Cartesian exchange output")
     with (folder / (name + ".csv")).open() as stream:
@@ -799,7 +825,7 @@ def compare_volume_moments(args, root, name, width, *threshold):
                               "rho", "vx", "vy", "vz", "gas_energy"]:
             raise ValueError("wrong Cartesian moment columns")
         count = 0
-        energy = momentum = 0.
+        energy = momentum = heat = 0.
         changed = False
         for row in rows:
             if (None in row or None in row.values() or not all(math.isfinite(float(v)) for v in row.values())
@@ -811,6 +837,13 @@ def compare_volume_moments(args, root, name, width, *threshold):
                 changed |= abs(vx - .01) > 1.e-12
                 energy += float(row["gas_energy"]) + float(row["E"])
                 momentum += vx + float(row["Hx"])
+            if wall:
+                e, material = float(row["E"]), float(row["gas_energy"])
+                if (min(e, material) <= 0 or abs(float(row["Hx"])) > e or
+                        any(float(row[k]) for k in ("rho", "vx", "vy", "vz"))):
+                    raise ValueError("invalid stationary Marshak volume")
+                energy += e
+                heat += material
             if third:
                 check_axial_third(row)
             count += 1
@@ -820,6 +853,9 @@ def compare_volume_moments(args, root, name, width, *threshold):
                 not math.isclose(energy / count, .01015, rel_tol=1.e-11) or
                 not math.isclose(momentum / count, .01, rel_tol=1.e-11)):
             raise ValueError("invalid Cartesian gas exchange or budget")
+        if wall:
+            check_marshak_volume(state, energy / count, heat / count)
+            state["serial_energy_residual"] = serial["energy_residual"]
     return dict(comparison="exact Cartesian moment volume and slices", traffic=report, diagnostics=state)
 
 
