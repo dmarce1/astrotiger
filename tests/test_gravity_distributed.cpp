@@ -125,7 +125,8 @@ void periodicTree(int n) {
     // A console-only configuration error must fail collectively before
     // opening channels. The same instance must still accept a valid retry.
     if (n == 4) {
-        for (auto key : {"OCTOII_POISSON_REDUCTION", "OCTOII_POISSON_PLACEMENT"}) {
+        for (auto key : {"OCTOII_POISSON_REDUCTION", "OCTOII_POISSON_PLACEMENT",
+                 "OCTOII_POISSON_HALO", "OCTOII_POISSON_SMOOTH"}) {
             auto const *value = std::getenv(key);
             std::string const saved = value ? value : "";
             bool const present = value != nullptr;
@@ -305,6 +306,72 @@ void isolatedMultigrid(int n, int degree) {
     }
 }
 
+// Reuse the same four solvers for changing, asymmetric sources. Exercise
+// thin slabs, empty ranks and the isolated sample cache on the second solve.
+template <typename Solver>
+void smoothing(int n) {
+    Solver base(n, 1., 1.), paired(n, 1., 1.), fine(n, 1., 1.), one(n, 1., 1.);
+    auto const save = [](char const *key) -> std::string {
+        auto const *value = std::getenv(key);
+        return value ? value : "";
+    };
+    auto const halo = save("OCTOII_POISSON_HALO"), smooth = save("OCTOII_POISSON_SMOOTH");
+    for (int pass = 0; pass < 2; ++pass) {
+        dist::Result control{};
+        auto const run = [&](Solver &solver, char const *exchange, char const *schedule,
+                             dist::Result &report) {
+            if (!dist::rank() && !pass) {
+                setenv("OCTOII_POISSON_HALO", exchange, 1);
+                setenv("OCTOII_POISSON_SMOOTH", schedule, 1);
+            }
+            auto source = solver.scalarSource();
+            for (size_t p = 0; p < source.size(); ++p) {
+                size_t const global = size_t(solver.firstPlane()) * n * n + p;
+                source[p] = 1. + double((global * (7 + pass) + pass) % 29) / 32.;
+            }
+            return solver.solve(report);
+        };
+        double const expected = run(base, "color", "full", control);
+        auto const compare = [&](Solver &solver, char const *schedule, bool exact) {
+            dist::Result report{};
+            double const residual = run(solver, "paired", schedule, report);
+            bool ok = residual >= 0 && residual <= 1.e-11;
+            if (exact) {
+                ok &= expected == residual && control.poissonCycles == report.poissonCycles;
+                if (dist::sites() > 2 && solver.planeCount())
+                    ok &= report.poissonPackets < control.poissonPackets;
+            }
+            auto const close = [&](double x, double y) {
+                return std::isfinite(x) && std::isfinite(y) &&
+                    (exact ? x == y : std::abs(x - y) <= 1.e-10 * std::max(1., std::abs(y)));
+            };
+            for (int i = base.firstPlane(); i < base.firstPlane() + base.planeCount(); ++i)
+                for (int j = 0; j < n; ++j)
+                    for (int k = 0; k < n; ++k) {
+                        ok &= close(solver.potential(i, j, k), base.potential(i, j, k));
+                        auto const a = solver.acceleration(i, j, k);
+                        auto const b = base.acceleration(i, j, k);
+                        for (int d = 0; d < 3; ++d)
+                            ok &= close(a[d], b[d]);
+                    }
+            check(ok, "Paired halo, source refresh or selective smoothing mismatch");
+        };
+        compare(paired, "full", true);
+        compare(fine, "fine", false);
+        compare(one, "one", false);
+    }
+    if (!dist::rank()) {
+        auto const restore = [](char const *key, std::string const &value) {
+            if (value.empty())
+                unsetenv(key);
+            else
+                setenv(key, value.c_str(), 1);
+        };
+        restore("OCTOII_POISSON_HALO", halo);
+        restore("OCTOII_POISSON_SMOOTH", smooth);
+    }
+}
+
 void wideScale() {
     if constexpr (std::numeric_limits<long double>::max_exponent >
             std::numeric_limits<double>::max_exponent) {
@@ -402,6 +469,10 @@ int run(hpx::program_options::variables_map &options) {
         }
         checkAdapter(Method::fft);
         checkAdapter(Method::p3m);
+        for (int n : {8, 32}) {
+            smoothing<dist::PeriodicPoisson>(n);
+            smoothing<dist::IsolatedPoisson>(n);
+        }
         periodicTree(4);
         periodicTree(64);
         isolatedMultigrid(4, 0);

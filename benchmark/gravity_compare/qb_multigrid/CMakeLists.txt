@@ -19,7 +19,7 @@ add_library(fields STATIC ${src}/amr_collectives.cpp ${src}/gravity_multipole.cp
 target_link_libraries(fields PUBLIC HPX::hpx FFTW3::fftw3_hpx)
 target_compile_definitions(fields PUBLIC OCTOII_DISTRIBUTED_GRAVITY OCTOII_GRAVITY_FFTW)
 add_library(slab STATIC ${src}/amr_poisson.cpp)
-target_link_libraries(slab PUBLIC fields)
+target_link_libraries(slab PUBLIC fields patch_work)
 add_executable(compare compare.cpp)
 target_link_libraries(compare PRIVATE slab)
 
