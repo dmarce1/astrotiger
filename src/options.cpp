@@ -212,7 +212,7 @@ bool processOptions(int argc, char* argv[]) {
         ("amr.levels", withDefault(opts.amr.levels), "maximum number of refinements")
         ("amr.ratio", withDefault(opts.amr.ratio), "integer refinement factor per axis and subcycled level")
         ("amr.threshold", withDefault(opts.amr.threshold), "relative density or energy jump or shadow discrepancy to refine")
-        ("amr.shadow", withDefault(opts.amr.shadow), "tag periodic Euler patches using an independently evolved 2:1 shadow")
+        ("amr.shadow", withDefault(opts.amr.shadow), "tag periodic Euler patches using an independently evolved r:1 shadow")
         ("amr.radiationCellsPerAxis", po::value<int>(&opts.amr.radiationCellsPerAxis),
             "radiation_hydro_3d radiation base width (default grid.cellsPerAxis)")
         ("amr.radiationLevels", po::value<int>(&opts.amr.radiationLevels),
@@ -233,8 +233,10 @@ bool processOptions(int argc, char* argv[]) {
     po::options_description physics("Physics");
     physics.add_options()    //
         ("hydro.reconstruction", withDefault(opts.hydro.reconstruction),
-            "spatial reconstruction (modal DG or finite-volume weno)")
+            "spatial reconstruction (modal DG, nodal cubic DG for periodic 2D Euler, or finite-volume weno)")
         ("hydro.integrator", withDefault(opts.hydro.integrator), "hydro time integrator (rk or ader)")
+        ("hydro.fuShuThreshold", withDefault(opts.hydro.fuShuThreshold),
+            "modified Fu-Shu threshold for Newtonian modal DG (0 limits all cells)")
         ("hydro.species", withDefault(opts.hydro.species),
             "number of advected chemical species (0 disables)")
         ("hydro.composition", po::value<std::string>(),
@@ -780,6 +782,11 @@ bool processOptions(int argc, char* argv[]) {
         throw std::invalid_argument("hydro.dualEnergy switches must be finite and nonnegative");
     }
     hydro.checkReconstruction();
+    if (!(hydro.fuShuThreshold >= 0 && std::isfinite(hydro.fuShuThreshold)))
+        throw std::invalid_argument("hydro.fuShuThreshold must be finite and nonnegative");
+    if (hydro.fuShuThreshold > 0 && (hydro.reconstruction != "modal" ||
+            opts.run.mode == "srhd" || problems::isMHD(opts.run.problem) || hydro.eos == "bsk24"))
+        throw std::invalid_argument("hydro.fuShuThreshold requires Newtonian modal DG");
     if (hydro.integrator != "rk" && hydro.integrator != "ader") {
         throw std::invalid_argument("--hydro.integrator must be rk or ader");
     }
@@ -806,12 +813,22 @@ bool processOptions(int argc, char* argv[]) {
     if (opts.amr.shadow) {
         namespace catalog = problems::catalog_detail;
         auto const name = catalog::normalize(benchmark);
-        if (!opts.amr.levels || opts.amr.ratio != 2 || !opts.amr.regridInterval ||
-            (opts.grid.cellsPerAxis && opts.grid.cellsPerAxis < 4))
-            throw std::invalid_argument("--amr.shadow requires levels>0, ratio=2, regridInterval>0 and width>=4");
+        int const r = opts.amr.ratio;
+        int const width = opts.grid.cellsPerAxis;
+        // Two shadow cells and one refinement need at least 2*r*r fine cells per axis.
+        if (!opts.amr.levels || !opts.amr.regridInterval || r > 32768 / 2 / r ||
+            (width && (width % r || width / r < 2)))
+            throw std::invalid_argument("--amr.shadow requires levels>0, regridInterval>0 "
+                "and base width divisible by r and >=2r");
+        // Keep whole groups of r^D children on one owner.
+        int &block = opts.amr.blockSize;
+        if (values["amr.blockSize"].defaulted() && (block % r || (width && width % block)))
+            block = r % 2 ? 2 * r : r;
+        if (block % r)
+            throw std::invalid_argument("--amr.shadow requires amr.blockSize divisible by amr.ratio");
         if (!(catalog::planarHydro(name) || name == "sod_3d" || name == "sedov_3d" ||
                 catalog::volumeEuler(name)) || opts.gravity.selfGravity || opts.gravity.darkMatter ||
-            opts.run.mode == "srhd" || hydro.eos != "ideal" || hydro.weno() ||
+            opts.run.mode == "srhd" || hydro.eos != "ideal" || hydro.reconstruction != "modal" ||
             hydro.species || opts.reacting())
             throw std::invalid_argument("--amr.shadow requires periodic modal ideal Euler without gravity, species or reactions");
     }

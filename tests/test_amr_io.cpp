@@ -187,6 +187,30 @@ TEST_F(AmrIO, ShadowTaggingIsPartOfRestartPolicy) {
     EXPECT_THROW(amr::readCheckpoint(restored, filename), std::runtime_error);
 }
 
+TEST_F(AmrIO, RejectsShadowPatchSplitInsideAChildGroupBeforeReset) {
+    struct Restore {
+        Options::Amr old = globalOptions.amr;
+        ~Restore() { globalOptions.amr = old; }
+    } restore;
+    globalOptions.amr.shadow = true;
+    for (int r : {2, 3, 5}) {
+        SCOPED_TRACE(r);
+        globalOptions.amr.ratio = r;
+        int const w = 4 * r;
+        int const cut = r + 1;
+        amr::Hydro malformed(w, 1, amr::LayoutMode::patch, 2 * r);
+        malformed.reset({{0, {{0, 0}, {cut, w}}}, {0, {{cut, 0}, {w, w}}}});
+        malformed.initialize([](auto const &) { return problems::hydroState(2., 0., 0., 1.); });
+        amr::writeCheckpoint(malformed, filename, 7, .125);
+        amr::Hydro live(w, 1, amr::LayoutMode::patch, 2 * r);
+        live.initialize([](auto const &) { return problems::hydroState(1., 0., 0., 1.); });
+        auto const before = live.totals();
+        EXPECT_THROW(amr::readCheckpoint(live, filename, .25), std::runtime_error);
+        EXPECT_EQ(live.size(), 1u);
+        EXPECT_EQ(live.totals(), before);
+    }
+}
+
 TEST_F(AmrIO, RestoresAutomaticRegridPhase) {
     struct Restore {
         Options::Amr old = globalOptions.amr;

@@ -913,19 +913,43 @@ contribution to mean momentum is $\sum_i m_i p_i/L^3$.
 
 ### Hydrodynamics
 
-Use [finite-volume WENO](WENO.md) with `--hydro.reconstruction=weno`.
-The default spatial discretization is modal DG.
+The default spatial discretization is modal DG. Select [nodal DG with cubic
+density bounds](#nodal-euler) with `--hydro.reconstruction=nodal` or
+[finite-volume WENO](WENO.md) with `--hydro.reconstruction=weno`.
+
+Newtonian modal DG uses the same hierarchical moment limiter with ideal gas
+and Helmholtz, on uniform grids and AMR patches. Each cell freezes the
+[primitive jump transform](include/primitive_jumps.hpp) at its mean velocity
+`v`. It limits density, `dm - v dρ`, `dE - v·dm + |v|² dρ/2` and, when
+present, the dual-energy tracer. This uses the thermal energy jump even
+when the tracer supplies the pressure. The transform needs no EOS inversion.
+The sweep starts at the highest total degree and descends for each primitive
+component only when that component changed above roundoff at the previous
+degree. A flagged cell can retain higher modes. Only nonconstant modes
+receive corrections.
+
+By default `--hydro.fuShuThreshold=0` runs the sweep in every cell.
+A positive value enables the modified Fu–Shu detector
+([Kochi & Ramakrishna, Eqs. 9–11](https://arxiv.org/html/2309.11973v2)).
+For density and total energy separately, extrapolate the cell polynomial
+into each face neighbor and sum the absolute differences from the neighbor
+means. Run the sweep if either sum exceeds the threshold times the largest
+absolute mean of that field across the cell and its face neighbors. For
+example, `--hydro.fuShuThreshold=0.03` tests a dimensionless threshold of
+0.03. The [paired benchmark](benchmark/dg_limiters/README.md) describes
+the limitations of this choice. Positivity, EOS recovery and applicable
+moment conservation corrections still run with the detector enabled.
 
 The default Newtonian mode uses the HLLC Euler solver with γ = 5/3. Sod places the
 two jumps at x = 1/4 and 3/4. The cylindrical Sedov blast follows
 [Bauer §6.6.3](https://www.imprs-hd.mpg.de/66114/thesis_bauer.pdf#page=140).
 Four central cells share unit excess energy in a gas at rest with density
 1 and pressure 10⁻⁴. The end time keeps the shock away from the periodic
-edges. The [dual-energy limiter](#whole-cell-hydro-positivity) preserves
+edges. The modal [dual-energy limiter](#whole-cell-hydro-positivity) preserves
 cell averages and bounds density, total energy and entropy tracer throughout
 each cell.
 
-The limited ideal-gas DG solvers also [preserve the first mass moment and
+The limited modal ideal-gas DG solvers also [preserve the first mass moment and
 angular momentum](benchmark/euler_moments.md) on uniform grids and across
 AMR levels. The center of mass follows the integrated momentum of the gas.
 Both balances include numerical fluxes across the periodic seams, so neither
@@ -1043,9 +1067,10 @@ upwind flux. If the contact falls outside the two waves or its pressure is
 nonpositive or nonfinite, that face point falls back to HLL.
 
 Each DG derivative shares pressure and sound
-speed across volume and face fluxes at each Lobatto point. The component
-limiter drops nonconstant modes in cells with invalid flux nodes. An invalid
-stage mean triggers a smaller step. This checks the sampled nodes only.
+speed across volume and face fluxes at each Lobatto point. After the
+primitive jump limiter, cells with invalid flux nodes drop their nonconstant
+modes. An invalid stage mean triggers a smaller step. This checks the
+sampled nodes only.
 
 Snapshots and checkpoints use the prefix `helmholtz_<problem>`. Restart
 with the same EOS, composition and unit scales. The HDF5 reader verifies
@@ -3018,9 +3043,8 @@ The predictor check adapts the quadrature-based scaling in
 [Felton et al., Algorithm 1](https://arxiv.org/pdf/1806.06756#page=17) to
 the dual-energy positivity conditions.
 
-The patch solver and the uniform ADER driver use a hierarchical primitive
-moment limiter. Uniform RK retains the characteristic limiter. The smooth
-hydro MMS study runs without spatial limiting for both integrators.
+RK and ADER use the same [Newtonian moment limiter](#hydrodynamics).
+The smooth hydro MMS study runs without spatial limiting for both integrators.
 Standalone `mms_convergence` uses `--integrator=ader` for ADER, supports
 widths through 64 and requires distinct minimum and maximum widths for `--check`.
 See the [hydro benchmarks](benchmark/hydro_comparison.md) for the historical
@@ -3188,6 +3212,63 @@ and uniform $p=(\Gamma-1)\,5\times10^{-5}$. The final `<problem>.csv`
 includes the fluid, potentials, gradients, $\dot\Psi$ and $K$. The summary
 reports peak speed along $x$, potential amplitudes, $\max|\Phi-\Psi|$ and
 the relative baryon mass change corrected for atmosphere resets.
+
+## Scalar-vector-tensor gravity with Valencia GRHD
+
+```sh
+./build/octoII --run.problem=grhd_svt --grid.order=3 --grid.cellsPerAxis=32
+./build/octoII --run.problem=grhd_svt_2d
+./build/octoII --run.problem=grhd_svt_3d
+```
+
+These periodic, single-locality problems require local FFTW3 in every
+dimension. They add frame dragging and gravitational radiation to the scalar
+Poisson gauge above. The harmonic 1PM and scalar-only options remain available.
+The linearized metric with $G=c=1$ is
+
+$$
+ds^2=-(1+2\Phi)dt^2+2b_i\,dx^i dt+
+[(1-2\Psi)\delta_{ij}+h^{TT}_{ij}]\,dx^i dx^j .
+$$
+
+Following [Flanagan & Hughes, Eqs. (2.62)–(2.65)](https://arxiv.org/pdf/gr-qc/0501041#page=11),
+set $\Theta=-2\Psi$, $\Xi_i=b_i$ and $T_{0i}=-J_i$. The two scalar
+constraints are unchanged. For each nonzero spatial wave vector, define
+$P_{ij}=\delta_{ij}-k_i k_j/k^2$. The other sectors satisfy
+
+$$
+\Delta b_i=16\pi P_{ij}J_j,\qquad
+(\partial_t^2-\Delta)h^{TT}_{ij}=16\pi\left(P_{im}P_{jn}
+-\tfrac12 P_{ij}P_{mn}\right) S_{mn}.
+$$
+
+The transverse plane is two-dimensional even in a 1D run. The projection
+uses the symmetric kinetic stress $(v^i J_j+v^j J_i)/2$. Isotropic pressure
+drops out of both the scalar slip and the tensor source. Like
+[gevolution](https://arxiv.org/pdf/1604.06065#page=13), the solver separates
+the sectors in Fourier space. Here the background is flat and the transverse
+shift is constrained by momentum at every stage. The periodic solve excludes
+homogeneous modes. Vector and tensor projections also exclude Nyquist planes,
+where the signed direction of a sampled mode is ambiguous.
+
+[linear_gr::svt::Dg<D,N>](include/linear_gr_svt.hpp) supports orders 1–4.
+Supply densitized Valencia variables and optionally initial `geometry.h` and
+`geometry.dt` in the order `xx, xy, xz, yy, yz, zz`. Initialization projects
+both tensors. SSPRK3 advances two polarization amplitudes and their time
+derivatives in Fourier space with the gas. Each stage rebuilds the scalar
+potentials and shift from the updated matter, using the tensor in the spatial
+volume factor. The ADM split includes spatial derivatives of the shift and
+tensor, and $\dot h^{TT}$ in the extrinsic curvature. The algebraic split
+retains higher-order products while the field equations are linear. Use
+weak perturbations. This uniform box excludes expansion and backreaction
+of gravitational field energy.
+
+The example adds a transverse sinusoidal shear to the density mode above.
+The initial free wave data vanish. Motion sources the shift at the fundamental
+frequency and a tensor response at twice that frequency. The summary adds
+`peak_shift` and `peak_h_tt`, the largest absolute Cartesian components.
+In `<problem>.csv`, `beta_x` through `beta_z` are the covariant $b_i$.
+The six `h_*` and six `dt_h_*` columns give the reconstructed TT tensors.
 
 ## Vacuum spacetime evolution with FO-CCZ4
 
@@ -4260,7 +4341,7 @@ The two existing switches control separate decisions.
 
 * `--hydro.dualEnergy.pressureSwitch=0.001` selects `p = (gamma - 1) tau^gamma`
   when `r <= hydro.dualEnergy.pressureSwitch * eg`. Otherwise the pressure is
-  `(gamma - 1) r`. Fluxes, signal speeds and characteristic limiting use
+  `(gamma - 1) r`. Fluxes and signal speeds use
   this same choice independently at each state.
 * `--hydro.dualEnergy.updateSwitch=0.1` replaces the advected tracer with
   `r^(1/gamma)` where `r > hydro.dualEnergy.updateSwitch * Emax` at the end of
@@ -4277,7 +4358,7 @@ recovered pressure at a point. The energy branch uses a positive residual
 and the tracer branch uses the positive quantity `tau^gamma`. Requiring
 `r > 0` everywhere would interfere with the tracer in cold, fast flow.
 
-After characteristic limiting, compute the [minimum Bernstein coefficient](#minimum-only-bernstein-kernels)
+After the spatial limiter, compute the [minimum Bernstein coefficient](#minimum-only-bernstein-kernels)
 of each of these three scalar polynomials. For DG order `N` the
 Bernstein degree is `N-1` per axis, giving `N^D` controls in
 `D` dimensions. The basis is nonnegative and sums to one, so each polynomial
@@ -4306,14 +4387,14 @@ They use a finite-volume reference state for density and pressure.
 Here the reference is the cell mean and only density gets the larger margin.
 The same scaling applies after coarsening and to interpolated RK traces
 during subcycling. If a density control falls below the original roundoff
-margin, the patch limiter still keeps only the cell means.
+margin, the Newtonian DG limiter keeps only the cell means.
 
 The hydro driver calls `applyLimiter()` after initialization and
 `advanceHydro(time, finalTime)` for each step. The latter returns the
 accepted step size. An invalid initial mean is an error. If an RK stage
 or the final combination produces a nonpositive mean, restart from the
 saved state with half the time step. This also covers order 1. The smooth
-manufactured solution bypasses characteristic limiting and keeps the M1 checks.
+manufactured solution bypasses spatial limiting and keeps the M1 checks.
 
 ### Whole-cell M1 realizability
 
@@ -7275,9 +7356,53 @@ C++23 templates and do not measure their performance.
 | Ryzen 9 3900X | Buffer aliasing in [face kernels](benchmark/results/dg_face_restrict_3900x.csv) and [internal sweeps](benchmark/results/dg_internal_restrict_3900x.csv), [coefficient storage](benchmark/results/dg_constants_3900x.csv) |
 | Xeon Gold 5118 | [Bernstein minimum](benchmark/results/bernstein_minimum_mrcharlie.csv), [M1 minimum theta](benchmark/results/m1_theta_mrcharlie.csv) |
 
-## Experimental nodal hydro
+## Nodal Euler
 
-The standalone [subcell flux limiting experiment](benchmark/nodal_sod.md)
-compares collocated Lobatto DG, finite volume and two local blends on periodic
-Sod tubes. Build `nodal_sod` and `nodal_tests` separately. The normal
-`octoII` executable retains its existing limiter.
+Use the [SIMD nodal DG solver](include/nodal_simd.hpp) in the main Euler
+driver on a uniform periodic unit square with one HPX locality. For example,
+run the axis-aligned Sod tube with either integrator.
+
+```sh
+./build/octoII --run.problem=sod --hydro.reconstruction=nodal --output.enabled=false
+./build/octoII --run.problem=sod --hydro.reconstruction=nodal --hydro.integrator=ader
+```
+
+The four supported problems are `sod`, `sedov` (alias `blast`),
+`kelvin_helmholtz` and `gresho`. The default mesh has 64² elements.
+`--grid.cellsPerAxis` must be at least four, divisible by four for Sod
+and even for Sedov. Each element stores a cubic polynomial on 4 × 4
+Legendre–Gauss–Lobatto nodes (`--grid.order=4`, selected automatically).
+At an aligned jump each element starts with its own one-sided trace.
+This path uses a Newtonian ideal gas with γ = 5/3, without species,
+reactions, gravity or AMR.
+
+HLLC supplies shared element fluxes. The low-order update uses local
+Lax–Friedrichs fluxes inside each element. [Cubic density bounds](benchmark/nodal_bounds.md)
+limit conservative flux corrections using curvature along each nodal line.
+The solver checks positive nodal density, raw thermal pressure and entropy
+tracer. Positivity between nodes is not guaranteed. The tracer is advected
+conservatively, so the modal tracer reset (`hydro.dualEnergy.updateSwitch`)
+does not apply. Leave that setting at its default. The pressure recovery
+fraction `hydro.dualEnergy.pressureSwitch` must be in [0,1].
+The driver reports the limited and total internal face
+counts, positivity rescales, predictor fallbacks, step retries and minima
+over accepted stages.
+
+The default `rk` uses SSPRK(10,4) at full-step CFL 3/7 on the first
+cycle and 6/7 thereafter. `ader` uses a single full-step correction at
+CFL 1/7. Both shorten the last step to the requested end time and retry
+inadmissible updates at half the attempted step, up to 12 times.
+The [tilted Sod comparison](benchmark/nodal_cubic_ader.md) covers other
+CFL schedules and a different orientation of the jumps.
+
+The usual output intervals and filenames apply. Silo variables such as
+`rho_0` hold Lobatto-weighted cell means. HDF5 checkpoints retain all
+nodes, including both traces, in a dataset named for the problem. Resume
+with `--checkpoint.restart=FILE`, the same problem, nodal reconstruction,
+width and pressure switch. Modal and nodal checkpoints have distinct formats.
+
+The [standalone Sod comparison](benchmark/nodal_sod.md) remains available
+as `nodal_sod`. Build `nodal_tests` for the operator tests. With Python 3,
+build `octoII` and `check_nodal_output`, then run
+`ctest --test-dir build -R Problems.NodalEuler --output-on-failure`
+for the Python driver regression.

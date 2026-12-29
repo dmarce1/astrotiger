@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <string>
@@ -46,11 +47,16 @@ namespace {
         double const dx = p.length / n;
         std::vector<Cell> cells(n);
         auto ends = initialize<order>(cells, p, dx);
+        // The stationary sphere has no gas energy. Divide its entire
+        // budget by R when R times the mesh volume can exceed double.
+        bool const scaled = p.test == Test::sphere &&
+            p.ratio >= std::numeric_limits<double>::max() / (double(n) * n * n);
+        double const budgetRatio = scaled ? 1. : p.ratio;
         auto total = [&]() {
             long double sum = 0;
             for (int i = 0; i < n; ++i) {
                 auto const& a = cells[i];
-                sum += p.volume(i) * (p.ratio * a.u.e + a.gas[2]);
+                sum += p.volume(i) * (budgetRatio * a.u.e + a.gas[2]);
             }
             return sum;
         };
@@ -165,12 +171,12 @@ namespace {
                         p.test == Test::wave ? p.wave.extinction : p.opacity * g[1] / p.density;
                     exchange<order>(cell, p.mu, {chi, chi, 0}, gammaGas, dt, p.ratio);
                 } else {
-                    double const depth = cell.chi * dt / p.ratio;
+                    double const depth = radial_sphere::opticalDepth(cell.chi, dt, p.ratio);
                     double const quadrupole = u.p - u.e / 3;
                     if (p.test == Test::sphere) {
                         double const before = u.e;
                         u.e = (u.e + depth) / (1 + depth);
-                        deposited += v * p.ratio * (u.e - before);
+                        deposited += v * budgetRatio * (u.e - before);
                         u.h /= 1 + depth;
                     } else {
                         auto m = u.m1();
@@ -188,7 +194,7 @@ namespace {
                 left = right;
                 r = rr;
             }
-            boundary -= step * p.area(n) * (left.rad.e + left.gas[2]);
+            boundary -= (scaled ? step / p.ratio : step) * p.area(n) * (left.rad.e + left.gas[2]);
             time += dt;
             ++steps;
         }

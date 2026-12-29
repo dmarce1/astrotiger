@@ -78,7 +78,8 @@ GRAY_SLAB = {f"radiation_m{degree}": degree for degree in range(1, 5)}
 MARSHAK = {"marshak": 1, "marshak_m2": 2, "marshak_m3": 3, "marshak_m4": 4}
 SU_OLSON = {f"su_olson_m{n}": n for n in (1, 2, 3)}
 RADIAL = {f"emitting_sphere_m{n}": n for n in (1, 2, 3)}
-WALL_SLAB = {**MARSHAK, **SU_OLSON, **RADIAL}
+EQUILIBRIUM = {f"equilibrium_sphere_m{n}": n for n in (1, 2, 3)}
+WALL_SLAB = {**MARSHAK, **SU_OLSON, **RADIAL, **EQUILIBRIUM}
 SLAB_MOMENTS = {SLAB_P1: 1, **AXIAL, **GRAY_SLAB, **WALL_SLAB}
 PULSES = ("gaussian_pulse", "gaussian_pulse_m1", *AXIAL, *P1_FAMILIES.values())
 STATIONARY = ("gaussian_pulse_p0", "gaussian_pulse_m0", "radiation_p0", "radiation_m0")
@@ -98,7 +99,7 @@ def options(problem, family, width, threshold=0.08):
         stop = ".001"
     if problem in SLAB_MOMENTS:
         stop = "10.25" if problem in SU_OLSON else ".19" if problem in MARSHAK else ".014" if problem in GRAY_SLAB else ".012"
-    if problem in RADIAL:
+    if problem in RADIAL or problem in EQUILIBRIUM:
         stop = ".055"
     if problem == CUBE_P1:
         stop = ".023"
@@ -247,7 +248,7 @@ def inspect(problem, family, width, output, traffic):
         stop = .001
     if problem in SLAB_MOMENTS:
         stop = 10.25 if problem in SU_OLSON else .19 if problem in MARSHAK else .014 if problem in GRAY_SLAB else .012
-    if problem in RADIAL:
+    if problem in RADIAL or problem in EQUILIBRIUM:
         stop = .055
     if problem == CUBE_P1:
         stop = .023
@@ -258,7 +259,7 @@ def inspect(problem, family, width, output, traffic):
     # Pure scattering at degree zero samples static leaves without a source update.
     steps = 3 if problem in SLAB_MOMENTS else 2 if problem == CUBE_P1 else 1
     if problem in WALL_SLAB:
-        steps = 4 if problem in RADIAL else 18 if problem in SU_OLSON else 12
+        steps = 6 if problem in EQUILIBRIUM else 4 if problem in RADIAL else 18 if problem in SU_OLSON else 12
     updates = 0 if problem in MONOPOLES and problem.startswith("gaussian_") else cells * steps
     if (mesh["layout"] != "octree" or mesh["stepping"] != "synchronized" or
             int(mesh["finest_level"]) != 1 or int(mesh["patches"]) < 2 or
@@ -298,6 +299,10 @@ def inspect(problem, family, width, output, traffic):
                 if traffic["mixed_faces"] != 2:
                     raise ValueError("missing radial refinement interfaces")
                 check_radial_balance(state)
+            elif problem in EQUILIBRIUM:
+                if traffic["mixed_faces"] != 1 or traffic["remote_active_mixed_faces"] != 1:
+                    raise ValueError("missing active equilibrium sphere interface")
+                check_equilibrium_balance(state)
             elif problem in SU_OLSON:
                 check_su_olson(state)
             else:
@@ -399,7 +404,7 @@ def patch_control(args, root, problem, family, width, *threshold):
     if family == "gravity3" and not args.gravity_checkpoints:
         flags = [f for f in flags if not f.startswith(("--output.", "--checkpoint."))]
         flags.append("--output.enabled=false")
-        serial = patches.run([*patches.command(args, False), *flags], root)
+        serial = patches.run_serial([*patches.command(args, False), *flags], root)
         output = patches.run([*patches.command(args, True), *flags], root)
         diagnostics = patches.diagnostics(output)
         if (diagnostics != patches.diagnostics(serial) or
@@ -507,6 +512,59 @@ def check_radial_profile(rows, degree, state):
         raise ValueError("incomplete or inconsistent radial profile")
 
 
+def check_equilibrium_balance(state):
+    initial, final, deposited, escaped = (float(state[key]) for key in
+                                           ("initial_energy", "energy", "deposited", "escaped"))
+    # The Gaussian of width .2 deposits its integral inside the unit sphere.
+    power = .01 * (math.erf(5) - 10 * math.exp(-25) / math.sqrt(math.pi))
+    if (not all(0 < value < math.inf for value in (initial, final, deposited, escaped)) or
+            not math.isclose(deposited, power * .055, rel_tol=1e-12) or
+            not math.isclose(final, initial + deposited - escaped, rel_tol=1e-10) or
+            not 0 <= float(state["energy_residual"]) < 1e-10 or
+            not 0 < float(state["diffusion_mean_abs_E"]) < math.inf or
+            not math.isclose(float(state["rho_left"]), 1, rel_tol=1e-14) or
+            float(state["c_over_chat"]) != 1 or float(state["max_Tgas"]) != 1):
+        raise ValueError("invalid equilibrium sphere source or energy budget")
+
+
+def check_equilibrium_profile(rows, degree, state):
+    header = ["r", "E", "F", "P", "rho", "v", "gas_energy", "Tgas", "Trad",
+              "luminosity", "E_initial", "F_initial", "Tgas_initial"]
+    if degree == 3:
+        header.extend(["Q", "Q_initial"])
+    if rows.fieldnames != [*header, "level", "dx"]:
+        raise ValueError("wrong equilibrium sphere columns")
+    initial = energy = error = 0.
+    count = 0
+    for i, row in enumerate(rows):
+        if None in row or None in row.values() or not all(math.isfinite(float(v)) for v in row.values()):
+            raise ValueError("invalid equilibrium field")
+        # The first four coarse shells are bisected. Outer radii remain on the W12 mesh.
+        level = int(i < 8)
+        dx = 1 / (12 << level)
+        r = ((i if level else i - 4) + .5) * dx
+        e, f, p, ref = (float(row[k]) for k in ("E", "F", "P", "E_initial"))
+        if (int(row["level"]) != level or not math.isclose(float(row["dx"]), dx, rel_tol=1e-14) or
+                not math.isclose(float(row["r"]), r, rel_tol=1e-14) or min(e, ref) <= 0 or
+                abs(f) > e or not 0 <= p <= e or abs(float(row["F_initial"])) > ref or
+                float(row["v"]) != 0 or
+                not math.isclose(float(row["rho"]), 1, rel_tol=1e-14) or
+                float(row["gas_energy"]) != float(row["rho"]) or
+                float(row["Tgas"]) != 1 or float(row["Tgas_initial"]) != 1 or
+                not math.isclose(float(row["Trad"])**4, e, rel_tol=1e-12) or
+                not math.isclose(float(row["luminosity"]), 4 * math.pi * r**2 * f, rel_tol=1e-12)):
+            raise ValueError("inconsistent equilibrium shell or material state")
+        volume = 4 * math.pi * dx * (r * r + dx * dx / 12)
+        initial += volume * ref
+        energy += volume * e
+        error += volume * abs(e - ref)
+        count += 1
+    if (count != 16 or not math.isclose(initial, float(state["initial_energy"]), rel_tol=1e-12) or
+            not math.isclose(energy, float(state["energy"]), rel_tol=1e-12) or
+            not math.isclose(error / (4 * math.pi / 3), float(state["diffusion_mean_abs_E"]), rel_tol=1e-8)):
+        raise ValueError("incomplete equilibrium profile or inconsistent shell integrals")
+
+
 def check_su_olson(state):
     # Reflecting ends, R=1. The source heats half a length unit for ten time units.
     radiation = float(state["integral_E"])
@@ -532,7 +590,8 @@ def compare_pn(args, root, problem, width, *threshold):
     for distributed in (False, True):
         folder = root / ("two" if distributed else "one")
         folder.mkdir()
-        output = patches.run([*patches.command(args, distributed), *flags], folder)
+        execute = patches.run if distributed else patches.run_serial
+        output = execute([*patches.command(args, distributed), *flags], folder)
         profiles.append(folder / f"{problem}.csv")
         diagnostics = (fields(output, "problem="), fields(output, "angular_degree="),
                        patches.diagnostics(output))
@@ -550,9 +609,10 @@ def compare_pn(args, root, problem, width, *threshold):
         if problem in CUBES or problem == CUBE_P1:
             check_cube(rows, problem, width, int(report["mesh"]["cells"]))
             return dict(report, comparison="exact Cartesian profile", diagnostics=fields(output, "steps="))
-        if problem in RADIAL:
+        if problem in RADIAL or problem in EQUILIBRIUM:
             state = fields(output, "steps=")
-            check_radial_profile(rows, RADIAL[problem], state)
+            check = check_equilibrium_profile if problem in EQUILIBRIUM else check_radial_profile
+            check(rows, WALL_SLAB[problem], state)
             return dict(report, comparison="exact radial fields and energy budget", diagnostics=state)
         extra = ("gas_energy", "gas_momentum") if problem.startswith("radiation_") else (
             "E_telegraph", "F_telegraph")
@@ -1228,7 +1288,8 @@ def compare_fld(args, root, problem, width, threshold):
     for distributed in (False, True):
         directory = root / ("candidate" if distributed else "serial")
         directory.mkdir()
-        output = patches.run([*patches.command(args, distributed), *flags], directory)
+        execute = patches.run if distributed else patches.run_serial
+        output = execute([*patches.command(args, distributed), *flags], directory)
         summary = fields(output, "radiation_groups=")
         mesh = fields(output, "amr dimensions=")
         if not (int(summary["steps"]) == 1 and int(summary["mg_cycles"]) > 0 and

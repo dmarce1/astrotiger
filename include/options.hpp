@@ -130,13 +130,17 @@ struct Options {
 
     struct Hydro {
         std::string integrator = "rk";
+        double fuShuThreshold = 0;    // Zero applies the moment limiter in every cell.
         std::string reconstruction = "modal";
         bool weno() const {
             return reconstruction == "weno";
         }
+        bool nodal() const {
+            return reconstruction == "nodal";
+        }
         void checkReconstruction() const {
-            if (reconstruction != "modal" && !weno())
-                throw std::invalid_argument("Expected reconstruction modal or weno");
+            if (reconstruction != "modal" && !weno() && !nodal())
+                throw std::invalid_argument("Expected reconstruction modal, nodal or weno");
         }
         std::string eos = "ideal";
         struct Nucleus {
@@ -289,6 +293,7 @@ struct Options {
         ar & amr.regridInterval & amr.subcycle & amr.parallel & amr.distributed & amr.batchCycles;
         ar & amr.partition & amr.regridByFineStep & amr.shadow;
         ar & hydro.reconstruction;
+        ar & hydro.fuShuThreshold;
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
         ar & hydro.sahaMixture;
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;

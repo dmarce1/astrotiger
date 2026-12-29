@@ -57,6 +57,9 @@ def cases():
                         "--amr.shadow=true", "--amr.threshold=0.0005",
                         "--amr.regridInterval=2", checkpoint=4)
     yield name, [o for o in options if not o.startswith("--run.finalTime=")] + ["--run.finalTime=0.01"]
+    yield "euler2_shadow_r3", [o for o in options if not o.startswith(
+        ("--grid.cellsPerAxis=", "--run.finalTime="))] + [
+        "--amr.ratio=3", "--grid.cellsPerAxis=72", "--run.finalTime=0.005"]
     yield add("mhd2_vortex_ader_subcycle", "orszag_tang", 16, "ader", "subcycle", octree,
               "--amr.blockSize=2", "--amr.threshold=0.17", "--hydro.mhdCleaning=ct")
     yield add("mhd2_hll_rk_sync", "alfven_wave", 16, "rk", "sync",
@@ -223,10 +226,18 @@ def run(command, cwd):
     return result.stdout
 
 
+def run_serial(command, cwd):
+    output = run(command, cwd)
+    # These drivers emit a patch traffic report only for distributed runs.
+    if re.search(r"^localities=", output, re.MULTILINE):
+        raise RuntimeError("Unexpected distributed patch report in serial reference")
+    return output
+
+
 def restart_options(args, seed, options, migrate, coarsen=False):
     seed.mkdir()
-    run([args.driver, "--hpx:threads=1", "--hpx:use-process-mask", "--amr.parallel=false",
-         *options], seed)
+    run_serial([args.driver, "--hpx:threads=1", "--hpx:use-process-mask",
+                "--amr.parallel=false", *options], seed)
     saved = max(seed.glob("*.chk.h5"), key=lambda f: int(f.name.split(".")[-3]))
     if migrate:
         fixture = seed / "migration.chk.h5"
@@ -288,12 +299,13 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
         destination.mkdir()
         distributed = parallel and args.launcher
         invocation = command(args, parallel)
+        execute = run if parallel else run_serial
         if args.restart and args.launcher and case in UNIFORM_GRAVITY:
             # Restore at the saved time. Exercise the diagnostic-only solve
             # with both a single hydro patch and a split hydro hierarchy.
             refresh = [o for o in options if not o.startswith(("--run.finalTime=", "--output.enabled="))]
-            output = run([*invocation, *refresh, f"--run.finalTime={stop}", "--output.enabled=false"],
-                         destination)
+            output = execute([*invocation, *refresh, f"--run.finalTime={stop}", "--output.enabled=false"],
+                             destination)
             current = diagnostics(output)
             if "cell_updates=0" not in output.split() or "total_energy_change=0" not in output.split():
                 raise RuntimeError(f"State changed during gravity refresh in {case}: {current}")
@@ -311,8 +323,8 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
             gas_residency(case, no_io, False, writing=False)
             if diagnostics(no_io) != reference:
                 raise RuntimeError(f"Gas diagnostics changed with output disabled in {case}")
-        output = run([*invocation, *options], destination)
-        if case == "euler2_shadow_regrid" and "amr.shadow=true" not in output.splitlines():
+        output = execute([*invocation, *options], destination)
+        if case.startswith("euler2_shadow_") and "amr.shadow=true" not in output.splitlines():
             raise RuntimeError("Shadow tagging was not selected")
         if distributed:
             gas_residency(case, output, args.restart or migrate)

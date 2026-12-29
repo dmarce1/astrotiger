@@ -1,0 +1,17 @@
+# Pass this file's absolute path as CMAKE_PROJECT_octoII_INCLUDE.
+set(DG_LIMITER_WIDTH 32 CACHE STRING "Periodic grid width (multiple of four)")
+option(DG_LIMITER_HELMHOLTZ "Also time an 8x8 Helmholtz contact" OFF)
+function(add_dg_limiter_comparison)
+  add_executable(dg_limiter_compare EXCLUDE_FROM_ALL benchmark/dg_limiters/compare.cpp)
+  target_compile_definitions(dg_limiter_compare PRIVATE DG_LIMITER_WIDTH=${DG_LIMITER_WIDTH})
+  target_link_libraries(dg_limiter_compare PRIVATE dg_transforms HPX::hpx grid_io
+    ${OCTOII_STACKTRACE_LIBRARY})
+  if(DG_LIMITER_HELMHOLTZ)
+    if(NOT TARGET astro_helmholtz)
+      message(FATAL_ERROR "DG_LIMITER_HELMHOLTZ requires OCTOII_HELMHOLTZ")
+    endif()
+    target_compile_definitions(dg_limiter_compare PRIVATE DG_LIMITER_HELMHOLTZ)
+    target_link_libraries(dg_limiter_compare PRIVATE astro_helmholtz)
+  endif()
+endfunction()
+cmake_language(DEFER CALL add_dg_limiter_comparison)

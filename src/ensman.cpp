@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "amr_equilibrium_sphere.hpp"
 #include "benchmark_slab.hpp"
 #include "constants.hpp"
 #include "ensman.hpp"
@@ -305,6 +306,12 @@ namespace {
 
 void runEnsman(Run const& run) {
     auto const problem = select(run.name);
+    if (problem == ensman::Case::equilibrium &&
+        (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree")) {
+        int const degree = run.name.ends_with("_m3") ? 3 : run.name.ends_with("_m2") ? 2 : 1;
+        radial_equilibrium::adaptive(run, degree);
+        return;
+    }
     if (run.name.ends_with("_m3")) {
         evolve<3>(run, problem);
     } else if (run.name.ends_with("_m2")) {

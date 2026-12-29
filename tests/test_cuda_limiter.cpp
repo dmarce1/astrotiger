@@ -13,6 +13,7 @@
 #include "cuda_backend.hpp"
 #include "cuda_hydro.hpp"
 #include "hydro_problems.hpp"
+#include "options.hpp"
 #include "srhd_problems.hpp"
 
 namespace {
@@ -54,7 +55,6 @@ void checkClosedStep(std::size_t cells, auto const &step, bool resident = false)
 
 template <template <typename, int> class Model, bool sr>
 void uniform(auto const &initial) {
-    // The CPU reference fills periodic face padding with HPX tasks.
     char name[] = "cuda_limiter";
     char mask[] = "--hpx:use-process-mask";
     char *argv[] = {name, mask, nullptr};
@@ -73,7 +73,7 @@ void uniform(auto const &initial) {
     EXPECT_EQ(hpx::init(run, 2, argv, params), 0);
 }
 
-TEST(CudaLimiter, CharacteristicAndTransverseShockStayOnDevice) {
+TEST(CudaLimiter, UniformMomentsAndTransverseShockStayOnDevice) {
     if (!astro_cuda::available()) GTEST_SKIP();
     uniform<EulerStateHLLC, false>(smooth);
     uniform<EulerStateHLLC, false>([](auto const &x) {
@@ -81,6 +81,60 @@ TEST(CudaLimiter, CharacteristicAndTransverseShockStayOnDevice) {
         return problems::hydroState(x[1] < .5 ? 1. : .65, left ? .5 : -.5,
             .1, left ? 1. : 2.5);
     });
+}
+
+struct ScopedFuShu {
+    double saved = globalOptions.hydro.fuShuThreshold;
+    explicit ScopedFuShu(double threshold) {
+        globalOptions.hydro.fuShuThreshold = threshold;
+    }
+    ~ScopedFuShu() {
+        globalOptions.hydro.fuShuThreshold = saved;
+    }
+};
+
+TEST(CudaLimiter, FuShuSkipsOnlyTheMomentLimiterAndReplaysBorderlineDecisions) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    ScopedMode const device(Mode::gpu);
+    ScopedFuShu const sensor(.25);
+    HyperSubgrid<double, 2, 8, 3, amr::Hydro::RK, EulerStateHLLC> grid;
+    grid.initialize(smooth);
+    grid.beginStep();
+    auto &fields = grid.prepareStage(0);
+    for (auto &field : fields)
+        for (auto &row : field)
+            row = 0.;
+    for (int f = 2; f < 5; ++f)
+        fields[f][0] = 1.;
+    auto const &basis = gpu::basis<2>();
+    int const linear = basis.target[0][0];
+    int const quadratic = basis.target[0][linear];
+    // All means agree. An isolated pure quadratic mode contributes 12 |a2|.
+    fields[2][quadratic][0] = 1. / 64;
+    fields[2][quadratic][2] = 1. / 32;
+    fields[3][quadratic][4] = 1. / 32;
+    fields[4][linear][6] = 2.;   // Only the unconditional positivity bound sees this.
+    std::span grids(&grid, 1);
+    gpu::Cache<2, false> cache;
+    auto const apply = [&] {
+        auto &batch = gpu::uniformBatch<2, EulerStateHLLC<double, 2>>(cache, 8, .001, .125);
+        auto const state = [&](auto &) -> auto & { return fields; };
+        return batch.limited(grids, state, gpu::Limiter::moments, false, false, false);
+    };
+    ASSERT_TRUE(apply());
+    EXPECT_EQ(fields[2][quadratic][0], 1. / 64);
+    EXPECT_EQ(fields[2][quadratic][2], 0.);
+    EXPECT_EQ(fields[3][quadratic][4], 0.);
+    EXPECT_EQ(fields[4][linear][6], 1. - 0x1p-26);
+    // Reuse the cache with an exact tie. The kernel must leave the host
+    // state untouched so the CPU can resolve the strict comparison.
+    globalOptions.hydro.fuShuThreshold = 12. / 64;
+    ASSERT_FALSE(cache.batch->compatible());
+    EXPECT_FALSE(apply());
+    EXPECT_EQ(fields[2][quadratic][0], 1. / 64);
+    globalOptions.hydro.fuShuThreshold = 0;
+    ASSERT_TRUE(apply());
+    EXPECT_EQ(fields[2][quadratic][0], 0.);
 }
 
 TEST(CudaLimiter, RelativisticStagesStayOnDevice) {
@@ -230,6 +284,14 @@ TEST(CudaLimiter, MixedLevelsUseBothGhostOrientations) {
         checkMixed<amr::Hydro>(stepping, 4);
         checkMixed<amr::AderHydro>(stepping, 1);
     }
+}
+
+TEST(CudaLimiter, FuShuMatchesUniformAndMixedLevelHostStencils) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    ScopedFuShu const sensor(.05);
+    uniform<EulerStateHLLC, false>(smooth);
+    checkMixed<amr::Hydro>(amr::TimeStepping::synchronized, 4);
+    checkMixed<amr::AderHydro>(amr::TimeStepping::subcycle, 1);
 }
 
 template <typename Mesh>
@@ -527,7 +589,7 @@ TEST(CudaLimiter, RejectionPreservesOriginalStateAndForcesFreshUpload) {
     auto &batch = gpu::uniformBatch<2, EulerStateHLLC<double, 2>>(cache, 8, .001, .125);
     auto const tryStep = [&] {
         auto const state = [&](auto &) -> auto & { return fields; };
-        return batch.limited(grids, state, gpu::Limiter::characteristic, false, true, true);
+        return batch.limited(grids, state, gpu::Limiter::moments, false, true, true);
     };
     double const density = fields[2][0][0];
     fields[2][0][0] = -1.;

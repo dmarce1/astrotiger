@@ -154,6 +154,47 @@ TEST(Lightcone, PeriodicReplicasAndUnitBoxAperture) {
     EXPECT_EQ(sky(map, 1), std::vector<float>(12));
 }
 
+TEST(Lightcone, CrossingWeightsAreIndependentOfDistanceUnits) {
+    for (double length : {1., 0x1p300, 0x1p-300, 0x1p511, 0x1p-530}) {
+        SCOPED_TRACE(length);
+        double const mass = length * length;
+        Map map(1);
+        Shell const shell(map, length, .75 * length, .5 * length);
+        // Both sides of the midpoint. The two roots are 2/5 and 3/5,
+        // so the emission radii are 13/20 and 3/5 of the box length.
+        shell.observe({.625 * length, 0, 0}, {.0625 * length, 0, 0}, mass);
+        std::vector<float> expected(12);
+        expected[4] = 400.f / 169;
+        EXPECT_EQ(sky(map, 1), expected);
+        map.clear();
+        shell.observe({.5625 * length, 0, 0}, {.0625 * length, 0, 0}, mass);
+        expected[4] = 25.f / 9;
+        EXPECT_EQ(sky(map, 1), expected);
+    }
+}
+
+TEST(Lightcone, RescalingPreservesHalfOpenShellAndAperture) {
+    for (double length : {1., 0x1p300, 0x1p-300}) {
+        SCOPED_TRACE(length);
+        double const mass = length * length;
+        Map map(1);
+        for (double outer : {.5 * length, .25 * length}) {
+            Shell const shell(map, length, outer, outer / 2);
+            shell.observe({.25 * length, 0, 0}, {}, mass);
+        }
+        std::vector<float> expected(12);
+        expected[4] = 16;
+        EXPECT_EQ(sky(map, 1), expected);
+        map.clear();
+        // The axial images at r=L belong to the aperture. The twelve
+        // diagonal images at sqrt(2) L cross the same shell outside it.
+        Shell(map, length, 1.5 * length, .75 * length).observe({}, {}, mass);
+        for (int pixel : {0, 4, 5, 6, 7, 8})
+            expected[pixel] = 1;
+        EXPECT_EQ(sky(map, 1), expected);
+    }
+}
+
 TEST(Lightcone, ObserveThePostKickUnwrappedDrift) {
     Map map(1);
     Shell shell(map, 1, .25, 0);

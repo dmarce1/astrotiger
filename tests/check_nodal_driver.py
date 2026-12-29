@@ -1,0 +1,104 @@
+"""Exercise the main Euler CLI, including continuation from an accepted nodal step."""
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+def check(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def invoke(directory, *args, reject=None):
+    cmd = [str(Path(sys.argv[1]).resolve()), "--hpx:threads=1", "--hpx:use-process-mask",
+           "--hydro.reconstruction=nodal", *args]
+    result = subprocess.run(cmd, text=True, capture_output=True, cwd=directory, timeout=45,
+                            env=dict(os.environ, APEX_DISABLE="1", OCTOII_CUDA="0"))
+    log = result.stdout + result.stderr
+    if reject:
+        check(result.returncode == 1 and reject in log and "steps=" not in result.stdout,
+              f"Expected rejection {reject!r} for {args}\n{log}")
+        return
+    check(result.returncode == 0, f"Failed {args}\n{log}")
+    row = dict(re.findall(r"([.\w]+)=(\S+)", result.stdout))
+    check(row["hydro.reconstruction"] == "nodal" and row["nodal_bounds"] == "cubic"
+          and row["order"] == "4" and row["surface"] == "hllc" and row["subcell"] == "llf", log)
+    return row
+
+
+def check_steps(row, stages, start=0):
+    count = int(row["steps"]) - start
+    check(count > 0 and int(row["stages"]) == stages, row)
+    # Four lines per axis, three internal interfaces per line.
+    check(int(row["interfaces"]) == 24 * int(row["width"])**2 * stages * count, row)
+    for key in ("min_density", "min_pressure", "min_tau", "min_fv_pressure"):
+        check(0 < float(row[key]) < math.inf, row)
+
+
+def check_sod(root, method, stages):
+    direct, resumed = root / method, root / (method + "_restart")
+    direct.mkdir()
+    resumed.mkdir()
+    args = ["--run.problem=sod", "--grid.cellsPerAxis=12", "--run.finalTime=0.06",
+            f"--hydro.integrator={method}", "--checkpoint.interval=1", "--output.interval=2"]
+    row = invoke(direct, *args)
+    check_steps(row, stages)
+    steps = int(row["steps"])
+    check(steps > 2 and 0 < int(row["limited"]) < int(row["interfaces"]), row)
+    check(abs(float(row["mass"]) - 0.5625) < 1.e-12 and
+          abs(float(row["energy"]) - 0.825) < 1.e-12, row)
+    for cycle in {0, 2, steps}:
+        check((direct / f"X.{cycle}.silo").stat().st_size > 0, cycle)
+    check(not (direct / "X.1.silo").exists(), "Ignored output.interval")
+    first = direct / "X.1.chk.h5"
+    restart = f"--checkpoint.restart={first}"
+    again = invoke(resumed, *args, restart)
+    check_steps(again, stages, start=1)
+    for key in ("steps", "mass", "energy"):
+        check(row[key] == again[key], (row, again))
+    final = f"X.{steps}.chk.h5"
+    check((resumed / final).is_file(), "Missing final checkpoint")
+    subprocess.run([str(Path(sys.argv[2]).resolve()), str(steps), str(resumed)],
+                   cwd=direct, check=True, timeout=20)
+    invoke(resumed, restart, "--grid.cellsPerAxis=16", reject="Incompatible dataset")
+    invoke(resumed, restart, "--grid.cellsPerAxis=12", "--hydro.dualEnergy.pressureSwitch=0",
+           reject="pressure_switch")
+    invoke(resumed, f"--checkpoint.restart={direct / 'invalid.h5'}", "--grid.cellsPerAxis=12",
+           reject="Invalid nodal checkpoint state")
+
+
+def main(root):
+    for method, stages in (("rk", 10), ("ader", 1)):
+        check_sod(root, method, stages)
+    for name, width in (("blast", 10), ("kelvin-helmholtz", 9), ("gresho", 9)):
+        row = invoke(root, f"--run.problem={name}", f"--grid.cellsPerAxis={width}",
+                     "--grid.order=4", "--output.enabled=false", "--run.finalTime=0.0001")
+        check_steps(row, 10)
+        if name == "blast":
+            check(abs(float(row["energy"]) - 1.00015) < 1.e-12, row)
+    for args, message in [
+        (["--run.problem=noh"], "periodic 2D"),
+        (["--run.problem=gravity"], "periodic 2D"),
+        (["--run.problem=sod_3d"], "periodic 2D"),
+        (["--run.mode=srhd"], "Newtonian"),
+        (["--hydro.species=1"], "species"),
+        (["--hydro.gamma=1.4"], "gamma=5/3"),
+        (["--hydro.dualEnergy.pressureSwitch=1e308"], "pressureSwitch"),
+        (["--hydro.dualEnergy.updateSwitch=0.25"], "updateSwitch"),
+        (["--amr.levels=1"], "uniform grid"),
+        (["--amr.layout=octree"], "uniform grid"),
+        (["--grid.order=3"], "grid.order=4"),
+        (["--grid.cellsPerAxis=10"], "divisible by four"),
+        (["--run.problem=sedov", "--grid.cellsPerAxis=9"], "even grid.cellsPerAxis"),
+    ]:
+        invoke(root, *args, reject=message)
+    check(all(p.is_dir() for p in root.iterdir()), "Unexpected output from a disabled or rejected run")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        main(Path(directory))

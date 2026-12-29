@@ -12,9 +12,15 @@ the periodic Sod problem with a two-cycle regrid interval, run
 ```
 
 Both patch and octree layouts work in two and three dimensions. Use
-`--amr.ratio=2`, a base width of at least four cells, at least one
-refinement level and a positive regrid interval. The ordinary block
-alignment rules still apply. The option excludes WENO, species, reactions,
+at least one refinement level and a positive regrid interval. For integer
+`r = amr.ratio` (default 2), the base width must be divisible by `r` and
+at least `2r`. Shadow patches retain their production owners, so their
+production block size must be even, divisible by `r`, and divide the base
+width. The default stays four when compatible. Otherwise the solver uses
+the smallest even multiple of `r`. For instance, add
+`--amr.ratio=3` to the example for a 16 × 16 shadow base and six-cell
+production blocks. The ordinary finest-width limit still applies.
+The option excludes WENO, species, reactions,
 self-gravity and other physics drivers. Jump tagging remains the default.
 
 A fresh run starts on the base grid. The first refinement decision follows
@@ -25,7 +31,7 @@ A run that ends before the first check stays on the base grid.
 ## What the threshold measures
 
 At the start of the last cycle before a scheduled regrid, the solver forms
-a temporary hierarchy with the same physical patch boundaries and twice
+a temporary hierarchy with the same physical patch boundaries and `r` times
 the cell width on every level, including the base. It projects all
 Legendre coefficients using the conservative child restriction and limits
 higher modes for positivity. The shadow and the production mesh then use
@@ -34,12 +40,12 @@ accepted production step determines the end time. The shadow takes as many
 CFL-limited steps as necessary to reach it.
 
 For each shadow cell and field $q$ (density or total energy), let $R q_h$
-be the volume average of its $2^D$ production children. At the common
+be the volume average of its $r^D$ production children. At the common
 endpoint the indicator is
 
 $$
 e = \max_{q\in\{\rho,E\}}
-\frac{|R q_h-q_{2h}|}{\max(R q_h,q_{2h})}.
+\frac{|R q_h-q_{rh}|}{\max(R q_h,q_{rh})}.
 $$
 
 A tile refines when any cell reaches `amr.threshold`. At half the
@@ -59,20 +65,24 @@ bound or to the jump threshold.
 
 ## Cost and restart
 
-During a sample, the shadow adds one interior cell per four production
-cells in 2D or per eight in 3D, plus stage storage, patch metadata and
+During a sample, the shadow adds one interior cell per $r^D$ production
+cells in $D$ dimensions, plus stage storage, patch metadata and
 halos. The solver releases this storage before remapping. Every shadow
 patch stays with the production owner. Restriction and comparison are
 local. HPX handles the shadow's own halo traffic and the owners return
 compact tile IDs with the batch reply. Halo counters include both meshes.
 `fine_steps` and `cell_updates` count accepted production work only.
+For work comparisons, `amr::shadow::advance` also returns the number of
+accepted shadow cell updates in `Sample::shadowUpdates`.
 
 Checkpoints save the refinement choice. Resume with the same choice and
 threshold. Older files without the shadow attribute use jump tagging.
-No shadow fields are needed across restarts, output events or batch splits.
+The reader checks that all patch bounds align with groups of `r` cells
+before replacing the live state. No shadow fields are needed across
+restarts, output events or batch splits.
 
 The `AmrShadow.*` unit tests cover the transfer, tagging and time evolution.
-The `euler2_shadow_regrid` case in
-[`check_hpx_patches.py`](../benchmark/check_hpx_patches.py) compares full
+The `euler2_shadow_regrid` and `euler2_shadow_r3` cases in
+[`check_hpx_patches.py`](../benchmark/check_hpx_patches.py) compare full
 mixed-level checkpoints. Use `--restart` to repeat the comparison from a
 saved state or `--batch-cycles=1` to split the distributed intervals.

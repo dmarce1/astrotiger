@@ -11,7 +11,11 @@
 #include <hpx/hpx_init.hpp>
 
 #include "amr_hydro.hpp"
+#ifdef OCTOII_HELMHOLTZ
+#include "helmholtz_state.hpp"
+#endif
 #include "hydro_problems.hpp"
+#include "options.hpp"
 #include "srhd_problems.hpp"
 
 namespace {
@@ -51,10 +55,14 @@ void checkUniformParity() {
     auto const run = [](int, char**) {
         using Integrator = typename Mesh::Grid::RungeKutta;
         HyperSubgrid<double, 2, 16, Mesh::order, Integrator, Model, Degree::total,
-            void, TransverseShocks<2>, PeriodicDomain, !Mesh::isSrhd> reference;
+            void, TransverseShocks<2>, PeriodicDomain, Mesh::hasTracer> reference;
         auto const initial = [](auto const& x) {
             if constexpr (Mesh::isSrhd) {
                 return problems::srhdSod(x);
+            } else if constexpr (Mesh::isHelmholtz) {
+                double const phase = 2 * std::numbers::pi * (x[0] + x[1]);
+                return Mesh::State::fromPrimitive(1 + .1 * std::sin(phase),
+                    {.125, -.25}, 1 + .05 * std::cos(phase));
             } else {
                 return wave(x);
             }
@@ -76,7 +84,7 @@ void checkUniformParity() {
             forEach(box, [&](Point x) {
                 auto const i = box.flatten(x);
                 auto const j = Region<2>(16).flatten(x);
-                for (int f = 0; f < Mesh::State::kFields; ++f) {
+                for (int f = 0; f < Mesh::State::fieldCount(); ++f) {
                     for (int m = 0; m < kModeSize<2, Mesh::order>; ++m) {
                         double const delta = mesh.state(p)[f][m][i] - reference.state()[f][m][j];
                         EXPECT_TRUE(std::isfinite(delta));
@@ -98,6 +106,27 @@ TEST(AmrHydro, RectanglesMatchUniformDgWithLimiterAndDualEnergy) {
 TEST(AmrHydro, AderRectanglesMatchUniformDgWithLimiterAndDualEnergy) {
     checkUniformParity<AderHydro>();
 }
+
+TEST(AmrHydro, FuShuMatchesUniformAcrossPartialFaces) {
+    double const previous = globalOptions.hydro.fuShuThreshold;
+    globalOptions.hydro.fuShuThreshold = 0.003;
+    checkUniformParity<Hydro>();
+    checkUniformParity<AderHydro>();
+    globalOptions.hydro.fuShuThreshold = previous;
+}
+
+#ifdef OCTOII_HELMHOLTZ
+TEST(AmrHydro, HelmholtzPrimitiveLimiterMatchesUniformAcrossPartialFaces) {
+    using Mesh = amr::HydroImpl<Hydro::RK, 2, HelmholtzState>;
+    auto const previous = globalOptions.hydro;
+    globalOptions.hydro.eos = "helmholtz";
+    for (double cutoff : {0., .003}) {
+        globalOptions.hydro.fuShuThreshold = cutoff;
+        checkUniformParity<Mesh, HelmholtzState>();
+    }
+    globalOptions.hydro = previous;
+}
+#endif
 
 TEST(AmrHydro, RelativisticPatchesMatchUniformSod) {
     checkUniformParity<amr::HydroImpl<Hydro::RK, 2, SRHDStateHLLC>, SRHDStateHLLC>();

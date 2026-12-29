@@ -378,6 +378,51 @@ class Traffic(unittest.TestCase):
         counts = patches.traffic(output, 2, family + "_" + problem)
         return coverage.inspect(problem, family, 12, output, counts)
 
+    def test_distributed_run_cannot_be_its_own_reference(self):
+        problem = "gaussian_pulse_p1"
+        log = ("problem=gaussian_pulse_p1 final_time=.012 width=8 order=1 integrator=rk\n"
+               "angular_degree=1\n"
+               "amr dimensions=1 layout=octree patches=3 cells=12 finest_level=1 "
+               "layout_changes=0 stepping=synchronized fine_steps=3 cell_updates=36\n"
+               "steps=3 energy=1\n")
+        peer = ("localities=2 halo_bytes=192 halo_buffers=6 transfer_bytes=128 transfer_buffers=2 "
+                "remote_cells=4 mixed_faces=2 remote_mixed_faces=1\n")
+        args = mock.Mock(restart=False, launcher="two", localities=2)
+
+        def replay(command, folder):
+            with (folder / f"{problem}.csv").open("w") as stream:
+                stream.write("x,E,F,E_telegraph,F_telegraph,level,dx\n")
+                for level, indices in ((1, range(8)), (0, range(4, 8))):
+                    dx = 1 / (8 << level)
+                    for i in indices:
+                        stream.write(f"{(i + .5) * dx},1,.1,1,.1,{level},{dx}\n")
+            return log + (peer if duplicate or "--amr.distributed=true" in command else "")
+
+        def compare(root):
+            return list(patches.check(args, "rad_" + problem, ["--run.problem=" + problem], root))
+
+        with mock.patch.object(patches, "run", side_effect=replay):
+            for check in (compare, lambda root: coverage.compare_pn(args, root, problem, 8, .05)):
+                with self.subTest(check=check), tempfile.TemporaryDirectory() as folder:
+                    duplicate = False
+                    self.assertTrue(check(Path(folder)))
+                with self.subTest(check=check), tempfile.TemporaryDirectory() as folder:
+                    duplicate = True
+                    with self.assertRaisesRegex(RuntimeError, "serial reference"):
+                        check(Path(folder))
+
+    def test_distributed_report_rejected_before_reading_serial_files(self):
+        args = mock.Mock(gravity_checkpoints=False)
+        with (tempfile.TemporaryDirectory() as folder,
+              mock.patch.object(patches, "run", return_value=self.front)):
+            root = Path(folder)
+            with self.assertRaisesRegex(RuntimeError, "serial reference"):
+                coverage.compare_fld(args, root, "radiation_fld", 8, .08)
+            with self.assertRaisesRegex(RuntimeError, "serial reference"):
+                coverage.patch_control(args, root, "jeans_stable", "gravity3", 12)
+            with self.assertRaisesRegex(RuntimeError, "serial reference"):
+                patches.restart_options(args, root / "seed", [], False)
+
     def test_two_owners(self):
         self.assertEqual(self.inspect(self.front)["traffic"]["halo_bytes"], 41600)
 
@@ -506,6 +551,30 @@ class Traffic(unittest.TestCase):
             for key in ("mixed_faces", "remote_mixed_faces", "halo_bytes", "remote_cells"):
                 with self.assertRaises(ValueError):
                     coverage.inspect(name, "rad", 16, log, {**counts, key: 0})
+
+    def test_equilibrium_sphere(self):
+        cases, _ = coverage.read_manifest()
+        for name, degree in coverage.EQUILIBRIUM.items():
+            self.assertEqual(cases[name], ["rad", 12, .2])
+            flags = coverage.options(name, *cases[name])
+            for flag in ("--grid.order=1", "--run.finalTime=.055", "--amr.blockSize=4"):
+                self.assertIn(flag, flags)
+            log = (f"problem={name} final_time=.055 width=12 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=4 cells=16 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=6 cell_updates=96\n"
+                   f"angular_degree={degree}\nsteps=6 energy_residual=1e-15 c_over_chat=1 "
+                   "max_Tgas=1 rho_left=1 diffusion_mean_abs_E=.001 "
+                   "initial_energy=4 energy=4.00005 deposited=.0005499999999560595 escaped=.0005\n")
+            counts = dict(localities=2, halo_bytes=96 * (degree + 1), halo_buffers=12,
+                          transfer_bytes=800, transfer_buffers=2, remote_cells=8, mixed_faces=1,
+                          remote_mixed_faces=1, remote_active_mixed_faces=1, validation_reductions=7)
+            coverage.inspect(name, "rad", 12, log, counts)
+            for key in ("remote_active_mixed_faces", "remote_mixed_faces", "halo_bytes", "remote_cells"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 12, log, {**counts, key: 0})
+            for key in ("energy", "deposited", "escaped", "diffusion_mean_abs_E", "rho_left"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 12, re.sub(rf"\b{key}=\S+", f"{key}=0", log), counts)
 
     def test_su_olson(self):
         cases, _ = coverage.read_manifest()

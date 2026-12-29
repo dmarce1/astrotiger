@@ -39,6 +39,13 @@ inline double opacity() {
     return getOptions().run.mode == "opaque" ? 7500. : 8.;
 }
 
+// The largest sphere opacity is 7500. On large RSLA steps the
+// optical depth stays bounded by the transport CFL even when chi*dt
+// overflows. Keep ordinary steps in the native multiplication order.
+inline double opticalDepth(double chi, double dt, double ratio) {
+    return dt < std::numeric_limits<double>::max() / 7500 ? chi * dt / ratio : chi * (dt / ratio);
+}
+
 struct Job {
     int width, finest, active, degree;
     double end;
@@ -172,7 +179,7 @@ struct Line {
                     u[2] += w * (l * left.p - h * right.p + (h - l) * (a.u.h - a.u.q));
                 if constexpr (N == 3)
                     u[3] += w * (l * left.q - h * right.q + 1.5 * (h - l) * (a.u.p - r));
-                double const before = u[0], depth = a.chi * dt / ratio;
+                double const before = u[0], depth = opticalDepth(a.chi, dt, ratio);
                 u[0] = (before + depth) / (1 + depth);
                 u[1] /= 1 + depth;
                 if constexpr (N > 1) u[2] = u[0] / 3 + (u[2] - before / 3) / (1 + depth);
