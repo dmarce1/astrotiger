@@ -1,8 +1,10 @@
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <numbers>
 #include <span>
@@ -267,6 +269,58 @@ TEST(Dust, AllSizesSatisfyTheSameImplicitStepAcrossUnequalMeshes) {
         auto const after = totals(gas, mesh);
         for (int f = 0; f < 5; ++f)
             EXPECT_NEAR(after[f], before[f], 5.e-14);
+    }
+}
+
+// Exercise every input permutation on equal cells and on both sides
+// of a coarse/fine interface. Grains 1 and 3 have identical parameters.
+// Their relative density changes by cell, and some ties need momentum.
+TEST(Dust, PermutationsPreserveEveryDragCoefficient) {
+    constexpr std::array sizes{dust::Grain{.004, 1.}, dust::Grain{.002, 2.},
+        dust::Grain{.004, 3.}, dust::Grain{.002, 2.}};
+    using Order = std::array<std::size_t, sizes.size()>;
+    constexpr Order identity{0, 1, 2, 3};
+    for (int width : {1, 2, 4}) {
+        Gas gas(2, 0, amr::LayoutMode::patch, 2);
+        dust::Mesh mesh(width, sizes.size());
+        auto const solve = [&](Order const &input) {
+            gas.initialize([](auto const &x) {
+                return material(1. + x[0], {.13, -.27, .0625}, 2. + x[1]);
+            });
+            auto table = sizes;
+            for (std::size_t k = 0; k < input.size(); ++k) {
+                auto const j = input[k];
+                table[k] = sizes[j];
+                for (std::size_t i = 0; i < mesh.size(); ++i) {
+                    double const rho = i % 3 ? .07 * ((i + j) % 4) : .12;
+                    mesh(i, k) = {rho, {rho * (.13 * j - .31), rho * (.037 * i), -.05 * rho}};
+                }
+            }
+            dust::Hydro solveDrag(gas, mesh, table);
+            solveDrag.exchange(.0037);
+            solveDrag.exchange(3.);
+        };
+        solve(identity);
+        auto const reference = gas.state(0);
+        auto const expected = mesh;
+        auto const check = [](double a, double b) {
+            EXPECT_EQ(std::bit_cast<std::uint64_t>(a), std::bit_cast<std::uint64_t>(b));
+        };
+        auto input = identity;
+        while (std::next_permutation(input.begin(), input.end())) {
+            solve(input);
+            for (int f = 0; f < 6; ++f)
+                for (std::size_t m = 0; m < reference[f].size(); ++m)
+                    for (std::size_t i = 0; i < reference[f][m].size(); ++i)
+                        check(gas.state(0)[f][m][i], reference[f][m][i]);
+            for (std::size_t i = 0; i < mesh.size(); ++i)
+                for (std::size_t k = 0; k < input.size(); ++k) {
+                    auto const &u = mesh(i, k);
+                    auto const &v = expected(i, input[k]);
+                    check(u.rho, v.rho);
+                    for (int d = 0; d < 3; ++d) check(u.momentum[d], v.momentum[d]);
+                }
+        }
     }
 }
 

@@ -166,6 +166,7 @@ std::vector<double> snapshot(Gas const &gas, dust::LeafMesh const &dust) {
     for (std::size_t p = 0; p < dust.size(); ++p)
         for (auto const &u : dust.state(p)) {
             v.push_back(u.rho);
+            v.push_back(u.thermal);
             for (double m : u.momentum) v.push_back(m);
         }
     return v;
@@ -354,7 +355,10 @@ void nested(Checks &checks, dust::Links const &links) {
     for (std::size_t p = 0; p < dust.size(); ++p) {
         middle |= dust.region(p).level == 1;
         fine |= dust.region(p).level == 2;
-        for (auto &u : dust.state(p)) u = initialDust({}, false);
+        for (auto &u : dust.state(p)) {
+            u = initialDust({}, false);
+            u.thermal = .0625;
+        }
     }
     checks.require(middle && fine, "expected mixed depth");
     dust::Mesh mesh(width);
@@ -382,6 +386,7 @@ void nested(Checks &checks, dust::Links const &links) {
             checks.require(dust.region(p).level == level, "wrong nested depth");
             for (auto const &u : dust.state(p)) {
                 compare(u.rho, mesh[0].rho);
+                compare(u.thermal, .0625);
                 for (int j = 0; j < 3; ++j) compare(u.momentum[j], mesh[0].momentum[j]);
             }
         }

@@ -1,7 +1,9 @@
 // Compare all AMR checkpoint datasets and scalar attributes, ignoring container layout.
 // Build with h5c++ -std=c++17 -O2 compare_patch_fields.cpp -o compare_patch_fields
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <set>
@@ -51,7 +53,8 @@ void seedGasCoarsening(char const *source, char const *destination) {
     attr.write(H5::PredType::NATIVE_DOUBLE, &threshold);
 }
 
-hsize_t compare(H5::H5File const &a, H5::H5File const &b, std::string const &name) {
+hsize_t compare(H5::H5File const &a, H5::H5File const &b, std::string const &name,
+    bool fftRoundoff) {
     auto const left = a.openDataSet(name), right = b.openDataSet(name);
     auto const type = left.getDataType();
     auto space = left.getSpace();
@@ -86,7 +89,25 @@ hsize_t compare(H5::H5File const &a, H5::H5File const &b, std::string const &nam
                 left.read(x.data(), type, slab, space);
                 right.read(y.data(), type, slab, space);
                 auto const end = x.begin() + count[1] * count[2] * width;
-                auto const mismatch = std::mismatch(x.begin(), end, y.begin()).first;
+                auto mismatch = x.begin();
+                if (fftRoundoff && type == H5::PredType::NATIVE_DOUBLE) {
+                    // FFT decompositions sum in different orders. Keep
+                    // attributes, integer data and particle masses exact.
+                    while (mismatch != end) {
+                        size_t const byte = mismatch - x.begin();
+                        double lhs, rhs;
+                        std::memcpy(&lhs, x.data() + byte, sizeof(lhs));
+                        std::memcpy(&rhs, y.data() + byte, sizeof(rhs));
+                        bool const mass = name == "particles" && j + byte / width % count[2] == 6;
+                        if (!std::isfinite(lhs) || !std::isfinite(rhs) ||
+                            (mass ? lhs != rhs : std::abs(lhs - rhs) >
+                                2.e-13 + 2.e-12 * std::max(std::abs(lhs), std::abs(rhs))))
+                            break;
+                        mismatch += width;
+                    }
+                } else {
+                    mismatch = std::mismatch(x.begin(), end, y.begin()).first;
+                }
                 if (mismatch != end) {
                     size_t const element = (mismatch - x.begin()) / width;
                     throw std::runtime_error("Mismatch in " + name +
@@ -100,7 +121,7 @@ hsize_t compare(H5::H5File const &a, H5::H5File const &b, std::string const &nam
     return shape[0] * shape[1] * shape[2] * width;
 }
 
-void report(H5::H5File const &a, H5::H5File const &b) {
+void report(H5::H5File const &a, H5::H5File const &b, bool fftRoundoff) {
     if (a.getNumAttrs() != b.getNumAttrs()) {
         throw std::runtime_error("Differing number of attributes");
     }
@@ -128,7 +149,7 @@ void report(H5::H5File const &a, H5::H5File const &b) {
     }
     hsize_t bytes = 0;
     for (hsize_t i = 0; i < datasets; ++i) {
-        bytes += compare(a, b, a.getObjnameByIdx(i));
+        bytes += compare(a, b, a.getObjnameByIdx(i), fftRoundoff);
     }
     auto const boxes = a.openDataSet("patches");
     auto space = boxes.getSpace();
@@ -165,13 +186,15 @@ int main(int argc, char const *argv[]) {
             seedGasCoarsening(argv[2], argv[3]);
             return 0;
         }
-        if (argc != 3) {
-            std::cerr << "Usage: compare_patch_fields SERIAL.chk.h5 OTHER.chk.h5\n"
+        bool const fftRoundoff = argc == 4 && std::string(argv[1]) == "--fft-roundoff";
+        if (argc != 3 && !fftRoundoff) {
+            std::cerr << "Usage: compare_patch_fields [--fft-roundoff] SERIAL.chk.h5 OTHER.chk.h5\n"
                          "       compare_patch_fields --seed-gas-coarsening INPUT.chk.h5 NEW.chk.h5\n"
                          "       compare_patch_fields --seed-particle-migration INPUT.chk.h5 NEW.chk.h5\n";
             return 2;
         }
-        report(H5::H5File(argv[1], H5F_ACC_RDONLY), H5::H5File(argv[2], H5F_ACC_RDONLY));
+        report(H5::H5File(argv[argc - 2], H5F_ACC_RDONLY),
+            H5::H5File(argv[argc - 1], H5F_ACC_RDONLY), fftRoundoff);
         return 0;
     } catch (H5::Exception const &e) {
         std::cerr << e.getDetailMsg() << '\n';

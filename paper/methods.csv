@@ -18,10 +18,10 @@ Radiation,M1,6.1,15,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6
 Radiation,M2,6.1,15,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3669-L3694
 Radiation,M3,6.1,15,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3744-L3767
 Radiation,M4,7.1,20,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3790-L3811
-Radiation,Pₙ,7.1,20,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L2367-L2439
-Radiation,FLD,7.3,21,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/FLD.md#L201-L219
+Radiation,Gray Pₙ,7.1,20,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L2367-L2439
+Radiation,Gray and multigroup FLD,7.3,21,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/FLD.md#L1-L34
 Radiation,MCFLD,7.3,21,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/MCFLD.md#L1-L16
-Radiation,GR transport,10.4,28,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/GRRAD.md#L25-L43
+Radiation,GR transport including grouped P₀–P₈ and M0–M4,10.4,28,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/GRRAD.md#L25-L43
 Magnetism,Ideal MHD,3.3,6,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L1419-L1439
 Magnetism,HLLD,3.3,6,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L1456-L1460
 Magnetism,HLL,3.3,6,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L1456-L1466

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <span>
 #include <stdexcept>
+#include <vector>
 
 #include "amr_hydro.hpp"
 #include "amr_ratio.hpp"
@@ -16,6 +17,7 @@ namespace dust {
 
 template <class Gas>
 class Hydro {
+    template <class> friend class Collisions;
     static_assert(Gas::dimensions == 3 && Gas::hasTracer);
     using Point = amr::PointD<3>;
     using Euler = typename Gas::State;
@@ -79,23 +81,24 @@ class Hydro {
         }
     };
 
-    void coarseGas(Cell const& g, Point x, int n) {
+    void coarseGas(Cell const& g, Point x, int n, auto const& solve) {
         double const vol = 1. / (double(n) * n * n);
         for (int& j : x) j *= n;
+        std::vector<std::size_t> scratch;
         auto const visit = [&](auto const& fn) {
             for (int a = 0; a < n; ++a)
                 for (int j = 0; j < n; ++j) {
                     auto i = mesh_.index({x[0] + a, x[1] + j, x[2]});
                     for (int c = 0; c < n; ++c, ++i) {
                         auto const bins = mesh_.cell(i);
-                        for (std::size_t k = 0; k < bins.size(); ++k)
+                        auto const get = [&](auto k) -> State const & { return bins[k]; };
+                        for (auto k : rates_.order(get, scratch))
                             if (bins[k].rho)
                                 fn(bins[k], k, vol, bins[k].momentum);
                     }
                 }
         };
-        drag_detail::gasCell(g, rates_, n == 1, visit,
-            [&](Vector const& dv, double heat) { g.apply(dv, heat); });
+        solve(g, n == 1, visit);
     }
 
     // Descend into actual gas leaves, with coordinates on the finest
@@ -120,7 +123,7 @@ class Hydro {
                     leaves({x[0] + a, x[1] + b, x[2] + c}, child, root, fn);
     }
 
-    void coarseDust(Point x) {
+    void coarseDust(Point x, auto const& solve) {
         auto const bins = mesh_.cell(mesh_.index(x));
         int const root = finest_ / mesh_.width();
         int const h = finest_ / firstFine_;
@@ -133,8 +136,7 @@ class Hydro {
                     for (int c = 0; c < root; c += h)
                         leaves({x[0] * root + a, x[1] * root + b, x[2] * root + c}, h, root, sample);
         };
-        drag_detail::dustCell(rates_, [&](std::size_t k) -> State const& { return bins[k]; },
-            [&](std::size_t k, Vector const& next) { bins[k].momentum = next; }, visit);
+        solve(bins, visit);
     }
 
 public:
@@ -161,22 +163,32 @@ public:
 private:
     // A coarse cell and all of its fine neighbors are owned by the patch
     // containing its lower corner, even when the layout changes between steps.
-    void drag() {
+    void groups(auto const& gasCell, auto const& dustCell) {
         amr::forPatches(gas_.size(), [&](std::size_t p) {
             auto const& [level, box] = gas_.region(p);
             int const n = gas_.baseWidth() * amr::refinementPower(level);
             if (n <= mesh_.width()) {
                 auto& fields = gas_.state(p);
                 forEach(box, [&](Point x) {
-                    coarseGas(Cell(fields, box.flatten(x)), x, mesh_.width() / n);
+                    coarseGas(Cell(fields, box.flatten(x)), x, mesh_.width() / n, gasCell);
                 });
             } else {
                 int const factor = n / mesh_.width();
                 forEach(box, [&](Point x) {
                     if (!(x[0] % factor || x[1] % factor || x[2] % factor))
-                        coarseDust({x[0] / factor, x[1] / factor, x[2] / factor});
+                        coarseDust({x[0] / factor, x[1] / factor, x[2] / factor}, dustCell);
                 });
             }
+        });
+    }
+
+    void drag() {
+        groups([&](Cell const& g, bool same, auto const& visit) {
+            drag_detail::gasCell(g, rates_, same, visit,
+                [&](Vector const& dv, double heat) { g.apply(dv, heat); });
+        }, [&](std::span<State> bins, auto const& visit) {
+            drag_detail::dustCell(rates_, [&](std::size_t k) -> State const& { return bins[k]; },
+                [&](std::size_t k, Vector const& next) { bins[k].momentum = next; }, visit);
         });
     }
 

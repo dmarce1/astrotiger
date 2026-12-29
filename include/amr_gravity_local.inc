@@ -27,7 +27,12 @@
             } else if (!particles_) {
                 throw std::invalid_argument("Missing particles on the Poisson locality");
             }
-            if (dt > 0) {
+            if (mixedP3m()) {
+                if (dt > 0)
+                    for (size_t i = 0; i < bodies_.size(); ++i)
+                        dark_matter::detail::kickDrift(bodies_[i], mixedForce(i), 0.5 * dt, dt, length_);
+                mixedCorrection(dt > 0);
+            } else if (dt > 0) {
                 particles_->kickDrift(*solver_, 0.5 * dt, dt);
             }
         }
@@ -48,9 +53,10 @@
                 });
             });
         }
-        if (particles_) {
+        if (mixedP3m())
+            peak_ = dark_matter::detail::deposit(bodies_, rho, width, length_);
+        else if (particles_)
             particles_->deposit(rho, width);
-        }
         // FMM is a symmetric map K on the deposited masses. Its binding
         // energy change is exactly (rho1-rho0) dot (phi0+phi1)/2. The
         // seven-point residual correction belongs only to multigrid.
@@ -58,12 +64,12 @@
             fieldWork_.deposit(rho);
     }
 
-    void interpolate(bool step) {
+    void interpolate(bool step, std::span<double const> previous) {
         auto const &field = *solver_;
         if (method_ == gravity::Method::multigrid)
             fieldWork_.finish(field, width_, length_, constant_, step);
         int const width = width_;
-        acceleration_.resize((step ? 5 : 4) * counts_[0]);
+        if (!mixedP3m()) acceleration_.resize((step ? 5 : 4) * counts_[0]);
 
         // Gather with the volume adjoint of deposition. The periodic
         // centered difference then imparts zero net force up to solve error.
@@ -100,6 +106,6 @@
             fieldWork_.drift(field, width, length_, bodies_, [&](Vector const &x, double amount) {
                 auto const [p, i] = host(x);
                 acceleration_[4 * counts_[0] + offsets_[p] + i] += amount / cellVolume(p);
-            });
+            }, previous, pairPhi_);
         }
     }

@@ -69,7 +69,7 @@ These \sourceguide{README.md}{recorded TOV diagnostics} refer to this model, res
 
 \subsection{Radiation in Curved Spacetime}\label{sec:grrad}
 The \sourceguide{GRRAD.md}{relativistic radiation library} measures directions in the local orthonormal frame of the Eulerian observer.
-It supports $\M{0}$--$\M{4}$ and linear $P_0$--$P_8$ examples.
+The \sourceguide{src/grrad_case.hpp}{driver} accepts both gray and grouped forms of $\M{0}$--$\M{4}$ and linear $P_0$--$P_8$.
 For moments with an independent flux the first four conserved fields per band are $\sqrt{\gamma}(E,F_i)$.
 Their spatial fluxes in direction $k$ are
 \begin{equation}
@@ -87,7 +87,7 @@ $r_\nu=\alpha K_{ij}\ell^i\ell^j-\ell^i\partial_i\alpha$.
 The \sourceguide{GRRAD_SPECTRUM.md}{group operator} upwinds the positive and negative contributions separately at each internal frequency edge.
 The flux of $\nu r_\nu I_\nu$ enters adjoining bands with opposite signs. Summing recovers gray gravitational work.
 This cancellation does not imply separate conservation of discrete photon number.
-The grouped example is collisionless. A spectral interface applies local interactions in the orthonormal frame and supports a coupled gamma-law step without pairs.
+The \sourceguide{src/grrad_run.cpp}{grouped examples} transport three collisionless frequency bands. For $\M{1}$--$\M{4}$ a separate spectral interface couples local interactions to a gamma-law gas without pairs.
 The wider set of collision kernels includes pair reactions as separate operations.
 
 \runin{Diffusion and rays}

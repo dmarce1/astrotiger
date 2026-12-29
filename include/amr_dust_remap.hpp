@@ -41,6 +41,7 @@ using Mark = std::array<std::uint16_t, 4>;
 // its parent split. makeLayout closes all required balanced ancestors.
 inline std::vector<Mark> mark(LeafMesh const &mesh, int block, double threshold) {
     std::vector<Mark> marks;
+    std::vector<double> densities(mesh.bins() > 2 ? mesh.bins() : 0);
     for (std::size_t p = 0; p < mesh.size(); ++p) {
         if (!mesh.owns(p)) continue;
         auto const &[level, box] = mesh.region(p);
@@ -49,9 +50,17 @@ inline std::vector<Mark> mark(LeafMesh const &mesh, int block, double threshold)
         auto const cells = std::size_t(box.volume());
         for (std::size_t i = 0; i < cells; ++i) {
             double rho = 0;
-            for (auto const &u : mesh.cell(p, i)) {
-                validate(u);
-                rho += u.rho;
+            auto const bins = mesh.cell(p, i);
+            for (std::size_t k = 0; k < bins.size(); ++k) {
+                validate(bins[k]);
+                if (densities.empty()) rho += bins[k].rho;
+                else densities[k] = bins[k].rho;
+            }
+            // A tag at the threshold must survive a bin permutation.
+            // Only three or more nonnegative terms need a fixed order.
+            if (!dense && !densities.empty()) {
+                std::sort(densities.begin(), densities.end());
+                for (double value : densities) rho += value;
             }
             dense |= rho >= threshold;
         }
@@ -89,11 +98,12 @@ inline Layout layout(Links const &links, auto const &mesh, int block,
 // Accumulate conserved fields in geometric order with integer volumes.
 // Only one parent is live, even when its children straddle many owners.
 struct Average {
-    std::array<long double, 4> total{};
+    std::array<long double, 5> total{};
     std::uint64_t volume = 0;
 
     void add(State const &u, std::uint64_t cells) {
         volume += cells;
+        total[4] += static_cast<long double>(u.thermal) * cells;
         total[0] += static_cast<long double>(u.rho) * cells;
         for (int d = 0; d < 3; ++d) total[d + 1] += static_cast<long double>(u.momentum[d]) * cells;
     }
@@ -101,6 +111,7 @@ struct Average {
     State finish() const {
         if (!volume) throw std::logic_error("Empty dust remap");
         State u{double(total[0] / volume)};
+        u.thermal = double(total[4] / volume);
         for (int d = 0; d < 3; ++d) u.momentum[d] = double(total[d + 1] / volume);
         return u;
     }
@@ -128,17 +139,6 @@ inline Box overlap(LeafMesh const &old, Tile const &t) {
         hi[d] = lo[d] + scale;
     }
     return intersection(old.region(t.finePatch).box, Box(lo, hi));
-}
-
-inline State unpack(Links::Peer &peer) {
-    auto const row = peer.take(4);
-    return {row[0], {row[1], row[2], row[3]}};
-}
-
-inline void pack(Links::Peer &peer, State const &u) {
-    auto row = peer.append(4);
-    row[0] = u.rho;
-    for (int d = 0; d < 3; ++d) row[d + 1] = u.momentum[d];
 }
 
 inline bool same(amr::Cell a, amr::Cell b) {
@@ -190,13 +190,13 @@ inline void transfer(Links const &links, LeafMesh const &old, LeafMesh &next, Re
                 sent[peer] = t.coarse;
             }
             if (src == links.me) {
-                for (std::size_t k = 0; k < bins; ++k) pack(peers[dst], read(t, box, k));
+                for (std::size_t k = 0; k < bins; ++k) peers[dst].appendState(read(t, box, k));
             } else peers[src].expected += 4 * bins;
         });
-    });
+    }, bins);
 
     Links::checked([&] {
-        links.exchange(peers, 3, report.transfer);
+        links.exchange(peers, 3, report.transfer, true);
         std::vector<Average> sums;
         amr::Cell parent{-1, -1}, cached{-1, -1};
         std::vector<State> value;
@@ -217,7 +217,7 @@ inline void transfer(Links const &links, LeafMesh const &old, LeafMesh &next, Re
         visit([&](Tile const &t, auto src, auto dst, Box const &box) {
             if (dst != links.me) return;
             auto const load = [&](std::size_t k) {
-                return src == dst ? read(t, box, k) : unpack(peers[src]);
+                return src == dst ? read(t, box, k) : peers[src].takeState();
             };
             if (t.gasCoarse) {
                 if (!same(cached, t.coarse)) {

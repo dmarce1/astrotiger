@@ -29,6 +29,7 @@
 #include "gravity_fft_kernel.hpp"
 #include "gravity_gradient.hpp"
 #include "gravity_p3m.hpp"
+#include "gravity_p3m_difference.hpp"
 #include "gravity_p3m_grid.hpp"
 
 namespace gravity {
@@ -91,6 +92,7 @@ struct DistributedFft::Impl {
     int const first = physical.begin(rank), count = physical.count(rank);
     std::size_t const plane = std::size_t(side) * (d == 3 ? side : 1);
     std::vector<double> rho, phi, kernel;
+    std::unique_ptr<detail::grid_p3m::Difference> difference;
     Buffer work{nullptr, fftw_free};
     Plan forward{nullptr, fftw_hpx_destroy_plan}, inverse{nullptr, fftw_hpx_destroy_plan};
     std::unique_ptr<fftw_hpx::PrunedPlan> pruned;
@@ -362,7 +364,7 @@ struct DistributedFft::Impl {
                     dest[k] = src[k] * scale;
     }
 
-    void multiply() {
+    void multiply(bool correction) {
         auto *p = reinterpret_cast<fftw_complex *>(work.get());
         int const strip = rows(r);
         double const factor = -double(n) * n / (detail::pi * volume(n));
@@ -370,7 +372,9 @@ struct DistributedFft::Impl {
             int const y = fold(i + modes.begin(rank));
             for (int j = 0; j < m; ++j, p += strip) {
                 int const x = fold(j);
-                if (n != m) {
+                if (correction) {
+                    difference->multiply(p, x, y, kernel, factor);
+                } else if (n != m) {
                     auto const *w = kernel.data() + (std::size_t(i) * r + x) * strip;
                     for (int k = 0; k < strip; ++k) {
                         p[k][0] *= w[k];
@@ -483,7 +487,7 @@ struct DistributedFft::Impl {
         wideGradient = flags[1] != 0;
     }
 
-    void solve(Timings *timings) {
+    void solve(Timings *timings, bool correction = false) {
         using Clock = std::chrono::steady_clock;
         auto const stamp = [&] { return timings ? Clock::now() : Clock::time_point{}; };
         if (timings)
@@ -502,13 +506,13 @@ struct DistributedFft::Impl {
             pruned->forward();
         else
             execute(forward);
-        multiply();
+        multiply(correction);
         if (pruned)
             pruned->inverse();
         else
             execute(inverse);
         auto const done = stamp();
-        if (gridPairs) {
+        if (gridPairs && !correction) {
             if (pruned)
                 addPairs<false>(scale);
             else
@@ -568,6 +572,14 @@ double DistributedFft::potential(int i, int j, int k) const { return impl_->at(i
 std::size_t DistributedFft::bytes() const { return impl_->bytes; }
 std::size_t DistributedFft::packets() const { return impl_->packets; }
 void DistributedFft::solve(Timings *timings) { impl_->solve(timings); }
+
+void DistributedFft::solveP3mCorrection() {
+    if (!impl_->gridPairs || impl_->pruned)
+        throw std::invalid_argument("A particle mesh correction requires a periodic P3M grid");
+    if (!impl_->difference)
+        impl_->difference = std::make_unique<detail::grid_p3m::Difference>(impl_->n);
+    impl_->solve(nullptr, true);
+}
 
 std::array<double, 3> DistributedFft::acceleration(int i, int j, int k) const {
     auto const &field = *impl_;

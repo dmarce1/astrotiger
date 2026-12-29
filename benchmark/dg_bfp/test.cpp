@@ -8,6 +8,10 @@
 #include <source_location>
 #include <stdexcept>
 
+#if defined(__AVX512F__)
+#include <immintrin.h>
+#endif
+
 #include "fused.hpp"
 #include "optimized.hpp"
 
@@ -53,6 +57,10 @@ void check(std::array<Block, N> const& input, std::array<Weight, N> const& w,
         auto out = uniform(1, 123);
         fused_dg::optimized::projectRow(out, x, w.data());
         require(out.exponent == ref.exponent && out.mantissa == ref.mantissa, "direct projection",
+            where.line());
+        out = uniform(-5, 17);
+        fused_dg::optimized::projectRow<true>(out, x, w.data());
+        require(out.exponent == ref.exponent && out.mantissa == ref.mantissa, "mirrored projection",
             where.line());
     }
     if (known) {
@@ -153,6 +161,10 @@ void checkPair(std::array<Block, N> const& input, unsigned line) {
     auto const b = fused_dg::exact(x, positive.data());
     require(left.exponent == a.exponent && left.mantissa == a.mantissa, "negative node", line);
     require(right.exponent == b.exponent && right.mantissa == b.mantissa, "positive node", line);
+    left = right = uniform(-1, 123);
+    fused_dg::optimized::pair<endpoints, N, true>(left, right, x, negative.data(), positive.data());
+    require(left.exponent == a.exponent && left.mantissa == a.mantissa, "guarded negative", line);
+    require(right.exponent == b.exponent && right.mantissa == b.mantissa, "guarded positive", line);
 }
 
 void pairedExamples() {
@@ -186,7 +198,93 @@ void pairedExamples() {
         caught = true;
     }
     require(caught, "paired exponent overflow", __LINE__);
+    caught = false;
+    try {
+        fused_dg::optimized::pair<true, 2, true>(left, right, x, negative.data(), positive.data());
+    } catch (std::overflow_error const&) {
+        caught = true;
+    }
+    require(caught, "guarded exponent overflow", __LINE__);
 }
+
+void mirroredExamples() {
+    auto const a = uniform(INT32_MAX, 0);
+    auto const b = uniform(-INT32_MAX, 0);
+    auto const c = uniform(INT32_MAX - 1, -31);
+    constexpr Weight w{INT32_MAX, -30};
+    constexpr std::array weights{w, w, w, w};
+    // The all-positive and all-negative sums approach the signed limit.
+    // Exercise both matched pairs, either one alone and complete cancellation.
+    check(std::array{a, a, a, a}, weights);
+    check(std::array{b, b, b, b}, weights);
+    check(std::array{a, a, b, b}, weights, uniform(0, 0));
+    check(std::array{a, c, c, a}, weights);
+    check(std::array{a, b, c, a}, weights);
+    check(std::array{a, b, b, c}, weights);
+    check(std::array{a, c, b, c}, std::array{w, Weight{-kHalf, 1}, w, Weight{kHalf, 1}});
+}
+
+void checkSquare(Block input) {
+    auto const run = [](auto flux, Block& x) {
+        try {
+            flux(x);
+            return 0;
+        } catch (std::underflow_error const&) {
+            return -1;
+        } catch (std::overflow_error const&) {
+            return 1;
+        }
+    };
+    auto ref = input;
+    int const expected = run(fused_dg::optimized::genericFlux, ref);
+    int const got = run(fused_dg::optimized::squareHalf, input);
+    require(got == expected, "square exception", __LINE__);
+    if (!got) {
+        require(input.exponent == ref.exponent && input.mantissa == ref.mantissa,
+            "square rounding or exponent", __LINE__);
+    }
+}
+
+void squareExamples(std::mt19937& rng) {
+    checkSquare(uniform(0, 0));
+    for (int e : {INT16_MIN, -16416, -16415, -16400, -16399, -15, 0, 16368, 16369, INT16_MAX}) {
+        for (int m : {1, kHalf - 1, kHalf, 1518500249, 1518500250, INT32_MAX}) {
+            auto x = uniform(0, std::int16_t(e));
+            x.mantissa[31] = -m;
+            x.mantissa[7] = m / 3;
+            checkSquare(x);
+        }
+    }
+    // This square is a half tie at shift 31. Both signs must round down.
+    auto tie = uniform(46341 * 32768, -30);
+    tie.mantissa[0] = -tie.mantissa[0];
+    checkSquare(tie);
+    fused_dg::optimized::squareHalf(tie);
+    require(tie.exponent == -30 && tie.mantissa[0] == (46341ll * 46341) / 2, "square tie to even",
+        __LINE__);
+    for (int trial = 0; trial < 512; ++trial) {
+        auto x = uniform(0, std::int16_t(int(rng() % 101) - 50));
+        int const bound = trial % 2 ? 1518500249 : INT32_MAX;
+        for (auto& m : x.mantissa) {
+            auto const v = std::int32_t(rng() % bound);
+            m = rng() & 1 ? v : -v;
+        }
+        x.mantissa[trial % 32] = -bound;
+        checkSquare(x);
+    }
+}
+
+#if defined(__AVX512F__)
+template <int s>
+void shiftBoundaries() {
+    constexpr auto upper = std::int64_t(0xffffffffu) << (s - 1);
+    for (auto const peak : {upper / 2 - 1, upper / 2, upper - 1, upper}) {
+        auto const peaks = _mm512_set_epi64(peak, 0, 0, 0, 0, 0, 0, 0);
+        require(fused_dg::optimized::matchesShift<s>(peaks) == (fused_dg::rightShift(peak) == s),
+            "predicted shift boundary", __LINE__);
+    }
+}
+#endif
 
 template <size_t N>
 void randomDots(std::mt19937& rng) {
@@ -224,6 +322,12 @@ int main() {
     randomDots<2>(rng);
     randomDots<3>(rng);
     randomDots<4>(rng);
-    std::puts(
-        "Fused dot tests passed, including 1280 seeded mirrored pairs and 320 seeded projections");
+    mirroredExamples();
+    squareExamples(rng);
+#if defined(__AVX512F__)
+    shiftBoundaries<29>();
+    shiftBoundaries<30>();
+#endif
+    std::puts("Fused and guarded DG tests passed, including 1280 seeded mirrored pairs, "
+              "320 seeded projections and 512 seeded squares");
 }
