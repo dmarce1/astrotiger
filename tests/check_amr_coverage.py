@@ -591,6 +591,31 @@ class Traffic(unittest.TestCase):
                 with self.subTest(name=name, key=key), self.assertRaises(ValueError):
                     coverage.inspect(name, "rad", 12, re.sub(rf"\b{key}=\S+", f"{key}=0", log), counts)
 
+    def test_advected_pulse(self):
+        cases, _ = coverage.read_manifest()
+        for name, degree in coverage.PULSE_SLAB.items():
+            self.assertEqual(cases[name], ["rad", 48, .05])
+            flags = coverage.options(name, *cases[name])
+            for flag in ("--grid.order=1", "--run.finalTime=4.5e-10", "--amr.blockSize=4"):
+                self.assertIn(flag, flags)
+            log = (f"problem={name} final_time=4.5e-10 width=48 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=14 cells=56 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=3 cell_updates=168\n"
+                   f"angular_degree={degree}\nsteps=3 energy_residual=1e-15 c_over_chat=1 "
+                   "max_Tgas=1.9e7 max_delta_v=300 initial_mass=1100 mass=1100 "
+                   "initial_momentum=1.1e9 momentum=1.1e9 initial_energy=8e17 energy=8e17\n")
+            counts = dict(localities=2, halo_buffers=6, halo_bytes=608 + 96 * (degree - 1),
+                          transfer_bytes=71 + 224 * (degree + 5), transfer_buffers=2, remote_cells=28,
+                          mixed_faces=2, remote_mixed_faces=1, remote_active_mixed_faces=1,
+                          validation_reductions=4)
+            coverage.inspect(name, "rad", 48, log, counts)
+            for key in ("remote_active_mixed_faces", "halo_bytes", "transfer_bytes", "remote_cells"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 48, log, {**counts, key: 0})
+            for key in ("mass", "initial_momentum", "energy", "max_Tgas", "max_delta_v", "energy_residual"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 48, re.sub(rf"\b{key}=\S+", f"{key}=-1", log), counts)
+
     def test_ensman_spheres(self):
         cases, _ = coverage.read_manifest()
         for name, degree in coverage.ENSMAN.items():
