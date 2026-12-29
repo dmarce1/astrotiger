@@ -43,6 +43,8 @@ void runFld(Run const &run) {
 #endif
     bool const grouped = !options.radiation.groupEdges.empty();
     bool const adaptive = options.amr.levels > 0;
+    if (cuda && options.radiation.fldPointwiseTarget)
+        throw std::invalid_argument("--radiation.fldPointwiseTarget requires the CPU solver. Set OCTOII_CUDA=0");
     if (options.run.mode == "reflecting" && (!adaptive || !grouped || cuda))
         throw std::invalid_argument("Reflecting FLD requires amr.levels > 0, radiation.groupEdges and OCTOII_CUDA=0");
     if (adaptive && (options.amr.distributed || grouped)) {

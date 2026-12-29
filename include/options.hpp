@@ -200,6 +200,7 @@ struct Options {
 
     struct Radiation {
         double clightRsla = 1;    // c / c_hat, applied to radiation time derivatives.
+        double fldPointwiseTarget = 0.;    // Omitted disables the measured diffusion bound.
         std::string groupEdges;    // Internal h nu / (kB T_ref) boundaries.
         std::string absorption;
         std::string scattering;
@@ -343,7 +344,7 @@ struct Options {
         }
 #endif
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
-        ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
+        ar & radiation.clightRsla & radiation.fldPointwiseTarget & radiation.groupEdges & radiation.absorption & radiation.scattering;
         ar & radiation.redistribution & radiation.compton & radiation.gasTemperature
            & radiation.gasBeta & radiation.pairs & radiation.pairFraction;
         ar & radiation.positronium & radiation.paraFraction & radiation.orthoFraction

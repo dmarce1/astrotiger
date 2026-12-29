@@ -80,7 +80,9 @@ def verify(args, work):
         medium.update({"radiation.groupEdges": "1,3,6", "radiation.absorption": "10,10,0,3",
                        "radiation.scattering": "0,5,30,12"})
 
-    def run(name, sites, settings, *, serial=False, old=False, failure=None, collide=False):
+    option = "radiation.fldPointwiseTarget"
+
+    def run(name, sites, settings, *, serial=False, old=False, failure=None, collide=False, ini=False):
         folder = work / name
         folder.mkdir()
         params = settings.copy()
@@ -89,6 +91,10 @@ def verify(args, work):
         if not serial:
             params["amr.distributed"] = "true"
             params.setdefault("amr.batchCycles", 1)
+        target = params.get(option)
+        if ini:
+            (folder / "target.ini").write_text(f"[radiation]\nfldPointwiseTarget={params.pop(option)}\n")
+            params["run.configFile"] = "target.ini"
         driver = args.reference if old else args.driver
         cmd = command(driver, sites, launch[sites]) + [f"--{k}={v}" for k, v in params.items()]
         env = dict(os.environ, APEX_DISABLE="1", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1",
@@ -112,6 +118,16 @@ def verify(args, work):
         groups = params["radiation.groupEdges"].count(",") + 2 if args.groups else 1
         require(int(r["radiation_groups"]) == groups and 0 <= float(r["residual"]) <= 1.e-11
                 and 0 <= float(r["energy_error"]) <= 1.e-10, r)
+        fields = {"pointwise_estimate", "peak_contrast", "min_solver_tolerance"}
+        if target is None:
+            require(not (fields | {"pointwise_target"}) & r.keys(), r)
+        else:
+            require(float(r["pointwise_target"]) == target, r)
+            if int(r["steps"]) > int(r["start_step"]):
+                require(0 <= float(r["pointwise_estimate"]) <= target and float(r["peak_contrast"]) >= 1
+                        and 0 < float(r["min_solver_tolerance"]) <= 1.e-11, r)
+            else:
+                require(not fields & r.keys(), r)
         if args.groups and not old:
             require(r["fld_boundary"] == params.get("run.mode", "periodic") and
                     r["fld_backend"] == "resident_multigroup" and
@@ -141,6 +157,12 @@ def verify(args, work):
     cases = [("coarsen", base), ("absorb", medium)]
     if args.groups:
         cases += [(name + "_walls", {**s, "run.mode": "reflecting"}) for name, s in cases]
+        target = 5.e-10
+        measured = []
+        for wall in ("periodic", "reflecting"):
+            measured.append(("measured_" + wall, {**medium, "run.mode": wall, option: target}))
+            measured.append(("coarsen_" + wall, {**base, "run.mode": wall, option: target}))
+        cases = measured + cases
     periodic_faces = None
     for label, settings in cases:
         serial = run(label + "_serial", 1, settings, serial=True)
@@ -156,7 +178,7 @@ def verify(args, work):
                 # With two Morton halves the wrapped plane is an extra
                 # remote interface. The pulse itself is mirror symmetric.
                 require(0 < int(two[0]["face_bytes"]) < periodic_faces, two[0])
-            else:
+            elif not label.startswith("coarsen"):
                 require(any(heat != .01 for _, heat, *_ in two[1].values()), "no heat exchange")
         if args.reference and "run.mode" not in settings:
             prior = run(label + "_old", 1 if args.groups else 2, settings, old=True, serial=args.groups)
@@ -166,6 +188,9 @@ def verify(args, work):
         for n in launch:
             control = two if n == 2 else run(f"{label}_full_{n}", n, settings)
             compare(serial, control, f"{label}_full_{n}")
+            if option in settings:
+                r = control[0]
+                require(float(r["pointwise_estimate"]) > 0 and float(r["min_solver_tolerance"]) < 1.e-11, r)
             if label.startswith("coarsen") and n == 3:
                 require(int(control[0]["migration_bytes"]) and int(control[0]["migration_buffers"]), control[0])
             resumed = settings.copy()
@@ -176,6 +201,42 @@ def verify(args, work):
             compare(control, resume, f"{label}_resume_{n}")
             if n == 2:
                 require(control[1] == resume[1], "same-owner resume changed values")
+
+    if args.groups:
+        for wall in ("periodic", "reflecting"):
+            prefix = "measured_" + wall
+            settings = {**medium, "run.mode": wall, option: target}
+            source = work / (prefix + "_two") / "radiation_fld.1.chk.h5"
+            restart = {**medium, "run.mode": wall, "checkpoint.restart": source}
+            mismatch = "pointwise_relative" if wall == "reflecting" else "octoII_group_fld"
+            run(prefix + "_changed", len(launch), {**restart, option: target / 2}, failure="pointwise_relative")
+            run(prefix + "_missing", 2, restart, failure=mismatch)
+            prior = "absorb_walls_two" if wall == "reflecting" else "absorb_two"
+            run(prefix + "_added", 1, {**settings, "checkpoint.restart": work / prior / source.name},
+                failure=mismatch)
+
+        # Two clipped steps. Reconstruct the second solve's global contrast
+        # and smallest cell volume directly from the first step's CSV.
+        short = {**medium, "run.finalTime": .001, option: target}
+        _, initial = run("short", 2, short)
+        saved = {**short, "checkpoint.restart": work / "short" / "radiation_fld.1.chk.h5"}
+        run("no_steps", 1, {**saved, "checkpoint.interval": 0})
+        r, _ = run("one_step", len(launch), {**saved, "run.finalTime": .002})
+        require(int(r["steps"]) == 2, r)
+        contrast = max(max(v[2:]) for v in initial.values()) / min(min(v[2:]) for v in initial.values())
+        bound = target * min(p[-1] for p in initial) ** 1.5 / contrast
+        require(math.isclose(float(r["peak_contrast"]), contrast, rel_tol=1.e-14) and
+                math.isclose(float(r["min_solver_tolerance"]), bound, rel_tol=1.e-14), r)
+        loose = run("loose", 1, {**medium, option: 1.e-5}, ini=True)
+        require(float(loose[0]["min_solver_tolerance"]) == 1.e-11 and
+                loose[1] == profile(work / "absorb_full_1" / "radiation_fld.csv", 4), loose[0])
+        run("precision", 2, {**medium, option: 1.e-20}, failure="below working precision")
+        for invalid in (0, -1, 1, "nan", "inf"):
+            run(f"invalid_{invalid}", 1, {**medium, option: invalid}, failure=option)
+        run("uniform_target", 1, {**medium, "amr.levels": 0, option: target}, serial=True, failure=option)
+        run("other_target", 1, {"run.problem": "sod", option: target}, serial=True, failure=option)
+    else:
+        run("gray_target", 1, {**base, option: 5.e-10}, failure=option)
 
     run("no_files", 2, {**base, "output.enabled": "false"})
     run("occupied", 2, {**base, "checkpoint.interval": 0}, failure="FLD profile", collide=True)
