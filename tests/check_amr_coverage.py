@@ -235,6 +235,31 @@ class Coverage(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     coverage.check_hydro_budget({**state, "gas_left": 1, "gas_right": 1}, 6, 7, 2, boundary=name)
 
+    def test_radiating_blast(self):
+        for name, degree in coverage.BLAST_SLAB.items():
+            self.assertEqual(self.cases[name], ["rad", 24, .02])
+            flags = coverage.options(name, *self.cases[name])
+            for flag in ("--amr.blockSize=4", "--grid.order=1", "--run.finalTime=4", "--radiation.clightRsla=1"):
+                self.assertIn(flag, flags)
+            log = (f"problem={name} final_time=4 width=24 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=8 cells=32 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=3 cell_updates=96\n"
+                   f"angular_degree={degree}\nsteps=3 energy_residual=1e-15 c_over_chat=1 "
+                   "initial_mass=5 mass=4 boundary_mass=-1 initial_energy=1e47 energy=9e46 boundary_energy=-1e46 "
+                   "max_Tgas=80 rho_left=1e-6\n")
+            counts = dict(localities=2, halo_buffers=6, halo_bytes=48 * (degree + 5),
+                          transfer_bytes=142 + 128 * (degree + 5), transfer_buffers=2, remote_cells=16,
+                          mixed_faces=1, remote_mixed_faces=1, remote_active_mixed_faces=1, validation_reductions=4)
+            coverage.inspect(name, "rad", 24, log, counts)
+            for key in ("halo_bytes", "transfer_bytes", "remote_cells", "remote_active_mixed_faces"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 24, log, {**counts, key: counts[key] - 1})
+            for key in ("boundary_mass", "boundary_energy", "max_Tgas", "initial_energy", "energy_residual"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 24, re.sub(rf"\b{key}=\S+", f"{key}=nan", log), counts)
+            with self.assertRaises(ValueError):
+                coverage.inspect(name, "rad", 24, log.replace("boundary_energy=-1e46", "boundary_energy=1e46"), counts)
+
     def test_boundary_slab(self):
         for name, degree in coverage.BOUNDARY_SLAB.items():
             tube = name.startswith("pressure_tube")
