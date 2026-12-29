@@ -1,4 +1,5 @@
 // Krumholz et al. (2007) section 5.5 and He et al. (2024) sections 5.4–5.5.
+// Radiative acoustic waves follow Jiang et al. (2014), section 5.6.
 // Fixed periodic FV1 leaves. Reuse the uniform mixed-frame gas/radiation
 // solvers and match the flux at every common face (Teyssier 2002, 2.3.2).
 #pragma once
@@ -6,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -35,6 +37,8 @@ namespace d = amr::distributed;
 using monopole::Layout;
 using monopole::Reply;
 using radtest::Setup;
+using radtest::Test;
+using radtest::Wave;
 using slab::Cell;
 using slab::Gas;
 
@@ -42,19 +46,41 @@ struct Job {
     int width, active;
     double end;
     bool output;
-    std::uint8_t degree, finest, prev = 0, next = 0;
+    // Share the action without adding a field to each pulse task.
+    static constexpr std::uint8_t waveFlag = 0x80;
+    std::uint8_t model, finest, prev = 0, next = 0;
     std::vector<std::uint16_t> boxes;
 
+    bool wave() const {
+        return model & waveFlag;
+    }
+    int degree() const {
+        return model & ~waveFlag;
+    }
     std::size_t bytes() const {
         return 2 * sizeof(int) + sizeof(double) + sizeof(bool) + 4 + boxes.size() * sizeof(std::uint16_t);
     }
     void serialize(auto& ar, unsigned) {
-        ar & width & active & end & output & degree & finest & prev & next & boxes;
+        ar & width & active & end & output & model & finest & prev & next & boxes;
     }
 };
 
 // Use the original centre samples and pressure balance on each level.
 inline Cell initial(Setup const& p, double x) {
+    if (p.test == Test::wave) {
+        // Match radtest::initialize, including the independent pressure
+        // and third moment of the acoustic eigenvector.
+        auto const& w = p.wave;
+        double const e = p.c.aR * 1e28;
+        double const scale = e / w.energy;
+        auto const perturb = std::polar(Wave::amplitude, Wave::k * x);
+        auto const delta = [&](Wave::C value) { return (value * perturb).real(); };
+        auto a = p.fluid(scale / sqr(p.c.c) * (1 + perturb.real()), p.c.c * delta(w.z),
+            scale * (Wave::pressure + delta(w.p)), e + scale * delta(w.u[0]), scale * delta(w.u[1]));
+        a.u.p = p.energy * (e / 3 + scale * delta(w.u[2]));
+        a.u.q = p.energy * scale * delta(w.u[3]);
+        return a;
+    }
     double const t = 1e7 * (1 + std::exp(-.5 * sqr(x / 24)));
     double const e = p.c.aR * std::pow(t, 4);
     double const pressure = 1.2e7 * p.gasConstant + (p.c.aR * 1e28 - e) / 3;
@@ -80,14 +106,22 @@ struct Budget {
 struct Sums {
     Budget before, after;
     double peak = 0, change = 0;
+    Wave::C signal{};
 
     void sample(Setup const& p, double dx, double x, Cell const& a, double t, double v) {
         before.add(p, dx, initial(p, x));
         after.add(p, dx, a);
+        if (p.test == Test::wave) {
+            double const rho0 = p.c.aR * 1e28 / (p.wave.energy * sqr(p.c.c));
+            double const contrast = a.gas[1] / p.density / rho0 - 1;
+            signal += dx * contrast * std::polar(1., -Wave::k * x);
+            return;
+        }
         peak = std::max(peak, t);
         change = std::max(change, std::abs(v - p.boost));
     }
     void merge(Sums const& b) {
+        signal += b.signal;
         before.merge(b.before);
         after.merge(b.after);
         peak = std::max(peak, b.peak);
@@ -112,7 +146,8 @@ inline void observe(Sums& patch, Setup const& p, double dx, double x, Cell const
 template <int N>
 struct Line {
     static constexpr int fields = N + 5;
-    Setup const p{radtest::Test::pulse, getOptions().run.mode};
+    Setup p;
+    explicit Line(Job const& job) : p(job.wave() ? Test::wave : Test::pulse, getOptions().run.mode) {}
     std::size_t const rank = d::rank(), sites = d::sites();
     std::vector<double> data;
     std::size_t packets = 0;
@@ -130,13 +165,13 @@ struct Line {
         if (!(g[1] > 0 && std::isfinite(g[1]) && pressure > 0 && std::isfinite(pressure) &&
               std::isfinite(g[0]) && std::isfinite(g[2]) && std::isfinite(g[3]) &&
               u.e > 0 && std::isfinite(u.e) && std::abs(u.h) <= u.e))
-            throw std::runtime_error("Invalid advected pulse state");
+            throw std::runtime_error("Invalid periodic radiation slab state");
         if constexpr (N == 2)
             if (!(std::abs(u.h) * (std::abs(u.h) / u.e) <= u.p && u.p <= u.e))
-                throw std::runtime_error("Invalid advected M2 moments");
+                throw std::runtime_error("Invalid periodic M2 moments");
         if constexpr (N == 3)
             if (!radiation::m3Realizable(u.cubic(), true))
-                throw std::runtime_error("Invalid advected M3 moments");
+                throw std::runtime_error("Invalid periodic M3 moments");
         speed = std::max(speed, std::abs(g[0] / g[1]) + std::sqrt(radtest::gammaGas * pressure / g[1]));
         for (int k = 0; k < Gas::kFields; ++k) v[k] = g[k];
         v[4] = u.e;
@@ -145,19 +180,28 @@ struct Line {
         if constexpr (N == 3) v[7] = u.q;
     }
 
+    double extinction(Cell const& a) const {
+        return p.test == Test::wave ? p.wave.extinction : p.opacity * a.gas[1] / p.density;
+    }
+
     void initialize(Job const& job, Layout const& owned, int count) {
-        data.resize(count * (fields + 1));
+        if (job.wave()) p.wave.solve(N);
+        int const stride = fields + int(!job.wave());
+        data.resize(count * stride);
         auto* v = data.data();
         for (auto const& [level, box] : owned) {
             double const h = dx(job, level);
             forEach(box, [&](auto const& i) {
                 auto a = initial(p, p.origin + (i[0] + .5) * h);
-                if constexpr (N == 3) a.u.q = radiation::closeM2Slab(a.u.tensor()).q[0];
+                if constexpr (N == 3) {
+                    if (!job.wave()) a.u.q = radiation::closeM2Slab(a.u.tensor()).q[0];
+                }
                 store(v, a);
                 // The initial opacity uses the original CGS density. Subsequent
                 // opacities are determined exactly by the evolved code density.
-                v[fields] = a.chi;
-                v += fields + 1;
+                // Wave extinction is constant and never crosses a cut.
+                if (!job.wave()) v[fields] = a.chi;
+                v += stride;
             });
         }
     }
@@ -168,7 +212,7 @@ struct Line {
         int const stride = fields + int(first);
         auto const cell = [&](double const* v) {
             Cell a = unpack(v, N);
-            a.chi = first ? v[fields] : p.opacity * a.gas[1] / p.density;
+            a.chi = first ? v[fields] : extinction(a);
             return a;
         };
         Cell prev{}, next{};
@@ -185,7 +229,7 @@ struct Line {
             auto const& l = received.at(low);
             auto const& r = received.at(high);
             if (l.size() != std::size_t(stride) * (low == high ? 2 : 1) || r.size() != l.size())
-                throw std::runtime_error("Incomplete advected pulse halo");
+                throw std::runtime_error("Incomplete periodic radiation slab halo");
             prev = cell(l.data() + l.size() - stride);
             next = cell(r.data());
         } else {
@@ -220,7 +264,7 @@ struct Line {
                 if constexpr (N == 3) u.q += w * (left.rad.q - right.rad.q);
                 for (int f = 0; f < Gas::kFields; ++f)
                     a.gas[f] += step * (left.gas[f] - right.gas[f]);
-                double const chi = p.opacity * a.gas[1] / p.density;
+                double const chi = extinction(a);
                 slab::exchange<N>(a, p.mu, {chi, chi, 0}, radtest::gammaGas, dt, p.ratio);
                 // Compact the first step in place behind the read cursor.
                 store(data.data() + i * fields, a);
@@ -235,7 +279,7 @@ struct Line {
 
 template <int N>
 Reply evolve(Job job) {
-    Line<N> line;
+    Line<N> line(job);
     Reply out;
     Layout owned;
     bool ok = true;
@@ -245,7 +289,7 @@ Reply evolve(Job job) {
             line.speed = result[0];
             ok = !result[1];
         }
-        if (!ok) throw std::runtime_error("Invalid advected pulse owner state");
+        if (!ok) throw std::runtime_error("Invalid periodic radiation slab owner state");
     };
     try {
         if (!job.boxes.empty()) owned = d::unpackLayout<1>(std::move(job.boxes), job.finest);
@@ -261,9 +305,9 @@ Reply evolve(Job job) {
     for (double t = 0; t < end; ++out.steps) {
         double const dt = std::min(end - t, limit / line.speed);
         if (!(t + dt > t) || out.steps == std::numeric_limits<int>::max())
-            throw std::runtime_error("Advected pulse timestep stalled");
+            throw std::runtime_error("Periodic radiation slab timestep stalled");
         try {
-            line.step(job, owned, dt, !out.steps);
+            line.step(job, owned, dt, !job.wave() && !out.steps);
         } catch (...) {
             ok = false;
         }
@@ -272,7 +316,7 @@ Reply evolve(Job job) {
     }
     if (!out.cells) return out;
     auto const peers = std::size_t(std::min(2, job.active - 1));
-    if (line.packets != peers * out.steps) throw std::runtime_error("Incomplete pulse exchange");
+    if (line.packets != peers * out.steps) throw std::runtime_error("Incomplete periodic radiation exchange");
     if (job.output) {
         out.values = std::move(line.data);
     } else {
@@ -288,7 +332,8 @@ Reply evolve(Job job) {
             auto const& a = patch.before;
             auto const& b = patch.after;
             out.values.insert(out.values.end(), {a.mass, a.momentum, a.energy, b.mass, b.momentum,
-                b.energy, patch.peak, patch.change});
+                b.energy, job.wave() ? patch.signal.real() : patch.peak,
+                job.wave() ? patch.signal.imag() : patch.change});
         }
     }
     if (job.active > 1 && job.prev != owned.front().level) out.values.push_back(line.activeCut);
@@ -296,11 +341,11 @@ Reply evolve(Job job) {
 }
 
 inline Reply solve(Job job) {
-    switch (job.degree) {
+    switch (job.degree()) {
     case 1: return advected_pulse::evolve<1>(std::move(job));
     case 2: return advected_pulse::evolve<2>(std::move(job));
     case 3: return advected_pulse::evolve<3>(std::move(job));
-    default: throw std::invalid_argument("Invalid advected pulse degree");
+    default: throw std::invalid_argument("Invalid periodic radiation slab degree");
     }
 }
 
@@ -313,15 +358,18 @@ namespace problems::advected_pulse {
 inline Layout layout(int width, Setup const& p) {
     auto const& a = getOptions().amr;
     if (width < 4 || a.blockSize < 2 || !amr::fitsHierarchy<1>(width, a.levels) || a.levels > 14)
-        throw std::invalid_argument("Invalid advected pulse mesh");
+        throw std::invalid_argument("Invalid periodic radiation slab mesh");
     std::vector<std::vector<amr::PointD<1>>> tags(a.levels);
-    // Tag on the temperature excess relative to its analytic amplitude.
+    // Tag the absolute density perturbation of the wave or temperature
+    // excess of the pulse, each relative to its own analytic amplitude.
     for (int l = 0; l < a.levels; ++l) {
         int const n = width * amr::refinementPower(l);
         double const h = p.length / n;
         for (int j = 0; j < n; ++j) {
             double const x = p.origin + (j + .5) * h;
-            if (std::exp(-.5 * sqr(x / 24)) >= a.threshold) tags[l].push_back({j});
+            double const strength = p.test == Test::wave ? std::abs(std::cos(Wave::k * x)) :
+                std::exp(-.5 * sqr(x / 24));
+            if (strength >= a.threshold) tags[l].push_back({j});
         }
     }
     auto const mode = a.layout == "octree" ? amr::LayoutMode::octree : amr::LayoutMode::patch;
@@ -333,16 +381,43 @@ inline Layout layout(int width, Setup const& p) {
     return leaves;
 }
 
-inline void adaptive(Run const& run, int degree, Setup const& p) {
+// Fit both quadratures on the nonuniform mesh with leaf-width weights
+// and known background density (Zechmeister & Kuerster 2009, arXiv:0901.2573).
+// The +k and -k modes need not be orthogonal. Sum the second harmonic
+// for a patch as a geometric series, independent of its owner.
+inline Wave::C harmonic(int left, int right, double dx) {
+    double const angle = Wave::k * dx;
+    return std::polar(1., -(left + right) * angle) *
+        (dx * std::sin((right - left) * angle) / std::sin(angle));
+}
+
+inline void reportWave(Wave const& w, double time, Wave::C signal, Wave::C mirror) {
+    auto const raw = (2 / Wave::amplitude) * signal;
+    auto const mode = (raw - mirror * std::conj(raw)) / (1 - std::norm(mirror));
+    auto const expected = std::exp(Wave::C(0., -Wave::k * time) * w.z);
+    if (!std::isfinite(std::abs(mode)) || !std::isfinite(std::abs(expected)))
+        throw std::runtime_error("Nonfinite radiative acoustic mode");
+    if (std::abs(mode) > 1e-9) {
+        double const phase = std::arg(mode) + Wave::k * time * w.z.real();
+        double const speed = w.z.real() - std::remainder(phase, Wave::k) / (Wave::k * time);
+        std::printf("measured_speed=%.17g measured_damping=%.17g ", speed, -std::log(std::abs(mode)) / time);
+    }
+    std::printf("phase_speed=%.17g damping=%.17g mode_error=%.17g measured_amplitude=%.17g\n",
+        w.z.real(), -Wave::k * w.z.imag(), std::abs(mode - expected), std::abs(mode));
+}
+
+inline void adaptive(Run const& run, int degree, Setup& p) {
+    bool const wave = p.test == Test::wave;
     auto const& a = getOptions().amr;
     auto const sites = d::sites();
     if (run.order != 1 || a.subcycle || a.regridInterval || a.regridByFineStep || a.batchCycles ||
         a.partition != AmrPartition::level || getOptions().hydro.weno() || (sites > 1 && !a.distributed))
-        throw std::invalid_argument("Advected pulse requires fixed synchronized FV1 leaves");
+        throw std::invalid_argument("Periodic radiation slab requires fixed synchronized FV1 leaves");
     if (!run.restart.empty() || (run.checkpointInterval && run.checkpointInterval != Options::Checkpoint{}.interval))
         throw std::invalid_argument(std::string(run.name) + " AMR does not support --checkpoint.interval");
     if (!(run.finalTime > 0 && std::isfinite(run.finalTime * p.time)))
-        throw std::invalid_argument("Invalid advected pulse duration");
+        throw std::invalid_argument("Invalid periodic radiation slab duration");
+    if (wave) p.wave.solve(degree);
     auto const leaves = layout(run.width, p);
     auto const n = leaves.size(), active = std::min(sites, n);
     auto const owner = d::partition<1>(leaves, a.levels, active, false);
@@ -356,7 +431,7 @@ inline void adaptive(Run const& run, int degree, Setup const& p) {
         if (a.layout == "octree" && !start && leaves[i].level != leaves.front().level) start = i;
     }
     std::vector<Job> jobs(sites, Job{run.width, int(active), run.finalTime, run.output,
-        std::uint8_t(degree), std::uint8_t(finest), 0, 0, {}});
+        std::uint8_t(degree | (wave ? Job::waveFlag : 0)), std::uint8_t(finest), 0, 0, {}});
     std::vector<int> counts(sites);
     std::vector<std::size_t> offset(n), sizes(sites);
     std::size_t mixed = 0, remoteMixed = 0, bytes = 0;
@@ -387,17 +462,18 @@ inline void adaptive(Run const& run, int degree, Setup const& p) {
     for (std::size_t s = 0; s < sites; ++s) {
         auto const& r = replies[s];
         if (steps < 1 || r.steps != steps || r.cells != counts[s] || r.values.size() < sizes[s])
-            throw std::runtime_error("Incomplete advected pulse owner work");
+            throw std::runtime_error("Incomplete periodic radiation slab owner work");
         if (s) bytes += r.bytes();
         cells += r.cells;
     }
     Sums total;
+    Wave::C mirror{};
     std::ofstream file;
     if (run.output) {
         file.exceptions(std::ios::badbit | std::ios::failbit);
         file.open(std::string(run.name) + ".csv");
         file << "x,E,F_over_c,P" << (degree == 3 ? ",Q" : "")
-             << ",rho,v,p,Tgas,Trad,x_comoving,level,dx\n" << std::setprecision(17);
+             << ",rho,v,p,Tgas,Trad" << (wave ? "" : ",x_comoving") << ",level,dx\n" << std::setprecision(17);
     }
     for (std::size_t i = 0; i < n; ++i) {
         auto const& [level, box] = leaves[i];
@@ -408,8 +484,9 @@ inline void adaptive(Run const& run, int degree, Setup const& p) {
             activeMixed += data.at(sizes[s]++) != 0;
         auto const* v = data.data() + offset[i];
         Sums patch;
+        double const dx = p.length / (run.width * amr::refinementPower(level));
+        if (wave && mixed) mirror += harmonic(box.lowerBound(0), box.upperBound(0), dx);
         if (run.output) {
-            double const dx = p.length / (run.width * amr::refinementPower(level));
             forEach(box, [&](auto const& at) {
                 double const x = p.origin + (at[0] + .5) * dx;
                 Cell a = unpack(v, degree);
@@ -423,17 +500,25 @@ inline void adaptive(Run const& run, int degree, Setup const& p) {
                 file << x << ',' << a.u.e / p.energy << ',' << a.u.h / p.energy << ',' << a.u.p / p.energy;
                 if (degree == 3) file << ',' << a.u.q / p.energy;
                 file << ',' << rho << ',' << velocity << ',' << pressure << ',' << t << ','
-                     << std::pow(a.u.e / (p.energy * p.c.aR), .25) << ','
-                     << std::remainder(x - p.boost * run.finalTime, p.length) << ',' << level << ',' << dx << '\n';
+                     << std::pow(a.u.e / (p.energy * p.c.aR), .25);
+                if (!wave) file << ',' << std::remainder(x - p.boost * run.finalTime, p.length);
+                file << ',' << level << ',' << dx << '\n';
             });
         } else {
-            patch = {{v[0], v[1], v[2]}, {v[3], v[4], v[5]}, v[6], v[7]};
+            patch.before = {v[0], v[1], v[2]};
+            patch.after = {v[3], v[4], v[5]};
+            if (wave) {
+                patch.signal = {v[6], v[7]};
+            } else {
+                patch.peak = v[6];
+                patch.change = v[7];
+            }
         }
         total.merge(patch);
     }
     if (run.output) file.close();
     for (std::size_t s = 0; s < sites; ++s)
-        if (sizes[s] != replies[s].values.size()) throw std::runtime_error("Excess advected pulse data");
+        if (sizes[s] != replies[s].values.size()) throw std::runtime_error("Excess periodic radiation slab data");
 
     auto const& before = total.before;
     auto const& after = total.after;
@@ -441,10 +526,11 @@ inline void adaptive(Run const& run, int degree, Setup const& p) {
     if (!(residual < 1e-8 && std::abs(after.mass - before.mass) < 1e-10 * before.mass &&
           std::abs(after.momentum - before.momentum) <
               1e-8 * std::max(std::abs(before.momentum), before.energy / p.c.c)))
-        throw std::runtime_error("Advected pulse conservation failed");
+        throw std::runtime_error("Periodic radiation slab conservation failed");
     if (a.distributed) {
         std::size_t const packets = std::min<std::size_t>(2, active - 1) * active * steps;
-        std::size_t const halo = active > 1 ? 2 * active * (std::size_t(steps) * (degree + 5) + 1) * sizeof(double) : 0;
+        std::size_t const traces = std::size_t(steps) * (degree + 5) + !wave;
+        std::size_t const halo = active > 1 ? 2 * active * traces * sizeof(double) : 0;
         std::printf("localities=%zu halo_bytes=%zu halo_buffers=%zu transfer_bytes=%zu "
                     "transfer_buffers=%zu remote_cells=%zu mixed_faces=%zu remote_mixed_faces=%zu "
                     "remote_active_mixed_faces=%zu validation_reductions=%zu\n", sites, halo, packets, bytes,
@@ -455,6 +541,14 @@ inline void adaptive(Run const& run, int degree, Setup const& p) {
                 "layout_changes=0 stepping=synchronized fine_steps=%d cell_updates=%zu\n",
         a.layout.c_str(), n, cells, finest, steps, cells * steps);
     std::printf("angular_degree=%d\n", degree);
+    if (wave) {
+        std::printf("steps=%d energy_residual=%.8g c_over_chat=%.17g initial_mass=%.17g mass=%.17g "
+                    "initial_momentum=%.17g momentum=%.17g initial_energy=%.17g energy=%.17g ",
+            steps, residual, p.ratio, before.mass, after.mass, before.momentum, after.momentum,
+            before.energy, after.energy);
+        reportWave(p.wave, run.finalTime, total.signal, mirror);
+        return;
+    }
     std::printf("steps=%d energy_residual=%.8g max_Tgas=%.17g max_delta_v=%.17g c_over_chat=%.10g "
                 "initial_mass=%.17g mass=%.17g initial_momentum=%.17g momentum=%.17g "
                 "initial_energy=%.17g energy=%.17g\n", steps, residual, total.peak, total.change,

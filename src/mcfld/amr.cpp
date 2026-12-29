@@ -34,8 +34,8 @@ namespace {
         return result;
     }
 
-    // Never average a packet census into an intrinsic diffusion field.
-    // A sibling family must share a representation before it can collapse.
+    // Whole-cell AMR may only restrict like representations. For cut
+    // cells classifySubcell projects each old region independently.
     void restrictFamily(Grid const& old, Grid& next, size_t target) {
         auto const family = children(*old.mesh, next.mesh->leaves[target]);
         auto& state = next.gas[target];
@@ -67,10 +67,14 @@ std::shared_ptr<LeafMesh const> adaptMesh(Grid const& grid, Config const& config
     auto const& leaves = grid.mesh->leaves;
     // Scale jumps by the global peaks so packet noise in the dark tail
     // cannot trigger refinement of the entire exterior.
+    auto field = [&](size_t i) {
+        // Before initialization there is no sampled streaming census.
+        return initial ? grid.radiation[i] : comovingRadiationAverage(grid, i);
+    };
     double rho = 0, energy = 0;
     for (size_t i = 0; i < grid.size(); ++i) {
         rho = std::max(rho, grid.gas[i].density.value());
-        energy = std::max(energy, grid.radiation[i].value());
+        energy = std::max(energy, field(i).value());
     }
     enum Tag : unsigned char { keep, refine, eligible, collapse, remove };
     std::vector<Tag> tag(grid.size());
@@ -87,7 +91,7 @@ std::shared_ptr<LeafMesh const> adaptMesh(Grid const& grid, Config const& config
                             std::abs((grid.gas[i].density - grid.gas[j].density).value()) / rho);
                     if (energy > 0)
                         jump = std::max(jump,
-                            std::abs((grid.radiation[i] - grid.radiation[j]).value()) / energy);
+                            std::abs((field(i) - field(j)).value()) / energy);
                 }
             }
         }
@@ -107,7 +111,7 @@ std::shared_ptr<LeafMesh const> adaptMesh(Grid const& grid, Config const& config
         auto const group = children(*grid.mesh, parentOf(leaves[i]));
         if (std::all_of(group.begin(), group.end(), [&](size_t id) {
                 return grid.level(id) == grid.level(i) && tag[id] == eligible &&
-                    grid.diffusion[id] == grid.diffusion[i];
+                    (config.subcellInterface || grid.diffusion[id] == grid.diffusion[i]);
             })) {
             for (auto id : group)
                 tag[id] = remove;
@@ -186,7 +190,12 @@ bool Radiation::regrid(Grid& grid, Diagnostics& diagnostics) {
     trial.updateCensus(next);
     updateMaterialOpacity(next, config_);
     auto accounting = diagnostics;
-    trial.classify(next, &accounting);
+    if (config_.subcellInterface) {
+        trial.classifySubcell(next, &accounting, &grid);
+        trial.faces_.clear();
+    } else {
+        trial.classify(next, &accounting);
+    }
     validateState(next, config_);
     grid = std::move(next);
     *this = std::move(trial);

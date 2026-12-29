@@ -110,6 +110,56 @@ TEST(GravityP3m, CloudFilterExcludesGridPairs) {
     });
 }
 
+TEST(GravityP3m, ParticleMeshDifferenceRestoresCloudField) {
+    for (int order : {2, 4, 6}) {
+        int const n = order == 2 ? 2 : 8;
+        gravity::Options opts{.boundary = Boundary::periodic, .order = order,
+            .gravitationalConstant = G, .method = Method::p3m};
+        Solver grid(n, length, opts), mixed(n, length, opts);
+        opts.p3mClouds = true;
+        Solver cloud(n, length, opts);
+        EXPECT_THROW(cloud.solveP3mCorrection(), std::invalid_argument);
+        std::vector<double> rho(grid.scalarSource().size());
+        for (std::size_t i = 0; i < rho.size(); ++i)
+            rho[i] = 7. + std::sin(.713 * i) + (i == 0 ? 4. : 0.);
+        grid.solve(rho);
+        cloud.solve(rho);
+        for (bool correction : {true, false, true}) {
+            std::copy(rho.begin(), rho.end(), mixed.scalarSource().begin());
+            if (correction)
+                mixed.solveP3mCorrection();
+            else
+                mixed.solve(mixed.scalarSource());
+            auto const compare = [&](double value, double full, double clouds) {
+                if (correction) {
+                    EXPECT_NEAR(value + full, clouds, 1.e-13);
+                } else {
+                    EXPECT_NEAR(value, full, 1.e-13);
+                }
+            };
+            each(n, 3, order / 2, [&](int i, int j, int k) {
+                compare(mixed.potential(i, j, k), grid.potential(i, j, k), cloud.potential(i, j, k));
+            });
+            each(n, 3, 0, [&](int i, int j, int k) {
+                auto const a = mixed.acceleration(i, j, k);
+                auto const b = grid.acceleration(i, j, k);
+                auto const c = cloud.acceleration(i, j, k);
+                for (int axis = 0; axis < 3; ++axis)
+                    compare(a[axis], b[axis], c[axis]);
+            });
+        }
+        std::fill_n(mixed.scalarSource().begin(), rho.size(), 2.);
+        mixed.solveP3mCorrection();
+        each(n, 3, order / 2, [&](int i, int j, int k) {
+            ASSERT_EQ(mixed.potential(i, j, k), 0.);
+        });
+    }
+    Solver open(8, length, {.method = Method::p3m});
+    Solver plain(8, length, {.boundary = Boundary::periodic, .method = Method::fft});
+    EXPECT_THROW(open.solveP3mCorrection(), std::invalid_argument);
+    EXPECT_THROW(plain.solveP3mCorrection(), std::invalid_argument);
+}
+
 TEST(GravityP3m, IsolatedPointMassAndGhosts) {
     constexpr int n = 8;
     double const h = length / n;

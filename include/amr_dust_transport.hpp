@@ -12,6 +12,7 @@
 
 #include "amr_dust_links.hpp"
 #include "amr_dust_mesh.hpp"
+#include "amr_dust_order.hpp"
 #include "amr_exchange.hpp"
 
 namespace dust {
@@ -110,10 +111,12 @@ class LeafTransport {
 
     static void add(State &u, State const &flux, double weight) {
         u.rho += weight * flux.rho;
+        u.thermal += weight * flux.thermal;
         for (int d = 0; d < 3; ++d) u.momentum[d] += weight * flux.momentum[d];
     }
 
-    void update(int p, double dt, std::vector<Links::Peer> const &peers) {
+    void update(int p, double dt, std::vector<Links::Peer> const &peers,
+        grain_order::Slots const &slots) {
         auto const &[level, box] = mesh_.region(p);
         auto const u = mesh_.state(p);
         auto &v = next_[p];
@@ -125,19 +128,15 @@ class LeafTransport {
         auto const apply = [&](Face const &face) {
             auto const site = mesh_.owner(face.patch);
             auto const offset = face.slot * bins;
-            auto const *halo = mesh_.owns(face.patch) ? nullptr :
-                peers[site].data.data() + 4 * offset;
+            auto const *halo = mesh_.owns(face.patch) ? nullptr : &peers[site];
             // Use the same oriented fine-volume transfer on both sides.
             // A coarse update sums the subfaces in child order.
             bool const coarse = mesh_.region(face.patch).level > level;
             double const weight = coarse ? volumeRatio : 1.;
             for (std::size_t k = 0; k < bins; ++k) {
-                State other;
-                if (halo) {
-                    auto const *row = halo + 4 * k;
-                    other = {row[0], {row[1], row[2], row[3]}};
-                } else other = mesh_.state(face.patch)[offset + k];
-                auto const i = face.index * bins + k;
+                auto const other = halo ? halo->state(offset + k) :
+                                          mesh_.state(face.patch)[offset + k];
+                auto const i = face.index * bins + (halo ? slots[k] : k);
                 auto const &local = u[i];
                 auto const flux = transport_detail::transfer(face.incoming ? other : local,
                     face.incoming ? local : other, face.axis, dt, coarse ? n * ratio_ : n);
@@ -194,7 +193,7 @@ public:
     TransportTraffic step(Links const &links, double dt) {
         Links::checkInterval(dt);
         if (!dt) return {};
-        return transport(links, dt, false);
+        return transport(links, dt, false, {});
     }
 
 private:
@@ -218,7 +217,8 @@ private:
 
     void undo() noexcept { mesh_.states_.swap(next_); }
 
-    TransportTraffic transport(Links const &links, double dt, bool checkedCfl) {
+    TransportTraffic transport(Links const &links, double dt, bool checkedCfl,
+        grain_order::Slots const &slots) {
         std::vector<Links::Peer> peers;
         Links::checked([&] {
             if (!checkedCfl && dt > localLimit())
@@ -229,18 +229,17 @@ private:
                 auto const words = 4 * mesh_.bins();
                 peer.expected = words * routes_[site].receive;
                 peer.data.reserve(words * routes_[site].send.size());
-                for (auto const &[p, i] : routes_[site].send)
-                    for (auto const &u : mesh_.cell(p, i)) {
-                        peer.data.push_back(u.rho);
-                        peer.data.insert(peer.data.end(), u.momentum.begin(), u.momentum.end());
-                    }
+                for (auto const &[p, i] : routes_[site].send) {
+                    auto const cell = mesh_.cell(p, i);
+                    for (std::size_t k = 0; k < cell.size(); ++k) peer.appendState(cell[slots[k]]);
+                }
             }
-        });
+        }, mesh_.bins());
         auto traffic = counts_;
         Links::checked([&] {
-            links.exchange(peers, 2, traffic);
+            links.exchange(peers, 2, traffic, true);
             for (std::size_t p = 0; p < mesh_.size(); ++p)
-                if (mesh_.owns(p)) update(int(p), dt, peers);
+                if (mesh_.owns(p)) update(int(p), dt, peers, slots);
         });
         mesh_.states_.swap(next_);
         return traffic;

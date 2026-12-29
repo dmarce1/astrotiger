@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
@@ -19,6 +20,7 @@
 #include "amr_distribution.hpp"
 #include "amr_partition.hpp"
 #include "amr_volume_exchange.hpp"
+#include "amr_volume_hydro_faces.hpp"
 #include "amr_volume_marshak.hpp"
 #include "constants.hpp"
 #include "volume_radiation.hpp"
@@ -31,21 +33,42 @@ using Cell = amr::Cell;
 using Region = amr::Region<3>;
 constexpr int limit = 128;
 
+enum class Flow { periodic, tube, subcritical, supercritical };
+
+inline Flow flowFor(std::string_view name) {
+    if (name == "pressure_tube") return Flow::tube;
+    if (name == "subcritical_shock") return Flow::subcritical;
+    if (name == "supercritical_shock") return Flow::supercritical;
+    return Flow::periodic;
+}
+
 struct Job {
     int width, block;
     bool front, tree;
     double threshold, ratio, end;
     int interval = 0;
     bool movie = false, moving = false, marshak = false, suOlson = false;
+    bool pulse = false, acoustic = false;
+
+    Flow flow = Flow::periodic;
+
+    bool physicalGas() const { return flow != Flow::periodic; }
+    bool hydro() const { return pulse || acoustic || physicalGas(); }
 
     void serialize(auto& ar, unsigned) {
-        ar & width & block & front & tree & threshold & ratio & end & interval & movie & moving & marshak & suOlson;
+        ar & width & block & front & tree & threshold & ratio & end & interval & movie & moving & marshak
+           & suOlson & pulse & acoustic & flow;
     }
 
     bool walls() const { return marshak || suOlson; }
-    amr::Topology<3> topology() const { return {{walls(), false, false}}; }
+    amr::Topology<3> topology() const { return {{walls() || physicalGas(), false, false}}; }
 
     std::string_view name() const {
+        if (flow == Flow::tube) return "pressure_tube";
+        if (flow == Flow::subcritical) return "subcritical_shock";
+        if (flow == Flow::supercritical) return "supercritical_shock";
+        if (pulse) return "advected_pulse";
+        if (acoustic) return "radiative_acoustic";
         if (suOlson) return "su_olson";
         if (marshak) return "marshak";
         if (moving) return "radiation";
@@ -53,7 +76,9 @@ struct Job {
     }
 
     void check() const {
-        if (int(moving) + front + marshak + suOlson > 1 || width < 4 || width > limit / 2 ||
+        if (flow < Flow::periodic || flow > Flow::supercritical ||
+            int(moving) + front + marshak + suOlson + pulse + acoustic + physicalGas() > 1 ||
+            width < 4 || width > limit / 2 ||
             block < 2 || block % 2 || width % block || interval < 0 ||
             amr::refinementRatio() != 2 || !(threshold > 0 && std::isfinite(threshold)) ||
             !(ratio >= 1 && std::isfinite(ratio) && end > 0 && std::isfinite(end) && end / ratio > 0))
@@ -67,8 +92,16 @@ struct Job {
 inline Layout layout(Job const& job, Setup const& base) {
     int const n = job.width, b = job.block;
     std::vector<std::vector<Index>> tags(1);
+    // Use the density contrast to resolve the central depression
+    // even for a wave whose fractional amplitude is only 1e-6.
+    double high = 0;
+    if (job.pulse || job.acoustic)
+        for (int i = 0; i < n; ++i) high = std::max(high, base.initial(i, 0, 0).rho);
     auto const indicator = [&](int i) {
         auto const state = base.initial(i, 0, 0);
+        // Shock density starts constant. Resolve the hot side of the
+        // radiation profile for both kinds of physical gas boundary.
+        if (job.pulse || job.acoustic) return high - state.rho;
         return job.suOlson ? state.source : state.radiation[0];
     };
     double peak = 0;
@@ -85,7 +118,9 @@ inline Layout layout(Job const& job, Setup const& base) {
     double prior = indicator(job.walls() ? 0 : n - 1);
     for (int i = job.walls() ? 1 : 0; i < n; ++i) {
         double const u = indicator(i);
-        if (std::abs(u - prior) / peak >= job.threshold) {
+        if (job.hydro()) {
+            if (u / peak >= job.threshold) marked[i / b] = true;
+        } else if (std::abs(u - prior) / peak >= job.threshold) {
             marked[(i ? i - 1 : n - 1) / b] = true;
             marked[i / b] = true;
         }
@@ -129,7 +164,6 @@ struct Closure {
         Higher q{};
     };
     std::vector<Entry> columns;
-    bool compact = false;
 
     // Allow exact reconstruction of every omitted field, even for a
     // later return to a full packet. Preserve negative zero as data.
@@ -209,15 +243,19 @@ class OwnerGrid {
     std::vector<std::vector<U>> state_, trial_;
     std::optional<MovingGas<U>> gas_;
     std::optional<WallMaterial> wall_;
+    std::unique_ptr<HydroFaces<U>> physical_;
     double length_ = 1, chi_ = 0, maxStep_ = 0, time_ = 0;
     long long steps_ = 0;
     Traffic stats_;
+    bool compact_ = false;
+    double cfl_ = 0;
 
-    void interior(int p, double lambda) {
+    void interior(int p, double lambda, double dt) {
         auto const& [level, box] = layout_[p];
         auto const stride = box.strides();
         // Keep the native unit-box divide. Multiplying by a rounded
         // reciprocal changes the donor correction for the periodic gas.
+        double const h = length_ / (job_.width << level);
         double const tau = (chi_ * length_) / (job_.width << level);
         auto const& data = state_[p];
         auto& next = trial_[p];
@@ -228,7 +266,8 @@ class OwnerGrid {
                 if (x[axis] + 1 == box.upperBound(axis)) continue;
                 auto const j = i + stride[axis];
                 int const key = job_.width * level + x[0];
-                stats_.corrected += glf(data[i], data[j], axis, tau, lambda, lambda,
+                double const depth = job_.hydro() ? gas_->face(p, i, p, j, axis, dt / h, dt / h, h) : tau;
+                stats_.corrected += glf(data[i], data[j], axis, depth, lambda, lambda,
                     &next[i], &next[j], closure_, key, key + (axis == 0));
             }
         });
@@ -240,13 +279,15 @@ class OwnerGrid {
     }
 
     bool commitAllowed(bool bad, bool transverse) {
-        if constexpr (order > 1) {
+        if (order > 1 || job_.hydro()) {
             // The initialization / trial vote also selects the next
             // packet format. An aborted vote retains the previous format.
-            std::array<double, 4> const local{double(bad), double(transverse), 0, 0};
+            double const speed = job_.hydro() && !bad ? gas_->speed(transverse) : 0.;
+            std::array<double, 4> const local{double(bad || !std::isfinite(speed)), double(transverse), speed, 0};
             auto const vote = part_ ? d::maximum(local) : local;
             if (vote[0]) return false;
-            closure_.compact = !vote[1];
+            compact_ = !vote[1];
+            if (job_.hydro()) maxStep_ = cfl_ / std::max(1 / job_.ratio, vote[2]);
             return true;
         }
         return accepted({double(bad), 0, 0, 0});
@@ -255,14 +296,28 @@ class OwnerGrid {
     void prepare(Setup const& base, bool distributed) {
         auto const& job = job_;
         auto const opacity = base.opacity(job.moving ? 1 : 0);
-        auto const expected = job.moving ? Material::exchange :
+        auto const expected = job.hydro() ? Material::hydro : job.moving ? Material::exchange :
             job.walls() ? Material::linear : Material::none;
-        if (base.material != expected || base.radial || !(base.length > 0 && std::isfinite(base.length)) || base.timeUnit != 1 ||
+        if (base.material != expected || base.radial || !(base.length > 0 && std::isfinite(base.length)) ||
+            (!job.pulse && !job.physicalGas() && base.timeUnit != 1) ||
+            (job.hydro() && (getOptions().radiation.clightRsla != job.ratio || !(base.timeUnit > 0) ||
+                !(job.end * base.timeUnit > 0) || !std::isfinite(job.end * base.timeUnit) || base.rhoFloor > 0)) ||
             (job.marshak && !opacity.marshak) ||
             (job.suOlson && (base.boundary(0, -1) != Boundary::reflect ||
                 base.boundary(0, 1) != Boundary::reflect || !std::isfinite(base.sourceEnd))) ||
             (expected == Material::none && (opacity.kappa != 0 || opacity.scattering != opacity.chi)))
             throw std::invalid_argument("Unexpected Cartesian moment material");
+        if (job.hydro()) {
+            for (int axis = 0; axis < 3; ++axis)
+                for (int side : {-1, 1}) {
+                    auto bc = Boundary::periodic;
+                    if (axis == 0 && job.physicalGas())
+                        bc = side < 0 && job.flow != Flow::tube ? Boundary::reflect : Boundary::fixed;
+                    if (base.boundary(axis, side) != bc)
+                        throw std::invalid_argument("Unexpected Cartesian gas boundary");
+                }
+            job_.end *= base.timeUnit;
+        }
         length_ = base.length;
         chi_ = opacity.chi;
         layout_ = layout(job, base);
@@ -290,7 +345,8 @@ class OwnerGrid {
             trial_[p].resize(box.volume());
         }
         int const n = job.width << finest;
-        maxStep_ = Box({n, n, n}, {length_, length_, length_}).step() / (1 / job.ratio);
+        cfl_ = Box({n, n, n}, {length_, length_, length_}).step();
+        maxStep_ = cfl_ / (1 / job.ratio);
     }
 
 public:
@@ -308,8 +364,10 @@ public:
             prepare(*base, distributed);
             if (job.walls())
                 wall_.emplace(*base, *fine, layout_, [&](int p) { return owns(p); });
-            if (job.moving)
-                gas_.emplace(std::move(*base), layout_, [&](int p) { return owns(p); });
+            if (job.physicalGas()) physical_ = std::make_unique<HydroFaces<U>>(*base, *fine);
+            if (job.moving || job.hydro())
+                gas_.emplace(std::move(*base), layout_, [&](int p) { return owns(p); },
+                    [&](int p) { return part_->interfaceCount(p); });
         } catch (...) {
             if (!distributed) throw;
             bad = true;
@@ -318,11 +376,13 @@ public:
             // Exact integer keys for shape and output cadence. Vote even
             // when local shape or opacity validation failed before partition.
             double const shape = 16384. * order + 128. * job.width + job.block;
-            double const cadence = 64. * job.interval + 32 * job.suOlson + 16 * job.marshak +
+            double const cadence = 1024. * job.interval + 256 * int(job.flow) +
+                128 * job.acoustic + 64 * job.pulse +
+                32 * job.suOlson + 16 * job.marshak +
                 8 * job.moving + 4 * job.movie + 2 * job.tree + job.front;
             std::array<double, 4> const settings{shape, cadence, job.threshold, job.ratio};
             bad |= settings != d::maximum(settings);
-            auto const agree = d::maximum({double(bad), job.end, -job.end, units});
+            auto const agree = d::maximum({double(bad), job_.end, -job_.end, units});
             bad = agree[0] || agree[1] != -agree[2] || agree[3] != units;
             if (d::maximum({double(bad), 0, 0, 0})[0])
                 throw std::invalid_argument("Inconsistent Cartesian moment setup");
@@ -363,8 +423,16 @@ public:
         return wall_->sample(p, layout_[p].box.flatten(x));
     }
 
+    bool planarTransfer() const { return physical_->planar(); }
+    HydroTransfers transfers() const { return physical_->integrals(); }
+
     long double sourceEnergy() const { return wall_.value().injected(); }
     auto const& boundaryEnergy() const { return wall_.value().energy(); }
+
+    static bool transverseState(U const& u) {
+        if constexpr (order > 1) return Closure<U>::transverse(u);
+        else return u[2] != 0 || u[3] != 0 || std::signbit(u[2]) || std::signbit(u[3]);
+    }
 
     void visit(auto const& fn) const {
         for (int p = 0; p < patches(); ++p) {
@@ -387,8 +455,8 @@ public:
                 forEach(box, [&](Index const& x) {
                     auto const u = profile(level, x);
                     bad |= !valid(u);
+                    transverse |= transverseState(u);
                     if constexpr (order > 1) {
-                        transverse |= Closure<U>::transverse(u);
                         if (!bad) closure_.at(job_.width * level + x[0], u);
                     }
                     auto const i = box.flatten(x);
@@ -427,33 +495,31 @@ public:
         bool const lateVeto = veto && (gas_ || wall_);
         if (lateVeto) veto = false;
         if (gas_) gas_->begin();
+        if (physical_) physical_->begin();
         if (wall_) wall_->begin(time_, dt);
         double const h[] = {length_ / job_.width, 0.5 * length_ / job_.width};
         double const lambda[] = {dt / (job_.ratio * h[0]), dt / (job_.ratio * h[1])};
         auto const work = [&] {
             for (int p = 0; p < patches(); ++p)
-                if (owns(p)) interior(p, lambda[layout_[p].level]);
+                if (owns(p)) interior(p, lambda[layout_[p].level], dt);
         };
         if (part_) {
             d::InteriorWork const overlap(work);
             // Partition checks packet sizes after exchange. If unpacking
             // fails, join the same vote as peers with completed trial fields.
             try {
-                std::size_t fields = U{}.size();
-                if constexpr (order > 1)
-                    if (closure_.compact) fields = planarFields<U>.size();
+                std::size_t fields = compact_ ? planarFields<U>.size() : U{}.size();
+                if (job_.hydro()) fields += compact_ ? 4 : Gas::kFields;
                 part_->halos<d::HaloStencil::interfaces>(0, layout_, fields, 0,
                     [&](Cell c, bool, auto const& transfer) {
                         auto& u = state_[c.patch][c.index];
-                        if constexpr (order > 1) {
-                            if (closure_.compact) {
-                                if (!owns(c.patch)) u = {};
-                                for (int f : planarFields<U>) transfer(u[f]);
-                                return;
-                            }
-                        }
-                        for (auto& value : u) transfer(value);
+                        if (compact_) {
+                            if (!owns(c.patch)) u = {};
+                            for (int f : planarFields<U>) transfer(u[f]);
+                        } else for (auto& value : u) transfer(value);
+                        if (job_.hydro()) gas_->halo(c.patch, c.index, owns(c.patch), compact_, transfer);
                     }, &overlap);
+                if (job_.hydro()) veto |= !gas_->validGhosts();
                 for (int p = 0; p < patches(); ++p)
                     if (!owns(p))
                         for (auto const& u : state_[p]) veto |= !valid(u);
@@ -471,7 +537,10 @@ public:
                     auto const [p, i] = e.left;
                     auto const [q, j] = e.right;
                     int const l = layout_[p].level, r = layout_[q].level;
-                    double const tau = 0.5 * (h[l] + h[r]) * chi_;
+                    double const spacing = 0.5 * (h[l] + h[r]);
+                    double const tau = job_.hydro() ? gas_->face(p, i, q, j, e.axis,
+                        owns(p) ? dt / h[l] * (l < r ? .25 : 1.) : 0.,
+                        owns(q) ? dt / h[r] * (r < l ? .25 : 1.) : 0., spacing) : spacing * chi_;
                     if (e.half >= 0 && owns(p) != owns(q) && state_[p][i] != state_[q][j]) ++stats_.active;
                     bool const applied = glf(state_[p][i], state_[q][j], e.axis, tau,
                         lambda[l] * (l < r ? 0.25 : 1.), lambda[r] * (r < l ? 0.25 : 1.),
@@ -492,6 +561,8 @@ public:
                         }
                     }
                     auto const& [level, box] = layout_[p];
+                    if (physical_)
+                        physical_->apply(p, level, box, *gas_, state_[p], trial_[p], closure_, dt, lambda[level]);
                     if (wall_) {
                         wall_->faces(box, job_.width << level, state_[p], trial_[p], dt,
                             lambda[level], closure_, job_.width * level);
@@ -505,8 +576,8 @@ public:
                         else if (wall_) veto |= !wall_->exchange(p, i, u, dt, job_.ratio);
                         else plane::scatter(u, dt * chi_ / job_.ratio);
                         veto |= !valid(u);
+                        transverse |= transverseState(u);
                         if constexpr (order > 1) {
-                            transverse |= Closure<U>::transverse(u);
                             if (!veto) closure_.at(key, u);
                         }
                     });
@@ -525,6 +596,7 @@ public:
             if (owns(p)) state_[p].swap(trial_[p]);
         if (gas_) gas_->commit();
         if (wall_) wall_->commit();
+        if (physical_) physical_->commit(dt);
         time_ += dt;
         ++steps_;
         return true;

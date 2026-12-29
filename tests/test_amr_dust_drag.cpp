@@ -371,6 +371,35 @@ void fragmented(Checks &checks, dust::Links const &links, bool fineGas, int rati
     auto const t = source.exchange(links, plan, g, s, dt);
     compare(checks, gas, leaves, true, dt);
     auto const after = budget(gas, leaves);
+    if (bins == binSizes.size()) {
+        // Repeat the same physical exchange in different caller layouts.
+        // Only the test restores the original order for the serial oracle.
+        for (auto map : {std::array{2, 1, 0}, std::array{1, 2, 0}}) {
+            if (links.me) std::rotate(map.begin(), map.begin() + 1, map.end());
+            auto table = binSizes;
+            for (std::size_t k = 0; k < bins; ++k) table[k] = binSizes[map[k]];
+            initialize(gas, true);
+            auto const cells = [&](auto const &fn) {
+                for (std::size_t p = 0; p < leaves.size(); ++p) {
+                    if (!leaves.owns(p)) continue;
+                    auto const &box = leaves.region(p).box;
+                    forEach(box, [&](Point const &x) { fn(x, leaves.cell(p, box.flatten(x))); });
+                }
+            };
+            cells([&](Point const &x, auto u) {
+                for (std::size_t k = 0; k < bins; ++k) u[k] = initialDust(x, true, map[k]);
+            });
+            auto const again = dust::OwnerDrag(gas, leaves, table).exchange(links, plan, g, s, dt);
+            checks.require(again.bytes == t.bytes && again.packets == t.packets &&
+                again.splitGroups == t.splitGroups, "bin permutation changed drag traffic");
+            cells([&](Point const &, auto u) {
+                std::array<dust::State, binSizes.size()> original;
+                for (std::size_t k = 0; k < bins; ++k) original[map[k]] = u[k];
+                std::copy(original.begin(), original.end(), u.begin());
+            });
+            compare(checks, gas, leaves, true, dt);
+        }
+    }
     checks.require(!gas.lastCellUpdates(), "duplicate gas step");
     std::vector<std::vector<double>> stats(links.sites);
     for (std::size_t i = 0; i < before.size(); ++i)
@@ -413,6 +442,7 @@ void transport(Checks &checks, dust::Links const &links, bool refined) {
     dust::Mesh reference(refined ? r * n : n);
     auto const initial = [&](Point const &x) {
         auto state = initialDust(x, true);
+        state.thermal = state.rho * (.0625 * x[2]);
         if (refined) {
             for (int d = 0; d < 3; ++d)
                 if (x[d] % 3 == 1) state.momentum[d] = -state.momentum[d];
@@ -442,6 +472,11 @@ void transport(Checks &checks, dust::Links const &links, bool refined) {
     checks.require(!empty.packets && !empty.bytes && !empty.remoteFaces, "zero transport traffic");
     checks.rejects([&] { step.step(links, 1.); });
     if (links.sites > 1) checks.rejects([&] { step.step(links, links.me ? dt : 0.); });
+    if (links.sites > 1 && !refined) {
+        dust::LeafMesh mixed(n, 0, layout, false, links.me ? 4 : 5);
+        dust::LeafTransport bad(mixed);
+        checks.rejects([&] { bad.step(links, dt); });
+    }
     auto const last = leaves.size() - 1;
     double saved = 0;
     if (leaves.owns(last)) saved = std::exchange(leaves.state(last)[0].rho, -1.);
@@ -477,6 +512,7 @@ void transport(Checks &checks, dust::Links const &links, bool refined) {
         auto const a = initial(x);
         auto const b = leaves.state(p)[i];
         checks.same(a.rho, b.rho);
+        checks.same(a.thermal, b.thermal);
         for (int j = 0; j < 3; ++j) checks.same(a.momentum[j], b.momentum[j]);
     });
     auto const t = step.step(links, dt);
@@ -491,6 +527,7 @@ void transport(Checks &checks, dust::Links const &links, bool refined) {
         forEach(children, [&](Point const &y) {
             auto const &a = reference[reference.index(y)];
             projected.rho += a.rho;
+            projected.thermal += a.thermal;
             for (int j = 0; j < 3; ++j) projected.momentum[j] += a.momentum[j];
         });
         auto const test = [&](int j, double after, double before, double total) {
@@ -501,6 +538,9 @@ void transport(Checks &checks, dust::Links const &links, bool refined) {
                 children.volume() / reference.size();
         };
         test(0, u.rho, old.rho, projected.rho);
+        double const expectedHeat = projected.thermal / children.volume();
+        if (!refined) checks.same(u.thermal, expectedHeat);
+        error = std::max(error, std::abs(u.thermal - expectedHeat));
         for (int j = 0; j < 3; ++j)
             test(j + 1, u.momentum[j], old.momentum[j], projected.momentum[j]);
     });
@@ -530,7 +570,7 @@ void transport(Checks &checks, dust::Links const &links, bool refined) {
     checks.require(std::abs(v[0]) < 1.e-15 && dp < 1.e-15, "dust transport conservation");
     if (links.sites > 1) {
         checks.require(v[4] > 0 && (v[5] > 0) == refined, "remote subface coverage");
-        checks.require(v[6] > 0 && v[6] < 8 * sizeof(double) * v[4] && v[7] == 2,
+        checks.require(v[6] > 0 && v[6] < 10 * sizeof(double) * v[4] && v[7] == 2,
             "underdetermined or duplicate halo payload");
     } else checks.require(!v[4] && !v[5] && !v[6] && !v[7], "unexpected transport traffic");
     std::printf("transport sites=%zu refined=%d ratio=%d faces=%.0f subfaces=%.0f "
@@ -694,7 +734,8 @@ void joint(Checks &checks, dust::Links const &links, int ratio, AmrPartition cut
 // When both fields refine different blocks, use an independent fine
 // lattice for FV, then the uniform serial drag solver at each occupied
 // dust resolution. Each recoil group belongs entirely to one resolution.
-dust::StepReport displaced(Checks &checks, dust::Links const &links, std::size_t bins = 1) {
+dust::StepReport displaced(Checks &checks, dust::Links const &links, std::size_t bins = 1,
+    bool mixedOrder = false) {
     constexpr int n = 6, r = 3;
     constexpr double end = 0x1p-12;
     globalOptions.amr.ratio = r;
@@ -733,7 +774,20 @@ dust::StepReport displaced(Checks &checks, dust::Links const &links, std::size_t
         return sum;
     };
     auto const initial = binMass();
-    dust::CoupledStep cycle(gas, g, leaves, s, sizes);
+    // Swap only on the second owner, including across a late veto and
+    // retry. Keep both serial controls in the original physical order.
+    auto table = binSizes;
+    auto const flip = [&] {
+        if (!mixedOrder || !links.me) return;
+        std::swap(table.front(), table[bins - 1]);
+        for (std::size_t p = 0; p < leaves.size(); ++p) {
+            auto const states = leaves.state(p);
+            for (std::size_t i = 0; i < states.size(); i += bins)
+                std::swap(states[i], states[i + bins - 1]);
+        }
+    };
+    flip();
+    dust::CoupledStep cycle(gas, g, leaves, s, std::span(table).first(bins));
     bool visited = false;
     checks.rejects([&] {
         cycle.advance(links, g, s, end, [&](dust::StepReport const &) {
@@ -743,11 +797,14 @@ dust::StepReport displaced(Checks &checks, dust::Links const &links, std::size_t
     });
     checks.require(visited && cycle.time() == 0 && !cycle.steps() && !gas.lastCellUpdates() &&
         !gas.lastFineSteps(), "mixed step clock rollback");
+    flip();
     compare(checks, gas, leaves, true, 0.);
+    flip();
     long double mixing = 0;
     auto const result = cycle.advance(links, g, s, end, [&](dust::StepReport const &) {
         mixing = masses(gas, leaves)[2] - mass[2];
     });
+    flip();
     checks.same(cycle.time(), end);
     checks.require(cycle.steps() == 1 && result.gasUpdates == gas.cells(), "mixed gas clock");
     Gas serial(n, 1, tree, 2);
@@ -808,11 +865,25 @@ dust::StepReport displaced(Checks &checks, dust::Links const &links, std::size_t
     for (int i = 0; i < 6; ++i) checks.require(std::abs(v[i]) < 5.e-14, "mixed step conservation");
     for (int i = 6; i < 16; ++i)
         checks.require((v[i] > 0) == (links.sites > 1), "mixed remote coverage");
-    std::printf("mixed sites=%zu bins=%zu gas_updates=%zu gas=%.0f/%.0f dust=%.0f/%.0f subfaces=%.0f "
+    std::printf("mixed sites=%zu bins=%zu mixed_order=%d gas_updates=%zu gas=%.0f/%.0f dust=%.0f/%.0f subfaces=%.0f "
                 "drag=%.0f/%.0f finer=%.0f/%.0f shared=%.0f dm=%g/%g dp=%g dE=%g error=%g\n",
-        links.sites, bins, result.gasUpdates, v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13],
+        links.sites, bins, int(mixedOrder), result.gasUpdates, v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13],
         v[14], v[15], v[0], v[1], std::hypot(v[2], v[3], v[4]), v[5], v.back());
     return result;
+}
+
+// Adding each half-ULP separately to one would round both away.
+void thresholdOrder(Checks &checks) {
+    dust::LeafMesh mesh(2, 1, amr::makeLayout<3>(2, {}, tree, 2), false, 3);
+    for (int large = 0; large < 3; ++large) {
+        if (mesh.owns(0)) {
+            auto bin = mesh.cell(0, 0);
+            for (int k = 0; k < 3; ++k) bin[k].rho = k == large ? 1. : 0x1p-53;
+        }
+        auto const marks = dust::remap_detail::mark(mesh, 2, 1. + 0x1p-52);
+        checks.require(marks.size() == std::size_t(mesh.owns(0)), "order-dependent dust tag");
+        checks.require(dust::remap_detail::mark(mesh, 2, 1. + 0x1p-51).empty(), "spurious dust tag");
+    }
 }
 
 #include "test_amr_dust_regrid.ipp"
@@ -827,6 +898,7 @@ int checkDrag(int mode) {
         checkpoint_case::run(checks, links, mode);
         return checks.errors;
     }
+    thresholdOrder(checks);
     // Valid coverage, but a single patch exceeds the int cell index.
     // On two sites the non-owner must reject it as well.
     try {
@@ -864,6 +936,12 @@ int checkDrag(int mode) {
     }
     auto const one = displaced(checks, links);
     auto const many = displaced(checks, links, binSizes.size());
+    if (links.sites > 1) {
+        auto const mixed = displaced(checks, links, binSizes.size(), true);
+        checks.require(mixed.dust.bytes == many.dust.bytes && mixed.dust.packets == many.dust.packets &&
+            mixed.drag.bytes == many.drag.bytes && mixed.drag.packets == many.drag.packets,
+            "local grain order changed payload");
+    }
     checks.require(many.dust.packets == one.dust.packets &&
         many.dust.bytes == binSizes.size() * one.dust.bytes &&
         many.drag.packets == one.drag.packets, "grain bins replicated peer exchanges");

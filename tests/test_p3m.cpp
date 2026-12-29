@@ -72,6 +72,24 @@ TEST(ParticleP3m, DirectComplementMatchesAllPeriodicImages) {
     }
 }
 
+TEST(ParticleP3m, TinyTransverseForceSurvivesMassWeighting) {
+    auto const evaluate = [](double G, double mass) {
+        std::array<Vector, 2> g{};
+        detail::addPairs(2, 16, 16., G, [&](std::size_t i) {
+            return detail::PairPoint{{i * 0x1p-300, double(i), 0.}, mass, g[i].data()};
+        }, [](detail::PairPoint const &, double) {});
+        return g;
+    };
+    // G*m is unchanged. Only the unweighted x acceleration underflows.
+    auto const reference = evaluate(0x1p-400, 1.);
+    ASSERT_GT(reference[0][0], 0.);
+    auto const scaled = evaluate(0x1p-900, 0x1p500);
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_DOUBLE_EQ(scaled[0][d], reference[0][d]);
+        EXPECT_EQ(scaled[1][d], -scaled[0][d]);
+    }
+}
+
 TEST(ParticleP3m, FiniteCombinedScaleAndContinuousCutoff) {
     auto const evaluate = [](double G, double mass) {
         std::array<std::array<double, 4>, 2> data{};

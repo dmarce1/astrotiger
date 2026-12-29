@@ -34,6 +34,9 @@ public:
         double transforms = 0;
     };
     void solve(Timings *timings = nullptr);
+    // Collective on periodic Split::grid. Consume the particle density to
+    // compute the cloud mesh field minus the full grid field in place.
+    void solveP3mCorrection();
 
     // Includes order/2 x ghost planes on each side. Isolated fields also
     // store y and (in 3D) z ghosts. Periodic transverse indices wrap.
@@ -46,6 +49,8 @@ public:
     // Logical outgoing peer payloads for the last solve, excluding reductions.
     std::size_t bytes() const;
     std::size_t packets() const;
+    // True only if this locality ran a device multiplier on the last solve.
+    bool usedGpu() const;
 
 private:
     struct Impl;

@@ -145,7 +145,8 @@ public:
     // A moving CIC cloud transfers its mass from its old eight weights to
     // its new eight weights. Pair the two stencils through their shared
     // particle. Half the potential drop belongs at each end of the drift.
-    void drift(auto const &field, int n, double length, auto const &particles, auto const &add) const {
+    void drift(auto const &field, int n, double length, auto const &particles, auto const &add,
+        std::span<double const> oldCorrection = {}, std::span<double const> correction = {}) const {
         dark_matter::detail::Cloud const cloud(n, length);
         auto const mid = [&](Vector const &x) {
             double value = 0;
@@ -156,9 +157,17 @@ public:
         };
         size_t id = 0;
         for (auto const &particle : particles) {
-            auto const &old = positions_[id++];
+            auto const &old = positions_[id];
             auto const &next = particle.position;
-            double const half = 0.5 * particle.mass * (mid(old) - mid(next));
+            double start = mid(old), end = mid(next);
+            if (!correction.empty()) {
+                // DM-only binding is m * deltaPhi / 2. Split its change
+                // equally between the drift endpoints, including migrants.
+                start += 0.5 * oldCorrection[id];
+                end += 0.5 * correction[id];
+            }
+            ++id;
+            double const half = 0.5 * particle.mass * (start - end);
             add(old, half);
             add(next, half);
         }

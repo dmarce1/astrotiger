@@ -38,7 +38,8 @@ def execute(command, options, directory, failure=None, device="0"):
             abs(float(stats["relative_energy_error"])) <= 1.e-8, stats)
     with output.open(newline="") as stream:
         rows = [{k: float(v) for k, v in row.items()} for row in csv.DictReader(stream)]
-    require(len(rows) == 64 and all(0 <= row["diffusion_fraction"] <= 1 and
+    require(len(rows) == int(stats["leaves"]) and (len(rows) == 64 or int(stats["level"]) > 0)
+            and all(0 <= row["diffusion_fraction"] <= 1 and
             row["radiation_energy"] >= 0 and row["temperature"] > 0 for row in rows), rows[:1])
     return stats, rows
 
@@ -88,9 +89,10 @@ def main():
                 require(int(b["migrations"]) > 0, b)
         for k, (options, reason) in enumerate([
                 (["--mcfld.cuda=true"], "Distributed uniform MCFLD requires CPU"),
-                (["--amr.levels=1", "--mcfld.subcellInterface=true"], "requires uniform CPU"),
+                (["--amr.levels=1", "--mcfld.subcellInterface=true", "--mcfld.cuda=true"],
+                 "requires CPU transport"),
                 (["--amr.subcycle=true"], "amr.subcycle requires"),
-                (["--checkpoint.restart=absent"], "Checkpoint restart is unavailable"),
+                (["--checkpoint.restart=absent"], "Cannot open MCFLD checkpoint"),
                 (["--amr.batchCycles=2"], "MCFLD synchronizes")]):
             execute(parallel, options, root / f"invalid{k}", reason)
         execute(parallel, [], root / "forced", "Distributed uniform MCFLD requires CPU", "1")

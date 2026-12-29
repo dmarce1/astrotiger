@@ -13,10 +13,15 @@
 
 #include <fftw3.h>
 
+#ifdef OCTOII_CUDA
+#include "cuda_backend.hpp"
+#include "cuda_p3m_mesh.hpp"
+#endif
 #include "gravity_boundary.hpp"
 #include "gravity_fft_kernel.hpp"
 #include "gravity_fftw.hpp"
 #include "gravity_p3m.hpp"
+#include "gravity_p3m_difference.hpp"
 #include "gravity_p3m_grid.hpp"
 
 namespace gravity::detail {
@@ -72,11 +77,35 @@ namespace {
         kernel[0] += greenOffset<D>(n, m);
     }
 
+#ifdef OCTOII_CUDA
+    // Select the backend once per solver. FFTW plans and buffers are
+    // never allocated for a CUDA mesh. The common solver centers the
+    // input, handles a zero RHS and restores gravitational units.
+    class DeviceP3m final : public CellSolver {
+        astro_cuda::P3mMesh device;
+
+    public:
+        DeviceP3m(int n, int layers, bool periodic, bool clouds)
+          : device(n, periodic ? n : paddedWidth(n, layers), layers, grid_p3m::split,
+                grid_p3m::shortKernel(), periodic ? p3m::cloudFilter(n) : std::vector<double>{},
+                periodic && !clouds ? grid_p3m::filter(n) : std::vector<double>{}) {}
+
+        void solve(Mesh &mesh, std::span<double const> density) override {
+            device.solve(density.data(), mesh.phi.data(), false);
+        }
+
+        void solveP3mCorrection(Mesh &mesh, std::span<double const> density) override {
+            device.solve(density.data(), mesh.phi.data(), true);
+        }
+    };
+#endif
+
     template <int D>
     class Fourier final : public CellSolver {
         int const n, m, pitch;
         bool const gridPairs;
         std::vector<double> filter;
+        std::unique_ptr<grid_p3m::Difference> difference;
         std::unique_ptr<double[], decltype(&fftw_free)> work;
         std::unique_ptr<double[]> kernel;
         Plan forward, inverse;
@@ -105,7 +134,7 @@ namespace {
                 std::fill(out, work.get() + std::size_t(m) * m * pitch, 0.);
         }
 
-        void multiply() {
+        void multiply(bool correction = false) {
             auto *modes = spectrum();
             int const width = m / 2 + 1;
             double const factor = -double(n) * n / (pi * volume<D>(n));
@@ -113,7 +142,9 @@ namespace {
                 int const x = std::min(i, m - i);
                 for (int j = 0; j < m; ++j, modes += width) {
                     int const y = std::min(j, m - j);
-                    if (kernel) {
+                    if (correction) {
+                        difference->multiply(modes, x, y, filter, factor);
+                    } else if (kernel) {
                         auto const *weights = kernel.get() + (std::size_t(x) * width + y) * width;
                         for (int k = 0; k < width; ++k) {
                             modes[k][0] *= weights[k];
@@ -187,6 +218,16 @@ namespace {
             inverse = makePlan(fftw_plan_dft_c2r, D, shape, spectrum(), work.get());
         }
 
+        void solveP3mCorrection(Mesh &mesh, std::span<double const> density) override {
+            if (!difference)
+                difference = std::make_unique<grid_p3m::Difference>(n);
+            load(density);
+            fftw_execute(forward.get());
+            multiply(true);
+            fftw_execute(inverse.get());
+            extract(mesh);
+        }
+
         void solve(Mesh &mesh, std::span<double const> density) override {
             load(density);
             fftw_execute(forward.get());
@@ -213,6 +254,11 @@ std::unique_ptr<CellSolver> makeFft(int n, Options const &opts) {
         throw std::invalid_argument("FFT and P3M gravity do not accept FMM parameters");
     if (opts.method == Method::p3m && opts.dimensions != 3)
         throw std::invalid_argument("P3M gravity requires three dimensions");
+#ifdef OCTOII_CUDA
+    if (opts.method == Method::p3m && astro_cuda::enabled(volume<3>(n)))
+        return std::make_unique<DeviceP3m>(n, opts.order / 2, opts.boundary == Boundary::periodic,
+            opts.p3mClouds);
+#endif
     if (opts.dimensions == 2)
         return std::make_unique<Fourier<2>>(n, opts);
     return std::make_unique<Fourier<3>>(n, opts);

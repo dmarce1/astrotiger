@@ -1,6 +1,7 @@
 // Included in PeriodicPoisson::Impl when distributed gravity is enabled.
     int degree = -1;
     bool outside = false;
+    std::vector<double> seedMoments;
 
     void openBoundary(int order) {
         if (order < 0 || order > 16)
@@ -58,6 +59,8 @@
         }
         outside = Expansion::fillSlab(n, fine.x.first, fine.x.size(), degree, wire,
             fine.phi, fine.sides);
+        if (nested)
+            seedMoments = std::move(wire);
         if (seconds)
             *seconds = std::chrono::duration<double>(Clock::now() - begin).count();
     }

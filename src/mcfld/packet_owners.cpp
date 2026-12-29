@@ -188,7 +188,7 @@ std::shared_ptr<LeafMesh const> PacketPatch::topology(
     LeafMesh const &mesh, std::span<unsigned const> owners) {
     validateConfig(config_);
     if (!config_.amrLevels || config_.mode != RadiationMode::imc || config_.cuda ||
-        !packet_thermal::validModel(config_) || config_.distribution ||
+        config_.subcellInterface || !packet_thermal::validModel(config_) || config_.distribution ||
         !mesh.compatible(config_.nx, config_.boundary == Boundary::periodic, config_.amrLevels) ||
         mesh.leaves.size() != owners.size() || owners.size() > config_.maxCells) {
         throw std::invalid_argument("Expected a supported MCFLD IMC octree");

@@ -21,7 +21,8 @@ using namespace fused_dg;
 constexpr int lanes = Block::width;
 using Storage = bfp::asm_hybrid_block<lanes>;
 static_assert(sizeof(Block) == 132 && sizeof(Storage) == sizeof(Block));
-constexpr std::array names{"float", "double", "storage", "separate", "fused", "optimized"};
+constexpr std::array names{
+    "float", "double", "storage", "separate", "fused", "optimized", "guarded", "specialized"};
 
 void require(bool ok, char const* message) {
     if (!ok) {
@@ -139,7 +140,8 @@ struct Case {
     Rows<float, outputs<D>> yf;
     Rows<double, outputs<D>> yd;
     Rows<Storage, outputs<D>> ys;
-    Rows<Block, outputs<D>> separate, fusedResult, optimizedResult;
+    Rows<Block, outputs<D>> separate, fusedResult, optimizedResult, guardedResult;
+    Rows<Block, outputs<D>> specializedResult;
     explicit Case(int cells)
       : n(cells)
       , xf(n)
@@ -151,7 +153,9 @@ struct Case {
       , ys(n / lanes)
       , separate(n / lanes)
       , fusedResult(n / lanes)
-      , optimizedResult(n / lanes) {
+      , optimizedResult(n / lanes)
+      , guardedResult(n / lanes)
+      , specializedResult(n / lanes) {
         for (int j = 0; j < modes<D>; ++j) {
             for (int i = 0; i < n; ++i) {
                 int const k = i % 4096;
@@ -195,6 +199,12 @@ struct Case {
         case 5:
             repeat([&] { direct<Policy::optimized, D>(xb, optimizedResult, n); });
             break;
+        case 6:
+            repeat([&] { direct<Policy::guarded, D>(xb, guardedResult, n); });
+            break;
+        case 7:
+            repeat([&] { direct<Policy::specialized, D>(xb, specializedResult, n); });
+            break;
         }
     }
 
@@ -224,6 +234,8 @@ struct Case {
                 if (!k) {
                     require(same(fusedResult[j][b], oracle[j][b]), "exact block mismatch");
                     require(same(optimizedResult[j][b], oracle[j][b]), "optimized block mismatch");
+                    require(same(guardedResult[j][b], oracle[j][b]), "guarded block mismatch");
+                    require(same(specializedResult[j][b], oracle[j][b]), "specialized mismatch");
                 }
                 error[0].add(yf[j][i], ref[j]);
                 error[1].add(yd[j][i], ref[j]);
@@ -231,6 +243,8 @@ struct Case {
                 error[3].add(unpack(separate[j][b], k), ref[j]);
                 error[4].add(unpack(fusedResult[j][b], k), ref[j]);
                 error[5].add(unpack(optimizedResult[j][b], k), ref[j]);
+                error[6].add(unpack(guardedResult[j][b], k), ref[j]);
+                error[7].add(unpack(specializedResult[j][b], k), ref[j]);
             }
         }
         for (int id = 0; id < int(names.size()); ++id) {
@@ -280,7 +294,7 @@ int main(int argc, char** argv) {
         } else if (argc == 2 && std::string_view(argv[1]) == "--time") {
             std::puts("dimension,cells,method,round,ns_per_field_cell");
             for (int n : {64, 4096, 65536}) {
-                int const rounds = n == 4096 ? 24 : 12;
+                int const rounds = int(names.size()) * (n == 4096 ? 4 : 2);
                 Case<2>(n).measure(rounds);
                 Case<3>(n).measure(rounds);
             }

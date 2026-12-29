@@ -9,6 +9,7 @@
 
 #include "amr_transfer.hpp"
 #include "nodal_amr.hpp"
+#include "nodal_amr_policy.hpp"
 #include "nodal_hydro.hpp"
 
 namespace nodal::adaptive {
@@ -21,6 +22,17 @@ class Transfer {
     };
     int const ratio_ = amr::refinementRatio();
     std::vector<Maps> maps_;
+    bool const sod_;
+
+    bool acceptable(Gas const &u) const {
+        return admissible(u) && (!sod_ || meetsSodBounds(u));
+    }
+
+    bool acceptable(Cell const &cell) const {
+        for (auto const &u : cell)
+            if (!acceptable(u)) return false;
+        return true;
+    }
 
     // Prolong differences from the first point to preserve constant states
     // exactly. A single restricted face includes its own area Jacobian.
@@ -81,18 +93,33 @@ class Transfer {
         return result;
     }
 
-    static double factor(Cell const &cell, Gas const &average) {
+    double factor(Cell const &cell, Gas const &average) const {
         double theta = 1;
         for (auto const &u : cell)
             if (!admissible(u))
                 theta = nodal::detail::positivityFactor(average, u - average, theta);
-        return theta;
+        if (!sod_) return theta;
+        // The chord bounds pressure from below. Start at the positive
+        // endpoint already selected above, including for projected vacuum.
+        auto const a = detail::values(average), floor = sodBounds().lower;
+        double cap = 1;
+        auto const limit = [&](double center, double value, double lower) {
+            if (value < lower)
+                cap = center <= lower ? 0. : std::min(cap, (center - lower) / (center - value));
+        };
+        for (auto const &u : cell) {
+            auto const b = detail::values(average + theta * (u - average));
+            limit(a.rho, b.rho, floor.rho);
+            limit(a.p, b.p, floor.p);
+            limit(a.tau, b.tau, floor.tau);
+        }
+        return theta * cap;
     }
 
-    static void contract(Cell &cell, Gas const &average, double theta) {
+    void contract(Cell &cell, Gas const &average, double theta) const {
         for (auto &u : cell)
             u = average + theta * (u - average);
-        if (!std::all_of(cell.begin(), cell.end(), admissible))
+        if (!acceptable(cell))
             throw std::domain_error("Inadmissible nodal AMR transfer");
     }
 
@@ -104,9 +131,9 @@ class Transfer {
         if (next.layout[dst.patch].level == level) {
             auto &cell = next.state[next.index(dst)];
             cell = input;
-            if (!std::all_of(cell.begin(), cell.end(), admissible)) {
+            if (!acceptable(cell)) {
                 auto const local = mean(cell);
-                if (!admissible(local))
+                if (!acceptable(local))
                     return factor(cell, parent);
                 contract(cell, local, factor(cell, local));
             }
@@ -132,7 +159,7 @@ class Transfer {
 public:
     // Compose the Lobatto and exact Legendre maps once per ratio. The
     // underlying AMR transfers use the runtime ratio outside constant evaluation.
-    explicit Transfer(bool refined = true) : maps_(refined ? ratio_ : 0) {
+    explicit Transfer(bool refined = true, bool sod = false) : maps_(refined ? ratio_ : 0), sod_(sod) {
         if (!refined) return;
         for (int c = 0; c < ratio_; ++c) {
             for (int j = 0; j < order; ++j) {
@@ -171,9 +198,9 @@ public:
                     output = gather(old, level, x, input.front());
                     for (auto &u : output)
                         u += input.front();
-                    if (!std::all_of(output.begin(), output.end(), admissible)) {
+                    if (!acceptable(output)) {
                         auto const average = mean(output);
-                        if (!admissible(average))
+                        if (!acceptable(average))
                             throw std::domain_error("Inadmissible coarsened nodal mean");
                         contract(output, average, factor(output, average));
                     }

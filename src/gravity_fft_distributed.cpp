@@ -25,10 +25,16 @@
 #include <hpx/serialization/vector.hpp>
 
 #include "amr_collectives.hpp"
+#ifdef OCTOII_CUDA
+#include "amr_gpu_vote.hpp"
+#include "cuda_backend.hpp"
+#include "cuda_p3m_mesh.hpp"
+#endif
 #include "distributed_fft.hpp"
 #include "gravity_fft_kernel.hpp"
 #include "gravity_gradient.hpp"
 #include "gravity_p3m.hpp"
+#include "gravity_p3m_difference.hpp"
 #include "gravity_p3m_grid.hpp"
 
 namespace gravity {
@@ -91,6 +97,11 @@ struct DistributedFft::Impl {
     int const first = physical.begin(rank), count = physical.count(rank);
     std::size_t const plane = std::size_t(side) * (d == 3 ? side : 1);
     std::vector<double> rho, phi, kernel;
+    std::unique_ptr<detail::grid_p3m::Difference> difference;
+    bool gpuP3m = false, usedGpu = false;
+#ifdef OCTOII_CUDA
+    std::unique_ptr<astro_cuda::P3mSlab> device;
+#endif
     Buffer work{nullptr, fftw_free};
     Plan forward{nullptr, fftw_hpx_destroy_plan}, inverse{nullptr, fftw_hpx_destroy_plan};
     std::unique_ptr<fftw_hpx::PrunedPlan> pruned;
@@ -261,6 +272,14 @@ struct DistributedFft::Impl {
                 c::this_site_arg{std::size_t(rank)});
         }
         volume(2 * m);
+#ifdef OCTOII_CUDA
+        // The device multiplier includes the compact stencil. All owners
+        // must therefore agree whether to skip the real-space exchange.
+        if (split != Split::none)
+            gpuP3m = !amr::gravity_work::ownerPhase([&] {
+                return int(!astro_cuda::enabled(volume(n)));
+            });
+#endif
         std::size_t space;
         if (m != n) {
             pruned = std::make_unique<fftw_hpx::PrunedPlan>(d, n, m, g);
@@ -281,6 +300,20 @@ struct DistributedFft::Impl {
             if (gridPairs) {
                 Partition const half{r, sites};
                 detail::grid_p3m::isolated(work.get(), m, half.begin(rank), half.count(rank));
+                if (gpuP3m) {
+                    // Fold the short-range term into the even Green kernel
+                    // once, before its distributed cosine transform.
+                    auto const weights = detail::grid_p3m::shortKernel();
+                    int const first = half.begin(rank);
+                    for (int i = first; i < std::min(3, first + half.count(rank)); ++i)
+                        for (int j = 0; j < 3; ++j)
+                            for (int k = 0; k < 3; ++k) {
+                                int const q = i * i + j * j + k * k;
+                                if (q < 9)
+                                    work[(std::size_t(i - first) * r + j) * r + k] +=
+                                        weights[q] / volume(m);
+                            }
+                }
                 cosine(work.get(), r);
                 cacheKernel<3>(work.get());
             } else if (d == 3)
@@ -304,6 +337,20 @@ struct DistributedFft::Impl {
             else if (split == Split::particle)
                 kernel = p3m::cloudFilter(n);
         }
+#ifdef OCTOII_CUDA
+        if (gpuP3m)
+            amr::gravity_work::ownerPhase([&] {
+                if (modes.count(rank)) {
+                    std::vector<double> cloud;
+                    if (!pruned)
+                        cloud = gridPairs ? p3m::cloudFilter(n) : std::exchange(kernel, {});
+                    device = std::make_unique<astro_cuda::P3mSlab>(m, modes.begin(rank),
+                        modes.count(rank), detail::grid_p3m::shortKernel(), std::move(cloud), kernel);
+                    std::vector<double>().swap(kernel);
+                }
+                return 0;
+            });
+#endif
         rho.resize(count * area(n));
         if (count)
             phi.resize((count + 2 * g) * plane);
@@ -362,7 +409,7 @@ struct DistributedFft::Impl {
                     dest[k] = src[k] * scale;
     }
 
-    void multiply() {
+    void multiplyHost(bool correction) {
         auto *p = reinterpret_cast<fftw_complex *>(work.get());
         int const strip = rows(r);
         double const factor = -double(n) * n / (detail::pi * volume(n));
@@ -370,7 +417,9 @@ struct DistributedFft::Impl {
             int const y = fold(i + modes.begin(rank));
             for (int j = 0; j < m; ++j, p += strip) {
                 int const x = fold(j);
-                if (n != m) {
+                if (correction) {
+                    difference->multiply(p, x, y, kernel, factor);
+                } else if (n != m) {
                     auto const *w = kernel.data() + (std::size_t(i) * r + x) * strip;
                     for (int k = 0; k < strip; ++k) {
                         p[k][0] *= w[k];
@@ -396,6 +445,22 @@ struct DistributedFft::Impl {
                 }
             }
         }
+    }
+
+    void multiply(bool correction) {
+#ifdef OCTOII_CUDA
+        if (gpuP3m) {
+            amr::gravity_work::ownerPhase([&] {
+                if (device) {
+                    device->multiply(work.get(), correction);
+                    usedGpu = true;
+                }
+                return 0;
+            });
+        } else
+#endif
+            multiplyHost(correction);
+        int const strip = rows(r);
         for (int peer = 0; peer < sites; ++peer) {
             if (peer == rank)
                 continue;
@@ -483,12 +548,13 @@ struct DistributedFft::Impl {
         wideGradient = flags[1] != 0;
     }
 
-    void solve(Timings *timings) {
+    void solve(Timings *timings, bool correction = false) {
         using Clock = std::chrono::steady_clock;
         auto const stamp = [&] { return timings ? Clock::now() : Clock::time_point{}; };
         if (timings)
             *timings = {};
         bytes = packets = 0;
+        usedGpu = false;
         double const scale = normalize();
         if (!scale) {
             std::fill(phi.begin(), phi.end(), 0.);
@@ -502,13 +568,13 @@ struct DistributedFft::Impl {
             pruned->forward();
         else
             execute(forward);
-        multiply();
+        multiply(correction);
         if (pruned)
             pruned->inverse();
         else
             execute(inverse);
         auto const done = stamp();
-        if (gridPairs) {
+        if (gridPairs && !correction && !gpuP3m) {
             if (pruned)
                 addPairs<false>(scale);
             else
@@ -567,7 +633,16 @@ double const *DistributedFft::potentialRow(int i, int j) const { return impl_->r
 double DistributedFft::potential(int i, int j, int k) const { return impl_->at(i, j, k); }
 std::size_t DistributedFft::bytes() const { return impl_->bytes; }
 std::size_t DistributedFft::packets() const { return impl_->packets; }
+bool DistributedFft::usedGpu() const { return impl_->usedGpu; }
 void DistributedFft::solve(Timings *timings) { impl_->solve(timings); }
+
+void DistributedFft::solveP3mCorrection() {
+    if (!impl_->gridPairs || impl_->pruned)
+        throw std::invalid_argument("A particle mesh correction requires a periodic P3M grid");
+    if (!impl_->gpuP3m && !impl_->difference)
+        impl_->difference = std::make_unique<detail::grid_p3m::Difference>(impl_->n);
+    impl_->solve(nullptr, true);
+}
 
 std::array<double, 3> DistributedFft::acceleration(int i, int j, int k) const {
     auto const &field = *impl_;

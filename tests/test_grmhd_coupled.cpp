@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <stdexcept>
 
 #include <gtest/gtest.h>
@@ -11,6 +12,22 @@ namespace {
 
 namespace gr = fo_ccz4;
 using namespace grmhd;
+
+TEST(Grmhd, ExtremeFoMagneticTraceAndTension) {
+    // In units of 2^1023, B^2=2, E=5/4, S=11/8.
+    constexpr double unit = 0x1p1023;
+    double const pi = std::numbers::pi;
+    auto g = gr::minkowski();
+    g[gr::logAlpha] = std::log(1. / 32);
+    auto const u = fromPrimitive(g, {unit / 8, {}, unit / 8, {0x1p512, 0, 0}, 0}, 2.);
+    gr::State rate{};
+    addMatter(rate, Point(g, u, 2.), {});
+    EXPECT_NEAR(rate[gr::K] / unit, -19 * pi / 64, 1.e-13);
+    EXPECT_NEAR(rate[gr::theta] / unit, -5 * pi / 16, 1.e-13);
+    EXPECT_NEAR(rate[gr::at(0, 0)] / unit, pi / 3, 1.e-13);
+    EXPECT_NEAR(rate[gr::at(1, 1)] / unit, -pi / 6, 1.e-13);
+    EXPECT_NEAR(rate[gr::at(2, 2)] / unit, -pi / 6, 1.e-13);
+}
 
 TEST(Grmhd, ExtremeMagneticStressContraction) {
     constexpr double unit = 0x1p1023;

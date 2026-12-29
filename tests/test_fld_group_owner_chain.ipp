@@ -144,6 +144,15 @@ Counts chainOwner(int id, Token key, ChainTokens ids, std::string const &path, d
     fld::GroupStream stream;
     if (key) {
         fld::RunHistory const history{initial, changes};
+        if (!slot.get(key).untilRegrid()) {
+            // A deferred regrid cannot be counted as already completed.
+            // The valid history is saved immediately after the rejection.
+            fld::RunHistory const premature{initial, changes + 1};
+            auto const stamp = slot.stamp();
+            bool const refused = rejected([&] { FileIO::save(key, path, &premature); });
+            require(!d::maximum({double(!refused || slot.stamp() != stamp), 0., 0., 0.})[0],
+                "pending regrid counted as completed");
+        }
         stream = FileIO::save(key, path, &history);
         checkChainPolicy(slot.get(key));
     } else {
@@ -310,9 +319,43 @@ void chainCase(int id, std::size_t start, std::size_t stop) {
     call(Task::close, {end});
 }
 
+// Only supply data that the Gaussian CLI initializer cannot express.
+// The driver uses its own default residual ceiling with the measured target.
+void writeCornerSeed(int id) {
+    Evolution const problem(id, 0);
+    auto options = problem.options;
+    options.tolerance = fld::Options{}.tolerance;
+    auto &slot = fld::groupOwners();
+    auto const key = d::nextMeshToken();
+    slot.open(key, std::make_unique<fld::GroupOwner>(fld::initialLayout(width), width, 1.,
+        problem.physics.medium(), std::cref(problem), options, chainPolicy));
+    fld::RunHistory const history{double(slot.get(key).localEnergy()), 0};
+    FileIO::save(key, id == wallCase ? "reflecting.h5" : "periodic.h5", &history);
+    slot.close(key);
+}
+
 void chainTests(std::string const &mode) {
+    if ((mode == "damage" || mode == "history") && d::sites() == 1) {
+        auto const *source = std::getenv("OCTOII_GROUP_SOURCE");
+        require(source && std::filesystem::copy_file(source, "copy.h5"), "missing checkpoint copy");
+        if (mode == "damage") {
+            corrupt("copy.h5", Damage::heat);
+        } else {
+            // Edit only the scalar attribute, leaving every checksummed
+            // dataset (including the accepted step and phase) intact.
+            H5::H5File file("copy.h5", H5F_ACC_RDWR);
+            auto changes = file.openAttribute("layout_changes");
+            std::uint64_t count = 0;
+            changes.read(H5::PredType::NATIVE_UINT64, &count);
+            require(count == 2, "expected two accepted layout changes");
+            ++count;
+            changes.write(H5::PredType::NATIVE_UINT64, &count);
+        }
+        return;
+    }
     for (int id : {1, wallCase}) {
-        if (mode == "seed" && d::sites() == 1) chainCase(id, 0, 3);
+        if (mode == "cli" && d::sites() == 1) writeCornerSeed(id);
+        else if (mode == "seed" && d::sites() == 1) chainCase(id, 0, 3);
         else if (mode == "grow" && d::sites() == 3) chainCase(id, 3, 6);
         else if (mode == "shrink" && d::sites() == 2) chainCase(id, 6, 7);
         else if (mode == "finish" && d::sites() == 1) chainCase(id, 7, 9);
