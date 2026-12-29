@@ -611,6 +611,9 @@ target_compile_options(dark_matter PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(dark_matter INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
 
+target_sources(dark_matter PRIVATE src/rockstar.cpp src/rockstar_phase.cpp
+  src/rockstar_potential.cpp src/rockstar_catalogue.cpp src/rockstar_io.cpp)
+
 if(OCTOII_JAMES)
   function(nodal_star_target target source simd library)
     add_executable(${target} ${ARGN} ${source})
@@ -1758,6 +1761,21 @@ if(BUILD_TESTING)
   target_compile_options(dark_matter_tests PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   gtest_discover_tests(dark_matter_tests)
+  foreach(test IN ITEMS rockstar rockstar_catalogue rockstar_potential)
+    add_executable(${test}_tests tests/test_${test}.cpp)
+    target_include_directories(${test}_tests PRIVATE src)
+    target_compile_options(${test}_tests PRIVATE ${CXX_FLAGS}
+      $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+    target_link_libraries(${test}_tests PRIVATE dark_matter)
+    add_test(NAME DarkMatter.${test} COMMAND ${test}_tests)
+  endforeach()
+  add_executable(rockstar_snapshot tests/rockstar_snapshot.cpp src/constants.cpp)
+  target_link_libraries(rockstar_snapshot PRIVATE dark_matter)
+  target_compile_options(rockstar_snapshot PRIVATE ${CXX_FLAGS})
+  add_test(NAME Problems.Rockstar COMMAND ${CMAKE_COMMAND} -Ddriver=$<TARGET_FILE:octoII>
+    -Dfixture=$<TARGET_FILE:rockstar_snapshot> -Dlpt=${OCTOII_HAVE_2LPT}
+    "-Dlauncher=${OCTOII_AMR_LAUNCHER}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_rockstar.cmake)
+  set_tests_properties(Problems.Rockstar PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
 
   add_executable(scf_tests tests/test_scf.cpp)
   target_link_libraries(scf_tests PRIVATE gravity GTest::gtest_main)

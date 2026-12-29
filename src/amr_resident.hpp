@@ -7,6 +7,7 @@
 
 #include "amr_io.hpp"
 #include "dark_matter_run.hpp"
+#include "rockstar.hpp"
 
 namespace problems {
 
@@ -27,7 +28,8 @@ public:
     void load(std::size_t first, std::span<Particle const> block) override;
     void fetch(std::size_t first, std::span<Particle> block) override;
     ParticleTotals totals() const;
-    ParticleTotals snapshot(std::string const &base, dark_matter::Snapshot step);
+    ParticleTotals snapshot(std::string const &base, dark_matter::Snapshot step,
+        rockstar::Series &halos);
 };
 
 }    // namespace problems

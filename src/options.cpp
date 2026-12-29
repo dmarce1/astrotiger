@@ -381,6 +381,9 @@ bool processOptions(int argc, char* argv[]) {
 
     po::options_description output("Output and checkpoints");
     output.add_options()    //
+        ("rockstar.enabled", withDefault(opts.rockstar.enabled), "write ROCKSTAR halo catalogues at particle snapshots")
+        ("rockstar.linkingLength", withDefault(opts.rockstar.linkingLength), "outer FOF link in mean particle spacings")
+        ("rockstar.softening", withDefault(opts.rockstar.softening), "binding potential support in mean particle spacings")
         ("output.enabled", withDefault(opts.output.enabled), "write solution files and checkpoints")
         ("output.interval", po::value(&opts.output.interval),
             "steps between snapshots or TOV/black hole samples (Sod 1, others 0 for endpoints only)")
@@ -828,6 +831,12 @@ bool processOptions(int argc, char* argv[]) {
     }
     if (opts.checkpoint.interval < 0) {
         throw std::invalid_argument("--checkpoint.interval must be nonnegative");
+    }
+    if (opts.rockstar.enabled && benchmark != "dark_matter" && !coupledLpt)
+        throw std::invalid_argument("ROCKSTAR requires dark_matter or cosmology_3d");
+    for (double x : {opts.rockstar.linkingLength, opts.rockstar.softening}) {
+        if (!(x > 0 && std::isfinite(x)))
+            throw std::invalid_argument("ROCKSTAR lengths must be positive and finite");
     }
     if (opts.output.interval < 0) {
         throw std::invalid_argument("--output.interval must be nonnegative");

@@ -19,6 +19,7 @@
 #include "options.hpp"
 #include "problems.hpp"
 #include "random.hpp"
+#include "rockstar.hpp"
 
 namespace problems {
 
@@ -206,8 +207,13 @@ void runDarkMatter(Options const &options) {
     std::printf("problem=dark_matter final_time=%.12g width=%d order=%d integrator=kdk "
                 "gravity=periodic\n",
         end, config.width, config.order);
-    if (options.output.enabled) {
+    rockstar::Series halos(options.rockstar, {config.length, config.constant, grid.scale});
+    auto const snapshot = [&] {
         particleSnapshot("dark_matter", step, particles);
+        halos.write("dark_matter", step, particles);
+    };
+    if (options.output.enabled) {
+        snapshot();
     }
     while (step.time < end) {
         step.cycle = checkpoint::nextCycle(step.cycle);
@@ -231,7 +237,7 @@ void runDarkMatter(Options const &options) {
             }
             int const every = options.output.interval;
             if (step.time >= end || (every && step.cycle % every == 0)) {
-                particleSnapshot("dark_matter", step, particles);
+                snapshot();
             }
         }
     }
