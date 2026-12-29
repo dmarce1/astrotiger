@@ -363,9 +363,10 @@ potential for clouds crossing a slab boundary.
 The finest grid uses up to $n/2$ owners, or two when $n=2$. On coarser
 levels, `OCTOII_POISSON_COARSE` selects the largest width to solve
 entirely on locality zero. Set it on the console to a power of two at
-least 2. The default is 4. Increasing it removes exchanges on more small
-levels and moves more work and storage to the console. The finest grid
-remains distributed even when its width is at or below this threshold.
+least 2. [Adaptive CPU multigrid](gravity_compare/qb_multigrid/README.md)
+defaults to 16. Fixed-cycle and GPU solves retain 4. Increasing the cutoff
+removes exchanges on smaller grids and moves more work and storage to the
+console. The finest grid stays distributed even at or below this threshold.
 
 ### Batches, regrids and restarts
 
@@ -477,7 +478,7 @@ the serial gas and particle checkpoint datasets and the particle CSV.
 | 4 | 983,568 | 754 |
 | 8 | 899,088 | 402 |
 
-The default of 4 keeps the $8^3$ work split. A cutoff of 8 saved 352
+The historical default of 4 kept the $8^3$ work split. A cutoff of 8 saved 352
 buffers in that run by moving the level to the console. These counts measure
 logical payloads on one host. They exclude HPX overhead and do not
 predict elapsed time on a network.
