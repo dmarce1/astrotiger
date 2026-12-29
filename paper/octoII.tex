@@ -5,7 +5,7 @@
 \usepackage{booktabs,ragged2e,placeins}
 \usepackage{xurl}
 \hypersetup{pdftitle={OctoII: High-Order Adaptive Multiphysics Methods for Computational Astrophysics},
- pdfsubject={Numerical methods and solver inventory at a1507b42},
+ pdfsubject={Numerical methods and solver inventory at c14c72c9},
  pdfauthor={First Author and Second Author}}
 \shorttitle{Adaptive Multiphysics with OctoII}
 \shortauthors{Author \& Author}
@@ -65,7 +65,7 @@ Both methods can advance in time using Runge--Kutta (RK) stages or a predictor b
 We use adaptive mesh refinement (AMR) to concentrate the work near moving structures. We examine which conservation laws and bounds survive the transfers between cells, refinement levels, and physical systems.
 
 \runin{Reading the comparisons}
-Table~\ref{tab:scope} lists the method families at \texttt{a1507b42}. Sections~\ref{sec:inventory}--\ref{sec:magnetic_update} describe recent changes.
+Table~\ref{tab:scope} lists the method families at \texttt{c14c72c9}. Sections~\ref{sec:inventory}--\ref{sec:newchecks} describe recent changes.
 Sections~\ref{sec:modal}--\ref{sec:update} describe the methods at \releasecode{} and earlier experiments. The studies in Sections~\ref{sec:extensions} and \ref{sec:adaptive} identify their respective solver revisions.
 We give the revisions used for the measurements separately.
 We distinguish error in a spatial approximation from changes caused by a different physical closure, reference solution, or time step.
@@ -168,7 +168,7 @@ Version eight stores the synchronized gas and particle state. A restart preserve
 OpenAI's \href{https://openai.com/codex/}{Codex} assisted with drafting and editing this manuscript, identifying references, preparing analysis and plotting scripts, and checking the reproduced tables, figures, and typeset document.
 \end{acknowledgments}
 
-\software{OctoII (\href{https://github.com/dmarce1/octoII/tree/a1507b42d23ca6fb26c1aa266f268ec4b3b94e9e}{method inventory at \texttt{a1507b42}}),
+\software{OctoII (\href{https://github.com/dmarce1/octoII/tree/c14c72c9914039a45da2f76087b0195fdef17c9b}{method inventory at \texttt{c14c72c9}}),
 \href{https://hpx-docs.stellar-group.org/}{HPX},
 \href{https://www.fftw.org/}{FFTW},
 \href{https://www.hdfgroup.org/solutions/hdf5/}{HDF5},

@@ -201,3 +201,38 @@ Magnetism,Pressure taper and analytic stellar curl,17.11,63,https://github.com/d
 Magnetism,Magnetic stellar drift with the taper,17.11,63,https://github.com/dmarce1/octoII/blob/a1507b42d23ca6fb26c1aa266f268ec4b3b94e9e/README.md#L4154-L4178
 Magnetism,Divergence and normal trace at every fine endpoint,17.11,63,https://github.com/dmarce1/octoII/blob/a1507b42d23ca6fb26c1aa266f268ec4b3b94e9e/benchmark/amr_mhd_nested/substeps.md#L119-L169
 Magnetism,Subcycled error history at two resolutions,17.11,63,https://github.com/dmarce1/octoII/blob/a1507b42d23ca6fb26c1aa266f268ec4b3b94e9e/benchmark/amr_mhd_nested/diagnosis/period_errors.csv#L1-L39
+Dark matter,Gaussian filter and two cloud-in-cell transfers,17.12,63,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/include/gravity_p3m.hpp#L10-L24
+Dark matter,Short potential and uniform core,17.12,63,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/include/dark_matter_p3m.hpp#L35-L54
+Dark matter,TreePM node bounds and periodic traversal,17.12,63,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/include/treepm_walk.hpp#L39-L98
+Dark matter,Local octree construction,17.12,63,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/include/treepm_tree.hpp#L21-L96
+Dark matter,CUDA tree result staging,17.12,63,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/src/cuda_p3m_pairs.cu#L137-L175
+Dark matter,Mixed particle solver and restart selection,17.12,63,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/README.md#L537-L566
+Cosmology,Outer group membership and periodic halo hosts,17.12,63,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/ROCKSTAR.md#L54-L59
+Dust,Seed density and survival at the core limit,17.13,64,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/DUST.md#L454-L497
+Dust,Coupled source with independent meshes,17.13,64,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/include/dust_phase_hydro.hpp#L125-L142
+Dust,Sublimation and condensation over shared volumes,17.13,64,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/src/dust_phase.cpp#L201-L254
+Dust,Implicit radiation work and reduced speed,17.13,64,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/src/dust_phase.cpp#L132-L164
+Dust,Scaled Newton iteration and restarted GMRES,17.13,64,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/src/dust_phase_newton.hpp#L103-L126
+Dust,Owner-specific ordering for pressure and heating,17.13,64,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/DUST.md#L390-L411
+Chemistry,Equilibrium HOC+ and DOC+ abundances,17.13,64,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/src/saha_molecules.ipp#L490-L518
+Chemistry,Heat capacity of equilibrated isomers,17.13,64,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/src/saha_molecules.ipp#L384-L403
+Radiation,Adaptive MCFLD interface geometry on the GPU,17.14,65,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/MCFLD.md#L279-L302
+Radiation,Distributed FLD hierarchy setup,17.14,65,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/src/fld_amr_run.cpp#L200-L246
+Relativity,CUDA stage boundary transfers,17.14,65,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/src/grrad_parallel.cpp#L192-L226
+Relativity,Relativistic radiation stencil,17.14,65,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/src/grrad_stencil.cu#L81-L126
+Gas dynamics,Two-dimensional entropy half warps,17.14,65,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/CUDA.md#L120-L128
+Gas dynamics,Species predictor shared spatial modes,17.14,65,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/src/cuda_species_stage.cuh#L231-L250
+Gas dynamics,Cell order in Euler moment reductions,17.14,65,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/include/euler_moments.hpp#L46-L58
+Material,Projected composition and endpoint Helmholtz checks,17.14,65,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/include/hyper_subgrid/admissibility.ipp#L358-L397
+Relativity,FO-CCZ4 characteristic speeds,17.14,65,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/src/fo_ccz4_speed.hpp#L11-L30
+Relativity,Valencia flux evaluation,17.14,65,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/src/valencia_flux.hpp#L12-L45
+Gravity,Dense multipole translations,17.14,65,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/src/gravity_fmm.cpp#L786-L798
+Dark matter,Shared HPX packets and completion on failure,17.14,65,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/src/amr_resident.cpp#L196-L228
+Gravity,Four-node FMG weights and solve times,17.15,66,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/benchmark/gravity_compare/qb_fmg_profile/README.md#L1-L61
+Execution,Streamed nodal block storage,17.15,66,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/benchmark/dg_bfp/README.md#L76-L82
+Execution,Optimized build diagnostic cost,17.15,66,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/benchmark/fpe_cleanup.md#L1-L40
+Radiation,Multigroup FLD locality permutations and recovery,17.15,66,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/tests/test_fld_group_owner_cli.py#L153-L209
+Magnetism,CT restart with repair and ownership changes,17.15,66,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/tests/check_amr_volume_mhd_restart.py#L242-L271
+Spacetime,QC-0 surface search and synchronized cuts,17.15,66,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/benchmark/movie_review/mergers/README.md#L235-L273
+Dark matter,Opening and cutoff regression criteria,17.15,66,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/tests/test_treepm.cpp#L59-L86
+Dust,Core survival and regrowth,17.15,66,https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/tests/test_dust_phase.cpp#L94-L120
