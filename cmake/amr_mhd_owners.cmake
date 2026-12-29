@@ -9,16 +9,18 @@ if(BUILD_TESTING AND OCTOII_AMR_LAUNCHER)
   set_tests_properties(AmrDistributed.MhdOwners PROPERTIES PROCESSORS 2 TIMEOUT 300
     ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
 
-  foreach(phase IN ITEMS Write Resume)
+  foreach(phase IN ITEMS Write Resume Coarsen)
     add_test(NAME AmrDistributed.MhdWave${phase} COMMAND ${amr_launcher}
       $<TARGET_FILE:check_amr_mhd_owners> ${amr_hpx_options} Wave${phase})
     set_tests_properties(AmrDistributed.MhdWave${phase} PROPERTIES PROCESSORS 2
       TIMEOUT 180 ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
   endforeach()
   set_tests_properties(AmrDistributed.MhdWaveWrite PROPERTIES FIXTURES_SETUP MhdWaveFiles)
-  set_tests_properties(AmrDistributed.MhdWaveResume PROPERTIES FIXTURES_REQUIRED MhdWaveFiles)
+  set_tests_properties(AmrDistributed.MhdWaveResume AmrDistributed.MhdWaveCoarsen
+    PROPERTIES FIXTURES_REQUIRED MhdWaveFiles)
   add_test(NAME AmrDistributed.MhdWaveClean COMMAND ${CMAKE_COMMAND} -E rm -f
-    wave_rk.h5 wave_rk.ref wave_ader.h5 wave_ader.ref)
+    wave_rk.h5 wave_rk.ref wave_ader.h5 wave_ader.ref
+    wave_rk_core.h5 wave_rk_core.ref wave_ader_core.h5 wave_ader_core.ref)
   set_tests_properties(AmrDistributed.MhdWaveClean PROPERTIES FIXTURES_CLEANUP MhdWaveFiles)
 
   add_executable(check_amr_mhd_volume tests/check_amr_mhd_volume.cpp)
