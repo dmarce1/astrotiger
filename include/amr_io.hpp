@@ -301,6 +301,7 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
         fractions(hydro.sahaDeuteriumIons, visualization::kDeuteriumIonNames);
         fractions(hydro.sahaOxygenMolecules, visualization::kOxygenMoleculeNames);
         fractions(hydro.sahaOxygenIons, visualization::kOxygenIonNames);
+        fractions(hydro.sahaDeuteratedOxygenIons, visualization::kDeuteratedOxygenIonNames);
         fractions(hydro.sahaDeuteratedOxygen, visualization::kDeuteratedOxygenNames);
         fractions(hydro.sahaLithiumHydrides, visualization::kLithiumHydrideNames);
         if (getOptions().hydro.sahaHeliumHydrides) {

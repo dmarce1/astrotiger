@@ -260,6 +260,8 @@ bool processOptions(int argc, char* argv[]) {
             "include CO, OH and H2O in molecular Saha equilibrium (requires hydro.sahaDeuterium)")
         ("hydro.sahaOxygenIons", withDefault(opts.hydro.sahaOxygenIons),
             "include CO+, OH+, H2O+ and H3O+ in molecular Saha equilibrium (requires hydro.sahaOxygenMolecules)")
+        ("hydro.sahaDeuteratedOxygenIons", withDefault(opts.hydro.sahaDeuteratedOxygenIons),
+            "include OD+, HDO+, D2O+, H2DO+, HD2O+ and D3O+ (requires deuterated oxygen and oxygen ions)")
         ("hydro.sahaDeuteratedOxygen", withDefault(opts.hydro.sahaDeuteratedOxygen),
             "include OD, HDO and D2O in molecular Saha equilibrium (requires hydro.sahaOxygenMolecules)")
         ("hydro.abar", withDefault(opts.hydro.abar), "Helmholtz mean ion mass number")

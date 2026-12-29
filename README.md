@@ -269,7 +269,7 @@ still specify how much of each field is present in each cell.
   precedence, so `CO` is carbon monoxide and `Co` is cobalt.
 * Use `H2`, `HD`, `D2`, `H2+`, `HD+`, `D2+`, `H3+`, `H2D+`, `HD2+`, `D3+`,
   `HeH+`, `HeD+`, `LiH`, `LiD`, `LiH+`, `LiD+`, `CO`, `OH`, `H2O`, `OD`, `HDO`, `D2O`,
-  `CO+`, `OH+`, `H2O+` or `H3O+` for molecules,
+  `CO+`, `OH+`, `H2O+`, `H3O+`, `OD+`, `HDO+`, `D2O+`, `H2DO+`, `HD2O+` or `D3O+` for molecules,
   and `H+`, `H-`, `D+`, `D-`, `He+` or `He++` for atomic ions.
   The primordial choices follow [Grackle](https://arxiv.org/abs/1610.09591)
   and [Galli & Palla](https://arxiv.org/abs/astro-ph/9803315).
@@ -1033,6 +1033,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.sahaOxygenMolecules` | false | Include CO, OH and H₂O, requires `hydro.sahaDeuterium=true` |
 | `hydro.sahaOxygenIons` | false | Include CO⁺, OH⁺, H₂O⁺ and H₃O⁺, requires `hydro.sahaOxygenMolecules=true` |
 | `hydro.sahaDeuteratedOxygen` | false | Include OD, HDO and D₂O, requires `hydro.sahaOxygenMolecules=true` |
+| `hydro.sahaDeuteratedOxygenIons` | false | Include OD⁺, HDO⁺, D₂O⁺, H₂DO⁺, HD₂O⁺ and D₃O⁺ with both oxygen ions and deuterated oxygen enabled |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -1519,6 +1520,49 @@ of 683.291 kJ/mol from [ATcT v1.202](https://atct.anl.gov/Thermochemical%20Data/
 from [NASA Glenn CEA](https://github.com/nasa/cea/blob/main/data/thermo.inp)
 with nuclear spin factors removed. They extrapolate above 6,000 K for
 the first three ions and above 9,000 K for hydronium.
+
+###### Deuterated oxygen ions
+
+Enable `hydro.sahaDeuteratedOxygenIons` together with
+`hydro.sahaOxygenIons` and `hydro.sahaDeuteratedOxygen`. A single evolved
+HDO field supplies H, D and O for all six new ions. For example,
+
+```sh
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.sahaMixture=local --hydro.composition=HDO \
+  --hydro.sahaH2=true --hydro.sahaDeuterium=true \
+  --hydro.sahaOxygenMolecules=true --hydro.sahaOxygenIons=true \
+  --hydro.sahaDeuteratedOxygen=true --hydro.sahaDeuteratedOxygenIons=true \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=2e5 --run.finalTime=.00001
+```
+
+Fixed mixtures work too. The six Silo fields
+`equilibrium_od_plus_fraction`, `equilibrium_hdo_plus_fraction`,
+`equilibrium_d2o_plus_fraction`, `equilibrium_h2do_plus_fraction`,
+`equilibrium_hd2o_plus_fraction` and `equilibrium_d3o_plus_fraction` give the
+number of ions per oxygen nucleus. Each ion contributes one positive charge.
+Gas with D and O but no H can form OD⁺, D₂O⁺ and D₃O⁺. The hydrogen and
+deuterium molecular ion switches remain optional. Keep the new switch
+unchanged across a restart. Its default is off for earlier checkpoints.
+
+OD⁺, HDO⁺ and D₂O⁺ use the measured thresholds for
+[OD](https://webbook.nist.gov/cgi/cbook.cgi?ID=C13587547&Mask=20)
+and [deuterated water](https://doi.org/10.1080/00268976.2015.1049971).
+The [molecular model](src/saha_molecules.ipp) scales the corresponding
+hydrogen ion partition sums by [rigid-rotor and harmonic-oscillator
+ratios](https://web.gps.caltech.edu/classes/ge140a/Stable_Isotope_W19/Readings_files/Bigeleissen%26Mayer1947.pdf#page=3).
+The rotor symmetry factors include the equivalent isotope placements once.
+The same ratios determine the energy and heat capacity corrections.
+
+Published [hydronium isotope calculations](https://doi.org/10.1039/C6CP04661D)
+cover low temperatures up to 200 K. For the hotter Saha regime, the three
+deuterated hydronium sums and binding shifts are **estimates**. A common
+harmonic force field uses the H₃O⁺ geometry and fundamentals from Table 1
+with separate symmetric and asymmetric stretching and bending terms.
+Changing the isotope masses gives zero-point shifts of about 642, 1,298
+and 1,965 cm⁻¹ for H₂DO⁺, HD₂O⁺ and D₃O⁺. The existing H/D atomic ladder
+supplies one proton or deuteron. The parent fits extrapolate above 6,000 K
+for OD⁺ and the water ions, and above 9,000 K for the hydronium ions.
 
 #### Planar Noh wall shock
 
