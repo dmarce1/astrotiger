@@ -85,6 +85,27 @@ class Coverage(unittest.TestCase):
                 coverage.tube_work(dict(state, **{key: "0"}), 10, True)
         coverage.tube_work(dict(state, remote_cf="0"), 10, False)
 
+    def test_mhd_tube_controls(self):
+        for name in coverage.MHD_TUBES:
+            volume = name.endswith("_3d")
+            self.assertEqual(self.cases[name], ["mhd_tube", 12 if volume else 64])
+            flags = coverage.options(name, *self.cases[name])
+            for flag in ("--grid.order=1", "--amr.subcycle=false", "--hydro.mhdSolver=hlld",
+                         "--hydro.mhdCleaning=ct", "--amr.blockSize=2" if volume else "--amr.blockSize=4"):
+                self.assertIn(flag, flags)
+            self.assertFalse(any(flag.startswith("--checkpoint") for flag in flags))
+            state = dict(localities=2, steps=2, cells=68, remote_cells=32, remote_updates=64,
+                         remote_faces=1, remote_cf=1, halo_bytes=224, halo_buffers=4, setup_bytes=0,
+                         setup_buffers=0, report_bytes=100, report_buffers=1)
+            if volume:
+                state.update(cells=5760, remote_cells=2880, remote_updates=5760, remote_faces=896,
+                             remote_cf=64, remote_transverse=832, halo_bytes=288512,
+                             setup_bytes=6904, setup_buffers=2)
+            coverage.mhd_tube_work(state.copy(), volume)
+            for key in state.keys() - {"steps", "cells"}:
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.mhd_tube_work({**state, key: int(not state[key])}, volume)
+
     def test_physical_controls(self):
         for name in coverage.PHYSICAL:
             width = 12 if name in coverage.RT + coverage.DISK or name == "double_mach" else 10
