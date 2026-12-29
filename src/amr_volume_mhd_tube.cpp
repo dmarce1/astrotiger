@@ -202,7 +202,13 @@ double Grid::fluxes() {
 bool Grid::trial(double dt, double& div) {
     std::fill(divergence.begin(), divergence.end(), 0.);
     std::fill(next.begin(), next.end(), Zone{});
-    for (std::size_t id = 0; id < curl.size(); ++id) {
+    // Local attachment can change the sum order across a periodic seam.
+    // Use the global flux order, skipping faces used only by edge stencils.
+    bool const periodic = !ref::tube(kind);
+    int const count = int(periodic ? order.size() : curl.size());
+    for (int i = 0; i < count; ++i) {
+        int const id = periodic ? order[i] : i;
+        if (id >= int(curl.size())) continue;
         auto const& f = faces[id];
         int const d = f.axis, l = f.left, r = f.right;
         auto const& t = curl[id];
