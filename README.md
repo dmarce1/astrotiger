@@ -772,6 +772,11 @@ HEALPix maps for a comoving observer at the box origin. Set
 `--lightcone.observerTime` to the eventual observation time when restarting
 a run with a later endpoint.
 
+Add `--rockstar.enabled=true` to `dark_matter` or `cosmology_3d` to write
+[ROCKSTAR halo catalogues](ROCKSTAR.md) at each particle snapshot. The
+finder reports bound halos, subhalos, exclusive particle IDs and descendant
+overlaps, using equal-mass dark matter and the current expansion epoch.
+
 ### Standalone dark matter on HPX localities
 
 Add `--amr.distributed=true` to the standalone `dark_matter` problem with

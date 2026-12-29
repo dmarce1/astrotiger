@@ -25,6 +25,7 @@
 #include "lpt_parameters.hpp"
 #include "multigroup.hpp"
 #include "riemann_solver.hpp"
+#include "rockstar_settings.hpp"
 #include "scf.hpp"
 
 enum class RotationClock : int { physical, supercomoving };
@@ -96,6 +97,8 @@ struct Options {
         } omega;
         cosmology::ScaleFactor scale;
     } grid;
+
+    rockstar::Settings rockstar;
 
     struct Initial {
         double totalMass = 1.0e-3;
@@ -271,6 +274,9 @@ struct Options {
         auto& scale = grid.scale;
         ar & scale.initial & scale.rate & scale.hubbleConstant & scale.omegaRadiation;
         ar & scale.omegaMatter & scale.omegaCurvature & scale.omegaLambda & scale.contracting;
+        ar & rockstar.enabled;
+        if (rockstar.enabled)
+            ar & rockstar.linkingLength & rockstar.softening;
         ar & initial.totalMass & initial.particleCount;
         auto& background = lpt.background;
         ar & background.hubble & background.omegaB & background.omegaC;

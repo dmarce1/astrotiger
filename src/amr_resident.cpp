@@ -441,7 +441,9 @@ ParticleTotals ResidentSession::totals() const {
     return result;
 }
 
-ParticleTotals ResidentSession::snapshot(std::string const &base, dark_matter::Snapshot step) {
+ParticleTotals ResidentSession::snapshot(std::string const &base, dark_matter::Snapshot step,
+    rockstar::Series &halos) {
+    halos.begin(count_);
     ParticleCsv csv(base, step);
     std::vector<Particle> buffer(blockSize());
     ParticleTotals result;
@@ -450,9 +452,11 @@ ParticleTotals ResidentSession::snapshot(std::string const &base, dark_matter::S
         auto const block = std::span(buffer).first(std::min(buffer.size(), count_ - first));
         fetch(first, block);
         csv.append(block);
+        halos.append(block);
         result.append(block, energy);
     }
     csv.finish();
+    halos.finish(base, step);
     result.kinetic = 0.5L * energy;
     return result;
 }
