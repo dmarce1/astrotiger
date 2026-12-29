@@ -192,15 +192,14 @@ public:
                 int const q = p + stride;
                 auto const &l = speeds[p][d], &r = speeds[q][d];
                 auto const &fl = flux[p][d], &fr = flux[q][d];
-                auto const f = hll(u[p].fluid, u[q].fluid, fl, fr,
-                    std::min(l.lower, r.lower), std::max(l.upper, r.upper));
                 double const a = 2.0 * inverseWidth / Space::weights[i];
                 double const b = 2.0 * inverseWidth / Space::weights[i + 1];
-                for (std::size_t k = 0; k < f.size(); ++k) {
-                    auto &left = rate[p].fluid[k], &right = rate[q].fluid[k];
-                    left = std::fma(-a, f[k] - fl[k], left);
-                    right = std::fma(-b, fr[k] - f[k], right);
-                }
+                withHll(u[p].fluid, u[q].fluid, fl, fr, std::min(l.lower, r.lower),
+                    std::max(l.upper, r.upper), [&](std::size_t k, auto f) {
+                        auto &left = rate[p].fluid[k], &right = rate[q].fluid[k];
+                        left = double(std::fma(-a, f - fl[k], left));
+                        right = double(std::fma(-b, fr[k] - f, right));
+                    });
             }
         }
     }
