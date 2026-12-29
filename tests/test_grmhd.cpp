@@ -73,6 +73,110 @@ TEST(Grmhd, MagnetizedPrimitiveRecoveryAcrossScales) {
     }
 }
 
+// At this scale the largest double is just below 1024 q. Use exact
+// conserved data independently of the forward map when testing recovery.
+constexpr double q = 0x1p1014, fieldUnit = 0x1p507;
+
+TEST(Grmhd, ExtremeRecoveryNormalizesBothMomentumFactors) {
+    // Gamma=2, W=5/3, Q=1000 q. B is parallel to v. S^2/tau exceeds
+    // double, while S^2/tau^2 and all recovered fields are in range.
+    auto const g = fo_ccz4::minkowski();
+    Conserved const u{800 * q, 0., 0., 300 * q, 618 * q, 4 * fieldUnit, 0., 0., 0.};
+    Point const gas(g, u, 2.);
+    EXPECT_NEAR(gas.primitive.velocity[0], 0.8, 2e-13);
+    EXPECT_NEAR(gas.primitive.rho / q, 180., 2e-10);
+    EXPECT_NEAR(gas.primitive.pressure / q, 90., 2e-10);
+    EXPECT_NEAR(gas.totalPressure / q, 98., 2e-10);
+}
+
+TEST(Grmhd, ExtremeBoostAndFieldProduceFiniteConservedComponents) {
+    auto const g = fo_ccz4::minkowski();
+    auto check = [&](double gamma, double rho, double vx, double p, double bx, double by,
+                     double sx, double d, double excess) {
+        Primitive const v{rho * q, {vx, 0., 0.}, p * q, {bx * fieldUnit, by * fieldUnit, 0.}, 0.125};
+        auto const u = fromPrimitive(g, v, gamma);
+        EXPECT_NEAR(u[0] / q, sx, 2e-10);
+        EXPECT_EQ(u[1], 0.);
+        EXPECT_EQ(u[2], 0.);
+        EXPECT_NEAR(u[mass] / q, d, 2e-10);
+        EXPECT_NEAR(u[tau] / q, excess, 2e-10);
+        EXPECT_EQ(u[magnetic], v.magnetic[0]);
+        EXPECT_EQ(u[magnetic + 1], v.magnetic[1]);
+        EXPECT_EQ(u[cleaning], v.cleaning);
+        Point const gas(g, u, gamma);
+        EXPECT_NEAR(gas.primitive.rho / q, rho, 2e-10);
+        EXPECT_NEAR(gas.primitive.pressure / q, p, 2e-10);
+        EXPECT_NEAR(gas.primitive.velocity[0], vx, 2e-13);
+    };
+    // Isolate Q, D (W v)^2, B^2 + |v x B|^2, and B^2 respectively.
+    check(5. / 3, 256., 0.6, 192., 4., 0., 690., 320., 646.);
+    check(2., 75., 12. / 13, 12.5, 4., 0., 624., 195., 476.5);
+    check(2., 64., 0.6, 32., 0., 30., 660., 80., 700.);
+    check(2., 64., 0., 96., 40., 0., 0., 64., 896.);
+    // B^2/2 itself is unrepresentable here.
+    Primitive const invalid{1., {}, 1., {60 * fieldUnit, 0., 0.}, 0.};
+    EXPECT_THROW(fromPrimitive(g, invalid, 2.), std::domain_error);
+}
+
+TEST(Grmhd, ExtremeParallelFieldCancelsInEnergyFlux) {
+    // The magnetic field adds 800 q to both E and total pressure. With
+    // v parallel to B the Poynting flux is zero and the stress is -800 q.
+    auto const g = fo_ccz4::minkowski();
+    Conserved const u{120 * q, 0., 0., 80 * q, 888 * q, 40 * fieldUnit, 0., 0., 0.};
+    Point const gas(g, u, 2.);
+    EXPECT_NEAR(gas.primitive.velocity[0], 0.6, 2e-13);
+    auto const f = gas.flux(g, u, 0);
+    EXPECT_NEAR(f[0] / q, -696., 2e-10);
+    EXPECT_NEAR(f[tau] / q, 72., 2e-10);
+    EXPECT_NEAR(gas.flux(g, u, 1)[1] / q, 832., 2e-10);
+}
+
+TEST(Grmhd, ExtremeHybridThermalEnergyAtRest) {
+    auto const g = fo_ccz4::minkowski();
+    for (double gamma : {1.75, 2.}) {
+        valencia::Eos const eos{gamma, true};
+        // The cold table is evaluated at the physical density. The
+        // thermal enthalpy exceeds double and multiplies zero at rest.
+        double const p = (gamma - 1) * (720 * q);
+        auto const u = valencia::fromPrimitive(g, {0.001, {}, p}, eos);
+        EXPECT_EQ(u[0], 0.);
+        EXPECT_EQ(u[tau], 720 * q);
+        valencia::Point const gas(g, u, eos);
+        EXPECT_DOUBLE_EQ(gas.primitive.pressure, p);
+        EXPECT_NEAR(gas.maxSpeed(g, 0), std::sqrt(gamma - 1), 2e-13);
+    }
+}
+
+TEST(Grmhd, ExtremeHybridBoostWithAndWithoutMagneticField) {
+    auto const g = fo_ccz4::minkowski();
+    // Cold terms are below one ulp at this thermal scale. Both indices
+    // give rho h = 1260 q and Q = 1344 q at v_x=1/4. B_y adds 16 q to
+    // the momentum and 34 q to the energy, but leaves D unchanged.
+    double const d = 0.004 / std::sqrt(15.);
+    for (double gamma : {1.75, 2.}) {
+        valencia::Eos const eos{gamma, true};
+        double const p = gamma == 2. ? 630. : 540.;
+        for (bool withField : {false, true}) {
+            double const by = withField ? 8 * fieldUnit : 0.;
+            double const sx = withField ? 352. : 336.;
+            double const excess = 1344. - p + (withField ? 34. : 0.);
+            Conserved const u{sx * q, 0., 0., d, excess * q, 0., by, 0., 0.};
+            double corrected;
+            Point const gas(g, u, eos, &corrected);
+            EXPECT_EQ(corrected, u[tau]);
+            EXPECT_NEAR(gas.primitive.rho, 0.001, 2e-16);
+            EXPECT_NEAR(gas.primitive.velocity[0], 0.25, 2e-13);
+            EXPECT_NEAR(gas.primitive.pressure / q, p, 2e-10);
+            EXPECT_NEAR(gas.totalPressure / q, p + (withField ? 30. : 0.), 2e-10);
+            auto const out = fromPrimitive(g, gas.primitive, eos);
+            EXPECT_NEAR(out[0] / q, sx, 2e-10);
+            EXPECT_NEAR(out[tau] / q, excess, 2e-10);
+            EXPECT_NEAR(out[mass], d, 2e-16);
+            EXPECT_EQ(out[magnetic + 1], by);
+        }
+    }
+}
+
 TEST(Grmhd, MagneticTensionSourcesTraceFreeCurvatureAtRest) {
     auto const g = fo_ccz4::minkowski();
     auto const u = fromPrimitive(g, {1, {}, 1, {1, 2, 0}, 0}, gasGamma);
