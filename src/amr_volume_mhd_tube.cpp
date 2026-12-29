@@ -56,15 +56,13 @@ static State initialMean(Shock kind, ref::Point const& x, double h) {
     return mean;
 }
 
-// Orszag-Tang Bx depends on y,z only. Use the same four fine area
-// averages all along each coarse column (Balsara 2001, section IV).
-// Leave the quadrature of total energy and all other components intact.
-static double restricted(int j, int k, int width) {
-    double const h = .5 / width;
+// Balsara (2001), section IV and eq. (5.4), https://arxiv.org/abs/astro-ph/0112150.
+// Use the same subface areas and (y,z) order as the synchronized CT update.
+static double restricted(int j, int k, auto const& field) {
     double b = 0;
     for (int y = 2 * j; y < 2 * j + 2; ++y)
         for (int z = 2 * k; z < 2 * k + 2; ++z)
-            b += .25 * initialMean(Shock::ot, {0., (y + .5) * h, (z + .5) * h}, h)[5];
+            b += .25 * field(y, z);
     return b;
 }
 
@@ -72,14 +70,21 @@ Grid::Grid(Shock shock, int w, bool refine) : width(w), kind(shock) {
     std::optional<Builder> plan;
     localPhase([&] { plan.emplace(*this, refine); });
     if (distributed::sites() > 1) plan->requests();
+    auto slot = std::move(plan->slot);
     plan.reset();
     localPhase([&] {
         cells.shrink_to_fit();
         std::vector<double> bx;
         if (refine && kind == Shock::ot && layers.front().n == w) {
+            // Orszag-Tang Bx is independent of x. Match the fine quadrature
+            // along the whole coarse column, not just at the level change.
+            double const h = .5 / w;
+            auto const fine = [&](int y, int z) {
+                return initialMean(kind, {0., (y + .5) * h, (z + .5) * h}, h)[5];
+            };
             bx.resize(w * w);
             for (int j = 0; j < w; ++j)
-                for (int k = 0; k < w; ++k) bx[j * w + k] = restricted(j, k, w);
+                for (int k = 0; k < w; ++k) bx[j * w + k] = restricted(j, k, fine);
         }
         for (int p = 0; p < owned; ++p) {
             auto& c = cells[p];
@@ -89,6 +94,23 @@ Grid::Grid(Shock shock, int w, bool refine) : width(w), kind(shock) {
             if (!bx.empty() && n == w) c.u[5] = bx[q[1] * w + q[2]];
             c.b = {c.u[5], c.u[6], c.u[7], c.u[5]};
         }
+        // Only a coarse high x-face has a duplicate stored value. Its
+        // fine neighbours own the four low x-faces in slot 3. Re-evaluate
+        // remote initial data at those same fine centres to avoid a halo.
+        if (refine) {
+            for (int p = 0; p < owned; ++p) {
+                auto const q = coords[p];
+                int const i = q[0] + 1;
+                if (i == int(layers.size()) || layers[i].n <= layers[i - 1].n) continue;
+                auto const& fine = layers[i];
+                cells[p].b[0] = restricted(q[1], q[2], [&](int y, int z) {
+                    int const donor = slot[fine.id(y, z)];
+                    if (donor < owned) return cells.at(donor).b[3];
+                    return initialMean(kind, center({i, y, z}), 1. / fine.n)[5];
+                });
+            }
+        }
+        std::vector<int>{}.swap(slot);
         next.resize(owned);
         change.resize(owned);
         divergence.resize(owned);
@@ -202,12 +224,9 @@ double Grid::fluxes() {
 bool Grid::trial(double dt, double& div) {
     std::fill(divergence.begin(), divergence.end(), 0.);
     std::fill(next.begin(), next.end(), Zone{});
-    // Local attachment can change the sum order across a periodic seam.
-    // Use the global flux order, skipping faces used only by edge stencils.
-    bool const periodic = !ref::tube(kind);
-    int const count = int(periodic ? order.size() : curl.size());
-    for (int i = 0; i < count; ++i) {
-        int const id = periodic ? order[i] : i;
+    // Face attachment depends on ownership, even for open tubes. Use
+    // the global flux order and skip faces used only by edge stencils.
+    for (int id : order) {
         if (id >= int(curl.size())) continue;
         auto const& f = faces[id];
         int const d = f.axis, l = f.left, r = f.right;
