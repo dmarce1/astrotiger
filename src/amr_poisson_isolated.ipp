@@ -24,11 +24,22 @@
             return;
         }
         auto const begin = seconds ? Clock::now() : Clock::time_point{};
-        // Continue the serial fold across slab cuts. The final owner
-        // distributes only the compact coefficients, never a volume.
+        // Only the compact moments cross slab boundaries. The leading
+        // squared support radius is a maximum, not a moment.
         std::vector<double> wire(1 + (degree + 1) * (degree + 1));
         int const last = fine.slabs.active - 1;
-        chain(wire, [&] { Expansion::appendSlab(n, fine.x.first, fine.rhs, degree, wire); });
+        auto const append = [&] { Expansion::appendSlab(n, fine.x.first, fine.rhs, degree, wire); };
+        if (treeReduction) {
+            if (me <= last)
+                append();
+            tree(wire, [&](Read data) {
+                wire.front() = std::max(wire.front(), data.front());
+                for (size_t p = 1; p < wire.size(); ++p)
+                    wire[p] += data[p];
+            }, [] {});
+        } else {
+            chain(wire, append);
+        }
         if (count > 1) {
             c::tag_arg const tag(++sequence);
             if (me == last) {

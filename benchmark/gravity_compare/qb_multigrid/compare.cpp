@@ -159,17 +159,18 @@ struct Field {
         std::fflush(stdout);
     }
 
-    void multigrid(int cut) const {
+    void multigrid(int cut, char const *name = "mg", char const *sums = "ordered",
+        char const *owners = "compact") const {
         if (!dist::rank()) {
+            setenv("OCTOII_POISSON_REDUCTION", sums, 1);
+            setenv("OCTOII_POISSON_PLACEMENT", owners, 1);
             if (cut)
                 setenv("OCTOII_POISSON_COARSE", std::to_string(cut).c_str(), 1);
             else
                 unsetenv("OCTOII_POISSON_COARSE");
         }
 #ifdef REFERENCE_MG
-        auto const name = "original";
-#else
-        auto const name = "mg";
+        name = "original";
 #endif
         if (periodic)
             measure<dist::PeriodicPoisson>(name, cut);
@@ -188,7 +189,18 @@ struct Field {
             }
             return;
         }
-        multigrid(0);
+        if (mode == 2) {
+            // Compare the four production routes at the same cutoff.
+            // Run the single-change controls where communication matters most.
+            multigrid(16, "ordered", "ordered", "compact");
+            if (dist::sites() >= 16) {
+                multigrid(16, "placed", "ordered", "spaced");
+                multigrid(16, "tree", "tree", "compact");
+            }
+            multigrid(16, "combined", "tree", "spaced");
+        } else {
+            multigrid(0);
+        }
         auto const bc = periodic ? Boundary::periodic : Boundary::multipole;
         measure<gravity::DistributedFft>("fft2", 0, bc, 3, 2);
         measure<gravity::DistributedFft>("fft4", 0, bc, 3, 4);
