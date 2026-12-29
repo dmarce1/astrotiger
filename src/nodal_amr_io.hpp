@@ -16,6 +16,7 @@
 #include <H5Cpp.h>
 
 #include "amr_io.hpp"
+#include "amr_regrid.hpp"
 #include "nodal_amr.hpp"
 #include "nodal_io.hpp"
 #include "options.hpp"
@@ -98,7 +99,23 @@ inline auto transfer(problems::Run const &run, std::string const &filename, chec
         Layout incoming;
         Geometry const geometry{run.width, writing ? source->layout : incoming};
         auto const &options = getOptions();
-        require("octoII_nodal_amr_version", 1);
+        auto const &a = options.amr;
+        int const version = attribute("octoII_nodal_amr_version", 2);
+        if (version != 2 && version != 1)
+            throw std::runtime_error("Incompatible nodal AMR checkpoint version");
+        if (version == 1) {
+            // Legacy runs synchronized every level and had zero phase. A
+            // changed version tag must not silently bypass v2 checks.
+            if (a.subcycle || a.regridByFineStep)
+                throw std::runtime_error("Legacy nodal AMR checkpoint requires synchronized stepping");
+            if (file.attrExists("subcycle") || file.attrExists("regrid_by_fine_step") ||
+                file.attrExists("regrid_interval") || file.attrExists("regrid_offset"))
+                throw std::runtime_error("Unexpected nodal AMR checkpoint schedule");
+        } else {
+            require("subcycle", int(a.subcycle));
+            require("regrid_by_fine_step", int(a.regridByFineStep));
+            require("regrid_interval", a.regridInterval);
+        }
         require("order", order);
         require("fluid_gamma", Gas::kGamma);
         require("pressure_switch", options.hydro.dualEnergy.pressureSwitch);
@@ -120,6 +137,15 @@ inline auto transfer(problems::Run const &run, std::string const &filename, chec
             !std::isfinite(saved.time) || saved.time <= 0)
             throw std::runtime_error("Invalid nodal AMR checkpoint metadata");
         if constexpr (!writing) checkpoint::willAdvance(saved, run.finalTime);
+        int const phase = version == 1 ? 0 : attribute("regrid_offset", writing ? source->regridOffset : 0);
+        auto const checkPhase = [&](Mesh const &mesh) {
+            // The occupied level span determines how many complete
+            // synchronization cycles fit into the fine-step budget.
+            int const levels = a.subcycle ? mesh.last - mesh.first : 0;
+            if (phase < 0 || phase > saved.cycle ||
+                amr::RegridSchedule(a, levels, phase).offset() != phase)
+                throw std::runtime_error("Invalid nodal AMR checkpoint regrid_offset");
+        };
         auto const cells = amr::detail::transferPatchTable<writing, 2>(
             geometry, incoming, count, span, "patches", filename, dataset);
 
@@ -131,6 +157,7 @@ inline auto transfer(problems::Run const &run, std::string const &filename, chec
         auto const &type = checkpoint::dataType<double>();
         auto data = dataset(std::string(run.name), type, H5::DataSpace(4, shape));
         if constexpr (writing) {
+            checkPhase(*source);
             if (source->state.size() != cells)
                 throw std::logic_error("Nodal AMR checkpoint layout and state disagree");
             data.write(source->state.data(), type);
@@ -139,6 +166,8 @@ inline auto transfer(problems::Run const &run, std::string const &filename, chec
             pending.publish(filename);
         } else {
             Mesh mesh(run.width, std::move(incoming));
+            checkPhase(mesh);
+            mesh.regridOffset = phase;
             if (mesh.state.size() != cells)
                 throw std::logic_error("Nodal AMR checkpoint layout and state disagree");
             data.read(mesh.state.data(), type);

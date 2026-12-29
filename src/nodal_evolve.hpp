@@ -70,18 +70,22 @@ void evolve(Grid &grid, Run const &run, std::string const &base, checkpoint::Ste
     if (run.output) output(step, !run.restart.empty());
     std::size_t retries = 0;
     while (step.time < run.finalTime) {
-        int const cycle = checkpoint::nextCycle(step.cycle);
-        double const remaining = run.finalTime - step.time;
-        // advance takes the CFL per forward Euler update. SSPRK(10,4) has
-        // SSP coefficient six, so the RK startup and target are 3/7 and 6/7.
-        double const cfl = !ader && !step.cycle ? 0.5 / 7 : 1. / 7;
-        double const dt = advance(grid, remaining, cfl, retries);
-        double const end = dt == remaining ? run.finalTime : step.time + dt;
-        if (!(end > step.time)) throw std::runtime_error("Nodal time step stalled");
-        step = {cycle, end};
-        if constexpr (requires { grid.regrid(cycle); }) grid.regrid(cycle);
+        if constexpr (requires { grid.interval(run, step, retries); }) {
+            grid.interval(run, step, retries);
+        } else {
+            int const cycle = checkpoint::nextCycle(step.cycle);
+            double const remaining = run.finalTime - step.time;
+            // advance takes the CFL per forward Euler update. SSPRK(10,4) has
+            // SSP coefficient six, so the RK startup and target are 3/7 and 6/7.
+            double const cfl = !ader && !step.cycle ? 0.5 / 7 : 1. / 7;
+            double const dt = advance(grid, remaining, cfl, retries);
+            double const end = dt == remaining ? run.finalTime : step.time + dt;
+            if (!(end > step.time)) throw std::runtime_error("Nodal time step stalled");
+            step = {cycle, end};
+        }
+        int const cycle = step.cycle;
         if (run.output) {
-            bool const last = end == run.finalTime;
+            bool const last = step.time == run.finalTime;
             if (run.checkpointInterval && (last || cycle % run.checkpointInterval == 0))
                 save(base + "." + std::to_string(cycle) + ".chk.h5", step);
             if (last || (run.outputEvery && cycle % run.outputEvery == 0))

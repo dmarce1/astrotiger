@@ -131,7 +131,11 @@ void checkAmr(int cycle, std::filesystem::path const &restart, double time) {
     };
     int const n = scalar("base_width", 0), levels = scalar("max_level", 0), ratio = scalar("ratio", 0);
     int const count = scalar("patch_count", 0), mode = scalar("layout_mode", 0);
-    if (scalar("octoII_nodal_amr_version", 0) != 1 || scalar("order", 0) != 4 ||
+    int const subcycle = scalar("subcycle", 0), fine = scalar("regrid_by_fine_step", 0);
+    int const interval = scalar("regrid_interval", 0), phase = scalar("regrid_offset", 0);
+    if (scalar("octoII_nodal_amr_version", 0) != 2 || scalar("order", 0) != 4 ||
+        subcycle < 0 || subcycle > 1 || fine < 0 || fine > subcycle || interval < 0 ||
+        phase < 0 || phase > cycle ||
         scalar("cycle", 0) != cycle || scalar("time", 0.) != time ||
         std::abs(scalar("fluid_gamma", 0.) - 5. / 3) > 1.e-15 ||
         scalar("pressure_switch", 0.) < 0 || scalar("block_size", 0) < 2 || mode < 0 || mode > 1 ||
@@ -153,6 +157,11 @@ void checkAmr(int cycle, std::filesystem::path const &restart, double time) {
     if (boxes != layout(resumed)) throw std::runtime_error("Restart changed the patch table");
 
     hsize_t const shape[]{coverage(boxes, widths), 4, 4, fields};
+    // Verify the effective cadence independently of the production schedule.
+    auto const [first, last] = std::minmax_element(boxes.begin(), boxes.end());
+    int const factor = widths[(*last)[0]] / widths[(*first)[0]];
+    int const period = fine ? std::max(1, interval / factor) : 1;
+    if (phase >= period) throw std::runtime_error("Invalid nodal AMR regrid offset");
     auto const &real = H5::PredType::NATIVE_DOUBLE;
     auto const a = dataset(direct, "sod", real, shape), b = dataset(resumed, "sod", real, shape);
     std::unique_ptr<DBfile, decltype(&DBClose)> silo(
