@@ -826,6 +826,7 @@ def check_volume_radiation_hydro(records, prefix, modes, time):
 
 
 def check_volume_moments(records):
+    amr_catalog_walls.check_volume(records, invoke, check)
     check_volume_radiation_hydro(records, "advected_pulse", ["dynamic", "rest", "dynamic_rest"], 1e-9)
     check_volume_radiation_hydro(records, "radiative_acoustic", ["thick"], 0.026)
     for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak", "su_olson", "emitting_sphere",
