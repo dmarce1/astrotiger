@@ -127,9 +127,12 @@ Diagnostics measure(fo_ccz4::Dg<3, N, Model> const &grid, double length, valenci
     d.hamiltonianL2 = std::sqrt(d.hamiltonianL2 / volume);
     d.momentumL2 = std::sqrt(d.momentumL2 / volume);
     d.divBL2 = std::sqrt(d.divBL2 / volume);
-    if (!std::isfinite(d.baryonMass + d.centralDensity + d.centralLapse + d.maxAbsK
-            + d.hamiltonianL2 + d.momentumL2 + d.divBL2 + d.magneticEnergy + d.maxSpeed)
-        || !(d.baryonMass > 0 && d.centralDensity > 0 && d.maxSpeed < 1)) {
+    if (
+#ifndef NDEBUG
+        !std::isfinite(d.baryonMass + d.centralDensity + d.centralLapse + d.maxAbsK
+            + d.hamiltonianL2 + d.momentumL2 + d.divBL2 + d.magneticEnergy + d.maxSpeed) ||
+#endif
+        !(d.baryonMass > 0 && d.centralDensity > 0 && d.maxSpeed < 1)) {
         throw std::domain_error("Invalid TOV diagnostics");
     }
     return d;

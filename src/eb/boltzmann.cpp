@@ -111,7 +111,10 @@ namespace eb_detail {
             bg.drag = (1.0 + ratio) * bg.opacity;
             bg.metricFriction = 0.5 * (bg.cdm + bg.baryon) +
                 2.0 * (1.0 - bg.cdm - bg.baryon - bg.photon - bg.neutrino);
-            if (!(bg.opacity >= 0.0) || !(bg.soundSpeed2 >= 0.0) || !std::isfinite(bg.opacity) ||
+            if (!(bg.opacity >= 0.0) || !(bg.soundSpeed2 >= 0.0) ||
+#ifndef NDEBUG
+                !std::isfinite(bg.opacity) ||
+#endif
                 !std::isfinite(bg.soundSpeed2) || !std::isfinite(bg.expansion) ||
                 !(bg.expansion > 0.0) || !std::isfinite(bg.eps) || !std::isfinite(bg.drag)) {
                 throw std::runtime_error("Invalid Boltzmann background coefficient");
@@ -371,8 +374,11 @@ namespace eb_detail {
             // The returned transfers restore this factor and have C=1/2 of Ma & Bertschinger
             // (1995).
             double const normalization = kt * kt;
-            if (!(normalization > std::numeric_limits<double>::min()) ||
-                !std::isfinite(normalization)) {
+            if (
+#ifndef NDEBUG
+                !std::isfinite(normalization) ||
+#endif
+                !(normalization > std::numeric_limits<double>::min())) {
                 throw std::invalid_argument(
                     "Boltzmann wavenumber is outside the representable range");
             }

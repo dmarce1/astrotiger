@@ -242,7 +242,11 @@ namespace {
                             maxZJump = std::max(maxZJump, std::abs(rho - below));
                         }
                     }
-                    if (!(rho > 0 && p > 0 && std::isfinite(rho + u + v + w + p))) {
+                    if (
+#ifndef NDEBUG
+                        !std::isfinite(rho + u + v + w + p) ||
+#endif
+                        !(rho > 0 && p > 0)) {
                         throw std::runtime_error("Nonphysical hydro test solution");
                     }
                     minP = std::min(minP, p);

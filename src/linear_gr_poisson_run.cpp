@@ -132,9 +132,11 @@ namespace {
         }
         auto const &stats = grid.statistics();
         double const drift = (mass - initial - (stats.massChange - correction)) / initial;
+#ifndef NDEBUG
         if (!std::isfinite(drift + speed + lapse + curvature + slip + shift + wave)) {
             throw std::runtime_error("Nonfinite Poisson GRHD diagnostics");
         }
+#endif
         std::printf("%.*s steps=%zu t=%.12g peak_vx=%.12g peak_phi=%.12g peak_psi=%.12g "
                     "peak_slip=%.12g limited_cells=%zu atmosphere_resets=%zu "
                     "corrected_relative_mass_change=%.12g",

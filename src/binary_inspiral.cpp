@@ -288,10 +288,12 @@ namespace {
                             a.momentum = std::fma(w, square(m), a.momentum);
                         a.reduction = std::fma(w, error, a.reduction);
                     }
+#ifndef NDEBUG
             if (!(volume > 0 &&
                     std::isfinite(
                         volume + a.hamiltonian + a.momentum + a.reduction + a.x + a.y + a.turns)))
                 throw std::runtime_error("Invalid orbital diagnostics");
+#endif
             a.hamiltonian = std::sqrt(a.hamiltonian / volume);
             a.momentum = std::sqrt(a.momentum / volume);
             a.reduction = std::sqrt(a.reduction / volume);

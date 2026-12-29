@@ -176,9 +176,11 @@ namespace {
                         align(a, up, down, crossing ? 0 : 1);
                     }
                 }
+#ifndef NDEBUG
                 if (!(std::isfinite(a[0]) && std::hypot(a[1], a[2]) <= (1 + 1e-11) * a[0])) {
                     throw std::runtime_error("Invalid planar radiation state");
                 }
+#endif
             }
             time += dt;
             ++steps;

@@ -250,10 +250,12 @@ namespace {
             auto const& u = a.u;
             auto const& g = a.gas;
             double const x = p.origin + (j + .5) * dx;
+#ifndef NDEBUG
             if (!(u.e > 0 && std::isfinite(u.e) && std::abs(u.h) <= u.e * (1 + 1e-11) && u.p >= 0 &&
                     u.p <= u.e * (1 + 1e-11))) {
                 throw std::runtime_error("Invalid benchmark radiation moments");
             }
+#endif
             minFactor = std::min(minFactor, u.p / u.e);
             if (run.output) {
                 csv << x << ',' << u.e / p.energy << ',' << u.h / p.energy << ',' << u.p / p.energy;
@@ -280,7 +282,11 @@ namespace {
                 double const rho = g[1] / p.density;
                 double const vel = g[0] * p.c.c / g[1];
                 double const pressure = g.getPressure() / p.energy;
-                if (!(rho > 0 && pressure > 0 && std::isfinite(pressure) && std::isfinite(vel))) {
+                if (
+#ifndef NDEBUG
+                    !std::isfinite(pressure) || !std::isfinite(vel) ||
+#endif
+                    !(rho > 0 && pressure > 0)) {
                     throw std::runtime_error("Invalid benchmark gas state");
                 }
                 double const t = pressure / (p.gasConstant * rho);

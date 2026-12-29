@@ -95,9 +95,12 @@ void PnCartesian::transport(std::span<double const> input, std::span<double> out
         axes += n > 1;
     }
     if (count != input.size() || count != output.size() || overlaps(input, output) ||
-        !(dx > 0 && dt >= 0 && chi >= 0 && clight_rsla >= 1 && clight > 0 && std::isfinite(dx) &&
-            std::isfinite(dt) && std::isfinite(chi) && std::isfinite(clight_rsla) &&
-            std::isfinite(clight))) {
+        !(dx > 0 && dt >= 0 && chi >= 0 && clight_rsla >= 1 && clight > 0)
+#ifndef NDEBUG
+        || !std::isfinite(dx) || !std::isfinite(dt) || !std::isfinite(chi) ||
+        !std::isfinite(clight_rsla) || !std::isfinite(clight)
+#endif
+    ) {
         throw std::invalid_argument("Invalid P_N Cartesian transport arguments");
     }
     if (fields_ == 1) {

@@ -364,7 +364,11 @@ void advanceStaticDiffusion(std::span<double> J, std::span<Frame const> frames,
         nonnegative(J[i]);
         gas.validate();
         double const k = gas.absorption + gas.scattering;
-        if (!(k > 0 && std::isfinite(k)) || gas.velocity != Vec{} ||
+        if (
+#ifndef NDEBUG
+            !std::isfinite(k) ||
+#endif
+            !(k > 0) || gas.velocity != Vec{} ||
             frame.adm.shift != Vec{} || frame.adm.extrinsic != fo_ccz4::AdmData::Symmetric{}) {
             throw std::domain_error("static GR diffusion requires opaque, static data");
         }

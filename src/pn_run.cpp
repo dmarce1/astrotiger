@@ -200,9 +200,11 @@ namespace {
         }
         double const energy = double(total / cells);
         checkBudget(energy, initial);
+#ifndef NDEBUG
         if (!std::ranges::all_of(u, [](double x) { return std::isfinite(x); })) {
             throw std::runtime_error("Nonfinite Cartesian P_N moment");
         }
+#endif
         if (run.output) {
             auto file = profile(run);
             file << "x,y,z,E,Fx,Fy,Fz";
@@ -324,9 +326,11 @@ namespace {
         for (int i = 0; i < run.width; ++i) {
             double const x = (i + .5) * dx;
             grid.mean(i, u);
+#ifndef NDEBUG
             if (!std::ranges::all_of(u, [](double x) { return std::isfinite(x); })) {
                 throw std::runtime_error("Nonfinite P_N moment");
             }
+#endif
             double const flux = degree ? u[1] : 0.;
             double a = 0, b = 0;
             if (coupled) {

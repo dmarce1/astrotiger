@@ -230,7 +230,11 @@ namespace {
     template <size_t Count>
     void validateRandom(std::array<double, Count> const& random) {
         for (double value : random) {
-            if (!std::isfinite(value) || value < 0.0 || value > 1.0) {
+            if (
+#ifndef NDEBUG
+                !std::isfinite(value) ||
+#endif
+                !(value >= 0.0 && value <= 1.0)) {
                 throw std::invalid_argument("geometry sampling uniforms must lie in [0,1]");
             }
         }

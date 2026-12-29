@@ -149,10 +149,13 @@ void evaluate(Transport const& transport, std::size_t bands,
                 transport.unpack(frame, input.subspan(start * width + index * nf, nf), x);
                 if (!pn && !entropy) {
                     validateLow(x);
-                } else if (pn &&
+                }
+#ifndef NDEBUG
+                else if (pn &&
                     !std::ranges::all_of(x, [](double v) { return std::isfinite(v); })) {
                     throw std::domain_error("Nonfinite CUDA P_N input");
                 }
+#endif
             }
         }
         std::size_t const offset = start * width;

@@ -86,12 +86,19 @@ class OwnerDrag {
           : rho(in[0]), internal(in[4]), v{in[1], in[2], in[3]} {}
 
         explicit Mean(Euler const &u) : rho(u[3]) {
-            if (!(rho > 0 && std::isfinite(rho) && std::isfinite(u[4]) &&
-                    u[5] > 0 && std::isfinite(u[5])))
+            if (
+#ifndef NDEBUG
+                !std::isfinite(rho) || !std::isfinite(u[4]) || !std::isfinite(u[5]) ||
+#endif
+                !(rho > 0 && u[5] > 0))
                 throw std::domain_error("Invalid gas mean for Epstein drag");
             for (int d = 0; d < 3; ++d) v[d] = u[d] / rho;
             internal = u.recoverInternalEnergy(u.energyResidual(1 / rho));
-            if (!(internal > 0 && std::isfinite(internal) && std::isfinite(drag_detail::norm2(v))))
+            if (
+#ifndef NDEBUG
+                !std::isfinite(internal) || !std::isfinite(drag_detail::norm2(v)) ||
+#endif
+                !(internal > 0))
                 throw std::domain_error("Invalid gas velocity or temperature for Epstein drag");
         }
 

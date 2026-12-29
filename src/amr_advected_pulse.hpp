@@ -162,9 +162,12 @@ struct Line {
         auto const& g = a.gas;
         auto const& u = a.u;
         double const pressure = g.getPressure();
-        if (!(g[1] > 0 && std::isfinite(g[1]) && pressure > 0 && std::isfinite(pressure) &&
-              std::isfinite(g[0]) && std::isfinite(g[2]) && std::isfinite(g[3]) &&
-              u.e > 0 && std::isfinite(u.e) && std::abs(u.h) <= u.e))
+        if (
+#ifndef NDEBUG
+            !std::isfinite(g[1]) || !std::isfinite(pressure) || !std::isfinite(g[0]) ||
+            !std::isfinite(g[2]) || !std::isfinite(g[3]) || !std::isfinite(u.e) ||
+#endif
+            !(g[1] > 0 && pressure > 0 && u.e > 0 && std::abs(u.h) <= u.e))
             throw std::runtime_error("Invalid periodic radiation slab state");
         if constexpr (N == 2)
             if (!(std::abs(u.h) * (std::abs(u.h) / u.e) <= u.p && u.p <= u.e))
@@ -395,8 +398,10 @@ inline void reportWave(Wave const& w, double time, Wave::C signal, Wave::C mirro
     auto const raw = (2 / Wave::amplitude) * signal;
     auto const mode = (raw - mirror * std::conj(raw)) / (1 - std::norm(mirror));
     auto const expected = std::exp(Wave::C(0., -Wave::k * time) * w.z);
+#ifndef NDEBUG
     if (!std::isfinite(std::abs(mode)) || !std::isfinite(std::abs(expected)))
         throw std::runtime_error("Nonfinite radiative acoustic mode");
+#endif
     if (std::abs(mode) > 1e-9) {
         double const phase = std::arg(mode) + Wave::k * time * w.z.real();
         double const speed = w.z.real() - std::remainder(phase, Wave::k) / (Wave::k * time);

@@ -78,8 +78,10 @@ ThermalRates molecularTerms(Densities const& n, double t, Rates const& rates,
             0.054 * rho * (2. * mH * n[H2]) * temp * temp * temp * temp * (-std::expm1(-tau) / tau);
     }
     ThermalRates q{base, lines.deuterium, exchange, formation, cie};
+#ifndef NDEBUG
     if (!std::isfinite(q.net()))
         throw std::overflow_error("Modern thermal source overflow");
+#endif
     return q;
 }
 

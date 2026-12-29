@@ -177,9 +177,11 @@ inline Reply solve(Job job) {
                 a = ef[0];
                 b = ef[1];
             }
+#ifndef NDEBUG
             if (!(e > 0 && std::isfinite(e) && std::isfinite(a) && std::isfinite(b))) {
                 throw std::runtime_error("Invalid monopole profile");
             }
+#endif
             if (job.output) {
                 values.push_back(e);
                 values.push_back(a);

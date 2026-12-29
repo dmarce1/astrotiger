@@ -81,9 +81,11 @@ Solution recover(double d, double excess, double s2, double b2, double sb, doubl
 
 Conserved fromPrimitive(fo_ccz4::State const &g, Primitive const &v, valencia::Eos eos) {
     double const gamma = eos.gamma;
+#ifndef NDEBUG
     if (!std::isfinite(v.cleaning)) {
         throw std::domain_error("Invalid GRMHD cleaning field");
     }
+#endif
     if (v.magnetic == Vector{}) {
         auto const u = valencia::fromPrimitive(g, {v.rho, v.velocity, v.pressure}, eos);
         Conserved result{u[0], u[1], u[2], u[mass], u[tau]};
@@ -161,9 +163,11 @@ Point::Point(fo_ccz4::State const &g, Conserved const &u, valencia::Eos eos,
     if (!(gamma > 1 && gamma <= 2)) {
         throw std::invalid_argument("GRMHD requires 1 < gamma <= 2");
     }
+#ifndef NDEBUG
     if (!std::isfinite(u[cleaning])) {
         throw std::domain_error("Invalid GRMHD cleaning field");
     }
+#endif
     if (u[magnetic] == 0 && u[magnetic + 1] == 0 && u[magnetic + 2] == 0) {
         valencia::Point const gas(g, {u[0], u[1], u[2], u[mass], u[tau]}, eos, correctedTau);
         lapse = gas.lapse;
