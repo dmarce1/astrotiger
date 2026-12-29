@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <iomanip>
 #include <numbers>
+#include <optional>
 #include <random>
 #include <span>
 #include <stdexcept>
@@ -15,6 +16,7 @@
 #include "dark_matter.hpp"
 #include "dark_matter_io.hpp"
 #include "dark_matter_stream.hpp"
+#include "lightcone.hpp"
 #include "lpt.hpp"
 #include "options.hpp"
 #include "problems.hpp"
@@ -201,6 +203,10 @@ void runDarkMatter(Options const &options) {
         particles.resize(options.initial.particleCount);
         initialParticleBlock(options, config.length, wave, 0, particles);
     }
+    std::optional<lightcone::View> view;
+    if (options.output.enabled && options.lightcone.enabled)
+        view.emplace(options.lightcone, grid.scale, config.length, end, particles.size(),
+            step.cycle, step.time, step.expansion);
     dark_matter::Evolution evolution(
         particles, config.width, config.length, config.constant, config.order, config.method);
     std::printf("problem=dark_matter final_time=%.12g width=%d order=%d integrator=kdk "
@@ -212,14 +218,18 @@ void runDarkMatter(Options const &options) {
     while (step.time < end) {
         step.cycle = checkpoint::nextCycle(step.cycle);
         double const remaining = end - step.time;
-        double const dt = evolution.advance(grid.scale, step.expansion, remaining);
+        double const dt = evolution.advance(grid.scale, step.expansion, remaining,
+            view ? &*view : nullptr);
         if (!(step.time + dt > step.time)) {
             throw std::runtime_error("Dark matter time step stalled");
         }
         step.time = dt == remaining ? end : step.time + dt;
         if (options.output.enabled) {
-            if (checkpoint.interval &&
-                (step.cycle % checkpoint.interval == 0 || step.time >= end)) {
+            bool const save = checkpoint.interval &&
+                (step.cycle % checkpoint.interval == 0 || step.time >= end);
+            if (view)
+                view->finish(step.cycle, save);
+            if (save) {
                 dark_matter::CheckpointWriter writer(
                     "dark_matter." + std::to_string(step.cycle) + ".chk.h5", config, step,
                     particles.size());

@@ -384,6 +384,11 @@ bool processOptions(int argc, char* argv[]) {
         ("output.enabled", withDefault(opts.output.enabled), "write solution files and checkpoints")
         ("output.interval", po::value(&opts.output.interval),
             "steps between snapshots or TOV/black hole samples (Sod 1, others 0 for endpoints only)")
+        ("lightcone.enabled", withDefault(opts.lightcone.enabled), "write dark matter light-cone sky maps")
+        ("lightcone.mapSize", withDefault(opts.lightcone.mapSize), "HEALPix Nside, power of two 1..8192 (-1 automatic)")
+        ("lightcone.directory", withDefault(opts.lightcone.directory), "directory for lc.healpix maps")
+        ("lightcone.observerTime", withDefault(opts.lightcone.observerTime), "observation time (0 for finalTime)")
+        ("lightcone.interval", withDefault(opts.lightcone.interval), "additional map flush interval in steps (0 off)")
         ("checkpoint.restart", po::value(&opts.checkpoint.restart),
             "resume hydro, MHD or dark matter from an HDF5 file")
         ("checkpoint.interval", withDefault(opts.checkpoint.interval),
@@ -845,6 +850,8 @@ bool processOptions(int argc, char* argv[]) {
         values["initial.particleCount"].defaulted()) {
         opts.initial.particleCount = 32 * 32 * 32;
     }
+    if (opts.lightcone.enabled && benchmark != "dark_matter")
+        throw std::invalid_argument("lightcone.enabled requires the standalone dark_matter problem");
     if (coupledLpt) {
         if ((!opts.run.mode.empty() && opts.run.mode != "2lpt") ||
             (!values["gravity.darkMatter"].defaulted() && !opts.gravity.darkMatter)) {
