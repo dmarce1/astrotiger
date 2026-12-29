@@ -79,13 +79,14 @@ class Stepper {
     std::vector<Donor> donors_;
 
     // Each incident subface has one time history and a fine flux register.
-    // RK uses the history first for fine donors and then for coarse donors.
+    // RK also retains the first time moment of the flux residual.
     struct Mortar {
         amr::Interface f;
         bool coarseLeft;
+        bool meanOnly = false;
         Face fineFlux{};
         rk::History history{};
-        Face provisional{};
+        Face firstMoment{};
         Bounds neighbor{};
 
         amr::Cell cell(bool coarse) const { return coarse == coarseLeft ? f.left : f.right; }
@@ -247,7 +248,7 @@ class Stepper {
                 if (peer != mesh.rank) receive(in, peer, m);
             }
         });
-        // These data are inputs to the next Riemann solve or reflux.
+        // These data are inputs to the next Riemann solve or parent update.
         checked(comm, [&] { incoming_.check(); });
     }
 
@@ -261,17 +262,27 @@ class Stepper {
         return range;
     }
 
-    void rkTraces(Mesh const &mesh, Transfer const &transfer, int l, bool fromCoarse,
+    void rkTraces(Mesh const &mesh, Transfer const &transfer, int l,
         double dtOverBaseH, Statistics &trial, auto &comm) {
-        double const dtOverH = dtOverBaseH * amr::refinementPower(fromCoarse ? l : l + 1);
-        auto const predict = [&](Mortar &m, Cell const &u) {
-            bool const left = m.coarseLeft == fromCoarse;
+        double const dtOverH = dtOverBaseH * amr::refinementPower(l);
+        auto const predict = [&](Mortar &m, Cell const &u, Statistics &stats) {
             m.neighbor = stencil(u);
             rk::predict(u, dtOverH, m.history, [&](Cell const &v) {
                 Face face;
-                for (int k = 0; k < order; ++k) face[k] = v[endpoint(m.f.axis, left, k)];
-                return fromCoarse ? transfer.prolong(face, m.f.half) : face;
-            }, trial);
+                for (int k = 0; k < order; ++k) face[k] = v[endpoint(m.f.axis, m.coarseLeft, k)];
+                return transfer.prolong(face, m.f.half);
+            }, stats);
+            // A time slope can turn an incoming mean flux into an
+            // outgoing stage flux. A subface at a prescribed Sod floor
+            // has no available surplus. Use its mean at every stage.
+            if (bounded(policy_)) {
+                auto const b = sodBounds().lower;
+                m.meanOnly = std::any_of(m.history[0].begin(), m.history[0].end(), [&](Gas const &node) {
+                    auto const v = detail::values(node);
+                    constexpr double tol = 1 + 64 * std::numeric_limits<double>::epsilon();
+                    return v.rho <= tol * b.rho || v.p <= tol * b.p || v.tau <= tol * b.tau;
+                });
+            }
         };
         auto const changed = [](amr::Cell &last, amr::Cell current) {
             if (last.patch == current.patch && last.index == current.index) return false;
@@ -279,25 +290,25 @@ class Stepper {
             return true;
         };
         if (mesh.mixed & (1u << l)) std::fill(donors_.begin(), donors_.end(), Donor{});
-        // Four rows of donor nodes cost less than the five face coefficients
-        // plus density bounds. Compute the expansion on the receiving owner.
-        ship(mesh, l, fromCoarse, comm, [&](Mortar &m) {
-            if (mesh.owns(m.cell(!fromCoarse).patch))
-                predict(m, working_[mesh.index(m.cell(fromCoarse))]);
+        // Each side needs the coarse expansion. Send the smaller donor
+        // cell once per run of subfaces, counting fallbacks at its owner.
+        ship(mesh, l, true, comm, [&](Mortar &m) {
+            predict(m, working_[mesh.index(m.cell(true))], trial);
         }, [&](auto &row, Mortar const &m) {
-            auto const peer = mesh.owner(m.cell(!fromCoarse).patch);
-            auto const cell = m.cell(fromCoarse);
+            auto const peer = mesh.owner(m.cell(false).patch);
+            auto const cell = m.cell(true);
             if (changed(donors_[peer].sent, cell))
                 for (auto const &v : working_[mesh.index(cell)])
                     row.insert(row.end(), v.begin(), v.end());
         }, [&](FaceExchange &in, auto peer, Mortar &m) {
             auto &donor = donors_[peer];
             Cell u;
-            if (changed(donor.received, m.cell(fromCoarse)))
+            if (changed(donor.received, m.cell(true)))
                 donor.data = in.read(peer, u.size() * Gas::kFields).data();
             for (std::size_t i = 0; i < u.size(); ++i)
                 std::copy_n(donor.data + i * Gas::kFields, Gas::kFields, u[i].begin());
-            predict(m, u);
+            Statistics ignored;
+            predict(m, u, ignored);
         });
     }
 
@@ -320,19 +331,16 @@ class Stepper {
     template <bool ader>
     void returnFlux(Mesh const &mesh, int l, auto &comm) {
         ship(mesh, l, false, comm, [&](Mortar &m) {
-            if constexpr (ader) {
-                auto const &u = working_[mesh.index(m.cell(false))];
-                m.neighbor = stencil(u);
-            }
+            m.neighbor = stencil(working_[mesh.index(m.cell(false))]);
         }, [](auto &row, Mortar const &m) {
             appendFace(row, m.fineFlux);
-            if constexpr (ader) row.insert(row.end(), {m.neighbor.lo, m.neighbor.hi});
+            if constexpr (!ader) appendFace(row, m.firstMoment);
+            row.insert(row.end(), {m.neighbor.lo, m.neighbor.hi});
         }, [](FaceExchange &in, auto peer, Mortar &m) {
             m.fineFlux = in.face(peer);
-            if constexpr (ader) {
-                auto const r = in.read(peer, 2);
-                m.neighbor = {r[0], r[1]};
-            }
+            if constexpr (!ader) m.firstMoment = in.face(peer);
+            auto const r = in.read(peer, 2);
+            m.neighbor = {r[0], r[1]};
         });
     }
 
@@ -369,6 +377,7 @@ class Stepper {
             if (!mesh.owns(m.cell(false).patch)) continue;
             auto const i = mesh.index(m.cell(false));
             Bounds range = m.neighbor;
+            Face baseline;
             auto const flux = averageFlux<ader>(m.f.axis, [&](int t) {
                 auto const fine = trace(ader ? sample(i, t) : input[i], m.f.axis,
                     !m.coarseLeft, -1, transfer, trial);
@@ -386,6 +395,8 @@ class Stepper {
                     }
                 } else {
                     coarse = rk::evaluate(m.history, weights[0], trial);
+                    if (!m.meanOnly)
+                        for (int k = 0; k < order; ++k) baseline[k] = coarse[k].flux(m.f.axis);
                 }
                 for (auto const &v : coarse) range.add(v.getDensity());
                 return m.coarseLeft ? std::pair{coarse, fine} : std::pair{fine, coarse};
@@ -394,33 +405,29 @@ class Stepper {
             apply(low_[i], m.f.axis, !m.coarseLeft, scales_[l][0], flux);
             double const weight = (ader ? 1.0 : RK::b(stage - 1)) / ratio;
             for (int k = 0; k < order; ++k) m.fineFlux[k] += weight * flux[k];
+            if constexpr (!ader) {
+                if (m.meanOnly) continue;
+                // Compare at identical child stages. A parent-stage slope
+                // samples the predictor with a different quadrature.
+                double const moment = weight * 3 * rk::linear(weights[0]);
+                for (int k = 0; k < order; ++k)
+                    m.firstMoment[k] += moment * (flux[k] - baseline[k]);
+            }
         }
     }
 
     template <bool ader>
-    void coarseSurfaces(Mesh const &mesh, Transfer const &transfer, int l, int stage,
-        std::vector<Cell> const &input, Statistics &trial) {
+    void coarseSurfaces(Mesh const &mesh, Transfer const &transfer, int l, int stage, Statistics &trial) {
         for (auto &m : split_[l]) {
             if (!mesh.owns(m.cell(true).patch)) continue;
             auto const i = mesh.index(m.cell(true));
-            auto const restricted = [&] {
-                if constexpr (ader) {
-                    addRange(i, m.f.axis, m.coarseLeft, m.neighbor);
-                    return transfer.restrictChild(m.fineFlux, m.f.half);
-                } else {
-                    auto const fine = rk::evaluate(m.history, rk::stages[stage - 1], trial);
-                    Bounds range = m.neighbor;
-                    for (auto const &v : fine) range.add(v.getDensity());
-                    addRange(i, m.f.axis, m.coarseLeft, range);
-                    auto const coarse = trace(input[i], m.f.axis, m.coarseLeft, m.f.half, transfer, trial);
-                    auto const flux = averageFlux<false>(m.f.axis, [&](int) {
-                        return m.coarseLeft ? std::pair{coarse, fine} : std::pair{fine, coarse};
-                    });
-                    for (int k = 0; k < order; ++k) m.provisional[k] += RK::b(stage - 1) * flux[k];
-                    return transfer.restrictChild(flux, m.f.half);
-                }
+            addRange(i, m.f.axis, m.coarseLeft, m.neighbor);
+            auto const flux = [&] {
+                if constexpr (ader) return m.fineFlux;
+                if (m.meanOnly) return m.fineFlux;
+                return rk::parentFlux(m.history, m.f.axis, stage, m.fineFlux, m.firstMoment, trial);
             }();
-            apply(low_[i], m.f.axis, m.coarseLeft, scales_[l][0], restricted);
+            apply(low_[i], m.f.axis, m.coarseLeft, scales_[l][0], transfer.restrictChild(flux, m.f.half));
         }
     }
 
@@ -429,40 +436,6 @@ class Stepper {
         trial.minTau = std::min(trial.minTau, v.getTau());
         trial.minPressure = std::min(trial.minPressure,
             Gas::kGammaMinusOne * v.energyResidual(1 / v.getDensity()));
-    }
-
-    // Replace the RK provisional flux integral by the sum of the child
-    // integrals. restrictChild includes the tangential area fraction.
-    void reflux(Mesh const &mesh, Transfer const &transfer, int l, Statistics &trial) {
-        for (auto const &m : split_[l]) {
-            if (!mesh.owns(m.cell(true).patch)) continue;
-            auto &u = stage_[mesh.index(m.cell(true))];
-            Face change;
-            for (int k = 0; k < order; ++k) change[k] = m.fineFlux[k] - m.provisional[k];
-            apply(u, m.f.axis, m.coarseLeft, RK::cfl() * scales_[l][0],
-                transfer.restrictChild(change, m.f.half));
-        }
-        for (auto const &m : split_[l]) {
-            if (!mesh.owns(m.cell(true).patch)) continue;
-            auto &u = stage_[mesh.index(m.cell(true))];
-            if (bounded(policy_) && !std::all_of(u.begin(), u.end(), meetsSodBounds)) {
-                if (!std::all_of(u.begin(), u.end(), admissible))
-                    throw std::domain_error("Invalid refluxed nodal update");
-                // All child integrals are now in place. Keep the refluxed
-                // mean and pay any shortfall from this element alone.
-                Cell paid = u;
-                if (!detail::redistribute<order>(paid, sodBounds().lower, true))
-                    throw std::domain_error("Insufficient nodal reflux budget");
-                u = paid;
-                ++trial.boundRepairs;
-                for (auto const &node : u) record(node, trial);
-            }
-            for (int k = 0; k < order; ++k) {
-                auto const &v = u[endpoint(m.f.axis, m.coarseLeft, k)];
-                if (!admissible(v)) throw std::domain_error("Invalid refluxed nodal update");
-                record(v, trial);
-            }
-        }
     }
 
     template <bool ader>
@@ -500,7 +473,7 @@ class Stepper {
             }
         });
         if (level > mesh.first) fineSurfaces<ader>(mesh, transfer, level, sub, stage, input, trial);
-        if (level >= 0 && level < mesh.last) coarseSurfaces<ader>(mesh, transfer, level, stage, input, trial);
+        if (level >= 0 && level < mesh.last) coarseSurfaces<ader>(mesh, transfer, level, stage, trial);
         predictorBounds(mesh, level, comm);
         checked(comm, [&] {
             incoming_.check();
@@ -564,7 +537,7 @@ class Stepper {
         if (children) {
             for (auto &m : split_[l]) {
                 m.fineFlux = {};
-                if constexpr (!ader) m.provisional = {};
+                if constexpr (!ader) m.firstMoment = {};
             }
         }
         if constexpr (ader) {
@@ -577,21 +550,24 @@ class Stepper {
                 stage_[i] = q[0];
                 std::copy(q.begin() + 1, q.end(), time_[i].begin());
             });
-        } else {
-            if (children) rkTraces(mesh, transfer, l, false, dtOverBaseH, trial, comm);
-            for (int stage = 1; stage <= RK::stageCount(); ++stage)
-                update<false>(mesh, transfer, l, sub, stage, trial, comm);
         }
         if (children) {
             if constexpr (ader) aderTraces(mesh, transfer, l, trial, comm);
-            else rkTraces(mesh, transfer, l, true, dtOverBaseH, trial, comm);
+            else rkTraces(mesh, transfer, l, dtOverBaseH, trial, comm);
             int const ratio = amr::refinementRatio();
             for (int s = 0; s < ratio; ++s)
                 advance<ader>(mesh, transfer, l + 1, s, dtOverBaseH / ratio, trial, comm);
             returnFlux<ader>(mesh, l, comm);
-            if constexpr (!ader) checked(comm, [&] { reflux(mesh, transfer, l, trial); });
         }
-        if constexpr (ader) update<true>(mesh, transfer, l, sub, 1, trial, comm);
+        if constexpr (ader) {
+            update<true>(mesh, transfer, l, sub, 1, trial, comm);
+        } else {
+            // The parent uses the completed child flux moments at every
+            // stage. This avoids extrapolating a fine cell over the
+            // parent interval and correcting the endpoints afterwards.
+            for (int stage = 1; stage <= RK::stageCount(); ++stage)
+                update<false>(mesh, transfer, l, sub, stage, trial, comm);
+        }
         if (l >= 0) cells(mesh, l, [&](auto i, int) { working_[i] = stage_[i]; });
     }
 
@@ -626,7 +602,7 @@ public:
             bounds_.resize(n);
             if (localSteps) {
                 // A rejected child step must roll back every level, including
-                // previously completed siblings and all provisional statistics.
+                // previously completed siblings and all trial statistics.
                 if (!ader && mesh.mixed) donors_.resize(comm.size);
                 working_ = mesh.state;
                 split_.resize(mesh.last);
@@ -639,10 +615,6 @@ public:
             }
         }, rate);
         double const ssp = ader ? 1 : RK::cfl();
-        // The provisional parent uses a local fine donor over the entire
-        // parent interval. Bound its Courant number on the donor spacing.
-        // Deeper interfaces have the same ratio of interval to fine spacing.
-        if (localSteps && !ader) cfl /= amr::refinementRatio();
         double const dt = std::min(remaining, ssp * cfl / (rate[0] + rate[1]));
         for (int l = mesh.first; l <= mesh.last; ++l)
             for (int k = 0; k < order; ++k)
