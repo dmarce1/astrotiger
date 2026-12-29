@@ -37,20 +37,24 @@ inline std::complex<double> gaussianMode(std::int64_t x, std::int64_t y, std::in
         isNyquist(z, size)) {
         return {};
     }
-    bool conjugate = false;
-    if (z == 0) {
-        std::int64_t const partnerX = (size - x) % size;
-        std::int64_t const partnerY = (size - y) % size;
-        if (partnerX < x || (partnerX == x && partnerY < y)) {
-            x = partnerX;
-            y = partnerY;
-            conjugate = true;
-        }
+    // Use signed wave numbers, independent of the wrapped FFT storage indices.
+    if (x > size / 2)
+        x -= size;
+    if (y > size / 2)
+        y -= size;
+    bool const conjugate = z == 0 && (x < 0 || (x == 0 && y < 0));
+    if (conjugate) {
+        x = -x;
+        y = -y;
     }
-    std::uint64_t const key =
-        (std::uint64_t(x) * std::uint64_t(size) + std::uint64_t(y)) * std::uint64_t(size) + std::uint64_t(z);
+
+    // side() requires N^3 particles to fit in a vector, so N < 2^21.
+    // Each signed component has magnitude < stride/2. The first nonzero
+    // component in (z,x,y) is positive, giving a unique key in (0, 2^62).
+    constexpr std::int64_t stride = std::int64_t{1} << 21;
+    std::uint64_t const key = (z * stride + x) * stride + y;
     auto const uniform = [](std::uint64_t bits) { return (double(bits >> 12) + 0.5) * 0x1p-52; };
-    // Keep the exact CosmicTiger default stream. Hash other seeds first so
+    // Keep 42 as the default stream offset. Hash other seeds first so
     // neighboring seeds do not replay a shifted copy of the same modes.
     std::uint64_t const stream = seed == 42 ? 42 : mixModeBits(seed);
     double const radius = std::sqrt(-std::log(uniform(mixModeBits(2 * key + stream))));

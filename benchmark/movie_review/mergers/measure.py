@@ -107,14 +107,13 @@ def area_screen(meta):
         raise ValueError("Check horizon area drift before making a film")
 
 
-def solve_sequence(paths, degree, order, individual_limit=.02):
+def solve_sequence(paths, degree, order, individual_limit=.02, maxiter=65):
     """Track the outer common branch backwards, then individuals forwards.
 
     A failed solve is never a measurement of nonexistence. Retain only
     independently sampled roots. Exact pi symmetry supplies the other hole.
     """
-    last = Snapshot(paths[-1])
-    orbit = last.orbit
+    orbit = Snapshot(paths[-1]).orbit
     common = Horizon(degree, "binary" if orbit else "head")
     separate = Horizon(degree, "plane" if orbit else "axial")
     t = np.linspace(0., 2*np.pi, 241)
@@ -135,7 +134,7 @@ def solve_sequence(paths, degree, order, individual_limit=.02):
             result = finder.solve(lambda p: snap.fields(p, order), center,
                                   radius if seed is None else seed, points,
                                   limit=.02 if both else individual_limit,
-                                  maxiter=65, tol=2.e-6 if orbit else 2.e-7)
+                                  maxiter=maxiter, tol=2.e-6 if orbit else 2.e-7)
             if result is None:
                 misses += 1
                 print(ix, "common" if both else "single", "unresolved", flush=True)
@@ -159,16 +158,18 @@ def solve_sequence(paths, degree, order, individual_limit=.02):
     return solutions
 
 
-def reduce(folder, degree=None, order=4, radius=None, every=1):
+def reduce(folder, degree=None, order=4, radius=None, every=1, maxiter=65):
     paths = sorted(folder.glob("s.[0-9]*"), key=lambda p: int(p.suffix[1:]))[::every]
     first = Snapshot(paths[0])
     if first.t != 0. or len(paths) < 2:
         raise ValueError("Need an initial frame and evolution")
     orbit = first.orbit
-    models = solve_sequence(paths, degree or (6 if orbit else 12), order)
+    models = solve_sequence(paths, degree or (6 if orbit else 12), order, maxiter=maxiter)
     wave, track, time, plane = [], [], [], []
     for p in paths:
         a = Snapshot(p)
+        if not np.isfinite(a.raw).all():
+            raise ValueError(f"Nonfinite fields in {p}")
         wave.append(a.observe(radius or (2. if orbit else 1.4)))
         time.append(a.t)
         track.append(a.track[:2])

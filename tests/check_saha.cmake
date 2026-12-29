@@ -136,3 +136,13 @@ foreach(base IN ITEMS "${molecular};${resolved};${oxygen}" "${all_ions};${oxygen
   check_run(2 ${base} ${oxygen_ions} ${resume})
   check_run("Incompatible helmholtz_zbar" ${base} ${resume})
 endforeach()
+
+# Reject either missing prerequisite and detect changes in both directions.
+set(heavy_ions --hydro.sahaDeuteratedOxygenIons=true)
+set(both ${all_ions} ${oxygen} ${heavy} ${oxygen_ions})
+check_run("sahaDeuteratedOxygenIons requires" ${all_ions} ${oxygen} ${heavy} ${heavy_ions})
+check_run("sahaDeuteratedOxygenIons requires" ${all_ions} ${oxygen} ${oxygen_ions} ${heavy_ions})
+check_run("Incompatible helmholtz_zbar" ${both} ${heavy_ions} ${resume})
+check_run(1 ${both} ${heavy_ions} --checkpoint.interval=1)
+check_run(2 ${both} ${heavy_ions} ${resume})
+check_run("Incompatible helmholtz_zbar" ${both} ${resume})

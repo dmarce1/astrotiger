@@ -67,6 +67,10 @@ inline constexpr std::array kDeuteratedOxygenNames{"equilibrium_od_fraction", "e
 inline constexpr std::array kOxygenIonNames{"equilibrium_co_plus_fraction", "equilibrium_oh_plus_fraction",
     "equilibrium_h2o_plus_fraction", "equilibrium_h3o_plus_fraction"};
 
+inline constexpr std::array kDeuteratedOxygenIonNames{"equilibrium_od_plus_fraction",
+    "equilibrium_hdo_plus_fraction", "equilibrium_d2o_plus_fraction", "equilibrium_h2do_plus_fraction",
+    "equilibrium_hd2o_plus_fraction", "equilibrium_d3o_plus_fraction"};
+
 inline bool hasMolecularWeight(std::size_t speciesCount) {
     auto const& hydro = getOptions().hydro;
     return hydro.sahaH2 || (speciesCount && !hydro.composition.empty() &&
@@ -95,9 +99,10 @@ inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
             auto const oStart = liStart + (hydro.sahaLithiumHydrides ? kLithiumHydrideNames.size() * size : 0);
             auto const odStart = oStart + (hydro.sahaOxygenMolecules ? kOxygenMoleculeNames.size() * size : 0);
             auto const oxygenIonStart = odStart + (hydro.sahaDeuteratedOxygen ? kDeuteratedOxygenNames.size() * size : 0);
+            auto const heavyIonStart = oxygenIonStart + (hydro.sahaOxygenIons ? kOxygenIonNames.size() * size : 0);
             if (hydro.sahaH2)
-                fractions = std::make_unique_for_overwrite<double[]>(oxygenIonStart +
-                    (hydro.sahaOxygenIons ? kOxygenIonNames.size() * size : 0));
+                fractions = std::make_unique_for_overwrite<double[]>(heavyIonStart +
+                    (hydro.sahaDeuteratedOxygenIons ? kDeuteratedOxygenIonNames.size() * size : 0));
             for (std::size_t i = 0; i < values.size(); ++i) {
                 auto const gas = fields.equilibriumGas(species, i);
                 values[i] = gas.molecularWeight;
@@ -133,6 +138,14 @@ inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
                     fractions[oxygenIonStart + 2 * size + i] = gas.h2oPlusFraction;
                     fractions[oxygenIonStart + 3 * size + i] = gas.h3oPlusFraction;
                 }
+                if (hydro.sahaDeuteratedOxygenIons) {
+                    fractions[heavyIonStart + i] = gas.odPlusFraction;
+                    fractions[heavyIonStart + size + i] = gas.hdoPlusFraction;
+                    fractions[heavyIonStart + 2 * size + i] = gas.d2oPlusFraction;
+                    fractions[heavyIonStart + 3 * size + i] = gas.h2doPlusFraction;
+                    fractions[heavyIonStart + 4 * size + i] = gas.hd2oPlusFraction;
+                    fractions[heavyIonStart + 5 * size + i] = gas.d3oPlusFraction;
+                }
                 if (hydro.sahaDeuteratedOxygen) {
                     fractions[odStart + i] = gas.odFraction;
                     fractions[odStart + size + i] = gas.hdoFraction;
@@ -164,6 +177,9 @@ inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
             if (hydro.sahaOxygenIons)
                 for (std::size_t j = 0; j < kOxygenIonNames.size(); ++j)
                     write(kOxygenIonNames[j], fractions.get() + oxygenIonStart + j * size);
+            if (hydro.sahaDeuteratedOxygenIons)
+                for (std::size_t j = 0; j < kDeuteratedOxygenIonNames.size(); ++j)
+                    write(kDeuteratedOxygenIonNames[j], fractions.get() + heavyIonStart + j * size);
             if (hydro.sahaDeuteratedOxygen)
                 for (std::size_t j = 0; j < kDeuteratedOxygenNames.size(); ++j)
                     write(kDeuteratedOxygenNames[j], fractions.get() + odStart + j * size);

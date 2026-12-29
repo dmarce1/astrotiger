@@ -34,6 +34,7 @@ namespace {
         Moment lih, lid, lihPlus, lidPlus;
         Moment co, oh, h2o, od, hdo, d2o;
         Moment coPlus, ohPlus, h2oPlus, h3oPlus;
+        Moment odPlus, hdoPlus, d2oPlus, h2doPlus, hd2oPlus, d3oPlus;
         double freeCarbon = 1, freeOxygen = 1;
         double freeLi = 1;
         double freeHe = 1;    // All helium stages outside the hydrides
@@ -80,6 +81,16 @@ namespace {
     // and O before solving the isotope balances. Both neutral fractions
     // and ionization stages are conditional on the unbound inventory.
     struct Oxygen {
+        // Pairwise variance of a bound isotope count. Group by 0..3
+        // copies to retain trace species when almost all O is in water.
+        // single, twice and triple count nuclei per isotope nucleus.
+        // zero, two and three count molecules per O nucleus.
+        static double variance(double zero, double single, double twice, double triple,
+            double two, double three) {
+            return (single + 2 * twice + 3 * triple) * zero + single * two +
+                (4 * single + 0.5 * twice) * three;
+        }
+
         struct Balance {
             double c, o;           // Free fractions of the C and O ladders
             double co, oh, water;  // Per O nucleus, including corresponding singly charged ions
@@ -89,31 +100,46 @@ namespace {
             double od, hdo, d2o;
             double hHDO, dHDO, dOD, dD2O;
             double hydronium, hHydronium;    // H3O+ per O nucleus and its H nuclei per H
+            double h2do, hd2o, d3o;    // Deuterated hydronium ions per O
+            double hH2DO, dH2DO, hHD2O, dHD2O, dD3O;    // Bound H/H or D/D
+
+            double three() const {
+                return hydronium + h2do + hd2o + d3o;
+            }
+            double boundH() const {
+                return hOH + hWater + hHDO + hHydronium + hH2DO + hHD2O;
+            }
+            double boundD() const {
+                return dOD + dD2O + dHDO + dH2DO + dHD2O + dD3O;
+            }
 
             double hCount() const {
-                return oh + 2 * water + hdo + 3 * hydronium;
+                return oh + 2 * water + hdo + 3 * hydronium + 2 * h2do + hd2o;
             }
             double dCount() const {
-                return od + 2 * d2o + hdo;
+                return od + 2 * d2o + hdo + h2do + 2 * hd2o + 3 * d3o;
             }
             // Eliminate the free C and O fractions. The two diagonal
             // entries are variances of the respective isotope counts.
             void addSlopes(double& hx, double& hy, double& dx, double& dy) const {
                 hx += slope;
                 double const other = o + co * c + oh + water + hydronium;
-                dy += (((dOD + dHDO) + 2 * dD2O) * other + (dOD + dHDO) * d2o) / denominator;
-                hy += hHDO - (hOH + hWater + hHDO + hHydronium) * (dCount() / denominator);
-                dx += dHDO - (dOD + dD2O + dHDO) * (hCount() / denominator);
+                dy += variance(other, dOD + dHDO + dH2DO, dD2O + dHD2O, dD3O, d2o + hd2o, d3o) / denominator;
+                hy += hHDO + hH2DO + 2 * hHD2O - boundH() * (dCount() / denominator);
+                dx += dHDO + 2 * dH2DO + dHD2O - boundD() * (hCount() / denominator);
             }
         };
         double carbon, oxygen, hydrogen, kCO, kOH, kWater;
         double deuterium = 0, kOD = 0, kHDO = 0, kD2O = 0, kHydronium = 0;
+        double kH2DO = 0, kHD2O = 0, kD3O = 0;
 
         Balance at(double x, double y = 0) const {
             double const a = kOH * x, b = kWater * x * x;
             double const d = kOD * y, e = kD2O * y * y, m = kHDO * x * y;
             double const g = kHydronium * x * x * x;
-            double const s = 1 + hydrogen * (a + b + g) + deuterium * (d + e + hydrogen * m);
+            double const j = kH2DO * x * x * y, l = kHD2O * x * y * y, p = kD3O * y * y * y;
+            double const s = 1 + hydrogen * (a + b + g) +
+                deuterium * (d + e + hydrogen * m + hydrogen * (hydrogen * j + deuterium * l) + p);
             // c = 1/(1 + K O o), 1 = o (s + K C c).
             // The quadratic for o is K O s o^2 + [s + K(C-O)] o = 1.
             // Take C-O first and use the noncancelling root on each side
@@ -129,18 +155,20 @@ namespace {
             double const od = deuterium * d * o, d2o = deuterium * e * o;
             double const hdo = hydrogen * deuterium * m * o;
             double const hHDO = oxygen * deuterium * m * o, dHDO = oxygen * hydrogen * m * o;
-            double const other = o + co * c + od + d2o;
+            double const h2do = hydrogen * hydrogen * deuterium * j * o;
+            double const hd2o = hydrogen * deuterium * deuterium * l * o, d3o = deuterium * p * o;
+            double const hH2DO = 2 * oxygen * hydrogen * deuterium * j * o;
+            double const dH2DO = oxygen * hydrogen * hydrogen * j * o;
+            double const hHD2O = oxygen * deuterium * deuterium * l * o;
+            double const dHD2O = 2 * oxygen * hydrogen * deuterium * l * o;
+            double const other = o + co * c + od + d2o + d3o;
             double const hydronium = hydrogen * g * o, hHydronium = 3 * oxygen * g * o;
-            double const denominator = other + oh + water + hdo + hydronium;
-            // Expanded variance of the H count. Avoid subtracting two
-            // nearly equal terms when water saturates both inventories.
-            double const single = hOH + hHDO;
-            // The squared H-count differences for H3O+ versus zero,
-            // one and two bound H nuclei are 9, 4 and 1 respectively.
-            double const slope = ((single + 2 * hWater + 3 * hHydronium) * other + single * water +
-                (4 * single + 0.5 * hWater) * hydronium) / denominator;
+            double const denominator = other + oh + water + hdo + hydronium + h2do + hd2o;
+            double const slope = variance(other, hOH + hHDO + hHD2O, hWater + hH2DO, hHydronium,
+                water + h2do, hydronium) / denominator;
             return {c, o, co, oh, water, hOH, hWater, denominator, slope,
-                od, hdo, d2o, hHDO, dHDO, oxygen * d * o, 2 * oxygen * e * o, hydronium, hHydronium};
+                od, hdo, d2o, hHDO, dHDO, oxygen * d * o, 2 * oxygen * e * o, hydronium, hHydronium,
+                h2do, hd2o, d3o, hH2DO, dH2DO, hHD2O, dHD2O, 3 * oxygen * p * o};
         }
     };
 
@@ -203,6 +231,11 @@ namespace {
             b.xx += 2 * q.kD2O * free;
             a.xy += D * q.kHDO * free;
             b.xy += H * q.kHDO * free;
+            a.xxy += 2 * H * D * q.kH2DO * free;
+            b.xyy += H * H * q.kH2DO * free;
+            a.xyy += D * D * q.kHD2O * free;
+            b.xxy += 2 * H * D * q.kHD2O * free;
+            b.xxx += 3 * q.kD3O * free;
             if (!(H >= D ? isotopeFractions(a, b, x, y) : isotopeFractions(b, a, y, x)))
                 return false;
 
@@ -215,13 +248,13 @@ namespace {
             double const excess = 2 * (O - C) - (H + D);
             double const c = 1 / (1 + q.kCO * free);
             double const traces = 2 * C * c + std::abs(excess) +
-                O * (2 * z + (o.oh + o.od + o.hydronium) * ratio);
+                O * (2 * z + (o.oh + o.od + o.three()) * ratio);
             bool const saturated = traces < std::min(O, H + D);
             if (saturated) {
                 double const outside = H * h.total(x, y) + D * d.total(y, x);
                 // Subtracting the isotope balances from twice the O
-                // balance leaves one negative H3O+ term (2 - 3).
-                r = O * (2 * z + (o.oh + o.od - o.hydronium) * ratio) - (excess + 2 * C * c) - outside;
+                // balance leaves a term (2 - 3) per hydronium ion.
+                r = O * (2 * z + (o.oh + o.od - o.three()) * ratio) - (excess + 2 * C * c) - outside;
                 scale = traces + outside;
             }
             if (std::abs(r) <= 5.e-15 * scale)
@@ -231,8 +264,8 @@ namespace {
             // Implicit response of the two polynomials to log z.
             double const hx = x * a.diagonal(x, y), hy = y * a.cross(x, y);
             double const dx = x * b.cross(y, x), dy = y * b.diagonal(y, x);
-            double const hz = (o.hOH + o.hWater + o.hHDO + o.hHydronium) * ratio;
-            double const dz = (o.dOD + o.dD2O + o.dHDO) * ratio;
+            double const hz = o.boundH() * ratio;
+            double const dz = o.boundD() * ratio;
             double const det = hx * dy - hy * dx;
             double const lx = (hy * dz - dy * hz) / det;
             double const ly = (dx * hz - hx * dz) / det;
@@ -242,7 +275,8 @@ namespace {
                 double const dd = x * d.cross(y, x) * lx + y * d.diagonal(y, x) * ly;
                 slope = 2 * (free + C * c * (q.kCO * free * c)) +
                     O * ratio * (o.oh * (1 + lx) + o.od * (1 + ly) -
-                        o.hydronium * (1 + 3 * lx)) - H * dh - D * dd;
+                        o.hydronium * (1 + 3 * lx) - o.h2do * (1 + 2 * lx + ly) -
+                        o.hd2o * (1 + lx + 2 * ly) - o.d3o * (1 + 3 * ly)) - H * dh - D * dd;
             }
             double const step = slope > 0 ? r / slope : 0;
             double const next = std::abs(step) < 160 ? z * std::exp(-step) : z;

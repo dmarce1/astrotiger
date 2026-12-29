@@ -174,14 +174,14 @@ struct AccuracyPlan {
       : tolerance(opts.tolerance), request(control) {
         if (!control.relative && control.contrast == 1.) return;
         if (!(positive(control.relative) && control.relative < 1 &&
-                std::isfinite(control.contrast) && control.contrast >= 1 &&
+                std::isfinite(control.contrast) && (control.contrast == 0. || control.contrast >= 1.) &&
                 tolerance > 0 && tolerance < 1))
             throw std::invalid_argument("Invalid FLD pointwise controls");
         int finest = 0;
         for (auto const &patch : mesh) finest = std::max(finest, patch.level);
         double const n = double(width) * amr::refinementPower(finest);
         factor = n * std::sqrt(n);
-        tolerance = std::min(tolerance, control.relative / factor / control.contrast);
+        tolerance = std::min(tolerance, control.relative / factor / std::max(1., control.contrast));
         if (tolerance < std::numeric_limits<double>::epsilon())
             throw std::invalid_argument("FLD pointwise budget below working precision");
     }
@@ -419,6 +419,9 @@ void GroupOwner::interval(double maxDt, int limit, double end, GroupStepReview c
     GroupBatch &batch, double &lastDt) {
     auto &s = *state_;
     auto const bytes = haloBytes(), packets = haloPackets();
+    bool const check = s.accuracy.request.relative > 0;
+    double const target = s.accuracy.request.contrast == 0. ?
+        s.accuracy.request.relative / s.accuracy.factor : 0.;
     for (int i = 0; i < limit && s.time < end; ++i) {
         double const remaining = end - s.time;
         double const dt = std::min(remaining, maxDt);
@@ -427,21 +430,20 @@ void GroupOwner::interval(double maxDt, int limit, double end, GroupStepReview c
         if (!(std::isfinite(next) && next > s.time)) throw std::runtime_error("FLD clock stalled");
         // Composite may finish one group before a later group fails.
         // Retain the old state even in the pure scattering case.
-        bool const check = s.accuracy.request.relative > 0;
-        double hi = 0., lo = std::numeric_limits<double>::max();
+        Composite::StepRange range{std::numeric_limits<double>::infinity(), 0., target, 0.};
         if (check) {
             for (std::size_t j = 0; j < s.values.size(); j += s.stride) {
                 for (std::size_t g = j; g < j + s.stride - 1; ++g) {
                     double const x = s.values[g];
-                    hi = std::max(hi, x);
-                    lo = std::min(lo, x);
+                    range.high = std::max(range.high, x);
+                    range.low = std::min(range.low, x);
                     s.trial[g] = x;
                 }
                 s.trial[j + s.stride - 1] = s.values[j + s.stride - 1];
             }
         } else std::copy(s.values.begin(), s.values.end(), s.trial.begin());
-        auto const result = s.rows.advance(s.trial, s.extinction, travel);
-        if (s.exchange || review || check) {
+        auto const result = s.rows.advanceImpl(s.trial, s.extinction, travel, check ? &range : nullptr);
+        if (s.exchange || review) {
             std::exception_ptr failure;
             bool accepted = true;
             try {
@@ -450,21 +452,23 @@ void GroupOwner::interval(double maxDt, int limit, double end, GroupStepReview c
             } catch (...) {
                 failure = std::current_exception();
             }
-            // Reuse the material vote. Only a purely scattering run
-            // without a review needs an additional reduction.
-            auto const vote = d::maximum({double(failure || !accepted), hi, check ? -lo : 0., 0.});
+            auto const vote = d::maximum({double(failure || !accepted), 0., 0., 0.});
             if (vote[0]) {
                 if (failure) std::rethrow_exception(failure);
                 throw std::runtime_error("Multigroup FLD step rejected");
             }
-            if (check) {
-                if (!(vote[2] < 0.))
-                    throw std::runtime_error("FLD pointwise check requires positive input");
-                long double const estimate = static_cast<long double>(result.relativeResidual) *
-                    s.accuracy.factor * vote[1] / -vote[2];
-                if (!(estimate <= s.accuracy.request.relative))
-                    throw std::runtime_error("FLD pointwise budget exceeded");
-                batch.pointwiseEstimate = std::max(batch.pointwiseEstimate, double(estimate));
+        }
+        if (check) {
+            if (!(range.low > 0.))
+                throw std::runtime_error("FLD pointwise check requires positive input");
+            long double const estimate = static_cast<long double>(result.relativeResidual) *
+                s.accuracy.factor * range.high / range.low;
+            if (!(estimate <= s.accuracy.request.relative))
+                throw std::runtime_error("FLD pointwise budget exceeded");
+            batch.pointwiseEstimate = std::max(batch.pointwiseEstimate, double(estimate));
+            if (target > 0.) {
+                batch.peakContrast = std::max(batch.peakContrast, range.high / range.low);
+                batch.tightestTolerance = std::min(batch.tightestTolerance, range.tolerance);
             }
         }
         s.trial.swap(s.values);

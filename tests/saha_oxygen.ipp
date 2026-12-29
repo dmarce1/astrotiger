@@ -216,7 +216,7 @@ TEST(HelmholtzSahaOxygen, DeuteratedMassAction) {
     }
 }
 
-void checkWaterCompetition(bool ions) {
+void checkWaterCompetition(bool ions, bool heavyIons = false) {
     // At H+D = 2(O-C) very little of either isotope can remain free
     // in cold gas. Check each inventory relative to its own scale.
     helmholtz::Eos const eos;
@@ -231,20 +231,31 @@ void checkWaterCompetition(bool ions) {
                 {12 * carbon / mass, 12, 6}, {16 / mass, 16, 8}});
             h.sahaH2 = h.sahaDeuterium = h.sahaOxygenMolecules = h.sahaDeuteratedOxygen = true;
             h.sahaOxygenIons = ions;
+            h.sahaDeuteratedOxygenIons = heavyIons;
             for (double rho : {1.e-12, 1.e-4}) {
                 SCOPED_TRACE(rho);
                 for (double t : {1001., 1750., 3000., 6000.}) {
                     SCOPED_TRACE(t);
                     SahaState s{};
                     ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, t, s));
-                    double const shared = total * s.hdFraction / 2 + s.hdoFraction;
+                    double const shared = total * s.hdFraction / 2 + s.hdoFraction + s.hdoPlusFraction;
                     double const co = s.coFraction + s.coPlusFraction;
                     double const oh = s.ohFraction + s.ohPlusFraction;
                     double const water = s.h2oFraction + s.h2oPlusFraction;
-                    double const boundH = shared + total * s.h2Fraction + oh + 2 * water + 3 * s.h3oPlusFraction;
-                    double const boundD = shared + total * s.d2Fraction + s.odFraction + 2 * s.d2oFraction;
-                    double const boundO = co + oh + s.odFraction +
-                        water + s.hdoFraction + s.d2oFraction + s.h3oPlusFraction;
+                    double const od = s.odFraction + s.odPlusFraction;
+                    double const heavy = s.d2oFraction + s.d2oPlusFraction;
+                    double const boundH = shared + total * s.h2Fraction + oh + 2 * water +
+                        3 * s.h3oPlusFraction + 2 * s.h2doPlusFraction + s.hd2oPlusFraction;
+                    double const boundD = shared + total * s.d2Fraction + od + 2 * heavy +
+                        s.h2doPlusFraction + 2 * s.hd2oPlusFraction + 3 * s.d3oPlusFraction;
+                    double const boundO = co + oh + od + water + s.hdoFraction + s.hdoPlusFraction + heavy +
+                        s.h3oPlusFraction + s.h2doPlusFraction + s.hd2oPlusFraction + s.d3oPlusFraction;
+                    EXPECT_EQ(s.odPlusFraction > 0., heavyIons);
+                    EXPECT_EQ(s.d2oPlusFraction > 0., heavyIons);
+                    EXPECT_EQ(s.d3oPlusFraction > 0., heavyIons);
+                    EXPECT_EQ(s.hdoPlusFraction > 0., heavyIons && p > 0.);
+                    EXPECT_EQ(s.h2doPlusFraction > 0., heavyIons && p > 0.);
+                    EXPECT_EQ(s.hd2oPlusFraction > 0., heavyIons && p > 0.);
                     EXPECT_LE(boundH, p * (1 + 2.e-13));
                     EXPECT_LE(boundD, d * (1 + 2.e-13));
                     EXPECT_LE(co, carbon * (1 + 2.e-13));
@@ -290,6 +301,8 @@ TEST(HelmholtzSahaOxygen, DeuteratedResponseAndLimitingInventories) {
         EXPECT_GT(s.odFraction, 0.);
         EXPECT_GT(s.d2oFraction, 0.);
         EXPECT_EQ(s.hdoFraction > 0., h.sahaMixture.front().mass == 1);
+        checkMolecularResponse(h);
+        h.sahaOxygenIons = h.sahaDeuteratedOxygenIons = true;
         checkMolecularResponse(h);
     }
     for (auto h : {mixture({{0.1, 1, 1}, {0.3, 12, 6}, {0.6, 16, 8}}),
@@ -418,6 +431,27 @@ TEST(HelmholtzSahaOxygen, IonResponseAndMissingElements) {
         } else {
             checkMolecularResponse(h);
         }
+        h.sahaDeuteratedOxygenIons = true;
+        SahaState heavy{};
+        ASSERT_TRUE(evaluateSaha(eos.tableView(), h, 1.e-5, 4000., heavy));
+        if (b.odFraction == 0) {
+            EXPECT_EQ(heavy.freeCharge, b.freeCharge);
+            EXPECT_EQ(heavy.energy.value, b.energy.value);
+            EXPECT_EQ(heavy.soundSquared, b.soundSquared);
+            EXPECT_EQ(heavy.h3oPlusFraction, b.h3oPlusFraction);
+            EXPECT_EQ(heavy.coPlusFraction, b.coPlusFraction);
+            EXPECT_EQ(heavy.odPlusFraction + heavy.hdoPlusFraction + heavy.d2oPlusFraction +
+                heavy.h2doPlusFraction + heavy.hd2oPlusFraction + heavy.d3oPlusFraction, 0.);
+        } else {
+            EXPECT_GT(heavy.d3oPlusFraction, 0.);
+            checkMolecularResponse(h);
+        }
+        h.sahaOxygenIons = false;
+        EXPECT_FALSE(evaluateSaha(eos.tableView(), h, 1.e-5, 4000., heavy));
+        h.sahaOxygenIons = true;
+        h.sahaDeuteratedOxygen = false;
+        EXPECT_FALSE(evaluateSaha(eos.tableView(), h, 1.e-5, 4000., heavy));
+        h.sahaDeuteratedOxygenIons = false;
         h.sahaOxygenMolecules = h.sahaDeuteratedOxygen = false;
         EXPECT_FALSE(evaluateSaha(eos.tableView(), h, 1.e-5, 4000., b));
     }
@@ -447,4 +481,87 @@ TEST_F(HelmholtzLocalSaha, OxygenIonLabelsAndCache) {
     }
     h.sahaOxygenIons = false;
     EXPECT_EQ(stellar_eos::fromEnergy(1., 1., samples[3]).pressure, original.pressure);
+}
+
+TEST(HelmholtzSahaOxygen, HeavyIonWaterCompetition) {
+    checkWaterCompetition(true, true);
+}
+
+TEST(HelmholtzSahaOxygen, HeavyIonMassActionAndCharge) {
+    // One H, D and O each. Ion exchange ratios relative to the fully
+    // protiated ion, divided by (free D/free H)^k for k substitutions.
+    // Independent calculation using total mass ratios, spectroscopic
+    // thresholds and spin-normalized rotor and oscillator corrections.
+    struct Point {
+        double t, rho, od, hdo, d2o, h2do, hd2o, d3o;
+    };
+    auto h = mixture({{1. / 19, 1, 1}, {2. / 19, 2, 1}, {16. / 19, 16, 8}});
+    h.sahaH2 = h.sahaDeuterium = h.sahaOxygenMolecules = h.sahaDeuteratedOxygen = true;
+    h.sahaOxygenIons = h.sahaDeuteratedOxygenIons = true;
+    helmholtz::Eos const eos;
+    for (auto const& ref : {Point{1000., 1.e-12, 1.3574303, 2.9422086, 2.1511444, 4.7545984, 7.5395955, 3.9858749},
+             {3000., 1.e-6, 1.0307264, 2.0888000, 1.0852285, 3.1919721, 3.3962550, 1.2040551},
+             {6000., 1.e-4, 0.9952121, 2.0022598, 0.9975070, 3.0479927, 3.0967541, 1.0483376}}) {
+        SCOPED_TRACE(ref.t);
+        SahaState s{};
+        ASSERT_TRUE(evaluateSaha(eos.tableView(), h, ref.rho, ref.t, s));
+        double const oh = s.ohFraction + s.ohPlusFraction, od = s.odFraction + s.odPlusFraction;
+        double const h2o = s.h2oFraction + s.h2oPlusFraction, d2o = s.d2oFraction + s.d2oPlusFraction;
+        double const hdo = s.hdoFraction + s.hdoPlusFraction;
+        double const a = s.h3oPlusFraction, b = s.h2doPlusFraction, c = s.hd2oPlusFraction, d = s.d3oPlusFraction;
+        double const freeH = 1 - s.hdFraction - 2 * s.h2Fraction - oh - 2 * h2o - hdo - 3 * a - 2 * b - c;
+        double const freeD = 1 - s.hdFraction - 2 * s.d2Fraction - od - 2 * d2o - hdo - b - 2 * c - 3 * d;
+        double const freeO = 1 - oh - od - h2o - hdo - d2o - a - b - c - d;
+        ASSERT_GT(freeH, 0.);
+        ASSERT_GT(freeD, 0.);
+        EXPECT_GE(freeO, -1.e-14);
+        double const r = freeD / freeH;
+        EXPECT_NEAR(s.odPlusFraction / (s.ohPlusFraction * r * ref.od), 1., 2.e-5);
+        EXPECT_NEAR(s.hdoPlusFraction / (s.h2oPlusFraction * r * ref.hdo), 1., 2.e-5);
+        EXPECT_NEAR(s.d2oPlusFraction / (s.h2oPlusFraction * r * r * ref.d2o), 1., 2.e-5);
+        EXPECT_NEAR(b / (a * r * ref.h2do), 1., 2.e-5);
+        EXPECT_NEAR(c / (a * r * r * ref.hd2o), 1., 2.e-5);
+        EXPECT_NEAR(d / (a * r * r * r * ref.d3o), 1., 2.e-5);
+        double const eta = s.eta - ref.rho / 0.1;
+        double const beta = 1.602e-12 / (1.380658e-16 * ref.t);
+        double const hydrogen = (freeH + freeD) / (1 + 2 * std::exp(13.59844 * beta + eta));
+        double const oxygen = freeO / (1 + 2.25 * std::exp(std::min(25., 13.61806 * beta + eta)));
+        double const ions = s.ohPlusFraction + s.odPlusFraction + s.h2oPlusFraction + s.hdoPlusFraction +
+            s.d2oPlusFraction + a + b + c + d;
+        EXPECT_NEAR((hydrogen + oxygen + ions) / (3 * s.freeCharge), 1., 1.e-6);
+        double const loss = s.h2Fraction + s.hdFraction + s.d2Fraction + oh + od +
+            2 * (h2o + hdo + d2o) + 3 * (a + b + c + d);
+        EXPECT_NEAR(h.abar / s.molecularWeight, 1 + s.freeCharge - loss / 3, 2.e-15);
+    }
+}
+
+TEST_F(HelmholtzLocalSaha, HeavyIonLabelsAndCache) {
+    select("OD+,HDO+,D2O+,H2DO+,HD2O+,D3O+");
+    auto& h = globalOptions.hydro;
+    h.sahaH2 = h.sahaDeuterium = h.sahaOxygenMolecules = true;
+    h.sahaDeuteratedOxygen = h.sahaOxygenIons = true;
+    h.useLocalSaha();
+    auto const samples = stellar_eos::projectPlasma<double, 6>([](int i) {
+        std::array<double, 6> values{};
+        values[i] = 1;
+        return values;
+    });
+    auto const original = stellar_eos::fromEnergy(1., 1., samples[4]);
+    ASSERT_GT(original.pressure, 0.);
+    EXPECT_EQ(original.hd2oPlusFraction, 0.);
+    h.sahaDeuteratedOxygenIons = true;
+    for (int i : {4, 0, 1, 2, 3, 5}) {
+        auto const state = stellar_eos::fromEnergy(1., 1., samples[i]);
+        bool const mixed = i == 1 || i == 3 || i == 4;
+        ASSERT_GT(state.pressure, 0.);
+        EXPECT_GT(state.odPlusFraction, 0.);
+        EXPECT_GT(state.d2oPlusFraction, 0.);
+        EXPECT_GT(state.d3oPlusFraction, 0.);
+        EXPECT_EQ(state.hdoPlusFraction > 0., mixed);
+        EXPECT_EQ(state.h2doPlusFraction > 0., mixed);
+        EXPECT_EQ(state.hd2oPlusFraction > 0., mixed);
+        EXPECT_EQ(state.h3oPlusFraction > 0., mixed);
+    }
+    h.sahaDeuteratedOxygenIons = false;
+    EXPECT_EQ(stellar_eos::fromEnergy(1., 1., samples[4]).pressure, original.pressure);
 }

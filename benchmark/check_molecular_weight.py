@@ -24,6 +24,8 @@ LI_HYDRIDES = tuple(f"equilibrium_{label}_fraction" for label in
                     ("lih", "lid", "lih_plus", "lid_plus"))
 OXYGEN = ("equilibrium_co_fraction", "equilibrium_oh_fraction", "equilibrium_h2o_fraction")
 OXYGEN_IONS = tuple(f"equilibrium_{label}_plus_fraction" for label in ("co", "oh", "h2o", "h3o"))
+D_OXYGEN_IONS = tuple(f"equilibrium_{label}_plus_fraction" for label in
+                      ("od", "hdo", "d2o", "h2do", "hd2o", "d3o"))
 D_OXYGEN = ("equilibrium_od_fraction", "equilibrium_hdo_fraction", "equilibrium_d2o_fraction")
 # The two Sod fronts coincide with stripe boundaries at x = 1/4 and 3/4.
 COMPOSITION = "--hydro.composition=H2,He-4,H+,{{0.5,H-1},{0.5,He-4}}"
@@ -440,14 +442,16 @@ def check_oxygen(driver, root):
             raise AssertionError("Molecules exceed local hydrogen inventory")
 
 
-def check_deuterated_oxygen(driver, root, ions=False):
+def check_deuterated_oxygen(driver, root, ions=False, heavy_ions=False):
     base = ["--run.problem=sod", "--hydro.eos=helmholtz", "--hydro.integrator=rk",
             "--hydro.densityUnit=1e-4", "--hydro.velocityUnit=2e5", "--hydro.sahaH2=true",
             "--hydro.sahaDeuterium=true", "--hydro.sahaOxygenMolecules=true",
             "--hydro.sahaDeuteratedOxygen=true", "--output.interval=0", "--checkpoint.interval=1"]
     if ions:
         base.append("--hydro.sahaOxygenIons=true")
-        root = root / "oxygen_ions"
+        if heavy_ions:
+            base.append("--hydro.sahaDeuteratedOxygenIons=true")
+        root = root / ("heavy_ions" if heavy_ions else "oxygen_ions")
         root.mkdir()
     start = [*base, "--run.finalTime=.00001"]
     h, d, o, c = 1.008, 2.01410177812, 15.999, 12.011
@@ -461,6 +465,10 @@ def check_deuterated_oxygen(driver, root, ions=False):
         if not ions and any(name in b for name in OXYGEN_IONS):
             raise AssertionError("Oxygen ions unexpectedly enabled")
         extra = OXYGEN_IONS[1:] if ions else ()
+        if heavy_ions:
+            extra += D_OXYGEN_IONS
+        elif any(name in b for name in D_OXYGEN_IONS):
+            raise AssertionError("Unexpected deuterated oxygen ion")
         for name in (*D_OXYGEN, *OXYGEN[1:], *extra, FIELD, H2, HD, D2):
             values = quadvar(a, name)
             np.testing.assert_allclose(quadvar(b, name), values, rtol=1.e-8, equal_nan=False)
@@ -468,6 +476,8 @@ def check_deuterated_oxygen(driver, root, ions=False):
                 raise AssertionError(f"Expected varying {name} in the HDO mixture")
 
     labels = "CO+,OD,HDO,D2O" if ions else "CO,OD,HDO,D2O"
+    if heavy_ions:
+        labels = "CO+,OD+,HDO+,D2O+"
     mesh = [*base, "--amr.layout=octree", "--amr.levels=1", "--amr.blockSize=4",
             "--grid.cellsPerAxis=28", "--amr.subcycle=true", "--hydro.sahaMixture=local",
             f"--hydro.composition={labels}"]
@@ -475,7 +485,7 @@ def check_deuterated_oxygen(driver, root, ions=False):
     last = run(driver, root / "hdo_restart", *mesh, "--run.finalTime=.00002",
                f"--checkpoint.restart={first}")[-1]
     with h5py.File(last, "r") as state, h5py.File(last.with_suffix("").with_suffix(".silo"), "r") as silo:
-        assert state.attrs["helmholtz_zbar"] == (-68 if ions else -36)
+        assert state.attrs["helmholtz_zbar"] == (-132 if heavy_ions else -68 if ions else -36)
         assert state["species_composition"][:].tobytes() == labels.encode("ascii")
 
         def field(name):
@@ -502,11 +512,23 @@ def check_deuterated_oxygen(driver, root, ions=False):
             if not (np.all(values >= 0) and np.any(values > 0)):
                 raise AssertionError("Missing deuterated oxygen molecule on restart")
             np.testing.assert_array_equal(values[available == 0], 0.)
-        bound_o = co + oh + water + od + hdo + heavy + hydronium
+        h2do = hd2o = d3o = 0.
+        if heavy_ions:
+            odp, hdop, d2op, h2do, hd2o, d3o = (field(name) for name in D_OXYGEN_IONS)
+            for values in (odp, hdop, d2op, h2do, hd2o, d3o):
+                if not (np.all(values >= 0) and np.any(values > 0)):
+                    raise AssertionError("Missing deuterated oxygen ion on restart")
+                np.testing.assert_array_equal(values[nd == 0], 0.)
+            for values in (hdop, h2do, hd2o):
+                np.testing.assert_array_equal(values[nh == 0], 0.)
+            od, hdo, heavy = od + odp, hdo + hdop, heavy + d2op
+        bound_o = co + oh + water + od + hdo + heavy + hydronium + h2do + hd2o + d3o
         if np.any(bound_o > 1 + 1.e-12) or np.any(co*no > nc + 1.e-12):
             raise AssertionError("Molecules exceed local oxygen or carbon inventory")
         used_h = (nh + nd) * (field(H2) + field(HD)/2) + no * (oh + 2*water + hdo + 3*hydronium)
         used_d = (nh + nd) * (field(D2) + field(HD)/2) + no * (od + 2*heavy + hdo)
+        used_h += no * (2*h2do + hd2o)
+        used_d += no * (h2do + 2*hd2o + 3*d3o)
         if np.any(used_h > nh + 1.e-12) or np.any(used_d > nd + 1.e-12):
             raise AssertionError("Molecules exceed local H or D inventory")
 
@@ -526,6 +548,8 @@ def check_distributed(args, root, mode):
         cases = (("CO,OH,H2O", [25 / 96, 1 / 24, 25 / 96]),)
     if mode == "oxygen_ions":
         cases = (("CO+,H2O+,H3O+", [25 / 96, 1 / 24, 25 / 96]),)
+    if mode == "heavy_ions":
+        cases = (("H2DO+,HD2O+,D3O+", [25 / 96, 1 / 24, 25 / 96]),)
     if mode == "hdo":
         cases = (("OD,HDO,D2O", [25 / 96, 1 / 24, 25 / 96]),)
     for labels, masses in cases:
@@ -534,10 +558,12 @@ def check_distributed(args, root, mode):
                    "--amr.layout=octree", "--amr.levels=1", "--amr.subcycle=true",
                    "--output.interval=0", "--checkpoint.interval=1"]
         restart = mode == "saha" and len(masses) > 1
-        if mode in ("oxygen", "hdo", "oxygen_ions"):
-            if mode == "oxygen_ions":
+        if mode in ("oxygen", "hdo", "oxygen_ions", "heavy_ions"):
+            if mode == "heavy_ions":
+                options.append("--hydro.sahaDeuteratedOxygenIons=true")
+            if mode in ("oxygen_ions", "heavy_ions"):
                 options.append("--hydro.sahaOxygenIons=true")
-            if mode == "hdo":
+            if mode in ("hdo", "heavy_ions"):
                 options.append("--hydro.sahaDeuteratedOxygen=true")
             options.extend(["--hydro.sahaMixture=local", "--hydro.sahaH2=true",
                             "--hydro.sahaDeuterium=true", "--hydro.sahaOxygenMolecules=true",
@@ -604,7 +630,8 @@ if __name__ == "__main__":
         check_oxygen(args.driver, root)
         check_deuterated_oxygen(args.driver, root)
         check_deuterated_oxygen(args.driver, root, ions=True)
+        check_deuterated_oxygen(args.driver, root, ions=True, heavy_ions=True)
         if args.launcher:
             for mode in ("full", "saha", "h2", "hd", "ions", "dions", "hydrides", "lithium",
-                         "oxygen", "hdo", "oxygen_ions"):
+                         "oxygen", "hdo", "oxygen_ions", "heavy_ions"):
                 check_distributed(args, root, mode)

@@ -314,6 +314,8 @@ static void runHelmholtz(Run const &run) {
         std::printf("hydro.sahaOxygenMolecules=true\n");
     if (h.sahaOxygenIons)
         std::printf("hydro.sahaOxygenIons=true\n");
+    if (h.sahaDeuteratedOxygenIons)
+        std::printf("hydro.sahaDeuteratedOxygenIons=true\n");
     if (h.sahaDeuteratedOxygen)
         std::printf("hydro.sahaDeuteratedOxygen=true\n");
     if (h.sahaLithiumHydrides)

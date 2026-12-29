@@ -188,6 +188,10 @@ dialog .flex { flex-wrap: wrap }
 .meshNote { padding:10px 4px 0; font-size:14px; color:#8edacd }
 .analysis { margin-top:14px; background:#10151e; border-radius:9px; border:1px solid var(--edge) }
 .analysis summary { padding:11px 15px; color:#ffd095; cursor:pointer; font-weight:550; font-size:15px }
+.orbit-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:0 12px 12px }
+.orbit-pair canvas { display:block; width:100%; height:auto; border-radius:6px; background:#080e1b }
+.orbit-pair strong { display:block; font-size:14px; color:#92f1db; margin-bottom:6px }
+.orbits { scroll-margin-top:135px }
 .analysis h3 { font-size:19px; margin:0 15px 6px; letter-spacing:-.02em }
 .analysis p { font-size:15px; color:#c2ccdb; margin:0 15px 16px; max-width:75ch }
 .analysis a { color:var(--warm) }
@@ -483,6 +487,97 @@ function comparison(chart) {
   return box;
 }
 
+// Both QC-0 films advance by 1.53125 code units per playback second.
+// Original frames 16k and production frames 5k coincide at t = 2.45k.
+function orbitComparison(entry) {
+  const other = catalog.movies.find(movie => movie.id === entry.compareOrbit);
+  if (!other || other.frames !== 145 || other.fps !== "10/1" ||
+      entry.frames !== 49 || entry.fps !== "25/8" ||
+      [other, entry].some(m => m.width !== 1600 || m.height !== 900)) return null;
+  const box = element("details", "analysis orbits");
+  box.id = "compare-" + entry.id;
+  const panels = element("div", "orbit-pair");
+  const range = element("input");
+  range.type = "range";
+  range.min = 0;
+  range.max = 9;
+  range.step = 1;
+  range.value = 8;
+  range.setAttribute("aria-label", "Matched QC-0 simulation time");
+  const status = element("output");
+  status.setAttribute("aria-live", "polite");
+  const views = [other, entry].map((movie, i) => {
+    const name = i ? "N64 production" : "Original";
+    const panel = element("div");
+    const canvas = element("canvas");
+    canvas.width = canvas.height = 804;
+    canvas.setAttribute("aria-label", name + " equatorial lapse and horizon contours");
+    panel.append(element("strong", "", name), canvas);
+    panels.append(panel);
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    return {movie, canvas, video, presented: null, callback: null};
+  });
+  box.append(element("summary", "", "Compare the two runs side by side"),
+             element("p", "", "Move the slider through the ten times both runs saved. " +
+                     "These crops use the same lapse scale and coordinates."),
+             panels, range, status);
+
+  // A seek can complete before the compositor replaces the previous frame,
+  // especially on the original's very last frame. Check both presentation times.
+  function target() { return Number(range.value)*1.6 + .03; }
+  function draw() {
+    if (!box.open || views.some(({video:v, presented}) =>
+        (v.requestVideoFrameCallback && (presented === null ||
+          Math.abs(presented - Number(range.value)*1.6) > .001)) ||
+        v.seeking || v.readyState < 2 || Math.abs(v.currentTime-target()) > .01)) return;
+    for (const {video, canvas} of views) {
+      canvas.getContext("2d").drawImage(video, 48, 48, 804, 804, 0, 0, 804, 804);
+    }
+    status.textContent = "t = " + (Number(range.value)*2.45).toFixed(2) +
+                         "   ·   " + (Number(range.value)+1) + " of 10";
+  }
+  range.oninput = () => {
+    status.textContent = "Loading matched frames…";
+    range.setAttribute("aria-valuetext", "t = " + (Number(range.value)*2.45).toFixed(2));
+    for (const {video} of views) if (video.readyState >= 1) video.currentTime = target();
+  };
+  box.ontoggle = () => {
+    if (box.open) {
+      playing?.pause();
+      for (const view of views) {
+        const {video, movie} = view;
+        if (video.requestVideoFrameCallback) {
+          const arrived = (_, frame) => {
+            if (!box.open) return;
+            view.presented = frame.mediaTime;
+            draw();
+            view.callback = video.requestVideoFrameCallback(arrived);
+          };
+          view.callback = video.requestVideoFrameCallback(arrived);
+        }
+        video.onloadedmetadata = () => { video.currentTime = target(); };
+        video.onseeked = video.onloadeddata = () => requestAnimationFrame(draw);
+        video.onerror = () => { status.textContent = "Could not decode both movies."; };
+        video.src = "data:video/mp4;base64," + byId("film-" + movie.id).textContent;
+      }
+      range.oninput();
+    } else {
+      for (const view of views) {
+        const {video, canvas} = view;
+        if (view.callback !== null) video.cancelVideoFrameCallback(view.callback);
+        view.callback = view.presented = null;
+        video.onloadedmetadata = video.onseeked = video.onloadeddata = video.onerror = null;
+        video.removeAttribute("src");
+        video.load();
+        canvas.width = 804;
+      }
+    }
+  };
+  return box;
+}
+
 function player(entry) {
   const frame = byId("player").content.firstElementChild.cloneNode(true);
   const find = selector => frame.querySelector(selector);
@@ -605,6 +700,10 @@ function player(entry) {
     figure.append(element("div","meshNote","Exact field · No solver mesh exists for this reference."));
   }
   figure.append(caption);
+  if (entry.compareOrbit) {
+    const pair = orbitComparison(entry);
+    if (pair) figure.append(pair);
+  }
   if (entry.chart) figure.append(comparison(entry.chart));
   return figure;
 }
@@ -627,6 +726,13 @@ function description(entry, index, movie) {
   if (movie) {
     if (pendingCuts.includes(entry)) {
       intro.append(element("p", "waiting", "Revision pending · You’re viewing the original."));
+    }
+    const partner = catalog.movies.find(m => m.id === entry.compareOrbit || m.compareOrbit === entry.id);
+    if (partner) {
+      const link = element("button", "compare", entry.compareOrbit ? "View original" : "View N64 production");
+      link.type = "button";
+      link.onclick = () => goTo("row-" + partner.id);
+      intro.append(link);
     }
     const cuts = catalog.movies.filter(m => m.original === entry.id || m.also === entry.id ||
       entry.original === m.id || entry.also === m.id || m.companion === entry.id || entry.companion === m.id);

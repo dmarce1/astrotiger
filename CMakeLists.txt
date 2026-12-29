@@ -94,6 +94,7 @@ set(octoII_src
   src/problems.cpp
   src/hydro_run.cpp
   src/nodal_run.cpp
+  src/nodal_amr.cpp
   src/amr_gravity.cpp
   src/amr_resident.cpp
   src/amr_gas.cpp
@@ -2013,8 +2014,8 @@ target_include_directories(nodal_bounds_cfl PRIVATE include)
 add_executable(nodal_ader_samples EXCLUDE_FROM_ALL benchmark/nodal_ader_samples.cpp)
 target_include_directories(nodal_ader_samples PRIVATE include)
 if(BUILD_TESTING)
-  add_executable(nodal_tests tests/test_nodal_hydro.cpp)
-  target_include_directories(nodal_tests PRIVATE include)
+  add_executable(nodal_tests tests/test_nodal_hydro.cpp tests/test_nodal_amr_transfer.cpp)
+  target_include_directories(nodal_tests PRIVATE include src)
   target_link_libraries(nodal_tests PRIVATE GTest::gtest_main)
   gtest_discover_tests(nodal_tests DISCOVERY_MODE PRE_TEST)
 endif()
