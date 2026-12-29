@@ -404,7 +404,7 @@ namespace {
                 detail::volumeMomentFV(name) ? Route::radiationFV : Route::none};
         if (p.solve == runLiteratureRadiation)
             return {"runLiteratureRadiation", detail::radiationModes(name),
-                detail::suOlsonSlab(name) ? Route::radiationFV : Route::none};
+                detail::literatureFV(name) ? Route::radiationFV : Route::none};
         if (p.solve == runRadiationHydro)
             return {"runRadiationHydro", {}, Route::patches};
         if (p.solve == runPeriodicRadiation)
@@ -751,7 +751,7 @@ void run(Options const& options) {
             throw std::invalid_argument("Coupled AMR requires an ideal gas with gamma=5/3");
         }
     } else if (adaptive && radiation) {
-        detail::checkRadiationMode(options, residentFld);
+        detail::checkRadiationMode(options, residentFld, radiationFV ? problem->name : "");
         if (radiationFV) {
             if (problem->solve == runVolumeRadiation || problem->solve == runLiteratureRadiation)
                 name = problem->name;
