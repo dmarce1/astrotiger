@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+import amr_catalog_walls
+
 
 def check(condition, message):
     if not condition:
@@ -239,7 +241,7 @@ def check_equilibrium_sphere(records):
             check(f"problem={name} " in log and f"amr dimensions=1 layout={layout} " in log
                   and f"angular_degree={degree}" in log and float(fields["deposited"]) > 0
                   and abs(float(fields["energy_residual"])) < 1e-10, f"Wrong source budget for {alias}")
-    for prefix in ("subcritical_shock", "supercritical_shock", "radiating_blast", "ensman_heating_3d", "ensman_cooling_3d"):
+    for prefix in ("radiating_blast", "ensman_heating_3d", "ensman_cooling_3d"):
         check(not records[prefix + "_m1"]["distributed_amr"], f"Unexpected AMR route for {prefix}")
     base = ["--run.problem=equilibrium-sphere", "--amr.levels=1", "--amr.regridInterval=0"]
     invoke(*base, "--amr.subcycle=true", rejection="--amr.subcycle=false")
@@ -269,7 +271,6 @@ def check_advected_pulse(records):
                   and float(fields["max_Tgas"]) > 0 and abs(float(fields["energy_residual"])) < 1e-10
                   and abs(float(fields["mass"]) / float(fields["initial_mass"]) - 1) < 1e-12,
                   f"Wrong advected pulse budget for {alias} on {layout}")
-    check(not records["pressure_tube_m1"]["distributed_amr"], "Unexpected AMR route for pressure_tube")
     invoke(*fixed, "--grid.order=3", rejection="AMR requires grid.order=1")
     invoke(*fixed, "--checkpoint.interval=1", rejection="does not support periodic checkpoints")
     invoke(*fixed, "--run.mode=opaque", rejection="Unsupported --run.mode=")
@@ -910,6 +911,7 @@ def main():
     check_equilibrium_sphere(records)
     check_advected_pulse(records)
     check_radiative_acoustic(records)
+    amr_catalog_walls.check_slab(records, invoke, check)
     for prefix in ("ensman_heating", "ensman_cooling"):
         check_ensman(records, prefix)
     for degree in (1, 2, 3, 4):
