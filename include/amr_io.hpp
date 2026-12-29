@@ -294,8 +294,7 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
         }
         auto const fractions = [&](bool enabled, auto const& names) {
             if (enabled)
-                for (auto const name : names)
-                    publish(name, DB_QUADVAR, DBPutMultivar);
+                for (auto const name : names) publish(name, DB_QUADVAR, DBPutMultivar);
         };
         auto const& hydro = getOptions().hydro;
         fractions(hydro.sahaDeuteriumIons, visualization::kDeuteriumIonNames);
@@ -305,6 +304,7 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
         fractions(hydro.sahaIsoformylIons, visualization::kIsoformylIonNames);
         fractions(hydro.sahaDeuteratedOxygenIons, visualization::kDeuteratedOxygenIonNames);
         fractions(hydro.sahaDeuteratedOxygen, visualization::kDeuteratedOxygenNames);
+        fractions(hydro.sahaCarbonHydrides, visualization::kCarbonHydrideNames);
         fractions(hydro.sahaLithiumHydrides, visualization::kLithiumHydrideNames);
         fractions(hydro.sahaHeliumHydrides,
             std::array{visualization::kHeHPlusFractionName, visualization::kHeDPlusFractionName});

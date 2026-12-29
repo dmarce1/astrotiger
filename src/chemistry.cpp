@@ -52,7 +52,8 @@ namespace {
         {"OD+", 1, {O, D}}, {"HDO+", 1, {H, D, O}}, {"D2O+", 1, {D, D, O}},
         {"H2DO+", 1, {H, H, D, O}}, {"HD2O+", 1, {H, D, D, O}}, {"D3O+", 1, {D, D, D, O}},
         {"HCO+", 1, {H, C, O}}, {"DCO+", 1, {D, C, O}},
-        {"HOC+", 1, {H, O, C}}, {"DOC+", 1, {D, O, C}}};
+        {"HOC+", 1, {H, O, C}}, {"DOC+", 1, {D, O, C}},
+        {"CH", 0, {C, H}}, {"CD", 0, {C, D}}, {"CH+", 1, {C, H}}, {"CD+", 1, {C, D}}};
 
     double atomMass(Nuclide atom) {
         if (atom.A == 0) {
@@ -178,7 +179,7 @@ namespace {
 
 Particle Particle::parse(std::string_view name) {
     Particle p;
-    // Formulae are case sensitive. In particular CO is distinct from cobalt (Co).
+    // Formulae are case sensitive. CO and CD differ from cobalt (Co) and cadmium (Cd).
     for (std::size_t i = 0; i < std::size(formulas); ++i) {
         if (name == formulas[i].symbol) {
             p.formula_ = i + 1;
