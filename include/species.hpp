@@ -552,23 +552,34 @@ void splitFlux(
     int count, auto const& mass, auto const& trace, auto const& mean, auto const& consume) {
     constexpr int Q = kNodeSize<D, P, kSolverQuadrature>;
     auto const f = dgSynthesize<double, D, P, kSolverQuadrature, G>(mass);
+    // Both normalization passes use the same donor at each node. A
+    // one-sided face needs only one trace per species per pass.
+    std::array<bool, Q> left;
+    bool mixed = false;
+    for (int j = 0; j < Q; ++j) {
+        left[j] = f[j] > 0;
+        mixed |= left[j] != left[0];
+    }
     auto const upwind = [&](int s) {
-        auto l = dgSynthesize<double, D, P, kSolverQuadrature, G>(trace(s, true));
-        auto const r = dgSynthesize<double, D, P, kSolverQuadrature, G>(trace(s, false));
-        for (int j = 0; j < Q; ++j)
-            l[j] = f[j] > 0 ? l[j] : r[j];
-        return l;
+        auto a = dgSynthesize<double, D, P, kSolverQuadrature, G>(trace(s, mixed || left[0]));
+        if (mixed) {
+            auto const r = dgSynthesize<double, D, P, kSolverQuadrature, G>(trace(s, false));
+            for (int j = 0; j < Q; ++j)
+                if (!left[j])
+                    a[j] = r[j];
+        }
+        return a;
     };
     std::array<Blend, Q> sum{};
     for (int s = 0; s < count; ++s) {
         auto const a = upwind(s);
         for (int j = 0; j < Q; ++j)
-            sum[j].include(a[j], mean(s, f[j] > 0));
+            sum[j].include(a[j], mean(s, left[j]));
     }
     for (int s = 0; s < count; ++s) {
         auto a = upwind(s);
         for (int j = 0; j < Q; ++j)
-            a[j] = f[j] * sum[j].fraction(a[j], mean(s, f[j] > 0));
+            a[j] = f[j] * sum[j].fraction(a[j], mean(s, left[j]));
         consume(s, dgAnalyze<double, D, P, kSolverQuadrature, G>(a));
     }
 }

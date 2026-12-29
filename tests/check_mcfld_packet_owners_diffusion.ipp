@@ -168,6 +168,36 @@ void tails(Checks &checks, std::shared_ptr<Distribution> const &backend) {
     }
 }
 
+void opacityRange(Checks &checks, std::shared_ptr<Distribution> const &backend) {
+    auto c = setup();
+    c.nx = 2;
+    c.ny = c.nz = 1;
+    c.length = make<Length>(.02);
+    c.mode = RadiationMode::diffusion;
+    c.materialOpacity.model = OpacityModel::prescribed;
+    c.distribution = backend;
+    for (double const sigma : {1.e308, 8.e307}) {
+        Grid grid(c);
+        auto const heat = make<EnergyDensity>(1.);
+        for (size_t i = 0; i < grid.size(); ++i) {
+            grid.gas[i] = {make<Density>(1.), {}, heat, heat};
+            grid.kappaScattering[i] = make<MassOpacity>(sigma);
+        }
+        grid.radiation[0] = heat;
+        validateState(grid, c);
+        Radiation radiation(c);
+        radiation.initialize(grid);
+        Diagnostics diag;
+        radiation.step(grid, make<Time>(3.e-4 * sigma), diag);
+        validateState(grid, c);
+        checks.require(!diag.radiationRetries && diag.diffusionGhostReads &&
+            std::abs(grid.radiation[0].value() - .5) < 2.e-12 &&
+            std::abs(grid.radiation[1].value() - .5) < 2.e-12, "high-opacity remote conductance");
+        std::printf("MCFLD opacity range sigma=%g reads=%zu endpoints=%.16g/%.16g\n", sigma,
+            diag.diffusionGhostReads, grid.radiation[0].value(), grid.radiation[1].value());
+    }
+}
+
 void rollback(Checks &checks, std::shared_ptr<Distribution> const &backend) {
     auto c = setup();
     c.mode = RadiationMode::diffusion;
@@ -222,6 +252,7 @@ void exercise(Checks &checks, std::string const &mode) {
     evolve(checks, backend, Boundary::reflecting, false, RadiationMode::hybrid);
     evolve(checks, backend, Boundary::periodic, true, RadiationMode::hybrid);
     tails(checks, backend);
+    opacityRange(checks, backend);
     rollback(checks, backend);
     evolve(checks, backend, Boundary::reflecting, true, RadiationMode::hybrid);
     evolve(checks, makeDistribution(Partition::morton, false), Boundary::outflow,
