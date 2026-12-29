@@ -173,7 +173,7 @@ public:
     double advance(cosmology::ScaleFactor const &scale, cosmology::State &state, double remaining,
         lightcone::View *view = nullptr);
     double potentialEnergy() const {
-        return particles_.potentialEnergy(field_);
+        return particles_.potentialEnergy(field_) + pairEnergy_;
     }
     double residual() const {
         return residual_;
@@ -183,12 +183,19 @@ private:
     Evolution(Particles particles, int width, double length, double constant,
         int order, gravity::Method method);
     void solve(double kick);
+    void pairKick(double kick);
+    double *pairForce(std::span<double> storage, std::size_t i);
 
     Particles particles_;
     int width_;
     double constant_;
     gravity::Solver field_;
     double residual_;
+    bool p3m_;
+    double pairEnergy_ = 0;
+    // Retain synchronized accelerations for the next drift. Most runs
+    // fit entirely in the consumed mesh RHS, so allocate only overflow.
+    std::vector<double> extra_;
 };
 
 }    // namespace dark_matter

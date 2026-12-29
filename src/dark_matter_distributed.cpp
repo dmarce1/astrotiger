@@ -20,6 +20,8 @@
 #include "checkpoint.hpp"
 #include "dark_matter_blocks.hpp"
 #include "dark_matter_detail.hpp"
+#include "dark_matter_p3m.hpp"
+#include "gravity_p3m.hpp"
 
 namespace problems::particle_run {
 
@@ -113,6 +115,12 @@ class Worker {
         report_.residual = field_.solve(traffic);
         Buffers replies(sites_);
         clouds_.sample(queries, {}, false, replies, traffic);
+        if (config_.method == gravity::Method::p3m) {
+            checked([&] {
+                detail::correctSlabs(queries, replies, config_.width, config_.length,
+                    config_.constant, [&](Vector const &x) { return clouds_.sampleOwner(x) == me_; });
+            });
+        }
         return d::exchangeGravity(std::move(replies), traffic);
     }
 
@@ -129,6 +137,37 @@ class Worker {
                 }
             }
         });
+        if (config_.method == gravity::Method::p3m) {
+            if (me_ + 1 < sites_) {
+                report_.traffic.gravityBytes += 4 * sizeof(long double) + sizeof(double);
+                ++report_.traffic.gravityPackets;
+            }
+            auto const moments = ordered<detail::PairMoments>(0, [&](detail::PairMoments &row) {
+                for (std::size_t i = 0; i < bodies.size(); ++i) {
+                    auto const &body = bodies[i];
+                    auto &v = in[clouds_.sampleOwner(body.position)];
+                    force_[i] = {v[0], v[1], v[2]};
+                    row.add(body.mass, force_[i]);
+                    row.potential += detail::bindingEnergy(body.mass, v[3]);
+                    v = v.subspan(4);
+                }
+            });
+            gravity::KickCorrection result{};
+            Buffers out(sites_);
+            if (me_ + 1 == sites_) {
+                report_.potential = moments.potential;
+                result.translation = moments.correction();
+                for (std::size_t i = 0; i < me_; ++i)
+                    out[i].assign(result.translation.begin(), result.translation.end());
+            }
+            auto const received = d::exchangeGravity(std::move(out), report_.traffic);
+            if (me_ + 1 != sites_) {
+                if (received.back().size() != 3)
+                    throw std::runtime_error("Distributed P3M balance failed");
+                std::copy_n(received.back().begin(), 3, result.translation.begin());
+            }
+            return result;
+        }
         if (me_ + 1 < sites_) {
             report_.traffic.gravityBytes += 16 * sizeof(long double) + 4 * sizeof(double);
             ++report_.traffic.gravityPackets;
@@ -193,7 +232,9 @@ class Worker {
         for (std::size_t i = 0; i < force_.size(); ++i) {
             auto body = block_.particles[i];
             auto &g = force_[i];
-            g = correction.apply(body.position, g);
+            g = config_.method == gravity::Method::p3m ?
+                detail::pairKick(correction.translation, g) :
+                correction.apply(body.position, g);
             detail::finishKick(body, g, kick, speed, acceleration);
         }
         auto const limits = d::maximum({peak_, speed, acceleration, 0});
@@ -205,8 +246,10 @@ class Worker {
 public:
     Worker(Parameters const &config, Block &block, Report &report, c::channel_communicator const &chain)
       : config_(config), block_(block), report_(report)
-      , field_(config.width, config.length, config.constant, 0, false, config.method)
-      , clouds_(field_, config.width, config.length, true)
+      , field_(config.width, config.length, config.constant, 0, false, config.method,
+            config.method == gravity::Method::p3m)
+      , clouds_(field_, config.width, config.length, true,
+            config.method == gravity::Method::p3m ? gravity::p3m::radius : 0)
       , chain_(chain), force_(block.particles.size()) {}
 
     void evolve(double end) {
@@ -223,11 +266,13 @@ public:
         }
         finish(0);
         output(block_, config_, step, true, step.time == end);
+        int const stepWidth = config_.method == gravity::Method::p3m ?
+            gravity::p3m::refinement * config_.width : config_.width;
         while (step.time < end) {
             step.cycle = checkpoint::nextCycle(step.cycle);
             double const remaining = end - step.time;
             double const limit = detail::stepLimit(config_.constant, step.expansion.a,
-                config_.width, config_.length, peak_, speed_, acceleration_);
+                stepWidth, config_.length, peak_, speed_, acceleration_);
             auto const dt = scale.step(step.expansion, remaining, limit);
             if (!(dt.physical > 0 && dt.supercomoving > 0 && step.time + dt.physical > step.time)) {
                 throw std::runtime_error("Dark matter time step stalled");

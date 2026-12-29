@@ -639,6 +639,8 @@ void run(Options const& options) {
     if (options.hydro.weno() && (name == "dark_matter" || name == "gravity" || name == "scf")) {
         throw std::invalid_argument("WENO requires a transport problem");
     }
+    if (options.gravity.solver == gravity::Method::p3m && options.gravity.darkMatter)
+        throw std::invalid_argument("P3M does not support mixed gas and particles");
     if (name == "dark_matter") {
         if (options.gravity.darkMatter) {
             throw std::invalid_argument("gravity.darkMatter requires an AMR gas problem");
@@ -709,6 +711,7 @@ void run(Options const& options) {
         cap.route == Route::fld || cap.route == Route::mcfld ||
         cap.route == Route::uniform || (adaptive && cap.route == Route::patches) ||
         (name == "gravity" && (options.gravity.solver == gravity::Method::fft ||
+            options.gravity.solver == gravity::Method::p3m ||
             (options.gravity.solver == gravity::Method::multigrid &&
                 (options.run.mode.empty() || options.run.mode == "multipole"))));
     // Resident solvers can also resume a distributed checkpoint on a single owner.

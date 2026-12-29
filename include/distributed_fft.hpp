@@ -14,8 +14,11 @@ namespace gravity {
 // Empty slabs participate too. Each solve consumes the scalar source.
 class DistributedFft {
 public:
+    // Particle evolution adds its own short-range forces. Cell-centered
+    // P3M includes the direct stencil in the returned potential.
+    enum class Split { none, particle, grid };
     DistributedFft(int n, double length, double G, Boundary boundary,
-        int dimensions = 3, int order = 2);
+        int dimensions = 3, int order = 2, Split split = Split::none);
     ~DistributedFft();
 
     int firstPlane() const;

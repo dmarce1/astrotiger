@@ -172,7 +172,7 @@ bool processOptions(int argc, char* argv[]) {
     grid.add_options()    //
         ("grid.cellsPerAxis", po::value(&opts.grid.cellsPerAxis), "override the problem grid width")
         ("grid.order", po::value(&opts.grid.order),
-            "DG order (MMS, multigroup and gray M2-M4 support 1-4) or gravity stencil order (2 or 4)")
+            "DG order (MMS, multigroup, gray M2-M4 use 1-4) or gravity (2 or 4, also 6 for FFT/P3M)")
         ("grid.boxLength", withDefault(opts.grid.boxLength), "domain length in code units")
         ("grid.omega.x", withDefault(opts.grid.omega.x), "3D AMR x angular velocity (rad per clock unit)")
         ("grid.omega.y", withDefault(opts.grid.omega.y), "3D AMR y angular velocity (rad per clock unit)")
@@ -365,7 +365,7 @@ bool processOptions(int argc, char* argv[]) {
         ("radiation.redistribution", po::value(&opts.radiation.redistribution),
             "separate low-speed scattering term, doppler (default) or none, unused in full")
         ("gravity.solver", po::value<std::string>()->default_value("multigrid"),
-            "gravity solver (multigrid, fmm or fft)")
+            "gravity solver (multigrid, fmm, fft or p3m)")
         ("gravity.dimensions", withDefault(opts.gravity.dimensions),
             "dimension of the static gravity problem (3, or 2 with fmm or fft)")
         ("gravity.selfGravity", withDefault(opts.gravity.selfGravity), "couple periodic gravity to 3D AMR hydro")
@@ -495,15 +495,14 @@ bool processOptions(int argc, char* argv[]) {
 #endif
 
     auto const &gravitySolver = values["gravity.solver"].as<std::string>();
-    if (gravitySolver == "fmm") {
-        opts.gravity.solver = gravity::Method::fmm;
-    } else if (gravitySolver == "fft") {
-        opts.gravity.solver = gravity::Method::fft;
-    } else if (gravitySolver != "multigrid") {
-        throw std::invalid_argument("--gravity.solver must be multigrid, fmm or fft");
-    }
+    if (gravitySolver == "fmm") opts.gravity.solver = gravity::Method::fmm;
+    else if (gravitySolver == "fft") opts.gravity.solver = gravity::Method::fft;
+    else if (gravitySolver == "p3m") opts.gravity.solver = gravity::Method::p3m;
+    else if (gravitySolver != "multigrid")
+        throw std::invalid_argument("--gravity.solver must be multigrid, fmm, fft or p3m");
     if (opts.gravity.dimensions != 3 && !(opts.gravity.dimensions == 2 &&
-            opts.gravity.solver != gravity::Method::multigrid && opts.run.problem == "gravity")) {
+            (opts.gravity.solver == gravity::Method::fmm || opts.gravity.solver == gravity::Method::fft) &&
+            opts.run.problem == "gravity")) {
         throw std::invalid_argument("2D gravity requires --run.problem=gravity and fmm or fft. "
                                     "Otherwise use --gravity.dimensions=3");
     }

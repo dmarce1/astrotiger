@@ -1,5 +1,6 @@
 // Particle queries travel with gas projection data, directly from the
 // current patch owner to the one or two overlapping Poisson slabs.
+// Standalone P3M extends the same packets to nearby target slabs.
 #pragma once
 
 #include <algorithm>
@@ -35,6 +36,7 @@ class SlabParticles {
     dark_matter::detail::Cloud const cloud_;
     size_t const me_ = rank();
     bool const orderedBlocks_;
+    int const pairRadius_;
 
     // A cloud is evaluated at the right plane, with the left plane
     // available as a ghost when the stencil crosses a slab boundary.
@@ -126,9 +128,13 @@ class SlabParticles {
 #endif
 
 public:
-    SlabParticles(PeriodicPoisson const &field, int width, double length, bool orderedBlocks = false)
+    SlabParticles(PeriodicPoisson const &field, int width, double length, bool orderedBlocks = false,
+        int pairRadius = 0)
       : field_(field), n_(width), length_(length), cloud_(width, length)
-      , orderedBlocks_(orderedBlocks) {}
+      , orderedBlocks_(orderedBlocks), pairRadius_(std::min(pairRadius, width / 2)) {
+        if (pairRadius && (pairRadius < 0 || !orderedBlocks || field.device()))
+            throw std::invalid_argument("P3M particle halos require ordered CPU blocks");
+    }
 
     size_t sampleOwner(Vector const &x) const {
         return field_.owner(left(x) + 1);
@@ -137,15 +143,33 @@ public:
     size_t pack(size_t id, dark_matter::Particle const &body, GravityBuffers &out) const {
         auto const &x = body.position;
         int const i = left(x);
-        auto const a = field_.owner(i), b = field_.owner(i + 1);
+        auto const b = field_.owner(i + 1);
         auto const send = [&](size_t peer) {
             auto &v = out[peer];
             if (!orderedBlocks_) v.push_back(double(id));
             v.insert(v.end(), {x[0], x[1], x[2], body.mass});
         };
-        send(b);
-        if (a != b) {
-            send(a);
+        if (pairRadius_) {
+            // Targets are sampled on the right CIC plane. A source within
+            // R cells can differ by at most R right planes for integer R.
+            // Each owner has one contiguous slab, so only the first owner
+            // can recur after crossing the seam. Visit at most one period.
+            int const first = i + 1 - pairRadius_;
+            int const last = first + std::min(n_ - 1, 2 * pairRadius_);
+            auto const start = field_.owner(first);
+            auto previous = start;
+            send(start);
+            for (int plane = first + 1; plane <= last; ++plane) {
+                auto const peer = field_.owner(plane);
+                if (peer != previous && peer != start)
+                    send(peer);
+                previous = peer;
+            }
+        } else {
+            send(b);
+            auto const a = field_.owner(i);
+            if (a != b)
+                send(a);
         }
         return b;
     }
@@ -251,8 +275,10 @@ private:
             int const a = left(x);
             auto const right = field_.owner(a + 1);
             if (right != me_) {
-                if (a < first || a >= first + count)
+                if (a < first || a >= first + count) {
+                    if (pairRadius_) return;    // Pair source only, no CIC prefix.
                     throw std::runtime_error("Misrouted split cloud");
+                }
                 Real gx = 0;
                 cloud_.visit(x, [&](int i, int j, int k, double weight) {
                     if (i == a) {
