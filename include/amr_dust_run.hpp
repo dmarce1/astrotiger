@@ -2,6 +2,7 @@
 // octrees share one accepted clock. No transport may skip a due regrid.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -36,12 +37,25 @@ struct DustParameters {
     double gasThreshold = 0;
     int gasInterval = 0;    // Zero retains the fixed gas layout of v1.
 
+    // Keep the original aggregate initializer and a nonempty first bin.
+    std::vector<Grain> additionalGrains{};
+
+    std::size_t bins() const { return 1 + additionalGrains.size(); }
+
+    std::vector<Grain> grains() const {
+        std::vector<Grain> result;
+        result.reserve(bins());
+        result.push_back(grain);
+        result.insert(result.end(), additionalGrains.begin(), additionalGrains.end());
+        return result;
+    }
+
     bool gasDue(std::size_t n) const { return gasInterval && n % gasInterval == 0; }
     bool dustDue(std::size_t n) const { return n % interval == 0; }
 
     // The pilot always uses periodic, stationary, synchronized RK DG gas
-    // and pressureless FV dust with one Epstein grain size.
-    auto signature() const {
+    // and pressureless FV dust. Retain the legacy single-bin prefix.
+    auto fixedSignature() const {
         gas.check();
         dust.check();
         grain.coefficient(0);
@@ -58,6 +72,19 @@ struct DustParameters {
             double(amr::refinementRatio()), double(Gas::order), double(Gas::State::kGamma),
             double(hydro.dualEnergy.pressureSwitch), double(hydro.dualEnergy.updateSwitch),
             grain.radius, grain.materialDensity, threshold, double(interval)};
+    }
+
+    std::vector<double> signature() const {
+        auto const fixed = fixedSignature();
+        std::vector<double> values;
+        values.reserve(fixed.size() + 2 * additionalGrains.size());
+        values.insert(values.end(), fixed.begin(), fixed.end());
+        for (auto const &bin : additionalGrains) {
+            bin.coefficient(0);
+            values.push_back(bin.radius);
+            values.push_back(bin.materialDensity);
+        }
+        return values;
     }
 };
 
@@ -76,6 +103,13 @@ class AdaptiveRun {
     bool pending_;
     std::size_t changes_, gasChanges_;
 
+    // The bin table belongs to this run and is immutable. Only the
+    // fixed prefix depends on mutable global options during stepping.
+    bool compatible() const {
+        auto const fixed = parameters_.fixedSignature();
+        return std::equal(fixed.begin(), fixed.end(), signature_.begin());
+    }
+
     static auto gasOwners(Layout const &layout, int levels, bool reversed) {
         auto const sites = amr::distributed::sites();
         auto owners = amr::distributed::partition(layout, levels, sites, true);
@@ -90,24 +124,32 @@ class AdaptiveRun {
             cosmology::ScaleFactor{}, true);
     }
 
-    AdaptiveRun(DustParameters parameters, Layout const &gas, Layout dust, bool reversed,
+    AdaptiveRun(DustParameters const &parameters, Layout const &gas, Layout dust, bool reversed,
         Stamp g, Stamp d, double time, std::size_t steps, bool pending, std::size_t changes,
         std::size_t gasChanges)
       : parameters_(parameters), signature_(parameters.signature()), gasStamp_(g), dustStamp_(d),
         gas_(makeGas(parameters.gas, gas, reversed)),
         leaves_(std::make_unique<LeafMesh>(parameters.dust.width, parameters.dust.levels,
-            std::move(dust), reversed)),
-        step_(std::make_unique<CoupledStep>(*gas_, g, *leaves_, d, parameters.grain, time, steps)),
-        pending_(pending), changes_(changes), gasChanges_(gasChanges) {}
+            std::move(dust), reversed, parameters.bins())),
+        step_(std::make_unique<CoupledStep>(*gas_, g, *leaves_, d, parameters.grains(), time, steps)),
+        pending_(pending), changes_(changes), gasChanges_(gasChanges) {
+        // The run header already established the ordered grain table.
+        step_->source_.verified_ = true;
+    }
 
     // Never revive an old mesh token. The historical regrid count is
     // independent of these new, process-local plan revisions.
-    static std::unique_ptr<AdaptiveRun> open(DustParameters parameters, Layout const &gas,
+    static std::unique_ptr<AdaptiveRun> open(DustParameters const &parameters, Layout const &gas,
         Layout dust, bool reversed, double time, std::size_t steps, bool pending,
         std::size_t changes, std::size_t gasChanges) {
         namespace d = amr::distributed;
         std::array<double, 4> ids{0., 0., double(reversed), double(getOptions().amr.partition)};
+        // A fresh run has no checkpoint header to establish a common
+        // bin order. Send only the ordered pairs to the console once,
+        // before building packet lengths. Reuse the mesh-token vote.
+        bool const agree = steps || agreeGrains(parameters.grains());
         Links::checked([&] {
+            if (!agree) throw std::invalid_argument("Inconsistent dust grain sizes");
             if (!d::rank()) {
                 ids[0] = d::nextMeshToken();
                 ids[1] = d::nextMeshToken();
@@ -133,7 +175,7 @@ public:
     AdaptiveRun &operator=(AdaptiveRun const &) = delete;
 
     // As in CoupledStep, supply identical parameters and layouts on every site.
-    static auto start(DustParameters parameters, Layout const &gas, Layout dust) {
+    static auto start(DustParameters const &parameters, Layout const &gas, Layout dust) {
         return open(parameters, gas, std::move(dust), false, 0., 0, false, 0, 0);
     }
 
@@ -155,7 +197,7 @@ public:
     StepReport advance(Links const &links, double finalTime, auto const &check) {
         Links::checked([&] {
             if (steps() >= lastStep) throw std::overflow_error("Gas-dust step count exhausted");
-            if (pending_ || signature_ != parameters_.signature())
+            if (pending_ || !compatible())
                 throw std::logic_error("Pending dust regrid or changed gas-dust parameters");
         });
         auto result = step_->advance(links, gasStamp_, dustStamp_, finalTime, check);
@@ -175,7 +217,7 @@ public:
         auto const phase = amr::distributed::maximum({time(), double(steps()),
             double(gasDue) + 2 * double(dustDue), cfg.gasThreshold});
         Links::checked([&] {
-            if (!pending_ || signature_ != cfg.signature() || time() != phase[0] ||
+            if (!pending_ || !compatible() || time() != phase[0] ||
                 steps() != phase[1] || double(gasDue) + 2 * double(dustDue) != phase[2] ||
                 cfg.gasThreshold != phase[3])
                 throw std::logic_error("Missing or inconsistent gas-dust regrid phase");
@@ -209,7 +251,8 @@ public:
             Links::checked([&] {
                 auto &a = gas ? *gas : *gas_;
                 auto &b = dust ? *dust : *leaves_;
-                next = std::make_unique<CoupledStep>(a, g, b, d, cfg.grain, time(), steps());
+                next = std::make_unique<CoupledStep>(a, g, b, d, cfg.grains(), time(), steps());
+                next->source_.verified_ = true;
                 check(std::as_const(a), std::as_const(b), std::as_const(report));
             });
             // Only no-throw operations after the joint vote. Reuse the

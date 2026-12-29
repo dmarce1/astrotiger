@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <span>
 #include <stdexcept>
 
 #include "amr_hydro.hpp"
@@ -22,7 +23,7 @@ class Hydro {
 
     Gas& gas_;
     Mesh& mesh_;
-    Grain grain_;
+    drag_detail::Rates rates_;
     int finest_;
     int firstFine_ = 0;
 
@@ -52,9 +53,8 @@ class Hydro {
                 throw std::domain_error("Invalid gas velocity or temperature for Epstein drag");
         }
 
-        double fraction(double coefficient, double otherDensity) const {
-            double const speed = std::sqrt(Euler::kGammaMinusOne * internal / rho);
-            return drag_detail::fraction(coefficient * otherDensity * speed);
+        double speed() const {
+            return std::sqrt(Euler::kGammaMinusOne * internal / rho);
         }
 
         void apply(Vector const& dv, double heat) const {
@@ -79,60 +79,23 @@ class Hydro {
         }
     };
 
-    static void kick(State& u, Vector const& dv, double scale = 1.) {
-        double const mass = scale * u.rho;
-        for (int d = 0; d < 3; ++d)
-            u.momentum[d] = std::fma(mass, dv[d], u.momentum[d]);
-    }
-
-    // The fine-cell fraction is constant across a block sharing one gas cell.
-    void coarseGas(Cell const& g, Point x, int n, double coefficient) {
-        using namespace drag_detail;
-        double const b = g.fraction(coefficient, g.rho);
-        // For coincident cells compute one reduced impulse. Subtracting the
-        // gas increment from the slip can lose the entire dust impulse when
-        // the dust is much heavier than the gas.
-        if (n == 1) {
-            auto& u = mesh_[mesh_.index(x)];
-            if (!u.rho)
-                return;
-            double const weight = b * u.rho;
-            double const total = g.rho + weight;
-            double const gasFraction = weight / total;
-            double const dustFraction = b * (g.rho / total);
-            auto slip = difference(velocity(u), g.v);
-            double const heat =
-                .5 * g.rho * gasFraction * (2 - gasFraction - dustFraction) * norm2(slip);
-            kick(u, slip, -dustFraction);
-            for (double& value : slip)
-                value *= gasFraction;
-            g.apply(slip, heat);
-            return;
-        }
+    void coarseGas(Cell const& g, Point x, int n) {
         double const vol = 1. / (double(n) * n * n);
-        for (int& j : x)
-            j *= n;
+        for (int& j : x) j *= n;
         auto const visit = [&](auto const& fn) {
             for (int a = 0; a < n; ++a)
                 for (int j = 0; j < n; ++j) {
                     auto i = mesh_.index({x[0] + a, x[1] + j, x[2]});
-                    for (int c = 0; c < n; ++c, ++i)
-                        if (mesh_[i].rho)
-                            fn(mesh_[i]);
+                    for (int c = 0; c < n; ++c, ++i) {
+                        auto const bins = mesh_.cell(i);
+                        for (std::size_t k = 0; k < bins.size(); ++k)
+                            if (bins[k].rho)
+                                fn(bins[k], k, vol, bins[k].momentum);
+                    }
                 }
         };
-        Group group{g.v};
-        visit([&](State const& u) { group.add(vol * u.rho, b, velocity(u)); });
-        if (!group.weight)
-            return;
-        Vector const dv = group.solve(g.rho);
-        double heat = .5 * g.rho * norm2(dv);
-        visit([&](State& u) {
-            Vector const slip = group.slip(velocity(u));
-            heat += vol * dissipation(u.rho, b, slip);
-            kick(u, slip, b);
-        });
-        g.apply(dv, heat);
+        drag_detail::gasCell(g, rates_, n == 1, visit,
+            [&](Vector const& dv, double heat) { g.apply(dv, heat); });
     }
 
     // Descend into actual gas leaves, with coordinates on the finest
@@ -157,46 +120,33 @@ class Hydro {
                     leaves({x[0] + a, x[1] + b, x[2] + c}, child, root, fn);
     }
 
-    void coarseDust(Point x, double coefficient) {
-        using namespace drag_detail;
-        auto& u = mesh_[mesh_.index(x)];
-        if (!u.rho)
-            return;
+    void coarseDust(Point x) {
+        auto const bins = mesh_.cell(mesh_.index(x));
         int const root = finest_ / mesh_.width();
         int const h = finest_ / firstFine_;
         auto const visit = [&](auto const& fn) {
+            auto const sample = [&](Cell const& g, double volume) {
+                fn(g, volume, [&](Vector const& dv, double heat) { g.apply(dv, heat); });
+            };
             for (int a = 0; a < root; a += h)
                 for (int b = 0; b < root; b += h)
                     for (int c = 0; c < root; c += h)
-                        leaves({x[0] * root + a, x[1] * root + b, x[2] * root + c}, h, root, fn);
+                        leaves({x[0] * root + a, x[1] * root + b, x[2] * root + c}, h, root, sample);
         };
-        Group group{velocity(u)};
-        visit([&](Cell const& g, double vol) {
-            group.add(vol * g.rho, g.fraction(coefficient, u.rho), g.v);
-        });
-        if (!group.weight)
-            return;
-        Vector const dv = group.solve(u.rho);
-        // Apportion the coarse kinetic term by eliminated gas mass.
-        double const share = (.5 * u.rho * norm2(dv)) / group.weight;
-        visit([&](Cell const& g, double) {
-            double const b = g.fraction(coefficient, u.rho);
-            Vector slip = group.slip(g.v);
-            double const heat = dissipation(g.rho, b, slip) + share * g.rho * b;
-            for (double& value : slip)
-                value *= b;
-            g.apply(slip, heat);
-        });
-        kick(u, dv);
+        drag_detail::dustCell(rates_, [&](std::size_t k) -> State const& { return bins[k]; },
+            [&](std::size_t k, Vector const& next) { bins[k].momentum = next; }, visit);
     }
 
 public:
     Hydro(Gas& gas, Mesh& mesh, Grain grain)
+      : Hydro(gas, mesh, std::span<Grain const>(&grain, 1)) {}
+
+    Hydro(Gas& gas, Mesh& mesh, std::span<Grain const> grains)
       : gas_(gas)
       , mesh_(mesh)
-      , grain_(grain)
+      , rates_(grains)
       , finest_(gas.baseWidth() * amr::refinementPower(gas.maxLevel())) {
-        grain_.coefficient(0);
+        rates_.prepare(mesh.bins(), 0);
         if (gas.partitioned() || gas.omega().rotating() || gas.scale().enabled() || gas.reacting())
             throw std::invalid_argument("Dust requires local stationary ideal gas hydro");
         for (int l = 0; l <= gas.maxLevel(); ++l) {
@@ -211,20 +161,20 @@ public:
 private:
     // A coarse cell and all of its fine neighbors are owned by the patch
     // containing its lower corner, even when the layout changes between steps.
-    void drag(double coefficient) {
+    void drag() {
         amr::forPatches(gas_.size(), [&](std::size_t p) {
             auto const& [level, box] = gas_.region(p);
             int const n = gas_.baseWidth() * amr::refinementPower(level);
             if (n <= mesh_.width()) {
                 auto& fields = gas_.state(p);
                 forEach(box, [&](Point x) {
-                    coarseGas(Cell(fields, box.flatten(x)), x, mesh_.width() / n, coefficient);
+                    coarseGas(Cell(fields, box.flatten(x)), x, mesh_.width() / n);
                 });
             } else {
                 int const factor = n / mesh_.width();
                 forEach(box, [&](Point x) {
                     if (!(x[0] % factor || x[1] % factor || x[2] % factor))
-                        coarseDust({x[0] / factor, x[1] / factor, x[2] / factor}, coefficient);
+                        coarseDust({x[0] / factor, x[1] / factor, x[2] / factor});
                 });
             }
         });
@@ -232,12 +182,11 @@ private:
 
 public:
     void exchange(double dt) {
-        double const coefficient = grain_.coefficient(dt);
+        rates_.prepare(mesh_.bins(), dt);
         if (dt == 0)
             return;
-        for (std::size_t i = 0; i < mesh_.size(); ++i)
-            validate(mesh_[i]);
-        drag(coefficient);
+        for (auto const& u : mesh_.cells_) validate(u);
+        drag();
     }
 
     // A driver (e.g. Euler plus M1) must advance this same gas exactly once.
@@ -245,6 +194,8 @@ public:
         amr::TimeStepping method = amr::TimeStepping::synchronized) {
         if (!(std::isfinite(time) && std::isfinite(finalTime) && finalTime > time))
             throw std::invalid_argument("Expected an increasing dust interval");
+        if (mesh_.bins() != rates_.size())
+            throw std::invalid_argument("Dust bin count changed");
         double const limit = mesh_.timeStep();
         double end = std::min(finalTime, time + limit);
         // Rounding the sum upward must not silently change the number of
@@ -258,7 +209,8 @@ public:
             throw std::runtime_error("Invalid accepted dust hydro interval");
         // timeStep validated the old state, transport validates the new one.
         mesh_.transportChecked(dt);
-        drag(grain_.coefficient(dt));
+        rates_.prepare(mesh_.bins(), dt);
+        drag();
         return dt;
     }
 
