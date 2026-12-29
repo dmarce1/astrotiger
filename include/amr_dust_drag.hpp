@@ -222,11 +222,14 @@ class OwnerDrag {
                 }
             }
         };
-        auto const volume = [&](int p) {
+        auto const fineLevel = [&](int p) {
+            return gas ? gas_.region(p).level : dust_.region(p).level;
+        };
+        auto const volume = [&](int level) {
             int const ratio = gas ?
-                gas_.baseWidth() * amr::refinementPower(gas_.region(p).level) /
+                gas_.baseWidth() * amr::refinementPower(level) /
                     (dust_.baseWidth() * amr::refinementPower(dust_.region(root.coarse.patch).level)) :
-                dust_.baseWidth() * amr::refinementPower(dust_.region(p).level) /
+                dust_.baseWidth() * amr::refinementPower(level) /
                     (gas_.baseWidth() * amr::refinementPower(gas_.region(root.coarse.patch).level));
             double const h = 1. / ratio;
             return gas ? h * h * h : 1. / (double(ratio) * ratio * ratio);
@@ -234,13 +237,23 @@ class OwnerDrag {
         if (group.empty()) {
             int const p = root.finePatch;
             auto const &patch = gas ? gas_.region(p).box : dust_.region(p).box;
-            double const vol = volume(p);
+            double const vol = volume(fineLevel(p));
             forEach(root.leaves(), [&](auto const &x) {
                 sample(p, int(patch.flatten(x)), vol, nullptr, nullptr);
             });
         } else {
-            for (auto const &leaf : group)
-                sample(leaf.patch, leaf.index, volume(leaf.patch), leaf.input, leaf.output);
+            // The coarse cell is fixed. Adjacent leaves at the same level
+            // have equal volumes even when they belong to different patches.
+            int previous = -1;
+            double vol = 0;
+            for (auto const &leaf : group) {
+                int const level = fineLevel(leaf.patch);
+                if (level != previous) {
+                    vol = volume(level);
+                    previous = level;
+                }
+                sample(leaf.patch, leaf.index, vol, leaf.input, leaf.output);
+            }
         }
     }
 
