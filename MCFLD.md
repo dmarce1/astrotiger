@@ -287,9 +287,14 @@ own census slot. Tallies are accumulated in double precision and can differ
 in the last bits when the order of atomic additions changes.
 
 For adaptive planar cuts add `--mcfld.subcellInterface=true` to the
-single-locality or distributed CUDA command above. The CPU reconstructs
-the frozen planes, clips entry polygons, computes moving-frame acceptance
-and assembles the diffusion rows. Each CUDA packet owner tests the
+single-locality or distributed CUDA command above. From the frozen
+extinction coefficients CUDA reconstructs planes, both clipped volumes
+and diffusion centroids. It clips shared and streaming apertures, including
+the embedded section and each HPX owner's entry polygons. A coarse/fine
+pair uses the fine face. Both images use the same coupled area. The host
+orders the faces, computes optical resistance and moving-frame acceptance,
+and assembles the diffusion rows. Geometry uses batches of at most 2048
+leaves or candidate faces, with no extra locality exchange. Each CUDA packet owner tests the
 embedded plane against the Cartesian crossing, resolves the receiving
 aperture and handles conversion, reflection, recoil and streaming placement.
 The original incident weight and direction follow migrating histories

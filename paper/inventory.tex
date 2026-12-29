@@ -15,7 +15,7 @@ The \inventorysource{src/saha_inventory.ipp}{molecular equilibrium solver} also 
 
 \runin{Short-range forces}
 The three-dimensional \inventorysource{README.md}{particle--particle particle--mesh (P$^3$M) solver} splits the potential into a Gaussian-filtered mesh term and a short-range complement \citep[Equations~20 and 21]{gadgettwo}.
-OctoII evaluates the complement directly. For mesh spacing $h$ the \inventorysource{src/gravity_p3m_grid.hpp}{grid stencil} uses a split length $0.6h$ and a cutoff $3h$.
+The CPU evaluates the complement directly. For mesh spacing $h$ the \inventorysource{src/gravity_p3m_grid.hpp}{grid stencil} uses a split length $0.6h$ and a cutoff $3h$.
 For periodic dark matter the split length is $h$. A \inventorysource{include/dark_matter_p3m.hpp}{neighbor search} supplies pairs within $5h$, with a softened core of radius $h/4$.
 Mixed runs retain the grid field for gas self-gravity and both directions of gas--particle coupling. A separate solve replaces the particle contribution to the particle force.
 Particle kicks remove net force and omit the global torque correction of the earlier mesh solver.
@@ -26,6 +26,6 @@ For a contact binary with a prescribed common surface, an optional \inventorysou
 
 \runin{Nodal Euler}
 The \inventorysource{src/nodal_amr_workers.cpp}{adaptive nodal driver} now distributes patches and can subcycle in time.
-With RK the fine stages use linearly interpolated coarse traces. The sum of the fine flux integrals replaces the provisional coarse flux.
+At \texttt{51f470a6} the RK fine stages used linearly interpolated coarse traces. Section~\ref{sec:across} describes the replacement. The sum of the fine flux integrals replaces the provisional coarse flux.
 This interpolation can limit the order at the interface even with cubic spatial modes.
 With ADER the fine stages sample the coarse predictor and the \inventorysource{src/nodal_amr_step.hpp}{coarse correction} waits for the integrated fine flux.

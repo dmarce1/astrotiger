@@ -8,6 +8,7 @@
 
 #include "grrad_cuda_moment_data.hpp"
 #include "grrad_cuda_moments.hpp"
+#include "grrad_cuda_stage.hpp"
 
 namespace grrad::gpu {
 
@@ -80,7 +81,7 @@ namespace {
     }
 }    // namespace
 
-void evaluate(Transport const& transport, std::size_t bands,
+static void evaluateBatch(ResidentStage *stage, Transport const& transport, std::size_t bands,
     std::span<fo_ccz4::State const> geometry, std::span<double const> input, std::span<double> rhs,
     std::span<double> flux, std::span<Material const> matter, std::span<State> gasGain,
     std::span<Moments> stress, std::span<double> positive, std::span<double> negative) {
@@ -89,12 +90,12 @@ void evaluate(Transport const& transport, std::size_t bands,
         throw std::invalid_argument("CUDA P_N supports degrees zero through eight");
     }
     auto const nf = transport.fields();
-    bool const pn = transport.pn(), spectral = !positive.empty() || !negative.empty();
+    bool const pn = transport.pn(), spectral = stage ? bands > 1 : !positive.empty() || !negative.empty();
     bool const entropy = !pn && transport.degree() >= 2;
     if (!bands || bands > input.size() / nf || input.size() % (bands * nf) ||
-        rhs.size() != input.size() ||
+        (!stage && rhs.size() != input.size()) ||
         (!flux.empty() && (flux.size() % 3 || flux.size() / 3 != input.size())) ||
-        (spectral && (positive.size() != input.size() || negative.size() != input.size()))) {
+        (!stage && spectral && (positive.size() != input.size() || negative.size() != input.size()))) {
         throw std::invalid_argument("Invalid CUDA radiation batch dimensions");
     }
     std::size_t const width = bands * nf, cells = input.size() / width;
@@ -118,7 +119,7 @@ void evaluate(Transport const& transport, std::size_t bands,
     // No per-cell ordinate staging. CUDA reuses the rate buffer for the
     // entropy multipliers. Never split the bands belonging to a cell.
     std::size_t constexpr budget = 8 * 1024 * 1024 / sizeof(double);
-    auto const perBand = (2 + (flux.empty() ? 0 : 3) + (spectral ? 2 : 0)) * nf;
+    auto const perBand = (2 + (stage || !flux.empty() ? 3 : 0) + (spectral ? 2 : 0)) * nf;
     if (bands > (std::numeric_limits<std::size_t>::max() / sizeof(double) - 128) / perBand) {
         throw std::length_error("CUDA radiation cell too large");
     }
@@ -126,6 +127,8 @@ void evaluate(Transport const& transport, std::size_t bands,
         (fixed ? 0 : sizeof(moments::Metric) / sizeof(double)) +
         (uniform ? 0 : sizeof(moments::Medium) / sizeof(double));
     std::size_t const capacity = std::min(cells, std::max<std::size_t>(1, budget / perCell));
+    if (stage)
+        stage->allocate(input.size(), spectral);
     std::vector<moments::Metric> metrics(fixed ? 1 : capacity);
     std::vector<moments::Medium> materials(uniform ? 1 : capacity);
     std::vector<double> local(capacity * width);
@@ -162,11 +165,12 @@ void evaluate(Transport const& transport, std::size_t bands,
         auto const dst = [offset](std::span<double> a, std::size_t stride = 1) {
             return a.empty() ? nullptr : a.data() + stride * offset;
         };
+        auto const device = stage ? stage->slice(offset) : moments::Output{};
         moments::launch({transport.degree(), int(nf), int(nq), pn, fixed, uniform, !gasGain.empty(),
                             !stress.empty(), count, bands, totals},
             {metrics.data(), materials.data(), samples.data(), local.data()},
             {dst(rhs), dst(flux, 3), dst(positive), dst(negative),
-                totals ? summed.data() : nullptr});
+                totals ? summed.data() : nullptr}, stage ? &device : nullptr);
         for (std::size_t c = 0; totals && c < count; ++c) {
             double const* p = summed.data() + c * totals;
             if (!gasGain.empty()) {
@@ -185,6 +189,20 @@ void evaluate(Transport const& transport, std::size_t bands,
             }
         }
     }
+}
+
+void evaluate(Transport const& transport, std::size_t bands,
+    std::span<fo_ccz4::State const> geometry, std::span<double const> input, std::span<double> rhs,
+    std::span<double> flux, std::span<Material const> matter, std::span<State> gasGain,
+    std::span<Moments> stress, std::span<double> positive, std::span<double> negative) {
+    evaluateBatch(nullptr, transport, bands, geometry, input, rhs, flux, matter, gasGain, stress,
+        positive, negative);
+}
+
+void evaluateStage(ResidentStage &stage, Transport const &transport, std::size_t bands,
+    std::span<fo_ccz4::State const> geometry, std::span<double const> input,
+    std::span<Material const> matter, std::span<State> gasGain, std::span<Moments> stress) {
+    evaluateBatch(&stage, transport, bands, geometry, input, {}, {}, matter, gasGain, stress, {}, {});
 }
 
 }    // namespace grrad::gpu

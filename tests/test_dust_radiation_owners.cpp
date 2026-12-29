@@ -1,6 +1,8 @@
 // Independent affine-field oracle for radiation pressure on resident AMR leaves.
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -141,6 +143,62 @@ Budget drag(dust::Links const &links, dust::LeafMesh &dust) {
     return change;
 }
 
+// Equal radii and densities need not mean equal optics. Compare every
+// component after undoing a different three-cycle on each locality.
+void permutations(Checks &checks, dust::Links const &links, d::CouplingPlan const &plan,
+    dust::LeafMesh &dust, amr::M1Mesh &light, dust::Traffic expected) {
+    auto const run = [&](std::size_t shift) {
+        auto local = [&](auto k) { return (k + shift) % sizes.size(); };
+        auto grains = sizes;
+        auto properties = optics;
+        for (std::size_t k = 0; k < sizes.size(); ++k) {
+            grains[local(k)] = k == 2 ? sizes[0] : sizes[k];
+            properties[local(k)] = k == 2 ? dust::Optics{.37, -.1, .07} : optics[k];
+        }
+        cells(dust, [&](auto p, auto i, Vector x, double) {
+            for (std::size_t k = 0; k < sizes.size(); ++k)
+                dust.cell(p, i)[local(k)] = grain(x, k, sizes.size(), false);
+        });
+        cells(light, [&](auto p, auto i, Vector x, double) {
+            light.state(p)[i] = photon(x, sizes.size(), false);
+        });
+        auto const snapshot = [&] {
+            std::vector<std::uint64_t> values;
+            auto const add = [&](double v) { values.push_back(std::bit_cast<std::uint64_t>(v)); };
+            cells(dust, [&](auto p, auto i, Vector, double) {
+                for (std::size_t k = 0; k < sizes.size(); ++k) {
+                    auto const &u = dust.cell(p, i)[local(k)];
+                    add(u.rho);
+                    for (auto x : u.momentum) add(x);
+                    add(u.thermal);
+                }
+            });
+            cells(light, [&](auto p, auto i, Vector, double) {
+                for (auto x : light.state(p)[i]) add(x);
+            });
+            return values;
+        };
+        auto const exchange = [&](auto const &table) {
+            dust::RadiationPressure const pressure(grains, table, ratio);
+            return dust::exchangeRadiation(links, plan, dust, s, light, r, pressure, dt);
+        };
+        if (shift && links.sites > 1) {
+            auto const before = snapshot();
+            auto wrong = properties;
+            // Same effective pressure, different raw scattering and absorption.
+            if (links.me) wrong[local(0)] = {0., 0., .5};
+            checks.rejects([&] { exchange(wrong); });
+            checks.require(before == snapshot(), "gray veto published a change");
+        }
+        auto const t = exchange(properties);
+        checks.require(t.bytes == expected.bytes && t.packets == expected.packets,
+            "grain permutation changed gray traffic");
+        return snapshot();
+    };
+    auto const common = run(0);
+    checks.require(common == run(1 + links.me), "different gray results after permutation");
+}
+
 void exercise(Checks &checks, dust::Links const &links, bool fineDust, bool reverse,
     std::size_t bins, bool withGas = false) {
     globalOptions.amr.ratio = withGas ? 2 : 3;
@@ -214,6 +272,7 @@ void exercise(Checks &checks, dust::Links const &links, bool fineDust, bool reve
     compare(true);
     auto const gas = withGas ? drag(links, dust) : Budget{};
     auto const after = measure(dust, light);
+    if (bins == sizes.size() && !withGas) permutations(checks, links, plan, dust, light, traffic);
     std::size_t remote = 0, splits = 0;
     plan.visit(dust, s, light, r, [&](auto const &tile, auto a, auto b) {
         if (a == links.me && a != b) {

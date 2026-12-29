@@ -113,10 +113,9 @@ static_assert(checkWeights<false, false>() && checkWeights<false, true>() &&
     checkWeights<true, false>() && checkWeights<true, true>());
 
 // Same graded slices and axis order as expandTotal.
-template <Policy P, int D>
-void synthesize(Value<P> const* input, Value<P>* output) {
+template <Policy P, int D, bool defer = false>
+[[gnu::always_inline]] inline void expandLines(Value<P> const* input, auto& partial) {
     using Lines = dg_detail::ModeLines<D, order, Degree::total>;
-    std::array<std::array<Value<P>, Lines::count>, width> partial;
     dg_detail::forEachLine(std::make_integer_sequence<int, Lines::count>{}, [&]<int j>() {
         constexpr int length = Lines::length(0, j);
         std::array<Value<P> const*, length> x;
@@ -128,7 +127,7 @@ void synthesize(Value<P> const* input, Value<P>* output) {
             (P == Policy::optimized || P == Policy::guarded || P == Policy::specialized)) {
             optimized::pair<true, length, P == Policy::guarded, P == Policy::specialized>(
                 partial[0][j], partial[3][j], x, w[0].data(), w[3].data());
-            optimized::pair<false, length, P == Policy::guarded, P == Policy::specialized>(
+            optimized::pair<false, length, P == Policy::guarded, P == Policy::specialized, defer>(
                 partial[1][j], partial[2][j], x, w[1].data(), w[2].data());
         } else {
             for (int i = 0; i < width; ++i) {
@@ -136,11 +135,45 @@ void synthesize(Value<P> const* input, Value<P>* output) {
             }
         }
     });
+}
+
+template <Policy P, int D>
+void synthesize(Value<P> const* input, Value<P>* output) {
+    using Lines = dg_detail::ModeLines<D, order, Degree::total>;
+    std::array<std::array<Value<P>, Lines::count>, width> partial;
+    expandLines<P, D>(input, partial);
     for (int i = 0; i < width; ++i) {
         if constexpr (D == 1) {
             output[i] = partial[i][0];
         } else {
             synthesize<P, D - 1>(partial[i].data(), output + i * ipow(width, D - 1));
+        }
+    }
+}
+
+template <Policy P, int D, bool normal, bool defer = false>
+[[gnu::always_inline]] inline void contractLines(auto const& read, Value<P>* output) {
+    using Lines = dg_detail::ModeLines<D, order - 1, Degree::total>;
+    for (int j = 0; j < Lines::count; ++j) {
+        std::array<Value<P> const*, width> x;
+        for (int i = 0; i < width; ++i) {
+            x[i] = read(i, j);
+        }
+        for (int k = 0; k < Lines::length(0, j); ++k) {
+            auto const& row =
+                normal ? rows<P, Matrices::derivative>[k] : rows<P, Matrices::analysis>[k];
+            auto& target = output[Lines::template index<0>(j, k)];
+            if constexpr (P == Policy::specialized) {
+                if (k == 0) {
+                    optimized::projectFixed<normal, false, defer && !normal>(target, x, row.data());
+                } else {
+                    optimized::projectFixed<normal, true>(target, x, row.data());
+                }
+            } else if constexpr (P == Policy::optimized || P == Policy::guarded) {
+                optimized::projectRow<P == Policy::guarded>(target, x, row.data());
+            } else {
+                target = applyRow<P, false>(x, row);
+            }
         }
     }
 }
@@ -158,29 +191,41 @@ void project(Value<P> const* input, Value<P>* output) {
         }
         input = partial.data();
     }
-    for (int j = 0; j < count; ++j) {
-        std::array<Value<P> const*, width> x;
-        for (int i = 0; i < width; ++i) {
-            x[i] = input + j + i * count;
-        }
-        for (int k = 0; k < Lines::length(0, j); ++k) {
-            auto const& row =
-                normal ? rows<P, Matrices::derivative>[k] : rows<P, Matrices::analysis>[k];
-            auto& target = output[Lines::template index<0>(j, k)];
-            if constexpr (P == Policy::specialized) {
-                if (k == 0) {
-                    optimized::projectFixed<normal, false>(target, x, row.data());
-                } else {
-                    optimized::projectFixed<normal, true>(target, x, row.data());
-                }
-            } else if constexpr (P == Policy::optimized || P == Policy::guarded) {
-                optimized::projectRow<P == Policy::guarded>(target, x, row.data());
-            } else {
-                target = applyRow<P, false>(x, row);
+    contractLines<P, D, normal>([&](int i, int j) { return input + j + i * count; }, output);
+}
+
+// One scratch slice per axis, initialized once for the entire field. A
+// child consumes its input completely before overwriting the same slice
+// with the shorter projected prefix. Only four nodal blocks are live.
+template <int D>
+struct Stream {
+    using Lines = dg_detail::ModeLines<D, order, Degree::total>;
+    std::array<std::array<Block, Lines::count>, width> slice;
+    struct Leaf {};
+    [[no_unique_address]] std::conditional_t<D == 1, Leaf, Stream<D - 1>> child;
+
+    template <bool normal = true>
+    void apply(Block const* input, Block* output) {
+        constexpr auto p = Policy::specialized;
+        expandLines<p, D, true>(input, slice);
+        if constexpr (D == 1) {
+            static_assert(!normal && Lines::count == 1 && outputs<1> == 2);
+            std::array<Block const*, width> x;
+            for (int i = 0; i < width; ++i) {
+                optimized::squareHalf(slice[i][0]);
+                x[i] = &slice[i][0];
             }
+            auto const& w = rows<p, Matrices::analysis>;
+            optimized::projectFlux(output[0], output[1], x, w[0].data(), w[1].data());
+        } else {
+            static_assert(outputs<D - 1> <= Lines::count);
+            for (auto& row : slice) {
+                child.template apply<false>(row.data(), row.data());
+            }
+            contractLines<p, D, normal, true>([&](int i, int j) { return &slice[i][j]; }, output);
         }
     }
-}
+};
 
 template <Policy P, int D>
 auto volume(std::array<Value<P>, modes<D>> const& input) {

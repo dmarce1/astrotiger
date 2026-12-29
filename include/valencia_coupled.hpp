@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <stdexcept>
 
 #include "fo_ccz4.hpp"
 #include "fo_ccz4_dg.hpp"
@@ -70,7 +71,13 @@ struct Coupling {
             return {waves.lower(), waves.upper()};
         } else {
             // The light-speed GRMHD cleaning modes enclose the fast modes.
-            double const c = gas.lapse * std::sqrt(gas.phi2 * gas.metric.inv[d][d]);
+            if (d < 0 || d >= 3) {
+                throw std::invalid_argument("GRMHD flux axis must be 0, 1 or 2");
+            }
+            double const inverse = gas.metric.inv[d][d];
+            double const c = detail::wideSpeeds(gas.lapse, gas.phi2, inverse)
+                ? double(gas.lapse * std::sqrt(static_cast<long double>(gas.phi2) * inverse))
+                : gas.lapse * std::sqrt(gas.phi2 * inverse);
             double const shift = g[fo_ccz4::beta + d];
             return {-shift - c, -shift + c};
         }

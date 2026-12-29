@@ -787,8 +787,11 @@ namespace {
         // A signed box with vanishing monopole can still have higher moments.
         // On a full isolated level only the physical boundary clips sources.
         // Preserve reflection order, packet boundaries and the scalar tail.
+        // Keep both dense paths out of downward. Otherwise GCC 13 inlines
+        // the isolated path and emits extra loads in the packet loops.
         template <bool denseIsolated>
-        void pairM2L(Level const& level, Index const* target, unsigned valid, Tensor* field) const
+        [[gnu::noinline]] void pairM2L(
+            Level const& level, Index const* target, unsigned valid, Tensor* field) const
             requires(D == 3)
         {
             for (std::size_t k = 0; k < table.reflections.size(); ++k) {

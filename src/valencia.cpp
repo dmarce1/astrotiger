@@ -5,6 +5,7 @@
 #include "hybrid_recovery.hpp"
 #include "srhd_state.hpp"
 #include "valencia.hpp"
+#include "valencia_flux.hpp"
 
 namespace valencia {
 namespace {
@@ -161,26 +162,24 @@ Point::Point(fo_ccz4::State const &g, Conserved const &u, Eos eos,
 
 Conserved Point::flux(fo_ccz4::State const &g, Conserved const &u, int axis) const {
     checkAxis(axis);
-    double const v = primitive.velocity[axis];
-    double const transport = lapse * v - g[fo_ccz4::beta + axis];
-    double const pressure = lapse * volume * primitive.pressure;
-    Conserved result;
-    for (int i = 0; i < tau; ++i) {
-        result[i] = u[i] * transport;
-    }
-    result[axis] += pressure;
-    result[tau] = std::fma(pressure, v, u[tau] * transport);
-    return result;
+    return detail::pointFlux(*this, u, g[fo_ccz4::beta + axis], axis);
 }
 
 Eigenvalues<double, 5> Point::eigenvalues(fo_ccz4::State const &g, int axis) const {
     checkAxis(axis);
-    double const v = primitive.velocity[axis];
-    double const center = v * advectiveWeight_;
-    double const inverseMetric = phi2 * metric.inv[axis][axis];
-    double const width = std::sqrt(acousticWeight_ * std::max(0., inverseMetric - v * center));
-    double const shift = g[fo_ccz4::beta + axis];
-    return {lapse * (center - width) - shift, lapse * v - shift, lapse * (center + width) - shift};
+    auto const waves = [&]<class Real>() -> Eigenvalues<double, 5> {
+        Real const v = primitive.velocity[axis];
+        Real const center = v * advectiveWeight_;
+        Real const inverseMetric = Real(phi2) * metric.inv[axis][axis];
+        Real const width = std::sqrt(acousticWeight_ * std::max(Real(0), inverseMetric - v * center));
+        Real const shift = g[fo_ccz4::beta + axis];
+        return {double(lapse * (center - width) - shift), double(lapse * v - shift),
+            double(lapse * (center + width) - shift)};
+    };
+    if (detail::wideSpeeds(lapse, phi2, metric.inv[axis][axis])) [[unlikely]] {
+        return waves.template operator()<long double>();
+    }
+    return waves.template operator()<double>();
 }
 
 double Point::maxSpeed(fo_ccz4::State const &g, int axis) const {
@@ -192,8 +191,25 @@ Conserved hll(fo_ccz4::State const &gl, Conserved const &ul, Point const &left,
     fo_ccz4::State const &gr, Conserved const &ur, Point const &right, int axis) {
     auto const l = left.eigenvalues(gl, axis);
     auto const r = right.eigenvalues(gr, axis);
-    return hll(ul, ur, left.flux(gl, ul, axis), right.flux(gr, ur, axis),
-        std::min(l.lower(), r.lower()), std::max(l.upper(), r.upper()));
+    Conserved result;
+    detail::faceFlux(gl, ul, left, gr, ur, right, axis, std::min(l.lower(), r.lower()),
+        std::max(l.upper(), r.upper()), [&](std::size_t i, auto f, auto, auto) {
+            result[i] = double(f);
+        });
+    return result;
+}
+
+void hllCorrections(fo_ccz4::State const &gl, Conserved const &ul,
+    fo_ccz4::State const &gr, Conserved const &ur, Eos eos, int axis,
+    Conserved &dl, Conserved &dr) {
+    Point const left(gl, ul, eos), right(gr, ur, eos);
+    auto const l = left.eigenvalues(gl, axis);
+    auto const r = right.eigenvalues(gr, axis);
+    detail::faceFlux(gl, ul, left, gr, ur, right, axis, std::min(l.lower(), r.lower()),
+        std::max(l.upper(), r.upper()), [&](std::size_t i, auto f, auto fl, auto fr) {
+            dl[i] = double(f - fl);
+            dr[i] = double(fr - f);
+        });
 }
 
 } // namespace valencia

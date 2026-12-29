@@ -1,6 +1,7 @@
 # Called after the project enables CUDA. The typed bridge stays in the
 # host library, so NVCC never has to parse Boost.Units or HPX.
-add_library(mcfld_cuda STATIC src/mcfld/cuda_transport.cu src/mcfld/cuda_diffusion.cu)
+add_library(mcfld_cuda STATIC src/mcfld/cuda_transport.cu src/mcfld/cuda_diffusion.cu
+  src/mcfld/cuda_geometry.cu)
 target_include_directories(mcfld_cuda PRIVATE ${PROJECT_SOURCE_DIR}/include)
 set_target_properties(mcfld_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
 target_sources(mcfld PRIVATE src/mcfld/cuda_transport.cpp)

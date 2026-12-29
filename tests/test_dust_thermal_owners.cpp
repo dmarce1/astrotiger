@@ -1,6 +1,8 @@
 // Manufactured multigroup thermal solution on independently owned leaves.
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -78,16 +80,25 @@ struct Oracle {
         return kappa[k][g] * (variable ? 1. - .25 * temperature(center, k) : 1.);
     }
 
-    dust::ThermalModel model(bool mismatch = false) const {
+    dust::ThermalModel model(bool mismatch = false, bool flip = false, bool equal = false) const {
+        auto grains = sizes;
+        if (equal) grains[1] = grains[0];
+        if (flip) std::swap(grains[0], grains[1]);
         if (!variable) {
             auto capacity = cv;
+            auto rows = optics;
+            if (equal) capacity[1] = capacity[0];
             if (mismatch) capacity[0] *= 2.;
-            return {sizes, capacity, upper, optics, ratio};
+            if (flip) {
+                std::swap(capacity[0], capacity[1]);
+                for (int g = 0; g < 3; ++g) std::swap(rows[g], rows[g + 3]);
+            }
+            return {grains, capacity, upper, rows, ratio};
         }
         std::array<dust::MaterialTable, 2> tables;
         for (std::size_t k = 0; k < sizes.size(); ++k) {
             tables[k] = dust::MaterialTable::sample(std::array{0., 2 * unit}, 3,
-                [&](double t) { return cv[k] * (.5 + t / unit); },
+                [&](double t) { return cv[equal ? 0 : k] * (.5 + t / unit); },
                 [&](double t, std::size_t g) {
                     auto o = optics[3 * k + g];
                     o.absorption *= 1. - .25 * t / unit;
@@ -96,7 +107,8 @@ struct Oracle {
                 });
         }
         if (mismatch) tables[1].optics.back().scattering *= .9;
-        return {sizes, upper, tables, ratio};
+        if (flip) std::swap(tables[0], tables[1]);
+        return {grains, upper, tables, ratio};
     }
 
     double heat(Vector center, std::size_t k, std::size_t g, double e) const {
@@ -205,6 +217,52 @@ void exercise(Checks &checks, dust::Links const &links, bool fineDust, bool reve
     }
     auto const traffic = exchange(dt);
     fields(false, true);
+    // Match raw bits in physical order, including temperatures recovered
+    // from the local heat law. In the equal case only optical rows differ.
+    auto const snapshot = [&](dust::ThermalModel const &m, bool flip) {
+        std::vector<std::uint64_t> values;
+        auto const add = [&](double v) { values.push_back(std::bit_cast<std::uint64_t>(v)); };
+        cells(grains, [&](auto p, auto i, Vector, double) {
+            for (std::size_t k = 0; k < sizes.size(); ++k) {
+                auto const local = flip ? 1 - k : k;
+                auto const &u = grains.cell(p, i)[local];
+                add(u.rho);
+                for (auto x : u.momentum) add(x);
+                add(u.thermal);
+                add(m.temperature(u, local));
+            }
+        });
+        for (auto &band : bands)
+            cells(band, [&](auto p, auto i, Vector, double) {
+                for (auto x : band.state(p)[i]) add(x);
+            });
+        return values;
+    };
+    auto const repeat = [&](bool flip, bool equal) {
+        fields(true, false);
+        if (flip) cells(grains, [&](auto p, auto i, Vector, double) {
+            auto cell = grains.cell(p, i);
+            std::swap(cell[0], cell[1]);
+        });
+        auto const local = oracle.model(false, flip, equal);
+        auto const apply = [&](auto const &m) {
+            return dust::exchangeThermal(links, plan, grains, s, bands, r, m, dt);
+        };
+        if (equal && links.sites > 1) {
+            auto const before = snapshot(local, flip);
+            checks.rejects([&] { apply(oracle.model(links.me != 0, flip, equal)); });
+            checks.require(before == snapshot(local, flip), "material veto published a change");
+        }
+        auto const t = apply(local);
+        checks.require(t.bytes == traffic.bytes && t.packets == traffic.packets,
+            "permutation changed thermal traffic");
+        return snapshot(local, flip);
+    };
+    bool const flip = links.sites == 1 || (links.me == 0) == reverse;
+    auto const common = snapshot(model, false);
+    checks.require(common == repeat(flip, false), "thermal order changed result");
+    auto const tied = repeat(false, true);
+    checks.require(tied == repeat(flip, true), "equal-size grains crossed optical rows");
     std::size_t expected = 0;
     plan.visit(grains, s, bands.front(), r, [&](auto const &tile, auto coarse, auto fine) {
         if (coarse == fine) return;

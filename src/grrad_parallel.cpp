@@ -11,8 +11,8 @@
 #include "valencia_coupled.hpp"
 #ifdef GRRAD_CUDA
 #include "grrad_cuda_exchange.hpp"
-#include "grrad_cuda_moments.hpp"
 #include "grrad_cuda_packets.hpp"
+#include "grrad_cuda_stage.hpp"
 #endif
 
 namespace grrad {
@@ -25,40 +25,43 @@ struct Evaluation {
     std::vector<detail::Projection> projection;
     std::vector<detail::EdgeWeights> edge;
 
-    void resize(Grid const &g) {
-        auto const n = g.width() * g.points;
-        source.resize(n);
-        flux.resize(n * 3);
+    void resize(Grid const &g, bool resident = false) {
+        if (!resident) {
+            auto const n = g.width() * g.points;
+            source.resize(n);
+            flux.resize(n * 3);
+            if (g.bands > 1) {
+                blue.resize(n);
+                red.resize(n);
+            }
+        }
         if (g.bands > 1) {
-            blue.resize(n);
-            red.resize(n);
             projection.resize(g.points);
             edge.resize(g.bands - 1);
         }
     }
 
-    void run(Parallel const &p, Grid const &g, std::span<double const> u,
-        std::span<double> result) const {
-        auto const w = g.width();
-        std::vector<double> halo;
-        if (g.split) {
-            auto const slab = g.plane();
-            halo.resize(4 * slab * w);
-            for (std::size_t i = 0; i < 2 * slab; ++i) {
-                auto const row = i % slab / (g.nodes / g.order[0]);
-                auto const side = i / slab;
-                auto const cell = row * g.cells[0] + side * (g.cells[0] - 1);
-                auto const point = cell * g.nodes + (i % (g.nodes / g.order[0])) * g.order[0]
-                    + side * (g.order[0] - 1);
-                double *dest = halo.data() + 2 * i * w;
-                std::copy_n(u.data() + point * w, w, dest);
+    std::vector<double> traces(Grid const &g, std::span<double const> u) const {
+        auto const w = g.width(), count = 2 * g.plane();
+        std::vector<double> halo(2 * count * w);
+        for (std::size_t i = 0; i < count; ++i) {
+            auto const point = g.tracePoint(i);
+            double *dest = halo.data() + 2 * i * w;
+            std::copy_n(u.data() + point * w, w, dest);
+            if (!flux.empty()) {
                 for (std::size_t b = 0; b < g.bands; ++b) {
                     std::copy_n(flux.data() + 3 * (point * w + b * g.fields), g.fields,
                         dest + w + b * g.fields);
                 }
             }
-            halo = p.faces(std::move(halo));
         }
+        return halo;
+    }
+
+    void run(Parallel const &p, Grid const &g, std::span<double const> u,
+        std::span<double> result) const {
+        std::vector<double> halo;
+        if (g.split) halo = p.faces(traces(g, u));
         detail::Fields const data{u.data(), flux.data(), source.data(), halo.data(),
             blue.data(), red.data(), projection.data(), edge.data()};
 #ifdef GRRAD_CUDA
@@ -113,6 +116,10 @@ double Parallel::stage(Transport &tr, Shape orders, Vec const &dx, double dt, bo
     Vec &speed) const {
     Grid g{};
     Evaluation e;
+#ifdef GRRAD_CUDA
+    gpu::ResidentStage resident;
+    std::vector<double> halo;
+#endif
     double spectral = 0;
     Vote v{};
     auto const globalVote = checked([&] {
@@ -169,7 +176,7 @@ double Parallel::stage(Transport &tr, Shape orders, Vec const &dx, double dt, bo
                 }
             }
         }
-        e.resize(g);
+        e.resize(g, device());
         if (g.bands > 1) {
             for (std::size_t b = 0; b < g.bands - 1; ++b) {
                 double const x = groups[b].upper;
@@ -189,7 +196,12 @@ double Parallel::stage(Transport &tr, Shape orders, Vec const &dx, double dt, bo
         }
 #ifdef GRRAD_CUDA
         if (device()) {
-            gpu::evaluate(tr, g.bands, geometry, u, e.source, e.flux, matter, gain, stress, e.blue, e.red);
+            gpu::evaluateStage(resident, tr, g.bands, geometry, u, matter, gain, stress);
+            // Finish all fallible packing before the vote that precedes faces().
+            if (g.split) {
+                halo = e.traces(g, u);
+                resident.copyFaces(g, halo.data());
+            }
             return;
         }
 #endif
@@ -203,7 +215,16 @@ double Parallel::stage(Transport &tr, Shape orders, Vec const &dx, double dt, bo
     if (!nodal && !(dt * (inv + spectral * globalVote[3]) <= 1 + 8 * std::numeric_limits<double>::epsilon())) {
         throw std::domain_error("GR radiation transport CFL exceeds one");
     }
-    checked([&] { e.run(*this, g, u, out); });
+    checked([&] {
+#ifdef GRRAD_CUDA
+        if (device()) {
+            if (g.split) halo = faces(std::move(halo));
+            resident.apply(g, u.data(), halo.data(), e.projection.data(), e.edge.data(), out.data());
+            return;
+        }
+#endif
+        e.run(*this, g, u, out);
+    });
     return inv == 0 ? std::numeric_limits<double>::infinity() : 1 / inv;
 }
 

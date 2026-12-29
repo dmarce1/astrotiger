@@ -5,6 +5,7 @@
 
 #include "grmhd.hpp"
 #include "hybrid_recovery.hpp"
+#include "valencia_flux.hpp"
 
 namespace grmhd {
 namespace {
@@ -249,40 +250,7 @@ Conserved Point::flux(fo_ccz4::State const &g, Conserved const &u, int axis) con
     if (axis < 0 || axis >= 3) {
         throw std::invalid_argument("GRMHD flux axis must be 0, 1 or 2");
     }
-    double const v = primitive.velocity[axis];
-    double const shift = g[fo_ccz4::beta + axis];
-    double const transport = lapse * v - shift;
-    double const pressure = lapse * volume * totalPressure;
-    double const normal = lapse * u[magnetic + axis];
-    double const cleaningFlux = lapse * phi2 * u[cleaning];
-    Conserved result;
-    // A magnetic tension term can exceed double before its cancellation
-    // with total pressure, including for a static field along the normal.
-    auto const stressFlux = [&](double scale, double restore) {
-        double const scaledNormal = scale * normal;
-        for (int j = 0; j < 3; ++j) {
-            result[j] = (scale * u[j]) * transport - scaledNormal * lowerTension[j];
-        }
-        result[axis] += scale * pressure;
-        for (int j = 0; j < 3; ++j) {
-            result[j] *= restore;
-        }
-        // Match the Valencia work term exactly at zero magnetic field.
-        double const work = std::fma(scale * pressure, v, (scale * u[tau]) * transport);
-        result[tau] = restore * (work - scaledNormal * magneticVelocity_);
-    };
-    if (energy >= 0x1p1022 && normal != 0) [[unlikely]] {
-        stressFlux(0.25, 4.);
-    } else {
-        stressFlux(1., 1.);
-    }
-    for (int j = 0; j < 3; ++j) {
-        result[magnetic + j] = u[magnetic + j] * transport - normal * primitive.velocity[j]
-            + cleaningFlux * metric.inv[axis][j];
-    }
-    result[mass] = u[mass] * transport;
-    result[cleaning] = normal - shift * u[cleaning];
-    return result;
+    return valencia::detail::pointFlux(*this, u, g[fo_ccz4::beta + axis], axis);
 }
 
 } // namespace grmhd

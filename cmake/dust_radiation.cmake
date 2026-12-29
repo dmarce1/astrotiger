@@ -13,6 +13,7 @@ if(OCTOII_AMR_LAUNCHER)
 endif()
 
 add_executable(dust_thermal_tests tests/test_dust_thermal.cpp tests/test_dust_collisions.cpp
+  tests/test_dust_phase.cpp
   src/radiation.cpp src/random.cpp)
 target_link_libraries(dust_thermal_tests PRIVATE dust_thermal GTest::gtest_main ${OCTOII_STACKTRACE_LIBRARY})
 add_test(NAME Dust.Multigroup COMMAND dust_thermal_tests)
