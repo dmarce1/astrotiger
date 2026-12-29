@@ -4,6 +4,7 @@
 import csv
 import itertools
 import json
+import math
 import re
 from pathlib import Path
 import sys
@@ -138,6 +139,28 @@ class Coverage(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "vertical energy"):
                 coverage.check_vertical_energy(path, 3, 8, .03125, .0625)
 
+    def test_su_olson_volume(self):
+        cases, _ = coverage.read_manifest()
+        for name in coverage.SOURCE_VOLUME:
+            self.assertEqual(cases[name], ["rad", 12])
+            self.assertIn("--run.finalTime=11.125", coverage.options(name, *cases[name]))
+        heat = 2500 + 27000 * 2.e-10
+        state = dict(boundary_left=0, boundary_right=0, source_integral=4500,
+                     material_integral=heat, radiation_integral=2000)
+        coverage.check_su_volume(state, 2000, heat)
+        original = dict(state, energy_residual=1.e-16)
+        rounded = dict(original, source_integral=4500 + math.ulp(4500.))
+        coverage.check_source_diagnostics(original, rounded)
+        for key, value in (("source_integral", 4500 - math.ulp(4500.)), ("boundary_right", 1.e-20),
+                           ("energy_residual", .001)):
+            with self.assertRaises(ValueError):
+                coverage.check_source_diagnostics(rounded, {**original, key: value})
+        for key in state:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_su_volume({**state, key: 1}, 2000, heat)
+        with self.assertRaises(ValueError):
+            coverage.check_su_volume(state, 2000 / 27000, heat / 27000)
+
     def test_marshak_volume_balance(self):
         state = dict(boundary_left=.3, boundary_right=-.01, material_integral=.19, radiation_integral=.1)
         coverage.check_marshak_volume(state, .1, .19)
@@ -156,7 +179,8 @@ class Coverage(unittest.TestCase):
             if name in coverage.WALL_VOLUME:
                 expected = ["rad", 12]
                 flags = coverage.options(name, *self.cases[name])
-                self.assertIn("--run.finalTime=.25", flags)
+                stop = "11.125" if name in coverage.SOURCE_VOLUME else ".25"
+                self.assertIn("--run.finalTime=" + stop, flags)
                 self.assertIn("--output.interval=5", flags)
             self.assertEqual(self.cases[name], expected)
         row = dict(E=1, Hx=.5, Pxx=.4, Pyy=.3, Qxxx=.25, Qxyy=.125, Qxxy=0, Qxxz=0, Qxyz=0, Qyyy=0, Qyyz=0)

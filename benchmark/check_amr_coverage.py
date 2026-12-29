@@ -62,7 +62,8 @@ MACH = ("double_mach", "double_mach_3d")
 DISK = ("keplerian_disk", "keplerian_disk_3d")
 PHYSICAL = (*DISK, "implosion", "implosion_3d", "noh", "noh_3d", *RT, *MACH)
 GRAY_VOLUME = tuple(f"radiation_3d_m{degree}" for degree in range(1, 4))
-WALL_VOLUME = tuple(f"marshak_3d_m{degree}" for degree in range(1, 4))
+SOURCE_VOLUME = tuple(f"su_olson_3d_m{degree}" for degree in range(1, 4))
+WALL_VOLUME = SOURCE_VOLUME + tuple(f"marshak_3d_m{degree}" for degree in range(1, 4))
 VOLUME_MOMENTS = GRAY_VOLUME + WALL_VOLUME + tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
                        for degree in (1, 2, 3))
 SLAB_P1 = "gaussian_pulse_p1"
@@ -101,7 +102,7 @@ def options(problem, family, width, threshold=0.08):
     if problem in MACH + DISK:
         stop = ".02"
     if problem in VOLUME_MOMENTS:
-        stop = ".25" if problem in WALL_VOLUME else ".06"
+        stop = "11.125" if problem in SOURCE_VOLUME else ".25" if problem in WALL_VOLUME else ".06"
     interval = 4 if problem == ROTOR else 0
     result = [f"--run.problem={problem}", f"--grid.cellsPerAxis={width}",
               f"--run.finalTime={stop}", "--output.enabled=true", "--amr.levels=1",
@@ -890,7 +891,7 @@ def check_wall_residuals(serial, distributed):
     key = "energy_residual"
     if (any(not 0 <= float(s[key]) <= 1.e-12 for s in (serial, distributed)) or
             serial != {**distributed, key: serial[key]}):
-        raise ValueError("inconsistent Marshak diagnostics")
+        raise ValueError("inconsistent wall diagnostics")
 
 
 def check_marshak_volume(state, radiation, heat):
@@ -902,9 +903,28 @@ def check_marshak_volume(state, radiation, heat):
         raise ValueError("invalid Marshak volume energy balance")
 
 
+def check_source_diagnostics(serial, distributed):
+    # This sum includes a rounded partial contribution from each remote owner.
+    a, b = (float(s["source_integral"]) for s in (serial, distributed))
+    if not max(abs(a - b), abs(a - 4500), abs(b - 4500)) <= math.ulp(4500.):
+        raise ValueError("inconsistent Su-Olson dose")
+    check_wall_residuals(serial, dict(distributed, source_integral=serial["source_integral"]))
+
+
+def check_su_volume(state, radiation, heat):
+    # Reflecting x faces and periodic transverse faces. The 0.5-wide source is on until t=10.
+    if (float(state["boundary_left"]) != 0 or float(state["boundary_right"]) != 0 or
+            not abs(float(state["source_integral"]) - 4500) <= math.ulp(4500.) or
+            not math.isclose(radiation, float(state["radiation_integral"]), rel_tol=1.e-9) or
+            not math.isclose(heat, float(state["material_integral"]), rel_tol=1.e-12) or
+            not math.isclose(radiation + heat, 4500 + 27000 * 2.e-10, rel_tol=1.e-12)):
+        raise ValueError("invalid Su-Olson volume energy balance")
+
+
 def compare_volume_moments(args, root, name, width, *threshold):
     flags = options(name, "rad", width, *threshold)
     wall = name in WALL_VOLUME
+    source = name in SOURCE_VOLUME
     for distributed in (False, True):
         folder = root / ("two" if distributed else "one")
         folder.mkdir()
@@ -912,19 +932,21 @@ def compare_volume_moments(args, root, name, width, *threshold):
         setup, state = fields(output, "problem="), fields(output, "nx=")
         report = fields(output, f"volume_{name[-2:]} ")
         if wall:
-            state.update(fields(output, "boundary_left="))
+            state.update(fields(output, "source_integral=" if source else "boundary_left="))
         if not distributed:
             reference = setup, state
             mesh = report["cells"], report["fine_cells"], report["corrected"]
     # Wall energy is summed per owner, with remote terms rounded to double.
     # Check both residuals and retain the raw values, even when the fields match.
     serial = reference[1]
-    if wall:
+    if source:
+        check_source_diagnostics(serial, state)
+    elif wall:
         check_wall_residuals(serial, state)
-    if (setup["problem"] != name or setup["order"] != "1" or float(setup["final_time"]) != (.25 if wall else .06) or
+    if (setup["problem"] != name or setup["order"] != "1" or float(setup["final_time"]) != (11.125 if source else .25 if wall else .06) or
             reference[0] != setup or (not wall and serial != state) or mesh != (report["cells"], report["fine_cells"], report["corrected"])):
         raise ValueError(f"different Cartesian moment diagnostics for {name}")
-    steps = 23 if wall else 11
+    steps = 34 if source else 23 if wall else 11
     check_volume_moments(report, state, width, steps)
     paths = {p.name for p in folder.iterdir()}
     if (name + ".csv" not in paths or not any(p.endswith(".slices.csv") for p in paths) or
@@ -956,10 +978,15 @@ def compare_volume_moments(args, root, name, width, *threshold):
                 energy += float(row["gas_energy"]) + float(row["E"])
                 momentum += vx + float(row["Hx"])
             if wall:
+                if source:
+                    dx = 30 / width
+                    for key, index in zip("xyz", (count % width, count // width % width, count // width**2)):
+                        if float(row[key]) != (index + .5) * dx:
+                            raise ValueError("misaligned Su-Olson Cartesian output")
                 e, material = float(row["E"]), float(row["gas_energy"])
                 if (min(e, material) <= 0 or abs(float(row["Hx"])) > e or
                         any(float(row[k]) for k in ("rho", "vx", "vy", "vz"))):
-                    raise ValueError("invalid stationary Marshak volume")
+                    raise ValueError("invalid stationary slab volume")
                 energy += e
                 heat += material
             if third:
@@ -972,7 +999,12 @@ def compare_volume_moments(args, root, name, width, *threshold):
                 not math.isclose(momentum / count, .01, rel_tol=1.e-11)):
             raise ValueError("invalid Cartesian gas exchange or budget")
         if wall:
-            check_marshak_volume(state, energy / count, heat / count)
+            if source:
+                for ledger in (serial, state):
+                    check_su_volume(ledger, 27000 * energy / count, 27000 * heat / count)
+                state["serial_source_integral"] = serial["source_integral"]
+            else:
+                check_marshak_volume(state, energy / count, heat / count)
             state["serial_energy_residual"] = serial["energy_residual"]
     return dict(comparison="exact Cartesian moment volume and slices", traffic=report, diagnostics=state)
 
