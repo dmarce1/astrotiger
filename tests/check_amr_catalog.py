@@ -427,6 +427,43 @@ def check_rotor(records):
         invoke(*refined, *settings({key: value}), rejection=reason)
 
 
+def check_mhd_tube(records, name):
+    volume = name.endswith("_3d")
+    row = records[name]
+    check(row["driver"] == "runMHD" and row["distributed_amr_layouts"] == ["octree"] and not row["modes"]
+          and (row["default_width"], row["default_order"]) == ((32, 1) if volume else (256, 2)),
+          f"Wrong MHD defaults for {name}")
+    flags = {"run.problem": name.replace("_", "-"), "grid.cellsPerAxis": 12 if volume else 64,
+             "run.finalTime": 0.02, "amr.levels": 1, "amr.layout": "octree", "amr.threshold": 0.08,
+             "amr.regridInterval": 0, "amr.subcycle": "false"}
+
+    def run(reason=None, **overrides):
+        return invoke(*(f"--{k}={v}" for k, v in {**flags, **overrides}.items()), rejection=reason)
+
+    width, order = (32, 1) if volume else (256, 2)
+    uniform = invoke("--run.problem=" + name, "--run.finalTime=0.0001")
+    check(f"width={width} order={order} " in uniform and "remote_cf=" not in uniform,
+          f"Lost uniform MHD path for {name}")
+    log = run(**{"amr.blockSize": 2 if volume else 4})
+    check(f"problem={name} " in log and "order=1 " in log and "divB_max=" in log and "remote_cf=" in log,
+          f"Missing MHD tube diagnostics for {name}")
+    run("amr.layout=octree", **{"amr.layout": "patch"})
+    run("AMR requires grid.order=1", **{"grid.order": 2})
+    run("benchmark hydro.gamma", **{"hydro.gamma": 1.4})
+    run("Checkpoint restart is unavailable", **{"checkpoint.restart": "missing"})
+    run("benchmark final time", **{"run.finalTime": 0.09 if name.startswith("brio_wu") else 0.21})
+    if name.startswith("brio_wu"):
+        run("even block size", **{"amr.blockSize": 1})
+        run("requires RK", **{"hydro.reconstruction": "weno"})
+        run("amr.partition=level", **{"amr.partition": "morton"})
+        run("--amr.subcycle=false", **{"amr.subcycle": "true"})
+        run("hydro.mhdCleaning=ct", **{"hydro.mhdCleaning": "glm"})
+        run("hydro.mhdSolver=hlld", **{"hydro.mhdSolver": "hll"})
+        run("width 4-", **{"grid.cellsPerAxis": 36 if volume else 4100})
+        run("--output.interval requires", **{"output.interval": 1})
+        run("does not support --checkpoint.interval", **{"checkpoint.interval": 1})
+
+
 def check_boundary_fv(records, name):
     air = name in ("double_rarefaction", "interacting_blasts", "shu_osher")
     row = records[name]
@@ -656,11 +693,13 @@ def main():
     for name in ("kelvin_helmholtz_3d", "gresho_3d"):
         check_periodic_dg(records, name)
     check_rotor(records)
-    for name in ("brio_wu_3d", "ryu_jones_2a_3d", "orszag_tang_3d",
+    for name in ("brio_wu", "ryu_jones_2a", "brio_wu_3d", "ryu_jones_2a_3d"):
+        check_mhd_tube(records, name)
+    for name in ("orszag_tang_3d",
                  "mhd_blast_3d", "mhd_blast_axis_3d", "current_sheet_3d"):
         check(not records[name]["distributed_amr"], name)
         invoke(f"--run.problem={name}", "--amr.levels=1", rejection="MHD AMR requires")
-    for name in ("grrad", "gravity", "dark_matter", "brio_wu"):
+    for name in ("grrad", "gravity", "dark_matter"):
         check(not records[name]["distributed_amr"], f"Unverified path for {name}")
     for degree in (1, 2, 4, 16):
         name = f"gaussian_pulse_p{degree}"
