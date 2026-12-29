@@ -4,6 +4,72 @@ namespace common {
 
 using Sampling = dust::DragSampling;
 
+auto streamRun(dust::DustParameters const &cfg, bool fineGas) {
+    std::vector<Point> tags;
+    forEach(amr::Region<3>(3), [&](Point const &i) {
+        tags.push_back({2 * i[0], 2 * i[1], 2 * i[2]});
+    });
+    auto const coarse = amr::makeLayout<3>(6, {}, amr::LayoutMode::octree, 2);
+    auto const fine = amr::makeLayout<3>(6, {tags}, amr::LayoutMode::octree, 2);
+    return Run::start(cfg, fineGas ? fine : coarse, fineGas ? coarse : fine);
+}
+
+// Uniform stationary gas and a uniform dust stream through the actual
+// transport and source vote. The backward Euler result depends only on
+// z = dt * gas density * Epstein rate and the density ratio.
+void rangeCase(Links const &links, char const *name, double gas, double rho,
+    double speed, double pressure, double z, double dt) {
+    auto cfg = wave::parameters(6);
+    cfg.grain.radius = dt * gas * std::sqrt(pressure / gas) * std::sqrt(8. / std::numbers::pi) / z;
+    auto run = streamRun(cfg, false);
+    auto &mesh = run->gas();
+    auto &leaves = run->leaves();
+    initialize(mesh);
+    double const thermal = pressure / (wave::gamma - 1.);
+    for (std::size_t p = 0; p < mesh.size(); ++p) {
+        if (!mesh.owns(p)) continue;
+        auto &u = mesh.state(p);
+        std::array<double, 6> const mean{0., 0., 0., gas, thermal, Gas::State::entropyTracer(thermal)};
+        for (int f = 0; f < 6; ++f)
+            for (std::size_t j = 0; j < u[f].size(); ++j)
+                for (double &x : u[f][j]) x = j ? 0. : mean[f];
+    }
+    for (std::size_t p = 0; p < leaves.size(); ++p)
+        if (leaves.owns(p))
+            for (auto &u : leaves.state(p)) u = {rho, {rho * speed, 0., 0.}};
+
+    auto const report = run->advance(links, dt, [](auto const &) {}, Sampling::gasVolume);
+    Links::checked([&] {
+        same(report.dt, dt);
+        long double const ratio = static_cast<long double>(rho) / gas;
+        long double const remaining = 1 / (1 + z * (1 + ratio));
+        long double const transferred = static_cast<long double>(rho) * speed * z * remaining;
+        long double const heat = .5L * transferred * speed * (1 + remaining);
+        long double const energy = thermal + heat + .5L * transferred * transferred / gas;
+        auto const check = [&](double value, long double expected) {
+            require(std::abs(value - expected) <= 2.e-13L * std::abs(expected), name);
+        };
+        for (std::size_t p = 0; p < mesh.size(); ++p) {
+            if (!mesh.owns(p)) continue;
+            auto const &u = mesh.state(p);
+            for (double x : u[0][0]) check(x, transferred);
+            for (double x : u[4][0]) check(x, energy);
+        }
+        for (std::size_t p = 0; p < leaves.size(); ++p)
+            if (leaves.owns(p))
+                for (auto const &u : leaves.state(p))
+                    check(u.momentum[0], static_cast<long double>(rho) * speed - transferred);
+        if (!links.me) std::printf("range %s impulse=%.9Lg heat=%.9Lg\n", name, transferred, heat);
+    });
+}
+
+void extremes(Links const &links) {
+    rangeCase(links, "square", 1., 0x1p-560, 0x1p512, 1., 1., 0x1p-540);
+    rangeCase(links, "volume", 1., 0x1p-1074, 0x1p500, 0x1p-80, 1., 0x1p-540);
+    rangeCase(links, "weight", 1., 0x1p-1000, 0x1p500, 0x1p-120, 0x1p-100, 0x1p-540);
+    rangeCase(links, "total", 0x1p1020, 0x1.fp1023, .125, 0x1p1014, 256., 0x1p-16);
+}
+
 // Tangential streams at two axial heights. Make the transport interval
 // tiny while keeping dt times the Epstein coefficient equal to one.
 void streams(Links const &links, bool fineGas, double drift, bool multigrain = false) {
@@ -11,13 +77,7 @@ void streams(Links const &links, bool fineGas, double drift, bool multigrain = f
     auto cfg = wave::parameters(6);
     cfg.grain.radius *= dt;
     if (multigrain) cfg.additionalGrains.push_back(cfg.grain);
-    std::vector<Point> tags;
-    forEach(amr::Region<3>(3), [&](Point const &i) {
-        tags.push_back({2 * i[0], 2 * i[1], 2 * i[2]});
-    });
-    auto const coarse = amr::makeLayout<3>(6, {}, amr::LayoutMode::octree, 2);
-    auto const fine = amr::makeLayout<3>(6, {tags}, amr::LayoutMode::octree, 2);
-    auto run = Run::start(cfg, fineGas ? fine : coarse, fineGas ? coarse : fine);
+    auto run = streamRun(cfg, fineGas);
     auto &gas = run->gas();
     initialize(gas);
     auto &dust = run->leaves();
@@ -125,6 +185,7 @@ void check(Links const &links, std::string const &name) {
     require((links.sites == 2 && name == "MeanWrite") ||
         (links.sites == 1 && (restart || name == "MeanOne")), "Invalid common drag control");
     if (!restart) {
+        extremes(links);
         for (bool fineGas : {false, true})
             for (double drift : {0., .25}) streams(links, fineGas, drift);
         streams(links, false, .25, true);

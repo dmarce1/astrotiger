@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <numbers>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -257,17 +259,71 @@ class OwnerDrag {
         }
     }
 
+    // Retry exceptional groups in the original leaf order, with the extra
+    // exponent range also used by Rates::coupling. Keep the density in the
+    // impulse until the final rounding: even a vanishingly small mass can
+    // carry a representable momentum or dissipate finite energy.
+    void wideMeanDrag(Tile const &tile, Mean const &g, Row out, std::span<Leaf const> group,
+        double dt) {
+        long double mass = 0;
+        std::array<long double, 3> slip{};
+        solveFine<false>(tile, group, [&](State const &u, auto, double vol, Vector &next) {
+            next = u.momentum;
+            if (!u.rho) return;
+            long double const m = static_cast<long double>(vol) * u.rho;
+            auto const v = drag_detail::velocity(u);
+            mass += m;
+            for (int d = 0; d < 3; ++d)
+                slip[d] += m * (static_cast<long double>(v[d]) - g.v[d]);
+        });
+        if (!(mass > 0 && std::isfinite(mass)))
+            throw std::overflow_error("Dust mass outside extended drag range");
+
+        auto const narrow = [](long double x) {
+            if (!(std::abs(x) <= std::numeric_limits<double>::max()))
+                throw std::overflow_error("Unrepresentable common-volume drag update");
+            return double(x);
+        };
+        long double const speed = std::sqrt(static_cast<long double>(Euler::kGammaMinusOne)
+            * g.internal / g.rho);
+        long double const rate = dt * speed * std::sqrt(8.L / std::numbers::pi_v<long double>)
+            / rates_.column(0);
+        long double const drag = rate / (1 + rate * (g.rho + mass));
+        long double const gasFraction = mass * drag;
+        long double const dustFraction = g.rho * drag;
+        long double square = 0;
+        for (int d = 0; d < 3; ++d) {
+            slip[d] /= mass;
+            square += slip[d] * slip[d];
+            out[d] = narrow(gasFraction * slip[d]);
+        }
+        out[3] = narrow(.5L * g.rho * gasFraction * (2 - gasFraction - dustFraction) * square);
+        solveFine<false>(tile, group, [&](State const &u, auto, double, Vector &next) {
+            long double const impulse = dustFraction * u.rho;
+            for (int d = 0; d < 3; ++d)
+                next[d] = narrow(u.momentum[d] - impulse * slip[d]);
+        });
+    }
+
     // Compare gas and dust on the gas volume when dust is finer. Preserve
     // departures from the dust mass mean by translating every fine leaf
     // equally. See benchmark/amr_dust_slip for the closure and its limits.
-    void meanDrag(Tile const &tile, Values in, Row out, std::span<Leaf const> group) {
+    void meanDrag(Tile const &tile, Values in, Row out, std::span<Leaf const> group,
+        double dt) {
         using namespace drag_detail;
         Mean const g(in);
         Group fine{};
+        double least = std::numeric_limits<double>::max();
         solveFine<false>(tile, group, [&](State const &u, auto, double vol, Vector &next) {
             next = u.momentum;
-            if (u.rho) fine.add(vol * u.rho, 1., velocity(u));
+            if (!u.rho) return;
+            double const mass = vol * u.rho;
+            least = std::min(least, mass);
+            fine.add(mass, 1., velocity(u));
         });
+        auto const retry = [&] { wideMeanDrag(tile, g, out, group, dt); };
+        // A nonempty set of positive leaves can round to zero mass.
+        if (least < std::numeric_limits<double>::min()) return retry();
         if (!fine.weight) {
             std::fill(out.begin(), out.end(), 0.);
             return;
@@ -277,7 +333,7 @@ class OwnerDrag {
         double const b = fraction(rates_.coupling(0, g.rho, g.speed()));
         double const weight = fine.weight * b;
         double const total = g.rho + weight;
-        if (!std::isfinite(total)) throw std::overflow_error("Common-volume drag mass overflow");
+        if (!std::isnormal(weight) || !std::isfinite(total)) return retry();
         double const gasFraction = weight / total;
         double const dustFraction = b * (g.rho / total);
         Vector slip = difference(fine.reference, g.v);
@@ -285,18 +341,24 @@ class OwnerDrag {
             slip[d] += fine.relative[d] / fine.weight;
             out[d] = gasFraction * slip[d];
         }
-        // Deposit exactly the lost relative kinetic energy in the gas.
-        out[3] = .5 * g.rho * gasFraction * (2 - gasFraction - dustFraction) * norm2(slip);
+        // Guard the square and the products that scale the heat and kick.
+        // Leave the ordinary leaf order and binary64 operation order intact.
+        double const scale = .5 * g.rho * gasFraction;
+        double const peak = std::max({std::abs(slip[0]), std::abs(slip[1]), std::abs(slip[2])});
+        if (!(peak < 0x1p511) || (peak && peak < 0x1p-511) ||
+                !std::isnormal(scale) || !std::isnormal(least * dustFraction))
+            return retry();
+        out[3] = scale * (2 - gasFraction - dustFraction) * norm2(slip);
         solveFine<false>(tile, group, [&](State const &u, auto, double, Vector &next) {
             next = kick(u, slip, -dustFraction);
         });
     }
 
     void solve(Tile const &tile, Values in, Row out, std::span<Leaf const> group,
-        DragSampling sampling) {
+        DragSampling sampling, double dt) {
         bool const same = !tile.depth && !tile.levels;
         if (!same && tile.gasCoarse && sampling == DragSampling::gasVolume) {
-            meanDrag(tile, in, out, group);
+            meanDrag(tile, in, out, group, dt);
             return;
         }
         if (tile.gasCoarse) {
@@ -466,7 +528,7 @@ private:
                 std::sort(leaves.begin(), leaves.end(),
                     [](Leaf const &a, Leaf const &b) { return a.key < b.key; });
                 read(root.gasCoarse, root.coarse.patch, root.coarse.index, local);
-                solve(root, local, answer, leaves, sampling);
+                solve(root, local, answer, leaves, sampling, dt);
                 store(root.gasCoarse, root.coarse.patch, root.coarse.index, answer);
                 traffic.splitGroups += shared;
                 leaves.clear();
@@ -507,7 +569,7 @@ private:
                     std::sort(leaves.begin(), leaves.end(),
                         [](Leaf const &a, Leaf const &b) { return a.key < b.key; });
                 }
-                solve(t, in, out, leaves, sampling);
+                solve(t, in, out, leaves, sampling, dt);
                 leaves.clear();
                 if (!remote) store(t.gasCoarse, t.coarse.patch, t.coarse.index, out);
             });
