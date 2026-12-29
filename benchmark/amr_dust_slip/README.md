@@ -706,37 +706,28 @@ use cell-based implicit drag for several dust fractions in SPH. Here we
 test a separate question. How much damping comes from relaxing velocity
 differences **within each bin** below the resolution of the gas?
 
-Use the build and HPX launcher above. Run the first three checks in an
-empty working directory shared by all owners, in the order shown.
-`BinsOrder` is a separate diagnostic that currently fails on MrCharlie.
-It retains the strict coefficient comparison and is outside CTest.
+Use the build and HPX launcher above. The private CTest fixture runs
+the two-owner writer before the replay, restart and order checks.
+
+```sh
+ctest --test-dir "$work/build" --no-tests=error --output-on-failure \
+  -R '^AmrDistributed\.DustSlipBins'
+```
 
 | `OCTOII_SLIP` | `OCTOII_TEST_SITES` | Check |
 | --- | ---: | --- |
 | BinsWrite | 2 | Write leaf and mean checkpoints, veto and retry dust migration |
 | BinsOne | 1 | Repeat both runs from time zero and compare both checkpoints bitwise |
-| BinsResume | 1 | Restore each pending regrid, finish and compare, reject incompatible grain order |
-| BinsOrder | 2 | Reverse both grains and compare against the writer after undoing the permutation |
+| BinsResume | 1 | Restore with reversed input definitions, finish after the pending regrid and reject an incompatible raw table |
+| BinsOrder | 2 | Trace the first step, evolve reversed inputs in physical order and compare every coefficient at both checkpoints |
 
-Use the two-owner launcher for the writer and order check. With `two`
-as above and worker CPU masks assigned by the caller, run one HPX
-worker per locality.
-
-```sh
-exe="$work/build/amr_dust_slip"
-OCTOII_TEST_SITES=2 OCTOII_SLIP=BinsWrite $two "$exe" \
-  --hpx:localities=2 --hpx:threads=1 --hpx:use-process-mask
-for mode in BinsOne BinsResume; do
-  OCTOII_TEST_SITES=1 OCTOII_SLIP="$mode" "$exe" \
-    --hpx:threads=1 --hpx:use-process-mask
-done
-```
-
-Run the order diagnostic separately in the same directory.
+To reproduce the original failure, run the unsorted control separately
+in the writer's directory. `BinsRaw` retains the $10^{-12}$ absolute
+coefficient gate. It exits with an error on the tested MrCharlie build.
 
 ```sh
-OCTOII_TEST_SITES=2 OCTOII_SLIP=BinsOrder $two "$exe" \
-  --hpx:localities=2 --hpx:threads=1 --hpx:use-process-mask
+(cd "$work/build" && OCTOII_TEST_SITES=2 OCTOII_SLIP=BinsRaw \
+  $two ./amr_dust_slip --hpx:localities=2 --hpx:threads=1 --hpx:use-process-mask)
 ```
 
 The writer saves `bins_{leaf,mean}_{pending,end}.h5` in that directory.
@@ -827,6 +818,56 @@ apply to the evolved fields and clocks.
 
 ### Grain-order sensitivity
 
+[Springel et al. (2021), pp. 41–42](https://arxiv.org/pdf/2010.03567#page=41)
+discuss the importance of summation order when reproducing distributed
+simulations. Here the two grain radii are distinct and immutable. The
+benchmark uses decreasing radius as its internal order, matching the
+original forward run. At initialization the same permutation moves the
+grain table and each cell's complete density and momentum records. The
+comparison applies the inverse permutation to check each caller slot,
+including radius and material density. On restart, map the requested
+definitions before matching the checkpoint. The stored bin order and
+the solver's metadata checks stay intact.
+
+This takes one comparison of the grain definitions and at most one
+in-place swap per dust cell. The ordering needs no per-cell indices,
+additional per-step reductions or messages. It applies only to the
+private two-bin driver with distinct radii. The production solver
+still processes its input order.
+
+#### Where the orders diverge
+
+On two MrCharlie owners the unsorted inputs agreed bitwise at
+initialization and after the first gas and dust transport. The first
+difference appeared after the native drag update. Gas cell averages
+differed by at most $3.38813\times10^{-21}$, higher modes by
+$3.15544\times10^{-30}$ and dust momenta by $7.88861\times10^{-31}$.
+Dust densities agreed. The per-bin correction left those four maxima
+unchanged on that step.
+
+The native solve accumulates weighted velocities and dissipation
+in input order. A separate control started from bitwise identical
+native outputs and reversed only the order of the two bin contributions
+to each leaf's energy debit. All four field differences were zero
+after this control. That isolates the first difference to native drag.
+The experiment does not identify which later steps amplify it.
+
+With decreasing radius order, the reversed inputs reproduced the
+forward clock, meshes and every coefficient bitwise at steps 12 and 24
+for both sampling rules. The one-owner replay and two-to-one restart
+also passed. The printed `reverse` flag on the wave fit describes
+internal storage. The permutation rows report whether the reversed
+caller table was mapped into that storage. This change preserves the
+forward damping, heat and conservation results above.
+
+Only the first-step diagnostic keeps two runs alive side by side.
+To compare inputs to drag without communicating from the observer,
+it saves one local transported state until the other observer returns.
+The maximum snapshot payload was 958,464 bytes per owner, separate
+from the solver and the mean control's storage above.
+
+#### Unsorted control
+
 The same two-owner wave with the radii and populations reversed
 passed the fit, conservation and work checks for both methods. But
 after undoing the permutation, **both failed** the $10^{-12}$ absolute
@@ -839,7 +880,5 @@ with its own forward checkpoint.
 | Per-bin mean | 8.53e-8 | 1.06e-7 | 2.10e-9 | 1.66e-8 |
 
 Reversed damping was 0.25265699 and 0.24098171, respectively. The
-reduction in damping persists, but the mean control increases sensitivity
-to bin order. The comparison measures differences after 24 coupled
-steps. It does not isolate which stage amplified the difference.
-Keep this as a private diagnostic.
+reduction in damping persists. The mean control had the larger
+endpoint differences in this experiment.
