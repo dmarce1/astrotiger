@@ -57,6 +57,8 @@ ACOUSTIC = ("acoustic_left", "acoustic_right", "acoustic_standing")
 VOLUME_TUBES = {"double_rarefaction_3d": [(1, 2)], "shu_osher_3d": [(1, 10)],
                 "interacting_blasts_3d": [(1, 10), (9, 10)], "leblanc_3d": [(1, 3)],
                 "noh_wall_3d": [(0, 1)]}
+MHD_LINES = ("brio_wu", "ryu_jones_2a")
+MHD_TUBES = (*MHD_LINES, *(name + "_3d" for name in MHD_LINES))
 RT = ("rayleigh_taylor", "rayleigh_taylor_3d")
 MACH = ("double_mach", "double_mach_3d")
 DISK = ("keplerian_disk", "keplerian_disk_3d")
@@ -87,7 +89,7 @@ DG_VOLUMES = ("gresho_3d", "kelvin_helmholtz_3d", ROTOR, *(name + "_3d" for name
 
 def options(problem, family, width, threshold=0.08):
     # Fix one synchronized step and a static hierarchy for the comparison.
-    block = 4 if problem in ("sedov_3d", "cosmology_3d", "double_mach", SLAB_P1, *AXIAL, *WALL_SLAB) else 2
+    block = 4 if problem in ("sedov_3d", "cosmology_3d", "double_mach", SLAB_P1, *AXIAL, *WALL_SLAB, *MHD_LINES) else 2
     stop = ".0001" if problem == "cosmology_3d" else ".00001"
     if problem in MONOPOLES:
         stop = ".001"
@@ -99,7 +101,7 @@ def options(problem, family, width, threshold=0.08):
         stop = ".0001" if problem == "interacting_blasts_3d" else ".001"
     if problem in RT:
         stop = ".01"
-    if problem in MACH + DISK:
+    if problem in MACH + DISK + MHD_TUBES:
         stop = ".02"
     if problem in VOLUME_MOMENTS:
         stop = "11.125" if problem in SOURCE_VOLUME else ".25" if problem in WALL_VOLUME else ".06"
@@ -112,6 +114,10 @@ def options(problem, family, width, threshold=0.08):
         result.append("--grid.order=1")
     if problem in VOLUME_MOMENTS:
         result += ["--grid.order=1", "--output.interval=5" if problem in GRAY_VOLUME + WALL_VOLUME else "--output.interval=11"]
+    if family == "mhd_tube":
+        gamma = 2 if problem.startswith("brio_wu") else 5 / 3
+        return result + ["--grid.order=1", "--hydro.integrator=rk", "--hydro.mhdCleaning=ct",
+                         "--hydro.mhdSolver=hlld", f"--hydro.gamma={gamma}"]
     if family in ("volume_tube", "physical"):
         result += ["--grid.order=1", "--hydro.integrator=rk"]
         if problem[:-3] in TUBES or problem.startswith("implosion") or problem in MACH:
@@ -148,7 +154,8 @@ def read_manifest():
     cases, pilots = manifest["cases"], manifest["pilots"]
     dedicated = manifest["dedicated"]
     if (manifest["schema"] != 1 or len(cases) != 40 + len(WALL_SLAB) + len(GRAY_SLAB) + len(PULSES) + len(MONOPOLES) +
-            len(DG_VOLUMES) + len(ADVECTED) + len(VOLUME_TUBES) + len(VOLUME_MOMENTS) + len(PHYSICAL) or
+            len(DG_VOLUMES) + len(ADVECTED) + len(VOLUME_TUBES) + len(VOLUME_MOMENTS) + len(PHYSICAL) +
+            len(MHD_TUBES) or
             set(cases) & dedicated.keys() or
             (cases.keys() | dedicated.keys()) & pilots.keys()):
         raise ValueError("expected distinct baseline controls, dedicated suites and pilots")
@@ -621,6 +628,76 @@ def tube_work(state, cells, require_mixed):
             any(work[k] <= 0 for k in TUBE_TRAFFIC if k != "remote_cf")):
         raise ValueError(f"incomplete distributed volume tube work {work}")
     return work
+
+
+def mhd_tube_work(state, volume):
+    steps = int(state["steps"])
+    work = tube_work(state, int(state["cells"]), True)
+    for key in ("setup_bytes", "setup_buffers"):
+        work[key] = int(state.pop(key))
+    if volume:
+        work["remote_transverse"] = int(state.pop("remote_transverse"))
+        if work["remote_transverse"] != 832:
+            raise ValueError("missing transverse MHD exchanges")
+    # The line sends seven evolving fields across a single owner cut.
+    expected = (2880, 896, 64, 144256, 6904, 2) if volume else (32, 1, 1, 112, 0, 0)
+    if ((work["remote_cells"], work["remote_faces"], work["remote_cf"], work["halo_bytes"],
+         work["setup_bytes"], work["setup_buffers"]) !=
+            (*expected[:3], expected[3] * steps, *expected[4:]) or
+            work["halo_buffers"] != 2 * steps or work["report_buffers"] != 1):
+        raise ValueError(f"wrong MHD interface traffic {work}")
+    return work
+
+
+def compare_mhd_tube(args, root, name, width):
+    flags = options(name, "mhd_tube", width)
+    volume = name.endswith("_3d")
+    profiles = []
+    for distributed in (False, True):
+        folder = root / ("two" if distributed else "one")
+        folder.mkdir()
+        output = patches.run([*patches.command(args, distributed), *flags], folder)
+        profiles.append(folder / f"{name}.csv")
+        setup, state = fields(output, "problem="), fields(output, "case=")
+        if distributed:
+            work = mhd_tube_work(state, volume)
+        else:
+            if state.pop("localities") != "1":
+                raise ValueError("expected one MHD owner")
+            for key in (*TUBE_TRAFFIC[1:], "setup_bytes", "setup_buffers"):
+                if int(state.pop(key)):
+                    raise ValueError("unexpected serial MHD traffic")
+            if volume and int(state.pop("remote_transverse")):
+                raise ValueError("unexpected serial transverse faces")
+            reference = setup, state
+    if ((setup, state) != reference or setup["problem"] != name or state["case"] != name or
+            not filecmp.cmp(*profiles, shallow=False)):
+        raise ValueError(f"different MHD profiles or budgets for {name}")
+    values = {k: float(v) for k, v in state.items() if k != "case"}
+    cells, fine = (5760, 4608) if volume else (68, 8)
+    if (not all(map(math.isfinite, values.values())) or values["order"] != 1 or
+            values["dimensions"] != (3 if volume else 1) or values["nx"] != width or
+            (volume and (values["ny"] != width or values["nz"] != width)) or
+            values["gamma"] != (2 if name.startswith("brio_wu") else 5 / 3) or
+            values["cells"] != cells or values["fine_cells"] != fine or values["t"] != .02 or
+            values["steps"] <= 1 or values["updates"] != cells * values["steps"] or
+            min(values["min_rho"], values["min_p"]) <= 0 or values["psi_max"] != 0 or
+            not 0 <= values["divB_max"] < 1e-10 or not 0 <= values["bx_error"] < 1e-11):
+        raise ValueError("invalid MHD tube diagnostics")
+    for key in ("mx", "my", "mz", "mass", "energy", "Bx", "By", "Bz"):
+        if abs(values[key + "_error"]) > 1e-10 * max(1, abs(values[key])):
+            raise ValueError(f"MHD {key} budget failure")
+    with profiles[0].open() as stream:
+        rows = csv.DictReader(stream)
+        count = 0
+        for row in rows:
+            if (float(row["time"]) != .02 or min(float(row["rho"]), float(row["p"])) <= 0 or
+                    not all(math.isfinite(float(v)) for v in row.values())):
+                raise ValueError("invalid MHD cell")
+            count += 1
+        if count != cells:
+            raise ValueError("incomplete MHD profile")
+    return dict(comparison="exact MHD fields and flux budgets", traffic=work, diagnostics=state)
 
 
 def compare_volume_tube(args, root, name, width):
@@ -1282,7 +1359,7 @@ def rejection(args, root, name, distributed, reason=""):
         required = {"hlld": "--hydro.mhdSolver=hll", "subcycled": "--amr.subcycle=false",
                     "order-1": "grid.order=3"}
         message = f"{name} AMR requires {required[reason]}"
-    elif name in VOLUME_TUBES or name in PHYSICAL:
+    elif name in VOLUME_TUBES or name in PHYSICAL or name in MHD_TUBES:
         command += ["--amr.layout=octree", "--amr.blockSize=2", "--amr.regridInterval=0"]
         if name[:-3] in TUBES or name.startswith("implosion") or name in MACH:
             command.append("--hydro.gamma=1.4")
@@ -1359,7 +1436,7 @@ def main():
                                   ("hlld", (ROTOR,)),
                                   ("order-3", (*PULSES, *GRAY_SLAB, *WALL_SLAB, *MONOPOLES, *VOLUME_MOMENTS)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
                                   ("missing-gamma", ADVECTED),
-                                  ("order-2", ("radiation_hydro_3d", *VOLUME_TUBES, *PHYSICAL)), ("", pilots)):
+                                  ("order-2", ("radiation_hydro_3d", *VOLUME_TUBES, *PHYSICAL, *MHD_TUBES)), ("", pilots)):
                 for name in names:
                     rejection(args, root, name, True, reason)
                     rejected.append(f"{reason} {name}".strip())
@@ -1392,6 +1469,8 @@ def main():
                     report = compare_pn(args, Path(root), name, *params)
                 elif name in VOLUME_MOMENTS:
                     report = compare_volume_moments(args, Path(root), name, *params)
+                elif family == "mhd_tube":
+                    report = compare_mhd_tube(args, Path(root), name, *params)
                 elif family == "physical":
                     report = compare_physical(args, Path(root), name, *params)
                 elif family == "volume_tube":
