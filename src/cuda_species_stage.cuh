@@ -228,6 +228,40 @@ struct PartialSweep3D {
     double samples[directions][A::nodes + 1];
     double base[B::modes], q[A::modes], rhs[directions][derivatives];
 
+    // Graded order puts the constant and three spatial linear modes before
+    // the first time mode. Share only this prefix across the four times so
+    // each sum keeps its original rounding, including the mixed products.
+    __device__ void reconstruct(B const &b, A const &a, int lane,
+        double const (&velocity)[directions][A::nodes]) {
+        static_assert(B::lower == 4 && B::modes == 10 && A::modes == 15 && times == 4);
+#pragma unroll 1
+        for (int node = lane; node < B::nodes; node += 32) {
+            double prefix = 0;
+#pragma unroll
+            for (int m = 0; m < B::lower; ++m)
+                prefix += b.evaluate[m][node] * q[m];
+
+            // Six spatial quadratics follow the first time mode. The last
+            // four modes are the three space-time terms and P2(time).
+#pragma unroll
+            for (int t = 0; t < times; ++t) {
+                double const time = a.time[1][t];
+                double partial = prefix + time * q[B::lower];
+#pragma unroll
+                for (int m = B::lower; m < B::modes; ++m)
+                    partial += b.evaluate[m][node] * q[m + 1];
+#pragma unroll
+                for (int m = 1; m < B::lower; ++m)
+                    partial += b.evaluate[m][node] * time * q[B::modes + m];
+                partial += a.time[2][t] * q[A::modes - 1];
+                int const n = t * B::nodes + node;
+                for (int d = 0; d < directions; ++d)
+                    samples[d][n] = partial * velocity[d][n];
+            }
+        }
+        __syncwarp();
+    }
+
     // Each lane reduces an independent (direction, mode) row. Keep node
     // order inside the dot product, then add the directions in x,y,z order.
     __device__ void correct(SpaceTime<3> const &a, int lane, double scale) {
@@ -322,19 +356,7 @@ __global__ void predictPartials3D(Mixture mix, Basis<3> const *basis, SpaceTime<
         }
         __syncwarp();
         for (int sweep = 0; sweep < 3; ++sweep) {
-#pragma unroll 1
-            for (int n = lane; n < A::nodes; n += 32) {
-                int const node = n % B::nodes, time = n / B::nodes;
-                double partial = 0;
-#pragma unroll 3
-                for (int m = 0; m < A::modes; ++m) {
-                    auto const map = a.map[m];
-                    partial += b.evaluate[map.spatial][node] * a.time[map.power][time] * work.q[m];
-                }
-                for (int d = 0; d < D; ++d)
-                    work.samples[d][n] = partial * velocity[d][n];
-            }
-            __syncwarp();
+            work.reconstruct(b, a, lane, velocity);
             if (sweep != 2) work.correct(a, lane, cell.metric->scale);
         }
         work.project(b, a, lane);
