@@ -29,19 +29,19 @@ def main(accuracy, timings):
         samples[key][r] = ns
     writer = csv.writer(sys.stdout)
     writer.writerow(["dimension", "cells", "method", "median_ns", "p25_ns", "p75_ns",
-                     "time_over_float", "time_over_double", "rms", "max_abs"])
+                     "time_over_float", "time_over_double", "time_over_fused", "rms", "max_abs"])
     for dim in (2, 3):
         for cells in (64, 4096, 65536):
             method_rows = {}
-            for method in ("float", "double", "storage", "separate", "fused"):
+            for method in ("float", "double", "storage", "separate", "fused", "optimized"):
                 data = samples.pop((dim, cells, method))
-                if data.keys() != set(range(20 if cells == 4096 else 10)):
+                if data.keys() != set(range(24 if cells == 4096 else 12)):
                     raise ValueError("missing or extra rounds")
                 method_rows[method] = statistics.quantiles(data.values(), method="inclusive")
             for method, (lo, mid, hi) in method_rows.items():
                 error = errors.pop((dim, method)) if cells == 4096 else ("", "")
                 writer.writerow([dim, cells, method, mid, lo, hi, mid / method_rows["float"][1],
-                                 mid / method_rows["double"][1], *error])
+                                 mid / method_rows["double"][1], mid / method_rows["fused"][1], *error])
     if samples or errors:
         raise ValueError("unexpected data")
 

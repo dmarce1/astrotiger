@@ -11,6 +11,7 @@
 
 #include "dg/dg_transforms.hpp"
 #include "fused.hpp"
+#include "optimized.hpp"
 
 namespace fused_dg {
 inline constexpr int order = 3;
@@ -23,7 +24,7 @@ inline constexpr int modes = kModeSize<D, order>;
 template <int D>
 inline constexpr int outputs = kDerivativeSize<D, order>;
 
-enum class Policy { scalar, separate, fused, exact };
+enum class Policy { scalar, separate, fused, exact, optimized };
 template <Policy P>
 using Value = std::conditional_t<P == Policy::scalar, double, Block>;
 
@@ -80,7 +81,19 @@ Value<P> applyRow(std::array<Value<P> const*, N> const& x, auto const& w) {
     }
 }
 
-// Same graded slices and axis order as expandTotal, with one dot per row.
+// Pairing depends on these exact identities before coefficient quantization.
+static_assert(order == 3 && width == 4);
+static_assert([] {
+    auto const& w = Matrices::synthesis;
+    for (int i = 0; i < width; ++i) {
+        if (w[i][0] != 1 || w[i][1] != -w[width - 1 - i][1] || w[i][2] != w[width - 1 - i][2]) {
+            return false;
+        }
+    }
+    return w[3][1] == 1 && w[3][2] == 1;
+}());
+
+// Same graded slices and axis order as expandTotal.
 template <Policy P, int D>
 void synthesize(Value<P> const* input, Value<P>* output) {
     using Lines = dg_detail::ModeLines<D, order, Degree::total>;
@@ -91,8 +104,14 @@ void synthesize(Value<P> const* input, Value<P>* output) {
         for (int k = 0; k < length; ++k) {
             x[k] = input + Lines::template index<0>(j, k);
         }
-        for (int i = 0; i < width; ++i) {
-            partial[i][j] = applyRow<P, true>(x, rows<P, Matrices::synthesis>[i]);
+        auto const& w = rows<P, Matrices::synthesis>;
+        if constexpr (P == Policy::optimized && length > 1) {
+            optimized::pair<true>(partial[0][j], partial[3][j], x, w[0].data(), w[3].data());
+            optimized::pair<false>(partial[1][j], partial[2][j], x, w[1].data(), w[2].data());
+        } else {
+            for (int i = 0; i < width; ++i) {
+                partial[i][j] = applyRow<P, true>(x, w[i]);
+            }
         }
     });
     for (int i = 0; i < width; ++i) {
@@ -125,7 +144,12 @@ void project(Value<P> const* input, Value<P>* output) {
         for (int k = 0; k < Lines::length(0, j); ++k) {
             auto const& row =
                 normal ? rows<P, Matrices::derivative>[k] : rows<P, Matrices::analysis>[k];
-            output[Lines::template index<0>(j, k)] = applyRow<P, false>(x, row);
+            auto& target = output[Lines::template index<0>(j, k)];
+            if constexpr (P == Policy::optimized) {
+                optimized::projectRow(target, x, row.data());
+            } else {
+                target = applyRow<P, false>(x, row);
+            }
         }
     }
 }

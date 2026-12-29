@@ -50,7 +50,13 @@ def faces(root, output):
     (output / "observed_flux.ipp").write_text(flux)
 
 
-def generate(root, output):
+def generate(root, output, resize=False):
+    # Keep the original 334–356 diagnostic reproducible. The second
+    # window loads its split and saves a new one at the old endpoint.
+    first, split, stop = (340, 356, 372) if resize else (334, 340, 356)
+    seed = "sheet_restart::split" if resize else "sheet_restart::start"
+    saved = ('sheet_seed::Snapshot{"sheet356.bin", 0.10395451763721365}'
+             if resize else "sheet_restart::split")
     amr_mhd_donors.generate(root, output, "probe")
     actions(root, output)
     faces(root, output)
@@ -58,12 +64,13 @@ def generate(root, output):
     mark = '#include "amr_mhd_projection_owners.hpp"'
     text = replace_once(file.read_text(), mark, mark + '\n#include "amr_mhd_stage_restart.hpp"')
     text = replace_once(text, "d::workerTargets()[i]", "d::workerTargets()[i ^ sheet_owner::fineSite]")
-    text = replace_once(text, "step = post ? 334 : 237;", "step = post ? 340 : 334;")
-    text = replace_once(text, "checkpoint > (post ? 334u : 237u)", "checkpoint > 340 && checkpoint <= 356")
+    text = replace_once(text, "step = post ? 334 : 237;", f"step = post ? {split} : {first};")
+    text = replace_once(text, "checkpoint > (post ? 334u : 237u)",
+                        f"checkpoint > {split} && checkpoint <= {stop}")
     text = replace_once(text, 'post ? sheet_seed::Snapshot{"sheet334.bin", 0.10001099685663899} : '
-                        'sheet_seed::transferred', 'post ? sheet_restart::split : sheet_restart::start')
-    text = replace_once(text, '            double referenceDt = 0;', """            if (!post && step == 340)
-                sheet_seed::save(grid, time, sheet_restart::split);
+                        'sheet_seed::transferred', f'post ? {saved} : {seed}')
+    text = replace_once(text, '            double referenceDt = 0;', f"""            if (!post && step == {split})
+                sheet_seed::save(grid, time, {saved});
             double referenceDt = 0;""")
     text = replace_once(text, "time < end && time < .105 && step < checkpoint",
                         "time < end && step < checkpoint")
@@ -74,24 +81,28 @@ def generate(root, output):
     # Keep one entry point on each locality. The original console waits
     # cooperatively for the restarted driver and services its coarse jobs.
     mark = "int main(int argc, char **argv) {"
-    text = replace_once(text, mark, """void runSheet(bool resume, unsigned checkpoint) {
+    coarse = "1 - sheet_owner::fineSite"
+    if resize:
+        coarse = "d::sites() == 1 ? 0u : 1 - sheet_owner::fineSite"
+    driver = f"""void runSheet(bool resume, unsigned checkpoint) {{
     post = resume;
     patchTransfer = true;
     sheet_owner::fineSite = hpx::get_locality_id();
     std::fprintf(stderr, "Driver fine=%u coarse=%u first=%d\\n", sheet_owner::fineSite,
-        1 - sheet_owner::fineSite, post ? 341 : 335);
-    verify("current_sheet_3d", true, false, false, 356, false, false, true, checkpoint);
-}
+        {coarse}, post ? {split + 1} : {first + 1});
+    verify("current_sheet_3d", true, false, false, {stop}, false, false, true, checkpoint);
+}}
 
 HPX_PLAIN_ACTION(runSheet, restartSheet_action);
 
-""" + mark)
+"""
+    text = replace_once(text, mark, driver + mark)
     text = replace_once(text, '("post", "Resume after step 334")',
-                        '("post", "Restore step 340")\n'
+                        f'("post", "Restore step {split}")\n'
                         '        ("reverse", "Move the restarted fine driver to locality one")')
-    first = text.index("            post = vm.count")
-    last = text.index("        } catch (std::exception const &error)", first)
-    text = text[:first] + """            require(vm.count("sustain") && vm["sustain"].as<std::string>() == "current_sheet_3d" &&
+    begin = text.index("            post = vm.count")
+    last = text.index("        } catch (std::exception const &error)", begin)
+    text = text[:begin] + """            require(vm.count("sustain") && vm["sustain"].as<std::string>() == "current_sheet_3d" &&
                 vm["solver"].as<std::string>() == "hlld" && vm.count("mixed-retry") &&
                 vm.count("patch-transfer") && vm.count("sheet-checkpoint") &&
                 !vm.count("subcycle") && !vm.count("retry-ct") && !vm.count("sheet-retry"),
@@ -106,11 +117,16 @@ HPX_PLAIN_ACTION(runSheet, restartSheet_action);
                 runSheet(vm.count("post") != 0, checkpoint);
             }
 """ + text[last:]
+    if resize:
+        mark = '            require(vm.count("sustain")'
+        text = replace_once(text, mark,
+                            '            require(d::sites() <= 2, "expected one or two sites");\n' + mark)
     file.write_text(text)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--resize", action="store_true", help="Use steps 340–372 and split at 356")
     args = parser.parse_args()
-    generate(Path(__file__).resolve().parents[1], args.output.resolve())
+    generate(Path(__file__).resolve().parents[1], args.output.resolve(), args.resize)
