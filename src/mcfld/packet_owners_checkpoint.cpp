@@ -638,11 +638,11 @@ namespace {
 // Compare the loop bounds and accepted epoch before any owner can exit
 // early. Repeating the same fixed time increment then keeps every proposal
 // identical, including after a rejected interval.
-void agreeClock(PacketClock const &clock, std::uint64_t target, bool adaptive,
+void agreeClock(PacketClock const &clock, std::uint64_t target, unsigned mode,
     std::uint64_t epoch = 0) {
     Traffic ignored;
     Buffer bounds{hi(clock.steps), lo(clock.steps), clock.time.value(),
-        clock.last.value(), clock.next.value(), hi(target), lo(target), double(adaptive),
+        clock.last.value(), clock.next.value(), hi(target), lo(target), double(mode),
         double(epoch)};
     if (!epoch || epoch == clock.steps) bounds.pop_back();
     auto const shared = share(std::move(bounds), ignored);
@@ -657,7 +657,7 @@ void agreeClock(PacketClock const &clock, std::uint64_t target, bool adaptive,
         require(epoch <= (1ULL << 32) && (shared.size() == 8 ?
             !epoch || epoch == clock.steps : shared[8] == double(epoch)),
             "inconsistent emission epoch");
-        require(target == wide(shared[5], shared[6]) && shared[7] == double(adaptive) &&
+        require(target == wide(shared[5], shared[6]) && shared[7] == double(mode) &&
             target >= clock.steps && target != UINT64_MAX, "invalid or inconsistent target");
     });
 }
@@ -746,10 +746,25 @@ void PacketWork::account(PacketPatch::Result const &flight) {
 
 void PacketRestart::evolveTo(std::uint64_t target, PacketPlacement const &placement,
     PacketWork &work, std::size_t residentLimit) {
-    agreeClock(clock, target, true, data.thermalSteps);
+    evolve(target, placement, work, residentLimit, false);
+}
+
+void PacketRestart::evolveHydroTo(std::uint64_t target, PacketPlacement const &placement,
+    PacketWork &work, std::size_t residentLimit) {
+    evolve(target, placement, work, residentLimit, true);
+}
+
+void PacketRestart::evolve(std::uint64_t target, PacketPlacement const &placement,
+    PacketWork &work, std::size_t residentLimit, bool hydro) {
+    agreeClock(clock, target, hydro ? 2u : 1u, data.thermalSteps);
     together([&] {
         require(mesh && data.patch && placement, "incomplete packet driver");
         driver(data.patch->config_);
+        if (hydro) {
+            require(data.patch->coupled() && data.patch->config_.boundary == Boundary::periodic &&
+                .5 * clock.next > Time{}, "expected periodic thermal IMC and a positive half step");
+            data.patch->checkAccepted(*mesh, owners, data.material, data.state);
+        }
         if (data.patch->coupled())
             checkEpoch(data.patch->config_, clock.steps, data.nextID, data.thermalSteps);
     });
@@ -760,7 +775,7 @@ void PacketRestart::evolveTo(std::uint64_t target, PacketPlacement const &placem
         std::vector<Conserved> trial;
         std::vector<PacketPatch::Medium> updated;
         auto nextID = data.nextID, epoch = data.thermalSteps;
-        auto flight = coupled ? thermalStep(trial, updated, work, nextID, epoch) :
+        auto flight = coupled ? thermalStep(trial, updated, work, nextID, epoch, hydro) :
             data.patch->resume(data.material, data.state, clock.next);
         if (!coupled) work.account(flight);
         auto const &material = coupled ? updated : data.material;
@@ -813,7 +828,7 @@ void PacketRestart::evolveTo(std::uint64_t target, PacketPlacement const &placem
 }
 
 void PacketRestart::advance() {
-    agreeClock(clock, clock.steps + 1, false);
+    agreeClock(clock, clock.steps + 1, 0u);
     if (data.patch->coupled()) throw std::invalid_argument("Use evolveTo for thermal IMC");
     auto const proposed = proposal(clock);
     Traffic ignored;
