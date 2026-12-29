@@ -40,6 +40,29 @@ void transparent(Checks &checks, Config c) {
             close(sum[3], 0.) && close(sum[4], 0.) && close(sum[5], 0.),
             "transparent external four-momentum");
     }
+    if (d::sites() == 3) {
+        // Split (-.5,-.5,-.5). In the unit support the seven remaining
+        // coarse centers split 1:3:3 by diagonal. One fine center belongs
+        // to site 0 and three to site 2. Evaluate the unshifted Gaussian
+        // at their three squared radii, including the fine volume factor.
+        auto leaves = uniformlyRooted(4);
+        std::erase(leaves, Leaf{{1, 1, 1}, 0});
+        for (int i = 0; i < 8; ++i)
+            leaves.push_back({{2 + (i & 1), 2 + ((i >> 1) & 1), 2 + (i >> 2)}, 1});
+        auto const mixed = LeafMesh::build(4, true, std::move(leaves), c.maxCells);
+        double const root = std::exp(-.75 / .04);
+        double const near = std::exp(-.1875 / .04) / 8.;
+        double const far = std::exp(-.6875 / .04) / 8.;
+        std::array<double, 3> const weight{root + near, 3 * root, 3 * (root + far)};
+        double const expected = 1.5 * weight[d::rank()] / (7 * root + near + 3 * far);
+        auto split = PacketRestart::startThermal(c, mixed, dt, three::diagonal, init);
+        split.evolveTo(1, three::diagonal, work);
+        double const emitted = split.data.state.injected.energy.value();
+        checks.require(std::abs(emitted - expected) <= 4.e-13 * expected &&
+            split.data.nextID == 284, "volume-weighted mixed sphere share per owner");
+        std::printf("MCFLD source normalization site=%zu E=%.16g expected=%.16g\n",
+            d::rank(), emitted, expected);
+    }
     // With positive input the native sphere rejects an unresolved source.
     c.nx = c.ny = c.nz = 2;
     auto const coarse = LeafMesh::build(2, true, uniformlyRooted(2), c.maxCells);
@@ -54,8 +77,11 @@ void transparent(Checks &checks, Config c) {
 
 void source(Checks &checks, std::string const &mode) {
     bool const writer = mode == "run_source_write";
-    bool const cold = mode == "run_source_one" || mode == "run_source_two";
-    if (d::sites() != (writer || mode == "run_source_two" ? 2u : 1u)) {
+    bool const empty = mode == "run_source_empty3";
+    bool const triple = empty || mode == "run_source_restart3" || mode == "run_source_three";
+    bool const cold = empty || mode == "run_source_restart3" ||
+        mode == "run_source_one" || mode == "run_source_two";
+    if (d::sites() != (triple ? 3u : writer || mode == "run_source_two" ? 2u : 1u)) {
         checks.require(false, "sphere source locality count");
         return;
     }
@@ -67,31 +93,46 @@ void source(Checks &checks, std::string const &mode) {
     c.couplingIterations = 16;
     auto const mesh = initialMesh(c);
     auto const init = [&](std::uint32_t i) { return initial(mesh->leaves[i]); };
-    PacketPlacement const placement = cold ? place : sustained::stripe;
-    std::string const path = "mcfld_source.bin";
+    PacketPlacement const placement = triple ? three::diagonal : cold ? place : sustained::stripe;
+    PacketPlacement const initialOwners = [&](Leaf const &leaf) -> unsigned {
+        if (empty) return place(leaf);
+        if (!triple) return placement(leaf);
+        return (three::diagonal(leaf) + leaf.index[1] + 1) % 3;
+    };
+    // An earlier cut gives an initially empty site a full interval
+    // to emit after the first successful redistribution.
+    unsigned const resumeStep = empty ? 1 : 2;
+    std::size_t const blocks = empty ? 13 : 43;
+    std::string const first = "mcfld_source_first.bin";
+    std::string const path = empty ? first : "mcfld_source.bin";
     auto begin = [&] {
-        if (cold) return PacketCheckpoint::load(path, c, placement);
-        return PacketRestart::startThermal(c, mesh, dt, placement, init);
+        if (cold) return PacketCheckpoint::load(path, c, initialOwners);
+        return PacketRestart::startThermal(c, mesh, dt, initialOwners, init);
     };
     auto run = begin();
     bool const last = d::rank() + 1 == d::sites();
     if (cold) {
-        traffic(checks, "source-load", run.traffic, 43);
+        traffic(checks, "source-load", run.traffic, blocks);
+        bool const idle = empty && d::rank() == 2;
+        checks.require(run.data.patch->gas().empty() == idle && run.data.state.census.empty() == idle,
+            "source restart gas and packet ownership");
+        for (std::size_t i = 0; i < run.owners.size(); ++i)
+            checks.require(run.owners[i] == initialOwners(run.mesh->leaves[i]), "source placement");
         auto bad = c;
         if (last) bad.sphereLuminosity *= .5;
-        checks.rejects([&] { PacketCheckpoint::load(path, bad, placement); },
+        checks.rejects([&] { PacketCheckpoint::load(path, bad, initialOwners); },
             "asymmetric luminosity mismatch");
-        checks.require(run.clock.steps == 2 && run.data.thermalSteps == 3 &&
-            run.data.nextID == 1188 && (d::rank() ?
+        checks.require(run.clock.steps == resumeStep && run.data.thermalSteps == (empty ? 1u : 3u) &&
+            run.data.nextID == (empty ? 284u : 1188u) && (d::rank() ?
                 run.data.state.injected == PacketPatch::Injection{} :
                 run.data.state.injected.energy > Energy{}), "one copy of the historical input");
         // Permit exactly one successful substep after reload. A later
         // budget veto must roll back the illumination as well as the gas.
         auto ceiling = c;
         if (last) ceiling.maxPackets = run.data.nextID + run.owners.size() * c.packetsPerCell;
-        auto limited = PacketCheckpoint::load(path, ceiling, placement);
+        auto limited = PacketCheckpoint::load(path, ceiling, initialOwners);
         PacketWork work;
-        checks.rejects([&] { limited.evolveTo(3, placement, work); }, "late source packet limit");
+        checks.rejects([&] { limited.evolveTo(resumeStep + 1, placement, work); }, "late source packet limit");
         sustained::compare(checks, run, limited);
         checks.require(work.substeps == 1 && work.retries && !work.accepted && !work.regrids &&
             limited.data.nextID == run.data.nextID &&
@@ -103,7 +144,7 @@ void source(Checks &checks, std::string const &mode) {
         if (last) run.data.state.injected.momentum[0] = make<Momentum>(100.);
         checks.rejects([&] { run.save(copy); }, "spacelike external input");
         run.data.state.injected = saved;
-        traffic(checks, "source-resave", run.save(copy), 43);
+        traffic(checks, "source-resave", run.save(copy), blocks);
         checkpointConsole([&] {
             checks.require(sameBytes(path, copy), "canonical sphere checkpoint");
             std::filesystem::remove(copy);
@@ -159,9 +200,10 @@ void source(Checks &checks, std::string const &mode) {
         checks.require(changed && diag.radiationSubsteps == accepted &&
             diag.radiationRetries == accepted - 1, "native illuminated regrid and retry tree");
         epoch += accepted;
-        if (cold && i == 1) continue;
+        if (cold && i < resumeStep) continue;
         PacketWork w;
-        if (!cold || i > 2) {
+        if (!cold || i > resumeStep) {
+            auto const before = run.data.state.injected;
             auto const owned = run.data.material.size(), ghosts = run.data.patch->ghosts();
             if (i > 1) {
                 auto const rejected = veto(checks, run, placement);
@@ -174,9 +216,22 @@ void source(Checks &checks, std::string const &mode) {
                 w.substeps == std::size_t(accepted) && w.retries + 1 == w.substeps,
                 "illuminated transport matches native iteration counts");
             checkTraffic(checks, run, w, owned, ghosts, i);
+            if (triple) {
+                auto const &after = run.data.state.injected;
+                double const added = (after.energy - before.energy).value();
+                bool const activating = empty && i == 2;
+                checks.require(owned ? added > 0. : after == before, "local source after migration");
+                checks.require(w.flightPeers == (activating ? unsigned(owned != 0) : 2u),
+                    "illuminated routes to every live peer");
+                std::printf("MCFLD source site=%zu step=%u owned=%zu dE=%.16g peers=%zu "
+                    "flight=%zu/%zu migration=%zu/%zu face=%zu tags=%zu\n",
+                    d::rank(), i, owned, added, w.flightPeers, w.sent * PacketPatch::rayBytes,
+                    w.flightBuffers, w.migrationBytes, w.migrationBuffers, w.faceBytes, w.tagBytes);
+            }
         }
         checks.require(run.data.thermalSteps == epoch, "independent accepted emission epoch");
         verify(checks, run, ref, serial, diag, start, i, w);
+        if (writer && i == 1) traffic(checks, "source-first", run.save(first), 13);
         if (writer && i == 2) traffic(checks, "source-save", run.save(path), 43);
     }
     auto replay = begin();
