@@ -36,6 +36,46 @@ TEST(Box, HalfOpenBoundsAndRowMajorOffsets) {
     EXPECT_EQ(kBox.strides(), (Box<2>::Point{5, 1}));
 }
 
+TEST(Box, MixedCoordinatesPreserveHalfOpenFaces) {
+    constexpr int edge = 1 << 24;
+    Box<1, int> const row(0, edge + 1);
+    EXPECT_TRUE(row.contains(std::array{float(edge)}));
+    EXPECT_FALSE((Box<1, int>(edge + 1, edge + 4).contains(std::array{float(edge)})));
+    EXPECT_FALSE((Box<1, float>(0, float(edge)).contains(row)));
+    EXPECT_FALSE((Box<1, int>(edge + 1, edge + 4).contains(Box<1, float>(edge, edge + 2))));
+    EXPECT_TRUE((Box<1, int>(-edge - 1, 0).contains(std::array{-float(edge)})));
+    EXPECT_TRUE((Box<1, int>(-2, -1).contains(std::array{-1.5f})));
+    constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_FALSE(row.contains(std::array{nan}));
+    EXPECT_FALSE(row.contains(Box<1, float>(nan, 1)));
+    EXPECT_FALSE(row.contains(Box<1, float>(0, nan)));
+    EXPECT_FALSE((Box<1, float>(nan, 1).contains(std::array{0.f})));
+    EXPECT_FALSE(row.contains(std::array{std::numeric_limits<float>::infinity()}));
+    if constexpr (std::numeric_limits<size_t>::digits == 64) {
+        size_t const high = std::numeric_limits<size_t>::max();
+        EXPECT_TRUE((Box<1, size_t>(0, high).contains(std::array{0x1p63})));
+        EXPECT_FALSE((Box<1, size_t>(0, high).contains(Box<1, double>(0, 0x1p64))));
+        EXPECT_TRUE((Box<1, double>(0, 0x1p64).contains(std::array{high})));
+    }
+}
+
+TEST(Box, WideAxisTransformsOnlyRequireRepresentableResults) {
+    using Limit = std::numeric_limits<std::ptrdiff_t>;
+    constexpr auto low = Limit::min();
+    Box<1> const row(low, 0);
+    EXPECT_EQ(row.shrink(0), row);
+    EXPECT_EQ(row.shrink(1), Box<1>(low + 1, -1));
+    EXPECT_EQ(row.packCompress<2>(0), Box<1>(Limit::max() / 2 + 1));
+    EXPECT_THROW(row.packCompress<1>(0), std::overflow_error);
+    EXPECT_THROW(row.shrink({-1, 0}), std::overflow_error);
+    Box<2> const wide{{low, low}, {0, 1}};
+    EXPECT_EQ(wide.longestDimension(), 1);
+    auto const parts = wide.decompose(2);
+    ASSERT_EQ(parts.size(), 2u);
+    EXPECT_EQ(bounding(parts[0], parts[1]), wide);
+    EXPECT_FALSE(parts[0].intersects(parts[1]));
+}
+
 TEST(Box, SplitAndIntersectionUseHalfOpenFaces) {
     constexpr Box<2> kBox{{-3, 5}, {2, 8}};
     constexpr auto kParts = kBox.split(kBox.longestDimension());

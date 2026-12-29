@@ -155,6 +155,60 @@ TEST(Util, BinomialIndexMustAllowTheNextIncrement) {
     EXPECT_EQ(binco(0x1p54, 0x1p54), 1.);
 }
 
+TEST(Util, IntegerPowersCheckTheResultType) {
+    static_assert(ipow(-2, 31) == std::numeric_limits<int>::min());
+    static_assert(ipow(-1, std::numeric_limits<int>::min()) == 1);
+    static_assert(ipow(0, 0) == 1);
+    static_assert(ipow(3, -2) == 0);
+    EXPECT_EQ(ipow(std::uint16_t(255), 2), 65025);
+    EXPECT_THROW(ipow(std::uint16_t(256), 2), std::overflow_error);
+    EXPECT_THROW(ipow(2, 31), std::overflow_error);
+    EXPECT_THROW(ipow(65536u, 2), std::overflow_error);
+    EXPECT_THROW(ipow(0, -1), std::domain_error);
+}
+
+TEST(Util, NegativeBinomialIndexIsZeroForGeneralUpperArguments) {
+    EXPECT_EQ(binco(1.5, -1.), 0.);
+    EXPECT_EQ(binco(-2., -1.), 0.);
+    EXPECT_EQ(binco(-2., 0.), 1.);
+    EXPECT_EQ(binco(-2., 3.), -4.);
+}
+
+TEST(Util, IntegerScalingRetainsLowBitsUntilTruncation) {
+    std::array values{16777219, -16777219};
+    auto divided = values;
+    values *= .5f;
+    divided /= 2.f;
+    EXPECT_EQ(values, (std::array{8388609, -8388609}));
+    EXPECT_EQ(divided, values);
+    constexpr auto high = std::numeric_limits<std::uint64_t>::max();
+    std::array<std::uint64_t, 2> wide{high, high - 2};
+    wide *= 1.;
+    wide /= 1.;
+    EXPECT_EQ(wide[0], high);
+    wide *= .75;
+    EXPECT_EQ(wide[0], high / 4 * 3 + 2);
+    EXPECT_EQ(wide[1], high / 4 * 3);
+    EXPECT_THROW(wide *= 2., std::overflow_error);
+}
+
+TEST(Matrix, IntegerScalingControlsExtremeExponentsAndSigns) {
+    constexpr auto high = std::numeric_limits<std::int64_t>::max();
+    Matrix<std::int64_t, 2, 1> m{high, -high};
+    m /= -2.;
+    EXPECT_EQ(m(0), -(high / 2));
+    EXPECT_EQ(m(1), high / 2);
+    EXPECT_THROW(m /= 0x1p-1000, std::overflow_error);
+    EXPECT_THROW(m *= 0x1p1000, std::overflow_error);
+    m *= 0x1p-1000;
+    EXPECT_EQ(m(0), 0);
+    EXPECT_EQ(m(1), 0);
+    m(0) = std::numeric_limits<std::int64_t>::min();
+    EXPECT_THROW(m /= -1., std::overflow_error);
+    m /= 0x1p1000;
+    EXPECT_EQ(m(0), 0);
+}
+
 TEST(Util, NegativeExponentsAvoidOverflow) {
     EXPECT_EQ(ipow(2.0, -1024), 0x1p-1024);
     EXPECT_EQ(ipow(1.0, std::numeric_limits<int>::min()), 1);

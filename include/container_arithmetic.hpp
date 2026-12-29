@@ -281,6 +281,47 @@ constexpr T truncateEntry(F value) {
     return static_cast<T>(whole);
 }
 
+// Keep scalar rounding within the consecutive integer range. For wider
+// integers the conversion to the scale type can lose low bits,
+// even turning UINT64_MAX * 1.0 into an apparent overflow. Use the
+// exact binary ratio there and truncate only the final magnitude.
+template <bool divide, typename Result, typename T, typename F>
+constexpr Result scaledEntry(T x, F scale) {
+    if constexpr (std::is_integral_v<T> &&
+        std::numeric_limits<T>::digits > std::numeric_limits<F>::digits) {
+        constexpr auto consecutive = __int128_t(1) << std::numeric_limits<F>::digits;
+        if ((__int128_t(x) > consecutive || __int128_t(x) < -consecutive) &&
+            scale != 0 && std::isfinite(scale)) {
+            using U = __uint128_t;
+            int exponent;
+            auto const fraction = std::frexp(std::abs(scale), &exponent);
+            // |scale| = mantissa / 2^shift. The 64-bit mantissa and
+            // integer magnitude have a product of at most 128 bits.
+            U const mantissa = U(fraction * F(0x1p64));
+            int const shift = 64 - exponent;
+            if (divide ? shift < 0 : shift >= 128)
+                return 0;
+            constexpr auto overflow = "Scaled integer entry out of range";
+            if (shift < 0 || shift >= 128)
+                throw std::overflow_error(overflow);
+            U const magnitude = x < 0 ? U(-__int128_t(x)) : U(x);
+            U whole;
+            if constexpr (divide) {
+                if (magnitude > (~U(0) >> shift))
+                    throw std::overflow_error(overflow);
+                whole = (magnitude << shift) / mantissa;
+            } else {
+                whole = (magnitude * mantissa) >> shift;
+            }
+            if (whole >= (U(1) << 64))
+                throw std::overflow_error(overflow);
+            bool const negative = (x < 0) != (scale < 0);
+            return checkedEntry<Result>(negative ? -__int128_t(whole) : __int128_t(whole));
+        }
+    }
+    return truncateEntry<Result>(divide ? x / scale : x * scale);
+}
+
 template <bool subtract, typename T>
 constexpr T entrySum(T const& a, T const& b) {
     if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
@@ -321,7 +362,7 @@ constexpr Result entryQuotient(T const& x, S const& divisor) {
                          std::is_floating_point_v<S>) {
         if (divisor == 0)
             throw std::domain_error("Integer division by zero");
-        return truncateEntry<Result>(x / divisor);
+        return scaledEntry<true, Result>(x, divisor);
     }
     return x / divisor;
 }
@@ -338,7 +379,7 @@ constexpr decltype(auto) entryProduct(L const& x, R const& y) {
         return value;
     } else if constexpr (std::is_integral_v<Result> && !std::is_same_v<Result, bool> &&
                          std::is_floating_point_v<R>) {
-        return truncateEntry<Result>(x * y);
+        return scaledEntry<false, Result>(x, y);
     } else {
         return x * y;
     }

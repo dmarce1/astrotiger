@@ -51,17 +51,29 @@ inline constexpr T ipow(T x, int n) {
     static constexpr T kOne = T(1);
     auto exponent = static_cast<unsigned>(n);
     if (n < 0) {
+        if constexpr (std::is_integral_v<T>) {
+            if (x == 0)
+                throw std::domain_error("Zero raised to a negative integer power");
+        }
         x = kOne / x;
         exponent = 0u - exponent;    // Also defined for INT_MIN.
     }
+    auto const multiply = [](T& value, T const& factor) {
+        if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+            if (__builtin_mul_overflow(value, factor, &value))
+                throw std::overflow_error("Integer power exceeds the result type");
+        } else {
+            value *= factor;
+        }
+    };
     T result = kOne;
     while (exponent) {
         if (exponent & 1) {
-            result *= x;
+            multiply(result, x);
         }
         exponent >>= 1;
         if (exponent) {
-            x *= x;
+            multiply(x, x);
         }
     }
     return result;
@@ -82,10 +94,12 @@ inline constexpr T binco(T n, T k) {
         if (!std::isfinite(n) || !std::isfinite(k)) {
             throw std::domain_error("Nonfinite binomial argument");
         }
+        if (k < 0 && std::trunc(k) == k)
+            return T(0);
         // Symmetry only applies to whole arguments. Avoid passing through
         // the much larger central coefficient on the way to a small result.
         if (n >= 0 && std::trunc(n) == n && std::trunc(k) == k) {
-            if (k < 0 || k > n) {
+            if (k > n) {
                 return T(0);
             }
             k = std::min(k, n - k);
