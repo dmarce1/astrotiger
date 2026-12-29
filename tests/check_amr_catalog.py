@@ -135,6 +135,40 @@ def check_exchange_slab(records, degree):
         invoke(*fixed, "--" + flag, rejection=reason)
 
 
+def check_marshak(records, degree):
+    name = "marshak" if degree == 1 else f"marshak_m{degree}"
+    driver = "runMarshak" if degree == 1 else f"runMarshakM{degree}"
+    row = records[name]
+    check(row["driver"] == driver and row["default_width"] == 256 and row["default_order"] == 1
+          and row["distributed_amr_layouts"] == ["patch", "octree"] and not row["modes"],
+          f"Wrong capabilities for {name}")
+    base = [f"--run.problem=marshak-m{degree}", "--run.finalTime=0.001"]
+    uniform = invoke(*base)
+    check("width=256 order=1 " in uniform and "net_incident=" in uniform and "amr dimensions=" not in uniform,
+          f"Lost uniform {name}")
+    fixed = [*base, "--grid.cellsPerAxis=12", "--amr.levels=1", "--amr.threshold=0.05",
+             "--amr.subcycle=false", "--amr.regridInterval=0"]
+    for layout in ("patch", "octree"):
+        log = invoke(*fixed, "--amr.layout=" + layout)
+        check(f"problem={name} " in log and f"amr dimensions=1 layout={layout} " in log
+              and f"angular_degree={degree}" in log, f"Wrong solver for {name}")
+        fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+        check(float(fields["net_incident"]) > 0 and float(fields["material_left"]) > float(fields["material_right"]),
+              f"Incorrect boundary heating for {name}")
+    for flag, reason in [
+            ("grid.order=2", "AMR requires grid.order=1"),
+            ("amr.regridInterval=2", "--amr.regridInterval=0"),
+            ("amr.partition=morton", "amr.partition=level"),
+            ("hydro.gamma=1.4", "requires default ideal gas"),
+            ("hydro.reconstruction=weno", "WENO reconstruction is unavailable"),
+            ("radiation.absorption=10", "Frequency groups require"),
+            ("checkpoint.restart=missing", "Adaptive periodic radiation requires FV")]:
+        invoke(*(arg for arg in fixed if not arg.startswith("--" + flag.split("=")[0] + "=")),
+               "--" + flag, rejection=reason)
+    invoke(*base, "--amr.layout=octree", "--grid.cellsPerAxis=2", "--amr.blockSize=2",
+           "--amr.regridInterval=0", "--amr.subcycle=false", rejection="grid.cellsPerAxis >= 4")
+
+
 def check_volume_moment(records, prefix, degree):
     name = f"{prefix}_3d_m{degree}"
     row = records[name]
@@ -566,6 +600,7 @@ def main():
     check_gaussian_alias(records)
     for degree in (1, 2, 3, 4):
         check_exchange_slab(records, degree)
+        check_marshak(records, degree)
     for degree in (2, 3, 4):
         check_axial_gaussian(records, degree)
     for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak"):
