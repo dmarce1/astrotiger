@@ -73,12 +73,15 @@ inline bool marshakSlab(std::string_view name) {
     return name == "marshak" || name == "marshak_m2" || name == "marshak_m3" || name == "marshak_m4";
 }
 
-inline bool equilibriumFV(std::string_view name) {
+inline bool ensmanSphereFV(std::string_view name) {
+    if (name == "ensman_heating_m1" || name == "ensman_heating_m2" || name == "ensman_heating_m3" ||
+        name == "ensman_cooling_m1" || name == "ensman_cooling_m2" || name == "ensman_cooling_m3")
+        return true;
     return name == "equilibrium_sphere_m1" || name == "equilibrium_sphere_m2" || name == "equilibrium_sphere_m3";
 }
 
 inline bool literatureFV(std::string_view name) {
-    if (equilibriumFV(name))
+    if (ensmanSphereFV(name))
         return true;
     if (name == "emitting_sphere_m1" || name == "emitting_sphere_m2" || name == "emitting_sphere_m3")
         return true;
@@ -152,6 +155,8 @@ inline void checkRadiationFV(std::string const &name, Options const &options, bo
             throw std::invalid_argument(name + " AMR requires amr.levels<=1 and amr.ratio=2");
     } else if (volumeMomentFV(name) || exchangeSlab(name) || marshakSlab(name) || literatureFV(name)) {
         requireCpu(name);
+        if (options.checkpoint.interval != 0 && options.checkpoint.interval != Options::Checkpoint{}.interval)
+            throw std::invalid_argument(name + " AMR does not support periodic checkpoints");
         if (exchangeSlab(name) && options.radiation.grouped())
             throw std::invalid_argument(name + " AMR requires gray exchange with default opacities");
         if (volumeMomentFV(name) && (a.levels != 1 || a.ratio != 2))
