@@ -721,6 +721,7 @@ def main():
     for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak", "su_olson", "emitting_sphere"):
         for degree in (1, 2, 3):
             check_volume_moment(records, prefix, degree)
+    check_volume_moment(records, "emitting_sphere", 4)
     check_fixed_pn(records, "gaussian_pulse_p1")
     check_fixed_pn(records, "gaussian_pulse_3d_p1")
     for prefix in ("gaussian_pulse", "radiation"):

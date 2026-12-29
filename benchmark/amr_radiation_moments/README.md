@@ -1030,9 +1030,7 @@ flux across remote coarse–fine faces for every distributed case.
 
 Each nonconsole owner sent one final report packet. The transport
 checks use the full angular solve on each owner and in the independent
-reference. For M4, the uniform code already provides a fourth-order
-state and a fifth-moment closure. The distributed case stays gated
-pending its own closure, realizability, payload and accuracy checks.
+reference.
 
 A direct production-driver check at width 12 used snapshots every
 step and ran through two steps (t = 0.08 for patch, 0.16 for octree).
@@ -1040,6 +1038,61 @@ All 42 files per locality count were byte-identical at one, two and
 three localities. The checks included full CSV coordinates, the three
 central sections, binary xy movies and silent diagnostics. These short
 output checks are separate from the six-step mixed flux tests.
+
+## Fourth moments for the Cartesian emitting sphere
+
+`emitting_sphere_3d_m4` and its alias `emitting_sphere_m4_3d` use the
+same fixed two-level FV1 mesh, bath, six vacuum faces and CPU-only
+options as M1 through M3. The slab and uniform drivers keep their
+existing routes. This change does not enable M4 for other AMR problems.
+
+[Hauck (2011)](https://doi.org/10.4310/CMS.2011.v9.n1.a9) describes
+higher-order entropy closure and the difficulty of inverting moments
+near the edge of realizability in slab geometry. This sphere uses
+OctoII's native full-angle gray photon inversion, including its
+quadrature and beam handling. The three spatial fluxes use the same
+21-component fifth tensor at each cell. An owner exchanges the 25
+independent state components of each shared donor (200 logical bytes)
+and reconstructs that tensor locally. Sending it as well would add
+168 bytes per donor. Stationary density still needs no halo fields.
+
+A positive-energy state must have finite components and admit the
+native full M4 fit with a finite result. This fit is also the general
+realizability test in `m4Realizable`, so the cache avoids running the
+inversion twice. A vacuum state must have all components zero. The
+optical correction tests its modified donor separately. The reference
+checks every accepted leaf with `m4Realizable` and compares all 25
+components after every step. It uses the isotropic bath values 1/5
+for Rxxxx and Ryyyy and 1/15 for Rxxyy. The other independent fourth
+moments have zero isotropic source. Additional checks contract the
+fifth tensor back to the third, exercise a positive off-axis distribution
+and pole beams, and verify the reflection signs of Rxxxy and Rxxxz.
+
+On MrCharlie the width-8 uniform tests agreed with the native stencil
+to within 2.23e-16. At width 12, block size 2 and threshold 0.08, the
+patch used the default opacity and ratio 1 through t = 0.25. The octree
+used the opaque profile and ratio 2 through t = 0.50. Each run accepted
+six steps. After step two the last owner vetoed one trial. All owners
+preserved their fields, time and energy accounts and retried the step.
+
+| Mesh | HPX localities | Max absolute leaf error | Active remote coarse–fine faces | Halo bytes | Halo packets | Final report bytes |
+|---|---:|---:|---:|---:|---:|---:|
+| Patch | 1 | 4.44e-16 | 0 | 0 | 0 | 0 |
+| Patch | 2 | 4.44e-16 | 444 | 1,548,400 | 14 | 121,664 |
+| Patch | 3 | 4.44e-16 | 888 | 2,858,800 | 42 | 224,128 |
+| Octree | 1 | 3.89e-16 | 0 | 0 | 0 | 0 |
+| Octree | 2 | 3.89e-16 | 996 | 723,800 | 14 | 217,664 |
+| Octree | 3 | 3.89e-16 | 916 | 1,183,000 | 42 | 249,128 |
+
+Face counts accumulate over exchanges, including the rejected trial.
+Bytes count logical payloads. Each nonconsole owner sent one final
+report. The absolute energy residual stayed below 1.6e-15. These
+short runs check the discrete update and distributed exchange. They
+do not measure convergence to a continuum solution.
+
+Run the three M4 checks separately with
+`ctest --test-dir "$build" -V --no-tests=error -R '^VolumeSphereM4[.]'`.
+They share the sphere executable and select M4 with `--m4`.
 
 ## Reproduce
 
@@ -1055,5 +1108,5 @@ cmake -S benchmark/amr_radiation_moments -B "$build" \
 cmake --build "$build" --target check_amr_moment_owners check_amr_moment_diffusion \
   check_amr_volume_m1 check_amr_volume_m2 check_amr_volume_m3 check_amr_volume_material \
   check_amr_volume_marshak check_amr_volume_sphere
-ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM([123]|aterial|arshak)|VolumeSuOlson|VolumeSphere)[.]'
+ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM([123]|aterial|arshak)|VolumeSuOlson|VolumeSphere(M4)?)[.]'
 ```

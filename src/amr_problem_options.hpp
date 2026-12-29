@@ -86,7 +86,8 @@ inline bool volumeMomentFV(std::string_view name) {
         name == "radiation_3d_m1" || name == "radiation_3d_m2" || name == "radiation_3d_m3" ||
         name == "marshak_3d_m1" || name == "marshak_3d_m2" || name == "marshak_3d_m3" ||
         name == "su_olson_3d_m1" || name == "su_olson_3d_m2" || name == "su_olson_3d_m3" ||
-        name == "emitting_sphere_3d_m1" || name == "emitting_sphere_3d_m2" || name == "emitting_sphere_3d_m3";
+        name == "emitting_sphere_3d_m1" || name == "emitting_sphere_3d_m2" || name == "emitting_sphere_3d_m3" ||
+        name == "emitting_sphere_3d_m4";
 }
 
 inline void checkFVMesh(std::string const &name, Options const &options, int width, bool corner) {

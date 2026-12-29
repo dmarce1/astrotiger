@@ -69,26 +69,30 @@ inline Layout layout(Job const& job, Setup const& base) {
 // all directions and subfaces, including at a received interface cell.
 template <class U>
 struct Closure {
-    using Higher = typename m::Closure<U>::Higher;
+    using Higher = std::conditional_t<std::is_same_v<U, M4>, radiation::FifthMoment,
+        typename m::Closure<U>::Higher>;
     std::vector<Higher> tensor;
 
     void close(int key, U const& u) {
         if (u[0] == 0) return;
         if constexpr (std::is_same_v<U, M2>) tensor[key] = radiation::closeM2(u);
-        else tensor[key] = radiation::closeM3(u);
+        else if constexpr (std::is_same_v<U, M3>) tensor[key] = radiation::closeM3(u);
+        else tensor[key] = radiation::closeM4(u);
     }
 
     U flux(U const& u, int axis, int key) const {
         if (u[0] == 0) return {};
         if constexpr (std::is_same_v<U, M2>) return radiation::m2Flux(u, tensor[key], axis);
-        else return radiation::m3Flux(u, tensor[key], axis);
+        else if constexpr (std::is_same_v<U, M3>) return radiation::m3Flux(u, tensor[key], axis);
+        else return radiation::m4Flux(u, tensor[key], axis);
     }
 };
 
 template <class U>
 class Grid {
     static constexpr int order = m::momentOrder<U>;
-    static_assert(std::is_same_v<U, M1> || std::is_same_v<U, M2> || std::is_same_v<U, M3>);
+    static_assert(std::is_same_v<U, M1> || std::is_same_v<U, M2> ||
+        std::is_same_v<U, M3> || std::is_same_v<U, M4>);
     [[no_unique_address]] std::conditional_t<order == 1, m::FirstMoment, Closure<U>> closure_;
     Job job_;
     Layout layout_;
@@ -170,9 +174,22 @@ class Grid {
     }
 
     void close(int i, U const& u) {
-        if (!std::ranges::all_of(u, [](double v) { return std::isfinite(v); }) || !admissible(u, false))
-            throw std::domain_error("Nonrealizable sphere state");
-        if constexpr (order > 1) closure_.close(i, u);
+        auto const finite = [](double v) { return std::isfinite(v); };
+        if constexpr (order == 4) {
+            // A successful full fit is itself the general M4 realizability
+            // check. Avoid repeating it after the sufficient P4 test fails.
+            // The flux cache skips vacuum, so check every vacuum component.
+            if (u == U{}) return;
+            if (!(u[0] > 0) || !std::ranges::all_of(u, finite))
+                throw std::domain_error("Invalid sphere M4 state");
+            closure_.close(i, u);
+            if (!std::ranges::all_of(closure_.tensor[i].s, finite))
+                throw std::domain_error("Invalid sphere M4 closure");
+        } else {
+            if (!std::ranges::all_of(u, finite) || !admissible(u, false))
+                throw std::domain_error("Nonrealizable sphere state");
+            if constexpr (order > 1) closure_.close(i, u);
+        }
     }
 
     void face(int i, int j, int a, double tau, double left, double right) {
