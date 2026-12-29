@@ -21,7 +21,7 @@ using namespace fused_dg;
 constexpr int lanes = Block::width;
 using Storage = bfp::asm_hybrid_block<lanes>;
 static_assert(sizeof(Block) == 132 && sizeof(Storage) == sizeof(Block));
-constexpr std::array names{"float", "double", "storage", "separate", "fused"};
+constexpr std::array names{"float", "double", "storage", "separate", "fused", "optimized"};
 
 void require(bool ok, char const* message) {
     if (!ok) {
@@ -139,7 +139,7 @@ struct Case {
     Rows<float, outputs<D>> yf;
     Rows<double, outputs<D>> yd;
     Rows<Storage, outputs<D>> ys;
-    Rows<Block, outputs<D>> separate, fusedResult;
+    Rows<Block, outputs<D>> separate, fusedResult, optimizedResult;
     explicit Case(int cells)
       : n(cells)
       , xf(n)
@@ -150,7 +150,8 @@ struct Case {
       , yd(n)
       , ys(n / lanes)
       , separate(n / lanes)
-      , fusedResult(n / lanes) {
+      , fusedResult(n / lanes)
+      , optimizedResult(n / lanes) {
         for (int j = 0; j < modes<D>; ++j) {
             for (int i = 0; i < n; ++i) {
                 int const k = i % 4096;
@@ -191,6 +192,9 @@ struct Case {
         case 4:
             repeat([&] { direct<Policy::fused, D>(xb, fusedResult, n); });
             break;
+        case 5:
+            repeat([&] { direct<Policy::optimized, D>(xb, optimizedResult, n); });
+            break;
         }
     }
 
@@ -219,12 +223,14 @@ struct Case {
                 require(nativeF[j] == yf[j][i] && nativeD[j] == yd[j][i], "native SIMD mismatch");
                 if (!k) {
                     require(same(fusedResult[j][b], oracle[j][b]), "exact block mismatch");
+                    require(same(optimizedResult[j][b], oracle[j][b]), "optimized block mismatch");
                 }
                 error[0].add(yf[j][i], ref[j]);
                 error[1].add(yd[j][i], ref[j]);
                 error[2].add(unpack(ys[j][b], k), ref[j]);
                 error[3].add(unpack(separate[j][b], k), ref[j]);
                 error[4].add(unpack(fusedResult[j][b], k), ref[j]);
+                error[5].add(unpack(optimizedResult[j][b], k), ref[j]);
             }
         }
         for (int id = 0; id < int(names.size()); ++id) {
@@ -243,8 +249,15 @@ struct Case {
         for (int r = 0; r < rounds; ++r) {
             for (int k = 0; k < total; ++k) {
                 int const id = (r + (r / total % 2 ? total - k : k)) % total;
-                int const reps = std::max(1, (id < 3 ? 131072 : 4096) / n);
-                run(id);
+                // A single warm-up leaves short samples sensitive to the previous
+                // method's AVX frequency state. Time a full warmed batch instead.
+                int const chunk = std::max(1, (id < 3 ? 32768 : 2048) / n);
+                int reps = 0;
+                auto const warm = Clock::now();
+                do {
+                    run(id, chunk);
+                    reps += chunk;
+                } while (Clock::now() - warm < std::chrono::milliseconds(3));
                 auto const start = Clock::now();
                 run(id, reps);
                 auto const stop = Clock::now();
@@ -267,7 +280,7 @@ int main(int argc, char** argv) {
         } else if (argc == 2 && std::string_view(argv[1]) == "--time") {
             std::puts("dimension,cells,method,round,ns_per_field_cell");
             for (int n : {64, 4096, 65536}) {
-                int const rounds = n == 4096 ? 20 : 10;
+                int const rounds = n == 4096 ? 24 : 12;
                 Case<2>(n).measure(rounds);
                 Case<3>(n).measure(rounds);
             }
