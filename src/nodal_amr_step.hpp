@@ -612,6 +612,10 @@ public:
             }
         }, rate);
         double const ssp = ader ? 1 : RK::cfl();
+        // The provisional parent uses a local fine donor over the entire
+        // parent interval. Bound its Courant number on the donor spacing.
+        // Deeper interfaces have the same ratio of interval to fine spacing.
+        if (localSteps && !ader) cfl /= amr::refinementRatio();
         double const dt = std::min(remaining, ssp * cfl / (rate[0] + rate[1]));
         for (int l = mesh.first; l <= mesh.last; ++l)
             for (int k = 0; k < order; ++k)

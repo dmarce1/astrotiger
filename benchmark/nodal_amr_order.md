@@ -43,15 +43,14 @@ for ADER. The baseline used GCC with `-O3 -march=native -fno-fast-math
 | ADER | 32 | 3.92269e-7 | 2.03880e-8 | 4.95928e-6 |
 | ADER | 64 | 8.45173e-8 | 7.90587e-10 | 2.51718e-6 |
 
-After correction, the same flags on MrCharlie gave the following
-observed orders for $r=2$. Each row uses the errors at widths 16 and 32.
-
-| Wave | Method | Global $L_1$ | Global $L_2$ | Coarse strip | Fine strip |
-|---|---|---:|---:|---:|---:|
-| Normal | RK | 4.00 | 3.87 | 5.04 | 5.02 |
-| Normal | ADER | 4.02 | 3.91 | 5.10 | 5.00 |
-| Tilted | RK | 3.84 | 3.77 | 3.92 | 3.76 |
-| Tilted | ADER | 4.49 | 5.00 | 4.42 | 3.94 |
+Using the parent CFL unchanged with the new RK prediction gave good
+density rates at widths 16 and 32 but failed the tilted-wave pressure
+check at width 64. The maximum pressure error grew from $4.0\times10^{-12}$
+on cycle 8 to $2.1\times10^{-6}$ on cycle 24. The parent needs the fine
+donor for its entire interval. Applying the RK CFL on that donor's
+spacing reduces the parent interval by $r$ and maintains $r$ child steps
+per parent step. This costs extra RK updates when several levels are
+active. The ADER and synchronized time steps are unchanged.
 
 These are observed rates for fixed interfaces on smooth data. Local
 rates can exceed the design order when the leading error is small at

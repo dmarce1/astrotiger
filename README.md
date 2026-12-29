@@ -7563,7 +7563,10 @@ number of coarse cycles with a minimum of one. An explicit
 The [adaptive step](src/nodal_amr_step.hpp) projects each fine HLLC flux
 onto the coarse face with its subface area fraction. In subcycled RK,
 [stage predictions](src/nodal_amr_rk.hpp) supply both sides with cubic
-expansions of the neighboring solutions. Refluxing replaces the provisional
+expansions of the neighboring solutions. Each provisional parent step
+uses a fine donor for the full interval. On a mixed mesh the RK Courant
+limit therefore uses the spacing one level finer, reducing the parent
+step by a factor of `amr.ratio`. Refluxing replaces the provisional
 coarse flux integral with the accumulated fine flux. ADER evaluates the
 coarse space-time predictor at the fine Gauss times and delays the coarse
 correction until the integrated fine flux is available. Both methods include

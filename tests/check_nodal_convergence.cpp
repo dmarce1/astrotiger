@@ -1,4 +1,5 @@
 // Refine space and time together at fixed physical interfaces and final time.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -19,7 +20,7 @@ struct Errors {
     std::array<double, 2> band{};
 };
 
-Errors measure(int width, bool ader, int axis, bool oblique, double phase) {
+Errors measure(int width, bool ader, int axis, bool oblique, double phase, double end = 0.08) {
     Mesh mesh = contact(width, axis, oblique, phase);
     int const ratio = amr::refinementRatio();
     // A composite Lobatto rule on unequal spacings need not integrate the
@@ -31,7 +32,6 @@ Errors measure(int width, bool ader, int axis, bool oblique, double phase) {
     });
     Transfer const transfer;
     Stepper stepper;
-    constexpr double end = 0.08;
     double time = 0;
     int cycles = 0;
     while (time < end) {
@@ -52,10 +52,13 @@ Errors measure(int width, bool ader, int axis, bool oblique, double phase) {
     Errors error;
     std::array<double, 2> area{};
     long double mass = 0, energy = 0;
+    double pressureError = 0;
     visit(mesh, width, axis, oblique, phase, [&](auto i, int j, double z, double w, bool edge, int l) {
         auto const &u = mesh.state[i][j];
-        if (!admissible(u) || !(std::abs(u.getPressure() - 1.) < 1.e-10))
-            throw std::runtime_error("Lost pressure equilibrium on the advected contact");
+        if (!admissible(u)) throw std::runtime_error("Nonphysical advected contact");
+        double const dp = std::abs(u.getPressure() - 1.);
+        if (!std::isfinite(dp)) throw std::runtime_error("Nonfinite contact pressure");
+        pressureError = std::max(pressureError, dp);
         mass += w * u.getDensity();
         energy += w * u.getEnergy();
         double const delta = std::abs(u.getDensity() - density(z, time));
@@ -76,11 +79,14 @@ Errors measure(int width, bool ader, int axis, bool oblique, double phase) {
             throw std::runtime_error("Invalid coarse/fine strip");
         error.band[l] /= area[l];
     }
-    std::printf("%s r=%d axis=%d oblique=%d phase=%g W=%d cycles=%d fine_steps=%d "
-                "L1=%.10e L2=%.10e coarse=%.10e fine=%.10e limited=%zu fallbacks=%zu\n",
-        ader ? "ADER" : "RK", ratio, axis, int(oblique), phase, width, cycles, cycles * ratio,
-        error.global, error.square, error.band[0], error.band[1], stats.limited, stats.predictorFallbacks);
+    std::printf("%s r=%d axis=%d oblique=%d phase=%g t=%g W=%d cycles=%d fine_steps=%d "
+                "L1=%.10e L2=%.10e coarse=%.10e fine=%.10e max_dp=%.4e limited=%zu fallbacks=%zu\n",
+        ader ? "ADER" : "RK", ratio, axis, int(oblique), phase, time, width, cycles, cycles * ratio,
+        error.global, error.square, error.band[0], error.band[1], pressureError,
+        stats.limited, stats.predictorFallbacks);
     std::fflush(stdout);
+    if (!(pressureError < 1.e-10))
+        throw std::runtime_error("Lost pressure equilibrium on the advected contact");
     return error;
 }
 
@@ -113,6 +119,9 @@ int main(int argc, char **argv) {
             globalOptions.amr.ratio = 2;
             pass &= nodal::adaptive::accuracy::study(full ? 64 : 32, ader, 0, false, 0.073);
             pass &= nodal::adaptive::accuracy::study(full ? 64 : 32, ader, 1, true, 0.137);
+            // Roundoff-driven interface instabilities can be invisible at
+            // t=0.08. Require pressure equilibrium for many more RK cycles.
+            if (!ader) nodal::adaptive::accuracy::measure(16, false, 1, true, 0.137, 0.5);
             if (full) {
                 globalOptions.amr.ratio = 3;
                 pass &= nodal::adaptive::accuracy::study(32, ader, 1, false, 0.073);
