@@ -30,7 +30,7 @@ def inventory(name="octoII"):
 def index():
     audit = (HERE / "equation_audit.md").read_text()
     rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
-    assert len(rows) == 88
+    assert len(rows) == 90
     assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
     assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
 
@@ -195,6 +195,47 @@ def adaptive_checks():
             assert sum(p[i][l]*p[l][j] for l in range(3)) == p[i][j]
 
 
+def grain_checks():
+    # Integral of a linear specific heat and its cancellation-free inverse.
+    for left, right in [(0, 2), (3, 3), (4, 1)]:
+        slope = F(right - left, 2)
+        x = F(5, 4)
+        energy = x * (left + slope * x / 2)
+        heat = left + slope * x
+        assert left**2 + 2*slope*energy == heat**2 and heat > 0
+        assert 2*energy / (left + heat) == x
+
+    # One overlap, unequal cell volumes, both signs of net absorption.
+    rho, kappa, c, dt, ratio = F(3), F(1, 7), F(8), F(1, 5), F(4)
+    dust, light, overlap = F(2), F(3), F(1, 2)
+    work, scatter = F(1, 31), F(1, 37)  # Integrated kinetic increments.
+    for incident, emission in [(9, 4), (3, 8)]:
+        weight = overlap / light * c * dt * rho * kappa / ratio
+        adjusted = incident - scatter / (ratio * light)
+        final = (adjusted + weight * emission) / (1 + weight)
+        q = c * dt * rho * kappa * (final - emission)
+        assert q * (incident - emission) > 0
+        thermal = (overlap * q - work) / dust
+        assert dust * thermal + work + scatter + ratio * light * (final - incident) == 0
+
+
+def taper_checks():
+    # Compare the pressure derivative of q^2 w with the normalized curl factor.
+    a = F(1, 25)
+    for s in [F(1, 32), F(1, 3), F(1, 2), F(3, 4), F(31, 32)]:
+        q, r = a * s, s / (1 - s)
+        z = r - 1 / r
+        assert z == 1 / (1 - s) - 1 / s
+        dz_dp = (1 / s**2 + 1 / (1 - s)**2) / a
+        assert q**2 * dz_dp == a * (1 + r**2)
+        tail = math.exp(-abs(z))
+        slope = tail / (1 + tail)**2
+        w = 1 / (1 + math.exp(-z))
+        analytic = 2 * q * w + q**2 * slope * dz_dp
+        factor = w + a / (2 * q) * (1 + r**2) * slope
+        assert math.isclose(analytic, 2 * q * factor, rel_tol=1e-15)
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Enable Python assertions to run equation checks.")
@@ -205,4 +246,6 @@ if __name__ == "__main__":
     gravity_and_diagnostics()
     cold_segment()
     adaptive_checks()
-    print("88 indexed equations and selected independent algebra checks passed.")
+    grain_checks()
+    taper_checks()
+    print("90 indexed equations and selected independent algebra checks passed.")
