@@ -1,0 +1,167 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+#if defined(__AVX512F__)
+#include <immintrin.h>
+#endif
+
+#include "fused.hpp"
+
+namespace fused_dg::optimized {
+
+#if defined(__AVX512F__)
+// One group of eight cells. The value is (high + low / 2^32) * 2^base.
+// Low can be signed when an odd part is subtracted from an even part.
+struct Sum {
+    __m512i high, low;
+};
+using Groups = std::array<Sum, Block::width / 8>;
+
+inline __m512i widen(Block const& x, int k) {
+    return _mm512_cvtepi32_epi64(
+        _mm256_loadu_si256(reinterpret_cast<__m256i const*>(x.mantissa.data() + 8 * k)));
+}
+
+inline Sum product(__m512i x, Weight w, int d) {
+    auto const p = _mm512_mul_epi32(x, _mm512_set1_epi64(w.m));
+    auto const low = _mm512_sll_epi64(p, _mm_cvtsi32_si128(32 - d));
+    return {_mm512_sra_epi64(p, _mm_cvtsi32_si128(d)),
+        _mm512_and_si512(low, _mm512_set1_epi64(0xffffffffu))};
+}
+
+// Commit exactly once to the caller's block. No output write precedes the
+// last check that might require exact alignment or exponent handling.
+template <bool whole>
+[[gnu::always_inline]] inline bool finish(Block& out, Groups const& sum, int base) {
+    auto const zero = _mm512_setzero_si512();
+    auto const one = _mm512_set1_epi64(1);
+    __m512i high[4], magnitude[4];
+    __mmask8 fraction[4]{};
+    for (int k = 0; k < 4; ++k) {
+        high[k] = sum[k].high;
+        if constexpr (whole) {
+            magnitude[k] = _mm512_abs_epi64(high[k]);
+        } else {
+            // An arithmetic shift propagates both carry and borrow. The
+            // bottom 32 bits then describe a nonnegative fractional part.
+            high[k] = _mm512_add_epi64(high[k], _mm512_srai_epi64(sum[k].low, 32));
+            fraction[k] = _mm512_test_epi64_mask(sum[k].low, _mm512_set1_epi64(0xffffffffu));
+            auto const neg = _mm512_cmplt_epi64_mask(high[k], zero);
+            magnitude[k] =
+                _mm512_abs_epi64(_mm512_mask_add_epi64(high[k], neg & fraction[k], high[k], one));
+        }
+    }
+    auto const a = _mm512_max_epi64(magnitude[0], magnitude[1]);
+    auto const b = _mm512_max_epi64(magnitude[2], magnitude[3]);
+    auto const peak = std::uint64_t(_mm512_reduce_max_epi64(_mm512_max_epi64(a, b)));
+    if (peak < (1ull << 31)) [[unlikely]] {
+        if (peak || (fraction[0] | fraction[1] | fraction[2] | fraction[3])) {
+            return false;
+        }
+        out = {};
+        return true;
+    }
+    int const s = rightShift(peak);
+    if (base + s < INT16_MIN || base + s > INT16_MAX) [[unlikely]] {
+        return false;
+    }
+    auto const bias = _mm512_set1_epi64((std::int64_t(1) << (s - 1)) - 1);
+    auto const parity = _mm512_set1_epi64(std::int64_t(1) << s);
+    auto const shift = _mm_cvtsi32_si128(s);
+    for (int k = 0; k < 4; ++k) {
+        auto const up = fraction[k] | _mm512_test_epi64_mask(high[k], parity);
+        auto const biased = _mm512_add_epi64(high[k], bias);
+        auto const rounded =
+            _mm512_sra_epi64(_mm512_mask_add_epi64(biased, up, biased, one), shift);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out.mantissa.data() + 8 * k),
+            _mm512_cvtepi64_epi32(rounded));
+    }
+    out.exponent = std::int16_t(base + s);
+    return true;
+}
+#endif
+
+// Synthesis at a pair of mirrored Lobatto nodes. The constant weight is 1,
+// the linear weight changes sign and the quadratic weight is even. All
+// destinations are distinct from each other and from the inputs.
+template <bool endpoints, std::size_t N>
+[[gnu::noinline]] void pair(Block& minus, Block& plus, std::array<Block const*, N> const& x,
+    Weight const* negative, Weight const* positive) {
+    static_assert(N == 2 || N == 3);
+#if defined(__AVX512F__)
+    int const e0 = x[0]->exponent;
+    int const e1 = x[1]->exponent + (endpoints ? 0 : positive[1].e);
+    int const e2 = N == 3 ? x[2]->exponent + (endpoints ? 0 : positive[2].e) : e1;
+    // Endpoints have weights (1, ±1, 1). Up to three 31-bit magnitudes
+    // shifted by at most 30 fit exactly in a signed 64-bit lane.
+    int const base = endpoints ? std::max({e0, e1, e2}) - 30 : std::max({e0 - 30, e1, e2}) + 1;
+    if (e0 >= base && (endpoints ? std::min(e1, e2) >= base : base - std::min(e1, e2) <= 32)) {
+        Groups left, right;
+        for (int k = 0; k < 4; ++k) {
+            auto even = _mm512_sll_epi64(widen(*x[0], k), _mm_cvtsi32_si128(e0 - base));
+            auto const linear = widen(*x[1], k);
+            if constexpr (endpoints) {
+                if constexpr (N == 3) {
+                    even = _mm512_add_epi64(
+                        even, _mm512_sll_epi64(widen(*x[2], k), _mm_cvtsi32_si128(e2 - base)));
+                }
+                auto const odd = _mm512_sll_epi64(linear, _mm_cvtsi32_si128(e1 - base));
+                left[k].high = _mm512_sub_epi64(even, odd);
+                right[k].high = _mm512_add_epi64(even, odd);
+            } else {
+                auto low = _mm512_setzero_si512();
+                if constexpr (N == 3) {
+                    auto const q = product(widen(*x[2], k), positive[2], base - e2);
+                    even = _mm512_add_epi64(even, q.high);
+                    low = q.low;
+                }
+                auto const odd = product(linear, positive[1], base - e1);
+                left[k] = {_mm512_sub_epi64(even, odd.high), _mm512_sub_epi64(low, odd.low)};
+                right[k] = {_mm512_add_epi64(even, odd.high), _mm512_add_epi64(low, odd.low)};
+            }
+        }
+        if (!finish<endpoints>(minus, left, base)) [[unlikely]] {
+            minus = exact(x, negative);
+        }
+        if (!finish<endpoints>(plus, right, base)) [[unlikely]] {
+            plus = exact(x, positive);
+        }
+        return;
+    }
+#endif
+    minus = exact(x, negative);
+    plus = exact(x, positive);
+}
+
+// The projection rows have different scales. Use their individual exponent
+// bounds and write each normalized result into its final slot.
+[[gnu::noinline]] inline void projectRow(
+    Block& out, std::array<Block const*, 4> const& x, Weight const* w) {
+#if defined(__AVX512F__)
+    int e[4];
+    for (int i = 0; i < 4; ++i) {
+        e[i] = x[i]->exponent + w[i].e;
+    }
+    int const base = std::max({e[0], e[1], e[2], e[3]}) + 1;
+    if (base - std::min({e[0], e[1], e[2], e[3]}) <= 32) {
+        Groups sum{};
+        for (int i = 0; i < 4; ++i) {
+            for (int k = 0; k < 4; ++k) {
+                auto const p = product(widen(*x[i], k), w[i], base - e[i]);
+                sum[k].high = _mm512_add_epi64(sum[k].high, p.high);
+                sum[k].low = _mm512_add_epi64(sum[k].low, p.low);
+            }
+        }
+        if (finish<false>(out, sum, base)) {
+            return;
+        }
+    }
+#endif
+    out = exact(x, w);
+}
+
+}    // namespace fused_dg::optimized

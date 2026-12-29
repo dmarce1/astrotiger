@@ -9,6 +9,7 @@
 #include <stdexcept>
 
 #include "fused.hpp"
+#include "optimized.hpp"
 
 namespace {
 
@@ -48,6 +49,12 @@ void check(std::array<Block, N> const& input, std::array<Weight, N> const& w,
     }
     auto const ref = fused_dg::exact<N>(x, w.data());
     auto const got = fused_dg::fused<N>(x, w.data());
+    if constexpr (N == 4) {
+        auto out = uniform(1, 123);
+        fused_dg::optimized::projectRow(out, x, w.data());
+        require(out.exponent == ref.exponent && out.mantissa == ref.mantissa, "direct projection",
+            where.line());
+    }
     if (known) {
         require(ref.exponent == known->exponent && ref.mantissa == known->mantissa,
             "oracle disagrees with hand result", where.line());
@@ -128,6 +135,59 @@ void examples() {
     }
 }
 
+template <bool endpoints, size_t N>
+void checkPair(std::array<Block, N> const& input, unsigned line) {
+    // The interior odd weight has low bits to force signed borrows, even
+    // when adjacent lanes carry opposite signs.
+    constexpr Weight odd = endpoints ? kOne : Weight{INT32_MAX - 2, -32};
+    constexpr Weight even = endpoints ? kOne : Weight{-kHalf - 7, -33};
+    constexpr std::array positive{kOne, odd, even};
+    constexpr std::array negative{kOne, Weight{-odd.m, odd.e}, even};
+    std::array<Block const*, N> x;
+    for (size_t i = 0; i < N; ++i) {
+        x[i] = &input[i];
+    }
+    Block left = uniform(27, 42), right = uniform(-3, 8);
+    fused_dg::optimized::pair<endpoints>(left, right, x, negative.data(), positive.data());
+    auto const a = fused_dg::exact(x, negative.data());
+    auto const b = fused_dg::exact(x, positive.data());
+    require(left.exponent == a.exponent && left.mantissa == a.mantissa, "negative node", line);
+    require(right.exponent == b.exponent && right.mantissa == b.mantissa, "positive node", line);
+}
+
+void pairedExamples() {
+    auto const a = uniform(kHalf, -30);
+    auto const top = uniform(INT32_MAX, 0);
+    auto const tiny = uniform(kHalf, INT16_MIN);
+    checkPair<true>(std::array{a, a}, __LINE__);    // One side cancels exactly.
+    checkPair<true>(std::array{top, top, top}, __LINE__);
+    checkPair<true>(std::array{top, top, tiny}, __LINE__);
+    checkPair<true>(std::array{tiny, tiny}, __LINE__);
+    // At d = 32 the odd product can leave a single low bit. Subtraction
+    // must borrow even though the opposite node needs no carry.
+    for (int d : {1, 29, 30, 31, 32}) {
+        auto odd = uniform(kHalf + 1, std::int16_t(3 - d));
+        odd.mantissa[0] = -715827883;    // (2^31 - 3) * m == 1 mod 2^32
+        odd.mantissa[1] = -odd.mantissa[0];
+        checkPair<false>(std::array{top, odd}, __LINE__);
+    }
+    checkPair<false>(std::array{a, top, top}, __LINE__);
+    checkPair<false>(std::array{tiny, top, tiny}, __LINE__);
+    checkPair<false>(std::array{uniform(0, 0), uniform(0, 0)}, __LINE__);
+    auto const huge = uniform(INT32_MAX, INT16_MAX);
+    Block left, right;
+    std::array<Block const*, 2> const x{&huge, &huge};
+    constexpr std::array negative{kOne, kMinusOne};
+    constexpr std::array positive{kOne, kOne};
+    bool caught = false;
+    try {
+        fused_dg::optimized::pair<true>(left, right, x, negative.data(), positive.data());
+    } catch (std::overflow_error const&) {
+        caught = true;
+    }
+    require(caught, "paired exponent overflow", __LINE__);
+}
+
 template <size_t N>
 void randomDots(std::mt19937& rng) {
     constexpr std::array gaps{0, 1, 3, 5, 10, 15, 29, 30, 31, 32, 62, 63, 64, 95};
@@ -148,6 +208,10 @@ void randomDots(std::mt19937& rng) {
             x[j].mantissa[trial % 32] = signedValue(true);
         }
         check(x, w);
+        if constexpr (N == 2 || N == 3) {
+            checkPair<true>(x, __LINE__);
+            checkPair<false>(x, __LINE__);
+        }
     }
 }
 
@@ -155,9 +219,11 @@ void randomDots(std::mt19937& rng) {
 
 int main() {
     examples();
+    pairedExamples();
     std::mt19937 rng(42);
     randomDots<2>(rng);
     randomDots<3>(rng);
     randomDots<4>(rng);
-    std::puts("Fused dot hand cases and 960 seeded comparisons passed");
+    std::puts(
+        "Fused dot tests passed, including 1280 seeded mirrored pairs and 320 seeded projections");
 }
