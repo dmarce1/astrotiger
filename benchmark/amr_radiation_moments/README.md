@@ -1301,6 +1301,75 @@ halo payloads only. Separate console reports and HPX overhead are
 excluded. One locality has no remote traffic. Each distributed
 closure had nonzero active coarse–fine flux in both layouts.
 
+## Cartesian radiation hydrodynamics on a fixed mixed mesh
+
+`VolumeHydro` exercises the periodic advected pulse and radiative acoustic
+wave for M1 through M3. The radiation and gas use the same Cartesian
+owner and the same face graph. Each HLLC and GLF face uses the old
+states. The optical depth uses the lesser old extinction and the center
+spacing. The implicit exchange uses the density after HLLC transport.
+The pressure, entropy and thermal solve are the native ones. This follows
+the separation of transport and local matter coupling used in
+[RAMSES-RT](https://arxiv.org/abs/1304.7126) and
+[Quokka](https://arxiv.org/abs/2407.18304). The existing Cartesian
+thick-face donor rule is unchanged. See also
+[Rosdahl and Teyssier](https://arxiv.org/abs/1411.6440) for the
+optically thick limit.
+
+A coarse face contributes a quarter of its area per fine subface. Each
+side subtracts its own physical gas flux from the numerical flux. These
+terms cancel on the closed cell surface and preserve a constant state.
+Each owner checks its trial gas and moments before committing the fields,
+the global speed for the next timestep and the packet format together.
+Gas adds four doubles per unique planar donor, or six for general
+data, in the existing peer packet. The byte counts are logical payloads.
+Only the final planar report needs density, x momentum and gas energy.
+
+Tags use the initial density deficit from its maximum divided by its
+range. The test uses threshold 0.98, W12 B2 octree at R=1 and two
+patch cases at R=2 (pulse W10 B2 and wave W20 B4), with R the light speed
+reduction factor. The pulse evolves
+to 1e-9 seconds on the octree and 1e-8 seconds on
+patches in a cube of side 1024. The wave evolves to
+R times 0.026 in a unit cube. Budgets use the actual coarse or fine
+initial values and final volume averages. Total energy includes R times
+the radiation energy. The CLI reports physical integrals and mass.
+
+### Hydro checks on MrCharlie
+
+All 21 cases passed on each of one, two and three HPX localities.
+The uniform reference uses the native radiation stencil with an
+independent gas face loop, including a nonplanar acoustic perturbation
+at R=12. The mixed reference solves one variable-width line with
+unshifted fluxes and direct calls to the native implicit solvers.
+After every accepted mixed step all local gas and radiation fields
+were bitwise equal to a serial Cartesian solve. An inconsistent
+request, invalid entropy on one owner and a late veto exercised
+collective rejection. The retry matched clean evolution.
+
+The largest normalized discrepancies from the two references were
+2.14e-15 for moments (scaled by E) and 1.86e-15 for gas (scaled by
+density, energy or tracer). The largest mass, energy or x momentum
+budget error was below 4.7e-16, with momentum scaled by total mass.
+The table gives maxima over owners for M3. Each case includes one
+vetoed exchange. The test also checks the exact number of peer packets
+and the bytes computed from unique donor cells for each order.
+
+| Mesh and problem | Sites | Steps | Remote coarse–fine faces | Unequal face visits | Halo bytes |
+|---|---:|---:|---:|---:|---:|
+| W12 octree, either | 2 | 3 | 64 | 256 | 268160 |
+| W12 octree, either | 3 | 3 | 256 | 1024 | 272000 |
+| W10 patch, pulse | 2 | 11 | 400 | 3600 | 480000 |
+| W10 patch, pulse | 3 | 11 | 800 | 7200 | 768000 |
+| W20 patch, wave | 2 | 4 | 1600 | 8000 | 800000 |
+| W20 patch, wave | 3 | 4 | 3200 | 16000 | 1280000 |
+
+The first pulse patch control at W20 B4, R=2 and 2e-9 seconds failed
+the activity requirement. Its 1600 remote coarse–fine faces on two
+owners still had identical moments after five steps. The W10 test above
+keeps the positive activity requirement and runs longer. The production
+solver was identical in both trials.
+
 ## Reproduce
 
 Use an HPX installation with the MPI parcelport enabled and TCP disabled.
@@ -1314,6 +1383,6 @@ cmake -S benchmark/amr_radiation_moments -B "$build" \
   -DOCTOII_AMR_LAUNCHER="$launcher" -DOCTOII_AMR_THREE="$three"
 cmake --build "$build" --target check_amr_moment_owners check_amr_moment_diffusion \
   check_amr_volume_m1 check_amr_volume_m2 check_amr_volume_m3 check_amr_volume_material \
-  check_amr_volume_marshak check_amr_volume_sphere
-ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM([123]|aterial|arshak)|VolumeSuOlson|VolumeSphere(M4)?|VolumeEquilibrium|VolumeOptical)[.]'
+  check_amr_volume_marshak check_amr_volume_sphere check_amr_volume_hydro
+ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM([123]|aterial|arshak)|VolumeSuOlson|VolumeSphere(M4)?|VolumeEquilibrium|VolumeOptical|VolumeHydro)[.]'
 ```

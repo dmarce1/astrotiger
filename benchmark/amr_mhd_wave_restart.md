@@ -1,0 +1,130 @@
+# Cold restart of a subcycled 3D CT wave
+
+This two-locality HPX test uses the production version-4 HDF5 checkpoint
+and the existing modal DG3 Alfvén wave. It changes the cut at a synchronized
+regrid and checks two subsequent coarse intervals against an uninterrupted
+run and an independent serial calculation. It covers RK3 and ADER with
+HLLD, base width 4, ratio 2 and up to two refined levels.
+
+[AMReX's checkpoint example](https://amrex-codes.github.io/amrex/tutorials_html/GuidedTutorials.html)
+reconstructs the distribution on restart and compares against a continuous
+solution. [Balsara (2001)](https://arxiv.org/abs/astro-ph/0112150) describes
+the electric-field correction needed during magnetic subcycling.
+[Stone et al. (2020)](https://doi.org/10.3847/1538-4365/ab929b) explain why
+overlapping edges need consistent EMFs across levels. I found no exact
+precedent for this combined restart and late-rejection test. It uses the
+existing OctoII solver, checkpoint format and electric batch protocol.
+
+## What is compared
+
+1. The writer runs a serial control with distributed work disabled, then a
+   two-locality control. Each advances one step of length 2⁻¹⁷ on 120 cells
+   and remaps to 176 cells. Splitting the finest box into two patches
+   keeps both localities active on fine-only stages. The two-locality run
+   checkpoints after the remap and continues without reloading.
+2. In a new process the reader loads the two-locality run's checkpoint and
+   verifies its clock, patch order, background, every fluid and magnetic
+   mode and every potential coefficient against the serial record. It
+   does not initialize the wave. Only the writer constructs the oracle.
+3. After an intermediate child step, the reader truncates a real electric
+   response by one double. The step must fail with the reply-size error.
+   The test then checks the saved counters and rereads the reference to
+   compare every restored coefficient bitwise.
+4. On the next attempt the reader asks for twice the target step and
+   inserts a nonfinite value into one late request. The peer must return
+   an empty batch, triggering the ordinary physical veto and a half-step
+   retry. The following step runs without faults. Both accepted steps must
+   match the serial control. The comparison includes the incident edge
+   coefficients at every cross-owner face during the accepted stages and
+   the CT extrema for stage starts, intermediate ticks and closing ticks.
+
+The reference file is a test-only stream. It holds endpoint states and
+paired edge coefficients in solver order, so the reader compares values
+as they arrive using at most one cell's 144 doubles of scratch space for
+each comparison. A trailing byte is an error. The stream is never used to
+set grid values. The fixture removes both its HDF5 files and its serial
+records at the end.
+
+The production driver still owns the full staged grid. A change of cut
+moves the evaluation of patches and edges. There is no persistent remote
+field store to migrate, no in-flight checkpoint and no peer failure.
+The checkpoint stores the patch layout without a cut.
+The test counts same-level cells reassigned across the regrid separately
+from the measured HPX jobs. At each accepted step it checks the remote
+cell count and the number of interior edge sums from the patch extents.
+It also counts logical request and reply bytes and buffers for each
+electric batch, including the empty veto response. These are application
+payloads and exclude HPX framing, configuration and file I/O.
+
+## Reproduction
+
+Use an HPX-enabled CPU build with `BUILD_TESTING` and a two-locality
+`OCTOII_AMR_LAUNCHER` as in [distributed MHD](amr_mhd_distributed.md).
+Use one HPX worker per locality, the same compiler and strict floating
+point settings for both launches.
+
+```sh
+cmake --build "$build" --target check_amr_mhd_owners
+ctest --test-dir "$build" -V -R '^AmrDistributed[.](MhdWave|MhdOwners)'
+```
+
+The [fixture](../cmake/amr_mhd_owners.cmake) links `MhdWaveWrite`,
+`MhdWaveResume` and `MhdWaveClean`. The [test](../tests/amr_mhd_wave_restart.inc)
+uses the same hierarchy and circulation checks as `MhdOwners`.
+
+## MrCharlie results
+
+A focused CPU build used GNU 13.3, HPX, `-O1 -march=native`,
+`-fno-fast-math` and `-ffp-contract=off`. All four tests passed, including
+the previous owner matrix. The two fresh jobs used a single worker per
+locality. The serial control used the same executable with distributed
+work disabled.
+
+Of the cells that continued at the same level, 13 changed assignment
+from the driver to the peer and 27 from the peer to the driver. The
+initial cut assigned the first two of four boxes to the peer. The nested
+cut assigned even patch indices to the peer and odd indices to the driver.
+Both the uninterrupted and cold paths used this same new cut. Each
+continued for two synchronized intervals of four fine ticks apiece,
+ending at cycle 3 and t = 0.00002288818359375.
+
+| Per accepted interval | RK3 | ADER |
+|---|---:|---:|
+| Stage or tick samples | 18 | 4 |
+| Intermediate / closing substeps | 3 / 3 | 2 / 2 |
+| Bitwise shared EMF values checked | 55,296 | 12,288 |
+| Peer cell evaluations, excluding veto | 636 | 352 |
+| Cross-owner mixed edge sums on a clean step | 219 | 44 |
+| Clean electric bytes / buffers | 110,028 / 36 | 60,468 / 8 |
+
+The two owner runs each matched all 135,168 serial EMF values over the
+four continued intervals across both integrators. Shared line differences
+after prolongation were zero. All 41,184 field and potential doubles
+matched at each remap, hard rollback and accepted endpoint. Across the
+remap and endpoint checks the absolute integral change stayed below
+3.331e−16, divergence below 1.492e−16 and the normal jump below
+6.662e−16. Intermediate child steps kept divergence below 1.943e−16
+and the coarse/fine jump below 6.662e−16. Stage, intermediate and closing maxima matched
+the serial record bitwise and passed the original 2e−12 bound.
+
+The truncation occurred on RK stage 8 and ADER tick 2, both after one
+intermediate child step. The veto then occurred at the corresponding
+exchange in a separate call. The totals below include the electric
+traffic. Each normal control interval and the second cold interval had
+the same traffic. The serial reference reported zero.
+
+| Logical bytes / buffers | RK3 | ADER |
+|---|---:|---:|
+| One uninterrupted interval | 4,049,452 / 72 | 1,906,596 / 16 |
+| Truncation call alone | 1,950,113 / 32 | 950,050 / 8 |
+| Veto and retry together | 5,999,085 / 104 | 2,849,230 / 24 |
+| Of which veto before retry | 1,949,633 / 32 | 947,338 / 8 |
+| Accepted retry alone | 4,049,452 / 72 | 1,901,892 / 16 |
+
+The ADER retry used 4,704 fewer bytes than a fresh interval. The
+[existing face plan](../src/amr_mhd/owner_faces.ipp) stays valid on
+the same active levels within a call. The difference equals 196 six-int
+mortar records. RK changes active levels during subcycling.
+
+This short test measures reproducibility and traffic. It does not measure
+convergence or throughput.

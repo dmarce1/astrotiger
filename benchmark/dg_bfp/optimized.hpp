@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 
 #if defined(__AVX512F__)
 #include <immintrin.h>
@@ -26,16 +27,35 @@ inline __m512i widen(Block const& x, int k) {
         _mm256_loadu_si256(reinterpret_cast<__m256i const*>(x.mantissa.data() + 8 * k)));
 }
 
-inline Sum product(__m512i x, Weight w, int d) {
-    auto const p = _mm512_mul_epi32(x, _mm512_set1_epi64(w.m));
+inline Sum split(__m512i p, int d) {
     auto const low = _mm512_sll_epi64(p, _mm_cvtsi32_si128(32 - d));
     return {_mm512_sra_epi64(p, _mm_cvtsi32_si128(d)),
         _mm512_and_si512(low, _mm512_set1_epi64(0xffffffffu))};
 }
 
+inline __m512i multiply(__m512i x, Weight w) {
+    return _mm512_mul_epi32(x, _mm512_set1_epi64(w.m));
+}
+
+inline Sum product(__m512i x, Weight w, int d) {
+    return split(multiply(x, w), d);
+}
+
+// The largest allowed mantissa is odd. Its upper half tie rounds up, so
+// T(s) is the first magnitude that needs a shift larger than s. Both
+// thresholds are integral and apply directly to floor(abs(value)).
+template <int s>
+inline bool matchesShift(__m512i peaks) {
+    static_assert(s >= 2 && s <= 32);
+    constexpr auto upper = std::int64_t(0xffffffffu) << (s - 1);
+    auto const enough = _mm512_cmpge_epi64_mask(peaks, _mm512_set1_epi64(upper / 2));
+    auto const overflow = _mm512_cmpge_epi64_mask(peaks, _mm512_set1_epi64(upper));
+    return enough != 0 && overflow == 0;
+}
+
 // Commit exactly once to the caller's block. No output write precedes the
 // last check that might require exact alignment or exponent handling.
-template <bool whole>
+template <bool whole, bool predict = false>
 [[gnu::always_inline]] inline bool finish(Block& out, Groups const& sum, int base) {
     auto const zero = _mm512_setzero_si512();
     auto const one = _mm512_set1_epi64(1);
@@ -57,7 +77,31 @@ template <bool whole>
     }
     auto const a = _mm512_max_epi64(magnitude[0], magnitude[1]);
     auto const b = _mm512_max_epi64(magnitude[2], magnitude[3]);
-    auto const peak = std::uint64_t(_mm512_reduce_max_epi64(_mm512_max_epi64(a, b)));
+    auto const peaks = _mm512_max_epi64(a, b);
+    auto const write = [&](int s) {
+        auto const bias = _mm512_set1_epi64((std::int64_t(1) << (s - 1)) - 1);
+        auto const parity = _mm512_set1_epi64(std::int64_t(1) << s);
+        auto const shift = _mm_cvtsi32_si128(s);
+        for (int k = 0; k < 4; ++k) {
+            auto const up = fraction[k] | _mm512_test_epi64_mask(high[k], parity);
+            auto const biased = _mm512_add_epi64(high[k], bias);
+            auto const rounded =
+                _mm512_sra_epi64(_mm512_mask_add_epi64(biased, up, biased, one), shift);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(out.mantissa.data() + 8 * k),
+                _mm512_cvtepi64_epi32(rounded));
+        }
+        out.exponent = std::int16_t(base + s);
+    };
+    if constexpr (predict) {
+        // The dominant constant mode commonly determines the output scale.
+        // Check each mirrored result independently, including exponent limits.
+        constexpr int guess = whole ? 30 : 29;
+        if (matchesShift<guess>(peaks) && base + guess >= INT16_MIN && base + guess <= INT16_MAX) {
+            write(guess);
+            return true;
+        }
+    }
+    auto const peak = std::uint64_t(_mm512_reduce_max_epi64(peaks));
     if (peak < (1ull << 31)) [[unlikely]] {
         if (peak || (fraction[0] | fraction[1] | fraction[2] | fraction[3])) {
             return false;
@@ -69,18 +113,7 @@ template <bool whole>
     if (base + s < INT16_MIN || base + s > INT16_MAX) [[unlikely]] {
         return false;
     }
-    auto const bias = _mm512_set1_epi64((std::int64_t(1) << (s - 1)) - 1);
-    auto const parity = _mm512_set1_epi64(std::int64_t(1) << s);
-    auto const shift = _mm_cvtsi32_si128(s);
-    for (int k = 0; k < 4; ++k) {
-        auto const up = fraction[k] | _mm512_test_epi64_mask(high[k], parity);
-        auto const biased = _mm512_add_epi64(high[k], bias);
-        auto const rounded =
-            _mm512_sra_epi64(_mm512_mask_add_epi64(biased, up, biased, one), shift);
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out.mantissa.data() + 8 * k),
-            _mm512_cvtepi64_epi32(rounded));
-    }
-    out.exponent = std::int16_t(base + s);
+    write(s);
     return true;
 }
 #endif
@@ -88,7 +121,7 @@ template <bool whole>
 // Synthesis at a pair of mirrored Lobatto nodes. The constant weight is 1,
 // the linear weight changes sign and the quadratic weight is even. All
 // destinations are distinct from each other and from the inputs.
-template <bool endpoints, std::size_t N>
+template <bool endpoints, std::size_t N, bool predict = false>
 [[gnu::noinline]] void pair(Block& minus, Block& plus, std::array<Block const*, N> const& x,
     Weight const* negative, Weight const* positive) {
     static_assert(N == 2 || N == 3);
@@ -124,10 +157,10 @@ template <bool endpoints, std::size_t N>
                 right[k] = {_mm512_add_epi64(even, odd.high), _mm512_add_epi64(low, odd.low)};
             }
         }
-        if (!finish<endpoints>(minus, left, base)) [[unlikely]] {
+        if (!finish<endpoints, predict>(minus, left, base)) [[unlikely]] {
             minus = exact(x, negative);
         }
-        if (!finish<endpoints>(plus, right, base)) [[unlikely]] {
+        if (!finish<endpoints, predict>(plus, right, base)) [[unlikely]] {
             plus = exact(x, positive);
         }
         return;
@@ -137,8 +170,33 @@ template <bool endpoints, std::size_t N>
     plus = exact(x, positive);
 }
 
+#if defined(__AVX512F__)
+// Combine products before splitting when their scales agree. A sum of
+// two products fits since 2 * INT32_MAX^2 < INT64_MAX. Pairing the
+// original mantissas instead could require a signed 33-bit operand.
+[[gnu::always_inline]] inline void accumulatePair(
+    Groups& sum, Block const& a, Block const& b, Weight wa, Weight wb, int da, int db) {
+    if (da == db) {
+        for (int k = 0; k < 4; ++k) {
+            auto const p = _mm512_add_epi64(multiply(widen(a, k), wa), multiply(widen(b, k), wb));
+            auto const term = split(p, da);
+            sum[k].high = _mm512_add_epi64(sum[k].high, term.high);
+            sum[k].low = _mm512_add_epi64(sum[k].low, term.low);
+        }
+    } else {
+        for (int k = 0; k < 4; ++k) {
+            auto const x = product(widen(a, k), wa, da);
+            auto const y = product(widen(b, k), wb, db);
+            sum[k].high = _mm512_add_epi64(sum[k].high, _mm512_add_epi64(x.high, y.high));
+            sum[k].low = _mm512_add_epi64(sum[k].low, _mm512_add_epi64(x.low, y.low));
+        }
+    }
+}
+#endif
+
 // The projection rows have different scales. Use their individual exponent
 // bounds and write each normalized result into its final slot.
+template <bool mirrored = false>
 [[gnu::noinline]] inline void projectRow(
     Block& out, std::array<Block const*, 4> const& x, Weight const* w) {
 #if defined(__AVX512F__)
@@ -149,11 +207,16 @@ template <bool endpoints, std::size_t N>
     int const base = std::max({e[0], e[1], e[2], e[3]}) + 1;
     if (base - std::min({e[0], e[1], e[2], e[3]}) <= 32) {
         Groups sum{};
-        for (int i = 0; i < 4; ++i) {
-            for (int k = 0; k < 4; ++k) {
-                auto const p = product(widen(*x[i], k), w[i], base - e[i]);
-                sum[k].high = _mm512_add_epi64(sum[k].high, p.high);
-                sum[k].low = _mm512_add_epi64(sum[k].low, p.low);
+        if constexpr (mirrored) {
+            accumulatePair(sum, *x[0], *x[3], w[0], w[3], base - e[0], base - e[3]);
+            accumulatePair(sum, *x[1], *x[2], w[1], w[2], base - e[1], base - e[2]);
+        } else {
+            for (int i = 0; i < 4; ++i) {
+                for (int k = 0; k < 4; ++k) {
+                    auto const p = product(widen(*x[i], k), w[i], base - e[i]);
+                    sum[k].high = _mm512_add_epi64(sum[k].high, p.high);
+                    sum[k].low = _mm512_add_epi64(sum[k].low, p.low);
+                }
             }
         }
         if (finish<false>(out, sum, base)) {
@@ -162,6 +225,50 @@ template <bool endpoints, std::size_t N>
     }
 #endif
     out = exact(x, w);
+}
+
+[[gnu::always_inline]] inline void genericFlux(Block& x) {
+    x.assign_product(x, x);
+    if (x.exponent == INT16_MIN) {
+        throw std::underflow_error("BFP flux");
+    }
+    if (x.exponent != 0 ||
+        std::any_of(x.mantissa.begin(), x.mantissa.end(), [](auto v) { return v != 0; })) {
+        --x.exponent;
+    }
+}
+
+inline void squareHalf(Block& x) {
+#if defined(__AVX512F__)
+    auto const a = _mm512_abs_epi32(_mm512_loadu_si512(x.mantissa.data()));
+    auto const b = _mm512_abs_epi32(_mm512_loadu_si512(x.mantissa.data() + 16));
+    auto const peaks = _mm512_max_epi32(a, b);
+    // The smallest m with m^2 >= (2^32 - 1) * 2^29. A normalized
+    // nonzero block needs exactly 30 or 31 bits of right shift.
+    constexpr std::int64_t cutoff = 1518500250;
+    constexpr std::int64_t limit = std::int64_t(0xffffffffu) << 29;
+    static_assert((cutoff - 1) * (cutoff - 1) < limit && cutoff * cutoff >= limit);
+    int const s = 30 + (_mm512_cmpge_epi32_mask(peaks, _mm512_set1_epi32(cutoff)) != 0);
+    int const e = 2 * int(x.exponent) + s;
+    if (_mm512_cmpge_epi32_mask(peaks, _mm512_set1_epi32(1 << 30)) && e > INT16_MIN &&
+        e <= INT16_MAX) {
+        // A shift-30 tie would have 29 trailing zero bits, impossible
+        // for a square. A shift-31 tie has an odd square times 2^30.
+        // Odd squares are 1 mod 4, so its truncated quotient is even.
+        auto const bias = _mm512_set1_epi64((std::int64_t(1) << (s - 1)) - 1);
+        auto const count = _mm_cvtsi32_si128(s);
+        for (int k = 0; k < 4; ++k) {
+            auto const m = widen(x, k);
+            auto const square = _mm512_mul_epi32(m, m);
+            auto const q = _mm512_srl_epi64(_mm512_add_epi64(square, bias), count);
+            _mm256_storeu_si256(
+                reinterpret_cast<__m256i*>(x.mantissa.data() + 8 * k), _mm512_cvtepi64_epi32(q));
+        }
+        x.exponent = std::int16_t(e - 1);
+        return;
+    }
+#endif
+    genericFlux(x);
 }
 
 }    // namespace fused_dg::optimized
