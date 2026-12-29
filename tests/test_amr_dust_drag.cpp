@@ -441,6 +441,7 @@ void transport(Checks &checks, dust::Links const &links, bool refined) {
     dust::Mesh reference(refined ? r * n : n);
     auto const initial = [&](Point const &x) {
         auto state = initialDust(x, true);
+        state.thermal = state.rho * (.0625 * x[2]);
         if (refined) {
             for (int d = 0; d < 3; ++d)
                 if (x[d] % 3 == 1) state.momentum[d] = -state.momentum[d];
@@ -470,6 +471,11 @@ void transport(Checks &checks, dust::Links const &links, bool refined) {
     checks.require(!empty.packets && !empty.bytes && !empty.remoteFaces, "zero transport traffic");
     checks.rejects([&] { step.step(links, 1.); });
     if (links.sites > 1) checks.rejects([&] { step.step(links, links.me ? dt : 0.); });
+    if (links.sites > 1 && !refined) {
+        dust::LeafMesh mixed(n, 0, layout, false, links.me ? 4 : 5);
+        dust::LeafTransport bad(mixed);
+        checks.rejects([&] { bad.step(links, dt); });
+    }
     auto const last = leaves.size() - 1;
     double saved = 0;
     if (leaves.owns(last)) saved = std::exchange(leaves.state(last)[0].rho, -1.);
@@ -505,6 +511,7 @@ void transport(Checks &checks, dust::Links const &links, bool refined) {
         auto const a = initial(x);
         auto const b = leaves.state(p)[i];
         checks.same(a.rho, b.rho);
+        checks.same(a.thermal, b.thermal);
         for (int j = 0; j < 3; ++j) checks.same(a.momentum[j], b.momentum[j]);
     });
     auto const t = step.step(links, dt);
@@ -519,6 +526,7 @@ void transport(Checks &checks, dust::Links const &links, bool refined) {
         forEach(children, [&](Point const &y) {
             auto const &a = reference[reference.index(y)];
             projected.rho += a.rho;
+            projected.thermal += a.thermal;
             for (int j = 0; j < 3; ++j) projected.momentum[j] += a.momentum[j];
         });
         auto const test = [&](int j, double after, double before, double total) {
@@ -529,6 +537,9 @@ void transport(Checks &checks, dust::Links const &links, bool refined) {
                 children.volume() / reference.size();
         };
         test(0, u.rho, old.rho, projected.rho);
+        double const expectedHeat = projected.thermal / children.volume();
+        if (!refined) checks.same(u.thermal, expectedHeat);
+        error = std::max(error, std::abs(u.thermal - expectedHeat));
         for (int j = 0; j < 3; ++j)
             test(j + 1, u.momentum[j], old.momentum[j], projected.momentum[j]);
     });
@@ -558,7 +569,7 @@ void transport(Checks &checks, dust::Links const &links, bool refined) {
     checks.require(std::abs(v[0]) < 1.e-15 && dp < 1.e-15, "dust transport conservation");
     if (links.sites > 1) {
         checks.require(v[4] > 0 && (v[5] > 0) == refined, "remote subface coverage");
-        checks.require(v[6] > 0 && v[6] < 8 * sizeof(double) * v[4] && v[7] == 2,
+        checks.require(v[6] > 0 && v[6] < 10 * sizeof(double) * v[4] && v[7] == 2,
             "underdetermined or duplicate halo payload");
     } else checks.require(!v[4] && !v[5] && !v[6] && !v[7], "unexpected transport traffic");
     std::printf("transport sites=%zu refined=%d ratio=%d faces=%.0f subfaces=%.0f "

@@ -43,7 +43,7 @@ void equal(Checks &checks, Run const &a, Run const &b) {
 }
 
 void payload(Checks &checks, dust::Links const &links, Run const &run,
-    dust::CheckpointTraffic const &t, bool writing, bool reversed) {
+    dust::CheckpointTraffic const &t, bool writing, bool reversed, bool thermal = false) {
     std::size_t bytes = 0, packets = 0, batches = 0;
     auto const count = [&](auto const &mesh, std::size_t columns, bool gas) {
         auto const writers = d::partition(mesh.layout(), 1, 2, gas);
@@ -73,7 +73,7 @@ void payload(Checks &checks, dust::Links const &links, Run const &run,
             checks.require(moved && (!reversed || moved == mesh.size()), "no owner change");
     };
     count(run.gas(), 6 * kModeSize<3, Gas::order>, true);
-    count(run.leaves(), 4 * run.leaves().bins(), false);
+    count(run.leaves(), (4 + thermal) * run.leaves().bins(), false);
     checks.require(t.bytes == bytes && t.packets == packets && t.batches == batches &&
         t.peakRows == 64, "incorrect checkpoint payload or staging bound");
     std::size_t const header = (run.parameters().signature().size() + 7) * sizeof(double);
@@ -368,14 +368,26 @@ void multigrain(Checks &checks, dust::Links const &links, int mode) {
             });
         }
         checks.same(run->advance(links, interval).dt, interval);
-        auto const t = IO::save(links, *run, due);
-        payload(checks, links, *run, t, true, false);
+        // First exercise the legacy v3 file, then set a distinct specific
+        // energy per bin and carry it through restart, regrid and transport.
+        constexpr char cold[] = "dust_bins_cold.h5";
+        auto const v3 = IO::save(links, *run, cold);
+        payload(checks, links, *run, v3, true, false);
         std::unique_ptr<Run> copy;
+        IO::restore(links, copy, cold, cfg);
+        equal(checks, *run, *copy);
+        for (std::size_t p = 0; p < mesh.size(); ++p) {
+            auto const states = mesh.state(p);
+            for (std::size_t i = 0; i < states.size(); ++i)
+                states[i].thermal = std::ldexp(states[i].rho, int(i % mesh.bins()) - 1);
+        }
+        auto const t = IO::save(links, *run, due);
+        payload(checks, links, *run, t, true, false, true);
         IO::restore(links, copy, due, cfg);
         equal(checks, *run, *copy);
     } else {
         auto const t = IO::restore(links, run, due, cfg, reversed);
-        payload(checks, links, *run, t, false, reversed);
+        payload(checks, links, *run, t, false, reversed, true);
         auto const *previous = run.get();
         auto bad = cfg;
         if (links.me + 1 == links.sites)
@@ -399,7 +411,10 @@ void multigrain(Checks &checks, dust::Links const &links, int mode) {
             long double const volume = 1 / (width * width * width);
             forEach(box, [&](Point const &x) {
                 auto const cell = mesh.cell(p, box.flatten(x));
-                for (std::size_t k = 0; k < sum.size(); ++k) sum[k] += volume * cell[k].rho;
+                for (std::size_t k = 0; k < sum.size(); ++k) {
+                    sum[k] += volume * cell[k].rho;
+                    checks.same(cell[k].thermal, std::ldexp(cell[k].rho, int(k) - 1));
+                }
             });
         }
         return sum;

@@ -98,11 +98,12 @@ inline Layout layout(Links const &links, auto const &mesh, int block,
 // Accumulate conserved fields in geometric order with integer volumes.
 // Only one parent is live, even when its children straddle many owners.
 struct Average {
-    std::array<long double, 4> total{};
+    std::array<long double, 5> total{};
     std::uint64_t volume = 0;
 
     void add(State const &u, std::uint64_t cells) {
         volume += cells;
+        total[4] += static_cast<long double>(u.thermal) * cells;
         total[0] += static_cast<long double>(u.rho) * cells;
         for (int d = 0; d < 3; ++d) total[d + 1] += static_cast<long double>(u.momentum[d]) * cells;
     }
@@ -110,6 +111,7 @@ struct Average {
     State finish() const {
         if (!volume) throw std::logic_error("Empty dust remap");
         State u{double(total[0] / volume)};
+        u.thermal = double(total[4] / volume);
         for (int d = 0; d < 3; ++d) u.momentum[d] = double(total[d + 1] / volume);
         return u;
     }
@@ -137,17 +139,6 @@ inline Box overlap(LeafMesh const &old, Tile const &t) {
         hi[d] = lo[d] + scale;
     }
     return intersection(old.region(t.finePatch).box, Box(lo, hi));
-}
-
-inline State unpack(Links::Peer &peer) {
-    auto const row = peer.take(4);
-    return {row[0], {row[1], row[2], row[3]}};
-}
-
-inline void pack(Links::Peer &peer, State const &u) {
-    auto row = peer.append(4);
-    row[0] = u.rho;
-    for (int d = 0; d < 3; ++d) row[d + 1] = u.momentum[d];
 }
 
 inline bool same(amr::Cell a, amr::Cell b) {
@@ -199,13 +190,13 @@ inline void transfer(Links const &links, LeafMesh const &old, LeafMesh &next, Re
                 sent[peer] = t.coarse;
             }
             if (src == links.me) {
-                for (std::size_t k = 0; k < bins; ++k) pack(peers[dst], read(t, box, k));
+                for (std::size_t k = 0; k < bins; ++k) peers[dst].appendState(read(t, box, k));
             } else peers[src].expected += 4 * bins;
         });
-    });
+    }, bins);
 
     Links::checked([&] {
-        links.exchange(peers, 3, report.transfer);
+        links.exchange(peers, 3, report.transfer, true);
         std::vector<Average> sums;
         amr::Cell parent{-1, -1}, cached{-1, -1};
         std::vector<State> value;
@@ -226,7 +217,7 @@ inline void transfer(Links const &links, LeafMesh const &old, LeafMesh &next, Re
         visit([&](Tile const &t, auto src, auto dst, Box const &box) {
             if (dst != links.me) return;
             auto const load = [&](std::size_t k) {
-                return src == dst ? read(t, box, k) : unpack(peers[src]);
+                return src == dst ? read(t, box, k) : peers[src].takeState();
             };
             if (t.gasCoarse) {
                 if (!same(cached, t.coarse)) {
