@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -40,6 +41,167 @@ std::shared_ptr<LeafMesh const> refinedOrigin() {
         leaves.push_back(child);
     }
     return LeafMesh::build(2, true, std::move(leaves), 15);
+}
+
+void compareGeometry(Grid const &g, Config const &c) {
+    for (size_t i = 0; i < g.size(); ++i) {
+        SCOPED_TRACE(i);
+        auto const cpu = reconstructDiffusionRegion(g, c, i);
+        auto const &gpu = g.diffusionRegion[i];
+        ASSERT_EQ(cpu.cut, gpu.cut);
+        EXPECT_EQ(g.diffusion[i], cpu.fraction > 0.);
+        EXPECT_NEAR(gpu.fraction, cpu.fraction, 3.e-14);
+        EXPECT_NEAR(gpu.regularizedStreamingFraction, cpu.regularizedStreamingFraction, 3.e-14);
+        EXPECT_EQ(gpu.plane.normal, cpu.plane.normal);
+        EXPECT_EQ(gpu.plane.offset, cpu.plane.offset);
+        for (int d = 0; d < 3; ++d)
+            EXPECT_NEAR(gpu.centroid[d].value(), cpu.centroid[d].value(), 3.e-14);
+    }
+}
+
+TEST(McfldCuda, CutVolumeCentroidAndComplement) {
+    if (!cudaTransportAvailable())
+        GTEST_SKIP() << "MCFLD needs a CUDA device with SM 6.0 or newer";
+    auto c = setup(true, RadiationMode::hybrid);
+    c.materialOpacity.model = OpacityModel::kramers;
+    c.subcellInterface = true;
+    c.diffusionThreshold = 12.;
+    Grid g(c, refinedOrigin());
+    EXPECT_THROW(reconstructDiffusionRegionsCuda(g, c), std::invalid_argument);
+    g.absorptionExtinction.resize(g.size());
+    g.scatteringExtinction.resize(g.size());
+    for (int sign : {-1, 1}) {
+        for (size_t i = 0; i < g.size(); ++i) {
+            double const h = g.spacing(i)[0].value();
+            auto &a = g.absorptionExtinction[i];
+            a.mean = make<Extinction>((12. + sign) / h);
+            a.slope.fill(make<Extinction>(sign / h));
+        }
+        // The local tetrahedron x+y+z <= 1/2 has volume 1/48 and centroid
+        // (1/8,1/8,1/8). Test both orientations on coarse and fine leaves.
+        reconstructDiffusionRegionsCuda(g, c);
+        compareGeometry(g, c);
+        for (size_t i = 0; i < g.size(); ++i) {
+            auto const &r = g.diffusionRegion[i];
+            ASSERT_TRUE(r.cut);
+            EXPECT_NEAR(r.fraction, sign < 0 ? 1. / 48. : 47. / 48., 2.e-14);
+            if (sign < 0)
+                for (int d = 0; d < 3; ++d)
+                    EXPECT_NEAR((r.centroid[d] - cellLower(g, i)[d]).value() / g.spacing(i)[d].value(),
+                        .125, 3.e-14);
+        }
+    }
+    c.subcellMinStreamingFraction = .022;
+    reconstructDiffusionRegionsCuda(g, c);
+    compareGeometry(g, c);
+    for (auto const &r : g.diffusionRegion) {
+        EXPECT_FALSE(r.cut);
+        EXPECT_EQ(r.fraction, 1.);
+        EXPECT_NEAR(r.regularizedStreamingFraction, 1. / 48., 2.e-14);
+    }
+    // On-plane vertices, through-edge planes, a tiny cap, and whole cells
+    // with a translated origin exercise the compensated distance predicate.
+    c.subcellMinStreamingFraction = 0.;
+    g.lower = {make<Length>(1024.), make<Length>(-2.), make<Length>(.125)};
+    for (size_t i = 0; i < g.size(); ++i) {
+        double const h = g.spacing(i)[0].value();
+        auto &a = g.absorptionExtinction[i];
+        a.mean = make<Extinction>((i < 2 ? 11.5 + 0x1p-25 : 12.) / h);
+        a.slope = {make<Extinction>(1. / h), make<Extinction>((i % 3) / h), Extinction{}};
+    }
+    reconstructDiffusionRegionsCuda(g, c);
+    compareGeometry(g, c);
+    EXPECT_NEAR(g.diffusionRegion[0].fraction, 0x1p-25, 1.e-15);
+    for (auto mode : {RadiationMode::imc, RadiationMode::diffusion}) {
+        c.mode = mode;
+        reconstructDiffusionRegionsCuda(g, c);
+        compareGeometry(g, c);
+    }
+}
+
+TEST(McfldCuda, MultipleGeometryBatches) {
+    if (!cudaTransportAvailable())
+        GTEST_SKIP() << "MCFLD needs a CUDA device with SM 6.0 or newer";
+    auto c = setup(true, RadiationMode::hybrid);
+    c.nx = c.ny = c.nz = 16;
+    c.subcellInterface = true;
+    Grid g(c);
+    ASSERT_GT(g.size(), 2048u);
+    for (size_t i = 0; i < g.size(); ++i) {
+        g.gas[i].density = make<Density>(1.);
+        g.kappaAbsorption[i] = make<MassOpacity>(i % 5 ? 0. : 128.);
+    }
+    reconstructDiffusionRegionsCuda(g, c);
+    compareGeometry(g, c);
+    c.cuda = true;
+    auto const faces = buildDiffusionFaces(g, c);
+    for (size_t i = 0; i < g.size(); ++i)
+        EXPECT_EQ(faces[i].size(), i % 5 ? 0u : 6u);
+}
+
+void compareApertures(DiffusionFaces const &a, DiffusionFaces const &b) {
+    ASSERT_EQ(a.size(), b.size());
+    size_t embedded = 0, connected = 0, open = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        SCOPED_TRACE(i);
+        ASSERT_EQ(a[i].size(), b[i].size());
+        for (size_t j = 0; j < a[i].size(); ++j) {
+            SCOPED_TRACE(j);
+            auto const &p = a[i][j];
+            auto const &q = b[i][j];
+            EXPECT_EQ(p.other, q.other);
+            EXPECT_EQ(p.side, q.side);
+            EXPECT_EQ(p.axis, q.axis);
+            EXPECT_EQ(p.coupled, q.coupled);
+            EXPECT_EQ(p.normal, q.normal);
+            EXPECT_EQ(p.polygon.vertices, q.polygon.vertices);
+            EXPECT_NEAR(p.area.value(), q.area.value(), 1.e-14);
+            EXPECT_NEAR(p.distance.value(), q.distance.value(), 1.e-14);
+            for (int d = 0; d < 3; ++d)
+                EXPECT_NEAR(p.centroid[d].value(), q.centroid[d].value(), 1.e-14);
+            EXPECT_NEAR(p.opticalDepth, q.opticalDepth, 1.e-12);
+            EXPECT_NEAR(p.neighborOpticalDepth, q.neighborOpticalDepth, 1.e-12);
+            embedded += p.axis < 0;
+            connected += p.coupled;
+            open += p.axis >= 0 && !p.coupled;
+        }
+    }
+    EXPECT_GT(embedded, 0u);
+    EXPECT_GT(open, 0u);
+    EXPECT_EQ(connected % 2, 0u);
+}
+
+TEST(McfldCuda, PeriodicCoarseFineAndEntryApertures) {
+    if (!cudaTransportAvailable())
+        GTEST_SKIP() << "MCFLD needs a CUDA device with SM 6.0 or newer";
+    auto c = setup(true, RadiationMode::hybrid);
+    c.materialOpacity.model = OpacityModel::kramers;
+    c.subcellInterface = true;
+    c.diffusionThreshold = 12.;
+    Grid g(c, refinedOrigin());
+    g.absorptionExtinction.resize(g.size());
+    g.scatteringExtinction.resize(g.size());
+    for (size_t i = 0; i < g.size(); ++i) {
+        double const h = g.spacing(i)[0].value();
+        auto &a = g.absorptionExtinction[i];
+        a.mean = make<Extinction>((12. + (int(i % 5) - 2) * .125) / h);
+        a.slope = {make<Extinction>((i % 2 ? 1. : -1.) / h),
+            make<Extinction>((i % 3 ? .75 : -.5) / h), make<Extinction>(.375 / h)};
+    }
+    reconstructDiffusionRegionsCuda(g, c);
+    compareGeometry(g, c);
+    auto const all = buildDiffusionFaces(g, c);
+    auto const remote = buildEntryFaces(g, c, g.size() - 1);
+    c.cuda = true;
+    auto const device = buildDiffusionFaces(g, c);
+    compareApertures(all, device);
+    compareApertures(remote, buildEntryFaces(g, c, g.size() - 1));
+    size_t split = 0;
+    for (size_t i = 0; i < g.size(); ++i)
+        for (auto const &f : device[i])
+            if (f.coupled && g.level(i) != g.level(f.other))
+                ++split;
+    EXPECT_GT(split, 0u);
 }
 
 TEST(McfldCuda, BallisticCoarseFineAndPeriodicCrossings) {
