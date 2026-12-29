@@ -73,6 +73,10 @@ struct PairMoments {
     }
 };
 
+inline gravity::KickCorrection pairBalance(gravity::KickMoments const &moments) {
+    return {.translation = PairMoments{moments.mass, moments.force}.correction()};
+}
+
 inline Vector pairKick(Vector const &translation, Vector g) {
     for (int d = 0; d < 3; ++d)
         g[d] += translation[d];
