@@ -14,6 +14,7 @@
 #include "nodal_ader.hpp"
 #include "nodal_amr.hpp"
 #include "nodal_amr_comm.hpp"
+#include "nodal_amr_rk.hpp"
 #include "nodal_amr_transfer.hpp"
 #include "runge_kutta.hpp"
 
@@ -67,19 +68,23 @@ class Stepper {
     FaceExchange incoming_;
     std::vector<Cell> working_;
 
+    // Consecutive subfaces on a peer often share one coarse donor. The
+    // canonical order is identical at both ends, even for interleaved peers.
+    struct Donor {
+        amr::Cell sent{-1, -1}, received{-1, -1};
+        double const *data = nullptr;
+    };
+    std::vector<Donor> donors_;
+
     // Each incident subface has one time history and a fine flux register.
-    // During the provisional RK solve history[0] holds the initial fine trace.
+    // RK uses the history first for fine donors and then for coarse donors.
     struct Mortar {
         amr::Interface f;
         bool coarseLeft;
         Face fineFlux{};
-        std::array<Face, order> history{};
-        Bounds fineDensity{};
-
-        // Only ADER needs four samples. Use the spare RK slot for the
-        // integral of the provisional flux until reflux is complete.
-        Face &provisional() { return history[2]; }
-        Face const &provisional() const { return history[2]; }
+        rk::History history{};
+        Face provisional{};
+        Bounds neighbor{};
 
         amr::Cell cell(bool coarse) const { return coarse == coarseLeft ? f.left : f.right; }
     };
@@ -244,27 +249,69 @@ class Stepper {
         checked(comm, [&] { incoming_.check(); });
     }
 
-    void freezeFine(Mesh const &mesh, Transfer const &transfer, int l, Statistics &trial, auto &comm) {
-        ship(mesh, l, false, comm, [&](Mortar &m) {
-            m.history[0] = trace(working_[mesh.index(m.cell(false))], m.f.axis,
-                !m.coarseLeft, -1, transfer, trial);
-        }, [](auto &row, Mortar const &m) { appendFace(row, m.history[0]); },
-            [](FaceExchange &in, auto peer, Mortar &m) { m.history[0] = in.face(peer); });
+    // Coincident LGL endpoints alone give a one-sided bound on a smooth
+    // slope. Use the neighboring element's density range across the time
+    // gap. A parent stage can pass the first interior fine node.
+    static Bounds stencil(Cell const &u) {
+        double const first = u.front().getDensity();
+        Bounds range{first, first};
+        for (auto const &v : u) range.add(v.getDensity());
+        return range;
     }
 
-    template <bool ader>
-    void coarseTraces(Mesh const &mesh, Transfer const &transfer, int l, Statistics &trial, auto &comm) {
-        constexpr int count = ader ? order : 2;
+    void rkTraces(Mesh const &mesh, Transfer const &transfer, int l, bool fromCoarse,
+        double dtOverBaseH, Statistics &trial, auto &comm) {
+        double const dtOverH = dtOverBaseH * amr::refinementPower(fromCoarse ? l : l + 1);
+        auto const predict = [&](Mortar &m, Cell const &u) {
+            bool const left = m.coarseLeft == fromCoarse;
+            m.neighbor = stencil(u);
+            rk::predict(u, dtOverH, m.history, [&](Cell const &v) {
+                Face face;
+                for (int k = 0; k < order; ++k) face[k] = v[endpoint(m.f.axis, left, k)];
+                return fromCoarse ? transfer.prolong(face, m.f.half) : face;
+            }, trial);
+        };
+        auto const changed = [](amr::Cell &last, amr::Cell current) {
+            if (last.patch == current.patch && last.index == current.index) return false;
+            last = current;
+            return true;
+        };
+        if (mesh.mixed & (1u << l)) std::fill(donors_.begin(), donors_.end(), Donor{});
+        // Four rows of donor nodes cost less than the five face coefficients
+        // plus density bounds. Compute the expansion on the receiving owner.
+        ship(mesh, l, fromCoarse, comm, [&](Mortar &m) {
+            if (mesh.owns(m.cell(!fromCoarse).patch))
+                predict(m, working_[mesh.index(m.cell(fromCoarse))]);
+        }, [&](auto &row, Mortar const &m) {
+            auto const peer = mesh.owner(m.cell(!fromCoarse).patch);
+            auto const cell = m.cell(fromCoarse);
+            if (changed(donors_[peer].sent, cell))
+                for (auto const &v : working_[mesh.index(cell)])
+                    row.insert(row.end(), v.begin(), v.end());
+        }, [&](FaceExchange &in, auto peer, Mortar &m) {
+            auto &donor = donors_[peer];
+            Cell u;
+            if (changed(donor.received, m.cell(fromCoarse)))
+                donor.data = in.read(peer, u.size() * Gas::kFields).data();
+            for (std::size_t i = 0; i < u.size(); ++i)
+                std::copy_n(donor.data + i * Gas::kFields, Gas::kFields, u[i].begin());
+            predict(m, u);
+        });
+    }
+
+    void aderTraces(Mesh const &mesh, Transfer const &transfer, int l, Statistics &trial, auto &comm) {
         ship(mesh, l, true, comm, [&](Mortar &m) {
             auto const i = mesh.index(m.cell(true));
-            for (int t = 0; t < count; ++t) {
-                auto const &cell = ader ? sample(i, t) : (t ? stage_[i] : working_[i]);
-                m.history[t] = trace(cell, m.f.axis, m.coarseLeft, m.f.half, transfer, trial);
-            }
+            m.neighbor = stencil(working_[i]);
+            for (int t = 0; t < order; ++t)
+                m.history[t] = trace(sample(i, t), m.f.axis, m.coarseLeft, m.f.half, transfer, trial);
         }, [](auto &row, Mortar const &m) {
-            for (int t = 0; t < count; ++t) appendFace(row, m.history[t]);
+            for (int t = 0; t < order; ++t) appendFace(row, m.history[t]);
+            row.insert(row.end(), {m.neighbor.lo, m.neighbor.hi});
         }, [](FaceExchange &in, auto peer, Mortar &m) {
-            for (int t = 0; t < count; ++t) m.history[t] = in.face(peer);
+            for (int t = 0; t < order; ++t) m.history[t] = in.face(peer);
+            auto const r = in.read(peer, 2);
+            m.neighbor = {r[0], r[1]};
         });
     }
 
@@ -273,18 +320,16 @@ class Stepper {
         ship(mesh, l, false, comm, [&](Mortar &m) {
             if constexpr (ader) {
                 auto const &u = working_[mesh.index(m.cell(false))];
-                auto const rho = [&](int k) { return u[endpoint(m.f.axis, !m.coarseLeft, k)].getDensity(); };
-                m.fineDensity = {rho(0), rho(0)};
-                for (int k = 1; k < order; ++k) m.fineDensity.add(rho(k));
+                m.neighbor = stencil(u);
             }
         }, [](auto &row, Mortar const &m) {
             appendFace(row, m.fineFlux);
-            if constexpr (ader) row.insert(row.end(), {m.fineDensity.lo, m.fineDensity.hi});
+            if constexpr (ader) row.insert(row.end(), {m.neighbor.lo, m.neighbor.hi});
         }, [](FaceExchange &in, auto peer, Mortar &m) {
             m.fineFlux = in.face(peer);
             if constexpr (ader) {
                 auto const r = in.read(peer, 2);
-                m.fineDensity = {r[0], r[1]};
+                m.neighbor = {r[0], r[1]};
             }
         });
     }
@@ -316,26 +361,31 @@ class Stepper {
                 }
             }
         } else {
-            weights[0][1] = (sub + RK::c(stage - 1)) / ratio;
+            weights[0] = rk::weights(stage, sub, ratio);
         }
         for (auto &m : split_[l - 1]) {
             if (!mesh.owns(m.cell(false).patch)) continue;
             auto const i = mesh.index(m.cell(false));
-            Bounds range{m.history[0][0].getDensity(), m.history[0][0].getDensity()};
+            Bounds range = m.neighbor;
             auto const flux = averageFlux<ader>(m.f.axis, [&](int t) {
                 auto const fine = trace(ader ? sample(i, t) : input[i], m.f.axis,
                     !m.coarseLeft, -1, transfer, trial);
-                Face coarse = m.history[0];
-                for (int k = 0; k < order; ++k) {
-                    auto const &base = m.history[0][k];
-                    for (int j = 1; j < (ader ? order : 2); ++j)
-                        coarse[k] += weights[t][j] * (m.history[j][k] - base);
-                    if (!admissible(coarse[k])) {
-                        coarse[k] = base;
-                        ++trial.predictorFallbacks;
+                Face coarse;
+                if constexpr (ader) {
+                    coarse = m.history[0];
+                    for (int k = 0; k < order; ++k) {
+                        auto const &base = m.history[0][k];
+                        for (int j = 1; j < order; ++j)
+                            coarse[k] += weights[t][j] * (m.history[j][k] - base);
+                        if (!admissible(coarse[k])) {
+                            coarse[k] = base;
+                            ++trial.predictorFallbacks;
+                        }
                     }
-                    range.add(coarse[k].getDensity());
+                } else {
+                    coarse = rk::evaluate(m.history, weights[0], trial);
                 }
+                for (auto const &v : coarse) range.add(v.getDensity());
                 return m.coarseLeft ? std::pair{coarse, fine} : std::pair{fine, coarse};
             });
             addRange(i, m.f.axis, !m.coarseLeft, range);
@@ -353,18 +403,18 @@ class Stepper {
             auto const i = mesh.index(m.cell(true));
             auto const restricted = [&] {
                 if constexpr (ader) {
-                    addRange(i, m.f.axis, m.coarseLeft, m.fineDensity);
+                    addRange(i, m.f.axis, m.coarseLeft, m.neighbor);
                     return transfer.restrictChild(m.fineFlux, m.f.half);
                 } else {
-                    auto const &fine = m.history[0];
-                    Bounds range{fine[0].getDensity(), fine[0].getDensity()};
+                    auto const fine = rk::evaluate(m.history, rk::stages[stage - 1], trial);
+                    Bounds range = m.neighbor;
                     for (auto const &v : fine) range.add(v.getDensity());
                     addRange(i, m.f.axis, m.coarseLeft, range);
                     auto const coarse = trace(input[i], m.f.axis, m.coarseLeft, m.f.half, transfer, trial);
                     auto const flux = averageFlux<false>(m.f.axis, [&](int) {
                         return m.coarseLeft ? std::pair{coarse, fine} : std::pair{fine, coarse};
                     });
-                    for (int k = 0; k < order; ++k) m.provisional()[k] += RK::b(stage - 1) * flux[k];
+                    for (int k = 0; k < order; ++k) m.provisional[k] += RK::b(stage - 1) * flux[k];
                     return transfer.restrictChild(flux, m.f.half);
                 }
             }();
@@ -386,7 +436,7 @@ class Stepper {
             if (!mesh.owns(m.cell(true).patch)) continue;
             auto &u = stage_[mesh.index(m.cell(true))];
             Face change;
-            for (int k = 0; k < order; ++k) change[k] = m.fineFlux[k] - m.provisional()[k];
+            for (int k = 0; k < order; ++k) change[k] = m.fineFlux[k] - m.provisional[k];
             apply(u, m.f.axis, m.coarseLeft, RK::cfl() * scales_[l][0],
                 transfer.restrictChild(change, m.f.half));
         }
@@ -489,7 +539,7 @@ class Stepper {
         if (children) {
             for (auto &m : split_[l]) {
                 m.fineFlux = {};
-                if constexpr (!ader) m.provisional() = {};
+                if constexpr (!ader) m.provisional = {};
             }
         }
         if constexpr (ader) {
@@ -503,12 +553,13 @@ class Stepper {
                 std::copy(q.begin() + 1, q.end(), time_[i].begin());
             });
         } else {
-            if (children) freezeFine(mesh, transfer, l, trial, comm);
+            if (children) rkTraces(mesh, transfer, l, false, dtOverBaseH, trial, comm);
             for (int stage = 1; stage <= RK::stageCount(); ++stage)
                 update<false>(mesh, transfer, l, sub, stage, trial, comm);
         }
         if (children) {
-            coarseTraces<ader>(mesh, transfer, l, trial, comm);
+            if constexpr (ader) aderTraces(mesh, transfer, l, trial, comm);
+            else rkTraces(mesh, transfer, l, true, dtOverBaseH, trial, comm);
             int const ratio = amr::refinementRatio();
             for (int s = 0; s < ratio; ++s)
                 advance<ader>(mesh, transfer, l + 1, s, dtOverBaseH / ratio, trial, comm);
@@ -549,6 +600,7 @@ public:
             if (localSteps) {
                 // A rejected child step must roll back every level, including
                 // previously completed siblings and all provisional statistics.
+                if (!ader && mesh.mixed) donors_.resize(comm.size);
                 working_ = mesh.state;
                 split_.resize(mesh.last);
                 for (auto &list : split_) list.clear();
