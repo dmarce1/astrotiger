@@ -508,7 +508,7 @@ mass is $-G\operatorname{erfc}(r/(2s))/r$ outside the softened core.
   to $-4\pi Gs^2$. Both isolated modes use a zero-padded convolution
   with $-G\operatorname{erf}(r/(2s))/r$. The grid gradient acts on the
   combined potential. Static runs support orders 2, 4 and 6, and pure gas
-  AMR uses its usual second-order projection. Slab owners exchange up to
+  AMR uses its usual second-order projection. CPU slab owners exchange up to
   two neighboring source planes per face for the direct sum.
 * **Standalone dark matter** uses $s=h$ and removes the two CIC windows
   from the filtered Fourier multiplier. A [chaining mesh](include/dark_matter_p3m.hpp)
@@ -531,6 +531,29 @@ mass is $-G\operatorname{erfc}(r/(2s))/r$ outside the softened core.
 P³M requires three dimensions. Use `--gravity.darkMatter=true` on a
 stationary periodic gas problem, or `--run.problem=cosmology_3d` for a
 mixed 2LPT start. For particle-only 2LPT use `--run.problem=dark_matter --run.mode=2lpt`.
+
+##### CUDA P³M
+
+In a CUDA build (`-DOCTOII_CUDA=ON` with FFTW and cuFFT), prefix any of
+the commands above with `OCTOII_CUDA=1`. Set it on every locality for
+distributed runs. Leave it unset for CPU execution or use `auto` to select
+by work size and device availability.
+
+The [local solver](src/cuda_p3m_mesh.cu) uses double-precision, in-place
+cuFFT with shared scratch space. The periodic multiplier includes the
+compact grid stencil. Isolated solves cache the real octant of the
+combined Green function. The [particle kernel](src/cuda_p3m_pairs.cu)
+gathers neighbors in a fixed order without atomic force updates. Extreme
+scales and tiny components that need wider arithmetic use the CPU pair
+calculation before any force or energy updates are applied.
+
+Distributed transforms still use HPX FFTW3. Each GPU multiplies its own
+transposed modes in bounded batches. Including the stencil avoids the
+extra density-plane exchange. Particle routing, CIC assignment and
+interpolation retain their existing host paths. Run the local parity
+checks with `ctest --test-dir build -R CudaP3m` and the distributed checks
+with `ctest --test-dir build -R AmrDistributed.CudaP3M` when a launcher
+is configured.
 
 #### Fourier gravity
 
@@ -3911,9 +3934,23 @@ radius 8.12514.
 `grmhd_tov` adds a weak poloidal field to this spherical solution. Following
 [GRaM-X](https://doi.org/10.1088/1361-6382/acf2d9) and
 [Deppe et al.](https://arxiv.org/abs/2109.12033), we confine the seed
-vector potential to the high-pressure interior. We use a smooth cutoff
-$A_i=C(-y,x,0)\max(p-0.04p_c,0)^2$ with $C$ chosen for a continuum
-orthonormal central field of $10^{-4}$. Following
+vector potential to the high-pressure interior. Write $a=0.04p_c$,
+$q=p-a$ and $s=q/a$. We use $A_i=C(-y,x,0)q^2 w(s)$ with $C$ chosen for
+an orthonormal central field of $10^{-4}$. The rising half of a
+[Planck taper](https://arxiv.org/abs/1003.2939) gives
+
+$$
+w(s)=\begin{cases}
+0 & s\le 0,\\
+[1+\exp(1/s-1/(1-s))]^{-1} & 0<s<1,\\
+1 & s\ge 1.
+\end{cases}
+$$
+
+The taper joins both constant branches with all derivatives zero.
+We differentiate the tapered potential, including the term from $w'$.
+This removes the derivative jump in the magnetic field at $p=0.04p_c$
+and preserves the previous analytic field for $p\ge0.08p_c$. Following
 [SpECTRE's poloidal prescription](https://spectre-code.org/classgrmhd_1_1AnalyticData_1_1InitialMagneticFields_1_1Poloidal.html),
 we evaluate $B^i=(\nabla\times A)^i/\sqrt{\gamma}$ analytically using
 $\partial_i p=-(e+p)\partial_i\log\alpha$ from the spherical TOV profile.
@@ -4054,13 +4091,14 @@ reset uses the greater of the configured pressure floor and the local cold
 pressure. States above the causal table limit are rejected.
 
 The order-3 BSk24 runs to $t=2$ used a box of side 32, CFL 0.25 and
-$\Gamma_{\rm th}=1.75$. To reproduce the analytic seed results, run
+$\Gamma_{\rm th}=1.75$. To reproduce the tapered seed results, run
 `grmhd_tov` above with `--grid.cellsPerAxis=N --grid.order=3 --run.finalTime=2`
 and `--hydro.shockThreshold=0.2`. Use `--output.interval=1` to record
-every step. Both GRMHD columns give the signed central density change
+every step. The GRMHD runs measure the signed central density change
 $10^6[\rho_c(t)/\rho_c(0)-1]$ in parts per million (ppm) with the
-well-balanced update. The numerical curl column is the earlier baseline.
-The divergence RMS and energy retention refer to the analytic seed.
+well-balanced update. The two earlier baselines below used a quadratic
+cutoff without the taper. The divergence RMS and energy retention in this
+table refer to the untapered analytic curl.
 
 | Elements per axis | Steps | Numerical curl (ppm) | Analytic curl (ppm) | Initial divergence RMS | EM energy retained |
 |---:|---:|---:|---:|---:|---:|
@@ -4094,7 +4132,7 @@ $$
 
 For the history comparison, replace each difference on the left by its
 time RMS, integrating the squared difference of piecewise linear histories
-on the union of both sets of time steps. For the analytic curl on 8, 12
+on the union of both sets of time steps. For the untapered curl on 8, 12
 and 16 elements per axis the endpoint ratio was 3.896 ($p=2.86$) and the
 history ratio was 3.973 ($p=2.91$). A third-order error predicts 4.108.
 The endpoint differences reverse sign in the 12, 16, 20 triplet. From
@@ -4108,10 +4146,36 @@ ratio is 0.723 ($p=0.56$). Using only the 15 shared output times, including
 both endpoints, also gives $p=0.56$ for the history. On the wider 16, 24,
 32 triplet the ratios are 1.028 and 0.993 against a prediction of 4.108.
 These grids show no consistent third-order self-convergence in central
-density. The field is continuous with a derivative jump at the pressure
+density. The untapered field has a derivative jump at the pressure
 cutoff. Subcell updates also vary across the three finest grids (4304, 96
 and 224), with no predictor retries. This study cannot isolate which
 effects control the rate.
+
+With the smooth taper on MrCharlie, the same six GRMHD runs reached
+$t=2$ with initial peak field $10^{-4}$ to roundoff. The untapered
+$8^3$ control reproduced the previous central density and diagnostics
+byte for byte. All six tapered runs had zero predictor fallbacks and a
+peak absolute relative baryon mass change below $1.2\times10^{-13}$
+after atmosphere corrections.
+
+| Elements per axis | Steps | Tapered curl (ppm) | Initial divergence RMS | Final divergence RMS | EM energy retained | Subcell updates |
+|---:|---:|---:|---:|---:|---:|---:|
+| 8 | 28 | −1.878492 | 5.607e−7 | 4.617e−7 | 86.35% | 1424 |
+| 12 | 41 | −3.609395 | 2.780e−7 | 2.298e−7 | 95.54% | 2976 |
+| 16 | 55 | −4.053604 | 2.037e−7 | 1.796e−7 | 98.15% | 4880 |
+| 20 | 68 | −4.015405 | 1.473e−7 | 1.180e−7 | 99.66% | 3920 |
+| 24 | 82 | −3.903109 | 1.222e−7 | 8.481e−8 | 99.95% | 160 |
+| 32 | 109 | −3.756712 | 1.142e−7 | 5.536e−8 | 99.98% | 192 |
+
+Smoothing the cutoff did not restore third-order self-convergence.
+The 8, 12, 16 triplet still gives $p=2.86$ at the endpoint and $2.91$
+over the history. The endpoint differences change sign around 16.
+On 20, 24, 32 the taper changed each endpoint by less than $10^{-6}$ ppm.
+The successive absolute differences are 0.11230 and 0.14640 ppm, giving
+a ratio of 0.767 ($p=0.82$). The history differences are 0.05774 and
+0.07989 ppm RMS, giving 0.723 ($p=0.56$). Using just the 15 common times
+also gives $p=0.56$. Both ratios fall short of the third-order prediction
+of 1.259. These measurements do not identify the remaining source of error.
 
 The remaining BSk24 comparisons below used the earlier numerical curl
 in GRMHD. With `--hydro.shockThreshold=1` and positivity checks still active,
@@ -7600,12 +7664,19 @@ number of coarse cycles with a minimum of one. An explicit
 
 The [adaptive step](src/nodal_amr_step.hpp) projects each fine HLLC flux
 onto the coarse face with its subface area fraction. In subcycled RK,
-fine stages interpolate between the starting and provisional coarse
-traces. Refluxing replaces the provisional coarse flux integral with the
-accumulated fine flux. This linear time interpolation does not guarantee
-fourth-order accuracy at refinement boundaries. ADER interpolates the
+[stage predictions](src/nodal_amr_rk.hpp) supply both sides with cubic
+expansions of the neighboring solutions. Each provisional parent step
+uses a fine donor for the full interval. On a mixed mesh the RK Courant
+limit therefore uses the spacing one level finer, reducing the parent
+step by a factor of `amr.ratio`. Refluxing replaces the provisional
+coarse flux integral with the accumulated fine flux. ADER evaluates the
 coarse space-time predictor at the fine Gauss times and delays the coarse
-correction until the integrated fine flux is available. A failed positivity
+correction until the integrated fine flux is available. Both methods include
+the neighboring element's density range in the limiter stencil at a level
+boundary. The [convergence study](benchmark/nodal_amr_order.md) measures
+global and interface errors on smooth contacts crossing both ways.
+
+A failed positivity
 check on any owner rolls back the entire cycle. [Mesh transfer](src/nodal_amr_transfer.hpp)
 preserves tensor cubic modes and contracts inadmissible nodal data toward
 a conservative mean.

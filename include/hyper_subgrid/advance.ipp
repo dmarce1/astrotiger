@@ -324,33 +324,50 @@ public:
     template <bool useLimiter = true>
     Subgrid& subStep(Type const& timeStepSize, int stageIndex, auto const&... faceData) {
         prepareStage(stageIndex);
+        bool const checkInFlux = reusePlasma();
+        if (checkInFlux)
+            checkMeans(np1State_, &stageStates_[stageIndex]);
         if constexpr (useLimiter) {
             // This stage's increment is still free for the limiter's directional sums.
             if (!getOptions().hydro.weno())
-                limit(stageStates_[stageIndex]);
+                limit(stageStates_[stageIndex], {}, !checkInFlux);
         } else if constexpr (requires { np1State_.getTau(); }) {
             checkMeans(np1State_);
+        }
+        if constexpr (kHelmholtz) {
+            if (checkInFlux) {
+                prepareDerivative(timeStepSize, stageIndex);
+                auto &stage = stageStates_[stageIndex];
+                computeDerivative(&np1State_, timeStepSize, stage, false, faceData...);
+                return stage;
+            }
         }
         return stageDerivative(timeStepSize, stageIndex, faceData...);
     }
     template <bool useLimiter = true>
     Subgrid& endStep(auto const&... finish) {
+        return completeStep<useLimiter>(nullptr, finish...);
+    }
+private:
+    template <bool useLimiter>
+    Subgrid &completeStep(Type *nextCfl, auto const &...finish) {
         combineStages(kRkStageCount, [](int j) { return kButcherTable.b(j); });
         (finish(np1State_), ...);
-        auto& result = finishStep<useLimiter>();
+        auto& result = finishStep<useLimiter>(nextCfl);
         if constexpr (interiorWidth > 0)
             advectSpecies();
         return result;
     }
-private:
     template <bool useLimiter>
-    Subgrid& finishStep() {
+    Subgrid& finishStep(Type *nextCfl = nullptr) {
+        if (nextCfl)
+            checkMeans(np1State_, &stageStates_.back());
         bool const weno = getOptions().hydro.weno();
         if (weno) {
             if constexpr (interiorWidth > 0)
                 reconstructWeno();
         } else if constexpr (useLimiter) {
-            limit<kConserveMoments>(stageStates_.back());
+            limit<kConserveMoments>(stageStates_.back(), {}, !nextCfl);
         }
         if constexpr (requires { np1State_.getTau(); }) {
             if constexpr (!useLimiter) {
@@ -361,6 +378,12 @@ private:
                     checkMeans(np1State_);
             }
             synchronizeTau(stageStates_.back());
+        }
+        if constexpr (kHelmholtz) {
+            if (nextCfl) {
+                *nextCfl = waveTimeStep(signalSpeeds(&np1State_));
+                return np1State_;
+            }
         }
         // The conservative donor correction may change the endpoint mixture.
         if (!kHelmholtz || !species_.started || !getOptions().hydro.localPlasma())
@@ -437,16 +460,41 @@ public:
         return dt == finalTime - time ? finalTime : time + dt;
     }
 
-    // Stage zero rebuilds the state from the snapshot saved by beginStep().
+    // Use for consecutive advances only. Start a new loop after an external
+    // state or EOS change. The grid itself never retains a stale CFL estimate.
+    auto hydroStepper() & {
+        return [this, next = kZero](Type time, Type stop) mutable {
+            if constexpr (kHelmholtz) {
+                if (reusePlasma())
+                    return advanceHydroImpl<true>(time, stop, &next);
+                next = kZero;
+            }
+            return advanceHydro(time, stop);
+        };
+    }
+
     template <bool useLimiter = true>
     Type advanceHydro(Type time, Type finalTime) {
+        return advanceHydroImpl<useLimiter>(time, finalTime, nullptr);
+    }
+
+private:
+    // Stage zero rebuilds the state from the snapshot even on a retry.
+    template <bool useLimiter>
+    Type advanceHydroImpl(Type time, Type finalTime, Type *nextCfl) {
         if (!std::isfinite(time) || !std::isfinite(finalTime)) {
             throw std::invalid_argument("Invalid hydro step time");
         }
         if constexpr (kAder) {
             checkMeans();
         }
-        Type dt = beginStep();
+        Type dt;
+        if (nextCfl && *nextCfl > kZero) {
+            nState_ = np1State_;
+            dt = std::exchange(*nextCfl, kZero);
+        } else {
+            dt = beginStep();
+        }
         if constexpr (!useLimiter) {
             // The SSP coefficient alone does not bound unlimited DG modes.
             // Use the linear-advection safeguards in benchmark/hydro_comparison.md.
@@ -596,7 +644,7 @@ public:
                     if constexpr (kSource) {
                         domain.time = stepEndTime(time, dt, finalTime);
                     }
-                    endStep<useLimiter>();
+                    completeStep<useLimiter>(nextCfl);
                 }
                 return accept();
             } catch (InvalidMean const &) {

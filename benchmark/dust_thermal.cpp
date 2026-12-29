@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <exception>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -26,36 +27,74 @@ T positive(std::string_view arg) {
     return value;
 }
 
+dust::ThermalModel readMaterial(std::size_t bins, std::size_t groups, char const *path) {
+    std::ifstream file(path);
+    auto const read = [&](auto &&...values) {
+        if (!(file >> ... >> values)) throw std::invalid_argument("Invalid thermal material table");
+    };
+    bool const variable = (file >> std::ws).peek() == 't';
+    if (variable) {
+        std::string version;
+        read(std::setw(11), version);
+        if (version != "thermal_v2") throw std::invalid_argument("Unknown thermal table version");
+    }
+
+    std::vector<double> upper, cv;
+    std::vector<dust::Grain> grains;
+    std::vector<dust::Optics> optics;
+    std::vector<dust::MaterialTable> tables;
+    for (std::size_t g = 1; g < groups; ++g) read(upper.emplace_back());
+    upper.push_back(std::numeric_limits<double>::infinity());
+    auto const readBands = [&](auto &row) {
+        for (std::size_t g = 0; g < groups; ++g) {
+            auto &o = row.emplace_back();
+            read(o.absorption, o.scattering, o.asymmetry);
+        }
+    };
+    for (std::size_t k = 0; k < bins; ++k) {
+        auto &grain = grains.emplace_back();
+        read(grain.radius, grain.materialDensity);
+        if (!variable) {
+            read(cv.emplace_back());
+            readBands(optics);
+            continue;
+        }
+        std::string count;
+        read(std::setw(std::numeric_limits<std::size_t>::digits10 + 2), count);
+        if (count.size() > std::numeric_limits<std::size_t>::digits10 + 1)
+            throw std::length_error("Oversized knot count");
+        auto const knots = positive<std::size_t>(count);
+        auto &table = tables.emplace_back();
+        if (knots > table.optics.max_size() / groups)
+            throw std::length_error("Oversized thermal material table");
+        // Grow only as rows arrive, even for a truncated file with a large count.
+        for (std::size_t j = 0; j < knots; ++j) {
+            read(table.temperature.emplace_back(), table.cv.emplace_back());
+            readBands(table.optics);
+        }
+    }
+    if (!(file >> std::ws).eof()) throw std::invalid_argument("Extra thermal material data");
+    if (variable) return {grains, upper, tables, 2.};
+    return {grains, cv, upper, optics, 2.};
+}
+
 dust::ThermalModel material(std::size_t bins, std::size_t groups, char const *path) {
     if (bins > std::vector<dust::Optics>().max_size() / groups)
         throw std::length_error("Oversized grain opacity table");
+    if (path) return readMaterial(bins, groups, path);
+
+    // Illustrative coefficients in code units.
+    double const unit = std::pow(.001 / getCodeConstants().aR, .25);
     std::vector<dust::Grain> grains(bins);
-    std::vector<double> cv(bins), upper(groups);
+    std::vector<double> cv(bins, .02 / unit), upper(groups);
     std::vector<dust::Optics> optics(bins * groups);
-    if (path) {
-        std::ifstream file(path);
-        for (std::size_t g = 0; g + 1 < groups; ++g) file >> upper[g];
-        for (std::size_t k = 0; k < bins; ++k) {
-            file >> grains[k].radius >> grains[k].materialDensity >> cv[k];
-            for (std::size_t g = 0; g < groups; ++g) {
-                auto &o = optics[k * groups + g];
-                file >> o.absorption >> o.scattering >> o.asymmetry;
-            }
-        }
-        std::string extra;
-        if (!file || (file >> extra)) throw std::invalid_argument("Invalid thermal material table");
-    } else {
-        // Illustrative coefficients in code units, not a specific composition.
-        double const unit = std::pow(.001 / getCodeConstants().aR, .25);
-        for (std::size_t g = 0; g < groups; ++g) upper[g] = 8. * unit * (g + 1.) / groups;
-        for (std::size_t k = 0; k < bins; ++k) {
-            grains[k] = {.005 * (1. + k), 2.};
-            cv[k] = .02 / unit;
-            for (std::size_t g = 0; g < groups; ++g)
-                optics[k * groups + g] = {.1, .2, (g + 1.) / groups};
-        }
-    }
+    for (std::size_t g = 0; g + 1 < groups; ++g) upper[g] = 8. * unit * (g + 1.) / groups;
     upper.back() = std::numeric_limits<double>::infinity();
+    for (std::size_t k = 0; k < bins; ++k) {
+        grains[k] = {.005 * (1. + k), 2.};
+        for (std::size_t g = 0; g < groups; ++g)
+            optics[k * groups + g] = {.1, .2, (g + 1.) / groups};
+    }
     return {grains, cv, upper, optics, 2.};
 }
 
@@ -100,16 +139,17 @@ int main(int argc, char **argv) try {
     long double energy = hydro[4] - .015 - model.ratio() * (.001 + 1.e-9);
     long double momentum = hydro[2] - model.ratio() * .0001 / model.c();
     for (std::size_t k = 0; k < bins; ++k) {
-        long double mass = 0, heat = 0;
+        long double mass = 0, weightedTemperature = 0;
         for (std::size_t i = 0; i < mesh.size(); ++i) {
             auto const &u = mesh(i, k);
+            if (!u.rho) continue;
             mass += u.rho;
-            heat += u.thermal;
+            weightedTemperature += static_cast<long double>(u.rho) * model.temperature(u, k);
             momentum += u.momentum[2] / mesh.size();
             energy += (u.thermal + .5L * u.momentum[2] * u.momentum[2] / u.rho) / mesh.size();
         }
         std::printf("bin=%zu radius=%.12g temperature=%.12Lg\n", k, model.grains()[k].radius,
-            heat / mass / model.cv(k));
+            mass ? weightedTemperature / mass : 0.L);
     }
     double const volume = 1. / (double(nr) * nr * nr);
     for (std::size_t g = 0; g < groups; ++g) {

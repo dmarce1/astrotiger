@@ -2,14 +2,22 @@
 // with the serial operator, including the next draw after a migration.
 namespace distributed_diffusion {
 
-void comparePackets(Checks &checks, std::vector<Packet> const &a, std::vector<Packet> const &b) {
+void comparePackets(Checks &checks, std::vector<Packet> const &a, std::vector<Packet> const &b,
+    bool device = false) {
     checks.require(a.size() == b.size(), "census size");
     for (size_t i = 0; i < std::min(a.size(), b.size()); ++i) {
         auto const &u = a[i];
         auto const &v = b[i];
-        checks.require(u.cell == v.cell && u.randomState == v.randomState &&
-            u.direction == v.direction && u.position == v.position && u.remaining == v.remaining,
-            "trajectory and RNG");
+        checks.require(u.cell == v.cell && u.randomState == v.randomState && u.remaining == v.remaining,
+            "cell, time and RNG");
+        if (device) {
+            // CUDA sincos and host trigonometric functions can differ by ulps.
+            for (int d = 0; d < 3; ++d)
+                checks.require(std::abs(u.direction[d] - v.direction[d]) <= 2.e-11 &&
+                    std::abs((u.position[d] - v.position[d]).value()) <= 2.e-11, "CUDA trajectory");
+        } else {
+            checks.require(u.direction == v.direction && u.position == v.position, "trajectory");
+        }
         checks.require(std::abs(u.energy.value() - v.energy.value()) <=
             1.e-11 * std::max(u.energy.value(), v.energy.value()), "census energy");
     }

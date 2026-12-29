@@ -99,8 +99,10 @@ def main():
     face_offsets = {}
     face_readers = {}
     boundary_readers = {}
+    clean_runs = {}
 
     def run(writers, sites, mode):
+        migration = mode in ("clean", "repair")
         folder = root / ("chain" if mode == "chain" else str(writers))
         suffix = ".ct.second" if mode == "chain" else ".ct"
         kinds = RETILE if mode == "retile" else ENDS
@@ -121,27 +123,46 @@ def main():
             k = int(row["kind"])
             require(k in kinds and k not in seen and row["mode"] == mode, line)
             seen.add(k)
+            retiled = mode == "retile" or (migration and k in RETILE)
             require(int(row["sites"]) == sites and int(row["cells"]) == CELLS
-                    and int(row["tiles"]) == (90 if mode == "retile" else 720)
+                    and int(row["tiles"]) == (90 if retiled else 720)
                     and int(row["bytes"]) == paths[k].stat().st_size, line)
             t, steps[k] = float(row["time"]), int(row["steps"])
             if mode == "write":
                 donor, slot = int(row["donor"]), int(row["slot"])
                 require(steps[k] == 3 and t == inspect(paths[k], k, donor, slot, 3), line)
+                if sites == 3:
+                    # This owner disappears in both migrations. Its chosen
+                    # fine subface and the last wall/seam must move with it.
+                    require(int(row["rank2_cells"]) == CELLS // 3 and int(row["corner"]) == 2, line)
                 if sites > 1:
                     require(0 <= donor < CELLS and slot in (0, 3), line)
                     face_offsets[k] = 8 * (16 + 14 * donor + 9 + slot)
             elif mode in ("control", "retile"):
                 require(steps[k] == 9 and t == inspect(folder / f"{k}.ct.second", k, -1, -1, 9), line)
-            elif mode in ("resume", "relay", "chain"):
+            elif migration or mode in ("resume", "relay", "chain"):
                 require(t == ENDS[k] and steps[k] > 9, line)
-                if mode == "chain":
+                if migration or mode == "chain":
                     for key in ("prior_bytes", "prior_packets"):
                         require(int(row[key]) > 0 if sites > 1 else int(row[key]) == 0, line)
+                if mode == "chain":
                     face = face_readers[k] if sites == 2 and args.three else sites - 1
                     require(int(row["detector"]) == face, line)
                     if sites == 2:
                         require(int(row["boundary_detector"]) == boundary_readers[k], line)
+            if migration:
+                require(writers == 3 and int(row["rank2_cells"]) == 0, line)
+                for key in ("plan_bytes", "plan_packets"):
+                    require(int(row[key]) > 0 if sites > 1 else int(row[key]) == 0, line)
+                face, wall = int(row["detector"]), int(row["boundary_detector"])
+                summary = {key: value for key, value in row.items()
+                           if key not in ("mode", "detector", "boundary_detector")}
+                if mode == "clean":
+                    require(face == wall == -1, line)
+                    clean_runs[sites, k] = summary
+                else:
+                    require(0 <= face < sites and 0 <= wall < sites and wall == int(row["corner"]), line)
+                    require(clean_runs[sites, k] == summary, f"clean and repaired runs differ: {line}")
             if mode == "reject":
                 require(t == steps[k] == int(row["halo"]) == int(row["packets"]) == 0, line)
                 detector = int(row["detector"])
@@ -188,6 +209,13 @@ def main():
         # Preserve the original wall and periodic x seam corruption cases.
         boundary_offsets = {k: (root / "2" / f"{k}.ct").stat().st_size - (16 if k < 2 else 40)
                             for k in ENDS}
+
+        def damaged_copies(path, k):
+            for label, offsets in (("face", face_offsets), ("boundary", boundary_offsets)):
+                copy = path.with_name(f"{path.name}.{label}")
+                shutil.copyfile(path, copy)
+                damage(copy, offsets[k])
+
         reject(2, 2, boundary_offsets)
         reference = run(2, 1, "resume")
         relayers = 3 if args.three else 2
@@ -199,6 +227,22 @@ def main():
         # profiles a different tile size gives exactly the same global IDs.
         (root / "1").mkdir()
         run(1, 1, "control")
+        if args.three:
+            # Real step-3 files from three sites. Keep the original intact
+            # and only damage copies, including the final wall or seam.
+            source = root / "3"
+            for k in ENDS:
+                damaged_copies(source / f"{k}.ct", k)
+            for readers in (1, 2):
+                for mode in ("clean", "repair"):
+                    require(run(3, readers, mode) == reference, f"3->{readers} {mode} steps")
+                    for k in ENDS:
+                        second = source / f"{k}.ct.second"
+                        require(filecmp.cmp(second, root / "1" / second.name, shallow=False),
+                                f"3->{readers} {mode} {k}: mismatch at step 9")
+                        second.unlink()
+            print("PASS 3->1/2 live migration, repaired and clean step 9", len(ENDS), flush=True)
+
         (root / "retile").mkdir()
         run("retile", 1, "retile")
         chain = root / "chain"
@@ -213,10 +257,7 @@ def main():
                     require(filecmp.cmp(path, root / "retile" / path.name, shallow=False),
                             f"{path}: retiling changed the stream")
             clean = later.rename(chain / later.name)
-            for label, offsets in (("face", face_offsets), ("boundary", boundary_offsets)):
-                copy = chain / f"{clean.name}.{label}"
-                shutil.copyfile(clean, copy)
-                damage(copy, offsets[k])
+            damaged_copies(clean, k)
 
             # Real, independently inspected streams of identical length.
             # The two blasts even share the same mesh, gamma and end time.

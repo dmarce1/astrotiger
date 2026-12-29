@@ -9,7 +9,7 @@ specific donor and equal-entropy initialization.
 
 ## Examples
 
-Run from a build directory. Each example overwrites its mode's CSV. Use
+Run from a build directory. Each example overwrites its mode's CSV files. Use
 `--output.enabled=false` for diagnostics alone.
 
 ```sh
@@ -44,9 +44,174 @@ Run from a build directory. Each example overwrites its mode's CSV. Use
 box center, density, pressure, enthalpy, inertial velocity, star number
 (0 vacuum, 1 primary, 2 secondary), a core indicator and `primary_fraction`. The star number labels the cell
 center. In occupied cells multiply density by the last column and the cell
-volume to get primary mass. The remainder belongs to the secondary.
+volume to get primary gas mass. The remainder belongs to the secondary.
 Vacuum has zero density and pressure. An occupied surface cell can have
 negative center enthalpy. Pressure and density are cell averages there. The fluid is stationary in the rotating frame.
+
+## Importing a MESA profile
+
+Use a [MESA zone profile](https://docs.mesastar.org/en/latest/using_mesa/output.html)
+as the structural equation of state. A rotating single star, an unequal
+binary with a tabulated secondary, and a pair sharing a common table look
+like this.
+
+```sh
+./octoII --run.problem=scf --grid.cellsPerAxis=64 \
+  --scf.primary.mesaProfile=LOGS/profile15.data --scf.axisRatio=0.9
+
+./octoII --run.problem=scf --run.mode=binary --scf.massRatio=0.8 \
+  --scf.secondary.mesaProfile=LOGS/profile15.data
+
+./octoII --run.problem=scf --run.mode=binary --scf.contact=0.25 \
+  --scf.primary.mesaProfile=LOGS/profile15.data \
+  --scf.secondary.mesaProfile=LOGS/profile15.data
+```
+
+In C++ set `p.star[0].mesaProfile` or `p.star[1].mesaProfile` before
+calling `scf::solve`. Set the filename on each star you want to import.
+With separate surfaces either star may use another profile or an analytic
+EOS. For contact use the same filename and core cut for both components.
+They share one density scale and one enthalpy scale. The existing
+`scf.freeMassRatio` option also applies.
+
+### Input and units
+
+The reader locates the zone header by name. The standard
+[MESA columns](https://github.com/MESAHub/mesa/blob/main/star/defaults/profile_columns.list)
+are `logRho`, `logP` and `logR`. Linear `rho` or `density`, `pressure`
+and `radius`, and `logR_cm` or `radius_cm` work too. Logs are base 10.
+Use CGS density and pressure. For gas-only models only radius ratios enter. Additional columns, including velocity, are ignored. Rotation
+comes from the equilibrium solve. For older [OctoTiger profiles](https://github.com/STEllAR-GROUP/octotiger/blob/octo_mesa2/src/mesa/mesa.cpp)
+without named columns the first thirteen lines are headers and columns
+3, 4 and 5 are log density, log pressure and log radius respectively.
+
+Provide at least two zones in radial order. Either direction is accepted.
+Density and pressure must be positive and strictly increase inward.
+A density inversion makes a single-valued barotrope ambiguous. Check
+the indicated zone if the solver rejects the file.
+
+### What is preserved
+
+The radial density profile seeds the iteration. Each gravity update uses
+the entire imported pressure–density relation to invert the signed
+enthalpy. Consecutive samples define power laws in density, following
+the [piecewise polytrope construction](https://arxiv.org/abs/0812.2163).
+The Newtonian specific enthalpy is $H=\int_{P_s}^{P}dP/\rho$.
+Each segment is integrated and inverted analytically, including the
+logarithmic limit at $\gamma=1$. The outermost tabulated pressure
+$P_s$ is subtracted to match the surrounding vacuum. Cut cells integrate
+the EOS over the positive part of the linear enthalpy reconstruction.
+Use `model.state(i,j,k)` for their pressure and enthalpy.
+
+The equilibrium is scaled to OctoII's requested mass and geometry. The
+profile's original stellar mass and radius are not automatically adopted.
+The maximum well depth sets the enthalpy scale in a common envelope.
+For a given component the reported `mesa_density_scale` and
+`mesa_enthalpy_scale` multiply CGS density and enthalpy to give code
+values. Their product multiplies $P-P_s$. In C++ the same factors are
+available as `model.star[s].eos.mesaDensityScale()` and
+`mesaEnthalpyScale()`. This is a structural model. It does not evolve
+the profile's composition, temperature or differential rotation.
+
+By default all zones are used. To replace the inner gas, set for example
+`--scf.primary.mesaCoreRadius=0.1`. This is a fraction of the **input
+radius**. At that radius the solver joins a continuous $n=3$ gas core
+matching density and pressure and retaining the original central enthalpy
+span. The final interface follows an equipotential. Omit `index`, `coreIndex`, `interface` and `densityJump` on an
+imported component. Refine the grid to resolve a steep core and check
+the virial imbalance independently of the iteration defect.
+
+### A softened particle in the gas core
+
+To fit the unresolved central mass of a MESA star, enable `mesaParticle`
+on a component with a positive `mesaCoreRadius`. For example, on a profile
+with a centrally concentrated core you can try
+
+```sh
+./octoII --run.problem=scf --grid.cellsPerAxis=128 \
+  --scf.primary.mesaProfile=LOGS/profile15.data \
+  --scf.primary.mesaCoreRadius=0.2 --scf.primary.mesaParticle=true
+```
+
+The fit uses the physical **input** mass. The reader takes `star_mass`
+from the MESA header or `mass` from the outermost zone, in solar masses.
+Set `mesaMass` to override this value or supply it for a legacy export.
+Use solar radii for `logR` and `radius`, cm for `logR_cm`, `radius_cm`
+and the legacy log-radius column. The fit uses $M_\odot=1.98847\times
+10^{33}$ g, $R_\odot=6.957\times10^{10}$ cm and
+$G=6.67430\times10^{-8}$ in CGS. The 3-D solve uses the requested
+`initial.totalMass`, box size and code-unit gravity.
+
+Following the [OctoTiger MESA fit](https://github.com/STEllAR-GROUP/octotiger/blob/octo_mesa2/src/eos.cpp#L484-L555)
+and [Ohlmann et al. (2017)](https://www.aanda.org/articles/aa/pdf/2017/03/aa29692-16.pdf#page=5),
+the gas extends all the way to the center. The potential of the
+[cubic spline](https://github.com/STEllAR-GROUP/octotiger/blob/octo_mesa2/src/grid_fmm.cpp#L79-L130)
+is finite there and exactly Newtonian from the cut radius $R_i=2h$
+outward. With $H_i$, $P_i$ and $\rho_i$ evaluated at the cut, the inner
+gas has $\rho=\rho_i[1+(H-H_i)\rho_i/(4(P_i-P_s))]^3$.
+
+The spherical fit first integrates outward from $R_i$, adjusting the
+enclosed mass to match the input total mass at the first zero of $H$ or
+the input radius, whichever comes first. Inside the cut it solves
+$dH/dr=-G[m_g(r)+M_p F(r/h)]/r^2$ and $dm_g/dr=4\pi r^2\rho$,
+where $F$ is the enclosed spline fraction. Shooting for zero gas mass
+at the center fixes $M_p$. A forward integration checks both interface
+conditions and supplies the gas seed. Some cuts have no positive
+particle solution. Check the input units and cut, or leave the particle
+off to use a gas-only model.
+
+The fit supplies a particle mass fraction and a softening length scaled
+to each star's initial mass and radius. For a single star the reference
+radius is the equatorial radius. For binaries the seed radius is
+$0.38a(2M_s/M)^{1/3}$ with initial separation $a$. Each particle corotates
+at its initial stellar center. Its mass and softening remain fixed, even
+when $q$ varies. Separate stars may use different particle settings.
+Contact requires matching profile, cut, particle flag and mass override.
+
+`model.density` and the cell CSV contain **gas only**. Add
+`model.star[s].particle.mass` to the gas integral to recover the component
+mass. Both `mass` and `coreMass` already include that particle. The
+companion file `scf_single_particles.csv` or `scf_binary_particles.csv`
+lists the mass, softening, position, velocity and residual acceleration
+along the line of centers. It contains only the header for a gas-only
+model. The residual includes gas gravity, the companion and centrifugal
+acceleration. Inspect it before releasing the particles in an evolution.
+The SCF iteration enforces gas equilibrium with corotating particles and
+does not independently relax their orbital positions.
+
+Gas gravity is solved on the grid. Particle potentials are evaluated
+analytically, with each gas–particle and particle–particle pair counted
+once in the binding energy. The virial check uses `model.virial`, with
+$-G M_p F(r/h)\,dm/r$ per gas–particle pair. This differs from the
+potential energy inside $2h$. Particle self-energy is excluded.
+
+### Solar profile check
+
+A check with the [775-zone solar model in StarSmasher](https://github.com/jalombar/starsmasher/blob/cf4767419558e3b3b3e5d2fbba372e1abc9941a6/example_input/Creating_a_MESA_star/start1)
+used only the `zone`, `logR`, `logRho` and `logP` columns, in that
+order, with their header. To repeat the check with those columns in
+`sun.data`, vary `grid.cellsPerAxis` in the following command.
+
+```sh
+./octoII --run.problem=scf --output.enabled=false --grid.cellsPerAxis=64 \
+  --scf.primary.mesaProfile=sun.data --scf.primary.mesaMass=1 \
+  --scf.primary.mesaCoreRadius=0.35 --scf.primary.mesaParticle=true \
+  --scf.tolerance=1e-6
+```
+
+The fitted particle fraction was 0.07149023 and its softening length was
+0.056 box lengths. Independent single-star solves with the SCF runner on
+MrCharlie gave the following results.
+
+| Grid | Iterations | Gas defect | Virial error |
+| --- | ---: | ---: | ---: |
+| 32³ | 30 | 9.22e-7 | 1.37e-3 |
+| 64³ | 29 | 8.02e-7 | 8.11e-5 |
+| 128³ | 29 | 7.80e-7 | 3.64e-6 |
+
+The automated tests use a separate analytic envelope with known
+interface enthalpy and enclosed mass. They also reconstruct the gas and
+particle terms in the 3-D virial and check the rotating frame acceleration.
 
 ## Controls
 
@@ -74,6 +239,10 @@ Append these fields to `scf.primary` or `scf.secondary`.
 
 | Field | Default | Meaning |
 | --- | ---: | --- |
+| `mesaProfile` | empty | Path to the zone profile for this component |
+| `mesaCoreRadius` | 0 | Optional fractional radius for gas-core replacement in [0, 1) |
+| `mesaParticle` | false | Fit a softened particle inside the MESA gas core |
+| `mesaMass` | 0 | Input mass in solar masses for the fit, zero uses the file |
 | `index` | 1.5 | Positive envelope or single polytropic index |
 | `coreIndex` | 0 | Zero selects a simple polytrope. A positive index adds a core. |
 | `interface` | 0.5 | Boundary enthalpy divided by central enthalpy, strictly between zero and one |
@@ -218,7 +387,7 @@ density. Reflection symmetry leaves room for the previous residual and
 update in the output buffer during binary
 [Anderson mixing](https://doi.org/10.1137/10078356X). The stopping test
 uses the largest component integral of $|\rho_{\rm proposed}-\rho|$
-divided by that component's target mass, before damping. For asymmetric
+divided by that component's target gas mass, before damping. For asymmetric
 contact it also bounds $|q_*/q-1|$ for simple polytropes or $|A_1/A_2-1|$
 for composite models. The returned density is the final
 unmixed proposal, so vacuum and the core discontinuity remain sharp.

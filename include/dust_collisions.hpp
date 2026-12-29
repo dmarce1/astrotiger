@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <numbers>
 #include <span>
 #include <stdexcept>
@@ -10,6 +11,7 @@
 
 #include "constants.hpp"
 #include "dust.hpp"
+#include "dust_thermal.hpp"
 
 namespace dust {
 
@@ -22,6 +24,7 @@ class Collisions {
     using Euler = typename Gas::State;
     Hydro<Gas> overlap_;
     std::vector<double> cv_;
+    std::vector<HeatCapacity> laws_;
     long double gasCv_, coefficient_;
 
     // Integrated conductance between leaves i and j, per coarse volume,
@@ -128,16 +131,77 @@ class Collisions {
                 setDust(bins[k], double(dust(bins[k], k).next(scaleDust, dustTarget)), publish);
     }
 
-public:
-    Collisions(Gas& gas, Mesh& mesh, std::span<Grain const> grains, std::span<double const> cv,
-        double mu, double accommodation)
-      : overlap_(gas, mesh, grains), cv_(cv.begin(), cv.end()) {
-        if (!(mu > 0 && std::isfinite(mu) && accommodation >= 0 && accommodation <= 1 &&
-                cv.size() == mesh.bins()))
+    // Eliminate all dust temperatures against the new rate-weighted gas
+    // temperature X. The gas mean relation gives a X - e = b (Y - X),
+    // where Y is the rate-weighted dust temperature. Total dust heating
+    // is K A B (X - Y) for gas and grain rate sums A,B. Eliminate Y
+    // with energy conservation, avoiding X - Y in the stiff limit.
+    void nonlinear(auto const& gasCells, auto const& grains, long double K, bool publish) const {
+        long double rate = 0;
+        grains([&](State const& u, std::size_t k, double volume, auto const&...) {
+            rate += volume * static_cast<long double>(u.rho) / overlap_.rates_.column(k);
+        });
+        if (!rate) return;
+        long double const scaleGas = K * rate;
+        Mean m;
+        gasCells([&](Cell const& g, double volume, auto const&...) {
+            m.add(gas(g), scaleGas, volume);
+        });
+        if (!m.b) return;
+        long double const scaleDust = K * (m.a + m.b);
+        long double const factor = rate * scaleDust / m.b;
+        long double const capacity = factor * m.a, energy = factor * m.e;
+
+        // At fixed X the grain equation is e(T) + s T = e0 + s X.
+        // Hence d e(T) / d X = s cv(T) / (s + cv(T)) is nonnegative.
+        long double x = energy / capacity;
+        long double lo = 0, hi = std::numeric_limits<long double>::infinity();
+        for (int iteration = 0; iteration < 128; ++iteration) {
+            long double c = capacity, e = energy, slope = capacity;
+            grains([&](State const& u, std::size_t k, double volume, auto const&...) {
+                auto const& law = laws_[k];
+                long double const rho = u.rho, s = scaleDust / overlap_.rates_.column(k);
+                long double const t = law.temperature(u.thermal / rho + s * x, s);
+                // Write e(T)-e0 as s/(s+q) (q X-e0), q=e(T)/T.
+                // This preserves weak coupling to a massive reservoir.
+                long double const q = t ? law.energy(t) / t : 0;
+                long double const w = volume * s / (s + q);
+                c += w * rho * q;
+                e += w * u.thermal;
+                long double const cv = law.cv(t);
+                slope += volume * rho * s * cv / (s + cv);
+            });
+            long double const residual = c * x - e;
+            if (std::abs(residual) <= 32 * std::numeric_limits<long double>::epsilon() * e) {
+                long double y = 0;
+                grains([&](State& u, std::size_t k, double volume, auto const&...) {
+                    auto const& law = laws_[k];
+                    long double const rho = u.rho, column = overlap_.rates_.column(k);
+                    long double const s = scaleDust / column;
+                    long double const t = law.temperature(u.thermal / rho + s * x, s);
+                    y += volume * rho * t / column;
+                    setDust(u, double(rho * law.energy(t)), publish);
+                });
+                y /= rate;
+                gasCells([&](Cell const& g, double, auto const&...) {
+                    setGas(g, double(gas(g).next(scaleGas, y)), publish);
+                });
+                return;
+            }
+            if (residual > 0) hi = x;
+            else lo = x;
+            long double next = x - residual / slope;
+            if (!(lo < next && next < hi)) next = e / c;
+            if (!(lo < next && next < hi)) next = lo + (hi - lo) / 2;
+            x = next;
+        }
+        throw std::runtime_error("Gas-dust heat exchange did not converge");
+    }
+
+    Collisions(Gas& gas, Mesh& mesh, std::span<Grain const> grains, double mu, double accommodation)
+      : overlap_(gas, mesh, grains) {
+        if (!(mu > 0 && std::isfinite(mu) && accommodation >= 0 && accommodation <= 1))
             throw std::invalid_argument("Invalid gas-dust thermal coupling");
-        for (double c : cv)
-            if (!(c > 0 && std::isfinite(c)))
-                throw std::invalid_argument("Invalid grain heat capacity");
         auto const units = getCodeConstants();
         long double const specific = units.kB / (static_cast<long double>(mu) * units.amu);
         gasCv_ = specific / Euler::kGammaMinusOne;
@@ -146,8 +210,32 @@ public:
         coefficient_ = 1.5L * accommodation * specific * std::sqrt(8. / std::numbers::pi);
     }
 
+public:
+    Collisions(Gas& gas, Mesh& mesh, std::span<Grain const> grains, std::span<double const> cv,
+        double mu, double accommodation)
+      : Collisions(gas, mesh, grains, mu, accommodation) {
+        if (cv.size() != mesh.bins())
+            throw std::invalid_argument("Invalid grain heat capacity count");
+        for (double c : cv)
+            if (!(c > 0 && std::isfinite(c)))
+                throw std::invalid_argument("Invalid grain heat capacity");
+        cv_.assign(cv.begin(), cv.end());
+    }
+
+    Collisions(Gas& gas, Mesh& mesh, ThermalModel const& model, double mu, double accommodation)
+      : Collisions(gas, mesh, model.grains(), mu, accommodation) {
+        auto const laws = model.laws();
+        for (auto const& law : laws)
+            if (!law.constant()) {
+                laws_.assign(laws.begin(), laws.end());
+                return;
+            }
+        cv_.reserve(laws.size());
+        for (auto const& law : laws) cv_.push_back(double(law.cv(1)));
+    }
+
     void exchange(double dt) {
-        if (!(dt >= 0 && std::isfinite(dt)) || cv_.size() != overlap_.mesh_.bins())
+        if (!(dt >= 0 && std::isfinite(dt)) || overlap_.rates_.size() != overlap_.mesh_.bins())
             throw std::invalid_argument("Invalid collision interval or changed dust bins");
         if (!dt || !coefficient_) return;
         for (std::size_t i = 0; i < overlap_.mesh_.size(); ++i)
@@ -157,9 +245,14 @@ public:
         // reduction to avoid another array of every gas and grain energy.
         for (bool publish : {false, true}) {
             overlap_.groups([&](Cell const& g, bool, auto const& visit) {
-                coarseGas(g, visit, K, publish);
+                if (laws_.empty()) coarseGas(g, visit, K, publish);
+                else nonlinear([&](auto const& fn) { fn(g, 1.); }, visit, K, publish);
             }, [&](std::span<State> bins, auto const& visit) {
-                coarseDust(bins, visit, K, publish);
+                if (laws_.empty()) coarseDust(bins, visit, K, publish);
+                else nonlinear(visit, [&](auto const& fn) {
+                    for (std::size_t k = 0; k < bins.size(); ++k)
+                        if (bins[k].rho) fn(bins[k], k, 1.);
+                }, K, publish);
             });
         }
     }

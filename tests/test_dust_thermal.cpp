@@ -22,6 +22,62 @@ constexpr std::array optics{dust::Optics{0., 0., 1.}, dust::Optics{0., 0., 3.},
 
 double unit() { return std::pow(getCodeConstants().aR, -.25); }
 
+TEST(DustMaterial, IntegratedEnergyAndInverseAtKnotsAndInTail) {
+    std::array const grid{0., 1., 3., 5.};
+    dust::HeatCapacity const law(grid, std::array{0., 2., 1., 1.});
+    EXPECT_EQ(law.energy(0), 0);
+    EXPECT_EQ(law.energy(.5), .25);
+    EXPECT_EQ(law.energy(2), 2.75);
+    EXPECT_EQ(law.energy(3), 4);
+    EXPECT_EQ(law.energy(9), 10);
+    for (double t : {0., 1.e-12, .5, 1., 1.375, 2.95, 3., 4., 5., 6.}) {
+        for (long double extra : {0.L, 1.L, 1.e20L})
+            EXPECT_NEAR(law.temperature(law.energy(t) + extra * t, extra), t, 2.e-15 * t);
+    }
+    EXPECT_THROW(law.temperature(-1), std::domain_error);
+    EXPECT_THROW(law.cv(infinity), std::domain_error);
+    EXPECT_THROW(dust::HeatCapacity(grid, std::array{1., 2., 0., 3.}), std::invalid_argument);
+    EXPECT_THROW(dust::HeatCapacity(std::array{0., 0.}, std::array{1., 2.}), std::invalid_argument);
+}
+
+TEST(DustMaterial, OpticalKnotsAndBounds) {
+    auto table = dust::MaterialTable::sample(std::array{0., 2.}, 1,
+        [](double t) { return 1. + t; },
+        [](double t, std::size_t) { return dust::Optics{t, t / 2, 0.}; });
+    auto const model = [&] {
+        return dust::ThermalModel(std::span{sizes}.first(1), std::array{infinity}, std::span{&table, 1});
+    };
+    auto const m = model();
+    EXPECT_TRUE(m.active());
+    EXPECT_EQ(m.pressure(0, 0, 0), 0.);
+    EXPECT_EQ(m.pressure(0, 0, 1), .5);
+    EXPECT_EQ(m.pressure(0, 0, 3), 0.);
+    EXPECT_EQ(m.cv(0, 3), 3.);
+    EXPECT_EQ(m.energy(0, 3), 7.);
+    EXPECT_THROW(m.pressure(0, 0), std::logic_error);
+    EXPECT_THROW(m.cv(0), std::logic_error);
+    table.optics.back().asymmetry = 2.;
+    EXPECT_THROW(model(), std::invalid_argument);
+    table.optics.pop_back();
+    EXPECT_THROW(model(), std::invalid_argument);
+}
+
+TEST(DustMaterial, AbsorptionFallsToZeroAcrossSharpTransition) {
+    dust::MaterialTable const table{{0., .2, .21}, {1., 1., 1.},
+        {{0., 0., 1.}, {0., 0., 1.}, {}}};
+    dust::ThermalModel const m(std::span{sizes}.first(1), std::array{infinity}, std::span{&table, 1});
+    dust::ThermalSystem sys(m);
+    sys.dust = {{1., {}}};
+    sys.light = {Light({0., 0., 0., 1.})};
+    sys.overlaps = {{0, 0, 1., 1.}};
+    sys.solve(1. / m.c());
+    double const t = sys.dust[0].thermal;
+    EXPECT_GT(t, .2);
+    EXPECT_LT(t, .21);
+    EXPECT_NEAR(t, (.21 - t) * 100 * (sys.light[0][3] - m.aR() * std::pow(t, 4)), 1.e-12);
+    EXPECT_NEAR(t + sys.light[0][3], 1., 1.e-13);
+}
+
 dust::ThermalModel law() {
     return {sizes, std::array{1. / unit(), 2. / unit()}, std::array{3. * unit(), infinity}, optics, 2};
 }
@@ -220,9 +276,122 @@ TEST(DustThermal, ThreeIndependentWidthsAndJointSubsteps) {
     }
 }
 
-TEST(DustThermal, NonnestedCellsUseOneNewTemperatureAndFieldAcrossAllOverlaps) {
+// t is T in units with a_R T^4 = t^4. The specific energy in bin k
+// is (1 + k)t + t^2/2 throughout the tested interval [0, 1].
+double scaledTemperature(dust::State const &u, std::size_t k) {
+    double const b = 1. + k;
+    double const e = u.thermal / u.rho;
+    return 2 * e / (b + std::sqrt(b * b + 2 * e));
+}
+
+double absorptionEfficiency(std::size_t k, std::size_t g, double t) {
+    if (g == 0) return k ? .25 + .3 * t : .4 * t;
+    return k ? 1. - .5 * t : 1. - .3 * t;
+}
+
+dust::ThermalModel varyingLaw() {
+    std::array<dust::MaterialTable, 2> tables;
+    for (std::size_t k = 0; k < 2; ++k) {
+        auto &table = tables[k];
+        for (double t : {0., 1.}) {
+            table.temperature.push_back(t * unit());
+            table.cv.push_back((1. + k + t) / unit());
+            table.optics.push_back({.25 + .5 * t, -.5 + t, absorptionEfficiency(k, 0, t)});
+            table.optics.push_back({.5 - .25 * t, .75 - .5 * t, absorptionEfficiency(k, 1, t)});
+        }
+    }
+    return {sizes, std::array{3. * unit(), infinity}, tables, 2.};
+}
+
+TEST(DustThermal, BothEnergyAndRecoilUseFinalGrainProperties) {
+    auto const model = varyingLaw();
+    dust::ThermalSystem sys(model);
+    sys.dust = {{.5, {.01, 0., 0.}}, {.25, {-.01, 0., 0.}, .05125}};
+    sys.light = {Light({.0625, 0., 0., .25}), Light({-.09, 0., 0., .75})};
+    sys.overlaps = {{0, 0, 1., 1.}};
+    auto const grains = sys.dust;
+    auto const bands = sys.light;
+    double const dt = .4 / model.c();
+    sys.solve(dt);
+    // Group 0 has zero absorption in the initially cold first bin.
+    // Group 1 must activate this channel within the same step.
+    std::array<double, 2> debit{}, impulse{};
+    for (std::size_t k = 0; k < 2; ++k) {
+        auto const &u = sys.dust[k];
+        double const t = scaledTemperature(u, k);
+        ASSERT_GT(t, .1);
+        ASSERT_LT(t, 1.);
+        EXPECT_NEAR(model.temperature(u, k) / unit(), t, 2.e-13);
+        double const ir = radiation::planckBand(0., 3. / t).fraction;
+        double const mid = .5 * (u.momentum[0] + grains[k].momentum[0]);
+        double heat = 0, kick = 0;
+        for (std::size_t g = 0; g < 2; ++g) {
+            double const a = (1. + k) * absorptionEfficiency(k, g, t);
+            // Interpolate the efficiency and asymmetry separately. The
+            // resulting transport scattering coefficient is quadratic.
+            double const scatter = g ? .5 - .25 * t : .25 + .5 * t;
+            double const s = (1. + k) * scatter * (g ? .25 + .5 * t : 1.5 - t);
+            double const b = t * t * t * t * (g ? 1. - ir : ir);
+            double const q = dt * model.c() * u.rho * a * (sys.light[g][3] - b);
+            double const work = dt * mid * sys.light[g][0];
+            double const dp = dt * u.rho * (a + s) * sys.light[g][0];
+            heat += q - a * work;
+            debit[g] += q + s * work;
+            kick += dp;
+            impulse[g] += dp;
+        }
+        EXPECT_NEAR(u.thermal - grains[k].thermal, heat, 1.e-12);
+        EXPECT_NEAR(u.momentum[0] - grains[k].momentum[0], kick, 1.e-13);
+    }
+    for (std::size_t g = 0; g < 2; ++g) {
+        EXPECT_NEAR(2 * (bands[g][3] - sys.light[g][3]), debit[g], 1.e-12);
+        EXPECT_NEAR(2 * (bands[g][0] - sys.light[g][0]) / model.c(), impulse[g], 1.e-13);
+    }
+}
+
+TEST(DustThermal, ThickVariableGrainsShareBlackbodyEquilibrium) {
+    auto const model = varyingLaw();
+    dust::ThermalSystem sys(model);
+    sys.dust = {{1., {}, .5}, {1., {}, 1.3}};
+    sys.overlaps = {{0, 0, 1., 1.}};
+    // Choose the budget at t = 3/4, then disturb both bins and bands.
+    double const equilibrium = std::pow(.75, 4);
+    double const total = 1.03125 + 1.78125 + 2 * equilibrium;
+    sys.light = {Light({0., 0., 0., .2}), Light({0., 0., 0., (total - 1.8) / 2 - .2})};
+    sys.solve(1.e13 / model.c());
+    EXPECT_NEAR(sys.dust[0].thermal, 1.03125, 1.e-11);
+    EXPECT_NEAR(sys.dust[1].thermal, 1.78125, 1.e-11);
+    EXPECT_NEAR(sys.light[0][3], equilibrium * radiation::planckBand(0., 4.).fraction, 1.e-11);
+    EXPECT_NEAR(sys.dust[0].thermal + sys.dust[1].thermal +
+        2 * (sys.light[0][3] + sys.light[1][3]), total, 2.e-13);
+}
+
+TEST(DustThermal, FlatTablesRecoverConstantModel) {
+    std::array<dust::MaterialTable, 2> tables;
+    for (std::size_t k = 0; k < 2; ++k) {
+        double const cv = (1. + k) / unit();
+        auto const a = optics[2 * k], b = optics[2 * k + 1];
+        tables[k] = {{0., unit()}, {cv, cv}, {a, b, a, b}};
+    }
+    auto const fixed = law();
+    dust::ThermalModel const tabulated(sizes, std::array{3. * unit(), infinity}, tables, 2.);
+    dust::ThermalSystem legacy(fixed), table(tabulated);
+    for (auto *sys : {&legacy, &table}) {
+        sys->dust = {{1., {}, .2}, {.5, {}, .1}};
+        sys->light = {Light({.05, 0., 0., .3}), Light({-.08, 0., 0., .7})};
+        sys->overlaps = {{0, 0, 1., 1.}};
+        sys->solve(.3 / fixed.c());
+    }
+    for (std::size_t i = 0; i < 2; ++i) {
+        EXPECT_NEAR(table.dust[i].thermal, legacy.dust[i].thermal, 1.e-13);
+        EXPECT_NEAR(table.dust[i].momentum[0], legacy.dust[i].momentum[0], 1.e-14);
+        for (int j = 0; j < 4; ++j)
+            EXPECT_NEAR(table.light[i][j], legacy.light[i][j], 1.e-13);
+    }
+}
+
+void checkNonnested(dust::ThermalModel const &model, bool varying) {
     constexpr int nd = 3, nr = 4, subdivision = 12;
-    auto const model = law();
     dust::Mesh mesh(nd, 2);
     for (std::size_t i = 0; i < mesh.size(); ++i) {
         mesh(i, 0) = {.25, {}, .01 * (i + 1)};
@@ -251,11 +420,14 @@ TEST(DustThermal, NonnestedCellsUseOneNewTemperatureAndFieldAcrossAllOverlaps) {
                 for (std::size_t k = 0; k < 2; ++k) {
                     auto const &u = mesh(j, k);
                     if (!u.rho) continue;
-                    double const t = model.temperature(u, k) / unit();
+                    double const t = varying ? scaledTemperature(u, k) :
+                                               model.temperature(u, k) / unit();
                     double const ir = radiation::planckBand(0., 3. / t).fraction;
                     for (std::size_t g = 0; g < 2; ++g) {
                         double const b = t * t * t * t * (g ? 1 - ir : ir);
-                        double const q = dt * model.c() * u.rho * model.absorption(k, g) *
+                        double const a = varying ? (1. + k) * absorptionEfficiency(k, g, t) :
+                                                   model.absorption(k, g);
+                        double const q = dt * model.c() * u.rho * a *
                             (bands[g].state(p)[i][3] - b);
                         expected(j, k).thermal += q / 64.;
                         debit[g] += q / 27.;
@@ -269,6 +441,14 @@ TEST(DustThermal, NonnestedCellsUseOneNewTemperatureAndFieldAcrossAllOverlaps) {
     for (std::size_t i = 0; i < mesh.size(); ++i)
         for (std::size_t k = 0; k < mesh.bins(); ++k)
             EXPECT_NEAR(mesh(i, k).thermal, expected(i, k).thermal, 1.e-12);
+}
+
+TEST(DustThermal, NonnestedCellsUseOneNewTemperatureAndFieldAcrossAllOverlaps) {
+    checkNonnested(law(), false);
+}
+
+TEST(DustThermal, NonnestedCellsUseFinalTemperaturesOnBothMeshes) {
+    checkNonnested(varyingLaw(), true);
 }
 
 TEST(DustThermal, InvalidLastPatchVetoesEntireSource) {
