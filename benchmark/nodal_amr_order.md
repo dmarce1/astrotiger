@@ -52,6 +52,40 @@ spacing reduces the parent interval by $r$ and maintains $r$ child steps
 per parent step. This costs extra RK updates when several levels are
 active. The ADER and synchronized time steps are unchanged.
 
+The corrected solver used the same compiler flags on MrCharlie. The
+following rates are base-two log ratios of the reported errors on
+successive meshes. Each interface column is a mean absolute error rate
+over both cuts on that level.
+
+| Wave | Ratio | Method | Widths | Global $L_1$ | Global $L_2$ | Coarse strip | Fine strip |
+|---|---:|---|---|---:|---:|---:|---:|
+| Normal | 2 | RK | 16 → 32 | 4.00 | 3.87 | 5.06 | 5.42 |
+| Normal | 2 | RK | 32 → 64 | 4.06 | 4.03 | 4.98 | 6.05 |
+| Normal | 2 | ADER | 16 → 32 | 4.02 | 3.91 | 5.10 | 5.00 |
+| Normal | 2 | ADER | 32 → 64 | 4.05 | 4.04 | 4.88 | 4.26 |
+| Tilted | 2 | RK | 16 → 32 | 3.84 | 3.76 | 3.92 | 3.78 |
+| Tilted | 2 | RK | 32 → 64 | 4.16 | 4.21 | 4.11 | 4.79 |
+| Tilted | 2 | ADER | 16 → 32 | 4.49 | 5.00 | 4.42 | 3.94 |
+| Tilted | 2 | ADER | 32 → 64 | 4.15 | 4.20 | 4.10 | 4.74 |
+| Normal | 3 | RK | 16 → 32 | 4.00 | 3.87 | 5.07 | 4.58 |
+| Normal | 3 | ADER | 16 → 32 | 4.02 | 3.91 | 5.10 | 4.18 |
+
+At width 64 the normal-wave global density errors fell to
+$4.73\times10^{-9}$ for RK and $4.49\times10^{-9}$ for ADER.
+The tilted RK case took 47 parent cycles instead of 24, with maximum
+pressure error $5.11\times10^{-15}$. A longer tilted check at width 16
+ran for 74 parent cycles to $t=0.5$ and kept that error below
+$5.3\times10^{-15}$. The test requires pressure error below $10^{-10}$
+and observed orders of at least 3.7 in all four measures from width 32
+onward.
+
+With the cuts between two HPX owners, both waves matched the serial
+solution bit for bit on widths 8, 16 and 32 at $r=2$. A separate
+two-owner tilted contact check with both LLF and HLLC internal fluxes
+also matched serial at width 64, including all 819,200 field values
+per run. The largest absolute drift in any of the five conserved
+integrals across that study was below $7\times10^{-16}$.
+
 These are observed rates for fixed interfaces on smooth data. Local
 rates can exceed the design order when the leading error is small at
 the cut. Shocks, moving interfaces and regridding require separate tests.
