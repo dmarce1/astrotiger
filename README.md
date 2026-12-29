@@ -270,7 +270,7 @@ still specify how much of each field is present in each cell.
 * Use `H2`, `HD`, `D2`, `H2+`, `HD+`, `D2+`, `H3+`, `H2D+`, `HD2+`, `D3+`,
   `HeH+`, `HeD+`, `LiH`, `LiD`, `LiH+`, `LiD+`, `CO`, `OH`, `H2O`, `OD`, `HDO`, `D2O`,
   `CO+`, `OH+`, `H2O+`, `H3O+`, `OD+`, `HDO+`, `D2O+`, `H2DO+`, `HD2O+`,
-  `D3O+`, `HCO+` or `DCO+` for molecules,
+  `D3O+`, `HCO+`, `DCO+`, `HOC+` or `DOC+` for molecules,
   and `H+`, `H-`, `D+`, `D-`, `He+` or `He++` for atomic ions.
   The primordial choices follow [Grackle](https://arxiv.org/abs/1610.09591)
   and [Galli & Palla](https://arxiv.org/abs/astro-ph/9803315).
@@ -1115,6 +1115,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.sahaDeuteratedOxygen` | false | Include OD, HDO and D₂O, requires `hydro.sahaOxygenMolecules=true` |
 | `hydro.sahaDeuteratedOxygenIons` | false | Include OD⁺, HDO⁺, D₂O⁺, H₂DO⁺, HD₂O⁺ and D₃O⁺ with both oxygen ions and deuterated oxygen enabled |
 | `hydro.sahaFormylIons` | false | Include HCO⁺ and DCO⁺ with `hydro.sahaOxygenMolecules` enabled |
+| `hydro.sahaIsoformylIons` | false | Resolve HOC⁺ and DOC⁺ separately with `hydro.sahaFormylIons` enabled |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -1670,7 +1671,7 @@ use the default of `false`.
 The [partition sums](src/saha_molecules.ipp) approximate each ion as a
 spin-normalized linear rigid rotor with harmonic vibrations. Each ladder is
 truncated separately at dissociation. This approximation is least reliable
-at high temperatures and omits the HOC⁺ and DOC⁺ isomers. The model uses
+at high temperatures. The model uses
 [0 K formation enthalpies](https://atct.anl.gov/Thermochemical%20Data/version%201.202/)
 and the [isotope zero-point shift](https://arxiv.org/pdf/1404.5487#page=4)
 of 580.38 cm⁻¹ for DCO⁺. The same sums determine abundance, energy and
@@ -1680,6 +1681,53 @@ and [DCO⁺](https://cdms.astro.uni-koeln.de/cgi-bin/cdmsinfo?file=e030510.cat),
 [HCO⁺ fundamentals](https://webbook.nist.gov/cgi/cbook.cgi?ID=C17030749&Mask=800)
 and DCO⁺ [stretching](https://www.sciencedirect.com/science/article/pii/S1387380698141131)
 and [bending](https://docs.lib.purdue.edu/dissertations/AAI3033086/) frequencies.
+
+###### Isoformyl ions
+
+Enable `hydro.sahaIsoformylIons` together with `hydro.sahaFormylIons` to
+resolve the oxygen-bound isomers HOC⁺ and DOC⁺. For example,
+
+```sh
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.sahaMixture=local '--hydro.composition={{0.5,HOC+},{0.5,DOC+}}' \
+  --hydro.sahaH2=true --hydro.sahaDeuterium=true \
+  --hydro.sahaOxygenMolecules=true --hydro.sahaFormylIons=true \
+  --hydro.sahaIsoformylIons=true --hydro.densityUnit=1e-4 \
+  --hydro.velocityUnit=2e5 --run.finalTime=.00001
+```
+
+Both fixed and evolved mixtures work. HOC⁺ and HCO⁺ consume the same
+nuclei and carry one positive charge each. The same holds for DOC⁺ and
+DCO⁺ with D replacing H. Silo reports `equilibrium_hoc_plus_fraction` and
+`equilibrium_doc_plus_fraction` in ions per oxygen nucleus. The HCO⁺ and
+DCO⁺ fields count only their respective carbon-bound ions. Keep the switch
+unchanged on restart and leave it off for older checkpoints.
+
+At temperature $T$, the equilibrium ratio is
+$n_{\rm HOC^+}/n_{\rm HCO^+}=(Q_{\rm HOC^+}/Q_{\rm HCO^+})\exp[-\Delta E/(kT)]$,
+where each internal partition sum starts at its own ground state. The D pair
+has its own sums and energy gap. The solver adds the two weights for each
+isotope in the shared carbon and oxygen balance and includes the effect of
+redistribution between isomers on heat capacity. This is thermal equilibrium.
+A reaction network is needed for a kinetic abundance ratio.
+
+The [ATcT 0 K formation enthalpies](https://atct.anl.gov/Thermochemical%20Data/version%201.202/)
+put HOC⁺ 158.244 kJ/mol above HCO⁺. The DOC⁺ binding energy relative to
+CO and D⁺ increases by 513.47 cm⁻¹ over the HOC⁺ value, using the
+[calculated zero-point energies in Table 1](https://arxiv.org/pdf/1404.5487#page=4).
+The rotor constants come from CDMS for
+[HOC⁺](https://cdms.astro.uni-koeln.de/cgi-bin/cdmsinfo?file=e029504.cat)
+and [DOC⁺](https://cdms.astro.uni-koeln.de/cdms/portal/species/121?pf=catalog).
+
+The vibrational model is approximate. It uses the
+[measured OH stretch](https://srd.nist.gov/JPCRD/jpcrd626.pdf#page=34)
+and estimates the doubly degenerate bend at 242.2 cm⁻¹ from the
+[first excited bending level](https://cdms.astro.uni-koeln.de/cdms/portal/species/100?pf=catalog)
+after subtracting the rotational contribution.
+The CO stretch in HOC⁺ and all three DOC⁺ frequencies are theoretical
+estimates from [Jensen and Kraemer, Table IV, MORBID calculations](https://doi.org/10.1016/0022-2852%2888%2990268-8). The soft bend and highly excited
+states near the isomerization barrier are the main limitations of this
+independent-oscillator model.
 
 #### Planar Noh wall shock
 
