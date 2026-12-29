@@ -105,12 +105,28 @@ double PeriodicPoisson::potential(int i, int j, int k) const {
     return potentialRow(i, j)[k & (impl_->n - 1)];
 }
 
+bool PeriodicPoisson::wideGather() const {
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+    if (impl_->fft) return impl_->fft->wideGather();
+#endif
+    return impl_->wide;
+}
+
+std::array<long double, 3> PeriodicPoisson::wideAcceleration(int i, int j, int k) const {
+    return gravity::detail::wideForce(3, 1, impl_->h, [&](int axis, int offset) {
+        return potential(i + (axis == 0 ? offset : 0), j + (axis == 1 ? offset : 0),
+            k + (axis == 2 ? offset : 0));
+    });
+}
+
 std::array<double, 3> PeriodicPoisson::acceleration(int i, int j, int k) const {
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
     if (impl_->fft) return impl_->fft->acceleration(i, j, k);
 #endif
     auto const &fine = impl_->levels.front();
     int const x = fine.localPlane(i, false);
+    if (impl_->wide) [[unlikely]]
+        return gravity::detail::narrowAcceleration(wideAcceleration(i, j, k));
     int const y = j & (impl_->n - 1), z = k & (impl_->n - 1);
     size_t const p = fine.at(x, y, z);
     auto const &v = fine.phi;

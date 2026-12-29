@@ -907,25 +907,28 @@ double Solver::potential(int i, int j, int k) const {
     return grid.phi[grid.cell(i, j, k)];
 }
 
-namespace {
-    auto wideCellForce(detail::Mesh const &grid, std::size_t p, int dimensions, double h) {
-        return detail::wideForce(dimensions, grid.layers, h, [&](int axis, int offset) {
-            auto const shift = grid.stride[axis] * std::abs(offset);
-            return grid.phi[offset < 0 ? p - shift : p + shift];
-        });
-    }
+bool Solver::wideGather() const { return impl_->wideGradient && !impl_->opts.hermiteDegree; }
 
-    [[gnu::cold, gnu::noinline]] auto wideGather(detail::Mesh const &grid,
-        CicStencil const &cloud, int dimensions, double h) {
+std::array<long double, 3> Solver::wideAcceleration(int i, int j, int k) const {
+    auto const &grid = impl_->levels.front();
+    assert(i >= 0 && i < grid.n && j >= 0 && j < grid.n && k >= 0 && k < grid.n);
+    assert(impl_->opts.dimensions == 3 || k == 0);
+    auto const p = grid.cell(i, j, k);
+    return detail::wideForce(impl_->opts.dimensions, grid.layers, impl_->h, [&](int axis, int offset) {
+        auto const shift = grid.stride[axis] * std::abs(offset);
+        return grid.phi[offset < 0 ? p - shift : p + shift];
+    });
+}
+
+namespace {
+    [[gnu::cold, gnu::noinline]] auto gatherWideForce(Solver const &field, CicStencil const &cloud) {
         // Keep each corner and the ordered partial sums wide. Opposite
         // out-of-range forces can cancel within a single cloud.
         std::array<long double, 3> sum{};
         cloud.visit([&](int i, int j, int k, double w) {
             if (w == 0.)
                 return;
-            assert(i >= 0 && i < grid.n && j >= 0 && j < grid.n && k >= 0 && k < grid.n);
-            assert(dimensions == 3 || k == 0);
-            auto const g = wideCellForce(grid, grid.cell(i, j, k), dimensions, h);
+            auto const g = field.wideAcceleration(i, j, k);
             for (int d = 0; d < 3; ++d)
                 sum[d] += w * g[d];
         });
@@ -960,17 +963,15 @@ std::array<double, 3> Solver::acceleration(int i, int j, int k) const {
         return {-cell(0, 0, 0, (n + 1) * (n + 1)), -cell(0, 0, 0, n + 1), -cell(0, 0, 0, 1)};
     }
     assert(impl_->opts.dimensions == 3 || k == 0);
-    auto const p = grid.cell(i, j, k);
-    if (impl_->wideGradient) [[unlikely]] {
-        return detail::narrowAcceleration(wideCellForce(grid, p, impl_->opts.dimensions, impl_->h));
-    }
-    return centeredAcceleration(grid, p, impl_->opts.dimensions, grid.layers, impl_->h);
+    if (impl_->wideGradient) [[unlikely]]
+        return detail::narrowAcceleration(wideAcceleration(i, j, k));
+    return centeredAcceleration(grid, grid.cell(i, j, k), impl_->opts.dimensions, grid.layers, impl_->h);
 }
 
 std::array<double, 3> Solver::interpolateAcceleration(CicStencil const &cloud) const {
     auto const &grid = impl_->levels.front();
-    if (impl_->wideGradient && !impl_->opts.hermiteDegree) [[unlikely]]
-        return wideGather(grid, cloud, impl_->opts.dimensions, impl_->h);
+    if (wideGather()) [[unlikely]]
+        return gatherWideForce(*this, cloud);
     if (impl_->opts.hermiteDegree || impl_->opts.dimensions != 3)
         return cloud.gather([&](int i, int j, int k) { return acceleration(i, j, k); });
 

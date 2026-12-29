@@ -1284,6 +1284,49 @@ TEST(AmrGravity, ParticleOwnershipUsesHalfOpenMixedLevelLeaves) {
     EXPECT_THROW(patch(-0.01), std::invalid_argument);
 }
 
+TEST(AmrGravity, RegridBindingRetainsTinyParticleMass) {
+#ifdef OCTOII_CUDA
+    if (astro_cuda::enabled(64)) GTEST_SKIP() << "Host binding paths only";
+#endif
+    namespace d = amr::distributed;
+    using dark_matter::Particle;
+    amr::Hydro3D mesh(4, 0);
+    // Cell centres avoid any interpolation error. The gas perturbation
+    // supplies a finite potential independent of the tiny test masses.
+    auto &rho = mesh.state(0)[3][0];
+    rho = 1.;
+    rho[0] += 1.;
+    constexpr double tiny = std::numeric_limits<double>::denorm_min();
+    std::array particles{Particle{{.125, .125, .125}, {}, tiny},
+        Particle{{.125, .125, .125}, {}, 3 * tiny},
+        Particle{{.125, .125, .125}, {}, .015625}};
+    amr::PeriodicGravity field(mesh, 1., 64., particles);
+    double const phi = field.potential(0, 0);
+    ASSERT_TRUE(std::isfinite(phi));
+    ASSERT_LT(phi, -4.);
+    d::Endpoint endpoint;
+    std::move(field).takeEndpoint(endpoint);
+    ASSERT_EQ(endpoint.particles.size(), particles.size());
+
+    std::vector<d::Body> owned;
+    for (size_t i = 0; i < particles.size(); ++i)
+        owned.push_back({i, particles[i]});
+    d::ParticleBatch batch(owned, 1., particles);
+    d::Result traffic{};
+    std::vector<double> const potentials(particles.size(), phi);
+    std::vector<double> const forces(3 * particles.size());
+    batch.reduce(mesh, forces, potentials, {}, traffic, [](auto, double) {});
+    std::vector<double> values;
+    std::move(batch).bindings(values);
+    ASSERT_EQ(values.size(), particles.size());
+    for (size_t i = 0; i < particles.size(); ++i) {
+        double const expected = double(.5L * particles[i].mass * phi);
+        ASSERT_LT(expected, 0.);
+        EXPECT_EQ(endpoint.particles[i], expected);
+        EXPECT_EQ(values[i], expected);
+    }
+}
+
 TEST(AmrGravity, ThreeOwnersRouteParticlesAndReuseStableIds) {
     using amr::distributed::ParticleBatch;
     using dark_matter::Particle;

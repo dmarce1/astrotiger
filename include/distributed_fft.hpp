@@ -37,6 +37,7 @@ public:
     std::span<double const> potentialSlab() const;
     double const *potentialRow(int i, int j) const;
     double potential(int i, int j, int k = 0) const;
+    bool wideGather() const;
     std::array<double, 3> acceleration(int i, int j, int k = 0) const;
 
     // Logical outgoing peer payloads for the last solve, excluding reductions.

@@ -528,7 +528,7 @@ class PeriodicGravity {
             double phi = 0;
             cloud.visit(body.position,
                 [&](int i, int j, int k, double w) { phi += w * field.potential(i, j, k); });
-            out.push_back(0.5 * body.mass * phi);
+            out.push_back(dark_matter::detail::bindingEnergy(body.mass, phi));
         }
     }
 

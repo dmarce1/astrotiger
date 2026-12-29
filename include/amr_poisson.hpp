@@ -41,6 +41,10 @@ public:
     std::span<double const> potentialRow(int i, int j) const;
     double potential(int i, int j, int k) const;
     std::array<double, 3> acceleration(int i, int j, int k) const;
+    // Retain the derivative through the full weighted gather when individual
+    // samples could exceed double range. Use wideAcceleration only in this mode.
+    bool wideGather() const;
+    std::array<long double, 3> wideAcceleration(int i, int j, int k) const;
 
 private:
     friend class IsolatedPoisson;

@@ -6,6 +6,8 @@
 #include <limits>
 #include <span>
 
+#include "gravity.hpp"
+
 namespace gravity::detail {
 
 // Bound the sixth-order numerator by 2*(45+9+1)*max|phi|. If the
@@ -36,17 +38,6 @@ inline std::array<long double, 3> wideForce(int dimensions, int layers, long dou
         result[axis] = layers == 1 ? delta(1) / (2 * h) :
             layers == 2 ? (8 * delta(1) - delta(2)) / (12 * h) :
             (45 * delta(1) - 9 * delta(2) + delta(3)) / (60 * h);
-    }
-    return result;
-}
-
-inline std::array<double, 3> narrowAcceleration(std::array<long double, 3> const &g) {
-    std::array<double, 3> result;
-    for (int axis = 0; axis < 3; ++axis) {
-        long double const force = g[axis];
-        constexpr double infinity = std::numeric_limits<double>::infinity();
-        result[axis] = std::abs(force) > std::numeric_limits<double>::max() ?
-            (force < 0 ? -infinity : infinity) : static_cast<double>(force);
     }
     return result;
 }
