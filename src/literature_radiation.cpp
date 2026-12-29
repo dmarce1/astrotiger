@@ -14,6 +14,7 @@
 #include <string_view>
 #include <vector>
 
+#include "amr_advected_pulse.hpp"
 #include "amr_emitting_sphere.hpp"
 #include "amr_su_olson.hpp"
 #include "benchmark_slab.hpp"
@@ -364,6 +365,11 @@ void runLiteratureRadiation(Run const& run) {
         key == "dusty_shell"                   ? Test::dust :
                                throw std::invalid_argument("Unknown radiation benchmark");
     Setup p(test, getOptions().run.mode);
+    if (test == Test::pulse && (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree")) {
+        int const degree = run.name.ends_with("_m3") ? 3 : run.name.ends_with("_m2") ? 2 : 1;
+        advected_pulse::adaptive(run, degree, p);
+        return;
+    }
     if (test == Test::sphere && (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree")) {
         int const degree = run.name.ends_with("_m3") ? 3 : run.name.ends_with("_m2") ? 2 : 1;
         radial_sphere::adaptive(run, degree);

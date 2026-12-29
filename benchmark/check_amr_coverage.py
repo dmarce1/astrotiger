@@ -34,6 +34,7 @@ writing thousands of Silo blocks. Use --gravity-checkpoints for full fields.
 import argparse
 import csv
 import filecmp
+import hashlib
 import itertools
 import json
 import math
@@ -69,7 +70,10 @@ SOURCE_VOLUME = tuple(f"su_olson_3d_m{degree}" for degree in range(1, 4))
 WALL_VOLUME = SOURCE_VOLUME + tuple(f"marshak_3d_m{degree}" for degree in range(1, 4))
 SPHERE_VOLUME = tuple(f"emitting_sphere_3d_m{n}" for n in (1, 2, 3, 4))
 EQUILIBRIUM_VOLUME = tuple(f"equilibrium_sphere_3d_m{n}" for n in (1, 2, 3))
-VOLUME_MOMENTS = EQUILIBRIUM_VOLUME + SPHERE_VOLUME + GRAY_VOLUME + WALL_VOLUME + tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
+LINE_VOLUME = tuple(f"line_source_3d_m{n}" for n in (1, 2, 3))
+POINT_VOLUME = tuple(f"point_source_3d_m{n}" for n in (1, 2, 3, 4))
+OPTICAL_VOLUME = POINT_VOLUME + LINE_VOLUME
+VOLUME_MOMENTS = OPTICAL_VOLUME + EQUILIBRIUM_VOLUME + SPHERE_VOLUME + GRAY_VOLUME + WALL_VOLUME + tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
                        for degree in (1, 2, 3))
 SLAB_P1 = "gaussian_pulse_p1"
 CUBE_P1 = "gaussian_pulse_3d_p1"
@@ -82,7 +86,8 @@ RADIAL = {f"emitting_sphere_m{n}": n for n in (1, 2, 3)}
 EQUILIBRIUM = {f"equilibrium_sphere_m{n}": n for n in (1, 2, 3)}
 ENSMAN = {f"ensman_{mode}_m{n}": n for mode in ("heating", "cooling") for n in (1, 2, 3)}
 WALL_SLAB = {**MARSHAK, **SU_OLSON, **RADIAL, **EQUILIBRIUM, **ENSMAN}
-SLAB_MOMENTS = {SLAB_P1: 1, **AXIAL, **GRAY_SLAB, **WALL_SLAB}
+PULSE_SLAB = {f"advected_pulse_m{n}": n for n in (1, 2, 3)}
+SLAB_MOMENTS = {SLAB_P1: 1, **PULSE_SLAB, **AXIAL, **GRAY_SLAB, **WALL_SLAB}
 PULSES = ("gaussian_pulse", "gaussian_pulse_m1", *AXIAL, *P1_FAMILIES.values())
 STATIONARY = ("gaussian_pulse_p0", "gaussian_pulse_m0", "radiation_p0", "radiation_m0")
 CUBES = ("gaussian_pulse_3d_p0", "gaussian_pulse_3d_m0", "radiation_3d_p0", "radiation_3d_m0")
@@ -95,7 +100,7 @@ DG_VOLUMES = ("gresho_3d", "kelvin_helmholtz_3d", ROTOR, *(name + "_3d" for name
 
 def options(problem, family, width, threshold=0.08):
     # Fix one synchronized step and a static hierarchy for the comparison.
-    block = 4 if problem in ("sedov_3d", "cosmology_3d", "double_mach", SLAB_P1, *AXIAL, *WALL_SLAB, *MHD_LINES) else 2
+    block = 4 if problem in ("sedov_3d", "cosmology_3d", "double_mach", SLAB_P1, *AXIAL, *WALL_SLAB, *PULSE_SLAB, *MHD_LINES) else 2
     stop = ".0001" if problem == "cosmology_3d" else ".00001"
     if problem in MONOPOLES:
         stop = ".001"
@@ -105,6 +110,8 @@ def options(problem, family, width, threshold=0.08):
         stop = ".055"
     if problem in ENSMAN:
         stop = "200"
+    if problem in PULSE_SLAB:
+        stop = "4.5e-10"
     if problem == CUBE_P1:
         stop = ".023"
     if problem in VOLUME_TUBES or problem in PHYSICAL:
@@ -118,6 +125,8 @@ def options(problem, family, width, threshold=0.08):
         stop = "11.125" if problem in SOURCE_VOLUME else ".25" if problem in WALL_VOLUME else ".06"
     if problem in SPHERE_VOLUME:
         stop = ".15"
+    if problem in OPTICAL_VOLUME:
+        stop = ".20"
     interval = 4 if problem == ROTOR else 0
     result = [f"--run.problem={problem}", f"--grid.cellsPerAxis={width}",
               f"--run.finalTime={stop}", "--output.enabled=true", "--amr.levels=1",
@@ -126,7 +135,7 @@ def options(problem, family, width, threshold=0.08):
     if problem in SLAB_MOMENTS and problem != SLAB_P1:
         result.append("--grid.order=1")
     if problem in VOLUME_MOMENTS:
-        result += ["--grid.order=1", "--output.interval=2" if problem in SPHERE_VOLUME + EQUILIBRIUM_VOLUME else
+        result += ["--grid.order=1", "--output.interval=2" if problem in SPHERE_VOLUME + EQUILIBRIUM_VOLUME + OPTICAL_VOLUME else
                    "--output.interval=5" if problem in GRAY_VOLUME + WALL_VOLUME else "--output.interval=11"]
     if family == "mhd_tube":
         gamma = 2 if problem.startswith("brio_wu") else 5 / 3
@@ -167,7 +176,7 @@ def read_manifest():
     manifest = json.loads(MANIFEST.read_text(), object_pairs_hook=unique)
     cases, pilots = manifest["cases"], manifest["pilots"]
     dedicated = manifest["dedicated"]
-    if (manifest["schema"] != 1 or len(cases) != 40 + len(WALL_SLAB) + len(GRAY_SLAB) + len(PULSES) + len(MONOPOLES) +
+    if (manifest["schema"] != 1 or len(cases) != 40 + len(PULSE_SLAB) + len(WALL_SLAB) + len(GRAY_SLAB) + len(PULSES) + len(MONOPOLES) +
             len(DG_VOLUMES) + len(ADVECTED) + len(VOLUME_TUBES) + len(VOLUME_MOMENTS) + len(PHYSICAL) +
             len(MHD_TUBES) or
             set(cases) & dedicated.keys() or
@@ -256,6 +265,8 @@ def inspect(problem, family, width, output, traffic):
         stop = .055
     if problem in ENSMAN:
         stop = 200
+    if problem in PULSE_SLAB:
+        stop = 4.5e-10
     if problem == CUBE_P1:
         stop = .023
     if (dimensions != expected or setup["problem"] != problem or int(setup["width"]) != width or
@@ -335,10 +346,23 @@ def inspect(problem, family, width, output, traffic):
                     not math.isclose(float(state["energy"]), .01015, rel_tol=1.e-11) or
                     not math.isclose(float(state["momentum"]), .01, rel_tol=1.e-11)):
                 raise ValueError("invalid moving gas exchange")
+        trace_values = components * steps
+        if problem in PULSE_SLAB:
+            # Only the first halo includes the initial opacity. A peer owns seven
+            # blocks and replies with 28 conserved states in physical units.
+            trace_values = (degree + 5) * steps + 1
+            state = fields(output, "steps=")
+            if (setup["order"] != "1" or int(state["steps"]) != steps or
+                    int(mesh["patches"]) != 14 or cells != 56 or traffic["remote_cells"] != 28 or
+                    traffic["validation_reductions"] != steps + 1 or traffic["mixed_faces"] != 2 or
+                    traffic["remote_mixed_faces"] != 1 or traffic["remote_active_mixed_faces"] != 1 or
+                    traffic["transfer_buffers"] != 2 or traffic["transfer_bytes"] != 71 + 224 * (degree + 5)):
+                raise ValueError("invalid periodic pulse mesh or exchange")
+            check_advected_balance(state)
         if (int(mesh["layout_changes"]) != 0 or not 0 < traffic["remote_cells"] < cells or
                 traffic["mixed_faces"] <= 0 or
                 not 0 <= traffic["remote_mixed_faces"] <= traffic["mixed_faces"] or
-                traffic["halo_bytes"] != 2 * cuts * components * 8 * steps or traffic["halo_buffers"] != 2 * steps):
+                traffic["halo_bytes"] != 2 * cuts * trace_values * 8 or traffic["halo_buffers"] != 2 * steps):
             raise ValueError("invalid slab ownership or exchange")
     if problem == CUBE_P1:
         if (fields(output, "angular_degree=")["angular_degree"] != "1" or
@@ -540,6 +564,61 @@ def check_equilibrium_balance(state):
         raise ValueError("invalid equilibrium sphere source or energy budget")
 
 
+def check_advected_balance(state):
+    for key in ("mass", "momentum", "energy"):
+        initial = float(state["initial_" + key])
+        final = float(state[key])
+        if not (0 < initial < math.inf and math.isclose(final, initial, rel_tol=1e-10)):
+            raise ValueError(f"invalid periodic pulse {key}")
+    if (float(state["c_over_chat"]) != 1 or not 0 <= float(state["energy_residual"]) < 1e-10 or
+            not 1e7 < float(state["max_Tgas"]) < math.inf or
+            not 0 < float(state["max_delta_v"]) < math.inf):
+        raise ValueError("invalid pulse temperature, velocity or energy residual")
+
+
+def check_advected_profile(rows, degree, state):
+    moments = ["x", "E", "F_over_c", "P"] + (["Q"] if degree == 3 else [])
+    if rows.fieldnames != [*moments, "rho", "v", "p", "Tgas", "Trad", "x_comoving", "level", "dx"]:
+        raise ValueError("wrong advected pulse profile")
+    # Native pulse, CGS units, gamma = 5/3 and c/chat = 1.
+    c, kb, hbar = 2.99792458e10, 1.380658e-16, 6.6260755e-27 / (2 * math.pi)
+    ar = math.pi**2 * kb**4 / (15 * (hbar * c)**3)
+    gas_constant = kb / (2.33 * 1.6733e-24)
+    mass = momentum = energy = peak = speed = 0.
+    edge = count = 0
+    for row in rows:
+        if None in row or None in row.values() or not all(math.isfinite(float(v)) for v in row.values()):
+            raise ValueError("invalid pulse field")
+        x, e, flux, pressure, rho, v, p, gas, rad, dx = (float(row[k]) for k in
+            ("x", "E", "F_over_c", "P", "rho", "v", "p", "Tgas", "Trad", "dx"))
+        level = int(row["level"])
+        if level not in (0, 1):
+            raise ValueError("invalid pulse level")
+        span = 2 >> level
+        if (edge % span or dx != 1024 / (48 << level) or
+                not math.isclose(x, -512 + (edge + span / 2) * (1024 / 96), abs_tol=2e-13, rel_tol=0) or
+                not math.isclose(float(row["x_comoving"]), math.remainder(x - 1e6 * 4.5e-10, 1024),
+                                 abs_tol=2e-13, rel_tol=0) or min(rho, p, gas, rad, e) <= 0 or
+                not abs(flux) <= e or not 0 < pressure <= e or
+                (degree == 3 and abs(float(row["Q"])) > pressure) or
+                not math.isclose(gas, p / (gas_constant * rho), rel_tol=1e-12) or
+                not math.isclose(rad, (e / ar)**.25, rel_tol=1e-12)):
+            raise ValueError(f"invalid advected pulse cell {row}")
+        edge += span
+        count += 1
+        mass += dx * rho
+        momentum += dx * (rho * v + flux / c)
+        energy += dx * (1.5 * p + .5 * rho * v * v + e)
+        peak = max(peak, gas)
+        speed = max(speed, abs(v - 1e6))
+    if count != 56 or edge != 96:
+        raise ValueError("incomplete pulse mesh")
+    for key, value in (("mass", mass), ("momentum", momentum), ("energy", energy),
+                       ("max_Tgas", peak), ("max_delta_v", speed)):
+        if not math.isclose(value, float(state[key]), rel_tol=1e-10):
+            raise ValueError(f"pulse fields disagree with {key}")
+
+
 def check_ensman_balance(name, state):
     initial, final, deposited, escaped = (float(state[key]) for key in
                                            ("initial_energy", "energy", "deposited", "escaped"))
@@ -682,6 +761,10 @@ def compare_pn(args, root, problem, width, *threshold):
         if problem in CUBES or problem == CUBE_P1:
             check_cube(rows, problem, width, int(report["mesh"]["cells"]))
             return dict(report, comparison="exact Cartesian profile", diagnostics=fields(output, "steps="))
+        if problem in PULSE_SLAB:
+            state = fields(output, "steps=")
+            check_advected_profile(rows, PULSE_SLAB[problem], state)
+            return dict(report, comparison="exact periodic pulse fields and budgets", diagnostics=state)
         if problem in ENSMAN:
             state = fields(output, "steps=")
             check_ensman_profile(rows, problem, state)
@@ -1147,7 +1230,7 @@ def compare_physical(args, root, name, width):
     return dict(comparison="exact physical profiles and budgets", traffic=work, diagnostics=state)
 
 
-def check_volume_moments(report, diagnostics, n, steps=11, *, sphere=False):
+def check_volume_moments(report, diagnostics, n, steps=11, *, sphere=False, line_peak=0.):
     if (report["backend"] != "cpu" or int(report["sites"]) != 2 or
             not n**3 < int(report["cells"]) < (2*n)**3 or
             8 * (int(report["cells"]) - n**3) != 7 * int(report["fine_cells"]) or
@@ -1159,8 +1242,8 @@ def check_volume_moments(report, diagnostics, n, steps=11, *, sphere=False):
             diagnostics["steps"] != report["steps"] or int(report["steps"]) != steps or
             not 0 <= float(diagnostics["energy_residual"]) < 1.e-8 or
             not 0 < float(diagnostics["radiation_integral"]) < math.inf or
-            any(not 0 < float(diagnostics[k]) < math.inf if sphere else float(diagnostics[k]) != 0
-                for k in ("max_abs_Hz", "max_z_energy_jump"))):
+            any(not 0 < float(diagnostics[k]) < math.inf if sphere else float(diagnostics[k]) != expected
+                for k, expected in (("max_abs_Hz", float(f"{line_peak:.9g}")), ("max_z_energy_jump", 0.)))):
         raise ValueError("invalid Cartesian moment solution")
 
 
@@ -1244,6 +1327,32 @@ def check_equilibrium_volume(state, energy, stop):
         raise ValueError("inconsistent Cartesian equilibrium sphere balance")
 
 
+def check_optical_budget(state, energy):
+    # A unit pulse, no ongoing source. The initial integral includes c/chat.
+    ratio = float(state["c_over_chat"])
+    initial = float(state["initial_integral"])
+    escape = float(state["escape_integral"])
+    if (not 1 <= ratio < math.inf or not math.isclose(initial, ratio, rel_tol=1e-13) or
+            float(state["source_integral"]) != 0 or not 0 <= escape < initial or
+            not math.isclose(energy, float(state["radiation_integral"]), rel_tol=1e-9) or
+            not math.isclose(energy * ratio + escape, initial, rel_tol=1e-12) or
+            not 0 <= float(state["energy_residual"]) < 1e-10):
+        raise ValueError("inconsistent optical pulse budget")
+
+
+def check_optical_cell(row, index, width, line_degree=0):
+    e = float(row["E"])
+    if not math.hypot(*(float(row["H" + axis]) for axis in "xyz")) <= e * (1 + 1e-12):
+        raise ValueError("invalid optical flux")
+    for axis, i in zip("xyz", (index % width, index // width % width, index // width**2)):
+        if not math.isclose(float(row[axis]), (i + .5) * (4 / width) - 2, abs_tol=1e-14):
+            raise ValueError("misplaced optical cell")
+    # The native M2/M3 angular closure can leave roundoff along a uniform line.
+    limit = math.ulp(e) if line_degree in (2, 3) and e > 0 else 0.
+    if line_degree and abs(float(row["Hz"])) > limit:
+        raise ValueError("axial transport in a periodic line source")
+
+
 def check_sphere_cell(row, index, width, *, equilibrium=False):
     radius = 1 if equilibrium else 2
     for axis, i in zip("xyz", (index % width, index // width % width, index // width**2)):
@@ -1259,6 +1368,8 @@ def check_sphere_cell(row, index, width, *, equilibrium=False):
 
 def compare_volume_moments(args, root, name, width, *threshold):
     flags = options(name, "rad", width, *threshold)
+    optical = name in OPTICAL_VOLUME
+    line = name in LINE_VOLUME
     equilibrium = name in EQUILIBRIUM_VOLUME
     sphere = name in SPHERE_VOLUME or equilibrium
     wall = name in WALL_VOLUME
@@ -1269,8 +1380,8 @@ def compare_volume_moments(args, root, name, width, *threshold):
         output = patches.run([*patches.command(args, distributed), *flags], folder)
         setup, state = fields(output, "problem="), fields(output, "nx=")
         report = fields(output, f"volume_{name[-2:]} ")
-        if wall or sphere:
-            prefix = "initial_integral=" if equilibrium else "source_integral=" if source or sphere else "boundary_left="
+        if wall or sphere or optical:
+            prefix = "initial_integral=" if equilibrium or optical else "source_integral=" if source or sphere else "boundary_left="
             state.update(fields(output, prefix))
         if not distributed:
             # Matching field files cannot distinguish two identical distributed launches.
@@ -1288,12 +1399,15 @@ def compare_volume_moments(args, root, name, width, *threshold):
         check_source_diagnostics(serial, state)
     elif wall or sphere:
         check_wall_residuals(serial, state)
-    stop = .15 if name in SPHERE_VOLUME else 11.125 if source else .25 if wall else .06
+    stop = .20 if optical else .15 if name in SPHERE_VOLUME else 11.125 if source else .25 if wall else .06
     if (setup["problem"] != name or setup["order"] != "1" or float(setup["final_time"]) != stop or
             reference[0] != setup or (not (wall or sphere) and serial != state) or mesh != (report["cells"], report["fine_cells"], report["corrected"])):
         raise ValueError(f"different Cartesian moment diagnostics for {name}")
-    steps = 3 if equilibrium else 4 if sphere else 34 if source else 23 if wall else 11
-    check_volume_moments(report, state, width, steps, sphere=sphere)
+    steps = 5 if optical else 3 if equilibrium else 4 if sphere else 34 if source else 23 if wall else 11
+    if optical:
+        if (int(report["cells"]) != (3072 if line else 2176) or int(report["halo_packets"]) != 2 * steps or
+                float(state["escape_integral"]) != 0):
+            raise ValueError("wrong optical mesh, communication or early vacuum loss")
     if equilibrium:
         fields_per_cell = (int(name[-1]) + 1)**2
         if (int(report["cells"]) != 2176 or int(report["fine_cells"]) != 512 or
@@ -1304,8 +1418,8 @@ def compare_volume_moments(args, root, name, width, *threshold):
             paths != {p.name for p in (root / "one").iterdir()} or
             any(not filecmp.cmp(root / "one" / p, folder / p, shallow=False) for p in paths)):
         raise ValueError(f"different Cartesian volume or slices for {name}")
-    if name in GRAY_VOLUME or wall or sphere:
-        interval = 2 if sphere else 5
+    if name in GRAY_VOLUME or wall or sphere or optical:
+        interval = 2 if sphere or optical else 5
         expected = {name + f".{step}.slices.csv" for step in (*range(0, steps, interval), steps)}
         if paths != expected | {name + ".csv"} or float(state["c_over_chat"]) != 1:
             raise ValueError("incomplete Cartesian exchange output")
@@ -1314,17 +1428,32 @@ def compare_volume_moments(args, root, name, width, *threshold):
         pressure = [] if name.endswith("_m1") else "Pxx Pxy Pxz Pyy Pyz".split()
         third = "Qxxx Qxxy Qxxz Qxyy Qxyz Qyyy Qyyz".split() if name.endswith(("_m3", "_m4")) else []
         fourth = "Rxxxx Rxxxy Rxxxz Rxxyy Rxxyz Rxyyy Rxyyz Ryyyy Ryyyz".split() if name.endswith("_m4") else []
-        if rows.fieldnames != ["x", "y", "z", "E", "Hx", "Hy", "Hz", *pressure, *third, *fourth,
-                              "rho", "vx", "vy", "vz", "gas_energy"]:
+        gas = [] if optical else ["rho", "vx", "vy", "vz", "gas_energy"]
+        if rows.fieldnames != ["x", "y", "z", "E", "Hx", "Hy", "Hz", *pressure, *third, *fourth, *gas]:
             raise ValueError("wrong Cartesian moment columns")
         count = 0
-        energy = momentum = heat = 0.
+        energy = momentum = heat = line_peak = 0.
+        line_degree = int(name[-1]) if line else 0
         changed = False
         for row in rows:
             if (None in row or None in row.values() or not all(math.isfinite(float(v)) for v in row.values())
                     or float(row["E"]) < 0):
                 raise ValueError("invalid Cartesian moment output")
-            if sphere:
+            if optical:
+                check_optical_cell(row, count, width, line_degree)
+                if line:
+                    line_peak = max(line_peak, abs(float(row["Hz"])))
+                    if count % width**2 == 0:
+                        plane = hashlib.sha256()
+                    plane.update(repr(tuple(v for k, v in row.items() if k != "z")).encode())
+                    if (count + 1) % width**2 == 0:
+                        if count + 1 == width**2:
+                            first = plane.digest()
+                        elif plane.digest() != first:
+                            raise ValueError("nonuniform optical line planes")
+                energy += float(row["E"])
+                changed |= float(row["Hx"]) != 0 and float(row["Hy"]) != 0
+            elif sphere:
                 check_sphere_cell(row, count, width, equilibrium=equilibrium)
                 energy += float(row["E"])
                 changed |= 0 < float(row["rho"]) < 1
@@ -1348,7 +1477,7 @@ def compare_volume_moments(args, root, name, width, *threshold):
                     raise ValueError("invalid stationary slab volume")
                 energy += e
                 heat += material
-            if third and not sphere:
+            if third and not (sphere or optical):
                 check_axial_third(row)
             count += 1
         if count != width**3:
@@ -1357,7 +1486,11 @@ def compare_volume_moments(args, root, name, width, *threshold):
                 not math.isclose(energy / count, .01015, rel_tol=1.e-11) or
                 not math.isclose(momentum / count, .01, rel_tol=1.e-11)):
             raise ValueError("invalid Cartesian gas exchange or budget")
-        if equilibrium:
+        if optical:
+            if not changed:
+                raise ValueError("stationary optical pulse")
+            check_optical_budget(state, 64 * energy / count)
+        elif equilibrium:
             for ledger in (serial, state):
                 check_equilibrium_volume(ledger, 8 * energy / count, stop)
             state["serial_energy_residual"] = serial["energy_residual"]
@@ -1375,6 +1508,7 @@ def compare_volume_moments(args, root, name, width, *threshold):
             else:
                 check_marshak_volume(state, energy / count, heat / count)
             state["serial_energy_residual"] = serial["energy_residual"]
+    check_volume_moments(report, state, width, steps, sphere=sphere or name in POINT_VOLUME, line_peak=line_peak)
     return dict(comparison="exact Cartesian moment volume and slices", traffic=report, diagnostics=state)
 
 
@@ -1731,8 +1865,8 @@ def main():
             rejection(args, root, "sod", False)
             for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC, ROTOR, *VOLUME_TUBES, *PHYSICAL)),
                                   ("hlld", (ROTOR,)),
-                                  ("order-3", (*PULSES, *GRAY_SLAB, *WALL_SLAB, *MONOPOLES, *VOLUME_MOMENTS)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
-                                  ("checkpoint", (*ENSMAN, *EQUILIBRIUM_VOLUME)), ("missing-gamma", ADVECTED),
+                                  ("order-3", (*PULSES, *PULSE_SLAB, *GRAY_SLAB, *WALL_SLAB, *MONOPOLES, *VOLUME_MOMENTS)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
+                                  ("checkpoint", (*PULSE_SLAB, *ENSMAN, *EQUILIBRIUM_VOLUME, *OPTICAL_VOLUME)), ("missing-gamma", ADVECTED),
                                   ("order-2", ("radiation_hydro_3d", *VOLUME_TUBES, *PHYSICAL, *MHD_TUBES)), ("", pilots)):
                 for name in names:
                     rejection(args, root, name, True, reason)

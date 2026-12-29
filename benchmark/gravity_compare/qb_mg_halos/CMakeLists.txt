@@ -1,0 +1,28 @@
+cmake_minimum_required(VERSION 3.20)
+project(qb_mg_halos LANGUAGES CXX)
+find_package(HPX 2 CONFIG REQUIRED)
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+get_filename_component(root "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+set(src "${root}/src")
+set(inputs ${src}/amr_poisson.cpp)
+foreach(part IN ITEMS access isolated channels level)
+    list(APPEND inputs ${src}/amr_poisson_${part}.ipp)
+endforeach()
+add_custom_command(OUTPUT plain.cpp probe.cpp access.ipp channels.ipp level.ipp
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/instrument.py
+        ${src} ${CMAKE_CURRENT_BINARY_DIR}
+    DEPENDS instrument.py ${inputs}
+    VERBATIM)
+add_custom_target(generate DEPENDS plain.cpp probe.cpp access.ipp channels.ipp level.ipp)
+add_library(common STATIC ${src}/amr_collectives.cpp ${src}/gravity_multipole.cpp)
+target_compile_features(common PUBLIC cxx_std_23)
+target_compile_definitions(common PUBLIC OCTOII_DISTRIBUTED_GRAVITY)
+target_include_directories(common PUBLIC ${root}/include ${src} ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(common PUBLIC -O3 -march=native -fno-fast-math -ffp-contract=off)
+target_link_libraries(common PUBLIC HPX::hpx)
+foreach(name IN ITEMS plain probe)
+    add_executable(${name} driver.cpp ${name}.cpp)
+    add_dependencies(${name} generate)
+    target_link_libraries(${name} PRIVATE common)
+endforeach()
+target_compile_definitions(plain PRIVATE HALO_REFERENCE)
