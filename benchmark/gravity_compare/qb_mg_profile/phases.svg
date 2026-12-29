@@ -1,0 +1,156 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="802" viewBox="0 0 1120 802" role="img" aria-labelledby="title desc">
+<title id="title">Multigrid time on four Queen Bee nodes</title>
+<desc id="desc">Average time per locality at 128 cubed for the default route, balanced scalar and moment reductions with spaced ranks, and a separate production FFT solve. Local stencil costs fall, but the default reductions and remaps cost more at 64 workers than at 32.</desc>
+<rect width="1120" height="802" fill="#fff"/>
+<g font-family="DejaVu Sans,Arial,sans-serif" fill="#193249">
+<text x="43" y="46" font-size="30" font-weight="bold">Why multigrid stops scaling at 128³</text>
+<text x="43" y="80" font-size="17">Four Queen Bee nodes   /   One pinned HPX worker per locality   /   Mean time per locality in milliseconds</text>
+<rect x="44" y="108" width="17" height="16" fill="#457496"/>
+<text x="69" y="122" font-size="17">Local work</text>
+<rect x="239" y="108" width="17" height="16" fill="#db8c2c"/>
+<text x="264" y="122" font-size="17">Halos</text>
+<rect x="374" y="108" width="17" height="16" fill="#a14e57"/>
+<text x="399" y="122" font-size="17">Remapping</text>
+<rect x="569" y="108" width="17" height="16" fill="#6057a8"/>
+<text x="594" y="122" font-size="17">Scalar sums and votes</text>
+<rect x="857" y="108" width="17" height="16" fill="#449979"/>
+<text x="882" y="122" font-size="17">Isolated boundaries</text>
+<text x="116" y="168" font-size="23" font-weight="bold">Periodic</text>
+<rect x="116" y="194" width="1" height="464" fill="#d7e0e7"/>
+<text x="116" y="682" font-size="15" text-anchor="middle">0</text>
+<rect x="184" y="194" width="1" height="464" fill="#d7e0e7"/>
+<text x="184" y="682" font-size="15" text-anchor="middle">20</text>
+<rect x="252" y="194" width="1" height="464" fill="#d7e0e7"/>
+<text x="252" y="682" font-size="15" text-anchor="middle">40</text>
+<rect x="320" y="194" width="1" height="464" fill="#d7e0e7"/>
+<text x="320" y="682" font-size="15" text-anchor="middle">60</text>
+<rect x="388" y="194" width="1" height="464" fill="#d7e0e7"/>
+<text x="388" y="682" font-size="15" text-anchor="middle">80</text>
+<rect x="456" y="194" width="1" height="464" fill="#d7e0e7"/>
+<text x="456" y="682" font-size="15" text-anchor="middle">100</text>
+<text x="123" y="218" font-size="16" font-weight="bold">16 workers</text>
+<rect x="116" y="230" width="92.10444365" height="26" fill="#457496"/>
+<rect x="208.10444365" y="230" width="87.8245349125" height="26" fill="#db8c2c"/>
+<rect x="295.9289785625" y="230" width="12.398582374999998" height="26" fill="#a14e57"/>
+<rect x="308.3275609375" y="230" width="101.5632107125" height="26" fill="#6057a8"/>
+<rect x="409.89077165" y="230" width="0" height="26" fill="#449979"/>
+<text x="416.89077165" y="249" font-size="15">86.4</text>
+<text x="104" y="248" text-anchor="end" font-size="14">Current</text>
+<rect x="116" y="266" width="94.95637108750002" height="26" fill="#457496"/>
+<rect x="210.95637108750003" y="266" width="79.7125416375" height="26" fill="#db8c2c"/>
+<rect x="290.66891272500004" y="266" width="12.4805799625" height="26" fill="#a14e57"/>
+<rect x="303.1494926875" y="266" width="13.2777851875" height="26" fill="#6057a8"/>
+<rect x="316.427277875" y="266" width="0" height="26" fill="#449979"/>
+<text x="323.427277875" y="285" font-size="15">58.9</text>
+<text x="104" y="284" text-anchor="end" font-size="14">Combined</text>
+<rect x="116" y="305" width="12.1503386" height="13" fill="#213444"/>
+<text x="135.1503386" y="317" font-size="15">3.6</text>
+<text x="104" y="317" text-anchor="end" font-size="14">FFT4</text>
+<text x="123" y="372" font-size="16" font-weight="bold">32 workers</text>
+<rect x="116" y="384" width="47.403208425" height="26" fill="#457496"/>
+<rect x="163.403208425" y="384" width="75.88681456858001" height="26" fill="#db8c2c"/>
+<rect x="239.29002299358" y="384" width="29.175173368749995" height="26" fill="#a14e57"/>
+<rect x="268.46519636233" y="384" width="112.64550423125002" height="26" fill="#6057a8"/>
+<rect x="381.11070059358" y="384" width="0" height="26" fill="#449979"/>
+<text x="388.11070059358" y="403" font-size="15">78.0</text>
+<text x="104" y="402" text-anchor="end" font-size="14">Current</text>
+<rect x="116" y="420" width="47.34484986874999" height="26" fill="#457496"/>
+<rect x="163.34484986874998" y="420" width="70.48302095625" height="26" fill="#db8c2c"/>
+<rect x="233.827870825" y="420" width="24.6974535875" height="26" fill="#a14e57"/>
+<rect x="258.52532441249997" y="420" width="18.46955469375" height="26" fill="#6057a8"/>
+<rect x="276.99487910625" y="420" width="0" height="26" fill="#449979"/>
+<text x="283.99487910625" y="439" font-size="15">47.4</text>
+<text x="104" y="438" text-anchor="end" font-size="14">Combined</text>
+<rect x="116" y="459" width="12.611609799999998" height="13" fill="#213444"/>
+<text x="135.6116098" y="471" font-size="15">3.7</text>
+<text x="104" y="471" text-anchor="end" font-size="14">FFT4</text>
+<text x="123" y="526" font-size="16" font-weight="bold">64 workers</text>
+<rect x="116" y="538" width="26.343714356266997" height="26" fill="#457496"/>
+<rect x="142.343714356267" y="538" width="68.051003187602" height="26" fill="#db8c2c"/>
+<rect x="210.39471754386898" y="538" width="73.91937604054" height="26" fill="#a14e57"/>
+<rect x="284.31409358440897" y="538" width="163.060612962415" height="26" fill="#6057a8"/>
+<rect x="447.374706546824" y="538" width="0" height="26" fill="#449979"/>
+<text x="454.374706546824" y="557" font-size="15">97.5</text>
+<text x="104" y="556" text-anchor="end" font-size="14">Current</text>
+<rect x="116" y="574" width="25.946206384358" height="26" fill="#457496"/>
+<rect x="141.946206384358" y="574" width="58.06037922517001" height="26" fill="#db8c2c"/>
+<rect x="200.006585609528" y="574" width="56.840409287585004" height="26" fill="#a14e57"/>
+<rect x="256.846994897113" y="574" width="34.53191841873299" height="26" fill="#6057a8"/>
+<rect x="291.378913315846" y="574" width="0" height="26" fill="#449979"/>
+<text x="298.378913315846" y="593" font-size="15">51.6</text>
+<text x="104" y="592" text-anchor="end" font-size="14">Combined</text>
+<rect x="116" y="613" width="27.152910000000002" height="13" fill="#213444"/>
+<text x="150.15291" y="625" font-size="15">8.0</text>
+<text x="104" y="625" text-anchor="end" font-size="14">FFT4</text>
+<text x="659" y="168" font-size="23" font-weight="bold">Isolated</text>
+<rect x="659" y="194" width="1" height="464" fill="#d7e0e7"/>
+<text x="659" y="682" font-size="15" text-anchor="middle">0</text>
+<rect x="727" y="194" width="1" height="464" fill="#d7e0e7"/>
+<text x="727" y="682" font-size="15" text-anchor="middle">20</text>
+<rect x="795" y="194" width="1" height="464" fill="#d7e0e7"/>
+<text x="795" y="682" font-size="15" text-anchor="middle">40</text>
+<rect x="863" y="194" width="1" height="464" fill="#d7e0e7"/>
+<text x="863" y="682" font-size="15" text-anchor="middle">60</text>
+<rect x="931" y="194" width="1" height="464" fill="#d7e0e7"/>
+<text x="931" y="682" font-size="15" text-anchor="middle">80</text>
+<rect x="999" y="194" width="1" height="464" fill="#d7e0e7"/>
+<text x="999" y="682" font-size="15" text-anchor="middle">100</text>
+<text x="666" y="218" font-size="16" font-weight="bold">16 workers</text>
+<rect x="659" y="230" width="128.0085530875" height="26" fill="#457496"/>
+<rect x="787.0085530875" y="230" width="76.6278179" height="26" fill="#db8c2c"/>
+<rect x="863.6363709875" y="230" width="12.5218644625" height="26" fill="#a14e57"/>
+<rect x="876.15823545" y="230" width="45.449715899999994" height="26" fill="#6057a8"/>
+<rect x="921.60795135" y="230" width="35.48985683750001" height="26" fill="#449979"/>
+<text x="964.0978081875" y="249" font-size="15">87.7</text>
+<text x="647" y="248" text-anchor="end" font-size="14">Current</text>
+<rect x="659" y="266" width="128.0222351125" height="26" fill="#457496"/>
+<rect x="787.0222351125" y="266" width="77.1511699125" height="26" fill="#db8c2c"/>
+<rect x="864.173405025" y="266" width="12.425964062499999" height="26" fill="#a14e57"/>
+<rect x="876.5993690875" y="266" width="6.6740816375" height="26" fill="#6057a8"/>
+<rect x="883.273450725" y="266" width="4.6737335" height="26" fill="#449979"/>
+<text x="894.947184225" y="285" font-size="15">67.3</text>
+<text x="647" y="284" text-anchor="end" font-size="14">Combined</text>
+<rect x="659" y="305" width="79.1574672" height="13" fill="#213444"/>
+<text x="745.1574672" y="317" font-size="15">23.3</text>
+<text x="647" y="317" text-anchor="end" font-size="14">FFT4</text>
+<text x="666" y="372" font-size="16" font-weight="bold">32 workers</text>
+<rect x="659" y="384" width="64.64140094999999" height="26" fill="#457496"/>
+<rect x="723.6414009499999" y="384" width="68.95417164358" height="26" fill="#db8c2c"/>
+<rect x="792.59557259358" y="384" width="25.519978506250002" height="26" fill="#a14e57"/>
+<rect x="818.11555109983" y="384" width="51.282792025" height="26" fill="#6057a8"/>
+<rect x="869.39834312483" y="384" width="39.74169230625" height="26" fill="#449979"/>
+<text x="916.14003543108" y="403" font-size="15">73.6</text>
+<text x="647" y="402" text-anchor="end" font-size="14">Current</text>
+<rect x="659" y="420" width="64.40943010624999" height="26" fill="#457496"/>
+<rect x="723.4094301062499" y="420" width="67.8649707" height="26" fill="#db8c2c"/>
+<rect x="791.2744008062499" y="420" width="23.83413844375" height="26" fill="#a14e57"/>
+<rect x="815.1085392499999" y="420" width="10.157555675" height="26" fill="#6057a8"/>
+<rect x="825.266094925" y="420" width="3.10887744375" height="26" fill="#449979"/>
+<text x="835.3749723687499" y="439" font-size="15">49.8</text>
+<text x="647" y="438" text-anchor="end" font-size="14">Combined</text>
+<rect x="659" y="459" width="52.054829600000005" height="13" fill="#213444"/>
+<text x="718.0548296" y="471" font-size="15">15.3</text>
+<text x="647" y="471" text-anchor="end" font-size="14">FFT4</text>
+<text x="666" y="526" font-size="16" font-weight="bold">64 workers</text>
+<rect x="659" y="538" width="35.49624049689199" height="26" fill="#457496"/>
+<rect x="694.496240496892" y="538" width="56.62964801570999" height="26" fill="#db8c2c"/>
+<rect x="751.125888512602" y="538" width="58.214442734204994" height="26" fill="#a14e57"/>
+<rect x="809.3403312468071" y="538" width="73.15732187501699" height="26" fill="#6057a8"/>
+<rect x="882.4976531218241" y="538" width="51.756452506232996" height="26" fill="#449979"/>
+<text x="941.2541056280571" y="557" font-size="15">81.0</text>
+<text x="647" y="556" text-anchor="end" font-size="14">Current</text>
+<rect x="659" y="574" width="34.871637546926" height="26" fill="#457496"/>
+<rect x="693.871637546926" y="574" width="57.751647378141996" height="26" fill="#db8c2c"/>
+<rect x="751.623284925068" y="574" width="54.902511977955" height="26" fill="#a14e57"/>
+<rect x="806.525796903023" y="574" width="24.399156978108" height="26" fill="#6057a8"/>
+<rect x="830.9249538811309" y="574" width="3.166223703125" height="26" fill="#449979"/>
+<text x="841.0911775842559" y="593" font-size="15">51.5</text>
+<text x="647" y="592" text-anchor="end" font-size="14">Combined</text>
+<rect x="659" y="613" width="44.0130544" height="13" fill="#213444"/>
+<text x="710.0130544" y="625" font-size="15">12.9</text>
+<text x="647" y="625" text-anchor="end" font-size="14">FFT4</text>
+<text x="43" y="726" font-size="16">Combined uses tree reductions and keeps coarse slabs on nearby ranks. Tree reductions change floating-point order.</text>
+<text x="43" y="754" font-size="15">Bars show exclusive phase means from the median traced solve. FFT4 uses the slowest locality from the median warm solve.</text>
+<text x="43" y="780" font-size="15">All times exclude force evaluation. Waits include dependencies and load imbalance. The report gives end-to-end comparisons.</text>
+</g>
+</svg>
