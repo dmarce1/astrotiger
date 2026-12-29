@@ -4,3 +4,6 @@
 [submodule "hpxfft"]
 	path = hpxfft
 	url = https://github.com/dmarce1/hpxfft.git
+[submodule "bfp"]
+	path = third_party/bfp
+	url = ../bfp.git
