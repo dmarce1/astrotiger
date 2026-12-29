@@ -110,6 +110,33 @@ __global__ void smooth(Grid g, int first, int direction, int passes) {
     }
 }
 
+// In compact periodic grids each coordinate occupies its own bit field.
+// Wrap just the displaced field, ignoring carries into the other axes.
+__device__ double periodicPair(double const *phi, unsigned p, unsigned delta, unsigned mask) {
+    unsigned const base = p & ~mask;
+    return phi[base | ((p - delta) & mask)] + phi[base | ((p + delta) & mask)];
+}
+
+template <unsigned radius>
+__device__ double periodicShell(double const *phi, unsigned p, unsigned n) {
+    unsigned const plane = n * n;
+    return phi[(p - radius * plane) & (plane * n - 1)] +
+        phi[(p + radius * plane) & (plane * n - 1)] +
+        periodicPair(phi, p, radius * n, (n - 1) * n) + periodicPair(phi, p, radius, n - 1);
+}
+
+template <int order>
+__global__ void smoothPeriodic(double *phi, double const *rhs, unsigned n, int shift, int color) {
+    unsigned const t = (blockIdx.x * blockDim.x + threadIdx.x) * order;
+    // row = i * n + j, so row mod order is j mod order.
+    unsigned const row = t >> shift;
+    unsigned const p = t + (((row >> shift) + row + color) & (order - 1));
+    double s = periodicShell<1>(phi, p, n);
+    if constexpr (order == 4)
+        s = (16 * s - periodicShell<2>(phi, p, n)) * (1.0 / 12);
+    phi[p] = (rhs[p] + s) * (1. / (order == 4 ? 7.5 : 6.));
+}
+
 template <int order>
 void sweep(Grid g, int sweeps, bool reverse) {
     int const direction = reverse ? -1 : 1;
@@ -118,10 +145,17 @@ void sweep(Grid g, int sweeps, bool reverse) {
         smooth<order, true><<<1, threads>>>(g, first, direction, order * sweeps);
         check(cudaGetLastError(), "gravity coarse smoother");
     } else {
-        auto const count = blocks(cube(g.n) / order);
+        // Widths 16..1024 fill whole blocks and fit in 30 index bits.
+        constexpr unsigned compactThreads = 128;
+        bool const compact = g.periodic && g.halo == 0 && g.n <= 1024;
+        unsigned const count = compact ? static_cast<unsigned>(cube(g.n) / (order * compactThreads))
+                                       : blocks(cube(g.n) / order);
         for (int pass = 0; pass < sweeps * order; ++pass) {
             int const color = first + direction * (pass % order);
-            smooth<order, false><<<count, threads>>>(g, color, 0, 1);
+            if (compact)
+                smoothPeriodic<order><<<count, compactThreads>>>(g.phi, g.rhs, g.n, g.shift, color);
+            else
+                smooth<order, false><<<count, threads>>>(g, color, 0, 1);
             check(cudaGetLastError(), "gravity smoother");
         }
     }
