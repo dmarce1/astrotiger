@@ -226,10 +226,18 @@ def run(command, cwd):
     return result.stdout
 
 
+def run_serial(command, cwd):
+    output = run(command, cwd)
+    # These drivers emit a patch traffic report only for distributed runs.
+    if re.search(r"^localities=", output, re.MULTILINE):
+        raise RuntimeError("Unexpected distributed patch report in serial reference")
+    return output
+
+
 def restart_options(args, seed, options, migrate, coarsen=False):
     seed.mkdir()
-    run([args.driver, "--hpx:threads=1", "--hpx:use-process-mask", "--amr.parallel=false",
-         *options], seed)
+    run_serial([args.driver, "--hpx:threads=1", "--hpx:use-process-mask",
+                "--amr.parallel=false", *options], seed)
     saved = max(seed.glob("*.chk.h5"), key=lambda f: int(f.name.split(".")[-3]))
     if migrate:
         fixture = seed / "migration.chk.h5"
@@ -291,12 +299,13 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
         destination.mkdir()
         distributed = parallel and args.launcher
         invocation = command(args, parallel)
+        execute = run if parallel else run_serial
         if args.restart and args.launcher and case in UNIFORM_GRAVITY:
             # Restore at the saved time. Exercise the diagnostic-only solve
             # with both a single hydro patch and a split hydro hierarchy.
             refresh = [o for o in options if not o.startswith(("--run.finalTime=", "--output.enabled="))]
-            output = run([*invocation, *refresh, f"--run.finalTime={stop}", "--output.enabled=false"],
-                         destination)
+            output = execute([*invocation, *refresh, f"--run.finalTime={stop}", "--output.enabled=false"],
+                             destination)
             current = diagnostics(output)
             if "cell_updates=0" not in output.split() or "total_energy_change=0" not in output.split():
                 raise RuntimeError(f"State changed during gravity refresh in {case}: {current}")
@@ -314,7 +323,7 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
             gas_residency(case, no_io, False, writing=False)
             if diagnostics(no_io) != reference:
                 raise RuntimeError(f"Gas diagnostics changed with output disabled in {case}")
-        output = run([*invocation, *options], destination)
+        output = execute([*invocation, *options], destination)
         if case.startswith("euler2_shadow_") and "amr.shadow=true" not in output.splitlines():
             raise RuntimeError("Shadow tagging was not selected")
         if distributed:
