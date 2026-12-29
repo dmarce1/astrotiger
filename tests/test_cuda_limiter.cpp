@@ -13,6 +13,7 @@
 #include "cuda_backend.hpp"
 #include "cuda_hydro.hpp"
 #include "hydro_problems.hpp"
+#include "limiter_range.hpp"
 #include "options.hpp"
 #include "srhd_problems.hpp"
 
@@ -92,6 +93,19 @@ struct ScopedFuShu {
         globalOptions.hydro.fuShuThreshold = saved;
     }
 };
+
+TEST(CudaLimiter, KineticHalfSquareKeepsConstantStatesAndSubnormalCorrections) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    ScopedMode const device(Mode::gpu);
+    ScopedFuShu const sensor(0.);
+    limiter_range::check([](auto &grid, auto &fields) {
+        std::span grids(&grid, 1);
+        gpu::Cache<2, false> cache;
+        auto &batch = gpu::uniformBatch<2, EulerStateHLLC<double, 2>>(cache, 8, .001, .125);
+        auto const state = [&](auto &) -> auto & { return fields; };
+        return batch.limited(grids, state, gpu::Limiter::moments, false, false, false);
+    });
+}
 
 TEST(CudaLimiter, FuShuSkipsOnlyTheMomentLimiterAndReplaysBorderlineDecisions) {
     if (!astro_cuda::available()) GTEST_SKIP();

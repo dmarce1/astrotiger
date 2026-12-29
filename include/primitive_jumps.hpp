@@ -3,6 +3,11 @@
 #pragma once
 
 #include <array>
+#include <cmath>
+#include <experimental/simd>
+#include <limits>
+
+#include "util.hpp"
 
 // Both Newtonian states store momentum, density and energy in that order.
 // The thermal component is d(E - K) even if tau supplies the pressure.
@@ -14,10 +19,19 @@ struct NewtonianPrimitiveJumps {
 
     explicit NewtonianPrimitiveJumps(State const &mean)
       : kinetic(0) {
+        using std::abs;
+        using Scalar = typename ElementType<T>::type;
+        T const high(std::ldexp(Scalar(1), std::numeric_limits<Scalar>::max_exponent / 2));
         T const inverse = T(1) / mean[D];
         for (int d = 0; d < D; ++d) {
             velocity[d] = mean[d] * inverse;
-            kinetic += T(0.5f) * (velocity[d] * velocity[d]);
+            // Scale before squaring only in lanes where v*v would overflow.
+            // Halving first everywhere changes rounding for subnormal squares.
+            auto const large = abs(velocity[d]) >= high;
+            T factor(0.5f), left = velocity[d];
+            std::experimental::where(large, left) *= T(0.5f);
+            std::experimental::where(large, factor) = T(1);
+            kinetic += factor * (left * velocity[d]);
         }
     }
 

@@ -10,6 +10,7 @@
 #include <hpx/hpx_init.hpp>
 
 #include "hyper_subgrid.hpp"
+#include "limiter_range.hpp"
 #include "options.hpp"
 
 namespace {
@@ -117,6 +118,45 @@ protected:
         return u;
     }
 };
+
+TEST_F(DgLimiter, KineticHalfSquareKeepsConstantStatesAndSubnormalCorrections) {
+    globalOptions.hydro.fuShuThreshold = 0.;
+    limiter_range::check([](auto &grid, auto &) {
+        grid.template applyLimiter<false>();
+        return true;
+    });
+}
+
+template <typename T>
+void checkHalfSquares(T tiny) {
+    using Pack = std::experimental::fixed_size_simd<T, 4>;
+    using State = EulerStateHLLC<Pack, 1>;
+    T const large = std::ldexp(T(1), std::numeric_limits<T>::max_exponent / 2);
+    T const below = std::nextafter(large, T(0));
+    std::array const speed{large, -below, tiny, T(-1.125)};
+    State mean;
+    mean[0] = Pack([&](auto i) { return speed[i]; });
+    mean[1] = Pack(1);
+    typename State::PrimitiveJumps const frame(mean);
+    std::array const expected{(T(.5) * large) * large, T(.5) * (below * below),
+        2 * std::numeric_limits<T>::denorm_min(), T(.5) * (speed[3] * speed[3])};
+    auto const jump = frame.recompose(frame.decompose(State{}));
+    using Scalar = EulerStateHLLC<T, 1>;
+    for (int i = 0; i < 4; ++i) {
+        Scalar cell;
+        cell[0] = speed[i];
+        cell[1] = T(1);
+        typename Scalar::PrimitiveJumps const one(cell);
+        EXPECT_EQ(one.kinetic, expected[i]);
+        EXPECT_EQ(frame.kinetic[i], expected[i]);
+        EXPECT_EQ(jump[2][i], T(0));
+    }
+}
+
+TEST(DgPrimitiveJumps, LargeAndSubnormalSquaresShareOnePack) {
+    checkHalfSquares(0x1.2p-536);
+    checkHalfSquares(0x1.ap-74f);
+}
 
 TEST_F(DgLimiter, CubicPrimitiveJumpsCommuteWithGalileanBoost) {
     for (double threshold : {0., .03}) {
