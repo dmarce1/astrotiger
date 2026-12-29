@@ -285,6 +285,7 @@ class Coverage(unittest.TestCase):
                 compare(bad)
 
     def test_emitting_volume(self):
+        self.assertEqual(coverage.SPHERE_VOLUME, tuple(f"emitting_sphere_3d_m{i}" for i in range(1, 5)))
         state = dict(source_integral=.6, escape_integral=.1, radiation_integral=.25, c_over_chat=2)
         coverage.check_sphere_ledger(state, .25)
         for key in state:
