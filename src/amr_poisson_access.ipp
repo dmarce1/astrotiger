@@ -70,20 +70,36 @@ std::span<double> PeriodicPoisson::scalarSource() {
     return impl_->levels.front().rhs;
 }
 
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+static void recordFftTraffic(Result &traffic, gravity::DistributedFft const &field, int n) {
+    traffic.poissonCells += size_t(field.planeCount()) * n * n;
+    traffic.poissonBytes += field.bytes();
+    traffic.gravityBytes += field.bytes();
+    traffic.poissonPackets += field.packets();
+    traffic.gravityPackets += field.packets();
+}
+#endif
+
 double PeriodicPoisson::solve(Result &traffic) {
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
     if (impl_->fft) {
-        auto &field = *impl_->fft;
-        field.solve();
-        traffic.poissonCells += size_t(field.planeCount()) * impl_->n * impl_->n;
-        traffic.poissonBytes += field.bytes();
-        traffic.gravityBytes += field.bytes();
-        traffic.poissonPackets += field.packets();
-        traffic.gravityPackets += field.packets();
+        impl_->fft->solve();
+        recordFftTraffic(traffic, *impl_->fft, impl_->n);
         return 0.;
     }
 #endif
     return impl_->solve(traffic);
+}
+
+void PeriodicPoisson::solveP3mCorrection([[maybe_unused]] Result &traffic) {
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+    if (impl_->fft) {
+        impl_->fft->solveP3mCorrection();
+        recordFftTraffic(traffic, *impl_->fft, impl_->n);
+        return;
+    }
+#endif
+    throw std::invalid_argument("A particle mesh correction requires a periodic P3M grid");
 }
 
 double PeriodicPoisson::background() const {

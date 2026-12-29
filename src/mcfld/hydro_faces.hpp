@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -71,6 +72,33 @@ namespace hydro_detail {
     LeafFlux solveLeafFace(Face face, HydroPrimitive const& interior,
         HydroPrimitive const& exterior, double gamma, bool evolveGas);
 
+    inline void applyAperture(Grid const& grid, Config const& config, Face face,
+        HydroPrimitive const& local, HydroPrimitive const& remote, Area area, LeafFlux& result) {
+        auto const i = face.cell;
+        int const axis = face.axis(), side = face.side();
+        // Gas crosses the entire subface. Pressure and advection
+        // from diffusion act only on its common aperture. Use the
+        // resident states to avoid sending extra HPX face data.
+        if (face.radiation() && !grid.diffusionRegion.empty() &&
+            (grid.diffusionRegion[i].cut || grid.diffusionRegion[face.other].cut)) {
+            bool const finer = grid.level(face.other) > grid.level(i);
+            Area const shared = finer ?
+                sharedDiffusionArea(grid, config, face.other, axis, -side) :
+                sharedDiffusionArea(grid, config, i, axis, side);
+            double const fraction = std::clamp(double(shared / area), 0., 1.);
+            if (config.hydro && fraction < 1.) {
+                Face bare = face;
+                bare.flags &= ~16u;
+                auto const material =
+                    solveLeafFace(bare, local, remote, config.gamma, true).flux;
+                auto& flux = result.flux;
+                flux.gas = material.gas + fraction * (flux.gas - material.gas);
+                flux.entropy = material.entropy + fraction * (flux.entropy - material.entropy);
+            }
+            result.flux.radiation *= fraction;
+        }
+    }
+
     struct Reply {
         std::vector<double> values;
         std::vector<unsigned char> shocks;
@@ -132,9 +160,10 @@ namespace hydro_detail {
             visit([&](std::size_t i, int axis, int side, int j, Area area) {
                 Face const face = descriptor(grid, config, i, axis, side, j);
                 auto const& remote = state(face.other);
-                auto const result = batch && owner[i] != batch->local ?
+                auto result = batch && owner[i] != batch->local ?
                     batch->owners.at(owner[i]).next(face, states[i], remote, config.hydro) :
                     solveLeafFace(face, states[i], remote, config.gamma, config.hydro);
+                applyAperture(grid, config, face, states[i], remote, area, result);
                 apply(i, axis, side, j, area, result, remote);
             });
         };

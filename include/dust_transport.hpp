@@ -19,6 +19,7 @@ using Vector = std::array<double, 3>;
 struct State {
     double rho{};
     Vector momentum{};
+    double thermal{};    // Internal energy per volume, advected with this bin.
 };
 
 namespace transport_detail {
@@ -26,6 +27,8 @@ namespace transport_detail {
     inline double speed(State const& u) {
         if (!(u.rho >= 0 && std::isfinite(u.rho)))
             throw std::domain_error("Invalid dust density");
+        if (!(u.thermal >= 0 && std::isfinite(u.thermal)) || (!u.rho && u.thermal))
+            throw std::domain_error("Invalid dust thermal energy");
         double sum = 0;
         for (double m : u.momentum) {
             if (!std::isfinite(m) || (!u.rho && m))
@@ -83,7 +86,8 @@ namespace transport_detail {
     inline State transfer(State const& l, State const& r, int axis, double dt, int width) {
         auto const donor = [=](State const& u) {
             double const q = dt * (u.momentum[axis] / u.rho) * width;
-            return State{q * u.rho, {q * u.momentum[0], q * u.momentum[1], q * u.momentum[2]}};
+            return State{q * u.rho, {q * u.momentum[0], q * u.momentum[1], q * u.momentum[2]},
+                q * u.thermal};
         };
         double const ml = l.momentum[axis], mr = r.momentum[axis];
         if (ml <= 0 && mr >= 0)
@@ -101,6 +105,7 @@ namespace transport_detail {
         auto f = donor(l);
         auto const g = donor(r);
         f.rho = .5 * (f.rho + g.rho);
+        f.thermal = .5 * (f.thermal + g.thermal);
         for (int d = 0; d < 3; ++d)
             f.momentum[d] = .5 * (f.momentum[d] + g.momentum[d]);
         return f;
@@ -166,7 +171,7 @@ public:
         return maxSpeed ? (.5 / width_) / maxSpeed : std::numeric_limits<double>::infinity();
     }
 
-    // One unsplit step. Each interface moves the same mass and momentum
+    // One unsplit step. Move the same mass, momentum and thermal energy
     // out of one cell and into its neighbor, always using the old states.
     void transport(double dt) {
         if (!(dt >= 0 && std::isfinite(dt)))
@@ -207,6 +212,8 @@ private:
                             transport_detail::transfer((*this)(i, bin), (*this)(j, bin), d, dt, width_);
                         next_[i].rho -= f.rho;
                         next_[j].rho += f.rho;
+                        next_[i].thermal -= f.thermal;
+                        next_[j].thermal += f.thermal;
                         for (int a = 0; a < 3; ++a) {
                             next_[i].momentum[a] -= f.momentum[a];
                             next_[j].momentum[a] += f.momentum[a];
@@ -218,6 +225,7 @@ private:
         for (std::size_t i = 0; i < next_.size(); ++i) {
             auto const& u = (*this)(i, bin);
             next_[i].rho += u.rho;
+            next_[i].thermal += u.thermal;
             for (int d = 0; d < 3; ++d)
                 next_[i].momentum[d] += u.momentum[d];
             validate(next_[i]);

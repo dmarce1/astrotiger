@@ -394,7 +394,7 @@ Result evolve(Links const &links, Mode const &mode, bool mean, bool reverse, boo
         if (run->pending()) {
             control.reset();
             bool const dustDue = run->steps() == count / 2;
-            if (dustDue && reverse && canonical) permutation(links, *run, mode, order, pending);
+            if (dustDue && reverse) permutation(links, *run, mode, order, pending);
             if (dustDue && !reverse) {
                 if (write) l.record(IO::save(links, *run, pending));
                 else if (!restart) compare(links, *run, pending.c_str());

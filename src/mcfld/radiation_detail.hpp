@@ -23,10 +23,17 @@ struct RadiationClock {
     }
 
     Time material(Grid const& grid, size_t i, Time flight) const {
+        // The streaming and diffusion fragments share one material
+        // reservoir. Its sources synchronize on the packet flight clock.
+        if (!grid.diffusionRegion.empty() && grid.diffusionRegion[i].cut)
+            return flight;
         return depth && grid.diffusion[i] ? interval(flight, grid.level(i)) : flight;
     }
 
     Time connection(Grid const& grid, size_t i, size_t j, Time flight) const {
+        if (!grid.diffusionRegion.empty() &&
+            (grid.diffusionRegion[i].cut || grid.diffusionRegion[j].cut))
+            return flight;
         return depth ? interval(flight, std::max(grid.level(i), grid.level(j))) : flight;
     }
 };
@@ -209,7 +216,8 @@ inline void placeStreaming(Packet& packet, Grid const& grid) {
     }
     Position const original = packet.position;
     Position const lower = cellLower(grid, packet.cell);
-    Length arithmeticScale = *std::max_element(grid.h.begin(), grid.h.end()) + abs(plane.offset);
+    auto const width = grid.spacing(packet.cell);
+    Length arithmeticScale = *std::max_element(width.begin(), width.end()) + abs(plane.offset);
     for (int d = 0; d < 3; ++d) {
         arithmeticScale += abs(plane.normal[d] * original[d]);
     }
@@ -230,7 +238,7 @@ inline void placeStreaming(Packet& packet, Grid const& grid) {
             if (residual < Length{}) {
                 break;
             }
-            Length const upper = lower[d] + grid.h[d];
+            Length const upper = lower[d] + width[d];
             Length const toward = plane.normal[d] > 0.0 ? lower[d] : upper;
             // Flight subtraction can leave a small positive x at the plane
             // x=0; stepping a few ulps of that residual can never reach zero.

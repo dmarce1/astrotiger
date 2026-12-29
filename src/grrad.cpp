@@ -317,15 +317,16 @@ Force interaction(Moments const &m, Material const &matter) {
     return boost(s, v);
 }
 
-void addMatter(fo_ccz4::State &rhs, fo_ccz4::State const &g, Frame const &frame,
+template <int unit>
+static void addStress(fo_ccz4::State &rhs, fo_ccz4::State const &g, Frame const &frame,
     Moments const &m, fo_ccz4::Parameters const &p) {
     using namespace fo_ccz4;
     double const scale = 8 * std::numbers::pi * frame.adm.lapse;
     double const phi2 = std::exp(2 * g[logPhi]);
     // Massless radiation has stress trace S=E. Project the trace-free part
     // after lowering both indices, as in valencia::detail::matterTerms.
-    rhs[K] -= scale * m.energy;
-    rhs[theta] -= scale * p.e * p.e * m.energy;
+    rhs[K] = unit * (rhs[K] / unit - scale * m.energy);
+    rhs[theta] = unit * (rhs[theta] / unit - scale * p.e * p.e * m.energy);
     Vec const f = frame.toCoord(m.flux);
     Mat mixed{};
     for (int i = 0; i < 3; ++i) {
@@ -333,15 +334,34 @@ void addMatter(fo_ccz4::State &rhs, fo_ccz4::State const &g, Frame const &frame,
     }
     for (int i = 0; i < 3; ++i) {
         double const source = -2 * scale * f[i] / phi2;
-        rhs[gammaHat + i] += source;
+        rhs[gammaHat + i] = unit * (rhs[gammaHat + i] / unit + source);
         if (!p.frozenShift) {
-            rhs[driver + i] += source;
+            rhs[driver + i] = unit * (rhs[driver + i] / unit + source);
         }
         Vec const row = frame.lower({mixed[0][i], mixed[1][i], mixed[2][i]});
         for (int j = i; j < 3; ++j) {
-            rhs[at(i, j)] -= scale * phi2 * (row[j] - frame.metric[i][j] * m.energy / 3);
+            auto &rate = rhs[at(i, j)];
+            double const traceFree = row[j] - frame.metric[i][j] * m.energy / 3;
+            rate = unit * (rate / unit - scale * phi2 * traceFree);
         }
     }
+}
+
+void addMatter(fo_ccz4::State &rhs, fo_ccz4::State const &g, Frame const &frame,
+    Moments const &m, fo_ccz4::Parameters const &p) {
+    // Lower both pressure indices and remove the trace in the same units.
+    if (m.energy >= 0x1p1016) [[unlikely]] {
+        Moments small = m;
+        small.energy /= 256;
+        for (int i = 0; i < 3; ++i) {
+            small.flux[i] /= 256;
+            for (double &x : small.pressure[i]) {
+                x /= 256;
+            }
+        }
+        return addStress<256>(rhs, g, frame, small, p);
+    }
+    addStress<1>(rhs, g, frame, m, p);
 }
 
 } // namespace grrad
