@@ -1,4 +1,4 @@
-Area,Implementation,Section,Section starts on page,Source at 7a9bb30
+Area,Implementation,Section,Section starts on page,Source at indicated revision
 Hydrodynamics,Newtonian Euler,3.1,5,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L891-L909
 Hydrodynamics,HLLC / HLLE,3.1,5,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L4125-L4139
 Hydrodynamics,Finite-volume WENO,2.3,3,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/WENO.md#L1-L16
@@ -79,3 +79,27 @@ Nuclear burning,ase-iron,4.2,8,https://github.com/dmarce1/octoII/blob/7a9bb30a23
 Nuclear burning,net90,4.2,8,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/NUCLEAR.md#L1-L14
 Nuclear burning,One-zone burn,4.2,8,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/NUCLEAR.md#L16-L34
 Nuclear burning,Burning in flow,4.2,8,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/NUCLEAR.md#L70-L91
+AMR,Distributed coverage manifest,16.1,51,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/benchmark/amr_coverage.json#L3-L138
+AMR,Fixed-volume cases,16.1,51,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/src/amr_problem_options.hpp#L120-L149
+Gas and radiation,Independent meshes,16.1,51,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/src/amr_radiation_hydro.cpp#L67-L108
+Gas and radiation,Overlap exchange,16.1,51,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/include/amr_coupling_source.hpp#L37-L95
+Gas and radiation,Redistribution test,16.1,51,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/tests/check_amr_coupled.py#L253-L315
+Radiation,Mixed-grid sphere check,16.1,51,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/benchmark/amr_radiation_moments/README.md#L995-L1042
+Leptons,Shell face scaling,16.1,51,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/include/lepton_faces.hpp#L7-L41
+Dust,Periodic slip test,16.1,51,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/benchmark/amr_dust_slip/README.md#L3-L10
+Gravity,Planar interface check,16.1,51,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/benchmark/amr_composite_gravity/README.md#L3-L10
+MHD,Stage continuity checks,16.2,52,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/benchmark/amr_mhd_nested/substeps.md#L17-L64
+Gravity,Distributed FFT,16.3,52,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/src/gravity_fft_distributed.cpp#L234-L271
+Gravity,Multigrid channel exchange,16.3,52,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/src/amr_poisson_channels.ipp#L35-L70
+Gravity,Isolated boundary,16.3,52,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/src/amr_poisson_isolated.ipp#L5-L48
+Dark matter,Particle workspace reuse,16.3,52,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/src/dark_matter.cpp#L37-L69
+Precision,Block floating-point DG experiment,16.3,52,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/benchmark/dg_bfp/README.md#L23-L39
+Chemistry,Molecular internal sums,16.4,53,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/src/saha_molecules.ipp#L232-L281
+Dense matter,BSk24 cold curve,16.4,53,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/src/bsk24.cpp#L35-L63
+Relativity,Valencia limiting,16.4,53,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/include/valencia_limiter.hpp#L103-L152
+Relativity,Stellar drift check,16.4,53,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/README.md#L3706-L3728
+Relativity,Binary puncture derivatives,16.5,54,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/src/binary_puncture.cpp#L176-L222
+Relativity,Head-on initial data,16.5,54,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/benchmark/binary_puncture.md#L32-L46
+Stellar dynamics,Radial damping study,16.6,55,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/benchmark/nodal_hermite_radial.md#L11-L35
+Hydrodynamics,Pressure bound experiment,16.6,55,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/benchmark/bow_shock_shaped.md#L190-L224
+GPU,ADER device comparison,16.6,55,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/benchmark/cuda_hydro/ader_pascal.md#L82-L106

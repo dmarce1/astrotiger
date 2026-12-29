@@ -1,4 +1,5 @@
 #include <limits>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -206,7 +207,10 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
 
 PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces const& faces,
     std::vector<Packet>& packets, Time dt, std::vector<double> const& fleck,
-    std::vector<VelocityVector> const& frame, size_t owned, std::vector<Ticket>* tickets) {
+    std::vector<VelocityVector> const& frame, size_t owned, std::vector<Ticket>* tickets,
+    std::span<flight::Reference const> references) {
+    if (!references.empty() && references.size() != packets.size())
+        throw std::logic_error("MCFLD migration history count mismatch");
     std::vector<double> frameGamma(grid.size());
     for (size_t cell = 0; cell < grid.size(); ++cell) {
         frameGamma[cell] = radiation_frame::lorentzFactor(frame[cell], config.lightSpeed);
@@ -419,6 +423,10 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
                     // gas energy is exactly u_frame.delta_P. At the
                     // converged material midpoint this is finite recoil
                     // work, leaving the thermal reservoir unchanged.
+                    auto const initialEnergy = references.empty() ? packets[n].energy :
+                        make<Energy>(references[n].energy);
+                    auto const& initialDirection = references.empty() ? packets[n].direction :
+                        references[n].direction;
                     Energy acceptedComoving = comovingEnergy * probability;
                     Energy reflectedComoving = comovingEnergy - acceptedComoving;
                     if (config.subcellInterface && reflectedComoving > Energy{} &&
@@ -435,9 +443,9 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
                         reflectedComoving = Energy{};
                         ++tally.interfaceUnderflowTerminations;
                     } else if (config.subcellInterface && probability > 0.0 && probability < 1.0 &&
-                        packet.energy < config.interfaceTailFraction * packets[n].energy &&
-                        comovingEnergy < config.interfaceTailFraction * packets[n].energy *
-                                radiation_frame::doppler(packets[n].direction,
+                        packet.energy < config.interfaceTailFraction * initialEnergy &&
+                        comovingEnergy < config.interfaceTailFraction * initialEnergy *
+                                radiation_frame::doppler(initialDirection,
                                     frame[target], config.lightSpeed)) {
                         // The reference is the immutable photon at the start
                         // of this transport history, including on a replay.

@@ -615,3 +615,84 @@ restart rejected a candidate before retrying. The projected writer's
 absolute mass errors were below $3\times10^{-17}$, momentum error below
 $2\times10^{-19}$ and variance-adjusted energy residual below
 $10^{-17}$.
+
+## Single-grain drag over a gas cell
+
+The constant dust remap above needs no energy credit. Can we keep that
+remap and reduce the damping caused by comparing velocities at different
+resolutions? [Price and Laibe (2020)](https://arxiv.org/abs/2005.06562)
+reconstruct both velocities at a pair barycentre in SPH.
+[Stoyanovskaya et al. (2018), §5.2](https://arxiv.org/pdf/1811.06506#page=7)
+use cell averages in an implicit, locally momentum-conserving drag solve.
+[Laibe and Price (2012), §2.4.2](https://arxiv.org/pdf/1111.3090#page=6)
+discuss using the gas smoothing length to evaluate drag. We test the
+analogous choice of a gas cell as the interaction volume on AMR.
+When dust is finer, all its leaves in that cell get the same velocity
+increment. This preserves their mass-weighted velocity variance. Gas
+and dust still use their native remaps, with constant dust injection.
+
+For gas and dust masses per gas cell volume $g,d$, let $\mathbf w$ be the
+dust mass-mean velocity minus the gas cell velocity. Freeze the
+Epstein coefficient times $\sqrt{P/\rho_g}$ at
+$\kappa$. Backward Euler leaves the fraction
+$\beta=1/[1+\Delta t\,\kappa(g+d)]$ of the mean slip. Gas gains
+$d(1-\beta)\mathbf w/(g+d)$ in velocity and dust loses
+$g(1-\beta)\mathbf w/(g+d)$. The impulses cancel. Gas receives heat per
+unit volume
+
+$$
+Q = \frac{g d}{2(g+d)}(1-\beta^2)|\mathbf w|^2.
+$$
+
+This is the kinetic energy lost by the two means. Internal shear can
+represent real relative motion. The method leaves that component
+undamped and can therefore miss physical heating. The heat comparison
+below applies to the tested waves only.
+
+Pass `dust::DragSampling::gasVolume` as the last argument of
+`AdaptiveRun::advance` on each interval, including after a restart.
+This private choice requires one grain size. Equal or finer gas cells
+and the default leaf sampling keep the existing solve. The transfer
+uses the same staged owner buffers. The choice shares the existing
+clock agreement, so inconsistent owners reject the step before transport.
+
+The three `AmrDistributed.DustSlipMean` tests in `cmake/amr_dust_drag.cmake`
+use the two-owner writer as a fixture for the one-owner replay and
+the two-to-one pending-regrid restart. They also check shear with zero
+and finite drift, both refinement directions, a multigrain rejection, mismatched
+owner choices and a late owner veto followed by retry.
+
+### Adaptive DUSTYWAVE on two Sagan owners
+
+For $K=128$, $\Delta t=1/(16N_\mathrm{steps})$ and $t=1/16$, the
+analytic damping is 0.03855314, the phase speed is 0.70718668 and
+the heat is $2.40377\times10^{-11}$. All rows have one gas and one dust
+regrid. Each pair uses identical initial data, mesh changes and clocks.
+
+| Width | Steps | Sampling | Damping | Phase speed | Worst field error | Drag heat |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 6 | 12 | Leaf | 0.814262 | 0.729272 | 7.247% | 1.49413e-10 |
+| 6 | 12 | Gas volume | 0.763534 | 0.726613 | 6.955% | 1.36718e-10 |
+| 12 | 24 | Leaf | 0.228629 | 0.711871 | 1.345% | 5.86901e-11 |
+| 12 | 24 | Gas volume | 0.216730 | 0.711307 | 1.318% | 5.53021e-11 |
+
+Excess damping fell 6.54% and 6.26%, respectively. At width 12 the
+damping is still 5.62 times the analytic rate. Dust coarsening
+dissipated more resolved kinetic energy (4.45e-13 versus 4.47e-16).
+This loss is tracked separately from drag heat. The test rejects any
+increase of combined kinetic energy during drag and compares both
+individual and cumulative heat against leaf sampling at every step.
+The one-owner runs and pending restarts reproduce both endpoint
+meshes and coefficients exactly.
+
+At width 12 both two-owner runs moved 512 gas and 256 dust cells and
+handled 22,528 remote gas-finer and 8,960 remote dust-finer overlaps.
+The drag exchange cost 797,440 logical bytes in 96 packets either way.
+The test appends two doubles per step to the existing budget row
+(384 bytes per non-console owner for the full run). This diagnostic
+cost is separate from solver traffic.
+
+A preliminary variant averaged over the coarser cell in **both**
+directions. It achieved 0.135277 damping at width 12, but accumulated
+up to 8.04e-13 extra drag heat relative to the baseline when measuring
+from the midpoint. We rejected that variant.

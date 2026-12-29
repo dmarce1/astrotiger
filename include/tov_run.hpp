@@ -21,9 +21,12 @@ struct Result {
     double time{};
 };
 
+// Keep the uncorrected operator available for drift and limiter controls.
+enum class Balance { hydrostatic, standard };
+
 // Canonical test settings, with no filesystem output.
 Result evolve(bool magnetized, int width, int order, double length, double finalTime,
-    double cfl = 0.25, valencia::Eos eos = gamma);
+    double cfl = 0.25, valencia::Eos eos = gamma, Balance balance = Balance::hydrostatic);
 
 } // namespace tov
 

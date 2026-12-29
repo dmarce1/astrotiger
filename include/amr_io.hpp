@@ -298,6 +298,9 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
         if (getOptions().hydro.sahaOxygenMolecules)
             for (auto const name : visualization::kOxygenMoleculeNames)
                 publish(name, DB_QUADVAR, DBPutMultivar);
+        if (getOptions().hydro.sahaDeuteratedOxygen)
+            for (auto const name : visualization::kDeuteratedOxygenNames)
+                publish(name, DB_QUADVAR, DBPutMultivar);
         if (getOptions().hydro.sahaLithiumHydrides)
             for (auto const name : visualization::kLithiumHydrideNames)
                 publish(name, DB_QUADVAR, DBPutMultivar);
@@ -621,6 +624,9 @@ namespace detail {
             bool const modal =
                 checkpoint::speciesMetadata<writing>(file, path, nSpecies, modes, require);
             require("amr_threshold", getOptions().amr.threshold);
+            // An absent marker in an older checkpoint means jump tagging.
+            if (getOptions().amr.shadow || (!writing && file.attrExists("amr_shadow")))
+                require("amr_shadow", int(getOptions().amr.shadow));
             require("regrid_interval", getOptions().amr.regridInterval);
             step.cycle = attribute("cycle", step.cycle);
             // Older checkpoints and fixed-cycle intervals are aligned to cycle zero.

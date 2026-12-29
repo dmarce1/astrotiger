@@ -89,7 +89,7 @@ template <typename Scalar, int dimensionCount, int interiorWidth, int modeCount,
     typename Integrator, template <typename, int> typename StateTemplate,
     Degree degree = Degree::total, typename PressureLimiter = void,
     typename ShockControl = TransverseShocks<dimensionCount>, typename Domain = PeriodicDomain,
-    bool useMomentLimiter = interiorWidth == 0 || std::is_same_v<Integrator, Ader>>
+    bool patchFlux = interiorWidth == 0 || std::is_same_v<Integrator, Ader>>
 struct HyperSubgrid : private SubgridShape<dimensionCount, interiorWidth> {
     template <typename, int, template <typename, int> class>
     friend class amr::HydroImpl;
@@ -104,22 +104,21 @@ struct HyperSubgrid : private SubgridShape<dimensionCount, interiorWidth> {
 
 private:
     static constexpr bool kAder = std::is_same_v<Integrator, Ader>;
-    static_assert(!useMomentLimiter || requires { typename State<Type>::PrimitiveJumps; },
-        "The hierarchical moment limiter requires Euler hydrodynamics");
-    static_assert(!useMomentLimiter || std::is_same_v<Domain, PeriodicDomain>,
-        "The moment limiter needs periodic neighbors or AMR-supplied ghost cells");
+    // The flux policy (including transverse shocks) is independent of the
+    // Newtonian moment limiter, which also runs on fixed-width RK blocks.
+    static constexpr bool useMomentLimiter = requires { typename State<Type>::PrimitiveJumps; };
     static constexpr bool kComponentBasis = requires { typename State<Type>::ComponentBasis; };
     static constexpr bool kHelmholtz = requires { requires State<Type>::kHelmholtz; };
     static constexpr bool kSRHD = requires { requires State<Type>::kSRHD; };
-    static_assert(!kAder || useMomentLimiter);
-    static_assert(interiorWidth != 0 || useMomentLimiter || kSRHD || kHelmholtz);
+    static_assert(!kAder || (patchFlux && useMomentLimiter && !kHelmholtz));
+    static_assert(interiorWidth != 0 || useMomentLimiter || kSRHD);
     static constexpr bool kMHD = requires { requires State<Type>::kMHD; };
     static constexpr bool kGray = requires { State<Type>::kMomentOrder; };
     static constexpr bool kSource = requires(Domain d) { d.work; };
     static constexpr bool kPhysical = !std::is_same_v<Domain, PeriodicDomain>;
     static constexpr bool kM1 = requires { requires State<Type>::kM1; };
     // The AMR limiter reads transferred polynomials and does not exchange shock flags.
-    static constexpr bool kShockControl = !useMomentLimiter && kDimensionCount > 1 &&
+    static constexpr bool kShockControl = !patchFlux && kDimensionCount > 1 &&
         std::is_same_v<State<Type>, EulerStateHLLC<Type, kDimensionCount>>;
     static constexpr Type kZero = Type(0);
     static constexpr Type kOne = Type(1);

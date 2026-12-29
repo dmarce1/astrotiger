@@ -549,11 +549,10 @@ void checkTensorLimiter() {
     auto const cells = grid.createSinglePaddedSubgrid(Face<2>(0, +1));
     for (int i = 0; i < kWidth; ++i) {
         for (int j = 0; j < kWidth; ++j) {
-            // The mixed coefficient is h^2 for cell half-width h. Each
-            // direction crossing the periodic jump drops its half of it.
-            int const directions = int(i > 0 && i + 1 < kWidth) + int(j > 0 && j + 1 < kWidth);
+            // Either direction crossing the periodic jump vetoes the mixed mode.
+            bool const smooth = i > 0 && i + 1 < kWidth && j > 0 && j + 1 < kWidth;
             EXPECT_NEAR(cells.getDensity()[3][i * kWidth + j],
-                0.5 * directions * kHalfWidth * kHalfWidth, 2e-13)
+                smooth ? kHalfWidth * kHalfWidth : 0., 2e-13)
                 << "cell " << i << ',' << j;
         }
     }
@@ -690,7 +689,7 @@ void checkBernsteinLimiter() {
     auto &u = grid.prepareStage(0);
     // q = 1 + 0.6 P1 + 1.96 P2 is positive at both sets of nodes and both
     // endpoints, but q(-0.1) < 0. Its Bernstein coefficients are 2.36, -2.92, 3.56.
-    // Neighboring differences let characteristic minmod retain both modes.
+    // Neighboring slopes support the quadratic, stopping descent to the slope.
     auto &tau = u.getTau();
     tau[0][0] = 0.25;
     tau[0][2] = 2;
@@ -737,7 +736,9 @@ void checkMixedBernsteinControl() {
         grid.applyLimiter();
         EXPECT_EQ(u[field][0][center], mean);
         double const margin = std::sqrt(std::numeric_limits<double>::epsilon()) * mean;
-        EXPECT_NEAR(u[field][8][center], (mean - margin) / 2, 1e-14);
+        // An unresolved density drops to its mean. Energy alone can be rescaled.
+        double const expected = field == 2 ? 0. : (mean - margin) / 2;
+        EXPECT_NEAR(u[field][8][center], expected, 1e-14);
         auto const controls = dgLegendre2Bernstein<double, 2, 3, Degree::tensor>(
             cell_simd::load<double>(u[field], center));
         for (double value : controls) {
@@ -795,9 +796,8 @@ struct LargeStep : Rk1Stage1<double> {
     }
 };
 
-void checkTinyCharacteristicSlope() {
-    // The acoustic wave survives but the contact is suppressed. The
-    // recomposed density slope can dwarf its original coefficient.
+void checkTinyPrimitiveSlope() {
+    // Velocity and thermal slopes must not leak into a subnormal density slope.
     Grid<1, 2> grid;
     grid.initialize([](auto const& x) {
         double const dx = int(kWidth * x[0]) - 1;
@@ -808,11 +808,10 @@ void checkTinyCharacteristicSlope() {
     state[0][1][1] = .1;
     state[1][1][1] = std::numeric_limits<double>::denorm_min();
     state[2][1][1] = .15;
-    grid.applyLimiter<false>();    // Measure the characteristic recomposition itself.
-    double const slope = grid.state().getDensity()[1][1];
-    EXPECT_TRUE(std::isfinite(slope));
-    EXPECT_GT(slope, 0.);
-    EXPECT_LE(slope, .100000000001);
+    grid.applyLimiter<false>();
+    EXPECT_EQ(state[1][1][1], std::numeric_limits<double>::denorm_min());
+    EXPECT_NEAR(state[0][1][1], .1, 2e-15);
+    EXPECT_NEAR(state[2][1][1], .15, 2e-15);
 }
 
 void checkMeanRejection() {
@@ -1085,7 +1084,7 @@ TEST(Subgrid, PeriodicRungeKuttaStepsPreserveUniformFlowAndConserveSodTotals) {
         checkBernsteinLimiter<Degree::tensor>();
         checkMixedBernsteinControl();
         checkProjectedTracer();
-        checkTinyCharacteristicSlope();
+        checkTinyPrimitiveSlope();
         checkMeanRejection();
         checkConservation();
         checkRadiationStages();

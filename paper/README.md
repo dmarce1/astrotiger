@@ -2,17 +2,34 @@
 
 [Main LaTeX source](octoII.tex) · [References](references.bib) · [Citation audit](citation_audit.md) · [Equation audit](equation_audit.md) · [Figure script](figures.py) · [Numerical data](data/)
 
-[Read the paper (PDF)](octoII.pdf) · [Download the source and measurement archive](octoII-source.zip) · [Solver release](https://github.com/dmarce1/octoII/tree/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6)
+[Read the paper (PDF)](octoII.pdf) · [Download the source and measurement archive](octoII-source.zip) · [Current review](https://github.com/dmarce1/octoII/tree/4bce3ccb259fa1e42477912c417e7ac4f96ce33f) · [Original solver release](https://github.com/dmarce1/octoII/tree/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6)
 
 This draft uses the [AAS manuscript format](https://journals.aas.org/manuscript-preparation/) for *The Astrophysical Journal*. First Author, Second Author, their affiliations, and the non-deliverable email addresses are placeholders. Before submission, replace the author records, running head, and PDF metadata in `octoII.tex`. Review the acknowledgments, software credits, and data availability statement with all authors.
 
-Table 1 links to the numerical methods by physical system. The [implementation index](methods.csv) maps the 80 entries in the physics chart to the paper sections and the corresponding sources at `7a9bb30`. The descriptions cover the solver at that revision. Measurements retain the revisions on which they were obtained, including the 1,491-test baseline at `05f78fb`.
+Table 1 links to the numerical methods by physical system. The [implementation index](methods.csv) maps the 80 entries in the physics chart to the paper sections and the corresponding sources at `7a9bb30`. The [new material in Section 16](extensions.tex) and the additional index entries cover developments through 4bce3ccb. The source URL in each row pins its revision. Measurements retain the revisions on which they were obtained, including the 1,491-test baseline at `05f78fb`.
 
 The [finite-volume WENO reconstruction](weno.tex), [magnetic fluxes and constrained transport](fluids.tex), [dust and drag heating](matter.tex) and [particle–mesh dark matter](particles.tex) illustrate how OctoII couples different representations. The [analytical checks](examples.tex) compare a reconstructed discontinuity, force attenuation and slip decay. Run `python3 figures.py transfers` to reproduce that figure using NumPy and Matplotlib.
 
-The [equation audit](equation_audit.md) links all 81 numbered equations to the operators, analytical targets, and diagnostics used in the paper. Run `python3 check_equations.py` from this directory to check the equation inventory and selected algebraic identities independently of the solver.
+The [equation audit](equation_audit.md) links all 82 numbered equations to the operators, analytical targets, and diagnostics used in the paper. Run `python3 check_equations.py` from this directory to check the equation inventory and selected algebraic identities independently of the solver.
 
-The source ZIP includes the manuscript, both audits, thirteen vector figures, numerical inputs and reduction scripts. The PDF is supplied separately.
+The source ZIP includes the manuscript, both audits, fourteen vector figures, numerical inputs and reduction scripts. The PDF is supplied separately.
+
+## Reproduce the interface and compact-object comparisons
+
+From this directory, run the checks and regenerate Figure 14 and Table 17.
+
+    python3 interfaces.py | diff -u stellar_drift.tex -
+    python3 figures.py gravity_cost
+
+The [records](studies/interfaces/) retain the original studies. The checks recompute magnetic orders, identify the fastest multigrid cutoff in each group, reduce three warm measurements per configuration, and check the pressure ranges and device comparisons. The stellar check verifies signs and ordering in the transcription. It does not independently evolve a star.
+
+| Records | Origin |
+|---|---|
+| extended_samples.csv and extended_rates.csv | 002adc32, benchmark/amr_mhd_nested/diagnosis, full-period synchronization data from the 6fc9ece study. The separate stage check is in benchmark/amr_mhd_nested/substeps.md. |
+| scaling.csv and cutoffs.csv | abacfae6, benchmark/gravity_compare/qb_multigrid, 7f36bea4 with the study changes, jobs 1298050 and 1298055. |
+| bow_shock_shaped_standoff.csv | 2d560109, benchmark/results, settled and shaped bounds. |
+| ader_pascal.csv | 0e9a07aa, benchmark/cuda_hydro, matched 1d7c55a inputs with the study fixes and the earlier 0759331 optimization. |
+| stellar_drift.csv | Transcription of signed changes and step counts in the [9c3c0e6f stellar study](https://github.com/dmarce1/octoII/blob/9c3c0e6f/README.md#L3706-L3721). |
 
 ## Reproduce the December 27 update
 
@@ -38,7 +55,7 @@ To rebuild the ZIP from its own extracted records, create a fresh directory with
 
 ## Build the manuscript
 
-Run the following in `paper/` with a full TeX Live installation, including latexmk, pdfLaTeX, and BibTeX. The source archive supplies all thirteen vector figures and the unmodified [AASTeX 7.0.2 class](https://journals.aas.org/wp-content/uploads/2026/06/aastex702.zip) and [AAS v7 bibliography style](https://journals.aas.org/wp-content/uploads/2025/07/aasjournalv7.bst), with their original license notices. A Git checkout reads the two support files from the same archive. The build requires neither network access nor shell escape.
+Run the following in `paper/` with a full TeX Live installation, including latexmk, pdfLaTeX, and BibTeX. The source archive supplies all fourteen vector figures and the unmodified [AASTeX 7.0.2 class](https://journals.aas.org/wp-content/uploads/2026/06/aastex702.zip) and [AAS v7 bibliography style](https://journals.aas.org/wp-content/uploads/2025/07/aasjournalv7.bst), with their original license notices. A Git checkout reads the two support files from the same archive. The build requires neither network access nor shell escape.
 
 ```sh
 export TMPDIR=/var/tmp

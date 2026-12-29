@@ -73,10 +73,10 @@ void payload(Checks &checks, dust::Links const &links, Run const &run,
             checks.require(moved && (!reversed || moved == mesh.size()), "no owner change");
     };
     count(run.gas(), 6 * kModeSize<3, Gas::order>, true);
-    count(run.leaves(), 4, false);
+    count(run.leaves(), 4 * run.leaves().bins(), false);
     checks.require(t.bytes == bytes && t.packets == packets && t.batches == batches &&
         t.peakRows == 64, "incorrect checkpoint payload or staging bound");
-    std::size_t const header = (params.signature().size() + 7) * sizeof(double);
+    std::size_t const header = (run.parameters().signature().size() + 7) * sizeof(double);
     std::size_t const geometry = (run.gas().size() + run.leaves().size()) * 4 * sizeof(std::uint16_t);
     auto const metadata = links.me ? 0 : (header + (writing ? 0 : geometry)) * (links.sites - 1);
     checks.require(t.metadata == metadata, "checkpoint metadata payload");
@@ -334,6 +334,105 @@ void read(Checks &checks, dust::Links const &links, bool reversed) {
 
 #include "test_amr_dust_joint.ipp"
 
+// Split each seed into three bins. No individual density reaches the
+// threshold, but their sum must trigger the same moving refinement.
+void multigrain(Checks &checks, dust::Links const &links, int mode) {
+    constexpr char due[] = "dust_bins_due.h5", end[] = "dust_bins_end.h5";
+    constexpr std::array fractions{.5, .375, .125};
+    bool const writing = mode == 1, reversed = mode == 3;
+    auto cfg = joint_case::settings;
+    cfg.additionalGrains = {{.0001, 3.}, {.012, 1.}};
+    std::unique_ptr<Run> run;
+    if (writing) {
+        auto bad = cfg;
+        if (links.me) bad.additionalGrains.pop_back();
+        checks.rejects([&] { Run::start(bad, tagged({0, 4, 0}), tagged(old)); });
+        bad = cfg;
+        bad.additionalGrains.back().radius = 0.;
+        checks.rejects([&] { Run::start(bad, tagged({0, 4, 0}), tagged(old)); });
+        run = Run::start(cfg, tagged({0, 4, 0}), tagged(old));
+        joint_case::peak(run->gas());
+        auto &mesh = run->leaves();
+        for (std::size_t p = 0; p < mesh.size(); ++p) {
+            if (!mesh.owns(p)) continue;
+            auto const &[level, box] = mesh.region(p);
+            forEach(box, [&](Point const &x) {
+                auto const base = seed(x, level, old, next);
+                auto cell = mesh.cell(p, box.flatten(x));
+                for (std::size_t k = 0; k < fractions.size(); ++k) {
+                    auto &u = cell[k];
+                    u.rho = base.rho * fractions[k];
+                    for (int j = 0; j < 3; ++j)
+                        u.momentum[j] = base.momentum[j] * fractions[k];
+                }
+            });
+        }
+        checks.same(run->advance(links, interval).dt, interval);
+        auto const t = IO::save(links, *run, due);
+        payload(checks, links, *run, t, true, false);
+        std::unique_ptr<Run> copy;
+        IO::restore(links, copy, due, cfg);
+        equal(checks, *run, *copy);
+    } else {
+        auto const t = IO::restore(links, run, due, cfg, reversed);
+        payload(checks, links, *run, t, false, reversed);
+        auto const *previous = run.get();
+        auto bad = cfg;
+        if (links.me + 1 == links.sites)
+            std::swap(bad.additionalGrains.front(), bad.additionalGrains.back());
+        checks.rejects([&] { IO::restore(links, run, due, bad, reversed); });
+        bad = cfg;
+        bad.additionalGrains.pop_back();
+        checks.rejects([&] { IO::restore(links, run, due, bad, reversed); });
+        checks.rejects([&] { IO::restore(links, run, due, joint_case::settings, reversed); });
+        checks.rejects([&] { IO::restore(links, run, joint_case::due, cfg, reversed); });
+        checks.require(run.get() == previous, "wrong grains replaced live run");
+    }
+    auto const masses = [&] {
+        std::array<long double, fractions.size()> sum{};
+        auto const &mesh = run->leaves();
+        checks.require(mesh.bins() == fractions.size(), "lost grain bins");
+        for (std::size_t p = 0; p < mesh.size(); ++p) {
+            if (!mesh.owns(p)) continue;
+            auto const &[level, box] = mesh.region(p);
+            long double const width = n * amr::refinementPower(level);
+            long double const volume = 1 / (width * width * width);
+            forEach(box, [&](Point const &x) {
+                auto const cell = mesh.cell(p, box.flatten(x));
+                for (std::size_t k = 0; k < sum.size(); ++k) sum[k] += volume * cell[k].rho;
+            });
+        }
+        return sum;
+    };
+    auto const first = masses();
+    auto const move = run->regrid(links);
+    auto const expectedLayout = tagged(next);
+    auto const &layout = run->leaves().layout();
+    checks.require(move.gas.changed && move.dust.changed &&
+        std::equal(layout.begin(), layout.end(), expectedLayout.begin(), expectedLayout.end(),
+            [](auto const &a, auto const &b) { return a.level == b.level && a.box == b.box; }),
+        "lost multigrain adaptation");
+    checks.same(run->advance(links, 2 * interval).dt, interval);
+    auto const last = masses();
+    std::vector<std::vector<double>> totals(links.sites);
+    for (std::size_t k = 0; k < first.size(); ++k)
+        totals[0].push_back(double(last[k] - first[k]));
+    auto const rows = d::exchange(std::move(totals));
+    if (!links.me) {
+        for (std::size_t k = 0; k < first.size(); ++k) {
+            double residual = 0;
+            for (auto const &row : rows) residual += row[k];
+            checks.require(std::abs(residual) < 2.e-15, "changed mass in a dust bin");
+        }
+    }
+    if (writing) IO::save(links, *run, end);
+    else {
+        std::unique_ptr<Run> expected;
+        IO::restore(links, expected, end, cfg, reversed);
+        equal(checks, *run, *expected);
+    }
+}
+
 void run(Checks &checks, dust::Links const &links, int mode) {
     globalOptions.amr.ratio = 3;
     checks.require(mode >= 1 && mode <= 3 && links.sites == (mode == 2 ? 1 : 2),
@@ -343,6 +442,7 @@ void run(Checks &checks, dust::Links const &links, int mode) {
         unchangedLayout(checks, links);
     } else read(checks, links, mode == 3);
     joint_case::exercise(checks, links, mode);
+    multigrain(checks, links, mode);
 }
 
 }    // namespace checkpoint_case

@@ -11,6 +11,7 @@
 #include <hpx/hpx.hpp>
 #include <hpx/hpx_init.hpp>
 
+#include "amr_volume_mhd_faces.hpp"
 #include "amr_volume_mhd_tube.hpp"
 #include "amr_volume_mhd_tube_mesh.hpp"
 #include "mhd_volume_ct.hpp"
@@ -145,8 +146,16 @@ void volumeTubeTest(bool brio) {
     auto const shock = brio ? Shock::brio : Shock::ryu;
     uniform(shock, 12, brio ? .08 : .2);
     veto(shock);
-    if (!brio)
-        for (auto const test : {Shock::ot, Shock::blast, Shock::axial, Shock::sheet}) periodicVeto(test);
+    tube::FaceAudit::run(shock, 0.);
+    tube::FaceAudit::run(shock, brio ? .08 : .2);
+    if (brio) return;
+    for (auto const test : {Shock::ot, Shock::blast, Shock::axial, Shock::sheet}) {
+        periodicVeto(test);
+        tube::FaceAudit::run(test, 0.);
+        tube::FaceAudit::run(test, .02);
+        if (test == Shock::sheet) tube::FaceAudit::run(test, .1);
+        tube::FaceAudit::run(test, test == Shock::sheet ? 10. : test == Shock::ot ? .5 : .2);
+    }
 }
 
 HPX_PLAIN_ACTION(volumeTubeTest, volumeTubeTest_action);

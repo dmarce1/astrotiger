@@ -110,6 +110,11 @@ int checkPartial() {
     for (auto mode : {amr::TimeStepping::synchronized, amr::TimeStepping::subcycle}) {
         errors += compare<amr::Hydro>("RK", mode, 3);
         errors += compare<amr::AderHydro>("ADER", mode, 3);
+        double const previous = globalOptions.hydro.fuShuThreshold;
+        globalOptions.hydro.fuShuThreshold = .003;
+        errors += compare<amr::Hydro>("RK-FS2", mode, 3);
+        errors += compare<amr::AderHydro>("ADER-FS2", mode, 3);
+        globalOptions.hydro.fuShuThreshold = previous;
         errors += compare<amr::HydroImpl<amr::Hydro::RK, 2, SRHDStateHLLC>>("SRHD", mode, 0);
         errors += compare<amr::Hydro3D>("RK", mode, 3);
         errors += compare<amr::AderHydro3D>("ADER", mode, 3);
@@ -125,6 +130,9 @@ int checkPartial() {
         h.species = 2;
         h.reconstruction = "modal";
         errors += compare<Helmholtz>("Helmholtz-local-modal", mode, 2, true);
+        h.fuShuThreshold = .003;
+        errors += compare<Helmholtz>("Helmholtz-local-FS2", mode, 2, true);
+        h.fuShuThreshold = previous;
         h.reconstruction = "weno";
         errors += compare<Helmholtz>("Helmholtz-local-weno", mode, 2, true);
         h = saved;

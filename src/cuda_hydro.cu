@@ -605,8 +605,8 @@ public:
         check(cudaGetLastError(), "CUDA hydro SSPRK combination");
     }
 
-    void limitPrefix(Window window, int ghostCount, int stage, M *dest, Limiter kind,
-        bool patch, LimiterLoss<D> *loss, double *pressure) {
+    void limitPrefix(Window window, int ghostCount, int stage, M *dest, bool patch,
+        LimiterLoss<D> *loss, double *pressure) {
         if (ghostCount) {
             GhostTime<D, sr> const time{window.start < 0 ? nullptr : cells_.data(), history(),
                 spaceTime_.data(), polynomials_.data(), window, stage < 0 ? 0 : stage};
@@ -615,7 +615,7 @@ public:
             check(cudaGetLastError(), "CUDA hydro limiter ghosts");
         }
         limiter::limitModes<<<window.active, threads>>>(basis_.data(), cells_.data(), params_,
-            input_.data(), ghosts_.data(), dest, kind, patch, loss, pressure, error_.data());
+            input_.data(), ghosts_.data(), dest, patch, loss, pressure, error_.data());
         check(cudaGetLastError(), "CUDA hydro spatial limiter");
     }
 
@@ -633,7 +633,6 @@ public:
 
     bool subcycle(M *packed, Tick tick, SpaceTime<D> const *table,
         amr::RkRotation const *rk, amr::RotationProfile<3> const *ader, int levels) override {
-        constexpr auto kind = sr ? Limiter::component : Limiter::moments;
         bool const predictStep = table != nullptr;
         auto const bytes = tick.bytes<D, sr>(step_, predictStep);
         auto const prefix = limitedBytes<D, sr>(step_.finishing, !sr) - sizeof(int);
@@ -680,7 +679,7 @@ public:
             for (int s = 0; s < 3; ++s) {
                 // Preserve the suffix of output_: its pending K2 is
                 // corrected by the second fine half-step's mortar lift.
-                limitPrefix(step_, tick.ghosts, s, output_.data(), kind, true, nullptr, nullptr);
+                limitPrefix(step_, tick.ghosts, s, output_.data(), true, nullptr, nullptr);
                 if (tick.first)
                     std::swap(input_, output_);
                 else
@@ -696,7 +695,7 @@ public:
         endpoint.active = step_.finishing;
         auto *result = reinterpret_cast<M *>(packet);
         auto *loss = sr ? nullptr : reinterpret_cast<LimiterLoss<D> *>(result + endpoint.active);
-        limitPrefix(endpoint, tick.endpointGhosts, 0, result, kind, true, loss, nullptr);
+        limitPrefix(endpoint, tick.endpointGhosts, 0, result, true, loss, nullptr);
         if (offset != prefix && extra)
             check(cudaMemcpyAsync(packet + prefix, tail, extra, cudaMemcpyDeviceToDevice),
                 "CUDA hydro subcycle means");
@@ -723,7 +722,7 @@ public:
         return true;
     }
 
-    bool limited(M *packed, Limiter kind, bool patch, bool collect, int ghostCount,
+    bool limited(M *packed, bool patch, bool collect, int ghostCount,
         int stage, bool advance, amr::RkRotation const *rotation, int levels,
         bool keepEndpoint = false) override {
         // Even with no active volume the subsequent flux call must run:
@@ -754,9 +753,11 @@ public:
             M *dest = localEndpoint ? reinterpret_cast<M *>(projected_.data()) : output_.data();
             auto *loss = final && collect ?
                 reinterpret_cast<LimiterLoss<D> *>(dest + count_) : nullptr;
-            auto *pressure = !final && kind == Limiter::characteristic ?
+            // Uniform Euler RK retains transverse HLLC shock control even when
+            // the troubled-cell indicator leaves all spatial modes untouched.
+            auto *pressure = !final && !sr && !patch ?
                 reinterpret_cast<double *>(projected_.data()) : nullptr;
-            limitPrefix(step_, ghostCount, stage, dest, kind, patch, loss, pressure);
+            limitPrefix(step_, ghostCount, stage, dest, patch, loss, pressure);
             if (step_.start < 0 && !step_.owned) {
                 std::swap(input_, output_);
             } else if (!packed) {

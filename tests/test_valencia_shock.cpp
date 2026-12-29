@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <numbers>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 
 #include <gtest/gtest.h>
@@ -116,10 +117,11 @@ void retryPredictor(int width) {
     auto const g = fo_ccz4::minkowski();
     // The density increases at the first element's right endpoint.
     // The first high-order prediction there has negative mass.
-    grid.initialize([&](auto const &x) {
+    auto initial = [&](auto const &x) {
         double const rho = x[0] == 0 ? 1 : 1e-5;
         return typename Model::State{g, fluid<Model>(g, p.gamma, rho, 0.1, 0.5, {0.1, 0, 0})};
-    });
+    };
+    grid.initialize(initial);
     // Only the first element should retry. Check both the single-cell
     // periodic seam and two shared interfaces with ordinary DG cells.
     auto totals = [&]() {
@@ -135,12 +137,42 @@ void retryPredictor(int width) {
     auto const before = totals();
     double const mean = 1e-5 + (1 - 1e-5) / (6 * width);
     EXPECT_NEAR(before[mass], mean / std::sqrt(0.75), 1e-14);
-    grid.step(grid.stableStep(0.2));
+    double const dt = grid.stableStep(0.2);
+    grid.step(dt);
     EXPECT_EQ(grid.statistics().limitedCells, 1u);
     EXPECT_EQ(grid.statistics().predictorFallbacks, 1u);
     auto const after = totals();
     for (std::size_t f = 0; f < after.size(); ++f) {
         EXPECT_NEAR(before[f], after[f], 1e-14) << f;
+    }
+
+    // The reference is a static entropy profile with constant pressure.
+    // Its DG mass residual is zero. A retry must recompute its subcell
+    // diffusion, whose middle-node mass rate is -a*epsilon/(2h/3).
+    constexpr double epsilon = 1e-6;
+    double const middle = 0.5 / width;
+    auto middleMass = [&]() {
+        double value = 0;
+        grid.forEachNode([&](auto const &x, auto const &u, double) {
+            if (x[0] == middle) {
+                value = u.fluid[mass];
+            }
+        });
+        return value;
+    };
+    double const ordinary = middleMass();
+    grid.initialize(initial);
+    grid.stepBalanced(dt, [&](auto const &x) {
+        double const rho = x[0] == middle ? 1 + epsilon : 1;
+        return typename Model::State{g, fluid<Model>(g, p.gamma, rho, 0.1, 0, {0.1, 0, 0})};
+    });
+    EXPECT_EQ(grid.statistics().predictorFallbacks, 1u);
+    double const a = magnetized<Model> ? 1. :
+        std::sqrt(0.1 * p.gamma / (1 + 0.1 * p.gamma / (p.gamma - 1)));
+    EXPECT_NEAR(middleMass() - ordinary, 1.5 * a * epsilon * dt * width, 1e-14);
+    auto const corrected = totals();
+    for (std::size_t f = 0; f < before.size(); ++f) {
+        EXPECT_NEAR(before[f], corrected[f], 1e-14) << f;
     }
 }
 
@@ -248,6 +280,79 @@ TEST(ValenciaShock, SmoothEntropyWavesStayHighOrder) {
     double const mhd = smoothError<4, grmhd::Coupled>(16);
     EXPECT_LT((smoothError<3, valencia::Coupled>(32)), 0.20 * gas);
     EXPECT_LT((smoothError<4, grmhd::Coupled>(32)), 0.12 * mhd);
+}
+
+TEST(ValenciaShock, BalanceKeepsAppliedSource) {
+    valencia::Coupled::Parameters p;
+    p.fixedMetric = true;
+    fo_ccz4::Dg<1, 3, valencia::Coupled> grid(4, p);
+    auto const g = fo_ccz4::minkowski();
+    auto equilibrium = [&](auto const &) {
+        return valencia::State{g, valencia::fromPrimitive(g, {1., {}, 0.1}, p.gamma)};
+    };
+    grid.initialize(equilibrium);
+    grid.stepBalanced(0.01, equilibrium, [](std::size_t, int, int, auto const &, auto &rate) {
+        rate.fluid[mass] += 0.01;
+    });
+    grid.forEachNode([](auto const &, auto const &u, double) {
+        EXPECT_NEAR(u.fluid[mass], 1.0001, 1e-14);
+    });
+}
+
+// A smooth entropy wave in flat spacetime with a nonuniform coordinate
+// X(x). The metric derivative gives a nonzero momentum source. Uniform
+// physical velocity, pressure and longitudinal B solve the mapped system.
+template <class Model>
+double mappedWaveError(int width) {
+    typename Model::Parameters p;
+    p.fixedMetric = true;
+    fo_ccz4::Dg<1, 3, Model> grid(width, p);
+    constexpr double k = 2 * std::numbers::pi, speed = 0.3, time = 0.125;
+    auto physical = [](double x) { return x + 0.1 * std::sin(k * x) / k; };
+    auto jacobian = [](double x) { return 1 + 0.1 * std::cos(k * x); };
+    auto density = [&](double x, double t) {
+        return 1 + 0.04 * std::sin(k * (physical(x) - speed * t));
+    };
+    auto state = [&](double x, double rho) {
+        double const j = jacobian(x);
+        fo_ccz4::AdmData adm;
+        adm.spatial[0] = j * j;
+        adm.dSpatial[0][0] = -0.2 * k * j * std::sin(k * x);
+        auto const g = fo_ccz4::fromAdm(adm);
+        return typename Model::State{g,
+            fluid<Model>(g, p.gamma, rho, 0.25, speed / j, {0.5 / j, 0, 0})};
+    };
+    grid.initialize([&](auto const &x) { return state(x[0], density(x[0], 0)); });
+    auto equilibrium = [&](auto const &x) { return state(x[0], 1.); };
+    int const steps = 4 * width;
+    for (int i = 0; i < steps; ++i) {
+        grid.stepBalanced(time / steps, equilibrium);
+    }
+    EXPECT_EQ(grid.statistics().limitedCells, 0u);
+    EXPECT_EQ(grid.statistics().predictorRescales, 0u);
+    double error = 0;
+    grid.forEachNode([&](auto const &x, auto const &u, double w) {
+        typename Model::Point const gas(u.geometry, u.fluid, p.gamma);
+        error += w * jacobian(x[0]) * std::abs(gas.primitive.rho - density(x[0], time));
+    });
+    return error;
+}
+
+template <class Model>
+void mappedConvergence(std::string const &model) {
+    double previous = mappedWaveError<Model>(32);
+    for (int width : {64, 128}) {
+        double const error = mappedWaveError<Model>(width);
+        double const order = std::log2(previous / error);
+        testing::Test::RecordProperty(model + "_order_" + std::to_string(width), std::to_string(order));
+        EXPECT_GT(order, 2.7) << model << " width " << width;
+        previous = error;
+    }
+}
+
+TEST(ValenciaShock, BalancedMappedEntropyWavesConvergeAtThirdOrder) {
+    mappedConvergence<valencia::Coupled>("GRHD");
+    mappedConvergence<grmhd::Coupled>("GRMHD");
 }
 
 template <int N, class Model>

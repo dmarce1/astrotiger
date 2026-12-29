@@ -18,6 +18,7 @@
 #if defined(OCTOII_NUCLEAR) && defined(OCTOII_HELMHOLTZ)
 #include "nuclear_hydro.hpp"
 #endif
+#include "amr_problem_options.hpp"
 #include "options.hpp"
 #include "problem_catalog.hpp"
 #include "problems.hpp"
@@ -210,7 +211,8 @@ bool processOptions(int argc, char* argv[]) {
         ("amr.blockSize", withDefault(opts.amr.blockSize), "cells per axis in an octree leaf")
         ("amr.levels", withDefault(opts.amr.levels), "maximum number of refinements")
         ("amr.ratio", withDefault(opts.amr.ratio), "integer refinement factor per axis and subcycled level")
-        ("amr.threshold", withDefault(opts.amr.threshold), "relative density or energy jump to refine")
+        ("amr.threshold", withDefault(opts.amr.threshold), "relative density or energy jump or shadow discrepancy to refine")
+        ("amr.shadow", withDefault(opts.amr.shadow), "tag periodic Euler patches using an independently evolved 2:1 shadow")
         ("amr.radiationCellsPerAxis", po::value<int>(&opts.amr.radiationCellsPerAxis),
             "radiation_hydro_3d radiation base width (default grid.cellsPerAxis)")
         ("amr.radiationLevels", po::value<int>(&opts.amr.radiationLevels),
@@ -231,8 +233,10 @@ bool processOptions(int argc, char* argv[]) {
     po::options_description physics("Physics");
     physics.add_options()    //
         ("hydro.reconstruction", withDefault(opts.hydro.reconstruction),
-            "spatial reconstruction (modal DG or finite-volume weno)")
+            "spatial reconstruction (modal DG, nodal cubic DG for periodic 2D Euler, or finite-volume weno)")
         ("hydro.integrator", withDefault(opts.hydro.integrator), "hydro time integrator (rk or ader)")
+        ("hydro.fuShuThreshold", withDefault(opts.hydro.fuShuThreshold),
+            "modified Fu-Shu threshold for Newtonian modal DG (0 limits all cells)")
         ("hydro.species", withDefault(opts.hydro.species),
             "number of advected chemical species (0 disables)")
         ("hydro.composition", po::value<std::string>(),
@@ -254,6 +258,8 @@ bool processOptions(int argc, char* argv[]) {
             "include LiH, LiD, LiH+ and LiD+ in molecular Saha equilibrium (requires hydro.sahaDeuterium)")
         ("hydro.sahaOxygenMolecules", withDefault(opts.hydro.sahaOxygenMolecules),
             "include CO, OH and H2O in molecular Saha equilibrium (requires hydro.sahaDeuterium)")
+        ("hydro.sahaDeuteratedOxygen", withDefault(opts.hydro.sahaDeuteratedOxygen),
+            "include OD, HDO and D2O in molecular Saha equilibrium (requires hydro.sahaOxygenMolecules)")
         ("hydro.abar", withDefault(opts.hydro.abar), "Helmholtz mean ion mass number")
         ("hydro.zbar", withDefault(opts.hydro.zbar), "Helmholtz mean ion charge")
         ("hydro.densityUnit", po::value(&opts.hydro.densityUnit),
@@ -381,9 +387,17 @@ bool processOptions(int argc, char* argv[]) {
 
     po::options_description output("Output and checkpoints");
     output.add_options()    //
+        ("rockstar.enabled", withDefault(opts.rockstar.enabled), "write ROCKSTAR halo catalogues at particle snapshots")
+        ("rockstar.linkingLength", withDefault(opts.rockstar.linkingLength), "outer FOF link in mean particle spacings")
+        ("rockstar.softening", withDefault(opts.rockstar.softening), "binding potential support in mean particle spacings")
         ("output.enabled", withDefault(opts.output.enabled), "write solution files and checkpoints")
         ("output.interval", po::value(&opts.output.interval),
             "steps between snapshots or TOV/black hole samples (Sod 1, others 0 for endpoints only)")
+        ("lightcone.enabled", withDefault(opts.lightcone.enabled), "write dark matter light-cone sky maps")
+        ("lightcone.mapSize", withDefault(opts.lightcone.mapSize), "HEALPix Nside, power of two 1..8192 (-1 automatic)")
+        ("lightcone.directory", withDefault(opts.lightcone.directory), "directory for lc.healpix maps")
+        ("lightcone.observerTime", withDefault(opts.lightcone.observerTime), "observation time (0 for finalTime)")
+        ("lightcone.interval", withDefault(opts.lightcone.interval), "additional map flush interval in steps (0 off)")
         ("checkpoint.restart", po::value(&opts.checkpoint.restart),
             "resume hydro, MHD or dark matter from an HDF5 file")
         ("checkpoint.interval", withDefault(opts.checkpoint.interval),
@@ -430,8 +444,8 @@ bool processOptions(int argc, char* argv[]) {
             opts.amr.layout = "octree";
             opts.amr.blockSize = 1;
         }
-        if (opts.amr.distributed && !opts.amr.levels) {
-            throw std::invalid_argument("Distributed MCFLD requires amr.levels > 0");
+        if (opts.amr.distributed && !opts.amr.levels && mc.cuda) {
+            throw std::invalid_argument("Distributed uniform MCFLD requires CPU transport");
         }
         if (opts.amr.batchCycles > 1) {
             throw std::invalid_argument("MCFLD synchronizes at every coarse step");
@@ -768,6 +782,11 @@ bool processOptions(int argc, char* argv[]) {
         throw std::invalid_argument("hydro.dualEnergy switches must be finite and nonnegative");
     }
     hydro.checkReconstruction();
+    if (!(hydro.fuShuThreshold >= 0 && std::isfinite(hydro.fuShuThreshold)))
+        throw std::invalid_argument("hydro.fuShuThreshold must be finite and nonnegative");
+    if (hydro.fuShuThreshold > 0 && (hydro.reconstruction != "modal" ||
+            opts.run.mode == "srhd" || problems::isMHD(opts.run.problem) || hydro.eos == "bsk24"))
+        throw std::invalid_argument("hydro.fuShuThreshold requires Newtonian modal DG");
     if (hydro.integrator != "rk" && hydro.integrator != "ader") {
         throw std::invalid_argument("--hydro.integrator must be rk or ader");
     }
@@ -790,6 +809,18 @@ bool processOptions(int argc, char* argv[]) {
     if (opts.amr.levels < 0 || opts.amr.regridInterval < 0 ||
         !(opts.amr.threshold > 0 && std::isfinite(opts.amr.threshold))) {
         throw std::invalid_argument("Expected nonnegative AMR levels and interval, positive threshold");
+    }
+    if (opts.amr.shadow) {
+        namespace catalog = problems::catalog_detail;
+        auto const name = catalog::normalize(benchmark);
+        if (!opts.amr.levels || opts.amr.ratio != 2 || !opts.amr.regridInterval ||
+            (opts.grid.cellsPerAxis && opts.grid.cellsPerAxis < 4))
+            throw std::invalid_argument("--amr.shadow requires levels>0, ratio=2, regridInterval>0 and width>=4");
+        if (!(catalog::planarHydro(name) || name == "sod_3d" || name == "sedov_3d" ||
+                catalog::volumeEuler(name)) || opts.gravity.selfGravity || opts.gravity.darkMatter ||
+            opts.run.mode == "srhd" || hydro.eos != "ideal" || hydro.weno() ||
+            hydro.species || opts.reacting())
+            throw std::invalid_argument("--amr.shadow requires periodic modal ideal Euler without gravity, species or reactions");
     }
     auto const &partition = values["amr.partition"].as<std::string>();
     if (partition == "morton") {
@@ -829,6 +860,12 @@ bool processOptions(int argc, char* argv[]) {
     if (opts.checkpoint.interval < 0) {
         throw std::invalid_argument("--checkpoint.interval must be nonnegative");
     }
+    if (opts.rockstar.enabled && benchmark != "dark_matter" && !coupledLpt)
+        throw std::invalid_argument("ROCKSTAR requires dark_matter or cosmology_3d");
+    for (double x : {opts.rockstar.linkingLength, opts.rockstar.softening}) {
+        if (!(x > 0 && std::isfinite(x)))
+            throw std::invalid_argument("ROCKSTAR lengths must be positive and finite");
+    }
     if (opts.output.interval < 0) {
         throw std::invalid_argument("--output.interval must be nonnegative");
     }
@@ -845,6 +882,8 @@ bool processOptions(int argc, char* argv[]) {
         values["initial.particleCount"].defaulted()) {
         opts.initial.particleCount = 32 * 32 * 32;
     }
+    if (opts.lightcone.enabled && benchmark != "dark_matter")
+        throw std::invalid_argument("lightcone.enabled requires the standalone dark_matter problem");
     if (coupledLpt) {
         if ((!opts.run.mode.empty() && opts.run.mode != "2lpt") ||
             (!values["gravity.darkMatter"].defaulted() && !opts.gravity.darkMatter)) {

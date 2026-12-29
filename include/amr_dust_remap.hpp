@@ -45,9 +45,15 @@ inline std::vector<Mark> mark(LeafMesh const &mesh, int block, double threshold)
         if (!mesh.owns(p)) continue;
         auto const &[level, box] = mesh.region(p);
         bool dense = false;
-        for (auto const &u : mesh.state(p)) {
-            validate(u);
-            dense |= u.rho >= threshold;
+        // Splitting one population into size bins must not dilute its tag.
+        auto const cells = std::size_t(box.volume());
+        for (std::size_t i = 0; i < cells; ++i) {
+            double rho = 0;
+            for (auto const &u : mesh.cell(p, i)) {
+                validate(u);
+                rho += u.rho;
+            }
+            dense |= rho >= threshold;
         }
         int const tag = std::min(level, mesh.maxLevel() - 1);
         Mark m{std::uint16_t(tag)};
@@ -100,11 +106,10 @@ struct Average {
     }
 };
 
-inline State restrictBox(LeafMesh const &old, int p, Box const &box) {
+inline State restrictBox(LeafMesh const &old, int p, Box const &box, std::size_t bin = 0) {
     auto const &patch = old.region(p).box;
-    auto const field = old.state(p);
     Average sum;
-    forEach(box, [&](Point const &x) { sum.add(field[patch.flatten(x)], 1); });
+    forEach(box, [&](Point const &x) { sum.add(old.cell(p, patch.flatten(x))[bin], 1); });
     return sum.finish();
 }
 
@@ -159,12 +164,14 @@ inline void transfer(Links const &links, LeafMesh const &old, LeafMesh &next, Re
             apply(t, fine, coarse, part);
         });
     };
-    auto const read = [&](Tile const &t, Box const &box) {
-        if (t.gasCoarse) return old.state(t.coarse.patch)[t.coarse.index];
-        if (t.depth || t.levels) return restrictBox(old, t.finePatch, box);
-        return old.state(t.finePatch)[old.region(t.finePatch).box.flatten(t.node)];
+    auto const bins = old.bins();
+    auto const read = [&](Tile const &t, Box const &box, std::size_t k) {
+        if (t.gasCoarse) return old.cell(t.coarse.patch, t.coarse.index)[k];
+        if (t.depth || t.levels) return restrictBox(old, t.finePatch, box, k);
+        return old.cell(t.finePatch, old.region(t.finePatch).box.flatten(t.node))[k];
     };
     Links::checked([&] {
+        if (bins != next.bins()) throw std::invalid_argument("Dust remap changed grain count");
         plan.emplace(old, from, next, to);
         peers.resize(links.sites);
         // The coarse owner sees all pieces of each donor consecutively.
@@ -182,55 +189,62 @@ inline void transfer(Links const &links, LeafMesh const &old, LeafMesh &next, Re
                 if (same(sent[peer], t.coarse)) return;
                 sent[peer] = t.coarse;
             }
-            if (src == links.me) pack(peers[dst], read(t, box));
-            else peers[src].expected += 4;
+            if (src == links.me) {
+                for (std::size_t k = 0; k < bins; ++k) pack(peers[dst], read(t, box, k));
+            } else peers[src].expected += 4 * bins;
         });
     });
 
     Links::checked([&] {
         links.exchange(peers, 3, report.transfer);
-        Average sum;
+        std::vector<Average> sums;
         amr::Cell parent{-1, -1}, cached{-1, -1};
-        State value{};
+        std::vector<State> value;
         std::size_t first = 0;
         bool split = false;
         auto const scale = [&](int level) {
             return cube(amr::refinementPower(next.maxLevel() - level));
         };
         auto const finish = [&] {
-            if (!sum.volume) return;
-            if (sum.volume != scale(next.region(parent.patch).level))
+            if (sums.empty()) return;
+            if (sums.front().volume != scale(next.region(parent.patch).level))
                 throw std::logic_error("Incomplete dust parent restriction");
-            next.state(parent.patch)[parent.index] = sum.finish();
+            auto cell = next.cell(parent.patch, parent.index);
+            for (std::size_t k = 0; k < bins; ++k) cell[k] = sums[k].finish();
             ++report.coarsened;
             report.splitParents += split;
-            sum = {};
         };
         visit([&](Tile const &t, auto src, auto dst, Box const &box) {
             if (dst != links.me) return;
-            auto const load = [&] {
-                return src == dst ? read(t, box) : unpack(peers[src]);
+            auto const load = [&](std::size_t k) {
+                return src == dst ? read(t, box, k) : unpack(peers[src]);
             };
             if (t.gasCoarse) {
                 if (!same(cached, t.coarse)) {
                     cached = t.coarse;
-                    value = load();
+                    value.resize(bins);
+                    for (std::size_t k = 0; k < bins; ++k) value[k] = load(k);
                 }
                 auto const &patch = next.region(t.finePatch).box;
-                auto field = next.state(t.finePatch);
-                forEach(box, [&](Point const &x) { field[patch.flatten(x)] = value; });
+                forEach(box, [&](Point const &x) {
+                    auto cell = next.cell(t.finePatch, patch.flatten(x));
+                    std::copy(value.begin(), value.end(), cell.begin());
+                });
             } else if (!t.depth && !t.levels) {
-                next.state(t.coarse.patch)[t.coarse.index] = load();
+                auto cell = next.cell(t.coarse.patch, t.coarse.index);
+                for (std::size_t k = 0; k < bins; ++k) cell[k] = load(k);
                 report.migrated += src != dst;
             } else {
                 if (!same(parent, t.coarse)) {
                     finish();
+                    sums.assign(bins, {});
                     parent = t.coarse;
                     first = src;
                     split = false;
                 }
                 split |= src != first;
-                sum.add(load(), box.volume() * scale(old.region(t.finePatch).level));
+                auto const volume = box.volume() * scale(old.region(t.finePatch).level);
+                for (std::size_t k = 0; k < bins; ++k) sums[k].add(load(k), volume);
             }
         });
         finish();

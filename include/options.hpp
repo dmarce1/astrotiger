@@ -21,9 +21,11 @@
 #include "chemistry.hpp"
 #include "cosmology.hpp"
 #include "gravity.hpp"
+#include "lightcone_parameters.hpp"
 #include "lpt_parameters.hpp"
 #include "multigroup.hpp"
 #include "riemann_solver.hpp"
+#include "rockstar_settings.hpp"
 #include "scf.hpp"
 
 enum class RotationClock : int { physical, supercomoving };
@@ -96,6 +98,8 @@ struct Options {
         cosmology::ScaleFactor scale;
     } grid;
 
+    rockstar::Settings rockstar;
+
     struct Initial {
         double totalMass = 1.0e-3;
         std::size_t particleCount = 10000;
@@ -121,17 +125,22 @@ struct Options {
         bool distributed = false;
         int batchCycles = 0;
         AmrPartition partition = AmrPartition::level;
+        bool shadow = false;
     } amr;
 
     struct Hydro {
         std::string integrator = "rk";
+        double fuShuThreshold = 0;    // Zero applies the moment limiter in every cell.
         std::string reconstruction = "modal";
         bool weno() const {
             return reconstruction == "weno";
         }
+        bool nodal() const {
+            return reconstruction == "nodal";
+        }
         void checkReconstruction() const {
-            if (reconstruction != "modal" && !weno())
-                throw std::invalid_argument("Expected reconstruction modal or weno");
+            if (reconstruction != "modal" && !weno() && !nodal())
+                throw std::invalid_argument("Expected reconstruction modal, nodal or weno");
         }
         std::string eos = "ideal";
         struct Nucleus {
@@ -154,6 +163,7 @@ struct Options {
         bool sahaHeliumHydrides = false;    // Equilibrate HeH+ and HeD+ with the resolved isotopes.
         bool sahaLithiumHydrides = false;    // LiH, LiD, LiH+ and LiD+.
         bool sahaOxygenMolecules = false;    // CO, OH and H2O.
+        bool sahaDeuteratedOxygen = false;    // OD, HDO and D2O.
         chemistry::Composition::Ionization sahaProjection;
         void useLocalSaha() {
             if (composition.empty())
@@ -235,6 +245,8 @@ struct Options {
         int interval = 0;    // Endpoints only unless the problem specifies a cadence.
     } output;
 
+    lightcone::Parameters lightcone;
+
     struct Checkpoint {
         std::string restart;
         int interval = 100;
@@ -268,6 +280,9 @@ struct Options {
         auto& scale = grid.scale;
         ar & scale.initial & scale.rate & scale.hubbleConstant & scale.omegaRadiation;
         ar & scale.omegaMatter & scale.omegaCurvature & scale.omegaLambda & scale.contracting;
+        ar & rockstar.enabled;
+        if (rockstar.enabled)
+            ar & rockstar.linkingLength & rockstar.softening;
         ar & initial.totalMass & initial.particleCount;
         auto& background = lpt.background;
         ar & background.hubble & background.omegaB & background.omegaC;
@@ -276,8 +291,9 @@ struct Options {
         ar & amr.layout & amr.blockSize & amr.levels & amr.ratio & amr.threshold;
         ar & amr.radiationCellsPerAxis & amr.radiationLevels & amr.radiationThreshold;
         ar & amr.regridInterval & amr.subcycle & amr.parallel & amr.distributed & amr.batchCycles;
-        ar & amr.partition & amr.regridByFineStep;
+        ar & amr.partition & amr.regridByFineStep & amr.shadow;
         ar & hydro.reconstruction;
+        ar & hydro.fuShuThreshold;
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
         ar & hydro.sahaMixture;
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;
@@ -287,6 +303,7 @@ struct Options {
         ar & hydro.sahaHydrogenIons & hydro.sahaDeuteriumIons & hydro.sahaHeliumHydrides;
         ar & hydro.sahaLithiumHydrides;
         ar & hydro.sahaOxygenMolecules;
+        ar & hydro.sahaDeuteratedOxygen;
         if constexpr (requires { ar >> hydro.localSaha; }) {
             if (hydro.localSaha)
                 hydro.useLocalSaha();
@@ -341,6 +358,9 @@ struct Options {
         if (run.problem == "scf")
             ar & scf;
         ar & output.enabled & output.interval;
+        ar & lightcone.enabled;
+        if (lightcone.enabled)
+            ar & lightcone.mapSize & lightcone.directory & lightcone.observerTime & lightcone.interval;
         ar & checkpoint.restart & checkpoint.interval;
         ar & mcfld.packetsPerCell & mcfld.maxPackets & mcfld.seed;
         ar & mcfld.diffusionThreshold & mcfld.subcellInterface;

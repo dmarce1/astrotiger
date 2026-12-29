@@ -61,6 +61,9 @@ inline constexpr std::array kLithiumHydrideNames{"equilibrium_lih_fraction", "eq
 inline constexpr std::array kOxygenMoleculeNames{"equilibrium_co_fraction", "equilibrium_oh_fraction",
     "equilibrium_h2o_fraction"};
 
+inline constexpr std::array kDeuteratedOxygenNames{"equilibrium_od_fraction", "equilibrium_hdo_fraction",
+    "equilibrium_d2o_fraction"};
+
 inline bool hasMolecularWeight(std::size_t speciesCount) {
     auto const& hydro = getOptions().hydro;
     return hydro.sahaH2 || (speciesCount && !hydro.composition.empty() &&
@@ -87,9 +90,10 @@ inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
             auto const heStart = dStart + (hydro.sahaDeuteriumIons ? kDeuteriumIonNames.size() * size : 0);
             auto const liStart = heStart + (hydro.sahaHeliumHydrides ? 2 * size : 0);
             auto const oStart = liStart + (hydro.sahaLithiumHydrides ? kLithiumHydrideNames.size() * size : 0);
+            auto const odStart = oStart + (hydro.sahaOxygenMolecules ? kOxygenMoleculeNames.size() * size : 0);
             if (hydro.sahaH2)
-                fractions = std::make_unique_for_overwrite<double[]>(
-                    oStart + (hydro.sahaOxygenMolecules ? kOxygenMoleculeNames.size() * size : 0));
+                fractions = std::make_unique_for_overwrite<double[]>(odStart +
+                    (hydro.sahaDeuteratedOxygen ? kDeuteratedOxygenNames.size() * size : 0));
             for (std::size_t i = 0; i < values.size(); ++i) {
                 auto const gas = fields.equilibriumGas(species, i);
                 values[i] = gas.molecularWeight;
@@ -119,6 +123,11 @@ inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
                     fractions[oStart + size + i] = gas.ohFraction;
                     fractions[oStart + 2 * size + i] = gas.h2oFraction;
                 }
+                if (hydro.sahaDeuteratedOxygen) {
+                    fractions[odStart + i] = gas.odFraction;
+                    fractions[odStart + size + i] = gas.hdoFraction;
+                    fractions[odStart + 2 * size + i] = gas.d2oFraction;
+                }
                 if (hydro.sahaDeuteriumIons) {
                     auto const ions = std::array{gas.dMinusFraction, gas.hdPlusFraction,
                         gas.d2PlusFraction, gas.h2dPlusFraction, gas.hd2PlusFraction, gas.d3PlusFraction};
@@ -142,6 +151,9 @@ inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
             if (hydro.sahaOxygenMolecules)
                 for (std::size_t j = 0; j < kOxygenMoleculeNames.size(); ++j)
                     write(kOxygenMoleculeNames[j], fractions.get() + oStart + j * size);
+            if (hydro.sahaDeuteratedOxygen)
+                for (std::size_t j = 0; j < kDeuteratedOxygenNames.size(); ++j)
+                    write(kDeuteratedOxygenNames[j], fractions.get() + odStart + j * size);
             if (hydro.sahaLithiumHydrides)
                 for (std::size_t j = 0; j < kLithiumHydrideNames.size(); ++j)
                     write(kLithiumHydrideNames[j], fractions.get() + liStart + j * size);
@@ -225,8 +237,10 @@ inline void recordFrame(
     }
 }
 
-template <int dimensions, int width, typename T>
-void writeSilo(std::string const& base, int cycle, double time, T h, auto const& fields,
+// The caller supplies coordinate storage for either a static or runtime mesh width.
+template <int dimensions, typename T, std::size_t extent>
+void writeSiloGrid(std::span<T, extent> first, std::string const &base, int cycle, double time,
+    T h, auto const &fields,
     std::vector<std::string> const& names, bool restart = false,
     std::span<double const> species = {}, std::array<int, dimensions> const& origin = {}) {
     static_assert(dimensions >= 1 && dimensions <= 3);
@@ -235,7 +249,10 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
     static_assert(std::is_same_v<Value, float> || std::is_same_v<Value, double>);
     constexpr int kCoordinateType = std::is_same_v<T, float> ? DB_FLOAT : DB_DOUBLE;
     constexpr int kFieldType = std::is_same_v<Value, float> ? DB_FLOAT : DB_DOUBLE;
-    constexpr auto kCells = ipow(std::size_t(width), dimensions);
+    if (first.size() < 2 || first.size() > std::numeric_limits<int>::max())
+        throw std::invalid_argument("Invalid Silo axis size");
+    int const width = int(first.size()) - 1;
+    auto const kCells = ipow(std::size_t(width), dimensions);
     auto const filename = base + "." + std::to_string(cycle) + ".silo";
     output_detail::PendingOutput pending(filename + ".tmp");
     // Reserve the path ourselves. Some Silo HDF5 builds reject
@@ -255,7 +272,6 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
         throw std::runtime_error("Cannot initialize Silo output " + filename);
     }
 
-    std::array<T, width + 1> first;
     std::array<std::vector<T>, dimensions - 1> shifted;
     std::array<void const*, dimensions> coordinates;
     auto const fillAxis = [&](auto& axis, int offset) {
@@ -311,6 +327,15 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
     }
     pending.publish(filename);
     recordFrame(base + ".visit", std::filesystem::path(filename).filename(), cycle, restart);
+}
+
+template <int dimensions, int width, typename T>
+void writeSilo(std::string const &base, int cycle, double time, T h, auto const &fields,
+    std::vector<std::string> const &names, bool restart = false,
+    std::span<double const> species = {}, std::array<int, dimensions> const &origin = {}) {
+    std::array<T, width + 1> first;
+    writeSiloGrid<dimensions>(std::span(first), base, cycle, time, h, fields, names, restart,
+        species, origin);
 }
 
 }    // namespace visualization

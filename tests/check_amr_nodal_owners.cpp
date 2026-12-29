@@ -25,7 +25,9 @@
 
 #include "amr_distribution.hpp"
 #include "amr_transfer.hpp"
+#include "nodal_bounds.hpp"
 #include "nodal_hydro.hpp"
+#include "sod_shock_tube.hpp"
 
 namespace {
 
@@ -73,6 +75,7 @@ struct Report {
     size_t site = 0, bytes = 0, packets = 0, subfaces = 0, limited = 0;
     double lowDensity = density, lowPressure = density;
     size_t cuts = 0;
+    double densityError = 0, pressureError = 0;
     bool valid = true, bitwise = true;
 
     void check(double& error, double a, double b) {
@@ -83,6 +86,7 @@ struct Report {
     template <typename Archive>
     void serialize(Archive& ar, unsigned) {
         ar & balance & projection & correction & accepted & mortar & density & pressure & tau;
+        ar & densityError & pressureError;
         ar & cellError & firstChange & lowDensity & lowPressure & cuts;
         ar & site & bytes & packets & subfaces & limited & valid & bitwise;
     }
@@ -186,44 +190,6 @@ void subcells(Cell& u, bool shock, double x, double y, Report& r) {
     }
 }
 
-// Limit the already conservative correction, never individual states.
-// Use lower bounds admitted by both the old element and its FV predictor
-// (Guermond, Popov & Tomas, arXiv:1807.02563). Density and tracer are
-// linear. Ideal-gas pressure is concave, so its chord is a safe lower
-// bound and the same scalar can be used on every internal face.
-double lowerBoundFactor(Cell const& u, Cell const& low, Cell const& delta, double factor) {
-    auto const pressure = [](Gas const& v) {
-        return Gas::kGammaMinusOne * v.energyResidual(1 / v.getDensity());
-    };
-    double pMin = pressure(u.front()), pMax = pMin;
-    double rhoMin = u.front().getDensity(), tauMin = u.front().getTau();
-    for (auto const* state : {&u, &low}) {
-        for (auto const& v : *state) {
-            double const p = pressure(v);
-            pMin = std::min(pMin, p);
-            pMax = std::max(pMax, p);
-            rhoMin = std::min(rhoMin, v.getDensity());
-            tauMin = std::min(tauMin, v.getTau());
-        }
-    }
-    // Isobaric advection can legitimately move a density extremum out of
-    // an element. Leave contacts within roundoff to the density sensor.
-    if (pMax - pMin <= 128 * std::numeric_limits<double>::epsilon() * pMax)
-        return factor;
-    double cap = 1.;
-    auto const limit = [&](double base, double value, double lower) {
-        if (value < lower)
-            cap = std::min(cap, (base - lower) / (base - value));
-    };
-    for (int i = 0; i < n * n; ++i) {
-        Gas const candidate = low[i] + factor * delta[i];
-        limit(low[i].getDensity(), candidate.getDensity(), rhoMin);
-        limit(low[i].getTau(), candidate.getTau(), tauMin);
-        limit(pressure(low[i]), pressure(candidate), pMin);
-    }
-    return factor * cap;
-}
-
 void update(Cell& u, Fluxes const& faces, double h, Report& r, bool hllc, bool bounded) {
     std::array<double, n> scale;
     for (int i = 0; i < n; ++i)
@@ -270,7 +236,7 @@ void update(Cell& u, Fluxes const& faces, double h, Report& r, bool hllc, bool b
         Fct::apply(input, predicted, bounds, scale, change, stats, 0.);
     r.limited += stats.limited;
     r.valid &= stats.interfaces == Fct::kInternalFaces && factor >= 0 && factor <= 1;
-    double const applied = bounded ? lowerBoundFactor(u, low, change, factor) : factor;
+    double const applied = bounded ? nodal::detail::localFactor(u, low, change, factor) : factor;
     r.cuts += applied < factor;
     for (int i = 0; i < n * n; ++i) {
         u[i] = low[i] + applied * change[i];
@@ -500,6 +466,24 @@ Report run(bool shock, int coarseOwner, bool hllc, bool bounded) {
             break;
         }
     }
+    if (shock && r.valid) {
+        // Domain [0,2]^2, unit coarse elements to the left of x=1 and
+        // half-width children to the right. Report volume-averaged L1.
+        SodSolver const exact(1, 0, 1, .125, 0, .1, Gas::kGamma);
+        for (int p = distributed.begin; p < distributed.end; ++p) {
+            double const h = p < 2 ? 1. : .5;
+            double const origin = p < 2 ? -1. : .5 * ((p - 2) % 2);
+            for (int i = 0; i < n; ++i) {
+                auto const [rho, v, pressure] = exact(origin + .5 * h * i, stages * dt);
+                for (int j = 0; j < n; ++j) {
+                    auto const& u = distributed.cells[p - distributed.begin][n * i + j];
+                    double const w = h * h * Line::weights[i] * Line::weights[j] / 16;
+                    r.densityError += w * std::abs(u.getDensity() - rho);
+                    r.pressureError += w * std::abs(u.getPressure() - pressure);
+                }
+            }
+        }
+    }
     return r;
 }
 
@@ -530,6 +514,8 @@ bool verify(
             std::min(coarse.tau, fine.tau) >= tauRight - roundoff && fine.cuts > 0);
     bool const ok = boundsOk && check(coarse) && check(fine) && coarse.site == size_t(owner) &&
         fine.site == size_t(1 - owner) && coarse.bytes == 2 * bytes && fine.bytes == 4 * bytes &&
+        std::isfinite(
+            coarse.densityError + fine.densityError + coarse.pressureError + fine.pressureError) &&
         error < 1.e-13 && fine.accepted > 1.e-12 &&
         (shock ? coarse.limited > 0 && fine.limited > 0 &&
                     Gas(coarse.balance).getDensity() < -1.e-3 :
@@ -539,7 +525,7 @@ bool verify(
                 "projection=%.4g mortar=%.4g correction=%.4g balance=%.4g limited=%zu+%zu "
                 "cell_error=%.4g first_change=%d fine_change=%.8g "
                 "cuts=%zu+%zu low_rho=%.17g low_p=%.17g min_rho=%.17g min_p=%.17g min_tau=%.17g "
-                "bitwise=%d valid=%d\n",
+                "sod_L1_rho=%.10g sod_L1_p=%.10g bitwise=%d valid=%d\n",
         hllc ? "HLLC" : "LLF", bounded, shock ? "sod" : "smooth", coarse.site, fine.site,
         coarse.bytes, fine.bytes, coarse.packets, fine.packets, coarse.subfaces, fine.subfaces,
         fine.projection, std::max(coarse.mortar, fine.mortar),
@@ -547,7 +533,8 @@ bool verify(
         std::max(coarse.cellError, fine.cellError), fine.firstChange, fine.accepted, coarse.cuts,
         fine.cuts, std::min(coarse.lowDensity, fine.lowDensity),
         std::min(coarse.lowPressure, fine.lowPressure), minDensity, minPressure,
-        std::min(coarse.tau, fine.tau), int(coarse.bitwise && fine.bitwise), int(ok));
+        std::min(coarse.tau, fine.tau), coarse.densityError + fine.densityError,
+        coarse.pressureError + fine.pressureError, int(coarse.bitwise && fine.bitwise), int(ok));
     return ok;
 }
 

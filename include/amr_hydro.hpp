@@ -68,6 +68,9 @@ public:
     cosmology::ScaleFactor const &scale() const {
         return scale_;
     }
+    // Defined in amr_shadow.hpp. Keep one coarsened patch per active leaf.
+    struct ShadowSeed {};
+    HydroImpl(HydroImpl const &fine, ShadowSeed) requires(hasTracer);
     // An owner stores complete patches and compact remote boundary strips.
     HydroImpl(int width, int levels, Layout const &layout, std::vector<size_t> owners,
         Options::Grid::Omega omega = {}, cosmology::ScaleFactor scale = {}, bool keepIndex = false);

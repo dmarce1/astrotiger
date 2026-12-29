@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmark"))
 import check_amr_coverage as coverage
@@ -250,7 +251,41 @@ class Coverage(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_volume_moments(work, dict(state, **{key: "nan"}), 24)
 
+    def test_cartesian_reference_requires_one_site(self):
+        name = "gaussian_pulse_3d_m1"
+        traffic = dict(remote_faces=4, remote_mixed=2, active_mixed=12, halo_bytes=704,
+                       halo_packets=22, report_bytes=256, report_packets=2)
+        peer = dict(sites=2, backend="cpu", **traffic)
+        local = dict(sites=1, backend="cpu", **dict.fromkeys(traffic, 0))
+
+        def compare(first):
+            reports = iter((first, peer))
+
+            def run(command, directory):
+                report = next(reports)
+                header = "x,y,z,E,Hx,Hy,Hz,rho,vx,vy,vz,gas_energy\n"
+                rows = (f"{x},{y},{z},1,0,0,0,0,0,0,0,0\n"
+                        for z, y, x in itertools.product((.25, .75), repeat=3))
+                (directory / (name + ".csv")).write_text(header + "".join(rows))
+                (directory / (name + ".11.slices.csv")).write_text("E\n1\n")
+                return (f"problem={name} order=1 final_time=.06\n"
+                        "nx=2 ny=2 nz=2 steps=11 energy_residual=0 radiation_integral=1 "
+                        "max_abs_Hz=0 max_z_energy_jump=0\n"
+                        "volume_m1 cells=15 fine_cells=8 corrected=0 steps=11 " +
+                        " ".join(f"{k}={v}" for k, v in report.items()))
+
+            with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+                    patches, "command", return_value=[]), mock.patch.object(patches, "run", run):
+                coverage.compare_volume_moments(None, Path(directory), name, 2)
+
+        compare(local)
+        for bad in (peer, dict(local, sites=2), dict(local, backend="cuda"),
+                    *(dict(local, **{k: 1}) for k in traffic)):
+            with self.subTest(report=bad), self.assertRaisesRegex(ValueError, "serial"):
+                compare(bad)
+
     def test_emitting_volume(self):
+        self.assertEqual(coverage.SPHERE_VOLUME, tuple(f"emitting_sphere_3d_m{i}" for i in range(1, 5)))
         state = dict(source_integral=.6, escape_integral=.1, radiation_integral=.25, c_over_chat=2)
         coverage.check_sphere_ledger(state, .25)
         for key in state:
@@ -471,6 +506,30 @@ class Traffic(unittest.TestCase):
             for key in ("mixed_faces", "remote_mixed_faces", "halo_bytes", "remote_cells"):
                 with self.assertRaises(ValueError):
                     coverage.inspect(name, "rad", 16, log, {**counts, key: 0})
+
+    def test_equilibrium_sphere(self):
+        cases, _ = coverage.read_manifest()
+        for name, degree in coverage.EQUILIBRIUM.items():
+            self.assertEqual(cases[name], ["rad", 12, .2])
+            flags = coverage.options(name, *cases[name])
+            for flag in ("--grid.order=1", "--run.finalTime=.055", "--amr.blockSize=4"):
+                self.assertIn(flag, flags)
+            log = (f"problem={name} final_time=.055 width=12 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=4 cells=16 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=6 cell_updates=96\n"
+                   f"angular_degree={degree}\nsteps=6 energy_residual=1e-15 c_over_chat=1 "
+                   "max_Tgas=1 rho_left=1 diffusion_mean_abs_E=.001 "
+                   "initial_energy=4 energy=4.00005 deposited=.0005499999999560595 escaped=.0005\n")
+            counts = dict(localities=2, halo_bytes=96 * (degree + 1), halo_buffers=12,
+                          transfer_bytes=800, transfer_buffers=2, remote_cells=8, mixed_faces=1,
+                          remote_mixed_faces=1, remote_active_mixed_faces=1, validation_reductions=7)
+            coverage.inspect(name, "rad", 12, log, counts)
+            for key in ("remote_active_mixed_faces", "remote_mixed_faces", "halo_bytes", "remote_cells"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 12, log, {**counts, key: 0})
+            for key in ("energy", "deposited", "escaped", "diffusion_mean_abs_E", "rho_left"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 12, re.sub(rf"\b{key}=\S+", f"{key}=0", log), counts)
 
     def test_su_olson(self):
         cases, _ = coverage.read_manifest()

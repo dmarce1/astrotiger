@@ -1,4 +1,4 @@
-// Periodic Valencia evolution with instantaneous scalar gravity.
+// Periodic Valencia evolution shared by the scalar and SVT Poisson gauges.
 #pragma once
 
 #include <algorithm>
@@ -25,8 +25,33 @@ struct Parameters {
     }
 };
 
+namespace detail {
+
 template <int D, int N>
+struct Scalar : Solver<D, N> {
+    using Solver<D, N>::Solver;
+    using Node = State;
+    using Slice = Metric;
+    using Gradient = Derivatives<D>;
+    static constexpr bool waves = false;
+
+    static double volume(Potentials u) {
+        double const b = 1 - 2 * u.psi;
+        return b * std::sqrt(b);
+    }
+
+    static double speed(Potentials u) {
+        return std::sqrt((1 + 2 * u.phi) / (1 - 2 * u.psi));
+    }
+};
+
+} // namespace detail
+
+template <int D, int N, class Gravity = detail::Scalar<D, N>>
 class Dg {
+    using State = typename Gravity::Node;
+    using Metric = typename Gravity::Slice;
+    using Gradient = typename Gravity::Gradient;
     using Space = DgNodal<double, 1, N, detail::rule<N>>;
     using Spatial = dg_detail::NodalMatrices<N, detail::rule<N>>;
     static constexpr int points = kSquareSize<D, N>;
@@ -37,16 +62,16 @@ class Dg {
     int cells_;
     Parameters params_;
     double length_, dx_;
-    Solver<D, N> gravity_;
+    Gravity gravity_;
     Limiter limiter_;
     std::vector<Element> elements_, work_;
     std::vector<std::array<Fluid, points>> original_;
-    std::vector<std::array<Derivatives<D>, points>> gradients_;
+    std::vector<std::array<Gradient, points>> gradients_;
     bool ready_ = false;
 
     void requireState() const {
         if (!ready_) {
-            throw std::logic_error("Initialize the scalar GRHD grid first");
+            throw std::logic_error("Initialize the Poisson-gauge GRHD grid first");
         }
     }
 
@@ -70,7 +95,7 @@ class Dg {
 
     // Valencia stores sqrt(gamma) times its conserved densities. Iterate
     // the algebraic volume conversion with the scalar constraint at fixed
-    // conserved state. Only Psi enters that conversion or pressure recovery.
+    // conserved state. The SVT tensor is fixed during this iteration.
     void constrain() {
         auto field = [&](std::size_t c, int p) -> auto & { return work_[c][p].geometry; };
         auto derivative = [&](std::size_t c, int p) -> auto & { return gradients_[c][p]; };
@@ -79,13 +104,12 @@ class Dg {
             if (iteration == 32) {
                 throw std::runtime_error("Scalar gravity density conversion did not converge");
             }
-            // E = (sqrt(gamma) D + sqrt(gamma) tau) / (1-2 Psi)^(3/2).
+            // E is the sum of the two densitized energies divided by sqrt(gamma).
             // No primitive recovery or stress transforms during iteration.
             gravity_.template solve<true>([&](std::size_t c, int p) {
                 auto const &u = elements_[c][p];
-                double const b = 1 - 2 * u.geometry.psi;
                 double const e = (u.fluid[valencia::mass] + u.fluid[valencia::tau]) /
-                    (b * std::sqrt(b));
+                    Gravity::volume(u.geometry);
                 return detail::Matter{e, {}, {}};
             }, field, derivative);
             double change = 0;
@@ -93,7 +117,7 @@ class Dg {
                 for (int p = 0; p < points; ++p) {
                     double &psi = elements_[c][p].geometry.psi;
                     double const next = field(c, p).psi;
-                    Metric::validate({0., next});
+                    poisson::Metric::validate({0., next});
                     change = std::max(change, std::abs(next - psi));
                     psi = next;
                 }
@@ -144,7 +168,7 @@ class Dg {
     // fallback. Neither potential has a hyperbolic flux or evolution rate.
     struct Volume {
         template <int Dim>
-        static State rhs(State const &u, Derivatives<D> const &du, Parameters const &params,
+        static State rhs(State const &u, Gradient const &du, Parameters const &params,
             std::array<Fluid, Dim> &flux, valencia::detail::Bounds *speeds = nullptr) {
             auto const g = slice(u.geometry, du);
             valencia::Point const gas(g, u.fluid, params.gamma);
@@ -237,6 +261,9 @@ class Dg {
                 }
             }
         }
+        if constexpr (Gravity::waves) {
+            gravity_.advance(dt, fraction, elements_, gradients_);
+        }
         limiter_.finish(elements_, work_, cells_, params_, false, {length_, true});
         constrain();
     }
@@ -267,6 +294,9 @@ public:
             elements_[c][p] = initial(x);
             Metric::validate(elements_[c][p].geometry);
         });
+        if constexpr (Gravity::waves) {
+            gravity_.initialize(elements_, gradients_);
+        }
         limiter_.finish(elements_, work_, cells_, params_, true, {length_, true});
         constrain();
         ready_ = true;
@@ -292,7 +322,7 @@ public:
         double speed = 0;
         for (auto const &cell : elements_) {
             for (auto const &u : cell) {
-                speed = std::max(speed, std::sqrt((1 + 2 * u.geometry.phi) / (1 - 2 * u.geometry.psi)));
+                speed = std::max(speed, Gravity::speed(u.geometry));
             }
         }
         double courant = cfl / (2 * N - 1);
@@ -300,6 +330,11 @@ public:
             if (params_.limiter) {
                 courant = std::min(courant, 1.0 / (N * (N - 1)));
             }
+        }
+        if constexpr (Gravity::waves) {
+            // SSPRK3 is stable for imaginary arguments up to sqrt(3).
+            // The grid resolves |k| <= pi N sqrt(D) / dx.
+            courant = std::min(courant, 0.5 / N);
         }
         return courant * dx_ / (D * speed);
     }

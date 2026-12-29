@@ -1,7 +1,7 @@
 # Flux-limited diffusion
 
-Run a periodic 3D Gaussian pulse in static material with either gray or
-frequency-dependent opacities. The default cube has side 1, 16 cells per
+Run a 3D Gaussian pulse in static material with either gray or
+frequency-dependent opacities. The default periodic cube has side 1, 16 cells per
 axis and a final time of 0.05 in code units.
 
 ```sh
@@ -102,6 +102,19 @@ For example, these are a gray patch run and a three-band octree run.
   --radiation.scattering=30,3,0
 ```
 
+Adaptive CPU runs with at least two bands accept `--run.mode=periodic`
+(the default) or `--run.mode=reflecting`. Reflecting faces have zero normal
+flux in every band. This applies to all six sides. The centered pulse is
+symmetric, so its two profiles can be very similar. To run the reflecting
+case and write a checkpoint after each step, use
+
+```sh
+OCTOII_CUDA=0 ./build/octoII --run.problem=fld --run.mode=reflecting \
+  --grid.cellsPerAxis=8 --amr.levels=1 --amr.layout=octree --amr.blockSize=2 \
+  --amr.threshold=.15 --amr.regridInterval=1 --radiation.groupEdges=2,5 \
+  --amr.distributed=true --output.enabled=true --checkpoint.interval=1
+```
+
 To distribute either case, start the executable with the site's HPX launcher
 on two or more localities and add `--amr.distributed=true`. A uniform
 distributed run also works with `--amr.levels=0`. A single cube is divided
@@ -149,18 +162,34 @@ uses the neighbor value on every iteration. See also
 for implicit AMR FLD and [González et al.](https://arxiv.org/abs/1504.01894)
 for multigroup transport.
 
-The console distributes active cells by Morton order and collects them at
-the end of each regrid interval or shorter `amr.batchCycles` batch. This
-requires room for a complete synchronized state on the console. Within a
-batch, HPX exchanges unique face donors with each peer and reduces scalar
-diagnostics and solver products. The hierarchy is reused across bands
-and time steps. Pure scattering omits constant material energy in transfers.
-`halo_bytes` counts outgoing field payloads and `transfer_bytes` counts
-batch transfers. Neither includes collective reductions or HPX framing.
+For adaptive CPU multigroup runs and distributed adaptive CPU gray runs,
+the fields stay on their HPX owners between batches. A regrid transfers
+only the data needed for tagging and changes in ownership. The console
+streams native leaves into the CSV and HDF5 checkpoint together when
+both are due. For multiple bands each block holds at most 256 cells and
+targets at most 4096 values, with room for at least one complete cell.
+This limit applies to field staging, not the mesh description or solver.
+Uniform distributed and CUDA runs retain the original batch transfers
+through the console.
+
+Enable output and set `--checkpoint.interval=N` to save synchronized steps
+and the final state. Resume with the same physics, mesh settings, boundary
+and regrid schedule, adding `--checkpoint.restart=radiation_fld.1.chk.h5`
+for the first checkpoint in the example. A different final time must
+be at or beyond the stored time. To change the number of HPX localities,
+keep `--amr.distributed=true` on both runs, even for one locality.
+The restart rebuilds the partition and restores gas energy, each band,
+the step and regrid phase, and the energy and layout history.
+
+Check for `fld_backend=resident_multigroup` and `fld_boundary` in the
+log. `halo_bytes` counts outgoing solver halo values. `transfer_bytes`
+includes tagging, migration, metadata and streamed I/O on the resident
+path. These logical counts exclude reductions and HPX framing.
 
 ## CUDA
 
-Configure with `-DOCTOII_CUDA=ON`. Run either example above with
+CUDA supports periodic boundaries. Use `OCTOII_CUDA=0` for reflecting walls
+and resident restart. Configure with `-DOCTOII_CUDA=ON` and run with
 `OCTOII_CUDA=1` in the environment of each HPX locality. For instance,
 
 ```sh
@@ -219,4 +248,6 @@ simplified Levermore–Pomraning expression in
 Run the operator and driver checks with
 `ctest --test-dir build -R '^(Fld(Amr|Cuda)?\.|Problems\.Fld|AmrDistributed\.Fld)' --output-on-failure`.
 Configure `OCTOII_AMR_LAUNCHER` with a two-locality HPX launcher to
-enable the per-cell serial and distributed comparison.
+enable the per-cell serial and distributed comparison. Set
+`OCTOII_FLD_THREE_LAUNCHER` for three-locality comparisons and restarts
+from two localities with the same band and gas checks.

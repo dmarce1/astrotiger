@@ -360,6 +360,8 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
             diagnostics.diffusionToMc += pass.diffusionToMc;
             diagnostics.crossings += pass.crossings;
             diagnostics.migrations += pass.migrations;
+            diagnostics.diffusionGhostValues += pass.diffusionGhostValues;
+            diagnostics.diffusionGhostReads += pass.diffusionGhostReads;
             diagnostics.interfaceUnderflowTerminations += pass.interfaceUnderflowTerminations;
             diagnostics.interfaceAnalogTailEncounters += pass.interfaceAnalogTailEncounters;
             diagnostics.interfaceAnalogTailConversions += pass.interfaceAnalogTailConversions;

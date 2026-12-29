@@ -17,6 +17,7 @@
 #include "nuclear_hydro.hpp"
 #endif
 #include "options.hpp"
+#include "primitive_jumps.hpp"
 #include "stellar_composition.hpp"
 
 namespace stellar_eos {
@@ -35,6 +36,7 @@ struct Thermal {
     double hehPlusFraction, hedPlusFraction;    // One H or D nucleus each, divided by total H+D
     double lihFraction, lidFraction, lihPlusFraction, lidPlusFraction;
     double coFraction, ohFraction, h2oFraction;    // Fractions of all oxygen nuclei
+    double odFraction, hdoFraction, d2oFraction;    // Same oxygen denominator
 };
 
 // A zero result marks an inadmissible trial state for the RK retry and limiter.
@@ -91,6 +93,8 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
                 3 * int(h.sahaHeliumHydrides);
         if (h.sahaOxygenMolecules)
             chargeTag -= 16;    // Preserve every earlier model tag when disabled.
+        if (h.sahaDeuteratedOxygen)
+            chargeTag -= 16;    // Separate D-bearing oxygen models from both earlier ranges.
         require("helmholtz_zbar", chargeTag);
         if (!h.sahaMixture.empty()) {
             require("helmholtz_saha_count", int(h.sahaMixture.size()));
@@ -131,14 +135,7 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
         return gas;
     }
 
-    struct ComponentBasis {
-        HelmholtzState con2char(HelmholtzState const& u) const {
-            return u;
-        }
-        HelmholtzState char2con(HelmholtzState const& u) const {
-            return u;
-        }
-    };
+    using PrimitiveJumps = NewtonianPrimitiveJumps<HelmholtzState, T, dimensions>;
 
     static HelmholtzState fromPrimitive(
         double rho, std::array<double, dimensions> const& velocity, double pressure,

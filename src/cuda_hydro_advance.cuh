@@ -29,7 +29,7 @@
                     mixture_.out = lastStage_;
                     predict(nullptr, *table, nullptr, 0, nullptr, 0, nullptr);
                 }
-                limited(nullptr, Limiter::moments, true, true, 0, -1, !table, nullptr, 0, true);
+                limited(nullptr, true, true, 0, -1, !table, nullptr, 0, true);
                 auto *loss = reinterpret_cast<LimiterLoss<D> *>(input_.data() + count_);
                 euler_step::endpointSums<<<groups, block>>>(cells_.data(), input_.data(),
                     base_.data(), table ? polynomials_.data() : nullptr, count_, loss, sums_.data());
