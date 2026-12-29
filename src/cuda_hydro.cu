@@ -81,7 +81,8 @@ class BatchDevice final : public Device<D, sr> {
     int count_;
     Window step_;
     bool const grouped_;
-    bool paired_ = false;    // Two planar cells per warp on SM61 and SM80.
+    bool paired_ = false;    // Subcycled entropy, CFL and local ADER faces.
+    bool pairedSyncEntropy_ = false;
     Buffer<MortarBasis<D>> mortarBasis_;
     Buffer<Mortar> mortars_;
     Buffer<MortarRow> rows_;
@@ -203,6 +204,21 @@ public:
 
 private:
 
+    // Only subcycling supplies a time history and coarse/fine donors.
+    void launchEntropy(bool paired, int count, GhostTime<D, false> const &time,
+        int const *offsets, int const *donors, double updateSwitch, double const *analyze) {
+        if constexpr (D == 2) {
+            if (paired) {
+                euler_step::planarEntropy<<<(count - 1) / 2 + 1, threads>>>(basis_.data(),
+                    cells_.data(), input_.data(), params_, time, offsets, donors, updateSwitch,
+                    analyze, error_.data(), count);
+                return;
+            }
+        }
+        euler_step::entropy<<<count, threads>>>(basis_.data(), cells_.data(), input_.data(),
+            params_, time, offsets, donors, updateSwitch, analyze, error_.data());
+    }
+
     int directions() const {
         return grouped_ && !step_.owned && !massStride_ && !mixture_.count ? D : 1;
     }
@@ -277,7 +293,9 @@ public:
             int const device = deviceIndex();
             check(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device), "CUDA major version");
             check(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device), "CUDA minor version");
-            paired_ = (major == 6 && minor == 1) || (major == 8 && minor == 0);
+            bool const sm61 = major == 6 && minor == 1;
+            paired_ = sm61 || (major == 8 && minor == 0);
+            pairedSyncEntropy_ = sm61 || (major == 8 && minor == 6);
         }
         basis_.upload(&basis, 1);
         metricCount_ = metrics.count;
@@ -399,16 +417,8 @@ public:
             endpoint.active = endpoint.finishing;
             GhostTime<D, false> const time{cells_.data(), history(), spaceTime_.data(),
                 predictor, endpoint, 0};
-            if (paired_) {
-                if constexpr (D == 2)
-                    euler_step::planarEntropy<<<(endpoint.active - 1) / 2 + 1, threads>>>(
-                        basis_.data(), cells_.data(), input_.data(), params_, time, euler_->offsets.data(),
-                        euler_->donors.data(), updateSwitch, euler_->analyze.data(), error_.data(), endpoint.active);
-            } else {
-                euler_step::entropy<<<endpoint.active, threads>>>(basis_.data(), cells_.data(),
-                    input_.data(), params_, time, euler_->offsets.data(), euler_->donors.data(),
-                    updateSwitch, euler_->analyze.data(), error_.data());
-            }
+            launchEntropy(paired_, endpoint.active, time, euler_->offsets.data(),
+                euler_->donors.data(), updateSwitch, euler_->analyze.data());
             check(cudaGetLastError(), "CUDA Euler entropy synchronization");
             if (!final) return true;
             int error;

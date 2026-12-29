@@ -117,9 +117,12 @@ step, a rejected update or a source kick.
   solver. Rotation, scaling, split sources, recorded mass fluxes, WENO,
   multiple species and distributed subcycles retain their existing
   routes. See the [full-node comparison](benchmark/cuda_hydro/ader_entropy.md).
-* **2D Euler on compute capabilities 6.1 and 8.0.** Each half-warp evaluates a
-  separate cell in the entropy and CFL kernels or a separate local
-  ADER face. Imported or mass-recording faces keep the original launch.
+* **2D Euler warp packing.** On compute capabilities 6.1 and 8.6, synchronized
+  RK and ADER entropy updates assign one 16-point cell to each half-warp.
+  Each cell independently updates or retains its tracer. An unpaired final
+  cell uses the same warp with stores disabled in the unused half.
+  Subcycled entropy, CFL and local ADER faces use paired work on 6.1 and
+  8.0. Imported or mass-recording faces keep the original launch.
   In the SM61 and SM80 builds, the predictor reuses time-independent
   fluxes on the first Picard sweep and keeps the quadrature sum in its
   original order.

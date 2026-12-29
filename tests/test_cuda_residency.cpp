@@ -34,6 +34,43 @@ void equalFields(auto const &a, auto const &b) {
     EXPECT_LT(worst, 2.e-11);
 }
 
+TEST(CudaResidency, SynchronizedEntropySeparatesHalfWarpsAndHandlesOddTail) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    ScopedMode const gpu(Mode::gpu);
+    namespace h = astro_cuda::hydro;
+    // Three independent periodic cells keep transport uniform. The cold cell
+    // keeps its tracer while its partner and the unpaired last cell update.
+    h::CellMetrics metrics;
+    std::array<h::Cell<2>, 3> cells{};
+    for (int i = 0; i < 3; ++i) {
+        cells[i].metric = metrics.get(1., 0., 0);
+        for (int d = 0; d < 2; ++d) cells[i].low[d] = cells[i].high[d] = i;
+    }
+    auto device = h::Device<2, false>::create(h::basis<2>(), cells.data(), 3, metrics,
+        {2., .001, {}, false, true, 0.});
+    auto const &time = h::spaceTime<2>();
+    for (bool ader : {false, true}) {
+        SCOPED_TRACE(ader);
+        for (int cold : {0, 1}) {
+            SCOPED_TRACE(cold);
+            std::array<h::Modes<2, false>, 3> state{};
+            for (int i = 0; i < 3; ++i) {
+                auto &u = state[i].value;
+                u[0][0] = i == cold ? 4. : 0.;
+                u[2][0] = 1.;
+                u[3][0] = i == cold ? 8.25 : 1.;
+                u[4][0] = .75;
+            }
+            device->sync(state.data(), nullptr, 0, 0, -1);
+            device->refresh(.0001, nullptr);
+            ASSERT_TRUE(device->synchronizedStep(ader ? &time : nullptr, .1, time.projectTime[0]));
+            device->eulerRead(state.data(), 3);
+            for (int i = 0; i < 3; ++i)
+                EXPECT_NEAR(state[i].value[4][0], i == cold ? .75 : 1., 2.e-13);
+        }
+    }
+}
+
 TEST(CudaResidency, HostCorrectionsKeepTheirExactBits) {
     if (!astro_cuda::available()) GTEST_SKIP();
     ScopedMode const gpu(Mode::gpu);
