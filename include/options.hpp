@@ -21,9 +21,11 @@
 #include "chemistry.hpp"
 #include "cosmology.hpp"
 #include "gravity.hpp"
+#include "lightcone_parameters.hpp"
 #include "lpt_parameters.hpp"
 #include "multigroup.hpp"
 #include "riemann_solver.hpp"
+#include "rockstar_settings.hpp"
 #include "scf.hpp"
 
 enum class RotationClock : int { physical, supercomoving };
@@ -95,6 +97,8 @@ struct Options {
         } omega;
         cosmology::ScaleFactor scale;
     } grid;
+
+    rockstar::Settings rockstar;
 
     struct Initial {
         double totalMass = 1.0e-3;
@@ -238,6 +242,8 @@ struct Options {
         int interval = 0;    // Endpoints only unless the problem specifies a cadence.
     } output;
 
+    lightcone::Parameters lightcone;
+
     struct Checkpoint {
         std::string restart;
         int interval = 100;
@@ -271,6 +277,9 @@ struct Options {
         auto& scale = grid.scale;
         ar & scale.initial & scale.rate & scale.hubbleConstant & scale.omegaRadiation;
         ar & scale.omegaMatter & scale.omegaCurvature & scale.omegaLambda & scale.contracting;
+        ar & rockstar.enabled;
+        if (rockstar.enabled)
+            ar & rockstar.linkingLength & rockstar.softening;
         ar & initial.totalMass & initial.particleCount;
         auto& background = lpt.background;
         ar & background.hubble & background.omegaB & background.omegaC;
@@ -344,6 +353,9 @@ struct Options {
         if (run.problem == "scf")
             ar & scf;
         ar & output.enabled & output.interval;
+        ar & lightcone.enabled;
+        if (lightcone.enabled)
+            ar & lightcone.mapSize & lightcone.directory & lightcone.observerTime & lightcone.interval;
         ar & checkpoint.restart & checkpoint.interval;
         ar & mcfld.packetsPerCell & mcfld.maxPackets & mcfld.seed;
         ar & mcfld.diffusionThreshold & mcfld.subcellInterface;

@@ -213,6 +213,14 @@ public:
         auto &step = report_.step;
         auto const &scale = config_.scale;
         report_.particles = block_.particles.size();
+        auto const &options = getOptions();
+        std::optional<lightcone::View> view;
+        if (options.output.enabled && options.lightcone.enabled) {
+            checked([&] {
+                view.emplace(options.lightcone, scale, config_.length, end, block_.total,
+                    step.cycle, step.time, step.expansion, me_);
+            });
+        }
         finish(0);
         output(block_, config_, step, true, step.time == end);
         while (step.time < end) {
@@ -226,16 +234,23 @@ public:
             }
             double const first = scale.advance(step.expansion, 0.5 * dt.physical).conformal;
             checked([&] {
+                auto const shell = view ? view->begin(dt) : std::nullopt;
                 for (std::size_t i = 0; i < force_.size(); ++i) {
                     auto body = block_.particles[i];
                     detail::kickDrift(body, force_[i], first,
-                        dt.supercomoving, config_.length);
+                        dt.supercomoving, config_.length, shell ? &*shell : nullptr);
                 }
             });
             finish(dt.conformal - first);
             step.expansion = dt.end;
             step.time = dt.physical == remaining ? end : step.time + dt.physical;
             report_.particleSteps += block_.particles.size();
+            if (view) {
+                int const interval = options.checkpoint.interval;
+                bool const save = interval && step.cycle % interval == 0;
+                if (view->due(step.cycle, save))
+                    checked([&] { view->finish(step.cycle, save); });
+            }
             output(block_, config_, step, false, step.time == end);
         }
         auto totals = ordered<Totals>(1, [&](Totals &row) {
