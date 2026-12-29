@@ -8,6 +8,7 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -373,7 +374,8 @@ public:
                         if constexpr (!scalar) {
                             // h_TT makes the mixed-index kinetic stress nonsymmetric.
                             if (i != j) {
-                                return 0.5 * (m.stress(i, j) + m.stress(j, i));
+                                // Each product may be finite even when their sum overflows.
+                                return std::midpoint(m.stress(i, j), m.stress(j, i));
                             }
                         }
                         return m.stress(i, j);

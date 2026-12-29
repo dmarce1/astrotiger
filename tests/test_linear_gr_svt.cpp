@@ -35,6 +35,64 @@ struct Samples {
     }
 };
 
+TEST(LinearGrSvt, UniformExtremeOffDiagonalStressDoesNotRadiate) {
+    Samples<1> s(4);
+    // Exercise the source interface directly. Both mixed components are
+    // finite and constant, so subtracting their mean must leave exact zero.
+    for (double sign : {1., -1.}) {
+        s.solve([&](int, int) {
+            return Matter{0x1p1023, {0., 0x1p1023, sign * 0x1p1023}, {0., 1., sign}};
+        });
+        s.solver.advance(0.01, 1., s.cells, s.du);
+        for (auto const &cell : s.cells) {
+            EXPECT_EQ(cell[0].geometry.dt, Spatial{});
+        }
+    }
+}
+
+TEST(LinearGrSvt, RecoveredValenciaStressCanExceedHalfRange) {
+    // A weak plus wave swaps the two transverse metric coefficients.
+    // The repeated hot state has equal physical momentum along y and z.
+    // Shrink the box with the energy scale to keep the shift perturbative.
+    constexpr double length = 2.2e-153, amplitude = 1.e-4;
+    constexpr double energy = (1 - 1.5e-9) * std::numeric_limits<double>::max();
+    constexpr double momentum = (1 - 2.e-10) * energy;
+    Dg<1, 1> grid(4, {}, length);
+    grid.initialize([](auto const &x) {
+        State u{};
+        double const h = x[0] < length / 2 ? amplitude : -amplitude;
+        u.geometry.h[3] = h;
+        u.geometry.h[5] = -h;
+        double const volume = std::sqrt(1 - h * h);
+        double const mass = 1.e-7 * energy;
+        u.fluid = {0., volume * momentum * std::sqrt((1 + h) / 2),
+            volume * momentum * std::sqrt((1 - h) / 2), volume * mass, volume * (energy - mass)};
+        return u;
+    });
+    std::array<Matter, 4> source{};
+    int c = 0;
+    grid.forEachNode([&](auto const &, State const &u, double, auto const &) {
+        valencia::Point const gas(Metric{}(u.geometry), u.fluid, 5. / 3);
+        auto const &v = gas.primitive.velocity;
+        double const a = gas.momentum[1] * v[2], b = gas.momentum[2] * v[1];
+        EXPECT_TRUE(std::isfinite(a) && std::isfinite(b));
+        EXPECT_GT(a, std::numeric_limits<double>::max() - b);
+        EXPECT_GT(gas.primitive.pressure, 0.);
+        double const h = u.geometry.h[3];
+        EXPECT_LT((1 + h) * v[1] * v[1] + (1 - h) * v[2] * v[2], 1.);
+        EXPECT_LT(std::abs(u.geometry.shift[1]), 0.1);
+        source[c++] = {gas.energy, gas.momentum, v};
+    });
+    // Isolate one tensor stage from the gas flux update. The symmetric
+    // yz component is identical in all cells, hence no cross acceleration.
+    Samples<1> s(4);
+    s.solve([&](int i, int) { return source[i]; });
+    s.solver.advance(0.01, 1., s.cells, s.du);
+    for (auto const &cell : s.cells) {
+        EXPECT_EQ(cell[0].geometry.dt[4], 0.);
+    }
+}
+
 TEST(LinearGrSvt, ScalarLimitAndTransverseShift) {
     constexpr int n = 15;
     Samples<1> s(n);
