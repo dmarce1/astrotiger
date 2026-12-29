@@ -1,6 +1,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <span>
 
 #include <gtest/gtest.h>
 
@@ -30,18 +31,19 @@ auto totals(Gas const& gas, dust::Mesh const& grains, amr::M1Mesh const& light, 
         }
     }
     double const volume = 1. / grains.size();
-    for (std::size_t i = 0; i < grains.size(); ++i) {
-        auto const& u = grains[i];
-        for (int d = 0; d < 3; ++d) {
-            sum[d] += volume * u.momentum[d];
-            sum[4] += .5 * volume * u.momentum[d] * u.momentum[d] / u.rho;
+    for (std::size_t i = 0; i < grains.size(); ++i)
+        for (auto const& u : grains.cell(i)) {
+            for (int d = 0; d < 3; ++d) {
+                sum[d] += volume * u.momentum[d];
+                sum[4] += .5 * volume * u.momentum[d] * u.momentum[d] / u.rho;
+            }
+            sum[5] += volume * u.rho;
         }
-        sum[5] += volume * u.rho;
-    }
     return sum;
 }
 
-void checkThreeMeshes(int gasWidth, int dustWidth, int lightWidth, bool regrid) {
+void checkThreeMeshes(
+    int gasWidth, int dustWidth, int lightWidth, bool regrid, std::size_t bins = 1) {
     Gas gas(gasWidth, regrid ? 1 : 0, amr::LayoutMode::octree, 2);
     gas.initialize([=](auto const& x) {
         Gas::State u;
@@ -61,10 +63,12 @@ void checkThreeMeshes(int gasWidth, int dustWidth, int lightWidth, bool regrid) 
         std::sqrt(std::sqrt(1.e-4 / c.aR)) * c.kB / ((Gas::State::kGamma - 1) * c.amu * .01);
     amr::RadiationHydro m1(gas, light, mu, Opacities{5, 8, 3}, ratio);
     // Uniform velocity prevents a kinetic energy loss from finite-volume mixing.
-    dust::Mesh grains(dustWidth);
+    constexpr std::array sizes{dust::Grain{.01, 2.}, dust::Grain{.001, 2.}};
+    dust::Mesh grains(dustWidth, bins);
     for (std::size_t i = 0; i < grains.size(); ++i)
-        grains[i] = {.25, {.01, -.005, .0025}};
-    dust::Hydro coupled(gas, grains, dust::Grain{.01, 2.});
+        for (auto& u : grains.cell(i))
+            u = {.25 / bins, {.01 / bins, -.005 / bins, .0025 / bins}};
+    dust::Hydro coupled(gas, grains, std::span(sizes).first(bins));
     auto const before = totals(gas, grains, light, lightWidth);
     if (regrid)
         ASSERT_TRUE(gas.adapt(.1));
@@ -72,7 +76,9 @@ void checkThreeMeshes(int gasWidth, int dustWidth, int lightWidth, bool regrid) 
     EXPECT_DOUBLE_EQ(dt, .001);
     EXPECT_GT(m1.lastRadiationCycles(), 0u);
     EXPECT_LT(light.state(0)[0][3], 2.e-4);
-    EXPECT_LT(grains[0].momentum[0], .01);
+    EXPECT_LT(grains(0, 0).momentum[0], .01 / bins);
+    if (bins > 1)
+        EXPECT_LT(grains(0, 1).momentum[0], grains(0, 0).momentum[0]);
     auto const after = totals(gas, grains, light, lightWidth);
     for (int f = 0; f < 6; ++f)
         EXPECT_NEAR(after[f], before[f], 3.e-13) << "field " << f;
@@ -84,6 +90,11 @@ TEST(DustRadiation, FineDustAndCoarseM1) {
 
 TEST(DustRadiation, CoarseDustWithIndependentGasRegrid) {
     checkThreeMeshes(8, 2, 4, true);
+}
+
+TEST(DustRadiation, MultipleSizesShareTheIndependentDustMesh) {
+    checkThreeMeshes(4, 8, 2, false, 2);
+    checkThreeMeshes(8, 2, 4, true, 2);
 }
 
 }    // namespace

@@ -2688,10 +2688,11 @@ refines the gas while keeping radiation uniform. The gray source uses
 volume quadrature on the finer cell at every overlap. Physical boundary
 examples, multigroup problems and MMS keep their existing solvers.
 
-[Single-size dust](DUST.md) advances on a separate periodic finite-volume
-grid. It exchanges momentum and heat with the gas through implicit Epstein
-drag. Use `dust_hydro` for gas and dust alone, or pass the existing coupled
-Euler and M1 driver to `dust::Hydro::advanceWith` for three independent meshes.
+[Dust](DUST.md) advances a runtime list of grain sizes on one periodic
+finite-volume grid. All sizes exchange momentum with the gas in a single
+implicit Epstein solve. Drag heats the gas. Run `dust_hydro 4 8 0.001 2 0.05 8`
+for eight sizes, or pass the existing Euler and M1 driver to
+`dust::Hydro::advanceWith` for three independent meshes.
 
 ### Rigid rotation of the 3D mesh
 

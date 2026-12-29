@@ -134,8 +134,32 @@ TEST(DustTransport, NonuniformCounterflowsConserveAllFourFields) {
         EXPECT_NEAR(after[d], before[d], 2.e-12);
 }
 
+TEST(DustTransport, AllBinsUseOneMeshAndTheFastestBinSetsTheStep) {
+    Mesh mesh(4, 9);
+    ASSERT_EQ(mesh.size(), 64u);
+    ASSERT_EQ(mesh.bins(), 9u);
+    ASSERT_EQ(mesh.cell(0).size(), mesh.bins());
+    for (std::size_t s = 0; s < mesh.bins(); ++s)
+        mesh(0, s) = {2., {s % 2 ? -1. : 1., -double(s), 0.}};
+    double const limit = .125 / 4.5;
+    ASSERT_DOUBLE_EQ(mesh.timeStep(), limit);
+    EXPECT_THROW(mesh.transport(2 * limit), std::invalid_argument);
+    mesh.transport(limit);
+    for (std::size_t s = 0; s < mesh.bins(); ++s) {
+        Mesh reference(4);
+        reference[0] = {2., {s % 2 ? -1. : 1., -double(s), 0.}};
+        reference.transport(limit);
+        for (std::size_t i = 0; i < mesh.size(); ++i) {
+            EXPECT_EQ(mesh.cell(i)[s].rho, reference[i].rho);
+            EXPECT_EQ(mesh(i, s).momentum, reference[i].momentum);
+        }
+    }
+}
+
 TEST(DustTransport, InvalidInputsAndRejectedSteps) {
     constexpr auto inf = std::numeric_limits<double>::infinity();
+    EXPECT_THROW(Mesh(2, 0), std::invalid_argument);
+    EXPECT_THROW(Mesh(2, std::numeric_limits<std::size_t>::max()), std::length_error);
     EXPECT_THROW(Mesh(0), std::invalid_argument);
     EXPECT_THROW(Mesh(-1), std::invalid_argument);
     EXPECT_THROW(Mesh(std::numeric_limits<int>::max()), std::length_error);

@@ -9,6 +9,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -74,7 +75,11 @@ class CoupledStep {
 public:
     CoupledStep(Gas &gas, Stamp g, LeafMesh &dust, Stamp d, Grain grain, double time = 0,
         std::size_t steps = 0)
-      : gas_(gas), transport_(dust), source_(gas, dust, grain), plan_(gas, g, dust, d),
+      : CoupledStep(gas, g, dust, d, std::span<Grain const>(&grain, 1), time, steps) {}
+
+    CoupledStep(Gas &gas, Stamp g, LeafMesh &dust, Stamp d, std::span<Grain const> grains,
+        double time = 0, std::size_t steps = 0)
+      : gas_(gas), transport_(dust), source_(gas, dust, grains), plan_(gas, g, dust, d),
         time_(time), steps_(steps) {}
 
     double time() const { return time_; }
@@ -115,7 +120,7 @@ private:
             if (!++next.revision) throw std::overflow_error("Dust revision exhausted");
             releaseScratch();
             candidate = std::make_unique<LeafMesh>(mesh.baseWidth(), mesh.maxLevel(),
-                std::move(layout), mesh.reversed());
+                std::move(layout), mesh.reversed(), mesh.bins());
         });
         if (candidate) {
             remap::transfer(links, mesh, *candidate, report);
@@ -168,6 +173,7 @@ public:
     // not mutate either mesh or enter any collective.
     StepReport advance(Links const &links, Stamp gas, Stamp dust, double finalTime,
         auto const &check) {
+        source_.checkConfiguration();
         double const end = endpoint(gas, dust, finalTime);
         auto const updates = gas_.lastCellUpdates();
         auto const fineSteps = gas_.lastFineSteps();

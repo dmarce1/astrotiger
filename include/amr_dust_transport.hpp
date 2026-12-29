@@ -121,21 +121,28 @@ class LeafTransport {
         auto const stride = box.strides();
         int const n = mesh_.baseWidth() * amr::refinementPower(level);
         double const volumeRatio = 1. / (double(ratio_) * ratio_ * ratio_);
+        auto const bins = mesh_.bins();
         auto const apply = [&](Face const &face) {
-            State other;
-            if (mesh_.owns(face.patch)) other = mesh_.state(face.patch)[face.slot];
-            else {
-                auto const *row = peers[mesh_.owner(face.patch)].data.data() + 4 * face.slot;
-                other = {row[0], {row[1], row[2], row[3]}};
-            }
+            auto const site = mesh_.owner(face.patch);
+            auto const offset = face.slot * bins;
+            auto const *halo = mesh_.owns(face.patch) ? nullptr :
+                peers[site].data.data() + 4 * offset;
             // Use the same oriented fine-volume transfer on both sides.
             // A coarse update sums the subfaces in child order.
             bool const coarse = mesh_.region(face.patch).level > level;
-            auto const &local = u[face.index];
-            auto const flux = transport_detail::transfer(face.incoming ? other : local,
-                face.incoming ? local : other, face.axis, dt, coarse ? n * ratio_ : n);
             double const weight = coarse ? volumeRatio : 1.;
-            add(v[face.index], flux, face.incoming ? weight : -weight);
+            for (std::size_t k = 0; k < bins; ++k) {
+                State other;
+                if (halo) {
+                    auto const *row = halo + 4 * k;
+                    other = {row[0], {row[1], row[2], row[3]}};
+                } else other = mesh_.state(face.patch)[offset + k];
+                auto const i = face.index * bins + k;
+                auto const &local = u[i];
+                auto const flux = transport_detail::transfer(face.incoming ? other : local,
+                    face.incoming ? local : other, face.axis, dt, coarse ? n * ratio_ : n);
+                add(v[i], flux, face.incoming ? weight : -weight);
+            }
         };
         auto const &faces = boundary_[p];
         auto face = faces.begin();
@@ -145,9 +152,12 @@ class LeafTransport {
                 while (face != faces.end() && face->order <= 3LL * std::int64_t(i) + d) apply(*face++);
                 if (x[d] + 1 == box.upperBound(d)) continue;
                 auto const j = i + stride[d];
-                auto const f = transport_detail::transfer(u[i], u[j], d, dt, n);
-                add(v[i], f, -1.);
-                add(v[j], f, 1.);
+                for (std::size_t k = 0; k < bins; ++k) {
+                    auto const left = i * bins + k, right = j * bins + k;
+                    auto const f = transport_detail::transfer(u[left], u[right], d, dt, n);
+                    add(v[left], f, -1.);
+                    add(v[right], f, 1.);
+                }
             }
         });
         while (face != faces.end()) apply(*face++);
@@ -216,13 +226,14 @@ private:
             peers.resize(routes_.size());
             for (std::size_t site = 0; site < routes_.size(); ++site) {
                 auto &peer = peers[site];
-                peer.expected = 4 * routes_[site].receive;
-                peer.data.reserve(4 * routes_[site].send.size());
-                for (auto const &[p, i] : routes_[site].send) {
-                    auto const &u = mesh_.state(p)[i];
-                    peer.data.push_back(u.rho);
-                    peer.data.insert(peer.data.end(), u.momentum.begin(), u.momentum.end());
-                }
+                auto const words = 4 * mesh_.bins();
+                peer.expected = words * routes_[site].receive;
+                peer.data.reserve(words * routes_[site].send.size());
+                for (auto const &[p, i] : routes_[site].send)
+                    for (auto const &u : mesh_.cell(p, i)) {
+                        peer.data.push_back(u.rho);
+                        peer.data.insert(peer.data.end(), u.momentum.begin(), u.momentum.end());
+                    }
             }
         });
         auto traffic = counts_;

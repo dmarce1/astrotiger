@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -113,31 +114,45 @@ inline void validate(State const& u) {
 
 class Mesh {
     int width_;
+    std::size_t bins_;
     std::vector<State> cells_, next_;
 
 public:
-    explicit Mesh(int width)
-      : width_(width) {
+    explicit Mesh(int width, std::size_t bins = 1)
+      : width_(width), bins_(bins) {
         if (width <= 0)
             throw std::invalid_argument("Expected a positive dust mesh width");
+        if (!bins)
+            throw std::invalid_argument("Expected at least one dust grain size");
         std::size_t const n = width;
-        if (n > cells_.max_size() / n / n)
+        if (n > cells_.max_size() / n / n / bins)
             throw std::length_error("Dust mesh is too large");
-        cells_.resize(n * n * n);
+        cells_.resize(n * n * n * bins);
     }
 
     int width() const {
         return width_;
     }
+    // Bins are contiguous within each cell. All bins reuse one mesh
+    // and the same transport workspace, sized for a single bin.
     std::size_t size() const {
-        return cells_.size();
+        return cells_.size() / bins_;
     }
-    State& operator[](std::size_t i) {
-        return cells_[i];
+    std::size_t bins() const { return bins_; }
+    State& operator()(std::size_t i, std::size_t bin) {
+        return cells_[i * bins_ + bin];
     }
-    State const& operator[](std::size_t i) const {
-        return cells_[i];
+    State const& operator()(std::size_t i, std::size_t bin) const {
+        return cells_[i * bins_ + bin];
     }
+    std::span<State> cell(std::size_t i) {
+        return std::span(cells_).subspan(i * bins_, bins_);
+    }
+    std::span<State const> cell(std::size_t i) const {
+        return std::span(cells_).subspan(i * bins_, bins_);
+    }
+    State& operator[](std::size_t i) { return (*this)(i, 0); }
+    State const& operator[](std::size_t i) const { return (*this)(i, 0); }
     std::size_t index(std::array<int, 3> const& x) const {
         return (std::size_t(x[0]) * width_ + x[1]) * width_ + x[2];
     }
@@ -170,9 +185,14 @@ private:
     void transportChecked(double dt) {
         if (width_ == 1)
             return;
+        for (std::size_t bin = 0; bin < bins_; ++bin)
+            transportBin(dt, bin);
+    }
+
+    void transportBin(double dt, std::size_t bin) {
         // Cancel incoming and outgoing transfers before adding the old state.
         // Even a uniform flow can overflow if the incoming face is added first.
-        next_.assign(cells_.size(), State{});
+        next_.assign(size(), State{});
         std::size_t const n = width_;
         std::array<std::size_t, 3> const stride{n * n, n, 1};
         for (int x = 0; x < width_; ++x) {
@@ -184,7 +204,7 @@ private:
                         auto const j =
                             pos[d] + 1 == width_ ? i - (n - 1) * stride[d] : i + stride[d];
                         auto const f =
-                            transport_detail::transfer(cells_[i], cells_[j], d, dt, width_);
+                            transport_detail::transfer((*this)(i, bin), (*this)(j, bin), d, dt, width_);
                         next_[i].rho -= f.rho;
                         next_[j].rho += f.rho;
                         for (int a = 0; a < 3; ++a) {
@@ -195,13 +215,18 @@ private:
                 }
             }
         }
-        for (std::size_t i = 0; i < cells_.size(); ++i) {
-            next_[i].rho += cells_[i].rho;
+        for (std::size_t i = 0; i < next_.size(); ++i) {
+            auto const& u = (*this)(i, bin);
+            next_[i].rho += u.rho;
             for (int d = 0; d < 3; ++d)
-                next_[i].momentum[d] += cells_[i].momentum[d];
+                next_[i].momentum[d] += u.momentum[d];
             validate(next_[i]);
         }
-        cells_.swap(next_);
+        if (bins_ == 1)
+            cells_.swap(next_);
+        else
+            for (std::size_t i = 0; i < next_.size(); ++i)
+                (*this)(i, bin) = next_[i];
     }
 };
 
