@@ -470,7 +470,7 @@ public:
         }
 #endif
         for (size_t i = 0; i < out.size(); ++i) {
-            out[i] *= 0.5 * initial_[i].mass;
+            out[i] = dark_matter::detail::bindingEnergy(initial_[i].mass, out[i]);
         }
     }
 
