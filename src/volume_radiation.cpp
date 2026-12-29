@@ -620,6 +620,7 @@ void runVolumeRadiation(Run const& run) {
         if (run.name == "emitting_sphere_3d_m1") return volume::adaptiveSphere<volume::M1>(run);
         if (run.name == "emitting_sphere_3d_m2") return volume::adaptiveSphere<volume::M2>(run);
         if (run.name == "emitting_sphere_3d_m3") return volume::adaptiveSphere<volume::M3>(run);
+        if (run.name == "emitting_sphere_3d_m4") return volume::adaptiveSphere<volume::M4>(run);
         if (run.name == "radiation_3d_m1" || run.name == "radiation_front_3d_m1" ||
             run.name == "gaussian_pulse_3d_m1" || run.name == "marshak_3d_m1" ||
             run.name == "su_olson_3d_m1")
