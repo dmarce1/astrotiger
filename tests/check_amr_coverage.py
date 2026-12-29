@@ -625,6 +625,32 @@ class Traffic(unittest.TestCase):
                 with self.subTest(name=name, key=key), self.assertRaises(ValueError):
                     coverage.inspect(name, "rad", 12, re.sub(rf"\b{key}=\S+", f"{key}=0", log), counts)
 
+    def test_radiative_acoustic(self):
+        cases, _ = coverage.read_manifest()
+        for name, degree in coverage.WAVE_SLAB.items():
+            self.assertEqual(cases[name], ["rad", 48, .8])
+            flags = coverage.options(name, *cases[name])
+            for flag in ("--grid.order=1", "--run.finalTime=.013", "--amr.blockSize=4"):
+                self.assertIn(flag, flags)
+            log = (f"problem={name} final_time=.013 width=48 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=20 cells=80 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=3 cell_updates=240\n"
+                   f"angular_degree={degree}\nsteps=3 energy_residual=1e-15 c_over_chat=1 "
+                   "initial_mass=1 mass=1 initial_energy=1e16 energy=1e16 initial_momentum=0 momentum=1e-7 "
+                   "measured_speed=.129 phase_speed=.129 damping=.02 measured_damping=.02 "
+                   f"measured_amplitude={math.exp(-.02 * .013)} mode_error=0\n")
+            counts = dict(localities=2, halo_buffers=6, halo_bytes=96 * (degree + 5),
+                          transfer_bytes=97 + 320 * (degree + 5), transfer_buffers=2, remote_cells=40,
+                          mixed_faces=4, remote_mixed_faces=2, remote_active_mixed_faces=2,
+                          validation_reductions=4)
+            coverage.inspect(name, "rad", 48, log, counts)
+            for key in ("remote_active_mixed_faces", "halo_bytes", "transfer_bytes", "remote_cells"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 48, log, {**counts, key: counts[key] - 1})
+            for key in ("mass", "momentum", "energy", "measured_amplitude", "measured_damping", "mode_error", "energy_residual"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 48, re.sub(rf"\b{key}=\S+", f"{key}=-1", log), counts)
+
     def test_advected_pulse(self):
         cases, _ = coverage.read_manifest()
         for name, degree in coverage.PULSE_SLAB.items():

@@ -87,7 +87,8 @@ EQUILIBRIUM = {f"equilibrium_sphere_m{n}": n for n in (1, 2, 3)}
 ENSMAN = {f"ensman_{mode}_m{n}": n for mode in ("heating", "cooling") for n in (1, 2, 3)}
 WALL_SLAB = {**MARSHAK, **SU_OLSON, **RADIAL, **EQUILIBRIUM, **ENSMAN}
 PULSE_SLAB = {f"advected_pulse_m{n}": n for n in (1, 2, 3)}
-SLAB_MOMENTS = {SLAB_P1: 1, **PULSE_SLAB, **AXIAL, **GRAY_SLAB, **WALL_SLAB}
+WAVE_SLAB = {f"radiative_acoustic_m{n}": n for n in (1, 2, 3)}
+SLAB_MOMENTS = {SLAB_P1: 1, **PULSE_SLAB, **WAVE_SLAB, **AXIAL, **GRAY_SLAB, **WALL_SLAB}
 PULSES = ("gaussian_pulse", "gaussian_pulse_m1", *AXIAL, *P1_FAMILIES.values())
 STATIONARY = ("gaussian_pulse_p0", "gaussian_pulse_m0", "radiation_p0", "radiation_m0")
 CUBES = ("gaussian_pulse_3d_p0", "gaussian_pulse_3d_m0", "radiation_3d_p0", "radiation_3d_m0")
@@ -100,7 +101,7 @@ DG_VOLUMES = ("gresho_3d", "kelvin_helmholtz_3d", ROTOR, *(name + "_3d" for name
 
 def options(problem, family, width, threshold=0.08):
     # Fix one synchronized step and a static hierarchy for the comparison.
-    block = 4 if problem in ("sedov_3d", "cosmology_3d", "double_mach", SLAB_P1, *AXIAL, *WALL_SLAB, *PULSE_SLAB, *MHD_LINES) else 2
+    block = 4 if problem in ("sedov_3d", "cosmology_3d", "double_mach", SLAB_P1, *AXIAL, *WALL_SLAB, *PULSE_SLAB, *WAVE_SLAB, *MHD_LINES) else 2
     stop = ".0001" if problem == "cosmology_3d" else ".00001"
     if problem in MONOPOLES:
         stop = ".001"
@@ -112,6 +113,8 @@ def options(problem, family, width, threshold=0.08):
         stop = "200"
     if problem in PULSE_SLAB:
         stop = "4.5e-10"
+    if problem in WAVE_SLAB:
+        stop = ".013"
     if problem == CUBE_P1:
         stop = ".023"
     if problem in VOLUME_TUBES or problem in PHYSICAL:
@@ -176,7 +179,7 @@ def read_manifest():
     manifest = json.loads(MANIFEST.read_text(), object_pairs_hook=unique)
     cases, pilots = manifest["cases"], manifest["pilots"]
     dedicated = manifest["dedicated"]
-    if (manifest["schema"] != 1 or len(cases) != 40 + len(PULSE_SLAB) + len(WALL_SLAB) + len(GRAY_SLAB) + len(PULSES) + len(MONOPOLES) +
+    if (manifest["schema"] != 1 or len(cases) != 40 + len(WAVE_SLAB) + len(PULSE_SLAB) + len(WALL_SLAB) + len(GRAY_SLAB) + len(PULSES) + len(MONOPOLES) +
             len(DG_VOLUMES) + len(ADVECTED) + len(VOLUME_TUBES) + len(VOLUME_MOMENTS) + len(PHYSICAL) +
             len(MHD_TUBES) or
             set(cases) & dedicated.keys() or
@@ -267,6 +270,8 @@ def inspect(problem, family, width, output, traffic):
         stop = 200
     if problem in PULSE_SLAB:
         stop = 4.5e-10
+    if problem in WAVE_SLAB:
+        stop = .013
     if problem == CUBE_P1:
         stop = .023
     if (dimensions != expected or setup["problem"] != problem or int(setup["width"]) != width or
@@ -359,6 +364,17 @@ def inspect(problem, family, width, output, traffic):
                     traffic["transfer_buffers"] != 2 or traffic["transfer_bytes"] != 71 + 224 * (degree + 5)):
                 raise ValueError("invalid periodic pulse mesh or exchange")
             check_advected_balance(state)
+        if problem in WAVE_SLAB:
+            # Constant opacity, so the first exchange needs no extra value.
+            trace_values = (degree + 5) * steps
+            state = fields(output, "steps=")
+            if (setup["order"] != "1" or int(state["steps"]) != steps or
+                    int(mesh["patches"]) != 20 or cells != 80 or traffic["remote_cells"] != 40 or
+                    traffic["validation_reductions"] != steps + 1 or traffic["mixed_faces"] != 4 or
+                    traffic["remote_mixed_faces"] != 2 or traffic["remote_active_mixed_faces"] != 2 or
+                    traffic["transfer_buffers"] != 2 or traffic["transfer_bytes"] != 97 + 320 * (degree + 5)):
+                raise ValueError("invalid periodic acoustic mesh or exchange")
+            check_wave_balance(state)
         if (int(mesh["layout_changes"]) != 0 or not 0 < traffic["remote_cells"] < cells or
                 traffic["mixed_faces"] <= 0 or
                 not 0 <= traffic["remote_mixed_faces"] <= traffic["mixed_faces"] or
@@ -564,6 +580,32 @@ def check_equilibrium_balance(state):
         raise ValueError("invalid equilibrium sphere source or energy budget")
 
 
+def check_wave_balance(state):
+    c = 2.99792458e10
+    mass, energy, momentum = (float(state[k]) for k in ("initial_mass", "initial_energy", "initial_momentum"))
+    if (not 0 < min(mass, energy) or not all(math.isfinite(x) for x in (mass, energy, momentum)) or
+            not math.isclose(mass, float(state["mass"]), rel_tol=1e-10) or
+            not math.isclose(energy, float(state["energy"]), rel_tol=1e-8) or
+            not abs(momentum - float(state["momentum"])) < 1e-8 * energy / c or
+            float(state["c_over_chat"]) != 1 or not 0 <= float(state["energy_residual"]) < 1e-8):
+        raise ValueError("invalid radiative acoustic balance")
+    if (not 0 < float(state["phase_speed"]) < 1 or not 0 < float(state["measured_speed"]) < 1 or
+            not all(math.isfinite(float(state[k])) for k in ("damping", "measured_damping")) or
+            not .98 < float(state["measured_amplitude"]) < 1.02 or not 0 <= float(state["mode_error"]) < .01):
+        raise ValueError("invalid radiative acoustic mode")
+    # The speed and decay fit describe the very same complex mode.
+    t = .013
+    amplitude = float(state["measured_amplitude"])
+    phase = math.tau * t * (float(state["measured_speed"]) - float(state["phase_speed"]))
+    decay = float(state["damping"])
+    if not 0 <= decay:
+        raise ValueError("invalid acoustic damping")
+    error = abs(amplitude * complex(math.cos(phase), math.sin(phase)) - math.exp(-t * decay))
+    if (not math.isclose(-math.log(amplitude) / t, float(state["measured_damping"]), abs_tol=1e-12) or
+            not math.isclose(error, float(state["mode_error"]), abs_tol=1e-13)):
+        raise ValueError("inconsistent radiative acoustic fit")
+
+
 def check_advected_balance(state):
     for key in ("mass", "momentum", "energy"):
         initial = float(state["initial_" + key])
@@ -576,14 +618,16 @@ def check_advected_balance(state):
         raise ValueError("invalid pulse temperature, velocity or energy residual")
 
 
-def check_advected_profile(rows, degree, state):
+def check_advected_profile(rows, degree, state, *, wave=False):
     moments = ["x", "E", "F_over_c", "P"] + (["Q"] if degree == 3 else [])
-    if rows.fieldnames != [*moments, "rho", "v", "p", "Tgas", "Trad", "x_comoving", "level", "dx"]:
+    comoving = [] if wave else ["x_comoving"]
+    if rows.fieldnames != [*moments, "rho", "v", "p", "Tgas", "Trad", *comoving, "level", "dx"]:
         raise ValueError("wrong advected pulse profile")
-    # Native pulse, CGS units, gamma = 5/3 and c/chat = 1.
+    # Native gas models, CGS units, gamma = 5/3 and c/chat = 1.
+    length, origin = (1, 0) if wave else (1024, -512)
     c, kb, hbar = 2.99792458e10, 1.380658e-16, 6.6260755e-27 / (2 * math.pi)
     ar = math.pi**2 * kb**4 / (15 * (hbar * c)**3)
-    gas_constant = kb / (2.33 * 1.6733e-24)
+    gas_constant = .01 * c**2 / 1e7 if wave else kb / (2.33 * 1.6733e-24)
     mass = momentum = energy = peak = speed = 0.
     edge = count = 0
     for row in rows:
@@ -595,10 +639,10 @@ def check_advected_profile(rows, degree, state):
         if level not in (0, 1):
             raise ValueError("invalid pulse level")
         span = 2 >> level
-        if (edge % span or dx != 1024 / (48 << level) or
-                not math.isclose(x, -512 + (edge + span / 2) * (1024 / 96), abs_tol=2e-13, rel_tol=0) or
-                not math.isclose(float(row["x_comoving"]), math.remainder(x - 1e6 * 4.5e-10, 1024),
-                                 abs_tol=2e-13, rel_tol=0) or min(rho, p, gas, rad, e) <= 0 or
+        if (edge % span or dx != length / (48 << level) or
+                not math.isclose(x, origin + (edge + span / 2) * (length / 96), abs_tol=2e-13, rel_tol=0) or
+                (not wave and not math.isclose(float(row["x_comoving"]), math.remainder(x - 1e6 * 4.5e-10, 1024),
+                                               abs_tol=2e-13, rel_tol=0)) or min(rho, p, gas, rad, e) <= 0 or
                 not abs(flux) <= e or not 0 < pressure <= e or
                 (degree == 3 and abs(float(row["Q"])) > pressure) or
                 not math.isclose(gas, p / (gas_constant * rho), rel_tol=1e-12) or
@@ -611,11 +655,15 @@ def check_advected_profile(rows, degree, state):
         energy += dx * (1.5 * p + .5 * rho * v * v + e)
         peak = max(peak, gas)
         speed = max(speed, abs(v - 1e6))
-    if count != 56 or edge != 96:
-        raise ValueError("incomplete pulse mesh")
-    for key, value in (("mass", mass), ("momentum", momentum), ("energy", energy),
-                       ("max_Tgas", peak), ("max_delta_v", speed)):
-        if not math.isclose(value, float(state[key]), rel_tol=1e-10):
+    if count != (80 if wave else 56) or edge != 96:
+        raise ValueError("incomplete periodic mesh")
+    values = dict(mass=mass, momentum=momentum, energy=energy)
+    if not wave:
+        values.update(max_Tgas=peak, max_delta_v=speed)
+    for key, value in values.items():
+        # The wave has near-zero net momentum, unlike the boosted pulse.
+        atol = 1e-14 * energy / c if wave and key == "momentum" else 0
+        if not math.isclose(value, float(state[key]), rel_tol=1e-10, abs_tol=atol):
             raise ValueError(f"pulse fields disagree with {key}")
 
 
@@ -761,9 +809,11 @@ def compare_pn(args, root, problem, width, *threshold):
         if problem in CUBES or problem == CUBE_P1:
             check_cube(rows, problem, width, int(report["mesh"]["cells"]))
             return dict(report, comparison="exact Cartesian profile", diagnostics=fields(output, "steps="))
-        if problem in PULSE_SLAB:
+        if problem in PULSE_SLAB or problem in WAVE_SLAB:
             state = fields(output, "steps=")
-            check_advected_profile(rows, PULSE_SLAB[problem], state)
+            check_advected_profile(rows, SLAB_MOMENTS[problem], state, wave=problem in WAVE_SLAB)
+            if problem in WAVE_SLAB:
+                return dict(report, comparison="exact acoustic fields and budgets", diagnostics=state)
             return dict(report, comparison="exact periodic pulse fields and budgets", diagnostics=state)
         if problem in ENSMAN:
             state = fields(output, "steps=")
@@ -1865,8 +1915,8 @@ def main():
             rejection(args, root, "sod", False)
             for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC, ROTOR, *VOLUME_TUBES, *PHYSICAL)),
                                   ("hlld", (ROTOR,)),
-                                  ("order-3", (*PULSES, *PULSE_SLAB, *GRAY_SLAB, *WALL_SLAB, *MONOPOLES, *VOLUME_MOMENTS)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
-                                  ("checkpoint", (*PULSE_SLAB, *ENSMAN, *EQUILIBRIUM_VOLUME, *OPTICAL_VOLUME)), ("missing-gamma", ADVECTED),
+                                  ("order-3", (*PULSES, *WAVE_SLAB, *PULSE_SLAB, *GRAY_SLAB, *WALL_SLAB, *MONOPOLES, *VOLUME_MOMENTS)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
+                                  ("checkpoint", (*WAVE_SLAB, *PULSE_SLAB, *ENSMAN, *EQUILIBRIUM_VOLUME, *OPTICAL_VOLUME)), ("missing-gamma", ADVECTED),
                                   ("order-2", ("radiation_hydro_3d", *VOLUME_TUBES, *PHYSICAL, *MHD_TUBES)), ("", pilots)):
                 for name in names:
                     rejection(args, root, name, True, reason)
