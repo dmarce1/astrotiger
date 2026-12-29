@@ -1122,6 +1122,12 @@ def compare_volume_moments(args, root, name, width, *threshold):
         if wall or sphere:
             state.update(fields(output, "source_integral=" if source or sphere else "boundary_left="))
         if not distributed:
+            # Matching field files cannot distinguish two identical distributed launches.
+            if (report["backend"] != "cpu" or int(report["sites"]) != 1 or
+                    report["steps"] != state["steps"] or
+                    any(int(report[k]) for k in ("remote_faces", "remote_mixed", "active_mixed",
+                                                 "halo_bytes", "halo_packets", "report_bytes", "report_packets"))):
+                raise ValueError(f"invalid serial Cartesian moment reference for {name}")
             reference = setup, state
             mesh = report["cells"], report["fine_cells"], report["corrected"]
     # Wall energy is summed per owner, with remote terms rounded to double.

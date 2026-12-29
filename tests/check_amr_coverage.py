@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmark"))
 import check_amr_coverage as coverage
@@ -249,6 +250,39 @@ class Coverage(unittest.TestCase):
         for key in ("energy_residual", "radiation_integral"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_volume_moments(work, dict(state, **{key: "nan"}), 24)
+
+    def test_cartesian_reference_requires_one_site(self):
+        name = "gaussian_pulse_3d_m1"
+        traffic = dict(remote_faces=4, remote_mixed=2, active_mixed=12, halo_bytes=704,
+                       halo_packets=22, report_bytes=256, report_packets=2)
+        peer = dict(sites=2, backend="cpu", **traffic)
+        local = dict(sites=1, backend="cpu", **dict.fromkeys(traffic, 0))
+
+        def compare(first):
+            reports = iter((first, peer))
+
+            def run(command, directory):
+                report = next(reports)
+                header = "x,y,z,E,Hx,Hy,Hz,rho,vx,vy,vz,gas_energy\n"
+                rows = (f"{x},{y},{z},1,0,0,0,0,0,0,0,0\n"
+                        for z, y, x in itertools.product((.25, .75), repeat=3))
+                (directory / (name + ".csv")).write_text(header + "".join(rows))
+                (directory / (name + ".11.slices.csv")).write_text("E\n1\n")
+                return (f"problem={name} order=1 final_time=.06\n"
+                        "nx=2 ny=2 nz=2 steps=11 energy_residual=0 radiation_integral=1 "
+                        "max_abs_Hz=0 max_z_energy_jump=0\n"
+                        "volume_m1 cells=15 fine_cells=8 corrected=0 steps=11 " +
+                        " ".join(f"{k}={v}" for k, v in report.items()))
+
+            with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+                    patches, "command", return_value=[]), mock.patch.object(patches, "run", run):
+                coverage.compare_volume_moments(None, Path(directory), name, 2)
+
+        compare(local)
+        for bad in (peer, dict(local, sites=2), dict(local, backend="cuda"),
+                    *(dict(local, **{k: 1}) for k in traffic)):
+            with self.subTest(report=bad), self.assertRaisesRegex(ValueError, "serial"):
+                compare(bad)
 
     def test_emitting_volume(self):
         state = dict(source_integral=.6, escape_integral=.1, radiation_integral=.25, c_over_chat=2)
