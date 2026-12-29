@@ -104,6 +104,9 @@ inline bool literatureFV(std::string_view name) {
 }
 
 inline bool volumeMomentFV(std::string_view name) {
+    if (name == "ensman_heating_3d_m1" || name == "ensman_heating_3d_m2" || name == "ensman_heating_3d_m3" ||
+        name == "ensman_cooling_3d_m1" || name == "ensman_cooling_3d_m2" || name == "ensman_cooling_3d_m3")
+        return true;
     if (name == "pressure_tube_3d_m1" || name == "pressure_tube_3d_m2" || name == "pressure_tube_3d_m3" ||
         name == "subcritical_shock_3d_m1" || name == "subcritical_shock_3d_m2" || name == "subcritical_shock_3d_m3" ||
         name == "supercritical_shock_3d_m1" || name == "supercritical_shock_3d_m2" || name == "supercritical_shock_3d_m3")

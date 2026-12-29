@@ -51,3 +51,38 @@ def check_blast(records, invoke, check):
                       and abs(final - initial - incoming) < 1e-8 * initial,
                       f"Wrong spherical {key} balance for {alias} on {layout}")
     _reject(invoke, fixed)
+
+
+def check_thermal(records, invoke, check):
+    for prefix in ("ensman_heating", "ensman_cooling"):
+        for degree in (1, 2, 3):
+            name = f"{prefix}_3d_m{degree}"
+            aliases = [f"{prefix}_m{degree}_3d"]
+            if degree == 1:
+                aliases.append(prefix + "_3d")
+            _capabilities(records[name], "runVolumeRadiation", aliases, 8, name, check)
+            uniform = invoke("--run.problem=" + name, "--run.finalTime=1")
+            check("width=8 order=1 " in uniform and "radiation_integral=" in uniform
+                  and f"volume_m{degree} " not in uniform, f"Lost uniform {name}")
+            for i, alias in enumerate([name, *aliases]):
+                layout = ["--amr.layout=octree", "--amr.blockSize=2"] if i else ["--amr.layout=patch"]
+                # Use one step to check dispatch and source normalization.
+                # The patch smoke test uses the default width. The octree
+                # check keeps the mixed coarse and fine levels at width 12.
+                width = 12 if i else 8
+                fixed = ["--run.problem=" + alias.replace("_", "-"), f"--grid.cellsPerAxis={width}",
+                         "--run.finalTime=1", "--amr.levels=1", "--amr.threshold=0.98",
+                         "--amr.regridInterval=0", "--radiation.clightRsla=1"]
+                log = invoke(*fixed, "--amr.subcycle=false", *layout)
+                fields = _fields(log)
+                # The center cells share one physical luminosity, including after refinement.
+                power = 1.e38 if prefix == "ensman_heating" else 0.
+                deposited = float(fields["source_integral"])
+                check(f"problem={name} " in log and f"volume_m{degree} " in log and "backend=cpu" in log
+                      and int(fields["steps"]) > 0 and float(fields["initial_integral"]) > 0
+                      and math.isclose(deposited, power, rel_tol=1.e-12)
+                      and math.isfinite(float(fields["escape_integral"]))
+                      and abs(float(fields["energy_residual"])) < 1.e-8,
+                      f"Wrong Cartesian thermal sphere budget for {alias}")
+        _reject(invoke, fixed)
+        invoke(*fixed, "--amr.subcycle=false", "--amr.ratio=3", rejection="amr.ratio=2")
