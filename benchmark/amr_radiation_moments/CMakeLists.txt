@@ -94,3 +94,7 @@ foreach(kind IN ITEMS m1 m2 m3 material marshak)
   register_volume_test(${prefix} ${target})
 endforeach()
 register_volume_test(VolumeSuOlson check_amr_volume_marshak --su-olson)
+
+add_executable(check_amr_volume_sphere ${root}/tests/check_amr_volume_sphere.cpp)
+target_link_libraries(check_amr_volume_sphere PRIVATE volume_owner_support)
+register_volume_test(VolumeSphere check_amr_volume_sphere)
