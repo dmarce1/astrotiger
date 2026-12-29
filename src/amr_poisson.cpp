@@ -23,11 +23,9 @@
 #include <utility>
 #include <vector>
 
-#ifdef OCTOII_DISTRIBUTED_GRAVITY
 #include <hpx/collectives/channel_communicator.hpp>
 #include <hpx/collectives/create_communicator.hpp>
 #include <hpx/serialization/vector.hpp>
-#endif
 
 #include "amr_collectives.hpp"
 #include "amr_launch.hpp"
@@ -42,9 +40,7 @@
 #endif
 
 namespace amr::distributed {
-#ifdef OCTOII_DISTRIBUTED_GRAVITY
 namespace c = hpx::collectives;
-#endif
 namespace {
 
 using Buffers = std::vector<std::vector<double>>;
@@ -86,10 +82,10 @@ struct Slabs {
 
 #include "amr_poisson_level.ipp"
 
-int coarseWidth() {
+int coarseWidth(int fallback) {
     auto const *value = std::getenv("OCTOII_POISSON_COARSE");
     if (!value) {
-        return 4;
+        return fallback;
     }
     auto const *end = value + std::string_view(value).size();
     int result = 0;
@@ -122,8 +118,6 @@ struct PeriodicPoisson::Impl {
     double background = 0;
     std::vector<Level> levels;
     std::vector<double> scratch;
-    std::vector<Read> sends;
-    std::vector<Write> receives;
     size_t bytes = 0, packets = 0;
 
     Impl(int width, double length, double gravitationalConstant, int cycles, bool useDevice,
@@ -146,8 +140,6 @@ struct PeriodicPoisson::Impl {
             return;
         }
 #endif
-        sends.resize(count);
-        receives.resize(count);
         // The local source must be available before the first solve.
         // Reserve level handles so its span remains valid on allocation.
         levels.reserve(std::bit_width(unsigned(n)));
@@ -168,6 +160,8 @@ struct PeriodicPoisson::Impl {
             levels.emplace_back(m, active, me, !gpu);
             auto const &fine = levels[levels.size() - 2];
             if (fine.x.size() && !aligned(fine, levels.back())) {
+                if (!gpu)
+                    plan(fine, levels.back());
                 workspace = std::max(workspace, (fine.x.size() / 2 + 2) * levels.back().plane);
             }
         }
@@ -184,88 +178,7 @@ struct PeriodicPoisson::Impl {
         scratch.resize(workspace);
     }
 
-    // Slab and level transfers may include a local intersection. Copy
-    // it directly and construct HPX packets only for remote slices.
-    void transfer() {
-#ifdef OCTOII_DISTRIBUTED_GRAVITY
-        if (degree >= 0)
-            return openTransfer();
-#endif
-        Buffers outgoing(count);
-        for (int peer = 0; peer < count; ++peer) {
-            auto const slice = sends[peer];
-            if (peer != me && !slice.empty()) {
-                bytes += slice.size_bytes();
-                ++packets;
-                outgoing[peer].assign(slice.begin(), slice.end());
-            }
-        }
-        auto const incoming = exchange(std::move(outgoing));
-        for (int peer = 0; peer < count; ++peer) {
-            auto const slice = peer == me ? sends[peer] : Read(incoming[peer]);
-            if (slice.size() != receives[peer].size()) {
-                throw std::runtime_error("Inconsistent distributed Poisson slice");
-            }
-            if (!slice.empty()) {
-                std::copy(slice.begin(), slice.end(), receives[peer].begin());
-            }
-            sends[peer] = {};
-            receives[peer] = {};
-        }
-    }
-
-    // Pack only the parity updated by this pass. With two slab owners the
-    // periodic left and right faces share a peer and go in one message.
-    void halos(Level &level, int color, auto const &interior) {
-        auto const [m, active] = level.slabs;
-        auto const x = level.x;
-        auto const plane = level.plane;
-        if (active == 1) {
-            if (!me) {
-                auto *const v = level.phi.data();
-                std::copy_n(v + x.size() * plane, plane, v);
-                std::copy_n(v + plane, plane, v + (x.size() + 1) * plane);
-            }
-            return;
-        }
-        // Pack directly into HPX's owning buffers. The second half of
-        // a two-owner packet is the sender's right face. For n=2 both
-        // faces coincide, so the single half-plane serves both ghosts.
-        auto const visit = [&](int i, auto const &apply) {
-            for (int j = 0; j < m; ++j) {
-                for (int k = (x.first + i + j + color) & 1; k < m; k += 2) {
-                    apply(level.phi[level.at(i, j, k)]);
-                }
-            }
-        };
-        int const left = (me + active - 1) % active;
-        int const right = (me + 1) % active;
-        auto const half = plane / 2;
-        auto const second = left == right && x.size() > 1 ? half : 0;
-        Buffers outgoing(count);
-        if (x.size()) {
-            outgoing[left].reserve(half + second);
-            visit(0, [&](double v) { outgoing[left].push_back(v); });
-            if (x.size() > 1) {
-                outgoing[right].reserve(half + second);
-                visit(x.size() - 1, [&](double v) { outgoing[right].push_back(v); });
-            }
-            packets += left == right ? 1 : 2;
-            bytes += sizeof(double) * (x.size() == 1 ? half : plane);
-        }
-        auto const incoming = x.size() > 2 ?
-            exchangeDuring(std::move(outgoing), InteriorWork{interior}) :
-            exchange(std::move(outgoing));
-        if (x.size()) {
-            if (incoming[left].size() != half + second || incoming[right].size() != half + second) {
-                throw std::runtime_error("Inconsistent distributed Poisson face");
-            }
-            size_t p = second;
-            visit(-1, [&](double &v) { v = incoming[left][p++]; });
-            p = 0;
-            visit(x.size(), [&](double &v) { v = incoming[right][p++]; });
-        }
-    }
+#include "amr_poisson_channels.ipp"
 
     template <bool isolated>
     void smooth(Level &level, int sweeps, bool reverse = false) {
@@ -297,15 +210,9 @@ struct PeriodicPoisson::Impl {
                     interior();
                 }
             }
-#ifdef OCTOII_DISTRIBUTED_GRAVITY
-            if constexpr (isolated) {
+            if constexpr (isolated)
                 level.reflect();
-                openHalos(level, color, interior);
-            } else
-#endif
-            {
-                halos(level, color, interior);
-            }
+            halos<isolated>(level, color, interior);
         }
     }
 
@@ -332,16 +239,6 @@ struct PeriodicPoisson::Impl {
             put(me, peer);
             if (me != peer) put(peer, me);
         }
-    }
-
-    void redistribute(Level const &fine, Level &coarse, bool returning) {
-        Read const source = returning ? Read(coarse.phi) : Read(scratch);
-        Write const target = returning ? Write(scratch) : Write(coarse.rhs);
-        slices(fine, coarse, returning, [&](int src, int dst, size_t from, size_t to, size_t size) {
-            if (me == src) sends[dst] = source.subspan(from, size);
-            if (me == dst) receives[src] = target.subspan(to, size);
-        });
-        transfer();
     }
 
 #ifdef OCTOII_CUDA
@@ -478,22 +375,12 @@ struct PeriodicPoisson::Impl {
                 emit(j, 0, prev);
             }
         };
-        int const left = (me + active - 1) % active, right = (me + 1) % active;
-        Buffers incoming;
+        Faces faces;
         if (active > 1) {
-            Buffers outgoing(count);
-            if (x.size()) {
-                auto const send = [&](int peer, int i) {
-                    auto &packet = outgoing[peer];
-                    packet.reserve(left == right ? 2 * face : face);
-                    rows(i, [&](int, int, double v) { packet.push_back(v); });
-                };
-                send(left, 0);
-                send(right, x.size() - 1);
-                bytes += 2 * face * sizeof(double);
-                packets += left == right ? 1 : 2;
-            }
-            incoming = exchange(std::move(outgoing));
+            auto const pack = [&](int i, Packet &packet) {
+                rows(i, [&](int, int, double v) { packet.push_back(v); });
+            };
+            faces = exchangeFaces<false>(fine, face, pack, [] {});
         }
         if (!x.size()) {
             return;
@@ -516,11 +403,8 @@ struct PeriodicPoisson::Impl {
             });
         };
         auto const ghost = [&](bool low) {
-            auto const &packet = incoming[low ? left : right];
-            if (packet.size() != (left == right ? 2 * face : face)) {
-                throw std::runtime_error("Incorrect Poisson restriction halo size");
-            }
-            size_t p = low && left == right ? face : 0;
+            auto const &packet = faces[low || active == 2 ? 0 : 1];
+            size_t p = low && active == 2 ? face : 0;
             scatter((low ? x.first - 1 : x.end) & (width - 1), [&](auto const &emit) {
                 for (int j = 0; j < width; ++j) {
                     emit(j, m - 1, packet[p++]);
@@ -564,14 +448,14 @@ struct PeriodicPoisson::Impl {
             level.residual<isolated>(output);
         }
         if (!local) {
-            redistribute(level, coarse, false);
+            redistribute(coarse, false);
         }
         std::fill(coarse.phi.begin(), coarse.phi.end(), 0.);
         cycle<isolated>(depth + 1);
         if (local) {
             level.prolong<isolated>(coarse.phi, coarse.reflection);
         } else {
-            redistribute(level, coarse, true);
+            redistribute(coarse, true);
             level.prolong<isolated>(scratch, coarse.reflection);
         }
         smooth<isolated>(level, 2, fixed != 0);
@@ -590,46 +474,36 @@ struct PeriodicPoisson::Impl {
         int const active = levels.front().slabs.active;
         T sum = 0;
         bool invalid = false;
-        for (int site = 0; site < active; ++site) {
-            if (me == site) {
-                if (site) {
-                    if constexpr (mean) {
-                        for (int p = 0; p < parts; ++p) {
-                            sum += wire[p];
-                        }
-                        sum = std::ldexp(sum, int(wire.back()));
-                    } else {
-                        sum = wire.front();
-                    }
-                }
-                sum = fold(sum);
-                if (!std::isfinite(sum)) {
-                    // Complete the same exchanges on all ranks before failing.
-                    invalid = true;
-                    sum = 0;
-                }
-            }
-            if (site + 1 == active) {
-                break;
-            }
-            if (me == site) {
+        chain(wire, [&] {
+            if (me) {
                 if constexpr (mean) {
-                    int exponent;
-                    auto fraction = std::frexp(sum, &exponent);
-                    for (int p = 0; p < parts; ++p) {
-                        wire[p] = double(fraction);
-                        fraction -= wire[p];
-                    }
-                    wire.back() = exponent;
+                    for (int p = 0; p < parts; ++p)
+                        sum += wire[p];
+                    sum = std::ldexp(sum, int(wire.back()));
                 } else {
-                    wire.front() = sum;
+                    sum = wire.front();
                 }
-                sends[site + 1] = wire;
-            } else if (me == site + 1) {
-                receives[site] = wire;
             }
-            transfer();
-        }
+            sum = fold(sum);
+            if (!std::isfinite(sum)) {
+                // Complete the chain and vote before reporting an error.
+                invalid = true;
+                sum = 0;
+            }
+            if (me + 1 == active)
+                return;
+            if constexpr (mean) {
+                int exponent;
+                auto fraction = std::frexp(sum, &exponent);
+                for (int p = 0; p < parts; ++p) {
+                    wire[p] = double(fraction);
+                    fraction -= wire[p];
+                }
+                wire.back() = exponent;
+            } else {
+                wire.front() = sum;
+            }
+        });
         if constexpr (mean) {
             sum /= levels.front().plane * n;
         }
@@ -752,7 +626,10 @@ struct PeriodicPoisson::Impl {
         std::exception_ptr failure;
         if (!me) {
             try {
-                control[0] = n == 2 ? 2 : coarseWidth();
+                // Adaptive CPU solves benefit from earlier agglomeration.
+                // Keep symmetric CPU and GPU solves on identical layouts.
+                int const fallback = fixed || gpu ? 4 : 16;
+                control[0] = n == 2 ? 2 : coarseWidth(fallback);
             } catch (...) {
                 failure = std::current_exception();
                 control[1] = 1;
@@ -784,6 +661,7 @@ struct PeriodicPoisson::Impl {
 
     template <bool isolated = false>
     double solve(Result &report, [[maybe_unused]] double *boundarySeconds = nullptr) {
+        connect();
         packets = bytes = 0;
         auto &fine = levels.front();
         auto const account = [&] {

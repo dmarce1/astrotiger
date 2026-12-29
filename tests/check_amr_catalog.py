@@ -224,9 +224,10 @@ def check_volume_moment(records, prefix, degree):
     name = f"{prefix}_3d_m{degree}"
     row = records[name]
     exchange = prefix == "radiation"
-    width = 8 if exchange else 12 if prefix == "marshak" else 16
+    sphere = prefix == "emitting_sphere"
+    width = 8 if exchange or sphere else 12 if prefix == "marshak" else 16
     check(row["driver"] == "runVolumeRadiation" and row["default_order"] == 1
-          and row["default_width"] == width and not row["modes"]
+          and row["default_width"] == width and row["modes"] == (["opaque"] if sphere else [])
           and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
     aliases = {f"{prefix}_m{degree}_3d"}
     if degree == 1:
@@ -249,13 +250,22 @@ def check_volume_moment(records, prefix, degree):
         args = {"run.problem": alias.replace("_", "-")}
         if i:
             args.update({"amr.layout": "octree", "amr.blockSize": 2, "radiation.clightRsla": 2, "run.finalTime": 0.12})
+        if sphere:
+            args["grid.cellsPerAxis"] = 12
+            if i:
+                args["run.mode"] = "opaque"
         log = run(**args)
-        check(f"problem={name} " in log and "width=24 order=1 " in log and f"volume_m{degree} " in log
+        check(f"problem={name} " in log and f"width={12 if sphere else 24} order=1 " in log and f"volume_m{degree} " in log
               and "backend=cpu" in log and "radiation_integral=" in log, f"Wrong AMR route for {alias}")
         if prefix == "marshak":
             fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
             check(float(fields["boundary_left"]) > 0 and float(fields["material_integral"]) > 1e-12,
                   f"Missing physical wall heating for {name}")
+        if sphere:
+            fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+            total = args.get("radiation.clightRsla", 1) * float(fields["radiation_integral"])
+            check(total > 0 and abs(total + float(fields["escape_integral"]) -
+                                    float(fields["source_integral"])) < 1e-8, f"Wrong source budget for {name}")
         if prefix == "su_olson":
             fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
             expected = 450 * args.get("run.finalTime", flags["run.finalTime"])
@@ -453,11 +463,12 @@ def check_rotor(records):
         invoke(*refined, *settings({key: value}), rejection=reason)
 
 
-def check_mhd_tube(records, name):
+def check_fixed_mhd(records, name, end=None):
     volume = name.endswith("_3d")
+    width, order = (16 if end else 32, 1) if volume else (256, 2)
     row = records[name]
     check(row["driver"] == "runMHD" and row["distributed_amr_layouts"] == ["octree"] and not row["modes"]
-          and (row["default_width"], row["default_order"]) == ((32, 1) if volume else (256, 2)),
+          and (row["default_width"], row["default_order"]) == (width, order),
           f"Wrong MHD defaults for {name}")
     flags = {"run.problem": name.replace("_", "-"), "grid.cellsPerAxis": 12 if volume else 64,
              "run.finalTime": 0.02, "amr.levels": 1, "amr.layout": "octree", "amr.threshold": 0.08,
@@ -466,19 +477,27 @@ def check_mhd_tube(records, name):
     def run(reason=None, **overrides):
         return invoke(*(f"--{k}={v}" for k, v in {**flags, **overrides}.items()), rejection=reason)
 
-    width, order = (32, 1) if volume else (256, 2)
     uniform = invoke("--run.problem=" + name, "--run.finalTime=0.0001")
     check(f"width={width} order={order} " in uniform and "remote_cf=" not in uniform,
           f"Lost uniform MHD path for {name}")
     log = run(**{"amr.blockSize": 2 if volume else 4})
     check(f"problem={name} " in log and "order=1 " in log and "divB_max=" in log and "remote_cf=" in log,
-          f"Missing MHD tube diagnostics for {name}")
+          f"Missing fixed MHD diagnostics for {name}")
     run("amr.layout=octree", **{"amr.layout": "patch"})
     run("AMR requires grid.order=1", **{"grid.order": 2})
     run("benchmark hydro.gamma", **{"hydro.gamma": 1.4})
     run("Checkpoint restart is unavailable", **{"checkpoint.restart": "missing"})
-    run("benchmark final time", **{"run.finalTime": 0.09 if name.startswith("brio_wu") else 0.21})
-    if name.startswith("brio_wu"):
+    if end:
+        fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+        check(int(fields["seam_faces"]) > 0 and abs(float(fields["divB_max"])) < 1e-10
+              and min(float(fields[k]) for k in ("min_rho", "min_p")) > 0,
+              f"Invalid periodic state for {name}")
+        if name == "current_sheet_3d":
+            run("divisible by four", **{"grid.cellsPerAxis": 10, "amr.blockSize": 2})
+    else:
+        end = 0.08 if name.startswith("brio_wu") else 0.2
+    run("benchmark final time", **{"run.finalTime": end + 0.01})
+    if name.startswith("brio_wu") or name == "current_sheet_3d":
         run("even block size", **{"amr.blockSize": 1})
         run("requires RK", **{"hydro.reconstruction": "weno"})
         run("amr.partition=level", **{"amr.partition": "morton"})
@@ -699,7 +718,7 @@ def main():
         check_marshak(records, degree)
     for degree in (2, 3, 4):
         check_axial_gaussian(records, degree)
-    for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak", "su_olson"):
+    for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak", "su_olson", "emitting_sphere"):
         for degree in (1, 2, 3):
             check_volume_moment(records, prefix, degree)
     check_fixed_pn(records, "gaussian_pulse_p1")
@@ -721,11 +740,10 @@ def main():
         check_periodic_dg(records, name)
     check_rotor(records)
     for name in ("brio_wu", "ryu_jones_2a", "brio_wu_3d", "ryu_jones_2a_3d"):
-        check_mhd_tube(records, name)
-    for name in ("orszag_tang_3d",
-                 "mhd_blast_3d", "mhd_blast_axis_3d", "current_sheet_3d"):
-        check(not records[name]["distributed_amr"], name)
-        invoke(f"--run.problem={name}", "--amr.levels=1", rejection="MHD AMR requires")
+        check_fixed_mhd(records, name)
+    for name, end in (("orszag_tang_3d", 0.5), ("mhd_blast_3d", 0.2),
+                      ("mhd_blast_axis_3d", 0.2), ("current_sheet_3d", 10)):
+        check_fixed_mhd(records, name, end)
     for name in ("grrad", "gravity", "dark_matter"):
         check(not records[name]["distributed_amr"], f"Unverified path for {name}")
     for degree in (1, 2, 4, 16):

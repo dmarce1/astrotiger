@@ -1,0 +1,362 @@
+// Independent finest-voxel addressing, donor update and source for the
+// 3D Cartesian emitting sphere. No production halo or interface indexing.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <stdexcept>
+#include <vector>
+
+#include <hpx/hpx.hpp>
+#include <hpx/hpx_init.hpp>
+
+#include "amr_volume_sphere_run.hpp"
+
+namespace sphere_test {
+
+namespace v = problems::volume;
+namespace s = v::sphere;
+namespace d = amr::distributed;
+using v::Index;
+using s::Job;
+
+template <class U>
+constexpr int order = v::adaptive_m1::momentOrder<U>;
+
+template <class U>
+double difference(U const& a, U const& b) {
+    double result = 0;
+    for (std::size_t k = 0; k < a.size(); ++k) {
+        if (!std::isfinite(a[k] - b[k])) return 1;
+        result = std::max(result, std::abs(a[k] - b[k]));
+    }
+    return result;
+}
+
+// Solve du/dt = chi (u_bath - u) / ratio by backward Euler on all
+// independent moments, without the solver's scattering decomposition.
+template <class U>
+double source(U& u, double chi, double duration) {
+    double const old = u[0], z = chi * duration;
+    for (std::size_t k = 0; k < u.size(); ++k) {
+        double const bath = !k ? 1. : (k == 4 || k == 7 ? 1. / 3 : 0.);
+        u[k] = (u[k] + bath * z) / (1 + z);
+    }
+    return u[0] - old;
+}
+
+// Uniform cross-check using the native global unsplit stencil, physical
+// time and full-sphere closure, including positive vacuum escape.
+template <class U>
+bool uniform(bool opaque) {
+    Job const job{8, 2, true, opaque, 2., 1.5, .75};
+    s::Grid<U> grid(job);
+    int const n = job.width;
+    v::Box const box({n, n, n}, {4, 4, 4});
+    auto const setup = job.setup(order<U>);
+    std::vector<U> state(box.size()), trial(box.size());
+    std::vector<double> chi(box.size());
+    for (int i = 0; i < box.size(); ++i) {
+        auto const [x,y,z] = box.index(i);
+        chi[i] = setup.opacity(setup.initial(x, y, z).rho).chi;
+    }
+    auto const vacuum = [](int, Index, int, int sign, U const& u, U const& f) {
+        U packet;
+        for (std::size_t k = 0; k < u.size(); ++k) packet[k] = .5 * (u[k] + sign * f[k]);
+        return packet;
+    };
+    double error = 0;
+    long double escaped = 0;
+    bool ok = grid.maxStep() == box.step() / (1 / job.ratio);
+    while (grid.time() < job.end) {
+        double const dt = std::min(job.end - grid.time(), grid.maxStep());
+        escaped -= v::transport(box, state, trial, chi, {}, dt, job.ratio, false, vacuum);
+        for (int i = 0; i < box.size(); ++i) source(trial[i], chi[i], dt / job.ratio);
+        state.swap(trial);
+        if (!grid.step(dt)) throw std::runtime_error("Rejected uniform emitting sphere");
+        for (int p = 0; p < grid.patches(); ++p) {
+            if (!grid.owns(p)) continue;
+            ok &= grid.mesh()[p].level == 0;
+            forEach(grid.mesh()[p].box, [&](Index const& x) {
+                int const i = x[0] + n * (x[1] + n * x[2]);
+                error = std::max(error, difference(grid.sample(p,x), state[i]));
+            });
+        }
+    }
+    auto const worst = d::maximum({error, 0, 0, 0})[0];
+    if (!d::rank()) std::printf("sphere M%d uniform opaque=%d max=%.6g escaped=%.9Lg\n",
+        order<U>, opaque, worst, escaped / 8);
+    return ok && worst < 2.e-11 && escaped > 0;
+}
+
+template <class U>
+struct Reference {
+    struct Leaf {
+        Index x, base;
+        int p, side;
+        double chi;
+        std::size_t owner;
+    };
+
+    int n;
+    double h;
+    std::vector<Leaf> mesh;
+    std::vector<int> map;
+    std::vector<U> state, trial;
+    long double emitted = 0;
+    std::array<long double,6> escaped{};
+    std::array<double,3> seam{};
+
+    int index(Index x) const { return x[0] + n * (x[1] + n * x[2]); }
+
+    explicit Reference(s::Grid<U> const& grid)
+      : n(2 * grid.job().width), h(4. / n), map(n * n * n, -1) {
+        for (int p = 0; p < grid.patches(); ++p) {
+            auto const& [l, box] = grid.mesh()[p];
+            int const b = l ? 1 : 2;
+            forEach(box, [&](Index const& x) {
+                Index const base{b * x[0], b * x[1], b * x[2]};
+                int r2 = 0;
+                for (int i : base) {
+                    int const a = 2 * i + b - n;
+                    r2 += a * a;
+                }
+                double const chi = r2 * 4 < n * n ? (grid.job().opaque ? 7500. : 8.) : 0.;
+                for (int k = 0; k < b; ++k)
+                    for (int j = 0; j < b; ++j)
+                        for (int i = 0; i < b; ++i) {
+                            auto& entry = map.at(index({base[0]+i, base[1]+j, base[2]+k}));
+                            if (entry != -1) throw std::logic_error("Overlapping sphere leaves");
+                            entry = int(mesh.size());
+                        }
+                mesh.push_back({x,base,p,b,chi,grid.owner(p)});
+            });
+        }
+        if (std::ranges::find(map,-1) != map.end()) throw std::logic_error("Gap in sphere mesh");
+        state.resize(mesh.size());
+        trial.resize(mesh.size());
+    }
+
+    // Send each cell's outgoing half-states to its neighbors, traversing
+    // every coarse face as four finest-level pixels. Reverse indexing is
+    // independent of production exchange plans and shifted face algebra.
+    void advance(double dt, double ratio) {
+        double const speed = dt / (ratio * h);
+        for (std::size_t i = 0; i < mesh.size(); ++i) {
+            double const center = 1 - 3 * speed / mesh[i].side;
+            for (std::size_t k = 0; k < U{}.size(); ++k) trial[i][k] = center * state[i][k];
+        }
+        for (std::size_t i = 0; i < mesh.size(); ++i) {
+            auto const& a = mesh[i];
+            auto const& u = state[i];
+            if (!u[0]) continue;
+            auto const flux = v::fluxes(u, false);
+            for (int axis = 0; axis < 3; ++axis)
+                for (int sign : {-1, 1}) {
+                    U packet = u;
+                    v::add(packet, sign, flux[axis]);
+                    Index origin = a.base;
+                    origin[axis] += sign < 0 ? -1 : a.side;
+                    if (origin[axis] < 0 || origin[axis] >= n) {
+                        escaped[2 * axis + (sign > 0)] += .5 * dt * h * h * a.side * a.side * packet[0];
+                        continue;
+                    }
+                    for (int r = 0; r < a.side; ++r)
+                        for (int q = 0; q < a.side; ++q) {
+                            Index x = origin;
+                            x[(axis + 1) % 3] += q;
+                            x[(axis + 2) % 3] += r;
+                            int const j = map[index(x)];
+                            auto const& b = mesh[j];
+                            double const tau = .5 * h * (a.side + b.side) * std::min(a.chi, b.chi);
+                            double const wa = .5 * speed / (a.side * a.side * a.side);
+                            double const wb = .5 * speed / (b.side * b.side * b.side);
+                            double loss = 0;
+                            if (tau > 1 && u[0] > state[j][0]) {
+                                U donor = packet;
+                                loss = (u[0] - state[j][0]) * (1 - 1 / (tau * tau));
+                                v::isotropic(donor, -loss);
+                                if (!v::admissible(donor, false)) loss = 0;
+                            }
+                            v::add(trial[j], wb, packet);
+                            v::isotropic(trial[j], -wb * loss);
+                            v::isotropic(trial[i], wa * loss);
+                            if (a.side != b.side && a.owner != b.owner && u[0] > state[j][0]) {
+                                double const f = packet[0] - loss - state[j][0] + sign * state[j][axis+1];
+                                seam[axis] = std::max(seam[axis], .5 * std::abs(f));
+                            }
+                        }
+                }
+        }
+        state.swap(trial);
+        for (std::size_t i = 0; i < mesh.size(); ++i) {
+            double const width = h * mesh[i].side;
+            emitted += width * width * width * ratio * source(state[i], mesh[i].chi, dt / ratio);
+        }
+    }
+};
+
+// Each owner checks all its own leaves. Check every restricted field
+// on the console. Repeat a rejected step collectively.
+template <class U>
+bool mixed(bool tree) {
+    Job const job{12, 2, tree, tree, .08, tree ? 2. : 1., tree ? .5 : .25, 0, false, true};
+    s::Grid<U> grid(job);
+    bool const root = !d::rank();
+    Reference<U> ref(grid);
+    bool ok = true;
+    double worst = 0;
+    v::adaptive_m1::Summary stats;
+    while (grid.time() < job.end) {
+        double const dt = std::min(job.end - grid.time(), grid.maxStep());
+        if (grid.steps() == 2) {
+            auto const time = grid.time();
+            auto const src = grid.source(), esc = grid.escape();
+            std::vector<U> before;
+            for (auto const& a : ref.mesh)
+                if (grid.owns(a.p)) before.push_back(grid.sample(a.p, a.x));
+            ok &= !grid.step(dt, d::rank() + 1 == d::sites());
+            ok &= grid.time() == time && grid.steps() == 2 && grid.source() == src && grid.escape() == esc;
+            std::size_t j = 0;
+            for (auto const& a : ref.mesh)
+                if (grid.owns(a.p)) ok &= before[j++] == grid.sample(a.p, a.x);
+        }
+        ref.advance(dt, job.ratio);
+        if (!grid.step(dt)) throw std::runtime_error("Rejected mixed sphere step");
+        for (std::size_t i = 0; i < ref.mesh.size(); ++i) {
+            auto const& a = ref.mesh[i];
+            if (!grid.owns(a.p)) continue;
+            auto const& u = grid.sample(a.p, a.x);
+            worst = std::max(worst, difference(u, ref.state[i]));
+            ok &= v::admissible(u, false);
+        }
+    }
+    worst = d::maximum({worst,0,0,0})[0];
+    ok &= grid.traffic().vetoes == 1 && worst < 2.e-11;
+    double const peak = std::max({ref.seam[0],ref.seam[1],ref.seam[2]});
+    long double esc = 0;
+    for (auto a : ref.escaped) {
+        esc += a;
+        ok &= a > 0 && std::abs(a - ref.escaped[0]) < 1.e-13;
+    }
+    s::collect(grid, true, stats, [&](auto const& rows, auto, auto, auto) {
+        int const n = job.width;
+        std::vector<U> expected(n * n * n);
+        std::vector<double> rho(expected.size());
+        for (std::size_t i = 0; i < ref.mesh.size(); ++i) {
+            auto const& a = ref.mesh[i];
+            auto const& x = a.base;
+            int const j = x[0] / 2 + n * (x[1] / 2 + n * (x[2] / 2));
+            double const w = a.side == 1 ? .125 : 1.;
+            v::add(expected[j], w, ref.state[i]);
+            rho[j] += w * (a.chi != 0);
+        }
+        long double energy = 0;
+        std::array<double,3> flux{};
+        double transverse = 0;
+        for (int i = 0; i < int(expected.size()); ++i) {
+            auto const u = rows[i];
+            energy += u[0];
+            ok &= rows.gas[i][3] == rho[i] && difference(u, expected[i]) < 2.e-11;
+            for (int a = 0; a < 3; ++a) flux[a] = std::max(flux[a], std::abs(u[a+1]));
+            if constexpr (order<U> > 1) transverse = std::max(transverse, std::abs(u[5]));
+        }
+        energy *= 64.L * job.ratio / (n*n*n);
+        ok &= flux[0] > 0 && std::abs(flux[0]-flux[1]) < 2.e-11 && std::abs(flux[0]-flux[2]) < 2.e-11;
+        if constexpr (order<U> > 1) ok &= transverse > 0;
+        ok &= std::abs(energy + rows.escape - rows.source) < 1.e-12 &&
+            std::abs(rows.source - ref.emitted) < 2.e-11 && std::abs(rows.escape - esc) < 2.e-11;
+        std::printf("sphere M%d tree=%d max=%.3g seam=%.6g src=%.12Lg escape=%.8Lg "
+            "balance=%.3Lg flux=%.8g Pxy=%.6g\n", order<U>, tree, worst, peak, rows.source, rows.escape,
+            energy + rows.escape - rows.source, flux[0], transverse);
+    });
+    if (root) {
+        stats.print(grid.steps(), order<U>);
+        ok &= stats.fine > 0 && stats.fine < stats.cells && stats.corrected > 0;
+        if (d::sites() > 1)
+            ok &= peak > 0 && stats.active > 0 && stats.faces >= stats.mixed && stats.mixed > 0 &&
+                stats.bytes > 0 && stats.packets > 0 && stats.outputPackets == d::sites()-1;
+        else ok &= !stats.active && !stats.mixed && !stats.bytes && !stats.packets;
+    }
+    return ok;
+}
+
+bool negative() {
+    Job job{8, 2, false, false, .1, 1., .25};
+    bool ok = true;
+    auto const last = d::rank()+1 == d::sites();
+    auto const reject = [](Job j) {
+        try {
+            s::Grid<v::M1> grid(j);
+            return false;
+        } catch (std::invalid_argument const&) {
+            return true;
+        }
+    };
+    auto bad = job;
+    if (last) bad.block = 3;
+    ok &= reject(bad);
+    if (d::sites() > 1) {
+        if (last) job.opaque = true;
+        ok &= reject(job);
+        job.opaque = false;
+    }
+    s::Grid<v::M1> grid(job);
+    try {
+        grid.step(last ? -1. : grid.maxStep());
+        ok = false;
+    } catch (std::invalid_argument const&) {
+        ok &= !grid.steps();
+    }
+    v::adaptive_m1::Summary stats;
+    try {
+        s::collect(grid, true, stats, [](auto const&, auto, auto, auto) {
+            throw std::runtime_error("Synthetic output failure");
+        });
+        ok = false;
+    } catch (std::runtime_error const&) {
+        ok &= grid.step(grid.maxStep());
+    }
+    return ok;
+}
+
+bool verify() {
+    bool ok = negative();
+    auto const check = [&]<class U>() {
+        for (bool mode : {false,true}) {
+            ok &= uniform<U>(mode);
+            ok &= mixed<U>(mode);
+        }
+    };
+    check.operator()<v::M1>();
+    check.operator()<v::M2>();
+    check.operator()<v::M3>();
+    return ok;
+}
+
+}    // namespace sphere_test
+
+HPX_PLAIN_ACTION(sphere_test::verify, checkSphereAction);
+
+int main(int argc, char** argv) {
+    hpx::init_params params;
+    params.cfg = {"hpx.stacks.small_size=1048576"};
+    hpx::program_options::options_description options("Cartesian emitting sphere");
+    options.add_options()("sites", hpx::program_options::value<int>()->default_value(1),
+        "Expected number of HPX localities");
+    params.desc_cmdline = options;
+    return hpx::init([](hpx::program_options::variables_map& vm) {
+        auto const sites = amr::distributed::sites();
+        bool ok = sites <= 3 && int(sites) == vm["sites"].as<int>();
+        if (ok) {
+            std::vector<hpx::future<bool>> results;
+            for (auto const& peer : hpx::find_remote_localities())
+                results.push_back(hpx::async<checkSphereAction>(peer));
+            ok = sphere_test::verify();
+            for (auto& result : results) ok &= result.get();
+        }
+        hpx::finalize();
+        return ok ? 0 : 1;
+    }, argc, argv, params);
+}

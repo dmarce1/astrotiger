@@ -376,7 +376,7 @@ namespace {
         }
         if (p.solve == runMHD)
             return {"runMHD", {}, name == "mhd_rotor_3d" ? Route::periodicDG :
-                detail::mhdTube(name) ? Route::fixedMHD : detail::finiteVolumeMHD(name) ? Route::none : Route::patches};
+                detail::fixedMHD(name) ? Route::fixedMHD : detail::finiteVolumeMHD(name) ? Route::none : Route::patches};
         if (p.solve == runAmrGravity)
             return {"runAmrGravity", detail::cosmology, Route::patches};
         if (p.solve == runLiteratureGravity) {
@@ -662,10 +662,10 @@ void run(Options const& options) {
     }
     auto const *problem = findProblem(name);
     auto const cap = problem ? describe(*problem, name) : Capability{};
-    bool const mhdTube = cap.route == Route::fixedMHD;
+    bool const fixedMhdCase = cap.route == Route::fixedMHD;
     bool const fvMHD = detail::finiteVolumeMHD(name);
     bool const mhd = problem && problem->solve == runMHD;
-    bool const patchMHD = mhd && !mhdTube && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
+    bool const patchMHD = mhd && !fixedMhdCase && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
     bool const coupled = name == "radiation_hydro_3d";
     // MCFLD has its own cell-centered octree and composite diffusion solve.
     bool const adaptive = name != "mcfld" && (coupled || patchMHD || volume ||
@@ -710,7 +710,7 @@ void run(Options const& options) {
     bool const acoustic = cap.route == Route::acoustic && options.amr.levels > 0;
     bool const boundaryFV = noh || leblanc || airTube || acoustic;
     bool const fixedHydro = adaptive && cap.route == Route::fixedHydro;
-    bool const fixedMHD = adaptive && mhdTube;
+    bool const fixedMHD = adaptive && fixedMhdCase;
     bool const distributedSolver = boundaryFV || fixedHydro || fixedMHD || periodicDG || radiationFV ||
         cap.route == Route::fld || cap.route == Route::mcfld ||
         cap.route == Route::uniform || (adaptive && cap.route == Route::patches) ||
