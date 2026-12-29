@@ -3212,6 +3212,24 @@ the initial layout. Output and checkpoint intervals also count cycles.
 The reported `steps` includes the checkpoint cycle.
 `fine_steps` and `cell_updates` count accepted work since this invocation.
 
+For local CPU modal ADER hydro, add `--amr.patchTime=true` to choose
+a timestep per patch. This is optional and keeps `--amr.subcycle=true`.
+It requires a dyadic mesh and periodic ideal Euler flow without species,
+gravity, expansion, rotation or shadow tagging. For example,
+
+```bash
+./build/octoII --run.problem=sod --hydro.integrator=ader --amr.levels=1 \
+  --amr.layout=octree --amr.blockSize=4 --amr.patchTime=true \
+  --run.finalTime=0.02 --output.enabled=false
+```
+
+The local CFL bounds are sampled at synchronization. Each patch takes 1, 2,
+4 or 8 equal steps per cycle. Touching patches differ by at most a factor
+of two in time, even across periodic edges and corners. This mode checks
+tags after every cycle by default. An explicit `--amr.regridInterval`
+still counts cycles. Restart with the same time policy. See the
+[algorithm, validation and timings](benchmark/ader_patch_time/README.md).
+
 For [patch MHD](benchmark/mhd.md#time-subcycling), the fine stages advance
 the shared magnetic potential on each coarse–fine face and edge. Both
 levels use the fine time integral of the fluid flux. With two occupied

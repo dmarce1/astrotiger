@@ -188,7 +188,8 @@ template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::attempt(
     double dt, int coarsest, int finest, cosmology::State startScale,
     [[maybe_unused]] bool distributedGpu, [[maybe_unused]] bool retainMass,
-    [[maybe_unused]] bool replayCpu, [[maybe_unused]] bool saveSpeeds) {
+    [[maybe_unused]] bool replayCpu, [[maybe_unused]] bool saveSpeeds,
+    std::uint8_t const *bins) {
     bool const local = finest > coarsest;
     bool const overlap = partition_ && !distributedGpu && overlapHydro(kAder, isHelmholtz);
     bool const varying = varyingRotation();
@@ -275,7 +276,7 @@ void HydroImpl<I, D, Model>::attempt(
     };
     // The CUDA mixture solver builds DG stage polynomials internally.
     // WENO partial densities still use the patch reconstruction schedule.
-    if (!replayCpu && !partition_ && (!weno || speciesCount_ < 2) &&
+    if (!bins && !replayCpu && !partition_ && (!weno || speciesCount_ < 2) &&
         (!kAder || !drift || Grid::kPredictorMeans)) {
         prepareBatch();
     }
@@ -312,7 +313,7 @@ void HydroImpl<I, D, Model>::attempt(
         int const first = firstActiveLevel(tick, coarsest, finest);
         int const child = first == coarsest ? 0 :
             (tick / refinementPower(finest - first)) % refinementRatio();
-        return {0, first, child};
+        return {0, first, child, bins};
     };
     int const fineSteps = refinementPower(finest - coarsest);
     Stage initial = stageAt(0);
@@ -439,7 +440,7 @@ void HydroImpl<I, D, Model>::attempt(
                 }
 #endif
                 onOwners([&](size_t p) {
-                    int const level = region(p).level;
+                    int const level = initial.level(layout_, p);
                     if (level >= start) {
                         if (overlap)
                             grids_[p].template aderVolume<true>(stepSize(level), nullptr, sample(level));
@@ -452,7 +453,7 @@ void HydroImpl<I, D, Model>::attempt(
             // shared interfaces after unpack, for every fine substep.
             auto const interiors = [&] {
                 onOwners([&](size_t p) {
-                    int const level = region(p).level;
+                    int const level = initial.level(layout_, p);
                     if (level < start) return;
                     auto &grid = grids_[p];
                     if (overlap) grid.aderInterior(stepSize(level), sample(level));
@@ -477,15 +478,15 @@ void HydroImpl<I, D, Model>::attempt(
                 }
 #endif
                 faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t) {
-                    int const left = region(face.left.patch).level;
-                    int const right = region(face.right.patch).level;
+                    int const left = initial.level(layout_, face.left.patch);
+                    int const right = initial.level(layout_, face.right.patch);
                     int const level = std::max(left, right);
                     if (level >= start) {
                         int const timeChild = local && left != right ?
                             initial.substep(std::min(left, right)) : -1;
                         MassModes mass;
                         auto const flux = aderFlux(
-                            face, timeChild, sample(level), speciesCount_ > 1 ? &mass : nullptr);
+                            face, timeChild, right - left, sample(level), speciesCount_ > 1 ? &mass : nullptr);
                         if (speciesCount_ > 1)
                             transportSpecies(face, mass, stepSize(level), initial, timeChild);
                         if (!interfaceMass_.empty())
@@ -769,7 +770,7 @@ void HydroImpl<I, D, Model>::attempt(
             }
 #endif
             onOwners([&](size_t p) {
-                if (region(p).level >= finish) {
+                if (endpoint.level(layout_, p) >= finish) {
                     bool const local = isHelmholtz && speciesCount_ > 1 && getOptions().hydro.localPlasma();
                     if constexpr (!hasTracer) {
                         if (!endpointLimited && !local) {

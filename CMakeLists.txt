@@ -472,6 +472,9 @@ if(BUILD_TESTING)
   set_tests_properties(AmrParallel.Sod AmrParallel.OctreeSod AmrParallel.Sedov
     PROPERTIES ENVIRONMENT "APEX_DISABLE=1" PROCESSORS 2)
 endif()
+add_executable(ader_patch_time EXCLUDE_FROM_ALL benchmark/ader_patch_time/compare.cpp src/util.cpp)
+target_compile_options(ader_patch_time PRIVATE ${CXX_FLAGS})
+target_link_libraries(ader_patch_time PRIVATE amr_hydro ${OCTOII_STACKTRACE_LIBRARY})
 add_executable(amr_benchmark EXCLUDE_FROM_ALL benchmark/amr_benchmark.cpp src/util.cpp)
 target_link_libraries(amr_benchmark PRIVATE amr_hydro ${OCTOII_STACKTRACE_LIBRARY})
 
@@ -1943,6 +1946,7 @@ if(BUILD_TESTING)
     src/amr_radiation_hydro.cpp
     tests/test_amr_parallel.cpp
     tests/test_amr_hydro.cpp
+    tests/test_amr_patch_time.cpp
     tests/test_amr_shadow.cpp
     tests/test_amr_ratio.cpp
     tests/test_amr_ratio_radiation.cpp

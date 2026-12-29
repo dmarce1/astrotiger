@@ -544,12 +544,10 @@ namespace detail {
                 else if (gravity->method != gravity::Method::multigrid)
                     throw std::runtime_error("Legacy AMR gravity checkpoints use multigrid");
             }
-            if ((version == 4) != mhd) {
+            if ((version == 4) != mhd)
                 throw std::runtime_error("Incompatible AMR fluid model in " + path);
-            }
-            if ((version == 5 || version == 7) != scaled) {
+            if ((version == 5 || version == 7) != scaled)
                 throw std::runtime_error("Incompatible AMR grid scale in " + path);
-            }
             if (version >= 2 && version <= 11) {
                 require("dimensions", D);
                 require("layout_mode", int(mesh.layoutMode()));
@@ -557,9 +555,8 @@ namespace detail {
             } else if (version != 1 || D != 2 || mesh.layoutMode() != LayoutMode::patch) {
                 throw std::runtime_error("Incompatible AMR checkpoint version in " + path);
             }
-            if ((version == 3 || version == 7) != omega.rotating()) {
+            if ((version == 3 || version == 7) != omega.rotating())
                 throw std::runtime_error("Incompatible AMR grid rotation in " + path);
-            }
             if (omega.rotating()) {
                 require("omega_x", omega.x);
                 require("omega_y", omega.y);
@@ -629,6 +626,9 @@ namespace detail {
             // An absent marker in an older checkpoint means jump tagging.
             if (getOptions().amr.shadow || (!writing && file.attrExists("amr_shadow")))
                 require("amr_shadow", int(getOptions().amr.shadow));
+            if (!writing && file.attrExists("amr_patch_time") != getOptions().amr.patchTime)
+                throw std::runtime_error("Incompatible amr.patchTime in " + path);
+            if (getOptions().amr.patchTime) require("amr_patch_time", 1);
             require("regrid_interval", getOptions().amr.regridInterval);
             step.cycle = attribute("cycle", step.cycle);
             // Older checkpoints and fixed-cycle intervals are aligned to cycle zero.

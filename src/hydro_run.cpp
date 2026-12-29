@@ -152,8 +152,8 @@ static void evolveGas(Run const &run, std::string const &base) {
         std::printf("grid.omega=(%.12g,%.12g,%.12g) grid.omega.clock=%s\n", omega.x, omega.y,
             omega.z, omega.clock == RotationClock::physical ? "physical" : "supercomoving");
     }
-    auto const stepping = options.subcycle ? amr::TimeStepping::subcycle :
-                                             amr::TimeStepping::synchronized;
+    auto const stepping = options.patchTime ? amr::TimeStepping::patch :
+        options.subcycle ? amr::TimeStepping::subcycle : amr::TimeStepping::synchronized;
     int step = 0, changes = 0, regridOffset = 0;
     size_t fineSteps = 0, updates = 0;
     double time = 0;
@@ -290,7 +290,7 @@ static void evolveGas(Run const &run, std::string const &base) {
     std::printf("amr dimensions=%d layout=%s patches=%zu cells=%zu finest_level=%d layout_changes=%d "
                 "stepping=%s fine_steps=%zu cell_updates=%zu\n",
         D, options.layout.c_str(), grid.size(), grid.cells(), finest, changes,
-        options.subcycle ? "subcycle" : "synchronized", fineSteps, updates);
+        options.patchTime ? "patch" : options.subcycle ? "subcycle" : "synchronized", fineSteps, updates);
     if (scale.enabled()) {
         std::printf("steps=%d mass=%.15g supercomoving_energy=%.15g scale_factor=%.15g "
                     "adot=%.15g hubble=%.15g\n",
