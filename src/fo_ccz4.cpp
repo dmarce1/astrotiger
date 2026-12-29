@@ -169,7 +169,7 @@ State evaluate(State const &u, Gradient const &du, Parameters const &p) {
     }
 
     // (12a-d), including advection through the first-order auxiliary fields.
-    double const slicing = u[K] - p.k0 - 2 * u[theta];
+    double const slicing = full ? u[K] - p.k0 - 2 * u[theta] : 0;
     if constexpr (full) {
         r[logAlpha] = -ag * slicing;
         r[logPhi] = (alpha * u[K] - divBeta) / 3;
@@ -451,21 +451,58 @@ static Constraints geometricConstraints(State const &u, Gradient const &du) {
     return result;
 }
 
-// H and M have two inverse powers of length. In the extreme tail, change
-// length units before taking any products, including those inside Ricci.
-// This also allows a vacuum residual larger than double to cancel matter.
-static Constraints scaledConstraints(State u, Gradient du, double energy, Vector const &momentum) {
-    using std::numbers::pi;
+// Eqs. (12a-m): the 47 PDE variables have units of inverse length.
+// Reserve 32 exponent bits in their quadratic products for contractions.
+// Reduce flags rather than branching on each individual component.
+static constexpr int fieldBits = 496;
+static constexpr int minShift = 512 - fieldBits;
+static constexpr double fieldLimit = 0x1p496;
+static constexpr double gradientLimit = fieldLimit * fieldLimit;
+
+static bool largeFields(State const &v, double limit) {
+    unsigned large = 0;
+    for (int f = firstPde; f < int(v.size()); ++f) {
+        large |= std::abs(v[f]) >= limit;
+    }
+    return large != 0;
+}
+
+static bool largeGeometry(State const &u, Gradient const &du) {
+    return largeFields(u, fieldLimit) || largeFields(du[0], gradientLimit)
+        || largeFields(du[1], gradientLimit) || largeFields(du[2], gradientLimit);
+}
+
+// Change length units before any products, including those inside Ricci.
+// The minimum shift suffices for any finite gradient. Larger shifts also
+// handle curvatures above sqrt(DBL_MAX) at small lapse.
+static int scaleGeometry(State &u, Gradient &du, double largest = 0) {
     for (int f = firstPde; f < int(u.size()); ++f) {
-        u[f] /= 16;
+        largest = std::max(largest, std::abs(u[f]));
+    }
+    int exponent = 0;
+    if (std::isfinite(largest)) {
+        std::frexp(largest, &exponent);
+    }
+    int const shift = std::max(minShift, exponent - fieldBits);
+    for (int f = firstPde; f < int(u.size()); ++f) {
+        u[f] = std::scalbn(u[f], -shift);
         for (auto &d : du) {
-            d[f] /= 256;
+            d[f] = std::scalbn(d[f], -2 * shift);
         }
     }
+    return shift;
+}
+
+// H and M scale as inverse length squared. Keep the common scale until
+// after matter subtraction, even if the vacuum residual exceeds double.
+static Constraints scaledConstraints(State u, Gradient du, double energy, Vector const &momentum) {
+    using std::numbers::pi;
+    int const shift = 2 * scaleGeometry(u, du);
     auto r = geometricConstraints(u, du);
-    r.hamiltonian = 256 * (r.hamiltonian - 16 * pi * (energy / 256));
+    r.hamiltonian = std::scalbn(r.hamiltonian - 16 * pi * std::scalbn(energy, -shift), shift);
     for (int i = 0; i < 3; ++i) {
-        r.momentum[i] = 256 * (r.momentum[i] - 8 * pi * (momentum[i] / 256));
+        double const matter = 8 * pi * std::scalbn(momentum[i], -shift);
+        r.momentum[i] = std::scalbn(r.momentum[i] - matter, shift);
     }
     return r;
 }
@@ -473,11 +510,11 @@ static Constraints scaledConstraints(State u, Gradient du, double energy, Vector
 Constraints detail::matterConstraints(State const &u, Gradient const &du, double energy,
     Vector const &momentum) {
     using std::numbers::pi;
-    if (energy >= 0x1p1016 || std::abs(u[K]) >= 0x1p511) [[unlikely]] {
+    if (energy >= 0x1p1016 || largeGeometry(u, du)) [[unlikely]] {
         return scaledConstraints(u, du, energy, momentum);
     }
     for (int i = 0; i < 3; ++i) {
-        if (std::abs(momentum[i]) >= 0x1p1016 || std::abs(du[i][K]) >= 0x1p1022) [[unlikely]] {
+        if (std::abs(momentum[i]) >= 0x1p1016) [[unlikely]] {
             return scaledConstraints(u, du, energy, momentum);
         }
     }
@@ -493,7 +530,25 @@ Constraints constraints(State const &u, Gradient const &du) {
     return detail::matterConstraints(u, du, 0., {});
 }
 
+static State scaledRhs(State u, Gradient du, Parameters p, double largest) {
+    int const shift = scaleGeometry(u, du, largest);
+    p.k0 = std::scalbn(p.k0, -shift);
+    p.k1 = std::scalbn(p.k1, -shift);
+    p.eta = std::scalbn(p.eta, -shift);
+    p.invTau = std::scalbn(p.invTau, -shift);
+    auto r = evaluate<true>(u, du, p);
+    // Metric and gauge rates are first order, the other rates second order.
+    for (int f = 0; f < int(r.size()); ++f) {
+        r[f] = std::scalbn(r[f], f < firstPde ? shift : 2 * shift);
+    }
+    return r;
+}
+
 State rhs(State const &u, Gradient const &du, Parameters const &p) {
+    double const largest = std::max({std::abs(p.k0), p.k1, p.eta, p.invTau});
+    if (largeGeometry(u, du) || largest >= fieldLimit) [[unlikely]] {
+        return scaledRhs(u, du, p, largest);
+    }
     return evaluate<true>(u, du, p);
 }
 
@@ -501,9 +556,18 @@ State normalProduct(State const &u, State const &jump, int axis, Parameters cons
     checkAxis(axis);
     Gradient du{};
     du[axis] = jump;
+    // The principal part depends only on the first 11 fields and is
+    // linear in the jump. Use the same units as the volume derivatives.
+    bool const large = largeFields(jump, gradientLimit);
+    if (large) [[unlikely]] {
+        for (std::size_t i = firstPde; i < jump.size(); ++i) {
+            du[axis][i] = std::scalbn(jump[i], -2 * minShift);
+        }
+    }
     State product = evaluate<false>(u, du, p);
+    double const factor = large ? -std::scalbn(1., 2 * minShift) : -1.;
     for (std::size_t i = firstPde; i < product.size(); ++i) {
-        product[i] = -product[i];
+        product[i] *= factor;
     }
     return product;
 }
