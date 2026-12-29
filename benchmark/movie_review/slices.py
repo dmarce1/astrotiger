@@ -6,7 +6,6 @@ from pathlib import Path
 import struct
 import subprocess
 
-from matplotlib import colormaps
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
@@ -26,6 +25,8 @@ def label(draw, x, y, text, size=20, color=WHITE, anchor="lm", bold=False):
 
 
 def field(values, maximum, size, palette="inferno", minimum=0):
+    from matplotlib import colormaps
+
     colors = colormaps[palette]((values[::-1] - minimum) / (maximum - minimum), bytes=True)
     return Image.fromarray(colors[:, :, :3]).resize(size, Image.Resampling.NEAREST)
 
