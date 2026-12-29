@@ -533,11 +533,15 @@ public:
             }
             auto q = predict(cell, dt, spare, limited, source);
             if constexpr (differentiateFlux) {
-                if (!q[0] && !limited && parameters_.limiter) {
-                    // No update or face integral has been committed yet.
+                if (!q[0] && parameters_.limiter) {
+                    // Retry this element with first-order HLL subcells.
+                    // Freeze its original trace in time, before updating u.
+                    // Both sides of each face still use a single paired flux.
+                    ++limiter_.stats.predictorFallbacks;
                     limited = true;
                     spare = &scratch_[N];
-                    q = predict(cell, dt, spare, true, source);
+                    scratch_[0] = u;
+                    q.fill(&scratch_[0]);
                 }
                 if (!q[0]) {
                     throw std::domain_error("Inadmissible Valencia predictor, reduce the timestep");

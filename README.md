@@ -3516,23 +3516,34 @@ periodic. The relativistic Sod tube defaults to $\Gamma=1.4$. The Balsara 1
 tube uses $\Gamma=2$ and $B=(0.5,\pm1,0)$ with positive transverse field
 in the middle. Both accept `--hydro.gamma` and write final nodal CSV files.
 
-Orders 2–4 use local subcell limiting by default. Following the subcell
-approach of [Fambri et al.](https://arxiv.org/abs/1801.02839), the fluid
-switches to a first-order finite-volume update near shocks. Here the
-decision is made before the predictor. Adjacent nodal values, including
-both traces at periodic faces, are compared using relative jumps in pressure,
-densitized mass and energy above rest mass, plus energy-scaled momentum
-and magnetic jumps. `--hydro.shockThreshold` defaults to 0.2 and accepts
-values in $(0,1]$. Smaller values trigger more limiting. Each flagged cell
-and its face neighbors use Lobatto subcell widths $h w_i/2$ and share the
-exterior HLL flux with DG, as in the [Lobatto subcell method](https://arxiv.org/abs/2008.12044).
-Spacetime retains its FO-CCZ4 update.
+Orders 2–4 use local subcell limiting by default. The shock sensor compares
+relative jumps in pressure, densitized mass and energy above rest mass, plus
+energy-scaled momentum and magnetic jumps. `--hydro.shockThreshold` defaults
+to 0.2 and accepts values in $(0,1]$. Smaller values trigger more limiting.
+For a gamma-law gas the sensor checks adjacent nodes and faces, then includes
+one layer of face neighbors. For BSk24 it compares the two traces across
+each face and flags only the two adjoining elements. This keeps steep,
+continuous hydrostatic gradients out of the shock sensor.
 
-A failed high-order predictor retries locally before any face updates.
-After the step, failed primitive recovery triggers a common contraction of
-all fluid fields toward their cell mean. This preserves the quadrature mean
-and rechecks admissibility in each node's own metric. An inadmissible mean
-can still require a smaller timestep. `--hydro.valenciaLimiter=false`
+Both GRHD and GRMHD check each space-time prediction before applying floors.
+When primitive recovery fails but the predicted nodal masses are positive,
+the limiter contracts all conserved fields by one factor toward the
+Lobatto-weighted element mean. It checks each candidate in the local metric
+and rechecks all nodes at the final factor. This adapts the
+[DG pointwise scaling idea](https://arxiv.org/html/2410.05000v1#S3.SS3.SSS2)
+to recovery with the selected EOS. The contraction preserves the quadrature
+mean. Atmosphere and cold-curve corrections are separate operations.
+
+If a prediction fails this check, only that element retries from its original
+state with first-order HLL subcells, before any face flux has been applied.
+This follows the local correction principle of
+[AthenaK](https://arxiv.org/html/2409.10384v1#S3).
+As in [Fambri et al.](https://arxiv.org/abs/1801.02839), smooth elements
+retain DG. Shock and fallback elements use [Lobatto subcells](https://arxiv.org/abs/2008.12044)
+of widths $h w_i/2$ and share a single exterior HLL flux with their neighbors.
+Completed steps also undergo conservative rescaling if necessary. A repaired
+element uses subcells on the next step. An unrecoverable interior or nonpositive
+mean mass can still require a smaller timestep. `--hydro.valenciaLimiter=false`
 disables these safeguards for comparison. Order 1 always uses finite volumes.
 
 The optional static atmosphere is available at every order, including on
@@ -3620,6 +3631,10 @@ comparison is specific to this star, mesh and duration.
 `grhd_tov.csv` and `grmhd_tov.csv` contain initial and final diagnostics.
 A positive `--output.interval` adds samples every specified number of steps.
 The central density and lapse average the eight traces at the origin.
+The cumulative counts track subcell updates (`limited_cells`), completed
+element rescalings (`rescaled_cells`), individual predictor slice rescalings
+(`predictor_rescales`, including discarded attempts) and retries from the
+original state (`predictor_fallbacks`, included in `limited_cells`).
 The reported mass and radii describe the original spherical solution.
 `baryon_mass` is the evolving volume integral of densitized $D$.
 The corrected mass change subtracts atmosphere corrections after
@@ -3688,11 +3703,35 @@ This change contributes to the atmosphere energy diagnostic. A low-density
 reset uses the greater of the configured pressure floor and the local cold
 pressure. States above the causal table limit are rejected.
 
-In the two default BSk24 runs above ($12^3$ elements, order 3, six steps
-to $t=0.25$), the central density decreased by 1.39% for GRHD and 2.30% for
-GRMHD. The relative baryon mass changes were below $8\times10^{-10}$ in
-magnitude, or $1.1\times10^{-13}$ after subtracting atmosphere changes.
-These short runs test the coupling. Long-term stability remains untested.
+On MrCharlie, the order-3 BSk24 runs to $t=2$ used a box of side 32,
+CFL 0.25 and $\Gamma_{\rm th}=1.75$. To reproduce a row, run each command
+above with `--grid.cellsPerAxis=N --grid.order=3 --run.finalTime=2`
+and `--hydro.shockThreshold=0.2`. Use `--output.interval=1` to record
+every step. The entries below are signed changes in central rest density
+as a percentage of the initial value.
+
+| Elements per axis | Steps | GRHD | GRMHD |
+|---:|---:|---:|---:|
+| 8 | 28 | −11.5534% | −20.1308% |
+| 12 | 41 | −3.4018% | −10.9583% |
+| 16 | 55 | +0.3047% | +0.9000% |
+
+The magnitude decreases but the sign changes on the finest mesh. For a
+leading error proportional to $N^{-3}$, the ratio of the 8-to-12 difference
+to the 12-to-16 difference should approach 4.108. At $t=2$ it is 2.199
+for GRHD and 0.774 for GRMHD. These grids do not establish third-order
+convergence. The magnetic seed also perturbs the equilibrium, so the GRMHD
+drift can include physical evolution. The largest absolute relative baryon
+mass change after subtracting atmosphere corrections was $3.36\times10^{-9}$.
+
+Raising only `--hydro.shockThreshold` to 1 kept the positivity checks active.
+For 8, 12 and 16 elements per axis, respectively, the central density changes
+were +0.2275%, +0.3587%, +0.2191% for GRHD and −0.0720%, +0.4086%, +0.2601%
+for GRMHD. These endpoint errors are nonmonotonic. The time RMS of the
+relative changes, integrated using piecewise linear interpolation between
+successive steps, fell from 0.1626% to 0.1011% for GRHD and from 0.1828%
+to 0.1180% for GRMHD over the last refinement. The corresponding orders
+are 1.65 and 1.52.
 
 This closure adds approximate shock heating to a cold beta-equilibrium curve.
 It does not return a temperature or evolve the electron fraction.
