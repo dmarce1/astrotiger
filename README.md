@@ -3189,6 +3189,63 @@ includes the fluid, potentials, gradients, $\dot\Psi$ and $K$. The summary
 reports peak speed along $x$, potential amplitudes, $\max|\Phi-\Psi|$ and
 the relative baryon mass change corrected for atmosphere resets.
 
+## Scalar-vector-tensor gravity with Valencia GRHD
+
+```sh
+./build/octoII --run.problem=grhd_svt --grid.order=3 --grid.cellsPerAxis=32
+./build/octoII --run.problem=grhd_svt_2d
+./build/octoII --run.problem=grhd_svt_3d
+```
+
+These periodic, single-locality problems require local FFTW3 in every
+dimension. They add frame dragging and gravitational radiation to the scalar
+Poisson gauge above. The harmonic 1PM and scalar-only options remain available.
+The linearized metric with $G=c=1$ is
+
+$$
+ds^2=-(1+2\Phi)dt^2+2b_i\,dx^i dt+
+[(1-2\Psi)\delta_{ij}+h^{TT}_{ij}]\,dx^i dx^j .
+$$
+
+Following [Flanagan & Hughes, Eqs. (2.62)–(2.65)](https://arxiv.org/pdf/gr-qc/0501041#page=11),
+set $\Theta=-2\Psi$, $\Xi_i=b_i$ and $T_{0i}=-J_i$. The two scalar
+constraints are unchanged. For each nonzero spatial wave vector, define
+$P_{ij}=\delta_{ij}-k_i k_j/k^2$. The other sectors satisfy
+
+$$
+\Delta b_i=16\pi P_{ij}J_j,\qquad
+(\partial_t^2-\Delta)h^{TT}_{ij}=16\pi\left(P_{im}P_{jn}
+-\tfrac12 P_{ij}P_{mn}\right) S_{mn}.
+$$
+
+The transverse plane is two-dimensional even in a 1D run. The projection
+uses the symmetric kinetic stress $(v^i J_j+v^j J_i)/2$. Isotropic pressure
+drops out of both the scalar slip and the tensor source. Like
+[gevolution](https://arxiv.org/pdf/1604.06065#page=13), the solver separates
+the sectors in Fourier space. Here the background is flat and the transverse
+shift is constrained by momentum at every stage. The periodic solve excludes
+homogeneous modes. Vector and tensor projections also exclude Nyquist planes,
+where the signed direction of a sampled mode is ambiguous.
+
+[linear_gr::svt::Dg<D,N>](include/linear_gr_svt.hpp) supports orders 1–4.
+Supply densitized Valencia variables and optionally initial `geometry.h` and
+`geometry.dt` in the order `xx, xy, xz, yy, yz, zz`. Initialization projects
+both tensors. SSPRK3 advances two polarization amplitudes and their time
+derivatives in Fourier space with the gas. Each stage rebuilds the scalar
+potentials and shift from the updated matter, using the tensor in the spatial
+volume factor. The ADM split includes spatial derivatives of the shift and
+tensor, and $\dot h^{TT}$ in the extrinsic curvature. The algebraic split
+retains higher-order products while the field equations are linear. Use
+weak perturbations. This uniform box excludes expansion and backreaction
+of gravitational field energy.
+
+The example adds a transverse sinusoidal shear to the density mode above.
+The initial free wave data vanish. Motion sources the shift at the fundamental
+frequency and a tensor response at twice that frequency. The summary adds
+`peak_shift` and `peak_h_tt`, the largest absolute Cartesian components.
+In `<problem>.csv`, `beta_x` through `beta_z` are the covariant $b_i$.
+The six `h_*` and six `dt_h_*` columns give the reconstructed TT tensors.
+
 ## Vacuum spacetime evolution with FO-CCZ4
 
 `gauge_wave` evolves a periodic wave of amplitude 0.1 on a unit interval. It uses

@@ -542,6 +542,7 @@ endif()
 # Plane symmetry uses direct integration. The 2D/3D scalar projection
 # uses the same single-locality FFTW as the existing periodic transforms.
 if(TARGET ${OCTOII_LOCAL_FFTW})
+  target_sources(linear_gr_valencia PRIVATE src/linear_gr_svt.cpp)
   target_link_libraries(linear_gr_valencia PRIVATE ${OCTOII_LOCAL_FFTW})
   target_compile_definitions(linear_gr_valencia PUBLIC OCTOII_POISSON_FFTW)
 endif()
@@ -757,6 +758,15 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.GrhdPoisson PROPERTIES
     PASS_REGULAR_EXPRESSION "grhd_poisson steps=[1-9]")
   if(TARGET ${OCTOII_LOCAL_FFTW})
+    add_executable(linear_gr_svt_tests tests/test_linear_gr_svt.cpp)
+    target_link_libraries(linear_gr_svt_tests PRIVATE linear_gr_valencia GTest::gtest_main)
+    gtest_discover_tests(linear_gr_svt_tests)
+    foreach(name grhd_svt grhd_svt_2d grhd_svt_3d)
+      problem_test(${name} --run.problem=${name} --grid.cellsPerAxis=5
+        --grid.order=2 --run.finalTime=0.02)
+      set_tests_properties(Problems.${name} PROPERTIES
+        PASS_REGULAR_EXPRESSION "${name} steps=[1-9].*peak_shift=[1-9].*peak_h_tt=[1-9]")
+    endforeach()
     foreach(dim 2 3)
       problem_test(GrhdPoisson${dim}D --run.problem=grhd_poisson_${dim}d
         --grid.cellsPerAxis=4 --grid.order=2 --run.finalTime=0.02)

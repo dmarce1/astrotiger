@@ -92,14 +92,7 @@ namespace {
 #ifdef OCTOII_NUCLEAR
         {"nuclear_burn", 1.e-8, {1, 1}, runNuclearBurn, "constant-density, self-heating nuclear burn"},
 #endif
-        {"linear_gr_wave", 1, {32, 3}, runLinearGr, "harmonic 1PM transverse gravitational wave"},
-        {"grhd_linear_gr", 0.25, {32, 3}, runLinearGrHydro, "Valencia GRHD + harmonic 1PM density mode"},
-        {"grhd_poisson", 0.25, {32, 3}, runGrhdPoisson, "Valencia GRHD + scalar Poisson gauge"},
-#ifdef OCTOII_POISSON_FFTW
-        {"grhd_poisson_2d", 0.25, {16, 3}, runGrhdPoisson, "2D Valencia + scalar Poisson gauge"},
-        {"grhd_poisson_3d", 0.25, {8, 3}, runGrhdPoisson, "3D Valencia + scalar Poisson gauge"},
-#endif
-        {"linear_gr_source", 1, {32, 3}, runLinearGr, "harmonic 1PM moving stress-energy mode"},
+#include "linear_gr_catalog.inc"
         {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
         {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
         {"cosmology_3d", 0.01, {16, kHydro.order}, runAmrGravity,
@@ -590,10 +583,10 @@ void printCatalog() {
     writeRecord("nuclear_burn", {"runNuclearBurn"});
 #endif
 #ifndef OCTOII_POISSON_FFTW
-    out << ',';
-    writeRecord("grhd_poisson_2d", {"runGrhdPoisson"});
-    out << ',';
-    writeRecord("grhd_poisson_3d", {"runGrhdPoisson"});
+    for (auto name : {"grhd_poisson_2d", "grhd_poisson_3d", "grhd_svt", "grhd_svt_2d", "grhd_svt_3d"}) {
+        out << ',';
+        writeRecord(name, {"runGrhdPoisson"});
+    }
 #endif
     out << "]}\n";
 }
