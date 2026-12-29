@@ -217,6 +217,11 @@ class Coverage(unittest.TestCase):
     def test_volume_moments(self):
         for name in coverage.VOLUME_MOMENTS:
             expected = ["rad", 24, .0515] if name in coverage.GRAY_VOLUME else ["rad", 24]
+            if name in coverage.OPTICAL_VOLUME:
+                expected = ["rad", 12]
+                flags = coverage.options(name, *self.cases[name])
+                self.assertIn("--run.finalTime=.20", flags)
+                self.assertIn("--output.interval=2", flags)
             if name in coverage.SPHERE_VOLUME + coverage.EQUILIBRIUM_VOLUME:
                 expected = ["rad", 12]
                 flags = coverage.options(name, *self.cases[name])
@@ -245,12 +250,41 @@ class Coverage(unittest.TestCase):
         state = dict(nx="24", ny="24", nz="24", steps="11", energy_residual="1e-16",
                      radiation_integral=".1", max_abs_Hz="0", max_z_energy_jump="0")
         coverage.check_volume_moments(work, state, 24)
+        tail = dict(state, max_abs_Hz="1e-20")
+        coverage.check_volume_moments(work, tail, 24, line_peak=1e-20)
+        with self.assertRaises(ValueError):
+            coverage.check_volume_moments(work, tail, 24)
+        with self.assertRaises(ValueError):
+            coverage.check_volume_moments(work, dict(tail, max_z_energy_jump="1e-20"), 24, line_peak=1e-20)
         for key in ("active_mixed", "remote_mixed", "cells", "fine_cells", "halo_packets", "sites"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_volume_moments(dict(work, **{key: "0"}), state, 24)
         for key in ("energy_residual", "radiation_integral"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_volume_moments(work, dict(state, **{key: "nan"}), 24)
+
+    def test_optical_pulse(self):
+        state = dict(c_over_chat=2, initial_integral=2, source_integral=0, escape_integral=.25,
+                     radiation_integral=.875, energy_residual=0)
+        coverage.check_optical_budget(state, .875)
+        for key in state:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_optical_budget({**state, key: -1}, .875)
+        with self.assertRaises(ValueError):
+            coverage.check_optical_budget(state, 1.)
+        cell = dict(x=-1., y=1., z=-1., E=1., Hx=.6, Hy=.8, Hz=0.)
+        coverage.check_optical_cell(cell, 2, 2, 1)
+        for degree in (2, 3):
+            coverage.check_optical_cell(dict(cell, Hz=-math.ulp(1.)), 2, 2, degree)
+            with self.assertRaises(ValueError):
+                coverage.check_optical_cell(dict(cell, Hz=2 * math.ulp(1.)), 2, 2, degree)
+            with self.assertRaises(ValueError):
+                coverage.check_optical_cell(dict(cell, Hx=0, Hy=0, E=0, Hz=math.ulp(0.)), 2, 2, degree)
+        with self.assertRaises(ValueError):
+            coverage.check_optical_cell(dict(cell, Hz=math.ulp(1.)), 2, 2, 1)
+        for change in (dict(Hz=.1, Hx=0.), dict(x=1.), dict(Hx=.7)):
+            with self.assertRaises(ValueError):
+                coverage.check_optical_cell({**cell, **change}, 2, 2, 1)
 
     def test_cartesian_reference_requires_one_site(self):
         name = "gaussian_pulse_3d_m1"
