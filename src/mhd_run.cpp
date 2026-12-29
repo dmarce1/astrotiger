@@ -14,9 +14,11 @@
 #include "amr_collectives.hpp"
 #include "amr_io.hpp"
 #include "amr_mhd.hpp"
+#include "amr_mhd_tube.hpp"
 #include "amr_mhd_volume.hpp"
 #include "amr_ratio.hpp"
 #include "amr_regrid.hpp"
+#include "amr_volume_mhd_tube.hpp"
 #include "checkpoint.hpp"
 #include "hyper_subgrid.hpp"
 #include "mhd_measurements.hpp"
@@ -437,6 +439,10 @@ void runMHD(Run const &run) {
         getOptions().hydro.mhdCleaning == MhdCleaning::ct ? "ct" : "glm");
     auto const &amr = getOptions().amr;
     bool const adaptive = amr.levels > 0 || amr.layout == "octree";
+    if (adaptive && (run.name == "brio_wu" || run.name == "ryu_jones_2a"))
+        return runAmrMhdTube(run);
+    if (adaptive && (run.name == "brio_wu_3d" || run.name == "ryu_jones_2a_3d"))
+        return runAmrVolumeMhdTube(run);
     auto const potential = [](auto const &x) { return mhd::alfvenPotential(x); };
     if (run.name == "brio_wu") {
         evolveMHD<1, kBrioWu, false, mhd::Outflow>(run, mhd::brioWu);
