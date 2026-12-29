@@ -536,11 +536,12 @@ void adaptiveMoments(Run const& run, std::string_view name) {
     double const ratio = options.radiation.clightRsla;
     adaptive_m1::Job const job{n, a.blockSize, name == "radiation_front", a.layout == "octree",
         a.threshold, ratio, run.finalTime, run.output ? run.outputEvery : 0, run.output && run.movieSlice,
-        name == "radiation", name == "marshak"};
+        name == "radiation", name == "marshak", name == "su_olson"};
     job.check();
     constexpr int rank = adaptive_m1::momentOrder<U>;
     Setup const setup(name, rank, n);
-    Box const box({n, n, n}, {1, 1, 1});
+    double const length = setup.length;
+    Box const box({n, n, n}, {length, length, length});
     long double initial = 0;
     for (int x = 0; x < n; ++x) {
         auto const s = setup.initial(x, 0, 0);
@@ -554,14 +555,16 @@ void adaptiveMoments(Run const& run, std::string_view name) {
     auto const summary = adaptive_m1::launch<U>(job, [&](auto const& rows, long long step, double t, bool final) {
         snapshot(run, box, rows, step, t / setup.timeUnit, setup.energyUnit, final);
         if (final) {
-            if (job.marshak) {
+            if (job.walls()) {
                 auto const [left, right] = rows.boundary;
                 long double material = 0;
                 for (auto const& g : rows.gas.base) material += g[4];
-                finish(run, box, rows, step, initial, (left + right) * box.size(), ratio,
-                    {}, &setup, rows.gas);
+                long double const volume = length * length * length;
+                finish(run, box, rows, step, initial, (left + right + rows.source) * box.size() / volume,
+                    ratio, {}, &setup, rows.gas);
+                if (job.suOlson) std::printf("source_integral=%.17g ", double(rows.source));
                 std::printf("boundary_left=%.17g boundary_right=%.17g material_integral=%.17g\n",
-                    double(left), double(right), double(material / n));
+                    double(left), double(right), double(volume * material / n));
             } else if (job.moving) {
                 finish(run, box, rows, step, initial, 0., ratio, {}, &setup, rows.gas);
             } else {
@@ -579,13 +582,16 @@ void runVolumeRadiation(Run const& run) {
     auto const name = run.name.substr(0, run.name.size() - 6);
     if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
         if (run.name == "radiation_3d_m1" || run.name == "radiation_front_3d_m1" ||
-            run.name == "gaussian_pulse_3d_m1" || run.name == "marshak_3d_m1")
+            run.name == "gaussian_pulse_3d_m1" || run.name == "marshak_3d_m1" ||
+            run.name == "su_olson_3d_m1")
             return volume::adaptiveMoments<volume::M1>(run, name);
         if (run.name == "radiation_3d_m2" || run.name == "radiation_front_3d_m2" ||
-            run.name == "gaussian_pulse_3d_m2" || run.name == "marshak_3d_m2")
+            run.name == "gaussian_pulse_3d_m2" || run.name == "marshak_3d_m2" ||
+            run.name == "su_olson_3d_m2")
             return volume::adaptiveMoments<volume::M2>(run, name);
         if (run.name == "radiation_3d_m3" || run.name == "radiation_front_3d_m3" ||
-            run.name == "gaussian_pulse_3d_m3" || run.name == "marshak_3d_m3")
+            run.name == "gaussian_pulse_3d_m3" || run.name == "marshak_3d_m3" ||
+            run.name == "su_olson_3d_m3")
             return volume::adaptiveMoments<volume::M3>(run, name);
     }
     auto const solve = [&]<class U>(int rank) {

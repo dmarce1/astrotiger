@@ -861,6 +861,97 @@ bit of a printed wall gain and the residual at roundoff. For example,
 the M2 octree right gain was -2.9064557935640602e-13 or
 -2.9064557935640607e-13. The field comparisons remain bitwise.
 
+## Cartesian Su–Olson source on a fixed mixed mesh
+
+[Su and Olson (1997)](https://www.sciencedirect.com/science/article/pii/S0306454996001004)
+solve infinite-medium transfer with a finite-duration isotropic source.
+The OctoII cases `su_olson_3d_m1`, `su_olson_3d_m2` and
+`su_olson_3d_m3` use the native finite cube of side 30. Both x faces
+are reflecting. The y and z directions are periodic. The controls here
+target this finite-volume model and its closure at each order.
+
+Initially E and heat each equal 1e-10. Absorption and total opacity
+are both one. The unit volumetric source occupies 0 ≤ x < 0.5 until
+t = 10. The AMR indicator compares adjacent initial source averages
+relative to the peak and uses the normal level-one buffer. Each owner
+keeps only the illuminated x-column coefficients at the two resolutions.
+It uses the native cell average even when the source covers just part of
+a cell. After transport, the radiation increment is isotropic and uses
+the overlap of the physical step with the active time interval divided
+by `r = c / c_hat`. The linear implicit material exchange still uses
+the full physical step.
+
+`source_integral` accumulates the applied dose over actual leaf volumes.
+The integral changes only on acceptance. Each owner verifies zero
+energy transfer through each reflecting wall before reporting. A
+single double in the final packet carries its integrated source, with
+no new halo fields or per-step reductions. The profile and slices use
+the native spatial and temporal coordinates. The energy balance is
+
+```text
+material_integral + r * radiation_integral
+    = 27000 * (1 + r) * 1e-10 + 450 * min(t, 10)
+```
+
+### Su–Olson checks on MrCharlie
+
+Use base width 12, block size 2, threshold 0.08, ratio 2 between mesh
+levels and final time 11.125. Patch at r = 1 takes 34 steps. Octree
+at r = 1.6 takes 21 steps. The first fine cell is 40% illuminated.
+Octree step 19 starts at t = 9.6. Its source acts for 0.4 of the
+physical 8/15 step. A late veto of that step must leave radiation,
+heat, wall integrals, deposited energy and clock unchanged. The retry
+is checked against a serial mesh without a veto. On the patch mesh a
+half-step trial is rejected and retried with the full step.
+
+The uniform checks use native 3D transport on a width-12 grid and a
+width-4 asymmetric perturbation. The reflecting reference selects
+the flux components odd under x reflection by index, including the
+mixed moments. The mixed reference forms one complete GLF flux per
+physical x interface, clips the source geometrically in space and
+time and solves the two energy equations in long double. The test
+checks every radiation component and heat after each accepted step,
+including after shutoff. It also integrates the illuminated volume
+owned by each locality independently of the source table.
+
+All 18 volume checks passed on one, two and three HPX localities.
+The largest absolute difference on the uniform grids was 6.67e-16
+in radiation and 2.23e-16 in heat. Each mixed leaf matched the
+serial mesh bitwise. Mixed-grid entries below bound the maximum
+absolute errors over the full evolution. The budget error uses the
+volume mean of heat plus r E. The deposited energy column compares
+the cumulative volume integral to 450 times the active duration.
+
+| Order | Mesh | Radiation | Heat | Budget | Deposited energy |
+|---|---|---:|---:|---:|---:|
+| M1 | Patch | 4.45e-16 | 4.45e-16 | 3.73e-17 | 1.55e-12 |
+| M1 | Octree | 2.23e-16 | 2.23e-16 | 3.68e-17 | 5.86e-13 |
+| M2 | Patch | 6.67e-16 | 4.45e-16 | 4.08e-17 | 1.55e-12 |
+| M2 | Octree | 2.23e-16 | 1.12e-16 | 1.91e-17 | 5.86e-13 |
+| M3 | Patch | 4.45e-16 | 2.23e-16 | 3.61e-17 | 1.55e-12 |
+| M3 | Octree | 4.45e-16 | 4.45e-16 | 3.74e-17 | 5.86e-13 |
+
+The table gives logical payloads for accepted steps, with reports every
+five steps and at the end. The patch layout uses two patches. With
+three localities the extra peer votes and sends final counters and a
+zero source contribution. The octree uses all three owners.
+
+| Sites | Mesh | Remote coarse/fine subfaces | Unequal evaluations | M1 or M2 halo bytes | M3 halo bytes | Halo packets | Report packets | Report bytes M1, M2, M3 |
+|---:|---|---:|---:|---:|---:|---:|---:|---|
+| 2 | Patch | 576 | 14976 | 783360 | 1175040 | 68 | 8 | 1144, 2168, 3192 |
+| 2 | Octree | 16 | 272 | 794304 | 1191456 | 42 | 6 | 1512, 2856, 4200 |
+| 3 | Patch | 576 | 14976 | 783360 | 1175040 | 68 | 9 | 1200, 2224, 3248 |
+| 3 | Octree | 12 | 204 | 987840 | 1481760 | 126 | 12 | 3024, 5712, 8400 |
+
+The direct driver wrote 330 byte-identical files per locality count,
+including 90 new files and all 240 from the previous run. An initial
+version multiplied opacity by an already rounded cell width. That
+changed six moving-material files at roundoff. Computing interior
+optical depth as `(chi * length) / n` restored the unit-box operation
+order. The final Su–Olson field means balanced to 2.78e-17. Both
+wall gains were exactly zero. The accumulated source printed as 4500
+or 4500.0000000000009 depending on grouping of the partial integrals.
+
 ## Reproduce
 
 Use an HPX installation with the MPI parcelport enabled and TCP disabled.
@@ -875,5 +966,5 @@ cmake -S benchmark/amr_radiation_moments -B "$build" \
 cmake --build "$build" --target check_amr_moment_owners check_amr_moment_diffusion \
   check_amr_volume_m1 check_amr_volume_m2 check_amr_volume_m3 check_amr_volume_material \
   check_amr_volume_marshak
-ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM([123]|aterial|arshak))[.]'
+ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM([123]|aterial|arshak)|VolumeSuOlson)[.]'
 ```
