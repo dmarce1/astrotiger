@@ -2,19 +2,21 @@
 // Replace a live owner so even a veto after the last block must roll back.
 namespace fixture {
 
-// Heat exchange near the corner defeats a contrast forecast of 128.
-// Reserve a tighter residual budget without relaxing the pointwise target.
-constexpr fld::GroupAccuracy chainPolicy{5.e-10, 4096.};
+// No forecast. Heat exchange near the corner changes the band range
+// within the very first batch, before either mesh or owner count changes.
+constexpr auto chainPolicy = fld::GroupAccuracy::measured(5.e-10);
 
-void checkChainPolicy(fld::GroupOwner const &owner) {
+double checkChainPolicy(fld::GroupOwner const &owner) {
     auto const setup = owner.setup();
     int finest = 0;
     for (auto const &p : owner.layout()) finest = std::max(finest, p.level);
     double const n = width * amr::refinementPower(finest);
-    double const bound = chainPolicy.relative / (n * std::sqrt(n)) / chainPolicy.contrast;
+    double const factor = n * std::sqrt(n);
+    double const bound = chainPolicy.relative / factor;
     require(setup.accuracy.relative == chainPolicy.relative && setup.accuracy.contrast == chainPolicy.contrast &&
         setup.options.tolerance == controls.tolerance &&
         owner.solverTolerance() == std::min(controls.tolerance, bound), "wrong restored diffusion budget");
+    return factor;
 }
 
 Counts chainOwner(int id, Token key, Tokens ids, std::string const &path, double initial, std::uint64_t changes) {
@@ -40,10 +42,10 @@ Counts chainOwner(int id, Token key, Tokens ids, std::string const &path, double
         for (int i = 1; i <= 4; ++i) {
             auto expected = setup;
             if (last) {
-                // A one-ULP policy change must fail before streaming any rows.
+                // Reject one ULP of target drift or a switch to a fixed forecast.
                 auto &policy = expected.accuracy;
                 if (i == 1) policy.relative = std::nextafter(policy.relative, 0.);
-                if (i == 2) policy.contrast = std::nextafter(policy.contrast, 0.);
+                if (i == 2) policy.contrast = 1.;
                 if (i == 3) expected.options.boundary = id == wallCase ?
                     fld::Boundary::periodic : fld::Boundary::reflecting;
             }
@@ -144,19 +146,26 @@ void chainCase(int id, std::size_t start, std::size_t stop) {
             r.state.time == saved.state.time && r.state.steps == start, "retry changed the clock");
         changes += r.changes;
     }
-    checkChainPolicy(fld::groupOwners().get(key));
-    double const tolerance = fld::groupOwners().get(key).solverTolerance();
+    // No regrid inside this solve interval. A final regrid may replace
+    // the owner, so use the mesh factor from before the first solve.
+    double const factor = checkChainPolicy(fld::groupOwners().get(key));
     auto const result = call(finish ? Task::resume : Task::evolve, {end, stop, stop == 3 || stop == 6});
     budget.record(result, ref, finish);
     checkChainPolicy(fld::groupOwners().get(key));
     auto const &r = result.front();
-    auto const estimate = r.state.batch.pointwiseEstimate;
+    auto const &work = r.state.batch;
+    auto const estimate = work.pointwiseEstimate;
+    require(work.peakContrast > 1. && (start || work.peakContrast > 128.), "missed heated band contrast");
+    double const expected = std::min(controls.tolerance, chainPolicy.relative / factor / work.peakContrast);
+    require(std::abs(work.tightestTolerance / expected - 1.) <= 4 * std::numeric_limits<double>::epsilon(),
+        "did not update tolerance from measured contrast");
     auto const &t = budget.transport;
     changes += r.changes;
     require(r.state.steps == stop && (finish ? changes == ref.changes && r.regrids == 1 :
         !r.regrids && r.remaining == (stop == 7 ? 2 : 0)), "wrong chained stop or regrid count");
     require(budget.updates && estimate > 0. && estimate <= chainPolicy.relative &&
-        t.distributed <= tolerance, "missing or inaccurate controlled solve");
+        t.distributed <= controls.tolerance && (stop != start + 1 || t.distributed <= work.tightestTolerance),
+        "missing or inaccurate controlled solve");
     if (sites > 1) {
         require(t.remote && t.solves == t.remote && t.bytes && t.packets && t.faces.bytes && t.tiles &&
             t.migration.donors && t.migration.donors == budget.vetoDonors &&
@@ -169,12 +178,14 @@ void chainCase(int id, std::size_t start, std::size_t stop) {
     std::printf("group_chain=%s sites=%zu steps=%zu-%zu changes=%llu updates=%zu remote_solves=%zu "
         "halo=%zu/%zu faces=%zu/%zu tags=%zu/%zu migration=%zu/%zu veto=%zu/%zu "
         "read=%zu/%zu write=%zu/%zu metadata=%zu/%zu peak_io=%zu/%zu "
-        "residual=%.6g tolerance=%.6g estimate=%.6g drift=%.6Lg radiation=%.6g heat=%.6g restart=%.6g\n",
+        "cycles=%zu peak_contrast=%.6g residual=%.6g min_tolerance=%.6g estimate=%.6g "
+        "drift=%.6Lg radiation=%.6g heat=%.6g restart=%.6g\n",
         id == wallCase ? "reflecting" : "periodic", sites, start, stop,
         static_cast<unsigned long long>(changes), budget.updates, t.solves, t.bytes, t.packets,
         t.faces.bytes, t.faces.packets, t.tiles, t.deliveries, t.migration.bytes, t.migration.packets,
         t.vetoBytes, t.vetoPackets, in[0], in[1], out[0], out[1], in[5] + out[5], in[6] + out[6],
-        std::max(in[3], out[3]), std::max(in[4], out[4]), t.distributed, tolerance, estimate,
+        std::max(in[3], out[3]), std::max(in[4], out[4]), work.diffusion.cycles,
+        work.peakContrast, t.distributed, work.tightestTolerance, estimate,
         budget.error, t.errors[0], t.errors[1], budget.restart);
     call(Task::close, {end});
 }

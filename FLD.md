@@ -186,6 +186,41 @@ log. `halo_bytes` counts outgoing solver halo values. `transfer_bytes`
 includes tagging, migration, metadata and streamed I/O on the resident
 path. These logical counts exclude reductions and HPX framing.
 
+### Measured contrast for the CPU multigroup solver
+
+In C++, pass `fld::GroupAccuracy::measured(5.e-10)` as the last
+`fld::GroupOwner` constructor argument to request a relative pointwise
+estimate of $5\times10^{-10}$ for each frozen diffusion solve. This
+option leaves the CLI defaults unchanged. The explicit two-argument
+policy still accepts a fixed contrast forecast of at least one.
+
+On every step, the owners reduce the smallest and largest input band
+energies across all cells and bands, excluding gas heat. This uses the
+existing four-double input check. For contrast $C=E_{\max}/E_{\min}$
+and target $p$, the residual tolerance is
+
+$$
+\min\left(\tau_{\rm configured},\;
+\frac{p}{C\sqrt{V_{\rm total}/V_{\min}}}\right).
+$$
+
+The mesh factor converts the volume-weighted residual to a bound on
+its largest per-volume component. The frozen diffusion matrix has a
+positive volume term and nonnegative face conductances, so the discrete
+minimum principle bounds the solution below by the minimum input.
+See [Barrett et al., §4.2](https://netlib.org/templates/templates.pdf#page=62)
+for residual stopping criteria and [Droniou](https://arxiv.org/abs/1407.1567)
+for finite-volume diffusion and minimum principles.
+
+The solver still checks the recomputed residual before accepting the step.
+The estimate excludes floating-point roundoff, material exchange,
+remapping and accumulated time integration error. A zero input band energy
+or a required tolerance below double precision epsilon rejects the measured
+step and preserves the last accepted state. Checkpoints store the policy
+and target. Restart and regridding use fresh extrema on the new mesh.
+`GroupBatch::peakContrast` and `tightestTolerance` report extrema over
+the accepted steps of a batch in measured mode.
+
 ## CUDA
 
 CUDA supports periodic boundaries. Use `OCTOII_CUDA=0` for reflecting walls

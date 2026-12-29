@@ -288,7 +288,7 @@ struct Composite::Impl : detail::Mesh {
     }
 
     void solve(std::span<double> values, std::size_t stride, std::size_t g, double chi,
-        double courant, Result &result) {
+        double courant, double tolerance, Result &result) {
         auto const n = cells;
         double hi = 0, lo = std::numeric_limits<double>::infinity();
         auto const field = [&](std::size_t i) -> double & { return values[i * stride + g]; };
@@ -308,7 +308,7 @@ struct Composite::Impl : detail::Mesh {
             squared += volume * x[i] * x[i];
         }
         auto const [integral, norm] = sum({double(total), double(squared)});
-        double const target = options.tolerance * options.tolerance * norm;
+        double const target = tolerance * tolerance * norm;
 
         halos(x);
         coefficients(chi, courant);
@@ -455,6 +455,11 @@ std::size_t Composite::packets() const {
 
 Result Composite::advance(std::span<double> values, std::span<double const> extinction,
     double lightTravel) {
+    return advanceImpl(values, extinction, lightTravel, nullptr);
+}
+
+Result Composite::advanceImpl(std::span<double> values, std::span<double const> extinction,
+    double lightTravel, StepRange *range) {
     auto const fields = extinction.size() + 1;
     double const courant = lightTravel / impl_->dx;
     auto const valid = [](double x) { return x >= 0 && std::isfinite(x); };
@@ -463,9 +468,32 @@ Result Composite::advance(std::span<double> values, std::span<double const> exti
         !(courant > 0 && std::isfinite(courant)) ||
         !std::all_of(values.begin(), values.end(), valid) ||
         !std::all_of(extinction.begin(), extinction.end(), valid);
-    auto const vote = impl_->maximum({double(bad), double(fields), -double(fields), 0});
-    if (vote[0] || vote[1] != -vote[2])
+    // Zero is an invalid field count. Encoding rejection there frees
+    // two slots in the same reduction for the global radiation range.
+    double const count = bad ? 0. : double(fields);
+    auto const vote = impl_->maximum({count, -count, range ? range->high : 0., range ? -range->low : 0.});
+    if (!vote[0] || vote[0] != -vote[1])
         throw std::invalid_argument("Invalid composite FLD state, opacity or step");
+    double tolerance = impl_->options.tolerance;
+    if (range) {
+        range->high = vote[2];
+        range->low = -vote[3];
+        if (range->scaledTarget > 0.) {
+            if (!(range->low > 0.))
+                throw std::runtime_error("FLD pointwise check requires positive input");
+            // Divide before multiplying so a common tiny energy scale
+            // cannot underflow the budget. Never loosen the owner's cap.
+            long double const limit = range->scaledTarget *
+                (static_cast<long double>(range->low) / range->high);
+            if (!(limit >= std::numeric_limits<double>::epsilon()))
+                throw std::runtime_error("FLD measured pointwise budget below working precision");
+            if (limit < tolerance) {
+                tolerance = double(limit);
+                if (tolerance > limit) tolerance = std::nextafter(tolerance, 0.);
+            }
+        }
+        range->tolerance = tolerance;
+    }
 #ifdef OCTOII_FLD_CUDA
     if (impl_->device) {
         auto &engine = *impl_->device;
@@ -476,7 +504,7 @@ Result Composite::advance(std::span<double> values, std::span<double const> exti
 #endif
     Result result;
     for (std::size_t g = 0; g < extinction.size(); ++g)
-        impl_->solve(values, fields, g, extinction[g], courant, result);
+        impl_->solve(values, fields, g, extinction[g], courant, tolerance, result);
     return result;
 }
 
