@@ -210,17 +210,47 @@ bool transfers() {
     return equal;
 }
 
+// Multiple live solves must keep independent sequence spaces when
+// one instance takes the zero-source shortcut.
+bool alternating() {
+    constexpr int width = 8;
+    d::PeriodicPoisson a(width, 1., 1.), b(width, 1., 1.);
+    auto solve = [&](d::PeriodicPoisson &field, int source) {
+        auto density = field.scalarSource();
+        std::fill(density.begin(), density.end(), 0.);
+        if (source >= field.firstPlane() && source < field.firstPlane() + field.planeCount())
+            density[(source - field.firstPlane()) * width * width] = 1.;
+        d::Result report;
+        return field.solve(report);
+    };
+    auto const first = solve(a, 0);
+    auto const local = a.potentialSlab();
+    std::vector<double> values(local.begin(), local.end());
+    auto const other = solve(b, width - 1);
+    auto const zero = solve(a, -1);
+    auto const repeat = solve(b, 0);
+    auto const final = solve(a, 0);
+    return zero == 0 && other <= 1.e-11 && first == repeat && first == final &&
+        std::ranges::equal(a.potentialSlab(), values) && std::ranges::equal(b.potentialSlab(), values);
+}
+
 int verify() {
     int failures = 0;
     if (d::sites() < 2) {
         return 1;
+    }
+    if (!alternating()) {
+        std::fprintf(stderr, "Interleaved Poisson solves disagree on site %zu\n", d::rank());
+        ++failures;
     }
     if (!transfers()) {
         std::fprintf(stderr, "Deposit or force mismatch on site %zu\n", d::rank());
         ++failures;
     }
     for (int cycles : {0, 24}) {
-        for (int n : {2, 4, 8, 16, 32}) {
+        // Width 64 exercises adjoint restriction with distributed coarse
+        // grids and a subsequent transition to a single coarse owner.
+        for (int n : {2, 4, 8, 16, 32, 64}) {
             d::PeriodicPoisson solver(n, 2.75, 0.75, cycles);
             if (d::maximum({double(!layout(solver, n)), 0, 0, 0})[0]) {
                 std::fprintf(stderr, "Invalid distributed slab layout at n=%d\n", n);
