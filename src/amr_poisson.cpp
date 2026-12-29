@@ -57,8 +57,32 @@ struct Range {
 // Only a two-plane finest mesh splits its sole pair between two owners.
 struct Slabs {
     int n, active;
+    int step = 1, doubled = 0;
+
+    // Select the first contributor of each new pair of planes. At the
+    // first contraction, A owners share B = bit_ceil(A) fine pairs.
+    // The first B-A owners hold two pairs each, the rest hold one.
+    // Later levels keep every other selected owner, including for odd A.
+    void spread(int owners) {
+        if (active > 1 && active < owners) {
+            int const pairs = int(std::bit_ceil(unsigned(owners)));
+            step = pairs / active;
+            doubled = pairs - owners;
+        }
+    }
+
+    int physical(int rank) const {
+        int const first = rank * step;
+        return first - std::min(first / 2, doubled);
+    }
+
+    int logical(int site) const {
+        int const first = site + std::min(site, doubled);
+        return first % step == 0 ? first / step : active;
+    }
 
     Range range(int site) const {
+        site = logical(site);
         if (site >= active) {
             return {n, n};
         }
@@ -76,7 +100,7 @@ struct Slabs {
         int const size = (n / unit) / active;
         int const extra = (n / unit) % active;
         int const split = extra * (size + 1);
-        return pair < split ? pair / (size + 1) : extra + (pair - split) / size;
+        return physical(pair < split ? pair / (size + 1) : extra + (pair - split) / size);
     }
 };
 
@@ -116,6 +140,8 @@ struct PeriodicPoisson::Impl {
     // subnormal spacings where it could overflow on an unused mesh.
     double const gradientScale = h >= std::numeric_limits<double>::min() ? 0.5 / h : 0.;
     bool wide = gravity::detail::needsWideGradient(h);
+    bool treeReduction = false, spreadOwners = false;
+    int coarseLimit = 0;
     double background = 0;
     std::vector<Level> levels;
     std::vector<double> scratch;
@@ -144,7 +170,7 @@ struct PeriodicPoisson::Impl {
         // The local source must be available before the first solve.
         // Reserve level handles so its span remains valid on allocation.
         levels.reserve(std::bit_width(unsigned(n)));
-        levels.emplace_back(n, std::min(count, n == 2 ? 2 : n / 2), me);
+        levels.emplace_back(Slabs{n, std::min(count, n == 2 ? 2 : n / 2)}, me);
     }
 
     // A uniform split on the coarse level gives every owner exactly
@@ -158,7 +184,10 @@ struct PeriodicPoisson::Impl {
         size_t workspace = 0;
         for (int m = n / 2; m >= 2; m /= 2) {
             int const active = m <= threshold ? 1 : std::min(count, m / 2);
-            levels.emplace_back(m, active, me, !gpu);
+            Slabs layout{m, active};
+            if (spreadOwners)
+                layout.spread(levels.front().slabs.active);
+            levels.emplace_back(layout, me, !gpu);
             auto const &fine = levels[levels.size() - 2];
             if (fine.x.size() && !aligned(fine, levels.back())) {
                 if (!gpu)
@@ -292,7 +321,7 @@ struct PeriodicPoisson::Impl {
     // single physical plane supplies both of the receiving owner's ghosts.
     void deviceFaces(int depth, int color) {
         auto const &level = levels[depth];
-        auto const [m, active] = level.slabs;
+        int const m = level.slabs.n, active = level.slabs.active;
         int const left = (me + active - 1) % active, right = (me + 1) % active;
         size_t const face = color < 0 ? size_t(m) * (m / 2 + 2) : level.plane / 2;
         size_t const size = left == right && level.x.size() > 1 ? 2 * face : face;
@@ -353,7 +382,7 @@ struct PeriodicPoisson::Impl {
     // before crossing the slab boundary. Preserve the serial scatter
     // order even for the wrap planes (global i = 0 and n-1).
     void restrictAdjoint(Level const &fine, Write out) {
-        auto const [width, active] = fine.slabs;
+        int const width = fine.slabs.n, active = fine.slabs.active;
         auto const x = fine.x;
         int const m = width / 2;
         int const first = x.first / 2, last = x.end / 2;
@@ -462,12 +491,12 @@ struct PeriodicPoisson::Impl {
         smooth<isolated>(level, 2, fixed != 0);
     }
 
-    // Pass the running sum along contiguous slabs in global x order.
-    // Squared norms use double throughout. For means, send the normalized
-    // long double significand in exact double pieces and a separate exponent.
-    // The partial sum may exceed DBL_MAX even when the mean is representable.
+    // The serial route carries the running sum between slabs. The tree
+    // route computes each slab partial once, then combines adjacent ranges.
+    // Norms use double. Means keep a long double significand and exponent
+    // until after division, since the sum need not fit in a double.
     template <typename T>
-    double ordered(auto const &fold, bool *range = nullptr) {
+    double reduceScalar(auto const &fold, bool *range = nullptr) {
         constexpr bool mean = std::is_same_v<T, long double>;
         constexpr int digits = std::numeric_limits<double>::digits;
         constexpr int parts = (std::numeric_limits<T>::digits + digits - 1) / digits;
@@ -475,24 +504,24 @@ struct PeriodicPoisson::Impl {
         int const active = levels.front().slabs.active;
         T sum = 0;
         bool invalid = false;
-        chain(wire, [&] {
-            if (me) {
-                if constexpr (mean) {
-                    for (int p = 0; p < parts; ++p)
-                        sum += wire[p];
-                    sum = std::ldexp(sum, int(wire.back()));
-                } else {
-                    sum = wire.front();
-                }
+        auto const checked = [&](T value) {
+            if (std::isfinite(value))
+                return value;
+            // Do not strand peers. Complete the links and vote below.
+            invalid = true;
+            return T(0);
+        };
+        auto const unpack = [](Read data) -> T {
+            if constexpr (mean) {
+                T fraction = 0;
+                for (int p = 0; p < parts; ++p)
+                    fraction += data[p];
+                return std::ldexp(fraction, int(data.back()));
+            } else {
+                return data.front();
             }
-            sum = fold(sum);
-            if (!std::isfinite(sum)) {
-                // Complete the chain and vote before reporting an error.
-                invalid = true;
-                sum = 0;
-            }
-            if (me + 1 == active)
-                return;
+        };
+        auto const pack = [&] {
             if constexpr (mean) {
                 int exponent;
                 auto fraction = std::frexp(sum, &exponent);
@@ -504,22 +533,36 @@ struct PeriodicPoisson::Impl {
             } else {
                 wire.front() = sum;
             }
-        });
-        if constexpr (mean) {
-            sum /= levels.front().plane * n;
+        };
+        if (treeReduction) {
+            if (me < active)
+                sum = checked(fold(T(0)));
+            tree(wire, [&](Read data) { sum = checked(unpack(data) + sum); }, pack);
+        } else {
+            chain(wire, [&] {
+                sum = checked(fold(me ? unpack(wire) : T(0)));
+                if (me + 1 < active)
+                    pack();
+            });
         }
-        // Only the last active slab has the completed (possibly negative) sum.
-        double const result = me == active - 1 ? double(sum) : -std::numeric_limits<double>::infinity();
+        double result = -std::numeric_limits<double>::infinity();
+        if (me == active - 1) {
+            if constexpr (mean)
+                sum /= levels.front().plane * n;
+            if (std::abs(sum) > std::numeric_limits<double>::max())
+                invalid = true;
+            else
+                result = double(sum);
+        }
         auto const all = maximum({result, double(invalid), double(range && *range), 0});
         if (range) *range = all[2] != 0;
-        if (all[1] || !std::isfinite(all[0])) {
+        if (all[1] || !std::isfinite(all[0]))
             throw std::invalid_argument("Nonfinite distributed Poisson reduction");
-        }
         return all[0];
     }
 
     double mean(Read values, double offset = 0., bool *range = nullptr) {
-        return ordered<long double>([&](long double sum) {
+        return reduceScalar<long double>([&](long double sum) {
             for (double x : values) {
                 sum += x - offset;
             }
@@ -529,8 +572,8 @@ struct PeriodicPoisson::Impl {
 
     // A sum of nonnegative terms can only grow. Until every slab is
     // below the tolerance, a maximum is sufficient to reject the cycle.
-    // For a candidate endpoint pass just one running sum along the slabs,
-    // so the accepted norm and cycle exactly reproduce the serial fold.
+    // The tree can reuse these partial sums at a candidate endpoint.
+    // The ordered mode reevaluates noninitial slabs for serial parity.
     template <bool isolated>
     double residual(double tolerance) {
         auto const &fine = levels.front();
@@ -546,12 +589,12 @@ struct PeriodicPoisson::Impl {
         if (std::sqrt(bound[0]) > tolerance) {
             return std::sqrt(bound[0]);
         }
-        return std::sqrt(ordered<double>([this, sum](double previous) {
-            return me ? levels.front().residual<isolated>({}, previous) : sum;
+        return std::sqrt(reduceScalar<double>([this, sum](double previous) {
+            return me && !treeReduction ? levels.front().residual<isolated>({}, previous) : sum;
         }));
     }
 
-    // Center twice in the same order as the scalar periodic solver.
+    // Center twice, as in the scalar periodic solver.
     template <bool isolated>
     double normalize(double &scale) {
         auto &rhs = levels.front().rhs;
@@ -577,7 +620,7 @@ struct PeriodicPoisson::Impl {
         int exponent;
         std::frexp(peak, &exponent);
         scale = std::ldexp(-1., std::clamp(-exponent, -1022, 1023));
-        return std::sqrt(ordered<double>([&](double sum) {
+        return std::sqrt(reduceScalar<double>([&](double sum) {
             for (double &rho : rhs) {
                 rho *= scale;
                 sum += rho * rho;
@@ -638,29 +681,49 @@ struct PeriodicPoisson::Impl {
 #endif
     }
 
-    void prepareCoarse() {
+    // Choose routes once on the console, reusing the cutoff vote. Every
+    // locality, including empty owners, must use the same channel sequence.
+    template <bool isolated>
+    void configure() {
         std::array<double, 4> control{};
         std::exception_ptr failure;
         if (!me) {
             try {
-                // Adaptive CPU solves benefit from earlier agglomeration.
-                // Keep symmetric CPU and GPU solves on identical layouts.
-                int const fallback = fixed || gpu ? 4 : 16;
-                control[0] = n == 2 ? 2 : coarseWidth(fallback);
+                auto const select = [](char const *key, char const *yes, char const *no, bool fallback) {
+                    char const *value = std::getenv(key);
+                    if (!value)
+                        return fallback;
+                    if (std::string_view(value) == yes)
+                        return true;
+                    if (std::string_view(value) == no)
+                        return false;
+                    throw std::invalid_argument(std::string(key) + " must be " + yes + " or " + no);
+                };
+                control[0] = n == 2 ? 2 : coarseWidth(fixed || gpu ? 4 : 16);
+                // Preserve serial particle/restart sums by default. The
+                // separate CUDA redistribution still uses consecutive IDs.
+                control[1] = !gpu && select("OCTOII_POISSON_REDUCTION", "tree", "ordered", isolated);
+                control[2] = !gpu && select("OCTOII_POISSON_PLACEMENT", "spaced", "compact", true);
             } catch (...) {
                 failure = std::current_exception();
-                control[1] = 1;
+                control[3] = 1;
             }
         }
         control = maximum(control);
-        if (control[1]) {
-            if (failure) {
+        if (control[3]) {
+            if (failure)
                 std::rethrow_exception(failure);
-            }
-            throw std::invalid_argument("Invalid distributed Poisson coarse width");
+            throw std::invalid_argument("Invalid distributed Poisson settings");
         }
+        coarseLimit = int(control[0]);
+        treeReduction = control[1] != 0;
+        spreadOwners = control[2] != 0;
+    }
+
+    void prepareCoarse() {
+        std::exception_ptr failure;
         try {
-            allocate(int(control[0]));
+            allocate(coarseLimit);
         } catch (...) {
             failure = std::current_exception();
         }
@@ -678,6 +741,8 @@ struct PeriodicPoisson::Impl {
 
     template <bool isolated = false>
     double solve(Result &report, [[maybe_unused]] double *boundarySeconds = nullptr) {
+        if (!coarseLimit)
+            configure<isolated>();
         connect();
         packets = bytes = 0;
         auto &fine = levels.front();

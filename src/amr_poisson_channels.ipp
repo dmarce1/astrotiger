@@ -45,6 +45,30 @@
             send(me + 1, Packet(wire.begin(), wire.end()), tag).get();
     }
 
+    // Reverse the ranks so the last active slab remains the root. Each
+    // non-root sends once. Missing siblings need no padding or messages.
+    // Source, destination and tag identify a link uniquely at every depth.
+    void tree(Write wire, auto const &combine, auto const &pack) {
+        c::tag_arg const tag(++sequence);
+        int const active = levels.front().slabs.active;
+        int const rank = active - 1 - me;
+        if (rank < 0)
+            return;
+        for (int d = 1; d < active; d *= 2) {
+            if (rank & d) {
+                pack();
+                send(me + d, Packet(wire.begin(), wire.end()), tag).get();
+                return;
+            }
+            if (d <= me) {
+                auto const data = receive(me - d, tag).get();
+                if (wire.size() != data.size())
+                    throw std::runtime_error("Incorrect Poisson tree packet");
+                combine(Read(data));
+            }
+        }
+    }
+
     // Store only actual intersections. Targets never overlap. Reuse the
     // future arrays, whose peak size is the fan-out of one transition.
     void plan(Level const &fine, Level &coarse) {
@@ -102,12 +126,13 @@
         std::array<hpx::future<Packet>, 2> gets;
         std::array<hpx::future<void>, 2> sets;
         for (int d = 0; d < (pair ? 1 : 2); ++d) {
-            int peer = me + (d ? 1 : -1);
+            int peer = level.slabs.logical(me) + (d ? 1 : -1);
             if (peer < 0 || peer >= active) {
                 if constexpr (isolated)
                     continue;
                 peer = d ? 0 : active - 1;
             }
+            peer = level.slabs.physical(peer);
             gets[d] = receive(peer, tag);
             Packet packet;
             packet.reserve(size);
@@ -133,7 +158,7 @@
 
     template <bool isolated>
     void halos(Level &level, int color, auto const &interior) {
-        auto const [m, active] = level.slabs;
+        int const m = level.slabs.n, active = level.slabs.active;
         auto const x = level.x;
         auto const plane = level.plane;
         if (active == 1) {

@@ -1,5 +1,9 @@
 # Distributed gravity on Queen Bee 4
 
+For the subsequent tree reductions, coarse-grid placement controls and
+updated comparison, see [the tree study](trees.md). The results below
+use ordered sums and compact coarse grids.
+
 **Use a coarse cutoff of 16 for adaptive CPU multigrid.** With direct
 HPX transfers, the periodic 128³ solve and force evaluation took 73.90 ms
 on 32 workers across four nodes, down from 398.49 ms (5.39× faster).

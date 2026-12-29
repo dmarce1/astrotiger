@@ -14,10 +14,10 @@ struct Level {
     std::vector<double> sides;
     double reflection = 0.;
 
-    Level(int n, int sites, int me, bool host = true)
-      : slabs{n, sites}
+    Level(Slabs layout, int me, bool host = true)
+      : slabs(layout)
       , x(slabs.range(me))
-      , plane(size_t(n) * n)
+      , plane(size_t(slabs.n) * slabs.n)
       , phi(host && x.size() ? (x.size() + 2) * plane : 0)
       , rhs(host ? x.size() * plane : 0) {}
 

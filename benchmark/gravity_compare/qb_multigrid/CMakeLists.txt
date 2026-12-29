@@ -38,9 +38,11 @@ target_compile_definitions(serial PUBLIC OCTOII_JAMES)
 add_executable(gravity_checks EXCLUDE_FROM_ALL ${root}/tests/test_gravity_distributed.cpp
     ${src}/gravity_run.cpp ${src}/constants.cpp)
 target_link_libraries(gravity_checks PRIVATE slab serial)
+add_library(patch_work STATIC EXCLUDE_FROM_ALL ${src}/amr_parallel.cpp)
+target_link_libraries(patch_work PUBLIC HPX::hpx)
 add_executable(slab_checks EXCLUDE_FROM_ALL ${root}/tests/check_amr_slabs.cpp)
-target_link_libraries(slab_checks PRIVATE slab serial)
+target_link_libraries(slab_checks PRIVATE slab serial patch_work)
 add_executable(periodic_checks EXCLUDE_FROM_ALL ${root}/tests/check_amr_slabs.cpp
     ${src}/amr_poisson.cpp ${src}/amr_collectives.cpp ${src}/gravity.cpp
     ${src}/gravity_fmm.cpp ${src}/gravity_multipole.cpp)
-target_link_libraries(periodic_checks PRIVATE HPX::hpx)
+target_link_libraries(periodic_checks PRIVATE patch_work)

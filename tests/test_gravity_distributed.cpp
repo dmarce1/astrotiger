@@ -6,10 +6,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <fftw3-hpx-runtime.hpp>
@@ -111,6 +113,112 @@ void fields(int dimensions, int order, Boundary boundary, int n = 8) {
         rejected = true;
     }
     check(rejected, "Nonfinite source on one owner must fail on all");
+}
+
+// Exercise the opt-in periodic tree independently of the exact serial
+// controls. Empty sites, uneven ownership and a failed solve must all
+// advance the same channel tags, including across repeated calls.
+void periodicTree(int n) {
+    dist::PeriodicPoisson slab(n, 2., 1.);
+    // A console-only configuration error must fail collectively before
+    // opening channels. The same instance must still accept a valid retry.
+    if (n == 4) {
+        for (auto key : {"OCTOII_POISSON_REDUCTION", "OCTOII_POISSON_PLACEMENT"}) {
+            auto const *value = std::getenv(key);
+            std::string const saved = value ? value : "";
+            bool const present = value != nullptr;
+            if (!dist::rank())
+                setenv(key, "invalid", 1);
+            dist::Result report{};
+            bool rejected = false;
+            try {
+                slab.solve(report);
+            } catch (std::invalid_argument const &) {
+                rejected = true;
+            }
+            if (!dist::rank()) {
+                if (present)
+                    setenv(key, saved.c_str(), 1);
+                else
+                    unsetenv(key);
+            }
+            check(rejected, "Invalid multigrid route must fail on all owners");
+        }
+    }
+    auto const *setting = std::getenv("OCTOII_POISSON_REDUCTION");
+    std::string const previous = setting ? setting : "";
+    if (!dist::rank())
+        setenv("OCTOII_POISSON_REDUCTION", "tree", 1);
+    gravity::Solver serial(n, 2., {.boundary = Boundary::periodic,
+        .gravitationalConstant = 1., .tolerance = 1.e-11});
+    auto const offset = std::size_t(slab.firstPlane()) * n * n;
+    std::vector<double> initial;
+    double firstResidual = 0;
+    for (int pass = 0; pass < 4; ++pass) {
+        auto source = serial.scalarSource();
+        for (std::size_t i = 0; i < source.size(); ++i)
+            source[i] = .25 * std::sin(.1234 * (i + 1)) + (i % 7 == 0);
+        source[1] += 8.;
+        source.back() -= 2.;
+        if (pass == 1)
+            source.back() = std::numeric_limits<double>::quiet_NaN();
+        if (pass == 2) {
+            constexpr bool wide = std::numeric_limits<long double>::max_exponent >
+                std::numeric_limits<double>::max_exponent;
+            std::fill(source.begin(), source.end(), wide ? 0x1p1022 : 1.);
+        }
+        auto local = slab.scalarSource();
+        std::copy_n(source.begin() + offset, local.size(), local.begin());
+        dist::Result report{};
+        bool rejected = false;
+        double residual = 0;
+        try {
+            residual = slab.solve(report);
+        } catch (std::invalid_argument const &) {
+            if (pass != 1)
+                throw;
+            rejected = true;
+        }
+        check(rejected == (pass == 1), "Periodic tree source validity vote failed");
+        if (pass == 1)
+            continue;
+        auto const slabPhi = slab.potentialSlab();
+        if (pass == 2) {
+            check(!report.poissonCycles && !residual && slab.background() == source.front() &&
+                std::ranges::all_of(slabPhi, [](double v) { return v == 0.; }),
+                "Periodic tree uniform source or wide sum failed");
+            continue;
+        }
+        if (!pass) {
+            initial.assign(slabPhi.begin(), slabPhi.end());
+            firstResidual = residual;
+        } else {
+            check(firstResidual == residual && std::ranges::equal(slabPhi, initial),
+                "Periodic tree repeat failed");
+        }
+        serial.solve(source);
+        bool ok = std::isfinite(residual) && residual >= 0 && residual <= 1.e-11;
+        auto const compare = [&](double a, double b) {
+            ok &= std::isfinite(a) && std::isfinite(b) &&
+                std::abs(a - b) <= 1.e-12 * std::max(1., std::abs(b));
+        };
+        for (int i = slab.firstPlane(); i < slab.firstPlane() + slab.planeCount(); ++i)
+            for (int j = 0; j < n; ++j)
+                for (int k = 0; k < n; ++k) {
+                    compare(slab.potential(i, j, k), serial.potential(i, j, k));
+                    auto const a = slab.acceleration(i, j, k);
+                    auto const b = serial.acceleration(i, j, k);
+                    for (int d = 0; d < 3; ++d)
+                        compare(a[d], b[d]);
+                }
+        check(ok, "Periodic tree potential, force or residual mismatch");
+    }
+    if (!dist::rank()) {
+        if (previous.empty())
+            unsetenv("OCTOII_POISSON_REDUCTION");
+        else
+            setenv("OCTOII_POISSON_REDUCTION", previous.c_str(), 1);
+    }
 }
 
 void isolatedMultigrid(int n, int degree) {
@@ -284,6 +392,8 @@ int run(hpx::program_options::variables_map &options) {
             for (int order : {2, 4, 6})
                 wideForce(d, order);
         checkAdapter();
+        periodicTree(4);
+        periodicTree(64);
         isolatedMultigrid(4, 0);
         isolatedMultigrid(8, 4);
         isolatedMultigrid(16, 4);
