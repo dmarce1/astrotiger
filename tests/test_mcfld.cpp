@@ -104,6 +104,60 @@ TEST(Mcfld, CenteredFleckExchangeAndEquilibrium) {
     }
 }
 
+TEST(Mcfld, KineticEnergyRange) {
+    Conserved g{};
+    // v_x = 1/4, specific internal energy = 1. Deliberately supply a
+    // different advected value to detect spurious dual-energy fallback.
+    for (double const density : {0x1p540, 0x1p-540, 1.}) {
+        g.density = make<Density>(density);
+        g.momentum[0] = make<MomentumDensity>(density / 4.);
+        g.energy = make<EnergyDensity>(density + density / 32.);
+        g.thermalEnergy = make<EnergyDensity>(density / 2.);
+        EXPECT_EQ(internalEnergy(g).value(), density);
+        g.thermalEnergy = EnergyDensity{};
+        EXPECT_EQ(internalEnergy(g).value(), density);
+    }
+    // Each square fits, but their sum does not.
+    g.density = make<Density>(0x1p514);
+    g.momentum.fill(make<MomentumDensity>(1.5 * 0x1p511));
+    g.energy = make<EnergyDensity>(0x1p514 + 27. * 0x1p505);
+    EXPECT_EQ(internalEnergy(g).value(), 0x1p514);
+
+    g.density = make<Density>(1.);
+    g.momentum = {make<MomentumDensity>(2.), {}, {}};
+    g.energy = make<EnergyDensity>(2.001);
+    g.thermalEnergy = make<EnergyDensity>(.0008);
+    EXPECT_EQ(internalEnergy(g), g.thermalEnergy);
+    g.energy = make<EnergyDensity>(3.);
+    g.thermalEnergy = make<EnergyDensity>(-1.);
+    EXPECT_EQ(internalEnergy(g), g.thermalEnergy);
+}
+
+TEST(Mcfld, UniformDiffusionRange) {
+    auto c = benchmark(2);
+    c.mode = RadiationMode::diffusion;
+    c.length = make<Length>(.02);
+    c.lightSpeed = make<Velocity>(1.);
+    // With dx=.01 and dt=3*sigma*dx^2, the centered difference mode
+    // damps to zero in one step. Either sigma+sigma or 3*sigma can overflow.
+    for (double const sigma : {1.e308, 8.e307}) {
+        Grid grid(c);
+        for (std::size_t i = 0; i < grid.size(); ++i) {
+            grid.gas[i] = {make<Density>(1.), {}, energyDensity, energyDensity};
+            grid.kappaScattering[i] = make<MassOpacity>(sigma);
+        }
+        grid.radiation[0] = energyDensity;
+        validateState(grid, c);
+        Radiation radiation(c);
+        radiation.initialize(grid);
+        Diagnostics diag;
+        radiation.step(grid, make<Time>(3.e-4 * sigma), diag);
+        EXPECT_EQ(diag.radiationRetries, 0);
+        for (auto const& e : grid.radiation)
+            EXPECT_NEAR(e / energyDensity, .5, 2.e-12);
+    }
+}
+
 TEST(Mcfld, HarmonicFaceDiffusionIntoDarkCell) {
     auto config = benchmark(2);
     config.mode = RadiationMode::diffusion;

@@ -321,10 +321,50 @@ namespace {
     constexpr double hdoBinding = waterBinding + (41753.8 - 41146.0) * hc;
     constexpr double d2oBinding = waterBinding + (41864.7 - 41146.0) * hc + odShift;
 
+    // NASA Glenn CEA, Gurvich gas records, with translation removed
+    // at 1 bar. Effective positive Boltzmann groups fit Q, U and Cv,
+    // excluding free nuclear spin factors. Q is relative to the ground.
+    // https://github.com/nasa/cea/blob/main/data/thermo.inp
+    // CO+ and OH+ (500..6000 K), H2O+ (298.15..6000 K),
+    // H3O+ (298.15..9000 K). Extrapolate above the fitted intervals.
+    constexpr Spectrum<9> carbonMonoxideIon{
+        {0, 227.9008172, 1242.458907, 3424.66172, 6708.698884, 11942.9257,
+            20509.41858, 34890.59038, 57242.91711},
+        {2, 413.5838288, 1051.312636, 2969.428932, 7800.030985, 21127.99168,
+            59321.86613, 247477.5957, 1515899.842}};
+    constexpr Spectrum<9> hydroxylIon{
+        {0, 235.6540131, 1227.160359, 3306.828799, 6559.275423, 11854.57841,
+            19965.06755, 32925.41853, 53562.62313},
+        {3, 72.69027398, 185.863166, 398.6959415, 1178.737754, 3238.438284,
+            9254.918215, 37652.7802, 228092.5055}};
+    constexpr Spectrum<10> waterIon{
+        {0, 227.629265, 922.632701, 2313.17786, 4652.67059, 8559.80608,
+            15412.3193, 26482.3734, 43877.4005, 74194.7081},
+        {1.5, 139.806521, 621.257253, 2268.16113, 9590.12237, 55540.2356,
+            405747.003, 3527835.86, 34678515.3, 444075192}};
+    constexpr Spectrum<12> hydroniumIon{
+        {0, 229.67528038, 957.14963096, 2404.1942915, 4663.0482271, 8207.8785258,
+            13748.696508, 22398.753747, 35512.059744, 55124.32089, 84581.904548, 131328.22479},
+        {0.75, 95.879962029, 458.94546801, 2515.3167921, 15345.028767, 120823.57427,
+            1214361.6961, 15040070.089, 210888469.81, 3247239929.2, 55556266525., 1268537894200.}};
+
+    // NIST WebBook CO and OH, Lauzin et al. Table 3 for water, in K.
+    // https://webbook.nist.gov/cgi/cbook.cgi?ID=C630080&Mask=28
+    // https://webbook.nist.gov/cgi/cbook.cgi?ID=C3352576&Mask=28
+    // https://atct.anl.gov/Thermochemical%20Data/version%201.176/species/?species_number=495
+    constexpr double coIonization = 14.014 * 1.602176634e-12 / k;
+    constexpr double ohIonization = 13.017 * 1.602176634e-12 / k;
+    constexpr double waterIonization = 101766.3 * hc;
+    // 0 K: H2O + H+ -> H3O+. ATcT v1.202 enthalpies, J/mol.
+    // https://atct.anl.gov/Thermochemical%20Data/version%201.202/
+    constexpr double waterProtonAffinity = (1528084 - 238903 - 605890) / 8.314462618;
+
     struct Hydrogen {
         double h = 0, d = 0, he = 0, li = 0;    // Nuclei per unit mass in u, including ions
         double carbon = 0, oxygen = 0;
         Molecule co, oh, h2o, od, hdo, d2o;
+        Molecule coPlus, ohPlus, h2oPlus, h3oPlus;
+        bool oxygenIons = false;
         Molecule h2, hdGas, d2, h2Plus, h3Plus;
         Molecule hdPlus, d2Plus, h2dPlus, hd2Plus, d3Plus;
         Molecule hehPlus, hedPlus;
@@ -370,6 +410,30 @@ namespace {
                         ohBinding, 2 * 9);
                     h2o = associationTriple(internal(water, t), n, t, hh.reducedMass,
                         reduced(2 * protium, o16), waterBinding, 4 * 9);
+                }
+                oxygenIons = mix.sahaOxygenIons && (carbon > 0 || h > 0);
+                // Ionization of a neutral molecule retains its translational
+                // mass. Apply exp(-eta) in the charge solve. Keep the ionization
+                // cost separate from the dissociation gap in the energy.
+                if (oxygenIons && carbon > 0) {
+                    coPlus = associationPair(internal(carbonMonoxideIon, t), n, t, reduced(12., o16),
+                        coBinding, 9 * 9);
+                    coPlus.association *= std::exp(-coIonization / t);
+                }
+                if (oxygenIons && h > 0) {
+                    ohPlus = associationPair(internal(hydroxylIon, t), n, t, reduced(protium, o16),
+                        ohBinding, 2 * 9);
+                    ohPlus.association *= std::exp(-ohIonization / t);
+                    double const second = reduced(2 * protium, o16);
+                    h2oPlus = associationTriple(internal(waterIon, t), n, t, hh.reducedMass,
+                        second, waterBinding, 4 * 9);
+                    h2oPlus.association *= std::exp(-waterIonization / t);
+                    // 2 H + O + H+ -> H3O+. The proton supplies its own
+                    // charge and ionization energy, with statistical weight 1.
+                    h3oPlus = associationTriple(internal(hydroniumIon, t), n, t, hh.reducedMass,
+                        second, waterBinding + waterProtonAffinity, 4 * 9);
+                    h3oPlus.association *= n / translation(reduced(2 * protium + o16, proton), t);
+                    h3oPlus.gap += 1.5 * t;
                 }
                 if (mix.sahaDeuteratedOxygen && d > 0) {
                     od = associationPair(internal(deuteroxyl, t), n, t, reduced(deuterium, o16),

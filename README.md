@@ -268,7 +268,8 @@ still specify how much of each field is present in each cell.
   by name or symbol, case insensitive. Exact molecular and ion symbols take
   precedence, so `CO` is carbon monoxide and `Co` is cobalt.
 * Use `H2`, `HD`, `D2`, `H2+`, `HD+`, `D2+`, `H3+`, `H2D+`, `HD2+`, `D3+`,
-  `HeH+`, `HeD+`, `LiH`, `LiD`, `LiH+`, `LiD+`, `CO`, `OH`, `H2O`, `OD`, `HDO` or `D2O` for molecules,
+  `HeH+`, `HeD+`, `LiH`, `LiD`, `LiH+`, `LiD+`, `CO`, `OH`, `H2O`, `OD`, `HDO`, `D2O`,
+  `CO+`, `OH+`, `H2O+` or `H3O+` for molecules,
   and `H+`, `H-`, `D+`, `D-`, `He+` or `He++` for atomic ions.
   The primordial choices follow [Grackle](https://arxiv.org/abs/1610.09591)
   and [Galli & Palla](https://arxiv.org/abs/astro-ph/9803315).
@@ -1030,6 +1031,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.sahaHeliumHydrides` | false | Include HeH⁺ and HeD⁺, requires `hydro.sahaDeuterium=true` |
 | `hydro.sahaLithiumHydrides` | false | Include LiH, LiD, LiH⁺ and LiD⁺, requires `hydro.sahaDeuterium=true` |
 | `hydro.sahaOxygenMolecules` | false | Include CO, OH and H₂O, requires `hydro.sahaDeuterium=true` |
+| `hydro.sahaOxygenIons` | false | Include CO⁺, OH⁺, H₂O⁺ and H₃O⁺, requires `hydro.sahaOxygenMolecules=true` |
 | `hydro.sahaDeuteratedOxygen` | false | Include OD, HDO and D₂O, requires `hydro.sahaOxygenMolecules=true` |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
@@ -1478,6 +1480,45 @@ for isotope shifts and separate internal partition sums from
 [Hewitt et al. for HDO](https://academic.oup.com/mnras/article-pdf/356/3/1123/3138099/356-3-1123.pdf#page=2)
 and [Simkó et al. for D₂O](https://www.ucl.ac.uk/mathematical-physical-sciences/sites/mathematical_physical_sciences/files/675.pdf#page=7).
 All three fits extrapolate above 6,000 K.
+
+###### Oxygen molecular ions
+
+Add `--hydro.sahaOxygenIons=true` to a run with oxygen chemistry enabled
+to equilibrate CO⁺, OH⁺, H₂O⁺ and H₃O⁺. For example, start with one
+evolved field containing equal masses of CO and water.
+
+```sh
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.sahaMixture=local '--hydro.composition={{0.5,CO},{0.5,H2O}}' \
+  --hydro.sahaH2=true --hydro.sahaDeuterium=true \
+  --hydro.sahaOxygenMolecules=true --hydro.sahaOxygenIons=true \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=2e5 --run.finalTime=.00001
+```
+
+Fixed Saha mixtures work too. Each ion supplies one positive charge
+to the electron balance. The H-bearing ions use protium, and can compete
+with OD, HDO and D₂O when `hydro.sahaDeuteratedOxygen` is enabled.
+The separate hydrogen molecular ion options remain optional. Transported
+labels supply nuclei, so their initial charge does not fix the equilibrium
+charge. Keep the same options when restarting.
+
+Silo fields `equilibrium_co_plus_fraction`, `equilibrium_oh_plus_fraction`,
+`equilibrium_h2o_plus_fraction` and `equilibrium_h3o_plus_fraction` count
+ions per oxygen nucleus. These fractions and the neutral oxygen fractions
+together sum to at most one.
+
+The [solver](src/saha.cpp) couples mass action to element and charge
+conservation as in [FastChem](https://arxiv.org/abs/1804.05010).
+CO⁺, OH⁺ and H₂O⁺ use the ionization thresholds of
+[CO](https://webbook.nist.gov/cgi/cbook.cgi?ID=C630080&Mask=28),
+[OH](https://webbook.nist.gov/cgi/cbook.cgi?ID=C3352576&Mask=28)
+and [water](https://atct.anl.gov/Thermochemical%20Data/version%201.176/species/?species_number=495).
+Hydronium forms from H₂O and a proton, using the 0 K proton affinity
+of 683.291 kJ/mol from [ATcT v1.202](https://atct.anl.gov/Thermochemical%20Data/version%201.202/).
+[Partition sums](src/saha_molecules.ipp) fit the internal thermodynamics
+from [NASA Glenn CEA](https://github.com/nasa/cea/blob/main/data/thermo.inp)
+with nuclear spin factors removed. They extrapolate above 6,000 K for
+the first three ions and above 9,000 K for hydronium.
 
 #### Planar Noh wall shock
 

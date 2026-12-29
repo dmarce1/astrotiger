@@ -1,0 +1,16 @@
+--- a/include/amr_corner_fv.hpp
++++ b/include/amr_corner_fv.hpp
+@@ -193,7 +193,12 @@
+                 if (weight == 1) {
+                     edge.flux = flux;
+                 } else {
+-                    edge.flux = half ? edge.flux + weight * flux : weight * flux;
++                    if (half) {
++                        for (int f = 0; f < State::fieldCount(); ++f)
++                            edge.flux[f] = std::fma(weight, flux[f], edge.flux[f]);
++                    } else {
++                        edge.flux = weight * flux;
++                    }
+                 }
+             });
+         for (auto& patch : owned) {

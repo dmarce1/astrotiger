@@ -378,6 +378,51 @@ class Traffic(unittest.TestCase):
         counts = patches.traffic(output, 2, family + "_" + problem)
         return coverage.inspect(problem, family, 12, output, counts)
 
+    def test_distributed_run_cannot_be_its_own_reference(self):
+        problem = "gaussian_pulse_p1"
+        log = ("problem=gaussian_pulse_p1 final_time=.012 width=8 order=1 integrator=rk\n"
+               "angular_degree=1\n"
+               "amr dimensions=1 layout=octree patches=3 cells=12 finest_level=1 "
+               "layout_changes=0 stepping=synchronized fine_steps=3 cell_updates=36\n"
+               "steps=3 energy=1\n")
+        peer = ("localities=2 halo_bytes=192 halo_buffers=6 transfer_bytes=128 transfer_buffers=2 "
+                "remote_cells=4 mixed_faces=2 remote_mixed_faces=1\n")
+        args = mock.Mock(restart=False, launcher="two", localities=2)
+
+        def replay(command, folder):
+            with (folder / f"{problem}.csv").open("w") as stream:
+                stream.write("x,E,F,E_telegraph,F_telegraph,level,dx\n")
+                for level, indices in ((1, range(8)), (0, range(4, 8))):
+                    dx = 1 / (8 << level)
+                    for i in indices:
+                        stream.write(f"{(i + .5) * dx},1,.1,1,.1,{level},{dx}\n")
+            return log + (peer if duplicate or "--amr.distributed=true" in command else "")
+
+        def compare(root):
+            return list(patches.check(args, "rad_" + problem, ["--run.problem=" + problem], root))
+
+        with mock.patch.object(patches, "run", side_effect=replay):
+            for check in (compare, lambda root: coverage.compare_pn(args, root, problem, 8, .05)):
+                with self.subTest(check=check), tempfile.TemporaryDirectory() as folder:
+                    duplicate = False
+                    self.assertTrue(check(Path(folder)))
+                with self.subTest(check=check), tempfile.TemporaryDirectory() as folder:
+                    duplicate = True
+                    with self.assertRaisesRegex(RuntimeError, "serial reference"):
+                        check(Path(folder))
+
+    def test_distributed_report_rejected_before_reading_serial_files(self):
+        args = mock.Mock(gravity_checkpoints=False)
+        with (tempfile.TemporaryDirectory() as folder,
+              mock.patch.object(patches, "run", return_value=self.front)):
+            root = Path(folder)
+            with self.assertRaisesRegex(RuntimeError, "serial reference"):
+                coverage.compare_fld(args, root, "radiation_fld", 8, .08)
+            with self.assertRaisesRegex(RuntimeError, "serial reference"):
+                coverage.patch_control(args, root, "jeans_stable", "gravity3", 12)
+            with self.assertRaisesRegex(RuntimeError, "serial reference"):
+                patches.restart_options(args, root / "seed", [], False)
+
     def test_two_owners(self):
         self.assertEqual(self.inspect(self.front)["traffic"]["halo_bytes"], 41600)
 

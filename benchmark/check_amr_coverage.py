@@ -404,7 +404,7 @@ def patch_control(args, root, problem, family, width, *threshold):
     if family == "gravity3" and not args.gravity_checkpoints:
         flags = [f for f in flags if not f.startswith(("--output.", "--checkpoint."))]
         flags.append("--output.enabled=false")
-        serial = patches.run([*patches.command(args, False), *flags], root)
+        serial = patches.run_serial([*patches.command(args, False), *flags], root)
         output = patches.run([*patches.command(args, True), *flags], root)
         diagnostics = patches.diagnostics(output)
         if (diagnostics != patches.diagnostics(serial) or
@@ -590,7 +590,8 @@ def compare_pn(args, root, problem, width, *threshold):
     for distributed in (False, True):
         folder = root / ("two" if distributed else "one")
         folder.mkdir()
-        output = patches.run([*patches.command(args, distributed), *flags], folder)
+        execute = patches.run if distributed else patches.run_serial
+        output = execute([*patches.command(args, distributed), *flags], folder)
         profiles.append(folder / f"{problem}.csv")
         diagnostics = (fields(output, "problem="), fields(output, "angular_degree="),
                        patches.diagnostics(output))
@@ -1287,7 +1288,8 @@ def compare_fld(args, root, problem, width, threshold):
     for distributed in (False, True):
         directory = root / ("candidate" if distributed else "serial")
         directory.mkdir()
-        output = patches.run([*patches.command(args, distributed), *flags], directory)
+        execute = patches.run if distributed else patches.run_serial
+        output = execute([*patches.command(args, distributed), *flags], directory)
         summary = fields(output, "radiation_groups=")
         mesh = fields(output, "amr dimensions=")
         if not (int(summary["steps"]) == 1 and int(summary["mg_cycles"]) > 0 and

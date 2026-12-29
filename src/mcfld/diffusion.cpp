@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <sstream>
@@ -12,6 +13,30 @@ namespace mcfld {
 using namespace radiation_detail;
 
 namespace {
+    // Integrate the two P1 half-cell resistances in the same order on
+    // local and remote uniform faces. Keep the common case unscaled.
+    double uniformWeight(Length travel, Extinction a, Extinction b, Length width) {
+        double const peak = std::max(a.value(), b.value());
+        double const h = width.value();
+        if (peak >= 0x1p-510 && peak <= 0x1p510 && h >= 0x1p-254 && h <= 0x1p254) {
+            Extinction const faceSigma = .5 * (a + b);
+            return travel / (3. * faceSigma * width * width);
+        }
+        if (!units::isfinite(a) || !units::isfinite(b) || !units::isfinite(travel) ||
+            !std::isfinite(h) || !(peak > 0. && h > 0.)) {
+            throw RetryRadiationStep("invalid uniform optical resistance");
+        }
+        // The resistance may be finite even when a+b or 3*faceSigma
+        // overflows. Normalize before adding and restore the exponent
+        // only after division, so the two widths also stay in range.
+        int s = 0, w = 0, t = 0;
+        std::frexp(peak, &s);
+        double const face = .5 * (std::scalbn(a.value(), -s) + std::scalbn(b.value(), -s));
+        double const dx = std::frexp(h, &w);
+        double const path = std::frexp(travel.value(), &t);
+        return std::scalbn(path / (3. * face * dx * dx), t - s - 2 * w);
+    }
+
     void solveDiffusion(Config const& config, Time dt, Diagnostics& diagnostics,
         std::vector<double> const& diagonal, std::vector<EnergyDensity> const& rhs,
         std::vector<EnergyDensity>& x, auto const& apply,
@@ -354,10 +379,8 @@ void Radiation::diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
                             auto const remote = halfCellSigma(grid, config_, other, axis, -side);
                             double weight;
                             if (!grid.mesh && config_.distribution) {
-                                // Match the uniform reference's half-cell arithmetic.
-                                auto const faceSigma = .5 * (sigma + remote);
-                                weight = implicitness * span * config_.lightSpeed /
-                                    (3. * faceSigma * width * width);
+                                weight = uniformWeight(
+                                    implicitness * span * config_.lightSpeed, sigma, remote, width);
                             } else {
                                 double const tau = .5 *
                                     (sigma * width + remote * grid.spacing(other)[axis]);
@@ -413,13 +436,9 @@ void Radiation::diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
                     }
                     if (other >= 0 && grid.diffusion[static_cast<size_t>(other)]) {
                         size_t const adjacent = static_cast<size_t>(other);
-                        Extinction const faceSigma = 0.5 *
-                            (halfCellSigma(grid, config_, cell, axis, side) +
-                                halfCellSigma(grid, config_, adjacent, axis, -side));
-                        // Integrate the two P1 half-cell optical resistances.
-                        // Constant coefficients recover the usual harmonic face D.
-                        double const value = implicitness * dt * config_.lightSpeed /
-                            (3.0 * faceSigma * grid.h[axis] * grid.h[axis]);
+                        double const value = uniformWeight(implicitness * dt * config_.lightSpeed,
+                            halfCellSigma(grid, config_, cell, axis, side),
+                            halfCellSigma(grid, config_, adjacent, axis, -side), grid.h[axis]);
                         diagonal[cell] += value;
                         coupling[face][cell] = value;
                         neighbors[face][cell] = static_cast<uint32_t>(other);

@@ -394,9 +394,44 @@ bool negative() {
     return ok;
 }
 
+// The opaque sphere has chi = 7500. At this finite, CFL-safe step,
+// dt * chi exceeds DBL_MAX, but the physical depth is only 225.
+// Compare every angular component and the integrated source to the
+// same first step in unscaled physical time.
+template <class U>
+bool largeRatio() {
+    Job const job{12, 2, true, true, .08, 1.e306, 3.e304};
+    auto unit = job;
+    unit.ratio = 1;
+    unit.end = .03;
+    s::Grid<U> scaled(job), control(unit);
+    if (!control.step(unit.end) || !scaled.step(job.end)) {
+        std::printf("sphere M%d finite depth step rejected\n", order<U>);
+        return false;
+    }
+    double error = 0;
+    for (int p = 0; p < scaled.patches(); ++p)
+        forEach(scaled.mesh()[p].box, [&](Index const& x) {
+            auto const& expected = control.sample(p, x);
+            error = std::max(error, difference(scaled.sample(p, x), expected));
+            if (expected[0] > 0)
+                error = std::max(error, std::abs(expected[0] - 225. / 226.));
+        });
+    auto const emitted = scaled.source() / job.ratio;
+    std::printf("sphere M%d finite depth max=%.3g scaled source=%.12Lg\n",
+        order<U>, error, scaled.source());
+    return scaled.steps() == 1 && scaled.time() == job.end && scaled.escape() == 0 &&
+        error < 1.e-14 && emitted > 0 && std::isfinite(double(scaled.source())) &&
+        std::abs(emitted - control.source()) < 1.e-13;
+}
+
 bool verify(bool fourth) {
     bool ok = negative();
     auto const check = [&]<class U>() {
+        if (d::sites() == 1 && !largeRatio<U>()) {
+            ok = false;
+            return;
+        }
         for (bool mode : {false,true}) {
             ok &= uniform<U>(mode);
             ok &= mixed<U>(mode);

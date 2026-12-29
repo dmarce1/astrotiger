@@ -65,6 +65,9 @@ namespace hydro_detail {
                 (unsigned(radiation) << 4)};
     }
 
+    bool synchronizeEntropy(
+        Conserved& gas, EnergyDensity& entropy, double gamma, bool shockHeating);
+
     LeafFlux solveLeafFace(Face face, HydroPrimitive const& interior,
         HydroPrimitive const& exterior, double gamma, bool evolveGas);
 
