@@ -230,6 +230,12 @@ def check_volume_moment(records, prefix, degree):
             fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
             check(float(fields["boundary_left"]) > 0 and float(fields["material_integral"]) > 1e-12,
                   f"Missing physical wall heating for {name}")
+        if prefix == "su_olson":
+            fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+            expected = 450 * args.get("run.finalTime", flags["run.finalTime"])
+            check(abs(float(fields["source_integral"]) - expected) < 1e-10
+                  and float(fields["boundary_left"]) == float(fields["boundary_right"]) == 0,
+                  f"Wrong source or reflecting boundaries for {name}")
     run("amr.levels=1", **{"amr.layout": "octree", "amr.levels": 0})
     run("even block size", **{"amr.layout": "octree", "amr.blockSize": 3})
     for key, value, reason in [
@@ -629,7 +635,7 @@ def main():
         check_marshak(records, degree)
     for degree in (2, 3, 4):
         check_axial_gaussian(records, degree)
-    for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak"):
+    for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak", "su_olson"):
         for degree in (1, 2, 3):
             check_volume_moment(records, prefix, degree)
     check_fixed_pn(records, "gaussian_pulse_p1")
