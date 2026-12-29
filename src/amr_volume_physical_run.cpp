@@ -51,8 +51,8 @@ struct Diagnostics {
     double vy = 0, kineticY = 0;
     std::size_t bytes = 0, buffers = 0;
 
-    void merge(std::vector<double> const& row, bool rt, bool mach) {
-        if (row.size() != (mach ? 6u : rt ? 8u : 10u)) throw std::runtime_error("Volume diagnostic size");
+    void merge(std::vector<double> const& row, bool rt, bool compact) {
+        if (row.size() != (compact ? 6u : rt ? 8u : 10u)) throw std::runtime_error("Volume diagnostic size");
         if (row.at(0) > peak || (row[0] == peak && row[1] < peakX)) {
             peak = row[0];
             peakX = row[1];
@@ -62,7 +62,7 @@ struct Diagnostics {
         if (rt) {
             vy = std::max(vy, row[4]);
             kineticY += row[5];
-        } else if (!mach) {
+        } else if (!compact) {
             symmetry += row[4];
             rho += row[5];
             velocity += row[6];
@@ -121,7 +121,8 @@ Diagnostics diagnostics(Job const& job, Mesh<State> const& mesh, Domains const& 
     Diagnostics out;
     bool const implosion = job.name == "implosion_3d";
     bool const rt = job.name == "rayleigh_taylor_3d";
-    bool const mach = job.name == "double_mach_3d";
+    // The disk equilibrium integrals are already part of the patch report.
+    bool const compact = job.name == "double_mach_3d" || job.name == "keplerian_disk_3d";
     auto const& part = mesh.part;
     auto const density = [&](Cell c) { return mesh.cells[c.patch][c.index].getDensity(); };
     auto const compare = [&](double a, Cell b, double weight) {
@@ -157,7 +158,7 @@ Diagnostics diagnostics(Job const& job, Mesh<State> const& mesh, Domains const& 
                 out.vz = std::max(out.vz, std::abs(z));
                 if (x[2] > box.lowerBound(2))
                     out.jump = std::max(out.jump, std::abs(rho - mesh.cells[p][i - 1].getDensity()));
-                if (implosion || mach) return;
+                if (implosion || compact) return;
                 if (rt) {
                     double const vy = u[1] / rho;
                     out.vy = std::max(out.vy, std::abs(vy));
@@ -188,7 +189,7 @@ Diagnostics diagnostics(Job const& job, Mesh<State> const& mesh, Domains const& 
         send.clear();
         send.resize(incoming.size());
         if (!distributed::rank()) return;
-        if (mach)
+        if (compact)
             send[0] = {out.peak, out.peakX, out.vz, out.jump, double(out.bytes), double(out.buffers)};
         else if (rt)
             send[0] = {out.peak, out.peakX, out.vz, out.jump, out.vy, out.kineticY,
@@ -198,7 +199,7 @@ Diagnostics diagnostics(Job const& job, Mesh<State> const& mesh, Domains const& 
                 out.pressure, double(out.bytes), double(out.buffers)};
     });
     for (auto const& row : distributed::exchange(std::move(send)))
-        if (!row.empty()) out.merge(row, rt, mach);
+        if (!row.empty()) out.merge(row, rt, compact);
     return out;
 }
 
@@ -208,8 +209,10 @@ void output(Job const& job, Mesh<State> const& mesh, Domains const& domains, Rep
     csv.exceptions(std::ios::badbit | std::ios::failbit);
     csv.open(job.name + ".csv");
     bool const noh = job.name == "noh_3d";
+    bool const disk = job.name == "keplerian_disk_3d";
     csv << "time,x,y,z,rho,vx,vy,vz,p,energy,tau,specific_internal_energy,using_tau";
-    if (noh) csv << ",rho_reference,vx_reference,vy_reference,vz_reference,p_reference";
+    if (noh || disk) csv << ",rho_reference,vx_reference,vy_reference,vz_reference,p_reference";
+    if (disk) csv << ",r,specific_angular_momentum,circular_velocity";
     csv << ",level,dx\n" << std::setprecision(17);
     for (int p = 0; p < int(mesh.layout.size()); ++p) {
         auto const& [level, box] = mesh.layout[p];
@@ -221,11 +224,16 @@ void output(Job const& job, Mesh<State> const& mesh, Domains const& domains, Rep
                 << rho << ',' << u[0] / rho << ',' << u[1] / rho << ',' << u[2] / rho << ','
                 << pressure << ',' << u.getEnergy() << ',' << u.getTau() << ','
                 << pressure / (State::kGammaMinusOne * rho) << ',' << u.useTau(u.energyResidual(1 / rho));
-            if (noh) {
+            if (noh || disk) {
                 auto const q = ref::cellProfile<State>(d, x[0], x[1], x[2], job.end);
                 double const den = q.getDensity();
                 csv << ',' << den << ',' << q[0] / den << ',' << q[1] / den << ',' << q[2] / den
                     << ',' << q.getPressure();
+            }
+            if (disk) {
+                double const xx = d.x(x[0]), yy = d.y(x[1]), radius = std::hypot(xx, yy);
+                csv << ',' << radius << ',' << xx * (u[1] / rho) - yy * (u[0] / rho)
+                    << ',' << radius * ref::omega(xx, yy);
             }
             csv << ',' << level << ',' << d.dx << '\n';
         });
@@ -237,6 +245,7 @@ template <class State>
 void report(Job const& job, Mesh<State> const& mesh, Domains const& domains, Report<State> const& r,
     Diagnostics const& diag, int cycles, std::size_t retries) {
     bool const noh = job.name == "noh_3d";
+    bool const disk = job.name == "keplerian_disk_3d";
     bool const rt = job.name == "rayleigh_taylor_3d";
     bool const mach = job.name == "double_mach_3d";
     std::array<double, 5> boundary{};
@@ -247,9 +256,9 @@ void report(Job const& job, Mesh<State> const& mesh, Domains const& domains, Rep
                 throw std::runtime_error("Flux through periodic volume boundary");
             continue;
         }
-        // The moving shock uses open or partly reflecting faces. Their
-        // signed fluxes enter the same budget, with no assumed flow direction.
-        if (!mach && (noh ? !(i % 2 ? f[3] < 0 && f[4] < 0 : f[3] > 0 && f[4] > 0) :
+        // The moving shock and equilibrium exterior both allow signed
+        // exchange with the box, including opposite flows on one side.
+        if (!mach && !disk && (noh ? !(i % 2 ? f[3] < 0 && f[4] < 0 : f[3] > 0 && f[4] > 0) :
                              f[3] != 0 || f[4] != 0))
             throw std::runtime_error("Invalid physical volume boundary flux");
         for (int k = 0; k < 5; ++k) boundary[k] += i % 2 ? -f[k] : f[k];
@@ -259,14 +268,14 @@ void report(Job const& job, Mesh<State> const& mesh, Domains const& domains, Rep
         if (!(std::isfinite(scale) && std::abs(r.error[k]) <= 1.e-9 * scale))
             throw std::runtime_error("Physical volume budget mismatch");
     }
+    if (disk && !(r.disk.annulus > 0)) throw std::runtime_error("Empty Keplerian diagnostic annulus");
     if (job.output) output(job, mesh, domains, r);
     std::printf("case=%s steps=%d t=%.17g nx=%d ny=%d nz=%d order=1 gamma=%.12g mass=%.17g energy=%.17g"
                 " boundary_mass=%.17g boundary_energy=%.17g work=%.17g mass_error=%.9g energy_error=%.9g"
                 " rho_min=%.9g p_min=%.9g rho_max=%.9g rho_peak_x=%.9g tau_uses=%zu samples=%zu retries=%zu"
                 " max_abs_vz=%.9g max_z_density_jump=%.9g",
         job.name.c_str(), cycles, job.end, domains[0].nx, domains[0].ny, domains[0].nz, State::kGamma,
-        r.final[3],
-        r.final[4], boundary[3], boundary[4], r.work, r.error[3], r.error[4], r.minRho, r.minP, r.maxRho,
+        r.final[3], r.final[4], boundary[3], boundary[4], r.work, r.error[3], r.error[4], r.minRho, r.minP, r.maxRho,
         diag.peakX, r.fallback, r.cells * cycles, retries, diag.vz, diag.jump);
     for (int d = 0; d < 3; ++d) {
         char const axis = "xyz"[d];
@@ -284,6 +293,11 @@ void report(Job const& job, Mesh<State> const& mesh, Domains const& domains, Rep
     else if (rt)
         std::printf(" gravity_impulse=%.17g max_abs_vy=%.17g kinetic_y=%.17g",
             r.impulse, diag.vy, diag.kineticY);
+    else if (disk)
+        std::printf(" gravity_impulse_x=%.17g gravity_impulse_y=%.17g angular_momentum=%.17g"
+                    " angular_change=%.17g circular_speed_l1=%.17g rho_l1=%.17g velocity_l1=%.17g pressure_linf=%.17g",
+            r.impulseX, r.impulse, r.disk.angular, r.disk.angular - r.disk.initial,
+            r.disk.circular / r.disk.annulus, r.disk.rho, r.disk.velocity, r.disk.pressure);
     else if (mach) std::printf(" shock_top_x=%.17g", ref::machFront(1, job.end));
     else std::printf(" symmetry_l1=%.9g", diag.symmetry);
     std::printf(" localities=%zu cells=%zu fine_cells=%zu updates=%zu remote_cells=%zu remote_updates=%zu"
@@ -356,12 +370,14 @@ void runAmrVolumePhysical(Run const& run) {
     bool const noh = run.name == "noh_3d";
     bool const rt = run.name == "rayleigh_taylor_3d";
     bool const mach = run.name == "double_mach_3d";
-    if ((!noh && !rt && !mach && run.name != "implosion_3d") || run.srhd || run.integrator != "rk" ||
+    bool const disk = run.name == "keplerian_disk_3d";
+    double const end = disk ? 6.3302505361864325 : noh ? 0.6 : rt ? 5. : mach ? 0.2 : 2.5;
+    if ((!noh && !rt && !mach && !disk && run.name != "implosion_3d") || run.srhd || run.integrator != "rk" ||
         run.order != 1 || !run.restart.empty() || run.outputEvery || run.width < 4 ||
-        run.width > (mach ? 32 : 64) ||
+        run.width > (mach || disk ? 32 : 64) ||
         a.layout != "octree" || a.levels != 1 || a.ratio != 2 || a.subcycle || a.regridInterval ||
         a.regridByFineStep || a.batchCycles || a.partition != AmrPartition::level ||
-        !(run.finalTime > 0 && run.finalTime <= (noh ? 0.6 : rt ? 5. : mach ? 0.2 : 2.5)))
+        !(run.finalTime > 0 && run.finalTime <= end))
         throw std::invalid_argument("Invalid synchronized physical volume run");
     amr::volume_physical::Job job{std::string(run.name), run.width, run.finalTime, run.output};
     if (d::sites() == 1) {
