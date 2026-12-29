@@ -61,6 +61,8 @@ namespace {
             if (config.distribution) {
                 result = config.distribution->solve(*mesh, *matrix, diagonal, packed,
                     target.value(), config.linearIterations);
+                diagnostics.diffusionGhostValues += result.ghostValues;
+                diagnostics.diffusionGhostReads += result.ghostReads;
             }
 #ifdef OCTOII_MCFLD_CUDA
             else {
@@ -143,6 +145,20 @@ namespace {
         }
         verify(product, iteration, initialResidualNorm, recursiveResidualNorm);
     }
+
+    void solveRows(Config const& config, Grid const& grid, Time dt, Diagnostics& diagnostics,
+        DiffusionMatrix const& rows, std::vector<double> const& diagonal,
+        std::vector<EnergyDensity> const& rhs, std::vector<EnergyDensity>& x) {
+        auto apply = [&](auto const& in, auto& out) {
+            for (size_t cell = 0; cell < grid.size(); ++cell) {
+                auto value = diagonal[cell] * in[cell];
+                for (int k = rows.offset[cell]; k < rows.offset[cell + 1]; ++k)
+                    value -= rows.weight[k] * in[rows.column[k]];
+                out[cell] = value;
+            }
+        };
+        solveDiffusion(config, dt, diagnostics, diagonal, rhs, x, apply, &rows, &grid);
+    }
 }    // namespace
 
 void Radiation::diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& fleck,
@@ -155,9 +171,11 @@ void Radiation::diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& f
     // Euclidean SPD form. K_ij is one paired face conductance divided by the
     // common Cartesian volume, so K_ij=K_ji even for unequal fragment volumes.
     std::vector<double> rootFraction(count), diagonal(count, 1.0);
-    std::vector<std::vector<std::pair<size_t, double>>> coupling(count);
+    DiffusionMatrix rows;
+    rows.offset.reserve(count + 1);
     std::vector<EnergyDensity> rhs(count), x(count);
     for (size_t cell = 0; cell < count; ++cell) {
+        rows.offset.push_back(static_cast<int>(rows.column.size()));
         double const fraction = diffusionFraction(grid, cell);
         rootFraction[cell] = std::sqrt(fraction);
         if (!(fraction > 0.0)) {
@@ -183,7 +201,8 @@ void Radiation::diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& f
                 double const conductance = implicitness * dt * config_.lightSpeed * face.area /
                     (3.0 * resistance * grid.volume);
                 diagonal[cell] += conductance / fraction;
-                coupling[cell].emplace_back(adjacent,
+                rows.column.push_back(static_cast<int>(adjacent));
+                rows.weight.push_back(
                     conductance / std::sqrt(fraction * diffusionFraction(grid, adjacent)));
             } else if (face.other >= 0 || config_.boundary == Boundary::outflow) {
                 auto const coefficients =
@@ -198,16 +217,8 @@ void Radiation::diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& f
             }
         }
     }
-    auto apply = [&](std::vector<EnergyDensity> const& input, std::vector<EnergyDensity>& output) {
-        for (size_t cell = 0; cell < count; ++cell) {
-            EnergyDensity value = diagonal[cell] * input[cell];
-            for (auto const& [adjacent, coefficient] : coupling[cell]) {
-                value -= coefficient * input[adjacent];
-            }
-            output[cell] = value;
-        }
-    };
-    solveDiffusion(config_, dt, diagnostics, diagonal, rhs, x, apply);
+    rows.offset.push_back(static_cast<int>(rows.column.size()));
+    solveRows(config_, grid, dt, diagnostics, rows, diagonal, rhs, x);
     for (size_t cell = 0; cell < count; ++cell) {
         double const fraction = diffusionFraction(grid, cell);
         if (!(fraction > 0.0)) {
@@ -298,7 +309,7 @@ void Radiation::diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
     size_t const count = grid.size();
     std::vector<double> diagonal(count);
     std::vector<EnergyDensity> rhs(count), x(count);
-    if (grid.mesh || config_.cuda) {
+    if (grid.mesh || config_.cuda || config_.distribution) {
         // Integrate each row over its leaf and normalize by the common
         // root volume. Both sides use the same subface area and two half
         // optical depths, so the matrix passed to CG remains symmetric.
@@ -340,37 +351,37 @@ void Radiation::diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
                             Time const span = clock.connection(grid, cell, other, dt);
                             if (span == Time{})
                                 continue;
-                            double const tau = .5 *
-                                (sigma * width +
-                                    halfCellSigma(grid, config_, other, axis, -side) *
-                                        grid.spacing(other)[axis]);
-                            if (!(tau > 0. && std::isfinite(tau))) {
-                                throw RetryRadiationStep("invalid paired optical resistance");
+                            auto const remote = halfCellSigma(grid, config_, other, axis, -side);
+                            double weight;
+                            if (!grid.mesh && config_.distribution) {
+                                // Match the uniform reference's half-cell arithmetic.
+                                auto const faceSigma = .5 * (sigma + remote);
+                                weight = implicitness * span * config_.lightSpeed /
+                                    (3. * faceSigma * width * width);
+                            } else {
+                                double const tau = .5 *
+                                    (sigma * width + remote * grid.spacing(other)[axis]);
+                                if (!(tau > 0. && std::isfinite(tau)))
+                                    throw RetryRadiationStep("invalid paired optical resistance");
+                                weight = implicitness * span * config_.lightSpeed * area /
+                                    (3. * tau * grid.volume);
                             }
-                            double const weight = implicitness * span * config_.lightSpeed * area /
-                                (3. * tau * grid.volume);
                             diagonal[cell] += weight;
                             rows.column.push_back(other);
                             rows.weight.push_back(weight);
                         } else if (other >= 0 || config_.boundary == Boundary::outflow) {
                             auto const face = moving_interface::coefficients(
                                 frameVelocity_[cell], config_.lightSpeed, sigma, width, axis, side);
-                            diagonal[cell] += implicitness * dt * face.leakage * area / grid.volume;
+                            diagonal[cell] += !grid.mesh && config_.distribution ?
+                                implicitness * dt * face.leakage / width :
+                                implicitness * dt * face.leakage * area / grid.volume;
                         }
                     }
                 }
             }
         }
         rows.offset.push_back(static_cast<int>(rows.column.size()));
-        auto apply = [&](auto const& in, auto& out) {
-            for (size_t cell = 0; cell < count; ++cell) {
-                auto value = diagonal[cell] * in[cell];
-                for (int k = rows.offset[cell]; k < rows.offset[cell + 1]; ++k)
-                    value -= rows.weight[k] * in[rows.column[k]];
-                out[cell] = value;
-            }
-        };
-        solveDiffusion(config_, dt, diagnostics, diagonal, rhs, x, apply, &rows, &grid);
+        solveRows(config_, grid, dt, diagnostics, rows, diagonal, rhs, x);
     } else {
         std::array<std::vector<double>, 6> coupling;
         std::array<std::vector<uint32_t>, 6> neighbors;
