@@ -1,5 +1,8 @@
 # Distributed gravity on Queen Bee 4
 
+For paired halos, selective smoothing and multiple HPX workers per locality,
+see the [worker scaling comparison](../qb_mg_workers/README.md).
+
 For the subsequent tree reductions, coarse-grid placement controls and
 updated comparison, see [the tree study](trees.md). The results below
 use ordered sums and compact coarse grids.

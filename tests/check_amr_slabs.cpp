@@ -4,6 +4,7 @@
 #include <cfenv>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <numeric>
@@ -222,6 +223,32 @@ bool transfers() {
     return equal;
 }
 
+// An HPX task can resume on a different OS thread after a halo wait.
+// Exception flags belong to the worker, so visit the entire local pool
+// both before and after sampling, including the worker we started on.
+enum class Flags { clear, inject, raised, clean };
+
+bool workerFlags(Flags operation) {
+    auto const count = hpx::this_thread::get_pool()->get_os_thread_count();
+    bool ok = true;
+    for (size_t worker = 0; worker < count; ++worker) {
+        hpx::launch::async_policy const policy(hpx::threads::thread_priority::bound,
+            hpx::threads::thread_stacksize::default_,
+            hpx::threads::thread_schedule_hint(static_cast<std::int16_t>(worker)));
+        ok &= hpx::async(policy, [worker, operation] {
+            if (hpx::get_local_worker_thread_num() != worker)
+                return false;
+            constexpr int mask = FE_INVALID | FE_OVERFLOW;
+            if (operation == Flags::clear)
+                return std::feclearexcept(FE_ALL_EXCEPT) == 0;
+            if (operation == Flags::inject)
+                return std::feraiseexcept(mask) == 0;
+            return std::fetestexcept(mask) == (operation == Flags::raised ? mask : 0);
+        }).get();
+    }
+    return ok;
+}
+
 // A sheet on the periodic cut gives equal and opposite face forces.
 // At G=1e308 even the *weighted* left prefix exceeds DBL_MAX. The
 // final force at the cut and at the two flanking probes still fits.
@@ -273,10 +300,10 @@ bool splitForces(gravity::Method method) {
     for (int repeat = 0; repeat < 2; ++repeat) {
         d::GravityBuffers replies(d::sites());
         d::Result sample{};
-        std::feclearexcept(FE_ALL_EXCEPT);
+        ok &= workerFlags(Flags::clear);
         clouds.sample(in, previous, true, replies, sample);
         ok &= sample.gravityPackets == size_t(sends);
-        ok &= !std::fetestexcept(FE_INVALID | FE_OVERFLOW);
+        ok &= workerFlags(Flags::clean);
         auto const answers = d::exchange(std::move(replies));
         if (d::rank()) continue;
         auto const &values = answers[field.owner(0)];
@@ -348,6 +375,12 @@ int verify() {
     int failures = 0;
     if (d::sites() < 2) {
         return 1;
+    }
+    // A separate bound task on every worker must observe the injected
+    // flags. The clean check must reject them until explicitly cleared.
+    if (!workerFlags(Flags::inject) || !workerFlags(Flags::raised) || workerFlags(Flags::clean)) {
+        std::fprintf(stderr, "Worker floating-point flag control failed on site %zu\n", d::rank());
+        ++failures;
     }
     if (!splitForces(gravity::Method::multigrid)) {
         std::fprintf(stderr, "Multigrid split force failed on site %zu\n", d::rank());
