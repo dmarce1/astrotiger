@@ -235,7 +235,7 @@ public:
         }
     }
 
-    void initialize(T h, auto const &positions, auto const &initial, auto &state) {
+    void initialize(T h, auto const &center, auto const &initial, auto &state) {
         for (auto const &mode : state.getPsi())
             for (T v : mode)
                 if (v != 0)
@@ -274,13 +274,16 @@ public:
                 return a;
             }();
             for (int c = 0; c < cells; ++c) {
+                std::array<T, D> position;
+                for (int d = 0; d < D; ++d)
+                    position[d] = center(d, c / stride(d, W) % W);
                 std::array<std::array<T, ipow(L, D)>, D> values;
                 for (int q = 0; q < ipow(L, D); ++q) {
                     std::array<T, D> x;
                     for (int d = 0; d < D; ++d) {
                         int const l = q / stride(d, L) % L;
                         x[d] =
-                            positions[d][c] + T(0.5) * h * (l == 0 ? T(-1) : T(Rule::nodes[l - 1]));
+                            position[d] + T(0.5) * h * (l == 0 ? T(-1) : T(Rule::nodes[l - 1]));
                     }
                     auto const u = initial(x);
                     for (int d = 0; d < D; ++d)

@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -16,6 +18,21 @@
 #include "mhd_problems.hpp"
 
 namespace {
+TEST(CudaMhd, ExactDyadicInverseWidths) {
+    using astro_cuda::mhd::Geometry;
+    static_assert(sizeof(Geometry<2>) == 20 && sizeof(Geometry<3>) == 28);
+    for (int root = 2; root <= 32768; ++root) {
+        double const inverseRoot = 1. / (1. / root);
+        for (int scale = 1; root * scale <= 32768; scale *= 2) {
+            Geometry<3> cell{};
+            cell.scale = std::uint16_t(scale);
+            double const h = 1. / (root * scale);
+            ASSERT_EQ(std::bit_cast<std::uint64_t>(cell.inverseH(inverseRoot)),
+                std::bit_cast<std::uint64_t>(1. / h)) << root << ' ' << scale;
+        }
+    }
+}
+
 TEST(CudaMhd, HangingTracePassesPreserveConflicts) {
     astro_cuda::mhd::StagePlan plan;
     plan.hanging = {{0, 12, 1, 0, 0}, {0, 24, 1, 1, 0}, {14, 36, 2, 0, 0},
@@ -197,14 +214,15 @@ TEST(CudaMhd, CflHandoffAndCompactGatherMatchRawTerms) {
     auto device = twoCellDevice();
     // Keep the first CFL batch intact while the excess batches stream.
     using Gpu = Device<2, 2>;
-    Geometry<2> const geometry[2]{{1., {1, 0}, {}}, {1., {}, {1, 0}}};
+    Geometry<2> const geometry[2]{{{1, 0}, {}}, {{}, {1, 0}}};
     Parameters p{Gas::adiabaticIndex(), 0., Gas::kDamping, {}, false, true};
     std::array<double, 2 * Gpu::glmSize> packed{};
     std::array<double, 2 * Gpu::glmSize + 1> output{};
     double speeds[2];
     auto const initial = Gas::fromPrimitive(1., {.125, 0., 0.}, 1., {.25, .5, 0.});
     for (int b = 0; b < 16; ++b) {
-        device->addBatch(geometry, 2, false);
+        // A later upload must not change the retained first batch's scale.
+        device->addBatch(geometry, 2, false, 1. + b);
         for (int i = 0; i < 2; ++i) {
             for (int f = 0; f < 9; ++f)
                 packed[i * Gpu::glmSize + 3 * f] = initial[f];
@@ -262,8 +280,8 @@ TEST(CudaMhd, RejectedStagesConsumeOnlyTheirOwnCflInput) {
     auto device = twoCellDevice();
     // This isolated face drains the entire left cell for a large step.
     // There is no host recovery in the direct device interface.
-    Geometry<2> const geometry[2]{{1., {1, 0}, {}}, {1., {}, {1, 0}}};
-    device->addBatch(geometry, 2, false);
+    Geometry<2> const geometry[2]{{{1, 0}, {}}, {{}, {1, 0}}};
+    device->addBatch(geometry, 2, false, 1.);
     device->prepare({}, FacePlan<2, 2>{});
     Parameters p{Gas::adiabaticIndex(), 2., Gas::kDamping, {}, false, false};
     constexpr int width = Device<2, 2>::glmSize;

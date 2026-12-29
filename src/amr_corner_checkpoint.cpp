@@ -12,6 +12,7 @@
 
 #include <H5Cpp.h>
 
+#include "amr_checkpoint_words.hpp"
 #include "amr_corner_mesh.hpp"
 #include "checkpoint_dataset.hpp"
 #include "pending_output.hpp"
@@ -59,8 +60,7 @@ H5::DataSet dataset(H5::H5File& file, char const* name, H5::PredType const& type
     return result;
 }
 
-// Keep counts as integers on disk. The HPX double-buffer protocol splits
-// each 64-bit count into two exact 32-bit pieces for restart.
+// Keep counts as integers on disk and preserve all 64 bits on restart.
 struct Header {
     std::array<std::uint64_t, 9> counts{};
     std::array<double, 13> state{};
@@ -163,35 +163,30 @@ void metadata(H5::H5File& file, int width, int order, Header& h, auto& layout) {
 
 void share(Header& h, Layout& layout) {
     if (distributed::sites() == 1) return;
-    Packets packets(distributed::sites());
+    namespace words = checkpoint_words;
+    distributed::Words packets(distributed::sites());
     if (!distributed::rank()) {
-        Buffer data(h.state.begin(), h.state.end());
-        data.reserve(h.state.size() + 2 * (h.counts.size() + layout.size()));
-        for (auto n : h.counts) {
-            data.push_back(std::uint32_t(n));
-            data.push_back(n >> 32);
-        }
-        // Endpoints are in [0,32768]. Transmit two exact integers per box.
+        auto& data = packets[1];
+        data.reserve(2 * (h.state.size() + h.counts.size() + layout.size()));
+        for (auto x : h.state) words::append(data, x);
+        for (auto n : h.counts) words::append(data, n);
         for (auto const& [l, b] : layout) {
-            data.push_back((l * 65536. + b.lowerBound(0)) * 65536. + b.lowerBound(1));
-            data.push_back(b.upperBound(0) * 65536. + b.upperBound(1));
+            for (int d = 0; d < 2; ++d)
+                data.push_back(words::interval(l, b.lowerBound(d), b.upperBound(d)));
         }
-        for (std::size_t s = 1; s < packets.size(); ++s) packets[s] = data;
+        for (std::size_t s = 2; s < packets.size(); ++s) packets[s] = data;
     }
-    auto const received = distributed::exchange(std::move(packets));
+    auto const received = distributed::exchangeWords(std::move(packets));
     if (distributed::rank()) {
         auto const& data = received[0];
         std::size_t i = 0;
-        for (auto& x : h.state) x = data.at(i++);
-        for (auto& n : h.counts) {
-            n = std::uint64_t(data.at(i++));
-            n |= std::uint64_t(data.at(i++)) << 32;
-        }
+        for (auto& x : h.state) x = words::take<double>(data, i);
+        for (auto& n : h.counts) n = words::take<std::uint64_t>(data, i);
         layout.reserve((data.size() - i) / 2);
         while (i < data.size()) {
-            std::uint64_t const lo = data.at(i++), hi = data.at(i++);
-            layout.push_back({int(lo >> 32), Region<2>({int(lo >> 16 & 65535), int(lo & 65535)},
-                {int(hi >> 16), int(hi & 65535)})});
+            auto const x = data.at(i++), y = data.at(i++);
+            layout.push_back({words::level(x), Region<2>({words::lower(x), words::lower(y)},
+                {words::upper(x), words::upper(y)})});
         }
     }
 }

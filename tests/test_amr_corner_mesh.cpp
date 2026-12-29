@@ -73,13 +73,14 @@ TEST_F(CornerMesh, TwoIndependentWallsAndNoOppositeDonor) {
             }
         });
         auto const check = [&](auto const& ghost) {
-            auto x = ghost.point;
+            auto const point = ghost.point(b.pad(1));
+            auto x = point;
             for (auto& value : x) value = std::clamp(value, 0, d.nx - 1);
-            auto const mask = full.physicalFaces(l, ghost.point);
+            auto const mask = full.physicalFaces(l, point);
             if (!mask) return;
             auto const c = full.locate(mesh.layout, l, x);
-            EXPECT_EQ(ghost.donors[0].patch, c.patch);
-            EXPECT_EQ(ghost.donors[0].index, c.index);
+            EXPECT_EQ(ghost.first.patch, c.patch);
+            EXPECT_EQ(ghost.first.index, c.index);
         };
         for (auto const& face : full.halos[p].faces)
             for (auto const& ghost : face) check(ghost);

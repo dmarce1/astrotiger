@@ -130,13 +130,14 @@ TEST(AmrBoundaries, NohWallUsesOnePhysicalFaceAtEachEnd) {
                 if (!keep) continue;
                 ASSERT_EQ(plan.halos[p].faces[0].size(), 2u);
                 for (auto const& g : plan.halos[p].faces[0]) {
-                    auto const mask = plan.physicalFaces(level, g.point);
+                    auto const point = g.point(box.pad(1));
+                    auto const mask = plan.physicalFaces(level, point);
                     if (!mask) continue;
-                    EXPECT_EQ(mask, g.point[0] < 0 ? 1u : 2u);
+                    EXPECT_EQ(mask, point[0] < 0 ? 1u : 2u);
                     EXPECT_EQ(g.count, 1);
                     EXPECT_EQ(g.child, -1);
-                    EXPECT_EQ(g.donors[0].patch, p);
-                    EXPECT_EQ(g.donors[0].index, mask == 1 ? 0 : box.volume() - 1);
+                    EXPECT_EQ(g.first.patch, p);
+                    EXPECT_EQ(g.first.index, mask == 1 ? 0 : box.volume() - 1);
                 }
             }
             EXPECT_EQ(calls, (std::array{1, 1}));
@@ -173,26 +174,27 @@ TEST(AmrBoundaries, MixedCornersUseMappedChildAndAllFineDonors) {
             auto const& corners = plan.halos[p].corners;
             ASSERT_EQ(corners.size(), 4u);
             for (auto const& g : corners) {
-                bool const lo = g.point[0] < 0;
-                EXPECT_EQ(plan.physicalFaces(p, g.point), lo ? 1u : 2u);
+                auto const point = g.point(layout[p].box.pad(1));
+                bool const lo = point[0] < 0;
+                EXPECT_EQ(plan.physicalFaces(p, point), lo ? 1u : 2u);
                 if (p == 0) {
                     ASSERT_EQ(g.count, r * r);
                     EXPECT_EQ(g.child, -1);
-                    PointD<2> const parent{lo ? 0 : 3, g.point[1] < 0 ? 3 : 2};
+                    PointD<2> const parent{lo ? 0 : 3, point[1] < 0 ? 3 : 2};
                     std::array<double, 3> sum{};
                     for (int i = 0; i < g.count; ++i) {
                         PointD<2> const x{parent[0] * r + i % r, parent[1] * r + i / r};
-                        EXPECT_EQ(g.donors[i].patch, 1);
-                        EXPECT_EQ(g.donors[i].index, layout[1].box.flatten(x));
+                        EXPECT_EQ(plan.halos[p].donor(g, i).patch, 1);
+                        EXPECT_EQ(plan.halos[p].donor(g, i).index, layout[1].box.flatten(x));
                         auto const part = amr::restrictChild<2, 2>(std::array{2., 0., 0.}, i);
                         for (int j = 0; j < 3; ++j) sum[j] += part[j];
                     }
                     for (int j = 0; j < 3; ++j) EXPECT_NEAR(sum[j], j ? 0. : 2., 1.e-14);
                 } else {
-                    bool const seam = g.point[1] == 4 * r;
+                    bool const seam = point[1] == 4 * r;
                     ASSERT_EQ(g.count, 1);
-                    EXPECT_EQ(g.donors[0].patch, 0);
-                    EXPECT_EQ(g.donors[0].index, layout[0].box.flatten({lo ? 0 : 3, seam ? 0 : 1}));
+                    EXPECT_EQ(g.first.patch, 0);
+                    EXPECT_EQ(g.first.index, layout[0].box.flatten({lo ? 0 : 3, seam ? 0 : 1}));
                     EXPECT_EQ(g.child, (lo ? 0 : r - 1) + (seam ? 0 : r * (r - 1)));
                 }
             }
@@ -216,7 +218,8 @@ TEST(AmrBoundaries, EveryPhysicalOrientationAndPeriodicDefault) {
         }
         for (auto const& face : plan.interfaces) EXPECT_FALSE(topology.physical[face.axis]);
         auto const check = [&](auto const& g) {
-            auto x = g.point;
+            auto const point = g.point(layout[0].box.pad(1));
+            auto x = point;
             unsigned mask = 0;
             for (int d = 0; d < 3; ++d) {
                 if (x[d] == -1 || x[d] == 3) {
@@ -228,8 +231,8 @@ TEST(AmrBoundaries, EveryPhysicalOrientationAndPeriodicDefault) {
                     }
                 }
             }
-            EXPECT_EQ(plan.physicalFaces(0, g.point), mask);
-            EXPECT_EQ(g.donors[0].index, layout[0].box.flatten(x));
+            EXPECT_EQ(plan.physicalFaces(0, point), mask);
+            EXPECT_EQ(g.first.index, layout[0].box.flatten(x));
         };
         auto const& halo = plan.halos[0];
         for (auto const& faces : halo.faces) {

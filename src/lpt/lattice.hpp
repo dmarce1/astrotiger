@@ -18,7 +18,8 @@ using Complex = std::complex<double>;
 // Coefficients include the volume factor. FFTW's inverse is unnormalized.
 using Fill = std::function<void(std::span<Complex>, bool derivative)>;
 
-std::vector<Particle> lattice(Grid grid, double length, bool closePack, double mass,
+template <typename Rows = std::vector<Particle>>
+Rows lattice(Grid grid, double length, bool closePack, double mass,
     double a2H, double f2, Fill const& fill);
 
 inline std::vector<Particle> lattice(int n, double length, bool closePack, double mass,
@@ -27,7 +28,8 @@ inline std::vector<Particle> lattice(int n, double length, bool closePack, doubl
 }
 
 int side(std::size_t count, bool closePack);
-std::vector<Particle> generate(Grid grid, cosmology::LptParameters const& parameters, double a,
+template <typename Rows = std::vector<Particle>>
+Rows generate(Grid grid, cosmology::LptParameters const& parameters, double a,
     double length, std::size_t count, double gravityConstant);
 
 }    // namespace dark_matter::lpt

@@ -190,7 +190,7 @@ private:
     std::vector<typename Basis::ChildMap> childMaps_;
     std::vector<Fields> u_, saved_, rhs_;
     Potentials a_, savedA_, emf_;
-    std::vector<size_t> owners_;
+    std::vector<std::uint32_t> owners_;
     size_t ownerSites_ = 0;
     bool weightByLevel_ = false, explicitOwners_ = false;
     distributed::MagneticTraffic traffic_;

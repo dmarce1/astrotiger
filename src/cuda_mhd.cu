@@ -23,6 +23,14 @@ namespace {
         State u[D][2][B<D, N>::plane];
     };
 
+    template <int D>
+    struct Grid {
+        Geometry<D> const *cells;
+        double inverseRoot;
+        __device__ Geometry<D> const &operator[](int c) const { return cells[c]; }
+        __device__ double inverseH(int c) const { return cells[c].inverseH(inverseRoot); }
+    };
+
     template <int D, int N>
     struct Packed {
         struct Modal {
@@ -40,12 +48,12 @@ namespace {
             double inverseH;
         };
         double const *data;
-        Geometry<D> const *geometry;
+        Grid<D> geometry;
         bool ct;
         __device__ Cell operator[](int c) const {
             int const width = ct ? Device<D, N>::ctSize : Device<D, N>::glmSize;
             auto const *start = data + c * width;
-            return {{start, ct}, start + (8 - D) * B<D, N>::modes, geometry[c].inverseH};
+            return {{start, ct}, start + (8 - D) * B<D, N>::modes, geometry.inverseH(c)};
         }
     };
 
@@ -304,7 +312,7 @@ namespace {
     // A single thread owns each residual or electric moment. Gather the
     // shared Riemann solve in host order (axis, low face, high face).
     template <int D, int N>
-    __global__ void gather(Basis<D, N> const *table, Geometry<D> const *geometry,
+    __global__ void gather(Basis<D, N> const *table, Grid<D> geometry,
         bool ct, Result<D, N> const *terms, int const *failed, double *output, Window window,
         bool meansOnly) {
         using T = B<D, N>;
@@ -339,7 +347,7 @@ namespace {
                     int const owner = side ? c : c - cell.previous[d];
                     auto const *flux = terms[owner].flux[d][f];
                     double const modal = projectFace(b, b.trace[d][m], flux);
-                    double const scale = (side ? -2. : 2.) * cell.inverseH;
+                    double const scale = (side ? -2. : 2.) * geometry.inverseH(c);
                     value += scale * (b.lift[d][side][m] * modal);
                 }
             }
@@ -542,6 +550,7 @@ namespace {
         struct Block {
             Buffer<Geometry<D>> geometry;
             Buffer<double> state;
+            double inverseRoot;
             int count;
             bool ct, keep, pending = false;
         };
@@ -584,11 +593,11 @@ namespace {
                 if (resident)
                     stages->seams.template flux<ader>(basis.data(), p, traces, failed, slab, window, reg);
                 constexpr int threads = D == 3 ? 128 : 64;
-                gather<D, N><<<n, threads>>>(basis.data(), layout, p.ct,
+                gather<D, N><<<n, threads>>>(basis.data(), data.geometry, p.ct,
                     result.data(), failed, scratch.data(), window, meansOnly);
                 check(cudaGetLastError(), "MHD interior lifts");
                 if (resident)
-                    stages->seams.add(basis.data(), layout, p, scratch.data(), window);
+                    stages->seams.add(basis.data(), data.geometry, p, scratch.data(), window);
             }
         }
 
@@ -603,7 +612,7 @@ namespace {
                 check(cudaGetLastError(), "MHD wave speeds");
                 if constexpr (std::is_same_v<Output, double>) {
                     if (stages)
-                        stages->seams.check(basis.data(), layout, p, data.data,
+                        stages->seams.check(basis.data(), data.geometry, p, data.data,
                             failed, status.data()->speed);
                 }
             } else {
@@ -637,11 +646,12 @@ namespace {
             return run(cells.data(), cells.data(), n, p, out, maximum);
         }
 
-        void addBatch(Geometry<D> const *geometry, int n, bool ct) override {
+        void addBatch(Geometry<D> const *geometry, int n, bool ct, double inverseRoot) override {
             if (stages)
                 throw std::logic_error("Cannot extend a prepared MHD stage layout");
             auto &block = blocks.emplace_back();
             block.geometry.upload(geometry, n);
+            block.inverseRoot = inverseRoot;
             block.count = n;
             block.ct = ct;
             // Bound retained mutable data by one batch of solver scratch.
@@ -680,7 +690,7 @@ namespace {
                 throw std::logic_error("No unchanged MHD state from CFL");
             }
             auto const *geometry = block.geometry.data() + first;
-            Packed<D, N> const data{values.data(), geometry, p.ct};
+            Packed<D, N> const data{values.data(), {geometry, block.inverseRoot}, p.ct};
             if (output == PackedOutput::predictor || output == PackedOutput::localPredictor) {
                 // The caller selects only levels starting a new interval,
                 // so every cell in the slice starts at local phase zero.
@@ -745,6 +755,7 @@ namespace {
                 throw std::logic_error("MHD stages require unchanged CFL data");
             auto &block = blocks.front();
             auto const *layout = block.geometry.data();
+            Grid<D> const grid{layout, block.inverseRoot};
             int const n = block.count;
             int const width = p.ct ? Device<D, N>::ctSize : Device<D, N>::glmSize;
             int const length = n * width;
@@ -778,10 +789,11 @@ namespace {
                 }
                 if (p.ct)
                     s.template synchronize<false>(basis.data(), state, level, mixedOnly);
-                checkStage<D, N><<<end - first, B<D, N>::nodes>>>(basis.data(), layout + first,
+                Grid<D> const slice{layout + first, grid.inverseRoot};
+                checkStage<D, N><<<end - first, B<D, N>::nodes>>>(basis.data(), slice,
                     state + first * width, p, limited, failed);
                 check(cudaGetLastError(), "MHD stage positivity");
-                s.seams.check(basis.data(), layout, p, state, failed, nullptr, first, end);
+                s.seams.check(basis.data(), grid, p, state, failed, nullptr, first, end);
             };
 
             if (ader) {
@@ -789,7 +801,7 @@ namespace {
                 slab.modes = s.prediction.data();
                 for (int tick = 0; tick < ticks; ++tick) {
                     slab.tick = tick;
-                    Packed<D, N> const input{state, layout, p.ct};
+                    Packed<D, N> const input{state, grid, p.ct};
                     predictTime<D, N><<<n, B<D, N>::nodes>>>(basis.data(), input, p, fineDt,
                         local, tick, s.prediction.data(), failed);
                     check(cudaGetLastError(), "MHD local ADER predictor");
@@ -814,7 +826,7 @@ namespace {
                 };
                 auto const derivative = [&](int l, int stage, double step, bool initial) {
                     double const b = N == 2 ? .5 : (stage == 2 ? 2. / 3 : 1. / 6);
-                    Packed<D, N> const input{initial ? base : state, layout, p.ct};
+                    Packed<D, N> const input{initial ? base : state, grid, p.ct};
                     terms(input, layout, n, p, failed, true, slab, window(l, stage ? l : last),
                         Register{nullptr, step * b, stage == 0});
                     if (p.ct)
@@ -894,7 +906,7 @@ namespace {
                         recurse(recurse, l + 1, false);
                         start(l + 1);
                         recurse(recurse, l + 1, true);
-                        s.seams.template add<true>(basis.data(), layout, p, state, window(l, l));
+                        s.seams.template add<true>(basis.data(), grid, p, state, window(l, l));
                     }
                     finish(l);
                     if (limited && p.ct && l < last)
@@ -904,7 +916,7 @@ namespace {
                 complete(complete, 0, false);
             } else {
                 for (int stage = 0; stage < N; ++stage) {
-                    Packed<D, N> const data{stage ? state : base, layout, p.ct};
+                    Packed<D, N> const data{stage ? state : base, grid, p.ct};
                     terms(data, layout, n, p, failed, true);
                     if (p.ct)
                         s.template synchronize<true>(basis.data(), scratch.data());

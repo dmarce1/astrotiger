@@ -34,6 +34,7 @@
         pressureSwitch_ = options.dualEnergy.pressureSwitch;
         Parameters const params{relativistic ? options.gamma : EulerStateHLLC<double, D>::kGamma,
             options.dualEnergy.pressureSwitch, {omega.x, omega.y, omega.z}, omega.rotating(), hllc};
+        CellMetrics metrics;
         std::vector<Cell<D>> cells(count + imported);
         offset_.resize(layout.size(), -1);
         // Fine levels occupy a contiguous prefix. The suffix stays on the
@@ -57,7 +58,7 @@
             offset_[p] = next[slot(level)];
             double const h = uniformSpacing ? uniformSpacing : 1.0 / (width << level);
             dt_ = stepSize(level);
-            double const scale = 2 * dt_ / h;
+            auto const *metric = metrics.get(h, 2 * dt_ / h, slot(level));
             auto const strides = box.strides();
             forEach(box, [&](auto const& x) {
                 int const i = offset_[p] + int(box.flatten(x));
@@ -73,12 +74,11 @@
                         hadShocks_ = true;
                     }
                 }
-                cell.scale = scale;
-                cell.h = h;
+                cell.metric = metric;
                 cell.rotationSlot = slot(level);
                 if constexpr (D == 3) {
                     for (int d = 0; d < 3; ++d)
-                        cell.center[d] = (x[d] + 0.5) * h - 0.5;
+                        cell.lattice.set(d, x[d]);
                 }
             });
             next[slot(level)] += int(box.volume());
@@ -92,7 +92,7 @@
                     if (slot(level) != l || !n) continue;
                     offset_[p] = end;
                     remotePatches_.push_back(p);
-                    double const h = 1.0 / (width << level);
+                    auto const *metric = metrics.get(1.0 / (width << level), 0., l, true);
                     for (int i = 0; i < n; ++i) {
                         auto &cell = cells[end++];
                         // A remote left cell may supply a positive face to
@@ -100,14 +100,15 @@
                         for (int d = 0; d < D; ++d)
                             cell.low[d] = cell.high[d] = -1;
                         cell.rotationSlot = l;
-                        cell.h = h;
+                        cell.metric = metric;
                         if constexpr (D == 3) {
+                            cell.lattice.absent = !omega.rotating();
                             if (omega.rotating()) {
                                 int j = partition->donorIndex({p, i});
                                 for (int d = D - 1; d >= 0; --d) {
                                     int const x = box.lowerBound(d) + j % box.span(d);
                                     j /= box.span(d);
-                                    cell.center[d] = (x + .5) * h - .5;
+                                    cell.lattice.set(d, x);
                                 }
                             }
                         }
@@ -150,7 +151,7 @@
                         for (auto const &g : halos[p].faces[d]) {
                             if (g.child < 0 && g.count == 1)
                                 continue;
-                            auto x = g.point;
+                            auto x = g.point(box.pad(1));
                             bool const high = x[d] == box.upperBound(d);
                             x[d] += high ? -1 : 1;
                             auto &cell = cells[offset_[p] + box.flatten(x)];
@@ -160,7 +161,7 @@
                             auto &source = sources.emplace_back();
                             source.child = g.child;
                             for (int j = 0; j < g.count; ++j) {
-                                auto const [patch, i] = g.donors[j];
+                                auto const [patch, i] = halos[p].donor(g, j);
                                 source.cell[j] = offset_[patch] + i;
                                 // Restriction can also read fine siblings that
                                 // have no subface of their own.
@@ -182,7 +183,7 @@
             // across a fine edge or corner, without sharing a face.
             for (std::size_t p = 0; p < layout.size(); ++p) {
                 for (auto const &g : halos[p].corners) {
-                    auto const [q, i] = g.donors[0];
+                    auto const [q, i] = g.first;
                     if (offset_[q] >= 0 && (!partition || partition->owns(q)) && layout[q].level < layout[p].level)
                         cells[offset_[q] + i].mortar = history;
                 }
@@ -231,7 +232,7 @@
                 cells[offset_[p] + i].mortar = int(boundary_.size()) + j + 1;
             }
         }
-        device_ = Device<D, relativistic>::create(basis<D>(), cells.data(), int(cells.size()), params);
+        device_ = Device<D, relativistic>::create(basis<D>(), cells.data(), int(cells.size()), metrics, params);
         if (!indices.empty()) device_->configureExports(indices.data(), int(indices.size()));
         if (!sources.empty())
             device_->configureGhosts(sources.data(), int(sources.size()));

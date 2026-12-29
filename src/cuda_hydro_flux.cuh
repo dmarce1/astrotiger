@@ -1,12 +1,11 @@
 // Volume and face kernels in the private namespace of cuda_hydro.cu.
 
-template <int D>
-__global__ void retimeLevels(Cell<D> *cells, int count, double dt, int coarsest) {
-    int const i = blockIdx.x * blockDim.x + threadIdx.x;
+__global__ void retimeLevels(CellMetric *metrics, int count, double dt, int coarsest) {
+    int const i = threadIdx.x;
     if (i < count) {
-        auto &cell = cells[i];
-        double const local = dt / (1 << (cell.rotationSlot - coarsest));
-        cell.scale = 2 * local / cell.h;
+        auto &row = metrics[i];
+        double const local = dt / (1 << (row.rotationSlot - coarsest));
+        row.scale = 2 * local / row.h;
     }
 }
 
@@ -47,9 +46,9 @@ __device__ double speed(
     if constexpr (D == 3) {
         if (p.moving) {
             int const j = (d + 1) % 3, k = (d + 2) % 3;
-            double const center = p.omega[j] * cell.center[k] - p.omega[k] * cell.center[j];
-            return center + (0.5 * cell.h * p.omega[j] * b.point[k][q]
-                - 0.5 * cell.h * p.omega[k] * b.point[j][q]);
+            double const center = p.omega[j] * cell.center(k) - p.omega[k] * cell.center(j);
+            return center + (0.5 * cell.metric->h * p.omega[j] * b.point[k][q]
+                - 0.5 * cell.metric->h * p.omega[k] * b.point[j][q]);
         }
     }
     return 0;
@@ -331,7 +330,7 @@ __global__ void volume(Basis<D> const* basis, Cell<D> const* cells, Parameters p
         __syncthreads();
         if (t < M::fields * B::lower) {
             int const f = t / B::lower, j = t % B::lower;
-            increment.value[f][b.target[d][j]] += cell.scale * dot(b.derivative[d][j], samples[f]);
+            increment.value[f][b.target[d][j]] += cell.metric->scale * dot(b.derivative[d][j], samples[f]);
         }
         __syncthreads();
     }
@@ -341,7 +340,7 @@ __global__ void volume(Basis<D> const* basis, Cell<D> const* cells, Parameters p
         if constexpr (D == 3) {
             if (params.moving && f < D) {
                 int const a = (f + 1) % 3, k = (f + 2) % 3;
-                value += (0.5 * cell.scale * cell.h * factor)
+                value += (0.5 * cell.metric->scale * cell.metric->h * factor)
                     * (params.omega[k] * modes.value[a][m] - params.omega[a] * modes.value[k][m]);
             }
         }
@@ -376,7 +375,7 @@ template <int D>
 __device__ void recordFace(double *mass, Cell<D> const *cells, Window step, int i,
     int right, double weight, double value) {
     if (mass && threadIdx.x == D * Basis<D>::surface) {
-        double const scale = cells[i < step.active ? i : right].scale;
+        double const scale = cells[i < step.active ? i : right].metric->scale;
         mass[i] += (weight * 0.5 * scale) * value;
     }
 }
@@ -444,7 +443,7 @@ __global__ void lift(Basis<D> const* basis, Cell<D> const* cells, int d,
         double const minus = l < 0 ? 0 : basis->lift[axis][0][m] * plane[l].value[f][j];
         double const plus = cells[i].high[axis] < 0 ? 0 :
             basis->lift[axis][1][m] * plane[i].value[f][j];
-        value -= cells[i].scale * (plus - minus);
+        value -= cells[i].metric->scale * (plus - minus);
     }
     output[i].value[f][m] = value;
 }

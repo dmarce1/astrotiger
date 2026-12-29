@@ -137,7 +137,7 @@ __global__ void volumePartials(Mixture mix, Basis<D> const *basis, Cell<D> const
         __syncthreads();
         if (t < B::modes)
             mix.out[offset + t] =
-                partialVolume<D, false>(b, nullptr, samples, t, cell.scale, 0.);
+                partialVolume<D, false>(b, nullptr, samples, t, cell.metric->scale, 0.);
         __syncthreads();
     }
 }
@@ -190,7 +190,7 @@ __global__ void predictPartials(Mixture mix, Basis<D> const *basis, SpaceTime<D>
                 double rhs = 0;
                 for (int d = 0; d < D; ++d)
                     rhs += dot(a.strong[d][t], samples[d]);
-                delta[t] = rhs * (-0.5 * cell.scale / (2 * a.map[t].power + 1));
+                delta[t] = rhs * (-0.5 * cell.metric->scale / (2 * a.map[t].power + 1));
             }
             __syncthreads();
             if (t < A::modes) {
@@ -206,7 +206,7 @@ __global__ void predictPartials(Mixture mix, Basis<D> const *basis, SpaceTime<D>
         }
         if (t < B::modes) {
             double const update =
-                partialVolume<D, true>(b, table, samples, t, cell.scale, base[t]);
+                partialVolume<D, true>(b, table, samples, t, cell.metric->scale, base[t]);
             mix.out[index * B::modes + t] = update + fraction * gas[i].value[D][t];
         }
         if (t < A::modes)

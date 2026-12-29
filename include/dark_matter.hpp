@@ -2,9 +2,14 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <ranges>
 #include <span>
 #include <stdexcept>
+#include <vector>
 
 #include "cosmology.hpp"
 #include "gravity.hpp"
@@ -22,7 +27,68 @@ struct Particle {
     bool operator==(Particle const &) const = default;
 };
 
-inline void validate(std::span<Particle const> particles, double length) {
+// Standalone KDK owns consecutive IDs. Keep the six evolving numbers
+// contiguous, with an optional mass column for unequal-mass checkpoints.
+// Public spans and on-disk rows keep their original seven-double layout.
+class ParticleBlock {
+    struct State {
+        Vector position, momentum;
+    };
+    std::vector<State> state_;
+    std::vector<double> masses_;
+    double shared_ = 0;
+
+public:
+    struct Reference {
+        Vector &position, &momentum;
+        double mass;
+    };
+    void resize(std::size_t count) {
+        auto const prefix = size() - masses_.size();
+        state_.resize(count);
+        if (!masses_.empty())
+            masses_.resize(count > prefix ? count - prefix : 0, shared_);
+    }
+    std::size_t size() const { return state_.size(); }
+    std::size_t bytes() const {
+        return sizeof(shared_) + state_.capacity() * sizeof(State) + masses_.capacity() * sizeof(double);
+    }
+    double mass(std::size_t i) const {
+        auto const prefix = size() - masses_.size();
+        return i < prefix ? shared_ : masses_[i - prefix];
+    }
+
+    // Import in ID order. Only the suffix starting with the first
+    // unequal mass needs a separate column, even on checkpoint restart.
+    void put(std::size_t i, Particle const &body) {
+        if (!i) {
+            shared_ = body.mass;
+            masses_.clear();
+        }
+        if (masses_.empty() && std::bit_cast<std::uint64_t>(body.mass) !=
+                std::bit_cast<std::uint64_t>(shared_))
+            masses_.resize(size() - i);
+        if (!masses_.empty())
+            masses_[i - (size() - masses_.size())] = body.mass;
+        state_[i] = {body.position, body.momentum};
+    }
+    Reference operator[](std::size_t i) {
+        return {state_[i].position, state_[i].momentum, mass(i)};
+    }
+    Particle operator[](std::size_t i) const {
+        return {state_[i].position, state_[i].momentum, mass(i)};
+    }
+    auto rows() {
+        return std::views::iota(std::size_t{}, size()) |
+            std::views::transform([this](std::size_t i) { return (*this)[i]; });
+    }
+    void extract(std::size_t first, std::span<Particle> dest) const {
+        for (auto &body : dest)
+            body = (*this)[first++];
+    }
+};
+
+inline void validateRows(auto const &particles, double length) {
     if (!(length > 0 && std::isfinite(length))) {
         throw std::invalid_argument("Invalid dark matter box length");
     }
@@ -39,6 +105,10 @@ inline void validate(std::span<Particle const> particles, double length) {
     }
 }
 
+inline void validate(std::span<Particle const> particles, double length) {
+    validateRows(particles, length);
+}
+
 // The caller owns the particles and keeps their storage and ordering stable.
 // Density is additive so gas and particles can use the same Poisson solve.
 // Gather directly from the potential instead of storing a second mesh or
@@ -46,6 +116,7 @@ inline void validate(std::span<Particle const> particles, double length) {
 class Particles {
 public:
     Particles(std::span<Particle> particles, double length);
+    Particles(ParticleBlock &particles, double length);
 
     void deposit(std::span<double> density, int width);
     // Self-gravity only. Use a single correction for particles and any
@@ -64,6 +135,17 @@ private:
     void finishKickFrom(gravity::Solver const &field, double kick, std::span<double const> forces);
 
     std::span<Particle> particles_;
+    ParticleBlock *block_ = nullptr;
+    auto rows() const {
+        auto const count = block_ ? block_->size() : particles_.size();
+        return std::views::iota(std::size_t{}, count) |
+            std::views::transform([this](std::size_t i) {
+                if (block_)
+                    return (*block_)[i];
+                auto &body = particles_[i];
+                return ParticleBlock::Reference{body.position, body.momentum, body.mass};
+            });
+    }
     double length_;
     int width_ = 0;
     double peak_ = 0;
@@ -78,6 +160,8 @@ class Evolution {
 public:
     Evolution(std::span<Particle> particles, int width, double length, double constant,
         int order = 2, gravity::Method method = gravity::Method::multigrid);
+    Evolution(ParticleBlock &particles, int width, double length, double constant,
+        int order = 2, gravity::Method method = gravity::Method::multigrid);
 
     // Advance at most remaining physical time, updating the signed scale state.
     double advance(cosmology::ScaleFactor const &scale, cosmology::State &state, double remaining);
@@ -89,6 +173,8 @@ public:
     }
 
 private:
+    Evolution(Particles particles, int width, double length, double constant,
+        int order, gravity::Method method);
     void solve(double kick);
 
     Particles particles_;

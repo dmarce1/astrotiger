@@ -28,7 +28,7 @@ __global__ void background(EulerView old, int n, double *partial, double *out) {
         if constexpr (final) {
             value += partial[i];
         } else {
-            double const h = old.cells[i].h;
+            double const h = old.cells[i].metric->h;
             value += old.state[i].value[3][0] * (h * h * h);
         }
     }
@@ -188,7 +188,7 @@ __global__ void repair(EulerView next, int const *offsets, euler_step::Sums *par
     euler_step::Sums s{};
     if (i < next.count) {
         auto &u = next.state[i];
-        double const h = next.cells[i].h;
+        double const h = next.cells[i].metric->h;
         double const h4 = h * (h * h * h);
         LimiterLoss<3> bounds;
         bounds.density = minimum(u.value[3]);

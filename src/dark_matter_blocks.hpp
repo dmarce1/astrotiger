@@ -46,7 +46,7 @@ void checked(auto const &work) {
 struct Block {
     std::size_t first = 0;
     std::size_t total = 0;
-    std::vector<Particle> particles;
+    dark_matter::ParticleBlock particles;
 };
 
 inline std::size_t boundary(std::size_t total, std::size_t site) {
@@ -64,12 +64,12 @@ inline void pack(std::span<Particle const> bodies, std::vector<double> &out) {
     }
 }
 
-inline void unpack(std::span<double const> in, std::span<Particle> bodies) {
-    if (in.size() != 7 * bodies.size()) {
+inline void unpack(std::span<double const> in, std::size_t count, auto const &put) {
+    if (in.size() != 7 * count) {
         throw std::runtime_error("Invalid dark matter block");
     }
-    for (auto &body : bodies) {
-        body = {{in[0], in[1], in[2]}, {in[3], in[4], in[5]}, in[6]};
+    for (std::size_t i = 0; i < count; ++i) {
+        put(i, {{in[0], in[1], in[2]}, {in[3], in[4], in[5]}, in[6]});
         in = in.subspan(7);
     }
 }
@@ -113,7 +113,7 @@ inline Block initial(Parameters const &config, Snapshot &step, double end) {
     }
     if (path.empty() && options.run.mode == "2lpt") {
 #ifdef OCTOII_DISTRIBUTED_2LPT
-        auto slab = dark_matter::generate2LptSlab(options.lpt, step.expansion.a, config.length,
+        auto slab = dark_matter::generate2LptSlabBlock(options.lpt, step.expansion.a, config.length,
             total, config.constant);
         block.first = slab.firstId;
         block.particles = std::move(slab.particles);
@@ -149,10 +149,8 @@ inline Block initial(Parameters const &config, Snapshot &step, double end) {
                 if (lo >= hi) {
                     continue;
                 }
-                if (peer) {
-                    scratch.resize(hi - lo);
-                }
-                auto dest = peer ? std::span(scratch) : std::span(block.particles).subspan(lo, hi - lo);
+                scratch.resize(hi - lo);
+                auto dest = std::span(scratch);
                 if (reader) {
                     reader->read(lo, dest);
                 } else {
@@ -160,6 +158,9 @@ inline Block initial(Parameters const &config, Snapshot &step, double end) {
                 }
                 if (peer) {
                     pack(dest, transfers[peer]);
+                } else {
+                    for (std::size_t i = lo; i < hi; ++i)
+                        block.particles.put(i, dest[i - lo]);
                 }
             }
         });
@@ -167,7 +168,9 @@ inline Block initial(Parameters const &config, Snapshot &step, double end) {
         auto const lo = std::max(start, block.first), hi = std::min(stop, last);
         checked([&] {
             if (me && lo < hi) {
-                unpack(received[0], std::span(block.particles).subspan(lo - block.first, hi - lo));
+                unpack(received[0], hi - lo, [&](std::size_t i, Particle const &body) {
+                    block.particles.put(lo - block.first + i, body);
+                });
             }
         });
     }
@@ -204,14 +207,15 @@ inline void output(Block const &block, Parameters const &config, Snapshot step, 
         auto const stop = std::min(start + batch, block.total);
         auto const lo = std::max(start, block.first);
         auto const hi = std::min(stop, block.first + block.particles.size());
-        std::span<Particle const> local;
-        if (lo < hi) {
-            local = std::span(block.particles).subspan(lo - block.first, hi - lo);
-        }
         Buffers transfers(d::sites());
         checked([&] {
-            if (me) {
-                pack(local, transfers[0]);
+            if (me && lo < hi) {
+                auto &out = transfers[0];
+                out.reserve(7 * (hi - lo));
+                for (std::size_t i = lo; i < hi; ++i) {
+                    auto const [x, p, mass] = block.particles[i - block.first];
+                    out.insert(out.end(), {x[0], x[1], x[2], p[0], p[1], p[2], mass});
+                }
             }
         });
         auto const incoming = d::exchange(std::move(transfers));
@@ -231,11 +235,16 @@ inline void output(Block const &block, Parameters const &config, Snapshot step, 
                     next += rows.size();
                 }
             };
-            emit(local);
+            if (lo < hi) {
+                scratch.resize(hi - lo);
+                block.particles.extract(lo - block.first, scratch);
+                emit(scratch);
+            }
             for (auto const &packet : incoming) {
                 if (!packet.empty()) {
                     scratch.resize(packet.size() / 7);
-                    unpack(packet, scratch);
+                    unpack(packet, scratch.size(),
+                        [&](std::size_t i, Particle const &body) { scratch[i] = body; });
                     emit(scratch);
                 }
             }

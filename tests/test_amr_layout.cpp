@@ -337,9 +337,10 @@ void checkExchange(std::vector<PatchBox<D>> const& layout, int width) {
         auto const padded = box.pad(1);
         std::vector<int> visits(padded.volume());
         auto const check = [&](auto const& g, int axis) {
-            ASSERT_TRUE(padded.contains(g.point));
-            ++visits[padded.flatten(g.point)];
-            auto x = g.point;
+            auto x = g.point(padded);
+            ASSERT_TRUE(padded.contains(x));
+            ASSERT_EQ(g.slot, padded.flatten(x));
+            ++visits[g.slot];
             int outside = 0;
             for (int d = 0; d < D; ++d) {
                 if (x[d] < box.lowerBound(d) || x[d] >= box.upperBound(d)) {
@@ -351,13 +352,13 @@ void checkExchange(std::vector<PatchBox<D>> const& layout, int width) {
                 x[d] = (x[d] + cells) % cells;
             }
             EXPECT_TRUE(axis < 0 ? outside >= 2 : outside == 1);
-            int const delta = layout.at(g.donors[0].patch).level - level;
+            int const delta = layout.at(g.first.patch).level - level;
             fineGhosts += delta > 0;
             coarseGhosts += delta < 0;
             ASSERT_EQ(g.count, delta > 0 ? 1 << D : 1);
             EXPECT_EQ(g.child, delta < 0 ? amr::childIndex(x) : -1);
             for (int c = 0; c < g.count; ++c) {
-                auto const [q, i] = g.donors[c];
+                auto const [q, i] = plan.halos[p].donor(g, c);
                 auto const& source = layout.at(q);
                 EXPECT_EQ(source.level, level + delta);
                 Point const y = delta > 0 ? amr::childPoint(x, c) : delta < 0 ? amr::parent(x) : x;

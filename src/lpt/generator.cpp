@@ -25,6 +25,12 @@ std::vector<Particle> generate2Lpt(cosmology::LptParameters const& parameters, d
     return lpt::generate({n, 0, n, nullptr}, parameters, a, length, count, gravityConstant);
 }
 
+ParticleBlock generate2LptBlock(cosmology::LptParameters const& parameters, double a,
+    double length, std::size_t count, double gravityConstant) {
+    int const n = lpt::side(count, parameters.closePack);
+    return lpt::generate<ParticleBlock>({n, 0, n, nullptr}, parameters, a, length, count, gravityConstant);
+}
+
 int lpt::side(std::size_t count, bool closePack) {
     std::size_t const phases = closePack ? 2 : 1;
     if (count > std::vector<Particle>().max_size() || count < phases * 27) {
@@ -37,7 +43,8 @@ int lpt::side(std::size_t count, bool closePack) {
     return n;
 }
 
-std::vector<Particle> lpt::generate(Grid grid, cosmology::LptParameters const& parameters, double a,
+template <typename Rows>
+Rows lpt::generate(Grid grid, cosmology::LptParameters const& parameters, double a,
     double length, std::size_t count, double gravityConstant) {
     if (!(length > 0 && gravityConstant > 0 && parameters.sigma8 >= 0) ||
         !std::isfinite(parameters.sigma8) || !std::isfinite(parameters.spectralIndex)) {
@@ -54,7 +61,7 @@ std::vector<Particle> lpt::generate(Grid grid, cosmology::LptParameters const& p
         throw std::invalid_argument("Invalid 2LPT mass or expansion rate");
     }
     if (parameters.sigma8 == 0.) {
-        return lpt::lattice(grid, length, parameters.closePack, mass, a2H, 0., {});
+        return lpt::lattice<Rows>(grid, length, parameters.closePack, mass, a2H, 0., {});
     }
 
     // Cache the two signed amplitudes by |integer wavevector|^2, O(N^2).
@@ -90,10 +97,17 @@ std::vector<Particle> lpt::generate(Grid grid, cosmology::LptParameters const& p
     };
     // As in CosmicTiger, f2 uses the flat matter + Lambda growth approximation.
     double const f2 = 2. * std::pow(omega / (omega + a * a * a * (1. - omega)), 6. / 11.);
-    return lpt::lattice(grid, length, parameters.closePack, mass, a2H, f2, std::cref(fill));
+    return lpt::lattice<Rows>(grid, length, parameters.closePack, mass, a2H, f2, std::cref(fill));
 }
+template std::vector<Particle> lpt::generate<std::vector<Particle>>(lpt::Grid,
+    cosmology::LptParameters const&, double, double, std::size_t, double);
+template ParticleBlock lpt::generate<ParticleBlock>(lpt::Grid,
+    cosmology::LptParameters const&, double, double, std::size_t, double);
 #else
 std::vector<Particle> generate2Lpt(cosmology::LptParameters const&, double, double, std::size_t, double) {
+    throw std::runtime_error("Fresh 2LPT initial conditions require a build with FFTW3");
+}
+ParticleBlock generate2LptBlock(cosmology::LptParameters const&, double, double, std::size_t, double) {
     throw std::runtime_error("Fresh 2LPT initial conditions require a build with FFTW3");
 }
 #endif

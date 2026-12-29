@@ -130,18 +130,18 @@ void distributeBodies(auto const &mesh, double length, ParticleChange *change, d
     std::vector<d::Body> next;
     checked([&] {
         next.reserve(store.bodies.size());
+        std::vector<d::ParticleIds> ids(out.size());
         for (auto const &body : store.bodies) {
             auto const owner = mesh.owner(d::particlePatch(mesh, length, body.particle.position));
             if (owner == me) next.push_back(body);
-            else d::packBody(out[owner], body);
+            else d::packBody(out[owner], body, ids[owner]);
         }
     });
     auto const packets = d::exchangeGravity(std::move(out), traffic);
     checked([&] {
         auto const kept = next.size();
         for (auto const &packet : packets) {
-            std::span<double const> input(packet);
-            while (!input.empty()) next.push_back(d::unpackBody(input));
+            d::visitBodies(packet, [&](d::Body const &body) { next.push_back(body); });
         }
         if (kept != next.size())
             std::sort(next.begin(), next.end(), [](auto const &a, auto const &b) {

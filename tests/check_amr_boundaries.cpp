@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <utility>
 #include <vector>
@@ -47,14 +48,14 @@ bool wall(int r) {
             valid &= d == 0 && sign == (p ? 1 : -1) && value(c) == (p ? 11. : 1.);
         });
         for (auto const& g : plan.halos[p].faces[0]) {
-            auto const mask = plan.physicalFaces(layout[p].level, g.point);
+            auto const mask = plan.physicalFaces(layout[p].level, g.point(layout[p].box.pad(1)));
             if (mask) {
-                valid &= mask == (p ? 2u : 1u) && g.donors[0].patch == p;
+                valid &= mask == (p ? 2u : 1u) && g.first.patch == p;
             } else if (p == 0) {
-                valid &= g.child == 0 && value(g.donors[0]) == 10.;
+                valid &= g.child == 0 && value(g.first) == 10.;
             } else {
                 valid &= g.count == r;
-                for (int c = 0; c < g.count; ++c) valid &= value(g.donors[c]) == r + 1. + c;
+                for (int c = 0; c < g.count; ++c) valid &= value(plan.halos[p].donor(g, c)) == r + 1. + c;
             }
         }
     }
@@ -142,6 +143,17 @@ int checkAmrBoundaries() {
     for (int r : {2, 3}) {
         globalOptions.amr.ratio = r;
         errors += !wall(r);
+        // Interleave the compact metadata exchange with ordinary double
+        // packets, including self-delivery, idle owners and high bits.
+        dist::Words send(dist::sites());
+        for (size_t i = 0; i < send.size(); ++i)
+            send[i] = {std::uint32_t(dist::rank()), std::uint32_t(i), 0xffffffffu, 0x80000001u};
+        auto const received = dist::exchangeWords(std::move(send));
+        for (size_t i = 0; i < received.size(); ++i) {
+            std::vector<std::uint32_t> const expected{std::uint32_t(i), std::uint32_t(dist::rank()),
+                0xffffffffu, 0x80000001u};
+            errors += received[i] != expected;
+        }
         errors += !mortar(r);
     }
     return errors;

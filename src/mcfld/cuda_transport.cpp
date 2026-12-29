@@ -18,10 +18,10 @@ namespace {
     void packLeaf(
         Grid const& grid, std::size_t i, cuda_detail::DeviceLeaf& leaf, std::vector<int>& fine) {
         auto const index = grid.coordinates(i);
-        leaf.width = grid.spacing(i)[0].value();
+        leaf.units = std::uint8_t(64u >> grid.level(i));
         leaf.wraps = 0;
         for (int d = 0; d < 3; ++d) {
-            leaf.index[d] = index[d];
+            leaf.index[d] = std::uint16_t(index[d]);
             for (int side : {-1, 1}) {
                 int const face = 2 * d + (side > 0);
                 auto const neighbors = grid.adjacent(i, d, side);
@@ -226,14 +226,14 @@ namespace {
             for (std::size_t i = 0; i < count; ++i) {
                 auto key = layout.keys[i];
                 auto& leaf = leaves[i];
-                for (int& index : leaf.index) {
-                    index = int(key & 0xffff);
+                for (auto& index : leaf.index) {
+                    index = std::uint16_t(key & 0xffff);
                     key >>= 16;
                 }
                 int const level = static_cast<int>(key);
                 if (level > 6)
                     throw std::logic_error("Invalid MCFLD CUDA patch level");
-                leaf.width = width / (1 << level);
+                leaf.units = std::uint8_t(64u >> level);
                 if (i >= owned)
                     continue;
                 for (int face = 0; face < 6; ++face) {

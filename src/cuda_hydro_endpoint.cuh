@@ -182,7 +182,7 @@ __global__ void planarRates(Basis<2> const *basis, Cell<2> const *cells,
         auto const &cell = cells[i];
         int const steps = coarsest < 0 ? 1 : 1 << (cell.rotationSlot - coarsest);
         for (int d = 0; d < 2; ++d)
-            r.axis[d] /= steps * cell.h;
+            r.axis[d] /= steps * cell.metric->h;
         partial[i] = r;
     }
 }
@@ -197,13 +197,13 @@ __global__ void endpointSums(Cell<D> const *cells, Modes<D, false> const *state,
     Sums s{};
     if (i < count) {
         auto const &cell = cells[i];
-        double const h = cell.h;
+        double const h = cell.metric->h;
         double const weight = D == 2 ? h * (h * h) : h * (h * h * h);
         auto &row = loss[i];
         for (int d = 0; d < D; ++d) {
             s.value[d] = weight * row.removed[d];
             if (prediction)
-                s.value[d] += (3 * cell.scale * weight) *
+                s.value[d] += (3 * cell.metric->scale * weight) *
                     (original[i].value[d][0] - prediction[i].value[d][0]);
         }
         for (int k = D; k < D * (D + 1) / 2; ++k)

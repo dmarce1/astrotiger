@@ -191,7 +191,7 @@ class Worker {
         auto const correction = balance();
         double speed = 0, acceleration = 0;
         for (std::size_t i = 0; i < force_.size(); ++i) {
-            auto &body = block_.particles[i];
+            auto body = block_.particles[i];
             auto &g = force_[i];
             g = correction.apply(body.position, g);
             detail::finishKick(body, g, kick, speed, acceleration);
@@ -206,7 +206,7 @@ public:
     Worker(Parameters const &config, Block &block, Report &report, c::channel_communicator const &chain)
       : config_(config), block_(block), report_(report)
       , field_(config.width, config.length, config.constant, 0, false, config.method)
-      , clouds_(field_, config.width, config.length)
+      , clouds_(field_, config.width, config.length, true)
       , chain_(chain), force_(block.particles.size()) {}
 
     void evolve(double end) {
@@ -227,7 +227,8 @@ public:
             double const first = scale.advance(step.expansion, 0.5 * dt.physical).conformal;
             checked([&] {
                 for (std::size_t i = 0; i < force_.size(); ++i) {
-                    detail::kickDrift(block_.particles[i], force_[i], first,
+                    auto body = block_.particles[i];
+                    detail::kickDrift(body, force_[i], first,
                         dt.supercomoving, config_.length);
                 }
             });
@@ -238,7 +239,7 @@ public:
             output(block_, config_, step, false, step.time == end);
         }
         auto totals = ordered<Totals>(1, [&](Totals &row) {
-            row.particles.append(block_.particles, row.kinetic);
+            row.particles.appendRows(block_.particles.rows(), row.kinetic);
         });
         report_.totals = totals.particles;
         report_.totals.kinetic = 0.5L * totals.kinetic / step.expansion.a / step.expansion.a;
@@ -256,7 +257,7 @@ Report evolve(double constant, double end) {
         if (block.first > block.total || block.particles.size() > block.total - block.first) {
             throw std::runtime_error("Invalid distributed particle interval");
         }
-        dark_matter::validate(block.particles, config.length);
+        dark_matter::validateRows(block.particles.rows(), config.length);
     });
     auto const chain = c::create_channel_communicator("/octoII/dark_matter/ordered/",
         c::num_sites_arg{d::sites()}, c::this_site_arg{d::rank()}).get();

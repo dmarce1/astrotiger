@@ -163,7 +163,7 @@ __device__ void recordMortar(double *mass, Cell<D> const *cells, Window step,
     if (mass && threadIdx.x == D * Basis<D>::surface) {
         bool const remote = step.owned && edge.fine >= step.owned;
         auto const &cell = cells[remote ? edge.coarse : edge.fine];
-        double const dt = (remote && step.start >= 0 ? 0.25 : 0.5) * cell.scale * cell.h;
+        double const dt = (remote && step.start >= 0 ? 0.25 : 0.5) * cell.metric->scale * cell.metric->h;
         mass[blockIdx.x] += (weight * dt) * value;
     }
 }
@@ -330,7 +330,7 @@ __global__ void liftMortars(Basis<D> const *basis, MortarBasis<D> const *table,
         int const index = j;
         auto const *flux = fluxes + index;
         j = parent ? face.nextCoarse : face.nextFine;
-        double scale = cells[i].scale;
+        double scale = cells[i].metric->scale;
         if (parent && local) {
             if constexpr (ader) {
                 scale *= 0.5;

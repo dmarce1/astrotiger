@@ -109,7 +109,7 @@
     // One writer per packed degree of freedom. The interior gather has
     // completed, so these additions follow the same ordering as applyFlux.
     template <int D, int N, bool reflux = false>
-    __global__ void seamLift(Basis<D, N> const *basis, Geometry<D> const *geometry,
+    __global__ void seamLift(Basis<D, N> const *basis, Grid<D> geometry,
         bool ct, Seam const *faces, SeamRow const *rows, int const *links,
         FaceOperators<D, N> const *op, double const *moments, double *rates,
         Window window = {}) {
@@ -119,7 +119,7 @@
         int const width = ct ? Device<D, N>::ctSize : Device<D, N>::glmSize;
         int const fields = ct ? 8 - D : 9, fluid = fields * T::modes;
         auto *dest = rates + row.cell * width;
-        double const scale = 2 * geometry[row.cell].inverseH;
+        double const scale = 2 * geometry.inverseH(row.cell);
         for (int slot = threadIdx.x; window.active(row.cell) && slot < fluid; slot += blockDim.x) {
             int const field = slot / T::modes, mode = slot % T::modes;
             double value = dest[slot];
@@ -194,7 +194,7 @@
             moments_.reserve(plan.faces.size() * seamSize<D, N>(plan.ct));
         }
 
-        void check(Basis<D, N> const *basis, Geometry<D> const *geometry,
+        void check(Basis<D, N> const *basis, Grid<D> geometry,
             Parameters p, double const *state, int *failed, double *speed = nullptr,
             int first = 0, int end = 0) {
             if (!mixed_)
@@ -223,7 +223,7 @@
         }
 
         template <bool reflux = false>
-        void add(Basis<D, N> const *basis, Geometry<D> const *geometry,
+        void add(Basis<D, N> const *basis, Grid<D> geometry,
             Parameters p, double *rates, Window window = {}) {
             if (!affected_)
                 return;

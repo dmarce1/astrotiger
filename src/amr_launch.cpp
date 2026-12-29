@@ -61,11 +61,11 @@ struct Job {
 
 namespace {
 
-void reserveBodies(std::vector<double> &out, size_t prefix, size_t count) {
-    if (prefix > out.max_size() || count > (out.max_size() - prefix) / bodySize) {
+void reserveBodies(std::vector<double> &out, size_t prefix, size_t words) {
+    if (prefix > out.max_size() || words > out.max_size() - prefix) {
         throw std::overflow_error("Distributed AMR particle payload exceeds vector capacity");
     }
-    out.reserve(prefix + bodySize * count);
+    out.reserve(prefix + words);
 }
 
 // The console's synchronized span stays untouched throughout the batch.
@@ -80,21 +80,25 @@ struct ParticleTransfer {
     size_t reserve(std::span<Job> jobs, std::span<size_t const> owners,
         std::span<size_t const> sizes) const {
         dark_matter::validate(particles, length);
-        std::vector<size_t> counts(jobs.size());
-        for (auto const &body : particles) {
-            ++counts[owners[particlePatch(grid, length, body.position)]];
+        std::vector<ParticleIds::Size> counts(jobs.size());
+        for (size_t id = 0; id < particles.size(); ++id) {
+            auto const site = owners[particlePatch(grid, length, particles[id].position)];
+            counts[site].add(id, bodySize - 1);
         }
+        size_t words = 0;
         for (size_t i = 0; i < jobs.size(); ++i) {
-            reserveBodies(jobs[i].values, sizes[i], counts[i]);
+            reserveBodies(jobs[i].values, sizes[i], counts[i].words);
+            if (i) words += counts[i].words;
         }
-        return (particles.size() - counts[0]) * bodySize * sizeof(double);
+        return words * sizeof(double);
     }
 
     void pack(std::span<Job> jobs, std::span<size_t const> owners) const {
+        std::vector<ParticleIds> ids(jobs.size());
         for (size_t id = 0; id < particles.size(); ++id) {
             auto const &body = particles[id];
             auto const site = owners[particlePatch(grid, length, body.position)];
-            packBody(jobs[site].values, {id, body});
+            packBody(jobs[site].values, {id, body}, ids[site]);
         }
     }
 
@@ -125,11 +129,8 @@ struct ParticleTransfer {
                 input[i] = input[i].first(input[i].size() - 2);
             }
             auto in = input[i].subspan(sizes[i]);
-            if (in.size() % bodySize) {
-                throw std::runtime_error("Incomplete distributed AMR particle reply");
-            }
-            while (!in.empty()) {
-                auto const [id, body] = unpackBody(in);
+            visitBodies(in, [&](Body const &entry) {
+                auto const &[id, body] = entry;
                 dark_matter::validate({&body, 1}, length);
                 if (id >= particles.size() || seen[id] || body.mass != particles[id].mass ||
                     owners[particlePatch(grid, length, body.position)] != i) {
@@ -137,7 +138,7 @@ struct ParticleTransfer {
                 }
                 seen[id] = true;
                 ++returned;
-            }
+            });
         }
         if (returned != particles.size()) {
             throw std::runtime_error("Missing distributed AMR particles");
@@ -146,10 +147,7 @@ struct ParticleTransfer {
 
     void commit(std::span<std::span<double const> const> input) const {
         for (auto in : input) {
-            while (!in.empty()) {
-                auto const [id, body] = unpackBody(in);
-                particles[id] = body;
-            }
+            visitBodies(in, [&](Body const &entry) { particles[entry.id] = entry.particle; });
         }
     }
 };
@@ -243,12 +241,11 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {},
                     [&](auto &mode, size_t n) { unpackMode(input, mode, n); });
             }
         }
-        if (mixed && input.size() % bodySize == 0) {
+        if (mixed) {
             values -= input.size();
-            bodies.reserve(input.size() / bodySize);
-            while (!input.empty()) {
-                bodies.push_back(unpackBody(input));
-            }
+            bodies.reserve(2 * input.size() / (2 * bodySize - 1));
+            visitBodies(input, [&](Body const &body) { bodies.push_back(body); });
+            input = {};
         }
         if (!input.empty()) {
             throw std::runtime_error("Unexpected distributed AMR payload size");
@@ -294,7 +291,9 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {},
     grid.reset();
     WorkerReply reply{result, {}};
     if (mixed) {
-        reserveBodies(reply.values, values + (me ? 2 : 0), bodies.size());
+        ParticleIds::Size count;
+        for (auto const &body : bodies) count.add(body.id, bodySize - 1);
+        reserveBodies(reply.values, values + (me ? 2 : 0), count.words);
     } else {
         reply.values.reserve(values);
     }
@@ -309,8 +308,9 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {},
         }
     }
     if (mixed) {
+        ParticleIds ids;
         for (auto const &body : bodies) {
-            packBody(reply.values, body);
+            packBody(reply.values, body, ids);
         }
         if (me) {
             // Only mixed remote replies need these counters. Preserve all

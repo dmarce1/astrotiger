@@ -97,9 +97,9 @@ Layout tagged(LineMesh<Gas>& mesh) {
     std::sort(keys.begin(), keys.end());
     keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
     Tags tags(a.levels);
-    Packets packets(distributed::sites());
+    distributed::Words packets(distributed::sites());
     for (auto& packet : packets) packet.assign(keys.begin(), keys.end());
-    for (auto const& packet : distributed::exchange(std::move(packets))) {
+    for (auto const& packet : distributed::exchangeWords(std::move(packets))) {
         for (int const key : packet) {
             int const l = key & 15;
             int const x = (key >> 4) * a.blockSize;

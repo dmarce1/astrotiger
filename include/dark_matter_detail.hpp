@@ -176,7 +176,7 @@ inline double stepLimit(double constant, double a, int width, double length,
     return frequency == 0 ? std::numeric_limits<double>::infinity() : 1 / frequency;
 }
 
-inline void kickDrift(Particle &particle, Vector const &g, double kick, double drift, double length) {
+inline void kickDrift(auto &particle, Vector const &g, double kick, double drift, double length) {
     for (int d = 0; d < 3; ++d) {
         particle.momentum[d] += kick * g[d];
         auto &x = particle.position[d];
@@ -184,7 +184,7 @@ inline void kickDrift(Particle &particle, Vector const &g, double kick, double d
     }
 }
 
-inline void finishKick(Particle &particle, Vector const &g, double kick,
+inline void finishKick(auto &particle, Vector const &g, double kick,
     double &maxSpeed, double &maxForce) {
     for (int d = 0; d < 3; ++d) {
         particle.momentum[d] += kick * g[d];

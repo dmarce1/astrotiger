@@ -82,7 +82,7 @@ typename HydroImpl<I, D, Model>::Fields HydroImpl<I, D, Model>::padded(int p, St
             for (int f = 0; f < Grid::kFieldCount; ++f)
                 std::copy_n(&state(p)[f][0][src], box.span(D - 1), &result[f][0][dst]);
         });
-        weno_detail::fillGhostMeans<D>(result, global, exchange_.halos[p],
+        weno_detail::fillGhostMeans<D>(result, exchange_.halos[p],
             [&](size_t q) -> Fields const & { return state(q); },
             [&](Cell c, int f, Prediction w) { return predict(c, f, w); }, stage, layout_);
         return result;
@@ -101,22 +101,25 @@ typename HydroImpl<I, D, Model>::Fields HydroImpl<I, D, Model>::padded(int p, St
         }
     });
     for (int d = 0; d < D; ++d) {
-        for (auto const& g : exchange_.halos[p].faces[d]) {
-            auto const dst = global.face(d, g.point);
-            auto const [q, j] = g.donors[0];
+        auto const& halo = exchange_.halos[p];
+        auto const& faces = halo.faces[d];
+        for (size_t i = 0; i < faces.size(); ++i) {
+            auto const& g = faces[i];
+            auto const dst = global.faceSlot(d, i, faces.size() / 2);
+            auto const [q, j] = g.first;
             for (int f = 0; f < Grid::kFieldCount; ++f) {
                 auto& row = result[f];
                 if (g.count > 1) {
                     for (int c = 0; c < g.count; ++c) {
                         auto const values =
-                            restrictChild<D, order>(predict(g.donors[c], f, stage.fine()), c);
+                            restrictChild<D, order>(predict(halo.donor(g, c), f, stage.fine()), c);
                         for (int m = 0; m < modes; ++m) {
                             row[m][dst] += values[m];
                         }
                     }
                 } else if (g.child >= 0) {
                     auto const values = prolong<D, order>(
-                        predict(g.donors[0], f, stage.coarse(region(q).level)), g.child);
+                        predict(g.first, f, stage.coarse(region(q).level)), g.child);
                     for (int m = 0; m < modes; ++m)
                         row[m][dst] = values[m];
                 } else {
@@ -231,9 +234,9 @@ void HydroImpl<I, D, Model>::synchronizeTau(int p, Stage stage) requires(hasTrac
         std::copy_n(&means[box.flatten(x)], box.span(D - 1), &energy[padded.flatten(x)]);
     });
     auto const fill = [&](Ghost const& g) {
-        auto& maximum = energy[padded.flatten(g.point)];
+        auto& maximum = energy[g.slot];
         for (int j = 0; j < g.count; ++j) {
-            auto const [q, i] = g.donors[j];
+            auto const [q, i] = exchange_.halos[p].donor(g, j);
             if (region(q).level < stage.firstLevel) {
                 auto const weights = stage.coarse(region(q).level);
                 auto const &donor = grids_[q];

@@ -35,7 +35,7 @@ Pair globalSum(Pair local);
 struct Mesh {
     std::vector<Peer> peers;
     std::size_t bytes = 0, packets = 0;
-    Vector side, volume;
+    std::vector<Width> side;
     std::vector<Level> levels;
     std::vector<Edge> boundary;
     std::vector<unsigned char> axes, borderAxes;
@@ -67,19 +67,17 @@ struct Mesh {
                 continue;
             auto const &[level, box] = layout[p];
             int const h = amr::refinementPower(depth - level);
-            offset[p] = checked(side.size());
-            checked(side.size() + box.volume());
-            side.insert(side.end(), box.volume(), double(h));
-            volume.insert(volume.end(), box.volume(), double(h) * h * h);
+            offset[p] = checked(points.size());
+            checked(points.size() + box.volume());
             forEach(box, [&](Point x) {
                 for (int &i : x)
                     i *= h;
                 points.push_back(x);
             });
         }
-        auto &fine = levels.emplace_back(finest, volume.size());
-        fine.edges.reserve(3 * volume.size());
-        axes.reserve(3 * volume.size());
+        auto &fine = levels.emplace_back(finest, points.size());
+        fine.edges.reserve(3 * points.size());
+        axes.reserve(3 * points.size());
         for (std::size_t p = 0; p < layout.size(); ++p) {
             if (owner[p] != me)
                 continue;
@@ -116,14 +114,23 @@ struct Mesh {
             if (sent[rank].insert(i).second)
                 peers[rank].send.push_back(i);
             auto const key = (std::uint64_t(b.patch) << 32) | unsigned(b.index);
-            auto const [it, fresh] = ghosts.try_emplace(key, checked(side.size()));
-            if (fresh) {
-                side.push_back(amr::refinementPower(depth - layout[b.patch].level));
+            auto const [it, fresh] = ghosts.try_emplace(key, checked(points.size() + ghosts.size()));
+            if (fresh)
                 peers[rank].receive.push_back(it->second);
-            }
             boundary.push_back({i, it->second});
             borderAxes.push_back(d + (local ? 0 : 3));
         }
+        // Wait for the deduplicated ghost count. Growing a full owner array
+        // for a single remote slot can otherwise double its allocation.
+        side.reserve(points.size() + ghosts.size());
+        for (std::size_t p = 0; p < layout.size(); ++p) {
+            if (owner[p] == me)
+                side.insert(side.end(), layout[p].box.volume(),
+                    Width(amr::refinementPower(depth - layout[p].level)));
+        }
+        side.resize(points.size() + ghosts.size());
+        for (auto const &[key, slot] : ghosts)
+            side[slot] = Width(amr::refinementPower(depth - layout[key >> 32].level));
         while (levels.back().n != 2) {
             int const ratio = depth-- > 0 ? amr::refinementRatio() : 2;
             levels.push_back(levels.back().aggregate(points, ratio));
@@ -191,7 +198,7 @@ struct Composite::Impl : detail::Mesh {
     Impl(Layout const &layout, int width, double length, bool distributed, Options opts)
       : Mesh(layout, width, length, distributed, opts.boundary)
       , options(opts)
-      , cells(volume.size())
+      , cells(levels.front().rows)
       , x(opts.cuda ? 0 : side.size())
       , direction(x.size())
       , product(opts.cuda ? 0 : cells)
@@ -206,14 +213,13 @@ struct Composite::Impl : detail::Mesh {
             graph.reserve(levels.size());
             for (auto const &level : levels)
                 graph.push_back({level.rows, level.edges, level.parent, level.coarseFace});
-            device = std::make_unique<gpu::Engine>(graph, peers, side, volume, boundary, axes,
+            device = std::make_unique<gpu::Engine>(graph, peers, side, boundary, axes,
                 borderAxes, gpu::Controls{dx, opts.tolerance, opts.maxDiffusionLength, opts.maxCycles});
             // The device hierarchy owns all iteration and packing storage.
             levels.clear();
             for (auto &peer : peers)
                 peer = {};
-            Vector().swap(side);
-            Vector().swap(volume);
+            std::vector<detail::Width>().swap(side);
             std::vector<Edge>().swap(boundary);
             std::vector<unsigned char>().swap(axes);
             std::vector<unsigned char>().swap(borderAxes);
@@ -232,12 +238,13 @@ struct Composite::Impl : detail::Mesh {
         std::fill(gradient.begin(), gradient.end(), detail::Gradient{});
         faces([&](Edge const &edge, int axis) {
             auto const [a, b, unused] = edge;
-            double const h = std::min(side[a], side[b]);
+            double const ha = side[a], hb = side[b];
+            double const h = std::min(ha, hb);
             double const diff = axis < 3 ? x[b] - x[a] : x[a] - x[b];
-            double const sum = h * h * diff / (side[a] + side[b]);
-            gradient[a][axis % 3] += sum / (side[a] * side[a]);
-            if (b < volume.size())
-                gradient[b][axis % 3] += sum / (side[b] * side[b]);
+            double const sum = h * h * diff / (ha + hb);
+            gradient[a][axis % 3] += sum / (ha * ha);
+            if (b < cells)
+                gradient[b][axis % 3] += sum / (hb * hb);
         });
         exchange<3>([&](auto i, int d) -> double & { return gradient[i][d]; });
         faces([&](Edge &edge, int axis) {
@@ -257,7 +264,8 @@ struct Composite::Impl : detail::Mesh {
 
     void rebuild() {
         auto &fine = levels.front();
-        fine.mass = volume;
+        for (std::size_t i = 0; i < cells; ++i)
+            fine.mass[i] = detail::cellVolume(side[i]);
         for (auto const &e : boundary)
             fine.mass[e.a] += e.weight;
         fine.prepare();
@@ -268,8 +276,8 @@ struct Composite::Impl : detail::Mesh {
     }
 
     void apply(Vector const &v) {
-        for (std::size_t i = 0; i < volume.size(); ++i)
-            product[i] = volume[i] * v[i];
+        for (std::size_t i = 0; i < cells; ++i)
+            product[i] = detail::cellVolume(side[i]) * v[i];
         for (auto const &[a, b, weight] : levels.front().edges) {
             double const flux = weight * (v[a] - v[b]);
             product[a] += flux;
@@ -281,7 +289,7 @@ struct Composite::Impl : detail::Mesh {
 
     void solve(std::span<double> values, std::size_t stride, std::size_t g, double chi,
         double courant, Result &result) {
-        auto const n = volume.size();
+        auto const n = cells;
         double hi = 0, lo = std::numeric_limits<double>::infinity();
         auto const field = [&](std::size_t i) -> double & { return values[i * stride + g]; };
         for (std::size_t i = 0; i < n; ++i) {
@@ -295,8 +303,9 @@ struct Composite::Impl : detail::Mesh {
         long double total = 0, squared = 0;
         for (std::size_t i = 0; i < n; ++i) {
             x[i] = field(i) / peak;
-            total += volume[i] * x[i];
-            squared += volume[i] * x[i] * x[i];
+            double const volume = detail::cellVolume(side[i]);
+            total += volume * x[i];
+            squared += volume * x[i] * x[i];
         }
         auto const [integral, norm] = sum({double(total), double(squared)});
         double const target = options.tolerance * options.tolerance * norm;
@@ -313,8 +322,9 @@ struct Composite::Impl : detail::Mesh {
             apply(x);
             double rr = 0;
             for (std::size_t i = 0; i < n; ++i) {
-                residual[i] = volume[i] * (field(i) / peak) - product[i];
-                rr += residual[i] * residual[i] / volume[i];
+                double const volume = detail::cellVolume(side[i]);
+                residual[i] = volume * (field(i) / peak) - product[i];
+                rr += residual[i] * residual[i] / volume;
             }
             return rr;
         };
@@ -336,7 +346,7 @@ struct Composite::Impl : detail::Mesh {
             double rz = 0, rr = 0;
             for (std::size_t i = 0; i < n; ++i) {
                 rz += residual[i] * fine.phi[i];
-                rr += residual[i] * residual[i] / volume[i];
+                rr += residual[i] * residual[i] / detail::cellVolume(side[i]);
             }
             auto const dots = sum({rz, rr});
             if (!std::isfinite(dots[1]))
@@ -344,7 +354,7 @@ struct Composite::Impl : detail::Mesh {
             if (dots[1] <= target) {
                 long double positive = 0;
                 for (std::size_t i = 0; i < n; ++i)
-                    positive += volume[i] * std::max(0., x[i]);
+                    positive += detail::cellVolume(side[i]) * std::max(0., x[i]);
                 double const mass = sum({double(positive), 0})[0];
                 if (!(mass > 0))
                     break;

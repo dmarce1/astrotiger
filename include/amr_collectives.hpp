@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace amr::distributed {
@@ -14,6 +15,8 @@ std::size_t sites();
 // Supply one buffer per destination, including empty ones. The returned
 // buffers are indexed by source and preserve each sender's order.
 std::vector<std::vector<double>> exchange(std::vector<std::vector<double>> &&outgoing);
+using Words = std::vector<std::vector<std::uint32_t>>;
+Words exchangeWords(Words &&outgoing);
 
 // The callback borrows its context for this call only. It must be
 // independent of incoming data. Even on failure, finish the exchange

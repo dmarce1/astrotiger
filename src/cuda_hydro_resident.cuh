@@ -12,10 +12,12 @@ namespace astro_cuda::hydro {
 // All patches of a synchronized step have the same dt. h and neighbors
 // remain in the topology table. Refresh only step and shock metadata.
 template <int D>
-__global__ void retime(Cell<D> *cells, int count, double dt, unsigned char const *flags) {
+__global__ void retime(Cell<D> *cells, int count, CellMetric *metrics, int metricCount,
+    double dt, unsigned char const *flags) {
     int const i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < metricCount)
+        metrics[i].scale = 2 * dt / metrics[i].h;
     if (i < count) {
-        cells[i].scale = 2 * dt / cells[i].h;
         cells[i].transverse = flags ? flags[i] : 0;
     }
 }

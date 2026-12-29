@@ -5,6 +5,7 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <cstring>
 #include <limits>
 #include <numbers>
 #include <span>
@@ -93,9 +94,14 @@ namespace {
             params.closePack = packed;
             int const phases = packed ? 2 : 1;
             auto const particles = generate2Lpt(params, a, 10., phases * 125, 2.);
+            auto const block = generate2LptBlock(params, a, 10., phases * 125, 2.);
+            ASSERT_EQ(block.size(), particles.size());
+            EXPECT_EQ(block.bytes(), sizeof(double) * (1 + 6 * particles.size()));
             ASSERT_EQ(particles.size(), std::size_t(phases * 125));
             for (int i = 0; i < int(particles.size()); ++i) {
                 auto const& p = particles[i];
+                auto const packedRow = block[i];
+                EXPECT_EQ(std::memcmp(&p, &packedRow, sizeof(Particle)), 0);
                 int const cell = i / phases;
                 double const s = packed ? 0.5 + i % phases : 0.;
                 EXPECT_EQ(p.position, (Vector{2. * (cell / 25) + s, 2. * (cell / 5 % 5) + s,
@@ -152,17 +158,22 @@ namespace {
         constexpr double a2H = 0.031, f2 = 1.87;
         for (int n : {11, 12}) {
             for (bool packed : {false, true}) {
-                auto const particles = lattice(n, length, packed, 1., a2H, f2,
-                    [=](std::span<Complex> modes, bool derivative) {
-                        std::fill(modes.begin(), modes.end(), Complex{});
-                        int const stride = n / 2 + 1;
-                        for (int x : {1, n - 1})
-                            modes[x * n * stride] = 0.5 * a * (derivative ? fx : 1.);
-                        for (int y : {2, n - 2})
-                            modes[y * stride] = 0.5 * b * (derivative ? fy : 1.);
-                    });
+                auto const fill = [=](std::span<Complex> modes, bool derivative) {
+                    std::fill(modes.begin(), modes.end(), Complex{});
+                    int const stride = n / 2 + 1;
+                    for (int x : {1, n - 1})
+                        modes[x * n * stride] = 0.5 * a * (derivative ? fx : 1.);
+                    for (int y : {2, n - 2})
+                        modes[y * stride] = 0.5 * b * (derivative ? fy : 1.);
+                };
+                auto const particles = lattice(n, length, packed, 1., a2H, f2, fill);
+                auto const block = lattice<ParticleBlock>({n, 0, n, nullptr},
+                    length, packed, 1., a2H, f2, fill);
+                ASSERT_EQ(block.size(), particles.size());
                 int const phases = packed ? 2 : 1;
                 for (int i = 0; i < int(particles.size()); ++i) {
+                    auto const row = block[i];
+                    ASSERT_EQ(std::memcmp(&particles[i], &row, sizeof(Particle)), 0);
                     int const cell = i / phases;
                     double const s = packed ? 0.25 + 0.5 * (i % 2) : 0.;
                     Vector const q{(cell / (n * n) + s) * length / n,

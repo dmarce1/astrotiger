@@ -55,13 +55,13 @@ __global__ void splitMixture(Mixture mix, Basis<D> const *basis, SpaceTime<D> co
         // Only owned cells have a current scale. For an imported fine
         // cell use h_f = h_c/2 and, during subcycling, dt_f = dt_c/2.
         bool const remote = step.owned && edge.fine >= step.owned;
-        dtOverH = cells[remote ? edge.coarse : edge.fine].scale *
+        dtOverH = cells[remote ? edge.coarse : edge.fine].metric->scale *
             (remote && step.start < 0 ? 1. : 0.5);
     } else {
         left = i;
         right = cells[i].high[d];
         if (right < 0) return;
-        dtOverH = 0.5 * cells[i < step.active ? i : right].scale;
+        dtOverH = 0.5 * cells[i < step.active ? i : right].metric->scale;
     }
     bool const local = mortar && step.start >= 0;
     bool const first = mortar && advances(step, edge.coarse);
@@ -171,7 +171,7 @@ __global__ void liftMixtureFaces(Mixture mix, Basis<D> const *basis,
             mix.flux[(std::size_t(left) * mix.count + s) * B::surface + j];
         double const plus = cells[i].high[d] < 0 ? 0 : basis->lift[d][1][m] *
             mix.flux[here * B::surface + j];
-        mix.out[here * B::modes + m] -= cells[i].scale * (plus - minus);
+        mix.out[here * B::modes + m] -= cells[i].metric->scale * (plus - minus);
     }
 }
 
@@ -195,7 +195,7 @@ __global__ void liftMixtureMortars(Mixture mix, Basis<D> const *basis, Cell<D> c
             std::size_t const offset = (std::size_t(j) * mix.count + s) * B::surface;
             j = parent ? edge.nextCoarse : edge.nextFine;
             auto const *flux = mix.flux + offset;
-            double scale = cells[i].scale;
+            double scale = cells[i].metric->scale;
             if (parent && step.start >= 0) {
                 if constexpr (ader) {
                     scale *= 0.5;

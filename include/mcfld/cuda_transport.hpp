@@ -61,11 +61,20 @@ namespace cuda_detail {
     // A face stores a leaf index, -1 for a physical boundary, or -(offset+2)
     // for a run of four leaf indices in the fine-neighbor list.
     struct DeviceLeaf {
-        double width;
-        int index[3];
+        // At most 128 roots and six dyadic subdivisions per axis.
+        // Store the width in units of 1/64 of the shared root width.
+        std::uint16_t index[3];
+        std::uint8_t units, wraps;
         int next[6];
-        unsigned wraps;
+
+#ifdef __CUDACC__
+        __host__ __device__
+#endif
+        constexpr double width(double root) const {
+            return root * (units * 0x1p-6);
+        }
     };
+    static_assert(sizeof(DeviceLeaf) == 32);
 
     struct Geometry {
         int cells[3];

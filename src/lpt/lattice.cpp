@@ -10,6 +10,7 @@
 #include <mutex>
 #include <numbers>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include <fftw3.h>
@@ -97,12 +98,13 @@ namespace {
     }
 }    // namespace
 
-std::vector<Particle> lattice(Grid grid, double length, bool closePack, double mass,
+template <typename Rows>
+Rows lattice(Grid grid, double length, bool closePack, double mass,
     double a2H, double f2, Fill const& fill) {
     int const n = grid.n;
     std::size_t const volume = std::size_t(n) * n * n;
     int const phases = closePack ? 2 : 1;
-    std::vector<Particle> particles;
+    Rows particles;
     std::vector<Complex> modes, work, shift;
     int const center = 3 * (n / 2);
     grid.prepare([&] {
@@ -119,8 +121,11 @@ std::vector<Particle> lattice(Grid grid, double length, bool closePack, double m
     cells(grid, [&](std::size_t i, std::size_t, int x, int y, int z) {
         for (int phase = 0; phase < phases; ++phase) {
             double const s = offset(phase, closePack);
-            particles[i * phases + phase] =
-                {{(x + s) * spacing, (y + s) * spacing, (z + s) * spacing}, {}, mass};
+            Particle const body{{(x + s) * spacing, (y + s) * spacing, (z + s) * spacing}, {}, mass};
+            if constexpr (std::is_same_v<Rows, ParticleBlock>)
+                particles.put(i * phases + phase, body);
+            else
+                particles[i * phases + phase] = body;
         }
     });
     if (!fill)
@@ -187,7 +192,7 @@ std::vector<Particle> lattice(Grid grid, double length, bool closePack, double m
             }
         }
     };
-    gradient([](Particle& p, int d, double psi) { p.position[d] += psi; });
+    gradient([](auto&& p, int d, double psi) { p.position[d] += psi; });
     cells(grid, [&](std::size_t i, std::size_t j, int, int, int) {
         real[j] = particles[i * phases].momentum[2];
     });
@@ -197,16 +202,25 @@ std::vector<Particle> lattice(Grid grid, double length, bool closePack, double m
     double const factor = 3. / (7. * volume);
     for (std::size_t i = 0; i < modes.size(); ++i)
         modes[i] = factor * work[i];
-    gradient([&](Particle& p, int d, double psi) {
+    gradient([&](auto&& p, int d, double psi) {
         p.position[d] = wrap(p.position[d] + psi, length);
         p.momentum[d] = a2H * f2 * psi;
     });
     fill(modes, true);
-    gradient([&](Particle& p, int d, double psi) {
+    gradient([&](auto&& p, int d, double psi) {
         p.momentum[d] = std::fma(a2H, psi, p.momentum[d]);
     });
-    grid.prepare([&] { validate(particles, length); }, "Invalid distributed 2LPT particle");
+    grid.prepare([&] {
+        if constexpr (std::is_same_v<Rows, ParticleBlock>)
+            validateRows(particles.rows(), length);
+        else
+            validate(particles, length);
+    }, "Invalid distributed 2LPT particle");
     return particles;
 }
+
+template std::vector<Particle> lattice<std::vector<Particle>>(
+    Grid, double, bool, double, double, double, Fill const&);
+template ParticleBlock lattice<ParticleBlock>(Grid, double, bool, double, double, double, Fill const&);
 
 }    // namespace dark_matter::lpt

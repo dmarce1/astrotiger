@@ -50,31 +50,50 @@ std::vector<Particle> initialParticles(Options const &options, double length) {
     return particles;
 }
 
-void initialParticleBlock(Options const &options, double length, std::size_t n, std::size_t first,
-    std::span<Particle> particles, std::mt19937_64 *engine) {
+static void generateParticles(Options const &options, double length, std::size_t n,
+    std::size_t first, std::size_t count, std::mt19937_64 *engine, auto const &put) {
     double const mass = options.initial.totalMass / options.initial.particleCount;
     if (n) {
         double const h = length / n;
         double const k = 2 * std::numbers::pi;
-        for (std::size_t id = first; id < first + particles.size();) {
+        for (std::size_t id = first; id < first + count;) {
             auto const i = id / (n * n);
             double const q = (i + 0.5) / n;
             double const x = length * (q - 0.05 * std::sin(k * q) / k);
-            auto const last = std::min((i + 1) * n * n, first + particles.size());
+            auto const last = std::min((i + 1) * n * n, first + count);
             for (; id < last; ++id) {
-                particles[id - first] = {{x, (id / n % n + 0.5) * h, (id % n + 0.5) * h}, {}, mass};
+                put(id - first, {{x, (id / n % n + 0.5) * h, (id % n + 0.5) * h}, {}, mass});
             }
         }
     } else {
-        for (auto &body : particles) {
+        for (std::size_t i = 0; i < count; ++i) {
             auto x = engine ? randomUnitVector3D(*engine) : randomUnitVector3D();
             double const radius = 0.25 * std::cbrt(engine ? rand1(*engine) : rand1());
             for (double &coordinate : x) {
                 coordinate = length * (0.5 + radius * coordinate);
             }
-            body = {x, {}, mass};
+            put(i, {x, {}, mass});
         }
     }
+}
+
+void initialParticleBlock(Options const &options, double length, std::size_t n, std::size_t first,
+    std::span<Particle> particles, std::mt19937_64 *engine) {
+    generateParticles(options, length, n, first, particles.size(), engine,
+        [&](std::size_t i, Particle const &body) { particles[i] = body; });
+}
+
+void initialParticleBlock(Options const &options, double length, std::size_t n, std::size_t first,
+    dark_matter::ParticleBlock &particles) {
+    generateParticles(options, length, n, first, particles.size(), nullptr,
+        [&](std::size_t i, Particle const &body) { particles.put(i, body); });
+}
+
+// Convert only a bounded chunk to the seven-column external representation.
+static void particleChunks(std::size_t count, auto const &apply) {
+    std::vector<Particle> buffer(std::min<std::size_t>(count, 4096));
+    for (std::size_t i = 0; i < count; i += buffer.size())
+        apply(i, std::span(buffer).first(std::min(buffer.size(), count - i)));
 }
 
 ParticleCsv::ParticleCsv(std::string const &base, Snapshot step)
@@ -108,6 +127,16 @@ void ParticleCsv::finish() {
 void particleSnapshot(std::string const &base, Snapshot step, std::span<Particle const> particles) {
     ParticleCsv csv(base, step);
     csv.append(particles);
+    csv.finish();
+}
+
+static void particleSnapshot(std::string const &base, Snapshot step,
+    dark_matter::ParticleBlock const &particles) {
+    ParticleCsv csv(base, step);
+    particleChunks(particles.size(), [&](std::size_t i, auto chunk) {
+        particles.extract(i, chunk);
+        csv.append(chunk);
+    });
     csv.finish();
 }
 
@@ -147,21 +176,30 @@ void runDarkMatter(Options const &options) {
         return;
     }
     auto const &checkpoint = options.checkpoint;
-    std::vector<Particle> particles;
+    dark_matter::ParticleBlock particles;
     Snapshot step{0, 0., grid.scale.at(0)};
     grid.scale.at(end);    // Reject evolution through a singularity before creating output.
     if (!checkpoint.restart.empty()) {
-        step = dark_matter::readCheckpoint(checkpoint.restart, config, end, particles);
+        dark_matter::CheckpointReader reader(checkpoint.restart, config, end);
+        particles.resize(reader.size());
+        particleChunks(particles.size(), [&](std::size_t i, auto chunk) {
+            reader.read(i, chunk);
+            for (auto const &body : chunk)
+                particles.put(i++, body);
+        });
+        step = reader.state();
     } else if (mode == "2lpt") {
 #ifdef OCTOII_DISTRIBUTED_2LPT
-        particles = dark_matter::generate2LptDistributed(options.lpt, step.expansion.a,
+        particles = dark_matter::generate2LptDistributedBlock(options.lpt, step.expansion.a,
             config.length, options.initial.particleCount, config.constant);
 #else
-        particles = dark_matter::generate2Lpt(options.lpt, step.expansion.a, config.length,
+        particles = dark_matter::generate2LptBlock(options.lpt, step.expansion.a, config.length,
             options.initial.particleCount, config.constant);
 #endif
     } else {
-        particles = initialParticles(options, config.length);
+        auto const wave = initialWaveWidth(options);
+        particles.resize(options.initial.particleCount);
+        initialParticleBlock(options, config.length, wave, 0, particles);
     }
     dark_matter::Evolution evolution(
         particles, config.width, config.length, config.constant, config.order, config.method);
@@ -182,9 +220,14 @@ void runDarkMatter(Options const &options) {
         if (options.output.enabled) {
             if (checkpoint.interval &&
                 (step.cycle % checkpoint.interval == 0 || step.time >= end)) {
-                dark_matter::writeCheckpoint(
+                dark_matter::CheckpointWriter writer(
                     "dark_matter." + std::to_string(step.cycle) + ".chk.h5", config, step,
-                    particles);
+                    particles.size());
+                particleChunks(particles.size(), [&](std::size_t i, auto chunk) {
+                    particles.extract(i, chunk);
+                    writer.append(chunk);
+                });
+                writer.finish();
             }
             int const every = options.output.interval;
             if (step.time >= end || (every && step.cycle % every == 0)) {

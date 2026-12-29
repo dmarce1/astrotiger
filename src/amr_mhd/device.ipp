@@ -254,8 +254,11 @@ bool MHD<D, N>::deviceTerms(Workspace &work, int first, int last, Position *spee
         work.batches.clear();
         std::vector<Geometry<D>> geometry;
         geometry.reserve(capacity);
+        // Keep the rounding of 1/h(p). Even integer root widths need
+        // not survive a round trip through their binary64 reciprocal.
+        double const inverseRoot = 1. / (1. / width_);
         auto flush = [&] {
-            device->addBatch(geometry.data(), int(geometry.size()), ct_);
+            device->addBatch(geometry.data(), int(geometry.size()), ct_, inverseRoot);
             geometry.clear();
         };
         // Pack in level order once. A subcycle then selects a contiguous
@@ -277,8 +280,8 @@ bool MHD<D, N>::deviceTerms(Workspace &work, int first, int last, Position *spee
                         int const c = base + k;
                         batch.push_back({p, c});
                         auto &x = geometry.emplace_back();
-                        x.inverseH = 1 / h(p);
-                        x.period = 1 << (last_ - level);
+                        x.scale = std::uint16_t(1u << level);
+                        x.period = std::uint16_t(1u << (last_ - level));
                         for (int i = 0; i < D; ++i) {
                             int const s = strides[i];
                             auto const digit = (c / s) % box.span(i);

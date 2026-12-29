@@ -26,6 +26,7 @@
 #include "amr_regrid.hpp"
 #include "constants.hpp"
 #include "fld_group_owner.hpp"
+#include "fld_owner_geometry.hpp"
 #include "options.hpp"
 
 namespace fld {
@@ -99,7 +100,7 @@ Grid grid() {
 Description describe(Layout const &layout, int width, double length, GroupMedium const &m,
     Options const &opts) {
     auto const &a = getOptions().amr;
-    if (width < 4 || !std::has_single_bit(unsigned(width)) || a.levels < 0 || a.levels > 14 ||
+    if (width < 4 || !std::has_single_bit(unsigned(width)) || a.levels < 0 || a.levels > detail::maxDepth ||
         !amr::fitsHierarchy<3>(width, a.levels) || layout.empty() || a.subcycle ||
         opts.cuda || opts.boundary != Boundary::periodic || !positive(length) ||
         !positive(m.density) || !positive(m.molecularWeight) || !positive(m.gamma - 1.) ||
@@ -155,10 +156,6 @@ Description describe(Layout const &layout, int width, double length, GroupMedium
 
 struct GroupOwner::Impl {
     using Exchange = radiation::MultigroupExchange<1>;
-    struct Patch {
-        std::size_t end;
-        long double volume;
-    };
 
     Layout const layout;
     int const width;
@@ -179,7 +176,7 @@ struct GroupOwner::Impl {
     // unique, agreed mesh token and use generation zero.
     std::size_t generation = 0;
     std::vector<double> extinction, values, trial;
-    std::vector<Patch> patches;
+    std::vector<detail::OwnerPatch> patches;
     std::optional<Exchange> exchange;
     std::vector<Exchange::Moments> moments;
     std::vector<radiation::FrequencyGroup> scattering;
@@ -222,14 +219,13 @@ struct GroupOwner::Impl {
             if (owners[p] != me) continue;
             auto const &[level, box] = layout[p];
             forEach(box, [&](auto const &x) {
-                auto row = std::span(values).subspan(start + stride * box.flatten(x), stride);
+                auto row = std::span(values).subspan(stride * (start + box.flatten(x)), stride);
                 if (initial) (*initial)(level, x, row);
                 if (!positive(row.back()) || !std::all_of(row.begin(), row.end() - 1, energy))
                     throw std::invalid_argument("Invalid multigroup FLD cell");
             });
-            start += stride * box.volume();
-            long double const h = static_cast<long double>(length) / (width * amr::refinementPower(level));
-            patches.push_back({start, h * h * h});
+            start += box.volume();
+            patches.push_back({std::uint32_t(start), std::uint16_t(width * amr::refinementPower(level))});
         }
     }
 
@@ -330,14 +326,15 @@ long double GroupOwner::localEnergy() const {
     auto const &s = *state_;
     long double total = 0;
     std::size_t i = 0;
-    for (auto const &[end, volume] : s.patches) {
+    for (auto const &geometry : s.patches) {
+        auto const end = s.stride * geometry.endCell;
         long double patch = 0;
         while (i < end) {
             long double radiation = 0;
             for (std::size_t g = 0; g < s.extinction.size(); ++g) radiation += s.values[i++];
             patch += s.values[i++] + s.ratio * radiation;
         }
-        total += patch * volume;
+        total += patch * geometry.volume(s.length);
     }
     return total;
 }

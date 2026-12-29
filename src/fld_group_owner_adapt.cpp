@@ -24,6 +24,7 @@
 #include "amr_partition.hpp"
 #include "amr_workers.hpp"
 #include "fld_group_owner.hpp"
+#include "fld_owner_geometry.hpp"
 #include "options.hpp"
 
 namespace fld {
@@ -78,11 +79,7 @@ namespace fld::group_migration {
 // One bounded list of donor references. Sort only the remote references,
 // never the contributions to a coarse cell. Repeated injection donors and
 // repeated coarse faces need one sample per destination batch.
-struct Row {
-    Index peer, source, destination;
-    bool last;
-    long double weight;
-};
+using Row = detail::DonorRow;
 
 struct Reader {
     Token key;
@@ -156,8 +153,8 @@ struct Reader {
     }
 
     template <bool Heat>
-    void append(amr::Cell donor, Index dst, long double weight, bool last, auto const &consume) {
-        Row const row{Index(owners[donor.patch]), index(donor), dst, last, weight};
+    void append(amr::Cell donor, Index dst, std::uint8_t depth, bool last, auto const &consume) {
+        Row const row{Index(owners[donor.patch]), index(donor), dst, last, depth};
         if (row.peer == me && pending.empty()) {
             consume(row, state.values().data() + stride * row.source);
             return;
@@ -209,7 +206,7 @@ std::vector<Tile> tag(Reader &read, amr::ExchangePlanD<3> const &plan) {
         bool const left = read.owners[a.patch] == read.me, right = read.owners[b.patch] == read.me;
         if (left && right) both(read.index(a), read.index(b));
         else if (left != right)
-            read.append<false>(left ? b : a, read.index(left ? a : b), 1.L, true, consume);
+            read.append<false>(left ? b : a, read.index(left ? a : b), 0, true, consume);
     }
     read.flush<false>(consume);
 
@@ -280,38 +277,38 @@ Packet transfer(Reader &read, amr::ExchangePlanD<3> const &plan, Layout const &l
     Packet result(read.stride * count);
     auto const &old = read.state.layout();
     std::vector<long double> sum(read.stride);
+    int const children = amr::refinementPower(3);
+    auto const weights = detail::restrictionWeights(children, getOptions().amr.levels);
     auto const consume = [&](Row const &row, double const *u) {
         auto *dst = result.data() + read.stride * row.destination;
-        if (row.weight == 1.L) {
+        if (!row.depth) {
             std::copy_n(u, read.stride, dst);
             return;
         }
         // fld::adapt adds each descendant in childPoint order with
         // cumulative volume weight. A flush need not end a subtree.
-        for (std::size_t f = 0; f < read.stride; ++f) sum[f] += row.weight * u[f];
+        for (std::size_t f = 0; f < read.stride; ++f) sum[f] += weights[row.depth] * u[f];
         if (row.last) {
             for (std::size_t f = 0; f < read.stride; ++f) dst[f] = double(sum[f]);
             std::ranges::fill(sum, 0.L);
         }
     };
-    int const children = amr::refinementPower(3);
     auto const visit = [&](auto const &self, Index dst, int level, Point x,
-                           long double weight, bool last) -> void {
+                           std::uint8_t depth, bool last) -> void {
         auto const cell = plan.locate(old, level, x);
         if (old[cell.patch].level <= level) {
-            read.append<true>(cell, dst, weight, last, consume);
+            read.append<true>(cell, dst, depth, last, consume);
             return;
         }
-        weight /= children;
         for (int i = 0; i < children; ++i)
-            self(self, dst, level + 1, amr::childPoint(x, i), weight, last && i + 1 == children);
+            self(self, dst, level + 1, amr::childPoint(x, i), depth + 1, last && i + 1 == children);
     };
     Index start = 0;
     for (std::size_t p = 0; p < owners.size(); ++p) {
         if (owners[p] != read.me) continue;
         auto const &[level, box] = layout[p];
         forEach(box, [&](Point x) {
-            visit(visit, start + box.flatten(x), level, x, 1.L, true);
+            visit(visit, start + box.flatten(x), level, x, 0, true);
         });
         start += box.volume();
     }

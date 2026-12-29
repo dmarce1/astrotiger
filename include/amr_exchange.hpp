@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <limits>
 #include <stdexcept>
@@ -53,22 +54,28 @@ auto childPoint(std::array<int, D> x, int child) {
     return x;
 }
 
-// The common same-level or coarse donor needs no allocation. Only a
-// restricted volume needs the remaining r^D - 1 children.
-struct GhostDonors {
-    Cell first{};
-    std::vector<Cell> others;
-
-    Cell& operator[](int i) { return i ? others[i - 1] : first; }
-    Cell const& operator[](int i) const { return i ? others[i - 1] : first; }
-};
-
+// Keep the usual single donor inline. The other children of a restricted
+// volume share one buffer per patch. Store a padded cell index, including
+// exterior faces, so WENO and dual energy can address it directly.
 template <int D>
 struct GhostD {
-    PointD<D> point;
-    GhostDonors donors{};
+    Cell first{};
+    std::uint32_t slot = 0;
+    std::uint32_t group = 0;
     int child = -1;    // Which subcell to take when the donor is coarser.
     int count = 1;
+
+    PointD<D> point(Region<D> const& padded) const {
+        PointD<D> x;
+        auto i = slot;
+        for (int d = D - 1; d > 0; --d) {
+            auto const n = std::uint32_t(padded.span(d));
+            x[d] = padded.lowerBound(d) + int(i % n);
+            i /= n;
+        }
+        x[0] = padded.lowerBound(0) + int(i);
+        return x;
+    }
 };
 
 struct Interface {
@@ -88,6 +95,16 @@ struct ExchangePlanD {
     struct Halo {
         std::array<std::vector<Ghost>, D> faces;
         std::vector<Ghost> corners;    // Includes edge ghosts in 3D.
+        std::vector<Cell> extra;
+
+        // All restrictions in a patch have the same number of children.
+        // Index the group, not the individual cells, to keep large ratios safe.
+        Cell& donor(Ghost& g, int i) {
+            return i ? extra[size_t(g.group) * (g.count - 1) + i - 1] : g.first;
+        }
+        Cell const& donor(Ghost const& g, int i) const {
+            return i ? extra[size_t(g.group) * (g.count - 1) + i - 1] : g.first;
+        }
     };
     std::vector<Halo> halos;
     std::vector<Interface> interfaces;
@@ -164,9 +181,17 @@ public:
       , index(std::move(lookup))
       , width_(width)
       , topology_(index.topology()) {
+        Halo scratch;
         for (int p = 0; p < int(layout.size()); ++p) {
             auto const& [level, box] = layout[p];
             layout_detail::checkPatchSize(box);
+            auto& halo = keepHalos ? halos[p] : scratch;
+            auto const padded = keepHalos ? box.pad(1) : box;
+            if (keepHalos && !std::in_range<std::uint32_t>(padded.volume() - 1))
+                throw std::overflow_error("Padded AMR patch exceeds ghost index range");
+            // At most one group per exterior slot, strictly fewer than
+            // the padded volume since each patch has at least one cell.
+            std::uint32_t groups = 0;
             int const n = levelWidth(level);
             int const r = refinementRatio();
             auto const ghost = [&](Point point, int lower = 0) {
@@ -178,9 +203,9 @@ public:
                         x[d] = x[d] < 0 ? 0 : n - 1;
                     }
                 }
-                Ghost g{point};
-                g.donors[0] = locate(layout, level, x);
-                int const q = g.donors[0].patch;
+                Ghost g{locate(layout, level, x)};
+                if (keepHalos) g.slot = std::uint32_t(padded.flatten(point));
+                int const q = g.first.patch;
                 auto const& donor = layout[q];
                 if (std::abs(donor.level - level) > 1) {
                     throw std::invalid_argument("AMR exchange requires one-level balance");
@@ -191,19 +216,22 @@ public:
                     // A flux-only plan visits the r^(D-1) touching children.
                     // A limiter also needs every child in the full volume.
                     g.count = refinementPower(keepHalos ? D : D - 1);
-                    g.donors.others.resize(g.count - 1);
+                    if (keepHalos)
+                        g.group = groups++;
+                    else
+                        halo.extra.clear();
                     for (int c = 1; c < g.count; ++c) {
                         int const id = keepHalos ? c : c % lower + (c / lower) * (r * lower);
                         auto const child = childPoint(x, id);
                         if (donor.box.contains(child)) {
-                            g.donors[c] = {q, int(donor.box.flatten(child))};
+                            halo.extra.push_back({q, int(donor.box.flatten(child))});
                         } else {
                             auto const cell = locate(layout, level + 1, child);
                             if (layout[cell.patch].level != level + 1) {
                                 throw std::invalid_argument(
                                     "AMR ghost requires one properly nested level");
                             }
-                            g.donors[c] = cell;
+                            halo.extra.push_back(cell);
                         }
                     }
                 }
@@ -225,9 +253,7 @@ public:
                             forEach(box.slice(d, edge - sign), [&](Point x) {
                                 Cell const inside{p, int(box.flatten(x))};
                                 x[d] = edge;
-                                Ghost g{x};
-                                g.donors[0] = inside;
-                                halos[p].faces[d].push_back(std::move(g));
+                                halo.faces[d].push_back({inside, std::uint32_t(padded.flatten(x))});
                             });
                         }
                         continue;
@@ -238,16 +264,16 @@ public:
                             // Only the positive side owns the solve, even across a periodic seam.
                             --x[d];
                             Cell const left{p, int(box.flatten(x))};
-                            if (layout[g.donors[0].patch].level > level) {
+                            if (layout[g.first.patch].level > level) {
                                 for (int half = 0; half < refinementPower(D - 1); ++half) {
                                     int const c = keepHalos ? half % lower + (half / lower) * (r * lower) : half;
-                                    interfaces.push_back({left, g.donors[c], d, half});
+                                    interfaces.push_back({left, halo.donor(g, c), d, half});
                                 }
                             } else {
                                 int const half = g.child < 0 ?
                                     -1 :
                                     g.child % lower + (g.child / (r * lower)) * lower;
-                                interfaces.push_back({left, g.donors[0], d, half});
+                                interfaces.push_back({left, g.first, d, half});
                             }
                         }
                         if (keepHalos) halos[p].faces[d].push_back(std::move(g));
@@ -255,6 +281,7 @@ public:
                 }
             }
             if (!keepHalos || !keepCorners) {
+                if (keepHalos) halo.extra.shrink_to_fit();
                 continue;
             }
             // Enumerate disjoint exterior edges and corners without traversing
@@ -279,6 +306,7 @@ public:
                     forEach(strip, [&](Point const& x) { corners.push_back(ghost(x)); });
                 }
             });
+            halo.extra.shrink_to_fit();
         }
     }
 };

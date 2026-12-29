@@ -12,6 +12,7 @@
 
 #include <H5Cpp.h>
 
+#include "amr_checkpoint_words.hpp"
 #include "amr_noh_mesh.hpp"
 #include "checkpoint_dataset.hpp"
 #include "pending_output.hpp"
@@ -110,7 +111,7 @@ void metadata(H5::H5File& file, Problem problem, int width, int order, History& 
         (h.time == finalTime || h.cycle < std::numeric_limits<int>::max()), "step or final time");
     auto const counter = [&](char const* key, std::uint64_t& n) {
         scalar(key, n, H5::PredType::NATIVE_UINT64);
-        // Exact in the HPX metadata packet, even for 2^31 steps at width 32768.
+        // Retain the existing file validation limit for the 1D history.
         require(n < (std::uint64_t{1} << 53), key);
     };
     counter("samples", h.samples);
@@ -178,40 +179,36 @@ void metadata(H5::H5File& file, Problem problem, int width, int order, History& 
 // locality indices or restart a checkpoint in the middle of an RK stage.
 void share(Layout& layout, History& h) {
     if (distributed::sites() == 1) return;
-    Packets packets(distributed::sites());
+    namespace words = checkpoint_words;
+    distributed::Words packets(distributed::sites());
+    std::array counters{&h.samples, &h.tauUses, &h.updates, &h.retries, &h.regrids,
+        &h.refined, &h.coarsened, &h.migrated};
     if (distributed::rank() == 0) {
-        Buffer data{double(h.cycle), h.time, double(h.samples), double(h.tauUses), double(h.updates),
-            double(h.retries), double(h.regrids), double(h.refined), double(h.coarsened), double(h.migrated)};
-        data.reserve(18 + 3 * layout.size());
-        data.insert(data.end(), h.wall.begin(), h.wall.end());
-        data.insert(data.end(), h.inlet.begin(), h.inlet.end());
-        for (auto const& [l, box] : layout) {
-            data.push_back(l);
-            data.push_back(box.lowerBound(0));
-            data.push_back(box.upperBound(0));
-        }
-        for (std::size_t site = 1; site < packets.size(); ++site) packets[site] = data;
+        auto& data = packets[1];
+        data.reserve(35 + layout.size());
+        data.push_back(std::uint32_t(h.cycle));
+        words::append(data, h.time);
+        for (auto n : counters) words::append(data, *n);
+        for (auto x : h.wall) words::append(data, x);
+        for (auto x : h.inlet) words::append(data, x);
+        for (auto const& [l, box] : layout)
+            data.push_back(words::interval(l, box.lowerBound(0), box.upperBound(0)));
+        for (std::size_t site = 2; site < packets.size(); ++site) packets[site] = data;
     }
-    auto const received = distributed::exchange(std::move(packets));
+    auto const received = distributed::exchangeWords(std::move(packets));
     if (distributed::rank() != 0) {
         auto const& data = received[0];
-        h.cycle = data.at(0);
-        h.time = data.at(1);
-        h.samples = data.at(2);
-        h.tauUses = data.at(3);
-        h.updates = data.at(4);
-        h.retries = data.at(5);
-        h.regrids = data.at(6);
-        h.refined = data.at(7);
-        h.coarsened = data.at(8);
-        h.migrated = data.at(9);
-        for (int k = 0; k < 4; ++k) {
-            h.wall[k] = data.at(10 + k);
-            h.inlet[k] = data.at(14 + k);
+        std::size_t i = 0;
+        h.cycle = int(data.at(i++));
+        h.time = words::take<double>(data, i);
+        for (auto n : counters) *n = words::take<std::uint64_t>(data, i);
+        for (auto& x : h.wall) x = words::take<double>(data, i);
+        for (auto& x : h.inlet) x = words::take<double>(data, i);
+        layout.reserve(data.size() - i);
+        while (i < data.size()) {
+            auto const word = data[i++];
+            layout.push_back({words::level(word), Region<1>(words::lower(word), words::upper(word))});
         }
-        layout.reserve((data.size() - 18) / 3);
-        for (std::size_t i = 18; i < data.size(); i += 3)
-            layout.push_back({int(data[i]), Region<1>(int(data.at(i + 1)), int(data.at(i + 2)))});
     }
 }
 

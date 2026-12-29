@@ -15,6 +15,8 @@ namespace dark_matter {
 // Count must be N^3 (2 N^3 for the two interleaved close-packed lattices).
 std::vector<Particle> generate2Lpt(cosmology::LptParameters const& parameters, double a,
     double length, std::size_t count, double gravityConstant);
+ParticleBlock generate2LptBlock(cosmology::LptParameters const& parameters, double a,
+    double length, std::size_t count, double gravityConstant);
 
 #ifdef OCTOII_DISTRIBUTED_2LPT
 struct LptSlab {
@@ -28,11 +30,21 @@ struct LptSlab {
 LptSlab generate2LptSlab(cosmology::LptParameters const& parameters, double a,
     double length, std::size_t count, double gravityConstant);
 
+struct LptBlock {
+    std::size_t firstId;
+    ParticleBlock particles;
+};
+LptBlock generate2LptSlabBlock(cosmology::LptParameters const& parameters, double a,
+    double length, std::size_t count, double gravityConstant);
+
 // Console entry point for the standalone, single-array evolution driver.
 // Dispatches the collective and collects only the completed particle rows.
 // Bound each site's packet size independently of the mesh size. The default
 // sends at most 12 MiB per site and round (six doubles per particle).
 std::vector<Particle> generate2LptDistributed(cosmology::LptParameters const& parameters,
+    double a, double length, std::size_t count, double gravityConstant,
+    std::size_t batchParticles = 262144);
+ParticleBlock generate2LptDistributedBlock(cosmology::LptParameters const& parameters,
     double a, double length, std::size_t count, double gravityConstant,
     std::size_t batchParticles = 262144);
 #endif

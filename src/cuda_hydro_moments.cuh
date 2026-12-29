@@ -97,8 +97,8 @@ __global__ void startDrift(Cell<D> const *cells, Modes<D, false> const *state,
     if (i < step.active) {
         auto const &cell = cells[i];
         int const steps = step.start < 0 ? 1 : 1 << (cell.rotationSlot - step.start);
-        double const h = cell.h;
-        double const w = 6 * (steps * .5 * cell.scale * h) * (D == 2 ? h * h : h * h * h);
+        double const h = cell.metric->h;
+        double const w = 6 * (steps * .5 * cell.metric->scale * h) * (D == 2 ? h * h : h * h * h);
         for (int d = 0; d < D; ++d)
             s.value[d] = w * state[i].value[d][0];
     }
@@ -135,9 +135,9 @@ __global__ void collect(Cell<D> const *cells, Modes<D, false> const *state,
     Sums s{};
     if (i < step.active || i < step.finishing) {
         auto const &cell = cells[i];
-        double const h = cell.h, volume = D == 2 ? h * h : h * h * h;
+        double const h = cell.metric->h, volume = D == 2 ? h * h : h * h * h;
         if (drift && i < step.active) {
-            double const w = (0.5 * cell.scale * h) * volume;
+            double const w = (0.5 * cell.metric->scale * h) * volume;
             auto const *p = means ? means + std::size_t(i) * D : nullptr;
             for (int d = 0; d < D; ++d) {
                 // SSPRK3 weights are 1/6, 1/6, 2/3. ADER returns the

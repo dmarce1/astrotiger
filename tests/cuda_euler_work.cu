@@ -17,6 +17,9 @@ int main() {
     try {
         constexpr int count = 5;
         std::array<Cell<3>, count> cells{};
+        CellMetric const spacing[] = {{.5, 0., 0, false}, {.25, 0., 0, false}};
+        Buffer<CellMetric> metrics;
+        metrics.upload(spacing, 2);
         std::array<Modes<3, false>, count> states{};
         std::array<Mortar, 4> edges{};
         std::array<MortarRow, count> rows{};
@@ -24,7 +27,7 @@ int main() {
             auto &cell = cells[i];
             for (int d = 0; d < 3; ++d)
                 cell.low[d] = cell.high[d] = i;
-            cell.h = i ? .25 : .5;
+            cell.metric = metrics.data() + (i != 0);
             auto &u = states[i].value;
             u[3][0] = u[5][0] = 1.;
             if (i) {

@@ -41,7 +41,7 @@ __device__ double2 tree(double2 local) {
 }
 
 template <Measure what>
-__global__ void reduceRows(Matrix a, Band field, double *x, double const *volume,
+__global__ void reduceRows(Matrix a, Band field, double *x, detail::Width const *side,
     double const *direction, double peak, double2 *out) {
     constexpr bool maximum = what == Measure::range;
     double2 local = identity<maximum>();
@@ -54,15 +54,15 @@ __global__ void reduceRows(Matrix a, Band field, double *x, double const *volume
         } else if constexpr (what == Measure::initial) {
             double const u = field[i] / peak;
             x[i] = u;
-            double const mass = volume[i] * u;
+            double const mass = detail::cellVolume(side[i]) * u;
             val = make_double2(mass, mass * u);
         } else if constexpr (what == Measure::positive) {
-            val = make_double2(isfinite(x[i]) ? volume[i] * fmax(0., x[i]) : INFINITY, 0.);
+            val = make_double2(isfinite(x[i]) ? detail::cellVolume(side[i]) * fmax(0., x[i]) : INFINITY, 0.);
         } else if constexpr (what == Measure::product) {
             val = make_double2(direction[i] * a.work[i], 0.);
         } else {
             double const r = a.rhs[i];
-            double const rr = r * r / volume[i];
+            double const rr = r * r / detail::cellVolume(side[i]);
             if constexpr (what == Measure::dots)
                 val = make_double2(r * a.phi[i], rr);
             else

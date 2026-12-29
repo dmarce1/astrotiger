@@ -221,7 +221,7 @@ __global__ void finishField(Geometry g, double const *phi, double *rhs, Scale co
 }
 
 __device__ int coordinate(Cell<3> const &cell, int d, int n) {
-    return __double2int_rd((cell.center[d] + .5) * n);
+    return __double2int_rd((cell.center(d) + .5) * n);
 }
 
 __global__ void interpolate(Geometry g, EulerView view, double const *phi, double const *rhs,
@@ -229,7 +229,7 @@ __global__ void interpolate(Geometry g, EulerView view, double const *phi, doubl
     int const t = int(index());
     if (t >= view.count) return;
     auto const &cell = view.cells[t];
-    int const n = __double2int_rn(1. / cell.h), w = g.width;
+    int const n = __double2int_rn(1. / cell.metric->h), w = g.width;
     Segment const a(coordinate(cell, 0, n), w), b(coordinate(cell, 1, n), w),
         c(coordinate(cell, 2, n), w);
     double const grad = 0.5 / g.h;
@@ -262,7 +262,7 @@ __global__ void interpolate(Geometry g, EulerView view, double const *phi, doubl
 __device__ void centroid(EulerView view, int i, double length, double *x) {
     auto const &cell = view.cells[i];
     auto const &rho = view.state[i].value[3];
-    int const n = __double2int_rn(1. / cell.h);
+    int const n = __double2int_rn(1. / cell.metric->h);
     double const h = length / n;
     for (int d = 0; d < 3; ++d)
         x[d] = h * (coordinate(cell, d, n) + .5 + (rho[3 - d] / rho[0]) / 6.);
@@ -369,7 +369,7 @@ __global__ void moments(EulerView view, Geometry grid, double const *potential,
                 }
                 double const rho = view.state[p].value[3][0];
                 if (rho == 0.) continue;
-                int const n = __double2int_rn(1. / view.cells[p].h);
+                int const n = __double2int_rn(1. / view.cells[p].metric->h);
                 double const h = length / n;
                 mass = h * h * h * rho;
                 centroid(view, int(p), length, x);
