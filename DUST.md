@@ -269,6 +269,22 @@ cell **and** size. Each bin has its own $b_l$. The gas is advanced once
 and heated once. Sequential gas solves for separate sizes would change
 the result when the bins are reordered.
 
+Even with a simultaneous solve, changing the order of floating-point
+sums can change the heat and recoil. Following the reproducibility
+principle in [Springel et al. (2021), pp. 41–42](https://arxiv.org/pdf/2010.03567#page=41),
+the local and HPX solvers visit each cell's bins in decreasing radius,
+then decreasing material density. They cache one index per bin for
+multigrain runs. Repeated definitions use a temporary index list to
+break ties within each cell by the bit patterns of its density and
+three momentum components. Identical records are interchangeable.
+The order is fixed before updating any momentum.
+
+Permute the grain table and its populations together on every owner.
+The solver writes each result to its original slot. Packet layouts,
+checkpoint identities and the single-grain calculation are unchanged.
+The [permutation checks](benchmark/amr_dust_slip/README.md#grain-order-sensitivity)
+compare the evolved fields after undoing the caller's permutation.
+
 With coarse dust, every gas leaf $i$ overlaps every size $k$. For the
 current linear Epstein law the impulse weights per coarse volume factor
 as $\Delta t P_i Q_k$, where
@@ -299,9 +315,10 @@ U=\frac{A\bar u+\alpha B\bar v}{A+\alpha B},\quad
 V=\frac{\beta A\bar u+B\bar v}{\beta A+B}.
 $$
 
-This takes linear work in the sum of the number of gas leaves and bin
-count. The denominators stay positive in the stiff limit. Empty cells
-skip drag. A single occupied size uses the original reduction.
+After ordering, the reductions take linear work in the sum of the
+number of gas leaves and bin count. The denominators stay positive
+in the stiff limit. Empty cells skip drag. A single occupied size
+uses the original reduction.
 
 Each gas leaf receives its own $M_i r_i(2-r_i)|V-u_i|^2/2$ contribution
 per coarse volume. The remainder is shared in proportion to $M_i r_i$,
@@ -327,6 +344,8 @@ size and `additionalGrains` to the rest in order. For a lower-level
 `mesh.cell(patch, i)[k]` or the flat cell-major `mesh.state(patch)`.
 Each peer packet groups all sizes for the same cells. Gas means and
 geometry are shared. The sum of the bin densities controls dust refinement.
+For three or more bins the tagger adds densities from smallest to
+largest so reordering bins cannot flip a near-threshold decision.
 Transport and restriction conserve each bin's mass independently.
 
 Single-size checkpoints retain the v1 and v2 layouts. The v3 multigrain
