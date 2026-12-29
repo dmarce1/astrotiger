@@ -22,27 +22,34 @@ double pressure(auto const &gas) {
 
 // In 3+1 form the momentum source contracts the stress with d_k gamma_ij/2,
 // while the energy source uses K_ij. Neither requires time derivatives of g.
-template <class Fields, class Gas>
+template <class Fields, int unit = 1, class Gas>
 Fields geometricSources(fo_ccz4::State const &g, Gas const &gas) {
     using namespace fo_ccz4;
+    if constexpr (unit == 1) {
+        // The lapse, off-diagonal multiplicity or magnetic tension can
+        // overflow before contraction with a small (even zero) derivative.
+        if (gas.energy >= 0x1p1016) [[unlikely]] {
+            return geometricSources<Fields, 256>(g, gas);
+        }
+    }
     Fields result{};
     double const alpha = gas.lapse;
     double const scale = alpha * gas.volume;
     auto const &v = gas.primitive.velocity;
-    double const isotropic = pressure(gas);
+    double const isotropic = pressure(gas) / unit;
     for (int k = 0; k < 3; ++k) {
-        result[k] = -scale * gas.energy * g[A + k];
-        result[tau] = std::fma(-scale * gas.raised[k], g[A + k], result[tau]);
+        result[k] = -scale * (gas.energy / unit) * g[A + k];
+        result[tau] = std::fma(-scale * (gas.raised[k] / unit), g[A + k], result[tau]);
         for (int i = 0; i < 3; ++i) {
-            result[k] = std::fma(gas.volume * gas.momentum[i], g[B(k, i)], result[k]);
+            result[k] = std::fma(gas.volume * (gas.momentum[i] / unit), g[B(k, i)], result[k]);
         }
     }
     for (int i = 0; i < 3; ++i) {
         for (int j = i; j < 3; ++j) {
             // S^ij / phi^2 with the symmetric multiplicity and alpha sqrt(gamma).
-            double anisotropic = gas.raised[i] * v[j];
+            double anisotropic = (gas.raised[i] / unit) * v[j];
             if constexpr (requires { gas.tension; }) {
-                anisotropic -= gas.tension[i] * gas.primitive.magnetic[j];
+                anisotropic -= (gas.tension[i] / unit) * gas.primitive.magnetic[j];
             }
             double const stress = scale * (i == j ? 1 : 2) *
                 (anisotropic / gas.phi2 + isotropic * gas.metric.inv[i][j]);
@@ -51,6 +58,11 @@ Fields geometricSources(fo_ccz4::State const &g, Gas const &gas) {
             for (int k = 0; k < 3; ++k) {
                 result[k] = std::fma(stress, g[D(k, i, j)] - gij * g[P + k], result[k]);
             }
+        }
+    }
+    if constexpr (unit != 1) {
+        for (int i : {0, 1, 2, tau}) {
+            result[i] *= unit;
         }
     }
     return result;

@@ -247,6 +247,35 @@ def check_equilibrium_sphere(records):
     invoke(*base, "--amr.subcycle=false", "--run.mode=opaque", rejection="requires FV")
 
 
+def check_advected_pulse(records):
+    modes = ["dynamic", "rest", "dynamic_rest"]
+    for degree, mode in enumerate(modes, 1):
+        name = f"advected_pulse_m{degree}"
+        row = records[name]
+        check(row["driver"] == "runLiteratureRadiation" and row["default_width"] == 128
+              and row["default_order"] == 1 and row["modes"] == modes
+              and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
+        uniform = invoke("--run.problem=" + name, "--run.finalTime=1e-10")
+        check("width=128 order=1 " in uniform and "max_delta_v=" in uniform and "amr dimensions=" not in uniform,
+              f"Lost uniform {name}")
+        alias = "advected-pulse" if degree == 1 else name.replace("_", "-")
+        fixed = ["--run.problem=" + alias, "--run.finalTime=4.5e-10", "--grid.cellsPerAxis=48",
+                 "--amr.levels=1", "--amr.threshold=0.05", "--amr.regridInterval=0", "--amr.subcycle=false"]
+        for layout, extra in (("patch", []), ("octree", ["--amr.blockSize=4", "--run.mode=" + mode])):
+            log = invoke(*fixed, "--amr.layout=" + layout, *extra)
+            fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+            check(f"problem={name} " in log and f"amr dimensions=1 layout={layout} " in log
+                  and int(fields["angular_degree"]) == degree and int(fields["steps"]) > 1
+                  and float(fields["max_Tgas"]) > 0 and abs(float(fields["energy_residual"])) < 1e-10
+                  and abs(float(fields["mass"]) / float(fields["initial_mass"]) - 1) < 1e-12,
+                  f"Wrong advected pulse budget for {alias} on {layout}")
+    for prefix in ("advected_pulse_3d", "pressure_tube", "radiative_acoustic"):
+        check(not records[prefix + "_m1"]["distributed_amr"], f"Unexpected AMR route for {prefix}")
+    invoke(*fixed, "--grid.order=3", rejection="AMR requires grid.order=1")
+    invoke(*fixed, "--checkpoint.interval=1", rejection="does not support periodic checkpoints")
+    invoke(*fixed, "--run.mode=opaque", rejection="Unsupported --run.mode=")
+
+
 def check_ensman(records, prefix):
     for degree in (1, 2, 3):
         name = f"{prefix}_m{degree}"
@@ -284,7 +313,9 @@ def check_volume_moment(records, prefix, degree):
     exchange = prefix == "radiation"
     sphere = prefix == "emitting_sphere"
     equilibrium = prefix == "equilibrium_sphere"
-    width = 8 if exchange or sphere or equilibrium else 12 if prefix == "marshak" else 16
+    optical = prefix in ("line_source", "point_source")
+    compact = sphere or equilibrium or optical
+    width = 8 if exchange or compact else 12 if prefix == "marshak" else 16
     check(row["driver"] == "runVolumeRadiation" and row["default_order"] == 1
           and row["default_width"] == width and row["modes"] == (["opaque"] if sphere else [])
           and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
@@ -309,12 +340,12 @@ def check_volume_moment(records, prefix, degree):
         args = {"run.problem": alias.replace("_", "-")}
         if i:
             args.update({"amr.layout": "octree", "amr.blockSize": 2, "radiation.clightRsla": 2, "run.finalTime": 0.12})
-        if sphere or equilibrium:
+        if compact:
             args["grid.cellsPerAxis"] = 12
             if sphere and i:
                 args["run.mode"] = "opaque"
         log = run(**args)
-        check(f"problem={name} " in log and f"width={12 if sphere or equilibrium else 24} order=1 " in log and f"volume_m{degree} " in log
+        check(f"problem={name} " in log and f"width={12 if compact else 24} order=1 " in log and f"volume_m{degree} " in log
               and "backend=cpu" in log and "radiation_integral=" in log, f"Wrong AMR route for {alias}")
         if prefix == "marshak":
             fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
@@ -325,6 +356,14 @@ def check_volume_moment(records, prefix, degree):
             total = args.get("radiation.clightRsla", 1) * float(fields["radiation_integral"])
             check(total > 0 and abs(total + float(fields["escape_integral"]) -
                                     float(fields["source_integral"])) < 1e-8, f"Wrong source budget for {name}")
+        if optical:
+            fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+            ratio = args.get("radiation.clightRsla", 1)
+            total = ratio * float(fields["radiation_integral"])
+            check(abs(float(fields["initial_integral"]) - ratio) < 1e-12
+                  and float(fields["source_integral"]) == 0 and total > 0
+                  and abs(total + float(fields["escape_integral"]) - ratio) < 1e-12
+                  and abs(float(fields["energy_residual"])) < 1e-10, f"Wrong optical budget for {alias}")
         if equilibrium:
             fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
             delta = args.get("radiation.clightRsla", 1) * float(fields["radiation_integral"])
@@ -339,7 +378,7 @@ def check_volume_moment(records, prefix, degree):
             check(abs(float(fields["source_integral"]) - expected) < 1e-10
                   and float(fields["boundary_left"]) == float(fields["boundary_right"]) == 0,
                   f"Wrong source or reflecting boundaries for {name}")
-    if equilibrium:
+    if equilibrium or optical:
         run("requires FV", **{"run.mode": "opaque"})
         run("does not support periodic checkpoints", **{"checkpoint.interval": 1})
     run("amr.levels=1", **{"amr.layout": "octree", "amr.levels": 0})
@@ -728,10 +767,13 @@ def check_resident_fld():
 
 def check_volume_moments(records):
     for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak", "su_olson", "emitting_sphere",
-                   "equilibrium_sphere"):
+                   "equilibrium_sphere", "line_source", "point_source"):
         for degree in (1, 2, 3):
             check_volume_moment(records, prefix, degree)
     check_volume_moment(records, "emitting_sphere", 4)
+    check_volume_moment(records, "point_source", 4)
+    for name in ("line_source_m1", "line_source_m4", "crossing_beams_3d_m1"):
+        check(not records[name]["distributed_amr"], f"Unexpected AMR route for {name}")
 
 
 def main():
@@ -805,6 +847,7 @@ def main():
     check_su_olson(records)
     check_sphere(records)
     check_equilibrium_sphere(records)
+    check_advected_pulse(records)
     for prefix in ("ensman_heating", "ensman_cooling"):
         check_ensman(records, prefix)
     for degree in (1, 2, 3, 4):

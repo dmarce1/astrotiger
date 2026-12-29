@@ -217,6 +217,11 @@ class Coverage(unittest.TestCase):
     def test_volume_moments(self):
         for name in coverage.VOLUME_MOMENTS:
             expected = ["rad", 24, .0515] if name in coverage.GRAY_VOLUME else ["rad", 24]
+            if name in coverage.OPTICAL_VOLUME:
+                expected = ["rad", 12]
+                flags = coverage.options(name, *self.cases[name])
+                self.assertIn("--run.finalTime=.20", flags)
+                self.assertIn("--output.interval=2", flags)
             if name in coverage.SPHERE_VOLUME + coverage.EQUILIBRIUM_VOLUME:
                 expected = ["rad", 12]
                 flags = coverage.options(name, *self.cases[name])
@@ -245,12 +250,41 @@ class Coverage(unittest.TestCase):
         state = dict(nx="24", ny="24", nz="24", steps="11", energy_residual="1e-16",
                      radiation_integral=".1", max_abs_Hz="0", max_z_energy_jump="0")
         coverage.check_volume_moments(work, state, 24)
+        tail = dict(state, max_abs_Hz="1e-20")
+        coverage.check_volume_moments(work, tail, 24, line_peak=1e-20)
+        with self.assertRaises(ValueError):
+            coverage.check_volume_moments(work, tail, 24)
+        with self.assertRaises(ValueError):
+            coverage.check_volume_moments(work, dict(tail, max_z_energy_jump="1e-20"), 24, line_peak=1e-20)
         for key in ("active_mixed", "remote_mixed", "cells", "fine_cells", "halo_packets", "sites"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_volume_moments(dict(work, **{key: "0"}), state, 24)
         for key in ("energy_residual", "radiation_integral"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_volume_moments(work, dict(state, **{key: "nan"}), 24)
+
+    def test_optical_pulse(self):
+        state = dict(c_over_chat=2, initial_integral=2, source_integral=0, escape_integral=.25,
+                     radiation_integral=.875, energy_residual=0)
+        coverage.check_optical_budget(state, .875)
+        for key in state:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_optical_budget({**state, key: -1}, .875)
+        with self.assertRaises(ValueError):
+            coverage.check_optical_budget(state, 1.)
+        cell = dict(x=-1., y=1., z=-1., E=1., Hx=.6, Hy=.8, Hz=0.)
+        coverage.check_optical_cell(cell, 2, 2, 1)
+        for degree in (2, 3):
+            coverage.check_optical_cell(dict(cell, Hz=-math.ulp(1.)), 2, 2, degree)
+            with self.assertRaises(ValueError):
+                coverage.check_optical_cell(dict(cell, Hz=2 * math.ulp(1.)), 2, 2, degree)
+            with self.assertRaises(ValueError):
+                coverage.check_optical_cell(dict(cell, Hx=0, Hy=0, E=0, Hz=math.ulp(0.)), 2, 2, degree)
+        with self.assertRaises(ValueError):
+            coverage.check_optical_cell(dict(cell, Hz=math.ulp(1.)), 2, 2, 1)
+        for change in (dict(Hz=.1, Hx=0.), dict(x=1.), dict(Hx=.7)):
+            with self.assertRaises(ValueError):
+                coverage.check_optical_cell({**cell, **change}, 2, 2, 1)
 
     def test_cartesian_reference_requires_one_site(self):
         name = "gaussian_pulse_3d_m1"
@@ -590,6 +624,31 @@ class Traffic(unittest.TestCase):
             for key in ("energy", "deposited", "escaped", "diffusion_mean_abs_E", "rho_left"):
                 with self.subTest(name=name, key=key), self.assertRaises(ValueError):
                     coverage.inspect(name, "rad", 12, re.sub(rf"\b{key}=\S+", f"{key}=0", log), counts)
+
+    def test_advected_pulse(self):
+        cases, _ = coverage.read_manifest()
+        for name, degree in coverage.PULSE_SLAB.items():
+            self.assertEqual(cases[name], ["rad", 48, .05])
+            flags = coverage.options(name, *cases[name])
+            for flag in ("--grid.order=1", "--run.finalTime=4.5e-10", "--amr.blockSize=4"):
+                self.assertIn(flag, flags)
+            log = (f"problem={name} final_time=4.5e-10 width=48 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=14 cells=56 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=3 cell_updates=168\n"
+                   f"angular_degree={degree}\nsteps=3 energy_residual=1e-15 c_over_chat=1 "
+                   "max_Tgas=1.9e7 max_delta_v=300 initial_mass=1100 mass=1100 "
+                   "initial_momentum=1.1e9 momentum=1.1e9 initial_energy=8e17 energy=8e17\n")
+            counts = dict(localities=2, halo_buffers=6, halo_bytes=608 + 96 * (degree - 1),
+                          transfer_bytes=71 + 224 * (degree + 5), transfer_buffers=2, remote_cells=28,
+                          mixed_faces=2, remote_mixed_faces=1, remote_active_mixed_faces=1,
+                          validation_reductions=4)
+            coverage.inspect(name, "rad", 48, log, counts)
+            for key in ("remote_active_mixed_faces", "halo_bytes", "transfer_bytes", "remote_cells"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 48, log, {**counts, key: 0})
+            for key in ("mass", "initial_momentum", "energy", "max_Tgas", "max_delta_v", "energy_residual"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 48, re.sub(rf"\b{key}=\S+", f"{key}=-1", log), counts)
 
     def test_ensman_spheres(self):
         cases, _ = coverage.read_manifest()

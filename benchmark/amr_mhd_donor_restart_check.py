@@ -16,12 +16,22 @@ SEEDS = {334: .10001099685663899, 340: .1007094104136148, 356: .1039545176372136
 
 
 def audit(log, start, sites, *, resize=False):
-    summary, _ = read(log)
-    end, sheet = summary["CHECKPOINT "], summary["Sheet coarse_"]
     split, stop = (356, 372) if resize else (340, 356)
     resumed = int(start == split)
     fine = int(sites == 2 and resumed)
     coarse = 0 if resize and sites == 1 else 1 - fine
+    expected = {340: 16, 346: 16, 351: 32, 355: 16}
+    if resize:
+        expected.update({359: 16, 364: 32, 368: 16, 372: 32})
+    return interval(log, start, stop, sites, clock=SEEDS[start], resumed=resumed,
+                    fine=fine, coarse=coarse, expected=expected)
+
+
+def interval(log, start, stop, sites, *, clock, resumed, fine, coarse, expected):
+    """Audit an accepted interval against a supplied entry clock and donor schedule."""
+    summary, _ = read(log)
+    end, sheet = summary["CHECKPOINT "], summary["Sheet coarse_"]
+    charges_due = {s: n for s, n in expected.items() if start < s <= stop}
     next_owner = 0
     require("failure" not in summary and int(end["sites"]) == sites and
             int(end["steps"]) == stop and int(end["changes"]) == 1 and
@@ -89,7 +99,7 @@ def audit(log, start, sites, *, resize=False):
                             row.errors[1:] == previous.errors[1:], "changed accepted state")
             else:
                 require(row.event == "E" and row.attempt == 0 and
-                        row.time == SEEDS[start],
+                        row.time == clock,
                         "bad initial state")
             previous = row
             events[row.event] += 1
@@ -130,10 +140,7 @@ def audit(log, start, sites, *, resize=False):
                 bool(exhausted[k]) == (sites == 2), "wrong veto cost")
     if sites == 2:
         total = votes(log, start, stop)
-        expected = {340: 16, 346: 16, 351: 32, 355: 16}
-        if resize:
-            expected.update({359: 16, 364: 32, 368: 16, 372: 32})
-        require(requests == {s: n for s, n in expected.items() if s > start} and
+        require(requests == charges_due and
                 events["votes"] == total["votes"] and total["requests"] == events["cross"] and
                 abs(credit - total["credit"]) < 2e-15, "wrong donor traffic")
     print("Events", dict(events), "low", low, "high", high)
