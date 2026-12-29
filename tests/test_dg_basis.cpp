@@ -8,9 +8,15 @@
 #include <gtest/gtest.h>
 
 #include "dg_reference.hpp"
+#include "dg/dg_matrices.hpp"
 #include "dg/dg_transforms.hpp"
 
 namespace {
+
+// The products for these columns exceed int even though the table uses long double.
+static_assert(dg_detail::BasisMatrices<16>::taylor[8][15] == -3155170590.L);
+static_assert(dg_detail::BasisMatrices<19>::taylor[18][18] == 9075135300.L);
+static_assert(dg_detail::BasisMatrices<19>::bernstein[9][18] == -48620.L);
 
 template <typename Config>
 class DgBasis : public Dg<Config> {};
