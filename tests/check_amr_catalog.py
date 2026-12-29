@@ -169,6 +169,31 @@ def check_marshak(records, degree):
            "--amr.regridInterval=0", "--amr.subcycle=false", rejection="grid.cellsPerAxis >= 4")
 
 
+def check_su_olson(records):
+    for degree in (1, 2, 3):
+        name = f"su_olson_m{degree}"
+        row = records[name]
+        check(row["driver"] == "runLiteratureRadiation" and row["default_width"] == 240
+              and row["default_order"] == 1 and not row["modes"]
+              and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
+        uniform = invoke("--run.problem=" + name, "--run.finalTime=0.01")
+        check("width=240 order=1 " in uniform and "integral_E=" in uniform and "amr dimensions=" not in uniform,
+              f"Lost uniform {name}")
+        for layout in ("patch", "octree"):
+            alias = "su-olson" if degree == 1 and layout == "octree" else name.replace("_", "-")
+            log = invoke("--run.problem=" + alias, "--run.finalTime=10.25", "--grid.cellsPerAxis=12",
+                         "--amr.layout=" + layout, "--amr.levels=1", "--amr.threshold=0.05",
+                         "--amr.regridInterval=0", "--amr.subcycle=false")
+            fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+            check(f"problem={name} " in log and f"amr dimensions=1 layout={layout} " in log
+                  and f"angular_degree={degree}" in log and abs(float(fields["deposited"]) - 5) < 1e-12,
+                  f"Wrong integrated Su-Olson source for {alias}")
+    base = ["--run.problem=su-olson", "--amr.levels=1", "--amr.regridInterval=0"]
+    invoke(*base, "--amr.subcycle=true", rejection="--amr.subcycle=false")
+    invoke(*base, "--amr.subcycle=false", "--grid.order=2", rejection="AMR requires grid.order=1")
+    invoke(*base, "--amr.subcycle=false", "--hydro.gamma=1.4", rejection="requires default ideal gas")
+
+
 def check_volume_moment(records, prefix, degree):
     name = f"{prefix}_3d_m{degree}"
     row = records[name]
@@ -598,6 +623,7 @@ def main():
     for name in ("gaussian_pulse", "gaussian_pulse_m1"):
         check_gaussian(records, name)
     check_gaussian_alias(records)
+    check_su_olson(records)
     for degree in (1, 2, 3, 4):
         check_exchange_slab(records, degree)
         check_marshak(records, degree)

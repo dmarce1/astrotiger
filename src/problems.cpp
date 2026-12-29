@@ -403,7 +403,8 @@ namespace {
             return {"runVolumeRadiation", detail::radiationModes(name),
                 detail::volumeMomentFV(name) ? Route::radiationFV : Route::none};
         if (p.solve == runLiteratureRadiation)
-            return {"runLiteratureRadiation", detail::radiationModes(name)};
+            return {"runLiteratureRadiation", detail::radiationModes(name),
+                detail::suOlsonSlab(name) ? Route::radiationFV : Route::none};
         if (p.solve == runRadiationHydro)
             return {"runRadiationHydro", {}, Route::patches};
         if (p.solve == runPeriodicRadiation)
@@ -751,7 +752,8 @@ void run(Options const& options) {
     } else if (adaptive && radiation) {
         detail::checkRadiationMode(options, residentFld);
         if (radiationFV) {
-            if (problem->solve == runVolumeRadiation) name = problem->name;
+            if (problem->solve == runVolumeRadiation || problem->solve == runLiteratureRadiation)
+                name = problem->name;
             detail::checkRadiationFV(name, options, problem->solve == runPn);
         }
     } else if (mhd) {
