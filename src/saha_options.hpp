@@ -50,6 +50,8 @@ static void parseSahaMixture(std::string_view text, Options::Hydro& hydro) {
 }
 
 static void configureSaha(Options::Hydro& hydro, auto const& values, std::string_view sahaMixture) {
+    if (hydro.sahaOxygenIons && !hydro.sahaOxygenMolecules)
+        throw std::invalid_argument("--hydro.sahaOxygenIons requires --hydro.sahaOxygenMolecules=true");
     if (hydro.sahaDeuteratedOxygen && !hydro.sahaOxygenMolecules)
         throw std::invalid_argument("--hydro.sahaDeuteratedOxygen requires --hydro.sahaOxygenMolecules=true");
     if (hydro.sahaOxygenMolecules && !hydro.sahaDeuterium)

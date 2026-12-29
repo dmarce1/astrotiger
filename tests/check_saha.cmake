@@ -126,3 +126,13 @@ endforeach()
 # Keep the exact same ions and hydrides but drop just OD/HDO/D2O.
 check_run("Incompatible helmholtz_zbar" ${all_ions} ${hydrides} ${lithium} ${oxygen} ${resume})
 check_run("Incompatible helmholtz_zbar" ${all_ions} ${resume})
+
+# Toggle just the oxygen cations. They work independently of H- and D-.
+set(oxygen_ions --hydro.sahaOxygenIons=true)
+check_run("sahaOxygenIons requires" ${molecular} ${resolved} ${oxygen_ions})
+foreach(base IN ITEMS "${molecular};${resolved};${oxygen}" "${all_ions};${oxygen};${heavy}")
+  check_run("Incompatible helmholtz_zbar" ${base} ${oxygen_ions} ${resume})
+  check_run(1 ${base} ${oxygen_ions} --checkpoint.interval=1)
+  check_run(2 ${base} ${oxygen_ions} ${resume})
+  check_run("Incompatible helmholtz_zbar" ${base} ${resume})
+endforeach()

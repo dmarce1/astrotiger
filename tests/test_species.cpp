@@ -33,6 +33,33 @@ auto flow(double velocity) {
     };
 }
 
+TEST(Species, SplitFluxReadsOnlyRequiredDonors) {
+    using Modes = std::array<double, 3>;
+    for (Modes const &mass : {Modes{1.}, Modes{-1.}, Modes{-0.}, Modes{0., 1.}}) {
+        auto const f = dgSynthesize<double, 1, 3, kSolverQuadrature, Degree::total>(mass);
+        std::array<std::array<int, 2>, 2> calls{};
+        auto const mean = [](int s, bool left) { return (s == int(left)) ? .25 : .75; };
+        auto const trace = [&](int s, bool left) {
+            ++calls[s][left];
+            return Modes{mean(s, left)};
+        };
+        std::array<Modes, 2> result{};
+        species::splitFlux<1, 3, Degree::total>(2, mass, trace, mean,
+            [&](int s, Modes const &flux) { result[s] = flux; });
+        for (int s = 0; s < 2; ++s) {
+            // Both normalization passes reuse the same upwind direction per node.
+            EXPECT_EQ(calls[s][0], mass[0] > 0 ? 0 : 2);
+            EXPECT_EQ(calls[s][1], mass[0] > 0 || mass[1] != 0 ? 2 : 0);
+            auto expected = f;
+            for (size_t j = 0; j < f.size(); ++j)
+                expected[j] *= mean(s, f[j] > 0);
+            auto const modal = dgAnalyze<double, 1, 3, kSolverQuadrature, Degree::total>(expected);
+            for (size_t m = 0; m < modal.size(); ++m)
+                EXPECT_DOUBLE_EQ(result[s][m], modal[m]);
+        }
+    }
+}
+
 TEST(Species, RuntimeCountAndMixtureValidation) {
     Grid grid;
     grid.initialize(flow(0.25));

@@ -1,0 +1,13 @@
+--- a/src/binary_puncture.cpp
++++ b/src/binary_puncture.cpp
+@@ -34,8 +34,9 @@
+             }
+             double const term = mass / std::sqrt(r2);
+             psi += 0.5 * term;
++            double const scale = term / r2;
+             for (int i = 0; i < 3; ++i)
+-                d[i] = std::fma(term / r2, dx[i], d[i]);
++                d[i] = std::fma(scale, dx[i], d[i]);
+         }
+         State v = minkowski();
+         double const w = 1 / (psi * psi);

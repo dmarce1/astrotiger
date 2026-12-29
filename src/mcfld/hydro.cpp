@@ -16,6 +16,7 @@ namespace {
     using hydro_detail::HydroFlux;
     using hydro_detail::LeafFlux;
     using hydro_detail::solveLeafFace;
+    using hydro_detail::synchronizeEntropy;
     using GasRate = decltype(Conserved{} / Time{});
     using EnergyDensityRate = decltype(EnergyDensity{} / Time{});
 
@@ -35,23 +36,37 @@ namespace {
     }
 
     EnergyDensity kineticEnergy(Conserved const& gas) {
-        return 0.5 *
-            (gas.momentum[0] * gas.momentum[0] + gas.momentum[1] * gas.momentum[1] +
-                gas.momentum[2] * gas.momentum[2]) /
-            gas.density;
+        auto const& m = gas.momentum;
+        double const peak = std::max({std::abs(m[0].value()), std::abs(m[1].value()),
+            std::abs(m[2].value())});
+        // Leave room for three squares and the half factor. Scale only
+        // extreme states, as in Anderson, Algorithm 978 (doi:10.1145/3061665).
+        if ((peak > 0x1p511 || (peak > 0. && peak < 0x1p-510)) &&
+            std::isfinite(peak) && units::isfinite(gas.density)) [[unlikely]] {
+            int k = 0, r = 0;
+            std::frexp(peak, &k);
+            double const rho = std::frexp(gas.density.value(), &r);
+            double const x = std::scalbn(m[0].value(), -k);
+            double const y = std::scalbn(m[1].value(), -k);
+            double const z = std::scalbn(m[2].value(), -k);
+            return make<EnergyDensity>(
+                std::scalbn(.5 * (x * x + y * y + z * z) / rho, 2 * k - r));
+        }
+        return .5 * (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]) / gas.density;
     }
 
-    bool reliableThermalEnergy(Conserved const& gas) {
-        EnergyDensity const thermal = gas.energy - kineticEnergy(gas);
+    bool reliableThermalEnergy(Conserved const& gas, EnergyDensity thermal) {
         return units::isfinite(thermal) && thermal > EnergyDensity{} &&
             thermal >= 1.0e-3 * abs(gas.energy);
     }
 
-    EnergyDensity entropyDensity(Conserved const& gas, double gamma) {
+    EnergyDensity entropyDensity(Pressure p, double gamma) {
         Pressure const reference = make<Pressure>(1.0);
-        return reference *
-            std::pow(static_cast<double>(pressure(gas, gamma) / reference), 1.0 / gamma);
+        return reference * std::pow(static_cast<double>(p / reference), 1.0 / gamma);
     }
+
+}    // namespace
+namespace hydro_detail {
 
     // Recover thermal energy from the advected pressure-root entropy. Reliable total
     // energy captures shock heating and resets the auxiliary without changing the
@@ -71,12 +86,15 @@ namespace {
         EnergyDensity const conservativeThermal = gas.energy - kineticEnergy(gas);
         bool const shockThermalReliable = shockHeating && units::isfinite(conservativeThermal) &&
             conservativeThermal > 64.0 * std::numeric_limits<double>::epsilon() * abs(gas.energy);
-        if (reliableThermalEnergy(gas) || shockThermalReliable) {
-            gas.thermalEnergy = gas.energy - kineticEnergy(gas);
-            entropy = entropyDensity(gas, gamma);
+        if (reliableThermalEnergy(gas, conservativeThermal) || shockThermalReliable) {
+            gas.thermalEnergy = conservativeThermal;
+            entropy = entropyDensity((gamma - 1.0) * conservativeThermal, gamma);
         }
         return entropy > EnergyDensity{} && units::isfinite(entropy);
     }
+
+}    // namespace hydro_detail
+namespace {
 
     bool physical(Conserved const& gas) {
         if (!units::isfinite(gas.density) || !units::isfinite(gas.energy) ||
@@ -730,7 +748,8 @@ namespace {
         std::vector<EnergyDensity> initialEntropy(grid.size()), entropyStage(grid.size());
         if (config.hydro) {
             for (size_t cell = 0; cell < grid.size(); ++cell) {
-                initialEntropy[cell] = entropyDensity(grid.gas[cell], config.gamma);
+                initialEntropy[cell] =
+                    entropyDensity(pressure(grid.gas[cell], config.gamma), config.gamma);
             }
         }
         auto const firstDerivative =
@@ -813,10 +832,9 @@ EnergyDensity internalEnergy(Conserved const& gas) {
         (!(gas.thermalEnergy > EnergyDensity{}) || !units::isfinite(gas.thermalEnergy))) {
         return gas.thermalEnergy;
     }
-    if (reliableThermalEnergy(gas) || gas.thermalEnergy == EnergyDensity{}) {
-        return gas.energy - kineticEnergy(gas);
-    }
-    return gas.thermalEnergy;
+    EnergyDensity const thermal = gas.energy - kineticEnergy(gas);
+    return reliableThermalEnergy(gas, thermal) || gas.thermalEnergy == EnergyDensity{} ?
+        thermal : gas.thermalEnergy;
 }
 
 Pressure pressure(Conserved const& gas, double gamma) {

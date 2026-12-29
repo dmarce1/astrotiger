@@ -143,10 +143,14 @@ auto redistribute(std::array<State<D, V>, count>& state, Minima<V> const& floor,
         active = active && (room >= deficit);
         auto const use = need && active;
         V const share = select(use, deficit, V(0)) / select(use, room, V(1));
+        auto const exhausted = share == 1.;
         for (auto& u : state) {
             V const b = bound(u);
             V& v = u[field];
-            sx::where(use, v) = max(v, b) - share * max(V(0), v - b);
+            // Interpolate to the bound exactly at full payment. In floating
+            // point v - (v - b) can fall below b, even when b is positive.
+            V const paid = max(v, b) - share * max(V(0), v - b);
+            sx::where(use, v) = select(exhausted, b, max(paid, b));
         }
     };
     adjust(D, [&](auto const&) { return floor.rho; });
@@ -158,8 +162,14 @@ auto redistribute(std::array<State<D, V>, count>& state, Minima<V> const& floor,
             kinetic += halfInverse * u[d] * u[d];
         return floor.p * State<D, V>::kInverseGammaMinusOne + kinetic;
     });
-    for (auto const& u : state)
-        active = active && u.energyResidual(1.0 / u.getDensity()) > 0.;
+    // K + p_min/(gamma-1) may round down by a material fraction of
+    // the requested heat. Check the represented residual before accepting
+    // the element. Allow rounding on the pressure scale, never on K.
+    V const minPressure = floor.p * (1 - 4 * std::numeric_limits<double>::epsilon());
+    for (auto const& u : state) {
+        V const residual = u.energyResidual(1.0 / u.getDensity());
+        active = active && residual > 0. && State<D, V>::kGammaMinusOne * residual >= minPressure;
+    }
     return active;
 }
 
