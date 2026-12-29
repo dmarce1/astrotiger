@@ -43,10 +43,14 @@ inline void transposePacket(Lane (&v)[lanes]) {
 }
 
 inline Lane parityLane(std::int8_t const* sign) {
-    using Bytes = signed char __attribute__((vector_size(lanes)));
-    Bytes bytes;
-    __builtin_memcpy(&bytes, sign, sizeof(bytes));
-    return __builtin_convertvector(bytes, Lane);
+    // Widen through int32 so a byte-to-double conversion stays vectorized.
+    __m128i bytes = _mm_setzero_si128();
+    __builtin_memcpy(&bytes, sign, lanes);
+#if defined(__AVX512F__)
+    return _mm512_cvtepi32_pd(_mm256_cvtepi8_epi32(bytes));
+#else
+    return _mm256_cvtepi32_pd(_mm_cvtepi8_epi32(bytes));
+#endif
 }
 
 // A full isolated packet can include multiple contributions to the same
