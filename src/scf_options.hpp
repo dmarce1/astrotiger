@@ -24,6 +24,10 @@ inline void addScfOptions(hpx::program_options::options_description& grid, scf::
         auto &s = p.star[i];
         std::string const prefix = i ? "scf.secondary." : "scf.primary.";
         grid.add_options()
+            ((prefix + "mesaProfile").c_str(), value(s.mesaProfile), "MESA profile.data or OctoTiger profile")
+            ((prefix + "mesaCoreRadius").c_str(), value(s.mesaCoreRadius), "fractional profile radius for n=3 gas replacement (0 keeps all zones)")
+            ((prefix + "mesaParticle").c_str(), value(s.mesaParticle), "fit a softened particle inside the MESA gas core")
+            ((prefix + "mesaMass").c_str(), value(s.mesaMass), "input stellar mass in solar masses for the particle fit (0 reads the profile)")
             ((prefix + "index").c_str(), value(s.index), "envelope polytropic index")
             ((prefix + "coreIndex").c_str(), value(s.coreIndex), "core index (0 for a simple polytrope)")
             ((prefix + "interface").c_str(), value(s.interface), "interface / central enthalpy")
@@ -44,6 +48,16 @@ inline void checkScfOptions(hpx::program_options::variables_map const& values,
             (name.starts_with("scf.secondary.") || name.ends_with(".fill") ||
                 name == "scf.massRatio" || name == "scf.contact" || name == "scf.freeMassRatio"))
             throw std::invalid_argument(name + " requires --run.mode=binary");
+        if (name.ends_with(".mesaProfile")) {
+            if (option.as<std::string>().empty())
+                throw std::invalid_argument(name + " requires a nonempty filename");
+            std::string const prefix = name.substr(0, name.rfind('.') + 1);
+            for (auto const* key : {"index", "interface", "coreIndex", "densityJump"}) {
+                auto const it = values.find(prefix + key);
+                if (it != values.end() && !it->second.defaulted())
+                    throw std::invalid_argument(name + " is incompatible with " + prefix + key);
+            }
+        }
         if (contact && name.ends_with(".fill"))
             throw std::invalid_argument("Shared SCF surfaces use scf.contact only");
     }
