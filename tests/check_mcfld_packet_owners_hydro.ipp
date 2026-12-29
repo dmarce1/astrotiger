@@ -2,6 +2,40 @@
 // the reference only. The distributed run makes its own CFL and AMR votes.
 namespace thermal {
 
+void kineticRange(Checks &checks, Config c) {
+    c.amrThreshold = 2.;
+    c.materialOpacity.kramersCoefficient = KramersCoefficient{};
+    c.materialOpacity.scattering = MassOpacity{};
+    auto const mesh = LeafMesh::build(c.nx, true, uniformlyRooted(c.nx), c.maxCells);
+    auto init = [](std::uint32_t) {
+        Conserved g{};
+        g.density = make<Density>(0x1p540);
+        g.momentum[0] = make<MomentumDensity>(0x1p538);
+        g.energy = make<EnergyDensity>(0x1p540 + 0x1p535);
+        g.thermalEnergy = make<EnergyDensity>(0x1p539);
+        return g;
+    };
+    auto const interval = make<Time>(.015625);
+    auto run = PacketRestart::startThermal(c, mesh, interval, sustained::stripe, init);
+    PacketWork w;
+    run.evolveHydroTo(1, sustained::stripe, w);
+    Grid ref(c, mesh);
+    for (auto &gas : ref.gas) gas = init(0);
+    validateState(ref, c);
+    Radiation serial(c);
+    Diagnostics diag;
+    serial.initialize(ref);
+    advanceStep(ref, serial, c, interval, diag);
+    auto expected = init(0);
+    expected.thermalEnergy = make<EnergyDensity>(0x1p540);
+    checks.require(ref.gas.front() == expected && w.gasStages == 4 &&
+        (d::sites() == 1 || d::rank() >= 2 || w.gasSamples), "native kinetic range and remote gas");
+    for (auto const &gas : run.data.patch->gas())
+        checks.require(gas == expected, "owner conservative thermal recovery at large momentum");
+    std::printf("MCFLD kinetic range site=%zu stages=%zu samples=%zu thermal=%a\n",
+        d::rank(), w.gasStages, w.gasSamples, ref.gas.front().thermalEnergy.value());
+}
+
 // One-dimensional cold, supersonic flow on a 3D octree. Refine a
 // whole slab so both the periodic seam and the interior plane are split.
 // The two active stripes each need more than one bounded ghost request.
@@ -89,6 +123,7 @@ void hydro(Checks &checks, std::string const &mode) {
         if (d::rank() + 1 == d::sites()) wrong.cfl *= .5;
         checks.rejects([&] { PacketCheckpoint::load(file, wrong, layout); }, "hydro CFL mismatch");
     } else {
+        kineticRange(checks, c);
         planarGas(checks, c);
         // Finite inputs but an unrepresentable flux divergence in one
         // small region. A smaller dt cannot repair the derivative. Even

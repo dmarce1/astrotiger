@@ -5,7 +5,6 @@
 #include <cmath>
 #include <cstdint>
 #include <exception>
-#include <limits>
 #include <numeric>
 #include <span>
 #include <stdexcept>
@@ -43,7 +42,7 @@ std::vector<double> primitives(std::vector<std::uint32_t> const &ids) {
     for (auto id : ids) {
         auto const &p = source->states[source->local.at(id)];
         result.push_back(p.density.value());
-        for (auto const v : p.velocity) result.push_back(v.value());
+        for (auto const &v : p.velocity) result.push_back(v.value());
         result.push_back(p.pressure.value());
     }
     return result;
@@ -69,25 +68,10 @@ EnergyDensity root(Pressure p, double gamma) {
     return reference * std::pow(static_cast<double>(p / reference), 1. / gamma);
 }
 
-// Same dual-energy selection as hydro.cpp:synchronizeEntropy. Carry
-// the advected pressure root through the second stage for cold flows.
 bool recover(Conserved &g, EnergyDensity &q, double gamma, bool shock) {
-    if (!(g.density > Density{} && isfinite(g.density) &&
-            g.energy > EnergyDensity{} && isfinite(g.energy) &&
-            q > EnergyDensity{} && isfinite(q))) return false;
-    for (auto const x : g.momentum) if (!isfinite(x)) return false;
-    auto const reference = make<Pressure>(1.);
-    g.thermalEnergy = reference * std::pow(static_cast<double>(q / reference), gamma) /
-        (gamma - 1.);
-    if (!(g.thermalEnergy > EnergyDensity{} && isfinite(g.thermalEnergy))) return false;
-    auto const &m = g.momentum;
-    auto const e = g.energy - .5 * (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]) / g.density;
-    if (isfinite(e) && e > EnergyDensity{} && (e >= 1.e-3 * g.energy ||
-            (shock && e > 64. * std::numeric_limits<double>::epsilon() * g.energy))) {
-        g.thermalEnergy = e;
-        q = root((gamma - 1.) * e, gamma);
-    }
-    return q > EnergyDensity{} && isfinite(q);
+    if (!(g.energy > EnergyDensity{} && isfinite(g.energy))) return false;
+    for (auto const &x : g.momentum) if (!isfinite(x)) return false;
+    return hydro_detail::synchronizeEntropy(g, q, gamma, shock);
 }
 
 void checkFailure(double failed, std::exception_ptr const &failure) {
@@ -215,7 +199,7 @@ void PacketRestart::hydroHalf(std::vector<Conserved> &gas,
                                 auto const sound = sqrt(c.gamma * p.pressure / p.density);
                                 Frequency local{};
                                 auto const h = grid.spacing(i)[0];
-                                for (auto const v : p.velocity) local += (abs(v) + sound) / h;
+                                for (auto const &v : p.velocity) local += (abs(v) + sound) / h;
                                 rate = std::max(rate, local);
                             } else {
                                 rates[i].gas = {};
