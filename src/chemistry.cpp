@@ -51,7 +51,8 @@ namespace {
         {"CO+", 1, {C, O}}, {"OH+", 1, {O, H}}, {"H2O+", 1, {H, H, O}}, {"H3O+", 1, {H, H, H, O}},
         {"OD+", 1, {O, D}}, {"HDO+", 1, {H, D, O}}, {"D2O+", 1, {D, D, O}},
         {"H2DO+", 1, {H, H, D, O}}, {"HD2O+", 1, {H, D, D, O}}, {"D3O+", 1, {D, D, D, O}},
-        {"HCO+", 1, {H, C, O}}, {"DCO+", 1, {D, C, O}}};
+        {"HCO+", 1, {H, C, O}}, {"DCO+", 1, {D, C, O}},
+        {"HOC+", 1, {H, O, C}}, {"DOC+", 1, {D, O, C}}};
 
     double atomMass(Nuclide atom) {
         if (atom.A == 0) {
