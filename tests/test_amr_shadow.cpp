@@ -250,6 +250,10 @@ TEST(AmrShadow, InvalidOptionsFailBeforeAdvancing) {
         std::invalid_argument);
     EXPECT_THROW(amr::shadow::advance(mesh, 0., 1., TimeStepping::subcycle, 3, 0.1),
         std::invalid_argument);
+    auto const previous = std::exchange(globalOptions.hydro.reconstruction, "nodal");
+    EXPECT_THROW(amr::shadow::advance(mesh, 0., 1., TimeStepping::subcycle, 4, 0.1),
+        std::invalid_argument);
+    globalOptions.hydro.reconstruction = previous;
     EXPECT_EQ(mesh.lastFineSteps(), 0);
     EXPECT_EQ(std::abs(mesh.state(0).getDensity()[0] - before).max(), 0.);
 }

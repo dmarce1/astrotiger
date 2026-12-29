@@ -33,7 +33,7 @@ HydroImpl<I, D, Model>::HydroImpl(HydroImpl const &fine, ShadowSeed) requires(ha
     blockSize_(fine.blockSize_), omega_(fine.omega_), scale_(fine.scale_) {
     int const r = refinementRatio();
     int const children = refinementPower(D);
-    if (getOptions().hydro.weno() || fine.speciesCount() || getOptions().reacting())
+    if (getOptions().hydro.reconstruction != "modal" || fine.speciesCount() || getOptions().reacting())
         throw std::invalid_argument("Shadow AMR requires modal Euler patches without species or reactions");
 
     // A shadow level has the same label and physical coverage, including

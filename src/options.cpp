@@ -821,7 +821,7 @@ bool processOptions(int argc, char* argv[]) {
             throw std::invalid_argument("--amr.shadow requires amr.blockSize divisible by amr.ratio");
         if (!(catalog::planarHydro(name) || name == "sod_3d" || name == "sedov_3d" ||
                 catalog::volumeEuler(name)) || opts.gravity.selfGravity || opts.gravity.darkMatter ||
-            opts.run.mode == "srhd" || hydro.eos != "ideal" || hydro.weno() ||
+            opts.run.mode == "srhd" || hydro.eos != "ideal" || hydro.reconstruction != "modal" ||
             hydro.species || opts.reacting())
             throw std::invalid_argument("--amr.shadow requires periodic modal ideal Euler without gravity, species or reactions");
     }
