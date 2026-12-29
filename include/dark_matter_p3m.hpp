@@ -103,6 +103,9 @@ inline void addPairs(std::size_t count, int n, double length, double constant,
     bool const wide = unit > high || unit < low || acceleration > high || acceleration < low;
     double const G = wide ? 0 : double(unit);
     double const A = wide ? 0 : double(acceleration);
+    // A tiny transverse component can underflow before mass weighting
+    // even when A and the radial force are both normal.
+    double const small = wide ? 0 : low / std::min(A, 65536.);
     std::vector<std::size_t> head(std::size_t(bins) * bins * bins, count), next(count);
     auto const index = [bins](int i, int j, int k) {
         return (std::size_t(i) * bins + j) * bins + k;
@@ -144,9 +147,14 @@ inline void addPairs(std::size_t count, int n, double length, double constant,
                             // Form the vector before multiplying by the masses.
                             // Even a very massive coincident pair has zero force.
                             for (int d = 0; d < 3; ++d) {
-                                auto const g = factor * dx[d];
-                                if (a.force) a.force[d] += double(b.mass * g);
-                                if (b.force) b.force[d] -= double(a.mass * g);
+                                auto const kick = [&](auto g) {
+                                    if (a.force) a.force[d] += double(b.mass * g);
+                                    if (b.force) b.force[d] -= double(a.mass * g);
+                                };
+                                if (std::abs(dx[d]) < small && dx[d] != 0.) [[unlikely]]
+                                    kick(acceleration * force * dx[d]);
+                                else
+                                    kick(factor * dx[d]);
                             }
                             if (a.force) addPhi(a, double(-b.mass * potential));
                             if (b.force) addPhi(b, double(-a.mass * potential));
