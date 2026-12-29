@@ -170,13 +170,14 @@ public:
     void solve(auto &&matter, auto &&field, auto &&derivative) {
         Base::template solve<energyOnly>(matter, field, derivative);
         if constexpr (!energyOnly) {
+            double const unit = poisson::detail::sourceUnit(fft_.input().size());
             for (int i = 0; i < 3; ++i) {
                 extract(Part::shift, i, -1, [&](auto c, int p, double a) {
-                    field(c, p).shift[i] = a;
+                    field(c, p).shift[i] = unit * a;
                 });
                 for (int d = 0; d < D; ++d) {
                     extract(Part::shift, i, d, [&](auto c, int p, double a) {
-                        derivative(c, p).shift[d][i] = a;
+                        derivative(c, p).shift[d][i] = unit * a;
                     });
                 }
             }

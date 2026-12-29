@@ -63,6 +63,15 @@ namespace {
         EXPECT_EQ(c.reduction, Constraints{}.reduction);
     }
 
+    TEST(LinearGr, ExtremeStaticSourceBalance) {
+        // Each derivative is finite. Their sum cancels the oversized 16 pi T_tt.
+        Tensor t{0x1p1019};
+        Gradient du{};
+        du[0].phi[0][0] = du[1].phi[1][0] = -(coupling / 2) * t[0];
+        EXPECT_EQ(rhs({}, du, t).pi, Tensor{});
+        EXPECT_EQ(constraints({}, du, t).harmonicRate, Constraints{}.harmonicRate);
+    }
+
     TEST(LinearGr, StaticDustPoissonLimit) {
         // hbar_00 = 4U, laplacian U = -4 pi rho. Both h_00 and h_ii equal 2U.
         State u{};

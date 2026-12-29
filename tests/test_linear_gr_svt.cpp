@@ -93,6 +93,39 @@ TEST(LinearGrSvt, RecoveredValenciaStressCanExceedHalfRange) {
     }
 }
 
+TEST(LinearGrSvt, ExtremeLongitudinalMomentum) {
+    // J_x = 0.75 U cos(4 pi x) gives d_t Psi = -0.75 U sin(4 pi x).
+    // Its unnormalized Fourier coefficient would be 3 U.
+    constexpr double unit = 0x1p1023;
+    Samples<1> s(8);
+    s.solve([](int i, int) {
+        double const x = i % 2 ? 0. : (i % 4 ? -1. : 1.);
+        return Matter{1.5 * unit, {0.75 * unit * x, 0, 0}, {0.45 * x, 0, 0}};
+    });
+    for (int i = 0; i < 8; ++i) {
+        double const y = i % 2 ? (i % 4 == 1 ? -0.75 : 0.75) : 0.;
+        EXPECT_NEAR(s.du[i][0].psiTime / unit, y, 1.e-14);
+    }
+}
+
+TEST(LinearGrSvt, ExtremeTransverseDrive) {
+    // Only +/- k survive the zero and Nyquist cuts. At x=0 the
+    // reconstructed TT acceleration is 16 pi * (S_yy / 2) * (2 / 4).
+    constexpr double unit = 0x1p1023, dt = 1. / 128;
+    std::array<std::array<State, 1>, 4> cells{};
+    std::array<std::array<Derivatives<1>, 1>, 4> du{};
+    Solver<1, 1> solver(4, 0.125);
+    solver.solve([](int i, int) {
+        return Matter{1.5 * unit, {0, i == 0 ? 1.25 * unit : 0., 0}, {0, i == 0 ? 0.75 : 0., 0}};
+    }, [&](int i, int) -> auto & { return cells[i][0].geometry; },
+        [&](int i, int) -> auto & { return du[i][0]; });
+    solver.advance(dt, 1., cells, du);
+    auto const &g = cells[0][0].geometry;
+    EXPECT_NEAR(g.dt[3] / unit, dt * 4 * pi * 1.25 * 0.75, 1.e-15);
+    EXPECT_EQ(g.dt[5], -g.dt[3]);
+    EXPECT_NEAR(g.shift[1] / unit, -8 * pi * 1.25 / (64 * k * k), 1.e-16);
+}
+
 TEST(LinearGrSvt, ScalarLimitAndTransverseShift) {
     constexpr int n = 15;
     Samples<1> s(n);
