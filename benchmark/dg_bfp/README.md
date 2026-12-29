@@ -92,6 +92,24 @@ The tests cover hand-derived cases, 960 seeded original dots, 1,280 seeded pairs
 
 [Kohl, McCormick and Tamstorf](https://arxiv.org/abs/2307.00124) study BFP matrix-vector products with controlled intermediate precision. [De Dinechin et al., section 4.3](https://www.cl.cam.ac.uk/research/srg/han/ACS-P35/readinglist/when-floating-point-is-better-on-fpga-DINECHIN-2007.pdf#page=8) discuss exact accumulation of products. [Neal](https://arxiv.org/abs/1505.05571) uses overlapping integer chunks to defer carries. These short DG rows typically need only two chunks per SIMD lane.
 
+## Paired double unpacking
+
+The separate storage comparison ports [BFP's two-block loop](../../bfp/bench/cpu_field.hpp) to the DG volume kernel. The imported headers from 98a5e133 are identical to those at 87bab9f3. [The upstream results](../../bfp/docs/unpack/README.md) measure conversion alone. Unrolling can expose independent memory operations and increase register pressure, as described in [MIT-LCS-TR-938](https://publications.csail.mit.edu/lcs/pubs/pdf/MIT-LCS-TR-938.pdf#page=2). Here both timings include unpacking, native double SIMD, and output packing.
+
+The original `storage` control unpacks one block per mode. The `storage_pair` path reads two adjacent blocks of the same mode into separate halves of a 64-double row. Each load uses the stored exponent of that block. The second block reuses the output scratch only after the first is packed. A final unpaired block uses the one-block code. Decoded input scratch grows from 1,536 to 3,072 bytes in 2D and from 2,560 to 5,120 bytes in 3D. Output scratch is unchanged. The integer methods and the default nine-method timing run are unchanged.
+
+After building as above, run the focused comparison on a reserved core.
+
+```sh
+taskset -c "$cpu" "$build/dg_bfp" --check-storage
+for run in 1 2 3; do
+    taskset -c "$cpu" "$build/dg_bfp" --time-storage > "$build/storage$run.csv"
+done
+python3 benchmark/dg_bfp/summarize_storage.py "$build"/storage[123].csv
+```
+
+The storage test compares every output mantissa and exponent for 0, 1, 2, 3, 4, 5, 7, 31, 127, 128, 129 and 2,048 blocks. It repeats the check with alternating signs, widely separated exponents and zero blocks. The unit of a tail is a complete 32-cell block. The benchmark runs both methods on the same arrays and alternates which runs first each round. Each sample uses the warm-up and batch protocol below. The 32- and 96-cell cases exercise the tail alone and after a pair. Each pass includes 36 pairs at 4,096 cells and 24 at every other size. The summary pools samples across the supplied files. A positive change_pct means the paired version took more time. The paired median change uses the individual same-round ratios.
+
 ## Timing protocol
 
 All inputs start resident in the method's storage format. Each measured invocation includes reading those inputs and writing the final outputs. Initial field construction, accuracy checks and warm-ups are excluded. The storage method pays for both conversions inside the kernel. Timings rotate method order, reversing every nine rounds, with at least 3 ms of warm-up before each sample. The timed batch repeats the same number of invocations as that warm-up. This reduces the sensitivity of short samples to the preceding method's [AVX frequency state](https://arxiv.org/abs/1901.04982). There are 36 rounds at 4,096 cells and 18 at both 64 and 65,536 cells. The summary reports median nanoseconds per field per cell, quartiles and ratios of medians. The time_over_fused, time_over_optimized, time_over_guarded and time_over_specialized columns divide each median by the corresponding baseline. Values below one indicate a faster method.
