@@ -5,6 +5,11 @@ Header-only C++17 block floating point for CPUs and CUDA. A `bfp::block<N>` hold
 `mantissa[i] * 2^exponent`. Any positive compile-time width that fits in memory
 is allowed. The default is 32.
 
+The [double-unpack benchmark](docs/unpack/README.md) compares processing
+one and two blocks per iteration. At width 32 on MrCharlie, unrolling
+reduced time per value by 17.10% against the current assembly loop and
+9.35% against intrinsics. This experiment is opt-in.
+
 The [three-way AVX-512 benchmark](docs/optimized_assembly/README.md)
 compares the optimized assembly backend with the original assembly and
 Intel intrinsics on MrCharlie. Across eight widths and ten arithmetic
