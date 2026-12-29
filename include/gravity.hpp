@@ -40,13 +40,14 @@ private:
 };
 
 enum class Boundary { periodic, multipole, james };
-enum class Method { multigrid = 0, fmm = 1, fft = 2 };    // Checkpoint values.
+enum class Method { multigrid = 0, fmm = 1, fft = 2, p3m = 3 };    // Checkpoint values.
 
 constexpr char const *methodName(Method method) {
     switch (method) {
     case Method::multigrid: return "multigrid";
     case Method::fmm: return "fmm";
     case Method::fft: return "fft";
+    case Method::p3m: return "p3m";
     }
     return "unknown";
 }
@@ -82,6 +83,7 @@ struct Options {
     Method method = Method::multigrid;
     int dimensions = 3;    // Scalar FMM and FFT also accept 2 for Poisson on a square.
     FmmOptions fmm{};
+    bool p3mClouds = false;    // CIC long range only. Particle evolution supplies the pair term.
 };
 
 struct Convergence {
@@ -91,7 +93,7 @@ struct Convergence {
 };
 
 struct Result {
-    Convergence final;                // Cycle counts and residuals are zero for FMM and FFT.
+    Convergence final;                // Cycle counts and residuals are zero for FMM, FFT and P3M.
     Convergence screening;            // Zero unless using James screening.
     bool outsideExpansion = false;    // Mass outside the innermost evaluation sphere.
 };

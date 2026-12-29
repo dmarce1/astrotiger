@@ -49,7 +49,7 @@ struct CellSolver {
 };
 std::unique_ptr<CellSolver> makeFmm(int n, int dimensions, bool periodic, FmmOptions tune);
 #ifdef OCTOII_GRAVITY_FFTW
-std::unique_ptr<CellSolver> makeFft(int n, int dimensions, bool periodic, int layers);
+std::unique_ptr<CellSolver> makeFft(int n, Options const &opts);
 #endif
 
 // Fold the scaled density moments once. Each field differentiates the same

@@ -70,6 +70,50 @@ void checkEnergySolve(int cells) {
     }
 }
 
+TEST(LinearGrPoisson, ExtremePlaneSources) {
+    // Uniform flows can overflow 2 S_x v^x or E + S_y v^y before removal
+    // of the homogeneous mode. Reversing S_x also stresses the mean.
+    constexpr double unit = 0x1p1023, s = 343. / 256, length = 0.125;
+    std::array<Potentials, 4> f;
+    std::array<Derivatives<1>, 4> g;
+    Solver<1, 1> solver(4, length);
+    for (int mode : {0, 1, 2}) {
+        solver.solve([&](int i, int) {
+            double const sign = mode == 2 && (i == 1 || i == 2) ? -1. : 1.;
+            detail::Matter m{1.5 * unit, {}, {}};
+            m.velocity[mode % 2] = sign * 0.875;
+            m.momentum[mode % 2] = sign * s * unit;
+            return m;
+        }, [&](int i, int) -> auto & { return f[i]; }, [&](int i, int) -> auto & { return g[i]; });
+        for (int i = 0; i < 4; ++i) {
+            EXPECT_EQ(f[i].phi, 0.);
+            EXPECT_EQ(f[i].psi, 0.);
+            EXPECT_EQ(g[i].phi[0], 0.);
+            EXPECT_EQ(g[i].psi[0], 0.);
+            double const rate = mode == 2 ? (i < 2 ? -0.5 : 0.5) * pi * length * s : 0.;
+            EXPECT_NEAR(g[i].psiTime / unit, rate, 1.e-15);
+        }
+    }
+}
+
+TEST(LinearGrPoisson, ExtremeDensityContrast) {
+    Solver<1, 1> solver(4, 0.125);
+    std::array<Potentials, 4> f, trial;
+    std::array<Derivatives<1>, 4> g;
+    auto matter = [](int i, int) {
+        return detail::Matter{(i == 0 ? 0.25 : 1.5) * 0x1p1023, {}, {}};
+    };
+    auto derivative = [&](int i, int) -> auto & { return g[i]; };
+    solver.solve(matter, [&](int i, int) -> auto & { return f[i]; }, derivative);
+    solver.solve<true>(matter, [&](int i, int) -> auto & { return trial[i]; }, derivative);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_TRUE(std::isfinite(f[i].psi));
+        EXPECT_EQ(f[i].phi, f[i].psi);
+        EXPECT_EQ(f[i].psi, trial[i].psi);
+    }
+    EXPECT_GT(f[0].psi, 0.);
+}
+
 TEST(LinearGrPoisson, EnergyOnlyMatchesFullSolveBitwise) {
     for (int cells : {1, 2, 13}) {
         checkEnergySolve<1>(cells);

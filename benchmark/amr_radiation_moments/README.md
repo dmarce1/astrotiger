@@ -1217,6 +1217,90 @@ difference was below 1.8e-15 and the absolute energy imbalance below
 equilibrium request. They retain the M4 angular and extreme-depth checks
 for the emitting sphere.
 
+## Cartesian optical point and line sources
+
+The fixed FV1 solver covers `point_source_3d_m1` through
+`point_source_3d_m4` and `line_source_3d_m1` through
+`line_source_3d_m3`. As in the native optical driver, these are
+initial-value problems. No energy is injected after initialization.
+For background on the line-source test across moment closures see
+[The Line Source Benchmark](https://doi.org/10.1080/00411450.2014.910226).
+[Rosdahl et al. (2013), §3.2](https://arxiv.org/pdf/1304.7126#page=8)
+describe GLF on an AMR mesh with reduced light speed. Here the native
+OctoII angular closures and scattering update apply at every order.
+
+The cube spans [−2, 2] in each dimension. The point starts in the
+central two cells along each axis with density 1/(2h)³. The line uses
+the same central cross section in x and y over the full periodic z
+extent with density 1/(4(2h)²). Here h is the leaf spacing. All other
+exterior faces are vacuum. Tags select the nonzero initial support
+when the threshold relative to peak energy is at most one. The patch
+builder adds its usual buffer and clustering. A higher threshold
+keeps the base mesh uniform.
+
+For R = c / ĉ the internal clock advances to `finalTime / R`.
+Transport uses the physical duration R times the reduced step.
+The native unit scattering depth per reduced time damps the angular
+deviations from isotropy after transport and leaves E unchanged.
+There is no thick-cell flux correction or gas state. The energy check
+is R × ∫E dV + escape_integral = initial_integral = R.
+Snapshot times are physical, and the output fields are the native
+optical moments in Cartesian coordinates. The final owner report
+uses the same nine diagnostic scalars as the equilibrium sphere.
+The halo carries the full angular state of each requested face donor.
+A donor shared by several subfaces is sent only once to each peer.
+
+### Optical checks on MrCharlie
+
+Run `ctest --test-dir "$build" -V -R '^VolumeOptical[.]'` with both
+HPX launchers below. A single unrefined patch of width 4 leaves the
+other owners idle and reaches the vacuum faces. This checks each
+closure against the native unsplit transport stencil with the same
+periodic axes and scattering, including the integrated escape.
+On mixed grids the checker independently routes outgoing half-states
+across a finest-cell map and applies backward Euler scattering
+component by component. Each owner checks every moment of its own
+leaves after each accepted step. The console checks the restricted
+fields and energy balance. The last step is first vetoed on one
+owner and then retried after checking all accepted fields, time,
+step count and energy accounts. M4 line and mismatched point/line
+requests must fail collectively.
+
+The one-, two- and three-locality runs used R = 1.5 and t = 0.90
+for the uniform control. The maximum absolute component difference
+from the native stencil was below 2.09e-17. Integrated escape was
+positive for both sources. The mixed tests used a threshold of 0.08,
+two-cell tiles and the following inputs.
+
+| Layout | Width | R | End time | Accepted steps | Point leaves | Line leaves |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Octree | 12 | 1 | 0.20 | 5 | 2,176 | 3,072 |
+| Patch | 10 | 2 | 0.70 | 7 | 2,512 | 3,520 |
+
+The patch test passes its tile width directly to the private driver.
+The public patch interface uses its default block size. In the mixed
+tests the pulse reached the coarse–fine interfaces before it reached
+the vacuum boundaries. The largest absolute component difference
+on the leaves was below 3.56e-15 for the point and below 4.45e-16
+for the line. The largest absolute energy imbalance was below 6.5e-16.
+The line remained invariant along z to the field tolerance of 2e-11.
+
+| Source | Layout | Localities | Active remote coarse–fine updates | Halo bytes | Halo packets |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Point M4 | Octree | 2 | 108 | 620,400 | 12 |
+| Point M4 | Octree | 3 | 90 | 1,014,000 | 36 |
+| Point M4 | Patch | 2 | 108 | 1,049,600 | 16 |
+| Point M4 | Patch | 3 | 216 | 1,884,800 | 48 |
+| Line M3 | Octree | 2 | 240 | 679,680 | 12 |
+| Line M3 | Octree | 3 | 280 | 996,864 | 36 |
+| Line M3 | Patch | 2 | 400 | 665,600 | 16 |
+| Line M3 | Patch | 3 | 800 | 1,269,760 | 48 |
+
+Counts include the rejected attempt. Bytes and packets are logical
+halo payloads only. Separate console reports and HPX overhead are
+excluded. One locality has no remote traffic. Each distributed
+closure had nonzero active coarse–fine flux in both layouts.
+
 ## Reproduce
 
 Use an HPX installation with the MPI parcelport enabled and TCP disabled.
@@ -1231,5 +1315,5 @@ cmake -S benchmark/amr_radiation_moments -B "$build" \
 cmake --build "$build" --target check_amr_moment_owners check_amr_moment_diffusion \
   check_amr_volume_m1 check_amr_volume_m2 check_amr_volume_m3 check_amr_volume_material \
   check_amr_volume_marshak check_amr_volume_sphere
-ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM([123]|aterial|arshak)|VolumeSuOlson|VolumeSphere(M4)?|VolumeEquilibrium)[.]'
+ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM([123]|aterial|arshak)|VolumeSuOlson|VolumeSphere(M4)?|VolumeEquilibrium|VolumeOptical)[.]'
 ```

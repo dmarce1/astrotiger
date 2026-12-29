@@ -53,33 +53,29 @@ static void exercise(Shock kind, std::string const& mode, Path const& path) {
         FaceAudit::offline([&] { serial.emplace(kind, g.width, true); });
     });
     FaceAudit audit(g, *serial);
+    int donor = -1, slot = -1, detector = -1;
     FaceAudit::vote(kind, "layout", [&] {
         audit.map();
+        if (mode == "write" && distributed::sites() == 3) {
+            // Choose an actual fine face that has to change owners in
+            // both directions. Slot 3 is the low face, 0 the high face.
+            for (std::size_t i = 1; i < g.layers.size() && donor < 0; ++i) {
+                auto const& left = g.layers[i - 1];
+                auto const& right = g.layers[i];
+                if (left.n == right.n) continue;
+                auto const& fine = left.n > right.n ? left : right;
+                for (int id = fine.start; id < fine.start + fine.n * fine.n; ++id) {
+                    if (g.owner[id] != 2) continue;
+                    donor = id;
+                    slot = left.n > right.n ? 0 : 3;
+                    break;
+                }
+            }
+            FaceAudit::expect(donor >= 0, "third owner has no fine subface");
+        }
         compare(audit, now, reference, false);
     });
-    bool const reject = mode == "reject";
-    if (mode != "write") {
-        // Inject a bit error into a single incident fine donor only. In
-        // reject mode the caller supplies a damaged file instead.
-        bool const accepted = restore(g, now, end, path, reject ? -1 : audit.poison, audit.field);
-        FaceAudit::vote(kind, "rollback", [&] {
-            FaceAudit::expect(!accepted && std::filesystem::exists(path), "expected import rejection");
-            compare(audit, now, reference, false);
-        });
-        if (!reject) {
-            // Commit before advancing the independent serial control. No
-            // oracle fields are used to construct or repair the reader.
-            if (!restore(g, now, end, path)) throw std::runtime_error("cold import failed");
-            FaceAudit::vote(kind, "restored", [&] {
-                FaceAudit::offline([&] {
-                    for (int i = 0; i < 3; ++i) step(*serial, reference, end);
-                });
-                compare(audit, now, reference, false);
-            });
-        }
-    }
-
-    while (!reject && (mode == "write" ? now.steps < 3 : now.time < end)) {
+    auto const advance = [&] {
         double const dt = step(g, now, end);
         FaceAudit::vote(kind, "trajectory", [&] {
             audit.inputs();
@@ -88,16 +84,80 @@ static void exercise(Shock kind, std::string const& mode, Path const& path) {
             });
             compare(audit, now, reference, true);
         }, now.steps);
+    };
+
+    bool const control = mode == "control";
+    bool const relay = mode == "relay";
+    bool const resume = mode == "resume" || relay;
+    bool const chain = mode == "chain";
+    bool const reject = mode == "reject";
+    Path const second = path.string() + ".second";
+    int history = -1;
+    if (chain) {
+        // Start the destination at a distinct nonzero time. A failed
+        // import must preserve evolved faces, wall fluxes and clock, even
+        // after all the cell records have already been read successfully.
+        while (now.steps < firstCut + 1) advance();
+        auto const bytes = g.bytes;
+        auto const packets = g.packets;
+        auto const veto = [&](Path const& damaged, int& owner) {
+            bool const accepted = restore(g, now, end, damaged, secondCut, -1, 0, &owner);
+            FaceAudit::vote(kind, "late rollback", [&] {
+                FaceAudit::expect(!accepted && owner >= 0 && g.bytes == bytes && g.packets == packets,
+                    "expected late single-owner rejection without halo traffic");
+                compare(audit, now, reference, true);
+            });
+        };
+        veto(second.string() + ".face", detector);
+        veto(second.string() + ".boundary", history);
+    } else if (reject || resume) {
+        bool const accepted = restore(g, now, end, path, firstCut, reject ? -1 : audit.poison, audit.field, &detector);
+        FaceAudit::vote(kind, "rollback", [&] {
+            FaceAudit::expect(!accepted && detector >= 0 && std::filesystem::exists(path),
+                "expected single-owner import rejection");
+            if (!reject) FaceAudit::expect(detector == g.owner[audit.poison], "wrong fault owner");
+            compare(audit, now, reference, false);
+        });
     }
+
+    auto const priorBytes = g.bytes;
+    auto const priorPackets = g.packets;
+    if (chain || resume) {
+        // Retry on this same live grid, before advancing the independent
+        // reference. Its fields never construct or repair the reader.
+        int const cut = chain ? secondCut : firstCut;
+        if (!restore(g, now, end, chain ? second : path, cut))
+            throw std::runtime_error("cold import failed");
+        FaceAudit::vote(kind, "restored", [&] {
+            FaceAudit::offline([&] {
+                while (reference.steps < cut) step(*serial, reference, end);
+            });
+            compare(audit, now, reference, false);
+        });
+    }
+
+    if (mode == "write" || control) {
+        while (now.steps < firstCut) advance();
+        write(g, now, end, path);
+    }
+    if (control || relay) {
+        // One uninterrupted reference and one genuine restarted writer.
+        while (now.steps < secondCut) advance();
+        write(g, now, end, second);
+    }
+    if (chain || resume)
+        while (now.time < end) advance();
     auto const stats = distributed::maximum({double(g.mixed), double(g.remoteSeams),
-        double(g.transverse), double(!g.owned || (!reject && distributed::sites() > 1 && !g.packets))});
+        double(g.transverse), double(!g.owned || (!reject && distributed::sites() > 1 && g.packets == priorPackets))});
     FaceAudit::expect(stats[3] == 0 && (distributed::sites() == 1 ||
         (stats[0] && stats[2] && (ref::tube(kind) || stats[1]))), "missing owner work");
-    if (mode == "write") write(g, now, end, path);
     if (!distributed::rank())
         std::printf("PASS cold kind=%d mode=%s sites=%zu steps=%d time=%.17g cells=%zu bytes=%zu "
-            "cf=%.0f seam=%.0f halo=%zu packets=%zu\n", int(kind), mode.c_str(), distributed::sites(),
-            now.steps, now.time, g.owner.size(), length(g), stats[0], stats[1], g.bytes, g.packets);
+            "cf=%.0f seam=%.0f halo=%zu packets=%zu donor=%d slot=%d detector=%d "
+            "boundary_detector=%d prior_bytes=%zu prior_packets=%zu\n",
+            int(kind), mode.c_str(), distributed::sites(),
+            now.steps, now.time, g.owner.size(), length(g), stats[0], stats[1], g.bytes - priorBytes,
+            g.packets - priorPackets, donor, slot, detector, history, priorBytes, priorPackets);
 }
 
 void run(std::string mode, std::string prefix) {
@@ -122,7 +182,7 @@ int main(int argc, char** argv) {
     namespace po = hpx::program_options;
     po::options_description options("Cold 3D CT restart");
     options.add_options()("sites", po::value<int>()->required(), "Required localities")
-        ("operation", po::value<std::string>()->required(), "write, resume or reject")
+        ("operation", po::value<std::string>()->required(), "write, resume, reject, control, relay or chain")
         ("prefix", po::value<std::string>()->required(), "Shared temporary directory");
     params.desc_cmdline = options;
     return hpx::init([](po::variables_map& vm) {
@@ -130,7 +190,9 @@ int main(int argc, char** argv) {
         auto const prefix = vm["prefix"].as<std::string>();
         int const sites = vm["sites"].as<int>();
         bool failed = sites != int(amr::distributed::sites()) || prefix.empty() ||
-            (mode == "write" ? sites != 2 : mode != "resume" && mode != "reject");
+            !((mode == "write" && sites >= 1 && sites <= 3) || (mode == "control" && sites == 1) ||
+                (mode == "relay" && sites == 3) ||
+                (mode == "chain" && sites == 2) || mode == "resume" || mode == "reject");
         if (!failed) {
             std::vector<hpx::future<void>> pending;
             for (auto const& id : hpx::find_remote_localities())

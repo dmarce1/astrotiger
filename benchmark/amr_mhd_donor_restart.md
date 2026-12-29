@@ -1,5 +1,9 @@
 # Cold restart with reversed CT owners
 
+The [three-restart chain](#chaining-three-cold-restarts) extends this
+comparison through step 388 at t = 0.11042255873549026, with identical
+files from the cold chain and both uninterrupted controls.
+
 The private W8 `current_sheet_3d` diagnostic reached step 356 at
 t = 0.10395451763721365. The serial, uninterrupted two-locality and
 restarted two-locality runs produced **byte-identical final states**.
@@ -283,3 +287,136 @@ the checker, including a link to the wrong producer, work reported
 after a failed load, a skipped abort and a single changed endpoint bit.
 The earlier limitations on fixed geometry, cold restart and live peers
 still apply.
+
+## Chaining three cold restarts
+
+The `--chain` experiment starts with the single-locality step-372 result
+above. The same solution crosses **1→2→1→2** localities over three fresh
+jobs. Each job consumes its immediate predecessor's output. Two separate
+controls start at 372 and run through 388, saving the same intermediate
+boundaries without loading them. This extends the changed-distribution
+comparison in the [AMReX restart example](https://amrex-codes.github.io/amrex/tutorials_html/Base.html)
+and [Parthenon](https://doi.org/10.1177/10943420221143775) to repeated
+changes during the private pressure recovery test. I found no published
+comparison of this specific DG3 CT donor sequence.
+
+The native file contains time and fields, with no step number. The
+[driver helper](amr_mhd_donor_chain.hpp) limits the permitted leg,
+driver and locality count. Supply the predecessor's final clock separately.
+The [checker](amr_mhd_donor_chain_check.py) reconstructs each boundary
+from successive third RK stages of the serial control. It checks the
+source file's identity, time and byte contents, the restored inputs and
+the ordered histories. The serial control supplies the coarse request
+schedule. Both distributed legs must exercise real peer recovery.
+
+To check the load, the driver streams the file once more, comparing
+539,137 doubles without keeping another grid. The time, fluid modes,
+magnetic means and potential must match bitwise. The solver reconstructs
+the magnetic field from the potential. Only the redundant nonconstant
+magnetic modes may differ, within the existing `MHD::restore` bound.
+All three saved states must match the serial control byte for byte.
+This is still a fixed-geometry cold restart at accepted steps. The test
+keeps the staged grid and serial twin described above.
+
+### Reproducing the chain
+
+Use the same standalone build with `--chain` in place of `--resize`.
+Set `seed` to the absolute path of the previous `serial/one/end.bin`.
+Create five directories in a fresh work area. Use common flags
+`--sustain=current_sheet_3d --solver=hlld --mixed-retry --patch-transfer`
+and the HPX configuration above. In each directory link `seed.bin` to
+the listed source. Pass the endpoint as `--sheet-checkpoint` and the
+entry time as `--seed-clock`. Use 0.10757156819112565 for step 372 and
+the preceding leg's full-precision `Audit` time thereafter.
+
+| Directory | Source relative to directory | End | Extra flags |
+|---|---|---:|---|
+| `serial` | `$seed` | 388 | `--sites=1` |
+| `full` | `$seed` | 388 | `--sites=2` |
+| `first` | `$seed` | 378 | `--sites=2 --post` |
+| `middle` | `../first/end.bin` | 382 | `--sites=1 --post` |
+| `last` | `../middle/end.bin` | 388 | `--sites=2 --post --reverse` |
+
+Before the successful `middle` launch, prepare a damaged private copy
+from the directory containing the five cases. Run `middle` with this
+copy as `seed.bin`.
+
+```sh
+cp first/end.bin middle/seed.bin
+python3 - <<'PY'
+import struct
+with open('middle/seed.bin', 'r+b') as f:
+    f.seek(8 * (1 + 5 * 10 * 8))
+    f.write(struct.pack('=d', 123.))
+PY
+```
+
+After refusal rename the copy and link the correct seed. Likewise, before
+`last` try a link to `../first/end.bin` with the expected step-382 clock.
+Both launches should exit 1 before the first replay and leave no `end.bin`.
+Capture both streams in `rejected.log` for each refusal and `run.log` for
+each successful run, in the corresponding case directory. After running
+the five cases, check them together.
+
+```sh
+python3 -B "$root/benchmark/amr_mhd_donor_chain_check.py" "$seed" .
+```
+
+### Chain results on MrCharlie
+
+All three files from the chain matched the corresponding files in
+both uninterrupted controls byte for byte.
+
+| Step | Time | SHA-256 |
+|---:|---:|---|
+| 378 | 0.10873053882363198 | `24197696f3af53028384779a2c0c2d52a15f0c4f81f07816752c8f50c44b179f` |
+| 382 | 0.10938724955145947 | `89984c59c4a47cd15806ef586c532165d9d5de84c60bb470d87cc73343bcc9d6` |
+| 388 | 0.11042255873549026 | `5a75c5c71a25959295ef574cf57fd8158cfd634606debeae774b89f2c6f6614b` |
+
+Restoring steps 372, 378 and 382 changed 20,216, 20,197 and 20,117
+redundant nonconstant magnetic coefficients respectively. The largest
+absolute difference was 5.551115123125783e−17. Every other value matched
+bitwise. The three recoveries logged 96, 208 and 48 cell edits at steps
+376, 381 and 385. Steps 376 and 385 each committed 16 coarse donor
+debits after the overdraw and abort probes. The first ran with fine
+driver 0 and the second with fine driver 1. Step 381 used the serial
+code path in the chain.
+
+| Quantity | First | Middle | Last | Uninterrupted two-locality |
+|---|---:|---:|---:|---:|
+| Restored vetoes | 52 | 52 | 57 | 161 |
+| Owner stage evaluations | 70 | 0 | 75 | 209 |
+| Returned faces | 53,760 | 0 | 57,600 | 160,512 |
+| Values compared bitwise | 3,333,120 | 0 | 3,571,200 | 9,951,744 |
+| Solver bytes / buffers | 145,881,904 / 280 | 0 / 0 | 156,292,824 / 300 | 435,545,096 / 836 |
+| Included exhausted bytes / buffers | 25,004,640 / 48 | 0 / 0 | 25,004,640 / 48 | 100,018,560 / 192 |
+| Extra recovery bytes / packets | 903 / 24 | 0 / 0 | 903 / 24 | 3,659 / 68 |
+
+The uninterrupted two-locality run handled 48 additional requests at
+step 381. Its 80 requests transferred an integrated 4.2598591383e−6
+of energy across localities. The largest proposal residual was 8.327e−17
+in fine-cell units. The peer kept 397,312 bytes of first-stage state
+and at most 256 bytes of undo entries. Peak driver proposal capacity was
+34,304 bytes in the full run and 12,032 bytes in the chain. The table
+uses the logical payload convention above. Each successful load reads
+the 4,313,096-byte file twice, including the diagnostic comparison.
+
+The minimum native and subface pressures on accepted states were
+3.555e−10 and 0.00126007. Including completed stages and restored
+states, the minima were 3.245e−10 and 0.00126007. Maximum call-relative
+integral drift, divergence and normal jump were 4.330e−15, 1.518e−15
+and 5.534e−15. The corresponding full-window checkpoint maxima were
+2.665e−15, 1.249e−15 and 5.534e−15.
+
+In the uninterrupted two-locality run, the twin and owner trajectories
+each matched 767 numerical records from the separate serial run.
+The three legs repeated 577, 338 and 538 ordered records respectively,
+including every rollback. The two
+damaged or stale inputs failed the magnetic projection and seed
+time checks respectively. Both retries with the correct inputs succeeded.
+The checker detected all
+14 altered fixtures, including a wrong producer with identical bytes,
+an extra arm, a skipped abort and a one-bit change in the last potential.
+The original and `--resize` generators reproduced their prior sources
+exactly, and both historical checks passed. These results end at
+step 388. Evolution to t = 10 remains untested.

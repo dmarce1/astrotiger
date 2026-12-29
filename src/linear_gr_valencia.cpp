@@ -101,39 +101,59 @@ State fromPrimitive(linear_gr::State const &u, valencia::Primitive const &v, dou
     return {u, valencia::fromPrimitive(Coupled::MetricOnly{}(u), v, gamma)};
 }
 
-Tensor stress(fo_ccz4::State const &g, valencia::Point const &gas) {
+// Work in binary units for very hot gas. Even in a weak metric E+p,
+// alpha^2 E and -alpha S_i + T_ti can overflow before cancellation.
+template <int unit = 1>
+static Tensor project(fo_ccz4::State const &g, valencia::Point const &gas, Tensor const *background) {
+    if constexpr (unit == 1) {
+        if (gas.energy >= 0x1p1016) [[unlikely]] {
+            return project<256>(g, gas, background);
+        }
+    }
     Tensor t{};
     if (gas.energy == 0) {
+        if (background) {
+            for (std::size_t f = 0; f < t.size(); ++f) {
+                t[f] -= (*background)[f];
+            }
+        }
         return t;
     }
-    double const p = gas.primitive.pressure;
-    double const inv = 1 / (gas.energy + p);
+    double const p = gas.primitive.pressure / unit, energy = gas.energy / unit;
+    double const inv = 1 / (energy + p);
     double const isotropic = p / gas.phi2;
     for (int i = 0; i < 3; ++i) {
-        double const vi = gas.momentum[i] * inv;
+        double const vi = (gas.momentum[i] / unit) * inv;
         for (int j = i; j < 3; ++j) {
-            t[index(i + 1, j + 1)] = vi * gas.momentum[j] + isotropic * gas.metric.g[i][j];
+            t[index(i + 1, j + 1)] = vi * (gas.momentum[j] / unit) + isotropic * gas.metric.g[i][j];
         }
     }
     // Coordinate time vector = alpha n + beta. S_i = -T(n,partial_i).
-    t[0] = gas.lapse * gas.lapse * gas.energy;
+    t[0] = gas.lapse * gas.lapse * energy;
     for (int i = 0; i < 3; ++i) {
-        double const normal = -gas.lapse * gas.momentum[i];
+        double const normal = -gas.lapse * (gas.momentum[i] / unit);
         t[i + 1] = normal;
         for (int j = 0; j < 3; ++j) {
             t[i + 1] += t[index(i + 1, j + 1)] * g[fo_ccz4::beta + j];
         }
         t[0] = std::fma(g[fo_ccz4::beta + i], normal + t[i + 1], t[0]);
     }
+    // Subtract first. The periodic perturbation may fit even if T_tt does not.
+    for (std::size_t f = 0; f < t.size(); ++f) {
+        if (background) {
+            t[f] -= (*background)[f] / unit;
+        }
+        t[f] *= unit;
+    }
     return t;
 }
 
+Tensor stress(fo_ccz4::State const &g, valencia::Point const &gas) {
+    return project(g, gas, nullptr);
+}
+
 Tensor source(fo_ccz4::State const &g, valencia::Point const &gas, Parameters const &p) {
-    auto t = stress(g, gas);
-    for (std::size_t f = 0; f < t.size(); ++f) {
-        t[f] -= p.background[f];
-    }
-    return t;
+    return project(g, gas, &p.background);
 }
 
 double Coupled::maxSpeed(State const &u, int axis, Parameters const &) {

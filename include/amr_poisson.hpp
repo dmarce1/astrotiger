@@ -16,7 +16,8 @@ class PeriodicPoisson {
 public:
     static void checkMethod(gravity::Method method);
     PeriodicPoisson(int width, double length, double constant, int symmetricCycles = 0,
-        bool gpu = false, gravity::Method method = gravity::Method::multigrid);
+        bool gpu = false, gravity::Method method = gravity::Method::multigrid,
+        bool p3mClouds = false);
     ~PeriodicPoisson();
     bool device() const;
     double spacing() const;

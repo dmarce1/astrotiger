@@ -455,8 +455,9 @@ constructs a binary with a common envelope and writes `scf_binary.csv`.
 
 `--run.problem=gravity` defaults to 3D multigrid on a uniform cube with
 isolated multipole boundaries and a second-order stencil. Select the fast
-multipole method with `--gravity.solver=fmm` or Fourier gravity with
-`--gravity.solver=fft`. All three solvers accept
+multipole method with `--gravity.solver=fmm`, Fourier gravity with
+`--gravity.solver=fft`, or 3D particle–particle particle–mesh gravity
+with `--gravity.solver=p3m`. All four solvers accept
 `--run.mode=multipole`, `james` or `periodic` and `--grid.order=2` or `4`.
 For a square mesh add `--gravity.dimensions=2` to an FMM or FFT run.
 
@@ -478,6 +479,48 @@ cosine wave on a uniform background. Both print whole-domain relative L2
 errors in potential and acceleration. Multigrid also prints its residuals.
 `--output.enabled=false` skips the cell-centered `gravity_<mode>.csv` with
 columns `x,y,z,rho,phi,gx,gy,gz` (omit `z,gz` in 2D).
+
+#### P3M gravity
+
+```sh
+./build/octoII --run.problem=gravity --run.mode=periodic --gravity.solver=p3m \
+  --grid.cellsPerAxis=32 --grid.order=4 --output.enabled=false
+./build/octoII --run.problem=dark_matter --gravity.solver=p3m \
+  --grid.cellsPerAxis=32 --initial.particleCount=4096 --run.finalTime=0.01
+```
+
+P³M uses FFTW3 on the CPU. Distributed runs use the same HPX 2 and
+`OCTOII_DISTRIBUTED_GRAVITY=ON` build as [Fourier gravity](#fourier-gravity).
+The [P³M algorithm](https://arxiv.org/abs/astro-ph/9805096) splits gravity
+into a mesh calculation and a direct sum over nearby sources. OctoII uses
+the Gaussian split of [Springel (2005), equations 20–21](https://arxiv.org/pdf/astro-ph/0505010#page=8).
+For mesh spacing $h$ and split length $s$, the long-range periodic multiplier
+is $-4\pi G\exp(-k^2s^2)/k^2$ for $k\ne 0$. The direct potential per unit
+mass is $-G\operatorname{erfc}(r/(2s))/r$ outside the softened core.
+
+* **Grid gravity** treats cell masses as centered sources. The
+  [short-range stencil](src/gravity_p3m_grid.hpp) uses $s=0.6h$ and
+  $r<3h$. The finite self coefficient makes the stencil integral equal
+  to $-4\pi Gs^2$. Both isolated modes use a zero-padded convolution
+  with $-G\operatorname{erf}(r/(2s))/r$. The grid gradient acts on the
+  combined potential. Static runs support orders 2, 4 and 6, and pure gas
+  AMR uses its usual second-order projection. Slab owners exchange up to
+  two neighboring source planes per face for the direct sum.
+* **Standalone dark matter** uses $s=h$ and removes the two CIC windows
+  from the filtered Fourier multiplier. A [chaining mesh](src/dark_matter_p3m.hpp)
+  finds distinct particle pairs and their periodic images with $r<5h$.
+  Inside $b=h/4$ the Newtonian potential is replaced by the uniform-sphere
+  potential $-G(3-r^2/b^2)/(2b)$ before subtracting the smooth contribution.
+  The displacement limits use $b$. The energy diagnostic includes
+  the CIC mesh binding energy and the pair potential shifted to zero
+  at the cutoff. Kicks remove the net force. A periodic box can
+  [exchange angular momentum with its images](https://arxiv.org/abs/1312.7008),
+  so P³M omits the global torque correction.
+  Checkpoints require the same gravity solver when restarting.
+
+P³M requires three dimensions. Mixed gas and particle evolution
+(`gravity.darkMatter=true`, including `cosmology_3d`) is unsupported.
+For a particle-only cosmological start use `--run.problem=dark_matter --run.mode=2lpt`.
 
 #### Fourier gravity
 
@@ -509,8 +552,8 @@ mpiexec -n 2 ./build-fft/octoII --hpx:localities=2 --hpx:threads=1 \
   --grid.cellsPerAxis=64 --grid.order=4
 ```
 
-The distributed static driver accepts FFT with `periodic`, `multipole` or
-`james` in 2D and 3D. For [isolated multigrid](benchmark/gravity_compare/isolated.md)
+The distributed static driver accepts FFT in 2D and 3D and P³M in 3D
+with `periodic`, `multipole` or `james`. For [isolated multigrid](benchmark/gravity_compare/isolated.md)
 use the same build and launch with `--gravity.solver=multigrid`,
 `--run.mode=multipole`, `--gravity.dimensions=3` and `--grid.order=2`.
 The exterior degree is set by `--gravity.multipoleDegree` (0 through 16).
@@ -700,7 +743,7 @@ the initial fractional coordinate. This mode defaults to $32^3$ particles
 and requires a cube count. Both examples have total mass 0.001 by default.
 The mesh width must be a power of two of at least four. `grid.order` selects
 the second- or fourth-order gradient and, for multigrid, the matching
-Poisson stencil.
+Poisson stencil. Local FFT and P³M also accept a sixth-order gradient.
 
 ```sh
 ./build/octoII --run.problem=dark_matter --grid.cellsPerAxis=32 \
@@ -729,11 +772,11 @@ and [RAMSES, section 2.2](https://www.aanda.org/articles/aa/pdf/2002/13/aa1593.p
 As in [GADGET-2, equations 27–30](https://arxiv.org/pdf/astro-ph/0505010#page=11),
 each kick integrates $dt/a$ over its physical half step and the drift integrates
 $dt/a^2$ over the whole step. Each step needs one new solve after initialization.
-The mesh sets the short-range force resolution. There are no particle collisions
-or subcell pair corrections.
+The mesh sets the force resolution unless [P³M](#p3m-gravity) is selected.
+P³M adds subcell pair forces. All choices evolve collisionless particles.
 
 The [self-gravity kicks](benchmark/amr_gravity.md#force-and-torque-at-synchronization)
-cancel total force and torque to roundoff. On coupled grids the correction
+cancel total force and, except for P³M, torque to roundoff. On coupled grids the correction
 includes particles and gas on all active levels, even with hydro subcycling.
 The center of mass follows the total momentum, with the appropriate drift
 time and changes from material crossing the periodic seams.
@@ -782,8 +825,9 @@ overlaps, using equal-mass dark matter and the current expansion epoch.
 
 Add `--amr.distributed=true` to the standalone `dark_matter` problem with
 at least two HPX localities. The distributed solver uses second-order forces
-on a uniform periodic mesh with multigrid or [FFT](#fourier-gravity). Fourth-order and FMM runs
-use the local solver. The sphere and wave use the ordinary HPX build.
+on a uniform periodic mesh with multigrid, [FFT](#fourier-gravity) or P³M.
+Higher-order and FMM runs use the local solver. Enable
+`OCTOII_DISTRIBUTED_GRAVITY` for FFT or P³M.
 For fresh distributed `2lpt` starts enable
 [`OCTOII_DISTRIBUTED_2LPT`](BOLTZMANN.md#distributed-generation-with-hpxfft).
 
@@ -797,8 +841,10 @@ mpiexec -n 2 ./build-lpt/octoII --hpx:localities=2 --hpx:threads=1 \
 Each worker evolves its own consecutive particle IDs. For 2LPT these are
 the rows produced by its local transform slab. Cloud-in-cell queries follow
 the wrapped positions to the one or two Poisson slabs that own their cells.
-The slab owners deposit in ID order and return interpolated forces. The
-workers pass the running force and torque sums in ID order, then use the
+P³M extends these same four-double requests to the slabs that can have
+targets within the cutoff. The slab owners deposit in ID order, add any
+direct pair contributions and return the acceleration and potential. The
+workers pass the running force and any torque sums in ID order, then use the
 same correction and global timestep bounds for both kicks. Empty owners
 still join each exchange. See [PMFAST](https://arxiv.org/abs/astro-ph/0402443)
 for slab decomposition and [FastPM §2.2](https://arxiv.org/pdf/1603.00476#page=3)
@@ -7470,8 +7516,9 @@ C++23 templates and do not measure their performance.
 ## Nodal Euler
 
 The Euler driver supports [uniform SIMD](include/nodal_simd.hpp) and
-[adaptive](src/nodal_amr.cpp) nodal DG on a periodic unit square with one
-HPX locality. Run the axis-aligned Sod tube with either integrator.
+[adaptive](src/nodal_amr.cpp) nodal DG on a periodic unit square. The
+adaptive solver runs on one or more HPX localities. Run the axis-aligned
+Sod tube with either integrator.
 
 ```sh
 ./build/octoII --run.problem=sod --hydro.reconstruction=nodal --output.enabled=false
@@ -7493,20 +7540,46 @@ four-cell tiles. For fixed-size leaves use `--amr.layout=octree` and
 an even `--amr.blockSize` that divides the base width. The patch layout
 also requires a base width divisible by four. Relative jumps in mean
 density or energy of at least `--amr.threshold` trigger refinement.
-The grid retains refined cells down to half that threshold. After initial
-refinement, the driver rechecks the mesh every `--amr.regridInterval`
-accepted steps (default four, zero freezes the mesh).
+The grid retains refined cells down to half that threshold. Clustered
+patches are split into rectangles up to four tiles across so that a
+uniform region can be partitioned among owners.
 
-Both integrators advance all active levels together. Leave
-`--amr.subcycle=false` and `--amr.distributed=false` at their nodal
-defaults. The [adaptive step](src/nodal_amr_step.hpp) evaluates one HLLC
-flux per fine face node and time sample. Its projection back to the
-coarse face includes the subface area fraction. The two cells therefore
-receive opposite integrated fluxes. The [mesh transfer](src/nodal_amr_transfer.hpp)
-preserves the tensor cubic modes and contracts inadmissible nodal data
-toward a conservative mean. The adaptive driver reports the final active
-cell count, layout changes after initialization, and the number of mixed
-subfaces visited over accepted steps, counted once per step.
+With refinement, each child level takes `amr.ratio` steps per parent step
+by default. Use `--amr.subcycle=false` for synchronized stepping. The
+default regrid budget is four finest-level steps, rounded down to a whole
+number of coarse cycles with a minimum of one. An explicit
+`--amr.regridInterval` counts coarse cycles. Zero freezes the initial mesh.
+
+The [adaptive step](src/nodal_amr_step.hpp) projects each fine HLLC flux
+onto the coarse face with its subface area fraction. In subcycled RK,
+fine stages interpolate between the starting and provisional coarse
+traces. Refluxing replaces the provisional coarse flux integral with the
+accumulated fine flux. This linear time interpolation does not guarantee
+fourth-order accuracy at refinement boundaries. ADER interpolates the
+coarse space-time predictor at the fine Gauss times and delays the coarse
+correction until the integrated fine flux is available. A failed positivity
+check on any owner rolls back the entire cycle. [Mesh transfer](src/nodal_amr_transfer.hpp)
+preserves tensor cubic modes and contracts inadmissible nodal data toward
+a conservative mean.
+
+For two HPX localities, use the configured HPX launcher. For example,
+with HPX's MPI parcelport enabled, run
+
+```sh
+mpiexec -n 2 ./build/octoII --hpx:localities=2 --hpx:ini=hpx.parcel.mpi.enable=1 \
+  --run.problem=sod --hydro.reconstruction=nodal --amr.distributed=true \
+  --amr.layout=octree --amr.blockSize=2 --amr.levels=1 --grid.cellsPerAxis=28
+```
+
+[Patch owners](src/nodal_amr_workers.cpp) retain the nodal state until
+a regrid check, output, checkpoint, final time or `--amr.batchCycles`
+limit. The console assembles the hierarchy at those events. `bytes` and
+`packets` count logical face payloads and nonempty peer buffers, excluding
+reductions and HPX overhead. `transfer_bytes` and `transfer_packets` count
+the separate owner dispatch and return. `fine_steps` counts accepted steps
+on the finest occupied level. `cell_updates` counts active elements stepped,
+and `mixed_subfaces` counts coarse–fine subfaces once per fine step, including
+`remote_mixed_subfaces` across owners.
 
 HLLC supplies shared element fluxes. The low-order update uses local
 Lax–Friedrichs fluxes inside each element. [Cubic density bounds](benchmark/nodal_bounds.md)
@@ -7533,11 +7606,15 @@ nodes, including both traces, in a dataset named for the problem. Resume
 with `--checkpoint.restart=FILE`, the same problem, nodal reconstruction,
 width and pressure switch. Adaptive checkpoints include the active patch
 table after any scheduled regrid. Resume with the same level cap, ratio,
-layout and block size. Uniform nodal, adaptive nodal and modal checkpoints
-have distinct formats.
+layout, block size, stepping mode and regrid schedule. The number of HPX
+localities may change. Version 1 adaptive checkpoints require explicit
+`--amr.subcycle=false` when refined. Uniform nodal, adaptive nodal and
+modal checkpoints have distinct formats.
 
 The [standalone Sod comparison](benchmark/nodal_sod.md) remains available
 as `nodal_sod`. Build `nodal_tests` for the operator tests. With Python 3,
 build `octoII` and `check_nodal_output`, then run
 `ctest --test-dir build -R Problems.NodalEuler --output-on-failure`
-for the Python driver regression.
+for the Python driver regression. Configure `OCTOII_AMR_LAUNCHER` with a
+two-locality launch prefix to enable `AmrDistributed.NodalEuler`. Optionally
+set `OCTOII_AMR_THREE_LAUNCHER` to test restarting on three localities.

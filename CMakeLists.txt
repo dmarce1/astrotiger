@@ -95,6 +95,7 @@ set(octoII_src
   src/hydro_run.cpp
   src/nodal_run.cpp
   src/nodal_amr.cpp
+  src/nodal_amr_workers.cpp
   src/amr_gravity.cpp
   src/amr_resident.cpp
   src/amr_gas.cpp
@@ -1055,6 +1056,13 @@ if(BUILD_TESTING)
     add_test(NAME AmrDistributed.DarkMatter COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_dark_matter_distributed.py
       $<TARGET_FILE:octoII> ${dm_check_args})
+    if(OCTOII_DISTRIBUTED_GRAVITY)
+      add_test(NAME AmrDistributed.P3M COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_dark_matter_distributed.py
+        $<TARGET_FILE:octoII> --launcher "${OCTOII_AMR_LAUNCHER}" --p3m)
+      set_tests_properties(AmrDistributed.P3M PROPERTIES PROCESSORS 2 TIMEOUT 480
+        ENVIRONMENT "APEX_DISABLE=1")
+    endif()
     set_tests_properties(AmrDistributed.DarkMatter PROPERTIES PROCESSORS 2 TIMEOUT 480
       ENVIRONMENT "APEX_DISABLE=1")
   endif()
@@ -1114,6 +1122,26 @@ if(BUILD_TESTING)
   endforeach()
   problem_test(GravityFmmBadDimensions --run.problem=gravity --gravity.dimensions=2)
   problem_test(GravityBadSolver --run.problem=gravity --gravity.solver=unknown)
+  if(TARGET ${OCTOII_LOCAL_FFTW})
+    problem_test(P3MDarkMatter --run.problem=dark_matter --grid.cellsPerAxis=16
+      --initial.particleCount=37 --gravity.solver=p3m --run.finalTime=.0001)
+    problem_test(P3MAmr --run.problem=sedov_3d --grid.cellsPerAxis=8
+      --gravity.selfGravity=true --gravity.solver=p3m --run.finalTime=.0001)
+    problem_test(P3MJeans --run.problem=jeans_stable --gravity.solver=p3m
+      --grid.cellsPerAxis=8 --run.finalTime=.0001)
+    set_tests_properties(Problems.P3MDarkMatter Problems.P3MAmr Problems.P3MJeans
+      PROPERTIES PASS_REGULAR_EXPRESSION "solver=p3m")
+    problem_test(P3MMixed --run.problem=sedov_3d --grid.cellsPerAxis=8
+      --gravity.darkMatter=true --gravity.solver=p3m --run.finalTime=.0001)
+    problem_test(P3MPlanar --run.problem=gravity --gravity.solver=p3m --gravity.dimensions=2)
+    set_tests_properties(Problems.P3MMixed Problems.P3MPlanar PROPERTIES WILL_FAIL TRUE)
+    foreach(boundary IN ITEMS periodic multipole james)
+      problem_test(GravityP3m_${boundary} --run.problem=gravity --run.mode=${boundary}
+        --gravity.solver=p3m --grid.cellsPerAxis=16 --grid.order=4)
+      set_tests_properties(Problems.GravityP3m_${boundary} PROPERTIES
+        PASS_REGULAR_EXPRESSION "solver=p3m dimensions=3 phi_relative_l2=[0-9]")
+    endforeach()
+  endif()
   set_tests_properties(Problems.GravityFmmBadDimensions Problems.GravityBadSolver PROPERTIES WILL_FAIL TRUE)
   problem_test(GravityFmmDarkMatter --run.problem=dark_matter --grid.cellsPerAxis=8
     --initial.particleCount=37 --gravity.solver=fmm --run.finalTime=.0001)
@@ -1698,6 +1726,7 @@ if(BUILD_TESTING)
       $<TARGET_FILE:octoII> $<TARGET_FILE:check_nodal_output>)
     set_tests_properties(Problems.NodalEuler PROPERTIES TIMEOUT 180
       ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
+    include(cmake/nodal_distributed.cmake)
   endif()
   foreach(method rk ader)
     problem_test(WenoCoupled_${method} --run.problem=radiation_hydro_3d --grid.cellsPerAxis=4
@@ -1804,7 +1833,8 @@ if(BUILD_TESTING)
     endif()
   endif()
 
-  add_executable(dark_matter_tests tests/test_dark_matter.cpp tests/test_lightcone.cpp)
+  add_executable(dark_matter_tests tests/test_dark_matter.cpp tests/test_lightcone.cpp tests/test_p3m.cpp)
+  target_include_directories(dark_matter_tests PRIVATE src)
   target_link_libraries(dark_matter_tests PRIVATE dark_matter HDF5::HDF5 GTest::gtest_main)
   target_compile_options(dark_matter_tests PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)

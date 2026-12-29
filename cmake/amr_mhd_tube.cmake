@@ -31,10 +31,16 @@ if(BUILD_TESTING)
   target_link_libraries(amr_volume_mhd_restart_tests PRIVATE amr_mhd_tube)
   target_compile_options(amr_volume_mhd_restart_tests PRIVATE ${CXX_FLAGS})
   if(OCTOII_AMR_LAUNCHER)
+    set(ct_restart_launch --launcher "${OCTOII_AMR_LAUNCHER}")
+    set(ct_restart_sites 2)
+    if(OCTOII_AMR_THREE_LAUNCHER)
+      list(APPEND ct_restart_launch --three "${OCTOII_AMR_THREE_LAUNCHER}")
+      set(ct_restart_sites 3)
+    endif()
     add_test(NAME AmrMhdTube.volume_mhd_restart COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_volume_mhd_restart.py
-      $<TARGET_FILE:amr_volume_mhd_restart_tests> --launcher "${OCTOII_AMR_LAUNCHER}")
-    set_tests_properties(AmrMhdTube.volume_mhd_restart PROPERTIES PROCESSORS 2 TIMEOUT 600
+      $<TARGET_FILE:amr_volume_mhd_restart_tests> ${ct_restart_launch})
+    set_tests_properties(AmrMhdTube.volume_mhd_restart PROPERTIES PROCESSORS ${ct_restart_sites} TIMEOUT 600
       ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
   endif()
 endif()

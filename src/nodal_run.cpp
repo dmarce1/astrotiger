@@ -20,10 +20,10 @@ void checkNodalHydro(Options const &options, std::string_view name) {
         options.gravity.selfGravity || options.gravity.darkMatter)
         throw std::invalid_argument("Nodal DG requires periodic 2D Newtonian ideal gas hydro "
                                     "with gamma=5/3 and no species, reactions or gravity");
-    if (options.amr.distributed || amr::distributed::sites() > 1)
-        throw std::invalid_argument("Nodal DG requires one HPX locality");
-    if (options.amr.subcycle)
-        throw std::invalid_argument("Nodal AMR requires synchronized steps (amr.subcycle=false)");
+    if (amr::distributed::sites() > 1 && !options.amr.distributed)
+        throw std::invalid_argument("Multiple nodal DG localities require --amr.distributed=true");
+    if (options.amr.distributed && !options.amr.levels && options.amr.layout != "octree")
+        throw std::invalid_argument("Distributed nodal DG requires refinement or the octree layout");
     if (options.grid.order && options.grid.order != kNodalOrder)
         throw std::invalid_argument("Nodal DG requires grid.order=4");
     int const width = options.grid.cellsPerAxis;

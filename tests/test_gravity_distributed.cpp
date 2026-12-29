@@ -36,12 +36,14 @@ void check(bool success, char const *reason) {
         throw std::runtime_error(reason);
 }
 
-void fields(int dimensions, int order, Boundary boundary, int n = 8) {
+void fields(int dimensions, int order, Boundary boundary, int n = 8, Method method = Method::fft) {
     constexpr double length = 3.25, G = 0.625;
     int const g = order / 2, nz = dimensions == 2 ? 1 : n;
-    gravity::DistributedFft slab(n, length, G, boundary, dimensions, order);
+    using Split = gravity::DistributedFft::Split;
+    gravity::DistributedFft slab(n, length, G, boundary, dimensions, order,
+        method == Method::p3m ? Split::grid : Split::none);
     gravity::Solver serial(n, length, {.boundary = boundary, .order = order,
-        .gravitationalConstant = G, .method = Method::fft, .dimensions = dimensions});
+        .gravitationalConstant = G, .method = method, .dimensions = dimensions});
     int const first = slab.firstPlane(), end = first + slab.planeCount();
     bool ok = slab.spacing() == length / n &&
         slab.scalarSource().size() == std::size_t(end - first) * n * nz;
@@ -352,9 +354,9 @@ void wideForce(int d, int order) {
     check(ok, "Intermediate overflow in a finite distributed force");
 }
 
-void checkAdapter() {
+void checkAdapter(Method method) {
     constexpr int n = 8;
-    dist::PeriodicPoisson field(n, 1., 1., 0, false, Method::fft);
+    dist::PeriodicPoisson field(n, 1., 1., 0, false, method);
     auto density = field.scalarSource();
     auto out = density.begin();
     for (int i = field.firstPlane(); i < field.firstPlane() + field.planeCount(); ++i)
@@ -391,7 +393,15 @@ int run(hpx::program_options::variables_map &options) {
         for (int d : {2, 3})
             for (int order : {2, 4, 6})
                 wideForce(d, order);
-        checkAdapter();
+        for (int order : {2, 4, 6})
+            for (auto boundary : {Boundary::periodic, Boundary::multipole, Boundary::james})
+                fields(3, order, boundary, 8, Method::p3m);
+        for (auto boundary : {Boundary::periodic, Boundary::multipole}) {
+            fields(3, 2, boundary, 2, Method::p3m);
+            fields(3, 4, boundary, 16, Method::p3m);
+        }
+        checkAdapter(Method::fft);
+        checkAdapter(Method::p3m);
         periodicTree(4);
         periodicTree(64);
         isolatedMultigrid(4, 0);
@@ -425,6 +435,11 @@ int run(hpx::program_options::variables_map &options) {
                         options.run.mode = mode;
                         problems::runGravity(options);
                     }
+                }
+                options.gravity.solver = Method::p3m;
+                for (auto mode : {"periodic", "multipole"}) {
+                    options.run.mode = mode;
+                    problems::runGravity(options);
                 }
                 options.run.mode = "multipole";
                 options.gravity.dimensions = 3;
