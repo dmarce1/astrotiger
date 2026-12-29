@@ -1,5 +1,11 @@
 // Included in amr_poisson.cpp. Plane numbering is local to a level.
 struct Level {
+    struct Route {
+        int src, dst;
+        size_t from, to, size;
+    };
+    // Routes to this coarse owner and back to the next finer grid.
+    std::array<std::vector<Route>, 2> routes;
     Slabs slabs;
     Range x;
     size_t plane;
