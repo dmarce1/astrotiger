@@ -29,6 +29,7 @@
 #include "nuclear.hpp"
 #endif
 #include "linear_gr.hpp"
+#include "nodal_run.hpp"
 #include "options.hpp"
 #include "problem_catalog.hpp"
 #include "problems.hpp"
@@ -624,6 +625,8 @@ void list() {
 
 void run(Options const& options) {
     std::string name = detail::normalize(options.run.problem);
+    bool const useNodal = options.hydro.nodal();
+    if (useNodal) checkNodalHydro(options, name);
     bool const mmsAlias = name == "mms";
     if (mmsAlias) {
         detail::checkMode(name, options.run.mode, detail::mms);
@@ -838,9 +841,9 @@ void run(Options const& options) {
         int const defaultOrder = radiationFV || fixedMHD ? 1 : (gravity || periodicDG) ? kHydro.order : p.mesh.order;
         Run const request{selected, options.run.finalTime ? options.run.finalTime : p.finalTime,
             options.grid.cellsPerAxis ? options.grid.cellsPerAxis : p.mesh.width,
-            options.grid.order ? options.grid.order : defaultOrder,
-            options.output.enabled,
-            options.output.interval, options.checkpoint.restart, options.checkpoint.interval, srhd,
+            options.grid.order ? options.grid.order : (useNodal ? kNodalOrder : defaultOrder),
+            options.output.enabled, options.output.interval,
+            options.checkpoint.restart, options.checkpoint.interval, srhd,
             options.hydro.srhdSolver, options.hydro.integrator};
         if (!std::isfinite(request.finalTime) || (p.finalTime && request.finalTime <= 0) ||
             request.order < 1 || request.width < 1) {
@@ -922,8 +925,8 @@ void run(Options const& options) {
                 throw std::invalid_argument(name + " AMR shock would leave the domain");
             }
         }
-        if (!pn && !spacetime && !mms && !fvMHD && !campaignCase && !literatureGravity &&
-            !literatureHydro && !fixedHydro && !fixedMHD && !radiationFV &&
+        if (!useNodal && !pn && !spacetime && !mms && !fvMHD && !campaignCase &&
+            !literatureGravity && !literatureHydro && !fixedHydro && !fixedMHD && !radiationFV &&
             ((!adaptive && request.width != p.mesh.width) ||
                 (grayDG ? request.order > 4 : request.order != p.mesh.order))) {
             throw std::invalid_argument(name + " requires grid.cellsPerAxis=" +
@@ -952,8 +955,7 @@ void run(Options const& options) {
 #endif
         std::printf("problem=%s final_time=%.12g width=%d order=%d integrator=%s\n", selected.data(),
             request.finalTime, request.width, request.order, integrator);
-        if (options.hydro.weno())
-            std::printf("hydro.reconstruction=weno\n");
+        if (options.hydro.weno()) std::printf("hydro.reconstruction=weno\n");
         if (options.hydro.species) {
             std::printf("hydro.species=%d\n", options.hydro.species);
             if (!options.hydro.composition.empty()) {

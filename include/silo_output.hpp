@@ -225,8 +225,10 @@ inline void recordFrame(
     }
 }
 
-template <int dimensions, int width, typename T>
-void writeSilo(std::string const& base, int cycle, double time, T h, auto const& fields,
+// The caller supplies coordinate storage for either a static or runtime mesh width.
+template <int dimensions, typename T, std::size_t extent>
+void writeSiloGrid(std::span<T, extent> first, std::string const &base, int cycle, double time,
+    T h, auto const &fields,
     std::vector<std::string> const& names, bool restart = false,
     std::span<double const> species = {}, std::array<int, dimensions> const& origin = {}) {
     static_assert(dimensions >= 1 && dimensions <= 3);
@@ -235,7 +237,10 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
     static_assert(std::is_same_v<Value, float> || std::is_same_v<Value, double>);
     constexpr int kCoordinateType = std::is_same_v<T, float> ? DB_FLOAT : DB_DOUBLE;
     constexpr int kFieldType = std::is_same_v<Value, float> ? DB_FLOAT : DB_DOUBLE;
-    constexpr auto kCells = ipow(std::size_t(width), dimensions);
+    if (first.size() < 2 || first.size() > std::numeric_limits<int>::max())
+        throw std::invalid_argument("Invalid Silo axis size");
+    int const width = int(first.size()) - 1;
+    auto const kCells = ipow(std::size_t(width), dimensions);
     auto const filename = base + "." + std::to_string(cycle) + ".silo";
     output_detail::PendingOutput pending(filename + ".tmp");
     // Reserve the path ourselves. Some Silo HDF5 builds reject
@@ -255,7 +260,6 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
         throw std::runtime_error("Cannot initialize Silo output " + filename);
     }
 
-    std::array<T, width + 1> first;
     std::array<std::vector<T>, dimensions - 1> shifted;
     std::array<void const*, dimensions> coordinates;
     auto const fillAxis = [&](auto& axis, int offset) {
@@ -311,6 +315,15 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
     }
     pending.publish(filename);
     recordFrame(base + ".visit", std::filesystem::path(filename).filename(), cycle, restart);
+}
+
+template <int dimensions, int width, typename T>
+void writeSilo(std::string const &base, int cycle, double time, T h, auto const &fields,
+    std::vector<std::string> const &names, bool restart = false,
+    std::span<double const> species = {}, std::array<int, dimensions> const &origin = {}) {
+    std::array<T, width + 1> first;
+    writeSiloGrid<dimensions>(std::span(first), base, cycle, time, h, fields, names, restart,
+        species, origin);
 }
 
 }    // namespace visualization
