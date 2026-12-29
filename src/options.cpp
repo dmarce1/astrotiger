@@ -862,7 +862,7 @@ bool processOptions(int argc, char* argv[]) {
     bool const refined = opts.amr.levels > 0 || opts.amr.radiationLevels > 0;
     bool const fld = benchmark == "radiation_fld" || benchmark == "fld";
     if (!values.count("amr.subcycle"))
-        opts.amr.subcycle = refined && !fld;
+        opts.amr.subcycle = refined && !fld && !opts.hydro.nodal();
     if (fld && opts.amr.subcycle)
         throw std::invalid_argument("FLD solves all occupied levels in one synchronized step");
     opts.amr.regridByFineStep = opts.amr.subcycle && !values.count("amr.regridInterval");

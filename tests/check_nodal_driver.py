@@ -34,7 +34,8 @@ def check_steps(row, stages, start=0):
     count = int(row["steps"]) - start
     check(count > 0 and int(row["stages"]) == stages, row)
     # Four lines per axis, three internal interfaces per line.
-    check(int(row["interfaces"]) == 24 * int(row["width"])**2 * stages * count, row)
+    updates = int(row.get("cell_updates", int(row["width"])**2 * count))
+    check(int(row["interfaces"]) == 24 * updates * stages, row)
     for key in ("min_density", "min_pressure", "min_tau", "min_fv_pressure"):
         check(0 < float(row[key]) < math.inf, row)
 
@@ -71,9 +72,56 @@ def check_sod(root, method, stages):
            reject="Invalid nodal checkpoint state")
 
 
+def check_amr(root, method, stages):
+    moving = method == "rk"
+    layout, width, end = ("octree", 28, "0.025") if moving else ("patch", 40, "0.004")
+    direct, resumed = root / layout, root / (layout + "_restart")
+    direct.mkdir()
+    resumed.mkdir()
+    args = ["--run.problem=sod", f"--grid.cellsPerAxis={width}", f"--run.finalTime={end}",
+            f"--hydro.integrator={method}", "--checkpoint.interval=2", "--output.interval=0",
+            "--amr.levels=1", f"--amr.layout={layout}"]
+    if moving:
+        args.extend(["--amr.blockSize=2", "--amr.regridInterval=1"])
+    else:
+        args.append("--amr.regridInterval=0")
+    row = invoke(direct, *args)
+    check_steps(row, stages)
+    steps = int(row["steps"])
+    check(steps > 2 and 0 < int(row["limited"]) < int(row["interfaces"]), row)
+    check(row["layout"] == layout and row["stepping"] == "synchronized", row)
+    check(width**2 < int(row["cells"]) < 4 * width**2 and int(row["mixed_subfaces"]) > 0, row)
+    check(int(row["finest_level"]) == 1 and (int(row["layout_changes"]) > 0) == moving, row)
+    restart = f"--checkpoint.restart={direct / 'X.2.chk.h5'}"
+    again = invoke(resumed, *args, restart)
+    check_steps(again, stages, start=2)
+    for key in ("steps", "mass", "energy", "cells", "patches"):
+        check(row[key] == again[key], (row, again))
+    subprocess.run([str(Path(sys.argv[2]).resolve()), "amr", str(steps), str(resumed), end],
+                   cwd=direct, check=True, timeout=30)
+    invoke(resumed, *args, restart, "--amr.ratio=3", reject="checkpoint ratio")
+
+
 def main(root):
     for method, stages in (("rk", 10), ("ader", 1)):
         check_sod(root, method, stages)
+        check_amr(root, method, stages)
+    base = invoke(root, "--amr.layout=octree", "--grid.cellsPerAxis=12",
+                  "--output.enabled=false", "--run.finalTime=0.0001")
+    check_steps(base, 10)
+    check(base["cells"] == "144" and base["finest_level"] == base["mixed_subfaces"] == "0", base)
+    for name in ("sedov", "kelvin_helmholtz", "gresho"):
+        row = invoke(root, f"--run.problem={name}", "--grid.cellsPerAxis=12",
+                     "--amr.layout=octree", "--amr.blockSize=2", "--amr.levels=1",
+                     "--amr.ratio=3", "--output.enabled=false", "--run.finalTime=0.0001")
+        check_steps(row, 10)
+        check(row["ratio"] == "3", row)
+        if name == "sedov":
+            check(int(row["mixed_subfaces"]) and abs(float(row["energy"]) - 1.00015) < 1.e-12, row)
+    row = invoke(root, "--grid.cellsPerAxis=12", "--amr.layout=octree", "--amr.levels=2",
+                 "--amr.blockSize=2", "--output.enabled=false", "--run.finalTime=0.0001")
+    check_steps(row, 10)
+    check(row["finest_level"] == "2" and int(row["mixed_subfaces"]), row)
     for name, width in (("blast", 10), ("kelvin-helmholtz", 9), ("gresho", 9)):
         row = invoke(root, f"--run.problem={name}", f"--grid.cellsPerAxis={width}",
                      "--grid.order=4", "--output.enabled=false", "--run.finalTime=0.0001")
@@ -89,8 +137,9 @@ def main(root):
         (["--hydro.gamma=1.4"], "gamma=5/3"),
         (["--hydro.dualEnergy.pressureSwitch=1e308"], "pressureSwitch"),
         (["--hydro.dualEnergy.updateSwitch=0.25"], "updateSwitch"),
-        (["--amr.levels=1"], "uniform grid"),
-        (["--amr.layout=octree"], "uniform grid"),
+        (["--amr.levels=1", "--amr.subcycle=true"], "synchronized"),
+        (["--amr.levels=1", "--amr.distributed=true"], "one HPX locality"),
+        (["--amr.layout=octree", "--amr.blockSize=3"], "block size"),
         (["--grid.order=3"], "grid.order=4"),
         (["--grid.cellsPerAxis=10"], "divisible by four"),
         (["--run.problem=sedov", "--grid.cellsPerAxis=9"], "even grid.cellsPerAxis"),
