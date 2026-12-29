@@ -15,8 +15,19 @@
 #include "amr_hydro.hpp"
 #include "amr_hydro_vote.hpp"
 #include "amr_transfer.hpp"
+#include "options.hpp"
 
 namespace amr {
+
+// Fresh Euler meshes have no evolved shadow yet. Its discrepancy threshold
+// is independent of the jump threshold used to resolve the initial data.
+template <class Mesh>
+int refineInitialMesh(Mesh &mesh, Options::Amr const &options) {
+    double const jump = options.shadow ? Options::Amr{}.threshold : options.threshold;
+    int changes = 0;
+    while (changes < mesh.maxLevel() && mesh.adapt(jump)) ++changes;
+    return changes;
+}
 
 namespace shadow {
 inline int baseWidth(int width) {
