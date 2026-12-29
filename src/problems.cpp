@@ -386,7 +386,8 @@ namespace {
             return {"runLiteratureGravity", p.finalTime == 0 ? Modes(isolatedModes) : Modes{}};
         }
         if (p.solve == runLiteratureHydro) {
-            auto const route = (name == "implosion" || name == "double_mach") ? Route::fixedHydro :
+            auto const route = (name == "implosion" || name == "double_mach" || name == "keplerian_disk") ?
+                Route::fixedHydro :
                 name == "noh_wall" ? Route::nohWall :
                 name == "noh_corner" ? Route::nohCorner :
                 name == "leblanc" ? Route::leblanc :
@@ -973,7 +974,7 @@ void run(Options const& options) {
             if (!name.ends_with("_3d"))
                 runAmrPlanarFv(request);
             else if (name == "implosion_3d" || name == "noh_3d" || name == "rayleigh_taylor_3d" ||
-                     name == "double_mach_3d")
+                     name == "double_mach_3d" || name == "keplerian_disk_3d")
                 runAmrVolumePhysical(request);
             else
                 runAmrVolumeTube(request);

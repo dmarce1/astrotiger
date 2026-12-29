@@ -421,7 +421,7 @@ def check_fixed_hydro(records, name):
     check(row["driver"] == driver and row["default_order"] == order
           and row["distributed_amr_layouts"] == ["octree"] and row["modes"] == ["newtonian"],
           f"Incorrect {name} capabilities")
-    air = name not in ("leblanc_3d", "noh_wall_3d", "noh", "noh_3d", "rayleigh_taylor", "rayleigh_taylor_3d")
+    air = name.removesuffix("_3d") not in ("leblanc", "noh_wall", "noh", "rayleigh_taylor", "keplerian_disk")
     end = "0.0001" if name == "interacting_blasts_3d" else "0.001"
     problem = "--run.problem=" + name.replace("_", "-")
     width = 64 if planar_dg else 16
@@ -441,10 +441,16 @@ def check_fixed_hydro(records, name):
     log = run()
     check(f"problem={name} " in log and "width=16 order=1 " in log and "remote_cells=" in log
           and ("nz=16 " if volume else "ny=16 ") in log and "mass_error=" in log, f"Wrong {name} solver")
+    limited = name in ("double_mach_3d", "keplerian_disk_3d")
+    if limited:
+        run("grid.cellsPerAxis <= 32", **{"grid.cellsPerAxis": 34})
+    if name.startswith("keplerian_disk"):
+        for field in ("angular_momentum", "angular_change", "circular_speed_l1", "gravity_impulse_x",
+                      "gravity_impulse_y", "work"):
+            check(f"{field}=" in log, f"Missing {field} for {name}")
+        run("exceeds the benchmark final time", **{"run.finalTime": 6.331})
     if name.startswith("double_mach"):
         check("nx=64 " in log and "ny=16 " in log, f"Lost 4:1 aspect ratio for {name}")
-        if volume:
-            run("grid.cellsPerAxis <= 32", **{"grid.cellsPerAxis": 34})
     if name.startswith("rayleigh_taylor"):
         check("work=" in log and "gravity_impulse=" in log and "kinetic_y=" in log,
               f"Missing gravity terms for {name}")
@@ -460,7 +466,7 @@ def check_fixed_hydro(records, name):
             ("amr.regridInterval", 1, "--amr.regridInterval=0"),
             ("amr.partition", "morton", "3D partitioning"),
             ("amr.blockSize", 3, "even block size"),
-            ("grid.cellsPerAxis", 66, "grid.cellsPerAxis <= 32" if name == "double_mach_3d" else "even block size"),
+            ("grid.cellsPerAxis", 66, "grid.cellsPerAxis <= 32" if limited else "even block size"),
             ("grid.boxLength", 2, length.get(name, "requires --grid.boxLength=1")),
             ("hydro.gamma", None if air else 1.4, "gamma=1.4" if air else "gamma=5/3"),
             ("hydro.integrator", "ader", "requires RK"),
@@ -552,7 +558,7 @@ def main():
     for name in ("double_rarefaction_3d", "shu_osher_3d", "interacting_blasts_3d", "leblanc_3d", "noh_wall_3d"):
         check_fixed_hydro(records, name)
     for name in ("noh", "noh_3d", "implosion", "implosion_3d", "rayleigh_taylor", "rayleigh_taylor_3d",
-                 "double_mach", "double_mach_3d"):
+                 "double_mach", "double_mach_3d", "keplerian_disk", "keplerian_disk_3d"):
         check_fixed_hydro(records, name)
     check_resident_fld()
     for name in ("gaussian_pulse", "gaussian_pulse_m1"):

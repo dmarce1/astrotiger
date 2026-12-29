@@ -149,7 +149,8 @@ inline bool fixedVolume(std::string_view name) {
         return false;
     name.remove_suffix(3);
     return airTube(name) || name == "leblanc" || name == "noh_wall" ||
-        name == "implosion" || name == "noh" || name == "rayleigh_taylor" || name == "double_mach";
+        name == "implosion" || name == "noh" || name == "rayleigh_taylor" || name == "double_mach" ||
+        name == "keplerian_disk";
 }
 
 inline void checkFixedHydro(std::string const &name, Options const &options, Run const &run, double end) {
@@ -160,8 +161,7 @@ inline void checkFixedHydro(std::string const &name, Options const &options, Run
         throw std::invalid_argument(name + " AMR requires amr.layout=octree, amr.levels=1 and amr.ratio=2");
     if (a.regridInterval)
         throw std::invalid_argument(name + " AMR requires --amr.regridInterval=0");
-    // Double Mach reflection has four times as many cells in x as in y or z.
-    if (name == "double_mach_3d" && run.width > 32)
+    if ((name == "double_mach_3d" || name == "keplerian_disk_3d") && run.width > 32)
         throw std::invalid_argument(name + " AMR requires grid.cellsPerAxis <= 32");
     if (run.width < 4 || !amr::fitsHierarchy<3>(run.width, a.levels, 128) ||
         a.blockSize < 2 || a.blockSize % 2 || run.width % a.blockSize)
@@ -203,7 +203,8 @@ inline void checkBoundaryFV(std::string const &name, Options const &options) {
         throw std::invalid_argument(name + " AMR does not support batching or 3D partitioning");
     }
     if (!a.distributed && amr::distributed::sites() > 1) {
-        if (air || profile == "noh" || profile == "rayleigh_taylor" || acoustic(name) || name.ends_with("_3d"))
+        if (air || profile == "noh" || profile == "rayleigh_taylor" || profile == "keplerian_disk" ||
+            acoustic(name) || name.ends_with("_3d"))
             throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
         throw std::invalid_argument(name == "leblanc" ? "Multiple LeBlanc localities require amr.distributed" :
             name == "noh_corner" ? "Multiple Noh corner localities require amr.distributed" :
