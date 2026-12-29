@@ -25,6 +25,7 @@
 #include "checkpoint_dataset.hpp"
 #include "constants.hpp"
 #include "fld_checkpoint.hpp"
+#include "fld_profile.hpp"
 #include "options.hpp"
 #include "pending_output.hpp"
 
@@ -290,39 +291,6 @@ void restoreUniformCut(Layout &layout, int width) {
 
 // Consume the same layout-ordered blocks as HDF5, including blocks which
 // straddle patches. Keep only the current position and the stream buffer.
-struct Profile {
-    std::ofstream out;
-    double length;
-    std::size_t patch = 0, used = 0;
-
-    void write(Layout const &layout, int width, std::span<double const> rows) {
-        while (!rows.empty()) {
-            auto const &[level, box] = layout[patch];
-            double const dx = length / (width * amr::refinementPower(level));
-            auto const n = std::min<std::size_t>(rows.size() / 2, box.volume() - used);
-            auto offset = used;
-            int x[3];
-            for (int d = 2; d >= 0; --d) {
-                x[d] = box.lowerBound(d) + int(offset % box.span(d));
-                offset /= box.span(d);
-            }
-            for (std::size_t i = 0; i < n; ++i) {
-                for (int v : x) out << (v + .5) * dx << ',';
-                out << rows[2 * i] << ',' << rows[2 * i + 1] << ',' << rows[2 * i] << ','
-                    << level << ',' << dx << '\n';
-                for (int d = 2; d >= 0 && ++x[d] == box.upperBound(d); --d)
-                    x[d] = box.lowerBound(d);
-            }
-            rows = rows.subspan(2 * n);
-            used += n;
-            if (used == std::size_t(box.volume())) {
-                ++patch;
-                used = 0;
-            }
-        }
-    }
-};
-
 template <bool Writing>
 GrayStream fields(File &file, Layout const &layout, int width, auto &values, Profile *profile = nullptr) {
     auto const sites = d::sites(), me = d::rank();
@@ -477,7 +445,7 @@ GrayStream GrayCheckpoint::save(Token key, std::string const &path,
             require(out.is_open(), "unable to create FLD profile");
             text.owned = true;
             out.exceptions(std::ios::badbit | std::ios::failbit);
-            out << "x,y,z,E,gas_energy,E_g0,level,dx\n" << std::setprecision(17);
+            profile->columns();
         }
     });
     if (!path.empty()) {

@@ -7,6 +7,7 @@
 #include <string>
 
 #include "fld_group_owner.hpp"
+#include "fld_run_history.hpp"
 
 namespace fld {
 
@@ -27,12 +28,14 @@ public:
     // All sites call in the same order, outside advance and regrid.
     // Set amr.distributed=true on every run for a changed site count.
     // Uniform native x slabs are recut for the destination partition.
-    static GroupStream save(GroupToken key, std::string const &path);
+    // An optional final CSV and checkpoint share the same row stream.
+    static GroupStream save(GroupToken key, std::string const &path,
+        RunHistory const *history = nullptr, std::string const &csv = {});
 
     // key=0 for a cold open. Each live replacement needs a fresh token.
     // The optional local review sees the rebuilt state before publication.
     static GroupStream load(GroupToken key, GroupToken next, GroupSetup const &expected,
-        std::string const &path, double finalTime, Review const &review = {});
+        std::string const &path, double finalTime, Review const &review = {}, RunHistory *history = nullptr);
 };
 
 }    // namespace fld

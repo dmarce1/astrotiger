@@ -1,4 +1,4 @@
-"""Compare native gray FLD leaves, checkpoint resumes and remote work."""
+"""Compare native gray and multigroup FLD leaves, checkpoint resumes and remote work."""
 import argparse
 import csv
 import math
@@ -27,18 +27,21 @@ def command(driver, sites, launcher):
     return [*cmd, "--hpx:use-process-mask"]
 
 
-def profile(path):
+def profile(path, groups):
     cells = {}
     with path.open() as stream:
         rows = csv.DictReader(stream)
-        require(rows.fieldnames == ["x", "y", "z", "E", "gas_energy", "E_g0", "level", "dx"], path)
+        names = [f"E_g{i}" for i in range(groups)]
+        require(rows.fieldnames == ["x", "y", "z", "E", "gas_energy", *names, "level", "dx"], path)
         for row in rows:
             pos = tuple(float(row[x]) for x in ("x", "y", "z", "level", "dx"))
             e, heat = float(row["E"]), float(row["gas_energy"])
-            require(pos not in cells and e == float(row["E_g0"]) and
+            bands = tuple(float(row[key]) for key in names)
+            require(pos not in cells and all(v >= 0 for v in bands) and
+                    math.isclose(e, math.fsum(bands), rel_tol=1.e-15) and
                     0 <= e < math.inf and 0 < heat < math.inf and
                     pos[-1] == 1 / (8 * 2 ** int(pos[3])), row)
-            cells[pos] = (e, heat)
+            cells[pos] = (e, heat, *bands)
     require(math.isclose(math.fsum(p[-1] ** 3 for p in cells), 1., rel_tol=1.e-13), path)
     return cells
 
@@ -72,10 +75,17 @@ def verify(args, work):
 
     del medium["amr.blockSize"]  # This option is specific to the octree layout.
 
+    if args.groups:
+        base["radiation.groupEdges"] = "2,5"
+        medium.update({"radiation.groupEdges": "1,3,6", "radiation.absorption": "10,10,0,3",
+                       "radiation.scattering": "0,5,30,12"})
+
     def run(name, sites, settings, *, serial=False, old=False, failure=None, collide=False):
         folder = work / name
         folder.mkdir()
         params = settings.copy()
+        if old and args.groups:
+            params.pop("run.mode", None)
         if not serial:
             params["amr.distributed"] = "true"
             params.setdefault("amr.batchCycles", 1)
@@ -99,10 +109,15 @@ def verify(args, work):
             return
         require(result.returncode == 0, (name, result.stdout))
         r = dict(re.findall(r"(\w+)=([^\s]+)", result.stdout))
-        require(int(r["radiation_groups"]) == 1 and 0 <= float(r["residual"]) <= 1.e-11
+        groups = params["radiation.groupEdges"].count(",") + 2 if args.groups else 1
+        require(int(r["radiation_groups"]) == groups and 0 <= float(r["residual"]) <= 1.e-11
                 and 0 <= float(r["energy_error"]) <= 1.e-10, r)
+        if args.groups and not old:
+            require(r["fld_boundary"] == params.get("run.mode", "periodic") and
+                    r["fld_backend"] == "resident_multigroup" and
+                    int(r["io_peak_values"]) <= 256 * (groups + 1), r)
         if not serial and not old:
-            require(r["fld_backend"] == "resident_gray" and int(r["localities"]) == sites and
+            require((args.groups or r["fld_backend"] == "resident_gray") and int(r["localities"]) == sites and
                     int(r["peak_rows"]) <= 4096 and int(r["io_peak_rows"]) <= 256, r)
             for field in ("remote_updates", "halo_bytes", "halo_buffers", "transfer_bytes", "transfer_buffers"):
                 require((int(r[field]) > 0) == (sites > 1), (name, r))
@@ -115,7 +130,7 @@ def verify(args, work):
                     and not int(r["io_peak_rows"]), r)
             return
         require(not tmp.exists(), name)
-        cells = profile(path)
+        cells = profile(path, groups)
         require(int(r["cells"]) == len(cells), r)
         if not serial and not old:
             require(int(r["io_peak_rows"]) == 256 and (int(r["io_bytes"]) > 0) == (sites > 1), r)
@@ -123,24 +138,40 @@ def verify(args, work):
             require(final.exists() == bool(params["checkpoint.interval"]), name)
         return r, cells
 
-    for label, settings in (("coarsen", base), ("absorb", medium)):
+    cases = [("coarsen", base), ("absorb", medium)]
+    if args.groups:
+        cases += [(name + "_walls", {**s, "run.mode": "reflecting"}) for name, s in cases]
+    periodic_faces = None
+    for label, settings in cases:
         serial = run(label + "_serial", 1, settings, serial=True)
         two = run(label + "_two", 2, settings)
         compare(serial, two, label + "_two")
-        if label == "coarsen":
+        if label.startswith("coarsen"):
             # Symmetric coarsening keeps the two equal Morton halves intact.
             require(int(two[0]["layout_changes"]) and int(two[0]["face_bytes"]), two[0])
-        if args.reference:
-            prior = run(label + "_old", 2, settings, old=True)
+        if args.groups:
+            if label == "coarsen":
+                periodic_faces = int(two[0]["face_bytes"])
+            elif label == "coarsen_walls":
+                # With two Morton halves the wrapped plane is an extra
+                # remote interface. The pulse itself is mirror symmetric.
+                require(0 < int(two[0]["face_bytes"]) < periodic_faces, two[0])
+            else:
+                require(any(heat != .01 for _, heat, *_ in two[1].values()), "no heat exchange")
+        if args.reference and "run.mode" not in settings:
+            prior = run(label + "_old", 1 if args.groups else 2, settings, old=True, serial=args.groups)
             compare(prior, two, label + "_legacy")
         file = work / (label + "_two") / "radiation_fld.1.chk.h5"
         require(file.is_file(), file)
         for n in launch:
             control = two if n == 2 else run(f"{label}_full_{n}", n, settings)
             compare(serial, control, f"{label}_full_{n}")
-            if label == "coarsen" and n == 3:
+            if label.startswith("coarsen") and n == 3:
                 require(int(control[0]["migration_bytes"]) and int(control[0]["migration_buffers"]), control[0])
-            resume = run(f"{label}_resume_{n}", n, {**settings, "checkpoint.restart": file,
+            resumed = settings.copy()
+            if args.groups:
+                resumed.setdefault("run.mode", "periodic")
+            resume = run(f"{label}_resume_{n}", n, {**resumed, "checkpoint.restart": file,
                                                     "checkpoint.interval": 0, "amr.batchCycles": 0})
             compare(control, resume, f"{label}_resume_{n}")
             if n == 2:
@@ -148,8 +179,17 @@ def verify(args, work):
 
     run("no_files", 2, {**base, "output.enabled": "false"})
     run("occupied", 2, {**base, "checkpoint.interval": 0}, failure="FLD profile", collide=True)
-    run("wrong_medium", 2, {**medium, "checkpoint.restart": file, "radiation.absorption": 2},
-        failure="absorption")
+    if args.groups:
+        run("wrong_wall", 2, {**medium, "checkpoint.restart": file}, failure="octoII_group_fld")
+        medium["run.mode"] = "reflecting"
+        # Preserve every extinction, change the first band's thermal coupling.
+        run("wrong_medium", 2, {**medium, "checkpoint.restart": file,
+            "radiation.absorption": "9,10,0,3", "radiation.scattering": "1,5,30,12"},
+            failure="different frequency group")
+        run("missing_distribution", 2, base, serial=True, failure="requires amr.distributed")
+    else:
+        run("wrong_medium", 2, {**medium, "checkpoint.restart": file, "radiation.absorption": 2},
+            failure="absorption")
     run("wrong_schedule", 2, {**medium, "checkpoint.restart": file, "amr.regridInterval": 3},
         failure="regrid_interval")
     damaged = work / "damaged.chk.h5"
@@ -166,6 +206,7 @@ def main():
     p.add_argument("--three", type=shlex.split)
     p.add_argument("--reference", type=Path)
     p.add_argument("--work", type=Path)
+    p.add_argument("--groups", action="store_true")
     args = p.parse_args()
     args.driver = args.driver.resolve()
     if args.reference:
