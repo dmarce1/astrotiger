@@ -2,17 +2,34 @@
 
 [Main LaTeX source](octoII.tex) · [References](references.bib) · [Citation audit](citation_audit.md) · [Equation audit](equation_audit.md) · [Figure script](figures.py) · [Numerical data](data/)
 
-[Read the paper (PDF)](octoII.pdf) · [Download the source and measurement archive](octoII-source.zip) · [Current review](https://github.com/dmarce1/octoII/tree/4bce3ccb259fa1e42477912c417e7ac4f96ce33f) · [Original solver release](https://github.com/dmarce1/octoII/tree/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6)
+[Read the paper (PDF)](octoII.pdf) · [Download the source and measurement archive](octoII-source.zip) · [Table 1 inventory](https://github.com/dmarce1/octoII/tree/51f470a6ff153a5414773fb007921560a7bdc78a) · [Original solver release](https://github.com/dmarce1/octoII/tree/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6)
 
 This draft uses the [AAS manuscript format](https://journals.aas.org/manuscript-preparation/) for *The Astrophysical Journal*. First Author, Second Author, their affiliations, and the non-deliverable email addresses are placeholders. Before submission, replace the author records, running head, and PDF metadata in `octoII.tex`. Review the acknowledgments, software credits, and data availability statement with all authors.
 
-Table 1 links to the numerical methods by physical system. The [implementation index](methods.csv) maps the 80 entries in the physics chart to the paper sections and the corresponding sources at `7a9bb30`. The [new material in Section 16](extensions.tex) and the additional index entries cover developments through 4bce3ccb. The source URL in each row pins its revision. Measurements retain the revisions on which they were obtained, including the 1,491-test baseline at `05f78fb`.
+[Table 1](guide.tex) groups solver choices by physical system. It distinguishes flux-limited diffusion (FLD) from the gray implicit Monte Carlo and ordinary diffusion solver (MCFLD). The [implementation index](methods.csv) starts with 80 chart entries linked to the paper sections and corresponding sources at `7a9bb30`. The [new material in Section 16](extensions.tex) and the additional index entries cover developments through 4bce3ccb. [Section 17](adaptive.tex) extends the review through 15415489, including the mesh and equilibrium comparisons. [Section 17.7](inventory.tex) documents the additional choices in Table 1 at 51f470a6, including three-dimensional P³M gravity, grain heating, and distributed nodal evolution. The source URL in each row pins its revision. Measurements retain the revisions on which they were obtained, including the 1,491-test baseline at `05f78fb`.
 
 The [finite-volume WENO reconstruction](weno.tex), [magnetic fluxes and constrained transport](fluids.tex), [dust and drag heating](matter.tex) and [particle–mesh dark matter](particles.tex) illustrate how OctoII couples different representations. The [analytical checks](examples.tex) compare a reconstructed discontinuity, force attenuation and slip decay. Run `python3 figures.py transfers` to reproduce that figure using NumPy and Matplotlib.
 
-The [equation audit](equation_audit.md) links all 82 numbered equations to the operators, analytical targets, and diagnostics used in the paper. Run `python3 check_equations.py` from this directory to check the equation inventory and selected algebraic identities independently of the solver.
+The [equation audit](equation_audit.md) links all 88 numbered equations to the operators, analytical targets, and diagnostics used in the paper. Run `python3 check_equations.py` from this directory to check the equation inventory and selected algebraic identities independently of the solver.
 
-The source ZIP includes the manuscript, both audits, fourteen vector figures, numerical inputs and reduction scripts. The PDF is supplied separately.
+The source ZIP includes the manuscript, both audits, fifteen vector figures, numerical inputs and reduction scripts. The PDF is supplied separately.
+
+## Reproduce the adaptive mesh and stellar equilibrium comparisons
+
+The following commands regenerate Table 18 and Figure 15. The table script also checks the endpoint orders, force solve times, radiation step ratios and matched A100 measurements in Section 17.
+
+    python3 adaptive.py | diff -u detector.tex -
+    python3 figures.py stellar_balance
+
+The [input tables](studies/adaptive/) preserve the original test conditions. The links identify the source of each table.
+
+| Input | Origin and scope |
+| --- | --- |
+| detector.csv | [Limiter study](https://github.com/dmarce1/octoII/blob/e970b3c2/benchmark/dg_limiters/mrcharlie.csv). Six pairs per case at a final time of 0.035, with a single pinned worker on a shared MrCharlie host. The speed ratio is the median of the paired ratios. |
+| balanced.csv | [Magnetized BSk24 star](https://github.com/dmarce1/octoII/blob/15415489/README.md#L3962-L4018). Six rows transcribed from the numerical and analytic curl studies. The latter used 01d890aa. The signed central density changes are in parts per million. The orders 2.86 and 0.82 use the rounded endpoints. The time history estimates in the text come from the study. Table 17 describes the earlier calculation. |
+| trees.csv | [Multigrid reductions](https://github.com/dmarce1/octoII/blob/71dcc36b/benchmark/gravity_compare/qb_multigrid/trees.csv). Job 1299349 used fae2fb65 with the study changes and hpxfft b65d666e. The script reads all 324 rows and compares 30 four-node configurations. |
+| pressure.csv | [Diffusion step comparison](https://github.com/dmarce1/octoII/blob/68bcb286/benchmark/amr_radiation_moments/diffusion_steps.csv). Each of three meshes has 16 pairs of serial measurements on MrCharlie. |
+| ampere.csv | [Device comparison](https://github.com/dmarce1/octoII/blob/b7ee7676/benchmark/cuda_hydro/ader_ampere.csv). The matched SM80 comparison uses fae2fb65 and its modified build. Four pairs at each of nine workloads are reported separately from the full sweeps. |
 
 ## Reproduce the interface and compact-object comparisons
 
@@ -55,7 +72,7 @@ To rebuild the ZIP from its own extracted records, create a fresh directory with
 
 ## Build the manuscript
 
-Run the following in `paper/` with a full TeX Live installation, including latexmk, pdfLaTeX, and BibTeX. The source archive supplies all fourteen vector figures and the unmodified [AASTeX 7.0.2 class](https://journals.aas.org/wp-content/uploads/2026/06/aastex702.zip) and [AAS v7 bibliography style](https://journals.aas.org/wp-content/uploads/2025/07/aasjournalv7.bst), with their original license notices. A Git checkout reads the two support files from the same archive. The build requires neither network access nor shell escape.
+Run the following in `paper/` with a full TeX Live installation, including latexmk, pdfLaTeX, and BibTeX. The source archive supplies all fifteen vector figures and the unmodified [AASTeX 7.0.2 class](https://journals.aas.org/wp-content/uploads/2026/06/aastex702.zip) and [AAS v7 bibliography style](https://journals.aas.org/wp-content/uploads/2025/07/aasjournalv7.bst), with their original license notices. A Git checkout reads the two support files from the same archive. The build requires neither network access nor shell escape.
 
 ```sh
 export TMPDIR=/var/tmp

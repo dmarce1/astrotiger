@@ -73,15 +73,30 @@ inline bool marshakSlab(std::string_view name) {
     return name == "marshak" || name == "marshak_m2" || name == "marshak_m3" || name == "marshak_m4";
 }
 
-inline bool ensmanSphereFV(std::string_view name) {
+inline bool ensmanFV(std::string_view name) {
+    if (name == "radiating_blast_m1" || name == "radiating_blast_m2" || name == "radiating_blast_m3")
+        return true;
+    if (name == "subcritical_shock_m1" || name == "subcritical_shock_m2" || name == "subcritical_shock_m3" ||
+        name == "supercritical_shock_m1" || name == "supercritical_shock_m2" || name == "supercritical_shock_m3")
+        return true;
     if (name == "ensman_heating_m1" || name == "ensman_heating_m2" || name == "ensman_heating_m3" ||
         name == "ensman_cooling_m1" || name == "ensman_cooling_m2" || name == "ensman_cooling_m3")
         return true;
     return name == "equilibrium_sphere_m1" || name == "equilibrium_sphere_m2" || name == "equilibrium_sphere_m3";
 }
 
+inline bool advectedPulseFV(std::string_view name) {
+    return name == "advected_pulse_m1" || name == "advected_pulse_m2" || name == "advected_pulse_m3";
+}
+
+inline bool radiativeAcousticFV(std::string_view name) {
+    return name == "radiative_acoustic_m1" || name == "radiative_acoustic_m2" || name == "radiative_acoustic_m3";
+}
+
 inline bool literatureFV(std::string_view name) {
-    if (ensmanSphereFV(name))
+    if (ensmanFV(name) || advectedPulseFV(name) || radiativeAcousticFV(name))
+        return true;
+    if (name == "pressure_tube_m1" || name == "pressure_tube_m2" || name == "pressure_tube_m3")
         return true;
     if (name == "emitting_sphere_m1" || name == "emitting_sphere_m2" || name == "emitting_sphere_m3")
         return true;
@@ -89,7 +104,16 @@ inline bool literatureFV(std::string_view name) {
 }
 
 inline bool volumeMomentFV(std::string_view name) {
-    return name == "radiation_front_3d_m1" || name == "gaussian_pulse_3d_m1" ||
+    if (name == "ensman_heating_3d_m1" || name == "ensman_heating_3d_m2" || name == "ensman_heating_3d_m3" ||
+        name == "ensman_cooling_3d_m1" || name == "ensman_cooling_3d_m2" || name == "ensman_cooling_3d_m3")
+        return true;
+    if (name == "pressure_tube_3d_m1" || name == "pressure_tube_3d_m2" || name == "pressure_tube_3d_m3" ||
+        name == "subcritical_shock_3d_m1" || name == "subcritical_shock_3d_m2" || name == "subcritical_shock_3d_m3" ||
+        name == "supercritical_shock_3d_m1" || name == "supercritical_shock_3d_m2" || name == "supercritical_shock_3d_m3")
+        return true;
+    return name == "advected_pulse_3d_m1" || name == "advected_pulse_3d_m2" || name == "advected_pulse_3d_m3" ||
+        name == "radiative_acoustic_3d_m1" || name == "radiative_acoustic_3d_m2" || name == "radiative_acoustic_3d_m3" ||
+        name == "radiation_front_3d_m1" || name == "gaussian_pulse_3d_m1" ||
         name == "radiation_front_3d_m2" || name == "gaussian_pulse_3d_m2" ||
         name == "radiation_front_3d_m3" || name == "gaussian_pulse_3d_m3" ||
         name == "radiation_3d_m1" || name == "radiation_3d_m2" || name == "radiation_3d_m3" ||
@@ -98,7 +122,10 @@ inline bool volumeMomentFV(std::string_view name) {
         name == "emitting_sphere_3d_m1" || name == "emitting_sphere_3d_m2" || name == "emitting_sphere_3d_m3" ||
         name == "emitting_sphere_3d_m4" ||
         name == "equilibrium_sphere_3d_m1" || name == "equilibrium_sphere_3d_m2" ||
-        name == "equilibrium_sphere_3d_m3";
+        name == "equilibrium_sphere_3d_m3" ||
+        name == "point_source_3d_m1" || name == "point_source_3d_m2" ||
+        name == "point_source_3d_m3" || name == "point_source_3d_m4" ||
+        name == "line_source_3d_m1" || name == "line_source_3d_m2" || name == "line_source_3d_m3";
 }
 
 inline void checkFVMesh(std::string const &name, Options const &options, int width, bool corner) {
@@ -136,7 +163,10 @@ inline void checkRadiationMode(Options const &options, bool residentFld, std::st
     if (groups && !options.amr.distributed && amr::distributed::sites() > 1)
         throw std::invalid_argument("Multigroup FLD requires amr.distributed on multiple localities");
     bool const boundary = fld && (options.run.mode == "periodic" || options.run.mode == "reflecting");
-    if (options.hydro.integrator == "ader" || (!options.run.mode.empty() && !opaque && !boundary) ||
+    // checkMode validates pulse and wave modes against the native catalog.
+    bool const slabMode = advectedPulseFV(name) || radiativeAcousticFV(name);
+    bool const invalidMode = !options.run.mode.empty() && !opaque && !boundary && !slabMode;
+    if (options.hydro.integrator == "ader" || invalidMode ||
         (!residentFld && !options.checkpoint.restart.empty())) {
         if (groups) throw std::invalid_argument("Multigroup FLD AMR requires FV and a supported boundary");
         throw std::invalid_argument(residentFld ? "Gray FLD AMR requires FV and periodic boundaries" :

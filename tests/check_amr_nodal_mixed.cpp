@@ -13,15 +13,20 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <numbers>
 #include <optional>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include <hpx/hpx.hpp>
 #include <hpx/hpx_init.hpp>
 #include <hpx/serialization/array.hpp>
+#include <hpx/serialization/string.hpp>
 
 #include "amr_distribution.hpp"
 #include "amr_transfer.hpp"
@@ -207,9 +212,11 @@ struct Edges {
     Masks shocks{};
 };
 
+// Keep the boundary sums in mesh order across ownership changes.
+using Budget = std::array<Gas, 2>;
 struct State {
     Cells u;
-    Gas outflow{};
+    Budget outflow{};
     double time = 0;
 };
 
@@ -307,7 +314,7 @@ struct Mesh {
 
     // Both profiles have uniform transverse pressure and no physical
     // y or z shock. The x jump controls transverse HLLC damping.
-    void surfaces(Cells const& u, std::vector<Edges>& edges, double t, Gas& out, Report& r) {
+    void surfaces(Cells const& u, std::vector<Edges>& edges, double t, Budget& out, Report& r) {
         auto const avg = [&](int p) { return owns(p) ? sensor(u[p - begin]) : ghost(p).avg; };
         for (auto const& face : plan.interfaces) {
             if (face.axis != 0)
@@ -374,7 +381,7 @@ struct Mesh {
                     f[j] = (!sod && d == 0 && sign < 0 ? smooth(0, y(p, j / n), z(p, j % n), t) :
                                                          edge[j])
                                .flux(d);
-                out += (sign * width(p) * width(p)) * mean(f);
+                out[p >= 4] += (sign * width(p) * width(p)) * mean(f);
             });
     }
 
@@ -419,10 +426,11 @@ struct Mesh {
         auto& u = trial.u;
         std::vector<Edges> edges(u.size());
         Cells low(u.size());
-        Gas outward{};
+        Budget outward{};
         exchange<false>(u);
         surfaces(u, edges, time, outward, r);
-        trial.outflow += dt * outward;
+        for (int s : {0, 1})
+            trial.outflow[s] += dt * outward[s];
         for (int p = begin; p < end; ++p) {
             int const a = p - begin;
             auto const& e = edges[a];
@@ -489,7 +497,7 @@ struct Mesh {
     }
 
     void finish(Report& r) const {
-        Gas balance = saved.outflow - initial;
+        Gas balance = (saved.outflow[0] + saved.outflow[1]) - initial;
         SodSolver const exact(1, 0, 1, .125, 0, .1, Gas::kGamma);
         for (int p = begin; p < end; ++p) {
             auto const& q = saved.u[p - begin];
@@ -510,9 +518,8 @@ struct Mesh {
             }
         }
         r.balance = balance;
-        r.bytes = part->bytes;
-        r.packets = part->packets;
-        r.valid &= saved.time == .125;
+        r.bytes = part ? part->bytes : 0;
+        r.packets = part ? part->packets : 0;
     }
 };
 
@@ -531,7 +538,8 @@ void blend(State& u, State& anchor, int stage) {
         for (size_t p = 0; p < u.u.size(); ++p)
             for (int i = 0; i < nodes; ++i)
                 apply(u.u[p][i], anchor.u[p][i]);
-        apply(u.outflow, anchor.outflow);
+        for (int s : {0, 1})
+            apply(u.outflow[s], anchor.outflow[s]);
     }
 }
 
@@ -554,6 +562,10 @@ bool admissible(State const& trial, Bounds const& bounds, Report& r) {
 }
 
 bool compare(State const& local, State const& serial, int offset) {
+    if (local.time != serial.time || (offset == 0 && !same(local.outflow[0], serial.outflow[0])) ||
+        ((local.u.size() == serial.u.size() || offset + local.u.size() == elements) &&
+            !same(local.outflow[1], serial.outflow[1])))
+        return false;
     for (size_t p = 0; p < local.u.size(); ++p)
         for (int i = 0; i < nodes; ++i)
             if (!same(local.u[p][i], serial.u[p + offset][i]))
@@ -562,11 +574,15 @@ bool compare(State const& local, State const& serial, int offset) {
 }
 
 template <RiemannSolver solver>
-bool attempt(Mesh& mesh, Mesh& oracle, double dt, bool inject, Report& report) {
+bool attempt(Mesh& mesh, Mesh& oracle, double dt, bool inject, Report& report,
+    Mesh* uninterrupted = nullptr) {
     // A rejected attempt never enters the reference trajectory. Stage
     // storage, boundary budgets and limiter accounting commit together.
     State trial = mesh.saved, anchor = mesh.saved, serial = oracle.saved, refAnchor = oracle.saved;
-    Report row = report, reference;
+    Report row = report, reference, control;
+    State live, liveAnchor;
+    if (uninterrupted)
+        live = liveAnchor = uninterrupted->saved;
     double const step = dt / 6;
     for (int stage = 1; stage <= 10; ++stage) {
         double const time = trial.time + (stage <= 5 ? stage - 1 : stage - 4) * step;
@@ -579,6 +595,11 @@ bool attempt(Mesh& mesh, Mesh& oracle, double dt, bool inject, Report& report) {
                 oracle.forward<solver>(serial, step, time, reference);
                 blend(serial, refAnchor, stage);
                 row.bitwise &= compare(trial, serial, mesh.begin);
+                if (uninterrupted) {
+                    uninterrupted->forward<solver>(live, step, time, control);
+                    blend(live, liveAnchor, stage);
+                    row.bitwise &= compare(trial, live, 0) && control.valid;
+                }
                 row.compared += trial.u.size() * nodes * Gas::kFields;
             }
         } catch (std::exception const& e) {
@@ -587,15 +608,15 @@ bool attempt(Mesh& mesh, Mesh& oracle, double dt, bool inject, Report& report) {
         }
         // Poison only a fine-side trace, after the second halo exchange
         // and after stage five has modified both RK registers.
-        bool const poison = inject && stage == 6 && mesh.begin != 0;
+        bool const poison = inject && stage == 6 && mesh.end == elements;
         if (inject && stage == 6)
             ok &= !compare(trial, mesh.saved, 0) && admissible(trial, mesh.bounds, row);
         if (poison)
-            trial.u.front().front().setTau(-1.);
+            trial.u[4 - mesh.begin].front().setTau(-1.);
         bool const valid = admissible(trial, mesh.bounds, row);
         auto const vote = dist::maximum(
-            {ok && row.valid && row.bitwise ? 0. : 1., !valid && mesh.begin == 0 ? 1. : 0.,
-                !valid && mesh.begin != 0 ? 1. : 0., poison ? 1. : 0.});
+            {ok && row.valid && row.bitwise ? 0. : 1., !valid && mesh.end == 4 ? 1. : 0.,
+                !valid && mesh.end == elements ? 1. : 0., poison ? 1. : 0.});
         if (vote[0] || vote[1] || vote[2]) {
             if (inject && stage == 6 && !vote[0] && !vote[1] && vote[2] && vote[3])
                 return true;
@@ -611,6 +632,10 @@ bool attempt(Mesh& mesh, Mesh& oracle, double dt, bool inject, Report& report) {
         return false;
     trial.time += dt;
     serial.time += dt;
+    if (uninterrupted) {
+        live.time += dt;
+        uninterrupted->saved = std::move(live);
+    }
     mesh.saved = std::move(trial);
     oracle.saved = std::move(serial);
     ++row.accepted;
@@ -618,34 +643,41 @@ bool attempt(Mesh& mesh, Mesh& oracle, double dt, bool inject, Report& report) {
     return true;
 }
 
+// Fixed driver schedule. Resume the schedule at the saved accepted index.
+// Stage registers and limiter scratch expire at each commit.
+constexpr std::array<double, 5> schedule{1. / 32, 1. / 64, 1. / 64, 1. / 32, 1. / 32};
 template <RiemannSolver solver>
-Report integrate(bool shock, int coarse) {
-    Mesh mesh(shock, coarse), oracle(shock, -1);
-    Report r;
+bool prefix(Mesh& mesh, Mesh& oracle, Report& r) {
     r.site = dist::rank();
     r.valid = mesh.bounds.lower.rho == oracle.bounds.lower.rho &&
         mesh.bounds.lower.p == oracle.bounds.lower.p &&
         mesh.bounds.lower.tau == oracle.bounds.lower.tau;
-    if (!attempt<solver>(mesh, oracle, 1. / 32, false, r)) {
-        r.valid = false;
-        return r;
-    }
+    if (!attempt<solver>(mesh, oracle, schedule[0], false, r))
+        return false;
     auto const before = mesh.saved.outflow;
     auto const accepted = r.accepted, cuts = r.cuts, limited = r.limited;
-    r.rollback = attempt<solver>(mesh, oracle, 1. / 32, true, r) &&
-        compare(mesh.saved, oracle.saved, mesh.begin) && same(mesh.saved.outflow, before) &&
-        mesh.saved.time == 1. / 32 && r.accepted == accepted && r.cuts == cuts &&
-        r.limited == limited;
-    if (dist::maximum({r.rollback ? 0. : 1., 0., 0., 0.})[0]) {
-        r.valid = false;
-        return r;
-    }
-    for (double dt : {1. / 64, 1. / 64, 1. / 32, 1. / 32}) {
-        if (!attempt<solver>(mesh, oracle, dt, false, r)) {
-            r.valid = false;
-            return r;
-        }
-    }
+    r.rollback = attempt<solver>(mesh, oracle, schedule[0], true, r) &&
+        compare(mesh.saved, oracle.saved, mesh.begin) && same(mesh.saved.outflow[0], before[0]) &&
+        same(mesh.saved.outflow[1], before[1]) && mesh.saved.time == schedule[0] &&
+        r.accepted == accepted && r.cuts == cuts && r.limited == limited;
+    if (dist::maximum({r.rollback ? 0. : 1., 0., 0., 0.})[0])
+        return false;
+    return attempt<solver>(mesh, oracle, schedule[1], false, r);
+}
+
+template <RiemannSolver solver>
+bool suffix(Mesh& mesh, Mesh& oracle, Report& r, Mesh* uninterrupted = nullptr) {
+    while (r.accepted < schedule.size())
+        if (!attempt<solver>(mesh, oracle, schedule[r.accepted], false, r, uninterrupted))
+            return false;
+    return mesh.saved.time == .125;
+}
+
+template <RiemannSolver solver>
+Report integrate(bool shock, int coarse) {
+    Mesh mesh(shock, coarse), oracle(shock, -1);
+    Report r;
+    r.valid = prefix<solver>(mesh, oracle, r) && suffix<solver>(mesh, oracle, r);
     mesh.finish(r);
     return r;
 }
@@ -694,17 +726,44 @@ bool verify(bool shock, bool hllc, int owner, Report const& a, Report const& b) 
         densityError, pressureError, a.compared + b.compared, int(a.bitwise && b.bitwise), int(ok));
     return ok;
 }
+
+#include "check_amr_nodal_mixed_restart.inc"
 }    // namespace
 
+HPX_PLAIN_ACTION(restart, check_nodal_restart_action);
 HPX_PLAIN_ACTION(run, check_nodal_mixed_action);
 
 int main(int argc, char** argv) {
+    namespace po = hpx::program_options;
+    hpx::init_params params;
+    po::options_description options("Mixed Q3 cold restart");
+    options.add_options()("save", po::value<std::string>(), "checkpoint directory")(
+        "recover", po::value<std::string>(), "restart directory")(
+        "sites", po::value<int>()->default_value(2), "required locality count");
+    params.desc_cmdline = options;
     return hpx::init(
-        [](int, char**) {
+        [](po::variables_map& vm) {
             auto const peers = hpx::find_remote_localities();
-            bool ok = dist::sites() == 2 && peers.size() == 1 && dist::rank() == 0 &&
-                amr::refinementRatio() == 2;
-            if (ok) {
+            bool const reading = vm.count("recover");
+            bool const cold = reading || vm.count("save");
+            int const sites = vm["sites"].as<int>();
+            bool ok = (sites == 2 || (sites == 1 && cold)) && dist::sites() == size_t(sites) &&
+                peers.size() + 1 == size_t(sites) && dist::rank() == 0 &&
+                amr::refinementRatio() == 2 && !(reading && vm.count("save"));
+            if (ok && cold) {
+                auto const path = vm[reading ? "recover" : "save"].as<std::string>();
+                for (int i = 0; i < (sites == 1 && !reading ? 4 : 8); ++i) {
+                    Report a, b;
+                    if (sites == 2) {
+                        auto remote =
+                            hpx::async<check_nodal_restart_action>(peers.front(), i, path, reading);
+                        a = restart(i, path, reading);
+                        b = remote.get();
+                    } else
+                        a = restart(i, path, reading);
+                    ok &= audit(i, reading, a, b);
+                }
+            } else if (ok) {
                 for (bool hllc : {false, true})
                     for (bool shock : {false, true})
                         for (int owner : {0, 1}) {
@@ -718,5 +777,5 @@ int main(int argc, char** argv) {
             hpx::finalize();
             return ok ? 0 : 1;
         },
-        argc, argv);
+        argc, argv, params);
 }

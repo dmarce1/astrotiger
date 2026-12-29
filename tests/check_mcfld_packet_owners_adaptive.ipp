@@ -11,7 +11,7 @@ struct Traffic {
 // Observe the actual matrix, after inactive faces are omitted.
 // A remote column is needed once per receiving owner, independently of
 // the number of incident faces (SpMV volume model, Sandia PARA08).
-class Probe final : public Distribution {
+class Probe : public Distribution {
     Checks &checks;
     std::shared_ptr<Distribution> backend;
     std::vector<unsigned char> consumers;
@@ -19,8 +19,8 @@ class Probe final : public Distribution {
 public:
     Traffic work;
     bool exhaust = false;
-    explicit Probe(Checks &checks, Partition partition)
-      : checks(checks), backend(makeDistribution(partition, false)) {}
+    explicit Probe(Checks &checks, Partition partition, bool device = false)
+      : checks(checks), backend(makeDistribution(partition, device)) {}
 
     unsigned sites() const override { return backend->sites(); }
     unsigned cudaPacketSites() const override { return backend->cudaPacketSites(); }
@@ -106,11 +106,12 @@ void fill(Grid &grid) {
 }
 
 void compare(Checks &checks, Grid const &a, Grid const &b, Radiation const &serial,
-    Radiation const &parallel, Diagnostics const &s, Diagnostics const &p, Energy initial) {
+    Radiation const &parallel, Diagnostics const &s, Diagnostics const &p, Energy initial,
+    bool device = false) {
     checks.require(a.mesh->leaves == b.mesh->leaves && a.diffusion == b.diffusion &&
         a.kappaScattering == b.kappaScattering && a.kappaAbsorption == b.kappaAbsorption,
         "native leaf order, opacity and representation");
-    distributed_diffusion::comparePackets(checks, parallel.packets(), serial.packets());
+    distributed_diffusion::comparePackets(checks, parallel.packets(), serial.packets(), device);
     auto sameValue = [&](auto u, auto v) {
         checks.require(std::abs(u.value() - v.value()) <= 2.e-11 * std::max(1., std::abs(v.value())),
             "adaptive field or tally differs from native");
@@ -177,7 +178,7 @@ void failAfterMigration(Checks &checks, Probe &probe, Radiation &solver, Grid &g
         int(failed), w.solves, w.migrations, w.reads, census.size());
 }
 
-void exerciseLayout(Checks &checks, Partition layout, bool subcycle) {
+Config settings(bool subcycle) {
     auto c = distributed_diffusion::setup();
     c.nx = c.ny = c.nz = 4;
     c.length = make<Length>(4.);
@@ -191,6 +192,11 @@ void exerciseLayout(Checks &checks, Partition layout, bool subcycle) {
     // Analog tails belong to cut geometry only. Use the strongest
     // threshold to detect an accidental draw on the octree path.
     c.interfaceTailFraction = 1.;
+    return c;
+}
+
+void exerciseLayout(Checks &checks, Partition layout, bool subcycle) {
+    auto c = settings(subcycle);
     Grid ref(c);
     fill(ref);
     auto grid = ref;

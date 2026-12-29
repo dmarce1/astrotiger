@@ -301,13 +301,13 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
         fractions(hydro.sahaDeuteriumIons, visualization::kDeuteriumIonNames);
         fractions(hydro.sahaOxygenMolecules, visualization::kOxygenMoleculeNames);
         fractions(hydro.sahaOxygenIons, visualization::kOxygenIonNames);
+        fractions(hydro.sahaFormylIons, visualization::kFormylIonNames);
+        fractions(hydro.sahaIsoformylIons, visualization::kIsoformylIonNames);
         fractions(hydro.sahaDeuteratedOxygenIons, visualization::kDeuteratedOxygenIonNames);
         fractions(hydro.sahaDeuteratedOxygen, visualization::kDeuteratedOxygenNames);
         fractions(hydro.sahaLithiumHydrides, visualization::kLithiumHydrideNames);
-        if (getOptions().hydro.sahaHeliumHydrides) {
-            publish(visualization::kHeHPlusFractionName, DB_QUADVAR, DBPutMultivar);
-            publish(visualization::kHeDPlusFractionName, DB_QUADVAR, DBPutMultivar);
-        }
+        fractions(hydro.sahaHeliumHydrides,
+            std::array{visualization::kHeHPlusFractionName, visualization::kHeDPlusFractionName});
     }
     check(DBClose(file.release()));
     pending.publish(filename);

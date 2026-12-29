@@ -108,6 +108,9 @@ void Fourier::momentum(int i) {
 }
 
 void Fourier::advance(double dt, double fraction) {
+    // Only the drive is stored in source units. Apply dt before restoring
+    // the units, since a finite velocity increment may have an enormous rate.
+    double const unit = poisson::detail::sourceUnit(impl_->real.size());
     // Match the stage times and Shu-Osher weights of the Valencia update.
     impl_->frequencies([&](auto s, auto const &, double k2) {
         auto &m = modes_->data[s];
@@ -117,7 +120,7 @@ void Fourier::advance(double dt, double fraction) {
         }
         for (int p = 0; p < 2; ++p) {
             auto const h = m.h[p] + dt * m.dt[p];
-            auto const v = m.dt[p] + dt * (m.drive[p] - k2 * m.h[p]);
+            auto const v = m.dt[p] + unit * (dt * (m.drive[p] - (k2 / unit) * m.h[p]));
             m.h[p] = fraction == 1 ? h : m.startH[p] + fraction * (h - m.startH[p]);
             m.dt[p] = fraction == 1 ? v : m.startDt[p] + fraction * (v - m.startDt[p]);
         }

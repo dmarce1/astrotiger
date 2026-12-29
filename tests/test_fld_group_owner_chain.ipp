@@ -19,12 +19,140 @@ double checkChainPolicy(fld::GroupOwner const &owner) {
     return factor;
 }
 
-Counts chainOwner(int id, Token key, Tokens ids, std::string const &path, double initial, std::uint64_t changes) {
+// Each checkpoint segment runs on one fixed layout up to its final
+// (possibly deferred) regrid. Probe only owner-local rows. The public
+// batched evolve call below remains responsible for the accepted state.
+fld::GroupProgress advanceChain(Token key, fld::GroupGoal goal) {
+    auto &slot = fld::groupOwners();
+    auto const &live = slot.get(key);
+    auto const setup = live.setup();
+    auto const first = live.steps() + 1;
+    auto const factor = checkChainPolicy(live);
+    int finest = 0;
+    for (auto const &p : live.layout()) finest = std::max(finest, p.level);
+    double const dx = setup.length / (width * amr::refinementPower(finest));
+    double const dt = double(.5L * dx * setup.medium.lightRatio / getCodeConstants().c);
+    auto const clone = [&](fld::GroupAccuracy accuracy) {
+        // The initializer walks local patches and flattened rows in storage order.
+        auto rows = live.values();
+        fld::GroupOwner copy(live.layout(), width, setup.length, setup.medium,
+            [&](int, Point const &, std::span<double> row) {
+                require(row.size() <= rows.size(), "short chain input");
+                std::copy_n(rows.begin(), row.size(), row.begin());
+                rows = rows.subspan(row.size());
+            }, setup.options, accuracy);
+        bool const exact = rows.empty() && identical(copy.values(), live.values());
+        require(!d::maximum({double(!exact), 0., 0., 0.})[0], "changed chain probe data");
+        return copy;
+    };
+
+    // Start both solves from identical accepted inputs, including the
+    // material update and any migration preceding this segment. The fixed
+    // forecast is a separate negative control, never a restart override.
+    constexpr double forecast = 16.;
+    double fixedTolerance = 0.;
+    if (live.steps()) {
+        auto fixed = clone({chainPolicy.relative, forecast});
+        fixedTolerance = fixed.solverTolerance();
+        bool refused = false;
+        try {
+            fixed.advance(dt, 1);
+        } catch (std::runtime_error const &e) {
+            refused = std::string(e.what()) == "FLD pointwise budget exceeded";
+        }
+        bool const intact = refused && !fixed.steps() && fixed.time() == 0. &&
+            identical(fixed.values(), live.values());
+        require(!d::maximum({double(!intact), 0., 0., 0.})[0], "fixed forecast failed to reject cleanly");
+    }
+
+    // Veto the first material update on just the last owner. Keep the
+    // candidate until the real batch retries it below.
+    Fields trial;
+    {
+        Snapshot before;
+        before.remember(live);
+        auto const stamp = slot.stamp();
+        bool reviewed = false;
+        bool const refused = rejected([&] {
+            fld::evolveGroups(key, goal, {}, [&](std::size_t step, double, std::span<double const> rows) {
+                trial.assign(rows.begin(), rows.end());
+                reviewed = step == first;
+                return d::rank() + 1 != d::sites();
+            });
+        });
+        bool const intact = refused && reviewed && slot.key() == key && slot.stamp() == stamp &&
+            before.matches(slot.get(key));
+        require(!d::maximum({double(!intact), 0., 0., 0.})[0], "chain step veto changed accepted state");
+    }
+
+    // Independently check each tighter or looser budget, including changes
+    // inside one batch. A peak alone cannot detect a stale first-step range.
+    auto replay = clone(chainPolicy);
+    double time = live.time(), peak = 0., minimum = 1., worst = 0.;
+    std::size_t cycles = 0;
+    for (auto step = first; step <= goal.stopStep; ++step) {
+        double low = std::numeric_limits<double>::infinity(), high = 0.;
+        auto const rows = replay.values();
+        for (std::size_t i = 0; i < rows.size(); i += replay.fields()) {
+            auto const bands = rows.subspan(i, replay.fields() - 1);
+            auto const bounds = std::minmax_element(bands.begin(), bands.end());
+            low = std::min(low, *bounds.first);
+            high = std::max(high, *bounds.second);
+        }
+        auto const range = d::maximum({high, -low, 0., 0.});
+        double const contrast = range[0] / -range[1];
+        double const expected = std::min(controls.tolerance, chainPolicy.relative / (factor * contrast));
+        auto const delta = std::min(dt, goal.finalTime - time);
+        auto const work = replay.advance(delta, 1);
+        time += delta;
+        require(work.peakContrast == contrast && work.pointwiseEstimate <= chainPolicy.relative &&
+            work.diffusion.relativeResidual <= work.tightestTolerance &&
+            std::abs(work.tightestTolerance / expected - 1.) <= 4 * std::numeric_limits<double>::epsilon(),
+            "stale per-step measured contrast");
+        if (step == first && fixedTolerance)
+            require(contrast > forecast && work.tightestTolerance < fixedTolerance, "no measured tightening");
+        if (step == 2)
+            require(contrast > 8 * peak && work.tightestTolerance < minimum, "missed heating within batch");
+        peak = std::max(peak, contrast);
+        minimum = std::min(minimum, work.tightestTolerance);
+        worst = std::max(worst, work.pointwiseEstimate);
+        cycles += work.diffusion.cycles;
+        if (!d::rank())
+            std::printf("chain_step=%zu sites=%zu boundary=%s contrast=%.9g fixed_rejected_tol=%.9g "
+                        "measured_tol=%.9g residual=%.9g estimate=%.9g cycles=%zu\n",
+                step, d::sites(), setup.options.boundary == fld::Boundary::reflecting ? "reflecting" : "periodic",
+                contrast, step == first ? fixedTolerance : 0., work.tightestTolerance,
+                work.diffusion.relativeResidual, work.pointwiseEstimate, work.diffusion.cycles);
+    }
+    bool retried = false, matched = false;
+    auto const result = fld::evolveGroups(key, goal, {}, [&](std::size_t step, double, std::span<double const> rows) {
+        if (step == first) retried = identical(trial, rows);
+        if (step == goal.stopStep) matched = identical(replay.values(), rows);
+        return retried && (step != goal.stopStep || matched);
+    });
+    auto const &work = result.work;
+    require(retried && matched && work.diffusion.cycles == cycles && work.peakContrast == peak &&
+        work.tightestTolerance == minimum && work.pointwiseEstimate == worst, "chain retry or batch drift");
+    return result;
+}
+
+using ChainTokens = std::array<Token, 7>;
+
+Counts chainOwner(int id, Token key, ChainTokens ids, std::string const &path, double initial, std::uint64_t changes) {
     Evolution const problem(id, 0);
     auto &slot = fld::groupOwners();
     fld::GroupStream stream;
     if (key) {
         fld::RunHistory const history{initial, changes};
+        if (!slot.get(key).untilRegrid()) {
+            // A deferred regrid cannot be counted as already completed.
+            // The valid history is saved immediately after the rejection.
+            fld::RunHistory const premature{initial, changes + 1};
+            auto const stamp = slot.stamp();
+            bool const refused = rejected([&] { FileIO::save(key, path, &premature); });
+            require(!d::maximum({double(!refused || slot.stamp() != stamp), 0., 0., 0.})[0],
+                "pending regrid counted as completed");
+        }
         stream = FileIO::save(key, path, &history);
         checkChainPolicy(slot.get(key));
     } else {
@@ -39,14 +167,15 @@ Counts chainOwner(int id, Token key, Tokens ids, std::string const &path, double
         bool const last = d::rank() + 1 == d::sites();
         fld::RunHistory history{42., 37};
         auto const setup = slot.get(key).setup();
-        for (int i = 1; i <= 4; ++i) {
+        for (int i = 1; i <= 5; ++i) {
             auto expected = setup;
             if (last) {
                 // Reject one ULP of target drift or a switch to a fixed forecast.
                 auto &policy = expected.accuracy;
                 if (i == 1) policy.relative = std::nextafter(policy.relative, 0.);
                 if (i == 2) policy.contrast = 1.;
-                if (i == 3) expected.options.boundary = id == wallCase ?
+                if (i == 3) policy = {};
+                if (i == 4) expected.options.boundary = id == wallCase ?
                     fld::Boundary::periodic : fld::Boundary::reflecting;
             }
             bool reviewed = false;
@@ -57,7 +186,7 @@ Counts chainOwner(int id, Token key, Tokens ids, std::string const &path, double
                     return !last;
                 }, &history);
             });
-            bool const intact = refused && reviewed == (i == 4) && slot.key() == key &&
+            bool const intact = refused && reviewed == (i == 5) && slot.key() == key &&
                 slot.stamp() == stamp && before.matches(slot.get(key)) &&
                 history.initialMean == 42. && history.changes == 37;
             // No owner may start the next collective load after a failed assertion.
@@ -81,7 +210,7 @@ HPX_PLAIN_ACTION(fixture::chainOwner, groupChain_action);
 namespace fixture {
 
 Counts chainFile(int id, Token &key, std::string const &path, double initial, std::uint64_t changes) {
-    Tokens ids{};
+    ChainTokens ids{};
     if (!key) {
         ids[0] = d::nextMeshToken();
         if (!path.empty()) for (std::size_t i = 1; i < ids.size(); ++i) ids[i] = d::nextMeshToken();
@@ -149,7 +278,7 @@ void chainCase(int id, std::size_t start, std::size_t stop) {
     // No regrid inside this solve interval. A final regrid may replace
     // the owner, so use the mesh factor from before the first solve.
     double const factor = checkChainPolicy(fld::groupOwners().get(key));
-    auto const result = call(finish ? Task::resume : Task::evolve, {end, stop, stop == 3 || stop == 6});
+    auto const result = call(Task::chain, {end, stop, stop == 3 || stop == 6});
     budget.record(result, ref, finish);
     checkChainPolicy(fld::groupOwners().get(key));
     auto const &r = result.front();
@@ -190,9 +319,43 @@ void chainCase(int id, std::size_t start, std::size_t stop) {
     call(Task::close, {end});
 }
 
+// Only supply data that the Gaussian CLI initializer cannot express.
+// The driver uses its own default residual ceiling with the measured target.
+void writeCornerSeed(int id) {
+    Evolution const problem(id, 0);
+    auto options = problem.options;
+    options.tolerance = fld::Options{}.tolerance;
+    auto &slot = fld::groupOwners();
+    auto const key = d::nextMeshToken();
+    slot.open(key, std::make_unique<fld::GroupOwner>(fld::initialLayout(width), width, 1.,
+        problem.physics.medium(), std::cref(problem), options, chainPolicy));
+    fld::RunHistory const history{double(slot.get(key).localEnergy()), 0};
+    FileIO::save(key, id == wallCase ? "reflecting.h5" : "periodic.h5", &history);
+    slot.close(key);
+}
+
 void chainTests(std::string const &mode) {
+    if ((mode == "damage" || mode == "history") && d::sites() == 1) {
+        auto const *source = std::getenv("OCTOII_GROUP_SOURCE");
+        require(source && std::filesystem::copy_file(source, "copy.h5"), "missing checkpoint copy");
+        if (mode == "damage") {
+            corrupt("copy.h5", Damage::heat);
+        } else {
+            // Edit only the scalar attribute, leaving every checksummed
+            // dataset (including the accepted step and phase) intact.
+            H5::H5File file("copy.h5", H5F_ACC_RDWR);
+            auto changes = file.openAttribute("layout_changes");
+            std::uint64_t count = 0;
+            changes.read(H5::PredType::NATIVE_UINT64, &count);
+            require(count == 2, "expected two accepted layout changes");
+            ++count;
+            changes.write(H5::PredType::NATIVE_UINT64, &count);
+        }
+        return;
+    }
     for (int id : {1, wallCase}) {
-        if (mode == "seed" && d::sites() == 1) chainCase(id, 0, 3);
+        if (mode == "cli" && d::sites() == 1) writeCornerSeed(id);
+        else if (mode == "seed" && d::sites() == 1) chainCase(id, 0, 3);
         else if (mode == "grow" && d::sites() == 3) chainCase(id, 3, 6);
         else if (mode == "shrink" && d::sites() == 2) chainCase(id, 6, 7);
         else if (mode == "finish" && d::sites() == 1) chainCase(id, 7, 9);

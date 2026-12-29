@@ -16,7 +16,8 @@ class PeriodicPoisson {
 public:
     static void checkMethod(gravity::Method method);
     PeriodicPoisson(int width, double length, double constant, int symmetricCycles = 0,
-        bool gpu = false, gravity::Method method = gravity::Method::multigrid);
+        bool gpu = false, gravity::Method method = gravity::Method::multigrid,
+        bool p3mClouds = false);
     ~PeriodicPoisson();
     bool device() const;
     double spacing() const;
@@ -34,6 +35,9 @@ public:
     std::size_t owner(int i) const;
     std::span<double> scalarSource();
     double solve(Result &traffic);
+    // Periodic P3M grid only. Consume the local particle density and
+    // replace the field by the cloud mesh minus the full grid contribution.
+    void solveP3mCorrection(Result &traffic);
     double background() const;    // Physical mean density before centering.
 
     // Global periodic indices. Potential rows include the two adjoining

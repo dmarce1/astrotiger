@@ -58,7 +58,26 @@ dust::DustParameters parameters(Mode const &mode, bool reverse) {
     return cfg;
 }
 
-auto start(Mode const &mode, dust::DustParameters const &cfg, bool reverse) {
+// The input order is part of the caller's data. Use a stable physical
+// traversal for reductions, as in Springel et al. (2021), pp. 41-42
+// (https://arxiv.org/pdf/2010.03567#page=41). The distinct radii are
+// immutable IDs in this test. One swap is its own inverse.
+struct Order {
+    bool swap;
+
+    Order(dust::DustParameters &cfg, bool canonical) {
+        require(cfg.bins() == 2, "Expected two grains");
+        auto &a = cfg.grain;
+        auto &b = cfg.additionalGrains.front();
+        require(a.radius != b.radius, "Need distinct radii for the wave");
+        swap = canonical && a.radius < b.radius;
+        if (swap) std::swap(a, b);
+    }
+
+    std::size_t slot(std::size_t input) const { return input ^ std::size_t(swap); }
+};
+
+auto start(Mode const &mode, dust::DustParameters const &cfg, bool reverse, Order order) {
     int const b = cfg.gas.block;
     auto const layout = [&](std::vector<Point> tags) {
         return amr::makeLayout<3>(width, {std::move(tags)}, amr::LayoutMode::octree, b);
@@ -91,6 +110,8 @@ auto start(Mode const &mode, dust::DustParameters const &cfg, bool reverse) {
                 u[j ^ reverse] = {fraction[j] * (1. + perturbation.real()),
                     {0., 0., fraction[j] * (mode.gas * perturbation).real()}};
             }
+            // Move the caller's complete state along with the radius.
+            if (order.swap) std::swap(u[0], u[1]);
         });
     }
     return run;
@@ -104,6 +125,7 @@ class Mean {
     d::CouplingPlan plan_;
     std::vector<dust::Vector> saved_;
     std::vector<double> thermal_;
+    bool reverseDebits_;    // First-step diagnostic on identical native inputs only.
 
     void groups(Run const &run, auto const &fn) const {
         plan_.visit(run.gas(), run.gasStamp(), run.leaves(), run.dustStamp(),
@@ -142,8 +164,11 @@ class Mean {
         });
         long double loss = 0;
         cells(mesh, tile, [&](auto u) {
-            for (int j : {0, 1}) {
-                auto &next = saved_[at++];
+            // Each bin's impulse is independent. Only the energy debit
+            // adds contributions from both bins into a single sum.
+            for (int k : {0, 1}) {
+                int const j = k ^ reverseDebits_;
+                auto &next = saved_[at + j];
                 double const rho = u[j].rho;
                 for (int t = 0; t < 3; ++t) {
                     next[t] = double(next[t] + rho * impulse[j][t] / mass[j]);
@@ -151,14 +176,15 @@ class Mean {
                     loss += (next[t] - m) * (next[t] + m) / rho;
                 }
             }
+            at += 2;
         });
         require(std::isfinite(loss) && loss >= -1.e-20L, "Negative bin variance loss");
         return double(loss / 16);    // one half times the 1/8 fine volume fraction
     }
 
 public:
-    explicit Mean(Run const &run)
-      : plan_(run.gas(), run.gasStamp(), run.leaves(), run.dustStamp()) {}
+    explicit Mean(Run const &run, bool reverseDebits = false)
+      : plan_(run.gas(), run.gasStamp(), run.leaves(), run.dustStamp()), reverseDebits_(reverseDebits) {}
 
     // Native pre-publication observer: read only, no communication.
     void capture(Links const &links, Run const &run) {
@@ -335,48 +361,15 @@ struct Study {
     }
 };
 
-double permutation(Links const &links, Run const &run, Mode const &mode, std::string const &path) {
-    std::unique_ptr<Run> forward;
-    IO::restore(links, forward, path, parameters(mode, false));
-    std::array<double, 4> error{};
-    Links::checked([&] {
-        auto const compare = [&](int field, double a, double b) {
-            require(std::isfinite(a - b), "Nonfinite bin permutation");
-            error[field] = std::max(error[field], std::abs(a - b));
-        };
-        auto const &gas = run.gas();
-        auto const &dust = run.leaves();
-        dispersion::projection::match(gas.layout(), forward->gas().layout());
-        dispersion::projection::match(dust.layout(), forward->leaves().layout());
-        for (std::size_t p = 0; p < gas.size(); ++p) {
-            if (!gas.owns(p)) continue;
-            auto const &u = gas.state(p);
-            auto const &v = forward->gas().state(p);
-            for (int f = 0; f < 6; ++f)
-                for (std::size_t j = 0; j < u[f].size(); ++j)
-                    for (std::size_t i = 0; i < u[f][j].size(); ++i)
-                        compare(j != 0, u[f][j][i], v[f][j][i]);
-        }
-        for (std::size_t p = 0; p < dust.size(); ++p) {
-            auto const u = dust.state(p), v = std::as_const(forward->leaves()).state(p);
-            for (std::size_t i = 0; i < u.size(); ++i) {
-                compare(2, u[i].rho, v[i ^ 1].rho);
-                for (int j = 0; j < 3; ++j)
-                    compare(3, u[i].momentum[j], v[i ^ 1].momentum[j]);
-            }
-        }
-    });
-    error = d::maximum(error);
-    if (!links.me)
-        std::printf("bins permutation=%s gas_mean=%g gas_modes=%g dust_mass=%g dust_momentum=%g\n",
-            path.c_str(), error[0], error[1], error[2], error[3]);
-    return *std::max_element(error.begin(), error.end());
-}
+#include "grain_order.ipp"
 
 Result evolve(Links const &links, Mode const &mode, bool mean, bool reverse, bool restart,
-    dispersion::projection::Geometry &geometry) {
+    bool canonical, dispersion::projection::Geometry &geometry) {
     bool const write = links.sites == 2;
-    auto const cfg = parameters(mode, reverse);
+    // BinsResume passes the reversed table directly to the reader.
+    auto cfg = parameters(mode, reverse);
+    Order const order(cfg, canonical);
+    require(order.swap == (reverse && canonical), "Unexpected bin ordering");
     std::string const prefix = mean ? "bins_mean" : "bins_leaf";
     auto const pending = prefix + "_pending.h5", finish = prefix + "_end.h5";
     Study study;
@@ -387,12 +380,16 @@ Result evolve(Links const &links, Mode const &mode, bool mean, bool reverse, boo
         require(run->pending() && run->steps() == count / 2, "Missing two-bin regrid");
         if (mean) {
             bool rejected = false;
-            try { IO::restore(links, run, pending, parameters(mode, true)); }
+            auto const *previous = run.get();
+            auto incompatible = cfg;
+            incompatible.grain.radius *= 2.;
+            try { IO::restore(links, run, pending, incompatible); }
             catch (std::exception const &) { rejected = true; }
-            Links::checked([&] { require(rejected, "Accepted wrong bin order"); });
-            compare(links, *run, pending.c_str());
+            Links::checked([&] {
+                require(rejected && run.get() == previous, "Accepted a changed grain radius");
+            });
         }
-    } else run = start(mode, cfg, reverse);
+    } else run = start(mode, cfg, reverse, order);
     double const first = run->time();
     l.start = l.current = totals<true>(*run);
     std::unique_ptr<Mean> control;
@@ -400,7 +397,8 @@ Result evolve(Links const &links, Mode const &mode, bool mean, bool reverse, boo
         if (run->pending()) {
             control.reset();
             bool const dustDue = run->steps() == count / 2;
-            if (dustDue && !reverse) {
+            if (dustDue && reverse) permutation(links, *run, mode, order, pending);
+            if (dustDue && (!reverse || restart)) {
                 if (write) l.record(IO::save(links, *run, pending));
                 else if (!restart) compare(links, *run, pending.c_str());
                 if (mean && (write || restart)) {
@@ -417,7 +415,8 @@ Result evolve(Links const &links, Mode const &mode, bool mean, bool reverse, boo
                         require(rejected && visited && run->dustStamp() == stamp,
                             "Two-bin veto missed remap");
                     });
-                    compare(links, *run, pending.c_str());
+                    if (restart) permutation(links, *run, mode, order, pending);
+                    else compare(links, *run, pending.c_str());
                 }
             }
             auto const change = run->regrid(links);
@@ -445,8 +444,8 @@ Result evolve(Links const &links, Mode const &mode, bool mean, bool reverse, boo
     require(run->changes() == 1 && run->gasChanges() == 1 && run->pending(),
         "Wrong two-bin terminal schedule");
     Links::checked([&] { geometry.check(*run, !mean); });
-    auto result = study.measure(links, *run, mode, mean, reverse, first);
-    if (reverse) result.orderError = permutation(links, *run, mode, finish);
+    auto result = study.measure(links, *run, mode, mean, reverse && !order.swap, first);
+    if (reverse) result.orderError = permutation(links, *run, mode, order, finish);
     else if (write) l.record(IO::save(links, *run, finish));
     else compare(links, *run, finish.c_str());
     return result;
@@ -454,13 +453,20 @@ Result evolve(Links const &links, Mode const &mode, bool mean, bool reverse, boo
 
 void check(Links const &links, std::string const &name) {
     bool const restart = name == "BinsResume";
-    bool const order = name == "BinsOrder";
+    bool const raw = name == "BinsRaw";
+    bool const order = raw || name == "BinsOrder";
     require((links.sites == 2 && (order || name == "BinsWrite")) ||
         (links.sites == 1 && (restart || name == "BinsOne")), "Invalid two-bin control");
     Mode const mode;
+    if (order && !raw) {
+        trace(links, mode, false);
+        trace(links, mode, true);
+        trace(links, mode, true, true);
+    }
     dispersion::projection::Geometry geometry;
-    auto const leaf = evolve(links, mode, false, order, restart, geometry);
-    auto const mean = evolve(links, mode, true, order, restart, geometry);
+    bool const reverse = order || restart, canonical = !raw && !restart;
+    auto const leaf = evolve(links, mode, false, reverse, restart, canonical, geometry);
+    auto const mean = evolve(links, mode, true, reverse, restart, canonical, geometry);
     require(leaf.orderError < 1.e-12, "Order-sensitive native grain update");
     require(mean.orderError < 1.e-12, "Order-sensitive mean grain update");
     if (!links.me)

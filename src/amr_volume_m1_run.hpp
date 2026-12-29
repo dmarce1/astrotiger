@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <exception>
@@ -29,6 +30,8 @@ struct RepeatedRows {
 template <class U>
 struct ProfileRows : RepeatedRows<U> {
     RepeatedRows<std::array<double, 5>> gas;
+    std::vector<bool> refined;
+    HydroTransfers transfers{};
     std::array<long double, 2> boundary{};
     long double source = 0;
 };
@@ -59,18 +62,31 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
     std::array<U, capacity> planes{};
     std::array<bool, capacity> filled{};
     // Only the final CSV and budget require the material state.
-    bool const moving = grid.job().moving && final;
+    bool const hydro = grid.job().hydro() && final;
+    bool const moving = (grid.job().moving || hydro) && final;
     bool const wall = grid.job().walls() && final;
     bool const sourced = grid.job().suOlson && final;
     long double source = sourced ? grid.sourceEnergy() : 0;
     std::array<long double, 2> boundary{};
     if (wall) boundary = grid.boundaryEnergy();
-    using MaterialRow = std::array<double, 2>;
+    using MaterialRow = std::array<double, 3>;
     std::vector<MaterialRow> material(moving || wall ? 3 * n : 0);
     // Reflection has exactly zero energy flux on both walls. Validate
     // locally and send only the deposited volume energy in this case.
     bool bad = sourced && (boundary[0] != 0 || boundary[1] != 0 ||
         !(source >= 0 && std::isfinite(source)));
+    bool const physical = hydro && grid.job().physicalGas();
+    HydroTransfers transfers{};
+    std::array<bool, 2> reported{};
+    auto const touches = [n](auto const& keys, int side) {
+        return side ? keys[n - 1] || keys[3 * n - 1] : keys[0] || keys[n];
+    };
+    auto const report = [&](int side, std::array<double, 3> const& values) {
+        bad |= reported[side] && values != transfers[side];
+        for (double v : values) bad |= !std::isfinite(v);
+        transfers[side] = values;
+        reported[side] = true;
+    };
     auto const record = [&](int key, U const& u, MaterialRow const& g) {
         if (moving || wall) {
             bad |= filled[key] && material[key] != g;
@@ -87,13 +103,19 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
         MaterialRow row{};
         if (moving) {
             auto const& g = grid.material(p, x);
-            bad |= g[1] != 0 || g[2] != 0 || g[3] != 1;
-            row = {g[0], g[4]};
+            bad |= g[1] != 0 || g[2] != 0 || (!hydro && g[3] != 1);
+            row = {g[0], g[4], hydro ? g[3] : 0.};
         } else if (wall) {
             row[1] = grid.heat(p, x);
         }
         record(n * level + x[0], u, row);
     });
+    if (physical) {
+        bad |= !grid.planarTransfer();
+        auto const local = grid.transfers();
+        for (int side : {0, 1})
+            if (touches(filled, side)) report(side, local[side]);
+    }
     if (sites > 1 && d::maximum({double(bad), 0, 0, 0})[0])
         throw std::runtime_error("Cartesian moment transverse symmetry was lost");
     auto const& t = grid.traffic();
@@ -112,6 +134,10 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
         if (final) {
             buf = {double(t.remote), double(t.mixed), double(t.active),
                 double(t.bytes), double(t.packets), double(t.corrected)};
+            if (physical)
+                for (int side : {0, 1})
+                    if (reported[side])
+                        for (double v : transfers[side]) buf.push_back(v);
             if (sourced) buf.push_back(double(source));
             else if (wall)
                 for (auto v : boundary) buf.push_back(double(v));
@@ -121,6 +147,7 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
                 for (int f : planarFields<U>) buf.push_back(planes[i][f]);
                 if (moving) buf.push_back(material[i][0]);
                 if (moving || wall) buf.push_back(material[i][1]);
+                if (hydro) buf.push_back(material[i][2]);
             }
     }
     if (sites > 1) data = d::exchange(std::move(data));
@@ -147,6 +174,13 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
                     addStats(packet.at(0), packet.at(1), packet.at(2),
                         packet.at(3), packet.at(4), packet.at(5));
                     pos = 6;
+                    if (physical)
+                        for (int side : {0, 1}) {
+                            if (!touches(used[s], side)) continue;
+                            std::array<double, 3> values;
+                            for (double& v : values) v = packet.at(pos++);
+                            report(side, values);
+                        }
                     if (sourced) source += packet.at(pos++);
                     else if (wall)
                         for (auto& v : boundary) v += packet.at(pos++);
@@ -158,6 +192,7 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
                         MaterialRow row{};
                         if (moving) row[0] = packet.at(pos++);
                         if (moving || wall) row[1] = packet.at(pos++);
+                        if (hydro) row[2] = packet.at(pos++);
                         record(i, state, row);
                     }
                 bad |= pos != packet.size();
@@ -169,9 +204,14 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
             }
             ProfileRows<U> rows;
             rows.base.resize(n);
+            if (physical) {
+                bad |= !reported[0] || !reported[1];
+                rows.transfers = transfers;
+            }
             rows.boundary = boundary;
             rows.source = source;
             if (moving || wall) rows.gas.base.resize(n);
+            if (hydro) rows.refined.resize(n);
             for (int i = 0; i < n; ++i) {
                 int const j = n + 2 * i;
                 if (filled[i]) {
@@ -186,7 +226,8 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
                     auto const avg = [&](int f) {
                         return filled[i] ? material[i][f] : .5 * (material[j][f] + material[j + 1][f]);
                     };
-                    rows.gas.base[i] = {avg(0), 0., 0., moving ? 1. : 0., avg(1)};
+                    if (hydro) rows.refined[i] = !filled[i];
+                    rows.gas.base[i] = {avg(0), 0., 0., hydro ? avg(2) : moving ? 1. : 0., avg(1)};
                 }
             }
             if (!bad) output(rows, grid.steps(), grid.time(), final);
@@ -210,10 +251,11 @@ inline Summary evolve(Job const& job, auto const& output) {
             collect(grid, final, summary, output);
     };
     report(false);
-    while (grid.time() < job.end) {
-        if (!grid.step(std::min(job.end - grid.time(), grid.maxStep())))
+    double const end = grid.job().end;
+    while (grid.time() < end) {
+        if (!grid.step(std::min(end - grid.time(), grid.maxStep())))
             throw std::runtime_error("Nonrealizable Cartesian moment update");
-        report(grid.time() == job.end);
+        report(grid.time() == end);
     }
     return summary;
 }

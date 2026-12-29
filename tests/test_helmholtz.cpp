@@ -243,6 +243,62 @@ TEST(Helmholtz, LimiterPreservesMeansAndGoodNeighbors) {
     EXPECT_THROW(grid.enforceRealizability(), std::runtime_error);
 }
 
+TEST(Helmholtz, FluxRecoveryResetsOnlyFailedCellsBeforeComputingFaces) {
+    using State = HelmholtzState<double, 1>;
+    using Grid = HyperSubgrid<double, 1, 9, 2, Rk2Stage2<double>, HelmholtzState>;
+    Grid fused, separate;
+    auto const mean = State::fromPrimitive(1., {}, 1.);
+    auto const prepare = [&](Grid &grid) {
+        grid.initialize([&](auto const &) { return mean; });
+        double const dt = grid.beginStep();
+        auto &increment = grid.subStep<false>(dt, 0);
+        // Force invalid nodal internal energy in a SIMD lane and the tail.
+        // The valid adjacent slope must survive and contribute to its faces.
+        increment[0][1][0] = 10.;
+        increment[0][1][1] = 0.125;
+        increment[0][1][8] = -10.;
+        return dt;
+    };
+    double const dt = prepare(fused);
+    ASSERT_EQ(prepare(separate), dt);
+    auto const &a = fused.subStep<false>(dt, 1);
+    separate.prepareStage(1);
+    auto const &b = separate.stageDerivative(dt, 1);
+    EXPECT_EQ(fused.state()[0][1][0], 0.);
+    EXPECT_EQ(fused.state()[0][1][8], 0.);
+    EXPECT_NE(fused.state()[0][1][1], 0.);
+    for (int f = 0; f < State::fieldCount(); ++f)
+        for (int m = 0; m < 2; ++m)
+            for (int i = 0; i < 9; ++i) {
+                EXPECT_EQ(a[f][m][i], b[f][m][i]);
+                EXPECT_EQ(fused.state()[f][m][i], separate.state()[f][m][i]);
+            }
+}
+
+TEST(Helmholtz, EndpointSpeedsMatchFreshCflAfterClipping) {
+    using State = HelmholtzState<double, 1>;
+    using Grid = HyperSubgrid<double, 1, 9, 3, Rk3Stage3<double>, HelmholtzState>;
+    Grid carried, fresh;
+    auto const left = State::fromPrimitive(1., {0.}, 1.);
+    auto const right = State::fromPrimitive(.125, {0.}, .1);
+    for (auto *grid : {&carried, &fresh}) {
+        grid->initialize([&](auto const &x) { return x[0] < .5 ? left : right; });
+        grid->applyLimiter();
+    }
+    auto advance = carried.hydroStepper();
+    double time = 0.;
+    for (double stop : {1.e-5, .1, .1, .1}) {
+        double const dt = advance(time, stop);
+        ASSERT_EQ(dt, fresh.advanceHydro(time, stop));
+        if (time == 1.e-5) EXPECT_GT(dt, 1.e-5);
+        for (int f = 0; f < State::fieldCount(); ++f)
+            for (int m = 0; m < 3; ++m)
+                for (int i = 0; i < 9; ++i)
+                    EXPECT_EQ(carried.state()[f][m][i], fresh.state()[f][m][i]);
+        time = carried.stepEndTime(time, dt, stop);
+    }
+}
+
 TEST(Helmholtz, LimitsPrimitiveJumpsAndChecksRecoveryInSmoothCells) {
     using State = HelmholtzState<double, 1>;
     auto const mean = State::fromPrimitive(1., {1.}, 1.);

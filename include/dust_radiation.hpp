@@ -16,19 +16,11 @@
 
 namespace dust {
 
-// The two meshes cover the unit cube. Gas is not used for this map.
-class Radiation {
-    using Point = amr::PointD<3>;
-    using Light = RadiationPressure::Light;
-    Mesh &mesh_;
-    amr::M1Mesh &light_;
-    RadiationPressure pressure_;
-    std::vector<Vector> impulse_;
-    std::vector<Light> next_;
+namespace radiation_detail {
 
     // On a lattice with N_rad * N_dust intervals, both cell boundaries
     // are integers even for nonnested widths. Never allocate the lattice.
-    void overlaps(Point const &x, int nr, auto const &visit) const {
+    inline void overlaps(Mesh const &mesh_, amr::PointD<3> const &x, int nr, auto const &visit) {
         using Wide = std::int64_t;
         int const nd = mesh_.width();
         if (nr == nd) {
@@ -36,7 +28,7 @@ class Radiation {
             return;
         }
         std::array<Wide, 3> lo, hi;
-        Point begin, end;
+        amr::PointD<3> begin, end;
         for (int d = 0; d < 3; ++d) {
             lo[d] = Wide(x[d]) * nd;
             hi[d] = lo[d] + nd;
@@ -61,6 +53,18 @@ class Radiation {
             }
         }
     }
+
+}    // namespace radiation_detail
+
+// The two meshes cover the unit cube. Gas is not used for this map.
+class Radiation {
+    using Point = amr::PointD<3>;
+    using Light = RadiationPressure::Light;
+    Mesh &mesh_;
+    amr::M1Mesh &light_;
+    RadiationPressure pressure_;
+    std::vector<Vector> impulse_;
+    std::vector<Light> next_;
 
     void radiationCells(auto const &visit) {
         std::size_t n = 0;
@@ -106,7 +110,7 @@ public:
         next_.resize(count, Light(0.));
         radiationCells([&](Point const &x, int n, Light const &old, Light &scratch) {
             double chi = 0;
-            overlaps(x, n, [&](std::size_t i, double fraction, double) {
+            radiation_detail::overlaps(mesh_, x, n, [&](std::size_t i, double fraction, double) {
                 auto const bins = mesh_.cell(i);
                 double sum = 0;
                 for (std::size_t k = 0; k < bins.size(); ++k)
@@ -118,7 +122,7 @@ public:
             scratch[0] = damping;
             scratch[1] = duration;
             if (!duration) return;
-            overlaps(x, n, [&](std::size_t i, double, double fraction) {
+            radiation_detail::overlaps(mesh_, x, n, [&](std::size_t i, double, double fraction) {
                 double const weight = fraction * duration;
                 for (int d = 0; d < 3; ++d)
                     impulse_[i][d] = std::fma(weight, old[d], impulse_[i][d]);
@@ -129,7 +133,7 @@ public:
         // cell. Squaring separate kicks here would miss the cross terms.
         radiationCells([&](Point const &x, int n, Light const &old, Light &scratch) {
             Vector debit{};
-            overlaps(x, n, [&](std::size_t i, double fraction, double) {
+            radiation_detail::overlaps(mesh_, x, n, [&](std::size_t i, double fraction, double) {
                 auto const m = pressure_.moments(mesh_.cell(i));
                 auto const w = pressure_.work(m, impulse_[i], scratch[1]);
                 for (int d = 0; d < 3; ++d)

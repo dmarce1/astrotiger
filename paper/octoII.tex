@@ -5,7 +5,7 @@
 \usepackage{booktabs,ragged2e,placeins}
 \usepackage{xurl}
 \hypersetup{pdftitle={OctoII: High-Order Adaptive Multiphysics Methods for Computational Astrophysics},
- pdfsubject={Numerical methods and verification through 4bce3ccb},
+ pdfsubject={Numerical methods and solver inventory at 51f470a6},
  pdfauthor={First Author and Second Author}}
 \shorttitle{Adaptive Multiphysics with OctoII}
 \shortauthors{Author \& Author}
@@ -65,8 +65,8 @@ Both methods can advance in time using Runge--Kutta (RK) stages or a predictor b
 We use adaptive mesh refinement (AMR) to concentrate the work near moving structures. We examine which conservation laws and bounds survive the transfers between cells, refinement levels, and physical systems.
 
 \runin{Reading the comparisons}
-Table~\ref{tab:scope} links each family of methods to its section.
-Sections~\ref{sec:modal}--\ref{sec:update} describe the methods at \releasecode{} and earlier experiments. Section~\ref{sec:extensions} follows the implementation through \texttt{4bce3ccb}.
+Table~\ref{tab:scope} lists the method families at \texttt{51f470a6}. Section~\ref{sec:inventory} describes the latest additions.
+Sections~\ref{sec:modal}--\ref{sec:update} describe the methods at \releasecode{} and earlier experiments. The studies in Sections~\ref{sec:extensions} and \ref{sec:adaptive} follow the implementation through \texttt{4bce3ccb} and \texttt{15415489}, respectively.
 We give the revisions used for the measurements separately.
 We distinguish error in a spatial approximation from changes caused by a different physical closure, reference solution, or time step.
 
@@ -168,7 +168,7 @@ Version eight stores the synchronized gas and particle state. A restart preserve
 OpenAI's \href{https://openai.com/codex/}{Codex} assisted with drafting and editing this manuscript, identifying references, preparing analysis and plotting scripts, and checking the reproduced tables, figures, and typeset document.
 \end{acknowledgments}
 
-\software{OctoII (\nextguide{README.md}{revision \texttt{4bce3ccb}}),
+\software{OctoII (\href{https://github.com/dmarce1/octoII/tree/51f470a6ff153a5414773fb007921560a7bdc78a}{method inventory at \texttt{51f470a6}}),
 \href{https://hpx-docs.stellar-group.org/}{HPX},
 \href{https://www.fftw.org/}{FFTW},
 \href{https://www.hdfgroup.org/solutions/hdf5/}{HDF5},

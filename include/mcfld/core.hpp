@@ -216,6 +216,7 @@ public:
     void updateCensus(Grid& grid) const;
 
 private:
+    friend struct Checkpoint;
     Config config_;
     std::vector<Packet> packets_;
     DiffusionFaces faces_;
@@ -227,14 +228,14 @@ private:
     void checkGrid(Grid const& grid) const;
     void checkBatch(std::vector<Packet> const& packets) const;
     void classify(Grid& grid, Diagnostics* diagnostics = nullptr);
-    void classifySubcell(Grid& grid, Diagnostics* diagnostics);
+    void classifySubcell(Grid& grid, Diagnostics* diagnostics, Grid const* oldMesh = nullptr);
     void populateRegion(std::vector<Packet>& destination, Grid const& grid, size_t cell,
         cut_cell::Polyhedron const& region, Energy energy, Time duration, bool volumeSource,
         uint64_t salt) const;
     void diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& fleck,
         std::vector<EnergyDensity> const& emission,
         std::vector<EnergyDensity> const& incomingMoment, Diagnostics& diagnostics,
-        double implicitness);
+        double implicitness, RadiationClock clock);
     void populateCell(std::vector<Packet>& destination, Grid const& grid, size_t cell,
         Energy energy, Time duration, bool volumeSource, uint64_t salt) const;
     void transport(Grid& grid, std::vector<Packet>& packets, Time dt,

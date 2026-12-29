@@ -13,9 +13,16 @@
 
 #include <fftw3.h>
 
+#ifdef OCTOII_CUDA
+#include "cuda_backend.hpp"
+#include "cuda_p3m_mesh.hpp"
+#endif
 #include "gravity_boundary.hpp"
 #include "gravity_fft_kernel.hpp"
 #include "gravity_fftw.hpp"
+#include "gravity_p3m.hpp"
+#include "gravity_p3m_difference.hpp"
+#include "gravity_p3m_grid.hpp"
 
 namespace gravity::detail {
 namespace {
@@ -70,9 +77,35 @@ namespace {
         kernel[0] += greenOffset<D>(n, m);
     }
 
+#ifdef OCTOII_CUDA
+    // Select the backend once per solver. FFTW plans and buffers are
+    // never allocated for a CUDA mesh. The common solver centers the
+    // input, handles a zero RHS and restores gravitational units.
+    class DeviceP3m final : public CellSolver {
+        astro_cuda::P3mMesh device;
+
+    public:
+        DeviceP3m(int n, int layers, bool periodic, bool clouds)
+          : device(n, periodic ? n : paddedWidth(n, layers), layers, grid_p3m::split,
+                grid_p3m::shortKernel(), periodic ? p3m::cloudFilter(n) : std::vector<double>{},
+                periodic && !clouds ? grid_p3m::filter(n) : std::vector<double>{}) {}
+
+        void solve(Mesh &mesh, std::span<double const> density) override {
+            device.solve(density.data(), mesh.phi.data(), false);
+        }
+
+        void solveP3mCorrection(Mesh &mesh, std::span<double const> density) override {
+            device.solve(density.data(), mesh.phi.data(), true);
+        }
+    };
+#endif
+
     template <int D>
     class Fourier final : public CellSolver {
         int const n, m, pitch;
+        bool const gridPairs;
+        std::vector<double> filter;
+        std::unique_ptr<grid_p3m::Difference> difference;
         std::unique_ptr<double[], decltype(&fftw_free)> work;
         std::unique_ptr<double[]> kernel;
         Plan forward, inverse;
@@ -101,7 +134,7 @@ namespace {
                 std::fill(out, work.get() + std::size_t(m) * m * pitch, 0.);
         }
 
-        void multiply() {
+        void multiply(bool correction = false) {
             auto *modes = spectrum();
             int const width = m / 2 + 1;
             double const factor = -double(n) * n / (pi * volume<D>(n));
@@ -109,7 +142,9 @@ namespace {
                 int const x = std::min(i, m - i);
                 for (int j = 0; j < m; ++j, modes += width) {
                     int const y = std::min(j, m - j);
-                    if (kernel) {
+                    if (correction) {
+                        difference->multiply(modes, x, y, filter, factor);
+                    } else if (kernel) {
                         auto const *weights = kernel.get() + (std::size_t(x) * width + y) * width;
                         for (int k = 0; k < width; ++k) {
                             modes[k][0] *= weights[k];
@@ -121,10 +156,18 @@ namespace {
                         double const r2 = double(x) * x + double(y) * y;
                         if (r2 == 0)
                             modes[0][0] = modes[0][1] = 0;
-                        for (int k = r2 == 0; k < width; ++k) {
-                            double const weight = factor / (r2 + double(k) * k);
-                            modes[k][0] *= weight;
-                            modes[k][1] *= weight;
+                        auto const apply = [&](auto numerator) {
+                            for (int k = r2 == 0; k < width; ++k) {
+                                double const weight = numerator(k) / (r2 + double(k) * k);
+                                modes[k][0] *= weight;
+                                modes[k][1] *= weight;
+                            }
+                        };
+                        if (filter.empty())
+                            apply([=](int) { return factor; });
+                        else {
+                            double const xy = factor * filter[x] * filter[y];
+                            apply([&](int k) { return xy * filter[k]; });
                         }
                     }
                 }
@@ -148,20 +191,41 @@ namespace {
         }
 
     public:
-        Fourier(int size, bool periodic, int layers)
+        Fourier(int size, Options const &opts)
           : n(size)
-          , m(periodic ? n : paddedWidth(n, layers))
+          , m(opts.boundary == Boundary::periodic ? n : paddedWidth(n, opts.order / 2))
           , pitch(m + 2)
-          , work(fftw_alloc_real(periodic ? volume<D>(n) / n * pitch : volume<D>(m + 1)), fftw_free) {
+          , gridPairs(opts.method == Method::p3m && !opts.p3mClouds)
+          , work(fftw_alloc_real(m == n || gridPairs ? volume<D>(m) / m * pitch : volume<D>(m + 1)),
+                fftw_free) {
             if (!work)
                 throw std::bad_alloc();
-            if (!periodic) {
+            if (m != n) {
                 kernel = std::make_unique_for_overwrite<double[]>(volume<D>(m / 2 + 1));
-                freeSpace<D>(work.get(), kernel.get(), n, m);
+                if (gridPairs) {
+                    grid_p3m::isolated(kernel.get(), m);
+                    cosine<3>(kernel.get(), m / 2 + 1);
+                } else {
+                    freeSpace<D>(work.get(), kernel.get(), n, m);
+                }
+            } else if (gridPairs) {
+                filter = grid_p3m::filter(n);
+            } else if (opts.p3mClouds) {
+                filter = p3m::cloudFilter(n);
             }
             int const shape[]{m, m, m};
             forward = makePlan(fftw_plan_dft_r2c, D, shape, work.get(), spectrum());
             inverse = makePlan(fftw_plan_dft_c2r, D, shape, spectrum(), work.get());
+        }
+
+        void solveP3mCorrection(Mesh &mesh, std::span<double const> density) override {
+            if (!difference)
+                difference = std::make_unique<grid_p3m::Difference>(n);
+            load(density);
+            fftw_execute(forward.get());
+            multiply(true);
+            fftw_execute(inverse.get());
+            extract(mesh);
         }
 
         void solve(Mesh &mesh, std::span<double const> density) override {
@@ -169,16 +233,35 @@ namespace {
             fftw_execute(forward.get());
             multiply();
             fftw_execute(inverse.get());
+            // Periodic ghosts copy the completed interior exactly. For
+            // isolated fields include each requested ghost as a target.
+            if (gridPairs && m == n)
+                grid_p3m::addPairs<true>(density, n, 0, mesh.phi.data(), [&](int i, int j) {
+                    return work.get() + (std::size_t(i) * n + j) * pitch;
+                });
             extract(mesh);
+            if (gridPairs && m != n)
+                grid_p3m::addPairs<false>(density, n, mesh.layers, work.get(), [&](int i, int j) {
+                    return mesh.phi.data() + mesh.cell(i, j, -mesh.layers);
+                });
         }
     };
 
 }    // namespace
 
-std::unique_ptr<CellSolver> makeFft(int n, int dimensions, bool periodic, int layers) {
-    if (dimensions == 2)
-        return std::make_unique<Fourier<2>>(n, periodic, layers);
-    return std::make_unique<Fourier<3>>(n, periodic, layers);
+std::unique_ptr<CellSolver> makeFft(int n, Options const &opts) {
+    if (opts.fmm != FmmOptions{})
+        throw std::invalid_argument("FFT and P3M gravity do not accept FMM parameters");
+    if (opts.method == Method::p3m && opts.dimensions != 3)
+        throw std::invalid_argument("P3M gravity requires three dimensions");
+#ifdef OCTOII_CUDA
+    if (opts.method == Method::p3m && astro_cuda::enabled(volume<3>(n)))
+        return std::make_unique<DeviceP3m>(n, opts.order / 2, opts.boundary == Boundary::periodic,
+            opts.p3mClouds);
+#endif
+    if (opts.dimensions == 2)
+        return std::make_unique<Fourier<2>>(n, opts);
+    return std::make_unique<Fourier<3>>(n, opts);
 }
 
 }    // namespace gravity::detail

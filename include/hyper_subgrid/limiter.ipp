@@ -19,7 +19,7 @@
     }
 
     template <bool conserve = false>
-    void limit(auto& alpha, Moments moments = {}) {
+    void limit(auto& alpha, Moments moments = {}, bool check = true) {
         if constexpr (interiorWidth > 0) {
             if (getOptions().hydro.weno()) {
                 reconstructWeno();
@@ -27,7 +27,7 @@
             }
         }
         if constexpr (useMomentLimiter) {
-            limiterSums(alpha, nullptr);
+            limiterSums(alpha, nullptr, check);
         } else {
             // Componentwise limiters check means afterwards in limitAdmissibleModes.
             if constexpr (!kComponentBasis) {

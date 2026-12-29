@@ -128,11 +128,11 @@ namespace cuda_detail {
         }
 
         __device__ void interfaceDirection(Material const& cell, double c, int axis, int side,
-            uint64_t& state, double* direction) {
+            uint64_t& state, double* direction, double const* outward) {
             double beta[3];
             for (int d = 0; d < 3; ++d)
                 beta[d] = cell.velocity[d] / c;
-            double const normalBeta = side * beta[axis];
+            double const normalBeta = outward ? dot3(beta, outward) : side * beta[axis];
             double const b = cell.gamma * normalBeta;
             double const a = sqrt(1.0 + b * b);
             double const coefficient = cell.gamma * cell.gamma / (cell.gamma + 1.0) * normalBeta;
@@ -140,7 +140,12 @@ namespace cuda_detail {
             for (int d = 0; d < 3; ++d) {
                 normal[d] = coefficient * beta[d];
             }
-            normal[axis] += side;
+            if (outward) {
+                for (int d = 0; d < 3; ++d)
+                    normal[d] += outward[d];
+            } else {
+                normal[axis] += side;
+            }
             for (int d = 0; d < 3; ++d) {
                 normal[d] /= a;
             }
@@ -204,6 +209,11 @@ namespace cuda_detail {
             Geometry geometry;
             DeviceLeaf const* leaves;
             int const* fine;
+            Plane const* planes;
+            int const* offsets;
+            Entry const* entries;
+            Point const* vertices;
+            Reference const* references;
 
             __device__ double width(int cell, int axis) const {
                 return leaves ? leaves[cell].width(geometry.width[0]) : geometry.width[axis];
@@ -262,33 +272,148 @@ namespace cuda_detail {
             }
         };
 
+        // Match cut_cell::Plane near a grazing contact, including cancellation
+        // between a nonzero grid origin and the plane offset.
+        __device__ double signedDistance(Plane const& plane, double const* point) {
+            double sum = -plane.offset, correction = 0.;
+            for (int d = 0; d < 3; ++d) {
+                double const term = plane.normal[d] * point[d];
+                double const next = sum + term;
+                correction += fabs(sum) >= fabs(term) ? (sum - next) + term : (term - next) + sum;
+                sum = next;
+            }
+            return sum + correction;
+        }
+
+        __device__ bool placeStreaming(MeshView const& mesh, Ray& ray, int const* index,
+            int planeIndex) {
+            mesh.placeInside(ray, index);
+            if (planeIndex < 0)
+                return true;
+            auto const& plane = mesh.planes[planeIndex];
+            double const initial = signedDistance(plane, ray.position);
+            if (initial < 0.)
+                return true;
+
+            // Only roundoff can be repaired. Project in descending order of
+            // |normal|, then move one ulp into the streaming polyhedron.
+            double const h = mesh.width(ray.cell, 0);
+            double scale = h + fabs(plane.offset);
+            double original[3];
+            for (int d = 0; d < 3; ++d) {
+                original[d] = ray.position[d];
+                scale += fabs(plane.normal[d] * original[d]);
+            }
+            double const tolerance = 0x1p-46 * scale;
+            if (initial > tolerance)
+                return false;
+            for (int iteration = 0; iteration < 16; ++iteration) {
+                for (int k = 0; k < 3; ++k) {
+                    int const d = plane.axes[k];
+                    double const n = plane.normal[d];
+                    if (n == 0.)
+                        continue;
+                    double const residue = signedDistance(plane, ray.position);
+                    if (residue < 0.)
+                        return true;
+                    double const lo = mesh.geometry.lower[d] + (index[d] + .5) * h - .5 * h;
+                    double const hi = lo + h;
+                    double const projected = fmin(fmax(ray.position[d] - residue / n,
+                        original[d] - 4. * tolerance), original[d] + 4. * tolerance);
+                    ray.position[d] = fmin(fmax(::nextafter(projected, n > 0. ? lo : hi),
+                        ::nextafter(lo, hi)), ::nextafter(hi, lo));
+                }
+            }
+            return signedDistance(plane, ray.position) < 0.;
+        }
+
+        __device__ bool onPolygon(Entry const& entry, Point const* vertices,
+            double const* point, double h) {
+            double const tolerance = 0x1p-45 * h * h;
+            for (int i = entry.begin; i < entry.end; ++i) {
+                auto const& a = vertices[i].x;
+                auto const& b = vertices[i + 1 == entry.end ? entry.begin : i + 1].x;
+                double edge[3], offset[3];
+                for (int d = 0; d < 3; ++d) {
+                    edge[d] = b[d] - a[d];
+                    offset[d] = point[d] - a[d];
+                }
+                double const product[3]{edge[1] * offset[2] - edge[2] * offset[1],
+                    edge[2] * offset[0] - edge[0] * offset[2],
+                    edge[0] * offset[1] - edge[1] * offset[0]};
+                if (dot3(product, entry.normal) < -tolerance)
+                    return false;
+            }
+            return true;
+        }
+
+        __device__ Entry const* findEntry(MeshView const& mesh, int next, int source,
+            int face, double const* point) {
+            for (int i = mesh.offsets[next]; i < mesh.offsets[next + 1]; ++i) {
+                auto const& entry = mesh.entries[i];
+                if (entry.source == source && entry.face == face &&
+                    onPolygon(entry, mesh.vertices, point, mesh.width(next, 0)))
+                    return &entry;
+            }
+            return nullptr;
+        }
+
         // Marshak current at the receiving diffusion leaf. Use the receiving half
         // resistance, including for a photon arriving from a differently sized leaf.
+        template<bool cuts>
         __device__ bool convert(Ray& ray, Material const& target, Slopes const* slopes, int next,
             int axis, int side, double width, Geometry const& geometry, Tally& tally,
-            Summary& summary) {
+            Summary& summary, Entry const* entry, Ray const& initial, Reference const* reference) {
             double const c = geometry.lightSpeed;
-            double const velocity = side * target.velocity[axis];
-            double const b = target.gamma * velocity / c;
-            double const a = sqrt(1. + b * b);
-            double const outgoing = c * (a + b) * (a + b) / (4. * a * target.gamma);
-            double const incoming = c * (a - b) * (a - b) / (4. * a * target.gamma);
-            double sigma = target.absorption + target.scattering;
-            if (slopes) {
-                sigma +=
-                    .25 * side * (slopes[next].absorption[axis] + slopes[next].scattering[axis]);
+            double probability;
+            if constexpr (cuts) {
+                probability = entry->probability;
+            } else {
+                double const velocity = side * target.velocity[axis];
+                double const b = target.gamma * velocity / c;
+                double const a = sqrt(1. + b * b);
+                double const outgoing = c * (a + b) * (a + b) / (4. * a * target.gamma);
+                double const incoming = c * (a - b) * (a - b) / (4. * a * target.gamma);
+                double sigma = target.absorption + target.scattering;
+                if (slopes) {
+                    sigma +=
+                        .25 * side * (slopes[next].absorption[axis] + slopes[next].scattering[axis]);
+                }
+                if (!(sigma > 0.)) {
+                    return false;
+                }
+                double const k = 2. * c / (3. * sigma * width);
+                double const inward = fmin(velocity, 0.);
+                probability = 2. * (k - inward) / (k + outgoing + incoming - inward);
             }
-            if (!(sigma > 0.)) {
-                return false;
-            }
-            double const k = 2. * c / (3. * sigma * width);
-            double const inward = fmin(velocity, 0.);
-            double const probability = 2. * (k - inward) / (k + outgoing + incoming - inward);
             if (!(probability >= 0. && probability <= 1.)) {
                 return false;
             }
             double const restEnergy = ray.energy * doppler(target, c, ray.direction);
-            double const accepted = probability * restEnergy;
+            double accepted = probability * restEnergy;
+            double reflected = restEnergy - accepted;
+            if constexpr (cuts) {
+                if (reflected > 0. && reflected < 0x1p-1022) {
+                    accepted = restEnergy;
+                    reflected = 0.;
+                    ++summary.underflows;
+                } else if (geometry.tail > 0. && probability > 0. && probability < 1.) {
+                    // Use the original census weight even after an HPX migration.
+                    double const limit = geometry.tail * (reference ? reference->energy : initial.energy);
+                    auto const* direction = reference ? reference->direction : initial.direction;
+                    if (ray.energy < limit && restEnergy < limit * doppler(target, c, direction)) {
+                        ++summary.encounters;
+                        if (uniform(ray.randomState) < probability) {
+                            accepted = restEnergy;
+                            reflected = 0.;
+                            ++summary.conversions;
+                        } else {
+                            accepted = 0.;
+                            reflected = restEnergy;
+                        }
+                    }
+                }
+            }
             double const converted = accepted / target.gamma;
             accumulate(&tally.incoming, converted);
             accumulate(&tally.incomingMoment, converted * (ray.remaining / geometry.dt));
@@ -297,8 +422,14 @@ namespace cuda_detail {
             recoil.deposit(ray.energy, ray.direction, c);
             recoil.energy -= converted;
             double rest[3];
-            interfaceDirection(target, c, axis, side, ray.randomState, rest);
-            ray.energy = (restEnergy - accepted) * boostDirection(target, c, rest, ray.direction);
+            if (cuts && reflected == 0.) {
+                ray.energy = 0.;
+                recoil.flush(tally);
+                return true;
+            }
+            interfaceDirection(target, c, axis, side, ray.randomState, rest,
+                cuts ? entry->normal : nullptr);
+            ray.energy = reflected * boostDirection(target, c, rest, ray.direction);
             recoil.deposit(-ray.energy, ray.direction, c);
             recoil.flush(tally);
             return true;
@@ -307,8 +438,10 @@ namespace cuda_detail {
         // Advance one collision, face crossing or census event. Cache the material
         // transfer across successive collisions in one cell. Only the cell change
         // and history endpoint need atomic material updates.
+        template<bool cuts>
         __device__ int advance(History& history, MeshView const& mesh, Material const* cells,
-            Slopes const* slopes, Tally* tallies, Summary& summary) {
+            Slopes const* slopes, Tally* tallies, Summary& summary,
+            Ray const& initial, std::size_t ticket) {
             Ray& ray = history.ray;
             if (ray.remaining == 0. || ray.energy == 0.) {
                 return 0;
@@ -350,6 +483,18 @@ namespace cuda_detail {
                     side = sign;
                 }
             }
+            bool embedded = false;
+            if (cuts && material.plane >= 0) {
+                auto const& plane = mesh.planes[material.plane];
+                double const forward = dot3(plane.normal, ray.direction);
+                if (forward > 0.) {
+                    double const distance = fmax(0., -signedDistance(plane, ray.position) / forward);
+                    if (distance < faceDistance) {
+                        faceDistance = distance;
+                        embedded = true;
+                    }
+                }
+            }
             absorption = fmax(0., absorption);
             scattering = factor * (fmax(0., scattering) + (1. - material.fleck) * absorption);
             scatteringGradient =
@@ -378,32 +523,45 @@ namespace cuda_detail {
             ray.remaining = fmax(0., ray.remaining - distance / c);
             if (faceDistance <= collision && faceDistance <= census) {
                 ++summary.crossings;
-                bool wraps;
-                int const next = mesh.across(ray, index, axis, side, wraps);
+                bool wraps = false;
+                int const next = embedded ? cell : mesh.across(ray, index, axis, side, wraps);
+                double point[3]{ray.position[0], ray.position[1], ray.position[2]};
+                if (wraps)
+                    point[axis] = geometry.lower[axis] + (side > 0 ? 0. : geometry.length);
+                bool enters = next >= 0 && cells[next].diffusion;
+                if (cuts && enters && !embedded && cells[next].plane >= 0) {
+                    auto const& plane = mesh.planes[cells[next].plane];
+                    double const residue = signedDistance(plane, point);
+                    enters = residue > 0. || (residue == 0. && dot3(plane.normal, ray.direction) > 0.);
+                }
                 if (next < 0) {
                     if (geometry.outflow) {
                         summary.escaped += ray.energy;
                         ray.energy = 0.;
                     } else {
                         ray.direction[axis] = -ray.direction[axis];
-                        mesh.placeInside(ray, index);
                     }
-                } else if (cells[next].diffusion) {
-                    if (!convert(ray, cells[next], slopes, next, axis, -side,
-                            mesh.width(next, axis), geometry, tallies[next], summary)) {
+                } else if (enters) {
+                    Entry const* entry = nullptr;
+                    if constexpr (cuts) {
+                        entry = findEntry(mesh, next, cell, embedded ? -1 : 2 * axis + (side < 0), point);
+                        if (!entry)
+                            return 5;
+                    }
+                    if (!convert<cuts>(ray, cells[next], slopes, next, axis, -side,
+                            mesh.width(next, axis), geometry, tallies[next], summary, entry,
+                            initial, mesh.references ? mesh.references + ticket : nullptr)) {
                         return 3;
                     }
-                    mesh.placeInside(ray, index);
                 } else {
                     history.local.flush(tallies[cell]);
                     ray.cell = next;
-                    if (wraps) {
-                        ray.position[axis] =
-                            geometry.lower[axis] + (side > 0 ? 0. : geometry.length);
-                    }
+                    ray.position[axis] = point[axis];
                     mesh.coordinates(next, index);
-                    mesh.placeInside(ray, index);
                 }
+                if (ray.energy != 0. &&
+                    !placeStreaming(mesh, ray, index, cuts ? cells[ray.cell].plane : -1))
+                    return 6;
             } else if (collision < census) {
                 history.local.deposit(ray.energy, ray.direction, c);
                 double rest[3];
@@ -412,7 +570,8 @@ namespace cuda_detail {
                 history.local.deposit(-ray.energy, ray.direction, c);
             } else {
                 ray.remaining = 0.;
-                mesh.placeInside(ray, index);
+                if (!placeStreaming(mesh, ray, index, cuts ? material.plane : -1))
+                    return 6;
             }
             if (!(ray.energy >= 0.) || !isfinite(ray.energy) || !isfinite(ray.remaining)) {
                 return 4;
@@ -422,6 +581,7 @@ namespace cuda_detail {
 
         // All 32 lanes stay in the ballot until the warp drains. A queue ticket
         // retains its input slot, so variable path lengths do not permute the census.
+        template<bool cuts>
         __global__ void transportHistories(Ray* __restrict__ rays, std::size_t count,
             Material const* __restrict__ materials, Slopes const* __restrict__ slopes,
             MeshView mesh, Tally* __restrict__ tallies, Control* control) {
@@ -455,7 +615,8 @@ namespace cuda_detail {
                 }
                 int error = 0;
                 if (assigned) {
-                    error = advance(history, mesh, materials, slopes, tallies, summary);
+                    error = advance<cuts>(history, mesh, materials, slopes, tallies, summary,
+                        rays[ticket], ticket);
                     auto const& ray = history.ray;
                     if (error) {
                         if (atomicCAS(&control->failure, 0, error) == 0) {
@@ -479,6 +640,14 @@ namespace cuda_detail {
             if (summary.crossings != 0) {
                 atomicAdd(&control->total.crossings, summary.crossings);
             }
+            if constexpr (cuts) {
+                if (summary.underflows)
+                    atomicAdd(&control->total.underflows, summary.underflows);
+                if (summary.encounters)
+                    atomicAdd(&control->total.encounters, summary.encounters);
+                if (summary.conversions)
+                    atomicAdd(&control->total.conversions, summary.conversions);
+            }
             accumulate(&control->total.escaped, summary.escaped);
             accumulate(&control->total.converted, summary.converted);
         }
@@ -490,7 +659,10 @@ namespace cuda_detail {
         astro_cuda::Buffer<Material> material;
         astro_cuda::Buffer<Slopes> gradient;
         astro_cuda::Buffer<DeviceLeaf> topology;
-        astro_cuda::Buffer<int> neighbors;
+        astro_cuda::Buffer<int> neighbors, offsets;
+        astro_cuda::Buffer<Plane> planes;
+        astro_cuda::Buffer<Entry> entries;
+        astro_cuda::Buffer<Point> vertices;
         std::size_t cells = 0;
         int device = 0, capacity = 0;
     };
@@ -509,7 +681,8 @@ namespace cuda_detail {
         }
         int resident = 0;
         check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
-                  &resident, transportHistories, threads, 0),
+                  &resident, geometry.subcell ? transportHistories<true> : transportHistories<false>,
+                  threads, 0),
             "MCFLD query packet occupancy");
         int const capacity = properties.multiProcessorCount * resident;
         if (capacity <= 0) {
@@ -526,14 +699,26 @@ namespace cuda_detail {
 
     Summary transport(Patch& patch, double dt, std::vector<Ray>& rays,
         std::vector<Material> const& cells, std::vector<Slopes> const& slopes,
-        std::vector<Tally>& tallies) {
+        std::vector<Tally>& tallies, CutData const* cuts,
+        std::vector<Reference> const& references) {
         using astro_cuda::Buffer;
         using astro_cuda::check;
         int device = 0;
         check(cudaGetDevice(&device), "MCFLD query transport device");
         if (device != patch.device)
             throw std::runtime_error("MCFLD transport device changed within a locality");
+        if (!references.empty() && references.size() != rays.size())
+            throw std::logic_error("Invalid MCFLD CUDA references");
         if (!cells.empty()) {
+            if (patch.geometry.subcell != bool(cuts) ||
+                (cuts && cuts->offsets.size() != cells.size() + 1))
+                throw std::logic_error("Missing MCFLD CUDA entry faces");
+            if (cuts) {
+                patch.planes.upload(cuts->planes.data(), cuts->planes.size());
+                patch.offsets.upload(cuts->offsets.data(), cuts->offsets.size());
+                patch.entries.upload(cuts->entries.data(), cuts->entries.size());
+                patch.vertices.upload(cuts->vertices.data(), cuts->vertices.size());
+            }
             patch.material.upload(cells.data(), cells.size());
             patch.gradient.upload(slopes.data(), slopes.size());
             patch.cells = cells.size();
@@ -554,9 +739,18 @@ namespace cuda_detail {
         check(
             cudaMemset(exchange.data(), 0, tallies.size() * sizeof(Tally)), "MCFLD clear tallies");
         check(cudaMemset(status.data(), 0, sizeof(Control)), "MCFLD clear packet queue");
-        MeshView const mesh{geometry, patch.topology.data(), patch.neighbors.data()};
-        transportHistories<<<blocks, threads>>>(photons.data(), rays.size(), patch.material.data(),
-            patch.gradient.data(), mesh, exchange.data(), status.data());
+        Buffer<Reference> original;
+        if (!references.empty())
+            original.upload(references.data(), references.size());
+        MeshView const mesh{geometry, patch.topology.data(), patch.neighbors.data(),
+            patch.planes.data(), patch.offsets.data(), patch.entries.data(), patch.vertices.data(),
+            original.data()};
+        if (geometry.subcell)
+            transportHistories<true><<<blocks, threads>>>(photons.data(), rays.size(),
+                patch.material.data(), patch.gradient.data(), mesh, exchange.data(), status.data());
+        else
+            transportHistories<false><<<blocks, threads>>>(photons.data(), rays.size(),
+                patch.material.data(), patch.gradient.data(), mesh, exchange.data(), status.data());
         check(cudaGetLastError(), "MCFLD launch photon transport");
         Control result{};
         status.download(&result, 1);
@@ -564,6 +758,8 @@ namespace cuda_detail {
             char const* reason = result.failure == 1 ? "packet exceeded one million events" :
                 result.failure == 2                  ? "invalid affine optical-depth inverse" :
                 result.failure == 3                  ? "inadmissible moving diffusion interface" :
+                result.failure == 5                  ? "missing cut-cell entry aperture" :
+                result.failure == 6                  ? "invalid streaming fragment placement" :
                                                        "nonfinite photon endpoint";
             std::ostringstream message;
             message << "MCFLD CUDA " << reason << ", packet=" << result.packet

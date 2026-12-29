@@ -16,10 +16,10 @@ using namespace radiation_detail;
 namespace {
     constexpr size_t packetEventLimit = 1000000;
 
-    // Per-packet counters only; diagnostics do not consume random draws or change
-    // transport decisions. Message formatting is deferred until the limit fails.
+    // The event count travels with the packet. Only Debug records its flight history.
     struct PacketTransportHistory {
         size_t events = 0;
+#ifndef NDEBUG
         size_t scatterings = 0, cellCrossings = 0, periodicWraps = 0;
         size_t boundaryReflections = 0, diffusionInterfaces = 0, escapes = 0, censusStops = 0;
         size_t zeroDistanceFlights = 0, noTimeProgress = 0;
@@ -30,8 +30,10 @@ namespace {
         size_t lastCell = 0;
         int lastFaceAxis = 0, lastFaceSide = 1;
         char const* lastEvent = "none";
+#endif
     };
 
+#ifndef NDEBUG
     std::string packetEventLimitMessage(Grid const& grid, Config const& config,
         Packet const& initial, Packet const& packet, size_t packetIndex, Time dt, double fleck,
         VelocityVector const& frameVelocity, PacketTransportHistory const& history) {
@@ -134,11 +136,12 @@ namespace {
                 detail << "; signed plane distance="
                        << region.plane.signedDistance(packet.position).value()
                        << " cm; streaming geometric fraction="
-                       << cut_cell::volume(streamingPolyhedron(grid, cell)) / grid.volume;
+                       << cut_cell::volume(streamingPolyhedron(grid, cell)) / grid.cellVolume(cell);
             }
         }
         return detail.str();
     }
+#endif
 
     bool onPolygon(cut_cell::Polygon const& polygon, Position const& point, Length scale) {
         double const tolerance =
@@ -195,7 +198,7 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
 #ifdef OCTOII_MCFLD_CUDA
     if (config_.cuda) {
         try {
-            commit(transportCuda(grid, config_, packets, fleck, frameVelocity_, dt));
+            commit(transportCuda(grid, config_, packets, fleck, frameVelocity_, dt, &faces_));
         } catch (CudaTransportRetry const& error) {
             throw RetryRadiationStep(error.what());
         }
@@ -228,8 +231,12 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
         // A reflection from a diffusion leaf never changes packet ownership.
         while (packet.cell < owned && packet.remaining > Time{} && packet.energy > Energy{}) {
             if (history.events == packetEventLimit) {
+#ifndef NDEBUG
                 throw RetryRadiationStep(packetEventLimitMessage(grid, config, packets[n], packet,
                     n, dt, fleck[packet.cell], frame[packet.cell], history));
+#else
+                throw RetryRadiationStep("packet exceeded 1 million events");
+#endif
             }
             ++history.events;
             size_t const cell = packet.cell;
@@ -309,8 +316,11 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
             for (int d = 0; d < 3; ++d) {
                 packet.position[d] += packet.direction[d] * distance;
             }
+#ifndef NDEBUG
             history.lastRemainingBefore = packet.remaining;
+#endif
             packet.remaining = std::max(Time{}, packet.remaining - distance / config.lightSpeed);
+#ifndef NDEBUG
             history.lastCell = cell;
             history.lastDistance = distance;
             history.lastFaceDistance = faceDistance;
@@ -330,6 +340,7 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
             } else {
                 history.consecutiveNoTimeProgress = 0;
             }
+#endif
             // Face wins a tie: it assigns an exact end-of-step crossing to
             // the destination and prevents a boundary packet being stranded.
             if (faceDistance <= collision && faceDistance <= censusDistance) {
@@ -363,13 +374,17 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
                 }
                 if (next < 0) {
                     if (config.boundary == Boundary::outflow) {
+#ifndef NDEBUG
                         ++history.escapes;
                         history.lastEvent = "escape through physical boundary";
+#endif
                         tally.escaped += packet.energy;
                         packet.energy = Energy{};
                     } else {
+#ifndef NDEBUG
                         ++history.boundaryReflections;
                         history.lastEvent = "physical-boundary reflection";
+#endif
                         packet.direction[axis] = -packet.direction[axis];
                         if (config.subcellInterface) {
                             placeStreaming(packet, grid);
@@ -378,8 +393,10 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
                         }
                     }
                 } else if (entersDiffusion) {
+#ifndef NDEBUG
                     ++history.diffusionInterfaces;
                     history.lastEvent = "diffusion-interface encounter";
+#endif
                     size_t const target = static_cast<size_t>(next);
                     Vec3 interfaceNormal{};
                     interfaceNormal[axis] = -side;
@@ -388,13 +405,17 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
                         grid.spacing(target)[axis], axis, -side);
                     if (config.subcellInterface) {
                         DiffusionFace const* selected = nullptr;
+                        auto const targetWidth = grid.spacing(target);
+                        auto const scale = *std::max_element(targetWidth.begin(), targetWidth.end());
                         for (auto const& face : faces[target]) {
-                            if (face.coupled || face.axis != (embeddedHit ? -1 : axis) ||
+                            // A coarse target can have four distinct source
+                            // apertures on the same Cartesian side.
+                            if (face.coupled || face.other != static_cast<int>(cell) ||
+                                face.axis != (embeddedHit ? -1 : axis) ||
                                 (!embeddedHit && face.side != -side)) {
                                 continue;
                             }
-                            if (onPolygon(face.polygon, targetPosition,
-                                    *std::max_element(grid.h.begin(), grid.h.end()))) {
+                            if (onPolygon(face.polygon, targetPosition, scale)) {
                                 selected = &face;
                                 break;
                             }
@@ -499,12 +520,16 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
                         }
                     }
                 } else {
+#ifndef NDEBUG
                     ++history.cellCrossings;
                     history.lastEvent = "cell crossing";
+#endif
                     packet.cell = static_cast<size_t>(next);
                     if (grid.wraps(cell, axis, side)) {
+#ifndef NDEBUG
                         ++history.periodicWraps;
                         history.lastEvent = "periodic cell crossing";
+#endif
                         packet.position[axis] =
                             grid.lower[axis] + (side > 0 ? Length{} : config.length);
                     }
@@ -515,8 +540,10 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
                     }
                 }
             } else if (collision < censusDistance) {
+#ifndef NDEBUG
                 ++history.scatterings;
                 history.lastEvent = "scattering";
+#endif
                 Energy const comovingEnergy = packet.energy * doppler;
                 tally.deposit(cell, packet.energy, packet.direction, config.lightSpeed);
                 auto const scattered = radiation_frame::toLab(comovingEnergy,
@@ -525,8 +552,10 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
                 packet.direction = scattered.direction;
                 tally.deposit(cell, -packet.energy, packet.direction, config.lightSpeed);
             } else {
+#ifndef NDEBUG
                 ++history.censusStops;
                 history.lastEvent = "end of substep";
+#endif
                 packet.remaining = Time{};
                 if (config.subcellInterface) {
                     placeStreaming(packet, grid);
@@ -534,7 +563,9 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
                     placeInside(packet, grid);
                 }
             }
+#ifndef NDEBUG
             history.lastRemainingAfter = packet.remaining;
+#endif
         }
 
         if (packet.energy > Energy{}) {

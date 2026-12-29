@@ -6,6 +6,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+import amr_catalog_radial
+import amr_catalog_walls
+
 
 def check(condition, message):
     if not condition:
@@ -239,12 +242,64 @@ def check_equilibrium_sphere(records):
             check(f"problem={name} " in log and f"amr dimensions=1 layout={layout} " in log
                   and f"angular_degree={degree}" in log and float(fields["deposited"]) > 0
                   and abs(float(fields["energy_residual"])) < 1e-10, f"Wrong source budget for {alias}")
-    for prefix in ("subcritical_shock", "supercritical_shock", "radiating_blast", "ensman_heating_3d", "ensman_cooling_3d"):
-        check(not records[prefix + "_m1"]["distributed_amr"], f"Unexpected AMR route for {prefix}")
     base = ["--run.problem=equilibrium-sphere", "--amr.levels=1", "--amr.regridInterval=0"]
     invoke(*base, "--amr.subcycle=true", rejection="--amr.subcycle=false")
     invoke(*base, "--amr.subcycle=false", "--grid.order=2", rejection="AMR requires grid.order=1")
     invoke(*base, "--amr.subcycle=false", "--run.mode=opaque", rejection="requires FV")
+
+
+def check_advected_pulse(records):
+    modes = ["dynamic", "rest", "dynamic_rest"]
+    for degree, mode in enumerate(modes, 1):
+        name = f"advected_pulse_m{degree}"
+        row = records[name]
+        check(row["driver"] == "runLiteratureRadiation" and row["default_width"] == 128
+              and row["default_order"] == 1 and row["modes"] == modes
+              and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
+        uniform = invoke("--run.problem=" + name, "--run.finalTime=1e-10")
+        check("width=128 order=1 " in uniform and "max_delta_v=" in uniform and "amr dimensions=" not in uniform,
+              f"Lost uniform {name}")
+        alias = "advected-pulse" if degree == 1 else name.replace("_", "-")
+        fixed = ["--run.problem=" + alias, "--run.finalTime=4.5e-10", "--grid.cellsPerAxis=48",
+                 "--amr.levels=1", "--amr.threshold=0.05", "--amr.regridInterval=0", "--amr.subcycle=false"]
+        for layout, extra in (("patch", []), ("octree", ["--amr.blockSize=4", "--run.mode=" + mode])):
+            log = invoke(*fixed, "--amr.layout=" + layout, *extra)
+            fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+            check(f"problem={name} " in log and f"amr dimensions=1 layout={layout} " in log
+                  and int(fields["angular_degree"]) == degree and int(fields["steps"]) > 1
+                  and float(fields["max_Tgas"]) > 0 and abs(float(fields["energy_residual"])) < 1e-10
+                  and abs(float(fields["mass"]) / float(fields["initial_mass"]) - 1) < 1e-12,
+                  f"Wrong advected pulse budget for {alias} on {layout}")
+    invoke(*fixed, "--grid.order=3", rejection="AMR requires grid.order=1")
+    invoke(*fixed, "--checkpoint.interval=1", rejection="does not support periodic checkpoints")
+    invoke(*fixed, "--run.mode=opaque", rejection="Unsupported --run.mode=")
+
+
+def check_radiative_acoustic(records):
+    for degree in (1, 2, 3):
+        name = f"radiative_acoustic_m{degree}"
+        row = records[name]
+        check(row["driver"] == "runLiteratureRadiation" and row["default_width"] == 64
+              and row["default_order"] == 1 and row["modes"] == ["thick"]
+              and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
+        uniform = invoke("--run.problem=" + name, "--run.finalTime=0.001")
+        check("width=64 order=1 " in uniform and "phase_speed=" in uniform and "amr dimensions=" not in uniform,
+              f"Lost uniform {name}")
+        alias = "radiative-acoustic" if degree == 1 else name.replace("_", "-")
+        fixed = ["--run.problem=" + alias, "--run.finalTime=0.013", "--grid.cellsPerAxis=48",
+                 "--amr.levels=1", "--amr.threshold=0.8", "--amr.regridInterval=0", "--amr.subcycle=false"]
+        for layout, extra in (("patch", ["--run.mode=thick"]), ("octree", ["--amr.blockSize=4"])):
+            log = invoke(*fixed, "--amr.layout=" + layout, *extra)
+            fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+            check(f"problem={name} " in log and f"amr dimensions=1 layout={layout} " in log
+                  and int(fields["angular_degree"]) == degree and int(fields["steps"]) > 1
+                  and float(fields["phase_speed"]) > 0 and float(fields["measured_amplitude"]) > 0
+                  and abs(float(fields["energy_residual"])) < 1e-8
+                  and abs(float(fields["mass"]) / float(fields["initial_mass"]) - 1) < 1e-10,
+                  f"Wrong wave or conservation diagnostics for {alias} on {layout}")
+    invoke(*fixed, "--grid.order=3", rejection="AMR requires grid.order=1")
+    invoke(*fixed, "--checkpoint.interval=1", rejection="does not support periodic checkpoints")
+    invoke(*fixed, "--run.mode=dynamic", rejection="Unsupported --run.mode=")
 
 
 def check_ensman(records, prefix):
@@ -284,7 +339,9 @@ def check_volume_moment(records, prefix, degree):
     exchange = prefix == "radiation"
     sphere = prefix == "emitting_sphere"
     equilibrium = prefix == "equilibrium_sphere"
-    width = 8 if exchange or sphere or equilibrium else 12 if prefix == "marshak" else 16
+    optical = prefix in ("line_source", "point_source")
+    compact = sphere or equilibrium or optical
+    width = 8 if exchange or compact else 12 if prefix == "marshak" else 16
     check(row["driver"] == "runVolumeRadiation" and row["default_order"] == 1
           and row["default_width"] == width and row["modes"] == (["opaque"] if sphere else [])
           and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
@@ -309,12 +366,12 @@ def check_volume_moment(records, prefix, degree):
         args = {"run.problem": alias.replace("_", "-")}
         if i:
             args.update({"amr.layout": "octree", "amr.blockSize": 2, "radiation.clightRsla": 2, "run.finalTime": 0.12})
-        if sphere or equilibrium:
+        if compact:
             args["grid.cellsPerAxis"] = 12
             if sphere and i:
                 args["run.mode"] = "opaque"
         log = run(**args)
-        check(f"problem={name} " in log and f"width={12 if sphere or equilibrium else 24} order=1 " in log and f"volume_m{degree} " in log
+        check(f"problem={name} " in log and f"width={12 if compact else 24} order=1 " in log and f"volume_m{degree} " in log
               and "backend=cpu" in log and "radiation_integral=" in log, f"Wrong AMR route for {alias}")
         if prefix == "marshak":
             fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
@@ -325,6 +382,14 @@ def check_volume_moment(records, prefix, degree):
             total = args.get("radiation.clightRsla", 1) * float(fields["radiation_integral"])
             check(total > 0 and abs(total + float(fields["escape_integral"]) -
                                     float(fields["source_integral"])) < 1e-8, f"Wrong source budget for {name}")
+        if optical:
+            fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+            ratio = args.get("radiation.clightRsla", 1)
+            total = ratio * float(fields["radiation_integral"])
+            check(abs(float(fields["initial_integral"]) - ratio) < 1e-12
+                  and float(fields["source_integral"]) == 0 and total > 0
+                  and abs(total + float(fields["escape_integral"]) - ratio) < 1e-12
+                  and abs(float(fields["energy_residual"])) < 1e-10, f"Wrong optical budget for {alias}")
         if equilibrium:
             fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
             delta = args.get("radiation.clightRsla", 1) * float(fields["radiation_integral"])
@@ -339,7 +404,7 @@ def check_volume_moment(records, prefix, degree):
             check(abs(float(fields["source_integral"]) - expected) < 1e-10
                   and float(fields["boundary_left"]) == float(fields["boundary_right"]) == 0,
                   f"Wrong source or reflecting boundaries for {name}")
-    if equilibrium:
+    if equilibrium or optical:
         run("requires FV", **{"run.mode": "opaque"})
         run("does not support periodic checkpoints", **{"checkpoint.interval": 1})
     run("amr.levels=1", **{"amr.layout": "octree", "amr.levels": 0})
@@ -726,12 +791,52 @@ def check_resident_fld():
         invoke(*base, distributed, "--" + key, rejection=reason)
 
 
+def check_volume_radiation_hydro(records, prefix, modes, time):
+    for degree in (1, 2, 3):
+        name = f"{prefix}_3d_m{degree}"
+        row = records[name]
+        aliases = [f"{prefix}_m{degree}_3d"]
+        if degree == 1:
+            aliases.append(prefix + "_3d")
+        check(row["driver"] == "runVolumeRadiation" and row["default_order"] == 1
+              and row["default_width"] == 8 and row["modes"] == modes and set(row["aliases"]) == set(aliases)
+              and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
+        uniform = invoke("--run.problem=" + name, f"--run.finalTime={time / 10}")
+        check("width=8 order=1 " in uniform and "radiation_integral=" in uniform
+              and f"volume_m{degree} " not in uniform, f"Lost uniform {name}")
+        fixed = [f"--run.finalTime={time}", "--grid.cellsPerAxis=12", "--amr.threshold=0.98",
+                 "--amr.levels=1", "--amr.subcycle=false", "--amr.regridInterval=0"]
+        for i, alias in enumerate([name, *aliases]):
+            layout = ["--amr.layout=octree", "--amr.blockSize=2"] if i else ["--amr.layout=patch"]
+            log = invoke("--run.problem=" + alias.replace("_", "-"), *fixed, *layout)
+            fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+            total = float(fields["material_integral"]) + float(fields["radiation_integral"])
+            check(f"problem={name} " in log and f"volume_m{degree} " in log and "backend=cpu" in log
+                  and int(fields["steps"]) > 0 and abs(float(fields["energy_residual"])) < 1e-8
+                  and abs(total / float(fields["initial_integral"]) - 1) < 1e-8
+                  and abs(float(fields["mass_integral"]) / float(fields["initial_mass"]) - 1) < 1e-10,
+                  f"Wrong coupled volume budget for {alias}")
+        problem = "--run.problem=" + name
+        invoke(problem, *fixed, "--run.mode=" + modes[0], rejection="Adaptive periodic radiation requires FV")
+        invoke(problem, *fixed, "--amr.ratio=3", rejection="amr.ratio=2")
+        subcycled = ["--amr.subcycle=true" if arg == "--amr.subcycle=false" else arg for arg in fixed]
+        invoke(problem, *subcycled, rejection="--amr.subcycle=false")
+        invoke(problem, *fixed, "--checkpoint.interval=1", rejection="does not support periodic checkpoints")
+
+
 def check_volume_moments(records):
+    amr_catalog_walls.check_volume(records, invoke, check)
+    amr_catalog_radial.check_thermal(records, invoke, check)
+    check_volume_radiation_hydro(records, "advected_pulse", ["dynamic", "rest", "dynamic_rest"], 1e-9)
+    check_volume_radiation_hydro(records, "radiative_acoustic", ["thick"], 0.026)
     for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak", "su_olson", "emitting_sphere",
-                   "equilibrium_sphere"):
+                   "equilibrium_sphere", "line_source", "point_source"):
         for degree in (1, 2, 3):
             check_volume_moment(records, prefix, degree)
     check_volume_moment(records, "emitting_sphere", 4)
+    check_volume_moment(records, "point_source", 4)
+    for name in ("line_source_m1", "line_source_m4", "crossing_beams_3d_m1"):
+        check(not records[name]["distributed_amr"], f"Unexpected AMR route for {name}")
 
 
 def main():
@@ -805,6 +910,10 @@ def main():
     check_su_olson(records)
     check_sphere(records)
     check_equilibrium_sphere(records)
+    check_advected_pulse(records)
+    check_radiative_acoustic(records)
+    amr_catalog_walls.check_slab(records, invoke, check)
+    amr_catalog_radial.check_blast(records, invoke, check)
     for prefix in ("ensman_heating", "ensman_cooling"):
         check_ensman(records, prefix)
     for degree in (1, 2, 3, 4):

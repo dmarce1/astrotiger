@@ -1,10 +1,10 @@
 // ADER prediction and time-averaged fluxes in the private namespace of cuda_hydro.cu.
 
-// Tune only the measured 2D Pascal target. The other device images keep
+// Specialize only the 2D SM61 and SM80 images. Other targets keep
 // the general evaluation and the original shared-memory layout.
 template <int D>
-constexpr bool planarPascal =
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 610
+constexpr bool specializedPlanar =
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 610 || __CUDA_ARCH__ == 800)
     D == 2;
 #else
     false;
@@ -14,7 +14,7 @@ template <int D>
 __device__ State<D, false> evaluate(Basis<D> const& b, SpaceTime<D> const& a,
     Predictor<D> const& poly, int node, int time) {
     State<D, false> state{};
-    if constexpr (planarPascal<D>) {
+    if constexpr (specializedPlanar<D>) {
         // Degree two has just two space-time cross terms. Leave all ten
         // accumulations in graded order, including the constant mode.
         #pragma unroll
@@ -118,7 +118,7 @@ __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTi
     // during the projection. Shift consecutive rows by one double.
     struct Row { double value[A::nodes]; };
     struct PaddedRow { double value[A::nodes], pad; };
-    __shared__ std::conditional_t<planarPascal<D>, PaddedRow, Row> samples[M::fields];
+    __shared__ std::conditional_t<specializedPlanar<D>, PaddedRow, Row> samples[M::fields];
     __shared__ double limits[3];
     // No other block reads this cell's initial modes. Capture them before
     // overwriting the same slot with the corrected modes below.
@@ -127,7 +127,7 @@ __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTi
     if (baseRho && t < B::modes)
         baseRho[std::size_t(i) * B::modes + t] = base.value[D][t];
     int const f = t / A::modes, k = t % A::modes;
-    if constexpr (!planarPascal<D>) {
+    if constexpr (!specializedPlanar<D>) {
         if (f < M::fields) {
             auto const map = a.map[k];
             q.value[f][k] = map.power == 0 ? base.value[f][map.spatial] : 0;
@@ -152,7 +152,7 @@ __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTi
         // On the first sweep all temporal modes are zero. Without a
         // rotating frame each spatial point has four identical fluxes.
         // Repeat the samples, not the quadrature sum: its order matters.
-        bool const repeated = planarPascal<D> && sweep == 0;
+        bool const repeated = specializedPlanar<D> && sweep == 0;
         bool const active = !repeated || time == 0;
         State<D, false> state;
         Gas gas;
@@ -288,7 +288,7 @@ __global__ void predictFaces(Basis<D> const* basis, SpaceTime<D> const* spaceTim
         projectMixtureMass(b, a, samples[D], partialMass, i);
 }
 
-// SM61 local faces only. Keep the general kernel above independent:
+// SM61 and SM80 local faces only. Keep the general kernel above independent:
 // extra per-slot predicates also cost instructions on a single-face block.
 __global__ void predictPlanarFaces(Basis<2> const *basis, SpaceTime<2> const *spaceTime,
     Cell<2> const *cells, Parameters params, int d, Predictor<2> const *polynomials,

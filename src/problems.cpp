@@ -436,7 +436,7 @@ namespace {
 #define LOCAL_DRIVER(fn) if (p.solve == fn) return {#fn}
         LOCAL_DRIVER(runDiffusion);
         if (p.solve == runEnsman)
-            return {"runEnsman", {}, detail::ensmanSphereFV(name) ? Route::radiationFV : Route::none};
+            return {"runEnsman", {}, detail::ensmanFV(name) ? Route::radiationFV : Route::none};
         LOCAL_DRIVER(runFoCcz4);
         LOCAL_DRIVER(runGrhdPoisson);
         LOCAL_DRIVER(runKerrSchild);
@@ -647,6 +647,8 @@ void run(Options const& options) {
         runDarkMatter(options);
         return;
     }
+    if (options.gravity.solver == gravity::Method::treepm && !options.gravity.darkMatter)
+        throw std::invalid_argument("TreePM requires dark matter particles");
     bool const selfGravity = options.gravity.selfGravity || options.gravity.darkMatter;
     if (options.grid.scale.enabled() &&
         (!volume || options.grid.boxLength != 1 || selfGravity ||
@@ -709,6 +711,7 @@ void run(Options const& options) {
         cap.route == Route::fld || cap.route == Route::mcfld ||
         cap.route == Route::uniform || (adaptive && cap.route == Route::patches) ||
         (name == "gravity" && (options.gravity.solver == gravity::Method::fft ||
+            options.gravity.solver == gravity::Method::p3m ||
             (options.gravity.solver == gravity::Method::multigrid &&
                 (options.run.mode.empty() || options.run.mode == "multipole"))));
     // Resident solvers can also resume a distributed checkpoint on a single owner.
@@ -932,7 +935,7 @@ void run(Options const& options) {
         }
         bool const snapshots = gravity || boundaryFV || periodicDG ||
             (!fixedHydro && p.solve == runHydro) || (!fixedMHD && p.solve == runMHD);
-        if (!snapshots && !resident && !request.restart.empty()) {
+        if (!snapshots && !resident && p.solve != runMcfld && !request.restart.empty()) {
             throw std::invalid_argument("Checkpoint restart is unavailable for " + name);
         }
         if (!snapshots && !literatureHydro && !volumeRad && !star && !blackHole && request.outputEvery) {

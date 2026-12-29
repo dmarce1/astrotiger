@@ -132,7 +132,9 @@ Errors solveSlab(Example const &p) {
         errors.residual = residual;
         return errors;
     }
-    gravity::DistributedFft solver(p.n, p.length, p.G, p.boundary, p.dimensions, p.order);
+    using Split = gravity::DistributedFft::Split;
+    gravity::DistributedFft solver(p.n, p.length, p.G, p.boundary, p.dimensions, p.order,
+        p.method == gravity::Method::p3m ? Split::grid : Split::none);
     return p.evaluate(solver, solver.firstPlane(), solver.planeCount(), int(hpx::get_locality_id()),
         [&](auto) { solver.solve(); });
 }
@@ -182,10 +184,11 @@ void runGravity(Options const &options) {
         if (localities < 2)
             throw std::invalid_argument("Distributed static gravity requires multiple HPX localities");
         if (config.method != gravity::Method::fft &&
+            !(config.method == gravity::Method::p3m && config.dimensions == 3) &&
             !(config.method == gravity::Method::multigrid && config.boundary == gravity::Boundary::multipole &&
                 config.dimensions == 3 && config.order == 2))
             throw std::invalid_argument(
-                "Distributed static gravity supports FFT or 3D order-two multipole multigrid");
+                "Distributed static gravity supports FFT, 3D P3M or 3D order-two multipole multigrid");
         std::vector<hpx::future<static_gravity::Errors>> jobs(localities);
         for (auto const &site : sites) {
             auto const rank = hpx::naming::get_locality_id_from_id(site);

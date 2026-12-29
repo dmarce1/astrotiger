@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "hydro_faces.hpp"
+#include "step_checks.hpp"
 
 namespace mcfld {
 namespace {
@@ -290,8 +291,9 @@ namespace {
                     // translation, even when the face is split into quarters.
                     Frequency const divergence =
                         (flux.velocity - states[leaf].velocity[axis]) * weight;
-                    EnergyDensityRate const work = (radiation[leaf] / 3.0) * divergence;
-                    result.radiation[leaf] -= flux.radiation * weight + work;
+                    double const f = diffusionFraction(grid, leaf);
+                    EnergyDensityRate const work = (f * radiation[leaf] / 3.0) * divergence;
+                    result.radiation[leaf] -= (flux.radiation * weight + work) / f;
                     if (config.hydro) {
                         result.gas[leaf].energy += work;
                     } else {
@@ -387,9 +389,10 @@ namespace {
                 change.shock |= face.shock;
             }
             if (grid.diffusion[i]) {
+                double const f = diffusionFraction(grid, i);
                 EnergyDensity const work =
-                    (local.radiation / 3.) * (face.flux.velocity - local.velocity[axis]) * scale;
-                change.radiation -= face.flux.radiation * scale + work;
+                    (f * local.radiation / 3.) * (face.flux.velocity - local.velocity[axis]) * scale;
+                change.radiation -= (face.flux.radiation * scale + work) / f;
                 if (config.hydro) {
                     change.gas.energy += work;
                 } else if (!predictor) {
@@ -495,9 +498,12 @@ namespace {
                             }
                             Area const area = (.25 * side) * width * width;
                             for (int const j : neighbors) {
-                                auto const face = solveLeafFace(
-                                    hydro_detail::descriptor(grid, config, i, axis, side, j),
-                                    state[i], state[j], config.gamma, config.hydro);
+                                auto const id =
+                                    hydro_detail::descriptor(grid, config, i, axis, side, j);
+                                auto face =
+                                    solveLeafFace(id, state[i], state[j], config.gamma, config.hydro);
+                                hydro_detail::applyAperture(
+                                    grid, config, id, state[i], state[j], abs(area), face);
                                 deposit(trial, i, state[i], axis, area, dt, face, true);
                             }
                         }
@@ -898,6 +904,11 @@ Time hydroTimeStep(Grid const& grid, Config const& config) {
 }
 
 void hydroStep(Grid& grid, Config const& config, Time dt, Diagnostics& diagnostics) {
+    step_detail::advanceHydro(grid, config, dt, diagnostics, step_detail::Input::unchecked);
+}
+
+void step_detail::advanceHydro(
+    Grid& grid, Config const& config, Time dt, Diagnostics& diagnostics, Input input) {
     if (dt == Time{}) {
         return;
     }
@@ -908,11 +919,16 @@ void hydroStep(Grid& grid, Config const& config, Time dt, Diagnostics& diagnosti
     if (!(dt > Time{}) || !units::isfinite(dt)) {
         throw std::runtime_error("Hydro timestep must be finite and positive");
     }
-    if (!physical(grid.gas)) {
-        throw std::runtime_error("Hydro input contains nonphysical gas states");
-    }
-    if (coupled && !physicalRadiation(grid, grid.radiation)) {
-        throw std::runtime_error("Hydro input contains nonphysical radiation states");
+#ifndef NDEBUG
+    input = Input::unchecked;
+#endif
+    if (input == Input::unchecked) {
+        if (!physical(grid.gas)) {
+            throw std::runtime_error("Hydro input contains nonphysical gas states");
+        }
+        if (coupled && !physicalRadiation(grid, grid.radiation)) {
+            throw std::runtime_error("Hydro input contains nonphysical radiation states");
+        }
     }
     if (config.subcycle && grid.mesh) {
         HydroSubcycle(grid, config, coupled).step(dt, diagnostics);

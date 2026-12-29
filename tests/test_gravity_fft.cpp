@@ -21,6 +21,7 @@ using gravity::Solver;
 #ifndef OCTOII_GRAVITY_FFTW
 TEST(GravityFft, UnavailableWithoutFftw) {
     EXPECT_THROW(Solver(8, 1., {.method = Method::fft}), std::invalid_argument);
+    EXPECT_THROW(Solver(8, 1., {.method = Method::p3m}), std::invalid_argument);
 }
 #else
 
@@ -41,6 +42,150 @@ void each(int n, int d, int ghosts, auto visit) {
         for (int j = -ghosts; j < n + ghosts; ++j)
             for (int k = d == 3 ? -ghosts : 0; k < (d == 3 ? n + ghosts : 1); ++k)
                 visit(i, j, k);
+}
+
+TEST(GravityP3m, RequiresScalarThreeDimensionsAndPeriodicClouds) {
+    EXPECT_THROW(Solver(8, 1., {.method = Method::p3m, .dimensions = 2}), std::invalid_argument);
+    EXPECT_THROW(Solver(8, 1., {.method = Method::p3m, .fmm = {.leaf = 4}}), std::invalid_argument);
+    EXPECT_THROW(Solver(8, 1., {.symmetricCycles = 1, .method = Method::p3m}), std::invalid_argument);
+    EXPECT_THROW(Solver(8, 1., {.hermiteDegree = 1, .method = Method::p3m}), std::invalid_argument);
+    EXPECT_THROW(Solver(8, 1., {.method = Method::p3m, .p3mClouds = true}), std::invalid_argument);
+    for (auto method : {Method::multigrid, Method::fft, Method::fmm})
+        EXPECT_THROW(Solver(8, 1., {.boundary = Boundary::periodic, .method = method,
+            .p3mClouds = true}), std::invalid_argument);
+}
+
+TEST(GravityP3m, PeriodicSplitSymbolAndGhosts) {
+    constexpr double pi = std::numbers::pi, split = .6;
+    // The Fourier transform of the finite direct stencil includes the
+    // self-cell correction. A small box also exercises repeated images.
+    for (int n : {4, 16}) {
+        double const h = length / n, t = 2 * pi / n;
+        int const order = n == 4 ? 4 : 6;
+        Solver solver(n, length, {.boundary = Boundary::periodic, .order = order,
+            .gravitationalConstant = G, .method = Method::p3m});
+        auto const wave = [=](int i, int j, int k) { return std::cos(t * (i - j + k)); };
+        double const q2 = 3 * t * t;
+        double symbol = -4 * pi * (std::exp(-split * split * q2) / q2 + split * split);
+        each(1, 3, 2, [&](int i, int j, int k) {
+            double const r = std::sqrt(double(i * i + j * j + k * k));
+            if (r > 0 && r < 3)
+                symbol += (1 - wave(i, j, k)) * std::erfc(r / (2 * split)) / r;
+        });
+        auto rho = solver.scalarSource();
+        std::size_t p = 0;
+        each(n, 3, 0, [&](int i, int j, int k) { rho[p++] = 4 + wave(i, j, k); });
+        EXPECT_EQ(solver.solve(rho).final.cycles, 0);
+        each(n, 3, order / 2, [&](int i, int j, int k) {
+            ASSERT_NEAR(solver.potential(i, j, k), G * h * h * symbol * wave(i, j, k), 3.e-14);
+            EXPECT_EQ(solver.potential(i, j, k),
+                solver.potential((i + n) % n, (j + n) % n, (k + n) % n));
+        });
+        std::fill(rho.begin(), rho.end(), 7.);
+        solver.solve(rho);
+        each(n, 3, order / 2, [&](int i, int j, int k) {
+            ASSERT_EQ(solver.potential(i, j, k), 0.);
+        });
+    }
+}
+
+TEST(GravityP3m, CloudFilterExcludesGridPairs) {
+    constexpr int n = 16;
+    constexpr double pi = std::numbers::pi, t = 2 * pi / n;
+    Solver solver(n, length, {.boundary = Boundary::periodic, .gravitationalConstant = G,
+        .method = Method::p3m, .p3mClouds = true});
+    auto const wave = [](int i, int j, int k) { return std::cos(t * (i - 2 * j + 3 * k)); };
+    auto rho = solver.scalarSource();
+    std::size_t p = 0;
+    each(n, 3, 0, [&](int i, int j, int k) { rho[p++] = wave(i, j, k); });
+    solver.solve(rho);
+    // A CIC assignment and interpolation each introduce sinc^2 per axis.
+    double amplitude = -G * length * length / (pi * 14) * std::exp(-14 * t * t);
+    for (int mode : {1, 2, 3}) {
+        double const u = .5 * mode * t;
+        amplitude /= std::pow(std::sin(u) / u, 4);
+    }
+    each(n, 3, 1, [&](int i, int j, int k) {
+        ASSERT_NEAR(solver.potential(i, j, k), amplitude * wave(i, j, k), 3.e-14);
+    });
+}
+
+TEST(GravityP3m, ParticleMeshDifferenceRestoresCloudField) {
+    for (int order : {2, 4, 6}) {
+        int const n = order == 2 ? 2 : 8;
+        gravity::Options opts{.boundary = Boundary::periodic, .order = order,
+            .gravitationalConstant = G, .method = Method::p3m};
+        Solver grid(n, length, opts), mixed(n, length, opts);
+        opts.p3mClouds = true;
+        Solver cloud(n, length, opts);
+        EXPECT_THROW(cloud.solveP3mCorrection(), std::invalid_argument);
+        std::vector<double> rho(grid.scalarSource().size());
+        for (std::size_t i = 0; i < rho.size(); ++i)
+            rho[i] = 7. + std::sin(.713 * i) + (i == 0 ? 4. : 0.);
+        grid.solve(rho);
+        cloud.solve(rho);
+        for (bool correction : {true, false, true}) {
+            std::copy(rho.begin(), rho.end(), mixed.scalarSource().begin());
+            if (correction)
+                mixed.solveP3mCorrection();
+            else
+                mixed.solve(mixed.scalarSource());
+            auto const compare = [&](double value, double full, double clouds) {
+                if (correction) {
+                    EXPECT_NEAR(value + full, clouds, 1.e-13);
+                } else {
+                    EXPECT_NEAR(value, full, 1.e-13);
+                }
+            };
+            each(n, 3, order / 2, [&](int i, int j, int k) {
+                compare(mixed.potential(i, j, k), grid.potential(i, j, k), cloud.potential(i, j, k));
+            });
+            each(n, 3, 0, [&](int i, int j, int k) {
+                auto const a = mixed.acceleration(i, j, k);
+                auto const b = grid.acceleration(i, j, k);
+                auto const c = cloud.acceleration(i, j, k);
+                for (int axis = 0; axis < 3; ++axis)
+                    compare(a[axis], b[axis], c[axis]);
+            });
+        }
+        std::fill_n(mixed.scalarSource().begin(), rho.size(), 2.);
+        mixed.solveP3mCorrection();
+        each(n, 3, order / 2, [&](int i, int j, int k) {
+            ASSERT_EQ(mixed.potential(i, j, k), 0.);
+        });
+    }
+    Solver open(8, length, {.method = Method::p3m});
+    Solver plain(8, length, {.boundary = Boundary::periodic, .method = Method::fft});
+    EXPECT_THROW(open.solveP3mCorrection(), std::invalid_argument);
+    EXPECT_THROW(plain.solveP3mCorrection(), std::invalid_argument);
+}
+
+TEST(GravityP3m, IsolatedPointMassAndGhosts) {
+    constexpr int n = 8;
+    double const h = length / n;
+    for (auto boundary : {Boundary::multipole, Boundary::james}) {
+        Solver solver(n, length, {.boundary = boundary, .order = 6,
+            .gravitationalConstant = G, .method = Method::p3m});
+        for (int origin : {0, n - 1}) {
+            auto rho = solver.scalarSource();
+            std::fill(rho.begin(), rho.end(), 0.);
+            rho[origin ? rho.size() - 1 : 0] = 1. / (h * h * h);
+            solver.solve(rho);
+            each(n, 3, 3, [&](int i, int j, int k) {
+                double const r = std::hypot(i - origin, j - origin, k - origin);
+                if (r == 0) {
+                    EXPECT_TRUE(std::isfinite(solver.potential(i, j, k)));
+                    return;
+                }
+                // The direct contribution restores the full Newtonian
+                // potential strictly inside three cells, including ghosts.
+                double const expected = -G * (r < 3 ? 1. : std::erf(r / 1.2)) / (h * r);
+                ASSERT_NEAR(solver.potential(i, j, k), expected, 3.e-14);
+            });
+            for (double g : solver.acceleration(origin, origin, origin))
+                EXPECT_NEAR(g, 0., 5.e-14);
+        }
+    }
 }
 
 TEST(GravityFft, PeriodicModesAndGhosts) {

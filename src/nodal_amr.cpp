@@ -8,9 +8,11 @@
 #include <utility>
 #include <vector>
 
+#include "amr_collectives.hpp"
 #include "amr_regrid.hpp"
 #include "nodal_amr_io.hpp"
 #include "nodal_amr_step.hpp"
+#include "nodal_amr_workers.hpp"
 #include "nodal_evolve.hpp"
 #include "nodal_run.hpp"
 
@@ -22,7 +24,20 @@ using Tags = std::vector<std::vector<amr::Point>>;
 Layout layout(int width, Tags tags) {
     auto const &a = getOptions().amr;
     auto const mode = a.layout == "octree" ? amr::LayoutMode::octree : amr::LayoutMode::patch;
-    return amr::makeLayout<2>(width, std::move(tags), mode, a.blockSize);
+    auto boxes = amr::makeLayout<2>(width, std::move(tags), mode, a.blockSize);
+    if (mode == amr::LayoutMode::octree) return boxes;
+    // Clustering can leave a whole uniform domain in a single patch.
+    // Bound patch work independently of the number of HPX localities so
+    // checkpoints and the order of corner contributions stay reproducible.
+    int const span = a.blockSize * std::clamp(width / (2 * a.blockSize), 1, 4);
+    Layout tiles;
+    for (auto const &[level, box] : boxes) {
+        int const nx = box.upperBound(0), ny = box.upperBound(1);
+        for (int x = box.lowerBound(0); x < nx; x += span)
+            for (int y = box.lowerBound(1); y < ny; y += span)
+                tiles.push_back({level, amr::Region<2>({x, y}, {std::min(nx, x + span), std::min(ny, y + span)})});
+    }
+    return tiles;
 }
 
 Mesh initialize(problems::Run const &run) {
@@ -76,11 +91,15 @@ Layout taggedLayout(Mesh const &mesh, int width) {
     return layout(width, std::move(tags));
 }
 
-class Grid : public Stepper {
+class Grid {
     int width_;
     bool ader_;
+    Subcells policy_;
     Transfer transfer_;
-    std::size_t changes_ = 0, updates_ = 0, mixed_ = 0;
+    Statistics stats_;
+    std::size_t batches_ = 0, fineSteps_ = 0, bytes_ = 0, packets_ = 0;
+    std::size_t transferBytes_ = 0, transferPackets_ = 0;
+    std::size_t changes_ = 0, updates_ = 0, mixed_ = 0, remoteMixed_ = 0;
 
     bool adapt() {
         auto boxes = taggedLayout(mesh, width_);
@@ -97,11 +116,12 @@ public:
     using State = Gas;
     Mesh mesh;
 
-    Grid(problems::Run const &run, checkpoint::Step &at)
+    Grid(problems::Run const &run, checkpoint::Step &at, Subcells policy)
       : width_(run.width)
       , ader_(run.integrator == "ader")
-      , transfer_(getOptions().amr.levels > 0)
-      , mesh(run.restart.empty() ? initialize(run) : restore(run, at)) {
+      , policy_(policy)
+      , transfer_(getOptions().amr.levels > 0, bounded(policy))
+      , mesh(run.restart.empty() ? initialize(run) : restore(run, at, policy)) {
         if (run.restart.empty())
             for (int l = 0; l < getOptions().amr.levels; ++l)
                 if (!adapt()) break;
@@ -109,18 +129,34 @@ public:
 
     int stageCount() const { return ader_ ? 1 : 10; }
 
-    void regrid(int cycle) {
-        auto const &a = getOptions().amr;
-        if (a.levels && amr::RegridSchedule(a, 0).due(cycle))
-            changes_ += adapt();
-    }
+    Statistics const &statistics() const { return stats_; }
 
-    double advance(double remaining, double cfl) {
-        double const dt = step(mesh, transfer_, width_, ader_, remaining, cfl);
-        updates_ += mesh.state.size();
-        mixed_ += std::count_if(mesh.plan.interfaces.begin(), mesh.plan.interfaces.end(),
-            [](auto const &f) { return f.half >= 0; });
-        return dt;
+    void interval(problems::Run const &run, checkpoint::Step &step, std::size_t &retries) {
+        auto const &a = getOptions().amr;
+        amr::RegridSchedule const schedule(a, a.subcycle ? mesh.last - mesh.first : 0, mesh.regridOffset);
+        int const limit = amr::distributed::batchLimit(step.cycle, a, run, schedule);
+        auto const batch = advanceOwners(mesh, width_, ader_, step.cycle, step.time, run.finalTime, limit, policy_);
+        auto const &r = batch.result;
+        step = {step.cycle + r.cycles, r.time};
+        retries += batch.retries;
+        remoteMixed_ += batch.remoteMixed * r.cycles;
+        stats_.accept(batch.stats);
+        ++batches_;
+        updates_ += r.updates;
+        fineSteps_ += r.fineSteps;
+        bytes_ += r.bytes;
+        packets_ += r.packets;
+        transferBytes_ += r.transferBytes;
+        transferPackets_ += r.transferPackets;
+        for (auto const &f : mesh.plan.interfaces) {
+            if (f.half < 0) continue;
+            int const level = std::max(mesh.layout[f.left.patch].level, mesh.layout[f.right.patch].level);
+            mixed_ += std::size_t(r.cycles) * mesh.steps(level, a.subcycle);
+        }
+        if (a.levels && schedule.due(step.cycle) && adapt()) {
+            ++changes_;
+            mesh.regridOffset = amr::RegridSchedule(a, a.subcycle ? mesh.last - mesh.first : 0, step.cycle).offset();
+        }
     }
 
     Gas integral() const {
@@ -136,12 +172,13 @@ public:
     }
 
     void report() const {
-        int finest = 0;
-        for (auto const &p : mesh.layout) finest = std::max(finest, p.level);
+        auto const &a = getOptions().amr;
         std::printf("amr dimensions=2 layout=%s patches=%zu cells=%zu finest_level=%d ratio=%d "
-                    "stepping=synchronized layout_changes=%zu cell_updates=%zu mixed_subfaces=%zu\n",
-            getOptions().amr.layout.c_str(), mesh.layout.size(), mesh.state.size(), finest,
-            amr::refinementRatio(), changes_, updates_, mixed_);
+                    "stepping=%s layout_changes=%zu cell_updates=%zu mixed_subfaces=%zu fine_steps=%zu "
+                    "remote_mixed_subfaces=%zu localities=%zu batches=%zu bytes=%zu packets=%zu transfer_bytes=%zu transfer_packets=%zu\n",
+            a.layout.c_str(), mesh.layout.size(), mesh.state.size(), mesh.last, amr::refinementRatio(),
+            a.subcycle ? "subcycle" : "synchronized", changes_, updates_, mixed_, fineSteps_,
+            remoteMixed_, amr::distributed::sites(), batches_, bytes_, packets_, transferBytes_, transferPackets_);
     }
 };
 
@@ -150,17 +187,19 @@ public:
 
 namespace problems::nodal_driver {
 
-void runAdaptive(Run const &run, std::string const &base) {
+void runAdaptive(Run const &run, std::string const &base, nodal::adaptive::Subcells policy) {
+    if (bounded(policy) && run.name != "sod")
+        throw std::invalid_argument("Bounded nodal AMR requires Sod initial data");
     static_assert(kNodalOrder == nodal::adaptive::order);
     auto const &a = getOptions().amr;
     if (!amr::fitsHierarchy<2>(run.width, a.levels) || a.blockSize < 2 || a.blockSize % 2 ||
         run.width % a.blockSize)
         throw std::invalid_argument("Invalid nodal AMR base width, block size or finest resolution");
     checkpoint::Step at{};
-    nodal::adaptive::Grid grid(run, at);
+    nodal::adaptive::Grid grid(run, at, policy);
     evolve(grid, run, base, at,
         [&](checkpoint::Step step, bool resume) { output(grid.mesh, run, base, step, resume); },
-        [&](std::string const &file, checkpoint::Step step) { write(grid.mesh, run, file, step); });
+        [&](std::string const &file, checkpoint::Step step) { write(grid.mesh, run, file, step, policy); }, policy);
     grid.report();
 }
 

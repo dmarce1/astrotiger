@@ -6,6 +6,7 @@
 
 #include "dark_matter.hpp"
 #include "dark_matter_detail.hpp"
+#include "dark_matter_p3m.hpp"
 
 namespace dark_matter {
 
@@ -112,7 +113,9 @@ Evolution::Evolution(Particles particles, int width, double length, double const
         {.boundary = gravity::Boundary::periodic,
             .order = order,
             .gravitationalConstant = constant,
-            .tolerance = 1.e-11, .method = method}) {
+            .tolerance = 1.e-11, .method = gravity::meshMethod(method),
+            .p3mClouds = gravity::particleSplit(method)})
+  , method_(method) {
     if (particles_.rows().empty() || width < 4) {
         throw std::invalid_argument(
             "Dark matter requires particles and at least four cells per axis");
@@ -125,7 +128,52 @@ void Evolution::solve(double kick) {
     std::fill(density.begin(), density.end(), 0.);
     particles_.deposit(density, width_);
     residual_ = field_.solve(density).final.relativeResidual;
-    particles_.balanceAndKick(field_, kick);
+    if (gravity::particleSplit(method_))
+        pairKick(kick);
+    else
+        particles_.balanceAndKick(field_, kick);
+}
+
+double *Evolution::pairForce(std::span<double> storage, std::size_t i) {
+    auto const capacity = storage.size() / 3;
+    return i < capacity ? storage.data() + 3 * i : extra_.data() + 3 * (i - capacity);
+}
+
+void Evolution::pairKick(double kick) {
+    auto const storage = field_.scalarSource();
+    auto const bodies = particles_.rows();
+    auto const count = bodies.size();
+    auto const length = particles_.length_;
+    detail::Cloud const cloud(width_, length, field_);
+    if (count > storage.size() / 3)
+        extra_.resize(3 * (count - storage.size() / 3));
+    for (std::size_t i = 0; i < count; ++i) {
+        auto const g = cloud.acceleration(field_, bodies[i].position);
+        std::copy_n(g.data(), 3, pairForce(storage, i));
+    }
+    double energy = 0;
+    detail::addPairs(count, width_, length, constant_, [&](std::size_t i) {
+        auto const body = bodies[i];
+        return detail::PairPoint{body.position, body.mass, pairForce(storage, i)};
+    }, [&](detail::PairPoint const &target, double phi) {
+        energy += detail::bindingEnergy(target.mass, phi);
+    }, method_);
+    pairEnergy_ = energy;
+    detail::PairMoments moments;
+    for (std::size_t i = 0; i < count; ++i) {
+        auto const body = bodies[i];
+        auto const *g = pairForce(storage, i);
+        moments.add(body.mass, {g[0], g[1], g[2]});
+    }
+    auto const correction = moments.correction();
+    particles_.maxSpeed_ = particles_.maxForce_ = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        auto body = bodies[i];
+        auto *raw = pairForce(storage, i);
+        auto const g = detail::pairKick(correction, {raw[0], raw[1], raw[2]});
+        std::copy_n(g.data(), 3, raw);
+        detail::finishKick(body, g, kick, particles_.maxSpeed_, particles_.maxForce_);
+    }
 }
 
 double Evolution::advance(
@@ -134,7 +182,10 @@ double Evolution::advance(
     if (!(remaining > 0 && std::isfinite(remaining))) {
         throw std::invalid_argument("Expected a finite positive dark matter time interval");
     }
-    auto const step = scale.step(state, remaining, particles_.stepLimit(constant_, state.a));
+    double const limit = gravity::particleSplit(method_) ? detail::stepLimit(constant_, state.a,
+        gravity::p3m::refinement * width_, particles_.length_, particles_.peak_,
+        particles_.maxSpeed_, particles_.maxForce_) : particles_.stepLimit(constant_, state.a);
+    auto const step = scale.step(state, remaining, limit);
     if (!(step.physical > 0 && step.supercomoving > 0)) {
         throw std::runtime_error("Dark matter time step stalled");
     }
@@ -142,7 +193,17 @@ double Evolution::advance(
     // conformal kick integrals generally differ.
     double const first = scale.advance(state, 0.5 * step.physical).conformal;
     auto const shell = view ? view->begin(step) : std::nullopt;
-    particles_.kickDrift(field_, first, step.supercomoving, shell ? &*shell : nullptr);
+    if (gravity::particleSplit(method_)) {
+        auto const storage = field_.scalarSource();
+        std::size_t i = 0;
+        for (auto body : particles_.rows()) {
+            auto const *g = pairForce(storage, i++);
+            detail::kickDrift(body, {g[0], g[1], g[2]}, first, step.supercomoving,
+                particles_.length_, shell ? &*shell : nullptr);
+        }
+    } else {
+        particles_.kickDrift(field_, first, step.supercomoving, shell ? &*shell : nullptr);
+    }
     solve(step.conformal - first);
     state = step.end;
     return step.physical;

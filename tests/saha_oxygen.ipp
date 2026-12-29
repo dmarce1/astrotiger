@@ -216,7 +216,8 @@ TEST(HelmholtzSahaOxygen, DeuteratedMassAction) {
     }
 }
 
-void checkWaterCompetition(bool ions, bool heavyIons = false) {
+void checkWaterCompetition(bool ions, bool heavyIons = false, bool formyl = false,
+    bool isoformyl = false) {
     // At H+D = 2(O-C) very little of either isotope can remain free
     // in cold gas. Check each inventory relative to its own scale.
     helmholtz::Eos const eos;
@@ -232,6 +233,8 @@ void checkWaterCompetition(bool ions, bool heavyIons = false) {
             h.sahaH2 = h.sahaDeuterium = h.sahaOxygenMolecules = h.sahaDeuteratedOxygen = true;
             h.sahaOxygenIons = ions;
             h.sahaDeuteratedOxygenIons = heavyIons;
+            h.sahaFormylIons = formyl;
+            h.sahaIsoformylIons = isoformyl;
             for (double rho : {1.e-12, 1.e-4}) {
                 SCOPED_TRACE(rho);
                 for (double t : {1001., 1750., 3000., 6000.}) {
@@ -239,14 +242,20 @@ void checkWaterCompetition(bool ions, bool heavyIons = false) {
                     SahaState s{};
                     ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, t, s));
                     double const shared = total * s.hdFraction / 2 + s.hdoFraction + s.hdoPlusFraction;
-                    double const co = s.coFraction + s.coPlusFraction;
+                    double const hc = s.hcoPlusFraction + s.hocPlusFraction;
+                    double const dc = s.dcoPlusFraction + s.docPlusFraction;
+                    double const co = s.coFraction + s.coPlusFraction + hc + dc;
+                    EXPECT_EQ(s.hocPlusFraction > 0., isoformyl && p > 0 && carbon > 0);
+                    EXPECT_EQ(s.docPlusFraction > 0., isoformyl && carbon > 0);
+                    EXPECT_EQ(s.hcoPlusFraction > 0., formyl && p > 0 && carbon > 0);
+                    EXPECT_EQ(s.dcoPlusFraction > 0., formyl && carbon > 0);
                     double const oh = s.ohFraction + s.ohPlusFraction;
                     double const water = s.h2oFraction + s.h2oPlusFraction;
                     double const od = s.odFraction + s.odPlusFraction;
                     double const heavy = s.d2oFraction + s.d2oPlusFraction;
-                    double const boundH = shared + total * s.h2Fraction + oh + 2 * water +
+                    double const boundH = shared + hc + total * s.h2Fraction + oh + 2 * water +
                         3 * s.h3oPlusFraction + 2 * s.h2doPlusFraction + s.hd2oPlusFraction;
-                    double const boundD = shared + total * s.d2Fraction + od + 2 * heavy +
+                    double const boundD = shared + dc + total * s.d2Fraction + od + 2 * heavy +
                         s.h2doPlusFraction + 2 * s.hd2oPlusFraction + 3 * s.d3oPlusFraction;
                     double const boundO = co + oh + od + water + s.hdoFraction + s.hdoPlusFraction + heavy +
                         s.h3oPlusFraction + s.h2doPlusFraction + s.hd2oPlusFraction + s.d3oPlusFraction;
@@ -564,4 +573,168 @@ TEST_F(HelmholtzLocalSaha, HeavyIonLabelsAndCache) {
     }
     h.sahaDeuteratedOxygenIons = false;
     EXPECT_EQ(stellar_eos::fromEnergy(1., 1., samples[4]).pressure, original.pressure);
+}
+
+TEST(HelmholtzSahaOxygen, FormylCompetition) {
+    checkWaterCompetition(true, true, true);
+}
+
+void checkFormylAssociationAndCharge(bool isoformyl) {
+    // One H, D, C and O each. Independent CO + proton/deuteron
+    // dissociation constants in cm^-3, summing each oscillator level
+    // directly with the CDMS constants and CODATA masses and units.
+    auto h = mixture({{1. / 31, 1, 1}, {2. / 31, 2, 1}, {12. / 31, 12, 6}, {16. / 31, 16, 8}});
+    h.sahaH2 = h.sahaDeuterium = h.sahaOxygenMolecules = h.sahaFormylIons = true;
+    h.sahaIsoformylIons = isoformyl;
+    struct Point {
+        double t, rho, kh, kd;
+    };
+    helmholtz::Eos const eos;
+    for (auto const& ref : {Point{2000, 1.e-9, 1.09825687e9, 1.00324456e9},
+             {4000, 1.e-6, 3.58610641e16, 3.53821996e16}, {6000, 1.e-4, 9.16751977e18, 9.19236273e18}}) {
+        SCOPED_TRACE(ref.t);
+        SahaState s{};
+        ASSERT_TRUE(evaluateSaha(eos.tableView(), h, ref.rho, ref.t, s));
+        double const f = s.hcoPlusFraction + s.hocPlusFraction;
+        double const g = s.dcoPlusFraction + s.docPlusFraction;
+        EXPECT_EQ(s.hocPlusFraction > 0., isoformyl);
+        EXPECT_EQ(s.docPlusFraction > 0., isoformyl);
+        ASSERT_GT(f, 0.);
+        ASSERT_GT(g, 0.);
+        double const c = 1 - s.coFraction - f - g;
+        double const o = c - s.ohFraction - s.h2oFraction;
+        double const p = 1 - 2 * s.h2Fraction - s.hdFraction - s.ohFraction - 2 * s.h2oFraction - f;
+        double const d = 1 - 2 * s.d2Fraction - s.hdFraction - g;
+        double const offset = s.eta - ref.rho / 0.1;
+        double const beta = 1.602e-12 / (1.380658e-16 * ref.t);
+        double const ion = 1 / (1 + 2 * std::exp(offset + 13.59844 * beta));
+        double const co = s.coFraction * ref.rho * 6.02214076e23 / 31;
+        EXPECT_NEAR(co * p * ion / (s.hcoPlusFraction * ref.kh), 1., 4.e-5);
+        EXPECT_NEAR(co * d * ion / (s.dcoPlusFraction * ref.kd), 1., 4.e-5);
+        // Only the first C and O ionization stages matter here.
+        double const ci = c / (1 + 1.5 * std::exp(std::min(200. / 6, offset + 11.2603 * beta)));
+        double const oi = o / (1 + 2.25 * std::exp(std::min(25., offset + 13.61806 * beta)));
+        EXPECT_NEAR(((p + d) * ion + ci + oi + f + g) / (4 * s.freeCharge), 1., 2.e-6);
+        double const atomic = ((p + d) * ion + f + g) * 13.59844 + ci * 11.2603 + oi * 13.61806;
+        EXPECT_NEAR(s.ionizationEnergy / (atomic * 1.602e-12 * 6.0221367e23 / 31), 1., 2.e-6);
+        double const loss = s.h2Fraction + s.hdFraction + s.d2Fraction + s.coFraction + s.ohFraction +
+            2 * (s.h2oFraction + f + g);
+        EXPECT_NEAR(h.abar / s.molecularWeight, 1 + s.freeCharge - loss / 4, 2.e-15);
+    }
+    h.sahaOxygenMolecules = false;
+    SahaState invalid{};
+    EXPECT_FALSE(evaluateSaha(eos.tableView(), h, 1.e-6, 4000., invalid));
+}
+
+TEST(HelmholtzSahaOxygen, FormylAssociationAndCharge) {
+    checkFormylAssociationAndCharge(false);
+}
+
+TEST(HelmholtzSahaOxygen, IsoformylCompetitionAndCharge) {
+    checkWaterCompetition(true, true, true, true);
+    checkFormylAssociationAndCharge(true);
+}
+
+TEST(HelmholtzSahaOxygen, IsoformylRatios) {
+    auto h = mixture({{1. / 31, 1, 1}, {2. / 31, 2, 1}, {12. / 31, 12, 6}, {16. / 31, 16, 8}});
+    h.sahaH2 = h.sahaDeuterium = h.sahaOxygenMolecules = h.sahaIsoformylIons = true;
+    helmholtz::Eos const eos;
+    SahaState s{};
+    EXPECT_FALSE(evaluateSaha(eos.tableView(), h, 1.e-6, 4000., s));
+    h.sahaFormylIons = true;
+    // Independent level-by-level oscillator sums with the same rotor cutoff
+    // and 0 K energies. Only T affects the ratio, even with competing ions.
+    struct Ratio {
+        double t, hoc, doc;
+    };
+    for (bool others : {false, true}) {
+        h.sahaDeuteratedOxygen = h.sahaOxygenIons = h.sahaDeuteratedOxygenIons = others;
+        for (double rho : {1.e-10, 1.e-4}) {
+            for (auto const& r : {Ratio{2000, 0.0006011800546650, 0.0005580305362894},
+                     {4000, 0.08583147374829, 0.07859288532877}, {6000, 0.4495414788594, 0.4097883794070},
+                     {8250, 1.101993231444, 1.003010154700}}) {
+                SCOPED_TRACE(r.t);
+                ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, r.t, s));
+                ASSERT_GT(s.hcoPlusFraction, 0.);
+                ASSERT_GT(s.dcoPlusFraction, 0.);
+                EXPECT_NEAR(s.hocPlusFraction / s.hcoPlusFraction, r.hoc, 1.e-11 * r.hoc);
+                EXPECT_NEAR(s.docPlusFraction / s.dcoPlusFraction, r.doc, 1.e-11 * r.doc);
+            }
+        }
+    }
+}
+
+void checkFormylResponse(bool isoformyl) {
+    for (auto h : {mixture({{1. / 29, 1, 1}, {12. / 29, 12, 6}, {16. / 29, 16, 8}}),
+             mixture({{2. / 30, 2, 1}, {12. / 30, 12, 6}, {16. / 30, 16, 8}}),
+             mixture({{0.1, 1, 1}, {0.1, 2, 1}, {0.2, 4, 2}, {0.1, 7, 3},
+                 {0.15, 12, 6}, {0.35, 16, 8}})}) {
+        h.sahaH2 = h.sahaDeuterium = h.sahaOxygenMolecules = h.sahaFormylIons = true;
+        h.sahaIsoformylIons = isoformyl;
+        checkMolecularResponse(h);
+        h.sahaHydrogenIons = h.sahaDeuteriumIons = h.sahaHeliumHydrides = h.sahaLithiumHydrides = true;
+        h.sahaDeuteratedOxygen = h.sahaOxygenIons = h.sahaDeuteratedOxygenIons = true;
+        checkMolecularResponse(h);
+    }
+}
+
+TEST(HelmholtzSahaOxygen, FormylResponseAndInversion) {
+    checkFormylResponse(false);
+}
+
+TEST(HelmholtzSahaOxygen, IsoformylResponseAndInversion) {
+    checkFormylResponse(true);
+}
+
+TEST_F(HelmholtzLocalSaha, FormylLabelsAndCache) {
+    select("HCO+,DCO+,HDO,H,CO,{{0.2,H},{0.3,D},{0.5,C}}");
+    auto& h = globalOptions.hydro;
+    h.sahaH2 = h.sahaDeuterium = h.sahaOxygenMolecules = true;
+    h.useLocalSaha();
+    auto const samples = stellar_eos::projectPlasma<double, 6>([](int i) {
+        std::array<double, 6> values{};
+        values[i] = 1;
+        return values;
+    });
+    for (int i = 0; i < 6; ++i) {
+        h.sahaFormylIons = false;
+        auto const base = stellar_eos::fromEnergy(1., 1., samples[i]);
+        ASSERT_GT(base.pressure, 0.);
+        EXPECT_EQ(base.hcoPlusFraction + base.dcoPlusFraction, 0.);
+        h.sahaFormylIons = true;
+        auto const state = stellar_eos::fromEnergy(1., 1., samples[i]);
+        ASSERT_GT(state.pressure, 0.);
+        EXPECT_EQ(state.hcoPlusFraction > 0., i == 0);
+        EXPECT_EQ(state.dcoPlusFraction > 0., i == 1);
+        if (i > 1)
+            EXPECT_EQ(state.pressure, base.pressure);
+    }
+}
+
+TEST_F(HelmholtzLocalSaha, IsoformylLabelsAndCache) {
+    select("HOC+,DOC+,HDO,CO,{{0.2,H},{0.3,D},{0.5,C}},HCO+");
+    auto& h = globalOptions.hydro;
+    h.sahaH2 = h.sahaDeuterium = h.sahaOxygenMolecules = h.sahaFormylIons = true;
+    h.useLocalSaha();
+    auto const samples = stellar_eos::projectPlasma<double, 6>([](int i) {
+        std::array<double, 6> values{};
+        values[i] = 1;
+        return values;
+    });
+    for (int i = 0; i < 6; ++i) {
+        auto const base = stellar_eos::fromEnergy(1., 1., samples[i]);
+        ASSERT_GT(base.pressure, 0.);
+        EXPECT_EQ(base.hocPlusFraction + base.docPlusFraction, 0.);
+        h.sahaIsoformylIons = true;
+        auto const state = stellar_eos::fromEnergy(1., 1., samples[i]);
+        ASSERT_GT(state.pressure, 0.);
+        EXPECT_EQ(state.hocPlusFraction > 0., i == 0 || i == 5);
+        EXPECT_EQ(state.docPlusFraction > 0., i == 1);
+        if (i >= 2 && i <= 4)
+            EXPECT_EQ(state.pressure, base.pressure);
+        h.sahaIsoformylIons = false;
+        auto const restored = stellar_eos::fromEnergy(1., 1., samples[i]);
+        EXPECT_EQ(restored.pressure, base.pressure);
+        EXPECT_EQ(restored.hocPlusFraction + restored.docPlusFraction, 0.);
+    }
 }

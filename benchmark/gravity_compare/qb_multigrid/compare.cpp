@@ -18,6 +18,7 @@
 
 #include <fftw3-hpx-runtime.hpp>
 #include <hpx/hpx_init.hpp>
+#include <hpx/runtime_local/get_os_thread_count.hpp>
 #include <sched.h>
 #include <unistd.h>
 
@@ -30,6 +31,7 @@
 namespace gravity_benchmark {
 namespace dist = amr::distributed;
 using Clock = std::chrono::steady_clock;
+cpu_set_t launchMask;
 
 int setting(char const *name, int fallback = 0) {
     auto const *s = std::getenv(name);
@@ -160,8 +162,11 @@ struct Field {
     }
 
     void multigrid(int cut, char const *name = "mg", char const *sums = "ordered",
-        char const *owners = "compact") const {
+        char const *owners = "compact", char const *halo = "color",
+        char const *smooth = "full") const {
         if (!dist::rank()) {
+            setenv("OCTOII_POISSON_HALO", halo, 1);
+            setenv("OCTOII_POISSON_SMOOTH", smooth, 1);
             setenv("OCTOII_POISSON_REDUCTION", sums, 1);
             setenv("OCTOII_POISSON_PLACEMENT", owners, 1);
             if (cut)
@@ -189,7 +194,12 @@ struct Field {
             }
             return;
         }
-        if (mode == 2) {
+        if (mode == 3) {
+            // Keep tree reductions, placement and the bottom solve identical.
+            multigrid(16, "color", "tree", "spaced");
+            multigrid(16, "paired", "tree", "spaced", "paired");
+            multigrid(16, "selective", "tree", "spaced", "paired", periodic ? "fine" : "one");
+        } else if (mode == 2) {
             // Compare the four production routes at the same cutoff.
             // Run the single-change controls where communication matters most.
             multigrid(16, "ordered", "ordered", "compact");
@@ -216,9 +226,21 @@ void benchmark() {
     settings = dist::maximum(settings);
     if (settings[0] < 1 || settings[1] != dist::sites())
         throw std::invalid_argument("Invalid placement");
+    auto const workers = hpx::get_os_thread_count();
+    if (dist::maximum({double(workers != size_t(setting("MG_WORKERS", 1))), 0, 0, 0})[0])
+        throw std::runtime_error("Unexpected HPX worker count");
     char host[256]{};
     gethostname(host, sizeof(host) - 1);
-    std::fprintf(stderr, "QB_SITE %zu %s %d\n", dist::rank(), host, sched_getcpu());
+    if (settings[2] == 3) {
+        std::string mask;
+        for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu)
+            if (CPU_ISSET(cpu, &launchMask))
+                mask += " " + std::to_string(cpu);
+        std::fprintf(stderr, "QB_POOL %zu %s %d %zu%s\n", dist::rank(), host, sched_getcpu(),
+            workers, mask.c_str());
+    } else {
+        std::fprintf(stderr, "QB_SITE %zu %s %d\n", dist::rank(), host, sched_getcpu());
+    }
     for (int width : {64, 128, 256}) {
         if (settings[3] ? width != settings[3] : width == 256)
             continue;
@@ -247,6 +269,9 @@ int hpx_main() {
 }
 
 int main(int argc, char **argv) {
+    // Record the launcher's complete CPU set before HPX binds individual workers.
+    if (sched_getaffinity(0, sizeof(gravity_benchmark::launchMask), &gravity_benchmark::launchMask))
+        return 1;
     hpx::init_params params;
     params.cfg = {"hpx.run_hpx_main!=1", "hpx.stacks.small_size=1048576"};
     fftw_hpx::configure_runtime(params);

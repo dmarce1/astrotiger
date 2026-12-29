@@ -172,7 +172,7 @@ bool processOptions(int argc, char* argv[]) {
     grid.add_options()    //
         ("grid.cellsPerAxis", po::value(&opts.grid.cellsPerAxis), "override the problem grid width")
         ("grid.order", po::value(&opts.grid.order),
-            "DG order (MMS, multigroup and gray M2-M4 support 1-4) or gravity stencil order (2 or 4)")
+            "DG order (MMS, multigroup, gray M2-M4 use 1-4) or gravity (2 or 4, also 6 for FFT/P3M)")
         ("grid.boxLength", withDefault(opts.grid.boxLength), "domain length in code units")
         ("grid.omega.x", withDefault(opts.grid.omega.x), "3D AMR x angular velocity (rad per clock unit)")
         ("grid.omega.y", withDefault(opts.grid.omega.y), "3D AMR y angular velocity (rad per clock unit)")
@@ -256,8 +256,9 @@ bool processOptions(int argc, char* argv[]) {
             "include HeH+ and HeD+ in molecular Saha equilibrium (requires hydro.sahaDeuterium)")
         ("hydro.sahaLithiumHydrides", withDefault(opts.hydro.sahaLithiumHydrides),
             "include LiH, LiD, LiH+ and LiD+ in molecular Saha equilibrium (requires hydro.sahaDeuterium)")
-        ("hydro.sahaOxygenMolecules", withDefault(opts.hydro.sahaOxygenMolecules),
-            "include CO, OH and H2O in molecular Saha equilibrium (requires hydro.sahaDeuterium)")
+        ("hydro.sahaOxygenMolecules", withDefault(opts.hydro.sahaOxygenMolecules), "CO, OH and H2O (requires hydro.sahaDeuterium)")
+        ("hydro.sahaFormylIons", withDefault(opts.hydro.sahaFormylIons), "include HCO+ and DCO+ with CO")
+        ("hydro.sahaIsoformylIons", withDefault(opts.hydro.sahaIsoformylIons), "include HOC+ and DOC+ with formyl ions")
         ("hydro.sahaOxygenIons", withDefault(opts.hydro.sahaOxygenIons),
             "include CO+, OH+, H2O+ and H3O+ in molecular Saha equilibrium (requires hydro.sahaOxygenMolecules)")
         ("hydro.sahaDeuteratedOxygenIons", withDefault(opts.hydro.sahaDeuteratedOxygenIons),
@@ -296,6 +297,8 @@ bool processOptions(int argc, char* argv[]) {
             "refresh tau above this fraction of the neighborhood maximum energy")
         ("radiation.clightRsla", withDefault(opts.radiation.clightRsla),
             "radiation retardation factor c/c_hat (1 for full light speed)")
+        ("radiation.fldPointwiseTarget", po::value(&opts.radiation.fldPointwiseTarget),
+            "relative diffusion target in (0,1) using measured contrast (adaptive CPU multigroup FLD only)")
         ("radiation.groupEdges", po::value(&opts.radiation.groupEdges),
             "internal h nu/(kB T_ref) edges, comma separated (radiation_m1 through radiation_m4 or radiation_fld)")
         ("radiation.absorption", po::value(&opts.radiation.absorption),
@@ -363,7 +366,7 @@ bool processOptions(int argc, char* argv[]) {
         ("radiation.redistribution", po::value(&opts.radiation.redistribution),
             "separate low-speed scattering term, doppler (default) or none, unused in full")
         ("gravity.solver", po::value<std::string>()->default_value("multigrid"),
-            "gravity solver (multigrid, fmm or fft)")
+            "gravity solver (multigrid, fmm, fft, p3m or treepm)")
         ("gravity.dimensions", withDefault(opts.gravity.dimensions),
             "dimension of the static gravity problem (3, or 2 with fmm or fft)")
         ("gravity.selfGravity", withDefault(opts.gravity.selfGravity), "couple periodic gravity to 3D AMR hydro")
@@ -403,9 +406,9 @@ bool processOptions(int argc, char* argv[]) {
         ("lightcone.observerTime", withDefault(opts.lightcone.observerTime), "observation time (0 for finalTime)")
         ("lightcone.interval", withDefault(opts.lightcone.interval), "additional map flush interval in steps (0 off)")
         ("checkpoint.restart", po::value(&opts.checkpoint.restart),
-            "resume hydro, MHD or dark matter from an HDF5 file")
+            "resume hydro, MHD or dark matter from HDF5, or MCFLD from its binary checkpoint")
         ("checkpoint.interval", withDefault(opts.checkpoint.interval),
-            "checkpoint hydro, MHD or particles every N steps and at completion (0 disables)");
+            "checkpoint hydro, MHD, particles or MCFLD every N steps and at completion (0 disables)");
 
     po::options_description settings;
     settings.add(run).add(grid).add(amr).add(physics).add(mcfld).add(output);
@@ -491,17 +494,16 @@ bool processOptions(int argc, char* argv[]) {
             opts.hydro.eos = "helmholtz";
     }
 #endif
-
     auto const &gravitySolver = values["gravity.solver"].as<std::string>();
-    if (gravitySolver == "fmm") {
-        opts.gravity.solver = gravity::Method::fmm;
-    } else if (gravitySolver == "fft") {
-        opts.gravity.solver = gravity::Method::fft;
-    } else if (gravitySolver != "multigrid") {
-        throw std::invalid_argument("--gravity.solver must be multigrid, fmm or fft");
-    }
+    if (gravitySolver == "fmm") opts.gravity.solver = gravity::Method::fmm;
+    else if (gravitySolver == "fft") opts.gravity.solver = gravity::Method::fft;
+    else if (gravitySolver == "p3m") opts.gravity.solver = gravity::Method::p3m;
+    else if (gravitySolver == "treepm") opts.gravity.solver = gravity::Method::treepm;
+    else if (gravitySolver != "multigrid")
+        throw std::invalid_argument("--gravity.solver must be multigrid, fmm, fft, p3m or treepm");
     if (opts.gravity.dimensions != 3 && !(opts.gravity.dimensions == 2 &&
-            opts.gravity.solver != gravity::Method::multigrid && opts.run.problem == "gravity")) {
+            (opts.gravity.solver == gravity::Method::fmm || opts.gravity.solver == gravity::Method::fft) &&
+            opts.run.problem == "gravity")) {
         throw std::invalid_argument("2D gravity requires --run.problem=gravity and fmm or fft. "
                                     "Otherwise use --gravity.dimensions=3");
     }
@@ -651,10 +653,13 @@ bool processOptions(int argc, char* argv[]) {
     auto benchmark = opts.run.problem;
     std::replace(benchmark.begin(), benchmark.end(), '-', '_');
     bool const star = benchmark == "grhd_tov" || benchmark == "grmhd_tov";
+    bool const fld = benchmark == "radiation_fld" || benchmark == "fld";
+    if (values.count("radiation.fldPointwiseTarget") && (!fld || opts.amr.levels <= 0 || opts.radiation.groupEdges.empty() ||
+            !(opts.radiation.fldPointwiseTarget > 0 && opts.radiation.fldPointwiseTarget < 1)))
+        throw std::invalid_argument("--radiation.fldPointwiseTarget requires (0,1) and adaptive multigroup FLD");
     if (opts.radiation.grouped()) {
-        if (benchmark == "radiation_fld" || benchmark == "fld") {
-            if (opts.radiation.compton != radiation::Compton::none ||
-                values.count("radiation.gasTemperature") ||
+        if (fld) {
+            if (opts.radiation.compton != radiation::Compton::none || values.count("radiation.gasTemperature") ||
                 (values.count("radiation.redistribution") && opts.radiation.redistribution != "none")) {
                 throw std::invalid_argument(
                     "Stationary FLD supports absorption and elastic scattering at fixed band edges");
@@ -862,9 +867,8 @@ bool processOptions(int argc, char* argv[]) {
         }
     }
     bool const refined = opts.amr.levels > 0 || opts.amr.radiationLevels > 0;
-    bool const fld = benchmark == "radiation_fld" || benchmark == "fld";
     if (!values.count("amr.subcycle"))
-        opts.amr.subcycle = refined && !fld && !opts.hydro.nodal();
+        opts.amr.subcycle = refined && !fld;
     if (fld && opts.amr.subcycle)
         throw std::invalid_argument("FLD solves all occupied levels in one synchronized step");
     opts.amr.regridByFineStep = opts.amr.subcycle && !values.count("amr.regridInterval");

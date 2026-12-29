@@ -40,13 +40,24 @@ private:
 };
 
 enum class Boundary { periodic, multipole, james };
-enum class Method { multigrid = 0, fmm = 1, fft = 2 };    // Checkpoint values.
+enum class Method { multigrid = 0, fmm = 1, fft = 2, p3m = 3, treepm = 4 };    // Checkpoint values.
+
+constexpr bool particleSplit(Method method) {
+    return method == Method::p3m || method == Method::treepm;
+}
+
+// TreePM changes only the short-range particle sum.
+constexpr Method meshMethod(Method method) {
+    return method == Method::treepm ? Method::p3m : method;
+}
 
 constexpr char const *methodName(Method method) {
     switch (method) {
     case Method::multigrid: return "multigrid";
     case Method::fmm: return "fmm";
     case Method::fft: return "fft";
+    case Method::p3m: return "p3m";
+    case Method::treepm: return "treepm";
     }
     return "unknown";
 }
@@ -82,6 +93,7 @@ struct Options {
     Method method = Method::multigrid;
     int dimensions = 3;    // Scalar FMM and FFT also accept 2 for Poisson on a square.
     FmmOptions fmm{};
+    bool p3mClouds = false;    // CIC long range only. Particle evolution supplies the pair term.
 };
 
 struct Convergence {
@@ -91,7 +103,7 @@ struct Convergence {
 };
 
 struct Result {
-    Convergence final;                // Cycle counts and residuals are zero for FMM and FFT.
+    Convergence final;                // Cycle counts and residuals are zero for FMM, FFT and P3M.
     Convergence screening;            // Zero unless using James screening.
     bool outsideExpansion = false;    // Mass outside the innermost evaluation sphere.
 };
@@ -159,6 +171,11 @@ public:
     // Borrow the scalar RHS until the next solve. It may be passed back
     // directly to solve(), which consumes the contents in place.
     std::span<double> scalarSource();
+
+    // On a periodic P3M grid, consume the particle density in scalarSource()
+    // and return the cloud mesh field minus the full cell-centered field.
+    // Particle pairs are supplied separately. The next solve() is unchanged.
+    void solveP3mCorrection();
 
     // Optional in-place input workspace. Invalidates prior Hermite fields.
     std::span<double> hermiteSources();

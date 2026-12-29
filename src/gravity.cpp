@@ -491,7 +491,9 @@ struct Solver::Impl {
 
     Impl(int n, double length, Options options)
       : opts(options) {
-        bool const fft = opts.method == Method::fft;
+        bool const fft = opts.method == Method::fft || opts.method == Method::p3m;
+        if (opts.p3mClouds && (opts.method != Method::p3m || opts.boundary != Boundary::periodic))
+            throw std::invalid_argument("P3M cloud filtering requires periodic P3M gravity");
         if ((opts.order != 2 && opts.order != 4 && !(fft && opts.order == 6)) || n < opts.order ||
             !std::has_single_bit(unsigned(n)) ||
             std::size_t(n + 6) > std::vector<double>().max_size() / (n + 6) / (n + 6) ||
@@ -500,7 +502,7 @@ struct Solver::Impl {
             !(opts.tolerance > 0 && opts.tolerance < 1) || opts.maxCycles < 1 ||
             opts.symmetricCycles < 0) {
             throw std::invalid_argument(
-                "Gravity requires order 2 or 4 (also 6 for FFT), power-of-two width >= order, "
+                "Gravity requires order 2 or 4 (also 6 for FFT/P3M), power-of-two width >= order, "
                 "positive length and G, and valid convergence limits");
         }
         h = length / n;
@@ -508,22 +510,16 @@ struct Solver::Impl {
         if (h == 0)
             throw std::invalid_argument("Gravity cell width underflows");
         if (opts.method == Method::fmm || fft) {
-            if ((opts.dimensions != 2 && opts.dimensions != 3) || opts.hermiteDegree ||
-                opts.symmetricCycles || (opts.boundary != Boundary::periodic &&
-                    opts.boundary != Boundary::multipole && opts.boundary != Boundary::james))
-                throw std::invalid_argument("FMM and FFT require scalar 2D or 3D gravity, a known "
-                    "boundary and no fixed multigrid cycles");
+            detail::CellSolver::checkOptions(opts);
             auto const& tune = opts.fmm;
             bool const periodic = opts.boundary == Boundary::periodic;
             if (fft) {
 #ifdef OCTOII_GRAVITY_FFTW
-                if (tune != FmmOptions{})
-                    throw std::invalid_argument("FFT gravity does not accept FMM parameters");
-                cells = detail::makeFft(n, opts.dimensions, periodic, opts.order / 2);
+                cells = detail::makeFft(n, opts);
                 levels.emplace_back(n, n, periodic, opts.order, opts.dimensions);
                 return;
 #else
-                throw std::invalid_argument("FFT gravity requires a build with FFTW3");
+                throw std::invalid_argument("FFT and P3M gravity require a build with FFTW3");
 #endif
             }
             if (tune.degree < 6 || tune.degree > 14 || tune.degree % 2 || tune.separation2 < 4 ||
@@ -551,7 +547,7 @@ struct Solver::Impl {
         if (opts.fmm != FmmOptions{})
             throw std::invalid_argument("FMM parameters require the FMM gravity solver");
         if (opts.method != Method::multigrid || opts.dimensions != 3)
-            throw std::invalid_argument("Expected 3D multigrid or 2D/3D FMM or FFT gravity");
+            throw std::invalid_argument("Expected 3D multigrid/P3M or 2D/3D FMM/FFT gravity");
         if (opts.hermiteDegree < 0 || opts.hermiteDegree > 3 ||
             (opts.hermiteDegree && opts.boundary == Boundary::james))
             throw std::invalid_argument(
@@ -769,11 +765,10 @@ struct Solver::Impl {
         return result;
     }
 
-    Result solveScalar(std::span<double const> density) {
+    Result solveScalar(std::span<double const> density, bool p3mCorrection = false) {
         auto& fine = levels.front();
-        if (density.size() != fine.rhs.size()) {
+        if (density.size() != fine.rhs.size())
             throw std::invalid_argument("Expected one density per gravity cell");
-        }
         // A nonzero periodic GPU solve overwrites the entire host field.
 #ifdef OCTOII_CUDA
         if (!gpu || !fine.periodic)
@@ -783,18 +778,15 @@ struct Solver::Impl {
         // not set the reference for every summand in a periodic mean.
         double background = 0, correction = 0;
         if (fine.periodic) {
-            background =
-                double(std::accumulate(density.begin(), density.end(), 0.L) / density.size());
+            background = double(std::accumulate(density.begin(), density.end(), 0.L) / density.size());
             long double sum = 0;
-            for (double rho : density) {
+            for (double rho : density)
                 sum += rho - background;
-            }
             correction = double(sum / density.size());
         }
         double const peak = sourcePeak(density, fine.rhs, background, correction);
-        if (!std::isfinite(peak)) {
+        if (!std::isfinite(peak))
             throw std::invalid_argument("Nonfinite gravity source");
-        }
         // Scale to code units after the solve. The residual and multipole
         // arithmetic then remain well scaled even at extreme densities.
         int exponent;
@@ -805,9 +797,8 @@ struct Solver::Impl {
             b *= scale;
             norm2 += b * b;
         }
-        if (!std::isfinite(norm2)) {
+        if (!std::isfinite(norm2))
             throw std::invalid_argument("Nonfinite gravity source norm");
-        }
         if (norm2 == 0) {
             wideGradient = detail::needsWideGradient(h);
 #ifdef OCTOII_CUDA
@@ -817,7 +808,10 @@ struct Solver::Impl {
             return {};
         }
         if (cells) {
-            cells->solve(fine, fine.rhs);
+            if (p3mCorrection)
+                cells->solveP3mCorrection(fine, fine.rhs);
+            else
+                cells->solve(fine, fine.rhs);
             restoreUnits(scale, 1);
             return {};
         }
@@ -826,9 +820,8 @@ struct Solver::Impl {
             return opts.order == 2 ? poisson<2>(norm, screening) : poisson<4>(norm, screening);
         };
         Result result;
-        if (opts.boundary == Boundary::multipole) {
+        if (opts.boundary == Boundary::multipole)
             result.outsideExpansion = detail::multipole(fine, fine.rhs, opts.degree);
-        }
 #ifdef OCTOII_JAMES
         if (james) {
             result.screening = run(true);
@@ -853,6 +846,13 @@ Solver::~Solver() = default;
 
 Result Solver::solve(std::span<double const> density) {
     return impl_->opts.hermiteDegree ? impl_->solveHermite(density) : impl_->solveScalar(density);
+}
+
+void Solver::solveP3mCorrection() {
+    auto const &opts = impl_->opts;
+    if (opts.method != Method::p3m || opts.p3mClouds || opts.boundary != Boundary::periodic)
+        throw std::invalid_argument("A particle mesh correction requires a periodic P3M grid");
+    impl_->solveScalar(scalarSource(), true);
 }
 
 Result Solver::solve(std::span<double const> density, MultipoleMoments moments) {

@@ -33,6 +33,7 @@
 #include "amr_slab_gas.hpp"
 #include "amr_slab_particles.hpp"
 #include "dark_matter.hpp"
+#include "dark_matter_p3m.hpp"
 #include "gravity.hpp"
 #include "gravity_kick.hpp"
 #include "options.hpp"
@@ -78,7 +79,12 @@ class PeriodicGravity {
     std::span<dark_matter::Particle> bodies_;
     std::optional<distributed::ParticleBatch> batch_;
     double peak_ = 0;
+    // Cached in particle ID order locally or on each sampling slab.
+    std::vector<double> pairPhi_;
 
+    bool mixedP3m() const { return mixed_ && gravity::particleSplit(method_); }
+
+#include "amr_gravity_p3m.inc"
 #include "amr_gravity_local.inc"
 
     // Both the packed density and force use the original patch ordering
@@ -113,7 +119,7 @@ class PeriodicGravity {
             int const symmetricCycles = method_ == gravity::Method::multigrid ? 24 : 0;
             if (counts_.size() > 1) {
                 poisson_ = std::make_unique<distributed::PeriodicPoisson>(
-                    width, length_, constant_, symmetricCycles, ownerGpu_, method_);
+                    width, length_, constant_, symmetricCycles, ownerGpu_, gravity::meshMethod(method_));
                 slabs_.emplace(mesh_, *poisson_, width);
             } else {
                 solver_.reset();
@@ -121,7 +127,7 @@ class PeriodicGravity {
                     gravity::Options{.boundary = gravity::Boundary::periodic,
                         .gravitationalConstant = constant_, .tolerance = 1.e-11,
                         .symmetricCycles = symmetricCycles,
-                        .method = method_});
+                        .method = gravity::meshMethod(method_)});
             }
             width_ = width;
         }
@@ -139,9 +145,11 @@ class PeriodicGravity {
     void gather(double dt, std::span<dark_matter::Particle> initial) {
         if (counts_.size() == 1) {
             prepareSolver();
+            std::vector<double> previous;
+            if (mixedP3m() && dt > 0) previous.swap(pairPhi_);
             project(dt, initial);
             residual_ = solver_->solve(solver_->scalarSource()).final.relativeResidual;
-            interpolate(dt > 0);
+            interpolate(dt > 0, previous);
             return;
         }
 
@@ -194,7 +202,8 @@ class PeriodicGravity {
             batch_->receive(distributed::exchangeGravity(std::move(out), *traffic_));
             out = Buffers(sites);
         }
-        distributed::SlabParticles clouds(*poisson_, width_, length_);
+        distributed::SlabParticles clouds(*poisson_, width_, length_, false,
+            mixedP3m() ? gravity::p3m::radius : 0);
         size_t const gasSize = (step ? 5 : 4) * cells;
         acceleration_.resize(gasSize + (batch_ ? 3 * batch_->size() : 0));
         auto const gas = std::span<double>(acceleration_).first(gasSize);
@@ -210,7 +219,21 @@ class PeriodicGravity {
             // Queries stay on the intersected slabs until interpolation.
             auto packets = distributed::exchangeGravity(std::move(out), *traffic_);
             auto in = views(packets);
+            distributed::SlabParticles::MixedField correction;
+            decltype(in) queries;
+            if (mixedP3m()) {
+                queries = in;
+                prepare([&] {
+                    slabs_->skipGas(queries);
+                    auto rho = poisson_->scalarSource();
+                    std::fill(rho.begin(), rho.end(), 0.);
+                    return clouds.deposit(queries, rho);
+                });
+                poisson_->solveP3mCorrection(*traffic_);
+            }
             peak_ = prepare([&] {
+                if (mixedP3m())
+                    clouds.mixedCorrection(queries, correction, *traffic_, constant_, method_);
                 auto rho = poisson_->scalarSource();
                 slabs_->deposit(in, rho);
                 double const peak = batch_ ? clouds.deposit(in, rho) : 0.;
@@ -228,7 +251,10 @@ class PeriodicGravity {
                     fieldWork_.deviceResidualWork());
             });
             if (batch_) stage([&] {
-                clouds.sample(in, fieldWork_, step, replies, *traffic_);
+                if (mixedP3m())
+                    clouds.sampleMixed(in, fieldWork_, step, replies, *traffic_, correction, pairPhi_);
+                else
+                    clouds.sample(in, fieldWork_, step, replies, *traffic_);
             });
         }
         auto const packets = distributed::exchangeGravity(std::move(replies), *traffic_);
@@ -340,7 +366,9 @@ class PeriodicGravity {
             gravity::KickCorrection c;
             if (batch_) {
                 auto const raw = std::span<double const>(acceleration_).subspan(3 * n);
-                c = batch_->balance(gas, raw, energy);
+                c = batch_->balance(gas, raw, energy, mixedP3m());
+            } else if (mixedP3m()) {
+                c = finishMixed(gas, energy, dt);
             } else if (particles_) {
                 energy = particles_->potentialEnergy(*solver_);
                 c = particles_->balance(*solver_, gas);
@@ -382,9 +410,10 @@ class PeriodicGravity {
                     }
                     throw std::runtime_error("A peer failed to update distributed particles");
                 }
-                particleLimit_ = dark_matter::detail::stepLimit(constant_, 1., width_,
+                particleLimit_ = dark_matter::detail::stepLimit(constant_, 1.,
+                    mixedP3m() ? gravity::p3m::refinement * width_ : width_,
                     length_, peak_, bounds[0], bounds[1]);
-            } else {
+            } else if (!mixedP3m()) {
                 particleLimit_ = particles_->stepLimit(constant_);
             }
         }
@@ -510,6 +539,9 @@ class PeriodicGravity {
                 auto const [p, i] = host(body.particle.position);
                 work_[p][i] += charges[j++] / cellVolume(p);
             }
+        } else if (mixedP3m()) {
+            for (size_t i = 0; i < bodies_.size(); ++i)
+                account(bodies_[i], mixedForce(i));
         } else {
             dark_matter::detail::Cloud const cloud(width_, length_);
             for (auto const &body : bodies_) {
@@ -528,6 +560,7 @@ class PeriodicGravity {
             double phi = 0;
             cloud.visit(body.position,
                 [&](int i, int j, int k, double w) { phi += w * field.potential(i, j, k); });
+            if (mixedP3m()) phi += pairPhi_[out.size()];
             out.push_back(dark_matter::detail::bindingEnergy(body.mass, phi));
         }
     }
@@ -680,7 +713,9 @@ public:
       , traffic_(traffic)
       , mixed_(mixed)
       , bodies_(particles) {
-        if (traffic) distributed::PeriodicPoisson::checkMethod(method_);
+        if (!mixed_ && method_ == gravity::Method::treepm)
+            throw std::invalid_argument("TreePM requires dark matter particles");
+        if (traffic) distributed::PeriodicPoisson::checkMethod(gravity::meshMethod(method_));
         if (mesh.omega().rotating() || mesh.scale().enabled()) {
             throw std::invalid_argument("Periodic self-gravity requires a stationary mesh");
         }

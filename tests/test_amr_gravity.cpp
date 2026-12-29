@@ -1219,6 +1219,132 @@ TEST(AmrGravity, FmmFaceWorkAndParticleRemapping) {
     }
 }
 
+#ifdef OCTOII_GRAVITY_FFTW
+TEST(AmrGravity, P3mMixedGasExchangeAndRemapping) {
+    for (auto mode : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+        checkMixedGravity<amr::Hydro3D>(mode, gravity::Method::p3m);
+        checkMixedGravity<amr::AderHydro3D>(mode, gravity::Method::p3m);
+    }
+}
+
+template <typename Mesh>
+void checkP3mSeam(TimeStepping stepping) {
+    // A uniform gas contributes only a removed zero mode. Its first response
+    // to the particles affects their second kick, but cannot change the drift.
+    Mesh mesh(4, 1);
+    split(mesh);
+    mesh.initialize([](auto) { return stationary(1.); });
+    constexpr double length = 2., volume = length * length * length, G = .75, dt = 1. / 2048;
+    std::array bodies{dark_matter::Particle{{1.99994, .42, .61}, {.25, -.05, .125}, .006},
+        dark_matter::Particle{{.055, .5, .586}, {-.125, .015, .02}, .009}};
+    auto reference = bodies;
+    auto const before = bodies;
+    constexpr auto method = gravity::Method::p3m;
+    amr::PeriodicGravity mixed(mesh, length, G, bodies, method);
+    ASSERT_EQ(mixed.width(), 8);
+    dark_matter::Evolution standalone(reference, mixed.width(), length, G, 2, method);
+    EXPECT_NEAR(volume * mixed.potentialEnergy(), standalone.potentialEnergy(), kKickTolerance);
+    auto const energy = totalEnergy(mesh, mixed.potentialEnergy(), length, bodies);
+    cosmology::State state{1., 0.};
+    ASSERT_EQ(standalone.advance({}, state, dt), dt);
+    ASSERT_EQ(mixed.advance(0., dt, stepping), dt);
+    ASSERT_LT(bodies[0].position[0], .001);
+    for (size_t i = 0; i < bodies.size(); ++i)
+        for (int d = 0; d < 3; ++d)
+            EXPECT_NEAR(bodies[i].position[d], reference[i].position[d], 2.e-15);
+    auto const gas = mesh.totals();
+    for (int d = 0; d < 3; ++d) {
+        double delta = volume * gas[d];
+        for (size_t i = 0; i < bodies.size(); ++i)
+            delta += bodies[i].mass * (bodies[i].momentum[d] - before[i].momentum[d]);
+        EXPECT_NEAR(delta, 0., kKickTolerance);
+    }
+    EXPECT_NEAR(totalEnergy(mesh, mixed.potentialEnergy(), length, bodies), energy, kKickTolerance);
+
+    // Coarsening doubles the softening length and moves the pair into the core.
+    // The binding must be accounted for again at unchanged phase coordinates.
+    auto const moved = bodies;
+    mixed.regrid({{0, amr::Region<3>(4)}});
+    ASSERT_EQ(mixed.width(), 4);
+    EXPECT_EQ(bodies, moved);
+    EXPECT_NEAR(totalEnergy(mesh, mixed.potentialEnergy(), length, bodies), energy, kKickTolerance);
+}
+
+TEST(AmrGravity, P3mClosePairAcrossCoarseFinePeriodicSeam) {
+    for (auto mode : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+        checkP3mSeam<amr::Hydro3D>(mode);
+        checkP3mSeam<amr::AderHydro3D>(mode);
+    }
+}
+
+TEST(AmrGravity, P3mMovingPairSharesBindingChangeBetweenKickCells) {
+    // Both particles cross from the same cell into the same neighbor. Obtain
+    // the particle-only correction independently by subtracting all mesh
+    // binding (gas plus CIC) from the full diagnostic at each endpoint.
+    constexpr int n = 8, cells = n * n * n;
+    constexpr double dt = 1. / 2048;
+    constexpr auto sync = TimeStepping::synchronized;
+    amr::Hydro3D mesh(n, 0);
+    mesh.initialize([](auto x) { return stationary(1. + .25 * std::sin(2 * pi * x[0])); });
+    std::array bodies{dark_matter::Particle{{.99994, .285, .705}, {.25, .125, .0625}, .004},
+        dark_matter::Particle{{.99989, .355, .73}, {.3125, -.0625, .125}, .006}};
+    auto const old = bodies;
+    amr::PeriodicGravity mixed(mesh, 1., .5, bodies, gravity::Method::p3m);
+    auto const &box = mesh.region(0).box;
+    auto const gather = [&](auto const &x, auto const &phi) {
+        double value = 0;
+        dark_matter::detail::Cloud(n, 1.).visit(x, [&](int i, int j, int k, double w) {
+            value += w * phi(box.flatten({i, j, k}));
+        });
+        return value;
+    };
+    auto const correction = [&] {
+        auto const phi = [&](size_t i) { return mixed.potential(0, i); };
+        long double value = mixed.potentialEnergy();
+        for (int i = 0; i < cells; ++i)
+            value -= .5L * mesh.state(0)[3][0][i] * phi(i) / cells;
+        for (auto const &body : bodies)
+            value -= .5L * body.mass * gather(body.position, phi);
+        return value;
+    };
+    auto const initial = correction();
+    std::array<double, cells> mid;
+    for (int i = 0; i < cells; ++i) mid[i] = .5 * mixed.potential(0, i);
+    auto control = firstKick(mesh, mixed, dt);
+    auto expected = mesh.state(0)[4][0];
+    expected -= control.state(0)[4][0];
+    ASSERT_EQ(control.advance(0., dt, sync, {{}, 0., true}), dt);
+    ASSERT_EQ(mixed.advance(0., dt, sync), dt);
+    expected += control.state(0)[4][0];
+    for (int i = 0; i < cells; ++i) mid[i] += .5 * mixed.potential(0, i);
+    control.visitMassFluxes([&](amr::Cell l, amr::Cell r, double dl, double dr) {
+        double const drop = .5 * (mid[l.index] - mid[r.index]);
+        expected[l.index] += dl * drop;
+        expected[r.index] += dr * drop;
+    });
+    double const delta = double(initial - correction());
+    ASSERT_GT(std::abs(delta), 1.e-11);
+    double left = .5 * delta, right = .5 * delta;
+    auto const phi = [&](size_t i) { return mid[i]; };
+    for (size_t i = 0; i < bodies.size(); ++i) {
+        auto const &a = old[i];
+        auto const &b = bodies[i];
+        ASSERT_LT(b.position[0], 1. / n);
+        double const drop = gather(a.position, phi) - gather(b.position, phi);
+        left += .5 * a.mass * drop;
+        right += .5 * a.mass * drop;
+        for (int d = 0; d < 3; ++d) {
+            double const v = (b.position[d] - a.position[d] + (d == 0)) / dt;
+            left -= .5 * a.mass * (v * v - a.momentum[d] * a.momentum[d]);
+            right -= .5 * a.mass * (b.momentum[d] * b.momentum[d] - v * v);
+        }
+    }
+    expected[box.flatten({n - 1, 2, 5})] += cells * left;
+    expected[box.flatten({0, 2, 5})] += cells * right;
+    EXPECT_LE(std::abs(mesh.state(0)[4][0] - expected).max(), 1.e-12);
+}
+#endif
+
 TEST(AmrGravity, DarkMatterExchangesMomentumWithGasAcrossLevelsAndRemeshing) {
     for (auto mode : {TimeStepping::synchronized, TimeStepping::subcycle}) {
         checkMixedGravity<amr::Hydro3D>(mode);
@@ -1620,5 +1746,32 @@ TEST(AmrGravity, MixedCheckpointRestoresBothStatesAndRejectsCorruptOrMissingPart
     EXPECT_THROW(amr::readCheckpoint(restored, path, 1., gas), std::runtime_error);
     std::filesystem::remove(path);
 }
+
+#ifdef OCTOII_GRAVITY_FFTW
+TEST(AmrGravity, FiniteCellForceWhenPeriodicGridForcesOverflow) {
+    // Projecting this period-three pattern from six to eight cells gives
+    // [4.75, 1.75, .75, 1.75] twice. Its nonconstant part is a single
+    // cosine plus a Nyquist term (zero centered gradient). At x=1,3 the
+    // grid force magnitude 4G/pi overflows, but every cell average fits.
+    amr::Hydro3D mesh(6, 0, amr::LayoutMode::patch, 6);
+    auto const &box = mesh.region(0).box;
+    auto &rho = mesh.state(0)[3][0];
+    constexpr double density[]{4.75, .25, 1.75};
+    constexpr double factor[]{-.25, -.5, .75};
+    forEach(box, [&](auto x) { rho[box.flatten(x)] = density[x[0] % 3]; });
+    for (double const constant : {1., 1.6e308}) {
+        std::feclearexcept(FE_INVALID | FE_OVERFLOW);
+        amr::PeriodicGravity field(mesh, 1., constant, {}, gravity::Method::fft);
+        ASSERT_EQ(field.width(), 8);
+        EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_OVERFLOW), 0);
+        forEach(box, [&](auto x) {
+            auto const g = field.acceleration(0, box.flatten(x));
+            EXPECT_NEAR(g[0] / constant, 4 / pi * factor[x[0] % 3], 1.e-13);
+            EXPECT_NEAR(g[1] / constant, 0., 1.e-13);
+            EXPECT_NEAR(g[2] / constant, 0., 1.e-13);
+        });
+    }
+}
+#endif
 
 }    // namespace

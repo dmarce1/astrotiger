@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 #include "gravity.hpp"
@@ -46,10 +47,21 @@ struct Mesh {
 struct CellSolver {
     virtual ~CellSolver() = default;
     virtual void solve(Mesh &mesh, std::span<double const> density) = 0;
+    virtual void solveP3mCorrection(Mesh &, std::span<double const>) {
+        throw std::invalid_argument("A particle mesh correction requires a periodic P3M grid");
+    }
+
+    static void checkOptions(Options const &opts) {
+        if ((opts.dimensions != 2 && opts.dimensions != 3) || opts.hermiteDegree ||
+            opts.symmetricCycles || (opts.boundary != Boundary::periodic &&
+                opts.boundary != Boundary::multipole && opts.boundary != Boundary::james))
+            throw std::invalid_argument("FMM and Fourier solvers require scalar 2D or 3D gravity, "
+                "a known boundary and no fixed multigrid cycles");
+    }
 };
 std::unique_ptr<CellSolver> makeFmm(int n, int dimensions, bool periodic, FmmOptions tune);
 #ifdef OCTOII_GRAVITY_FFTW
-std::unique_ptr<CellSolver> makeFft(int n, int dimensions, bool periodic, int layers);
+std::unique_ptr<CellSolver> makeFft(int n, Options const &opts);
 #endif
 
 // Fold the scaled density moments once. Each field differentiates the same

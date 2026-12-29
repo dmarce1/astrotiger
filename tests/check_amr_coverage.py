@@ -214,9 +214,120 @@ class Coverage(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_marshak_volume({**state, key: 0}, .1, .19)
 
+    def test_cartesian_reservoirs(self):
+        for name in coverage.BOUNDARY_VOLUME:
+            tube = name.startswith("pressure_tube")
+            self.assertEqual(self.cases[name], ["rad", 12, .98])
+            flags = coverage.options(name, *self.cases[name])
+            for flag in ("--radiation.clightRsla=1", "--amr.blockSize=2", "--grid.order=1",
+                         "--run.finalTime=" + ("1.2e-10" if tube else ".06")):
+                self.assertIn(flag, flags)
+            state = dict(c_over_chat=2, initial_integral=8, initial_mass=5,
+                         material_integral=7, radiation_integral=2, mass_integral=6,
+                         gas_left=0, gas_right=2, radiation_left=0, radiation_right=1, mass_left=0, mass_right=1)
+            if tube:
+                state.update(radiation_left=2, radiation_right=-1)
+            coverage.check_hydro_budget(state, 6, 7, 2, boundary=name)
+            for key in ("gas_left", "gas_right", "radiation_left", "radiation_right", "mass_left", "mass_right"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.check_hydro_budget({**state, key: state[key] + 1}, 6, 7, 2, boundary=name)
+            if not tube:
+                with self.assertRaises(ValueError):
+                    coverage.check_hydro_budget({**state, "gas_left": 1, "gas_right": 1}, 6, 7, 2, boundary=name)
+
+    def test_radiating_blast(self):
+        for name, degree in coverage.BLAST_SLAB.items():
+            self.assertEqual(self.cases[name], ["rad", 24, .02])
+            flags = coverage.options(name, *self.cases[name])
+            for flag in ("--amr.blockSize=4", "--grid.order=1", "--run.finalTime=4", "--radiation.clightRsla=1"):
+                self.assertIn(flag, flags)
+            log = (f"problem={name} final_time=4 width=24 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=8 cells=32 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=3 cell_updates=96\n"
+                   f"angular_degree={degree}\nsteps=3 energy_residual=1e-15 c_over_chat=1 "
+                   "initial_mass=5 mass=4 boundary_mass=-1 initial_energy=1e47 energy=9e46 boundary_energy=-1e46 "
+                   "max_Tgas=80 rho_left=1e-6\n")
+            counts = dict(localities=2, halo_buffers=6, halo_bytes=48 * (degree + 5),
+                          transfer_bytes=142 + 128 * (degree + 5), transfer_buffers=2, remote_cells=16,
+                          mixed_faces=1, remote_mixed_faces=1, remote_active_mixed_faces=1, validation_reductions=4)
+            coverage.inspect(name, "rad", 24, log, counts)
+            for key in ("halo_bytes", "transfer_bytes", "remote_cells", "remote_active_mixed_faces"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 24, log, {**counts, key: counts[key] - 1})
+            for key in ("boundary_mass", "boundary_energy", "max_Tgas", "initial_energy", "energy_residual"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 24, re.sub(rf"\b{key}=\S+", f"{key}=nan", log), counts)
+            with self.assertRaises(ValueError):
+                coverage.inspect(name, "rad", 24, log.replace("boundary_energy=-1e46", "boundary_energy=1e46"), counts)
+
+    def test_boundary_slab(self):
+        for name, degree in coverage.BOUNDARY_SLAB.items():
+            tube = name.startswith("pressure_tube")
+            self.assertEqual(self.cases[name], ["rad", 24, .75])
+            flags = coverage.options(name, *self.cases[name])
+            end = "1.1e-10" if tube else ".09"
+            for flag in ("--radiation.clightRsla=1", "--amr.blockSize=4", "--grid.order=1", "--run.finalTime=" + end):
+                self.assertIn(flag, flags)
+            log = (f"problem={name} final_time={end} width=24 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=8 cells=32 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=3 cell_updates=96\n"
+                   f"angular_degree={degree}\nsteps=3 energy_residual=1e-15 c_over_chat=1 "
+                   "initial_mass=5 mass=6 boundary_mass=1 initial_energy=10 energy=12 boundary_energy=2 "
+                   "initial_momentum=-4 momentum=-5 boundary_momentum=-1 max_Tgas=80 "
+                   "rho_left=8e-10 max_pressure_drift=.0001 max_delta_v=3\n")
+            counts = dict(localities=2, halo_buffers=6, halo_bytes=48 * (degree + 5) + (16 if tube else 0),
+                          transfer_bytes=182 + 128 * (degree + 5), transfer_buffers=2, remote_cells=16,
+                          mixed_faces=1, remote_mixed_faces=1, remote_active_mixed_faces=1, validation_reductions=4)
+            coverage.inspect(name, "rad", 24, log, counts)
+            for key in ("halo_bytes", "transfer_bytes", "remote_cells", "remote_active_mixed_faces", "validation_reductions"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 24, log, {**counts, key: counts[key] - 1})
+            for key in ("boundary_mass", "boundary_momentum", "boundary_energy", "energy_residual", "max_Tgas"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 24, re.sub(rf"\b{key}=\S+", f"{key}=nan", log), counts)
+            with self.assertRaises(ValueError):
+                coverage.inspect(name, "rad", 24, log.replace("boundary_energy=2", "boundary_energy=-2"), counts)
+
+    def test_thermal_volume(self):
+        row = dict(x=-1.25e14, y=-1.25e14, z=-1.25e14, rho=3.e-21, vx=0, vy=0, vz=0,
+                   E=1, Hx=.1, Hy=.2, Hz=.3, gas_energy=4)
+        coverage.check_thermal_cell(row, 0, 2)
+        for bad in (dict(vz=1), dict(x=0), dict(rho=3.e-11), dict(E=.01), dict(gas_energy=0)):
+            with self.assertRaises(ValueError):
+                coverage.check_thermal_cell({**row, **bad}, 0, 2)
+        for name in coverage.THERMAL_VOLUME:
+            source = 2.5e40 if "heating" in name else 0
+            state = dict(initial_integral=1.e44, radiation_integral=1.e43, c_over_chat=2,
+                         source_integral=source, escape_integral=1.e41)
+            heat = 8.e43 + source - 1.e41
+            coverage.check_thermal_budget(state, name, 1.e43, heat, 250)
+            for key in ("source_integral", "initial_integral", "radiation_integral", "escape_integral", "c_over_chat"):
+                with self.assertRaises(ValueError):
+                    coverage.check_thermal_budget({**state, key: 1}, name, 1.e43, heat, 250)
+
     def test_volume_moments(self):
         for name in coverage.VOLUME_MOMENTS:
             expected = ["rad", 24, .0515] if name in coverage.GRAY_VOLUME else ["rad", 24]
+            if name in coverage.HYDRO_VOLUME:
+                expected = ["rad", 12, .98]
+                flags = coverage.options(name, *self.cases[name])
+                if name in coverage.BOUNDARY_VOLUME:
+                    stop = "1.2e-10" if name.startswith("pressure_tube") else ".06"
+                else:
+                    stop = "1e-9" if name.startswith("advected") else ".026"
+                self.assertIn("--run.finalTime=" + stop, flags)
+                self.assertIn("--output.interval=2", flags)
+            if name in coverage.THERMAL_VOLUME:
+                expected = ["rad", 12, .98]
+                flags = coverage.options(name, *self.cases[name])
+                self.assertIn("--run.finalTime=250", flags)
+                self.assertIn("--radiation.clightRsla=1", flags)
+                self.assertIn("--output.interval=2", flags)
+            if name in coverage.OPTICAL_VOLUME:
+                expected = ["rad", 12]
+                flags = coverage.options(name, *self.cases[name])
+                self.assertIn("--run.finalTime=.20", flags)
+                self.assertIn("--output.interval=2", flags)
             if name in coverage.SPHERE_VOLUME + coverage.EQUILIBRIUM_VOLUME:
                 expected = ["rad", 12]
                 flags = coverage.options(name, *self.cases[name])
@@ -245,12 +356,60 @@ class Coverage(unittest.TestCase):
         state = dict(nx="24", ny="24", nz="24", steps="11", energy_residual="1e-16",
                      radiation_integral=".1", max_abs_Hz="0", max_z_energy_jump="0")
         coverage.check_volume_moments(work, state, 24)
+        tail = dict(state, max_abs_Hz="1e-20")
+        coverage.check_volume_moments(work, tail, 24, line_peak=1e-20)
+        with self.assertRaises(ValueError):
+            coverage.check_volume_moments(work, tail, 24)
+        with self.assertRaises(ValueError):
+            coverage.check_volume_moments(work, dict(tail, max_z_energy_jump="1e-20"), 24, line_peak=1e-20)
         for key in ("active_mixed", "remote_mixed", "cells", "fine_cells", "halo_packets", "sites"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_volume_moments(dict(work, **{key: "0"}), state, 24)
         for key in ("energy_residual", "radiation_integral"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_volume_moments(work, dict(state, **{key: "nan"}), 24)
+
+    def test_cartesian_hydro_budget(self):
+        state = dict(c_over_chat=2, initial_mass=1, mass_integral=1, material_integral=3,
+                     radiation_integral=4, initial_integral=11)
+        coverage.check_hydro_budget(state, 1, 3, 4)
+        for key in state:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_hydro_budget({**state, key: state[key] + 1}, 1, 3, 4)
+        # A matching, positive uniform field still misses the physical signal.
+        row = dict(rho=1, vx=0, vy=0, vz=0, gas_energy=3, E=4, Hx=0, Hy=0, Hz=0)
+        rows = [dict(row, x=x, y=y, z=z) for z, y, x in itertools.product((.25, .75), repeat=3)]
+        with self.assertRaisesRegex(ValueError, "density variation"):
+            coverage.check_hydro_profile(rows, "radiative_acoustic_3d_m1", 2, state)
+        for r in rows:
+            r["rho"] = .5 if r["x"] == .25 else 1.5
+        coverage.check_hydro_profile(rows, "radiative_acoustic_3d_m1", 2, state)
+        rows[-1]["gas_energy"] += 1
+        with self.assertRaisesRegex(ValueError, "transverse"):
+            coverage.check_hydro_profile(rows, "radiative_acoustic_3d_m1", 2, state)
+
+    def test_optical_pulse(self):
+        state = dict(c_over_chat=2, initial_integral=2, source_integral=0, escape_integral=.25,
+                     radiation_integral=.875, energy_residual=0)
+        coverage.check_optical_budget(state, .875)
+        for key in state:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_optical_budget({**state, key: -1}, .875)
+        with self.assertRaises(ValueError):
+            coverage.check_optical_budget(state, 1.)
+        cell = dict(x=-1., y=1., z=-1., E=1., Hx=.6, Hy=.8, Hz=0.)
+        coverage.check_optical_cell(cell, 2, 2, 1)
+        for degree in (2, 3):
+            coverage.check_optical_cell(dict(cell, Hz=-math.ulp(1.)), 2, 2, degree)
+            with self.assertRaises(ValueError):
+                coverage.check_optical_cell(dict(cell, Hz=2 * math.ulp(1.)), 2, 2, degree)
+            with self.assertRaises(ValueError):
+                coverage.check_optical_cell(dict(cell, Hx=0, Hy=0, E=0, Hz=math.ulp(0.)), 2, 2, degree)
+        with self.assertRaises(ValueError):
+            coverage.check_optical_cell(dict(cell, Hz=math.ulp(1.)), 2, 2, 1)
+        for change in (dict(Hz=.1, Hx=0.), dict(x=1.), dict(Hx=.7)):
+            with self.assertRaises(ValueError):
+                coverage.check_optical_cell({**cell, **change}, 2, 2, 1)
 
     def test_cartesian_reference_requires_one_site(self):
         name = "gaussian_pulse_3d_m1"
@@ -590,6 +749,57 @@ class Traffic(unittest.TestCase):
             for key in ("energy", "deposited", "escaped", "diffusion_mean_abs_E", "rho_left"):
                 with self.subTest(name=name, key=key), self.assertRaises(ValueError):
                     coverage.inspect(name, "rad", 12, re.sub(rf"\b{key}=\S+", f"{key}=0", log), counts)
+
+    def test_radiative_acoustic(self):
+        cases, _ = coverage.read_manifest()
+        for name, degree in coverage.WAVE_SLAB.items():
+            self.assertEqual(cases[name], ["rad", 48, .8])
+            flags = coverage.options(name, *cases[name])
+            for flag in ("--grid.order=1", "--run.finalTime=.013", "--amr.blockSize=4"):
+                self.assertIn(flag, flags)
+            log = (f"problem={name} final_time=.013 width=48 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=20 cells=80 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=3 cell_updates=240\n"
+                   f"angular_degree={degree}\nsteps=3 energy_residual=1e-15 c_over_chat=1 "
+                   "initial_mass=1 mass=1 initial_energy=1e16 energy=1e16 initial_momentum=0 momentum=1e-7 "
+                   "measured_speed=.129 phase_speed=.129 damping=.02 measured_damping=.02 "
+                   f"measured_amplitude={math.exp(-.02 * .013)} mode_error=0\n")
+            counts = dict(localities=2, halo_buffers=6, halo_bytes=96 * (degree + 5),
+                          transfer_bytes=97 + 320 * (degree + 5), transfer_buffers=2, remote_cells=40,
+                          mixed_faces=4, remote_mixed_faces=2, remote_active_mixed_faces=2,
+                          validation_reductions=4)
+            coverage.inspect(name, "rad", 48, log, counts)
+            for key in ("remote_active_mixed_faces", "halo_bytes", "transfer_bytes", "remote_cells"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 48, log, {**counts, key: counts[key] - 1})
+            for key in ("mass", "momentum", "energy", "measured_amplitude", "measured_damping", "mode_error", "energy_residual"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 48, re.sub(rf"\b{key}=\S+", f"{key}=-1", log), counts)
+
+    def test_advected_pulse(self):
+        cases, _ = coverage.read_manifest()
+        for name, degree in coverage.PULSE_SLAB.items():
+            self.assertEqual(cases[name], ["rad", 48, .05])
+            flags = coverage.options(name, *cases[name])
+            for flag in ("--grid.order=1", "--run.finalTime=4.5e-10", "--amr.blockSize=4"):
+                self.assertIn(flag, flags)
+            log = (f"problem={name} final_time=4.5e-10 width=48 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=14 cells=56 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=3 cell_updates=168\n"
+                   f"angular_degree={degree}\nsteps=3 energy_residual=1e-15 c_over_chat=1 "
+                   "max_Tgas=1.9e7 max_delta_v=300 initial_mass=1100 mass=1100 "
+                   "initial_momentum=1.1e9 momentum=1.1e9 initial_energy=8e17 energy=8e17\n")
+            counts = dict(localities=2, halo_buffers=6, halo_bytes=608 + 96 * (degree - 1),
+                          transfer_bytes=71 + 224 * (degree + 5), transfer_buffers=2, remote_cells=28,
+                          mixed_faces=2, remote_mixed_faces=1, remote_active_mixed_faces=1,
+                          validation_reductions=4)
+            coverage.inspect(name, "rad", 48, log, counts)
+            for key in ("remote_active_mixed_faces", "halo_bytes", "transfer_bytes", "remote_cells"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 48, log, {**counts, key: 0})
+            for key in ("mass", "initial_momentum", "energy", "max_Tgas", "max_delta_v", "energy_residual"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 48, re.sub(rf"\b{key}=\S+", f"{key}=-1", log), counts)
 
     def test_ensman_spheres(self):
         cases, _ = coverage.read_manifest()

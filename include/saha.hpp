@@ -32,6 +32,7 @@ struct SahaState {
     double coPlusFraction, ohPlusFraction, h2oPlusFraction, h3oPlusFraction;
     double odPlusFraction, hdoPlusFraction, d2oPlusFraction;
     double h2doPlusFraction, hd2oPlusFraction, d3oPlusFraction;
+    double hcoPlusFraction, dcoPlusFraction, hocPlusFraction, docPlusFraction;    // Per oxygen nucleus
     double molecularWeight;    // Mass per heavy particle or free electron, u
     double eta;           // Kinetic electron chemical potential / kT
     double ionizationEnergy;
@@ -45,6 +46,7 @@ struct SahaMixture {
     double abar, zbar;
     bool sahaH2, sahaDeuterium, sahaHydrogenIons, sahaDeuteriumIons, sahaHeliumHydrides, sahaLithiumHydrides;
     bool sahaOxygenMolecules, sahaDeuteratedOxygen, sahaOxygenIons, sahaDeuteratedOxygenIons;
+    bool sahaFormylIons, sahaIsoformylIons;
     std::span<Options::Hydro::Nucleus const> fixed;
     std::span<chemistry::IonAbundance const> local;
 
@@ -54,17 +56,18 @@ struct SahaMixture {
         sahaHeliumHydrides(h.sahaHeliumHydrides), sahaLithiumHydrides(h.sahaLithiumHydrides),
         sahaOxygenMolecules(h.sahaOxygenMolecules), sahaDeuteratedOxygen(h.sahaDeuteratedOxygen),
         sahaOxygenIons(h.sahaOxygenIons), sahaDeuteratedOxygenIons(h.sahaDeuteratedOxygenIons),
-        fixed(h.sahaMixture) {}
+        sahaFormylIons(h.sahaFormylIons), sahaIsoformylIons(h.sahaIsoformylIons), fixed(h.sahaMixture) {}
     SahaMixture(chemistry::Plasma<double> plasma, bool molecules = false, bool isotopes = false,
         bool ions = false, bool deuteratedIons = false, bool heliumHydrides = false,
         bool lithiumHydrides = false, bool oxygenMolecules = false, bool deuteratedOxygen = false,
-        bool oxygenIons = false, bool deuteratedOxygenIons = false)
+        bool oxygenIons = false, bool deuteratedOxygenIons = false, bool formylIons = false,
+        bool isoformylIons = false)
       : abar(plasma.abar), zbar(plasma.zbar), sahaH2(molecules), sahaDeuterium(isotopes),
         sahaHydrogenIons(ions), sahaDeuteriumIons(deuteratedIons),
         sahaHeliumHydrides(heliumHydrides), sahaLithiumHydrides(lithiumHydrides),
         sahaOxygenMolecules(oxygenMolecules), sahaDeuteratedOxygen(deuteratedOxygen),
         sahaOxygenIons(oxygenIons), sahaDeuteratedOxygenIons(deuteratedOxygenIons),
-        local(plasma.elements) {}
+        sahaFormylIons(formylIons), sahaIsoformylIons(isoformylIons), local(plasma.elements) {}
 };
 
 bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, double rho,

@@ -99,6 +99,34 @@ TEST(CudaHydro, AderPlanarBasisHasUnitConstantAndGradedTimeModes) {
     }
 }
 
+TEST(CudaHydro, PlanarCflIncludesOnlyActiveHalfWarps) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    ScopedMode const gpu(Mode::gpu);
+    namespace h = astro_cuda::hydro;
+    h::CellMetrics metrics;
+    std::array<h::Cell<2>, 3> cells{};
+    std::array<h::Modes<2, false>, 3> state{};
+    for (int i = 0; i < 3; ++i) {
+        cells[i].metric = metrics.get(.5, 0., 0);
+        auto &u = state[i].value;
+        u[0][0] = i;
+        u[2][0] = u[4][0] = 1.;
+        u[3][0] = .5 * (1 + i * i);
+    }
+    auto device = h::Device<2, false>::create(h::basis<2>(), cells.data(), 3, metrics,
+        {2., .001, {}, false, true});
+    // Unit sound speed and increasing x velocity. The fastest cell is
+    // alternately in the second half of a pair and in a lone first half.
+    device->sync(state.data(), nullptr, 0, 0, -1);
+    EXPECT_EQ(device->eulerRate(1, 0), 4.);
+    EXPECT_EQ(device->eulerRate(2, 0), 6.);
+    EXPECT_EQ(device->eulerRate(3, 0), 8.);
+    state[2].value[4][0] = std::numeric_limits<double>::infinity();
+    device->sync(state.data(), nullptr, 0, 0, -1);
+    EXPECT_EQ(device->eulerRate(2, 0), 6.);
+    EXPECT_THROW(device->eulerRate(3, 0), std::domain_error);
+}
+
 TEST(CudaHydro, ResidentEulerCflRejectsInvalidMeans) {
     if (!astro_cuda::available()) GTEST_SKIP();
     ScopedMode const gpu(Mode::gpu);

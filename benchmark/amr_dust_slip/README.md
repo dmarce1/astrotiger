@@ -706,38 +706,21 @@ use cell-based implicit drag for several dust fractions in SPH. Here we
 test a separate question. How much damping comes from relaxing velocity
 differences **within each bin** below the resolution of the gas?
 
-Use the build and HPX launcher above. Run the first three checks in an
-empty working directory shared by all owners, in the order shown.
-`BinsOrder` is a separate diagnostic that currently fails on MrCharlie.
-It retains the strict coefficient comparison and is outside CTest.
+Use the build and HPX launcher above. The private CTest fixture runs
+the two-owner writer before the replay, restart and order checks.
+
+```sh
+ctest --test-dir "$work/build" --no-tests=error --output-on-failure \
+  -R '^AmrDistributed\.DustSlipBins'
+```
 
 | `OCTOII_SLIP` | `OCTOII_TEST_SITES` | Check |
 | --- | ---: | --- |
 | BinsWrite | 2 | Write leaf and mean checkpoints, veto and retry dust migration |
 | BinsOne | 1 | Repeat both runs from time zero and compare both checkpoints bitwise |
-| BinsResume | 1 | Restore each pending regrid, finish and compare, reject incompatible grain order |
-| BinsOrder | 2 | Reverse both grains and compare against the writer after undoing the permutation |
-
-Use the two-owner launcher for the writer and order check. With `two`
-as above and worker CPU masks assigned by the caller, run one HPX
-worker per locality.
-
-```sh
-exe="$work/build/amr_dust_slip"
-OCTOII_TEST_SITES=2 OCTOII_SLIP=BinsWrite $two "$exe" \
-  --hpx:localities=2 --hpx:threads=1 --hpx:use-process-mask
-for mode in BinsOne BinsResume; do
-  OCTOII_TEST_SITES=1 OCTOII_SLIP="$mode" "$exe" \
-    --hpx:threads=1 --hpx:use-process-mask
-done
-```
-
-Run the order diagnostic separately in the same directory.
-
-```sh
-OCTOII_TEST_SITES=2 OCTOII_SLIP=BinsOrder $two "$exe" \
-  --hpx:localities=2 --hpx:threads=1 --hpx:use-process-mask
-```
+| BinsResume | 1 | Restore directly into reversed slots, reject a changed radius and finish after the pending regrid |
+| BinsOrder | 2 | Trace the first step, evolve reversed inputs in physical order and compare every coefficient at both checkpoints |
+| BinsRaw | 2 | Keep the reversed caller slots through production drag and compare bitwise after undoing the permutation at steps 12 and 24 |
 
 The writer saves `bins_{leaf,mean}_{pending,end}.h5` in that directory.
 At equilibrium, gas density, total dust density and sound speed are
@@ -818,14 +801,73 @@ collectives, diagnostics, rejected work and checkpoint I/O.
 
 The one-owner run reproduced the two-owner fields and clock bitwise
 at both checkpoints. Restarting the pending two-owner checkpoint on
-one owner also reproduced the endpoint. An incompatible grain order
-was rejected on restore. A veto on the last owner during dust
+one owner with the requested grains reversed also reproduced the
+endpoint after matching physical slots. A changed radius was rejected. A veto on the last owner during dust
 migration left the pending state unchanged and the retry succeeded.
 Over the second half, drag heat fell from 3.34277e-11 to 3.24325e-11.
 The diagnostic sums depend on grouping by owner, so bitwise comparisons
 apply to the evolved fields and clocks.
 
 ### Grain-order sensitivity
+
+[Springel et al. (2021), pp. 41–42](https://arxiv.org/pdf/2010.03567#page=41)
+discuss the importance of summation order when reproducing distributed
+simulations. The [production drag kernel](../../DUST.md#simultaneous-drag-across-sizes)
+now fixes the order of reductions without moving conserved records.
+The two-owner `BinsRaw` run keeps both the grain definitions and the
+populations in reverse order. It compares each output with its original
+physical counterpart in the writer's checkpoints. This includes the
+gas modes, dust densities and momenta, clocks, mesh geometry and owner
+assignments. It retains the $10^{-12}$ absolute check as well as
+requiring bitwise equality.
+
+`BinsOrder` also traces the first step with and without a benchmark
+swap. Its full run uses the original decreasing-radius swap as a
+control. The printed `canonical` flag identifies this swap. For
+`BinsResume` the caller keeps the reversed table. The reader moves
+each population into its requested slot before any regrid or step.
+The test compares both the pending and final states with the writer's
+checkpoints after undoing only the output permutation. It also checks
+that a changed radius leaves the live state intact.
+
+In the two-owner MrCharlie run, reversing the caller slots without
+a benchmark swap gave zero differences after the first native drag
+update and after the per-bin correction. Both runs matched the
+forward fields bitwise at steps 12 and 24. The checks below retain
+the error measurements from the earlier input-ordered solver.
+
+#### Historical results before fixing production drag
+
+On two MrCharlie owners the unsorted inputs agreed bitwise at
+initialization and after the first gas and dust transport. The first
+difference appeared after the native drag update. Gas cell averages
+differed by at most $3.38813\times10^{-21}$, higher modes by
+$3.15544\times10^{-30}$ and dust momenta by $7.88861\times10^{-31}$.
+Dust densities agreed. The per-bin correction left those four maxima
+unchanged on that step.
+
+The native solve accumulated weighted velocities and dissipation
+in input order. A separate control started from bitwise identical
+native outputs and reversed only the order of the two bin contributions
+to each leaf's energy debit. All four field differences were zero
+after this control. That isolates the first difference to native drag.
+The experiment does not identify which later steps amplify it.
+
+With decreasing radius order, the reversed inputs reproduced the
+forward clock, meshes and every coefficient bitwise at steps 12 and 24
+for both sampling rules. The one-owner replay and two-to-one restart
+also passed. The printed `reverse` flag on the wave fit describes
+internal storage. The permutation rows report whether the reversed
+caller table was mapped into that storage. The benchmark swap preserved the
+forward damping, heat and conservation results above.
+
+Only the first-step diagnostic keeps two runs alive side by side.
+To compare inputs to drag without communicating from the observer,
+it saves one local transported state until the other observer returns.
+The maximum snapshot payload was 958,464 bytes per owner, separate
+from the solver and the mean control's storage above.
+
+#### Historical unsorted control
 
 The same two-owner wave with the radii and populations reversed
 passed the fit, conservation and work checks for both methods. But
@@ -839,7 +881,5 @@ with its own forward checkpoint.
 | Per-bin mean | 8.53e-8 | 1.06e-7 | 2.10e-9 | 1.66e-8 |
 
 Reversed damping was 0.25265699 and 0.24098171, respectively. The
-reduction in damping persists, but the mean control increases sensitivity
-to bin order. The comparison measures differences after 24 coupled
-steps. It does not isolate which stage amplified the difference.
-Keep this as a private diagnostic.
+reduction in damping persists. The mean control had the larger
+endpoint differences in this experiment.

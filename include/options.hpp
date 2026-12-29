@@ -166,6 +166,8 @@ struct Options {
         bool sahaDeuteratedOxygen = false;    // OD, HDO and D2O.
         bool sahaOxygenIons = false;    // CO+, OH+, H2O+ and H3O+.
         bool sahaDeuteratedOxygenIons = false;    // OD+, HDO+, D2O+, H2DO+, HD2O+ and D3O+.
+        bool sahaFormylIons = false;    // HCO+ and DCO+.
+        bool sahaIsoformylIons = false;    // HOC+ and DOC+.
         chemistry::Composition::Ionization sahaProjection;
         void useLocalSaha() {
             if (composition.empty())
@@ -201,6 +203,7 @@ struct Options {
 
     struct Radiation {
         double clightRsla = 1;    // c / c_hat, applied to radiation time derivatives.
+        double fldPointwiseTarget = 0.;    // Omitted disables the measured diffusion bound.
         std::string groupEdges;    // Internal h nu / (kB T_ref) boundaries.
         std::string absorption;
         std::string scattering;
@@ -308,6 +311,8 @@ struct Options {
         ar & hydro.sahaDeuteratedOxygen;
         ar & hydro.sahaOxygenIons;
         ar & hydro.sahaDeuteratedOxygenIons;
+        ar & hydro.sahaFormylIons;
+        ar & hydro.sahaIsoformylIons;
         if constexpr (requires { ar >> hydro.localSaha; }) {
             if (hydro.localSaha)
                 hydro.useLocalSaha();
@@ -345,7 +350,7 @@ struct Options {
         }
 #endif
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
-        ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
+        ar & radiation.clightRsla & radiation.fldPointwiseTarget & radiation.groupEdges & radiation.absorption & radiation.scattering;
         ar & radiation.redistribution & radiation.compton & radiation.gasTemperature
            & radiation.gasBeta & radiation.pairs & radiation.pairFraction;
         ar & radiation.positronium & radiation.paraFraction & radiation.orthoFraction

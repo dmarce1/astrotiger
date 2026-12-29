@@ -124,14 +124,36 @@ TEST(Tov, PoloidalSeedMatchesPressureConfinedCurl) {
         ASSERT_LT(outer.pressure, 0.04 * core.pressure);
         EXPECT_EQ(seed.field(edge, outer), Position{});
 
+        // Locate the taper in each stellar model along an off-axis ray.
+        auto atPressure = [&](double fraction) {
+            auto point = [](double r) { return Position{2 * r / 3, -2 * r / 3, r / 3}; };
+            double low = 0, high = star.radius();
+            for (int i = 0; i < 52; ++i) {
+                double const mid = (low + high) / 2;
+                if (star.sample(point(mid)).pressure > fraction * core.pressure) {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            return point((low + high) / 2);
+        };
+
         // Differentiate the potential independently of the hydrostatic gradient.
         auto potential = [&](Position const &x) {
             double const q = std::max(0., star.sample(x).pressure / core.pressure - 0.04);
-            double const f = 0.5e-4 * std::pow(q / (0.96 * phi), 2);
+            double const t = q / 0.04;
+            // Equivalent ratio of smooth bumps, independent of the stable
+            // logistic form and analytic derivative used in the initializer.
+            auto bump = [](double u) { return u > 0 ? std::exp(-1 / u) : 0.; };
+            double const w = bump(t) / (bump(t) + bump(1 - t));
+            double const f = 0.5e-4 * std::pow(q / (0.96 * phi), 2) * w;
             return Position{-x[1] * f, x[0] * f, 0};
         };
-        for (auto const &x : {Position{1.2, -1.8, 0.7}, Position{-1.1, 0.5, -1.9}}) {
-            constexpr double h = 1.e-4;
+        for (auto const &x : {Position{1.2, -1.8, 0.7}, Position{-1.1, 0.5, -1.9},
+                 atPressure(0.04), atPressure(0.05), atPressure(0.06), atPressure(0.07),
+                 atPressure(0.08)}) {
+            constexpr double h = 1.e-5;
             std::array<Position, 3> gradient{};
             for (int i = 0; i < 3; ++i) {
                 auto offset = x;
@@ -149,6 +171,26 @@ TEST(Tov, PoloidalSeedMatchesPressureConfinedCurl) {
             for (int i = 0; i < 3; ++i) {
                 int const j = (i + 1) % 3, k = (i + 2) % 3;
                 EXPECT_NEAR(sqrtDet * b[i], gradient[j][k] - gradient[k][j], 1.e-11);
+            }
+        }
+
+        // At both joins compare the one-sided spatial derivatives of B.
+        // The old quadratic cutoff had a nonzero interior slope at 4%.
+        for (double const fraction : {0.04, 0.08}) {
+            auto const x = atPressure(fraction);
+            auto shifted = [&](double dx) {
+                auto y = x;
+                y[0] += dx;
+                return seed.field(y, star.sample(y));
+            };
+            constexpr double h = 1.e-5;
+            auto const left = shifted(-h), middle = shifted(0), right = shifted(h);
+            for (int i = 0; i < 3; ++i) {
+                EXPECT_NEAR((middle[i] - left[i]) / h, (right[i] - middle[i]) / h, 1.e-9);
+                if (fraction == 0.04) {
+                    EXPECT_NEAR(left[i], 0., 1.e-18);
+                    EXPECT_NEAR(right[i], 0., 1.e-18);
+                }
             }
         }
     }

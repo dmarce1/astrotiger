@@ -17,6 +17,7 @@
 #include "amr_coupling.hpp"
 #include "amr_dust_links.hpp"
 #include "amr_dust_mesh.hpp"
+#include "amr_dust_order.hpp"
 #include "amr_hydro.hpp"
 #include "dust_drag.hpp"
 
@@ -25,10 +26,12 @@ namespace dust {
 inline bool agreeGrains(std::span<Grain const> grains) {
     namespace d = amr::distributed;
     if (d::sites() == 1) return true;
+    grain_order::Slots const slots(grains);
     std::vector<std::vector<double>> out(d::sites());
     auto &bins = out.front();
     bins.reserve(2 * grains.size());
-    for (auto const &grain : grains) {
+    for (std::size_t k = 0; k < grains.size(); ++k) {
+        auto const &grain = grains[slots[k]];
         bins.push_back(grain.radius);
         bins.push_back(grain.materialDensity);
     }
@@ -59,6 +62,9 @@ class OwnerDrag {
 
     Gas &gas_;
     LeafMesh &dust_;
+    // Only the boundary with resident fields uses local indices. Drag
+    // evaluates both peers' inputs in packet order, even for a local tile.
+    grain_order::Slots slots_;
     drag_detail::Rates rates_;
     bool verified_ = false;
 
@@ -100,7 +106,7 @@ class OwnerDrag {
         }
     };
 
-    // Check the ordered list once before any peer uses its length to
+    // Check the canonical list once before any peer uses its length to
     // allocate packets. A standalone source has no run header to check.
     void checkConfiguration() {
         if (verified_) return;
@@ -148,7 +154,9 @@ class OwnerDrag {
             for (int d = 0; d < 3; ++d) out[1 + d] = g.v[d];
             out[4] = g.internal;
         } else {
-            for (auto const &u : dust_.cell(p, i)) {
+            auto const cell = dust_.cell(p, i);
+            for (std::size_t k = 0; k < cell.size(); ++k) {
+                auto const &u = cell[slots_[k]];
                 out[0] = u.rho;
                 std::copy_n(u.momentum.begin(), 3, out.begin() + 1);
                 out = out.subspan(4);
@@ -160,7 +168,7 @@ class OwnerDrag {
         if (gas) gasChange_[p][i] = gasMean(p, i).change({in[0], in[1], in[2]}, in[3]);
         else
             for (std::size_t k = 0; k < rates_.size(); ++k)
-                std::copy_n(in.data() + 3 * k, 3, momentum_[p][i * rates_.size() + k].begin());
+                std::copy_n(in.data() + 3 * k, 3, momentum_[p][i * rates_.size() + slots_[k]].begin());
     }
 
     // Only one fragmented donor is expanded at a time. Remote pointers
@@ -205,6 +213,7 @@ class OwnerDrag {
 
     template <bool gas>
     void solveFine(Tile const &root, std::span<Leaf const> group, auto const &fn) {
+        std::vector<std::size_t> scratch;
         auto const sample = [&](int p, int i, double volume, double const *in, double *out) {
             if constexpr (gas) {
                 auto const g = in ? Mean(Values(in, 5)) : gasMean(p, i);
@@ -215,12 +224,15 @@ class OwnerDrag {
                     out[3] = next.heat;
                 } else gasChange_[p][i] = next;
             } else {
-                for (std::size_t k = 0; k < rates_.size(); ++k) {
-                    auto const u = in ? readBin(in + 4 * k) : dust_.cell(p, i)[k];
+                auto const get = [&](auto k) {
+                    return in ? readBin(in + 4 * k) : dust_.cell(p, i)[slots_[k]];
+                };
+                for (auto k : rates_.order(get, scratch)) {
+                    auto const u = get(k);
                     Vector next{};
                     fn(u, k, volume, next);
                     if (out) std::copy_n(next.begin(), 3, out + 3 * k);
-                    else momentum_[p][i * rates_.size() + k] = next;
+                    else momentum_[p][i * rates_.size() + slots_[k]] = next;
                 }
             }
         };
@@ -381,7 +393,8 @@ class OwnerDrag {
         if (same) {
             visit([&](Mean const &g, double, auto const &apply) {
                 drag_detail::gasCell(g, rates_, true, [&](auto const &fn) {
-                    for (std::size_t k = 0; k < rates_.size(); ++k) {
+                    std::vector<std::size_t> scratch;
+                    for (auto k : rates_.order(get, scratch)) {
                         auto const u = get(k);
                         Vector next{};
                         fn(u, k, 1., next);
@@ -451,7 +464,7 @@ public:
       : OwnerDrag(gas, dust, std::span<Grain const>(&grain, 1)) {}
 
     OwnerDrag(Gas &gas, LeafMesh &dust, std::span<Grain const> grains)
-      : gas_(gas), dust_(dust), rates_(grains),
+      : gas_(gas), dust_(dust), slots_(grains), rates_(slots_.rates(grains)),
         gasChange_(gas.size()), momentum_(dust.size()) {}
 
     DragTraffic exchange(Links const &links, amr::distributed::CouplingPlan const &plan,

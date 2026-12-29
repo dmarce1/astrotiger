@@ -18,6 +18,7 @@
 #include "amr_coupling.hpp"
 #include "amr_dust_links.hpp"
 #include "amr_dust_mesh.hpp"
+#include "amr_dust_order.hpp"
 
 namespace dust {
 
@@ -41,6 +42,7 @@ using Mark = std::array<std::uint16_t, 4>;
 // its parent split. makeLayout closes all required balanced ancestors.
 inline std::vector<Mark> mark(LeafMesh const &mesh, int block, double threshold) {
     std::vector<Mark> marks;
+    std::vector<double> densities(mesh.bins() > 2 ? mesh.bins() : 0);
     for (std::size_t p = 0; p < mesh.size(); ++p) {
         if (!mesh.owns(p)) continue;
         auto const &[level, box] = mesh.region(p);
@@ -49,9 +51,17 @@ inline std::vector<Mark> mark(LeafMesh const &mesh, int block, double threshold)
         auto const cells = std::size_t(box.volume());
         for (std::size_t i = 0; i < cells; ++i) {
             double rho = 0;
-            for (auto const &u : mesh.cell(p, i)) {
-                validate(u);
-                rho += u.rho;
+            auto const bins = mesh.cell(p, i);
+            for (std::size_t k = 0; k < bins.size(); ++k) {
+                validate(bins[k]);
+                if (densities.empty()) rho += bins[k].rho;
+                else densities[k] = bins[k].rho;
+            }
+            // A tag at the threshold must survive a bin permutation.
+            // Only three or more nonnegative terms need a fixed order.
+            if (!dense && !densities.empty()) {
+                std::sort(densities.begin(), densities.end());
+                for (double value : densities) rho += value;
             }
             dense |= rho >= threshold;
         }
@@ -89,11 +99,12 @@ inline Layout layout(Links const &links, auto const &mesh, int block,
 // Accumulate conserved fields in geometric order with integer volumes.
 // Only one parent is live, even when its children straddle many owners.
 struct Average {
-    std::array<long double, 4> total{};
+    std::array<long double, 5> total{};
     std::uint64_t volume = 0;
 
     void add(State const &u, std::uint64_t cells) {
         volume += cells;
+        total[4] += static_cast<long double>(u.thermal) * cells;
         total[0] += static_cast<long double>(u.rho) * cells;
         for (int d = 0; d < 3; ++d) total[d + 1] += static_cast<long double>(u.momentum[d]) * cells;
     }
@@ -101,6 +112,7 @@ struct Average {
     State finish() const {
         if (!volume) throw std::logic_error("Empty dust remap");
         State u{double(total[0] / volume)};
+        u.thermal = double(total[4] / volume);
         for (int d = 0; d < 3; ++d) u.momentum[d] = double(total[d + 1] / volume);
         return u;
     }
@@ -130,17 +142,6 @@ inline Box overlap(LeafMesh const &old, Tile const &t) {
     return intersection(old.region(t.finePatch).box, Box(lo, hi));
 }
 
-inline State unpack(Links::Peer &peer) {
-    auto const row = peer.take(4);
-    return {row[0], {row[1], row[2], row[3]}};
-}
-
-inline void pack(Links::Peer &peer, State const &u) {
-    auto row = peer.append(4);
-    row[0] = u.rho;
-    for (int d = 0; d < 3; ++d) row[d + 1] = u.momentum[d];
-}
-
 inline bool same(amr::Cell a, amr::Cell b) {
     return a.patch == b.patch && a.index == b.index;
 }
@@ -148,7 +149,8 @@ inline bool same(amr::Cell a, amr::Cell b) {
 // Reuse the sparse two-mesh intersections. Here the first endpoint
 // denotes the accepted dust mesh and the second its private candidate.
 // A tie is a copy from the old fine endpoint to the new coarse one.
-inline void transfer(Links const &links, LeafMesh const &old, LeafMesh &next, RegridReport &report) {
+inline void transfer(Links const &links, LeafMesh const &old, LeafMesh &next, RegridReport &report,
+    grain_order::Slots const &slots = {}) {
     constexpr Stamp from{1, 0}, to{2, 0};
     std::optional<Plan> plan;
     std::vector<Links::Peer> peers;
@@ -190,13 +192,13 @@ inline void transfer(Links const &links, LeafMesh const &old, LeafMesh &next, Re
                 sent[peer] = t.coarse;
             }
             if (src == links.me) {
-                for (std::size_t k = 0; k < bins; ++k) pack(peers[dst], read(t, box, k));
+                for (std::size_t k = 0; k < bins; ++k) peers[dst].appendState(read(t, box, slots[k]));
             } else peers[src].expected += 4 * bins;
         });
-    });
+    }, bins);
 
     Links::checked([&] {
-        links.exchange(peers, 3, report.transfer);
+        links.exchange(peers, 3, report.transfer, true);
         std::vector<Average> sums;
         amr::Cell parent{-1, -1}, cached{-1, -1};
         std::vector<State> value;
@@ -216,14 +218,20 @@ inline void transfer(Links const &links, LeafMesh const &old, LeafMesh &next, Re
         };
         visit([&](Tile const &t, auto src, auto dst, Box const &box) {
             if (dst != links.me) return;
-            auto const load = [&](std::size_t k) {
-                return src == dst ? read(t, box, k) : unpack(peers[src]);
+            // Receive each remote record in wire order. Keep parent
+            // sums and cached values indexed by the receiving owner's slots.
+            auto const receive = [&](auto const &put) {
+                if (src == dst) {
+                    for (std::size_t k = 0; k < bins; ++k) put(k, read(t, box, k));
+                } else {
+                    for (std::size_t k = 0; k < bins; ++k) put(slots[k], peers[src].takeState());
+                }
             };
             if (t.gasCoarse) {
                 if (!same(cached, t.coarse)) {
                     cached = t.coarse;
                     value.resize(bins);
-                    for (std::size_t k = 0; k < bins; ++k) value[k] = load(k);
+                    receive([&](auto k, State const &u) { value[k] = u; });
                 }
                 auto const &patch = next.region(t.finePatch).box;
                 forEach(box, [&](Point const &x) {
@@ -232,7 +240,7 @@ inline void transfer(Links const &links, LeafMesh const &old, LeafMesh &next, Re
                 });
             } else if (!t.depth && !t.levels) {
                 auto cell = next.cell(t.coarse.patch, t.coarse.index);
-                for (std::size_t k = 0; k < bins; ++k) cell[k] = load(k);
+                receive([&](auto k, State const &u) { cell[k] = u; });
                 report.migrated += src != dst;
             } else {
                 if (!same(parent, t.coarse)) {
@@ -244,7 +252,7 @@ inline void transfer(Links const &links, LeafMesh const &old, LeafMesh &next, Re
                 }
                 split |= src != first;
                 auto const volume = box.volume() * scale(old.region(t.finePatch).level);
-                for (std::size_t k = 0; k < bins; ++k) sums[k].add(load(k), volume);
+                receive([&](auto k, State const &u) { sums[k].add(u, volume); });
             }
         });
         finish();

@@ -59,6 +59,60 @@ namespace {
         }
     }
 
+    TEST(LinearGrValencia, ExtremeCovariantStress) {
+        // All three Gamma=2 states have E = 3/2 in units of 2^1023.
+        // Independently contract T_ab = (rho + 2p) u_a u_b + p g_ab.
+        constexpr double unit = 0x1p1023;
+        auto check = [](double rho, double p, double v, double lapse, double shift,
+                         double tt, double tx, double xx) {
+            auto g = fo_ccz4::minkowski();
+            g[fo_ccz4::logAlpha] = std::log(lapse);
+            g[fo_ccz4::beta] = shift;
+            auto const u = valencia::fromPrimitive(g, {rho * unit, {v, 0, 0}, p * unit}, 2.);
+            valencia::Point const gas(g, u, 2.);
+            auto const t = stress(g, gas);
+            Tensor const expected{tt, tx, 0, 0, xx, 0, 0, p, 0, p};
+            for (int f = 0; f < 10; ++f) {
+                EXPECT_NEAR(t[f] / unit, expected[f], 2.e-13) << f;
+            }
+            Parameters params;
+            params.background = t;
+            EXPECT_EQ(source(g, gas, params), Tensor{});
+        };
+        // Respectively overflow E+p, alpha^2 E, and -alpha S_x + T_tx.
+        check(11./32, 1., 0.25, 1., 0., 1.5, -0.625, 37./32);
+        check(13./16, 0.25, 0.5, 1.25, 0.5, 91./64, -0.75, 11./16);
+        check(17./64, 0.25, 0.75, 1., 0.25, 943./1024, -257./256, 79./64);
+    }
+
+    TEST(LinearGrValencia, ExtremePeriodicPerturbation) {
+        // alpha=9/8, E=51/32. T_tt=4131/2048 exceeds the range, while
+        // T_tt minus the reference 4080/2048 fits even after applying 16 pi.
+        constexpr double unit = 0x1p1023;
+        linear_gr::State g;
+        g.h = reverseTrace({1 - 81./64});
+        auto const u = fromPrimitive(g, {35./32 * unit, {}, 0.5 * unit}, 2.);
+        Parameters p{.gamma = 2.};
+        p.background = stressEnergy(255./128 * unit, {},
+            {0.5 * unit, 0, 0, 0.5 * unit, 0, 0.5 * unit});
+        std::array<valencia::Conserved, 1> flux;
+        auto const rate = Coupled::rhs<1>(u, {}, p, flux);
+        EXPECT_NEAR(rate.geometry.pi[0] / unit, coupling * (51./2048), 2.e-13);
+        EXPECT_EQ(rate.fluid, valencia::Conserved{});
+    }
+
+    TEST(LinearGrValencia, ExtremeLapseGradient) {
+        constexpr double unit = 0x1p1023;
+        auto g = fo_ccz4::minkowski();
+        g[fo_ccz4::logAlpha] = std::log(1.125);
+        g[fo_ccz4::A] = 0.125;
+        auto const u = valencia::fromPrimitive(g, {unit, {}, 0.875 * unit}, 2.);
+        auto const rate = valencia::sources(g, valencia::Point(g, u, 2.));
+        EXPECT_NEAR(rate[0] / unit, -1.125 * 1.875 * 0.125, 1.e-14);
+        EXPECT_EQ(rate[1], 0.);
+        EXPECT_EQ(rate[2], 0.);
+    }
+
     TEST(LinearGrValencia, LapseShiftExtrinsicCurvatureAndFeedback) {
         // Minkowski metric at this point, with nonzero first derivatives.
         linear_gr::State g;

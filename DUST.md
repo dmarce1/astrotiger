@@ -1,7 +1,9 @@
 # Pressureless dust with implicit Epstein drag
 
 The gas and every fixed grain size carry their own density and momentum.
-Only the gas has pressure and internal energy. All sizes occupy one dust
+Only the gas has pressure. Each grain size has a thermal energy field
+for [multigroup heating and cooling](#grain-temperatures-and-multigroup-m1).
+All sizes occupy one dust
 mesh that can be finer or coarser than the gas. Radiation is optional and
 has its own mesh. The [local solver](include/dust.hpp) uses the RK or ADER
 gas driver on a periodic unit cube. Transport and drag are split to first
@@ -69,7 +71,7 @@ calls with `Mesh(width)` and a single `Grain` continue to work.
 
 ## Independent meshes
 
-Each dust bin uses four doubles per cell for density and momentum.
+Each bin uses five doubles per cell for density, momentum and thermal energy.
 The local mesh reuses one single-bin transport buffer. Gas may refine
 or coarsen between steps. At each configured gas level the larger width
 must be an integer multiple of the smaller one, so every intersection
@@ -192,6 +194,210 @@ gas–dust and gas–light restrictions above still apply. Scratch space
 is one vector per dust cell and four scalars per light cell, independent
 of bin count. There is no common finest grid.
 
+## Grain temperatures and multigroup M1
+
+Build the [closed-box example](benchmark/dust_thermal.cpp) and the checks.
+
+~~~sh
+cmake --build . --target dust_thermal_demo dust_thermal_tests check_dust_thermal_owners
+./dust_thermal_demo 2 6 4 3 5 .04
+./dust_thermal_demo 4 2 8 1 1 .02
+ctest -R 'Dust[.](Multigroup|OwnerThermal)|AmrDistributed[.]DustThermal' --output-on-failure
+~~~
+
+The arguments are gas width, dust width, radiation width, number of
+grain sizes, number of frequency groups and final time. The first example
+uses three sizes and five bands. Most photons start in the highest band.
+The output gives mass-weighted grain temperatures, band energies and
+volume-integrated conservation errors.
+
+The optional final argument names a whitespace-delimited material table in
+code units. Omitting it selects synthetic coefficients. Both formats use
+$G-1$ strictly increasing positive band edges in $h\nu/k_B$. The outer
+edges are zero and infinity. Each optical row contains $G$ triples of
+absorption efficiency, scattering efficiency and scattering asymmetry
+in ascending frequency order.
+
+* **Constant properties.** Start with the band edges. For each grain size,
+  supply its radius, material density, specific heat and one optical row.
+* **Temperature-dependent properties.** Start with `thermal_v2` and the band
+  edges. For each grain size, supply its radius, material density and knot
+  count. Follow with one line per knot giving temperature, specific heat
+  and one optical row. Start at zero temperature and increase strictly.
+  Specific heat must be positive for positive temperatures. The code
+  interpolates linearly in temperature and holds the last values above
+  the final knot.
+
+For two sizes and two groups, save the following as `grains.txt` and run
+`./dust_thermal_demo 2 6 4 2 2 .01 grains.txt`. The first size has two
+temperature knots and the second has three.
+
+~~~text
+thermal_v2
+1
+.005 2 2
+0      1   .3 .02 .1   1  .10 .2
+.001   2   .4 .04 .2   .6 .15 .3
+.010 2 3
+0      1   .2 .10 0    .8 .10 .2
+.0001  1.1 .3 .12 .1   .7 .12 .3
+.001   1.5 .4 .15 .2   .5 .14 .4
+~~~
+
+For physical inputs, reduce [material cross sections](https://www.astro.princeton.edu/~draine/dust/dust.diel.html)
+to band efficiencies using the intended spectrum and units.
+
+### Solver interface
+
+Link the CMake target `dust_thermal`. Use
+[the thermal driver](include/dust_thermal_hydro.hpp) as follows.
+
+~~~cpp
+dust::ThermalModel model(sizes, upper, tables, ratio);
+dust::Mesh mesh(dustWidth, model.bins());
+for (std::size_t i = 0; i < mesh.size(); ++i)
+    for (std::size_t k = 0; k < model.bins(); ++k) {
+        auto &u = mesh(i, k);
+        u.rho = initialDensity(i, k);
+        u.thermal = u.rho * model.energy(k, initialTemperature(i, k));
+    }
+dust::ThermalHydro solver(gas, mesh, light, model, mu, accommodation);
+double const step = solver.advance(time, stop);
+double const T = model.temperature(mesh(0, 0), 0);
+~~~
+
+`upper` contains all $G$ upper bounds, including positive infinity.
+Each `dust::MaterialTable` in `tables` holds the temperature knots, specific
+heats and optics for one size. The C++ field `tables[k].optics[j * G + g]`
+uses `Optics{scattering, asymmetry, absorption}` at knot `j` in group `g`.
+For constant properties, keep using
+`dust::ThermalModel model(sizes, cv, upper, optics, ratio)` with
+`optics[k * G + g]` for size `k` and group `g`.
+
+For an analytic material model use
+`dust::MaterialTable::sample(knots, G, cvOfT, opticsOfTAndGroup)`. It evaluates
+the two functions once per knot and interpolates their tabulated values
+during evolution. Resolve sharp features in the knot spacing. For examples
+of grain heat capacities see [Draine & Li, Eqs. 9–11](https://arxiv.org/pdf/astro-ph/0011318#page=6).
+[Demyk et al.](https://arxiv.org/abs/2209.06513) provide temperature-dependent
+silicate optical constants over 10–300 K. Convert them to size- and
+band-specific efficiencies before use.
+
+`light` is a contiguous range of $G$ initialized positive
+M1 fields sharing one layout. Keep the range alive and stable for the
+driver's lifetime. All bands advance on the same substeps. Regrid the
+bands together between steps. Gas can regrid separately. The dust mesh
+and gas retain the nesting rule above. Dust and light widths can be
+nonnested, with no gas–light alignment requirement.
+
+The driver advances gas and dust transport once per accepted hydro step.
+Each light substep performs M1 transport, pressure and implicit thermal
+exchange, implicit Epstein drag and optional gas–grain heat exchange.
+Gas is transparent to direct radiation in this driver. For just the
+dust–radiation source call `dust::ThermalRadiation(mesh, light, model).exchange(dt)`.
+Source validation precedes publication of dust and light. Earlier transport
+or split operations are outside that transaction.
+
+### Implicit thermal exchange
+
+Each bin advects its own thermal energy density $U_i=\rho_i e_i(T_i)$.
+Vacuum has zero energy. For a nonempty cell the
+[material law](include/dust_material.hpp) integrates the specific heat,
+
+$$
+e_i(T) = \int_0^T c_{v,i}(x)\,dx .
+$$
+
+The area under a linear segment is quadratic in temperature. The inverse
+locates the segment by its cumulative energy and solves that quadratic
+without subtracting nearly equal roots. A vanishing heat capacity is
+allowed at zero temperature when the next knot has positive specific heat.
+For constant heat capacity this reduces to $e_i=c_{v,i}T_i$.
+
+Following
+[Muley et al. (2026), §2](https://arxiv.org/pdf/2609.30252#page=3),
+each bin has a separate energy balance. The frequency discretization uses
+band-integrated [Planck energies and slopes](include/planck.hpp) like the
+thermal sources in [CASTRO III, §3](https://doi.org/10.1088/0067-0049/204/1/7).
+
+For group $g$ the absorption opacity is
+$\kappa^a_{ig}=3Q^a_{ig}/(4a_i\rho_{\bullet i})$.
+Pressure uses the gray formula above separately in each band. Each
+grain's midpoint velocity uses the **total** impulse from all bands and
+overlaps. Elastic scattering work comes from the corresponding radiation
+group. Absorption supplies both kinetic and thermal energy, so subtract
+its share $W^a_i$ of the work from the absorbed energy once.
+
+With $R=c/\hat c$, scattering-adjusted energy $E^*$ and
+$B_g(T)=a_R T^4 f_g(T)$, backward Euler gives
+
+$$
+Q_{ig}=c\Delta t\,\rho_i\kappa^a_{ig}(T'_i)
+  \left[E'_g-B_g(T'_i)\right],\quad
+U'_i=U_i-W^a_i+\left\langle\sum_g Q_{ig}\right\rangle_d,\quad
+E'_g=E^*_g-\frac{1}{R}\left\langle\sum_i Q_{ig}\right\rangle_r .
+$$
+
+Both averages use the physical intersection volume divided by the
+receiving cell volume. The [source](src/dust_thermal.cpp) eliminates
+$E'_g$ analytically for each trial set of grain energies. At each trial it
+evaluates the absorption, scattering and asymmetry at the new grain
+temperature. It recomputes attenuation, impulse and work from the original
+incident field, so an iteration never applies an extra kick.
+
+Damped Newton steps use a matrix-free
+[BiCGSTAB solve](https://doi.org/10.1137/0913035). The tangent includes
+the Planck derivative and the opacity derivative times $B_g-E'_g$.
+Negative effective cooling slopes are limited to zero in the tangent.
+Work is refreshed in the residual, following the iterative treatment of
+momentum and energy in [He et al.](https://www.mso.anu.edu.au/~krumholz/publications/2024/he24b.pdf#page=8).
+Convergence requires the full implicit balances. The solver backtracks
+when a step crosses a sharp transition and rebuilds the absorption
+connections as bands become transparent or opaque. In the stiff limit
+one equation per connected set of absorbers and bands is replaced by
+its conserved total. This protects separate energy budgets across gaps
+in the opacity table. The volume integrals of material energy plus
+$R\sum_g E_g$ and material momentum plus $(R/c)\sum_g\mathbf H_g$ are
+conserved by the exchange.
+
+For a gas molecular weight $\mu$ and accommodation $0\le\alpha\le1$,
+[collisions](include/dust_collisions.hpp) add
+$(3\alpha/2)[k_B/(\mu m_u)](\rho_i/t_{s,i})(T_g-T_i)$ to the dust heating
+rate. The gas receives the opposite transfer. The speed in the Epstein
+time is frozen during this simultaneous implicit solve. With variable
+heat capacities, eliminate each grain temperature by inverting
+$e_i(T)+s_i T$ for its nonnegative integrated conductance per mass $s_i$.
+The remaining equation in the rate-weighted gas temperature is monotone.
+The default
+$\alpha=0$ disables it. Drag dissipation still heats the gas.
+
+The approximation assumes continuous grain temperatures, slow grains and
+coefficients uniform in frequency within each band. It omits stochastic single-photon
+heating, Doppler redistribution and grain destruction.
+
+### HPX source and restart
+
+[The resident source](include/amr_dust_thermal.hpp) accepts
+`dust::exchangeThermal(links, plan, dust, s, light, r, model, dt)`.
+Construct the aligned AMR coupling plan using the first light band and
+the dust hierarchy, and refresh the plan after either regrids. The
+coarse owner solves each complete overlap including all split pieces.
+One request and one reply per remote peer suffice for all groups, with
+no network iteration. Follow the source with the independent gas–dust
+drag operation. Gas–grain thermal accommodation currently runs in the
+local driver. See the [manufactured owner test](tests/test_dust_thermal_owners.cpp).
+
+All thermal owners must agree on grain order, knot values, optical
+coefficients and group edges. The existing model agreement reduction
+also checks the tables. No temperature or opacity arrays are sent per cell.
+
+The gas–dust checkpoint stores bin energy in v4 whenever any bin has
+nonzero thermal energy. Cold v1–v3 files remain readable and initialize
+all energies to zero. Halo and remap packets retain the compact cold
+format until a packet has nonzero energy. The gas–dust checkpoint covers
+the material fields. Restore the same material table and the separate
+radiation state when resuming coupled evolution.
+
 ## Transport and drag
 
 The [finite-volume step](include/dust_transport.hpp) uses
@@ -202,7 +408,7 @@ stationary collision averages the incident fluxes. The timestep uses the fastest
 $\Delta t\max\|\mathbf v_d\|_1/\Delta x_d\le 1/2$.
 Empty cells carry zero momentum. A single velocity per cell cannot
 resolve crossing grain streams. Mixing during transport can dissipate
-resolved dust kinetic energy. Only drag dissipation heats the gas.
+resolved dust kinetic energy. Drag dissipation heats the gas. Thermal accommodation is optional.
 
 The linear subsonic Epstein force density on the gas is
 $K(\mathbf v_d-\mathbf v_g)$ with
@@ -269,6 +475,28 @@ cell **and** size. Each bin has its own $b_l$. The gas is advanced once
 and heated once. Sequential gas solves for separate sizes would change
 the result when the bins are reordered.
 
+Even with a simultaneous solve, changing the order of floating-point
+sums can change the heat and recoil. Following the reproducibility
+principle in [Springel et al. (2021), pp. 41–42](https://arxiv.org/pdf/2010.03567#page=41),
+the local and HPX solvers visit each cell's bins in decreasing radius,
+then decreasing material density. They cache one index per bin for
+multigrain runs. Repeated definitions use a temporary index list to
+break ties within each cell by the bit patterns of its density and
+three momentum components. Identical records are interchangeable.
+The order is fixed before updating any momentum.
+
+For gas and dust drag, each owner can permute its grain table and
+populations together independently. The solver writes each result to
+its original local slot. As in [Tpetra's transfer maps](https://ftp.mcs.anl.gov/pub/pdetools/nightlylogs/xsdk/xsdk-configuration-tester/packages/trilinos/packages/tpetra/core/doc/TpetraDesign/TpetraDesign.pdf#page=20),
+local indices can differ while a shared identity determines transfers.
+Drag, advection and migration send whole cells in decreasing radius and
+material density, with ties by occurrence in the local table. The
+cell-specific ordering used for sums never changes those identities.
+The separate radiation and grain-temperature interfaces still require
+the same grain and optics order across owners.
+The [permutation checks](benchmark/amr_dust_slip/README.md#grain-order-sensitivity)
+compare the evolved fields after undoing the caller's permutation.
+
 With coarse dust, every gas leaf $i$ overlaps every size $k$. For the
 current linear Epstein law the impulse weights per coarse volume factor
 as $\Delta t P_i Q_k$, where
@@ -299,9 +527,10 @@ U=\frac{A\bar u+\alpha B\bar v}{A+\alpha B},\quad
 V=\frac{\beta A\bar u+B\bar v}{\beta A+B}.
 $$
 
-This takes linear work in the sum of the number of gas leaves and bin
-count. The denominators stay positive in the stiff limit. Empty cells
-skip drag. A single occupied size uses the original reduction.
+After ordering, the reductions take linear work in the sum of the
+number of gas leaves and bin count. The denominators stay positive
+in the stiff limit. Empty cells skip drag. A single occupied size
+uses the original reduction.
 
 Each gas leaf receives its own $M_i r_i(2-r_i)|V-u_i|^2/2$ contribution
 per coarse volume. The remainder is shared in proportion to $M_i r_i$,
@@ -327,13 +556,26 @@ size and `additionalGrains` to the rest in order. For a lower-level
 `mesh.cell(patch, i)[k]` or the flat cell-major `mesh.state(patch)`.
 Each peer packet groups all sizes for the same cells. Gas means and
 geometry are shared. The sum of the bin densities controls dust refinement.
+For three or more bins the tagger adds densities from smallest to
+largest so reordering bins cannot flip a near-threshold decision.
 Transport and restriction conserve each bin's mass independently.
 
-Single-size checkpoints retain the v1 and v2 layouts. The v3 multigrain
-layout stores the ordered grain parameters and four conserved fields
-per size per dust cell. Restart requires the same ordered list and may
-change the owner layout. The [adaptive checks](benchmark/amr_dust_slip/README.md)
-describe how to register the optional HPX targets.
+Cold single-size checkpoints retain the v1 and v2 layouts. Multigrain
+restarts accept any permutation of the saved sizes, including when
+the number or placement of owners changes. Each locality can request
+its own order. The reader matches radius and material density exactly
+and requires the same number of copies of each pair.
+Repeated pairs have no separate identifiers, so the first saved copy
+goes to the first requested copy, the second to the second, and so on.
+
+As with [named fields in FLASH checkpoints](https://flash.rochester.edu/site/flashcode/user_support/flash2_users_guide/docs/FLASH2.5/flash2_ug.pdf#page=74),
+the saved metadata identifies each population. The console writes
+its own order. Each owner maps file slots directly to resident slots
+when packing or unpacking whole records. A v3 record has density and
+three momenta. A v4 record also carries thermal energy. This preserves
+the on-disk formats and adds no peer messages or payload. The
+[adaptive checks](benchmark/amr_dust_slip/README.md) describe how to
+register the optional HPX targets.
 
 For [resident HPX radiation pressure](include/amr_dust_radiation.hpp),
 build a separate `amr::distributed::CouplingPlan(dust, s, light, r)` on

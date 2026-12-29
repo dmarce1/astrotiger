@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "radiation_detail.hpp"
+#include "step_checks.hpp"
 
 namespace mcfld {
 using namespace radiation_detail;
@@ -21,8 +22,13 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
     }
     // Keep the representation fixed until all pending coarse operators
     // have integrated their share of the synchronization interval.
-    if (clock.tick == 1)
+    if (clock.tick == 1) {
         classify(grid, &diagnostics);
+    } else if (config_.subcellInterface) {
+        // The planes are frozen for the cycle, but the previous tick
+        // released its faces and the material extinction may have changed.
+        faces_ = buildDiffusionFaces(grid, config_);
+    }
     for (Packet& packet : packets_) {
         packet.remaining = dt;
     }
@@ -340,8 +346,8 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
                         << "; relative residual=" << pass.linearResidual;
                     throw RetryRadiationStep(detail.str());
                 }
-                if (!(temperature(trial.gas[cell], config_.cv) > Temperature{}) ||
-                    !units::isfinite(temperature(trial.gas[cell], config_.cv))) {
+                auto const endpoint = temperature(trial.gas[cell], config_.cv);
+                if (!(endpoint > Temperature{}) || !units::isfinite(endpoint)) {
                     throw RetryRadiationStep("nonphysical centered material endpoint");
                 }
             }
@@ -351,7 +357,8 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
             } catch (std::runtime_error const& error) {
                 throw RetryRadiationStep(std::string("material opacity endpoint: ") + error.what());
             }
-            validateState(trial, config_);
+            // The retry check above already validated the unchanged gas temperature.
+            step_detail::validateEndpoint(trial, config_, step_detail::Endpoint::radiation);
             faces_.clear();
             grid = std::move(trial);
             diagnostics.escapedRadiation += pass.escapedRadiation;

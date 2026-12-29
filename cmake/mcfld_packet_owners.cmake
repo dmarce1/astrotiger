@@ -142,6 +142,38 @@ if(BUILD_TESTING)
       separate_arguments(mcfld_three NATIVE_COMMAND "${OCTOII_AMR_THREE_LAUNCHER}")
       set(mcfld_three_options ${amr_hpx_options})
       list(TRANSFORM mcfld_three_options REPLACE "^--hpx:localities=2$" "--hpx:localities=3")
+      add_test(NAME AmrDistributed.McfldCold COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_mcfld_restart.py $<TARGET_FILE:octoII>
+        --launcher "${OCTOII_AMR_LAUNCHER}" --three "${OCTOII_AMR_THREE_LAUNCHER}")
+      set_tests_properties(AmrDistributed.McfldCold PROPERTIES PROCESSORS 3 TIMEOUT 300)
+      # Each stage starts a fresh HPX runtime. Only the two accepted
+      # checkpoints cross the process and placement boundaries.
+      foreach(mode IN ITEMS seed resume)
+        add_test(NAME AmrDistributed.McfldHybrid_${mode} COMMAND ${amr_launcher}
+          $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
+        set_tests_properties(AmrDistributed.McfldHybrid_${mode} PROPERTIES PROCESSORS 2 TIMEOUT 120
+          ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_hybrid_${mode}")
+      endforeach()
+      add_test(NAME AmrDistributed.McfldHybrid_middle COMMAND ${mcfld_three}
+        $<TARGET_FILE:check_mcfld_packet_owners> ${mcfld_three_options})
+      set_tests_properties(AmrDistributed.McfldHybrid_seed PROPERTIES FIXTURES_SETUP mcfld_hybrid_2)
+      set_tests_properties(AmrDistributed.McfldHybrid_middle PROPERTIES PROCESSORS 3 TIMEOUT 120
+        FIXTURES_REQUIRED mcfld_hybrid_2 FIXTURES_SETUP mcfld_hybrid_3
+        ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_hybrid_middle")
+      set_tests_properties(AmrDistributed.McfldHybrid_resume PROPERTIES FIXTURES_REQUIRED mcfld_hybrid_3)
+      foreach(mode IN ITEMS seed resume)
+        add_test(NAME AmrDistributed.McfldProduction_${mode} COMMAND ${amr_launcher}
+          $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
+        set_tests_properties(AmrDistributed.McfldProduction_${mode} PROPERTIES PROCESSORS 2 TIMEOUT 120
+          ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_production_${mode}")
+      endforeach()
+      add_test(NAME AmrDistributed.McfldProduction_middle COMMAND ${mcfld_three}
+        $<TARGET_FILE:check_mcfld_packet_owners> ${mcfld_three_options})
+      set_tests_properties(AmrDistributed.McfldProduction_seed PROPERTIES FIXTURES_SETUP mcfld_production_2)
+      set_tests_properties(AmrDistributed.McfldProduction_middle PROPERTIES PROCESSORS 3 TIMEOUT 120
+        FIXTURES_REQUIRED mcfld_production_2 FIXTURES_SETUP mcfld_production_3
+        ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_production_middle")
+      set_tests_properties(AmrDistributed.McfldProduction_resume PROPERTIES FIXTURES_REQUIRED mcfld_production_3)
       add_test(NAME AmrDistributed.McfldAdaptive_three COMMAND ${mcfld_three}
         $<TARGET_FILE:check_mcfld_packet_owners> ${mcfld_three_options})
       set_tests_properties(AmrDistributed.McfldAdaptive_three PROPERTIES PROCESSORS 3 TIMEOUT 120

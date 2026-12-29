@@ -14,8 +14,8 @@
 
 namespace dust {
 
-// Dimensionless grain efficiencies. Absorbed energy is immediately
-// reradiated isotropically in the same gray field (no thermal reservoir).
+// Dimensionless efficiencies for a single grain and frequency band.
+// The gray driver assumes immediate isotropic re-emission.
 struct Optics {
     double scattering;
     double asymmetry = 0;
@@ -44,6 +44,22 @@ private:
     bool active_ = false;
 
 public:
+    static double pressureOpacity(Grain grain, Optics optics) {
+        auto const [a, density] = grain;
+        auto const [scatter, g, absorb] = optics;
+        double const column = a * density;
+        if (!(a > 0 && density > 0 && column > 0 && std::isfinite(column) &&
+                scatter >= 0 && std::isfinite(scatter) && g >= -1 && g <= 1 &&
+                absorb >= 0 && std::isfinite(absorb)))
+            throw std::invalid_argument("Invalid grain radius, density or optical efficiency");
+        // McKinnon et al. (2021), Eq. 12, per unit grain mass.
+        long double const q = (1.L - g) * scatter + absorb;
+        double const opacity = double(.75L * q / column);
+        if (!std::isfinite(opacity) || (q && !opacity))
+            throw std::range_error("Unrepresentable grain pressure opacity");
+        return opacity;
+    }
+
     RadiationPressure(std::span<Grain const> sizes, std::span<Optics const> optics,
         double ratio = 1)
       : ratio_(ratio), c_(getCodeConstants().c) {
@@ -52,18 +68,7 @@ public:
             throw std::invalid_argument("Invalid grain optics or reduced light speed");
         opacity_.reserve(sizes.size());
         for (std::size_t k = 0; k < sizes.size(); ++k) {
-            auto const [a, density] = sizes[k];
-            auto const [scatter, g, absorb] = optics[k];
-            double const column = a * density;
-            if (!(a > 0 && density > 0 && column > 0 && std::isfinite(column) &&
-                    scatter >= 0 && std::isfinite(scatter) && g >= -1 && g <= 1 &&
-                    absorb >= 0 && std::isfinite(absorb)))
-                throw std::invalid_argument("Invalid grain radius, density or optical efficiency");
-            // McKinnon et al. (2021), Eq. 12, per unit grain mass.
-            long double const q = (1.L - g) * scatter + absorb;
-            double const opacity = double(.75L * q / column);
-            if (!std::isfinite(opacity) || (q && !opacity))
-                throw std::range_error("Unrepresentable grain pressure opacity");
+            double const opacity = pressureOpacity(sizes[k], optics[k]);
             active_ |= opacity > 0;
             opacity_.push_back(opacity);
         }
@@ -89,9 +94,11 @@ public:
                 m[d + 1] = std::fma(a, u.momentum[d], m[d + 1]);
             m[4] = std::fma(a, chi, m[4]);
         }
+#ifndef NDEBUG
         for (double value : m)
             if (!std::isfinite(value))
                 throw std::overflow_error("Unrepresentable grain opacity moment");
+#endif
         return m;
     }
 
@@ -118,8 +125,10 @@ public:
         for (int d = 0; d < 3; ++d) {
             double const mid = std::fma(.5 * m[4], impulse[d], m[d + 1]);
             result[d] = (duration / ratio_) * mid;
+#ifndef NDEBUG
             if (!std::isfinite(result[d]))
                 throw std::overflow_error("Unrepresentable dust radiation work");
+#endif
         }
         return result;
     }
@@ -129,8 +138,10 @@ public:
         Vector impulse;
         for (int d = 0; d < 3; ++d) {
             impulse[d] = duration * flux[d];
+#ifndef NDEBUG
             if (!std::isfinite(impulse[d]))
                 throw std::overflow_error("Unrepresentable radiation impulse");
+#endif
         }
         return {impulse, damping, work(m, impulse, duration)};
     }

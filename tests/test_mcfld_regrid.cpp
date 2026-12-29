@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <set>
 #include <stdexcept>
+#include <utility>
 
 #include <gtest/gtest.h>
 
@@ -85,6 +87,93 @@ TEST(McfldRegrid, ReclassifiesByLeafDepthAndCollapsesSiblingFamilies) {
     EXPECT_FALSE(solver.regrid(grid, d));
 }
 
+// Freeze a bisecting plane, as at an accepted endpoint before the next
+// material update. Only the right half of each leaf stores diffusion energy.
+void bisect(Grid& grid, size_t i) {
+    auto& r = grid.diffusionRegion[i];
+    r.cut = true;
+    r.fraction = .5;
+    r.plane = cut_cell::Plane({1., 0., 0.}, grid.center(i)[0]);
+    r.centroid = cut_cell::centroid(diffusionPolyhedron(grid, i));
+}
+
+TEST(McfldRegrid, ReleasesOnlyOccupiedChildrenAndRollsBackOnPacketLimit) {
+    for (bool veto : {true, false}) {
+        auto c = regridCase();
+        c.subcellInterface = true;
+        if (veto) c.maxPackets = c.packetsPerCell;
+        Grid grid(c);
+        setRegridState(grid, true, 8.);
+        Radiation solver(c);
+        Diagnostics d;
+        solver.initialize(grid, &d);
+        ASSERT_TRUE(solver.packets().empty());
+        for (size_t i = 0; i < grid.size(); ++i) bisect(grid, i);
+        auto const before = totalEnergy(grid);
+        auto const mesh = grid.mesh;
+        if (veto) {
+            EXPECT_THROW(solver.regrid(grid, d), std::length_error);
+            EXPECT_EQ(grid.mesh, mesh);
+            EXPECT_EQ(totalEnergy(grid), before);
+            EXPECT_TRUE(solver.packets().empty());
+            EXPECT_EQ(d.externalWork, Energy{});
+            continue;
+        }
+        ASSERT_TRUE(solver.regrid(grid, d));
+        ASSERT_EQ(grid.size(), 36u);
+        // Four refined parents, each with four occupied children.
+        ASSERT_EQ(solver.packets().size(), 16 * c.packetsPerCell);
+        for (auto const& p : solver.packets()) {
+            EXPECT_EQ(grid.level(p.cell), 1);
+            EXPECT_EQ(grid.mesh->leaves[p.cell].index[0] % 2, 1);
+        }
+        for (size_t i = 0; i < grid.size(); ++i)
+            if (!grid.level(i)) EXPECT_DOUBLE_EQ(grid.radiation[i].value(), .5);
+        EXPECT_NEAR((totalEnergy(grid) - before).value(), 0., 1.e-13);
+    }
+}
+
+TEST(McfldRegrid, RestrictsEightClippedReservoirsWithoutDuplicatingHistories) {
+    for (bool release : {true, false}) {
+        auto c = regridCase();
+        c.nx = c.ny = c.nz = 1;
+        c.subcellInterface = true;
+        c.amrThreshold = .8;
+        auto leaves = uniformlyRooted(2);
+        for (auto& leaf : leaves) leaf.level = 1;
+        Grid grid(c, LeafMesh::build(1, false, std::move(leaves), c.maxCells));
+        setRegridState(grid, false, 8.);
+        Radiation solver(c);
+        Diagnostics d;
+        solver.initialize(grid, &d);
+        ASSERT_TRUE(solver.packets().empty());
+        double expected = 0.;
+        for (size_t i = 0; i < grid.size(); ++i) {
+            bisect(grid, i);
+            grid.radiation[i] = make<EnergyDensity>(1. + .01 * i);
+            expected += grid.radiation[i].value() / 16.;
+            if (release) grid.kappaScattering[i] = {};
+        }
+        auto const before = totalEnergy(grid);
+        ASSERT_TRUE(solver.regrid(grid, d));
+        ASSERT_EQ(grid.size(), 1u);
+        EXPECT_NEAR(radiationEnergyAverage(grid, 0).value(), expected, 1.e-14);
+        EXPECT_NEAR((totalEnergy(grid) - before).value(), 0., 1.e-13);
+        if (!release) {
+            EXPECT_TRUE(solver.packets().empty());
+            EXPECT_DOUBLE_EQ(diffusionFraction(grid, 0), 1.);
+            continue;
+        }
+        ASSERT_EQ(solver.packets().size(), 8 * c.packetsPerCell);
+        std::set<uint64_t> histories;
+        for (auto const& p : solver.packets()) {
+            double const x = p.position[0].value();
+            EXPECT_TRUE((x >= .25 && x <= .5) || (x >= .75 && x <= 1.));
+            EXPECT_TRUE(histories.insert(p.randomState).second);
+        }
+    }
+}
+
 TEST(McfldRegrid, FailedTransferPreservesOriginalState) {
     for (bool limitPackets : {false, true}) {
         auto c = regridCase();
@@ -142,7 +231,14 @@ TEST(McfldRegrid, AdaptivePulseConservesGasRadiationAndVolume) {
 TEST(McfldRegrid, RejectsUnsupportedGeometry) {
     auto c = regridCase();
     c.subcellInterface = true;
+    EXPECT_NO_THROW(validateConfig(c));
+    c.cuda = true;
+#ifdef OCTOII_MCFLD_CUDA
+    EXPECT_NO_THROW(validateConfig(c));
+    c.amrLevels = 0;
+#endif
     EXPECT_THROW(validateConfig(c), std::invalid_argument);
+    c.cuda = false;
     c.subcellInterface = false;
     c.amrLevels = 7;
     EXPECT_THROW(validateConfig(c), std::invalid_argument);

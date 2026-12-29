@@ -14,7 +14,9 @@
 #include "cuda_backend.hpp"
 #endif
 #include "distribution.hpp"
+#include "mcfld/checkpoint.hpp"
 #include "mcfld/core.hpp"
+#include "pending_output.hpp"
 #include "options.hpp"
 #include "problems.hpp"
 
@@ -79,7 +81,9 @@ namespace {
         using namespace mcfld;
         std::ofstream file;
         file.exceptions(std::ios::badbit | std::ios::failbit);
-        file.open(path);
+        output_detail::PendingOutput pending(path + ".tmp");
+        file.open(pending.path, std::ios::noreplace);
+        pending.owned = true;
         file << std::setprecision(17)
              << "x,y,z,rho,vx,vy,vz,temperature,gas_energy,E0,radiation_energy,diffusion_fraction";
         if (grid.mesh)
@@ -104,6 +108,7 @@ namespace {
             file << '\n';
         }
         file.close();
+        pending.publish(path);
     }
 
 }    // namespace
@@ -122,21 +127,27 @@ void runMcfld(Run const& run) {
         throw std::invalid_argument("Invalid MCFLD duration");
     }
     bool const uniformHpx = options.amr.distributed && !c.amrLevels;
-    if (uniformHpx) {
+    if (uniformHpx || c.subcellInterface) {
         // Enforce explicit device requests even in builds without CUDA.
         auto const *value = std::getenv("OCTOII_CUDA");
         std::string_view const request = value ? value : "";
-        if (c.cuda || request == "1")
+        if (c.subcellInterface && !c.amrLevels && (c.cuda || request == "1"))
+            throw std::invalid_argument("MCFLD cut-cell reconstruction requires CPU transport");
+        if (uniformHpx && (c.cuda || request == "1"))
             throw std::invalid_argument("Distributed uniform MCFLD requires CPU transport");
-        if (!request.empty() && request != "0" && request != "auto")
+#ifndef OCTOII_CUDA
+        if (request == "1")
+            throw std::invalid_argument("MCFLD CUDA requires a build with OCTOII_CUDA=ON");
+#endif
+        if (!request.empty() && request != "0" && request != "1" && request != "auto")
             throw std::invalid_argument("OCTOII_CUDA must be 0, 1 or auto");
     }
     Grid grid(c);
-    initializeProblem(grid, c);
+    if (run.restart.empty()) initializeProblem(grid, c);
 #ifdef OCTOII_CUDA
     // Honor OctoII's common selection once per run. A regrid must
     // not change arithmetic backends partway through the trajectory.
-    if (!uniformHpx && !c.cuda && !c.subcellInterface) {
+    if (!uniformHpx && !c.cuda && (!c.subcellInterface || c.amrLevels)) {
         c.cuda = astro_cuda::enabled(grid.size());
     }
 #endif
@@ -148,19 +159,31 @@ void runMcfld(Run const& run) {
     }
     Radiation radiation(c);
     Diagnostics diagnostics;
-    radiation.initialize(grid, &diagnostics);
-    validateState(grid, c);
-    Energy const initial = totalEnergy(grid);
-
-    std::size_t steps = 0, replays = 0, retries = 0;
-    size_t regrids = 0, ticks = 0;
-    double residual = 0;
-    // The MCFLD clock starts at level zero even when every root is refined.
+    CheckpointClock clock;
+    clock.regridInterval = options.amr.regridInterval;
+    clock.regridByFineStep = options.amr.regridByFineStep;
+    if (run.restart.empty()) {
+        radiation.initialize(grid, &diagnostics);
+        validateState(grid, c);
+        clock.initial = totalEnergy(grid);
+    } else {
+        Checkpoint::load(run.restart, grid, radiation, diagnostics, clock);
+        if (end < clock.time)
+            throw std::invalid_argument("MCFLD restart time exceeds run.finalTime");
+    }
+    auto& time = clock.time;
+    auto& steps = clock.steps;
     auto const depth = [&] { return grid.mesh ? grid.mesh->deepestLevel() : 0; };
-    amr::RegridSchedule schedule(options.amr, depth());
-    for (Time time{}; time < end; ++steps) {
+    amr::RegridSchedule schedule(options.amr, depth(), clock.origin);
+    auto add = [](size_t& total, size_t delta) {
+        if (delta > std::numeric_limits<size_t>::max() - total)
+            throw std::overflow_error("MCFLD cumulative counter overflow");
+        total += delta;
+    };
+    while (time < end) {
         if (grid.mesh && steps && schedule.due(steps) && radiation.regrid(grid, diagnostics)) {
-            ++regrids;
+            ++clock.regrids;
+            clock.origin = steps;
             schedule = amr::RegridSchedule(options.amr, depth(), steps);
         }
         Time dt = std::min(limit, end - time);
@@ -177,15 +200,23 @@ void runMcfld(Run const& run) {
         }
         advanceStep(grid, radiation, c, dt, diagnostics);
         time += dt;
-        ticks += diagnostics.radiationSubsteps;
-        replays += diagnostics.couplingIterations;
-        retries += diagnostics.radiationRetries;
-        residual = std::max(residual, diagnostics.linearResidual);
+        ++steps;
+        add(clock.ticks, diagnostics.radiationSubsteps);
+        add(clock.replays, diagnostics.couplingIterations);
+        add(clock.retries, diagnostics.radiationRetries);
+        clock.residual = std::max(clock.residual, diagnostics.linearResidual);
+        if (run.output && run.checkpointInterval > 0 &&
+            (steps % run.checkpointInterval == 0 || time >= end)) {
+            auto const path = std::string(run.name) + "_checkpoint_" + std::to_string(steps) + ".bin";
+            Checkpoint::save(path, grid, radiation, diagnostics, clock);
+            std::printf("mcfld checkpoint=%s steps=%zu time_s=%.17g\n", path.c_str(), steps,
+                time.value());
+        }
     }
 
     Energy const accounted = totalEnergy(grid) + diagnostics.escapedGas +
         diagnostics.escapedRadiation + diagnostics.externalWork;
-    Energy const supplied = initial + diagnostics.injectedRadiation;
+    Energy const supplied = clock.initial + diagnostics.injectedRadiation;
     double const error = (accounted - supplied) / supplied;
     if (!(std::abs(error) <= 1.e-8)) {
         throw std::runtime_error("MCFLD energy budget failed");
@@ -205,9 +236,9 @@ void runMcfld(Run const& run) {
         std::size_t(thick), radiation.packets().size(), diagnostics.mcToDiffusion.value(),
         diagnostics.diffusionToMc.value(),
         (diagnostics.escapedGas + diagnostics.escapedRadiation).value(),
-        diagnostics.injectedRadiation.value(), diagnostics.externalWork.value(), replays, retries,
-        residual, error, c.cuda ? "cuda" : "cpu", grid.size(), deepest, regrids,
-        sites, std::min<size_t>(sites, grid.size()), diagnostics.migrations, ticks,
+        diagnostics.injectedRadiation.value(), diagnostics.externalWork.value(), clock.replays, clock.retries,
+        clock.residual, error, c.cuda ? "cuda" : "cpu", grid.size(), deepest, clock.regrids,
+        sites, std::min<size_t>(sites, grid.size()), diagnostics.migrations, clock.ticks,
         diagnostics.hydroLeafSteps, diagnostics.diffusionLeafSteps,
         diagnostics.diffusionGhostValues, diagnostics.diffusionGhostReads,
         c.distribution ? c.distribution->cudaPacketSites() : 0u,

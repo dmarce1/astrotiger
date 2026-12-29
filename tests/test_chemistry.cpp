@@ -66,7 +66,8 @@ TEST(Chemistry, MoleculesAndIsotopesHaveDistinctIdentities) {
     EXPECT_EQ(Particle::parse("H2+").charge(), 1);
     EXPECT_EQ(Particle::parse("D-").charge(), -1);
     for (auto name : {"HD+", "D2+", "H2D+", "HD2+", "D3+", "HeH+", "HeD+", "LiH+", "LiD+",
-             "CO+", "OH+", "H2O+", "H3O+", "OD+", "HDO+", "D2O+", "H2DO+", "HD2O+", "D3O+"}) {
+             "CO+", "OH+", "H2O+", "H3O+", "OD+", "HDO+", "D2O+", "H2DO+", "HD2O+", "D3O+",
+             "HCO+", "DCO+", "HOC+", "DOC+"}) {
         EXPECT_EQ(Particle::parse(name).charge(), 1);
         EXPECT_FALSE(Particle::parse(name).nuclide());
     }
@@ -93,12 +94,18 @@ TEST(Chemistry, MoleculesAndIsotopesHaveDistinctIdentities) {
     EXPECT_DOUBLE_EQ(Particle::parse("H2DO+").mass(), 2 * hydrogen.mass() + d.mass() + oxygen);
     EXPECT_DOUBLE_EQ(Particle::parse("HD2O+").mass(), hydrogen.mass() + 2 * d.mass() + oxygen);
     EXPECT_DOUBLE_EQ(Particle::parse("D3O+").mass(), 3 * d.mass() + oxygen);
+    EXPECT_DOUBLE_EQ(Particle::parse("HCO+").mass(), hydrogen.mass() + Particle::parse("CO").mass());
+    EXPECT_DOUBLE_EQ(Particle::parse("DCO+").mass(), d.mass() + Particle::parse("CO").mass());
+    EXPECT_NE(Particle::parse("HOC+"), Particle::parse("HCO+"));
+    EXPECT_NE(Particle::parse("DOC+"), Particle::parse("DCO+"));
+    EXPECT_DOUBLE_EQ(Particle::parse("HOC+").mass(), Particle::parse("HCO+").mass());
+    EXPECT_DOUBLE_EQ(Particle::parse("DOC+").mass(), Particle::parse("DCO+").mass());
     EXPECT_NE(Particle::parse("CO"), Particle::parse("Co"));
     EXPECT_EQ(Particle::parse("Co").nuclide(), (Nuclide{27, 0}));
     auto const all = Composition::parse(
         "H,H-1,H+,H-,D,D+,He,He+,He++,H2,H2+,HD,D2,H3+,HeH+,LiH,CO,OH,H2O,neutron,Fe-56,"
         "D-,HD+,D2+,H2D+,HD2+,D3+,HeD+,LiD,LiH+,LiD+,OD,HDO,D2O,CO+,OH+,H2O+,H3O+,"
-        "OD+,HDO+,D2O+,H2DO+,HD2O+,D3O+");
+        "OD+,HDO+,D2O+,H2DO+,HD2O+,D3O+,HCO+,DCO+,HOC+,DOC+");
     EXPECT_EQ(Composition::parse(all.format()), all);
 }
 

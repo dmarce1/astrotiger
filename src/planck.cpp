@@ -37,14 +37,7 @@ namespace {
     // Integral from x to infinity. Expand 1/(exp(t)-1) in exp(-t) and
     // integrate t^3 exp(-n t) analytically. Each successive term is bounded
     // by exp(-x) times the preceding one. Sum backwards with Horner's rule.
-    PlanckBand tail(double x) {
-        if (x >= 800) {
-            return {};
-        }
-        if (x < maxWidth) {
-            auto const low = x < 1e-110 ? PlanckBand{} : narrow(0, x);
-            return {1 - low.fraction, 4 - low.derivative};
-        }
+    PlanckBand exponentialTail(double x, double norm) {
         double const q = std::exp(-0.5 * x);
         double const z = q * q;
         double const x2 = x * x;
@@ -57,8 +50,19 @@ namespace {
             sum = std::fma(z, sum, y * term);
         }
         // At a fixed frequency edge dx/dT = -x/T, giving the x^4 term.
-        double const weight = normalization * q;
+        double const weight = norm * q;
         return {weight * sum * q, weight * (4 * sum + x2 * x2 / (1 - z)) * q};
+    }
+
+    PlanckBand tail(double x) {
+        if (x >= 800) {
+            return {};
+        }
+        if (x < maxWidth) {
+            auto const low = x < 1e-110 ? PlanckBand{} : narrow(0, x);
+            return {1 - low.fraction, 4 - low.derivative};
+        }
+        return exponentialTail(x, normalization);
     }
 
 }    // namespace
@@ -76,6 +80,15 @@ PlanckBand PlanckBandSweep::integrate(double lower, double upper) {
     }
     if (upper - lower <= maxWidth) {
         return narrow(lower, upper - lower);
+    }
+    // Here the tails can be subnormal. Subtract before rounding to
+    // subnormal precision, bypassing any already rounded cached edge.
+    // The 128 extra exponent bits keep both tails normal through x=800.
+    if (lower >= 720 && upper < 800) {
+        auto const lo = exponentialTail(lower, 0x1p128 * normalization);
+        auto const hi = exponentialTail(upper, 0x1p128 * normalization);
+        return {(lo.fraction - hi.fraction) * 0x1p-128,
+            (lo.derivative - hi.derivative) * 0x1p-128};
     }
     auto const lo = lower == edge_ ? tail_ : tail(lower);
     auto const hi = tail(upper);

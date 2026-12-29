@@ -1,4 +1,5 @@
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
@@ -30,8 +31,32 @@ namespace {
             grid.diffusionRegion[cell].centroid;
     }
 
-    Position imageShift(Grid const& grid, size_t cell, size_t other, int axis, int side) {
+    // Canonical first side for clipping, shared by serial and sparse HPX
+    // patches. A coarse/fine pair uses one fine aperture. Local indices
+    // and ghost order must not affect clipping roundoff at a grazing ray.
+    bool reverseFace(Grid const& grid, size_t cell, size_t other, int side) {
+        if (cell == other)
+            return side < 0;
+        if (!grid.mesh)
+            return other < cell;
+        if (grid.level(cell) != grid.level(other))
+            return grid.level(cell) < grid.level(other);
+        auto const a = grid.coordinates(cell);
+        auto const b = grid.coordinates(other);
+        for (int d = 2; d >= 0; --d)
+            if (a[d] != b[d])
+                return b[d] < a[d];
+        throw std::logic_error("duplicate MCFLD face leaf");
+    }
+
+    Position imageShift(Grid const& grid, Config const& config, size_t cell, size_t other,
+        int axis, int side) {
         Position result{};
+        if (config.amrLevels) {
+            if (grid.wraps(cell, axis, side))
+                result[axis] = double(side) * config.length;
+            return result;
+        }
         Position const ownerCenter = grid.center(cell), otherCenter = grid.center(other);
         result[axis] =
             ownerCenter[axis] + static_cast<double>(side) * grid.h[axis] - otherCenter[axis];
@@ -85,13 +110,14 @@ namespace {
         result.side = side;
         Position const center = regionCenter(grid, cell);
         Position const cellCenter = grid.center(cell);
+        auto const width = grid.spacing(cell);
         Vec3 midpoint{};
         for (size_t dimension = 0; dimension < 3; ++dimension) {
             result.distance +=
                 result.normal[dimension] * (result.centroid[dimension] - center[dimension]);
             midpoint[dimension] =
                 (0.5 * (center[dimension] + result.centroid[dimension]) - cellCenter[dimension]) /
-                grid.h[dimension];
+                width[dimension];
         }
         // The centroid-to-aperture segment stays inside the convex fragment. P1
         // midpoint quadrature is exact on it. Project its length onto the normal
@@ -145,7 +171,7 @@ cut_cell::Polyhedron diffusionPolyhedron(Grid const& grid, size_t cell) {
     if (fraction == 0.0) {
         return {};
     }
-    auto const cube = cut_cell::box(cellLower(grid, cell), grid.h);
+    auto const cube = cut_cell::box(cellLower(grid, cell), grid.spacing(cell));
     return fraction == 1.0 ? cube : cut_cell::clip(cube, grid.diffusionRegion[cell].plane);
 }
 
@@ -154,7 +180,7 @@ cut_cell::Polyhedron streamingPolyhedron(Grid const& grid, size_t cell) {
     if (fraction == 1.0) {
         return {};
     }
-    auto const cube = cut_cell::box(cellLower(grid, cell), grid.h);
+    auto const cube = cut_cell::box(cellLower(grid, cell), grid.spacing(cell));
     return fraction == 0.0 ? cube :
                              cut_cell::clip(cube, grid.diffusionRegion[cell].plane.flipped());
 }
@@ -166,15 +192,26 @@ bool containsDiffusion(Grid const& grid, size_t cell, Position const& position) 
 }
 
 Area sharedDiffusionArea(Grid const& grid, Config const& config, size_t cell, int axis, int side) {
-    auto polygon = cut_cell::cartesianFace(cellLower(grid, cell), grid.h, axis, side);
-    polygon = regionAperture(grid, cell, polygon, {}, true);
-    int const neighbor = grid.neighbor(cell, axis, side, config.boundary);
-    if (neighbor >= 0) {
-        auto const other = static_cast<size_t>(neighbor);
-        polygon =
-            regionAperture(grid, other, polygon, imageShift(grid, cell, other, axis, side), true);
+    int const single = grid.mesh ? -1 : grid.neighbor(cell, axis, side, config.boundary);
+    auto const neighbors = grid.mesh ? grid.adjacent(cell, axis, side) :
+                                       std::span<int const>(&single, 1);
+    Area sum{};
+    for (int neighbor : neighbors) {
+        bool const reverse = grid.mesh && neighbor >= 0 &&
+            reverseFace(grid, cell, size_t(neighbor), side);
+        size_t const first = reverse ? size_t(neighbor) : cell;
+        int const sign = reverse ? -side : side;
+        auto polygon =
+            cut_cell::cartesianFace(cellLower(grid, first), grid.spacing(first), axis, sign);
+        polygon = regionAperture(grid, first, polygon, {}, true);
+        if (neighbor >= 0) {
+            size_t const other = reverse ? cell : size_t(neighbor);
+            auto const shift = imageShift(grid, config, first, other, axis, sign);
+            polygon = regionAperture(grid, other, polygon, shift, true);
+        }
+        sum += cut_cell::area(polygon);
     }
-    return cut_cell::area(polygon);
+    return sum;
 }
 
 DiffusionFaces buildDiffusionFaces(Grid const& grid, Config const& config) {
@@ -182,14 +219,18 @@ DiffusionFaces buildDiffusionFaces(Grid const& grid, Config const& config) {
     for (size_t cell = 0; cell < grid.size(); ++cell) {
         for (int axis = 0; axis < 3; ++axis) {
             for (int side : {-1, 1}) {
-                int const neighbor = grid.neighbor(cell, axis, side, config.boundary);
-                if (neighbor >= 0 &&
-                    (static_cast<size_t>(neighbor) < cell ||
-                        (static_cast<size_t>(neighbor) == cell && side < 0))) {
+                int const single = grid.mesh ? -1 : grid.neighbor(cell, axis, side, config.boundary);
+                auto const neighbors = grid.mesh ? grid.adjacent(cell, axis, side) :
+                                                   std::span<int const>(&single, 1);
+                // Each of the four finer neighbors handles its own aperture.
+                if (neighbors.size() > 1)
+                    continue;
+                int const neighbor = neighbors.front();
+                if (neighbor >= 0 && reverseFace(grid, cell, size_t(neighbor), side)) {
                     continue;
                 }
                 auto const whole =
-                    cut_cell::cartesianFace(cellLower(grid, cell), grid.h, axis, side);
+                    cut_cell::cartesianFace(cellLower(grid, cell), grid.spacing(cell), axis, side);
                 auto const owner = regionAperture(grid, cell, whole, {}, true);
                 if (neighbor < 0) {
                     if (cut_cell::area(owner) > Area{}) {
@@ -199,7 +240,7 @@ DiffusionFaces buildDiffusionFaces(Grid const& grid, Config const& config) {
                     continue;
                 }
                 auto const other = static_cast<size_t>(neighbor);
-                Position const shift = imageShift(grid, cell, other, axis, side);
+                Position const shift = imageShift(grid, config, cell, other, axis, side);
                 auto const common = regionAperture(grid, other, owner, shift, true);
                 if (cut_cell::area(common) > Area{}) {
                     DiffusionFace left =
@@ -232,7 +273,8 @@ DiffusionFaces buildDiffusionFaces(Grid const& grid, Config const& config) {
         if (!grid.diffusionRegion.empty() && grid.diffusionRegion[cell].cut &&
             diffusionFraction(grid, cell) > 0.0 && diffusionFraction(grid, cell) < 1.0) {
             auto const polygon = cut_cell::section(
-                cut_cell::box(cellLower(grid, cell), grid.h), grid.diffusionRegion[cell].plane);
+                cut_cell::box(cellLower(grid, cell), grid.spacing(cell)),
+                grid.diffusionRegion[cell].plane);
             if (cut_cell::area(polygon) > Area{}) {
                 faces[cell].push_back(
                     makeFace(grid, config, cell, polygon, static_cast<int>(cell), false, -1, 0));
@@ -243,42 +285,43 @@ DiffusionFaces buildDiffusionFaces(Grid const& grid, Config const& config) {
 }
 
 // A transport patch knows only its own cells and the cells across their
-// faces. Reconstruct just the apertures a local flight can hit. Clip in the
-// original Cartesian index order, including the two images of periodic seams,
+// faces. Reconstruct just the apertures a local flight can hit. Use the
+// same fine-first clipping order on both images of periodic seams,
 // so an owner change cannot change a grazing ray's decision by a rounding bit.
 DiffusionFaces buildEntryFaces(Grid const& grid, Config const& config, size_t owned) {
     DiffusionFaces faces(grid.size());
-    auto index = [&](size_t cell) {
-        auto const [x, y, z] = grid.coordinates(cell);
-        return (z * grid.ny + y) * grid.nx + x;
-    };
     for (size_t i = 0; i < owned; ++i) {
         if (diffusionFraction(grid, i) == 1.)
             continue;
         auto const& region = grid.diffusionRegion[i];
         if (region.cut) {
-            auto section = cut_cell::section(cut_cell::box(cellLower(grid, i), grid.h), region.plane);
+            auto section =
+                cut_cell::section(cut_cell::box(cellLower(grid, i), grid.spacing(i)), region.plane);
             if (cut_cell::area(section) > Area{})
                 faces[i].push_back(makeFace(grid, config, i, std::move(section), int(i), false, -1, 0));
         }
         for (int axis = 0; axis < 3; ++axis) {
             for (int side : {-1, 1}) {
-                int const next = grid.adjacent(i, axis, side).front();
-                if (next < 0 || diffusionFraction(grid, next) == 0.)
-                    continue;
-                size_t const j = size_t(next);
-                bool const reverse = index(j) < index(i) || (i == j && side < 0);
-                auto const first = reverse ? j : i;
-                int const sign = reverse ? -side : side;
-                auto const face = cut_cell::cartesianFace(cellLower(grid, first), grid.h, axis, sign);
-                auto const shift = imageShift(grid, first, reverse ? i : j, axis, sign);
-                auto const aperture = regionAperture(grid, j, face, reverse ? Position{} : shift, true);
-                auto entry = regionAperture(grid, i, aperture, reverse ? shift : Position{}, false);
-                if (cut_cell::area(entry) > Area{}) {
-                    if (!reverse)
-                        entry = reciprocalPolygon(std::move(entry), shift);
-                    faces[j].push_back(makeFace(grid, config, j, std::move(entry), int(i),
-                        false, axis, -side));
+                for (int next : grid.adjacent(i, axis, side)) {
+                    if (next < 0 || diffusionFraction(grid, next) == 0.)
+                        continue;
+                    size_t const j = size_t(next);
+                    bool const reverse = reverseFace(grid, i, j, side);
+                    auto const first = reverse ? j : i;
+                    int const sign = reverse ? -side : side;
+                    auto const face = cut_cell::cartesianFace(
+                        cellLower(grid, first), grid.spacing(first), axis, sign);
+                    auto const shift = imageShift(grid, config, first, reverse ? i : j, axis, sign);
+                    auto const aperture =
+                        regionAperture(grid, j, face, reverse ? Position{} : shift, true);
+                    auto entry =
+                        regionAperture(grid, i, aperture, reverse ? shift : Position{}, false);
+                    if (cut_cell::area(entry) > Area{}) {
+                        if (!reverse)
+                            entry = reciprocalPolygon(std::move(entry), shift);
+                        faces[j].push_back(makeFace(grid, config, j, std::move(entry), int(i),
+                            false, axis, -side));
+                    }
                 }
             }
         }
@@ -297,7 +340,8 @@ DiffusionRegion reconstructDiffusionRegion(Grid const& grid, Config const& confi
         return result;
     }
     auto const polynomial = extinction(grid, config, cell);
-    Length const width = std::min({grid.h[0], grid.h[1], grid.h[2]});
+    auto const spacing = grid.spacing(cell);
+    Length const width = std::min({spacing[0], spacing[1], spacing[2]});
     double const opticalDepth = polynomial.mean * width;
     if (!config.subcellInterface) {
         result.fraction = opticalDepth >= config.diffusionThreshold ? 1.0 : 0.0;
@@ -306,7 +350,7 @@ DiffusionRegion reconstructDiffusionRegion(Grid const& grid, Config const& confi
     Vector3<Extinction> gradient{};
     double excursion = 0.0;
     for (size_t axis = 0; axis < 3; ++axis) {
-        gradient[axis] = polynomial.slope[axis] * width / grid.h[axis];
+        gradient[axis] = polynomial.slope[axis] * width / spacing[axis];
         excursion += 0.5 * abs(polynomial.slope[axis] * width);
     }
     if (opticalDepth - excursion >= config.diffusionThreshold) {
@@ -328,7 +372,7 @@ DiffusionRegion reconstructDiffusionRegion(Grid const& grid, Config const& confi
         offset += normal[axis] * result.centroid[axis];
     }
     result.plane = cut_cell::Plane(normal, offset);
-    auto const cube = cut_cell::box(cellLower(grid, cell), grid.h);
+    auto const cube = cut_cell::box(cellLower(grid, cell), grid.spacing(cell));
     auto const region = cut_cell::clip(cube, result.plane);
     Volume const measure = cut_cell::volume(region);
     if (measure == Volume{}) {
@@ -340,9 +384,10 @@ DiffusionRegion reconstructDiffusionRegion(Grid const& grid, Config const& confi
     // below one ulp of the cell. Retaining that spurious 1-f creates an artificial
     // packet cavity. A complement unrepresentable in 1-f is a full cell at the
     // precision of our stored fraction; small diffusion fragments remain intact.
+    auto const volume = grid.cellVolume(cell);
     double const fraction = measure <= complement ?
-        static_cast<double>(measure / grid.volume) :
-        1.0 - static_cast<double>(complement / grid.volume);
+        static_cast<double>(measure / volume) :
+        1.0 - static_cast<double>(complement / volume);
     if (!std::isfinite(fraction) || fraction < 0.0 ||
         fraction > 1.0 + 64.0 * std::numeric_limits<double>::epsilon()) {
         throw std::runtime_error("invalid reconstructed diffusion volume");
@@ -353,7 +398,7 @@ DiffusionRegion reconstructDiffusionRegion(Grid const& grid, Config const& confi
         result.fraction = 1.0;
         return result;
     }
-    double const streamingFraction = complement / grid.volume;
+    double const streamingFraction = complement / volume;
     if (config.subcellMinStreamingFraction > 0.0 &&
         streamingFraction <= config.subcellMinStreamingFraction) {
         // Explicit geometry approximation. Classification remaps old fields and

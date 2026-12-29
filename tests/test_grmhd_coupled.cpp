@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <stdexcept>
 
 #include <gtest/gtest.h>
@@ -11,6 +12,34 @@ namespace {
 
 namespace gr = fo_ccz4;
 using namespace grmhd;
+
+TEST(Grmhd, ExtremeFoMagneticTraceAndTension) {
+    // In units of 2^1023, B^2=2, E=5/4, S=11/8.
+    constexpr double unit = 0x1p1023;
+    double const pi = std::numbers::pi;
+    auto g = gr::minkowski();
+    g[gr::logAlpha] = std::log(1. / 32);
+    auto const u = fromPrimitive(g, {unit / 8, {}, unit / 8, {0x1p512, 0, 0}, 0}, 2.);
+    gr::State rate{};
+    addMatter(rate, Point(g, u, 2.), {});
+    EXPECT_NEAR(rate[gr::K] / unit, -19 * pi / 64, 1.e-13);
+    EXPECT_NEAR(rate[gr::theta] / unit, -5 * pi / 16, 1.e-13);
+    EXPECT_NEAR(rate[gr::at(0, 0)] / unit, pi / 3, 1.e-13);
+    EXPECT_NEAR(rate[gr::at(1, 1)] / unit, -pi / 6, 1.e-13);
+    EXPECT_NEAR(rate[gr::at(2, 2)] / unit, -pi / 6, 1.e-13);
+}
+
+TEST(Grmhd, ExtremeMagneticStressContraction) {
+    constexpr double unit = 0x1p1023;
+    auto g = gr::minkowski();
+    g[gr::D(0, 0, 0)] = 0.25;
+    // B^2 exceeds double, but the parallel stress p - B^2/2 fits.
+    Primitive const v{0.125 * unit, {}, 0.125 * unit, {1.125 * 0x1p512, 0, 0}, 0};
+    auto const u = fromPrimitive(g, v, 2.);
+    auto const rate = sources(g, Point(g, u, 2.), 0.);
+    EXPECT_NEAR(rate[0] / unit, 0.25 * (0.125 - 1.125 * 1.125), 1.e-13);
+    EXPECT_EQ(rate[tau], 0.);
+}
 
 TEST(Grmhd, CleaningSourcesUseLapseShiftAndPhysicalMetricDerivatives) {
     // gamma=4 I, alpha=3/4. The nonzero conformal derivative has zero trace.

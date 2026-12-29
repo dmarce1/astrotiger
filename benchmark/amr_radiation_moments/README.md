@@ -1217,6 +1217,246 @@ difference was below 1.8e-15 and the absolute energy imbalance below
 equilibrium request. They retain the M4 angular and extreme-depth checks
 for the emitting sphere.
 
+## Cartesian optical point and line sources
+
+The fixed FV1 solver covers `point_source_3d_m1` through
+`point_source_3d_m4` and `line_source_3d_m1` through
+`line_source_3d_m3`. As in the native optical driver, these are
+initial-value problems. No energy is injected after initialization.
+For background on the line-source test across moment closures see
+[The Line Source Benchmark](https://doi.org/10.1080/00411450.2014.910226).
+[Rosdahl et al. (2013), §3.2](https://arxiv.org/pdf/1304.7126#page=8)
+describe GLF on an AMR mesh with reduced light speed. Here the native
+OctoII angular closures and scattering update apply at every order.
+
+The cube spans [−2, 2] in each dimension. The point starts in the
+central two cells along each axis with density 1/(2h)³. The line uses
+the same central cross section in x and y over the full periodic z
+extent with density 1/(4(2h)²). Here h is the leaf spacing. All other
+exterior faces are vacuum. Tags select the nonzero initial support
+when the threshold relative to peak energy is at most one. The patch
+builder adds its usual buffer and clustering. A higher threshold
+keeps the base mesh uniform.
+
+For R = c / ĉ the internal clock advances to `finalTime / R`.
+Transport uses the physical duration R times the reduced step.
+The native unit scattering depth per reduced time damps the angular
+deviations from isotropy after transport and leaves E unchanged.
+There is no thick-cell flux correction or gas state. The energy check
+is R × ∫E dV + escape_integral = initial_integral = R.
+Snapshot times are physical, and the output fields are the native
+optical moments in Cartesian coordinates. The final owner report
+uses the same nine diagnostic scalars as the equilibrium sphere.
+The halo carries the full angular state of each requested face donor.
+A donor shared by several subfaces is sent only once to each peer.
+
+### Optical checks on MrCharlie
+
+Run `ctest --test-dir "$build" -V -R '^VolumeOptical[.]'` with both
+HPX launchers below. A single unrefined patch of width 4 leaves the
+other owners idle and reaches the vacuum faces. This checks each
+closure against the native unsplit transport stencil with the same
+periodic axes and scattering, including the integrated escape.
+On mixed grids the checker independently routes outgoing half-states
+across a finest-cell map and applies backward Euler scattering
+component by component. Each owner checks every moment of its own
+leaves after each accepted step. The console checks the restricted
+fields and energy balance. The last step is first vetoed on one
+owner and then retried after checking all accepted fields, time,
+step count and energy accounts. M4 line and mismatched point/line
+requests must fail collectively.
+
+The one-, two- and three-locality runs used R = 1.5 and t = 0.90
+for the uniform control. The maximum absolute component difference
+from the native stencil was below 2.09e-17. Integrated escape was
+positive for both sources. The mixed tests used a threshold of 0.08,
+two-cell tiles and the following inputs.
+
+| Layout | Width | R | End time | Accepted steps | Point leaves | Line leaves |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Octree | 12 | 1 | 0.20 | 5 | 2,176 | 3,072 |
+| Patch | 10 | 2 | 0.70 | 7 | 2,512 | 3,520 |
+
+The patch test passes its tile width directly to the private driver.
+The public patch interface uses its default block size. In the mixed
+tests the pulse reached the coarse–fine interfaces before it reached
+the vacuum boundaries. The largest absolute component difference
+on the leaves was below 3.56e-15 for the point and below 4.45e-16
+for the line. The largest absolute energy imbalance was below 6.5e-16.
+The line remained invariant along z to the field tolerance of 2e-11.
+
+| Source | Layout | Localities | Active remote coarse–fine updates | Halo bytes | Halo packets |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Point M4 | Octree | 2 | 108 | 620,400 | 12 |
+| Point M4 | Octree | 3 | 90 | 1,014,000 | 36 |
+| Point M4 | Patch | 2 | 108 | 1,049,600 | 16 |
+| Point M4 | Patch | 3 | 216 | 1,884,800 | 48 |
+| Line M3 | Octree | 2 | 240 | 679,680 | 12 |
+| Line M3 | Octree | 3 | 280 | 996,864 | 36 |
+| Line M3 | Patch | 2 | 400 | 665,600 | 16 |
+| Line M3 | Patch | 3 | 800 | 1,269,760 | 48 |
+
+Counts include the rejected attempt. Bytes and packets are logical
+halo payloads only. Separate console reports and HPX overhead are
+excluded. One locality has no remote traffic. Each distributed
+closure had nonzero active coarse–fine flux in both layouts.
+
+## Cartesian radiation hydrodynamics on a fixed mixed mesh
+
+`VolumeHydro` exercises the periodic advected pulse and radiative acoustic
+wave for M1 through M3. The radiation and gas use the same Cartesian
+owner and the same face graph. Each HLLC and GLF face uses the old
+states. The optical depth uses the lesser old extinction and the center
+spacing. The implicit exchange uses the density after HLLC transport.
+The pressure, entropy and thermal solve are the native ones. This follows
+the separation of transport and local matter coupling used in
+[RAMSES-RT](https://arxiv.org/abs/1304.7126) and
+[Quokka](https://arxiv.org/abs/2407.18304). The existing Cartesian
+thick-face donor rule is unchanged. See also
+[Rosdahl and Teyssier](https://arxiv.org/abs/1411.6440) for the
+optically thick limit.
+
+A coarse face contributes a quarter of its area per fine subface. Each
+side subtracts its own physical gas flux from the numerical flux. These
+terms cancel on the closed cell surface and preserve a constant state.
+Each owner checks its trial gas and moments before committing the fields,
+the global speed for the next timestep and the packet format together.
+Gas adds four doubles per unique planar donor, or six for general
+data, in the existing peer packet. The byte counts are logical payloads.
+Only the final planar report needs density, x momentum and gas energy.
+
+Tags use the initial density deficit from its maximum divided by its
+range. The test uses threshold 0.98, W12 B2 octree at R=1 and two
+patch cases at R=2 (pulse W10 B2 and wave W20 B4), with R the light speed
+reduction factor. The pulse evolves
+to 1e-9 seconds on the octree and 1e-8 seconds on
+patches in a cube of side 1024. The wave evolves to
+R times 0.026 in a unit cube. Budgets use the actual coarse or fine
+initial values and final volume averages. Total energy includes R times
+the radiation energy. The CLI reports physical integrals and mass.
+
+### Hydro checks on MrCharlie
+
+All 21 cases passed on each of one, two and three HPX localities.
+The uniform reference uses the native radiation stencil with an
+independent gas face loop, including a nonplanar acoustic perturbation
+at R=12. The mixed reference solves one variable-width line with
+unshifted fluxes and direct calls to the native implicit solvers.
+After every accepted mixed step all local gas and radiation fields
+were bitwise equal to a serial Cartesian solve. An inconsistent
+request, invalid entropy on one owner and a late veto exercised
+collective rejection. The retry matched clean evolution.
+
+The largest normalized discrepancies from the two references were
+2.14e-15 for moments (scaled by E) and 1.86e-15 for gas (scaled by
+density, energy or tracer). The largest mass, energy or x momentum
+budget error was below 4.7e-16, with momentum scaled by total mass.
+The table gives maxima over owners for M3. Each case includes one
+vetoed exchange. The test also checks the exact number of peer packets
+and the bytes computed from unique donor cells for each order.
+
+| Mesh and problem | Sites | Steps | Remote coarse–fine faces | Unequal face visits | Halo bytes |
+|---|---:|---:|---:|---:|---:|
+| W12 octree, either | 2 | 3 | 64 | 256 | 268160 |
+| W12 octree, either | 3 | 3 | 256 | 1024 | 272000 |
+| W10 patch, pulse | 2 | 11 | 400 | 3600 | 480000 |
+| W10 patch, pulse | 3 | 11 | 800 | 7200 | 768000 |
+| W20 patch, wave | 2 | 4 | 1600 | 8000 | 800000 |
+| W20 patch, wave | 3 | 4 | 3200 | 16000 | 1280000 |
+
+The first pulse patch control at W20 B4, R=2 and 2e-9 seconds failed
+the activity requirement. Its 1600 remote coarse–fine faces on two
+owners still had identical moments after five steps. The W10 test above
+keeps the positive activity requirement and runs longer. The production
+solver was identical in both trials.
+
+## Cartesian pressure tube and radiative shocks
+
+`VolumeHydroWalls` adds M1 through M3 for the pressure tube and both
+Ensman shocks on a fixed synchronous FV1 mesh. It uses the same
+three-dimensional HLLC, GLF and implicit gas exchange as the periodic
+controls. The tube balances gas and radiation pressure using the
+native profile based on [Wibking and Krumholz, section 3.3.1](https://arxiv.org/abs/2110.01792).
+The shock tests use the native Ensman data and velocities of −6 and
+−20 km/s directed into a reflecting wall. See the wall setup in
+[Kolb et al., section 4.5](https://www.aanda.org/articles/aa/pdf/2013/11/aa21499-13.pdf).
+OctoII fixes the upstream reservoir at 10 K. The tube has two fixed
+reservoirs. All three cases are periodic in y and z only.
+
+Refinement tags select the hot end using initial E divided by its peak.
+For a fixed face, each level uses its own native exterior state and
+outgoing and incoming angular half states. At the reflecting face
+the gas ghost reverses normal momentum and radiation mirrors the
+entire outgoing distribution. The native optical donor correction
+is interior only. During a trial every physical face contributes to
+its adjacent cell. A veto discards both fields and the pending
+wall rates.
+
+Each side reports gas energy, radiation energy and mass, signed positive
+into the domain. The final planar report reuses the existing packet,
+adding three doubles per physical side touched by a remote owner.
+Each owner checks all copies of the instantaneous rates on that side
+and the root checks the signed time integrals across owners. Only
+then does the driver scale by the full face area. This compression is
+limited to planar reporting. The energy change is the signed sum of
+the four energy transfers. The stored energy is gas energy plus
+R times radiation energy. The wall terms already include the
+cancellation of the reduced speed factor. Length, mass, energy and
+time are reported in cm, g, erg and s.
+
+### Fixed-mesh checks on MrCharlie
+
+The reference uses the uniform native radiation stencil and an
+independent gas loop, plus a variable-width line of unshifted numerical
+fluxes for the mixed mesh. It checks all six gas fields, every
+radiation component, mass, total energy, x momentum, both signed
+wall triples, no x wrap, profile restriction and exact retries. The
+nonplanar controls perturb gas alone for the tube and both gas and
+moments for the shocks. The initial ratio must be set explicitly
+when reproducing the short runs, especially for the tube.
+
+| Control | Width | Block | Threshold | R | Tube end (s) | Shock end (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| Uniform | 8 | 2 | 2 | 1 | 1.2e-10 | 0.06 |
+| Nonplanar | 4 | 2 | 2 | 12 | 1.2e-10 | 0.06 |
+| Octree | 12 | 2 | 0.98 | 1 | 1.2e-10 | 0.06 |
+| Patch | 20 | 4 | 0.98 | 2 | 2.4e-10 | 0.12 |
+
+These short runs test the owner implementation, boundary fluxes
+and early evolution. They do not establish convergence at the
+late physical times of the shock benchmarks.
+
+All 36 cases passed at each of one, two and three localities, along
+with all 21 periodic controls at each count. Mixed gas and radiation
+fields matched forced serial evolution bit for bit at every accepted
+step. The largest reference discrepancies were below 1.14e-13 for
+gas, 1.51e-14 for radiation and 1.49e-16 for face transfers. Gas and
+radiation use the scales in the periodic tests. Each face error is
+normalized by duration times the initial edge cell's corresponding
+energy or density. The largest mixed budget error was below 3.46e-16.
+
+The following M3 figures are maxima over owners. Counts include the
+single rejected trial. Bytes are the logical halo payload, excluding
+the final report. The test also checks the packet count against the
+number of peers times the number of attempted steps.
+
+| Mesh | Sites | Accepted steps | Remote coarse–fine faces | Active visits | Halo bytes |
+|---|---:|---:|---:|---:|---:|
+| W12 octree, all | 2 | 3 | 16 | 64 | 193600 |
+| W12 octree, all | 3 | 3 | 12 | 48 | 180800 |
+| W20 patch, tube | 2 or 3 | 5 | 1600 | 9600 | 768000 |
+| W20 patch, shocks | 2 or 3 | 4 | 1600 | 8000 | 640000 |
+
+The first uniform control assumed every optically thick shock would
+use at least one corrected face. Some M2 and M3 donor half states
+fail the native angular admissibility test. The control now computes
+that eligibility independently. A second run injected invalid entropy
+on the last locality, which held no patches on the three-site W20
+layout. The valid replacement profile was accepted and invalidated
+the subsequent comparisons. The test now targets the owner of patch
+zero for the invalid field and still requests a late veto from the
+last locality. Neither change modified the solver or error thresholds.
+
 ## Reproduce
 
 Use an HPX installation with the MPI parcelport enabled and TCP disabled.
@@ -1230,6 +1470,6 @@ cmake -S benchmark/amr_radiation_moments -B "$build" \
   -DOCTOII_AMR_LAUNCHER="$launcher" -DOCTOII_AMR_THREE="$three"
 cmake --build "$build" --target check_amr_moment_owners check_amr_moment_diffusion \
   check_amr_volume_m1 check_amr_volume_m2 check_amr_volume_m3 check_amr_volume_material \
-  check_amr_volume_marshak check_amr_volume_sphere
-ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM([123]|aterial|arshak)|VolumeSuOlson|VolumeSphere(M4)?|VolumeEquilibrium)[.]'
+  check_amr_volume_marshak check_amr_volume_sphere check_amr_volume_hydro
+ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM([123]|aterial|arshak)|VolumeSuOlson|VolumeSphere(M4)?|VolumeEquilibrium|VolumeOptical|VolumeHydro(Walls)?)[.]'
 ```

@@ -8,6 +8,7 @@
 
 #include "flight.hpp"
 #include "mcfld/cuda_transport.hpp"
+#include "mcfld/moving_interface.hpp"
 #include "mcfld/radiation_frame.hpp"
 
 namespace mcfld {
@@ -16,12 +17,15 @@ namespace {
     // The transverse index order is identical to Grid::across. Store the four
     // fine neighbors only at coarse faces, and no adjacency for a uniform mesh.
     void packLeaf(
-        Grid const& grid, std::size_t i, cuda_detail::DeviceLeaf& leaf, std::vector<int>& fine) {
+        Grid const& grid, std::size_t i, cuda_detail::DeviceLeaf& leaf, std::vector<int>& fine,
+        bool owned) {
         auto const index = grid.coordinates(i);
         leaf.units = std::uint8_t(64u >> grid.level(i));
         leaf.wraps = 0;
         for (int d = 0; d < 3; ++d) {
             leaf.index[d] = std::uint16_t(index[d]);
+            if (!owned)
+                continue;
             for (int side : {-1, 1}) {
                 int const face = 2 * d + (side > 0);
                 auto const neighbors = grid.adjacent(i, d, side);
@@ -41,14 +45,119 @@ namespace {
         }
     }
 
+    void appendCut(Grid const& grid, std::size_t i, Config const& config,
+        VelocityVector const& frame, std::vector<DiffusionFace> const& faces,
+        cuda_detail::Material& cell, cuda_detail::CutData& cuts) {
+        auto const& region = grid.diffusionRegion[i];
+        if (region.cut) {
+            cell.plane = static_cast<int>(cuts.planes.size());
+            auto& plane = cuts.planes.emplace_back();
+            plane.offset = region.plane.offset.value();
+            std::copy_n(region.plane.normal.begin(), 3, plane.normal);
+            for (int d = 0; d < 3; ++d)
+                plane.axes[d] = static_cast<unsigned char>(d);
+            std::sort(plane.axes, plane.axes + 3, [&](int a, int b) {
+                return std::abs(plane.normal[a]) > std::abs(plane.normal[b]);
+            });
+        }
+        for (auto const& face : faces) {
+            if (face.coupled || face.other < 0)
+                continue;
+            if (face.polygon.vertices.empty() ||
+                face.polygon.vertices.size() > std::numeric_limits<int>::max() - cuts.vertices.size())
+                throw std::length_error("Invalid MCFLD CUDA aperture size");
+            auto& entry = cuts.entries.emplace_back();
+            entry.source = face.other;
+            entry.face = face.axis < 0 ? -1 : 2 * face.axis + (face.side > 0);
+            std::copy_n(face.normal.begin(), 3, entry.normal);
+            // The moving frame is frozen for this replay. Use the very same
+            // resistance and acceptance as the host diffusion operator.
+            entry.probability = moving_interface::coefficients(frame, config.lightSpeed,
+                face.opticalDepth / face.distance, 2. * face.distance, face.normal).acceptance;
+            entry.begin = static_cast<int>(cuts.vertices.size());
+            for (auto const& position : face.polygon.vertices) {
+                auto& point = cuts.vertices.emplace_back();
+                for (int d = 0; d < 3; ++d)
+                    point.x[d] = position[d].value();
+            }
+            entry.end = static_cast<int>(cuts.vertices.size());
+        }
+        cuts.offsets.push_back(static_cast<int>(cuts.entries.size()));
+    }
+
+    // A shard retains the topology across replays and the frozen material
+    // across migrations. Only the owned prefix has outgoing adjacency.
+    void stage(std::shared_ptr<cuda_detail::Patch>& patch, Grid const& grid,
+        Config const& config, std::size_t owned, DiffusionFaces const* faces,
+        std::vector<double> const& fleck, std::vector<VelocityVector> const& frameVelocity,
+        std::vector<cuda_detail::Material>& cells, std::vector<cuda_detail::Slopes>& slopes,
+        cuda_detail::CutData& cuts) {
+        using namespace cuda_detail;
+        auto const count = grid.size();
+        Geometry geometry{{grid.nx, grid.ny, grid.nz}, {}, {}, config.length.value(),
+            config.lightSpeed.value(), 0., config.boundary == Boundary::periodic,
+            config.boundary == Boundary::outflow, static_cast<int>(owned), config.subcellInterface,
+            config.interfaceTailFraction};
+        for (int d = 0; d < 3; ++d) {
+            geometry.lower[d] = grid.lower[d].value();
+            geometry.width[d] = grid.h[d].value();
+        }
+        cells.resize(count);
+        if (usesMaterialOpacity(config))
+            slopes.resize(count);
+        std::vector<DeviceLeaf> leaves(grid.mesh && !patch ? count : 0);
+        std::vector<int> fine;
+        if (faces) {
+            if (faces->size() != count || grid.diffusionRegion.size() != count)
+                throw std::logic_error("Invalid MCFLD CUDA cut geometry");
+            cuts.offsets.reserve(count + 1);
+            cuts.offsets.push_back(0);
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            auto& cell = cells[i];
+            if (!slopes.empty()) {
+                auto const& absorption = grid.absorptionExtinction[i];
+                auto const& scattering = grid.scatteringExtinction[i];
+                cell.absorption = absorption.mean.value();
+                cell.scattering = scattering.mean.value();
+                for (int d = 0; d < 3; ++d) {
+                    slopes[i].absorption[d] = absorption.slope[d].value();
+                    slopes[i].scattering[d] = scattering.slope[d].value();
+                }
+            } else {
+                cell.absorption = (grid.gas[i].density * grid.kappaAbsorption[i]).value();
+                cell.scattering = (grid.gas[i].density * grid.kappaScattering[i]).value();
+            }
+            cell.fleck = fleck[i] == -1. && grid.diffusion[i] ? 0. : fleck[i];
+            if (!(cell.fleck >= 0. && cell.fleck <= 1.) ||
+                !(cell.absorption >= 0. && cell.scattering >= 0.) ||
+                !std::isfinite(cell.absorption) || !std::isfinite(cell.scattering)) {
+                throw std::invalid_argument("Invalid MCFLD CUDA Fleck factor or extinction");
+            }
+            for (int d = 0; d < 3; ++d) {
+                cell.velocity[d] = frameVelocity[i][d].value();
+            }
+            cell.gamma = radiation_frame::lorentzFactor(frameVelocity[i], config.lightSpeed);
+            cell.diffusion = grid.diffusion[i] != 0;
+            if (faces)
+                appendCut(grid, i, config, frameVelocity[i], (*faces)[i], cell, cuts);
+            if (!leaves.empty()) {
+                packLeaf(grid, i, leaves[i], fine, i < owned);
+            }
+        }
+        if (!patch)
+            patch = makePatch(geometry, leaves, fine);
+    }
+
 }    // namespace
 
 CudaTransportResult transportCuda(Grid const& grid, Config const& config,
     std::vector<Packet>& packets, std::vector<double> const& fleck,
-    std::vector<VelocityVector> const& frameVelocity, Time dt) {
+    std::vector<VelocityVector> const& frameVelocity, Time dt, DiffusionFaces const* faces) {
     using namespace cuda_detail;
-    if (config.subcellInterface || !grid.diffusionRegion.empty()) {
-        throw std::invalid_argument("MCFLD CUDA packet transport requires whole leaves");
+    if (config.subcellInterface != !grid.diffusionRegion.empty() ||
+        (config.subcellInterface && !grid.mesh)) {
+        throw std::invalid_argument("MCFLD CUDA cut transport requires an adaptive mesh");
     }
     auto const count = grid.size();
     bool const affine = usesMaterialOpacity(config);
@@ -66,50 +175,20 @@ CudaTransportResult transportCuda(Grid const& grid, Config const& config,
     // Release the material, topology and slope staging arrays before allocating
     // the dimensional result. Retain the caller's census intact on any failure.
     if (!packets.empty()) {
-        Geometry geometry{{grid.nx, grid.ny, grid.nz}, {}, {}, config.length.value(),
-            config.lightSpeed.value(), dt.value(), config.boundary == Boundary::periodic,
-            config.boundary == Boundary::outflow, static_cast<int>(count)};
-        for (int d = 0; d < 3; ++d) {
-            geometry.lower[d] = grid.lower[d].value();
-            geometry.width[d] = grid.h[d].value();
+        std::shared_ptr<Patch> patch;
+        std::vector<Material> cells;
+        std::vector<Slopes> slopes;
+        CutData cuts;
+        DiffusionFaces generated;
+        if (config.subcellInterface && !faces) {
+            generated = buildDiffusionFaces(grid, config);
+            faces = &generated;
         }
-        std::vector<Material> cells(count);
-        std::vector<Slopes> slopes(affine ? count : 0);
-        std::vector<DeviceLeaf> leaves(grid.mesh ? count : 0);
-        std::vector<int> fine;
-        for (std::size_t i = 0; i < count; ++i) {
-            auto& cell = cells[i];
-            if (affine) {
-                auto const& absorption = grid.absorptionExtinction[i];
-                auto const& scattering = grid.scatteringExtinction[i];
-                cell.absorption = absorption.mean.value();
-                cell.scattering = scattering.mean.value();
-                for (int d = 0; d < 3; ++d) {
-                    slopes[i].absorption[d] = absorption.slope[d].value();
-                    slopes[i].scattering[d] = scattering.slope[d].value();
-                }
-            } else {
-                cell.absorption = (grid.gas[i].density * grid.kappaAbsorption[i]).value();
-                cell.scattering = (grid.gas[i].density * grid.kappaScattering[i]).value();
-            }
-            if (!(fleck[i] >= 0. && fleck[i] <= 1.) ||
-                !(cell.absorption >= 0. && cell.scattering >= 0.) ||
-                !std::isfinite(cell.absorption) || !std::isfinite(cell.scattering)) {
-                throw std::invalid_argument("Invalid MCFLD CUDA Fleck factor or extinction");
-            }
-            for (int d = 0; d < 3; ++d) {
-                cell.velocity[d] = frameVelocity[i][d].value();
-            }
-            cell.gamma = radiation_frame::lorentzFactor(frameVelocity[i], config.lightSpeed);
-            cell.fleck = fleck[i];
-            cell.diffusion = grid.diffusion[i] != 0;
-            if (grid.mesh) {
-                packLeaf(grid, i, leaves[i], fine);
-            }
-        }
+        stage(patch, grid, config, count, config.subcellInterface ? faces : nullptr, fleck,
+            frameVelocity, cells, slopes, cuts);
         for (std::size_t i = 0; i < packets.size(); ++i) {
             auto const& packet = packets[i];
-            if (packet.cell >= count || grid.diffusion[packet.cell] ||
+            if (packet.cell >= count || diffusionFraction(grid, packet.cell) == 1. ||
                 !(packet.energy >= Energy{}) || !units::isfinite(packet.energy) ||
                 !(packet.remaining >= Time{} && packet.remaining <= dt)) {
                 throw std::invalid_argument("Invalid MCFLD CUDA input packet");
@@ -131,8 +210,8 @@ CudaTransportResult transportCuda(Grid const& grid, Config const& config,
             ray.cell = static_cast<int>(packet.cell);
         }
         tallies.resize(count);
-        auto patch = makePatch(geometry, leaves, fine);
-        summary = transport(*patch, dt.value(), rays, cells, slopes, tallies);
+        summary = transport(*patch, dt.value(), rays, cells, slopes, tallies,
+            config.subcellInterface ? &cuts : nullptr);
     }
     CudaTransportResult result;
     result.materialEnergy.resize(count);
@@ -143,6 +222,9 @@ CudaTransportResult transportCuda(Grid const& grid, Config const& config,
         return result;
     }
     result.crossings = summary.crossings;
+    result.interfaceUnderflowTerminations = summary.underflows;
+    result.interfaceAnalogTailEncounters = summary.encounters;
+    result.interfaceAnalogTailConversions = summary.conversions;
     result.converted = make<Energy>(summary.converted);
     result.escaped = make<Energy>(summary.escaped);
     for (std::size_t i = 0; i < count; ++i) {
@@ -174,6 +256,78 @@ CudaTransportResult transportCuda(Grid const& grid, Config const& config,
 
 namespace flight {
 namespace {
+    Result runBatch(cuda_detail::Patch& patch, Batch& job, std::size_t owned,
+        std::size_t count, std::vector<cuda_detail::Material> const& cells,
+        std::vector<cuda_detail::Slopes> const& slopes = {},
+        cuda_detail::CutData const* cuts = nullptr) {
+        if (!job.references.empty() && job.references.size() != job.rays.size())
+            throw std::logic_error("MCFLD CUDA tail reference count mismatch");
+        std::vector<cuda_detail::Reference> references(job.references.size());
+        for (std::size_t i = 0; i < references.size(); ++i) {
+            references[i].energy = job.references[i].energy;
+            std::copy_n(job.references[i].direction.begin(), 3, references[i].direction);
+        }
+        std::vector<cuda_detail::Ray> rays(job.rays.size());
+        for (std::size_t i = 0; i < rays.size(); ++i) {
+            auto const& ray = job.rays[i];
+            if (ray.cell >= owned || !(ray.remaining >= 0. && ray.remaining <= job.dt) ||
+                !(ray.energy >= 0.) || !std::isfinite(ray.energy))
+                throw std::logic_error("Invalid MCFLD CUDA migration");
+            auto& dst = rays[i];
+            std::copy_n(ray.position.begin(), 3, dst.position);
+            std::copy_n(ray.direction.begin(), 3, dst.direction);
+            dst.cell = static_cast<int>(ray.cell);
+            dst.energy = ray.energy;
+            dst.randomState = ray.random;
+            dst.remaining = ray.remaining;
+            dst.events = ray.events;
+        }
+        Result result;
+        std::vector<cuda_detail::Tally> tallies(count);
+        try {
+            auto const summary = cuda_detail::transport(
+                patch, job.dt, rays, cells, slopes, tallies, cuts, references);
+            result.usedCuda = true;
+            result.escaped = summary.escaped;
+            result.converted = summary.converted;
+            result.crossings = summary.crossings;
+            result.underflows = summary.underflows;
+            result.encounters = summary.encounters;
+            result.conversions = summary.conversions;
+        } catch (CudaTransportRetry const& error) {
+            result.retry = error.what();
+            return result;
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            auto const& t = tallies[i];
+            if (t.energy || t.incoming || t.momentum[0] || t.momentum[1] || t.momentum[2]) {
+                result.deposits.push_back({i, {t.energy, t.momentum[0], t.momentum[1],
+                    t.momentum[2], t.incoming, t.incomingMoment}});
+            }
+        }
+
+        // The queue writes the input slot. Preserve that slot's original
+        // census ID while dropping absorbed and escaped histories.
+        result.rays = std::move(job.rays);
+        std::size_t survivors = 0;
+        for (std::size_t i = 0; i < rays.size(); ++i) {
+            auto const& ray = rays[i];
+            if (!ray.energy)
+                continue;
+            auto& dst = result.rays[survivors++];
+            dst.index = result.rays[i].index;
+            std::copy_n(ray.position, 3, dst.position.begin());
+            std::copy_n(ray.direction, 3, dst.direction.begin());
+            dst.cell = static_cast<uint32_t>(ray.cell);
+            dst.energy = ray.energy;
+            dst.random = ray.randomState;
+            dst.remaining = ray.remaining;
+            dst.events = ray.events;
+        }
+        result.rays.resize(survivors);
+        return result;
+    }
+
     // Build the CUDA view directly from the owner's HPX layout. The halo
     // needs dimensions for placement and interface resistance, but no faces.
     class CudaWorker final : public Worker {
@@ -252,65 +406,28 @@ namespace {
         }
 
         Result run(Batch& job) override {
-            std::vector<cuda_detail::Ray> rays(job.rays.size());
-            for (std::size_t i = 0; i < rays.size(); ++i) {
-                auto const& ray = job.rays[i];
-                if (ray.cell >= owned || !(ray.remaining >= 0. && ray.remaining <= job.dt) ||
-                    !(ray.energy >= 0.) || !std::isfinite(ray.energy))
-                    throw std::logic_error("Invalid MCFLD CUDA migration");
-                auto& dst = rays[i];
-                std::copy_n(ray.position.begin(), 3, dst.position);
-                std::copy_n(ray.direction.begin(), 3, dst.direction);
-                dst.cell = static_cast<int>(ray.cell);
-                dst.energy = ray.energy;
-                dst.randomState = ray.random;
-                dst.remaining = ray.remaining;
-                dst.events = ray.events;
-            }
-            Result result;
-            std::vector<cuda_detail::Tally> tallies(count);
-            try {
-                auto const summary = cuda_detail::transport(
-                    *patch, job.dt, rays, material(job), {}, tallies);
-                result.usedCuda = true;
-                result.escaped = summary.escaped;
-                result.converted = summary.converted;
-                result.crossings = summary.crossings;
-            } catch (CudaTransportRetry const& error) {
-                result.retry = error.what();
-                return result;
-            }
-            for (uint32_t i = 0; i < count; ++i) {
-                auto const& t = tallies[i];
-                if (t.energy || t.incoming || t.momentum[0] || t.momentum[1] || t.momentum[2]) {
-                    result.deposits.push_back({i, {t.energy, t.momentum[0], t.momentum[1],
-                        t.momentum[2], t.incoming, t.incomingMoment}});
-                }
-            }
-
-            // The queue writes the input slot. Preserve that slot's original
-            // census ID while dropping absorbed and escaped histories.
-            result.rays = std::move(job.rays);
-            std::size_t survivors = 0;
-            for (std::size_t i = 0; i < rays.size(); ++i) {
-                auto const& ray = rays[i];
-                if (!ray.energy)
-                    continue;
-                auto& dst = result.rays[survivors++];
-                dst.index = result.rays[i].index;
-                std::copy_n(ray.position, 3, dst.position.begin());
-                std::copy_n(ray.direction, 3, dst.direction.begin());
-                dst.cell = static_cast<uint32_t>(ray.cell);
-                dst.energy = ray.energy;
-                dst.random = ray.randomState;
-                dst.remaining = ray.remaining;
-                dst.events = ray.events;
-            }
-            result.rays.resize(survivors);
-            return result;
+            return runBatch(*patch, job, owned, count, material(job));
         }
     };
 }    // namespace
+
+Result runCutCuda(std::shared_ptr<cuda_detail::Patch>& patch, Batch& job,
+    Grid const& grid, Config const& config, DiffusionFaces const& faces,
+    std::vector<double> const& fleck, std::vector<VelocityVector> const& frame,
+    std::size_t owned) {
+    std::vector<cuda_detail::Material> cells;
+    std::vector<cuda_detail::Slopes> slopes;
+    cuda_detail::CutData cuts;
+    if (!job.material.empty())
+        stage(patch, grid, config, owned, &faces, fleck, frame, cells, slopes, cuts);
+    if (!patch)
+        throw std::logic_error("Missing MCFLD CUDA cut-cell patch");
+    for (auto const& ray : job.rays)
+        if (ray.cell >= owned || diffusionFraction(grid, ray.cell) == 1.)
+            throw std::logic_error("MCFLD CUDA photon sent to an invalid leaf");
+    return runBatch(*patch, job, owned, grid.size(), cells, slopes,
+        job.material.empty() ? nullptr : &cuts);
+}
 
 std::shared_ptr<Worker> makeCudaWorker(Layout const& layout) {
     return std::make_shared<CudaWorker>(layout);

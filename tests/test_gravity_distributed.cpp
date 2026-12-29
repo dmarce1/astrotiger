@@ -19,6 +19,7 @@
 #include <hpx/hpx_init.hpp>
 
 #include "amr_collectives.hpp"
+#include "amr_gas_range.hpp"
 #include "amr_launch.hpp"
 #include "amr_poisson.hpp"
 #include "distributed_fft.hpp"
@@ -36,12 +37,14 @@ void check(bool success, char const *reason) {
         throw std::runtime_error(reason);
 }
 
-void fields(int dimensions, int order, Boundary boundary, int n = 8) {
+void fields(int dimensions, int order, Boundary boundary, int n = 8, Method method = Method::fft) {
     constexpr double length = 3.25, G = 0.625;
     int const g = order / 2, nz = dimensions == 2 ? 1 : n;
-    gravity::DistributedFft slab(n, length, G, boundary, dimensions, order);
+    using Split = gravity::DistributedFft::Split;
+    gravity::DistributedFft slab(n, length, G, boundary, dimensions, order,
+        method == Method::p3m ? Split::grid : Split::none);
     gravity::Solver serial(n, length, {.boundary = boundary, .order = order,
-        .gravitationalConstant = G, .method = Method::fft, .dimensions = dimensions});
+        .gravitationalConstant = G, .method = method, .dimensions = dimensions});
     int const first = slab.firstPlane(), end = first + slab.planeCount();
     bool ok = slab.spacing() == length / n &&
         slab.scalarSource().size() == std::size_t(end - first) * n * nz;
@@ -123,7 +126,8 @@ void periodicTree(int n) {
     // A console-only configuration error must fail collectively before
     // opening channels. The same instance must still accept a valid retry.
     if (n == 4) {
-        for (auto key : {"OCTOII_POISSON_REDUCTION", "OCTOII_POISSON_PLACEMENT"}) {
+        for (auto key : {"OCTOII_POISSON_REDUCTION", "OCTOII_POISSON_PLACEMENT",
+                 "OCTOII_POISSON_HALO", "OCTOII_POISSON_SMOOTH"}) {
             auto const *value = std::getenv(key);
             std::string const saved = value ? value : "";
             bool const present = value != nullptr;
@@ -183,6 +187,7 @@ void periodicTree(int n) {
         if (pass == 1)
             continue;
         auto const slabPhi = slab.potentialSlab();
+        check(gas_range::samePotential(slab, n), "Incorrect local multigrid potential layout");
         if (pass == 2) {
             check(!report.poissonCycles && !residual && slab.background() == source.front() &&
                 std::ranges::all_of(slabPhi, [](double v) { return v == 0.; }),
@@ -303,6 +308,72 @@ void isolatedMultigrid(int n, int degree) {
     }
 }
 
+// Reuse the same four solvers for changing, asymmetric sources. Exercise
+// thin slabs, empty ranks and the isolated sample cache on the second solve.
+template <typename Solver>
+void smoothing(int n) {
+    Solver base(n, 1., 1.), paired(n, 1., 1.), fine(n, 1., 1.), one(n, 1., 1.);
+    auto const save = [](char const *key) -> std::string {
+        auto const *value = std::getenv(key);
+        return value ? value : "";
+    };
+    auto const halo = save("OCTOII_POISSON_HALO"), smooth = save("OCTOII_POISSON_SMOOTH");
+    for (int pass = 0; pass < 2; ++pass) {
+        dist::Result control{};
+        auto const run = [&](Solver &solver, char const *exchange, char const *schedule,
+                             dist::Result &report) {
+            if (!dist::rank() && !pass) {
+                setenv("OCTOII_POISSON_HALO", exchange, 1);
+                setenv("OCTOII_POISSON_SMOOTH", schedule, 1);
+            }
+            auto source = solver.scalarSource();
+            for (size_t p = 0; p < source.size(); ++p) {
+                size_t const global = size_t(solver.firstPlane()) * n * n + p;
+                source[p] = 1. + double((global * (7 + pass) + pass) % 29) / 32.;
+            }
+            return solver.solve(report);
+        };
+        double const expected = run(base, "color", "full", control);
+        auto const compare = [&](Solver &solver, char const *schedule, bool exact) {
+            dist::Result report{};
+            double const residual = run(solver, "paired", schedule, report);
+            bool ok = residual >= 0 && residual <= 1.e-11;
+            if (exact) {
+                ok &= expected == residual && control.poissonCycles == report.poissonCycles;
+                if (dist::sites() > 2 && solver.planeCount())
+                    ok &= report.poissonPackets < control.poissonPackets;
+            }
+            auto const close = [&](double x, double y) {
+                return std::isfinite(x) && std::isfinite(y) &&
+                    (exact ? x == y : std::abs(x - y) <= 1.e-10 * std::max(1., std::abs(y)));
+            };
+            for (int i = base.firstPlane(); i < base.firstPlane() + base.planeCount(); ++i)
+                for (int j = 0; j < n; ++j)
+                    for (int k = 0; k < n; ++k) {
+                        ok &= close(solver.potential(i, j, k), base.potential(i, j, k));
+                        auto const a = solver.acceleration(i, j, k);
+                        auto const b = base.acceleration(i, j, k);
+                        for (int d = 0; d < 3; ++d)
+                            ok &= close(a[d], b[d]);
+                    }
+            check(ok, "Paired halo, source refresh or selective smoothing mismatch");
+        };
+        compare(paired, "full", true);
+        compare(fine, "fine", false);
+        compare(one, "one", false);
+    }
+    if (!dist::rank()) {
+        auto const restore = [](char const *key, std::string const &value) {
+            if (value.empty())
+                unsetenv(key);
+            else
+                setenv(key, value.c_str(), 1);
+        };
+        restore("OCTOII_POISSON_HALO", halo);
+        restore("OCTOII_POISSON_SMOOTH", smooth);
+    }
+}
+
 void wideScale() {
     if constexpr (std::numeric_limits<long double>::max_exponent >
             std::numeric_limits<double>::max_exponent) {
@@ -352,9 +423,66 @@ void wideForce(int d, int order) {
     check(ok, "Intermediate overflow in a finite distributed force");
 }
 
-void checkAdapter() {
+void checkP3mCorrection(int n) {
+    constexpr double length = 3.25, G = .625;
+    gravity::Solver grid(n, length, {.boundary = Boundary::periodic,
+        .gravitationalConstant = G, .method = Method::p3m});
+    dist::PeriodicPoisson field(n, length, G, 0, false, Method::p3m);
+    dist::PeriodicPoisson cloud(n, length, G, 0, false, Method::p3m, true);
+    int const first = field.firstPlane(), end = first + field.planeCount();
+    auto const fill = [&](auto local, int offset) {
+        std::size_t i = std::size_t(offset) * n * n;
+        for (double &v : local) {
+            v = 1.5 + std::cos(.723 * i) + (i == std::size_t(n) * n * n - 1 ? 5. : 0.);
+            ++i;
+        }
+    };
+    fill(cloud.scalarSource(), first);
+    fill(grid.scalarSource(), 0);
+    dist::Result expected{};
+    cloud.solve(expected);
+    grid.solve(grid.scalarSource());
+    for (bool correction : {true, false, true}) {
+        fill(field.scalarSource(), first);
+        dist::Result report{};
+        if (correction)
+            field.solveP3mCorrection(report);
+        else
+            field.solve(report);
+        bool ok = report.poissonCells == expected.poissonCells;
+        // Only the cloud FFT traffic is needed. The subtraction of the
+        // full stencil must not exchange a second set of density planes.
+        if (correction)
+            ok &= report.poissonBytes == expected.poissonBytes &&
+                report.poissonPackets == expected.poissonPackets &&
+                report.gravityBytes == expected.gravityBytes &&
+                report.gravityPackets == expected.gravityPackets;
+        auto const compare = [&](double value, double full, double clouds) {
+            double const error = correction ? value + full - clouds : value - full;
+            ok &= std::abs(error) < 2.e-12;
+        };
+        if (first != end)
+            for (int i = first - 1; i <= end; ++i)
+                for (int j = -1; j <= n; ++j)
+                    for (int k = -1; k <= n; ++k)
+                        compare(field.potential(i, j, k), grid.potential(i, j, k),
+                            cloud.potential(i, j, k));
+        for (int i = first; i < end; ++i)
+            for (int j = 0; j < n; ++j)
+                for (int k = 0; k < n; ++k) {
+                    auto const a = field.acceleration(i, j, k);
+                    auto const b = grid.acceleration(i, j, k);
+                    auto const c = cloud.acceleration(i, j, k);
+                    for (int d = 0; d < 3; ++d)
+                        compare(a[d], b[d], c[d]);
+                }
+        check(ok, "Distributed particle mesh difference or traffic mismatch");
+    }
+}
+
+void checkAdapter(Method method) {
     constexpr int n = 8;
-    dist::PeriodicPoisson field(n, 1., 1., 0, false, Method::fft);
+    dist::PeriodicPoisson field(n, 1., 1., 0, false, method);
     auto density = field.scalarSource();
     auto out = density.begin();
     for (int i = field.firstPlane(); i < field.firstPlane() + field.planeCount(); ++i)
@@ -363,6 +491,7 @@ void checkAdapter() {
     dist::Result traffic{};
     double const residual = field.solve(traffic);
     bool ok = residual == 0 && !field.device() && field.background() == 1.125;
+    ok &= gas_range::samePotential(field, n);
     for (int i = field.firstPlane(); i < field.firstPlane() + field.planeCount(); ++i) {
         auto const row = field.potentialRow(i, -1);
         ok &= row.size() == n && row.back() == field.potential(i, n - 1, -1);
@@ -391,7 +520,23 @@ int run(hpx::program_options::variables_map &options) {
         for (int d : {2, 3})
             for (int order : {2, 4, 6})
                 wideForce(d, order);
-        checkAdapter();
+        for (int order : {2, 4, 6})
+            for (auto boundary : {Boundary::periodic, Boundary::multipole, Boundary::james})
+                fields(3, order, boundary, 8, Method::p3m);
+        for (auto boundary : {Boundary::periodic, Boundary::multipole}) {
+            fields(3, 2, boundary, 2, Method::p3m);
+            fields(3, 4, boundary, 16, Method::p3m);
+        }
+        checkAdapter(Method::fft);
+        checkAdapter(Method::p3m);
+        checkP3mCorrection(2);
+        checkP3mCorrection(8);
+        for (int n : {8, 32}) {
+            smoothing<dist::PeriodicPoisson>(n);
+            smoothing<dist::IsolatedPoisson>(n);
+        }
+        check(gas_range::verify(1.), "Ordinary gas gather failed");
+        check(gas_range::verify(1.6e308), "Overflow in a finite gas-cell force");
         periodicTree(4);
         periodicTree(64);
         isolatedMultigrid(4, 0);
@@ -425,6 +570,11 @@ int run(hpx::program_options::variables_map &options) {
                         options.run.mode = mode;
                         problems::runGravity(options);
                     }
+                }
+                options.gravity.solver = Method::p3m;
+                for (auto mode : {"periodic", "multipole"}) {
+                    options.run.mode = mode;
+                    problems::runGravity(options);
                 }
                 options.run.mode = "multipole";
                 options.gravity.dimensions = 3;

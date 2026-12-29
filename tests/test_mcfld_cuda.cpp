@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../src/mcfld/distribution.hpp"
 #include "../src/mcfld/flight.hpp"
 #include "mcfld/cuda_transport.hpp"
 
@@ -323,6 +324,167 @@ TEST(McfldCuda, DiffusionMatchesCpuOnMultipleBlocksAndSplitFaces) {
             }
         }
     }
+}
+
+void compareCutCensus(std::vector<Packet> const& cpu, std::vector<Packet> const& gpu) {
+    ASSERT_EQ(cpu.size(), gpu.size());
+    for (std::size_t i = 0; i < gpu.size(); ++i) {
+        SCOPED_TRACE(i);
+        auto const& p = cpu[i];
+        auto const& q = gpu[i];
+        ASSERT_EQ(p.cell, q.cell);
+        ASSERT_EQ(p.randomState, q.randomState);
+        EXPECT_EQ(p.remaining, q.remaining);
+        EXPECT_NEAR((p.energy - q.energy).value(), 0., 2.e-13);
+        for (int d = 0; d < 3; ++d) {
+            EXPECT_NEAR((p.position[d] - q.position[d]).value(), 0., 2.e-11);
+            EXPECT_NEAR(p.direction[d], q.direction[d], 2.e-11);
+        }
+    }
+}
+
+TEST(McfldCuda, PeriodicSplitFaceAtCensus) {
+    if (!cudaTransportAvailable())
+        GTEST_SKIP() << "MCFLD needs a CUDA device with SM 6.0 or newer";
+    auto c = setup(true, RadiationMode::hybrid);
+    c.lightSpeed = make<Velocity>(1.);
+    c.subcellInterface = true;
+    Grid grid(c, refinedOrigin());
+    for (auto& gas : grid.gas)
+        gas.density = make<Density>(1.);
+    auto const target = grid.mesh->locate({0, 0, 0}, 1);
+    auto const source = grid.mesh->locate({1, 0, 0}, 0);
+    grid.diffusion[target] = 1;
+    auto& region = grid.diffusionRegion[target];
+    region.cut = true;
+    region.fraction = .5;
+    region.plane = cut_cell::Plane({0., 1., 0.}, make<Length>(.125));
+    region.centroid = cut_cell::centroid(diffusionPolyhedron(grid, target));
+    grid.kappaAbsorption[target] = make<MassOpacity>(48.);
+    std::vector<VelocityVector> frame(grid.size());
+    frame[target][0] = make<Velocity>(.02);
+    frame[target][1] = make<Velocity>(-.03);
+    std::vector<double> const fleck(grid.size(), 1.);
+    auto const dt = make<Time>(.125);
+    // At y=.125 the forward ray is tangent and stays in the MC region.
+    std::vector<Packet> gpu;
+    for (double y : {.0625, .125, .1875}) {
+        Position const start{make<Length>(.875), make<Length>(y), make<Length>(.125)};
+        gpu.push_back({start, {1., 0., 0.}, make<Energy>(1.), source, 37, dt});
+    }
+    auto cpu = gpu;
+    auto const faces = buildDiffusionFaces(grid, c);
+    auto const a = tracePackets(grid, c, faces, cpu, dt, fleck, frame, grid.size());
+    auto const b = transportCuda(grid, c, gpu, fleck, frame, dt, &faces);
+    compareCutCensus(cpu, gpu);
+    ASSERT_EQ(gpu.size(), 3u);
+    EXPECT_EQ(b.crossings, 3u);
+    EXPECT_EQ(gpu[0].cell, target);
+    EXPECT_EQ(gpu[1].cell, target);
+    EXPECT_LT(region.plane.signedDistance(gpu[1].position).value(), 0.);
+    EXPECT_EQ(gpu[1].randomState, 37u);
+    EXPECT_EQ(gpu[2].cell, source);
+    EXPECT_LT(gpu[2].direction[0], 0.);
+    EXPECT_GT(b.converted.value(), 0.);
+    EXPECT_NEAR((a.converted - b.converted).value(), 0., 2.e-13);
+    EXPECT_EQ(b.incomingMoment[target], Energy{});
+}
+
+TEST(McfldCuda, ObliqueFineCutRecoilAndTails) {
+    if (!cudaTransportAvailable())
+        GTEST_SKIP() << "MCFLD needs a CUDA device with SM 6.0 or newer";
+    auto c = setup(true, RadiationMode::hybrid);
+    c.lightSpeed = make<Velocity>(1.);
+    c.subcellInterface = true;
+    Grid grid(c, refinedOrigin());
+    for (auto& gas : grid.gas)
+        gas.density = make<Density>(1.);
+    auto const cell = grid.mesh->locate({1, 0, 0}, 1);
+    ASSERT_LT(cell, grid.size());
+    ASSERT_EQ(grid.level(cell), 1);
+    auto const center = grid.center(cell);
+    grid.diffusion[cell] = 1;
+    auto& r = grid.diffusionRegion[cell];
+    r.cut = true;
+    r.fraction = .5;
+    r.plane = cut_cell::Plane({1., 1., 0.}, center[0] + center[1]);
+    r.centroid = cut_cell::centroid(diffusionPolyhedron(grid, cell));
+    grid.kappaAbsorption[cell] = make<MassOpacity>(96.);
+
+    // Three optical depths to the plane, then 1/128 left to fly.
+    auto start = center;
+    start[0] -= make<Length>(.03125);
+    auto const dt = make<Time>(.0390625);
+    std::vector<double> const fleck(grid.size(), 1.);
+    std::vector<VelocityVector> const frame(grid.size());
+    std::vector<Packet> input;
+    for (std::uint64_t seed = 1; seed <= 256; ++seed)
+        input.push_back({start, {1., 0., 0.}, make<Energy>(1.), cell, seed, dt});
+
+    auto faces = buildDiffusionFaces(grid, c);
+    for (double const tail : {0., .75}) {
+        SCOPED_TRACE(tail);
+        c.interfaceTailFraction = tail;
+        auto cpu = input;
+        auto gpu = input;
+        auto const a = tracePackets(grid, c, faces, cpu, dt, fleck, frame, grid.size());
+        auto const b = transportCuda(grid, c, gpu, fleck, frame, dt);
+        ASSERT_EQ(b.crossings, input.size());
+        EXPECT_EQ(a.crossings, b.crossings);
+        EXPECT_EQ(a.interfaceAnalogTailEncounters, b.interfaceAnalogTailEncounters);
+        EXPECT_EQ(a.interfaceAnalogTailConversions, b.interfaceAnalogTailConversions);
+        EXPECT_EQ(b.interfaceUnderflowTerminations, 0u);
+        EXPECT_EQ(b.escaped, Energy{});
+        if (tail > 0.) {
+            EXPECT_EQ(b.interfaceAnalogTailEncounters, input.size());
+            EXPECT_GT(b.interfaceAnalogTailConversions, 0u);
+            EXPECT_LT(b.interfaceAnalogTailConversions, input.size());
+        } else {
+            EXPECT_EQ(b.interfaceAnalogTailEncounters, 0u);
+        }
+        EXPECT_EQ(gpu.size() + b.interfaceAnalogTailConversions, input.size());
+        compareCutCensus(cpu, gpu);
+        EXPECT_GT(b.converted.value(), 0.);
+        EXPECT_NEAR((a.converted - b.converted).value(), 0., 2.e-11);
+        EXPECT_NEAR((b.incoming[cell] - b.converted).value(), 0., 2.e-11);
+        EXPECT_NEAR((b.incomingMoment[cell] - .2 * b.converted).value(), 0., 2.e-11);
+        for (std::size_t i = 0; i < grid.size(); ++i) {
+            EXPECT_NEAR((a.materialEnergy[i] - b.materialEnergy[i]).value(), 0., 2.e-11);
+            EXPECT_NEAR((a.incoming[i] - b.incoming[i]).value(), 0., 2.e-11);
+            EXPECT_NEAR((a.incomingMoment[i] - b.incomingMoment[i]).value(), 0., 2.e-11);
+            for (int d = 0; d < 3; ++d)
+                EXPECT_NEAR((a.materialMomentum[i][d] - b.materialMomentum[i][d]).value(),
+                    0., 2.e-11);
+        }
+        auto energy = b.materialEnergy[cell] + b.converted;
+        auto momentum = b.materialMomentum[cell];
+        for (auto const& p : gpu) {
+            EXPECT_EQ(p.cell, cell);
+            EXPECT_LT(r.plane.signedDistance(p.position).value(), 0.);
+            EXPECT_LT(p.direction[0] + p.direction[1], 0.);
+            energy += p.energy;
+            for (int d = 0; d < 3; ++d)
+                momentum[d] += p.energy * p.direction[d] / c.lightSpeed;
+        }
+        double const incident = static_cast<double>(input.size());
+        EXPECT_NEAR(energy.value(), incident, 5.e-11);
+        for (int d = 0; d < 3; ++d)
+            EXPECT_NEAR(momentum[d].value(), d == 0 ? incident : 0., 5.e-11);
+    }
+
+    // An aperture veto must preserve the caller's original census and RNG.
+    auto invalid = faces;
+    invalid[cell].clear();
+    auto retry = input;
+    EXPECT_THROW(transportCuda(grid, c, retry, fleck, frame, dt, &invalid), CudaTransportRetry);
+    compareCutCensus(input, retry);
+    retry.resize(1);
+    retry.front().energy = make<Energy>(0x1p-1022);
+    auto const tiny = transportCuda(grid, c, retry, fleck, frame, dt, &faces);
+    EXPECT_TRUE(retry.empty());
+    EXPECT_EQ(tiny.interfaceUnderflowTerminations, 1u);
+    EXPECT_EQ(tiny.interfaceAnalogTailEncounters, 0u);
+    EXPECT_GT(tiny.converted.value(), 0.);
 }
 
 }    // namespace

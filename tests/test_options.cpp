@@ -72,6 +72,7 @@ TEST(Options, HpxRoundTrip) {
     sent.hydro.mhdCleaning = MhdCleaning::glm;
     sent.hydro.dualEnergy = {.pressureSwitch = 0.02, .updateSwitch = 0.3};
     sent.radiation.clightRsla = 4;
+    sent.radiation.fldPointwiseTarget = 5.e-10;
     sent.radiation.groupEdges = "2,5";
     sent.radiation.absorption = "1,2,3";
     sent.radiation.scattering = "0,1,0";
@@ -191,6 +192,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.hydro.dualEnergy.pressureSwitch, sent.hydro.dualEnergy.pressureSwitch);
     EXPECT_EQ(received.hydro.dualEnergy.updateSwitch, sent.hydro.dualEnergy.updateSwitch);
     EXPECT_EQ(received.radiation.clightRsla, sent.radiation.clightRsla);
+    EXPECT_EQ(received.radiation.fldPointwiseTarget, sent.radiation.fldPointwiseTarget);
     EXPECT_EQ(received.radiation.groupEdges, sent.radiation.groupEdges);
     EXPECT_EQ(received.radiation.absorption, sent.radiation.absorption);
     EXPECT_EQ(received.radiation.scattering, sent.radiation.scattering);
@@ -244,6 +246,8 @@ TEST(Options, HpxRebuildsLocalSahaProjection) {
     hydro.sahaDeuteratedOxygen = true;
     hydro.sahaOxygenIons = true;
     hydro.sahaDeuteratedOxygenIons = true;
+    hydro.sahaFormylIons = true;
+    hydro.sahaIsoformylIons = true;
     hydro.useLocalSaha();
 
     std::vector<char> buffer;
@@ -265,6 +269,8 @@ TEST(Options, HpxRebuildsLocalSahaProjection) {
     EXPECT_TRUE(received.hydro.sahaDeuteratedOxygen);
     EXPECT_TRUE(received.hydro.sahaOxygenIons);
     EXPECT_TRUE(received.hydro.sahaDeuteratedOxygenIons);
+    EXPECT_TRUE(received.hydro.sahaFormylIons);
+    EXPECT_TRUE(received.hydro.sahaIsoformylIons);
     EXPECT_LT(received.hydro.sahaProjection.deuterium, received.hydro.sahaProjection.charges.size());
     EXPECT_EQ(received.hydro.sahaProjection.deuterium, hydro.sahaProjection.deuterium);
     EXPECT_TRUE(received.hydro.localPlasma());

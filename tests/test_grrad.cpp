@@ -147,6 +147,14 @@ TEST(GrRad, BoostedLTEAndM1) {
     EXPECT_NEAR(drag.energy, dot(v, drag.momentum), 1.e-13);
 }
 
+#ifndef NDEBUG
+TEST(GrRad, DebugChecksAllMetricDerivatives) {
+    auto g = skew();
+    g.dSpatial[2][5] = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_THROW((void)Frame(g), std::domain_error);
+}
+#endif
+
 TEST(GrRad, InvalidStates) {
     auto g = skew();
     g.spatial[5] = -0.1;
@@ -219,6 +227,42 @@ TEST(GrRad, StiffAbsorptionFromVacuum) {
     EXPECT_GT(u[0], 0);
     EXPECT_NEAR(std::pow(t, 4) - u[0], 1.e-6 * u[0], 1.e-12);
     EXPECT_NEAR(u[0] + gas[valencia::tau], 2., 1.e-15);
+}
+
+TEST(GrRad, ExtremeFoLoweredBeamStress) {
+    // gamma_ij = 4 delta_ij. Lowering both pressure indices multiplies
+    // by four before the conformal factor returns the stress to scale.
+    constexpr double unit = 0x1p1023;
+    namespace gr = fo_ccz4;
+    auto g = gr::minkowski();
+    g[gr::logAlpha] = std::log(1. / 64);
+    g[gr::logPhi] = std::log(0.5);
+    Moments m{};
+    m.energy = m.flux[0] = m.pressure[0][0] = 1.125 * unit;
+    gr::State rate{};
+    addMatter(rate, g, Frame(g), m, {.frozenShift = false});
+    double const a = std::numbers::pi * 1.125 / 8;
+    EXPECT_NEAR(rate[gr::K] / unit, -a, 1.e-14);
+    EXPECT_NEAR(rate[gr::gammaHat] / unit, -4 * a, 1.e-14);
+    EXPECT_EQ(rate[gr::driver], rate[gr::gammaHat]);
+    EXPECT_NEAR(rate[gr::at(0, 0)] / unit, -2 * a / 3, 1.e-14);
+    EXPECT_NEAR(rate[gr::at(2, 2)] / unit, a / 3, 1.e-14);
+}
+
+TEST(GrRad, ExtremeFoRadiationCancelsIncomingRate) {
+    constexpr double unit = 0x1p1023;
+    auto g = fo_ccz4::minkowski();
+    g[fo_ccz4::logAlpha] = std::log(0.125);
+    Moments m{};
+    m.energy = 0.75 * unit;
+    for (int i = 0; i < 3; ++i) {
+        m.pressure[i][i] = m.energy / 3;
+    }
+    fo_ccz4::State rate{};
+    rate[fo_ccz4::K] = rate[fo_ccz4::theta] = unit;
+    addMatter(rate, g, Frame(g), m);
+    EXPECT_NEAR(rate[fo_ccz4::K] / unit, 1 - 0.75 * std::numbers::pi, 1.e-14);
+    EXPECT_EQ(rate[fo_ccz4::K], rate[fo_ccz4::theta]);
 }
 
 TEST(GrRad, DynamicRadiationStress) {
