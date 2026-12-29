@@ -31,9 +31,9 @@ def original(path):
         yield from (line for line in stream if line.startswith(NUMERICS + COST + SUMMARY))
 
 
-def records(path, owner=0, start=201, until=None, cost=False):
+def records(path, owner=0, start=201, until=None, cost=False, numeric=NUMERICS):
     active = False
-    prefixes = NUMERICS + COST if cost else NUMERICS
+    prefixes = numeric + COST if cost else numeric
     with path.open() as stream:
         for line in stream:
             if line.startswith("Replay "):
@@ -48,7 +48,7 @@ def records(path, owner=0, start=201, until=None, cost=False):
                 yield line
 
 
-def verify_summary(one, two):
+def verify_summary(one, two, *, first_veto=False):
     (a, ah), (b, bh) = read(one), read(two)
     require(a.keys() == b.keys() and ah == bh, "changed accepted or rejected history")
     require(a["Sheet coarse_"] == b["Sheet coarse_"], "changed accepted node scans")
@@ -59,7 +59,10 @@ def verify_summary(one, two):
             continue
         for k, v in a[name].items():
             if k in ("bytes", "buffers", "remote", "faces", "mixed", "veto_bytes", "veto_buffers"):
-                require(int(v) == 0 < int(b[name][k]), "missing remote work")
+                if first_veto and name != "Terminal veto ":
+                    require(int(v) == int(b[name][k]) == 0, "unexpected accepted work")
+                else:
+                    require(int(v) == 0 < int(b[name][k]), "missing remote work")
             elif k != "sites":
                 require(v == b[name][k], "changed physics or retry counts")
     return a, int(a[key]["steps"])
@@ -74,7 +77,7 @@ def bound(line):
     return x, y, a, b
 
 
-def balance(line):
+def balance(line, *, faces=3):
     data = fields(line)
     cold, fixed, velocity, receivers, donors, pairs, pivots, retained = (
         int(data[k]) for k in ("cold", "fixed", "velocity", "receivers", "donors",
@@ -85,7 +88,7 @@ def balance(line):
             and 0 < pivots <= 512 and retained > 0 and 0 <= gap < 1.e-7
             and 0 <= residual < 2.e-15, "invalid pressure fit")
     if receivers:
-        require(max(receivers, donors) <= pairs <= 3 * receivers and donors > 0 and
+        require(max(receivers, donors) <= pairs <= faces * receivers and donors > 0 and
                 0 < largest <= moved * 4096 and math.isfinite(moved) and 0 < upper < .12375 - 1.e-8,
                 "unjustified energy transfer")
     else:
