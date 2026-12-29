@@ -437,6 +437,7 @@ int slip(std::string mode) {
         Links links;
         if (mode.starts_with("Seam")) seam::exercise(links, mode);
         else if (mode.starts_with("Wave")) wave::exercise(links, mode);
+        else if (mode.starts_with("Remap")) dispersion::remapCases(links, mode);
         else if (mode.starts_with("Split")) dispersion::splitCases(links, mode);
         else if (mode.starts_with("Dispersion")) dispersion::exercise(links, mode);
         else if (mode.starts_with("Stiff")) stiff::exercise(links, mode);
