@@ -1,4 +1,4 @@
-# Fixed synchronized physical MHD shock tubes.
+# Fixed synchronized MHD shock tubes and periodic volumes.
 add_library(amr_mhd_tube STATIC src/amr_mhd_tube.cpp src/amr_volume_mhd_tube.cpp)
 target_link_libraries(amr_mhd_tube PUBLIC amr_parallel)
 target_compile_options(amr_mhd_tube PRIVATE ${CXX_FLAGS}
@@ -6,7 +6,7 @@ target_compile_options(amr_mhd_tube PRIVATE ${CXX_FLAGS}
 target_link_libraries(octoII PRIVATE amr_mhd_tube)
 
 if(BUILD_TESTING)
-  foreach(kind IN ITEMS mhd_tube volume_mhd_tube)
+  foreach(kind IN ITEMS mhd_tube volume_mhd_tube mhd_periodic)
     set(check amr_${kind}_tests)
     add_executable(${check} tests/test_amr_${kind}.cpp)
     target_link_libraries(${check} PRIVATE amr_mhd_tube)
