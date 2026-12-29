@@ -103,3 +103,45 @@ Relativity,Head-on initial data,16.5,54,https://github.com/dmarce1/octoII/blob/4
 Stellar dynamics,Radial damping study,16.6,55,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/benchmark/nodal_hermite_radial.md#L11-L35
 Hydrodynamics,Pressure bound experiment,16.6,55,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/benchmark/bow_shock_shaped.md#L190-L224
 GPU,ADER device comparison,16.6,55,https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/benchmark/cuda_hydro/ader_pascal.md#L82-L106
+AMR,Coarse shadow comparison and tagging,17.1,55,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/include/amr_shadow.hpp#L176-L222
+AMR,Primitive jump indicators,17.1,55,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/include/primitive_jumps.hpp#L16-L54
+Hydrodynamics,FS2 troubled-cell detector,17.1,55,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/include/hyper_subgrid/limiter.ipp#L224-L243
+Hydrodynamics,Adaptive nodal Euler on Lobatto points,17.1,55,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/README.md#L7470-L7525
+MHD,Three-dimensional tube on adaptive cells,17.1,55,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/amr_volume_mhd_tube.cpp#L60-L113
+MHD,Constrained transport and donor restart check,17.1,55,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/benchmark/amr_mhd_donor_restart.md#L59-L73
+Dust,Joint drag impulse for multiple sizes,17.2,56,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/include/dust_drag.hpp#L243-L319
+Dust,Displaced refinement and slip dispersion study,17.2,56,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/benchmark/amr_dust_slip/README.md#L763-L795
+Dust,Gray radiation pressure and work,17.2,56,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/include/dust_radiation_pressure.hpp#L60-L161
+Dust,Radiation transfer across mesh levels,17.2,56,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/include/amr_dust_radiation.hpp#L186-L246
+Microphysics,Molecular equilibrium inventories,17.2,56,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/saha_inventory.ipp#L80-L136
+Microphysics,Isotopologues and optional Saha families,17.2,56,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/README.md#L1524-L1565
+AMR,Problem coverage inventory,17.3,57,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/benchmark/amr_coverage.json#L127-L145
+Radiation,Adaptive Cartesian sphere moments,17.3,57,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/include/amr_volume_sphere.hpp#L346-L413
+Radiation,Volume radiation moments,17.3,57,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/volume_radiation.cpp#L526-L544
+Radiation,Radial equilibrium sphere,17.3,57,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/amr_equilibrium_sphere.hpp#L187-L217
+Radiation,Ensman shock comparison,17.3,57,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/amr_ensman.hpp#L245-L281
+Radiation,Group ownership in flux-limited diffusion,17.3,57,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/fld_group_owner.cpp#L167-L191
+Radiation,Group chain tolerance tests,17.3,57,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/tests/test_fld_group_owner_chain.ipp#L121-L175
+Radiation,Local diffusion in the Monte Carlo hybrid,17.3,57,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/mcfld/diffusion.cpp#L337-L394
+Radiation,Distributed diffusion in the Monte Carlo hybrid,17.3,57,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/mcfld/distributed_diffusion.cpp#L290-L312
+Cosmology,Initial Fourier modes for 2LPT,17.4,58,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/lpt/modes.hpp#L32-L64
+Dark matter,Slab particle field sampling,17.4,58,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/include/amr_slab_particles.hpp#L207-L328
+Cosmology,Past light cone crossings,17.4,58,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/lightcone.cpp#L34-L111
+Cosmology,Projected sky maps,17.4,58,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/lightcone_map.cpp#L41-L88
+Dark matter,Phase space grouping,17.4,58,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/rockstar_phase.cpp#L160-L175
+Dark matter,Halo catalogue construction,17.4,58,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/rockstar_catalogue.cpp#L393-L429
+Relativity,Linear scalar vector and tensor fields,17.5,58,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/linear_gr_svt.cpp#L87-L125
+Relativity,Equilibrium subtraction in the DG update,17.5,58,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/include/fo_ccz4_dg.hpp#L562-L631
+Relativity,Poloidal seed for the stellar equilibrium,17.5,58,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/tov.cpp#L245-L268
+Relativity,BSk24 analytic and numerical curl comparison,17.5,58,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/README.md#L3962-L4018
+Relativity,Orbital puncture constraint norms,17.5,58,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/binary_inspiral.cpp#L263-L296
+Relativity,Binary constraint and horizon diagnostics,17.5,58,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/benchmark/binary_inspiral.md#L91-L141
+Relativity,Neutron star visualization controls,17.5,58,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/benchmark/movie_review/stars/README.md#L123-L148
+Gravity,Slab multigrid communication routes,17.6,59,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/amr_poisson.cpp#L684-L720
+Gravity,Multinode reduction comparison,17.6,59,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/benchmark/gravity_compare/qb_multigrid/trees.md#L132-L154
+Hydrodynamics,One-way species traces,17.6,59,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/include/species.hpp#L555-L570
+GPU,Species donor reuse on mortars,17.6,59,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/cuda_species_mortar.cuh#L1-L23
+Gravity,Vectorized isolated multipole packets,17.6,59,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/src/gravity_fmm_isolated.hpp#L43-L94
+Hydrodynamics,Block floating-point Lobatto experiment,17.6,59,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/benchmark/dg_bfp/README.md#L31-L45
+Radiation,Reusing the M1 pressure in three directions,17.6,59,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/benchmark/amr_radiation_moments/README.md#L439-L483
+GPU,Matched A100 planar ADER comparison,17.6,59,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/benchmark/cuda_hydro/ader_ampere.md#L82-L108

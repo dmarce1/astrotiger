@@ -30,7 +30,7 @@ def inventory(name="octoII"):
 def index():
     audit = (HERE / "equation_audit.md").read_text()
     rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
-    assert len(rows) == 82
+    assert len(rows) == 88
     assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
     assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
 
@@ -152,6 +152,49 @@ def cold_segment():
         rho0, r0, e0 = rho, r, e
 
 
+def adaptive_checks():
+    # Restriction precedes the absolute value. A constant rescaling cancels.
+    for r in (2, 3):
+        fine = list(range(1, r*r + 1))
+        mean = F(sum(fine), len(fine))
+        coarse = mean * F(7, 8)
+        assert abs(mean-coarse)/max(mean, coarse) == F(1, 8)
+
+    # One dust cell, two sizes and two unequal, oppositely illuminated regions.
+    dt, c, ratio = F(1, 4), 3, F(2)
+    grains = [(2, F(1, 2), 3), (1, F(3, 4), -2)]  # rho, kappa, p
+    beams = [(F(1, 3), 4), (F(2, 3), -1)]
+    chi = sum(rho*k for rho, k, p in grains)
+    damping = 1 / (1 + dt*c*chi/ratio)
+    impulse = dt * sum(w*h*damping for w, h in beams)
+    loss = ratio * sum(w*h*(1-damping) for w, h in beams) / c
+    assert loss == chi*impulse
+    kinetic, debit = F(0), F(0)
+    for rho, k, p in grains:
+        dp = rho*k*impulse
+        kinetic += ((p+dp)**2-p*p)/(2*rho)
+        debit += sum(w*dt*h*damping*k*(p+dp/2)/ratio for w, h in beams)
+    assert kinetic == ratio*debit
+
+    # Two volumes (1,4), conductance 2. Invert V+L exactly.
+    for r1, r2 in ((1, -5), (3, 0), (-1, -4)):
+        e = max(abs(F(6*r1+2*r2, 14)), abs(F(2*r1+3*r2, 14)))
+        assert e <= max(abs(r1), F(abs(r2), 4))
+        assert e*e <= r1*r1 + F(r2*r2, 4)
+
+    # A cone of radius 3-2f meets a receding particle at radius 2+f.
+    f = F(1, 3)
+    assert 0 < f <= 1 and 2+f == (1-f)*3 + f
+    # Transverse projector for k=(3,4,0) and its trace removal.
+    k = (3, 4, 0)
+    p = [[int(i == j)-F(k[i]*k[j], 25) for j in range(3)] for i in range(3)]
+    assert all(sum(x*y for x, y in zip(row, k)) == 0 for row in p)
+    assert sum(p[i][i] for i in range(3)) == 2
+    for i in range(3):
+        for j in range(3):
+            assert sum(p[i][l]*p[l][j] for l in range(3)) == p[i][j]
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Enable Python assertions to run equation checks.")
@@ -161,4 +204,5 @@ if __name__ == "__main__":
     radiation()
     gravity_and_diagnostics()
     cold_segment()
-    print("82 indexed equations and selected independent algebra checks passed.")
+    adaptive_checks()
+    print("88 indexed equations and selected independent algebra checks passed.")

@@ -16,7 +16,7 @@ These are test assignments. Build options can remove a route, and the catalog do
 For example, the \nextguide{src/amr_problem_options.hpp}{fixed-volume controls} include 15 gas and eight magnetic cases on synchronized CPU octrees with a single $2{:}1$ refinement and first-order spatial reconstruction.
 The magnetic subset uses HLLD and CT.
 The Gaussian $\mathrm{P}_N$ options on distributed AMR select only $\mathrm{P}_1$ on the CPU.
-The three-dimensional Cartesian emitting sphere admits $\M{1}$ through $\M{3}$ in the first-order distributed calculation. The uniform $\M{4}$ solver does not extend this range.
+The three-dimensional Cartesian emitting sphere admits $\M{1}$ through $\M{3}$ in the first-order distributed calculation. Section~\ref{sec:adaptive_light} describes the later $\M{4}$ extension.
 In the \nextguide{benchmark/amr_radiation_moments/README.md}{mixed-grid sphere check}, a separate update resolved the face intersections on a fine index lattice but reused the angular closure.
 For one to three HPX localities, the maximum absolute discrepancy was at most $\pow{5.56}{-16}$.
 The test isolates transport and restriction errors while leaving any error common to both closure evaluations undetected.
@@ -105,7 +105,7 @@ The advected labels supply nuclear inventories. Equilibration does not overwrite
 The solver allocates lithium between the free stages and the H and D forms of each hydride, and partitions oxygen between the free stages and all three oxygen-bearing molecules.
 Each water molecule removes two free particles relative to its constituent neutral atoms. Each CO or OH molecule removes one.
 The output normalizes the four lithium hydride populations by the combined number of H and D nuclei, but the oxygen fractions by the number of oxygen nuclei.
-At this revision OH and water use protium.
+At this revision OH and water use protium. Section~\ref{sec:mixture} extends the equilibrium to deuterated molecules.
 
 The \nextguide{src/saha_molecules.ipp}{internal sums} approximate rovibrational populations by positive groups of Boltzmann factors. The ionic LiD spectrum is an isotope-scaled estimate.
 The CO and OH fits use NASA Glenn thermodynamic data \citep{mcbride2002}. The water fit uses the partition sum and moments of \citet[Table~II]{vidler2000}.
@@ -137,7 +137,7 @@ If the local polynomial cannot be used, the first-order fallback uses subcells w
 Corrections to enforce the atmosphere and the cold energy bound are accounted for separately.
 
 With $G=c=M_\odot=1$, a central density of 0.00109478934 gives a cold star of gravitational mass $1.4\,M_\odot$ and areal radius 12.575~km.
-In the \nextguide{README.md}{order-three evolution check} on MrCharlie, the box side was 32, the Courant factor 0.25 and the shock threshold 0.2.
+In the \nextguide{README.md}{original order-three evolution check} on MrCharlie, the box side was 32, the Courant factor 0.25 and the shock threshold 0.2.
 At $t=2$ the magnitude of the central density change decreased on both sequences, but the drift reversed sign between 12 and 16 elements per axis (Table~\ref{tab:tovdrift}).
 A small absolute drift on the two finest grids does not establish third-order convergence, and the seed itself perturbs the equilibrium.
 \input{stellar_drift}

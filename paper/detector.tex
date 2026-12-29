@@ -1,0 +1,16 @@
+\begin{table}[!ht]
+\centering
+\caption{Effect of Selective Limiting on a Newtonian DG Step Sequence}\label{tab:fs}
+\begin{tabular}{llrrrr}
+\toprule
+Gas and problem & Stepper & $t_0$ (ms) & $t_s$ (ms) & Paired ratio & $\Delta L^1_\rho$ (\%) \\
+\midrule
+Ideal, Sod & RK & 85.32 & 76.41 & 1.121 & +0.054 \\
+Ideal, Sod & ADER & 111.23 & 109.01 & 1.013 & +0.331 \\
+Ideal, Contact & RK & 101.15 & 83.22 & 1.213 & -26.300 \\
+Ideal, Contact & ADER & 137.31 & 132.93 & 1.032 & -17.425 \\
+Helmholtz, Contact & RK & 20.05 & 41.16 & 0.484 & -19.775 \\
+\bottomrule
+\end{tabular}
+\tablecomments{The two times are separate medians with a full sweep and with the detector, respectively. The ratio is the median of six paired values of $t_0/t_s$. Positive error changes denote a larger density error with the detector.}
+\end{table}
