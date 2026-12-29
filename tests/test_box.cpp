@@ -222,6 +222,27 @@ TEST(Box, LinearOffsetChecksTheProductAndFinalSum) {
     EXPECT_THROW(plane.flatten({1, Limit::min()}), std::overflow_error);
 }
 
+TEST(Box, TraversalDoesNotNeedARepresentableLinearSpan) {
+    using Limit = std::numeric_limits<std::ptrdiff_t>;
+    constexpr Box<1> a(Limit::min(), 1), b(-2, Limit::max());
+    struct Stop {};
+    auto const pair = [](auto const& x, auto const& y) {
+        EXPECT_EQ(x[0], Limit::min());
+        EXPECT_EQ(y[0], -2);
+        throw Stop{};
+    };
+    EXPECT_THROW(forEach(a, b, pair), Stop);
+    EXPECT_THROW(forEach(a, Box<1>(Limit::min(), 0), pair), std::invalid_argument);
+    auto const pack = []<int width>(auto const& first) {
+        EXPECT_EQ(width, 4);
+        EXPECT_EQ(first[0], Limit::min());
+        throw Stop{};
+    };
+    EXPECT_THROW(forEachSimd<4>(a, pack), Stop);
+    Box<2> const empty{{0, Limit::min()}, {0, 1}};
+    forEach(empty, empty, [](auto, auto) { FAIL(); });
+}
+
 TEST(Box, IntegralSpanMustFitTheOffsetType) {
     using Limit = std::numeric_limits<std::ptrdiff_t>;
     constexpr Box<1> row(Limit::min(), 0);

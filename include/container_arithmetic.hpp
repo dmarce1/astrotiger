@@ -281,17 +281,22 @@ constexpr T truncateEntry(F value) {
     return static_cast<T>(whole);
 }
 
-// Keep scalar rounding within the consecutive integer range. For wider
-// integers the conversion to the scale type can lose low bits,
-// even turning UINT64_MAX * 1.0 into an apparent overflow. Use the
-// exact binary ratio there and truncate only the final magnitude.
+// Keep scalar rounding within the consecutive integer range. Outside
+// it, either the input conversion or rounding the scaled result can
+// lose low bits. Truncate the exact binary ratio in those cases.
 template <bool divide, typename Result, typename T, typename F>
 constexpr Result scaledEntry(T x, F scale) {
+    constexpr auto overflow = "Scaled integer entry out of range";
+    // A nonzero integer scaled by at least 2^64 cannot fit any entry.
+    // Reject it before evaluating a potentially overflowing float operation.
+    if (x != 0 && (divide ? std::abs(scale) <= F(0x1p-64) : std::abs(scale) >= F(0x1p64)))
+        throw std::overflow_error(overflow);
+    F const value = divide ? x / scale : x * scale;
     if constexpr (std::is_integral_v<T> &&
         std::numeric_limits<T>::digits > std::numeric_limits<F>::digits) {
         constexpr auto consecutive = __int128_t(1) << std::numeric_limits<F>::digits;
-        if ((__int128_t(x) > consecutive || __int128_t(x) < -consecutive) &&
-            scale != 0 && std::isfinite(scale)) {
+        if ((__int128_t(x) > consecutive || __int128_t(x) < -consecutive ||
+                std::abs(value) >= F(consecutive)) && scale != 0 && std::isfinite(scale)) {
             using U = __uint128_t;
             int exponent;
             auto const fraction = std::frexp(std::abs(scale), &exponent);
@@ -301,7 +306,6 @@ constexpr Result scaledEntry(T x, F scale) {
             int const shift = 64 - exponent;
             if (divide ? shift < 0 : shift >= 128)
                 return 0;
-            constexpr auto overflow = "Scaled integer entry out of range";
             if (shift < 0 || shift >= 128)
                 throw std::overflow_error(overflow);
             U const magnitude = x < 0 ? U(-__int128_t(x)) : U(x);
@@ -319,7 +323,7 @@ constexpr Result scaledEntry(T x, F scale) {
             return checkedEntry<Result>(negative ? -__int128_t(whole) : __int128_t(whole));
         }
     }
-    return truncateEntry<Result>(divide ? x / scale : x * scale);
+    return truncateEntry<Result>(value);
 }
 
 template <bool subtract, typename T>

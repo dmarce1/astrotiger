@@ -155,6 +155,15 @@ TEST(Util, BinomialIndexMustAllowTheNextIncrement) {
     EXPECT_EQ(binco(0x1p54, 0x1p54), 1.);
 }
 
+TEST(Util, IntegerSquaresCheckTheResultType) {
+    static_assert(sqr(-46340) == 2147395600);
+    static_assert(sqr(std::uint16_t(255)) == 65025);
+    EXPECT_THROW(sqr(46341), std::overflow_error);
+    EXPECT_THROW(sqr(std::uint16_t(65535)), std::overflow_error);
+    EXPECT_THROW(sqr(65536u), std::overflow_error);
+    EXPECT_EQ(sqr(-1.5), 2.25);
+}
+
 TEST(Util, IntegerPowersCheckTheResultType) {
     static_assert(ipow(-2, 31) == std::numeric_limits<int>::min());
     static_assert(ipow(-1, std::numeric_limits<int>::min()) == 1);
@@ -190,6 +199,36 @@ TEST(Util, IntegerScalingRetainsLowBitsUntilTruncation) {
     EXPECT_EQ(wide[0], high / 4 * 3 + 2);
     EXPECT_EQ(wide[1], high / 4 * 3);
     EXPECT_THROW(wide *= 2., std::overflow_error);
+}
+
+TEST(Util, PreciselyRepresentableInputsCanHaveWideScaledResults) {
+    std::array x{16777215, -16777215};
+    x *= 3.f;
+    EXPECT_EQ(x, (std::array{50331645, -50331645}));
+    x = {16777213, -16777213};
+    x /= .75f;
+    EXPECT_EQ(x, (std::array{22369617, -22369617}));
+    Matrix<int, 2, 1> m{65535, -65535};
+    m *= 32768.5f;
+    EXPECT_EQ(m(0), std::numeric_limits<int>::max());
+    EXPECT_EQ(m(1), -std::numeric_limits<int>::max());
+    std::array wide{9007199254740991LL, -9007199254740991LL};
+    wide *= 3.;
+    EXPECT_EQ(wide, (std::array{27021597764222973LL, -27021597764222973LL}));
+}
+
+TEST(Util, ScaleRangeErrorsDoNotRaiseFloatingPointOverflow) {
+    volatile int initial = 8;
+    std::array<int, 1> a{initial};
+    std::feclearexcept(FE_ALL_EXCEPT);
+    EXPECT_THROW(a *= std::numeric_limits<float>::max(), std::overflow_error);
+    EXPECT_THROW(a /= std::numeric_limits<float>::min(), std::overflow_error);
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    EXPECT_EQ(a[0], 8);
+    a[0] = 0;
+    a *= std::numeric_limits<float>::max();
+    a /= std::numeric_limits<float>::min();
+    EXPECT_EQ(a[0], 0);
 }
 
 TEST(Matrix, IntegerScalingControlsExtremeExponentsAndSigns) {

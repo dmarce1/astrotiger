@@ -50,6 +50,17 @@ struct Box {
         return upper_[d];
     }
 
+    // A difference of two ordered signed bounds fits the corresponding
+    // unsigned type, even if the public linear offset cannot hold it.
+    constexpr auto axisLength(int d) const {
+        if constexpr (std::signed_integral<T> && sizeof(T) == sizeof(Offset)) {
+            using U = std::make_unsigned_t<Offset>;
+            return lower_[d] < upper_[d] ? U(upper_[d]) - U(lower_[d]) : U{};
+        } else {
+            return lower_[d] < upper_[d] ? Offset(upper_[d]) - lower_[d] : Offset{};
+        }
+    }
+
     constexpr Offset span(int d) const {
         auto const width = axisLength(d);
         if constexpr (std::signed_integral<T> && sizeof(T) == sizeof(Offset)) {
@@ -404,17 +415,6 @@ private:
     template <int, typename>
     friend struct Box;
 
-    // A difference of two ordered signed bounds fits the corresponding
-    // unsigned type, even if the public linear offset cannot hold it.
-    constexpr auto axisLength(int d) const {
-        if constexpr (std::signed_integral<T> && sizeof(T) == sizeof(Offset)) {
-            using U = std::make_unsigned_t<Offset>;
-            return lower_[d] < upper_[d] ? U(upper_[d]) - U(lower_[d]) : U{};
-        } else {
-            return lower_[d] < upper_[d] ? Offset(upper_[d]) - lower_[d] : Offset{};
-        }
-    }
-
     constexpr Offset extentProduct(Offset a, int d) const {
         // A zero stride or leading offset needs no span. Even an axis
         // wider than the offset type contributes exactly zero here.
@@ -555,7 +555,7 @@ constexpr void visitPacks(Box<D, T> const& box, F&& body) {
     if constexpr (D == 0) {
         body.template operator()<1>(typename Box<D, T>::Point{});
     } else if (!box.empty()) {
-        auto const remainder = box.span(D - 1) % maxWidth;
+        int const remainder = int(box.axisLength(D - 1) % maxWidth);
         auto const stop = box.upperBound(D - 1) - remainder;
         auto const row = [&](auto& index) {
             auto& i = index.back();
@@ -595,14 +595,17 @@ constexpr void revForEach(Box<D, T> const& box, F&& body) {
 
 template <int D, std::integral T, typename F>
 constexpr void forEach(Box<D, T> const& a, Box<D, T> const& b, F&& body) {
-    if (a.span() != b.span()) {
-        throw std::invalid_argument("forEach requires matching box shapes");
+    for (int d = 0; d < D; ++d) {
+        if (a.axisLength(d) != b.axisLength(d))
+            throw std::invalid_argument("forEach requires matching box shapes");
     }
     forEach(a, [&](auto const& index) {
-        using Offset = typename Box<D, T>::Offset;
+        // The paired coordinate fits T, but the distance from its origin
+        // can exceed the signed offset range.
+        using U = std::make_unsigned_t<typename Box<D, T>::Offset>;
         typename Box<D, T>::Point other;
         for (int d = 0; d < D; ++d) {
-            other[d] = b.lowerBound(d) + (Offset(index[d]) - a.lowerBound(d));
+            other[d] = T(U(b.lowerBound(d)) + (U(index[d]) - U(a.lowerBound(d))));
         }
         body(index, other);
     });

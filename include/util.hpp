@@ -149,7 +149,10 @@ inline constexpr T factorial(int n) {
 
 template <typename T>
 inline constexpr T sqr(T r) {
-    return r * r;
+    if constexpr (std::is_integral_v<T>)
+        return ipow(r, 2);
+    else
+        return r * r;
 }
 
 template <typename T>
