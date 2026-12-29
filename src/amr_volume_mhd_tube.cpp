@@ -224,6 +224,10 @@ double Grid::fluxes() {
 bool Grid::trial(double dt, double& div) {
     std::fill(divergence.begin(), divergence.end(), 0.);
     std::fill(next.begin(), next.end(), Zone{});
+    // All jumps use the fine spacing. Keep dt / h rounded as in the
+    // native update and recompute both scales on every rejected-step retry.
+    std::array const h{1. / width, 1. / (2 * width)};
+    std::array const scale{dt / h[0], dt / h[1]};
     // Face attachment depends on ownership, even for open tubes. Use
     // the global flux order and skip faces used only by edge stencils.
     for (int id : order) {
@@ -238,9 +242,9 @@ bool Grid::trial(double dt, double& div) {
             return first;
         };
         double const da = line(0) - line(1), db = line(2) - line(3);
-        int const n = f.jump ? 2 * width : layers[coords[l >= 0 && l < owned ? l : r][0]].n;
+        bool const fine = f.jump || layers[coords[l >= 0 && l < owned ? l : r][0]].n != width;
         double b = cells[f.donor()].b[f.field];
-        if (l >= 0) b += (dt / (1. / n)) * (db - da);
+        if (l >= 0) b += scale[fine] * (db - da);
         if (l >= 0 && l < owned) {
             next[l].b[d] += f.leftWeight() * b;
             next[l].u[5 + d] += f.leftWeight() * b;
@@ -255,10 +259,10 @@ bool Grid::trial(double dt, double& div) {
     bool valid = true;
     for (int p = 0; p < owned; ++p) {
         auto& u = next[p].u;
-        double const h = 1. / layers[coords[p][0]].n;
-        for (int k = 0; k < 5; ++k) u[k] = cells[p].u[k] + (dt / h) * change[p][k];
+        bool const fine = layers[coords[p][0]].n != width;
+        for (int k = 0; k < 5; ++k) u[k] = cells[p].u[k] + scale[fine] * change[p][k];
         for (int k = 5; k < 8; ++k) u[k] *= .5;
-        div = std::max(div, std::abs(divergence[p]) / h);
+        div = std::max(div, std::abs(divergence[p]) / h[fine]);
         valid &= u.sanityCheck();
     }
     return valid;
