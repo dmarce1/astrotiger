@@ -57,6 +57,16 @@ Conserved fromPrimitive(fo_ccz4::State const &g, Primitive const &v, Eos eos) {
     double const w = 1 / std::sqrt(1 - v2);
     double const u2 = w * w * v2;
     double const density = v.rho * w;
+    // In a hot boost even rho W (W v)^2 can overflow before division
+    // by W+1. Allow headroom for both W^2 and 1/(gamma-1).
+    if (std::max(density, v.pressure) >= 0x1p900 && !eos.hybrid) [[unlikely]] {
+        double const thermal = v.pressure / (gamma - 1);
+        double const excess = density * (u2 / (w + 1)) + thermal * (1 + gamma * u2);
+        // Each densitized term fits separately, but their sum need not.
+        double const quarter = volume * (0.25 * density + 0.25 * excess + 0.25 * v.pressure);
+        return {quarter * (4 * lower[0]), quarter * (4 * lower[1]), quarter * (4 * lower[2]),
+            volume * density, volume * excess};
+    }
     // As in SRHDState, avoid subtracting rest energy in a cold flow.
     double const excess = detail::fluidExcess(v.rho, v.pressure, w, u2, eos);
     double const inertia = volume * (density + excess + v.pressure);
@@ -126,19 +136,31 @@ Point::Point(fo_ccz4::State const &g, Conserved const &u, Eos eos,
     auto const gas = radial.primitive(gamma);
     primitive.rho = gas.rho;
     primitive.pressure = gas.pressure;
-    double const inertia = energy + gas.pressure;
-    for (int i = 0; i < 3; ++i) {
-        primitive.velocity[i] = raised[i] / inertia;
-    }
+    // Only ratios enter the velocity and characteristics. For gamma <= 2,
+    // p <= (gamma-1) E, so quarter units suffice for E+p and rho h even
+    // at the top of the double range. Keep the stored primitives unscaled.
+    auto const setKinematics = [&](double scale) {
+        double const p = scale * gas.pressure;
+        double const rho = scale * gas.rho;
+        double const inertia = scale * energy + p;
+        for (int i = 0; i < 3; ++i) {
+            primitive.velocity[i] = (scale * raised[i]) / inertia;
+        }
 
-    // Banyuls et al. (1997), Valencia characteristics. a = c_s^2 / W^2,
-    // b = 1 - c_s^2. Evaluate b without cancellation for hot gamma = 2 gas.
-    double const thermal = (gamma / (gamma - 1)) * gas.pressure;
-    double const a = gamma * gas.pressure / inertia;
-    double const b = (gas.rho + (2 - gamma) * thermal) / (gas.rho + thermal);
-    double const inverse = 1 / (a + b);
-    acousticWeight_ = a * inverse;
-    advectiveWeight_ = b * inverse;
+        // Banyuls et al. (1997), Valencia characteristics. a = c_s^2 / W^2,
+        // b = 1 - c_s^2. Evaluate b without cancellation for hot gamma = 2 gas.
+        double const thermal = (gamma / (gamma - 1)) * p;
+        double const a = gamma * p / inertia;
+        double const b = (rho + (2 - gamma) * thermal) / (rho + thermal);
+        double const inverse = 1 / (a + b);
+        acousticWeight_ = a * inverse;
+        advectiveWeight_ = b * inverse;
+    };
+    if (energy >= 0x1p1022) [[unlikely]] {
+        setKinematics(0.25);
+    } else {
+        setKinematics(1.);
+    }
 }
 
 Conserved Point::flux(fo_ccz4::State const &g, Conserved const &u, int axis) const {
