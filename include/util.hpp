@@ -86,9 +86,24 @@ inline constexpr T binco(T n, T k) {
         if (k == 0) {
             return kOne;
         }
-        if (k < 0 || k > n) {
+        if (k < 0)
             return T(0);
+        if constexpr (std::is_signed_v<T>) {
+            if (n < 0) {
+                // C(n,k) = (-1)^k C(k-n-1,k). Form the upper argument
+                // without negating the minimum signed integer.
+                using U = std::make_unsigned_t<T>;
+                U const top = U(k) + U(-(n + 1));
+                U const magnitude = binco(top, U(k));
+                T result;
+                if (k % 2 ? __builtin_sub_overflow(0, magnitude, &result) :
+                            __builtin_add_overflow(0, magnitude, &result))
+                    throw std::overflow_error("Binomial coefficient exceeds the result type");
+                return result;
+            }
         }
+        if (k > n)
+            return T(0);
         k = std::min(k, T(n - k));
     } else if constexpr (std::is_floating_point_v<T>) {
         if (!std::isfinite(n) || !std::isfinite(k)) {

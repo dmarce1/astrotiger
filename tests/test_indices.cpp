@@ -183,6 +183,22 @@ TEST(Util, NegativeBinomialIndexIsZeroForGeneralUpperArguments) {
     EXPECT_EQ(binco(-2., 3.), -4.);
 }
 
+TEST(Util, SignedBinomialCoefficientsAgreeWithGeneralUpperArguments) {
+    EXPECT_EQ(binco(-2, 3), -4);
+    EXPECT_EQ(binco(-2, 4), 5);
+    EXPECT_EQ(binco(-2, -1), 0);
+    EXPECT_EQ(binco(-2, 0), 1);
+    constexpr int high = std::numeric_limits<int>::max();
+    constexpr int low = std::numeric_limits<int>::min();
+    EXPECT_EQ(binco(low, 1), low);
+    EXPECT_EQ(binco(-1, high), -1);
+    EXPECT_EQ(binco(-2, high), low);
+    EXPECT_EQ(binco(-2, high - 1), high);
+    EXPECT_THROW(binco(low, 2), std::overflow_error);
+    EXPECT_THROW(binco<std::int8_t>(-16, 2), std::overflow_error);
+    EXPECT_THROW(binco<std::int8_t>(-9, 3), std::overflow_error);
+}
+
 TEST(Util, IntegerScalingRetainsLowBitsUntilTruncation) {
     std::array values{16777219, -16777219};
     auto divided = values;
