@@ -79,7 +79,8 @@ MARSHAK = {"marshak": 1, "marshak_m2": 2, "marshak_m3": 3, "marshak_m4": 4}
 SU_OLSON = {f"su_olson_m{n}": n for n in (1, 2, 3)}
 RADIAL = {f"emitting_sphere_m{n}": n for n in (1, 2, 3)}
 EQUILIBRIUM = {f"equilibrium_sphere_m{n}": n for n in (1, 2, 3)}
-WALL_SLAB = {**MARSHAK, **SU_OLSON, **RADIAL, **EQUILIBRIUM}
+ENSMAN = {f"ensman_{mode}_m{n}": n for mode in ("heating", "cooling") for n in (1, 2, 3)}
+WALL_SLAB = {**MARSHAK, **SU_OLSON, **RADIAL, **EQUILIBRIUM, **ENSMAN}
 SLAB_MOMENTS = {SLAB_P1: 1, **AXIAL, **GRAY_SLAB, **WALL_SLAB}
 PULSES = ("gaussian_pulse", "gaussian_pulse_m1", *AXIAL, *P1_FAMILIES.values())
 STATIONARY = ("gaussian_pulse_p0", "gaussian_pulse_m0", "radiation_p0", "radiation_m0")
@@ -101,6 +102,8 @@ def options(problem, family, width, threshold=0.08):
         stop = "10.25" if problem in SU_OLSON else ".19" if problem in MARSHAK else ".014" if problem in GRAY_SLAB else ".012"
     if problem in RADIAL or problem in EQUILIBRIUM:
         stop = ".055"
+    if problem in ENSMAN:
+        stop = "200"
     if problem == CUBE_P1:
         stop = ".023"
     if problem in VOLUME_TUBES or problem in PHYSICAL:
@@ -250,6 +253,8 @@ def inspect(problem, family, width, output, traffic):
         stop = 10.25 if problem in SU_OLSON else .19 if problem in MARSHAK else .014 if problem in GRAY_SLAB else .012
     if problem in RADIAL or problem in EQUILIBRIUM:
         stop = .055
+    if problem in ENSMAN:
+        stop = 200
     if problem == CUBE_P1:
         stop = .023
     if (dimensions != expected or setup["problem"] != problem or int(setup["width"]) != width or
@@ -259,7 +264,8 @@ def inspect(problem, family, width, output, traffic):
     # Pure scattering at degree zero samples static leaves without a source update.
     steps = 3 if problem in SLAB_MOMENTS else 2 if problem == CUBE_P1 else 1
     if problem in WALL_SLAB:
-        steps = 6 if problem in EQUILIBRIUM else 4 if problem in RADIAL else 18 if problem in SU_OLSON else 12
+        steps = (3 if problem in ENSMAN else 6 if problem in EQUILIBRIUM else
+                 4 if problem in RADIAL else 18 if problem in SU_OLSON else 12)
     updates = 0 if problem in MONOPOLES and problem.startswith("gaussian_") else cells * steps
     if (mesh["layout"] != "octree" or mesh["stepping"] != "synchronized" or
             int(mesh["finest_level"]) != 1 or int(mesh["patches"]) < 2 or
@@ -299,6 +305,12 @@ def inspect(problem, family, width, output, traffic):
                 if traffic["mixed_faces"] != 2:
                     raise ValueError("missing radial refinement interfaces")
                 check_radial_balance(state)
+            elif problem in ENSMAN:
+                # One request, one reply with three diagnostics and eight remote states.
+                if (traffic["mixed_faces"] != 1 or traffic["remote_active_mixed_faces"] != 1 or
+                        traffic["transfer_buffers"] != 2 or traffic["transfer_bytes"] != 66 + 64 * (degree + 2)):
+                    raise ValueError("invalid Ensman sphere exchange")
+                check_ensman_balance(problem, state)
             elif problem in EQUILIBRIUM:
                 if traffic["mixed_faces"] != 1 or traffic["remote_active_mixed_faces"] != 1:
                     raise ValueError("missing active equilibrium sphere interface")
@@ -527,13 +539,73 @@ def check_equilibrium_balance(state):
         raise ValueError("invalid equilibrium sphere source or energy budget")
 
 
-def check_equilibrium_profile(rows, degree, state):
+def check_ensman_balance(name, state):
+    initial, final, deposited, escaped = (float(state[key]) for key in
+                                           ("initial_energy", "energy", "deposited", "escaped"))
+    # Only the heating sphere has a central source (1e38 erg/s for 200 s).
+    power = 1.e38 if name.startswith("ensman_heating") else 0.
+    if (not all(0 < v < math.inf for v in (initial, final, escaped, float(state["max_Tgas"]))) or
+            not math.isclose(deposited, 200 * power, rel_tol=1e-14) or
+            not math.isclose(final, initial + deposited - escaped, rel_tol=1e-10) or
+            not 0 <= float(state["energy_residual"]) < 1e-10 or
+            not math.isclose(float(state["rho_left"]), 3e-11, rel_tol=1e-12) or
+            not 0 < float(state["outer_flux_factor"]) <= 1 or float(state["c_over_chat"]) != 1):
+        raise ValueError("invalid Ensman injection, vacuum loss or material state")
+
+
+def check_ensman_profile(rows, name, state):
+    check_thermal_header(rows, ENSMAN[name])
+    # Physical CGS constants and hydrogen heat capacity as in getCgsConstants / ensman::initial.
+    c, kb, hbar = 2.99792458e10, 1.380658e-16, 6.6260755e-27 / (2 * math.pi)
+    ar = math.pi**2 * kb**4 / (15 * (hbar * c)**3)
+    cv = 3 * kb / 1.6733e-24
+    luminosity = 3.16e36 if name.startswith("ensman_heating") else 1.e38
+    initial = energy = peak = factor = 0.
+    count = 0
+    for i, row in enumerate(rows):
+        if None in row or None in row.values() or not all(math.isfinite(float(v)) for v in row.values()):
+            raise ValueError("invalid Ensman field")
+        # The outer four W12 cells are bisected. Split the shell crossing the material edge by volume.
+        level = int(i >= 8)
+        dx = 2.5e14 / (12 << level)
+        r = ((i if not level else i + 8) + .5) * dx
+        lo, hi = r - dx / 2, r + dx / 2
+        fraction = (min(hi, 2.e14)**3 - min(lo, 2.e14)**3) / (hi**3 - lo**3)
+        rho = 3.e-11 * (fraction + 1.e-10 * (1 - fraction))
+        volume = 4 * math.pi * dx * (r * r + dx * dx / 12)
+        e, f, p, heat, temp, ref, t0 = (float(row[k]) for k in
+                                        ("E", "F", "P", "gas_energy", "Tgas", "E_initial", "Tgas_initial"))
+        if (int(row["level"]) != level or float(row["v"]) != 0 or min(e, heat, temp, ref, t0) <= 0 or
+                abs(f) > c * e * (1 + 1e-12) or not 0 <= p <= e * (1 + 1e-12) or
+                not all(math.isclose(float(row[k]), value, rel_tol=1e-12) for k, value in (
+                    ("r", r), ("dx", dx), ("rho", rho), ("gas_energy", rho * cv * temp),
+                    ("Trad", (e / ar)**.25), ("Tgas_initial", (ref / ar)**.25),
+                    ("F_initial", luminosity * dx / volume * (.25 if i == 0 else 1)),
+                    ("luminosity", 4 * math.pi * r**2 * f)))):
+            raise ValueError("inconsistent Ensman geometry, thermal state or flux")
+        initial += volume * (ref + rho * cv * t0)
+        energy += volume * (e + heat)
+        peak = max(peak, temp)
+        factor = f / (c * e)
+        count += 1
+    if (count != 16 or not math.isclose(initial, float(state["initial_energy"]), rel_tol=1e-12) or
+            not math.isclose(energy, float(state["energy"]), rel_tol=1e-12) or
+            not math.isclose(peak, float(state["max_Tgas"]), rel_tol=1e-9) or
+            not math.isclose(factor, float(state["outer_flux_factor"]), rel_tol=1e-8)):
+        raise ValueError("incomplete Ensman profile or inconsistent shell integrals")
+
+
+def check_thermal_header(rows, degree):
     header = ["r", "E", "F", "P", "rho", "v", "gas_energy", "Tgas", "Trad",
               "luminosity", "E_initial", "F_initial", "Tgas_initial"]
     if degree == 3:
         header.extend(["Q", "Q_initial"])
     if rows.fieldnames != [*header, "level", "dx"]:
-        raise ValueError("wrong equilibrium sphere columns")
+        raise ValueError("wrong thermal sphere columns")
+
+
+def check_equilibrium_profile(rows, degree, state):
+    check_thermal_header(rows, degree)
     initial = energy = error = 0.
     count = 0
     for i, row in enumerate(rows):
@@ -609,6 +681,10 @@ def compare_pn(args, root, problem, width, *threshold):
         if problem in CUBES or problem == CUBE_P1:
             check_cube(rows, problem, width, int(report["mesh"]["cells"]))
             return dict(report, comparison="exact Cartesian profile", diagnostics=fields(output, "steps="))
+        if problem in ENSMAN:
+            state = fields(output, "steps=")
+            check_ensman_profile(rows, problem, state)
+            return dict(report, comparison="exact Ensman fields and energy budget", diagnostics=state)
         if problem in RADIAL or problem in EQUILIBRIUM:
             state = fields(output, "steps=")
             check = check_equilibrium_profile if problem in EQUILIBRIUM else check_radial_profile
@@ -1533,7 +1609,11 @@ def rejection(args, root, name, distributed, reason=""):
     command.extend([f"--run.problem={name}", "--amr.levels=1", "--output.enabled=false",
                     f"--grid.cellsPerAxis={width}", "--run.finalTime=.00001"])
     message = "Distributed AMR requires a patch problem and at least two HPX localities"
-    if name in ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC):
+    if reason == "checkpoint":
+        command.extend(["--amr.subcycle=false", "--amr.regridInterval=0", "--amr.layout=octree",
+                        "--amr.blockSize=2", "--grid.order=1", "--checkpoint.interval=1"])
+        message = f"{name} AMR does not support periodic checkpoints"
+    elif name in ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC):
         command.append("--amr.subcycle=true")
         if name in TUBES:
             command.append("--hydro.gamma=1.4")
@@ -1628,7 +1708,7 @@ def main():
             for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC, ROTOR, *VOLUME_TUBES, *PHYSICAL)),
                                   ("hlld", (ROTOR,)),
                                   ("order-3", (*PULSES, *GRAY_SLAB, *WALL_SLAB, *MONOPOLES, *VOLUME_MOMENTS)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
-                                  ("missing-gamma", ADVECTED),
+                                  ("checkpoint", ENSMAN), ("missing-gamma", ADVECTED),
                                   ("order-2", ("radiation_hydro_3d", *VOLUME_TUBES, *PHYSICAL, *MHD_TUBES)), ("", pilots)):
                 for name in names:
                     rejection(args, root, name, True, reason)
