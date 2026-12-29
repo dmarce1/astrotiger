@@ -294,10 +294,85 @@ TEST(Tov, BSk24HydrostaticBalance) {
     }
 }
 
+template <int N, class Model>
+void stationaryStar(valencia::Eos eos) {
+    typename Model::Parameters p;
+    p.gamma = eos.gamma;
+    p.hybrid = eos.hybrid;
+    p.atmosphere = {1e-10, 1e-18};
+    tov::Profile const star(eos);
+    fo_ccz4::Dg<3, N, Model> grid(4, p, {.length = 32, .periodic = false});
+    auto reference = [&](std::array<double, 3> x) {
+        for (auto &v : x) {
+            v -= 16;
+        }
+        auto const s = star.sample(x);
+        if constexpr (std::is_same_v<Model, grmhd::Coupled>) {
+            return grmhd::State{s.geometry, grmhd::fromPrimitive(s.geometry,
+                {s.rho, {}, s.pressure, {}, 0}, eos)};
+        } else {
+            return valencia::State{s.geometry, valencia::fromPrimitive(s.geometry,
+                {s.rho, {}, s.pressure}, eos)};
+        }
+    };
+    grid.initialize(reference);
+    auto const start = grid.statistics();
+    for (int step = 0; step < 2; ++step) {
+        grid.stepBalanced(grid.stableStep(0.25), reference);
+    }
+    // A cold star exercises smooth DG. The gamma-law sensor also flags
+    // steep profiles and checks equilibrium cancellation on HLL subcells.
+    if (!eos.hybrid) {
+        EXPECT_GT(grid.statistics().limitedCells, 0u);
+    }
+    EXPECT_EQ(grid.statistics().predictorFallbacks, 0u);
+    EXPECT_EQ(grid.statistics().rescaledCells, 0u);
+    EXPECT_EQ(grid.statistics().massChange, start.massChange);
+    double geometry = 0, fluid = 0;
+    grid.forEachNode([&](auto const &x, auto const &u, double) {
+        auto eq = reference(x);
+        Model::projectEquilibrium(eq, p);
+        for (std::size_t f = 0; f < u.geometry.size(); ++f) {
+            geometry = std::max(geometry, std::abs(u.geometry[f] - eq.geometry[f]));
+        }
+        for (std::size_t f = 0; f < u.fluid.size(); ++f) {
+            fluid = std::max(fluid, std::abs(u.fluid[f] - eq.fluid[f]));
+        }
+    });
+    EXPECT_LT(geometry, 2e-15);
+    EXPECT_LT(fluid, 2e-18);
+}
+
+TEST(Tov, BalancesAtmosphereAndSpacetimeWithoutMagneticSeed) {
+    stationaryStar<2, valencia::Coupled>(tov::gamma);
+    stationaryStar<2, grmhd::Coupled>(tov::gamma);
+    stationaryStar<3, valencia::Coupled>(hybrid);
+    stationaryStar<3, grmhd::Coupled>(hybrid);
+    stationaryStar<4, valencia::Coupled>(hybrid);
+    stationaryStar<4, grmhd::Coupled>(hybrid);
+}
+
 TEST(Tov, BSk24Evolution) {
+    auto const hd = tov::evolve(false, 8, 3, 32, 0.125, 0.25, hybrid);
+    EXPECT_NEAR(hd.final.centralDensity / hd.initial.centralDensity, 1., 1e-13);
+    EXPECT_LT(hd.final.maxSpeed, 1e-13);
+    EXPECT_LT(hd.final.maxAbsK, 1e-14);
+    auto const mhd = tov::evolve(true, 8, 3, 32, 0.125, 0.25, hybrid);
+    // The discrete curl is a perturbation. Balancing the entire initial
+    // state would erase this physical response.
+    EXPECT_GT(mhd.final.maxAbsK, 1e-12);
+    EXPECT_GT(mhd.final.maxSpeed, 0.);
+    EXPECT_GT(mhd.final.magneticEnergy, 0.);
+    EXPECT_NE(mhd.initial.magneticEnergy, mhd.final.magneticEnergy);
+    EXPECT_NEAR(mhd.final.centralDensity / mhd.initial.centralDensity, 1., 0.01);
+    EXPECT_NEAR(mhd.final.baryonMass - mhd.initial.baryonMass, mhd.stats.massChange, 1e-8);
+}
+
+TEST(Tov, BSk24UnbalancedLimiterControl) {
     for (bool magnetized : {false, true}) {
         SCOPED_TRACE(magnetized);
-        auto const result = tov::evolve(magnetized, 8, 3, 32, 0.125, 0.25, hybrid);
+        auto const result = tov::evolve(magnetized, 8, 3, 32, 0.125, 0.25, hybrid,
+            tov::Balance::standard);
         auto const &a = result.initial, &b = result.final;
         EXPECT_GT(result.steps, 0u);
         EXPECT_EQ(result.time, 0.125);
