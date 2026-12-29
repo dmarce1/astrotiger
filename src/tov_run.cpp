@@ -34,78 +34,6 @@ struct Settings {
     Balance balance = Balance::hydrostatic;
 };
 
-// A = (-y,x,0) f(p), a pressure-confined poloidal seed as in GRaM-X,
-// doi:10.1088/1361-6382/acf2d9. Here f has a double zero at the cutoff.
-// The continuum central orthonormal field is 2 phi_c^2 f(p_c).
-template <int N>
-class PoloidalSeed {
-    static constexpr int points = N * N * N;
-    static constexpr double centralField = 1.e-4;
-    double scale_, cutoff_, centralDensity_;
-    std::array<std::array<double, 2>, points> a_;
-    int next_ = 0, center_ = -1;
-
-public:
-    explicit PoloidalSeed(Profile const &star) {
-        auto const core = star.sample({});
-        double const phi = std::exp(core.geometry[fo_ccz4::logPhi]);
-        centralDensity_ = core.rho;
-        cutoff_ = 0.04 * core.pressure;
-        double const excess = core.pressure - cutoff_;
-        scale_ = centralField / (2 * phi * phi * excess * excess);
-    }
-
-    void add(Vector const &x, double pressure, double length) {
-        double const tol = 2 * std::numeric_limits<double>::epsilon() * length;
-        if (std::abs(x[0]) <= tol && std::abs(x[1]) <= tol && std::abs(x[2]) <= tol) {
-            center_ = next_;
-        }
-        double const excess = std::max(0., pressure - cutoff_);
-        double const f = scale_ * excess * excess;
-        a_[next_++] = {-x[1] * f, x[0] * f};
-    }
-
-    // Curl of the continuous nodal potential gives sqrt(gamma) B^i directly.
-    // Tensor-product derivatives commute, and only tangential derivatives
-    // enter the face-normal field. Use the same operator as the diagnostics.
-    void apply(auto &nodes, double inverseWidth, valencia::Atmosphere const &a) {
-        using Spatial = dg_detail::NodalMatrices<N, Quadrature::gaussLobatto>;
-        for (int p = 0; p < points; ++p) {
-            auto derivative = [&](int stride, int component) {
-                int const i = p / stride % N;
-                auto const &row = dg_detail::coefficients<double, Spatial::strong>[i];
-                double sum = 0;
-                for (int j = 0; j < N; ++j) {
-                    sum += row[j] * (a_[p + (j - i) * stride][component] - a_[p][component]);
-                }
-                return 2 * inverseWidth * sum;
-            };
-            Vector const field{-derivative(1, 1), derivative(1, 0),
-                derivative(N * N, 1) - derivative(N, 0)};
-            auto &u = nodes[p].fluid;
-            double squared = 0;
-            for (int i = 0; i < 3; ++i) {
-                u[grmhd::magnetic + i] = field[i];
-                squared += field[i] * field[i];
-            }
-            // At rest, gamma_ij = delta_ij / phi^2 and sqrt(gamma) = phi^-3.
-            double const phi = std::exp(nodes[p].geometry[fo_ccz4::logPhi]);
-            u[grmhd::tau] += 0.5 * phi * squared;
-            if (p == center_ && a.maxMagnetization > 0) {
-                // Check the discrete curl on each central trace before
-                // the first atmosphere reset. B^2 = phi^4 |sqrt(gamma) B|^2.
-                double const phi2 = phi * phi;
-                double const b2 = phi2 * phi2 * squared;
-                if (!(a.cutoff * (b2 / a.maxMagnetization) < centralDensity_)) {
-                    throw std::invalid_argument("Magnetic atmosphere would reset the TOV core");
-                }
-            }
-        }
-        next_ = 0;
-        center_ = -1;
-    }
-};
-
 template <class Model>
 constexpr bool magnetic = std::is_same_v<Model, grmhd::Coupled>;
 
@@ -128,26 +56,20 @@ Vector centered(Vector x, double length) {
 
 template <int N, class Model>
 void initialize(fo_ccz4::Dg<3, N, Model> &grid, Profile const &star, Settings const &s) {
-    struct NoField {};
-    auto seed = [&] {
-        if constexpr (magnetic<Model>) {
-            return PoloidalSeed<N>(star);
-        } else {
-            return NoField{};
-        }
-    }();
-    grid.initialize([&](Vector x) {
-        x = centered(x, s.length);
-        auto const data = star.sample(x);
-        if constexpr (magnetic<Model>) {
-            seed.add(x, data.pressure, s.length);
-        }
-        return atRest<Model>(data, star.eos());
-    }, [&](auto &nodes) {
-        if constexpr (magnetic<Model>) {
-            seed.apply(nodes, s.width / s.length, s.atmosphere);
-        }
-    });
+    if constexpr (magnetic<Model>) {
+        PoloidalSeed const seed(star);
+        grid.initialize([&](Vector x) {
+            x = centered(x, s.length);
+            auto const data = star.sample(x);
+            auto const field = seed.field(x, data);
+            return grmhd::State{data.geometry, grmhd::fromPrimitive(data.geometry,
+                {data.rho, {}, data.pressure, field, 0}, star.eos())};
+        });
+    } else {
+        grid.initialize([&](Vector x) {
+            return atRest<Model>(star.sample(centered(x, s.length)), star.eos());
+        });
+    }
 }
 
 template <int N, class Model>
@@ -251,7 +173,7 @@ Result runModel(Profile const &star, Settings const &s) {
         }
         if (s.balance == Balance::hydrostatic) {
             // Only the spherical, unmagnetized star is stationary. The
-            // discrete curl and its energy must remain live perturbations.
+            // poloidal field and its energy must remain live perturbations.
             grid.stepBalanced(dt, [&](Vector const &x) {
                 return atRest<Model>(star.sample(centered(x, s.length)), eos);
             });
@@ -288,6 +210,11 @@ Result dispatch(bool magnetized, Profile const &star, Settings const &s) {
     if (!(s.atmosphere.enabled() && s.atmosphere.density * s.atmosphere.cutoff < core.rho
             && s.atmosphere.pressure < core.pressure)) {
         throw std::invalid_argument("TOV requires a dilute atmosphere below the stellar core");
+    }
+    constexpr double b = PoloidalSeed::centralField;
+    if (magnetized && s.atmosphere.maxMagnetization > 0 &&
+        !(s.atmosphere.cutoff * (b * b / s.atmosphere.maxMagnetization) < core.rho)) {
+        throw std::invalid_argument("Magnetic atmosphere would reset the TOV core");
     }
     auto solve = [&]<int N>() {
         return magnetized ? runModel<N, grmhd::Coupled>(star, s)

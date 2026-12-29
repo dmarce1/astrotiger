@@ -269,7 +269,7 @@ still specify how much of each field is present in each cell.
   precedence, so `CO` is carbon monoxide and `Co` is cobalt.
 * Use `H2`, `HD`, `D2`, `H2+`, `HD+`, `D2+`, `H3+`, `H2D+`, `HD2+`, `D3+`,
   `HeH+`, `HeD+`, `LiH`, `LiD`, `LiH+`, `LiD+`, `CO`, `OH`, `H2O`, `OD`, `HDO`, `D2O`,
-  `CO+`, `OH+`, `H2O+` or `H3O+` for molecules,
+  `CO+`, `OH+`, `H2O+`, `H3O+`, `OD+`, `HDO+`, `D2O+`, `H2DO+`, `HD2O+` or `D3O+` for molecules,
   and `H+`, `H-`, `D+`, `D-`, `He+` or `He++` for atomic ions.
   The primordial choices follow [Grackle](https://arxiv.org/abs/1610.09591)
   and [Galli & Palla](https://arxiv.org/abs/astro-ph/9803315).
@@ -1033,6 +1033,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.sahaOxygenMolecules` | false | Include CO, OH and H₂O, requires `hydro.sahaDeuterium=true` |
 | `hydro.sahaOxygenIons` | false | Include CO⁺, OH⁺, H₂O⁺ and H₃O⁺, requires `hydro.sahaOxygenMolecules=true` |
 | `hydro.sahaDeuteratedOxygen` | false | Include OD, HDO and D₂O, requires `hydro.sahaOxygenMolecules=true` |
+| `hydro.sahaDeuteratedOxygenIons` | false | Include OD⁺, HDO⁺, D₂O⁺, H₂DO⁺, HD₂O⁺ and D₃O⁺ with both oxygen ions and deuterated oxygen enabled |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -1519,6 +1520,49 @@ of 683.291 kJ/mol from [ATcT v1.202](https://atct.anl.gov/Thermochemical%20Data/
 from [NASA Glenn CEA](https://github.com/nasa/cea/blob/main/data/thermo.inp)
 with nuclear spin factors removed. They extrapolate above 6,000 K for
 the first three ions and above 9,000 K for hydronium.
+
+###### Deuterated oxygen ions
+
+Enable `hydro.sahaDeuteratedOxygenIons` together with
+`hydro.sahaOxygenIons` and `hydro.sahaDeuteratedOxygen`. A single evolved
+HDO field supplies H, D and O for all six new ions. For example,
+
+```sh
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.sahaMixture=local --hydro.composition=HDO \
+  --hydro.sahaH2=true --hydro.sahaDeuterium=true \
+  --hydro.sahaOxygenMolecules=true --hydro.sahaOxygenIons=true \
+  --hydro.sahaDeuteratedOxygen=true --hydro.sahaDeuteratedOxygenIons=true \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=2e5 --run.finalTime=.00001
+```
+
+Fixed mixtures work too. The six Silo fields
+`equilibrium_od_plus_fraction`, `equilibrium_hdo_plus_fraction`,
+`equilibrium_d2o_plus_fraction`, `equilibrium_h2do_plus_fraction`,
+`equilibrium_hd2o_plus_fraction` and `equilibrium_d3o_plus_fraction` give the
+number of ions per oxygen nucleus. Each ion contributes one positive charge.
+Gas with D and O but no H can form OD⁺, D₂O⁺ and D₃O⁺. The hydrogen and
+deuterium molecular ion switches remain optional. Keep the new switch
+unchanged across a restart. Its default is off for earlier checkpoints.
+
+OD⁺, HDO⁺ and D₂O⁺ use the measured thresholds for
+[OD](https://webbook.nist.gov/cgi/cbook.cgi?ID=C13587547&Mask=20)
+and [deuterated water](https://doi.org/10.1080/00268976.2015.1049971).
+The [molecular model](src/saha_molecules.ipp) scales the corresponding
+hydrogen ion partition sums by [rigid-rotor and harmonic-oscillator
+ratios](https://web.gps.caltech.edu/classes/ge140a/Stable_Isotope_W19/Readings_files/Bigeleissen%26Mayer1947.pdf#page=3).
+The rotor symmetry factors include the equivalent isotope placements once.
+The same ratios determine the energy and heat capacity corrections.
+
+Published [hydronium isotope calculations](https://doi.org/10.1039/C6CP04661D)
+cover low temperatures up to 200 K. For the hotter Saha regime, the three
+deuterated hydronium sums and binding shifts are **estimates**. A common
+harmonic force field uses the H₃O⁺ geometry and fundamentals from Table 1
+with separate symmetric and asymmetric stretching and bending terms.
+Changing the isotope masses gives zero-point shifts of about 642, 1,298
+and 1,965 cm⁻¹ for H₂DO⁺, HD₂O⁺ and D₃O⁺. The existing H/D atomic ladder
+supplies one proton or deuteron. The parent fits extrapolate above 6,000 K
+for OD⁺ and the water ions, and above 9,000 K for the hydronium ions.
 
 #### Planar Noh wall shock
 
@@ -3775,12 +3819,19 @@ radius 8.12514.
 [Deppe et al.](https://arxiv.org/abs/2109.12033), we confine the seed
 vector potential to the high-pressure interior. We use a smooth cutoff
 $A_i=C(-y,x,0)\max(p-0.04p_c,0)^2$ with $C$ chosen for a continuum
-orthonormal central field of $10^{-4}$. The same nodal derivatives used in
-the divergence diagnostic compute $\sqrt{\gamma}B^i=(\nabla\times A)^i$.
-They commute within each element. The measured field strength depends on
-resolution. The added magnetic energy perturbs the initial Hamiltonian
-constraint. This test follows the response to that perturbation without
-solving a magnetostatic equilibrium problem.
+orthonormal central field of $10^{-4}$. Following
+[SpECTRE's poloidal prescription](https://spectre-code.org/classgrmhd_1_1AnalyticData_1_1InitialMagneticFields_1_1Poloidal.html),
+we evaluate $B^i=(\nabla\times A)^i/\sqrt{\gamma}$ analytically using
+$\partial_i p=-(e+p)\partial_i\log\alpha$ from the spherical TOV profile.
+Here $e$ includes the rest mass. Each position has the same field on every
+mesh, with no grid-dependent normalization.
+
+The continuum field is solenoidal. The DG divergence of its nodal
+interpolant has truncation error. The previous cellwise numerical curl
+gave roundoff-level discrete divergence at initialization, but changed
+the field itself with resolution. The magnetic energy perturbs the
+initial Hamiltonian constraint. The star responds dynamically because the
+underlying TOV model has no magnetic support.
 
 The default is a short evolution to $t=0.25$ in a cube of side 32, with
 12 cells per axis, order 3 and CFL 0.25. Use an even cell count of at least
@@ -3822,7 +3873,8 @@ and 2.72 and 2.92 for GRMHD on 32, 64 and 128 elements. Both used DG
 throughout. This checks smooth perturbations separately from stellar
 surface effects and the response to the magnetic seed.
 
-The following gamma-law numbers use the earlier **standard** operator.
+The following gamma-law results used the earlier **standard** operator
+and the grid-dependent numerical curl for GRMHD.
 The commands above raise the limiter threshold to 0.95. On the default
 order-3, 12³ grid at $t=0.25$ this kept the relative
 central density changes to +0.0096% (GRHD) and +0.0107% (GRMHD) and
@@ -3847,8 +3899,8 @@ Constraint and magnetic divergence norms are coordinate-volume RMS values.
 `em_energy` integrates Eulerian electromagnetic energy over proper volume.
 These tests track numerical drift and field retention over a short interval.
 
-On MrCharlie at $t=0.25$, with `--hydro.shockThreshold=0.2`, the central
-density decreased by the following percentages. The last column gives the
+At $t=0.25$ on MrCharlie, the same operator and numerical curl with
+`--hydro.shockThreshold=0.2` gave the following central density decreases. The last column gives the
 fraction of initial electromagnetic energy remaining in the magnetized run.
 
 | Order | GRHD 8³ | GRHD 12³ | GRMHD 8³ | GRMHD 12³ | EM energy retained, 12³ |
@@ -3907,21 +3959,32 @@ This change contributes to the atmosphere energy diagnostic. A low-density
 reset uses the greater of the configured pressure floor and the local cold
 pressure. States above the causal table limit are rejected.
 
-On MrCharlie, the order-3 BSk24 runs to $t=2$ used a box of side 32,
-CFL 0.25 and $\Gamma_{\rm th}=1.75$. To reproduce a row, run each command
-above with `--grid.cellsPerAxis=N --grid.order=3 --run.finalTime=2`
+The order-3 BSk24 runs to $t=2$ used a box of side 32, CFL 0.25 and
+$\Gamma_{\rm th}=1.75$. To reproduce the analytic seed results, run
+`grmhd_tov` above with `--grid.cellsPerAxis=N --grid.order=3 --run.finalTime=2`
 and `--hydro.shockThreshold=0.2`. Use `--output.interval=1` to record
-every step. With the well-balanced update, the signed central density
-changes $10^6[\rho_c(t)/\rho_c(0)-1]$ in parts per million (ppm) were
+every step. Both GRMHD columns give the signed central density change
+$10^6[\rho_c(t)/\rho_c(0)-1]$ in parts per million (ppm) with the
+well-balanced update. The numerical curl column is the earlier baseline.
+The divergence RMS and energy retention refer to the analytic seed.
 
-| Elements per axis | Steps | GRHD (ppm) | Seeded GRMHD (ppm) | Magnetic energy retained |
-|---:|---:|---:|---:|---:|
-| 8 | 28 | 0 | −2.23832 | 79.03% |
-| 12 | 41 | 0 | −4.83424 | 94.22% |
-| 16 | 55 | 0 | −5.46072 | 99.15% |
-| 20 | 68 | 0 | −5.41294 | 99.72% |
+| Elements per axis | Steps | Numerical curl (ppm) | Analytic curl (ppm) | Initial divergence RMS | EM energy retained |
+|---:|---:|---:|---:|---:|---:|
+| 8 | 28 | −2.23832 | −1.87851 | 5.614e−7 | 86.35% |
+| 12 | 41 | −4.83424 | −3.60935 | 2.675e−7 | 95.93% |
+| 16 | 55 | −5.46072 | −4.05360 | 1.956e−7 | 98.20% |
+| 20 | 68 | −5.41294 | −4.01541 | 1.370e−7 | 99.65% |
+| 24 | 82 | −5.20325 | −3.90311 | 1.020e−7 | 99.96% |
+| 32 | 109 | −4.76205 | −3.75671 | 7.338e−8 | 99.98% |
 
-The unmagnetized GRHD central density, lapse and baryon mass remained
+All six analytic runs on Sagan started with the same peak field of
+$10^{-4}$ to roundoff. At 24 and 32 elements per axis the numerical curl
+had overshot this target by 9.19% and 5.60%, respectively. Across the six
+analytic runs the peak absolute relative baryon mass change was below
+$1.2\times10^{-13}$ after subtracting atmosphere corrections.
+
+In the earlier unmagnetized GRHD runs on MrCharlie at 8, 12, 16 and 20
+elements per axis, the central density, lapse and baryon mass stayed
 unchanged at every step. The discrete Hamiltonian constraint retained its
 initial truncation error. The independent zero-field GRMHD regression also
 checks all fluid and spacetime components against the stationary state.
@@ -3937,20 +4000,27 @@ $$
 
 For the history comparison, replace each difference on the left by its
 time RMS, integrating the squared difference of piecewise linear histories
-on the union of both sets of time steps. For 8, 12 and 16 elements per axis
-the endpoint ratio was 4.144 ($p=3.02$) and the history ratio was 4.065
-($p=2.97$). A third-order error predicts 4.108.
+on the union of both sets of time steps. For the analytic curl on 8, 12
+and 16 elements per axis the endpoint ratio was 3.896 ($p=2.86$) and the
+history ratio was 3.973 ($p=2.91$). A third-order error predicts 4.108.
+The endpoint differences reverse sign in the 12, 16, 20 triplet. From
+16 to 20 to 24, the absolute endpoint differences grow from 0.0382 to
+0.1123 ppm. The corresponding history differences grow from 0.0217 to
+0.0577 ppm RMS.
 
-The finer triplet, 12, 16 and 20, does **not** confirm third order.
-The endpoint difference reverses sign (ratio $-13.11$), and the history
-ratio is 19.14. Third order predicts 2.808 for both. The last two
-histories differ by only 0.0158 ppm RMS. Their discrete initial field
-maxima differ by about 3.5%, and 160 subcell updates occur at 16 versus
-none at 20. These tests cannot isolate the cause of the rate change.
-The peak absolute relative baryon mass change after atmosphere corrections
-was below $3.2\times10^{-14}$ across all eight runs.
+At 20, 24 and 32 elements per axis, third order predicts a ratio of
+1.259. The measured endpoint ratio is 0.767 ($p=0.82$) and the history
+ratio is 0.723 ($p=0.56$). Using only the 15 shared output times, including
+both endpoints, also gives $p=0.56$ for the history. On the wider 16, 24,
+32 triplet the ratios are 1.028 and 0.993 against a prediction of 4.108.
+These grids show no consistent third-order self-convergence in central
+density. The field is continuous with a derivative jump at the pressure
+cutoff. Subcell updates also vary across the three finest grids (4304, 96
+and 224), with no predictor retries. This study cannot isolate which
+effects control the rate.
 
-With `--hydro.shockThreshold=1` and positivity checks still active,
+The remaining BSk24 comparisons below used the earlier numerical curl
+in GRMHD. With `--hydro.shockThreshold=1` and positivity checks still active,
 GRHD again showed zero drift at 8, 12 and 16 elements per axis.
 The seeded changes were $-2.24754$, $-4.83305$ and $-5.46072$ ppm.
 This gives $p=3.01$ at the endpoint and $p=2.96$ for the histories.
@@ -7399,13 +7469,14 @@ C++23 templates and do not measure their performance.
 
 ## Nodal Euler
 
-Use the [SIMD nodal DG solver](include/nodal_simd.hpp) in the main Euler
-driver on a uniform periodic unit square with one HPX locality. For example,
-run the axis-aligned Sod tube with either integrator.
+The Euler driver supports [uniform SIMD](include/nodal_simd.hpp) and
+[adaptive](src/nodal_amr.cpp) nodal DG on a periodic unit square with one
+HPX locality. Run the axis-aligned Sod tube with either integrator.
 
 ```sh
 ./build/octoII --run.problem=sod --hydro.reconstruction=nodal --output.enabled=false
 ./build/octoII --run.problem=sod --hydro.reconstruction=nodal --hydro.integrator=ader
+./build/octoII --run.problem=sod --hydro.reconstruction=nodal --amr.levels=1 --output.enabled=false
 ```
 
 The four supported problems are `sod`, `sedov` (alias `blast`),
@@ -7415,7 +7486,27 @@ and even for Sedov. Each element stores a cubic polynomial on 4 × 4
 Legendre–Gauss–Lobatto nodes (`--grid.order=4`, selected automatically).
 At an aligned jump each element starts with its own one-sided trace.
 This path uses a Newtonian ideal gas with γ = 5/3, without species,
-reactions, gravity or AMR.
+reactions or gravity.
+
+Set `--amr.levels` to enable refinement. The default patch layout uses
+four-cell tiles. For fixed-size leaves use `--amr.layout=octree` and
+an even `--amr.blockSize` that divides the base width. The patch layout
+also requires a base width divisible by four. Relative jumps in mean
+density or energy of at least `--amr.threshold` trigger refinement.
+The grid retains refined cells down to half that threshold. After initial
+refinement, the driver rechecks the mesh every `--amr.regridInterval`
+accepted steps (default four, zero freezes the mesh).
+
+Both integrators advance all active levels together. Leave
+`--amr.subcycle=false` and `--amr.distributed=false` at their nodal
+defaults. The [adaptive step](src/nodal_amr_step.hpp) evaluates one HLLC
+flux per fine face node and time sample. Its projection back to the
+coarse face includes the subface area fraction. The two cells therefore
+receive opposite integrated fluxes. The [mesh transfer](src/nodal_amr_transfer.hpp)
+preserves the tensor cubic modes and contracts inadmissible nodal data
+toward a conservative mean. The adaptive driver reports the final active
+cell count, layout changes after initialization, and the number of mixed
+subfaces visited over accepted steps, counted once per step.
 
 HLLC supplies shared element fluxes. The low-order update uses local
 Lax–Friedrichs fluxes inside each element. [Cubic density bounds](benchmark/nodal_bounds.md)
@@ -7440,7 +7531,10 @@ The usual output intervals and filenames apply. Silo variables such as
 `rho_0` hold Lobatto-weighted cell means. HDF5 checkpoints retain all
 nodes, including both traces, in a dataset named for the problem. Resume
 with `--checkpoint.restart=FILE`, the same problem, nodal reconstruction,
-width and pressure switch. Modal and nodal checkpoints have distinct formats.
+width and pressure switch. Adaptive checkpoints include the active patch
+table after any scheduled regrid. Resume with the same level cap, ratio,
+layout and block size. Uniform nodal, adaptive nodal and modal checkpoints
+have distinct formats.
 
 The [standalone Sod comparison](benchmark/nodal_sod.md) remains available
 as `nodal_sod`. Build `nodal_tests` for the operator tests. With Python 3,

@@ -107,8 +107,13 @@ wavenumber integrations on the local HPX workers.
 2. Normalize the ensemble using the present-day power and the 8/h Mpc
    top-hat variance. The default is `lpt.sigma8=0.8607`. Zero gives a cold,
    homogeneous lattice and skips the solve. Use the same Gaussian modes for
-   δcb and δ′cb, omitting DC and Nyquist planes. Seed 42 selects CosmicTiger's
-   original stream.
+   δcb and δ′cb, omitting DC and Nyquist planes. At fixed box length and
+   `lpt.seed` (default 42), every shared, retained wavevector gets exactly
+   the same complex Gaussian draw at every resolution. The counter uses
+   signed integer wave numbers, so fresh starts differ from older versions
+   that indexed by FFT storage position. Finer grids add short waves that
+   also contribute to the quadratic displacement. For comparison, see the
+   [N-GenIC seed convention](https://wwwmpa.mpa-garching.mpg.de/gadget4/05_parameterfile.html).
 3. For ∇²φ = δcb, construct S = Σᵢ<ⱼ (φᵢᵢ φⱼⱼ − φᵢⱼ²) on the unshifted grid.
    With F(k) = i k / |k|², the Fourier displacements are Ψ₁ = F δcb and
    Ψ₂ = (3/7) F S. The canonical momentum per mass is

@@ -184,7 +184,8 @@ namespace {
     // to scale the finite H3+ spectrum. Differentiate this same ratio
     // for excitation and Cv. NIST fundamentals in cm^-1, p. 10:
     // https://srd.nist.gov/jpcrdreprint/1.556017.pdf#page=10
-    Internal vibrations(std::array<double, 3> const& modes, double t) {
+    template <std::size_t N = 3>
+    Internal vibrations(std::array<double, N> const& modes, double t) {
         Internal q{1, 0, 0};
         // The degenerate mode of each of H3+ and D3+ contributes twice.
         // Reuse the Boltzmann factor without regrouping their sums.
@@ -198,6 +199,14 @@ namespace {
             q.cv += x * x * inverse * (1 + inverse);
         }
         return q;
+    }
+
+    // Spin-normalized rotor and vibrational isotope ratio. Take both
+    // temperature derivatives from the same partition function.
+    Internal rescale(Internal parent, Internal reference, Internal isotope, double rotor) {
+        return {parent.sum * rotor * (isotope.sum / reference.sum),
+            parent.excitation + (isotope.excitation - reference.excitation),
+            parent.cv + (isotope.cv - reference.cv)};
     }
 
     constexpr double reduced(double a, double b) {
@@ -359,11 +368,20 @@ namespace {
     // https://atct.anl.gov/Thermochemical%20Data/version%201.202/
     constexpr double waterProtonAffinity = (1528084 - 238903 - 605890) / 8.314462618;
 
+    // Adiabatic thresholds. Wiedmann et al. (1992) for OD and
+    // Lauzin et al. (2015), Tables 1-3 for the water isotopologues.
+    // https://webbook.nist.gov/cgi/cbook.cgi?ID=C13587547&Mask=20
+    // https://doi.org/10.1080/00268976.2015.1049971
+    constexpr double odIonization = 13.029 * 1.602176634e-12 / k;
+    constexpr double hdoIonization = 101840.1 * hc, d2oIonization = 101915.2 * hc;
+
     struct Hydrogen {
         double h = 0, d = 0, he = 0, li = 0;    // Nuclei per unit mass in u, including ions
         double carbon = 0, oxygen = 0;
         Molecule co, oh, h2o, od, hdo, d2o;
         Molecule coPlus, ohPlus, h2oPlus, h3oPlus;
+        Molecule odPlus, hdoPlus, d2oPlus, h2doPlus, hd2oPlus, d3oPlus;
+        bool heavyOxygenIons = false;
         bool oxygenIons = false;
         Molecule h2, hdGas, d2, h2Plus, h3Plus;
         Molecule hdPlus, d2Plus, h2dPlus, hd2Plus, d3Plus;
@@ -420,20 +438,28 @@ namespace {
                         coBinding, 9 * 9);
                     coPlus.association *= std::exp(-coIonization / t);
                 }
-                if (oxygenIons && h > 0) {
-                    ohPlus = associationPair(internal(hydroxylIon, t), n, t, reduced(protium, o16),
-                        ohBinding, 2 * 9);
-                    ohPlus.association *= std::exp(-ohIonization / t);
-                    double const second = reduced(2 * protium, o16);
-                    h2oPlus = associationTriple(internal(waterIon, t), n, t, hh.reducedMass,
-                        second, waterBinding, 4 * 9);
-                    h2oPlus.association *= std::exp(-waterIonization / t);
-                    // 2 H + O + H+ -> H3O+. The proton supplies its own
-                    // charge and ionization energy, with statistical weight 1.
-                    h3oPlus = associationTriple(internal(hydroniumIon, t), n, t, hh.reducedMass,
-                        second, waterBinding + waterProtonAffinity, 4 * 9);
-                    h3oPlus.association *= n / translation(reduced(2 * protium + o16, proton), t);
-                    h3oPlus.gap += 1.5 * t;
+                heavyOxygenIons = mix.sahaDeuteratedOxygenIons && d > 0;
+                if ((oxygenIons && h > 0) || heavyOxygenIons) {
+                    auto const hydroxylQ = internal(hydroxylIon, t);
+                    auto const waterQ = internal(waterIon, t);
+                    auto const hydroniumQ = internal(hydroniumIon, t);
+                    if (heavyOxygenIons)
+                        deuteratedIons(n, t, o16, hydroxylQ, waterQ, hydroniumQ);
+                    if (h > 0) {
+                        ohPlus = associationPair(hydroxylQ, n, t, reduced(protium, o16),
+                            ohBinding, 2 * 9);
+                        ohPlus.association *= std::exp(-ohIonization / t);
+                        double const second = reduced(2 * protium, o16);
+                        h2oPlus = associationTriple(waterQ, n, t, hh.reducedMass,
+                            second, waterBinding, 4 * 9);
+                        h2oPlus.association *= std::exp(-waterIonization / t);
+                        // 2 H + O + H+ -> H3O+. The proton supplies its own
+                        // charge and ionization energy, with statistical weight 1.
+                        h3oPlus = associationTriple(hydroniumQ, n, t, hh.reducedMass,
+                            second, waterBinding + waterProtonAffinity, 4 * 9);
+                        h3oPlus.association *= n / translation(reduced(2 * protium + o16, proton), t);
+                        h3oPlus.gap += 1.5 * t;
+                    }
                 }
                 if (mix.sahaDeuteratedOxygen && d > 0) {
                     od = associationPair(internal(deuteroxyl, t), n, t, reduced(deuterium, o16),
@@ -512,10 +538,7 @@ namespace {
             // https://www.aanda.org/articles/aa/pdf/2003/28/aah4446.pdf#page=2
             auto const reference = vibrations({3178.18, 2521.42, 2521.42}, t);
             auto const isotope = [&](double rotor, std::array<double, 3> const& modes) {
-                auto const v = vibrations(modes, t);
-                return Internal{q3.sum * rotor * (v.sum / reference.sum),
-                    q3.excitation + (v.excitation - reference.excitation),
-                    q3.cv + (v.cv - reference.cv)};
+                return rescale(q3, reference, vibrations(modes, t), rotor);
             };
             // sqrt(det I / det I_H3) for an equilateral rotor with mD/mH=2.
             // The symmetry number falls from six to two for mixed ions.
@@ -528,6 +551,62 @@ namespace {
                     n, t, hd.reducedMass, reduced(protium + deuterium, proton), binding + 383.6 * hc);
                 hd2Plus = associationTriple(isotope(3 * std::sqrt(3.84), {2736.98, 1968.17, 2078.43}),
                     n, t, dd.reducedMass, reduced(2 * deuterium, proton), binding + 800.3 * hc);
+            }
+        }
+
+        void deuteratedIons(double n, double t, double o16, Internal hydroxylQ, Internal waterQ,
+            Internal hydroniumQ) {
+            // OD+ rotor B0 ratio (CDMS), vibrational fundamentals from
+            // Garcia et al. Tables 1-2, https://www.osti.gov/servlets/purl/1235922
+            auto const qOD = rescale(hydroxylQ, vibrations<1>({2957}, t), vibrations<1>({2184}, t),
+                492346.31 / 262835);
+            odPlus = associationPair(qOD, n, t, reduced(deuterium, o16), ohBinding + odShift, 2 * 9);
+            odPlus.association *= std::exp(-odIonization / t);
+
+            // sqrt(ABC_parent/ABC_heavy) times the symmetry ratio (2 for
+            // HDO+). Lauzin et al. and https://doi.org/10.1063/1.4872329
+            auto const waterModes = vibrations({1408.4131, 3212.8567, 3259.0341}, t);
+            auto const qD2O = rescale(waterQ, waterModes, vibrations({1044.28594, 2347.9, 2416.34}, t),
+                2.63094838774);
+            double const od2 = reduced(2 * deuterium, o16);
+            d2oPlus = associationTriple(qD2O, n, t, dd.reducedMass, od2, d2oBinding, 4 * 9);
+            d2oPlus.association *= std::exp(-d2oIonization / t);
+
+            // Effective normal modes in cm^-1. Mass substitution in a
+            // common harmonic force field, using Melnikov et al. Table 1.
+            // https://doi.org/10.1039/C6CP04661D
+            // Each mixed rotor already includes the symmetry factor 3.
+            // For the umbrella mode average the two parity-preserving
+            // intervals, (581.17 + 954.40 - 55.35) / 2. Other parent
+            // modes use the positive-parity fundamentals.
+            constexpr std::array parent{740.11, 1625.95, 1625.95, 3445.01, 3536.04, 3536.04};
+            auto const reference = vibrations(parent, t);
+            auto const hydronium = [&](double rotor, std::array<double, 6> const& modes,
+                Pair const& neutral, double pairMass, double ionMass) {
+                auto const q = rescale(hydroniumQ, reference, vibrations(modes, t), rotor);
+                // The common atomic ladder supplies one H+ or D+. The
+                // lighter molecule has higher zero-point energy.
+                double shift = 0;
+                for (std::size_t i = 0; i < modes.size(); ++i)
+                    shift += parent[i] - modes[i];
+                auto ion = associationTriple(q, n, t, neutral.reducedMass, reduced(pairMass, o16),
+                    waterBinding + waterProtonAffinity + 0.5 * shift * hc, 4 * 9);
+                ion.association *= n / translation(reduced(pairMass + o16, ionMass), t);
+                ion.gap += 1.5 * t;
+                return ion;
+            };
+            d3oPlus = hydronium(2.773371320, {559.1152, 1178.5525, 1178.5525, 2456.2961, 2603.4695, 2603.4695},
+                dd, 2 * deuterium, deuteron);
+            if (h > 0) {
+                auto const qHDO = rescale(waterQ, waterModes, vibrations({1246.68, 2385.4, 3228.93}, t),
+                    3.33308103784);
+                hdoPlus = associationTriple(qHDO, n, t, hd.reducedMass, reduced(protium + deuterium, o16),
+                    hdoBinding, 4 * 9);
+                hdoPlus.association *= std::exp(-hdoIonization / t);
+                h2doPlus = hydronium(4.388541587, {683.279, 1372.1895, 1601.5809, 2553.0126, 3478.3160, 3535.8540},
+                    hd, protium + deuterium, proton);
+                hd2oPlus = hydronium(6.164131755, {621.373, 1212.0759, 1464.7758, 2502.9580, 2604.5338, 3508.2291},
+                    dd, 2 * deuterium, proton);
             }
         }
 

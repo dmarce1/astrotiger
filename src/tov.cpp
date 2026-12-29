@@ -205,7 +205,7 @@ Sample Profile::sample(std::array<double, 3> const &x) const {
         throw std::invalid_argument("Invalid TOV coordinates");
     }
     // Conformally flat, time symmetric, zero shift, Theta and Z_i all zero.
-    Sample result{fo_ccz4::minkowski(), 0, 0};
+    Sample result{fo_ccz4::minkowski(), 0, 0, 0};
     auto &g = result.geometry;
     double a, p;
     if (r >= radius()) {
@@ -220,6 +220,7 @@ Sample Profile::sample(std::array<double, 3> const &x) const {
         auto const gas = matter(logH, eos_.hybrid);
         result.rho = gas.rho;
         result.pressure = gas.pressure;
+        result.energy = gas.energy;
         g[fo_ccz4::logAlpha] = table_->surfaceLogAlpha - logH;
         g[fo_ccz4::logPhi] = segment.interpolate(&Node::logPhi);
         if (r == 0) {
@@ -239,6 +240,31 @@ Sample Profile::sample(std::array<double, 3> const &x) const {
         g[fo_ccz4::P + i] = pr * n;
     }
     return result;
+}
+
+PoloidalSeed::PoloidalSeed(Profile const &star) {
+    auto const core = star.sample({});
+    double const phi = std::exp(core.geometry[fo_ccz4::logPhi]);
+    cutoff_ = 0.04 * core.pressure;
+    double const excess = core.pressure - cutoff_;
+    scale_ = centralField / (2 * phi * phi * excess * excess);
+}
+
+std::array<double, 3> PoloidalSeed::field(std::array<double, 3> const &x, Sample const &s) const {
+    double const q = s.pressure - cutoff_;
+    if (q <= 0) {
+        return {};
+    }
+    // As in SpECTRE InitialMagneticFields::Poloidal, take the curl of
+    // C q^2 (-y,x,0) analytically. Hydrostatic balance gives
+    // d_i p = -(e+p) d_i log(alpha), and 1/sqrt(gamma) = phi^3.
+    auto const &g = s.geometry;
+    double const phi = std::exp(g[fo_ccz4::logPhi]);
+    double const factor = 2 * scale_ * q * phi * phi * phi;
+    double const h = s.energy + s.pressure;
+    double const tilt = h * g[fo_ccz4::A + 2];
+    return {factor * x[0] * tilt, factor * x[1] * tilt,
+        factor * (q - h * (x[0] * g[fo_ccz4::A] + x[1] * g[fo_ccz4::A + 1]))};
 }
 
 } // namespace tov

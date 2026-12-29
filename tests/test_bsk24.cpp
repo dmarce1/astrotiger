@@ -358,7 +358,11 @@ TEST(Tov, BSk24Evolution) {
     EXPECT_LT(hd.final.maxSpeed, 1e-13);
     EXPECT_LT(hd.final.maxAbsK, 1e-14);
     auto const mhd = tov::evolve(true, 8, 3, 32, 0.125, 0.25, hybrid);
-    // The discrete curl is a perturbation. Balancing the entire initial
+    auto const fine = tov::evolve(true, 12, 3, 32, 0.001, 0.25, hybrid);
+    EXPECT_NEAR(mhd.initial.maxField, 1.e-4, 1.e-18);
+    EXPECT_NEAR(fine.initial.maxField, mhd.initial.maxField, 1.e-18);
+    EXPECT_LT(fine.initial.divBL2, mhd.initial.divBL2);
+    // The poloidal field is a perturbation. Balancing the entire initial
     // state would erase this physical response.
     EXPECT_GT(mhd.final.maxAbsK, 1e-12);
     EXPECT_GT(mhd.final.maxSpeed, 0.);
@@ -389,7 +393,12 @@ TEST(Tov, BSk24UnbalancedLimiterControl) {
         EXPECT_LT(b.momentumL2, 0.002);
         EXPECT_EQ(b.maxField > 0, magnetized);
         EXPECT_EQ(b.magneticEnergy > 0, magnetized);
-        EXPECT_LT(a.divBL2, 1e-15);
+        if (magnetized) {
+            EXPECT_NEAR(a.maxField, 1.e-4, 1.e-18);
+            EXPECT_LT((32. / 8) * a.divBL2, 0.03 * a.maxField);
+        } else {
+            EXPECT_EQ(a.divBL2, 0.);
+        }
     }
 }
 
