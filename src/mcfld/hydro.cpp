@@ -290,8 +290,9 @@ namespace {
                     // translation, even when the face is split into quarters.
                     Frequency const divergence =
                         (flux.velocity - states[leaf].velocity[axis]) * weight;
-                    EnergyDensityRate const work = (radiation[leaf] / 3.0) * divergence;
-                    result.radiation[leaf] -= flux.radiation * weight + work;
+                    double const f = diffusionFraction(grid, leaf);
+                    EnergyDensityRate const work = (f * radiation[leaf] / 3.0) * divergence;
+                    result.radiation[leaf] -= (flux.radiation * weight + work) / f;
                     if (config.hydro) {
                         result.gas[leaf].energy += work;
                     } else {
@@ -387,9 +388,10 @@ namespace {
                 change.shock |= face.shock;
             }
             if (grid.diffusion[i]) {
+                double const f = diffusionFraction(grid, i);
                 EnergyDensity const work =
-                    (local.radiation / 3.) * (face.flux.velocity - local.velocity[axis]) * scale;
-                change.radiation -= face.flux.radiation * scale + work;
+                    (f * local.radiation / 3.) * (face.flux.velocity - local.velocity[axis]) * scale;
+                change.radiation -= (face.flux.radiation * scale + work) / f;
                 if (config.hydro) {
                     change.gas.energy += work;
                 } else if (!predictor) {
@@ -495,9 +497,12 @@ namespace {
                             }
                             Area const area = (.25 * side) * width * width;
                             for (int const j : neighbors) {
-                                auto const face = solveLeafFace(
-                                    hydro_detail::descriptor(grid, config, i, axis, side, j),
-                                    state[i], state[j], config.gamma, config.hydro);
+                                auto const id =
+                                    hydro_detail::descriptor(grid, config, i, axis, side, j);
+                                auto face =
+                                    solveLeafFace(id, state[i], state[j], config.gamma, config.hydro);
+                                hydro_detail::applyAperture(
+                                    grid, config, id, state[i], state[j], abs(area), face);
                                 deposit(trial, i, state[i], axis, area, dt, face, true);
                             }
                         }

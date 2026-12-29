@@ -21,8 +21,13 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
     }
     // Keep the representation fixed until all pending coarse operators
     // have integrated their share of the synchronization interval.
-    if (clock.tick == 1)
+    if (clock.tick == 1) {
         classify(grid, &diagnostics);
+    } else if (config_.subcellInterface) {
+        // The planes are frozen for the cycle, but the previous tick
+        // released its faces and the material extinction may have changed.
+        faces_ = buildDiffusionFaces(grid, config_);
+    }
     for (Packet& packet : packets_) {
         packet.remaining = dt;
     }

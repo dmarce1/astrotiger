@@ -1422,9 +1422,11 @@ if(BUILD_TESTING)
     set_tests_properties(AmrDistributed.Mcfld PROPERTIES PROCESSORS 2 TIMEOUT 300)
   endif()
   problem_test(McfldExcessCells --run.problem=mcfld --amr.levels=1 --mcfld.maxCells=32)
-  problem_test(McfldCutAmr --run.problem=mcfld --amr.levels=1 --mcfld.subcellInterface=true)
+  problem_test(McfldCutAmr --run.problem=mcfld --amr.levels=1 --mcfld.subcellInterface=true
+    --grid.cellsPerAxis=4 --run.finalTime=.04 --amr.subcycle=true --mcfld.packetsPerCell=4)
+  set_tests_properties(Problems.McfldCutAmr PROPERTIES PASS_REGULAR_EXPRESSION "level=1 .*radiation_steps=4 ")
   set_tests_properties(Problems.McfldSingleSite Problems.McfldMissingLevels
-    Problems.McfldExcessCells Problems.McfldCutAmr
+    Problems.McfldExcessCells
     PROPERTIES WILL_FAIL TRUE)
   problem_test(McfldInvalidThreshold --run.problem=mcfld --mcfld.diffusionThreshold=2)
   problem_test(McfldInvalidRsla --run.problem=mcfld --radiation.clightRsla=2)
