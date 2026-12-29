@@ -412,6 +412,29 @@ class Traffic(unittest.TestCase):
             with self.assertRaises(ValueError):
                 coverage.inspect(name, "rad", 64, log, dict(counts, halo_bytes=192))
 
+    def test_radial_sphere(self):
+        cases, _ = coverage.read_manifest()
+        for name, degree in coverage.RADIAL.items():
+            self.assertEqual(cases[name], ["rad", 16, .05])
+            flags = coverage.options(name, *cases[name])
+            for flag in ("--grid.order=1", "--run.finalTime=.055", "--amr.blockSize=4"):
+                self.assertIn(flag, flags)
+            log = (f"problem={name} final_time=.055 width=16 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=5 cells=20 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=4 cell_updates=80\n"
+                   f"angular_degree={degree}\nsteps=4 energy_residual=1e-15 c_over_chat=1 "
+                   "initial_energy=3 energy=4 deposited=2 escaped=1 E_L1=.1 surface_closure=.5 surface_exact=.4\n")
+            counts = dict(localities=2, halo_bytes=64 * (degree + 1), halo_buffers=8,
+                          transfer_bytes=800, transfer_buffers=2, remote_cells=8, mixed_faces=2,
+                          remote_mixed_faces=1, validation_reductions=5)
+            coverage.inspect(name, "rad", 16, log, counts)
+            for key in ("energy", "deposited", "escaped", "surface_closure", "surface_exact"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 16, re.sub(rf"\b{key}=\S+", f"{key}=0", log), counts)
+            for key in ("mixed_faces", "remote_mixed_faces", "halo_bytes", "remote_cells"):
+                with self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 16, log, {**counts, key: 0})
+
     def test_su_olson(self):
         cases, _ = coverage.read_manifest()
         for name, degree in coverage.SU_OLSON.items():

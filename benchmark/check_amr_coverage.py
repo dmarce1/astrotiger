@@ -75,7 +75,8 @@ AXIAL = {"gaussian_pulse_m2": 2, "gaussian_pulse_m3": 3, "gaussian_pulse_m4": 4}
 GRAY_SLAB = {f"radiation_m{degree}": degree for degree in range(1, 5)}
 MARSHAK = {"marshak": 1, "marshak_m2": 2, "marshak_m3": 3, "marshak_m4": 4}
 SU_OLSON = {f"su_olson_m{n}": n for n in (1, 2, 3)}
-WALL_SLAB = {**MARSHAK, **SU_OLSON}
+RADIAL = {f"emitting_sphere_m{n}": n for n in (1, 2, 3)}
+WALL_SLAB = {**MARSHAK, **SU_OLSON, **RADIAL}
 SLAB_MOMENTS = {SLAB_P1: 1, **AXIAL, **GRAY_SLAB, **WALL_SLAB}
 PULSES = ("gaussian_pulse", "gaussian_pulse_m1", *AXIAL, *P1_FAMILIES.values())
 STATIONARY = ("gaussian_pulse_p0", "gaussian_pulse_m0", "radiation_p0", "radiation_m0")
@@ -95,6 +96,8 @@ def options(problem, family, width, threshold=0.08):
         stop = ".001"
     if problem in SLAB_MOMENTS:
         stop = "10.25" if problem in SU_OLSON else ".19" if problem in MARSHAK else ".014" if problem in GRAY_SLAB else ".012"
+    if problem in RADIAL:
+        stop = ".055"
     if problem == CUBE_P1:
         stop = ".023"
     if problem in VOLUME_TUBES or problem in PHYSICAL:
@@ -238,6 +241,8 @@ def inspect(problem, family, width, output, traffic):
         stop = .001
     if problem in SLAB_MOMENTS:
         stop = 10.25 if problem in SU_OLSON else .19 if problem in MARSHAK else .014 if problem in GRAY_SLAB else .012
+    if problem in RADIAL:
+        stop = .055
     if problem == CUBE_P1:
         stop = .023
     if (dimensions != expected or setup["problem"] != problem or int(setup["width"]) != width or
@@ -247,7 +252,7 @@ def inspect(problem, family, width, output, traffic):
     # Pure scattering at degree zero samples static leaves without a source update.
     steps = 3 if problem in SLAB_MOMENTS else 2 if problem == CUBE_P1 else 1
     if problem in WALL_SLAB:
-        steps = 18 if problem in SU_OLSON else 12
+        steps = 4 if problem in RADIAL else 18 if problem in SU_OLSON else 12
     updates = 0 if problem in MONOPOLES and problem.startswith("gaussian_") else cells * steps
     if (mesh["layout"] != "octree" or mesh["stepping"] != "synchronized" or
             int(mesh["finest_level"]) != 1 or int(mesh["patches"]) < 2 or
@@ -280,9 +285,14 @@ def inspect(problem, family, width, output, traffic):
             if (setup["order"] != "1" or int(state["steps"]) != steps or
                     traffic["validation_reductions"] != steps + 1 or
                     traffic["remote_mixed_faces"] != 1 or traffic["remote_cells"] != 8 or
-                    int(mesh["patches"]) != 4 or cells != 16):
+                    int(mesh["patches"]) != (5 if problem in RADIAL else 4) or
+                    cells != (20 if problem in RADIAL else 16)):
                 raise ValueError("invalid slab mesh or exchange")
-            if problem in SU_OLSON:
+            if problem in RADIAL:
+                if traffic["mixed_faces"] != 2:
+                    raise ValueError("missing radial refinement interfaces")
+                check_radial_balance(state)
+            elif problem in SU_OLSON:
                 check_su_olson(state)
             else:
                 incident = float(state["net_incident"])
@@ -451,6 +461,46 @@ def check_cube(rows, problem, width, cells):
         raise ValueError("missing bilateral pulse transport")
 
 
+def check_radial_balance(state):
+    initial, final, source, escaped = (float(state[key]) for key in
+                                       ("initial_energy", "energy", "deposited", "escaped"))
+    if (not all(0 < x < math.inf for x in (initial, final, source, escaped)) or
+            float(state["c_over_chat"]) != 1 or not 0 <= float(state["energy_residual"]) < 1e-8 or
+            not math.isclose(final, initial + source - escaped, rel_tol=1e-10) or
+            not 0 < float(state["E_L1"]) < math.inf or
+            not all(0 < float(state[k]) <= 1 for k in ("surface_closure", "surface_exact"))):
+        raise ValueError("invalid emitting sphere diagnostics")
+
+
+def check_radial_profile(rows, degree, state):
+    moments = ["r", "E", "F_over_c", "P"] + (["Q"] if degree == 3 else [])
+    exact = ["E_exact", "H_exact", "P_exact", "Q_exact", "R_exact"]
+    if rows.fieldnames != [*moments, *exact, "luminosity_over_c", "level", "dx"]:
+        raise ValueError("wrong radial profile columns")
+    # W16 refines only the last four luminous shells immediately inside r = 1.
+    energy = initial = error = radius = 0.
+    for row in rows:
+        level = int(.5 <= radius < 1.)
+        dx = .125 / (1 << level)
+        if (None in row or None in row.values() or not all(math.isfinite(float(v)) for v in row.values()) or
+                int(row["level"]) != level or float(row["dx"]) != dx or float(row["r"]) != radius + dx / 2):
+            raise ValueError("invalid radial leaf")
+        e, h, p, ref = (float(row[k]) for k in ("E", "F_over_c", "P", "E_exact"))
+        if (min(e, ref) <= 0 or abs(h) > e or not 0 <= p <= e or
+                not math.isclose(float(row["luminosity_over_c"]), 4 * math.pi * float(row["r"])**2 * h,
+                                 rel_tol=1e-12)):
+            raise ValueError("invalid radial moment or luminosity")
+        volume = 4 * math.pi / 3 * ((radius + dx)**3 - radius**3)
+        energy += volume * e
+        initial += volume * ref
+        error += volume * abs(e - ref)
+        radius += dx
+    if (radius != 2 or not math.isclose(initial, float(state["initial_energy"]), rel_tol=1e-12) or
+            not math.isclose(energy, float(state["energy"]), rel_tol=1e-12) or
+            not math.isclose(error / (32 * math.pi / 3), float(state["E_L1"]), rel_tol=1e-8)):
+        raise ValueError("incomplete or inconsistent radial profile")
+
+
 def check_su_olson(state):
     # Reflecting ends, R=1. The source heats half a length unit for ten time units.
     radiation = float(state["integral_E"])
@@ -494,6 +544,10 @@ def compare_pn(args, root, problem, width, *threshold):
         if problem in CUBES or problem == CUBE_P1:
             check_cube(rows, problem, width, int(report["mesh"]["cells"]))
             return dict(report, comparison="exact Cartesian profile", diagnostics=fields(output, "steps="))
+        if problem in RADIAL:
+            state = fields(output, "steps=")
+            check_radial_profile(rows, RADIAL[problem], state)
+            return dict(report, comparison="exact radial fields and energy budget", diagnostics=state)
         extra = ("gas_energy", "gas_momentum") if problem.startswith("radiation_") else (
             "E_telegraph", "F_telegraph")
         if problem in MARSHAK:
