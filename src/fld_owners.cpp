@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <limits>
 #include <memory>
@@ -16,6 +17,7 @@
 #include "amr_ratio.hpp"
 #include "amr_regrid.hpp"
 #include "constants.hpp"
+#include "fld_owner_geometry.hpp"
 #include "fld_owners.hpp"
 #include "multigroup.hpp"
 #include "options.hpp"
@@ -25,10 +27,6 @@ namespace dist = amr::distributed;
 
 struct GrayOwner::Impl {
     using Exchange = radiation::MultigroupExchange<1>;
-    struct Patch {
-        std::size_t end;
-        long double volume;
-    };
 
     Layout layout;
     int width;
@@ -39,7 +37,7 @@ struct GrayOwner::Impl {
     double time = 0;
     std::size_t steps = 0;
     bool pending = false;
-    std::vector<Patch> patches;
+    std::vector<detail::OwnerPatch> patches;
     std::vector<double> values, trial;
     std::optional<Exchange> exchange;
     Composite rows;
@@ -75,14 +73,13 @@ struct GrayOwner::Impl {
             if (initial) {
                 forEach(box, [&](auto const &x) {
                     auto const u = (*initial)(level, x);
-                    auto const i = start + 2 * box.flatten(x);
+                    auto const i = 2 * (start + box.flatten(x));
                     values[i] = u[0];
                     values[i + 1] = u[1];
                 });
             }
-            start += 2 * box.volume();
-            long double const h = static_cast<long double>(length) / (width * amr::refinementPower(level));
-            patches.push_back({start, h * h * h});
+            start += box.volume();
+            patches.push_back({std::uint32_t(start), std::uint16_t(width * amr::refinementPower(level))});
         }
         for (std::size_t i = 0; i < values.size(); i += 2)
             if (!(values[i] >= 0 && std::isfinite(values[i]) && positive(values[i + 1])))
@@ -162,12 +159,13 @@ std::span<double const> GrayOwner::values() const { return impl_->values; }
 long double GrayOwner::localEnergy() const {
     long double total = 0;
     std::size_t i = 0;
-    for (auto const &[end, volume] : impl_->patches) {
+    for (auto const &patch : impl_->patches) {
+        auto const end = 2 * std::size_t(patch.endCell);
         long double sum = 0;
         for (; i < end; i += 2)
             sum += impl_->values[i + 1] +
                 static_cast<long double>(impl_->medium.lightRatio) * impl_->values[i];
-        total += sum * volume;
+        total += sum * patch.volume(impl_->length);
     }
     return total;
 }

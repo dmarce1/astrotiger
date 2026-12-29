@@ -28,6 +28,8 @@ public:
 std::size_t initialWaveWidth(Options const &options);
 void initialParticleBlock(Options const &options, double length, std::size_t n, std::size_t first,
     std::span<dark_matter::Particle> particles, std::mt19937_64 *engine = nullptr);
+void initialParticleBlock(Options const &options, double length, std::size_t n, std::size_t first,
+    dark_matter::ParticleBlock &particles);
 void reportParticles(dark_matter::Snapshot step, std::size_t count, ParticleTotals const &totals,
     double potential, double residual, gravity::Method method);
 void runDistributedDarkMatter(dark_matter::Parameters const &config, double end);

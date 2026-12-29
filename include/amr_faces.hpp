@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <vector>
 
 #include "amr_exchange.hpp"
@@ -14,7 +16,7 @@ namespace amr {
 // the original index of the coarse/fine correction through the permutation.
 class FaceSchedule {
     struct Work {
-        size_t face, mixed;
+        std::uint32_t face, mixed;
     };
     std::vector<std::vector<Work>> waves_;
 
@@ -39,7 +41,7 @@ class FaceSchedule {
             if (waves_.size() == wave) {
                 waves_.emplace_back();
             }
-            waves_[wave].push_back({i, mixed});
+            waves_[wave].push_back({std::uint32_t(i), std::uint32_t(mixed)});
             mixed += face.half >= 0;
             left = wave + 1;
             right = wave + 1;
@@ -53,7 +55,10 @@ public:
 
     template <typename Layout, typename F>
     void forFaces(Layout const &layout, std::vector<Interface> const &interfaces, F const &solve) {
-        bool const parallel = getOptions().amr.parallel && layout.size() > 1 && patchWorkers() > 1;
+        // The number of earlier mixed faces cannot exceed the current
+        // face index. Use the original size_t serial walk for larger lists.
+        bool const parallel = getOptions().amr.parallel && layout.size() > 1 &&
+            interfaces.size() <= std::numeric_limits<std::uint32_t>::max() && patchWorkers() > 1;
         if (parallel && waves_.empty()) {
             schedule(layout, interfaces);
         }

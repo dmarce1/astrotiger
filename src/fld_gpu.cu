@@ -159,7 +159,8 @@ struct Engine::Impl {
     Controls opts;
     std::size_t sites;
     Index n;
-    Buffer<double> volume, side, x, scratch, wire;
+    Buffer<detail::Width> side;
+    Buffer<double> x, scratch, wire;
     Buffer<uint2> cells;
     Buffer<unsigned char> axis;
     Buffer<int> status;
@@ -177,10 +178,10 @@ struct Engine::Impl {
     std::size_t groups = 0, size = 0;
 
     Impl(std::vector<Topology> const &graph, std::vector<detail::Peer> const &peers,
-        Vector const &widths, Vector const &volumes, std::vector<detail::Edge> const &boundary,
+        std::vector<detail::Width> const &widths, std::vector<detail::Edge> const &boundary,
         std::vector<unsigned char> const &axes, std::vector<unsigned char> const &borderAxes,
         Controls controls)
-      : opts(controls), sites(peers.size()), n(narrow(volumes.size())), levels(graph.size()) {
+      : opts(controls), sites(peers.size()), n(narrow(graph.front().rows)), levels(graph.size()) {
         send.build(peers, true);
         receive.build(peers, false);
         staging.resize(3ull * std::max(send.count(), receive.count()));
@@ -198,7 +199,6 @@ struct Engine::Impl {
         auto directions = axes;
         directions.insert(directions.end(), borderAxes.begin(), borderAxes.end());
         axis.upload(directions.data(), count);
-        volume.upload(volumes.data(), n);
         side.upload(widths.data(), widths.size());
         faces = {count, cells.data(), axis.data(), side.data()};
         x.reserve(widths.size());
@@ -295,7 +295,7 @@ struct Engine::Impl {
         local([&] {
             auto const count = std::min(maxPartials, blocks(n));
             reduceRows<what><<<count, threads, 0, stream>>>(levels.front().a, field, x.data(),
-                volume.data(), scratch.data(), peak, partial.data());
+                side.data(), scratch.data(), peak, partial.data());
             finish<maximum><<<1, threads, 0, stream>>>(count, partial.data(),
                 what == Measure::verified ? status.data() : nullptr);
             read(&pair, partial.data(), 1);
@@ -317,7 +317,7 @@ struct Engine::Impl {
     }
 
     void rebuild() {
-        prepare<<<blocks(n), threads, 0, stream>>>(levels.front().a, volume.data());
+        prepare<<<blocks(n), threads, 0, stream>>>(levels.front().a, side.data());
         for (std::size_t l = 1; l < levels.size(); ++l) {
             auto const &fine = levels[l - 1];
             auto const coarse = levels[l].a;
@@ -357,7 +357,7 @@ struct Engine::Impl {
         auto const a = n ? levels.front().a : Matrix{};
         auto const count = blocks(n);
         auto const residual = [&] {
-            apply<true><<<count, threads, 0, stream>>>(a, volume.data(), x.data(), a.rhs, field, peak);
+            apply<true><<<count, threads, 0, stream>>>(a, side.data(), x.data(), a.rhs, field, peak);
         };
         halos(x.data());
         local([&] { slopes<<<count, threads, 0, stream>>>(a, faces, x.data(), scratch.data()); });
@@ -419,7 +419,7 @@ struct Engine::Impl {
             local([&] { directionStep<<<count, threads, 0, stream>>>(a, p, beta); });
             halos(p);
             local([&] {
-                apply<false><<<count, threads, 0, stream>>>(a, volume.data(), p, a.work, field, peak);
+                apply<false><<<count, threads, 0, stream>>>(a, side.data(), p, a.work, field, peak);
             });
             double const denominator = measure<Measure::product>().x;
             if (!(denominator > 0)) break;
@@ -433,10 +433,10 @@ struct Engine::Impl {
 };
 
 Engine::Engine(std::vector<Topology> const &graph, std::vector<detail::Peer> const &peers,
-    Vector const &side, Vector const &volume, std::vector<detail::Edge> const &boundary,
+    std::vector<detail::Width> const &side, std::vector<detail::Edge> const &boundary,
     std::vector<unsigned char> const &axes, std::vector<unsigned char> const &borderAxes,
     Controls controls)
-  : impl_(std::make_unique<Impl>(graph, peers, side, volume, boundary, axes, borderAxes, controls)) {}
+  : impl_(std::make_unique<Impl>(graph, peers, side, boundary, axes, borderAxes, controls)) {}
 
 Engine::~Engine() = default;
 

@@ -56,14 +56,14 @@ void patchSpecies(size_t p, double h, int count, auto const &layout, auto const 
     std::vector<double> means(padded.volume());
     for (int s = 0; s < count; ++s) {
         auto const fill = [&](GhostD<D> const &g) {
-            auto const [q, j] = g.donors[0];
-            auto &mean = means[padded.flatten(g.point)];
+            auto const [q, j] = g.first;
+            auto &mean = means[g.slot];
             if (g.count > 1) {
                 auto const w = stage.fine();
                 double const fraction = 1. / g.count;
                 mean = 0;
                 for (int i = 0; i < g.count; ++i) {
-                    auto const [r, k] = g.donors[i];
+                    auto const [r, k] = halo.donor(g, i);
                     auto &b = block(r);
                     double const v = w.k0 || w.k1 ? predictedPartial<D, aderStep>(b, s, k, w)[0] :
                         partial(b).density[s * b.cells + k];

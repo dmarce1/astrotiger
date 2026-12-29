@@ -65,7 +65,7 @@ __global__ void rates(B const *basis, C const *cells, M const *state,
         auto const &cell = cells[i];
         int const substeps = coarsest < 0 ? 1 : 1 << (cell.rotationSlot - coarsest);
         for (int d = 0; d < 3; ++d)
-            partial[i].axis[d] = fmax(r.axis[d], high.axis[d]) / (substeps * cell.h);
+            partial[i].axis[d] = fmax(r.axis[d], high.axis[d]) / (substeps * cell.metric->h);
     }
 }
 
@@ -90,6 +90,8 @@ class BatchDevice final : public Device<D, sr> {
     Parameters params_;
     Buffer<Basis<D>> basis_;
     Buffer<Cell<D>> cells_;
+    Buffer<CellMetric> metrics_;
+    int metricCount_;
     Buffer<amr::RkRotation> stageRates_;
     Buffer<amr::RotationProfile<3>> profiles_;
     Buffer<M> input_, output_, ghosts_;
@@ -262,7 +264,8 @@ private:
     }
 
 public:
-    BatchDevice(Basis<D> const& basis, Cell<D> const* cells, int count, Parameters params)
+    BatchDevice(Basis<D> const& basis, Cell<D> *cells, int count,
+        CellMetrics const &metrics, Parameters params)
       : count_(count)
       , step_{count, count, 0, -1, 0}
       , grouped_(D == 2 && !sr && count <= int((128 * 1024) / sizeof(Face<D, sr>)))
@@ -277,6 +280,11 @@ public:
             paired_ = major == 6 && minor == 1;
         }
         basis_.upload(&basis, 1);
+        metricCount_ = metrics.count;
+        metrics_.upload(metrics.rows, metricCount_);
+        // Relocate the disposable staging records in place before upload.
+        for (int i = 0; i < count; ++i)
+            cells[i].metric = metrics_.data() + (cells[i].metric - metrics.rows);
         cells_.upload(cells, count);
     }
 
@@ -510,12 +518,13 @@ public:
 
     void refresh(double dt, unsigned char const *flags) override {
         if (step_.start >= 0) {
-            retimeLevels<<<(count_ - 1) / 128 + 1, 128>>>(cells_.data(), count_, dt, step_.start);
+            retimeLevels<<<1, 32>>>(metrics_.data(), metricCount_, dt, step_.start);
             check(cudaGetLastError(), "CUDA hydro dyadic step metadata");
             return;
         }
         auto const *bits = flags ? stageData(flags, count_) : nullptr;
-        retime<<<(count_ - 1) / 128 + 1, 128>>>(cells_.data(), count_, dt, bits);
+        retime<<<(count_ - 1) / 128 + 1, 128>>>(cells_.data(), count_, metrics_.data(),
+            metricCount_, dt, bits);
         check(cudaGetLastError(), "CUDA hydro step metadata");
     }
 
@@ -939,8 +948,9 @@ std::size_t completedMortars() noexcept {
 
 template <int D, bool sr>
 std::unique_ptr<Device<D, sr>> Device<D, sr>::create(
-    Basis<D> const& basis, Cell<D> const* cells, int count, Parameters parameters) {
-    return std::make_unique<BatchDevice<D, sr>>(basis, cells, count, parameters);
+    Basis<D> const& basis, Cell<D> *cells, int count, CellMetrics const &metrics,
+    Parameters parameters) {
+    return std::make_unique<BatchDevice<D, sr>>(basis, cells, count, metrics, parameters);
 }
 
 template struct Device<2, false>;

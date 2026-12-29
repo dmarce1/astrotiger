@@ -41,7 +41,7 @@ class Partition {
         int interfaces = 0, volumes = 0, total = 0;
     };
     size_t rank_;
-    std::vector<size_t> owner_;
+    std::vector<std::uint32_t> owner_;
     std::vector<Counts> ghosts_;
     // Only rotating meshes need the original flattened index for face motion.
     std::vector<size_t> offsets_;
@@ -87,8 +87,17 @@ public:
 
     Partition(Layout const &layout, ExchangePlanD<D> &plan, std::vector<size_t> owners,
         bool keepCoordinates = false)
-      : rank_(rank()), owner_(std::move(owners)), ghosts_(layout.size()),
+      : rank_(rank()), ghosts_(layout.size()),
         exports_(sites()), imports_(sites()) {
+        if (owners.size() != layout.size())
+            throw std::invalid_argument("Missing AMR patch owners");
+        owner_.reserve(owners.size());
+        for (size_t const owner : owners) {
+            if (owner >= exports_.size() || !std::in_range<std::uint32_t>(owner))
+                throw std::invalid_argument("Invalid AMR patch owner");
+            owner_.push_back(std::uint32_t(owner));
+        }
+        std::vector<size_t>().swap(owners);
         profile::ownership(layout, owner_, rank_);
         // Each rank derives the same peer ordering from the exchange plan.
         // Deduplicate repeated edges and corner donors before assigning
@@ -110,7 +119,7 @@ public:
                 auto group = [&](auto &list, auto stencil) {
                     for (auto &g : list) {
                         for (int i = 0; i < g.count; ++i) {
-                            visit(p, g.donors[i], stencil);
+                            visit(p, plan.halos[p].donor(g, i), stencil);
                         }
                     }
                 };

@@ -206,7 +206,7 @@ namespace cuda_detail {
             int const* fine;
 
             __device__ double width(int cell, int axis) const {
-                return leaves ? leaves[cell].width : geometry.width[axis];
+                return leaves ? leaves[cell].width(geometry.width[0]) : geometry.width[axis];
             }
 
             __device__ void coordinates(int cell, int* index) const {
@@ -233,11 +233,10 @@ namespace cuda_detail {
                         return target;
                     }
                     int const a = (axis + 1) % 3, b = (axis + 2) % 3;
+                    double const h = leaf.width(geometry.width[0]);
                     int const slot =
-                        int(ray.position[a] >= geometry.lower[a] + (index[a] + .5) * leaf.width) +
-                        2 *
-                            int(ray.position[b] >=
-                                geometry.lower[b] + (index[b] + .5) * leaf.width);
+                        int(ray.position[a] >= geometry.lower[a] + (index[a] + .5) * h) +
+                        2 * int(ray.position[b] >= geometry.lower[b] + (index[b] + .5) * h);
                     return fine[-2 - target + slot];
                 }
                 int const stride = axis == 0 ? 1 :

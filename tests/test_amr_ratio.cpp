@@ -66,7 +66,7 @@ TEST(AmrRatio, ParentAndSubfaceDigitsAcrossPeriodicSeams) {
                     ++restricted;
                     ASSERT_EQ(ghost.count, r * r * r);
                     for (int c = 0; c < ghost.count; ++c)
-                        EXPECT_EQ(amr::childIndex(point(ghost.donors[c])), c);
+                        EXPECT_EQ(amr::childIndex(point(halo.donor(ghost, c))), c);
                 }
         EXPECT_EQ(restricted, 24);
     }

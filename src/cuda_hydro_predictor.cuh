@@ -111,7 +111,7 @@ __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTi
     auto const& c = cells[i];
     auto const* profile = D == 3 && rotation ? rotation + c.rotationSlot : nullptr;
     double const factor = profile ? profile->factor[time] : 1;
-    double const dt = 0.5 * c.scale * c.h;
+    double const dt = 0.5 * c.metric->scale * c.metric->h;
     __shared__ M base, update;
     __shared__ Predictor<D> q, rhs;
     // A stride of 64 doubles sends all five fields to the same banks
@@ -180,7 +180,7 @@ __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTi
             }
             if (correcting && t < M::fields * B::lower) {
                 int const field = t / B::lower, j = t % B::lower;
-                update.value[field][b.target[d][j]] += c.scale *
+                update.value[field][b.target[d][j]] += c.metric->scale *
                     average(a.weight, b.derivative[d][j], samples[field].value);
             }
             __syncthreads();
@@ -188,7 +188,7 @@ __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTi
         if (correcting) break;
         if constexpr (D == 3) {
             if (params.moving && f < 3) {
-                rhs.value[f][k] -= 0.5 * c.h * rotationSource(params, a, q, f, k, profile);
+                rhs.value[f][k] -= 0.5 * c.metric->h * rotationSource(params, a, q, f, k, profile);
             }
             __syncthreads();
         }
@@ -196,7 +196,7 @@ __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTi
         // contributes first, this mode next, then the higher neighbour.
         // Gather into one output per lane instead of serial scatters per field.
         if (f < M::fields)
-            rhs.value[f][k] *= -0.5 * c.scale / (2 * a.map[k].power + 1);
+            rhs.value[f][k] *= -0.5 * c.metric->scale / (2 * a.map[k].power + 1);
         __syncthreads();
         if (f < M::fields) {
             auto const map = a.map[k];

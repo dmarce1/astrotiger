@@ -194,7 +194,7 @@
     }
 
     template <int D, int N>
-    __global__ void checkStage(Basis<D, N> const *table, Geometry<D> const *geometry,
+    __global__ void checkStage(Basis<D, N> const *table, Grid<D> geometry,
         double *state, Parameters p, bool limited, int *failed) {
         using T = Basis<D, N>;
         int const q = threadIdx.x, c = blockIdx.x;

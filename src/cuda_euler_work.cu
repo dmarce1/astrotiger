@@ -106,7 +106,7 @@ __global__ void gather(EulerView view, double const *previous, double const *pot
         // on the coarse side.
         double mass = view.mass[slot];
         if (difference) {
-            mass /= view.cells[difference > 0 ? j : i].h;
+            mass /= view.cells[difference > 0 ? j : i].metric->h;
             if (difference > 0) mass *= 0.125;
         }
         delta += mass * drop;

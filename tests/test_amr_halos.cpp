@@ -1,11 +1,18 @@
 // Independent stencil and payload checks. No locality startup is needed.
 #include <array>
+#include <bit>
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <stdexcept>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "amr_checkpoint_words.hpp"
 #include "amr_halo_fields.hpp"
+#include "amr_partition.hpp"
 #include "amr_simd.hpp"
 
 namespace {
@@ -35,7 +42,9 @@ void checkFaces(amr::Region<D> const &box) {
                     EXPECT_EQ(j, layout.face(d, y));
                     ++hits.at(j);
                 }
-                if (d == D - 1) EXPECT_EQ(j, size_t(center + sign));
+                if (d == D - 1) {
+                    EXPECT_EQ(j, size_t(center + sign));
+                }
             }
         }
     });
@@ -55,21 +64,101 @@ TEST(AmrHalos, CornerFreePlanRetainsEveryVolumeFace) {
     amr::ExchangePlanD<3> faces(layout, 8, amr::validateLayout(layout, 8), true, false);
     ASSERT_EQ(faces.interfaces.size(), full.interfaces.size());
     for (size_t i = 0; i < layout.size(); ++i) {
+        auto const& box = layout[i].box;
+        amr::simd_detail::LimiterLayout<3> const limiter(box);
         EXPECT_FALSE(full.halos[i].corners.empty());
         EXPECT_TRUE(faces.halos[i].corners.empty());
         for (int d = 0; d < 3; ++d) {
             auto const &a = full.halos[i].faces[d], &b = faces.halos[i].faces[d];
             ASSERT_EQ(a.size(), b.size());
             for (size_t j = 0; j < a.size(); ++j) {
-                EXPECT_EQ(a[j].point, b[j].point);
+                EXPECT_EQ(a[j].slot, b[j].slot);
+                EXPECT_EQ(limiter.faceSlot(d, j, a.size() / 2), limiter.face(d, a[j].point(box.pad(1))));
                 ASSERT_EQ(a[j].count, b[j].count);
                 for (int c = 0; c < a[j].count; ++c) {
-                    EXPECT_EQ(a[j].donors[c].patch, b[j].donors[c].patch);
-                    EXPECT_EQ(a[j].donors[c].index, b[j].donors[c].index);
+                    auto const lhs = full.halos[i].donor(a[j], c);
+                    auto const rhs = faces.halos[i].donor(b[j], c);
+                    EXPECT_EQ(lhs.patch, rhs.patch);
+                    EXPECT_EQ(lhs.index, rhs.index);
                 }
             }
         }
     }
+}
+
+TEST(AmrHalos, CompactGhostStorageAndIndependentCopies) {
+    using Plan = amr::ExchangePlanD<3>;
+    auto const layout = amr::makeLayout<3>(16, {{{0, 0, 0}}}, amr::LayoutMode::octree, 4);
+    Plan const plan(layout, 16);
+    auto copy = plan;
+    size_t ghosts = 0, extra = 0, capacity = 0;
+    for (size_t i = 0; i < layout.size(); ++i) {
+        auto const& halo = plan.halos[i];
+        auto& other = copy.halos[i];
+        size_t children = 0;
+        auto check = [&](auto const& list, auto& fresh) {
+            capacity += list.capacity() * sizeof(Plan::Ghost);
+            ghosts += list.size();
+            for (size_t j = 0; j < list.size(); ++j) {
+                auto const& g = list[j];
+                children += g.count - 1;
+                for (int k = 0; k < g.count; ++k) {
+                    auto const saved = halo.donor(g, k);
+                    auto& current = other.donor(fresh[j], k);
+                    EXPECT_EQ(current.index, saved.index);
+                    EXPECT_EQ(current.patch, saved.patch);
+                    current = {-1, -1};
+                    EXPECT_EQ(halo.donor(g, k).index, saved.index);
+                }
+            }
+        };
+        for (int d = 0; d < 3; ++d) check(halo.faces[d], other.faces[d]);
+        check(halo.corners, other.corners);
+        EXPECT_EQ(children, halo.extra.size());
+        extra += children;
+        capacity += halo.extra.capacity() * sizeof(amr::Cell) + sizeof(Plan::Halo);
+    }
+    EXPECT_GT(extra, 0u);
+    EXPECT_EQ(sizeof(Plan::Ghost), 24u);
+    std::printf("AMR ghosts=%zu bytes_per_record=%zu extra_cells=%zu halo_capacity_bytes=%zu\n",
+        ghosts, sizeof(Plan::Ghost), extra, capacity);
+    auto const compact = amr::distributed::partition<3, std::uint32_t>(layout, 1, 3, true);
+    auto const wide = amr::distributed::partition<3>(layout, 1, 3, true);
+    EXPECT_EQ((std::vector<size_t>(compact.begin(), compact.end())), wide);
+}
+
+TEST(AmrHalos, RestartWordsPreserveEndpointAndEveryHistoryBit) {
+    namespace words = amr::checkpoint_words;
+    for (int level : {0, 1, 13, 14}) {
+        for (int i = 0; i < 32768; i += 2) {
+            auto const word = words::interval(level, i, i + 2);
+            ASSERT_EQ(words::level(word), level);
+            ASSERT_EQ(words::lower(word), i);
+            ASSERT_EQ(words::upper(word), i + 2);
+        }
+    }
+    words::Buffer packet;
+    auto const count = std::numeric_limits<std::uint64_t>::max();
+    for (double x : {-0., 1. / 3., std::numeric_limits<double>::denorm_min(),
+             std::numeric_limits<double>::max()}) {
+        packet.clear();
+        words::append(packet, x);
+        words::append(packet, count);
+        ASSERT_EQ(packet.size(), 4u);
+        size_t i = 0;
+        EXPECT_EQ(std::bit_cast<std::uint64_t>(words::take<double>(packet, i)),
+            std::bit_cast<std::uint64_t>(x));
+        EXPECT_EQ(words::take<std::uint64_t>(packet, i), count);
+    }
+}
+
+TEST(AmrHalos, NarrowPartitionRejectsOutOfRangeOwner) {
+    std::vector<amr::PatchBox<1>> layout;
+    for (int i = 0; i <= 256; ++i) layout.push_back({0, amr::Region<1>(i, i + 1)});
+    using amr::distributed::partition;
+    EXPECT_THROW((partition<1, std::uint8_t>(layout, 0, 257, false)), std::overflow_error);
+    auto const compact = partition<1, std::uint8_t>(layout, 0, 256, false);
+    EXPECT_EQ(compact.back(), 255);
 }
 
 TEST(AmrHalos, EntropyUsesOnlyMeanAndWaitingParentHistory) {

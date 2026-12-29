@@ -14,8 +14,14 @@ Particles::Particles(std::span<Particle> particles, double length)
     validate(particles, length);
 }
 
+Particles::Particles(ParticleBlock &particles, double length)
+  : block_(&particles)
+  , length_(length) {
+    validateRows(particles.rows(), length);
+}
+
 void Particles::deposit(std::span<double> density, int width) {
-    peak_ = detail::deposit(particles_, density, width, length_);
+    peak_ = detail::deposit(rows(), density, width, length_);
     width_ = width;
     correction_ = {};
     maxSpeed_ = -1;
@@ -24,7 +30,7 @@ void Particles::deposit(std::span<double> density, int width) {
 gravity::KickCorrection Particles::balance(
     gravity::Solver const &field, gravity::KickMoments moments) {
     detail::Cloud const cloud(width_, length_, field);
-    correction_ = detail::balance(particles_, cloud, field, moments);
+    correction_ = detail::balance(rows(), cloud, field, moments);
     return correction_;
 }
 
@@ -34,7 +40,7 @@ void Particles::balanceAndKick(gravity::Solver &field, double kick) {
     // intervening callback can change the externally owned particles here.
     auto const forces = field.scalarSource();
     detail::Cloud const cloud(width_, length_, field);
-    correction_ = detail::balance(particles_, cloud, field, {}, forces);
+    correction_ = detail::balance(rows(), cloud, field, {}, forces);
     finishKickFrom(field, kick, forces);
 }
 
@@ -50,7 +56,7 @@ void Particles::finishKickFrom(
     detail::Cloud const cloud(width_, length_, field);
     maxSpeed_ = -1;
     double maxSpeed = 0, maxForce = 0;
-    for (auto &particle : particles_) {
+    for (auto particle : rows()) {
         Vector raw;
         if (forces.size() >= raw.size()) {
             std::copy_n(forces.begin(), raw.size(), raw.begin());
@@ -75,7 +81,7 @@ void Particles::kickDrift(gravity::Solver const &field, double kick, double drif
     }
     detail::Cloud const cloud(width_, length_, field);
     maxSpeed_ = -1;
-    for (auto &particle : particles_) {
+    for (auto particle : rows()) {
         auto const g = correction_.apply(
             particle.position, cloud.acceleration(field, particle.position));
         detail::kickDrift(particle, g, kick, drift, length_);
@@ -84,12 +90,20 @@ void Particles::kickDrift(gravity::Solver const &field, double kick, double drif
 
 double Particles::potentialEnergy(gravity::Solver const &field) const {
     detail::Cloud const cloud(width_, length_, field);
-    return detail::potentialEnergy(particles_, cloud, field);
+    return detail::potentialEnergy(rows(), cloud, field);
 }
 
 Evolution::Evolution(std::span<Particle> particles, int width, double length, double constant,
     int order, gravity::Method method)
-  : particles_(particles, length)
+  : Evolution(Particles(particles, length), width, length, constant, order, method) {}
+
+Evolution::Evolution(ParticleBlock &particles, int width, double length, double constant,
+    int order, gravity::Method method)
+  : Evolution(Particles(particles, length), width, length, constant, order, method) {}
+
+Evolution::Evolution(Particles particles, int width, double length, double constant,
+    int order, gravity::Method method)
+  : particles_(particles)
   , width_(width)
   , constant_(constant)
   , field_(width, length,
@@ -97,7 +111,7 @@ Evolution::Evolution(std::span<Particle> particles, int width, double length, do
             .order = order,
             .gravitationalConstant = constant,
             .tolerance = 1.e-11, .method = method}) {
-    if (particles.empty() || width < 4) {
+    if (particles_.rows().empty() || width < 4) {
         throw std::invalid_argument(
             "Dark matter requires particles and at least four cells per axis");
     }

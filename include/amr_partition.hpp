@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -12,8 +13,8 @@
 
 namespace amr::distributed {
 
-template <int D>
-std::vector<size_t> partition(std::vector<PatchBox<D>> const &layout, int levels,
+template <int D, typename Owner = size_t>
+std::vector<Owner> partition(std::vector<PatchBox<D>> const &layout, int levels,
     size_t count, bool subcycle, AmrPartition policy = getOptions().amr.partition) {
     static_assert(D >= 1 && D <= 3);
     if (!count || levels < 0 || levels > 14) {
@@ -85,11 +86,13 @@ std::vector<size_t> partition(std::vector<PatchBox<D>> const &layout, int levels
     std::sort(order.begin(), order.end(), [](Item const &a, Item const &b) {
         return a.key != b.key ? a.key < b.key : a.patch < b.patch;
     });
-    std::vector<size_t> owners(order.size());
+    std::vector<Owner> owners(order.size());
     size_t at = 0;
     for (auto const &range : ranges) {
         size_t const end = at + range.patches;
         size_t const used = std::min(count, range.patches);
+        if (used && used - 1 > std::numeric_limits<Owner>::max())
+            throw std::overflow_error("AMR owner exceeds locality index range");
         auto remaining = range.weight;
         for (size_t site = 0; site < used; ++site) {
             // Compare the doubled midpoint to the doubled mean. Only the
@@ -99,7 +102,7 @@ std::vector<size_t> partition(std::vector<PatchBox<D>> const &layout, int levels
             // Cut at the closer side of the boundary patch. Keep at least
             // one patch available for each remaining active site.
             do {
-                owners[order[at].patch] = site;
+                owners[order[at].patch] = Owner(site);
                 load += order[at++].weight;
             } while (at < end - (used - site - 1) &&
                 (site + 1 == used || 2 * load + order[at].weight <= twiceTarget));

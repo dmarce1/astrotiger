@@ -21,6 +21,7 @@
 #endif
 
 #include "amr_rotation.hpp"
+#include "cuda_hydro_geometry.hpp"
 #include "cuda_mixture.hpp"
 #include "cuda_mortar.hpp"
 #ifndef __CUDACC__
@@ -53,16 +54,6 @@ struct Basis {
     int trace[D][modes];
     double lift[D][2][modes];
     double point[D][nodes];
-};
-
-template <int D>
-struct Cell {
-    int low[D], high[D];    // Negative at a mortar, encoding -1 - limiter ghost index.
-    unsigned short transverse;    // uniform-grid HLLC face flags
-    unsigned short rotationSlot;    // absolute level if subcycling, zero otherwise
-    int mortar;             // one-based boundary history or ADER halo slot
-    double scale, h;
-    double center[D];
 };
 
 struct Parameters {
@@ -210,7 +201,8 @@ struct Device {
         Predictor<D>* traces, int mortars, amr::RotationProfile<3> const* rotation, int levels,
         double *momentum) = 0;
     static std::unique_ptr<Device> create(
-        Basis<D> const& basis, Cell<D> const* cells, int count, Parameters parameters);
+        Basis<D> const& basis, Cell<D> *cells, int count, CellMetrics const &metrics,
+        Parameters parameters);
 };
 
 #ifndef __CUDACC__

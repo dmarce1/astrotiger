@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
@@ -22,6 +24,31 @@ namespace {
 
 using astro_cuda::Mode;
 using astro_cuda::ScopedMode;
+
+TEST(CudaHydro, ExactLatticeCentersAndImportedScale) {
+    namespace h = astro_cuda::hydro;
+    h::CellMetrics metrics;
+    for (int width : {3, 98, 8191, 32768}) {
+        double const spacing = 1. / width;
+        auto const *row = metrics.get(spacing, .123 / spacing, 0);
+        ASSERT_EQ(metrics.get(spacing, .123 / spacing, 0), row);
+        auto const *remote = metrics.get(spacing, 0., 0, true);
+        ASSERT_NE(remote, row);
+        EXPECT_EQ(remote->scale, 0.);
+        h::Cell<3> cell{};
+        cell.metric = row;
+        for (int x = 0; x < width; ++x) {
+            cell.lattice.set(0, x);
+            ASSERT_EQ(std::bit_cast<std::uint64_t>(cell.center(0)),
+                std::bit_cast<std::uint64_t>((x + .5) * spacing - .5));
+        }
+        cell.metric = remote;
+        cell.lattice.absent = true;
+        EXPECT_EQ(std::bit_cast<std::uint64_t>(cell.center(0)), 0u);
+        EXPECT_THROW(cell.lattice.set(0, -1), std::out_of_range);
+        EXPECT_THROW(cell.lattice.set(0, 65536), std::out_of_range);
+    }
+}
 
 template <int D>
 void checkBasis() {
@@ -77,8 +104,9 @@ TEST(CudaHydro, ResidentEulerCflRejectsInvalidMeans) {
     ScopedMode const gpu(Mode::gpu);
     namespace h = astro_cuda::hydro;
     std::array<h::Cell<3>, 2> cells{};
-    cells[0].h = 0.5;
-    cells[1].h = 0.25;
+    h::CellMetrics metrics;
+    cells[0].metric = metrics.get(.5, 0., 0);
+    cells[1].metric = metrics.get(.25, 0., 0);
     cells[1].rotationSlot = 1;
     // Unit sound speed in both cells, with unit x velocity on the fine level.
     std::array<h::Modes<3, false>, 2> state{};
@@ -87,7 +115,7 @@ TEST(CudaHydro, ResidentEulerCflRejectsInvalidMeans) {
         u.value[4][0] = 0.5;
     }
     state[1].value[0][0] = state[1].value[4][0] = 1;
-    auto device = h::Device<3, false>::create(h::basis<3>(), cells.data(), 2, {2., .001, {}, false, true});
+    auto device = h::Device<3, false>::create(h::basis<3>(), cells.data(), 2, metrics, {2., .001, {}, false, true});
     auto const upload = [&] { device->sync(state.data(), nullptr, 0, 0, -1); };
     double const inf = std::numeric_limits<double>::infinity();
     for (int f : {3, 4, 5}) {

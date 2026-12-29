@@ -23,7 +23,17 @@ struct ParticleTotals {
         kinetic = 0.5L * sum / a / a;
     }
 
+    explicit ParticleTotals(dark_matter::ParticleBlock &particles, double a = 1) {
+        long double sum = 0;
+        appendRows(particles.rows(), sum);
+        kinetic = 0.5L * sum / a / a;
+    }
+
     void append(std::span<dark_matter::Particle const> particles, long double &sum) {
+        appendRows(particles, sum);
+    }
+
+    void appendRows(auto const &particles, long double &sum) {
         // The individual squares can overflow or underflow before their
         // quotient is formed, even for unit physical speeds.
         for (auto const &body : particles) {

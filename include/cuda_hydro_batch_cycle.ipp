@@ -37,7 +37,7 @@ private:
                 border.assign(padded.volume(), nullptr);
                 auto const mark = [&](auto const &face) {
                     for (auto const &g : face)
-                        border[padded.flatten(g.point)] = &g;
+                        border[g.slot] = &g;
                 };
                 for (auto const &face : halo.faces)
                     mark(face);
@@ -62,7 +62,7 @@ private:
                         if (auto const *g = border[padded.flatten(y)]) {
                             mixed |= g->child >= 0 || g->count > 1;
                             for (int j = 0; j < g->count; ++j) {
-                                auto const [q, i] = g->donors[j];
+                                auto const [q, i] = halo.donor(*g, j);
                                 row[used++] = starts[q] + i;
                             }
                         } else {

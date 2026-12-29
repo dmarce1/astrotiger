@@ -128,25 +128,27 @@ Totals totals() {
         std::vector<std::array<double, 4>> values;
         checked([&] {
             values.resize(s.start(d::rank() + 1) - first);
+            std::vector<d::ParticleIds> ids(out.size());
             for (auto const &[id, body] : s.bodies) {
                 auto const &p = body.momentum;
                 if (id / width == d::rank()) {
                     values.at(id - first) = {p[0], p[1], p[2], body.mass};
                 } else {
                     auto &v = out.at(id / width);
-                    v.insert(v.end(), {double(id), p[0], p[1], p[2], body.mass});
+                    ids[id / width].append(v, id);
+                    v.insert(v.end(), {p[0], p[1], p[2], body.mass});
                 }
             }
         });
         auto const in = s.transfer(std::move(out));
         checked([&] {
             for (auto const &packet : in) {
-                if (packet.size() % 5) throw std::runtime_error("Short particle diagnostic packet");
-                for (std::size_t i = 0; i < packet.size(); i += 5) {
-                    auto &slot = values.at(d::particleId(packet[i]) - first);
+                std::span<double const> in(packet);
+                d::ParticleIds::visit(in, 4, [&](std::size_t id, auto row) {
+                    auto &slot = values.at(id - first);
                     if (slot[3]) throw std::runtime_error("Duplicate particle diagnostic");
-                    std::copy_n(packet.data() + i + 1, 4, slot.begin());
-                }
+                    std::copy_n(row.data(), 4, slot.begin());
+                });
             }
             for (auto const &v : values)
                 if (!v[3]) throw std::runtime_error("Missing particle diagnostic");
@@ -308,8 +310,11 @@ Packet fetch(std::size_t first, std::size_t last) {
     auto it = std::lower_bound(bodies.begin(), bodies.end(), first, less);
     auto const end = std::lower_bound(it, bodies.end(), last, less);
     Packet rows;
-    rows.reserve((end - it) * d::bodySize);
-    for (; it != end; ++it) d::packBody(rows, *it);
+    d::ParticleIds::Size count;
+    for (auto p = it; p != end; ++p) count.add(p->id, d::bodySize - 1);
+    rows.reserve(count.words);
+    d::ParticleIds ids;
+    for (; it != end; ++it) d::packBody(rows, *it, ids);
     return rows;
 }
 
@@ -414,14 +419,13 @@ void ResidentSession::fetch(std::size_t first, std::span<Particle> block) {
     std::fill(block.begin(), block.end(), Particle{});
     std::size_t received = 0;
     mixed::all<fetchAmrParticles_action>([&](std::size_t, mixed::Packet const &rows) {
-        std::span<double const> packet(rows);
-        while (!packet.empty()) {
-            auto const [id, body] = amr::distributed::unpackBody(packet);
+        amr::distributed::visitBodies(rows, [&](amr::distributed::Body const &entry) {
+            auto const &[id, body] = entry;
             if (id - first >= block.size() || block[id - first].mass)
                 throw std::runtime_error("Invalid AMR snapshot particle ID");
             block[id - first] = body;
             ++received;
-        }
+        });
     }, first, first + block.size());
     if (received != block.size()) throw std::runtime_error("Incomplete AMR particle snapshot");
 }

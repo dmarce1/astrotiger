@@ -4,6 +4,7 @@
 #include <array>
 
 #include "matrix.hpp"
+#include "rational.hpp"
 
 template <typename T, int stages, T cflCondition,
     std::array<std::array<T, stages>, stages> coefficients, std::array<T, stages> weights,
@@ -42,10 +43,17 @@ using Rk2Stage2 = ButcherTable<T, 2, T(1),
     std::array<T, 2>{{T(0.5), T(0.5)}}, std::array<T, 2>{{T(0), T(1)}}>;
 
 template <typename T>
+inline constexpr auto rk3Weights = [] {
+    constexpr Rational b(1, 6);
+    constexpr Rational c = 1 - 2 * b;
+    return std::array<T, 3>{T(double(b)), T(double(b)), T(double(c))};
+}();
+
+template <typename T>
 using Rk3Stage3 = ButcherTable<T, 3, T(1),
     std::array<std::array<T, 3>, 3>{{std::array<T, 3>{{T(0), T(0), T(0)}},
         std::array<T, 3>{{T(1), T(0), T(0)}}, std::array<T, 3>{{T(0.25), T(0.25), T(0)}}}},
-    std::array<T, 3>{{T(1. / 6.), T(1. / 6.), T(2. / 3.)}}, std::array<T, 3>{{T(0), T(1), T(0.5)}}>;
+    rk3Weights<T>, std::array<T, 3>{{T(0), T(1), T(0.5)}}>;
 
 template <typename T>
 using Rk10Stage4 = ButcherTable<T, 10, T(6.0),

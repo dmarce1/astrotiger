@@ -686,14 +686,16 @@ double MHD<D, N>::advanceInterval(
     if (checks && !checks->owners.empty()) {
         auto const cut = checks->owners;
         if (sites < 2 || cut.size() != size() ||
-            std::ranges::any_of(cut, [sites](size_t i) { return i >= sites; }))
+            std::ranges::any_of(cut, [sites](size_t i) {
+                return i >= sites || !std::in_range<std::uint32_t>(i);
+            }))
             throw std::invalid_argument("Invalid MHD audit owner map");
         owners_.assign(cut.begin(), cut.end());
         ownerSites_ = sites;
         explicitOwners_ = true;
     } else if (explicitOwners_ || sites != ownerSites_ || weighted != weightByLevel_) {
         if (sites > 1) {
-            owners_ = distributed::partition<D>(layout_, levels_, sites, weighted);
+            owners_ = distributed::partition<D, std::uint32_t>(layout_, levels_, sites, weighted);
         } else {
             owners_.clear();
         }

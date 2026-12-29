@@ -31,6 +31,7 @@ class SlabParticles {
     double const length_;
     dark_matter::detail::Cloud const cloud_;
     size_t const me_ = rank();
+    bool const orderedBlocks_;
 
     // A cloud is evaluated at the right plane, with the left plane
     // available as a ghost when the stencil crosses a slab boundary.
@@ -41,16 +42,18 @@ class SlabParticles {
         return int(std::floor(u - 0.5)) & (n_ - 1);
     }
 
-    static void visit(Views const &queries, auto const &apply) {
+    void visit(Views const &queries, auto const &apply) const {
         for (size_t peer = 0; peer < queries.size(); ++peer) {
             auto in = queries[peer];
             while (!in.empty()) {
                 // A negative tag is an old-position midpoint query only.
-                size_t const size = in[0] < 0 ? 4 : 5;
+                bool const old = !orderedBlocks_ && in[0] < 0;
+                size_t const size = orderedBlocks_ || old ? 4 : 5;
                 if (in.size() < size) {
                     throw std::runtime_error("Truncated cloud query");
                 }
-                apply(peer, Vector{in[1], in[2], in[3]}, in.first(size));
+                auto const x = in.subspan(orderedBlocks_ ? 0 : 1);
+                apply(peer, Vector{x[0], x[1], x[2]}, in.first(size), old);
                 in = in.subspan(size);
             }
         }
@@ -71,9 +74,8 @@ class SlabParticles {
         gravity_work::ownerPhase([&] {
             sizes.resize(out.size());
             prefixes.resize(out.size());
-            visit(queries, [&](size_t peer, Vector const &x, auto v) {
+            visit(queries, [&](size_t peer, Vector const &x, auto, bool old) {
                 int const i = left(x);
-                bool const old = v[0] < 0;
                 if (field_.owner(i + 1) != me_) {
                     if (!old) normals.push_back({{x[0], x[1], x[2]}, 0, -1});
                     return;
@@ -121,8 +123,9 @@ class SlabParticles {
 #endif
 
 public:
-    SlabParticles(PeriodicPoisson const &field, int width, double length)
-      : field_(field), n_(width), length_(length), cloud_(width, length) {}
+    SlabParticles(PeriodicPoisson const &field, int width, double length, bool orderedBlocks = false)
+      : field_(field), n_(width), length_(length), cloud_(width, length)
+      , orderedBlocks_(orderedBlocks) {}
 
     size_t sampleOwner(Vector const &x) const {
         return field_.owner(left(x) + 1);
@@ -134,7 +137,8 @@ public:
         auto const a = field_.owner(i), b = field_.owner(i + 1);
         auto const send = [&](size_t peer) {
             auto &v = out[peer];
-            v.insert(v.end(), {double(id), x[0], x[1], x[2], body.mass});
+            if (!orderedBlocks_) v.push_back(double(id));
+            v.insert(v.end(), {x[0], x[1], x[2], body.mass});
         };
         send(b);
         if (a != b) {
@@ -156,11 +160,29 @@ public:
     }
 
     double deposit(Views const &queries, std::span<double> rho) const {
+        struct Source { Vector position; double mass; };
+        // Standalone blocks never migrate. Peer and row order already
+        // provide the serial ID order, even when a cloud straddles slabs.
+        if (orderedBlocks_) {
+            double peak = 0;
+            for (auto const packet : queries) {
+                if (packet.empty()) continue;
+                if (packet.size() % 4) throw std::runtime_error("Truncated ordered cloud");
+                auto const points = std::views::iota(size_t{}, packet.size() / 4) |
+                    std::views::transform([packet](size_t i) {
+                        auto const p = packet.data() + 4 * i;
+                        return Source{{p[0], p[1], p[2]}, p[3]};
+                    });
+                peak = std::max(peak, dark_matter::detail::depositPlanes(points, rho, n_, length_,
+                    field_.firstPlane(), field_.planeCount()));
+            }
+            return peak;
+        }
         // Interleave the ID-ordered owner streams without duplicating their
         // particle records. Each grid cell sees the serial summation order.
         std::vector<double const *> order;
-        visit(queries, [&](size_t, Vector const &, auto v) {
-            if (v[0] >= 0) {
+        visit(queries, [&](size_t, Vector const &, auto v, bool old) {
+            if (!old) {
                 order.push_back(v.data());
             }
         });
@@ -172,7 +194,6 @@ public:
         if (field_.device())
             return astro_cuda::slab::deposit(domain(), order.data(), order.size(), rho.data());
 #endif
-        struct Source { Vector position; double mass; };
         auto const points = order | std::views::transform([](auto p) {
             return Source{{p[1], p[2], p[3]}, p[4]};
         });
@@ -192,8 +213,8 @@ public:
         // Send the four left contributions already accumulated in serial
         // order. Both owners visit the same (source, ID) subsequence.
         GravityBuffers prefixes(out.size());
-        visit(queries, [&](size_t, Vector const &x, auto v) {
-            if (v[0] < 0) {
+        visit(queries, [&](size_t, Vector const &x, auto, bool old) {
+            if (old) {
                 return;
             }
             int const a = left(x);
@@ -211,12 +232,11 @@ public:
         auto const received = exchangeGravity(std::move(prefixes), traffic);
         auto prefix = std::span<double const>(received[field_.owner(field_.firstPlane() - 1)]);
         double const scale = 0.5 / (length_ / n_);
-        visit(queries, [&](size_t peer, Vector const &x, auto v) {
+        visit(queries, [&](size_t peer, Vector const &x, auto, bool old) {
             int const a = left(x);
             if (field_.owner(a + 1) != me_) {
                 return;
             }
-            bool const old = v[0] < 0;
             bool const split = field_.owner(a) != me_;
             Vector g{};
             if (!old && split) {

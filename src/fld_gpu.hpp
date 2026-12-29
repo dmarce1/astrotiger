@@ -35,7 +35,7 @@ struct Stats {
 class Engine {
 public:
     Engine(std::vector<Topology> const &, std::vector<detail::Peer> const &,
-        detail::Vector const &side, detail::Vector const &volume,
+        std::vector<detail::Width> const &side,
         std::vector<detail::Edge> const &boundary, std::vector<unsigned char> const &axes,
         std::vector<unsigned char> const &borderAxes, Controls controls);
     ~Engine();

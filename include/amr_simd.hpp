@@ -106,6 +106,14 @@ struct LimiterLayout {
             (point[d] >= cells.upperBound(d) ? strip.volume() : 0);
     }
 
+    // ExchangePlan visits a low strip then a high strip in row-major
+    // order. Avoid unflattening every ghost in each limiter sweep.
+    size_t faceSlot(int d, size_t ordinal, size_t strip) const {
+        if (d != D - 1) return offset[d] + ordinal;
+        size_t const width = rows.span(d);
+        return ordinal < strip ? ordinal * width : (ordinal - strip + 1) * width - 1;
+    }
+
     size_t neighbor(typename Cells::Point point, size_t center, int d, int sign) const {
         point[d] += sign;
         if (d != D - 1 && (point[d] < cells.lowerBound(d) || point[d] >= cells.upperBound(d)))

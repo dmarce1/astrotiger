@@ -1,6 +1,8 @@
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <numbers>
 #include <stdexcept>
 #include <utility>
@@ -8,6 +10,8 @@
 
 #include <gtest/gtest.h>
 
+#include "../src/fld_graph.hpp"
+#include "../src/fld_owner_geometry.hpp"
 #include "amr_exchange.hpp"
 #include "fld_amr.hpp"
 #include "options.hpp"
@@ -16,6 +20,33 @@ namespace {
 
 using Point = amr::PointD<3>;
 constexpr int n = 8;
+
+TEST(FldGeometry, ExactVolumesAndRestrictionWeights) {
+    using namespace fld::detail;
+    static_assert(sizeof(Width) == 2 && sizeof(OwnerPatch) == 8 && sizeof(DonorRow) == 16);
+    // Include non-dyadic volumes beyond the contiguous integer range of
+    // binary32 as well as the maximum permitted finest-domain width.
+    for (int i = 1; i <= 32768; ++i) {
+        auto const width = Width(i);
+        auto const cube = std::uint64_t(i) * i * i;
+        ASSERT_EQ(std::bit_cast<std::uint64_t>(cellVolume(width)),
+            std::bit_cast<std::uint64_t>(double(cube))) << i;
+        OwnerPatch const patch{1, width};
+        double const length = 1.1;
+        long double const h = static_cast<long double>(length) / i;
+        ASSERT_EQ(patch.volume(length), h * h * h) << i;
+    }
+    for (int ratio : {2, 3, 5}) {
+        int const children = ratio * ratio * ratio;
+        auto const weights = restrictionWeights(children, maxDepth);
+        long double expected = 1.L;
+        for (int depth = 0; depth <= maxDepth; ++depth) {
+            DonorRow const row{0, 0, 0, true, std::uint8_t(depth)};
+            ASSERT_EQ(weights[row.depth], expected) << ratio << ' ' << depth;
+            expected /= children;
+        }
+    }
+}
 
 class FldAmr : public ::testing::Test {
     Options::Amr saved = globalOptions.amr;

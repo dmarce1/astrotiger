@@ -76,9 +76,8 @@ struct ComponentMaximum {
     void serialize(Archive &, unsigned) {}
 };
 
-template <class Work>
-static std::vector<std::vector<double>> transfer(
-    std::vector<std::vector<double>> &&outgoing, Work work) {
+template <class T, class Work>
+static std::vector<std::vector<T>> transfer(std::vector<std::vector<T>> &&outgoing, Work work) {
     std::size_t const count = sites();
     if (outgoing.size() != count) {
         throw std::invalid_argument("AMR exchange requires one buffer per locality");
@@ -91,7 +90,7 @@ static std::vector<std::vector<double>> transfer(
     profile::Measure measure{profile::buffers};
     auto &seq = collectives().buffers;
     // Self traffic must never pass through the communicator's root.
-    std::vector<double> local;
+    std::vector<T> local;
     local.swap(outgoing[me]);
     auto pending = c::all_to_all(seq.comm, std::move(outgoing), c::this_site_arg{me},
         c::generation_arg{++seq.generation});
@@ -121,6 +120,10 @@ static std::vector<std::vector<double>> transfer(
 }
 
 std::vector<std::vector<double>> exchange(std::vector<std::vector<double>> &&outgoing) {
+    return transfer(std::move(outgoing), [] {});
+}
+
+Words exchangeWords(Words &&outgoing) {
     return transfer(std::move(outgoing), [] {});
 }
 

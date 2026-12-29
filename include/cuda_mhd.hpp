@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -126,10 +127,19 @@ struct Parameters {
 // interval of levels in a batch. A zero offset denotes a host interface.
 template <int D>
 struct Geometry {
-    double inverseH;
     int next[D];
     int previous[D];
-    int period = 1;
+    // CUDA MHD accepts only dyadic meshes. fitsHierarchy bounds both
+    // factors by 32768. Multiplication by a power of two commutes with
+    // the two rounded reciprocals in 1/h(p) over this normal range.
+    std::uint16_t scale = 1, period = 1;
+
+#ifdef __CUDACC__
+    __host__ __device__
+#endif
+    constexpr double inverseH(double inverseRoot) const {
+        return inverseRoot * scale;
+    }
 };
 
 template <int D, int N>
@@ -169,7 +179,7 @@ struct Device {
         Result<D, N> *result, double *speed) = 0;
 
     // One immutable geometry upload per batch of a solver layout.
-    virtual void addBatch(Geometry<D> const *geometry, int count, bool ct) = 0;
+    virtual void addBatch(Geometry<D> const *geometry, int count, bool ct, double inverseRoot) = 0;
     virtual bool retained(std::size_t batch) const = 0;
     virtual void invalidate() noexcept = 0;
     // A null state explicitly consumes the full batch retained by the

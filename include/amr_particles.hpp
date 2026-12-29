@@ -15,6 +15,7 @@
 
 #include "amr_collectives.hpp"
 #include "amr_launch.hpp"
+#include "amr_particle_ids.hpp"
 #ifdef OCTOII_CUDA
 #include "cuda_slab_particles.hpp"
 #endif
@@ -45,30 +46,31 @@ size_t particlePatch(Mesh const &mesh, double length, dark_matter::Vector const 
     return mesh.leafAt(particleFinestCell(mesh, length, position));
 }
 
-// Packet IDs are integers carried in the double-valued AMR buffers.
-inline size_t particleId(double value) {
-    if (!(value >= 0 && value < 0x1p53 && value == std::floor(value))) {
-        throw std::runtime_error("Invalid distributed AMR particle ID");
-    }
-    return size_t(value);
-}
-
 inline constexpr size_t bodySize = 8;
 
-inline void packBody(std::vector<double> &out, Body const &body) {
-    if (body.id >= (size_t{1} << 53)) {
-        throw std::overflow_error("Distributed particle ID exceeds packet precision");
-    }
+inline void packBody(std::vector<double> &out, Body const &body, ParticleIds &ids) {
+    ids.append(out, body.id);
     auto const &[x, p, mass] = body.particle;
-    out.insert(out.end(), {double(body.id), x[0], x[1], x[2], p[0], p[1], p[2], mass});
+    out.insert(out.end(), {x[0], x[1], x[2], p[0], p[1], p[2], mass});
+}
+
+inline Body readBody(size_t id, std::span<double const> v) {
+    return {id, {{v[0], v[1], v[2]}, {v[3], v[4], v[5]}, v[6]}};
+}
+
+inline void visitBodies(std::span<double const> in, auto const &apply) {
+    ParticleIds::visit(in, bodySize - 1, [&](size_t id, auto row) { apply(readBody(id, row)); });
+}
+
+// Single-row callers do not share an ID encoder.
+inline void packBody(std::vector<double> &out, Body const &body) {
+    ParticleIds ids;
+    packBody(out, body, ids);
 }
 
 inline Body unpackBody(std::span<double const> &in) {
-    if (in.size() < bodySize) {
-        throw std::runtime_error("Truncated distributed AMR particle");
-    }
-    Body const body{particleId(in[0]), {{in[1], in[2], in[3]}, {in[4], in[5], in[6]}, in[7]}};
-    in = in.subspan(bodySize);
+    Body body;
+    ParticleIds::visit(in, bodySize - 1, [&](size_t id, auto v) { body = readBody(id, v); }, 1);
     return body;
 }
 
@@ -113,6 +115,7 @@ struct ParticleStore {
         auto const me = rank();
         samples.assign(start(me + 1) - start(me), {});
         auto const width = block();
+        std::vector<ParticleIds> ids(out.size());
         for (std::size_t i = 0; i < bodies.size(); ++i) {
             auto const &[id, body] = bodies[i];
             auto const peer = id / width;
@@ -124,19 +127,18 @@ struct ParticleStore {
                 auto &v = out.at(peer);
                 if (v.empty()) v.push_back(0);
                 ++v.front();
-                v.insert(v.end(), {double(id), x[0], x[1], x[2], g[0], g[1], g[2], body.mass, phi[i]});
+                ids[peer].append(v, id);
+                v.insert(v.end(), {x[0], x[1], x[2], g[0], g[1], g[2], body.mass, phi[i]});
             }
         }
     }
 
     void unpack(std::span<double const> &in) {
         auto const n = particleId(in.front());
-        if (n > (in.size() - 1) / 9) throw std::runtime_error("Short AMR particle moment packet");
         in = in.subspan(1);
-        for (std::size_t j = 0; j < n; ++j) {
-            sample(particleId(in[0]), {{in[1], in[2], in[3]}, {in[4], in[5], in[6]}, in[7], in[8]});
-            in = in.subspan(9);
-        }
+        ParticleIds::visit(in, 8, [&](size_t id, auto v) {
+            sample(id, {{v[0], v[1], v[2]}, {v[3], v[4], v[5]}, v[6], v[7]});
+        }, n);
     }
 
     // Old and new potentials are indexed identically across repartition.
@@ -190,7 +192,7 @@ class ParticleBatch {
     std::unique_ptr<astro_cuda::slab::ParticleOwner> gpu_;
 #endif
 
-    size_t stride() const { return drifted_ ? 8 : 5; }
+    size_t fields() const { return drifted_ ? 7 : 4; }
 
 public:
     ParticleBatch(std::vector<Body> &local, double length,
@@ -241,6 +243,7 @@ public:
         }
 #endif
         size_t kept = 0;
+        std::vector<ParticleIds> ids;
         for (size_t i = 0; i < local_.size(); ++i) {
             auto &body = local_[i];
             auto const before = moved ? old_[i] : body.particle.position;
@@ -251,7 +254,8 @@ public:
             auto const owner = mesh.owner(particlePatch(mesh, length_, body.particle.position));
             if (owner != me) {
                 auto &out = outgoing[owner];
-                packBody(out, body);
+                if (ids.empty()) ids.resize(outgoing.size());
+                packBody(out, body, ids[owner]);
                 out.insert(out.end(), before.begin(), before.end());
                 ++report.particleMigrations;
             } else {
@@ -274,14 +278,9 @@ public:
         std::vector<Arrival> arrivals;
         for (auto const &packet : incoming) {
             std::span<double const> in(packet);
-            while (!in.empty()) {
-                auto const body = unpackBody(in);
-                if (in.size() < 3) {
-                    throw std::runtime_error("Missing particle drift origin");
-                }
-                arrivals.push_back({body, {in[0], in[1], in[2]}});
-                in = in.subspan(3);
-            }
+            ParticleIds::visit(in, 10, [&](size_t id, auto v) {
+                arrivals.push_back({readBody(id, v), {v[7], v[8], v[9]}});
+            });
         }
         if (arrivals.empty()) {
             return;
@@ -320,11 +319,13 @@ public:
             }
         } else if (size()) {
             auto &v = out[0];
-            v.reserve(1 + stride() * size());
+            v.reserve(1 + (fields() + 1) * size());
             v.push_back(double(size()));
+            ParticleIds ids;
             for (size_t a = 0; a < size(); ++a) {
                 auto const &[id, particle] = local_[a];
-                v.insert(v.end(), {double(id), g[3 * a], g[3 * a + 1], g[3 * a + 2], phi[a]});
+                ids.append(v, id);
+                v.insert(v.end(), {g[3 * a], g[3 * a + 1], g[3 * a + 2], phi[a]});
                 // At initialization and refresh the synchronized checkpoint
                 // already supplies the positions in the same ID order.
                 if (drifted_) {
@@ -334,13 +335,16 @@ public:
             }
         }
         if (drifted_) {
+            std::vector<ParticleIds> ids;
             for (size_t a = 0; a < size(); ++a) {
                 auto const &x = old_[a];
                 auto const owner = mesh.owner(particlePatch(mesh, length_, x));
                 if (owner != me) {
                     auto &v = out[owner];
                     if (store_ && v.empty()) v.push_back(0);
-                    v.insert(v.end(), {double(local_[a].id), x[0], x[1], x[2], drift[a]});
+                    if (ids.empty()) ids.resize(out.size());
+                    ids[owner].append(v, local_[a].id);
+                    v.insert(v.end(), {x[0], x[1], x[2], drift[a]});
                 }
             }
         }
@@ -353,18 +357,12 @@ public:
                 store_->unpack(v);
             } else if (!me && !v.empty()) {
                 size_t const count = particleId(v.front());
-                if (count > (v.size() - 1) / stride()) {
-                    throw std::runtime_error("Truncated particle moment row");
-                }
-                v = v.subspan(1 + count * stride());
+                v = v.subspan(1);
+                ParticleIds::visit(v, fields(), [](size_t, auto) {}, count);
             }
-            if (v.size() % 5) {
-                throw std::runtime_error("Truncated particle work");
-            }
-            while (!v.empty()) {
-                remote.push_back({particleId(v[0]), {v[1], v[2], v[3]}, v[4]});
-                v = v.subspan(5);
-            }
+            ParticleIds::visit(v, 4, [&](size_t id, auto row) {
+                remote.push_back({id, {row[0], row[1], row[2]}, row[3]});
+            });
         }
         if (!me && !store_) {
             observations_ = std::move(received);
@@ -413,14 +411,14 @@ public:
                 continue;
             }
             size_t const count = particleId(packet.front());
-            auto const *row = packet.data() + 1;
-            for (size_t i = 0; i < count; ++i, row += stride()) {
-                auto &entry = remote.at(particleId(row[0]));
+            auto in = std::span<double const>(packet).subspan(1);
+            ParticleIds::visit(in, fields(), [&](size_t id, auto row) {
+                auto &entry = remote.at(id);
                 if (entry) {
                     throw std::runtime_error("Duplicate remote particle moment");
                 }
-                entry = row;
-            }
+                entry = row.data();
+            }, count);
         }
         bool const standalone = moments.mass == 0 && !initial_.empty();
         Vector origin{};
@@ -429,9 +427,9 @@ public:
         for (size_t id = 0; id < initial_.size(); ++id) {
             Vector x, g;
             if (auto const *row = remote[id]) {
-                g = {row[1], row[2], row[3]};
-                potential_[id] = row[4];
-                x = drifted_ ? Vector{row[5], row[6], row[7]} : initial_[id].position;
+                g = {row[0], row[1], row[2]};
+                potential_[id] = row[3];
+                x = drifted_ ? Vector{row[4], row[5], row[6]} : initial_[id].position;
             } else {
                 if (local >= size() || local_[local].id != id) {
                     throw std::runtime_error("Missing particle moment");

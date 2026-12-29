@@ -1803,6 +1803,7 @@ if(BUILD_TESTING)
     tests/test_dg_subcell.cpp
   )
   add_executable(octoII_tests
+    tests/test_rational.cpp
     tests/test_amr_gravity.cpp
     tests/test_amr_radiation.cpp
     tests/test_amr_radiation_hydro.cpp

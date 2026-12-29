@@ -1,16 +1,33 @@
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "mcfld/cuda_transport.hpp"
 #include "mcfld/mesh.hpp"
 
 namespace {
 
 using namespace mcfld;
+
+TEST(McfldMesh, CompactDeviceLeafRetainsPhysicalWidth) {
+    cuda_detail::DeviceLeaf leaf{};
+    for (int level = 0; level <= 6; ++level) {
+        leaf.units = std::uint8_t(64u >> level);
+        int const last = (128 << level) - 1;
+        leaf.index[2] = std::uint16_t(last);
+        ASSERT_EQ(leaf.index[2], last);
+        for (double root : {1., 1. / 3, 0x1.fffffffffffffp+300, 0x1.42p-900}) {
+            ASSERT_EQ(std::bit_cast<std::uint64_t>(leaf.width(root)),
+                std::bit_cast<std::uint64_t>(root / (1 << level))) << root << ' ' << level;
+        }
+    }
+}
 
 // Refine a single path all the way to the deepest level. Keep the chosen
 // octant in slot zero for the next split, in arbitrary sibling order.

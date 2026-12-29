@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <filesystem>
 #include <limits>
 #include <numbers>
@@ -15,6 +16,7 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include "amr_particle_ids.hpp"
 #include "dark_matter.hpp"
 #include "dark_matter_detail.hpp"
 #include "dark_matter_io.hpp"
@@ -26,6 +28,65 @@ using dark_matter::Evolution;
 using dark_matter::Particle;
 using dark_matter::Particles;
 using std::numbers::pi;
+
+TEST(DarkMatter, ExactOrderedIdPairsAndWideFallback) {
+    using amr::distributed::ParticleIds;
+    constexpr std::size_t wide = std::size_t{1} << 32;
+    constexpr std::size_t limit = std::size_t{1} << 53;
+    constexpr std::array<std::size_t, 8> ids{0, 1, 7, 7 + (1 << 21), wide - 2, wide - 1,
+        wide, limit - 1};
+    ParticleIds writer;
+    ParticleIds::Size size;
+    std::vector<double> packet;
+    for (auto id : ids) {
+        size.add(id, 1);
+        writer.append(packet, id);
+        packet.push_back(-double(id));
+    }
+    EXPECT_EQ(size.words, packet.size());
+    EXPECT_EQ(size.words, 2 * ids.size() - 3);
+    EXPECT_THROW(writer.append(packet, limit), std::overflow_error);
+    std::span<double const> in(packet);
+    std::size_t i = 0;
+    auto const check = [&](std::size_t id, auto row) {
+        ASSERT_LT(i, ids.size());
+        EXPECT_EQ(id, ids[i++]);
+        EXPECT_EQ(row[0], -double(id));
+    };
+    ParticleIds::visit(in, 1, check, 4);
+    ASSERT_EQ(i, 4u);
+    ParticleIds::visit(in, 1, check);
+    EXPECT_EQ(i, ids.size());
+    auto const discard = [](std::size_t, auto) {};
+    in = std::span(packet).first(2);
+    EXPECT_THROW(ParticleIds::visit(in, 1, discard), std::runtime_error);
+    in = packet;
+    EXPECT_THROW(ParticleIds::visit(in, 1, discard, 1), std::runtime_error);
+}
+
+TEST(DarkMatter, SharedMassAndUnequalMassKicksAreBitwiseIdentical) {
+    static_assert(sizeof(Particle) == 7 * sizeof(double));
+    for (bool equal : {true, false}) {
+        std::array bodies{Particle{{0.001, 0.7, 0.2}, {-0., -0.1, 0.2}, 0.001},
+            Particle{{0.98, 0.5, 0.3}, {0.4, -0.2, -0.}, 0.001},
+            Particle{{0.5, 0.5, 0.5}, {}, equal ? 0.001 : std::nextafter(0.001, 1.)}};
+        dark_matter::ParticleBlock packed;
+        packed.resize(bodies.size());
+        for (std::size_t i = 0; i < bodies.size(); ++i)
+            packed.put(i, bodies[i]);
+        EXPECT_EQ(packed.bytes(), sizeof(double) * (1 + 6 * bodies.size() + !equal));
+        Evolution a(bodies, 8, 1., 1.), b(packed, 8, 1., 1.);
+        cosmology::State first{1., 0.}, second = first;
+        for (int i = 0; i < 3; ++i) {
+            auto actual = bodies;
+            packed.extract(0, actual);
+            EXPECT_EQ(std::memcmp(actual.data(), bodies.data(), bodies.size() * sizeof(Particle)), 0);
+            EXPECT_EQ(a.potentialEnergy(), b.potentialEnergy());
+            EXPECT_EQ(a.residual(), b.residual());
+            EXPECT_EQ(a.advance({}, first, .01), b.advance({}, second, .01));
+        }
+    }
+}
 
 TEST(DarkMatter, PeriodicCornersAndCellCentersAddMassToExistingGas) {
     std::array bodies{Particle{{0, 0, 0}, {}, 3}, Particle{{0.75, 1.25, 0.25}, {}, 2}};

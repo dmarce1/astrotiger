@@ -5,6 +5,7 @@
 #include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <numbers>
 #include <span>
@@ -14,6 +15,7 @@
 
 #include "gravity_boundary.hpp"
 #include "gravity_fmm_kernels.hpp"
+#include "gravity_fmm_rows.hpp"
 
 namespace gravity::detail {
 namespace {
@@ -369,7 +371,9 @@ namespace {
         Kernel<D, P> kernel;
         int const radius;
         std::vector<Reflections> reflections;
-        std::array<Tensor, children> shift, signs;
+        using Signs = std::array<std::int8_t, Basis::size>;
+        std::array<Tensor, children> shift;
+        std::array<Signs, children> signs;
         std::vector<Index> near;
         Groups far;
         std::vector<Green> green;
@@ -468,15 +472,12 @@ namespace {
 
         struct Level {
             int width;    // Boxes per axis.
-            std::vector<Tensor> moments;
-            std::vector<unsigned char> active;
-            bool dense = false;
+            fmm_kernel::MomentRows<Tensor> moments;
             double logarithm;
 
             explicit Level(int width)
               : width(width)
               , moments(volume<D>(width))
-              , active(moments.size())
               , logarithm(D == 2 ? -2 * std::log(width) : 0) {}
         };
 
@@ -590,17 +591,31 @@ namespace {
         // all axes reverses the divided-power table in linear cell order.
         void upward(std::span<double const> rho) {
             auto& leaf = levels.back();
+            // Dense fields normally require only one probe per box. For a
+            // sparse field the empty boxes never enter the tensor loop.
+            leaf.moments.clear();
+            cube<D>(0, leaf.width, [&](Index box) {
+                auto const start = side * offset<D>(box, n);
+                bool found = rho[start] != 0;
+                if (!found)
+                    cube<D>(0, side, [&](Index cell) {
+                        found = found || rho[start + offset<D>(cell, n)] != 0;
+                    });
+                if (found)
+                    leaf.moments.mark(offset<D>(box, leaf.width));
+            });
+            leaf.moments.prepare();
             cube<D>(0, leaf.width, [&](Index box) {
                 auto const b = offset<D>(box, leaf.width);
+                if (!leaf.moments.active(b))
+                    return;
                 auto& m = leaf.moments[b];
                 m.fill(0);
-                leaf.active[b] = 0;
                 auto const start = side * offset<D>(box, n);
                 cube<D>(0, side, [&](Index cell) {
                     auto const mass = rho[start + offset<D>(cell, n)];
                     if (mass == 0)
                         return;
-                    leaf.active[b] = 1;
                     auto const& sample = samples[samples.size() - 1 - offset<D>(cell, side)];
                     for (int i = 0; i < Basis::size; ++i)
                         m[i] = std::fma(mass, sample[i], m[i]);
@@ -609,14 +624,25 @@ namespace {
             for (int depth = int(levels.size()) - 2; depth >= 0; --depth) {
                 auto& parent = levels[depth];
                 auto const& fine = levels[depth + 1];
+                if (!fine.moments.dense()) {
+                    parent.moments.clear();
+                    cube<D>(0, fine.width, [&](Index box) {
+                        if (fine.moments.active(offset<D>(box, fine.width))) {
+                            for (int& x : box)
+                                x /= 2;
+                            parent.moments.mark(offset<D>(box, parent.width));
+                        }
+                    });
+                }
+                parent.moments.prepare(fine.moments.dense());
                 cube<D>(0, parent.width, [&](Index box) {
                     auto const b = offset<D>(box, parent.width);
+                    if (!parent.moments.active(b))
+                        return;
                     Green raw{};
-                    parent.active[b] = 0;
                     cube<D>(0, 2, [&](Index child) {
                         auto const c = offset<D>(box + box + child, fine.width);
-                        if (fine.active[c]) {
-                            parent.active[b] = 1;
+                        if (fine.moments.active(c)) {
                             Basis::shiftSource(fine.moments[c],
                                 table.shift[children - 1 - offset<D>(child, 2)], raw);
                         }
@@ -624,10 +650,6 @@ namespace {
                     parent.moments[b] = Basis::reduce(raw);
                 });
             }
-            if constexpr (D == 3)
-                for (auto& level : levels)
-                    level.dense = std::find(level.active.begin(), level.active.end(), 0) ==
-                        level.active.end();
         }
 
         // The near field is a small, translation-invariant stencil. Process a
@@ -645,7 +667,7 @@ namespace {
             std::array<fmm_kernel::Source, volume<D>(B)> sources;
             for (auto const& [delta, center] : neighbors) {
                 auto const s = sourceBox(leaf, box - delta);
-                if (s == leaf.active.size() || !leaf.active[s])
+                if (s == leaf.moments.size() || !leaf.moments.active(s))
                     continue;
                 Index source = box - delta;
                 for (int d = 0; d < D; ++d)
@@ -722,7 +744,7 @@ namespace {
                         for (int k = 0; k < lanes; ++k) {
                             int const c = base + k;
                             auto const delta = Geometry::reflect(entry.delta, c);
-                            input[k] = &level.moments[sourceBox(level, target[c] - delta)];
+                            input[k] = level.moments.data() + sourceBox(level, target[c] - delta);
                         }
                         int const q = folded ? P : orders[entry.kernel];
                         for (int i = 0; i < Basis::count(q); ++i) {
@@ -744,7 +766,7 @@ namespace {
 
         struct Pair {
             Tensor const* input;
-            Tensor const* sign;
+            typename Geometry::Signs const* sign;
             Tensor* output;
         };
 
@@ -794,7 +816,7 @@ namespace {
                         int const mask = std::countr_zero(m) ^ c;
                         auto const delta = Geometry::reflect(distance, mask);
                         auto const s = sourceBox(level, target[c] - delta);
-                        if (s == level.active.size() || !level.active[s])
+                        if (s == level.moments.size() || !level.moments.active(s))
                             continue;
                         pairs[live++] = {&level.moments[s], &table.signs[mask], field + c};
                         if (live == lanes) {
@@ -829,7 +851,7 @@ namespace {
                                                     nullptr;
 #if defined(__AVX512F__) || defined(__AVX2__)
             if constexpr (D == 3) {
-                if (level.dense || !folded) {
+                if (level.moments.dense() || !folded) {
                     auto* field = fields[depth].data();
                     Index target[8];
                     unsigned valid = 0;
@@ -842,7 +864,7 @@ namespace {
                         valid |= 1u << c;
                         field[c] = Basis::shiftLocal(parent, table.shift[c]);
                     });
-                    if (periodic && level.dense)
+                    if (periodic && level.moments.dense())
                         denseM2L(level, folded, target, field);
                     else
                         sparseM2L(level, target, valid, field);
@@ -871,7 +893,7 @@ namespace {
                     for (auto const& entry : groups[mask]) {
                         auto const delta = Tables<D, P>::reflect(entry.delta, c);
                         auto const s = sourceBox(level, target - delta);
-                        if (s == level.active.size() || !level.active[s])
+                        if (s == level.moments.size() || !level.moments.active(s))
                             continue;
                         Tensor source;
                         for (int i = 0; i < Basis::size; ++i)
@@ -928,7 +950,8 @@ namespace {
             upward(rho);
             if (periodic) {
                 Tensor root{};
-                Basis::contract(table.kernel.periodic, levels.front().moments.front(), root);
+                if (levels.front().moments.active(0))
+                    Basis::contract(table.kernel.periodic, levels.front().moments[0], root);
                 downward(mesh, rho, 0, {}, root);
                 long double sum = 0;
                 cube<D>(0, n, [&](Index x) { sum += mesh.phi[mesh.cell(x[0], x[1], x[2])]; });

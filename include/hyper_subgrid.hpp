@@ -264,9 +264,6 @@ private:
     [[no_unique_address]] std::conditional_t<kAder, SpaceTime, std::array<Type, 0>> spaceTime_;
     [[no_unique_address]] std::array<Subgrid, kRkStageCount>
         stageStates_;    // Time increments for each Runge–Kutta stage.
-    // Only CT initialization and prescribed boundary traces require stored centers.
-    [[no_unique_address]] std::array<std::valarray<Type>, kMHD || kPhysical ? kDimensionCount : 0>
-        position_;
 
     static constexpr bool kSpecies = std::is_same_v<Type, double> &&
         (kSRHD || kHelmholtz || requires { typename State<Type>::PrimitiveJumps; });
@@ -393,15 +390,9 @@ private:
 
     [[no_unique_address]] std::array<int, (interiorWidth > 0) ? dimensionCount : 0> origin_{};
 
-    void updateCenters()
-        requires(interiorWidth > 0 && (kMHD || kPhysical))
-    {
-        forEach(interior, [&](auto const& point) {
-            size_t const i = interior.flatten(point);
-            for (int d = 0; d < kDimensionCount; ++d) {
-                position_[d][i] = (Type(origin_[d]) + Type(point[d]) + kHalf) * cellWidth_;
-            }
-        });
+    // Recover uniform centers with the same addition order for shifted origins.
+    Type cellCenter(int origin, int coordinate) const {
+        return (Type(origin) + Type(coordinate) + kHalf) * cellWidth_;
     }
 
     // The DG surface integral uses the same mass-flux polynomial and
@@ -573,11 +564,6 @@ public:
             }
         }
         allocate();
-        if constexpr (kMHD || kPhysical) {
-            position_ = makeFilledArray<std::valarray<Type>, kDimensionCount>(
-                std::valarray<Type>(interior.volume()));
-            updateCenters();
-        }
     }
 
     // Regridding already projected each mode. Adopt those buffers before
@@ -673,13 +659,7 @@ public:
                 size_t const i = interior.flatten(point);
                 std::array<Type, kDimensionCount> x;
                 for (int dim = 0; dim < kDimensionCount; ++dim) {
-                    Type const center = (Type(origin[dim]) + Type(point[dim]) + kHalf) * cellWidth_;
-                    if constexpr (interiorWidth > 0 && (kMHD || kPhysical)) {
-                        // CT and prescribed traces must use the same shifted
-                        // centers as the fluid, including on reinitialization.
-                        if (node == 0)
-                            position_[dim][i] = center;
-                    }
+                    Type const center = cellCenter(origin[dim], point[dim]);
                     x[dim] = center + quadraturePoint[dim] * halfCellWidth;
                 }
                 auto const state = initialState(x);
@@ -698,7 +678,9 @@ public:
         }
         if constexpr (kMHD) {
             if (ct_) {
-                ct_.initialize(cellWidth_, position_, initialState, np1State_);
+                ct_.initialize(cellWidth_, [&](int d, int i) {
+                    return cellCenter(origin[d], i);
+                }, initialState, np1State_);
             }
         }
         if constexpr (interiorWidth > 0)
@@ -858,11 +840,7 @@ public:
             }
         }
         np1State_.swap(nState_);
-        if (origin_ != origin) {
-            origin_ = origin;
-            if constexpr (kMHD || kPhysical)
-                updateCenters();
-        }
+        origin_ = origin;
         species_ = std::move(incoming);
         resetStepData(step.time);
         return step;

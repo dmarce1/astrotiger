@@ -3,6 +3,9 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <cstdint>
+
+#include "rational.hpp"
 
 namespace gravity {
 
@@ -37,13 +40,13 @@ private:
     // The left basis for derivative r is t^r/r! times (1-t)^(N+1)
     // times the Taylor series of (1-t)^(-N-1) through degree N-r.
     static constexpr auto basis = [] {
-        std::array<Row, width> b{};
+        std::array<std::array<Rational, width>, width> b{};
         for (int r = 0; r <= N; ++r) {
             for (int j = 0; j <= N - r; ++j) {
                 for (int k = 0; k <= side; ++k) {
                     int const q = r + j + k;
-                    int const term =
-                        choose(N + j, j) * choose(side, k) * factorial(q) / factorial(r);
+                    Rational const term(
+                        choose(N + j, j) * choose(side, k) * factorial(q), factorial(r));
                     b[q][r] += k % 2 ? -term : term;
                 }
             }
@@ -52,7 +55,16 @@ private:
                 for (int k = q; k < width; ++k)
                     b[q][side + r] += ((q + r) % 2 ? -1 : 1) * b[k][r] / factorial(k - q);
         }
-        return b;
+        // Only the derivatives at the origin are integers. Verify exact
+        // representability at compile time, then evaluate in double below.
+        std::array<std::array<std::int32_t, width>, width> exact{};
+        for (int q = 0; q < width; ++q)
+            for (int r = 0; r < width; ++r) {
+                exact[q][r] = static_cast<std::int32_t>(b[q][r].numerator());
+                if (b[q][r].denominator() != 1 || exact[q][r] != b[q][r].numerator())
+                    throw "Nonintegral Hermite basis";
+            }
+        return exact;
     }();
 
     static double sample(auto const &read, int i, int j, int k) {
@@ -73,7 +85,9 @@ public:
             return unit;
         }
         // Evaluate from the nearer endpoint to avoid cancellation at t ~ 1.
-        Row row = basis.back();
+        Row row;
+        for (int i = 0; i < width; ++i)
+            row[i] = basis.back()[i];
         for (int q = width - 1; q > derivative; --q) {
             double const factor = t / (q - derivative);
             for (int i = 0; i < width; ++i)

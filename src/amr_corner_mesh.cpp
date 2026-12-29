@@ -62,10 +62,10 @@ Layout tagged(Mesh& mesh) {
     for (auto const& face : mesh.plan.interfaces) jump(face.left, face.right);
     std::ranges::sort(keys);
     keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-    Packets packets(distributed::sites());
+    distributed::Words packets(distributed::sites());
     for (auto& packet : packets) packet.assign(keys.begin(), keys.end());
     Tags tags(a.levels);
-    for (auto const& packet : distributed::exchange(std::move(packets)))
+    for (auto const& packet : distributed::exchangeWords(std::move(packets)))
         for (unsigned const key : packet)
             tags[key / stride / stride].push_back({int(key / stride % stride), int(key % stride)});
     for (int l = 0; l < a.levels; ++l) {

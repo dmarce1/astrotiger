@@ -10,6 +10,7 @@
 
 #include "gravity.hpp"
 #include "gravity_problem.hpp"
+#include "../src/gravity_fmm_rows.hpp"
 
 namespace {
 
@@ -18,6 +19,33 @@ using gravity::Boundary;
 using gravity::FmmOptions;
 using gravity::Solver;
 constexpr double length = 2, G = 0.75;
+
+TEST(GravityFmm, PackedRowsPreserveOrderAndReleaseDenseStorage) {
+    using Tensor = std::array<double, 170>;
+    constexpr std::size_t n = 512;
+    gravity::detail::fmm_kernel::MomentRows<Tensor> rows(n);
+    auto const metadata = rows.bytes();
+    EXPECT_LT(metadata, n);
+    rows.prepare(true);
+    ASSERT_TRUE(rows.dense());
+    EXPECT_EQ(rows.bytes(), metadata + n * sizeof(Tensor));
+    for (int offset : {0, 1}) {
+        rows.clear();
+        for (int i : {0, 30, 31, 32, 62, 63, 510})
+            rows.mark(i + offset);
+        rows.prepare();
+        EXPECT_FALSE(rows.dense());
+        EXPECT_EQ(rows.bytes(), metadata + 7 * sizeof(Tensor));
+        std::size_t used = 0;
+        for (std::size_t i = 0; i < n; ++i)
+            if (rows.active(i))
+                EXPECT_EQ(&rows[i], rows.data() + used++);
+        EXPECT_EQ(used, 7u);
+    }
+    rows.clear();
+    rows.prepare();
+    EXPECT_EQ(rows.bytes(), metadata);
+}
 
 double potential(Solver const& solver, Cell p) {
     return solver.potential(p[0], p[1], p[2]);

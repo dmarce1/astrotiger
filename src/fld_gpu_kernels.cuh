@@ -45,7 +45,7 @@ struct Faces {
     Index count;
     uint2 const *cells;
     unsigned char const *axis;
-    double const *side;
+    detail::Width const *side;
 };
 
 struct Band {
@@ -80,8 +80,9 @@ __global__ void conductance(Faces faces, double const *x, double const *grad, do
     auto const cell = faces.cells[f];
     Index const i = cell.x, j = cell.y;
     int const axis = faces.axis[f];
-    double const distance = .5 * (faces.side[i] + faces.side[j]);
-    double const h = fmin(faces.side[i], faces.side[j]);
+    double const hi = faces.side[i], hj = faces.side[j];
+    double const distance = .5 * (hi + hj);
+    double const h = fmin(hi, hj);
     double const normal = x[j] - x[i];
     int const p = (axis + 1) % 3, q = (axis + 2) % 3;
     double const y = .5 * distance * (grad[3ull * i + p] + grad[3ull * j + p]);
@@ -97,7 +98,7 @@ __global__ void limitFlux(Faces faces, double const *x, double *weight, double c
     if (f >= faces.count) return;
     auto const cell = faces.cells[f];
     Index const i = cell.x, j = cell.y;
-    double const h = fmin(faces.side[i], faces.side[j]);
+    double const h = fmin(double(faces.side[i]), double(faces.side[j]));
     double const safe = .5 * courant * h * h;
     if (weight[f] > safe && weight[f] * fabs(x[i] - x[j]) > safe * (x[i] + x[j])) {
         weight[f] = safe;
@@ -105,10 +106,10 @@ __global__ void limitFlux(Faces faces, double const *x, double *weight, double c
     }
 }
 
-__global__ void prepare(Matrix a, double const *volume) {
+__global__ void prepare(Matrix a, detail::Width const *side) {
     Index const i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= a.size) return;
-    double mass = volume ? volume[i] : a.mass[i];
+    double mass = side ? detail::cellVolume(side[i]) : a.mass[i];
     double local = 0;
     for (Index k = a.begin[i]; k < a.begin[i + 1]; ++k) {
         auto const entry = a.links[k];
@@ -157,16 +158,17 @@ __global__ void bottom(Matrix a) {
 
 // The Krylov operator, unlike the preconditioner, reads remote unknowns.
 template <bool residual>
-__global__ void apply(Matrix a, double const *volume, double const *v, double *out,
+__global__ void apply(Matrix a, detail::Width const *side, double const *v, double *out,
     Band energy, double peak) {
     Index const i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= a.size) return;
-    double value = volume[i] * v[i];
+    double const volume = detail::cellVolume(side[i]);
+    double value = volume * v[i];
     for (Index k = a.begin[i]; k < a.begin[i + 1]; ++k) {
         auto const entry = a.links[k];
         value += a.weight[entry.face] * (v[i] - v[entry.neighbor]);
     }
-    out[i] = residual ? volume[i] * (energy[i] / peak) - value : value;
+    out[i] = residual ? volume * (energy[i] / peak) - value : value;
 }
 
 __global__ void directionStep(Matrix a, double *p, double beta) {

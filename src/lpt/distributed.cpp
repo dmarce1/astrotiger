@@ -6,6 +6,7 @@
 #include <functional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -115,8 +116,15 @@ struct Job {
 // The standalone solver needs exactly one ordered array. Bound temporary
 // storage and parcel sizes even if a slab exceeds the transport's message
 // limit. Mass and IDs are implicit. No particle is broadcast to other sites.
-std::vector<Particle> assemble(Job const& job) {
-    auto slab = generate2LptSlab(job.parameters, job.a, job.length, job.count, job.gravity);
+template <typename Rows>
+Rows assemble(Job const& job) {
+    auto const generate = [] {
+        if constexpr (std::is_same_v<Rows, ParticleBlock>)
+            return generate2LptSlabBlock;
+        else
+            return generate2LptSlab;
+    }();
+    auto slab = generate(job.parameters, job.a, job.length, job.count, job.gravity);
     HpxGroup group;
     std::size_t const n = side(job.count, job.parameters.closePack);
     std::size_t const sites = group.sites;
@@ -169,10 +177,11 @@ std::vector<Particle> assemble(Job const& job) {
                 continue;
             }
             for (std::size_t j = 0; j < count; ++j) {
-                auto& p = rows[first + j];
+                auto&& p = rows[first + j];
                 std::copy_n(data.data() + 6 * j, 3, p.position.data());
                 std::copy_n(data.data() + 6 * j + 3, 3, p.momentum.data());
-                p.mass = rows.front().mass;
+                if constexpr (!std::is_same_v<Rows, ParticleBlock>)
+                    p.mass = rows.front().mass;
             }
         }
     }
@@ -184,7 +193,7 @@ std::vector<Particle> assemble(Job const& job) {
 }
 
 void worker(Job job) {
-    assemble(job);
+    assemble<ParticleBlock>(job);
 }
 
 }    // namespace dark_matter::lpt
@@ -193,7 +202,8 @@ HPX_PLAIN_ACTION(dark_matter::lpt::worker, generateLptSlab_action);
 
 namespace dark_matter {
 
-LptSlab generate2LptSlab(cosmology::LptParameters const& parameters, double a,
+template <typename Slab>
+Slab makeSlab(cosmology::LptParameters const& parameters, double a,
     double length, std::size_t count, double gravityConstant) {
     if (!hpx::threads::get_self_ptr())
         throw std::logic_error("Distributed 2LPT requires an HPX task");
@@ -213,18 +223,34 @@ LptSlab generate2LptSlab(cosmology::LptParameters const& parameters, double a,
         group.require(session.active, "Cannot initialize hpxfft threads");
         fftw_plan_with_nthreads(int(hpx::get_os_thread_count()));
     }
-    auto local = lpt::generate(grid, parameters, a, length, count, gravityConstant);
+    using Rows = decltype(Slab::particles);
+    auto local = lpt::generate<Rows>(grid, parameters, a, length, count, gravityConstant);
     return {std::size_t(x0) * (count / n), std::move(local)};
 }
 
-std::vector<Particle> generate2LptDistributed(cosmology::LptParameters const& parameters,
+LptSlab generate2LptSlab(cosmology::LptParameters const& parameters, double a,
+    double length, std::size_t count, double gravityConstant) {
+    return makeSlab<LptSlab>(parameters, a, length, count, gravityConstant);
+}
+
+LptBlock generate2LptSlabBlock(cosmology::LptParameters const& parameters, double a,
+    double length, std::size_t count, double gravityConstant) {
+    return makeSlab<LptBlock>(parameters, a, length, count, gravityConstant);
+}
+
+template <typename Rows>
+Rows makeDistributed(cosmology::LptParameters const& parameters,
     double a, double length, std::size_t count, double gravityConstant, std::size_t batchParticles) {
     if (!batchParticles || batchParticles > 1048576)
         throw std::invalid_argument("2LPT batch must contain 1 to 1048576 particles");
     if (!hpx::threads::get_self_ptr() || hpx::get_locality_id() != 0)
         throw std::logic_error("Launch distributed 2LPT from the HPX console");
-    if (hpx::get_initial_num_localities() == 1)
-        return generate2Lpt(parameters, a, length, count, gravityConstant);
+    if (hpx::get_initial_num_localities() == 1) {
+        if constexpr (std::is_same_v<Rows, ParticleBlock>)
+            return generate2LptBlock(parameters, a, length, count, gravityConstant);
+        else
+            return generate2Lpt(parameters, a, length, count, gravityConstant);
+    }
 
     auto const sites = hpx::find_all_localities();
     std::vector<hpx::future<void>> jobs(sites.size());
@@ -234,10 +260,10 @@ std::vector<Particle> generate2LptDistributed(cosmology::LptParameters const& pa
         if (rank)
             jobs.at(rank) = hpx::async<generateLptSlab_action>(site, job);
     }
-    std::vector<Particle> result;
+    Rows result;
     std::exception_ptr failure;
     try {
-        result = lpt::assemble(job);
+        result = lpt::assemble<Rows>(job);
     } catch (...) {
         failure = std::current_exception();
     }
@@ -254,6 +280,17 @@ std::vector<Particle> generate2LptDistributed(cosmology::LptParameters const& pa
     if (result.size() != count)
         throw std::runtime_error("Missing 2LPT particles");
     return result;
+}
+
+std::vector<Particle> generate2LptDistributed(cosmology::LptParameters const& parameters,
+    double a, double length, std::size_t count, double gravityConstant, std::size_t batchParticles) {
+    return makeDistributed<std::vector<Particle>>(
+        parameters, a, length, count, gravityConstant, batchParticles);
+}
+
+ParticleBlock generate2LptDistributedBlock(cosmology::LptParameters const& parameters,
+    double a, double length, std::size_t count, double gravityConstant, std::size_t batchParticles) {
+    return makeDistributed<ParticleBlock>(parameters, a, length, count, gravityConstant, batchParticles);
 }
 
 }    // namespace dark_matter

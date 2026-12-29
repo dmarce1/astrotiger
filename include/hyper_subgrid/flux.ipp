@@ -199,6 +199,11 @@
     // Each physical face has its own flux, even on the same grid row.
     void projectBoundary(FaceValues<Type>& face, size_t cell, int dim, int side) const {
         static_assert(kDimensionCount == 1 || kDimensionCount == 2);
+        std::array<Type, kDimensionCount> center;
+        if constexpr (kDimensionCount == 2) {
+            center[0] = cellCenter(origin_[0], int(cell / kInteriorWidth));
+            center[1] = cellCenter(origin_[1], int(cell % kInteriorWidth));
+        }
         for (int q = 0; q < kNodeSurface; ++q) {
             auto const flux = [&] {
                 auto const inside = nodeState(face, q);
@@ -212,8 +217,8 @@
                     Type const xi = kModeCount == 1 ? kZero :
                         getQuadraturePoint<Type, 1, kModeCount, kSolverQuadrature>(q)[0];
                     std::array<Type, 2> x;
-                    x[dim] = position_[dim][cell] + side * kHalf * cellWidth_;
-                    x[1 - dim] = position_[1 - dim][cell] + xi * kHalf * cellWidth_;
+                    x[dim] = center[dim] + side * kHalf * cellWidth_;
+                    x[1 - dim] = center[1 - dim] + xi * kHalf * cellWidth_;
                     return domain.flux(inside, x, dim, side);
                 }
             }();
