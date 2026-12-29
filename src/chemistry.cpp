@@ -37,7 +37,7 @@ namespace {
     struct Formula {
         std::string_view symbol;
         int charge;
-        std::array<Nuclide, 3> atoms;
+        std::array<Nuclide, 4> atoms;
     };
 
     constexpr Formula formulas[] = {{"H+", 1, {H}}, {"H-", -1, {H}}, {"D+", 1, {D}},
@@ -47,7 +47,8 @@ namespace {
         {"D-", -1, {D}}, {"HD+", 1, {H, D}}, {"D2+", 1, {D, D}}, {"H2D+", 1, {H, H, D}},
         {"HD2+", 1, {H, D, D}}, {"D3+", 1, {D, D, D}}, {"HeD+", 1, {He, D}},
         {"LiD", 0, {Li, D}}, {"LiH+", 1, {Li, H}}, {"LiD+", 1, {Li, D}},
-        {"OD", 0, {O, D}}, {"HDO", 0, {H, D, O}}, {"D2O", 0, {D, D, O}}};
+        {"OD", 0, {O, D}}, {"HDO", 0, {H, D, O}}, {"D2O", 0, {D, D, O}},
+        {"CO+", 1, {C, O}}, {"OH+", 1, {O, H}}, {"H2O+", 1, {H, H, O}}, {"H3O+", 1, {H, H, H, O}}};
 
     double atomMass(Nuclide atom) {
         if (atom.A == 0) {
