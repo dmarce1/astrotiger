@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <exception>
 #include <optional>
@@ -31,7 +32,7 @@ struct Rows {
     std::vector<double> data;
     Density gas;
     int fields;
-    long double source, escape;
+    long double source, escape, initial;
 
     U operator[](int i) const {
         U u{};
@@ -51,7 +52,7 @@ inline void collect(Grid<U> const& grid, bool final, m::Summary& summary, auto c
     bool const full = final && job.full;
     int const fields = full ? int(U{}.size()) : final ? 2 : 1;
     auto const& t = grid.traffic();
-    Rows<U> rows{{}, {}, fields, grid.source(), grid.escape()};
+    Rows<U> rows{{}, {}, fields, grid.source(), grid.escape(), grid.initial()};
     std::vector<std::vector<double>> data(sites);
     auto const visit = [&](int p, auto const& consume) {
         auto const& [l, box] = grid.mesh()[p];
@@ -73,6 +74,7 @@ inline void collect(Grid<U> const& grid, bool final, m::Summary& summary, auto c
     if (me && final)
         data[0] = {double(t.remote), double(t.mixed), double(t.active), double(t.bytes),
             double(t.packets), double(t.corrected), double(rows.source), double(rows.escape)};
+    if (me && final && job.equilibrium) data[0].push_back(double(rows.initial));
     if (!me) rows.data.resize(n * n * n * fields);
     for (int p = 0; p < grid.patches(); ++p) {
         if (!grid.owns(p)) continue;
@@ -114,6 +116,7 @@ inline void collect(Grid<U> const& grid, bool final, m::Summary& summary, auto c
                     rows.source += buf.at(6);
                     rows.escape += buf.at(7);
                     pos[s] = 8;
+                    if (job.equilibrium) rows.initial += buf.at(pos[s]++);
                 }
             }
             if (final) {
@@ -124,7 +127,7 @@ inline void collect(Grid<U> const& grid, bool final, m::Summary& summary, auto c
             // The deterministic stationary material needs no halo or
             // report bytes. Reconstruct it on exactly the same leaves.
             std::optional<Setup> coarse, fine;
-            if (full) {
+            if (full && !job.equilibrium) {
                 rows.gas.values.resize(n * n * n);
                 coarse.emplace(job.setup(m::momentOrder<U>));
                 fine.emplace(job.setup(m::momentOrder<U>, 1));
@@ -141,7 +144,7 @@ inline void collect(Grid<U> const& grid, bool final, m::Summary& summary, auto c
                     if (s)
                         for (int f = 0; f < fields; ++f)
                             rows.data[i * fields + f] = data[s].at(pos[s]++);
-                    if (full) {
+                    if (full && !job.equilibrium) {
                         auto const& setup = l ? *fine : *coarse;
                         children(l, x, [&](Index const& c, double weight) {
                             rows.gas.values[i] += weight * setup.initial(c[0], c[1], c[2]).rho;
@@ -151,6 +154,9 @@ inline void collect(Grid<U> const& grid, bool final, m::Summary& summary, auto c
             }
             for (std::size_t s = 1; s < sites; ++s)
                 if (pos[s] != data[s].size()) throw std::runtime_error("Bad sphere output packet");
+            if (final && !(std::isfinite(double(rows.initial)) && std::isfinite(double(rows.source)) &&
+                    std::isfinite(double(rows.escape))))
+                throw std::runtime_error("Nonfinite sphere budget");
             output(rows, grid.steps(), grid.time(), final);
         } catch (...) {
             failure = std::current_exception();
@@ -173,7 +179,7 @@ inline m::Summary evolve(Job const& job, auto const& output) {
     report(false);
     while (grid.time() < job.end) {
         if (!grid.step(std::min(job.end - grid.time(), grid.maxStep())))
-            throw std::runtime_error("Nonrealizable emitting sphere update");
+            throw std::runtime_error("Nonrealizable Cartesian sphere update");
         report(grid.time() == job.end);
     }
     return summary;

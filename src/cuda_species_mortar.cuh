@@ -1,6 +1,8 @@
 // Included after the gas mortar operators in cuda_hydro.cu. Each face
 // block splits the same projected mass that the gas corrector uses. The
-// species loop has constant storage, even for variable-size mixtures.
+// selected donor trace is reused across both passes when the face fits
+// in a bounded shared-memory buffer. Larger mixtures stream one species
+// at a time, without limiting the runtime species count.
 #pragma once
 
 struct FaceBlend {
@@ -31,6 +33,16 @@ __device__ double mixtureMass(Basis<D> const &b, double const *mass, int t) {
     return value;
 }
 
+// Cap per-block shared storage at 12 KiB. Check before multiplying so
+// the scratch calculation is safe even for very large compositions.
+__host__ __device__ constexpr bool cacheMixture(int nodes, int count) {
+    return count <= 1536 / nodes;
+}
+
+constexpr std::size_t mixtureScratch(int nodes, int count) {
+    return sizeof(double) * nodes * (cacheMixture(nodes, count) ? count : 1);
+}
+
 template <int D, bool ader, bool mortar>
 __global__ void splitMixture(Mixture mix, Basis<D> const *basis, SpaceTime<D> const *st,
     Cell<D> const *cells, Window step, int d, int stage, double const *mass,
@@ -40,7 +52,9 @@ __global__ void splitMixture(Mixture mix, Basis<D> const *basis, SpaceTime<D> co
     constexpr int L = B::surface, M = B::modes;
     constexpr int K = ader ? SpaceTime<D>::modes : M;
     constexpr int N = ader ? B::nodes : B::faceNodes;
-    __shared__ double samples[N];
+    extern __shared__ double mixtureStorage[];
+    auto *samples = reinterpret_cast<double (*)[N]>(mixtureStorage);
+    bool const cache = cacheMixture(N, mix.count);
     auto const &b = *basis;
     int const index = blockIdx.x, t = threadIdx.x;
     int const i = mortar || index < step.active ? index : step.owned + (index - step.active);
@@ -123,33 +137,50 @@ __global__ void splitMixture(Mixture mix, Basis<D> const *basis, SpaceTime<D> co
         };
 
         FaceBlend blend;
-        for (int s = 0; s < mix.count; ++s) blend.include(trace(s), mean(s));
         for (int s = 0; s < mix.count; ++s) {
-            samples[t] = f * blend.fraction(trace(s), mean(s));
-            __syncthreads();
-            if (t < L) {
-                double value;
-                if constexpr (ader)
-                    value = average(st->weight, b.project[t], samples);
-                else
-                    value = dot(b.project[t], samples);
-                mix.flux[(face * mix.count + s) * L + t] = value;
-                if (mix.transfers && !provisional && !t)
-                    mix.transfers[slot * mix.count + s] += (weight * dtOverH) * value;
-                if (!ader && local && pass == int(two)) {
-                    // Cancel the coarse predictor and register both fine
-                    // integrals in units of the coarse timestep.
-                    std::size_t const n = (std::size_t(i) * mix.count + s) * L + t;
-                    double &reg = mix.correction[n];
-                    if (first && stage == 0) {
-                        reg = -0.5 * weight * value;
-                    } else {
-                        if (provisional) reg -= weight * value;
-                        reg += 0.5 * weight * mix.flux[n];
-                    }
+            double const q = trace(s);
+            if (cache) samples[s][t] = q;
+            blend.include(q, mean(s));
+        }
+        auto const project = [&](int s, int mode, double const (&values)[N]) {
+            double value;
+            if constexpr (ader)
+                value = average(st->weight, b.project[mode], values);
+            else
+                value = dot(b.project[mode], values);
+            mix.flux[(face * mix.count + s) * L + mode] = value;
+            if (mix.transfers && !provisional && !mode)
+                mix.transfers[slot * mix.count + s] += (weight * dtOverH) * value;
+            if (!ader && local && pass == int(two)) {
+                // Cancel the coarse predictor and register both fine
+                // integrals in units of the coarse timestep.
+                std::size_t const n = (std::size_t(i) * mix.count + s) * L + mode;
+                double &reg = mix.correction[n];
+                if (first && stage == 0) {
+                    reg = -0.5 * weight * value;
+                } else {
+                    if (provisional) reg -= weight * value;
+                    reg += 0.5 * weight * mix.flux[n];
                 }
             }
+        };
+        if (cache) {
+            // Each lane normalizes its own nodes in place. Once all
+            // species are ready, distribute independent modal outputs
+            // over the block, preserving each quadrature sum's order.
+            for (int s = 0; s < mix.count; ++s)
+                samples[s][t] = f * blend.fraction(samples[s][t], mean(s));
             __syncthreads();
+            for (int k = t; k < L * mix.count; k += N)
+                project(k / L, k % L, samples[k / L]);
+            if (two && !provisional) __syncthreads();
+        } else {
+            for (int s = 0; s < mix.count; ++s) {
+                samples[0][t] = f * blend.fraction(trace(s), mean(s));
+                __syncthreads();
+                if (t < L) project(s, t, samples[0]);
+                __syncthreads();
+            }
         }
     }
 }
@@ -227,7 +258,8 @@ void mixtureFaces(Mixture mix, Basis<D> const *b, SpaceTime<D> const *st,
     Cell<D> const *cells, Window step, int d, int stage, double const *mass) {
     if (!mix.count || (!step.active && !step.imports)) return;
     constexpr int nodes = ader ? Basis<D>::nodes : Basis<D>::faceNodes;
-    splitMixture<D, ader, false><<<step.active + step.imports, nodes>>>(
+    auto const bytes = mixtureScratch(nodes, mix.count);
+    splitMixture<D, ader, false><<<step.active + step.imports, nodes, bytes>>>(
         mix, b, st, cells, step, d, stage, mass, nullptr, nullptr);
     check(cudaGetLastError(), "CUDA species face split");
     if (step.active) {
@@ -242,7 +274,8 @@ void mixtureMortars(Mixture mix, Basis<D> const *b, SpaceTime<D> const *st,
     MortarBasis<D> const *table, Mortar const *edges, MortarRow const *rows) {
     if (!mix.count || !step.faces) return;
     constexpr int nodes = ader ? Basis<D>::nodes : Basis<D>::faceNodes;
-    splitMixture<D, ader, true><<<step.faces, nodes>>>(
+    auto const bytes = mixtureScratch(nodes, mix.count);
+    splitMixture<D, ader, true><<<step.faces, nodes, bytes>>>(
         mix, b, st, cells, step, 0, stage, mass, table, edges);
     check(cudaGetLastError(), "CUDA species mortar split");
     if (step.rows) {

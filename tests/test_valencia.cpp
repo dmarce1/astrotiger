@@ -1,4 +1,5 @@
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 #include <gtest/gtest.h>
@@ -39,6 +40,83 @@ TEST(Valencia, MinkowskiLimitMatchesBoostedSrhdGas) {
     auto const transverse = gas.eigenvalues(g, 1);
     EXPECT_NEAR(transverse.lower(), -8 / std::sqrt(339.), 2e-13);
     EXPECT_NEAR(transverse.upper(), 8 / std::sqrt(339.), 2e-13);
+}
+
+TEST(Valencia, ExtremeBoostRecoversVelocityAndCharacteristicSpeeds) {
+    // W = 5/4, rho h = 368 q. Each component fits but E+p = 575 q does not.
+    constexpr double q = 0x1p1015;
+    auto const g = fo_ccz4::minkowski();
+    Conserved const u{345 * q, 0., 0., 160 * q, 319 * q};
+    Point const gas(g, u, 5. / 3);
+    EXPECT_NEAR(gas.primitive.rho / q, 128., 2e-12);
+    EXPECT_NEAR(gas.primitive.pressure / q, 96., 2e-12);
+    EXPECT_NEAR(gas.primitive.velocity[0], 0.6, 2e-14);
+    auto const transverse = gas.eigenvalues(g, 1);
+    EXPECT_NEAR(transverse.lower(), -std::sqrt(32. / 97), 2e-14);
+    EXPECT_NEAR(transverse.upper(), std::sqrt(32. / 97), 2e-14);
+    auto const flux = gas.flux(g, u, 0);
+    EXPECT_NEAR(flux[0] / q, 303., 2e-12);
+    EXPECT_NEAR(flux[tau] / q, 249., 2e-12);
+}
+
+TEST(Valencia, ExtremeStiffGasRetainsSoundSpeedAtRest) {
+    // gamma = 2, c_s^2 = 2p / (rho + 2p). Even 2p alone exceeds double.
+    constexpr double q = 0x1p1015;
+    auto const g = fo_ccz4::minkowski();
+    Point const gas(g, {0., 0., 0., 64 * q, 320 * q}, 2.);
+    EXPECT_EQ(gas.primitive.velocity, Vector{});
+    EXPECT_NEAR(gas.primitive.pressure / q, 320., 2e-12);
+    EXPECT_NEAR(gas.maxSpeed(g, 0), std::sqrt(10. / 11), 2e-14);
+}
+
+TEST(Valencia, ExtremePrimitiveProducesFiniteMomentum) {
+    constexpr double q = 0x1p1015;
+    auto const g = fo_ccz4::minkowski();
+    auto u = fromPrimitive(g, {128 * q, {-0.6, 0., 0.}, 96 * q}, 5. / 3);
+    for (double &field : u) {
+        field /= q;
+    }
+    checkFields(u, {-345., 0., 0., 160., 319.});
+}
+
+TEST(Valencia, ExtremeTransverseFlowMatchesRescaledWeakMetricState) {
+    // Reproduce the hot SVT source in a weak plus-polarized metric.
+    constexpr double h = 1.e-4;
+    auto g = fo_ccz4::minkowski();
+    g[fo_ccz4::metric(1, 1)] = 1 + h;
+    g[fo_ccz4::metric(2, 2)] = 1 - h;
+    double const volume = std::sqrt(1 - h * h);
+    double const energy = (1 - 1.e-9) * std::numeric_limits<double>::max();
+    double const momentum = (1 - 1.e-9) * energy;
+    double const density = 1.e-7 * energy;
+    Conserved const u{0., volume * momentum * std::sqrt((1 + h) / 2),
+        volume * momentum * std::sqrt((1 - h) / 2), volume * density, volume * (energy - density)};
+    auto scaled = u;
+    for (double &field : scaled) {
+        field *= 0x1p-128;
+    }
+    Point const reference(g, scaled, 5. / 3), gas(g, u, 5. / 3);
+    EXPECT_GT(gas.primitive.pressure, std::numeric_limits<double>::max() - gas.energy);
+    EXPECT_DOUBLE_EQ(gas.primitive.rho * 0x1p-128, reference.primitive.rho);
+    EXPECT_DOUBLE_EQ(gas.primitive.pressure * 0x1p-128, reference.primitive.pressure);
+    auto const &v = gas.primitive.velocity;
+    EXPECT_GT(v[1], 0.7);
+    EXPECT_LT((1 + h) * v[1] * v[1] + (1 - h) * v[2] * v[2], 1.);
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_DOUBLE_EQ(v[d], reference.primitive.velocity[d]);
+        auto const waves = gas.eigenvalues(g, d);
+        auto const expected = reference.eigenvalues(g, d);
+        EXPECT_DOUBLE_EQ(waves.lower(), expected.lower());
+        EXPECT_DOUBLE_EQ(waves.upper(), expected.upper());
+    }
+    // At this boost, rounding v changes W^2 by more than the original
+    // energy's margin below overflow. Leave room for the inverse conversion.
+    Primitive const half{0.5 * gas.primitive.rho, v, 0.5 * gas.primitive.pressure};
+    auto const recovered = fromPrimitive(g, half, 5. / 3);
+    auto const expected = fromPrimitive(g, reference.primitive, 5. / 3);
+    for (int i = 0; i < 5; ++i) {
+        EXPECT_DOUBLE_EQ(recovered[i] * 0x1p-127, expected[i]);
+    }
 }
 
 TEST(Valencia, ShearAndShiftDistinguishCovariantAndContravariantMomenta) {
