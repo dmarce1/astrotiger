@@ -74,6 +74,8 @@ inline bool marshakSlab(std::string_view name) {
 }
 
 inline bool ensmanFV(std::string_view name) {
+    if (name == "radiating_blast_m1" || name == "radiating_blast_m2" || name == "radiating_blast_m3")
+        return true;
     if (name == "subcritical_shock_m1" || name == "subcritical_shock_m2" || name == "subcritical_shock_m3" ||
         name == "supercritical_shock_m1" || name == "supercritical_shock_m2" || name == "supercritical_shock_m3")
         return true;
