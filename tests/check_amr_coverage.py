@@ -367,6 +367,31 @@ class Traffic(unittest.TestCase):
             with self.assertRaises(ValueError):
                 coverage.inspect(name, "rad", 64, log, dict(counts, halo_bytes=192))
 
+    def test_su_olson(self):
+        cases, _ = coverage.read_manifest()
+        for name, degree in coverage.SU_OLSON.items():
+            self.assertEqual(cases[name], ["rad", 12, .05])
+            flags = coverage.options(name, *cases[name])
+            for flag in ("--grid.order=1", "--run.finalTime=10.25", "--amr.blockSize=4"):
+                self.assertIn(flag, flags)
+            log = (f"problem={name} final_time=10.25 width=12 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=4 cells=16 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=18 cell_updates=288\n"
+                   f"angular_degree={degree}\nsteps=18 energy_residual=1e-15 c_over_chat=1 "
+                   "integral_E=2 integral_material=3 min_P_over_E=.3 deposited=5\n")
+            counts = dict(localities=2, halo_bytes=288 * (degree + 1), halo_buffers=36,
+                          transfer_bytes=800, transfer_buffers=2, remote_cells=8, mixed_faces=1,
+                          remote_mixed_faces=1, validation_reductions=19)
+            coverage.inspect(name, "rad", 12, log, counts)
+            for key in ("integral_E", "integral_material", "deposited", "min_P_over_E", "c_over_chat"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 12, re.sub(rf"\b{key}=\S+", f"{key}=0", log), counts)
+            for key in ("remote_mixed_faces", "halo_bytes", "remote_cells", "validation_reductions"):
+                with self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 12, log, {**counts, key: 0})
+            with self.assertRaises(ValueError):
+                coverage.inspect(name, "rad", 12, log.replace("1e-15", "1e-3"), counts)
+
     def test_marshak(self):
         cases, _ = coverage.read_manifest()
         for name, degree in coverage.MARSHAK.items():
