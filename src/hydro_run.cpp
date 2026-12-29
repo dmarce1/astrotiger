@@ -164,10 +164,7 @@ static void evolveGas(Run const &run, std::string const &base) {
         } else {
             initializePatchGas(grid, run.name);
         }
-        // A new shadow run starts on the base mesh. No jump-based pre-refinement.
-        while (!options.shadow && changes < grid.maxLevel() && grid.adapt(options.threshold)) {
-            ++changes;
-        }
+        changes = amr::refineInitialMesh(grid, options);
     } else {
         auto const saved = amr::readCheckpoint(
             grid, run.restart, run.finalTime, std::nullopt, species, &regridOffset, profile ? &*profile : nullptr);

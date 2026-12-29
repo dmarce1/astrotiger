@@ -31,6 +31,56 @@ auto candidate(Mesh const &mesh, std::vector<double> const &tiles) {
     return amr::layoutFromTiles(mesh, std::move(marks));
 }
 
+TEST(AmrShadow, FreshMeshUsesDefaultJumpsBeforeShadowSampling) {
+    struct Restore {
+        Options::Amr old = globalOptions.amr;
+        ~Restore() { globalOptions.amr = old; }
+    } restore;
+    auto &options = globalOptions.amr;
+    for (int r : {2, 3, 4}) {
+        SCOPED_TRACE(r);
+        options.ratio = r;
+        int const block = r % 2 ? 2 * r : r;
+        int const width = 2 * block;
+        Hydro reference(width, 2, LayoutMode::patch, block);
+        reference.initialize(initSodShockTube<double, 2>);
+        options.shadow = false;
+        options.threshold = 2.1;
+        ASSERT_EQ(amr::refineInitialMesh(reference, options), 0);
+        ASSERT_TRUE(reference.adapt(Options::Amr{}.threshold));
+        ASSERT_TRUE(reference.adapt(Options::Amr{}.threshold));
+
+        Hydro mesh(width, 2, LayoutMode::patch, block);
+        mesh.initialize(initSodShockTube<double, 2>);
+        options.shadow = true;
+        ASSERT_EQ(amr::refineInitialMesh(mesh, options), 2);
+        EXPECT_EQ(mesh.totals(), reference.totals());
+        ASSERT_EQ(mesh.size(), reference.size());
+        for (std::size_t p = 0; p < mesh.size(); ++p) {
+            EXPECT_EQ(mesh.region(p).level, reference.region(p).level);
+            EXPECT_EQ(mesh.region(p).box, reference.region(p).box);
+        }
+        // With both retention and refinement disabled, the first shadow
+        // comparison must still use the configured discrepancy threshold.
+        auto const sample = amr::shadow::advance(
+            mesh, 0., 1.e-7, TimeStepping::synchronized, block, options.threshold);
+        EXPECT_TRUE(sample.tiles.empty());
+        EXPECT_TRUE(mesh.applyTaggedLayout(candidate(mesh, sample.tiles)));
+        EXPECT_EQ(mesh.cells(), std::size_t(width * width));
+    }
+}
+
+TEST(AmrShadow, WeakInitialJumpIgnoresSmallShadowTolerance) {
+    Options::Amr options;
+    options.shadow = true;
+    options.threshold = 0.0005;
+    Hydro mesh(16, 1);
+    mesh.initialize([](auto const &x) { return problems::hydroState(x[0] < .5 ? 1. : 1.02, 0., 0., 1.); });
+    EXPECT_EQ(amr::refineInitialMesh(mesh, options), 0);
+    options.shadow = false;
+    EXPECT_EQ(amr::refineInitialMesh(mesh, options), 1);
+}
+
 TEST(AmrShadow, RestrictsEveryLevelAndRetainsRepresentableModes) {
     Hydro fine(16, 2);
     fine.reset({{0, {{0, 0}, {8, 16}}}, {1, {{16, 0}, {32, 32}}}});

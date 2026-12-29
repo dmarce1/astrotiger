@@ -23,10 +23,16 @@ production blocks. The ordinary finest-width limit still applies.
 The option excludes WENO, species, reactions,
 self-gravity and other physics drivers. Jump tagging remains the default.
 
-A fresh run starts on the base grid. The first refinement decision follows
-the first scheduled cycle group. Set `--amr.regridInterval=1` to start
-checking after one cycle. Each check can introduce one finer level.
-A run that ends before the first check stays on the base grid.
+A fresh shadow run refines the initial data by density and energy jumps
+before the first output or timestep. It uses the default jump threshold
+(0.08), stopping when the layout stabilizes or the requested number of
+refinement passes is reached. The shadow threshold `--amr.threshold` applies
+only at scheduled regrids. In the example above, the initial mesh uses 0.08
+and subsequent shadow comparisons use 0.0005.
+
+For jump-only runs, `--amr.threshold` continues to govern both startup and
+later regrids. A restart retains its saved mesh and regrid phase. Set
+`--amr.regridInterval=1` to compare with the shadow after one cycle.
 
 ## What the threshold measures
 
