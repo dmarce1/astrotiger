@@ -1,6 +1,8 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <initializer_list>
 #include <numbers>
 #include <stdexcept>
 
@@ -103,6 +105,51 @@ TEST(Tov, HydrostaticBalanceAndEinsteinConstraints) {
         }
         for (double value : rate.geometry) {
             EXPECT_NEAR(value, 0., 3e-7);
+        }
+    }
+}
+
+TEST(Tov, PoloidalSeedMatchesPressureConfinedCurl) {
+    for (auto const eos : {valencia::Eos{tov::gamma}, valencia::Eos{1.75, true}}) {
+        tov::Profile const star(eos);
+        tov::PoloidalSeed const seed(star);
+        auto const core = star.sample({});
+        double const phi = std::exp(core.geometry[fo_ccz4::logPhi]);
+        auto const center = seed.field({}, core);
+        EXPECT_EQ(center[0], 0.);
+        EXPECT_EQ(center[1], 0.);
+        EXPECT_NEAR(center[2] / phi, 1.e-4, 1.e-18);
+        Position const edge{0.97 * star.radius(), 0, 0};
+        auto const outer = star.sample(edge);
+        ASSERT_LT(outer.pressure, 0.04 * core.pressure);
+        EXPECT_EQ(seed.field(edge, outer), Position{});
+
+        // Differentiate the potential independently of the hydrostatic gradient.
+        auto potential = [&](Position const &x) {
+            double const q = std::max(0., star.sample(x).pressure / core.pressure - 0.04);
+            double const f = 0.5e-4 * std::pow(q / (0.96 * phi), 2);
+            return Position{-x[1] * f, x[0] * f, 0};
+        };
+        for (auto const &x : {Position{1.2, -1.8, 0.7}, Position{-1.1, 0.5, -1.9}}) {
+            constexpr double h = 1.e-4;
+            std::array<Position, 3> gradient{};
+            for (int i = 0; i < 3; ++i) {
+                auto offset = x;
+                offset[i] += h;
+                auto const plus = potential(offset);
+                offset[i] -= 2 * h;
+                auto const minus = potential(offset);
+                for (int j = 0; j < 3; ++j) {
+                    gradient[i][j] = (plus[j] - minus[j]) / (2 * h);
+                }
+            }
+            auto const s = star.sample(x);
+            auto const b = seed.field(x, s);
+            double const sqrtDet = std::exp(-3 * s.geometry[fo_ccz4::logPhi]);
+            for (int i = 0; i < 3; ++i) {
+                int const j = (i + 1) % 3, k = (i + 2) % 3;
+                EXPECT_NEAR(sqrtDet * b[i], gradient[j][k] - gradient[k][j], 1.e-11);
+            }
         }
     }
 }
