@@ -73,7 +73,10 @@ inline bool marshakSlab(std::string_view name) {
     return name == "marshak" || name == "marshak_m2" || name == "marshak_m3" || name == "marshak_m4";
 }
 
-inline bool ensmanSphereFV(std::string_view name) {
+inline bool ensmanFV(std::string_view name) {
+    if (name == "subcritical_shock_m1" || name == "subcritical_shock_m2" || name == "subcritical_shock_m3" ||
+        name == "supercritical_shock_m1" || name == "supercritical_shock_m2" || name == "supercritical_shock_m3")
+        return true;
     if (name == "ensman_heating_m1" || name == "ensman_heating_m2" || name == "ensman_heating_m3" ||
         name == "ensman_cooling_m1" || name == "ensman_cooling_m2" || name == "ensman_cooling_m3")
         return true;
@@ -89,7 +92,9 @@ inline bool radiativeAcousticFV(std::string_view name) {
 }
 
 inline bool literatureFV(std::string_view name) {
-    if (ensmanSphereFV(name) || advectedPulseFV(name) || radiativeAcousticFV(name))
+    if (ensmanFV(name) || advectedPulseFV(name) || radiativeAcousticFV(name))
+        return true;
+    if (name == "pressure_tube_m1" || name == "pressure_tube_m2" || name == "pressure_tube_m3")
         return true;
     if (name == "emitting_sphere_m1" || name == "emitting_sphere_m2" || name == "emitting_sphere_m3")
         return true;
