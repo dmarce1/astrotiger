@@ -102,4 +102,35 @@ inline Face evaluate(History const &q, Weights const &w, Statistics &trial) {
     return result;
 }
 
+// Shifted first Legendre polynomial on the whole parent interval.
+inline double linear(Weights const &w) { return 2 * w[0] - 1; }
+
+// Keep the coarse predictor flux B at each parent stage. Replace its
+// mean by the fine Riemann flux mean and add the linear moment of the
+// flux residual measured at child stages. Since sum(b L) = 0, the
+// coarse and fine updates have identical integrals. Reuse the average
+// register for the constant correction after the first stage.
+inline Face parentFlux(History const &q, int axis, int stage, Face &average,
+    Face const &moment, Statistics &trial) {
+    auto const baseline = [&](int i, Statistics &stats) {
+        auto flux = evaluate(q, stages[i], stats);
+        for (auto &v : flux) v = v.flux(axis);
+        return flux;
+    };
+    auto flux = baseline(stage - 1, trial);
+    if (stage == 1) {
+        Statistics ignored;
+        for (int i = 0; i < Method::stageCount(); ++i) {
+            auto const b = i == 0 ? flux : baseline(i, ignored);
+            double const weight = Method::b(i);
+            for (int k = 0; k < order; ++k) average[k] -= weight * b[k];
+        }
+    }
+    for (int k = 0; k < order; ++k) {
+        flux[k] += average[k];
+        flux[k] += linear(stages[stage - 1]) * moment[k];
+    }
+    return flux;
+}
+
 }    // namespace nodal::adaptive::rk
