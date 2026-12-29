@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "dark_matter.hpp"
+#include "lightcone.hpp"
 
 namespace dark_matter::detail {
 
@@ -182,6 +183,16 @@ inline void kickDrift(auto &particle, Vector const &g, double kick, double drift
         auto &x = particle.position[d];
         x = wrap(x + drift * particle.momentum[d], length);
     }
+}
+
+inline void kickDrift(auto &particle, Vector const &g, double kick, double drift, double length,
+    lightcone::Shell const *shell) {
+    if (!shell)
+        return kickDrift(particle, g, kick, drift, length);
+    Vector const before = particle.position;
+    kickDrift(particle, g, kick, drift, length);
+    auto const &p = particle.momentum;
+    shell->observe(before, {drift * p[0], drift * p[1], drift * p[2]}, particle.mass);
 }
 
 inline void finishKick(auto &particle, Vector const &g, double kick,

@@ -27,11 +27,12 @@ original sequence of long-double divisions.
   by an explicit column starting at the first bitwise mismatch. Ordered AMR
   streams pair two 32-bit IDs when the gap fits in 21 bits. Individual IDs
   retain the prior exact 53-bit range. Existing checkpoint rows are unchanged.
-* Sparse FMM stores occupied moment tensors in box order. A nonzero higher
-  moment survives cancellation of the monopole. Dense traversals retain
-  direct indexing. The eight parity rows use signed bytes. For the default
-  static table, this saves 9,520 bytes at 170 entries per row outside the
-  heap reading.
+* FMM allocates one binary64 moment tensor per box, with direct indexing.
+  Activity flags let the solver skip empty source boxes. A box with
+  cancelling positive and negative sources remains active. The eight
+  parity rows store ±1 in signed bytes. With 170 entries per row, the
+  default 3D table saves 8 × 170 × (8 − 1) = 9,520 bytes of static storage.
+  The heap measurements below exclude that table.
 * `Rational` accepts integer components up to 64 bits wide, normalizes
   their signs and checks the reduced result against
   signed 64-bit limits using double-width intermediates. It constructs the
@@ -62,8 +63,8 @@ before and after with `cmp` gave **18/18 CPU and 7/7 CUDA files identical**.
 Each file compares one backend across the two revisions. This check does
 not establish equality across backends or on other hardware.
 
-With the changes applied to `14298ad5`, 384 targeted CPU tests and 82
-device checks passed. The CPU selection covers AMR, gravity, FLD, Monte
+The original mixed-precision run on `14298ad5` passed 384 targeted CPU tests
+and 82 device checks. The CPU selection covers AMR, gravity, FLD, Monte
 Carlo FLD, dark matter, 2LPT, MHD, WENO and the rational coefficients.
 Five two-site HPX checks covered AMR boundary and slab exchange, gray and
 multigroup diffusion owners, and distributed 2LPT. For the latter, the
@@ -80,8 +81,6 @@ both zero across 686 particles.
 | 2× AMR face schedule, two workers | 2,970,848 | 1,483,520 | 1,487,328 | 50.06 |
 | 2× composite FLD | 13,056,416 | 12,071,904 | 984,512 | 7.54 |
 | 3× composite FLD | 15,059,984 | 14,095,216 | 964,768 | 6.41 |
-| Sparse FMM | 2,254,880 | 1,464,416 | 790,464 | 35.06 |
-| Dense FMM | 2,254,880 | 2,254,576 | 304 | 0.01 |
 | Fixed 8³ CT grid | 997,744 | 985,408 | 12,336 | 1.24 |
 | Equal masses | 3,674,112 | 3,149,824 | 524,288 | 14.27 |
 | Last mass differs by one ULP | 3,674,112 | 3,149,856 | 524,256 | 14.27 |
@@ -93,11 +92,29 @@ The uniform 64³ case has 249,856 ghosts on 8³ blocks. Refined cases start
 at 32³ and tag the center, giving 36,352 and 46,080 active cells. The
 separate two-worker case has 100,224 scheduled faces on a refined 64³
 mesh. HPX allocations and allocator reuse can move this heap reading.
-FMM uses 32³ cells, either three signed sources or a dense field. The
-particle cases use 65,536 rows. Alternating masses require a second
+The particle cases use 65,536 rows. Alternating masses require a second
 allocation, with the same 3,670,016 bytes of payload as before and one
 additional allocator page in this run. The paired packet payload fell from
 4,194,304 to 3,932,160 bytes. No bytes are attributed to wide-ID packing.
+
+### FMM storage follow-up
+
+The FMM probes were repeated on MrCharlie with the packed storage in
+`7f36bea4` and with dense moment storage restored. Both builds used the
+same signed-byte parity tables. The input labels describe the source
+field. Both cases now allocate the same number of moment tensors.
+
+| 32³ source field | Packed heap (B) | Restored heap (B) | Increase (B) |
+|---|---:|---:|---:|
+| Three signed sources | 1,464,176 | 2,254,656 | 790,480 |
+| Dense field | 2,254,336 | 2,254,656 | 320 |
+
+Each 262,144-byte potential file matched both the packed run and the
+original `7ddecd55` reference byte for byte. The three-source case has
+two adjacent cells of opposite sign and one distant source. A positive
+atmosphere in an isolated solve generally fills every box. For periodic
+gravity, mean subtraction usually gives empty mass cells a nonzero
+source. In both situations the packed storage offered little benefit.
 
 ### Peak live CUDA allocations
 

@@ -605,7 +605,8 @@ if(OCTOII_DISTRIBUTED_2LPT)
   target_link_libraries(lpt PRIVATE FFTW3::fftw3_hpx)
 endif()
 
-add_library(dark_matter STATIC src/dark_matter.cpp src/dark_matter_io.cpp)
+add_library(dark_matter STATIC src/dark_matter.cpp src/dark_matter_io.cpp
+  src/lightcone.cpp src/lightcone_map.cpp)
 target_link_libraries(dark_matter PUBLIC gravity cosmology PRIVATE HDF5::HDF5)
 target_compile_options(dark_matter PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -694,6 +695,7 @@ add_hpx_executable(
   HEADERS
     ${octoII_header}
 )
+include(cmake/binary_puncture.cmake)
 include(cmake/amr_spacetime.cmake)
 include(cmake/amr_noh.cmake)
 include(cmake/amr_corner.cmake)
@@ -994,6 +996,20 @@ if(BUILD_TESTING)
   endif()
   problem_test(Default --run.finalTime=0.001)
   set_tests_properties(Problems.Default PROPERTIES PASS_REGULAR_EXPRESSION "problem=sod")
+  if(Python3_Interpreter_FOUND)
+    set(lightcone_check ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_lightcone.py
+      $<TARGET_FILE:octoII>)
+    if(OCTOII_HAVE_2LPT)
+      list(APPEND lightcone_check --lpt)
+    endif()
+    add_test(NAME Problems.Lightcone COMMAND ${lightcone_check})
+    set_tests_properties(Problems.Lightcone PROPERTIES ENVIRONMENT "APEX_DISABLE=1" TIMEOUT 300)
+    if(OCTOII_AMR_LAUNCHER)
+      add_test(NAME AmrDistributed.Lightcone COMMAND ${lightcone_check} --launcher "${OCTOII_AMR_LAUNCHER}")
+      set_tests_properties(AmrDistributed.Lightcone PROPERTIES PROCESSORS 2 TIMEOUT 480
+        ENVIRONMENT "APEX_DISABLE=1")
+    endif()
+  endif()
   problem_test(DarkMatter --run.problem=dark_matter --grid.cellsPerAxis=8
     --initial.totalMass=0.03 --initial.particleCount=177 --run.finalTime=0.01)
   set_tests_properties(Problems.DarkMatter PROPERTIES PASS_REGULAR_EXPRESSION "particles=177 mass=0[.]03")
@@ -1756,7 +1772,7 @@ if(BUILD_TESTING)
     endif()
   endif()
 
-  add_executable(dark_matter_tests tests/test_dark_matter.cpp)
+  add_executable(dark_matter_tests tests/test_dark_matter.cpp tests/test_lightcone.cpp)
   target_link_libraries(dark_matter_tests PRIVATE dark_matter HDF5::HDF5 GTest::gtest_main)
   target_compile_options(dark_matter_tests PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)

@@ -356,7 +356,9 @@ PacketPatch::Result PacketRestart::thermalAttempt(Time dt, std::uint64_t cursor,
 
 PacketPatch::Result PacketRestart::thermalStep(std::vector<Conserved> &trial,
     std::vector<Medium> &medium, PacketWork &work, std::uint64_t &cursor,
-    std::uint64_t &epoch) const {
+    std::uint64_t &epoch, bool hydro) const {
+    // Keep both gas stages private until the final resident vote.
+    if (hydro) hydroHalf(trial, medium, work, true);
     // As in Radiation::step, advance the first half before the second.
     // The published state is immutable. Roll a single successful candidate
     // forward, so no recursion level retains a failed census or gas copy.
@@ -367,8 +369,8 @@ PacketPatch::Result PacketRestart::thermalStep(std::vector<Conserved> &trial,
         work.maxDepth = std::max(work.maxDepth, depth);
         try {
             auto flight = thermalAttempt(dt, cursor, epoch,
-                accepted ? std::span<Conserved const>(trial) : data.patch->gas(),
-                accepted ? medium : data.material, accepted ? *accepted : data.state,
+                (hydro || accepted) ? std::span<Conserved const>(trial) : data.patch->gas(),
+                (hydro || accepted) ? medium : data.material, accepted ? *accepted : data.state,
                 candidate, updated, work);
             accepted.emplace(std::move(flight));
             trial.swap(candidate);
@@ -386,6 +388,13 @@ PacketPatch::Result PacketRestart::thermalStep(std::vector<Conserved> &trial,
         self(self, .5 * dt, depth + 1);
     };
     advance(advance, clock.next, 0);
+    if (hydro) {
+        // The last radiation candidate has been swapped into trial.
+        // Drop its old buffers before allocating RK scratch.
+        std::vector<Conserved>().swap(candidate);
+        std::vector<Medium>().swap(updated);
+        hydroHalf(trial, medium, work, false);
+    }
     return std::move(*accepted);
 }
 

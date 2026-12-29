@@ -952,6 +952,95 @@ order. The final Su–Olson field means balanced to 2.78e-17. Both
 wall gains were exactly zero. The accumulated source printed as 4500
 or 4500.0000000000009 depending on grouping of the partial integrals.
 
+## Cartesian emitting sphere on a fixed mixed mesh
+
+`VolumeSphere` exercises `emitting_sphere_3d_m1`, `emitting_sphere_3d_m2`
+and `emitting_sphere_3d_m3`. The physical problem follows the homogeneous
+sphere in vacuum described by
+[Noebauer and Sim (2019), p. 94](https://link.springer.com/content/pdf/10.1007/s41115-019-0004-9.pdf#page=94).
+They derive the steady intensity along rays through constant material.
+These tests check the transient discrete evolution from the native
+vacuum initial state. They do not measure convergence to steady state.
+
+The cube spans −2 to 2 along each axis. A leaf emits if its center
+has radius less than one. The bath has unit equilibrium energy with
+opacity 8 by default or 7500 in `opaque` mode. The initial radiation
+has no gradients. To produce a fixed hierarchy, the inner half-radius
+of the source tags tiles at threshold up to one, followed by the
+existing layout buffer or octree split. Selecting a threshold above
+one retains the base mesh. There is no subcycling, regridding or restart.
+
+The solver advances all 4, 9 or 16 moments with the native Cartesian
+GLF stencil. One higher tensor per cell supplies all spatial fluxes
+for M2 and M3. The donor correction uses the full angular realizability
+test and the smaller opacity on the two sides. Each coarse face uses
+four equal-area fluxes with optical depth based on the center spacing.
+Each of the six physical boundaries admits zero incoming intensity.
+The implicit bath solve damps the angular deviations from isotropy and
+updates energy to `(E + z)/(1 + z)` with `z = dt chi / R`, where
+`R = c / chat`. The accepted volume integrals satisfy
+`R radiation_integral + escape_integral = source_integral`.
+The source integral is the net energy supplied by the bath. A rejected
+step publishes neither the trial radiation nor the source or escape.
+
+Owners exchange just the full angular state of deduplicated interface
+donors. They reconstruct stationary density from cell coordinates.
+Each owner averages the eight refined children before sending any
+base-grid output. Intermediate reports send only the energies on the
+requested sections. Final reports send all angular components for CSV
+or the energy and z flux for diagnostics. Packet counts and bytes
+refer to logical payloads, excluding serialization, transport and
+collective votes.
+
+The test compares every angular component with the native uniform
+transport at width 8 in both opacity modes. The mixed reference builds
+a separate finest-grid index and distributes donor half-states over
+face pixels. It uses the native angular closure, solves the bath update
+component by component, checks all six escaping fluxes, and checks
+every restricted density and moment. A single owner rejects a trial
+after two accepted steps. The test checks the entire accepted state,
+retries and compares the result to uninterrupted evolution. It also
+exercises a bad block size, an inconsistent opacity mode, a bad step
+and a failed console report.
+
+On MrCharlie the one-, two- and three-locality runs matched the
+uniform stencil to 2.23e-16 and the independent mixed-grid update to
+5.56e-16 in maximum absolute error over all fields and steps. On the
+width 12, block 2 mixed meshes, six accepted steps gave the following
+M3 results. The patch used default opacity, R = 1 and t = 0.25.
+The octree used opaque mode, R = 2 and t = 0.5. For all orders and
+placements, the absolute energy imbalance stayed below 7e-16.
+
+| Mesh | Total leaves | Fine leaves | Net bath input | Escape | Peak absolute z flux |
+|---|---:|---:|---:|---:|---:|
+| Patch | 5312 | 4096 | 3.82670245483 | 4.0967263e-6 | 0.053209368 |
+| Octree | 2176 | 512 | 13.7220153661 | 0.0011329861 | 0.078605145 |
+
+The test counters include one intentionally rejected trial in addition
+to the six accepted steps. An active subface evaluation means unequal
+states. The independent calculation also found nonzero numerical energy
+flux across remote coarse–fine faces for every distributed case.
+
+| Sites | Mesh | Remote subfaces at level changes | Active evaluations | Halo bytes M1, M2, M3 | Halo packets | Final report bytes M1, M2, M3 |
+|---:|---|---:|---:|---|---:|---|
+| 2 | Patch | 768 | 444 | 247744, 557424, 990976 | 14 | 19520, 43840, 77888 |
+| 2 | Octree | 192 | 996 | 115808, 260568, 463232 | 14 | 34880, 78400, 139328 |
+| 3 | Patch | 1536 | 888 | 457408, 1029168, 1829632 | 42 | 35968, 80768, 143488 |
+| 3 | Octree | 176 | 916 | 189280, 425880, 757120 | 42 | 39968, 89768, 159488 |
+
+Each nonconsole owner sent one final report packet. The transport
+checks use the full angular solve on each owner and in the independent
+reference. For M4, the uniform code already provides a fourth-order
+state and a fifth-moment closure. The distributed case stays gated
+pending its own closure, realizability, payload and accuracy checks.
+
+A direct production-driver check at width 12 used snapshots every
+step and ran through two steps (t = 0.08 for patch, 0.16 for octree).
+All 42 files per locality count were byte-identical at one, two and
+three localities. The checks included full CSV coordinates, the three
+central sections, binary xy movies and silent diagnostics. These short
+output checks are separate from the six-step mixed flux tests.
+
 ## Reproduce
 
 Use an HPX installation with the MPI parcelport enabled and TCP disabled.
@@ -965,6 +1054,6 @@ cmake -S benchmark/amr_radiation_moments -B "$build" \
   -DOCTOII_AMR_LAUNCHER="$launcher" -DOCTOII_AMR_THREE="$three"
 cmake --build "$build" --target check_amr_moment_owners check_amr_moment_diffusion \
   check_amr_volume_m1 check_amr_volume_m2 check_amr_volume_m3 check_amr_volume_material \
-  check_amr_volume_marshak
-ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM([123]|aterial|arshak)|VolumeSuOlson)[.]'
+  check_amr_volume_marshak check_amr_volume_sphere
+ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM([123]|aterial|arshak)|VolumeSuOlson|VolumeSphere)[.]'
 ```

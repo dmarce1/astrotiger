@@ -766,6 +766,12 @@ The [checkpoint](include/dark_matter_io.hpp) supplies all masses and phase
 coordinates, the cycle, physical time and signed expansion state. A restart
 rebuilds the field. `output.enabled=false` suppresses both file types.
 
+For [past light-cone views](LIGHTCONE.md), add `--lightcone.enabled=true`.
+Local and distributed drifts project particle mass onto CosmicTiger-compatible
+HEALPix maps for a comoving observer at the box origin. Set
+`--lightcone.observerTime` to the eventual observation time when restarting
+a run with a later endpoint.
+
 Add `--rockstar.enabled=true` to `dark_matter` or `cosmology_3d` to write
 [ROCKSTAR halo catalogues](ROCKSTAR.md) at each particle snapshot. The
 finder reports bound halos, subhalos, exclusive particle IDs and descendant

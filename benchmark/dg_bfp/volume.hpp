@@ -1,0 +1,157 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
+
+#include "dg/dg_transforms.hpp"
+#include "fused.hpp"
+
+namespace fused_dg {
+inline constexpr int order = 3;
+inline constexpr auto rule = Quadrature::gaussLobatto;
+using Matrices = typename DgKernels<double, 2, order, rule>::Q;
+inline constexpr int width = Matrices::synthesis.size();
+
+template <int D>
+inline constexpr int modes = kModeSize<D, order>;
+template <int D>
+inline constexpr int outputs = kDerivativeSize<D, order>;
+
+enum class Policy { scalar, separate, fused, exact };
+template <Policy P>
+using Value = std::conditional_t<P == Policy::scalar, double, Block>;
+
+template <Policy P, auto const& matrix>
+inline auto const rows = [] {
+    if constexpr (P == Policy::scalar) {
+        return dg_detail::coefficients<double, matrix>;
+    } else {
+        std::array<std::array<Weight, matrix[0].size()>, matrix.size()> result{};
+        for (std::size_t j = 0; j < matrix.size(); ++j) {
+            for (std::size_t k = 0; k < matrix[j].size(); ++k) {
+                result[j][k] = weight(static_cast<double>(matrix[j][k]));
+            }
+        }
+        return result;
+    }
+}();
+
+// A baseline with the same rounded weights and a separate rounding after
+// every block product and addition, as in the earlier arithmetic probe.
+inline Block times(Block const& x, Weight a) {
+    Block w;
+    w.exponent = a.e;
+    w.mantissa.fill(a.m);
+    return x * w;
+}
+
+template <Policy P, bool synthesis, std::size_t N>
+Value<P> applyRow(std::array<Value<P> const*, N> const& x, auto const& w) {
+    if constexpr (synthesis && N == 1) {
+        return *x[0];    // The zeroth Legendre polynomial is identically one.
+    } else if constexpr (P == Policy::scalar) {
+        double y = w[0] * *x[0];
+        for (std::size_t k = 1; k < N; ++k) {
+            y = std::fma(w[k], *x[k], y);
+        }
+        return y;
+    } else if constexpr (P == Policy::separate) {
+        Block y = synthesis ? *x[0] : times(*x[0], w[0]);
+        for (std::size_t k = 1; k < N; ++k) {
+            if (synthesis && w[k].e == -30 && w[k].m == (1 << 30)) {
+                y += *x[k];
+            } else if (synthesis && w[k].e == -30 && w[k].m == -(1 << 30)) {
+                y -= *x[k];
+            } else {
+                y += times(*x[k], w[k]);
+            }
+        }
+        return y;
+    } else if constexpr (P == Policy::exact) {
+        return exact(x, w.data());
+    } else {
+        return fused(x, w.data());
+    }
+}
+
+// Same graded slices and axis order as expandTotal, with one dot per row.
+template <Policy P, int D>
+void synthesize(Value<P> const* input, Value<P>* output) {
+    using Lines = dg_detail::ModeLines<D, order, Degree::total>;
+    std::array<std::array<Value<P>, Lines::count>, width> partial;
+    dg_detail::forEachLine(std::make_integer_sequence<int, Lines::count>{}, [&]<int j>() {
+        constexpr int length = Lines::length(0, j);
+        std::array<Value<P> const*, length> x;
+        for (int k = 0; k < length; ++k) {
+            x[k] = input + Lines::template index<0>(j, k);
+        }
+        for (int i = 0; i < width; ++i) {
+            partial[i][j] = applyRow<P, true>(x, rows<P, Matrices::synthesis>[i]);
+        }
+    });
+    for (int i = 0; i < width; ++i) {
+        if constexpr (D == 1) {
+            output[i] = partial[i][0];
+        } else {
+            synthesize<P, D - 1>(partial[i].data(), output + i * ipow(width, D - 1));
+        }
+    }
+}
+
+// Contract the trailing axes first. The last contraction applies the weak
+// derivative in axis 0, using the unmodified Lobatto quadrature weights.
+template <Policy P, int D, bool normal = true>
+void project(Value<P> const* input, Value<P>* output) {
+    using Lines = dg_detail::ModeLines<D, order - 1, Degree::total>;
+    constexpr int count = Lines::count;
+    std::array<Value<P>, D == 1 ? 0 : width * count> partial;
+    if constexpr (D > 1) {
+        for (int i = 0; i < width; ++i) {
+            project<P, D - 1, false>(input + i * ipow(width, D - 1), partial.data() + i * count);
+        }
+        input = partial.data();
+    }
+    for (int j = 0; j < count; ++j) {
+        std::array<Value<P> const*, width> x;
+        for (int i = 0; i < width; ++i) {
+            x[i] = input + j + i * count;
+        }
+        for (int k = 0; k < Lines::length(0, j); ++k) {
+            auto const& row =
+                normal ? rows<P, Matrices::derivative>[k] : rows<P, Matrices::analysis>[k];
+            output[Lines::template index<0>(j, k)] = applyRow<P, false>(x, row);
+        }
+    }
+}
+
+template <Policy P, int D>
+auto volume(std::array<Value<P>, modes<D>> const& input) {
+    std::array<Value<P>, kNodeSize<D, order, rule>> nodes;
+    synthesize<P, D>(input.data(), nodes.data());
+    for (auto& x : nodes) {
+        if constexpr (P == Policy::scalar) {
+            x = x * x * 0.5;
+        } else {
+            x.assign_product(x, x);
+            // Halving is exact for these normalized, ordinary-scale fluxes.
+            if (x.exponent == INT16_MIN) {
+                throw std::underflow_error("BFP flux");
+            }
+            if (x.exponent != 0 ||
+                std::any_of(x.mantissa.begin(), x.mantissa.end(), [](auto v) { return v != 0; })) {
+                --x.exponent;
+            }
+        }
+    }
+    std::array<Value<P>, outputs<D>> result;
+    project<P, D>(nodes.data(), result.data());
+    return result;
+}
+
+}    // namespace fused_dg
