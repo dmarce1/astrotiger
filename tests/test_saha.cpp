@@ -362,7 +362,8 @@ void checkMolecularResponse(Hydro h) {
                      &SahaState::coPlusFraction, &SahaState::ohPlusFraction,
                      &SahaState::h2oPlusFraction, &SahaState::h3oPlusFraction,
                      &SahaState::odPlusFraction, &SahaState::hdoPlusFraction, &SahaState::d2oPlusFraction,
-                     &SahaState::h2doPlusFraction, &SahaState::hd2oPlusFraction, &SahaState::d3oPlusFraction})
+                     &SahaState::h2doPlusFraction, &SahaState::hd2oPlusFraction, &SahaState::d3oPlusFraction,
+                     &SahaState::hcoPlusFraction, &SahaState::dcoPlusFraction})
                 EXPECT_NEAR(recovered.*member, s.*member, 1.e-9 * (s.*member));
         }
         if (t < 2000)

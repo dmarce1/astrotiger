@@ -146,3 +146,11 @@ check_run("Incompatible helmholtz_zbar" ${both} ${heavy_ions} ${resume})
 check_run(1 ${both} ${heavy_ions} --checkpoint.interval=1)
 check_run(2 ${both} ${heavy_ions} ${resume})
 check_run("Incompatible helmholtz_zbar" ${both} ${resume})
+
+# Formyl association uses CO directly and works without the water ions.
+set(formyl --hydro.sahaFormylIons=true)
+check_run("sahaFormylIons requires" ${molecular} ${resolved} ${formyl})
+check_run("Incompatible helmholtz_zbar" ${both} ${heavy_ions} ${formyl} ${resume})
+check_run(1 ${molecular} ${resolved} ${oxygen} ${formyl} --checkpoint.interval=1)
+check_run(2 ${molecular} ${resolved} ${oxygen} ${formyl} ${resume})
+check_run("Incompatible helmholtz_zbar" ${molecular} ${resolved} ${oxygen} ${resume})
