@@ -121,6 +121,8 @@ template <typename Mesh>
 static void evolveGas(Run const &run, std::string const &base) {
     constexpr bool owned = requires { typename Mesh::Owner; };
     auto const &options = getOptions().amr;
+    // Catalog defaults also need a whole shadow base before initial output.
+    if (options.shadow) amr::shadow::baseWidth(run.width);
     constexpr int D = Mesh::dimensions;
     auto const mode = options.layout == "octree" ? amr::LayoutMode::octree : amr::LayoutMode::patch;
     auto const& omega = getOptions().grid.omega;

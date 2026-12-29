@@ -57,6 +57,9 @@ def cases():
                         "--amr.shadow=true", "--amr.threshold=0.0005",
                         "--amr.regridInterval=2", checkpoint=4)
     yield name, [o for o in options if not o.startswith("--run.finalTime=")] + ["--run.finalTime=0.01"]
+    yield "euler2_shadow_r3", [o for o in options if not o.startswith(
+        ("--grid.cellsPerAxis=", "--run.finalTime="))] + [
+        "--amr.ratio=3", "--grid.cellsPerAxis=72", "--run.finalTime=0.005"]
     yield add("mhd2_vortex_ader_subcycle", "orszag_tang", 16, "ader", "subcycle", octree,
               "--amr.blockSize=2", "--amr.threshold=0.17", "--hydro.mhdCleaning=ct")
     yield add("mhd2_hll_rk_sync", "alfven_wave", 16, "rk", "sync",
@@ -312,7 +315,7 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
             if diagnostics(no_io) != reference:
                 raise RuntimeError(f"Gas diagnostics changed with output disabled in {case}")
         output = run([*invocation, *options], destination)
-        if case == "euler2_shadow_regrid" and "amr.shadow=true" not in output.splitlines():
+        if case.startswith("euler2_shadow_") and "amr.shadow=true" not in output.splitlines():
             raise RuntimeError("Shadow tagging was not selected")
         if distributed:
             gas_residency(case, output, args.restart or migrate)

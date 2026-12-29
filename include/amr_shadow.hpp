@@ -18,13 +18,23 @@
 
 namespace amr {
 
+namespace shadow {
+inline int baseWidth(int width) {
+    int const r = refinementRatio();
+    if (r < 2 || width % r || width / r < 2)
+        throw std::invalid_argument("Shadow AMR requires the base width to be a multiple of r and at least 2r");
+    return width / r;
+}
+}    // namespace shadow
+
 template <typename I, int D, template <typename, int> class Model>
 HydroImpl<I, D, Model>::HydroImpl(HydroImpl const &fine, ShadowSeed) requires(hasTracer)
-  : width_(fine.width_ / 2), levels_(fine.levels_), mode_(LayoutMode::patch),
+  : width_(shadow::baseWidth(fine.width_)), levels_(fine.levels_), mode_(LayoutMode::patch),
     blockSize_(fine.blockSize_), omega_(fine.omega_), scale_(fine.scale_) {
-    if (refinementRatio() != 2 || fine.width_ % 2 || width_ < 2 ||
-        getOptions().hydro.weno() || fine.speciesCount() || getOptions().reacting())
-        throw std::invalid_argument("Shadow AMR requires dyadic modal Euler patches without species or reactions");
+    int const r = refinementRatio();
+    int const children = refinementPower(D);
+    if (getOptions().hydro.reconstruction != "modal" || fine.speciesCount() || getOptions().reacting())
+        throw std::invalid_argument("Shadow AMR requires modal Euler patches without species or reactions");
 
     // A shadow level has the same label and physical coverage, including
     // level zero. Build the exchange plan directly, without a uniform mesh.
@@ -33,10 +43,10 @@ HydroImpl<I, D, Model>::HydroImpl(HydroImpl const &fine, ShadowSeed) requires(ha
     for (auto const &[level, box] : fine.layout()) {
         Point lo, hi;
         for (int d = 0; d < D; ++d) {
-            if (box.lowerBound(d) % 2 || box.upperBound(d) % 2)
-                throw std::invalid_argument("Shadow AMR requires even patch bounds");
-            lo[d] = box.lowerBound(d) / 2;
-            hi[d] = box.upperBound(d) / 2;
+            if (box.lowerBound(d) % r || box.upperBound(d) % r)
+                throw std::invalid_argument("Shadow AMR requires patch bounds divisible by the refinement ratio");
+            lo[d] = box.lowerBound(d) / r;
+            hi[d] = box.upperBound(d) / r;
         }
         layout.push_back({level, {lo, hi}});
     }
@@ -55,7 +65,7 @@ HydroImpl<I, D, Model>::HydroImpl(HydroImpl const &fine, ShadowSeed) requires(ha
         auto const &box = region(p).box;
         forEach(box, [&](Point x) {
             Modes modes{};
-            for (int c = 0; c < (1 << D); ++c) {
+            for (int c = 0; c < children; ++c) {
                 auto const i = fine.region(p).box.flatten(childPoint(x, c));
                 auto const read = Grid::template readModes<double>(src, i);
                 for (int f = 0; f < Grid::kFieldCount; ++f) {
@@ -118,7 +128,8 @@ double tile(int level, std::array<int, D> const &x, int span) {
 }
 
 inline void validate(int block, double threshold) {
-    if (!(threshold > 0 && std::isfinite(threshold)) || block < 2 || block % 2)
+    int const r = refinementRatio();
+    if (!(threshold > 0 && std::isfinite(threshold)) || r < 2 || block < 2 || block % 2 || block % r)
         throw std::invalid_argument("Invalid AMR shadow threshold or block size");
 }
 
@@ -127,10 +138,12 @@ std::vector<double> compare(Mesh const &fine, Mesh const &coarse, int block, dou
     constexpr int D = Mesh::dimensions;
     using Point = PointD<D>;
     validate(block, threshold);
-    if (fine.size() != coarse.size() || fine.baseWidth() != 2 * coarse.baseWidth())
+    if (fine.size() != coarse.size() || baseWidth(fine.baseWidth()) != coarse.baseWidth())
         throw std::invalid_argument("Mismatched AMR shadow domain");
     std::vector<double> tags;
-    int const span = block / 2;
+    int const span = block / refinementRatio();
+    int const children = refinementPower(D);
+    double const weight = 1. / children;
     for (std::size_t p = 0; p < fine.size(); ++p) {
         auto const &[level, box] = coarse.region(p);
         if (level != fine.region(p).level || refine(box) != fine.region(p).box ||
@@ -144,7 +157,7 @@ std::vector<double> compare(Mesh const &fine, Mesh const &coarse, int block, dou
             lo[d] = box.lowerBound(d) / span;
             hi[d] = (box.upperBound(d) + span - 1) / span;
         }
-        // All 2^D children of a shadow cell belong to the same even tile.
+        // Each tile covers complete groups of r^D children.
         // Reduce before storing tags, including for a fully marked shock.
         forEach(Region<D>(lo, hi), [&](Point origin) {
             for (int &i : origin) i *= span;
@@ -152,10 +165,10 @@ std::vector<double> compare(Mesh const &fine, Mesh const &coarse, int block, dou
             double error = 0;
             forEach(cells, [&](Point x) {
                 double rho = 0, energy = 0;
-                for (int c = 0; c < (1 << D); ++c) {
+                for (int c = 0; c < children; ++c) {
                     auto const i = fine.region(p).box.flatten(childPoint(x, c));
-                    rho += src[D][0][i] * (1. / (1 << D));
-                    energy += src[D + 1][0][i] * (1. / (1 << D));
+                    rho += src[D][0][i] * weight;
+                    energy += src[D + 1][0][i] * weight;
                 }
                 auto const i = box.flatten(x);
                 auto const discrepancy = [](double a, double b) {
@@ -179,7 +192,7 @@ std::vector<double> compare(Mesh const &fine, Mesh const &coarse, int block, dou
 
 struct Sample {
     double dt;
-    std::size_t bytes, packets;
+    std::size_t bytes, packets, shadowUpdates;
     std::vector<double> tiles;
 };
 
@@ -204,14 +217,16 @@ Sample advance(Mesh &fine, double time, double end, TimeStepping stepping, int b
     }
     double const dt = fine.advance(time, end, stepping);
     double const target = Mesh::Grid::stepEndTime(time, dt, end);
+    std::size_t updates = 0;
     while (time < target) {
         double const step = coarse->advance(time, target, stepping);
+        updates += coarse->lastCellUpdates();
         double const next = Mesh::Grid::stepEndTime(time, step, target);
         if (!(next > time && next <= target))
             throw std::runtime_error("Shadow failed to reach the AMR synchronization time");
         time = next;
     }
-    return {dt, coarse->payloadBytes(), coarse->packets(), compare(fine, *coarse, block, threshold)};
+    return {dt, coarse->payloadBytes(), coarse->packets(), updates, compare(fine, *coarse, block, threshold)};
 }
 
 }    // namespace shadow
