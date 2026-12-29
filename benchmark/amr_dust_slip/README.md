@@ -519,3 +519,99 @@ were below $3\times10^{-17}$ and the total momentum error below
 $7\times10^{-20}$. After accounting for dust kinetic losses of
 $4.56\times10^{-15}$ in transport and $1.48\times10^{-16}$ during
 remapping, the absolute energy residual was below $2\times10^{-17}$.
+
+## Conservative dust projection on the stiff wave
+
+Run `ctest -R 'AmrDistributed.DustSlipRemap' --output-on-failure`
+with the two-owner launcher configured. These private controls use
+$K=128$, width 12, block width 4 and 24 steps to $T=1/16$. All start
+on the same offset gas and dust meshes. One holds them fixed. The two
+adaptive trajectories retag dust after step 12 and gas after step 16.
+They must produce identical ordered leaf boxes and levels. Both use
+the native DG gas projection, FV dust restriction, transport and drag.
+Only the treatment of newly refined dust parents changes.
+
+[Stone et al. (2020)](https://doi.org/10.3847/1538-4365/ab929b) use
+slope-limited linear prolongation for cell-centered quantities.
+[Price and Laibe (2020)](https://arxiv.org/abs/2005.06562) reconstruct
+velocities at particle pair barycenters to reduce spurious drag.
+Here we test just the refinement operation. The drag algorithm
+continues to use each mesh’s cell averages.
+
+The native path injects the parent average. The experiment adds
+opposite offsets to its two axial halves. For density and axial momentum
+independently these are one quarter of the monotonized central slope.
+The other two momenta are copied. The child averages reproduce each
+conserved parent field. Stencils use the unchanged coarse patch and
+require both neighbors in that patch, even for locally adjacent blocks.
+Parents at axial patch boundaries retain the constant transfer.
+This is specific to a one-level, aligned 2:1 mesh and a wave along $z$.
+
+The benchmark predicts the proposed layout from the same sparse block
+marks. A donor sends two doubles per eligible remote parent in one batch
+per destination. All owners check the predicted layout, ownership,
+injected averages and proposed child values during the joint regrid
+vote. The writer deliberately vetoes on the last owner. Every owner
+checks its original mesh revisions and compares both fields, clock and
+phase with the saved pending state. The retry reuses the staged slopes.
+Only the accepted mesh receives the prechecked additions. The ordinary
+one-owner run skips this veto. Both adaptive restarts use the same
+pending native checkpoint, before either field has regridded.
+
+### Energy accounting
+
+[Schmidt et al. (2014)](https://arxiv.org/abs/1309.3996) account for
+the difference between resolved and unresolved kinetic energy when
+changing resolution. For a parent of volume $V$ with conserved fields
+$(\rho,\mathbf m)$ and child offsets $\pm(r,\mathbf d)$, the predicted
+increase in resolved dust kinetic energy is
+
+$$
+G=V\frac{\rho\left|\mathbf d-(\mathbf m/\rho)r\right|^2}
+              {2(\rho-r)(\rho+r)}.
+$$
+
+Each owner compares this variance to the independently measured kinetic
+jump after native remap, within $10^{-21}$. The reported energy residual
+is $\Delta E+L_\mathrm{FV}+L_\mathrm{collapse}-G$, with both losses
+checked separately. The pressureless dust model has no unresolved
+energy reservoir to fund $G$. This diagnostic cannot establish a
+total-energy-conserving correction for production.
+
+### MrCharlie results
+
+| Geometry and dust transfer | Damping | Phase speed | Worst field error | Drag heat |
+| --- | ---: | ---: | ---: | ---: |
+| Analytic | 0.038553 | 0.707187 | | $2.404\times10^{-11}$ |
+| Fixed initial meshes | 0.164258 | 0.709048 | 1.2305% | $5.445\times10^{-11}$ |
+| Adaptive, constant | 0.228629 | 0.711871 | 1.3455% | $5.869\times10^{-11}$ |
+| Adaptive, limited linear | 0.201830 | 0.711279 | 1.1290% | $6.047\times10^{-11}$ |
+
+Relative to the native adaptive transfer, linear reconstruction reduced
+the excess damping by 14.1% and the worst complex field error by 16.1%.
+The grid contribution to the in-phase deficit fell from 5,815 to
+2,507 ppm. The source contribution rose from 5,681 to 7,324 ppm.
+The measured kinetic increase matched the predicted $7.9663\times10^{-12}$,
+about 33% of the analytic drag heat. Drag heat rose by 3.0% and damping
+remained 5.24 times the analytic rate. These results support keeping the
+experiment private. They do not show that the increased wave amplitude
+would survive energy compensation.
+
+Both adaptive writers moved 512 gas and 256 dust cells. Remote overlaps
+included 22,528 gas-finer and 8,960 dust-finer cells. The native regrids
+cost 434,768 logical bytes in nine packets in each run. To keep the
+experiment outside the solver, the test repeated the block-mark exchange
+(144 bytes, two packets) and sent 84 of 512 slope pairs remotely
+(1,344 bytes, one packet). These counts exclude the deliberate failed
+attempt, checkpoint comparisons and HPX framing. A separate seven-double
+row per non-console owner reports the projection statistics. The static
+control had zero remap traffic and 12,288 remote overlaps each way.
+
+All three one-owner trajectories reproduced the two-owner endpoint
+layouts, pending state, time and coefficients bit for bit. Both transfers
+also reproduced their corresponding endpoints on one owner after reading
+the same two-owner checkpoint. The projected writer and projected
+restart rejected a candidate before retrying. The projected writer's
+absolute mass errors were below $3\times10^{-17}$, momentum error below
+$2\times10^{-19}$ and variance-adjusted energy residual below
+$10^{-17}$.

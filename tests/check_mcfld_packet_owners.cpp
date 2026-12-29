@@ -375,6 +375,7 @@ void checkMarks(Checks &checks, Config const &c, Grid const &grid, PacketPatch c
 #include "check_mcfld_packet_owners_thermal.ipp"
 #include "check_mcfld_packet_owners_retry.ipp"
 #include "check_mcfld_packet_owners_source.ipp"
+#include "check_mcfld_packet_owners_hydro.ipp"
 
 MigrationReport adaptive(Checks &checks, bool reverse, std::string_view checkpoint = {}) {
     Config c;
@@ -898,7 +899,9 @@ Report checkPacketOwners(std::string const &checkpoint) {
     }
 #endif
     if (checkpoint.starts_with("run_")) {
-        if (checkpoint.starts_with("run_source_")) {
+        if (checkpoint.starts_with("run_hydro_")) {
+            thermal::hydro(checks, checkpoint);
+        } else if (checkpoint.starts_with("run_source_")) {
             thermal::source(checks, checkpoint);
         } else if (checkpoint.starts_with("run_retry_")) {
             thermal::retry(checks, checkpoint);

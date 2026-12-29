@@ -55,7 +55,7 @@ auto initialRun(Mode const &mode, dust::DustParameters cfg) {
 }
 
 double budgets(Links const &links, Run const &run, Ledger const &l, Mode const &mode,
-    double first, bool frozen = false) {
+    double first, bool frozen = false, double gain = 0) {
     auto const &v = l.start;
     auto const &u = l.current;
     enum Column {
@@ -69,7 +69,7 @@ double budgets(Links const &links, Run const &run, Ledger const &l, Mode const &
         double((u.pg[0] - v.pg[0]) + (u.pd[0] - v.pd[0])),
         double((u.pg[1] - v.pg[1]) + (u.pd[1] - v.pd[1])),
         double((u.pg[2] - v.pg[2]) + (u.pd[2] - v.pd[2])),
-        double((u.energy - v.energy) + (u.kinetic - v.kinetic)),
+        double((u.energy - v.energy) + (u.kinetic - v.kinetic) - gain),
         double(l.transport), double(l.remap), double(l.drag), double(l.heat),
         double(l.gasUpdates), double(l.dustUpdates), double(l.gasMoved), double(l.dustMoved),
         double(l.gasFiner), double(l.dustFiner), double(l.subfaces),

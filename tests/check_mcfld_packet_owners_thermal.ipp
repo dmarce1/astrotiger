@@ -21,10 +21,11 @@ bool close(double x, double y) {
 }
 
 void verify(Checks &checks, PacketRestart const &run, Grid const &ref, Radiation const &serial,
-    Diagnostics const &diag, Budget const &start, unsigned step, PacketWork const &w) {
+    Diagnostics const &diag, Budget const &start, unsigned step, PacketWork const &w,
+    Time interval = dt) {
     auto const &data = run.data;
     auto const &s = data.state;
-    checks.require(run.clock == PacketClock{step, double(step) * dt, dt, dt} &&
+    checks.require(run.clock == PacketClock{step, double(step) * interval, interval, interval} &&
         run.mesh->leaves == ref.mesh->leaves && data.nextID == serial.packets().size(),
         "thermal clock, serial mesh and ID cursor");
     if (run.mesh->leaves != ref.mesh->leaves) {
@@ -173,7 +174,8 @@ void verify(Checks &checks, PacketRestart const &run, Grid const &ref, Radiation
         sum[4] - sum[24], sum[10], sum[17], sum[13], sum[15], sum[18], sum[19]);
 }
 
-PacketWork veto(Checks &checks, PacketRestart &run, PacketPlacement const &place) {
+PacketWork veto(Checks &checks, PacketRestart &run, PacketPlacement const &place,
+    bool hydro = false) {
     auto const &data = run.data;
     auto const saved = data.state;
     auto const mesh = run.mesh;
@@ -194,7 +196,8 @@ PacketWork veto(Checks &checks, PacketRestart &run, PacketPlacement const &place
     }
     bool rejected = false;
     try {
-        run.evolveTo(clock.steps + 1, place, w, last ? 0 : SIZE_MAX);
+        if (hydro) run.evolveHydroTo(clock.steps + 1, place, w, last ? 0 : SIZE_MAX);
+        else run.evolveTo(clock.steps + 1, place, w, last ? 0 : SIZE_MAX);
     } catch (std::exception const &e) {
         rejected = std::string_view(e.what()) == (last ? "MCFLD checkpoint: resident packet limit" :
             "MCFLD peer rejected checkpoint");

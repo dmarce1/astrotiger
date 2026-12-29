@@ -102,7 +102,8 @@ Description describe(Layout const &layout, int width, double length, GroupMedium
     auto const &a = getOptions().amr;
     if (width < 4 || !std::has_single_bit(unsigned(width)) || a.levels < 0 || a.levels > detail::maxDepth ||
         !amr::fitsHierarchy<3>(width, a.levels) || layout.empty() || a.subcycle ||
-        opts.cuda || opts.boundary != Boundary::periodic || !positive(length) ||
+        opts.cuda || (opts.boundary != Boundary::periodic && opts.boundary != Boundary::reflecting) ||
+        !positive(length) ||
         !positive(m.density) || !positive(m.molecularWeight) || !positive(m.gamma - 1.) ||
         !positive(m.lightRatio) || m.lightRatio < 1. || m.bands.size() < 2)
         throw std::invalid_argument("Invalid multigroup FLD setup");
@@ -115,7 +116,9 @@ Description describe(Layout const &layout, int width, double length, GroupMedium
     auto const cgs = getCodeConstants();
     data.reserve(64 + 12 * m.bands.size() + 7 * layout.size());
     data.push_back(width);
-    data.push_back(a.levels);
+    // All owners must agree on the physical faces before planning any
+    // transfers. The hierarchy depth occupies only the low bits.
+    data.push_back(a.levels | ((opts.boundary == Boundary::reflecting) << 15));
     put(a.ratio);
     if (a.regridInterval < 0) throw std::invalid_argument("Invalid FLD regrid interval");
     put(a.regridInterval);
@@ -387,10 +390,11 @@ GroupBatch GroupOwner::advance(double dt, int count, Review const &review) {
     // step must remain writable, including a direct fixed-step batch.
     if (currentGrid() && positive(dt) && count > 0 && count <= untilRegrid() &&
         std::size_t(count) < std::numeric_limits<std::size_t>::max() - s.steps)
-        // Reject a mix of checked and unchecked calls before either can
-        // reach the extra scatter-only vote. count uses at most 31 bits.
+        // Never mix boundary plans or optional scatter-only votes in
+        // the same direct call. count uses at most 31 bits.
         request = {std::bit_cast<std::uint64_t>(dt),
-            (std::uint64_t(s.accuracy.request.relative > 0) << 32) | (2u * unsigned(count) + bool(review)),
+            (std::uint64_t(s.options.boundary == Boundary::reflecting) << 33) |
+                (std::uint64_t(s.accuracy.request.relative > 0) << 32) | (2u * unsigned(count) + bool(review)),
             s.steps, std::bit_cast<std::uint64_t>(s.time)};
     if (!agree(request)) throw std::invalid_argument("Invalid multigroup FLD interval");
 

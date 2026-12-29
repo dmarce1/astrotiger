@@ -3,6 +3,7 @@
 namespace dispersion {
 
 #include "split.ipp"
+#include "projection.ipp"
 
 constexpr double duration = 1. / 16.;
 
@@ -49,7 +50,8 @@ struct Result {
 };
 
 Result evolve(Links const &links, wave::Mode const &mode, int width, int count, bool restart,
-    split::Audit *audit = nullptr, bool frozen = false) {
+    split::Audit *audit = nullptr, bool frozen = false, projection::Geometry *geometry = nullptr,
+    bool linear = false) {
     bool const write = links.sites == 2;
     auto cfg = wave::parameters(width);
     cfg.grain.radius /= mode.K;
@@ -60,9 +62,11 @@ Result evolve(Links const &links, wave::Mode const &mode, int width, int count, 
     cfg.interval = count / 2;
     cfg.gasInterval = 2 * count / 3;
     if (frozen) cfg.interval = cfg.gasInterval = count + 1;
-    auto const prefix = std::string(frozen ? "fixed_" : audit ? "split_" : "dispersion_") + std::to_string(int(mode.K)) + "_" +
-        std::to_string(width) + "_" + std::to_string(count);
-    auto const pending = prefix + "_pending.h5", last = prefix + "_end.h5";
+    auto const id = std::to_string(int(mode.K)) + "_" + std::to_string(width) + "_" + std::to_string(count);
+    auto const prefix = geometry ? "native_" : frozen ? "fixed_" : audit ? "split_" : "dispersion_";
+    // Both remaps start from the very same pending native checkpoint.
+    auto const pending = prefix + id + "_pending.h5";
+    auto const last = (linear ? "linear_" : prefix) + id + "_end.h5";
     std::unique_ptr<Run> run;
     Ledger ledger;
     if (restart) {
@@ -80,13 +84,19 @@ Result evolve(Links const &links, wave::Mode const &mode, int width, int count, 
     ledger.start = ledger.current = totals(*run);
     if (audit) audit->begin(*run, mode);
     Result result;
+    double gain = 0;
     while (run->steps() < std::size_t(count)) {
         if (run->pending()) {
             bool const dustDue = run->steps() == std::size_t(cfg.interval);
             if (dustDue) {
-                if (write) ledger.record(IO::save(links, *run, pending));
-                else if (!restart) compare(links, *run, pending.c_str());
+                if (write && !linear) ledger.record(IO::save(links, *run, pending));
+                else if (!write && !restart) compare(links, *run, pending.c_str());
                 result.mid = measureWave(links, *run, mode);
+            }
+            if (linear && dustDue) {
+                gain = projection::apply(links, *run, ledger, pending.c_str(), write || restart);
+                audit->regrid(*run);
+                continue;
             }
             auto const change = run->regrid(links);
             ledger.record(*run, change);
@@ -106,13 +116,39 @@ Result evolve(Links const &links, wave::Mode const &mode, int width, int count, 
         same(run->time(), next);
     }
     require(run->time() == duration && run->pending() != frozen, "Incomplete dispersion trajectory");
+    if (geometry) Links::checked([&] { geometry->check(*run, !linear); });
     wave::Fields endpoint{};
     result.end = measureWave(links, *run, mode, &endpoint);
     if (audit) audit->finish(links, *run, mode, endpoint, start, frozen);
     if (write) ledger.record(IO::save(links, *run, last));
     else compare(links, *run, last.c_str());
-    result.heat = wave::budgets(links, *run, ledger, mode, start, frozen);
+    result.heat = wave::budgets(links, *run, ledger, mode, start, frozen, gain);
     return result;
+}
+
+void remapCases(Links const &links, std::string const &name) {
+    bool const restart = name == "RemapResume";
+    require((links.sites == 2 && name == "RemapWrite") ||
+        (links.sites == 1 && (restart || name == "RemapOne")), "Invalid remap control");
+    wave::Mode const mode(128.);
+    projection::Geometry geometry;
+    auto const test = [&](bool frozen, bool linear) {
+        split::Audit audit;
+        return evolve(links, mode, 12, 24, restart, &audit, frozen,
+            frozen ? nullptr : &geometry, linear);
+    };
+    if (!restart) test(true, false);
+    auto const native = test(false, false);
+    auto const linear = test(false, true);
+    Links::checked([&] {
+        if (links.me) return;
+        double const exact = -mode.s.real();
+        std::printf("remap exact=%g damping=%g/%g worst=%g/%g heat_error=%g/%g\n",
+            exact, native.end.damping, linear.end.damping, native.end.relative,
+            linear.end.relative, native.heat, linear.heat);
+        require(std::abs(linear.end.damping - exact) < std::abs(native.end.damping - exact) &&
+            linear.end.relative < native.end.relative, "Reconstruction did not improve the wave");
+    });
 }
 
 void splitCases(Links const &links, std::string const &name) {
