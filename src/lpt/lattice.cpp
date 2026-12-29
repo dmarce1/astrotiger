@@ -22,7 +22,7 @@
 #include "modes.hpp"
 
 namespace dark_matter::lpt {
-namespace {
+namespace detail {
     using Plan = std::unique_ptr<fftw_plan_s, decltype(&fftw_destroy_plan)>;
 
     class Transforms {
@@ -70,7 +70,9 @@ namespace {
             fftw_execute(backward ? inverse.get() : forward.get());
         }
     };
+}    // namespace detail
 
+namespace {
     double offset(int phase, bool closePack) {
         return closePack ? 0.25 + 0.5 * phase : 0.;
     }
@@ -138,7 +140,7 @@ Rows lattice(Grid grid, double length, bool closePack, double mass,
     if (!grid.group)
         lock.lock();
     auto* real = reinterpret_cast<double*>(work.data());
-    Transforms fft(grid, real);
+    detail::Transforms fft(grid, real);
 
     auto const transform = [&](auto const& multiplier) {
         auto const wave = [n](int i) { return i <= n / 2 ? i : i - n; };
