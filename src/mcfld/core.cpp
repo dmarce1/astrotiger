@@ -81,8 +81,11 @@ void validateConfig(Config const& c) {
         throw std::invalid_argument("MCFLD AMR needs cubic roots, 1-6 levels, a positive threshold "
                                     "and room for all roots in mcfld.maxCells (<= 10000000)");
     }
-    if ((c.subcycle || c.distribution) && !c.amrLevels) {
-        throw std::invalid_argument("MCFLD subcycling and distributed ownership require AMR");
+    if (c.subcycle && !c.amrLevels) {
+        throw std::invalid_argument("MCFLD subcycling requires AMR");
+    }
+    if (c.distribution && c.cuda && !c.amrLevels) {
+        throw std::invalid_argument("Distributed uniform MCFLD requires CPU transport");
     }
     if (c.subcellInterface && (c.amrLevels || c.cuda)) {
         throw std::invalid_argument("MCFLD cut-cell reconstruction requires uniform CPU transport");
@@ -136,6 +139,9 @@ void validateConfig(Config const& c) {
 }
 
 Grid::Grid(Config const& c, std::shared_ptr<LeafMesh const> topology)
+  : Grid(c, std::move(topology), false) {}
+
+Grid::Grid(Config const& c, std::shared_ptr<LeafMesh const> topology, bool flightOnly)
   : nx(c.nx)
   , ny(c.ny)
   , nz(c.nz)
@@ -160,19 +166,22 @@ Grid::Grid(Config const& c, std::shared_ptr<LeafMesh const> topology)
     if (c.amrLevels && !mesh) {
         mesh = LeafMesh::build(nx, boundary == Boundary::periodic, uniformlyRooted(nx), c.maxCells);
     }
-    if (mesh && (!c.amrLevels || mesh->leaves.size() > c.maxCells ||
+    // A flight patch can also be a sparse subset of a uniform Cartesian grid.
+    if (mesh && ((!c.amrLevels && !flightOnly) || mesh->leaves.size() > c.maxCells ||
         !mesh->compatible(nx, boundary == Boundary::periodic, c.amrLevels))) {
         throw std::invalid_argument("Incompatible MCFLD mesh");
     }
     size_t const count = mesh ? mesh->leaves.size() : static_cast<size_t>(nx) * ny * nz;
     gas.resize(count);
-    radiation.resize(count);
-    if (c.subcellInterface) {
+    if (c.subcellInterface)
         diffusionRegion.resize(count);
-        radiationStreaming.resize(count);
+    if (!flightOnly) {
+        radiation.resize(count);
+        if (c.subcellInterface)
+            radiationStreaming.resize(count);
+        // No packet census before Radiation::initialize.
+        radiationLab.assign(count, make<EnergyDensity>(-1.0));
     }
-    radiationLab.assign(
-        count, make<EnergyDensity>(-1.0));    // No packet census before Radiation::initialize.
     kappaAbsorption.resize(count);
     kappaScattering.resize(count);
     diffusion.resize(count);

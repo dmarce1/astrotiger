@@ -1,9 +1,13 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <limits>
 #include <numbers>
+#include <span>
 #include <stdexcept>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -39,15 +43,16 @@ void fill(dust::Mesh& mesh, dust::State u) {
 
 auto totals(auto const& gas, dust::Mesh const& mesh) {
     auto result = gas.totals();
-    for (std::size_t i = 0; i < mesh.size(); ++i) {
-        auto const& u = mesh[i];
-        if (u.rho)
+    for (std::size_t i = 0; i < mesh.size(); ++i)
+        for (auto const& u : mesh.cell(i)) {
+            if (!u.rho)
+                continue;
             for (int d = 0; d < 3; ++d) {
                 double const dp = u.momentum[d] / mesh.size();
                 result[d] += dp;
                 result[4] += .5 * dp * u.momentum[d] / u.rho;
             }
-    }
+        }
     return result;
 }
 
@@ -188,6 +193,199 @@ TEST(Dust, CoarseDustSolvesAllFineGasEquationsSimultaneously) {
     auto const final = totals(gas, mesh);
     for (int f = 0; f < 5; ++f)
         EXPECT_NEAR(final[f], initial[f], 2.e-14);
+}
+
+TEST(Dust, AllSizesSatisfyTheSameImplicitStepAcrossUnequalMeshes) {
+    constexpr double dt = .002;
+    constexpr std::array sizes{grain, dust::Grain{.0004, 1.}, dust::Grain{.08, 3.}};
+    auto const heat = [](std::size_t i) { return 1. + .125 * i; };
+    auto const initialGas = [&](std::size_t i) {
+        return material(1. + .25 * (i % 3), {.03125 * i, -.125, .0625}, heat(i));
+    };
+    for (int width : {1, 2, 4}) {
+        SCOPED_TRACE(width);
+        Gas gas(2, 0, amr::LayoutMode::patch, 2);
+        gas.initialize(rest);
+        auto& g = gas.state(0);
+        for (std::size_t i = 0; i < 8; ++i) {
+            auto const u = initialGas(i);
+            for (int f = 0; f < 6; ++f)
+                g[f][0][i] = u[f];
+        }
+        dust::Mesh mesh(width, sizes.size());
+        for (std::size_t j = 0; j < mesh.size(); ++j) {
+            mesh(j, 0) = {.25, {.03125, .015625, -.0625}};
+            mesh(j, 1) = {1. + .125 * (j % 5), {-.25, .125, .0625}};
+            if (j % 3 != 1)
+                mesh(j, 2) = {.125, {.015625, -.03125, .0078125}};
+        }
+        auto const old = mesh;
+        auto const before = totals(gas, mesh);
+        dust::Hydro(gas, mesh, sizes).exchange(dt);
+
+        // Integrate the pair forces over the common fine lattice using the
+        // old gas temperature and the final velocities of both fluids.
+        std::array<Vector, 8> gasImpulse{};
+        std::vector<std::array<Vector, sizes.size()>> dustImpulse(mesh.size());
+        int const n = std::max(2, width);
+        double const volume = 1. / (n * n * n);
+        forEach(amr::Region<3>(n), [&](auto const& x) {
+            auto const i = gas.region(0).box.flatten({2 * x[0] / n, 2 * x[1] / n, 2 * x[2] / n});
+            auto const j = mesh.index({width * x[0] / n, width * x[1] / n, width * x[2] / n});
+            double const rho = g[3][0][i];
+            double const thermal =
+                std::sqrt(8 * gammaMinusOne * heat(i) / (std::numbers::pi * rho));
+            for (std::size_t s = 0; s < sizes.size(); ++s) {
+                auto const& u = mesh(j, s);
+                double const k =
+                    volume * dt * rho * thermal / (sizes[s].radius * sizes[s].materialDensity);
+                for (int d = 0; d < 3; ++d) {
+                    double const dp = k * (u.momentum[d] - u.rho * g[d][0][i] / rho);
+                    gasImpulse[i][d] += dp;
+                    dustImpulse[j][s][d] -= dp;
+                }
+            }
+        });
+        for (std::size_t i = 0; i < 8; ++i) {
+            auto const u = initialGas(i);
+            EXPECT_EQ(g[3][0][i], u[3]);
+            double internal = g[4][0][i];
+            for (int d = 0; d < 3; ++d) {
+                EXPECT_NEAR(g[d][0][i] - u[d], 8 * gasImpulse[i][d], 2.e-14);
+                internal -= .5 * g[d][0][i] * g[d][0][i] / u[3];
+            }
+            EXPECT_GE(internal, heat(i));
+            EXPECT_NEAR(std::pow(g[5][0][i], Gas::State::kGamma), internal, 2.e-14);
+        }
+        for (std::size_t j = 0; j < mesh.size(); ++j)
+            for (std::size_t s = 0; s < sizes.size(); ++s) {
+                EXPECT_EQ(mesh(j, s).rho, old(j, s).rho);
+                for (int d = 0; d < 3; ++d)
+                    EXPECT_NEAR(mesh(j, s).momentum[d] - old(j, s).momentum[d],
+                        mesh.size() * dustImpulse[j][s][d], 2.e-14);
+            }
+        auto const after = totals(gas, mesh);
+        for (int f = 0; f < 5; ++f)
+            EXPECT_NEAR(after[f], before[f], 5.e-14);
+    }
+}
+
+TEST(Dust, BinOrderDoesNotChangeStiffRecoilOrBallisticLimit) {
+    for (int width : {1, 2, 4})
+        for (int light : {0, 1}) {
+            Gas gas(2, 0, amr::LayoutMode::patch, 2);
+            gas.initialize(rest);
+            std::array<dust::Grain, 3> sizes{grain, grain, dust::Grain{1.e30, 1.}};
+            sizes[light].radius *= .25;
+            dust::Mesh mesh(width, sizes.size());
+            for (std::size_t i = 0; i < mesh.size(); ++i) {
+                mesh(i, light) = {1., {.25, 0, 0}};
+                mesh(i, 1 - light) = {1.e20, {}};
+                mesh(i, 2) = {1., {-.125, 0, 0}};
+            }
+            auto const initial = totals(gas, mesh);
+            dust::Hydro(gas, mesh, sizes).exchange(1.e12);
+            EXPECT_NEAR(mesh(0, light).momentum[0], 0., 1.e-15);
+            EXPECT_NEAR(mesh(0, 1 - light).momentum[0], .25, 1.e-15);
+            EXPECT_NEAR(mesh(0, 2).momentum[0], -.125, 1.e-15);
+            auto const final = totals(gas, mesh);
+            EXPECT_NEAR(final[0], initial[0], 2.e-15);
+            EXPECT_NEAR(final[4], initial[4], 2.e-15);
+        }
+}
+
+TEST(Dust, TinyColumnAndDensityGiveFiniteGasDrag) {
+    Gas gas(2, 0, amr::LayoutMode::patch, 2);
+    gas.initialize(rest);
+    constexpr std::array sizes{dust::Grain{1.e-307, 1.}, dust::Grain{1., 1.}};
+    dust::Mesh mesh(1, sizes.size());
+    mesh(0, 0) = {1.e-307, {}};
+    mesh(0, 1) = {1., {.25, 0., 0.}};
+    auto const initial = totals(gas, mesh);
+    // dt/a overflows for the first population, but its gas drag is finite.
+    dust::Hydro(gas, mesh, sizes).exchange(32.);
+    auto const final = totals(gas, mesh);
+    EXPECT_NEAR(final[0], initial[0], 1.e-15);
+    EXPECT_NEAR(final[4], initial[4], 2.e-15);
+    EXPECT_GT(mesh(0, 1).momentum[0], .125);
+}
+
+// Benitez-Llambay, Krapp & Pessah (2019), equations 41-48, with
+// exp(s t + i k z). The equilibrium adiabatic sound speed is one.
+// Changes in the Epstein rate multiply a first-order slip, so the
+// linear mode uses the equilibrium rates even in a heated gas.
+TEST(Dust, TwoSizeAcousticWaveConvergesUnderJointRefinement) {
+    using Complex = std::complex<double>;
+    constexpr double k = 2 * std::numbers::pi, amplitude = 1.e-5, end = .0625;
+    constexpr std::array mass{.25, .5}, stop{1., .125};
+    constexpr double gamma = Gas::State::kGamma;
+    double const thermal = std::sqrt(8 / (std::numbers::pi * gamma));
+    std::array sizes{dust::Grain{thermal * stop[0], 1.}, dust::Grain{thermal * stop[1], 1.}};
+    auto const inertia = [&](Complex s) {
+        return 1. + mass[0] / (1. + s * stop[0]) + mass[1] / (1. + s * stop[1]);
+    };
+    Complex s{0., -k};
+    for (int j = 0; j < 32; ++j) s = Complex{0., -k} / std::sqrt(inertia(s));
+    ASSERT_LT(std::abs(s * s * inertia(s) + k * k), 1.e-12);
+    ASSERT_LT(s.real(), 0.);
+    Complex const velocity = Complex{0., 1.} * s / k;
+
+    auto const error = [&](int n) {
+        Gas gas(n, 0, amr::LayoutMode::patch, 2);
+        gas.initialize([&](auto const& x) {
+            auto const wave = std::polar(amplitude, k * x[2]);
+            double const rho = 1. + wave.real();
+            return material(rho, {0., 0., (velocity * wave).real() / rho},
+                (1. / gamma + wave.real()) / gammaMinusOne);
+        });
+        dust::Mesh mesh(n, sizes.size());
+        double const half = .5 * k / n;
+        auto const exact = [&](std::size_t i, std::size_t bin, double time) {
+            auto const wave = std::polar(amplitude * std::sin(half) / half, (2 * (i % n) + 1) * half);
+            auto const mode = mass[bin] * wave * std::exp(s * time) / (1. + s * stop[bin]);
+            return dust::State{mass[bin] + mode.real(), {0., 0., (velocity * mode).real()}};
+        };
+        for (std::size_t i = 0; i < mesh.size(); ++i)
+            for (std::size_t bin = 0; bin < sizes.size(); ++bin)
+                mesh(i, bin) = exact(i, bin, 0.);
+        dust::Hydro solver(gas, mesh, sizes);
+        for (double t = 0; t < end;)
+            t += solver.advance(t, std::min(end, t + 2 * end / n));
+        std::array<double, 2> sum{};
+        for (std::size_t i = 0; i < mesh.size(); ++i)
+            for (std::size_t bin = 0; bin < sizes.size(); ++bin) {
+                auto const ref = exact(i, bin, end);
+                auto const& u = mesh(i, bin);
+                sum[bin] += std::abs(u.rho - ref.rho) + std::abs(u.momentum[2] - ref.momentum[2]);
+            }
+        for (std::size_t bin = 0; bin < sizes.size(); ++bin)
+            sum[bin] /= amplitude * mass[bin] * mesh.size();
+        return sum;
+    };
+    auto const coarse = error(6), fine = error(12);
+    for (std::size_t bin = 0; bin < sizes.size(); ++bin) {
+        EXPECT_LT(fine[bin], coarse[bin]) << bin;
+        EXPECT_LT(fine[bin], .15) << bin;
+    }
+}
+
+TEST(Dust, GrainTableMustMatchMeshAndValidateEveryBin) {
+    Gas gas(2, 0, amr::LayoutMode::patch, 2);
+    gas.initialize(rest);
+    dust::Mesh mesh(2, 2);
+    std::array sizes{grain, grain};
+    EXPECT_THROW(dust::Hydro(gas, mesh, grain), std::invalid_argument);
+    EXPECT_THROW(dust::Hydro(gas, mesh, std::span<dust::Grain const>{}), std::invalid_argument);
+    sizes[1].radius = 0.;
+    EXPECT_THROW(dust::Hydro(gas, mesh, sizes), std::invalid_argument);
+    sizes[1] = grain;
+    dust::Hydro solver(gas, mesh, sizes);
+    sizes[1].radius = 0.;    // The solver owns its grain configuration.
+    auto const before = totals(gas, mesh);
+    solver.exchange(.01);
+    EXPECT_EQ(totals(gas, mesh), before);
+    mesh(7, 1).momentum[0] = .125;
+    EXPECT_THROW(solver.exchange(.01), std::domain_error);
 }
 
 TEST(Dust, CoarseDustAtRestInBoostedCounterflow) {

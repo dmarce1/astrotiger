@@ -336,8 +336,13 @@ CgResult solveDiffusionHpx(DiffusionMatrix const& rows, std::vector<double> cons
     // other, and the last action in every phase is drained before unwinding.
     std::vector<hpx::id_type> workers(sites);
     Routes routes(sites);
+    std::uint64_t valuesPerApply = 0, readsPerApply = 0, applications = 0;
     {
         auto jobs = partition(rows, diagonal, values, owners, routes);
+        for (auto const& job : jobs) {
+            valuesPerApply += job.ghosts;
+            readsPerApply += job.slots.size();
+        }
         pcg::round(
             sites,
             [&](std::size_t i) {
@@ -368,6 +373,8 @@ CgResult solveDiffusionHpx(DiffusionMatrix const& rows, std::vector<double> cons
                 sum[1] += partial[1];
             },
             [] {});
+        if (phase != Phase::update)
+            ++applications;
         routes.clear();
         if (!std::isfinite(sum[0]) || !std::isfinite(sum[1]) ||
             (!(sum[0] > 0.) && (phase == Phase::multiply || std::sqrt(sum[1]) > target))) {
@@ -411,7 +418,8 @@ CgResult solveDiffusionHpx(DiffusionMatrix const& rows, std::vector<double> cons
         unsigned const site = owners[i];
         values[i] = result[site][cursor[site]++];
     }
-    return {iterations, initial, recursive, cudaSites};
+    return {iterations, initial, recursive, cudaSites, applications * valuesPerApply,
+        applications * readsPerApply};
 }
 
 }    // namespace mcfld

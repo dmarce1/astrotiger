@@ -444,8 +444,8 @@ bool processOptions(int argc, char* argv[]) {
             opts.amr.layout = "octree";
             opts.amr.blockSize = 1;
         }
-        if (opts.amr.distributed && !opts.amr.levels) {
-            throw std::invalid_argument("Distributed MCFLD requires amr.levels > 0");
+        if (opts.amr.distributed && !opts.amr.levels && mc.cuda) {
+            throw std::invalid_argument("Distributed uniform MCFLD requires CPU transport");
         }
         if (opts.amr.batchCycles > 1) {
             throw std::invalid_argument("MCFLD synchronizes at every coarse step");

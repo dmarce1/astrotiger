@@ -67,7 +67,7 @@ PHYSICAL = (*DISK, "implosion", "implosion_3d", "noh", "noh_3d", *RT, *MACH)
 GRAY_VOLUME = tuple(f"radiation_3d_m{degree}" for degree in range(1, 4))
 SOURCE_VOLUME = tuple(f"su_olson_3d_m{degree}" for degree in range(1, 4))
 WALL_VOLUME = SOURCE_VOLUME + tuple(f"marshak_3d_m{degree}" for degree in range(1, 4))
-SPHERE_VOLUME = tuple(f"emitting_sphere_3d_m{n}" for n in (1, 2, 3))
+SPHERE_VOLUME = tuple(f"emitting_sphere_3d_m{n}" for n in (1, 2, 3, 4))
 VOLUME_MOMENTS = SPHERE_VOLUME + GRAY_VOLUME + WALL_VOLUME + tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
                        for degree in (1, 2, 3))
 SLAB_P1 = "gaussian_pulse_p1"
@@ -1122,6 +1122,12 @@ def compare_volume_moments(args, root, name, width, *threshold):
         if wall or sphere:
             state.update(fields(output, "source_integral=" if source or sphere else "boundary_left="))
         if not distributed:
+            # Matching field files cannot distinguish two identical distributed launches.
+            if (report["backend"] != "cpu" or int(report["sites"]) != 1 or
+                    report["steps"] != state["steps"] or
+                    any(int(report[k]) for k in ("remote_faces", "remote_mixed", "active_mixed",
+                                                 "halo_bytes", "halo_packets", "report_bytes", "report_packets"))):
+                raise ValueError(f"invalid serial Cartesian moment reference for {name}")
             reference = setup, state
             mesh = report["cells"], report["fine_cells"], report["corrected"]
     # Wall energy is summed per owner, with remote terms rounded to double.
@@ -1150,8 +1156,9 @@ def compare_volume_moments(args, root, name, width, *threshold):
     with (folder / (name + ".csv")).open() as stream:
         rows = csv.DictReader(stream)
         pressure = [] if name.endswith("_m1") else "Pxx Pxy Pxz Pyy Pyz".split()
-        third = "Qxxx Qxxy Qxxz Qxyy Qxyz Qyyy Qyyz".split() if name.endswith("_m3") else []
-        if rows.fieldnames != ["x", "y", "z", "E", "Hx", "Hy", "Hz", *pressure, *third,
+        third = "Qxxx Qxxy Qxxz Qxyy Qxyz Qyyy Qyyz".split() if name.endswith(("_m3", "_m4")) else []
+        fourth = "Rxxxx Rxxxy Rxxxz Rxxyy Rxxyz Rxyyy Rxyyz Ryyyy Ryyyz".split() if name.endswith("_m4") else []
+        if rows.fieldnames != ["x", "y", "z", "E", "Hx", "Hy", "Hz", *pressure, *third, *fourth,
                               "rho", "vx", "vy", "vz", "gas_energy"]:
             raise ValueError("wrong Cartesian moment columns")
         count = 0

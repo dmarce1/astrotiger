@@ -125,8 +125,8 @@ void checkEvolution(tov::Result const &run) {
         EXPECT_TRUE(std::isfinite(state->maxSpeed));
         EXPECT_TRUE(std::isfinite(state->maxAbsK));
     }
-    // At this resolution the hydrostatic balance is approximate. A nonzero
-    // K after the update distinguishes dynamical geometry from a frozen star.
+    // Both the standard hydro control and the magnetic perturbation
+    // should drive a change in the dynamical geometry.
     EXPECT_NEAR(start.maxAbsK, 0., 1e-14);
     EXPECT_GT(end.maxAbsK, 1e-12);
     EXPECT_LT(end.maxAbsK, 0.1);
@@ -135,8 +135,9 @@ void checkEvolution(tov::Result const &run) {
     EXPECT_NEAR(end.baryonMass - run.stats.massChange, start.baryonMass, 1e-9);
 }
 
-TEST(TovCoupled, DynamicalHydrodynamicStar) {
-    auto const run = tov::evolve(false, 8, 3, 32., duration, 0.25);
+TEST(TovCoupled, UnbalancedHydrodynamicControl) {
+    auto const run = tov::evolve(false, 8, 3, 32., duration, 0.25, tov::gamma,
+        tov::Balance::standard);
     checkEvolution(run);
     EXPECT_EQ(run.initial.magneticEnergy, 0.);
     EXPECT_EQ(run.final.magneticEnergy, 0.);
