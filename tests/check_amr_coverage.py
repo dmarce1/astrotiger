@@ -128,9 +128,26 @@ class Coverage(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "vertical energy"):
                 coverage.check_vertical_energy(path, 3, 8, .03125, .0625)
 
+    def test_marshak_volume_balance(self):
+        state = dict(boundary_left=.3, boundary_right=-.01, material_integral=.19, radiation_integral=.1)
+        coverage.check_marshak_volume(state, .1, .19)
+        serial = dict(state, energy_residual=2.e-16)
+        coverage.check_wall_residuals(serial, dict(serial, energy_residual=1.e-16))
+        for bad in (dict(energy_residual=.01), dict(energy_residual=-1), dict(boundary_left=.31)):
+            with self.assertRaises(ValueError):
+                coverage.check_wall_residuals(serial, {**serial, **bad})
+        for key in state:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_marshak_volume({**state, key: 0}, .1, .19)
+
     def test_volume_moments(self):
         for name in coverage.VOLUME_MOMENTS:
             expected = ["rad", 24, .0515] if name in coverage.GRAY_VOLUME else ["rad", 24]
+            if name in coverage.WALL_VOLUME:
+                expected = ["rad", 12]
+                flags = coverage.options(name, *self.cases[name])
+                self.assertIn("--run.finalTime=.25", flags)
+                self.assertIn("--output.interval=5", flags)
             self.assertEqual(self.cases[name], expected)
         row = dict(E=1, Hx=.5, Pxx=.4, Pyy=.3, Qxxx=.25, Qxyy=.125, Qxxy=0, Qxxz=0, Qxyz=0, Qyyy=0, Qyyz=0)
         coverage.check_axial_third(row)
