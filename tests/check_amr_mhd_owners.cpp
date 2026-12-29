@@ -468,9 +468,10 @@ int main(int argc, char **argv) {
         try {
             if (count == 2) {
                 bool const resume = !std::strcmp(args[1], "WaveResume");
-                require(resume || !std::strcmp(args[1], "WaveWrite"), "unknown wave test");
+                bool const coarsen = !std::strcmp(args[1], "WaveCoarsen");
+                require(resume || coarsen || !std::strcmp(args[1], "WaveWrite"), "unknown wave test");
                 for (bool ader : {false, true})
-                    wave::run(ader, resume);
+                    wave::run(ader, resume, coarsen);
                 return hpx::finalize();
             }
             require(count == 1, "unexpected owner arguments");

@@ -4,7 +4,9 @@ This two-locality HPX test uses the production version-4 HDF5 checkpoint
 and the existing modal DG3 Alfvén wave. It changes the cut at a synchronized
 regrid and checks two subsequent coarse intervals against an uninterrupted
 run and an independent serial calculation. It covers RK3 and ADER with
-HLLD, base width 4, ratio 2 and up to two refined levels.
+HLLD, base width 4, ratio 2 and up to two refined levels. A second
+[restart before partial coarsening](#restart-immediately-before-partial-coarsening)
+follows both integrators through coarsening and another change of owners.
 
 [AMReX's checkpoint example](https://amrex-codes.github.io/amrex/tutorials_html/GuidedTutorials.html)
 reconstructs the distribution on restart and compares against a continuous
@@ -42,7 +44,7 @@ The reference file is a test-only stream. It holds endpoint states and
 paired edge coefficients in solver order, so the reader compares values
 as they arrive using at most one cell's 144 doubles of scratch space for
 each comparison. A trailing byte is an error. The stream is never used to
-set grid values. The fixture removes both its HDF5 files and its serial
+set grid values. The fixture removes all its HDF5 files and serial
 records at the end.
 
 The production driver still owns the full staged grid. A change of cut
@@ -61,7 +63,7 @@ payloads and exclude HPX framing, configuration and file I/O.
 Use an HPX-enabled CPU build with `BUILD_TESTING` and a two-locality
 `OCTOII_AMR_LAUNCHER` as in [distributed MHD](amr_mhd_distributed.md).
 Use one HPX worker per locality, the same compiler and strict floating
-point settings for both launches.
+point settings for all launches.
 
 ```sh
 cmake --build "$build" --target check_amr_mhd_owners
@@ -69,16 +71,16 @@ ctest --test-dir "$build" -V -R '^AmrDistributed[.](MhdWave|MhdOwners)'
 ```
 
 The [fixture](../cmake/amr_mhd_owners.cmake) links `MhdWaveWrite`,
-`MhdWaveResume` and `MhdWaveClean`. The [test](../tests/amr_mhd_wave_restart.inc)
-uses the same hierarchy and circulation checks as `MhdOwners`.
+`MhdWaveResume`, `MhdWaveCoarsen` and `MhdWaveClean`. The
+[test](../tests/amr_mhd_wave_restart.inc) uses the same hierarchy and circulation checks as `MhdOwners`.
 
-## MrCharlie results
+## MrCharlie results for the initial refinement
 
 A focused CPU build used GNU 13.3, HPX, `-O1 -march=native`,
-`-fno-fast-math` and `-ffp-contract=off`. All four tests passed, including
-the previous owner matrix. The two fresh jobs used a single worker per
-locality. The serial control used the same executable with distributed
-work disabled.
+`-fno-fast-math` and `-ffp-contract=off`. The original four tests passed,
+including the previous owner matrix. Each HPX job used a single worker
+per locality. The serial control used the same executable with
+distributed work disabled.
 
 Of the cells that continued at the same level, 13 changed assignment
 from the driver to the peer and 27 from the peer to the driver. The
@@ -128,3 +130,93 @@ mortar records. RK changes active levels during subcycling.
 
 This short test measures reproducibility and traffic. It does not measure
 convergence or throughput.
+
+## Restart immediately before partial coarsening
+
+`AmrDistributed.MhdWaveCoarsen` reads a second version-4 file from
+`MhdWaveWrite` in a fresh two-locality job. The file captures cycle 3
+after the two nested intervals above and before any coarsening. The
+serial control and the uninterrupted owner run both continue directly
+from cycle 3. Each trajectory performs the remap on its own grid.
+
+The test removes just the two level-2 patches. It replaces their 64
+children with eight level-1 parents in the central box [3, 5)³, leaving
+a mixed 120-cell mesh. The 12 retained patches switch owners, 56 cells
+each way. The driver owns the new parent patch. As before, these
+assignments control HPX patch and edge work on a staged grid.
+
+The [OctoII remap](../src/amr_mhd.cpp) restricts modal fields and the
+vector potential. The test walks the old leaves without using the
+remapper's point locator or restriction matrices.
+
+* For each parent, verify that all eight child octants are present
+  exactly once. Compare its five fluid means with the child volume
+  averages.
+* Compare each of the six parent normal-field averages with the average
+  over its four exterior child faces. Only modes
+  constant in both tangential coordinates contribute to a face integral.
+  Evaluate the normal Legendre modes at the lower or upper endpoint. This
+  checks 48 local face averages as well as the global CT diagnostics.
+  The eight parent records store 88 doubles and eight octant masks.
+* The last stage can change the potential in unresolved interior modes
+  after computing the magnetic field. Loading regenerates that field.
+  On this load only, any different nonconstant magnetic coefficient
+  must equal the curl evaluated from the restored potential and differ
+  from the reference by at most 32 double epsilons, as in the
+  [rollback check](../tests/check_amr_mhd_volume.cpp). All means, all
+  other fields and every potential must match bitwise. The remap,
+  rollback and both subsequent accepted states require bitwise agreement
+  for **all** coefficients, including the regenerated magnetic modes.
+
+A late truncated reply must restore the newly coarsened state and its
+counters. A separate request with a nonfinite input must then
+trigger the owner's empty response and a single halving. The next
+interval has no faults.
+
+Both integrators take four fine ticks and 424 cell updates per nested
+interval, then two ticks and 184 updates after coarsening. The nested level
+counts (56, 56, 64) carry weights (1, 2, 4). The post-remap counts are
+56 coarse cells and 64 fine cells. The physical endpoint is cycle 5 at
+t = 5 × 2⁻¹⁷.
+
+The reproduction commands above also run the new reader. To run just
+this restart with its writer and cleanup, use
+`ctest --test-dir "$build" -V -R '^AmrDistributed[.]MhdWaveCoarsen$'`.
+
+### Results after coarsening on MrCharlie
+
+At the cycle 3 reload, 1,168 nonconstant magnetic coefficients for RK3
+and 1,201 for ADER changed by at most 1.388e−17. These coefficients
+matched the regenerated curl. All 28,080 field and potential values on
+the 120-cell grid matched the serial run bitwise immediately after
+coarsening, after rejection and at both accepted endpoints. The largest
+errors in the 40 fluid means and 48 normal-field averages were each
+2.221e−16 or smaller. Across restriction and the two subsequent intervals,
+the absolute integral changes stayed below 2.221e−16, endpoint divergence
+below 1.492e−16 and endpoint jumps below 5.552e−16.
+
+The intermediate and closing checks each ran once per accepted interval.
+Intermediate divergence stayed below 1.284e−16 and coarse/fine jumps below
+5.552e−16. Across both integrators and both intervals, each owner run
+matched 44,160 serial EMF values bitwise. The maximum shared line
+difference after prolongation was zero.
+
+| After coarsening | RK3 | ADER |
+|---|---:|---:|
+| Stages or ticks per interval | 8 | 2 |
+| EMF values per interval | 17,664 | 4,416 |
+| Peer cell evaluations on a clean step | 252 | 112 |
+| Cross-owner mixed edge sums on a clean step | 73 | 32 |
+| Clean electric bytes / buffers | 81,436 / 16 | 31,790 / 4 |
+| Clean total bytes / buffers | 1,516,900 / 32 | 567,606 / 8 |
+| Truncation alone, bytes / buffers | 1,217,862 / 24 | 567,606 / 8 |
+| Veto before retry, bytes / buffers | 1,216,158 / 24 | 564,654 / 8 |
+| Veto and retry together, bytes / buffers | 2,733,058 / 56 | 1,130,052 / 16 |
+
+The first fault occurred on RK stage 6 and ADER tick 2, after an
+intermediate fine step. The accepted ADER retry sent 2,208 fewer
+logical bytes than the uninterrupted step, equivalent to 92 six-int
+mortar records. The following clean interval matched the uninterrupted
+traffic. All five tests passed, including the owner matrix. The 18
+original wave observations and 78 owner results matched the earlier
+fixture exactly.
