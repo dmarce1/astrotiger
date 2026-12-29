@@ -76,6 +76,7 @@ def frames(meta, a, grid):
     size, little = 804, 264
     if grid:
         large_mesh, small_mesh = (mesh(s, span, meta) for s in (size, little))
+    production = meta.get("production", False)
     title = "Orbital plunge" if orbit else "Head-on collision"
     kmax = np.ceil(np.max(abs(a["plane"][..., 1]))*10)/10
     for i, (t, fields, sol) in enumerate(zip(a["time"], a["plane"], meta["solutions"], strict=True)):
@@ -99,10 +100,12 @@ def frames(meta, a, grid):
         d.line((84, 808, 84+width, 808), WHITE, width=4)
         label(d, 99+width, 808, "0.5", 21)
         label(d, 908, 65, "OCTO II    /    GENERAL RELATIVITY", 19, MINT, bold=True)
-        label(d, 1546, 65, "02" if orbit else "01", 21, MUTED, "rm", True)
+        badge = "N64   /   PRODUCTION" if production else ("02" if orbit else "01")
+        label(d, 1546, 65, badge, 20 if production else 21, MUTED, "rm", True)
         label(d, 905, 128, title, 53, bold=True)
         label(d, 909, 194, f"t = {t:05.2f}", 30, GOLD, bold=True)
-        label(d, 1542, 194, "Equatorial slice" + ("   ·   grid" if grid else ""), 22, MUTED, "rm")
+        plane = "58-field FO-CCZ4" if production else "Equatorial slice"
+        label(d, 1542, 194, plane + ("   ·   grid" if grid else ""), 22, MUTED, "rm")
         for y in (232, 558):
             d.line((908, y, 1545, y), GRID, width=2)
         label(d, 1204, 281, "Extrinsic curvature", 24, WHITE, bold=True)
@@ -197,6 +200,19 @@ def render(folder, output, fps):
     with np.load(folder/"frames.npz") as data:
         a = dict(data)
     entry = description(meta, a)
+    if meta.get("production"):
+        entry.update(id="black_hole_orbit_n64", title="Orbital plunge · N64 production",
+                     compareOrbit="black_hole_orbit",
+                     detail="58-field FO-CCZ4 · 128³ with symmetry · t = 0 to 23.52 · QC-0 code units",
+                     description="The same two black holes spiral together on the same grid. "
+                     "The production solver evolves all 58 fields, including spatial derivatives. "
+                     "The original reconstructs those derivatives at each stage. Both films run "
+                     "at the same speed. This one uses 49 saved snapshots and follows the merger longer.",
+                     cue="The mint outlines mark apparent horizons. The common surface is unresolved "
+                     "at t = 19.11 and first detected at 19.60. Its measured area grows from "
+                     f"{meta['solutions'][40]['area']:.2f} to {meta['solutions'][-1]['area']:.2f}. "
+                     "Snapshot spacing limits the timing comparison. The graph shows local "
+                     "curvature, including the near field.")
     for grid, name in [(False, "movies"), (True, "mesh")]:
         encode(output/name/(entry["id"]+".mp4"), frames(meta, a, grid), fps, len(a["time"]))
     (output/"mesh"/(entry["id"]+".json")).write_text(

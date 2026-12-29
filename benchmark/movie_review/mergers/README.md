@@ -198,3 +198,34 @@ head-on snapshot also matched the earlier serial driver exactly. Both films
 and their mesh editions were fully decoded. The combined private review
 page includes playback position preservation, two charts and persistent
 review notes tested in an offline browser profile.
+
+## Production QC-0 companion
+
+For the separate N64 film, start with the saved 58-field
+[binary_inspiral](../../binary_inspiral.md) run. Set `run` to the directory
+holding `64.csv` and `snap/s.0` through `snap/s.1536` in increments of 32.
+Use a separate output directory. The source run remains read-only.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+python3 benchmark/movie_review/mergers/production.py "$run" "$out"
+```
+
+The script checks the 49 snapshot headers against the trajectory before
+applying the same six-point interpolation, degree-12 horizon finder and
+degree-14 cross-check as the original QC-0 cut. It requires nine consecutive
+common detections at t = 19.60 through 23.52 and compares the endpoint
+areas with the production study. The unresolved common surface at 19.11
+does not exclude one already being present. The original first detected
+one at 19.446875 with more frequent sampling. The difference cannot
+establish a shift in merger time.
+
+Place the new `black_hole_orbit_n64` files in the same movies and mesh
+directories as `black_hole_orbit` when assembling the full form.
+Both use the same crop and lapse scale. The smaller K map and the
+curvature graph are scaled to each run. No intermediate frames are
+generated. The original samples every 0.153125 code units at 10 fps and
+production samples every 0.49 at 25/8 fps. Multiplying each interval
+by its frame rate gives 1.53125 code units per playback second.
+The review slider compares original frame 16k with production frame 5k
+at t = 2.45k, for k from 0 to 9. Each movie has its own saved review.
