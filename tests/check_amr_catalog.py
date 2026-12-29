@@ -247,6 +247,35 @@ def check_equilibrium_sphere(records):
     invoke(*base, "--amr.subcycle=false", "--run.mode=opaque", rejection="requires FV")
 
 
+def check_advected_pulse(records):
+    modes = ["dynamic", "rest", "dynamic_rest"]
+    for degree, mode in enumerate(modes, 1):
+        name = f"advected_pulse_m{degree}"
+        row = records[name]
+        check(row["driver"] == "runLiteratureRadiation" and row["default_width"] == 128
+              and row["default_order"] == 1 and row["modes"] == modes
+              and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
+        uniform = invoke("--run.problem=" + name, "--run.finalTime=1e-10")
+        check("width=128 order=1 " in uniform and "max_delta_v=" in uniform and "amr dimensions=" not in uniform,
+              f"Lost uniform {name}")
+        alias = "advected-pulse" if degree == 1 else name.replace("_", "-")
+        fixed = ["--run.problem=" + alias, "--run.finalTime=4.5e-10", "--grid.cellsPerAxis=48",
+                 "--amr.levels=1", "--amr.threshold=0.05", "--amr.regridInterval=0", "--amr.subcycle=false"]
+        for layout, extra in (("patch", []), ("octree", ["--amr.blockSize=4", "--run.mode=" + mode])):
+            log = invoke(*fixed, "--amr.layout=" + layout, *extra)
+            fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+            check(f"problem={name} " in log and f"amr dimensions=1 layout={layout} " in log
+                  and int(fields["angular_degree"]) == degree and int(fields["steps"]) > 1
+                  and float(fields["max_Tgas"]) > 0 and abs(float(fields["energy_residual"])) < 1e-10
+                  and abs(float(fields["mass"]) / float(fields["initial_mass"]) - 1) < 1e-12,
+                  f"Wrong advected pulse budget for {alias} on {layout}")
+    for prefix in ("advected_pulse_3d", "pressure_tube", "radiative_acoustic"):
+        check(not records[prefix + "_m1"]["distributed_amr"], f"Unexpected AMR route for {prefix}")
+    invoke(*fixed, "--grid.order=3", rejection="AMR requires grid.order=1")
+    invoke(*fixed, "--checkpoint.interval=1", rejection="does not support periodic checkpoints")
+    invoke(*fixed, "--run.mode=opaque", rejection="Unsupported --run.mode=")
+
+
 def check_ensman(records, prefix):
     for degree in (1, 2, 3):
         name = f"{prefix}_m{degree}"
@@ -805,6 +834,7 @@ def main():
     check_su_olson(records)
     check_sphere(records)
     check_equilibrium_sphere(records)
+    check_advected_pulse(records)
     for prefix in ("ensman_heating", "ensman_cooling"):
         check_ensman(records, prefix)
     for degree in (1, 2, 3, 4):
