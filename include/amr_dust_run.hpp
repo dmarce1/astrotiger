@@ -194,13 +194,16 @@ public:
 
     // As in CoupledStep, the local observer sees transported states before
     // publishing drag. It must not mutate the fields or enter a collective.
-    StepReport advance(Links const &links, double finalTime, auto const &check) {
+    // Sampling belongs to this interval. A driver selecting gasVolume
+    // must supply it again after restart, as for a fresh step.
+    StepReport advance(Links const &links, double finalTime, auto const &check,
+        DragSampling sampling = DragSampling::leaf) {
         Links::checked([&] {
             if (steps() >= lastStep) throw std::overflow_error("Gas-dust step count exhausted");
             if (pending_ || !compatible())
                 throw std::logic_error("Pending dust regrid or changed gas-dust parameters");
         });
-        auto result = step_->advance(links, gasStamp_, dustStamp_, finalTime, check);
+        auto result = step_->advance(links, gasStamp_, dustStamp_, finalTime, check, sampling);
         pending_ = parameters_.gasDue(steps()) || parameters_.dustDue(steps());
         return result;
     }
