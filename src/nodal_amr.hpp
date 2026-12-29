@@ -1,6 +1,7 @@
 // Active Q3 elements, indexed in the same order as the AMR exchange plan.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -25,13 +26,50 @@ struct Mesh {
     std::vector<Cell> state;
     Plan plan;
 
-    Mesh(int width, Layout boxes)
+    std::vector<std::size_t> owners;
+    std::size_t rank;
+    int first = 0, last = 0, regridOffset = 0;
+    unsigned matching = 0, mixed = 0;
+
+    Mesh(int width, Layout boxes, std::vector<std::size_t> partition = {}, std::size_t site = 0)
       : layout(std::move(boxes))
       , offset(layout.size() + 1)
-      , plan(layout, width, amr::validateLayout(layout, width), false, false) {
-        for (std::size_t p = 0; p < layout.size(); ++p)
-            offset[p + 1] = offset[p] + layout[p].box.volume();
+      , plan(layout, width, amr::validateLayout(layout, width), false, false)
+      , owners(std::move(partition))
+      , rank(site) {
+        first = layout.front().level;
+        for (std::size_t p = 0; p < layout.size(); ++p) {
+            first = std::min(first, layout[p].level);
+            last = std::max(last, layout[p].level);
+            offset[p + 1] = offset[p] + (owns(p) ? layout[p].box.volume() : 0);
+        }
         state.resize(offset.back());
+        if (owners.empty()) return;
+        // Compute global participation before pruning the local face list.
+        // Even idle sites must agree about which exchanges can be skipped.
+        std::erase_if(plan.interfaces, [&](amr::Interface f) {
+            auto const l = f.left.patch, r = f.right.patch;
+            if (owner(l) != owner(r)) {
+                int const level = std::min(layout[l].level, layout[r].level);
+                (f.half < 0 ? matching : mixed) |= 1u << level;
+            }
+            return !owns(l) && !owns(r);
+        });
+    }
+
+    std::size_t owner(std::size_t p) const { return owners.empty() ? 0 : owners[p]; }
+    bool owns(std::size_t p) const { return owner(p) == rank; }
+
+    int steps(int level, bool subcycle) const {
+        return subcycle ? amr::refinementPower(level - first) : 1;
+    }
+    int fineSteps(bool subcycle) const { return steps(last, subcycle); }
+
+    std::size_t updates(bool subcycle) const {
+        std::size_t n = 0;
+        for (auto const &p : layout)
+            n += std::size_t(p.box.volume()) * steps(p.level, subcycle);
+        return n;
     }
 
     std::size_t index(amr::Cell c) const {

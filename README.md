@@ -7470,8 +7470,9 @@ C++23 templates and do not measure their performance.
 ## Nodal Euler
 
 The Euler driver supports [uniform SIMD](include/nodal_simd.hpp) and
-[adaptive](src/nodal_amr.cpp) nodal DG on a periodic unit square with one
-HPX locality. Run the axis-aligned Sod tube with either integrator.
+[adaptive](src/nodal_amr.cpp) nodal DG on a periodic unit square. The
+adaptive solver runs on one or more HPX localities. Run the axis-aligned
+Sod tube with either integrator.
 
 ```sh
 ./build/octoII --run.problem=sod --hydro.reconstruction=nodal --output.enabled=false
@@ -7493,20 +7494,46 @@ four-cell tiles. For fixed-size leaves use `--amr.layout=octree` and
 an even `--amr.blockSize` that divides the base width. The patch layout
 also requires a base width divisible by four. Relative jumps in mean
 density or energy of at least `--amr.threshold` trigger refinement.
-The grid retains refined cells down to half that threshold. After initial
-refinement, the driver rechecks the mesh every `--amr.regridInterval`
-accepted steps (default four, zero freezes the mesh).
+The grid retains refined cells down to half that threshold. Clustered
+patches are split into rectangles up to four tiles across so that a
+uniform region can be partitioned among owners.
 
-Both integrators advance all active levels together. Leave
-`--amr.subcycle=false` and `--amr.distributed=false` at their nodal
-defaults. The [adaptive step](src/nodal_amr_step.hpp) evaluates one HLLC
-flux per fine face node and time sample. Its projection back to the
-coarse face includes the subface area fraction. The two cells therefore
-receive opposite integrated fluxes. The [mesh transfer](src/nodal_amr_transfer.hpp)
-preserves the tensor cubic modes and contracts inadmissible nodal data
-toward a conservative mean. The adaptive driver reports the final active
-cell count, layout changes after initialization, and the number of mixed
-subfaces visited over accepted steps, counted once per step.
+With refinement, each child level takes `amr.ratio` steps per parent step
+by default. Use `--amr.subcycle=false` for synchronized stepping. The
+default regrid budget is four finest-level steps, rounded down to a whole
+number of coarse cycles with a minimum of one. An explicit
+`--amr.regridInterval` counts coarse cycles. Zero freezes the initial mesh.
+
+The [adaptive step](src/nodal_amr_step.hpp) projects each fine HLLC flux
+onto the coarse face with its subface area fraction. In subcycled RK,
+fine stages interpolate between the starting and provisional coarse
+traces. Refluxing replaces the provisional coarse flux integral with the
+accumulated fine flux. This linear time interpolation does not guarantee
+fourth-order accuracy at refinement boundaries. ADER interpolates the
+coarse space-time predictor at the fine Gauss times and delays the coarse
+correction until the integrated fine flux is available. A failed positivity
+check on any owner rolls back the entire cycle. [Mesh transfer](src/nodal_amr_transfer.hpp)
+preserves tensor cubic modes and contracts inadmissible nodal data toward
+a conservative mean.
+
+For two HPX localities, use the configured HPX launcher. For example,
+with HPX's MPI parcelport enabled, run
+
+```sh
+mpiexec -n 2 ./build/octoII --hpx:localities=2 --hpx:ini=hpx.parcel.mpi.enable=1 \
+  --run.problem=sod --hydro.reconstruction=nodal --amr.distributed=true \
+  --amr.layout=octree --amr.blockSize=2 --amr.levels=1 --grid.cellsPerAxis=28
+```
+
+[Patch owners](src/nodal_amr_workers.cpp) retain the nodal state until
+a regrid check, output, checkpoint, final time or `--amr.batchCycles`
+limit. The console assembles the hierarchy at those events. `bytes` and
+`packets` count logical face payloads and nonempty peer buffers, excluding
+reductions and HPX overhead. `transfer_bytes` and `transfer_packets` count
+the separate owner dispatch and return. `fine_steps` counts accepted steps
+on the finest occupied level. `cell_updates` counts active elements stepped,
+and `mixed_subfaces` counts coarse–fine subfaces once per fine step, including
+`remote_mixed_subfaces` across owners.
 
 HLLC supplies shared element fluxes. The low-order update uses local
 Lax–Friedrichs fluxes inside each element. [Cubic density bounds](benchmark/nodal_bounds.md)
@@ -7533,11 +7560,15 @@ nodes, including both traces, in a dataset named for the problem. Resume
 with `--checkpoint.restart=FILE`, the same problem, nodal reconstruction,
 width and pressure switch. Adaptive checkpoints include the active patch
 table after any scheduled regrid. Resume with the same level cap, ratio,
-layout and block size. Uniform nodal, adaptive nodal and modal checkpoints
-have distinct formats.
+layout, block size, stepping mode and regrid schedule. The number of HPX
+localities may change. Version 1 adaptive checkpoints require explicit
+`--amr.subcycle=false` when refined. Uniform nodal, adaptive nodal and
+modal checkpoints have distinct formats.
 
 The [standalone Sod comparison](benchmark/nodal_sod.md) remains available
 as `nodal_sod`. Build `nodal_tests` for the operator tests. With Python 3,
 build `octoII` and `check_nodal_output`, then run
 `ctest --test-dir build -R Problems.NodalEuler --output-on-failure`
-for the Python driver regression.
+for the Python driver regression. Configure `OCTOII_AMR_LAUNCHER` with a
+two-locality launch prefix to enable `AmrDistributed.NodalEuler`. Optionally
+set `OCTOII_AMR_THREE_LAUNCHER` to test restarting on three localities.

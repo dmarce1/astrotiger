@@ -1,5 +1,7 @@
 #include <cmath>
 #include <cstddef>
+#include <new>
+#include <stdexcept>
 
 #include <gtest/gtest.h>
 
@@ -152,43 +154,121 @@ Gas integral(Mesh const &mesh) {
     return sum;
 }
 
+// Each orientation has eight coarse and 32 fine elements. Count the
+// actual limiter applications, independently of the mesh's work estimate.
+std::size_t corrections(bool ader, bool subcycle) {
+    return 24u * (ader ? 1u : 10u) * (8u + (subcycle ? 2u : 1u) * 32u);
+}
+
 TEST(NodalAmrTransfer, CommonFluxPreservesConstantsAndConservesBothDirections) {
     Transfer const transfer;
     for (int axis : {0, 1}) {
         for (bool ader : {false, true}) {
-            auto mesh = split(axis);
-            Stepper stepper;
-            Gas const constant = profile(.2, .3);
-            for (auto &cell : mesh.state)
-                cell.fill(constant);
-            stepper.step(mesh, transfer, width, ader, .01, 1. / 7);
-            for (auto const &cell : mesh.state)
-                for (auto const &u : cell)
-                    compare(u, constant);
-            polynomial(mesh, true);
-            auto const initial = integral(mesh);
-            for (int i = 0; i < 3; ++i)
-                stepper.step(mesh, transfer, width, ader, .002, 1. / 7);
-            compare(integral(mesh), initial);
+            for (bool subcycle : {false, true}) {
+                SCOPED_TRACE(::testing::Message() << "axis=" << axis << " ader=" << ader
+                                                  << " subcycle=" << subcycle);
+                auto mesh = split(axis);
+                EXPECT_EQ(mesh.fineSteps(subcycle), subcycle ? 2u : 1u);
+                EXPECT_EQ(mesh.updates(subcycle), subcycle ? 72u : 40u);
+                Stepper stepper;
+                Gas const constant = profile(.2, .3);
+                for (auto &cell : mesh.state)
+                    cell.fill(constant);
+                double const dt = stepper.step(mesh, transfer, width, ader, .001, 1. / 7, subcycle);
+                EXPECT_EQ(dt, .001);
+                EXPECT_EQ(stepper.statistics().interfaces, corrections(ader, subcycle));
+                for (auto const &cell : mesh.state)
+                    for (auto const &u : cell)
+                        compare(u, constant);
+                polynomial(mesh, true);
+                auto const initial = integral(mesh);
+                for (int i = 0; i < 3; ++i) {
+                    stepper.step(mesh, transfer, width, ader, .002, 1. / 7, subcycle);
+                    compare(integral(mesh), initial);
+                }
+                EXPECT_EQ(stepper.statistics().interfaces, 4 * corrections(ader, subcycle));
+                for (auto const &cell : mesh.state)
+                    for (auto const &u : cell)
+                        ASSERT_TRUE(admissible(u));
+            }
         }
+    }
+}
+
+TEST(NodalAmrTransfer, FaceErrorsWaitForTheVote) {
+    FaceExchange rows;
+    rows.resize(1);
+    Serial local;
+    auto const pack = [](Buffers &out) { out[0].push_back(42.); };
+    auto const read = [](FaceExchange &in) { EXPECT_EQ(in.read(0, 1)[0], 42.); };
+    // A failed pack cannot skip the exchange or be hidden by its empty reply.
+    rows.transfer(local, [](Buffers &) { throw std::bad_alloc(); }, read);
+    EXPECT_THROW(rows.check(), std::bad_alloc);
+    rows.transfer(local, pack, [](FaceExchange &in) { in.read(0, 2); });
+    EXPECT_THROW(rows.check(), std::runtime_error);
+    rows.transfer(local, pack, [](FaceExchange &) {});
+    EXPECT_THROW(rows.check(), std::runtime_error);
+    rows.transfer(local, pack, read);
+    EXPECT_NO_THROW(rows.check());
+}
+
+TEST(NodalAmrTransfer, PeerVetoAfterFirstChildRollsBackEveryLevel) {
+    // Inject the result of a failed global vote without invalidating any
+    // local nodes. The first child has already updated the working copy.
+    struct Veto : Serial {
+        std::size_t size = 2;
+        int remaining;
+        Vote maximum(Vote local) {
+            if (!--remaining) local[3] = 1;
+            return local;
+        }
+    };
+    Transfer const transfer;
+    for (bool ader : {true, false}) {
+        auto mesh = split(0);
+        polynomial(mesh, true);
+        auto reference = mesh;
+        Stepper stepper;
+        // CFL vote, then one ADER vote or ten RK votes per completed step.
+        // RK also advances the provisional parent before the first child.
+        Veto peer{{}, 2, ader ? 3 : 22};
+        EXPECT_THROW(stepper.step(mesh, transfer, width, ader, .001, 1. / 7, true, peer),
+            std::domain_error);
+        EXPECT_EQ(peer.remaining, 0);
+        EXPECT_EQ(mesh.state, reference.state);
+        EXPECT_EQ(stepper.statistics().interfaces, 0u);
+        stepper.step(mesh, transfer, width, ader, .0005, 0.5 / 7, true);
+        Stepper{}.step(reference, transfer, width, ader, .0005, 0.5 / 7, true);
+        EXPECT_EQ(mesh.state, reference.state);
+        EXPECT_EQ(stepper.statistics().interfaces, corrections(ader, true));
     }
 }
 
 TEST(NodalAmrTransfer, FailedPredictorDoesNotCommitOrCount) {
     Transfer const transfer;
-    auto mesh = split(0);
-    for (std::size_t i = 0; i < mesh.state.size(); ++i)
-        mesh.state[i].fill(gas(i < mesh.offset[1] ? 1. : .125));
-    for (auto &u : mesh.state.front())
-        u.setEnergy(15.);
-    Stepper stepper;
-    auto const original = mesh.state;
-    auto const initial = integral(mesh);
-    EXPECT_THROW(stepper.step(mesh, transfer, width, false, 1., 100.), std::domain_error);
-    EXPECT_EQ(stepper.statistics().interfaces, 0u);
-    EXPECT_EQ(mesh.state, original);
-    stepper.step(mesh, transfer, width, false, .0001, 1. / 7);
-    compare(integral(mesh), initial);
+    for (int axis : {0, 1}) {
+        for (bool ader : {false, true}) {
+            for (bool subcycle : {false, true}) {
+                SCOPED_TRACE(::testing::Message() << "axis=" << axis << " ader=" << ader
+                                                  << " subcycle=" << subcycle);
+                auto mesh = split(axis);
+                for (std::size_t i = 0; i < mesh.state.size(); ++i)
+                    mesh.state[i].fill(gas(i < mesh.offset[1] ? 1. : .125));
+                for (auto &u : mesh.state.front())
+                    u.setEnergy(15.);
+                Stepper stepper;
+                auto const original = mesh.state;
+                auto const initial = integral(mesh);
+                EXPECT_THROW(stepper.step(mesh, transfer, width, ader, 1., 100., subcycle),
+                    std::domain_error);
+                EXPECT_EQ(stepper.statistics().interfaces, 0u);
+                EXPECT_EQ(mesh.state, original);
+                stepper.step(mesh, transfer, width, ader, .0001, 1. / 7, subcycle);
+                EXPECT_EQ(stepper.statistics().interfaces, corrections(ader, subcycle));
+                compare(integral(mesh), initial);
+            }
+        }
+    }
 }
 
 }    // namespace
