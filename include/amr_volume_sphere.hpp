@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "amr_volume_m1.hpp"
+#include "amr_volume_thermal.hpp"
 
 namespace problems::volume::sphere {
 
@@ -31,14 +32,17 @@ struct Job {
     int interval = 0;
     bool movie = false, full = false, equilibrium = false;
     Pulse pulse = Pulse::none;
+    Thermal thermal = Thermal::none;
+
+    bool shell() const { return thermal != Thermal::none; }
 
     bool optical() const { return pulse != Pulse::none; }
-    bool bath() const { return !equilibrium && !optical(); }
+    bool bath() const { return !equilibrium && !optical() && !shell(); }
     amr::Topology<3> topology() const { return {{true, true, pulse != Pulse::line}}; }
 
     // Match opticalRun's reduced clock. Only physical durations enter
     // transport, energy budgets and snapshots.
-    double stop() const { return optical() ? end / ratio : end; }
+    double stop() const { return optical() ? end / ratio : shell() ? end * getUnits().s2code() : end; }
     double physical(double t) const { return optical() ? t * ratio : t; }
 
     double pulseDensity(double h) const {
@@ -57,18 +61,24 @@ struct Job {
     }
 
     void serialize(auto& ar, unsigned) {
-        ar & width & block & tree & opaque & threshold & ratio & end & interval & movie & full & equilibrium & pulse;
+        ar & width & block & tree & opaque & threshold & ratio & end & interval & movie & full & equilibrium & pulse & thermal;
     }
 
     void check() const {
         m::Job{width, block, false, tree, threshold, ratio, end, interval}.check();
         if ((movie && full) || (opaque && !bath()) || (equilibrium && optical()) ||
+            (shell() && (thermal < Thermal::heating || thermal > Thermal::cooling ||
+                equilibrium || optical() || !(stop() > 0))) ||
             (optical() && pulse != Pulse::point && pulse != Pulse::line) || !std::isfinite(physical(stop())))
             throw std::invalid_argument("Inconsistent sphere mode");
     }
 
     Setup setup(int order, int level = 0) const {
         if (optical()) throw std::logic_error("No material setup for an optical pulse");
+        if (shell()) {
+            if (order > 3) throw std::invalid_argument("Thermal spheres support M1 through M3");
+            return Setup(thermal == Thermal::heating ? "ensman_heating" : "ensman_cooling", order, width << level);
+        }
         return Setup(equilibrium ? "equilibrium_sphere" : "emitting_sphere",
             order, width << level, opaque ? "opaque" : "");
     }
@@ -96,7 +106,11 @@ inline Layout pulseLayout(Job const& job) {
 inline Layout layout(Job const& job, Setup const& base) {
     std::vector<std::vector<Index>> tags(1);
     int const n = job.width, b = job.block;
-    double const peak = job.equilibrium ? base.initial(n / 2, n / 2, n / 2).source : 1.;
+    auto const indicator = [&](int i, int j, int k) {
+        auto const a = base.initial(i, j, k);
+        return job.shell() ? a.radiation[0] : a.source;
+    };
+    double const peak = job.bath() ? 1. : indicator(n / 2, n / 2, n / 2);
     if (!(peak > 0 && std::isfinite(peak))) throw std::invalid_argument("Invalid sphere source");
     forEach(amr::Region<3>(n / b), [&](Index x) {
         int r2 = 0;
@@ -105,7 +119,7 @@ inline Layout layout(Job const& job, Setup const& base) {
             int const s = 2 * i + 1 - n;
             r2 += s * s;
         }
-        if (job.equilibrium ? base.initial(x[0], x[1], x[2]).source / peak >= job.threshold :
+        if (!job.bath() ? indicator(x[0], x[1], x[2]) / peak >= job.threshold :
             16 * r2 < n * n && base.initial(x[0], x[1], x[2]).rho >= job.threshold)
             tags[0].push_back(x);
     });
@@ -148,6 +162,7 @@ class Grid {
     std::optional<d::Partition<3>> part_;
     std::vector<int> offset_;
     std::vector<unsigned char> bath_;
+    std::optional<FixedMaterial> material_;
     std::vector<U> state_, trial_;
     // The bulb needs no material or source halo. Keep one power per
     // owned cell and one incoming half-state per physical face cell.
@@ -222,7 +237,11 @@ class Grid {
 
     void prepareMaterial(Setup const& base) {
         auto const opacity = base.opacity(1);
-        if (job_.equilibrium) {
+        if (job_.shell()) {
+            if (base.material != Material::thermal || !base.radial || base.rhoFloor ||
+                !std::isinf(base.sourceEnd) || !(base.cv > 0 && base.aR > 0))
+                throw std::invalid_argument("Unexpected thermal sphere setup");
+        } else if (job_.equilibrium) {
             if (base.material != Material::none || !base.radial || base.length != 2 ||
                 base.timeUnit != 1 || base.energyUnit != 1 || base.densityUnit != 1 ||
                 opacity.kappa != 0 || opacity.chi != 5 || base.opacity(0).chi != opacity.chi)
@@ -288,6 +307,10 @@ class Grid {
             for (int p = 0; p < patches(); ++p)
                 if (owns(p)) boundary(p, [&](Index const&, int, int, int) { ++count; });
             incoming_.reserve(count);
+        } else if (job_.shell()) {
+            refresh_ = true;
+            material_.emplace(*base, trial_.size());
+            bath_.resize(cells);
         } else if (job_.bath()) bath_.resize(cells);
         if constexpr (order > 1) closure_.tensor.resize(cells);
         for (int p = 0; p < patches(); ++p) {
@@ -309,6 +332,16 @@ class Grid {
                 for (int a = 0; a < 3; ++a)
                     x[a] = box.lowerBound(a) + j / stride[a] % box.span(a);
                 auto const s = setup.initial(x[0], x[1], x[2]);
+                if (material_) {
+                    int const cell = offset_[p] + i;
+                    double const h = h_ / (1 << l);
+                    bath_[cell] = material_->initialize(cell, s, h);
+                    if (owns(p)) {
+                        state_[cell] = radiationState(s);
+                        initialReport_ += (static_cast<long double>(job_.ratio) * state_[cell][0] + s.heat) * h * h * h;
+                    }
+                    continue;
+                }
                 if (s.radiation != decltype(s.radiation){} || (s.rho != 0 && s.rho != 1))
                     throw std::invalid_argument("Expected binary emitter in vacuum");
                 bath_[offset_[p] + i] = s.rho != 0;
@@ -340,9 +373,10 @@ class Grid {
         }
     }
 
-    void face(int i, int j, int a, double tau, double left, double right) {
-        bool const material = job_.equilibrium || (job_.bath() && bath_[i] && bath_[j]);
-        bool const applied = m::glf(state_[i], state_[j], a, material ? tau : 0.,
+    void face(int i, int j, int a, double spacing, double left, double right) {
+        double const chi = material_ ? material_->media[bath_[i] && bath_[j]].opacity.chi :
+            job_.equilibrium || (job_.bath() && bath_[i] && bath_[j]) ? chi_ : 0.;
+        bool const applied = m::glf(state_[i], state_[j], a, spacing * chi,
             left, right, left ? &trial_[i] : nullptr, right ? &trial_[j] : nullptr, closure_, i, j, false);
         stats_.corrected += applied && left != 0;
     }
@@ -355,7 +389,7 @@ class Grid {
             int const i = offset_[p] + box.flatten(x);
             for (int a = 0; a < 3; ++a)
                 if (x[a] + 1 < box.upperBound(a))
-                    face(i, i + stride[a], a, h * chi_, lambda, lambda);
+                    face(i, i + stride[a], a, h, lambda, lambda);
         });
         boundary(p, [&](Index const&, int a, int sign, int i) {
             auto const& u = state_[i];
@@ -388,7 +422,7 @@ public:
         }
         if (distributed) {
             double const shape = 16384. * order + 128. * job.width + job.block;
-            double const cadence = 128. * job.interval + 32 * int(job.pulse) +
+            double const cadence = 512. * job.interval + 128 * int(job.thermal) + 32 * int(job.pulse) +
                 16 * job.equilibrium + 8 * job.full +
                 4 * job.movie + 2 * job.tree + job.opaque;
             std::array<double, 4> const settings{shape, cadence, job.threshold, job.ratio};
@@ -407,6 +441,10 @@ public:
     double time() const { return time_; }
     long long steps() const { return steps_; }
     double maxStep() const { return maxStep_; }
+    double heat(int p, Index const& x) const {
+        if (!material_ || !owns(p)) throw std::logic_error("No local sphere heat");
+        return material_->heat[offset_[p] + layout_[p].box.flatten(x)];
+    }
     long double initialReport() const { return initialReport_; }
     long double source() const { return source_; }
     long double escape() const { return escape_; }
@@ -449,13 +487,14 @@ public:
                 int const i = key(e.left), j = key(e.right);
                 int const l = layout_[p].level, r = layout_[q].level;
                 if (l != r && owns(p) != owns(q) && state_[i] != state_[j]) ++stats_.active;
-                face(i, j, e.axis, .5 * (h[l] + h[r]) * chi_,
+                face(i, j, e.axis, .5 * (h[l] + h[r]),
                     owns(p) ? lambda[l] * (l < r ? .25 : 1.) : 0.,
                     owns(q) ? lambda[r] * (r < l ? .25 : 1.) : 0.);
             }
             // A finite physical step can have an unrepresentable dt * chi.
             // Keep the usual rounding order away from the overflow boundary.
-            double const z = job_.optical() ? tick : dt < std::numeric_limits<double>::max() / chi_ ?
+            if (material_) source = material_->deposit(trial_, dt, job_.ratio);
+            double const z = job_.optical() || material_ ? tick : dt < std::numeric_limits<double>::max() / chi_ ?
                 dt * chi_ / job_.ratio : (dt / job_.ratio) * chi_;
             for (int p = 0; p < patches(); ++p) {
                 if (!owns(p)) continue;
@@ -464,7 +503,9 @@ public:
                 int const end = offset_[p] + box.volume();
                 for (int i = offset_[p]; i < end; ++i) {
                     auto& u = trial_[i];
-                    if (job_.optical()) {
+                    if (material_) {
+                        material_->apply(i, bath_[i], u, dt, job_.ratio);
+                    } else if (job_.optical()) {
                         plane::scatter(u, tick);
                     } else if (job_.equilibrium) {
                         double const power = power_[i] * dt;
@@ -491,6 +532,7 @@ public:
             return false;
         }
         std::copy(trial_.begin(), trial_.end(), state_.begin());
+        if (material_) material_->heat.swap(material_->trial);
         refresh_ = false;
         source_ += source;
         escape_ += escaped;

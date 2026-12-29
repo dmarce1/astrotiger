@@ -375,6 +375,7 @@ void fragmented(Checks &checks, dust::Links const &links, bool fineGas, int rati
         // Repeat the same physical exchange in different caller layouts.
         // Only the test restores the original order for the serial oracle.
         for (auto map : {std::array{2, 1, 0}, std::array{1, 2, 0}}) {
+            if (links.me) std::rotate(map.begin(), map.begin() + 1, map.end());
             auto table = binSizes;
             for (std::size_t k = 0; k < bins; ++k) table[k] = binSizes[map[k]];
             initialize(gas, true);
@@ -733,7 +734,8 @@ void joint(Checks &checks, dust::Links const &links, int ratio, AmrPartition cut
 // When both fields refine different blocks, use an independent fine
 // lattice for FV, then the uniform serial drag solver at each occupied
 // dust resolution. Each recoil group belongs entirely to one resolution.
-dust::StepReport displaced(Checks &checks, dust::Links const &links, std::size_t bins = 1) {
+dust::StepReport displaced(Checks &checks, dust::Links const &links, std::size_t bins = 1,
+    bool mixedOrder = false) {
     constexpr int n = 6, r = 3;
     constexpr double end = 0x1p-12;
     globalOptions.amr.ratio = r;
@@ -772,7 +774,20 @@ dust::StepReport displaced(Checks &checks, dust::Links const &links, std::size_t
         return sum;
     };
     auto const initial = binMass();
-    dust::CoupledStep cycle(gas, g, leaves, s, sizes);
+    // Swap only on the second owner, including across a late veto and
+    // retry. Keep both serial controls in the original physical order.
+    auto table = binSizes;
+    auto const flip = [&] {
+        if (!mixedOrder || !links.me) return;
+        std::swap(table.front(), table[bins - 1]);
+        for (std::size_t p = 0; p < leaves.size(); ++p) {
+            auto const states = leaves.state(p);
+            for (std::size_t i = 0; i < states.size(); i += bins)
+                std::swap(states[i], states[i + bins - 1]);
+        }
+    };
+    flip();
+    dust::CoupledStep cycle(gas, g, leaves, s, std::span(table).first(bins));
     bool visited = false;
     checks.rejects([&] {
         cycle.advance(links, g, s, end, [&](dust::StepReport const &) {
@@ -782,11 +797,14 @@ dust::StepReport displaced(Checks &checks, dust::Links const &links, std::size_t
     });
     checks.require(visited && cycle.time() == 0 && !cycle.steps() && !gas.lastCellUpdates() &&
         !gas.lastFineSteps(), "mixed step clock rollback");
+    flip();
     compare(checks, gas, leaves, true, 0.);
+    flip();
     long double mixing = 0;
     auto const result = cycle.advance(links, g, s, end, [&](dust::StepReport const &) {
         mixing = masses(gas, leaves)[2] - mass[2];
     });
+    flip();
     checks.same(cycle.time(), end);
     checks.require(cycle.steps() == 1 && result.gasUpdates == gas.cells(), "mixed gas clock");
     Gas serial(n, 1, tree, 2);
@@ -847,9 +865,9 @@ dust::StepReport displaced(Checks &checks, dust::Links const &links, std::size_t
     for (int i = 0; i < 6; ++i) checks.require(std::abs(v[i]) < 5.e-14, "mixed step conservation");
     for (int i = 6; i < 16; ++i)
         checks.require((v[i] > 0) == (links.sites > 1), "mixed remote coverage");
-    std::printf("mixed sites=%zu bins=%zu gas_updates=%zu gas=%.0f/%.0f dust=%.0f/%.0f subfaces=%.0f "
+    std::printf("mixed sites=%zu bins=%zu mixed_order=%d gas_updates=%zu gas=%.0f/%.0f dust=%.0f/%.0f subfaces=%.0f "
                 "drag=%.0f/%.0f finer=%.0f/%.0f shared=%.0f dm=%g/%g dp=%g dE=%g error=%g\n",
-        links.sites, bins, result.gasUpdates, v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13],
+        links.sites, bins, int(mixedOrder), result.gasUpdates, v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13],
         v[14], v[15], v[0], v[1], std::hypot(v[2], v[3], v[4]), v[5], v.back());
     return result;
 }
@@ -918,6 +936,12 @@ int checkDrag(int mode) {
     }
     auto const one = displaced(checks, links);
     auto const many = displaced(checks, links, binSizes.size());
+    if (links.sites > 1) {
+        auto const mixed = displaced(checks, links, binSizes.size(), true);
+        checks.require(mixed.dust.bytes == many.dust.bytes && mixed.dust.packets == many.dust.packets &&
+            mixed.drag.bytes == many.drag.bytes && mixed.drag.packets == many.drag.packets,
+            "local grain order changed payload");
+    }
     checks.require(many.dust.packets == one.dust.packets &&
         many.dust.bytes == binSizes.size() * one.dust.bytes &&
         many.drag.packets == one.drag.packets, "grain bins replicated peer exchanges");

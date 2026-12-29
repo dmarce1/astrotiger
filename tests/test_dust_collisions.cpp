@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <vector>
@@ -31,7 +32,16 @@ auto rest(std::array<double, 3> const&) {
     return u;
 }
 
-TEST(DustCollisions, BothTemperaturesAreImplicitOnEveryOverlap) {
+// In the interval [0,8] the specific energies are T^2 and T + T^2/2.
+// This includes a heat capacity vanishing at zero temperature.
+dust::ThermalModel variableModel() {
+    std::array const laws{
+        dust::MaterialTable{{0., 8.}, {0., 16.}, {{}, {}}},
+        dust::MaterialTable{{0., 8.}, {1., 9.}, {{}, {}}}};
+    return {sizes, std::array{std::numeric_limits<double>::infinity()}, laws};
+}
+
+void checkOverlaps(bool variable) {
     constexpr double dt = .015, alpha = .4;
     for (int width : {1, 2, 4}) {
         SCOPED_TRACE(width);
@@ -52,7 +62,10 @@ TEST(DustCollisions, BothTemperaturesAreImplicitOnEveryOverlap) {
                 mesh(j, 1) = {.25 + .125 * (j % 5), {}, .125};
         }
         auto const old = mesh;
-        dust::Collisions<Gas>(gas, mesh, sizes, cv, molecularWeight(), alpha).exchange(dt);
+        if (variable) {
+            dust::Collisions<Gas> coupling(gas, mesh, variableModel(), molecularWeight(), alpha);
+            coupling.exchange(dt);
+        } else dust::Collisions<Gas>(gas, mesh, sizes, cv, molecularWeight(), alpha).exchange(dt);
 
         // Independently integrate the uneliminated equations over the
         // common fine lattice, using the initial thermal speed only.
@@ -69,8 +82,11 @@ TEST(DustCollisions, BothTemperaturesAreImplicitOnEveryOverlap) {
                 auto const& u = mesh(j, k);
                 if (!u.rho) continue;
                 double const stop = sizes[k].materialDensity * sizes[k].radius / (rho * speed);
+                double const e = u.thermal / u.rho;
+                double const t = !variable ? e / cv[k] :
+                    k == 0 ? std::sqrt(e) : std::sqrt(1 + 2 * e) - 1;
                 double const change = 1.5 * alpha * gm1 * dt * u.rho / stop *
-                    (internal(i) / rho - u.thermal / (u.rho * cv[k])) / (n * n * n);
+                    (internal(i) / rho - t) / (n * n * n);
                 gasHeat[i] -= change;
                 dustHeat[j][k] += change;
             }
@@ -88,6 +104,33 @@ TEST(DustCollisions, BothTemperaturesAreImplicitOnEveryOverlap) {
                 EXPECT_NEAR(mesh(j, k).thermal - old(j, k).thermal,
                     mesh.size() * dustHeat[j][k], 2.e-14);
             }
+        }
+    }
+}
+
+TEST(DustCollisions, BothTemperaturesAreImplicitOnEveryOverlap) {
+    checkOverlaps(false);
+}
+
+TEST(DustCollisions, VariableCapacityIsImplicitOnEveryOverlap) {
+    checkOverlaps(true);
+}
+
+TEST(DustCollisions, StiffLimitUsesIntegratedGrainEnergy) {
+    for (int width : {1, 4}) {
+        Gas gas(2, 0, amr::LayoutMode::patch, 2);
+        gas.initialize(rest);
+        dust::Mesh mesh(width, sizes.size());
+        for (std::size_t j = 0; j < mesh.size(); ++j) {
+            mesh(j, 0) = {2., {}, 0.};
+            mesh(j, 1) = {1., {}, 13.};
+        }
+        dust::Collisions<Gas>(gas, mesh, variableModel(), molecularWeight(), 1.).exchange(1.e50);
+        // 14 = T + 2*T^2 + (T + T^2/2) has its positive root at T=2.
+        EXPECT_NEAR(gas.totals()[4], 2., 2.e-14);
+        for (std::size_t j = 0; j < mesh.size(); ++j) {
+            EXPECT_NEAR(mesh(j, 0).thermal, 8., 2.e-14);
+            EXPECT_NEAR(mesh(j, 1).thermal, 4., 2.e-14);
         }
     }
 }

@@ -144,6 +144,15 @@ Counts chainOwner(int id, Token key, ChainTokens ids, std::string const &path, d
     fld::GroupStream stream;
     if (key) {
         fld::RunHistory const history{initial, changes};
+        if (!slot.get(key).untilRegrid()) {
+            // A deferred regrid cannot be counted as already completed.
+            // The valid history is saved immediately after the rejection.
+            fld::RunHistory const premature{initial, changes + 1};
+            auto const stamp = slot.stamp();
+            bool const refused = rejected([&] { FileIO::save(key, path, &premature); });
+            require(!d::maximum({double(!refused || slot.stamp() != stamp), 0., 0., 0.})[0],
+                "pending regrid counted as completed");
+        }
         stream = FileIO::save(key, path, &history);
         checkChainPolicy(slot.get(key));
     } else {
@@ -326,6 +335,24 @@ void writeCornerSeed(int id) {
 }
 
 void chainTests(std::string const &mode) {
+    if ((mode == "damage" || mode == "history") && d::sites() == 1) {
+        auto const *source = std::getenv("OCTOII_GROUP_SOURCE");
+        require(source && std::filesystem::copy_file(source, "copy.h5"), "missing checkpoint copy");
+        if (mode == "damage") {
+            corrupt("copy.h5", Damage::heat);
+        } else {
+            // Edit only the scalar attribute, leaving every checksummed
+            // dataset (including the accepted step and phase) intact.
+            H5::H5File file("copy.h5", H5F_ACC_RDWR);
+            auto changes = file.openAttribute("layout_changes");
+            std::uint64_t count = 0;
+            changes.read(H5::PredType::NATIVE_UINT64, &count);
+            require(count == 2, "expected two accepted layout changes");
+            ++count;
+            changes.write(H5::PredType::NATIVE_UINT64, &count);
+        }
+        return;
+    }
     for (int id : {1, wallCase}) {
         if (mode == "cli" && d::sites() == 1) writeCornerSeed(id);
         else if (mode == "seed" && d::sites() == 1) chainCase(id, 0, 3);

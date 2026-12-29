@@ -29,11 +29,13 @@ def main(accuracy, timings):
         samples[key][r] = ns
     writer = csv.writer(sys.stdout)
     writer.writerow(["dimension", "cells", "method", "median_ns", "p25_ns", "p75_ns",
-                     "time_over_float", "time_over_double", "time_over_fused", "time_over_optimized", "rms", "max_abs"])
+                     "time_over_float", "time_over_double", "time_over_fused", "time_over_optimized",
+                     "time_over_guarded", "rms", "max_abs"])
     for dim in (2, 3):
         for cells in (64, 4096, 65536):
             method_rows = {}
-            methods = ("float", "double", "storage", "separate", "fused", "optimized", "guarded")
+            methods = ("float", "double", "storage", "separate", "fused", "optimized",
+                       "guarded", "specialized")
             for method in methods:
                 data = samples.pop((dim, cells, method))
                 if data.keys() != set(range(len(methods) * (4 if cells == 4096 else 2))):
@@ -43,7 +45,8 @@ def main(accuracy, timings):
                 error = errors.pop((dim, method)) if cells == 4096 else ("", "")
                 writer.writerow([dim, cells, method, mid, lo, hi, mid / method_rows["float"][1],
                                  mid / method_rows["double"][1], mid / method_rows["fused"][1],
-                                 mid / method_rows["optimized"][1], *error])
+                                 mid / method_rows["optimized"][1],
+                                 mid / method_rows["guarded"][1], *error])
     if samples or errors:
         raise ValueError("unexpected data")
 

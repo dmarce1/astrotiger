@@ -33,8 +33,9 @@ Each cell supplies 6 modes in 2D or 10 in 3D. Gauss–Lobatto synthesis yields 1
 | fused | BFP | Original fused dot products rounded once per row |
 | optimized | BFP | Paired synthesis with unit-weight shortcuts and direct output writes |
 | guarded | BFP | Optimized plus a specialized square, verified synthesis shifts and mirrored projection |
+| specialized | BFP | Guarded with inline fixed shifts and equal-exponent projection |
 
-The last four paths use the same BFP coefficients, graded index maps and quadrature tables. All four use integer block multiplication for the square and exact exponent scaling for the factor 1/2. The flux assumes ordinary magnitudes for which the square and the subsequent exponent adjustment are representable. Fusion applies to each tensor contraction. There is still rounding between axes and at the flux.
+The last five paths use the same BFP coefficients, graded index maps and quadrature tables. All five use integer block multiplication for the square and exact exponent scaling for the factor 1/2. The flux assumes ordinary magnitudes for which the square and the subsequent exponent adjustment are representable. Fusion applies to each tensor contraction. There is still rounding between axes and at the flux.
 
 The synthetic field has a smooth mean of order one and smaller higher modes. It repeats after 4,096 cells. RMS and peak errors use every stored output coefficient of the 4,096-cell case against a long-double DG evaluation of the original binary64 inputs. These errors describe a single kernel invocation. The experiment does not establish accumulated solution error, shock behavior or stability.
 
@@ -48,11 +49,28 @@ The AVX-512 synthesis and projection routines write directly to distinct destina
 
 ## Guarded kernels
 
-The new method keeps the optimized method available as the baseline. All three changes preserve the original block format and round at the same points.
+The guarded method retains the optimized method for comparison. All three changes preserve the original block format and round at the same points.
 
 * **Square and halve.** A normalized input has peak magnitude between 2³⁰ and 2³¹ − 1. The square needs a shift of 30 or 31. The first input magnitude whose square reaches the upper rounding threshold (2³² − 1) × 2²⁹ is 1,518,500,250. A vector comparison on the original mantissas selects the shift. No horizontal reduction of the squares is needed. A shift-30 halfway case would require a square with 29 trailing zero bits. For a shift-31 tie the square is 2³⁰ times an odd square, so the truncated quotient is even. Thus adding half a unit minus one and shifting implements nearest-even rounding in both cases. Zero, small peaks and exponent limits use the library path. We found no close precedent for this exact square shortcut.
 * **Synthesis.** [Kohl et al., section 6](https://arxiv.org/pdf/2307.00124#page=15) investigate predicting a result scale to skip normalization. Here each node verifies its own prediction. The constant mode suggests shift 30 at the endpoints and 29 in the interior given the alignment bases. With T(s) = (2³² − 1) × 2^(s−1), the proposed shift s is exact if any lane reaches T(s−1) and no lane reaches T(s). The thresholds include ties that carry into the next exponent. On failure the ordinary peak reduction reuses the same sums.
 * **Projection.** Extend the even–odd symmetry to the mirrored pairs (0, 3) and (1, 2). When the product exponents agree, add the two signed 64-bit products before splitting them into high and low chunks. Their sum fits because 2 × (2³¹ − 1)² < 2⁶³. This keeps the independently quantized weights and avoids overflowing a signed 32-bit sum of inputs. Each unmatched pair aligns its products individually.
+
+## Specialized kernels
+
+The specialized method preserves the guarded baseline. Its fixed-shift writer rounds in registers with an immediate arithmetic shift. It uses the same threshold checks as the guarded method for synthesis (30 at endpoints, 29 at interior points). An unsuccessful prediction uses the full peak reduction. Both paths check the exponent range before storing anything.
+
+When the four projection inputs share exponent e, symmetry and powers of two in the individually quantized weights allow the following exact sums. Define P = x₀ + x₃, Q = x₁ + x₂, U = x₃ − x₀ and V = x₂ − x₁ for integer mantissas x. The four rows are specific to this quadrature. Compile-time checks compare their weights against the DG matrices.
+
+| Row | Sum | Scale | Predicted shift |
+|---|---|---|---|
+| Analysis even | 1431655765 P / 4 + 1789569707 Q | 2^(e−32) | 32 |
+| Analysis odd | 268435456 U + 600239927 V | 2^(e−30) | 26 or 25 |
+| Derivative even | P + 5 Q | 2^(e−2) | Full reduction |
+| Derivative odd | 335544320 U + 750299909 V | 2^(e−28) | Full reduction |
+
+The implementation widens before summing or takes pairs of products to accommodate 33-bit inputs to the formulas. The three integer sums have magnitude at most 2171688458 × (2³¹ − 1). For even analysis the integer part has magnitude at most 2⁶³ − 3 × 2³⁰. The two fractional bits are retained through peak selection and rounding. The extra bit of precision relative to the guarded base changes its common shift from 31 to 32. For unequal exponents the existing mirrored projection handles the entire row. The derivative uses the original independently quantized coefficients.
+
+These optimizations combine the even–odd and scale prediction ideas cited above with fixed-point accumulation. We found no direct precedent for these four quantized DG rows.
 
 ## How rounding is checked
 
@@ -60,10 +78,10 @@ Each row has at most four terms. The AVX-512 kernel forms signed 32-by-32-bit pr
 
 When the high part still needs a right shift after cancellation, the kernel uses the peak integer magnitude to select the output exponent. A nonzero low remainder distinguishes an exact tie from a value above it. For larger exponent gaps, severe cancellation and exponent limits, the exact path aligns all products to the least significant bit using arbitrary-precision integers. Both paths round once to nearest with ties to even.
 
-The tests cover hand-derived cases, 960 seeded original dots, 1,280 seeded pairs of mirrored rows, 320 seeded direct projections and 512 seeded squares. Additional cases cover shift and square thresholds, the half tie, mixed matched and unmatched pairs, cancellation and exponent boundaries. They verify scalar contraction order against OctoII and compare every output mantissa and exponent of all fused methods with the exact path.
+The tests cover hand-derived cases, 960 seeded original dots, 1,280 seeded pairs of mirrored rows, 320 seeded direct projections, 1,280 seeded specialized projections and 512 seeded squares. Additional cases cover shift and square thresholds, the half tie, mixed matched and unmatched pairs, cancellation and exponent boundaries. They verify scalar contraction order against OctoII and compare every output mantissa and exponent of all fused methods with the exact path.
 
 [Kohl, McCormick and Tamstorf](https://arxiv.org/abs/2307.00124) study BFP matrix-vector products with controlled intermediate precision. [De Dinechin et al., section 4.3](https://www.cl.cam.ac.uk/research/srg/han/ACS-P35/readinglist/when-floating-point-is-better-on-fpga-DINECHIN-2007.pdf#page=8) discuss exact accumulation of products. [Neal](https://arxiv.org/abs/1505.05571) uses overlapping integer chunks to defer carries. These short DG rows typically need only two chunks per SIMD lane.
 
 ## Timing protocol
 
-All inputs start resident in the method's storage format. Each measured invocation includes reading those inputs and writing the final outputs. Initial field construction, accuracy checks and warm-ups are excluded. The storage method pays for both conversions inside the kernel. Timings rotate method order, reversing every seven rounds, with at least 3 ms of warm-up before each sample. The timed batch repeats the same number of invocations as that warm-up. This reduces the sensitivity of short samples to the preceding method's [AVX frequency state](https://arxiv.org/abs/1901.04982). There are 28 rounds at 4,096 cells and 14 at both 64 and 65,536 cells. The summary reports median nanoseconds per field per cell, quartiles and ratios of medians. The time_over_fused and time_over_optimized columns divide each median by the corresponding baseline. Values below one indicate a faster method.
+All inputs start resident in the method's storage format. Each measured invocation includes reading those inputs and writing the final outputs. Initial field construction, accuracy checks and warm-ups are excluded. The storage method pays for both conversions inside the kernel. Timings rotate method order, reversing every eight rounds, with at least 3 ms of warm-up before each sample. The timed batch repeats the same number of invocations as that warm-up. This reduces the sensitivity of short samples to the preceding method's [AVX frequency state](https://arxiv.org/abs/1901.04982). There are 32 rounds at 4,096 cells and 16 at both 64 and 65,536 cells. The summary reports median nanoseconds per field per cell, quartiles and ratios of medians. The time_over_fused, time_over_optimized and time_over_guarded columns divide each median by the corresponding baseline. Values below one indicate a faster method.
