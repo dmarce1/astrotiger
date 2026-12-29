@@ -99,6 +99,7 @@ add_executable(check_amr_volume_sphere ${root}/tests/check_amr_volume_sphere.cpp
 target_link_libraries(check_amr_volume_sphere PRIVATE volume_owner_support)
 register_volume_test(VolumeSphere check_amr_volume_sphere)
 register_volume_test(VolumeSphereM4 check_amr_volume_sphere --m4)
+register_volume_test(VolumeEquilibrium check_amr_volume_sphere --equilibrium)
 foreach(count IN ITEMS OneOwner TwoOwners ThreeOwners)
   if(TEST VolumeSphereM4.${count})
     set_tests_properties(VolumeSphereM4.${count} PROPERTIES TIMEOUT 300)
