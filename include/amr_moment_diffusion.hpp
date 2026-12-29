@@ -319,10 +319,12 @@ private:
                 std::array<std::array<double, nodes>, fields> u, flux;
                 for (int f = 0; f < fields; ++f)
                     u[f] = dgSynthesize<double, 3, kModeCount, rule>(row[f]);
+                std::array<State::FluxTerms, nodes> terms;
+                for (int q = 0; q < nodes; ++q) terms[q] = node(u, q).fluxTerms();
                 Row increment{};
                 for (int d = 0; d < 3; ++d) {
                     for (int q = 0; q < nodes; ++q) {
-                        auto const value = node(u, q).flux(d);
+                        auto const value = node(u, q).fluxWithTerms(d, terms[q]);
                         for (int f = 0; f < fields; ++f) flux[f][q] = value[f];
                     }
                     for (int f = 0; f < fields; ++f) {

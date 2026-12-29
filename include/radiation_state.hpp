@@ -146,22 +146,37 @@ struct RadiationState : public std::array<T, 1 + dimensions> {
             T(2) / (normal + data.transverse2), T(2) / g, streaming, dim};
     }
 
-    RadiationState flux(int const dim) const noexcept {
+    // The scaled M1 norm and isotropic pressure are common to all axes.
+    // Reuse only for the same state, before updating any of its moments.
+    struct FluxTerms {
+        T scale, denominator, diagonal;
+    };
+
+    FluxTerms fluxTerms() const noexcept {
         using std::sqrt;
         T const energy = getEnergy();
         T const scale = squareScale(energy);
         T const e = scale * energy;
         T const s = sqrt(T(4) - T(3) * (fluxSquared(scale) / sqr(e)));
+        return {scale, (T(2) + s) * e, (s - T(1)) * energy / T(3)};
+    }
+
+    RadiationState fluxWithTerms(int dim, FluxTerms const& terms) const noexcept {
         // Rationalizing 2 - s removes the singular direction vector at zero flux.
-        T const beta = T(3) * (scale * getFlux(dim)) / ((T(2) + s) * e);
+        T const beta = T(3) * (terms.scale * getFlux(dim)) / terms.denominator;
         RadiationState result;
         result.setEnergy(getFlux(dim));
         for (int d = 0; d < dimensions; ++d) {
             result[d] = beta * getFlux(d);
         }
-        result[dim] += (s - T(1)) * energy / T(3);
+        result[dim] += terms.diagonal;
         return result;
     }
+
+    RadiationState flux(int const dim) const noexcept {
+        return fluxWithTerms(dim, fluxTerms());
+    }
+
     auto realizable(T const &margin = T(0)) const {
         using std::abs;
         T const energy = getEnergy() - margin;

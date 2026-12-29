@@ -28,6 +28,32 @@ constexpr double end = 0.05;
 constexpr int n = Cube::base, order = Cube::kModeCount;
 constexpr double wave = problems::diffusion::kWave;
 
+// Compare to the original directional expression including the extreme
+// magnitudes that need an exact power-of-two change of scale.
+bool fluxCheck() {
+    for (double e : {0x1p-1030, 0x1p-509, 0x1p-508, 1., 0x1p508, 0x1p509, 0x1p1014}) {
+        for (auto const& u : {Cube::State({0., -0., 0., e}), Cube::State({e, 0., 0., e}),
+                 Cube::State({-.25 * e, .5 * e, .125 * e, e})}) {
+            auto const terms = u.fluxTerms();
+            double const scale = Cube::State::squareScale(e);
+            double norm = 0;
+            for (int f = 0; f < 3; ++f) norm += sqr(scale * u[f]);
+            double const s = std::sqrt(4 - 3 * (norm / sqr(scale * e)));
+            for (int d = 0; d < 3; ++d) {
+                auto const flux = u.fluxWithTerms(d, terms);
+                double const beta = 3 * (scale * u[d]) / ((2 + s) * (scale * e));
+                Cube::State reference({beta * u[0], beta * u[1], beta * u[2], u[d]});
+                reference[d] += (s - 1) * e / 3;
+                for (int f = 0; f < 4; ++f)
+                    if (!std::isfinite(flux[f]) ||
+                        std::bit_cast<std::uint64_t>(flux[f]) != std::bit_cast<std::uint64_t>(reference[f]))
+                        return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool baseline() {
     HyperSubgrid<double, 3, n, order, ImexTransport<order>, RadiationState> grid;
     problems::diffusion::initialize(grid, n * 1.e4);
@@ -465,7 +491,7 @@ bool moving() {
 }    // namespace
 
 bool checkDiffusion() {
-    bool ok = true;
+    bool ok = fluxCheck();
     if (dist::sites() == 1) ok &= study();
     if (dist::sites() <= 2) ok &= baseline();
     ok &= moving();
