@@ -527,18 +527,19 @@ void adaptiveSphere(Run const& run) {
     auto const& options = getOptions();
     auto const& a = options.amr;
     auto const& mode = options.run.mode;
+    bool const equilibrium = run.name.starts_with("equilibrium_sphere_");
     if (run.order != 1 || run.integrator != "rk" || !run.restart.empty() ||
-        (!mode.empty() && mode != "opaque") || (a.layout != "patch" && a.layout != "octree") ||
+        (!mode.empty() && (equilibrium || mode != "opaque")) || (a.layout != "patch" && a.layout != "octree") ||
         a.levels != 1 || a.ratio != 2 || a.regridInterval || a.batchCycles || a.subcycle ||
         a.regridByFineStep || a.partition != AmrPartition::level ||
         (!a.distributed && amr::distributed::sites() > 1))
-        throw std::invalid_argument("Expected fixed emitting sphere FV1 AMR with one 2:1 level");
+        throw std::invalid_argument("Expected fixed Cartesian sphere FV1 AMR with one 2:1 level");
 
     int const n = run.width;
     double const ratio = options.radiation.clightRsla;
     sphere::Job const job{n, a.blockSize, a.layout == "octree", mode == "opaque",
         a.threshold, ratio, run.finalTime, run.output ? run.outputEvery : 0,
-        run.output && run.movieSlice, run.output && !run.movieSlice};
+        run.output && run.movieSlice, run.output && !run.movieSlice, equilibrium};
     job.check();
     constexpr int rank = adaptive_m1::momentOrder<U>;
     auto const setup = job.setup(rank);
@@ -549,7 +550,9 @@ void adaptiveSphere(Run const& run) {
         snapshot(run, box, rows, step, t, setup.energyUnit, final);
         if (final) {
             long double const net = (rows.source - rows.escape) * box.size() / (length * length * length);
-            finish(run, box, rows, step, 0, net, ratio, {x, x, x}, &setup, rows.gas);
+            long double const initial = rows.initial * box.size() / (length * length * length);
+            finish(run, box, rows, step, initial, net, ratio, {x, x, x}, &setup, rows.gas);
+            if (equilibrium) std::printf("initial_integral=%.17g ", double(rows.initial));
             std::printf("source_integral=%.17g escape_integral=%.17g\n", double(rows.source), double(rows.escape));
             steps = step;
         }
@@ -617,9 +620,12 @@ void adaptiveMoments(Run const& run, std::string_view name) {
 void runVolumeRadiation(Run const& run) {
     auto const name = run.name.substr(0, run.name.size() - 6);
     if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
-        if (run.name == "emitting_sphere_3d_m1") return volume::adaptiveSphere<volume::M1>(run);
-        if (run.name == "emitting_sphere_3d_m2") return volume::adaptiveSphere<volume::M2>(run);
-        if (run.name == "emitting_sphere_3d_m3") return volume::adaptiveSphere<volume::M3>(run);
+        if (run.name == "emitting_sphere_3d_m1" || run.name == "equilibrium_sphere_3d_m1")
+            return volume::adaptiveSphere<volume::M1>(run);
+        if (run.name == "emitting_sphere_3d_m2" || run.name == "equilibrium_sphere_3d_m2")
+            return volume::adaptiveSphere<volume::M2>(run);
+        if (run.name == "emitting_sphere_3d_m3" || run.name == "equilibrium_sphere_3d_m3")
+            return volume::adaptiveSphere<volume::M3>(run);
         if (run.name == "emitting_sphere_3d_m4") return volume::adaptiveSphere<volume::M4>(run);
         if (run.name == "radiation_3d_m1" || run.name == "radiation_front_3d_m1" ||
             run.name == "gaussian_pulse_3d_m1" || run.name == "marshak_3d_m1" ||
