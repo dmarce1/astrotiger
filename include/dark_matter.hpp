@@ -15,6 +15,11 @@
 #include "gravity.hpp"
 #include "gravity_kick.hpp"
 
+namespace lightcone {
+class View;
+class Shell;
+}
+
 namespace dark_matter {
 
 using Vector = std::array<double, 3>;
@@ -126,7 +131,8 @@ public:
     // bounds. Use a zero kick for initialization, restart and remeshing.
     void finishKick(gravity::Solver const &field, double kick);
     double stepLimit(double constant, double a = 1) const;    // In dt/a^2.
-    void kickDrift(gravity::Solver const &field, double kick, double drift);
+    void kickDrift(gravity::Solver const &field, double kick, double drift,
+        lightcone::Shell const *shell = nullptr);
     double potentialEnergy(gravity::Solver const &field) const;    // sum m phi / 2
 
 private:
@@ -164,7 +170,8 @@ public:
         int order = 2, gravity::Method method = gravity::Method::multigrid);
 
     // Advance at most remaining physical time, updating the signed scale state.
-    double advance(cosmology::ScaleFactor const &scale, cosmology::State &state, double remaining);
+    double advance(cosmology::ScaleFactor const &scale, cosmology::State &state, double remaining,
+        lightcone::View *view = nullptr);
     double potentialEnergy() const {
         return particles_.potentialEnergy(field_);
     }

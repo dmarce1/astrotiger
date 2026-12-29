@@ -605,11 +605,15 @@ if(OCTOII_DISTRIBUTED_2LPT)
   target_link_libraries(lpt PRIVATE FFTW3::fftw3_hpx)
 endif()
 
-add_library(dark_matter STATIC src/dark_matter.cpp src/dark_matter_io.cpp)
+add_library(dark_matter STATIC src/dark_matter.cpp src/dark_matter_io.cpp
+  src/lightcone.cpp src/lightcone_map.cpp)
 target_link_libraries(dark_matter PUBLIC gravity cosmology PRIVATE HDF5::HDF5)
 target_compile_options(dark_matter PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(dark_matter INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+
+target_sources(dark_matter PRIVATE src/rockstar.cpp src/rockstar_phase.cpp
+  src/rockstar_potential.cpp src/rockstar_catalogue.cpp src/rockstar_io.cpp)
 
 if(OCTOII_JAMES)
   function(nodal_star_target target source simd library)
@@ -992,6 +996,20 @@ if(BUILD_TESTING)
   endif()
   problem_test(Default --run.finalTime=0.001)
   set_tests_properties(Problems.Default PROPERTIES PASS_REGULAR_EXPRESSION "problem=sod")
+  if(Python3_Interpreter_FOUND)
+    set(lightcone_check ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_lightcone.py
+      $<TARGET_FILE:octoII>)
+    if(OCTOII_HAVE_2LPT)
+      list(APPEND lightcone_check --lpt)
+    endif()
+    add_test(NAME Problems.Lightcone COMMAND ${lightcone_check})
+    set_tests_properties(Problems.Lightcone PROPERTIES ENVIRONMENT "APEX_DISABLE=1" TIMEOUT 300)
+    if(OCTOII_AMR_LAUNCHER)
+      add_test(NAME AmrDistributed.Lightcone COMMAND ${lightcone_check} --launcher "${OCTOII_AMR_LAUNCHER}")
+      set_tests_properties(AmrDistributed.Lightcone PROPERTIES PROCESSORS 2 TIMEOUT 480
+        ENVIRONMENT "APEX_DISABLE=1")
+    endif()
+  endif()
   problem_test(DarkMatter --run.problem=dark_matter --grid.cellsPerAxis=8
     --initial.totalMass=0.03 --initial.particleCount=177 --run.finalTime=0.01)
   set_tests_properties(Problems.DarkMatter PROPERTIES PASS_REGULAR_EXPRESSION "particles=177 mass=0[.]03")
@@ -1754,11 +1772,26 @@ if(BUILD_TESTING)
     endif()
   endif()
 
-  add_executable(dark_matter_tests tests/test_dark_matter.cpp)
+  add_executable(dark_matter_tests tests/test_dark_matter.cpp tests/test_lightcone.cpp)
   target_link_libraries(dark_matter_tests PRIVATE dark_matter HDF5::HDF5 GTest::gtest_main)
   target_compile_options(dark_matter_tests PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   gtest_discover_tests(dark_matter_tests)
+  foreach(test IN ITEMS rockstar rockstar_catalogue rockstar_potential)
+    add_executable(${test}_tests tests/test_${test}.cpp)
+    target_include_directories(${test}_tests PRIVATE src)
+    target_compile_options(${test}_tests PRIVATE ${CXX_FLAGS}
+      $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+    target_link_libraries(${test}_tests PRIVATE dark_matter)
+    add_test(NAME DarkMatter.${test} COMMAND ${test}_tests)
+  endforeach()
+  add_executable(rockstar_snapshot tests/rockstar_snapshot.cpp src/constants.cpp)
+  target_link_libraries(rockstar_snapshot PRIVATE dark_matter)
+  target_compile_options(rockstar_snapshot PRIVATE ${CXX_FLAGS})
+  add_test(NAME Problems.Rockstar COMMAND ${CMAKE_COMMAND} -Ddriver=$<TARGET_FILE:octoII>
+    -Dfixture=$<TARGET_FILE:rockstar_snapshot> -Dlpt=${OCTOII_HAVE_2LPT}
+    "-Dlauncher=${OCTOII_AMR_LAUNCHER}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_rockstar.cmake)
+  set_tests_properties(Problems.Rockstar PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
 
   add_executable(scf_tests tests/test_scf.cpp)
   target_link_libraries(scf_tests PRIVATE gravity GTest::gtest_main)
@@ -1812,6 +1845,7 @@ if(BUILD_TESTING)
     src/amr_radiation_hydro.cpp
     tests/test_amr_parallel.cpp
     tests/test_amr_hydro.cpp
+    tests/test_amr_shadow.cpp
     tests/test_amr_ratio.cpp
     tests/test_amr_ratio_radiation.cpp
     tests/test_euler_moments.cpp

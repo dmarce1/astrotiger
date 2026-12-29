@@ -26,6 +26,7 @@
 #include "amr_interval.hpp"
 #include "amr_lpt.hpp"
 #include "amr_owner_transfer.hpp"
+#include "amr_shadow.hpp"
 #include "amr_wave.hpp"
 #include "amr_workers.hpp"
 #include "hydro_initial.hpp"
@@ -72,7 +73,7 @@ decltype(auto) cosmologyGrid(auto const &f) {
     return f(grid<amr::Hydro3D>);
 }
 
-enum class Phase : std::uint8_t { create, initialize, check, totals, error, tag, change, step, close };
+enum class Phase : std::uint8_t { create, initialize, check, totals, error, tag, change, step, shadow, close };
 
 struct Command {
     Phase phase;
@@ -229,6 +230,33 @@ d::WorkerReply run(d::OwnerSlot<Mesh> &slot, Command job) {
                                                       amr::TimeStepping::synchronized;
     d::profile::Worker timing{d::rank()};
     timing.initialized = d::profile::now();
+    // Send tile IDs in the existing step reply, avoiding a second tagging
+    // action or a gather of the hierarchy. Only the last cycle needs a shadow.
+    if (job.phase == Phase::shadow) {
+        if constexpr (Mesh::hasTracer) {
+            if (job.count <= 0 || job.length || d::resident)
+                throw std::invalid_argument("Invalid AMR shadow interval");
+            auto result = d::advanceHydro(mesh, job.time, job.end, job.count - 1, stepping);
+            Packet tiles;
+            if (result.time < job.end) {
+                auto const &a = getOptions().amr;
+                auto sample = amr::shadow::advance(mesh, result.time, job.end, stepping,
+                    a.blockSize, a.threshold);
+                result.time = Mesh::Grid::stepEndTime(result.time, sample.dt, job.end);
+                ++result.cycles;
+                result.fineSteps += mesh.lastFineSteps();
+                result.updates += mesh.lastCellUpdates();
+                result.bytes = mesh.payloadBytes() + sample.bytes;
+                result.packets = mesh.packets() + sample.packets;
+                tiles = std::move(sample.tiles);
+            }
+            result.bytes -= bytes;
+            result.packets -= packets;
+            timing.finished = d::profile::now();
+            return {result, std::move(tiles)};
+        }
+        throw std::invalid_argument("Shadow AMR requires Euler hydro");
+    }
     auto const evolve = [&] {
         if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer && !Mesh::isAir) {
             if (job.length > 0) {
@@ -331,7 +359,7 @@ auto combine(Command job, std::vector<d::WorkerReply> const &replies) {
         auto const &[r, counters] = replies[i];
         if (r.time != result.time || r.cycles != result.cycles ||
             r.fineSteps != result.fineSteps || r.updates != result.updates ||
-            counters.size() != (d::resident ? 3u : 0u))
+            (job.phase != Phase::shadow && counters.size() != (d::resident ? 3u : 0u)))
             throw std::runtime_error("Inconsistent AMR gas owner result");
         if (d::resident) particles += d::particleId(counters[0]);
         if (!i) continue;
@@ -556,16 +584,22 @@ double ResidentMesh<Base>::densityError(double time) const {
 
 template <class Base>
 auto ResidentMesh<Base>::advance(double time, double end, int cycles, double length, double constant,
-    bool binding) -> Result {
+    bool binding, Layout *shadowLayout) -> Result {
     namespace profile = amr::distributed::profile;
     auto const start = profile::now();
     invalidateCache();
-    gas::Command job{gas::Phase::step, width_, cycles, time, end, length, constant,
+    gas::Command job{shadowLayout ? gas::Phase::shadow : gas::Phase::step, width_, cycles, time, end, length, constant,
         binding && levels_ > 0};
     auto const packed = profile::now();
     auto replies = gas::dispatch(key_, job);
     auto const joined = profile::now();
     auto result = gas::combine(job, replies);
+    if (shadowLayout && result.cycles == cycles) {
+        std::vector<std::vector<amr::PointD<dimensions>>> marks(levels_);
+        for (auto const &reply : replies)
+            amr::appendTiles<dimensions>(marks, block_, reply.values);
+        *shadowLayout = amr::layoutFromTiles(*this, std::move(marks));
+    }
     if (profile::enabled) {
         std::fprintf(stderr, "amr_dispatch total=%.9f pack=%.9f execute=%.9f unpack=%.9f\n",
             profile::seconds(start), std::chrono::duration<double>(packed - start).count(),
@@ -582,22 +616,16 @@ bool ResidentMesh<Base>::adapt(double threshold, Result *refresh, double time,
     std::vector<std::vector<amr::PointD<dimensions>>> marks(levels_);
     gas::Command ask{gas::Phase::tag, 0, block_};
     ask.end = threshold;
-    for (auto const &reply : gas::dispatch(key_, ask)) {
-        for (auto value : reply.values) {
-            auto key = std::uint64_t(value);
-            amr::PointD<dimensions> x;
-            for (int d = dimensions - 1; d >= 0; --d) {
-                x[d] = block_ * int(key & 32767);
-                key >>= 15;
-            }
-            marks.at(key).push_back(x);
-        }
-    }
-    auto const next = amr::makeLayout<dimensions>(width_, std::move(marks), mode_, block_);
-    if (next.size() == size() && std::equal(next.begin(), next.end(),
-        gas::grid<Base>.get(key_).layout().begin(),
-        [](auto const &a, auto const &b) { return a.level == b.level && a.box == b.box; }))
-        return false;
+    for (auto const &reply : gas::dispatch(key_, ask))
+        amr::appendTiles<dimensions>(marks, block_, reply.values);
+    return applyTaggedLayout(amr::layoutFromTiles(*this, std::move(marks)), refresh, time, length, constant);
+}
+
+template <class Base>
+bool ResidentMesh<Base>::applyTaggedLayout(Layout const &next, Result *refresh, double time,
+    double length, double constant) {
+    if (next.empty()) return false;
+    invalidateCache();
     gas::Command job{gas::Phase::change, width_, speciesCount(), time, time, length, constant,
         refresh != nullptr};
     job.pack(next);

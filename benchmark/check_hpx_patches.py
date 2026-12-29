@@ -51,6 +51,12 @@ def cases():
         name, options = add(f"euler2_{method}_regrid", "sod", 32, method, "subcycle", octree)
         yield name, [o for o in options if not o.startswith(("--run.finalTime=", "--checkpoint.interval="))] + [
             "--run.finalTime=0.013", "--checkpoint.interval=4", "--amr.regridInterval=3"]
+    # Sample only the final cycle of a batch. Require mixed levels in the
+    # resulting checkpoints and compare every gas coefficient across owners.
+    name, options = add("euler2_shadow_regrid", "sod", 48, "rk", "subcycle", octree,
+                        "--amr.shadow=true", "--amr.threshold=0.0005",
+                        "--amr.regridInterval=2", checkpoint=4)
+    yield name, [o for o in options if not o.startswith("--run.finalTime=")] + ["--run.finalTime=0.01"]
     yield add("mhd2_vortex_ader_subcycle", "orszag_tang", 16, "ader", "subcycle", octree,
               "--amr.blockSize=2", "--amr.threshold=0.17", "--hydro.mhdCleaning=ct")
     yield add("mhd2_hll_rk_sync", "alfven_wave", 16, "rk", "sync",
@@ -306,6 +312,8 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
             if diagnostics(no_io) != reference:
                 raise RuntimeError(f"Gas diagnostics changed with output disabled in {case}")
         output = run([*invocation, *options], destination)
+        if case == "euler2_shadow_regrid" and "amr.shadow=true" not in output.splitlines():
+            raise RuntimeError("Shadow tagging was not selected")
         if distributed:
             gas_residency(case, output, args.restart or migrate)
             counters = traffic(output, args.localities, case, single_patch=level_zero_patches == 1)
