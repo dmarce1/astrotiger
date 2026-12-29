@@ -103,6 +103,7 @@ private:
 
     std::unique_ptr<LeafMesh> stageDust(Links const &links, Stamp gas, Stamp &next,
         double threshold, RegridReport &report) {
+        source_.checkConfiguration();
         namespace remap = remap_detail;
         auto &mesh = transport_.mesh_;
         int const block = mesh.region(0).box.span(0);
@@ -128,7 +129,7 @@ private:
                 std::move(layout), mesh.reversed(), mesh.bins());
         });
         if (candidate) {
-            remap::transfer(links, mesh, *candidate, report);
+            remap::transfer(links, mesh, *candidate, report, source_.slots_);
             report.changed = true;
         }
         return candidate;
@@ -191,7 +192,7 @@ public:
             Links::checkInterval(dt > 0 && dt <= end - time_ && time_ + dt > time_ ? dt : -1.);
             result.gasUpdates = gas_.lastCellUpdates();
             result.gas = {gas_.payloadBytes() - bytes, gas_.packets() - packets};
-            result.dust = transport_.transport(links, dt, true);
+            result.dust = transport_.transport(links, dt, true, source_.slots_);
             transported = true;
             source_.exchangeChecked(links, plan_, gas, dust, dt, [&](DragTraffic const &traffic) {
                 result.drag = traffic;

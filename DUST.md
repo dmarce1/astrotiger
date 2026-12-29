@@ -413,9 +413,15 @@ break ties within each cell by the bit patterns of its density and
 three momentum components. Identical records are interchangeable.
 The order is fixed before updating any momentum.
 
-Permute the grain table and its populations together on every owner.
-The solver writes each result to its original slot. Packet layouts,
-checkpoint identities and the single-grain calculation are unchanged.
+For gas and dust drag, each owner can permute its grain table and
+populations together independently. The solver writes each result to
+its original local slot. As in [Tpetra's transfer maps](https://ftp.mcs.anl.gov/pub/pdetools/nightlylogs/xsdk/xsdk-configuration-tester/packages/trilinos/packages/tpetra/core/doc/TpetraDesign/TpetraDesign.pdf#page=20),
+local indices can differ while a shared identity determines transfers.
+Drag, advection and migration send whole cells in decreasing radius and
+material density, with ties by occurrence in the local table. The
+cell-specific ordering used for sums never changes those identities.
+The separate radiation and grain-temperature interfaces still require
+the same grain and optics order across owners.
 The [permutation checks](benchmark/amr_dust_slip/README.md#grain-order-sensitivity)
 compare the evolved fields after undoing the caller's permutation.
 
@@ -484,19 +490,18 @@ Transport and restriction conserve each bin's mass independently.
 
 Cold single-size checkpoints retain the v1 and v2 layouts. Multigrain
 restarts accept any permutation of the saved sizes, including when
-the number or placement of owners changes. Supply the same requested
-order on every locality. The reader matches radius and material
-density exactly and requires the same number of copies of each pair.
+the number or placement of owners changes. Each locality can request
+its own order. The reader matches radius and material density exactly
+and requires the same number of copies of each pair.
 Repeated pairs have no separate identifiers, so the first saved copy
 goes to the first requested copy, the second to the second, and so on.
 
 As with [named fields in FLASH checkpoints](https://flash.rochester.edu/site/flashcode/user_support/flash2_users_guide/docs/FLASH2.5/flash2_ug.pdf#page=74),
-the saved metadata identifies each population. The console builds
-[one permutation by cycles](https://www.sciencedirect.com/science/article/pii/S0196677404000288)
-and reorders whole records in the existing read buffers. Each v3
-record has density and three momenta. A v4 record also carries thermal
-energy. This preserves the on-disk formats and adds no peer messages
-or payload. The next checkpoint uses the requested order. The
+the saved metadata identifies each population. The console writes
+its own order. Each owner maps file slots directly to resident slots
+when packing or unpacking whole records. A v3 record has density and
+three momenta. A v4 record also carries thermal energy. This preserves
+the on-disk formats and adds no peer messages or payload. The
 [adaptive checks](benchmark/amr_dust_slip/README.md) describe how to
 register the optional HPX targets.
 
