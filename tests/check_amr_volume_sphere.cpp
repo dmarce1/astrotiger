@@ -96,6 +96,74 @@ bool angular() {
     return true;
 }
 
+template <class U>
+U bulbState(v::Setup const& setup, Index x) {
+    auto const data = setup.initial(x[0], x[1], x[2]);
+    U u{};
+    if constexpr (order<U> < 4) std::copy_n(data.radiation.begin(), u.size(), u.begin());
+    return u;
+}
+
+// Native uniform GLF stencil with fixed ghosts and the actual stationary
+// scattering update. W8 exercises the optical donor correction.
+template <class U>
+bool bulbUniform() {
+    Job const job{8, 2, true, false, 2., 1.5, .16, 0, false, true, true};
+    s::Grid<U> grid(job);
+    int const n = job.width;
+    v::Box const box({n, n, n}, {2, 2, 2});
+    v::Setup const setup("equilibrium_sphere", order<U>, n);
+    std::vector<U> state(box.size()), trial(box.size());
+    std::vector<double> chi(box.size()), power(box.size());
+    for (int i = 0; i < box.size(); ++i) {
+        auto const [x,y,z] = box.index(i);
+        auto const a = setup.initial(x, y, z);
+        chi[i] = setup.opacity(a.rho).chi;
+        power[i] = a.source;
+        state[i] = bulbState<U>(setup, box.index(i));
+    }
+    auto const fixed = [&](int, Index x, int d, int sign, U const& u, U const& f) {
+        x[d] += sign;
+        auto const ghost = bulbState<U>(setup, x);
+        U packet = u;
+        v::add(packet, sign, f);
+        v::add(packet, -1, ghost);
+        v::add(packet, sign, v::fluxes(ghost, false)[d]);
+        for (double& a : packet) a *= .5;
+        return packet;
+    };
+    double error = 0;
+    long double escaped = 0;
+    bool ok = grid.maxStep() == box.step() / (1 / job.ratio);
+    while (grid.time() < job.end) {
+        double const dt = std::min(job.end - grid.time(), grid.maxStep());
+        escaped -= v::transport(box, state, trial, chi, {}, dt, job.ratio, false, fixed);
+        for (int i = 0; i < box.size(); ++i) {
+            v::isotropic(trial[i], power[i] * dt / job.ratio);
+            problems::plane::scatter(trial[i], dt * chi[i] / job.ratio);
+        }
+        state.swap(trial);
+        if (!grid.step(dt)) throw std::runtime_error("Rejected uniform equilibrium step");
+        for (int p = 0; p < grid.patches(); ++p) {
+            if (!grid.owns(p)) continue;
+            ok &= grid.mesh()[p].level == 0;
+            forEach(grid.mesh()[p].box, [&](Index const& x) {
+                int const i = x[0] + n * (x[1] + n * x[2]);
+                error = std::max(error, difference(grid.sample(p,x), state[i]));
+            });
+        }
+    }
+    auto const worst = d::maximum({error, double(grid.traffic().corrected), 0, 0});
+    escaped *= 8.L / box.size();
+    v::adaptive_m1::Summary stats;
+    s::collect(grid, true, stats, [&](auto const& rows, auto, auto, auto) {
+        ok &= std::abs(rows.escape - escaped) < 2.e-11;
+        std::printf("equilibrium M%d uniform max=%.6g escape=%.9Lg corrected=%zu\n",
+            order<U>, worst[0], rows.escape, stats.corrected);
+    });
+    return ok && worst[0] < 2.e-11 && worst[1] > 0;
+}
+
 // Uniform cross-check using the native global unsplit stencil, physical
 // time and full-sphere closure, including positive vacuum escape.
 template <class U>
@@ -154,14 +222,15 @@ struct Reference {
     std::vector<Leaf> mesh;
     std::vector<int> map;
     std::vector<U> state, trial;
-    long double emitted = 0;
+    std::vector<double> power;
+    long double initial = 0, emitted = 0;
     std::array<long double,6> escaped{};
     std::array<double,3> seam{};
 
     int index(Index x) const { return x[0] + n * (x[1] + n * x[2]); }
 
     explicit Reference(s::Grid<U> const& grid)
-      : n(2 * grid.job().width), h(4. / n), map(n * n * n, -1) {
+      : n(2 * grid.job().width), h((grid.job().equilibrium ? 2. : 4.) / n), map(n * n * n, -1) {
         for (int p = 0; p < grid.patches(); ++p) {
             auto const& [l, box] = grid.mesh()[p];
             int const b = l ? 1 : 2;
@@ -186,6 +255,20 @@ struct Reference {
         if (std::ranges::find(map,-1) != map.end()) throw std::logic_error("Gap in sphere mesh");
         state.resize(mesh.size());
         trial.resize(mesh.size());
+        if (grid.job().equilibrium) {
+            v::Setup const coarse("equilibrium_sphere", order<U>, n / 2);
+            v::Setup const fine("equilibrium_sphere", order<U>, n);
+            for (std::size_t i = 0; i < mesh.size(); ++i) {
+                auto& a = mesh[i];
+                auto const& setup = a.side == 1 ? fine : coarse;
+                a.chi = 5.;
+                state[i] = bulbState<U>(setup, a.x);
+                auto const [x,y,z] = a.x;
+                power.push_back(setup.initial(x,y,z).source);
+                long double const width = h * a.side;
+                initial += width * width * width * grid.job().ratio * state[i][0];
+            }
+        }
     }
 
     // Send each cell's outgoing half-states to its neighbors, traversing
@@ -193,6 +276,9 @@ struct Reference {
     // independent of production exchange plans and shifted face algebra.
     void advance(double dt, double ratio) {
         double const speed = dt / (ratio * h);
+        std::vector<v::Setup> setup;
+        if (!power.empty())
+            for (int width : {n, n / 2}) setup.emplace_back("equilibrium_sphere", order<U>, width);
         for (std::size_t i = 0; i < mesh.size(); ++i) {
             double const center = 1 - 3 * speed / mesh[i].side;
             for (std::size_t k = 0; k < U{}.size(); ++k) trial[i][k] = center * state[i][k];
@@ -209,6 +295,14 @@ struct Reference {
                     Index origin = a.base;
                     origin[axis] += sign < 0 ? -1 : a.side;
                     if (origin[axis] < 0 || origin[axis] >= n) {
+                        if (!power.empty()) {
+                            auto x = a.x;
+                            x[axis] += sign;
+                            U incoming = bulbState<U>(setup[a.side - 1], x);
+                            v::add(incoming, -sign, v::fluxes(incoming, false)[axis]);
+                            v::add(trial[i], .5 * speed / a.side, incoming);
+                            packet[0] -= incoming[0];
+                        }
                         escaped[2 * axis + (sign > 0)] += .5 * dt * h * h * a.side * a.side * packet[0];
                         continue;
                     }
@@ -242,7 +336,20 @@ struct Reference {
         state.swap(trial);
         for (std::size_t i = 0; i < mesh.size(); ++i) {
             double const width = h * mesh[i].side;
-            emitted += width * width * width * ratio * source(state[i], mesh[i].chi, dt / ratio);
+            if (power.empty()) {
+                emitted += width * width * width * ratio * source(state[i], mesh[i].chi, dt / ratio);
+            } else {
+                // Independently damp deviations from an isotropic tensor.
+                double const e = dt * power[i] / ratio;
+                double const depth = 5 * dt / ratio;
+                auto& u = state[i];
+                for (std::size_t f = 1; f < u.size(); ++f) {
+                    double const iso = (f == 4 || f == 7) ? 1. / 3 : 0.;
+                    u[f] = (u[f] + iso * (e + depth * (u[0] + e))) / (1 + depth);
+                }
+                u[0] += e;
+                emitted += width * width * width * dt * power[i];
+            }
         }
     }
 };
@@ -250,8 +357,9 @@ struct Reference {
 // Each owner checks all its own leaves. Check every restricted field
 // on the console. Repeat a rejected step collectively.
 template <class U>
-bool mixed(bool tree) {
-    Job const job{12, 2, tree, tree, .08, tree ? 2. : 1., tree ? .5 : .25, 0, false, true};
+bool mixed(bool tree, bool bulb = false) {
+    double const ratio = tree ? 2. : 1.;
+    Job const job{12, 2, tree, tree && !bulb, .08, ratio, ratio * (bulb ? .06 : .25), 0, false, true, bulb};
     s::Grid<U> grid(job);
     bool const root = !d::rank();
     Reference<U> ref(grid);
@@ -300,7 +408,7 @@ bool mixed(bool tree) {
             int const j = x[0] / 2 + n * (x[1] / 2 + n * (x[2] / 2));
             double const w = a.side == 1 ? .125 : 1.;
             v::add(expected[j], w, ref.state[i]);
-            rho[j] += w * (a.chi != 0);
+            if (!bulb) rho[j] += w * (a.chi != 0);
         }
         long double energy = 0;
         std::array<double,3> flux{};
@@ -322,22 +430,34 @@ bool mixed(bool tree) {
                     std::abs(u[18] - oppositeY[18]) < 2.e-11;
             }
         }
-        energy *= 64.L * job.ratio / (n*n*n);
+        energy *= (bulb ? 8.L : 64.L) * job.ratio / (n*n*n);
+        if (bulb) {
+            ok &= std::abs(rows.source - .01 * job.end) < 1.e-14 &&
+                std::abs(rows.initial - ref.initial) < 1.e-13 && grid.steps() == 3;
+        }
         ok &= flux[0] > 0 && std::abs(flux[0]-flux[1]) < 2.e-11 && std::abs(flux[0]-flux[2]) < 2.e-11;
         if constexpr (order<U> > 1) ok &= transverse > 0;
         if constexpr (order<U> == 4) {
             ok &= fourth > 1.e-10;
             std::printf("M4 common off-axis Rxxxy/Rxxxz peak=%.9g\n", fourth);
         }
-        ok &= std::abs(energy + rows.escape - rows.source) < 1.e-12 &&
+        ok &= std::abs(energy - rows.initial + rows.escape - rows.source) < 1.e-12 &&
             std::abs(rows.source - ref.emitted) < 2.e-11 && std::abs(rows.escape - esc) < 2.e-11;
         std::printf("sphere M%d tree=%d max=%.3g seam=%.6g src=%.12Lg escape=%.8Lg "
             "balance=%.3Lg flux=%.8g Pxy=%.6g\n", order<U>, tree, worst, peak, rows.source, rows.escape,
-            energy + rows.escape - rows.source, flux[0], transverse);
+            energy - rows.initial + rows.escape - rows.source, flux[0], transverse);
     });
     if (root) {
         stats.print(grid.steps(), order<U>);
-        ok &= stats.fine > 0 && stats.fine < stats.cells && stats.corrected > 0;
+        ok &= stats.fine > 0 && stats.fine < stats.cells && (bulb ? !stats.corrected : stats.corrected > 0);
+        if (bulb) {
+            ok &= stats.cells == (tree ? 2176u : 5312u) && stats.fine == (tree ? 512u : 4096u);
+            if (d::sites() > 1) {
+                auto const donors = d::sites() == 2 ? (tree ? 517 : 1106) : (tree ? 845 : 2042);
+                ok &= stats.bytes == 4 * donors * U{}.size() * sizeof(double) &&
+                    stats.packets == 4 * d::sites() * (d::sites() - 1);
+            }
+        }
         if (d::sites() > 1)
             ok &= peak > 0 && stats.active > 0 && stats.faces >= stats.mixed && stats.mixed > 0 &&
                 stats.bytes > 0 && stats.packets > 0 && stats.outputPackets == d::sites()-1;
@@ -425,9 +545,32 @@ bool largeRatio() {
         std::abs(emitted - control.source()) < 1.e-13;
 }
 
-bool verify(bool fourth) {
+bool verify(bool fourth, bool bulb) {
     bool ok = negative();
+    if (bulb) {
+        Job job{8, 2, true, false, .08, 1., .06};
+        job.equilibrium = true;
+        job.opaque = d::rank() + 1 == d::sites();
+        try {
+            s::Grid<v::M1> invalid(job);
+            ok = false;
+        } catch (std::invalid_argument const&) {}
+        if (d::sites() > 1) {
+            job.opaque = false;
+            job.equilibrium = d::rank() == 0;
+            try {
+                s::Grid<v::M1> mismatch(job);
+                ok = false;
+            } catch (std::invalid_argument const&) {}
+        }
+        if (d::sites() == 1) ok &= angular() && largeRatio<v::M4>();
+    }
     auto const check = [&]<class U>() {
+        if (bulb) {
+            ok &= bulbUniform<U>();
+            for (bool tree : {false, true}) ok &= mixed<U>(tree, true);
+            return;
+        }
         if (d::sites() == 1 && !largeRatio<U>()) {
             ok = false;
             return;
@@ -459,16 +602,18 @@ int main(int argc, char** argv) {
     options.add_options()("sites", hpx::program_options::value<int>()->default_value(1),
         "Expected number of HPX localities");
     options.add_options()("m4", "Run the full angular M4 controls");
+    options.add_options()("equilibrium", "Check the Gaussian scattering sphere");
     params.desc_cmdline = options;
     return hpx::init([](hpx::program_options::variables_map& vm) {
         auto const sites = amr::distributed::sites();
         bool ok = sites <= 3 && int(sites) == vm["sites"].as<int>();
         if (ok) {
             bool const fourth = vm.count("m4");
+            bool const bulb = vm.count("equilibrium");
             std::vector<hpx::future<bool>> results;
             for (auto const& peer : hpx::find_remote_localities())
-                results.push_back(hpx::async<checkSphereAction>(peer, fourth));
-            ok = sphere_test::verify(fourth);
+                results.push_back(hpx::async<checkSphereAction>(peer, fourth, bulb));
+            ok = sphere_test::verify(fourth, bulb);
             for (auto& result : results) ok &= result.get();
         }
         hpx::finalize();

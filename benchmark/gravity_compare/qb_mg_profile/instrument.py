@@ -1,8 +1,19 @@
 """Instrument private build-tree copies of the distributed CPU multigrid code."""
 from pathlib import Path
+import subprocess
 import sys
 
-src, out = map(Path, sys.argv[1:])
+src, out = map(Path, sys.argv[1:3])
+
+
+def original(name):
+    # This study injects its own tree and strided owners. Instrument the
+    # pre-production implementation, including its matching packet format.
+    if len(sys.argv) == 4:
+        return (Path(sys.argv[3]) / name).read_text()
+    revision = "fae2fb6576bf4d939ab35c866b3f124a5be8aec3"
+    return subprocess.check_output(
+        ["git", "-C", str(src), "show", f"{revision}:src/{name}"], text=True)
 
 
 def edit(s, a, b):
@@ -16,11 +27,11 @@ def enter(s, signature, statement):
     return s[:i] + "\n        " + statement + s[i:]
 
 
-code = (src / "amr_poisson.cpp").read_text()
-level = (src / "amr_poisson_level.ipp").read_text()
-access = (src / "amr_poisson_access.ipp").read_text()
-faces = (src / "amr_poisson_isolated.ipp").read_text()
-channel = (src / "amr_poisson_channels.ipp").read_text()
+code = original("amr_poisson.cpp")
+level = original("amr_poisson_level.ipp")
+access = original("amr_poisson_access.ipp")
+faces = original("amr_poisson_isolated.ipp")
+channel = original("amr_poisson_channels.ipp")
 
 # Link the MG-only probe independently of the uninstrumented FFT comparison.
 flag = "#ifdef OCTOII_DISTRIBUTED_GRAVITY"

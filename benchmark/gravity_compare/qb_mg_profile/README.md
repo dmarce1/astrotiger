@@ -1,5 +1,11 @@
 # Why distributed multigrid saturates on Queen Bee
 
+The [production comparison](../qb_multigrid/trees.md) follows this
+profiling study. To keep the original controls independent, the probe
+reads the pre-tree multigrid sources from Git at `fae2fb65`. For a
+source archive or shallow clone, pass `-DREFERENCE_SRC=/path/to/src`
+with that revision’s `amr_poisson.cpp` and four matching `.ipp` files.
+
 **The first bottleneck is the serial path through the slabs.** At 128³
 and 64 workers, parallelizing scalar sums cut the periodic probe from
 93.27 to 52.53 ms **without removing a single send or byte**. Isolated

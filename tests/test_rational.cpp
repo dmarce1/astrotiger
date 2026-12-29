@@ -28,6 +28,19 @@ static_assert(Rational(lo) - Rational(lo) == 0);
 static_assert(Rational(hi - 1, hi) > Rational(hi - 2, hi - 1));
 static_assert(Rational(hi, 2) + Rational(hi, 2) == hi);
 
+TEST(RationalCoefficients, RoundTheRatioOnce) {
+    constexpr auto n = 1LL << 53;
+    constexpr double belowOne = 0x1.fffffffffffffp-1;
+    EXPECT_EQ(double(Rational(n, n + 1)), belowOne);
+    EXPECT_EQ(double(Rational(n + 1, n)), 1.);
+    EXPECT_EQ(double(Rational(n + 3, n)), 0x1.0000000000002p0);
+    // Less than half a long-double ulp below the midpoint.
+    EXPECT_EQ(double(Rational(2 * n - 2, 2 * n - 1)), belowOne);
+    EXPECT_EQ(double(Rational(2 - 2 * n, 2 * n - 1)), -belowOne);
+    EXPECT_EQ(double(Rational(1, hi)), 0x1p-63);
+    EXPECT_EQ(double(Rational(lo, 1)), -0x1p63);
+}
+
 TEST(RationalCoefficients, CheckedAfterReduction) {
     EXPECT_THROW((void)Rational(UINT64_MAX), std::overflow_error);
     EXPECT_THROW((void)Rational(1, 0), std::domain_error);

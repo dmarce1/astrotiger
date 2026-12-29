@@ -239,7 +239,7 @@ def check_equilibrium_sphere(records):
             check(f"problem={name} " in log and f"amr dimensions=1 layout={layout} " in log
                   and f"angular_degree={degree}" in log and float(fields["deposited"]) > 0
                   and abs(float(fields["energy_residual"])) < 1e-10, f"Wrong source budget for {alias}")
-    for prefix in ("subcritical_shock", "supercritical_shock", "radiating_blast", "equilibrium_sphere_3d"):
+    for prefix in ("subcritical_shock", "supercritical_shock", "radiating_blast", "ensman_heating_3d", "ensman_cooling_3d"):
         check(not records[prefix + "_m1"]["distributed_amr"], f"Unexpected AMR route for {prefix}")
     base = ["--run.problem=equilibrium-sphere", "--amr.levels=1", "--amr.regridInterval=0"]
     invoke(*base, "--amr.subcycle=true", rejection="--amr.subcycle=false")
@@ -283,7 +283,8 @@ def check_volume_moment(records, prefix, degree):
     row = records[name]
     exchange = prefix == "radiation"
     sphere = prefix == "emitting_sphere"
-    width = 8 if exchange or sphere else 12 if prefix == "marshak" else 16
+    equilibrium = prefix == "equilibrium_sphere"
+    width = 8 if exchange or sphere or equilibrium else 12 if prefix == "marshak" else 16
     check(row["driver"] == "runVolumeRadiation" and row["default_order"] == 1
           and row["default_width"] == width and row["modes"] == (["opaque"] if sphere else [])
           and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
@@ -308,12 +309,12 @@ def check_volume_moment(records, prefix, degree):
         args = {"run.problem": alias.replace("_", "-")}
         if i:
             args.update({"amr.layout": "octree", "amr.blockSize": 2, "radiation.clightRsla": 2, "run.finalTime": 0.12})
-        if sphere:
+        if sphere or equilibrium:
             args["grid.cellsPerAxis"] = 12
-            if i:
+            if sphere and i:
                 args["run.mode"] = "opaque"
         log = run(**args)
-        check(f"problem={name} " in log and f"width={12 if sphere else 24} order=1 " in log and f"volume_m{degree} " in log
+        check(f"problem={name} " in log and f"width={12 if sphere or equilibrium else 24} order=1 " in log and f"volume_m{degree} " in log
               and "backend=cpu" in log and "radiation_integral=" in log, f"Wrong AMR route for {alias}")
         if prefix == "marshak":
             fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
@@ -324,12 +325,23 @@ def check_volume_moment(records, prefix, degree):
             total = args.get("radiation.clightRsla", 1) * float(fields["radiation_integral"])
             check(total > 0 and abs(total + float(fields["escape_integral"]) -
                                     float(fields["source_integral"])) < 1e-8, f"Wrong source budget for {name}")
+        if equilibrium:
+            fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+            delta = args.get("radiation.clightRsla", 1) * float(fields["radiation_integral"])
+            delta -= float(fields["initial_integral"])
+            source = 0.01 * args.get("run.finalTime", flags["run.finalTime"])
+            check(abs(float(fields["source_integral"]) - source) < 1e-12
+                  and abs(delta + float(fields["escape_integral"]) - source) < 1e-8
+                  and abs(float(fields["energy_residual"])) < 1e-10, f"Wrong equilibrium budget for {name}")
         if prefix == "su_olson":
             fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
             expected = 450 * args.get("run.finalTime", flags["run.finalTime"])
             check(abs(float(fields["source_integral"]) - expected) < 1e-10
                   and float(fields["boundary_left"]) == float(fields["boundary_right"]) == 0,
                   f"Wrong source or reflecting boundaries for {name}")
+    if equilibrium:
+        run("requires FV", **{"run.mode": "opaque"})
+        run("does not support periodic checkpoints", **{"checkpoint.interval": 1})
     run("amr.levels=1", **{"amr.layout": "octree", "amr.levels": 0})
     run("even block size", **{"amr.layout": "octree", "amr.blockSize": 3})
     for key, value, reason in [
@@ -714,12 +726,25 @@ def check_resident_fld():
         invoke(*base, distributed, "--" + key, rejection=reason)
 
 
+def check_volume_moments(records):
+    for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak", "su_olson", "emitting_sphere",
+                   "equilibrium_sphere"):
+        for degree in (1, 2, 3):
+            check_volume_moment(records, prefix, degree)
+    check_volume_moment(records, "emitting_sphere", 4)
+
+
 def main():
+    suite = sys.argv[2:]
+    check(suite in ([], ["--core"], ["--volume-moments"]), "Unknown catalog suite")
     data = json.loads(invoke("--run.catalog"))
     check(data["schema"] == 1 and data["normalize_hyphens"], "Unexpected schema")
     records = {r["name"]: r for r in data["problems"]}
     check(len(records) == len(data["problems"]), "Duplicate catalog name")
     check(data["distributed_amr_basis"] == "dispatch", "Catalog is not a verification report")
+    if suite == ["--volume-moments"]:
+        check_volume_moments(records)
+        return
     listed = [line.split() for line in invoke("--run.listProblems").splitlines()[1:] if line]
     available = {k for k, r in records.items() if r["available"]}
     check(len(listed) == len(available) and {r[0] for r in listed} == available, "Listings differ")
@@ -787,10 +812,8 @@ def main():
         check_marshak(records, degree)
     for degree in (2, 3, 4):
         check_axial_gaussian(records, degree)
-    for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak", "su_olson", "emitting_sphere"):
-        for degree in (1, 2, 3):
-            check_volume_moment(records, prefix, degree)
-    check_volume_moment(records, "emitting_sphere", 4)
+    if suite != ["--core"]:
+        check_volume_moments(records)
     check_fixed_pn(records, "gaussian_pulse_p1")
     check_fixed_pn(records, "gaussian_pulse_3d_p1")
     for prefix in ("gaussian_pulse", "radiation"):

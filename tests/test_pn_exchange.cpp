@@ -1,4 +1,5 @@
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
@@ -25,7 +26,13 @@ void checkStage(int n, double velocity, double dt, double ratio, Opacities opaci
     for (int l = 1; l <= n; ++l) {
         u[l] = .1 * u[l - 1];
     }
+    auto stage = u;
+    auto material = gas;
+    std::vector<double> stageRate(n + 1);
+    radiation::pnStage(stage, stageRate, material, rho, mu, opacity, gammaGas, dt, ratio);
     radiation::pnStageRate(u, rate, gas, rho, mu, opacity, gammaGas, dt, ratio);
+    if (stageRate != rate)
+        throw std::runtime_error("P_N in-place solve changed the rate");
     for (int l = 0; l <= n; ++l) {
         u[l] += dt * rate[l];
     }
@@ -33,6 +40,12 @@ void checkStage(int n, double velocity, double dt, double ratio, Opacities opaci
         gas[0] -= ratio * dt * rate[1] / c.c;
     }
     gas[3] -= ratio * dt * rate[0];
+    for (int l = 0; l <= n; ++l)
+        if (!(std::abs(stage[l] - u[l]) < 3.e-14 * u[0]))
+            throw std::runtime_error("P_N stage and rate disagree");
+    if (!(std::abs(gas[3] - material[3]) < 3.e-14 * gas[3] &&
+            std::abs(gas[0] - material[0]) < 3.e-14))
+        throw std::runtime_error("P_N exchange lost gas conservation");
     double const b = gas[0] / (rho * c.c);
     double const thermal = gas[3] / rho - .5 * b * b * c.c * c.c;
     if (!(thermal > 0 && u[0] > 0 && std::abs(b) < 1)) {
@@ -69,6 +82,62 @@ void checkStage(int n, double velocity, double dt, double ratio, Opacities opaci
     }
 }
 
+void checkResidualStage() {
+    auto const c = getCodeConstants();
+    // The nonzero flux changes E and the shear only to second order in
+    // the tiny velocity. Their leading terms damp by 1/(1 + chi*c/R).
+    constexpr double chi = 0x1p62, ratio = 4;
+    double const damping = 1 / (1 + chi * c.c / ratio);
+    for (bool absorption : {false, true}) {
+        std::array<double, 4> gas{0, 0, 0, 1};
+        std::array<double, 3> u{.25, 0x1p-80, .03125}, rate{};
+        radiation::pnStage(u, rate, gas, 1, 1.e-20,
+            {absorption ? chi : 0., chi, absorption ? 0. : chi}, 2, 1, ratio);
+        double const energy = absorption ? .25 * damping : .25;
+        if (!(std::abs(u[0] / energy - 1) < 2.e-14 &&
+                std::abs(u[2] / (.03125 * damping) - 1) < 2.e-14 &&
+                std::abs(gas[3] + ratio * u[0] - 2) < 2.e-14 &&
+                std::abs((gas[0] * c.c / ratio + u[1]) / 0x1p-80 - 1) < 2.e-14))
+            throw std::runtime_error("P_N lost a stiff nonstationary moment");
+    }
+    // Planck absorption controls E even at a different Rosseland depth.
+    for (double extinction : {.5, 2.}) {
+        std::array<double, 4> gas{0, 0, 0, 1};
+        std::array<double, 2> u{.25, 0x1p-80}, rate{};
+        radiation::pnStage(u, rate, gas, 1, 1.e-20, {chi, extinction, 0}, 2, 1, 1);
+        if (!(std::abs(u[0] * (1 + chi * c.c) / .25 - 1) < 2.e-14))
+            throw std::runtime_error("P_N lost residual energy with unequal opacities");
+    }
+    // The quartic leaves less than one ulp of the initial gas energy.
+    std::array<double, 4> gas{0, 0, 0, 1};
+    std::array<double, 2> u{.5, 0x1p-80}, rate{};
+    double const mu = 0x1p60 * c.kB / (c.amu * std::sqrt(std::sqrt(c.aR)));
+    radiation::pnStage(u, rate, gas, 1, mu, {1, 1, 0}, 2, 1, 1);
+    double const expected = 0x1p-60 * std::sqrt(std::sqrt(2.5));
+    if (!(std::abs(gas[3] / expected - 1) < 2.e-14 && std::abs(u[0] - 1.5) < 2.e-14))
+        throw std::runtime_error("P_N lost residual material heat");
+}
+
+void checkTemperatureScale() {
+    auto const c = getCodeConstants();
+    // Reciprocal scalings of mu and heat keep a_R T^4 = 1. At very
+    // small dt, neither the heat nor radiation changes by a single ulp.
+    for (int n : {0, 1, 4}) {
+        std::vector<double> u(n + 1), rate(n + 1);
+        u[0] = .5;
+        for (double scale : {0x1p-300, 1., 0x1p300}) {
+            double const mu = c.kB / (c.amu * std::sqrt(std::sqrt(c.aR))) / scale;
+            for (double dt : {0., 0x1p-400}) {
+                std::feclearexcept(FE_ALL_EXCEPT);
+                radiation::pnStageRate(u, rate, {0., 0., 0., scale}, 1, mu, {1, 1, 0}, 2, dt, 1);
+                if (std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO) ||
+                    !(std::abs(rate[0] / c.c - .5) < 2.e-14))
+                    throw std::runtime_error("P_N heat scaling changed a finite emission rate");
+            }
+        }
+    }
+}
+
 void checkScattering() {
     // The tiny shear is below an ulp of E. Stationary pure scattering
     // leaves E invariant and damps each nonzero mode independently.
@@ -92,6 +161,8 @@ void checkScattering() {
 }    // namespace
 
 int main() {
+    checkResidualStage();
+    checkTemperatureScale();
     checkScattering();
     for (double const ratio : {1., 4.}) {
         for (double const dt : {0., 1.e-20, .25}) {

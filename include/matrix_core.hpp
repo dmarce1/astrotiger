@@ -6,56 +6,11 @@
 #include <cassert>
 #include <cstddef>
 #include <initializer_list>
-#include <limits>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
 
 #include "container_arithmetic.hpp"
-
-namespace matrix_detail {
-
-template <bool subtract, typename T>
-constexpr T entrySum(T const& a, T const& b) {
-    if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
-        T value;
-        if (subtract ? __builtin_sub_overflow(a, b, &value) : __builtin_add_overflow(a, b, &value))
-            throw std::overflow_error("Integer matrix sum out of range");
-        return value;
-    } else if constexpr (subtract) {
-        return a - b;
-    } else {
-        return a + b;
-    }
-}
-
-template <typename T>
-constexpr T entryNegation(T const& x) {
-    if constexpr (std::is_integral_v<T>)
-        return entrySum<true>(T(0), x);
-    else
-        return -x;
-}
-
-template <typename Result, typename T, typename S>
-constexpr Result entryQuotient(T const& x, S const& divisor) {
-    if constexpr (std::is_integral_v<T> && std::is_integral_v<S>) {
-        if (divisor == 0)
-            throw std::domain_error("Integer matrix division by zero");
-        if constexpr (std::is_signed_v<T> != std::is_signed_v<S>) {
-            // Usual arithmetic conversions can turn a negative operand unsigned.
-            using Wide = std::conditional_t<(sizeof(T) < 8 && sizeof(S) < 8), long long, __int128_t>;
-            return container_detail::checkedEntry<Result>(Wide(x) / Wide(divisor));
-        } else if constexpr (std::is_signed_v<T> &&
-                             std::numeric_limits<Result>::digits == std::numeric_limits<T>::digits) {
-            if (divisor == -1 && x == std::numeric_limits<T>::min())
-                throw std::overflow_error("Integer matrix quotient out of range");
-        }
-    }
-    return x / divisor;
-}
-
-}    // namespace matrix_detail
 
 template <typename Type, int rows, int columns>
 struct Matrix;
@@ -198,7 +153,7 @@ struct Matrix {
     constexpr Matrix operator/(Type const& a) const {
         Matrix B;
         for (size_t k = 0; k < size(); k++) {
-            B.values_[k] = matrix_detail::entryQuotient<Type>(values_[k], a);
+            B.values_[k] = container_detail::entryQuotient<Type>(values_[k], a);
         }
         return B;
     }
@@ -209,7 +164,7 @@ struct Matrix {
     constexpr Matrix operator-() const {
         Matrix B;
         for (size_t k = 0; k < size(); k++) {
-            B.values_[k] = matrix_detail::entryNegation(values_[k]);
+            B.values_[k] = container_detail::entryNegation(values_[k]);
         }
         return B;
     }
@@ -217,7 +172,7 @@ struct Matrix {
     constexpr Matrix operator+(Matrix const& A) const {
         Matrix B;
         for (size_t k = 0; k < size(); k++) {
-            B.values_[k] = matrix_detail::entrySum<false>(values_[k], A.values_[k]);
+            B.values_[k] = container_detail::entrySum<false>(values_[k], A.values_[k]);
         }
         return B;
     }
@@ -225,7 +180,7 @@ struct Matrix {
     constexpr Matrix operator-(Matrix const& A) const {
         Matrix B;
         for (size_t k = 0; k < size(); k++) {
-            B.values_[k] = matrix_detail::entrySum<true>(values_[k], A.values_[k]);
+            B.values_[k] = container_detail::entrySum<true>(values_[k], A.values_[k]);
         }
         return B;
     }
@@ -354,7 +309,7 @@ struct Matrix<Type, rows, 1> {
     constexpr Matrix operator/(Type const& a) const {
         Matrix B;
         for (size_t k = 0; k < size(); k++) {
-            B.values_[k] = matrix_detail::entryQuotient<Type>(values_[k], a);
+            B.values_[k] = container_detail::entryQuotient<Type>(values_[k], a);
         }
         return B;
     }
@@ -365,21 +320,21 @@ struct Matrix<Type, rows, 1> {
     constexpr Matrix operator-() const {
         Matrix B;
         for (size_t k = 0; k < size(); k++) {
-            B.values_[k] = matrix_detail::entryNegation(values_[k]);
+            B.values_[k] = container_detail::entryNegation(values_[k]);
         }
         return B;
     }
     constexpr Matrix operator+(Matrix const& A) const {
         Matrix B;
         for (size_t k = 0; k < size(); k++) {
-            B.values_[k] = matrix_detail::entrySum<false>(values_[k], A.values_[k]);
+            B.values_[k] = container_detail::entrySum<false>(values_[k], A.values_[k]);
         }
         return B;
     }
     constexpr Matrix operator-(Matrix const& A) const {
         Matrix B;
         for (size_t k = 0; k < size(); k++) {
-            B.values_[k] = matrix_detail::entrySum<true>(values_[k], A.values_[k]);
+            B.values_[k] = container_detail::entrySum<true>(values_[k], A.values_[k]);
         }
         return B;
     }
@@ -504,21 +459,21 @@ struct Matrix<Type, 1, 1> {
         return B;
     }
     constexpr Matrix operator/(Type const& a) const {
-        return Matrix(matrix_detail::entryQuotient<Type>(value_, a));
+        return Matrix(container_detail::entryQuotient<Type>(value_, a));
     }
 
     constexpr Matrix operator+() const {
         return *this;
     }
     constexpr Matrix operator-() const {
-        return Matrix(matrix_detail::entryNegation(value_));
+        return Matrix(container_detail::entryNegation(value_));
     }
 
     constexpr Matrix operator+(Matrix const& A) const {
-        return Matrix(matrix_detail::entrySum<false>(value_, A.value_));
+        return Matrix(container_detail::entrySum<false>(value_, A.value_));
     }
     constexpr Matrix operator-(Matrix const& A) const {
-        return Matrix(matrix_detail::entrySum<true>(value_, A.value_));
+        return Matrix(container_detail::entrySum<true>(value_, A.value_));
     }
 
     constexpr bool operator==(Matrix const& A) const {
@@ -567,7 +522,7 @@ constexpr auto operator/(Matrix<T, R, C> const& a, S scale) {
     Matrix<decltype(T{} / scale), R, C> result;
     for (int i = 0; i < R; ++i) {
         for (int j = 0; j < C; ++j) {
-            result(i, j) = matrix_detail::entryQuotient<decltype(T{} / scale)>(a(i, j), scale);
+            result(i, j) = container_detail::entryQuotient<decltype(T{} / scale)>(a(i, j), scale);
         }
     }
     return result;
@@ -589,8 +544,8 @@ template <typename T, int R, int C, typename S>
 constexpr auto& operator/=(Matrix<T, R, C>& a, S scale) {
     for (int i = 0; i < R; ++i) {
         for (int j = 0; j < C; ++j) {
-            if constexpr (std::is_integral_v<T> && std::is_integral_v<S>)
-                a(i, j) = matrix_detail::entryQuotient<T>(a(i, j), scale);
+            if constexpr (std::is_integral_v<T>)
+                a(i, j) = container_detail::entryQuotient<T>(a(i, j), scale);
             else
                 a(i, j) /= scale;
         }
