@@ -151,3 +151,135 @@ The checker rejected a wrong driver, a zero face-value count, a
 missing arm, a skipped abort, changed traffic and a missing rollback.
 The executable rejected `--post --reverse` on one locality and
 `--post` with the step-334 file substituted for step 340.
+
+## Changing the number of owners
+
+The `--resize` generator option reuses the same W8 CT solver, level cut
+and vote protocol. The [AMReX checkpoint example](https://amrex-codes.github.io/amrex/tutorials_html/GuidedTutorials.html)
+reassigns mesh boxes on restart. [Parthenon](https://doi.org/10.1177/10943420221143775)
+likewise supports restarting with a different worker count. Here the
+one-locality path uses the original serial face-neighbor redistribution.
+Two localities use the HPX donor protocol. A restart can thus change both
+the distribution and the code path for the next recovery.
+
+The two controls start at step 340, save step 356 and advance to step 372.
+The new single-locality control supplies the seed for the 1→2 restart.
+The earlier uninterrupted **two-locality** control supplies its final
+step-356 file for the 2→1 restart. The new two-locality control also
+writes step 356 independently. All three files match byte for byte.
+Each restart directory has access to just one seed. The [checker](amr_mhd_donor_resize_check.py)
+checks file identity as well as contents, so substituting a link to the
+wrong producer fails even when its bytes agree.
+
+Both restart directions first try a malformed input in a fresh process.
+The one-locality driver rejects a file with the step-340 time. The
+two-locality driver on locality 1 rejects a serial seed with an extra byte.
+Both launches must fail for the specific reason before the first replay
+or donor arm and leave no endpoint file. Replace only the input and launch
+again in the same directory. The refusals test file validation, separately
+from the overdraw, abort and stale-decision checks during recovery.
+
+### Reproducing the owner-count change
+
+Keep the work directory from the first experiment as `previous`.
+Use absolute paths for it, the repository `root` and the original CMake
+`recipe`. Repeat the build commands above in a fresh work directory with
+`--resize` appended to the Python generator command. From that new work
+directory prepare the controls and the first refusal.
+
+```sh
+ln -s "$previous" prior
+ln -s "$previous/full.log" prior.full
+mkdir -p serial/{one,shrink} owners/{full,grow}
+ln -s "$previous/one/sheet340.bin" serial/one/sheet340.bin
+ln -s "$previous/full/sheet340.bin" owners/full/sheet340.bin
+ln -s "$previous/full/sheet340.bin" serial/shrink/sheet356.bin
+```
+
+Use the same HPX settings and common arguments as above, changing only
+the endpoint to `--sheet-checkpoint=372`. Run in the order below. Capture
+both output streams in the indicated logs relative to the new work root.
+Each launch starts in the indicated working directory.
+
+| Directory | Extra arguments | Expected outcome | Log |
+|---|---|---|---|
+| `serial/one` | `--sites=1` | Control completes | `serial.one` |
+| `serial/shrink` | `--sites=1 --post` | Wrong time refused | `serial.bad_one` |
+
+```sh
+test ! -e serial/shrink/end.bin
+ln -sfn "$previous/full/end.bin" serial/shrink/sheet356.bin
+cp serial/one/sheet356.bin owners/grow/sheet356.bin
+printf x >> owners/grow/sheet356.bin
+```
+
+| Directory | Extra arguments | Expected outcome | Log |
+|---|---|---|---|
+| `serial/shrink` | `--sites=1 --post` | 2→1 completes | `serial.shrink` |
+| `owners/grow` | `--sites=2 --post --reverse` | Trailing data refused | `owners.bad_two` |
+
+```sh
+test ! -e owners/grow/end.bin
+mv owners/grow/sheet356.bin owners/grow/trailing.bin
+ln -s ../../serial/one/sheet356.bin owners/grow/sheet356.bin
+```
+
+| Directory | Extra arguments | Expected outcome | Log |
+|---|---|---|---|
+| `owners/grow` | `--sites=2 --post --reverse` | 1→2 completes | `owners.grow` |
+| `owners/full` | `--sites=2` | Control completes | `owners.full` |
+
+```sh
+python3 -B "$root/benchmark/amr_mhd_donor_resize_check.py" prior serial owners
+```
+
+### Owner-count results on MrCharlie
+
+All four step-372 files matched exactly at t = 0.10757156819112565.
+The SHA-256 was
+`070071c795dff76b99b2a9b99fa620b5bc147703dc48695778d04152450da67b`.
+Both one-locality runs recorded zero solver traffic and no donor messages.
+The table gives two-locality totals including failed trials and the
+separate recovery probes. The restarted suffix overlaps the full run.
+
+| Quantity | Steps 341–372 | 1→2 steps 357–372 |
+|---|---:|---:|
+| RK calls / fully exhausted calls | 44 / 12 | 22 / 6 |
+| Restored stage vetoes | 362 | 180 |
+| Owner stage evaluations | 458 | 228 |
+| Returned faces / coarse-fine faces | 351,744 / 234,496 | 175,104 / 116,736 |
+| Face values compared bitwise | 21,808,128 | 10,856,448 |
+| Solver bytes / buffers | 954,451,280 / 1,832 | 475,143,456 / 912 |
+| Included exhausted bytes / buffers | 300,055,680 / 576 | 150,027,840 / 288 |
+| Cross-owner requests / mean debits / mode fits | 160 / 112 / 48 | 96 / 64 / 16 |
+| Integrated energy transferred | 1.1014345000e−5 | 6.5085843832e−6 |
+| Successful vote bytes alone | 6,357 | 2,844 |
+| Extra recovery bytes / packets | 14,719 / 148 | 6,868 / 80 |
+
+The new interval includes four recoveries at steps 359, 364, 368 and 372.
+They involved 16, 32, 16 and 32 cross-owner requests respectively. Each
+used 16 coarse donors and step 364 also corrected 16 mode sets. The largest
+absolute proposal residual was 1.596e−16 in fine-cell units. The peak
+driver proposal vector capacity grew to 32,256 bytes. The coarse snapshot
+stayed at 397,312 bytes, with at most 1,536 bytes of undo entries.
+Each restart read the same 4,313,096-byte native format.
+
+Both controls and both restarts reported integral drift 1.998e−15
+and divergence 1.341e−15 in their checkpoint summaries. The maximum
+normal jump over accepted states was 6.147e−15 for the full window
+and 5.194e−15 for the restarted suffix. Minimum accepted node pressures
+were 3.518e−10 at native nodes and 0.00140336 on subfaces. Including
+intermediate completed stages and rollbacks, the pressure minima were
+2.935e−10 and 0.00140329. The largest call-relative integral drift,
+divergence and normal jump on those scans over the full window were
+3.553e−15, 1.384e−15 and 6.147e−15.
+
+The new uninterrupted run repeated 1,905 records from the previous
+two-owner trajectory. The restarted suffix repeated 958 records for
+2→1 and 2,144 for 1→2, including 180 restored vetoes in each. The
+serial and owner paths agreed on 1,669 numerical records over the
+full window and 890 after the split. Twelve altered fixtures failed
+the checker, including a link to the wrong producer, work reported
+after a failed load, a skipped abort and a single changed endpoint bit.
+The earlier limitations on fixed geometry, cold restart and live peers
+still apply.
