@@ -375,11 +375,46 @@ namespace {
     constexpr double odIonization = 13.029 * 1.602176634e-12 / k;
     constexpr double hdoIonization = 101840.1 * hc, d2oIonization = 101915.2 * hc;
 
+    // 0 K, CO + H+ -> HCO+. Hydron, CO and oxomethylium, J/mol.
+    // https://atct.anl.gov/Thermochemical%20Data/version%201.202/
+    // The D shift is the zero-point difference on the same potential.
+    // Mladenovic & Roueff (2014), Table 1, https://arxiv.org/pdf/1404.5487#page=4
+    constexpr double formylAffinity = (1528084 - 113799 - 827766) / 8.314462618;
+    constexpr double deuteroformylAffinity = formylAffinity + (3524.60 - 2944.22) * hc;
+
+    // Spin-normalized linear singlet rotor and independent oscillators.
+    // Bound each ladder separately at the CO + ion threshold to keep
+    // the high-temperature sum finite. The bend is doubly degenerate.
+    Internal formylSpectrum(double t, double binding, double mhz, std::array<double, 3> modes) {
+        double const theta = planck * 1.e6 * mhz / k;
+        Internal q{t / theta, t, 1};
+        // A ladder of N states contributes (1-exp(-N x))/(1-exp(-x)).
+        // Differentiate the same factors for excitation and Cv.
+        auto const factor = [&](double level, int power) {
+            double const x = level / t;
+            double const base = -std::expm1(-x);
+            double const scale = std::abs(power) == 2 ? base * base : base;
+            q.sum = power > 0 ? q.sum / scale : q.sum * scale;
+            double const e = x < 1.e-4 ? 1 - x * (0.5 - x / 12) : x / std::expm1(x);
+            q.excitation += power * t * e;
+            q.cv += power * (x < 1.e-4 ? 1 - x * x / 12 : e * (x + e));
+        };
+        factor(binding, -1);    // Integrate the rotor up to the threshold.
+        for (int i = 0; i < 3; ++i) {
+            double const level = modes[i] * hc;
+            int const multiplicity = i == 1 ? 2 : 1;
+            factor(level, multiplicity);
+            factor(std::ceil(binding / level) * level, -multiplicity);
+        }
+        return q;
+    }
+
     struct Hydrogen {
         double h = 0, d = 0, he = 0, li = 0;    // Nuclei per unit mass in u, including ions
         double carbon = 0, oxygen = 0;
         Molecule co, oh, h2o, od, hdo, d2o;
         Molecule coPlus, ohPlus, h2oPlus, h3oPlus;
+        Molecule hcoPlus, dcoPlus;
         Molecule odPlus, hdoPlus, d2oPlus, h2doPlus, hd2oPlus, d3oPlus;
         bool heavyOxygenIons = false;
         bool oxygenIons = false;
@@ -428,6 +463,25 @@ namespace {
                         ohBinding, 2 * 9);
                     h2o = associationTriple(internal(water, t), n, t, hh.reducedMass,
                         reduced(2 * protium, o16), waterBinding, 4 * 9);
+                }
+                if (mix.sahaFormylIons && carbon > 0) {
+                    // C + O + H+ (or D+). The CO partition cancels
+                    // between CO formation and proton attachment.
+                    // CDMS entries 029507 and 030510, B0 in MHz.
+                    // Fundamentals in cm^-1, HCO+ and DCO+:
+                    // https://webbook.nist.gov/cgi/cbook.cgi?ID=C17030749&Mask=800
+                    // https://www.sciencedirect.com/science/article/pii/S1387380698141131
+                    // https://doi.org/10.1063/1.1379336
+                    if (h > 0) {
+                        auto const q = formylSpectrum(t, formylAffinity, 44594.43, {3088.74, 829.72, 2183.95});
+                        hcoPlus = associationTriple(q, n, t, reduced(12., o16), reduced(12. + o16, proton),
+                            coBinding + formylAffinity, 9 * 9);
+                    }
+                    if (d > 0) {
+                        auto const q = formylSpectrum(t, deuteroformylAffinity, 36019.77, {2584.56, 666., 1904.06});
+                        dcoPlus = associationTriple(q, n, t, reduced(12., o16), reduced(12. + o16, deuteron),
+                            coBinding + deuteroformylAffinity, 9 * 9);
+                    }
                 }
                 oxygenIons = mix.sahaOxygenIons && (carbon > 0 || h > 0);
                 // Ionization of a neutral molecule retains its translational
