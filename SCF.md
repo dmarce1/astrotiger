@@ -134,7 +134,7 @@ these commands use two different MESA files in a circular detached orbit.
   --scf.primary.mesaProfile=slow.data --scf.primary.mesaRotation=true
 
 ./octoII --run.problem=scf --run.mode=binary --grid.cellsPerAxis=128 \
-  --scf.size=.36 --scf.primary.fill=.95 --scf.secondary.fill=.95 \
+  --scf.size=.36 --scf.primary.fill=.96 --scf.secondary.fill=.96 \
   --scf.flowTolerance=.01 --scf.maxIterations=200 \
   --scf.primary.mesaProfile=slow.data --scf.primary.mesaRotation=true \
   --scf.secondary.mesaProfile=fast.data --scf.secondary.mesaRotation=true
@@ -145,13 +145,26 @@ For a reproducible pair, use the
 and [fast model](https://github.com/matteocantiello/pbh/blob/a6d3895b534d1caf5d2cdcb16a016a957280fb98/rotating/M=1.0_MBHf=-11_wk0.2/LOGS/profile2.data)
 from Cantiello's public MESA models. For the numerical checks we kept
 a single header `zone mass logR logRho logP omega j_rot` and just those
-columns. The single-star checks used all 3,867 and 3,862 zones respectively.
-For the 128³ binary use every sixteenth row starting with zone 1 and append
-the innermost row, giving 243 zones per component. This sampling changes
-the EOS interpolation and the inferred face masses. These
-are weakly differentially rotating solar-mass models with tiny central
-masses. The examples use the gas alone. The analytic regression profiles
-in `tests/test_scf.cpp` have stronger differential rotation.
+columns. Keep all 3,867 and 3,862 zones respectively. These are weakly
+differentially rotating solar-mass models with tiny central masses. The
+examples use the gas alone. The analytic regression profiles in
+`tests/test_scf.cpp` have stronger differential rotation.
+
+In the 128³ check above, $q=1$ and the two profiles share one orbital
+rate. The detached pair converged in 32 iterations with a density defect
+of $9.50\times10^{-6}$ and a virial error of $3.07\times10^{-4}$.
+
+| Component | Reference spin | Gas spin | Flow force | Flow divergence |
+| --- | ---: | ---: | ---: | ---: |
+| Primary | 3.52777e-8 | 3.52984e-8 | 1.26e-4 | 5.78e-3 |
+| Secondary | 6.94683e-8 | 6.94810e-8 | 5.19e-5 | 9.91e-4 |
+
+These are numerical checks in code units. For a smaller input, retain
+every sixteenth row starting with zone 1 and append the innermost row.
+With 243 zones per component and both fills set to 0.95 the pair converged
+in 36 iterations. The full-zone calculation at 0.95 reached the run
+time limit without a result. Sampling changes both the EOS interpolation
+and the estimated face masses.
 
 Use the same mass and radius units as for the particle fit. The reader
 prefers [MESA's face values](https://github.com/MESAHub/mesa/blob/4b42b0c06fbb621ff3b067df038387bca911b9f3/star/private/star_utils.f90#L1843-L1851)
