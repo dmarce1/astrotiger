@@ -103,10 +103,11 @@ static void solveStage(std::span<double const> u, std::span<double> rate,
         !std::all_of(u.begin(), u.end(), [](double x) { return std::isfinite(x); })) {
         throw std::domain_error("Invalid initial slab material");
     }
-    double const temperature = (gamma - 1) * mu * c.amu / c.kB * c.c * c.c;
-    double const blackbody = opacity.kappa == 0 ?
-        0 :
-        c.aR / unit * temperature * temperature * temperature * temperature;
+    // As in M2 exchange, the coefficient alone can exceed the double
+    // exponent range even when multiplying by heat^4 gives a finite source.
+    long double const blackbody = opacity.kappa == 0 ? 0 :
+        static_cast<long double>(c.aR) / unit *
+            sqr(sqr((gamma - 1) * static_cast<long double>(mu) * c.amu / c.kB * sqr(c.c)));
     if (u.size() == 1) {
         // M0 = P0. No momentum exchange or scattering contribution. Eliminate
         // E* = (E + k B*) / (1 + k) using conservation of Eg + R E.
@@ -199,11 +200,30 @@ static void solveStage(std::span<double const> u, std::span<double> rate,
                         stage[l] *= inv;
                     }
                 } else {
-                    for (std::size_t l = 0; l < rows.size(); ++l) {
-                        stage[l] += diagonalDt * rate[l];
+                    // At large optical depth dt*S can round to -u even
+                    // with nonzero flux. Use the solved X and Y directly.
+                    if (w > 1 || k > 1) {
+                        double const lambda = diagonalDt * lambdaRate;
+                        for (std::size_t l = k > w ? 1 : 0; l < rows.size(); ++l)
+                            stage[l] = unit * (inv * rows[l].x + lambda * rows[l].y);
+                        if (k > w) {
+                            // The Planck mean can exceed the Rosseland mean.
+                            // Then lambda may cancel X_0/(1+w). Instead form
+                            // J(stage) using cy + w*jy = (1+w)*q, and solve
+                            // J = (1+b^2/3)E - 2b(H - b*u_2/3) for E.
+                            double const j = q * jx / denom + fraction * B * jy;
+                            double const second = rows.size() > 2 ? stage[2] : 0;
+                            stage[0] = (unit * j + 2 * b * (stage[1] - b * second / 3)) /
+                                (1 + b * b / 3);
+                        }
+                    } else {
+                        for (std::size_t l = 0; l < rows.size(); ++l)
+                            stage[l] += diagonalDt * rate[l];
                     }
                     (*material)[0] -= clight_rsla / c.c * (diagonalDt * rate[1]);
-                    (*material)[3] -= clight_rsla * (diagonalDt * rate[0]);
+                    double const loss = clight_rsla * (diagonalDt * rate[0]);
+                    (*material)[3] = loss > .5 * gas[3] ? gasUnit * (heat + .5 * b * b) :
+                                                          gas[3] - loss;
                 }
             }
             return;

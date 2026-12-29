@@ -23,46 +23,82 @@ struct CanDoArithmetic<std::array<T, extent>> {
     static constexpr bool value = true;
 };
 
+namespace container_detail {
+
+// Define the helpers after the operators so nested array entries can
+// still resolve their own arithmetic.
+template <bool subtract, typename T>
+constexpr T entrySum(T const& a, T const& b);
+template <typename Result, typename L, typename R>
+constexpr decltype(auto) entryProduct(L const& x, R const& y);
+template <typename Result, typename T, typename S>
+constexpr Result entryQuotient(T const& x, S const& divisor);
+
+}    // namespace container_detail
+
 template <typename T, typename std::enable_if<CanDoArithmetic<T>::value, int>::type = 0>
 inline constexpr T& operator+=(T& A, T const& B) {
-    int const cnt = A.size();
-    for (int i = 0; i < cnt; i++) {
-        A[i] += B[i];
+    using Value = typename T::value_type;
+    for (std::size_t i = 0; i < A.size(); ++i) {
+        if constexpr (std::is_integral_v<Value>)
+            A[i] = container_detail::entrySum<false>(A[i], B[i]);
+        else
+            A[i] += B[i];
     }
     return A;
 }
 
 template <typename T, typename std::enable_if<CanDoArithmetic<T>::value, int>::type = 0>
 inline constexpr T& operator-=(T& A, T const& B) {
-    int const cnt = A.size();
-    for (int i = 0; i < cnt; i++) {
-        A[i] -= B[i];
+    using Value = typename T::value_type;
+    for (std::size_t i = 0; i < A.size(); ++i) {
+        if constexpr (std::is_integral_v<Value>)
+            A[i] = container_detail::entrySum<true>(A[i], B[i]);
+        else
+            A[i] -= B[i];
     }
     return A;
 }
 
 template <typename T, typename std::enable_if<CanDoArithmetic<T>::value, int>::type = 0>
 inline constexpr T& operator*=(T& A, T const& B) {
-    int const cnt = A.size();
-    for (int i = 0; i < cnt; i++) {
-        A[i] *= B[i];
+    using Value = typename T::value_type;
+    for (std::size_t i = 0; i < A.size(); ++i) {
+        if constexpr (std::is_integral_v<Value>)
+            A[i] = container_detail::entryProduct<Value>(A[i], B[i]);
+        else
+            A[i] *= B[i];
     }
     return A;
 }
 
 template <typename T, std::enable_if_t<CanDoArithmetic<T>::value, int> = 0>
 inline constexpr T& operator/=(T& A, T const& B) {
-    int const cnt = A.size();
-    for (int i = 0; i < cnt; i++) {
-        A[i] /= B[i];
+    using Value = typename T::value_type;
+    for (std::size_t i = 0; i < A.size(); ++i) {
+        if constexpr (std::is_integral_v<Value>)
+            A[i] = container_detail::entryQuotient<Value>(A[i], B[i]);
+        else
+            A[i] /= B[i];
     }
     return A;
 }
 
 template <typename T, std::enable_if_t<CanDoArithmetic<T>::value, int> = 0>
 inline constexpr T& operator%=(T& A, T const& B) {
-    int const cnt = A.size();
-    for (int i = 0; i < cnt; i++) {
+    using Value = typename T::value_type;
+    for (std::size_t i = 0; i < A.size(); ++i) {
+        if constexpr (std::is_integral_v<Value>) {
+            if (B[i] == 0)
+                throw std::domain_error("Integer remainder by zero");
+            // min % -1 is undefined even though the remainder is zero.
+            if constexpr (std::is_signed_v<Value>) {
+                if (B[i] == -1) {
+                    A[i] = 0;
+                    continue;
+                }
+            }
+        }
         A[i] %= B[i];
     }
     return A;
@@ -75,9 +111,13 @@ inline constexpr T operator+(T const& A) {
 
 template <typename T, std::enable_if_t<CanDoArithmetic<T>::value, int> = 0>
 inline constexpr T operator-(T const& A) {
+    using Value = typename T::value_type;
     auto B = A;
     for (auto& b : B) {
-        b = -b;
+        if constexpr (std::is_integral_v<Value>)
+            b = container_detail::entrySum<true>(Value(0), b);
+        else
+            b = -b;
     }
     return B;
 }
@@ -130,7 +170,10 @@ template <typename T, size_t N, typename S>
     requires container_detail::MixedScale<T, S>
 constexpr auto& operator*=(std::array<T, N>& a, S scale) {
     for (auto& x : a) {
-        x *= scale;
+        if constexpr (std::is_integral_v<T>)
+            x = container_detail::entryProduct<T>(x, scale);
+        else
+            x *= scale;
     }
     return a;
 }
@@ -139,7 +182,10 @@ template <typename T, size_t N, typename S>
     requires container_detail::MixedScale<T, S>
 constexpr auto& operator/=(std::array<T, N>& a, S scale) {
     for (auto& x : a) {
-        x /= scale;
+        if constexpr (std::is_integral_v<T>)
+            x = container_detail::entryQuotient<T>(x, scale);
+        else
+            x /= scale;
     }
     return a;
 }
@@ -149,7 +195,7 @@ template <typename T, size_t N, typename S>
 constexpr auto operator*(std::array<T, N> const& a, S scale) {
     std::array<decltype(T{} * scale), N> result;
     for (size_t i = 0; i < N; ++i) {
-        result[i] = a[i] * scale;
+        result[i] = container_detail::entryProduct<decltype(T{} * scale)>(a[i], scale);
     }
     return result;
 }
@@ -165,25 +211,31 @@ template <typename T, size_t N, typename S>
 constexpr auto operator/(std::array<T, N> const& a, S scale) {
     std::array<decltype(T{} / scale), N> result;
     for (size_t i = 0; i < N; ++i) {
-        result[i] = a[i] / scale;
+        result[i] = container_detail::entryQuotient<decltype(T{} / scale)>(a[i], scale);
     }
     return result;
 }
 
 template <typename T, typename std::enable_if<CanDoArithmetic<T>::value, int>::type = 0>
 inline constexpr T& operator*=(T& A, typename T::value_type const b) {
-    int const cnt = A.size();
-    for (int i = 0; i < cnt; i++) {
-        A[i] *= b;
+    using Value = typename T::value_type;
+    for (std::size_t i = 0; i < A.size(); ++i) {
+        if constexpr (std::is_integral_v<Value>)
+            A[i] = container_detail::entryProduct<Value>(A[i], b);
+        else
+            A[i] *= b;
     }
     return A;
 }
 
 template <typename T, std::enable_if_t<CanDoArithmetic<T>::value, int> = 0>
 inline constexpr T& operator/=(T& A, typename T::value_type const b) {
-    int const cnt = A.size();
-    for (int i = 0; i < cnt; i++) {
-        A[i] /= b;
+    using Value = typename T::value_type;
+    for (std::size_t i = 0; i < A.size(); ++i) {
+        if constexpr (std::is_integral_v<Value>)
+            A[i] = container_detail::entryQuotient<Value>(A[i], b);
+        else
+            A[i] /= b;
     }
     return A;
 }
@@ -217,6 +269,63 @@ constexpr T checkedEntry(auto value) {
     return static_cast<T>(value);
 }
 
+// The floating operand can represent a fractional value just outside the
+// integer endpoints. Only the truncated value has to fit. Use a power of
+// two as the exclusive upper bound since max() can round up to that value.
+template <typename T, typename F>
+constexpr T truncateEntry(F value) {
+    constexpr F limit = F(__uint128_t(1) << std::numeric_limits<T>::digits);
+    F const whole = std::trunc(value);
+    if (!(whole >= F(std::numeric_limits<T>::lowest()) && whole < limit))
+        throw std::overflow_error("Scaled integer entry out of range");
+    return static_cast<T>(whole);
+}
+
+template <bool subtract, typename T>
+constexpr T entrySum(T const& a, T const& b) {
+    if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+        T value;
+        if (subtract ? __builtin_sub_overflow(a, b, &value) : __builtin_add_overflow(a, b, &value))
+            throw std::overflow_error("Integer sum out of range");
+        return value;
+    } else if constexpr (subtract) {
+        return a - b;
+    } else {
+        return a + b;
+    }
+}
+
+template <typename T>
+constexpr T entryNegation(T const& x) {
+    if constexpr (std::is_integral_v<T>)
+        return entrySum<true>(T(0), x);
+    else
+        return -x;
+}
+
+template <typename Result, typename T, typename S>
+constexpr Result entryQuotient(T const& x, S const& divisor) {
+    if constexpr (std::is_integral_v<T> && std::is_integral_v<S>) {
+        if (divisor == 0)
+            throw std::domain_error("Integer division by zero");
+        if constexpr (std::is_signed_v<T> != std::is_signed_v<S>) {
+            // Usual arithmetic conversions can turn a negative operand unsigned.
+            using Wide = std::conditional_t<(sizeof(T) < 8 && sizeof(S) < 8), long long, __int128_t>;
+            return checkedEntry<Result>(Wide(x) / Wide(divisor));
+        } else if constexpr (std::is_signed_v<T> &&
+                             std::numeric_limits<Result>::digits == std::numeric_limits<T>::digits) {
+            if (divisor == -1 && x == std::numeric_limits<T>::min())
+                throw std::overflow_error("Integer quotient out of range");
+        }
+    } else if constexpr (std::is_integral_v<Result> && !std::is_same_v<Result, bool> &&
+                         std::is_floating_point_v<S>) {
+        if (divisor == 0)
+            throw std::domain_error("Integer division by zero");
+        return truncateEntry<Result>(x / divisor);
+    }
+    return x / divisor;
+}
+
 // The operand types alone do not determine the destination width. In
 // particular, two short entries promote to int before multiplication.
 template <typename Result, typename L, typename R>
@@ -227,6 +336,9 @@ constexpr decltype(auto) entryProduct(L const& x, R const& y) {
         if (__builtin_mul_overflow(x, y, &value))
             throw std::overflow_error("Integer product out of range");
         return value;
+    } else if constexpr (std::is_integral_v<Result> && !std::is_same_v<Result, bool> &&
+                         std::is_floating_point_v<R>) {
+        return truncateEntry<Result>(x * y);
     } else {
         return x * y;
     }

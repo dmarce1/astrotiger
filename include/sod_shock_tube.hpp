@@ -39,49 +39,64 @@ struct SodSolver {
         if (t <= 0.0) {
             return x < 0.0 ? std::tie(rhoL_, uL_, pL_) : std::tie(rhoR_, uR_, pR_);
         }
-        double const xi = x / t;
+        double const frame = frameVelocity();
+        // x/t can round to the drift even beyond a shock. Subtract before
+        // division, keeping the residual in range for very small or large t.
+        double const xi = frame == 0 || t == 1 ? x / t - frame :
+            static_cast<double>(std::fma(-static_cast<long double>(frame), t, x) / t);
+        double const left = uL_ - frame, right = uR_ - frame;
         if (isLeftRarefaction_) {
             auto const aL = soundSpeed(rhoL_, pL_);
-            double const sHead = uL_ - aL;
+            double const sHead = left - aL;
             if (xi <= sHead) {
                 return std::tie(rhoL_, uL_, pL_);
             }
-            double const sTail = pStar_ == 0 ? uL_ + 2 * aL / (gamma_ - 1)
+            double const sTail = pStar_ == 0 ? left + 2 * aL / (gamma_ - 1)
                 : uStar_ - pressurePower(aL, pL_, (gamma_ - 1) / (2 * gamma_));
             if (xi < sTail) {
-                return fan(rhoL_, uL_, pL_, aL, xi, 1);
+                return fan(rhoL_, left, pL_, aL, xi, 1, frame);
             }
         } else {
-            double const sL = uL_ - shockSpeed(rhoL_, pL_);
+            double const sL = left - shockSpeed(rhoL_, pL_);
             if (xi <= sL) {
                 return std::tie(rhoL_, uL_, pL_);
             }
         }
         if (isRightRarefaction_) {
             auto const aR = soundSpeed(rhoR_, pR_);
-            double const sHead = uR_ + aR;
+            double const sHead = right + aR;
             if (xi >= sHead) {
                 return std::tie(rhoR_, uR_, pR_);
             }
-            double const sTail = pStar_ == 0 ? uR_ - 2 * aR / (gamma_ - 1)
+            double const sTail = pStar_ == 0 ? right - 2 * aR / (gamma_ - 1)
                 : uStar_ + pressurePower(aR, pR_, (gamma_ - 1) / (2 * gamma_));
             if (xi > sTail) {
-                return fan(rhoR_, uR_, pR_, aR, xi, -1);
+                return fan(rhoR_, right, pR_, aR, xi, -1, frame);
             }
         } else {
-            double const sR = uR_ + shockSpeed(rhoR_, pR_);
+            double const sR = right + shockSpeed(rhoR_, pR_);
             if (xi >= sR) {
                 return std::tie(rhoR_, uR_, pR_);
             }
         }
         if (pStar_ == 0) {
             // In generated vacuum use the similarity speed between the two fan tails.
-            return {0, xi, 0};
+            return {0, x / t, 0};
         }
-        return std::tie(xi < uStar_ ? rhoStarL_ : rhoStarR_, uStar_, pStar_);
+        return {xi < uStar_ ? rhoStarL_ : rhoStarR_, frame + uStar_, pStar_};
     }
 
 private:
+    // Subtract the shared drift before adding sound speeds or wave jumps.
+    // In a cold flow even an entire fan can fit inside one ulp of the drift.
+    double frameVelocity() const {
+        if (uL_ > 0 && uR_ > 0)
+            return std::min(uL_, uR_);
+        if (uL_ < 0 && uR_ < 0)
+            return std::max(uL_, uR_);
+        return 0;
+    }
+
     // An expansion can have a representable dimensional pressure and density
     // even when their ratios to the initial state round to zero.
     static double scaledExp(double scale, double exponent) {
@@ -106,7 +121,7 @@ private:
     }
 
     std::tuple<double, double, double> fan(
-        double rho, double u, double p, double a, double xi, int side) const {
+        double rho, double u, double p, double a, double xi, int side, double frame) const {
         double const du = 2 * ((xi - u) + side * a) / (gamma_ + 1);
         // The relative sound-speed change can be smaller than one ulp of 1.
         // Near vacuum the sound speed itself is the better-resolved quantity.
@@ -114,14 +129,14 @@ private:
         double const exponent = 2 / (gamma_ - 1);
         if (change > -0.5) {
             double const logDensity = exponent * std::log1p(change);
-            return {scaledExp(rho, logDensity), u + du, scaledExp(p, gamma_ * logDensity)};
+            return {scaledExp(rho, logDensity), frame + (u + du), scaledExp(p, gamma_ * logDensity)};
         }
         // Measure distance from the zero-sound-speed end of the fan. The
         // difference of the rounded fluid speed and xi can have the wrong sign.
         double const vacuumTail = u + side * (2 * a / (gamma_ - 1));
         double const ratio = (gamma_ - 1) / (gamma_ + 1) *
             std::max(0., side * (vacuumTail - xi) / a);
-        return {scaledPower(rho, ratio, exponent), u + du, scaledPower(p, ratio, gamma_ * exponent)};
+        return {scaledPower(rho, ratio, exponent), frame + (u + du), scaledPower(p, ratio, gamma_ * exponent)};
     }
 
     static double logRatio(double p, double reference) {
@@ -215,7 +230,8 @@ private:
                 throw std::runtime_error("Sod pressure iteration did not converge");
             }
         }
-        uStar_ = 0.5 * (uL_ + uR_) +
+        double const frame = frameVelocity();
+        uStar_ = 0.5 * ((uL_ - frame) + (uR_ - frame)) +
             0.5 * (fSide(T(pStar_), rhoR_, pR_, aR) - fSide(T(pStar_), rhoL_, pL_, aL));
         isLeftRarefaction_ = pStar_ <= pL_;
         isRightRarefaction_ = pStar_ <= pR_;
@@ -245,7 +261,7 @@ private:
     double gamma_;                      // Ratio of specific heats.
     double rhoL_, uL_, pL_;             // Initial density, velocity and pressure on the left.
     double rhoR_, uR_, pR_;             // Initial density, velocity and pressure on the right.
-    double pStar_{}, uStar_{};          // Pressure and velocity at the contact.
+    double pStar_{}, uStar_{};          // Contact pressure and velocity relative to the drift.
     double rhoStarL_{}, rhoStarR_{};    // Densities adjacent to the contact.
     bool isLeftRarefaction_{};          // Select the left fan instead of a shock.
     bool isRightRarefaction_{};         // Select the right fan instead of a shock.

@@ -71,6 +71,36 @@ private:
         return read(i / side, j / side, k / side, index(i % side, j % side, k % side));
     }
 
+    template <typename T>
+    static constexpr Row scaledWeights(T t, double h, int derivative, bool flip) {
+        // Evaluate from the nearer endpoint to avoid cancellation at t ~ 1.
+        std::array<T, width> row;
+        for (int i = 0; i < width; ++i)
+            row[i] = basis.back()[i];
+        for (int q = width - 1; q > derivative; --q) {
+            T const factor = t / (q - derivative);
+            for (int i = 0; i < width; ++i)
+                row[i] = basis[q - 1][i] + factor * row[i];
+        }
+        // Keep h^-d in range until the column's h^r factor is applied.
+        Row result;
+        long double scale = 1;
+        if (derivative > 0) {
+            long double const inverse = 1.L / h;
+            for (int q = 0; q < derivative; ++q)
+                scale *= inverse;
+        }
+        for (int r = 0; r <= N; ++r) {
+            long double const signScale = flip && (r + derivative) % 2 ? -scale : scale;
+            T const left = row[r], right = row[side + r];
+            result[r] = signScale * (flip ? right : left);
+            result[side + r] = signScale * (flip ? left : right);
+            if (r < N)
+                scale *= h;
+        }
+        return result;
+    }
+
 public:
     // Columns are [left value, left first derivative, ..., right value, ...].
     // The physical scale of column r for derivative d is h^(r-d).
@@ -84,31 +114,11 @@ public:
             unit[(flip ? side : 0) + derivative] = 1;
             return unit;
         }
-        // Evaluate from the nearer endpoint to avoid cancellation at t ~ 1.
-        Row row;
-        for (int i = 0; i < width; ++i)
-            row[i] = basis.back()[i];
-        for (int q = width - 1; q > derivative; --q) {
-            double const factor = t / (q - derivative);
-            for (int i = 0; i < width; ++i)
-                row[i] = basis[q - 1][i] + factor * row[i];
-        }
-        // Keep h^-d in range until the column's h^r factor is applied.
-        long double scale = 1;
-        if (derivative > 0) {
-            long double const inverse = 1.L / h;
-            for (int q = 0; q < derivative; ++q)
-                scale *= inverse;
-        }
-        for (int r = 0; r <= N; ++r) {
-            long double const signScale = flip && (r + derivative) % 2 ? -scale : scale;
-            double const left = row[r], right = row[side + r];
-            row[r] = signScale * (flip ? right : left);
-            row[side + r] = signScale * (flip ? left : right);
-            if (r < N)
-                scale *= h;
-        }
-        return row;
+        // The far basis vanishes as t^(N+1), at most t^4. A subnormal
+        // intermediate can lose a finite weight before multiplication by h^r.
+        if (t < 0x1p-250)
+            return scaledWeights(static_cast<long double>(t), h, derivative, flip);
+        return scaledWeights(t, h, derivative, flip);
     }
 
     static double evaluate(std::array<double, 3> const &fraction, double h,
