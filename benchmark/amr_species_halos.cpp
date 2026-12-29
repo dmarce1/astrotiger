@@ -63,7 +63,7 @@ void check(int width, bool refine) {
         auto const ghosts = [&](auto const &list) {
             for (auto const &g : list) {
                 for (int i = 0; i < g.count; ++i) {
-                    add(p, g.donors[i], false);
+                    add(p, plan.halos[p].donor(g, i), false);
                 }
             }
         };
