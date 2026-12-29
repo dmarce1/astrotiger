@@ -285,10 +285,46 @@ namespace {
     constexpr double ohBinding = (216034 + 246844 - 37279) / 8.314462618;
     constexpr double waterBinding = (2 * 216034 + 246844 + 238902) / 8.314462618;
 
+    // Positive Boltzmann groups, omitting the free nuclear spin factors.
+    // OD: NASA Glenn CEA OD record, 500..6000 K in steps of 100 K,
+    // fit log Q, U/kT, Cv/k with weights 1, .4, .1 after removing translation.
+    // https://raw.githubusercontent.com/nasa/cea/main/data/thermo.inp#L7971
+    constexpr Spectrum<8> deuteroxyl{
+        {165.0898991, 828.7117392, 2228.342376, 4820.098417,
+            8997.713951, 15749.89867, 26776.76445, 44849.82203},
+        {91.65844585, 278.328861, 545.4029338, 1691.89983,
+            4629.659295, 13341.28452, 43042.5396, 162498.3484}};
+
+    // HDO: Hewitt et al. (2005), Table 1, fit log Q, 600..6000 K.
+    // Distinguishable H and D already give the correct symmetry factor.
+    // https://academic.oup.com/mnras/article-pdf/356/3/1123/3138099/356-3-1123.pdf#page=2
+    constexpr Spectrum<7> semiheavyWater{
+        {343.0958554, 1976.15151, 4265.069703, 6988.694251,
+            14915.7398, 28664.3707, 50550.82868},
+        {483.7135109, 4103.940745, 6258.435236, 64220.78005,
+            812445.9415, 8632752.264, 35361367.97}};
+
+    // D2O: Simko et al. (2017), Table 3, Q/9 for the two deuteron
+    // spins. Fit the same three moments as OD, 600..6000 K every 100 K.
+    // https://www.ucl.ac.uk/mathematical-physical-sciences/sites/mathematical_physical_sciences/files/675.pdf#page=7
+    constexpr Spectrum<8> heavyWater{
+        {492.2315913, 2184.954935, 5253.022542, 9917.147921,
+            16949.18054, 27537.41695, 43362.02108, 71261.15209},
+        {563.9991762, 3749.770414, 25070.01212, 160956.5476,
+            1050003.84, 7184831.287, 50939521.91, 319935224.6}};
+
+    // Isotope shifts relative to the same OH and H2O atomization zeros.
+    // OD-OH follows from the two dissociation channels of HDO.
+    // Boyarkin et al. (2013), Table 3, 16O thresholds in cm^-1.
+    // https://www.ucl.ac.uk/mathematical-physical-sciences/sites/mathematical_physical_sciences/files/549.pdf#page=6
+    constexpr double odShift = (41753.8 - 41239.7) * hc;
+    constexpr double hdoBinding = waterBinding + (41753.8 - 41146.0) * hc;
+    constexpr double d2oBinding = waterBinding + (41864.7 - 41146.0) * hc + odShift;
+
     struct Hydrogen {
         double h = 0, d = 0, he = 0, li = 0;    // Nuclei per unit mass in u, including ions
         double carbon = 0, oxygen = 0;
-        Molecule co, oh, h2o;
+        Molecule co, oh, h2o, od, hdo, d2o;
         Molecule h2, hdGas, d2, h2Plus, h3Plus;
         Molecule hdPlus, d2Plus, h2dPlus, hd2Plus, d3Plus;
         Molecule hehPlus, hedPlus;
@@ -334,6 +370,15 @@ namespace {
                         ohBinding, 2 * 9);
                     h2o = associationTriple(internal(water, t), n, t, hh.reducedMass,
                         reduced(2 * protium, o16), waterBinding, 4 * 9);
+                }
+                if (mix.sahaDeuteratedOxygen && d > 0) {
+                    od = associationPair(internal(deuteroxyl, t), n, t, reduced(deuterium, o16),
+                        ohBinding + odShift, 2 * 9);
+                    d2o = associationTriple(internal(heavyWater, t), n, t, dd.reducedMass,
+                        reduced(2 * deuterium, o16), d2oBinding, 4 * 9);
+                    if (h > 0)
+                        hdo = associationTriple(internal(semiheavyWater, t), n, t, hd.reducedMass,
+                            reduced(protium + deuterium, o16), hdoBinding, 4 * 9);
                 }
             }
             if (abundance() == 0) {
@@ -423,7 +468,7 @@ namespace {
         }
 
         bool bindsOxygen() const {
-            return oxygen > 0 && (carbon > 0 || h > 0);
+            return oxygen > 0 && (carbon > 0 || h > 0 || od.association > 0);
         }
 
         double abundance() const {

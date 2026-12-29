@@ -173,9 +173,9 @@ One locality with four workers was still faster than every distributed layout in
 
 \runin{Gravity and local arithmetic}
 Eight HPX localities on the same node solved the periodic fourth-order $128^3$ gravity problem in 37.2~ms.
-The isolated solve pads the field to $256^3$ and took 241.6~ms.
+The isolated solve used a $270^3$ transform and took 241.6~ms. Padding includes exterior force samples and a transform length with small prime factors.
 A trial with direct HPX channels took 190.5~ms with the same field digest, but increased the two-locality $64^3$ time from 65.56 to 67.03~ms.
-We retained the original solver.
+That comparison used the earlier transpose implementation. Section~\ref{sec:gravitycost} examines a later reduction in the number of planes sent.
 A separate comparison of DG transforms on one MrCharlie core favored the retained templates over generated kernels in all 200 matched cases.
 The median time reduction was 44.84\%.
 Forcing a trace routine inline preserved all 200 wins but slowed 77 cases relative to the retained templates.

@@ -1,0 +1,187 @@
+\FloatBarrier
+\section{Refined Interfaces, Distributed Solves, and Compact Objects}\label{sec:extensions}
+\newcommand{\nextguide}[2]{\href{https://github.com/dmarce1/octoII/blob/4bce3ccb259fa1e42477912c417e7ac4f96ce33f/#1}{#2}}
+A calculation can agree with a serial reference at every output and still use inconsistent data inside a step.
+We examine this distinction in the implementation through \texttt{4bce3ccb}.
+The tests below use three different comparisons. We move data between owners at fixed resolution, inspect the solution between synchronization times, and vary resolution at fixed physics.
+The archived measurements retain their original revisions.
+
+\subsection{Which Fields Can Move Independently?}\label{sec:dispatch}
+The \nextguide{src/problems.cpp}{compiled catalog} distinguishes a registered problem from a particular combination of mesh, angular closure, and backend.
+The \nextguide{benchmark/amr_coverage.json}{distributed AMR manifest} assigns 122 cases to common checks and 10 to specialized ones.
+Of these 132 assignments, 40 concern gas dynamics, 24 magnetohydrodynamics, 60 radiation moments, and five gravity with or without particles.
+The remaining three exercise flux-limited diffusion, hybrid packet transport, and coupled Euler--$\M{1}$ evolution.
+These are test assignments. Build options can remove a route, and the catalog does not imply that every possible configuration has run.
+
+For example, the \nextguide{src/amr_problem_options.hpp}{fixed-volume controls} include 15 gas and eight magnetic cases on synchronized CPU octrees with a single $2{:}1$ refinement and first-order spatial reconstruction.
+The magnetic subset uses HLLD and CT.
+The Gaussian $\mathrm{P}_N$ options on distributed AMR select only $\mathrm{P}_1$ on the CPU.
+The three-dimensional Cartesian emitting sphere admits $\M{1}$ through $\M{3}$ in the first-order distributed calculation. The uniform $\M{4}$ solver does not extend this range.
+In the \nextguide{benchmark/amr_radiation_moments/README.md}{mixed-grid sphere check}, a separate update resolved the face intersections on a fine index lattice but reused the angular closure.
+For one to three HPX localities, the maximum absolute discrepancy was at most $\pow{5.56}{-16}$.
+The test isolates transport and restriction errors while leaving any error common to both closure evaluations undetected.
+
+\runin{Exchange across two meshes}
+In the periodic \nextguide{src/amr_radiation_hydro.cpp}{coupled driver}, third-order DG gas and gray finite-volume $\M{1}$ radiation occupy independently refined meshes.
+One accepted gas interval bounds a sequence of radiation steps, each followed by implicit exchange.
+For an overlap, the owner of the finer cell solves the source problem. The gas owner breaks ties.
+The owner evaluates the gas polynomial on the overlap and treats the radiation mean as constant.
+It performs the exchange at volume quadrature nodes, projects the result, and returns restricted contributions to the other owner.
+The solver sums the contributions in child order. It transfers momentum and energy while leaving the gas density modes unchanged.
+Both meshes adopt the new state only after collective validation.
+The \nextguide{tests/check_amr_coupled.py}{restart check} changes the number of localities and includes a pending regrid. It therefore exercises redistribution as well as field recovery.
+
+The same need to preserve small contributions arises in lepton transport.
+In the CPU and CUDA implementations of \nextguide{include/lepton_faces.hpp}{shell streaming}, an $\M{1}$ face can carry twice a donor density.
+The implementation rescales a large donor by a power of two before forming the split state and compensates in its Courant weight.
+Scaling the two donors independently avoids suppressing a small incoming beam.
+At higher rank the code can halve the two terms before adding them. These rearrangements change the range of representable intermediate results without changing the flux in exact arithmetic.
+
+Other checks isolate individual operators.
+The \nextguide{benchmark/amr_dust_slip/README.md}{periodic slip test} checks gas refinement every two steps and dust refinement every four, allowing one and two refinements, respectively.
+The \nextguide{benchmark/amr_mhd_continue.md}{cold current sheet} tests recovery from a saved CT state, and the \nextguide{benchmark/amr_composite_gravity/README.md}{two-owner Poisson experiment} tests a static planar refinement boundary.
+These focused drivers do not establish general support for arbitrary combinations of moving magnetic, particle, and grain meshes.
+
+\subsection{Magnetic Continuity within a Coarse Step}\label{sec:ctinside}
+The distributional divergence of a piecewise smooth field includes the jump in its normal component.
+A curl representation eliminates the volume term but does not, by itself, eliminate this surface term.
+A diagnostic on the earlier three-dimensional Alfv\'en wave exposed the difference.
+With two refinements of an $8^3$ base grid, the first RK interval had maximum stage divergence coefficient $\pow{1.94}{-16}$, yet the largest normal jump was $\pow{5.25}{-3}$.
+The jump fell to $\pow{9.99}{-16}$ at synchronization.
+A temporary prediction changed a trace inside the stencil without changing all copies outside it.
+
+The \nextguide{benchmark/amr_mhd_nested/substeps.md}{revised CPU and CUDA updates} copy each changed tangential potential trace to all cells that share it, including neighbors across a diagonal at an edge.
+At the joint stage they prolong coarse traces to interfaces waiting for their next update.
+A cell in two prediction stencils retains the constraint from its own parent.
+Fluid step sizes and accumulated fluxes are unchanged.
+With the same mesh and refinement count, the largest coarse--fine normal jump over 1476 RK stage checks in one period was $\pow{1.44}{-15}$.
+For ADER the check samples the start of each fine tick. It does not require the independent interior predictor states to match at every time quadrature node.
+
+A separate \nextguide{benchmark/amr_mhd_nested/diagnosis/README.md}{one-period resolution study} used one fixed refined cube occupying one eighth of the volume.
+From base widths 48 to 64 the magnetic $L^2$ error fell from $\pow{1.2903}{-5}$ to $\pow{5.4761}{-6}$ with synchronized steps and from $\pow{1.2913}{-5}$ to $\pow{5.4795}{-6}$ with subcycling.
+These give orders 2.9791 and 2.9797. The study measured the field at synchronization. The stage checks on those two large grids covered only the first coarse interval.
+
+\subsection{Distributed Gravity at Fixed Worker Count}\label{sec:gravitycost}
+The periodic multigrid solver now exchanges color halos through direct HPX channels, redistributes intersecting slices, and accumulates slab contributions in a fixed order.
+The isolated solver sets the finest ghost values from external multipoles and solves for corrections on coarser grids without subtracting a periodic mean.
+For the adaptive CPU solve the transition to one owner occurs at width 16 by default. The fixed-cycle symmetric and CUDA solvers retain width 4.
+In the \nextguide{benchmark/gravity_compare/qb_multigrid/README.md}{cutoff comparison}, width 16 minimized warm solve time in 30 of 36 groups.
+On a $128^3$ periodic grid with 32 localities, moving the cutoff from 4 to 16 reduced packet count by 13.3\% but reduced the payload by less than 0.4\%.
+At width 64 the payload was smaller still, but the serial coarse solve took enough work to more than double the elapsed time relative to width 16.
+
+An isolated FFT can omit zero planes on input and unused planes on return.
+For the $128^3$ case of Section~\ref{sec:update}, the \nextguide{benchmark/gravity_compare/pruned.md}{padded width} remains 270.
+The forward and inverse transposes carry 128 and 132 planes, respectively, the latter including two ghost layers on each side for the fourth-order force.
+At eight localities the calculated remote transpose payload fell from 264.74 to 127.47~MiB, excluding setup, reductions, and control traffic.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=.96\linewidth]{figures/gravity_cost.pdf}
+\caption{Cost and relative vector force error for a periodic wave and an isolated compact sphere on four Queen Bee 4 nodes.
+Each curve joins widths 64, 128, and 256 in order of increasing time for the same 32 single-worker HPX localities.
+FFT2 and FFT4 use second- and fourth-order centered forces. MG uses the revised multigrid solve.
+Times include the three force components. We take the maximum over localities for each warm run, then the median over three runs.
+The fixed trial order and small number of repeats limit the interpretation of small differences.}\label{fig:gravitycost}
+\end{figure}
+
+At width 128 the periodic multigrid time including force evaluation fell from 398.49 to 73.90~ms. The isolated time changed from 77.49 to 75.13~ms.
+The original isolated implementation already used point-to-point transfers.
+At the same width FFT4 took 6.83 and 18.18~ms and reduced the relative force error compared with the revised multigrid solver by factors of about 1038 and 205, respectively (Figure~\ref{fig:gravitycost}).
+FFT2 was faster but less accurate than multigrid on both problems.
+These comparisons exclude construction. At width 128 the isolated FFT4 constructor alone took 60.10~ms, whereas multigrid deferred much of its setup to the first solve.
+
+\runin{Storage and force evaluation}
+A cloud corner with zero weight need not have a representable acceleration.
+The \nextguide{src/gravity.cpp}{particle interpolation} skips such corners before evaluating the stencil. A cloud with full support retains a direct eight-corner sum.
+In the serial particle advance, storage for the consumed density source holds as many acceleration triples as fit between balancing and the final kick. The force and torque correction still acts on the raw interpolants.
+The \nextguide{benchmark/precision.md}{storage comparison} also distinguishes lossless compression from arithmetic precision. A common particle mass saves storage until the first bitwise mismatch, whereas alternating masses can erase that benefit.
+Fast multipole moments retain dense storage.
+A separate \nextguide{benchmark/dg_bfp/README.md}{block floating-point experiment} contracts order-three scalar DG operators with one rounding per dot product. It measures a single volume operation and leaves long-term stability untested.
+
+\subsection{Composition and Dense Matter}\label{sec:cold}
+\runin{Which abundance does a tracer measure?}
+The \nextguide{src/saha.cpp}{molecular equilibrium solver} can also include neutral and singly ionized LiH and LiD, and a separate option adds CO, OH, and $\mathrm{H_2O}$.
+The advected labels supply nuclear inventories. Equilibration does not overwrite the labels.
+The solver allocates lithium between the free stages and the H and D forms of each hydride, and partitions oxygen between the free stages and all three oxygen-bearing molecules.
+Each water molecule removes two free particles relative to its constituent neutral atoms. Each CO or OH molecule removes one.
+The output normalizes the four lithium hydride populations by the combined number of H and D nuclei, but the oxygen fractions by the number of oxygen nuclei.
+At this revision OH and water use protium.
+
+The \nextguide{src/saha_molecules.ipp}{internal sums} approximate rovibrational populations by positive groups of Boltzmann factors. The ionic LiD spectrum is an isotope-scaled estimate.
+The CO and OH fits use NASA Glenn thermodynamic data \citep{mcbride2002}. The water fit uses the partition sum and moments of \citet[Table~II]{vidler2000}.
+Temperatures above 9000~K for CO and OH and 6000~K for water extrapolate these fits.
+A check on the temperature derivative is essential. Near equal carbon and oxygen abundances the empirical Coulomb correction can give negative heat capacity, and temperature recovery excludes those roots.
+
+\runin{A cold stellar sequence}
+The relativistic stellar drivers now offer a hybrid equation of state in addition to the default polytrope.
+The cold contribution uses the BSk24 functional \citep{goriely2013} and the unified neutron-star model of \citet{pearson2018}.
+The \nextguide{third_party/bsk24/README.md}{table importer} retains 414 of 454 knots from \href{https://compose.obspm.fr/eos/253}{CompOSE table 253}, up to baryon number density $1.0957734\,\mathrm{fm}^{-3}$.
+For an interval beginning at rest density $\rho_i$, let $r_i=P_{c,i}/\rho_i$ and let $a_i$ be the logarithmic slope of $P_c/\rho$ against $\rho$.
+Integrating $\dif{\epsilon_c}=P_c\,\dif{\rho}/\rho^2$ within the interval gives
+\begin{equation}\label{eq:coldsegment}
+ r=r_i(\rho/\rho_i)^{a_i},\qquad
+ P_c=\rho r,\qquad
+ \epsilon_c=\epsilon_i+(r-r_i)/a_i,\qquad
+ \frac{\dif{P_c}}{\dif{\rho}}=(1+a_i)r .
+\end{equation}
+The integration constants make the specific internal energy continuous. This does not enforce agreement with a separately interpolated energy table.
+Below the first knot the extension uses $\epsilon_c=r/a_0$ and approaches unit specific enthalpy in vacuum. Densities above the last knot are rejected.
+The stellar integrator inverts $\ln h_c$ analytically, where $h_c=1+\epsilon_c+r$.
+During evolution, thermal pressure adds $(\Gamma_{\rm th}-1)\rho(\epsilon-\epsilon_c)$ with default $\Gamma_{\rm th}=1.75$.
+The model does not evolve the temperature or electron fraction as independent thermodynamic coordinates.
+
+\runin{What the limiter preserves}
+The \nextguide{include/valencia_limiter.hpp}{Valencia limiter} checks the fluid state in the local metric before applying the atmosphere floor.
+Where possible it contracts the conserved nodal states toward the Lobatto mean with one common factor. The weighted sum is then unchanged.
+If the local polynomial cannot be used, the first-order fallback uses subcells with widths proportional to the Lobatto weights and a shared HLL flux at each shared face.
+Corrections to enforce the atmosphere and the cold energy bound are accounted for separately.
+
+With $G=c=M_\odot=1$, a central density of 0.00109478934 gives a cold star of gravitational mass $1.4\,M_\odot$ and areal radius 12.575~km.
+In the \nextguide{README.md}{order-three evolution check} on MrCharlie, the box side was 32, the Courant factor 0.25 and the shock threshold 0.2.
+At $t=2$ the magnitude of the central density change decreased on both sequences, but the drift reversed sign between 12 and 16 elements per axis (Table~\ref{tab:tovdrift}).
+A small absolute drift on the two finest grids does not establish third-order convergence, and the seed itself perturbs the equilibrium.
+\input{stellar_drift}
+
+\subsection{Constraints in Single and Binary Puncture Evolutions}\label{sec:binary}
+For a centered Schwarzschild puncture, reflection and permutation symmetry reduce the evolved domain to $x\geq y\geq z\geq0$.
+The \nextguide{src/schwarzschild_puncture.cpp}{solver} retains the three-dimensional operators, reconstructs neighboring values by symmetry, and restores multiplicities in volume sums.
+The buffered calculation with an analysis box of side $12M$ used a Courant factor of 0.85 in the library call, compared with 0.25 in the command-line driver.
+At $t=100M$, the coordinate-volume rms Hamiltonian constraint outside $r=0.5M$ in the analysis box decreased from 0.009225 to 0.006668 to 0.004570 for 4, 8 and 12 elements per axis.
+The imposed symmetry pins the puncture to the origin.
+
+The \nextguide{benchmark/binary_puncture.md}{head-on calculation} uses time-symmetric Brill--Lindquist data \citep{brill1963} with the equal-mass geometry of \citet[Section~IV.F]{foccz}.
+In units of total mass $M=1$, the bare masses are $1/2$ at $x=\pm1/2$. With coordinate distances $r_\pm$ to the two punctures, the initial conformal factor is $\psi=1+1/(4r_+)+1/(4r_-)$.
+The spatial metric is $\psi^4\delta_{ij}$ and the extrinsic curvature vanishes.
+Axial symmetry lets the modified Cartoon method \citep{cook2016} recover transverse derivatives by rotating the Cartesian tensor components.
+The code evolves all 58 first-order fields on the positive axial and cylindrical radial coordinates with fourth-order centered differences, sixth-derivative dissipation, and three-stage SSPRK.
+For each axis the cell centers obey $x(q)=3q+13q^9$ with $q=(i+1/2)/N$ in mass units.
+
+At $t=8.4M$ the rms Hamiltonian constraint on $1.5M\leq r\leq3M$ fell from $\pow{1.270}{-3}$ to $\pow{1.643}{-4}$ to $\pow{1.067}{-5}$ for $N=32$, 48 and 72.
+The momentum and first-order reduction residuals also decreased there at all ten common output times.
+The shell excludes the punctures. Neither the global maximum of $|\Theta|$ nor the final coordinate separation varied monotonically.
+At $N=72$ a separate finder accepted a common marginally outer trapped surface at every output from $2.52M$ to $8.4M$, with areas increasing from $48.70M^2$ to $50.25M^2$.
+The first accepted sample does not determine the formation time. The \nextguide{benchmark/movie_review/mergers/README.md}{visualization driver} reconstructs auxiliary fields from 25 primary variables and uses its own sampling times.
+
+\subsection{Time Histories and Hardware Dependence}\label{sec:controls}
+\runin{Radial damping}
+An outward homologous velocity perturbation of a rotating $n=3/2$ polytrope excites about 4.65 pulsations in one turn.
+The \nextguide{benchmark/nodal_hermite_radial.md}{four trajectories} compare two Hermite projections with the density limiter enabled or bypassed.
+The amplitude is half the difference between successive opposite extrema of the rms radius.
+From the first complete pair to the last, spanning 0.107 to 0.859 turns, the loss ranged from 28.82\% to 28.83\%.
+A log-linear fit to the eight amplitudes instead estimates about 37\% decay per full turn.
+Adjacent measurements share an extremum. The narrow spread between treatments at one resolution cannot establish a converged damping time.
+
+\runin{Pressure limiting}
+The \nextguide{benchmark/bow_shock_shaped.md}{Mach 20 sphere experiment} changes the radial pressure slope bound in two stages once the acoustic transient has decayed.
+The trigger uses the largest density change across the step, with a threshold of $\Delta t/64$ in the benchmark units.
+Relative to the settled treatment, the range of the axial half-pressure crossing over $28\leq t\leq32$ fell by 48.2\%, 32.2\%, and 4.3\% on the $25^3$, $37^3$, and $61^3$ meshes, respectively.
+On $49^3$ the range increased by 2.1\%. This choice is specific to the standalone sphere driver.
+
+\runin{Work distribution on the GPU}
+Reducing transfers did not by itself make the P400 faster in Section~\ref{sec:update}.
+The \nextguide{benchmark/cuda_hydro/ader_pascal.md}{subsequent comparison} holds the transfer counts fixed.
+On compute capability 6.1, selected two-dimensional kernels assign one cell or face to each half warp. The specialized predictor reuses the first spatial flux because the initial iterate is constant in time.
+For four coarse ADER steps on 40,960 leaves the median P400 time decreased from 4180 to 3160~ms. The 24-core CPU took 109~ms.
+On the A100 at 655,360 leaves the two GPU medians were 366.7 and 366.3~ms, compared with 525.4~ms on 64 CPU cores.
+The repeat measurements do not establish a speedup on the A100. The main gain comes from changing how the smaller device divides the work.
+\FloatBarrier

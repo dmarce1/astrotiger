@@ -268,7 +268,7 @@ still specify how much of each field is present in each cell.
   by name or symbol, case insensitive. Exact molecular and ion symbols take
   precedence, so `CO` is carbon monoxide and `Co` is cobalt.
 * Use `H2`, `HD`, `D2`, `H2+`, `HD+`, `D2+`, `H3+`, `H2D+`, `HD2+`, `D3+`,
-  `HeH+`, `HeD+`, `LiH`, `LiD`, `LiH+`, `LiD+`, `CO`, `OH` or `H2O` for molecules,
+  `HeH+`, `HeD+`, `LiH`, `LiD`, `LiH+`, `LiD+`, `CO`, `OH`, `H2O`, `OD`, `HDO` or `D2O` for molecules,
   and `H+`, `H-`, `D+`, `D-`, `He+` or `He++` for atomic ions.
   The primordial choices follow [Grackle](https://arxiv.org/abs/1610.09591)
   and [Galli & Palla](https://arxiv.org/abs/astro-ph/9803315).
@@ -1006,6 +1006,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.sahaHeliumHydrides` | false | Include HeH⁺ and HeD⁺, requires `hydro.sahaDeuterium=true` |
 | `hydro.sahaLithiumHydrides` | false | Include LiH, LiD, LiH⁺ and LiD⁺, requires `hydro.sahaDeuterium=true` |
 | `hydro.sahaOxygenMolecules` | false | Include CO, OH and H₂O, requires `hydro.sahaDeuterium=true` |
+| `hydro.sahaDeuteratedOxygen` | false | Include OD, HDO and D₂O, requires `hydro.sahaOxygenMolecules=true` |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -1396,7 +1397,7 @@ and water and solves for all three abundances in each cell.
 
 A fixed Saha mixture works too. The [inventory solver](src/saha_inventory.ipp)
 balances CO, OH and H₂O against the same free neutral atoms used for
-ionization and hydrogen chemistry. CO can form without hydrogen. OH
+ionization and hydrogen chemistry. CO can form without hydrogen. By default, hydroxyl
 and water use protium only. The transported labels supply nuclei and
 remain unchanged by the equilibrium solve.
 
@@ -1422,6 +1423,36 @@ water fit](https://www.ucl.ac.uk/mathematical-physical-sciences/sites/mathematic
 above 6,000 K. Use these abundances for cool gas. Atomization energies
 come from [Gong et al.](https://doi.org/10.1103/PhysRevA.108.042802)
 and [ATcT v1.130](https://atct.anl.gov/Thermochemical%20Data/version%201.130/).
+
+###### Deuterated hydroxyl and water
+
+Set `hydro.sahaDeuteratedOxygen=true` alongside the oxygen, H₂ and
+deuterium options to include OD, HDO and D₂O. For example, evolve
+HDO and equilibrate its nuclei locally with the other molecules.
+
+```sh
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.sahaMixture=local --hydro.composition=HDO \
+  --hydro.sahaH2=true --hydro.sahaDeuterium=true \
+  --hydro.sahaOxygenMolecules=true --hydro.sahaDeuteratedOxygen=true \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=2e5 --run.finalTime=.00001
+```
+
+Fixed mixtures also work. Each OD consumes one D, HDO consumes one H
+and one D, and D₂O consumes two D. Each competes with CO, OH and H₂O
+for one O. Silo reports `equilibrium_od_fraction`,
+`equilibrium_hdo_fraction` and `equilibrium_d2o_fraction` as fractions
+of all oxygen nuclei. The six oxygen fractions sum to at most one and
+vanish where oxygen is absent. Restart with the same options.
+
+The EOS retains the H₂, D₂, CO and H₂O energy references, so isotope
+exchange contributes to the energy. The [molecular data](src/saha_molecules.ipp)
+use [Boyarkin et al., Table 3](https://www.ucl.ac.uk/mathematical-physical-sciences/sites/mathematical_physical_sciences/files/549.pdf#page=6)
+for isotope shifts and separate internal partition sums from
+[NASA Glenn for OD](https://ntrs.nasa.gov/citations/20020085330),
+[Hewitt et al. for HDO](https://academic.oup.com/mnras/article-pdf/356/3/1123/3138099/356-3-1123.pdf#page=2)
+and [Simkó et al. for D₂O](https://www.ucl.ac.uk/mathematical-physical-sciences/sites/mathematical_physical_sciences/files/675.pdf#page=7).
+All three fits extrapolate above 6,000 K.
 
 #### Planar Noh wall shock
 
@@ -2656,10 +2687,11 @@ refines the gas while keeping radiation uniform. The gray source uses
 volume quadrature on the finer cell at every overlap. Physical boundary
 examples, multigroup problems and MMS keep their existing solvers.
 
-[Single-size dust](DUST.md) advances on a separate periodic finite-volume
-grid. It exchanges momentum and heat with the gas through implicit Epstein
-drag. Use `dust_hydro` for gas and dust alone, or pass the existing coupled
-Euler and M1 driver to `dust::Hydro::advanceWith` for three independent meshes.
+[Dust](DUST.md) advances a runtime list of grain sizes on one periodic
+finite-volume grid. All sizes exchange momentum with the gas in a single
+implicit Epstein solve. Drag heats the gas. Run `dust_hydro 4 8 0.001 2 0.05 8`
+for eight sizes, or pass the existing Euler and M1 driver to
+`dust::Hydro::advanceWith` for three independent meshes.
 
 ### Rigid rotation of the 3D mesh
 

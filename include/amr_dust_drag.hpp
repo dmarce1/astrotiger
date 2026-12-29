@@ -20,6 +20,23 @@
 
 namespace dust {
 
+inline bool agreeGrains(std::span<Grain const> grains) {
+    namespace d = amr::distributed;
+    if (d::sites() == 1) return true;
+    std::vector<std::vector<double>> out(d::sites());
+    auto &bins = out.front();
+    bins.reserve(2 * grains.size());
+    for (auto const &grain : grains) {
+        bins.push_back(grain.radius);
+        bins.push_back(grain.materialDensity);
+    }
+    auto const rows = d::exchange(std::move(out));
+    if (!d::rank())
+        for (auto const &row : rows)
+            if (row != rows.front()) return false;
+    return true;
+}
+
 struct DragTraffic : Traffic {
     std::size_t gasFiner = 0, dustFiner = 0, splitGroups = 0;
 };
@@ -35,8 +52,8 @@ class OwnerDrag {
 
     Gas &gas_;
     LeafMesh &dust_;
-    Grain grain_;
-    double dt_ = 0, coefficient_ = 0;
+    drag_detail::Rates rates_;
+    bool verified_ = false;
 
     // A constant velocity translation acts on all momentum and energy
     // modes. Only the mean gains heat. No density mode is ever replaced.
@@ -65,9 +82,8 @@ class OwnerDrag {
                 throw std::domain_error("Invalid gas velocity or temperature for Epstein drag");
         }
 
-        double fraction(double coefficient, double rhoOther) const {
-            double const speed = std::sqrt(Euler::kGammaMinusOne * internal / rho);
-            return drag_detail::fraction(coefficient * rhoOther * speed);
+        double speed() const {
+            return std::sqrt(Euler::kGammaMinusOne * internal / rho);
         }
 
         Change change(Vector const &dv, double heat) const {
@@ -77,85 +93,20 @@ class OwnerDrag {
         }
     };
 
-    static Vector kick(State const &u, Vector const &dv, double scale) {
-        Vector result;
-        double const mass = scale * u.rho;
-        for (int d = 0; d < 3; ++d)
-            result[d] = std::fma(mass, dv[d], u.momentum[d]);
-        return result;
+    // Check the ordered list once before any peer uses its length to
+    // allocate packets. A standalone source has no run header to check.
+    void checkConfiguration() {
+        if (verified_) return;
+        bool const agree = agreeGrains(rates_.grains());
+        Links::checked([&] {
+            if (!agree) throw std::invalid_argument("Inconsistent dust grain sizes");
+            rates_.prepare(dust_.bins(), 0);
+        });
+        verified_ = true;
     }
 
-    // One gas donor and a whole block of fine dust. Eliminate all fine
-    // velocities before solving for the common gas recoil.
-    Change coarseGas(Mean const &g, auto const &visit) {
-        using namespace drag_detail;
-        double const b = g.fraction(coefficient_, g.rho);
-        Group group{g.v};
-        visit([&](State const &u, Vector &next, double volume) {
-            next = u.momentum;
-            if (u.rho) group.add(volume * u.rho, b, velocity(u));
-        });
-        if (!group.weight) return {};
-        Vector const dv = group.solve(g.rho);
-        double heat = .5 * g.rho * norm2(dv);
-        visit([&](State const &u, Vector &next, double volume) {
-            if (!u.rho) return;
-            Vector const slip = group.slip(velocity(u));
-            heat += volume * dissipation(u.rho, b, slip);
-            next = kick(u, slip, b);
-        });
-        return g.change(dv, heat);
-    }
-
-    // Match the serial reduced impulse when the two leaves coincide.
-    // Subtracting the gas increment from the slip loses tiny dust recoils.
-    Vector pair(State const &u, Mean const &g, Change &next) const {
-        using namespace drag_detail;
-        double const b = g.fraction(coefficient_, g.rho);
-        double const weight = b * u.rho;
-        double const total = g.rho + weight;
-        double const gasFraction = weight / total;
-        double const dustFraction = b * (g.rho / total);
-        auto slip = difference(velocity(u), g.v);
-        double const heat =
-            .5 * g.rho * gasFraction * (2 - gasFraction - dustFraction) * norm2(slip);
-        auto const result = kick(u, slip, -dustFraction);
-        for (double &value : slip) value *= gasFraction;
-        next = g.change(slip, heat);
-        return result;
-    }
-
-    Vector coarseDust(State const &u, bool same, auto const &visit) {
-        using namespace drag_detail;
-        if (!u.rho) {
-            visit([](Mean const &, Change &next, double) { next = {}; });
-            return u.momentum;
-        }
-        if (same) {
-            Vector result;
-            visit([&](Mean const &g, Change &next, double) { result = pair(u, g, next); });
-            return result;
-        }
-        Group group{velocity(u)};
-        visit([&](Mean const &g, Change &next, double volume) {
-            next = {};
-            group.add(volume * g.rho, g.fraction(coefficient_, u.rho), g.v);
-        });
-        if (!group.weight) return u.momentum;
-        Vector const dv = group.solve(u.rho);
-        double const share = (.5 * u.rho * norm2(dv)) / group.weight;
-        visit([&](Mean const &g, Change &next, double) {
-            double const b = g.fraction(coefficient_, u.rho);
-            Vector slip = group.slip(g.v);
-            double const heat = dissipation(g.rho, b, slip) + share * g.rho * b;
-            for (double &value : slip) value *= b;
-            next = g.change(slip, heat);
-        });
-        return kick(u, dv, 1.);
-    }
-
-    void prepare() {
-        coefficient_ = grain_.coefficient(dt_);
+    void prepare(double dt) {
+        rates_.prepare(dust_.bins(), dt);
         if (!gas_.partitioned() || gas_.omega().rotating() || gas_.scale().enabled() ||
             gas_.reacting())
             throw std::invalid_argument("Owner drag requires stationary partitioned Euler gas");
@@ -176,6 +127,13 @@ class OwnerDrag {
 
     // Gas packets carry only rho, velocity and recovered internal energy.
     // Replies omit density (fixed) and the entropy increment (derived).
+    std::size_t inputSize(bool gas) const { return gas ? 5 : 4 * rates_.size(); }
+    std::size_t outputSize(bool gas) const { return gas ? 4 : 3 * rates_.size(); }
+
+    static State readBin(double const *in) {
+        return {in[0], {in[1], in[2], in[3]}};
+    }
+
     void read(bool gas, int p, int i, Row out) const {
         if (gas) {
             auto const g = gasMean(p, i);
@@ -183,16 +141,19 @@ class OwnerDrag {
             for (int d = 0; d < 3; ++d) out[1 + d] = g.v[d];
             out[4] = g.internal;
         } else {
-            auto const &u = dust_.state(p)[i];
-            out[0] = u.rho;
-            for (int d = 0; d < 3; ++d) out[1 + d] = u.momentum[d];
+            for (auto const &u : dust_.cell(p, i)) {
+                out[0] = u.rho;
+                std::copy_n(u.momentum.begin(), 3, out.begin() + 1);
+                out = out.subspan(4);
+            }
         }
     }
 
     void store(bool gas, int p, int i, Values in) {
-        Vector const v{in[0], in[1], in[2]};
-        if (gas) gasChange_[p][i] = gasMean(p, i).change(v, in[3]);
-        else momentum_[p][i] = v;
+        if (gas) gasChange_[p][i] = gasMean(p, i).change({in[0], in[1], in[2]}, in[3]);
+        else
+            for (std::size_t k = 0; k < rates_.size(); ++k)
+                std::copy_n(in.data() + 3 * k, 3, momentum_[p][i * rates_.size() + k].begin());
     }
 
     // Only one fragmented donor is expanded at a time. Remote pointers
@@ -241,17 +202,19 @@ class OwnerDrag {
             if constexpr (gas) {
                 auto const g = in ? Mean(Values(in, 5)) : gasMean(p, i);
                 Change next;
-                fn(g, next, volume);
+                fn(g, volume, [&](Vector const &dv, double heat) { next = g.change(dv, heat); });
                 if (out) {
                     std::copy_n(next.dv.begin(), 3, out);
                     out[3] = next.heat;
                 } else gasChange_[p][i] = next;
             } else {
-                auto const u = in ? State{in[0], {in[1], in[2], in[3]}} : dust_.state(p)[i];
-                Vector next{};
-                fn(u, next, volume);
-                if (out) std::copy_n(next.begin(), 3, out);
-                else momentum_[p][i] = next;
+                for (std::size_t k = 0; k < rates_.size(); ++k) {
+                    auto const u = in ? readBin(in + 4 * k) : dust_.cell(p, i)[k];
+                    Vector next{};
+                    fn(u, k, volume, next);
+                    if (out) std::copy_n(next.begin(), 3, out + 3 * k);
+                    else momentum_[p][i * rates_.size() + k] = next;
+                }
             }
         };
         auto const volume = [&](int p) {
@@ -277,18 +240,37 @@ class OwnerDrag {
     }
 
     void solve(Tile const &tile, Values in, Row out, std::span<Leaf const> group = {}) {
+        bool const same = !tile.depth && !tile.levels;
         if (tile.gasCoarse) {
-            auto const change = coarseGas(Mean(in), [&](auto const &fn) {
-                solveFine<false>(tile, group, fn);
+            Mean const g(in);
+            Change next;
+            drag_detail::gasCell(g, rates_, same,
+                [&](auto const &fn) { solveFine<false>(tile, group, fn); },
+                [&](Vector const &dv, double heat) { next = g.change(dv, heat); });
+            std::copy_n(next.dv.begin(), 3, out.begin());
+            out[3] = next.heat;
+            return;
+        }
+
+        auto const get = [&](std::size_t k) { return readBin(in.data() + 4 * k); };
+        auto const put = [&](std::size_t k, Vector const &v) {
+            std::copy_n(v.begin(), 3, out.data() + 3 * k);
+        };
+        for (std::size_t k = 0; k < rates_.size(); ++k) put(k, get(k).momentum);
+        auto const visit = [&](auto const &fn) { solveFine<true>(tile, group, fn); };
+        if (same) {
+            visit([&](Mean const &g, double, auto const &apply) {
+                drag_detail::gasCell(g, rates_, true, [&](auto const &fn) {
+                    for (std::size_t k = 0; k < rates_.size(); ++k) {
+                        auto const u = get(k);
+                        Vector next{};
+                        fn(u, k, 1., next);
+                        put(k, next);
+                    }
+                }, apply);
             });
-            std::copy_n(change.dv.begin(), 3, out.begin());
-            out[3] = change.heat;
         } else {
-            State const u{in[0], {in[1], in[2], in[3]}};
-            auto const next = coarseDust(u, !tile.depth && !tile.levels, [&](auto const &fn) {
-                solveFine<true>(tile, group, fn);
-            });
-            std::copy_n(next.begin(), 3, out.begin());
+            drag_detail::dustCell(rates_, get, put, visit);
         }
     }
 
@@ -346,18 +328,23 @@ class OwnerDrag {
 
 public:
     OwnerDrag(Gas &gas, LeafMesh &dust, Grain grain)
-      : gas_(gas), dust_(dust), grain_(grain),
+      : OwnerDrag(gas, dust, std::span<Grain const>(&grain, 1)) {}
+
+    OwnerDrag(Gas &gas, LeafMesh &dust, std::span<Grain const> grains)
+      : gas_(gas), dust_(dust), rates_(grains),
         gasChange_(gas.size()), momentum_(dust.size()) {}
 
     DragTraffic exchange(Links const &links, amr::distributed::CouplingPlan const &plan,
         Stamp gas, Stamp dust, double dt) {
         Links::checkInterval(dt);
         if (!dt) return {};
+        checkConfiguration();
         return exchangeChecked(links, plan, gas, dust, dt, [](DragTraffic const &) {});
     }
 
 private:
     friend class CoupledStep;
+    friend class AdaptiveRun;
 
     DragTraffic exchangeChecked(Links const &links, amr::distributed::CouplingPlan const &plan,
         Stamp gas, Stamp dust, double dt, auto const &check) {
@@ -384,21 +371,20 @@ private:
             });
         };
         Links::checked([&] {
-            dt_ = dt;
-            prepare();
+            prepare(dt);
             std::vector<std::size_t> sizes(links.sites);
             visit([&](Tile const &t, auto sender, auto solver) {
                 if (sender == solver) return;
                 if (sender == links.me) {
                     sentCells(t, [&](bool isGas, int p, int i) {
-                        read(isGas, p, i, input[solver].append(isGas ? 5 : 4));
-                        output[solver].expected += isGas ? 4 : 3;
+                        read(isGas, p, i, input[solver].append(inputSize(isGas)));
+                        output[solver].expected += outputSize(isGas);
                     });
                 } else {
                     std::size_t const count = t.depth ? t.leaves().volume() : 1;
                     bool const isGas = t.depth ? !t.gasCoarse : t.gasCoarse;
-                    input[sender].expected += count * (isGas ? 5 : 4);
-                    sizes[sender] += count * (isGas ? 4 : 3);
+                    input[sender].expected += count * inputSize(isGas);
+                    sizes[sender] += count * outputSize(isGas);
                 }
             });
             // Each staged fine result keeps its address until the shared
@@ -408,8 +394,8 @@ private:
 
         Links::checked([&] {
             links.exchange(input, 0, traffic);
-            std::array<double, 5> local;
-            std::array<double, 4> answer;
+            std::vector<double> local(std::max(inputSize(true), inputSize(false)));
+            std::vector<double> answer(std::max(outputSize(true), outputSize(false)));
             std::vector<Leaf> leaves;
             Tile root{};
             std::size_t firstOwner = 0;
@@ -442,15 +428,15 @@ private:
                     auto const p = t.finePatch;
                     auto const &patch = t.gasCoarse ? dust_.region(p).box : gas_.region(p).box;
                     forEach(t.leaves(), [&](auto const &x) {
-                        auto const *in = remote ? input[sender].take(t.gasCoarse ? 4 : 5).data() : nullptr;
-                        auto *out = remote ? output[sender].append(t.gasCoarse ? 3 : 4).data() : nullptr;
+                        auto const *in = remote ? input[sender].take(inputSize(!t.gasCoarse)).data() : nullptr;
+                        auto *out = remote ? output[sender].append(outputSize(!t.gasCoarse)).data() : nullptr;
                         leaves.push_back({order(t, x), p, int(patch.flatten(x)), in, out});
                     });
                     return;
                 }
                 if (!remote) read(t.gasCoarse, t.coarse.patch, t.coarse.index, local);
-                Values const in = remote ? input[sender].take(t.gasCoarse ? 5 : 4) : Values(local);
-                Row const out = remote ? output[sender].append(t.gasCoarse ? 4 : 3) : Row(answer);
+                Values const in = remote ? input[sender].take(inputSize(t.gasCoarse)) : Values(local);
+                Row const out = remote ? output[sender].append(outputSize(t.gasCoarse)) : Row(answer);
                 if (!t.gasCoarse && t.levels > 1 && gas_.region(t.finePatch).level) {
                     auto const &patch = gas_.region(t.finePatch).box;
                     forEach(t.leaves(), [&](auto const &x) {
@@ -472,7 +458,7 @@ private:
             visit([&](Tile const &t, auto sender, auto solver) {
                 if (sender != links.me || sender == solver) return;
                 sentCells(t, [&](bool isGas, int p, int i) {
-                    store(isGas, p, i, output[solver].take(isGas ? 4 : 3));
+                    store(isGas, p, i, output[solver].take(outputSize(isGas)));
                 });
             });
             validate();
