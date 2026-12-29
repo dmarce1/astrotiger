@@ -935,7 +935,7 @@ void run(Options const& options) {
         }
         bool const snapshots = gravity || boundaryFV || periodicDG ||
             (!fixedHydro && p.solve == runHydro) || (!fixedMHD && p.solve == runMHD);
-        if (!snapshots && !resident && !request.restart.empty()) {
+        if (!snapshots && !resident && p.solve != runMcfld && !request.restart.empty()) {
             throw std::invalid_argument("Checkpoint restart is unavailable for " + name);
         }
         if (!snapshots && !literatureHydro && !volumeRad && !star && !blackHole && request.outputEvery) {

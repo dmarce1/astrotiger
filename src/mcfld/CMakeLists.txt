@@ -1,7 +1,7 @@
 # The CPU solver owns no worker pool. Boost.Units is header-only.
 find_path(MCFLD_BOOST_INCLUDE_DIR boost/units/systems/cgs.hpp REQUIRED)
 add_library(mcfld STATIC mesh.cpp amr.cpp core.cpp cut_cell.cpp hydro.cpp material.cpp regions.cpp
-  census.cpp transport.cpp diffusion.cpp radiation.cpp)
+  checkpoint.cpp census.cpp transport.cpp diffusion.cpp radiation.cpp)
 target_link_libraries(mcfld PUBLIC dg_transforms)
 target_include_directories(mcfld SYSTEM PUBLIC ${MCFLD_BOOST_INCLUDE_DIR})
 target_compile_options(mcfld PRIVATE -Wall
