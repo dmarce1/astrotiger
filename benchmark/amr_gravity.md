@@ -32,8 +32,10 @@ volume. For Sod and Sedov, $L=G=1$.
 
 [The coupling](../include/amr_gravity.hpp) solves
 $\nabla^2\phi=4\pi G(\rho-\bar\rho)$ with the
-[periodic multigrid solver](../src/gravity.cpp) on one locality or
-[distributed multigrid](../src/amr_poisson.cpp) on multiple HPX localities. Like
+[periodic solver](../src/gravity.cpp) on one locality or
+[distributed solver](../src/amr_poisson.cpp) on multiple HPX localities.
+Multigrid is the default. The CPU P³M option requires FFTW3 and uses
+HPX FFTW3 for distributed transforms. Like
 [Nyx](https://amrex-astro.github.io/Nyx/docs_html/NyxGravity.html),
 the field at synchronization uses density from all active levels.
 Here the Poisson solve uses one uniform auxiliary grid. Its width is the
@@ -50,7 +52,8 @@ The two transfers are adjoints under volume weighting. This choice follows
 It conserves deposited mass. With the centered periodic gradient the
 raw net force cancels up to solver tolerance and rounding. The
 [kick correction](../include/gravity_kick.hpp) then removes the residual
-net force and torque. Acceleration is constant inside each leaf cell.
+net force. It also cancels torque except in mixed P³M runs.
+Acceleration is constant inside each leaf cell.
 
 Following the [time centering in RAMSES](https://ramses-organisation.readthedocs.io/en/latest/dev_docs/lecture/gravity.html),
 the old and new accelerations each act for half a synchronized cycle.
@@ -206,6 +209,32 @@ Wrapping and migration change ownership without changing the accounting.
 This is a coupling to the gas in mixed runs. It does not change the
 standalone collisionless integrator.
 
+For mixed [P³M](../README.md#p3m-gravity), write $D$ for the CIC-deposited
+particle density, $B$ for gas density on the same mesh and $I$ for CIC
+interpolation. Let $K_g$ include the full grid stencil and $K_c$ be the
+screened cloud kernel. Gas uses $\phi=K_g(B+D)$. Each particle samples
+
+$$
+\phi_p=I\phi+\delta\phi_p,\qquad
+\delta\phi_p=I(K_c-K_g)D+\phi_{\rm direct,p}.
+$$
+
+The [difference kernel](../src/gravity_p3m_difference.hpp) subtracts
+the discrete Fourier symbol of the **entire** grid stencil, including its
+self term. This preserves both gas–particle cross terms and counts
+particle self-gravity once. The particle kick uses the same replacement
+for acceleration and the standalone $h/4$ displacement limit. The joint
+kick removes the net force and leaves the periodic torque unconstrained.
+
+The shared-field work above uses $\phi$ alone. Each drift host also gets
+$m_p(\delta\phi_{p,0}-\delta\phi_{p,1})/4$. Together the two hosts pay
+the change in the extra binding $m_p\delta\phi_p/2$. On remap both
+endpoint bindings include this term at their respective mesh widths.
+[HPX slab owners](../include/amr_slab_particles.hpp) keep the previous
+correction in particle ID order. Old-position requests return to the
+previous sampling slab even when the particle has migrated. Both
+corrections fit in the existing force and midpoint replies.
+
 The [field balance](../include/amr_field_work.hpp) uses the uniform
 Poisson faces. Write $D$ for deposited density minus the periodic mean,
 $W_a=D_a\phi_a/2$ and $R_a=D_a-\Delta_h\phi_a/(4\pi G)$ for the local
@@ -270,7 +299,9 @@ and the centroid $r_i=x_i+h_i\rho_{1,i}/(6\bar\rho_i)$, where $x_i$ is its
 geometric center and $\rho_{1,i}$ contains the three linear Legendre
 coefficients. This is the exact lever arm of the modal kick. Particles
 contribute their own masses and positions. Gas and particles can exchange
-momentum and torque.
+momentum and torque. Mixed P³M applies the same translation as
+standalone P³M to the combined system and sets $\omega=0$ below.
+Other mixed solves use the full correction.
 
 Let $M$ and $c$ be the total mass and centroid, $s_i=r_i-c$,
 $F=\sum_i m_i g_i$, and $\tau=\sum_i m_i s_i\times g_i$. Solve
@@ -404,15 +435,19 @@ ghost contributions across grid boundaries and
 [GADGET-2 §5.2](https://arxiv.org/pdf/astro-ph/0505010#page=17) describes
 communication between particle domains and mesh slabs. OctoII sends
 each [cloud](../include/amr_slab_particles.hpp) to the one or two slabs
-it overlaps. For a split cloud, the right slab samples the potential and
+it overlaps. Mixed P³M also sends the same query to owners within five
+grid spacings of its right plane for the direct particle sum. These extra
+copies contribute no mesh mass outside the CIC stencil.
+For ordinary double precision P³M, the left slab sums both fields'
+normal contributions before sending a single double per split cloud.
+For a split cloud, the right slab samples the potential and
 transverse derivatives using its left ghost plane. The left slab sends
-just its contribution to the $x$ acceleration. This preserves the serial
-summation order across the periodic seam.
+just its contribution to the $x$ acceleration. Each field uses the
+same CIC corner order as the serial solve across the periodic seam.
 
 The [moment reduction](../include/amr_moment_sum.hpp) combines gas
 patches in layout order. Owners of contiguous particle ID ranges then
-pass the running sums in order to compute the joint force and torque
-correction. Owners correct their accelerations and complete their kicks.
+pass the running sums in order to compute the joint kick correction. Owners correct their accelerations and complete their kicks.
 Maximum reductions give all localities the same timestep bound.
 
 The driver collects marked tiles and distributes a new layout only when

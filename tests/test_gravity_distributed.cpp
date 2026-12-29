@@ -421,6 +421,63 @@ void wideForce(int d, int order) {
     check(ok, "Intermediate overflow in a finite distributed force");
 }
 
+void checkP3mCorrection(int n) {
+    constexpr double length = 3.25, G = .625;
+    gravity::Solver grid(n, length, {.boundary = Boundary::periodic,
+        .gravitationalConstant = G, .method = Method::p3m});
+    dist::PeriodicPoisson field(n, length, G, 0, false, Method::p3m);
+    dist::PeriodicPoisson cloud(n, length, G, 0, false, Method::p3m, true);
+    int const first = field.firstPlane(), end = first + field.planeCount();
+    auto const fill = [&](auto local, int offset) {
+        std::size_t i = std::size_t(offset) * n * n;
+        for (double &v : local) {
+            v = 1.5 + std::cos(.723 * i) + (i == std::size_t(n) * n * n - 1 ? 5. : 0.);
+            ++i;
+        }
+    };
+    fill(cloud.scalarSource(), first);
+    fill(grid.scalarSource(), 0);
+    dist::Result expected{};
+    cloud.solve(expected);
+    grid.solve(grid.scalarSource());
+    for (bool correction : {true, false, true}) {
+        fill(field.scalarSource(), first);
+        dist::Result report{};
+        if (correction)
+            field.solveP3mCorrection(report);
+        else
+            field.solve(report);
+        bool ok = report.poissonCells == expected.poissonCells;
+        // Only the cloud FFT traffic is needed. The subtraction of the
+        // full stencil must not exchange a second set of density planes.
+        if (correction)
+            ok &= report.poissonBytes == expected.poissonBytes &&
+                report.poissonPackets == expected.poissonPackets &&
+                report.gravityBytes == expected.gravityBytes &&
+                report.gravityPackets == expected.gravityPackets;
+        auto const compare = [&](double value, double full, double clouds) {
+            double const error = correction ? value + full - clouds : value - full;
+            ok &= std::abs(error) < 2.e-12;
+        };
+        if (first != end)
+            for (int i = first - 1; i <= end; ++i)
+                for (int j = -1; j <= n; ++j)
+                    for (int k = -1; k <= n; ++k)
+                        compare(field.potential(i, j, k), grid.potential(i, j, k),
+                            cloud.potential(i, j, k));
+        for (int i = first; i < end; ++i)
+            for (int j = 0; j < n; ++j)
+                for (int k = 0; k < n; ++k) {
+                    auto const a = field.acceleration(i, j, k);
+                    auto const b = grid.acceleration(i, j, k);
+                    auto const c = cloud.acceleration(i, j, k);
+                    for (int d = 0; d < 3; ++d)
+                        compare(a[d], b[d], c[d]);
+                }
+        check(ok, "Distributed particle mesh difference or traffic mismatch");
+    }
+}
+
 void checkAdapter(Method method) {
     constexpr int n = 8;
     dist::PeriodicPoisson field(n, 1., 1., 0, false, method);
@@ -469,6 +526,8 @@ int run(hpx::program_options::variables_map &options) {
         }
         checkAdapter(Method::fft);
         checkAdapter(Method::p3m);
+        checkP3mCorrection(2);
+        checkP3mCorrection(8);
         for (int n : {8, 32}) {
             smoothing<dist::PeriodicPoisson>(n);
             smoothing<dist::IsolatedPoisson>(n);

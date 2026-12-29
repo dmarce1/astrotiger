@@ -1060,7 +1060,10 @@ if(BUILD_TESTING)
       add_test(NAME AmrDistributed.P3M COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_dark_matter_distributed.py
         $<TARGET_FILE:octoII> --launcher "${OCTOII_AMR_LAUNCHER}" --p3m)
-      set_tests_properties(AmrDistributed.P3M PROPERTIES PROCESSORS 2 TIMEOUT 480
+      add_test(NAME AmrDistributed.P3MMixed COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_mixed_p3m.py
+        $<TARGET_FILE:octoII> --compare $<TARGET_FILE:compare_patch_fields> ${dm_check_args})
+      set_tests_properties(AmrDistributed.P3M AmrDistributed.P3MMixed PROPERTIES PROCESSORS 2 TIMEOUT 480
         ENVIRONMENT "APEX_DISABLE=1")
     endif()
     set_tests_properties(AmrDistributed.DarkMatter PROPERTIES PROCESSORS 2 TIMEOUT 480
@@ -1132,9 +1135,15 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.P3MDarkMatter Problems.P3MAmr Problems.P3MJeans
       PROPERTIES PASS_REGULAR_EXPRESSION "solver=p3m")
     problem_test(P3MMixed --run.problem=sedov_3d --grid.cellsPerAxis=8
-      --gravity.darkMatter=true --gravity.solver=p3m --run.finalTime=.0001)
+      --gravity.darkMatter=true --initial.particleCount=37 --gravity.solver=p3m --run.finalTime=.0001)
+    set_tests_properties(Problems.P3MMixed PROPERTIES PASS_REGULAR_EXPRESSION "solver=p3m")
+    if(OCTOII_HAVE_2LPT)
+      problem_test(P3MCosmology --run.problem=cosmology_3d --lpt.sigma8=0 --gravity.solver=p3m
+        --initial.particleCount=128 --lpt.closePack=true --grid.cellsPerAxis=4 --run.finalTime=1e-5)
+      set_tests_properties(Problems.P3MCosmology PROPERTIES PASS_REGULAR_EXPRESSION "solver=p3m")
+    endif()
     problem_test(P3MPlanar --run.problem=gravity --gravity.solver=p3m --gravity.dimensions=2)
-    set_tests_properties(Problems.P3MMixed Problems.P3MPlanar PROPERTIES WILL_FAIL TRUE)
+    set_tests_properties(Problems.P3MPlanar PROPERTIES WILL_FAIL TRUE)
     foreach(boundary IN ITEMS periodic multipole james)
       problem_test(GravityP3m_${boundary} --run.problem=gravity --run.mode=${boundary}
         --gravity.solver=p3m --grid.cellsPerAxis=16 --grid.order=4)
@@ -1834,7 +1843,6 @@ if(BUILD_TESTING)
   endif()
 
   add_executable(dark_matter_tests tests/test_dark_matter.cpp tests/test_lightcone.cpp tests/test_p3m.cpp)
-  target_include_directories(dark_matter_tests PRIVATE src)
   target_link_libraries(dark_matter_tests PRIVATE dark_matter HDF5::HDF5 GTest::gtest_main)
   target_compile_options(dark_matter_tests PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)

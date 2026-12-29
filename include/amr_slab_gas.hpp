@@ -228,6 +228,14 @@ public:
         });
     }
 
+    // A P3M correction uses just the particle suffix of each packet.
+    // Preserve the original spans for the total density projection.
+    void skipGas(std::vector<Read> &in) const {
+        planes(View::slab, [&](Plane const &q) {
+            if (q.owner != me_) take(in[q.owner], q.cells);
+        });
+    }
+
     void deposit(std::vector<Read> &in, Write rho) const {
 #ifdef OCTOII_CUDA
         std::vector<double> packed;
