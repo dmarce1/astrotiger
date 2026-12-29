@@ -144,20 +144,25 @@ TEST(TovCoupled, UnbalancedHydrodynamicControl) {
     EXPECT_EQ(run.final.maxField, 0.);
 }
 
-TEST(TovCoupled, DiscreteCurlSeedsWeakPoloidalField) {
+TEST(TovCoupled, AnalyticCurlSeedsWeakPoloidalField) {
     auto const run = tov::evolve(true, 8, 3, 32., duration, 0.25);
     checkEvolution(run);
     auto const &start = run.initial;
     auto const &end = run.final;
-    EXPECT_NEAR(start.maxField, 1e-4, 1e-5);
+    EXPECT_NEAR(start.maxField, 1e-4, 1e-18);
     ASSERT_GT(start.magneticEnergy, 0.);
     EXPECT_LT(start.magneticEnergy, 0.01 * start.baryonMass);
-    EXPECT_LT(start.divBL2, 1e-10 * start.maxField);
+    // DG differentiation of the sampled continuum field has truncation error.
+    constexpr double dx = 32. / 8;
+    EXPECT_LT(dx * start.divBL2, 0.03 * start.maxField);
+    auto const fine = tov::evolve(true, 12, 3, 32., 0.001, 0.25);
+    EXPECT_NEAR(fine.initial.maxField, start.maxField, 1.e-18);
+    EXPECT_LT(fine.initial.divBL2, start.divBL2);
     EXPECT_GT(end.magneticEnergy, 0.5 * start.magneticEnergy);
     EXPECT_LT(end.magneticEnergy, 1.5 * start.magneticEnergy);
     EXPECT_GT(end.maxField, 0.5 * start.maxField);
     EXPECT_LT(end.maxField, 1.5 * start.maxField);
-    EXPECT_LT(end.divBL2, 1e-7);
+    EXPECT_LT(dx * end.divBL2, 0.03 * start.maxField);
 }
 
 TEST(TovCoupled, RejectsInvalidGridAndTimestepSettings) {
