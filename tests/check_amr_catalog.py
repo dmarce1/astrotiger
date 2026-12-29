@@ -665,7 +665,8 @@ def main():
     features = data["build"]["features"]
     optional = {"OCTOII_BUILD_MMS": ["mms_hydro", "mms_radiation", "mms_coupled"],
                 "OCTOII_NUCLEAR": ["nuclear_burn"],
-                "OCTOII_POISSON_FFTW": ["grhd_poisson_2d", "grhd_poisson_3d"]}
+                "OCTOII_POISSON_FFTW": ["grhd_poisson_2d", "grhd_poisson_3d",
+                                        "grhd_svt", "grhd_svt_2d", "grhd_svt_3d"]}
     for flag, names in optional.items():
         for name in names:
             check(records[name]["available"] == (flag in features), f"Inconsistent {name} build flag")
