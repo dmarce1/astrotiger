@@ -390,6 +390,8 @@ namespace detail {
                         for (int d = 0; d < D; ++d) {
                             lo[d] = row[1 + d];
                             hi[d] = row[1 + D + d];
+                            if (getOptions().amr.shadow && (lo[d] % refinementRatio() || hi[d] % refinementRatio()))
+                                throw std::runtime_error("Unaligned shadow AMR patch in " + path);
                             if (mesh.layoutMode() == LayoutMode::octree &&
                                 (lo[d] % span || std::ptrdiff_t(hi[d]) - lo[d] != span)) {
                                 throw std::runtime_error("Invalid AMR block in " + path);

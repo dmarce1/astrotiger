@@ -184,6 +184,64 @@ TEST(AmrShadow, UsesEvolvedCoarseStateAtTheAcceptedTime) {
     FAIL() << "The test cannot distinguish a frozen shadow";
 }
 
+TEST(AmrShadow, UsesConfiguredRatioForProjectionTilesAndSubcycling) {
+    struct Restore {
+        Options::Amr old = globalOptions.amr;
+        ~Restore() { globalOptions.amr = old; }
+    } restore;
+    for (int r : {2, 3, 4, 5}) {
+        SCOPED_TRACE(r);
+        globalOptions.amr.ratio = r;
+        int const block = r % 2 ? 2 * r : r;
+        int const w = 4 * block;
+        Hydro mesh(w, 1, LayoutMode::octree, block);
+        mesh.initialize([](auto const &) { return uniform(); });
+        {
+            Hydro coarse(mesh, Hydro::ShadowSeed{});
+            EXPECT_EQ(coarse.baseWidth(), w / r);
+            EXPECT_EQ(coarse.cells() * r * r, mesh.cells());
+            EXPECT_TRUE(amr::shadow::compare(mesh, coarse, block, 1.e-12).empty());
+            amr::Point const origin{w - block, block};
+            auto const cell = mesh.locateCell(0, origin);
+            auto const i = coarse.region(cell.patch).box.flatten(amr::parent(origin));
+            coarse.state(cell.patch)[2][0][i] = 0.5;
+            auto const tags = amr::shadow::compare(mesh, coarse, block, .25);
+            EXPECT_EQ(tags, std::vector<double>{amr::shadow::tile(0, origin, block)});
+            ASSERT_TRUE(mesh.applyTaggedLayout(candidate(mesh, tags)));
+        }
+        auto const n = mesh.cells();
+        auto const sample = amr::shadow::advance(mesh, 0., 1.e-5, TimeStepping::subcycle, block, .01);
+        EXPECT_EQ(mesh.lastFineSteps(), r);
+        EXPECT_EQ(sample.shadowUpdates * r * r, mesh.lastCellUpdates());
+        EXPECT_TRUE(sample.tiles.empty());
+        EXPECT_TRUE(mesh.applyTaggedLayout(candidate(mesh, sample.tiles)));
+        EXPECT_LT(mesh.cells(), n);
+        EXPECT_EQ(mesh.cells(), std::size_t(w * w));
+        EXPECT_NEAR(mesh.totals()[2], 1., 1.e-12);
+    }
+}
+
+TEST(AmrShadow, ThreeDimensionalTernaryProjectionAndInvalidAlignment) {
+    struct Restore {
+        Options::Amr old = globalOptions.amr;
+        ~Restore() { globalOptions.amr = old; }
+    } restore;
+    globalOptions.amr.ratio = 3;
+    amr::Hydro3D mesh(12, 1, LayoutMode::patch, 6);
+    mesh.initialize([](auto const &x) { return problems::sedov3D(x, 12); });
+    amr::Hydro3D coarse(mesh, amr::Hydro3D::ShadowSeed{});
+    EXPECT_EQ(coarse.cells() * 27, mesh.cells());
+    auto const initial = mesh.totals(), projected = coarse.totals();
+    for (std::size_t f = 0; f < projected.size(); ++f)
+        EXPECT_NEAR(projected[f], initial[f], 3.e-13);
+    EXPECT_TRUE(amr::shadow::compare(mesh, coarse, 6, 1.e-12).empty());
+    EXPECT_THROW(amr::shadow::advance(mesh, 0., 1., TimeStepping::subcycle, 4, 0.1),
+        std::invalid_argument);
+    EXPECT_EQ(mesh.lastFineSteps(), 0);
+    Hydro unaligned(8, 1);
+    EXPECT_THROW(Hydro(unaligned, Hydro::ShadowSeed{}), std::invalid_argument);
+}
+
 TEST(AmrShadow, InvalidOptionsFailBeforeAdvancing) {
     Hydro mesh(8, 1);
     mesh.initialize(initSodShockTube<double, 2>);
