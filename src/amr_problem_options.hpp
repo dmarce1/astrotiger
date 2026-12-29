@@ -80,8 +80,12 @@ inline bool ensmanSphereFV(std::string_view name) {
     return name == "equilibrium_sphere_m1" || name == "equilibrium_sphere_m2" || name == "equilibrium_sphere_m3";
 }
 
+inline bool advectedPulseFV(std::string_view name) {
+    return name == "advected_pulse_m1" || name == "advected_pulse_m2" || name == "advected_pulse_m3";
+}
+
 inline bool literatureFV(std::string_view name) {
-    if (ensmanSphereFV(name))
+    if (ensmanSphereFV(name) || advectedPulseFV(name))
         return true;
     if (name == "emitting_sphere_m1" || name == "emitting_sphere_m2" || name == "emitting_sphere_m3")
         return true;
@@ -136,7 +140,9 @@ inline void checkRadiationMode(Options const &options, bool residentFld, std::st
     if (groups && !options.amr.distributed && amr::distributed::sites() > 1)
         throw std::invalid_argument("Multigroup FLD requires amr.distributed on multiple localities");
     bool const boundary = fld && (options.run.mode == "periodic" || options.run.mode == "reflecting");
-    if (options.hydro.integrator == "ader" || (!options.run.mode.empty() && !opaque && !boundary) ||
+    // The slab supports every pulse mode in the catalog, checked by checkMode.
+    bool const invalidMode = !options.run.mode.empty() && !opaque && !boundary && !advectedPulseFV(name);
+    if (options.hydro.integrator == "ader" || invalidMode ||
         (!residentFld && !options.checkpoint.restart.empty())) {
         if (groups) throw std::invalid_argument("Multigroup FLD AMR requires FV and a supported boundary");
         throw std::invalid_argument(residentFld ? "Gray FLD AMR requires FV and periodic boundaries" :
