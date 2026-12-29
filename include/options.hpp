@@ -135,9 +135,12 @@ struct Options {
         bool weno() const {
             return reconstruction == "weno";
         }
+        bool nodal() const {
+            return reconstruction == "nodal";
+        }
         void checkReconstruction() const {
-            if (reconstruction != "modal" && !weno())
-                throw std::invalid_argument("Expected reconstruction modal or weno");
+            if (reconstruction != "modal" && !weno() && !nodal())
+                throw std::invalid_argument("Expected reconstruction modal, nodal or weno");
         }
         std::string eos = "ideal";
         struct Nucleus {

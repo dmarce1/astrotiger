@@ -111,8 +111,32 @@ void sections(Grid const& g) {
     require(ok, "periodic plane area or magnetic flux");
 }
 
+// Use the native fine grid as an independent reference. In the oblique
+// blast a constant Bx can round differently in the coarse point sample
+// and the 64-point fine quadrature. A plane integral misses that difference.
+void initialBlastFaces(Grid const& g) {
+    int constexpr n = 2 * width;
+    ref::ConstrainedGrid const fine(Shock::blast, n);
+    bool ok = true;
+    int checked = 0;
+    for (int p = 0; p < g.owned; ++p) {
+        auto const q = g.coords[p];
+        int const i = q[0];
+        if (g.layers[i].n != width || i + 1 == int(g.layers.size()) || g.layers[i + 1].n != n) continue;
+        int const x = 2 * (g.layers[i].x + 1);
+        double expected = 0;
+        for (int y = 2 * q[1]; y < 2 * q[1] + 2; ++y)
+            for (int z = 2 * q[2]; z < 2 * q[2] + 2; ++z)
+                expected += .25 * fine.state((x * n + y) * n + z)[5];
+        ok &= std::bit_cast<std::uint64_t>(g.cells[p].b[0]) == std::bit_cast<std::uint64_t>(expected);
+        ++checked;
+    }
+    require(ok && (dist::sites() > 1 || checked == width * width), "initial blast face restriction");
+}
+
 void mixed(Shock kind) {
     Grid g(kind, width, true);
+    if (kind == Shock::blast) initialBlastFaces(g);
     sections(g);
     double t = 0;
     while (t < .02) {

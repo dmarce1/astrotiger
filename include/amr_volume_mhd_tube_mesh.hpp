@@ -87,6 +87,7 @@ struct Grid {
 
 private:
     friend struct Builder;
+    friend struct FaceAudit;
     using Words = distributed::Words;
     Words send, receive;
     std::vector<Face> faces;

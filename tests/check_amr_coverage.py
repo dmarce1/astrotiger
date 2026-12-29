@@ -507,6 +507,30 @@ class Traffic(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     coverage.inspect(name, "rad", 16, log, {**counts, key: 0})
 
+    def test_equilibrium_sphere(self):
+        cases, _ = coverage.read_manifest()
+        for name, degree in coverage.EQUILIBRIUM.items():
+            self.assertEqual(cases[name], ["rad", 12, .2])
+            flags = coverage.options(name, *cases[name])
+            for flag in ("--grid.order=1", "--run.finalTime=.055", "--amr.blockSize=4"):
+                self.assertIn(flag, flags)
+            log = (f"problem={name} final_time=.055 width=12 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=4 cells=16 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=6 cell_updates=96\n"
+                   f"angular_degree={degree}\nsteps=6 energy_residual=1e-15 c_over_chat=1 "
+                   "max_Tgas=1 rho_left=1 diffusion_mean_abs_E=.001 "
+                   "initial_energy=4 energy=4.00005 deposited=.0005499999999560595 escaped=.0005\n")
+            counts = dict(localities=2, halo_bytes=96 * (degree + 1), halo_buffers=12,
+                          transfer_bytes=800, transfer_buffers=2, remote_cells=8, mixed_faces=1,
+                          remote_mixed_faces=1, remote_active_mixed_faces=1, validation_reductions=7)
+            coverage.inspect(name, "rad", 12, log, counts)
+            for key in ("remote_active_mixed_faces", "remote_mixed_faces", "halo_bytes", "remote_cells"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 12, log, {**counts, key: 0})
+            for key in ("energy", "deposited", "escaped", "diffusion_mean_abs_E", "rho_left"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 12, re.sub(rf"\b{key}=\S+", f"{key}=0", log), counts)
+
     def test_su_olson(self):
         cases, _ = coverage.read_manifest()
         for name, degree in coverage.SU_OLSON.items():
