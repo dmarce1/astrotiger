@@ -15,10 +15,11 @@ HEADER = ["width", "operation", "float_ns", "double_ns", "bfp_ns", "integer_ns",
 HYBRID_HEADER = [*HEADER[:4], "baseline_ns", "hybrid_ns"]
 ASM_HEADER = [*HEADER[:4], "intrinsics_ns", "assembly_ns"]
 ASM_COMPARE_HEADER = [*HEADER[:2], "intrinsics_ns", "assembly_ns", "optimized_ns"]
+UNPACK_HEADER = [*ASM_COMPARE_HEADER[:4], "unrolled_ns"]
 CASES = [(str(width), op) for width in WIDTHS for op in OPERATIONS]
 
 
-def read_run(path, header=HEADER):
+def read_run(path, header=HEADER, cases=CASES):
     rows = {}
     with open(path, newline="") as stream:
         reader = csv.reader(stream)
@@ -32,13 +33,13 @@ def read_run(path, header=HEADER):
             if len(values) != len(header) - 2 or not all(math.isfinite(x) and x > 0 for x in values):
                 raise ValueError(f"{path} has invalid timings for {key}")
             rows[key] = values
-    if rows.keys() != set(CASES):
-        raise ValueError(f"{path} requires all 112 width/operation pairs")
+    if rows.keys() != set(cases):
+        raise ValueError(f"{path} requires all {len(cases)} width/operation pairs")
     return rows
 
 
 def main(paths):
-    header = HEADER
+    header, cases = HEADER, CASES
     if paths[:1] == ["--hybrid"]:
         header, paths = HYBRID_HEADER, paths[1:]
     elif paths[:1] == ["--asm"]:
@@ -47,12 +48,17 @@ def main(paths):
         header, paths = ASM_COMPARE_HEADER, paths[1:]
         if len(paths) != 3:
             raise SystemExit("--asm-compare requires three rotated runs")
+    elif paths[:1] == ["--unpack"]:
+        header, paths = UNPACK_HEADER, paths[1:]
+        cases = [(str(width), "unpack_f64") for width in WIDTHS]
+        if len(paths) != 3 or len(set(paths)) != 3:
+            raise SystemExit("--unpack requires three distinct rotated runs")
     if not paths:
-        raise SystemExit("usage: python3 bench/median.py [--hybrid|--asm|--asm-compare] cpu1.csv [cpu2.csv ...]")
-    runs = [read_run(path, header) for path in paths]
+        raise SystemExit("usage: python3 bench/median.py [--hybrid|--asm|--asm-compare|--unpack] cpu1.csv [cpu2.csv ...]")
+    runs = [read_run(path, header, cases) for path in paths]
     result = csv.writer(sys.stdout, lineterminator="\n")
     result.writerow(header)
-    for key in CASES:
+    for key in cases:
         columns = zip(*(run[key] for run in runs))
         result.writerow([*key, *(f"{statistics.median(col):.8f}" for col in columns)])
 

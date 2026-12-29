@@ -16,7 +16,7 @@ namespace formats {
 template <op O>
 using unpack_type = std::conditional_t<O == unpack_f32, float, double>;
 
-template <class T, bool Direct = false>
+template <class T, bool Direct = false, bool Unroll = false>
 struct field {
     inputs const &src;
     cpu_bench::buffer<T> a, b, out;
@@ -53,10 +53,23 @@ struct field {
 
     // The benchmark and perf stat entry points use the same loop.
     template <op O>
+#ifdef BFP_COMPARE_UNPACK
+    // Keep warmup and timing on the same loop in all three columns.
+    [[gnu::noinline]]
+#endif
     void passes(std::size_t count, unpack_type<O> *unpacked = nullptr) {
         auto const n = a.size();
         for (std::size_t pass = 0; pass < count; ++pass) {
-            for (std::size_t i = 0; i < n; ++i) {
+            std::size_t i = 0;
+            if constexpr (Unroll) {
+                static_assert(O == unpack_f64 && !std::is_floating_point_v<T>);
+                for (; i + 1 < n; i += 2) {
+                    a[i].store(unpacked + i * T::width);
+                    a[i + 1].store(unpacked + (i + 1) * T::width);
+                }
+            }
+            // The original loop also handles a lone remaining block.
+            for (; i < n; ++i) {
                 if constexpr (O == pack_f32 || O == pack_f64) {
                     auto const *p = source<O>();
                     if constexpr (std::is_floating_point_v<T>) out[i] = static_cast<T>(p[i]);
