@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "dust_phase_hydro.hpp"
@@ -135,29 +136,67 @@ int main(int argc, char **argv) try {
         });
     }
     std::optional<dust::PhaseHydro<amr::Hydro3D>> phase;
+    std::optional<dust::MixtureHydro<amr::Hydro3D>> mixture;
+    double initialDust = .01;
+    std::vector<double> fractions, offsets;
     dust::PhaseMaterial m;
     double initialVapor = 0;
     double time = 0;
     if (argc == 9) {
         std::ifstream file(argv[8]);
         std::string format;
-        if (!(file >> std::setw(10) >> format >> initialVapor >> m.gasConstant >> m.vaporConstant
-                >> m.latentHeat >> m.referenceTemperature >> m.referencePressure
-                >> m.activationTemperature >> m.sticking >> m.accommodation >> m.interpolateRadii) ||
-            format != "phase_v1" || !(initialVapor >= 0 && initialVapor < 1))
-            throw std::invalid_argument("Invalid phase parameters");
-        if (!(file >> std::ws).eof()) {
-            m.core.resize(bins);
-            for (double &v : m.core)
-                if (!(file >> v)) throw std::invalid_argument("Expected a core ratio per size");
-            if (!(file >> std::ws).eof()) throw std::invalid_argument("Extra core data");
+        if (!(file >> std::setw(10) >> format)) throw std::invalid_argument("Missing phase format");
+        if (format == "phase_v2") {
+            dust::PhaseMixture mix;
+            int materials = 0;
+            if (!(file >> materials >> mix.gasConstant >> mix.accommodation >> initialDust) ||
+                materials < 1 || materials == std::numeric_limits<int>::max() ||
+                !(initialDust >= 0 && std::isfinite(initialDust)))
+                throw std::invalid_argument("Invalid mixture dimensions");
+            std::vector<int> slots;
+            for (int j = 0; j < materials; ++j) {
+                dust::Condensate a;
+                double y, cv;
+                if (!(file >> y >> a.density >> cv >> a.vaporConstant >> a.latentHeat >>
+                        a.referenceTemperature >> a.referencePressure >> a.activationTemperature >>
+                        a.sticking >> a.nucleation >> a.moleculeMass >> a.surfaceTension) || !(y >= 0))
+                    throw std::invalid_argument("Invalid condensate row");
+                a.heat = dust::HeatCapacity(cv);
+                offsets.push_back(a.latentHeat);
+                fractions.push_back(y);
+                initialVapor += y;
+                slots.push_back(j + 1);
+                mix.materials.push_back(std::move(a));
+            }
+            if (!(initialVapor < 1) || !(file >> std::ws).eof())
+                throw std::invalid_argument("Invalid vapor budget or trailing mixture data");
+            gas.initializeSpecies(materials + 1, [&](auto const &, std::span<double> f) {
+                f[0] = 1 - initialVapor;
+                for (int j = 0; j < materials; ++j) f[j + 1] = fractions[j];
+            });
+            for (std::size_t i = 0; i < mesh.size(); ++i)
+                for (auto &u : mesh.cell(i)) u.rho = initialDust / bins;
+            mixture.emplace(gas, mesh, light, model, std::move(mix), slots);
+            while (time < stop) time += mixture->advance(time, stop);
+        } else {
+            if (!(file >> initialVapor >> m.gasConstant >> m.vaporConstant
+                    >> m.latentHeat >> m.referenceTemperature >> m.referencePressure
+                    >> m.activationTemperature >> m.sticking >> m.accommodation >> m.interpolateRadii) ||
+                format != "phase_v1" || !(initialVapor >= 0 && initialVapor < 1))
+                throw std::invalid_argument("Invalid phase parameters");
+            if (!(file >> std::ws).eof()) {
+                m.core.resize(bins);
+                for (double &v : m.core)
+                    if (!(file >> v)) throw std::invalid_argument("Expected a core ratio per size");
+                if (!(file >> std::ws).eof()) throw std::invalid_argument("Extra core data");
+            }
+            gas.initializeSpecies(2, [&](auto const &, std::span<double> f) {
+                f[0] = 1 - initialVapor;
+                f[1] = initialVapor;
+            });
+            phase.emplace(gas, mesh, light, model, m, 1);
+            while (time < stop) time += phase->advance(time, stop);
         }
-        gas.initializeSpecies(2, [&](auto const &, std::span<double> f) {
-            f[0] = 1 - initialVapor;
-            f[1] = initialVapor;
-        });
-        phase.emplace(gas, mesh, light, model, m, 1);
-        while (time < stop) time += phase->advance(time, stop);
     } else {
         dust::ThermalHydro solver(gas, mesh, light, model);
         while (time < stop) time += solver.advance(time, stop);
@@ -167,6 +206,23 @@ int main(int argc, char **argv) try {
     long double energy = hydro[4] - .015 - model.ratio() * (.001 + 1.e-9);
     long double momentum = hydro[2] - model.ratio() * .0001 / model.c();
     long double vapor = 0, solids = 0;
+    if (mixture) {
+        for (std::size_t j = 0; j < fractions.size(); ++j) {
+            long double v = 0, condensed = 0;
+            for (std::size_t p = 0; p < gas.size(); ++p) {
+                auto const &f = gas.speciesField(p);
+                for (std::size_t i = 0; i < f.cells; ++i)
+                    v += f.density[(j + 1) * f.cells + i] / (double(ng) * ng * ng);
+            }
+            for (std::size_t i = j; i < mixture->solid().size(); i += fractions.size())
+                condensed += mixture->solid()[i] / mesh.size();
+            long double const err = v + condensed - fractions[j] - (j ? 0. : initialDust);
+            std::printf("material=%zu vapor=%.12Lg solid=%.12Lg error=%.5Lg\n", j, v, condensed, err);
+            if (!(std::abs(err) < 1.e-12)) throw std::runtime_error("Condensate budget changed");
+            energy += offsets[j] * (v - fractions[j]);
+            vapor += v;
+        }
+    }
     if (phase) {
         for (std::size_t p = 0; p < gas.size(); ++p) {
             auto const &f = gas.speciesField(p);
@@ -182,19 +238,21 @@ int main(int argc, char **argv) try {
             if (!u.rho) continue;
             mass += u.rho;
             if (phase) radius += u.rho * phase->radius(i, k);
-            weightedTemperature += static_cast<long double>(u.rho) * model.temperature(u, k);
+            if (mixture) radius += u.rho * mixture->radius(i, k);
+            weightedTemperature += static_cast<long double>(u.rho) *
+                (mixture ? mixture->temperature(i, k) : model.temperature(u, k));
             momentum += u.momentum[2] / mesh.size();
             energy += (u.thermal + .5L * u.momentum[2] * u.momentum[2] / u.rho) / mesh.size();
         }
         std::printf("bin=%zu radius=%.12g temperature=%.12Lg\n", k,
-            phase ? (mass ? double(radius / mass) : 0.) : model.grains()[k].radius,
+            (phase || mixture) ? (mass ? double(radius / mass) : 0.) : model.grains()[k].radius,
             mass ? weightedTemperature / mass : 0.L);
         solids += mass / mesh.size();
     }
-    if (phase) {
-        long double const error = vapor + solids - initialVapor - .01L;
+    if (phase || mixture) {
+        long double const error = vapor + solids - initialVapor - initialDust;
         std::printf("vapor=%.12Lg solids=%.12Lg material_error=%.5Lg\n", vapor, solids, error);
-        if (!(std::abs(error) < 1.e-12 && std::abs(hydro[3] + solids - 1.01L) < 1.e-12))
+        if (!(std::abs(error) < 1.e-12 && std::abs(hydro[3] + solids - 1.L - initialDust) < 1.e-12))
             throw std::runtime_error("Dust phase mass budget changed");
     }
     double const volume = 1. / (double(nr) * nr * nr);

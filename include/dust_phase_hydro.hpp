@@ -3,22 +3,32 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <numbers>
 #include <numeric>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
-#include "dust_phase.hpp"
+#include "dust_phase_mixture.hpp"
 #include "dust_thermal_hydro.hpp"
 
 namespace dust {
 
-template <class Gas>
+template <class Gas, bool Mixed = false>
 class PhaseHydro {
+    using System = std::conditional_t<Mixed, MixtureSystem, PhaseSystem>;
+    using Record = std::conditional_t<Mixed, MixtureGas, PhaseGas>;
+    struct Empty {};
+    struct Fields {
+        std::vector<double> core, solid;
+    };
+    [[no_unique_address]] std::conditional_t<Mixed, Fields, Empty> fields_;
     using Euler = typename Gas::State;
     using Point = amr::PointD<3>;
     using Box = amr::Region<3>;
@@ -27,8 +37,8 @@ class PhaseHydro {
     Mesh &mesh_;
     std::span<amr::M1Mesh> light_;
     ThermalModel model_;
-    PhaseMaterial material_;
-    int vapor_;
+    std::conditional_t<Mixed, PhaseMixture, PhaseMaterial> material_;
+    std::conditional_t<Mixed, std::vector<int>, std::array<int, 1>> vapor_;
     std::vector<double> seeds_;
 
     static int width(auto const &mesh, std::size_t p) {
@@ -36,7 +46,10 @@ class PhaseHydro {
     }
 
     void check() const {
-        if (vapor_ < 0 || vapor_ >= gas_.speciesCount() || !gas_.size() ||
+        for (auto k : vapor_)
+            if (k < 0 || k >= gas_.speciesCount())
+                throw std::invalid_argument("Invalid vapor species");
+        if (!gas_.size() ||
             model_.bins() != mesh_.bins() || seeds_.size() != mesh_.size() * mesh_.bins() ||
             (!light_.empty() && (light_.size() != model_.groups() || !light_.front().size())))
             throw std::invalid_argument("Inconsistent dust phase mesh or vapor field");
@@ -76,7 +89,7 @@ class PhaseHydro {
         }
         if (std::abs(sum - mean[3]) > 1.e-12L * mean[3])
             throw std::domain_error("Phase species do not sum to gas mass");
-        return {mean[3], species.density[vapor_ * species.cells + i], {mean[0], mean[1], mean[2]},
+        return {mean[3], species.density[vapor_.front() * species.cells + i], {mean[0], mean[1], mean[2]},
             mean.recoverInternalEnergy(mean.energyResidual(1 / mean[3]))};
     }
 
@@ -84,13 +97,20 @@ class PhaseHydro {
     // mass moves, reconstruct positive profiles at the accepted mean
     // composition, velocity and specific internal energy using the old
     // normalized gas density shape.
-    void write(std::size_t p, std::size_t i, PhaseGas const &g, bool publish) {
+    void write(std::size_t p, std::size_t i, Record const &g, bool publish,
+        std::span<double const> values = {}) {
         auto &u = gas_.state(p);
         auto &species = gas_.speciesField(p);
         auto const old = read(p, i);
-        if (old.rho == g.rho && old.vapor == g.vapor &&
-            old.momentum == g.momentum && old.thermal == g.thermal) return;
-        auto kinetic = [](PhaseGas const &a) {
+        if (old.rho == g.rho && old.momentum == g.momentum && old.thermal == g.thermal) {
+            if constexpr (Mixed) {
+                bool same = true;
+                for (std::size_t m = 0; m < vapor_.size(); ++m)
+                    same &= values[m] == species.density[vapor_[m] * species.cells + i];
+                if (same) return;
+            } else if (old.vapor == g.vapor) return;
+        }
+        auto kinetic = [](auto const &a) {
             long double sum = 0;
             for (auto v : a.momentum) sum += static_cast<long double>(v) * v;
             return .5L * sum / a.rho;
@@ -101,7 +121,10 @@ class PhaseHydro {
         if (!(energy > 0 && tracer > 0 && std::isfinite(energy) && std::isfinite(tracer)))
             throw std::range_error("Unrepresentable gas phase energy");
         if (!publish) return;
-        species.density[vapor_ * species.cells + i] = g.vapor;
+        if constexpr (Mixed) {
+            for (std::size_t m = 0; m < vapor_.size(); ++m)
+                species.density[vapor_[m] * species.cells + i] = values[m];
+        } else species.density[vapor_.front() * species.cells + i] = g.vapor;
         auto const modes = u[3].size();
         for (std::size_t m = 1; m < modes; ++m) {
             double const weight = u[3][m][i] / old.rho;
@@ -119,11 +142,46 @@ class PhaseHydro {
         u[5][0][i] = tracer;
     }
 
+    // Transport the constituent densities with exactly the same face
+    // decisions as dust mass. Two unit tracers recover both signed donor
+    // coefficients, including an equal ram-pressure tie. Reuse one bin.
+    void transportComposition(double dt) requires Mixed {
+        if (mesh_.width() == 1) return;
+        auto const bins = mesh_.bins(), count = vapor_.size();
+        std::size_t const n = mesh_.width();
+        std::array<std::size_t, 3> const stride{n * n, n, 1};
+        std::vector<double> delta(mesh_.size() * (count + 1));
+        for (std::size_t k = 0; k < bins; ++k) {
+            if (k) std::fill(delta.begin(), delta.end(), 0.);
+            auto const field = [&](std::size_t i, std::size_t m) -> double & {
+                auto const b = i * bins + k;
+                return m == count ? fields_.core[b] : fields_.solid[b * count + m];
+            };
+            for (std::size_t i = 0; i < mesh_.size(); ++i) {
+                for (int d = 0; d < 3; ++d) {
+                    auto const j = i / stride[d] % n == n - 1 ? i - (n - 1) * stride[d] : i + stride[d];
+                    auto const &a = mesh_(i, k), &b = mesh_(j, k);
+                    if (a.momentum[d] <= 0 && b.momentum[d] >= 0) continue;
+                    auto const left = transport_detail::transfer<true>(a, b, d, dt, mesh_.width(), 1., 0.);
+                    auto const right = transport_detail::transfer<true>(a, b, d, dt, mesh_.width(), 0., 1.);
+                    for (std::size_t m = 0; m <= count; ++m) {
+                        double const flux = left.seed * field(i, m) + right.seed * field(j, m);
+                        delta[i * (count + 1) + m] -= flux;
+                        delta[j * (count + 1) + m] += flux;
+                    }
+                }
+            }
+            for (std::size_t i = 0; i < mesh_.size(); ++i)
+                for (std::size_t m = 0; m <= count; ++m)
+                    field(i, m) += delta[i * (count + 1) + m];
+        }
+    }
+
 public:
     PhaseHydro(Gas &gas, Mesh &mesh, std::span<amr::M1Mesh> light, ThermalModel model,
-        PhaseMaterial material, int vaporSpecies)
+        PhaseMaterial material, int vaporSpecies) requires (!Mixed)
       : gas_(gas), mesh_(mesh), light_(light), model_(std::move(model)),
-        material_(std::move(material)), vapor_(vaporSpecies), seeds_(mesh.size() * mesh.bins()) {
+        material_(std::move(material)), vapor_{vaporSpecies}, seeds_(mesh.size() * mesh.bins()) {
         check();
         [[maybe_unused]] PhaseSystem const valid(model_, material_, Euler::kGammaMinusOne);
         for (std::size_t i = 0; i < mesh.size(); ++i)
@@ -131,10 +189,54 @@ public:
                 seeds_[i * mesh.bins() + k] = mesh(i, k).rho;
     }
 
-    std::span<double> seeds() { return seeds_; }
-    std::span<double const> seeds() const { return seeds_; }
+    PhaseHydro(Gas &gas, Mesh &mesh, std::span<amr::M1Mesh> light, ThermalModel model,
+        PhaseMixture material, std::span<int const> species) requires Mixed
+      : gas_(gas), mesh_(mesh), light_(light), model_(std::move(model)),
+        material_(std::move(material)), vapor_(species.begin(), species.end()),
+        seeds_(mesh.size() * mesh.bins()) {
+        check();
+        [[maybe_unused]] System const valid(model_, material_, Euler::kGammaMinusOne);
+        if (vapor_.size() != material_.materials.size() ||
+            seeds_.size() > fields_.solid.max_size() / vapor_.size())
+            throw std::invalid_argument("Invalid number of vapor fields");
+        for (std::size_t m = 0; m < vapor_.size(); ++m)
+            if (std::find(vapor_.begin(), vapor_.begin() + m, vapor_[m]) != vapor_.begin() + m)
+                throw std::invalid_argument("Duplicate vapor field");
+        fields_.core.resize(seeds_.size());
+        fields_.solid.resize(seeds_.size() * vapor_.size());
+        // Initially pure material zero at the configured sizes. Callers
+        // may replace all three fields before the first step.
+        for (std::size_t i = 0; i < seeds_.size(); ++i) {
+            double const rho = mesh(i / mesh.bins(), i % mesh.bins()).rho;
+            long double const r = model_.grains()[i % mesh.bins()].radius;
+            fields_.solid[i * vapor_.size()] = rho;
+            seeds_[i] = double(rho / ((4.L / 3) * std::numbers::pi_v<long double> * r * r * r *
+                material_.materials[0].density));
+        }
+    }
+
+    std::span<double> number() requires Mixed { return seeds_; }
+    std::span<double> core() requires Mixed { return fields_.core; }
+    std::span<double> solid() requires Mixed { return fields_.solid; }
+    std::span<double const> number() const requires Mixed { return seeds_; }
+    std::span<double const> core() const requires Mixed { return fields_.core; }
+    std::span<double const> solid() const requires Mixed { return fields_.solid; }
+    double temperature(std::size_t i, std::size_t k) const requires Mixed {
+        if (i >= mesh_.size() || k >= mesh_.bins()) throw std::out_of_range("Invalid dust cell or bin");
+        auto const j = i * mesh_.bins() + k;
+        return System::temperature(material_, mesh_(i, k).thermal, fields_.core[j],
+            solid().subspan(j * vapor_.size(), vapor_.size()));
+    }
+
+    std::span<double> seeds() requires (!Mixed) { return seeds_; }
+    std::span<double const> seeds() const requires (!Mixed) { return seeds_; }
     double radius(std::size_t i, std::size_t k) const {
         if (i >= mesh_.size() || k >= mesh_.bins()) throw std::out_of_range("Invalid dust cell or bin");
+        if constexpr (Mixed) {
+            auto const j = i * mesh_.bins() + k;
+            return System::radius(material_, seeds_[j], fields_.core[j],
+                solid().subspan(j * vapor_.size(), vapor_.size()));
+        }
         double const mass = seeds_.at(i * mesh_.bins() + k);
         return mass ? model_.grains()[k].radius * std::cbrt(mesh_(i, k).rho / mass) : 0.;
     }
@@ -180,8 +282,9 @@ public:
             lightHead.assign(blocks.volume(), end);
             index(light_.front(), lightHead);
         }
-        PhaseSystem sys(model_, material_, Euler::kGammaMinusOne);
-        std::vector<PhaseGas> gasNext;
+        System sys(model_, material_, Euler::kGammaMinusOne);
+        std::vector<Record> gasNext;
+        std::vector<double> vaporNext, solidNext, coreNext, numberNext;
         std::vector<State> dustNext;
         std::vector<Light> lightNext;
         dustNext.reserve(seeds_.size());
@@ -195,13 +298,25 @@ public:
                     auto const i = mesh_.index(x);
                     for (std::size_t k = 0; k < mesh_.bins(); ++k) {
                         auto &u = mesh_(i, k);
-                        auto &seed = seeds_[i * mesh_.bins() + k];
+                        auto const h = i * mesh_.bins() + k;
+                        auto &seed = seeds_[h];
                         if (publish) {
-                            u = dustNext[di++];
-                            if (!u.rho) seed = 0;
+                            u = dustNext[di];
+                            if constexpr (Mixed) {
+                                seed = numberNext[di];
+                                fields_.core[h] = coreNext[di];
+                                std::copy_n(solidNext.data() + di * vapor_.size(), vapor_.size(),
+                                    fields_.solid.data() + h * vapor_.size());
+                            } else if (!u.rho) seed = 0;
+                            ++di;
                         } else {
                             sys.dust.push_back(u);
-                            sys.seeds.push_back(seed);
+                            if constexpr (Mixed) {
+                                sys.number.push_back(seed);
+                                sys.core.push_back(fields_.core[h]);
+                                auto const row = solid().subspan(h * vapor_.size(), vapor_.size());
+                                sys.solid.insert(sys.solid.end(), row.begin(), row.end());
+                            } else sys.seeds.push_back(seed);
                         }
                     }
                 });
@@ -224,7 +339,18 @@ public:
                 auto const key = blocks.flatten(block);
                 auto const gasCell = [&](auto p, auto i) {
                     auto const j = sys.gas.size();
-                    if (publish) write(p, i, gasNext[gi++], true);
+                    if constexpr (Mixed) {
+                        if (publish) {
+                            write(p, i, gasNext[gi], true,
+                                std::span(vaporNext).subspan(gi * vapor_.size(), vapor_.size()));
+                            ++gi;
+                        } else {
+                            auto const g = read(p, i);
+                            sys.gas.push_back({g.rho, g.momentum, g.thermal});
+                            auto const &sp = gas_.speciesField(p);
+                            for (int k : vapor_) sys.vapor.push_back(sp.density[k * sp.cells + i]);
+                        }
+                    } else if (publish) write(p, i, gasNext[gi++], true);
                     else sys.gas.push_back(read(p, i));
                     return j;
                 };
@@ -243,9 +369,18 @@ public:
                 sys.solve(dt);
                 std::size_t row = 0;
                 visit(gas_, gasHead[key], sys.gasLinks, [&](auto p, auto i) {
-                    write(p, i, sys.gas[row], false);
+                    if constexpr (Mixed)
+                        write(p, i, sys.gas[row], false,
+                            std::span(sys.vapor).subspan(row * vapor_.size(), vapor_.size()));
+                    else write(p, i, sys.gas[row], false);
                     return row++;
                 }, false);
+                if constexpr (Mixed) {
+                    vaporNext.insert(vaporNext.end(), sys.vapor.begin(), sys.vapor.end());
+                    numberNext.insert(numberNext.end(), sys.number.begin(), sys.number.end());
+                    solidNext.insert(solidNext.end(), sys.solid.begin(), sys.solid.end());
+                    coreNext.insert(coreNext.end(), sys.core.begin(), sys.core.end());
+                }
                 gasNext.insert(gasNext.end(), sys.gas.begin(), sys.gas.end());
                 dustNext.insert(dustNext.end(), sys.dust.begin(), sys.dust.end());
                 lightNext.insert(lightNext.end(), sys.light.begin(), sys.light.end());
@@ -267,6 +402,7 @@ public:
         auto const dt = gas_.advance(time, end, method);
         if (!(dt > 0 && dt <= end - time && dt <= limit))
             throw std::runtime_error("Invalid phase gas interval");
+        if constexpr (Mixed) transportComposition(dt);
         mesh_.transport(dt, seeds_);
         if (light_.empty()) exchange(dt);
         else for (double t = 0; t < dt;) {
@@ -284,5 +420,15 @@ public:
         return dt;
     }
 };
+
+template <class Gas>
+class MixtureHydro : public PhaseHydro<Gas, true> {
+public:
+    using PhaseHydro<Gas, true>::PhaseHydro;
+};
+
+template <class Gas>
+MixtureHydro(Gas &, Mesh &, std::span<amr::M1Mesh>, ThermalModel, PhaseMixture, std::span<int const>)
+    -> MixtureHydro<Gas>;
 
 }    // namespace dust
