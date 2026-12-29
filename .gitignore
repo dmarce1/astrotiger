@@ -1,0 +1,2 @@
+# Older checkouts may still have a local BFP submodule directory.
+/third_party/bfp/

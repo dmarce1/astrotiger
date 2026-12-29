@@ -39,16 +39,22 @@ struct Moments {
 
     void drift(auto const &fields, T dtVolume) {
         for (int d = 0; d < D; ++d) {
-            sums[d] += 6 * dtVolume * fields[d][0].sum();
+            T momentum = 0;
+            for (T const value : fields[d][0])
+                momentum += value;
+            sums[d] += 6 * dtVolume * momentum;
         }
     }
 
+    // Fold each contribution into the running sum in cell order. Even an
+    // ordered subtotal per pack changes the rounding when the width changes.
     template <typename V>
-    static T sum(V x) {
+    void accumulate(int slot, V const &values) {
         if constexpr (std::experimental::is_simd_v<V>) {
-            return std::experimental::reduce(x);
+            for (std::size_t lane = 0; lane < V::size(); ++lane)
+                sums[slot] += values[lane];
         } else {
-            return x;
+            sums[slot] += values;
         }
     }
 
@@ -56,10 +62,10 @@ struct Moments {
         int k = D;
         for (int i = 0; i < D; ++i) {
             int const x = Table::pairs[i][0].high;
-            sums[i] += sum(delta(D, x));
+            accumulate(i, delta(D, x));
             for (int j = i + 1; j < D; ++j) {
                 int const y = Table::pairs[j][0].high;
-                sums[k++] += sum(delta(j, x) - delta(i, y));
+                accumulate(k++, delta(j, x) - delta(i, y));
             }
         }
     }
@@ -84,12 +90,12 @@ struct Moments {
             V const w = slot ? room : active;
             cell_simd::store(scratch[slot][0], i, w);
             int const base = slot ? all : count;
-            sums[base] += sum(w * mean.getDensity());
+            accumulate(base, w * mean.getDensity());
             for (int d = 0; d < D; ++d) {
-                sums[base + 1 + d] += sum(w * mean[d]);
+                accumulate(base + 1 + d, w * mean[d]);
             }
             if constexpr (D > 1) {
-                sums[base + 1 + D] += sum(w * scale);
+                accumulate(base + 1 + D, w * scale);
             }
         }
     }

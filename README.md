@@ -28,12 +28,19 @@ ctest --test-dir build -R '^Dg' --output-on-failure
 ```
 
 For optional GPU builds, solver coverage and CPU comparison tests, see
-[CUDA solvers](CUDA.md).
+[CUDA solvers](CUDA.md). See [local and Slurm launches](docs/cuda_localities.md) for HPX placement per GPU.
 
 For gray implicit Monte Carlo coupled to deterministic diffusion, see
 [MCFLD](MCFLD.md) or run `./build/octoII --run.problem=mcfld`.
 
 For constant-density burns, see [Nuclear networks](NUCLEAR.md).
+
+OctoII includes the [block floating point library](bfp/README.md) for CPUs and CUDA.
+The [DG benchmark](benchmark/dg_bfp/README.md) uses its header-only `bfp` CMake target.
+For standalone builds, tests and measurements, run the library instructions
+from the `bfp/` directory. The import preserves the history of
+[dmarce1/bfp through 98a5e13](https://github.com/dmarce1/bfp/tree/98a5e133ac53558ff37bf1e7fa36401804a92c8f)
+so the comparison scripts can recover the original kernels from a full clone.
 
 The DG operators are header-only C++23 templates. The solver, tests and
 benchmarks link the `dg_transforms` CMake interface target. The compiler
@@ -7744,14 +7751,13 @@ number of coarse cycles with a minimum of one. An explicit
 `--amr.regridInterval` counts coarse cycles. Zero freezes the initial mesh.
 
 The [adaptive step](src/nodal_amr_step.hpp) projects each fine HLLC flux
-onto the coarse face with its subface area fraction. In subcycled RK,
-[stage predictions](src/nodal_amr_rk.hpp) supply both sides with cubic
-expansions of the neighboring solutions. Each provisional parent step
-uses a fine donor for the full interval. On a mixed mesh the RK Courant
-limit therefore uses the spacing one level finer, reducing the parent
-step by a factor of `amr.ratio`. Refluxing replaces the provisional
-coarse flux integral with the accumulated fine flux. ADER evaluates the
-coarse space-time predictor at the fine Gauss times and delays the coarse
+onto the coarse face with its subface area fraction. Subcycled RK uses
+the coarse-grid CFL and takes `amr.ratio` fine steps per parent interval.
+[Cubic stage predictions](src/nodal_amr_rk.hpp) supply coarse data to
+the fine solver. The parent uses the mean fine flux and the first time
+moment of its difference from the predicted flux. This gives both
+levels the same integrated flux. ADER evaluates the coarse space-time
+predictor at the fine Gauss times and delays the coarse
 correction until the integrated fine flux is available. Both methods include
 the neighboring element's density range in the limiter stencil at a level
 boundary. The [convergence study](benchmark/nodal_amr_order.md) measures

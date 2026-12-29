@@ -220,7 +220,18 @@ public:
     }
     // Forward any uniform face data (e.g. optical depth) to the state's Riemann solver.
     Subgrid& stageDerivative(Type const& timeStepSize, int stageIndex, auto const&... faceData) {
-        return stageDerivativeWithScaling(timeStepSize, stageIndex, [](auto, auto) {}, faceData...);
+        if constexpr (kHelmholtz && kModeVolume > 1) {
+            // The gas limiter is finished. Form and bound this stage's partial
+            // densities before projecting the mixture at means and flux nodes.
+            prepareDerivative(timeStepSize, stageIndex);
+            auto &stage = stageStates_[stageIndex];
+            checkPlasmaStorage(interior, stageSpecies());
+            checkMeans(np1State_, &stage, &stageSpecies());
+            computeDerivative(&np1State_, timeStepSize, stage, false, faceData...);
+            return stage;
+        } else {
+            return stageDerivativeWithScaling(timeStepSize, stageIndex, [](auto, auto) {}, faceData...);
+        }
     }
     // A source cached before limiting must follow the same higher-mode
     // rescaling as the state, including any fallback to the mean.
@@ -353,9 +364,10 @@ private:
     Subgrid &completeStep(Type *nextCfl, auto const &...finish) {
         combineStages(kRkStageCount, [](int j) { return kButcherTable.b(j); });
         (finish(np1State_), ...);
-        auto& result = finishStep<useLimiter>(nextCfl);
+        bool const mixture = kHelmholtz && nextCfl && species_.count > 1;
+        auto& result = finishStep<useLimiter>(mixture ? nullptr : nextCfl);
         if constexpr (interiorWidth > 0)
-            advectSpecies();
+            advectSpecies(mixture ? nextCfl : nullptr);
         return result;
     }
     template <bool useLimiter>
@@ -465,7 +477,15 @@ public:
     auto hydroStepper() & {
         return [this, next = kZero](Type time, Type stop) mutable {
             if constexpr (kHelmholtz) {
-                if (reusePlasma())
+                auto const &h = getOptions().hydro;
+                bool mixture = !kSource && kModeVolume > 1 && species_.count > 1 &&
+                    h.localPlasma() && !h.weno() && !reacting();
+#ifdef OCTOII_CUDA
+                if constexpr (kSpeciesDevice)
+                    if (mixture && astro_cuda::enabled(species_.density.size()))
+                        mixture = false;
+#endif
+                if (reusePlasma() || mixture)
                     return advanceHydroImpl<true>(time, stop, &next);
                 next = kZero;
             }

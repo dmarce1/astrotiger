@@ -38,6 +38,7 @@
 #include "distributed_fft.hpp"
 #include "gravity_boundary.hpp"
 #endif
+#include "gravity_center.hpp"
 #include "gravity_gradient.hpp"
 
 namespace amr::distributed {
@@ -555,11 +556,9 @@ struct PeriodicPoisson::Impl {
         double result = -std::numeric_limits<double>::infinity();
         if (me == active - 1) {
             if constexpr (mean)
-                sum /= levels.front().plane * n;
-            if (std::abs(sum) > std::numeric_limits<double>::max())
-                invalid = true;
+                result = gravity::detail::boundedMean(sum / (levels.front().plane * n));
             else
-                result = double(sum);
+                result = sum;
         }
         auto const all = maximum({result, double(invalid), double(range && *range), 0});
         if (range) *range = all[2] != 0;
@@ -607,17 +606,19 @@ struct PeriodicPoisson::Impl {
 
     // Center twice, as in the scalar periodic solver.
     template <bool isolated>
-    double normalize(double &scale) {
+    double normalize(long double &physicalScale) {
         auto &rhs = levels.front().rhs;
-        double correction = 0;
+        gravity::detail::Centering center;
         if constexpr (!isolated) {
             background = mean(rhs);
-            correction = mean(rhs, background);
+            Read samples(rhs);
+            center = gravity::detail::centerOffsets(samples, rhs, background,
+                [&](Read values, double offset) { return mean(values, offset); });
         }
         double peak = 0;
         for (double &rho : rhs) {
             if constexpr (!isolated)
-                rho = (rho - background) - correction;
+                rho = (rho - center.offset) - center.correction;
             if (!std::isfinite(rho)) {
                 peak = std::numeric_limits<double>::infinity();
                 break;
@@ -630,7 +631,8 @@ struct PeriodicPoisson::Impl {
         }
         int exponent;
         std::frexp(peak, &exponent);
-        scale = std::ldexp(-1., std::clamp(-exponent, -1022, 1023));
+        double const scale = std::ldexp(-1., std::clamp(-exponent, -1022, 1023));
+        physicalScale = static_cast<long double>(scale) * center.factor;
         return std::sqrt(reduceScalar<double>([&](double sum) {
             for (double &rho : rhs) {
                 rho *= scale;
@@ -641,7 +643,7 @@ struct PeriodicPoisson::Impl {
     }
 
     template <bool isolated>
-    void restore(double scale) {
+    void restore(long double scale) {
         auto &fine = levels.front();
         // The final sweep left both parity halos current. They receive
         // the same gauge and unit conversion but do not enter the mean.
@@ -788,7 +790,7 @@ struct PeriodicPoisson::Impl {
             report.poissonPackets += packets;
             report.gravityPackets += packets;
         };
-        double scale;
+        long double scale;
         double const norm = normalize<isolated>(scale);
 #ifdef OCTOII_CUDA
         if (gpu) {

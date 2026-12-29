@@ -6,6 +6,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -469,9 +470,12 @@ int main(int argc, char **argv) {
         int status = 0;
         try {
             if (count == 2) {
-                std::string const phase(args[1]);
+                std::string phase(args[1]);
+                bool const three = phase.starts_with("WaveThree");
+                if (three)
+                    phase.erase(4, 5);
                 for (bool ader : {false, true})
-                    wave::run(ader, phase);
+                    wave::run(ader, phase, three ? 3 : 2);
                 return hpx::finalize();
             }
             require(count == 1, "unexpected owner arguments");

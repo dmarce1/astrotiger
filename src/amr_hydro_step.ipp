@@ -49,13 +49,16 @@ void sampleRotation(std::span<Schedule> levels, cosmology::ScaleFactor const& sc
 
 // The schedule is local to each worker. Both orders use the same HPX
 // generations and payloads, even on a locality with no active patches.
-bool overlapHydro(bool ader) {
+bool overlapHydro(bool ader, bool helmholtz) {
     auto const setting = std::getenv("OCTOII_AMR_HYDRO_OVERLAP");
     if (setting && std::string_view(setting) == "0") return false;
     if (setting && std::string_view(setting) == "1") return true;
     // Only single-worker RK consistently reduced evolution time in the
     // 3D comparisons. Keep either ordering selectable for both schemes.
-    return !ader && patchWorkers() == 1;
+    // Helmholtz checks each node as it evaluates the local flux. Publish
+    // traces afterwards so remote faces see the same fallback as local ones.
+    // Explicit overlap still uses the separate pre-exchange check.
+    return !ader && !helmholtz && patchWorkers() == 1;
 }
 
 #ifdef OCTOII_CUDA
@@ -82,7 +85,7 @@ void HydroImpl<I, D, Model>::clearMassFluxes() {
 }
 
 template <typename I, int D, template <typename, int> class Model>
-void HydroImpl<I, D, Model>::advectSpecies(bool retainMass) {
+void HydroImpl<I, D, Model>::advectSpecies(bool retainMass, bool saveSpeeds) {
     auto const blocks = [&](auto const& apply) {
         for (size_t p = 0; p < size(); ++p)
             if (owns(p))
@@ -147,7 +150,11 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass) {
     auto const validate = [&] {
         if constexpr (isHelmholtz) {
             if (getOptions().hydro.localPlasma()) {
-                checkedPhase([&] { onOwners([&](size_t p) { grids_[p].checkSpeciesEndpoint(); }); });
+                checkedPhase([&] {
+                    onOwners([&](size_t p) {
+                        grids_[p].checkSpeciesEndpoint(saveSpeeds ? &speeds_[p] : nullptr);
+                    });
+                });
             }
         }
     };
@@ -168,6 +175,9 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass) {
     species::advect(speciesCount_, blocks, faces, retainMass, coordinate, validate);
     if (!retainMass)
         interfaceMass_.clear();
+    // The fused endpoint already performed the post-balance projection.
+    if (saveSpeeds && speciesCount_ > 1 && getOptions().hydro.localPlasma())
+        return;
     onOwners([&](size_t p) {
         grids_[p].species_.template limit<D, order, Degree::total>(
             speciesCount_, state(p).getDensity());
@@ -178,9 +188,9 @@ template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::attempt(
     double dt, int coarsest, int finest, cosmology::State startScale,
     [[maybe_unused]] bool distributedGpu, [[maybe_unused]] bool retainMass,
-    [[maybe_unused]] bool replayCpu) {
+    [[maybe_unused]] bool replayCpu, [[maybe_unused]] bool saveSpeeds) {
     bool const local = finest > coarsest;
-    bool const overlap = partition_ && !distributedGpu && overlapHydro(kAder);
+    bool const overlap = partition_ && !distributedGpu && overlapHydro(kAder, isHelmholtz);
     bool const varying = varyingRotation();
     // The spatial fluxes already balance the first moments across mortars.
     // A local space-time predictor or asynchronous RK stages, however, need
@@ -762,8 +772,15 @@ void HydroImpl<I, D, Model>::attempt(
                 if (region(p).level >= finish) {
                     bool const local = isHelmholtz && speciesCount_ > 1 && getOptions().hydro.localPlasma();
                     if constexpr (!hasTracer) {
-                        if (!endpointLimited && !local)
+                        if (!endpointLimited && !local) {
+                            if constexpr (isHelmholtz) {
+                                if (saveSpeeds && tick + 1 == fineSteps) {
+                                    speeds_[p] = grids_[p].checkEndpointSpeeds();
+                                    return;
+                                }
+                            }
                             grids_[p].enforceRealizability();
+                        }
                     } else {
                         synchronizeTau(p, endpoint);
                     }
