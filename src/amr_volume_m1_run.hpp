@@ -1,4 +1,4 @@
-// One HPX driver per locality. Both named profiles are planar, but
+// One HPX driver per locality. The native profiles are planar, but
 // every leaf is evolved in 3D. Compress output only after checking the
 // transverse copies, including copies held by different localities.
 #pragma once
@@ -29,6 +29,7 @@ struct RepeatedRows {
 template <class U>
 struct ProfileRows : RepeatedRows<U> {
     RepeatedRows<std::array<double, 5>> gas;
+    std::array<long double, 2> boundary{};
 };
 
 using Profile = ProfileRows<M1>;
@@ -56,14 +57,16 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
     constexpr int capacity = 3 * limit / 2;
     std::array<U, capacity> planes{};
     std::array<bool, capacity> filled{};
-    // Only the final native CSV and budget need material. Density stays
-    // one and the two transverse momenta vanish on these planar profiles.
+    // Only the final CSV and budget require the material state.
     bool const moving = grid.job().moving && final;
+    bool const wall = grid.job().marshak && final;
+    std::array<long double, 2> boundary{};
+    if (wall) boundary = grid.boundaryEnergy();
     using MaterialRow = std::array<double, 2>;
-    std::vector<MaterialRow> material(moving ? 3 * n : 0);
+    std::vector<MaterialRow> material(moving || wall ? 3 * n : 0);
     bool bad = false;
     auto const record = [&](int key, U const& u, MaterialRow const& g) {
-        if (moving) {
+        if (moving || wall) {
             bad |= filled[key] && material[key] != g;
             material[key] = g;
         }
@@ -80,6 +83,8 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
             auto const& g = grid.material(p, x);
             bad |= g[1] != 0 || g[2] != 0 || g[3] != 1;
             row = {g[0], g[4]};
+        } else if (wall) {
+            row[1] = grid.heat(p, x);
         }
         record(n * level + x[0], u, row);
     });
@@ -101,12 +106,14 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
         if (final) {
             buf = {double(t.remote), double(t.mixed), double(t.active),
                 double(t.bytes), double(t.packets), double(t.corrected)};
+            if (wall)
+                for (auto v : boundary) buf.push_back(double(v));
         }
         for (int i = 0; i < 3 * n; ++i)
             if (filled[i]) {
                 for (int f : planarFields<U>) buf.push_back(planes[i][f]);
-                if (moving)
-                    for (double v : material[i]) buf.push_back(v);
+                if (moving) buf.push_back(material[i][0]);
+                if (moving || wall) buf.push_back(material[i][1]);
             }
     }
     if (sites > 1) data = d::exchange(std::move(data));
@@ -133,14 +140,16 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
                     addStats(packet.at(0), packet.at(1), packet.at(2),
                         packet.at(3), packet.at(4), packet.at(5));
                     pos = 6;
+                    if (wall)
+                        for (auto& v : boundary) v += packet.at(pos++);
                 }
                 for (int i = 0; i < 3 * n; ++i)
                     if (used[s][i]) {
                         U state{};
                         for (int f : planarFields<U>) state[f] = packet.at(pos++);
                         MaterialRow row{};
-                        if (moving)
-                            for (auto& v : row) v = packet.at(pos++);
+                        if (moving) row[0] = packet.at(pos++);
+                        if (moving || wall) row[1] = packet.at(pos++);
                         record(i, state, row);
                     }
                 bad |= pos != packet.size();
@@ -152,7 +161,8 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
             }
             ProfileRows<U> rows;
             rows.base.resize(n);
-            if (moving) rows.gas.base.resize(n);
+            rows.boundary = boundary;
+            if (moving || wall) rows.gas.base.resize(n);
             for (int i = 0; i < n; ++i) {
                 int const j = n + 2 * i;
                 if (filled[i]) {
@@ -163,11 +173,11 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
                     for (std::size_t f = 0; f < rows.base[i].size(); ++f)
                         rows.base[i][f] = 0.5 * (planes[j][f] + planes[j + 1][f]);
                 }
-                if (moving) {
+                if (moving || wall) {
                     auto const avg = [&](int f) {
                         return filled[i] ? material[i][f] : .5 * (material[j][f] + material[j + 1][f]);
                     };
-                    rows.gas.base[i] = {avg(0), 0., 0., 1., avg(1)};
+                    rows.gas.base[i] = {avg(0), 0., 0., moving ? 1. : 0., avg(1)};
                 }
             }
             if (!bad) output(rows, grid.steps(), grid.time(), final);

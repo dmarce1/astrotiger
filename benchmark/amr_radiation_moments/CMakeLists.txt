@@ -60,7 +60,7 @@ if(OCTOII_AMR_LAUNCHER)
   endif()
 endif()
 
-# Periodic Cartesian FV1 GLF controls share native closure and setup objects.
+# Cartesian FV1 GLF controls share native closure and setup objects.
 add_library(volume_owner_support STATIC
   ${root}/src/amr_collectives.cpp ${root}/src/volume_radiation_setup.cpp
   ${root}/src/gaussian_pulse.cpp ${root}/src/constants.cpp ${root}/src/opacities.cpp
@@ -71,7 +71,7 @@ target_include_directories(volume_owner_support PUBLIC ${root}/include ${root}/s
 target_link_libraries(volume_owner_support PUBLIC HPX::hpx)
 target_compile_options(volume_owner_support PUBLIC -Wall -fno-fast-math -ffp-contract=off)
 
-foreach(kind IN ITEMS m1 m2 m3 material)
+foreach(kind IN ITEMS m1 m2 m3 material marshak)
   set(target check_amr_volume_${kind})
   string(REGEX REPLACE "^m" "VolumeM" prefix "${kind}")
   add_executable(${target} ${root}/tests/${target}.cpp)
