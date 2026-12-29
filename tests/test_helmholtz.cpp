@@ -263,7 +263,8 @@ TEST(Helmholtz, FluxRecoveryResetsOnlyFailedCellsBeforeComputingFaces) {
     ASSERT_EQ(prepare(separate), dt);
     auto const &a = fused.subStep<false>(dt, 1);
     separate.prepareStage(1);
-    auto const &b = separate.stageDerivative(dt, 1);
+    // Keep the independent pre-flux validation path as the reference.
+    auto const &b = separate.stageDerivativeWithScaling(dt, 1, [](auto, auto) {});
     EXPECT_EQ(fused.state()[0][1][0], 0.);
     EXPECT_EQ(fused.state()[0][1][8], 0.);
     EXPECT_NE(fused.state()[0][1][1], 0.);
@@ -297,6 +298,40 @@ TEST(Helmholtz, EndpointSpeedsMatchFreshCflAfterClipping) {
                     EXPECT_EQ(carried.state()[f][m][i], fresh.state()[f][m][i]);
         time = carried.stepEndTime(time, dt, stop);
     }
+}
+
+TEST(Helmholtz, EvolvingMixtureUsesCorrectedModesForNextStep) {
+    using State = HelmholtzState<double, 1>;
+    using Grid = HyperSubgrid<double, 1, 10, 3, Rk3Stage3<double>, HelmholtzState>;
+    auto &h = globalOptions.hydro;
+    auto const saved = h;
+    h.eos = "helmholtz";
+    h.composition = chemistry::Composition::parse("He-4,C-12");
+    h.species = 2;
+    for (double threshold : {0., .03}) {
+        h.fuShuThreshold = threshold;
+        Grid carried, fresh;
+        auto const left = State::fromPrimitive(1., {.25}, 1., {4., 2.});
+        auto const right = State::fromPrimitive(1., {.25}, 1., {12., 6.});
+        for (auto *grid : {&carried, &fresh}) {
+            grid->initialize([&](auto const &x) { return x[0] < .5 ? left : right; });
+            grid->applyLimiter();
+        }
+        auto advance = carried.hydroStepper();
+        double time = 0.;
+        for (double stop : {1.e-5, .1, .1, .1}) {
+            double const dt = advance(time, stop);
+            EXPECT_EQ(dt, fresh.advanceHydro(time, stop));
+            for (int f = 0; f < State::fieldCount(); ++f)
+                for (int m = 0; m < 3; ++m)
+                    for (int i = 0; i < 10; ++i)
+                        EXPECT_EQ(carried.state()[f][m][i], fresh.state()[f][m][i]);
+            EXPECT_TRUE(std::ranges::equal(carried.species(), fresh.species()));
+            EXPECT_TRUE(std::ranges::equal(carried.speciesModes(), fresh.speciesModes()));
+            time = carried.stepEndTime(time, dt, stop);
+        }
+    }
+    h = saved;
 }
 
 TEST(Helmholtz, LimitsPrimitiveJumpsAndChecksRecoveryInSmoothCells) {

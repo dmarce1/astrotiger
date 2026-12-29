@@ -526,7 +526,11 @@ private:
                 // per distinct node, local to this pack of cells.
                 auto const closures = [&] {
                     if constexpr (kHelmholtz) {
-                        return plasmaClosures<V>(trial, stage, stageSpecies(), i, nodes);
+                        // A failed gas cell must also drop the predictor modes
+                        // used by species volume terms, faces and AMR traces.
+                        return plasmaClosures<V>(trial, stage, stageSpecies(), i, nodes,
+                            species_.count > 1 && getOptions().hydro.localPlasma() ?
+                                &species_.trial : nullptr);
                     } else if constexpr (kGray) {
                         constexpr int count = kModeCount == 1 ? 1 : kNodeVolume;
                         std::array<typename State<V>::Closure, count> values;

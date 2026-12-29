@@ -51,6 +51,12 @@ namespace amr {
 template <typename I, int D, template <typename, int> class Model>
 double HydroImpl<I, D, Model>::advance(
     double time, double finalTime, TimeStepping stepping, Kick const &kick) {
+    return advanceImpl(time, finalTime, stepping, kick, nullptr);
+}
+
+template <typename I, int D, template <typename, int> class Model>
+double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeStepping stepping,
+    Kick const &kick, bool *carry) {
     if (!std::isfinite(time) || !std::isfinite(finalTime)) {
         throw std::invalid_argument("Invalid AMR hydro step time");
     }
@@ -101,6 +107,8 @@ double HydroImpl<I, D, Model>::advance(
     // WENO evolves means. Rebuild the polynomial before computing the CFL
     // rate, including after a restart or an external source update.
     bool const weno = getOptions().hydro.weno();
+    bool const saveSpeeds = isHelmholtz && carry && !split && !weno && order > 1;
+    bool const reuse = carry && std::exchange(*carry, false) && saveSpeeds;
 #ifdef OCTOII_CUDA
     if constexpr (hasTracer && !isAir) {
         if (!partition_ && (!local || (kAder && speciesCount_ < 2)) &&
@@ -165,6 +173,12 @@ double HydroImpl<I, D, Model>::advance(
             // The gas snapshot already includes energy and the entropy tracer.
             if (reactions)
                 savedSpecies[p] = grid.species_;
+            if constexpr (isHelmholtz) {
+                if (reuse) {
+                    grid.nState_ = grid.np1State_;
+                    return;
+                }
+            }
             grid.checkMeans();
             if constexpr (D == 3 && hasTracer) {
                 if (varying) {
@@ -299,9 +313,9 @@ double HydroImpl<I, D, Model>::advance(
                 });
                 reconstruct(true);
             }
-            attempt(drift, coarsest, finest, start, distributedGpu, kick.recordMass, replayCpu);
+            attempt(drift, coarsest, finest, start, distributedGpu, kick.recordMass, replayCpu, saveSpeeds);
             if (speciesCount_) {
-                advectSpecies(kick.recordMass);
+                advectSpecies(kick.recordMass, saveSpeeds);
                 if (speciesCount_ > 1)
                     reconstruct(false);
             }
@@ -335,6 +349,8 @@ double HydroImpl<I, D, Model>::advance(
         }
         lastFineSteps_ = refinementPower(finest - coarsest);
         lastCellUpdates_ = cellUpdates;
+        if (carry)
+            *carry = saveSpeeds;
         return dt;
     }
     throw std::runtime_error("AMR hydro time step stalled");
