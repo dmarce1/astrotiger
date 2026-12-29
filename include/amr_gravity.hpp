@@ -680,6 +680,8 @@ public:
       , traffic_(traffic)
       , mixed_(mixed)
       , bodies_(particles) {
+        if (mixed_ && method_ == gravity::Method::p3m)
+            throw std::invalid_argument("P3M does not support mixed gas and particles");
         if (traffic) distributed::PeriodicPoisson::checkMethod(method_);
         if (mesh.omega().rotating() || mesh.scale().enabled()) {
             throw std::invalid_argument("Periodic self-gravity requires a stationary mesh");

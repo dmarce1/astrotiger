@@ -148,9 +148,11 @@ struct PeriodicPoisson::Impl {
     size_t bytes = 0, packets = 0;
 
     Impl(int width, double length, double gravitationalConstant, int cycles, bool useDevice,
-        gravity::Method method)
+        gravity::Method method, bool p3mClouds = false)
       : n(width), fixed(cycles), gpu(useDevice), h(length / width), constant(gravitationalConstant) {
         checkMethod(method);
+        if (p3mClouds && method != gravity::Method::p3m)
+            throw std::invalid_argument("Cloud filtering requires distributed P3M gravity");
 #ifndef OCTOII_CUDA
         if (gpu) throw std::invalid_argument("CUDA Poisson slabs require a CUDA build");
 #endif
@@ -160,10 +162,13 @@ struct PeriodicPoisson::Impl {
             throw std::invalid_argument("Invalid distributed Poisson mesh");
         }
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
-        if (method == gravity::Method::fft) {
+        if (method == gravity::Method::fft || method == gravity::Method::p3m) {
             if (fixed || gpu)
                 throw std::invalid_argument("Distributed FFT gravity requires CPU slabs and no V-cycles");
-            fft.emplace(n, length, constant, gravity::Boundary::periodic);
+            using Split = gravity::DistributedFft::Split;
+            auto const split = p3mClouds ? Split::particle :
+                method == gravity::Method::p3m ? Split::grid : Split::none;
+            fft.emplace(n, length, constant, gravity::Boundary::periodic, 3, 2, split);
             return;
         }
 #endif

@@ -4,19 +4,19 @@
 void PeriodicPoisson::checkMethod(gravity::Method method) {
     if (method == gravity::Method::multigrid)
         return;
-    if (method == gravity::Method::fft) {
+    if (method == gravity::Method::fft || method == gravity::Method::p3m) {
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
         return;
 #else
-        throw std::invalid_argument("Distributed FFT gravity requires OCTOII_DISTRIBUTED_GRAVITY=ON");
+        throw std::invalid_argument("Distributed FFT and P3M require OCTOII_DISTRIBUTED_GRAVITY=ON");
 #endif
     }
-    throw std::invalid_argument("Distributed periodic gravity requires multigrid or FFT");
+    throw std::invalid_argument("Distributed periodic gravity requires multigrid, FFT or P3M");
 }
 
 PeriodicPoisson::PeriodicPoisson(int width, double length, double constant, int symmetricCycles,
-    bool gpu, gravity::Method method)
-  : impl_(std::make_unique<Impl>(width, length, constant, symmetricCycles, gpu, method)) {}
+    bool gpu, gravity::Method method, bool p3mClouds)
+  : impl_(std::make_unique<Impl>(width, length, constant, symmetricCycles, gpu, method, p3mClouds)) {}
 
 PeriodicPoisson::~PeriodicPoisson() = default;
 

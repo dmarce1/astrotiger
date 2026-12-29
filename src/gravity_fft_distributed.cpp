@@ -28,6 +28,8 @@
 #include "distributed_fft.hpp"
 #include "gravity_fft_kernel.hpp"
 #include "gravity_gradient.hpp"
+#include "gravity_p3m.hpp"
+#include "gravity_p3m_grid.hpp"
 
 namespace gravity {
 namespace {
@@ -81,6 +83,7 @@ namespace {
 
 struct DistributedFft::Impl {
     int const n, d, g, m, r, pad, side;
+    bool const gridPairs;
     double const h, G;
     double const gradient = std::isnormal(h) ? 0.5 / h : 0.;
     int const rank = int(dist::rank()), sites = int(dist::sites());
@@ -110,7 +113,7 @@ struct DistributedFft::Impl {
     // go over the wire. Each nonempty pair exchanges one direct message.
     template <class Map, class Pack, class Unpack>
     void transfer(Partition from, Partition to, int halo, std::size_t size,
-        Map map, Pack pack, Unpack unpack) {
+        Map map, Pack pack, Unpack unpack, int maxPlanes = std::numeric_limits<int>::max()) {
         using Packet = std::vector<double>;
         std::vector<hpx::future<Packet>> incoming(sites);
         std::vector<hpx::future<void>> outgoing;
@@ -119,8 +122,10 @@ struct DistributedFft::Impl {
             if (to.count(dst) == 0)
                 return;
             int const lo = to.begin(dst);
-            for (int i = -halo; i < to.count(dst) + halo; ++i) {
+            int const end = std::min(to.count(dst) + halo, maxPlanes - halo);
+            for (int i = -halo; i < end; ++i) {
                 int const src = map(lo + i);
+                if (src < 0) continue;    // An isolated source beyond the physical mesh.
                 handle(from.owner(src), src, i + halo);
             }
         };
@@ -217,23 +222,31 @@ struct DistributedFft::Impl {
         cosine(cropped.get(), r);
         if (rank == 0)
             cropped[0] += detail::greenOffset<D>(n, m);
+        cacheKernel<D>(cropped.get());
+    }
+
+    template <int D>
+    void cacheKernel(double const *cropped) {
         // The distributed packed axis in 2D already has r modes. In 3D
         // cache just the half-width x rows for the needed y frequencies.
+        auto const size = area(r);
         kernel.resize(modes.count(rank) * size);
         if constexpr (D == 2) {
-            std::copy_n(cropped.get(), kernel.size(), kernel.data());
+            std::copy_n(cropped, kernel.size(), kernel.data());
         } else {
+            Partition const half{r, sites};
             transfer(half, modes, 0, size, [&](int i) { return fold(i); },
-                [&](int i, double *dest) { std::copy_n(cropped.get() + i * size, size, dest); },
+                [&](int i, double *dest) { std::copy_n(cropped + i * size, size, dest); },
                 [&](int i, double const *src) { std::copy_n(src, size, kernel.data() + i * size); });
         }
     }
 
-    Impl(int width, double length, double constant, Boundary boundary, int dimensions, int order)
+    Impl(int width, double length, double constant, Boundary boundary, int dimensions, int order,
+        Split split)
       : n(width), d(dimensions), g(order / 2)
       , m(boundary == Boundary::periodic ? n : detail::paddedWidth(n, g))
       , r(m / 2 + 1), pad(n == m ? 0 : g), side(n + 2 * pad)
-      , h(length / width), G(constant) {
+      , gridPairs(split == Split::grid), h(length / width), G(constant) {
         startThreads();
         if (sites > 1) {
             static std::size_t id = 0;
@@ -251,7 +264,8 @@ struct DistributedFft::Impl {
         std::size_t space;
         if (m != n) {
             pruned = std::make_unique<fftw_hpx::PrunedPlan>(d, n, m, g);
-            auto const setup = Partition{m + 1, sites}.count(rank) * area(m + 1);
+            int const q = gridPairs ? r : m + 1;
+            auto const setup = Partition{q, sites}.count(rank) * area(q);
             space = std::max(setup, std::size_t(pruned->doubles()));
         } else {
             std::ptrdiff_t nx, x0, ny, y0;
@@ -264,7 +278,12 @@ struct DistributedFft::Impl {
         work.reset(fftw_alloc_real(space));
         require(bool(work), "Cannot allocate gravity hpxfft workspace");
         if (pruned) {
-            if (d == 3)
+            if (gridPairs) {
+                Partition const half{r, sites};
+                detail::grid_p3m::isolated(work.get(), m, half.begin(rank), half.count(rank));
+                cosine(work.get(), r);
+                cacheKernel<3>(work.get());
+            } else if (d == 3)
                 freeSpace<3>();
             else
                 freeSpace<2>();
@@ -278,6 +297,12 @@ struct DistributedFft::Impl {
                 FFTW_ESTIMATE | FFTW_HPX_TRANSPOSED_IN));
             if (!forward || !inverse)
                 throw std::runtime_error("Cannot plan gravity transforms");
+            // Periodic P3M uses a separable filter. Reuse the otherwise
+            // empty free-space kernel buffer for its folded 1D weights.
+            if (gridPairs)
+                kernel = detail::grid_p3m::filter(n);
+            else if (split == Split::particle)
+                kernel = p3m::cloudFilter(n);
         }
         rho.resize(count * area(n));
         if (count)
@@ -342,7 +367,7 @@ struct DistributedFft::Impl {
         int const strip = rows(r);
         double const factor = -double(n) * n / (detail::pi * volume(n));
         for (int i = 0; i < modes.count(rank); ++i) {
-            double const y = fold(i + modes.begin(rank));
+            int const y = fold(i + modes.begin(rank));
             for (int j = 0; j < m; ++j, p += strip) {
                 int const x = fold(j);
                 if (n != m) {
@@ -352,13 +377,21 @@ struct DistributedFft::Impl {
                         p[k][1] *= w[k];
                     }
                 } else {
-                    double const xy = double(x) * x + y * y;
+                    double const xy = double(x) * x + double(y) * y;
                     if (xy == 0)
                         p[0][0] = p[0][1] = 0;
-                    for (int k = xy == 0; k < strip; ++k) {
-                        double const weight = factor / (xy + double(k) * k);
-                        p[k][0] *= weight;
-                        p[k][1] *= weight;
+                    auto const apply = [&](auto numerator) {
+                        for (int k = xy == 0; k < strip; ++k) {
+                            double const weight = numerator(k) / (xy + double(k) * k);
+                            p[k][0] *= weight;
+                            p[k][1] *= weight;
+                        }
+                    };
+                    if (kernel.empty())
+                        apply([=](int) { return factor; });
+                    else {
+                        double const window = factor * kernel[x] * kernel[y];
+                        apply([&](int k) { return window * kernel[k]; });
                     }
                 }
             }
@@ -371,6 +404,42 @@ struct DistributedFft::Impl {
             bytes += (a + b) * strip * sizeof(fftw_complex);
             packets += (a != 0) + (b != 0);
         }
+    }
+
+    // Accumulate the same compact stencil as the local solver before
+    // extracting ghosts. Each output slab needs just two extra source
+    // planes on either side, even for a sixth-order gradient.
+    template <bool periodic>
+    void addPairs(double scale) {
+        int const lo = output.begin(rank);
+        int const hi = lo + output.count(rank);
+        auto *const data = periodic ? work.get() : pruned->spatial();
+        auto const row = [&](int i, int j) -> double * {
+            int const x = i + pad;
+            if (x < lo || x >= hi) return nullptr;
+            return data + (std::size_t(x - lo) * m + (j + pad)) * (m + 2);
+        };
+        auto const source = [&](int i) {
+            if constexpr (periodic) return i & (n - 1);
+            return i < pad || i >= pad + n ? -1 : i - pad;
+        };
+        // Borrow the unused output buffer except on tiny or empty
+        // physical slabs. Isolated FFT output may have more owners.
+        auto const needed = std::size_t(10) * side + 4;
+        std::vector<double> small;
+        if (lo != hi && phi.size() < needed)
+            small.resize(needed);
+        auto *const scratch = small.empty() ? phi.data() : small.data();
+        auto const size = area(n);
+        transfer(physical, output, 2, size, source,
+            [&](int i, double *dest) {
+                auto const *src = rho.data() + i * size;
+                for (std::size_t j = 0; j < size; ++j)
+                    dest[j] = scale * src[j];
+            }, [&](int i, double const *src) {
+                detail::grid_p3m::addPairs<periodic>({src, size}, n, pad, scratch, row,
+                    source(lo + i - 2));
+            }, periodic ? n : side + 4);
     }
 
     void extract(double scale) {
@@ -439,6 +508,12 @@ struct DistributedFft::Impl {
         else
             execute(inverse);
         auto const done = stamp();
+        if (gridPairs) {
+            if (pruned)
+                addPairs<false>(scale);
+            else
+                addPairs<true>(scale);
+        }
         extract(scale);
         if (timings) {
             using Milliseconds = std::chrono::duration<double, std::milli>;
@@ -466,13 +541,17 @@ struct DistributedFft::Impl {
 };
 
 DistributedFft::DistributedFft(int n, double length, double G, Boundary boundary,
-    int dimensions, int order) {
+    int dimensions, int order, Split split) {
     if (n < order || n > (1 << 26) || !std::has_single_bit(unsigned(n)) ||
         (order != 2 && order != 4 && order != 6) || (dimensions != 2 && dimensions != 3) ||
         !(length / n > 0 && std::isfinite(length) && G > 0 && std::isfinite(G)) ||
         (boundary != Boundary::periodic && boundary != Boundary::multipole && boundary != Boundary::james))
         throw std::invalid_argument("Invalid distributed gravity FFT geometry");
-    impl_ = std::make_unique<Impl>(n, length, G, boundary, dimensions, order);
+    if (split == Split::particle && (dimensions != 3 || boundary != Boundary::periodic))
+        throw std::invalid_argument("P3M clouds require a periodic 3D FFT");
+    if (split == Split::grid && dimensions != 3)
+        throw std::invalid_argument("P3M gravity requires three dimensions");
+    impl_ = std::make_unique<Impl>(n, length, G, boundary, dimensions, order, split);
 }
 
 DistributedFft::~DistributedFft() = default;
