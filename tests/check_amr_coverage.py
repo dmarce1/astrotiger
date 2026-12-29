@@ -197,6 +197,11 @@ class Coverage(unittest.TestCase):
     def test_volume_moments(self):
         for name in coverage.VOLUME_MOMENTS:
             expected = ["rad", 24, .0515] if name in coverage.GRAY_VOLUME else ["rad", 24]
+            if name in coverage.SPHERE_VOLUME:
+                expected = ["rad", 12]
+                flags = coverage.options(name, *self.cases[name])
+                self.assertIn("--run.finalTime=.15", flags)
+                self.assertIn("--output.interval=2", flags)
             if name in coverage.WALL_VOLUME:
                 expected = ["rad", 12]
                 flags = coverage.options(name, *self.cases[name])
@@ -225,6 +230,19 @@ class Coverage(unittest.TestCase):
         for key in ("energy_residual", "radiation_integral"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_volume_moments(work, dict(state, **{key: "nan"}), 24)
+
+    def test_emitting_volume(self):
+        state = dict(source_integral=.6, escape_integral=.1, radiation_integral=.25, c_over_chat=2)
+        coverage.check_sphere_ledger(state, .25)
+        for key in state:
+            with self.assertRaises(ValueError):
+                coverage.check_sphere_ledger({**state, key: 0}, .25)
+        row = dict(x=-1, y=-1, z=-1, E=1, Hx=.4, Hy=.4, Hz=.4, rho=.75,
+                   vx=0, vy=0, vz=0, gas_energy=0)
+        coverage.check_sphere_cell(row, 0, 2)
+        for bad in (dict(y=1), dict(rho=2), dict(gas_energy=1), dict(Hz=.9)):
+            with self.assertRaises(ValueError):
+                coverage.check_sphere_cell({**row, **bad}, 0, 2)
 
     def test_moving_volume(self):
         for degree in range(1, 4):
