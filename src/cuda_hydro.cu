@@ -1,5 +1,5 @@
 // The host supplies the exact order-three DG operators. A block handles a
-// volume or a face, or two planar faces on Pascal. Lanes sample Lobatto nodes.
+// volume or a face, or two local planar faces. Lanes sample Lobatto nodes.
 // Faces are projected just once and gathered by their two owners, avoiding
 // atomics on conserved quantities, including at periodic patch boundaries.
 #include <algorithm>
@@ -81,7 +81,7 @@ class BatchDevice final : public Device<D, sr> {
     int count_;
     Window step_;
     bool const grouped_;
-    bool paired_ = false;    // Two planar cells per warp on compute capability 6.1.
+    bool paired_ = false;    // Two planar cells per warp on SM61 and SM80.
     Buffer<MortarBasis<D>> mortarBasis_;
     Buffer<Mortar> mortars_;
     Buffer<MortarRow> rows_;
@@ -277,7 +277,7 @@ public:
             int const device = deviceIndex();
             check(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device), "CUDA major version");
             check(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device), "CUDA minor version");
-            paired_ = major == 6 && minor == 1;
+            paired_ = (major == 6 && minor == 1) || (major == 8 && minor == 0);
         }
         basis_.upload(&basis, 1);
         metricCount_ = metrics.count;
