@@ -41,6 +41,7 @@ using Mark = std::array<std::uint16_t, 4>;
 // its parent split. makeLayout closes all required balanced ancestors.
 inline std::vector<Mark> mark(LeafMesh const &mesh, int block, double threshold) {
     std::vector<Mark> marks;
+    std::vector<double> densities(mesh.bins() > 2 ? mesh.bins() : 0);
     for (std::size_t p = 0; p < mesh.size(); ++p) {
         if (!mesh.owns(p)) continue;
         auto const &[level, box] = mesh.region(p);
@@ -49,9 +50,17 @@ inline std::vector<Mark> mark(LeafMesh const &mesh, int block, double threshold)
         auto const cells = std::size_t(box.volume());
         for (std::size_t i = 0; i < cells; ++i) {
             double rho = 0;
-            for (auto const &u : mesh.cell(p, i)) {
-                validate(u);
-                rho += u.rho;
+            auto const bins = mesh.cell(p, i);
+            for (std::size_t k = 0; k < bins.size(); ++k) {
+                validate(bins[k]);
+                if (densities.empty()) rho += bins[k].rho;
+                else densities[k] = bins[k].rho;
+            }
+            // A tag at the threshold must survive a bin permutation.
+            // Only three or more nonnegative terms need a fixed order.
+            if (!dense && !densities.empty()) {
+                std::sort(densities.begin(), densities.end());
+                for (double value : densities) rho += value;
             }
             dense |= rho >= threshold;
         }

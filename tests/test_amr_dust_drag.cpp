@@ -371,6 +371,34 @@ void fragmented(Checks &checks, dust::Links const &links, bool fineGas, int rati
     auto const t = source.exchange(links, plan, g, s, dt);
     compare(checks, gas, leaves, true, dt);
     auto const after = budget(gas, leaves);
+    if (bins == binSizes.size()) {
+        // Repeat the same physical exchange in different caller layouts.
+        // Only the test restores the original order for the serial oracle.
+        for (auto map : {std::array{2, 1, 0}, std::array{1, 2, 0}}) {
+            auto table = binSizes;
+            for (std::size_t k = 0; k < bins; ++k) table[k] = binSizes[map[k]];
+            initialize(gas, true);
+            auto const cells = [&](auto const &fn) {
+                for (std::size_t p = 0; p < leaves.size(); ++p) {
+                    if (!leaves.owns(p)) continue;
+                    auto const &box = leaves.region(p).box;
+                    forEach(box, [&](Point const &x) { fn(x, leaves.cell(p, box.flatten(x))); });
+                }
+            };
+            cells([&](Point const &x, auto u) {
+                for (std::size_t k = 0; k < bins; ++k) u[k] = initialDust(x, true, map[k]);
+            });
+            auto const again = dust::OwnerDrag(gas, leaves, table).exchange(links, plan, g, s, dt);
+            checks.require(again.bytes == t.bytes && again.packets == t.packets &&
+                again.splitGroups == t.splitGroups, "bin permutation changed drag traffic");
+            cells([&](Point const &, auto u) {
+                std::array<dust::State, binSizes.size()> original;
+                for (std::size_t k = 0; k < bins; ++k) original[map[k]] = u[k];
+                std::copy(original.begin(), original.end(), u.begin());
+            });
+            compare(checks, gas, leaves, true, dt);
+        }
+    }
     checks.require(!gas.lastCellUpdates(), "duplicate gas step");
     std::vector<std::vector<double>> stats(links.sites);
     for (std::size_t i = 0; i < before.size(); ++i)
@@ -815,6 +843,20 @@ dust::StepReport displaced(Checks &checks, dust::Links const &links, std::size_t
     return result;
 }
 
+// Adding each half-ULP separately to one would round both away.
+void thresholdOrder(Checks &checks) {
+    dust::LeafMesh mesh(2, 1, amr::makeLayout<3>(2, {}, tree, 2), false, 3);
+    for (int large = 0; large < 3; ++large) {
+        if (mesh.owns(0)) {
+            auto bin = mesh.cell(0, 0);
+            for (int k = 0; k < 3; ++k) bin[k].rho = k == large ? 1. : 0x1p-53;
+        }
+        auto const marks = dust::remap_detail::mark(mesh, 2, 1. + 0x1p-52);
+        checks.require(marks.size() == std::size_t(mesh.owns(0)), "order-dependent dust tag");
+        checks.require(dust::remap_detail::mark(mesh, 2, 1. + 0x1p-51).empty(), "spurious dust tag");
+    }
+}
+
 #include "test_amr_dust_regrid.ipp"
 #include "test_amr_dust_checkpoint.ipp"
 
@@ -827,6 +869,7 @@ int checkDrag(int mode) {
         checkpoint_case::run(checks, links, mode);
         return checks.errors;
     }
+    thresholdOrder(checks);
     // Valid coverage, but a single patch exceeds the int cell index.
     // On two sites the non-owner must reject it as well.
     try {

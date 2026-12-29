@@ -3,11 +3,15 @@
 
 #include <algorithm>
 #include <array>
-#include <cstddef>
+#include <bit>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <numbers>
+#include <numeric>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "dust_transport.hpp"
@@ -39,6 +43,21 @@ namespace drag_detail {
         std::vector<Grain> grains_;
         std::vector<double> coefficients_;
         double dt_ = 0;
+        std::vector<std::size_t> order_;
+        bool duplicates_ = false;
+
+        auto key(std::size_t k) const {
+            return std::pair{grains_[k].radius, grains_[k].materialDensity};
+        }
+
+        // Equal definitions may still carry distinct states. Give these
+        // finite inputs a total order, including the sign of zero.
+        static auto stateKey(State const &u) {
+            return std::array{std::bit_cast<std::uint64_t>(u.rho),
+                std::bit_cast<std::uint64_t>(u.momentum[0]),
+                std::bit_cast<std::uint64_t>(u.momentum[1]),
+                std::bit_cast<std::uint64_t>(u.momentum[2])};
+        }
 
     public:
         explicit Rates(std::span<Grain const> grains)
@@ -50,6 +69,38 @@ namespace drag_detail {
             dt_ = dt;
             for (std::size_t k = 0; k < bins; ++k)
                 coefficients_[k] = grains_[k].coefficient(dt);
+
+            // Sort only after validation. The caller's bin numbers remain
+            // the indices for coefficients, state, packets and checkpoints.
+            if (bins > 1 && order_.empty()) {
+                order_.resize(bins);
+                std::iota(order_.begin(), order_.end(), std::size_t{0});
+                std::sort(order_.begin(), order_.end(),
+                    [&](auto a, auto b) { return key(a) > key(b); });
+                for (std::size_t i = 1; i < bins; ++i)
+                    duplicates_ |= key(order_[i - 1]) == key(order_[i]);
+            }
+        }
+
+        // Build a cell-specific order only for repeated grain definitions.
+        // Finish sorting before any in-place kick changes the sort keys.
+        std::span<std::size_t const> order(auto const &get,
+            std::vector<std::size_t> &scratch) const {
+            static constexpr std::size_t single[]{0};
+            if (size() == 1) return single;
+            if (!duplicates_) return order_;
+            scratch = order_;
+            auto first = scratch.begin();
+            while (first != scratch.end()) {
+                auto last = first + 1;
+                while (last != scratch.end() && key(*first) == key(*last)) ++last;
+                if (last != first + 1)
+                    std::sort(first, last, [&](auto a, auto b) {
+                        return stateKey(get(a)) < stateKey(get(b));
+                    });
+                first = last;
+            }
+            return scratch;
         }
 
         std::span<Grain const> grains() const { return grains_; }
@@ -233,8 +284,10 @@ namespace drag_detail {
     // The two weighted target velocities therefore need only two reductions.
     // See DUST.md for the elimination and the nonnegative energy budget.
     inline void dustCell(Rates const& rates, auto const& get, auto const& put, auto const& visit) {
+        std::vector<std::size_t> scratch;
+        auto const order = rates.order(get, scratch);
         std::size_t active = 0, first = 0;
-        for (std::size_t k = 0; k < rates.size(); ++k) {
+        for (auto k : order) {
             auto const& u = get(k);
             if (!u.rho) continue;
             if (!active || rates.column(k) < rates.column(first)) first = k;
@@ -259,7 +312,7 @@ namespace drag_detail {
             return double(static_cast<long double>(rho) * column / rates.column(k));
         };
         double Q = 0;
-        for (std::size_t k = 0; k < rates.size(); ++k)
+        for (auto k : order)
             if (double const rho = get(k).rho) Q += q(k, rho);
         Group gas{}, dust{};
         double P = 0, Pr = 0, Qb = 0;
@@ -271,7 +324,7 @@ namespace drag_detail {
             P += p;
             Pr = std::fma(p, r, Pr);
         });
-        for (std::size_t k = 0; k < rates.size(); ++k) {
+        for (auto k : order) {
             auto const& u = get(k);
             if (!u.rho) continue;
             double const b = fraction(rates.coupling(k, P));
@@ -289,7 +342,7 @@ namespace drag_detail {
         // This avoids forming an overflowing rate times a tiny variance.
         double shared = 0, weight = 0;
         Vector mean{};
-        for (std::size_t k = 0; k < rates.size(); ++k) {
+        for (auto k : order) {
             auto const& u = get(k);
             if (!u.rho) continue;
             double const z = rates.coupling(k, P), b = fraction(z);
