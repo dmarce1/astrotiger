@@ -696,3 +696,150 @@ A preliminary variant averaged over the coarser cell in **both**
 directions. It achieved 0.135277 damping at width 12, but accumulated
 up to 8.04e-13 extra drag heat relative to the baseline when measuring
 from the midpoint. We rejected that variant.
+
+## Two grain sizes on independent meshes
+
+[Benítez-Llambay, Krapp and Pessah (2019)](https://arxiv.org/abs/1811.07925)
+test momentum exchange between several fluids against damped acoustic
+modes. [Stoyanovskaya et al. (2021)](https://arxiv.org/abs/2104.02356)
+use cell-based implicit drag for several dust fractions in SPH. Here we
+test a separate question. How much damping comes from relaxing velocity
+differences **within each bin** below the resolution of the gas?
+
+Use the build and HPX launcher above. Run the first three checks in an
+empty working directory shared by all owners, in the order shown.
+`BinsOrder` is a separate diagnostic that currently fails on MrCharlie.
+It retains the strict coefficient comparison and is outside CTest.
+
+| `OCTOII_SLIP` | `OCTOII_TEST_SITES` | Check |
+| --- | ---: | --- |
+| BinsWrite | 2 | Write leaf and mean checkpoints, veto and retry dust migration |
+| BinsOne | 1 | Repeat both runs from time zero and compare both checkpoints bitwise |
+| BinsResume | 1 | Restore each pending regrid, finish and compare, reject incompatible grain order |
+| BinsOrder | 2 | Reverse both grains and compare against the writer after undoing the permutation |
+
+Use the two-owner launcher for the writer and order check. With `two`
+as above and worker CPU masks assigned by the caller, run one HPX
+worker per locality.
+
+```sh
+exe="$work/build/amr_dust_slip"
+OCTOII_TEST_SITES=2 OCTOII_SLIP=BinsWrite $two "$exe" \
+  --hpx:localities=2 --hpx:threads=1 --hpx:use-process-mask
+for mode in BinsOne BinsResume; do
+  OCTOII_TEST_SITES=1 OCTOII_SLIP="$mode" "$exe" \
+    --hpx:threads=1 --hpx:use-process-mask
+done
+```
+
+Run the order diagnostic separately in the same directory.
+
+```sh
+OCTOII_TEST_SITES=2 OCTOII_SLIP=BinsOrder $two "$exe" \
+  --hpx:localities=2 --hpx:threads=1 --hpx:use-process-mask
+```
+
+The writer saves `bins_{leaf,mean}_{pending,end}.h5` in that directory.
+At equilibrium, gas density, total dust density and sound speed are
+unity. The two dust fractions $f_j$ are 3/8 and 5/8, with linearized Epstein rates
+$K_j=64$ and $256$. For initial gas density amplitude $10^{-4}$ and
+$k=2\pi$, use the right-moving acoustic solution
+
+$$
+s^2\left(1+\sum_j f_j r_j\right)+k^2=0,\qquad
+r_j=\frac{K_j}{s+K_j},\qquad v_g=\frac{i s}{k}.
+$$
+
+For unit gas density perturbation the gas momentum amplitude is $v_g$.
+The dust amplitudes are $f_j r_j$ in density and $f_j r_j v_g$ in
+momentum. Fit the six complex fields to their cell-averaged Fourier
+basis. Infer damping and speed from the total momentum mode. Integrate
+$\frac{1}{2}10^{-8}\exp(2\Re(s)t)\sum_j f_j K_j|v_g(1-r_j)|^2$
+over the measured interval for the leading-order heat reference.
+
+Start with displaced refined blocks on two $12^3$ base meshes with
+$4^3$ cells per block. Advance 24 equal steps through $t=1/16$.
+Regrid dust after step 12 and gas after step 16. The first checkpoint
+precedes the dust regrid. The endpoint leaves the next dust regrid
+pending. Both methods use the same transport, time steps and layouts.
+
+### Private per-bin mean control
+
+For a whole 2:1 group with one coarse gas cell and eight finer dust
+cells, the native solve freezes the same gas state for all eight
+members of a bin. Their velocity differences decay by a common factor.
+For each bin, sum its native momentum change, divide by its mass and
+add that velocity increment to all eight pre-drag velocities. This
+retains the native impulse and preserves the pre-drag dispersion.
+Subtract the measured difference between the two dust kinetic energies
+from the gas heat and update the entropy tracer. Reject any overdraw
+beyond roundoff. Equal resolution and finer gas keep the native solve.
+
+The correction runs after the native step commits. A failed correction
+ends the experiment. The veto tests native remap rollback only. The
+control requires positive densities, two bins and whole groups. It
+can suppress physical heat from unresolved slip and uses additional
+storage and communication. The solver's single-grain restriction on
+`DragSampling::gasVolume` is unchanged.
+
+### MrCharlie two-owner results
+
+| Sampling | Damping | Phase speed | Largest relative field error | Drag heat |
+| --- | ---: | ---: | ---: | ---: |
+| Linear reference | 0.0409145 | 0.707309 | — | 2.55063e-11 |
+| Native leaf | 0.252657 | 0.711511 | 1.447% | 6.08016e-11 |
+| Per-bin mean | 0.240982 | 0.710959 | 1.387% | 5.74771e-11 |
+
+The mean control reduced excess damping by 5.51% and cumulative drag
+heat by 5.47%. It still damped the wave about 5.89 times as fast as
+the linear reference. Every drag step reduced combined gas and dust
+kinetic energy and produced positive heat. The largest absolute
+stepwise imbalance between those two changes was $2.51\times10^{-18}$.
+
+The cost appears in coarsening and communication. The kinetic loss
+when dust cells collapsed rose from $4.14\times10^{-15}$ to
+$4.45\times10^{-13}$. The FV transport loss fell from
+$6.75\times10^{-15}$ to $6.55\times10^{-15}$. With those losses
+accounted for separately, the magnitude of the total energy residual
+was below $3.1\times10^{-17}$ and the momentum drift was below
+$5.2\times10^{-20}$. Both grain masses and the gas mass passed the
+$10^{-12}$ relative check.
+
+Both runs moved 512 gas and 256 dust cells, with 24,576 remote
+gas-finer and 8,960 remote dust-finer interactions. Native drag used
+1,485,568 logical bytes in 96 packets and the two accepted regrids
+used 463,704 bytes in 9 packets. The control sent an additional
+8,960 bytes in 16 packets, one double per remote coarse gas cell
+per step grouped by peer. The largest owner retained 192,000 bytes
+of active pre-drag momenta and thermal values. This storage figure
+excludes vector slack, the overlap plan and exchange buffers. Traffic
+counts cover nonempty peer payloads and exclude HPX framing,
+collectives, diagnostics, rejected work and checkpoint I/O.
+
+The one-owner run reproduced the two-owner fields and clock bitwise
+at both checkpoints. Restarting the pending two-owner checkpoint on
+one owner also reproduced the endpoint. An incompatible grain order
+was rejected on restore. A veto on the last owner during dust
+migration left the pending state unchanged and the retry succeeded.
+Over the second half, drag heat fell from 3.34277e-11 to 3.24325e-11.
+The diagnostic sums depend on grouping by owner, so bitwise comparisons
+apply to the evolved fields and clocks.
+
+### Grain-order sensitivity
+
+The same two-owner wave with the radii and populations reversed
+passed the fit, conservation and work checks for both methods. But
+after undoing the permutation, **both failed** the $10^{-12}$ absolute
+endpoint coefficient check. The maxima below compare each method
+with its own forward checkpoint.
+
+| Sampling | Gas means | Higher gas modes | Dust density | Dust momentum |
+| --- | ---: | ---: | ---: | ---: |
+| Native leaf | 2.39e-9 | 1.78e-8 | 3.84e-10 | 7.92e-10 |
+| Per-bin mean | 8.53e-8 | 1.06e-7 | 2.10e-9 | 1.66e-8 |
+
+Reversed damping was 0.25265699 and 0.24098171, respectively. The
+reduction in damping persists, but the mean control increases sensitivity
+to bin order. The comparison measures differences after 24 coupled
+steps. It does not isolate which stage amplified the difference.
+Keep this as a private diagnostic.
