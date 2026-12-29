@@ -1,6 +1,7 @@
 // Exact coefficients for operator construction. No fractions on the mesh.
 #pragma once
 
+#include <bit>
 #include <compare>
 #include <concepts>
 #include <cstdint>
@@ -59,7 +60,31 @@ public:
     constexpr Integer denominator() const { return den_; }
 
     constexpr explicit operator double() const {
-        return double(num_) / double(den_);
+        constexpr int bits = std::numeric_limits<double>::digits;
+        constexpr Integer exact = Integer(1) << bits;
+        if (den_ == 1 || (den_ <= exact && num_ >= -exact && num_ <= exact))
+            return double(num_) / double(den_);
+
+        // Round the ratio, not the two operands. Scale the magnitude to a
+        // 53-bit quotient. Even the shifted numerator needs at most 116 bits.
+        Wide n = num_ < 0 ? -Wide(num_) : num_;
+        Wide d = den_;
+        int shift = bits - 1 + int(std::bit_width(std::uint64_t(d))) -
+            int(std::bit_width(std::uint64_t(n)));
+        if (shift >= 0)
+            n <<= shift;
+        else
+            d <<= -shift;
+        if (n < (d << (bits - 1))) {
+            n <<= 1;
+            ++shift;
+        }
+        Wide q = n / d;
+        Wide const twiceRemainder = 2 * (n % d);
+        if (twiceRemainder > d || (twiceRemainder == d && (q & 1)))
+            ++q;
+        double const value = double(num_ < 0 ? -q : q);
+        return shift >= 0 ? value / double(Wide(1) << shift) : value * double(Wide(1) << -shift);
     }
     constexpr explicit operator long double() const {
         return static_cast<long double>(num_) / den_;
