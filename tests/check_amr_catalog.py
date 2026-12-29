@@ -726,12 +726,25 @@ def check_resident_fld():
         invoke(*base, distributed, "--" + key, rejection=reason)
 
 
+def check_volume_moments(records):
+    for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak", "su_olson", "emitting_sphere",
+                   "equilibrium_sphere"):
+        for degree in (1, 2, 3):
+            check_volume_moment(records, prefix, degree)
+    check_volume_moment(records, "emitting_sphere", 4)
+
+
 def main():
+    suite = sys.argv[2:]
+    check(suite in ([], ["--core"], ["--volume-moments"]), "Unknown catalog suite")
     data = json.loads(invoke("--run.catalog"))
     check(data["schema"] == 1 and data["normalize_hyphens"], "Unexpected schema")
     records = {r["name"]: r for r in data["problems"]}
     check(len(records) == len(data["problems"]), "Duplicate catalog name")
     check(data["distributed_amr_basis"] == "dispatch", "Catalog is not a verification report")
+    if suite == ["--volume-moments"]:
+        check_volume_moments(records)
+        return
     listed = [line.split() for line in invoke("--run.listProblems").splitlines()[1:] if line]
     available = {k for k, r in records.items() if r["available"]}
     check(len(listed) == len(available) and {r[0] for r in listed} == available, "Listings differ")
@@ -799,11 +812,8 @@ def main():
         check_marshak(records, degree)
     for degree in (2, 3, 4):
         check_axial_gaussian(records, degree)
-    for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak", "su_olson", "emitting_sphere",
-                   "equilibrium_sphere"):
-        for degree in (1, 2, 3):
-            check_volume_moment(records, prefix, degree)
-    check_volume_moment(records, "emitting_sphere", 4)
+    if suite != ["--core"]:
+        check_volume_moments(records)
     check_fixed_pn(records, "gaussian_pulse_p1")
     check_fixed_pn(records, "gaussian_pulse_3d_p1")
     for prefix in ("gaussian_pulse", "radiation"):
