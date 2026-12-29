@@ -32,7 +32,9 @@ struct Evolution {
 };
 
 enum class Task { open, close, evolve, remember, compare, veto, retry, rejectStep, save, load, resume, units, limit,
-    wrongBoundary };
+    wrongBoundary, chain };
+
+fld::GroupProgress advanceChain(Token key, fld::GroupGoal goal);
 
 struct RunReply {
     Token key = 0;
@@ -203,7 +205,7 @@ RunReply evolveOwner(int id, Token key, int cap, double end, std::size_t stop,
         staged = {};
         key = slot.key();
     } else {
-        auto const result = fld::evolveGroups(key, goal);
+        auto const result = task == Task::chain ? advanceChain(key, goal) : fld::evolveGroups(key, goal);
         key = result.key;
         auto const &state = slot.get(key);
         require(state.steps() == result.steps && state.time() == result.time &&
@@ -216,7 +218,7 @@ RunReply evolveOwner(int id, Token key, int cap, double end, std::size_t stop,
         }
         if (task == Task::compare || (task == Task::resume && d::sites() == 2))
             require(final.matches(state), "batch split or retry changed accepted fields");
-        if (task == Task::resume) {
+        if (task == Task::resume || (task == Task::chain && state.time() == end)) {
             require(same(final.layout, state.layout()) && final.field.size() == state.values().size(),
                 "changed-count restart changed final mesh");
             auto const delta = compareGroups(key, 0, final.field, false);
