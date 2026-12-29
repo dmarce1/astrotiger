@@ -16,16 +16,23 @@ using Vector = std::array<double, 3>;
 using Matrix = std::array<Vector, 3>;
 using Tensor = std::array<Matrix, 3>;
 
+template <class Real>
+using Fields = std::array<Real, State{}.size()>;
+template <class Real>
+using Derivatives = std::array<Fields<Real>, 3>;
+
 // Eqs. (14)-(28). Contract the connection derivatives directly into Ricci
 // and dGamma to avoid storing either rank-four tensor. On faces only the
 // derivative terms survive, evaluated with the 11 metric and gauge variables.
-template <bool full>
+template <bool full, class Real = double>
 struct Geometry : Metric {
+    using Row = std::array<Real, 3>;
+    using Block = std::array<Row, 3>;
     Tensor conformal{}, physical{}; // [upper][lower][lower]
     Vector gamma{}, z{}, twiceZup{}; // Zup here raised with the conformal metric
-    Matrix ricci{}, dGamma{}; // dGamma[k][m] = derivative k of contracted Gamma tilde m
+    Block ricci{}, dGamma{}; // dGamma[k][m] = derivative k of contracted Gamma tilde m
 
-    Geometry(State const &u, Gradient const &du) : Metric(u) {
+    Geometry(State const &u, Derivatives<Real> const &du) : Metric(u) {
         Vector pUp{};
         if constexpr (full) {
             for (int m = 0; m < 3; ++m) {
@@ -62,7 +69,7 @@ struct Geometry : Metric {
             if constexpr (full) {
                 raisedD = raiseBoth(u, D(k, 0, 0));
             }
-            Vector dPup{};
+            Row dPup{};
             for (int m = 0; m < 3; ++m) {
                 for (int l = 0; l < 3; ++l) {
                     dPup[m] += inv[m][l] * dp(k, l);
@@ -73,7 +80,7 @@ struct Geometry : Metric {
             }
             for (int i = 0; i < 3; ++i) {
                 for (int j = i; j < 3; ++j) {
-                    Vector lower{};
+                    Row lower{};
                     for (int l = 0; l < 3; ++l) {
                         lower[l] = dd(k, i, j, l) + dd(k, j, i, l) - dd(k, l, i, j);
                         if constexpr (full) {
@@ -83,11 +90,11 @@ struct Geometry : Metric {
                         }
                     }
                     for (int m = 0; m < 3; ++m) {
-                        double t = 0;
+                        Real t = 0;
                         for (int l = 0; l < 3; ++l) {
                             t += inv[m][l] * lower[l];
                         }
-                        double contracted = inv[i][j] * t;
+                        Real contracted = inv[i][j] * t;
                         if constexpr (full) {
                             contracted -= 2 * raisedD[i][j] * conformal[m][i][j];
                             t += 2 * u[D(k, i, j)] * pUp[m];
@@ -128,15 +135,15 @@ struct Geometry : Metric {
 };
 
 // Full volume derivative or the derivative-only part for a path quadrature node.
-template <bool full>
-State evaluate(State const &u, Gradient const &du, Parameters const &p) {
-    Geometry<full> const h(u, du);
+template <bool full, class Real>
+Fields<Real> evaluate(State const &u, Derivatives<Real> const &du, Parameters const &p) {
+    Geometry<full, Real> const h(u, du);
     auto const &g = h.g;
     auto const &inv = h.inv;
-    double const alpha = std::exp(u[logAlpha]), phi2 = std::exp(2 * u[logPhi]);
-    double const ag = p.harmonic ? alpha : 2; // alpha g(alpha)
+    Real const alpha = std::exp(Real(u[logAlpha])), phi2 = std::exp(2 * Real(u[logPhi]));
+    Real const ag = p.harmonic ? alpha : 2; // alpha g(alpha)
     bool const shift = !p.frozenShift;
-    State r{};
+    Fields<Real> r{};
     auto const advect = [&](int field) {
         return u[beta] * du[0][field] + u[beta + 1] * du[1][field] + u[beta + 2] * du[2][field];
     };
@@ -146,7 +153,7 @@ State evaluate(State const &u, Gradient const &du, Parameters const &p) {
 
     Matrix raisedAt{};
     double trAt = 0, divBeta = 0, normAt = 0;
-    Vector traceGradient{}, gradDiv{};
+    std::array<Real, 3> traceGradient{}, gradDiv{};
     if constexpr (full) {
         raisedAt = h.raiseBoth(u, at(0, 0));
         trAt = h.trace(u, at(0, 0));
@@ -154,7 +161,12 @@ State evaluate(State const &u, Gradient const &du, Parameters const &p) {
     }
     for (int k = 0; k < 3; ++k) {
         // T_k from Eq. (8), including the derivative of the inverse metric.
-        traceGradient[k] = h.trace(du[k], at(0, 0));
+        // Accumulate the trace in the same precision as the jump.
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                traceGradient[k] += inv[i][j] * du[k][at(i, j)];
+            }
+        }
         for (int i = 0; i < 3; ++i) {
             if (shift) {
                 gradDiv[k] += db(k, i, i);
@@ -197,7 +209,7 @@ State evaluate(State const &u, Gradient const &du, Parameters const &p) {
     }
 
     // (12e-g): use the physical connection for both Hessian and Z derivative.
-    Matrix dz{};
+    std::array<std::array<Real, 3>, 3> dz{};
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j) {
             for (int l = 0; l < 3; ++l) {
@@ -208,24 +220,24 @@ State evaluate(State const &u, Gradient const &du, Parameters const &p) {
             }
         }
     }
-    double curvature = 0, laplace = 0;
+    Real curvature = 0, laplace = 0;
     for (int i = 0; i < 3; ++i) {
         for (int j = i; j < 3; ++j) {
-            double const ricciZ = 0.5 * (h.ricci[i][j] + h.ricci[j][i]) + dz[i][j] + dz[j][i];
-            double hessian = 0.5 * (du[i][A + j] + du[j][A + i]);
+            Real const ricciZ = 0.5 * (h.ricci[i][j] + h.ricci[j][i]) + dz[i][j] + dz[j][i];
+            Real hessian = 0.5 * (du[i][A + j] + du[j][A + i]);
             if constexpr (full) {
                 hessian += u[A + i] * u[A + j];
                 for (int k = 0; k < 3; ++k) {
                     hessian -= h.physical[k][i][j] * u[A + k];
                 }
             }
-            double const weight = (i == j ? 1 : 2) * phi2 * inv[i][j];
+            Real const weight = (i == j ? 1 : 2) * phi2 * inv[i][j];
             curvature += weight * ricciZ;
             laplace += weight * alpha * hessian;
             r[at(i, j)] = advect(at(i, j)) + phi2 * alpha * (ricciZ - hessian);
         }
     }
-    double const trace = alpha * curvature - laplace;
+    Real const trace = alpha * curvature - laplace;
     r[K] = advect(K) + trace;
     r[theta] = advect(theta) + 0.5 * alpha * p.e * p.e * curvature;
     if constexpr (full) {
@@ -255,7 +267,7 @@ State evaluate(State const &u, Gradient const &du, Parameters const &p) {
 
     // (12h-i). Keep the non-advective part for the shift driver.
     for (int i = 0; i < 3; ++i) {
-        double rate = 0;
+        Real rate = 0;
         if constexpr (full) {
             rate = 2 * divBeta / 3 * (h.gamma[i] + p.k3 * h.twiceZup[i])
                 - alpha * p.k1 * h.twiceZup[i];
@@ -289,7 +301,7 @@ State evaluate(State const &u, Gradient const &du, Parameters const &p) {
 
     // (12j-m). T_k in the D equation is essential even with frozen shift.
     for (int k = 0; k < 3; ++k) {
-        double const t = shift ? traceGradient[k] : 0;
+        Real const t = shift ? traceGradient[k] : 0;
         r[A + k] = advect(A + k) - ag * (du[k][K] - 2 * du[k][theta] + t);
         r[P + k] = advect(P + k) + (alpha * (du[k][K] + t) - gradDiv[k]) / 3;
         if constexpr (full) {
@@ -308,7 +320,7 @@ State evaluate(State const &u, Gradient const &du, Parameters const &p) {
                 r[B(k, i)] = p.f * du[k][driver + i];
             }
         } else if (shift) {
-            Vector curl{};
+            std::array<Real, 3> curl{};
             for (int j = 0; j < 3; ++j) {
                 curl[j] = du[k][P + j] - du[j][P + k];
                 for (int n = 0; n < 3; ++n) {
@@ -459,9 +471,9 @@ static constexpr int minShift = 512 - fieldBits;
 static constexpr double fieldLimit = 0x1p496;
 static constexpr double gradientLimit = fieldLimit * fieldLimit;
 
-static bool largeFields(State const &v, double limit) {
+static bool largeFields(State const &v, double limit, int start = firstPde) {
     unsigned large = 0;
-    for (int f = firstPde; f < int(v.size()); ++f) {
+    for (int f = start; f < int(v.size()); ++f) {
         large |= std::abs(v[f]) >= limit;
     }
     return large != 0;
@@ -554,6 +566,16 @@ State rhs(State const &u, Gradient const &du, Parameters const &p) {
 
 State normalProduct(State const &u, State const &jump, int axis, Parameters const &p) {
     checkAxis(axis);
+    if (detail::wideCoefficients(u, p)) [[unlikely]] {
+        Derivatives<long double> wide{};
+        std::copy(jump.begin() + firstPde, jump.end(), wide[axis].begin() + firstPde);
+        auto const rate = evaluate<false>(u, wide, p);
+        State product{};
+        for (std::size_t i = firstPde; i < product.size(); ++i) {
+            product[i] = double(-rate[i]);
+        }
+        return product;
+    }
     Gradient du{};
     du[axis] = jump;
     // The principal part depends only on the first 11 fields and is
@@ -572,31 +594,44 @@ State normalProduct(State const &u, State const &jump, int axis, Parameters cons
     return product;
 }
 
-double maxSpeed(State const &u, int axis, Parameters const &p) {
-    checkAxis(axis);
-    double const speed = detail::characteristicSpeed(u, p);
+template <class Real>
+static Real directionalSpeed(State const &u, int axis, Parameters const &p) {
+    Real const speed = detail::characteristicSpeed<Real>(u, p);
     return detail::axisSpeed(u, Metric(u), speed, axis);
 }
 
-Fluctuations fluctuations(State const &left, State const &right, int axis, Parameters const &p,
-    Viscosity viscosity) {
+double maxSpeed(State const &u, int axis, Parameters const &p) {
     checkAxis(axis);
+    if (detail::wideCoefficients(u, p)) [[unlikely]] {
+        return double(directionalSpeed<long double>(u, axis, p));
+    }
+    return directionalSpeed<double>(u, axis, p);
+}
+
+template <class Real>
+static Fluctuations face(State const &left, State const &right, int axis, Parameters const &p,
+    Viscosity viscosity) {
     // Eqs. (35)-(40), midpoint quadrature on a straight path. The principal
     // matrices depend only on the first 11 fields, with zero principal columns.
-    State midpoint{}, jump{};
+    State midpoint{};
+    Derivatives<Real> du{};
+    auto &jump = du[axis];
     for (int i = 0; i < firstPde; ++i) {
-        midpoint[i] = 0.5 * (left[i] + right[i]);
+        midpoint[i] = double(0.5 * (Real(left[i]) + right[i]));
     }
     for (std::size_t i = firstPde; i < jump.size(); ++i) {
-        jump[i] = right[i] - left[i];
+        jump[i] = Real(right[i]) - left[i];
     }
-    auto const product = normalProduct(midpoint, jump, axis, p);
-    double const speed = std::max(maxSpeed(left, axis, p), maxSpeed(right, axis, p));
+    // evaluate<false> gives -A jump. Keep the full jump, principal product
+    // and viscosity in the same precision until the final division by two.
+    auto const rate = evaluate<false>(midpoint, du, p);
+    Real const speed = std::max(directionalSpeed<Real>(left, axis, p),
+        directionalSpeed<Real>(right, axis, p));
     Fluctuations result{};
     if (viscosity == Viscosity::rusanov) {
         // Eq. (37) diffuses the 11 local fields too, unlike Eq. (40).
         for (int i = 0; i < firstPde; ++i) {
-            result.right[i] = 0.5 * speed * (right[i] - left[i]);
+            result.right[i] = double(0.5 * speed * (Real(right[i]) - left[i]));
             result.left[i] = -result.right[i];
         }
     }
@@ -604,10 +639,23 @@ Fluctuations fluctuations(State const &left, State const &right, int axis, Param
         if (p.frozenShift && ((i >= driver && i < A) || (i >= B(0, 0) && i < D(0, 0, 0)))) {
             continue;
         }
-        result.left[i] = 0.5 * (product[i] - speed * jump[i]);
-        result.right[i] = 0.5 * (product[i] + speed * jump[i]);
+        Real const diffusion = speed * jump[i];
+        result.left[i] = double(0.5 * (-rate[i] - diffusion));
+        result.right[i] = double(0.5 * (-rate[i] + diffusion));
     }
     return result;
+}
+
+Fluctuations fluctuations(State const &left, State const &right, int axis, Parameters const &p,
+    Viscosity viscosity) {
+    checkAxis(axis);
+    // Inspect the endpoints before subtraction. A finite face contribution
+    // can have an unrepresentable jump, speed or one-sided numerator.
+    if (largeFields(left, fieldLimit, 0) || largeFields(right, fieldLimit, 0)
+        || detail::wideCoefficients(left, p) || detail::wideCoefficients(right, p)) [[unlikely]] {
+        return face<long double>(left, right, axis, p, viscosity);
+    }
+    return face<double>(left, right, axis, p, viscosity);
 }
 
 } // namespace fo_ccz4
