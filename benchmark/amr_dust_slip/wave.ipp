@@ -22,7 +22,11 @@ auto initialRun(Mode const &mode, dust::DustParameters cfg) {
         return amr::makeLayout<3>(width, {std::move(tags)}, amr::LayoutMode::octree, b);
     };
     auto const gas = layout({{b, b, 2 * b}, {2 * b, b, 2 * b}, {b, 2 * b, 2 * b}, {b, b, 0}});
-    auto run = Run::start(cfg, gas, layout({{0, 0, 2 * b}, {0, b, 0}}));
+    std::vector<Point> dust{{0, 0, 2 * b}, {0, b, 0}};
+    // The tightly coupled mode peaks in both end blocks. Include a
+    // trough block to exercise conservative restriction there as well.
+    if (mode.K > 1.) dust.push_back({0, 0, b});
+    auto run = Run::start(cfg, gas, layout(std::move(dust)));
     run->gas().initialize([&](auto const &x) {
         Complex const basis = std::polar(amplitude, k * x[2]);
         double const rho = 1. + basis.real();

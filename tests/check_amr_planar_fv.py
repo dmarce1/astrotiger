@@ -15,6 +15,7 @@ import tempfile
 
 # The Morton cuts cross coarse/fine faces at these widths and block sizes.
 CASES = {
+    "keplerian_disk": (12, 6.3302505361864325, 5 / 3, 5.),
     "double_mach": (16, 0.2, 1.4, 1.0),
     "implosion": (10, 2.5, 1.4, 0.3),
     "noh": (10, 0.6, 5 / 3, 1.0),
@@ -31,8 +32,63 @@ def close(x, y, tol=2e-11):
     require(math.isclose(x, y, rel_tol=tol, abs_tol=tol), f"{x} != {y}")
 
 
+def inspect_disk(rows, stats):
+    """Independently rebuild the softened disk and its orbital diagnostics.
+
+    Hopkins (2015), sec. 4.2.4 and Figs. 6–8 (arXiv:1409.7395) discusses
+    rapid diffusion on Cartesian grids. In this FV1 control at one orbit,
+    W12 B2 retained only 30% of initial angular momentum. W64 B4 retained
+    87%, but peak pressure error rose from 0.408 to 1.658. The tests check
+    accounting and reproducibility. A positive state need not stay cold.
+    """
+    initial = [0.] * 4
+    angular = angular0 = density = speed = pressure = circular = annulus = 0.
+    for q in rows.values():
+        x, y, h = q["x"], q["y"], q["dx"]
+        area = h * h
+        r = math.sqrt(x*x + y*y)
+        omega = (r*r + .01)**(-.75)
+        rho0 = .01 + ((2*r)**3 if r < .5 else (1 + (r-2)/.1)**(-3) if r > 2 else 1.)
+        vx0, vy0 = -y*omega, x*omega
+        close(q["r"], r)
+        close(q["circular_velocity"], r*omega)
+        close(q["rho_reference"], rho0)
+        close(q["vx_reference"], vx0)
+        close(q["vy_reference"], vy0)
+        close(q["p_reference"], 1.e-6)
+        energy = 1.5e-6 + .5*rho0*(vx0*vx0 + vy0*vy0)
+        for j, value in enumerate((rho0*vx0, rho0*vy0, rho0, energy)):
+            initial[j] += area*value
+        l = x*q["vy"] - y*q["vx"]
+        close(q["specific_angular_momentum"], l)
+        angular += area*q["rho"]*l
+        angular0 += area*rho0*r*r*omega
+        density += area*abs(q["rho"] - rho0)
+        speed += area*math.hypot(q["vx"] - vx0, q["vy"] - vy0)
+        pressure = max(pressure, abs(q["p"] - 1.e-6))
+        if abs(r - 1) <= max(.1, h/2) and r > 0:
+            annulus += area
+            circular += area*abs(l/r - r*omega)
+    for field, before, source in zip(("mx", "my", "mass", "energy"), initial,
+                                     ("gravity_impulse_x", "gravity_impulse_y", None, "work")):
+        close(stats[field], before + stats["boundary_" + field] + (stats[source] if source else 0))
+    for field in ("mass", "energy"):
+        net = sum(stats[f"{a}0_{field}"] - stats[f"{a}1_{field}"] for a in "xy")
+        close(stats["boundary_" + field], net)
+    close(stats["angular_momentum"], angular)
+    close(stats["angular_change"], angular - angular0)
+    close(stats["rho_l1"], density / 25)
+    close(stats["velocity_l1"], speed / 25)
+    close(stats["pressure_linf"], pressure)
+    require(annulus > 0, "empty circular orbit sample")
+    close(stats["circular_speed_l1"], circular / annulus)
+    print(f"Keplerian retained angular fraction {angular/angular0:.7g}, "
+          f"speed error {circular/annulus:.7g}, peak pressure error {pressure:.7g}", flush=True)
+
+
 def inspect(case, path, stats):
     width, end, gamma, length = CASES[case]
+    origin = -2.5 if case == "keplerian_disk" else 0.
     aspect = 4 if case == "double_mach" else 1
     require(stats["nx"] == aspect * width and stats["ny"] == width, "wrong aspect ratio")
     rows = {}
@@ -41,8 +97,10 @@ def inspect(case, path, stats):
     with path.open(newline="") as stream:
         reader = csv.DictReader(stream)
         expected = "time,x,y,rho,vx,vy,p,energy,tau,specific_internal_energy,using_tau"
-        if case == "noh":
+        if case in ("noh", "keplerian_disk"):
             expected += ",rho_reference,vx_reference,vy_reference,p_reference"
+        if case == "keplerian_disk":
+            expected += ",r,specific_angular_momentum,circular_velocity"
         require(reader.fieldnames == (expected + ",level,dx").split(","), reader.fieldnames)
         for row in reader:
             q = {k: float(v) for k, v in row.items()}
@@ -53,10 +111,10 @@ def inspect(case, path, stats):
             dx = length / n
             close(q["time"], end)
             close(q["dx"], dx)
-            i, j = (math.floor(q[axis] / dx) for axis in "xy")
+            i, j = (math.floor((q[axis] - origin) / dx) for axis in "xy")
             for k, axis, size in zip((i, j), "xy", (aspect * n, n)):
                 require(0 <= k < size, "cell outside domain")
-                close(q[axis], (k + 0.5) * dx)
+                close(q[axis], origin + (k + 0.5) * dx)
             scale = 2 >> level
             for a in range(scale):
                 for b in range(scale):
@@ -76,6 +134,9 @@ def inspect(case, path, stats):
     for values, field in zip(conserved, ("mx", "my", "mass", "energy")):
         close(math.fsum(values), stats[field])
         close(stats[field + "_error"], 0)
+    if case == "keplerian_disk":
+        inspect_disk(rows, stats)
+        return
     if case == "double_mach":
         # Woodward & Colella (1984), IVc. The shocked area at t=0
         # is the integral of x=1/6+y/sqrt(3), without cell sampling.

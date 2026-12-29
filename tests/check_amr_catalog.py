@@ -135,11 +135,45 @@ def check_exchange_slab(records, degree):
         invoke(*fixed, "--" + flag, rejection=reason)
 
 
+def check_marshak(records, degree):
+    name = "marshak" if degree == 1 else f"marshak_m{degree}"
+    driver = "runMarshak" if degree == 1 else f"runMarshakM{degree}"
+    row = records[name]
+    check(row["driver"] == driver and row["default_width"] == 256 and row["default_order"] == 1
+          and row["distributed_amr_layouts"] == ["patch", "octree"] and not row["modes"],
+          f"Wrong capabilities for {name}")
+    base = [f"--run.problem=marshak-m{degree}", "--run.finalTime=0.001"]
+    uniform = invoke(*base)
+    check("width=256 order=1 " in uniform and "net_incident=" in uniform and "amr dimensions=" not in uniform,
+          f"Lost uniform {name}")
+    fixed = [*base, "--grid.cellsPerAxis=12", "--amr.levels=1", "--amr.threshold=0.05",
+             "--amr.subcycle=false", "--amr.regridInterval=0"]
+    for layout in ("patch", "octree"):
+        log = invoke(*fixed, "--amr.layout=" + layout)
+        check(f"problem={name} " in log and f"amr dimensions=1 layout={layout} " in log
+              and f"angular_degree={degree}" in log, f"Wrong solver for {name}")
+        fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+        check(float(fields["net_incident"]) > 0 and float(fields["material_left"]) > float(fields["material_right"]),
+              f"Incorrect boundary heating for {name}")
+    for flag, reason in [
+            ("grid.order=2", "AMR requires grid.order=1"),
+            ("amr.regridInterval=2", "--amr.regridInterval=0"),
+            ("amr.partition=morton", "amr.partition=level"),
+            ("hydro.gamma=1.4", "requires default ideal gas"),
+            ("hydro.reconstruction=weno", "WENO reconstruction is unavailable"),
+            ("radiation.absorption=10", "Frequency groups require"),
+            ("checkpoint.restart=missing", "Adaptive periodic radiation requires FV")]:
+        invoke(*(arg for arg in fixed if not arg.startswith("--" + flag.split("=")[0] + "=")),
+               "--" + flag, rejection=reason)
+    invoke(*base, "--amr.layout=octree", "--grid.cellsPerAxis=2", "--amr.blockSize=2",
+           "--amr.regridInterval=0", "--amr.subcycle=false", rejection="grid.cellsPerAxis >= 4")
+
+
 def check_volume_moment(records, prefix, degree):
     name = f"{prefix}_3d_m{degree}"
     row = records[name]
     exchange = prefix == "radiation"
-    width = 8 if exchange else 16
+    width = 8 if exchange else 12 if prefix == "marshak" else 16
     check(row["driver"] == "runVolumeRadiation" and row["default_order"] == 1
           and row["default_width"] == width and not row["modes"]
           and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
@@ -167,6 +201,10 @@ def check_volume_moment(records, prefix, degree):
         log = run(**args)
         check(f"problem={name} " in log and "width=24 order=1 " in log and f"volume_m{degree} " in log
               and "backend=cpu" in log and "radiation_integral=" in log, f"Wrong AMR route for {alias}")
+        if prefix == "marshak":
+            fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+            check(float(fields["boundary_left"]) > 0 and float(fields["material_integral"]) > 1e-12,
+                  f"Missing physical wall heating for {name}")
     run("amr.levels=1", **{"amr.layout": "octree", "amr.levels": 0})
     run("even block size", **{"amr.layout": "octree", "amr.blockSize": 3})
     for key, value, reason in [
@@ -417,7 +455,7 @@ def check_fixed_hydro(records, name):
     check(row["driver"] == driver and row["default_order"] == order
           and row["distributed_amr_layouts"] == ["octree"] and row["modes"] == ["newtonian"],
           f"Incorrect {name} capabilities")
-    air = name not in ("leblanc_3d", "noh_wall_3d", "noh", "noh_3d", "rayleigh_taylor", "rayleigh_taylor_3d")
+    air = name.removesuffix("_3d") not in ("leblanc", "noh_wall", "noh", "rayleigh_taylor", "keplerian_disk")
     end = "0.0001" if name == "interacting_blasts_3d" else "0.001"
     problem = "--run.problem=" + name.replace("_", "-")
     width = 64 if planar_dg else 16
@@ -437,10 +475,16 @@ def check_fixed_hydro(records, name):
     log = run()
     check(f"problem={name} " in log and "width=16 order=1 " in log and "remote_cells=" in log
           and ("nz=16 " if volume else "ny=16 ") in log and "mass_error=" in log, f"Wrong {name} solver")
+    limited = name in ("double_mach_3d", "keplerian_disk_3d")
+    if limited:
+        run("grid.cellsPerAxis <= 32", **{"grid.cellsPerAxis": 34})
+    if name.startswith("keplerian_disk"):
+        for field in ("angular_momentum", "angular_change", "circular_speed_l1", "gravity_impulse_x",
+                      "gravity_impulse_y", "work"):
+            check(f"{field}=" in log, f"Missing {field} for {name}")
+        run("exceeds the benchmark final time", **{"run.finalTime": 6.331})
     if name.startswith("double_mach"):
         check("nx=64 " in log and "ny=16 " in log, f"Lost 4:1 aspect ratio for {name}")
-        if volume:
-            run("grid.cellsPerAxis <= 32", **{"grid.cellsPerAxis": 34})
     if name.startswith("rayleigh_taylor"):
         check("work=" in log and "gravity_impulse=" in log and "kinetic_y=" in log,
               f"Missing gravity terms for {name}")
@@ -456,7 +500,7 @@ def check_fixed_hydro(records, name):
             ("amr.regridInterval", 1, "--amr.regridInterval=0"),
             ("amr.partition", "morton", "3D partitioning"),
             ("amr.blockSize", 3, "even block size"),
-            ("grid.cellsPerAxis", 66, "grid.cellsPerAxis <= 32" if name == "double_mach_3d" else "even block size"),
+            ("grid.cellsPerAxis", 66, "grid.cellsPerAxis <= 32" if limited else "even block size"),
             ("grid.boxLength", 2, length.get(name, "requires --grid.boxLength=1")),
             ("hydro.gamma", None if air else 1.4, "gamma=1.4" if air else "gamma=5/3"),
             ("hydro.integrator", "ader", "requires RK"),
@@ -548,7 +592,7 @@ def main():
     for name in ("double_rarefaction_3d", "shu_osher_3d", "interacting_blasts_3d", "leblanc_3d", "noh_wall_3d"):
         check_fixed_hydro(records, name)
     for name in ("noh", "noh_3d", "implosion", "implosion_3d", "rayleigh_taylor", "rayleigh_taylor_3d",
-                 "double_mach", "double_mach_3d"):
+                 "double_mach", "double_mach_3d", "keplerian_disk", "keplerian_disk_3d"):
         check_fixed_hydro(records, name)
     check_resident_fld()
     for name in ("gaussian_pulse", "gaussian_pulse_m1"):
@@ -556,9 +600,10 @@ def main():
     check_gaussian_alias(records)
     for degree in (1, 2, 3, 4):
         check_exchange_slab(records, degree)
+        check_marshak(records, degree)
     for degree in (2, 3, 4):
         check_axial_gaussian(records, degree)
-    for prefix in ("gaussian_pulse", "radiation_front", "radiation"):
+    for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak"):
         for degree in (1, 2, 3):
             check_volume_moment(records, prefix, degree)
     check_fixed_pn(records, "gaussian_pulse_p1")

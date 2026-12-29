@@ -305,3 +305,109 @@ outgoing logical bytes and packets for the segment that ran.
 Checkpoint metadata added 352 and 2,112 bytes respectively. The
 writer saved both the pending and the terminal states. The continuation
 read the pending state and advanced the remaining 30 steps.
+
+## DUSTYWAVE at intermediate and stiff drag
+
+Select `ctest --test-dir "$work/build" -R DustSlipDispersion -V`
+in the private build. The equilibrium, amplitude and acoustic branch
+are those of the $K=1$ wave above. Dividing the grain column by $K$
+sets the linear drag coefficient. With both densities equal to one,
+the relative stopping time is $t_s=1/(2K)$.
+
+For $K=4$ and $128$ use [Laibe and Price (2011), equation 24](https://arxiv.org/pdf/1106.1736#page=4)
+in the $\exp(st+ikz)$ convention,
+
+$$
+s^3+2Ks^2+k^2(s+K)=0,\qquad
+\hat q=(1,v,h,hv),\quad v=is/k,\quad h=K/(s+K).
+$$
+
+The real root $r$ lies between $-2K$ and $-K$. For large $K$ compute
+$\mathrm{Re}(s)=k^2(r+K)/(2r^2)$ to avoid cancellation in $-(r+2K)/2$.
+The reference phase speed is $-\mathrm{Im}(s)/k$ and the decay rate is
+$-\mathrm{Re}(s)$. The stiff root is checked against the equal-density
+mixture sound speed $1/\sqrt{2}$ from
+[Laibe and Price (2014), equation 101](https://users.monash.edu.au/~dprice/pubs/dust/LaibePrice-onefluid.pdf#page=8)
+and the leading decay rate $k^2/(8K)$ from the cubic.
+
+Fit each phase on its own leaves. Divide the sum of the two complex
+axial momentum coefficients by its initial analytic value $Av(1+h)$.
+This ratio $q$ measures the linear barycentric velocity mode because the
+constant total density cancels. Report $-\arg(q)/(kt)$ and
+$-\log|q|/t$ as the effective phase speed and damping. The phase is
+unambiguous over the sampled interval. The two rates include all
+transport, remap and source errors over the elapsed time. The heat
+reference integrates $K(v_g-v_d)^2$ for the analytic linear mode
+over just the segment advanced.
+
+The three controls run to $T=1/16$ with base width and step count
+$(6,12)$, $(6,24)$ and $(12,24)$. The first pair isolates step size
+at fixed width. The last pair isolates mesh spacing at fixed step size.
+Initially gas and dust refine different blocks. A dust block near
+the density trough makes coarsening observable even for strong drag.
+Dust tags above $1+0.85A|h|$ and gas uses a relative jump threshold
+$0.72k\gamma A/N$ at base width $N$. Dust retags at
+$T/2$ and gas at $2T/3$. The two-owner writer saves the pending dust
+remap and the endpoint. The one-owner test compares both checkpoints
+against a fresh run, then replays from $T/2$ and checks the final layouts,
+clock, pending phase and all coefficients bit for bit. Rates always use
+the original time origin, including after restart.
+
+The finest spacing in the larger run is $1/24$. At $K=128$ the
+stopping length $c_st_s=1/256$ remains much smaller. [Laibe and Price
+(2012)](https://arxiv.org/abs/1111.3090) describe excess damping from
+underresolving this length in two-fluid particle calculations. Here
+it motivates a separate damping measurement. The present DG and FV
+meshes and split implicit source have their own errors.
+
+### MrCharlie CPU measurements
+
+The last column is the largest relative complex error over the four
+fields at the endpoint. The rates include both independent remaps.
+
+| $K$ | Base width | Steps | Speed | Damping | Worst field error |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | Exact | | 0.808387 | 1.06942 | |
+| 4 | 6 | 12 | 0.829636 | 1.09689 | 6.248% |
+| 4 | 6 | 24 | 0.829181 | 1.09567 | 6.172% |
+| 4 | 12 | 24 | 0.814672 | 1.09616 | 1.273% |
+| 128 | Exact | | 0.707187 | 0.03855 | |
+| 128 | 6 | 12 | 0.729272 | 0.81426 | 7.247% |
+| 128 | 6 | 24 | 0.729970 | 0.87749 | 7.675% |
+| 128 | 12 | 24 | 0.711871 | 0.22863 | 1.345% |
+
+For $K=4$, refining the mesh at fixed step size reduced the absolute
+midpoint damping error from 0.04129 to 0.00591, while the endpoint
+error increased from 0.02625 to 0.02674. The initial check for monotone
+endpoint damping improvement failed. The benchmark reports that comparison
+and checks the maximum absolute damping error over both sample times,
+the field errors at both times and the endpoint speed error separately.
+
+At $K=128$, halving the step on the smaller mesh increased the
+damping rate. Spatial refinement at fixed step reduced the damping
+from 22.76 to 5.93 times the physical rate. The finer run still
+deposited $5.869\times10^{-11}$ of drag heat versus
+$2.404\times10^{-11}$ predicted. The mixture speed is close to
+the analytic value, but the stiff dissipation remains unresolved.
+These short runs measure finite-interval errors and do not establish
+asymptotic convergence.
+
+All six two-owner trajectories matched their one-owner controls.
+Restoring the pending checkpoint onto one and three owners reproduced
+every final coefficient exactly. At $K=128$ and width 12 the writer
+migrated 512 gas cells and 256 dust cells. The three-owner continuation
+migrated 1,024 and 704 respectively. Both directions of remote
+coarse-fine coupling were active on both distributed runs.
+
+| Operation | Two-owner writer, bytes / packets | Three-owner replay, bytes / packets |
+| --- | ---: | ---: |
+| Gas transport | 146,992,640 / 384 | 170,519,136 / 552 |
+| Dust transport | 1,251,456 / 48 | 1,509,504 / 72 |
+| Drag | 797,440 / 96 | 1,141,248 / 120 |
+| Regrid | 434,768 / 9 | 835,392 / 26 |
+| Checkpoint data | 4,259,840 / 232 | 1,171,456 / 68 |
+
+The replay covers just the second half. As for the $K=1$ wave,
+the table excludes verification reads, reductions and HPX framing.
+Metadata adds 352 and 2,000 bytes respectively. The fit uses the same
+14 scalars per contributing owner with no field gather.

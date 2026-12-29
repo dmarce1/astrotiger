@@ -1,11 +1,22 @@
 # Opt-in adaptive multigroup owner proof. Load after root targets.
 if(BUILD_TESTING)
-  add_executable(check_fld_group_owner tests/test_fld_group_owner.cpp src/fld_group_owner.cpp
+  add_library(fld_group_fixture OBJECT tests/test_fld_group_owner.cpp src/fld_group_owner.cpp
     src/fld_group_owner_adapt.cpp src/fld_group_owner_checkpoint.cpp
     src/multigroup.cpp src/planck.cpp src/constants.cpp src/m2_closure.cpp
     src/m3_slab.cpp src/m4_slab.cpp src/m3_closure.cpp src/m4_closure.cpp)
-  target_link_libraries(check_fld_group_owner PRIVATE fld amr_parallel HDF5::HDF5)
-  target_compile_options(check_fld_group_owner PRIVATE ${CXX_FLAGS})
+  target_link_libraries(fld_group_fixture PUBLIC fld amr_parallel HDF5::HDF5)
+  target_compile_options(fld_group_fixture PRIVATE ${CXX_FLAGS})
+  add_executable(check_fld_group_owner)
+  target_link_libraries(check_fld_group_owner PRIVATE fld_group_fixture)
+
+  # A second test binary links the same fixture and an isolated host
+  # Composite. No pre-include on fld or the ordinary owner checks.
+  add_executable(check_fld_group_diagonal src/fld_amr.cpp)
+  target_link_libraries(check_fld_group_diagonal PRIVATE fld_group_fixture)
+  target_compile_options(check_fld_group_diagonal PRIVATE ${CXX_FLAGS}
+    -include "${PROJECT_SOURCE_DIR}/tests/test_fld_group_owner_diagonal.hpp")
+  add_dependencies(check_fld_group_owner check_fld_group_diagonal)
+
   function(fld_group_test sites command)
     set(name FldGroupOwner.Sites${sites})
     if(ARGC GREATER 2)
@@ -16,7 +27,12 @@ if(BUILD_TESTING)
     if(sites GREATER 1)
       list(APPEND args --hpx:localities=${sites} --hpx:ini=hpx.parcel.mpi.enable=1)
     endif()
-    add_test(NAME ${name} COMMAND ${launcher} $<TARGET_FILE:check_fld_group_owner> ${args})
+    set(target check_fld_group_owner)
+    if("${ARGV2}" STREQUAL "diagonal")
+      set(target check_fld_group_diagonal)
+      set(name FldGroupOwner.SpikeDiagonal${sites})
+    endif()
+    add_test(NAME ${name} COMMAND ${launcher} $<TARGET_FILE:${target}> ${args})
     set_tests_properties(${name} PROPERTIES PROCESSORS ${sites} TIMEOUT 120
       ENVIRONMENT "APEX_DISABLE=1;OCTOII_TEST_SITES=${sites};OCTOII_CUDA=0")
     if(ARGC GREATER 2)
@@ -30,8 +46,12 @@ if(BUILD_TESTING)
     endif()
   endfunction()
   fld_group_test(1 "")
+  fld_group_test(1 "" owner Spike)
+  fld_group_test(1 "" diagonal Spike)
   if(OCTOII_AMR_LAUNCHER)
     fld_group_test(2 "${OCTOII_AMR_LAUNCHER}")
+    fld_group_test(2 "${OCTOII_AMR_LAUNCHER}" owner Spike)
+    fld_group_test(2 "${OCTOII_AMR_LAUNCHER}" diagonal Spike)
     foreach(suite IN ITEMS Restart Evolve)
       fld_group_test(2 "${OCTOII_AMR_LAUNCHER}" write ${suite})
       fld_group_test(1 "" read ${suite})
@@ -44,5 +64,7 @@ if(BUILD_TESTING)
   endif()
   if(OCTOII_FLD_THREE_LAUNCHER)
     fld_group_test(3 "${OCTOII_FLD_THREE_LAUNCHER}")
+    fld_group_test(3 "${OCTOII_FLD_THREE_LAUNCHER}" owner Spike)
+    fld_group_test(3 "${OCTOII_FLD_THREE_LAUNCHER}" diagonal Spike)
   endif()
 endif()

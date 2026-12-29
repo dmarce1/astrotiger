@@ -86,11 +86,14 @@ class Coverage(unittest.TestCase):
 
     def test_physical_controls(self):
         for name in coverage.PHYSICAL:
-            width = 12 if name in coverage.RT or name == "double_mach" else 10
+            width = 12 if name in coverage.RT + coverage.DISK or name == "double_mach" else 10
             self.assertEqual(self.cases[name], ["physical", width])
             flags = coverage.options(name, *self.cases[name])
             self.assertIn("--grid.order=1", flags)
             self.assertEqual("--hydro.gamma=1.4" in flags, name.startswith("implosion") or name in coverage.MACH)
+            if name in coverage.DISK:
+                self.assertIn("--run.finalTime=.02", flags)
+                self.assertIn("--amr.blockSize=2", flags)
             if name in coverage.MACH:
                 self.assertIn("--run.finalTime=.02", flags)
                 self.assertIn("--amr.blockSize=4" if width == 12 else "--amr.blockSize=2", flags)
@@ -110,6 +113,13 @@ class Coverage(unittest.TestCase):
         for key in ("gravity_impulse", "max_abs_vy", "kinetic_y"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_physical_state(dict(rt, **{key: "0"}), "rayleigh_taylor", 10)
+        disk = dict(state, case="keplerian_disk", gamma=str(5 / 3), t=".02", work=".001",
+                    gravity_impulse_x="0", gravity_impulse_y="0", angular_momentum="2",
+                    angular_change="-.1", circular_speed_l1=".01", rho_l1=".01", velocity_l1=".01", pressure_linf=".01")
+        coverage.check_physical_state(disk, "keplerian_disk", 10)
+        for key in ("angular_change", "work", "circular_speed_l1", "angular_momentum"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_physical_state({**disk, key: "0"}, "keplerian_disk", 10)
         mach = dict(state, case="double_mach", t=".02", nx="40", work="0", shock_top_x=".9749570435321427",
                     cells="640", fine_cells="320", updates="640")
         coverage.check_physical_state(mach, "double_mach", 10)
@@ -128,9 +138,26 @@ class Coverage(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "vertical energy"):
                 coverage.check_vertical_energy(path, 3, 8, .03125, .0625)
 
+    def test_marshak_volume_balance(self):
+        state = dict(boundary_left=.3, boundary_right=-.01, material_integral=.19, radiation_integral=.1)
+        coverage.check_marshak_volume(state, .1, .19)
+        serial = dict(state, energy_residual=2.e-16)
+        coverage.check_wall_residuals(serial, dict(serial, energy_residual=1.e-16))
+        for bad in (dict(energy_residual=.01), dict(energy_residual=-1), dict(boundary_left=.31)):
+            with self.assertRaises(ValueError):
+                coverage.check_wall_residuals(serial, {**serial, **bad})
+        for key in state:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_marshak_volume({**state, key: 0}, .1, .19)
+
     def test_volume_moments(self):
         for name in coverage.VOLUME_MOMENTS:
             expected = ["rad", 24, .0515] if name in coverage.GRAY_VOLUME else ["rad", 24]
+            if name in coverage.WALL_VOLUME:
+                expected = ["rad", 12]
+                flags = coverage.options(name, *self.cases[name])
+                self.assertIn("--run.finalTime=.25", flags)
+                self.assertIn("--output.interval=5", flags)
             self.assertEqual(self.cases[name], expected)
         row = dict(E=1, Hx=.5, Pxx=.4, Pyy=.3, Qxxx=.25, Qxyy=.125, Qxxy=0, Qxxz=0, Qxyz=0, Qyyy=0, Qyyz=0)
         coverage.check_axial_third(row)
@@ -339,6 +366,39 @@ class Traffic(unittest.TestCase):
                     coverage.inspect(name, "rad", 64, bad, counts)
             with self.assertRaises(ValueError):
                 coverage.inspect(name, "rad", 64, log, dict(counts, halo_bytes=192))
+
+    def test_marshak(self):
+        cases, _ = coverage.read_manifest()
+        for name, degree in coverage.MARSHAK.items():
+            self.assertEqual(cases[name], ["rad", 12, .05])
+            flags = coverage.options(name, *cases[name])
+            for flag in ("--grid.order=1", "--run.finalTime=.19", "--amr.blockSize=4"):
+                self.assertIn(flag, flags)
+            log = (f"problem={name} final_time=.19 width=12 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=4 cells=16 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=12 cell_updates=192\n"
+                   f"angular_degree={degree} flux_retries=0\nsteps=12 energy=.100000000002 net_incident=.1 "
+                   "material_left=.4 material_right=1e-12\n")
+            counts = dict(localities=2, halo_bytes=192 * (degree + 1), halo_buffers=24,
+                          transfer_bytes=800, transfer_buffers=2, remote_cells=8, mixed_faces=1,
+                          remote_mixed_faces=1, validation_reductions=13)
+            coverage.inspect(name, "rad", 12, log, counts)
+            for key in ("energy", "net_incident", "material_left", "material_right", "steps"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 12, re.sub(rf"\b{key}=\S+", f"{key}=0", log), counts)
+            with self.assertRaises(ValueError):
+                coverage.inspect(name, "rad", 12, log.replace("flux_retries=0", "flux_retries=1"), counts)
+            for key in ("remote_mixed_faces", "halo_bytes", "remote_cells", "validation_reductions"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 12, log, {**counts, key: 0})
+
+    def test_slab_alignment(self):
+        for i in range(24):
+            for x in ((i + .5) / 24, (i + .5) * (1 / 24)):
+                self.assertEqual(coverage.slab_index(x, 1 / 24, 24), i)
+        for x, n in ((1 / 24, 24), (0.5000000000000001 / 64, 64)):
+            with self.assertRaises(ValueError):
+                coverage.slab_index(x, 1 / n, n)
 
     def test_moving_slab(self):
         cases, _ = coverage.read_manifest()

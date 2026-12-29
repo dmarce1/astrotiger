@@ -321,12 +321,57 @@ void machFaces() {
     require(rejected, "accepted missing block at the downstream boundary");
 }
 
+// Circular data would give zero initial work and nearly zero net force.
+// A lopsided disk with radial motion exercises both nonzero impulses and
+// the use of old momenta in the work term on a mixed mesh.
+void diskSource() {
+    constexpr int w = 12;
+    constexpr double dt = 1.e-4;
+    fv::Domains const d{ref::Domain("keplerian_disk", w), ref::Domain("keplerian_disk", 2 * w)};
+    fv::Mesh<Gas> mesh(w, fv::diskLayout<2>(w));
+    auto const state = [](double x, double y) {
+        return ref::gas<Gas>(1 + .08 * x - .06 * y, .1 * x, .1 * y, 1.);
+    };
+    visitOwned(mesh, [&](Gas& u, int l, auto const& x) {
+        u = state(d[l].x(x[0]), d[l].y(x[1]));
+    });
+    fv::Stepper<Gas> step(mesh, d);
+    require(step.advance(0, dt) == dt, "unexpected Keplerian source timestep");
+    fv::Report<Gas> r;
+    r.collect(mesh, step, d, false);
+    bool ok = true;
+    if (!dist::rank()) {
+        std::array<double, 4> before{}, change{};
+        for (auto const& [level, box] : mesh.layout) {
+            auto const& grid = d[level];
+            forEach(box, [&](auto const& index) {
+                double const x = grid.x(index[0]), y = grid.y(index[1]);
+                auto const u = state(x, y);
+                double const h = -dt * grid.volume() / std::pow(x * x + y * y + .01, 1.5);
+                for (int f = 0; f < 4; ++f) before[f] += grid.volume() * u[f];
+                change[0] += h * x * u.getDensity();
+                change[1] += h * y * u.getDensity();
+                change[3] += h * (x * u[0] + y * u[1]);
+            });
+        }
+        ok &= r.impulseX < 0 && r.impulse > 0 && r.work < 0;
+        ok &= std::abs(change[0] - r.impulseX) < 1.e-15 && std::abs(change[1] - r.impulse) < 1.e-15 &&
+            std::abs(change[3] - r.work) < 1.e-15;
+        for (int f = 0; f < 4; ++f) {
+            for (int a : {0, 2}) change[f] += r.flux[a][f] - r.flux[a + 1][f];
+            ok &= std::abs(r.final[f] - before[f] - change[f]) < 1.e-12;
+        }
+        std::printf("Disk impulse=(%.12g,%.12g) work=%.12g\n", r.impulseX, r.impulse, r.work);
+    }
+    require(ok, "incorrect radial force or old-time work");
+}
+
 template <class State>
 void retry(std::string const& name, int width) {
     bool const mach = name == "double_mach";
     fv::Domains const d{ref::Domain(name, width), ref::Domain(name, width * 2)};
     fv::Mesh<State> mesh(width, amr::planar::layout(width, name),
-        mach ? fv::machTopology<2> : fv::rtTopology<2>, mach ? 4 : 1);
+        name == rtName ? fv::rtTopology<2> : fv::topology<2>, mach ? 4 : 1);
     int last = -1;
     visitOwned(mesh, [&](State& u, int l, auto const& x) { u = fv::profile<State>(d[l], x); });
     for (int p = 0; p < int(mesh.layout.size()); ++p)
@@ -348,7 +393,8 @@ void retry(std::string const& name, int width) {
     mesh.cells[last].back().setTau(accepted[last].back().getTau());
     bool ok = rejected && step.retries == 20;
     for (std::size_t i = 0; i < before.size(); ++i)
-        ok &= step.sources[i].impulse == before[i].impulse && step.sources[i].work == before[i].work;
+        ok &= step.sources[i].impulseX == before[i].impulseX &&
+            step.sources[i].impulse == before[i].impulse && step.sources[i].work == before[i].work;
     for (std::size_t i = 0; i < walls.size(); ++i) ok &= step.boundaries[i].total == walls[i].total;
     for (int p = 0; p < int(mesh.layout.size()); ++p)
         if (mesh.part.owns(p)) ok &= mesh.cells[p] == accepted[p];
@@ -359,6 +405,8 @@ void retry(std::string const& name, int width) {
     if (!dist::rank()) {
         if (mach)
             ok &= r.flux[0][2] > 0 && r.flux[2][2] < 0 && r.flux[3][2] < 0 && !r.impulse && !r.work;
+        else if (name == "keplerian_disk")
+            ok &= r.work != 0 && r.disk.annulus > 0 && r.disk.angular > 0;
         else
             ok &= std::abs(r.impulse + 1.5 * dt) < 1.e-15 && r.work < 0;
         for (double e : r.error) ok &= std::abs(e) < 1.e-12;
@@ -379,6 +427,7 @@ void checkPlanarFv() {
     a.blockSize = 2;
     uniform<ref::Air>("implosion", 12, 2.5);
     uniform<ref::Air>("double_mach", 16, .2);
+    uniform<Gas>("keplerian_disk", 12, 6.3302505361864325);
     nativeNoh();
     uniformRt();
     a.levels = 1;
@@ -386,6 +435,8 @@ void checkPlanarFv() {
     quietRt(false);
     quietRt(true);
     retry<Gas>(rtName, rtWidth);
+    diskSource();
+    retry<Gas>("keplerian_disk", 12);
     a.blockSize = 4;
     machFaces();
     retry<ref::Air>("double_mach", 8);

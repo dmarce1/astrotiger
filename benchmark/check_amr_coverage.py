@@ -59,16 +59,19 @@ VOLUME_TUBES = {"double_rarefaction_3d": [(1, 2)], "shu_osher_3d": [(1, 10)],
                 "noh_wall_3d": [(0, 1)]}
 RT = ("rayleigh_taylor", "rayleigh_taylor_3d")
 MACH = ("double_mach", "double_mach_3d")
-PHYSICAL = ("implosion", "implosion_3d", "noh", "noh_3d", *RT, *MACH)
+DISK = ("keplerian_disk", "keplerian_disk_3d")
+PHYSICAL = (*DISK, "implosion", "implosion_3d", "noh", "noh_3d", *RT, *MACH)
 GRAY_VOLUME = tuple(f"radiation_3d_m{degree}" for degree in range(1, 4))
-VOLUME_MOMENTS = GRAY_VOLUME + tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
+WALL_VOLUME = tuple(f"marshak_3d_m{degree}" for degree in range(1, 4))
+VOLUME_MOMENTS = GRAY_VOLUME + WALL_VOLUME + tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
                        for degree in (1, 2, 3))
 SLAB_P1 = "gaussian_pulse_p1"
 CUBE_P1 = "gaussian_pulse_3d_p1"
 P1_FAMILIES = {"gaussian_pulse_pN": SLAB_P1, "gaussian_pulse_3d_pN": CUBE_P1}
 AXIAL = {"gaussian_pulse_m2": 2, "gaussian_pulse_m3": 3, "gaussian_pulse_m4": 4}
 GRAY_SLAB = {f"radiation_m{degree}": degree for degree in range(1, 5)}
-SLAB_MOMENTS = (SLAB_P1, *AXIAL, *GRAY_SLAB)
+MARSHAK = {"marshak": 1, "marshak_m2": 2, "marshak_m3": 3, "marshak_m4": 4}
+SLAB_MOMENTS = {SLAB_P1: 1, **AXIAL, **GRAY_SLAB, **MARSHAK}
 PULSES = ("gaussian_pulse", "gaussian_pulse_m1", *AXIAL, *P1_FAMILIES.values())
 STATIONARY = ("gaussian_pulse_p0", "gaussian_pulse_m0", "radiation_p0", "radiation_m0")
 CUBES = ("gaussian_pulse_3d_p0", "gaussian_pulse_3d_m0", "radiation_3d_p0", "radiation_3d_m0")
@@ -81,31 +84,31 @@ DG_VOLUMES = ("gresho_3d", "kelvin_helmholtz_3d", ROTOR, *(name + "_3d" for name
 
 def options(problem, family, width, threshold=0.08):
     # Fix one synchronized step and a static hierarchy for the comparison.
-    block = 4 if problem in ("sedov_3d", "cosmology_3d", "double_mach", SLAB_P1, *AXIAL) else 2
+    block = 4 if problem in ("sedov_3d", "cosmology_3d", "double_mach", SLAB_P1, *AXIAL, *MARSHAK) else 2
     stop = ".0001" if problem == "cosmology_3d" else ".00001"
     if problem in MONOPOLES:
         stop = ".001"
     if problem in SLAB_MOMENTS:
-        stop = ".014" if problem in GRAY_SLAB else ".012"
+        stop = ".19" if problem in MARSHAK else ".014" if problem in GRAY_SLAB else ".012"
     if problem == CUBE_P1:
         stop = ".023"
     if problem in VOLUME_TUBES or problem in PHYSICAL:
         stop = ".0001" if problem == "interacting_blasts_3d" else ".001"
     if problem in RT:
         stop = ".01"
-    if problem in MACH:
+    if problem in MACH + DISK:
         stop = ".02"
     if problem in VOLUME_MOMENTS:
-        stop = ".06"
+        stop = ".25" if problem in WALL_VOLUME else ".06"
     interval = 4 if problem == ROTOR else 0
     result = [f"--run.problem={problem}", f"--grid.cellsPerAxis={width}",
               f"--run.finalTime={stop}", "--output.enabled=true", "--amr.levels=1",
               "--amr.subcycle=false", f"--amr.regridInterval={interval}",
               "--amr.layout=octree", f"--amr.blockSize={block}", f"--amr.threshold={threshold}"]
-    if problem in AXIAL or problem in GRAY_SLAB:
+    if problem in SLAB_MOMENTS and problem != SLAB_P1:
         result.append("--grid.order=1")
     if problem in VOLUME_MOMENTS:
-        result += ["--grid.order=1", "--output.interval=5" if problem in GRAY_VOLUME else "--output.interval=11"]
+        result += ["--grid.order=1", "--output.interval=5" if problem in GRAY_VOLUME + WALL_VOLUME else "--output.interval=11"]
     if family in ("volume_tube", "physical"):
         result += ["--grid.order=1", "--hydro.integrator=rk"]
         if problem[:-3] in TUBES or problem.startswith("implosion") or problem in MACH:
@@ -141,8 +144,8 @@ def read_manifest():
     manifest = json.loads(MANIFEST.read_text(), object_pairs_hook=unique)
     cases, pilots = manifest["cases"], manifest["pilots"]
     dedicated = manifest["dedicated"]
-    if (manifest["schema"] != 1 or len(cases) != 40 + len(GRAY_SLAB) + len(PULSES) + len(MONOPOLES) + len(DG_VOLUMES) +
-            len(ADVECTED) + len(VOLUME_TUBES) + len(VOLUME_MOMENTS) + len(PHYSICAL) or
+    if (manifest["schema"] != 1 or len(cases) != 40 + len(MARSHAK) + len(GRAY_SLAB) + len(PULSES) + len(MONOPOLES) +
+            len(DG_VOLUMES) + len(ADVECTED) + len(VOLUME_TUBES) + len(VOLUME_MOMENTS) + len(PHYSICAL) or
             set(cases) & dedicated.keys() or
             (cases.keys() | dedicated.keys()) & pilots.keys()):
         raise ValueError("expected distinct baseline controls, dedicated suites and pilots")
@@ -217,14 +220,14 @@ def inspect(problem, family, width, output, traffic):
     cells = int(mesh["cells"])
     expected = 3 if (problem.endswith("_3d") or family.startswith("gravity") or
                      family in ("rad", "fld")) else 2
-    if (problem == "radiation_front" or problem in STATIONARY or problem in GRAY_SLAB or
+    if (problem == "radiation_front" or problem in STATIONARY or problem in SLAB_MOMENTS or
             (problem in PULSES and problem != CUBE_P1)):
         expected = 1
     stop = .01 if family == "fld" else .0001 if problem == "cosmology_3d" else .00001
     if problem in MONOPOLES:
         stop = .001
     if problem in SLAB_MOMENTS:
-        stop = .014 if problem in GRAY_SLAB else .012
+        stop = .19 if problem in MARSHAK else .014 if problem in GRAY_SLAB else .012
     if problem == CUBE_P1:
         stop = .023
     if (dimensions != expected or setup["problem"] != problem or int(setup["width"]) != width or
@@ -232,7 +235,7 @@ def inspect(problem, family, width, output, traffic):
             setup["integrator"] != ("backward_euler" if family == "fld" else "rk")):
         raise ValueError(f"wrong driver or method {setup}")
     # Pure scattering at degree zero samples static leaves without a source update.
-    steps = 3 if problem in SLAB_MOMENTS else 2 if problem == CUBE_P1 else 1
+    steps = 12 if problem in MARSHAK else 3 if problem in SLAB_MOMENTS else 2 if problem == CUBE_P1 else 1
     updates = 0 if problem in MONOPOLES and problem.startswith("gaussian_") else cells * steps
     if (mesh["layout"] != "octree" or mesh["stepping"] != "synchronized" or
             int(mesh["finest_level"]) != 1 or int(mesh["patches"]) < 2 or
@@ -251,15 +254,28 @@ def inspect(problem, family, width, output, traffic):
                 traffic["transfer_buffers"] < 2):
             raise ValueError("incomplete Gaussian owner exchange")
     if problem in SLAB_MOMENTS:
-        degree = GRAY_SLAB.get(problem, AXIAL.get(problem, 1))
+        degree = SLAB_MOMENTS[problem]
         if fields(output, "angular_degree=")["angular_degree"] != str(degree):
             raise ValueError("invalid slab degree")
         if problem in AXIAL:
             state = fields(output, "steps=")
             if not 0 < float(state["energy"]) < math.inf or not math.isfinite(float(state["flux"])):
                 raise ValueError("invalid axial diagnostics")
-        # Two periodic cuts exchange both traces. The moving gas solver
-        # also carries the independently rounded transverse moments.
+        # The open Marshak slab has one owner cut. Periodic rings have two.
+        cuts = 1 if problem in MARSHAK else 2
+        if problem in MARSHAK:
+            state = fields(output, "steps=")
+            incident = float(state["net_incident"])
+            if (setup["order"] != "1" or int(state["steps"]) != steps or
+                    fields(output, "angular_degree=")["flux_retries"] != "0" or
+                    traffic["validation_reductions"] != steps + 1 or
+                    traffic["remote_mixed_faces"] != 1 or traffic["remote_cells"] != 8 or
+                    int(mesh["patches"]) != 4 or cells != 16 or
+                    not 0 < incident < math.inf or not 0 < float(state["material_right"]) <
+                    float(state["material_left"]) < math.inf or
+                    not math.isclose(float(state["energy"]), 2.e-12 + incident, rel_tol=1.e-10)):
+                raise ValueError("invalid Marshak heating or incident energy")
+        # Moving gas also carries the independently rounded transverse moments.
         components = degree + 1
         if problem in GRAY_SLAB:
             components = (2, 4, 6, 9)[degree - 1]
@@ -272,7 +288,7 @@ def inspect(problem, family, width, output, traffic):
         if (int(mesh["layout_changes"]) != 0 or not 0 < traffic["remote_cells"] < cells or
                 traffic["mixed_faces"] <= 0 or
                 not 0 <= traffic["remote_mixed_faces"] <= traffic["mixed_faces"] or
-                traffic["halo_bytes"] != 4 * components * 8 * steps or traffic["halo_buffers"] != 2 * steps):
+                traffic["halo_bytes"] != 2 * cuts * components * 8 * steps or traffic["halo_buffers"] != 2 * steps):
             raise ValueError("invalid slab ownership or exchange")
     if problem == CUBE_P1:
         if (fields(output, "angular_degree=")["angular_degree"] != "1" or
@@ -419,6 +435,14 @@ def check_cube(rows, problem, width, cells):
         raise ValueError("missing bilateral pulse transport")
 
 
+def slab_index(x, dx, cells):
+    index = round(x / dx - .5)
+    # Both native center formulas are exact on binary grids.
+    if not 0 <= index < cells or x not in ((index + .5) * dx, (index + .5) / cells):
+        raise ValueError("misaligned moment cell")
+    return index
+
+
 def compare_pn(args, root, problem, width, *threshold):
     flags = options(problem, "rad", width, *threshold)
     profiles = []
@@ -445,13 +469,17 @@ def compare_pn(args, root, problem, width, *threshold):
             return dict(report, comparison="exact Cartesian profile", diagnostics=fields(output, "steps="))
         extra = ("gas_energy", "gas_momentum") if problem.startswith("radiation_") else (
             "E_telegraph", "F_telegraph")
-        degree = 1 if problem == SLAB_P1 else max(2, AXIAL.get(problem, GRAY_SLAB.get(problem, 2)))
+        if problem in MARSHAK:
+            extra = ("material",)
+        # Moving M1 outputs closure pressure, unlike Marshak M1.
+        degree = 2 if GRAY_SLAB.get(problem) == 1 else SLAB_MOMENTS.get(problem, 2)
         moments = ["x", "E", "F", "Pxx", "Qxxx", "Rxxxx"][:degree + 2]
         if rows.fieldnames != [*moments, *extra, "level", "dx"]:
             raise ValueError(f"wrong moment fields for {problem}")
         levels, count = set(), 0
         occupied = bytearray(2 * width)
         moving = False
+        left = right = None
         energy = momentum = 0.
         for row in rows:
             level = int(row["level"])
@@ -471,10 +499,17 @@ def compare_pn(args, root, problem, width, *threshold):
                     raise ValueError("nonpositive gas heat")
                 energy += dx * (gas + float(row["E"]))
                 momentum += dx * (px + float(row["F"]))
-            index = float(row["x"]) / dx - .5
-            if not index.is_integer() or not 0 <= index < width << level:
-                raise ValueError("misaligned moment cell")
-            first = int(index) << (1 - level)
+            index = slab_index(float(row["x"]), dx, width << level)
+            if problem in MARSHAK:
+                e, f, material = (float(row[k]) for k in ("E", "F", "material"))
+                if material <= 0 or abs(f) > e or (degree > 1 and not f * f <= e * float(row["Pxx"]) <= e * e):
+                    raise ValueError("invalid Marshak moments or material")
+                energy += dx * (e + material)
+                if index == 0:
+                    left = material
+                if index == (width << level) - 1:
+                    right = material
+            first = index << (1 - level)
             for i in range(first, first + (2 >> level)):
                 if occupied[i]:
                     raise ValueError("overlapping moment cells")
@@ -486,9 +521,15 @@ def compare_pn(args, root, problem, width, *threshold):
     if problem in GRAY_SLAB and (not math.isclose(energy, .01015, rel_tol=1.e-11) or
                                  not math.isclose(momentum, .01, rel_tol=1.e-11)):
         raise ValueError("moving gas profile violates energy or momentum conservation")
+    if problem in MARSHAK:
+        state = fields(output, "steps=")
+        if not all(math.isclose(value, float(state[key]), rel_tol=1.e-12) for value, key in
+                   ((energy, "energy"), (left, "material_left"), (right, "material_right"))):
+            raise ValueError("Marshak profile disagrees with energy or endpoints")
     if problem in SLAB_MOMENTS and not moving:
         raise ValueError(f"stationary fallback for {problem}")
-    label = (f"exact slab {problem[-2:].upper()} profile" if problem in SLAB_MOMENTS
+    label = (f"exact slab M{SLAB_MOMENTS[problem]} profile" if problem in MARSHAK else
+             f"exact slab {problem[-2:].upper()} profile" if problem in SLAB_MOMENTS
              else "exact stationary profile")
     return dict(report, comparison=label, diagnostics=fields(output, "steps="))
 
@@ -587,12 +628,12 @@ def compare_volume_tube(args, root, name, width):
 
 
 def physical_time(name):
-    return .02 if name in MACH else .01 if name in RT else .001
+    return .02 if name in MACH + DISK else .01 if name in RT else .001
 
 
 def check_physical_profile(path, name, width, cells, fine):
     axes = "xyz" if name.endswith("_3d") else "xy"
-    length = .3 if name.startswith("implosion") else 1.
+    length = 5. if name in DISK else .3 if name.startswith("implosion") else 1.
     side = 2 * width
     aspect = 4 if name in MACH else 1
     occupied = bytearray(aspect * side**len(axes))
@@ -602,8 +643,10 @@ def check_physical_profile(path, name, width, cells, fine):
         rows = csv.DictReader(stream)
         fields = ["time", *axes, "rho", *("v" + a for a in axes), "p", "energy", "tau",
                   "specific_internal_energy", "using_tau"]
-        if name.startswith("noh"):
+        if name.startswith("noh") or name in DISK:
             fields.extend(["rho_reference", *("v" + a + "_reference" for a in axes), "p_reference"])
+        if name in DISK:
+            fields.extend(["r", "specific_angular_momentum", "circular_velocity"])
         if rows.fieldnames != [*fields, "level", "dx"]:
             raise ValueError(f"wrong physical profile columns for {name}")
         for row in rows:
@@ -618,17 +661,18 @@ def check_physical_profile(path, name, width, cells, fine):
             stride = 2 >> level
             for axis in axes:
                 pos = float(row[axis])
-                index = round(pos / dx - .5)
+                origin = -2.5 if name in DISK and axis != "z" else 0.
+                index = round((pos - origin) / dx - .5)
                 extent = width * (aspect if axis == "x" else 1)
-                if not 0 <= index < extent << level or pos != (index + .5) * dx:
+                if not 0 <= index < extent << level or pos != origin + (index + .5) * dx:
                     raise ValueError("misaligned physical cell")
                 spans.append(range(index * stride, (index + 1) * stride))
-            if name == "double_mach_3d":
-                # The incident shock and all refinement tags are extruded in z.
+            if name in ("double_mach_3d", "keplerian_disk_3d"):
+                # Both initial conditions and their refinement tags are extruded in z.
                 key = (spans[0].start, spans[1].start)
                 state = tuple(float(v) for k, v in row.items() if k != "z")
                 if float(row["vz"]) or columns.setdefault(key, state) != state:
-                    raise ValueError("nonuniform Mach column")
+                    raise ValueError("nonuniform physical column")
             for point in itertools.product(*spans):
                 index = 0
                 for coord in point:
@@ -662,6 +706,14 @@ def check_physical_state(state, name, width):
             raise ValueError("invalid moving shock boundary")
         if name.endswith("_3d") and (float(state["max_abs_vz"]) or float(state["max_z_density_jump"])):
             raise ValueError("unexpected transverse Mach variation")
+    if name in DISK:
+        if (not all(float(state[k]) > 0 for k in ("angular_momentum", "rho_l1", "velocity_l1",
+                                                  "pressure_linf", "circular_speed_l1")) or
+                not float(state["work"]) or not float(state["angular_change"]) or
+                any("gravity_impulse_" + a not in state for a in "xy")):
+            raise ValueError("missing Keplerian source or spreading diagnostics")
+        if name.endswith("_3d") and (float(state["max_abs_vz"]) or float(state["max_z_density_jump"])):
+            raise ValueError("unexpected transverse disk variation")
     if name in RT:
         # Constant vertical gravity in a closed box, periodic horizontally.
         impulse = -.5 * float(state["mass"]) * float(state["t"])
@@ -677,6 +729,31 @@ def check_physical_state(state, name, width):
             for key in ("mass", "energy", "normal"):
                 if axis + side + "_" + key not in state:
                     raise ValueError("missing face budget")
+
+
+def check_disk(path, state, dimensions):
+    # Use physical cell volumes on the five-unit box. FV1 need not conserve
+    # angular momentum, so verify the measured change against the initial disk.
+    angular = initial = mass = 0.
+    with path.open() as stream:
+        for row in csv.DictReader(stream):
+            x, y, dx = (float(row[k]) for k in ("x", "y", "dx"))
+            r = math.hypot(x, y)
+            speed = r * (r * r + .01)**(-.75)
+            specific = x * float(row["vy"]) - y * float(row["vx"])
+            if (not math.isclose(r, float(row["r"]), rel_tol=1.e-14) or
+                    not math.isclose(speed, float(row["circular_velocity"]), rel_tol=1.e-14) or
+                    not math.isclose(specific, float(row["specific_angular_momentum"]), abs_tol=1.e-14, rel_tol=1.e-14)):
+                raise ValueError("inconsistent disk coordinates or velocity")
+            volume = dx**dimensions
+            mass += volume * float(row["rho"])
+            angular += volume * float(row["rho"]) * specific
+            initial += volume * float(row["rho_reference"]) * (
+                x * float(row["vy_reference"]) - y * float(row["vx_reference"]))
+    if (not math.isclose(float(state["mass"]), mass, rel_tol=1.e-12) or
+            not math.isclose(float(state["angular_momentum"]), angular, rel_tol=1.e-12) or
+            abs(float(state["angular_change"]) - (angular - initial)) > 1.e-12 * abs(initial)):
+        raise ValueError("disk angular momentum or mass differs from profile")
 
 
 def check_vertical_energy(path, dimensions, cells, *values):
@@ -717,13 +794,15 @@ def compare_physical(args, root, name, width):
         raise ValueError(f"different physical profiles or budgets for {name}")
     check_physical_state(state, name, width)
     check_physical_profile(profiles[0], name, width, int(state["cells"]), int(state["fine_cells"]))
+    if name in DISK:
+        check_disk(profiles[0], state, 3 if name.endswith("_3d") else 2)
     if name in RT:
         check_vertical_energy(profiles[0], 3 if name.endswith("_3d") else 2, int(state["cells"]),
                               reference[1]["kinetic_y"], state["kinetic_y"])
     return dict(comparison="exact physical profiles and budgets", traffic=work, diagnostics=state)
 
 
-def check_volume_moments(report, diagnostics, n):
+def check_volume_moments(report, diagnostics, n, steps=11):
     if (report["backend"] != "cpu" or int(report["sites"]) != 2 or
             not n**3 < int(report["cells"]) < (2*n)**3 or
             8 * (int(report["cells"]) - n**3) != 7 * int(report["fine_cells"]) or
@@ -732,7 +811,7 @@ def check_volume_moments(report, diagnostics, n):
                                           "active_mixed")) <= 0):
         raise ValueError("missing mixed Cartesian moment work")
     if (any(int(diagnostics[k]) != n for k in ("nx", "ny", "nz")) or
-            diagnostics["steps"] != report["steps"] or int(report["steps"]) != 11 or
+            diagnostics["steps"] != report["steps"] or int(report["steps"]) != steps or
             not 0 <= float(diagnostics["energy_residual"]) < 1.e-8 or
             not 0 < float(diagnostics["radiation_integral"]) < math.inf or
             any(float(diagnostics[k]) for k in ("max_abs_Hz", "max_z_energy_jump"))):
@@ -767,28 +846,53 @@ def check_moving_cell(row):
     return vx
 
 
+def check_wall_residuals(serial, distributed):
+    key = "energy_residual"
+    if (any(not 0 <= float(s[key]) <= 1.e-12 for s in (serial, distributed)) or
+            serial != {**distributed, key: serial[key]}):
+        raise ValueError("inconsistent Marshak diagnostics")
+
+
+def check_marshak_volume(state, radiation, heat):
+    left, right, material = (float(state[k]) for k in ("boundary_left", "boundary_right", "material_integral"))
+    if (not 0 < left < math.inf or not math.isfinite(right) or
+            not math.isclose(radiation, float(state["radiation_integral"]), rel_tol=1.e-9) or
+            not math.isclose(heat, material, rel_tol=1.e-12) or
+            not math.isclose(radiation + heat, 2.e-12 + left + right, rel_tol=1.e-10)):
+        raise ValueError("invalid Marshak volume energy balance")
+
+
 def compare_volume_moments(args, root, name, width, *threshold):
     flags = options(name, "rad", width, *threshold)
+    wall = name in WALL_VOLUME
     for distributed in (False, True):
         folder = root / ("two" if distributed else "one")
         folder.mkdir()
         output = patches.run([*patches.command(args, distributed), *flags], folder)
         setup, state = fields(output, "problem="), fields(output, "nx=")
         report = fields(output, f"volume_{name[-2:]} ")
+        if wall:
+            state.update(fields(output, "boundary_left="))
         if not distributed:
             reference = setup, state
             mesh = report["cells"], report["fine_cells"], report["corrected"]
-    if (setup["problem"] != name or setup["order"] != "1" or float(setup["final_time"]) != .06 or
-            reference != (setup, state) or mesh != (report["cells"], report["fine_cells"], report["corrected"])):
+    # Wall energy is summed per owner, with remote terms rounded to double.
+    # Check both residuals and retain the raw values, even when the fields match.
+    serial = reference[1]
+    if wall:
+        check_wall_residuals(serial, state)
+    if (setup["problem"] != name or setup["order"] != "1" or float(setup["final_time"]) != (.25 if wall else .06) or
+            reference[0] != setup or (not wall and serial != state) or mesh != (report["cells"], report["fine_cells"], report["corrected"])):
         raise ValueError(f"different Cartesian moment diagnostics for {name}")
-    check_volume_moments(report, state, width)
+    steps = 23 if wall else 11
+    check_volume_moments(report, state, width, steps)
     paths = {p.name for p in folder.iterdir()}
     if (name + ".csv" not in paths or not any(p.endswith(".slices.csv") for p in paths) or
             paths != {p.name for p in (root / "one").iterdir()} or
             any(not filecmp.cmp(root / "one" / p, folder / p, shallow=False) for p in paths)):
         raise ValueError(f"different Cartesian volume or slices for {name}")
-    if name in GRAY_VOLUME:
-        expected = {name + f".{step}.slices.csv" for step in (0, 5, 10, 11)}
+    if name in GRAY_VOLUME or wall:
+        expected = {name + f".{step}.slices.csv" for step in (*range(0, steps, 5), steps)}
         if paths != expected | {name + ".csv"} or float(state["c_over_chat"]) != 1:
             raise ValueError("incomplete Cartesian exchange output")
     with (folder / (name + ".csv")).open() as stream:
@@ -799,7 +903,7 @@ def compare_volume_moments(args, root, name, width, *threshold):
                               "rho", "vx", "vy", "vz", "gas_energy"]:
             raise ValueError("wrong Cartesian moment columns")
         count = 0
-        energy = momentum = 0.
+        energy = momentum = heat = 0.
         changed = False
         for row in rows:
             if (None in row or None in row.values() or not all(math.isfinite(float(v)) for v in row.values())
@@ -811,6 +915,13 @@ def compare_volume_moments(args, root, name, width, *threshold):
                 changed |= abs(vx - .01) > 1.e-12
                 energy += float(row["gas_energy"]) + float(row["E"])
                 momentum += vx + float(row["Hx"])
+            if wall:
+                e, material = float(row["E"]), float(row["gas_energy"])
+                if (min(e, material) <= 0 or abs(float(row["Hx"])) > e or
+                        any(float(row[k]) for k in ("rho", "vx", "vy", "vz"))):
+                    raise ValueError("invalid stationary Marshak volume")
+                energy += e
+                heat += material
             if third:
                 check_axial_third(row)
             count += 1
@@ -820,6 +931,9 @@ def compare_volume_moments(args, root, name, width, *threshold):
                 not math.isclose(energy / count, .01015, rel_tol=1.e-11) or
                 not math.isclose(momentum / count, .01, rel_tol=1.e-11)):
             raise ValueError("invalid Cartesian gas exchange or budget")
+        if wall:
+            check_marshak_volume(state, energy / count, heat / count)
+            state["serial_energy_residual"] = serial["energy_residual"]
     return dict(comparison="exact Cartesian moment volume and slices", traffic=report, diagnostics=state)
 
 
@@ -1082,7 +1196,7 @@ def rejection(args, root, name, distributed, reason=""):
         if name in TUBES:
             command.append("--hydro.gamma=1.4")
         message = f"{name} AMR requires --amr.subcycle=false"
-    elif name in PULSES or name in GRAY_SLAB or name in MONOPOLES or name in VOLUME_MOMENTS:
+    elif name in PULSES or name in SLAB_MOMENTS or name in MONOPOLES or name in VOLUME_MOMENTS:
         if name in MONOPOLES or name in SLAB_MOMENTS or name == CUBE_P1 or name in VOLUME_MOMENTS:
             command.extend(["--amr.subcycle=false", "--amr.regridInterval=0"])
         command.extend(["--amr.layout=octree", "--amr.blockSize=2", "--grid.order=3"])
@@ -1171,7 +1285,7 @@ def main():
             rejection(args, root, "sod", False)
             for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC, ROTOR, *VOLUME_TUBES, *PHYSICAL)),
                                   ("hlld", (ROTOR,)),
-                                  ("order-3", (*PULSES, *GRAY_SLAB, *MONOPOLES, *VOLUME_MOMENTS)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
+                                  ("order-3", (*PULSES, *GRAY_SLAB, *MARSHAK, *MONOPOLES, *VOLUME_MOMENTS)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
                                   ("missing-gamma", ADVECTED),
                                   ("order-2", ("radiation_hydro_3d", *VOLUME_TUBES, *PHYSICAL)), ("", pilots)):
                 for name in names:

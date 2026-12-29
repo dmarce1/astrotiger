@@ -316,7 +316,8 @@ struct Evidence {
     }
 };
 
-void checkAdaptive(int id, bool tight) {
+double checkAdaptive(int id, bool tight,
+    void (*afterSecondRegrid)(Token, Adaptive const &, Fields const &) = nullptr) {
     Adaptive const p(id, tight);
     auto mesh = p.start();
     auto const stride = p.physics.spectrum.bands.size() + 1;
@@ -361,6 +362,7 @@ void checkAdaptive(int id, bool tight) {
         else e.remap = std::max(e.remap, std::abs(after - before) / before);
         e.drift = std::max(e.drift, std::abs(after - e.initial) / e.initial);
         e.compare(key, mesh, reference, stride, reports);
+        if (afterSecondRegrid && phase == 2) afterSecondRegrid(key, p, reference);
     }
     dispatch(id, tight, 5, key, {});
     constexpr double pointwise = 5.e-10;
@@ -397,6 +399,7 @@ void checkAdaptive(int id, bool tight) {
             d::sites(), e.errors[0], pointwise, ceiling, controls.tolerance);
         require(e.errors[0] <= ceiling && e.errors[1] <= pointwise, "nominal spike regression");
     } else require(passed, "adaptive fields differ");
+    return e.errors[0];
 }
 
 void adaptiveTests() {

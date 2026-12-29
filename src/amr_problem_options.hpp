@@ -68,11 +68,16 @@ inline bool exchangeSlab(std::string_view name) {
         name == "radiation_m3" || name == "radiation_m4";
 }
 
+inline bool marshakSlab(std::string_view name) {
+    return name == "marshak" || name == "marshak_m2" || name == "marshak_m3" || name == "marshak_m4";
+}
+
 inline bool volumeMomentFV(std::string_view name) {
     return name == "radiation_front_3d_m1" || name == "gaussian_pulse_3d_m1" ||
         name == "radiation_front_3d_m2" || name == "gaussian_pulse_3d_m2" ||
         name == "radiation_front_3d_m3" || name == "gaussian_pulse_3d_m3" ||
-        name == "radiation_3d_m1" || name == "radiation_3d_m2" || name == "radiation_3d_m3";
+        name == "radiation_3d_m1" || name == "radiation_3d_m2" || name == "radiation_3d_m3" ||
+        name == "marshak_3d_m1" || name == "marshak_3d_m2" || name == "marshak_3d_m3";
 }
 
 inline void checkFVMesh(std::string const &name, Options const &options, int width, bool corner) {
@@ -84,6 +89,8 @@ inline void checkFVMesh(std::string const &name, Options const &options, int wid
     // cell, including an unrefined cell, must have optical depth <= 1.
     if (exchangeSlab(name) && width < 40)
         throw std::invalid_argument(name + " AMR requires grid.cellsPerAxis >= 40");
+    if (marshakSlab(name) && width < 4)
+        throw std::invalid_argument(name + " AMR requires grid.cellsPerAxis >= 4");
     if (axialGaussian(name) && width < 8)
         throw std::invalid_argument(name + " AMR requires grid.cellsPerAxis >= 8");
     if (!fits || a.blockSize < 2 || a.blockSize % 2 || width % a.blockSize) {
@@ -111,7 +118,7 @@ inline void checkRadiationFV(std::string const &name, Options const &options, bo
     if (name == "gaussian_pulse_3d_p1") {
         if (a.levels > 1 || a.ratio != 2)
             throw std::invalid_argument(name + " AMR requires amr.levels<=1 and amr.ratio=2");
-    } else if (volumeMomentFV(name) || exchangeSlab(name)) {
+    } else if (volumeMomentFV(name) || exchangeSlab(name) || marshakSlab(name)) {
         requireCpu(name);
         if (exchangeSlab(name) && options.radiation.grouped())
             throw std::invalid_argument(name + " AMR requires gray exchange with default opacities");
@@ -148,7 +155,8 @@ inline bool fixedVolume(std::string_view name) {
         return false;
     name.remove_suffix(3);
     return airTube(name) || name == "leblanc" || name == "noh_wall" ||
-        name == "implosion" || name == "noh" || name == "rayleigh_taylor" || name == "double_mach";
+        name == "implosion" || name == "noh" || name == "rayleigh_taylor" || name == "double_mach" ||
+        name == "keplerian_disk";
 }
 
 inline void checkFixedHydro(std::string const &name, Options const &options, Run const &run, double end) {
@@ -159,8 +167,7 @@ inline void checkFixedHydro(std::string const &name, Options const &options, Run
         throw std::invalid_argument(name + " AMR requires amr.layout=octree, amr.levels=1 and amr.ratio=2");
     if (a.regridInterval)
         throw std::invalid_argument(name + " AMR requires --amr.regridInterval=0");
-    // Double Mach reflection has four times as many cells in x as in y or z.
-    if (name == "double_mach_3d" && run.width > 32)
+    if ((name == "double_mach_3d" || name == "keplerian_disk_3d") && run.width > 32)
         throw std::invalid_argument(name + " AMR requires grid.cellsPerAxis <= 32");
     if (run.width < 4 || !amr::fitsHierarchy<3>(run.width, a.levels, 128) ||
         a.blockSize < 2 || a.blockSize % 2 || run.width % a.blockSize)
@@ -202,7 +209,8 @@ inline void checkBoundaryFV(std::string const &name, Options const &options) {
         throw std::invalid_argument(name + " AMR does not support batching or 3D partitioning");
     }
     if (!a.distributed && amr::distributed::sites() > 1) {
-        if (air || profile == "noh" || profile == "rayleigh_taylor" || acoustic(name) || name.ends_with("_3d"))
+        if (air || profile == "noh" || profile == "rayleigh_taylor" || profile == "keplerian_disk" ||
+            acoustic(name) || name.ends_with("_3d"))
             throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
         throw std::invalid_argument(name == "leblanc" ? "Multiple LeBlanc localities require amr.distributed" :
             name == "noh_corner" ? "Multiple Noh corner localities require amr.distributed" :

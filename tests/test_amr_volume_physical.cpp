@@ -380,6 +380,97 @@ void machBudget() {
     require(ok, "incorrect double Mach boundary integral");
 }
 
+// Equilibrium can conceal a force sign error because its net impulse and
+// initial work both vanish. Use a small, asymmetric inward flow with a
+// vertical density gradient to test the old-time source and the full depth.
+void diskBudget() {
+    using State = ref::VolumeMonatomic;
+    constexpr int w = 12;
+    constexpr double dt = 1.e-4;
+    std::string const name = "keplerian_disk_3d";
+    fv::Domains const d{ref::Domain(name, w), ref::Domain(name, 2 * w)};
+    fv::Mesh<State> mesh(w, amr::volume_physical::layout(w, name), fv::machTopology<3>);
+    // Volume, source (x, y, work), five initial integrals, then the
+    // twenty Cartesian x/y face integrals, all without replica cells.
+    std::array<double, 29> expected{};
+    State* last = nullptr;
+    for (int p = 0; p < int(mesh.layout.size()); ++p) {
+        if (!mesh.part.owns(p)) continue;
+        auto const& [l, box] = mesh.layout[p];
+        int const n = w << l;
+        double const h = 5. / n, dv = h * h * h;
+        forEach(box, [&](auto const& i) {
+            double const x = (i[0] + 0.5) * h - 2.5, y = (i[1] + 0.5) * h - 2.5;
+            double const rho = 1 + 0.05 * x - 0.04 * y + 0.02 * (i[2] + 0.5) * h;
+            auto& u = mesh.cells[p][box.flatten(i)];
+            u = ref::gas<State>(rho, -x / 16, -y / 16, 1);
+            last = &u;
+            double const r2 = x * x + y * y + 0.01;
+            double const factor = -dt * dv / (r2 * std::sqrt(r2));
+            expected[0] += dv;
+            expected[1] += factor * rho * x;
+            expected[2] += factor * rho * y;
+            expected[3] += factor * (x * u[0] + y * u[1]);
+            for (int f = 0; f < 5; ++f) expected[4 + f] += dv * u[f];
+            for (int a = 0; a < 2; ++a) {
+                if (i[a] != 0 && i[a] != n - 1) continue;
+                bool const high = i[a] != 0;
+                double const outside = (high ? 1 : -1) * (2.5 + h / 2);
+                auto const g = ref::disk<State>(a ? x : outside, a ? outside : y);
+                auto const flux = high ? solveRiemannProblem(u, g, a) : solveRiemannProblem(g, u, a);
+                for (int f = 0; f < 5; ++f)
+                    expected[9 + 5 * (2 * a + high) + f] += dt * h * h * flux[f];
+            }
+        });
+    }
+    require(last != nullptr, "missing disk owner work");
+    std::vector<std::vector<double>> send(dist::sites());
+    send[0].assign(expected.begin(), expected.end());
+    expected = {};
+    for (auto const& row : dist::exchange(std::move(send)))
+        for (std::size_t i = 0; i < row.size(); ++i) expected[i] += row[i];
+
+    fv::Stepper<State> step(mesh, d);
+    double const tau = last->getTau();
+    if (dist::rank() + 1 == dist::sites()) last->setTau(-1.);
+    bool rejected = false;
+    try {
+        step.advance(0, dt);
+    } catch (std::runtime_error const&) {
+        rejected = true;
+    }
+    last->setTau(tau);
+    require(rejected && step.retries == 20 && !step.tauUses, "bad disk owner missed");
+    require(step.advance(0, dt) == dt, "disk retry failed");
+    fv::Report<State> r;
+    r.collect(mesh, step, d, false);
+    bool ok = true;
+    if (!dist::rank()) {
+        // The report's equilibrium initial sums are inapplicable to this
+        // asymmetric control. Use our own sums and exterior Riemann fluxes.
+        auto const close = [](double a, double b) {
+            return std::abs(a - b) <= 2.e-12 * std::max(1., std::abs(b));
+        };
+        ok &= close(expected[0], 125) && expected[1] < 0 && expected[2] > 0 && expected[3] > 0;
+        ok &= close(r.impulseX / dt, expected[1] / dt) && close(r.impulse / dt, expected[2] / dt);
+        ok &= close(r.work / dt, expected[3] / dt);
+        for (int f = 0; f < 5; ++f) {
+            double value = expected[4 + f];
+            if (f < 2) value += expected[1 + f];
+            if (f == 4) value += expected[3];
+            for (int side = 0; side < 4; ++side) {
+                double const flux = expected[9 + 5 * side + f];
+                ok &= close(r.flux[side][f] / dt, flux / dt);
+                value += side % 2 ? -flux : flux;
+            }
+            ok &= !r.flux[4][f] && !r.flux[5][f] && close(r.final[f], value);
+        }
+        std::printf("Disk volume=%.12g impulses=%.12g,%.12g work=%.12g retries=%zu\n",
+            expected[0], r.impulseX, r.impulse, r.work, step.retries);
+    }
+    require(ok, "incorrect disk work, impulse or exterior budget");
+}
+
 }    // namespace
 
 void checkVolumePhysical() {
@@ -394,6 +485,7 @@ void checkVolumePhysical() {
     uniform<ref::VolumeAir>("implosion_3d", 8, 2.5);
     uniform<ref::VolumeAir>("double_mach_3d", 8, 0.2);
     uniform<ref::VolumeMonatomic>("noh_3d", 8, 0.6);
+    uniform<ref::VolumeMonatomic>("keplerian_disk_3d", 12, 6.3302505361864325);
     uniform<ref::VolumeMonatomic>("rayleigh_taylor_3d", 8, 0.25);
     uniform<ref::VolumeMonatomic>("rayleigh_taylor_3d", 8, 0.25, 3);
     a.levels = 1;
@@ -407,6 +499,7 @@ void checkVolumePhysical() {
     hydrostatic();
     gravityBudget();
     machBudget();
+    diskBudget();
     if (!dist::rank()) std::puts("PASS global failure votes, rollback, retry and wall impulse");
 }
 
@@ -419,6 +512,8 @@ int main(int argc, char** argv) {
     options.add_options()("sites", po::value<int>()->required(), "Required localities");
     options.add_options()("full", "Write both nominal-time volume solutions");
     options.add_options()("fine", "Write the higher-resolution Noh solution");
+    options.add_options()("disk", po::value<int>(), "Write a Keplerian disk orbit at this base width");
+    options.add_options()("study", "Use the shorter disk comparison interval");
     options.add_options()("mach", "Write the nominal-time double Mach solution");
     options.add_options()("rt", "Write the nominal-time Rayleigh-Taylor solution");
     params.desc_cmdline = options;
@@ -446,6 +541,18 @@ int main(int argc, char** argv) {
                     int const width = vm.count("fine") ? 24 : 10;
                     problems::runAmrVolumePhysical({name, noh ? 0.6 : 2.5, width, 1, true, 0, restart, 0});
                 }
+            });
+        }
+        // A full r=1 orbit tests stability, not equilibrium preservation.
+        // At width 12 FV1 loses over half the mass through the open faces
+        // and retains only about 30% of the initial angular momentum.
+        // Use --study for the t=1 comparison in benchmark/volume_hydro.md.
+        if (!failed && vm.count("disk")) {
+            std::string const restart;
+            double const end = vm.count("study") ? 1. : 6.3302505361864325;
+            run([&] {
+                problems::runAmrVolumePhysical({"keplerian_disk_3d", end, vm["disk"].as<int>(), 1,
+                    true, 0, restart, 0});
             });
         }
         if (!failed && vm.count("mach")) {

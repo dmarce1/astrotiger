@@ -1,5 +1,5 @@
 // Same-build scratch for the fixed W8 sheet. Keep production restart
-// formats independent of this comparison at the step-201 boundary.
+// formats independent of the step-201 and step-237 comparison boundaries.
 #pragma once
 
 #include <cstddef>
@@ -13,15 +13,20 @@
 namespace sheet_seed {
 
 using volume_retry::Grid;
-inline constexpr double endpoint = 0.069380353886703341;
+struct Snapshot {
+    char const *file;
+    double time;
+};
+inline constexpr Snapshot initial{"sheet201.bin", 0.069380353886703341};
+inline constexpr Snapshot transferred{"sheet237.bin", 0.076630425477739544};
 
-inline void save(Grid const &grid, double time) {
+inline void save(Grid const &grid, double time, Snapshot snapshot = initial) {
     sheet_retry::validate(grid);
-    if (time != endpoint)
-        throw std::runtime_error("changed step-201 endpoint");
+    if (time != snapshot.time)
+        throw std::runtime_error("changed sheet endpoint");
     std::ofstream out;
     out.exceptions(std::ios::failbit | std::ios::badbit);
-    out.open("sheet201.bin", std::ios::binary | std::ios::noreplace);
+    out.open(snapshot.file, std::ios::binary | std::ios::noreplace);
     auto const write = [&](auto const &value) {
         out.write(reinterpret_cast<char const *>(&value), sizeof(value));
     };
@@ -37,17 +42,17 @@ inline void save(Grid const &grid, double time) {
     out.close();
 }
 
-inline double load(Grid &grid) {
+inline double load(Grid &grid, Snapshot snapshot = initial) {
     sheet_retry::validate(grid);
     std::ifstream in;
     in.exceptions(std::ios::failbit | std::ios::badbit);
-    in.open("sheet201.bin", std::ios::binary);
+    in.open(snapshot.file, std::ios::binary);
     auto const read = [&](auto &value) {
         in.read(reinterpret_cast<char *>(&value), sizeof(value));
     };
     double time;
     read(time);
-    if (time != endpoint)
+    if (time != snapshot.time)
         throw std::runtime_error("wrong sheet seed time");
     Grid::Layout layout;
     std::vector<Grid::Fields> fields(grid.size());

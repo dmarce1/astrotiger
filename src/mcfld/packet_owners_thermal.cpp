@@ -17,6 +17,56 @@
 
 namespace mcfld {
 
+namespace {
+
+// Radiation::updateSource in census.cpp uses a piecewise constant
+// volume source. Match Grid::center and Grid::cellVolume on the shared
+// leaf keys without constructing a second grid or gathering any fields.
+constexpr double supportSquared = .25 * .25;
+
+double radiusSquared(Leaf const &leaf, Grid const &grid, Length length) {
+    auto const width = grid.h[0] / double(1u << leaf.level);
+    double squared = 0.;
+    for (int a = 0; a < 3; ++a) {
+        double const x = (grid.lower[a] + (leaf.index[a] + .5) * width) / length;
+        squared += x * x;
+    }
+    return squared;
+}
+
+} // namespace
+
+double PacketPatch::sourceWeight(Leaf const &leaf) const {
+    double const squared = radiusSquared(leaf, grid_, config_.length);
+    if (squared > supportSquared) return 0.;
+    auto const volume = grid_.volume / double(1u << (3 * leaf.level));
+    return std::exp(-(squared - nearestSquared_) / (.05 * .05)) * (volume / grid_.volume);
+}
+
+void PacketPatch::normalizeSource(LeafMesh const &mesh) {
+    // Native leaf order makes the normalization independent of ownership.
+    // Shift by the nearest center before exponentiation, as in census.cpp.
+    nearestSquared_ = std::numeric_limits<double>::infinity();
+    for (auto const &leaf : mesh.leaves)
+        nearestSquared_ = std::min(nearestSquared_, radiusSquared(leaf, grid_, config_.length));
+    if (nearestSquared_ > supportSquared)
+        throw std::invalid_argument("MCFLD sphere has no leaf center inside source support");
+    for (auto const &leaf : mesh.leaves) weightSum_ += sourceWeight(leaf);
+    if (!(weightSum_ > 0. && std::isfinite(weightSum_)))
+        throw std::runtime_error("Invalid MCFLD sphere normalization");
+}
+
+void packet_thermal::checkInjection(Config const &c, PacketPatch::Injection const &injected) {
+    if (injected == PacketPatch::Injection{}) return;
+    auto const &p = injected.momentum;
+    auto const norm = std::hypot(p[0].value(), p[1].value(), p[2].value());
+    double const energy = injected.energy.value();
+    double const pc = norm * c.lightSpeed.value();
+    if (!illuminated(c) || !(energy > 0.) || !std::isfinite(energy) ||
+        !std::isfinite(pc) || pc > energy * (1. + 1.e-12))
+        throw std::invalid_argument("Invalid MCFLD source four-momentum");
+}
+
 double packet_thermal::severity(std::exception_ptr const &error) {
     if (!error) return 0.;
     try {
@@ -71,7 +121,8 @@ bool agree(std::exception_ptr const &failure, bool settled = true, double cursor
 }
 
 struct Source {
-    EnergyDensity emission{};
+    EnergyDensity emission{}; // Thermal debit only.
+    Energy total{};
     Velocity tolerance{};
     VelocityVector previous{};
     Energy lab{};
@@ -83,10 +134,10 @@ struct Source {
 // Only real volume emissions are generated here, never census replacements.
 void emit(Rays &rays, Config const &c, Grid const &grid, std::size_t local,
     std::uint32_t cell, std::uint64_t first, std::uint64_t salt, Time dt,
-    VelocityVector const &frame, Source &s, Conserved &trial) {
+    VelocityVector const &frame, Source &s, Conserved &trial, PacketPatch::Injection &injected) {
     using namespace radiation_detail;
     auto const volume = grid.cellVolume(local);
-    Energy const total = s.emission * volume;
+    Energy const total = s.total;
     if (s.emission > EnergyDensity{} || trial.thermalEnergy != EnergyDensity{})
         trial.thermalEnergy = internalEnergy(trial) - s.emission;
     trial.energy -= s.emission;
@@ -116,7 +167,20 @@ void emit(Rays &rays, Config const &c, Grid const &grid, std::size_t local,
         for (int a = 0; a < 3; ++a)
             s.recoil[a] -= packet.energy * packet.direction[a] / c.lightSpeed;
     }
-    applyExchange(trial, c, frame, total - s.lab, s.recoil, volume);
+    // As in Radiation::attemptStep, a single ensemble and birth range
+    // samples both components. Only thermal photons recoil against gas.
+    auto const thermal = s.emission * volume;
+    if (thermal != total) {
+        double const fraction = thermal / total;
+        double const supplied = 1. - fraction;
+        injected.energy += supplied * s.lab;
+        s.lab *= fraction;
+        for (int a = 0; a < 3; ++a) {
+            injected.momentum[a] -= supplied * s.recoil[a];
+            s.recoil[a] *= fraction;
+        }
+    }
+    applyExchange(trial, c, frame, thermal - s.lab, s.recoil, volume);
 }
 
 // Follow the native damped midpoint iteration, with the same thermal
@@ -163,6 +227,9 @@ PacketPatch::Result PacketRestart::thermalAttempt(Time dt, std::uint64_t cursor,
         medium = material;
         trial.resize(initial.size());
         sources.resize(initial.size());
+        auto const external = patch.weightSum_ ? c.sphereLuminosity * dt : Energy{};
+        if (patch.weightSum_ && (!(external > Energy{}) || !isfinite(external)))
+            throw std::runtime_error("Unrepresentable MCFLD sphere luminosity");
         for (std::size_t i = 0; i < initial.size(); ++i) {
             auto &m = medium[i];
             auto &s = sources[i];
@@ -174,10 +241,23 @@ PacketPatch::Result PacketRestart::thermalAttempt(Time dt, std::uint64_t cursor,
                 c.radiationConstant * boost::units::pow<4>(t);
             s.tolerance = std::max(c.couplingTolerance * sqrt(c.cv * t),
                 64. * std::numeric_limits<double>::epsilon() * c.lightSpeed);
-            Energy const emitted = s.emission * grid.cellVolume(i);
-            if (!isfinite(emitted) || (s.emission > EnergyDensity{} && emitted == Energy{}))
+            auto const volume = grid.cellVolume(i);
+            s.total = s.emission * volume;
+            if (patch.weightSum_) {
+                double const weight = patch.sourceWeight(grid.mesh->leaves[i]) / patch.weightSum_;
+                if (weight > 0.) {
+                    // Preserve the native arithmetic for resolved mixtures.
+                    // Losing a weak source here would also round its lab
+                    // fraction to zero on every recoil replay.
+                    auto const mixed = (s.emission + external * weight / volume) * volume;
+                    if (!(mixed > s.total))
+                        throw std::runtime_error("Unresolved MCFLD external emission");
+                    s.total = mixed;
+                }
+            }
+            if (!isfinite(s.total) || (s.emission > EnergyDensity{} && s.total == Energy{}))
                 throw std::runtime_error("Unrepresentable MCFLD volume emission");
-            if (emitted > Energy{}) count += c.packetsPerCell;
+            if (s.total > Energy{}) count += c.packetsPerCell;
         }
     } catch (...) {
         failure = std::current_exception();
@@ -203,6 +283,7 @@ PacketPatch::Result PacketRestart::thermalAttempt(Time dt, std::uint64_t cursor,
     agree(failure, true, double(cursor));
     for (int pass = 0; pass < c.couplingIterations; ++pass) {
         Rays input;
+        PacketPatch::Injection injected;
         try {
             input.reserve(count);
             input.assign(old.census.begin(), old.census.end());
@@ -215,7 +296,7 @@ PacketPatch::Result PacketRestart::thermalAttempt(Time dt, std::uint64_t cursor,
                 trial[i] = initial[i];
                 auto const cell = patch.global_[i];
                 emit(input, c, grid, i, cell, cursor + cell * c.packetsPerCell,
-                    7 * (epoch + 1) + 2, dt, medium[i].frame, sources[i], trial[i]);
+                    7 * (epoch + 1) + 2, dt, medium[i].frame, sources[i], trial[i], injected);
             }
         } catch (...) {
             failure = std::current_exception();
@@ -241,6 +322,9 @@ PacketPatch::Result PacketRestart::thermalAttempt(Time dt, std::uint64_t cursor,
                 throw std::overflow_error("MCFLD crossing counter overflow");
             t.crossings += old.tally.crossings;
             t.escaped += old.tally.escaped;
+            flight.injected.energy = old.injected.energy + injected.energy;
+            for (int a = 0; a < 3; ++a)
+                flight.injected.momentum[a] = old.injected.momentum[a] + injected.momentum[a];
             for (std::size_t i = 0; i < initial.size(); ++i) {
                 auto const u = trial[i].thermalEnergy;
                 if (initial[i].thermalEnergy != EnergyDensity{} &&

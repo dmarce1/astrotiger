@@ -18,7 +18,8 @@ struct Report {
     static constexpr int D = State::kFields - 3;
     using Integral = std::array<double, D + 2>;
     Integral initial{}, final{}, error{};
-    double impulse = 0, work = 0;
+    double impulseX = 0, impulse = 0, work = 0;
+    DiskDiagnostics disk;
     std::array<Integral, 2 * D> flux{};
     std::size_t cells = 0, fine = 0, remote = 0, faces = 0, cf = 0, bytes = 0, packets = 0, fallback = 0;
     std::size_t reportBytes = 0, reportPackets = 0;
@@ -41,7 +42,8 @@ private:
                 coarse += f.half >= 0;
             }
         }
-        std::size_t size = 8 + 2 * step.sources.size() + step.boundaries.size() * (D + 2);
+        bool const kepler = domains[0].name == "keplerian_disk";
+        std::size_t size = 8 + (kepler ? 10 : 2) * step.sources.size() + step.boundaries.size() * (D + 2);
         for (int p = 0; p < int(mesh.layout.size()); ++p)
             if (mesh.part.owns(p)) size += 2 * (D + 2) + (fields ? mesh.cells[p].size() * State::kFields : 0);
         row.reserve(size);
@@ -54,9 +56,11 @@ private:
             auto const& [level, box] = mesh.layout[p];
             auto const& d = domains[level];
             Integral start{}, finish{};
+            DiskDiagnostics orbit;
             forEach(box, [&](auto const& x) {
                 auto const u0 = physical::profile<State>(d, x);
                 auto const& u = mesh.cells[p][box.flatten(x)];
+                if (kepler) orbit.sample(d, d.x(x[0]), d.y(x[1]), u0, u);
                 lo = std::min(lo, u.getDensity());
                 hi = std::max(hi, u.getDensity());
                 pmin = std::min(pmin, u.getPressure());
@@ -70,6 +74,9 @@ private:
             if (src != step.sources.end()) {
                 row.push_back(src->impulse);
                 row.push_back(src->work);
+                if (kepler)
+                    row.insert(row.end(), {src->impulseX, orbit.initial, orbit.angular, orbit.rho,
+                        orbit.velocity, orbit.pressure, orbit.circular, orbit.annulus});
                 ++src;
             }
             while (b != step.boundaries.end() && b->patch == p) {
@@ -134,9 +141,20 @@ public:
             };
             add(initial);
             add(final);
-            if (d[level].name == "rayleigh_taylor") {
+            bool const kepler = d[level].name == "keplerian_disk";
+            if (kepler || d[level].name == "rayleigh_taylor") {
                 impulse += row.at(pos++);
                 work += row.at(pos++);
+            }
+            if (kepler) {
+                impulseX += row.at(pos++);
+                disk.initial += row.at(pos++);
+                disk.angular += row.at(pos++);
+                disk.rho += row.at(pos++);
+                disk.velocity += row.at(pos++);
+                disk.pressure = std::max(disk.pressure, row.at(pos++));
+                disk.circular += row.at(pos++);
+                disk.annulus += row.at(pos++);
             }
             for (int a = 0; a < D; ++a) {
                 if (!mesh.faces.physical[a]) continue;
@@ -154,6 +172,7 @@ public:
             error[f] = final[f] - initial[f];
             for (int a = 0; a < D; ++a) error[f] -= flux[2 * a][f] - flux[2 * a + 1][f];
         }
+        error[0] -= impulseX;
         error[1] -= impulse;
         error[D + 1] -= work;
     }
