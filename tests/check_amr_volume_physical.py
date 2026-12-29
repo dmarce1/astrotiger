@@ -15,7 +15,7 @@ import tempfile
 
 CASES = {"implosion_3d": (0.025, 1.4, 0.3), "noh_3d": (0.12, 5 / 3, 1.0),
          "rayleigh_taylor_3d": (0.1, 5 / 3, 1.0), "double_mach_3d": (0.02, 1.4, 1.0),
-         "keplerian_disk_3d": (0.02, 5 / 3, 5.0)}
+         "keplerian_disk_3d": (0.1, 5 / 3, 5.0)}
 
 
 def width(name):
