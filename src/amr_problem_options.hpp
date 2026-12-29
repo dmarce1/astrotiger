@@ -74,7 +74,9 @@ inline bool marshakSlab(std::string_view name) {
     return name == "marshak" || name == "marshak_m2" || name == "marshak_m3" || name == "marshak_m4";
 }
 
-inline bool suOlsonSlab(std::string_view name) {
+inline bool literatureFV(std::string_view name) {
+    if (name == "emitting_sphere_m1" || name == "emitting_sphere_m2" || name == "emitting_sphere_m3")
+        return true;
     return name == "su_olson_m1" || name == "su_olson_m2" || name == "su_olson_m3";
 }
 
@@ -96,7 +98,7 @@ inline void checkFVMesh(std::string const &name, Options const &options, int wid
     // cell, including an unrefined cell, must have optical depth <= 1.
     if (exchangeSlab(name) && width < 40)
         throw std::invalid_argument(name + " AMR requires grid.cellsPerAxis >= 40");
-    if ((marshakSlab(name) || suOlsonSlab(name)) && width < 4)
+    if ((marshakSlab(name) || literatureFV(name)) && width < 4)
         throw std::invalid_argument(name + " AMR requires grid.cellsPerAxis >= 4");
     if (axialGaussian(name) && width < 8)
         throw std::invalid_argument(name + " AMR requires grid.cellsPerAxis >= 8");
@@ -106,8 +108,9 @@ inline void checkFVMesh(std::string const &name, Options const &options, int wid
     }
 }
 
-inline void checkRadiationMode(Options const &options, bool residentFld) {
-    if (options.hydro.integrator == "ader" || !options.run.mode.empty() ||
+inline void checkRadiationMode(Options const &options, bool residentFld, std::string_view name) {
+    bool const opaque = name.starts_with("emitting_sphere_") && options.run.mode == "opaque";
+    if (options.hydro.integrator == "ader" || (!options.run.mode.empty() && !opaque) ||
         (!residentFld && !options.checkpoint.restart.empty())) {
         throw std::invalid_argument(residentFld ? "Gray FLD AMR requires FV and the default mode" :
             "Adaptive periodic radiation requires FV without checkpoints");
@@ -125,7 +128,7 @@ inline void checkRadiationFV(std::string const &name, Options const &options, bo
     if (name == "gaussian_pulse_3d_p1") {
         if (a.levels > 1 || a.ratio != 2)
             throw std::invalid_argument(name + " AMR requires amr.levels<=1 and amr.ratio=2");
-    } else if (volumeMomentFV(name) || exchangeSlab(name) || marshakSlab(name) || suOlsonSlab(name)) {
+    } else if (volumeMomentFV(name) || exchangeSlab(name) || marshakSlab(name) || literatureFV(name)) {
         requireCpu(name);
         if (exchangeSlab(name) && options.radiation.grouped())
             throw std::invalid_argument(name + " AMR requires gray exchange with default opacities");
