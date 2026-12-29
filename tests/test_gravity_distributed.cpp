@@ -19,6 +19,7 @@
 #include <hpx/hpx_init.hpp>
 
 #include "amr_collectives.hpp"
+#include "amr_gas_range.hpp"
 #include "amr_launch.hpp"
 #include "amr_poisson.hpp"
 #include "distributed_fft.hpp"
@@ -186,6 +187,7 @@ void periodicTree(int n) {
         if (pass == 1)
             continue;
         auto const slabPhi = slab.potentialSlab();
+        check(gas_range::samePotential(slab, n), "Incorrect local multigrid potential layout");
         if (pass == 2) {
             check(!report.poissonCycles && !residual && slab.background() == source.front() &&
                 std::ranges::all_of(slabPhi, [](double v) { return v == 0.; }),
@@ -489,6 +491,7 @@ void checkAdapter(Method method) {
     dist::Result traffic{};
     double const residual = field.solve(traffic);
     bool ok = residual == 0 && !field.device() && field.background() == 1.125;
+    ok &= gas_range::samePotential(field, n);
     for (int i = field.firstPlane(); i < field.firstPlane() + field.planeCount(); ++i) {
         auto const row = field.potentialRow(i, -1);
         ok &= row.size() == n && row.back() == field.potential(i, n - 1, -1);
@@ -532,6 +535,8 @@ int run(hpx::program_options::variables_map &options) {
             smoothing<dist::PeriodicPoisson>(n);
             smoothing<dist::IsolatedPoisson>(n);
         }
+        check(gas_range::verify(1.), "Ordinary gas gather failed");
+        check(gas_range::verify(1.6e308), "Overflow in a finite gas-cell force");
         periodicTree(4);
         periodicTree(64);
         isolatedMultigrid(4, 0);
