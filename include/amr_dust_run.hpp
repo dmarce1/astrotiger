@@ -133,7 +133,7 @@ class AdaptiveRun {
             std::move(dust), reversed, parameters.bins())),
         step_(std::make_unique<CoupledStep>(*gas_, g, *leaves_, d, parameters.grains(), time, steps)),
         pending_(pending), changes_(changes), gasChanges_(gasChanges) {
-        // The run header already established the ordered grain table.
+        // The run header already established the same grain multiset.
         step_->source_.verified_ = true;
     }
 
@@ -144,9 +144,9 @@ class AdaptiveRun {
         std::size_t changes, std::size_t gasChanges) {
         namespace d = amr::distributed;
         std::array<double, 4> ids{0., 0., double(reversed), double(getOptions().amr.partition)};
-        // A fresh run has no checkpoint header to establish a common
-        // bin order. Send only the ordered pairs to the console once,
-        // before building packet lengths. Reuse the mesh-token vote.
+        // A restart already checked each local table against the file.
+        // On a fresh run reuse the mesh-token vote and send the sorted
+        // physical pairs once, before building packet lengths.
         bool const agree = steps || agreeGrains(parameters.grains());
         Links::checked([&] {
             if (!agree) throw std::invalid_argument("Inconsistent dust grain sizes");
@@ -174,7 +174,8 @@ public:
     AdaptiveRun(AdaptiveRun const &) = delete;
     AdaptiveRun &operator=(AdaptiveRun const &) = delete;
 
-    // As in CoupledStep, supply identical parameters and layouts on every site.
+    // All sites use the same physics and layouts. The grain table and
+    // corresponding per-cell slots may be permuted together on each site.
     static auto start(DustParameters const &parameters, Layout const &gas, Layout dust) {
         return open(parameters, gas, std::move(dust), false, 0., 0, false, 0, 0);
     }

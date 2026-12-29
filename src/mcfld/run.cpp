@@ -131,11 +131,15 @@ void runMcfld(Run const& run) {
         // Enforce explicit device requests even in builds without CUDA.
         auto const *value = std::getenv("OCTOII_CUDA");
         std::string_view const request = value ? value : "";
-        if (c.subcellInterface && (c.cuda || request == "1"))
+        if (c.subcellInterface && !c.amrLevels && (c.cuda || request == "1"))
             throw std::invalid_argument("MCFLD cut-cell reconstruction requires CPU transport");
-        if (c.cuda || request == "1")
+        if (uniformHpx && (c.cuda || request == "1"))
             throw std::invalid_argument("Distributed uniform MCFLD requires CPU transport");
-        if (!request.empty() && request != "0" && request != "auto")
+#ifndef OCTOII_CUDA
+        if (request == "1")
+            throw std::invalid_argument("MCFLD CUDA requires a build with OCTOII_CUDA=ON");
+#endif
+        if (!request.empty() && request != "0" && request != "1" && request != "auto")
             throw std::invalid_argument("OCTOII_CUDA must be 0, 1 or auto");
     }
     Grid grid(c);
@@ -143,7 +147,7 @@ void runMcfld(Run const& run) {
 #ifdef OCTOII_CUDA
     // Honor OctoII's common selection once per run. A regrid must
     // not change arithmetic backends partway through the trajectory.
-    if (!uniformHpx && !c.cuda && !c.subcellInterface) {
+    if (!uniformHpx && !c.cuda && (!c.subcellInterface || c.amrLevels)) {
         c.cuda = astro_cuda::enabled(grid.size());
     }
 #endif

@@ -411,7 +411,7 @@ struct Gravity::Impl {
             partial.download(&norm2, 1);
             double const norm = std::sqrt(norm2);
             if (norm <= tolerance * sourceNorm) {
-                return {pass, norm / sourceNorm};
+                return {pass, sourceNorm == 0. ? 0. : norm / sourceNorm};
             }
             if (!std::isfinite(norm))
                 break;

@@ -107,7 +107,7 @@ class SlabParticles {
             return 0;
         });
         auto const received = exchangeGravity(std::move(prefixes), traffic);
-        auto const &prefix = received[field_.owner(first - 1)];
+        auto const &prefix = received[field_.owner(field_.firstPlane() - 1)];
         if (split != prefix.size())
             throw std::runtime_error("Incorrect split cloud contribution count");
         if (local.empty()) return;

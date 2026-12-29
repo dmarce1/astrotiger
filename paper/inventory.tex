@@ -1,0 +1,31 @@
+\subsection{Scope of the Additional Solver Options}\label{sec:inventory}
+The \href{https://github.com/dmarce1/octoII/tree/51f470a6ff153a5414773fb007921560a7bdc78a}{\texttt{51f470a6} revision} extends several methods discussed above.
+Table~\ref{tab:scope} includes these choices. The earlier measurements retain their original solver revisions.
+\newcommand{\inventorysource}[2]{\href{https://github.com/dmarce1/octoII/blob/51f470a6ff153a5414773fb007921560a7bdc78a/#1}{#2}}
+
+\runin{Packet and diffusion modes}
+In the gray \inventorysource{MCFLD.md}{MCFLD driver}, one can use implicit Monte Carlo everywhere, use ordinary diffusion everywhere at positive extinction, or switch between the two by optical depth.
+The hybrid calculation can now restart with a different distribution of patches among HPX localities.
+The \inventorysource{src/mcfld/checkpoint.cpp}{checkpoint} preserves the ordered census of live packets, including each random state, along with the diffusion field and the geometry of the interface.
+
+\runin{Thermal grains and molecular equilibrium}
+A separate \inventorysource{DUST.md}{multigroup $\M{1}$ driver} evolves the internal energy and temperature of each grain size. Absorption and emission now change that energy, whereas the gray model of Section~\ref{sec:mixture} immediately returns absorbed energy to the radiation.
+The multigroup source can operate across patch owners. The additional exchange of heat by gas--grain collisions is local.
+The \inventorysource{src/saha_inventory.ipp}{molecular equilibrium solver} also admits $\mathrm{HCO^+}$ and $\mathrm{DCO^+}$, which compete for the same CO reservoir.
+
+\runin{Short-range forces}
+The three-dimensional \inventorysource{README.md}{particle--particle particle--mesh (P$^3$M) solver} splits the potential into a Gaussian-filtered mesh term and a short-range complement \citep[Equations~20 and 21]{gadgettwo}.
+OctoII evaluates the complement directly. For mesh spacing $h$ the \inventorysource{src/gravity_p3m_grid.hpp}{grid stencil} uses a split length $0.6h$ and a cutoff $3h$.
+For periodic dark matter the split length is $h$. A \inventorysource{include/dark_matter_p3m.hpp}{neighbor search} supplies pairs within $5h$, with a softened core of radius $h/4$.
+Mixed runs retain the grid field for gas self-gravity and both directions of gas--particle coupling. A separate solve replaces the particle contribution to the particle force.
+Particle kicks remove net force and omit the global torque correction of the earlier mesh solver.
+
+\runin{Stellar surfaces}
+The \inventorysource{SCF.md}{self-consistent field solver} integrates the positive part of a reconstructed enthalpy profile over cells cut by a stellar surface.
+For a contact binary with a prescribed common surface, an optional \inventorysource{src/scf_newton.hpp}{Newton iteration with matrix-free GMRES} lets the mass ratio vary. Grid continuation uses a coarser equilibrium to initialize a finer solve.
+
+\runin{Nodal Euler}
+The \inventorysource{src/nodal_amr_workers.cpp}{adaptive nodal driver} now distributes patches and can subcycle in time.
+With RK the fine stages use linearly interpolated coarse traces. The sum of the fine flux integrals replaces the provisional coarse flux.
+This interpolation can limit the order at the interface even with cubic spatial modes.
+With ADER the fine stages sample the coarse predictor and the \inventorysource{src/nodal_amr_step.hpp}{coarse correction} waits for the integrated fine flux.

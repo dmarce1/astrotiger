@@ -42,7 +42,7 @@ For Sod the density error rose slightly. The six ADER time ratios ranged from 0.
 \input{detector}
 
 \runin{A separate nodal formulation}
-For the periodic square, the \currentguide{src/nodal_amr.cpp}{adaptive nodal Euler driver} stores a tensor cubic on $4\times4$ Lobatto nodes and advances the levels synchronously on one locality.
+At \texttt{15415489} the \currentguide{src/nodal_amr.cpp}{adaptive nodal Euler driver} uses a periodic square, stores a tensor cubic on $4\times4$ Lobatto nodes and advances the levels synchronously on one locality.
 It supports Sod, Sedov, Kelvin--Helmholtz, and Gresho data.
 The method bounds internal flux corrections using line curvature, starting from a local Lax--Friedrichs update. It uses HLLC between elements.
 At a refined face the coarse cell receives the area-weighted projection of the flux evaluated on the fine subfaces.
@@ -86,7 +86,7 @@ The radiation energy debit uses the midpoint momentum after summing all incident
  \left\langle\sum_k\kappa_k(\vect p_k+\tfrac12\Delta\vect p_k)\right\rangle_j .
 \end{equation}
 Summing over intersections recovers the change in grain kinetic energy, even if opposing beams cancel within a dust cell.
-The split step applies drag afterward. Absorbed energy is immediately re-emitted into the same gray field. The model omits grain temperature and velocity-dependent radiation drag.
+The split step applies drag afterward. Absorbed energy is immediately re-emitted into the same gray field. This gray model omits grain temperature and velocity-dependent radiation drag. Section~\ref{sec:inventory} describes the multigroup thermal option.
 The \currentguide{include/amr_dust_radiation.hpp}{distributed source} exchanges seven doubles per tile for finer radiation or eight otherwise, independent of bin count. This is a synchronized exchange between two resident meshes. It does not advance a common three-mesh checkpoint clock.
 
 \runin{Isotope inventories}

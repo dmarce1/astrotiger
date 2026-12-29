@@ -199,6 +199,11 @@ TEST(CudaResidency, GasAndMixtureStayOnDevice) {
     }
     checkMixture<amr::Hydro3D>(2);
     checkMixture<amr::AderHydro3D>(2);
+    // A full group of four followed by one, two or three active warps.
+    for (int count : {5, 6, 7}) {
+        SCOPED_TRACE(count);
+        checkMixture<amr::AderHydro3D>(count, 4);
+    }
     // At 64 nodes per 3D ADER face, 96 species fill the 48 KiB
     // cache exactly. One more species must use the streaming path.
     checkMixture<amr::AderHydro3D>(96, 4);

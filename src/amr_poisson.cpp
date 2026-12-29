@@ -144,7 +144,7 @@ struct PeriodicPoisson::Impl {
     bool treeReduction = false, spreadOwners = false;
     enum class Smoothing { full, fine, one };
     Smoothing smoothing = Smoothing::full;
-    bool pairColors = false;
+    bool pairColors = false, prefix = false, nested = false;
     int coarseLimit = 0;
     double background = 0;
     std::vector<Level> levels;
@@ -197,6 +197,8 @@ struct PeriodicPoisson::Impl {
             if (spreadOwners)
                 layout.spread(levels.front().slabs.active);
             levels.emplace_back(layout, me, !gpu);
+            if (nested && !levels.front().sides.empty())
+                levels.back().sides.reserve(size_t(4) * levels.back().x.size() * m);
             auto const &fine = levels[levels.size() - 2];
             if (fine.x.size() && !aligned(fine, levels.back())) {
                 if (!gpu)
@@ -494,6 +496,8 @@ struct PeriodicPoisson::Impl {
         smooth<isolated>(level, sweeps, fixed != 0);
     }
 
+#include "amr_poisson_fmg.ipp"
+
     // The serial route carries the running sum between slabs. The tree
     // route computes each slab partial once, then combines adjacent ranges.
     // Norms use double. Means keep a long double significand and exponent
@@ -578,9 +582,13 @@ struct PeriodicPoisson::Impl {
     // The tree can reuse these partial sums at a candidate endpoint.
     // The ordered mode reevaluates noninitial slabs for serial parity.
     template <bool isolated>
-    double residual(double tolerance) {
+    double residual(double tolerance, bool final) {
         auto const &fine = levels.front();
-        double const sum = deviceFailure ? 0. : fine.residual<isolated>();
+        // A rejected prefix can defer seeing a nonfinite suffix. The
+        // normalized source has already passed a collective finite check.
+        // Never truncate a candidate endpoint or the last allowed cycle.
+        double const limit = prefix && !final ? tolerance : 0.;
+        double const sum = deviceFailure ? 0. : fine.residual<isolated>({}, 0., limit);
         auto const bound = maximum({sum, double(!std::isfinite(sum)), double(bool(deviceFailure)), 0});
         if (bound[2]) {
             if (deviceFailure) std::rethrow_exception(deviceFailure);
@@ -710,6 +718,10 @@ struct PeriodicPoisson::Impl {
                 // adjoint cycles and CUDA retain their exact schedules.
                 int flags = !gpu && select("OCTOII_POISSON_PLACEMENT", "spaced", "compact", true);
                 if (!gpu && !fixed) {
+                    if (select("OCTOII_POISSON_NORM", "prefix", "full", true))
+                        flags |= 16;
+                    if (select("OCTOII_POISSON_START", "fmg", "zero", false))
+                        flags |= 32;
                     if (select("OCTOII_POISSON_HALO", "paired", "color", true))
                         flags |= 2;
                     if (auto const *mode = std::getenv("OCTOII_POISSON_SMOOTH")) {
@@ -739,7 +751,9 @@ struct PeriodicPoisson::Impl {
         int const flags = int(control[2]);
         spreadOwners = flags & 1;
         pairColors = flags & 2;
-        smoothing = static_cast<Smoothing>(flags >> 2);
+        smoothing = static_cast<Smoothing>((flags >> 2) & 3);
+        prefix = flags & 16;
+        nested = flags & 32;
     }
 
     void prepareCoarse() {
@@ -809,6 +823,8 @@ struct PeriodicPoisson::Impl {
             for (auto &level : levels)
                 level.workers = workers;
         }
+        if (nested && n > 2)
+            initialize<isolated>(0);
         double const tolerance = 1.e-11 * norm;
         for (int step = 1; step <= (fixed ? fixed : 50); ++step) {
 #ifdef OCTOII_CUDA
@@ -824,7 +840,7 @@ struct PeriodicPoisson::Impl {
             if (step < fixed) {
                 continue;
             }
-            double const error = residual<isolated>(tolerance);
+            double const error = residual<isolated>(tolerance, step == 50);
             if (error <= tolerance) {
                 restore<isolated>(scale);
 #ifdef OCTOII_CUDA

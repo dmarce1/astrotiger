@@ -161,7 +161,7 @@ void compare(Checks &checks, State const &a, State const &b, Config const &c) {
     require(p.mesh->leaves == q.mesh->leaves && q.diffusionRegion.size() == p.size() &&
         q.radiationStreaming.size() == p.size() && q.absorptionExtinction.size() == p.size() &&
         q.scatteringExtinction.size() == p.size(), "production topology and cut storage");
-    adaptive_diffusion::compare(checks, p, q, a.solver, b.solver, a.diag, b.diag, x.initial);
+    adaptive_diffusion::compare(checks, p, q, a.solver, b.solver, a.diag, b.diag, x.initial, c.cuda);
     auto same = [](ExtinctionPolynomial const &u, ExtinctionPolynomial const &v) {
         return u.mean == v.mean && u.slope == v.slope;
     };
@@ -219,10 +219,7 @@ void gasFlux(Checks &checks, Grid const &g, Config c) {
     }
 }
 
-void exercise(Checks &checks, std::string const &mode) {
-    int const stage = mode == "run_production_seed" ? 1 : mode == "run_production_middle" ? 2 : 3;
-    require(d::sites() == hybrid_restart::sites(stage), "production locality count");
-    if (d::rank()) return;
+Config settings() {
     auto serial = adaptive_diffusion::settings(true);
     serial.amrLevels = 2;
     serial.subcellInterface = true;
@@ -233,6 +230,149 @@ void exercise(Checks &checks, std::string const &mode) {
     serial.diffusionThreshold = 12.;
     serial.maxCells = 4096;
     serial.maxPackets = 131072;
+    return serial;
+}
+
+#ifdef OCTOII_MCFLD_CUDA
+// Start four optical depths before an owner boundary and meet the
+// embedded plane four optical depths beyond it. exp(-8) < .001 < exp(-4).
+// Resetting the reference at migration would suppress every analog draw.
+void migratedTails(Checks &checks, Config c, Grid const &source) {
+    c.materialOpacity.model = OpacityModel::prescribed;
+    c.interfaceTailFraction = .001;
+    Grid grid(c, source.mesh);
+    auto &backend = *c.distribution;
+    auto const &owner = backend.ownership(grid);
+    for (auto &g : grid.gas)
+        g.density = make<Density>(1.);
+    for (size_t i = 0; i < grid.size(); ++i) {
+        if (grid.level(i)) continue;
+        for (int axis = 0; axis < 3; ++axis) {
+            for (int sign : {-1, 1}) {
+                for (int j : grid.adjacent(i, axis, sign)) {
+                    if (j < 0 || owner[i] == owner[j] || !grid.level(j)) continue;
+                    auto const h = grid.spacing(j)[axis];
+                    auto const k = grid.spacing(i)[axis];
+                    auto const center = grid.center(j);
+                    Vec3 direction{};
+                    direction[axis] = sign;
+                    auto &r = grid.diffusionRegion[j];
+                    grid.diffusion[j] = 1;
+                    r.fraction = .5;
+                    r.cut = true;
+                    r.plane = cut_cell::Plane(direction, double(sign) * center[axis]);
+                    r.centroid = cut_cell::centroid(diffusionPolyhedron(grid, j));
+                    grid.kappaAbsorption[i] = make<MassOpacity>(8. / k.value());
+                    grid.kappaAbsorption[j] = make<MassOpacity>(8. / h.value());
+                    auto start = center;
+                    start[axis] = grid.center(i)[axis];
+                    auto const dt = (.5 * (h + k) + h / 128.) / c.lightSpeed;
+                    std::vector<Packet> cpu;
+                    for (uint64_t seed = 1; seed <= 64; ++seed)
+                        cpu.push_back({start, direction, make<Energy>(1.), i, seed, dt});
+                    auto gpu = cpu;
+                    std::vector<double> const fleck(grid.size(), 1.);
+                    std::vector<VelocityVector> const frame(grid.size());
+                    Diagnostics diag;
+                    auto const a = tracePackets(grid, c, buildDiffusionFaces(grid, c),
+                        cpu, dt, fleck, frame, grid.size());
+                    auto const b = backend.stream(grid, c, gpu, dt, fleck, frame, diag);
+                    checks.require(diag.migrations == 64 && b.interfaceAnalogTailEncounters == 64 &&
+                        b.interfaceAnalogTailConversions == a.interfaceAnalogTailConversions &&
+                        b.interfaceAnalogTailConversions && !gpu.empty() &&
+                        std::abs((a.converted - b.converted).value()) < 1.e-12,
+                        "CUDA lost the original reference on migration");
+                    distributed_diffusion::comparePackets(checks, gpu, cpu, true);
+                    std::printf("MCFLD CUDA migrated tails=%zu converted=%zu live=%zu\n",
+                        b.interfaceAnalogTailEncounters, b.interfaceAnalogTailConversions, gpu.size());
+                    return;
+                }
+            }
+        }
+    }
+    require(false, "missing cross-owner coarse/fine path");
+}
+
+void cudaCuts(Checks &checks) {
+    if (d::rank()) return;
+    auto const serial = settings();
+    auto c = serial;
+    c.cuda = true;
+    bool const distributed = d::sites() > 1;
+    std::shared_ptr<MigrationVeto> probe;
+    if (distributed) {
+        probe = std::make_shared<MigrationVeto>(checks, Partition::level, true);
+        c.distribution = probe;
+    }
+    State cpu(serial), gpu(c);
+    cpu.initialize(serial);
+    gpu.initialize(c);
+    auto const initialSize = gpu.grid.size();
+    size_t cuts = 0;
+    for (auto const &r : gpu.grid.diffusionRegion)
+        cuts += r.cut;
+    require(cuts == 8, "two octets with four partial leaves each");
+    if (probe)
+        migratedTails(checks, c, gpu.grid);
+    cpu.advance(serial);
+    gpu.advance(c);
+    compare(checks, cpu, gpu, c);
+    require(gpu.diag.mcToDiffusion > Energy{} && gpu.diag.diffusionToMc > Energy{},
+        "missing bidirectional CUDA conversion");
+    if (probe) {
+        require(probe->cudaPacketSites() == d::sites() &&
+            probe->cudaDiffusionSites() == d::sites() && probe->work.mixed &&
+            gpu.diag.migrations && gpu.diag.diffusionGhostReads, "missing CUDA owner work");
+        std::printf("MCFLD CUDA sites=%u/%u mixed=%zu migrations=%zu ghost_bytes=%zu\n",
+            probe->cudaPacketSites(), probe->cudaDiffusionSites(), probe->work.mixed,
+            size_t(gpu.diag.migrations), size_t(gpu.diag.diffusionGhostValues) * sizeof(double));
+    }
+    cpu.regrid();
+    gpu.regrid();
+    compare(checks, cpu, gpu, c);
+    auto const name = distributed ? "mcfld_gpu_hpx.bin" : "mcfld_gpu.bin";
+    gpu.save(name);
+    State restored(c);
+    restored.load(name);
+    sameImage(restored, name);
+    if (probe) {
+        probe->work = {};
+        probe->armed = true;
+        bool veto = false;
+        try {
+            restored.advance(c);
+        } catch (std::runtime_error const &e) {
+            veto = std::string_view(e.what()) == "test veto after distributed cut transport";
+            if (!veto) throw;
+        }
+        probe->armed = false;
+        require(veto, "missing CUDA migration veto");
+        sameImage(restored, name);
+    }
+    std::filesystem::remove(name);
+    cpu.advance(serial);
+    restored.advance(c);
+    compare(checks, cpu, restored, c);
+    auto const &diag = restored.diag;
+    double const drift =
+        (totalEnergy(restored.grid) + diag.externalWork - restored.clock.initial) / restored.clock.initial;
+    std::printf("MCFLD CUDA cuts=%zu leaves=%zu/%zu live=%zu ticks=%d residual=%.4g drift=%.4g\n",
+        cuts, initialSize, restored.grid.size(), restored.solver.packets().size(),
+        diag.radiationSubsteps, diag.linearResidual, drift);
+}
+#endif
+
+void exercise(Checks &checks, std::string const &mode) {
+#ifdef OCTOII_MCFLD_CUDA
+    if (mode == "run_production_cuda") {
+        cudaCuts(checks);
+        return;
+    }
+#endif
+    int const stage = mode == "run_production_seed" ? 1 : mode == "run_production_middle" ? 2 : 3;
+    require(d::sites() == hybrid_restart::sites(stage), "production locality count");
+    if (d::rank()) return;
+    auto serial = settings();
     auto c = serial;
     auto probe = std::make_shared<MigrationVeto>(checks, Partition::level);
     c.distribution = probe;
