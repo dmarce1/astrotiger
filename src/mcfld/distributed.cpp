@@ -66,13 +66,13 @@ struct TransportPatch final : flight::Worker {
             c.nx = data.shape[0];
             c.ny = data.shape[1];
             c.nz = data.shape[2];
-            c.subcellInterface = data.subcell;
-            c.interfaceTailFraction = data.tail;
-            if (data.affine)
-                c.materialOpacity.model = OpacityModel::kramers;
         } else {
             c.amrLevels = 6;
         }
+        c.subcellInterface = data.subcell;
+        c.interfaceTailFraction = data.tail;
+        if (data.affine)
+            c.materialOpacity.model = OpacityModel::kramers;
         c.maxCells = 10000000;
         return c;
     }
@@ -293,7 +293,7 @@ namespace {
     void packMaterial(flight::Batch& batch, Shard const& shard, Grid const& grid,
         Config const& config, std::vector<double> const& fleck,
         std::vector<VelocityVector> const& frame) {
-        bool const affine = !grid.mesh && usesMaterialOpacity(config);
+        bool const affine = usesMaterialOpacity(config) && (!grid.mesh || config.subcellInterface);
         bool const factors = config.subcellInterface && !affine;
         batch.material.reserve(shard.global.size());
         if (factors)
@@ -351,12 +351,11 @@ namespace {
             flight::Layout data;
             data.cuda = cuda;
             data.roots = grid.nx;
-            if (!grid.mesh) {
+            if (!grid.mesh)
                 data.shape = dimensions;
-                data.affine = geometry.affine;
-                data.subcell = geometry.subcell;
-                data.tail = geometry.tail;
-            }
+            data.affine = geometry.affine && (!grid.mesh || geometry.subcell);
+            data.subcell = geometry.subcell;
+            data.tail = geometry.tail;
             data.length = c.length.value();
             data.speed = c.lightSpeed.value();
             data.boundary = int(c.boundary);

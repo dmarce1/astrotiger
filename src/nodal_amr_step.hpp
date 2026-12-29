@@ -14,6 +14,7 @@
 #include "nodal_ader.hpp"
 #include "nodal_amr.hpp"
 #include "nodal_amr_comm.hpp"
+#include "nodal_amr_policy.hpp"
 #include "nodal_amr_rk.hpp"
 #include "nodal_amr_transfer.hpp"
 #include "runge_kutta.hpp"
@@ -46,7 +47,8 @@ inline int endpoint(int axis, int side, int k) {
 }
 
 class Stepper {
-    using Fct = detail::FluxCorrection<2, order, DensityBounds::cubic>;
+    Subcells policy_ = Subcells::llf;
+    using Llf = detail::FluxCorrection<2, order, DensityBounds::cubic>;
     using Hllc = detail::FluxCorrection<2, order, DensityBounds::cubic, RiemannSolver::hllc>;
     using Ader = detail::AderPredictor<2, order>;
     using Scale = std::array<double, order>;
@@ -442,7 +444,19 @@ class Stepper {
         }
         for (auto const &m : split_[l]) {
             if (!mesh.owns(m.cell(true).patch)) continue;
-            auto const &u = stage_[mesh.index(m.cell(true))];
+            auto &u = stage_[mesh.index(m.cell(true))];
+            if (bounded(policy_) && !std::all_of(u.begin(), u.end(), meetsSodBounds)) {
+                if (!std::all_of(u.begin(), u.end(), admissible))
+                    throw std::domain_error("Invalid refluxed nodal update");
+                // All child integrals are now in place. Keep the refluxed
+                // mean and pay any shortfall from this element alone.
+                Cell paid = u;
+                if (!detail::redistribute<order>(paid, sodBounds().lower, true))
+                    throw std::domain_error("Insufficient nodal reflux budget");
+                u = paid;
+                ++trial.boundRepairs;
+                for (auto const &node : u) record(node, trial);
+            }
             for (int k = 0; k < order; ++k) {
                 auto const &v = u[endpoint(m.f.axis, m.coarseLeft, k)];
                 if (!admissible(v)) throw std::domain_error("Invalid refluxed nodal update");
@@ -453,6 +467,15 @@ class Stepper {
 
     template <bool ader>
     void update(Mesh const &mesh, Transfer const &transfer, int level, int sub, int stage,
+        Statistics &trial, auto &comm) {
+        if (usesHllc(policy_))
+            updateWith<ader, Hllc>(mesh, transfer, level, sub, stage, trial, comm);
+        else
+            updateWith<ader, Llf>(mesh, transfer, level, sub, stage, trial, comm);
+    }
+
+    template <bool ader, class Fct>
+    void updateWith(Mesh const &mesh, Transfer const &transfer, int level, int sub, int stage,
         Statistics &trial, auto &comm) {
         auto const &initialState = level < 0 ? mesh.state : working_;
         auto const &input = stage == 1 ? initialState : stage_;
@@ -513,8 +536,10 @@ class Stepper {
                 double const factor = Fct::apply(
                     [&](int j) -> Gas const & { return input[i][j]; },
                     [&](int j) -> Gas const & { return low[j]; }, bounds, scale, delta, trial, 0., timeFlux);
+                if (bounded(policy_))
+                    detail::boundedUpdate<order>(sodBounds(), low, delta, factor, trial);
                 for (int j = 0; j < Fct::kNodes; ++j) {
-                    Gas v = low[j] + factor * delta[j];
+                    Gas v = bounded(policy_) ? delta[j] : low[j] + factor * delta[j];
                     if (!admissible(v)) throw std::domain_error("Invalid nodal AMR update");
                     if (stage == 5) {
                         auto const &initial = initialState[i][j];
@@ -571,6 +596,8 @@ class Stepper {
     }
 
 public:
+    void setSubcells(Subcells policy) { policy_ = policy; }
+
     Statistics const &statistics() const { return stats_; }
 
     double step(Mesh &mesh, Transfer const &transfer, int width, bool ader,

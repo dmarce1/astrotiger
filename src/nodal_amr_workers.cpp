@@ -36,13 +36,15 @@ static_assert(sizeof(Cell) == coefficients * sizeof(double));
 struct Job {
     int width, cycle, limit;
     double time, end;
-    bool ader;
+    std::uint8_t flags;    // low bit selects ADER, remaining bits select the subcell scheme
+    bool ader() const { return flags & 1; }
+    Subcells policy() const { return Subcells(flags >> 1); }
     std::vector<std::uint16_t> topology;
     std::vector<double> values;
-    static constexpr std::size_t headerBytes = 3 * sizeof(int) + 2 * sizeof(double) + sizeof(bool);
+    static constexpr std::size_t headerBytes = 3 * sizeof(int) + 2 * sizeof(double) + sizeof(flags);
 
     void serialize(auto &ar, unsigned) {
-        ar & width & cycle & limit & time & end & ader & topology & values;
+        ar & width & cycle & limit & time & end & flags & topology & values;
     }
 };
 
@@ -58,6 +60,7 @@ struct Solver {
     Communication communication;
 
     Interval run(Mesh &mesh, Job const &job) {
+        stepper.setSubcells(job.policy());
         auto const subcycle = getOptions().amr.subcycle;
         Interval interval;
         auto &result = interval.result;
@@ -66,11 +69,11 @@ struct Solver {
             double const remaining = job.end - result.time;
             double clip = remaining;
             // Match the uniform driver's SSPRK startup only on physical cycle zero.
-            double cfl = !job.ader && !job.cycle && !result.cycles ? 0.5 / 7 : 1. / 7;
+            double cfl = !job.ader() && !job.cycle && !result.cycles ? 0.5 / 7 : 1. / 7;
             double dt;
             for (int attempt = 0;; ++attempt) {
                 try {
-                    dt = stepper.step(mesh, transfer, job.width, job.ader, clip, cfl, subcycle, communication);
+                    dt = stepper.step(mesh, transfer, job.width, job.ader(), clip, cfl, subcycle, communication);
                     break;
                 } catch (std::domain_error const &) {
                     // All participants have already voted to reject this coarse step.
@@ -197,7 +200,7 @@ struct Diagnostics {
             result.updates != product(mesh.updates(subcycle), result.cycles))
             throw std::runtime_error("Incorrect nodal AMR interval endpoint or work count");
         constexpr int faces = 2 * order * (order - 1);
-        auto const expected = product(result.updates, faces * (request.ader ? 1 : 10));
+        auto const expected = product(result.updates, faces * (request.ader() ? 1 : 10));
         for (std::size_t rank = 0; rank < buffers.size(); ++rank) {
             auto const tail = buffers[rank].subspan(sizes[rank]);
             if (tail.size() != fixedWords && tail.size() != fixedWords + boundWords)
@@ -243,7 +246,8 @@ HPX_PLAIN_ACTION(nodal::adaptive::workers::worker, nodalAmrWorker_action);
 
 namespace nodal::adaptive {
 
-Interval advanceOwners(Mesh &mesh, int width, bool ader, int cycle, double time, double end, int maxCycles) {
+Interval advanceOwners(Mesh &mesh, int width, bool ader, int cycle, double time, double end, int maxCycles,
+    Subcells policy) {
     namespace dist = amr::distributed;
     if (dist::rank() || width <= 0 || cycle < 0 || mesh.layout.empty() || maxCycles <= 0 ||
         !(time >= 0 && time <= end && std::isfinite(end)))
@@ -251,7 +255,8 @@ Interval advanceOwners(Mesh &mesh, int width, bool ader, int cycle, double time,
     if (time == end) return Interval{dist::Result{time}, {}};
     maxCycles = std::min(maxCycles, std::numeric_limits<int>::max() - cycle);
     if (!maxCycles) throw std::overflow_error("Nodal AMR cycle limit reached");
-    workers::Job const job{width, cycle, maxCycles, time, end, ader, {}, {}};
+    auto const flags = std::uint8_t((unsigned(policy) << 1) | unsigned(ader));
+    workers::Job const job{width, cycle, maxCycles, time, end, flags, {}, {}};
     if (dist::sites() == 1) return workers::Solver{}.run(mesh, job);
 
     auto const &a = getOptions().amr;

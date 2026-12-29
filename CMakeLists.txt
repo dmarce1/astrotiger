@@ -327,6 +327,12 @@ target_link_options(amr_hydro INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,und
 
 add_library(dust INTERFACE)
 target_link_libraries(dust INTERFACE amr_hydro)
+add_library(dust_thermal STATIC src/dust_thermal.cpp src/planck.cpp src/constants.cpp)
+target_link_libraries(dust_thermal PUBLIC dust)
+target_compile_options(dust_thermal PRIVATE ${CXX_FLAGS}
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+add_executable(dust_thermal_demo EXCLUDE_FROM_ALL benchmark/dust_thermal.cpp src/radiation.cpp src/random.cpp)
+target_link_libraries(dust_thermal_demo PRIVATE dust_thermal ${OCTOII_STACKTRACE_LIBRARY})
 add_executable(dust_hydro EXCLUDE_FROM_ALL benchmark/dust_hydro.cpp)
 target_link_libraries(dust_hydro PRIVATE dust ${OCTOII_STACKTRACE_LIBRARY})
 add_executable(dust_radiation EXCLUDE_FROM_ALL benchmark/dust_radiation.cpp
@@ -1416,9 +1422,11 @@ if(BUILD_TESTING)
     set_tests_properties(AmrDistributed.Mcfld PROPERTIES PROCESSORS 2 TIMEOUT 300)
   endif()
   problem_test(McfldExcessCells --run.problem=mcfld --amr.levels=1 --mcfld.maxCells=32)
-  problem_test(McfldCutAmr --run.problem=mcfld --amr.levels=1 --mcfld.subcellInterface=true)
+  problem_test(McfldCutAmr --run.problem=mcfld --amr.levels=1 --mcfld.subcellInterface=true
+    --grid.cellsPerAxis=4 --run.finalTime=.04 --amr.subcycle=true --mcfld.packetsPerCell=4)
+  set_tests_properties(Problems.McfldCutAmr PROPERTIES PASS_REGULAR_EXPRESSION "level=1 .*radiation_steps=4 ")
   set_tests_properties(Problems.McfldSingleSite Problems.McfldMissingLevels
-    Problems.McfldExcessCells Problems.McfldCutAmr
+    Problems.McfldExcessCells
     PROPERTIES WILL_FAIL TRUE)
   problem_test(McfldInvalidThreshold --run.problem=mcfld --mcfld.diffusionThreshold=2)
   problem_test(McfldInvalidRsla --run.problem=mcfld --radiation.clightRsla=2)

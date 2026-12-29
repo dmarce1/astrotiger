@@ -134,7 +134,7 @@ namespace {
                 detail << "; signed plane distance="
                        << region.plane.signedDistance(packet.position).value()
                        << " cm; streaming geometric fraction="
-                       << cut_cell::volume(streamingPolyhedron(grid, cell)) / grid.volume;
+                       << cut_cell::volume(streamingPolyhedron(grid, cell)) / grid.cellVolume(cell);
             }
         }
         return detail.str();
@@ -388,13 +388,17 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
                         grid.spacing(target)[axis], axis, -side);
                     if (config.subcellInterface) {
                         DiffusionFace const* selected = nullptr;
+                        auto const targetWidth = grid.spacing(target);
+                        auto const scale = *std::max_element(targetWidth.begin(), targetWidth.end());
                         for (auto const& face : faces[target]) {
-                            if (face.coupled || face.axis != (embeddedHit ? -1 : axis) ||
+                            // A coarse target can have four distinct source
+                            // apertures on the same Cartesian side.
+                            if (face.coupled || face.other != static_cast<int>(cell) ||
+                                face.axis != (embeddedHit ? -1 : axis) ||
                                 (!embeddedHit && face.side != -side)) {
                                 continue;
                             }
-                            if (onPolygon(face.polygon, targetPosition,
-                                    *std::max_element(grid.h.begin(), grid.h.end()))) {
+                            if (onPolygon(face.polygon, targetPosition, scale)) {
                                 selected = &face;
                                 break;
                             }

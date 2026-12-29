@@ -18,6 +18,7 @@
 #include "amr_io.hpp"
 #include "amr_regrid.hpp"
 #include "nodal_amr.hpp"
+#include "nodal_amr_policy.hpp"
 #include "nodal_io.hpp"
 #include "options.hpp"
 #include "problems.hpp"
@@ -64,7 +65,7 @@ struct Means : Geometry {
 
 template <bool writing>
 inline auto transfer(problems::Run const &run, std::string const &filename, checkpoint::Step &step,
-    Mesh const *source = nullptr) {
+    Mesh const *source, Subcells policy) {
     output_detail::PendingOutput pending(writing ? filename + ".tmp" : filename);
     try {
         H5::H5File file(pending.path, writing ? H5F_ACC_EXCL : H5F_ACC_RDONLY);
@@ -100,9 +101,17 @@ inline auto transfer(problems::Run const &run, std::string const &filename, chec
         Geometry const geometry{run.width, writing ? source->layout : incoming};
         auto const &options = getOptions();
         auto const &a = options.amr;
-        int const version = attribute("octoII_nodal_amr_version", 2);
-        if (version != 2 && version != 1)
+        // Keep default files readable by v2 readers. Older readers must
+        // reject any file that would silently change the subcell method.
+        int const version = attribute("octoII_nodal_amr_version", policy == Subcells::llf ? 2 : 3);
+        if (version < 1 || version > 3)
             throw std::runtime_error("Incompatible nodal AMR checkpoint version");
+        if (version == 3) {
+            require("subcell_policy", int(policy));
+            require("ader", int(run.integrator == "ader"));
+        } else if (policy != Subcells::llf || file.attrExists("subcell_policy")) {
+            throw std::runtime_error("Incompatible nodal AMR checkpoint subcell_policy");
+        }
         if (version == 1) {
             // Legacy runs synchronized every level and had zero phase. A
             // changed version tag must not silently bypass v2 checks.
@@ -179,6 +188,8 @@ inline auto transfer(problems::Run const &run, std::string const &filename, chec
                         if (!std::isfinite(value))
                             throw std::runtime_error("Nonfinite nodal AMR checkpoint state");
                     EulerIO::checkNode(u);
+                    if (bounded(policy) && !meetsSodBounds(u))
+                        throw std::runtime_error("Sod bound violation in nodal AMR checkpoint");
                 }
             }
             step = saved;
@@ -202,12 +213,12 @@ inline void output(Mesh const &mesh, problems::Run const &run, std::string const
 }
 
 inline void write(Mesh const &mesh, problems::Run const &run, std::string const &filename,
-    checkpoint::Step step) {
-    io::transfer<true>(run, filename, step, &mesh);
+    checkpoint::Step step, Subcells policy = Subcells::llf) {
+    io::transfer<true>(run, filename, step, &mesh, policy);
 }
 
-inline Mesh restore(problems::Run const &run, checkpoint::Step &step) {
-    return io::transfer<false>(run, run.restart, step);
+inline Mesh restore(problems::Run const &run, checkpoint::Step &step, Subcells policy = Subcells::llf) {
+    return io::transfer<false>(run, run.restart, step, nullptr, policy);
 }
 
 }    // namespace nodal::adaptive
