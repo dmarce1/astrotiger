@@ -705,7 +705,7 @@ namespace {
 
         // In a full periodic level each octant owns one lane. No reduction,
         // padding or scattered destination writes in the translation loop.
-        void denseM2L(
+        [[gnu::noinline]] void denseM2L(
             Level const& level, Folded const* folded, Index const* target, Tensor* field) const
             requires(D == 3)
         {
