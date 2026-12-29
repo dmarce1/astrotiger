@@ -182,8 +182,11 @@ void header(File &file, GroupSetup const &setup, Epoch &epoch, double finalTime,
     auto const &m = setup.medium;
     auto const &opts = setup.options;
     auto const c = getCodeConstants();
+    // Version 1 stays byte-compatible when the optional control is off.
+    // Earlier readers must not silently drop a requested accuracy policy.
+    bool const controlled = setup.accuracy.relative != 0.;
     std::pair<char const *, double> const settings[] = {
-        {"octoII_group_fld", 1}, {"width", double(setup.width)}, {"length", setup.length},
+        {"octoII_group_fld", controlled ? 2. : 1.}, {"width", double(setup.width)}, {"length", setup.length},
         {"levels", double(a.levels)}, {"ratio", double(a.ratio)}, {"block_size", double(a.blockSize)},
         {"octree", double(a.layout == "octree")}, {"threshold", a.threshold},
         {"regrid_interval", double(a.regridInterval)}, {"fine_step", double(a.regridByFineStep)},
@@ -204,11 +207,16 @@ void header(File &file, GroupSetup const &setup, Epoch &epoch, double finalTime,
                 attr.read(type, &value);
             }
         };
-        for (auto const &[name, expected] : settings) {
+        auto const setting = [&](char const *name, double expected) {
             auto value = expected;
             scalar(name, value, H5::PredType::NATIVE_DOUBLE);
             require(value == expected, name);
             data.push_back(value);
+        };
+        for (auto const &[name, expected] : settings) setting(name, expected);
+        if (controlled) {
+            setting("pointwise_relative", setup.accuracy.relative);
+            setting("pointwise_contrast", setup.accuracy.contrast);
         }
         Table clock;
         auto const &type = H5::PredType::NATIVE_UINT64;
@@ -227,6 +235,10 @@ void header(File &file, GroupSetup const &setup, Epoch &epoch, double finalTime,
     collectively([&] {
         std::size_t j = 0;
         for (auto const &[name, value] : settings) require(data.at(j++) == value, name);
+        if (controlled) {
+            require(data.at(j++) == setup.accuracy.relative, "pointwise_relative");
+            require(data.at(j++) == setup.accuracy.contrast, "pointwise_contrast");
+        }
         Epoch const saved{(std::uint64_t(data.at(j)) << 32) | std::uint32_t(data.at(j + 1)),
             data.at(j + 2), int(data.at(j + 3)), int(data.at(j + 4))};
         if constexpr (Writing)

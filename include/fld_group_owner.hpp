@@ -19,6 +19,15 @@ struct GroupMedium {
     double density, molecularWeight, gamma, lightRatio;
 };
 
+// Opt in to a relative error estimate per cell of the frozen diffusion
+// solve, before material exchange. Requires strictly positive band inputs.
+// contrast predicts the largest / smallest input energy across all bands
+// to budget the solver tolerance. Acceptance uses the measured range.
+// A relative target of zero preserves the original global L2 criterion.
+struct GroupAccuracy {
+    double relative = 0., contrast = 1.;
+};
+
 // As with GroupMedium, the bands span is borrowed. The owner always
 // copies the physical data needed to evolve a restored mesh.
 struct GroupSetup {
@@ -26,10 +35,12 @@ struct GroupSetup {
     double length;
     GroupMedium medium;
     Options options;
+    GroupAccuracy accuracy{};
 };
 
 struct GroupBatch {
     Result diffusion;
+    double pointwiseEstimate = 0.;    // Worst accepted estimate, zero when disabled.
     std::size_t updates = 0, materialSolves = 0;
     // Outbound logical halo payload only, excluding control reductions.
     std::size_t haloBytes = 0, haloPackets = 0;
@@ -119,7 +130,7 @@ public:
     using Review = GroupStepReview;
 
     GroupOwner(Layout const &layout, int width, double length, GroupMedium medium,
-        Initial const &initial, Options options = {});
+        Initial const &initial, Options options = {}, GroupAccuracy accuracy = {});
     ~GroupOwner();
 
     // Stop at the last fully accepted step on failure. A review is local
@@ -127,6 +138,7 @@ public:
     GroupBatch advance(double dt, int count, Review const &review = {});
 
     GroupSetup setup() const;
+    double solverTolerance() const;
     Layout const &layout() const;
     int width() const;
     std::size_t fields() const;
