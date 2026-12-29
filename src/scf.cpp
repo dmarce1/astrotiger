@@ -11,11 +11,28 @@
 
 #include "scf.hpp"
 #include "scf_cells.hpp"
+#include "scf_flow.hpp"
 #include "scf_mesa.hpp"
 #include "scf_newton.hpp"
 #include "scf_structure.ipp"
 
 namespace scf {
+
+std::array<double, 3> Model::velocity(double x, double y, double z) const {
+    auto const& a = star[star[1].mass > 0 && x > l1.x];
+    std::array<double, 3> v{-omega * y, omega * (x - axis), 0};
+    if (a.flow) {
+        auto const u = a.flow->relative(x, y, z, omega);
+        for (int d = 0; d < 3; ++d)
+            v[d] += u[d];
+    }
+    return v;
+}
+
+double Model::level(double x, double y, double z) const {
+    auto const& a = star[star[1].mass > 0 && x > l1.x];
+    return a.constant + (a.flow ? a.flow->correction(x, y, z, omega) : 0.);
+}
 
 double Model::primaryFraction(int i) const {
     if (i < 0 || i >= width)
@@ -58,12 +75,14 @@ namespace {
     }
     bool sameProfile(Star const& a, Star const& b) {
         return a.mesaProfile == b.mesaProfile && a.mesaCoreRadius == b.mesaCoreRadius &&
-            a.mesaParticle == b.mesaParticle && a.mesaMass == b.mesaMass;
+            a.mesaParticle == b.mesaParticle && a.mesaRotation == b.mesaRotation &&
+            a.mesaMass == b.mesaMass;
     }
     bool symmetric(Parameters const& p) {
         auto const &a = p.star[0], &b = p.star[1];
         return !p.binary ||
-            (!p.freeMassRatio && p.massRatio == 1 && a.index == b.index && sameProfile(a, b) &&
+            (!p.star[0].mesaRotation && !p.star[1].mesaRotation && !p.freeMassRatio &&
+                p.massRatio == 1 && a.index == b.index && sameProfile(a, b) &&
                 a.coreIndex == b.coreIndex && a.densityJump == b.densityJump &&
                 (!a.coreIndex || a.interface == b.interface) && (p.contact || a.fill == b.fill));
     }
@@ -80,6 +99,10 @@ namespace {
             throw std::invalid_argument(
                 "Invalid SCF iteration controls or unresolved stellar size");
         check(p.star[0]);
+        if ((p.star[0].mesaRotation || p.star[1].mesaRotation) &&
+            (p.axisRatio != 1 || p.contact || (!p.binary && p.star[1].mesaRotation)))
+            throw std::invalid_argument(
+                "MESA rotation sets the shape and requires a single or detached model");
         if (!p.binary) {
             if (p.freeMassRatio || p.contact != 0 || !(p.axisRatio > 0 && p.axisRatio <= 1) ||
                 p.massRatio != 1)
@@ -88,6 +111,12 @@ namespace {
             return;
         }
         check(p.star[1]);
+        if (p.star[0].mesaRotation || p.star[1].mesaRotation) {
+            if (!(p.flowTolerance > 0 && p.flowTolerance < 1 && p.star[0].fill < 1 &&
+                    p.star[1].fill < 1))
+                throw std::invalid_argument(
+                    "Rotating MESA binaries need detached fills and 0 < flowTolerance < 1");
+        }
         if (!(p.massRatio > 0 && p.massRatio <= 1 && p.contact >= 0 && p.contact <= 1 &&
                 p.axisRatio == 1))
             throw std::invalid_argument(
@@ -337,10 +366,17 @@ namespace {
             return result;
         }
 
+#include "scf_rotation.ipp"
+
         Pair levels() {
             auto &a = model.star[0], &b = model.star[1];
             if (!p.binary) {
                 double const equator = singlePotential(size);
+                if (p.star[0].mesaRotation) {
+                    rotation(0);
+                    a.constant = equator - a.flow->correction(size, 0, 0, 0);
+                    return {a.constant - singlePotential(0), 0};
+                }
                 a.constant = p.axisRatio == 1 ? equator : singlePotential(p.axisRatio * size, true);
                 double const w2 = 2 * (equator - a.constant) / square(size);
                 if (!(w2 >= 0))
@@ -403,6 +439,9 @@ namespace {
                 a.constant = std::lerp(ca, inner, p.star[0].fill);
                 b.constant = std::lerp(cb, inner, p.star[1].fill);
             }
+            for (int s = 0; s < count; ++s)
+                if (p.star[s].mesaRotation)
+                    rotation(s);
             return {a.constant - ca, b.constant - cb};
         }
 
@@ -440,7 +479,16 @@ namespace {
                     auto const row = gravity.potentialRow(i, j);
                     double const level = constant +
                         .5 * square(model.omega) * (square(x(i) - model.axis) + square(x(j)));
-                    if (particles) {
+                    if (auto const& flow = model.star[side(i)].flow) {
+                        double const work = p.binary ? 0. : flow->correction(x(i), x(j), 0, 0);
+                        for (int k = m; k < n; ++k) {
+                            double const point =
+                                particles ? pointPotential(x(i), square(x(j)) + square(x(k))) : 0.;
+                            double const correction =
+                                p.binary ? flow->correction(x(i), x(j), x(k), model.omega) : work;
+                            u.push_back((level - row[k] - point + correction) / unit());
+                        }
+                    } else if (particles) {
                         for (int k = m; k < n; ++k)
                             u.push_back((level - row[k] -
                                             pointPotential(x(i), square(x(j)) + square(x(k)))) /
@@ -608,6 +656,10 @@ namespace {
                 if (mismatch <= p.tolerance)
                     scale[0] = scale[1] = amplitude(raw);
             }
+            if (p.binary)
+                for (auto const& a : model.star)
+                    if (a.flow)
+                        mismatch = std::max(mismatch, a.flow->stretchError);
             model.defect = warm ? 0 : mismatch;
             mix(scale, trial);
             if (model.defect > p.tolerance || warm)

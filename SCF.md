@@ -1,8 +1,9 @@
 # Stellar self-consistent fields
 
 The SCF problem constructs a Newtonian equilibrium on a uniform, isolated
-Cartesian cube. It returns density, a structural pressure law and rigid
-rotation for a single star or a synchronous binary. The structural indices
+Cartesian cube. It returns density, a structural pressure law and the
+inertial velocity. The default is rigid rotation for a single star or a
+synchronous binary. MESA stars can also rotate differentially. The structural indices
 are independent of the adiabatic index used by a subsequent fluid evolution.
 The existing `synchronized_binary` evolution benchmark retains its
 specific donor and equal-entropy initialization.
@@ -46,7 +47,7 @@ box center, density, pressure, enthalpy, inertial velocity, star number
 center. In occupied cells multiply density by the last column and the cell
 volume to get primary gas mass. The remainder belongs to the secondary.
 Vacuum has zero density and pressure. An occupied surface cell can have
-negative center enthalpy. Pressure and density are cell averages there. The fluid is stationary in the rotating frame.
+negative center enthalpy. Pressure and density are cell averages there. For synchronous models the gas is at rest in the rotating frame.
 
 ## Importing a MESA profile
 
@@ -80,8 +81,8 @@ The reader locates the zone header by name. The standard
 [MESA columns](https://github.com/MESAHub/mesa/blob/main/star/defaults/profile_columns.list)
 are `logRho`, `logP` and `logR`. Linear `rho` or `density`, `pressure`
 and `radius`, and `logR_cm` or `radius_cm` work too. Logs are base 10.
-Use CGS density and pressure. For gas-only models only radius ratios enter. Additional columns, including velocity, are ignored. Rotation
-comes from the equilibrium solve. For older [OctoTiger profiles](https://github.com/STEllAR-GROUP/octotiger/blob/octo_mesa2/src/mesa/mesa.cpp)
+Use CGS density and pressure. For structural imports alone only radius ratios enter. The reader
+ignores input velocities unless `mesaRotation` is enabled. For older [OctoTiger profiles](https://github.com/STEllAR-GROUP/octotiger/blob/octo_mesa2/src/mesa/mesa.cpp)
 without named columns the first thirteen lines are headers and columns
 3, 4 and 5 are log density, log pressure and log radius respectively.
 
@@ -117,9 +118,117 @@ By default all zones are used. To replace the inner gas, set for example
 `--scf.primary.mesaCoreRadius=0.1`. This is a fraction of the **input
 radius**. At that radius the solver joins a continuous $n=3$ gas core
 matching density and pressure and retaining the original central enthalpy
-span. The final interface follows an equipotential. Omit `index`, `coreIndex`, `interface` and `densityJump` on an
+span. The final interface follows a constant enthalpy surface. Omit `index`, `coreIndex`, `interface` and `densityJump` on an
 imported component. Refine the grid to resolve a steep core and check
 the virial imbalance independently of the iteration defect.
+
+### Differential rotation from MESA
+
+Enable `mesaRotation` independently on each star. The input defines a
+mass distribution of specific angular momentum. The resulting gas
+velocity enters the enthalpy update on every iteration. For example,
+these commands use two different MESA files in a circular detached orbit.
+
+```sh
+./octoII --run.problem=scf --grid.cellsPerAxis=64 --scf.tolerance=1e-6 \
+  --scf.primary.mesaProfile=slow.data --scf.primary.mesaRotation=true
+
+./octoII --run.problem=scf --run.mode=binary --grid.cellsPerAxis=128 \
+  --scf.size=.36 --scf.primary.fill=.95 --scf.secondary.fill=.95 \
+  --scf.flowTolerance=.01 --scf.maxIterations=200 \
+  --scf.primary.mesaProfile=slow.data --scf.primary.mesaRotation=true \
+  --scf.secondary.mesaProfile=fast.data --scf.secondary.mesaRotation=true
+```
+
+For a reproducible pair, use the
+[slow model](https://github.com/matteocantiello/pbh/blob/a6d3895b534d1caf5d2cdcb16a016a957280fb98/rotating/M=1.0_MBHf=-11_wk0.1/LOGS/profile2.data)
+and [fast model](https://github.com/matteocantiello/pbh/blob/a6d3895b534d1caf5d2cdcb16a016a957280fb98/rotating/M=1.0_MBHf=-11_wk0.2/LOGS/profile2.data)
+from Cantiello's public MESA models. For the numerical checks we kept
+a single header `zone mass logR logRho logP omega j_rot` and just those
+columns. The single-star checks used all 3,867 and 3,862 zones respectively.
+For the 128³ binary use every sixteenth row starting with zone 1 and append
+the innermost row, giving 243 zones per component. This sampling changes
+the EOS interpolation and the inferred face masses. These
+are weakly differentially rotating solar-mass models with tiny central
+masses. The examples use the gas alone. The analytic regression profiles
+in `tests/test_scf.cpp` have stronger differential rotation.
+
+Use the same mass and radius units as for the particle fit. The reader
+prefers [MESA's face values](https://github.com/MESAHub/mesa/blob/4b42b0c06fbb621ff3b067df038387bca911b9f3/star/private/star_utils.f90#L1843-L1851)
+`j_rot` (cm²/s) and `dm_bar`. Alternatives are `i_rot * omega`,
+$2r^2\omega/3$ for `omega` in rad/s, or $2rv_{\rm rot}/3$ for
+`v_rot` converted from km/s (column 6 for legacy exports). In the absence
+of `dm_bar`, weights come from `dm`, differences of the `mass` column
+averaged onto faces, or spherical shell volumes times density, in that
+order. The last two are estimates. The gas must have a nonzero spin
+of one sign per component. Axes are parallel or antiparallel to $z$.
+
+The solver distributes each face's mean $j$ over a thin spherical shell
+as $\alpha=(3/2)j(1-\mu^2)$ for uniform $\mu=\cos\theta$. It tabulates
+the inverse cumulative mass distribution in $|\alpha|$, restoring the
+sign afterward. With a particle, the innermost mass equal to the particle
+mass is removed from this distribution. Its `excised_spin` is diagnostic
+only. The code rescales $j/\sqrt{G M R}$ by the SCF mass and reference
+length of each star. The single star uses its equatorial radius. A
+binary uses the fixed seed radius $R_i=0.38a_0(2M_i/M)^{1/3}$.
+Changing `size` therefore changes the dimensional spin scale.
+
+A circular barotrope needs a cylindrical angular velocity. Following the
+[mass coordinate approach of Liu and Lindblom](https://arxiv.org/pdf/astro-ph/0012198#page=5),
+the isolated solve uses the enclosed gas mass on cylinders to assign
+$\alpha(s)$, where $s$ is distance to the spin axis. It integrates
+$s\omega^2$ exactly within each annulus for piecewise linear $\alpha$
+in $s^2$ and $\omega=\alpha/s^2$. Annular mass comes from interpolated
+column densities. The first moment is normalized on the gas grid.
+The result preserves the spin budget while allowing redistribution
+relative to MESA's original spherical shells. Leave `axisRatio` at 1.
+The solver finds the flattening and reports zero frame rate.
+
+#### Detached binary approximation
+
+An axisymmetric velocity in a tidal bulge generally transports gas
+across density contours. This solver uses a finite projection of the
+[Clebsch representation](https://arxiv.org/pdf/astro-ph/9501048#page=9)
+and [steady Euler equation in the orbital frame](https://arxiv.org/pdf/0909.0952#page=2).
+The stellar centers orbit at $\Omega$. Each star has its own nested
+elliptical cylinders $t=D X^2+y^2/D$, with $X$ measured from that star's
+center. The gas moves relative to the orbit with
+
+$$
+\mathbf u=(\alpha(t)/t-\Omega)(-y,X,0)+\nabla\psi,\qquad
+H=B(\alpha)-\Psi-|\mathbf u|^2/2 .
+$$
+
+The mass table specifies circulation $2\pi\alpha$ around these cylinders.
+The eight polynomial potentials of degree up to four, odd in $y$ and
+even in $z$, enforce weak continuity $\int\rho\mathbf u\cdot\nabla f\,dV=0$
+for each basis function $f$. A radial projection of
+$\nabla B-\mathbf u\times(\nabla\times\mathbf v)$ sets a correction
+to $dB/d\alpha$ per annulus. Its quadrupole sets $D$ by a bounded secant
+iteration. `scf.tolerance` also limits the normalized quadrupole residual.
+The underlying orbital and mass constraints are the same as for a
+synchronous pair. `fill` fixes the Bernoulli constant from the orbital
+well depth, so it is only a guide to the actual surface. Both fills must
+be below one and the solver requires a resolved vacuum gap at L1.
+
+Use `model.velocity(x,y,z)` for the inertial velocity $\mathbf v$ and
+`model.level(x,y,z)` for $B-|\mathbf u|^2/2$. `gas_spin` measures
+the resulting angular momentum about the local axis. Tidal deformation
+can make it differ from `mesa_reference_spin`. The projected solution
+is approximate. In particular, the eight moments do not enforce pointwise
+continuity or an exact free-surface condition. Each rotating component
+must pass two additional checks against `scf.flowTolerance`.
+
+* `flow_force` is the gas-mass-weighted RMS residual of the vector
+  equation above on the final flow update, in units of $G M_i/R_i^2$.
+* `flow_divergence` integrates the absolute centered difference of
+  $\nabla\cdot(\rho\mathbf u)$ over the returned grid, including adjacent
+  vacuum. It is scaled by $\sqrt{R_i^3/(G M_i)}$ divided by the gas mass.
+
+Inspect these diagnostics and the virial error under refinement. Strong
+shear, underresolved cores, drift across the grid and near-contact
+surfaces can prevent convergence. Independent rotation profiles across
+a shared envelope are unsupported.
 
 ### A softened particle in the gas core
 
@@ -232,6 +341,7 @@ Use the same dotted keys on the command line or in an OctoII INI file.
 | `scf.contact` | 0 | Zero for separate surfaces, (0, 1] for a common envelope, 1 at the outer saddle |
 | `scf.freeMassRatio` | false | Contact only. Use `massRatio` to seed the model and let q evolve. |
 | `scf.tolerance` | 1e-5 | Maximum unrelaxed relative density defect and common-envelope mismatch |
+| `scf.flowTolerance` | 0.025 | Maximum detached flow force and mass-flux errors in dynamical units |
 | `scf.relaxation` | 0.6 | Density update fraction in (0, 1] |
 | `scf.maxIterations` | 400 | Failure limit |
 
@@ -242,7 +352,8 @@ Append these fields to `scf.primary` or `scf.secondary`.
 | `mesaProfile` | empty | Path to the zone profile for this component |
 | `mesaCoreRadius` | 0 | Optional fractional radius for gas-core replacement in [0, 1) |
 | `mesaParticle` | false | Fit a softened particle inside the MESA gas core |
-| `mesaMass` | 0 | Input mass in solar masses for the fit, zero uses the file |
+| `mesaRotation` | false | Use this component’s MESA rotation data |
+| `mesaMass` | 0 | Input mass in solar masses for spin or the particle fit, zero uses the file |
 | `index` | 1.5 | Positive envelope or single polytropic index |
 | `coreIndex` | 0 | Zero selects a simple polytrope. A positive index adds a core. |
 | `interface` | 0.5 | Boundary enthalpy divided by central enthalpy, strictly between zero and one |
@@ -260,7 +371,7 @@ fractions are outputs. Some choices admit no resolved equilibrium.
 ## Equations
 
 The iteration alternates OctoII's Poisson solve with inversion of the
-hydrostatic first integral. With rotation about the z axis through $x_0$,
+hydrostatic first integral. For rigid rotation about the z axis through $x_0$,
 
 $$
 \nabla^2\Phi=4\pi G\rho,\qquad
