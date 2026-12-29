@@ -17,6 +17,7 @@
 #include "dark_matter_stream.hpp"
 #include "lpt.hpp"
 #include "options.hpp"
+#include "rockstar.hpp"
 
 namespace problems::particle_run {
 
@@ -47,6 +48,7 @@ struct Block {
     std::size_t first = 0;
     std::size_t total = 0;
     dark_matter::ParticleBlock particles;
+    std::unique_ptr<rockstar::Series> halos;    // Console only, when enabled.
 };
 
 inline std::size_t boundary(std::size_t total, std::size_t site) {
@@ -177,7 +179,7 @@ inline Block initial(Parameters const &config, Snapshot &step, double end) {
     return block;
 }
 
-inline void output(Block const &block, Parameters const &config, Snapshot step, bool first, bool last) {
+inline void output(Block &block, Parameters const &config, Snapshot step, bool first, bool last) {
     auto const &options = getOptions();
     if (!options.output.enabled) {
         return;
@@ -194,6 +196,11 @@ inline void output(Block const &block, Parameters const &config, Snapshot step, 
     auto const me = d::rank();
     checked([&] {
         if (!me && csv) {
+            if (first && options.rockstar.enabled)
+                block.halos = std::make_unique<rockstar::Series>(options.rockstar,
+                    rockstar::Frame{config.length, config.constant, config.scale});
+            if (block.halos)
+                block.halos->begin(block.total);
             snapshot = std::make_unique<ParticleCsv>("dark_matter", step);
         }
         if (!me && checkpoint) {
@@ -231,6 +238,8 @@ inline void output(Block const &block, Parameters const &config, Snapshot step, 
                     }
                     if (snapshot) {
                         snapshot->append(rows);
+                        if (block.halos)
+                            block.halos->append(rows);
                     }
                     next += rows.size();
                 }
@@ -257,6 +266,8 @@ inline void output(Block const &block, Parameters const &config, Snapshot step, 
                 }
                 if (snapshot) {
                     snapshot->finish();
+                    if (block.halos)
+                        block.halos->finish("dark_matter", step);
                 }
             }
         });
