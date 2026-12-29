@@ -35,6 +35,11 @@ namespace {
             (s.mesaProfile.empty() && s.mesaCoreRadius != 0))
             throw std::invalid_argument(
                 "SCF mesaCoreRadius requires a profile and a radius fraction in [0,1)");
+        if ((s.mesaParticle && s.mesaCoreRadius == 0) ||
+            (s.mesaMass != 0 && (!s.mesaParticle || !positive(s.mesaMass))))
+            throw std::invalid_argument(
+                "SCF mesaParticle needs a nonzero MESA core cut and any mesaMass override must be "
+                "positive and used with mesaParticle");
         if (!s.mesaProfile.empty() &&
             (s.coreIndex || s.densityJump != 1 || s.interface != .5 || s.index != 1.5))
             throw std::invalid_argument("SCF MESA replaces the polytropic structure parameters");
@@ -45,6 +50,24 @@ namespace {
                                         "a density jump >= 1 only for bipolytropes");
     }
 }    // namespace
+
+double Particle::enclosedMass(double r) const {
+    return mass ? mass * detail::splineMass(r / softening) : 0.;
+}
+
+double Particle::potential(double r, double G) const {
+    if (!mass)
+        return 0;
+    if (r >= 2 * softening)
+        return -G * mass / r;
+    double const u = r / softening;
+    // The inner polynomial includes the finite central value. Near 2h use
+    // the Newtonian potential plus its compact correction.
+    if (u <= 1)
+        return -G * mass / softening * (1.4 + u * u * (-2. / 3 + u * u * (.3 - .1 * u)));
+    double const v = 2 - u;
+    return -G * mass / r * (1 - v * v * v * v * v * (.1 - v / 30));
+}
 
 Structure Structure::make(Star const& s, double centralH, double scale) {
     check(s);

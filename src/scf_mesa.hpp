@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -14,11 +15,12 @@
 
 #include "scf.hpp"
 #include "scf_cells.hpp"
+#include "scf_particle.hpp"
 
 namespace scf {
 
-// A dimensionless structural barotrope. The radius only enters the initial
-// guess and the optional gas-core cut. Never use radius as an EOS variable.
+// The radius enters the seed and the optional core fit. The equation of
+// state itself depends only on thermodynamic variables.
 class MesaProfile {
     struct Zone {
         double radius, rho, pressure;
@@ -27,6 +29,8 @@ class MesaProfile {
     std::vector<Zone> table;
     double rhoUnit, hUnit;
     bool replaceCore;
+    double particleFraction = 0;
+    std::vector<double> seedCore;
 
     struct Column {
         int position = -1;
@@ -49,13 +53,22 @@ class MesaProfile {
         return x;
     }
 
-    void read(std::string const& file) {
+    struct Scales {
+        double mass = 0;
+        bool cm = false;
+    };
+
+    Scales read(Star const& star) {
+        auto const& file = star.mesaProfile;
+        Scales scales{star.mesaMass};
         std::ifstream input(file);
         if (!input)
             throw std::invalid_argument("Cannot open MESA profile " + file);
         // Standard profile.data has separate metadata and zone headers.
         // OctoTiger's older exports start on physical line 14.
-        Column rho, pressure, radius;
+        Column rho, pressure, radius, mass;
+        int metadata = -1;
+        double surface = -1;
         int lineNo = 0;
         bool named = false;
         try {
@@ -68,13 +81,27 @@ class MesaProfile {
                 std::string word;
                 if (!(fields >> word))
                     continue;
+                if (metadata >= 0) {
+                    for (int i = 0; i < metadata; ++i)
+                        if (!(fields >> std::quoted(word)))
+                            throw std::invalid_argument("missing star_mass");
+                    scales.mass = number(word, false);
+                    metadata = -1;
+                    continue;
+                }
                 if (!named && table.empty()) {
                     bool zone = false;
-                    rho = pressure = radius = {};
+                    rho = pressure = radius = mass = {};
                     int i = 0;
                     do {
                         for (char& c : word)
                             c = char(std::tolower(static_cast<unsigned char>(c)));
+                        if (star.mesaParticle && !scales.mass) {
+                            if (word == "star_mass")
+                                metadata = i;
+                            if (word == "mass")
+                                mass = {i, false};
+                        }
                         if (word == "zone")
                             zone = true;
                         if (word == "logrho" || word == "log_rho" || word == "log10_rho")
@@ -90,8 +117,12 @@ class MesaProfile {
                         if (radius.position < 0 &&
                             (word == "radius" || word == "radius_cm" || word == "r"))
                             radius = {i, false};
+                        if (radius.position == i)
+                            scales.cm = word.ends_with("_cm");
                         ++i;
                     } while (fields >> word);
+                    if (metadata >= 0)
+                        continue;
                     if (rho.position >= 0 && pressure.position >= 0 && radius.position >= 0) {
                         named = true;
                         continue;
@@ -104,12 +135,15 @@ class MesaProfile {
                     rho = {2, true};
                     pressure = {3, true};
                     radius = {4, true};
+                    scales.cm = true;
                     fields.clear();
                     fields.seekg(0);
                     fields >> word;
                 }
                 Zone z{};
-                int const last = std::max({rho.position, pressure.position, radius.position});
+                double zoneMass = 0;
+                int const last =
+                    std::max({rho.position, pressure.position, radius.position, mass.position});
                 for (int i = 0; i <= last; ++i) {
                     if (i && !(fields >> word))
                         throw std::invalid_argument("missing zone data");
@@ -117,12 +151,18 @@ class MesaProfile {
                         z.rho = number(word, rho.log);
                     if (i == pressure.position)
                         z.pressure = number(word, pressure.log);
+                    if (i == mass.position)
+                        zoneMass = number(word, false);
                     if (i == radius.position)
                         z.radius = number(word, radius.log);
                 }
                 if (!(z.rho > 0 && z.pressure > 0 && z.radius >= 0))
                     throw std::invalid_argument(
                         "expected positive density and pressure and nonnegative radius");
+                if (mass.position >= 0 && z.radius > surface) {
+                    surface = z.radius;
+                    scales.mass = zoneMass;
+                }
                 table.push_back(z);
             }
             if (input.bad() || table.size() < 2)
@@ -130,6 +170,7 @@ class MesaProfile {
         } catch (std::invalid_argument const& error) {
             throw std::invalid_argument(file + ":" + std::to_string(lineNo) + ": " + error.what());
         }
+        return scales;
     }
 
     // Between knots P = P_i (rho/rho_i)^gamma. Integrate dP/rho and
@@ -162,7 +203,7 @@ class MesaProfile {
 public:
     explicit MesaProfile(Star const& star)
       : replaceCore(star.mesaCoreRadius > 0) {
-        read(star.mesaProfile);
+        auto const scales = read(star);
         if (table.front().radius < table.back().radius)
             std::reverse(table.begin(), table.end());
         auto fail = [&](std::string const& why) {
@@ -211,6 +252,18 @@ public:
             double const hc = 4 * (b.pressure - table.front().pressure) / b.rho;
             if (!(hc > 0 && b.h < hUnit))
                 fail("unresolved MESA core interface");
+            if (star.mesaParticle) {
+                if (!(scales.mass > 0))
+                    fail("mesaParticle needs star_mass, a mass column or an explicit mesaMass in "
+                         "solar units");
+                // Named MESA radii are solar unless marked _cm. Older
+                // OctoTiger exports store log10 of the radius in cm.
+                auto const fit = detail::fitParticle(
+                    scales.mass * 1.98847e33, surface * (scales.cm ? 1. : 6.957e10), r, b.h, b.rho,
+                    hc, [&](double h) { return density(h); }, seedCore);
+                hUnit = fit.h;
+                particleFraction = fit.mass;
+            }
             rhoUnit = b.rho * std::pow(1 + (hUnit - b.h) / hc, 3);
         }
         if (!(rhoUnit > 0 && std::isfinite(rhoUnit)))
@@ -224,6 +277,9 @@ public:
         }
     }
 
+    double particleMassFraction() const {
+        return particleFraction;
+    }
     double densityUnit() const {
         return rhoUnit;
     }
@@ -249,6 +305,11 @@ public:
             return 0;
         auto it = std::lower_bound(table.begin() + 1, table.end(), r,
             [](Zone const& z, double v) { return z.radius > v; });
+        if (it == table.end() && !seedCore.empty()) {
+            double const pos = (seedCore.size() - 1) * r / table.back().radius;
+            auto const i = std::min(std::size_t(pos), seedCore.size() - 2);
+            return std::lerp(seedCore[i], seedCore[i + 1], pos - i);
+        }
         if (it == table.end())
             return replaceCore ? std::lerp(1., table.back().rho, r / table.back().radius) : 1.;
         auto const& a = *(it - 1);

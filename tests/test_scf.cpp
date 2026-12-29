@@ -34,6 +34,26 @@ void checkBalance(scf::Model const& model, scf::Parameters const& p,
     std::array<double, 2> sum{}, core{};
     std::array<double, 2> moment{};
     double residual = 0, norm = 0, pressure = 0;
+    double const G = options.gravitationalConstant;
+    double binding = 0, virial = 0, kinetic = 0;
+    std::array<double, 2> acc{};
+    for (int s = 0; s < 2; ++s) {
+        auto const& pt = model.star[s].particle;
+        if (!pt.mass)
+            continue;
+        sum[s] = core[s] = pt.mass;
+        moment[s] = pt.mass * pt.x;
+        double const vy = model.velocity(pt.x, 0)[1];
+        kinetic += .5 * pt.mass * vy * vy;
+        acc[s] = model.omega * vy;
+        auto const& other = model.star[1 - s].particle;
+        if (other.mass) {
+            double const d = other.x - pt.x;
+            acc[s] += std::copysign(G * other.mass / (d * d), d);
+            binding -= .5 * pt.mass * G * other.mass / std::abs(d);
+        }
+    }
+    virial = binding;
     auto const x = [&](int i) { return (i + 0.5 - n / 2) * h; };
     std::size_t cell = 0;
     for (int i = 0; i < n; ++i) {
@@ -55,7 +75,24 @@ void checkBalance(scf::Model const& model, scf::Parameters const& p,
                 double const h0 = state.enthalpy;
                 ASSERT_GT(state.pressure, 0.);
                 pressure += state.pressure * dv;
-                double const phi = gravity.potential(i, j, k) - 0.5 * (v[0] * v[0] + v[1] * v[1]);
+                double const gas = gravity.potential(i, j, k), dmGas = rho * dv;
+                double const T = .5 * (v[0] * v[0] + v[1] * v[1]);
+                double phi = gas - T;
+                kinetic += dmGas * T;
+                binding += .5 * dmGas * gas;
+                virial += .5 * dmGas * gas;
+                for (int t = 0; t < 2; ++t) {
+                    auto const& pt = model.star[t].particle;
+                    if (!pt.mass)
+                        continue;
+                    double const dx = x(i) - pt.x;
+                    double const r = std::sqrt(dx * dx + x(j) * x(j) + x(k) * x(k));
+                    phi += pt.potential(r, G);
+                    binding += dmGas * pt.potential(r, G);
+                    double const w = G * pt.enclosedMass(r) * dmGas / r;
+                    virial -= w;
+                    acc[t] += w * dx / (r * r * pt.mass);
+                }
                 for (int side = 0; side < 2; ++side) {
                     double const dm = rho * dv * (side ? 1 - l : l);
                     sum[side] += dm;
@@ -73,6 +110,13 @@ void checkBalance(scf::Model const& model, scf::Parameters const& p,
     EXPECT_LT(model.virialError, virialLimit);
     EXPECT_NEAR(pressure, model.pressureIntegral, 2.e-12);
     EXPECT_LT(model.binding, 0);
+    if (p.star[0].mesaParticle || p.star[1].mesaParticle) {
+        EXPECT_NEAR(model.kinetic, kinetic, 1.e-11);
+        EXPECT_NEAR(model.binding / binding, 1., 5 * p.tolerance);
+        EXPECT_NEAR(model.virial / virial, 1., 5 * p.tolerance);
+        for (int s = 0; s < 2; ++s)
+            EXPECT_NEAR(model.star[s].particle.acceleration, acc[s], 1.e-10);
+    }
     EXPECT_NEAR(sum[0] + sum[1], 1, p.tolerance);
     for (int s = 0; s < (p.binary ? 2 : 1); ++s) {
         EXPECT_NEAR(sum[s], model.star[s].mass, 1.e-12);
@@ -145,6 +189,141 @@ std::string analyticProfile(double gamma) {
           << r * 7.e10 << '\n';
     }
     return s.str();
+}
+
+TEST(Scf, MesaParticleSpline) {
+    // Directly test both spline knots and the potential derivative,
+    // including a nonunit gravitational constant.
+    scf::Particle const pt{.mass = 2, .softening = .25};
+    EXPECT_DOUBLE_EQ(pt.enclosedMass(0), 0.);
+    EXPECT_NEAR(pt.enclosedMass(.25), 2 * 19. / 30, 1.e-14);
+    EXPECT_DOUBLE_EQ(pt.enclosedMass(.5), 2.);
+    EXPECT_NEAR(pt.potential(0, 3), -1.4 * 24, 1.e-14);
+    EXPECT_NEAR(pt.potential(.25, 3), -14. / 15 * 24, 1.e-14);
+    EXPECT_DOUBLE_EQ(pt.potential(.5, 3), -12.);
+    EXPECT_DOUBLE_EQ(pt.potential(2, 3), -3.);
+    for (double r : {.01, .1125, .25, .375, .5, .75}) {
+        double const dr = 1.e-6;
+        double const derivative = (pt.potential(r + dr, 3) - pt.potential(r - dr, 3)) / (2 * dr);
+        EXPECT_NEAR(derivative, 3 * pt.enclosedMass(r) / (r * r), 2.e-8);
+    }
+}
+
+// Analytic loaded n=1 envelope. In stellar units H=sin(k(1-r))/(kr).
+// Only the region outside the cut enters the fit. Values inside the
+// cut deliberately continue the singular envelope instead of the core.
+constexpr double solarMass = 1.98847e33, solarRadius = 6.957e10;
+constexpr double Hunit = 6.67430e-8 * solarMass / solarRadius;
+constexpr double Dunit = solarMass / (solarRadius * solarRadius * solarRadius);
+constexpr double kR = 1.3;
+std::string loadedEnvelope(bool header = true, bool column = false) {
+    std::ostringstream out;
+    if (header)
+        out << "model_number star_mass\n7 1D0\n";
+    out << "zone rho pressure " << (column ? "radius_cm mass" : "radius") << "\n"
+        << std::setprecision(17);
+    for (int i = 64; i > 0; --i) {
+        double const r = i / 64.;
+        double const h = std::max(1.e-12, std::sin(kR * (1 - r)) / (kR * r));
+        double const rho = kR * kR * h * Dunit / (4 * std::numbers::pi);
+        out << 65 - i << ' ' << rho << ' ' << .5 * rho * h * Hunit << ' '
+            << r * (column ? solarRadius : 1.);
+        if (column)
+            out << ' ' << r * (h + std::cos(kR * (1 - r)));
+        out << '\n';
+    }
+    return out.str();
+}
+
+TEST(Scf, MesaParticleFitAndBalance) {
+    MesaFile f(loadedEnvelope());
+    scf::Parameters p;
+    auto& star = p.star[0];
+    star = {.mesaProfile = f.path, .mesaCoreRadius = .5, .mesaParticle = true};
+    auto const m = scf::solve(32, 1, 1, p, field);
+    checkBalance(m, p);
+    auto const& a = m.star[0];
+    EXPECT_GT(a.particle.mass, 0.);
+    EXPECT_NEAR(a.particle.softening, .25 * p.size, 1.e-14);
+    EXPECT_LT(a.particle.mass, a.coreMass);
+    EXPECT_LT(m.binding, m.virial);
+    EXPECT_EQ(a.particle.x, 0);
+    EXPECT_EQ(a.particle.acceleration, 0);
+
+    // Independent midpoint integration out to r=1/2 in stellar units.
+    // The exterior solution fixes both H and the enclosed mass there.
+    auto const e = scf::Structure::make(star, 1., 1.);
+    double const H0 = 1 / (e.mesaEnthalpyScale() * Hunit);
+    double const D0 = 1 / (e.mesaDensityScale() * Dunit);
+    double gas = 0, h = H0;
+    constexpr double dr = .5 / 8192;
+    scf::Particle const pt{.mass = a.particle.mass, .softening = .25};
+    for (int i = 0; i < 8192; ++i) {
+        double const r = (i + .5) * dr;
+        double const dm = 4 * std::numbers::pi * r * r * dr * D0 * e.density(h / H0);
+        double const dh = (gas + .5 * dm + pt.enclosedMass(r)) * dr / (r * r);
+        gas += 4 * std::numbers::pi * r * r * dr * D0 * e.density((h - .5 * dh) / H0);
+        h -= dh;
+    }
+    double const he = std::sin(.5 * kR) / (.5 * kR);
+    EXPECT_NEAR(h, he, 2.e-6);
+    EXPECT_NEAR(gas + pt.mass, .5 * (he + std::cos(.5 * kR)), 2.e-6);
+    EXPECT_NEAR(e.interfaceH * H0, he, 1.e-9);
+
+    p.axisRatio = .9;
+    star.mesaMass = 1;
+    auto const rot = scf::solve(32, 1, 1, p, field);
+    checkBalance(rot, p);
+    EXPECT_GT(rot.omega, 0);
+    EXPECT_DOUBLE_EQ(rot.star[0].particle.mass, pt.mass);
+}
+
+TEST(Scf, MesaParticleBinaries) {
+    MesaFile f(loadedEnvelope(false, true));
+    scf::Parameters p;
+    p.binary = true;
+    p.massRatio = .8;
+    p.star[1] = {.mesaProfile = f.path, .mesaCoreRadius = .5, .mesaParticle = true};
+    auto const mixed = scf::solve(64, 1, 1, p, field);
+    checkBalance(mixed, p, field, .035);
+    EXPECT_EQ(mixed.star[0].particle.mass, 0);
+    EXPECT_GT(mixed.star[1].particle.mass, 0);
+    p.star[0] = p.star[1];
+    auto const detached = scf::solve(64, 1, 1, p, field);
+    checkBalance(detached, p, field, .035);
+    EXPECT_NEAR(detached.star[1].particle.mass / detached.star[0].particle.mass, .8, 1.e-12);
+    p.massRatio = 1;
+    p.contact = .25;
+    auto const twins = scf::solve(64, 1, 1, p, field);
+    checkBalance(twins, p, field, .035);
+    EXPECT_DOUBLE_EQ(twins.star[0].particle.x, -twins.star[1].particle.x);
+    EXPECT_DOUBLE_EQ(twins.star[0].particle.acceleration, -twins.star[1].particle.acceleration);
+    p.freeMassRatio = true;
+    auto const free = scf::solve(64, 1, 1, p, field, &twins);
+    checkBalance(free, p, field, .035);
+    EXPECT_NEAR(free.star[1].mass / free.star[0].mass, 1., 1.e-4);
+}
+
+TEST(Scf, RejectsInvalidMesaParticle) {
+    MesaFile f(loadedEnvelope(false));
+    scf::Parameters p;
+    auto& s = p.star[0];
+    s.mesaParticle = true;
+    EXPECT_THROW(scf::solve(32, 1, 1, p), std::invalid_argument);
+    s.mesaProfile = f.path;
+    EXPECT_THROW(scf::solve(32, 1, 1, p), std::invalid_argument);
+    s.mesaCoreRadius = .5;
+    EXPECT_THROW(scf::solve(32, 1, 1, p), std::invalid_argument);
+    s.mesaMass = .001;
+    EXPECT_THROW(scf::Structure::make(s, 1., 1.), std::invalid_argument);
+    s.mesaMass = 1;
+    EXPECT_NO_THROW(scf::Structure::make(s, 1., 1.));
+    p.binary = true;
+    p.contact = .1;
+    p.star[1] = s;
+    p.star[1].mesaParticle = false;
+    p.star[1].mesaMass = 0;
+    EXPECT_THROW(scf::solve(32, 1, 1, p), std::invalid_argument);
 }
 
 TEST(Scf, MesaStructuralEos) {

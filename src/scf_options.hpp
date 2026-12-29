@@ -26,6 +26,8 @@ inline void addScfOptions(hpx::program_options::options_description& grid, scf::
         grid.add_options()
             ((prefix + "mesaProfile").c_str(), value(s.mesaProfile), "MESA profile.data or OctoTiger profile")
             ((prefix + "mesaCoreRadius").c_str(), value(s.mesaCoreRadius), "fractional profile radius for n=3 gas replacement (0 keeps all zones)")
+            ((prefix + "mesaParticle").c_str(), value(s.mesaParticle), "fit a softened particle inside the MESA gas core")
+            ((prefix + "mesaMass").c_str(), value(s.mesaMass), "input stellar mass in solar masses for the particle fit (0 reads the profile)")
             ((prefix + "index").c_str(), value(s.index), "envelope polytropic index")
             ((prefix + "coreIndex").c_str(), value(s.coreIndex), "core index (0 for a simple polytrope)")
             ((prefix + "interface").c_str(), value(s.interface), "interface / central enthalpy")

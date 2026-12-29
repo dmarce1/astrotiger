@@ -20,6 +20,8 @@ struct Star {
     double fill = 0.95;           // Fraction of central potential depth to L1.
     std::string mesaProfile{};    // MESA profile.data or OctoTiger profile.
     double mesaCoreRadius = 0;    // Fraction of input radius replaced by n=3 gas.
+    bool mesaParticle = false;    // Fit a spline-softened mass inside that gas.
+    double mesaMass = 0;          // Physical mass in solar units, zero reads it from the file.
 };
 
 struct Parameters {
@@ -37,7 +39,7 @@ struct Parameters {
     void serialize(auto& ar, unsigned) {
         for (auto& s : star)
             ar & s.index & s.coreIndex & s.interface & s.densityJump & s.fill & s.mesaProfile &
-                s.mesaCoreRadius;
+                s.mesaCoreRadius & s.mesaParticle & s.mesaMass;
         ar & size & axisRatio & massRatio & contact & relaxation & tolerance & maxIterations &
             binary & freeMassRatio;
     }
@@ -65,8 +67,17 @@ struct Structure {
     }
 };
 
+struct Particle {
+    double mass = 0, x = 0, softening = 0;    // On the x-axis, corotating with the gas.
+    double acceleration = 0;                  // Residual x acceleration in the rotating frame.
+    // Newtonian outside 2*softening. Radius is distance from the particle.
+    double potential(double radius, double gravitationalConstant) const;
+    double enclosedMass(double radius) const;
+};
+
 struct Component {
     Structure eos;
+    Particle particle;    // Included in both mass and coreMass, excluded from gas cells.
     double mass = 0, coreMass = 0, center = 0, constant = 0;
 };
 
@@ -84,10 +95,11 @@ struct Model {
     // Box order, k contiguous. No ghosts or atmospheric floor.
     int width = 0, iterations = 0;
     double spacing = 0, axis = 0, omega = 0;
+    double virial = 0;    // Gravitational virial, distinct from binding for softened forces.
     double defect = 0, virialError = 0, kinetic = 0, binding = 0, pressureIntegral = 0;
     std::array<Component, 2> star{};
-    Saddle l1, l2, l3;    // Between stars, right outer saddle, left outer saddle.
-    std::vector<double> density;
+    Saddle l1, l2, l3;              // Between stars, right outer saddle, left outer saddle.
+    std::vector<double> density;    // Gas alone.
 
     // Sparse entries for cells whose EOS was integrated over a linear
     // enthalpy profile. Only one y,z quadrant is needed by reflection.

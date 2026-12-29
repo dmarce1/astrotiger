@@ -56,11 +56,14 @@ namespace {
     bool useCentralH(Star const& s) {
         return s.coreIndex || !s.mesaProfile.empty();
     }
+    bool sameProfile(Star const& a, Star const& b) {
+        return a.mesaProfile == b.mesaProfile && a.mesaCoreRadius == b.mesaCoreRadius &&
+            a.mesaParticle == b.mesaParticle && a.mesaMass == b.mesaMass;
+    }
     bool symmetric(Parameters const& p) {
         auto const &a = p.star[0], &b = p.star[1];
         return !p.binary ||
-            (!p.freeMassRatio && p.massRatio == 1 && a.index == b.index &&
-                a.mesaProfile == b.mesaProfile && a.mesaCoreRadius == b.mesaCoreRadius &&
+            (!p.freeMassRatio && p.massRatio == 1 && a.index == b.index && sameProfile(a, b) &&
                 a.coreIndex == b.coreIndex && a.densityJump == b.densityJump &&
                 (!a.coreIndex || a.interface == b.interface) && (p.contact || a.fill == b.fill));
     }
@@ -90,10 +93,9 @@ namespace {
             throw std::invalid_argument(
                 "SCF binary requires 0 < massRatio <= 1 and 0 <= contact <= 1");
         if (p.contact) {
-            if (p.star[0].mesaProfile != p.star[1].mesaProfile ||
-                p.star[0].mesaCoreRadius != p.star[1].mesaCoreRadius)
-                throw std::invalid_argument(
-                    "Shared SCF envelope requires identical MESA profiles and core cuts");
+            if (!sameProfile(p.star[0], p.star[1]))
+                throw std::invalid_argument("Shared SCF envelope requires identical MESA profiles, "
+                                            "core cuts and particle settings");
             if (p.star[0].index != p.star[1].index)
                 throw std::invalid_argument("Shared SCF envelope requires a common index");
             if (!p.freeMassRatio && !symmetric(p) && !commonBarotrope(p) &&
@@ -153,7 +155,8 @@ namespace {
 
     struct Iteration {
         int n, m;
-        double h, volume, size, mass, gm;
+        double h, volume, size, mass, gm, G;
+        bool particles = false;
         Parameters p;
         bool mirror;
         int end, count;
@@ -172,6 +175,7 @@ namespace {
           , size(length * params.size)
           , mass(totalMass)
           , gm(g.gravitationalConstant * mass)
+          , G(g.gravitationalConstant)
           , p(params)
           , mirror(symmetric(p))
           , end(mirror ? m : n)
@@ -184,8 +188,7 @@ namespace {
                 if (p.star[s].mesaProfile.empty())
                     continue;
                 auto& e = model.star[s].eos;
-                if (s && p.star[0].mesaProfile == p.star[s].mesaProfile &&
-                    p.star[0].mesaCoreRadius == p.star[s].mesaCoreRadius)
+                if (s && sameProfile(p.star[0], p.star[s]))
                     e = model.star[0].eos;
                 else
                     e = Structure::make(p.star[s], 1., 1.);
@@ -195,6 +198,57 @@ namespace {
             model.density.resize(std::size_t(n) * n * n);
             center = {-size * target[1] / mass, size * target[0] / mass};
             model.l1.x = (center[0] + center[1]) / 2;
+            // Positions are fixed in the corotating frame. The orbital
+            // axis follows the combined gas+particle barycenter.
+            for (int s = 0; s < (p.binary ? 2 : 1); ++s) {
+                if (!p.star[s].mesaParticle)
+                    continue;
+                auto const& mesa = model.star[mirror ? 0 : s].eos.mesa;
+                auto& point = model.star[s].particle;
+                point = {target[s] * mesa->particleMassFraction(), center[s],
+                    .5 * p.star[s].mesaCoreRadius * seedRadius(s)};
+                if (!(positive(point.mass) && point.mass < target[s] && positive(point.softening)))
+                    throw std::invalid_argument("Invalid MESA particle mass or softening");
+                particles = true;
+            }
+        }
+
+        double seedRadius(int s) const {
+            return p.binary ? .38 * size * std::cbrt(2 * target[s] / mass) : size;
+        }
+
+        Pair gasTarget() const {
+            return {
+                target[0] - model.star[0].particle.mass, target[1] - model.star[1].particle.mass};
+        }
+        double gasMass() const {
+            return mass - model.star[0].particle.mass - model.star[1].particle.mass;
+        }
+        double centroid(Measure const& t, int s) const {
+            auto const& pt = model.star[s].particle;
+            if (!pt.mass)
+                return t.moment[s] / t.sum[s];
+            return (t.moment[s] * volume + pt.mass * pt.x) / (t.sum[s] * volume + pt.mass);
+        }
+        double massRatio(Measure const& raw) const {
+            if (!particles)
+                return raw.ratio();
+            double const dm = gasMass() / raw.total();
+            return (dm * raw.sum[1] + model.star[1].particle.mass) /
+                (dm * raw.sum[0] + model.star[0].particle.mass);
+        }
+        double pointPotential(double X, double yz2) const {
+            double phi = 0;
+            for (auto const& star : model.star) {
+                auto const& pt = star.particle;
+                if (pt.mass)
+                    phi += pt.potential(std::sqrt(square(X - pt.x) + yz2), G);
+            }
+            return phi;
+        }
+        double singlePotential(double r, bool polar = false) const {
+            return interpolate(gravity, m, r / h, polar) +
+                model.star[0].particle.potential(std::abs(r), G);
         }
 
         double x(int i) const {
@@ -240,7 +294,7 @@ namespace {
             for (int i = 0; i < end; ++i) {
                 int const s = side(i);
                 double const radius =
-                    p.binary ? (broad ? .5 : .38) * size * std::cbrt(2 * target[s] / mass) : size;
+                    broad ? .5 * size * std::cbrt(2 * target[s] / mass) : seedRadius(s);
                 for (int j = m; j < n; ++j)
                     for (int k = m; k < n; ++k) {
                         double const r2 =
@@ -258,7 +312,7 @@ namespace {
                 int const s = side(i);
                 if (!positive(normal[s]))
                     throw std::runtime_error("Unresolved SCF seed");
-                double const scale = target[s] / (volume * normal[s]);
+                double const scale = gasTarget()[s] / (volume * normal[s]);
                 for (int j = m; j < n; ++j)
                     for (int k = m; k < n; ++k)
                         rho[cell(i, j, k)] *= scale;
@@ -286,15 +340,13 @@ namespace {
         Pair levels() {
             auto &a = model.star[0], &b = model.star[1];
             if (!p.binary) {
-                double const equator = interpolate(gravity, m, size / h);
-                a.constant = p.axisRatio == 1 ?
-                    equator :
-                    interpolate(gravity, m, p.axisRatio * size / h, true);
+                double const equator = singlePotential(size);
+                a.constant = p.axisRatio == 1 ? equator : singlePotential(p.axisRatio * size, true);
                 double const w2 = 2 * (equator - a.constant) / square(size);
                 if (!(w2 >= 0))
                     throw std::runtime_error("SCF star requires nonnegative squared rotation");
                 model.omega = std::sqrt(w2);
-                return {a.constant - interpolate(gravity, m, 0), 0};
+                return {a.constant - singlePotential(0), 0};
             }
             // Marcello et al. (2021), section 4.1. Fix orbital angular momentum
             // per reduced mass, moving the rotation axis with the barycenter.
@@ -304,8 +356,8 @@ namespace {
             model.axis = mirror ? 0 : (target[0] * center[0] + target[1] * center[1]) / mass;
             model.omega = std::sqrt(gm * size) / square(separation);
             for (int i = 0; i < n; ++i)
-                line[i] =
-                    axisValue(gravity, m, i) - 0.5 * square(model.omega * (x(i) - model.axis));
+                line[i] = axisValue(gravity, m, i) + (particles ? pointPotential(x(i), 0) : 0.) -
+                    0.5 * square(model.omega * (x(i) - model.axis));
             // L1 is the local crest between the wells. At deep contact
             // the potential at a mass centroid may be higher than L1.
             std::array<Saddle, 5> extrema{};
@@ -326,7 +378,20 @@ namespace {
             model.l2 = extrema[4];
             if (mirror)
                 model.l1.x = 0;
-            double const ca = extrema[1].potential, cb = extrema[3].potential;
+            // A compact particle can lie between line samples. Evaluate
+            // its well directly to avoid interpolating the steep spline.
+            auto const well = [&](int s) {
+                auto const& pt = model.star[s].particle;
+                double const value = extrema[1 + 2 * s].potential;
+                if (!pt.mass)
+                    return value;
+                if (!(s ? pt.x > model.l1.x : pt.x < model.l1.x))
+                    throw std::runtime_error("SCF particle crossed L1");
+                return std::min(value,
+                    interpolate(gravity, m, pt.x / h) + pointPotential(pt.x, 0) -
+                        .5 * square(model.omega * (pt.x - model.axis)));
+            };
+            double const ca = well(0), cb = well(1);
             double const inner = model.l1.potential;
             double const outer = std::min(model.l2.potential, model.l3.potential);
             if (!(inner < outer && inner > ca && inner > cb && center[0] < model.l1.x &&
@@ -375,8 +440,15 @@ namespace {
                     auto const row = gravity.potentialRow(i, j);
                     double const level = constant +
                         .5 * square(model.omega) * (square(x(i) - model.axis) + square(x(j)));
-                    for (int k = m; k < n; ++k)
-                        u.push_back((level - row[k]) / unit());
+                    if (particles) {
+                        for (int k = m; k < n; ++k)
+                            u.push_back((level - row[k] -
+                                            pointPotential(x(i), square(x(j)) + square(x(k)))) /
+                                unit());
+                    } else {
+                        for (int k = m; k < n; ++k)
+                            u.push_back((level - row[k]) / unit());
+                    }
                 }
             }
             // Scale positional unknowns in units of box length.
@@ -506,7 +578,7 @@ namespace {
         }
 
         double amplitude(Measure const& raw) const {
-            double const A = mass / (volume * raw.total());
+            double const A = gasMass() / (volume * raw.total());
             if (!positive(A))
                 throw std::runtime_error("Invalid SCF density normalization");
             return A;
@@ -520,11 +592,11 @@ namespace {
             auto trial = gravity.scalarSource();
             auto const raw = invert(u, trial);
             checkNeck();
-            Pair scale =
-                mirror ? Pair{target[0] / (volume * raw.total()), 0} : raw.scales(target, volume);
+            Pair scale = mirror ? Pair{gasTarget()[0] / (volume * raw.total()), 0} :
+                                  raw.scales(gasTarget(), volume);
             double mismatch = 0;
             if (!mirror && commonBarotrope(p)) {
-                trialRatio = raw.ratio();
+                trialRatio = massRatio(raw);
                 mismatch = std::abs(trialRatio / p.massRatio - 1);
                 if (mismatch <= p.tolerance)
                     scale[0] = scale[1] = amplitude(raw);
@@ -598,108 +670,14 @@ namespace {
             for (int s = 0; s < count; ++s) {
                 if (!positive(updated.sum[s]) || !std::isfinite(defect[s]))
                     throw std::runtime_error("SCF iteration lost a component");
-                center[s] = updated.moment[s] / updated.sum[s];
-                model.defect = std::max(model.defect, defect[s] * volume / target[s]);
+                center[s] = centroid(updated, s);
+                model.defect = std::max(model.defect, defect[s] * volume / gasTarget()[s]);
             }
             if (mirror)
                 center[1] = -center[0];
         }
 
-        void finish(Pair scale, std::span<double const> trial, Vec const& u) {
-            for (int s = 0; s < count; ++s) {
-                auto& e = model.star[s].eos;
-                e.amplitude = scale[s];
-                e.envelopeDensity *= scale[s];
-                e.coreDensity *= scale[s];
-            }
-            Measure totals, cores;
-            for (int i = 0; i < end; ++i) {
-                int const s = side(i);
-                auto const& e = model.star[s].eos;
-                double const a = factor(i, scale);
-                if (p.contact && x(i) >= center[0] && x(i) <= center[1] && !trial[cell(i, m, m)])
-                    throw std::runtime_error("SCF neck unresolved, increase grid width or contact");
-                double slice = 0, core = 0;
-                for (int j = m; j < n; ++j) {
-                    auto const row = gravity.potentialRow(i, j);
-                    double const v2 =
-                        square(model.omega) * (square(x(i) - model.axis) + square(x(j)));
-                    for (int k = m; k < n; ++k) {
-                        auto const l = cell(i, j, k);
-                        double const rho = trial[l] * a;
-                        model.density[l] = rho;
-                        if (!rho)
-                            continue;
-                        double const dm = rho * volume;
-                        slice += dm;
-                        model.binding += .5 * dm * row[k];
-                        model.kinetic += .5 * dm * v2;
-                        auto const pr = profile(u, i, j, k, e);
-                        double const H = u[index(i, j, k)] * unit();
-                        bool const isCore = e.coreIndex && H > e.interfaceH;
-                        if (isCore)
-                            core += dm;
-                        double const pressure = pr.averaged ?
-                            (e.mesa ? pr.mesaMean(e, true) :
-                                      a * pr.moment(e.index + 1) / (e.index + 1)) :
-                            e.pressure(rho);
-                        model.pressureIntegral += volume * pressure;
-                        if (pr.averaged)
-                            model.averages.push_back({l, H, pressure});
-                    }
-                }
-                totals.add(slice, split(i));
-                cores.add(core, split(i));
-            }
-            for (int s = 0; s < count; ++s) {
-                auto& a = model.star[s];
-                a.mass = totals.sum[s];
-                a.center = totals.moment[s];
-                a.coreMass = cores.sum[s];
-            }
-            if (p.freeMassRatio) {
-                int peaks = 0;
-                for (int i = 1; i < n - 1; ++i) {
-                    auto const idx = cell(i, m, m);
-                    auto const step = std::size_t(n) * n;
-                    if (model.density[idx] > model.density[idx - step] &&
-                        model.density[idx] >= model.density[idx + step])
-                        ++peaks;
-                }
-                if (peaks != 2)
-                    throw std::runtime_error("SCF contact needs two resolved density maxima");
-            }
-            model.reflectedX = mirror;
-            reflect(model.density);
-            if (!p.binary) {
-                model.star[0].center = 0;
-                // A surface root beyond the corotation barrier would cut
-                // off an unbound equatorial layer.
-                double const r = size / h;
-                double const slope =
-                    (interpolate(gravity, m, r + 0.5) - interpolate(gravity, m, r - 0.5)) / h;
-                if (!(slope > square(model.omega) * size))
-                    throw std::runtime_error("SCF star exceeds the mass-shedding limit");
-            } else if (mirror) {
-                model.star[1] = model.star[0];
-                model.star[1].center *= -1;
-                model.binding *= 2;
-                model.kinetic *= 2;
-                model.pressureIntegral *= 2;
-            }
-            for (int s = 0; s < (p.binary ? 2 : 1); ++s) {
-                auto& a = model.star[s];
-                if (!positive(a.mass))
-                    throw std::runtime_error("Invalid SCF component mass");
-                a.center /= a.mass;
-                if (a.eos.coreIndex && !(a.coreMass > 0 && a.coreMass < a.mass))
-                    throw std::runtime_error("SCF core or envelope is unresolved");
-            }
-            if (!positive(-model.binding) || !positive(model.pressureIntegral))
-                throw std::runtime_error("Invalid SCF binding energy or integrated pressure");
-            model.virialError = std::abs(
-                (2 * model.kinetic + 3 * model.pressureIntegral + model.binding) / model.binding);
-        }
+#include "scf_finish.ipp"
 
         // Conservative second-order prolongation of cell averages. Minmod
         // keeps each of the eight children nonnegative, even at the surface.
@@ -743,11 +721,11 @@ namespace {
         void centers() {
             auto const t = measure(model.density);
             if (!positive(t.sum[0]) || !positive(t.sum[1]) ||
-                !(std::abs(t.total() * volume / mass - 1) < 1.e-9))
+                !(std::abs(t.total() * volume / gasMass() - 1) < 1.e-9))
                 throw std::runtime_error("Invalid mass in SCF continuation");
             for (int s = 0; s < 2; ++s) {
-                target[s] = t.sum[s] * volume;
-                center[s] = t.moment[s] / t.sum[s];
+                target[s] = t.sum[s] * volume + model.star[s].particle.mass;
+                center[s] = centroid(t, s);
             }
         }
 
@@ -786,10 +764,11 @@ namespace {
                 defect[0] += g.left * error;
                 defect[1] += g.right * error;
             }
-            trialRatio = raw.ratio();
-            model.defect = std::max({defect[0] * volume / target[0], defect[1] * volume / target[1],
-                std::abs(trialRatio * target[0] / target[1] - 1),
-                std::abs(model.l1.x - oldPlane) / (n * h)});
+            trialRatio = massRatio(raw);
+            model.defect =
+                std::max({defect[0] * volume / gasTarget()[0], defect[1] * volume / gasTarget()[1],
+                    std::abs(trialRatio * target[0] / target[1] - 1),
+                    std::abs(model.l1.x - oldPlane) / (n * h)});
             if (!std::isfinite(model.defect))
                 throw std::runtime_error("Invalid SCF mass defect");
             return next;
@@ -809,7 +788,7 @@ namespace {
                     if (model.defect < 1.e-4)
                         break;
                 }
-                auto const scales = measure(model.density).scales(target, volume);
+                auto const scales = measure(model.density).scales(gasTarget(), volume);
                 for (int i = 0; i < n; ++i) {
                     double const a = factor(i, scales);
                     for (int j = m; j < n; ++j)
