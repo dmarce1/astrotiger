@@ -76,9 +76,11 @@ namespace {
         }
         Oxygen balance{};
         MolecularIon coIon, ohIon, waterIon;
+        MolecularIon odIon, hdoIon, d2oIon;
         if (gas.bindsOxygen()) {
             double co = gas.co.association, oh = gas.oh.association, water = gas.h2o.association;
-            if (gas.oxygenIons) {
+            double od = gas.od.association, hdo = gas.hdo.association, d2o = gas.d2o.association;
+            if (gas.oxygenIons || gas.heavyOxygenIons) {
                 // Each ion releases exactly one electron. Use the same
                 // shifted potential and exponent guard as the H ladder.
                 double const factor = std::exp(std::clamp(-offset, -200., 200.));
@@ -86,6 +88,11 @@ namespace {
                 co = coIon.combine(gas.co, gas.coPlus, coIonization, t, factor, slope);
                 oh = ohIon.combine(gas.oh, gas.ohPlus, ohIonization, t, factor, slope);
                 water = waterIon.combine(gas.h2o, gas.h2oPlus, waterIonization, t, factor, slope);
+                if (gas.heavyOxygenIons) {
+                    od = odIon.combine(gas.od, gas.odPlus, odIonization, t, factor, slope);
+                    hdo = hdoIon.combine(gas.hdo, gas.hdoPlus, hdoIonization, t, factor, slope);
+                    d2o = d2oIon.combine(gas.d2o, gas.d2oPlus, d2oIonization, t, factor, slope);
+                }
             }
             balance = {gas.carbon, gas.oxygen, gas.h, co * carbon.atom * oxygen.atom,
                 oh * h.atom * oxygen.atom, water * gas.h * h.atom * h.atom * oxygen.atom};
@@ -95,9 +102,16 @@ namespace {
             }
             if (gas.od.association > 0) {
                 balance.deuterium = gas.d;
-                balance.kOD = gas.od.association * d.atom * oxygen.atom;
-                balance.kHDO = gas.hdo.association * h.atom * d.atom * oxygen.atom;
-                balance.kD2O = gas.d2o.association * gas.d * d.atom * d.atom * oxygen.atom;
+                balance.kOD = od * d.atom * oxygen.atom;
+                balance.kHDO = hdo * h.atom * d.atom * oxygen.atom;
+                balance.kD2O = d2o * gas.d * d.atom * d.atom * oxygen.atom;
+                if (gas.heavyOxygenIons) {
+                    // Each molecule uses just one ionization channel.
+                    double const hdO = d.atom * oxygen.atom;
+                    balance.kH2DO = gas.h2doPlus.association * h.atom * h.ion * hdO;
+                    balance.kHD2O = gas.hd2oPlus.association * d.atom * h.ion * hdO;
+                    balance.kD3O = gas.d3oPlus.association * gas.d * gas.d * d.atom * d.ion * hdO;
+                }
             }
             if (gas.h > 0 || balance.deuterium > 0)
                 light.oxygen = &balance;
@@ -210,6 +224,7 @@ namespace {
         Oxygen::Balance o{};
         Response coRate{}, ohRate{}, waterRate{}, oRate{};
         Response odRate{}, hdoRate{}, d2oRate{}, hydroniumRate{};
+        Response h2doRate{}, hd2oRate{}, d3oRate{};
         double hSlope = 0, dSlope = 0;
         if (gas.bindsOxygen()) {
             o = balance.at(x, y);
@@ -229,6 +244,15 @@ namespace {
                 odRate = d.neutral + oxygen.neutral + rate(gas.od);
                 hdoRate = h.neutral + d.neutral + oxygen.neutral + rate(gas.hdo, 2);
                 d2oRate = 2 * d.neutral + oxygen.neutral + rate(gas.d2o, 2);
+                if (gas.heavyOxygenIons) {
+                    odRate = odRate + odIon.positive * odIon.change;
+                    hdoRate = hdoRate + hdoIon.positive * hdoIon.change;
+                    d2oRate = d2oRate + d2oIon.positive * d2oIon.change;
+                    h2doRate = h.neutral + d.neutral + h.positive + oxygen.neutral + rate(gas.h2doPlus, 3);
+                    hd2oRate = 2 * d.neutral + h.positive + oxygen.neutral + rate(gas.hd2oPlus, 3);
+                    d3oRate = 2 * d.neutral + d.positive + oxygen.neutral + rate(gas.d3oPlus, 3);
+                    bound = bound + o.h2do * h2doRate + o.hd2o * hd2oRate + o.d3o * d3oRate;
+                }
                 bound = bound + o.od * odRate + o.hdo * hdoRate + o.d2o * d2oRate;
             }
             if (gas.oxygenIons)
@@ -246,6 +270,9 @@ namespace {
                         o.d2o * (r + (-1) * d2oRate);
                 if (gas.oxygenIons)
                     sum = sum + o.hydronium * (r + (-1) * hydroniumRate);
+                if (gas.heavyOxygenIons)
+                    sum = sum + o.h2do * (r + (-1) * h2doRate) + o.hd2o * (r + (-1) * hd2oRate) +
+                        o.d3o * (r + (-1) * d3oRate);
                 return (1 / o.denominator) * sum;
             };
             u = u + o.hOH * (ohRate + oRate) + o.hWater * relative(waterRate);
@@ -256,6 +283,11 @@ namespace {
             }
             if (gas.oxygenIons)
                 u = u + o.hHydronium * relative(hydroniumRate);
+            if (gas.heavyOxygenIons) {
+                auto const q = relative(h2doRate), r = relative(hd2oRate);
+                u = u + o.hH2DO * q + o.hHD2O * r;
+                v = v + o.dH2DO * q + o.dHD2O * r + o.dD3O * relative(d3oRate);
+            }
             o.addSlopes(hx, hy, dx, dy);
         }
         double const det = hx * dy - hy * dx;
@@ -309,6 +341,10 @@ namespace {
             Response const lc = (-balance.kCO * gas.oxygen * o.o * o.c) * (coRate + lo);
             result.freeCarbon = o.c;
             result.freeOxygen = o.o;
+            auto const ionize = [&](Moment const& ion, double threshold) {
+                add(result.charge, ion, abar);
+                add(result.energy, ion, avo * k * threshold);
+            };
             Response const co = o.c * (coRate + lo);
             Response const oh = ohRate + lx + lo;
             Response const water = waterRate + 2 * lx + lo;
@@ -320,10 +356,6 @@ namespace {
                 // Hydronium carries the proton threshold. The other ions
                 // carry the ionization energy of their neutral molecule.
                 add(charged, result.h3oPlus, 1);
-                auto const ionize = [&](Moment const& ion, double threshold) {
-                    add(result.charge, ion, abar);
-                    add(result.energy, ion, avo * k * threshold);
-                };
                 ionize(result.coPlus, coIonization);
                 ionize(result.ohPlus, ohIonization);
                 ionize(result.h2oPlus, waterIonization);
@@ -332,7 +364,20 @@ namespace {
                 result.oh = oh.population(gas.oxygen * o.oh);
                 result.h2o = water.population(gas.oxygen * o.water);
             }
-            if (balance.deuterium > 0) {
+            if (gas.heavyOxygenIons) {
+                odIon.split(odRate + ly + lo, gas.oxygen * o.od, result.od, result.odPlus);
+                hdoIon.split(hdoRate + lx + ly + lo, gas.oxygen * o.hdo, result.hdo, result.hdoPlus);
+                d2oIon.split(d2oRate + 2 * ly + lo, gas.oxygen * o.d2o, result.d2o, result.d2oPlus);
+                result.h2doPlus = (h2doRate + 2 * lx + ly + lo).population(gas.oxygen * o.h2do);
+                result.hd2oPlus = (hd2oRate + lx + 2 * ly + lo).population(gas.oxygen * o.hd2o);
+                result.d3oPlus = (d3oRate + 3 * ly + lo).population(gas.oxygen * o.d3o);
+                ionize(result.odPlus, odIonization);
+                ionize(result.hdoPlus, hdoIonization);
+                ionize(result.d2oPlus, d2oIonization);
+                add(charged, result.h2doPlus, 1);
+                add(charged, result.hd2oPlus, 1);
+                add(charged, result.d3oPlus, 1);
+            } else if (balance.deuterium > 0) {
                 result.od = (odRate + ly + lo).population(gas.oxygen * o.od);
                 result.hdo = (hdoRate + lx + ly + lo).population(gas.oxygen * o.hdo);
                 result.d2o = (d2oRate + 2 * ly + lo).population(gas.oxygen * o.d2o);
@@ -619,6 +664,14 @@ namespace {
                 correct(gas.hdo, eq.hdo, 2);
                 correct(gas.d2o, eq.d2o, 2);
             }
+            if (gas.heavyOxygenIons) {
+                correct(gas.odPlus, eq.odPlus);
+                correct(gas.hdoPlus, eq.hdoPlus, 2);
+                correct(gas.d2oPlus, eq.d2oPlus, 2);
+                correct(gas.h2doPlus, eq.h2doPlus, 3);
+                correct(gas.hd2oPlus, eq.hd2oPlus, 3);
+                correct(gas.d3oPlus, eq.d3oPlus, 3);
+            }
         }
         if (gas.h > 0)
             correct(gas.h2, eq.h2);
@@ -686,6 +739,8 @@ namespace {
 
 bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, double rho,
     double t, SahaState& s) {
+    if (h.sahaDeuteratedOxygenIons && !(h.sahaDeuteratedOxygen && h.sahaOxygenIons))
+        return false;
     if ((h.sahaDeuteratedOxygen || h.sahaOxygenIons) && !h.sahaOxygenMolecules)
         return false;
     if ((h.sahaHeliumHydrides || h.sahaLithiumHydrides || h.sahaOxygenMolecules) &&
@@ -733,6 +788,12 @@ bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, doubl
     s.ohPlusFraction = eq.ohPlus.value / totalO;
     s.h2oPlusFraction = eq.h2oPlus.value / totalO;
     s.h3oPlusFraction = eq.h3oPlus.value / totalO;
+    s.odPlusFraction = eq.odPlus.value / totalO;
+    s.hdoPlusFraction = eq.hdoPlus.value / totalO;
+    s.d2oPlusFraction = eq.d2oPlus.value / totalO;
+    s.h2doPlusFraction = eq.h2doPlus.value / totalO;
+    s.hd2oPlusFraction = eq.hd2oPlus.value / totalO;
+    s.d3oPlusFraction = eq.d3oPlus.value / totalO;
     // The remaining fractions count H + D nuclei.
     double const totalH = h2.abundance() > 0 ? h2.abundance() : 1;
     s.h2Fraction = 2 * eq.h2.value / totalH;
@@ -760,7 +821,9 @@ bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, doubl
         2 * (eq.h3Plus.value + eq.h2dPlus.value + eq.hd2Plus.value + eq.d3Plus.value) +
         eq.co.value + eq.oh.value + 2 * eq.h2o.value +
         eq.od.value + 2 * (eq.hdo.value + eq.d2o.value) +
-        eq.coPlus.value + eq.ohPlus.value + 2 * eq.h2oPlus.value + 3 * eq.h3oPlus.value;
+        eq.coPlus.value + eq.ohPlus.value + 2 * eq.h2oPlus.value + 3 * eq.h3oPlus.value +
+        eq.odPlus.value + 2 * (eq.hdoPlus.value + eq.d2oPlus.value) +
+        3 * (eq.h2doPlus.value + eq.hd2oPlus.value + eq.d3oPlus.value);
     s.molecularWeight = h.abar / (1 + z - loss * h.abar);
     s.eta = eta.value;
     s.ionizationEnergy = u.value;
