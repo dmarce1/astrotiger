@@ -33,6 +33,33 @@ if(BUILD_TESTING AND OCTOII_AMR_LAUNCHER)
     wave_rk_tail.ref wave_ader_tail.ref wave_rk_solo.h5 wave_ader_solo.h5)
   set_tests_properties(AmrDistributed.MhdWaveClean PROPERTIES FIXTURES_CLEANUP MhdWaveFiles)
 
+  if(OCTOII_AMR_THREE_LAUNCHER)
+    separate_arguments(wave_three NATIVE_COMMAND "${OCTOII_AMR_THREE_LAUNCHER}")
+    set(wave_options ${amr_hpx_options})
+    list(TRANSFORM wave_options REPLACE "^--hpx:localities=2$" "--hpx:localities=3")
+    foreach(phase IN ITEMS Write Return)
+      add_test(NAME AmrDistributed.MhdWaveThree${phase} COMMAND ${wave_three}
+        $<TARGET_FILE:check_amr_mhd_owners> ${wave_options} WaveThree${phase})
+      set_tests_properties(AmrDistributed.MhdWaveThree${phase} PROPERTIES PROCESSORS 3
+        TIMEOUT 180 ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
+    endforeach()
+    add_test(NAME AmrDistributed.MhdWaveThreeSolo COMMAND check_amr_mhd_owners
+      --hpx:threads=1 --hpx:use-process-mask WaveThreeSolo)
+    set_tests_properties(AmrDistributed.MhdWaveThreeWrite PROPERTIES
+      FIXTURES_SETUP MhdWaveThreeFiles)
+    set_tests_properties(AmrDistributed.MhdWaveThreeSolo PROPERTIES PROCESSORS 1
+      TIMEOUT 180 ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0"
+      FIXTURES_REQUIRED MhdWaveThreeFiles FIXTURES_SETUP MhdWaveThreeSolo)
+    set_tests_properties(AmrDistributed.MhdWaveThreeReturn
+      PROPERTIES FIXTURES_REQUIRED "MhdWaveThreeFiles;MhdWaveThreeSolo")
+    add_test(NAME AmrDistributed.MhdWaveThreeClean COMMAND ${CMAKE_COMMAND} -E rm -f
+      wave_rk_3.h5 wave_rk_3.ref wave_ader_3.h5 wave_ader_3.ref
+      wave_rk_3_core.h5 wave_rk_3_core.ref wave_ader_3_core.h5 wave_ader_3_core.ref
+      wave_rk_3_tail.ref wave_ader_3_tail.ref wave_rk_3_solo.h5 wave_ader_3_solo.h5)
+    set_tests_properties(AmrDistributed.MhdWaveThreeClean
+      PROPERTIES FIXTURES_CLEANUP MhdWaveThreeFiles)
+  endif()
+
   add_executable(check_amr_mhd_volume tests/check_amr_mhd_volume.cpp)
   target_link_libraries(check_amr_mhd_volume PRIVATE amr_mhd grid_io ${OCTOII_STACKTRACE_LIBRARY})
   target_compile_options(check_amr_mhd_volume PRIVATE ${CXX_FLAGS})
