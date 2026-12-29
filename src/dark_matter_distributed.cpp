@@ -115,10 +115,11 @@ class Worker {
         report_.residual = field_.solve(traffic);
         Buffers replies(sites_);
         clouds_.sample(queries, {}, false, replies, traffic);
-        if (config_.method == gravity::Method::p3m) {
+        if (gravity::particleSplit(config_.method)) {
             checked([&] {
                 detail::correctSlabs(queries, replies, config_.width, config_.length,
-                    config_.constant, [&](Vector const &x) { return clouds_.sampleOwner(x) == me_; });
+                    config_.constant, [&](Vector const &x) { return clouds_.sampleOwner(x) == me_; },
+                    config_.method);
             });
         }
         return d::exchangeGravity(std::move(replies), traffic);
@@ -137,7 +138,7 @@ class Worker {
                 }
             }
         });
-        if (config_.method == gravity::Method::p3m) {
+        if (gravity::particleSplit(config_.method)) {
             if (me_ + 1 < sites_) {
                 report_.traffic.gravityBytes += 4 * sizeof(long double) + sizeof(double);
                 ++report_.traffic.gravityPackets;
@@ -232,7 +233,7 @@ class Worker {
         for (std::size_t i = 0; i < force_.size(); ++i) {
             auto body = block_.particles[i];
             auto &g = force_[i];
-            g = config_.method == gravity::Method::p3m ?
+            g = gravity::particleSplit(config_.method) ?
                 detail::pairKick(correction.translation, g) :
                 correction.apply(body.position, g);
             detail::finishKick(body, g, kick, speed, acceleration);
@@ -246,10 +247,10 @@ class Worker {
 public:
     Worker(Parameters const &config, Block &block, Report &report, c::channel_communicator const &chain)
       : config_(config), block_(block), report_(report)
-      , field_(config.width, config.length, config.constant, 0, false, config.method,
-            config.method == gravity::Method::p3m)
+      , field_(config.width, config.length, config.constant, 0, false, gravity::meshMethod(config.method),
+            gravity::particleSplit(config.method))
       , clouds_(field_, config.width, config.length, true,
-            config.method == gravity::Method::p3m ? gravity::p3m::radius : 0)
+            gravity::particleSplit(config.method) ? gravity::p3m::radius : 0)
       , chain_(chain), force_(block.particles.size()) {}
 
     void evolve(double end) {
@@ -266,7 +267,7 @@ public:
         }
         finish(0);
         output(block_, config_, step, true, step.time == end);
-        int const stepWidth = config_.method == gravity::Method::p3m ?
+        int const stepWidth = gravity::particleSplit(config_.method) ?
             gravity::p3m::refinement * config_.width : config_.width;
         while (step.time < end) {
             step.cycle = checkpoint::nextCycle(step.cycle);
@@ -335,7 +336,7 @@ namespace problems {
 
 void runDistributedDarkMatter(dark_matter::Parameters const &config, double end) {
     using particle_run::Report;
-    amr::distributed::PeriodicPoisson::checkMethod(config.method);
+    amr::distributed::PeriodicPoisson::checkMethod(gravity::meshMethod(config.method));
     auto const sites = hpx::find_all_localities();
     if (sites.size() < 2 || config.width < 4 || !std::has_single_bit(unsigned(config.width)) ||
         config.order != 2) {

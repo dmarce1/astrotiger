@@ -647,6 +647,8 @@ void run(Options const& options) {
         runDarkMatter(options);
         return;
     }
+    if (options.gravity.solver == gravity::Method::treepm && !options.gravity.darkMatter)
+        throw std::invalid_argument("TreePM requires dark matter particles");
     bool const selfGravity = options.gravity.selfGravity || options.gravity.darkMatter;
     if (options.grid.scale.enabled() &&
         (!volume || options.grid.boxLength != 1 || selfGravity ||

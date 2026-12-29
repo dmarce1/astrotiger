@@ -113,8 +113,9 @@ Evolution::Evolution(Particles particles, int width, double length, double const
         {.boundary = gravity::Boundary::periodic,
             .order = order,
             .gravitationalConstant = constant,
-            .tolerance = 1.e-11, .method = method, .p3mClouds = method == gravity::Method::p3m})
-  , p3m_(method == gravity::Method::p3m) {
+            .tolerance = 1.e-11, .method = gravity::meshMethod(method),
+            .p3mClouds = gravity::particleSplit(method)})
+  , method_(method) {
     if (particles_.rows().empty() || width < 4) {
         throw std::invalid_argument(
             "Dark matter requires particles and at least four cells per axis");
@@ -127,7 +128,7 @@ void Evolution::solve(double kick) {
     std::fill(density.begin(), density.end(), 0.);
     particles_.deposit(density, width_);
     residual_ = field_.solve(density).final.relativeResidual;
-    if (p3m_)
+    if (gravity::particleSplit(method_))
         pairKick(kick);
     else
         particles_.balanceAndKick(field_, kick);
@@ -156,7 +157,7 @@ void Evolution::pairKick(double kick) {
         return detail::PairPoint{body.position, body.mass, pairForce(storage, i)};
     }, [&](detail::PairPoint const &target, double phi) {
         energy += detail::bindingEnergy(target.mass, phi);
-    });
+    }, method_);
     pairEnergy_ = energy;
     detail::PairMoments moments;
     for (std::size_t i = 0; i < count; ++i) {
@@ -181,7 +182,7 @@ double Evolution::advance(
     if (!(remaining > 0 && std::isfinite(remaining))) {
         throw std::invalid_argument("Expected a finite positive dark matter time interval");
     }
-    double const limit = p3m_ ? detail::stepLimit(constant_, state.a,
+    double const limit = gravity::particleSplit(method_) ? detail::stepLimit(constant_, state.a,
         gravity::p3m::refinement * width_, particles_.length_, particles_.peak_,
         particles_.maxSpeed_, particles_.maxForce_) : particles_.stepLimit(constant_, state.a);
     auto const step = scale.step(state, remaining, limit);
@@ -192,7 +193,7 @@ double Evolution::advance(
     // conformal kick integrals generally differ.
     double const first = scale.advance(state, 0.5 * step.physical).conformal;
     auto const shell = view ? view->begin(step) : std::nullopt;
-    if (p3m_) {
+    if (gravity::particleSplit(method_)) {
         auto const storage = field_.scalarSource();
         std::size_t i = 0;
         for (auto body : particles_.rows()) {

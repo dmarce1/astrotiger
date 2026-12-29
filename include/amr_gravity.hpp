@@ -82,7 +82,7 @@ class PeriodicGravity {
     // Cached in particle ID order locally or on each sampling slab.
     std::vector<double> pairPhi_;
 
-    bool mixedP3m() const { return mixed_ && method_ == gravity::Method::p3m; }
+    bool mixedP3m() const { return mixed_ && gravity::particleSplit(method_); }
 
 #include "amr_gravity_p3m.inc"
 #include "amr_gravity_local.inc"
@@ -119,7 +119,7 @@ class PeriodicGravity {
             int const symmetricCycles = method_ == gravity::Method::multigrid ? 24 : 0;
             if (counts_.size() > 1) {
                 poisson_ = std::make_unique<distributed::PeriodicPoisson>(
-                    width, length_, constant_, symmetricCycles, ownerGpu_, method_);
+                    width, length_, constant_, symmetricCycles, ownerGpu_, gravity::meshMethod(method_));
                 slabs_.emplace(mesh_, *poisson_, width);
             } else {
                 solver_.reset();
@@ -127,7 +127,7 @@ class PeriodicGravity {
                     gravity::Options{.boundary = gravity::Boundary::periodic,
                         .gravitationalConstant = constant_, .tolerance = 1.e-11,
                         .symmetricCycles = symmetricCycles,
-                        .method = method_});
+                        .method = gravity::meshMethod(method_)});
             }
             width_ = width;
         }
@@ -233,7 +233,7 @@ class PeriodicGravity {
             }
             peak_ = prepare([&] {
                 if (mixedP3m())
-                    clouds.mixedCorrection(queries, correction, *traffic_, constant_);
+                    clouds.mixedCorrection(queries, correction, *traffic_, constant_, method_);
                 auto rho = poisson_->scalarSource();
                 slabs_->deposit(in, rho);
                 double const peak = batch_ ? clouds.deposit(in, rho) : 0.;
@@ -713,7 +713,9 @@ public:
       , traffic_(traffic)
       , mixed_(mixed)
       , bodies_(particles) {
-        if (traffic) distributed::PeriodicPoisson::checkMethod(method_);
+        if (!mixed_ && method_ == gravity::Method::treepm)
+            throw std::invalid_argument("TreePM requires dark matter particles");
+        if (traffic) distributed::PeriodicPoisson::checkMethod(gravity::meshMethod(method_));
         if (mesh.omega().rotating() || mesh.scale().enabled()) {
             throw std::invalid_argument("Periodic self-gravity requires a stationary mesh");
         }

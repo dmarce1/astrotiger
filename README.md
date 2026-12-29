@@ -532,6 +532,39 @@ P³M requires three dimensions. Use `--gravity.darkMatter=true` on a
 stationary periodic gas problem, or `--run.problem=cosmology_3d` for a
 mixed 2LPT start. For particle-only 2LPT use `--run.problem=dark_matter --run.mode=2lpt`.
 
+##### TreePM
+
+Select `--gravity.solver=treepm` for periodic dark matter, including
+mixed gas runs and cosmological initial conditions. For example,
+
+```sh
+./build/octoII --run.problem=dark_matter --gravity.solver=treepm --grid.cellsPerAxis=32
+./build/octoII --run.problem=sedov_3d --gravity.darkMatter=true --gravity.solver=treepm
+```
+
+Following [Bagla](https://arxiv.org/abs/astro-ph/9911025), TreePM keeps
+the Gaussian mesh filter and evaluates the short-range particle force
+with an [octree](include/treepm_tree.hpp). Outside the softened core and
+below the cutoff, a source of mass $m$ at displacement $\mathbf r$ contributes
+
+$$
+\mathbf g_\mathrm{short} = \frac{Gm\mathbf r}{r^3}
+\left[\operatorname{erfc}(u) + \frac{2u}{\sqrt{\pi}} e^{-u^2}\right],
+\qquad u = \frac{r}{2h}.
+$$
+
+The [walk](include/treepm_walk.hpp) accepts a mass at its center of mass
+only for nodes with more than 16 sources, side at most $h/4$ and side
+less than one eighth of the nearest distance to the box. Nodes touching
+the core or cutoff, or containing the target, open to finer nodes or
+individual pairs. This is an approximation. Use `p3m` for direct pairs.
+Both solvers use the same gas field, gas–particle coupling and net-force
+correction. A restart must keep the selected solver.
+
+Each locality builds its tree on the host using the existing particle
+halo. CPU and CUDA share the traversal order. No tree nodes cross
+localities. The CUDA settings below also apply to TreePM.
+
 ##### CUDA P³M
 
 In a CUDA build (`-DOCTOII_CUDA=ON` with FFTW and cuFFT), prefix any of
@@ -805,7 +838,7 @@ and [RAMSES, section 2.2](https://www.aanda.org/articles/aa/pdf/2002/13/aa1593.p
 As in [GADGET-2, equations 27–30](https://arxiv.org/pdf/astro-ph/0505010#page=11),
 each kick integrates $dt/a$ over its physical half step and the drift integrates
 $dt/a^2$ over the whole step. Each step needs one new solve after initialization.
-The mesh sets the force resolution unless [P³M](#p3m-gravity) is selected.
+The mesh sets the force resolution unless [P³M](#p3m-gravity) or [TreePM](#treepm) is selected.
 P³M adds subcell pair forces. All choices evolve collisionless particles.
 
 The [self-gravity kicks](benchmark/amr_gravity.md#force-and-torque-at-synchronization)
