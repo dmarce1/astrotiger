@@ -243,12 +243,13 @@ struct Ledger {
     }
 
     template <bool trackHeat>
-    double advance(Links const &links, Run &run, double next, auto const &observe) {
+    double advance(Links const &links, Run &run, double next, auto const &observe,
+        dust::DragSampling sampling = dust::DragSampling::leaf, std::vector<double> *deltas = nullptr) {
         Budget advected;
         auto const r = run.advance(links, next, [&](auto const &) {
             advected = totals<trackHeat>(run);
             observe();
-        });
+        }, sampling);
 
         require(r.gasUpdates == run.gas().cells(), "Wrong synchronized gas work");
         // The DG step already reports the full layout on each owner.
@@ -265,8 +266,14 @@ struct Ledger {
 
         transport += current.kinetic - advected.kinetic;
         current = totals<trackHeat>(run);
-        if constexpr (trackHeat)
-            heat += (current.energy - advected.energy) - (current.gasKinetic - advected.gasKinetic);
+        if constexpr (trackHeat) {
+            auto const gasDelta = current.gasKinetic - advected.gasKinetic;
+            heat += (current.energy - advected.energy) - gasDelta;
+            if (deltas) {
+                deltas->push_back(double(gasDelta + (current.kinetic - advected.kinetic)));
+                deltas->push_back(double(heat));
+            }
+        }
         drag += (current.energy - advected.energy) + (current.kinetic - advected.kinetic);
         return r.dt;
     }
@@ -437,6 +444,7 @@ int slip(std::string mode) {
         Links links;
         if (mode.starts_with("Seam")) seam::exercise(links, mode);
         else if (mode.starts_with("Wave")) wave::exercise(links, mode);
+        else if (mode.starts_with("Mean")) dispersion::common::check(links, mode);
         else if (mode.starts_with("Remap")) dispersion::remapCases(links, mode);
         else if (mode.starts_with("Split")) dispersion::splitCases(links, mode);
         else if (mode.starts_with("Dispersion")) dispersion::exercise(links, mode);
