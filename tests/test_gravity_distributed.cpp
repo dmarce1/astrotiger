@@ -26,6 +26,7 @@
 #include "gravity.hpp"
 #include "options.hpp"
 #include "problems.hpp"
+#include "signed_gravity_check.hpp"
 
 namespace {
 namespace dist = amr::distributed;
@@ -534,6 +535,17 @@ int run(hpx::program_options::variables_map &options) {
         for (int n : {8, 32}) {
             smoothing<dist::PeriodicPoisson>(n);
             smoothing<dist::IsolatedPoisson>(n);
+        }
+        for (auto const method : {Method::multigrid, Method::fft}) {
+            namespace sg = signed_gravity;
+            check(sg::scalar(method), "Signed periodic scalar scaling changed the field");
+            dist::PeriodicPoisson field(sg::width, 1., sg::smallG, 0, false, method);
+            dist::PeriodicPoisson control(sg::width, 1., sg::referenceG, 0, false, method);
+            check(sg::compare(field, control, field.firstPlane(), [](auto &grid, auto) {
+                dist::Result result{};
+                double const residual = grid.solve(result);
+                return std::pair{result.poissonCycles, residual};
+            }), "Signed periodic slab scaling changed the field");
         }
         check(gas_range::verify(1.), "Ordinary gas gather failed");
         check(gas_range::verify(1.6e308), "Overflow in a finite gas-cell force");
