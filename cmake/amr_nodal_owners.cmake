@@ -4,7 +4,7 @@ function(octoii_nodal_owner_check)
   if(NOT BUILD_TESTING OR NOT OCTOII_AMR_LAUNCHER)
     return()
   endif()
-  foreach(check IN ITEMS owners split)
+  foreach(check IN ITEMS owners split mixed)
     set(target check_amr_nodal_${check})
     add_executable(${target} tests/${target}.cpp)
     target_link_libraries(${target} PRIVATE amr_parallel)
@@ -14,7 +14,9 @@ function(octoii_nodal_owner_check)
     $<TARGET_FILE:check_amr_nodal_owners> ${amr_hpx_options})
   add_test(NAME AmrDistributed.NodalSplit COMMAND ${amr_launcher}
     $<TARGET_FILE:check_amr_nodal_split> ${amr_hpx_options})
-  set_tests_properties(AmrDistributed.NodalOwners AmrDistributed.NodalSplit
+  add_test(NAME AmrDistributed.NodalMixed COMMAND ${amr_launcher}
+    $<TARGET_FILE:check_amr_nodal_mixed> ${amr_hpx_options})
+  set_tests_properties(AmrDistributed.NodalOwners AmrDistributed.NodalSplit AmrDistributed.NodalMixed
     PROPERTIES PROCESSORS 2 TIMEOUT 60 ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
   add_executable(check_amr_nodal_accuracy tests/check_amr_nodal_accuracy.cpp)
   target_compile_options(check_amr_nodal_accuracy PRIVATE ${CXX_FLAGS})

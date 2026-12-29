@@ -217,10 +217,11 @@ class Coverage(unittest.TestCase):
     def test_volume_moments(self):
         for name in coverage.VOLUME_MOMENTS:
             expected = ["rad", 24, .0515] if name in coverage.GRAY_VOLUME else ["rad", 24]
-            if name in coverage.SPHERE_VOLUME:
+            if name in coverage.SPHERE_VOLUME + coverage.EQUILIBRIUM_VOLUME:
                 expected = ["rad", 12]
                 flags = coverage.options(name, *self.cases[name])
-                self.assertIn("--run.finalTime=.15", flags)
+                stop = ".15" if name in coverage.SPHERE_VOLUME else ".06"
+                self.assertIn("--run.finalTime=" + stop, flags)
                 self.assertIn("--output.interval=2", flags)
             if name in coverage.WALL_VOLUME:
                 expected = ["rad", 12]
@@ -283,6 +284,20 @@ class Coverage(unittest.TestCase):
                     *(dict(local, **{k: 1}) for k in traffic)):
             with self.subTest(report=bad), self.assertRaisesRegex(ValueError, "serial"):
                 compare(bad)
+
+    def test_equilibrium_volume(self):
+        state = dict(initial_integral=8, source_integral=.0006, escape_integral=-.0004,
+                     radiation_integral=8.001, c_over_chat=1, energy_residual=1.e-15)
+        coverage.check_equilibrium_volume(state, 8.001, .06)
+        for key in state:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_equilibrium_volume({**state, key: 2}, 8.001, .06)
+        row = dict(x=-.5, y=-.5, z=-.5, E=1, Hx=.1, Hy=.1, Hz=.1, rho=0,
+                   vx=0, vy=0, vz=0, gas_energy=0)
+        coverage.check_sphere_cell(row, 0, 2, equilibrium=True)
+        for bad in (dict(x=-1), dict(rho=.1), dict(gas_energy=1), dict(Hz=1)):
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                coverage.check_sphere_cell({**row, **bad}, 0, 2, equilibrium=True)
 
     def test_emitting_volume(self):
         self.assertEqual(coverage.SPHERE_VOLUME, tuple(f"emitting_sphere_3d_m{i}" for i in range(1, 5)))
@@ -575,6 +590,32 @@ class Traffic(unittest.TestCase):
             for key in ("energy", "deposited", "escaped", "diffusion_mean_abs_E", "rho_left"):
                 with self.subTest(name=name, key=key), self.assertRaises(ValueError):
                     coverage.inspect(name, "rad", 12, re.sub(rf"\b{key}=\S+", f"{key}=0", log), counts)
+
+    def test_ensman_spheres(self):
+        cases, _ = coverage.read_manifest()
+        for name, degree in coverage.ENSMAN.items():
+            self.assertEqual(cases[name], ["rad", 12, .05])
+            flags = coverage.options(name, *cases[name])
+            for flag in ("--grid.order=1", "--run.finalTime=200", "--amr.blockSize=4"):
+                self.assertIn(flag, flags)
+            deposit = 2e40 if name.startswith("ensman_heating") else 0
+            log = (f"problem={name} final_time=200 width=12 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=4 cells=16 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=3 cell_updates=48\n"
+                   f"angular_degree={degree}\nsteps=3 energy_residual=1e-15 c_over_chat=1 "
+                   "max_Tgas=800 rho_left=3e-11 outer_flux_factor=.7 "
+                   f"initial_energy=4e42 energy={4e42+deposit-1e39} deposited={deposit} escaped=1e39\n")
+            counts = dict(localities=2, halo_bytes=48 * (degree + 1), halo_buffers=6,
+                          transfer_bytes=66 + 64 * (degree + 2), transfer_buffers=2, remote_cells=8,
+                          mixed_faces=1, remote_mixed_faces=1, remote_active_mixed_faces=1,
+                          validation_reductions=4)
+            coverage.inspect(name, "rad", 12, log, counts)
+            for key in ("remote_active_mixed_faces", "remote_cells", "halo_bytes", "transfer_bytes"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 12, log, {**counts, key: 1 + counts[key]})
+            for key in ("energy", "deposited", "escaped", "outer_flux_factor", "rho_left"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 12, re.sub(rf"\b{key}=\S+", f"{key}=2", log), counts)
 
     def test_su_olson(self):
         cases, _ = coverage.read_manifest()
