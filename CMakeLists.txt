@@ -327,7 +327,7 @@ target_link_options(amr_hydro INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,und
 
 add_library(dust INTERFACE)
 target_link_libraries(dust INTERFACE amr_hydro)
-add_library(dust_thermal STATIC src/dust_thermal.cpp src/planck.cpp src/constants.cpp)
+add_library(dust_thermal STATIC src/dust_thermal.cpp src/dust_phase.cpp src/planck.cpp src/constants.cpp)
 target_link_libraries(dust_thermal PUBLIC dust)
 target_compile_options(dust_thermal PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
