@@ -1811,6 +1811,7 @@ if(BUILD_TESTING)
     src/amr_radiation_hydro.cpp
     tests/test_amr_parallel.cpp
     tests/test_amr_hydro.cpp
+    tests/test_amr_shadow.cpp
     tests/test_amr_ratio.cpp
     tests/test_amr_ratio_radiation.cpp
     tests/test_euler_moments.cpp

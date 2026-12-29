@@ -2591,12 +2591,16 @@ one local timestep, including all its stages.
   Sod requires a multiple of four in either layout to align the two
   discontinuities with cell boundaries. The finest width must be at most
   32768. The padded patch volume must fit in a signed 32-bit index.
-- The initial solution is projected on the base grid and then refined. This
+- By default the initial solution is projected on the base grid and then refined. This
   preserves the deposited Sedov energy and its original physical footprint.
 - At each cell interface, take the larger of the relative density and total
   energy jumps, with each jump divided by the larger adjacent mean.
   A jump at least `--amr.threshold` (default 0.08) tags both sides. A jump
   at least half this value retains existing refinement.
+- Set [`--amr.shadow=true`](docs/amr_shadow.md) to replace jump tagging for
+  periodic modal Euler runs. Start on the base mesh and compare the evolved
+  density and energy with a coarsened solution at each regrid. Set
+  `--amr.threshold` for this relative discrepancy.
 - The [default regrid schedule](#temporal-subcycling) targets four fine
   steps between checks and always uses whole synchronized cycles. An explicit
   `--amr.regridInterval` counts synchronized cycles. Zero freezes the
