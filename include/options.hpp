@@ -21,6 +21,7 @@
 #include "chemistry.hpp"
 #include "cosmology.hpp"
 #include "gravity.hpp"
+#include "lightcone_parameters.hpp"
 #include "lpt_parameters.hpp"
 #include "multigroup.hpp"
 #include "riemann_solver.hpp"
@@ -235,6 +236,8 @@ struct Options {
         int interval = 0;    // Endpoints only unless the problem specifies a cadence.
     } output;
 
+    lightcone::Parameters lightcone;
+
     struct Checkpoint {
         std::string restart;
         int interval = 100;
@@ -341,6 +344,9 @@ struct Options {
         if (run.problem == "scf")
             ar & scf;
         ar & output.enabled & output.interval;
+        ar & lightcone.enabled;
+        if (lightcone.enabled)
+            ar & lightcone.mapSize & lightcone.directory & lightcone.observerTime & lightcone.interval;
         ar & checkpoint.restart & checkpoint.interval;
         ar & mcfld.packetsPerCell & mcfld.maxPackets & mcfld.seed;
         ar & mcfld.diffusionThreshold & mcfld.subcellInterface;
