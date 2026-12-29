@@ -2,9 +2,11 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "diffusion_matrix.hpp"
+#include "flight.hpp"
 #include "mcfld/core.hpp"
 
 namespace mcfld {
@@ -37,16 +39,19 @@ struct PacketTally {
     }
 };
 
+DiffusionFaces buildEntryFaces(Grid const& grid, Config const& config, size_t owned);
+
 PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces const& faces,
     std::vector<Packet>& packets, Time dt, std::vector<double> const& fleck,
-    std::vector<VelocityVector> const& frame, size_t owned, std::vector<Ticket>* tickets = nullptr);
+    std::vector<VelocityVector> const& frame, size_t owned, std::vector<Ticket>* tickets = nullptr,
+    std::span<flight::Reference const> references = {});
 
 struct HydroBatch;
 
 enum class Partition { level, domain, morton };
 
 // The standalone numerical library and unit tests need no HPX runtime.
-// The application supplies this backend only on distributed octrees.
+// The application supplies this backend for distributed octrees and uniform CPU grids.
 class Distribution {
 public:
     virtual ~Distribution() = default;

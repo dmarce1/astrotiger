@@ -9,6 +9,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -39,7 +40,7 @@ class CoupledStep {
     double time_;
     std::size_t steps_ = 0;
 
-    double endpoint(Stamp gas, Stamp dust, double finalTime) const {
+    double endpoint(Stamp gas, Stamp dust, double finalTime, DragSampling sampling) const {
         // Share the dust CFL reduction with clock agreement. Retain a
         // donor error until all peers have reached the same vote.
         double limit = 0;
@@ -49,18 +50,23 @@ class CoupledStep {
         } catch (...) {
             error = std::current_exception();
         }
-        auto const bounds = amr::distributed::maximum(
-            {time_, finalTime, -limit, double(steps_)});
+        // Encode the per-step choice in the sign of the existing count
+        // check. Distinguish both choices at step zero without a new vote.
+        bool const common = sampling == DragSampling::gasVolume;
+        double const phase = common ? -1. - double(steps_) : double(steps_);
+        auto const bounds = amr::distributed::maximum({time_, finalTime, -limit, phase});
         double end = 0;
         Links::checked([&] {
             if (error) std::rethrow_exception(error);
+            if (common && transport_.mesh_.bins() != 1)
+                throw std::invalid_argument("Common-volume drag requires a single grain size");
             if (!gas_.partitioned() || gas_.reacting() || gas_.speciesCount() ||
                 gas_.omega().rotating() || gas_.scale().enabled() || getOptions().hydro.weno())
                 throw std::invalid_argument("Coupled dust step requires stationary resident Euler DG");
             if (!plan_.matches(gas, dust))
                 throw std::invalid_argument("Stale gas-dust overlap plan");
             if (!(std::isfinite(time_) && std::isfinite(finalTime) && time_ < finalTime &&
-                    time_ == bounds[0] && finalTime == bounds[1] && double(steps_) == bounds[3] &&
+                    time_ == bounds[0] && finalTime == bounds[1] && phase == bounds[3] &&
                     steps_ < std::numeric_limits<std::size_t>::max()))
                 throw std::invalid_argument("Inconsistent gas-dust clock");
             limit = -bounds[2];
@@ -74,7 +80,11 @@ class CoupledStep {
 public:
     CoupledStep(Gas &gas, Stamp g, LeafMesh &dust, Stamp d, Grain grain, double time = 0,
         std::size_t steps = 0)
-      : gas_(gas), transport_(dust), source_(gas, dust, grain), plan_(gas, g, dust, d),
+      : CoupledStep(gas, g, dust, d, std::span<Grain const>(&grain, 1), time, steps) {}
+
+    CoupledStep(Gas &gas, Stamp g, LeafMesh &dust, Stamp d, std::span<Grain const> grains,
+        double time = 0, std::size_t steps = 0)
+      : gas_(gas), transport_(dust), source_(gas, dust, grains), plan_(gas, g, dust, d),
         time_(time), steps_(steps) {}
 
     double time() const { return time_; }
@@ -115,7 +125,7 @@ private:
             if (!++next.revision) throw std::overflow_error("Dust revision exhausted");
             releaseScratch();
             candidate = std::make_unique<LeafMesh>(mesh.baseWidth(), mesh.maxLevel(),
-                std::move(layout), mesh.reversed());
+                std::move(layout), mesh.reversed(), mesh.bins());
         });
         if (candidate) {
             remap::transfer(links, mesh, *candidate, report);
@@ -167,8 +177,9 @@ public:
     // replies and candidate validation. It may reject by throwing. It must
     // not mutate either mesh or enter any collective.
     StepReport advance(Links const &links, Stamp gas, Stamp dust, double finalTime,
-        auto const &check) {
-        double const end = endpoint(gas, dust, finalTime);
+        auto const &check, DragSampling sampling = DragSampling::leaf) {
+        source_.checkConfiguration();
+        double const end = endpoint(gas, dust, finalTime, sampling);
         auto const updates = gas_.lastCellUpdates();
         auto const fineSteps = gas_.lastFineSteps();
         auto const bytes = gas_.payloadBytes(), packets = gas_.packets();
@@ -185,7 +196,7 @@ public:
             source_.exchangeChecked(links, plan_, gas, dust, dt, [&](DragTraffic const &traffic) {
                 result.drag = traffic;
                 check(result);
-            });
+            }, sampling);
         } catch (...) {
             // For synchronized, unforced DG, snapshotSpeeds saved every
             // owned start mode in nState_ and no substep replaced it.

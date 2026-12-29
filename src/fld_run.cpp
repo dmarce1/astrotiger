@@ -41,13 +41,17 @@ void runFld(Run const &run) {
     if (request && std::string_view(request) == "1")
         throw std::runtime_error("FLD CUDA requires a CUDA-enabled build");
 #endif
-    if (options.amr.distributed && options.amr.levels > 0 && options.radiation.groupEdges.empty()) {
+    bool const grouped = !options.radiation.groupEdges.empty();
+    bool const adaptive = options.amr.levels > 0;
+    if (options.run.mode == "reflecting" && (!adaptive || !grouped || cuda))
+        throw std::invalid_argument("Reflecting FLD requires amr.levels > 0, radiation.groupEdges and OCTOII_CUDA=0");
+    if (adaptive && (options.amr.distributed || grouped)) {
         if (!cuda) return runFldOwners(run);
-        if (!run.restart.empty() || amr::distributed::sites() < 2)
+        if (!run.restart.empty() || (options.amr.distributed && amr::distributed::sites() < 2))
             throw std::invalid_argument("CUDA FLD requires at least two distributed sites without restart. "
-                "Set OCTOII_CUDA=0 for resident gray checkpoints");
+                "Set OCTOII_CUDA=0 for resident checkpoints");
         if (run.output && run.checkpointInterval)
-            std::puts("fld_checkpoint=unavailable_on_cuda use OCTOII_CUDA=0 for resident gray checkpoints");
+            std::puts("fld_checkpoint=unavailable_on_cuda use OCTOII_CUDA=0 for resident checkpoints");
     }
     if (cuda || options.amr.distributed || options.amr.levels > 0 || options.amr.layout == "octree") {
         return runFldAmr(run, cuda);

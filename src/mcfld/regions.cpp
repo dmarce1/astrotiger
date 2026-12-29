@@ -1,6 +1,8 @@
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
+#include "distribution.hpp"
 #include "mcfld/core.hpp"
 
 namespace mcfld {
@@ -234,6 +236,50 @@ DiffusionFaces buildDiffusionFaces(Grid const& grid, Config const& config) {
             if (cut_cell::area(polygon) > Area{}) {
                 faces[cell].push_back(
                     makeFace(grid, config, cell, polygon, static_cast<int>(cell), false, -1, 0));
+            }
+        }
+    }
+    return faces;
+}
+
+// A transport patch knows only its own cells and the cells across their
+// faces. Reconstruct just the apertures a local flight can hit. Clip in the
+// original Cartesian index order, including the two images of periodic seams,
+// so an owner change cannot change a grazing ray's decision by a rounding bit.
+DiffusionFaces buildEntryFaces(Grid const& grid, Config const& config, size_t owned) {
+    DiffusionFaces faces(grid.size());
+    auto index = [&](size_t cell) {
+        auto const [x, y, z] = grid.coordinates(cell);
+        return (z * grid.ny + y) * grid.nx + x;
+    };
+    for (size_t i = 0; i < owned; ++i) {
+        if (diffusionFraction(grid, i) == 1.)
+            continue;
+        auto const& region = grid.diffusionRegion[i];
+        if (region.cut) {
+            auto section = cut_cell::section(cut_cell::box(cellLower(grid, i), grid.h), region.plane);
+            if (cut_cell::area(section) > Area{})
+                faces[i].push_back(makeFace(grid, config, i, std::move(section), int(i), false, -1, 0));
+        }
+        for (int axis = 0; axis < 3; ++axis) {
+            for (int side : {-1, 1}) {
+                int const next = grid.adjacent(i, axis, side).front();
+                if (next < 0 || diffusionFraction(grid, next) == 0.)
+                    continue;
+                size_t const j = size_t(next);
+                bool const reverse = index(j) < index(i) || (i == j && side < 0);
+                auto const first = reverse ? j : i;
+                int const sign = reverse ? -side : side;
+                auto const face = cut_cell::cartesianFace(cellLower(grid, first), grid.h, axis, sign);
+                auto const shift = imageShift(grid, first, reverse ? i : j, axis, sign);
+                auto const aperture = regionAperture(grid, j, face, reverse ? Position{} : shift, true);
+                auto entry = regionAperture(grid, i, aperture, reverse ? shift : Position{}, false);
+                if (cut_cell::area(entry) > Area{}) {
+                    if (!reverse)
+                        entry = reciprocalPolygon(std::move(entry), shift);
+                    faces[j].push_back(makeFace(grid, config, j, std::move(entry), int(i),
+                        false, axis, -side));
+                }
             }
         }
     }

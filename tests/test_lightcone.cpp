@@ -1,6 +1,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <numbers>
 #include <sstream>
 #include <stdexcept>
@@ -78,6 +79,32 @@ TEST(Lightcone, NestedProjectionInvertsRingCenters) {
     EXPECT_THROW(lightcone::nestedPixel(0, {1, 0, 0}), std::invalid_argument);
     EXPECT_EQ(lightcone::nestedPixel(8192, {0, 0, 1}), 8192 * 8192 - 1);
     EXPECT_EQ(lightcone::nestedPixel(8192, {0, 0, -1}), 8 * 8192 * 8192);
+}
+
+TEST(Lightcone, ProjectionRespectsLongitudeSeamAtBeltEdges) {
+    // The negative longitude is one ulp below a full turn after wrapping.
+    double const x = std::sqrt(5.);
+    for (int n : {1, 2, 16, 8192}) {
+        for (double z : {-2., 2.}) {
+            int const west = lightcone::nestedPixel(n, {x, -1.5e-15, z});
+            int const east = lightcone::nestedPixel(n, {x, 1.5e-15, z});
+            EXPECT_EQ(west / (n * n), z < 0 ? 11 : 3);
+            EXPECT_EQ(east / (n * n), z < 0 ? 8 : 0);
+            EXPECT_EQ(west, lightcone::nestedPixel(n, {x, -1.e-10, z}));
+            EXPECT_EQ(east, lightcone::nestedPixel(n, {x, 1.e-10, z}));
+        }
+    }
+}
+
+TEST(Lightcone, ProjectionIgnoresDirectionScale) {
+    for (double z : {-4., 1., 4.}) {
+        int const pixel = lightcone::nestedPixel(8192, {1., -2., z});
+        for (double s : {0x1p-1074, 0x1p-520, 0x1p510, 0x1p1021})
+            EXPECT_EQ(lightcone::nestedPixel(8192, {s, -2 * s, z * s}), pixel);
+    }
+    EXPECT_THROW(lightcone::nestedPixel(1, {}), std::domain_error);
+    EXPECT_THROW(lightcone::nestedPixel(1, {1, std::numeric_limits<double>::infinity(), 0}),
+        std::domain_error);
 }
 
 TEST(Lightcone, EndpointOnlyOnceAndNoApex) {

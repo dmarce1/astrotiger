@@ -22,6 +22,7 @@
 #include "checkpoint_dataset.hpp"
 #include "constants.hpp"
 #include "fld_group_owner_checkpoint.hpp"
+#include "fld_profile.hpp"
 #include "options.hpp"
 #include "pending_output.hpp"
 
@@ -178,7 +179,8 @@ void slab(Table &table, H5::PredType const &type, auto *data, hsize_t first,
 // regrid and a completed one can be valid at the same time and step.
 // Split the accepted step into two exact words for the double channel.
 template <bool Writing>
-void header(File &file, GroupSetup const &setup, Epoch &epoch, double finalTime, GroupStream &stats) {
+void header(File &file, GroupSetup const &setup, Epoch &epoch, double finalTime,
+    GroupStream &stats, RunHistory *history) {
     auto const &a = getOptions().amr;
     auto const &m = setup.medium;
     auto const &opts = setup.options;
@@ -223,6 +225,12 @@ void header(File &file, GroupSetup const &setup, Epoch &epoch, double finalTime,
             setting("pointwise_relative", setup.accuracy.relative);
             setting("pointwise_contrast", setup.accuracy.contrast);
         }
+        if (history) {
+            scalar("radiation_fld_initial_mean", history->initialMean, H5::PredType::NATIVE_DOUBLE);
+            scalar("layout_changes", history->changes, H5::PredType::NATIVE_UINT64);
+            data.insert(data.end(), {history->initialMean, double(history->changes >> 32),
+                double(std::uint32_t(history->changes))});
+        }
         Table clock;
         auto const &type = H5::PredType::NATIVE_UINT64;
         openTable<Writing>(clock, file, "epoch", type, 1, 4);
@@ -245,6 +253,11 @@ void header(File &file, GroupSetup const &setup, Epoch &epoch, double finalTime,
             require(data.at(j++) == setup.accuracy.relative, "pointwise_relative");
             require(data.at(j++) == setup.accuracy.contrast, "pointwise_contrast");
         }
+        if (history) {
+            history->initialMean = data.at(j);
+            history->changes = (std::uint64_t(data.at(j + 1)) << 32) | std::uint32_t(data.at(j + 2));
+            j += 3;
+        }
         Epoch const saved{(std::uint64_t(data.at(j)) << 32) | std::uint32_t(data.at(j + 1)),
             data.at(j + 2), int(data.at(j + 3)), int(data.at(j + 4))};
         if constexpr (Writing)
@@ -252,6 +265,8 @@ void header(File &file, GroupSetup const &setup, Epoch &epoch, double finalTime,
                 epoch.remaining == saved.remaining && epoch.patches == saved.patches, "inconsistent owners");
         epoch = saved;
         validate(setup, epoch, finalTime);
+        if (history) require(std::isfinite(history->initialMean) && history->initialMean > 0 &&
+            history->changes <= epoch.steps, "invalid FLD run history");
     });
 }
 
@@ -379,7 +394,8 @@ void restoreUniformCut(Layout &layout, int width) {
 // Each owner's cells occupy a contiguous slice of its packed state
 // even when a disk block spans patches owned by several sites.
 template <bool Writing>
-void fields(File &file, Layout const &layout, GroupSetup const &setup, auto &values, GroupStream &stats) {
+void fields(File &file, Layout const &layout, GroupSetup const &setup, auto &values,
+    GroupStream &stats, Profile *profile = nullptr) {
     auto const width = setup.width;
     auto const stride = setup.medium.bands.size() + 1;
     auto const limit = rowsPerBlock(stride);
@@ -423,7 +439,7 @@ void fields(File &file, Layout const &layout, GroupSetup const &setup, auto &val
     Table table;
     Buffer block;
     console([&] {
-        openTable<Writing>(table, file, "band_energy_heat", H5::PredType::NATIVE_DOUBLE, cells, stride);
+        if (file) openTable<Writing>(table, file, "band_energy_heat", H5::PredType::NATIVE_DOUBLE, cells, stride);
         block.resize(stride * std::min(cells, limit));
     });
     if constexpr (!Writing) collectively([&] { values.resize(stride * local); });
@@ -472,7 +488,10 @@ void fields(File &file, Layout const &layout, GroupSetup const &setup, auto &val
                 require(std::isfinite(heat) && heat > 0 && std::isfinite(pressure) && pressure > 0,
                     "invalid material energy or pressure");
             }
-            if constexpr (Writing) io();
+            if constexpr (Writing) {
+                if (file) io();
+                if (profile) profile->write(layout, width, std::span(block).first(stride * count));
+            }
         };
 
         Packets data;
@@ -524,43 +543,68 @@ void fields(File &file, Layout const &layout, GroupSetup const &setup, auto &val
     collectively([&] {
         require(complete && cursor == values.size(), "incomplete checkpoint stream");
         if (!me) {
-            table->close();
-            file->close();
+            if (file) {
+                table->close();
+                file->close();
+            }
+            if (profile) profile->out.close();
         }
     });
 }
 
 }    // namespace
 
-GroupStream GroupCheckpoint::save(GroupToken key, std::string const &path) {
+GroupStream GroupCheckpoint::save(GroupToken key, std::string const &path,
+    RunHistory const *history, std::string const &csv) {
     auto &slot = groupOwners();
     double const id = key && key == slot.key() && slot.get(key).currentGrid() ? key : 0;
-    auto const vote = d::maximum({id, -id, 0., 0.});
-    require(vote[0] && vote[0] == -vote[1], "stale write source or changed AMR options");
+    double const mode = !path.empty() + 2 * !csv.empty() + 4 * bool(history);
+    auto const vote = d::maximum({id, -id, mode, -mode});
+    require(vote[0] && vote[0] == -vote[1] && vote[2] == -vote[3] &&
+        (!path.empty() || !csv.empty()), "stale write source or inconsistent output");
     auto const &owner = slot.get(key);
     auto const setup = owner.setup();
     auto const &layout = owner.layout();
     Epoch epoch{owner.steps(), owner.time(), owner.untilRegrid(), int(layout.size())};
-    std::optional<output_detail::PendingOutput> pending;
+    std::optional<output_detail::PendingOutput> pending, text;
+    std::optional<Profile> profile;
     File file;
     console([&] {
-        require(!path.empty(), "missing output path");
-        pending.emplace(path + ".tmp");
-        file.emplace(pending->path, H5F_ACC_EXCL);
-        pending->owned = true;
+        if (!path.empty()) {
+            pending.emplace(path + ".tmp");
+            file.emplace(pending->path, H5F_ACC_EXCL);
+            pending->owned = true;
+        }
+        if (!csv.empty()) {
+            text.emplace(csv + ".tmp");
+            auto &out = profile.emplace().out;
+            profile->length = setup.length;
+            profile->groups = setup.medium.bands.size();
+            out.open(text->path, std::ios::noreplace);
+            require(out.is_open(), "unable to create FLD profile");
+            text->owned = true;
+            out.exceptions(std::ios::badbit | std::ios::failbit);
+            profile->columns();
+        }
     });
     GroupStream stats;
-    header<true>(file, setup, epoch, owner.time(), stats);
-    spectrum<true>(file, setup.medium, stats);
-    topology<true>(file, layout, epoch.patches, stats);
+    if (!path.empty()) {
+        auto copy = history ? *history : RunHistory{};
+        header<true>(file, setup, epoch, owner.time(), stats, history ? &copy : nullptr);
+        spectrum<true>(file, setup.medium, stats);
+        topology<true>(file, layout, epoch.patches, stats);
+    }
     auto data = owner.values();
-    fields<true>(file, layout, setup, data, stats);
-    console([&] { pending->publish(path); });
+    fields<true>(file, layout, setup, data, stats, profile ? &*profile : nullptr);
+    console([&] {
+        if (pending) pending->publish(path);
+        if (text) text->publish(csv);
+    });
     return stats;
 }
 
 GroupStream GroupCheckpoint::load(GroupToken key, GroupToken next, GroupSetup const &setup,
-    std::string const &path, double finalTime, Review const &review) {
+    std::string const &path, double finalTime, Review const &review, RunHistory *history) {
     auto &slot = groupOwners();
     std::optional<d::OwnerSlot<GroupOwner>::Change> change;
     if (key) {
@@ -570,7 +614,8 @@ GroupStream GroupCheckpoint::load(GroupToken key, GroupToken next, GroupSetup co
             // A stale attempt contributes zero to the same vote as a missing owner.
         }
     }
-    double const id = (key ? change.has_value() : slot.key() == 0) ? next : 0;
+    bool const valid = next && (key ? change.has_value() : slot.key() == 0);
+    double const id = valid ? double(next) + (history ? .5 : 0.) : 0.;
     auto const vote = d::maximum({id, -id, double(key), -double(key)});
     require(vote[0] && vote[0] == -vote[1] && vote[2] == -vote[3], "stale restore token or owner configuration");
 
@@ -580,7 +625,8 @@ GroupStream GroupCheckpoint::load(GroupToken key, GroupToken next, GroupSetup co
     File file;
     console([&] { file.emplace(path, H5F_ACC_RDONLY); });
     GroupStream stats;
-    header<false>(file, setup, epoch, finalTime, stats);
+    RunHistory restored;
+    header<false>(file, setup, epoch, finalTime, stats, history ? &restored : nullptr);
     spectrum<false>(file, setup.medium, stats);
     topology<false>(file, layout, epoch.patches, stats);
     collectively([&] { restoreUniformCut(layout, setup.width); });
@@ -608,6 +654,7 @@ GroupStream GroupCheckpoint::load(GroupToken key, GroupToken next, GroupSetup co
             throw std::runtime_error("Multigroup FLD restart open rejected");
         }
     }
+    if (history) *history = restored;
     return stats;
 }
 

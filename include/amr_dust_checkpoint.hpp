@@ -76,7 +76,7 @@ class DustCheckpoint {
         }
 
         std::size_t bytes() const {
-            return sizeof(parameters) + sizeof(clock) + sizeof(adaptation) +
+            return parameters.size() * sizeof(double) + sizeof(clock) + sizeof(adaptation) +
                  (gas.size() + dust.size()) * sizeof(Block);
         }
     };
@@ -132,13 +132,19 @@ class DustCheckpoint {
             if constexpr (writing) data.write(row.data(), type);
             else data.read(row.data(), type);
         };
-        // Preserve the fixed-gas v1 file. Never silently resume v2 as v1.
+        // Keep single-bin v1/v2 files intact. In v3 each additional bin
+        // appends its radius and material density in field storage order.
         bool const adaptive = config.gasInterval != 0;
+        bool const multiple = config.bins() > 1;
         if constexpr (!writing) {
-            require(!file.nameExists(adaptive ? "gas_dust_rk_v1" : "gas_dust_rk_v2"));
+            require(file.nameExists("gas_dust_rk_v1") == (!multiple && !adaptive));
+            require(file.nameExists("gas_dust_rk_v2") == (!multiple && adaptive));
+            require(file.nameExists("gas_dust_rk_v3") == multiple);
             require(file.nameExists("gas_adaptation") == adaptive);
+            h.parameters.resize(config.fixedSignature().size() + 2 * config.additionalGrains.size());
         }
-        values(adaptive ? "gas_dust_rk_v2" : "gas_dust_rk_v1", h.parameters);
+        values(multiple ? "gas_dust_rk_v3" : adaptive ? "gas_dust_rk_v2" : "gas_dust_rk_v1",
+            h.parameters);
         if (adaptive) values("gas_adaptation", h.adaptation);
         values("clock", h.clock);
         h.check(config);
@@ -184,10 +190,11 @@ class DustCheckpoint {
             double const e = mean.recoverInternalEnergy(mean.energyResidual(1 / mean[3]));
             require(e > 0 && std::isfinite(e));
         } else {
-            auto &u = mesh.state(patch)[cell];
-            transfer(u.rho);
-            for (auto &m : u.momentum) transfer(m);
-            validate(u);
+            for (auto &u : mesh.cell(patch, cell)) {
+                transfer(u.rho);
+                for (auto &m : u.momentum) transfer(m);
+                validate(u);
+            }
         }
     }
 
@@ -195,7 +202,10 @@ class DustCheckpoint {
     // pieces for a remote owner into one packet per window, without IDs.
     template <bool writing, bool gas>
     static void stream(Links const &links, H5::H5File *file, auto &mesh, CheckpointTraffic &stats) {
-        constexpr std::size_t columns = gas ? fields * modes : 4;
+        // Each dust row is a whole cell, keeping packet count independent
+        // of the number of grain sizes.
+        std::size_t columns = fields * modes;
+        if constexpr (!gas) columns = 4 * mesh.bins();
         auto const cells = std::size_t(mesh.region(0).box.volume());
         auto const count = cells * mesh.size();
         auto const &type = H5::PredType::NATIVE_DOUBLE;
@@ -329,7 +339,7 @@ public:
     // The last owner callback is a local veto only. Both meshes, their
     // plans and the phase become visible through one no-throw pointer swap.
     static CheckpointTraffic restore(Links const &links, std::unique_ptr<Run> &live,
-        std::string const &path, DustParameters config, bool reversed, auto const &check) {
+        std::string const &path, DustParameters const &config, bool reversed, auto const &check) {
         std::unique_ptr<H5::H5File> file;
         std::vector<Header> out;
         Links::checked([&] {
@@ -373,7 +383,7 @@ public:
     }
 
     static CheckpointTraffic restore(Links const &links, std::unique_ptr<Run> &live,
-        std::string const &path, DustParameters config, bool reversed = false) {
+        std::string const &path, DustParameters const &config, bool reversed = false) {
         return restore(links, live, path, config, reversed, nullptr);
     }
 };

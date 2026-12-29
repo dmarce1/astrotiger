@@ -40,10 +40,60 @@ template <class U>
 double source(U& u, double chi, double duration) {
     double const old = u[0], z = chi * duration;
     for (std::size_t k = 0; k < u.size(); ++k) {
-        double const bath = !k ? 1. : (k == 4 || k == 7 ? 1. / 3 : 0.);
+        double const bath = !k ? 1. : (k == 4 || k == 7) ? 1. / 3 :
+            (k == 16 || k == 23) ? .2 : k == 19 ? 1. / 15 : 0.;
         u[k] = (u[k] + bath * z) / (1 + z);
     }
     return u[0] - old;
+}
+
+// Contract the fifth tensor along each pair of axes. Test the cached
+// full-space flux on an off-axis state as well as vacuum and pole beams.
+bool angular() {
+    s::Closure<v::M4> closure;
+    closure.tensor.resize(1);
+    auto const check = [&](v::M4 const& u) {
+        closure.close(0, u);
+        auto const native = v::fluxes(u, false);
+        for (int a = 0; a < 3; ++a)
+            if (closure.flux(u, a, 0) != native[a]) return false;
+        if (u[0] == 0) return true;
+        auto const q = radiation::thirdMoment(u);
+        auto const& fifth = closure.tensor.front();
+        for (int i = 0; i < 3; ++i)
+            for (int j = i; j < 3; ++j)
+                for (int k = j; k < 3; ++k) {
+                    double trace = 0;
+                    for (int a = 0; a < 3; ++a) trace += fifth(i, j, k, a, a);
+                    if (!(std::abs(trace - q(i, j, k)) < 1.e-14)) return false;
+                }
+        return true;
+    };
+    // I(n) = 1 + n_x/4 - n_y/8 + n_z/16 is strictly positive on S^2.
+    v::M4 state{};
+    state[0] = 1;
+    state[1] = 1. / 12;
+    state[2] = -1. / 24;
+    state[3] = 1. / 48;
+    state[4] = state[7] = 1. / 3;
+    state[9] = 1. / 20;
+    state[10] = -1. / 120;
+    state[11] = state[15] = 1. / 240;
+    state[12] = 1. / 60;
+    state[14] = -1. / 40;
+    state[16] = state[23] = .2;
+    state[19] = 1. / 15;
+    if (!check(state) || !check({})) return false;
+    for (int a = 0; a < 3; ++a) {
+        v::M4 pole{1};
+        pole[1 + a] = -1;
+        if (a < 2) {
+            pole[4 + 3 * a] = pole[16 + 7 * a] = 1;
+            pole[9 + 5 * a] = -1;
+        }
+        if (!check(pole) || closure.tensor[0](a, a, a, a, a) != -1) return false;
+    }
+    return true;
 }
 
 // Uniform cross-check using the native global unsplit stencil, physical
@@ -254,17 +304,31 @@ bool mixed(bool tree) {
         }
         long double energy = 0;
         std::array<double,3> flux{};
-        double transverse = 0;
+        double transverse = 0, fourth = 0;
         for (int i = 0; i < int(expected.size()); ++i) {
             auto const u = rows[i];
             energy += u[0];
             ok &= rows.gas[i][3] == rho[i] && difference(u, expected[i]) < 2.e-11;
             for (int a = 0; a < 3; ++a) flux[a] = std::max(flux[a], std::abs(u[a+1]));
             if constexpr (order<U> > 1) transverse = std::max(transverse, std::abs(u[5]));
+            if constexpr (order<U> == 4) {
+                int const x = i % n, y = i / n % n;
+                auto const oppositeX = rows[i + n - 1 - 2 * x];
+                auto const oppositeY = rows[i + n * (n - 1 - 2 * y)];
+                fourth = std::max(fourth, std::min(std::abs(u[17]), std::abs(u[18])));
+                ok &= std::abs(u[17] + oppositeX[17]) < 2.e-11 &&
+                    std::abs(u[17] + oppositeY[17]) < 2.e-11 &&
+                    std::abs(u[18] + oppositeX[18]) < 2.e-11 &&
+                    std::abs(u[18] - oppositeY[18]) < 2.e-11;
+            }
         }
         energy *= 64.L * job.ratio / (n*n*n);
         ok &= flux[0] > 0 && std::abs(flux[0]-flux[1]) < 2.e-11 && std::abs(flux[0]-flux[2]) < 2.e-11;
         if constexpr (order<U> > 1) ok &= transverse > 0;
+        if constexpr (order<U> == 4) {
+            ok &= fourth > 1.e-10;
+            std::printf("M4 common off-axis Rxxxy/Rxxxz peak=%.9g\n", fourth);
+        }
         ok &= std::abs(energy + rows.escape - rows.source) < 1.e-12 &&
             std::abs(rows.source - ref.emitted) < 2.e-11 && std::abs(rows.escape - esc) < 2.e-11;
         std::printf("sphere M%d tree=%d max=%.3g seam=%.6g src=%.12Lg escape=%.8Lg "
@@ -278,6 +342,15 @@ bool mixed(bool tree) {
             ok &= peak > 0 && stats.active > 0 && stats.faces >= stats.mixed && stats.mixed > 0 &&
                 stats.bytes > 0 && stats.packets > 0 && stats.outputPackets == d::sites()-1;
         else ok &= !stats.active && !stats.mixed && !stats.bytes && !stats.packets;
+    }
+    if constexpr (order<U> == 4) {
+        if (root && d::sites() > 1) {
+            // W12 B2, six accepted steps plus one rejected trial. Count
+            // deduplicated angular donors, excluding the final report.
+            auto const donors = d::sites() == 2 ? (tree ? 517 : 1106) : (tree ? 845 : 2042);
+            ok &= stats.bytes == 7 * donors * U{}.size() * sizeof(double);
+            ok &= stats.packets == 7 * d::sites() * (d::sites() - 1);
+        }
     }
     return ok;
 }
@@ -321,7 +394,7 @@ bool negative() {
     return ok;
 }
 
-bool verify() {
+bool verify(bool fourth) {
     bool ok = negative();
     auto const check = [&]<class U>() {
         for (bool mode : {false,true}) {
@@ -329,6 +402,11 @@ bool verify() {
             ok &= mixed<U>(mode);
         }
     };
+    if (fourth) {
+        ok &= angular();
+        check.operator()<v::M4>();
+        return ok;
+    }
     check.operator()<v::M1>();
     check.operator()<v::M2>();
     check.operator()<v::M3>();
@@ -345,15 +423,17 @@ int main(int argc, char** argv) {
     hpx::program_options::options_description options("Cartesian emitting sphere");
     options.add_options()("sites", hpx::program_options::value<int>()->default_value(1),
         "Expected number of HPX localities");
+    options.add_options()("m4", "Run the full angular M4 controls");
     params.desc_cmdline = options;
     return hpx::init([](hpx::program_options::variables_map& vm) {
         auto const sites = amr::distributed::sites();
         bool ok = sites <= 3 && int(sites) == vm["sites"].as<int>();
         if (ok) {
+            bool const fourth = vm.count("m4");
             std::vector<hpx::future<bool>> results;
             for (auto const& peer : hpx::find_remote_localities())
-                results.push_back(hpx::async<checkSphereAction>(peer));
-            ok = sphere_test::verify();
+                results.push_back(hpx::async<checkSphereAction>(peer, fourth));
+            ok = sphere_test::verify(fourth);
             for (auto& result : results) ok &= result.get();
         }
         hpx::finalize();

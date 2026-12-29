@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -17,6 +18,7 @@ struct CgResult {
     int iterations;
     double initialNorm, recursiveNorm;
     unsigned cudaSites = 0;
+    std::uint64_t ghostValues = 0, ghostReads = 0;
 };
 
 // The packed vector contains b on entry and the stage solution on return.

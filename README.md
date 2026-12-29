@@ -913,19 +913,20 @@ contribution to mean momentum is $\sum_i m_i p_i/L^3$.
 
 ### Hydrodynamics
 
-Use [finite-volume WENO](WENO.md) with `--hydro.reconstruction=weno`.
-The default spatial discretization is modal DG.
+The default spatial discretization is modal DG. Select [nodal DG with cubic
+density bounds](#nodal-euler) with `--hydro.reconstruction=nodal` or
+[finite-volume WENO](WENO.md) with `--hydro.reconstruction=weno`.
 
 The default Newtonian mode uses the HLLC Euler solver with γ = 5/3. Sod places the
 two jumps at x = 1/4 and 3/4. The cylindrical Sedov blast follows
 [Bauer §6.6.3](https://www.imprs-hd.mpg.de/66114/thesis_bauer.pdf#page=140).
 Four central cells share unit excess energy in a gas at rest with density
 1 and pressure 10⁻⁴. The end time keeps the shock away from the periodic
-edges. The [dual-energy limiter](#whole-cell-hydro-positivity) preserves
+edges. The modal [dual-energy limiter](#whole-cell-hydro-positivity) preserves
 cell averages and bounds density, total energy and entropy tracer throughout
 each cell.
 
-The limited ideal-gas DG solvers also [preserve the first mass moment and
+The limited modal ideal-gas DG solvers also [preserve the first mass moment and
 angular momentum](benchmark/euler_moments.md) on uniform grids and across
 AMR levels. The center of mass follows the integrated momentum of the gas.
 Both balances include numerical fluxes across the periodic seams, so neither
@@ -1631,8 +1632,11 @@ For [implicit gray or multigroup flux-limited diffusion](FLD.md) on a
 periodic 3D cube, run `./build/octoII --run.problem=radiation_fld`.
 Use `--radiation.groupEdges=2,5` for three bands. Add `--amr.levels=1`
 to refine and `--amr.distributed=true` on multiple HPX localities.
-In CUDA builds, set `OCTOII_CUDA=1` on each locality for GPU transport
-and material coupling on uniform or adaptive meshes.
+Adaptive CPU multigroup FLD accepts `--run.mode=periodic` (default) or
+`--run.mode=reflecting` for zero normal flux. See [FLD restart and mesh
+options](FLD.md#adaptive-meshes-and-multiple-hpx-localities).
+For periodic runs in CUDA builds, set `OCTOII_CUDA=1` on each locality
+for GPU transport and material coupling on uniform or adaptive meshes.
 
 For the [OctoTiger benchmarks](benchmark/radiation_campaign.md), append
 `_m1`, `_m2` or `_m3` to the problem name, for example
@@ -2687,10 +2691,11 @@ refines the gas while keeping radiation uniform. The gray source uses
 volume quadrature on the finer cell at every overlap. Physical boundary
 examples, multigroup problems and MMS keep their existing solvers.
 
-[Single-size dust](DUST.md) advances on a separate periodic finite-volume
-grid. It exchanges momentum and heat with the gas through implicit Epstein
-drag. Use `dust_hydro` for gas and dust alone, or pass the existing coupled
-Euler and M1 driver to `dust::Hydro::advanceWith` for three independent meshes.
+[Dust](DUST.md) advances a runtime list of grain sizes on one periodic
+finite-volume grid. All sizes exchange momentum with the gas in a single
+implicit Epstein solve. Drag heats the gas. Run `dust_hydro 4 8 0.001 2 0.05 8`
+for eight sizes, or pass the existing Euler and M1 driver to
+`dust::Hydro::advanceWith` for three independent meshes.
 
 ### Rigid rotation of the 3D mesh
 
@@ -3185,6 +3190,63 @@ includes the fluid, potentials, gradients, $\dot\Psi$ and $K$. The summary
 reports peak speed along $x$, potential amplitudes, $\max|\Phi-\Psi|$ and
 the relative baryon mass change corrected for atmosphere resets.
 
+## Scalar-vector-tensor gravity with Valencia GRHD
+
+```sh
+./build/octoII --run.problem=grhd_svt --grid.order=3 --grid.cellsPerAxis=32
+./build/octoII --run.problem=grhd_svt_2d
+./build/octoII --run.problem=grhd_svt_3d
+```
+
+These periodic, single-locality problems require local FFTW3 in every
+dimension. They add frame dragging and gravitational radiation to the scalar
+Poisson gauge above. The harmonic 1PM and scalar-only options remain available.
+The linearized metric with $G=c=1$ is
+
+$$
+ds^2=-(1+2\Phi)dt^2+2b_i\,dx^i dt+
+[(1-2\Psi)\delta_{ij}+h^{TT}_{ij}]\,dx^i dx^j .
+$$
+
+Following [Flanagan & Hughes, Eqs. (2.62)–(2.65)](https://arxiv.org/pdf/gr-qc/0501041#page=11),
+set $\Theta=-2\Psi$, $\Xi_i=b_i$ and $T_{0i}=-J_i$. The two scalar
+constraints are unchanged. For each nonzero spatial wave vector, define
+$P_{ij}=\delta_{ij}-k_i k_j/k^2$. The other sectors satisfy
+
+$$
+\Delta b_i=16\pi P_{ij}J_j,\qquad
+(\partial_t^2-\Delta)h^{TT}_{ij}=16\pi\left(P_{im}P_{jn}
+-\tfrac12 P_{ij}P_{mn}\right) S_{mn}.
+$$
+
+The transverse plane is two-dimensional even in a 1D run. The projection
+uses the symmetric kinetic stress $(v^i J_j+v^j J_i)/2$. Isotropic pressure
+drops out of both the scalar slip and the tensor source. Like
+[gevolution](https://arxiv.org/pdf/1604.06065#page=13), the solver separates
+the sectors in Fourier space. Here the background is flat and the transverse
+shift is constrained by momentum at every stage. The periodic solve excludes
+homogeneous modes. Vector and tensor projections also exclude Nyquist planes,
+where the signed direction of a sampled mode is ambiguous.
+
+[linear_gr::svt::Dg<D,N>](include/linear_gr_svt.hpp) supports orders 1–4.
+Supply densitized Valencia variables and optionally initial `geometry.h` and
+`geometry.dt` in the order `xx, xy, xz, yy, yz, zz`. Initialization projects
+both tensors. SSPRK3 advances two polarization amplitudes and their time
+derivatives in Fourier space with the gas. Each stage rebuilds the scalar
+potentials and shift from the updated matter, using the tensor in the spatial
+volume factor. The ADM split includes spatial derivatives of the shift and
+tensor, and $\dot h^{TT}$ in the extrinsic curvature. The algebraic split
+retains higher-order products while the field equations are linear. Use
+weak perturbations. This uniform box excludes expansion and backreaction
+of gravitational field energy.
+
+The example adds a transverse sinusoidal shear to the density mode above.
+The initial free wave data vanish. Motion sources the shift at the fundamental
+frequency and a tensor response at twice that frequency. The summary adds
+`peak_shift` and `peak_h_tt`, the largest absolute Cartesian components.
+In `<problem>.csv`, `beta_x` through `beta_z` are the covariant $b_i$.
+The six `h_*` and six `dt_h_*` columns give the reconstructed TT tensors.
+
 ## Vacuum spacetime evolution with FO-CCZ4
 
 `gauge_wave` evolves a periodic wave of amplitude 0.1 on a unit interval. It uses
@@ -3662,11 +3724,43 @@ four and order 2, 3 or 4. The outer faces copy the interior trace, so
 choose `--grid.boxLength` large enough to keep boundary effects away from
 the star for the duration of interest. The numerical atmosphere starts at
 $\rho=10^{-10}$, $p=10^{-18}$. Override both floors together using the
-Valencia controls above. The limiter acts on the full solution and can
-diffuse the surface on coarse grids.
+Valencia controls above.
 
-For this smooth core, the commands above raise the limiter threshold to
-0.95. On the default order-3, 12³ grid at $t=0.25$ this kept the relative
+Both TOV drivers use a well-balanced update by default. Following
+[Dumbser et al.](https://arxiv.org/abs/2307.06629) and
+[Gaburro et al.](https://arxiv.org/abs/2108.02960), we prescribe a
+stationary state $U_*$ and evolve with the difference of discrete residuals
+$L_h(U)-L_h(U_*)$. Here $U_*$ is the spherical star with the same
+atmosphere and projection as at initialization, with zero velocity and
+magnetic field. The poloidal seed and its gravitational effects evolve
+freely. Use `tov::Balance::standard` in `tov::evolve` for the original
+operator. Other problems retain the standard update unless they explicitly
+supply a continuous stationary reference to `Dg::stepBalanced`.
+
+The ADER predictor and corrector subtract the residual of the densitized
+flux divergence, gravitational sources and matter-coupled FO-CCZ4 evolution.
+The reference traces coincide on shared Lobatto faces, so the strong-form
+interface fluctuations already vanish there. A troubled cell subtracts
+the residual of the same first-order HLL subcells used for its update,
+including on a failed predictor retry. Each face still has one shared
+numerical flux. We resample the radial profile per element and reuse one
+element of residual storage throughout the sweep.
+
+Preserving the exact equilibrium cannot measure the order of accuracy.
+`ValenciaShock.BalancedMappedEntropyWavesConvergeAtThirdOrder` advects
+a smooth entropy wave on a fixed metric in the coordinate
+$X=x+0.1\sin(2\pi x)/(2\pi)$. The nonuniform Jacobian produces a
+momentum source. The analytic density is
+$1+0.04\sin(2\pi(X-0.3t))$ with constant pressure and physical velocity,
+and a longitudinal magnetic field for GRMHD. With order 3 at $t=0.125$,
+the proper-volume $L^1$ density error gave orders 2.96 and 2.99 for GRHD
+and 2.72 and 2.92 for GRMHD on 32, 64 and 128 elements. Both used DG
+throughout. This checks smooth perturbations separately from stellar
+surface effects and the response to the magnetic seed.
+
+The following gamma-law numbers use the earlier **standard** operator.
+The commands above raise the limiter threshold to 0.95. On the default
+order-3, 12³ grid at $t=0.25$ this kept the relative
 central density changes to +0.0096% (GRHD) and +0.0107% (GRMHD) and
 retained 96.7% of the electromagnetic energy. The final magnetic divergence
 RMS increased from $3.89\times10^{-8}$ at the usual Valencia threshold
@@ -3753,8 +3847,53 @@ On MrCharlie, the order-3 BSk24 runs to $t=2$ used a box of side 32,
 CFL 0.25 and $\Gamma_{\rm th}=1.75$. To reproduce a row, run each command
 above with `--grid.cellsPerAxis=N --grid.order=3 --run.finalTime=2`
 and `--hydro.shockThreshold=0.2`. Use `--output.interval=1` to record
-every step. The entries below are signed changes in central rest density
-as a percentage of the initial value.
+every step. With the well-balanced update, the signed central density
+changes $10^6[\rho_c(t)/\rho_c(0)-1]$ in parts per million (ppm) were
+
+| Elements per axis | Steps | GRHD (ppm) | Seeded GRMHD (ppm) | Magnetic energy retained |
+|---:|---:|---:|---:|---:|
+| 8 | 28 | 0 | −2.23832 | 79.03% |
+| 12 | 41 | 0 | −4.83424 | 94.22% |
+| 16 | 55 | 0 | −5.46072 | 99.15% |
+| 20 | 68 | 0 | −5.41294 | 99.72% |
+
+The unmagnetized GRHD central density, lapse and baryon mass remained
+unchanged at every step. The discrete Hamiltonian constraint retained its
+initial truncation error. The independent zero-field GRMHD regression also
+checks all fluid and spacetime components against the stationary state.
+
+For the seeded star the continuum response can be nonzero. To estimate
+self-convergence, let $d_N$ be the signed density change on an $N^3$ grid.
+Solve for $p$ from
+
+$$
+\frac{d_a-d_b}{d_b-d_c} =
+\frac{a^{-p}-b^{-p}}{b^{-p}-c^{-p}}.
+$$
+
+For the history comparison, replace each difference on the left by its
+time RMS, integrating the squared difference of piecewise linear histories
+on the union of both sets of time steps. For 8, 12 and 16 elements per axis
+the endpoint ratio was 4.144 ($p=3.02$) and the history ratio was 4.065
+($p=2.97$). A third-order error predicts 4.108.
+
+The finer triplet, 12, 16 and 20, does **not** confirm third order.
+The endpoint difference reverses sign (ratio $-13.11$), and the history
+ratio is 19.14. Third order predicts 2.808 for both. The last two
+histories differ by only 0.0158 ppm RMS. Their discrete initial field
+maxima differ by about 3.5%, and 160 subcell updates occur at 16 versus
+none at 20. These tests cannot isolate the cause of the rate change.
+The peak absolute relative baryon mass change after atmosphere corrections
+was below $3.2\times10^{-14}$ across all eight runs.
+
+With `--hydro.shockThreshold=1` and positivity checks still active,
+GRHD again showed zero drift at 8, 12 and 16 elements per axis.
+The seeded changes were $-2.24754$, $-4.83305$ and $-5.46072$ ppm.
+This gives $p=3.01$ at the endpoint and $p=2.96$ for the histories.
+Only the default threshold was run at 20 elements per axis.
+
+The earlier **standard** operator gave the following signed changes in
+**percent**.
 
 | Elements per axis | Steps | GRHD | GRMHD |
 |---:|---:|---:|---:|
@@ -7194,9 +7333,53 @@ C++23 templates and do not measure their performance.
 | Ryzen 9 3900X | Buffer aliasing in [face kernels](benchmark/results/dg_face_restrict_3900x.csv) and [internal sweeps](benchmark/results/dg_internal_restrict_3900x.csv), [coefficient storage](benchmark/results/dg_constants_3900x.csv) |
 | Xeon Gold 5118 | [Bernstein minimum](benchmark/results/bernstein_minimum_mrcharlie.csv), [M1 minimum theta](benchmark/results/m1_theta_mrcharlie.csv) |
 
-## Experimental nodal hydro
+## Nodal Euler
 
-The standalone [subcell flux limiting experiment](benchmark/nodal_sod.md)
-compares collocated Lobatto DG, finite volume and two local blends on periodic
-Sod tubes. Build `nodal_sod` and `nodal_tests` separately. The normal
-`octoII` executable retains its existing limiter.
+Use the [SIMD nodal DG solver](include/nodal_simd.hpp) in the main Euler
+driver on a uniform periodic unit square with one HPX locality. For example,
+run the axis-aligned Sod tube with either integrator.
+
+```sh
+./build/octoII --run.problem=sod --hydro.reconstruction=nodal --output.enabled=false
+./build/octoII --run.problem=sod --hydro.reconstruction=nodal --hydro.integrator=ader
+```
+
+The four supported problems are `sod`, `sedov` (alias `blast`),
+`kelvin_helmholtz` and `gresho`. The default mesh has 64² elements.
+`--grid.cellsPerAxis` must be at least four, divisible by four for Sod
+and even for Sedov. Each element stores a cubic polynomial on 4 × 4
+Legendre–Gauss–Lobatto nodes (`--grid.order=4`, selected automatically).
+At an aligned jump each element starts with its own one-sided trace.
+This path uses a Newtonian ideal gas with γ = 5/3, without species,
+reactions, gravity or AMR.
+
+HLLC supplies shared element fluxes. The low-order update uses local
+Lax–Friedrichs fluxes inside each element. [Cubic density bounds](benchmark/nodal_bounds.md)
+limit conservative flux corrections using curvature along each nodal line.
+The solver checks positive nodal density, raw thermal pressure and entropy
+tracer. Positivity between nodes is not guaranteed. The tracer is advected
+conservatively, so the modal tracer reset (`hydro.dualEnergy.updateSwitch`)
+does not apply. Leave that setting at its default. The pressure recovery
+fraction `hydro.dualEnergy.pressureSwitch` must be in [0,1].
+The driver reports the limited and total internal face
+counts, positivity rescales, predictor fallbacks, step retries and minima
+over accepted stages.
+
+The default `rk` uses SSPRK(10,4) at full-step CFL 3/7 on the first
+cycle and 6/7 thereafter. `ader` uses a single full-step correction at
+CFL 1/7. Both shorten the last step to the requested end time and retry
+inadmissible updates at half the attempted step, up to 12 times.
+The [tilted Sod comparison](benchmark/nodal_cubic_ader.md) covers other
+CFL schedules and a different orientation of the jumps.
+
+The usual output intervals and filenames apply. Silo variables such as
+`rho_0` hold Lobatto-weighted cell means. HDF5 checkpoints retain all
+nodes, including both traces, in a dataset named for the problem. Resume
+with `--checkpoint.restart=FILE`, the same problem, nodal reconstruction,
+width and pressure switch. Modal and nodal checkpoints have distinct formats.
+
+The [standalone Sod comparison](benchmark/nodal_sod.md) remains available
+as `nodal_sod`. Build `nodal_tests` for the operator tests. With Python 3,
+build `octoII` and `check_nodal_output`, then run
+`ctest --test-dir build -R Problems.NodalEuler --output-on-failure`
+for the Python driver regression.

@@ -41,16 +41,28 @@ namespace {
 // HEALPix equal-area projection and NESTED numbering (Gorski et al. 2005,
 // sections 4 and 5). Longitude is measured in quarter turns from +x.
 static int project(int nside, Vector const &direction) {
-    auto const [x, y, z] = direction;
+    auto [x, y, z] = direction;
+    // Only the direction matters. Leave room for the squared norm and
+    // the products in the polar projection, even for subnormal vectors.
+    double const size = std::max({std::abs(x), std::abs(y), std::abs(z)});
+    if (size < 0x1p-500 || size > 0x1p500) {
+        if (!(size > 0 && std::isfinite(size)))
+            throw std::domain_error("Invalid light-cone direction");
+        int const shift = -std::ilogb(size);
+        x = std::scalbn(x, shift);
+        y = std::scalbn(y, shift);
+        z = std::scalbn(z, shift);
+    }
     double const r = std::sqrt(x * x + y * y + z * z);
     if (!(r > 0 && std::isfinite(r)))
         throw std::domain_error("Invalid light-cone direction");
     double const mu = z / r;
     double t = x == 0 && y == 0 ? 0 : std::atan2(y, x) * (2 / std::numbers::pi);
-    if (t < 0)
-        t += 4;
-    if (t >= 4)
-        t = 0;
+    if (t < 0) {
+        // Stay west of the seam even after the belt adds half a quadrant.
+        // Otherwise 0.5 + t can round to 4.5 and select a thirteenth face.
+        t = std::min(t + 4, std::nextafter(4.5, 0.) - 0.5);
+    }
     int face, i, j;
     if (std::abs(mu) <= 2. / 3.) {
         // Ascending and descending diagonal grid lines on the equal-area belt.

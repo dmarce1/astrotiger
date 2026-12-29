@@ -54,6 +54,7 @@ struct TransportPatch final : flight::Worker {
     size_t owned;
     std::vector<VelocityVector> frame;
     std::vector<double> fleck;
+    DiffusionFaces faces;
 
     static Config settings(flight::Layout const& data) {
         Config c;
@@ -61,7 +62,17 @@ struct TransportPatch final : flight::Worker {
         c.length = make<Length>(data.length);
         c.lightSpeed = make<Velocity>(data.speed);
         c.boundary = Boundary(data.boundary);
-        c.amrLevels = 6;
+        if (data.shape[0]) {
+            c.nx = data.shape[0];
+            c.ny = data.shape[1];
+            c.nz = data.shape[2];
+            c.subcellInterface = data.subcell;
+            c.interfaceTailFraction = data.tail;
+            if (data.affine)
+                c.materialOpacity.model = OpacityModel::kramers;
+        } else {
+            c.amrLevels = 6;
+        }
         c.maxCells = 10000000;
         return c;
     }
@@ -88,30 +99,66 @@ struct TransportPatch final : flight::Worker {
 
     explicit TransportPatch(flight::Layout& layout)
       : config(settings(layout))
-      , grid(config, topology(layout))
+      , grid(config, topology(layout), true)
       , owned(grid.mesh->faces_.size())
       , frame(grid.size())
       , fleck(grid.size()) {
         for (int d = 0; d < 3; ++d)
             grid.lower[d] = make<Length>(layout.lower[d]);
-        // The trace needs only rho*kappa. Adaptive leaf extinction is
-        // constant, so store the product with unit density in this view.
+        if (layout.affine) {
+            grid.absorptionExtinction.resize(grid.size());
+            grid.scatteringExtinction.resize(grid.size());
+        }
+        // Except for prescribed cuts the material message contains rho*kappa.
         for (auto& g : grid.gas)
             g.density = make<Density>(1.);
     }
 
     flight::Result run(flight::Batch& job) override {
         if (!job.material.empty()) {
-            if (job.material.size() != grid.size())
+            bool const affine = usesMaterialOpacity(config);
+            if (job.material.size() != grid.size() ||
+                (config.subcellInterface && !affine && job.density.size() != grid.size()))
                 throw std::logic_error("MCFLD material/patch size mismatch");
             for (size_t i = 0; i < grid.size(); ++i) {
                 auto const& value = job.material[i];
-                grid.kappaAbsorption[i] = make<MassOpacity>(value[0]);
-                grid.kappaScattering[i] = make<MassOpacity>(value[1]);
+                if (affine) {
+                    grid.absorptionExtinction[i] = {make<Extinction>(value[0]), {}};
+                    grid.scatteringExtinction[i] = {make<Extinction>(value[1]), {}};
+                } else {
+                    if (config.subcellInterface)
+                        grid.gas[i].density = make<Density>(job.density[i]);
+                    grid.kappaAbsorption[i] = make<MassOpacity>(value[0]);
+                    grid.kappaScattering[i] = make<MassOpacity>(value[1]);
+                }
                 fleck[i] = value[2];
                 grid.diffusion[i] = fleck[i] < 0;
+                if (config.subcellInterface) {
+                    grid.diffusionRegion[i] = {};
+                    grid.diffusionRegion[i].fraction = grid.diffusion[i];
+                }
                 for (int d = 0; d < 3; ++d)
                     frame[i][d] = make<Velocity>(value[d + 3]);
+            }
+            for (auto const& p : job.slopes) {
+                for (int d = 0; d < 3; ++d) {
+                    grid.absorptionExtinction.at(p.cell).slope[d] = make<Extinction>(p.absorption[d]);
+                    grid.scatteringExtinction.at(p.cell).slope[d] = make<Extinction>(p.scattering[d]);
+                }
+            }
+            for (auto const& cut : job.cuts) {
+                auto& region = grid.diffusionRegion.at(cut.cell);
+                grid.diffusion[cut.cell] = 1;
+                region.cut = true;
+                region.fraction = cut.fraction;
+                region.plane.normal = cut.normal;
+                region.plane.offset = make<Length>(cut.offset);
+                for (int d = 0; d < 3; ++d)
+                    region.centroid[d] = make<Length>(cut.centroid[d]);
+            }
+            if (config.subcellInterface) {
+                faces.clear();
+                faces = buildEntryFaces(grid, config, owned);
             }
         }
         std::vector<Packet> packets;
@@ -119,17 +166,20 @@ struct TransportPatch final : flight::Worker {
         packets.reserve(job.rays.size());
         tickets.reserve(job.rays.size());
         for (auto const& ray : job.rays) {
-            if (ray.cell >= owned || grid.diffusion[ray.cell])
+            if (ray.cell >= owned || diffusionFraction(grid, ray.cell) == 1.)
                 throw std::logic_error("MCFLD photon sent to an invalid leaf");
             packets.push_back(flight::unpack(ray, ray.cell));
             tickets.push_back({ray.index, ray.events});
         }
-        auto tally = tracePackets(grid, config, {}, packets, make<Time>(job.dt),
-            fleck, frame, owned, &tickets);
+        auto tally = tracePackets(grid, config, faces, packets, make<Time>(job.dt),
+            fleck, frame, owned, &tickets, job.references);
         flight::Result result;
         result.escaped = tally.escaped.value();
         result.converted = tally.converted.value();
         result.crossings = tally.crossings;
+        result.underflows = tally.interfaceUnderflowTerminations;
+        result.encounters = tally.interfaceAnalogTailEncounters;
+        result.conversions = tally.interfaceAnalogTailConversions;
         for (uint32_t i = 0; i < grid.size(); ++i) {
             auto const& m = tally.materialMomentum[i];
             if (tally.materialEnergy[i] != Energy{} || m != MomentumVector{} ||
@@ -229,6 +279,59 @@ namespace {
         bool installed = false, touched = false, usedCuda = false;
     };
 
+    struct Geometry {
+        Position lower;
+        Length length;
+        Velocity speed;
+        Boundary boundary;
+        bool affine, subcell;
+        double tail;
+
+        bool operator==(Geometry const&) const = default;
+    };
+
+    void packMaterial(flight::Batch& batch, Shard const& shard, Grid const& grid,
+        Config const& config, std::vector<double> const& fleck,
+        std::vector<VelocityVector> const& frame) {
+        bool const affine = !grid.mesh && usesMaterialOpacity(config);
+        bool const factors = config.subcellInterface && !affine;
+        batch.material.reserve(shard.global.size());
+        if (factors)
+            batch.density.reserve(shard.global.size());
+        for (uint32_t k = 0; k < shard.global.size(); ++k) {
+            auto const i = shard.global[k];
+            bool const cut = config.subcellInterface && grid.diffusionRegion[i].cut;
+            if (cut) {
+                auto const& r = grid.diffusionRegion[i];
+                batch.cuts.push_back({k, r.fraction, r.plane.offset.value(), r.plane.normal,
+                    {r.centroid[0].value(), r.centroid[1].value(), r.centroid[2].value()}});
+            }
+            std::array<double, 6> m;
+            if (factors) {
+                batch.density.push_back(grid.gas[i].density.value());
+                m[0] = grid.kappaAbsorption[i].value();
+                m[1] = grid.kappaScattering[i].value();
+            } else {
+                auto const a = radiation_detail::absorptionPolynomial(grid, config, i);
+                auto const b = radiation_detail::scatteringPolynomial(grid, config, i);
+                m[0] = a.mean.value();
+                m[1] = b.mean.value();
+                if (affine && (a.slope != Vector3<Extinction>{} || b.slope != Vector3<Extinction>{})) {
+                    auto& p = batch.slopes.emplace_back();
+                    p.cell = k;
+                    for (int d = 0; d < 3; ++d) {
+                        p.absorption[d] = a.slope[d].value();
+                        p.scattering[d] = b.slope[d].value();
+                    }
+                }
+            }
+            m[2] = grid.diffusion[i] && !cut ? -1. : fleck[i];
+            for (int d = 0; d < 3; ++d)
+                m[d + 3] = frame[i][d].value();
+            batch.material.push_back(m);
+        }
+    }
+
     class HpxDistribution final : public Distribution {
         Partition policy;
         bool cuda;
@@ -236,6 +339,8 @@ namespace {
         std::vector<hpx::id_type> nodes = hpx::find_all_localities();
         uint64_t session;
         std::shared_ptr<LeafMesh const> current;
+        std::array<int, 3> dimensions{};
+        Geometry geometry{};
         std::vector<unsigned> owners;
         std::vector<uint32_t> local;
         std::vector<Shard> shards;
@@ -246,6 +351,12 @@ namespace {
             flight::Layout data;
             data.cuda = cuda;
             data.roots = grid.nx;
+            if (!grid.mesh) {
+                data.shape = dimensions;
+                data.affine = geometry.affine;
+                data.subcell = geometry.subcell;
+                data.tail = geometry.tail;
+            }
             data.length = c.length.value();
             data.speed = c.lightSpeed.value();
             data.boundary = int(c.boundary);
@@ -267,8 +378,12 @@ namespace {
                 auto const cell = shard.global[i];
                 for (int axis = 0; axis < 3; ++axis) {
                     for (int side : {-1, 1}) {
-                        auto const adj = grid.adjacent(cell, axis, side);
                         int& face = data.faces[i][2 * axis + (side > 0)];
+                        if (!grid.mesh) {
+                            face = translate(grid.neighbor(cell, axis, side, c.boundary));
+                            continue;
+                        }
+                        auto const adj = grid.adjacent(cell, axis, side);
                         if (adj.size() == 1) {
                             face = translate(adj.front());
                         } else {
@@ -282,7 +397,7 @@ namespace {
             }
             data.keys.reserve(shard.global.size());
             for (auto i : shard.global)
-                data.keys.push_back(key(current->leaves[i]));
+                data.keys.push_back(key(current ? current->leaves[i] : Leaf{grid.coordinates(i), 0}));
             return data;
         }
 
@@ -346,13 +461,23 @@ namespace {
         }
 
         std::vector<unsigned> const& ownership(Grid const& grid) override {
-            if (current == grid.mesh)
+            std::array<int, 3> const shape{grid.nx, grid.ny, grid.nz};
+            if (current == grid.mesh && dimensions == shape)
                 return owners;
+            if (cuda && !grid.mesh)
+                throw std::invalid_argument("Distributed uniform MCFLD requires CPU transport");
             std::vector<std::pair<uint64_t, uint32_t>> order;
-            order.reserve(grid.size());
-            for (uint32_t i = 0; i < grid.size(); ++i)
-                order.emplace_back(ordering(grid.mesh->leaves[i], policy), i);
-            std::sort(order.begin(), order.end());
+            // Level order on a uniform grid is already the native Cartesian
+            // order. Avoid an extra sort and a grid-sized temporary there.
+            if (grid.mesh || policy != Partition::level) {
+                order.reserve(grid.size());
+                for (uint32_t i = 0; i < grid.size(); ++i) {
+                    // Uniform indices need no dyadic alignment shift.
+                    auto const leaf = grid.mesh ? grid.mesh->leaves[i] : Leaf{grid.coordinates(i), 6};
+                    order.emplace_back(ordering(leaf, policy), i);
+                }
+                std::sort(order.begin(), order.end());
+            }
             for (auto& shard : shards) {
                 shard.global.clear();
                 shard.installed = false;
@@ -360,9 +485,9 @@ namespace {
             owners.resize(grid.size());
             local.resize(grid.size());
             unsigned const active = std::min<size_t>(sites(), grid.size());
-            for (size_t k = 0; k < order.size(); ++k) {
-                auto const i = order[k].second;
-                unsigned const site = k * active / order.size();
+            for (size_t k = 0; k < grid.size(); ++k) {
+                uint32_t const i = order.empty() ? uint32_t(k) : order[k].second;
+                unsigned const site = k * active / grid.size();
                 owners[i] = site;
                 auto& ids = shards[site].global;
                 local[i] = uint32_t(ids.size());
@@ -371,6 +496,7 @@ namespace {
             for (auto& shard : shards)
                 shard.owned = shard.global.size();
             current = grid.mesh;
+            dimensions = shape;
             return owners;
         }
 
@@ -396,14 +522,26 @@ namespace {
         std::vector<Packet>& packets, Time dt, std::vector<double> const& fleck,
         std::vector<VelocityVector> const& frame, Diagnostics& diagnostics) {
         ownership(grid);
+        Geometry const next{grid.lower, config.length, config.lightSpeed, config.boundary,
+            usesMaterialOpacity(config), config.subcellInterface, config.interfaceTailFraction};
+        if (geometry != next) {
+            geometry = next;
+            for (auto& shard : shards)
+                shard.installed = false;
+        }
         PacketTally tally(grid.size());
         if (packets.size() > std::numeric_limits<uint32_t>::max())
             throw std::length_error("MCFLD distributed census index overflow");
+        // Keep each original photon immutable until census for analog tail
+        // decisions. Only second and later flights need a reference on the wire.
+        bool const tails = config.subcellInterface && config.interfaceTailFraction > 0.;
+        std::vector<bool> survived(tails ? packets.size() : 0);
         std::vector<flight::Batch> work(sites());
         for (size_t i = 0; i < packets.size(); ++i) {
             auto& p = packets[i];
             work[owners[p.cell]].rays.push_back(flight::pack(p, {uint32_t(i), 0}, local[p.cell]));
-            p.energy = Energy{};
+            if (!tails)
+                p.energy = Energy{};
         }
 
         std::vector<bool> sent(sites(), false);
@@ -423,14 +561,7 @@ namespace {
                     if (!shard.installed)
                         batch.topology = build(grid, config, s);
                     if (!sent[s]) {
-                        batch.material.reserve(shard.global.size());
-                        for (auto i : shard.global) {
-                            auto const a = radiation_detail::absorptionPolynomial(grid, config, i);
-                            auto const b = radiation_detail::scatteringPolynomial(grid, config, i);
-                            batch.material.push_back({a.mean.value(), b.mean.value(),
-                                grid.diffusion[i] ? -1. : fleck[i], frame[i][0].value(),
-                                frame[i][1].value(), frame[i][2].value()});
-                        }
+                        packMaterial(batch, shard, grid, config, fleck, frame);
                         sent[s] = true;
                     }
                     shard.touched = true;
@@ -455,6 +586,9 @@ namespace {
                         throw std::logic_error("MCFLD packet owner used the wrong backend");
                     shard.usedCuda |= result.usedCuda;
                     tally.crossings += result.crossings;
+                    tally.interfaceUnderflowTerminations += result.underflows;
+                    tally.interfaceAnalogTailEncounters += result.encounters;
+                    tally.interfaceAnalogTailConversions += result.conversions;
                     tally.escaped += make<Energy>(result.escaped);
                     tally.converted += make<Energy>(result.converted);
                     for (auto const& [cell, values] : result.deposits) {
@@ -471,11 +605,18 @@ namespace {
                             if (owners[global] == s)
                                 throw std::logic_error("MCFLD migration did not change owner");
                             ray.cell = local[global];
-                            work[owners[global]].rays.push_back(ray);
+                            auto& destination = work[owners[global]];
+                            destination.rays.push_back(ray);
+                            if (tails) {
+                                auto const& start = packets.at(ray.index);
+                                destination.references.push_back({start.energy.value(), start.direction});
+                            }
                             ++diagnostics.migrations;
                             pending = true;
                         } else {
                             packets.at(ray.index) = flight::unpack(ray, global);
+                            if (tails)
+                                survived[ray.index] = true;
                         }
                     }
                 } catch (...) {
@@ -486,7 +627,15 @@ namespace {
             if (failure)
                 std::rethrow_exception(failure);
         }
-        std::erase_if(packets, [](Packet const& p) { return p.energy == Energy{}; });
+        size_t count = 0;
+        for (size_t i = 0; i < packets.size(); ++i) {
+            if (tails ? survived[i] : packets[i].energy != Energy{}) {
+                if (count != i)
+                    packets[count] = packets[i];
+                ++count;
+            }
+        }
+        packets.resize(count);
         return tally;
     }
 }    // namespace

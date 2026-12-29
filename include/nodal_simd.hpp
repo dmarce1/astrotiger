@@ -234,6 +234,7 @@ public:
     }
 
 private:
+    friend struct EulerIO;    // Checkpoint and visualize between steps using stage_ as scratch.
     using Rows = Box<D, size_t>;
 
     template <bool paired = false>

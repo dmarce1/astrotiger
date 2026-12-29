@@ -31,6 +31,7 @@ struct Settings {
     valencia::Atmosphere atmosphere{1e-10, 1e-18};
     int outputEvery = 0;
     std::ofstream *history = nullptr;
+    Balance balance = Balance::hydrostatic;
 };
 
 // A = (-y,x,0) f(p), a pressure-confined poloidal seed as in GRaM-X,
@@ -108,6 +109,23 @@ public:
 template <class Model>
 constexpr bool magnetic = std::is_same_v<Model, grmhd::Coupled>;
 
+template <class Model>
+typename Model::State atRest(Sample const &data, valencia::Eos eos) {
+    auto const &g = data.geometry;
+    if constexpr (magnetic<Model>) {
+        return {g, grmhd::fromPrimitive(g, {data.rho, {}, data.pressure, {}, 0}, eos)};
+    } else {
+        return {g, valencia::fromPrimitive(g, {data.rho, {}, data.pressure}, eos)};
+    }
+}
+
+Vector centered(Vector x, double length) {
+    for (auto &v : x) {
+        v -= 0.5 * length;
+    }
+    return x;
+}
+
 template <int N, class Model>
 void initialize(fo_ccz4::Dg<3, N, Model> &grid, Profile const &star, Settings const &s) {
     struct NoField {};
@@ -119,19 +137,12 @@ void initialize(fo_ccz4::Dg<3, N, Model> &grid, Profile const &star, Settings co
         }
     }();
     grid.initialize([&](Vector x) {
-        for (auto &v : x) {
-            v -= 0.5 * s.length;
-        }
+        x = centered(x, s.length);
         auto const data = star.sample(x);
-        auto const &g = data.geometry;
         if constexpr (magnetic<Model>) {
             seed.add(x, data.pressure, s.length);
-            return grmhd::State{g, grmhd::fromPrimitive(g,
-                {data.rho, {}, data.pressure, {}, 0}, star.eos())};
-        } else {
-            return valencia::State{g,
-                valencia::fromPrimitive(g, {data.rho, {}, data.pressure}, star.eos())};
         }
+        return atRest<Model>(data, star.eos());
     }, [&](auto &nodes) {
         if constexpr (magnetic<Model>) {
             seed.apply(nodes, s.width / s.length, s.atmosphere);
@@ -238,7 +249,15 @@ Result runModel(Profile const &star, Settings const &s) {
         if (!(r.time + dt > r.time)) {
             throw std::runtime_error("TOV timestep underflow");
         }
-        grid.step(dt);
+        if (s.balance == Balance::hydrostatic) {
+            // Only the spherical, unmagnetized star is stationary. The
+            // discrete curl and its energy must remain live perturbations.
+            grid.stepBalanced(dt, [&](Vector const &x) {
+                return atRest<Model>(star.sample(centered(x, s.length)), eos);
+            });
+        } else {
+            grid.step(dt);
+        }
         r.time += dt;
         ++r.steps;
         if (r.time >= s.finalTime || (s.history && s.outputEvery > 0 && r.steps % s.outputEvery == 0)) {
@@ -289,8 +308,10 @@ Result dispatch(bool magnetized, Profile const &star, Settings const &s) {
 } // namespace
 
 Result evolve(bool magnetized, int width, int order, double length, double finalTime, double cfl,
-    valencia::Eos eos) {
-    return dispatch(magnetized, Profile{eos}, {width, order, length, finalTime, cfl});
+    valencia::Eos eos, Balance balance) {
+    Settings s{width, order, length, finalTime, cfl};
+    s.balance = balance;
+    return dispatch(magnetized, Profile{eos}, s);
 }
 
 } // namespace tov
@@ -327,7 +348,7 @@ void runTov(Run const &run) {
             r.initial.centralDensity, d.centralLapse, d.baryonMass, dm / r.initial.baryonMass,
         r.stats.massChange, (dm - r.stats.massChange) / r.initial.baryonMass, d.maxSpeed,
         d.maxAbsK, d.hamiltonianL2, d.momentumL2, r.stats.limitedCells, r.stats.atmosphereResets);
-    std::printf(" rescaled_cells=%zu predictor_rescales=%zu predictor_fallbacks=%zu",
+    std::printf(" balance=hydrostatic rescaled_cells=%zu predictor_rescales=%zu predictor_fallbacks=%zu",
         r.stats.rescaledCells, r.stats.predictorRescales, r.stats.predictorFallbacks);
     if (eos.hybrid) {
         std::printf(" eos=bsk24 gamma_th=%.12g", eos.gamma);
