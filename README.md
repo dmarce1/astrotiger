@@ -3663,11 +3663,43 @@ four and order 2, 3 or 4. The outer faces copy the interior trace, so
 choose `--grid.boxLength` large enough to keep boundary effects away from
 the star for the duration of interest. The numerical atmosphere starts at
 $\rho=10^{-10}$, $p=10^{-18}$. Override both floors together using the
-Valencia controls above. The limiter acts on the full solution and can
-diffuse the surface on coarse grids.
+Valencia controls above.
 
-For this smooth core, the commands above raise the limiter threshold to
-0.95. On the default order-3, 12³ grid at $t=0.25$ this kept the relative
+Both TOV drivers use a well-balanced update by default. Following
+[Dumbser et al.](https://arxiv.org/abs/2307.06629) and
+[Gaburro et al.](https://arxiv.org/abs/2108.02960), we prescribe a
+stationary state $U_*$ and evolve with the difference of discrete residuals
+$L_h(U)-L_h(U_*)$. Here $U_*$ is the spherical star with the same
+atmosphere and projection as at initialization, with zero velocity and
+magnetic field. The poloidal seed and its gravitational effects evolve
+freely. Use `tov::Balance::standard` in `tov::evolve` for the original
+operator. Other problems retain the standard update unless they explicitly
+supply a continuous stationary reference to `Dg::stepBalanced`.
+
+The ADER predictor and corrector subtract the residual of the densitized
+flux divergence, gravitational sources and matter-coupled FO-CCZ4 evolution.
+The reference traces coincide on shared Lobatto faces, so the strong-form
+interface fluctuations already vanish there. A troubled cell subtracts
+the residual of the same first-order HLL subcells used for its update,
+including on a failed predictor retry. Each face still has one shared
+numerical flux. We resample the radial profile per element and reuse one
+element of residual storage throughout the sweep.
+
+Preserving the exact equilibrium cannot measure the order of accuracy.
+`ValenciaShock.BalancedMappedEntropyWavesConvergeAtThirdOrder` advects
+a smooth entropy wave on a fixed metric in the coordinate
+$X=x+0.1\sin(2\pi x)/(2\pi)$. The nonuniform Jacobian produces a
+momentum source. The analytic density is
+$1+0.04\sin(2\pi(X-0.3t))$ with constant pressure and physical velocity,
+and a longitudinal magnetic field for GRMHD. With order 3 at $t=0.125$,
+the proper-volume $L^1$ density error gave orders 2.96 and 2.99 for GRHD
+and 2.72 and 2.92 for GRMHD on 32, 64 and 128 elements. Both used DG
+throughout. This checks smooth perturbations separately from stellar
+surface effects and the response to the magnetic seed.
+
+The following gamma-law numbers use the earlier **standard** operator.
+The commands above raise the limiter threshold to 0.95. On the default
+order-3, 12³ grid at $t=0.25$ this kept the relative
 central density changes to +0.0096% (GRHD) and +0.0107% (GRMHD) and
 retained 96.7% of the electromagnetic energy. The final magnetic divergence
 RMS increased from $3.89\times10^{-8}$ at the usual Valencia threshold
@@ -3754,8 +3786,53 @@ On MrCharlie, the order-3 BSk24 runs to $t=2$ used a box of side 32,
 CFL 0.25 and $\Gamma_{\rm th}=1.75$. To reproduce a row, run each command
 above with `--grid.cellsPerAxis=N --grid.order=3 --run.finalTime=2`
 and `--hydro.shockThreshold=0.2`. Use `--output.interval=1` to record
-every step. The entries below are signed changes in central rest density
-as a percentage of the initial value.
+every step. With the well-balanced update, the signed central density
+changes $10^6[\rho_c(t)/\rho_c(0)-1]$ in parts per million (ppm) were
+
+| Elements per axis | Steps | GRHD (ppm) | Seeded GRMHD (ppm) | Magnetic energy retained |
+|---:|---:|---:|---:|---:|
+| 8 | 28 | 0 | −2.23832 | 79.03% |
+| 12 | 41 | 0 | −4.83424 | 94.22% |
+| 16 | 55 | 0 | −5.46072 | 99.15% |
+| 20 | 68 | 0 | −5.41294 | 99.72% |
+
+The unmagnetized GRHD central density, lapse and baryon mass remained
+unchanged at every step. The discrete Hamiltonian constraint retained its
+initial truncation error. The independent zero-field GRMHD regression also
+checks all fluid and spacetime components against the stationary state.
+
+For the seeded star the continuum response can be nonzero. To estimate
+self-convergence, let $d_N$ be the signed density change on an $N^3$ grid.
+Solve for $p$ from
+
+$$
+\frac{d_a-d_b}{d_b-d_c} =
+\frac{a^{-p}-b^{-p}}{b^{-p}-c^{-p}}.
+$$
+
+For the history comparison, replace each difference on the left by its
+time RMS, integrating the squared difference of piecewise linear histories
+on the union of both sets of time steps. For 8, 12 and 16 elements per axis
+the endpoint ratio was 4.144 ($p=3.02$) and the history ratio was 4.065
+($p=2.97$). A third-order error predicts 4.108.
+
+The finer triplet, 12, 16 and 20, does **not** confirm third order.
+The endpoint difference reverses sign (ratio $-13.11$), and the history
+ratio is 19.14. Third order predicts 2.808 for both. The last two
+histories differ by only 0.0158 ppm RMS. Their discrete initial field
+maxima differ by about 3.5%, and 160 subcell updates occur at 16 versus
+none at 20. These tests cannot isolate the cause of the rate change.
+The peak absolute relative baryon mass change after atmosphere corrections
+was below $3.2\times10^{-14}$ across all eight runs.
+
+With `--hydro.shockThreshold=1` and positivity checks still active,
+GRHD again showed zero drift at 8, 12 and 16 elements per axis.
+The seeded changes were $-2.24754$, $-4.83305$ and $-5.46072$ ppm.
+This gives $p=3.01$ at the endpoint and $p=2.96$ for the histories.
+Only the default threshold was run at 20 elements per axis.
+
+The earlier **standard** operator gave the following signed changes in
+**percent**.
 
 | Elements per axis | Steps | GRHD | GRMHD |
 |---:|---:|---:|---:|

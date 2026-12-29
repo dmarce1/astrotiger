@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <memory>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -179,10 +180,20 @@ class Dg {
     // A troubled cell still predicts its geometry, using piecewise constant
     // conservative data. The corrector integrates the shared HLL fluxes.
     void rates(std::size_t cell, Element const &u, Element &spare, Volume mode,
-        int timeNode, auto &source, auto &&consume) {
+        int timeNode, auto &source, Element const *balance, auto &&consume) {
         // Update the actual buffer. For conservative fields the Picard
         // iteration reuses spare directly after the flux derivative.
         auto emit = [&](int p, auto &&rate) {
+            if constexpr (differentiateFlux) {
+                if (balance) {
+                    // The troubled predictor advances geometry only. The
+                    // subcell corrector also needs the internal HLL residual.
+                    auto const count = mode == Volume::geometry ? Geometry{}.size() : rate.size();
+                    for (std::size_t f = 0; f < count; ++f) {
+                        rate[f] -= (*balance)[p][f];
+                    }
+                }
+            }
             if constexpr (!std::is_same_v<std::remove_cvref_t<decltype(source)>, std::nullptr_t>)
                 source(cell, p, timeNode, u[p], rate);
             consume(p, rate);
@@ -242,7 +253,32 @@ class Dg {
         }
     }
 
-    Predictor predict(std::size_t cell, double dt, Element *&spare, bool limited, auto &source) {
+    // Subtract the *discrete* stationary operator (arXiv:2307.06629).
+    // Reference and live states use the same metric derivatives, pressure
+    // fluxes, matter coupling and DG or finite-volume spatial operator.
+    void equilibriumRates(std::size_t cell, bool limited, auto &equilibrium, Element &balance) {
+        auto &reference = scratch_[0];
+        for (int p = 0; p < points; ++p) {
+            auto x = coordinates(cell, p);
+            if (box_.periodic) {
+                for (int d = 0; d < D; ++d) {
+                    if (x[d] == box_.length) {
+                        x[d] = 0;
+                    }
+                }
+            }
+            reference[p] = equilibrium(x);
+            System::projectEquilibrium(reference[p], parameters_);
+        }
+        // rates writes the complete nodal rates into its spare argument.
+        // External time-dependent forcing belongs only to the live solution.
+        std::nullptr_t none{};
+        rates(cell, reference, balance, limited ? Volume::subcells : Volume::dg,
+            -1, none, nullptr, [](int, State const &) {});
+    }
+
+    Predictor predict(std::size_t cell, double dt, Element *&spare, bool limited, auto &source,
+        Element const *balance) {
         auto const &u = elements_[cell];
         Predictor q;
         for (int t = 0; t < N; ++t) {
@@ -261,7 +297,7 @@ class Dg {
         }
         auto const mode = limited ? Volume::geometry : Volume::dg;
         // The first Picard iterate integrates a constant rate exactly.
-        rates(cell, u, *spare, mode, -1, source, [&](int p, State const &r) {
+        rates(cell, u, *spare, mode, -1, source, balance, [&](int p, State const &r) {
             for (int t = 0; t < N; ++t) {
                 double const scale = 0.5 * dt * (1 + Time::nodes[t]);
                 for (std::size_t f = 0; f < r.size(); ++f) {
@@ -279,7 +315,7 @@ class Dg {
                         return {};
                     }
                 }
-                rates(cell, *slice, *spare, mode, j, source, [&](int p, State const &r) {
+                rates(cell, *slice, *spare, mode, j, source, balance, [&](int p, State const &r) {
                     if constexpr (!differentiateFlux) {
                         (*spare)[p] = r;
                     }
@@ -519,9 +555,32 @@ public:
     // start of this step, otherwise use Gauss node j on the time interval.
     // The callback adds to rate and leaves the stage state unchanged.
     void step(double dt, auto &&source) {
+        advance(dt, source, nullptr);
+    }
+
+    // A continuous stationary Valencia solution sampled at Lobatto nodes.
+    // At a shared coordinate the two reference traces coincide, so the
+    // strong-form HLL and path fluctuations vanish. Open faces copy the
+    // interior. For periodic data, use the same endpoint values at 0
+    // and length. The optional applied source acts only on the live state.
+    template <class Equilibrium, class Source = std::nullptr_t>
+    void stepBalanced(double dt, Equilibrium &&equilibrium, Source &&source = nullptr)
+        requires (differentiateFlux && requires(State &u) { System::projectEquilibrium(u, parameters_); }) {
+        advance(dt, source, equilibrium);
+    }
+
+private:
+    void advance(double dt, auto &source, auto &&equilibrium) {
         requireState();
         if (!(dt > 0 && std::isfinite(dt))) {
             throw std::invalid_argument("Expected a positive finite FO-CCZ4 timestep");
+        }
+        constexpr bool balanced = !std::is_same_v<std::remove_cvref_t<decltype(equilibrium)>,
+            std::nullptr_t>;
+        std::unique_ptr<Element> balance;
+        if constexpr (balanced) {
+            // One reusable element per sweep, independent of the mesh size.
+            balance = std::make_unique_for_overwrite<Element>();
         }
         ready_ = false;
         for (std::size_t cell = 0; cell < elements_.size(); ++cell) {
@@ -531,13 +590,21 @@ public:
             if constexpr (differentiateFlux) {
                 limited = limiter_.limited(cell);
             }
-            auto q = predict(cell, dt, spare, limited, source);
+            if constexpr (balanced) {
+                equilibriumRates(cell, limited, equilibrium, *balance);
+            }
+            auto q = predict(cell, dt, spare, limited, source, balance.get());
             if constexpr (differentiateFlux) {
                 if (!q[0] && parameters_.limiter) {
                     // Retry this element with first-order HLL subcells.
                     // Freeze its original trace in time, before updating u.
                     // Both sides of each face still use a single paired flux.
                     ++limiter_.stats.predictorFallbacks;
+                    if constexpr (balanced) {
+                        if (!limited) {
+                            equilibriumRates(cell, true, equilibrium, *balance);
+                        }
+                    }
                     limited = true;
                     spare = &scratch_[N];
                     scratch_[0] = u;
@@ -554,11 +621,12 @@ public:
             bool const constant = q.front() == q.back();
             for (int t = 0; t < (constant ? 1 : N); ++t) {
                 double const scale = constant ? dt : 0.5 * dt * Time::weights[t];
-                rates(cell, *q[t], *spare, mode, constant ? -1 : t, source, [&](int p, State const &r) {
-                    for (std::size_t f = 0; f < r.size(); ++f) {
-                        u[p][f] += scale * r[f];
-                    }
-                });
+                rates(cell, *q[t], *spare, mode, constant ? -1 : t, source, balance.get(),
+                    [&](int p, State const &r) {
+                        for (std::size_t f = 0; f < r.size(); ++f) {
+                            u[p][f] += scale * r[f];
+                        }
+                    });
             }
             faces(cell, q, dt);
         }
