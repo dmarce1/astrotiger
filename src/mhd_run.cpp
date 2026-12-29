@@ -441,7 +441,9 @@ void runMHD(Run const &run) {
     bool const adaptive = amr.levels > 0 || amr.layout == "octree";
     if (adaptive && (run.name == "brio_wu" || run.name == "ryu_jones_2a"))
         return runAmrMhdTube(run);
-    if (adaptive && (run.name == "brio_wu_3d" || run.name == "ryu_jones_2a_3d"))
+    if (adaptive && (run.name == "brio_wu_3d" || run.name == "ryu_jones_2a_3d" ||
+        run.name == "orszag_tang_3d" || run.name == "mhd_blast_3d" ||
+        run.name == "mhd_blast_axis_3d" || run.name == "current_sheet_3d"))
         return runAmrVolumeMhdTube(run);
     auto const potential = [](auto const &x) { return mhd::alfvenPotential(x); };
     if (run.name == "brio_wu") {

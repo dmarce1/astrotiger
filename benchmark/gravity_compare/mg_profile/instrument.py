@@ -1,12 +1,24 @@
 """Build a private MG-only profile translation unit, never edit the source tree."""
 from pathlib import Path
+import subprocess
 import sys
 
 src = Path(sys.argv[1]) / "src"
 out = Path(sys.argv[2])
-code = (src / "amr_poisson.cpp").read_text()
-faces = (src / "amr_poisson_isolated.ipp").read_text()
-access = (src / "amr_poisson_access.ipp").read_text()
+# Profile the original collective solver even after the production port.
+# A source archive without history can supply an extracted reference tree.
+def original(name):
+    if len(sys.argv) > 3:
+        return (Path(sys.argv[3]) / name).read_text()
+    revision = "7ddecd5528957732e0e361d02382918a65e1f931"
+    return subprocess.check_output(
+        ["git", "-C", str(src), "show", f"{revision}:src/{name}"], text=True)
+
+
+code = original("amr_poisson.cpp")
+faces = original("amr_poisson_isolated.ipp")
+access = original("amr_poisson_access.ipp")
+(out / "amr_poisson_level.ipp").write_text(original("amr_poisson_level.ipp"))
 
 
 def edit(s, a, b):

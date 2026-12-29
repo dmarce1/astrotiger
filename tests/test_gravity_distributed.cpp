@@ -288,6 +288,8 @@ int run(hpx::program_options::variables_map &options) {
         isolatedMultigrid(8, 4);
         isolatedMultigrid(16, 4);
         isolatedMultigrid(16, 8);
+        // The 64 -> 32 step uses several owners even with cutoff 16.
+        isolatedMultigrid(64, 4);
         if (!dist::rank())
             std::printf("Distributed FFT gravity verified on %zu localities\n", dist::sites());
     } catch (std::exception const &e) {

@@ -1,0 +1,267 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="1056" viewBox="0 0 1120 1056" role="img" aria-labelledby="title desc">
+<title id="title">Gravity solver scaling on four Queen Bee nodes</title>
+<desc id="desc">Warm solve times including force evaluation on three grids. Direct transfers help periodic multigrid the most. HPX FFT takes less time on both boundary types. Each panel uses a logarithmic time axis.</desc>
+<rect width="1120" height="1056" fill="#fff"/>
+<g font-family="DejaVu Sans,Arial,sans-serif" fill="#162e42">
+<text x="58" y="43" font-size="28" font-weight="bold">Gravity scaling on four Queen Bee nodes</text>
+<text x="58" y="74" font-size="17">Median warm solve with all three force components, in milliseconds   /   Log scale   /   Lower is faster</text>
+<path d="M59 112 L103 112" stroke="#76828d" stroke-width="2.4" stroke-dasharray="5 4"/>
+<g transform="translate(81 112)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<text x="115" y="118" font-size="17">Original multigrid</text>
+<path d="M359 112 L403 112" stroke="#bf491a" stroke-width="2.8"/>
+<g transform="translate(381 112)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<text x="415" y="118" font-size="17">Direct multigrid</text>
+<path d="M648 112 L692 112" stroke="#097267" stroke-width="2.8"/>
+<g transform="translate(670 112)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<text x="704" y="118" font-size="17">FFT, order 2</text>
+<path d="M899 112 L943 112" stroke="#3a50bb" stroke-width="2.8"/>
+<g transform="translate(921 112)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<text x="955" y="118" font-size="17">FFT, order 4</text>
+<text x="107" y="162" font-size="19" font-weight="bold">64³    Periodic</text>
+<path d="M107 372 L500 372" stroke="#dce3e9" />
+<text x="93" y="377" text-anchor="end" font-size="14" fill="#405365">1</text>
+<path d="M107 339.4 L500 339.4" stroke="#dce3e9" />
+<text x="93" y="344.4" text-anchor="end" font-size="14" fill="#405365">3</text>
+<path d="M107 303.6 L500 303.6" stroke="#dce3e9" />
+<text x="93" y="308.6" text-anchor="end" font-size="14" fill="#405365">10</text>
+<path d="M107 271 L500 271" stroke="#dce3e9" />
+<text x="93" y="276" text-anchor="end" font-size="14" fill="#405365">30</text>
+<path d="M107 235.2 L500 235.2" stroke="#dce3e9" />
+<text x="93" y="240.2" text-anchor="end" font-size="14" fill="#405365">100</text>
+<path d="M107 202.6 L500 202.6" stroke="#dce3e9" />
+<text x="93" y="207.6" text-anchor="end" font-size="14" fill="#405365">300</text>
+<path d="M107 182 L500 182" stroke="#dce3e9" />
+<text x="93" y="187" text-anchor="end" font-size="14" fill="#405365">600</text>
+<polyline points="115,259.6 209,259 303,241.1 397,215.7 491,191.6" stroke="#76828d" stroke-width="2.4" stroke-dasharray="5 4" stroke-linejoin="round" fill="none"/>
+<g transform="translate(115 259.6)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<g transform="translate(209 259)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<g transform="translate(303 241.1)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<g transform="translate(397 215.7)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<g transform="translate(491 191.6)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<text x="115" y="395" font-size="15" text-anchor="middle">4</text>
+<text x="209" y="395" font-size="15" text-anchor="middle">8</text>
+<text x="303" y="395" font-size="15" text-anchor="middle">16</text>
+<text x="397" y="395" font-size="15" text-anchor="middle">32</text>
+<text x="491" y="395" font-size="15" text-anchor="middle">64</text>
+<polyline points="115,269.2 209,275.3 303,276.2 397,273.4 491,267.2" stroke="#bf491a" stroke-width="2.8" stroke-linejoin="round" fill="none"/>
+<g transform="translate(115 269.2)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(209 275.3)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(303 276.2)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(397 273.4)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(491 267.2)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<polyline points="115,348.7 209,359.6 303,361.1 397,347 491,328.2" stroke="#097267" stroke-width="2.8" stroke-linejoin="round" fill="none"/>
+<g transform="translate(115 348.7)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(209 359.6)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(303 361.1)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(397 347)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(491 328.2)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<polyline points="115,329 209,344.4 303,351.6 397,335 491,328.5" stroke="#3a50bb" stroke-width="2.8" stroke-linejoin="round" fill="none"/>
+<g transform="translate(115 329)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(209 344.4)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(303 351.6)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(397 335)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(491 328.5)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<text x="653" y="162" font-size="19" font-weight="bold">64³    Isolated</text>
+<path d="M653 372 L1046 372" stroke="#dce3e9" />
+<text x="639" y="377" text-anchor="end" font-size="14" fill="#405365">1</text>
+<path d="M653 339.4 L1046 339.4" stroke="#dce3e9" />
+<text x="639" y="344.4" text-anchor="end" font-size="14" fill="#405365">3</text>
+<path d="M653 303.6 L1046 303.6" stroke="#dce3e9" />
+<text x="639" y="308.6" text-anchor="end" font-size="14" fill="#405365">10</text>
+<path d="M653 271 L1046 271" stroke="#dce3e9" />
+<text x="639" y="276" text-anchor="end" font-size="14" fill="#405365">30</text>
+<path d="M653 235.2 L1046 235.2" stroke="#dce3e9" />
+<text x="639" y="240.2" text-anchor="end" font-size="14" fill="#405365">100</text>
+<path d="M653 202.6 L1046 202.6" stroke="#dce3e9" />
+<text x="639" y="207.6" text-anchor="end" font-size="14" fill="#405365">300</text>
+<path d="M653 182 L1046 182" stroke="#dce3e9" />
+<text x="639" y="187" text-anchor="end" font-size="14" fill="#405365">600</text>
+<polyline points="661,260.9 755,267.9 849,270 943,270.1 1037,263.8" stroke="#76828d" stroke-width="2.4" stroke-dasharray="5 4" stroke-linejoin="round" fill="none"/>
+<g transform="translate(661 260.9)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<g transform="translate(755 267.9)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<g transform="translate(849 270)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<g transform="translate(943 270.1)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<g transform="translate(1037 263.8)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<text x="661" y="395" font-size="15" text-anchor="middle">4</text>
+<text x="755" y="395" font-size="15" text-anchor="middle">8</text>
+<text x="849" y="395" font-size="15" text-anchor="middle">16</text>
+<text x="943" y="395" font-size="15" text-anchor="middle">32</text>
+<text x="1037" y="395" font-size="15" text-anchor="middle">64</text>
+<polyline points="661,265.5 755,274.4 849,278 943,276.4 1037,268.2" stroke="#bf491a" stroke-width="2.8" stroke-linejoin="round" fill="none"/>
+<g transform="translate(661 265.5)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(755 274.4)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(849 278)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(943 276.4)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(1037 268.2)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<polyline points="661,325 755,341.1 849,351.9 943,347.3 1037,330.4" stroke="#097267" stroke-width="2.8" stroke-linejoin="round" fill="none"/>
+<g transform="translate(661 325)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(755 341.1)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(849 351.9)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(943 347.3)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(1037 330.4)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<polyline points="661,308.3 755,325 849,339 943,337 1037,324.1" stroke="#3a50bb" stroke-width="2.8" stroke-linejoin="round" fill="none"/>
+<g transform="translate(661 308.3)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(755 325)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(849 339)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(943 337)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(1037 324.1)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<text x="107" y="446" font-size="19" font-weight="bold">128³    Periodic</text>
+<path d="M107 656 L500 656" stroke="#dce3e9" />
+<text x="93" y="661" text-anchor="end" font-size="14" fill="#405365">3</text>
+<path d="M107 617.8 L500 617.8" stroke="#dce3e9" />
+<text x="93" y="622.8" text-anchor="end" font-size="14" fill="#405365">10</text>
+<path d="M107 583 L500 583" stroke="#dce3e9" />
+<text x="93" y="588" text-anchor="end" font-size="14" fill="#405365">30</text>
+<path d="M107 544.8 L500 544.8" stroke="#dce3e9" />
+<text x="93" y="549.8" text-anchor="end" font-size="14" fill="#405365">100</text>
+<path d="M107 510 L500 510" stroke="#dce3e9" />
+<text x="93" y="515" text-anchor="end" font-size="14" fill="#405365">300</text>
+<path d="M107 466 L500 466" stroke="#dce3e9" />
+<text x="93" y="471" text-anchor="end" font-size="14" fill="#405365">1200</text>
+<polyline points="115,516 209,529.1 303,516.3 397,501 491,469" stroke="#76828d" stroke-width="2.4" stroke-dasharray="5 4" stroke-linejoin="round" fill="none"/>
+<g transform="translate(115 516)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<g transform="translate(209 529.1)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<g transform="translate(303 516.3)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<g transform="translate(397 501)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<g transform="translate(491 469)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<text x="115" y="679" font-size="15" text-anchor="middle">4</text>
+<text x="209" y="679" font-size="15" text-anchor="middle">8</text>
+<text x="303" y="679" font-size="15" text-anchor="middle">16</text>
+<text x="397" y="679" font-size="15" text-anchor="middle">32</text>
+<text x="491" y="679" font-size="15" text-anchor="middle">64</text>
+<polyline points="115,529 209,541.7 303,549.9 397,554.4 491,546.4" stroke="#bf491a" stroke-width="2.8" stroke-linejoin="round" fill="none"/>
+<g transform="translate(115 529)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(209 541.7)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(303 549.9)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(397 554.4)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(491 546.4)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<polyline points="115,602.3 209,621.4 303,637.3 397,643.4 491,627.7" stroke="#097267" stroke-width="2.8" stroke-linejoin="round" fill="none"/>
+<g transform="translate(115 602.3)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(209 621.4)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(303 637.3)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(397 643.4)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(491 627.7)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<polyline points="115,580.2 209,600.1 303,618.4 397,629.9 491,624" stroke="#3a50bb" stroke-width="2.8" stroke-linejoin="round" fill="none"/>
+<g transform="translate(115 580.2)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(209 600.1)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(303 618.4)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(397 629.9)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(491 624)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<text x="653" y="446" font-size="19" font-weight="bold">128³    Isolated</text>
+<path d="M653 656 L1046 656" stroke="#dce3e9" />
+<text x="639" y="661" text-anchor="end" font-size="14" fill="#405365">3</text>
+<path d="M653 617.8 L1046 617.8" stroke="#dce3e9" />
+<text x="639" y="622.8" text-anchor="end" font-size="14" fill="#405365">10</text>
+<path d="M653 583 L1046 583" stroke="#dce3e9" />
+<text x="639" y="588" text-anchor="end" font-size="14" fill="#405365">30</text>
+<path d="M653 544.8 L1046 544.8" stroke="#dce3e9" />
+<text x="639" y="549.8" text-anchor="end" font-size="14" fill="#405365">100</text>
+<path d="M653 510 L1046 510" stroke="#dce3e9" />
+<text x="639" y="515" text-anchor="end" font-size="14" fill="#405365">300</text>
+<path d="M653 466 L1046 466" stroke="#dce3e9" />
+<text x="639" y="471" text-anchor="end" font-size="14" fill="#405365">1200</text>
+<polyline points="661,522.6 755,537 849,546.9 943,552.9 1037,551.5" stroke="#76828d" stroke-width="2.4" stroke-dasharray="5 4" stroke-linejoin="round" fill="none"/>
+<g transform="translate(661 522.6)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<g transform="translate(755 537)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<g transform="translate(849 546.9)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<g transform="translate(943 552.9)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<g transform="translate(1037 551.5)" fill="#76828d"><circle r="5" fill="white" stroke="#76828d" stroke-width="2"/></g>
+<text x="661" y="679" font-size="15" text-anchor="middle">4</text>
+<text x="755" y="679" font-size="15" text-anchor="middle">8</text>
+<text x="849" y="679" font-size="15" text-anchor="middle">16</text>
+<text x="943" y="679" font-size="15" text-anchor="middle">32</text>
+<text x="1037" y="679" font-size="15" text-anchor="middle">64</text>
+<polyline points="661,523.5 755,538.7 849,549.1 943,553.9 1037,553.1" stroke="#bf491a" stroke-width="2.8" stroke-linejoin="round" fill="none"/>
+<g transform="translate(661 523.5)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(755 538.7)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(849 549.1)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(943 553.9)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(1037 553.1)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<polyline points="661,559.7 755,580.3 849,598.9 943,615 1037,617.8" stroke="#097267" stroke-width="2.8" stroke-linejoin="round" fill="none"/>
+<g transform="translate(661 559.7)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(755 580.3)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(849 598.9)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(943 615)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(1037 617.8)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<polyline points="661,546 755,567.1 849,585.9 943,598.9 1037,607.5" stroke="#3a50bb" stroke-width="2.8" stroke-linejoin="round" fill="none"/>
+<g transform="translate(661 546)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(755 567.1)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(849 585.9)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(943 598.9)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(1037 607.5)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<text x="107" y="730" font-size="19" font-weight="bold">256³    Periodic</text>
+<path d="M107 940 L500 940" stroke="#dce3e9" />
+<text x="93" y="945" text-anchor="end" font-size="14" fill="#405365">10</text>
+<path d="M107 903.4 L500 903.4" stroke="#dce3e9" />
+<text x="93" y="908.4" text-anchor="end" font-size="14" fill="#405365">30</text>
+<path d="M107 863.3 L500 863.3" stroke="#dce3e9" />
+<text x="93" y="868.3" text-anchor="end" font-size="14" fill="#405365">100</text>
+<path d="M107 826.7 L500 826.7" stroke="#dce3e9" />
+<text x="93" y="831.7" text-anchor="end" font-size="14" fill="#405365">300</text>
+<path d="M107 786.6 L500 786.6" stroke="#dce3e9" />
+<text x="93" y="791.6" text-anchor="end" font-size="14" fill="#405365">1000</text>
+<path d="M107 750 L500 750" stroke="#dce3e9" />
+<text x="93" y="755" text-anchor="end" font-size="14" fill="#405365">3000</text>
+<text x="115" y="963" font-size="15" text-anchor="middle">4</text>
+<text x="209" y="963" font-size="15" text-anchor="middle">8</text>
+<text x="303" y="963" font-size="15" text-anchor="middle">16</text>
+<text x="397" y="963" font-size="15" text-anchor="middle">32</text>
+<text x="491" y="963" font-size="15" text-anchor="middle">64</text>
+<polyline points="115,774.5 209,790.1 303,799.2 397,803.6 491,801.5" stroke="#bf491a" stroke-width="2.8" stroke-linejoin="round" fill="none"/>
+<g transform="translate(115 774.5)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(209 790.1)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(303 799.2)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(397 803.6)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(491 801.5)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<polyline points="115,844.6 209,864.6 303,886.4 397,902.7 491,914.1" stroke="#097267" stroke-width="2.8" stroke-linejoin="round" fill="none"/>
+<g transform="translate(115 844.6)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(209 864.6)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(303 886.4)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(397 902.7)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(491 914.1)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<polyline points="115,826.2 209,848.5 303,868.8 397,887.9 491,899.9" stroke="#3a50bb" stroke-width="2.8" stroke-linejoin="round" fill="none"/>
+<g transform="translate(115 826.2)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(209 848.5)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(303 868.8)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(397 887.9)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(491 899.9)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<text x="653" y="730" font-size="19" font-weight="bold">256³    Isolated</text>
+<path d="M653 940 L1046 940" stroke="#dce3e9" />
+<text x="639" y="945" text-anchor="end" font-size="14" fill="#405365">10</text>
+<path d="M653 903.4 L1046 903.4" stroke="#dce3e9" />
+<text x="639" y="908.4" text-anchor="end" font-size="14" fill="#405365">30</text>
+<path d="M653 863.3 L1046 863.3" stroke="#dce3e9" />
+<text x="639" y="868.3" text-anchor="end" font-size="14" fill="#405365">100</text>
+<path d="M653 826.7 L1046 826.7" stroke="#dce3e9" />
+<text x="639" y="831.7" text-anchor="end" font-size="14" fill="#405365">300</text>
+<path d="M653 786.6 L1046 786.6" stroke="#dce3e9" />
+<text x="639" y="791.6" text-anchor="end" font-size="14" fill="#405365">1000</text>
+<path d="M653 750 L1046 750" stroke="#dce3e9" />
+<text x="639" y="755" text-anchor="end" font-size="14" fill="#405365">3000</text>
+<text x="661" y="963" font-size="15" text-anchor="middle">4</text>
+<text x="755" y="963" font-size="15" text-anchor="middle">8</text>
+<text x="849" y="963" font-size="15" text-anchor="middle">16</text>
+<text x="943" y="963" font-size="15" text-anchor="middle">32</text>
+<text x="1037" y="963" font-size="15" text-anchor="middle">64</text>
+<polyline points="661,767 755,782.9 849,794.3 943,799.6 1037,798" stroke="#bf491a" stroke-width="2.8" stroke-linejoin="round" fill="none"/>
+<g transform="translate(661 767)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(755 782.9)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(849 794.3)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(943 799.6)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<g transform="translate(1037 798)" fill="#bf491a"><rect x="-4" y="-4" width="8" height="8"/></g>
+<polyline points="661,805.7 755,826 849,844.9 943,859.8 1037,868.3" stroke="#097267" stroke-width="2.8" stroke-linejoin="round" fill="none"/>
+<g transform="translate(661 805.7)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(755 826)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(849 844.9)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(943 859.8)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<g transform="translate(1037 868.3)" fill="#097267"><path d="M0 -6 L6 0 0 6 -6 0 Z"/></g>
+<polyline points="661,793.9 755,814.6 849,834.4 943,851.1 1037,861.6" stroke="#3a50bb" stroke-width="2.8" stroke-linejoin="round" fill="none"/>
+<g transform="translate(661 793.9)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(755 814.6)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(849 834.4)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(943 851.1)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<g transform="translate(1037 861.6)" fill="#3a50bb"><path d="M0 -6 L-6 5 6 5 Z"/></g>
+<text x="560" y="998" text-anchor="middle" font-size="17">Total HPX localities, one pinned worker each</text>
+<text x="560" y="1030" text-anchor="middle" font-size="15" fill="#475c68">The original solver was measured at 64³ and 128³. The 64³ mesh has at most 32 active multigrid slabs.</text>
+</g>
+</svg>

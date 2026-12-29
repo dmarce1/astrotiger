@@ -6,11 +6,18 @@ find_package(Python3 COMPONENTS Interpreter REQUIRED)
 get_filename_component(root "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
 set(src "${root}/src")
 
-add_custom_command(OUTPUT probe.cpp access.ipp faces.ipp
+set(REFERENCE_SRC "" CACHE PATH "Optional src directory extracted from 7ddecd55")
+set(inputs)
+if(REFERENCE_SRC)
+    foreach(file amr_poisson.cpp amr_poisson_access.ipp amr_poisson_isolated.ipp amr_poisson_level.ipp)
+        list(APPEND inputs "${REFERENCE_SRC}/${file}")
+    endforeach()
+endif()
+
+add_custom_command(OUTPUT probe.cpp access.ipp faces.ipp amr_poisson_level.ipp
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/instrument.py
-        ${root} ${CMAKE_CURRENT_BINARY_DIR}
-    DEPENDS instrument.py ${src}/amr_poisson.cpp ${src}/amr_poisson_access.ipp
-        ${src}/amr_poisson_isolated.ipp
+        ${root} ${CMAKE_CURRENT_BINARY_DIR} ${REFERENCE_SRC}
+    DEPENDS instrument.py ${inputs}
     VERBATIM)
 
 add_executable(mg_profile profile.cpp probe.cpp ${src}/amr_collectives.cpp
