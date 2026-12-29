@@ -405,11 +405,36 @@ def transfers():
     save(fig, "transfers")
 
 
+def gravity_cost():
+    """Compare matched warm measurements, including all three force components."""
+    path = ROOT / "studies" / "interfaces" / "scaling.csv"
+    with path.open() as stream:
+        data = [r for r in csv.DictReader(stream) if (r["nodes"], r["sites"]) == ("4", "32")]
+    fig, axs = panels("a   Periodic wave", "b   Isolated sphere", 2.85)
+    for ax, case in zip(axs, ("periodic", "isolated")):
+        for method, name, color, marker, style in [
+                ("mg", "MG", PURPLE, "s", "-."), ("fft2", "FFT2", RUST, "^", "--"),
+                ("fft4", "FFT4", GREEN, "o", "-")]:
+            runs = sorted((r for r in data if r["solver"] == method and r["boundary"] == case),
+                          key=lambda r: int(r["n"]))
+            assert [int(r["n"]) for r in runs] == [64, 128, 256]
+            x = values(runs, "force_ms")
+            y = values(runs, "force_l2")
+            assert np.all(np.diff(x) > 0) and np.all(np.diff(y) < 0)
+            ax.loglog(x, y, color=color, marker=marker, ls=style, label=name)
+        ax.set(xlabel="Warm solve and force time (ms)", xlim=(1.45, 1050), ylim=(5.e-9, .007))
+        ax.set_xticks([2, 10, 50, 200, 800], labels=["2", "10", "50", "200", "800"])
+        ax.minorticks_off()
+    axs[0].set_ylabel(r"Relative force error ($L^2$)")
+    axs[1].legend(loc="lower left", handlelength=2.5)
+    save(fig, "gravity_cost")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("selection", nargs="*", default=["sod","sphere","mms","ensman","patches","slope_basis","rotation","patch_sod","force_peaks",
-                      "hpx","cuda","radiation_profiles","transfers"])
+                      "hpx","cuda","radiation_profiles","transfers","gravity_cost"])
     for name in parser.parse_args().selection:
-        {"transfers": transfers, "hpx": patch_speedup, "cuda": cuda_speedup, "radiation_profiles": radiation_profiles,
+        {"gravity_cost": gravity_cost, "transfers": transfers, "hpx": patch_speedup, "cuda": cuda_speedup, "radiation_profiles": radiation_profiles,
          "rotation": rotating_blast, "force_peaks": force_peaks, "patch_sod": patch_sod,
          "sod": sod, "sphere": sphere, "mms": mms, "ensman": ensman, "patches": patches, "slope_basis": slope_basis}[name]()

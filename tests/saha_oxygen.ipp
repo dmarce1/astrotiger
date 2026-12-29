@@ -171,3 +171,157 @@ TEST_F(HelmholtzLocalSaha, OxygenLabelsAndCache) {
     h.sahaOxygenMolecules = false;
     EXPECT_EQ(stellar_eos::fromEnergy(1., 1., samples[0]).pressure, original.pressure);
 }
+
+TEST(HelmholtzSahaOxygen, DeuteratedMassAction) {
+    // One H, one D and one O nucleus. Independent number-density
+    // dissociation constants from the unfitted NASA OD, Hewitt HDO and
+    // Simko D2O partition sums with CODATA constants and 16O masses.
+    // OD uses cm^-3 and the water channels use cm^-6.
+    struct Point {
+        double t, od, hdo, d2o;
+    };
+    auto h = mixture({{1. / 19, 1, 1}, {2. / 19, 2, 1}, {16. / 19, 16, 8}});
+    h.sahaH2 = h.sahaDeuterium = h.sahaOxygenMolecules = h.sahaDeuteratedOxygen = true;
+    helmholtz::Eos const eos;
+    for (auto const& ref : {Point{1000., 26.389883, 1.2800657, 1.5928779},
+             {2000., 5.8471914e12, 3.0756448e24, 5.3745194e24},
+             {3000., 3.3590704e16, 3.6162081e32, 6.8227020e32},
+             {4000., 2.4323220e18, 3.5439436e36, 6.7896388e36},
+             {5000., 3.0675413e19, 8.3267088e38, 1.5639779e39},
+             {6000., 1.6175730e20, 3.1032743e40, 5.5709499e40}}) {
+        SCOPED_TRACE(ref.t);
+        double const n = std::sqrt(ref.hdo);
+        double const rho = 19 * n / 6.02214076e23;
+        SahaState s{};
+        ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, ref.t, s));
+        double const common = s.hdFraction + s.hdoFraction;
+        double const freeH = 1 - common - 2 * (s.h2Fraction + s.h2oFraction) - s.ohFraction;
+        double const freeD = 1 - common - 2 * (s.d2Fraction + s.d2oFraction) - s.odFraction;
+        double const waters = s.h2oFraction + s.hdoFraction + s.d2oFraction;
+        double const freeO = 1 - waters - s.ohFraction - s.odFraction;
+        ASSERT_GT(freeH, 0.);
+        ASSERT_GT(freeD, 0.);
+        ASSERT_GT(freeO, 0.);
+        double const eta = s.eta - rho / 0.1;
+        double const beta = 1.602e-12 / (1.380658e-16 * ref.t);
+        double const x = 1 / (1 + 0.5 * std::exp(-eta - 13.59844 * beta));
+        double const o = freeO / (1 + (4. / 9) * std::exp(-eta - 13.61806 * beta));
+        double const nd = n * freeD * x, nh = n * freeH * x;
+        EXPECT_NEAR(nd * o / (s.odFraction * ref.od), 1., 2.e-4);
+        EXPECT_NEAR(nh * nd * o / (s.hdoFraction * ref.hdo), 1., 6.e-4);
+        EXPECT_NEAR(nd * nd * o / (s.d2oFraction * ref.d2o), 1., 2.e-4);
+        double const lost = s.h2Fraction + s.hdFraction + s.d2Fraction +
+            s.ohFraction + s.odFraction + 2 * waters;
+        EXPECT_NEAR(h.abar / s.molecularWeight, 1 + s.freeCharge - lost / 3, 2.e-15);
+    }
+}
+
+TEST(HelmholtzSahaOxygen, DeuteratedWaterCompetition) {
+    // At H+D = 2(O-C) very little of either isotope can remain free
+    // in cold gas. Check each inventory relative to its own scale.
+    helmholtz::Eos const eos;
+    for (double carbon : {0., 0.5, 1. - 1.e-8, 1. + 1.e-8}) {
+        SCOPED_TRACE(carbon);
+        double const total = std::max(1.e-9, 2 * (1 - carbon));
+        for (double fraction : {1.e-10, 0.5, 1. - 1.e-10, 1.}) {
+            SCOPED_TRACE(fraction);
+            double const d = fraction * total, p = (1 - fraction) * total;
+            double const mass = p + 2 * d + 12 * carbon + 16;
+            auto h = mixture({{p / mass, 1, 1}, {2 * d / mass, 2, 1},
+                {12 * carbon / mass, 12, 6}, {16 / mass, 16, 8}});
+            h.sahaH2 = h.sahaDeuterium = h.sahaOxygenMolecules = h.sahaDeuteratedOxygen = true;
+            for (double rho : {1.e-12, 1.e-4}) {
+                SCOPED_TRACE(rho);
+                for (double t : {1001., 1750., 3000., 6000.}) {
+                    SCOPED_TRACE(t);
+                    SahaState s{};
+                    ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, t, s));
+                    double const shared = total * s.hdFraction / 2 + s.hdoFraction;
+                    double const boundH = shared + total * s.h2Fraction + s.ohFraction + 2 * s.h2oFraction;
+                    double const boundD = shared + total * s.d2Fraction + s.odFraction + 2 * s.d2oFraction;
+                    double const boundO = s.coFraction + s.ohFraction + s.odFraction +
+                        s.h2oFraction + s.hdoFraction + s.d2oFraction;
+                    EXPECT_LE(boundH, p * (1 + 2.e-13));
+                    EXPECT_LE(boundD, d * (1 + 2.e-13));
+                    EXPECT_LE(s.coFraction, carbon * (1 + 2.e-13));
+                    EXPECT_LE(boundO, 1 + 2.e-13);
+                    EXPECT_GT(s.odFraction, 0.);
+                    EXPECT_GT(s.d2oFraction, 0.);
+                    EXPECT_EQ(s.hdoFraction > 0., p > 0.);
+                    EXPECT_GT(s.soundSquared, 0.);
+                    SahaState hot{}, cold{};
+                    double const dt = 1.e-5 * t;
+                    ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, t + dt, hot));
+                    ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, t - dt, cold));
+                    double const cv = (hot.energy.value - cold.energy.value) / (2 * dt);
+                    EXPECT_NEAR(s.energy.dTemperature / cv, 1., 2.e-5);
+                }
+            }
+        }
+    }
+}
+
+TEST(HelmholtzSahaOxygen, DeuteratedResponseAndLimitingInventories) {
+    helmholtz::Eos const eos;
+    for (auto h : {mixture({{0.2, 2, 1}, {0.8, 16, 8}}),
+             mixture({{1. / 19, 1, 1}, {2. / 19, 2, 1}, {16. / 19, 16, 8}}),
+             mixture({{0.1, 1, 1}, {0.1, 2, 1}, {0.2, 4, 2}, {0.1, 7, 3},
+                 {0.1, 12, 6}, {0.4, 16, 8}}),
+             mixture({{0.5, 1, 1}, {1.e-10, 2, 1}, {0.4999999999, 16, 8}})}) {
+        h.sahaH2 = h.sahaDeuterium = h.sahaHydrogenIons = h.sahaDeuteriumIons = true;
+        h.sahaHeliumHydrides = h.sahaLithiumHydrides = h.sahaOxygenMolecules = true;
+        SahaState s{};
+        ASSERT_TRUE(evaluateSaha(eos.tableView(), h, 1.e-5, 3000., s));
+        EXPECT_EQ(s.odFraction + s.hdoFraction + s.d2oFraction, 0.);
+        h.sahaDeuteratedOxygen = true;
+        ASSERT_TRUE(evaluateSaha(eos.tableView(), h, 1.e-5, 3000., s));
+        EXPECT_GT(s.odFraction, 0.);
+        EXPECT_GT(s.d2oFraction, 0.);
+        EXPECT_EQ(s.hdoFraction > 0., h.sahaMixture.front().mass == 1);
+        checkMolecularResponse(h);
+    }
+    for (auto h : {mixture({{0.1, 1, 1}, {0.3, 12, 6}, {0.6, 16, 8}}),
+             mixture({{0.2, 1, 1}, {0.8, 2, 1}}), mixture({{1., 16, 8}})}) {
+        h.sahaH2 = h.sahaDeuterium = h.sahaOxygenMolecules = true;
+        SahaState a{}, b{};
+        ASSERT_TRUE(evaluateSaha(eos.tableView(), h, 1.e-5, 3000., a));
+        h.sahaDeuteratedOxygen = true;
+        ASSERT_TRUE(evaluateSaha(eos.tableView(), h, 1.e-5, 3000., b));
+        EXPECT_EQ(b.odFraction + b.hdoFraction + b.d2oFraction, 0.);
+        EXPECT_EQ(a.coFraction, b.coFraction);
+        EXPECT_EQ(a.ohFraction, b.ohFraction);
+        EXPECT_EQ(a.h2oFraction, b.h2oFraction);
+        EXPECT_EQ(a.energy.value, b.energy.value);
+        EXPECT_EQ(a.pressure.value, b.pressure.value);
+        EXPECT_EQ(a.soundSquared, b.soundSquared);
+        h.sahaOxygenMolecules = false;
+        EXPECT_FALSE(evaluateSaha(eos.tableView(), h, 1.e-5, 3000., b));
+    }
+}
+
+TEST_F(HelmholtzLocalSaha, DeuteratedOxygenLabelsAndCache) {
+    select("OD,HDO,D2O");
+    auto& h = globalOptions.hydro;
+    h.sahaH2 = h.sahaDeuterium = h.sahaOxygenMolecules = true;
+    h.useLocalSaha();
+    auto const samples = stellar_eos::projectPlasma<double, 3>([](int i) {
+        std::array<double, 3> values{};
+        values[i] = 1;
+        return values;
+    });
+    auto const original = stellar_eos::fromEnergy(1., 1., samples[1]);
+    ASSERT_GT(original.pressure, 0.);
+    EXPECT_EQ(original.hdoFraction, 0.);
+    h.sahaDeuteratedOxygen = true;
+    for (int i : {1, 0, 2}) {
+        auto const gas = stellar_eos::fromEnergy(1., 1., samples[i]);
+        ASSERT_GT(gas.pressure, 0.);
+        EXPECT_GT(gas.odFraction, 0.);
+        EXPECT_GT(gas.d2oFraction, 0.);
+        EXPECT_EQ(gas.hdoFraction > 0., i == 1);
+        EXPECT_EQ(gas.ohFraction > 0., i == 1);
+        EXPECT_EQ(gas.h2oFraction > 0., i == 1);
+    }
+    h.sahaDeuteratedOxygen = false;
+    EXPECT_EQ(stellar_eos::fromEnergy(1., 1., samples[1]).pressure, original.pressure);
+}
