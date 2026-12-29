@@ -33,7 +33,7 @@
             return dark_matter::detail::PairPoint{body.position, body.mass, forces + 3 * i};
         }, [&](dark_matter::detail::PairPoint const &target, double phi) {
             pairPhi_[(target.force - forces) / 3] += phi;
-        });
+        }, method_);
     }
 
     gravity::KickCorrection finishMixed(gravity::KickMoments const &gas, double &energy, double dt) {

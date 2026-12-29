@@ -40,7 +40,16 @@ private:
 };
 
 enum class Boundary { periodic, multipole, james };
-enum class Method { multigrid = 0, fmm = 1, fft = 2, p3m = 3 };    // Checkpoint values.
+enum class Method { multigrid = 0, fmm = 1, fft = 2, p3m = 3, treepm = 4 };    // Checkpoint values.
+
+constexpr bool particleSplit(Method method) {
+    return method == Method::p3m || method == Method::treepm;
+}
+
+// TreePM changes only the short-range particle sum.
+constexpr Method meshMethod(Method method) {
+    return method == Method::treepm ? Method::p3m : method;
+}
 
 constexpr char const *methodName(Method method) {
     switch (method) {
@@ -48,6 +57,7 @@ constexpr char const *methodName(Method method) {
     case Method::fmm: return "fmm";
     case Method::fft: return "fft";
     case Method::p3m: return "p3m";
+    case Method::treepm: return "treepm";
     }
     return "unknown";
 }

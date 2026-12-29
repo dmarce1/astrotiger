@@ -191,7 +191,7 @@ private:
     double constant_;
     gravity::Solver field_;
     double residual_;
-    bool p3m_;
+    gravity::Method method_;
     double pairEnergy_ = 0;
     // Retain synchronized accelerations for the next drift. Most runs
     // fit entirely in the consumed mesh RHS, so allocate only overflow.

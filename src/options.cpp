@@ -366,7 +366,7 @@ bool processOptions(int argc, char* argv[]) {
         ("radiation.redistribution", po::value(&opts.radiation.redistribution),
             "separate low-speed scattering term, doppler (default) or none, unused in full")
         ("gravity.solver", po::value<std::string>()->default_value("multigrid"),
-            "gravity solver (multigrid, fmm, fft or p3m)")
+            "gravity solver (multigrid, fmm, fft, p3m or treepm)")
         ("gravity.dimensions", withDefault(opts.gravity.dimensions),
             "dimension of the static gravity problem (3, or 2 with fmm or fft)")
         ("gravity.selfGravity", withDefault(opts.gravity.selfGravity), "couple periodic gravity to 3D AMR hydro")
@@ -494,13 +494,13 @@ bool processOptions(int argc, char* argv[]) {
             opts.hydro.eos = "helmholtz";
     }
 #endif
-
     auto const &gravitySolver = values["gravity.solver"].as<std::string>();
     if (gravitySolver == "fmm") opts.gravity.solver = gravity::Method::fmm;
     else if (gravitySolver == "fft") opts.gravity.solver = gravity::Method::fft;
     else if (gravitySolver == "p3m") opts.gravity.solver = gravity::Method::p3m;
+    else if (gravitySolver == "treepm") opts.gravity.solver = gravity::Method::treepm;
     else if (gravitySolver != "multigrid")
-        throw std::invalid_argument("--gravity.solver must be multigrid, fmm, fft or p3m");
+        throw std::invalid_argument("--gravity.solver must be multigrid, fmm, fft, p3m or treepm");
     if (opts.gravity.dimensions != 3 && !(opts.gravity.dimensions == 2 &&
             (opts.gravity.solver == gravity::Method::fmm || opts.gravity.solver == gravity::Method::fft) &&
             opts.run.problem == "gravity")) {
