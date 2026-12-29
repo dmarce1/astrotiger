@@ -67,6 +67,41 @@ void runPatches(size_t count, size_t workers, void const *context,
     }
 }
 
+namespace {
+
+// Claims within an independent wave can share one atomic increment.
+// Keep irregular patch and pre-partitioned Poisson work individually claimable.
+void runWave(size_t count, size_t workers, auto const &visit) {
+    size_t const grain = std::min<size_t>(16, count / workers / 16);
+    if (grain < 2) {
+        forPatches(count, visit);
+        return;
+    }
+    // Keep at least 16 claims per worker. The caller and HPX workers still
+    // drain the same queue and join before the next wave.
+    forPatches(1 + (count - 1) / grain, [&](size_t block) {
+        size_t const begin = block * grain;
+        size_t const end = begin + std::min(grain, count - begin);
+        // No other worker can finish a claimed range if its callback throws.
+        // Visit the rest before propagating the original exception for retry.
+        std::exception_ptr failure;
+        for (size_t i = begin; i < end; ++i) {
+            try {
+                visit(i);
+            } catch (...) {
+                if (!failure) {
+                    failure = std::current_exception();
+                }
+            }
+        }
+        if (failure) {
+            std::rethrow_exception(failure);
+        }
+    });
+}
+
+}    // namespace
+
 void FaceSchedule::dispatch(std::vector<Interface> const &interfaces, bool parallel,
     void const *context, Solve solve) const {
     // Share the actual flux/lift callback without changing the sequential
@@ -79,8 +114,9 @@ void FaceSchedule::dispatch(std::vector<Interface> const &interfaces, bool paral
         }
         return;
     }
+    size_t const workers = patchWorkers();
     for (auto const &wave : waves_) {
-        forPatches(wave.size(), [&](size_t i) {
+        runWave(wave.size(), workers, [&](size_t i) {
             auto const &work = wave[i];
             solve(context, interfaces[work.face], work.mixed);
         });

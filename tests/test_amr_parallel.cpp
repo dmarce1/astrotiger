@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 #include <hpx/hpx_init.hpp>
 
+#include "amr_faces.hpp"
 #include "amr_hydro.hpp"
 #include "amr_hydro_vote.hpp"
 #include "amr_launch.hpp"
@@ -211,6 +212,41 @@ TEST(AmrParallel, JoinOnFailureAndReuse) {
         amr::forPatches(counts.size(), [&](size_t p) { ++counts[p]; });
         for (size_t p = 0; p < counts.size(); ++p) {
             EXPECT_EQ(counts[p].load(), 1 + int(p != 1));
+        }
+        // With two workers 67 independent faces give two-face claims
+        // and a short tail. Failing at the start of a claim must not drop
+        // its other face or let the dependent wave start before retry.
+        std::vector<amr::PatchBox<1>> const layout{
+            {0, amr::Region<1>(0, 67)}, {0, amr::Region<1>(67, 134)}};
+        std::vector<amr::Interface> faces;
+        for (int i = 0; i < 67; ++i) {
+            faces.push_back({{0, i}, {1, i}, 0, i % 2 ? -1 : 0});
+            counts[i] = 0;
+        }
+        faces.push_back({{0, 3}, {1, 3}, 0, -1});
+        amr::FaceSchedule schedule;
+        auto const visit = [&](bool fail) {
+            schedule.forFaces(layout, faces, [&](amr::Interface const &face, size_t mixed) {
+                size_t const i = &face - faces.data();
+                EXPECT_EQ(mixed, (i + 1) / 2);
+                if (fail && i == 2) {
+                    throw Retry{};
+                }
+                if (i == counts.size()) {
+                    EXPECT_FALSE(fail);
+                    EXPECT_EQ(counts[3].load(), 2);
+                } else {
+                    ++counts[i];
+                }
+            });
+        };
+        EXPECT_THROW(visit(true), Retry);
+        for (size_t i = 0; i < counts.size(); ++i) {
+            EXPECT_EQ(counts[i].load(), int(i != 2));
+        }
+        visit(false);
+        for (size_t i = 0; i < counts.size(); ++i) {
+            EXPECT_EQ(counts[i].load(), 1 + int(i != 2));
         }
         globalOptions.amr.parallel = saved;
         return hpx::finalize();
