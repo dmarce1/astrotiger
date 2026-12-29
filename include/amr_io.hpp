@@ -298,6 +298,9 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
         if (getOptions().hydro.sahaOxygenMolecules)
             for (auto const name : visualization::kOxygenMoleculeNames)
                 publish(name, DB_QUADVAR, DBPutMultivar);
+        if (getOptions().hydro.sahaDeuteratedOxygen)
+            for (auto const name : visualization::kDeuteratedOxygenNames)
+                publish(name, DB_QUADVAR, DBPutMultivar);
         if (getOptions().hydro.sahaLithiumHydrides)
             for (auto const name : visualization::kLithiumHydrideNames)
                 publish(name, DB_QUADVAR, DBPutMultivar);

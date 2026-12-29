@@ -241,6 +241,7 @@ TEST(Options, HpxRebuildsLocalSahaProjection) {
     hydro.sahaHydrogenIons = hydro.sahaDeuteriumIons = hydro.sahaHeliumHydrides = true;
     hydro.sahaLithiumHydrides = true;
     hydro.sahaOxygenMolecules = true;
+    hydro.sahaDeuteratedOxygen = true;
     hydro.useLocalSaha();
 
     std::vector<char> buffer;
@@ -259,6 +260,7 @@ TEST(Options, HpxRebuildsLocalSahaProjection) {
     EXPECT_TRUE(received.hydro.sahaHeliumHydrides);
     EXPECT_TRUE(received.hydro.sahaLithiumHydrides);
     EXPECT_TRUE(received.hydro.sahaOxygenMolecules);
+    EXPECT_TRUE(received.hydro.sahaDeuteratedOxygen);
     EXPECT_LT(received.hydro.sahaProjection.deuterium, received.hydro.sahaProjection.charges.size());
     EXPECT_EQ(received.hydro.sahaProjection.deuterium, hydro.sahaProjection.deuterium);
     EXPECT_TRUE(received.hydro.localPlasma());

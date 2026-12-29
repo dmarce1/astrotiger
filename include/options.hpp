@@ -160,6 +160,7 @@ struct Options {
         bool sahaHeliumHydrides = false;    // Equilibrate HeH+ and HeD+ with the resolved isotopes.
         bool sahaLithiumHydrides = false;    // LiH, LiD, LiH+ and LiD+.
         bool sahaOxygenMolecules = false;    // CO, OH and H2O.
+        bool sahaDeuteratedOxygen = false;    // OD, HDO and D2O.
         chemistry::Composition::Ionization sahaProjection;
         void useLocalSaha() {
             if (composition.empty())
@@ -299,6 +300,7 @@ struct Options {
         ar & hydro.sahaHydrogenIons & hydro.sahaDeuteriumIons & hydro.sahaHeliumHydrides;
         ar & hydro.sahaLithiumHydrides;
         ar & hydro.sahaOxygenMolecules;
+        ar & hydro.sahaDeuteratedOxygen;
         if constexpr (requires { ar >> hydro.localSaha; }) {
             if (hydro.localSaha)
                 hydro.useLocalSaha();
