@@ -136,6 +136,14 @@ if(BUILD_TESTING)
       endforeach()
       set_tests_properties(AmrDistributed.McfldRetry_restart3
         PROPERTIES FIXTURES_REQUIRED mcfld_retry)
+      foreach(mode IN ITEMS three restart3 empty3)
+        add_test(NAME AmrDistributed.McfldSource_${mode} COMMAND ${mcfld_three}
+          $<TARGET_FILE:check_mcfld_packet_owners> ${mcfld_three_options})
+        set_tests_properties(AmrDistributed.McfldSource_${mode} PROPERTIES PROCESSORS 3 TIMEOUT 120
+          ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_source_${mode}")
+      endforeach()
+      set_tests_properties(AmrDistributed.McfldSource_restart3 AmrDistributed.McfldSource_empty3
+        PROPERTIES FIXTURES_REQUIRED mcfld_source)
     endif()
   endif()
 endif()

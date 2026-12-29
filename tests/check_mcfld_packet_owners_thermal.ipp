@@ -137,10 +137,26 @@ void verify(Checks &checks, PacketRestart const &run, Grid const &ref, Radiation
         "photon=%.5g position=%.5g direction=%.5g heat=%.5g cool=%.5g impulse=%.5g\n",
         d::sites(), step, maxima[0], maxima[1], maxima[2], maxima[3], maxima[4], maxima[5],
         sum[21], sum[22], sum[23]);
-    if (diag.injectedRadiation > Energy{})
+    if (diag.injectedRadiation > Energy{}) {
+        // Periodic box, c = 1. Recover native input momentum from the
+        // change in the full material + radiation inventory (test_mcfld).
+        Vec3 native{};
+        for (std::size_t i = 0; i < ref.size(); ++i)
+            for (int a = 0; a < 3; ++a)
+                native[a] += (ref.cellVolume(i) * ref.gas[i].momentum[a]).value();
+        for (auto const &packet : serial.packets())
+            for (int a = 0; a < 3; ++a)
+                native[a] += packet.energy.value() * packet.direction[a];
+        double residual = 0.;
+        for (int a = 0; a < 3; ++a) {
+            native[a] -= start.momentum[a];
+            checks.require(close(sum[25 + a], native[a]), "native injected laboratory momentum");
+            residual = std::max(residual, std::abs(sum[25 + a] - native[a]));
+        }
         std::printf("MCFLD injected sites=%zu step=%u E=%.16g native=%.16g "
-            "p=(%.8g,%.8g,%.8g)\n", d::sites(), step, sum[24], diag.injectedRadiation.value(),
-            sum[25], sum[26], sum[27]);
+            "p=(%.8g,%.8g,%.8g) dP=%.5g\n", d::sites(), step, sum[24],
+            diag.injectedRadiation.value(), sum[25], sum[26], sum[27], residual);
+    }
     checks.require(close(sum[24], diag.injectedRadiation.value()) &&
         std::abs(sum[0] - start.energy - sum[24]) < 3.e-12 &&
         std::abs(sum[4] - sum[24]) < 1.e-13 && sum[8] == serial.packets().size() &&
