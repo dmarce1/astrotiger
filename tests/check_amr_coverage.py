@@ -214,6 +214,27 @@ class Coverage(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_marshak_volume({**state, key: 0}, .1, .19)
 
+    def test_cartesian_reservoirs(self):
+        for name in coverage.BOUNDARY_VOLUME:
+            tube = name.startswith("pressure_tube")
+            self.assertEqual(self.cases[name], ["rad", 12, .98])
+            flags = coverage.options(name, *self.cases[name])
+            for flag in ("--radiation.clightRsla=1", "--amr.blockSize=2", "--grid.order=1",
+                         "--run.finalTime=" + ("1.2e-10" if tube else ".06")):
+                self.assertIn(flag, flags)
+            state = dict(c_over_chat=2, initial_integral=8, initial_mass=5,
+                         material_integral=7, radiation_integral=2, mass_integral=6,
+                         gas_left=0, gas_right=2, radiation_left=0, radiation_right=1, mass_left=0, mass_right=1)
+            if tube:
+                state.update(radiation_left=2, radiation_right=-1)
+            coverage.check_hydro_budget(state, 6, 7, 2, boundary=name)
+            for key in ("gas_left", "gas_right", "radiation_left", "radiation_right", "mass_left", "mass_right"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.check_hydro_budget({**state, key: state[key] + 1}, 6, 7, 2, boundary=name)
+            if not tube:
+                with self.assertRaises(ValueError):
+                    coverage.check_hydro_budget({**state, "gas_left": 1, "gas_right": 1}, 6, 7, 2, boundary=name)
+
     def test_boundary_slab(self):
         for name, degree in coverage.BOUNDARY_SLAB.items():
             tube = name.startswith("pressure_tube")
@@ -248,7 +269,10 @@ class Coverage(unittest.TestCase):
             if name in coverage.HYDRO_VOLUME:
                 expected = ["rad", 12, .98]
                 flags = coverage.options(name, *self.cases[name])
-                stop = "1e-9" if name.startswith("advected") else ".026"
+                if name in coverage.BOUNDARY_VOLUME:
+                    stop = "1.2e-10" if name.startswith("pressure_tube") else ".06"
+                else:
+                    stop = "1e-9" if name.startswith("advected") else ".026"
                 self.assertIn("--run.finalTime=" + stop, flags)
                 self.assertIn("--output.interval=2", flags)
             if name in coverage.OPTICAL_VOLUME:
