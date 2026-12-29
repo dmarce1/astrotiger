@@ -217,6 +217,12 @@ class Coverage(unittest.TestCase):
     def test_volume_moments(self):
         for name in coverage.VOLUME_MOMENTS:
             expected = ["rad", 24, .0515] if name in coverage.GRAY_VOLUME else ["rad", 24]
+            if name in coverage.HYDRO_VOLUME:
+                expected = ["rad", 12, .98]
+                flags = coverage.options(name, *self.cases[name])
+                stop = "1e-9" if name.startswith("advected") else ".026"
+                self.assertIn("--run.finalTime=" + stop, flags)
+                self.assertIn("--output.interval=2", flags)
             if name in coverage.OPTICAL_VOLUME:
                 expected = ["rad", 12]
                 flags = coverage.options(name, *self.cases[name])
@@ -262,6 +268,25 @@ class Coverage(unittest.TestCase):
         for key in ("energy_residual", "radiation_integral"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_volume_moments(work, dict(state, **{key: "nan"}), 24)
+
+    def test_cartesian_hydro_budget(self):
+        state = dict(c_over_chat=2, initial_mass=1, mass_integral=1, material_integral=3,
+                     radiation_integral=4, initial_integral=11)
+        coverage.check_hydro_budget(state, 1, 3, 4)
+        for key in state:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_hydro_budget({**state, key: state[key] + 1}, 1, 3, 4)
+        # A matching, positive uniform field still misses the physical signal.
+        row = dict(rho=1, vx=0, vy=0, vz=0, gas_energy=3, E=4, Hx=0, Hy=0, Hz=0)
+        rows = [dict(row, x=x, y=y, z=z) for z, y, x in itertools.product((.25, .75), repeat=3)]
+        with self.assertRaisesRegex(ValueError, "density variation"):
+            coverage.check_hydro_profile(rows, "radiative_acoustic_3d_m1", 2, state)
+        for r in rows:
+            r["rho"] = .5 if r["x"] == .25 else 1.5
+        coverage.check_hydro_profile(rows, "radiative_acoustic_3d_m1", 2, state)
+        rows[-1]["gas_energy"] += 1
+        with self.assertRaisesRegex(ValueError, "transverse"):
+            coverage.check_hydro_profile(rows, "radiative_acoustic_3d_m1", 2, state)
 
     def test_optical_pulse(self):
         state = dict(c_over_chat=2, initial_integral=2, source_integral=0, escape_integral=.25,

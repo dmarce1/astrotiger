@@ -73,7 +73,9 @@ EQUILIBRIUM_VOLUME = tuple(f"equilibrium_sphere_3d_m{n}" for n in (1, 2, 3))
 LINE_VOLUME = tuple(f"line_source_3d_m{n}" for n in (1, 2, 3))
 POINT_VOLUME = tuple(f"point_source_3d_m{n}" for n in (1, 2, 3, 4))
 OPTICAL_VOLUME = POINT_VOLUME + LINE_VOLUME
-VOLUME_MOMENTS = OPTICAL_VOLUME + EQUILIBRIUM_VOLUME + SPHERE_VOLUME + GRAY_VOLUME + WALL_VOLUME + tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
+HYDRO_VOLUME = tuple(f"{name}_3d_m{degree}" for name in ("advected_pulse", "radiative_acoustic")
+                     for degree in (1, 2, 3))
+VOLUME_MOMENTS = HYDRO_VOLUME + OPTICAL_VOLUME + EQUILIBRIUM_VOLUME + SPHERE_VOLUME + GRAY_VOLUME + WALL_VOLUME + tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
                        for degree in (1, 2, 3))
 SLAB_P1 = "gaussian_pulse_p1"
 CUBE_P1 = "gaussian_pulse_3d_p1"
@@ -130,6 +132,8 @@ def options(problem, family, width, threshold=0.08):
         stop = ".15"
     if problem in OPTICAL_VOLUME:
         stop = ".20"
+    if problem in HYDRO_VOLUME:
+        stop = "1e-9" if problem.startswith("advected") else ".026"
     interval = 4 if problem == ROTOR else 0
     result = [f"--run.problem={problem}", f"--grid.cellsPerAxis={width}",
               f"--run.finalTime={stop}", "--output.enabled=true", "--amr.levels=1",
@@ -138,7 +142,7 @@ def options(problem, family, width, threshold=0.08):
     if problem in SLAB_MOMENTS and problem != SLAB_P1:
         result.append("--grid.order=1")
     if problem in VOLUME_MOMENTS:
-        result += ["--grid.order=1", "--output.interval=2" if problem in SPHERE_VOLUME + EQUILIBRIUM_VOLUME + OPTICAL_VOLUME else
+        result += ["--grid.order=1", "--output.interval=2" if problem in SPHERE_VOLUME + EQUILIBRIUM_VOLUME + OPTICAL_VOLUME + HYDRO_VOLUME else
                    "--output.interval=5" if problem in GRAY_VOLUME + WALL_VOLUME else "--output.interval=11"]
     if family == "mhd_tube":
         gamma = 2 if problem.startswith("brio_wu") else 5 / 3
@@ -1316,6 +1320,52 @@ def check_axial_third(row):
             raise ValueError("unrealizable axial third moment")
 
 
+def check_hydro_budget(state, mass, material, radiation):
+    ratio = float(state["c_over_chat"])
+    initial = float(state["initial_integral"])
+    # Radiation is printed with ten significant digits. Use the unrounded
+    # CSV sum for the independent energy balance, including reduced c.
+    if (not 1 <= ratio < math.inf or not 0 < min(mass, material, radiation) or
+            not all(map(math.isfinite, (mass, material, radiation))) or
+            not math.isclose(mass, float(state["initial_mass"]), rel_tol=1e-10) or
+            not math.isclose(mass, float(state["mass_integral"]), rel_tol=1e-11) or
+            not math.isclose(material, float(state["material_integral"]), rel_tol=1e-11) or
+            not math.isclose(radiation, float(state["radiation_integral"]), rel_tol=5e-10) or
+            not math.isclose(initial, material + ratio * radiation, rel_tol=1e-8)):
+        raise ValueError("invalid Cartesian radiation hydrodynamics budget")
+
+
+def check_hydro_profile(rows, name, width, state):
+    length, origin = (1024, -512) if name.startswith("advected") else (1, 0)
+    dx = length / width
+    count = 0
+    # These solutions are planar. Check each transverse copy and integrate
+    # the first row only, with the full cross section.
+    strip = []
+    for row in rows:
+        if (None in row or None in row.values() or not all(math.isfinite(float(v)) for v in row.values())):
+            raise ValueError("invalid Cartesian hydro fields")
+        i = count % width
+        for axis, index in zip("xyz", (i, count // width % width, count // width**2)):
+            if float(row[axis]) != origin + (index + .5) * dx:
+                raise ValueError("misaligned Cartesian hydro cell")
+        data = tuple(value for key, value in row.items() if key not in ("y", "z"))
+        if count < width:
+            rho, vx, gas, e = (float(row[k]) for k in ("rho", "vx", "gas_energy", "E"))
+            if (rho <= 0 or not gas > .5 * rho * vx**2 or e <= 0 or abs(float(row["Hx"])) > e or
+                    any(float(row.get(k, 0)) for k in ("Hy", "Hz", "vy", "vz", "Pxy", "Pxz", "Pyz"))):
+                raise ValueError("invalid planar gas or radiation state")
+            if "Qxxx" in row:
+                check_axial_third(row)
+            strip.append((data, rho, gas, e))
+        elif data != strip[i][0]:
+            raise ValueError("inconsistent transverse hydro fields")
+        count += 1
+    if count != width**3 or all(s[1] == strip[0][1] for s in strip):
+        raise ValueError("missing Cartesian hydro profile or density variation")
+    check_hydro_budget(state, *(math.fsum(s[k] for s in strip) * dx * length**2 for k in (1, 2, 3)))
+
+
 def check_moving_cell(row):
     vx = float(row["vx"])
     if (float(row["rho"]) != 1 or float(row["vy"]) or float(row["vz"]) or
@@ -1418,6 +1468,7 @@ def check_sphere_cell(row, index, width, *, equilibrium=False):
 
 def compare_volume_moments(args, root, name, width, *threshold):
     flags = options(name, "rad", width, *threshold)
+    hydro = name in HYDRO_VOLUME
     optical = name in OPTICAL_VOLUME
     line = name in LINE_VOLUME
     equilibrium = name in EQUILIBRIUM_VOLUME
@@ -1430,8 +1481,8 @@ def compare_volume_moments(args, root, name, width, *threshold):
         output = patches.run([*patches.command(args, distributed), *flags], folder)
         setup, state = fields(output, "problem="), fields(output, "nx=")
         report = fields(output, f"volume_{name[-2:]} ")
-        if wall or sphere or optical:
-            prefix = "initial_integral=" if equilibrium or optical else "source_integral=" if source or sphere else "boundary_left="
+        if wall or sphere or optical or hydro:
+            prefix = "initial_integral=" if equilibrium or optical or hydro else "source_integral=" if source or sphere else "boundary_left="
             state.update(fields(output, prefix))
         if not distributed:
             # Matching field files cannot distinguish two identical distributed launches.
@@ -1450,10 +1501,12 @@ def compare_volume_moments(args, root, name, width, *threshold):
     elif wall or sphere:
         check_wall_residuals(serial, state)
     stop = .20 if optical else .15 if name in SPHERE_VOLUME else 11.125 if source else .25 if wall else .06
+    if hydro:
+        stop = 1e-9 if name.startswith("advected") else .026
     if (setup["problem"] != name or setup["order"] != "1" or float(setup["final_time"]) != stop or
             reference[0] != setup or (not (wall or sphere) and serial != state) or mesh != (report["cells"], report["fine_cells"], report["corrected"])):
         raise ValueError(f"different Cartesian moment diagnostics for {name}")
-    steps = 5 if optical else 3 if equilibrium else 4 if sphere else 34 if source else 23 if wall else 11
+    steps = 5 if optical else 3 if hydro or equilibrium else 4 if sphere else 34 if source else 23 if wall else 11
     if optical:
         if (int(report["cells"]) != (3072 if line else 2176) or int(report["halo_packets"]) != 2 * steps or
                 float(state["escape_integral"]) != 0):
@@ -1468,8 +1521,8 @@ def compare_volume_moments(args, root, name, width, *threshold):
             paths != {p.name for p in (root / "one").iterdir()} or
             any(not filecmp.cmp(root / "one" / p, folder / p, shallow=False) for p in paths)):
         raise ValueError(f"different Cartesian volume or slices for {name}")
-    if name in GRAY_VOLUME or wall or sphere or optical:
-        interval = 2 if sphere or optical else 5
+    if name in GRAY_VOLUME or wall or sphere or optical or hydro:
+        interval = 2 if sphere or optical or hydro else 5
         expected = {name + f".{step}.slices.csv" for step in (*range(0, steps, interval), steps)}
         if paths != expected | {name + ".csv"} or float(state["c_over_chat"]) != 1:
             raise ValueError("incomplete Cartesian exchange output")
@@ -1481,6 +1534,10 @@ def compare_volume_moments(args, root, name, width, *threshold):
         gas = [] if optical else ["rho", "vx", "vy", "vz", "gas_energy"]
         if rows.fieldnames != ["x", "y", "z", "E", "Hx", "Hy", "Hz", *pressure, *third, *fourth, *gas]:
             raise ValueError("wrong Cartesian moment columns")
+        if hydro:
+            check_hydro_profile(rows, name, width, state)
+            check_volume_moments(report, state, width, steps)
+            return dict(comparison="exact Cartesian hydro fields and slices", traffic=report, diagnostics=state)
         count = 0
         energy = momentum = heat = line_peak = 0.
         line_degree = int(name[-1]) if line else 0
@@ -1916,7 +1973,7 @@ def main():
             for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC, ROTOR, *VOLUME_TUBES, *PHYSICAL)),
                                   ("hlld", (ROTOR,)),
                                   ("order-3", (*PULSES, *WAVE_SLAB, *PULSE_SLAB, *GRAY_SLAB, *WALL_SLAB, *MONOPOLES, *VOLUME_MOMENTS)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
-                                  ("checkpoint", (*WAVE_SLAB, *PULSE_SLAB, *ENSMAN, *EQUILIBRIUM_VOLUME, *OPTICAL_VOLUME)), ("missing-gamma", ADVECTED),
+                                  ("checkpoint", (*WAVE_SLAB, *PULSE_SLAB, *ENSMAN, *EQUILIBRIUM_VOLUME, *OPTICAL_VOLUME, *HYDRO_VOLUME)), ("missing-gamma", ADVECTED),
                                   ("order-2", ("radiation_hydro_3d", *VOLUME_TUBES, *PHYSICAL, *MHD_TUBES)), ("", pilots)):
                 for name in names:
                     rejection(args, root, name, True, reason)
