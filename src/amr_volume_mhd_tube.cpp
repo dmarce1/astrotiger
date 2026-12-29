@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -35,6 +36,38 @@ static void localPhase(auto const& operation) {
         throw std::runtime_error("3D MHD tube owner failed");
 }
 
+// Match ConstrainedGrid::initialize, including the native sphere cutoff
+// and the order of all 64 midpoint samples. Sheet values are point data.
+static State initialMean(Shock kind, ref::Point const& x, double h) {
+    if (ref::tube(kind) || kind == Shock::sheet) return ref::shockState(kind, x);
+    if (kind != Shock::ot) {
+        double const r = std::hypot(x[0] - .5, x[1] - .5, x[2] - .5);
+        double const reach = .5 * std::numbers::sqrt3 * h;
+        if (r > .115 + reach || r < .1 - reach) return ref::shockState(kind, x);
+    }
+    State mean{};
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j)
+            for (int k = 0; k < 4; ++k) {
+                auto const u = ref::shockState(kind, {x[0] + h * (i - 1.5) / 4,
+                    x[1] + h * (j - 1.5) / 4, x[2] + h * (k - 1.5) / 4});
+                for (int f = 0; f < 8; ++f) mean[f] += u[f] / 64;
+            }
+    return mean;
+}
+
+// Orszag-Tang Bx depends on y,z only. Use the same four fine area
+// averages all along each coarse column (Balsara 2001, section IV).
+// Leave the quadrature of total energy and all other components intact.
+static double restricted(int j, int k, int width) {
+    double const h = .5 / width;
+    double b = 0;
+    for (int y = 2 * j; y < 2 * j + 2; ++y)
+        for (int z = 2 * k; z < 2 * k + 2; ++z)
+            b += .25 * initialMean(Shock::ot, {0., (y + .5) * h, (z + .5) * h}, h)[5];
+    return b;
+}
+
 Grid::Grid(Shock shock, int w, bool refine) : width(w), kind(shock) {
     std::optional<Builder> plan;
     localPhase([&] { plan.emplace(*this, refine); });
@@ -42,9 +75,18 @@ Grid::Grid(Shock shock, int w, bool refine) : width(w), kind(shock) {
     plan.reset();
     localPhase([&] {
         cells.shrink_to_fit();
+        std::vector<double> bx;
+        if (refine && kind == Shock::ot && layers.front().n == w) {
+            bx.resize(w * w);
+            for (int j = 0; j < w; ++j)
+                for (int k = 0; k < w; ++k) bx[j * w + k] = restricted(j, k, w);
+        }
         for (int p = 0; p < owned; ++p) {
             auto& c = cells[p];
-            c.u = ref::shockState(kind, center(coords[p]));
+            auto const q = coords[p];
+            int const n = layers[q[0]].n;
+            c.u = initialMean(kind, center(q), 1. / n);
+            if (!bx.empty() && n == w) c.u[5] = bx[q[1] * w + q[2]];
             c.b = {c.u[5], c.u[6], c.u[7], c.u[5]};
         }
         next.resize(owned);
@@ -278,25 +320,72 @@ void visit(Grid const& grid, Index start, auto const& fn) {
     }
 }
 
+// A cut through the upper domain faces measures the periodic magnetic
+// flux. For d=y,z the first moment of div B includes the transverse
+// offset of the fine centre from its coarse neighbour. Thus the simple
+// volume sum of Bd can differ from this flux even at zero divergence.
+static void magnetic(Grid const& g, Index q, Zone const& c, ref::Point& cut, ref::Point& offset) {
+    auto const& l = g.layers[q[0]];
+    double const h = 1. / l.n, area = h * h;
+    if (l.x + 1 == l.n) cut[0] += area * c.b[0];
+    for (int d = 1; d < 3; ++d) {
+        if (q[d] + 1 == l.n) cut[d] += area * c.b[d];
+        if (l.n == g.width) continue;
+        double const delta = (q[d] % 2 ? .5 : -.5) * h;
+        if (q[0] && g.layers[q[0] - 1].n == g.width) offset[d] -= delta * area * c.b[3];
+        if (q[0] + 1 < int(g.layers.size()) && g.layers[q[0] + 1].n == g.width)
+            offset[d] += delta * area * c.b[0];
+    }
+}
+
+void initialBudget(Grid& g) {
+    for (auto const& start : g.tiles) {
+        auto const& l = g.layers[start[0]];
+        if (g.owner[l.id(start[1], start[2])] != int(distributed::rank())) continue;
+        auto& sums = g.initial.emplace_back();
+        ref::Point cut{}, offset{};
+        visit(g, start, [&](int p, Index q) {
+            auto const& c = g.cells[p];
+            for (int k = 0; k < 5; ++k) sums[k] += c.u[k];
+            magnetic(g, q, c, cut, offset);
+        });
+        double const h = 1. / l.n;
+        for (int k = 0; k < 5; ++k) sums[k] *= h * h * h;
+        for (int d = 0; d < 3; ++d) sums[5 + d] = cut[d];
+    }
+}
+
 // Preserve tile reduction order across locality counts. Silent runs send
 // no cell data. With output, keep local fields in place on the console.
 std::vector<double> pack(Job const& job, Grid const& g, Waves const& waves) {
     int const b = getOptions().amr.blockSize;
+    bool const periodic = !ref::tube(g.kind);
     double const bx = ref::shockState(g.kind, {})[5];
+    std::size_t tile = 0;
+    double vz = 0;
     double rho = std::numeric_limits<double>::infinity(), pressure = rho, error = 0, psi = 0;
     std::vector<double> row{double(g.remote), double(g.mixed), double(g.transverse), double(g.bytes),
         double(g.packets), double(g.planBytes), double(g.planPackets), double(g.owned), 0, 0, 0, 0};
+    if (periodic) row.insert(row.end(), {double(g.seams), double(g.remoteSeams), 0.});
     for (auto const& start : g.tiles) {
         auto const& l = g.layers[start[0]];
         if (g.owner[l.id(start[1], start[2])] != int(distributed::rank())) continue;
         double const h = 1. / l.n, volume = h * h * h;
         std::array<double, 11> sums{};
+        ref::Point cut{}, offset{};
+        double angular = 0, absBx = 0;
         visit(g, start, [&](int p, Index q) {
             auto const& u = g.cells[p].u;
             if (!u.sanityCheck()) throw std::runtime_error("Invalid MHD tube state");
             rho = std::min(rho, u[3]);
             pressure = std::min(pressure, u.getPressure());
-            error = std::max(error, std::abs(u[5] - bx));
+            if (periodic) {
+                auto const x = g.center(q);
+                magnetic(g, q, g.cells[p], cut, offset);
+                angular += (x[0] - .5) * u[1] - (x[1] - .5) * u[0];
+                absBx += std::abs(u[5]);
+                vz = std::max(vz, std::abs(u[2] / u[3]));
+            } else error = std::max(error, std::abs(u[5] - bx));
             psi = std::max(psi, std::abs(u[8]));
             for (int k = 0; k < 8; ++k) sums[k] += u[k];
             sums[8] += .5 * u.magneticSquared();
@@ -306,7 +395,12 @@ std::vector<double> pack(Job const& job, Grid const& g, Waves const& waves) {
             if (job.output && distributed::rank()) row.insert(row.end(), u.begin(), u.begin() + 8);
         });
         for (double val : sums) row.push_back(val * volume);
-        if (l.x == 0 || l.x + b == l.n) {
+        if (periodic) {
+            auto const& initial = g.initial.at(tile++);
+            row.insert(row.end(), initial.begin(), initial.end());
+            row.insert(row.end(), cut.begin(), cut.end());
+            row.insert(row.end(), {offset[1], offset[2], angular * volume, absBx * volume});
+        } else if (l.x == 0 || l.x + b == l.n) {
             auto const& flow = g.boundary[g.wall(start, l.x != 0)];
             row.insert(row.end(), flow.begin(), flow.end());
         }
@@ -315,10 +409,14 @@ std::vector<double> pack(Job const& job, Grid const& g, Waves const& waves) {
     row[9] = pressure;
     row[10] = error;
     row[11] = psi;
+    if (periodic) row[14] = vz;
     return row;
 }
 
 void report(Job const& job, Grid const& g, int steps, Waves const& waves, Packets const& rows) {
+    bool const periodic = !ref::tube(g.kind);
+    std::size_t seams = 0, remoteSeams = 0;
+    double vz = 0;
     std::array<std::size_t, 8> counts{};
     double rho = std::numeric_limits<double>::infinity(), pressure = rho, bx = 0, psi = 0;
     std::size_t bytes = 0, fine = 0;
@@ -329,6 +427,11 @@ void report(Job const& job, Grid const& g, int steps, Waves const& waves, Packet
         pressure = std::min(pressure, row.at(9));
         bx = std::max(bx, row.at(10));
         psi = std::max(psi, row.at(11));
+        if (periodic) {
+            seams += std::size_t(row.at(12));
+            remoteSeams += std::size_t(row.at(13));
+            vz = std::max(vz, row.at(14));
+        }
         if (site) bytes += row.size() * sizeof(double);
     }
     auto const [cross, cf, transverse, halo, buffers, setup, plans, count] = counts;
@@ -350,10 +453,12 @@ void report(Job const& job, Grid const& g, int steps, Waves const& waves, Packet
         csv << ',' << q.pressure;
         for (double v : q.magnetic) csv << ',' << v;
     };
-    std::vector<std::size_t> at(rows.size(), 12);
+    std::vector<std::size_t> at(rows.size(), periodic ? 15 : 12);
     int const b = getOptions().amr.blockSize;
     std::array<double, 11> sums{};
-    Integral low{}, high{}, residual{};
+    Integral low{}, high{}, residual{}, initial{};
+    ref::Point cut{}, offset{};
+    double angular = 0, absBx = 0;
     for (auto const& start : g.tiles) {
         auto const& l = g.layers[start[0]];
         int const s = g.owner[l.id(start[1], start[2])];
@@ -374,7 +479,14 @@ void report(Job const& job, Grid const& g, int steps, Waves const& waves, Packet
             csv << '\n';
         });
         for (auto& sum : sums) sum += row.at(pos++);
-        if (l.x == 0 || l.x + b == l.n)
+        if (periodic) {
+            for (auto& v : initial) v += row.at(pos++);
+            for (auto& v : cut) v += row.at(pos++);
+            offset[1] += row.at(pos++);
+            offset[2] += row.at(pos++);
+            angular += row.at(pos++);
+            absBx += row.at(pos++);
+        } else if (l.x == 0 || l.x + b == l.n)
             for (auto& v : (l.x ? high : low)) v += row.at(pos++);
     }
     if (job.output) csv.close();
@@ -382,7 +494,15 @@ void report(Job const& job, Grid const& g, int steps, Waves const& waves, Packet
         if (at[s] != rows[s].size()) throw std::runtime_error("MHD tube report size");
     auto const left = ref::shockState(g.kind, {}), right = ref::shockState(g.kind, {1, 0, 0});
     for (int k = 0; k < 8; ++k) {
-        residual[k] = sums[k] - .5 * (left[k] + right[k]) - (low[k] - high[k]);
+        if (!periodic) initial[k] = .5 * (left[k] + right[k]);
+        residual[k] = sums[k] - initial[k] - (low[k] - high[k]);
+        if (periodic && k >= 5) {
+            int const d = k - 5;
+            residual[k] -= offset[d];
+            if (!(std::abs(cut[d] - initial[k]) <= 1.e-10))
+                throw std::runtime_error("MHD periodic cut flux mismatch");
+            if (!d) bx = std::abs(cut[0] - initial[k]);
+        }
         if (!(std::abs(residual[k]) <= 1.e-10 * std::max(1., std::abs(sums[k]))))
             throw std::runtime_error("MHD tube flux budget");
     }
@@ -397,10 +517,18 @@ void report(Job const& job, Grid const& g, int steps, Waves const& waves, Packet
         transverse, halo, buffers, setup, plans, bytes, rows.size() - 1, g.retries, rho, pressure, g.divMax,
         bx, psi, sums[8], sums[9], sums[4] - sums[8] - sums[9]);
     if (ryu) std::printf(" rho_l1=%.17g", sums[10]);
+    if (periodic)
+        std::printf(" seam_faces=%zu remote_seam=%zu max_abs_vz=%.17g mean_abs_Bx=%.17g Lz=%.17g",
+            seams, remoteSeams, vz, absBx, angular);
     char const* names[] = {"mx", "my", "mz", "mass", "energy", "Bx", "By", "Bz"};
     for (int k = 0; k < 8; ++k)
         std::printf(" %s=%.17g x0_%s=%.17g x1_%s=%.17g %s_error=%.17g",
             names[k], sums[k], names[k], low[k], names[k], high[k], names[k], residual[k]);
+    if (periodic) {
+        for (int k = 0; k < 8; ++k) std::printf(" initial_%s=%.17g", names[k], initial[k]);
+        for (int d = 0; d < 3; ++d)
+            std::printf(" cut_%s=%.17g offset_%s=%.17g", names[d + 5], cut[d], names[d + 5], offset[d]);
+    }
     std::puts("");
 }
 
@@ -408,13 +536,15 @@ void report(Job const& job, Grid const& g, int steps, Waves const& waves, Packet
 
 distributed::WorkerReply worker(Job job) {
     Grid grid(ref::identify(job.name), job.width, true);
+    if (!ref::tube(grid.kind)) localPhase([&] { initialBudget(grid); });
     int steps = 0;
     double time = 0;
     while (time < job.end) {
-        double const remaining = job.end - time, dt = grid.advance(remaining);
+        double const target = grid.kind == Shock::sheet ? std::min(job.end, std::floor(time) + 1.) : job.end;
+        double const remaining = target - time, dt = grid.advance(remaining);
         if (!(time + dt > time) || steps == std::numeric_limits<int>::max())
             throw std::runtime_error("MHD volume step stalled");
-        time = dt == remaining ? job.end : time + dt;
+        time = dt == remaining ? target : time + dt;
         ++steps;
     }
     grid.releaseScratch();
@@ -445,8 +575,12 @@ void runAmrVolumeMhdTube(Run const& run) {
     auto const& a = getOptions().amr;
     auto const& h = getOptions().hydro;
     bool const brio = run.name == "brio_wu_3d";
-    if ((!brio && run.name != "ryu_jones_2a_3d") || !(run.finalTime > 0 && run.finalTime <= (brio ? .08 : .2)) ||
-        (!brio && run.finalTime * mhd::literature::tubeSpeed.back() >= .5) || run.srhd || run.integrator != "rk" ||
+    auto const kind = mhd::volume::identify(run.name);
+    using mhd::volume::Shock;
+    double const end = brio ? .08 : kind == Shock::ot ? .5 : kind == Shock::sheet ? 10. : .2;
+    if (kind == Shock::rotor || !(run.finalTime > 0 && run.finalTime <= end) ||
+        (kind == Shock::ryu && run.finalTime * mhd::literature::tubeSpeed.back() >= .5) ||
+        run.srhd || run.integrator != "rk" ||
         run.order != 1 || !run.restart.empty() || run.outputEvery || getOptions().grid.boxLength != 1 ||
         h.gamma != (brio ? 2. : 5. / 3.) || h.mhdCleaning != MhdCleaning::ct || h.mhdSolver != RiemannSolver::hlld ||
         h.reconstruction != "modal" || h.eos != "ideal" || h.integrator != "rk" || getOptions().reacting() ||

@@ -70,6 +70,8 @@ struct Grid {
         int const n = layers[q[0]].n / b;
         return (int(high) * n + q[1] / b) * n + q[2] / b;
     }
+    std::size_t seams = 0, remoteSeams = 0;
+    std::vector<Integral> initial;
     std::size_t remote = 0, mixed = 0, transverse = 0, retries = 0;
     std::size_t bytes = 0, packets = 0, planBytes = 0, planPackets = 0;
     double divMax = 0;
@@ -109,6 +111,15 @@ struct Builder {
     std::vector<unsigned> masks;
     std::vector<Index> location;
     int volume, surfaces;
+    bool const periodic;
+
+    // The x slabs are symmetric. Both ends have identical resolution.
+    // Use the upper end as the unique seam, matching native face order.
+    void wrap(Index& p, bool planeIndex) const {
+        if (!periodic) return;
+        if (planeIndex && !p[0]) p[0] = int(g.layers.size());
+        if (!planeIndex && p[0] == int(g.layers.size())) p[0] = 0;
+    }
 
     int side(int i) const {
         int const last = int(g.layers.size()) - 1;
@@ -122,12 +133,16 @@ struct Builder {
         int const n = side(p[0]);
         return plane[p[0]] + p[1] % n * n + p[2] % n;
     }
-    int cell(Index p) const { return g.layers[p[0]].id(p[1], p[2]); }
+    int cell(Index p) const {
+        wrap(p, false);
+        return g.layers[p[0]].id(p[1], p[2]);
+    }
     int index(int id) {
         if (slot[id] < 0) slot[id] = int(g.cells.size()), g.cells.emplace_back();
         return slot[id];
     }
     int face(int d, Index p) {
+        wrap(p, !d);
         int& id = faceId[d ? surfaces + 2 * cell(p) + d - 1 : planeId(p)];
         if (id >= 0) return id;
         Index a = p, b = p;
@@ -140,7 +155,7 @@ struct Builder {
             coarse[2] /= 2;
         }
         int const l = a[0] < 0 ? -1 : cell(a);
-        int const r = b[0] == int(g.layers.size()) ? -1 : cell(b);
+        int const r = !periodic && b[0] == int(g.layers.size()) ? -1 : cell(b);
         int const field = l < 0 || delta > 0 ? 3 : d;
         masks[field == 3 ? r : l] |= 1u << field;
         id = int(g.faces.size());
@@ -154,12 +169,32 @@ struct Builder {
     // https://arxiv.org/abs/astro-ph/0501557. At a resolution change
     // use the two neighboring fine x-fluxes on the planar interface.
     int edge(int e, Index p) {
+        wrap(p, e != 0);
         int& id = edgeId[e ? volume + 2 * planeId(p) + e - 1 : cell(p)];
         if (id >= 0) return id;
         id = int(g.edges.size());
         Edge& out = g.edges.emplace_back();
         out.axis = e;
-        if (e && (!p[0] || p[0] == int(g.layers.size()) || jump(p[0]))) {
+        if (e && ((!periodic && (!p[0] || p[0] == int(g.layers.size()))) || jump(p[0]))) {
+            // Include the transverse corrections of Gardiner & Stone
+            // (2005), eq. 40, on both sides of a sheet interface.
+            // Inside a piecewise constant coarse cell they cancel.
+            if (g.kind == Shock::sheet) {
+                int const d = 3 - e;
+                for (int side = 0; side < 2; ++side) {
+                    auto q = p;
+                    q[0] -= side;
+                    if (g.layers[q[0]].n == g.width) {
+                        if (!(q[d] % 2)) continue;
+                        q[1] /= 2;
+                        q[2] /= 2;
+                    }
+                    out.flux(face(d, q), 2 - e);
+                    out.append(index(cell(q)));
+                    ++q[d];
+                    out.append(index(cell(q)));
+                }
+            }
             out.flux(face(0, p), e - 1);
             if (jump(p[0])) ++p[3 - e];
             out.flux(face(0, p), e - 1);
@@ -235,26 +270,33 @@ struct Builder {
         }
     }
 
-    explicit Builder(Grid& grid, bool refine) : g(grid) {
+    explicit Builder(Grid& grid, bool refine) : g(grid), periodic(!ref::tube(grid.kind)) {
         int const w = g.width, block = getOptions().amr.blockSize;
-        if (w < 4 || w > 32 || block < 2 || block % 2 || w % block || !ref::tube(g.kind))
-            throw std::invalid_argument("Invalid 3D MHD tube hierarchy");
-        int const low = (w / 2 - 1) / block * block, high = (w / 2 / block + 1) * block;
+        if (w < 4 || w > 32 || block < 2 || block % 2 || w % block || g.kind == Shock::rotor ||
+            (g.kind == Shock::sheet && w % 4) || getOptions().amr.ratio != 2)
+            throw std::invalid_argument("Invalid 3D MHD hierarchy");
+        auto const split = [&](int x) {
+            int const lo = x / block * block;
+            auto const touches = [&](int cut) { return lo <= cut && cut <= lo + block; };
+            return g.kind == Shock::sheet ? touches(w / 4) || touches(3 * w / 4) : touches(w / 2);
+        };
         std::vector<std::vector<PointD<3>>> tags(refine);
         if (refine) {
-            for (int i = low; i < high; i += block)
+            for (int i = 0; i < w; i += block) {
+                if (!split(i)) continue;
                 for (int j = 0; j < w; j += block)
                     for (int k = 0; k < w; k += block)
                         tags[0].push_back({i, j, k});
+            }
         }
         auto const boxes = makeLayout<3>(w, std::move(tags), LayoutMode::octree, block,
-            Topology<3>{{true, false, false}});
+            Topology<3>{{!periodic, false, false}});
         auto const owners = distributed::partition(boxes, int(refine), distributed::sites(), false);
         std::array<std::vector<int>, 2> column;
         for (int l = 0; l < 2; ++l) column[l].resize(w << l, -1);
         volume = 0;
         for (int x = 0; x < w; ++x) {
-            int const l = refine && x >= low && x < high;
+            int const l = refine && split(x);
             for (int j = x << l; j < ((x + 1) << l); ++j) {
                 column[l][j] = int(g.layers.size());
                 g.layers.push_back({j, w << l, volume});
@@ -292,7 +334,7 @@ struct Builder {
                     g.coords.push_back({i, j, k});
                 }
         }
-        int const ends = g.layers.front().n / block;
+        int const ends = periodic ? 0 : g.layers.front().n / block;
         g.boundary.resize(2 * ends * ends);
         g.trialBoundary.resize(g.boundary.size());
         g.cells.resize(g.owned);
@@ -300,7 +342,10 @@ struct Builder {
         g.curl.resize(g.faces.size());
         for (int f = 0; f < int(g.curl.size()); ++f) {
             auto const face = g.faces[f];
+            bool const seam = periodic && !face.axis && location[f][0] == int(g.layers.size());
+            if (seam && face.left < g.owned) ++g.seams;
             if (face.left >= 0 && face.left < g.owned && face.right >= g.owned) {
+                g.remoteSeams += seam;
                 ++g.remote;
                 g.mixed += face.jump != 0;
                 g.transverse += face.axis != 0;

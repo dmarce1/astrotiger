@@ -96,6 +96,40 @@ void veto(Shock shock) {
     if (!dist::rank()) std::printf("PASS transverse CT, collective veto x12 and retry\n");
 }
 
+// Only the owner of one high x-face corrupts it. Its neighbor on the
+// low x-plane must see the same flux, including when the face is remote.
+void periodicVeto(Shock shock) {
+    Grid grid(shock, 12, true);
+    int seam = -1;
+    int const last = int(grid.layers.size()) - 1;
+    for (int p = 0; p < grid.owned; ++p)
+        if (grid.coords[p] == tube::Index{last, 0, 0}) seam = p;
+    auto const active = dist::maximum({double(seam >= 0), double(grid.mixed),
+        double(grid.seams), double(grid.transverse)});
+    require(active[0] && active[2] && grid.boundary.empty() &&
+            (dist::sites() == 1 || (active[1] && active[3])), "missing periodic interface");
+
+    double saved = 0;
+    if (seam >= 0) {
+        saved = grid.cells[seam].b[0];
+        grid.cells[seam].b[0] = 100.;
+    }
+    auto const before = grid.cells;
+    bool rejected = false;
+    try {
+        grid.advance(1.e-9);
+    } catch (std::runtime_error const&) {
+        rejected = true;
+    }
+    bool same = rejected && grid.retries == 12 && grid.divMax == 0;
+    for (int p = 0; p < grid.owned; ++p)
+        same &= before[p].u == grid.cells[p].u && before[p].b == grid.cells[p].b;
+    require(same, "periodic CT veto leaked a trial state");
+    if (seam >= 0) grid.cells[seam].b[0] = saved;
+    require(grid.advance(1.e-4) == 1.e-4 && grid.divMax < 1.e-10, "periodic retry after repair");
+    if (!dist::rank()) std::printf("PASS periodic seam veto x12 and retry, kind=%d\n", int(shock));
+}
+
 }    // namespace
 
 void volumeTubeTest(bool brio) {
@@ -111,6 +145,8 @@ void volumeTubeTest(bool brio) {
     auto const shock = brio ? Shock::brio : Shock::ryu;
     uniform(shock, 12, brio ? .08 : .2);
     veto(shock);
+    if (!brio)
+        for (auto const test : {Shock::ot, Shock::blast, Shock::axial, Shock::sheet}) periodicVeto(test);
 }
 
 HPX_PLAIN_ACTION(volumeTubeTest, volumeTubeTest_action);
@@ -121,6 +157,7 @@ int main(int argc, char** argv) {
     po::options_description options("3D MHD tubes");
     options.add_options()("sites", po::value<int>()->required(), "Required localities")
         ("fields", "Write both final mixed meshes for a separate cross-run comparison")
+        ("periodic", "Also advance the periodic mixed grids to their nominal endpoints")
         ("capacity", "Additionally exercise the maximum volume hierarchy on one owner");
     params.desc_cmdline = options;
     return hpx::init([](po::variables_map& vm) {
@@ -146,6 +183,16 @@ int main(int argc, char** argv) {
                     brio ? .08 : .2, 12, 1, bool(vm.count("fields")), 0, restart, 0});
             });
             if (failed) break;
+        }
+        if (!failed && vm.count("periodic")) {
+            std::string const restart;
+            for (auto name : {"orszag_tang_3d", "mhd_blast_3d", "mhd_blast_axis_3d", "current_sheet_3d"}) {
+                auto const kind = mhd::volume::identify(name);
+                double const end = kind == Shock::sheet ? 10. : kind == Shock::ot ? .5 : .2;
+                run([&] {
+                    problems::runAmrVolumeMhdTube({name, end, 12, 1, bool(vm.count("fields")), 0, restart, 0});
+                });
+            }
         }
         if (!failed && vm.count("capacity")) {
             run([] {
