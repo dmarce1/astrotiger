@@ -71,7 +71,8 @@ ctest --test-dir "$build" -V -R '^AmrDistributed[.](MhdWave|MhdOwners)'
 ```
 
 The [fixture](../cmake/amr_mhd_owners.cmake) links `MhdWaveWrite`,
-`MhdWaveResume`, `MhdWaveCoarsen` and `MhdWaveClean`. The
+`MhdWaveResume`, `MhdWaveCoarsen`, `MhdWaveSolo`, `MhdWaveReturn` and
+`MhdWaveClean`. The
 [test](../tests/amr_mhd_wave_restart.inc) uses the same hierarchy and circulation checks as `MhdOwners`.
 
 ## MrCharlie results for the initial refinement
@@ -217,6 +218,70 @@ The first fault occurred on RK stage 6 and ADER tick 2, after an
 intermediate fine step. The accepted ADER retry sent 2,208 fewer
 logical bytes than the uninterrupted step, equivalent to 92 six-int
 mortar records. The following clean interval matched the uninterrupted
-traffic. All five tests passed, including the owner matrix. The 18
+traffic. All five tests in that fixture passed, including the owner
+matrix. The 18
 original wave observations and 78 owner results matched the earlier
 fixture exactly.
+
+## Restart through a change of locality count
+
+[AMReX's restart tutorial](https://amrex-codes.github.io/amrex/tutorials_html/Base.html#checkpointrestart)
+rebuilds the distribution from the saved boxes and compares the restart
+with uninterrupted evolution. The two added jobs follow that test pattern
+with the existing OctoII CT solver. The complete sequence uses three
+independent HPX jobs.
+
+1. The original two-locality writer saves the accepted nested state at
+   cycle 3. The serial stream splits immediately before the cycle 4
+   endpoint. This allows a later reader to start there without a second
+   copy of the state or a separately saved stream offset.
+2. `MhdWaveSolo` loads cycle 3 on one locality. All 88 previously remote
+   cells are now local. It restricts the core as above, takes a clean
+   step, writes cycle 4 and continues to cycle 5. It retains the same
+   diagnostic faces for the EMF comparisons. The solver receives no
+   remote assignments and must report zero traffic.
+3. `MhdWaveReturn` starts a fresh two-locality job from the singleton's
+   cycle 4 checkpoint. It assigns 56 of the 120 cells to the peer.
+   The test compares a clean cycle 5 and a repaired restart with a late
+   protocol error, physical veto and half-step retry against the same
+   serial reference. The original uninterrupted two-locality control
+   also compares against this reference.
+
+Both readers try to replace their accepted cycle 5 solution with a
+damaged cycle 4 checkpoint. The singleton changes the last component of the
+background field by 0.25. The pair replaces the last potential coefficient
+with a NaN. Each modifies just one value of the private HDF5 file and
+puts it back before retry. The expected diagnostic, live clock, fine-step
+and update counts, traffic counts and every state and potential coefficient
+are checked on refusal. The return job can only run after the singleton
+exits, so the two mutations cannot overlap.
+
+A checkpoint moves the accepted state between jobs. HPX then redistributes
+patch and edge calculations. The driver still stages the full mesh.
+To run this chain with fixture setup and cleanup, use
+`ctest --test-dir "$build" -V -R '^AmrDistributed[.]MhdWaveReturn$'`.
+
+### MrCharlie results for the locality changes
+
+All seven tests passed in the strict CPU build. The 74 original wave
+observations and 78 owner results matched the preceding five-test
+fixture exactly. Both integrators rejected both damaged inputs, kept
+cycle 5 with two fine steps and 184 updates intact, then recovered
+from the repaired file.
+
+| Cycle 4 restore and cycle 5 continuation | RK3 | ADER |
+|---|---:|---:|
+| Nonconstant magnetic coefficients changed on reload | 647 | 612 |
+| EMF values compared per accepted interval | 17,664 | 4,416 |
+| Peer cell evaluations after returning to two sites | 252 | 112 |
+| Clean logical bytes / buffers | 1,516,900 / 32 | 567,606 / 8 |
+| Truncation alone, bytes / buffers | 1,217,862 / 24 | 567,606 / 8 |
+| Veto and retry, bytes / buffers | 2,733,058 / 56 | 1,130,052 / 16 |
+
+The largest reload change was 1.388e−17 or smaller. Every nonconstant
+magnetic mode at the cycle 4 reload and after rollback matched the curl
+of the restored potential bitwise. Both clean and retried continuations
+matched the serial EMF values and all 28,080 endpoint values bitwise.
+Cycle 5 integral drift stayed below 2.221e−16, divergence below
+1.388e−16 and normal jumps below 5.552e−16. Both singleton steps
+reported zero traffic. The table excludes checkpoint I/O and HPX framing.
