@@ -21,11 +21,15 @@ struct GroupMedium {
 
 // Opt in to a relative error estimate per cell of the frozen diffusion
 // solve, before material exchange. Requires strictly positive band inputs.
-// contrast predicts the largest / smallest input energy across all bands
-// to budget the solver tolerance. Acceptance uses the measured range.
+// A fixed contrast >= 1 predicts the input range. measured() uses the
+// actual global band extrema at each step. Both verify the achieved residual.
 // A relative target of zero preserves the original global L2 criterion.
 struct GroupAccuracy {
     double relative = 0., contrast = 1.;
+
+    // Zero distinguishes the measured policy in the existing checkpoint
+    // settings. Never persist a previous step's range.
+    static constexpr GroupAccuracy measured(double target) { return {target, 0.}; }
 };
 
 // As with GroupMedium, the bands span is borrowed. The owner always
@@ -44,6 +48,8 @@ struct GroupBatch {
     std::size_t updates = 0, materialSolves = 0;
     // Outbound logical halo payload only, excluding control reductions.
     std::size_t haloBytes = 0, haloPackets = 0;
+    // Extreme values across accepted steps in measured mode only.
+    double peakContrast = 0., tightestTolerance = 1.;
 };
 
 // Logical sparse run requests + replies, excluding HPX envelopes,
@@ -143,6 +149,7 @@ public:
     GroupBatch advance(double dt, int count, Review const &review = {});
 
     GroupSetup setup() const;
+    // Layout ceiling. Measured mode can tighten it per diffusion step.
     double solverTolerance() const;
     Layout const &layout() const;
     int width() const;
