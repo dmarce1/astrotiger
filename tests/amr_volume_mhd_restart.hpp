@@ -26,6 +26,8 @@ using Wall = std::array<Word, 9>;
 using Path = std::filesystem::path;
 static_assert(sizeof(double) == sizeof(Word));
 
+inline constexpr int firstCut = 3, secondCut = 9;
+
 struct Clock {
     double time = 0;
     int steps = 0;
@@ -115,7 +117,7 @@ inline void write(Grid const& g, Clock clock, double end, Path const& path) {
 // Decode into owned-only staging. A failed read on any one locality must
 // leave the live grid, accumulated wall integrals and clock untouched.
 inline bool restore(Grid& g, Clock& clock, double end, Path const& path,
-    int damage = -1, int slot = 0, int* detector = nullptr) {
+    int cut, int damage = -1, int slot = 0, int* detector = nullptr) {
     std::vector<Zone> cells;
     std::vector<Integral> boundary;
     Header h{};
@@ -128,7 +130,7 @@ inline bool restore(Grid& g, Clock& clock, double end, Path const& path,
         auto const expected = header(g, {}, end);
         invalid = !std::equal(h.begin(), h.begin() + 10, expected.begin()) ||
             h[14] != expected[14] || h.back() != check(h, 0) ||
-            !(real(h[10]) > 0 && real(h[10]) < end) || h[11] != 3 || h[12] != 0 ||
+            !(real(h[10]) > 0 && real(h[10]) < end) || h[11] != Word(cut) || h[12] != 0 ||
             !(real(h[13]) >= 0 && real(h[13]) < 1.e-9 * g.width) ||
             std::filesystem::file_size(path) != length(g);
         if (!invalid) {

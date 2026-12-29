@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <span>
 #include <stdexcept>
+#include <vector>
 
 #include "amr_hydro.hpp"
 #include "amr_ratio.hpp"
@@ -82,13 +83,15 @@ class Hydro {
     void coarseGas(Cell const& g, Point x, int n) {
         double const vol = 1. / (double(n) * n * n);
         for (int& j : x) j *= n;
+        std::vector<std::size_t> scratch;
         auto const visit = [&](auto const& fn) {
             for (int a = 0; a < n; ++a)
                 for (int j = 0; j < n; ++j) {
                     auto i = mesh_.index({x[0] + a, x[1] + j, x[2]});
                     for (int c = 0; c < n; ++c, ++i) {
                         auto const bins = mesh_.cell(i);
-                        for (std::size_t k = 0; k < bins.size(); ++k)
+                        auto const get = [&](auto k) -> State const & { return bins[k]; };
+                        for (auto k : rates_.order(get, scratch))
                             if (bins[k].rho)
                                 fn(bins[k], k, vol, bins[k].momentum);
                     }

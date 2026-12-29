@@ -60,7 +60,7 @@ double permutation(Links const &links, Run const &run, Mode const &mode, Order o
     std::string const &path) {
     std::unique_ptr<Run> forward;
     IO::restore(links, forward, path, parameters(mode, false));
-    return difference(links, run, *forward, order, path.c_str(), order.swap);
+    return difference(links, run, *forward, order, path.c_str(), true);
 }
 
 // The observer cannot communicate. Buffer only the first transported
@@ -123,10 +123,10 @@ void trace(Links const &links, Mode const &mode, bool canonical, bool debitsOnly
             std::printf("bins canonical=%d step=1 transport=exact peak_snapshot_bytes=%.0f\n",
                 int(canonical), peak[0]);
     }
-    difference(links, *trial, *control, reversed, "native", canonical);
+    difference(links, *trial, *control, reversed, "native", true);
     dust::Traffic ignored;
     left.apply(links, *control, ignored);
     right.apply(links, *trial, ignored);
     difference(links, *trial, *control, reversed, debitsOnly ? "debits_only" : "mean",
-        canonical && !debitsOnly);
+        !debitsOnly);
 }

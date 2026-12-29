@@ -28,7 +28,7 @@ For gray $\M{1}$, the interface choices include HLL, local Lax--Friedrichs, and 
 In the optically thick HLL and local Lax--Friedrichs experiment, scaling only the radiation energy jump by $(\chi\Delta x)^{-2}$ above unit cell depth reduces numerical diffusion without changing the pressure traces or wave speeds.
 
 \runin{Linear angular truncation}
-The slab $P_N$ model integrates intensity against Legendre polynomials \citep{pnlinear}.
+The gray slab $P_N$ model integrates intensity against Legendre polynomials \citep{pnlinear}. Section~\ref{sec:grrad} describes grouped $P_N$ transport.
 In light-speed units its \sourceguide{include/pn_slab.hpp}{tridiagonal flux} is
 \begin{equation}
  F_\ell=\frac{\ell u_{\ell-1}+(\ell+1)u_{\ell+1}}{2\ell+1},
@@ -59,7 +59,7 @@ These are benchmark variants. They leave the production IMEX integrator unchange
 
 \subsection{Flux-Limited Diffusion and Packet Transport}
 \runin{Flux-limited diffusion (FLD)}
-For each gray or spectral energy field the \sourceguide{FLD.md}{FLD solver} starts with a lagged limiter and solves implicitly for the new energy.
+The \sourceguide{FLD.md}{FLD solver} advances one gray energy field or one field per frequency group. It freezes each limiter at the start of the implicit solve.
 For a face $f$ between left and right centers separated normally by $h_f$, let $E_f$ be their arithmetic mean. For $\chi_f E_f^n>0$ the initial face law is
 \begin{equation}
  R_f=\frac{|\nabla E^n|_f}{\chi_f E_f^n},\qquad

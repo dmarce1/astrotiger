@@ -63,6 +63,13 @@ if(BUILD_TESTING)
       endif()
     endforeach()
     if(OCTOII_FLD_THREE_LAUNCHER)
+      add_test(NAME FldGroupOwner.CliChain COMMAND ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fld_group_owner_cli.py
+        $<TARGET_FILE:octoII> $<TARGET_FILE:check_fld_group_owner>
+        --launcher "${OCTOII_AMR_LAUNCHER}" --three "${OCTOII_FLD_THREE_LAUNCHER}")
+      set_tests_properties(FldGroupOwner.CliChain PROPERTIES PROCESSORS 3 TIMEOUT 300
+        ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
+
       # Each process starts from the previous process's real HDF5 output.
       fld_group_test(1 "" seed Chain)
       fld_group_test(3 "${OCTOII_FLD_THREE_LAUNCHER}" grow Chain)

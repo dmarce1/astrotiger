@@ -20,6 +20,7 @@
 #include "cuda_slab_particles.hpp"
 #endif
 #include "dark_matter_detail.hpp"
+#include "dark_matter_p3m.hpp"
 
 namespace amr::distributed {
 
@@ -407,7 +408,7 @@ public:
     }
 
     gravity::KickCorrection balance(gravity::KickMoments moments,
-        std::span<double const> localForces, double &energy) {
+        std::span<double const> localForces, double &energy, bool translationOnly = false) {
         // Index the existing packets by stable ID. A null entry belongs
         // to this patch owner, whose local arrays are already ID ordered.
         if (localForces.size() != 3 * size()) {
@@ -415,6 +416,7 @@ public:
         }
         if (store_) {
             energy = store_->potential;
+            if (translationOnly) return dark_matter::detail::pairBalance(store_->moments);
             return store_->moments.correction();
         }
         std::vector<double const *> remote(initial_.size());
@@ -469,6 +471,7 @@ public:
         }
         observations_.clear();
         energy = sum;
+        if (translationOnly) return dark_matter::detail::pairBalance(moments);
         auto result = moments.correction();
         if (standalone) {
             result.translation = result.apply({}, {});

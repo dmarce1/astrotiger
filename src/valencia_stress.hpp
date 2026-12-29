@@ -4,6 +4,7 @@
 #include <numbers>
 
 #include "fo_ccz4.hpp"
+#include "fo_ccz4_constraints.hpp"
 #include "valencia.hpp"
 
 namespace valencia::detail {
@@ -70,27 +71,34 @@ Fields geometricSources(fo_ccz4::State const &g, Gas const &gas) {
 
 // Dumbser et al., arXiv:1909.03455, Eq. (34). The vacuum K equation
 // retains R, so its matter term is 4 pi alpha (S - 3 E).
-template <class Gas>
+template <int unit = 1, class Gas>
 void matterTerms(fo_ccz4::State &rate, Gas const &gas, fo_ccz4::Parameters const &p) {
     using namespace fo_ccz4;
+    // Scale before forming 3E, 3p*, magnetic tension and the connection.
+    // Include the incoming vacuum rate in the same units until cancellation.
+    if constexpr (unit == 1) {
+        if (gas.energy >= 0x1p1016) [[unlikely]] {
+            return matterTerms<256>(rate, gas, p);
+        }
+    }
     double const factor = 8 * pi * gas.lapse;
     auto const &v = gas.primitive.velocity;
     double anisotropicTrace = 0;
     for (int i = 0; i < 3; ++i) {
-        anisotropicTrace += gas.momentum[i] * v[i];
+        anisotropicTrace += (gas.momentum[i] / unit) * v[i];
         if constexpr (requires { gas.tension; }) {
-            anisotropicTrace -= gas.lowerTension[i] * gas.primitive.magnetic[i];
+            anisotropicTrace -= (gas.lowerTension[i] / unit) * gas.primitive.magnetic[i];
         }
     }
-    double const trace = anisotropicTrace + 3 * pressure(gas);
-    rate[K] = std::fma(0.5 * factor, trace - 3 * gas.energy, rate[K]);
+    double const trace = anisotropicTrace + 3 * (pressure(gas) / unit);
+    rate[K] = unit * std::fma(0.5 * factor, trace - 3 * (gas.energy / unit), rate[K] / unit);
     rate[theta] = std::fma(-factor * p.e * p.e, gas.energy, rate[theta]);
     for (int i = 0; i < 3; ++i) {
         // Raise S_i with the conformal inverse in the GammaHat equation.
-        double const connection = -2 * factor * gas.raised[i] / gas.phi2;
-        rate[gammaHat + i] += connection;
+        double const connection = -2 * factor * (gas.raised[i] / unit) / gas.phi2;
+        rate[gammaHat + i] = unit * (rate[gammaHat + i] / unit + connection);
         if (!p.frozenShift) {
-            rate[driver + i] += connection;
+            rate[driver + i] = unit * (rate[driver + i] / unit + connection);
         }
         // The isotropic pressure cancels in the trace-free projection.
         double lowered = 0;
@@ -98,13 +106,13 @@ void matterTerms(fo_ccz4::State &rate, Gas const &gas, fo_ccz4::Parameters const
             lowered += gas.metric.g[i][j] * v[j];
         }
         for (int j = i; j < 3; ++j) {
-            double stress = lowered * gas.momentum[j];
+            double stress = lowered * (gas.momentum[j] / unit);
             if constexpr (requires { gas.tension; }) {
-                stress -= gas.phi2 * gas.lowerMagnetic[i] * gas.lowerTension[j];
+                stress -= gas.phi2 * (gas.lowerMagnetic[i] / unit) * gas.lowerTension[j];
             }
             auto &component = rate[at(i, j)];
-            component = std::fma(-factor, stress - gas.metric.g[i][j] * anisotropicTrace / 3,
-                component);
+            double const traceFree = stress - gas.metric.g[i][j] * anisotropicTrace / 3;
+            component = unit * std::fma(-factor, traceFree, component / unit);
         }
     }
 }
@@ -112,12 +120,7 @@ void matterTerms(fo_ccz4::State &rate, Gas const &gas, fo_ccz4::Parameters const
 template <class Gas>
 fo_ccz4::Constraints residuals(fo_ccz4::State const &g, fo_ccz4::Gradient const &dg,
     Gas const &gas) {
-    auto residual = fo_ccz4::constraints(g, dg);
-    residual.hamiltonian -= 16 * pi * gas.energy;
-    for (int i = 0; i < 3; ++i) {
-        residual.momentum[i] -= 8 * pi * gas.momentum[i];
-    }
-    return residual;
+    return fo_ccz4::detail::matterConstraints(g, dg, gas.energy, gas.momentum);
 }
 
 } // namespace valencia::detail

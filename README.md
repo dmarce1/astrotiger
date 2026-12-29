@@ -487,6 +487,9 @@ columns `x,y,z,rho,phi,gx,gy,gz` (omit `z,gz` in 2D).
   --grid.cellsPerAxis=32 --grid.order=4 --output.enabled=false
 ./build/octoII --run.problem=dark_matter --gravity.solver=p3m \
   --grid.cellsPerAxis=32 --initial.particleCount=4096 --run.finalTime=0.01
+./build/octoII --run.problem=sedov_3d --gravity.solver=p3m --gravity.darkMatter=true \
+  --grid.cellsPerAxis=12 --amr.layout=octree --amr.levels=1 \
+  --initial.particleCount=177 --initial.totalMass=0.03 --run.finalTime=0.00001
 ```
 
 P³M uses FFTW3 on the CPU. Distributed runs use the same HPX 2 and
@@ -507,7 +510,7 @@ mass is $-G\operatorname{erfc}(r/(2s))/r$ outside the softened core.
   AMR uses its usual second-order projection. Slab owners exchange up to
   two neighboring source planes per face for the direct sum.
 * **Standalone dark matter** uses $s=h$ and removes the two CIC windows
-  from the filtered Fourier multiplier. A [chaining mesh](src/dark_matter_p3m.hpp)
+  from the filtered Fourier multiplier. A [chaining mesh](include/dark_matter_p3m.hpp)
   finds distinct particle pairs and their periodic images with $r<5h$.
   Inside $b=h/4$ the Newtonian potential is replaced by the uniform-sphere
   potential $-G(3-r^2/b^2)/(2b)$ before subtracting the smooth contribution.
@@ -517,10 +520,16 @@ mass is $-G\operatorname{erfc}(r/(2s))/r$ outside the softened core.
   [exchange angular momentum with its images](https://arxiv.org/abs/1312.7008),
   so P³M omits the global torque correction.
   Checkpoints require the same gravity solver when restarting.
+* **Mixed gas and dark matter** uses the grid field for gas self-gravity and
+  both directions of gas–particle coupling. A second solve on particle
+  density replaces the grid contribution between particles with the same
+  screened CIC field and direct forces used for standalone dark matter.
+  Both solves share FFT plans and storage. The [work update](benchmark/amr_gravity.md#face-work)
+  balances the particle binding change across drift, migration and regridding.
 
-P³M requires three dimensions. Mixed gas and particle evolution
-(`gravity.darkMatter=true`, including `cosmology_3d`) is unsupported.
-For a particle-only cosmological start use `--run.problem=dark_matter --run.mode=2lpt`.
+P³M requires three dimensions. Use `--gravity.darkMatter=true` on a
+stationary periodic gas problem, or `--run.problem=cosmology_3d` for a
+mixed 2LPT start. For particle-only 2LPT use `--run.problem=dark_matter --run.mode=2lpt`.
 
 #### Fourier gravity
 
@@ -776,7 +785,8 @@ The mesh sets the force resolution unless [P³M](#p3m-gravity) is selected.
 P³M adds subcell pair forces. All choices evolve collisionless particles.
 
 The [self-gravity kicks](benchmark/amr_gravity.md#force-and-torque-at-synchronization)
-cancel total force and, except for P³M, torque to roundoff. On coupled grids the correction
+cancel total force and, except in P³M runs with particles, torque to roundoff.
+On coupled grids the correction
 includes particles and gas on all active levels, even with hydro subcycling.
 The center of mass follows the total momentum, with the appropriate drift
 time and changes from material crossing the periodic seams.

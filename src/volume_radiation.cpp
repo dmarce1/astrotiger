@@ -579,14 +579,15 @@ void adaptiveMoments(Run const& run, std::string_view name) {
     double const ratio = options.radiation.clightRsla;
     adaptive_m1::Job const job{n, a.blockSize, name == "radiation_front", a.layout == "octree",
         a.threshold, ratio, run.finalTime, run.output ? run.outputEvery : 0, run.output && run.movieSlice,
-        name == "radiation", name == "marshak", name == "su_olson"};
+        name == "radiation", name == "marshak", name == "su_olson",
+        name == "advected_pulse", name == "radiative_acoustic"};
     job.check();
     constexpr int rank = adaptive_m1::momentOrder<U>;
     Setup const setup(name, rank, n);
     double const length = setup.length;
     Box const box({n, n, n}, {length, length, length});
     long double initial = 0;
-    for (int x = 0; x < n; ++x) {
+    for (int x = 0; !job.hydro() && x < n; ++x) {
         auto const s = setup.initial(x, 0, 0);
         double const gasEnergy = job.moving ? fluid(s)[4] : s.heat;
         initial += static_cast<long double>(n) * n * (gasEnergy + ratio * s.radiation[0]);
@@ -598,7 +599,32 @@ void adaptiveMoments(Run const& run, std::string_view name) {
     auto const summary = adaptive_m1::launch<U>(job, [&](auto const& rows, long long step, double t, bool final) {
         snapshot(run, box, rows, step, t / setup.timeUnit, setup.energyUnit, final);
         if (final) {
-            if (job.walls()) {
+            if (job.hydro()) {
+                // Rebuild the actual mixed-resolution initial integral
+                // in x order, independent of the ownership partition.
+                Setup const fine(name, rank, 2 * n);
+                long double initialMass = 0, material = 0, mass = 0;
+                for (int i = 0; i < n; ++i) {
+                    int const count = rows.refined[i] ? 2 : 1;
+                    auto const& profile = count == 2 ? fine : setup;
+                    for (int child = 0; child < count; ++child) {
+                        auto const s = profile.initial(count * i + child, 0, 0);
+                        initial += (fluid(s)[4] + ratio * s.radiation[0]) / count;
+                        initialMass += s.rho / count;
+                    }
+                    auto const& g = rows.gas.base[i];
+                    material += g[4];
+                    mass += g[3];
+                }
+                if (!(std::abs(mass - initialMass) < 1.e-10 * initialMass))
+                    throw std::runtime_error("Cartesian gas mass budget failed");
+                double const x = setup.origin;
+                finish(run, box, rows, step, initial * n * n, 0., ratio, {x, x, x}, &setup, rows.gas);
+                double const volume = length * length * length / n;
+                std::printf("initial_integral=%.17g material_integral=%.17g initial_mass=%.17g mass_integral=%.17g\n",
+                    double(initial * volume / setup.energyUnit), double(material * volume / setup.energyUnit),
+                    double(initialMass * volume / setup.densityUnit), double(mass * volume / setup.densityUnit));
+            } else if (job.walls()) {
                 auto const [left, right] = rows.boundary;
                 long double material = 0;
                 for (auto const& g : rows.gas.base) material += g[4];
@@ -637,15 +663,18 @@ void runVolumeRadiation(Run const& run) {
             return volume::adaptiveSphere<volume::M4>(run);
         if (run.name == "radiation_3d_m1" || run.name == "radiation_front_3d_m1" ||
             run.name == "gaussian_pulse_3d_m1" || run.name == "marshak_3d_m1" ||
-            run.name == "su_olson_3d_m1")
+            run.name == "su_olson_3d_m1" || run.name == "advected_pulse_3d_m1" ||
+            run.name == "radiative_acoustic_3d_m1")
             return volume::adaptiveMoments<volume::M1>(run, name);
         if (run.name == "radiation_3d_m2" || run.name == "radiation_front_3d_m2" ||
             run.name == "gaussian_pulse_3d_m2" || run.name == "marshak_3d_m2" ||
-            run.name == "su_olson_3d_m2")
+            run.name == "su_olson_3d_m2" || run.name == "advected_pulse_3d_m2" ||
+            run.name == "radiative_acoustic_3d_m2")
             return volume::adaptiveMoments<volume::M2>(run, name);
         if (run.name == "radiation_3d_m3" || run.name == "radiation_front_3d_m3" ||
             run.name == "gaussian_pulse_3d_m3" || run.name == "marshak_3d_m3" ||
-            run.name == "su_olson_3d_m3")
+            run.name == "su_olson_3d_m3" || run.name == "advected_pulse_3d_m3" ||
+            run.name == "radiative_acoustic_3d_m3")
             return volume::adaptiveMoments<volume::M3>(run, name);
     }
     auto const solve = [&]<class U>(int rank) {

@@ -13,6 +13,11 @@ struct Level {
     // Only the isolated finest mesh stores transverse face samples.
     std::vector<double> sides;
     double reflection = 0.;
+    // A paired sweep reuses the neighbor's odd-color source until the
+    // next fine solve or coarse restriction. No storage on unused faces.
+    std::array<std::vector<double>, 2> black;
+    bool refresh = true;
+    size_t workers = 1;
 
     Level(Slabs layout, int me, bool host = true)
       : slabs(layout)
@@ -84,14 +89,59 @@ struct Level {
         return rhs[p - plane] + ((dx + dy) + dz);
     }
 
+    // Split whole rows, not planes. Thin slabs can have only two planes.
+    // Reuse the joined local HPX dispatcher. The driver alone owns channels.
+    template <int stride = 1>
+    void rows(int planes, auto const &visit) const {
+        if (planes <= 0)
+            return;
+        int const n = slabs.n;
+        size_t const count = size_t(planes) * (n / stride);
+        size_t const tasks = std::min(workers, count * n * stride / 16384);
+        if (tasks < 2) {
+            for (int i = 0; i < planes; ++i)
+                visit(i, 0, n);
+            return;
+        }
+        auto const chunk = [&](size_t task) {
+            size_t row = task * count / tasks;
+            size_t const end = (task + 1) * count / tasks;
+            while (row < end) {
+                int const i = int(row / (n / stride));
+                int const j = int(row % (n / stride)) * stride;
+                auto const length = std::min(end - row, size_t((n - j) / stride));
+                visit(i, j, j + int(length) * stride);
+                row += length;
+            }
+        };
+        runPatches(tasks, tasks, &chunk, [](void const *context, size_t task) {
+            (*static_cast<decltype(chunk) const *>(context))(task);
+        });
+    }
+
+    // Negative starts join both boundary bands into one local phase.
+    template <bool isolated>
+    void relax(int first, int end, int color) {
+        rows(end - first, [&](int index, int begin, int last) {
+            int const i = first + index + (first + index < 0 ? x.size() : 0);
+            for (int j = begin; j < last; ++j) {
+                for (int k = (x.first + i + j + color) & 1; k < slabs.n; k += 2) {
+                    auto const p = at(i, j, k);
+                    phi[p] = stencil<isolated>(i, j, k, p) * (1. / 6.);
+                }
+            }
+        });
+    }
+
     // One pass serves both restriction and the final residual check.
     // The sum may continue a preceding slab's serial floating-point fold.
     template <bool isolated>
     double residual(Write coarse = {}, double sum = 0.) const {
         int const n = slabs.n;
-        size_t out = 0;
-        for (int i = 0; i < x.size(); i += 2) {
-            for (int j = 0; j < n; j += 2) {
+        auto const restrictRows = [&](int pair, int begin, int end) {
+            int const i = 2 * pair;
+            size_t out = (size_t(pair) * (n / 2) + begin / 2) * (n / 2);
+            for (int j = begin; j < end; j += 2) {
                 for (int k = 0; k < n; k += 2) {
                     double block = 0;
                     for (int a = i; a < std::min(i + 2, x.size()); ++a) {
@@ -112,6 +162,13 @@ struct Level {
                     }
                 }
             }
+        };
+        if (coarse.empty()) {
+            // The norm is an ordered scalar fold, even with multiple workers.
+            for (int i = 0; i < x.size(); i += 2)
+                restrictRows(i / 2, 0, n);
+        } else {
+            rows<2>(x.size() / 2, restrictRows);
         }
         return sum;
     }
@@ -127,10 +184,11 @@ struct Level {
         }
         int const begin = isolated && !x.first ? 0 : -1;
         int const end = x.size() + int(!isolated || x.end < n);
-        for (int i = begin; i < end; ++i) {
+        rows(end - begin, [&](int index, int start, int last) {
+            int const i = begin + index;
             int const a = (i + 2) / 2;
             int const b = (i & 1) ? a + 1 : a - 1;
-            for (int j = 0; j < n; ++j) {
+            for (int j = start; j < last; ++j) {
                 int const c = j / 2;
                 int const d = c + ((j & 1) ? 1 : -1);
                 auto const xy = [&](int k) {
@@ -158,7 +216,7 @@ struct Level {
                     middle = right;
                 }
             }
-        }
+        });
         if constexpr (isolated)
             reflect();
     }

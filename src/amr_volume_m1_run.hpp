@@ -29,6 +29,7 @@ struct RepeatedRows {
 template <class U>
 struct ProfileRows : RepeatedRows<U> {
     RepeatedRows<std::array<double, 5>> gas;
+    std::vector<bool> refined;
     std::array<long double, 2> boundary{};
     long double source = 0;
 };
@@ -59,13 +60,14 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
     std::array<U, capacity> planes{};
     std::array<bool, capacity> filled{};
     // Only the final CSV and budget require the material state.
-    bool const moving = grid.job().moving && final;
+    bool const hydro = grid.job().hydro() && final;
+    bool const moving = (grid.job().moving || hydro) && final;
     bool const wall = grid.job().walls() && final;
     bool const sourced = grid.job().suOlson && final;
     long double source = sourced ? grid.sourceEnergy() : 0;
     std::array<long double, 2> boundary{};
     if (wall) boundary = grid.boundaryEnergy();
-    using MaterialRow = std::array<double, 2>;
+    using MaterialRow = std::array<double, 3>;
     std::vector<MaterialRow> material(moving || wall ? 3 * n : 0);
     // Reflection has exactly zero energy flux on both walls. Validate
     // locally and send only the deposited volume energy in this case.
@@ -87,8 +89,8 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
         MaterialRow row{};
         if (moving) {
             auto const& g = grid.material(p, x);
-            bad |= g[1] != 0 || g[2] != 0 || g[3] != 1;
-            row = {g[0], g[4]};
+            bad |= g[1] != 0 || g[2] != 0 || (!hydro && g[3] != 1);
+            row = {g[0], g[4], hydro ? g[3] : 0.};
         } else if (wall) {
             row[1] = grid.heat(p, x);
         }
@@ -121,6 +123,7 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
                 for (int f : planarFields<U>) buf.push_back(planes[i][f]);
                 if (moving) buf.push_back(material[i][0]);
                 if (moving || wall) buf.push_back(material[i][1]);
+                if (hydro) buf.push_back(material[i][2]);
             }
     }
     if (sites > 1) data = d::exchange(std::move(data));
@@ -158,6 +161,7 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
                         MaterialRow row{};
                         if (moving) row[0] = packet.at(pos++);
                         if (moving || wall) row[1] = packet.at(pos++);
+                        if (hydro) row[2] = packet.at(pos++);
                         record(i, state, row);
                     }
                 bad |= pos != packet.size();
@@ -172,6 +176,7 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
             rows.boundary = boundary;
             rows.source = source;
             if (moving || wall) rows.gas.base.resize(n);
+            if (hydro) rows.refined.resize(n);
             for (int i = 0; i < n; ++i) {
                 int const j = n + 2 * i;
                 if (filled[i]) {
@@ -186,7 +191,8 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
                     auto const avg = [&](int f) {
                         return filled[i] ? material[i][f] : .5 * (material[j][f] + material[j + 1][f]);
                     };
-                    rows.gas.base[i] = {avg(0), 0., 0., moving ? 1. : 0., avg(1)};
+                    if (hydro) rows.refined[i] = !filled[i];
+                    rows.gas.base[i] = {avg(0), 0., 0., hydro ? avg(2) : moving ? 1. : 0., avg(1)};
                 }
             }
             if (!bad) output(rows, grid.steps(), grid.time(), final);
@@ -210,10 +216,11 @@ inline Summary evolve(Job const& job, auto const& output) {
             collect(grid, final, summary, output);
     };
     report(false);
-    while (grid.time() < job.end) {
-        if (!grid.step(std::min(job.end - grid.time(), grid.maxStep())))
+    double const end = grid.job().end;
+    while (grid.time() < end) {
+        if (!grid.step(std::min(end - grid.time(), grid.maxStep())))
             throw std::runtime_error("Nonrealizable Cartesian moment update");
-        report(grid.time() == job.end);
+        report(grid.time() == end);
     }
     return summary;
 }

@@ -35,6 +35,9 @@ public:
     std::size_t owner(int i) const;
     std::span<double> scalarSource();
     double solve(Result &traffic);
+    // Periodic P3M grid only. Consume the local particle density and
+    // replace the field by the cloud mesh minus the full grid contribution.
+    void solveP3mCorrection(Result &traffic);
     double background() const;    // Physical mean density before centering.
 
     // Global periodic indices. Potential rows include the two adjoining
