@@ -50,6 +50,38 @@ TEST(NodalAmrTransfer, MortarCubicIntegralAndReconstruction) {
         compare(back[i], parent[i]);
 }
 
+TEST(NodalAmrTransfer, CoarseStagesPreserveFineMeanAndResidualSlope) {
+    // Give the parent a nonlinear history and independent target moments.
+    // Integrate its stage fluxes with the actual RK quadrature.
+    rk::History history{};
+    Face meanFlux, slope;
+    for (int k = 0; k < order; ++k) {
+        double const x = 0.5 * (1 + Lgl::nodes[k]);
+        history[0][k] = profile(x, 0.25);
+        history[1][k] = 0.1 * profile(0.7, x);
+        history[2][k] = 0.05 * profile(x, 0.4);
+        meanFlux[k] = profile(0.1, x).flux(0);
+        slope[k] = profile(x, 0.8).flux(1);
+    }
+    auto average = meanFlux;
+    Face sum{}, first{};
+    Statistics trial;
+    for (int i = 0; i < rk::Method::stageCount(); ++i) {
+        auto const flux = rk::parentFlux(history, 0, i + 1, average, slope, trial);
+        auto const predicted = rk::evaluate(history, rk::stages[i], trial);
+        double const b = rk::Method::b(i);
+        for (int k = 0; k < order; ++k) {
+            sum[k] += b * flux[k];
+            first[k] += (3 * b * (2 * rk::Method::c(i) - 1)) * (flux[k] - predicted[k].flux(0));
+        }
+    }
+    EXPECT_EQ(trial.predictorFallbacks, 0u);
+    for (int k = 0; k < order; ++k) {
+        compare(sum[k], meanFlux[k]);
+        compare(first[k], slope[k]);
+    }
+}
+
 constexpr int width = 4;
 
 void polynomial(Mesh &mesh, bool initialize) {
@@ -230,8 +262,8 @@ TEST(NodalAmrTransfer, PeerVetoAfterFirstChildRollsBackEveryLevel) {
         auto reference = mesh;
         Stepper stepper;
         // CFL vote, then one ADER vote or ten RK votes per completed step.
-        // RK also advances the provisional parent before the first child.
-        Veto peer{{}, 2, ader ? 3 : 22};
+        // Veto the first stage of the second child, before the parent.
+        Veto peer{{}, 2, ader ? 3 : 12};
         EXPECT_THROW(stepper.step(mesh, transfer, width, ader, .001, 1. / 7, true, peer),
             std::domain_error);
         EXPECT_EQ(peer.remaining, 0);

@@ -1,13 +1,35 @@
 // Constant-pressure entropy wave advecting through two periodic refinement cuts.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <numbers>
+#include <stdexcept>
 
 #include "nodal_amr.hpp"
 
 namespace nodal::adaptive::accuracy {
+
+// The fine cells contribute wave speeds but the spacing in the CFL
+// condition is that of the coarsest active grid on this hierarchy.
+inline double contactStep(Mesh const &mesh, int width, int cycle, bool ader, double remaining,
+    double &peakPressureError) {
+    std::array<double, 2> speed{};
+    for (auto const &cell : mesh.state) {
+        for (auto const &u : cell) {
+            double const rho = u.getDensity(), pressure = u.getPressure();
+            if (!(rho > 0 && std::abs(pressure - 1) < 1.e-10))
+                throw std::runtime_error("Lost pressure equilibrium during contact advection");
+            peakPressureError = std::max(peakPressureError, std::abs(pressure - 1));
+            double const sound = std::sqrt(Gas::kGamma * pressure / rho);
+            for (int d = 0; d < 2; ++d)
+                speed[d] = std::max(speed[d], sound + std::abs(u[d] / rho));
+        }
+    }
+    double const courant = (ader ? 1. : cycle ? 6. : 3.) / 7;
+    return std::min(remaining, courant / (width * (speed[0] + speed[1])));
+}
 
 inline double density(double x, double t) {
     return 1 + 0.2 * std::sin(2 * std::numbers::pi * (x - t));
