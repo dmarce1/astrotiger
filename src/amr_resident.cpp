@@ -32,6 +32,16 @@ using dark_matter::Vector;
 using Buffers = d::GravityBuffers;
 using Packet = std::vector<double>;
 
+// HPX channel get copies its value from a const reference. Share the
+// vector locally across that copy, but serialize just the vector itself.
+struct ChannelPacket {
+    std::shared_ptr<Packet> data = std::make_shared<Packet>();
+
+    void serialize(auto &ar, unsigned) {
+        ar & *data;
+    }
+};
+
 void checked(auto const &work) {
     std::exception_ptr error;
     try {
@@ -187,17 +197,35 @@ Buffers Store::transfer(Buffers out) const {
         if (peer != me && !out[peer].empty()) flags[peer].push_back(1.);
     auto const expected = d::exchange(std::move(flags));
     std::vector<hpx::future<void>> sends;
-    for (std::size_t i = 0; i < out.size(); ++i)
-        if (i != me && !out[i].empty())
-            sends.push_back(c::set(chain, c::that_site_arg{i}, std::move(out[i]), c::tag_arg{2}));
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        if (i == me || out[i].empty()) continue;
+        ChannelPacket packet{std::make_shared<Packet>(std::move(out[i]))};
+        sends.push_back(c::set(chain, c::that_site_arg{i}, std::move(packet), c::tag_arg{2}));
+    }
+
+    // Finish this tag before propagating the first failure. A retry must
+    // not consume a packet from the failed exchange.
+    std::exception_ptr error;
+    auto const finish = [&](auto const &work) {
+        try {
+            work();
+        } catch (...) {
+            if (!error) error = std::current_exception();
+        }
+    };
     for (std::size_t i = 0; i < out.size(); ++i) {
         if (i == me) continue;
-        if (!expected[i].empty())
-            out[i] = c::get<Packet>(chain, c::that_site_arg{i}, c::tag_arg{2}).get();
-        else
+        if (expected[i].empty()) {
             out[i].clear();
+            continue;
+        }
+        finish([&] {
+            auto packet = c::get<ChannelPacket>(chain, c::that_site_arg{i}, c::tag_arg{2}).get();
+            out[i] = std::move(*packet.data);
+        });
     }
-    for (auto &send : sends) send.get();
+    for (auto &send : sends) finish([&] { send.get(); });
+    if (error) std::rethrow_exception(error);
     return out;
 }
 
