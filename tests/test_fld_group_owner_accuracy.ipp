@@ -19,6 +19,91 @@ struct AccuracyCase {
     }
 };
 
+// The largest band is on the first owner and the smallest on the
+// last. Thermal energy is deliberately outside the radiation range.
+void measuredChecks(AccuracyCase const &test) {
+    auto const &p = test.p;
+    auto const mesh = p.start();
+    auto const medium = p.physics.medium();
+    constexpr auto automatic = fld::GroupAccuracy::measured(5.e-10);
+    bool const last = d::rank() + 1 == d::sites();
+    auto const seed = [&](int, Point const &x, std::span<double> row) {
+        for (int g = 0; g < 4; ++g) row[g] = 0x1p-15;
+        if (x == Point{0, 0, 0}) row[0] = 896. * 0x1p-24;
+        if (x == Point{7, 7, 7}) row[2] = 0x1p-24;
+        row.back() = heat;
+    };
+    for (double low : {0., 0x1p-60}) {
+        fld::GroupOwner owner(mesh, width, 1., medium, [&](int l, auto x, auto row) {
+            seed(l, x, row);
+            if (last) row[2] = low;
+        }, {}, automatic);
+        Snapshot before;
+        before.remember(owner);
+        bool caught = false;
+        try {
+            owner.advance(p.dt, 1);
+        } catch (std::runtime_error const &e) {
+            caught = std::string(e.what()) == (low ? "FLD measured pointwise budget below working precision" :
+                "FLD pointwise check requires positive input");
+        }
+        bool const valid = caught && before.matches(owner) && !owner.haloBytes();
+        require(!d::maximum({double(!valid), 0., 0., 0.})[0], "invalid measured input reached diffusion");
+    }
+
+    fld::GroupBatch actual;
+    {
+        Fields accepted;
+        {
+            fld::GroupOwner measured(mesh, width, 1., medium, seed, {}, automatic);
+            actual = measured.advance(p.dt, 1);
+            accepted.assign(measured.values().begin(), measured.values().end());
+        }
+        {
+            fld::GroupOwner fixed(mesh, width, 1., medium, seed, {}, {automatic.relative, 896.});
+            auto const control = fixed.advance(p.dt, 1);
+            bool const equal = actual.peakContrast == 896. && actual.pointwiseEstimate <= automatic.relative &&
+                std::abs(actual.tightestTolerance / fixed.solverTolerance() - 1.) <=
+                    2 * std::numeric_limits<double>::epsilon() &&
+                actual.diffusion.cycles == control.diffusion.cycles && actual.haloBytes == control.haloBytes &&
+                actual.haloPackets == control.haloPackets && identical(accepted, fixed.values());
+            require(!d::maximum({double(!equal), 0., 0., 0.})[0], "measured contrast changed matching fixed solve");
+        }
+        // The input vote must still propagate a single invalid step and
+        // disagreeing but individually valid field counts to every owner.
+        fld::Composite rows(mesh, width, 1., true);
+        Fields extinction(4, 1.);
+        require(rejected([&] { rows.advance(accepted, extinction, last ? -1. : 1.); }),
+            "invalid step on one owner accepted");
+        if (d::sites() > 1) {
+            if (last) {
+                extinction.resize(3);
+                accepted.resize(accepted.size() / 5 * 4);
+            }
+            require(rejected([&] { rows.advance(accepted, extinction, 1.); }), "mismatched field counts accepted");
+        }
+    }
+
+    // Only one owner has any rows. A common near-underflow scale must
+    // cancel in the ratio. This purely scattering solve needs no heat vote.
+    auto scattering = medium;
+    std::array<radiation::FrequencyGroup, 2> const bands{{
+        {p.physics.temperature, 0., 1.}, {std::numeric_limits<double>::infinity(), 0., 1.}}};
+    scattering.bands = bands;
+    fld::Layout const single{{0, amr::Region<3>(width)}};
+    fld::GroupOwner tiny(single, width, 1., scattering, [](int, auto, auto row) {
+        row[0] = 0x1p-1020;
+        row[1] = 0x1p-1019;
+        row[2] = heat;
+    }, controls, automatic);
+    auto const uniform = tiny.advance(p.dt, 1);
+    require(uniform.peakContrast == 2. && uniform.tightestTolerance == controls.tolerance &&
+        uniform.diffusion.cycles == 0 && !uniform.haloBytes, "uniform measured solve on empty owners");
+    if (!d::rank()) std::printf("measured sites=%zu contrast=%.9g tolerance=%.9g cycles=%zu "
+        "fixed=exact zero=refused precision=refused tiny=accepted\n", d::sites(),
+        actual.peakContrast, actual.tightestTolerance, actual.diffusion.cycles);
+}
+
 void accuracyFailures(AccuracyCase const &test) {
     auto const &p = test.p;
     auto const mesh = p.start();
@@ -29,7 +114,7 @@ void accuracyFailures(AccuracyCase const &test) {
             fld::GroupOwner invalid(mesh, width, 1., medium, std::cref(test), {}, policy);
         });
     };
-    require(badSetup({-1., 1.}) && badSetup({.5, .75}) &&
+    require(badSetup({-1., 1.}) && badSetup({.5, .75}) && badSetup(fld::GroupAccuracy::measured(0.)) &&
         badSetup({std::numeric_limits<double>::quiet_NaN(), 8.}) &&
         badSetup({1.e-20, 1.}), "invalid pointwise setup");
     if (d::sites() > 1)
@@ -92,6 +177,7 @@ AccuracyReport accuracyOwner(Token key, Token next, AccuracyOp op, bool smooth, 
     std::string const file = "multigroup_accuracy.h5";
     if (op == AccuracyOp::negative) {
         accuracyFailures(test);
+        measuredChecks(test);
         return out;
     }
     if (op == AccuracyOp::close) {

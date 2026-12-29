@@ -38,6 +38,18 @@ public:
 
 private:
     friend struct gpu::Access;
+    friend class GroupOwner;
+
+    // A controlled group solve supplies the local radiation range while
+    // copying its trial field. Validation returns global extrema and the
+    // tolerance used for this step, leaving the configured ceiling intact.
+    struct StepRange {
+        double low, high;
+        double scaledTarget;    // zero keeps the fixed tolerance
+        double tolerance;
+    };
+    Result advanceImpl(std::span<double> values, std::span<double const> extinction,
+        double lightTravel, StepRange *range);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
