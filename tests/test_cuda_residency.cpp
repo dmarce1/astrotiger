@@ -199,6 +199,10 @@ TEST(CudaResidency, GasAndMixtureStayOnDevice) {
     }
     checkMixture<amr::Hydro3D>(2);
     checkMixture<amr::AderHydro3D>(2);
+    // A space-time face in 3D has 64 nodes. Exercise both sides
+    // of the 12 KiB trace cache limit and the streaming path.
+    checkMixture<amr::AderHydro3D>(24);
+    checkMixture<amr::AderHydro3D>(25);
 }
 
 template <class Mesh>
