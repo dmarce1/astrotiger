@@ -485,6 +485,12 @@
 public:
     void computeTimeDerivative(
         Type timeStepSize, Subgrid& stage, bool accumulate = true, auto const&... faceData) {
+        computeDerivative(nullptr, timeStepSize, stage, accumulate, faceData...);
+    }
+
+private:
+    void computeDerivative(Subgrid *trial, Type timeStepSize, Subgrid &stage, bool accumulate,
+        auto const &...faceData) {
         if constexpr (kMHD) {
             // Direct residual evaluations can bypass beginStep().
             if (ct_) {
@@ -515,21 +521,17 @@ public:
             size_t const start = interior.flatten(point);
             forEachSimd<Type>(row, [&]<typename V>(auto const& x) {
                 size_t const i = start + x[0];
-                auto const nodes = solutionNodes<V>(i);
+                auto nodes = solutionNodes<V>(i);
                 // Lobatto endpoints are volume nodes. Keep one closure solve
                 // per distinct node, local to this pack of cells.
                 auto const closures = [&] {
-                    if constexpr (kGray || kHelmholtz) {
+                    if constexpr (kHelmholtz) {
+                        return plasmaClosures<V>(trial, stage, stageSpecies(), i, nodes);
+                    } else if constexpr (kGray) {
                         constexpr int count = kModeCount == 1 ? 1 : kNodeVolume;
                         std::array<typename State<V>::Closure, count> values;
-                        if constexpr (kHelmholtz) {
-                            auto const plasma = plasmaNodes<V>(stageSpecies(), i);
-                            for (int q = 0; q < count; ++q)
-                                values[q] = nodeState(nodes, q).close(plasma[q]);
-                        } else {
-                            for (int q = 0; q < count; ++q)
-                                values[q] = nodeState(nodes, q).close();
-                        }
+                        for (int q = 0; q < count; ++q)
+                            values[q] = nodeState(nodes, q).close();
                         return values;
                     } else {
                         return std::array<V, 0>{};

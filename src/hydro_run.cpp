@@ -75,9 +75,10 @@ static void evolveHydro(Run const &run, std::string const &base, auto initialize
     if (run.output) {
         grid.output(base, step, time, !run.restart.empty());
     }
+    auto advance = grid.hydroStepper();
     while (time < run.finalTime) {
         step = checkpoint::nextCycle(step);
-        double const dt = grid.advanceHydro(time, run.finalTime);
+        double const dt = advance(time, run.finalTime);
         if constexpr (requires { grid.lastSourceHeat(); })
             if (getOptions().reacting())
                 sourceHeat += grid.lastSourceHeat();
@@ -316,6 +317,8 @@ static void runHelmholtz(Run const &run) {
         std::printf("hydro.sahaOxygenIons=true\n");
     if (h.sahaFormylIons)
         std::printf("hydro.sahaFormylIons=true\n");
+    if (h.sahaIsoformylIons)
+        std::printf("hydro.sahaIsoformylIons=true\n");
     if (h.sahaDeuteratedOxygenIons)
         std::printf("hydro.sahaDeuteratedOxygenIons=true\n");
     if (h.sahaDeuteratedOxygen)

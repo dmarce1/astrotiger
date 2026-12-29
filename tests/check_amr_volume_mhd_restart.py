@@ -97,12 +97,17 @@ def main():
     driver = str(args.driver.resolve())
 
     face_offsets = {}
+    late_faces = {}
     face_readers = {}
     boundary_readers = {}
+    clean_runs = {}
 
-    def run(writers, sites, mode):
-        folder = root / ("chain" if mode == "chain" else str(writers))
-        suffix = ".ct.second" if mode == "chain" else ".ct"
+    def run(writers, sites, mode, folder=None):
+        migration = mode in ("clean", "repair")
+        returning = mode in ("return_clean", "return_repair")
+        if folder is None:
+            folder = root / ("chain" if mode == "chain" else str(writers))
+        suffix = ".ct.second" if returning or mode == "chain" else ".ct"
         kinds = RETILE if mode == "retile" else ENDS
         paths = {k: folder / f"{k}{suffix}" for k in kinds}
         cmd = shlex.split(args.three if sites == 3 else args.launcher) if sites > 1 else []
@@ -121,27 +126,54 @@ def main():
             k = int(row["kind"])
             require(k in kinds and k not in seen and row["mode"] == mode, line)
             seen.add(k)
+            retiled = mode == "retile" or (migration and k in RETILE)
             require(int(row["sites"]) == sites and int(row["cells"]) == CELLS
-                    and int(row["tiles"]) == (90 if mode == "retile" else 720)
+                    and int(row["tiles"]) == (90 if retiled else 720)
                     and int(row["bytes"]) == paths[k].stat().st_size, line)
             t, steps[k] = float(row["time"]), int(row["steps"])
             if mode == "write":
                 donor, slot = int(row["donor"]), int(row["slot"])
                 require(steps[k] == 3 and t == inspect(paths[k], k, donor, slot, 3), line)
+                if sites == 3:
+                    # This owner disappears in both migrations. Its chosen
+                    # fine subface and the last wall/seam must move with it.
+                    require(int(row["rank2_cells"]) == CELLS // 3 and int(row["corner"]) == 2, line)
+                    late_faces[k] = int(row["late"])
+                    require(CELLS // 2 <= late_faces[k] < CELLS, line)
                 if sites > 1:
                     require(0 <= donor < CELLS and slot in (0, 3), line)
                     face_offsets[k] = 8 * (16 + 14 * donor + 9 + slot)
             elif mode in ("control", "retile"):
                 require(steps[k] == 9 and t == inspect(folder / f"{k}.ct.second", k, -1, -1, 9), line)
-            elif mode in ("resume", "relay", "chain"):
+            elif migration or returning or mode in ("resume", "relay", "chain"):
                 require(t == ENDS[k] and steps[k] > 9, line)
-                if mode == "chain":
+                if migration or returning or mode == "chain":
                     for key in ("prior_bytes", "prior_packets"):
                         require(int(row[key]) > 0 if sites > 1 else int(row[key]) == 0, line)
+                if mode == "chain":
                     face = face_readers[k] if sites == 2 and args.three else sites - 1
                     require(int(row["detector"]) == face, line)
                     if sites == 2:
                         require(int(row["boundary_detector"]) == boundary_readers[k], line)
+            if migration or returning:
+                if returning:
+                    require(writers == 1 and sites == 3 and int(row["live"]) == 8
+                            and int(row["rank2_cells"]) == CELLS // 3 and int(row["corner"]) == 2, line)
+                else:
+                    require(writers == 3 and int(row["rank2_cells"]) == 0 and int(row["live"]) == 2, line)
+                for key in ("plan_bytes", "plan_packets"):
+                    require(int(row[key]) > 0 if sites > 1 else int(row[key]) == 0, line)
+                face, wall = int(row["detector"]), int(row["boundary_detector"])
+                summary = {key: value for key, value in row.items()
+                           if key not in ("mode", "detector", "boundary_detector")}
+                if mode in ("clean", "return_clean"):
+                    require(face == wall == -1, line)
+                    clean_runs[sites, k] = summary
+                else:
+                    require(0 <= face < sites and 0 <= wall < sites and wall == int(row["corner"]), line)
+                    if returning:
+                        require((face, wall) == (1, 2), line)
+                    require(clean_runs[sites, k] == summary, f"clean and repaired runs differ: {line}")
             if mode == "reject":
                 require(t == steps[k] == int(row["halo"]) == int(row["packets"]) == 0, line)
                 detector = int(row["detector"])
@@ -188,6 +220,13 @@ def main():
         # Preserve the original wall and periodic x seam corruption cases.
         boundary_offsets = {k: (root / "2" / f"{k}.ct").stat().st_size - (16 if k < 2 else 40)
                             for k in ENDS}
+
+        def damaged_copies(path, k, faces=face_offsets):
+            for label, offsets in (("face", faces), ("boundary", boundary_offsets)):
+                copy = path.with_name(f"{path.name}.{label}")
+                shutil.copyfile(path, copy)
+                damage(copy, offsets[k])
+
         reject(2, 2, boundary_offsets)
         reference = run(2, 1, "resume")
         relayers = 3 if args.three else 2
@@ -199,6 +238,38 @@ def main():
         # profiles a different tile size gives exactly the same global IDs.
         (root / "1").mkdir()
         run(1, 1, "control")
+        if args.three:
+            # Real step-3 files from three sites. Keep the original intact
+            # and only damage copies, including the final wall or seam.
+            source = root / "3"
+            for k in ENDS:
+                damaged_copies(source / f"{k}.ct", k)
+            # Only the singleton's own checkpoint (and, for the second
+            # trial, its damaged copies) is visible to each fresh reader.
+            late_offsets = {k: 8 * (16 + 14 * donor + 9) for k, donor in late_faces.items()}
+            for readers in (1, 2):
+                for mode in ("clean", "repair"):
+                    require(run(3, readers, mode) == reference, f"3->{readers} {mode} steps")
+                    for k in ENDS:
+                        second = source / f"{k}.ct.second"
+                        require(filecmp.cmp(second, root / "1" / second.name, shallow=False),
+                                f"3->{readers} {mode} {k}: mismatch at step 9")
+                        if readers == 2:
+                            second.unlink()
+                    if readers == 1:
+                        with tempfile.TemporaryDirectory(dir=root) as directory:
+                            target = Path(directory)
+                            for k, donor in late_faces.items():
+                                second = source / f"{k}.ct.second"
+                                saved = second.rename(target / second.name)
+                                inspect(saved, k, donor, 0, 9)
+                                if mode == "repair":
+                                    damaged_copies(saved, k, late_offsets)
+                            require(run(1, 3, f"return_{mode}", target) == reference,
+                                    f"3->1->3 {mode} accepted step count changed")
+            print("PASS 3->1->3 live step-8 readers, clean and repaired", len(ENDS), flush=True)
+            print("PASS 3->1/2 live migration, repaired and clean step 9", len(ENDS), flush=True)
+
         (root / "retile").mkdir()
         run("retile", 1, "retile")
         chain = root / "chain"
@@ -213,10 +284,7 @@ def main():
                     require(filecmp.cmp(path, root / "retile" / path.name, shallow=False),
                             f"{path}: retiling changed the stream")
             clean = later.rename(chain / later.name)
-            for label, offsets in (("face", face_offsets), ("boundary", boundary_offsets)):
-                copy = chain / f"{clean.name}.{label}"
-                shutil.copyfile(clean, copy)
-                damage(copy, offsets[k])
+            damaged_copies(clean, k)
 
             # Real, independently inspected streams of identical length.
             # The two blasts even share the same mesh, gamma and end time.

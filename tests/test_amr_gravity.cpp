@@ -1747,4 +1747,31 @@ TEST(AmrGravity, MixedCheckpointRestoresBothStatesAndRejectsCorruptOrMissingPart
     std::filesystem::remove(path);
 }
 
+#ifdef OCTOII_GRAVITY_FFTW
+TEST(AmrGravity, FiniteCellForceWhenPeriodicGridForcesOverflow) {
+    // Projecting this period-three pattern from six to eight cells gives
+    // [4.75, 1.75, .75, 1.75] twice. Its nonconstant part is a single
+    // cosine plus a Nyquist term (zero centered gradient). At x=1,3 the
+    // grid force magnitude 4G/pi overflows, but every cell average fits.
+    amr::Hydro3D mesh(6, 0, amr::LayoutMode::patch, 6);
+    auto const &box = mesh.region(0).box;
+    auto &rho = mesh.state(0)[3][0];
+    constexpr double density[]{4.75, .25, 1.75};
+    constexpr double factor[]{-.25, -.5, .75};
+    forEach(box, [&](auto x) { rho[box.flatten(x)] = density[x[0] % 3]; });
+    for (double const constant : {1., 1.6e308}) {
+        std::feclearexcept(FE_INVALID | FE_OVERFLOW);
+        amr::PeriodicGravity field(mesh, 1., constant, {}, gravity::Method::fft);
+        ASSERT_EQ(field.width(), 8);
+        EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_OVERFLOW), 0);
+        forEach(box, [&](auto x) {
+            auto const g = field.acceleration(0, box.flatten(x));
+            EXPECT_NEAR(g[0] / constant, 4 / pi * factor[x[0] % 3], 1.e-13);
+            EXPECT_NEAR(g[1] / constant, 0., 1.e-13);
+            EXPECT_NEAR(g[2] / constant, 0., 1.e-13);
+        });
+    }
+}
+#endif
+
 }    // namespace

@@ -1,6 +1,8 @@
 // Manufactured multigroup thermal solution on independently owned leaves.
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -64,6 +66,7 @@ Vector coarse(Vector x) {
 // Temperature is constant per coarse cell. Density and intensity are
 // affine, so the coarse center gives the exact volume restriction.
 struct Oracle {
+    bool variable;
     double const c = getCodeConstants().c;
     double const unit = std::pow(getCodeConstants().aR, -.25);
     std::array<double, 2> const cv{1. / unit, 2. / unit};
@@ -73,23 +76,59 @@ struct Oracle {
     double temperature(Vector x, std::size_t k) const { return 1 + .1 * k + .1 * x[1]; }
     double energy(Vector x, std::size_t g) const { return .6 + .1 * g + .05 * x[2]; }
 
+    double opacity(Vector center, std::size_t k, std::size_t g) const {
+        return kappa[k][g] * (variable ? 1. - .25 * temperature(center, k) : 1.);
+    }
+
+    dust::ThermalModel model(bool mismatch = false, bool flip = false, bool equal = false) const {
+        auto grains = sizes;
+        if (equal) grains[1] = grains[0];
+        if (flip) std::swap(grains[0], grains[1]);
+        if (!variable) {
+            auto capacity = cv;
+            auto rows = optics;
+            if (equal) capacity[1] = capacity[0];
+            if (mismatch) capacity[0] *= 2.;
+            if (flip) {
+                std::swap(capacity[0], capacity[1]);
+                for (int g = 0; g < 3; ++g) std::swap(rows[g], rows[g + 3]);
+            }
+            return {grains, capacity, upper, rows, ratio};
+        }
+        std::array<dust::MaterialTable, 2> tables;
+        for (std::size_t k = 0; k < sizes.size(); ++k) {
+            tables[k] = dust::MaterialTable::sample(std::array{0., 2 * unit}, 3,
+                [&](double t) { return cv[equal ? 0 : k] * (.5 + t / unit); },
+                [&](double t, std::size_t g) {
+                    auto o = optics[3 * k + g];
+                    o.absorption *= 1. - .25 * t / unit;
+                    o.scattering *= 1. - .25 * t / unit;
+                    return o;
+                });
+        }
+        if (mismatch) tables[1].optics.back().scattering *= .9;
+        if (flip) std::swap(tables[0], tables[1]);
+        return {grains, upper, tables, ratio};
+    }
+
     double heat(Vector center, std::size_t k, std::size_t g, double e) const {
         double const t = temperature(center, k);
         auto const band = radiation::planckBand(3. * g / t, 3. * (g + 1) / t);
-        return dt * c * kappa[k][g] * (e - t * t * t * t * band.fraction);
+        return dt * c * opacity(center, k, g) * (e - t * t * t * t * band.fraction);
     }
 
     double flux(Vector center) const {
-        double const chi = kappa[0][2] * rho(center, 0) + kappa[1][2] * rho(center, 1);
+        double const chi = opacity(center, 0, 2) * rho(center, 0) + opacity(center, 1, 2) * rho(center, 1);
         return .05 / (1 + dt * c * chi / ratio);
     }
 
     dust::State grain(Vector x, std::size_t k, bool final) const {
         auto const center = coarse(x);
         double specific = cv[k] * unit * temperature(center, k);
+        if (variable) specific *= .5 * (1 + temperature(center, k));
         if (!final)
             for (int g = 0; g < 2; ++g) specific -= heat(center, k, g, energy(center, g));
-        double const v = final ? dt * kappa[k][2] * flux(center) : 0.;
+        double const v = final ? dt * opacity(center, k, 2) * flux(center) : 0.;
         return {rho(x, k), {v * rho(x, k), 0., 0.}, rho(x, k) * specific};
     }
 
@@ -99,7 +138,7 @@ struct Oracle {
             double e = 1.;
             if (final)
                 for (int k = 0; k < 2; ++k) {
-                    double const v = dt * kappa[k][2] * flux(center);
+                    double const v = dt * opacity(center, k, 2) * flux(center);
                     e -= .5 * rho(center, k) * v * v / ratio;
                 }
             return Light({final ? flux(center) : .05, 0., 0., e});
@@ -112,7 +151,7 @@ struct Oracle {
     }
 };
 
-void exercise(Checks &checks, dust::Links const &links, bool fineDust, bool reverse) {
+void exercise(Checks &checks, dust::Links const &links, bool fineDust, bool reverse, bool variable) {
     globalOptions.amr.ratio = 3;
     auto const layout = [](int n) {
         return n == 6 ? amr::makeLayout<3>(n, {{{2, 2, 2}}}, tree, 2) :
@@ -123,8 +162,8 @@ void exercise(Checks &checks, dust::Links const &links, bool fineDust, bool reve
     auto const group = [&] { return amr::M1Mesh(nr, int(nr == 6), tree, 2, layout(nr), false); };
     std::array<amr::M1Mesh, 3> bands{group(), group(), group()};
     d::CouplingPlan const plan(grains, s, bands.front(), r);
-    Oracle const oracle;
-    dust::ThermalModel const model(sizes, oracle.cv, oracle.upper, optics, ratio);
+    Oracle const oracle{variable};
+    auto const model = oracle.model();
     auto const fields = [&](bool initialize, bool final) {
         double const tol = final ? 2.e-11 : 0.;
         cells(grains, [&](auto p, auto i, Vector x, double) {
@@ -164,9 +203,7 @@ void exercise(Checks &checks, dust::Links const &links, bool fineDust, bool reve
         if (links.sites > 1) {
             checks.rejects([&] { exchange(links.me ? dt : 0.); });
             checks.rejects([&] {
-                auto cv = oracle.cv;
-                if (!links.me) cv[0] *= 2.;
-                dust::ThermalModel const other(sizes, cv, oracle.upper, optics, ratio);
+                auto const other = oracle.model(!links.me);
                 dust::exchangeThermal(links, plan, grains, s, bands, r, other, dt);
             });
         }
@@ -180,6 +217,52 @@ void exercise(Checks &checks, dust::Links const &links, bool fineDust, bool reve
     }
     auto const traffic = exchange(dt);
     fields(false, true);
+    // Match raw bits in physical order, including temperatures recovered
+    // from the local heat law. In the equal case only optical rows differ.
+    auto const snapshot = [&](dust::ThermalModel const &m, bool flip) {
+        std::vector<std::uint64_t> values;
+        auto const add = [&](double v) { values.push_back(std::bit_cast<std::uint64_t>(v)); };
+        cells(grains, [&](auto p, auto i, Vector, double) {
+            for (std::size_t k = 0; k < sizes.size(); ++k) {
+                auto const local = flip ? 1 - k : k;
+                auto const &u = grains.cell(p, i)[local];
+                add(u.rho);
+                for (auto x : u.momentum) add(x);
+                add(u.thermal);
+                add(m.temperature(u, local));
+            }
+        });
+        for (auto &band : bands)
+            cells(band, [&](auto p, auto i, Vector, double) {
+                for (auto x : band.state(p)[i]) add(x);
+            });
+        return values;
+    };
+    auto const repeat = [&](bool flip, bool equal) {
+        fields(true, false);
+        if (flip) cells(grains, [&](auto p, auto i, Vector, double) {
+            auto cell = grains.cell(p, i);
+            std::swap(cell[0], cell[1]);
+        });
+        auto const local = oracle.model(false, flip, equal);
+        auto const apply = [&](auto const &m) {
+            return dust::exchangeThermal(links, plan, grains, s, bands, r, m, dt);
+        };
+        if (equal && links.sites > 1) {
+            auto const before = snapshot(local, flip);
+            checks.rejects([&] { apply(oracle.model(links.me != 0, flip, equal)); });
+            checks.require(before == snapshot(local, flip), "material veto published a change");
+        }
+        auto const t = apply(local);
+        checks.require(t.bytes == traffic.bytes && t.packets == traffic.packets,
+            "permutation changed thermal traffic");
+        return snapshot(local, flip);
+    };
+    bool const flip = links.sites == 1 || (links.me == 0) == reverse;
+    auto const common = snapshot(model, false);
+    checks.require(common == repeat(flip, false), "thermal order changed result");
+    auto const tied = repeat(false, true);
+    checks.require(tied == repeat(flip, true), "equal-size grains crossed optical rows");
     std::size_t expected = 0;
     plan.visit(grains, s, bands.front(), r, [&](auto const &tile, auto coarse, auto fine) {
         if (coarse == fine) return;
@@ -189,8 +272,8 @@ void exercise(Checks &checks, dust::Links const &links, bool fineDust, bool reve
     checks.require(traffic.bytes == expected, "thermal packet payload");
     checks.require(traffic.packets == std::size_t(expected > 0), "expected one packet per peer");
     if (links.sites > 1) checks.require(expected > 0, "missing thermal traffic");
-    std::printf("dust thermal sites=%zu rank=%zu dust=%d radiation=%d reverse=%d bytes=%zu\n",
-        links.sites, links.me, nd, nr, int(reverse), traffic.bytes);
+    std::printf("dust thermal sites=%zu rank=%zu dust=%d radiation=%d reverse=%d variable=%d bytes=%zu\n",
+        links.sites, links.me, nd, nr, int(reverse), int(variable), traffic.bytes);
 }
 
 int checkThermal() {
@@ -198,7 +281,8 @@ int checkThermal() {
     dust::Links links;
     for (bool fineDust : {false, true})
         for (bool reverse : {false, true})
-            exercise(checks, links, fineDust, reverse);
+            for (bool variable : {false, true})
+                exercise(checks, links, fineDust, reverse, variable);
     return checks.errors;
 }
 

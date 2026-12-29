@@ -140,8 +140,8 @@ of zero keeps the original uniform mesh. The examples below use the CPU.
   symmetric. Leakage samples the emitting subface. A crossing photon
   selects its destination from its two transverse coordinates.
 * The adaptive gas step uses piecewise constant face states and SSP RK2.
-  On the CPU, `mcfld.subcellInterface=true` enables planar cuts on both
-  mesh types. The material law uses a limited linear reconstruction of
+  `mcfld.subcellInterface=true` enables planar cuts on both mesh types
+  on the CPU and on adaptive meshes with CUDA. The material law uses a limited linear reconstruction of
   extinction, with area-weighted neighbors across level changes. Prescribed
   leaf opacities are piecewise constant. The gas flux uses the full subface.
   Radiation pressure and advection use the common diffusion aperture.
@@ -275,8 +275,9 @@ ctest --test-dir build_gpu -R '^McfldCuda[.]' --output-on-failure
 
 `mcfld.cuda=true` forces both device solvers. Otherwise a CUDA build uses
 [the project-wide backend selection](CUDA.md#selecting-a-device) on whole
-leaves. In `auto` mode the initial leaf count selects the backend for the
-entire run. All cut-cell runs require CPU transport. An explicit
+leaves and adaptive cut cells. In `auto` mode the initial leaf count selects
+the backend for the entire run. Uniform cut cells and distributed uniform
+runs require CPU transport. An explicit
 `mcfld.cuda=true` request fails on a CPU-only
 build or when no suitable device is available. On both mesh types the
 CUDA transport kernel follows histories, including scattering, absorption,
@@ -284,6 +285,21 @@ periodic crossings, moving interfaces and the two incident energy moments.
 A warp refills completed lanes from a work queue. Each history writes its
 own census slot. Tallies are accumulated in double precision and can differ
 in the last bits when the order of atomic additions changes.
+
+For adaptive planar cuts add `--mcfld.subcellInterface=true` to the
+single-locality or distributed CUDA command above. From the frozen
+extinction coefficients CUDA reconstructs planes, both clipped volumes
+and diffusion centroids. It clips shared and streaming apertures, including
+the embedded section and each HPX owner's entry polygons. A coarse/fine
+pair uses the fine face. Both images use the same coupled area. The host
+orders the faces, computes optical resistance and moving-frame acceptance,
+and assembles the diffusion rows. Geometry uses batches of at most 2048
+leaves or candidate faces, with no extra locality exchange. Each CUDA packet owner tests the
+embedded plane against the Cartesian crossing, resolves the receiving
+aperture and handles conversion, reflection, recoil and streaming placement.
+The original incident weight and direction follow migrating histories
+when analog tails are enabled. The checkpoint stores the physical state.
+The next transport rebuilds the device views after restart or a regrid.
 
 The [CUDA diffusion solver](src/mcfld/cuda_diffusion.cu) applies a sparse
 matrix in compressed row storage and uses Jacobi-preconditioned conjugate

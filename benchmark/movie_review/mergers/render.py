@@ -49,7 +49,12 @@ def outlines(im, tracks, solution, span):
 
 def signal(draw, a, step, orbit):
     wave, t = a["wave"], a["time"]
-    x = 914 + t/t[-1]*627
+    # The refined recordings contain no field data between the initial
+    # slice and 15.68. Never join those two curvature samples with a line.
+    first = 1 if t[1]-t[0] > 1 else 0
+    t, wave = t[first:], wave[first:]
+    step -= first
+    x = 914 + (t-t[0])/(t[-1]-t[0])*627
     peak = np.max(abs(wave[:, 1:]))
     label(draw, 908, 599, "Local Weyl curvature", 26, WHITE, bold=True)
     label(draw, 1542, 599, f"+z   ·   r = {wave[0, 0]:.2f}", 23, MUTED, "rm")
@@ -61,13 +66,16 @@ def signal(draw, a, step, orbit):
         y = 725 - wave[:, j]*71/peak
         points = list(zip(x, y))
         draw.line(points, "#444962", 2)
-        draw.line(points[:step+1], color, 4, joint="curve")
-        draw.ellipse((x[step]-5, y[step]-5, x[step]+5, y[step]+5), color)
-    draw.line((x[step], 641, x[step], 809), "#d6dce6", 1)
+        if step >= 0:
+            draw.line(points[:step+1], color, 4, joint="curve")
+            draw.ellipse((x[step]-5, y[step]-5, x[step]+5, y[step]+5), color)
+    if step >= 0:
+        draw.line((x[step], 641, x[step], 809), "#d6dce6", 1)
     label(draw, 910, 839, "Re Ψ₄", 22, MINT, bold=True)
     if orbit:
         label(draw, 1016, 839, "Im Ψ₄", 22, GOLD, bold=True)
-    label(draw, 1543, 839, f"±{peak:.4f}    /    t = 0 – {t[-1]:.1f}", 21, MUTED, "rm")
+    interval = f"{t[0]:.2f} – {t[-1]:.2f}" if first else f"0 – {t[-1]:.1f}"
+    label(draw, 1543, 839, f"±{peak:.4f}    /    t = {interval}", 21, MUTED, "rm")
 
 
 def frames(meta, a, grid):
@@ -77,6 +85,9 @@ def frames(meta, a, grid):
     if grid:
         large_mesh, small_mesh = (mesh(s, span, meta) for s in (size, little))
     production = meta.get("production", False)
+    refined = "trajectory" in meta
+    track = np.asarray(meta["trajectory"]) if refined else a["track"]
+    indices = meta["trackIndex"] if refined else range(len(track))
     title = "Orbital plunge" if orbit else "Head-on collision"
     kmax = np.ceil(np.max(abs(a["plane"][..., 1]))*10)/10
     for i, (t, fields, sol) in enumerate(zip(a["time"], a["plane"], meta["solutions"], strict=True)):
@@ -87,7 +98,7 @@ def frames(meta, a, grid):
         if grid:
             patch.paste(large_mesh, mask=large_mesh)
             inset.paste(small_mesh, mask=small_mesh)
-        outlines(patch, a["track"][:i+1], sol, span)
+        outlines(patch, track[:indices[i]+1], sol, span)
         im.paste(patch, (48, 48))
         im.paste(inset, (908, 262))
         d.rounded_rectangle((66, 66, 460, 115), 10, INK)
@@ -100,11 +111,19 @@ def frames(meta, a, grid):
         d.line((84, 808, 84+width, 808), WHITE, width=4)
         label(d, 99+width, 808, "0.5", 21)
         label(d, 908, 65, "OCTO II    /    GENERAL RELATIVITY", 19, MINT, bold=True)
-        badge = "N64   /   PRODUCTION" if production else ("02" if orbit else "01")
+        badge = f"N{meta['n']}   /   PRODUCTION" if production else ("02" if orbit else "01")
         label(d, 1546, 65, badge, 20 if production else 21, MUTED, "rm", True)
         label(d, 905, 128, title, 53, bold=True)
-        label(d, 909, 194, f"t = {t:05.2f}", 30, GOLD, bold=True)
+        stamp = f"{t:08.5f}" if refined else f"{t:05.2f}"
+        label(d, 909, 194, "t = " + stamp, 30, GOLD, bold=True)
         plane = "58-field FO-CCZ4" if production else "Equatorial slice"
+        if refined:
+            if i == 0:
+                plane = "Next slice at 15.68"
+            elif i == 1:
+                plane = "Jump from initial data"
+            elif 288 <= indices[i] < 328:
+                plane = "8× slower"
         label(d, 1542, 194, plane + ("   ·   grid" if grid else ""), 22, MUTED, "rm")
         for y in (232, 558):
             d.line((908, y, 1545, y), GRID, width=2)
@@ -195,12 +214,27 @@ def description(meta, a):
                 "brighter. No adaptive refinement was used.", chart=chart)
 
 
+def refined_entry(entry, meta, a):
+    n = meta["n"]
+    times = a["time"].round(6).tolist()
+    entry.update(id=f"black_hole_orbit_n{n}", title=f"Orbital plunge · N{n} production",
+                 compareOrbit="black_hole_orbit", orbitLabel=f"N{n}", orbitTimes=times,
+                 detail=f"58-field FO-CCZ4 · {2*n}³ with symmetry · QC-0 code units",
+                 description="Follow the same binary through merger on a finer grid. "
+                 "After the initial slice the movie jumps to t = 15.68. "
+                 "From 17.64 to 20.09 playback slows eightfold to show the extra snapshots. "
+                 "The amber tracks use the full puncture history.",
+                 cue=meta["horizonNote"])
+
+
 def render(folder, output, fps):
     meta = json.loads((folder/"surfaces.json").read_text())
     with np.load(folder/"frames.npz") as data:
         a = dict(data)
     entry = description(meta, a)
-    if meta.get("production"):
+    if "trajectory" in meta:
+        refined_entry(entry, meta, a)
+    elif meta.get("production"):
         entry.update(id="black_hole_orbit_n64", title="Orbital plunge · N64 production",
                      compareOrbit="black_hole_orbit",
                      detail="58-field FO-CCZ4 · 128³ with symmetry · t = 0 to 23.52 · QC-0 code units",

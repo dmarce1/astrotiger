@@ -1,4 +1,4 @@
-// Synchronous planar FV1. One common face flux on either side of a cut
+// Synchronous 1D FV1. One common face flux on either side of a cut
 // (Teyssier 2002, section 2.3.2). Boundary data follow the native pressure
 // tube (Wibking & Krumholz 2022, section 3.3.1) and Ensman (1994) shocks.
 #pragma once
@@ -24,6 +24,7 @@
 #include "amr_ensman.hpp"
 #include "amr_partition.hpp"
 #include "amr_pn_zero.hpp"
+#include "amr_radiating_blast.hpp"
 #include "amr_workers.hpp"
 #include "benchmark_slab.hpp"
 #include "literature_initial.hpp"
@@ -40,7 +41,7 @@ using slab::Cell;
 using slab::Face;
 using slab::Gas;
 
-enum class Model : std::uint8_t { tube, subcritical, supercritical };
+enum class Model : std::uint8_t { tube, subcritical, supercritical, blast };
 
 struct Job {
     int width, active;
@@ -59,7 +60,7 @@ struct Job {
 };
 
 struct Profile {
-    bool tube;
+    bool tube, blast;
     ensman::Case problem;
     radial_ensman::Scale scale{false};
     radtest::Setup tubeData{radtest::Test::tube, {}};
@@ -78,7 +79,9 @@ struct Profile {
 
     explicit Profile(Model model)
       : tube(model == Model::tube)
-      , problem(model == Model::supercritical ? ensman::Case::supercritical : ensman::Case::subcritical) {}
+      , blast(model == Model::blast)
+      , problem(blast ? ensman::Case::blast :
+            model == Model::supercritical ? ensman::Case::supercritical : ensman::Case::subcritical) {}
 
     // Walk the native IVP in finest half-steps. Every centre and both
     // endpoints lie on this lattice, even for odd refinement ratios.
@@ -91,9 +94,11 @@ struct Profile {
         return tubeData.fluid(balance.density(e), 0, balance.total - e / 3, e, -balance.slope / (3 * tubeData.opacity));
     }
 
-    Cell shock(int i, int n) const {
+    Cell material(int i, int n, int degree) const {
         auto const state = ensman::initial(problem, i, n);
-        return scale.cell(state, shockOpacities(state.rho * density).chi);
+        auto cell = scale.cell(state, shockOpacities(state.rho * density).chi);
+        if (blast && degree >= 2) radial_blast::margin(cell);
+        return cell;
     }
 
     Opacities opacity(double rho) const {
@@ -113,14 +118,28 @@ struct Budget {
 
     void add(Profile const& p, double dx, Gas const& gas, double h, double e) {
         mass += dx * (gas[1] / p.density);
-        momentum += dx * ((gas[0] + h) * p.tubeData.c.c / p.density);
+        if (!p.blast) momentum += dx * ((gas[0] + h) * p.tubeData.c.c / p.density);
         energy += dx * ((gas[2] + e) / p.energy);
     }
-    void cell(Profile const& p, double h, Cell const& a) {
-        add(p, h / p.distance, a.gas, p.ratio * a.u.h, p.ratio * a.u.e);
+    void cell(Profile const& p, int i, double h, Cell const& a) {
+        double const dr = h / p.distance;
+        add(p, p.blast ? radial_blast::volume(i, dr) : dr, a.gas, p.ratio * a.u.h, p.ratio * a.u.e);
     }
     void boundary(Profile const& p, double dt, Face const& f) {
-        add(p, dt / p.distance, f.gas, f.rad.h, f.rad.e);
+        double const ds = dt / p.distance;
+        add(p, p.blast ? ds * radial_blast::surface(ensman::length(p.problem)) : ds, f.gas, f.rad.h, f.rad.e);
+    }
+    // Radial momentum is not a conserved scalar. The origin contributes
+    // no boundary integral and the only remote totals are mass and energy.
+    void pack(std::vector<double>& dest, bool radial) const {
+        dest.push_back(mass);
+        if (!radial) dest.push_back(momentum);
+        dest.push_back(energy);
+    }
+    void read(double const*& src, bool radial) {
+        mass += *src++;
+        if (!radial) momentum += *src++;
+        energy += *src++;
     }
     void merge(Budget const& b) {
         mass += b.mass;
@@ -142,8 +161,8 @@ struct Summary {
     Budget after;
     double peak = 0, velocity = 0, drift = 0;
 
-    void sample(Profile const& p, double h, Cell const& a) {
-        after.cell(p, h, a);
+    void sample(Profile const& p, int i, double h, Cell const& a) {
+        after.cell(p, i, h, a);
         peak = std::max(peak, p.temperature(a.gas));
         if (p.tube) {
             double const pressure = a.gas.getPressure() / p.energy + a.u.p / p.energy;
@@ -200,29 +219,30 @@ struct Line {
     void initialize(Job const& job, Layout const& owned, Reply& out) {
         int const stride = fields + int(p.tube);
         int const finest = job.width * amr::refinementPower(job.finest);
-        data.reserve(std::max(out.cells * stride, out.cells * fields + int(owned.size()) * 3 + 8));
+        int const totals = int(owned.size()) * (p.blast ? 2 : 3);
+        data.reserve(std::max(out.cells * stride, out.cells * fields + totals + (p.blast ? 4 : 8)));
         data.resize(out.cells * stride);
         auto* v = data.data();
         if (!rank && p.tube) {
             lower = p.reservoir(0, finest);
             seed(lower);
         }
-        out.values.reserve(owned.size() * 3);
+        out.values.reserve(totals);
         for (auto const& [level, box] : owned) {
             Budget before;
             int const n = job.width * amr::refinementPower(level);
             forEach(box, [&](auto const& i) {
-                auto a = p.tube ? p.reservoir((2 * i[0] + 1) * (finest / n), finest) : p.shock(i[0], n);
+                auto a = p.tube ? p.reservoir((2 * i[0] + 1) * (finest / n), finest) : p.material(i[0], n, N);
                 seed(a);
                 store(v, a);
-                before.cell(p, p.length / n, a);
+                before.cell(p, i[0], p.length / n, a);
                 if (p.tube) v[fields] = a.chi;
                 v += stride;
             });
-            out.values.insert(out.values.end(), {before.mass, before.momentum, before.energy});
+            before.pack(out.values, p.blast);
         }
-        if (rank + 1 == std::size_t(job.active)) {
-            upper = p.tube ? p.reservoir(2 * finest, finest) : p.shock(finest, finest);
+        if (!p.blast && rank + 1 == std::size_t(job.active)) {
+            upper = p.tube ? p.reservoir(2 * finest, finest) : p.material(finest, finest, N);
             seed(upper);
         }
     }
@@ -258,7 +278,7 @@ struct Line {
         if (data.empty()) return;
         auto a = cell(data.data());
         double r = slab::close<N>(a);
-        bool const wall = !rank && !p.tube;
+        bool const wall = !rank && !p.tube && !p.blast;
         if (wall) {
             prev = a;
             prev.gas[0] *= -1;
@@ -268,11 +288,14 @@ struct Line {
         // radiation Courant number for the slab realizability limiter.
         auto const flux = [&](Cell const& l, Cell const& u, double rl, double ru, double hl, double hu) {
             double const courant = p.tube ? .5 : (dt / std::min(hl, hu)) / p.ratio;
-            return slab::face<N>(l, u, rl, ru, .5 * (hl + hu), true, true, courant);
+            return slab::face<N>(l, u, rl, ru, .5 * (hl + hu), true, !p.blast, courant);
         };
         double const h0 = dx(job, owned.front().level);
-        auto left = flux(prev, a, wall ? r : slab::close<N>(prev), r, rank ? dx(job, job.prev) : h0, h0);
-        if (!rank) incoming.boundary(p, dt, left);
+        Face left{};
+        if (rank || !p.blast) {
+            left = flux(prev, a, wall ? r : slab::close<N>(prev), r, rank ? dx(job, job.prev) : h0, h0);
+            if (!rank) incoming.boundary(p, dt, left);
+        }
         activeCut |= rank && job.prev != owned.front().level && prev.u.e != a.u.e &&
             (left.rad.e != 0 || left.gas[1] != 0);
         std::size_t i = 0;
@@ -282,17 +305,25 @@ struct Line {
             for (int j = box.lowerBound(0); j < box.upperBound(0); ++j, ++i) {
                 bool const last = (i + 1) * stride == data.size();
                 Cell b = last ? next : cell(data.data() + (i + 1) * stride);
+                if (p.blast && last && rank + 1 == active) {
+                    b = a;
+                    if (b.u.h < 0) b.u.mirror();
+                }
                 double const rr = slab::close<N>(b);
                 double const hb = j + 1 < box.upperBound(0) || (last && rank + 1 == active) ?
                     h : dx(job, last ? job.next : owned[k + 1].level);
                 auto const right = flux(a, b, r, rr, h, hb);
-                auto& u = a.u;
-                u.e += w * (left.rad.e - right.rad.e);
-                u.h += w * (left.rad.h - right.rad.h);
-                if constexpr (N > 1) u.p += w * (left.rad.p - right.rad.p);
-                if constexpr (N == 3) u.q += w * (left.rad.q - right.rad.q);
-                for (int f = 0; f < Gas::kFields; ++f)
-                    a.gas[f] += step * (left.gas[f] - right.gas[f]);
+                if (p.blast) {
+                    radial_blast::advance<N>(a, left, right, r, j, step, p.ratio);
+                } else {
+                    auto& u = a.u;
+                    u.e += w * (left.rad.e - right.rad.e);
+                    u.h += w * (left.rad.h - right.rad.h);
+                    if constexpr (N > 1) u.p += w * (left.rad.p - right.rad.p);
+                    if constexpr (N == 3) u.q += w * (left.rad.q - right.rad.q);
+                    for (int f = 0; f < Gas::kFields; ++f)
+                        a.gas[f] += step * (left.gas[f] - right.gas[f]);
+                }
                 slab::exchange<N>(a, p.tube ? p.tubeData.mu : p.scale.mu, p.opacity(a.gas[1]),
                     p.gamma, dt, p.ratio);
                 store(data.data() + i * fields, a);
@@ -330,7 +361,7 @@ Reply evolve(Job job) {
     }
     vote();
     double const end = job.end * line.p.time;
-    double const limit = (line.p.tube ? .48 : .75) * line.dx(job, job.finest);
+    double const limit = (line.p.blast ? .25 : line.p.tube ? .48 : .75) * line.dx(job, job.finest);
     for (double t = 0; t < end; ++out.steps) {
         double const dt = std::min(end - t, limit / line.speed);
         if (!(t + dt > t) || out.steps == std::numeric_limits<int>::max())
@@ -355,31 +386,30 @@ Reply evolve(Job job) {
         for (auto const& [level, box] : owned) {
             Summary patch;
             double const h = line.dx(job, level);
-            forEach(box, [&](auto const&) {
+            forEach(box, [&](auto const& i) {
                 Cell a = unpack(v, N);
                 if constexpr (N == 1) slab::close<1>(a);
-                patch.sample(line.p, h, a);
+                patch.sample(line.p, i[0], h, a);
                 v += line.fields;
             });
             *w++ = patch.after.mass;
-            *w++ = patch.after.momentum;
+            if (!line.p.blast) *w++ = patch.after.momentum;
             *w++ = patch.after.energy;
             *w++ = patch.peak;
-            *w++ = patch.velocity;
-            *w++ = patch.drift;
+            if (!line.p.blast) {
+                *w++ = patch.velocity;
+                *w++ = patch.drift;
+            }
         }
-        line.data.resize(6 * owned.size());
+        line.data.resize(w - line.data.data());
     }
     line.data.insert(line.data.end(), out.values.begin(), out.values.end());
     out.values = std::move(line.data);
-    auto const append = [&](Budget const& b) {
-        out.values.insert(out.values.end(), {b.mass, b.momentum, b.energy});
-    };
     if (!line.rank) {
-        append(line.incoming);
+        if (!line.p.blast) line.incoming.pack(out.values, false);
         out.values.push_back(density);
     }
-    if (line.rank + 1 == std::size_t(job.active)) append(line.outgoing);
+    if (line.rank + 1 == std::size_t(job.active)) line.outgoing.pack(out.values, line.p.blast);
     if (line.rank && job.prev != owned.front().level) out.values.push_back(line.activeCut);
     return out;
 }
@@ -399,16 +429,21 @@ HPX_PLAIN_ACTION(problems::planar::solve, amrPlanarRadiation_action);
 
 namespace problems::planar {
 
-inline Layout layout(int width) {
+inline Layout layout(int width, bool blast) {
     auto const& a = getOptions().amr;
     if (width < 4 || a.blockSize < 2 || !amr::fitsHierarchy<1>(width, a.levels) || a.levels > 14)
         throw std::invalid_argument("Invalid planar radiation slab mesh");
     std::vector<std::vector<amr::PointD<1>>> tags(a.levels);
-    // Normalized distance from the cold end. This is also the
-    // normalized initial temperature excess in the Ensman ramp.
+    // Tag the normalized Gaussian heat density for the blast. The
+    // planar tests use normalized distance from the cold end.
     for (int l = 0; l < a.levels; ++l) {
         int const n = width * amr::refinementPower(l);
-        for (int j = 0; j < n && 1 - (j + .5) / n >= a.threshold; ++j) tags[l].push_back({j});
+        for (int j = 0; j < n; ++j) {
+            double const x = (j + .5) / n;
+            double const r = 10 * x;
+            if ((blast ? std::exp(-r * r) : 1 - x) < a.threshold) break;
+            tags[l].push_back({j});
+        }
     }
     auto const mode = a.layout == "octree" ? amr::LayoutMode::octree : amr::LayoutMode::patch;
     amr::Topology<1> const physical{{true}};
@@ -430,12 +465,15 @@ inline void writeCell(std::ostream& file, Profile const& p, Cell const& a, int d
         file << ',' << g[1] / p.density << ',' << g[0] * p.tubeData.c.c / g[1] << ',' << g.getPressure() / p.energy
              << ',' << p.temperature(g) << ',' << std::pow(u.e / (p.energy * p.tubeData.c.aR), .25);
     } else {
-        auto ref = p.shock(i, n);
+        auto ref = p.material(i, n, degree);
         auto const& s = p.scale;
-        file << (i + .5 - .5 * n) * h / s.distance << ',' << u.e / s.energy << ','
+        double const x = (i + .5 - (p.blast ? 0 : .5 * n)) * h / s.distance;
+        file << x << ',' << u.e / s.energy << ','
              << u.h * s.speed / s.energy << ',' << u.p / s.energy << ',' << g[1] / s.density << ','
              << s.speed * g[0] / g[1] << ',' << g[2] / s.energy << ',' << p.temperature(g) << ','
-             << std::sqrt(std::sqrt(u.e / s.aR)) << ',' << ref.u.e / s.energy << ','
+             << std::sqrt(std::sqrt(u.e / s.aR)) << ',';
+        if (p.blast) file << radial_blast::surface(x) * (u.h * s.speed / s.energy) << ',';
+        file << ref.u.e / s.energy << ','
              << ref.u.h * s.speed / s.energy << ',' << p.temperature(ref.gas);
         if (degree == 3) {
             Line<3>::seed(ref);
@@ -457,7 +495,7 @@ inline void adaptive(Run const& run, Model model) {
         throw std::invalid_argument(std::string(run.name) + " AMR does not support --checkpoint.interval");
     if (!(run.finalTime > 0 && std::isfinite(run.finalTime * p.time)))
         throw std::invalid_argument("Invalid planar radiation slab duration");
-    auto const leaves = layout(run.width);
+    auto const leaves = layout(run.width, p.blast);
     auto const n = leaves.size(), active = std::min(sites, n);
     auto const owner = d::partition<1>(leaves, a.levels, active, false);
     int finest = 0;
@@ -482,7 +520,7 @@ inline void adaptive(Run const& run, Model model) {
         boxes.push_back(box.upperBound(0));
         counts[s] += box.volume();
         ++blocks[s];
-        sizes[s] += run.output ? (degree + 5) * box.volume() : 6;
+        sizes[s] += run.output ? (degree + 5) * box.volume() : (p.blast ? 3 : 6);
     }
     for (std::size_t s = 1; s < sites; ++s) bytes += jobs[s].bytes();
     auto const replies = monopole::launch<amrPlanarRadiation_action>(std::move(jobs), solve);
@@ -498,15 +536,17 @@ inline void adaptive(Run const& run, Model model) {
         if (p.tube) {
             file << "x,E,F_over_c,P" << (degree == 3 ? ",Q" : "") << ",rho,v,p,Tgas,Trad";
         } else {
-            file << "x,E,F,P,rho,v,gas_energy,Tgas,Trad,E_initial,F_initial,Tgas_initial"
+            file << (p.blast ? "r" : "x") << ",E,F,P,rho,v,gas_energy,Tgas,Trad,"
+                 << (p.blast ? "luminosity," : "") << "E_initial,F_initial,Tgas_initial"
                  << (degree == 3 ? ",Q,Q_initial" : "");
         }
-        file << ",level,dx\n" << std::setprecision(17);
+        file << (p.blast ? ",level,dr\n" : ",level,dx\n") << std::setprecision(17);
     }
     for (std::size_t s = 0; s < sites; ++s) {
         auto const& r = replies[s];
         bool const cut = s && s < active && leaves[at - 1].level != leaves[at].level;
-        auto const expected = sizes[s] + 3 * blocks[s] + (s == 0 ? 4 : 0) + (s + 1 == active ? 3 : 0) + cut;
+        auto const expected = sizes[s] + (p.blast ? 2 : 3) * (blocks[s] + (s + 1 == active)) +
+            (s == 0 ? (p.blast ? 1 : 4) : 0) + cut;
         if (steps < 1 || r.steps != steps || r.cells != counts[s] || r.values.size() != expected)
             throw std::runtime_error("Incomplete planar radiation owner work");
         if (s) bytes += r.bytes();
@@ -518,17 +558,19 @@ inline void adaptive(Run const& run, Model model) {
             auto const& [level, box] = leaves[at];
             int const width = run.width * amr::refinementPower(level);
             double const h = p.length / width;
-            before.merge({b[0], b[1], b[2]});
-            b += 3;
+            before.read(b, p.blast);
             Summary patch;
             if (run.output) {
                 forEach(box, [&](auto const& i) {
                     Cell a = unpack(v, degree);
                     if (degree == 1) slab::close<1>(a);
-                    patch.sample(p, h, a);
+                    patch.sample(p, i[0], h, a);
                     writeCell(file, p, a, degree, i[0], width, level, h);
                     v += degree + 5;
                 });
+            } else if (p.blast) {
+                patch = {{v[0], 0, v[1]}, v[2]};
+                v += 3;
             } else {
                 patch = {{v[0], v[1], v[2]}, v[3], v[4], v[5]};
                 v += 6;
@@ -539,14 +581,10 @@ inline void adaptive(Run const& run, Model model) {
             total.drift = std::max(total.drift, patch.drift);
         }
         if (!s) {
-            net.merge({b[0], b[1], b[2]});
-            rhoLeft = b[3];
-            b += 4;
+            if (!p.blast) net.read(b, false);
+            rhoLeft = *b++;
         }
-        if (s + 1 == active) {
-            net.merge({b[0], b[1], b[2]});
-            b += 3;
-        }
+        if (s + 1 == active) net.read(b, p.blast);
         if (cut) activeMixed += *b != 0;
     }
     if (run.output) file.close();
@@ -554,8 +592,8 @@ inline void adaptive(Run const& run, Model model) {
     double const residual = std::abs(after.energy - before.energy - net.energy) /
         std::max(before.energy, after.energy);
     if (!(residual < 1e-8 && std::abs(after.mass - before.mass - net.mass) < 1e-10 * before.mass &&
-          std::abs(after.momentum - before.momentum - net.momentum) <
-              1e-8 * std::max(std::abs(before.momentum), before.energy / p.tubeData.c.c)))
+          (p.blast || std::abs(after.momentum - before.momentum - net.momentum) <
+              1e-8 * std::max(std::abs(before.momentum), before.energy / p.tubeData.c.c))))
         throw std::runtime_error("Planar radiation slab conservation failed");
     if (a.distributed) {
         std::size_t const packets = 2 * (active - 1) * steps;
@@ -571,6 +609,14 @@ inline void adaptive(Run const& run, Model model) {
                 "layout_changes=0 stepping=synchronized fine_steps=%d cell_updates=%zu\n",
         a.layout.c_str(), n, cells, finest, steps, cells * steps);
     std::printf("angular_degree=%d\n", degree);
+    if (p.blast) {
+        std::printf("steps=%d energy_residual=%.17g max_Tgas=%.17g c_over_chat=%.17g "
+                    "initial_mass=%.17g mass=%.17g initial_energy=%.17g energy=%.17g "
+                    "boundary_mass=%.17g boundary_energy=%.17g rho_left=%.17g\n", steps,
+            residual, total.peak, p.ratio, before.mass, after.mass, before.energy, after.energy,
+            net.mass, net.energy, rhoLeft);
+        return;
+    }
     std::printf("steps=%d energy_residual=%.17g max_Tgas=%.17g c_over_chat=%.17g "
                 "initial_mass=%.17g mass=%.17g initial_momentum=%.17g momentum=%.17g "
                 "initial_energy=%.17g energy=%.17g boundary_mass=%.17g boundary_momentum=%.17g "

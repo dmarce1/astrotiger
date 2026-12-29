@@ -79,6 +79,7 @@ private:
         }
     }
 
+public:
     // Input and output may alias. For planar Q3, accumulate the first
     // derivative in each consumed row. Keep the other fluxes transposed in
     // the old divergence scratch so both directions share one gas recovery.
@@ -112,7 +113,6 @@ private:
         }
     }
 
-public:
     template <typename V>
     static auto predict(Element<V> const &initial, double dtOverH, size_t &fallbacks)
         -> std::array<Element<V>, N> {

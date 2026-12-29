@@ -444,7 +444,7 @@ std::size_t Engine::bytes() const { return impl_->bytes; }
 std::size_t Engine::packets() const { return impl_->packets; }
 
 void Engine::load(double const *values, std::size_t groups, bool interleaved, double const *spatial,
-    MaterialBand const *bands, MaterialUnits units) {
+    MaterialBand const *bands, MaterialUnits units, LoadCheck checkMode) {
     auto &d = *impl_;
     d.groups = groups;
     d.interleaved = interleaved;
@@ -462,7 +462,10 @@ void Engine::load(double const *values, std::size_t groups, bool interleaved, do
         if (bands) d.bands.upload(bands, groups);
         check(cudaStreamSynchronize(nullptr), "FLD initial upload");
     });
-    d.vote();
+    if (checkMode == LoadCheck::collective)
+        d.vote();
+    else if (d.failure)
+        std::rethrow_exception(d.failure);
 }
 
 Stats Engine::step(double const *extinction, double travel) {

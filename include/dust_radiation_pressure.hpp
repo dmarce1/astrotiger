@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "amr_dust_order.hpp"
 #include "constants.hpp"
 #include "dust_drag.hpp"
 #include "radiation_state.hpp"
@@ -39,6 +40,7 @@ public:
     };
 
 private:
+    grain_order::Materials order_;
     std::vector<double> opacity_;
     double ratio_, c_;
     bool active_ = false;
@@ -72,18 +74,26 @@ public:
             active_ |= opacity > 0;
             opacity_.push_back(opacity);
         }
+        order_.bind(sizes, [&](auto k) { return optics.subspan(k, 1); });
     }
 
     std::size_t bins() const { return opacity_.size(); }
     double ratio() const { return ratio_; }
     double opacity(std::size_t k) const { return opacity_.at(k); }
+    grain_order::Fingerprint signature() const {
+        auto result = order_.signature();
+        result.real(ratio_);
+        result.real(c_);
+        return result;
+    }
     bool active() const { return active_; }
 
     Moments moments(std::span<State const> cells) const {
         if (cells.size() != bins())
             throw std::invalid_argument("Expected one optical model per dust bin");
         Moments m{};
-        for (std::size_t k = 0; k < cells.size(); ++k) {
+        for (std::size_t j = 0; j < cells.size(); ++j) {
+            auto const k = order_[j];
             auto const &u = cells[k];
             validate(u);
             double const a = opacity_[k];
@@ -94,9 +104,11 @@ public:
                 m[d + 1] = std::fma(a, u.momentum[d], m[d + 1]);
             m[4] = std::fma(a, chi, m[4]);
         }
+#ifndef NDEBUG
         for (double value : m)
             if (!std::isfinite(value))
                 throw std::overflow_error("Unrepresentable grain opacity moment");
+#endif
         return m;
     }
 
@@ -123,8 +135,10 @@ public:
         for (int d = 0; d < 3; ++d) {
             double const mid = std::fma(.5 * m[4], impulse[d], m[d + 1]);
             result[d] = (duration / ratio_) * mid;
+#ifndef NDEBUG
             if (!std::isfinite(result[d]))
                 throw std::overflow_error("Unrepresentable dust radiation work");
+#endif
         }
         return result;
     }
@@ -134,8 +148,10 @@ public:
         Vector impulse;
         for (int d = 0; d < 3; ++d) {
             impulse[d] = duration * flux[d];
+#ifndef NDEBUG
             if (!std::isfinite(impulse[d]))
                 throw std::overflow_error("Unrepresentable radiation impulse");
+#endif
         }
         return {impulse, damping, work(m, impulse, duration)};
     }

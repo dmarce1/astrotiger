@@ -44,6 +44,14 @@ static double step(Grid& g, Clock& clock, double end) {
     return dt;
 }
 
+static bool migrate(std::string const& mode) {
+    return mode == "clean" || mode == "repair";
+}
+
+static bool returning(std::string const& mode) {
+    return mode == "return_clean" || mode == "return_repair";
+}
+
 static void exercise(Shock kind, std::string const& mode, Path const& path) {
     globalOptions.hydro.gamma = kind == Shock::brio ? 2. : 5. / 3.;
     double const end = kind == Shock::brio ? .08 : kind == Shock::ot ? .5 : kind == Shock::sheet ? 10. : .2;
@@ -54,26 +62,33 @@ static void exercise(Shock kind, std::string const& mode, Path const& path) {
         FaceAudit::offline([&] { serial.emplace(kind, g.width, true); });
     });
     FaceAudit audit(g, *serial);
-    int donor = -1, slot = -1, detector = -1;
+    int donor = -1, slot = -1, late = -1, detector = -1;
     FaceAudit::vote(kind, "layout", [&] {
         audit.map();
-        if (mode == "write" && distributed::sites() > 1) {
+        int const sites = int(distributed::sites());
+        if (mode == "write" && sites > 1) {
             // Choose an actual fine face that has to change owners in
             // both directions. Slot 3 is the low face, 0 the high face.
-            for (std::size_t i = 1; i < g.layers.size() && donor < 0; ++i) {
+            for (std::size_t i = 1; i < g.layers.size(); ++i) {
                 auto const& left = g.layers[i - 1];
                 auto const& right = g.layers[i];
                 if (left.n == right.n) continue;
                 auto const& fine = left.n > right.n ? left : right;
                 for (int id = fine.start; id < fine.start + fine.n * fine.n; ++id) {
-                    if (g.owner[id] != int(distributed::sites()) - 1) continue;
-                    donor = id;
-                    slot = left.n > right.n ? 0 : 3;
-                    break;
+                    if (donor < 0 && g.owner[id] == sites - 1) {
+                        donor = id;
+                        slot = left.n > right.n ? 0 : 3;
+                    }
+                    // On the return trip make owner one veto its last fine
+                    // high face, independently of owner two's wall or seam.
+                    if (sites == 3 && left.n > right.n && g.owner[id] == 1)
+                        late = id;
                 }
             }
             FaceAudit::expect(donor >= 0, "last owner has no fine subface");
         }
+        if (returning(mode))
+            FaceAudit::expect(3 * g.owned == int(g.owner.size()), "missing returning owner cells");
         compare(audit, now, reference, false);
     });
     auto const advance = [&] {
@@ -88,23 +103,30 @@ static void exercise(Shock kind, std::string const& mode, Path const& path) {
     };
 
     bool const control = mode == "control" || mode == "retile";
-    bool const relay = mode == "relay";
-    bool const resume = mode == "resume" || relay;
+    bool const resume = mode == "resume" || mode == "relay";
     bool const chain = mode == "chain";
+    bool const later = chain || returning(mode);
+    bool const replay = resume || later || migrate(mode);
     bool const reject = mode == "reject";
     Path const second = path.string() + ".second";
+    Path const& input = later ? second : path;
+    int const cut = later ? secondCut : firstCut;
     int history = -1;
-    if (chain) {
-        // Start the destination at a distinct nonzero time. A failed
-        // import must preserve evolved faces, wall fluxes and clock, even
-        // after all the cell records have already been read successfully.
-        while (now.steps < firstCut + 1) advance();
+    if (later || migrate(mode)) {
+        // Keep the original step-four chain. Both legs of the round trip
+        // have independent live state one step behind the incoming file.
+        int const liveStep = chain ? firstCut + 1 : cut - 1;
+        while (now.steps < liveStep) advance();
+    }
+    int const live = now.steps;
+    if (chain || mode == "repair" || mode == "return_repair") {
+        // Even a late failure must preserve evolved faces, wall fluxes and clock.
         auto const traffic = [&] { return std::array{g.bytes, g.packets, g.planBytes, g.planPackets}; };
         auto const before = traffic();
         auto const veto = [&](char const* suffix, int* owner = nullptr) {
-            Path const damaged = second.string() + suffix;
+            Path const damaged = input.string() + suffix;
             bool failedHere = false;
-            bool const accepted = restore(g, now, end, damaged, secondCut, -1, 0, owner, &failedHere);
+            bool const accepted = restore(g, now, end, damaged, cut, -1, 0, owner, &failedHere);
             FaceAudit::vote(kind, suffix, [&] {
                 FaceAudit::expect(std::filesystem::exists(damaged) && !accepted &&
                     (owner ? *owner >= 0 : failedHere), "expected late import rejection");
@@ -118,10 +140,12 @@ static void exercise(Shock kind, std::string const& mode, Path const& path) {
         };
         veto(".face", &detector);
         veto(".boundary", &history);
-        veto(".step");
-        veto(".profile");
-        veto(".short");
-        veto(".tail");
+        if (chain) {
+            veto(".step");
+            veto(".profile");
+            veto(".short");
+            veto(".tail");
+        }
     } else if (reject || resume) {
         bool const accepted = restore(g, now, end, path, firstCut, reject ? -1 : audit.poison, audit.field, &detector);
         FaceAudit::vote(kind, "rollback", [&] {
@@ -134,11 +158,10 @@ static void exercise(Shock kind, std::string const& mode, Path const& path) {
 
     auto const priorBytes = g.bytes;
     auto const priorPackets = g.packets;
-    if (chain || resume) {
-        // Retry on this same live grid, before advancing the independent
+    if (replay) {
+        // Import on the same live grid before advancing the independent
         // reference. Its fields never construct or repair the reader.
-        int const cut = chain ? secondCut : firstCut;
-        if (!restore(g, now, end, chain ? second : path, cut))
+        if (!restore(g, now, end, input, cut))
             throw std::runtime_error("cold import failed");
         FaceAudit::vote(kind, "restored", [&] {
             FaceAudit::offline([&] {
@@ -152,12 +175,12 @@ static void exercise(Shock kind, std::string const& mode, Path const& path) {
         while (now.steps < firstCut) advance();
         write(g, now, end, path);
     }
-    if (control || relay) {
-        // One uninterrupted reference and one genuine restarted writer.
+    if (control || mode == "relay" || migrate(mode)) {
+        // Compare the uninterrupted writer to the restarted writers.
         while (now.steps < secondCut) advance();
         write(g, now, end, second);
     }
-    if (chain || resume)
+    if (replay)
         while (now.time < end) advance();
     auto const stats = distributed::maximum({double(g.mixed), double(g.remoteSeams),
         double(g.transverse), double(!g.owned || (!reject && distributed::sites() > 1 && g.packets == priorPackets))});
@@ -166,10 +189,14 @@ static void exercise(Shock kind, std::string const& mode, Path const& path) {
     if (!distributed::rank())
         std::printf("PASS cold kind=%d mode=%s sites=%zu steps=%d time=%.17g cells=%zu bytes=%zu "
             "cf=%.0f seam=%.0f halo=%zu packets=%zu donor=%d slot=%d detector=%d "
-            "boundary_detector=%d prior_bytes=%zu prior_packets=%zu tiles=%zu\n",
+            "late=%d live=%d boundary_detector=%d prior_bytes=%zu prior_packets=%zu tiles=%zu "
+            "rank2_cells=%zu corner=%d divB=%a plan_bytes=%zu plan_packets=%zu\n",
             int(kind), mode.c_str(), distributed::sites(),
             now.steps, now.time, g.owner.size(), length(g), stats[0], stats[1], g.bytes - priorBytes,
-            g.packets - priorPackets, donor, slot, detector, history, priorBytes, priorPackets, g.tiles.size());
+            g.packets - priorPackets, donor, slot, detector, late, live, history,
+            priorBytes, priorPackets, g.tiles.size(),
+            std::size_t(std::count(g.owner.begin(), g.owner.end(), 2)), g.owner.back(),
+            g.divMax, g.planBytes, g.planPackets);
 }
 
 void run(std::string mode, std::string prefix) {
@@ -177,20 +204,18 @@ void run(std::string mode, std::string prefix) {
     a.layout = "octree";
     a.ratio = 2;
     a.levels = 1;
-    a.blockSize = 2;
     a.subcycle = false;
     a.regridInterval = 0;
     a.distributed = distributed::sites() > 1;
-    if (mode == "retile") {
-        // On these periodic grids both tile sizes refine x slabs 4..7.
-        // Their cell and face indices coincide and neither has wall tiles.
-        a.blockSize = 4;
-        for (Shock kind : {Shock::ot, Shock::blast, Shock::axial})
-            exercise(kind, mode, Path(prefix) / (std::to_string(int(kind)) + ".ct"));
-        return;
-    }
-    for (Shock kind : {Shock::brio, Shock::ryu, Shock::ot, Shock::blast, Shock::axial, Shock::sheet})
+    for (Shock kind : {Shock::brio, Shock::ryu, Shock::ot, Shock::blast, Shock::axial, Shock::sheet}) {
+        // Only these periodic profiles share identical cell and face keys
+        // across tile sizes. Open walls are indexed by tile and the current
+        // sheet would refine different slabs.
+        bool const compatible = kind == Shock::ot || kind == Shock::blast || kind == Shock::axial;
+        if (mode == "retile" && !compatible) continue;
+        a.blockSize = compatible && (mode == "retile" || migrate(mode)) ? 4 : 2;
         exercise(kind, mode, Path(prefix) / (std::to_string(int(kind)) + ".ct"));
+    }
 }
 
 }    // namespace amr::volume_mhd_tube::restart
@@ -202,7 +227,8 @@ int main(int argc, char** argv) {
     namespace po = hpx::program_options;
     po::options_description options("Cold 3D CT restart");
     options.add_options()("sites", po::value<int>()->required(), "Required localities")
-        ("operation", po::value<std::string>()->required(), "write, resume, reject, control, retile, relay or chain")
+        ("operation", po::value<std::string>()->required(),
+            "write, resume, reject, control, retile, relay, chain, clean, repair, return_clean or return_repair")
         ("prefix", po::value<std::string>()->required(), "Shared temporary directory");
     params.desc_cmdline = options;
     return hpx::init([](po::variables_map& vm) {
@@ -213,6 +239,8 @@ int main(int argc, char** argv) {
             !((mode == "write" && sites >= 1 && sites <= 3) || (mode == "control" && sites == 1) ||
                 (mode == "retile" && sites == 1) ||
                 (mode == "chain" && sites >= 1 && sites <= 3) || (mode == "relay" && (sites == 2 || sites == 3)) ||
+                (amr::volume_mhd_tube::restart::migrate(mode) && (sites == 1 || sites == 2)) ||
+                (amr::volume_mhd_tube::restart::returning(mode) && sites == 3) ||
                 mode == "resume" || mode == "reject");
         if (!failed) {
             std::vector<hpx::future<void>> pending;

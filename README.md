@@ -270,7 +270,7 @@ still specify how much of each field is present in each cell.
 * Use `H2`, `HD`, `D2`, `H2+`, `HD+`, `D2+`, `H3+`, `H2D+`, `HD2+`, `D3+`,
   `HeH+`, `HeD+`, `LiH`, `LiD`, `LiH+`, `LiD+`, `CO`, `OH`, `H2O`, `OD`, `HDO`, `D2O`,
   `CO+`, `OH+`, `H2O+`, `H3O+`, `OD+`, `HDO+`, `D2O+`, `H2DO+`, `HD2O+`,
-  `D3O+`, `HCO+` or `DCO+` for molecules,
+  `D3O+`, `HCO+`, `DCO+`, `HOC+` or `DOC+` for molecules,
   and `H+`, `H-`, `D+`, `D-`, `He+` or `He++` for atomic ions.
   The primordial choices follow [Grackle](https://arxiv.org/abs/1610.09591)
   and [Galli & Palla](https://arxiv.org/abs/astro-ph/9803315).
@@ -508,7 +508,7 @@ mass is $-G\operatorname{erfc}(r/(2s))/r$ outside the softened core.
   to $-4\pi Gs^2$. Both isolated modes use a zero-padded convolution
   with $-G\operatorname{erf}(r/(2s))/r$. The grid gradient acts on the
   combined potential. Static runs support orders 2, 4 and 6, and pure gas
-  AMR uses its usual second-order projection. Slab owners exchange up to
+  AMR uses its usual second-order projection. CPU slab owners exchange up to
   two neighboring source planes per face for the direct sum.
 * **Standalone dark matter** uses $s=h$ and removes the two CIC windows
   from the filtered Fourier multiplier. A [chaining mesh](include/dark_matter_p3m.hpp)
@@ -531,6 +531,62 @@ mass is $-G\operatorname{erfc}(r/(2s))/r$ outside the softened core.
 P³M requires three dimensions. Use `--gravity.darkMatter=true` on a
 stationary periodic gas problem, or `--run.problem=cosmology_3d` for a
 mixed 2LPT start. For particle-only 2LPT use `--run.problem=dark_matter --run.mode=2lpt`.
+
+##### TreePM
+
+Select `--gravity.solver=treepm` for periodic dark matter, including
+mixed gas runs and cosmological initial conditions. For example,
+
+```sh
+./build/octoII --run.problem=dark_matter --gravity.solver=treepm --grid.cellsPerAxis=32
+./build/octoII --run.problem=sedov_3d --gravity.darkMatter=true --gravity.solver=treepm
+```
+
+Following [Bagla](https://arxiv.org/abs/astro-ph/9911025), TreePM keeps
+the Gaussian mesh filter and evaluates the short-range particle force
+with an [octree](include/treepm_tree.hpp). Outside the softened core and
+below the cutoff, a source of mass $m$ at displacement $\mathbf r$ contributes
+
+$$
+\mathbf g_\mathrm{short} = \frac{Gm\mathbf r}{r^3}
+\left[\operatorname{erfc}(u) + \frac{2u}{\sqrt{\pi}} e^{-u^2}\right],
+\qquad u = \frac{r}{2h}.
+$$
+
+The [walk](include/treepm_walk.hpp) accepts a mass at its center of mass
+only for nodes with more than 16 sources, side at most $h/4$ and side
+less than one eighth of the nearest distance to the box. Nodes touching
+the core or cutoff, or containing the target, open to finer nodes or
+individual pairs. This is an approximation. Use `p3m` for direct pairs.
+Both solvers use the same gas field, gas–particle coupling and net-force
+correction. A restart must keep the selected solver.
+
+Each locality builds its tree on the host using the existing particle
+halo. CPU and CUDA share the traversal order. No tree nodes cross
+localities. The CUDA settings below also apply to TreePM.
+
+##### CUDA P³M
+
+In a CUDA build (`-DOCTOII_CUDA=ON` with FFTW and cuFFT), prefix any of
+the commands above with `OCTOII_CUDA=1`. Set it on every locality for
+distributed runs. Leave it unset for CPU execution or use `auto` to select
+by work size and device availability.
+
+The [local solver](src/cuda_p3m_mesh.cu) uses double-precision, in-place
+cuFFT with shared scratch space. The periodic multiplier includes the
+compact grid stencil. Isolated solves cache the real octant of the
+combined Green function. The [particle kernel](src/cuda_p3m_pairs.cu)
+gathers neighbors in a fixed order without atomic force updates. Extreme
+scales and tiny components that need wider arithmetic use the CPU pair
+calculation before any force or energy updates are applied.
+
+Distributed transforms still use HPX FFTW3. Each GPU multiplies its own
+transposed modes in bounded batches. Including the stencil avoids the
+extra density-plane exchange. Particle routing, CIC assignment and
+interpolation retain their existing host paths. Run the local parity
+checks with `ctest --test-dir build -R CudaP3m` and the distributed checks
+with `ctest --test-dir build -R AmrDistributed.CudaP3M` when a launcher
+is configured.
 
 #### Fourier gravity
 
@@ -782,7 +838,7 @@ and [RAMSES, section 2.2](https://www.aanda.org/articles/aa/pdf/2002/13/aa1593.p
 As in [GADGET-2, equations 27–30](https://arxiv.org/pdf/astro-ph/0505010#page=11),
 each kick integrates $dt/a$ over its physical half step and the drift integrates
 $dt/a^2$ over the whole step. Each step needs one new solve after initialization.
-The mesh sets the force resolution unless [P³M](#p3m-gravity) is selected.
+The mesh sets the force resolution unless [P³M](#p3m-gravity) or [TreePM](#treepm) is selected.
 P³M adds subcell pair forces. All choices evolve collisionless particles.
 
 The [self-gravity kicks](benchmark/amr_gravity.md#force-and-torque-at-synchronization)
@@ -1092,6 +1148,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.sahaDeuteratedOxygen` | false | Include OD, HDO and D₂O, requires `hydro.sahaOxygenMolecules=true` |
 | `hydro.sahaDeuteratedOxygenIons` | false | Include OD⁺, HDO⁺, D₂O⁺, H₂DO⁺, HD₂O⁺ and D₃O⁺ with both oxygen ions and deuterated oxygen enabled |
 | `hydro.sahaFormylIons` | false | Include HCO⁺ and DCO⁺ with `hydro.sahaOxygenMolecules` enabled |
+| `hydro.sahaIsoformylIons` | false | Resolve HOC⁺ and DOC⁺ separately with `hydro.sahaFormylIons` enabled |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -1647,7 +1704,7 @@ use the default of `false`.
 The [partition sums](src/saha_molecules.ipp) approximate each ion as a
 spin-normalized linear rigid rotor with harmonic vibrations. Each ladder is
 truncated separately at dissociation. This approximation is least reliable
-at high temperatures and omits the HOC⁺ and DOC⁺ isomers. The model uses
+at high temperatures. The model uses
 [0 K formation enthalpies](https://atct.anl.gov/Thermochemical%20Data/version%201.202/)
 and the [isotope zero-point shift](https://arxiv.org/pdf/1404.5487#page=4)
 of 580.38 cm⁻¹ for DCO⁺. The same sums determine abundance, energy and
@@ -1657,6 +1714,53 @@ and [DCO⁺](https://cdms.astro.uni-koeln.de/cgi-bin/cdmsinfo?file=e030510.cat),
 [HCO⁺ fundamentals](https://webbook.nist.gov/cgi/cbook.cgi?ID=C17030749&Mask=800)
 and DCO⁺ [stretching](https://www.sciencedirect.com/science/article/pii/S1387380698141131)
 and [bending](https://docs.lib.purdue.edu/dissertations/AAI3033086/) frequencies.
+
+###### Isoformyl ions
+
+Enable `hydro.sahaIsoformylIons` together with `hydro.sahaFormylIons` to
+resolve the oxygen-bound isomers HOC⁺ and DOC⁺. For example,
+
+```sh
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.sahaMixture=local '--hydro.composition={{0.5,HOC+},{0.5,DOC+}}' \
+  --hydro.sahaH2=true --hydro.sahaDeuterium=true \
+  --hydro.sahaOxygenMolecules=true --hydro.sahaFormylIons=true \
+  --hydro.sahaIsoformylIons=true --hydro.densityUnit=1e-4 \
+  --hydro.velocityUnit=2e5 --run.finalTime=.00001
+```
+
+Both fixed and evolved mixtures work. HOC⁺ and HCO⁺ consume the same
+nuclei and carry one positive charge each. The same holds for DOC⁺ and
+DCO⁺ with D replacing H. Silo reports `equilibrium_hoc_plus_fraction` and
+`equilibrium_doc_plus_fraction` in ions per oxygen nucleus. The HCO⁺ and
+DCO⁺ fields count only their respective carbon-bound ions. Keep the switch
+unchanged on restart and leave it off for older checkpoints.
+
+At temperature $T$, the equilibrium ratio is
+$n_{\rm HOC^+}/n_{\rm HCO^+}=(Q_{\rm HOC^+}/Q_{\rm HCO^+})\exp[-\Delta E/(kT)]$,
+where each internal partition sum starts at its own ground state. The D pair
+has its own sums and energy gap. The solver adds the two weights for each
+isotope in the shared carbon and oxygen balance and includes the effect of
+redistribution between isomers on heat capacity. This is thermal equilibrium.
+A reaction network is needed for a kinetic abundance ratio.
+
+The [ATcT 0 K formation enthalpies](https://atct.anl.gov/Thermochemical%20Data/version%201.202/)
+put HOC⁺ 158.244 kJ/mol above HCO⁺. The DOC⁺ binding energy relative to
+CO and D⁺ increases by 513.47 cm⁻¹ over the HOC⁺ value, using the
+[calculated zero-point energies in Table 1](https://arxiv.org/pdf/1404.5487#page=4).
+The rotor constants come from CDMS for
+[HOC⁺](https://cdms.astro.uni-koeln.de/cgi-bin/cdmsinfo?file=e029504.cat)
+and [DOC⁺](https://cdms.astro.uni-koeln.de/cdms/portal/species/121?pf=catalog).
+
+The vibrational model is approximate. It uses the
+[measured OH stretch](https://srd.nist.gov/JPCRD/jpcrd626.pdf#page=34)
+and estimates the doubly degenerate bend at 242.2 cm⁻¹ from the
+[first excited bending level](https://cdms.astro.uni-koeln.de/cdms/portal/species/100?pf=catalog)
+after subtracting the rotational contribution.
+The CO stretch in HOC⁺ and all three DOC⁺ frequencies are theoretical
+estimates from [Jensen and Kraemer, Table IV, MORBID calculations](https://doi.org/10.1016/0022-2852%2888%2990268-8). The soft bend and highly excited
+states near the isomerization barrier are the main limitations of this
+independent-oscillator model.
 
 #### Planar Noh wall shock
 
@@ -3911,9 +4015,23 @@ radius 8.12514.
 `grmhd_tov` adds a weak poloidal field to this spherical solution. Following
 [GRaM-X](https://doi.org/10.1088/1361-6382/acf2d9) and
 [Deppe et al.](https://arxiv.org/abs/2109.12033), we confine the seed
-vector potential to the high-pressure interior. We use a smooth cutoff
-$A_i=C(-y,x,0)\max(p-0.04p_c,0)^2$ with $C$ chosen for a continuum
-orthonormal central field of $10^{-4}$. Following
+vector potential to the high-pressure interior. Write $a=0.04p_c$,
+$q=p-a$ and $s=q/a$. We use $A_i=C(-y,x,0)q^2 w(s)$ with $C$ chosen for
+an orthonormal central field of $10^{-4}$. The rising half of a
+[Planck taper](https://arxiv.org/abs/1003.2939) gives
+
+$$
+w(s)=\begin{cases}
+0 & s\le 0,\\
+[1+\exp(1/s-1/(1-s))]^{-1} & 0<s<1,\\
+1 & s\ge 1.
+\end{cases}
+$$
+
+The taper joins both constant branches with all derivatives zero.
+We differentiate the tapered potential, including the term from $w'$.
+This removes the derivative jump in the magnetic field at $p=0.04p_c$
+and preserves the previous analytic field for $p\ge0.08p_c$. Following
 [SpECTRE's poloidal prescription](https://spectre-code.org/classgrmhd_1_1AnalyticData_1_1InitialMagneticFields_1_1Poloidal.html),
 we evaluate $B^i=(\nabla\times A)^i/\sqrt{\gamma}$ analytically using
 $\partial_i p=-(e+p)\partial_i\log\alpha$ from the spherical TOV profile.
@@ -4054,13 +4172,14 @@ reset uses the greater of the configured pressure floor and the local cold
 pressure. States above the causal table limit are rejected.
 
 The order-3 BSk24 runs to $t=2$ used a box of side 32, CFL 0.25 and
-$\Gamma_{\rm th}=1.75$. To reproduce the analytic seed results, run
+$\Gamma_{\rm th}=1.75$. To reproduce the tapered seed results, run
 `grmhd_tov` above with `--grid.cellsPerAxis=N --grid.order=3 --run.finalTime=2`
 and `--hydro.shockThreshold=0.2`. Use `--output.interval=1` to record
-every step. Both GRMHD columns give the signed central density change
+every step. The GRMHD runs measure the signed central density change
 $10^6[\rho_c(t)/\rho_c(0)-1]$ in parts per million (ppm) with the
-well-balanced update. The numerical curl column is the earlier baseline.
-The divergence RMS and energy retention refer to the analytic seed.
+well-balanced update. The two earlier baselines below used a quadratic
+cutoff without the taper. The divergence RMS and energy retention in this
+table refer to the untapered analytic curl.
 
 | Elements per axis | Steps | Numerical curl (ppm) | Analytic curl (ppm) | Initial divergence RMS | EM energy retained |
 |---:|---:|---:|---:|---:|---:|
@@ -4094,7 +4213,7 @@ $$
 
 For the history comparison, replace each difference on the left by its
 time RMS, integrating the squared difference of piecewise linear histories
-on the union of both sets of time steps. For the analytic curl on 8, 12
+on the union of both sets of time steps. For the untapered curl on 8, 12
 and 16 elements per axis the endpoint ratio was 3.896 ($p=2.86$) and the
 history ratio was 3.973 ($p=2.91$). A third-order error predicts 4.108.
 The endpoint differences reverse sign in the 12, 16, 20 triplet. From
@@ -4108,10 +4227,36 @@ ratio is 0.723 ($p=0.56$). Using only the 15 shared output times, including
 both endpoints, also gives $p=0.56$ for the history. On the wider 16, 24,
 32 triplet the ratios are 1.028 and 0.993 against a prediction of 4.108.
 These grids show no consistent third-order self-convergence in central
-density. The field is continuous with a derivative jump at the pressure
+density. The untapered field has a derivative jump at the pressure
 cutoff. Subcell updates also vary across the three finest grids (4304, 96
 and 224), with no predictor retries. This study cannot isolate which
 effects control the rate.
+
+With the smooth taper on MrCharlie, the same six GRMHD runs reached
+$t=2$ with initial peak field $10^{-4}$ to roundoff. The untapered
+$8^3$ control reproduced the previous central density and diagnostics
+byte for byte. All six tapered runs had zero predictor fallbacks and a
+peak absolute relative baryon mass change below $1.2\times10^{-13}$
+after atmosphere corrections.
+
+| Elements per axis | Steps | Tapered curl (ppm) | Initial divergence RMS | Final divergence RMS | EM energy retained | Subcell updates |
+|---:|---:|---:|---:|---:|---:|---:|
+| 8 | 28 | −1.878492 | 5.607e−7 | 4.617e−7 | 86.35% | 1424 |
+| 12 | 41 | −3.609395 | 2.780e−7 | 2.298e−7 | 95.54% | 2976 |
+| 16 | 55 | −4.053604 | 2.037e−7 | 1.796e−7 | 98.15% | 4880 |
+| 20 | 68 | −4.015405 | 1.473e−7 | 1.180e−7 | 99.66% | 3920 |
+| 24 | 82 | −3.903109 | 1.222e−7 | 8.481e−8 | 99.95% | 160 |
+| 32 | 109 | −3.756712 | 1.142e−7 | 5.536e−8 | 99.98% | 192 |
+
+Smoothing the cutoff did not restore third-order self-convergence.
+The 8, 12, 16 triplet still gives $p=2.86$ at the endpoint and $2.91$
+over the history. The endpoint differences change sign around 16.
+On 20, 24, 32 the taper changed each endpoint by less than $10^{-6}$ ppm.
+The successive absolute differences are 0.11230 and 0.14640 ppm, giving
+a ratio of 0.767 ($p=0.82$). The history differences are 0.05774 and
+0.07989 ppm RMS, giving 0.723 ($p=0.56$). Using just the 15 common times
+also gives $p=0.56$. Both ratios fall short of the third-order prediction
+of 1.259. These measurements do not identify the remaining source of error.
 
 The remaining BSk24 comparisons below used the earlier numerical curl
 in GRMHD. With `--hydro.shockThreshold=1` and positivity checks still active,
@@ -7600,12 +7745,19 @@ number of coarse cycles with a minimum of one. An explicit
 
 The [adaptive step](src/nodal_amr_step.hpp) projects each fine HLLC flux
 onto the coarse face with its subface area fraction. In subcycled RK,
-fine stages interpolate between the starting and provisional coarse
-traces. Refluxing replaces the provisional coarse flux integral with the
-accumulated fine flux. This linear time interpolation does not guarantee
-fourth-order accuracy at refinement boundaries. ADER interpolates the
+[stage predictions](src/nodal_amr_rk.hpp) supply both sides with cubic
+expansions of the neighboring solutions. Each provisional parent step
+uses a fine donor for the full interval. On a mixed mesh the RK Courant
+limit therefore uses the spacing one level finer, reducing the parent
+step by a factor of `amr.ratio`. Refluxing replaces the provisional
+coarse flux integral with the accumulated fine flux. ADER evaluates the
 coarse space-time predictor at the fine Gauss times and delays the coarse
-correction until the integrated fine flux is available. A failed positivity
+correction until the integrated fine flux is available. Both methods include
+the neighboring element's density range in the limiter stencil at a level
+boundary. The [convergence study](benchmark/nodal_amr_order.md) measures
+global and interface errors on smooth contacts crossing both ways.
+
+A failed positivity
 check on any owner rolls back the entire cycle. [Mesh transfer](src/nodal_amr_transfer.hpp)
 preserves tensor cubic modes and contracts inadmissible nodal data toward
 a conservative mean.

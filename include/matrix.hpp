@@ -34,10 +34,20 @@ constexpr void luUpdate(T& entry, T const& lower, T const& upper) {
         using Wide = std::conditional_t<std::is_signed_v<T>, __int128_t, __uint128_t>;
         Wide const product = Wide(lower) * upper;
         entry = checkedEntry<T>(subtract ? entry - product : entry + product);
-    } else if constexpr (subtract) {
-        entry -= lower * upper;
     } else {
-        entry += lower * upper;
+        if constexpr (std::is_floating_point_v<T>) {
+            // Fuse only at the overflow boundary. An ordinary rounded
+            // product can be essential to reproducing an exact zero pivot.
+            T const a = std::abs(lower), b = std::abs(upper);
+            if ((a > 0x1p60 || b > 0x1p60) && a > 1 && b >= std::numeric_limits<T>::max() / a) {
+                entry = std::fma(subtract ? -lower : lower, upper, entry);
+                return;
+            }
+        }
+        if constexpr (subtract)
+            entry -= lower * upper;
+        else
+            entry += lower * upper;
     }
 }
 
@@ -186,6 +196,25 @@ constexpr ScaledDeterminant<T> determinant2(SquareMatrix<T, 2> const &m) {
     return ad;
 }
 
+// Reserve exponent headroom for products and successive pivot ratios.
+// This is a range check on the input, not a condition number estimate.
+template <typename T>
+inline constexpr bool canWiden = std::is_floating_point_v<T> &&
+    std::numeric_limits<T>::max_exponent < std::numeric_limits<long double>::max_exponent;
+
+template <int factors, typename T, int rows, int columns>
+constexpr bool needsWideRange(Matrix<T, rows, columns> const& a) {
+    constexpr T limit = ipow(T(2), (std::numeric_limits<T>::max_exponent - 1) / factors);
+    for (int i = 0; i < rows; ++i) {
+        for (int j = 0; j < columns; ++j) {
+            T const x = std::abs(a(i, j));
+            if (x > limit || (x != 0 && x < 1 / limit))
+                return true;
+        }
+    }
+    return false;
+}
+
 // Inverse-only callers do not need the pivot product. It can overflow or
 // underflow even on a scaled orthogonal matrix with a finite inverse.
 template <bool determinant, typename T, int extent>
@@ -217,6 +246,19 @@ constexpr T pivotedInverse(SquareMatrix<T, extent>& A) {
         A(0, 1) = divide(-A(0, 1));
         A(1, 0) = divide(-A(1, 0));
         return determinant ? det.value() : kOne;
+    }
+    if constexpr (extent > 2 && canWiden<T>) {
+        // A pivot row can contain both h and 1/h. Their ratio may not
+        // fit until the next pivot cancels the extra factor. Preserve
+        // the original entries, including tiny ones in large columns.
+        if (needsWideRange<2 * extent>(A)) {
+            SquareMatrix<long double, extent> wide;
+            std::copy(A.begin(), A.end(), wide.begin());
+            auto const result = pivotedInverse<determinant>(wide);
+            if (result != 0)
+                std::copy(wide.begin(), wide.end(), A.begin());
+            return static_cast<T>(result);
+        }
     }
     auto D = SquareMatrix<T, extent>::identity();
     for (int i = 0; i < extent; ++i) {
@@ -554,31 +596,44 @@ void matrixLUMultiply(SquareMatrix<T, extent> const& LU, Matrix<T, extent, inner
             return matrixLUMultiply(factors, X);
         }
     }
-    if constexpr (std::is_integral_v<T>) {
+    if constexpr (std::is_integral_v<T> || matrix_detail::canWiden<T>) {
         // U X can exceed the entry range before the lower triangle cancels
         // it. Keep just one column wide and check before narrowing.
-        using Wide = std::conditional_t<std::is_signed_v<T>, __int128_t, __uint128_t>;
+        using Integer = std::conditional_t<std::is_signed_v<T>, __int128_t, __uint128_t>;
+        using Wide = std::conditional_t<std::is_integral_v<T>, Integer, long double>;
         auto const add = [](Wide& sum, T factor, Wide value) {
-            Wide term;
-            if (__builtin_mul_overflow(factor, value, &term) ||
-                __builtin_add_overflow(sum, term, &sum)) {
-                throw std::overflow_error("Integer LU product out of range");
+            if constexpr (std::is_integral_v<T>) {
+                Wide term;
+                if (__builtin_mul_overflow(factor, value, &term) ||
+                    __builtin_add_overflow(sum, term, &sum)) {
+                    throw std::overflow_error("Integer LU product out of range");
+                }
+            } else {
+                sum += factor * value;
             }
         };
-        for (int m = 0; m < innerSize; ++m) {
-            std::array<Wide, extent> upper{};
-            for (int k = 0; k < extent; ++k) {
-                for (int j = k; j < extent; ++j) {
-                    add(upper[k], LU(k, j), X(j, m));
+        auto const multiply = [&] {
+            for (int m = 0; m < innerSize; ++m) {
+                std::array<Wide, extent> upper{};
+                for (int k = 0; k < extent; ++k) {
+                    for (int j = k; j < extent; ++j)
+                        add(upper[k], LU(k, j), X(j, m));
+                    Wide result = upper[k];
+                    for (int j = 0; j < k; ++j)
+                        add(result, LU(k, j), upper[j]);
+                    if constexpr (std::is_integral_v<T>)
+                        X(k, m) = matrix_detail::checkedEntry<T>(result);
+                    else
+                        X(k, m) = static_cast<T>(result);
                 }
-                Wide result = upper[k];
-                for (int j = 0; j < k; ++j) {
-                    add(result, LU(k, j), upper[j]);
-                }
-                X(k, m) = matrix_detail::checkedEntry<T>(result);
             }
+        };
+        if constexpr (std::is_integral_v<T>) {
+            return multiply();
+        } else if (matrix_detail::needsWideRange<4>(LU) ||
+            matrix_detail::needsWideRange<4>(X)) {
+            return multiply();
         }
-        return;
     }
     for (int k = 0; k < extent; k++) {
         for (int m = 0; m < innerSize; m++) {

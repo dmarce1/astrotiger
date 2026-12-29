@@ -6,13 +6,19 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <numbers>
 #include <span>
 #include <stdexcept>
 #include <vector>
 
+#if defined(OCTOII_CUDA) && defined(OCTOII_GRAVITY_FFTW)
+#include "cuda_backend.hpp"
+#include "cuda_p3m_pairs.hpp"
+#endif
 #include "dark_matter.hpp"
 #include "gravity_p3m.hpp"
+#include "treepm_tree.hpp"
 
 namespace dark_matter::detail {
 
@@ -88,7 +94,7 @@ inline Vector pairKick(Vector const &translation, Vector g) {
 // except on a four-cell mesh. In small boxes visit distinct periodic images,
 // not repeated minimum images, when the cutoff exceeds half a box length.
 inline void addPairs(std::size_t count, int n, double length, double constant,
-    auto const &point, auto const &addPhi) {
+    auto const &point, auto const &addPhi, gravity::Method method = gravity::Method::p3m) {
     using gravity::p3m::radius;
     if (count < 2) return;
     int const bins = std::max(1, std::min(n / radius, int(std::cbrt(double(count)))));
@@ -106,12 +112,96 @@ inline void addPairs(std::size_t count, int n, double length, double constant,
     // A tiny transverse component can underflow before mass weighting
     // even when A and the radial force are both normal.
     double const small = wide ? 0 : low / std::min(A, 65536.);
-    std::vector<std::size_t> head(std::size_t(bins) * bins * bins, count), next(count);
+    auto const binCount = std::size_t(bins) * bins * bins;
     auto const index = [bins](int i, int j, int k) {
         return (std::size_t(i) * bins + j) * bins + k;
     };
     double const scale = bins / length;
     double const reach = double(radius) * bins / n;
+    bool const normal = !wide && count <= std::numeric_limits<unsigned>::max();
+#if defined(OCTOII_CUDA) && defined(OCTOII_GRAVITY_FFTW)
+    bool const device = normal && astro_cuda::enabled(count);
+    static double const shift = std::erfc(.5 * radius) / radius;
+    astro_cuda::p3m::PairGrid const grid{bins, length, inverse, scale, reach, G, A, small,
+        double(radius * radius), gravity::p3m::refinement, shift, std::numbers::inv_sqrtpi};
+#endif
+    if (method == gravity::Method::treepm && normal) {
+        static_assert(treepm::cutoff == radius && treepm::refinement == gravity::p3m::refinement);
+        treepm::Tree tree;
+        if (tree.build(unsigned(count), length, inverse, point)) {
+            auto *const rows = tree.rows.data();
+            auto const *nodes = tree.nodes.data();
+#if defined(OCTOII_CUDA) && defined(OCTOII_GRAVITY_FFTW)
+            if (device) {
+                if (astro_cuda::p3m::gatherTree(grid, nodes, tree.nodes.size(), rows, count)) {
+                    for (unsigned i = 0; i < count; ++i) {
+                        auto const body = point(tree.ids[i]);
+                        if (!body.force) continue;
+                        for (int d = 0; d < 3; ++d) body.force[d] += rows[i].x[d];
+                        addPhi(body, rows[i].mass);
+                    }
+                    return;
+                }
+                // No target has been committed. Retry with the direct
+                // extended-range host path below, using the original data.
+            } else
+#endif
+            {
+                for (unsigned i = 0; i < count; ++i) {
+                    auto const body = point(tree.ids[i]);
+                    if (!body.force) continue;
+                    treepm::walk(nodes, rows, i, length, inverse,
+                        [&](double const *dx, double r2, double mass) {
+                            auto const [phi, force] = pairKernel(r2);
+                            for (int d = 0; d < 3; ++d) {
+                                if (std::abs(dx[d]) < small && dx[d] != 0.) [[unlikely]]
+                                    body.force[d] += double(mass * (acceleration * force * dx[d]));
+                                else
+                                    body.force[d] += mass * (A * force * dx[d]);
+                            }
+                            addPhi(body, -mass * (G * phi));
+                        });
+                }
+                return;
+            }
+        }
+    }
+#if defined(OCTOII_CUDA) && defined(OCTOII_GRAVITY_FFTW)
+    if (device && method != gravity::Method::treepm) {
+        // Stable counting sort during staging. Replaying the same bins
+        // on download restores ID order without an inverse permutation.
+        using astro_cuda::p3m::PairRow;
+        auto const bin = [&](Vector const &x) {
+            auto const cell = [&](double u) { return std::min(bins - 1, int(u * scale)); };
+            return index(cell(x[0]), cell(x[1]), cell(x[2]));
+        };
+        std::vector<unsigned> starts(binCount + 1);
+        for (std::size_t i = 0; i < count; ++i)
+            ++starts[bin(point(i).position)];
+        for (std::size_t i = 1; i <= binCount; ++i)
+            starts[i] += starts[i - 1];
+        auto rows = std::make_unique_for_overwrite<PairRow[]>(count);
+        for (std::size_t i = count; i--;) {
+            auto const body = point(i);
+            auto const &x = body.position;
+            rows[--starts[bin(x)]] = {{x[0], x[1], x[2]}, body.force ? body.mass : -body.mass};
+        }
+        // No callback or force is updated until every device batch has
+        // passed its range check. A retry therefore starts with the PM field.
+        if (astro_cuda::p3m::gatherPairs(grid, starts.data(), starts.size(), rows.get(), count)) {
+            for (std::size_t i = 0; i < count; ++i) {
+                auto const body = point(i);
+                auto const &result = rows[starts[bin(body.position)]++];
+                if (!body.force) continue;
+                for (int d = 0; d < 3; ++d)
+                    body.force[d] += result.x[d];
+                addPhi(body, result.mass);
+            }
+            return;
+        }
+    }
+#endif
+    std::vector<std::size_t> head(binCount, count), next(count);
     struct Neighbor { int bin; double origin; };
     for (std::size_t i = 0; i < count; ++i) {
         auto const a = point(i);
@@ -177,7 +267,7 @@ inline void addPairs(std::size_t count, int n, double length, double constant,
 // of the right CIC plane has a reply for a given particle.
 inline void correctSlabs(std::vector<std::span<double const>> const &queries,
     std::vector<std::vector<double>> &replies, int width, double length, double constant,
-    auto const &owned) {
+    auto const &owned, gravity::Method method = gravity::Method::p3m) {
     if (std::ranges::all_of(replies, [](auto const &v) { return v.empty(); })) return;
     struct Row { double const *source; double *result; };
     std::vector<Row> rows;
@@ -199,7 +289,7 @@ inline void correctSlabs(std::vector<std::span<double const>> const &queries,
     addPairs(count, width, length, constant, [&](std::size_t i) {
         auto const [p, result] = rows[i];
         return PairPoint{{p[0], p[1], p[2]}, p[3], result};
-    }, [](PairPoint const &target, double phi) { target.force[3] += phi; });
+    }, [](PairPoint const &target, double phi) { target.force[3] += phi; }, method);
 }
 
 }    // namespace dark_matter::detail

@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -28,30 +27,18 @@ using Light = RadiationPressure::Light;
 // The schedule and payload widths must agree even on empty owners. As
 // for gray pressure, compare two exact 32-bit halves in one reduction.
 inline bool agree(ThermalModel const &model, Stamp s, Stamp r) {
-    std::uint64_t hash = 14695981039346656037ull;
-    auto const add = [&](std::uint64_t word) {
-        for (unsigned i = 0; i != 64; i += 8)
-            hash = (hash ^ ((word >> i) & 255u)) * 1099511628211ull;
-    };
-    auto const real = [&](double x) { add(std::bit_cast<std::uint64_t>(x)); };
-    add(s.id);
-    add(s.revision);
-    add(r.id);
-    add(r.revision);
-    add(model.bins());
-    add(model.groups());
-    real(model.ratio());
-    real(model.c());
-    real(model.aR());
-    for (std::size_t g = 0; g < model.groups(); ++g) real(model.upper(g));
+    auto signature = model.order().signature();
+    signature.add(s.id);
+    signature.add(s.revision);
+    signature.add(r.id);
+    signature.add(r.revision);
+    signature.add(model.groups());
+    signature.real(model.ratio());
+    signature.real(model.c());
+    signature.real(model.aR());
+    for (std::size_t g = 0; g < model.groups(); ++g) signature.real(model.upper(g));
     bool const active = model.active();
-    for (std::size_t k = 0; k < model.bins(); ++k) {
-        real(model.cv(k));
-        for (std::size_t g = 0; g < model.groups(); ++g) {
-            real(model.absorption(k, g));
-            real(model.pressure(k, g));
-        }
-    }
+    auto const hash = signature.value;
     double const a = std::uint32_t(hash);
     double const b = (hash >> 32) + (std::uint64_t(active) << 32);
     auto const bounds = amr::distributed::maximum({a, -a, b, -b});
@@ -66,6 +53,7 @@ inline bool agree(ThermalModel const &model, Stamp s, Stamp r) {
 class Exchange {
     LeafMesh &dust_;
     std::span<amr::M1Mesh> light_;
+    grain_order::Materials const &order_;
     ThermalSystem system_;
     // A reply carries four updated quantities per bin or group. Dust
     // density never changes, so omit it from staging and return traffic.
@@ -110,7 +98,9 @@ class Exchange {
                 std::copy(u.begin(), u.end(), peer.append(4).begin());
             }
         } else {
-            for (auto const &u : dust_.cell(p, i)) {
+            auto const bins = dust_.cell(p, i);
+            for (std::size_t k = 0; k < bins.size(); ++k) {
+                auto const &u = bins[order_[k]];
                 auto const row = peer.append(5);
                 row[0] = u.rho;
                 std::copy_n(u.momentum.begin(), 3, row.begin() + 1);
@@ -135,7 +125,8 @@ class Exchange {
             }
         } else {
             auto const bins = dust_.cell(p, i);
-            system_.dust.insert(system_.dust.end(), bins.begin(), bins.end());
+            for (std::size_t k = 0; k < bins.size(); ++k)
+                system_.dust.push_back(bins[order_[k]]);
         }
     }
 
@@ -164,11 +155,14 @@ class Exchange {
 
     void publish() noexcept {
         for (std::size_t p = 0; p < grains_.size(); ++p)
-            for (std::size_t i = 0; i < grains_[p].size(); ++i) {
-                auto const &row = grains_[p][i];
-                auto &u = dust_.state(p)[i];
-                std::copy_n(row.begin(), 3, u.momentum.begin());
-                u.thermal = row[3];
+            for (std::size_t i = 0; i < grains_[p].size(); i += dust_.bins()) {
+                auto const bins = dust_.state(p).subspan(i, dust_.bins());
+                for (std::size_t k = 0; k < bins.size(); ++k) {
+                    auto const &row = grains_[p][i + k];
+                    auto &u = bins[order_[k]];
+                    std::copy_n(row.begin(), 3, u.momentum.begin());
+                    u.thermal = row[3];
+                }
             }
         for (std::size_t p = 0; p < photons_.size(); ++p)
             if (!photons_[p].empty())
@@ -181,7 +175,7 @@ class Exchange {
 
 public:
     Exchange(LeafMesh &dust, std::span<amr::M1Mesh> light, ThermalModel const &model)
-      : dust_(dust), light_(light), system_(model) {}
+      : dust_(dust), light_(light), order_(model.order()), system_(model, ThermalSystem::Layout::canonical) {}
 
     Traffic run(Links const &links, Plan const &plan, Stamp s, Stamp r,
         ThermalModel const &model, double dt) {

@@ -133,6 +133,44 @@ TEST(CudaGravity, SymmetricTransferMatchesBeforeConvergence) {
     }
 }
 
+TEST(CudaGravity, ZeroNormReportsZeroAfterCheckingTheResidual) {
+    if (!astro_cuda::available())
+        GTEST_SKIP() << "CUDA device unavailable";
+    using Pass = astro_cuda::Gravity::Pass;
+    constexpr int n = 4;
+    std::vector<double> const rhs(n * n * n, 0.);
+    for (int order : {2, 4}) {
+        SCOPED_TRACE(order);
+        astro_cuda::Gravity periodic(n, order, true);
+        int const side = n + order;
+        std::vector<double> phi(side * side * side, 17.);
+        for (int fixed : {0, 2}) {
+            SCOPED_TRACE(fixed);
+            std::fill(phi.begin(), phi.end(), 17.);
+            auto const [cycles, relative] = periodic.solvePass(
+                Pass::compactPeriodic, phi.data(), rhs.data(), 0., 1.e-10, 2, fixed);
+            EXPECT_EQ(cycles, fixed ? fixed : 1);
+            EXPECT_EQ(relative, 0.);
+            EXPECT_TRUE(std::all_of(phi.begin(), phi.begin() + rhs.size(),
+                [](double x) { return x == 0.; }));
+            EXPECT_EQ(phi[rhs.size()], 17.);
+        }
+
+        // A zero volume source alone does not imply a zero exterior problem.
+        astro_cuda::Gravity isolated(n, order, false);
+        std::fill(phi.begin(), phi.end(), 0.);
+        int const h = order / 2;
+        phi[((h - 1) * side + h) * side + h] = 1.;
+        EXPECT_THROW(isolated.solve(phi.data(), rhs.data(), 0., 1.e-10, 1, 0),
+            std::runtime_error);
+        std::fill(phi.begin(), phi.end(), 0.);
+        auto const [cycles, relative] = isolated.solve(phi.data(), rhs.data(), 0., 1.e-10, 1, 0);
+        EXPECT_EQ(cycles, 1);
+        EXPECT_EQ(relative, 0.);
+        EXPECT_TRUE(std::all_of(phi.begin(), phi.end(), [](double x) { return x == 0.; }));
+    }
+}
+
 TEST(CudaGravity, FailedCycleLimitAndSubsequentReuse) {
     if (!astro_cuda::available())
         GTEST_SKIP() << "CUDA device unavailable";

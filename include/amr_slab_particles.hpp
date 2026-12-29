@@ -107,7 +107,7 @@ class SlabParticles {
             return 0;
         });
         auto const received = exchangeGravity(std::move(prefixes), traffic);
-        auto const &prefix = received[field_.owner(first - 1)];
+        auto const &prefix = received[field_.owner(field_.firstPlane() - 1)];
         if (split != prefix.size())
             throw std::runtime_error("Incorrect split cloud contribution count");
         if (local.empty()) return;
@@ -255,7 +255,7 @@ public:
     // to particles alone. Complete it with the direct particle force on
     // the same right-plane owners that will return the shared field.
     void mixedCorrection(Views const &queries, MixedField &field, Result &traffic,
-        double constant) const {
+        double constant, gravity::Method method = gravity::Method::p3m) const {
         if (orderedBlocks_ || pairRadius_ < std::min(gravity::p3m::radius, n_ / 2))
             throw std::logic_error("Mixed P3M requires tagged queries and a complete pair halo");
         auto &correction = field.replies;
@@ -293,7 +293,7 @@ public:
         dark_matter::detail::addPairs(rows.size(), n_, length_, constant, [&](size_t i) {
             auto const [q, result] = rows[i];
             return dark_matter::detail::PairPoint{{q[1], q[2], q[3]}, q[4], result};
-        }, [](auto const &target, double phi) { target.force[3] += phi; });
+        }, [](auto const &target, double phi) { target.force[3] += phi; }, method);
         // The pair pass already sorted the current targets by ID.
         size_t targets = 0;
         for (auto const &v : correction) targets += v.size() / 4;

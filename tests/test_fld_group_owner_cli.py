@@ -1,4 +1,4 @@
-"""Exercise real adaptive four-band FLD CLI restarts and failed checkpoint publication."""
+"""Exercise both 1→3→2→1 and 1→2→3→1 adaptive four-band FLD CLI restart chains."""
 import argparse
 import csv
 import hashlib
@@ -14,6 +14,8 @@ from check_fld_owners import command, profile, require
 
 
 TARGET = 5.e-10
+FORWARD = (1, 3, 2, 1)
+REVERSE = (1, 2, 3, 1)
 FIELDS = ("radiation", "heat", "g0", "g1", "g2", "g3")
 # Every interior cut is an accepted step. Only the last step clips to finalTime.
 CORNER = ((3, .1875), (6, .28125), (7, .296875), (9, .3203125))
@@ -57,8 +59,10 @@ def invoke(folder, cmd, sites, **extra):
     return result.returncode, (folder / "run.log").read_text()
 
 
-def scenario(args, root, boundary, corner, diagnostics, comparisons):
+def scenario(args, root, boundary, corner, order, controls, diagnostics, comparisons):
     launch = {1: [], 2: args.launcher, 3: args.three}
+    route = "→".join(map(str, order))
+    prefix = "reverse_" if order == REVERSE else ""
     case = "corner" if corner else "gaussian"
     cuts = CORNER if corner else GAUSSIAN
     interval = 3 if corner else 2
@@ -73,9 +77,9 @@ def scenario(args, root, boundary, corner, diagnostics, comparisons):
     if corner:
         options["amr.blockSize"] = 2
 
-    def run(stage, sites, previous, start, cut, block=False):
+    def run(stage, sites, previous, start, cut, block=False, failure=None):
         stop, end = cut
-        name = f"{case}_{boundary}_{stage}{stop}_{sites}"
+        name = f"{prefix}{case}_{boundary}_{stage}{stop}_{sites}"
         folder = root / name
         folder.mkdir()
         save = stage != "full"
@@ -92,8 +96,8 @@ def scenario(args, root, boundary, corner, diagnostics, comparisons):
             marker.write_text("occupied")
         code, log = invoke(folder, cmd, sites)
         require(not list(folder.glob("*.tmp")), (name, "leaked staging file", log))
-        if stage == "invalid":
-            require(code > 0 and "Multigroup FLD checkpoint: invalid material energy or pressure" in log
+        if failure:
+            require(code > 0 and f"Multigroup FLD checkpoint: {failure}" in log
                     and {p.name for p in folder.iterdir()} == {"command.txt", "run.log"}, (name, code, log))
             return
         if block:
@@ -132,52 +136,57 @@ def scenario(args, root, boundary, corner, diagnostics, comparisons):
                 require(contrast > 128., (name, "missing hot corner contrast", r))
             print(name, "changes", r["layout_changes"], "contrast", contrast, "tolerance",
                   r["min_solver_tolerance"], "energy_error", r["energy_error"], flush=True)
-        diagnostics.append({"case": case, "boundary": boundary, "stage": stage, **r})
-        return path, cells
+        diagnostics.append({"case": case, "boundary": boundary, "stage": stage,
+                            "route": route if save else "", **r})
+        return (path if save else output), cells
 
-    def check_late_read(source, cut, control):
-        # A normal HDF5 write recomputes the checksum. The reader must
-        # reject the material state in the last block, after redistribution
-        # of earlier blocks, without publishing a partial restart.
-        staging = root / f"damage_{boundary}"
+    def check_rejection(sites, source, cut, control, fault, message):
+        # Both mutations use normal HDF5 writes. Require the specific
+        # history or material rejection, not a generic read error.
+        staging = root / f"{prefix}{fault}_{boundary}"
         staging.mkdir()
         damaged = staging / "copy.h5"
         original = digest(source)
         code, log = invoke(staging, command(args.fixture, 1, []), 1,
-                           OCTOII_GROUP_CHAIN="damage", OCTOII_GROUP_SOURCE=str(source))
+                           OCTOII_GROUP_CHAIN=fault, OCTOII_GROUP_SOURCE=str(source))
         require(code == 0, (source, log))
         modified = digest(damaged)
         require(modified != original, (source, "checkpoint copy was not changed"))
-        run("invalid", 2, damaged, 6, cut)
+        run(f"{fault}_invalid", sites, damaged, 6, cut, failure=message)
         require(digest(source) == original and digest(damaged) == modified, "rejection changed input")
-        path, recovered = run("retry", 2, source, 6, cut)
-        require(digest(source) == original and recovered == control, (source, "late read retry diverged"))
-        print(case, boundary, "rejected final material row, recovered 6 to 7 exactly", flush=True)
+        path, recovered = run(f"{fault}_retry", sites, source, 6, cut)
+        require(digest(source) == original and recovered == control, (source, "restart retry diverged"))
+        print(case, boundary, route, "rejected", fault, "recovered 6 to 7 exactly", flush=True)
         return path
 
     previous = seed
     start = 0
-    for sites, cut in zip((1, 3, 2, 1), cuts):
+    for sites, cut in zip(order, cuts):
         path, chain = run("chain", sites, previous, start, cut)
         stop = cut[0]
         if corner and start == 6:
-            # Continue the chain from the retry, comparing the final result
-            # with all three uninterrupted runs below.
-            path = check_late_read(previous, cut, chain)
+            # Read the preceding leg's checkpoint on the new site count.
+            # Resume the final one-site leg from the successful retry.
+            check_rejection(sites, previous, cut, chain, "history", "invalid FLD run history")
+            path = check_rejection(sites, previous, cut, chain, "damage",
+                                   "invalid material energy or pressure")
         if corner and stop in (6, 9):
             prior = run("blocked", sites, previous, start, cut, block=True)
             before = digest(prior)
             _, recovered = run("retry", sites, prior, stop - 1, cut)
             require(before == digest(prior) and recovered == chain, (prior, "retry diverged"))
-            print(case, boundary, "recovered", stop - 1, "to", stop, "exactly", flush=True)
+            print(case, boundary, route, "recovered", stop - 1, "to", stop, "exactly", flush=True)
             del recovered
         previous, start = path, stop
         if cut != cuts[-1]:
             del chain
     for sites in (1, 2, 3):
-        _, control = run("full", sites, seed, 0, cuts[-1])
-        differences = compare(chain, control, (case, boundary, sites))
-        comparisons.writerow([case, boundary, sites, *differences])
+        if sites in controls:
+            control = profile(controls[sites], 4)
+        else:
+            controls[sites], control = run("full", sites, seed, 0, cuts[-1])
+        differences = compare(chain, control, (case, boundary, route, sites))
+        comparisons.writerow([case, boundary, route, sites, *differences])
         del control
 
 
@@ -189,11 +198,15 @@ def verify(args, root):
     diagnostics = []
     with (root / "comparison.csv").open("w", newline="") as stream:
         comparisons = csv.writer(stream)
-        comparisons.writerow(["case", "boundary", "continuous_sites", "leaves", "max_abs",
+        comparisons.writerow(["case", "boundary", "route", "continuous_sites", "leaves", "max_abs",
                               *(f"max_rel_{field}" for field in FIELDS)])
         for boundary in ("periodic", "reflecting"):
             for corner in (True, False):
-                scenario(args, root, boundary, corner, diagnostics, comparisons)
+                # Reuse the same three uninterrupted runs for both orders.
+                # Keep only their CSV paths between comparisons.
+                controls = {}
+                for order in (FORWARD, REVERSE):
+                    scenario(args, root, boundary, corner, order, controls, diagnostics, comparisons)
     with (root / "diagnostics.csv").open("w", newline="") as stream:
         keys = list(dict.fromkeys(k for row in diagnostics for k in row))
         table = csv.DictWriter(stream, keys)

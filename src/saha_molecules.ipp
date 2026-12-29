@@ -381,6 +381,25 @@ namespace {
     // Mladenovic & Roueff (2014), Table 1, https://arxiv.org/pdf/1404.5487#page=4
     constexpr double formylAffinity = (1528084 - 113799 - 827766) / 8.314462618;
     constexpr double deuteroformylAffinity = formylAffinity + (3524.60 - 2944.22) * hc;
+    // Same 0 K reference for the oxygen-bound isomer. ATcT [COH]+
+    // already includes the HOC+ zero point. Only DOC+ needs the shift.
+    constexpr double isoformylAffinity = (1528084 - 113799 - 986010) / 8.314462618;
+    constexpr double deuteroisoformylAffinity = isoformylAffinity + (2871.08 - 2357.61) * hc;
+
+    // Each pair has the same reactants, translational factor and charge.
+    // Sum their internal states at the formyl energy zero once per T.
+    // Keep the isoformyl fraction for the two separate abundances.
+    double addIsoformyl(Internal& q, Internal iso, double separation, double t) {
+        double const weight = iso.sum * std::exp(-separation / t);
+        q.sum += weight;
+        double const fraction = weight / q.sum;
+        double const delta = separation + iso.excitation - q.excitation;
+        double const x = delta / t;
+        // The between-isomer variance differentiates the population split.
+        q.cv = std::fma(fraction, (iso.cv - q.cv) + (1 - fraction) * x * x, q.cv);
+        q.excitation = std::fma(fraction, delta, q.excitation);
+        return fraction;
+    }
 
     // Spin-normalized linear singlet rotor and independent oscillators.
     // Bound each ladder separately at the CO + ion threshold to keep
@@ -414,7 +433,8 @@ namespace {
         double carbon = 0, oxygen = 0;
         Molecule co, oh, h2o, od, hdo, d2o;
         Molecule coPlus, ohPlus, h2oPlus, h3oPlus;
-        Molecule hcoPlus, dcoPlus;
+        Molecule hcoPlus, dcoPlus;    // Include O-bound isomers in the shared balances.
+        double hocShare = 0, docShare = 0;
         Molecule odPlus, hdoPlus, d2oPlus, h2doPlus, hd2oPlus, d3oPlus;
         bool heavyOxygenIons = false;
         bool oxygenIons = false;
@@ -473,12 +493,25 @@ namespace {
                     // https://www.sciencedirect.com/science/article/pii/S1387380698141131
                     // https://doi.org/10.1063/1.1379336
                     if (h > 0) {
-                        auto const q = formylSpectrum(t, formylAffinity, 44594.43, {3088.74, 829.72, 2183.95});
+                        auto q = formylSpectrum(t, formylAffinity, 44594.43, {3088.74, 829.72, 2183.95});
+                        if (mix.sahaIsoformylIons) {
+                            // CDMS 029504/029505, Jacox OH stretch and
+                            // Jensen & Kraemer, Table IV (MORBID CO stretch).
+                            // https://doi.org/10.1016/0022-2852(88)90268-8
+                            auto const iso = formylSpectrum(t, isoformylAffinity, 44743.9, {3268.03, 242.2, 1945.});
+                            hocShare = addIsoformyl(q, iso, formylAffinity - isoformylAffinity, t);
+                        }
                         hcoPlus = associationTriple(q, n, t, reduced(12., o16), reduced(12. + o16, proton),
                             coBinding + formylAffinity, 9 * 9);
                     }
                     if (d > 0) {
-                        auto const q = formylSpectrum(t, deuteroformylAffinity, 36019.77, {2584.56, 666., 1904.06});
+                        auto q = formylSpectrum(t, deuteroformylAffinity, 36019.77, {2584.56, 666., 1904.06});
+                        if (mix.sahaIsoformylIons) {
+                            // CDMS 030506. MORBID estimates for all three modes.
+                            auto const iso = formylSpectrum(t, deuteroisoformylAffinity, 38193.2,
+                                {2523., 197., 1875.});
+                            docShare = addIsoformyl(q, iso, deuteroformylAffinity - deuteroisoformylAffinity, t);
+                        }
                         dcoPlus = associationTriple(q, n, t, reduced(12., o16), reduced(12. + o16, deuteron),
                             coBinding + deuteroformylAffinity, 9 * 9);
                     }

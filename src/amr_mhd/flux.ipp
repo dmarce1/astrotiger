@@ -30,6 +30,12 @@ void MHD<D, N>::volume(Cell c, bool edgeOnly, int tick) {
     using Table = DgModeTable<double, D, N, Degree::total>;
     using Rule = dg_detail::QuadratureMatrices<N, Q, lobatto>;
     for (int i = 0; i < D; ++i) {
+        // All directions read the same two immutable node arrays.
+#ifdef NDEBUG
+        bool const checkNodes = i == 0;
+#else
+        constexpr bool checkNodes = true;
+#endif
         Nodes flux;
         if (edgeOnly) {
             // An idle neighbor contributes only the physical induction
@@ -37,7 +43,7 @@ void MHD<D, N>::volume(Cell c, bool edgeOnly, int tick) {
             cell_simd::forEachPack<double, ipow(Q, D)>([&]<typename V>(size_t q) {
                 auto const load = [&](int f) { return cell_simd::load<V>(&values[f][q]); };
                 auto const rho = load(3);
-                if (!std::experimental::all_of(rho > 0))
+                if (checkNodes && !std::experimental::all_of(rho > 0))
                     throw BadState{};
                 V const invRho = 1 / rho;
                 for (int j = i + 1; j < D; ++j)
@@ -49,7 +55,7 @@ void MHD<D, N>::volume(Cell c, bool edgeOnly, int tick) {
                 auto const u = simd_detail::loadNode<Node<V>>(values, q);
                 if constexpr (ader) {
                     auto const v = simd_detail::loadNode<Node<V>>(other, q);
-                    if (!u.sanityCheck() || !v.sanityCheck()) {
+                    if (checkNodes && (!u.sanityCheck() || !v.sanityCheck())) {
                         throw BadState{};
                     }
                     auto average = u.flux(i, ch_);
