@@ -482,11 +482,23 @@ For three or more bins the tagger adds densities from smallest to
 largest so reordering bins cannot flip a near-threshold decision.
 Transport and restriction conserve each bin's mass independently.
 
-Cold single-size checkpoints retain the v1 and v2 layouts. The v3 multigrain
-layout stores the ordered grain parameters and four conserved fields
-per size per dust cell. Restart requires the same ordered list and may
-change the owner layout. The [adaptive checks](benchmark/amr_dust_slip/README.md)
-describe how to register the optional HPX targets.
+Cold single-size checkpoints retain the v1 and v2 layouts. Multigrain
+restarts accept any permutation of the saved sizes, including when
+the number or placement of owners changes. Supply the same requested
+order on every locality. The reader matches radius and material
+density exactly and requires the same number of copies of each pair.
+Repeated pairs have no separate identifiers, so the first saved copy
+goes to the first requested copy, the second to the second, and so on.
+
+As with [named fields in FLASH checkpoints](https://flash.rochester.edu/site/flashcode/user_support/flash2_users_guide/docs/FLASH2.5/flash2_ug.pdf#page=74),
+the saved metadata identifies each population. The console builds
+[one permutation by cycles](https://www.sciencedirect.com/science/article/pii/S0196677404000288)
+and reorders whole records in the existing read buffers. Each v3
+record has density and three momenta. A v4 record also carries thermal
+energy. This preserves the on-disk formats and adds no peer messages
+or payload. The next checkpoint uses the requested order. The
+[adaptive checks](benchmark/amr_dust_slip/README.md) describe how to
+register the optional HPX targets.
 
 For [resident HPX radiation pressure](include/amr_dust_radiation.hpp),
 build a separate `amr::distributed::CouplingPlan(dust, s, light, r)` on

@@ -94,6 +94,7 @@ Layout taggedLayout(Mesh const &mesh, int width) {
 class Grid {
     int width_;
     bool ader_;
+    Subcells policy_;
     Transfer transfer_;
     Statistics stats_;
     std::size_t batches_ = 0, fineSteps_ = 0, bytes_ = 0, packets_ = 0;
@@ -115,11 +116,12 @@ public:
     using State = Gas;
     Mesh mesh;
 
-    Grid(problems::Run const &run, checkpoint::Step &at)
+    Grid(problems::Run const &run, checkpoint::Step &at, Subcells policy)
       : width_(run.width)
       , ader_(run.integrator == "ader")
-      , transfer_(getOptions().amr.levels > 0)
-      , mesh(run.restart.empty() ? initialize(run) : restore(run, at)) {
+      , policy_(policy)
+      , transfer_(getOptions().amr.levels > 0, bounded(policy))
+      , mesh(run.restart.empty() ? initialize(run) : restore(run, at, policy)) {
         if (run.restart.empty())
             for (int l = 0; l < getOptions().amr.levels; ++l)
                 if (!adapt()) break;
@@ -133,7 +135,7 @@ public:
         auto const &a = getOptions().amr;
         amr::RegridSchedule const schedule(a, a.subcycle ? mesh.last - mesh.first : 0, mesh.regridOffset);
         int const limit = amr::distributed::batchLimit(step.cycle, a, run, schedule);
-        auto const batch = advanceOwners(mesh, width_, ader_, step.cycle, step.time, run.finalTime, limit);
+        auto const batch = advanceOwners(mesh, width_, ader_, step.cycle, step.time, run.finalTime, limit, policy_);
         auto const &r = batch.result;
         step = {step.cycle + r.cycles, r.time};
         retries += batch.retries;
@@ -185,17 +187,19 @@ public:
 
 namespace problems::nodal_driver {
 
-void runAdaptive(Run const &run, std::string const &base) {
+void runAdaptive(Run const &run, std::string const &base, nodal::adaptive::Subcells policy) {
+    if (bounded(policy) && run.name != "sod")
+        throw std::invalid_argument("Bounded nodal AMR requires Sod initial data");
     static_assert(kNodalOrder == nodal::adaptive::order);
     auto const &a = getOptions().amr;
     if (!amr::fitsHierarchy<2>(run.width, a.levels) || a.blockSize < 2 || a.blockSize % 2 ||
         run.width % a.blockSize)
         throw std::invalid_argument("Invalid nodal AMR base width, block size or finest resolution");
     checkpoint::Step at{};
-    nodal::adaptive::Grid grid(run, at);
+    nodal::adaptive::Grid grid(run, at, policy);
     evolve(grid, run, base, at,
         [&](checkpoint::Step step, bool resume) { output(grid.mesh, run, base, step, resume); },
-        [&](std::string const &file, checkpoint::Step step) { write(grid.mesh, run, file, step); });
+        [&](std::string const &file, checkpoint::Step step) { write(grid.mesh, run, file, step, policy); }, policy);
     grid.report();
 }
 

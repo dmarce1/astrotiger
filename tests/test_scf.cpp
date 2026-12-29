@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../src/scf_cells.hpp"
 #include "gravity.hpp"
 #include "scf.hpp"
 
@@ -18,18 +19,24 @@ constexpr gravity::Options field{.order = 4, .degree = 8};
 
 // Recompute gravity from the returned source. Check the hydrostatic first
 // integral against that independent solve, not the last iterate's field.
-void checkBalance(scf::Model const& model, scf::Parameters const& p) {
+void checkBalance(scf::Model const& model, scf::Parameters const& p,
+    gravity::Options options = field, double virialLimit = .016) {
     int const n = model.width;
     double const h = model.spacing, dv = h * h * h;
     ASSERT_EQ(model.density.size(), std::size_t(n) * n * n);
-    gravity::Solver gravity(n, n * h, field);
+    gravity::Solver gravity(n, n * h, options);
     ASSERT_FALSE(gravity.solve(model.density).outsideExpansion);
     std::array<double, 2> sum{}, core{};
-    double residual = 0, norm = 0;
+    std::array<double, 2> moment{};
+    double residual = 0, norm = 0, pressure = 0;
     auto const x = [&](int i) { return (i + 0.5 - n / 2) * h; };
     std::size_t cell = 0;
     for (int i = 0; i < n; ++i) {
         int const s = model.component(i);
+        double const stop =
+            p.binary ? std::clamp(model.l1.x, x(i) - .5 * h, x(i) + .5 * h) : x(i) + .5 * h;
+        double const l = (stop - (x(i) - .5 * h)) / h;
+        EXPECT_NEAR(model.primaryFraction(i), l, 1.e-13);
         auto const& a = model.star[s];
         for (int j = 0; j < n; ++j) {
             auto const v = model.velocity(x(i), x(j));
@@ -39,11 +46,18 @@ void checkBalance(scf::Model const& model, scf::Parameters const& p) {
                     continue;
                 ASSERT_TRUE(rho > 0 && std::isfinite(rho));
                 ASSERT_GT(std::min({i, j, k, n - i - 1, n - j - 1, n - k - 1}), 0);
-                double const h0 = a.eos.enthalpy(rho);
+                auto const state = model.state(i, j, k);
+                double const h0 = state.enthalpy;
+                ASSERT_GT(state.pressure, 0.);
+                pressure += state.pressure * dv;
                 double const phi = gravity.potential(i, j, k) - 0.5 * (v[0] * v[0] + v[1] * v[1]);
-                sum[s] += rho * dv;
-                if (a.eos.core(rho))
-                    core[s] += rho * dv;
+                for (int side = 0; side < 2; ++side) {
+                    double const dm = rho * dv * (side ? 1 - l : l);
+                    sum[side] += dm;
+                    moment[side] += .5 * dm * (stop + x(i) + (side ? .5 : -.5) * h);
+                    if (state.core)
+                        core[side] += dm;
+                }
                 residual += rho * std::abs(h0 + phi - a.constant);
                 norm += rho * h0;
             }
@@ -51,11 +65,13 @@ void checkBalance(scf::Model const& model, scf::Parameters const& p) {
     }
     EXPECT_LT(residual / norm, 5 * p.tolerance);
     EXPECT_LE(model.defect, p.tolerance);
-    EXPECT_LT(model.virialError, 0.016);
+    EXPECT_LT(model.virialError, virialLimit);
+    EXPECT_NEAR(pressure, model.pressureIntegral, 2.e-12);
     EXPECT_LT(model.binding, 0);
     EXPECT_NEAR(sum[0] + sum[1], 1, p.tolerance);
     for (int s = 0; s < (p.binary ? 2 : 1); ++s) {
         EXPECT_NEAR(sum[s], model.star[s].mass, 1.e-12);
+        EXPECT_NEAR(moment[s] / sum[s], model.star[s].center, 1.e-12);
         EXPECT_NEAR(core[s], model.star[s].coreMass, 1.e-12);
         EXPECT_EQ(core[s] > 0, p.star[s].coreIndex > 0);
         EXPECT_LT(core[s], sum[s]);
@@ -63,7 +79,9 @@ void checkBalance(scf::Model const& model, scf::Parameters const& p) {
     if (!p.binary)
         return;
     auto const &a = model.star[0], &b = model.star[1];
-    EXPECT_NEAR(sum[1] / sum[0], p.massRatio, p.tolerance);
+    if (!p.freeMassRatio) {
+        EXPECT_NEAR(sum[1] / sum[0], p.massRatio, p.tolerance);
+    }
     EXPECT_LT(model.l3.x, a.center);
     EXPECT_LT(a.center, model.l1.x);
     EXPECT_LT(model.l1.x, b.center);
@@ -119,8 +137,8 @@ TEST(Scf, PolytropicScaleCancelsBeforeRounding) {
         EXPECT_EQ(e.density(h), h);
         EXPECT_NEAR(e.enthalpy(h) / h, 1., 1.e-13);
         EXPECT_NEAR(e.pressure(h) / (h * h), .25, 1.e-13);
-        auto const two = scf::Structure::make(
-            {.index = 3, .coreIndex = 1, .densityJump = 2}, 2 * h, amplitude);
+        auto const two =
+            scf::Structure::make({.index = 3, .coreIndex = 1, .densityJump = 2}, 2 * h, amplitude);
         EXPECT_EQ(two.envelopeDensity, h);
         EXPECT_EQ(two.coreDensity, 2 * h);
         EXPECT_NEAR(two.pressure(two.coreDensity) / (h * h), .25, 1.e-13);
@@ -130,8 +148,8 @@ TEST(Scf, PolytropicScaleCancelsBeforeRounding) {
 
 TEST(Scf, CoreRatiosRetainTheirScaleUntilTheFinalProduct) {
     auto const e = scf::Structure::make(
-        {.index = 1, .coreIndex = 1, .interface = 0x1p-900, .densityJump = 0x1p200},
-        0x1p400, 0x1p-400);
+        {.index = 1, .coreIndex = 1, .interface = 0x1p-900, .densityJump = 0x1p200}, 0x1p400,
+        0x1p-400);
     ASSERT_EQ(e.coreH, 0x1p-700);
     ASSERT_EQ(e.coreDensity, 0x1p-700);
     // The ratios reach 2^1100, but rho, H and P all fit in double.
@@ -152,24 +170,43 @@ TEST(Scf, LaneEmdenOne) {
     constexpr double pi = std::numbers::pi;
     double const radius = p.size;
     double const rho0 = pi / (4 * std::pow(radius, 3));
-    double previous = 1;
-    for (int n : {16, 32}) {
+    double previous = 1, previousMean = 1;
+    for (int n : {16, 32, 64}) {
         auto const m = scf::solve(n, 1, 1, p, field);
         checkBalance(m, p);
         EXPECT_EQ(m.omega, 0);
         double const k = 0.5 / m.star[0].eos.amplitude;
         EXPECT_NEAR(k, 2 * radius * radius / pi, 4.e-4);
-        double error = 0;
-        auto const r2 = [&](int i) { return std::pow((i + 0.5 - n / 2) * m.spacing, 2); };
+        double error = 0, meanError = 0;
+        auto const r2 = [&](double i) { return std::pow((i + 0.5 - n / 2) * m.spacing, 2); };
         std::size_t cell = 0;
         for (int i = 0; i < n; ++i)
             for (int j = 0; j < n; ++j)
                 for (int l = 0; l < n; ++l) {
                     double const u = pi * std::sqrt(r2(i) + r2(j) + r2(l)) / radius;
                     double const exact = u < pi ? rho0 * std::sin(u) / u : 0;
+                    // Compare cell means with an independent tensor Gauss rule.
+                    constexpr double a = .3872983346207417;
+                    double avg = 0;
+                    for (double x : {-a, 0., a})
+                        for (double y : {-a, 0., a})
+                            for (double z : {-a, 0., a}) {
+                                double const w =
+                                    pi * std::sqrt(r2(i + x) + r2(j + y) + r2(l + z)) / radius;
+                                if (w < pi)
+                                    avg += rho0 * std::sin(w) / w * (x ? 5 : 8) * (y ? 5 : 8) *
+                                        (z ? 5 : 8) / 5832.;
+                            }
+                    meanError += std::abs(m.density[cell] - avg);
                     error += std::abs(m.density[cell++] - exact);
                 }
         error *= std::pow(m.spacing, 3);
+        meanError *= std::pow(m.spacing, 3);
+        EXPECT_LT(meanError, previousMean / 2);
+        if (n >= 32) {
+            EXPECT_LT(meanError, .003);
+        }
+        previousMean = meanError;
         EXPECT_LT(error, previous / 2);
         previous = error;
     }
@@ -228,11 +265,18 @@ TEST(Scf, AsymmetricPolytropicContact) {
     scf::Parameters p;
     p.binary = true;
     p.massRatio = 0.98;
-    p.contact = 0.840235;
+    p.contact = 1;
+    p.freeMassRatio = true;
+    p.tolerance = 1.e-7;
     for (auto& star : p.star)
         star.index = 0.3;
-    auto const m = scf::solve(32, 1, 1, p, field);
-    checkBalance(m, p);
+    constexpr gravity::Options g{.order = 4, .degree = 4};
+    auto const initial = scf::solve(32, 1, 1, p, g);
+    p.freeMassRatio = false;
+    p.massRatio = .92268514137861;
+    p.tolerance = 1.e-5;
+    auto const m = scf::solve(32, 1, 1, p, g, &initial);
+    checkBalance(m, p, g, .02);
     EXPECT_LT(m.star[1].mass, m.star[0].mass);
     EXPECT_NEAR(m.star[1].mass / m.star[0].mass, p.massRatio, p.massRatio * p.tolerance);
 }
@@ -268,6 +312,164 @@ TEST(Scf, MarginalContact) {
     EXPECT_NEAR(
         m.omega * m.omega * d * d * d, 0.070367 * std::pow(2 * 0.5521, 3) / 0.092698, 0.005);
     EXPECT_NEAR(-m.kinetic / m.binding, 0.10101, 0.002);
+}
+
+TEST(Scf, IntegratedEnthalpy) {
+    using scf::detail::average;
+    using scf::detail::Gradient;
+    auto const expect = [](double actual, double ref) {
+        EXPECT_NEAR(actual, ref, 2.e-9 * std::max(1., std::abs(ref)));
+    };
+    for (double p : {.3, 1.3, 1., 1.5, 2.5}) {
+        expect(average(2, {0, 0, 0}, p), std::pow(2., p));
+        expect(average(-1, {1, 1, 0}, p), 0);
+        expect(average(.5, {1, 0, 0}, p), 1 / (p + 1));
+        expect(average(0, {0, -1, 0}, p), std::pow(.5, p + 1) / (p + 1));
+        expect(average(-.5, {1, 1, 1}, p), 1 / ((p + 1) * (p + 2) * (p + 3)));
+        expect(average(-.75, {1, -1, 0}, p), std::pow(.25, p + 2) / ((p + 1) * (p + 2)));
+        expect(average(0, {1, 1e-11, 1e-12}, p), std::pow(.5, p + 1) / (p + 1));
+        for (Gradient const& g : {Gradient{.9, -.37, .22}, Gradient{-.61, .22, 0},
+                 Gradient{1., 1e-7, -.00001}, Gradient{.01, .007, .003}}) {
+            for (int j = -100; j <= 100; ++j) {
+                double const h = j * .009;
+                double const ref = average(h, g, p);
+                expect(average(h, {-g[2], g[0], g[1]}, p), ref);
+                double fine = 0;
+                for (int k = 0; k < 8; ++k) {
+                    double center = h;
+                    for (int l = 0; l < 3; ++l)
+                        center += g[l] * ((k >> l) & 1 ? .25 : -.25);
+                    fine += average(center, {.5 * g[0], .5 * g[1], .5 * g[2]}, p) / 8;
+                }
+                expect(fine, ref);
+            }
+        }
+    }
+}
+
+TEST(Scf, FractionalSaddleMassAndFirstMoment) {
+    using scf::detail::Geometry;
+    using scf::detail::Measure;
+    using Pair = std::array<double, 2>;
+    constexpr double q = .98;
+    auto const check = [](double actual, double expected) {
+        EXPECT_NEAR(actual, expected, 5.e-14);
+    };
+    for (int n : {32, 64, 128, 256})
+        for (int j = -100; j <= 100; ++j) {
+            double const cut = j * .0037;
+            double const h = 1. / n;
+            Measure slab, exact, projected;
+            for (int i = 0; i < n; ++i) {
+                double const x = (i + .5) * h - .5;
+                Geometry const w(x, h, cut);
+                slab.add(h, w);
+                exact.add(h * (1. + .7 * x), w);
+            }
+            check(slab.sum[0], cut + .5);
+            check(slab.sum[1], .5 - cut);
+            check(slab.moment[0], .5 * (cut * cut - .25));
+            check(slab.moment[1], .5 * (.25 - cut * cut));
+            check(slab.separation(), .5);
+            Pair const m{1. / (1 + q), q / (1 + q)};
+            auto const scale = exact.scales(m, 1.);
+            double all = 0;
+            for (int i = 0; i < n; ++i) {
+                double const x = (i + .5) * h - .5;
+                Geometry const w(x, h, cut);
+                double const d = h * (1. + .7 * x) * (scale[0] * w.left + scale[1] * w.right);
+                all += d * x;
+                projected.add(d, w);
+            }
+            check(projected.sum[0], m[0]);
+            check(projected.sum[1], m[1]);
+            check(projected.moment[0] + projected.moment[1], all);
+        }
+}
+
+TEST(Scf, FreeRatioCriticalAndContinuation) {
+    scf::Parameters p;
+    p.binary = true;
+    p.freeMassRatio = true;
+    p.massRatio = .98;
+    p.contact = 1;
+    p.tolerance = 1.e-7;
+    for (auto& star : p.star)
+        star.index = .3;
+    constexpr gravity::Options g{.order = 4, .degree = 4};
+    auto const a = scf::solve(32, 1, 1, p, g);
+    checkBalance(a, p, g, .02);
+    EXPECT_NEAR(a.star[1].mass / a.star[0].mass, .92268514, 3.e-4);
+    EXPECT_FALSE(a.reflectedX);
+    EXPECT_DOUBLE_EQ(a.star[0].constant, std::min(a.l2.potential, a.l3.potential));
+    auto const b = scf::solve(64, 1, 1, p, g, &a);
+    checkBalance(b, p, g);
+    EXPECT_NEAR(b.star[1].mass / b.star[0].mass, .98495724, 3.e-4);
+    EXPECT_LT(b.virialError, a.virialError);
+    auto const c = scf::solve(32, 1, 1, p, g, &a);
+    EXPECT_NEAR(c.star[1].mass / c.star[0].mass, a.star[1].mass / a.star[0].mass, 5.e-5);
+    EXPECT_THROW(scf::solve(16, 1, 1, p, g, &a), std::invalid_argument);
+}
+
+TEST(Scf, SingleRotationAndStructure) {
+    for (bool composite : {false, true})
+        for (double ratio : {1., .85}) {
+            scf::Parameters p;
+            p.axisRatio = ratio;
+            if (composite)
+                p.star[0].coreIndex = 3;
+            auto const m = scf::solve(32, 1, 1, p, field);
+            checkBalance(m, p);
+            EXPECT_EQ(m.omega > 0, ratio < 1);
+            EXPECT_FALSE(m.averages.empty());
+        }
+}
+
+TEST(Scf, UnequalDetachedAndSemiDetached) {
+    for (bool composite : {false, true})
+        for (double fill : {.95, 1.}) {
+            scf::Parameters p;
+            p.binary = true;
+            p.massRatio = .8;
+            p.star[1].fill = fill;
+            if (composite)
+                for (auto& s : p.star)
+                    s.coreIndex = 3;
+            auto const m = scf::solve(32, 1, 1, p, field);
+            checkBalance(m, p);
+            if (fill == 1) {
+                EXPECT_DOUBLE_EQ(m.star[1].constant, m.l1.potential);
+            }
+        }
+}
+
+TEST(Scf, FreeRatioContactControls) {
+    for (bool composite : {false, true}) {
+        scf::Parameters p;
+        p.binary = true;
+        p.contact = .25;
+        p.freeMassRatio = true;
+        if (composite)
+            for (auto& s : p.star)
+                s.coreIndex = 3;
+        auto const m = scf::solve(32, 1, 1, p, field);
+        checkBalance(m, p);
+        EXPECT_NEAR(m.star[1].mass / m.star[0].mass, 1., 1.e-4);
+        EXPECT_FALSE(m.reflectedX);
+    }
+}
+
+TEST(Scf, InvalidFreeRatio) {
+    scf::Parameters p;
+    p.freeMassRatio = true;
+    EXPECT_THROW(scf::solve(32, 1, 1, p), std::invalid_argument);
+    p.binary = true;
+    EXPECT_THROW(scf::solve(32, 1, 1, p), std::invalid_argument);
+    p.contact = 1.01;
+    EXPECT_THROW(scf::solve(32, 1, 1, p), std::invalid_argument);
+    p.contact = .25;
+    p.maxIterations = 1;
+    EXPECT_THROW(scf::solve(32, 1, 1, p), std::runtime_error);
 }
 
 TEST(Scf, RejectsInvalidAndUnconvergedModels) {

@@ -17,21 +17,23 @@ namespace {
         std::ofstream out;
         out.exceptions(std::ios::badbit | std::ios::failbit);
         out.open("scf_" + mode + ".csv");
-        out << std::setprecision(17) << "x,y,z,rho,pressure,enthalpy,vx,vy,vz,star,core\n";
+        out << std::setprecision(17)
+            << "x,y,z,rho,pressure,enthalpy,vx,vy,vz,star,core,primary_fraction\n";
         int const n = model.width;
         auto const pos = [&](int i) { return (i + 0.5 - n / 2) * model.spacing; };
         std::size_t cell = 0;
         for (int i = 0; i < n; ++i) {
             int const s = model.component(i);
-            auto const& eos = model.star[s].eos;
+            double const fraction = model.primaryFraction(i);
             for (int j = 0; j < n; ++j) {
                 auto const v = model.velocity(pos(i), pos(j));
                 for (int k = 0; k < n; ++k) {
                     double const rho = model.density[cell++];
+                    auto const state = model.state(i, j, k);
                     out << pos(i) << ',' << pos(j) << ',' << pos(k) << ',' << rho << ','
-                        << eos.pressure(rho) << ',' << eos.enthalpy(rho) << ',' << (rho ? v[0] : 0)
-                        << ',' << (rho ? v[1] : 0) << ",0," << (rho ? s + 1 : 0) << ','
-                        << eos.core(rho) << '\n';
+                        << state.pressure << ',' << state.enthalpy << ',' << (rho ? v[0] : 0) << ','
+                        << (rho ? v[1] : 0) << ",0," << (rho ? s + 1 : 0) << ',' << state.core
+                        << ',' << (rho ? fraction : 0) << '\n';
                 }
             }
         }
@@ -62,9 +64,9 @@ void runScf(Options const& options) {
         mode.c_str(), n, model.iterations, model.defect, model.virialError, model.omega, model.axis,
         model.kinetic, model.binding, model.pressureIntegral);
     if (p.binary)
-        std::printf("separation=%.12g L1=%.12g L2=%.12g L3=%.12g contact=%.9g\n",
+        std::printf("separation=%.12g L1=%.12g L2=%.12g L3=%.12g contact=%.9g q=%.12g\n",
             model.star[1].center - model.star[0].center, model.l1.x, model.l2.x, model.l3.x,
-            p.contact);
+            p.contact, model.star[1].mass / model.star[0].mass);
     for (int s = 0; s < (p.binary ? 2 : 1); ++s) {
         auto const& a = model.star[s];
         std::printf("star=%d mass=%.12g core_mass=%.12g center=%.12g C=%.12g "
