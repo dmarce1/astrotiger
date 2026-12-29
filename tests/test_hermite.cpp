@@ -51,6 +51,15 @@ TEST(Gravity, HermiteWideCellsRetainRepresentableDerivativeWeights) {
     EXPECT_EQ(row[7], row[3]);
 }
 
+TEST(Gravity, HermiteTinyFractionsRetainBothEndpointWeights) {
+    // H_3L = t^3 (1-t)^4 / 6, H_3R = -t^4 (1-t)^3 / 6 before h^3.
+    // In both cases 1-t rounds to one and the small power rounds to zero.
+    using H = gravity::Hermite<3>;
+    EXPECT_DOUBLE_EQ(H::weights(0x1p-400, 0x1p400, 0)[3], 1. / 6);
+    EXPECT_DOUBLE_EQ(H::weights(0x1p-300, 0x1p400, 0)[7], -1. / 6);
+    EXPECT_DOUBLE_EQ(H::weights(0x1p-600, 0x1p600, 1)[3], .5);
+}
+
 TEST(Gravity, HermitePhysicalBasis) {
     checkRows<1>();
     checkRows<2>();
