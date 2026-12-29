@@ -48,6 +48,83 @@ volume to get primary mass. The remainder belongs to the secondary.
 Vacuum has zero density and pressure. An occupied surface cell can have
 negative center enthalpy. Pressure and density are cell averages there. The fluid is stationary in the rotating frame.
 
+## Importing a MESA profile
+
+Use a [MESA zone profile](https://docs.mesastar.org/en/latest/using_mesa/output.html)
+as the structural equation of state. A rotating single star, an unequal
+binary with a tabulated secondary, and a pair sharing a common table look
+like this.
+
+```sh
+./octoII --run.problem=scf --grid.cellsPerAxis=64 \
+  --scf.primary.mesaProfile=LOGS/profile15.data --scf.axisRatio=0.9
+
+./octoII --run.problem=scf --run.mode=binary --scf.massRatio=0.8 \
+  --scf.secondary.mesaProfile=LOGS/profile15.data
+
+./octoII --run.problem=scf --run.mode=binary --scf.contact=0.25 \
+  --scf.primary.mesaProfile=LOGS/profile15.data \
+  --scf.secondary.mesaProfile=LOGS/profile15.data
+```
+
+In C++ set `p.star[0].mesaProfile` or `p.star[1].mesaProfile` before
+calling `scf::solve`. Set the filename on each star you want to import.
+With separate surfaces either star may use another profile or an analytic
+EOS. For contact use the same filename and core cut for both components.
+They share one density scale and one enthalpy scale. The existing
+`scf.freeMassRatio` option also applies.
+
+### Input and units
+
+The reader locates the zone header by name. The standard
+[MESA columns](https://github.com/MESAHub/mesa/blob/main/star/defaults/profile_columns.list)
+are `logRho`, `logP` and `logR`. Linear `rho` or `density`, `pressure`
+and `radius`, and `logR_cm` or `radius_cm` work too. Logs are base 10.
+Use CGS density and pressure. Radius can use solar radii or cm since only
+ratios enter. Additional columns, including velocity, are ignored. Rotation
+comes from the equilibrium solve. For older [OctoTiger profiles](https://github.com/STEllAR-GROUP/octotiger/blob/octo_mesa2/src/mesa/mesa.cpp)
+without named columns the first thirteen lines are headers and columns
+3, 4 and 5 are log density, log pressure and log radius respectively.
+
+Provide at least two zones in radial order. Either direction is accepted.
+Density and pressure must be positive and strictly increase inward.
+A density inversion makes a single-valued barotrope ambiguous. Check
+the indicated zone if the solver rejects the file.
+
+### What is preserved
+
+The radial density profile seeds the iteration. Each gravity update uses
+the entire imported pressure–density relation to invert the signed
+enthalpy. Consecutive samples define power laws in density, following
+the [piecewise polytrope construction](https://arxiv.org/abs/0812.2163).
+The Newtonian specific enthalpy is $H=\int_{P_s}^{P}dP/\rho$.
+Each segment is integrated and inverted analytically, including the
+logarithmic limit at $\gamma=1$. The outermost tabulated pressure
+$P_s$ is subtracted to match the surrounding vacuum. Cut cells integrate
+the EOS over the positive part of the linear enthalpy reconstruction.
+Use `model.state(i,j,k)` for their pressure and enthalpy.
+
+The equilibrium is scaled to OctoII's requested mass and geometry. The
+profile's original stellar mass and radius are not automatically adopted.
+The maximum well depth sets the enthalpy scale in a common envelope.
+For a given component the reported `mesa_density_scale` and
+`mesa_enthalpy_scale` multiply CGS density and enthalpy to give code
+values. Their product multiplies $P-P_s$. In C++ the same factors are
+available as `model.star[s].eos.mesaDensityScale()` and
+`mesaEnthalpyScale()`. This is a structural model. It does not evolve
+the profile's composition, temperature or differential rotation.
+
+By default all zones are used. To replace the inner gas, set for example
+`--scf.primary.mesaCoreRadius=0.1`. This is a fraction of the **input
+radius**. At that radius the solver joins a continuous $n=3$ gas core
+matching density and pressure and retaining the original central enthalpy
+span. The final interface follows an equipotential. OctoII uses gas
+self-gravity throughout. The separate softened particle in
+[OctoTiger's core model](https://github.com/STEllAR-GROUP/octotiger/blob/octo_mesa2/src/eos.cpp)
+is absent. Omit `index`, `coreIndex`, `interface` and `densityJump` on an
+imported component. Refine the grid to resolve a steep core and check
+the virial imbalance independently of the iteration defect.
+
 ## Controls
 
 Use the same dotted keys on the command line or in an OctoII INI file.
@@ -74,6 +151,8 @@ Append these fields to `scf.primary` or `scf.secondary`.
 
 | Field | Default | Meaning |
 | --- | ---: | --- |
+| `mesaProfile` | empty | Path to the zone profile for this component |
+| `mesaCoreRadius` | 0 | Optional fractional radius for gas-core replacement in [0, 1) |
 | `index` | 1.5 | Positive envelope or single polytropic index |
 | `coreIndex` | 0 | Zero selects a simple polytrope. A positive index adds a core. |
 | `interface` | 0.5 | Boundary enthalpy divided by central enthalpy, strictly between zero and one |

@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <memory>
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -10,103 +11,11 @@
 
 #include "scf.hpp"
 #include "scf_cells.hpp"
+#include "scf_mesa.hpp"
 #include "scf_newton.hpp"
+#include "scf_structure.ipp"
 
 namespace scf {
-
-namespace {
-    template <class T>
-    T power(T x, double n) {
-        if (n == 1.5)
-            return x * std::sqrt(x);
-        if (n == 1)
-            return x;
-        if (n == 3)
-            return x * x * x;
-        return std::pow(x, n);
-    }
-
-    // The amplitude can bring an out-of-range power back into range.
-    // Keep the ordinary n <= 3 density loop in double precision.
-    double scaledPower(double scale, double x, double n) {
-        if (n <= 3 && x >= 0x1p-340 && x <= 0x1p340)
-            return scale * power(x, n);
-        return scale * power(static_cast<long double>(x), n);
-    }
-
-    double inversePower(double rho, double scale, double n) {
-        if (rho >= 0x1p-500 && rho <= 0x1p500 && scale >= 0x1p-500 && scale <= 0x1p500)
-            return power(rho / scale, 1 / n);
-        return std::pow(static_cast<long double>(rho) / scale, 1.L / n);
-    }
-
-    bool positive(double x) {
-        return x > 0 && std::isfinite(x);
-    }
-
-    void check(Star const& s) {
-        if (!positive(s.index) || !(s.coreIndex >= 0 && std::isfinite(s.coreIndex)) ||
-            !(s.densityJump >= 1 && std::isfinite(s.densityJump)) ||
-            !(s.interface > 0 && s.interface < 1) || (!s.coreIndex && s.densityJump != 1))
-            throw std::invalid_argument("SCF requires positive indices, 0 < interface < 1 and "
-                                        "a density jump >= 1 only for bipolytropes");
-    }
-}    // namespace
-
-Structure Structure::make(Star const& s, double centralH, double scale) {
-    check(s);
-    if (!positive(centralH) || !positive(scale))
-        throw std::invalid_argument("SCF requires positive central enthalpy and amplitude");
-    Structure e{s.index, s.coreIndex, scale};
-    if (s.coreIndex) {
-        e.interfaceH = s.interface * centralH;
-        e.envelopeDensity = scaledPower(scale, e.interfaceH, s.index);
-        e.coreDensity = s.densityJump * e.envelopeDensity;
-        // P_i = rho_e H_i/(n_e+1) = rho_c h_ci/(n_c+1).
-        e.coreH = (s.coreIndex + 1.L) * e.interfaceH / ((s.index + 1.L) * s.densityJump);
-    }
-    return e;
-}
-
-double Structure::density(double h) const {
-    if (h <= 0)
-        return 0;
-    if (coreIndex && h > interfaceH) {
-        // Form the ratio in extended range too, before the density scale
-        // brings the polytropic power back into double range.
-        if (coreH < 0x1p-500 || h > 0x1p500) {
-            long double const delta = static_cast<long double>(h) - interfaceH;
-            return coreDensity * power(1 + delta / coreH, coreIndex);
-        }
-        return scaledPower(coreDensity, 1 + (h - interfaceH) / coreH, coreIndex);
-    }
-    return scaledPower(amplitude, h, index);
-}
-
-double Structure::enthalpy(double rho) const {
-    if (rho == 0)
-        return 0;
-    if (core(rho)) {
-        if (rho < coreDensity)
-            throw std::domain_error("Density inside the SCF core discontinuity");
-        // The root itself may exceed double range before multiplying by coreH.
-        if (coreDensity < 0x1p-500 || rho > 0x1p500 || coreIndex < 1) {
-            long double const ratio = static_cast<long double>(rho) / coreDensity;
-            return interfaceH + coreH * (std::pow(ratio, 1.L / coreIndex) - 1);
-        }
-        return interfaceH + coreH * (power(rho / coreDensity, 1 / coreIndex) - 1);
-    }
-    if (!(rho > 0))
-        throw std::domain_error("Invalid SCF density");
-    return inversePower(rho, amplitude, index);
-}
-
-double Structure::pressure(double rho) const {
-    double const h = enthalpy(rho);
-    long double const density = rho;
-    return core(rho) ? density * (coreH + (h - interfaceH)) / (coreIndex + 1) :
-                       density * h / (index + 1);
-}
 
 double Model::primaryFraction(int i) const {
     if (i < 0 || i >= width)
@@ -140,14 +49,18 @@ namespace {
     using detail::Vec;
     using Pair = std::array<double, 2>;
 
-    bool commonPolytrope(Parameters const& p) {
+    bool commonBarotrope(Parameters const& p) {
         return p.contact > 0 && !p.star[0].coreIndex && !p.star[1].coreIndex;
     }
 
+    bool useCentralH(Star const& s) {
+        return s.coreIndex || !s.mesaProfile.empty();
+    }
     bool symmetric(Parameters const& p) {
         auto const &a = p.star[0], &b = p.star[1];
         return !p.binary ||
             (!p.freeMassRatio && p.massRatio == 1 && a.index == b.index &&
+                a.mesaProfile == b.mesaProfile && a.mesaCoreRadius == b.mesaCoreRadius &&
                 a.coreIndex == b.coreIndex && a.densityJump == b.densityJump &&
                 (!a.coreIndex || a.interface == b.interface) && (p.contact || a.fill == b.fill));
     }
@@ -177,9 +90,13 @@ namespace {
             throw std::invalid_argument(
                 "SCF binary requires 0 < massRatio <= 1 and 0 <= contact <= 1");
         if (p.contact) {
+            if (p.star[0].mesaProfile != p.star[1].mesaProfile ||
+                p.star[0].mesaCoreRadius != p.star[1].mesaCoreRadius)
+                throw std::invalid_argument(
+                    "Shared SCF envelope requires identical MESA profiles and core cuts");
             if (p.star[0].index != p.star[1].index)
                 throw std::invalid_argument("Shared SCF envelope requires a common index");
-            if (!p.freeMassRatio && !symmetric(p) && !commonPolytrope(p) &&
+            if (!p.freeMassRatio && !symmetric(p) && !commonBarotrope(p) &&
                 !(p.star[1].coreIndex > p.star[1].index))
                 throw std::invalid_argument("Asymmetric composite contact requires a secondary "
                                             "core with coreIndex > index");
@@ -263,6 +180,16 @@ namespace {
                 p.binary ? mass * p.massRatio / (1 + p.massRatio) : 0}
           , gravity(n, length, g)
           , line(n) {
+            for (int s = 0; s < count; ++s) {
+                if (p.star[s].mesaProfile.empty())
+                    continue;
+                auto& e = model.star[s].eos;
+                if (s && p.star[0].mesaProfile == p.star[s].mesaProfile &&
+                    p.star[0].mesaCoreRadius == p.star[s].mesaCoreRadius)
+                    e = model.star[0].eos;
+                else
+                    e = Structure::make(p.star[s], 1., 1.);
+            }
             model.width = n;
             model.spacing = h;
             model.density.resize(std::size_t(n) * n * n);
@@ -319,7 +246,10 @@ namespace {
                         double const r2 =
                             square(x(i) - center[s]) + square(x(j)) + square(x(k) / p.axisRatio);
                         double const z = std::max(0., 1 - r2 / square(radius));
-                        double const profile = broad ? std::pow(z, p.star[0].index) : z * z * z;
+                        auto const& mesa = model.star[s].eos.mesa;
+                        double const profile = mesa ? mesa->seed(std::sqrt(r2) / radius) :
+                            broad                   ? std::pow(z, p.star[0].index) :
+                                                      z * z * z;
                         rho[cell(i, j, k)] = profile;
                         normal[s] += profile;
                     }
@@ -455,7 +385,7 @@ namespace {
             u.push_back(scale * model.l3.x);
             u.push_back(scale * model.l2.x);
             for (int s = 0; s < 2; ++s)
-                u.push_back(p.star[s].coreIndex ? central[s] * weight() / unit() : 0.);
+                u.push_back(useCentralH(p.star[s]) ? central[s] * weight() / unit() : 0.);
             return u;
         }
 
@@ -465,6 +395,9 @@ namespace {
             double fraction;
             bool averaged;
 
+            double mesaMean(Structure const& e, bool pressure) const {
+                return fraction * mesaAverage(e, value, gradient, pressure);
+            }
             double moment(double exponent) const {
                 return fraction * detail::average(value, gradient, exponent);
             }
@@ -513,13 +446,19 @@ namespace {
             auto const t = cells();
             double const du = unit() / weight();
             if (p.freeMassRatio &&
-                ((p.star[0].coreIndex && !positive(u[t + 3])) ||
-                    (p.star[1].coreIndex && !positive(u[t + 4]))))
+                ((useCentralH(p.star[0]) && !positive(u[t + 3])) ||
+                    (useCentralH(p.star[1]) && !positive(u[t + 4]))))
                 throw std::runtime_error("Invalid SCF central enthalpy trial");
             for (int s = 0; s < count; ++s) {
                 auto& a = model.star[s];
-                double const central = p.star[s].coreIndex ? u[t + 3 + s] * du : 1.;
-                a.eos = Structure::make(p.star[s], central, 1.);
+                double const central = useCentralH(p.star[s]) ? u[t + 3 + s] * du : 1.;
+                if (a.eos.mesa) {
+                    // Keep one pressure law on both sides of the neck.
+                    double const common = std::max(u[t + 3], u[t + 4]) * du;
+                    a.eos.mesa->setScale(a.eos, p.contact ? common : central);
+                } else {
+                    a.eos = Structure::make(p.star[s], central, 1.);
+                }
             }
             Measure raw;
             for (int i = 0; i < end; ++i) {
@@ -532,7 +471,9 @@ namespace {
                     if (inside) {
                         for (; k < n; ++k) {
                             auto const pr = profile(u, i, j, k, e);
-                            double const d = pr.averaged ? pr.moment(e.index) : e.density(pr.value);
+                            double const d = !pr.averaged ? e.density(pr.value) :
+                                e.mesa                    ? pr.mesaMean(e, false) :
+                                                            pr.moment(e.index);
                             if (!d)
                                 break;
                             if (!positive(d))
@@ -582,7 +523,7 @@ namespace {
             Pair scale =
                 mirror ? Pair{target[0] / (volume * raw.total()), 0} : raw.scales(target, volume);
             double mismatch = 0;
-            if (!mirror && commonPolytrope(p)) {
+            if (!mirror && commonBarotrope(p)) {
                 trialRatio = raw.ratio();
                 mismatch = std::abs(trialRatio / p.massRatio - 1);
                 if (mismatch <= p.tolerance)
@@ -699,7 +640,8 @@ namespace {
                         if (isCore)
                             core += dm;
                         double const pressure = pr.averaged ?
-                            a * pr.moment(e.index + 1) / (e.index + 1) :
+                            (e.mesa ? pr.mesaMean(e, true) :
+                                      a * pr.moment(e.index + 1) / (e.index + 1)) :
                             e.pressure(rho);
                         model.pressureIntegral += volume * pressure;
                         if (pr.averaged)
@@ -941,9 +883,9 @@ Model solve(int width, double length, double totalMass, Parameters const& parame
     gravity::Options gravity, Model const* initial) {
     validate(width, length, totalMass, parameters, gravity);
     if (initial && !parameters.freeMassRatio &&
-        !(commonPolytrope(parameters) && !symmetric(parameters)))
+        !(commonBarotrope(parameters) && !symmetric(parameters)))
         throw std::invalid_argument(
-            "Continuation requires free q or asymmetric polytropic contact");
+            "Continuation requires free q or asymmetric single-barotrope contact");
     Iteration solution(width, length, totalMass, parameters, gravity);
     auto& model = solution.model;
     if (parameters.freeMassRatio) {
@@ -967,7 +909,7 @@ Model solve(int width, double length, double totalMass, Parameters const& parame
     std::ostringstream message;
     message.precision(12);
     message << "SCF did not converge, final defect = " << model.defect;
-    if (!parameters.freeMassRatio && !solution.mirror && commonPolytrope(parameters))
+    if (!parameters.freeMassRatio && !solution.mirror && commonBarotrope(parameters))
         message << ", requested mass ratio = " << parameters.massRatio << ", common EOS predicts "
                 << solution.trialRatio;
     throw std::runtime_error(message.str());

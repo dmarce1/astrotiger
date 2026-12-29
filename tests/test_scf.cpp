@@ -2,13 +2,18 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
+#include <fstream>
+#include <iomanip>
 #include <limits>
 #include <numbers>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include "../src/scf_cells.hpp"
 #include "gravity.hpp"
@@ -73,7 +78,7 @@ void checkBalance(scf::Model const& model, scf::Parameters const& p,
         EXPECT_NEAR(sum[s], model.star[s].mass, 1.e-12);
         EXPECT_NEAR(moment[s] / sum[s], model.star[s].center, 1.e-12);
         EXPECT_NEAR(core[s], model.star[s].coreMass, 1.e-12);
-        EXPECT_EQ(core[s] > 0, p.star[s].coreIndex > 0);
+        EXPECT_EQ(core[s] > 0, p.star[s].coreIndex > 0 || p.star[s].mesaCoreRadius > 0);
         EXPECT_LT(core[s], sum[s]);
     }
     if (!p.binary)
@@ -108,6 +113,179 @@ void checkBalance(scf::Model const& model, scf::Parameters const& p,
         EXPECT_LT(a.constant, model.l1.potential);
         EXPECT_LT(b.constant, model.l1.potential);
     }
+}
+
+// Use private files to exercise the same parser and lifetime as the CLI.
+class MesaFile {
+public:
+    std::string const path = testing::TempDir() + "octoii_mesa_" + std::to_string(getpid()) + "_" +
+        testing::UnitTest::GetInstance()->current_test_info()->name() + ".data";
+
+    explicit MesaFile(std::string const& data) {
+        std::ofstream out(path, std::ios::out | std::ios::noreplace);
+        out.exceptions(std::ios::badbit | std::ios::failbit);
+        out << data;
+        out.close();
+    }
+
+    ~MesaFile() {
+        std::remove(path.c_str());
+    }
+};
+
+std::string analyticProfile(double gamma) {
+    std::ostringstream s;
+    s << "1 2\nmodel_number star_age\n10 2.3D+09\n\n1 2 3 4 5\n"
+         "zone logP logT logRho radius_cm\n"
+      << std::setprecision(17);
+    for (int i = 0; i <= 32; ++i) {
+        double const r = 1. - i / 32.;
+        double const d = std::max(1.e-10, std::pow(1 - r * r, 3));
+        s << i + 1 << ' ' << 15 + gamma * std::log10(d) << " 6.5 " << std::log10(100 * d) << ' '
+          << r * 7.e10 << '\n';
+    }
+    return s.str();
+}
+
+TEST(Scf, MesaStructuralEos) {
+    scf::Structure eos;
+    {
+        MesaFile file("1 2 3 4\nzone pressure radius rho\n"
+                      "1 4D+00 0 4\n2 2 0.5 2\n3 1 1 1\n");
+        // P=rho, H=log(rho). Exercise the exact gamma=1 limit, a
+        // finite surface pressure and the reverse input order.
+        eos = scf::Structure::make({.mesaProfile = file.path}, std::log(4.), 4.);
+    }
+    for (double d : {1.01, 1.9, 2., 2.7, 4.}) {
+        EXPECT_NEAR(eos.density(std::log(d)), d, 1.e-13);
+        EXPECT_NEAR(eos.enthalpy(d), std::log(d), 1.e-13);
+        EXPECT_NEAR(eos.pressure(d), d - 1., 1.e-13);
+    }
+    EXPECT_EQ(eos.density(0), 0);
+    EXPECT_EQ(eos.pressure(0), 0);
+    EXPECT_THROW(eos.pressure(.99), std::domain_error);
+    EXPECT_THROW(eos.enthalpy(.99), std::domain_error);
+    EXPECT_NEAR(eos.mesaDensityScale(), 1., 1.e-14);
+    EXPECT_NEAR(eos.mesaEnthalpyScale(), 1., 1.e-14);
+}
+
+TEST(Scf, MesaShallowSegments) {
+    for (double gamma : {.87, 1. - 1.e-9, 1. + 1.e-9}) {
+        MesaFile f(analyticProfile(gamma));
+        auto const e = scf::Structure::make({.mesaProfile = f.path}, 2., 1.);
+        for (double h : {.1, 1., 1.8}) {
+            double const d = e.density(h);
+            EXPECT_NEAR(e.enthalpy(d), h, 1.e-12);
+            double const dl = 1.e-6;
+            double const dp = e.pressure(e.density(h + dl)) - e.pressure(e.density(h - dl));
+            EXPECT_NEAR(dp / (2 * dl), d, 1.e-7 * d);
+        }
+        if (gamma < .9) {
+            EXPECT_THROW(e.density(20), std::runtime_error);
+        }
+    }
+}
+
+TEST(Scf, MesaLegacyAndGasCore) {
+    std::string const header(13, '\n');
+    MesaFile f(header + "1 9 -2 -4 2 0\n2 8 -1 -2 1 0\n3 7 0 0 0 0\n");
+    auto const e = scf::Structure::make({.mesaProfile = f.path}, 1.98, 1.);
+    // P=rho^2. Check interior points on both segments.
+    for (double d : {.05, .1, .7, 1.}) {
+        EXPECT_NEAR(e.density(2 * (d - .01)), d, 3.e-14);
+        EXPECT_NEAR(e.pressure(d), d * d - .0001, 3.e-14);
+        EXPECT_NEAR(e.enthalpy(d), 2 * (d - .01), 3.e-14);
+    }
+    auto const c = scf::Structure::make({.mesaProfile = f.path, .mesaCoreRadius = .1}, 1.98, 2.);
+    EXPECT_NEAR(c.interfaceH, .18, 3.e-14);
+    EXPECT_EQ(c.coreIndex, 3);
+    EXPECT_DOUBLE_EQ(c.coreDensity, c.envelopeDensity);
+    EXPECT_NEAR(c.density(c.interfaceH), c.coreDensity, 1.e-13);
+    EXPECT_NEAR(c.pressure(c.coreDensity), c.coreH * c.coreDensity / 4, 1.e-13);
+    EXPECT_NEAR(c.density(1.98), 2., 1.e-12);
+    for (double h : {.05, .15, .21, .9, 1.97}) {
+        double const dl = 1.e-6;
+        double const dp = c.pressure(c.density(h + dl)) - c.pressure(c.density(h - dl));
+        EXPECT_NEAR(dp / (2 * dl), c.density(h), 2.e-9);
+        EXPECT_NEAR(c.enthalpy(c.density(h)), h, 1.e-12);
+    }
+}
+
+TEST(Scf, MesaSphericalAndRotating) {
+    MesaFile f(analyticProfile(2));
+    scf::Parameters p;
+    p.tolerance = 1.e-7;
+    p.star[0].index = 1;
+    auto const exact = scf::solve(32, 1, 1, p, field);
+    p.star[0] = {.mesaProfile = f.path};
+    auto const m = scf::solve(32, 1, 1, p, field);
+    checkBalance(m, p);
+    double error = 0;
+    for (std::size_t i = 0; i < m.density.size(); ++i)
+        error += std::abs(m.density[i] - exact.density[i]);
+    EXPECT_LT(error * std::pow(m.spacing, 3), .001);
+    p.star[0].mesaCoreRadius = .35;
+    p.axisRatio = .9;
+    p.tolerance = 1.e-5;
+    auto const rotating = scf::solve(32, 1, 1, p, field);
+    checkBalance(rotating, p);
+    EXPECT_GT(rotating.omega, 0);
+    EXPECT_GT(rotating.star[0].coreMass, 0);
+}
+
+TEST(Scf, MesaBinaries) {
+    MesaFile f(analyticProfile(5. / 3.));
+    scf::Parameters p;
+    p.binary = true;
+    p.massRatio = .8;
+    p.star[1].mesaProfile = f.path;
+    auto const mixed = scf::solve(32, 1, 1, p, field);
+    checkBalance(mixed, p);
+    EXPECT_FALSE(mixed.star[0].eos.mesa);
+    EXPECT_TRUE(mixed.star[1].eos.mesa);
+    p.star[0].mesaProfile = f.path;
+    p.star[1].fill = 1.;
+    checkBalance(scf::solve(32, 1, 1, p, field), p);
+    p.star[1].fill = .95;
+    p.contact = .25;
+    p.massRatio = 1;
+    for (bool freeQ : {false, true}) {
+        p.freeMassRatio = freeQ;
+        auto const m = scf::solve(32, 1, 1, p, field);
+        checkBalance(m, p);
+        EXPECT_EQ(m.star[0].eos.mesa, m.star[1].eos.mesa);
+        EXPECT_EQ(m.star[0].eos.mesaH, m.star[1].eos.mesaH);
+    }
+}
+
+TEST(Scf, RejectsInvalidMesa) {
+    auto const bad = [](std::string const& body) {
+        MesaFile f("zone rho pressure radius\n" + body);
+        EXPECT_THROW(scf::Structure::make({.mesaProfile = f.path}, 1., 1.), std::invalid_argument);
+    };
+    bad("1 1 1 3\n");
+    bad("1 1 1 3\n2 2 2\n");
+    bad("1 1 1 3\n2 1 2 2\n");
+    bad("1 1 1 3\n2 2 1 2\n");
+    bad("1 1 1 3\n2 2 2 3\n");
+    bad("1 1 1 3\n2 NaN 2 2\n");
+    bad("1 1 1 3\n2 2 -1 2\n");
+    bad("1 1 1 3\n2 2 2x 2\n");
+    scf::Star s;
+    s.mesaCoreRadius = .5;
+    EXPECT_THROW(scf::Structure::make(s, 1., 1.), std::invalid_argument);
+    MesaFile file(analyticProfile(2));
+    s.mesaProfile = file.path;
+    s.coreIndex = 3;
+    EXPECT_THROW(scf::Structure::make(s, 1., 1.), std::invalid_argument);
+    scf::Parameters p;
+    p.binary = true;
+    p.contact = .25;
+    p.star[0].mesaProfile = file.path;
+    EXPECT_THROW(scf::solve(32, 1, 1, p, field), std::invalid_argument);
+    p.star[1].mesaProfile = file.path;
+    p.star[1].mesaCoreRadius = .5;
+    EXPECT_THROW(scf::solve(32, 1, 1, p, field), std::invalid_argument);
 }
 
 TEST(Scf, StructuralEos) {

@@ -69,6 +69,11 @@ void runScf(Options const& options) {
             p.contact, model.star[1].mass / model.star[0].mass);
     for (int s = 0; s < (p.binary ? 2 : 1); ++s) {
         auto const& a = model.star[s];
+        if (a.eos.mesa)
+            std::printf("star=%d mesa_profile=%s mesa_core_radius=%.12g "
+                        "mesa_density_scale=%.12g mesa_enthalpy_scale=%.12g\n",
+                s + 1, p.star[s].mesaProfile.c_str(), p.star[s].mesaCoreRadius,
+                a.eos.mesaDensityScale(), a.eos.mesaEnthalpyScale());
         std::printf("star=%d mass=%.12g core_mass=%.12g center=%.12g C=%.12g "
                     "amplitude=%.12g interface_h=%.12g\n",
             s + 1, a.mass, a.coreMass, a.center, a.constant, a.eos.amplitude, a.eos.interfaceH);

@@ -2,18 +2,24 @@
 
 #include <array>
 #include <cstddef>
+#include <memory>
+#include <string>
 #include <vector>
 
 #include "gravity.hpp"
 
 namespace scf {
 
+class MesaProfile;
+
 struct Star {
-    double index = 1.5;        // Envelope or single polytropic index.
-    double coreIndex = 0;      // Zero selects a simple polytrope.
-    double interface = 0.5;    // Interface enthalpy / central enthalpy.
-    double densityJump = 1;    // Core / envelope density at equal pressure.
-    double fill = 0.95;        // Fraction of central potential depth to L1.
+    double index = 1.5;           // Envelope or single polytropic index.
+    double coreIndex = 0;         // Zero selects a simple polytrope.
+    double interface = 0.5;       // Interface enthalpy / central enthalpy.
+    double densityJump = 1;       // Core / envelope density at equal pressure.
+    double fill = 0.95;           // Fraction of central potential depth to L1.
+    std::string mesaProfile{};    // MESA profile.data or OctoTiger profile.
+    double mesaCoreRadius = 0;    // Fraction of input radius replaced by n=3 gas.
 };
 
 struct Parameters {
@@ -30,7 +36,8 @@ struct Parameters {
 
     void serialize(auto& ar, unsigned) {
         for (auto& s : star)
-            ar & s.index & s.coreIndex & s.interface & s.densityJump & s.fill;
+            ar & s.index & s.coreIndex & s.interface & s.densityJump & s.fill & s.mesaProfile &
+                s.mesaCoreRadius;
         ar & size & axisRatio & massRatio & contact & relaxation & tolerance & maxIterations &
             binary & freeMassRatio;
     }
@@ -41,6 +48,13 @@ struct Parameters {
 struct Structure {
     double index = 0, coreIndex = 0, amplitude = 0;
     double interfaceH = 0, envelopeDensity = 0, coreDensity = 0, coreH = 0;
+
+    // MESA amplitude is a density scale. The two factors convert the
+    // unscaled profile's CGS density and enthalpy to this equilibrium.
+    std::shared_ptr<MesaProfile const> mesa{};
+    double mesaH = 0;
+    double mesaDensityScale() const;
+    double mesaEnthalpyScale() const;
 
     static Structure make(Star const& star, double centralH, double amplitude);
     double density(double h) const;
