@@ -84,7 +84,7 @@ struct Box {
         }
         Offset result = 1;
         for (int d = 0; d < D; ++d) {
-            result = extentProduct(result, span(d));
+            result = extentProduct(result, d);
         }
         return result;
     }
@@ -94,7 +94,7 @@ struct Box {
         for (int d = D - 1; d >= 0; --d) {
             result[d] = stride;
             if (d > 0) {
-                stride = extentProduct(stride, span(d));
+                stride = extentProduct(stride, d);
             }
         }
         return result;
@@ -102,7 +102,16 @@ struct Box {
     constexpr Offset flatten(Point const& index) const {
         Offset offset = 0;
         for (int d = 0; d < D; ++d) {
-            offset = offset * span(d) + (Offset(index[d]) - lower_[d]);
+            auto const base = extentProduct(offset, d);
+            if constexpr (std::integral<T>) {
+                Offset delta;
+                if (__builtin_sub_overflow(index[d], lower_[d], &delta) ||
+                    __builtin_add_overflow(base, delta, &offset)) {
+                    throw std::overflow_error("Box offset exceeds the offset type");
+                }
+            } else {
+                offset = base + (index[d] - lower_[d]);
+            }
         }
         return offset;
     }
@@ -111,10 +120,16 @@ struct Box {
     constexpr void copyWithReversedAxes(
         InputIt first, InputIt last, OutputIt output) const {
         constexpr auto mismatch = "Input length does not match box volume";
+        auto const cells = volume();
         if constexpr (std::sized_sentinel_for<InputIt, InputIt>) {
-            if (!std::cmp_equal(last - first, volume())) {
+            if (!std::cmp_equal(last - first, cells)) {
                 throw std::invalid_argument(mismatch);
             }
+        } else if (cells == 0 && first != last) {
+            throw std::invalid_argument(mismatch);
+        }
+        if (cells == 0) {
+            return;
         }
         auto const extents = span();
         forEach(*this, [&](Point const& index) {
@@ -304,8 +319,9 @@ struct Box {
         // cannot be returned in T instead of wrapping its upper bound.
         T length = 1;
         for (int i = first; i < first + N; ++i) {
-            if (span(i) == 0) {
+            if (!(lower_[i] < upper_[i])) {
                 length = 0;
+                break;
             }
         }
         for (int i = first; i < first + N && length != 0; ++i) {
@@ -390,7 +406,15 @@ private:
     template <int, typename>
     friend struct Box;
 
-    static constexpr Offset extentProduct(Offset a, Offset b) {
+    constexpr Offset extentProduct(Offset a, int d) const {
+        // A zero stride or leading offset needs no span. Even an axis
+        // wider than the offset type contributes exactly zero here.
+        if constexpr (std::signed_integral<T> && sizeof(T) == sizeof(Offset)) {
+            if (a == 0) {
+                return 0;
+            }
+        }
+        auto const b = span(d);
         if constexpr (std::integral<T>) {
             Offset product;
             if (__builtin_mul_overflow(a, b, &product)) {
