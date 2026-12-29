@@ -108,11 +108,26 @@ inline void checkFVMesh(std::string const &name, Options const &options, int wid
     }
 }
 
+inline constexpr std::string_view fldModes[]{"periodic", "reflecting"};
+
+inline bool residentFld(Options const &options) {
+    bool const groups = !options.radiation.groupEdges.empty();
+    if (options.run.mode == "reflecting" && (!options.amr.levels || !groups))
+        throw std::invalid_argument("Reflecting FLD requires amr.levels > 0 and radiation.groupEdges");
+    return options.amr.levels > 0 && (options.amr.distributed || groups);
+}
+
 inline void checkRadiationMode(Options const &options, bool residentFld, std::string_view name) {
     bool const opaque = name.starts_with("emitting_sphere_") && options.run.mode == "opaque";
-    if (options.hydro.integrator == "ader" || (!options.run.mode.empty() && !opaque) ||
+    bool const fld = name == "radiation_fld";
+    bool const groups = fld && !options.radiation.groupEdges.empty();
+    if (groups && !options.amr.distributed && amr::distributed::sites() > 1)
+        throw std::invalid_argument("Multigroup FLD requires amr.distributed on multiple localities");
+    bool const boundary = fld && (options.run.mode == "periodic" || options.run.mode == "reflecting");
+    if (options.hydro.integrator == "ader" || (!options.run.mode.empty() && !opaque && !boundary) ||
         (!residentFld && !options.checkpoint.restart.empty())) {
-        throw std::invalid_argument(residentFld ? "Gray FLD AMR requires FV and the default mode" :
+        if (groups) throw std::invalid_argument("Multigroup FLD AMR requires FV and a supported boundary");
+        throw std::invalid_argument(residentFld ? "Gray FLD AMR requires FV and periodic boundaries" :
             "Adaptive periodic radiation requires FV without checkpoints");
     }
 }

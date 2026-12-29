@@ -6,6 +6,7 @@
 #include <string>
 
 #include "fld_owners.hpp"
+#include "fld_run_history.hpp"
 
 namespace fld {
 
@@ -15,12 +16,7 @@ struct GrayStream {
     std::size_t bytes = 0, packets = 0, blocks = 0, peakRows = 0;
 };
 
-// The radiation_fld driver preserves its original energy budget on resume.
-// Private solver snapshots without this history cannot start a public run.
-struct GrayHistory {
-    double initialMean = 0;
-    std::uint64_t changes = 0;
-};
+using GrayHistory = RunHistory;
 
 class GrayCheckpoint {
     using Token = amr::distributed::MeshToken;

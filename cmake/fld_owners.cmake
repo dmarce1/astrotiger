@@ -6,13 +6,16 @@ if(BUILD_TESTING AND OCTOII_AMR_LAUNCHER)
     list(APPEND fld_owner_args --three "${OCTOII_FLD_THREE_LAUNCHER}")
     set(fld_owner_sites 3)
   endif()
+  add_test(NAME AmrDistributed.FldGroupLifecycle COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_fld_owners.py $<TARGET_FILE:octoII> --groups ${fld_owner_args})
+  set_tests_properties(AmrDistributed.FldGroupLifecycle PROPERTIES PROCESSORS ${fld_owner_sites} TIMEOUT 420)
   add_test(NAME AmrDistributed.FldLifecycle COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_fld_owners.py $<TARGET_FILE:octoII> ${fld_owner_args})
   set_tests_properties(AmrDistributed.FldLifecycle PROPERTIES PROCESSORS ${fld_owner_sites} TIMEOUT 420)
-  # MultigroupExchange<1> shares its realizability checks with the higher
-  # moment closures. No multigroup transport is exercised by this pilot.
+  # Exercise the same HPX entry point and closure checks as the driver.
   add_executable(check_fld_owners tests/test_fld_owners.cpp src/fld_owners.cpp
     src/fld_owner_adapt.cpp src/fld_owner_evolve.cpp src/fld_checkpoint.cpp src/fld_owner_run.cpp
+    src/fld_group_owner.cpp src/fld_group_owner_adapt.cpp src/fld_group_owner_checkpoint.cpp
     src/multigroup.cpp src/planck.cpp src/constants.cpp src/m2_closure.cpp
     src/m3_slab.cpp src/m4_slab.cpp src/m3_closure.cpp src/m4_closure.cpp)
   target_link_libraries(check_fld_owners PRIVATE fld amr_parallel HDF5::HDF5)
