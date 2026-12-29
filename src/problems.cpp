@@ -299,7 +299,7 @@ namespace {
         {"radiation_m4", 0.05, {kExchange.width, kPulse.order}, runRadiationM4,
             "M4 transport and moving material exchange"},
         {"radiation_fld", 0.05, {16, 1}, runFld,
-            "3D implicit gray or multigroup flux-limited diffusion with static gas"},
+            "3D FLD, periodic or reflecting (adaptive CPU multigroup)"},
         {"mcfld", 0.6, {8, 1}, runMcfld,
             "3D gray IMC and ordinary diffusion (box light-crossing times)"},
         {"radiation_diffusion", 0.05, kDiffusion, runDiffusion, "optically thick M1 cosine mode"},
@@ -424,7 +424,7 @@ namespace {
         if (p.solve == runMcfld)
             return {"runMcfld", detail::mcfld, Route::mcfld};
         if (p.solve == runFld)
-            return {"runFld", {}, Route::fld};
+            return {"runFld", detail::fldModes, Route::fld};
         if (p.solve == runGrRad)
             return {"runGrRad", detail::grrad, Route::uniform};
         if (name.starts_with("mms_"))
@@ -434,7 +434,8 @@ namespace {
         // Drivers without an explicit mode or distributed AMR entry point.
 #define LOCAL_DRIVER(fn) if (p.solve == fn) return {#fn}
         LOCAL_DRIVER(runDiffusion);
-        LOCAL_DRIVER(runEnsman);
+        if (p.solve == runEnsman)
+            return {"runEnsman", {}, detail::equilibriumFV(name) ? Route::radiationFV : Route::none};
         LOCAL_DRIVER(runFoCcz4);
         LOCAL_DRIVER(runGrhdPoisson);
         LOCAL_DRIVER(runKerrSchild);
@@ -709,8 +710,7 @@ void run(Options const& options) {
                 (options.run.mode.empty() || options.run.mode == "multipole"))));
     // Resident solvers can also resume a distributed checkpoint on a single owner.
     bool const residentCoupled = coupled && options.amr.distributed;
-    bool const residentFld = cap.route == Route::fld && options.amr.distributed &&
-        options.amr.levels > 0 && options.radiation.groupEdges.empty();
+    bool const residentFld = cap.route == Route::fld && detail::residentFld(options);
     bool const resident = residentCoupled || residentFld;
     if (options.amr.distributed && (!distributedSolver ||
             amr::distributed::sites() < (resident ? 1u : 2u))) {
@@ -744,9 +744,10 @@ void run(Options const& options) {
             throw std::invalid_argument("Coupled AMR requires an ideal gas with gamma=5/3");
         }
     } else if (adaptive && radiation) {
-        detail::checkRadiationMode(options, residentFld, radiationFV ? problem->name : "");
+        detail::checkRadiationMode(options, residentFld, radiationFV || diffusion ? problem->name : "");
         if (radiationFV) {
-            if (problem->solve == runVolumeRadiation || problem->solve == runLiteratureRadiation)
+            if (problem->solve == runVolumeRadiation || problem->solve == runLiteratureRadiation ||
+                problem->solve == runEnsman)
                 name = problem->name;
             detail::checkRadiationFV(name, options, problem->solve == runPn);
         }

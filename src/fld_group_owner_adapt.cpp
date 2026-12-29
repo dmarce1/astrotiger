@@ -324,18 +324,21 @@ Packet transfer(Reader &read, amr::ExchangePlanD<3> const &plan, Layout const &l
 namespace fld {
 
 GroupAdapt adaptGroups(GroupToken key, GroupToken next, GroupReview const &review,
-    GroupTagReview const &ready) {
+    GroupTagReview const &ready, GroupInitial const &initial) {
     using namespace group_migration;
     auto &slot = groupOwners();
     // Never enter a remote read until every owner has the same active
-    // token, an unused retry token and a pending synchronized regrid.
+    // token, an unused retry token and the same sampling phase.
     std::optional<dist::OwnerSlot<GroupOwner>::Change> change;
     try {
-        if (slot.get(key).due()) change.emplace(slot.prepare(key, next));
+        auto const &owner = slot.get(key);
+        if (initial ? !owner.steps() && owner.currentGrid() && getOptions().amr.levels : owner.due())
+            change.emplace(slot.prepare(key, next));
     } catch (std::logic_error const &) {
         // An absent or stale key on even one site vetoes the operation.
     }
-    double const source = change ? key : 0;
+    // Mesh tokens are 32-bit, so a half unit is exact in this vote.
+    double const source = change ? double(key) + (initial ? .5 : 0.) : 0.;
     auto const ids = dist::maximum({source, -source, double(next), -double(next)});
     if (!ids[0] || ids[0] != -ids[1] || ids[2] <= ids[0] || ids[2] != -ids[3])
         throw std::invalid_argument("Invalid multigroup FLD regrid phase or mesh tokens");
@@ -393,10 +396,11 @@ GroupAdapt adaptGroups(GroupToken key, GroupToken next, GroupReview const &revie
 
     bool accept = true;
     try {
-        auto values = transfer(*reader, *plan, layout);
+        Packet values;
+        if (!initial) values = transfer(*reader, *plan, layout);
         reader.reset();
         plan.reset();
-        change->candidate = state.remap(std::move(layout), std::move(values));
+        change->candidate = state.remap(std::move(layout), std::move(values), initial);
         if (review) accept = review(*change->candidate, stats);
     } catch (...) {
         failure = std::current_exception();

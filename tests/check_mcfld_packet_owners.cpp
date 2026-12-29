@@ -28,6 +28,7 @@
 #endif
 
 #include "amr_collectives.hpp"
+#include "distribution.hpp"
 #include "mcfld/radiation_frame.hpp"
 #include "packet_owners.hpp"
 #include "packet_owners_checkpoint.hpp"
@@ -376,6 +377,7 @@ void checkMarks(Checks &checks, Config const &c, Grid const &grid, PacketPatch c
 #include "check_mcfld_packet_owners_retry.ipp"
 #include "check_mcfld_packet_owners_source.ipp"
 #include "check_mcfld_packet_owners_hydro.ipp"
+#include "check_mcfld_packet_owners_diffusion.ipp"
 
 MigrationReport adaptive(Checks &checks, bool reverse, std::string_view checkpoint = {}) {
     Config c;
@@ -899,7 +901,13 @@ Report checkPacketOwners(std::string const &checkpoint) {
     }
 #endif
     if (checkpoint.starts_with("run_")) {
-        if (checkpoint.starts_with("run_hydro_")) {
+        if (checkpoint.starts_with("run_diffusion_")) {
+            try {
+                distributed_diffusion::exercise(checks, checkpoint);
+            } catch (std::exception const &e) {
+                checks.require(false, e.what());
+            }
+        } else if (checkpoint.starts_with("run_hydro_")) {
             thermal::hydro(checks, checkpoint);
         } else if (checkpoint.starts_with("run_source_")) {
             thermal::source(checks, checkpoint);

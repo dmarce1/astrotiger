@@ -220,6 +220,33 @@ def check_sphere(records):
     invoke(*base, "--amr.subcycle=false", "--run.mode=thick", rejection="requires FV")
 
 
+def check_equilibrium_sphere(records):
+    for degree in (1, 2, 3):
+        name = f"equilibrium_sphere_m{degree}"
+        row = records[name]
+        check(row["driver"] == "runEnsman" and row["default_width"] == 64
+              and row["default_order"] == 1 and not row["modes"]
+              and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
+        uniform = invoke("--run.problem=" + name, "--run.finalTime=0.001")
+        check("width=64 order=1 " in uniform and "diffusion_mean_abs_E=" in uniform
+              and "amr dimensions=" not in uniform, f"Lost uniform {name}")
+        for layout in ("patch", "octree"):
+            alias = "equilibrium-sphere" if degree == 1 and layout == "octree" else name.replace("_", "-")
+            log = invoke("--run.problem=" + alias, "--run.finalTime=0.055", "--grid.cellsPerAxis=12",
+                         "--amr.layout=" + layout, "--amr.levels=1", "--amr.threshold=0.2",
+                         "--amr.regridInterval=0", "--amr.subcycle=false")
+            fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+            check(f"problem={name} " in log and f"amr dimensions=1 layout={layout} " in log
+                  and f"angular_degree={degree}" in log and float(fields["deposited"]) > 0
+                  and abs(float(fields["energy_residual"])) < 1e-10, f"Wrong source budget for {alias}")
+    for prefix in ("ensman_heating", "ensman_cooling", "equilibrium_sphere_3d"):
+        check(not records[prefix + "_m1"]["distributed_amr"], f"Unexpected AMR route for {prefix}")
+    base = ["--run.problem=equilibrium-sphere", "--amr.levels=1", "--amr.regridInterval=0"]
+    invoke(*base, "--amr.subcycle=true", rejection="--amr.subcycle=false")
+    invoke(*base, "--amr.subcycle=false", "--grid.order=2", rejection="AMR requires grid.order=1")
+    invoke(*base, "--amr.subcycle=false", "--run.mode=opaque", rejection="requires FV")
+
+
 def check_volume_moment(records, prefix, degree):
     name = f"{prefix}_3d_m{degree}"
     row = records[name]
@@ -639,7 +666,13 @@ def check_resident_fld():
 
     base = ["--run.problem=fld", *gray]
     invoke("--run.problem=fld", distributed, rejection=locality)
-    invoke(*base, distributed, "--radiation.groupEdges=1", rejection=locality)
+    for wall in ("periodic", "reflecting"):
+        log = invoke(*base, distributed, "--radiation.groupEdges=1", "--run.mode=" + wall)
+        check("fld_backend=resident_multigroup" in log and "radiation_groups=2 " in log and
+              "fld_boundary=" + wall in log and "localities=1 " in log, f"Lost grouped FLD {wall}")
+    invoke(*base, distributed, "--run.mode=reflecting", rejection="Reflecting FLD requires")
+    invoke("--run.problem=fld", "--radiation.groupEdges=1", "--run.mode=reflecting",
+           rejection="Reflecting FLD requires")
     invoke(*base, "--checkpoint.restart=missing", rejection="Adaptive periodic radiation requires FV")
     for key, reason in [
             ("amr.subcycle=true", "FLD solves all occupied levels"),
@@ -708,12 +741,14 @@ def main():
     for name in ("noh", "noh_3d", "implosion", "implosion_3d", "rayleigh_taylor", "rayleigh_taylor_3d",
                  "double_mach", "double_mach_3d", "keplerian_disk", "keplerian_disk_3d"):
         check_fixed_hydro(records, name)
+    check(records["radiation_fld"]["modes"] == ["periodic", "reflecting"], "FLD boundary catalog")
     check_resident_fld()
     for name in ("gaussian_pulse", "gaussian_pulse_m1"):
         check_gaussian(records, name)
     check_gaussian_alias(records)
     check_su_olson(records)
     check_sphere(records)
+    check_equilibrium_sphere(records)
     for degree in (1, 2, 3, 4):
         check_exchange_slab(records, degree)
         check_marshak(records, degree)
@@ -722,6 +757,7 @@ def main():
     for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak", "su_olson", "emitting_sphere"):
         for degree in (1, 2, 3):
             check_volume_moment(records, prefix, degree)
+    check_volume_moment(records, "emitting_sphere", 4)
     check_fixed_pn(records, "gaussian_pulse_p1")
     check_fixed_pn(records, "gaussian_pulse_3d_p1")
     for prefix in ("gaussian_pulse", "radiation"):

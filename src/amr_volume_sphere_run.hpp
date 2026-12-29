@@ -183,7 +183,9 @@ inline void remote(Job job, int order) {
     auto const none = [](auto const&, long long, double, bool) {};
     if (order == 1) evolve<M1>(job, none);
     else if (order == 2) evolve<M2>(job, none);
-    else evolve<M3>(job, none);
+    else if (order == 3) evolve<M3>(job, none);
+    else if (order == 4) evolve<M4>(job, none);
+    else throw std::invalid_argument("Unsupported emitting sphere moment order");
 }
 
 }    // namespace problems::volume::sphere
