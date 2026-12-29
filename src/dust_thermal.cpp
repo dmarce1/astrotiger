@@ -165,7 +165,7 @@ void ThermalSystem::heat(double dt) {
             for (std::size_t k = 0; k < bins; ++k) {
                 auto const i = o.dustCell * bins + k;
                 if (!dust[i].rho) continue;
-                Real const capacity = caloric ? capacity_[i] : Real(dust[i].rho) * m_.cv(k);
+                Real const capacity = caloric ? capacity_[i] : Real(dust[i].rho) * m_.cv(material(k));
                 Real const temp = caloric || variable ? temperature_[i] : u[i] / capacity;
                 Real const scale = m_.aR() * temp * temp * temp;
                 radiation::PlanckBandSweep sweep;
@@ -233,13 +233,13 @@ void ThermalSystem::heat(double dt) {
         if (caloric || variable) {
             for (std::size_t i = 0; i < n; ++i) {
                 if (!dust[i].rho) continue;
-                auto const &law = m_.laws()[i % bins];
+                auto const &law = m_.laws()[material(i % bins)];
                 auto const t = law.temperature(u[i] / dust[i].rho);
                 temperature_[i] = t;
                 if (caloric) capacity_[i] = dust[i].rho * law.cv(t);
                 if (!opacity_.empty())
                     for (std::size_t g = 0; g < groups; ++g)
-                        opacity_[i * groups + g] = m_.band(i % bins, g, t);
+                        opacity_[i * groups + g] = m_.band(material(i % bins), g, t);
             }
         }
         refresh = cache;

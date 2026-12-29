@@ -387,16 +387,28 @@ no network iteration. Follow the source with the independent gas–dust
 drag operation. Gas–grain thermal accommodation currently runs in the
 local driver. See the [manufactured owner test](tests/test_dust_thermal_owners.cpp).
 
-All thermal owners must agree on grain order, knot values, optical
-coefficients and group edges. The existing model agreement reduction
-also checks the tables. No temperature or opacity arrays are sent per cell.
+Each owner may arrange its grain slots independently. Apply the same
+permutation to the cell states, grain sizes, heat laws and optical rows
+on that owner. All owners must use the same frequency groups in the
+same order. Both gray pressure and multigroup heating compare a cached
+fingerprint of the complete material records, including raw optics.
+The existing reduction carries this check. No tables travel with cells.
+
+Within a size and material density, the heat-capacity knots and optical
+triples distinguish the populations. Exact duplicates match by occurrence.
+Owners use a common order for sums and thermal solves, then write momentum
+and thermal energy back to the original slots. This extends the
+[local and shared index mapping](#simultaneous-drag-across-sizes) to
+radiation without changing either source equation.
 
 The gas–dust checkpoint stores bin energy in v4 whenever any bin has
 nonzero thermal energy. Cold v1–v3 files remain readable and initialize
 all energies to zero. Halo and remap packets retain the compact cold
 format until a packet has nonzero energy. The gas–dust checkpoint covers
 the material fields. Restore the same material table and the separate
-radiation state when resuming coupled evolution.
+radiation state when resuming coupled evolution. Checkpoints identify
+equal size and density pairs by occurrence only. Keep their relative
+material order when restarting or migrating via the gas–dust driver.
 
 ## Transport and drag
 
@@ -492,8 +504,8 @@ local indices can differ while a shared identity determines transfers.
 Drag, advection and migration send whole cells in decreasing radius and
 material density, with ties by occurrence in the local table. The
 cell-specific ordering used for sums never changes those identities.
-The separate radiation and grain-temperature interfaces still require
-the same grain and optics order across owners.
+The radiation and grain-temperature sources additionally distinguish
+equal-size populations by their optical and thermal properties.
 The [permutation checks](benchmark/amr_dust_slip/README.md#grain-order-sensitivity)
 compare the evolved fields after undoing the caller's permutation.
 
