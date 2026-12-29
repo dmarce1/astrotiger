@@ -36,6 +36,10 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_mcfld_uniform.py $<TARGET_FILE:octoII>
       --launcher "${OCTOII_AMR_LAUNCHER}")
     set_tests_properties(AmrDistributed.McfldUniform PROPERTIES PROCESSORS 2 TIMEOUT 240)
+    add_test(NAME AmrDistributed.McfldAdaptive_two COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.McfldAdaptive_two PROPERTIES PROCESSORS 2 TIMEOUT 120
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_adaptive_two")
     add_test(NAME AmrDistributed.McfldDiffusion_two COMMAND ${amr_launcher}
       $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
     set_tests_properties(AmrDistributed.McfldDiffusion_two PROPERTIES PROCESSORS 2 TIMEOUT 120
@@ -138,6 +142,10 @@ if(BUILD_TESTING)
       separate_arguments(mcfld_three NATIVE_COMMAND "${OCTOII_AMR_THREE_LAUNCHER}")
       set(mcfld_three_options ${amr_hpx_options})
       list(TRANSFORM mcfld_three_options REPLACE "^--hpx:localities=2$" "--hpx:localities=3")
+      add_test(NAME AmrDistributed.McfldAdaptive_three COMMAND ${mcfld_three}
+        $<TARGET_FILE:check_mcfld_packet_owners> ${mcfld_three_options})
+      set_tests_properties(AmrDistributed.McfldAdaptive_three PROPERTIES PROCESSORS 3 TIMEOUT 120
+        ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_adaptive_three")
       add_test(NAME AmrDistributed.McfldDiffusion_three COMMAND ${mcfld_three}
         $<TARGET_FILE:check_mcfld_packet_owners> ${mcfld_three_options})
       set_tests_properties(AmrDistributed.McfldDiffusion_three PROPERTIES PROCESSORS 3 TIMEOUT 120
