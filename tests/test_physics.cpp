@@ -1528,6 +1528,37 @@ TEST(Sod, DistinctDensitiesAcrossMovingContact) {
     EXPECT_EQ(sod(2.0, 1.0), std::make_tuple(0.125, 0.0, 0.1));
 }
 
+TEST(Sod, ColdWavesSurviveACommonDrift) {
+    // All wave speeds round to the drift in the lab frame. The state
+    // on its trajectory must equal the stationary solution at xi = 0.
+    constexpr double p = 0x1p-120;
+    for (double drift : {-1., 1.}) {
+        for (bool mirrored : {false, true}) {
+            auto const solve = [&](double speed) {
+                return mirrored ? SodSolver(.125, speed, .1 * p, 1, speed, p) :
+                                  SodSolver(1, speed, p, .125, speed, .1 * p);
+            };
+            auto const [rho0, u0, p0] = solve(0)(0, 1);
+            auto const [rho, u, pressure] = solve(drift)(drift, 1);
+            EXPECT_DOUBLE_EQ(rho, rho0);
+            EXPECT_DOUBLE_EQ(u, drift + u0);
+            EXPECT_DOUBLE_EQ(pressure, p0);
+        }
+    }
+    // The double nearest 1/3 lies just below it. At t=3 the exact
+    // displacement from the drift is 2^-54, beyond the cold shock.
+    constexpr double speed = 1. / 3;
+    SodSolver const slow(1, speed, p, .125, speed, .1 * p);
+    EXPECT_EQ(slow(1, 3), std::make_tuple(.125, speed, .1 * p));
+    // One initial velocity ulp is enough to open a vacuum between the
+    // two fans. At the left velocity, a/a_L = 2/3 for gamma = 2.
+    SodSolver const fan(1, 1, p, 1, std::nextafter(1., 2.), p, 2);
+    auto const [rho, u, pressure] = fan(1, 1);
+    EXPECT_NEAR(rho, 4. / 9, 1.e-15);
+    EXPECT_NEAR(pressure / p, 16. / 81, 1.e-15);
+    EXPECT_EQ(u, 1.);
+}
+
 TEST(Sod, ReflectionExchangesShockAndRarefaction) {
     SodSolver const direct(1.0, 0.0, 1.0, 0.125, 0.0, 0.1);
     SodSolver const mirrored(0.125, 0.0, 0.1, 1.0, 0.0, 1.0);
