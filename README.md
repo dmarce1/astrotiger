@@ -508,7 +508,7 @@ mass is $-G\operatorname{erfc}(r/(2s))/r$ outside the softened core.
   to $-4\pi Gs^2$. Both isolated modes use a zero-padded convolution
   with $-G\operatorname{erf}(r/(2s))/r$. The grid gradient acts on the
   combined potential. Static runs support orders 2, 4 and 6, and pure gas
-  AMR uses its usual second-order projection. Slab owners exchange up to
+  AMR uses its usual second-order projection. CPU slab owners exchange up to
   two neighboring source planes per face for the direct sum.
 * **Standalone dark matter** uses $s=h$ and removes the two CIC windows
   from the filtered Fourier multiplier. A [chaining mesh](include/dark_matter_p3m.hpp)
@@ -531,6 +531,29 @@ mass is $-G\operatorname{erfc}(r/(2s))/r$ outside the softened core.
 P³M requires three dimensions. Use `--gravity.darkMatter=true` on a
 stationary periodic gas problem, or `--run.problem=cosmology_3d` for a
 mixed 2LPT start. For particle-only 2LPT use `--run.problem=dark_matter --run.mode=2lpt`.
+
+##### CUDA P³M
+
+In a CUDA build (`-DOCTOII_CUDA=ON` with FFTW and cuFFT), prefix any of
+the commands above with `OCTOII_CUDA=1`. Set it on every locality for
+distributed runs. Leave it unset for CPU execution or use `auto` to select
+by work size and device availability.
+
+The [local solver](src/cuda_p3m_mesh.cu) uses double-precision, in-place
+cuFFT with shared scratch space. The periodic multiplier includes the
+compact grid stencil. Isolated solves cache the real octant of the
+combined Green function. The [particle kernel](src/cuda_p3m_pairs.cu)
+gathers neighbors in a fixed order without atomic force updates. Extreme
+scales and tiny components that need wider arithmetic use the CPU pair
+calculation before any force or energy updates are applied.
+
+Distributed transforms still use HPX FFTW3. Each GPU multiplies its own
+transposed modes in bounded batches. Including the stencil avoids the
+extra density-plane exchange. Particle routing, CIC assignment and
+interpolation retain their existing host paths. Run the local parity
+checks with `ctest --test-dir build -R CudaP3m` and the distributed checks
+with `ctest --test-dir build -R AmrDistributed.CudaP3M` when a launcher
+is configured.
 
 #### Fourier gravity
 

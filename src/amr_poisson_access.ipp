@@ -72,7 +72,9 @@ std::span<double> PeriodicPoisson::scalarSource() {
 
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
 static void recordFftTraffic(Result &traffic, gravity::DistributedFft const &field, int n) {
-    traffic.poissonCells += size_t(field.planeCount()) * n * n;
+    auto const cells = size_t(field.planeCount()) * n * n;
+    traffic.poissonCells += cells;
+    if (field.usedGpu()) traffic.gpuPoissonCells += cells;
     traffic.poissonBytes += field.bytes();
     traffic.gravityBytes += field.bytes();
     traffic.poissonPackets += field.packets();
