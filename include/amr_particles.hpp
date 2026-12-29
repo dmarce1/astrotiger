@@ -181,9 +181,10 @@ class ParticleBatch {
     std::vector<Vector> old_;
 
     // The console borrows raw remote forces from the received packets
-    // until the moment fold. Retain only phi for a possible regrid.
+    // until the moment fold. Compute each host binding once, retaining
+    // the result for a possible regrid. The device path keeps raw phi.
     Buffers observations_;
-    std::vector<double> potential_;
+    std::vector<double> endpoint_;
     bool drifted_ = false;
 #ifdef OCTOII_CUDA
     static_assert(sizeof(dark_matter::Particle) == 7 * sizeof(double));
@@ -193,6 +194,17 @@ class ParticleBatch {
 #endif
 
     size_t fields() const { return drifted_ ? 7 : 4; }
+
+    void savePotential(size_t id, double phi) {
+        auto &value = endpoint_.at(id);
+#ifdef OCTOII_CUDA
+        if (gpu_) {
+            value = phi;
+            return;
+        }
+#endif
+        value = dark_matter::detail::bindingEnergy(initial_[id].mass, phi);
+    }
 
 public:
     ParticleBatch(std::vector<Body> &local, double length,
@@ -313,9 +325,9 @@ public:
         if (store_) {
             store_->pack(g, phi, out);
         } else if (!me) {
-            potential_.resize(initial_.size());
+            endpoint_.resize(initial_.size());
             for (size_t a = 0; a < size(); ++a) {
-                potential_.at(local_[a].id) = phi[a];
+                savePotential(local_[a].id, phi[a]);
             }
         } else if (size()) {
             auto &v = out[0];
@@ -428,7 +440,7 @@ public:
             Vector x, g;
             if (auto const *row = remote[id]) {
                 g = {row[0], row[1], row[2]};
-                potential_[id] = row[3];
+                savePotential(id, row[3]);
                 x = drifted_ ? Vector{row[4], row[5], row[6]} : initial_[id].position;
             } else {
                 if (local >= size() || local_[local].id != id) {
@@ -445,7 +457,12 @@ public:
                 x[d] -= origin[d];
             }
             moments.add(x, initial_[id].mass, g);
-            sum += dark_matter::detail::bindingEnergy(initial_[id].mass, potential_[id]);
+#ifdef OCTOII_CUDA
+            if (gpu_)
+                sum += dark_matter::detail::bindingEnergy(initial_[id].mass, endpoint_[id]);
+            else
+#endif
+                sum += endpoint_[id];
         }
         if (local != size()) {
             throw std::runtime_error("Duplicate local particle moment");
@@ -461,17 +478,13 @@ public:
     }
 
     void bindings(std::vector<double> &out) && {
-        out = std::move(potential_);
+        out = std::move(endpoint_);
 #ifdef OCTOII_CUDA
         if (gpu_ && !out.empty()) {
             gpu_->bindings(&initial_.front().mass, sizeof(dark_matter::Particle), out.size(),
                 out.data());
-            return;
         }
 #endif
-        for (size_t i = 0; i < out.size(); ++i) {
-            out[i] = dark_matter::detail::bindingEnergy(initial_[i].mass, out[i]);
-        }
     }
 
     // Both endpoints use the same signed kinetic debit. A negative half

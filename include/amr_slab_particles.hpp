@@ -104,7 +104,7 @@ class SlabParticles {
             return 0;
         });
         auto const received = exchangeGravity(std::move(prefixes), traffic);
-        auto const &prefix = received[field_.owner(field_.firstPlane() - 1)];
+        auto const &prefix = received[field_.owner(first - 1)];
         if (split != prefix.size())
             throw std::runtime_error("Incorrect split cloud contribution count");
         if (local.empty()) return;
@@ -223,11 +223,22 @@ private:
     void sampleHost(Views const &queries, gravity_work::FieldWork const &work, bool step,
         GravityBuffers &out, Result &traffic) const {
         constexpr bool wide = std::is_same_v<Real, long double>;
-        auto const acceleration = [&](int i, int j, int k) {
+        // Both periodic solvers expose the same contiguous x slab with
+        // one ghost on either side. Reuse the centre row for phi and all
+        // derivatives. No acceleration grid or extra halo is needed.
+        auto const slab = field_.potentialSlab();
+        int const first = field_.firstPlane(), count = field_.planeCount();
+        size_t const plane = size_t(n_) * n_;
+        if (count && slab.size() != (count + 2) * plane)
+            throw std::runtime_error("Incorrect potential slab size");
+        int const mask = n_ - 1;
+        Real const h = field_.spacing();
+        Real const scale = Real(0.5) / h;
+        auto const derivative = [&](double left, double right) {
             if constexpr (wide)
-                return field_.wideAcceleration(i, j, k);
+                return (Real(left) - right) / (2 * h);
             else
-                return field_.acceleration(i, j, k);
+                return (left - right) * scale;
         };
         // The normal derivative alone needs a point beyond the ghost.
         // Send the four left contributions already accumulated in serial
@@ -240,10 +251,13 @@ private:
             int const a = left(x);
             auto const right = field_.owner(a + 1);
             if (right != me_) {
+                if (a < first || a >= first + count)
+                    throw std::runtime_error("Misrouted split cloud");
                 Real gx = 0;
                 cloud_.visit(x, [&](int i, int j, int k, double weight) {
                     if (i == a) {
-                        gx += weight * acceleration(i, j, k)[0];
+                        size_t const p = size_t(i - first + 1) * plane + size_t(j) * n_ + k;
+                        gx += weight * derivative(slab[p - plane], slab[p + plane]);
                     }
                 });
                 if constexpr (wide)
@@ -253,8 +267,7 @@ private:
             }
         });
         auto const received = exchangeGravity(std::move(prefixes), traffic);
-        auto prefix = std::span<double const>(received[field_.owner(field_.firstPlane() - 1)]);
-        Real const scale = Real(0.5) / (length_ / n_);
+        auto prefix = std::span<double const>(received[field_.owner(first - 1)]);
         visit(queries, [&](size_t peer, Vector const &x, auto, bool old) {
             int const a = left(x);
             if (field_.owner(a + 1) != me_) {
@@ -274,27 +287,28 @@ private:
             }
             Real phi = 0, mid = 0;
             cloud_.visit(x, [&](int i, int j, int k, double weight) {
-                double const value = field_.potential(i, j, k);
+                // A split cloud sees its left plane in the low ghost,
+                // including the periodic seam. Both planes are physical
+                // when one locality owns the entire mesh.
+                bool const ghost = split && i == a;
+                size_t const base = ghost ? 0 : size_t(i - first + 1) * plane;
+                auto const *slice = slab.data() + base;
+                auto const *row = slice + size_t(j) * n_;
+                double const value = row[k];
                 if (step) {
                     mid += weight * (Real(work.previous(n_, i, j, k)) + value);
                 }
                 if (old) {
                     return;
                 }
-                phi += weight * value;
-                if (split && i == a) {
-                    Real const gy = (Real(field_.potential(i, j - 1, k)) -
-                        field_.potential(i, j + 1, k)) * scale;
-                    Real const gz = (Real(field_.potential(i, j, k - 1)) -
-                        field_.potential(i, j, k + 1)) * scale;
-                    g[1] += weight * gy;
-                    g[2] += weight * gz;
-                } else {
-                    auto const force = acceleration(i, j, k);
-                    for (int d = 0; d < 3; ++d) {
-                        g[d] += weight * force[d];
-                    }
+                phi += Real(weight) * value;
+                if (!ghost) {
+                    auto const *cell = row + k;
+                    g[0] += weight * derivative(*(cell - plane), *(cell + plane));
                 }
+                auto const y = [&](int t) { return slice[size_t(t & mask) * n_ + k]; };
+                g[1] += weight * derivative(y(j - 1), y(j + 1));
+                g[2] += weight * derivative(row[(k - 1) & mask], row[(k + 1) & mask]);
             });
             auto &reply = out[peer];
             if (!old) {

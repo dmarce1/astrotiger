@@ -190,6 +190,17 @@ bool transfers() {
         batch.balance({}, force, energy);
         dark_matter::detail::Cloud const cloud(n, 1.);
         equal &= energy == dark_matter::detail::potentialEnergy(particles, cloud, serial);
+        // Every binding here was delivered from a remote particle owner.
+        std::vector<double> bindings;
+        std::move(batch).bindings(bindings);
+        if (bindings.size() != particles.size()) return false;
+        for (size_t a = 0; a < particles.size(); ++a) {
+            double phi = 0;
+            cloud.visit(particles[a].position, [&](int i, int j, int k, double w) {
+                phi += w * serial.potential(i, j, k);
+            });
+            equal &= bindings[a] == .5 * particles[a].mass * phi;
+        }
     }
     if (owner) {
         std::vector<double> expected(leaf.size());
@@ -257,24 +268,28 @@ bool splitForces(gravity::Method method) {
     auto const in = views(packets);
     bool ok = true;
     bool const sends = d::rank() == field.owner(n - 1);
+    amr::gravity_work::FieldWork previous;
+    previous.save(field, n, std::vector<dark_matter::Particle>{}, true);
     for (int repeat = 0; repeat < 2; ++repeat) {
         d::GravityBuffers replies(d::sites());
         d::Result sample{};
         std::feclearexcept(FE_ALL_EXCEPT);
-        clouds.sample(in, {}, false, replies, sample);
+        clouds.sample(in, previous, true, replies, sample);
         ok &= sample.gravityPackets == size_t(sends);
         ok &= !std::fetestexcept(FE_INVALID | FE_OVERFLOW);
         auto const answers = d::exchange(std::move(replies));
         if (d::rank()) continue;
         auto const &values = answers[field.owner(0)];
-        if (values.size() != 4 * positions.size() || phi.size() != n * n * n) {
+        if (values.size() != 5 * positions.size() || phi.size() != n * n * n) {
             ok = false;
             continue;
         }
         dark_matter::detail::Cloud const cloud(n, length);
         for (size_t p = 0; p < positions.size(); ++p) {
             std::array<long double, 3> expected{};
+            long double potential = 0;
             cloud.visit({positions[p], 0., 0.}, [&](int i, int j, int k, double w) {
+                potential += static_cast<long double>(w) * phi[(i * n + j) * n + k];
                 for (int axis = 0; axis < 3; ++axis) {
                     auto const at = [&](int shift) {
                         std::array index{i, j, k};
@@ -284,8 +299,12 @@ bool splitForces(gravity::Method method) {
                     expected[axis] += w * ((at(-1) - at(1)) / (2 * h));
                 }
             });
+            // The saved and current fields are equal, so the midpoint
+            // must reproduce the same interpolated potential.
+            ok &= std::isfinite(values[5 * p + 3]) && values[5 * p + 3] == double(potential);
+            ok &= values[5 * p + 4] == values[5 * p + 3];
             for (int axis = 0; axis < 3; ++axis) {
-                double const actual = values[4 * p + axis];
+                double const actual = values[5 * p + axis];
                 ok &= std::isfinite(actual) && actual == double(expected[axis]);
             }
         }
