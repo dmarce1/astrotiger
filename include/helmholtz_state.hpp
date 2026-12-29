@@ -36,6 +36,7 @@ struct Thermal {
     double lihFraction, lidFraction, lihPlusFraction, lidPlusFraction;
     double coFraction, ohFraction, h2oFraction;    // Fractions of all oxygen nuclei
     double odFraction, hdoFraction, d2oFraction;    // Same oxygen denominator
+    double coPlusFraction, ohPlusFraction, h2oPlusFraction, h3oPlusFraction;
 };
 
 // A zero result marks an inadmissible trial state for the RK retry and limiter.
@@ -94,6 +95,8 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
             chargeTag -= 16;    // Preserve every earlier model tag when disabled.
         if (h.sahaDeuteratedOxygen)
             chargeTag -= 16;    // Separate D-bearing oxygen models from both earlier ranges.
+        if (h.sahaOxygenIons)
+            chargeTag -= 32;    // Include both choices of deuterated oxygen.
         require("helmholtz_zbar", chargeTag);
         if (!h.sahaMixture.empty()) {
             require("helmholtz_saha_count", int(h.sahaMixture.size()));

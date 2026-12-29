@@ -292,18 +292,17 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
             publish(visualization::kH2PlusFractionName, DB_QUADVAR, DBPutMultivar);
             publish(visualization::kH3PlusFractionName, DB_QUADVAR, DBPutMultivar);
         }
-        if (getOptions().hydro.sahaDeuteriumIons)
-            for (auto const name : visualization::kDeuteriumIonNames)
-                publish(name, DB_QUADVAR, DBPutMultivar);
-        if (getOptions().hydro.sahaOxygenMolecules)
-            for (auto const name : visualization::kOxygenMoleculeNames)
-                publish(name, DB_QUADVAR, DBPutMultivar);
-        if (getOptions().hydro.sahaDeuteratedOxygen)
-            for (auto const name : visualization::kDeuteratedOxygenNames)
-                publish(name, DB_QUADVAR, DBPutMultivar);
-        if (getOptions().hydro.sahaLithiumHydrides)
-            for (auto const name : visualization::kLithiumHydrideNames)
-                publish(name, DB_QUADVAR, DBPutMultivar);
+        auto const fractions = [&](bool enabled, auto const& names) {
+            if (enabled)
+                for (auto const name : names)
+                    publish(name, DB_QUADVAR, DBPutMultivar);
+        };
+        auto const& hydro = getOptions().hydro;
+        fractions(hydro.sahaDeuteriumIons, visualization::kDeuteriumIonNames);
+        fractions(hydro.sahaOxygenMolecules, visualization::kOxygenMoleculeNames);
+        fractions(hydro.sahaOxygenIons, visualization::kOxygenIonNames);
+        fractions(hydro.sahaDeuteratedOxygen, visualization::kDeuteratedOxygenNames);
+        fractions(hydro.sahaLithiumHydrides, visualization::kLithiumHydrideNames);
         if (getOptions().hydro.sahaHeliumHydrides) {
             publish(visualization::kHeHPlusFractionName, DB_QUADVAR, DBPutMultivar);
             publish(visualization::kHeDPlusFractionName, DB_QUADVAR, DBPutMultivar);
