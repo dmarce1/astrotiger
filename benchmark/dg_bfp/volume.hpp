@@ -24,7 +24,7 @@ inline constexpr int modes = kModeSize<D, order>;
 template <int D>
 inline constexpr int outputs = kDerivativeSize<D, order>;
 
-enum class Policy { scalar, separate, fused, exact, optimized };
+enum class Policy { scalar, separate, fused, exact, optimized, guarded };
 template <Policy P>
 using Value = std::conditional_t<P == Policy::scalar, double, Block>;
 
@@ -105,9 +105,11 @@ void synthesize(Value<P> const* input, Value<P>* output) {
             x[k] = input + Lines::template index<0>(j, k);
         }
         auto const& w = rows<P, Matrices::synthesis>;
-        if constexpr (P == Policy::optimized && length > 1) {
-            optimized::pair<true>(partial[0][j], partial[3][j], x, w[0].data(), w[3].data());
-            optimized::pair<false>(partial[1][j], partial[2][j], x, w[1].data(), w[2].data());
+        if constexpr ((P == Policy::optimized || P == Policy::guarded) && length > 1) {
+            optimized::pair<true, length, P == Policy::guarded>(
+                partial[0][j], partial[3][j], x, w[0].data(), w[3].data());
+            optimized::pair<false, length, P == Policy::guarded>(
+                partial[1][j], partial[2][j], x, w[1].data(), w[2].data());
         } else {
             for (int i = 0; i < width; ++i) {
                 partial[i][j] = applyRow<P, true>(x, w[i]);
@@ -145,8 +147,8 @@ void project(Value<P> const* input, Value<P>* output) {
             auto const& row =
                 normal ? rows<P, Matrices::derivative>[k] : rows<P, Matrices::analysis>[k];
             auto& target = output[Lines::template index<0>(j, k)];
-            if constexpr (P == Policy::optimized) {
-                optimized::projectRow(target, x, row.data());
+            if constexpr (P == Policy::optimized || P == Policy::guarded) {
+                optimized::projectRow<P == Policy::guarded>(target, x, row.data());
             } else {
                 target = applyRow<P, false>(x, row);
             }
@@ -161,16 +163,10 @@ auto volume(std::array<Value<P>, modes<D>> const& input) {
     for (auto& x : nodes) {
         if constexpr (P == Policy::scalar) {
             x = x * x * 0.5;
+        } else if constexpr (P == Policy::guarded) {
+            optimized::squareHalf(x);
         } else {
-            x.assign_product(x, x);
-            // Halving is exact for these normalized, ordinary-scale fluxes.
-            if (x.exponent == INT16_MIN) {
-                throw std::underflow_error("BFP flux");
-            }
-            if (x.exponent != 0 ||
-                std::any_of(x.mantissa.begin(), x.mantissa.end(), [](auto v) { return v != 0; })) {
-                --x.exponent;
-            }
+            optimized::genericFlux(x);
         }
     }
     std::array<Value<P>, outputs<D>> result;

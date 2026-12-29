@@ -73,7 +73,11 @@ EQUILIBRIUM_VOLUME = tuple(f"equilibrium_sphere_3d_m{n}" for n in (1, 2, 3))
 LINE_VOLUME = tuple(f"line_source_3d_m{n}" for n in (1, 2, 3))
 POINT_VOLUME = tuple(f"point_source_3d_m{n}" for n in (1, 2, 3, 4))
 OPTICAL_VOLUME = POINT_VOLUME + LINE_VOLUME
-VOLUME_MOMENTS = OPTICAL_VOLUME + EQUILIBRIUM_VOLUME + SPHERE_VOLUME + GRAY_VOLUME + WALL_VOLUME + tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
+BOUNDARY_GAS = ("pressure_tube", "subcritical_shock", "supercritical_shock")
+BOUNDARY_VOLUME = tuple(f"{name}_3d_m{degree}" for name in BOUNDARY_GAS for degree in (1, 2, 3))
+HYDRO_VOLUME = BOUNDARY_VOLUME + tuple(f"{name}_3d_m{degree}" for name in ("advected_pulse", "radiative_acoustic")
+                     for degree in (1, 2, 3))
+VOLUME_MOMENTS = HYDRO_VOLUME + OPTICAL_VOLUME + EQUILIBRIUM_VOLUME + SPHERE_VOLUME + GRAY_VOLUME + WALL_VOLUME + tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
                        for degree in (1, 2, 3))
 SLAB_P1 = "gaussian_pulse_p1"
 CUBE_P1 = "gaussian_pulse_3d_p1"
@@ -87,7 +91,9 @@ EQUILIBRIUM = {f"equilibrium_sphere_m{n}": n for n in (1, 2, 3)}
 ENSMAN = {f"ensman_{mode}_m{n}": n for mode in ("heating", "cooling") for n in (1, 2, 3)}
 WALL_SLAB = {**MARSHAK, **SU_OLSON, **RADIAL, **EQUILIBRIUM, **ENSMAN}
 PULSE_SLAB = {f"advected_pulse_m{n}": n for n in (1, 2, 3)}
-SLAB_MOMENTS = {SLAB_P1: 1, **PULSE_SLAB, **AXIAL, **GRAY_SLAB, **WALL_SLAB}
+WAVE_SLAB = {f"radiative_acoustic_m{n}": n for n in (1, 2, 3)}
+BOUNDARY_SLAB = {f"{name}_m{n}": n for name in BOUNDARY_GAS for n in (1, 2, 3)}
+SLAB_MOMENTS = {SLAB_P1: 1, **BOUNDARY_SLAB, **PULSE_SLAB, **WAVE_SLAB, **AXIAL, **GRAY_SLAB, **WALL_SLAB}
 PULSES = ("gaussian_pulse", "gaussian_pulse_m1", *AXIAL, *P1_FAMILIES.values())
 STATIONARY = ("gaussian_pulse_p0", "gaussian_pulse_m0", "radiation_p0", "radiation_m0")
 CUBES = ("gaussian_pulse_3d_p0", "gaussian_pulse_3d_m0", "radiation_3d_p0", "radiation_3d_m0")
@@ -100,7 +106,7 @@ DG_VOLUMES = ("gresho_3d", "kelvin_helmholtz_3d", ROTOR, *(name + "_3d" for name
 
 def options(problem, family, width, threshold=0.08):
     # Fix one synchronized step and a static hierarchy for the comparison.
-    block = 4 if problem in ("sedov_3d", "cosmology_3d", "double_mach", SLAB_P1, *AXIAL, *WALL_SLAB, *PULSE_SLAB, *MHD_LINES) else 2
+    block = 4 if problem in ("sedov_3d", "cosmology_3d", "double_mach", SLAB_P1, *AXIAL, *WALL_SLAB, *PULSE_SLAB, *WAVE_SLAB, *BOUNDARY_SLAB, *MHD_LINES) else 2
     stop = ".0001" if problem == "cosmology_3d" else ".00001"
     if problem in MONOPOLES:
         stop = ".001"
@@ -112,6 +118,10 @@ def options(problem, family, width, threshold=0.08):
         stop = "200"
     if problem in PULSE_SLAB:
         stop = "4.5e-10"
+    if problem in WAVE_SLAB:
+        stop = ".013"
+    if problem in BOUNDARY_SLAB:
+        stop = "1.1e-10" if problem.startswith("pressure_tube") else ".09"
     if problem == CUBE_P1:
         stop = ".023"
     if problem in VOLUME_TUBES or problem in PHYSICAL:
@@ -127,15 +137,21 @@ def options(problem, family, width, threshold=0.08):
         stop = ".15"
     if problem in OPTICAL_VOLUME:
         stop = ".20"
+    if problem in BOUNDARY_VOLUME:
+        stop = "1.2e-10" if problem.startswith("pressure_tube") else ".06"
+    elif problem in HYDRO_VOLUME:
+        stop = "1e-9" if problem.startswith("advected") else ".026"
     interval = 4 if problem == ROTOR else 0
     result = [f"--run.problem={problem}", f"--grid.cellsPerAxis={width}",
               f"--run.finalTime={stop}", "--output.enabled=true", "--amr.levels=1",
               "--amr.subcycle=false", f"--amr.regridInterval={interval}",
               "--amr.layout=octree", f"--amr.blockSize={block}", f"--amr.threshold={threshold}"]
+    if problem in BOUNDARY_SLAB or problem in BOUNDARY_VOLUME:
+        result.append("--radiation.clightRsla=1")
     if problem in SLAB_MOMENTS and problem != SLAB_P1:
         result.append("--grid.order=1")
     if problem in VOLUME_MOMENTS:
-        result += ["--grid.order=1", "--output.interval=2" if problem in SPHERE_VOLUME + EQUILIBRIUM_VOLUME + OPTICAL_VOLUME else
+        result += ["--grid.order=1", "--output.interval=2" if problem in SPHERE_VOLUME + EQUILIBRIUM_VOLUME + OPTICAL_VOLUME + HYDRO_VOLUME else
                    "--output.interval=5" if problem in GRAY_VOLUME + WALL_VOLUME else "--output.interval=11"]
     if family == "mhd_tube":
         gamma = 2 if problem.startswith("brio_wu") else 5 / 3
@@ -176,7 +192,7 @@ def read_manifest():
     manifest = json.loads(MANIFEST.read_text(), object_pairs_hook=unique)
     cases, pilots = manifest["cases"], manifest["pilots"]
     dedicated = manifest["dedicated"]
-    if (manifest["schema"] != 1 or len(cases) != 40 + len(PULSE_SLAB) + len(WALL_SLAB) + len(GRAY_SLAB) + len(PULSES) + len(MONOPOLES) +
+    if (manifest["schema"] != 1 or len(cases) != 40 + len(BOUNDARY_SLAB) + len(WAVE_SLAB) + len(PULSE_SLAB) + len(WALL_SLAB) + len(GRAY_SLAB) + len(PULSES) + len(MONOPOLES) +
             len(DG_VOLUMES) + len(ADVECTED) + len(VOLUME_TUBES) + len(VOLUME_MOMENTS) + len(PHYSICAL) +
             len(MHD_TUBES) or
             set(cases) & dedicated.keys() or
@@ -267,6 +283,10 @@ def inspect(problem, family, width, output, traffic):
         stop = 200
     if problem in PULSE_SLAB:
         stop = 4.5e-10
+    if problem in WAVE_SLAB:
+        stop = .013
+    if problem in BOUNDARY_SLAB:
+        stop = 1.1e-10 if problem.startswith("pressure_tube") else .09
     if problem == CUBE_P1:
         stop = .023
     if (dimensions != expected or setup["problem"] != problem or int(setup["width"]) != width or
@@ -359,6 +379,30 @@ def inspect(problem, family, width, output, traffic):
                     traffic["transfer_buffers"] != 2 or traffic["transfer_bytes"] != 71 + 224 * (degree + 5)):
                 raise ValueError("invalid periodic pulse mesh or exchange")
             check_advected_balance(state)
+        if problem in BOUNDARY_SLAB:
+            # One interior owner cut, plus initial opacity on the pressure tube.
+            tube = problem.startswith("pressure_tube")
+            cuts = 1
+            trace_values = (degree + 5) * steps + int(tube)
+            state = fields(output, "steps=")
+            if (setup["order"] != "1" or int(state["steps"]) != steps or
+                    int(mesh["patches"]) != 8 or cells != 32 or traffic["remote_cells"] != 16 or
+                    traffic["validation_reductions"] != steps + 1 or traffic["mixed_faces"] != 1 or
+                    traffic["remote_mixed_faces"] != 1 or traffic["remote_active_mixed_faces"] != 1 or
+                    traffic["transfer_buffers"] != 2 or traffic["transfer_bytes"] != 182 + 128 * (degree + 5)):
+                raise ValueError("invalid radiation wall slab mesh or exchange")
+            check_boundary_balance(state, tube)
+        if problem in WAVE_SLAB:
+            # Constant opacity, so the first exchange needs no extra value.
+            trace_values = (degree + 5) * steps
+            state = fields(output, "steps=")
+            if (setup["order"] != "1" or int(state["steps"]) != steps or
+                    int(mesh["patches"]) != 20 or cells != 80 or traffic["remote_cells"] != 40 or
+                    traffic["validation_reductions"] != steps + 1 or traffic["mixed_faces"] != 4 or
+                    traffic["remote_mixed_faces"] != 2 or traffic["remote_active_mixed_faces"] != 2 or
+                    traffic["transfer_buffers"] != 2 or traffic["transfer_bytes"] != 97 + 320 * (degree + 5)):
+                raise ValueError("invalid periodic acoustic mesh or exchange")
+            check_wave_balance(state)
         if (int(mesh["layout_changes"]) != 0 or not 0 < traffic["remote_cells"] < cells or
                 traffic["mixed_faces"] <= 0 or
                 not 0 <= traffic["remote_mixed_faces"] <= traffic["mixed_faces"] or
@@ -564,6 +608,125 @@ def check_equilibrium_balance(state):
         raise ValueError("invalid equilibrium sphere source or energy budget")
 
 
+def check_wave_balance(state):
+    c = 2.99792458e10
+    mass, energy, momentum = (float(state[k]) for k in ("initial_mass", "initial_energy", "initial_momentum"))
+    if (not 0 < min(mass, energy) or not all(math.isfinite(x) for x in (mass, energy, momentum)) or
+            not math.isclose(mass, float(state["mass"]), rel_tol=1e-10) or
+            not math.isclose(energy, float(state["energy"]), rel_tol=1e-8) or
+            not abs(momentum - float(state["momentum"])) < 1e-8 * energy / c or
+            float(state["c_over_chat"]) != 1 or not 0 <= float(state["energy_residual"]) < 1e-8):
+        raise ValueError("invalid radiative acoustic balance")
+    if (not 0 < float(state["phase_speed"]) < 1 or not 0 < float(state["measured_speed"]) < 1 or
+            not all(math.isfinite(float(state[k])) for k in ("damping", "measured_damping")) or
+            not .98 < float(state["measured_amplitude"]) < 1.02 or not 0 <= float(state["mode_error"]) < .01):
+        raise ValueError("invalid radiative acoustic mode")
+    # The speed and decay fit describe the very same complex mode.
+    t = .013
+    amplitude = float(state["measured_amplitude"])
+    phase = math.tau * t * (float(state["measured_speed"]) - float(state["phase_speed"]))
+    decay = float(state["damping"])
+    if not 0 <= decay:
+        raise ValueError("invalid acoustic damping")
+    error = abs(amplitude * complex(math.cos(phase), math.sin(phase)) - math.exp(-t * decay))
+    if (not math.isclose(-math.log(amplitude) / t, float(state["measured_damping"]), abs_tol=1e-12) or
+            not math.isclose(error, float(state["mode_error"]), abs_tol=1e-13)):
+        raise ValueError("inconsistent radiative acoustic fit")
+
+
+def check_boundary_balance(state, tube):
+    # The reported boundary transfers are signed positive into the slab.
+    if (float(state["c_over_chat"]) != 1 or not 0 <= float(state["energy_residual"]) < 1e-8 or
+            not 0 < float(state["max_Tgas"]) < math.inf):
+        raise ValueError("invalid slab speed, residual or temperature")
+    for key in ("mass", "energy", "momentum"):
+        initial, incoming, final = (float(state[prefix + key]) for prefix in ("initial_", "boundary_", ""))
+        # Momentum can be small compared with the incoming boundary impulses.
+        atol = 1e-8 * float(state["initial_energy"]) / 2.99792458e10 if key == "momentum" else 0.
+        if (not all(map(math.isfinite, (initial, incoming, final))) or
+                (key != "momentum" and min(initial, final) <= 0) or
+                (not tube and key != "momentum" and incoming <= 0) or
+                not math.isclose(initial + incoming, final, rel_tol=1e-10, abs_tol=atol)):
+            raise ValueError(f"invalid slab {key} transfer")
+    if tube:
+        if not (0 <= float(state["max_pressure_drift"]) < 1 and 0 < float(state["max_delta_v"]) < math.inf):
+            raise ValueError("invalid pressure tube response")
+    elif not float(state["rho_left"]) > 7.78e-10:
+        raise ValueError("missing wall compression")
+
+
+def check_boundary_profile(rows, name, state):
+    tube = name.startswith("pressure_tube")
+    third = BOUNDARY_SLAB[name] == 3
+    if tube:
+        fields = ["x", "E", "F_over_c", "P"] + (["Q"] if third else []) + ["rho", "v", "p", "Tgas", "Trad"]
+    else:
+        fields = ["x", "E", "F", "P", "rho", "v", "gas_energy", "Tgas", "Trad",
+                  "E_initial", "F_initial", "Tgas_initial"] + (["Q", "Q_initial"] if third else [])
+    if rows.fieldnames != fields + ["level", "dx"]:
+        raise ValueError("wrong wall profile columns")
+    length, origin = (128., 0.) if tube else (7e10, -3.5e10)
+    c, kb, hbar = 2.99792458e10, 1.380658e-16, 6.6260755e-27 / (2 * math.pi)
+    ar = math.pi**2 * kb**4 / (15 * (hbar * c)**3)
+    gas_constant = kb / ((2.33 if tube else .5) * 1.6733e-24)
+    equilibrium = gas_constant * 2.75e7 + ar * 2.75e7**4 / 3
+    mass = energy = peak = speed = drift = 0.
+    momentum = []
+    edge = 0
+    for i, row in enumerate(rows):
+        if None in row or None in row.values() or not all(math.isfinite(float(v)) for v in row.values()):
+            raise ValueError("invalid slab data")
+        x, dx, rho, v, e, p, gas, rad = (float(row[k]) for k in ("x", "dx", "rho", "v", "E", "P", "Tgas", "Trad"))
+        level = int(row["level"])
+        if level != int(i < 16):
+            raise ValueError("unexpected wall refinement")
+        span = 2 >> level
+        if (not math.isclose(dx, length / (24 << level), rel_tol=1e-14) or
+                not math.isclose(x, origin + (edge + span / 2) * (length / 48),
+                                 abs_tol=1e-14 * length, rel_tol=0)):
+            raise ValueError("misaligned wall profile")
+        edge += span
+        # Tube F_over_c is an energy density. The shock CSV prints physical flux.
+        flux = float(row["F_over_c"]) if tube else float(row["F"]) / c
+        if (min(e, rho, gas, rad) <= 0 or abs(flux) > e or not 0 < p <= e or
+                (third and abs(float(row["Q"])) > p) or
+                not math.isclose(rad, (e / ar)**.25, rel_tol=1e-12)):
+            raise ValueError("invalid slab moments or temperature")
+        kinetic = .5 * rho * v * v
+        if tube:
+            pressure = float(row["p"])
+            material = 1.5 * pressure + kinetic
+            drift = max(drift, abs((pressure + p) / equilibrium - 1))
+        else:
+            material = float(row["gas_energy"])
+            pressure = (material - kinetic) / 1.5
+            t = 85 - 75 * (x / length + .5)
+            half = 37.5 * dx / length
+            initial = ar * (t**4 + 2 * (t * half)**2 + half**4 / 5)
+            initial_v = -6e5 if name.startswith("subcritical") else -2e6
+            if (not math.isclose(t, float(row["Tgas_initial"]), rel_tol=1e-11) or
+                    not math.isclose(initial, float(row["E_initial"]), rel_tol=1e-11) or
+                    not math.isclose((4 / 3) * initial_v * initial, float(row["F_initial"]), rel_tol=1e-11) or
+                    (i == 0 and not math.isclose(rho, float(state["rho_left"]), rel_tol=1e-10))):
+                raise ValueError("invalid shock reference or left state")
+        if not math.isclose(pressure, rho * gas_constant * gas, rel_tol=1e-10):
+            raise ValueError("inconsistent slab gas temperature")
+        mass += dx * rho
+        momentum.append(dx * (rho * v + flux / c))
+        energy += dx * (material + e)
+        peak = max(peak, gas)
+        speed = max(speed, abs(v))
+    if edge != 48:
+        raise ValueError("incomplete wall profile")
+    totals = dict(mass=mass, energy=energy, momentum=math.fsum(momentum), max_Tgas=peak)
+    if tube:
+        totals.update(max_delta_v=speed, max_pressure_drift=drift)
+    for key, value in totals.items():
+        atol = 1e-14 * energy / c if key == "momentum" else 1e-14 if key == "max_pressure_drift" else 0.
+        if not math.isclose(value, float(state[key]), rel_tol=1e-10, abs_tol=atol):
+            raise ValueError(f"slab fields disagree with {key}")
+
+
 def check_advected_balance(state):
     for key in ("mass", "momentum", "energy"):
         initial = float(state["initial_" + key])
@@ -576,14 +739,16 @@ def check_advected_balance(state):
         raise ValueError("invalid pulse temperature, velocity or energy residual")
 
 
-def check_advected_profile(rows, degree, state):
+def check_advected_profile(rows, degree, state, *, wave=False):
     moments = ["x", "E", "F_over_c", "P"] + (["Q"] if degree == 3 else [])
-    if rows.fieldnames != [*moments, "rho", "v", "p", "Tgas", "Trad", "x_comoving", "level", "dx"]:
+    comoving = [] if wave else ["x_comoving"]
+    if rows.fieldnames != [*moments, "rho", "v", "p", "Tgas", "Trad", *comoving, "level", "dx"]:
         raise ValueError("wrong advected pulse profile")
-    # Native pulse, CGS units, gamma = 5/3 and c/chat = 1.
+    # Native gas models, CGS units, gamma = 5/3 and c/chat = 1.
+    length, origin = (1, 0) if wave else (1024, -512)
     c, kb, hbar = 2.99792458e10, 1.380658e-16, 6.6260755e-27 / (2 * math.pi)
     ar = math.pi**2 * kb**4 / (15 * (hbar * c)**3)
-    gas_constant = kb / (2.33 * 1.6733e-24)
+    gas_constant = .01 * c**2 / 1e7 if wave else kb / (2.33 * 1.6733e-24)
     mass = momentum = energy = peak = speed = 0.
     edge = count = 0
     for row in rows:
@@ -595,10 +760,10 @@ def check_advected_profile(rows, degree, state):
         if level not in (0, 1):
             raise ValueError("invalid pulse level")
         span = 2 >> level
-        if (edge % span or dx != 1024 / (48 << level) or
-                not math.isclose(x, -512 + (edge + span / 2) * (1024 / 96), abs_tol=2e-13, rel_tol=0) or
-                not math.isclose(float(row["x_comoving"]), math.remainder(x - 1e6 * 4.5e-10, 1024),
-                                 abs_tol=2e-13, rel_tol=0) or min(rho, p, gas, rad, e) <= 0 or
+        if (edge % span or dx != length / (48 << level) or
+                not math.isclose(x, origin + (edge + span / 2) * (length / 96), abs_tol=2e-13, rel_tol=0) or
+                (not wave and not math.isclose(float(row["x_comoving"]), math.remainder(x - 1e6 * 4.5e-10, 1024),
+                                               abs_tol=2e-13, rel_tol=0)) or min(rho, p, gas, rad, e) <= 0 or
                 not abs(flux) <= e or not 0 < pressure <= e or
                 (degree == 3 and abs(float(row["Q"])) > pressure) or
                 not math.isclose(gas, p / (gas_constant * rho), rel_tol=1e-12) or
@@ -611,11 +776,15 @@ def check_advected_profile(rows, degree, state):
         energy += dx * (1.5 * p + .5 * rho * v * v + e)
         peak = max(peak, gas)
         speed = max(speed, abs(v - 1e6))
-    if count != 56 or edge != 96:
-        raise ValueError("incomplete pulse mesh")
-    for key, value in (("mass", mass), ("momentum", momentum), ("energy", energy),
-                       ("max_Tgas", peak), ("max_delta_v", speed)):
-        if not math.isclose(value, float(state[key]), rel_tol=1e-10):
+    if count != (80 if wave else 56) or edge != 96:
+        raise ValueError("incomplete periodic mesh")
+    values = dict(mass=mass, momentum=momentum, energy=energy)
+    if not wave:
+        values.update(max_Tgas=peak, max_delta_v=speed)
+    for key, value in values.items():
+        # The wave has near-zero net momentum, unlike the boosted pulse.
+        atol = 1e-14 * energy / c if wave and key == "momentum" else 0
+        if not math.isclose(value, float(state[key]), rel_tol=1e-10, abs_tol=atol):
             raise ValueError(f"pulse fields disagree with {key}")
 
 
@@ -761,9 +930,15 @@ def compare_pn(args, root, problem, width, *threshold):
         if problem in CUBES or problem == CUBE_P1:
             check_cube(rows, problem, width, int(report["mesh"]["cells"]))
             return dict(report, comparison="exact Cartesian profile", diagnostics=fields(output, "steps="))
-        if problem in PULSE_SLAB:
+        if problem in BOUNDARY_SLAB:
             state = fields(output, "steps=")
-            check_advected_profile(rows, PULSE_SLAB[problem], state)
+            check_boundary_profile(rows, problem, state)
+            return dict(report, comparison="exact slab fields and signed boundary budgets", diagnostics=state)
+        if problem in PULSE_SLAB or problem in WAVE_SLAB:
+            state = fields(output, "steps=")
+            check_advected_profile(rows, SLAB_MOMENTS[problem], state, wave=problem in WAVE_SLAB)
+            if problem in WAVE_SLAB:
+                return dict(report, comparison="exact acoustic fields and budgets", diagnostics=state)
             return dict(report, comparison="exact periodic pulse fields and budgets", diagnostics=state)
         if problem in ENSMAN:
             state = fields(output, "steps=")
@@ -1266,6 +1441,80 @@ def check_axial_third(row):
             raise ValueError("unrealizable axial third moment")
 
 
+def check_hydro_budget(state, mass, material, radiation, *, boundary=None):
+    ratio = float(state["c_over_chat"])
+    initial = float(state["initial_integral"])
+    initial_mass = float(state["initial_mass"])
+    if not (0 < initial < math.inf and 0 < initial_mass < math.inf):
+        raise ValueError("invalid initial gas mass or total energy")
+    if boundary:
+        values = {key: float(state[key]) for key in
+                  ("gas_left", "gas_right", "radiation_left", "radiation_right", "mass_left", "mass_right")}
+        if not all(map(math.isfinite, values.values())):
+            raise ValueError("invalid signed radiation or material transfer")
+        # Transfers are positive into the domain. The radiation flux already
+        # includes the reduced-speed transport factor, so weight only the state.
+        initial = math.fsum((initial, values["gas_left"], values["gas_right"],
+                             values["radiation_left"], values["radiation_right"]))
+        initial_mass = math.fsum((initial_mass, values["mass_left"], values["mass_right"]))
+        if boundary.startswith("pressure_tube"):
+            if not values["radiation_left"] > 0 > values["radiation_right"]:
+                raise ValueError("missing pressure tube radiation flux")
+        elif (any(values[key] for key in ("gas_left", "radiation_left", "mass_left")) or
+              min(values["gas_right"], values["mass_right"]) <= 0):
+            raise ValueError("invalid shock wall or reservoir flux")
+    # Radiation is printed with ten significant digits. Use the unrounded
+    # CSV sum for the independent energy balance, including reduced c.
+    if (not 1 <= ratio < math.inf or not 0 < min(mass, material, radiation) or
+            not all(map(math.isfinite, (mass, material, radiation))) or
+            not math.isclose(mass, initial_mass, rel_tol=1e-10) or
+            not math.isclose(mass, float(state["mass_integral"]), rel_tol=1e-11) or
+            not math.isclose(material, float(state["material_integral"]), rel_tol=1e-11) or
+            not math.isclose(radiation, float(state["radiation_integral"]), rel_tol=5e-10) or
+            not math.isclose(initial, material + ratio * radiation, rel_tol=1e-8)):
+        raise ValueError("invalid Cartesian radiation hydrodynamics budget")
+
+
+def check_hydro_profile(rows, name, width, state):
+    if name.startswith("pressure_tube"):
+        length, origin = 128, 0
+    elif name in BOUNDARY_VOLUME:
+        length, origin = 7e10, -3.5e10
+    else:
+        length, origin = (1024, -512) if name.startswith("advected") else (1, 0)
+    dx = length / width
+    count = 0
+    # These solutions are planar. Check each transverse copy and integrate
+    # the first row only, with the full cross section.
+    strip = []
+    for row in rows:
+        if (None in row or None in row.values() or not all(math.isfinite(float(v)) for v in row.values())):
+            raise ValueError("invalid Cartesian hydro fields")
+        i = count % width
+        for axis, index in zip("xyz", (i, count // width % width, count // width**2)):
+            expected = origin + (index + .5) * dx
+            # Shock positions undergo a round trip through code units.
+            atol = 1e-14 * length if length == 7e10 else 0.
+            if not math.isclose(float(row[axis]), expected, rel_tol=0, abs_tol=atol):
+                raise ValueError("misaligned Cartesian hydro cell")
+        data = tuple(value for key, value in row.items() if key not in ("y", "z"))
+        if count < width:
+            rho, vx, gas, e = (float(row[k]) for k in ("rho", "vx", "gas_energy", "E"))
+            if (rho <= 0 or not gas > .5 * rho * vx**2 or e <= 0 or abs(float(row["Hx"])) > e or
+                    any(float(row.get(k, 0)) for k in ("Hy", "Hz", "vy", "vz", "Pxy", "Pxz", "Pyz"))):
+                raise ValueError("invalid planar gas or radiation state")
+            if "Qxxx" in row:
+                check_axial_third(row)
+            strip.append((data, rho, gas, e))
+        elif data != strip[i][0]:
+            raise ValueError("inconsistent transverse hydro fields")
+        count += 1
+    if count != width**3 or all(s[1] == strip[0][1] for s in strip):
+        raise ValueError("missing Cartesian hydro profile or density variation")
+    totals = (math.fsum(s[k] for s in strip) * dx * length**2 for k in (1, 2, 3))
+    check_hydro_budget(state, *totals, boundary=name if name in BOUNDARY_VOLUME else None)
+
+
 def check_moving_cell(row):
     vx = float(row["vx"])
     if (float(row["rho"]) != 1 or float(row["vy"]) or float(row["vz"]) or
@@ -1368,6 +1617,7 @@ def check_sphere_cell(row, index, width, *, equilibrium=False):
 
 def compare_volume_moments(args, root, name, width, *threshold):
     flags = options(name, "rad", width, *threshold)
+    hydro = name in HYDRO_VOLUME
     optical = name in OPTICAL_VOLUME
     line = name in LINE_VOLUME
     equilibrium = name in EQUILIBRIUM_VOLUME
@@ -1380,9 +1630,11 @@ def compare_volume_moments(args, root, name, width, *threshold):
         output = patches.run([*patches.command(args, distributed), *flags], folder)
         setup, state = fields(output, "problem="), fields(output, "nx=")
         report = fields(output, f"volume_{name[-2:]} ")
-        if wall or sphere or optical:
-            prefix = "initial_integral=" if equilibrium or optical else "source_integral=" if source or sphere else "boundary_left="
+        if wall or sphere or optical or hydro:
+            prefix = "initial_integral=" if equilibrium or optical or hydro else "source_integral=" if source or sphere else "boundary_left="
             state.update(fields(output, prefix))
+            if name in BOUNDARY_VOLUME:
+                state.update(fields(output, "gas_left="))
         if not distributed:
             # Matching field files cannot distinguish two identical distributed launches.
             if (report["backend"] != "cpu" or int(report["sites"]) != 1 or
@@ -1400,10 +1652,14 @@ def compare_volume_moments(args, root, name, width, *threshold):
     elif wall or sphere:
         check_wall_residuals(serial, state)
     stop = .20 if optical else .15 if name in SPHERE_VOLUME else 11.125 if source else .25 if wall else .06
+    if name in BOUNDARY_VOLUME:
+        stop = 1.2e-10 if name.startswith("pressure_tube") else .06
+    elif hydro:
+        stop = 1e-9 if name.startswith("advected") else .026
     if (setup["problem"] != name or setup["order"] != "1" or float(setup["final_time"]) != stop or
             reference[0] != setup or (not (wall or sphere) and serial != state) or mesh != (report["cells"], report["fine_cells"], report["corrected"])):
         raise ValueError(f"different Cartesian moment diagnostics for {name}")
-    steps = 5 if optical else 3 if equilibrium else 4 if sphere else 34 if source else 23 if wall else 11
+    steps = 5 if optical else 3 if hydro or equilibrium else 4 if sphere else 34 if source else 23 if wall else 11
     if optical:
         if (int(report["cells"]) != (3072 if line else 2176) or int(report["halo_packets"]) != 2 * steps or
                 float(state["escape_integral"]) != 0):
@@ -1418,8 +1674,8 @@ def compare_volume_moments(args, root, name, width, *threshold):
             paths != {p.name for p in (root / "one").iterdir()} or
             any(not filecmp.cmp(root / "one" / p, folder / p, shallow=False) for p in paths)):
         raise ValueError(f"different Cartesian volume or slices for {name}")
-    if name in GRAY_VOLUME or wall or sphere or optical:
-        interval = 2 if sphere or optical else 5
+    if name in GRAY_VOLUME or wall or sphere or optical or hydro:
+        interval = 2 if sphere or optical or hydro else 5
         expected = {name + f".{step}.slices.csv" for step in (*range(0, steps, interval), steps)}
         if paths != expected | {name + ".csv"} or float(state["c_over_chat"]) != 1:
             raise ValueError("incomplete Cartesian exchange output")
@@ -1431,6 +1687,10 @@ def compare_volume_moments(args, root, name, width, *threshold):
         gas = [] if optical else ["rho", "vx", "vy", "vz", "gas_energy"]
         if rows.fieldnames != ["x", "y", "z", "E", "Hx", "Hy", "Hz", *pressure, *third, *fourth, *gas]:
             raise ValueError("wrong Cartesian moment columns")
+        if hydro:
+            check_hydro_profile(rows, name, width, state)
+            check_volume_moments(report, state, width, steps)
+            return dict(comparison="exact Cartesian hydro fields and slices", traffic=report, diagnostics=state)
         count = 0
         energy = momentum = heat = line_peak = 0.
         line_degree = int(name[-1]) if line else 0
@@ -1865,8 +2125,8 @@ def main():
             rejection(args, root, "sod", False)
             for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC, ROTOR, *VOLUME_TUBES, *PHYSICAL)),
                                   ("hlld", (ROTOR,)),
-                                  ("order-3", (*PULSES, *PULSE_SLAB, *GRAY_SLAB, *WALL_SLAB, *MONOPOLES, *VOLUME_MOMENTS)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
-                                  ("checkpoint", (*PULSE_SLAB, *ENSMAN, *EQUILIBRIUM_VOLUME, *OPTICAL_VOLUME)), ("missing-gamma", ADVECTED),
+                                  ("order-3", (*PULSES, *BOUNDARY_SLAB, *WAVE_SLAB, *PULSE_SLAB, *GRAY_SLAB, *WALL_SLAB, *MONOPOLES, *VOLUME_MOMENTS)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
+                                  ("checkpoint", (*BOUNDARY_SLAB, *WAVE_SLAB, *PULSE_SLAB, *ENSMAN, *EQUILIBRIUM_VOLUME, *OPTICAL_VOLUME, *HYDRO_VOLUME)), ("missing-gamma", ADVECTED),
                                   ("order-2", ("radiation_hydro_3d", *VOLUME_TUBES, *PHYSICAL, *MHD_TUBES)), ("", pilots)):
                 for name in names:
                     rejection(args, root, name, True, reason)

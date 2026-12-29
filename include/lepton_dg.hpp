@@ -17,6 +17,86 @@
 
 namespace radiation::leptons {
 
+namespace lepton_detail {
+
+// Opposite Legendre endpoints differ by (-1)^k. Keep the factor and Courant
+// multiplications in that order, and update the donor first if width is one.
+template <int D, int N, int axis>
+inline void liftPair(int sign, double nu, std::array<double, kModeSize<D - 1, N>> const& face,
+    std::array<double, kModeSize<D, N>>& donor, std::array<double, kModeSize<D, N>>& neighbor) {
+    using Lines = dg_detail::ModeLines<D, N, Degree::total>;
+    dg_detail::forEachLine(std::make_integer_sequence<int, Lines::count>{}, [&]<int j>() {
+        for (int k = 0; k < Lines::length(axis, j); ++k) {
+            int const m = Lines::template index<axis>(j, k);
+            double const factor = k + .5;
+            double const value = (k % 2 && sign < 0 ? -factor : factor) * face[j];
+            donor[m] -= nu * value;
+            neighbor[m] += nu * (k % 2 ? -value : value);
+        }
+    });
+}
+
+// A directional flux appends one Cartesian index to the angular moment.
+// M2 through M4 extract identical permutations from the same symmetric
+// tensors. In M1 the two off-diagonal products can round differently.
+template <int D, int rank, int points>
+struct FluxRows {
+    static constexpr int fields = (rank + 1) * (rank + 1);
+    static constexpr bool compact = rank > 1 && D > 1;
+    static constexpr auto plan = [] {
+        struct Plan {
+            std::array<std::array<unsigned char, fields>, D> index;
+            std::array<unsigned char, D * fields> source;
+            std::array<int, D + 1> start;
+        };
+        Plan result{};
+        // The field order in M2, M3 and M4 is graded, then decreasing x
+        // and y powers. Terms with two z indices are absent by the trace.
+        int slot[rank + 2][rank + 2][3]{};
+        int next = 0;
+        for (int d = 0; d < D; ++d) {
+            int f = 0;
+            for (int l = 0; l <= rank; ++l) {
+                for (int x = l; x >= 0; --x) {
+                    for (int z = 0; z <= 1 && x + z <= l; ++z, ++f) {
+                        int const y = l - x - z;
+                        int& id = slot[x + (d == 0)][y + (d == 1)][z + (d == 2)];
+                        if (!compact || id == 0) {
+                            result.source[next] = f;
+                            id = ++next;
+                        }
+                        result.index[d][f] = id - 1;
+                    }
+                }
+            }
+            result.start[d + 1] = next;
+        }
+        return result;
+    }();
+
+    using Row = std::array<double, points>;
+    std::array<Row, plan.start[D]> data;
+
+    void save(int q, int d, std::array<double, fields> const& flux) {
+        if constexpr (compact) {
+            for (int j = plan.start[d]; j < plan.start[d + 1]; ++j) {
+                data[j][q] = flux[plan.source[j]];
+            }
+        } else {
+            for (int f = 0; f < fields; ++f) {
+                data[d * fields + f][q] = flux[f];
+            }
+        }
+    }
+
+    Row const& operator()(int d, int f) const {
+        return data[compact ? plan.index[d][f] : d * fields + f];
+    }
+};
+
+
+}    // namespace lepton_detail
+
 // Alldredge & Schneider (2015), arXiv:1501.03660. Use the same Gauss-Lobatto
 // nodes for closure, realizability limiting and numerical face fluxes.
 template <int dimensions, int rank, int order>
@@ -136,44 +216,38 @@ private:
     // Opposite lifts share exactly the same projected face polynomial.
     static void modal(Cell& cell, Grid out, std::size_t i, std::size_t width, double nu) {
         Nodes values;
-        std::array<Nodes, dimensions> flux;
+        lepton_detail::FluxRows<dimensions, rank, points> flux;
         limit(cell, values, [&](int q, int d, Shell const& moment) {
-            for (int f = 0; f < fields; ++f) {
-                flux[d][f][q] = moment[f];
-            }
+            flux.save(q, d, moment);
         });
         using Table = DgModeTable<double, dimensions, order>;
         std::size_t stride = 1;
         for (int d = dimensions - 1; d >= 0; --d) {
             auto const x = i / stride % width;
             for (int f = 0; f < fields; ++f) {
-                auto const volume =
-                    dgAnalyzeDerivative<double, dimensions, order, rule>(d, flux[d][f]);
+                auto const& row = flux(d, f);
+                auto const volume = dgAnalyzeDerivative<double, dimensions, order, rule>(d, row);
                 for (int j = 0; j < kDerivativeSize<dimensions, order>; ++j) {
                     out[i][f][Table::pairs[d][j].high] += (2 * nu) * volume[j];
                 }
-                for (int sign : {-1, 1}) {
-                    auto const face = dg::toFace(d, sign);
-                    std::array<double, facePoints> split;
-                    for (int a = 0; a < facePoints; ++a) {
-                        int const q = dgLobattoFaceIndex<dimensions, order>(face, a);
-                        split[a] = values[f][q] + sign * flux[d][f][q];
+                dg_detail::withIndex<dimensions>(d, [&]<int axis>() {
+                    for (int sign : {-1, 1}) {
+                        auto const face = dg::toFace(axis, sign);
+                        std::array<double, facePoints> split;
+                        for (int a = 0; a < facePoints; ++a) {
+                            int const q = dgLobattoFaceIndex<dimensions, order>(face, a);
+                            split[a] = values[f][q] + sign * row[q];
+                        }
+                        auto const projected =
+                            dgAnalyze<double, dimensions - 1, order, rule>(split);
+                        auto const neighbor = sign < 0 ?
+                            (x ? i - stride : i + (width - 1) * stride) :
+                            (x + 1 < width ? i + stride : i - (width - 1) * stride);
+                        // Reference-cell scaling cancels the half in the flux split.
+                        lepton_detail::liftPair<dimensions, order, axis>(
+                            sign, nu, projected, out[i][f], out[neighbor][f]);
                     }
-                    auto const projected =
-                        dgAnalyze<double, dimensions - 1, order, rule>(split);
-                    auto const outgoing = dgLift<double, dimensions, order>(face, projected);
-                    auto const incoming =
-                        dgLift<double, dimensions, order>(dg::toFace(d, -sign), projected);
-                    auto const neighbor = sign < 0 ?
-                        (x ? i - stride : i + (width - 1) * stride) :
-                        (x + 1 < width ? i + stride : i - (width - 1) * stride);
-                    for (int m = 0; m < modes; ++m) {
-                        // Factor two from the reference cell cancels
-                        // the half in the Lax-Friedrichs splitting.
-                        out[i][f][m] -= nu * outgoing[m];
-                        out[neighbor][f][m] += nu * incoming[m];
-                    }
-                }
+                });
             }
             stride *= width;
         }

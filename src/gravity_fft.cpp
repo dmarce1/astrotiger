@@ -17,6 +17,7 @@
 #include "gravity_fft_kernel.hpp"
 #include "gravity_fftw.hpp"
 #include "gravity_p3m.hpp"
+#include "gravity_p3m_difference.hpp"
 #include "gravity_p3m_grid.hpp"
 
 namespace gravity::detail {
@@ -77,6 +78,7 @@ namespace {
         int const n, m, pitch;
         bool const gridPairs;
         std::vector<double> filter;
+        std::unique_ptr<grid_p3m::Difference> difference;
         std::unique_ptr<double[], decltype(&fftw_free)> work;
         std::unique_ptr<double[]> kernel;
         Plan forward, inverse;
@@ -105,7 +107,7 @@ namespace {
                 std::fill(out, work.get() + std::size_t(m) * m * pitch, 0.);
         }
 
-        void multiply() {
+        void multiply(bool correction = false) {
             auto *modes = spectrum();
             int const width = m / 2 + 1;
             double const factor = -double(n) * n / (pi * volume<D>(n));
@@ -113,7 +115,9 @@ namespace {
                 int const x = std::min(i, m - i);
                 for (int j = 0; j < m; ++j, modes += width) {
                     int const y = std::min(j, m - j);
-                    if (kernel) {
+                    if (correction) {
+                        difference->multiply(modes, x, y, filter, factor);
+                    } else if (kernel) {
                         auto const *weights = kernel.get() + (std::size_t(x) * width + y) * width;
                         for (int k = 0; k < width; ++k) {
                             modes[k][0] *= weights[k];
@@ -185,6 +189,16 @@ namespace {
             int const shape[]{m, m, m};
             forward = makePlan(fftw_plan_dft_r2c, D, shape, work.get(), spectrum());
             inverse = makePlan(fftw_plan_dft_c2r, D, shape, spectrum(), work.get());
+        }
+
+        void solveP3mCorrection(Mesh &mesh, std::span<double const> density) override {
+            if (!difference)
+                difference = std::make_unique<grid_p3m::Difference>(n);
+            load(density);
+            fftw_execute(forward.get());
+            multiply(true);
+            fftw_execute(inverse.get());
+            extract(mesh);
         }
 
         void solve(Mesh &mesh, std::span<double const> density) override {

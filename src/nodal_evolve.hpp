@@ -11,11 +11,13 @@
 
 #include "checkpoint.hpp"
 #include "hydro_problems.hpp"
+#include "nodal_amr_policy.hpp"
 #include "nodal_run.hpp"
 
 namespace problems::nodal_driver {
 
-void runAdaptive(Run const &run, std::string const &base);
+void runAdaptive(Run const &run, std::string const &base,
+    nodal::adaptive::Subcells policy = nodal::adaptive::Subcells::llf);
 
 // Classify aligned jumps by the owning element, including duplicated endpoints.
 class InitialData {
@@ -62,11 +64,11 @@ double advance(auto &grid, double remaining, double cfl, std::size_t &retries) {
 
 template <class Grid>
 void evolve(Grid &grid, Run const &run, std::string const &base, checkpoint::Step step,
-    auto output, auto save) {
+    auto output, auto save, nodal::adaptive::Subcells policy = nodal::adaptive::Subcells::llf) {
     bool const ader = run.integrator == "ader";
     auto const initial = grid.integral();
-    std::printf("hydro.reconstruction=nodal nodal_bounds=cubic stages=%d surface=hllc subcell=llf\n",
-        grid.stageCount());
+    std::printf("hydro.reconstruction=nodal nodal_bounds=%s stages=%d surface=hllc subcell=%s\n",
+        bounded(policy) ? "bounded_cubic" : "cubic", grid.stageCount(), usesHllc(policy) ? "hllc" : "llf");
     if (run.output) output(step, !run.restart.empty());
     std::size_t retries = 0;
     while (step.time < run.finalTime) {
@@ -102,6 +104,9 @@ void evolve(Grid &grid, Run const &run, std::string const &base, checkpoint::Ste
                     "min_density=%.15g min_pressure=%.15g min_tau=%.15g min_fv_pressure=%.15g\n",
             s.limited, s.interfaces, s.rescales, s.predictorFallbacks, retries, s.minDensity,
             s.minPressure, s.minTau, s.minPredictorPressure);
+    if (bounded(policy))
+        std::printf("bound_cuts=%zu bound_repairs=%zu bound_failures=%zu shortfall=%.15g\n",
+            s.boundCuts, s.boundRepairs, s.boundFailures, s.maxBoundShortfall);
     std::printf("steps=%d mass=%.15g energy=%.15g\n", step.cycle, final.getDensity(), final.getEnergy());
 }
 

@@ -27,6 +27,7 @@
 namespace problems {
 
 void runRadiationPlane(Run const& run);
+void runPressureTubeAmr(Run const& run);
 
 namespace {
     using namespace slab;
@@ -365,7 +366,12 @@ void runLiteratureRadiation(Run const& run) {
         key == "dusty_shell"                   ? Test::dust :
                                throw std::invalid_argument("Unknown radiation benchmark");
     Setup p(test, getOptions().run.mode);
-    if (test == Test::pulse && (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree")) {
+    if (test == Test::tube && (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree")) {
+        runPressureTubeAmr(run);
+        return;
+    }
+    if ((test == Test::pulse || test == Test::wave) &&
+        (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree")) {
         int const degree = run.name.ends_with("_m3") ? 3 : run.name.ends_with("_m2") ? 2 : 1;
         advected_pulse::adaptive(run, degree, p);
         return;

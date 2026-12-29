@@ -205,6 +205,7 @@ class OwnerDrag {
 
     template <bool gas>
     void solveFine(Tile const &root, std::span<Leaf const> group, auto const &fn) {
+        std::vector<std::size_t> scratch;
         auto const sample = [&](int p, int i, double volume, double const *in, double *out) {
             if constexpr (gas) {
                 auto const g = in ? Mean(Values(in, 5)) : gasMean(p, i);
@@ -215,8 +216,11 @@ class OwnerDrag {
                     out[3] = next.heat;
                 } else gasChange_[p][i] = next;
             } else {
-                for (std::size_t k = 0; k < rates_.size(); ++k) {
-                    auto const u = in ? readBin(in + 4 * k) : dust_.cell(p, i)[k];
+                auto const get = [&](auto k) {
+                    return in ? readBin(in + 4 * k) : dust_.cell(p, i)[k];
+                };
+                for (auto k : rates_.order(get, scratch)) {
+                    auto const u = get(k);
                     Vector next{};
                     fn(u, k, volume, next);
                     if (out) std::copy_n(next.begin(), 3, out + 3 * k);
@@ -381,7 +385,8 @@ class OwnerDrag {
         if (same) {
             visit([&](Mean const &g, double, auto const &apply) {
                 drag_detail::gasCell(g, rates_, true, [&](auto const &fn) {
-                    for (std::size_t k = 0; k < rates_.size(); ++k) {
+                    std::vector<std::size_t> scratch;
+                    for (auto k : rates_.order(get, scratch)) {
                         auto const u = get(k);
                         Vector next{};
                         fn(u, k, 1., next);

@@ -13,6 +13,7 @@
 
 #include "amr_ensman.hpp"
 #include "amr_equilibrium_sphere.hpp"
+#include "amr_planar_radiation.hpp"
 #include "benchmark_slab.hpp"
 #include "constants.hpp"
 #include "ensman.hpp"
@@ -258,8 +259,19 @@ namespace {
     }
 }    // namespace
 
+// Keep the shared planar HPX action in this translation unit only.
+void runPressureTubeAmr(Run const& run) {
+    planar::adaptive(run, planar::Model::tube);
+}
+
 void runEnsman(Run const& run) {
     auto const problem = select(run.name);
+    if ((problem == ensman::Case::subcritical || problem == ensman::Case::supercritical) &&
+        (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree")) {
+        planar::adaptive(run, problem == ensman::Case::subcritical ?
+            planar::Model::subcritical : planar::Model::supercritical);
+        return;
+    }
     if ((problem == ensman::Case::heating || problem == ensman::Case::cooling) &&
         (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree")) {
         int const degree = run.name.ends_with("_m3") ? 3 : run.name.ends_with("_m2") ? 2 : 1;

@@ -108,9 +108,10 @@ void Radiation::populateRegion(std::vector<Packet>& destination, Grid const&, si
     }
 }
 
-void Radiation::classifySubcell(Grid& grid, Diagnostics* diagnostics) {
+void Radiation::classifySubcell(Grid& grid, Diagnostics* diagnostics, Grid const* oldMesh) {
     // Each remap reads only its own old reservoir. Save just the geometry.
-    auto const previous = grid.diffusionRegion;
+    std::vector<DiffusionRegion> previous;
+    if (!oldMesh) previous = grid.diffusionRegion;
     for (size_t cell = 0; cell < grid.size(); ++cell) {
         grid.diffusionRegion[cell] = reconstructDiffusionRegion(grid, config_, cell);
         grid.diffusion[cell] =
@@ -143,12 +144,12 @@ void Radiation::classifySubcell(Grid& grid, Diagnostics* diagnostics) {
             work[cell] = radiation_frame::dot(frameVelocity_[cell], momentum[cell]);
             if (config_.hydro) {
                 work[cell] += radiation_frame::dot(momentum[cell], momentum[cell]) /
-                    (2.0 * grid.gas[cell].density * grid.volume);
+                    (2.0 * grid.gas[cell].density * grid.cellVolume(cell));
             }
             converted[cell] -= work[cell];
             bool admissible = converted[cell] >= Energy{} && units::isfinite(converted[cell]) &&
                 admissibleProjection(grid.gas[cell], config_, frameVelocity_[cell], work[cell],
-                    momentum[cell], grid.volume);
+                    momentum[cell], grid.cellVolume(cell));
             for (auto const& face : faces_[cell]) {
                 if (face.coupled || (face.other < 0 && config_.boundary != Boundary::outflow)) {
                     continue;
@@ -187,95 +188,85 @@ void Radiation::classifySubcell(Grid& grid, Diagnostics* diagnostics) {
             }
         }
     }
-    // Retain exactly the old/new overlap. Newly uncovered old diffusion volume
-    // becomes a packet census; packets inside newly covered volume isotropize.
-    std::vector<cut_cell::Polyhedron> released(grid.size());
-    std::vector<Energy> releasedEnergy(grid.size());
-    for (size_t cell = 0; cell < grid.size(); ++cell) {
-        double const oldFraction = previous[cell].fraction;
-        double const newFraction = diffusionFraction(grid, cell);
-        Volume overlap{};
-        if (oldFraction > 0.0) {
-            auto const& oldGeometry = previous[cell];
-            auto const& newGeometry = grid.diffusionRegion[cell];
-            bool const identical = oldFraction == newFraction &&
-                oldGeometry.cut == newGeometry.cut &&
-                (!oldGeometry.cut ||
-                    (oldGeometry.plane.normal == newGeometry.plane.normal &&
-                        oldGeometry.plane.offset == newGeometry.plane.offset));
-            cut_cell::Polyhedron oldRegion;
-            if (identical || newFraction >= 1.0) {
-                overlap = oldFraction * grid.volume;
-            } else {
-                oldRegion = cut_cell::box(cellLower(grid, cell), grid.h);
-                if (oldGeometry.cut) {
-                    oldRegion = cut_cell::clip(oldRegion, oldGeometry.plane);
-                }
-                if (newFraction <= 0.0) {
-                    released[cell] = std::move(oldRegion);
-                } else {
-                    overlap = cut_cell::volume(
-                        cut_cell::clip(oldRegion, grid.diffusionRegion[cell].plane));
-                    released[cell] =
-                        cut_cell::clip(oldRegion, grid.diffusionRegion[cell].plane.flipped());
-                }
-            }
-            // Difference of volumes keeps the energy partition exact even
-            // when complementary polyhedron sums differ at machine precision.
-            Volume removed = oldFraction * grid.volume - overlap;
-            Volume const roundoff = 256.0 * std::numeric_limits<double>::epsilon() * grid.volume;
-            if ((removed < Volume{} && removed >= -roundoff) ||
-                (removed <= roundoff && cut_cell::volume(released[cell]) == Volume{})) {
-                removed = Volume{};
-                overlap = oldFraction * grid.volume;
-            }
-            if (removed < Volume{}) {
-                std::ostringstream detail;
-                detail.precision(17);
-                detail << "negative cut-cell remap volume: cell=" << cell
-                       << ", old f=" << oldFraction << ", new f=" << newFraction
-                       << ", overlap/V=" << static_cast<double>(overlap / grid.volume)
-                       << ", old geometry/V="
-                       << static_cast<double>(cut_cell::volume(oldRegion) / grid.volume)
-                       << ", released geometry/V="
-                       << static_cast<double>(cut_cell::volume(released[cell]) / grid.volume)
-                       << ", removed/V=" << static_cast<double>(removed / grid.volume)
-                       << ", tolerance/V=" << static_cast<double>(roundoff / grid.volume)
-                       << "; old plane n=(" << oldGeometry.plane.normal[0] << ','
-                       << oldGeometry.plane.normal[1] << ',' << oldGeometry.plane.normal[2]
-                       << "), offset=" << oldGeometry.plane.offset.value() << "; new plane n=("
-                       << newGeometry.plane.normal[0] << ',' << newGeometry.plane.normal[1] << ','
-                       << newGeometry.plane.normal[2]
-                       << "), offset=" << newGeometry.plane.offset.value();
-                Position const lower = cellLower(grid, cell);
-                detail << "; lower=(" << lower[0].value() << ',' << lower[1].value() << ','
-                       << lower[2].value() << "), h=(" << grid.h[0].value() << ','
-                       << grid.h[1].value() << ',' << grid.h[2].value() << ") cm";
-                throw std::runtime_error(detail.str());
-            }
-            releasedEnergy[cell] = grid.radiation[cell] * removed;
-        }
-        grid.radiation[cell] = newFraction > 0.0 ?
-            (grid.radiation[cell] * overlap + converted[cell]) / (newFraction * grid.volume) :
-            EnergyDensity{};
-        if (diagnostics && newFraction > 0.0) {
-            exchange(grid, config_, cell, frameVelocity_[cell], work[cell], momentum[cell],
-                *diagnostics);
-        }
-    }
+    // Convert only the old diffusion fragment outside the new half-space.
+    // When a family collapses the eight reservoirs can have distinct
+    // intensities and planes. Integrate each before averaging anything.
     std::erase_if(packets_, [&](Packet const& packet) {
         return containsDiffusion(grid, packet.cell, packet.position);
     });
     for (size_t cell = 0; cell < grid.size(); ++cell) {
-        Energy const energy = releasedEnergy[cell];
-        if (!(energy > Energy{})) {
-            continue;
-        }
+        auto const& region = grid.diffusionRegion[cell];
+        Volume const volume = grid.cellVolume(cell);
         size_t const first = packets_.size();
-        populateRegion(packets_, grid, cell, released[cell], energy, Time{}, false, 7 * step_ + 1);
-        if (!diagnostics) {
-            continue;
+        Energy retained{}, energy{};
+        auto project = [&](size_t src, unsigned piece) {
+            auto const& source = oldMesh ? *oldMesh : grid;
+            auto const& old = oldMesh ? source.diffusionRegion[src] : previous[src];
+            if (old.fraction == 0. || source.radiation[src] == EnergyDensity{}) return;
+            // A balanced remap only splits or joins one octet at a time.
+            bool const refine = source.level(src) < grid.level(cell);
+            Volume const base = refine ? volume : source.cellVolume(src);
+            Volume occupied = old.fraction * base;
+            bool const samePlane = old.cut && region.cut &&
+                old.plane.normal == region.plane.normal && old.plane.offset == region.plane.offset;
+            cut_cell::Polyhedron fragment;
+            if ((refine && old.cut) || (region.fraction < 1. && !samePlane)) {
+                fragment = refine ? cut_cell::box(cellLower(grid, cell), grid.spacing(cell)) :
+                    cut_cell::box(cellLower(source, src), source.spacing(src));
+                if (old.cut) {
+                    fragment = cut_cell::clip(fragment, old.plane);
+                    if (refine) occupied = cut_cell::volume(fragment);
+                }
+            }
+            if (occupied == Volume{}) return;
+            Volume overlap = occupied;
+            if (region.fraction == 0.) {
+                overlap = Volume{};
+            } else if (region.cut && !samePlane) {
+                overlap = cut_cell::volume(cut_cell::clip(fragment, region.plane));
+                fragment = cut_cell::clip(fragment, region.plane.flipped());
+            }
+            Volume removed = occupied - overlap;
+            Volume const tolerance = 256. * std::numeric_limits<double>::epsilon() * base;
+            if (removed < -tolerance || !units::isfinite(removed))
+                throw std::runtime_error("invalid cut-cell remap overlap");
+            if (removed < Volume{} ||
+                (removed <= tolerance && cut_cell::volume(fragment) == Volume{})) {
+                removed = Volume{};
+                overlap = occupied;
+            }
+            retained += source.radiation[src] * overlap;
+            Energy const release = source.radiation[src] * removed;
+            if (release > Energy{}) {
+                // Distinct histories for each old sibling in one new leaf.
+                uint64_t const salt = (7 * step_ + (oldMesh ? 4 : 1)) ^ (piece ? mix(piece) : 0);
+                populateRegion(packets_, grid, cell, fragment, release, Time{}, false, salt);
+                energy += release;
+            }
+        };
+        if (!oldMesh) {
+            project(cell, 0);
+        } else {
+            auto const& leaf = grid.mesh->leaves[cell];
+            auto const src = oldMesh->mesh->locate(leaf.index, leaf.level);
+            if (oldMesh->level(src) <= leaf.level) {
+                project(src, 0);
+            } else {
+                for (unsigned octant = 0; octant < 8; ++octant) {
+                    auto key = leaf.index;
+                    for (int axis = 0; axis < 3; ++axis)
+                        key[axis] = 2 * key[axis] + int((octant >> axis) & 1u);
+                    project(oldMesh->mesh->locate(key, leaf.level + 1), octant + 1);
+                }
+            }
         }
+        grid.radiation[cell] = region.fraction > 0. ?
+            (retained + converted[cell]) / (region.fraction * volume) : EnergyDensity{};
+        if (diagnostics && region.fraction > 0.) {
+            exchange(grid, config_, cell, frameVelocity_[cell], work[cell], momentum[cell],
+                *diagnostics);
+        }
+        if (!diagnostics || energy == Energy{}) continue;
         Energy labEnergy{};
         MomentumVector recoil{};
         for (size_t n = first; n < packets_.size(); ++n) {
@@ -285,8 +276,8 @@ void Radiation::classifySubcell(Grid& grid, Diagnostics* diagnostics) {
             }
         }
         if (!admissibleProjection(grid.gas[cell], config_, frameVelocity_[cell], energy - labEnergy,
-                recoil, grid.volume)) {
-            Mass const mass = grid.gas[cell].density * grid.volume;
+                recoil, grid.cellVolume(cell))) {
+            Mass const mass = grid.gas[cell].density * grid.cellVolume(cell);
             Energy const linear = labEnergy + radiation_frame::dot(frameVelocity_[cell], recoil);
             Momentum const norm = units::hypot(recoil[0], recoil[1], recoil[2]);
             auto const rootQuadratic = norm / sqrt(2.0 * mass);
@@ -307,7 +298,7 @@ void Radiation::classifySubcell(Grid& grid, Diagnostics* diagnostics) {
                 }
             }
             if (!admissibleProjection(grid.gas[cell], config_, frameVelocity_[cell],
-                    energy - labEnergy, recoil, grid.volume)) {
+                    energy - labEnergy, recoil, grid.cellVolume(cell))) {
                 throw std::runtime_error("cut-cell remap recoil exceeds material limits");
             }
             ++diagnostics->censusRecoilCorrections;

@@ -29,6 +29,7 @@
 
 #include "amr_collectives.hpp"
 #include "amr_launch.hpp"
+#include "amr_parallel.hpp"
 #include "amr_poisson.hpp"
 #ifdef OCTOII_CUDA
 #include "cuda_slab_poisson.hpp"
@@ -141,6 +142,9 @@ struct PeriodicPoisson::Impl {
     double const gradientScale = h >= std::numeric_limits<double>::min() ? 0.5 / h : 0.;
     bool wide = gravity::detail::needsWideGradient(h);
     bool treeReduction = false, spreadOwners = false;
+    enum class Smoothing { full, fine, one };
+    Smoothing smoothing = Smoothing::full;
+    bool pairColors = false;
     int coarseLimit = 0;
     double background = 0;
     std::vector<Level> levels;
@@ -214,36 +218,24 @@ struct PeriodicPoisson::Impl {
     }
 
 #include "amr_poisson_channels.ipp"
+#include "amr_poisson_paired.ipp"
 
     template <bool isolated>
     void smooth(Level &level, int sweeps, bool reverse = false) {
-        int const m = level.slabs.n;
+        if (pairColors && level.slabs.active > 2) {
+            for (int pass = 0; pass < sweeps; ++pass)
+                pairedSweep<isolated>(level);
+            return;
+        }
         int const planes = level.x.size();
         for (int pass = 0; pass < 2 * sweeps; ++pass) {
             int const color = (pass & 1) ^ reverse;
-            auto const update = [&](int i) {
-                for (int j = 0; j < m; ++j) {
-                    for (int k = (level.x.first + i + j + color) & 1; k < m; k += 2) {
-                        auto const p = level.at(i, j, k);
-                        level.phi[p] = level.stencil<isolated>(i, j, k, p) * (1. / 6.);
-                    }
-                }
-            };
-            // The even periodic stencil reads only the opposite color.
-            // Finish the outgoing faces first and join before changing color.
-            auto const interior = [&] {
-                for (int i = 1; i < planes - 1; ++i) {
-                    update(i);
-                }
-            };
+            auto const interior = [&] { level.relax<isolated>(1, planes - 1, color); };
             if (planes) {
-                update(0);
-                if (planes > 1) {
-                    update(planes - 1);
-                }
-                if (level.slabs.active == 1) {
-                    interior();
-                }
+                if (level.slabs.active == 1)
+                    level.relax<isolated>(0, planes, color);
+                else
+                    level.relax<isolated>(planes > 1 ? -1 : 0, 1, color);
             }
             if constexpr (isolated)
                 level.reflect();
@@ -473,7 +465,13 @@ struct PeriodicPoisson::Impl {
             }
             return;
         }
-        smooth<isolated>(level, 2);
+        // Coarse sources change on every descent. The fine source and
+        // its isolated boundary samples stay fixed for the entire solve.
+        if (depth)
+            level.refresh = true;
+        int const sweeps = smoothing == Smoothing::one ||
+            (smoothing == Smoothing::fine && !depth) ? 1 : 2;
+        smooth<isolated>(level, sweeps);
         auto &coarse = levels[depth + 1];
         bool const local = aligned(level, coarse);
         auto const output = local ? Write(coarse.rhs) : Write(scratch);
@@ -493,7 +491,7 @@ struct PeriodicPoisson::Impl {
             redistribute(coarse, true);
             level.prolong<isolated>(scratch, coarse.reflection);
         }
-        smooth<isolated>(level, 2, fixed != 0);
+        smooth<isolated>(level, sweeps, fixed != 0);
     }
 
     // The serial route carries the running sum between slabs. The tree
@@ -708,7 +706,23 @@ struct PeriodicPoisson::Impl {
                 // Preserve serial particle/restart sums by default. The
                 // separate CUDA redistribution still uses consecutive IDs.
                 control[1] = !gpu && select("OCTOII_POISSON_REDUCTION", "tree", "ordered", isolated);
-                control[2] = !gpu && select("OCTOII_POISSON_PLACEMENT", "spaced", "compact", true);
+                // Pack the policy in the existing four-value vote. Fixed
+                // adjoint cycles and CUDA retain their exact schedules.
+                int flags = !gpu && select("OCTOII_POISSON_PLACEMENT", "spaced", "compact", true);
+                if (!gpu && !fixed) {
+                    if (select("OCTOII_POISSON_HALO", "paired", "color", true))
+                        flags |= 2;
+                    if (auto const *mode = std::getenv("OCTOII_POISSON_SMOOTH")) {
+                        std::string_view const name(mode);
+                        if (name == "fine")
+                            flags |= 4;
+                        else if (name == "one")
+                            flags |= 8;
+                        else if (name != "full")
+                            throw std::invalid_argument("OCTOII_POISSON_SMOOTH must be full, fine or one");
+                    }
+                }
+                control[2] = flags;
             } catch (...) {
                 failure = std::current_exception();
                 control[3] = 1;
@@ -722,7 +736,10 @@ struct PeriodicPoisson::Impl {
         }
         coarseLimit = int(control[0]);
         treeReduction = control[1] != 0;
-        spreadOwners = control[2] != 0;
+        int const flags = int(control[2]);
+        spreadOwners = flags & 1;
+        pairColors = flags & 2;
+        smoothing = static_cast<Smoothing>(flags >> 2);
     }
 
     void prepareCoarse() {
@@ -785,6 +802,12 @@ struct PeriodicPoisson::Impl {
                 for (auto &level : levels)
                     level.reflection = double(level.slabs.n - n) / (level.slabs.n + n);
             }
+        }
+        fine.refresh = true;
+        if (!fixed && !gpu) {
+            auto const workers = patchWorkers();
+            for (auto &level : levels)
+                level.workers = workers;
         }
         double const tolerance = 1.e-11 * norm;
         for (int step = 1; step <= (fixed ? fixed : 50); ++step) {

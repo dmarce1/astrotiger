@@ -26,6 +26,7 @@ OXYGEN = ("equilibrium_co_fraction", "equilibrium_oh_fraction", "equilibrium_h2o
 OXYGEN_IONS = tuple(f"equilibrium_{label}_plus_fraction" for label in ("co", "oh", "h2o", "h3o"))
 D_OXYGEN_IONS = tuple(f"equilibrium_{label}_plus_fraction" for label in
                       ("od", "hdo", "d2o", "h2do", "hd2o", "d3o"))
+FORMYL = ("equilibrium_hco_plus_fraction", "equilibrium_dco_plus_fraction")
 D_OXYGEN = ("equilibrium_od_fraction", "equilibrium_hdo_fraction", "equilibrium_d2o_fraction")
 # The two Sod fronts coincide with stripe boundaries at x = 1/4 and 3/4.
 COMPOSITION = "--hydro.composition=H2,He-4,H+,{{0.5,H-1},{0.5,He-4}}"
@@ -462,6 +463,8 @@ def check_deuterated_oxygen(driver, root, ions=False, heavy_ions=False):
                 "--hydro.composition=HDO")[-1]
     with h5py.File(fixed.with_suffix("").with_suffix(".silo"), "r") as a, \
             h5py.File(local.with_suffix("").with_suffix(".silo"), "r") as b:
+        if any(name in b for name in FORMYL):
+            raise AssertionError("Formyl ions unexpectedly enabled")
         if not ions and any(name in b for name in OXYGEN_IONS):
             raise AssertionError("Oxygen ions unexpectedly enabled")
         extra = OXYGEN_IONS[1:] if ions else ()
@@ -533,6 +536,64 @@ def check_deuterated_oxygen(driver, root, ions=False, heavy_ions=False):
             raise AssertionError("Molecules exceed local H or D inventory")
 
 
+def check_formyl(driver, root):
+    base = ["--run.problem=sod", "--hydro.eos=helmholtz", "--hydro.integrator=rk",
+            "--hydro.densityUnit=1e-4", "--hydro.velocityUnit=2e5", "--hydro.sahaH2=true",
+            "--hydro.sahaDeuterium=true", "--hydro.sahaOxygenMolecules=true",
+            "--hydro.sahaFormylIons=true", "--output.interval=0", "--checkpoint.interval=1"]
+    start = [*base, "--run.finalTime=.00001"]
+    h, d, c, o = 1.008, 2.01410177812, 12.011, 15.999
+    # A single local species with equal numbers of both formyl ions.
+    mh, md = h + c + o, d + c + o
+    m = mh + md
+    fixed = run(driver, root / "formyl_fixed", *start,
+                f"--hydro.sahaMixture={h/m}:{h}:1,{d/m}:{d}:1,{2*c/m}:{c}:6,{2*o/m}:{o}:8")[-1]
+    labels = "{{" + str(mh/m) + ",HCO+},{" + str(md/m) + ",DCO+}}"
+    local = run(driver, root / "formyl_local", *start, "--hydro.sahaMixture=local",
+                f"--hydro.composition={labels}")[-1]
+    with h5py.File(fixed.with_suffix("").with_suffix(".silo"), "r") as a, \
+            h5py.File(local.with_suffix("").with_suffix(".silo"), "r") as b:
+        for name in (*FORMYL, *OXYGEN, FIELD, H2, HD, D2):
+            values = quadvar(a, name)
+            np.testing.assert_allclose(quadvar(b, name), values, rtol=1.e-8, equal_nan=False)
+            if not (np.all(values > 0) and np.ptp(values) > 0):
+                raise AssertionError(f"Expected varying {name} for mixed formyl ions")
+
+    labels = "HCO+,DCO+,HDO,CO"
+    mesh = [*base, "--amr.layout=octree", "--amr.levels=1", "--amr.blockSize=4",
+            "--grid.cellsPerAxis=28", "--amr.subcycle=true", "--hydro.sahaMixture=local",
+            f"--hydro.composition={labels}"]
+    first = run(driver, root / "formyl_amr", *mesh, "--run.finalTime=.00001")[-1]
+    last = run(driver, root / "formyl_restart", *mesh, "--run.finalTime=.00002",
+               f"--checkpoint.restart={first}")[-1]
+    with h5py.File(last, "r") as state, h5py.File(last.with_suffix("").with_suffix(".silo"), "r") as silo:
+        assert state.attrs["helmholtz_zbar"] == -148
+        assert state["species_composition"][:].tobytes() == labels.encode("ascii")
+
+        def field(name):
+            if name not in silo:
+                raise AssertionError(f"Missing AMR {name}")
+            return np.concatenate([quadvar(silo[f"patch{i}"], name) for i in range(len(state["patches"]))])
+
+        s = state["species"][:]
+        water = s[2] / (h + d + o)
+        nh, nd = s[0] / mh + water, s[1] / md + water
+        nc = s[0] / mh + s[1] / md + s[3] / (c + o)
+        no = nc + water
+        fh, fd = (field(name) for name in FORMYL)
+        for values, isotope in ((fh, nh), (fd, nd)):
+            if not (np.all(values >= 0) and np.any(values > 0)):
+                raise AssertionError("Missing formyl ions on restart")
+            np.testing.assert_array_equal(values[(isotope == 0) | (nc == 0)], 0.)
+        co, oh, h2o = (field(name) for name in OXYGEN)
+        if np.any(co + fh + fd + oh + h2o > 1 + 1.e-12) or np.any(no * (co + fh + fd) > nc + 1.e-12):
+            raise AssertionError("Formyl chemistry exceeds C or O inventory")
+        used_h = (nh + nd) * (field(H2) + field(HD)/2) + no * (fh + oh + 2*h2o)
+        used_d = (nh + nd) * (field(D2) + field(HD)/2) + no * fd
+        if np.any(used_h > nh + 1.e-12) or np.any(used_d > nd + 1.e-12):
+            raise AssertionError("Formyl chemistry exceeds H or D inventory")
+
+
 def check_distributed(args, root, mode):
     from check_hpx_patches import traffic
     from check_species_hpx import checkpoints, compare, hpx_command
@@ -548,6 +609,8 @@ def check_distributed(args, root, mode):
         cases = (("CO,OH,H2O", [25 / 96, 1 / 24, 25 / 96]),)
     if mode == "oxygen_ions":
         cases = (("CO+,H2O+,H3O+", [25 / 96, 1 / 24, 25 / 96]),)
+    if mode == "formyl":
+        cases = (("HCO+,CO,DCO+", [25 / 96, 1 / 24, 25 / 96]),)
     if mode == "heavy_ions":
         cases = (("H2DO+,HD2O+,D3O+", [25 / 96, 1 / 24, 25 / 96]),)
     if mode == "hdo":
@@ -558,7 +621,9 @@ def check_distributed(args, root, mode):
                    "--amr.layout=octree", "--amr.levels=1", "--amr.subcycle=true",
                    "--output.interval=0", "--checkpoint.interval=1"]
         restart = mode == "saha" and len(masses) > 1
-        if mode in ("oxygen", "hdo", "oxygen_ions", "heavy_ions"):
+        if mode in ("oxygen", "hdo", "oxygen_ions", "heavy_ions", "formyl"):
+            if mode == "formyl":
+                options.append("--hydro.sahaFormylIons=true")
             if mode == "heavy_ions":
                 options.append("--hydro.sahaDeuteratedOxygenIons=true")
             if mode in ("oxygen_ions", "heavy_ions"):
@@ -631,7 +696,8 @@ if __name__ == "__main__":
         check_deuterated_oxygen(args.driver, root)
         check_deuterated_oxygen(args.driver, root, ions=True)
         check_deuterated_oxygen(args.driver, root, ions=True, heavy_ions=True)
+        check_formyl(args.driver, root)
         if args.launcher:
             for mode in ("full", "saha", "h2", "hd", "ions", "dions", "hydrides", "lithium",
-                         "oxygen", "hdo", "oxygen_ions", "heavy_ions"):
+                         "oxygen", "hdo", "oxygen_ions", "heavy_ions", "formyl"):
                 check_distributed(args, root, mode)

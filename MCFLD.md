@@ -71,6 +71,35 @@ driver checks gas plus radiation plus losses through the boundary and work
 on prescribed motion against initial energy plus the injected source.
 Interface transfers are internal to this sum.
 
+## Restarting a hybrid run
+
+With `output.enabled=true`, set `checkpoint.interval` to a positive number
+of root steps. The driver writes `mcfld_checkpoint_N.bin` at that cadence
+and at completion. Zero disables checkpoint writes. This example restarts
+an adaptive CPU run from the first accepted root step.
+
+```sh
+./build/octoII --run.problem=mcfld --grid.cellsPerAxis=4 --amr.levels=1 --mcfld.subcellInterface=true --run.finalTime=.04 --output.enabled=true --checkpoint.interval=1
+./build/octoII --run.problem=mcfld --grid.cellsPerAxis=4 --amr.levels=1 --mcfld.subcellInterface=true --run.finalTime=.06 --checkpoint.restart=mcfld_checkpoint_1.bin
+```
+
+Keep the same physics, packet sampling, seed, mesh and regrid controls.
+`run.finalTime` is the new absolute endpoint in light crossing times.
+To reproduce an uninterrupted trajectory, choose a checkpoint on that
+trajectory. Ending a prefix with a shorter last step changes the time grid.
+A restart can change the number of HPX localities and `amr.partition`.
+The console writes a single versioned binary file at an accepted endpoint.
+It contains the ordered live census with random states, leaf topology,
+material and radiation fields, frozen extinction and cut geometry, clocks
+and cumulative diagnostics. Placement and communication caches are rebuilt
+for the new runtime. This uses the production composite grid and census
+on the console. It does not persist the private owner-resident IMC pilot.
+
+The reader checks the format, settings, sizes, checksum, grid, energy
+budget and packet moments before installing the state. A failed load
+leaves the previous solution intact. Files require little-endian IEEE
+binary64. The checksum detects accidental corruption.
+
 ## Adaptive meshes
 
 Set `amr.levels` to 1–6. MCFLD uses a cell-centered octree with one cell per
@@ -93,8 +122,11 @@ of zero keeps the original uniform mesh. The examples below use the CPU.
   already spans four or more fine steps. An explicit `amr.regridInterval`
   counts root steps. Zero freezes the initial hierarchy.
 * Refinement copies conserved averages. Eight siblings can merge when
-  all jumps are below one quarter of the tagging threshold and all eight
-  use the same radiation representation. Restriction averages gas mass,
+  all jumps are below one quarter of the tagging threshold. Whole-leaf
+  transport also requires a common radiation representation. In cut-cell
+  mode the remap clips the old diffusion volume against each target leaf
+  and its new plane. Only the uncovered portion emits new packets. Each
+  old sibling contributes its own energy. Restriction averages gas mass,
   momentum, total energy and diffusion energy by volume. Unresolved kinetic
   energy becomes heat. Photons retain their positions, directions, weights
   and random streams. The solver locates them in the new leaves and
@@ -108,8 +140,15 @@ of zero keeps the original uniform mesh. The examples below use the CPU.
   symmetric. Leakage samples the emitting subface. A crossing photon
   selects its destination from its two transverse coordinates.
 * The adaptive gas step uses piecewise constant face states and SSP RK2.
-  Material opacity is constant within each leaf. The planar cut-cell option
-  is available on the uniform CPU mesh only.
+  On the CPU, `mcfld.subcellInterface=true` enables planar cuts on both
+  mesh types. The material law uses a limited linear reconstruction of
+  extinction, with area-weighted neighbors across level changes. Prescribed
+  leaf opacities are piecewise constant. The gas flux uses the full subface.
+  Radiation pressure and advection use the common diffusion aperture.
+  As in the [AMReX embedded boundary geometry](https://amrex-codes.github.io/amrex/docs_html/EB.html),
+  volume and open face area enter separately. These cuts separate two
+  radiation representations inside the gas, with packet exchange across
+  exposed faces and internal planes.
 
 The adaptive CSV appends `level,dx,volume` to each row. Sum each energy
 density times the volume on **that row**. Rows contain leaves only, and
@@ -137,7 +176,9 @@ Set `amr.subcycle=false` to advance all leaves together.
 * [Packets](src/mcfld/radiation.cpp) can cross many levels in one flight.
   All packets, thin-cell emission and exchange, and hybrid leakage share
   the finest clock. The transport mask stays fixed until synchronization.
-  Thick-cell emission and absorption use the local level interval.
+  Fully diffusive leaves use the local level interval for emission and
+  absorption. Both fragments of a cut leaf share the finest clock because
+  they exchange energy with the same material reservoir.
 * Each [diffusion face](src/mcfld/diffusion.cpp) advances on the finer of
   its two clocks. Both rows receive the same time-integrated conductance.
   A coarse cell can therefore receive interface energy between its local
@@ -163,7 +204,7 @@ hpxrun.py -l 2 -t 1 -- ./build/octoII --run.problem=mcfld \
 ```
 
 The coordinator owns the complete hierarchy, accepted fields and census,
-handles regridding and replay, and writes the single output file. This
+handles regridding and replay, and writes profiles and checkpoints. This
 limits the problem size to what fits on the coordinator. Each mesh change
 rebuilds an equal-leaf-count partition. Choose `amr.partition=level`
 (default), `domain` (Cartesian order) or `morton` (interleaved coordinates).
@@ -235,7 +276,7 @@ ctest --test-dir build_gpu -R '^McfldCuda[.]' --output-on-failure
 `mcfld.cuda=true` forces both device solvers. Otherwise a CUDA build uses
 [the project-wide backend selection](CUDA.md#selecting-a-device) on whole
 leaves. In `auto` mode the initial leaf count selects the backend for the
-entire run. The uniform cut-cell solver remains on the host. An explicit
+entire run. All cut-cell runs require CPU transport. An explicit
 `mcfld.cuda=true` request fails on a CPU-only
 build or when no suitable device is available. On both mesh types the
 CUDA transport kernel follows histories, including scattering, absorption,
@@ -281,7 +322,8 @@ duration in seconds.
 * The diffusion flux is −c∇E₀/(3σₜ). The two half-cell optical resistances
   determine one common face conductivity. A Jacobi-preconditioned conjugate
   gradient solve checks its true residual. For cut cells the unknown is
-  scaled by the square root of the volume fraction to preserve symmetry.
+  scaled by the square root of the diffusion volume relative to the
+  root-cell volume to preserve symmetry across level changes.
 * The [moving P1/Marshak match](include/mcfld/moving_interface.hpp) uses
   boosted half currents. At rest, for cell optical thickness τ, the transmitted
   fraction is p = 8/(3τ + 4) and the outward leakage speed is q = 2c/(3τ + 4).
@@ -298,7 +340,7 @@ duration in seconds.
 
 MCFLD uses its own finite-volume gas step.
 It does not implement DG transport, reduced light speed, frequency
-groups, self-gravity, or restart. The standalone project's moving
+groups or self-gravity. The standalone project's moving
 self-gravitating star requires additional gravity and initialization machinery.
 
 ## Verification and references

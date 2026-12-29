@@ -83,6 +83,47 @@ void perturb(Grid& grid) {
     }
 }
 
+TEST(McfldSubcycle, ClippedApertureRefluxConservesMassMomentumAndCombinedEnergy) {
+    for (bool subcycle : {false, true}) {
+        auto c = subcycleCase(Boundary::periodic);
+        c.subcycle = subcycle;
+        c.subcellInterface = true;
+        auto grid = nestedGrid(c);
+        perturb(grid);
+        size_t coarse = grid.size();
+        for (size_t i = 0; i < grid.size(); ++i) {
+            bool const fine = grid.level(i) == 1;
+            auto& r = grid.diffusionRegion[i];
+            r.fraction = fine ? .5 : 1.;
+            r.cut = fine;
+            r.plane = cut_cell::Plane({1., 0., 0.}, grid.center(i)[0]);
+            r.centroid = fine ? cut_cell::centroid(diffusionPolyhedron(grid, i)) : grid.center(i);
+            if (grid.adjacent(i, 1, -1).size() == 4) coarse = i;
+        }
+        ASSERT_LT(coarse, grid.size());
+        EXPECT_DOUBLE_EQ(sharedDiffusionArea(grid, c, coarse, 1, -1).value(), .5);
+        auto totals = [&]() {
+            std::array<double, 5> sum{};
+            for (size_t i = 0; i < grid.size(); ++i) {
+                auto const volume = grid.cellVolume(i);
+                auto const& gas = grid.gas[i];
+                sum[0] += (volume * gas.density).value();
+                sum[1] += (volume * (gas.energy +
+                    diffusionFraction(grid, i) * grid.radiation[i])).value();
+                for (int j = 0; j < 3; ++j) sum[j + 2] += (volume * gas.momentum[j]).value();
+            }
+            return sum;
+        };
+        auto const before = totals();
+        Diagnostics d;
+        hydroStep(grid, c, make<Time>(.01), d);
+        EXPECT_EQ(d.hydroLeafSteps, subcycle ? 23u : 15u);
+        auto const after = totals();
+        for (size_t k = 0; k < before.size(); ++k)
+            EXPECT_NEAR(before[k], after[k], 2.e-13);
+    }
+}
+
 TEST(McfldSubcycle, FullyRefinedRootMatchesTwoSynchronizedRkSteps) {
     auto c = subcycleCase(Boundary::periodic, 1);
     auto grid = nestedGrid(c);

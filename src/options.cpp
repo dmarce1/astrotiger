@@ -258,6 +258,7 @@ bool processOptions(int argc, char* argv[]) {
             "include LiH, LiD, LiH+ and LiD+ in molecular Saha equilibrium (requires hydro.sahaDeuterium)")
         ("hydro.sahaOxygenMolecules", withDefault(opts.hydro.sahaOxygenMolecules),
             "include CO, OH and H2O in molecular Saha equilibrium (requires hydro.sahaDeuterium)")
+        ("hydro.sahaFormylIons", withDefault(opts.hydro.sahaFormylIons), "include HCO+ and DCO+ with CO")
         ("hydro.sahaOxygenIons", withDefault(opts.hydro.sahaOxygenIons),
             "include CO+, OH+, H2O+ and H3O+ in molecular Saha equilibrium (requires hydro.sahaOxygenMolecules)")
         ("hydro.sahaDeuteratedOxygenIons", withDefault(opts.hydro.sahaDeuteratedOxygenIons),
@@ -405,9 +406,9 @@ bool processOptions(int argc, char* argv[]) {
         ("lightcone.observerTime", withDefault(opts.lightcone.observerTime), "observation time (0 for finalTime)")
         ("lightcone.interval", withDefault(opts.lightcone.interval), "additional map flush interval in steps (0 off)")
         ("checkpoint.restart", po::value(&opts.checkpoint.restart),
-            "resume hydro, MHD or dark matter from an HDF5 file")
+            "resume hydro, MHD or dark matter from HDF5, or MCFLD from its binary checkpoint")
         ("checkpoint.interval", withDefault(opts.checkpoint.interval),
-            "checkpoint hydro, MHD or particles every N steps and at completion (0 disables)");
+            "checkpoint hydro, MHD, particles or MCFLD every N steps and at completion (0 disables)");
 
     po::options_description settings;
     settings.add(run).add(grid).add(amr).add(physics).add(mcfld).add(output);

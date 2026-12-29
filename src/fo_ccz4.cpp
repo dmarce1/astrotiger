@@ -1,9 +1,11 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <numbers>
 #include <stdexcept>
 
 #include "fo_ccz4.hpp"
+#include "fo_ccz4_constraints.hpp"
 #include "fo_ccz4_metric.hpp"
 #include "fo_ccz4_speed.hpp"
 
@@ -425,7 +427,7 @@ void project(State &u) {
     }
 }
 
-Constraints constraints(State const &u, Gradient const &du) {
+static Constraints geometricConstraints(State const &u, Gradient const &du) {
     Geometry<true> const h(u, du);
     auto const raised = h.raiseBoth(u, at(0, 0));
     double const phi2 = std::exp(2 * u[logPhi]);
@@ -447,6 +449,48 @@ Constraints constraints(State const &u, Gradient const &du) {
         }
     }
     return result;
+}
+
+// H and M have two inverse powers of length. In the extreme tail, change
+// length units before taking any products, including those inside Ricci.
+// This also allows a vacuum residual larger than double to cancel matter.
+static Constraints scaledConstraints(State u, Gradient du, double energy, Vector const &momentum) {
+    using std::numbers::pi;
+    for (int f = firstPde; f < int(u.size()); ++f) {
+        u[f] /= 16;
+        for (auto &d : du) {
+            d[f] /= 256;
+        }
+    }
+    auto r = geometricConstraints(u, du);
+    r.hamiltonian = 256 * (r.hamiltonian - 16 * pi * (energy / 256));
+    for (int i = 0; i < 3; ++i) {
+        r.momentum[i] = 256 * (r.momentum[i] - 8 * pi * (momentum[i] / 256));
+    }
+    return r;
+}
+
+Constraints detail::matterConstraints(State const &u, Gradient const &du, double energy,
+    Vector const &momentum) {
+    using std::numbers::pi;
+    if (energy >= 0x1p1016 || std::abs(u[K]) >= 0x1p511) [[unlikely]] {
+        return scaledConstraints(u, du, energy, momentum);
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (std::abs(momentum[i]) >= 0x1p1016 || std::abs(du[i][K]) >= 0x1p1022) [[unlikely]] {
+            return scaledConstraints(u, du, energy, momentum);
+        }
+    }
+    auto r = geometricConstraints(u, du);
+    r.hamiltonian -= 16 * pi * energy;
+    for (int i = 0; i < 3; ++i) {
+        r.momentum[i] -= 8 * pi * momentum[i];
+    }
+    return r;
+}
+
+Constraints constraints(State const &u, Gradient const &du) {
+    return detail::matterConstraints(u, du, 0., {});
 }
 
 State rhs(State const &u, Gradient const &du, Parameters const &p) {

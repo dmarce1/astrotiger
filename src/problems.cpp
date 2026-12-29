@@ -436,7 +436,7 @@ namespace {
 #define LOCAL_DRIVER(fn) if (p.solve == fn) return {#fn}
         LOCAL_DRIVER(runDiffusion);
         if (p.solve == runEnsman)
-            return {"runEnsman", {}, detail::ensmanSphereFV(name) ? Route::radiationFV : Route::none};
+            return {"runEnsman", {}, detail::ensmanFV(name) ? Route::radiationFV : Route::none};
         LOCAL_DRIVER(runFoCcz4);
         LOCAL_DRIVER(runGrhdPoisson);
         LOCAL_DRIVER(runKerrSchild);
@@ -639,8 +639,6 @@ void run(Options const& options) {
     if (options.hydro.weno() && (name == "dark_matter" || name == "gravity" || name == "scf")) {
         throw std::invalid_argument("WENO requires a transport problem");
     }
-    if (options.gravity.solver == gravity::Method::p3m && options.gravity.darkMatter)
-        throw std::invalid_argument("P3M does not support mixed gas and particles");
     if (name == "dark_matter") {
         if (options.gravity.darkMatter) {
             throw std::invalid_argument("gravity.darkMatter requires an AMR gas problem");
@@ -935,7 +933,7 @@ void run(Options const& options) {
         }
         bool const snapshots = gravity || boundaryFV || periodicDG ||
             (!fixedHydro && p.solve == runHydro) || (!fixedMHD && p.solve == runMHD);
-        if (!snapshots && !resident && !request.restart.empty()) {
+        if (!snapshots && !resident && p.solve != runMcfld && !request.restart.empty()) {
             throw std::invalid_argument("Checkpoint restart is unavailable for " + name);
         }
         if (!snapshots && !literatureHydro && !volumeRad && !star && !blackHole && request.outputEvery) {

@@ -718,17 +718,9 @@ ctest --test-dir "$work/build" --no-tests=error --output-on-failure \
 | --- | ---: | --- |
 | BinsWrite | 2 | Write leaf and mean checkpoints, veto and retry dust migration |
 | BinsOne | 1 | Repeat both runs from time zero and compare both checkpoints bitwise |
-| BinsResume | 1 | Restore with reversed input definitions, finish after the pending regrid and reject an incompatible raw table |
+| BinsResume | 1 | Restore directly into reversed slots, reject a changed radius and finish after the pending regrid |
 | BinsOrder | 2 | Trace the first step, evolve reversed inputs in physical order and compare every coefficient at both checkpoints |
-
-To reproduce the original failure, run the unsorted control separately
-in the writer's directory. `BinsRaw` retains the $10^{-12}$ absolute
-coefficient gate. It exits with an error on the tested MrCharlie build.
-
-```sh
-(cd "$work/build" && OCTOII_TEST_SITES=2 OCTOII_SLIP=BinsRaw \
-  $two ./amr_dust_slip --hpx:localities=2 --hpx:threads=1 --hpx:use-process-mask)
-```
+| BinsRaw | 2 | Keep the reversed caller slots through production drag and compare bitwise after undoing the permutation at steps 12 and 24 |
 
 The writer saves `bins_{leaf,mean}_{pending,end}.h5` in that directory.
 At equilibrium, gas density, total dust density and sound speed are
@@ -809,8 +801,8 @@ collectives, diagnostics, rejected work and checkpoint I/O.
 
 The one-owner run reproduced the two-owner fields and clock bitwise
 at both checkpoints. Restarting the pending two-owner checkpoint on
-one owner also reproduced the endpoint. An incompatible grain order
-was rejected on restore. A veto on the last owner during dust
+one owner with the requested grains reversed also reproduced the
+endpoint after matching physical slots. A changed radius was rejected. A veto on the last owner during dust
 migration left the pending state unchanged and the retry succeeded.
 Over the second half, drag heat fell from 3.34277e-11 to 3.24325e-11.
 The diagnostic sums depend on grouping by owner, so bitwise comparisons
@@ -820,22 +812,31 @@ apply to the evolved fields and clocks.
 
 [Springel et al. (2021), pp. 41–42](https://arxiv.org/pdf/2010.03567#page=41)
 discuss the importance of summation order when reproducing distributed
-simulations. Here the two grain radii are distinct and immutable. The
-benchmark uses decreasing radius as its internal order, matching the
-original forward run. At initialization the same permutation moves the
-grain table and each cell's complete density and momentum records. The
-comparison applies the inverse permutation to check each caller slot,
-including radius and material density. On restart, map the requested
-definitions before matching the checkpoint. The stored bin order and
-the solver's metadata checks stay intact.
+simulations. The [production drag kernel](../../DUST.md#simultaneous-drag-across-sizes)
+now fixes the order of reductions without moving conserved records.
+The two-owner `BinsRaw` run keeps both the grain definitions and the
+populations in reverse order. It compares each output with its original
+physical counterpart in the writer's checkpoints. This includes the
+gas modes, dust densities and momenta, clocks, mesh geometry and owner
+assignments. It retains the $10^{-12}$ absolute check as well as
+requiring bitwise equality.
 
-This takes one comparison of the grain definitions and at most one
-in-place swap per dust cell. The ordering needs no per-cell indices,
-additional per-step reductions or messages. It applies only to the
-private two-bin driver with distinct radii. The production solver
-still processes its input order.
+`BinsOrder` also traces the first step with and without a benchmark
+swap. Its full run uses the original decreasing-radius swap as a
+control. The printed `canonical` flag identifies this swap. For
+`BinsResume` the caller keeps the reversed table. The reader moves
+each population into its requested slot before any regrid or step.
+The test compares both the pending and final states with the writer's
+checkpoints after undoing only the output permutation. It also checks
+that a changed radius leaves the live state intact.
 
-#### Where the orders diverge
+In the two-owner MrCharlie run, reversing the caller slots without
+a benchmark swap gave zero differences after the first native drag
+update and after the per-bin correction. Both runs matched the
+forward fields bitwise at steps 12 and 24. The checks below retain
+the error measurements from the earlier input-ordered solver.
+
+#### Historical results before fixing production drag
 
 On two MrCharlie owners the unsorted inputs agreed bitwise at
 initialization and after the first gas and dust transport. The first
@@ -845,7 +846,7 @@ $3.15544\times10^{-30}$ and dust momenta by $7.88861\times10^{-31}$.
 Dust densities agreed. The per-bin correction left those four maxima
 unchanged on that step.
 
-The native solve accumulates weighted velocities and dissipation
+The native solve accumulated weighted velocities and dissipation
 in input order. A separate control started from bitwise identical
 native outputs and reversed only the order of the two bin contributions
 to each leaf's energy debit. All four field differences were zero
@@ -857,7 +858,7 @@ forward clock, meshes and every coefficient bitwise at steps 12 and 24
 for both sampling rules. The one-owner replay and two-to-one restart
 also passed. The printed `reverse` flag on the wave fit describes
 internal storage. The permutation rows report whether the reversed
-caller table was mapped into that storage. This change preserves the
+caller table was mapped into that storage. The benchmark swap preserved the
 forward damping, heat and conservation results above.
 
 Only the first-step diagnostic keeps two runs alive side by side.
@@ -866,7 +867,7 @@ it saves one local transported state until the other observer returns.
 The maximum snapshot payload was 958,464 bytes per owner, separate
 from the solver and the mean control's storage above.
 
-#### Unsorted control
+#### Historical unsorted control
 
 The same two-owner wave with the radii and populations reversed
 passed the fit, conservation and work checks for both methods. But

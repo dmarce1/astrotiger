@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 588" width="960" height="588">
+<title>Four-node Queen Bee multigrid profiles on a 256 cubed mesh</title>
+<desc>At 256 total workers, moving from 128 to 64 localities reduces waits for coarse corrections in both cases. The residual scan becomes more expensive.</desc>
+<rect width="960" height="588" fill="#fff"/>
+<g font-family="system-ui, sans-serif" font-size="14" fill="#17334b">
+<text x="25" y="31" font-weight="700" font-size="22">Where multigrid spends time on Queen Bee 4</text>
+<text x="25" y="55" >256³ mesh   /   four nodes   /   average time per locality in the median profiled solve</text>
+<rect x="25.0" y="72" width="14.0" height="14" fill="#196492"></rect>
+<text x="45" y="84" >Stencil work</text>
+<rect x="216.0" y="72" width="14.0" height="14" fill="#16887e"></rect>
+<text x="236" y="84" >Pack, post, replay</text>
+<rect x="407.0" y="72" width="14.0" height="14" fill="#a9cc45"></rect>
+<text x="427" y="84" >Halo wait</text>
+<rect x="598.0" y="72" width="14.0" height="14" fill="#d88227"></rect>
+<text x="618" y="84" >Residual + vote</text>
+<rect x="25.0" y="95" width="14.0" height="14" fill="#905f99"></rect>
+<text x="45" y="107" >Await correction</text>
+<rect x="216.0" y="95" width="14.0" height="14" fill="#c94c68"></rect>
+<text x="236" y="107" >Active transfers</text>
+<rect x="407.0" y="95" width="14.0" height="14" fill="#cbd4dc"></rect>
+<text x="427" y="107" >Other</text>
+<text x="25" y="150" font-weight="700" font-size="17">Periodic wave</text>
+<text x="25" y="181" >32 × 4</text>
+<text x="97" y="181" fill="#54697c">128 cores</text>
+<rect x="195.0" y="164" width="156.5" height="23" fill="#196492"><title>Stencil work 46.72 ms</title></rect>
+<rect x="351.5" y="164" width="97.0" height="23" fill="#16887e"><title>Pack, post, replay 28.96 ms</title></rect>
+<rect x="448.5" y="164" width="26.1" height="23" fill="#a9cc45"><title>Halo wait 7.78 ms</title></rect>
+<rect x="474.6" y="164" width="96.7" height="23" fill="#d88227"><title>Residual + vote 28.86 ms</title></rect>
+<rect x="571.3" y="164" width="28.5" height="23" fill="#905f99"><title>Await correction 8.50 ms</title></rect>
+<rect x="599.8" y="164" width="4.0" height="23" fill="#c94c68"><title>Active transfers 1.19 ms</title></rect>
+<rect x="603.7" y="164" width="35.4" height="23" fill="#cbd4dc"><title>Other 10.57 ms</title></rect>
+<text x="647.13640536822" y="181" font-weight="600">132.6 ms</text>
+<text x="25" y="215" >64 × 2</text>
+<text x="97" y="215" fill="#54697c">128 cores</text>
+<rect x="195.0" y="198" width="154.7" height="23" fill="#196492"><title>Stencil work 46.18 ms</title></rect>
+<rect x="349.7" y="198" width="110.1" height="23" fill="#16887e"><title>Pack, post, replay 32.86 ms</title></rect>
+<rect x="459.8" y="198" width="28.6" height="23" fill="#a9cc45"><title>Halo wait 8.54 ms</title></rect>
+<rect x="488.4" y="198" width="58.4" height="23" fill="#d88227"><title>Residual + vote 17.43 ms</title></rect>
+<rect x="546.8" y="198" width="41.9" height="23" fill="#905f99"><title>Await correction 12.51 ms</title></rect>
+<rect x="588.7" y="198" width="5.4" height="23" fill="#c94c68"><title>Active transfers 1.62 ms</title></rect>
+<rect x="594.1" y="198" width="21.8" height="23" fill="#cbd4dc"><title>Other 6.50 ms</title></rect>
+<text x="623.8759012843051" y="215" font-weight="600">125.6 ms</text>
+<text x="25" y="249" >64 × 4</text>
+<text x="97" y="249" fill="#54697c">256 cores</text>
+<rect x="195.0" y="232" width="73.4" height="23" fill="#196492"><title>Stencil work 21.90 ms</title></rect>
+<rect x="268.4" y="232" width="79.1" height="23" fill="#16887e"><title>Pack, post, replay 23.60 ms</title></rect>
+<rect x="347.5" y="232" width="27.3" height="23" fill="#a9cc45"><title>Halo wait 8.16 ms</title></rect>
+<rect x="374.8" y="232" width="56.0" height="23" fill="#d88227"><title>Residual + vote 16.72 ms</title></rect>
+<rect x="430.8" y="232" width="40.6" height="23" fill="#905f99"><title>Await correction 12.11 ms</title></rect>
+<rect x="471.4" y="232" width="5.0" height="23" fill="#c94c68"><title>Active transfers 1.51 ms</title></rect>
+<rect x="476.4" y="232" width="20.2" height="23" fill="#cbd4dc"><title>Other 6.03 ms</title></rect>
+<text x="504.6120481566825" y="249" font-weight="600">90.0 ms</text>
+<text x="25" y="283" >128 × 2</text>
+<text x="97" y="283" fill="#54697c">256 cores</text>
+<rect x="195.0" y="266" width="61.7" height="23" fill="#196492"><title>Stencil work 18.41 ms</title></rect>
+<rect x="256.7" y="266" width="78.2" height="23" fill="#16887e"><title>Pack, post, replay 23.33 ms</title></rect>
+<rect x="334.8" y="266" width="33.0" height="23" fill="#a9cc45"><title>Halo wait 9.85 ms</title></rect>
+<rect x="367.8" y="266" width="57.4" height="23" fill="#d88227"><title>Residual + vote 17.14 ms</title></rect>
+<rect x="425.3" y="266" width="108.8" height="23" fill="#905f99"><title>Await correction 32.48 ms</title></rect>
+<rect x="534.1" y="266" width="15.0" height="23" fill="#c94c68"><title>Active transfers 4.47 ms</title></rect>
+<rect x="549.0" y="266" width="18.3" height="23" fill="#cbd4dc"><title>Other 5.45 ms</title></rect>
+<text x="575.2947169230051" y="283" font-weight="600">111.1 ms</text>
+<text x="25" y="344" font-weight="700" font-size="17">Isolated sphere</text>
+<text x="25" y="375" >32 × 4</text>
+<text x="97" y="375" fill="#54697c">128 cores</text>
+<rect x="195.0" y="358" width="249.9" height="23" fill="#196492"><title>Stencil work 74.59 ms</title></rect>
+<rect x="444.9" y="358" width="117.4" height="23" fill="#16887e"><title>Pack, post, replay 35.05 ms</title></rect>
+<rect x="562.3" y="358" width="19.6" height="23" fill="#a9cc45"><title>Halo wait 5.86 ms</title></rect>
+<rect x="581.9" y="358" width="199.6" height="23" fill="#d88227"><title>Residual + vote 59.57 ms</title></rect>
+<rect x="781.5" y="358" width="34.2" height="23" fill="#905f99"><title>Await correction 10.21 ms</title></rect>
+<rect x="815.7" y="358" width="6.2" height="23" fill="#c94c68"><title>Active transfers 1.86 ms</title></rect>
+<rect x="821.9" y="358" width="32.6" height="23" fill="#cbd4dc"><title>Other 9.72 ms</title></rect>
+<text x="862.5020592512275" y="375" font-weight="600">196.9 ms</text>
+<text x="25" y="409" >64 × 2</text>
+<text x="97" y="409" fill="#54697c">128 cores</text>
+<rect x="195.0" y="392" width="253.1" height="23" fill="#196492"><title>Stencil work 75.56 ms</title></rect>
+<rect x="448.1" y="392" width="144.0" height="23" fill="#16887e"><title>Pack, post, replay 42.98 ms</title></rect>
+<rect x="592.1" y="392" width="31.3" height="23" fill="#a9cc45"><title>Halo wait 9.36 ms</title></rect>
+<rect x="623.4" y="392" width="129.0" height="23" fill="#d88227"><title>Residual + vote 38.50 ms</title></rect>
+<rect x="752.4" y="392" width="65.4" height="23" fill="#905f99"><title>Await correction 19.53 ms</title></rect>
+<rect x="817.9" y="392" width="9.6" height="23" fill="#c94c68"><title>Active transfers 2.88 ms</title></rect>
+<rect x="827.5" y="392" width="22.1" height="23" fill="#cbd4dc"><title>Other 6.59 ms</title></rect>
+<text x="857.5784941369002" y="409" font-weight="600">195.4 ms</text>
+<text x="25" y="443" >64 × 4</text>
+<text x="97" y="443" fill="#54697c">256 cores</text>
+<rect x="195.0" y="426" width="124.3" height="23" fill="#196492"><title>Stencil work 37.10 ms</title></rect>
+<rect x="319.3" y="426" width="99.8" height="23" fill="#16887e"><title>Pack, post, replay 29.79 ms</title></rect>
+<rect x="419.1" y="426" width="30.0" height="23" fill="#a9cc45"><title>Halo wait 8.96 ms</title></rect>
+<rect x="449.1" y="426" width="109.7" height="23" fill="#d88227"><title>Residual + vote 32.73 ms</title></rect>
+<rect x="558.8" y="426" width="51.2" height="23" fill="#905f99"><title>Await correction 15.30 ms</title></rect>
+<rect x="610.0" y="426" width="8.8" height="23" fill="#c94c68"><title>Active transfers 2.63 ms</title></rect>
+<rect x="618.8" y="426" width="19.5" height="23" fill="#cbd4dc"><title>Other 5.83 ms</title></rect>
+<text x="646.3474865970425" y="443" font-weight="600">132.3 ms</text>
+<text x="25" y="477" >128 × 2</text>
+<text x="97" y="477" fill="#54697c">256 cores</text>
+<rect x="195.0" y="460" width="105.9" height="23" fill="#196492"><title>Stencil work 31.61 ms</title></rect>
+<rect x="300.9" y="460" width="106.7" height="23" fill="#16887e"><title>Pack, post, replay 31.85 ms</title></rect>
+<rect x="407.6" y="460" width="45.9" height="23" fill="#a9cc45"><title>Halo wait 13.71 ms</title></rect>
+<rect x="453.5" y="460" width="106.6" height="23" fill="#d88227"><title>Residual + vote 31.82 ms</title></rect>
+<rect x="560.1" y="460" width="130.7" height="23" fill="#905f99"><title>Await correction 39.01 ms</title></rect>
+<rect x="690.8" y="460" width="24.2" height="23" fill="#c94c68"><title>Active transfers 7.21 ms</title></rect>
+<rect x="715.0" y="460" width="16.0" height="23" fill="#cbd4dc"><title>Other 4.77 ms</title></rect>
+<text x="738.9289940016599" y="477" font-weight="600">160.0 ms</text>
+<text x="25" y="522" font-size="14">Rows give localities × HPX workers per locality. All bars use the same time scale.</text>
+<text x="25" y="546" font-size="14">Waiting for correction includes coarse work on other ranks. Halo waits include arrival skew and task scheduling.</text>
+<text x="25" y="570" font-size="14">Totals are from the instrumented solver. The production comparison uses a separate executable.</text>
+</g></svg>
