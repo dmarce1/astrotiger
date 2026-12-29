@@ -1,8 +1,11 @@
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <tuple>
@@ -151,18 +154,45 @@ namespace {
         }
     }
 
+    // With zero material velocity and zero group fluxes the source is
+    // isotropic. Normalize the weights first since w * E can overflow
+    // at finite equilibrium. For a large step and opacity divide both
+    // numerator and denominator by the step as well.
+    template <int rank>
+    auto stationaryUpdate(auto const& work, FrequencyGroup group, double step, bool slab) {
+        if constexpr (rank == 1)
+            enthalpy(work.state);
+        else
+            closeForExchange(work.state, slab);
+
+        auto next = work.initial;
+        next[0] = work.weight <= .5 ?
+            next[0] + work.weight * (work.blackbody - next[0]) :
+            work.offset + work.weight * work.blackbody;
+        if constexpr (rank > 1) {
+            bool const rescale = step > 1 && group.extinction() > 1;
+            double const unit = rescale ? 1 / step : 1;
+            double const factor = rescale ? 1 : step;
+            double const denom = unit + factor * group.extinction();
+            for (std::size_t f = 4; f < next.size(); ++f)
+                next[f] = next[f] * unit / denom;
+            double const gain = (factor * group.absorption / denom) * work.blackbody +
+                (factor * group.scattering / denom) * next[0];
+            next[4] += gain / 3;
+            next[7] += gain / 3;
+        }
+        return next;
+    }
+
     template <int rank>
     auto angularUpdate(auto const& work, Vector const& b, double b2, double k, double w, bool slab,
-        auto const* transfer, Vector const& axis, double step, bool stationary) {
+        auto const* transfer, Vector const& axis, double step) {
         auto const& u = work.state;
         auto const& old = work.initial;
         auto const h = flux(u);
         double const g = dot(b, h);
         typename MultigroupExchange<rank>::Moments next;
-        if (stationary && k <= 1)
-            next[0] = old[0] + work.weight * (work.blackbody - old[0]);
-        else
-            next[0] = transfer ? transfer->energy : work.offset + work.weight * work.blackbody;
+        next[0] = transfer ? transfer->energy : work.offset + work.weight * work.blackbody;
         // Only the local part of delta E contributes to the original emission.
         double const de = next[0] - old[0] - (transfer ? step * transfer->net[0] : 0);
         // Split out a nonnegative lagged angular weight (|beta| + n.beta) I
@@ -405,7 +435,16 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
     using namespace moment_detail;
     auto const c = getCodeConstants();
     double const gasUnit = rho * sqr(c.c), radUnit = gasUnit / ratio;
-    double const tempFactor = (gamma - 1) * mu * c.amu / c.kB * sqr(c.c);
+    // The temperature factor need not fit by itself when the specific
+    // heat has the reciprocal scale. Preserve the usual rounding otherwise.
+    bool const wide = mu < 0x1p-500 || mu > 0x1p500 || gamma > 0x1p300 ||
+        c.amu < 0x1p-450 || c.amu > 0x1p200;
+    long double const tempFactor = wide ?
+        (gamma - 1) * static_cast<long double>(mu) * c.amu / c.kB * sqr(c.c) :
+        (gamma - 1) * mu * c.amu / c.kB * sqr(c.c);
+    auto const temperatureAt = [&](double h) {
+        return wide ? double(tempFactor * h) : double(tempFactor) * h;
+    };
     double const cdt = dt * c.c / ratio;
     Vector const b0{gas[0] / (rho * c.c), gas[1] / (rho * c.c), gas[2] / (rho * c.c)};
     double const heat0 = gas[3] / gasUnit - 0.5 * dot(b0, b0);
@@ -423,7 +462,7 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
         return group;
     };
     double const rest = compton ? kompaneets::electronTemperature(c) : 0;
-    if (compton && !relativistic && (tempFactor * heat0 >= rest || thermal_.back().photon >= rest)) {
+    if (compton && !relativistic && (temperatureAt(heat0) >= rest || thermal_.back().photon >= rest)) {
         throw std::domain_error(
             "Kompaneets scattering requires nonrelativistic temperatures and photon energies");
     }
@@ -438,7 +477,6 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
         p.blackbody = p.edge = 0;
         absorbing |= groups_[g].absorption > 0;
     }
-    stationary &= absorbing;
 
     // With fixed lab edges, T dB_g/dT = 4 B_g - [nu B_nu]_g.
     // Store both terms at the trial temperature for the angular update.
@@ -449,32 +487,66 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
         if (!absorbing) {
             return total;
         }
-        double lo = 0, hi = total;
-        double heat = std::min(guess, total);
-        for (int it = 0; it < 96; ++it) {
-            double const temperature = tempFactor * heat;
-            double const blackbody = weightedFourth(c.aR / radUnit, temperature);
-            double residual = heat - total, slope = 1;
+        // A hot trial can overflow B or dB/dh even when the solution is
+        // finite. Keep such trials in extended range until the Newton step.
+        auto const correction = [&](auto h) {
+            using T = decltype(h);
+            T const temperature = T(tempFactor) * h;
+            T const blackbody = T(c.aR) / radUnit * temperature * temperature *
+                temperature * temperature;
+            T residual = h - total, slope = 1;
             PlanckBandSweep bands;
             double lower = 0;
+            bool fits = true;
             for (std::size_t g = 0; g < state.size(); ++g) {
                 auto& p = work_[g];
                 double const upper = groups_[g].upper / temperature;
                 if (groups_[g].absorption > 0) {
                     auto const band = bands.integrate(lower, upper);
-                    p.blackbody = blackbody * band.fraction;
-                    p.edge = blackbody * (4 * band.fraction - band.derivative);
+                    T const energy = blackbody * band.fraction;
+                    T const edge = blackbody * (4 * band.fraction - band.derivative);
+                    if constexpr (std::is_same_v<T, long double>) {
+                        constexpr double limit = std::numeric_limits<double>::max();
+                        fits &= energy <= limit && std::abs(edge) <= limit;
+                    }
+                    if (fits) {
+                        p.blackbody = energy;
+                        p.edge = edge;
+                    }
                     double const weight = moving ? transfer_[g].response * p.weight : p.weight;
-                    residual += weight * p.blackbody;
-                    slope += weight * blackbody * band.derivative / heat;
+                    residual += weight * energy;
+                    slope += weight * blackbody * band.derivative / h;
                 }
                 lower = upper;
             }
-            double const step = residual / slope;
-            if (std::abs(step) <= 4e-15 * heat) {
+            T const step = residual / slope;
+            if (!fits && std::abs(step) <= 4e-15 * h)
+                throw std::overflow_error("Unrepresentable multigroup emission");
+            return static_cast<double>(step);
+        };
+        double lo = 0, hi = total;
+        double heat = std::min(guess, total);
+        // On the ordinary path T^4 contributes at most 800 exponent
+        // bits, the normalization and inverse heat at most 100 each.
+        bool const ordinary = !wide && total <= 0x1p100 && tempFactor <= 0x1p100 &&
+            c.aR * 0x1p-100 <= radUnit && c.aR >= std::numeric_limits<double>::min() * radUnit;
+        for (int it = 0; it < 96; ++it) {
+            double const step = ordinary && heat >= 0x1p-100 ?
+                correction(heat) : correction(static_cast<long double>(heat));
+            if (std::abs(step) <= 4e-15 * heat)
                 return heat;
+            (step > 0 ? hi : lo) = heat;
+            // In the radiation-dominated limit Newton can remove only
+            // a quarter of the heat per iteration. Bisect the ordered
+            // positive doubles for the last 64 steps, including exponents.
+            if (it >= 31) {
+                auto const low = std::bit_cast<std::uint64_t>(lo);
+                auto const high = std::bit_cast<std::uint64_t>(hi);
+                if (high - low <= 1)
+                    break;
+                heat = std::bit_cast<double>(std::midpoint(low, high));
+                continue;
             }
-            (residual > 0 ? hi : lo) = heat;
             double const trial = heat - step;
             // With negligible emission, the Newton step can land exactly
             // on the available energy. Evaluate it before bisecting.
@@ -524,9 +596,15 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
                     // Without recoil, coherent scattering cancels from the
                     // energy equation. Use the absorbed fraction directly,
                     // even when 1 + k rounds to one.
-                    double const k = step * group.absorption;
-                    p.weight = k / (1 + k);
-                    p.offset = p.initial[0] / (1 + k);
+                    if (step > 1 && group.absorption > 1) {
+                        double const denom = 1 / step + group.absorption;
+                        p.weight = group.absorption / denom;
+                        p.offset = p.initial[0] / step / denom;
+                    } else {
+                        double const k = step * group.absorption;
+                        p.weight = k / (1 + k);
+                        p.offset = p.initial[0] / (1 + k);
+                    }
                     total += p.weight * p.initial[0];
                     continue;
                 }
@@ -551,7 +629,7 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
                         return dot(axis, contract(u, axis));
                     }
                 }();
-                double const upper = group.upper / (tempFactor * trial);
+                double const upper = group.upper / temperatureAt(trial);
                 // Only a same-bin event remains available for a separate
                 // coherent Doppler shift after thermal redistribution.
                 double const coherent = relativistic ?
@@ -566,7 +644,7 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
         }
         if (compton) {
             auto const update = [&](double trial) {
-                double const temperature = tempFactor * trial;
+                double const temperature = temperatureAt(trial);
                 double const blackbody = weightedFourth(c.aR / radUnit, temperature);
                 if (relativistic) {
                     kn::rates(kernel_, groups_, thermal_, work_, temperature, blackbody, rest);
@@ -623,9 +701,9 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
                 if (!moving && group.extinction() == 0) {
                     continue;
                 }
-                auto const next = angularUpdate<rank>(p, b, b2, step * group.absorption,
-                    step * group.extinction(), slab, coupled ? &transfer_[g] : nullptr, axis, step,
-                    stationary);
+                auto const next = stationary ? stationaryUpdate<rank>(p, group, step, slab) :
+                    angularUpdate<rank>(p, b, b2, step * group.absorption,
+                        step * group.extinction(), slab, coupled ? &transfer_[g] : nullptr, axis, step);
                 converged &= compareMoments(next, p.state, iteration == 0).within;
                 nextDe += next[0] - p.initial[0];
                 for (int d = 0; d < 3; ++d) {
@@ -655,7 +733,7 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
                 // Elimination overwrites the matrix. Use the converged
                 // spectrum for the stimulated term in instantaneous rates.
                 if (step > 0) {
-                    double const temperature = tempFactor * heat;
+                    double const temperature = temperatureAt(heat);
                     kn::rates(kernel_, groups_, thermal_, work_, temperature,
                         weightedFourth(c.aR / radUnit, temperature), rest);
                 }
@@ -664,7 +742,7 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
                 kompaneets::powers(thermal_, transfer_);
             }
         }
-        if (compton && !relativistic && tempFactor * heat >= rest) {
+        if (compton && !relativistic && temperatureAt(heat) >= rest) {
             throw std::domain_error("Thermal Comptonization reached relativistic temperature");
         }
 
@@ -684,7 +762,8 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
             // than angular scattering. Avoid differencing large face rates.
             double const thermalLoss = compton && !relativistic ?
                 thermal_[g].photon * (thermal_[g].up + thermal_[g].down) : 0;
-            if (!updated && step * (group.extinction() + thermalLoss) <= 1) {
+            double const loss = group.extinction() + thermalLoss;
+            if (!updated && (step <= 1 || loss <= 1) && step * loss <= 1) {
                 p.state = rate<rank>(p, group, b, b2, slab, compton ? thermal_[g].power : 0);
                 if (moving) {
                     p.state[0] += transfer_[g].net[0];
