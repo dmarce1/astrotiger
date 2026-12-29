@@ -436,7 +436,7 @@ namespace {
 #define LOCAL_DRIVER(fn) if (p.solve == fn) return {#fn}
         LOCAL_DRIVER(runDiffusion);
         if (p.solve == runEnsman)
-            return {"runEnsman", {}, detail::ensmanSphereFV(name) ? Route::radiationFV : Route::none};
+            return {"runEnsman", {}, detail::ensmanFV(name) ? Route::radiationFV : Route::none};
         LOCAL_DRIVER(runFoCcz4);
         LOCAL_DRIVER(runGrhdPoisson);
         LOCAL_DRIVER(runKerrSchild);

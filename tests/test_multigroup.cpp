@@ -6,6 +6,7 @@
 #include <limits>
 #include <stdexcept>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -97,6 +98,67 @@ TYPED_TEST(Multigroup, StationaryHeatSurvivesRoundedRadiationLoss) {
     EXPECT_NEAR(u[0][0] + gas[3], 1. + 0x1p-32, 2.e-14);
 }
 
+TYPED_TEST(Multigroup, HotMaterialCanCoolAcrossManyDecades) {
+    auto const c = this->c;
+    double const scale = c.kB / c.amu / std::pow(c.aR, .25);
+    std::array<FrequencyGroup, 1> const bands{{{infinity, 1., 0.}}};
+    TypeParam solver(bands);
+    // B = (factor * h)^4. The first case exhausts ordinary Newton steps,
+    // the second overflows a trial B, and the last overflows dB/dh alone.
+    for (auto const [initial, factor] : {std::pair{1., 0x1p60}, std::pair{1., 0x1p300},
+             std::pair{0x1p-940, 0x1p965}}) {
+        std::array<typename TypeParam::Moments, 1> u{this->isotropic(.5)};
+        Gas gas{0., 0., 0., initial};
+        std::feclearexcept(FE_ALL_EXCEPT);
+        solver.solve(u, gas, 1., scale * factor, 2., 1., 1., true);
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+        EXPECT_NEAR(gas[3] + .5 * std::pow(factor * gas[3], 4), initial + .25, 3.e-14);
+        EXPECT_NEAR(gas[3] + u[0][0], initial + .5, 3.e-14);
+        EXPECT_GT(gas[3], 0.);
+    }
+}
+
+TYPED_TEST(Multigroup, InstantaneousRatesRespectThermalUnits) {
+    auto const c = this->c;
+    double const scale = c.kB / c.amu / std::pow(c.aR, .25);
+    std::array<FrequencyGroup, 1> const bands{{{infinity, 1., 0.}}};
+    TypeParam solver(bands);
+    for (double h : {0x1p-1000, 1., 0x1p1000}) {
+        // Reciprocal changes in h and mu keep the emitted energy at one.
+        std::array<typename TypeParam::Moments, 1> rate{this->isotropic(.5)};
+        std::feclearexcept(FE_ALL_EXCEPT);
+        solver.stageRate(rate, {0., 0., 0., h}, 1., scale / h, 2., 0., 1., true);
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+        EXPECT_NEAR(rate[0][0], .5, 3.e-14);
+    }
+
+    // a_R/rho underflows while the specific band energy still fits.
+    constexpr double density = 0x1p960;
+    std::array<typename TypeParam::Moments, 1> rate{this->isotropic(1.)};
+    solver.stageRate(rate, {0., 0., 0., density}, density, 0x1p90 * c.kB / c.amu, 2., 0., 1., true);
+    EXPECT_NEAR(rate[0][0] / (0x1p360 * c.aR - 1), 1., 3.e-14);
+}
+
+TYPED_TEST(Multigroup, HotBandsRetainSeparateAbsorptionWeights) {
+    auto const c = this->c;
+    double const t = 1 / std::pow(c.aR, .25);
+    double const mu = t * c.kB / c.amu * 0x1p120;
+    std::array<FrequencyGroup, 2> const bands{{{3 * t, 1., 0.}, {infinity, 3., 0.}}};
+    TypeParam solver(bands);
+    // At h=2^-120 the total blackbody is one and the band edge is x=3.
+    auto u = std::array{this->isotropic(.125), this->isotropic(.25)};
+    double const initial = .5 * (fraction - .125) + .75 * (1 - fraction - .25);
+    Gas gas{0., 0., 0., initial};
+    auto rates = u;
+    solver.stageRate(rates, gas, 1., mu, 2., 1., 1., true);
+    solver.solve(u, gas, 1., mu, 2., 1., 1., true);
+    EXPECT_NEAR(gas[3] * 0x1p120, 1., 1.e-14);
+    EXPECT_NEAR(u[0][0], (.125 + fraction) / 2, 1.e-14);
+    EXPECT_NEAR(u[1][0], (.25 + 3 * (1 - fraction)) / 4, 1.e-14);
+    EXPECT_NEAR(rates[0][0] + .125, u[0][0], 1.e-14);
+    EXPECT_NEAR(rates[1][0] + .25, u[1][0], 1.e-14);
+}
+
 TYPED_TEST(Multigroup, UnresolvedLossesInTwoScatteringBandsHeatTheGas) {
     std::array<FrequencyGroup, 2> const bands{{{1., 1., .5}, {infinity, 3., 2.}}};
     TypeParam solver(bands);
@@ -108,6 +170,51 @@ TYPED_TEST(Multigroup, UnresolvedLossesInTwoScatteringBandsHeatTheGas) {
     EXPECT_DOUBLE_EQ(gas[3], 0x1p-80 + 0x1p-58);
     EXPECT_EQ(u[0][0], .5);
     EXPECT_EQ(u[1][0], .5);
+}
+
+TYPED_TEST(Multigroup, StationaryOpticallyThickMomentsRemainFinite) {
+    auto const c = this->c;
+    double const mu = c.kB / c.amu / std::pow(c.aR, .25);
+    // h=2 gives B=16. The absorption/emission and scattering terms
+    // separately overflow in unnormalized form, even at equilibrium.
+    for (auto const band : {FrequencyGroup{infinity, 0x1p1022, 0.},
+             FrequencyGroup{infinity, 0., 0x1p1022},
+             FrequencyGroup{infinity, 0x1p1021, 0x1p1021}}) {
+        std::array const bands{band};
+        TypeParam solver(bands);
+        for (double dt : {1., 8.}) {
+            Gas gas{0., 0., 0., 2.};
+            auto const expected = this->isotropic(16.);
+            auto initial = expected;
+            if constexpr (expected.size() >= 9) {
+                initial[4] = 8.;
+                initial[7] = 4.;
+            }
+            std::array<typename TypeParam::Moments, 1> u{initial};
+            auto rates = u;
+            std::feclearexcept(FE_ALL_EXCEPT);
+            solver.stageRate(rates, gas, 1., mu, 2., dt, 1., true);
+            solver.solve(u, gas, 1., mu, 2., dt, 1., true);
+            EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+            EXPECT_NEAR(gas[3], 2., 2.e-14);
+            for (std::size_t i = 0; i < expected.size(); ++i) {
+                EXPECT_NEAR(u[0][i], expected[i], 2.e-13);
+                EXPECT_NEAR(initial[i] + dt * rates[0][i], expected[i], 2.e-13);
+            }
+        }
+    }
+}
+
+TYPED_TEST(Multigroup, DiluteIsotropicScatteringIsIndependentOfStepUnits) {
+    // The depth is one. Dividing a small moment by dt separately loses it.
+    std::array<FrequencyGroup, 1> const bands{{{infinity, 0., 0x1p-1000}}};
+    TypeParam solver(bands);
+    auto const expected = this->isotropic(0x1p-200);
+    std::array<typename TypeParam::Moments, 1> u{expected};
+    Gas gas{0., 0., 0., 1.};
+    solver.solve(u, gas, 1., 1., 2., 0x1p1000, 1., true);
+    EXPECT_EQ(u[0], expected);
+    EXPECT_EQ(gas[3], 1.);
 }
 
 TYPED_TEST(Multigroup, OpposingFluxesScatterWithoutAcceleratingGas) {

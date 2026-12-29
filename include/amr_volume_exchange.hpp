@@ -153,6 +153,12 @@ public:
         return spacing * std::min(setup.opacity(a[3]).chi, setup.opacity(b[3]).chi);
     }
 
+    void boundary(int p, std::size_t i, double signedStep, auto const& flux) {
+        auto const local = at(p, i).flux(0);
+        auto& next = trial_[offset_[p] + i];
+        for (int k = 0; k < Gas::kFields; ++k) next[k] -= signedStep * (flux[k] - local[k]);
+    }
+
     bool initialize(int p, std::size_t i, Gas const& g) {
         trial_[offset_[p] + i] = g;
         return valid(g);
