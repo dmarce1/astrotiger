@@ -102,11 +102,14 @@ namespace {
         }
         Extinction excursion{};
         for (Extinction slope : polynomial.slope) {
+#ifndef NDEBUG
             if (!isfinite(slope)) {
                 throw std::runtime_error("nonfinite material opacity gradient");
             }
+#endif
             excursion += 0.5 * abs(slope);
         }
+        // A nonfinite slope also makes the sum of absolute slopes nonfinite.
         if (!isfinite(excursion)) {
             throw std::runtime_error("material opacity gradient overflow");
         }

@@ -1,10 +1,13 @@
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "../src/mcfld/distribution.hpp"
+#include "../src/mcfld/radiation_detail.hpp"
 #include "mcfld/core.hpp"
 
 namespace {
@@ -44,6 +47,47 @@ void setCell(Grid& grid, std::size_t i, double radiation, double absorption, dou
     grid.radiation[i] = radiation * energyDensity;
     grid.kappaAbsorption[i] = absorption * opacity;
     grid.kappaScattering[i] = scattering * opacity;
+}
+
+TEST(Mcfld, IncomingPacketKeepsItsEventBudget) {
+    auto c = benchmark(1);
+    c.mode = RadiationMode::imc;
+    Grid grid(c);
+    setCell(grid, 0, 1., 0., 0.);
+    Time const dt = make<Time>(.01);
+    std::vector<Packet> packets{{grid.center(0), {1., 0., 0.}, joule, 0, 123, dt}};
+    std::vector<Ticket> tickets{{37, 999999}};
+    auto trace = [&] {
+        tracePackets(grid, c, DiffusionFaces(1), packets, dt, {1.},
+            std::vector<VelocityVector>(1), 1, &tickets);
+    };
+    trace();
+    ASSERT_EQ(packets.size(), 1u);
+    ASSERT_EQ(tickets.size(), 1u);
+    EXPECT_EQ(tickets[0].index, 37u);
+    EXPECT_EQ(tickets[0].events, 1000000u);
+    packets[0].remaining = dt;
+    try {
+        trace();
+        FAIL() << "Incoming packet exceeded the event limit";
+    } catch (radiation_detail::RetryRadiationStep const& error) {
+        std::string const message = error.what();
+        EXPECT_TRUE(message.starts_with("packet exceeded 1 million events"));
+#ifndef NDEBUG
+        EXPECT_NE(message.find("Last event:"), std::string::npos);
+#endif
+    }
+}
+
+TEST(Mcfld, StandaloneHydroChecksItsOwnInputs) {
+    auto c = benchmark(1);
+    c.hydro = true;
+    Grid grid(c);
+    setCell(grid, 0, 1., 0., 0.);
+    Diagnostics diagnostics;
+    grid.gas[0].density = Density{};
+    EXPECT_THROW(hydroStep(grid, c, make<Time>(.001), diagnostics), std::runtime_error);
+    EXPECT_THROW(hydroTimeStep(grid, c), std::runtime_error);
 }
 
 TEST(Mcfld, VacuumPacketsWrapOrEscape) {

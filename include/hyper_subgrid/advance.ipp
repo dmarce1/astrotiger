@@ -345,7 +345,8 @@ public:
 private:
     template <bool useLimiter>
     Subgrid& finishStep() {
-        if (getOptions().hydro.weno()) {
+        bool const weno = getOptions().hydro.weno();
+        if (weno) {
             if constexpr (interiorWidth > 0)
                 reconstructWeno();
         } else if constexpr (useLimiter) {
@@ -353,7 +354,11 @@ private:
         }
         if constexpr (requires { np1State_.getTau(); }) {
             if constexpr (!useLimiter) {
-                checkMeans(np1State_);
+#ifdef NDEBUG
+                // reconstructWeno checks these means and only writes higher modes.
+                if (interiorWidth == 0 || !weno)
+#endif
+                    checkMeans(np1State_);
             }
             synchronizeTau(stageStates_.back());
         }

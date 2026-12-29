@@ -1,4 +1,27 @@
-# OctoII distributed computing
+# OctoII performance
+
+We write **high-performance computing** code. Performance is a primary design
+requirement. Minimize memory use, memory traffic and instruction count in every
+change. Give memory a slight priority when they conflict. Minimize both bytes
+and messages between localities. Benchmark tradeoffs on the target workload.
+
+## Numerical diagnostics
+
+- Assume ordinary numerical calculations operate on finite values. Keep
+  exhaustive per-value, per-node and per-cell finiteness and sanity checks
+  for debugging. Under `NDEBUG`, compile out redundant checks **and** all
+  diagnostic-only work, including extra passes, reductions, temporary storage
+  and formatting. Do not replace them with equivalent runtime checks.
+- Validate external inputs at the boundary. Avoid rechecking invariant
+  parameters inside kernels. Keep checks that affect the algorithm, including
+  admissibility, limiting, fallback, convergence, retry and recovery. Preserve
+  intentional NaN and infinity sentinels, protocol checks and checkpoint
+  validation.
+- Verify debug diagnostics and optimized numerical results. For performance
+  changes, compare before and after on the same hardware and workload with
+  matching build settings.
+
+## Distributed computing
 
 Use HPX for all communication between localities. This is a permanent project
 requirement for production code, tests, benchmarks and utilities.
