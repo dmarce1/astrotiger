@@ -229,3 +229,46 @@ production samples every 0.49 at 25/8 fps. Multiplying each interval
 by its frame rate gives 1.53125 code units per playback second.
 The review slider compares original frame 16k with production frame 5k
 at t = 2.45k, for k from 0 to 9. Each movie has its own saved review.
+
+### N80 and N96 production cuts
+
+Run the same tool on each completed refinement, with its own output directory.
+
+```sh
+for n in 80 96; do
+    python3 benchmark/movie_review/mergers/production.py \
+        "$root/refine$n" "$out/n$n" --n "$n"
+done
+```
+
+The input includes the horizon study (`ah80.csv` or `ah96.csv`),
+`dense.csv` with 385 rows at t = 0.06125 i and native
+`snap/s.<step>` files at step = i N / 16. The 53 slices cover i = 0,
+then 256 through 384 in increments of 8, plus every index from 288 to
+328. Each frame corresponds to one recorded slice. The opening jumps
+to t = 15.68 and playback slows eightfold between t = 17.64 and 20.09.
+The renderer matches each common surface's time, area and scaled expansion
+to the degree-12 dense search. The caption also gives the first accepted
+degree-14 continuation time from the study.
+The amber tracks use every recorded position through the frame time.
+The local curvature graph starts at 15.68 to avoid drawing through the
+gap. Both cuts in each pair use identical times and actual solver spacing.
+
+The comparison uses the same lapse crop in all four runs. The selector
+offers all runs, all production runs and each pair. The slider visits the
+intersection of saved simulation times, with a separate MP4 timestamp for
+each panel. All four runs share 0, 17.15, 19.60 and 22.05. The N80 and N96
+pair alone shares all 53 slices. The original and N64 retain all ten
+matches. The comparison script in `mergers/compare.js` is embedded by
+`build.template()` for offline use.
+
+As in the [QC-0 study](https://arxiv.org/abs/gr-qc/0411149), the common
+apparent horizon is a merger diagnostic. Its first detection depends on
+the slicing, search tolerance and sampling. The viewer matches coordinate
+time and makes no estimate of the exact instant of formation.
+
+In the production angular study for these N80 and N96 recordings, both
+degree-22 searches were unresolved at t = 19.17125 and passed at 19.2325.
+Both degree-12 searches first passed at 19.66125. The comparison links to
+the earlier pair of snapshots with the **degree-12** contours still displayed.
+Both searches use the same simulated data.

@@ -44,21 +44,21 @@ inline Sum product(__m512i x, Weight w, int d) {
 // The largest allowed mantissa is odd. Its upper half tie rounds up, so
 // T(s) is the first magnitude that needs a shift larger than s. Both
 // thresholds are integral and apply directly to floor(abs(value)).
-template <int s>
+template <int s, bool conservative = false>
 inline bool matchesShift(__m512i peaks) {
     static_assert(s >= 2 && s <= 32);
     constexpr auto upper = std::int64_t(0xffffffffu) << (s - 1);
-    auto const enough = _mm512_cmpge_epi64_mask(peaks, _mm512_set1_epi64(upper / 2));
+    auto const enough = _mm512_cmpge_epi64_mask(peaks, _mm512_set1_epi64(upper / 2 + conservative));
     auto const overflow = _mm512_cmpge_epi64_mask(peaks, _mm512_set1_epi64(upper));
     return enough != 0 && overflow == 0;
 }
 
 // Make the shift an immediate operand and expose the caller's live vectors
 // to the stores. A captured writer can otherwise escape into a separate call.
-template <int s, bool whole>
-[[gnu::always_inline]] inline bool writePredicted(Block& out, int base, __m512i peaks,
-    __m512i const (&high)[4], __mmask8 const (&fraction)[4]) {
-    if (!matchesShift<s>(peaks) || base + s < INT16_MIN || base + s > INT16_MAX) {
+template <int s, bool whole, bool conservative = false>
+[[gnu::always_inline]] inline bool writePredicted(
+    Block& out, int base, __m512i peaks, __m512i const (&high)[4], __mmask8 const (&fraction)[4]) {
+    if (!matchesShift<s, conservative>(peaks) || base + s < INT16_MIN || base + s > INT16_MAX) {
         return false;
     }
     auto const bias = _mm512_set1_epi64((std::int64_t(1) << (s - 1)) - 1);
@@ -78,9 +78,17 @@ template <int s, bool whole>
     return true;
 }
 
+enum class Peak { corrected, deferred, nonnegative };
+
+[[gnu::always_inline]] inline __m512i peakGroups(__m512i const (&magnitude)[4]) {
+    auto const a = _mm512_max_epi64(magnitude[0], magnitude[1]);
+    auto const b = _mm512_max_epi64(magnitude[2], magnitude[3]);
+    return _mm512_max_epi64(a, b);
+}
+
 // Commit exactly once to the caller's block. No output write precedes the
 // last check that might require exact alignment or exponent handling.
-template <bool whole, bool predict = false, int fixed = 0>
+template <bool whole, bool predict = false, int fixed = 0, Peak mode = Peak::corrected>
 [[gnu::always_inline]] inline bool finish(Block& out, Groups const& sum, int base) {
     auto const zero = _mm512_setzero_si512();
     auto const one = _mm512_set1_epi64(1);
@@ -90,21 +98,31 @@ template <bool whole, bool predict = false, int fixed = 0>
         high[k] = sum[k].high;
         if constexpr (whole) {
             magnitude[k] = _mm512_abs_epi64(high[k]);
+        } else if constexpr (mode == Peak::nonnegative) {
+            // The unsigned flux row has no carry. Its low word holds the
+            // two residual bits of the endpoint product.
+            magnitude[k] = high[k];
+            fraction[k] = _mm512_test_epi64_mask(sum[k].low, _mm512_set1_epi64(3));
         } else {
             // An arithmetic shift propagates both carry and borrow. The
             // bottom 32 bits then describe a nonnegative fractional part.
             high[k] = _mm512_add_epi64(high[k], _mm512_srai_epi64(sum[k].low, 32));
             fraction[k] = _mm512_test_epi64_mask(sum[k].low, _mm512_set1_epi64(0xffffffffu));
-            auto const neg = _mm512_cmplt_epi64_mask(high[k], zero);
-            magnitude[k] =
-                _mm512_abs_epi64(_mm512_mask_add_epi64(high[k], neg & fraction[k], high[k], one));
+            if constexpr (mode == Peak::deferred) {
+                magnitude[k] = _mm512_abs_epi64(high[k]);
+            } else {
+                auto const neg = _mm512_cmplt_epi64_mask(high[k], zero);
+                magnitude[k] = _mm512_abs_epi64(
+                    _mm512_mask_add_epi64(high[k], neg & fraction[k], high[k], one));
+            }
         }
     }
-    auto const a = _mm512_max_epi64(magnitude[0], magnitude[1]);
-    auto const b = _mm512_max_epi64(magnitude[2], magnitude[3]);
-    auto const peaks = _mm512_max_epi64(a, b);
+    auto peaks = peakGroups(magnitude);
     if constexpr (fixed != 0) {
-        if (writePredicted<fixed, whole>(out, base, peaks, high, fraction)) {
+        // For h = floor(value), A = max |h| overestimates the true
+        // floored peak by at most one. Require A > T(s-1) and A < T(s).
+        if (writePredicted<fixed, whole, mode == Peak::deferred>(
+                out, base, peaks, high, fraction)) {
             return true;
         }
         // The odd analysis row has two common shifts, in adjacent binades.
@@ -113,6 +131,15 @@ template <bool whole, bool predict = false, int fixed = 0>
                 return true;
             }
         }
+    }
+    if constexpr (mode == Peak::deferred) {
+        static_assert(!whole && (fixed == 29 || fixed == 32));
+        for (int k = 0; k < 4; ++k) {
+            auto const neg = _mm512_cmplt_epi64_mask(high[k], zero);
+            magnitude[k] =
+                _mm512_mask_sub_epi64(magnitude[k], neg & fraction[k], magnitude[k], one);
+        }
+        peaks = peakGroups(magnitude);
     }
     auto const write = [&](int s) {
         auto const bias = _mm512_set1_epi64((std::int64_t(1) << (s - 1)) - 1);
@@ -157,7 +184,8 @@ template <bool whole, bool predict = false, int fixed = 0>
 // Synthesis at a pair of mirrored Lobatto nodes. The constant weight is 1,
 // the linear weight changes sign and the quadratic weight is even. All
 // destinations are distinct from each other and from the inputs.
-template <bool endpoints, std::size_t N, bool predict = false, bool specialized = false>
+template <bool endpoints, std::size_t N, bool predict = false, bool specialized = false,
+    bool defer = false>
 [[gnu::noinline]] void pair(Block& minus, Block& plus, std::array<Block const*, N> const& x,
     Weight const* negative, Weight const* positive) {
     static_assert(N == 2 || N == 3);
@@ -194,10 +222,11 @@ template <bool endpoints, std::size_t N, bool predict = false, bool specialized 
             }
         }
         constexpr int fixed = specialized ? (endpoints ? 30 : 29) : 0;
-        if (!finish<endpoints, predict, fixed>(minus, left, base)) [[unlikely]] {
+        constexpr auto mode = defer && !endpoints ? Peak::deferred : Peak::corrected;
+        if (!finish<endpoints, predict, fixed, mode>(minus, left, base)) [[unlikely]] {
             minus = exact(x, negative);
         }
-        if (!finish<endpoints, predict, fixed>(plus, right, base)) [[unlikely]] {
+        if (!finish<endpoints, predict, fixed, mode>(plus, right, base)) [[unlikely]] {
             plus = exact(x, positive);
         }
         return;
@@ -281,7 +310,7 @@ inline constexpr auto weights = [] {
     }
 }();
 
-template <bool derivative, bool odd>
+template <bool derivative, bool odd, bool defer = false>
 [[gnu::noinline]] void projectFixed(
     Block& out, std::array<Block const*, 4> const& x, Weight const* w) {
 #if defined(__AVX512F__)
@@ -326,7 +355,8 @@ template <bool derivative, bool odd>
                 sum[k] = {_mm512_add_epi64(p.high, inner), p.low};
             }
         }
-        if (finish<derivative || odd, false, shift>(out, sum, e + scale)) {
+        constexpr auto mode = defer && !derivative && !odd ? Peak::deferred : Peak::corrected;
+        if (finish < derivative || odd, false, shift, mode > (out, sum, e + scale)) {
             return;
         }
         out = exact(x, w);
@@ -334,6 +364,46 @@ template <bool derivative, bool odd>
     }
 #endif
     projectRow<true>(out, x, w);
+}
+
+// Only the first analysis line, immediately after squareHalf. Each
+// mantissa is in [0, INT32_MAX], so the pair sums fit uint32_t and
+// differences fit int32_t. Keep both rows' normalization independent.
+[[gnu::noinline]] inline void projectFlux(Block& even, Block& odd,
+    std::array<Block const*, 4> const& x, Weight const* wEven, Weight const* wOdd) {
+#if defined(__AVX512F__)
+    int const e = x[0]->exponent;
+    if (e == x[1]->exponent && e == x[2]->exponent && e == x[3]->exponent) {
+        constexpr auto a = weights<false, false>;
+        constexpr auto b = weights<false, true>;
+        static_assert(a[0].e == -34 && a[1].e == -32);
+        static_assert(b[0].m == 1 << 30 && b[0].e == -32 && b[1].m % 2 == 0 && b[1].e == -31);
+        Groups evenSum, oddSum;
+        for (int k = 0; k < 4; ++k) {
+            auto const left = widen(*x[0], k);
+            auto const right = widen(*x[3], k);
+            auto const lo = widen(*x[1], k);
+            auto const hi = widen(*x[2], k);
+            auto const p =
+                _mm512_mul_epu32(_mm512_add_epi32(left, right), _mm512_set1_epi64(a[0].m));
+            auto const q = _mm512_mul_epu32(_mm512_add_epi32(lo, hi), _mm512_set1_epi64(a[1].m));
+            evenSum[k] = {_mm512_add_epi64(_mm512_srli_epi64(p, 2), q), p};
+            auto const u = _mm512_slli_epi64(_mm512_sub_epi64(right, left), 28);
+            auto const v =
+                _mm512_mul_epi32(_mm512_sub_epi32(hi, lo), _mm512_set1_epi64(b[1].m / 2));
+            oddSum[k].high = _mm512_add_epi64(u, v);
+        }
+        if (!finish<false, false, 32, Peak::nonnegative>(even, evenSum, e - 32)) [[unlikely]] {
+            even = exact(x, wEven);
+        }
+        if (!finish<true, false, 26>(odd, oddSum, e - 30)) [[unlikely]] {
+            odd = exact(x, wOdd);
+        }
+        return;
+    }
+#endif
+    projectRow<true>(even, x, wEven);
+    projectRow<true>(odd, x, wOdd);
 }
 
 [[gnu::always_inline]] inline void genericFlux(Block& x) {

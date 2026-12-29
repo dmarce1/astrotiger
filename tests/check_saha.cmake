@@ -154,3 +154,12 @@ check_run("Incompatible helmholtz_zbar" ${both} ${heavy_ions} ${formyl} ${resume
 check_run(1 ${molecular} ${resolved} ${oxygen} ${formyl} --checkpoint.interval=1)
 check_run(2 ${molecular} ${resolved} ${oxygen} ${formyl} ${resume})
 check_run("Incompatible helmholtz_zbar" ${molecular} ${resolved} ${oxygen} ${resume})
+
+# Old formyl checkpoints keep the two oxygen-bound isomers disabled.
+set(isoformyl --hydro.sahaIsoformylIons=true)
+set(carbon ${molecular} ${resolved} ${oxygen})
+check_run("sahaIsoformylIons requires" ${carbon} ${isoformyl})
+check_run("Incompatible helmholtz_zbar" ${carbon} ${formyl} ${isoformyl} ${resume})
+check_run(1 ${carbon} ${formyl} ${isoformyl} --checkpoint.interval=1)
+check_run(2 ${carbon} ${formyl} ${isoformyl} ${resume})
+check_run("Incompatible helmholtz_zbar" ${carbon} ${formyl} ${resume})

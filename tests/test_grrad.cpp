@@ -147,6 +147,14 @@ TEST(GrRad, BoostedLTEAndM1) {
     EXPECT_NEAR(drag.energy, dot(v, drag.momentum), 1.e-13);
 }
 
+#ifndef NDEBUG
+TEST(GrRad, DebugChecksAllMetricDerivatives) {
+    auto g = skew();
+    g.dSpatial[2][5] = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_THROW((void)Frame(g), std::domain_error);
+}
+#endif
+
 TEST(GrRad, InvalidStates) {
     auto g = skew();
     g.spatial[5] = -0.1;

@@ -570,9 +570,11 @@ Diagnostics measure(Mesh &mesh, Fields const &in, Parameters const &p) {
     double volume = 0;
     spatial<false>(mesh, in, p, {}, [&](Element const &e, Node const &point, std::size_t at,
                                   Gradient const &du, State const &, State const &u, Wormhole const &) {
+#ifndef NDEBUG
         if (!std::all_of(u.begin(), u.end(), [](double f) { return std::isfinite(f); })) {
             throw std::domain_error("Nonfinite FO-CCZ4 puncture state");
         }
+#endif
         a.minLapse = std::min(a.minLapse, std::exp(u[logAlpha]));
         a.minPhi = std::min(a.minPhi, std::exp(u[logPhi]));
         a.maxShift = std::max(a.maxShift, square(u[beta]) + square(u[beta + 1]) + square(u[beta + 2]));

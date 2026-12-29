@@ -48,6 +48,10 @@ static bool migrate(std::string const& mode) {
     return mode == "clean" || mode == "repair";
 }
 
+static bool returning(std::string const& mode) {
+    return mode == "return_clean" || mode == "return_repair";
+}
+
 static void exercise(Shock kind, std::string const& mode, Path const& path) {
     globalOptions.hydro.gamma = kind == Shock::brio ? 2. : 5. / 3.;
     double const end = kind == Shock::brio ? .08 : kind == Shock::ot ? .5 : kind == Shock::sheet ? 10. : .2;
@@ -58,26 +62,33 @@ static void exercise(Shock kind, std::string const& mode, Path const& path) {
         FaceAudit::offline([&] { serial.emplace(kind, g.width, true); });
     });
     FaceAudit audit(g, *serial);
-    int donor = -1, slot = -1, detector = -1;
+    int donor = -1, slot = -1, late = -1, detector = -1;
     FaceAudit::vote(kind, "layout", [&] {
         audit.map();
-        if (mode == "write" && distributed::sites() > 1) {
+        int const sites = int(distributed::sites());
+        if (mode == "write" && sites > 1) {
             // Choose an actual fine face that has to change owners in
             // both directions. Slot 3 is the low face, 0 the high face.
-            for (std::size_t i = 1; i < g.layers.size() && donor < 0; ++i) {
+            for (std::size_t i = 1; i < g.layers.size(); ++i) {
                 auto const& left = g.layers[i - 1];
                 auto const& right = g.layers[i];
                 if (left.n == right.n) continue;
                 auto const& fine = left.n > right.n ? left : right;
                 for (int id = fine.start; id < fine.start + fine.n * fine.n; ++id) {
-                    if (g.owner[id] != int(distributed::sites()) - 1) continue;
-                    donor = id;
-                    slot = left.n > right.n ? 0 : 3;
-                    break;
+                    if (donor < 0 && g.owner[id] == sites - 1) {
+                        donor = id;
+                        slot = left.n > right.n ? 0 : 3;
+                    }
+                    // On the return trip make owner one veto its last fine
+                    // high face, independently of owner two's wall or seam.
+                    if (sites == 3 && left.n > right.n && g.owner[id] == 1)
+                        late = id;
                 }
             }
             FaceAudit::expect(donor >= 0, "last owner has no fine subface");
         }
+        if (returning(mode))
+            FaceAudit::expect(3 * g.owned == int(g.owner.size()), "missing returning owner cells");
         compare(audit, now, reference, false);
     });
     auto const advance = [&] {
@@ -94,19 +105,21 @@ static void exercise(Shock kind, std::string const& mode, Path const& path) {
     bool const control = mode == "control" || mode == "retile";
     bool const resume = mode == "resume" || mode == "relay";
     bool const chain = mode == "chain";
-    bool const replay = resume || chain || migrate(mode);
+    bool const later = chain || returning(mode);
+    bool const replay = resume || later || migrate(mode);
     bool const reject = mode == "reject";
     Path const second = path.string() + ".second";
-    Path const& input = chain ? second : path;
-    int const cut = chain ? secondCut : firstCut;
+    Path const& input = later ? second : path;
+    int const cut = later ? secondCut : firstCut;
     int history = -1;
-    if (chain || migrate(mode)) {
-        // Clean and faulted migrations start independently one accepted
-        // step behind the first file. Chained readers start at step four.
-        int const liveStep = chain ? firstCut + 1 : firstCut - 1;
+    if (later || migrate(mode)) {
+        // Keep the original step-four chain. Both legs of the round trip
+        // have independent live state one step behind the incoming file.
+        int const liveStep = chain ? firstCut + 1 : cut - 1;
         while (now.steps < liveStep) advance();
     }
-    if (chain || mode == "repair") {
+    int const live = now.steps;
+    if (chain || mode == "repair" || mode == "return_repair") {
         // Even a late failure must preserve evolved faces, wall fluxes and clock.
         auto const traffic = [&] { return std::array{g.bytes, g.packets, g.planBytes, g.planPackets}; };
         auto const before = traffic();
@@ -176,11 +189,12 @@ static void exercise(Shock kind, std::string const& mode, Path const& path) {
     if (!distributed::rank())
         std::printf("PASS cold kind=%d mode=%s sites=%zu steps=%d time=%.17g cells=%zu bytes=%zu "
             "cf=%.0f seam=%.0f halo=%zu packets=%zu donor=%d slot=%d detector=%d "
-            "boundary_detector=%d prior_bytes=%zu prior_packets=%zu tiles=%zu "
+            "late=%d live=%d boundary_detector=%d prior_bytes=%zu prior_packets=%zu tiles=%zu "
             "rank2_cells=%zu corner=%d divB=%a plan_bytes=%zu plan_packets=%zu\n",
             int(kind), mode.c_str(), distributed::sites(),
             now.steps, now.time, g.owner.size(), length(g), stats[0], stats[1], g.bytes - priorBytes,
-            g.packets - priorPackets, donor, slot, detector, history, priorBytes, priorPackets, g.tiles.size(),
+            g.packets - priorPackets, donor, slot, detector, late, live, history,
+            priorBytes, priorPackets, g.tiles.size(),
             std::size_t(std::count(g.owner.begin(), g.owner.end(), 2)), g.owner.back(),
             g.divMax, g.planBytes, g.planPackets);
 }
@@ -213,7 +227,8 @@ int main(int argc, char** argv) {
     namespace po = hpx::program_options;
     po::options_description options("Cold 3D CT restart");
     options.add_options()("sites", po::value<int>()->required(), "Required localities")
-        ("operation", po::value<std::string>()->required(), "write, resume, reject, control, retile, relay, chain, clean or repair")
+        ("operation", po::value<std::string>()->required(),
+            "write, resume, reject, control, retile, relay, chain, clean, repair, return_clean or return_repair")
         ("prefix", po::value<std::string>()->required(), "Shared temporary directory");
     params.desc_cmdline = options;
     return hpx::init([](po::variables_map& vm) {
@@ -225,6 +240,7 @@ int main(int argc, char** argv) {
                 (mode == "retile" && sites == 1) ||
                 (mode == "chain" && sites >= 1 && sites <= 3) || (mode == "relay" && (sites == 2 || sites == 3)) ||
                 (amr::volume_mhd_tube::restart::migrate(mode) && (sites == 1 || sites == 2)) ||
+                (amr::volume_mhd_tube::restart::returning(mode) && sites == 3) ||
                 mode == "resume" || mode == "reject");
         if (!failed) {
             std::vector<hpx::future<void>> pending;

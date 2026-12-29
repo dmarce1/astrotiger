@@ -53,8 +53,11 @@ under the [Boost Software License](LICENSE_1_0.txt). It follows
   and particle evolution are unchanged.
 * SO measurements use complete tied shells and the outermost qualifying
   shell. Host masses include internal descendants inside the aperture.
-  The reported host is the closest more massive enclosing halo by SO
-  containment. The virial density follows
+  A halo's host is the nearest halo in the same outer FOF group with
+  greater virial mass and a virial radius strictly larger than the
+  distance between their centers. A halo in another FOF group cannot
+  be its host, even if its virial sphere encloses the center.
+  The virial density follows
   [Bryan & Norman (1998), Eq. 6](https://arxiv.org/html/astro-ph/9710107v1)
   for flat nonnegative-Lambda or open zero-Lambda models. M200, M500 and
   M2500 then refer to critical density. Radiation and matter fractions

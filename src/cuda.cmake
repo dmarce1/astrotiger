@@ -41,6 +41,15 @@ if(BUILD_TESTING)
       set_tests_properties(AmrDistributed.CudaP3M AmrDistributed.CudaP3MMixed PROPERTIES
         PROCESSORS 2 TIMEOUT 600 RESOURCE_LOCK gpu ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=1"
         SKIP_REGULAR_EXPRESSION "OCTOII_CUDA=1 requires an accessible CUDA device")
+      add_test(NAME AmrDistributed.CudaTreePM COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_dark_matter_distributed.py
+        $<TARGET_FILE:octoII> --launcher "${OCTOII_AMR_LAUNCHER}" --treepm)
+      add_test(NAME AmrDistributed.CudaTreePMMixed COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_mixed_p3m.py
+        $<TARGET_FILE:octoII> --compare $<TARGET_FILE:compare_patch_fields> ${dm_check_args} --treepm)
+      set_tests_properties(AmrDistributed.CudaTreePM AmrDistributed.CudaTreePMMixed PROPERTIES
+        PROCESSORS 2 TIMEOUT 600 RESOURCE_LOCK gpu ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=1"
+        SKIP_REGULAR_EXPRESSION "OCTOII_CUDA=1 requires an accessible CUDA device")
     endif()
   endif()
   add_executable(cuda_euler_work_checks tests/cuda_euler_work.cu)

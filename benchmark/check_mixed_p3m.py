@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise mixed P3M projection, restart, remap and periodic owner changes."""
+"""Exercise mixed P3M or TreePM projection, restart, remap and periodic owner changes."""
 
 import argparse
 import math
@@ -19,8 +19,8 @@ from check_dark_matter_distributed import compare_fields
 def run(args, directory, case, options, distributed):
     directory.mkdir()
     output = patches.run([*patches.command(args, distributed), *options], directory)
-    if "solver=p3m" not in output.split():
-        raise RuntimeError(f"Missing mixed P3M solver in {case}\n{output}")
+    if f"solver={args.solver}" not in output.split():
+        raise RuntimeError(f"Missing mixed {args.solver} solver in {case}\n{output}")
     lines = patches.diagnostics(output)
     fields = dict(re.findall(r"(\w+)=([^\s]+)", " ".join(lines)))
     expected = next(o.split("=")[1] for o in options if o.startswith("--initial.particleCount="))
@@ -54,7 +54,7 @@ def run(args, directory, case, options, distributed):
 
 
 def check(args, case, options, root):
-    options = [*options, "--gravity.solver=p3m"]
+    options = [*options, f"--gravity.solver={args.solver}"]
     migrate = "_migrate_" in case
     if migrate:
         seed = root / "seed"
@@ -94,7 +94,8 @@ def check(args, case, options, root):
     flags += [f"--checkpoint.restart={last}", "--run.finalTime=2e-5"]
     compare("restart", flags)
     if case == "gravity3_dm_idle":
-        wrong = ["--gravity.solver=fft" if o == "--gravity.solver=p3m" else o for o in flags]
+        other = "p3m" if args.solver == "treepm" else "fft"
+        wrong = [f"--gravity.solver={other}" if o.startswith("--gravity.solver=") else o for o in flags]
         rejected = subprocess.run([*patches.command(args, False), *wrong], cwd=root,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
         if rejected.returncode != 1 or "Incompatible gravity_solver" not in rejected.stdout:
@@ -109,6 +110,7 @@ def main():
     parser.add_argument("--localities", type=int, default=2)
     parser.add_argument("--batch-cycles", type=int, default=8)
     parser.add_argument("--lpt", action="store_true", help="also test distributed 2LPT generation")
+    parser.add_argument("--treepm", dest="solver", action="store_const", const="treepm", default="p3m")
     parser.set_defaults(threads=1, distributed_threads=1)
     args = parser.parse_args()
     args.driver = args.driver.resolve(strict=True)

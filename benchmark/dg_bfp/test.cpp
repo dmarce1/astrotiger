@@ -14,6 +14,7 @@
 
 #include "fused.hpp"
 #include "optimized.hpp"
+#include "volume.hpp"
 
 namespace {
 
@@ -170,6 +171,14 @@ void checkPair(std::array<Block, N> const& input, unsigned line) {
         left, right, x, negative.data(), positive.data());
     require(left.exponent == a.exponent && left.mantissa == a.mantissa, "fixed negative", line);
     require(right.exponent == b.exponent && right.mantissa == b.mantissa, "fixed positive", line);
+    if constexpr (!endpoints) {
+        left = right = uniform(8, 10);
+        fused_dg::optimized::pair<false, N, false, true, true>(
+            left, right, x, negative.data(), positive.data());
+        require(left.exponent == a.exponent && left.mantissa == a.mantissa, "deferred left", line);
+        require(
+            right.exponent == b.exponent && right.mantissa == b.mantissa, "deferred right", line);
+    }
 }
 
 void pairedExamples() {
@@ -233,21 +242,27 @@ template <bool derivative, bool odd>
 void checkFixed(std::array<Block, 4> const& input, unsigned line) {
     using namespace fused_dg;
     constexpr auto c = optimized::weights<derivative, odd>;
-    constexpr std::array w{Weight{odd ? -c[0].m : c[0].m, c[0].e},
-        Weight{odd ? -c[1].m : c[1].m, c[1].e}, c[1], c[0]};
+    constexpr std::array w{
+        Weight{odd ? -c[0].m : c[0].m, c[0].e}, Weight{odd ? -c[1].m : c[1].m, c[1].e}, c[1], c[0]};
     std::array<Block const*, 4> const x{&input[0], &input[1], &input[2], &input[3]};
     std::optional<Block> ref;
     try {
         ref = exact(x, w.data());
     } catch (std::overflow_error const&) {
     }
-    auto out = uniform(7, 99);
-    try {
-        optimized::projectFixed<derivative, odd>(out, x, w.data());
-        require(ref && ref->exponent == out.exponent && ref->mantissa == out.mantissa,
-            "fixed projection", line);
-    } catch (std::overflow_error const&) {
-        require(!ref, "unexpected fixed projection overflow", line);
+    auto const run = [&]<bool defer>() {
+        auto out = uniform(7, 99);
+        try {
+            optimized::projectFixed<derivative, odd, defer>(out, x, w.data());
+            require(ref && ref->exponent == out.exponent && ref->mantissa == out.mantissa,
+                "fixed projection", line);
+        } catch (std::overflow_error const&) {
+            require(!ref, "unexpected fixed projection overflow", line);
+        }
+    };
+    run.template operator()<false>();
+    if constexpr (!derivative && !odd) {
+        run.template operator()<true>();
     }
 }
 
@@ -299,6 +314,69 @@ void fixedExamples(std::mt19937& rng) {
             x[3].mantissa[19] = kHalf + (1 << (trial % 4 == 2 ? 27 : 28));
         }
         checkRows(x, __LINE__);
+    }
+}
+
+void fluxRows(std::mt19937& rng) {
+    using namespace fused_dg;
+    auto const& w = rows<Policy::specialized, Matrices::analysis>;
+    auto const checkFlux = [&](std::array<Block, 4> const& input) {
+        std::array<Block const*, 4> const x{&input[0], &input[1], &input[2], &input[3]};
+        std::array<Block, 2> out{uniform(17, 22), uniform(13, -24)};
+        optimized::projectFlux(out[0], out[1], x, w[0].data(), w[1].data());
+        for (int i = 0; i < 2; ++i) {
+            auto const ref = exact(x, w[i].data());
+            require(out[i].exponent == ref.exponent && out[i].mantissa == ref.mantissa,
+                "joint flux projection", __LINE__);
+        }
+    };
+    auto const top = uniform(INT32_MAX, 0);
+    auto const zero = uniform(0, 0);
+    checkFlux({top, top, top, top});
+    checkFlux({top, top, zero, zero});
+    checkFlux({zero, zero, top, top});
+    checkFlux({});
+    for (int trial = 0; trial < 320; ++trial) {
+        std::array<Block, 4> input;
+        for (auto& b : input) {
+            b.exponent = trial % 8 ? -30 : INT16_MIN;
+            for (auto& m : b.mantissa) {
+                m = std::int32_t(rng() & INT32_MAX);
+            }
+        }
+        if (trial % 4 == 1) {
+            input[trial / 4 % 4].exponent -= trial % 8 == 1 ? 1 : 40;
+        } else if (trial % 4 == 2) {
+            input[2] = input[1];
+            input[3] = input[0];
+        }
+        checkFlux(input);
+    }
+}
+
+template <int D>
+void streamExamples(std::mt19937& rng) {
+    using namespace fused_dg;
+    Stream<D> scratch;
+    for (int trial = 0; trial < 32; ++trial) {
+        std::array<Block, modes<D>> input{};
+        for (auto& x : input) {
+            if (trial % 4 == 3) {
+                break;    // Follow a nonzero field with a canonical zero field.
+            }
+            x.exponent = std::int16_t(-30 - int(rng() % (trial % 2 ? 50 : 3)));
+            for (auto& m : x.mantissa) {
+                auto const v = std::int32_t(rng() & INT32_MAX);
+                m = rng() & 1 ? v : -v;
+            }
+            x.mantissa[trial] = kHalf;
+        }
+        auto const ref = volume<Policy::exact, D>(input);
+        scratch.apply(input.data(), input.data());
+        for (int i = 0; i < outputs<D>; ++i) {
+            require(input[i].exponent == ref[i].exponent && input[i].mantissa == ref[i].mantissa,
+                "streamed volume with overlapping input and output", __LINE__);
+        }
     }
 }
 
@@ -354,6 +432,46 @@ void squareExamples(std::mt19937& rng) {
 
 #if defined(__AVX512F__)
 template <int s>
+void deferredBoundaries() {
+    using namespace fused_dg;
+    constexpr auto upper = std::int64_t(0xffffffffu) << (s - 1);
+    // At s = 32 the upper threshold would require a shift of 33,
+    // outside the writer's bias headroom. Test that threshold on the
+    // predicate itself, then exercise the writer up to the actual maximum
+    // ceil((2^31 - 1) * (1431655765 / 2 + 2 * 1789569707)).
+    constexpr auto maxHigh = INT64_MAX - (std::int64_t(3) << 30) + 1;
+    for (auto const boundary : {upper / 2, upper}) {
+        for (int delta : {-1, 0, 1}) {
+            auto const raw = boundary + delta;
+            require(optimized::matchesShift<s, true>(_mm512_set1_epi64(raw)) ==
+                    (raw > upper / 2 && raw < upper),
+                "conservative shift threshold", __LINE__);
+            auto const magnitude = raw > maxHigh ? maxHigh - 1 + delta : raw;
+            for (int sign : {-1, 1}) {
+                for (int r : {0, 1, 2, 3}) {
+                    auto const h = sign * magnitude;
+                    optimized::Groups sum{};
+                    sum[3].high = _mm512_set1_epi64(h);
+                    sum[3].low = _mm512_set1_epi64(std::int64_t(r) << 30);
+                    Block out;
+                    require(
+                        optimized::finish<false, false, s, optimized::Peak::deferred>(out, sum, 0),
+                        "deferred finish", __LINE__);
+                    auto const peak = magnitude - (sign < 0 && r != 0);
+                    int const shift = rightShift(peak);
+                    auto const q = h >> shift;
+                    auto const half = std::int64_t(1) << (shift - 1);
+                    auto const rem = h & (2 * half - 1);
+                    auto const rounded = q + (rem > half || (rem == half && (r || (q & 1))));
+                    require(out.exponent == shift && out.mantissa[31] == rounded,
+                        "deferred shift at signed threshold", __LINE__);
+                }
+            }
+        }
+    }
+}
+
+template <int s>
 void shiftBoundaries() {
     constexpr auto upper = std::int64_t(0xffffffffu) << (s - 1);
     for (auto const peak : {upper / 2 - 1, upper / 2, upper - 1, upper}) {
@@ -403,13 +521,18 @@ int main() {
     mirroredExamples();
     squareExamples(rng);
     fixedExamples(rng);
+    fluxRows(rng);
+    streamExamples<2>(rng);
+    streamExamples<3>(rng);
 #if defined(__AVX512F__)
+    deferredBoundaries<29>();
+    deferredBoundaries<32>();
     shiftBoundaries<25>();
     shiftBoundaries<26>();
     shiftBoundaries<29>();
     shiftBoundaries<30>();
     shiftBoundaries<32>();
 #endif
-    std::puts("Fused, guarded and specialized DG tests passed, including 1280 mirrored pairs, "
-              "320 general and 1280 specialized seeded projections and 512 seeded squares");
+    std::puts("Fused, guarded, specialized and streamed DG tests passed, including "
+              "320 joint projections and 64 overlapping volume checks");
 }

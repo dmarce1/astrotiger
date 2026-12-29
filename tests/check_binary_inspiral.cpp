@@ -112,6 +112,11 @@ int main() try {
     r.history = &control;
     evolve(r);
     check(control.str() == history.str(), "observer changed trajectory");
+    r.history = nullptr;
+    auto const quiet = evolve(r);
+    check(quiet.t == evolved.t && quiet.turns == evolved.turns &&
+            quiet.hamiltonian == evolved.hamiltonian && quiet.momentum == evolved.momentum &&
+            quiet.reduction == evolved.reduction, "output-free orbital diagnostics");
     r.endTime = 0;
     r.n = 24;
     auto const medium = evolve(r);

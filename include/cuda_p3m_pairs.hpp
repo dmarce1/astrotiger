@@ -4,13 +4,13 @@
 
 #include <cstddef>
 
+#include "treepm_walk.hpp"
+
 namespace astro_cuda::p3m {
 
 // Negative mass marks a source-only halo. The same host rows receive
 // the acceleration and potential after the sources have been uploaded.
-struct alignas(16) PairRow {
-    double x[3], mass;
-};
+using PairRow = treepm::Body;
 
 struct PairGrid {
     int bins;
@@ -23,5 +23,9 @@ struct PairGrid {
 // the host's extended-range arithmetic before committing any kicks.
 bool gatherPairs(PairGrid grid, unsigned const *starts, std::size_t offsets, PairRow *rows,
     std::size_t count);
+
+// Tree leaves index the spatially sorted bodies directly.
+bool gatherTree(PairGrid grid, treepm::Node const *nodes, std::size_t nodeCount,
+    treepm::Body *rows, std::size_t count);
 
 }    // namespace astro_cuda::p3m

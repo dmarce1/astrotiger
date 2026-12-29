@@ -779,6 +779,8 @@ namespace {
 
 bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, double rho,
     double t, SahaState& s) {
+    if (h.sahaIsoformylIons && !h.sahaFormylIons)
+        return false;
     if (h.sahaDeuteratedOxygenIons && !(h.sahaDeuteratedOxygen && h.sahaOxygenIons))
         return false;
     if ((h.sahaDeuteratedOxygen || h.sahaOxygenIons || h.sahaFormylIons) && !h.sahaOxygenMolecules)
@@ -827,6 +829,10 @@ bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, doubl
     s.coPlusFraction = eq.coPlus.value / totalO;
     s.hcoPlusFraction = eq.hcoPlus.value / totalO;
     s.dcoPlusFraction = eq.dcoPlus.value / totalO;
+    s.hocPlusFraction = s.hcoPlusFraction * h2.hocShare;
+    s.docPlusFraction = s.dcoPlusFraction * h2.docShare;
+    s.hcoPlusFraction *= 1 - h2.hocShare;
+    s.dcoPlusFraction *= 1 - h2.docShare;
     s.ohPlusFraction = eq.ohPlus.value / totalO;
     s.h2oPlusFraction = eq.h2oPlus.value / totalO;
     s.h3oPlusFraction = eq.h3oPlus.value / totalO;

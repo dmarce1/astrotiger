@@ -3,7 +3,7 @@
 
 Pass --launcher with the desired process count and absolute wrapper paths.
 Use --localities 3 for an idle multigrid owner or uneven P3M FFT slabs.
-Pass --p3m for the FFT and short-range particle checks only.
+Pass --p3m or --treepm for the FFT and short-range particle checks only.
 """
 
 import argparse
@@ -30,8 +30,8 @@ def run(args, directory, mode, count, options, distributed, restart=None, save=F
                 f"--run.mode={mode}", f"--amr.distributed={str(distributed).lower()}",
                 "--grid.order=2", "--output.interval=1", f"--checkpoint.interval={int(save)}",
                 *options]
-    if args.p3m:
-        command.append("--gravity.solver=p3m")
+    if args.split:
+        command.append(f"--gravity.solver={args.split}")
     if restart:
         # Seven is invalid for fresh wave and 2LPT lattices.
         command += [f"--checkpoint.restart={restart}", "--initial.particleCount=7"]
@@ -46,12 +46,12 @@ def run(args, directory, mode, count, options, distributed, restart=None, save=F
     summary = re.search(r"^steps=(\d+) .*", result.stdout, re.MULTILINE)
     if result.returncode or not summary or int(summary[1]) < 2:
         raise RuntimeError(f"{directory.name} failed or did not advance twice\n{result.stdout}")
-    if args.p3m and "solver=p3m" not in summary[0].split():
-        raise RuntimeError(f"{directory.name} did not use P3M\n{result.stdout}")
+    if args.split and f"solver={args.split}" not in summary[0].split():
+        raise RuntimeError(f"{directory.name} did not use {args.split}\n{result.stdout}")
     if distributed:
         counts = dict(re.findall(r"\b(\w+)=(\d+)\b", result.stdout))
         work = ("remote_particles", "remote_particle_steps", "remote_poisson_cells",
-                "gravity_buffers" if args.p3m else "poisson_cycles")
+                "gravity_buffers" if args.split else "poisson_cycles")
         if (int(counts.get("localities", 0)) != args.localities or
                 any(int(counts.get(key, 0)) <= 0 for key in work) or
                 counts.get("distributed_2lpt") != str(int(mode == "2lpt" and not restart))):
@@ -98,8 +98,8 @@ def check(args, mode, count, *options):
         base, full, resumed = (Path(tmp) / f"{mode}_{name}" for name in ("serial", "full", "restart"))
         last, diagnostics = run(args, base, mode, count, options, False, save=mode == "wave")
         _, evolved = run(args, full, mode, count, options, True, save=mode != "wave")
-        compare_diagnostics(diagnostics, evolved, args.p3m, full.name)
-        compare(base, full, 0, last, args.p3m)
+        compare_diagnostics(diagnostics, evolved, args.split, full.name)
+        compare(base, full, 0, last, args.split)
         with (full / "dark_matter.0.csv").open(newline="") as stream:
             rows = list(csv.DictReader(stream))
         if len(rows) != count or any(int(p["id"]) != i for i, p in enumerate(rows)):
@@ -113,9 +113,9 @@ def check(args, mode, count, *options):
         # distributed writer followed by a distributed reader.
         checkpoint = (base if mode == "wave" else full) / "dark_matter.1.chk.h5"
         _, restarted = run(args, resumed, mode, count, options, True, restart=checkpoint)
-        compare_diagnostics(diagnostics, restarted, args.p3m, resumed.name)
-        compare(full, resumed, 1, last, args.p3m)
-        result = "P3M all CSVs within tolerance" if args.p3m else "all CSVs identical"
+        compare_diagnostics(diagnostics, restarted, args.split, resumed.name)
+        compare(full, resumed, 1, last, args.split)
+        result = f"{args.split} all CSVs within tolerance" if args.split else "all CSVs identical"
         print(f"{mode} sites={args.localities} particles={count} steps={last} {result}")
 
 
@@ -125,13 +125,15 @@ def main():
     parser.add_argument("--launcher", required=True)
     parser.add_argument("--localities", type=int, default=2)
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--p3m", action="store_true", help="check only P3M evolution and restart")
+    for solver in ("p3m", "treepm"):
+        group.add_argument(f"--{solver}", dest="split", action="store_const", const=solver,
+                           help=f"check only {solver} evolution and restart")
     group.add_argument("--lpt", action="store_true", help="include the distributed EB and 2LPT solve")
     args = parser.parse_args()
     args.driver = args.driver.resolve(strict=True)
     if args.localities < 2 or not shlex.split(args.launcher):
         parser.error("supply a launcher and at least two HPX localities")
-    if args.p3m:
+    if args.split:
         check(args, "sphere", 101, "--grid.cellsPerAxis=16", "--initial.totalMass=1", "--run.finalTime=0.03")
         check(args, "wave", 512, "--grid.cellsPerAxis=16", "--grid.scale.initial=0.5",
               "--grid.scale.hubbleConstant=1", "--initial.totalMass=0.03580986219567645", "--run.finalTime=0.15")

@@ -256,15 +256,28 @@ std::array<double, 3> PoloidalSeed::field(std::array<double, 3> const &x, Sample
         return {};
     }
     // As in SpECTRE InitialMagneticFields::Poloidal, take the curl of
-    // C q^2 (-y,x,0) analytically. Hydrostatic balance gives
+    // C q^2 w(q) (-y,x,0) analytically. Hydrostatic balance gives
     // d_i p = -(e+p) d_i log(alpha), and 1/sqrt(gamma) = phi^3.
     auto const &g = s.geometry;
     double const phi = std::exp(g[fo_ccz4::logPhi]);
     double const factor = 2 * scale_ * q * phi * phi * phi;
-    double const h = s.energy + s.pressure;
+    double weight = 1, slope = 1;
+    if (q < cutoff_) {
+        // Planck taper from 4% to 8% of central pressure. With t = q/cutoff_,
+        // w = logistic(1/(1-t) - 1/t) joins both constants with all derivatives zero.
+        // Evaluate the smaller exponential to avoid overflow and cancellation.
+        double const r = q / (cutoff_ - q);
+        double const z = r - 1 / r;
+        double const tail = std::exp(-std::abs(z));
+        double const inv = 1 / (1 + tail);
+        weight = z < 0 ? tail * inv : inv;
+        // slope = d(q^2 w)/dp / (2 q). Compute w(1-w) as tail * inv^2.
+        slope = weight + (0.5 * cutoff_ / q) * (1 + r * r) * tail * inv * inv;
+    }
+    double const h = (s.energy + s.pressure) * slope;
     double const tilt = h * g[fo_ccz4::A + 2];
     return {factor * x[0] * tilt, factor * x[1] * tilt,
-        factor * (q - h * (x[0] * g[fo_ccz4::A] + x[1] * g[fo_ccz4::A + 1]))};
+        factor * (q * weight - h * (x[0] * g[fo_ccz4::A] + x[1] * g[fo_ccz4::A + 1]))};
 }
 
 } // namespace tov

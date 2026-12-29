@@ -141,6 +141,19 @@ namespace {
         }
     }
 
+#ifdef OCTOII_FLD_CUDA
+    void upload(fld::gpu::Engine &engine, Medium const &medium, std::vector<double> const &values,
+        fld::gpu::Engine::LoadCheck checkMode) {
+        auto const &c = medium.c;
+        auto const &bands = medium.deviceBands;
+        double const gasUnit = rho * (c.c * c.c);
+        double const factor = (gammaGas - 1) * medium.mu * c.amu / c.kB * (c.c * c.c);
+        engine.load(values.data(), medium.groups, true, nullptr,
+            bands.empty() ? nullptr : bands.data(),
+            {gasUnit, gasUnit / medium.ratio, factor, c.aR}, checkMode);
+    }
+#endif
+
     dist::Result evolve(FldJob const &job, fld::Layout const &layout, std::vector<double> &values,
         Medium &medium, fld::Composite &solver, bool distributed, fld::Result &diagnostics) {
         double const dx = getOptions().grid.boxLength / (job.width * amr::refinementPower(finest(layout)));
@@ -148,15 +161,8 @@ namespace {
         dist::Result result{job.time};
 #ifdef OCTOII_FLD_CUDA
         auto *engine = job.cuda ? &fld::gpu::Access::get(solver) : nullptr;
-        if (engine) {
-            auto const &c = medium.c;
-            auto const &bands = medium.deviceBands;
-            double const gasUnit = rho * (c.c * c.c);
-            double const factor = (gammaGas - 1) * medium.mu * c.amu / c.kB * (c.c * c.c);
-            engine->load(values.data(), medium.groups, true, nullptr,
-                bands.empty() ? nullptr : bands.data(),
-                {gasUnit, gasUnit / medium.ratio, factor, c.aR});
-        }
+        if (engine && !distributed)
+            upload(*engine, medium, values, fld::gpu::Engine::LoadCheck::collective);
 #endif
         while (result.time < job.end && result.cycles < job.limit) {
             double const remaining = job.end - result.time;
@@ -200,7 +206,12 @@ namespace {
             auto const &options = getOptions();
             layout = dist::unpackLayout<3>(std::move(job.topology), options.amr.levels);
             medium.emplace(job.cuda);
-            solver.emplace(layout, job.width, options.grid.boxLength, true, fld::Options{.cuda = job.cuda});
+            // Give HPX a chance to deliver the remote action before the
+            // console's only worker starts a long GPU hierarchy build.
+#ifdef OCTOII_FLD_CUDA
+            if (!job.cuda)
+#endif
+                solver.emplace(layout, job.width, options.grid.boxLength, true, fld::Options{.cuda = job.cuda});
             // A pure scattering interval transmits only the changing fields.
             // Insert the constant heat in place, starting at the last cell.
             if (!medium->absorbs) {
@@ -219,6 +230,18 @@ namespace {
                 }
             }
         });
+#ifdef OCTOII_FLD_CUDA
+        if (job.cuda) {
+            // Use the existing upload vote for both operations. Even an
+            // empty owner or a failed constructor must enter it exactly once.
+            checked(true, [&] {
+                solver.emplace(layout, job.width, getOptions().grid.boxLength, true,
+                    fld::Options{.cuda = true});
+                upload(fld::gpu::Access::get(*solver), *medium, job.values,
+                    fld::gpu::Engine::LoadCheck::local);
+            });
+        }
+#endif
         timing.initialized = dist::profile::now();
         auto const result = evolve(job, layout, job.values, *medium, *solver, true, diagnostics);
         timing.finished = dist::profile::now();
@@ -265,6 +288,11 @@ namespace {
             std::move(job), [&](FldJob local) { return worker(std::move(local), diagnostics); },
             [&](auto &out, std::size_t p) {
                 std::size_t const end = sent + layout[p].box.volume() * fields;
+                if (wire == fields) {
+                    out.insert(out.end(), values.data() + sent, values.data() + end);
+                    sent = end;
+                    return;
+                }
                 while (sent < end) {
                     auto const begin = values.data() + sent;
                     out.insert(out.end(), begin, begin + wire);
@@ -273,6 +301,12 @@ namespace {
             },
             [&](auto &in, std::size_t p) {
                 std::size_t const end = received + layout[p].box.volume() * fields;
+                if (wire == fields) {
+                    std::copy_n(in.data(), end - received, values.data() + received);
+                    in = in.subspan(end - received);
+                    received = end;
+                    return;
+                }
                 while (received < end) {
                     std::copy_n(in.data(), wire, values.data() + received);
                     in = in.subspan(wire);
