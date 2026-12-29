@@ -217,10 +217,11 @@ class Coverage(unittest.TestCase):
     def test_volume_moments(self):
         for name in coverage.VOLUME_MOMENTS:
             expected = ["rad", 24, .0515] if name in coverage.GRAY_VOLUME else ["rad", 24]
-            if name in coverage.SPHERE_VOLUME:
+            if name in coverage.SPHERE_VOLUME + coverage.EQUILIBRIUM_VOLUME:
                 expected = ["rad", 12]
                 flags = coverage.options(name, *self.cases[name])
-                self.assertIn("--run.finalTime=.15", flags)
+                stop = ".15" if name in coverage.SPHERE_VOLUME else ".06"
+                self.assertIn("--run.finalTime=" + stop, flags)
                 self.assertIn("--output.interval=2", flags)
             if name in coverage.WALL_VOLUME:
                 expected = ["rad", 12]
@@ -283,6 +284,20 @@ class Coverage(unittest.TestCase):
                     *(dict(local, **{k: 1}) for k in traffic)):
             with self.subTest(report=bad), self.assertRaisesRegex(ValueError, "serial"):
                 compare(bad)
+
+    def test_equilibrium_volume(self):
+        state = dict(initial_integral=8, source_integral=.0006, escape_integral=-.0004,
+                     radiation_integral=8.001, c_over_chat=1, energy_residual=1.e-15)
+        coverage.check_equilibrium_volume(state, 8.001, .06)
+        for key in state:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_equilibrium_volume({**state, key: 2}, 8.001, .06)
+        row = dict(x=-.5, y=-.5, z=-.5, E=1, Hx=.1, Hy=.1, Hz=.1, rho=0,
+                   vx=0, vy=0, vz=0, gas_energy=0)
+        coverage.check_sphere_cell(row, 0, 2, equilibrium=True)
+        for bad in (dict(x=-1), dict(rho=.1), dict(gas_energy=1), dict(Hz=1)):
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                coverage.check_sphere_cell({**row, **bad}, 0, 2, equilibrium=True)
 
     def test_emitting_volume(self):
         self.assertEqual(coverage.SPHERE_VOLUME, tuple(f"emitting_sphere_3d_m{i}" for i in range(1, 5)))
