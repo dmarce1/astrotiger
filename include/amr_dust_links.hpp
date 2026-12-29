@@ -2,6 +2,7 @@
 // from replicated patch geometry, so packets need no cell identifiers.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -19,6 +20,7 @@
 #include <hpx/serialization/vector.hpp>
 
 #include "amr_collectives.hpp"
+#include "dust_transport.hpp"
 
 namespace dust {
 
@@ -66,22 +68,66 @@ public:
 
     // The owner veto covers validation and numerical errors. Allocation
     // failures and HPX communication failures are outside this protocol.
-    static void checked(auto const &work) {
+    static bool checkedAny(auto const &work, std::size_t bins = 0) {
         std::exception_ptr error;
+        bool flag = false;
         try {
-            work();
+            flag = work();
         } catch (...) {
             error = std::current_exception();
         }
-        if (amr::distributed::maximum({double(bool(error)), 0., 0., 0.})[0]) {
+        // Agree on bin counts before inferring a four- or five-word
+        // layout from packet length (five cold bins fit four warm ones).
+        auto const vote = amr::distributed::maximum(
+            {double(bool(error)), double(flag), double(bins), -double(bins)});
+        if (vote[0]) {
             if (error) std::rethrow_exception(error);
             throw std::runtime_error("Dust step rejected by another owner");
         }
+        if (vote[2] != -vote[3]) throw std::invalid_argument("Inconsistent dust bin count");
+        return vote[1] != 0;
+    }
+
+    static void checked(auto const &work, std::size_t bins = 0) {
+        checkedAny([&] {
+            work();
+            return false;
+        }, bins);
     }
 
     struct Peer {
         Packet data;
         std::size_t expected = 0, cursor = 0;
+        bool thermal = false;
+
+        // A halo or remap packet stays at four words per bin until the
+        // first nonzero energy. Expand the preceding cold rows in place.
+        void appendState(State const &u) {
+            if (!thermal && u.thermal) {
+                auto const n = data.size() / 4;
+                data.resize(5 * n);
+                for (auto i = n; i--;) {
+                    if (i) std::copy_backward(data.begin() + 4 * i, data.begin() + 4 * i + 4,
+                        data.begin() + 5 * i + 4);
+                    data[5 * i + 4] = 0;
+                }
+                thermal = true;
+            }
+            data.push_back(u.rho);
+            data.insert(data.end(), u.momentum.begin(), u.momentum.end());
+            if (thermal) data.push_back(u.thermal);
+        }
+
+        State state(std::size_t i) const {
+            auto const *row = data.data() + (4 + thermal) * i;
+            return {row[0], {row[1], row[2], row[3]}, thermal ? row[4] : 0.};
+        }
+
+        State takeState() {
+            auto const i = cursor / (4 + thermal);
+            cursor += 4 + thermal;
+            return state(i);
+        }
 
         std::span<double> append(std::size_t n) {
             auto const offset = data.size();
@@ -98,7 +144,8 @@ public:
 
     // Once all sends are posted, collect the expected replies and wait on
     // the send futures. A failed send can leave a peer without a packet.
-    void exchange(std::vector<Peer> &peers, std::size_t tag, Traffic &traffic) const {
+    void exchange(std::vector<Peer> &peers, std::size_t tag, Traffic &traffic,
+        bool conservedRows = false) const {
         namespace c = hpx::collectives;
         if (!channel_) return;
         std::vector<hpx::future<void>> sent;
@@ -117,6 +164,11 @@ public:
             if (!peer.expected) continue;
             try {
                 peer.data = c::get<Packet>(*channel_, c::that_site_arg{p}, c::tag_arg{tag}).get();
+                if (conservedRows) {
+                    // The sender and receiver can have different temperatures.
+                    peer.thermal = peer.data.size() == 5 * (peer.expected / 4);
+                    if (peer.thermal) peer.expected = peer.data.size();
+                }
                 if (peer.data.size() != peer.expected)
                     throw std::runtime_error("Wrong dust packet length");
             } catch (...) {
