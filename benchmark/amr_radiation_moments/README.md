@@ -436,6 +436,52 @@ On MrCharlie, the focused build based on `1b750ac` passed all seven
 tests. The three diffusion tests passed again with the same 20 sorted
 diagnostic rows.
 
+### Reusing the M1 pressure calculation in a volume step
+
+The three fluxes at a Lobatto point use the same scaled norm. The diffusion
+owner now computes its scale, pressure denominator and diagonal term once
+per point. The face solve, directional accumulation order and divisors
+are unchanged. This follows the loop-invariant code motion discussed for
+finite element kernels by [Luporini et al., §3.2](https://arxiv.org/pdf/1407.0904#page=7).
+The extra 64 triples take 1,536 bytes per worker for a single element.
+GCC's largest reported `interiors` frame rose from 6,816 to 8,320 bytes.
+The change adds no heap allocation, persistent state or wire fields.
+
+Against `cbdc4d0a`, time and all 40 coefficients per leaf matched byte
+for byte after every step of the three runs below, including each remap.
+The two 47,022,400-byte records had SHA-256
+`d077f57e389c2f7ef2e49262a2fe6d68c6673cff1edcded42803fa3f2b6c9cea`.
+Both builds passed the one-, two- and three-locality HPX checks. The
+step-9 restart from two localities onto three, collective veto, retry
+and traffic counts reproduced the table above. The new directional test
+also compares signed zeros, streaming and energies from 2⁻¹⁰³⁰ to 2¹⁰¹⁴
+against the original scalar expression.
+
+The [paired measurements](diffusion_steps.csv) used CPU 2 on shared
+MrCharlie with sibling 26 reserved, GCC 13, `-O3 -DNDEBUG -march=native`
+and `-fno-fast-math -ffp-contract=off -fstack-usage`. Each fresh serial process
+started `DiffusionCube::start(width, focus, true)` for each row in order,
+using focus 0 on mixed grids and −1 on the uniform grid. It summed
+steady-clock time inside `step(min(maxStep(), .05 - time()))` through
+physical time 0.05. Mixed grids moved the refined patch to the last patch
+after step 6 and back to the first after step 12. Only the complete step
+calls were timed. Initialization, regrids, I/O and distributed execution
+are outside these measurements.
+
+One warmup pair preceded 16 alternating pairs. Times are medians in ms
+for the indicated number of steps. Ratios are medians of paired baseline
+time divided by reuse time. The next two columns split by execution order.
+Peak RSS covers all three cases in a process and reached 28564 KiB for
+the baseline and 28656 KiB for reuse.
+
+| Case | Steps | Baseline ms | Reuse ms | Ratio | Baseline first | Reuse first | Reuse wins |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| dg12_1 | 13 | 1346.70 | 1173.24 | 1.1497 | 1.1506 | 1.1497 | 16/16 |
+| dg16_0 | 9 | 1760.36 | 1520.34 | 1.1574 | 1.1574 | 1.1567 | 16/16 |
+| dg16_1 | 18 | 3918.14 | 3400.52 | 1.1524 | 1.1514 | 1.1531 | 16/16 |
+
+Here `dgW_0` denotes the uniform grid at width W and `dgW_1` the mixed grid.
+
 ## Periodic Cartesian FV1 M1
 
 The focused `VolumeM1` tests cover `radiation_front_3d_m1` and
