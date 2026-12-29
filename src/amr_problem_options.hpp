@@ -97,7 +97,9 @@ inline bool literatureFV(std::string_view name) {
 }
 
 inline bool volumeMomentFV(std::string_view name) {
-    return name == "radiation_front_3d_m1" || name == "gaussian_pulse_3d_m1" ||
+    return name == "advected_pulse_3d_m1" || name == "advected_pulse_3d_m2" || name == "advected_pulse_3d_m3" ||
+        name == "radiative_acoustic_3d_m1" || name == "radiative_acoustic_3d_m2" || name == "radiative_acoustic_3d_m3" ||
+        name == "radiation_front_3d_m1" || name == "gaussian_pulse_3d_m1" ||
         name == "radiation_front_3d_m2" || name == "gaussian_pulse_3d_m2" ||
         name == "radiation_front_3d_m3" || name == "gaussian_pulse_3d_m3" ||
         name == "radiation_3d_m1" || name == "radiation_3d_m2" || name == "radiation_3d_m3" ||
