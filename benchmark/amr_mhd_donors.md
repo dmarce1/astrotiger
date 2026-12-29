@@ -94,7 +94,7 @@ python3 -B "$root/benchmark/amr_mhd_donors_check.py" capture.log \
     first1.log first2.log suffix1.log suffix2.log
 ```
 
-## MrCharlie results
+## Original window results on MrCharlie
 
 The one-site reference ran continuously from step 237 through 340. The
 two test windows below start at steps 237 and 334, respectively. Across
@@ -125,7 +125,9 @@ requested no mean transfer across levels and returned 16 corrected coarse
 mode sets. The maximum absolute rounded residual over those decisions was
 1.18e−16 in fine-cell units. These windows do not exercise two simultaneous
 requests against one coarse cell. The mixed mesh stayed fixed. The
-intervening steps 253–334 used only the serial reference in this test.
+intervening steps 253–334 used only the serial reference in the original
+window tests. The [continuous check](#continuous-two-owner-check) below
+covers these steps on both owners.
 No claim is made about the full t = 10 horizon, positivity between
 quadrature nodes or entropy production.
 
@@ -157,3 +159,98 @@ The strict build used GNU 13.3 with `-O1 -march=native -fno-fast-math
 at step 237 and
 `8d93193d192abd6da13a3f5ae0b7c606e626521e9fd9caae28ce0df50d7516df`
 at step 334.
+
+## Continuous two-owner check
+
+The earlier windows left 82 accepted intervals between them. The continuous
+run starts once at step 237 and advances both owners and the serial twin
+through step 340. It uses the same executable, step-237 snapshot, level
+cut and pressure budgets as the window tests. The step-334 snapshot is
+absent from the continuous run directory. The coarse worker keeps its
+397,312-byte first-stage allocation and refreshes its contents when
+the next interval starts. The console still stages the ordinary RK jobs.
+
+To reproduce, build and run the cases above first. Run the same
+`probe/sheet_continue` under HPX on two localities with one pinned CPU
+worker each. Set the working directory to a fresh directory containing
+only a link to `sheet237.bin`. Pass the common arguments above with
+`--sites=2 --sheet-checkpoint=340`, omit `--post` and capture both streams
+in `$work/continuous.log`. From the original work directory run
+
+```sh
+python3 -B "$root/benchmark/amr_mhd_donor_epochs.py" \
+    capture.log first2.log suffix2.log continuous.log
+```
+
+The [checker](amr_mhd_donor_epochs.py) requires the serial reference,
+arming action and owner trajectory in that order for each interval. It
+follows the accepted clock, quadrature extrema and their locations,
+divergence and normal jump from stage three into the next entry. It
+also compares each RK record against the independent serial capture.
+The solver checks all nine fields and the CT potential against the
+twin bitwise at every acceptance. Both earlier windows must reproduce
+their stage, work, proposal and vote records in the continuous run.
+
+For each proposal the checker associates the fine quarter-face with
+its physical coarse cell, including the periodic seam. It charges
+each request against the remaining budget from that interval's serial
+capacity calculation. The abort and commit records must match the
+ordered credits, number of distinct debits and epoch. A separate
+running sum records the largest absolute difference between total
+fine credits and rounded coarse debits integrated over cell volumes.
+The per-proposal residual still covers all transfers, including those
+among fine cells.
+
+### Continuous results on MrCharlie
+
+The two owners accepted all 103 intervals, reaching t = 0.1007094104.
+Every accepted state matched the serial twin bitwise. The maximum change
+in a conserved integral was 3.553e−15. Maximum magnetic divergence and
+normal jump were 1.242e−15 and 6.085e−15. Checks of the initialized
+profile, saved state and accepted steps
+sampled 15,482,880 native nodes and 1,720,320 coarse subface nodes,
+with minimum pressures of 2.787930717e−10 and 0.001663195135.
+The smallest cell-mean density and gas pressure were 0.972465 and
+0.0035545. Neither the numerical safeguards nor the time integration
+settings changed.
+
+There were 22 accepted recoveries across all retry paths. Solver traffic
+including failed trials was 3,067,555,328 logical bytes in 5,888 buffers,
+covering 1,472 owner stage evaluations. Exhausted calls accounted for
+925,171,680 bytes in 1,776 of those buffers. The worker processed 376,832
+cell evaluations, 1,130,496 interface faces and 753,664 cross-owner
+mixed edges. The table below counts the extra recovery actions separately.
+
+| Quantity | Steps 253–334 | Full run, steps 238–340 |
+|---|---:|---:|
+| RK calls / restored vetoes | 109 / 902 | 140 / 1,163 |
+| Final proposal votes committed | 14 | 18 |
+| Cross-owner fine requests / coarse debits | 240 / 192 | 288 / 240 |
+| Debits shared by multiple requests | 48 | 48 |
+| Coarse higher-mode corrections in these votes | 96 | 112 |
+| Integrated energy transferred across owners | 1.9591438952e−5 | 2.3973370981e−5 |
+| Extra recovery bytes / packets including arming and controls | 26,494 / 328 | 31,630 / 416 |
+
+At each of steps 313, 323 and 331, 32 fine requests drew on 16 coarse
+donors. Only 16 distinct coarse cells contributed across the run, each
+in 15 intervals. The peak absolute running imbalance in the integrated
+cross-owner transfer was 5.58e−20. The largest rounded residual of a
+single proposal, including fine-to-fine transfers, was 1.18e−16 in
+fine-cell units.
+
+The 18 successful vote exchanges alone cost 13,846 logical bytes.
+Arming accounted for 515 more bytes. The remaining bytes came from
+overdraw, rollback and stale-decision probes. Peak console proposal
+vector capacity was 29,696 bytes. At step 308 the worker held 16 debit
+and 32 mode edits, or 2,816 bytes of undo entries. The first-stage
+allocation stayed fixed. These counts follow the storage and packet
+conventions above.
+
+The checker matched 4,601 numerical records on each path against the
+independent serial capture and repeated 1,818 and 533 records from the
+two earlier windows. It rejected eight altered logs covering missing
+and misnumbered arms, a wrong donor count, a changed credit, a missing
+commit, a repeated quarter-face, an overspent budget and a broken clock.
+The continuously verified interval starts at the saved step 237 on
+the fixed two-level mesh. This result does not establish behavior
+before that snapshot, on moving refinement boundaries or through t = 10.

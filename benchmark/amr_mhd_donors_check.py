@@ -93,6 +93,10 @@ def votes(log, start, stop):
 
 def check(capture, one, two, start, stop):
     compare(path(capture, start, stop), path(one, start, stop), "Independent serial window")
+    check_pair(one, two, start, stop)
+
+
+def check_pair(one, two, start, stop):
     for owner in (0, 1):
         compare(path(one, start, stop), path(two, start, stop, owner), f"Path {owner}")
     oracle(one, start)
