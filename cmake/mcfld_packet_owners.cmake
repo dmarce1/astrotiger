@@ -3,7 +3,7 @@
 if(BUILD_TESTING)
   add_executable(check_mcfld_packet_owners tests/check_mcfld_packet_owners.cpp
     src/mcfld/packet_owners.cpp src/mcfld/packet_owners_checkpoint.cpp
-    src/mcfld/packet_owners_thermal.cpp src/mcfld/distributed.cpp
+    src/mcfld/packet_owners_thermal.cpp src/mcfld/packet_owners_hydro.cpp src/mcfld/distributed.cpp
     src/mcfld/distributed_diffusion.cpp src/mcfld/hpx_hydro.cpp)
   target_include_directories(check_mcfld_packet_owners PRIVATE src/mcfld)
   target_link_libraries(check_mcfld_packet_owners PRIVATE mcfld amr_parallel HPX::hpx)
@@ -24,6 +24,10 @@ if(BUILD_TESTING)
     --hpx:threads=1 --hpx:use-process-mask)
   set_tests_properties(Mcfld.RetryOwners PROPERTIES TIMEOUT 120
     ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_retry_local")
+  add_test(NAME Mcfld.HydroOwners COMMAND check_mcfld_packet_owners
+    --hpx:threads=1 --hpx:use-process-mask)
+  set_tests_properties(Mcfld.HydroOwners PROPERTIES TIMEOUT 120
+    ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_hydro_local")
   add_test(NAME Mcfld.SourceOwners COMMAND check_mcfld_packet_owners
     --hpx:threads=1 --hpx:use-process-mask)
   set_tests_properties(Mcfld.SourceOwners PROPERTIES TIMEOUT 120
@@ -93,6 +97,21 @@ if(BUILD_TESTING)
     set_tests_properties(AmrDistributed.McfldRetryRestart2 PROPERTIES PROCESSORS 2 TIMEOUT 120
       FIXTURES_REQUIRED mcfld_retry
       ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_retry_two")
+    add_test(NAME AmrDistributed.McfldHydroOwners COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
+    add_test(NAME Mcfld.HydroRestart1 COMMAND check_mcfld_packet_owners
+      --hpx:threads=1 --hpx:use-process-mask)
+    add_test(NAME AmrDistributed.McfldHydroRestart2 COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.McfldHydroOwners PROPERTIES PROCESSORS 2 TIMEOUT 120
+      FIXTURES_SETUP mcfld_hydro
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_hydro_write")
+    set_tests_properties(Mcfld.HydroRestart1 PROPERTIES TIMEOUT 120
+      FIXTURES_REQUIRED mcfld_hydro
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_hydro_one")
+    set_tests_properties(AmrDistributed.McfldHydroRestart2 PROPERTIES PROCESSORS 2 TIMEOUT 120
+      FIXTURES_REQUIRED mcfld_hydro
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_hydro_two")
     add_test(NAME AmrDistributed.McfldSourceOwners COMMAND ${amr_launcher}
       $<TARGET_FILE:check_mcfld_packet_owners> ${amr_hpx_options})
     add_test(NAME Mcfld.SourceRestart1 COMMAND check_mcfld_packet_owners
@@ -136,6 +155,14 @@ if(BUILD_TESTING)
       endforeach()
       set_tests_properties(AmrDistributed.McfldRetry_restart3
         PROPERTIES FIXTURES_REQUIRED mcfld_retry)
+      foreach(mode IN ITEMS three restart3)
+        add_test(NAME AmrDistributed.McfldHydro_${mode} COMMAND ${mcfld_three}
+          $<TARGET_FILE:check_mcfld_packet_owners> ${mcfld_three_options})
+        set_tests_properties(AmrDistributed.McfldHydro_${mode} PROPERTIES PROCESSORS 3 TIMEOUT 120
+          ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0;OCTOII_MCFLD_CHECKPOINT=run_hydro_${mode}")
+      endforeach()
+      set_tests_properties(AmrDistributed.McfldHydro_restart3
+        PROPERTIES FIXTURES_REQUIRED mcfld_hydro)
       foreach(mode IN ITEMS three restart3 empty3)
         add_test(NAME AmrDistributed.McfldSource_${mode} COMMAND ${mcfld_three}
           $<TARGET_FILE:check_mcfld_packet_owners> ${mcfld_three_options})

@@ -38,6 +38,11 @@ struct PacketWork {
     // Successful halves count here even if a later owner vetoes publication.
     std::size_t substeps = 0, retries = 0, acceptedPasses = 0;
     unsigned maxDepth = 0;
+    // Synchronized periodic gas half steps. Each stage pulls one
+    // primitive per distinct face ghost, including failed RK attempts.
+    std::size_t gasSteps = 0, gasRetries = 0, gasStages = 0;
+    std::size_t gasSamples = 0, gasBytes = 0, gasBuffers = 0, gasPeak = 0;
+    std::size_t gasInterfaces = 0, gasMixed = 0;
     void account(PacketPatch::Result const &flight);
     std::size_t sent = 0, received = 0, resumed = 0, terminal = 0;
     std::size_t flightBuffers = 0, peakFlight = 0;
@@ -79,6 +84,11 @@ struct PacketRestart {
     // local admission limit. No checkpoint is required between intervals.
     void evolveTo(std::uint64_t target, PacketPlacement const &placement, PacketWork &work,
         std::size_t residentLimit = std::numeric_limits<std::size_t>::max());
+    // As in advanceStep, bracket each radiation interval by two
+    // synchronized half steps. Explicit call after restart selects
+    // the same split without changing the accepted checkpoint format.
+    void evolveHydroTo(std::uint64_t target, PacketPlacement const &placement, PacketWork &work,
+        std::size_t residentLimit = std::numeric_limits<std::size_t>::max());
     CheckpointTraffic save(std::string const &path) const;
 
     void advance(); // Single fixed-mesh prescribed control.
@@ -86,9 +96,13 @@ struct PacketRestart {
 private:
     static PacketRestart begin(Config const &, std::shared_ptr<LeafMesh const>, Time,
         PacketPlacement const &, PacketInitializer const &, GasInitializer const &);
+    void evolve(std::uint64_t target, PacketPlacement const &, PacketWork &,
+        std::size_t residentLimit, bool hydro);
+    void hydroHalf(std::vector<Conserved> &gas, std::vector<PacketPatch::Medium> &material,
+        PacketWork &work, bool first) const;
     PacketPatch::Result thermalStep(std::vector<Conserved> &trial,
         std::vector<PacketPatch::Medium> &medium, PacketWork &work,
-        std::uint64_t &cursor, std::uint64_t &epoch) const;
+        std::uint64_t &cursor, std::uint64_t &epoch, bool hydro) const;
     PacketPatch::Result thermalAttempt(Time dt, std::uint64_t cursor, std::uint64_t epoch,
         std::span<Conserved const> initial, std::vector<PacketPatch::Medium> const &material,
         PacketPatch::Result const &old, std::vector<Conserved> &trial,
