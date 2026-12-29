@@ -22,6 +22,42 @@ shear, tracer or mixed modes alone can escape detection. Smooth cells still
 undergo admissibility checks, and the ideal-gas solver can redistribute
 linear modes to conserve moments.
 
+## MrCharlie results
+
+The [60 measured samples](mrcharlie.csv) came from six alternating pairs per
+case on a shared Intel Xeon Gold 5118 host. One CPU worker was pinned to CPU 4
+with its SMT sibling 28 reserved. Other jobs used separate cores. GCC 13.3.0
+compiled the benchmark with the flags below and `-march=native`. Both settings
+advanced to 0.035 in the same number of steps, 22 for the ideal contact, 18
+for Sod and 6 for Helmholtz. The time columns are separate medians. Speedup
+is the median of the six off/on time ratios, with the observed minimum and
+maximum in parentheses. The range measures run-to-run variation on this host.
+
+EOS and method | Case | Off (ms) | FS2 (ms) | Paired speedup (range) | Density L1 off | Density L1 FS2
+---|---|---:|---:|---:|---:|---:
+ideal RK | contact 32² P2 | 101.146 | 83.218 | 1.213× (1.140–1.230) | 4.722e-06 | 3.48e-06
+ideal ADER | contact 32² P2 | 137.309 | 132.930 | 1.032× (1.009–1.046) | 4.069e-06 | 3.36e-06
+ideal RK | sod 32² P2 | 85.324 | 76.414 | 1.121× (1.044–1.353) | 0.01443 | 0.01443
+ideal ADER | sod 32² P2 | 111.231 | 109.007 | 1.013× (0.928–1.031) | 0.01424 | 0.01429
+helmholtz RK | contact 8² P2 | 20.046 | 41.156 | 0.484× (0.478–0.492) | 0.0003177 | 0.0002548
+
+* On the smooth ideal-gas contact, the detector reduced density L1 error
+  by 26% with RK and 17% with ADER. Pressure and velocity stayed at roundoff.
+* On Sod, density L1 error increased by 0.054% with RK and 0.33% with
+  ADER. Both methods developed small undershoots in the sampled solution.
+  The minima were approximately 0.12493 in density and 0.09990 in pressure
+  with FS2, versus 0.125 and 0.1 without it. ADER's speedup range spans 1.
+* On the small Helmholtz contact, FS2 more than doubled elapsed time in
+  every pair. Density and pressure L1 errors fell by 20% and 62%, while
+  velocity L1 error rose by 5.4%. These whole-step measurements do not
+  isolate the cost of EOS recovery or identify the cause of the slowdown.
+* Maximum absolute drift in any conserved integral was 4.45 × 10⁻¹⁶ or
+  less. The reported solution errors repeated across all six pairs.
+
+These results support keeping FS2 opt-in. They cover short, aligned
+problems on one CPU. The 8² Helmholtz case does not establish performance
+at larger widths, with other compositions or on refined meshes.
+
 ## Reproduction
 
 Use the usual HPX, HDF5 and Silo environment. The benchmark hook requires
