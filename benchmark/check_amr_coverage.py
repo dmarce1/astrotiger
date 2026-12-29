@@ -58,7 +58,8 @@ VOLUME_TUBES = {"double_rarefaction_3d": [(1, 2)], "shu_osher_3d": [(1, 10)],
                 "interacting_blasts_3d": [(1, 10), (9, 10)], "leblanc_3d": [(1, 3)],
                 "noh_wall_3d": [(0, 1)]}
 MHD_LINES = ("brio_wu", "ryu_jones_2a")
-MHD_TUBES = (*MHD_LINES, *(name + "_3d" for name in MHD_LINES))
+PERIODIC_MHD = ("orszag_tang_3d", "mhd_blast_3d", "mhd_blast_axis_3d", "current_sheet_3d",)
+MHD_TUBES = (*MHD_LINES, *(name + "_3d" for name in MHD_LINES), *PERIODIC_MHD)
 RT = ("rayleigh_taylor", "rayleigh_taylor_3d")
 MACH = ("double_mach", "double_mach_3d")
 DISK = ("keplerian_disk", "keplerian_disk_3d")
@@ -106,7 +107,8 @@ def options(problem, family, width, threshold=0.08):
     if problem in RT:
         stop = ".01"
     if problem in MACH + DISK + MHD_TUBES:
-        stop = ".02"
+        # The sheet can reach .02 in one CFL step at width 12.
+        stop = ".1" if problem == "current_sheet_3d" else ".02"
     if problem in VOLUME_MOMENTS:
         stop = "11.125" if problem in SOURCE_VOLUME else ".25" if problem in WALL_VOLUME else ".06"
     if problem in SPHERE_VOLUME:
@@ -688,13 +690,21 @@ def tube_work(state, cells, require_mixed):
     return work
 
 
-def mhd_tube_work(state, volume):
+def mhd_tube_work(state, volume, periodic=False):
     steps = int(state["steps"])
     work = tube_work(state, int(state["cells"]), True)
     for key in ("setup_bytes", "setup_buffers"):
         work[key] = int(state.pop(key))
     if volume:
         work["remote_transverse"] = int(state.pop("remote_transverse"))
+        if periodic:
+            work["remote_seam"] = int(state.pop("remote_seam"))
+            if (not 0 < work["remote_seam"] <= int(state["seam_faces"]) or
+                    not 0 < work["remote_transverse"] < work["remote_faces"] or
+                    work["setup_bytes"] <= 0 or work["setup_buffers"] != 2 or
+                    work["halo_buffers"] != 2 * steps or work["report_buffers"] != 1):
+                raise ValueError("missing periodic MHD exchange")
+            return work
         if work["remote_transverse"] != 832:
             raise ValueError("missing transverse MHD exchanges")
     # The line sends seven evolving fields across a single owner cut.
@@ -707,9 +717,27 @@ def mhd_tube_work(state, volume):
     return work
 
 
+def check_periodic_mhd(values):
+    if values["seam_faces"] != 144:
+        raise ValueError("invalid periodic seam counts")
+    for key in ("mx", "my", "mz", "mass", "energy", "Bx", "By", "Bz"):
+        if values["x0_" + key] or values["x1_" + key]:
+            raise ValueError("exterior flux on periodic grid")
+        initial = values["initial_" + key]
+        total = values[key]
+        if key.startswith("B"):
+            total -= values["offset_" + key]
+            if abs(values["cut_" + key] - initial) > 1e-10:
+                raise ValueError("periodic magnetic flux changed")
+        if not math.isclose(initial, total, rel_tol=1e-10, abs_tol=1e-10):
+            raise ValueError(f"periodic {key} budget failure")
+
+
 def compare_mhd_tube(args, root, name, width):
     flags = options(name, "mhd_tube", width)
     volume = name.endswith("_3d")
+    periodic = name in PERIODIC_MHD
+    stop = .1 if name == "current_sheet_3d" else .02
     profiles = []
     for distributed in (False, True):
         folder = root / ("two" if distributed else "one")
@@ -718,13 +746,15 @@ def compare_mhd_tube(args, root, name, width):
         profiles.append(folder / f"{name}.csv")
         setup, state = fields(output, "problem="), fields(output, "case=")
         if distributed:
-            work = mhd_tube_work(state, volume)
+            work = mhd_tube_work(state, volume, periodic)
         else:
             if state.pop("localities") != "1":
                 raise ValueError("expected one MHD owner")
             for key in (*TUBE_TRAFFIC[1:], "setup_bytes", "setup_buffers"):
                 if int(state.pop(key)):
                     raise ValueError("unexpected serial MHD traffic")
+            if periodic and int(state.pop("remote_seam")):
+                raise ValueError("unexpected serial seam traffic")
             if volume and int(state.pop("remote_transverse")):
                 raise ValueError("unexpected serial transverse faces")
             reference = setup, state
@@ -733,11 +763,13 @@ def compare_mhd_tube(args, root, name, width):
         raise ValueError(f"different MHD profiles or budgets for {name}")
     values = {k: float(v) for k, v in state.items() if k != "case"}
     cells, fine = (5760, 4608) if volume else (68, 8)
+    if periodic:
+        check_periodic_mhd(values)
     if (not all(map(math.isfinite, values.values())) or values["order"] != 1 or
             values["dimensions"] != (3 if volume else 1) or values["nx"] != width or
             (volume and (values["ny"] != width or values["nz"] != width)) or
             values["gamma"] != (2 if name.startswith("brio_wu") else 5 / 3) or
-            values["cells"] != cells or values["fine_cells"] != fine or values["t"] != .02 or
+            values["cells"] != cells or values["fine_cells"] != fine or values["t"] != stop or
             values["steps"] <= 1 or values["updates"] != cells * values["steps"] or
             min(values["min_rho"], values["min_p"]) <= 0 or values["psi_max"] != 0 or
             not 0 <= values["divB_max"] < 1e-10 or not 0 <= values["bx_error"] < 1e-11):
@@ -749,7 +781,7 @@ def compare_mhd_tube(args, root, name, width):
         rows = csv.DictReader(stream)
         count = 0
         for row in rows:
-            if (float(row["time"]) != .02 or min(float(row["rho"]), float(row["p"])) <= 0 or
+            if (float(row["time"]) != stop or min(float(row["rho"]), float(row["p"])) <= 0 or
                     not all(math.isfinite(float(v)) for v in row.values())):
                 raise ValueError("invalid MHD cell")
             count += 1
