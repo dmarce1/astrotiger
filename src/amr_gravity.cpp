@@ -26,6 +26,7 @@
 #include "literature_gravity.hpp"
 #include "options.hpp"
 #include "problems.hpp"
+#include "rockstar.hpp"
 
 namespace problems {
 namespace {
@@ -133,12 +134,23 @@ namespace {
             if (recorded) return *recorded;
             return session ? session->totals() : ParticleTotals(particles);
         };
+        auto const &opts = getOptions();
+        rockstar::Frame frame{opts.grid.boxLength, problem.constant, {}};
+        if (problem.cosmology && opts.rockstar.enabled && run.output) {
+            auto const &bg = opts.lpt.background;
+            frame.background = bg.expansion(opts.lptEpoch);
+            frame.coldFraction = bg.omegaC / (bg.omegaB + bg.omegaC);
+            if (!(frame.coldFraction > 0))
+                throw std::invalid_argument("ROCKSTAR requires cold matter");
+        }
+        rockstar::Series halos(opts.rockstar, frame);
         auto const snapshot = [&](bool restart) {
             amr::output(mesh, base, step, time, restart, mixed ? problem.length : 1.);
             if (session) {
-                recorded = session->snapshot(base, {step, time, {1., 0.}});
+                recorded = session->snapshot(base, {step, time, {1., 0.}}, halos);
             } else if (mixed) {
                 particleSnapshot(base, {step, time, {1., 0.}}, particles);
+                halos.write(base, {step, time, {1., 0.}}, particles);
             }
         };
         if (run.output) {

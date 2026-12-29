@@ -5,7 +5,7 @@
 \usepackage{booktabs,ragged2e,placeins}
 \usepackage{xurl}
 \hypersetup{pdftitle={OctoII: High-Order Adaptive Multiphysics Methods for Computational Astrophysics},
- pdfsubject={Numerical methods and verification through 7a9bb30},
+ pdfsubject={Numerical methods and verification through 4bce3ccb},
  pdfauthor={First Author and Second Author}}
 \shorttitle{Adaptive Multiphysics with OctoII}
 \shortauthors{Author \& Author}
@@ -66,8 +66,8 @@ We use adaptive mesh refinement (AMR) to concentrate the work near moving struct
 
 \runin{Reading the comparisons}
 Table~\ref{tab:scope} links each family of methods to its section.
-We describe the implementation through \releasecode{} and identify the revisions used for the measurements separately.
-Sections~\ref{sec:execution}--\ref{sec:update} give verification and performance evidence for selected combinations.
+Sections~\ref{sec:modal}--\ref{sec:update} describe the methods at \releasecode{} and earlier experiments. Section~\ref{sec:extensions} follows the implementation through \texttt{4bce3ccb}.
+We give the revisions used for the measurements separately.
 We distinguish error in a spatial approximation from changes caused by a different physical closure, reference solution, or time step.
 
 \input{guide}
@@ -168,7 +168,7 @@ Version eight stores the synchronized gas and particle state. A restart preserve
 OpenAI's \href{https://openai.com/codex/}{Codex} assisted with drafting and editing this manuscript, identifying references, preparing analysis and plotting scripts, and checking the reproduced tables, figures, and typeset document.
 \end{acknowledgments}
 
-\software{OctoII (\sourceguide{README.md}{revision \releasecode}),
+\software{OctoII (\nextguide{README.md}{revision \texttt{4bce3ccb}}),
 \href{https://hpx-docs.stellar-group.org/}{HPX},
 \href{https://www.fftw.org/}{FFTW},
 \href{https://www.hdfgroup.org/solutions/hdf5/}{HDF5},

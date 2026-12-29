@@ -32,6 +32,7 @@ TEST(Options, HpxRoundTrip) {
     sent.amr = {.layout = "octree", .blockSize = 8, .levels = 2, .threshold = 0.2, .regridInterval = 3, .subcycle = true};
     sent.amr.ratio = 3;
     sent.amr.regridByFineStep = true;
+    sent.amr.shadow = true;
     sent.amr.partition = AmrPartition::domain;
     sent.amr.radiationCellsPerAxis = 16;
     sent.amr.radiationLevels = 1;
@@ -161,6 +162,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.amr.regridInterval, sent.amr.regridInterval);
     EXPECT_EQ(received.amr.subcycle, sent.amr.subcycle);
     EXPECT_EQ(received.amr.regridByFineStep, sent.amr.regridByFineStep);
+    EXPECT_EQ(received.amr.shadow, sent.amr.shadow);
     EXPECT_EQ(received.amr.partition, sent.amr.partition);
     EXPECT_TRUE(received.hydro.weno());
     EXPECT_EQ(received.hydro.integrator, sent.hydro.integrator);
@@ -236,6 +238,7 @@ TEST(Options, HpxRebuildsLocalSahaProjection) {
     hydro.sahaHydrogenIons = hydro.sahaDeuteriumIons = hydro.sahaHeliumHydrides = true;
     hydro.sahaLithiumHydrides = true;
     hydro.sahaOxygenMolecules = true;
+    hydro.sahaDeuteratedOxygen = true;
     hydro.useLocalSaha();
 
     std::vector<char> buffer;
@@ -254,6 +257,7 @@ TEST(Options, HpxRebuildsLocalSahaProjection) {
     EXPECT_TRUE(received.hydro.sahaHeliumHydrides);
     EXPECT_TRUE(received.hydro.sahaLithiumHydrides);
     EXPECT_TRUE(received.hydro.sahaOxygenMolecules);
+    EXPECT_TRUE(received.hydro.sahaDeuteratedOxygen);
     EXPECT_LT(received.hydro.sahaProjection.deuterium, received.hydro.sahaProjection.charges.size());
     EXPECT_EQ(received.hydro.sahaProjection.deuterium, hydro.sahaProjection.deuterium);
     EXPECT_TRUE(received.hydro.localPlasma());

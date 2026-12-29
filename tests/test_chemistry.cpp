@@ -78,11 +78,15 @@ TEST(Chemistry, MoleculesAndIsotopesHaveDistinctIdentities) {
     EXPECT_DOUBLE_EQ(h2.mass(), 2 * hydrogen.mass());
     EXPECT_DOUBLE_EQ(Particle::parse("HD").mass(), hydrogen.mass() + d.mass());
     EXPECT_DOUBLE_EQ(Particle::parse("HD").elementFraction(1), 1.);
+    double const oxygen = Particle::parse("O").mass();
+    EXPECT_DOUBLE_EQ(Particle::parse("OD").mass(), oxygen + d.mass());
+    EXPECT_DOUBLE_EQ(Particle::parse("HDO").mass(), hydrogen.mass() + d.mass() + oxygen);
+    EXPECT_DOUBLE_EQ(Particle::parse("D2O").mass(), 2 * d.mass() + oxygen);
     EXPECT_NE(Particle::parse("CO"), Particle::parse("Co"));
     EXPECT_EQ(Particle::parse("Co").nuclide(), (Nuclide{27, 0}));
     auto const all = Composition::parse(
         "H,H-1,H+,H-,D,D+,He,He+,He++,H2,H2+,HD,D2,H3+,HeH+,LiH,CO,OH,H2O,neutron,Fe-56,"
-        "D-,HD+,D2+,H2D+,HD2+,D3+,HeD+,LiD,LiH+,LiD+");
+        "D-,HD+,D2+,H2D+,HD2+,D3+,HeD+,LiD,LiH+,LiD+,OD,HDO,D2O");
     EXPECT_EQ(Composition::parse(all.format()), all);
 }
 

@@ -56,7 +56,13 @@ namespace {
                 gas.co.association * carbon.atom * oxygen.atom,
                 gas.oh.association * h.atom * oxygen.atom,
                 gas.h2o.association * gas.h * h.atom * h.atom * oxygen.atom};
-            if (gas.h > 0)
+            if (gas.od.association > 0) {
+                balance.deuterium = gas.d;
+                balance.kOD = gas.od.association * d.atom * oxygen.atom;
+                balance.kHDO = gas.hdo.association * h.atom * d.atom * oxygen.atom;
+                balance.kD2O = gas.d2o.association * gas.d * d.atom * d.atom * oxygen.atom;
+            }
+            if (gas.h > 0 || balance.deuterium > 0)
                 light.oxygen = &balance;
         }
         bool const lightFirst = light.oxygen || gas.h >= gas.d;
@@ -126,7 +132,9 @@ namespace {
         double dy = 1 + d2 + ddPair * y * y + 2 * heavy.xxx * y * y * y + heavy.xxy * y * y * x;
         double hy = y * light.cross(x, y), dx = x * heavy.cross(y, x);
         if (light.oxygen)
-            hx = x * light.diagonal(x, y);    // Only the H channels outside OH and water
+            hx = x * light.diagonal(x, y);    // Only the H channels outside oxygen molecules
+        if (balance.deuterium > 0)
+            dy = y * heavy.diagonal(y, x);
         double const z = result.freeHe;
         Response hehRate{}, hedRate{}, w{};
         double zh = 0, zd = 0;
@@ -164,23 +172,42 @@ namespace {
         }
         Oxygen::Balance o{};
         Response coRate{}, ohRate{}, waterRate{}, oRate{};
-        double hSlope = 0;
+        Response odRate{}, hdoRate{}, d2oRate{};
+        double hSlope = 0, dSlope = 0;
         if (gas.bindsOxygen()) {
-            o = balance.at(x);
+            o = balance.at(x, y);
             coRate = carbon.neutral + oxygen.neutral + rate(gas.co);
             ohRate = h.neutral + oxygen.neutral + rate(gas.oh);
             waterRate = 2 * h.neutral + oxygen.neutral + rate(gas.h2o, 2);
-            // After eliminating carbon the free oxygen response is
-            // oRate - hSlope * d log x. Include both H atoms in water.
-            oRate = (-1 / o.denominator) *
-                ((o.co * o.c) * coRate + o.oh * ohRate + o.water * waterRate);
-            hSlope = (o.oh + 2 * o.water) / o.denominator;
+            // Each water binds one oxygen. Count both isotopes when
+            // differentiating the common oxygen balance.
+            Response bound = (o.co * o.c) * coRate + o.oh * ohRate + o.water * waterRate;
+            if (balance.deuterium > 0) {
+                odRate = d.neutral + oxygen.neutral + rate(gas.od);
+                hdoRate = h.neutral + d.neutral + oxygen.neutral + rate(gas.hdo, 2);
+                d2oRate = 2 * d.neutral + oxygen.neutral + rate(gas.d2o, 2);
+                bound = bound + o.od * odRate + o.hdo * hdoRate + o.d2o * d2oRate;
+            }
+            oRate = (-1 / o.denominator) * bound;
+            hSlope = o.hCount() / o.denominator;
+            dSlope = o.dCount() / o.denominator;
             // Expand waterRate + oRate before subtracting the nearly
             // identical rates in the cold, water-dominated limit.
-            Response const waterChange = (1 / o.denominator) * (o.o * waterRate +
-                (o.co * o.c) * (waterRate + (-1) * coRate) + o.oh * (waterRate + (-1) * ohRate));
-            u = u + o.hOH * (ohRate + oRate) + o.hWater * waterChange;
-            hx += o.slope;
+            auto const relative = [&](Response r) {
+                Response sum = o.o * r + (o.co * o.c) * (r + (-1) * coRate) +
+                    o.oh * (r + (-1) * ohRate) + o.water * (r + (-1) * waterRate);
+                if (balance.deuterium > 0)
+                    sum = sum + o.od * (r + (-1) * odRate) + o.hdo * (r + (-1) * hdoRate) +
+                        o.d2o * (r + (-1) * d2oRate);
+                return (1 / o.denominator) * sum;
+            };
+            u = u + o.hOH * (ohRate + oRate) + o.hWater * relative(waterRate);
+            if (balance.deuterium > 0) {
+                auto const exchange = relative(hdoRate);
+                u = u + o.hHDO * exchange;
+                v = v + o.dOD * (odRate + oRate) + o.dHDO * exchange + o.dD2O * relative(d2oRate);
+            }
+            o.addSlopes(hx, hy, dx, dy);
         }
         double const det = hx * dy - hy * dx;
         Response const lx = (1 / det) * (hy * v + (-dy) * u);
@@ -229,13 +256,18 @@ namespace {
             add(result.energy, positive, avo * ev * atomic::potential[3]);
         }
         if (gas.bindsOxygen()) {
-            Response const lo = oRate + (-hSlope) * lx;
+            Response const lo = oRate + (-hSlope) * lx + (-dSlope) * ly;
             Response const lc = (-balance.kCO * gas.oxygen * o.o * o.c) * (coRate + lo);
             result.freeCarbon = o.c;
             result.freeOxygen = o.o;
             result.co = (o.c * (coRate + lo)).population(gas.oxygen * o.co);
             result.oh = (ohRate + lx + lo).population(gas.oxygen * o.oh);
             result.h2o = (waterRate + 2 * lx + lo).population(gas.oxygen * o.water);
+            if (balance.deuterium > 0) {
+                result.od = (odRate + ly + lo).population(gas.oxygen * o.od);
+                result.hdo = (hdoRate + lx + ly + lo).population(gas.oxygen * o.hdo);
+                result.d2o = (d2oRate + 2 * ly + lo).population(gas.oxygen * o.d2o);
+            }
             add(result.charge, freeStages(carbon.charge, o.c, lc), 1);
             add(result.energy, freeStages(carbon.energy, o.c, lc), 1);
             add(result.charge, freeStages(oxygen.charge, o.o, lo), 1);
@@ -507,6 +539,11 @@ namespace {
             correct(gas.co, eq.co);
             correct(gas.oh, eq.oh);
             correct(gas.h2o, eq.h2o, 2);
+            if (gas.od.association > 0) {
+                correct(gas.od, eq.od);
+                correct(gas.hdo, eq.hdo, 2);
+                correct(gas.d2o, eq.d2o, 2);
+            }
         }
         if (gas.h > 0)
             correct(gas.h2, eq.h2);
@@ -574,6 +611,8 @@ namespace {
 
 bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, double rho,
     double t, SahaState& s) {
+    if (h.sahaDeuteratedOxygen && !h.sahaOxygenMolecules)
+        return false;
     if ((h.sahaHeliumHydrides || h.sahaLithiumHydrides || h.sahaOxygenMolecules) &&
         !(h.sahaH2 && h.sahaDeuterium))
         return false;
@@ -612,6 +651,9 @@ bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, doubl
     s.coFraction = eq.co.value / totalO;
     s.ohFraction = eq.oh.value / totalO;
     s.h2oFraction = eq.h2o.value / totalO;
+    s.odFraction = eq.od.value / totalO;
+    s.hdoFraction = eq.hdo.value / totalO;
+    s.d2oFraction = eq.d2o.value / totalO;
     // The remaining fractions count H + D nuclei.
     double const totalH = h2.abundance() > 0 ? h2.abundance() : 1;
     s.h2Fraction = 2 * eq.h2.value / totalH;
@@ -637,7 +679,8 @@ bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, doubl
         eq.d2.value + eq.h2Plus.value +
         eq.hdPlus.value + eq.d2Plus.value +
         2 * (eq.h3Plus.value + eq.h2dPlus.value + eq.hd2Plus.value + eq.d3Plus.value) +
-        eq.co.value + eq.oh.value + 2 * eq.h2o.value;
+        eq.co.value + eq.oh.value + 2 * eq.h2o.value +
+        eq.od.value + 2 * (eq.hdo.value + eq.d2o.value);
     s.molecularWeight = h.abar / (1 + z - loss * h.abar);
     s.eta = eta.value;
     s.ionizationEnergy = u.value;

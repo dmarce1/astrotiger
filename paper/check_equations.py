@@ -30,7 +30,7 @@ def inventory(name="octoII"):
 def index():
     audit = (HERE / "equation_audit.md").read_text()
     rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
-    assert len(rows) == 81
+    assert len(rows) == 82
     assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
     assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
 
@@ -138,6 +138,20 @@ def gravity_and_diagnostics():
         assert sum(w*(x-ref)**2 for w, x in samples) == variance + (mean-ref)**2
 
 
+def cold_segment():
+    # Independent integral of P/rho**2 on two adjacent polynomial intervals.
+    rho0, r0, e0 = F(1), F(1, 8), F(1, 8)
+    for a, rho in ((1, F(2)), (2, F(5, 2))):
+        k = r0 / rho0**a
+        r = k * rho**a
+        e = e0 + k * (rho**a - rho0**a) / a
+        assert e == e0 + (r - r0) / a
+        assert (a + 1) * k * rho**a == (1 + a) * r
+        dh = (1 + e + r) - (1 + e0 + r0)
+        assert 1 + dh * a / ((1 + a) * r0) == (rho / rho0)**a
+        rho0, r0, e0 = rho, r, e
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Enable Python assertions to run equation checks.")
@@ -146,4 +160,5 @@ if __name__ == "__main__":
     fluid_and_drag()
     radiation()
     gravity_and_diagnostics()
-    print("81 indexed equations and selected independent algebra checks passed.")
+    cold_segment()
+    print("82 indexed equations and selected independent algebra checks passed.")
