@@ -770,6 +770,97 @@ byte-identical files, including 54 new material outputs and the previous
 budgets, slice times and binary frame values. Silent runs wrote no files.
 The public command-line checks run separately.
 
+## Cartesian Marshak walls on a fixed mixed mesh
+
+The volume cases `marshak_3d_m1`, `marshak_3d_m2` and `marshak_3d_m3`
+use physical x faces and periodic y and z faces. The unit cube starts
+with radiation and stationary material energies of 1e-12 each. The
+left and right bath energies are 4 and 1e-12 respectively. The initial
+wall jumps relative to the peak including the baths tag the hot end.
+The normal AMR buffer respects both physical faces. This is a fixed
+level-one FV1 mesh with refinement ratio two.
+
+[Su and Olson](https://www.sciencedirect.com/science/article/abs/pii/0022407396845249)
+tabulate radiation energy and material temperature separately in a
+non-equilibrium diffusion problem. Here the reference uses OctoII's
+angular transport and half-range Marshak flux at each wall. The
+diffusion solution does not specify the M1, M2 or M3 transient.
+Absorption and total opacity are both 100 in code units. With
+`r = c / c_hat`, the local backward Euler exchange conserves
+`heat + r E`. Each owner stores accepted and trial heat only for
+its own cells. Radiation halos carry no material or wall values.
+
+The diagnostic `boundary_left` or `boundary_right` is the accumulated
+signed energy **entering** through that wall. Each outward energy flux
+contributes `-dt F_out / n²` at its own level width n. There is no
+extra factor r in this integral. The volume budget is
+`material_integral + r radiation_integral = (1+r) 1e-12 + boundary_left + boundary_right`.
+Final report packets add one heat scalar per reported x plane and two
+wall integrals per sending owner. Earlier snapshots carry radiation alone.
+
+### Marshak checks on MrCharlie
+
+The test compares every radiation component and heat to native unsplit
+Cartesian transport on a width-12 grid and to a width-4 perturbation
+varying in all three axes. The nonplanar check covers parity with the
+native axial wall law. A separate half-sphere integral checks each
+incoming coefficient for both wall orientations. The mixed reference
+evaluates a single oriented GLF flux per physical x interface with
+the actual cell widths and the thick-cell donor check. Both references
+solve the two coupled energy equations independently in long double
+and damp each angular deviation from isotropy. Each accepted mixed leaf
+is also compared to the serial mesh bit for bit. The test rejects
+inconsistent wall settings, invalid heat on one owner and a late veto
+after the source update. It checks both wall accumulators and the state
+before retrying at twice the rejected timestep.
+
+Use base width 12, block size 2 and threshold 0.08. The patch case
+takes 23 steps to t = 0.25 at r = 1 and the octree takes 23 steps to
+t = 0.5 at r = 2. Reports cover steps 0, 5, 10, 15, 20 and 23.
+
+The largest absolute errors across the two uniform controls were
+6.67e-16 for radiation and 2.23e-16 for heat. In an initial test the
+cold uniform profile was incorrectly required to activate the donor
+correction. It had zero corrected faces. The final check requires zero
+there and positive counts on the asymmetric and mixed grids.
+On the mixed mesh all accepted fields matched the serial mesh bitwise.
+The maxima below cover all steps. The wall column compares cumulative
+gains on each wall separately between the serial mesh and the line.
+The budget column is the absolute energy balance error.
+
+| Order | Mesh | Radiation | Heat | Wall | Budget |
+|---|---|---:|---:|---:|---:|
+| M1 | Patch | 2.23e-16 | 2.23e-16 | 2.23e-18 | 5.02e-17 |
+| M1 | Octree | 8.89e-16 | 4.45e-16 | 4.03e-18 | 1.25e-16 |
+| M2 | Patch | 2.23e-16 | 2.23e-16 | 1.84e-17 | 4.11e-17 |
+| M2 | Octree | 2.23e-16 | 2.23e-16 | 1.14e-17 | 3.99e-17 |
+| M3 | Patch | 2.23e-16 | 2.23e-16 | 4.97e-18 | 6.79e-17 |
+| M3 | Octree | 4.45e-16 | 4.45e-16 | 6.86e-18 | 7.50e-17 |
+
+Logical payloads below cover the six reports and 23 accepted steps.
+The injected veto runs separately. The last column gives M1, M2 and
+M3 report bytes in order. The patch mesh has only two patches. On
+three sites the empty owner participates in all votes and contributes
+only a final statistics packet with zero wall gains. The octree uses
+all three owners. The tests count distinct donor cells per destination
+and reported planes per owner.
+
+| Sites | Mesh | Remote coarse/fine subfaces | Unequal evaluations | M1 or M2 halo bytes | M3 halo bytes | Halo packets | Report packets | Report bytes |
+|---:|---|---:|---:|---:|---:|---:|---:|---|
+| 2 | Patch | 576 | 8640 | 529920 | 794880 | 46 | 6 | 896, 1664, 2432 |
+| 2 | Octree | 16 | 304 | 869952 | 1304928 | 46 | 6 | 1520, 2864, 4208 |
+| 3 | Patch | 576 | 8640 | 529920 | 794880 | 46 | 7 | 960, 1728, 2496 |
+| 3 | Octree | 12 | 228 | 1081920 | 1622880 | 138 | 12 | 3040, 5728, 8416 |
+
+All 15 volume checks passed on one, two and three HPX localities.
+The direct driver produced 240 byte-identical files per locality count,
+including 78 Marshak files and the 162 previous outputs. The wall
+diagnostics sum signed partials in long double, with one double per
+remote wall contribution. The different partitions can change the last
+bit of a printed wall gain and the residual at roundoff. For example,
+the M2 octree right gain was -2.9064557935640602e-13 or
+-2.9064557935640607e-13. The field comparisons remain bitwise.
+
 ## Reproduce
 
 Use an HPX installation with the MPI parcelport enabled and TCP disabled.
@@ -782,6 +873,7 @@ cmake -S benchmark/amr_radiation_moments -B "$build" \
   -DHPX_DIR="$HPX_DIR" \
   -DOCTOII_AMR_LAUNCHER="$launcher" -DOCTOII_AMR_THREE="$three"
 cmake --build "$build" --target check_amr_moment_owners check_amr_moment_diffusion \
-  check_amr_volume_m1 check_amr_volume_m2 check_amr_volume_m3 check_amr_volume_material
-ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM([123]|aterial))[.]'
+  check_amr_volume_m1 check_amr_volume_m2 check_amr_volume_m3 check_amr_volume_material \
+  check_amr_volume_marshak
+ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM([123]|aterial|arshak))[.]'
 ```
