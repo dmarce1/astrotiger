@@ -37,6 +37,11 @@ inline bool agreeGrains(std::span<Grain const> grains) {
     return true;
 }
 
+// Per-interval choice for the single-grain owner pilot. The default
+// retains the independent drag on every overlapping leaf. gasVolume
+// averages dust velocities only when dust is finer than gas.
+enum class DragSampling { leaf, gasVolume };
+
 struct DragTraffic : Traffic {
     std::size_t gasFiner = 0, dustFiner = 0, splitGroups = 0;
 };
@@ -239,8 +244,48 @@ class OwnerDrag {
         }
     }
 
-    void solve(Tile const &tile, Values in, Row out, std::span<Leaf const> group = {}) {
+    // Compare gas and dust on the gas volume when dust is finer. Preserve
+    // departures from the dust mass mean by translating every fine leaf
+    // equally. See benchmark/amr_dust_slip for the closure and its limits.
+    void meanDrag(Tile const &tile, Values in, Row out, std::span<Leaf const> group) {
+        using namespace drag_detail;
+        Mean const g(in);
+        Group fine{};
+        solveFine<false>(tile, group, [&](State const &u, auto, double vol, Vector &next) {
+            next = u.momentum;
+            if (u.rho) fine.add(vol * u.rho, 1., velocity(u));
+        });
+        if (!fine.weight) {
+            std::fill(out.begin(), out.end(), 0.);
+            return;
+        }
+
+        // The coarse gas and mean dust velocities form a single pair.
+        double const b = fraction(rates_.coupling(0, g.rho, g.speed()));
+        double const weight = fine.weight * b;
+        double const total = g.rho + weight;
+        if (!std::isfinite(total)) throw std::overflow_error("Common-volume drag mass overflow");
+        double const gasFraction = weight / total;
+        double const dustFraction = b * (g.rho / total);
+        Vector slip = difference(fine.reference, g.v);
+        for (int d = 0; d < 3; ++d) {
+            slip[d] += fine.relative[d] / fine.weight;
+            out[d] = gasFraction * slip[d];
+        }
+        // Deposit exactly the lost relative kinetic energy in the gas.
+        out[3] = .5 * g.rho * gasFraction * (2 - gasFraction - dustFraction) * norm2(slip);
+        solveFine<false>(tile, group, [&](State const &u, auto, double, Vector &next) {
+            next = kick(u, slip, -dustFraction);
+        });
+    }
+
+    void solve(Tile const &tile, Values in, Row out, std::span<Leaf const> group,
+        DragSampling sampling) {
         bool const same = !tile.depth && !tile.levels;
+        if (!same && tile.gasCoarse && sampling == DragSampling::gasVolume) {
+            meanDrag(tile, in, out, group);
+            return;
+        }
         if (tile.gasCoarse) {
             Mean const g(in);
             Change next;
@@ -347,7 +392,8 @@ private:
     friend class AdaptiveRun;
 
     DragTraffic exchangeChecked(Links const &links, amr::distributed::CouplingPlan const &plan,
-        Stamp gas, Stamp dust, double dt, auto const &check) {
+        Stamp gas, Stamp dust, double dt, auto const &check,
+        DragSampling sampling = DragSampling::leaf) {
         DragTraffic traffic;
         std::vector<Links::Peer> input(links.sites), output(links.sites);
         // Uncut groups solve on the fine patch. For split groups the flow
@@ -371,6 +417,8 @@ private:
             });
         };
         Links::checked([&] {
+            if (sampling == DragSampling::gasVolume && dust_.bins() != 1)
+                throw std::invalid_argument("Common-volume drag requires a single grain size");
             prepare(dt);
             std::vector<std::size_t> sizes(links.sites);
             visit([&](Tile const &t, auto sender, auto solver) {
@@ -405,7 +453,7 @@ private:
                 std::sort(leaves.begin(), leaves.end(),
                     [](Leaf const &a, Leaf const &b) { return a.key < b.key; });
                 read(root.gasCoarse, root.coarse.patch, root.coarse.index, local);
-                solve(root, local, answer, leaves);
+                solve(root, local, answer, leaves, sampling);
                 store(root.gasCoarse, root.coarse.patch, root.coarse.index, answer);
                 traffic.splitGroups += shared;
                 leaves.clear();
@@ -446,7 +494,7 @@ private:
                     std::sort(leaves.begin(), leaves.end(),
                         [](Leaf const &a, Leaf const &b) { return a.key < b.key; });
                 }
-                solve(t, in, out, leaves);
+                solve(t, in, out, leaves, sampling);
                 leaves.clear();
                 if (!remote) store(t.gasCoarse, t.coarse.patch, t.coarse.index, out);
             });

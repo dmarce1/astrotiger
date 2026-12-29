@@ -233,8 +233,10 @@ bool processOptions(int argc, char* argv[]) {
     po::options_description physics("Physics");
     physics.add_options()    //
         ("hydro.reconstruction", withDefault(opts.hydro.reconstruction),
-            "spatial reconstruction (modal DG or finite-volume weno)")
+            "spatial reconstruction (modal DG, nodal cubic DG for periodic 2D Euler, or finite-volume weno)")
         ("hydro.integrator", withDefault(opts.hydro.integrator), "hydro time integrator (rk or ader)")
+        ("hydro.fuShuThreshold", withDefault(opts.hydro.fuShuThreshold),
+            "modified Fu-Shu threshold for Newtonian modal DG (0 limits all cells)")
         ("hydro.species", withDefault(opts.hydro.species),
             "number of advected chemical species (0 disables)")
         ("hydro.composition", po::value<std::string>(),
@@ -442,8 +444,8 @@ bool processOptions(int argc, char* argv[]) {
             opts.amr.layout = "octree";
             opts.amr.blockSize = 1;
         }
-        if (opts.amr.distributed && !opts.amr.levels) {
-            throw std::invalid_argument("Distributed MCFLD requires amr.levels > 0");
+        if (opts.amr.distributed && !opts.amr.levels && mc.cuda) {
+            throw std::invalid_argument("Distributed uniform MCFLD requires CPU transport");
         }
         if (opts.amr.batchCycles > 1) {
             throw std::invalid_argument("MCFLD synchronizes at every coarse step");
@@ -780,6 +782,11 @@ bool processOptions(int argc, char* argv[]) {
         throw std::invalid_argument("hydro.dualEnergy switches must be finite and nonnegative");
     }
     hydro.checkReconstruction();
+    if (!(hydro.fuShuThreshold >= 0 && std::isfinite(hydro.fuShuThreshold)))
+        throw std::invalid_argument("hydro.fuShuThreshold must be finite and nonnegative");
+    if (hydro.fuShuThreshold > 0 && (hydro.reconstruction != "modal" ||
+            opts.run.mode == "srhd" || problems::isMHD(opts.run.problem) || hydro.eos == "bsk24"))
+        throw std::invalid_argument("hydro.fuShuThreshold requires Newtonian modal DG");
     if (hydro.integrator != "rk" && hydro.integrator != "ader") {
         throw std::invalid_argument("--hydro.integrator must be rk or ader");
     }

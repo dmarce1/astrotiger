@@ -88,7 +88,7 @@ typename HydroImpl<I, D, Model>::Fields HydroImpl<I, D, Model>::padded(int p, St
         return result;
     }
     simd_detail::LimiterLayout<D> const global(box);
-    constexpr int modes = hasTracer ? Grid::kModeVolume : Grid::kLowerModes;
+    constexpr int modes = isSrhd ? Grid::kLowerModes : Grid::kModeVolume;
     auto result = Grid::createSubgrid(global.count, modes);
     // Only the two last-axis ghosts interrupt successive interior rows.
     forEach(box.slice(D - 1, box.lowerBound(D - 1)), [&](Point const& x) {

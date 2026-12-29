@@ -21,13 +21,15 @@ namespace nodal {
 enum class Method { limited, sensor, dg, fv, fct };
 
 // Only relaxed and curvature use the mesh-dependent cap.
-enum class DensityBounds { sensor, strict, relaxed, curvature, cubic };
+enum class DensityBounds { sensor, strict, relaxed, curvature, cubic, boundedCubic };
 
 struct Statistics {
     size_t interfaces = 0;
     size_t limited = 0;
     double fvWeight = 0;
     size_t rescales = 0;
+    size_t boundCuts = 0, boundRepairs = 0, boundFailures = 0;
+    double maxBoundShortfall = 0;
     size_t predictorFallbacks = 0;
     double minPredictorPressure = std::numeric_limits<double>::infinity();
     double minDensity = std::numeric_limits<double>::infinity();
@@ -38,6 +40,10 @@ struct Statistics {
         limited += trial.limited;
         fvWeight += trial.fvWeight;
         rescales += trial.rescales;
+        boundCuts += trial.boundCuts;
+        boundRepairs += trial.boundRepairs;
+        boundFailures += trial.boundFailures;
+        maxBoundShortfall = std::max(maxBoundShortfall, trial.maxBoundShortfall);
         predictorFallbacks += trial.predictorFallbacks;
         minPredictorPressure = std::min(minPredictorPressure, trial.minPredictorPressure);
         minDensity = std::min(minDensity, trial.minDensity);
@@ -258,6 +264,7 @@ namespace detail {
     template <int D, int N, DensityBounds policy = DensityBounds::sensor,
         RiemannSolver internal = RiemannSolver::llf>
     struct FluxCorrection {
+        static_assert(policy != DensityBounds::boundedCubic, "Initial bounds require SimdHydro");
         static constexpr bool useCurvature =
             policy == DensityBounds::curvature || policy == DensityBounds::cubic;
         static_assert(!useCurvature || N == 4);

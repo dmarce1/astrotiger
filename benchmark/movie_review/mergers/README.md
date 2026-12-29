@@ -103,7 +103,7 @@ export TMPDIR=/var/tmp
 m=benchmark/movie_review/mergers
 work=$(mktemp -d "$TMPDIR/octoII_movies.XXXXXXXX")
 mkdir "$work/head" "$work/orbit"
-g++ -flto=1 -fopenmp -std=c++20 -O3 -DNDEBUG -march=native -ffp-contract=off -fno-fast-math \
+g++ -flto=1 -fopenmp -std=c++20 -O3 -DNDEBUG -march=native -fno-fast-math -ffp-contract=off \
     -Iinclude -Isrc src/fo_ccz4.cpp "$m/evolve.cpp" -o "$work/evolve"
 python3 "$m/check.py"
 "$work/evolve" "$work/head/s" 36 .0375 16 .5 .5 0 700 5 .32

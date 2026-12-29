@@ -534,8 +534,7 @@ public:
                         startUniformMixture(batch, grids);
                         if constexpr (useLimiter && std::is_void_v<PressureLimiter>) {
                             using L = astro_cuda::hydro::Limiter;
-                            constexpr auto kind = kSRHD ? L::component :
-                                useMomentLimiter ? L::moments : L::characteristic;
+                            constexpr auto kind = kSRHD ? L::component : L::moments;
                             if (batch.limited(grids, [](auto &g) -> auto & { return g.np1State_; },
                                     kind, false, kConserveMoments, true)) {
                                 stage = kRkStageCount;

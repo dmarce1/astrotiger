@@ -10,6 +10,7 @@
 #include <numbers>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 
 #include "valencia_coupled.hpp"
 
@@ -78,11 +79,12 @@ struct Matter {
 // Multiple right-hand sides share a single local real transform pair.
 // A null transform is sufficient for plane symmetry.
 class Fourier {
+protected:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 
 public:
-    Fourier(int dimensions, int width, double length);
+    Fourier(int dimensions, int width, double length, bool planeFft = false);
     ~Fourier();
     std::span<double> input();
     void energy();
@@ -270,14 +272,16 @@ void line(int cells, double length, auto const &matter, auto &&field, auto &&der
 
 // Cells and tensor nodes both have their last coordinate contiguous.
 // Input is consumed before any output is written to the corresponding cell.
-template <int D, int N>
+template <int D, int N, class F = detail::Fourier>
 class Solver {
+protected:
+    static constexpr bool scalar = std::is_same_v<F, detail::Fourier>;
     static_assert(D >= 1 && D <= 3 && N >= 1 && N <= 4);
     using Space = DgNodal<double, D, N, detail::rule<N>>;
     static constexpr int points = kSquareSize<D, N>;
     int cells_;
     double length_;
-    detail::Fourier fft_;
+    F fft_;
 
     static int width(int cells, double length) {
         if (cells <= 0 || cells > std::numeric_limits<int>::max() / N ||
@@ -340,9 +344,9 @@ public:
     // The energy-only solve writes only field(cell,p).psi in every dimension.
     template <bool energyOnly = false>
     void solve(auto &&matter, auto &&field, auto &&derivative) {
-        if constexpr (D == 1 && energyOnly) {
+        if constexpr (scalar && D == 1 && energyOnly) {
             detail::linePsi<N>(cells_, length_, matter, field);
-        } else if constexpr (D == 1) {
+        } else if constexpr (scalar && D == 1) {
             detail::line<N>(cells_, length_, matter, field, derivative);
         } else {
             auto fill = [&](auto select) {
@@ -353,8 +357,7 @@ public:
             };
             fill([](auto const &m) { return m.energy; });
             fft_.energy();
-            using F = detail::Fourier;
-            auto extract = [&](F::Field f, int axis, auto write) {
+            auto extract = [&](typename F::Field f, int axis, auto write) {
                 transfer<false>(fft_.output(f, axis), write);
             };
             extract(F::psi, -1, [&](auto i, int p, double v) { field(i, p).psi = v; });
@@ -363,13 +366,21 @@ public:
             }
             for (int i = 0; i < 3; ++i) {
                 for (int j = i; j < 3; ++j) {
-                    if (i != j && j >= D) {
+                    if (scalar && i != j && j >= D) {
                         continue;
                     }
-                    fill([&](auto const &m) { return m.stress(i, j); });
+                    fill([&](auto const &m) {
+                        if constexpr (!scalar) {
+                            // h_TT makes the mixed-index kinetic stress nonsymmetric.
+                            if (i != j) {
+                                return 0.5 * (m.stress(i, j) + m.stress(j, i));
+                            }
+                        }
+                        return m.stress(i, j);
+                    });
                     fft_.stress(i, j);
                 }
-                if (i < D) {
+                if (!scalar || i < D) {
                     fill([&](auto const &m) { return m.momentum[i]; });
                     fft_.momentum(i);
                 }

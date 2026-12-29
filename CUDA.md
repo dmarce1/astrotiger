@@ -76,7 +76,9 @@ step, a rejected update or a source kick.
   velocity parameters and the level schedules. The cell centers stay on
   the device. Periodic SSPRK3 and synchronized local patches can run
   three stages and the endpoint limiter with one result download. The
-  Euler limiter uses characteristic or hierarchical moment differences.
+  Euler limiter uses the same hierarchical primitive jumps and optional
+  modified Fu–Shu detector as the CPU. Decisions within roundoff of the
+  threshold trigger host replay. Uniform RK keeps its transverse shock check.
   The relativistic path limits components. All directions read the same
   state. Synchronized ghost transfers use the same dyadic Legendre
   operators and child order as the CPU. A bitmap records subsequent

@@ -135,6 +135,53 @@ TEST(Box, EmptyVolumeDoesNotMultiplyOversizedSpans) {
     EXPECT_TRUE(box.empty());
 }
 
+TEST(Box, EmptyReshapesIgnoreUnrepresentableSpans) {
+    constexpr auto low = std::numeric_limits<std::ptrdiff_t>::min();
+    constexpr Box<3> box{{7, low, 1}, {9, 0, 1}};
+    EXPECT_EQ(box.strides(), (Box<3>::Extents{0, 0, 1}));
+    EXPECT_EQ(box.collapse<2>(1), (Box<2>{{7, 0}, {9, 0}}));
+    EXPECT_EQ(box.transpose(1, 2).collapse<2>(1), (Box<2>{{7, 0}, {9, 0}}));
+    EXPECT_THROW(box.collapse<2>(0), std::overflow_error);
+
+    int value = 7;
+    box.copyWithReversedAxes(&value, &value, &value);
+    EXPECT_THROW(box.copyWithReversedAxes(&value, &value + 1, &value), std::invalid_argument);
+    std::istringstream empty, extra("8");
+    using Input = std::istream_iterator<int>;
+    box.copyWithReversedAxes(Input(empty), {}, &value);
+    EXPECT_THROW(box.copyWithReversedAxes(Input(extra), {}, &value), std::invalid_argument);
+    EXPECT_EQ(value, 7);
+}
+
+TEST(Box, OversizedCopyRejectsSinglePassInputBeforeWriting) {
+    constexpr Box<2> box{{std::numeric_limits<std::ptrdiff_t>::max(), 2}};
+    std::istringstream input("8");
+    int value = 7;
+    EXPECT_THROW(box.copyWithReversedAxes(std::istream_iterator<int>(input), {}, &value),
+        std::overflow_error);
+    EXPECT_EQ(value, 7);
+}
+
+TEST(Box, LinearOffsetChecksTheProductAndFinalSum) {
+    auto const check = []<typename T>() {
+        constexpr T high = std::numeric_limits<T>::max(), half = high / 2 + 1;
+        constexpr Box<2, T> rows{{high, 2}}, wide{{3, half + 1}};
+        EXPECT_EQ(rows.flatten({half - 1, 1}), high);
+        EXPECT_THROW(rows.flatten({half, 0}), std::overflow_error);
+        EXPECT_EQ(wide.flatten({1, half - 2}), high);
+        EXPECT_THROW(wide.flatten({1, half - 1}), std::overflow_error);
+    };
+    check.template operator()<std::ptrdiff_t>();
+    check.template operator()<std::size_t>();
+    using Limit = std::numeric_limits<std::ptrdiff_t>;
+    constexpr Box<1> line(Limit::min(), 1);
+    EXPECT_EQ(line.flatten({-1}), Limit::max());
+    EXPECT_THROW(line.flatten({0}), std::overflow_error);
+    constexpr Box<2> plane{{0, Limit::min()}, {2, 1}};
+    EXPECT_EQ(plane.flatten({0, -1}), Limit::max());
+    EXPECT_THROW(plane.flatten({1, Limit::min()}), std::overflow_error);
+}
+
 TEST(Box, IntegralSpanMustFitTheOffsetType) {
     using Limit = std::numeric_limits<std::ptrdiff_t>;
     constexpr Box<1> row(Limit::min(), 0);

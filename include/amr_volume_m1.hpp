@@ -105,7 +105,8 @@ inline bool valid(U const& u) {
 }
 
 template <class U>
-inline constexpr int momentOrder = std::is_same_v<U, M1> ? 1 : std::is_same_v<U, M2> ? 2 : 3;
+inline constexpr int momentOrder = std::is_same_v<U, M1> ? 1 :
+    std::is_same_v<U, M2> ? 2 : std::is_same_v<U, M3> ? 3 : 4;
 
 // Keep both transverse traces as independent data, even when their
 // analytic values could be inferred by symmetry.

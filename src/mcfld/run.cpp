@@ -1,11 +1,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include "amr_regrid.hpp"
 #ifdef OCTOII_CUDA
@@ -119,12 +121,22 @@ void runMcfld(Run const& run) {
     if (!(end > Time{} && units::isfinite(end))) {
         throw std::invalid_argument("Invalid MCFLD duration");
     }
+    bool const uniformHpx = options.amr.distributed && !c.amrLevels;
+    if (uniformHpx) {
+        // Enforce explicit device requests even in builds without CUDA.
+        auto const *value = std::getenv("OCTOII_CUDA");
+        std::string_view const request = value ? value : "";
+        if (c.cuda || request == "1")
+            throw std::invalid_argument("Distributed uniform MCFLD requires CPU transport");
+        if (!request.empty() && request != "0" && request != "auto")
+            throw std::invalid_argument("OCTOII_CUDA must be 0, 1 or auto");
+    }
     Grid grid(c);
     initializeProblem(grid, c);
 #ifdef OCTOII_CUDA
     // Honor OctoII's common selection once per run. A regrid must
     // not change arithmetic backends partway through the trajectory.
-    if (!c.cuda && !c.subcellInterface) {
+    if (!uniformHpx && !c.cuda && !c.subcellInterface) {
         c.cuda = astro_cuda::enabled(grid.size());
     }
 #endif
@@ -187,7 +199,8 @@ void runMcfld(Run const& run) {
         "external_work=%.12g passes=%zu retries=%zu linear_residual=%.12g "
         "relative_energy_error=%.12g backend=%s leaves=%zu level=%d regrids=%zu "
         "sites=%u active_sites=%zu migrations=%zu radiation_steps=%zu hydro_leaf_steps=%zu "
-        "diffusion_leaf_steps=%zu cuda_packet_sites=%u cuda_diffusion_sites=%u\n",
+        "diffusion_leaf_steps=%zu ghost_values=%zu ghost_reads=%zu "
+        "cuda_packet_sites=%u cuda_diffusion_sites=%u\n",
         c.problem.c_str(), options.mcfld.transport.c_str(), int(c.hydro), steps, end.value(),
         std::size_t(thick), radiation.packets().size(), diagnostics.mcToDiffusion.value(),
         diagnostics.diffusionToMc.value(),
@@ -196,6 +209,7 @@ void runMcfld(Run const& run) {
         residual, error, c.cuda ? "cuda" : "cpu", grid.size(), deepest, regrids,
         sites, std::min<size_t>(sites, grid.size()), diagnostics.migrations, ticks,
         diagnostics.hydroLeafSteps, diagnostics.diffusionLeafSteps,
+        diagnostics.diffusionGhostValues, diagnostics.diffusionGhostReads,
         c.distribution ? c.distribution->cudaPacketSites() : 0u,
         c.distribution ? c.distribution->cudaDiffusionSites() : 0u);
     if (run.output) {

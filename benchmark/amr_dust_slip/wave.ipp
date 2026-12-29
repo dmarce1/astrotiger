@@ -55,7 +55,7 @@ auto initialRun(Mode const &mode, dust::DustParameters cfg) {
 }
 
 double budgets(Links const &links, Run const &run, Ledger const &l, Mode const &mode,
-    double first, bool frozen = false, double gain = 0) {
+    double first, bool frozen = false, double gain = 0, std::vector<double> *history = nullptr) {
     auto const &v = l.start;
     auto const &u = l.current;
     enum Column {
@@ -76,18 +76,27 @@ double budgets(Links const &links, Run const &run, Ledger const &l, Mode const &
         double(l.gas.bytes), double(l.gas.packets), double(l.dust.bytes), double(l.dust.packets),
         double(l.source.bytes), double(l.source.packets), double(l.grid.bytes), double(l.grid.packets),
         double(l.file.bytes), double(l.file.packets), double(l.metadata)};
+    // Piggyback per-interval drag kinetic changes and cumulative heat
+    // on the existing owner row for the matched source comparison.
+    if (history) rows[0].insert(rows[0].end(), history->begin(), history->end());
     auto const values = d::exchange(std::move(rows));
     double heatError = 0;
     Links::checked([&] {
         if (links.me) return;
         std::array<double, Count> x{};
+        std::size_t const extra = history ? history->size() : 0;
+        if (history) std::fill(history->begin(), history->end(), 0.);
         for (auto const &row : values) {
-            require(row.size() == Count && row[DustWork] > 0, "Idle DUSTYWAVE owner");
+            require(row.size() == Count + extra && row[DustWork] > 0, "Idle DUSTYWAVE owner");
             for (int i = 0; i < Count; ++i) x[i] += row[i];
+            for (std::size_t i = 0; i < extra; ++i) (*history)[i] += row[Count + i];
         }
         double const dp = std::hypot(x[Px], x[Py], x[Pz]);
         double const balance = x[Energy] + x[Fv] + x[Remap];
         double const expected = mode.heat(first, run.time());
+        if (history)
+            require(extra && history->back() == x[Heat] && gain == 0,
+                "Unexpected heat history or projection credit");
         heatError = std::abs(x[Heat] / expected - 1.);
         std::printf("wave sites=%zu n=%d start=%g steps=%zu regrids=%zu/%zu work=%.0f/%.0f "
                     "moved=%.0f/%.0f finer=%.0f/%.0f subfaces=%.0f gas=%.0f/%.0f dust=%.0f/%.0f "

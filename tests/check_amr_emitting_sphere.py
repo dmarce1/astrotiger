@@ -19,6 +19,7 @@ from check_amr_su_olson import admissible, hll
 CASES = {
     "octree": (16, 1, 2, .05, .055, 1.),
     "opaque": (16, 1, 2, .05, .055, 2.),
+    "large": (16, 1, 2, .05, 3.e304, 3.e306),
     "patch": (16, 1, 3, .05, .055, 1.5),
     "uniform": (64, 0, 2, .05, .019, 1.),
 }
@@ -197,7 +198,7 @@ def reference(n, mesh, end, ratio, chi):
 def inspect(path, n, case, diagnostics):
     mesh, report = diagnostics
     w, levels, _, _, end, rsla = CASES[case]
-    chi = 7500 if case == "opaque" else 8
+    chi = 7500 if case in ("opaque", "large") else 8
     cells = list(geometry(case))
     steps = int(report["steps"])
     check(int(mesh["cells"]) == len(cells) and int(mesh["finest_level"]) == levels, mesh)
@@ -211,6 +212,10 @@ def inspect(path, n, case, diagnostics):
         check(rows.fieldnames == ["r"] + fields + EXACT + ["luminosity_over_c", "level", "dx"], "CSV fields")
         rows = [{k: float(v) for k, v in row.items()} for row in rows]
     check(len(rows) == len(cells), "Incomplete mesh")
+    # Compare the huge RSLA step with a unit-speed calculation. Keep
+    # source, escape and volume sums in those same units.
+    scale = rsla if case == "large" else 1.
+    physical = rsla / scale
     energy, initial, error = 0., 0., 0.
     for row, (a, b, h, level) in zip(rows, cells):
         check(abs(row["r"] - (a+b)/2) < 1.e-15 and row["dx"] == h and row["level"] == level, row)
@@ -220,13 +225,13 @@ def inspect(path, n, case, diagnostics):
         check(max(abs(row[k]-v) for k, v in zip(EXACT, exact)) < 2.e-13, (row, exact))
         check(abs(row["luminosity_over_c"] - SOLID*row["r"]**2*row["F_over_c"]) < 2.e-14, row)
         volume = SOLID*(b**3-a**3)/3
-        energy += rsla * volume * row["E"]
-        initial += rsla * volume * exact[0]
+        energy += physical * volume * row["E"]
+        initial += physical * volume * exact[0]
         error += volume * abs(row["E"] - exact[0])
-    deposited, escaped = float(report["deposited"]), float(report["escaped"])
+    deposited, escaped = (float(report[k])/scale for k in ("deposited", "escaped"))
     check(float(report["c_over_chat"]) == rsla and escaped > 0 and
-          abs(initial - float(report["initial_energy"])) < 2.e-12 and
-          abs(energy - float(report["energy"])) < 2.e-12 and
+          abs(initial - float(report["initial_energy"])/scale) < 2.e-12 and
+          abs(energy - float(report["energy"])/scale) < 2.e-12 and
           abs(energy - initial - deposited + escaped) < 2.e-12 and
           abs(error * 3/(8*SOLID) - float(report["E_L1"])) < 1.e-13 and
           0 <= float(report["energy_residual"]) < 1.e-12, report)
@@ -239,7 +244,7 @@ def inspect(path, n, case, diagnostics):
     check(abs(surface[n+1]/surface[0] - float(report["surface_exact"])) < 1.e-13 and
           abs(close(surface[:n+1])/surface[0] - float(report["surface_closure"])) < 1.e-11, report)
     if levels:
-        count, ref, source, escape = reference(n, cells, end, rsla, chi)
+        count, ref, source, escape = reference(n, cells, end/scale, physical, chi)
         worst = [max(abs(r[k] - v[j]) for r, v in zip(rows, ref)) for j, k in enumerate(fields)]
         check(steps == count and max(worst) < 1.e-11 and
               abs(source-deposited) < 2.e-11 and abs(escape-escaped) < 2.e-11,
@@ -253,7 +258,7 @@ def counters(n, case, sites, output, steps, traffic):
         "octree": {2: (8, 2, 0, 1), 3: (12, 3, 1, 0)},
         "patch": {2: (4, 1, 0, 1), 3: (4, 1, 0, 1)},
         "uniform": {2: (32, 8, 0, 0), 3: (44, 11, 3, 0)},
-    }["octree" if case == "opaque" else case][sites]
+    }["octree" if case in ("opaque", "large") else case][sites]
     size = 35*(sites-1) + 6*boxes + 8*(1+heated+((n+1)*cells if output else 3*boxes))
     packets = 2*(1 if case == "patch" else sites-1)*steps
     check(traffic["transfer_buffers"] == 2*(sites-1) and traffic["transfer_bytes"] == size and
@@ -276,8 +281,12 @@ def main():
 
     def run(root, n, case, sites, output=True, reject=False):
         name = f"emitting_sphere_m{n}"
-        native = case == "native"
+        native = case.startswith("native")
         w, levels, ratio, threshold, end, rsla = CASES["uniform" if native else case]
+        if case in ("native_large", "native_unit"):
+            w, _, _, _, end, rsla = CASES["large"]
+            if case == "native_unit":
+                end, rsla = end/rsla, 1.
         folder = root / name / f"{case}-{sites}" / ("reject" if reject else "profile" if output else "silent")
         folder.mkdir(parents=True)
         cmd = shlex.split(launch[sites]) + [
@@ -285,7 +294,7 @@ def main():
             f"--run.problem={name}", f"--grid.cellsPerAxis={w}", f"--run.finalTime={end}",
             f"--grid.order={3 if reject else 1}", f"--radiation.clightRsla={rsla}",
             f"--output.enabled={str(output).lower()}"]
-        if case == "opaque":
+        if case in ("opaque", "large", "native_large", "native_unit"):
             cmd.append("--run.mode=opaque")
         if not native:
             layout = "patch" if case == "patch" else "octree"
@@ -338,6 +347,17 @@ def main():
                         actual, other = run(root, n, case, sites)
                         check(actual == diagnostics and other.read_bytes() == profile, "HPX parity")
                 check(run(root, n, case, 2, False)[0] == diagnostics, "Silent diagnostics")
+                if case == "large":
+                    check(diagnostics[1]["steps"] == "1", diagnostics)
+                    unit, small = run(root, n, "native_unit", 1)
+                    huge, large = run(root, n, "native_large", 1)
+                    check(unit["steps"] == huge["steps"] == "1" and
+                          0 <= float(huge["energy_residual"]) < 1.e-12, huge)
+                    with small.open() as a, large.open() as b:
+                        first, second = list(csv.DictReader(a)), list(csv.DictReader(b))
+                    check(len(first) == len(second) == CASES[case][0], "Native shells")
+                    check(all(abs(float(x[k]) - float(y[k])) < 2.e-13
+                              for x, y in zip(first, second) for k in x), "Native RSLA profile")
                 if case == "uniform":
                     native, old = run(root, n, "native", 1)
                     check(native["steps"] == diagnostics[1]["steps"], "Native clock")

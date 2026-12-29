@@ -13,6 +13,7 @@
 
 #include "box.hpp"
 #include "nodal_ader.hpp"
+#include "nodal_bounds.hpp"
 #include "nodal_hydro.hpp"
 #include "runge_kutta.hpp"
 #include "simd.hpp"
@@ -33,7 +34,9 @@ class SimdHydro : private detail::Mesh<D, N> {
     using Mesh::h;
     using Mesh::width_;
     using Ader = detail::AderPredictor<D, N>;
-    using Correction = detail::FluxCorrection<D, N, policy, internal>;
+    static constexpr bool bounded = policy == DensityBounds::boundedCubic;
+    using Correction = detail::FluxCorrection<D, N, bounded ? DensityBounds::cubic : policy, internal>;
+    [[no_unique_address]] std::conditional_t<bounded, detail::InitialBounds, detail::NoBounds> floors_;
     using Grid = std::valarray<double>;
     static constexpr int nodes = Correction::kNodes;
     static constexpr int fields = D + 3;
@@ -133,6 +136,15 @@ public:
             check(u);
             write(state_, index(i), u);
         });
+        if constexpr (bounded) {
+            floors_ = {};
+            double maxPressure = 0;
+            forEachSimd<double>(box_, [&]<typename V>(auto const &point) {
+                auto const u = loadElement<V>(state_, position(point).state);
+                maxPressure = std::max(maxPressure, floors_.observe(u));
+            });
+            floors_.finish(maxPressure);
+        }
         statistics_ = {};
     }
 
@@ -222,6 +234,7 @@ public:
     }
 
 private:
+    friend struct EulerIO;    // Checkpoint and visualize between steps using stage_ as scratch.
     using Rows = Box<D, size_t>;
 
     template <bool paired = false>
@@ -936,11 +949,13 @@ private:
             [&](int i) -> Gas<V> const & { return u[i]; },
             [&](int i) -> Gas<V> const & { return low[i]; }, bounds, scale, delta, trial,
             this->relativeCap_, timeFlux, faceShocks<V>(p, 0));
+        if constexpr (bounded)
+            detail::boundedUpdate<N>(floors_, low, delta, factor, trial);
         using std::min;
         V minP(trial.minPressure), minRho(trial.minDensity), minTau(trial.minTau);
         for (int i = 0; i < nodes; ++i) {
             size_t const j = p.state + i * fields * cells_;
-            Gas<V> result = low[i] + factor * delta[i];
+            Gas<V> result = bounded ? delta[i] : low[i] + factor * delta[i];
             if (!ader && stage == 5) {
                 // Store 0.1 U0 + 0.9 FE(U4) for the last convex combination.
                 // Keeping U0 intact lets an inadmissible step fail atomically.

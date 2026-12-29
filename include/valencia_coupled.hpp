@@ -84,6 +84,16 @@ struct Coupling {
             fo_ccz4::project(u.geometry);
         }
     }
+
+    // Sample the prescribed equilibrium with exactly the initialization
+    // projection and floors. These changes are not an evolution budget.
+    static void projectEquilibrium(State &u, Parameters const &p) {
+        project(u, p);
+        if (p.atmosphere.enabled()) {
+            applyAtmosphere(u.geometry, u.fluid, p.eos(), p.atmosphere);
+        }
+    }
+
     static double maxSpeed(State const &u, int axis, Parameters const &p) {
         // The FO-CCZ4 bound includes the light cone. For 1 < gamma <= 2
         // this bounds all fluid speeds too, without another pressure solve.

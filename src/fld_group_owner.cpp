@@ -122,7 +122,7 @@ Description describe(Layout const &layout, int width, double length, GroupMedium
     put(a.ratio);
     if (a.regridInterval < 0) throw std::invalid_argument("Invalid FLD regrid interval");
     put(a.regridInterval);
-    if (a.levels && a.regridInterval) {
+    if (a.levels) {
         if (a.blockSize < 2 || a.blockSize % 2 || width % a.blockSize ||
             (a.layout != "octree" && a.layout != "patch") || !positive(a.threshold))
             throw std::invalid_argument("Invalid multigroup FLD adaptation settings");
@@ -308,6 +308,7 @@ GroupOwner::GroupOwner(Layout const &layout, int width, double length, GroupMedi
 }
 
 GroupOwner::GroupOwner(std::unique_ptr<Impl> state) : state_(std::move(state)) {}
+GroupOwner::GroupOwner(GroupOwner &&) noexcept = default;
 GroupOwner::~GroupOwner() = default;
 
 Layout const &GroupOwner::layout() const { return state_->layout; }
@@ -350,8 +351,16 @@ std::unique_ptr<GroupOwner> GroupOwner::restored(GroupSetup const &s, Layout lay
     return std::unique_ptr<GroupOwner>(new GroupOwner(std::move(candidate)));
 }
 
-std::unique_ptr<GroupOwner> GroupOwner::remap(Layout layout, std::vector<double> data) const {
-    auto candidate = restored(setup(), std::move(layout), std::move(data), time(), steps(), false);
+std::unique_ptr<GroupOwner> GroupOwner::remap(Layout layout, std::vector<double> data,
+    GroupInitial const &initial) const {
+    auto const s = setup();
+    std::unique_ptr<GroupOwner> candidate;
+    if (initial) {
+        // Local only. A failed sample joins the existing regrid commit vote.
+        auto sampled = std::make_unique<Impl>(std::move(layout), s.width, s.length, s.medium,
+            &initial, s.options, s.accuracy);
+        candidate.reset(new GroupOwner(std::move(sampled)));
+    } else candidate = restored(s, std::move(layout), std::move(data), time(), steps(), false);
     candidate->state_->setupBytes = setupBytes();
     candidate->state_->oldBytes = haloBytes();
     candidate->state_->oldPackets = haloPackets();

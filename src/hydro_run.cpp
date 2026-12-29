@@ -27,6 +27,7 @@
 #include "hydro_initial.hpp"
 #include "hydro_problems.hpp"
 #include "hyper_subgrid.hpp"
+#include "nodal_run.hpp"
 #include "options.hpp"
 #include "problems.hpp"
 #include "runge_kutta.hpp"
@@ -397,6 +398,7 @@ void runHydro(Run const &run) {
             HydroBoundary{.reflectY = true, .gravity = kRayleighTaylorGravity});
     }
     std::string const base = run.name == "sod" ? "X" : run.name.data();
+    if (getOptions().hydro.nodal()) return runNodalHydro(run, base);
     if (advection(run.name) != amr::Advection::none) {
         if (run.integrator != "rk" || getOptions().hydro.gamma != 1.4)
             throw std::invalid_argument("Advected AMR profiles require RK and gamma=1.4");

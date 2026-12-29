@@ -78,10 +78,10 @@ auto packet(std::array<double, 2> const &x) {
     return problems::hydroState(1.25 + change, .25, .125, 1);
 }
 
-template <typename Method, bool hierarchical>
+template <typename Method, bool patchFlux>
 void checkUniform() {
     HyperSubgrid<double, 2, 16, 3, Method, EulerStateHLLC, Degree::total, void,
-        TransverseShocks<2>, PeriodicDomain, hierarchical> grid;
+        TransverseShocks<2>, PeriodicDomain, patchFlux> grid;
     auto const measure = [&] {
         Integrals<2> result;
         result.add(grid.state(), amr::Region<2>(16), 1. / 16);

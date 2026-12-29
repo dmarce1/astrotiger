@@ -60,6 +60,7 @@ struct Parameters {
     double gamma, pressureSwitch;
     double omega[3];
     bool moving, hllc;
+    double fuShuThreshold;
 };
 
 template <int D, bool relativistic>
@@ -124,7 +125,7 @@ struct Donors {
     int cell[1 << D];
 };
 
-enum class Limiter { characteristic, moments, component };
+enum class Limiter { moments, component };
 enum class AderEndpoint { host, uniform, patch };
 
 template <int D, bool sr>
@@ -184,7 +185,7 @@ struct Device {
         int n, int stage) = 0;
     virtual void correct(Modes<D, relativistic> *states, Predictor<D> const *imports,
         bool rotating) = 0;
-    virtual bool limited(Modes<D, relativistic> *states, Limiter kind, bool patch, bool collect,
+    virtual bool limited(Modes<D, relativistic> *states, bool patch, bool collect,
         int ghostCount, int stage, bool advance,
         amr::RkRotation const *rotation, int levels, bool keepEndpoint = false) = 0;
     virtual bool subcycle(Modes<D, relativistic> *states, Tick tick,
@@ -370,7 +371,7 @@ class Batch {
     bool mirror_ = false, hadShocks_ = false, extended_ = false;
     int ordinal_ = -1, nextStage_ = -1, coarsest_ = -1;
     std::size_t count_ = 0;
-    double dt_ = 0, gamma_ = 0, pressureSwitch_ = 0;
+    double dt_ = 0, gamma_ = 0, pressureSwitch_ = 0, fuShuThreshold_ = 0;
     std::unique_ptr<std::uint64_t[]> edits_;
     std::size_t editWords_ = 0;
     std::vector<unsigned char> flags_;
@@ -575,7 +576,8 @@ public:
     bool compatible(int coarsest = -1) const {
         auto const &o = getOptions().hydro;
         return coarsest_ == coarsest && ordinal_ == deviceIndex() && gamma_ == o.gamma &&
-            pressureSwitch_ == o.dualEnergy.pressureSwitch;
+            pressureSwitch_ == o.dualEnergy.pressureSwitch &&
+            (relativistic || fuShuThreshold_ == o.fuShuThreshold);
     }
 
     void refresh(double dt, TransverseShocks<D> const *shocks = nullptr) {
@@ -765,7 +767,7 @@ public:
     bool limited(auto &grids, auto const &state, Limiter kind, bool patch, bool collect,
         bool advance, std::span<amr::RkRotation const> rotation = {}, int stage = -1) {
         if (!device_ || !complete_ || (advance && !closedStencil()) ||
-            (advance && kind == Limiter::characteristic && prefix_[0].ghosts) ||
+            (advance && !relativistic && !patch && prefix_[0].ghosts) ||
             (stage >= 0 && (advance || collect || stage > 2)) ||
             (kind == Limiter::component) != relativistic || (relativistic && collect))
             return false;
@@ -777,9 +779,9 @@ public:
         if (advance) nextStage_ = -1;
         pack(grids, true, step_.start < 0 ? stage : -1);
         if (partitioned_) importStates(grids);
-        if (kind == Limiter::characteristic && advance)
+        if (advance && !relativistic && !patch)
             hadShocks_ = true;
-        if (!device_->limited(stage < 0 ? packed_.get() : nullptr, kind, patch, collect,
+        if (!device_->limited(stage < 0 ? packed_.get() : nullptr, patch, collect,
                 ghosts, stage, advance, rotation.data(), int(rotation.size())))
             return false;
         if (stage >= 0) {
@@ -883,8 +885,8 @@ public:
             momentum = std::make_unique_for_overwrite<double[]>(step_.active * std::size_t(D));
         device_->predict(close ? nullptr : packed_.get(), spaceTime<D>(), traces.get(), boundaryCount_,
             rotation.data(), int(rotation.size()), momentum.get());
-        bool const limited = close && device_->limited(packed_.get(), Limiter::moments,
-            endpoint == AderEndpoint::patch, true, prefix_[0].ghosts, -1, false, nullptr, 0);
+        bool const limited = close && device_->limited(packed_.get(), endpoint == AderEndpoint::patch,
+            true, prefix_[0].ghosts, -1, false, nullptr, 0);
         mirror_ = !partitioned_ && step_.start < 0;
         if (!partitioned_) unpack(grids, update, true);
         // Stationary drift correction consumes only these D space-time

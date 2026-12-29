@@ -29,6 +29,7 @@
 #include "nuclear.hpp"
 #endif
 #include "linear_gr.hpp"
+#include "nodal_run.hpp"
 #include "options.hpp"
 #include "problem_catalog.hpp"
 #include "problems.hpp"
@@ -92,14 +93,7 @@ namespace {
 #ifdef OCTOII_NUCLEAR
         {"nuclear_burn", 1.e-8, {1, 1}, runNuclearBurn, "constant-density, self-heating nuclear burn"},
 #endif
-        {"linear_gr_wave", 1, {32, 3}, runLinearGr, "harmonic 1PM transverse gravitational wave"},
-        {"grhd_linear_gr", 0.25, {32, 3}, runLinearGrHydro, "Valencia GRHD + harmonic 1PM density mode"},
-        {"grhd_poisson", 0.25, {32, 3}, runGrhdPoisson, "Valencia GRHD + scalar Poisson gauge"},
-#ifdef OCTOII_POISSON_FFTW
-        {"grhd_poisson_2d", 0.25, {16, 3}, runGrhdPoisson, "2D Valencia + scalar Poisson gauge"},
-        {"grhd_poisson_3d", 0.25, {8, 3}, runGrhdPoisson, "3D Valencia + scalar Poisson gauge"},
-#endif
-        {"linear_gr_source", 1, {32, 3}, runLinearGr, "harmonic 1PM moving stress-energy mode"},
+#include "linear_gr_catalog.inc"
         {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
         {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
         {"cosmology_3d", 0.01, {16, kHydro.order}, runAmrGravity,
@@ -306,7 +300,7 @@ namespace {
         {"radiation_m4", 0.05, {kExchange.width, kPulse.order}, runRadiationM4,
             "M4 transport and moving material exchange"},
         {"radiation_fld", 0.05, {16, 1}, runFld,
-            "3D implicit gray or multigroup flux-limited diffusion with static gas"},
+            "3D FLD, periodic or reflecting (adaptive CPU multigroup)"},
         {"mcfld", 0.6, {8, 1}, runMcfld,
             "3D gray IMC and ordinary diffusion (box light-crossing times)"},
         {"radiation_diffusion", 0.05, kDiffusion, runDiffusion, "optically thick M1 cosine mode"},
@@ -431,7 +425,7 @@ namespace {
         if (p.solve == runMcfld)
             return {"runMcfld", detail::mcfld, Route::mcfld};
         if (p.solve == runFld)
-            return {"runFld", {}, Route::fld};
+            return {"runFld", detail::fldModes, Route::fld};
         if (p.solve == runGrRad)
             return {"runGrRad", detail::grrad, Route::uniform};
         if (name.starts_with("mms_"))
@@ -441,7 +435,8 @@ namespace {
         // Drivers without an explicit mode or distributed AMR entry point.
 #define LOCAL_DRIVER(fn) if (p.solve == fn) return {#fn}
         LOCAL_DRIVER(runDiffusion);
-        LOCAL_DRIVER(runEnsman);
+        if (p.solve == runEnsman)
+            return {"runEnsman", {}, detail::equilibriumFV(name) ? Route::radiationFV : Route::none};
         LOCAL_DRIVER(runFoCcz4);
         LOCAL_DRIVER(runGrhdPoisson);
         LOCAL_DRIVER(runKerrSchild);
@@ -589,10 +584,10 @@ void printCatalog() {
     writeRecord("nuclear_burn", {"runNuclearBurn"});
 #endif
 #ifndef OCTOII_POISSON_FFTW
-    out << ',';
-    writeRecord("grhd_poisson_2d", {"runGrhdPoisson"});
-    out << ',';
-    writeRecord("grhd_poisson_3d", {"runGrhdPoisson"});
+    for (auto name : {"grhd_poisson_2d", "grhd_poisson_3d", "grhd_svt", "grhd_svt_2d", "grhd_svt_3d"}) {
+        out << ',';
+        writeRecord(name, {"runGrhdPoisson"});
+    }
 #endif
     out << "]}\n";
 }
@@ -624,6 +619,8 @@ void list() {
 
 void run(Options const& options) {
     std::string name = detail::normalize(options.run.problem);
+    bool const useNodal = options.hydro.nodal();
+    if (useNodal) checkNodalHydro(options, name);
     bool const mmsAlias = name == "mms";
     if (mmsAlias) {
         detail::checkMode(name, options.run.mode, detail::mms);
@@ -716,8 +713,7 @@ void run(Options const& options) {
                 (options.run.mode.empty() || options.run.mode == "multipole"))));
     // Resident solvers can also resume a distributed checkpoint on a single owner.
     bool const residentCoupled = coupled && options.amr.distributed;
-    bool const residentFld = cap.route == Route::fld && options.amr.distributed &&
-        options.amr.levels > 0 && options.radiation.groupEdges.empty();
+    bool const residentFld = cap.route == Route::fld && detail::residentFld(options);
     bool const resident = residentCoupled || residentFld;
     if (options.amr.distributed && (!distributedSolver ||
             amr::distributed::sites() < (resident ? 1u : 2u))) {
@@ -751,9 +747,10 @@ void run(Options const& options) {
             throw std::invalid_argument("Coupled AMR requires an ideal gas with gamma=5/3");
         }
     } else if (adaptive && radiation) {
-        detail::checkRadiationMode(options, residentFld, radiationFV ? problem->name : "");
+        detail::checkRadiationMode(options, residentFld, radiationFV || diffusion ? problem->name : "");
         if (radiationFV) {
-            if (problem->solve == runVolumeRadiation || problem->solve == runLiteratureRadiation)
+            if (problem->solve == runVolumeRadiation || problem->solve == runLiteratureRadiation ||
+                problem->solve == runEnsman)
                 name = problem->name;
             detail::checkRadiationFV(name, options, problem->solve == runPn);
         }
@@ -838,9 +835,9 @@ void run(Options const& options) {
         int const defaultOrder = radiationFV || fixedMHD ? 1 : (gravity || periodicDG) ? kHydro.order : p.mesh.order;
         Run const request{selected, options.run.finalTime ? options.run.finalTime : p.finalTime,
             options.grid.cellsPerAxis ? options.grid.cellsPerAxis : p.mesh.width,
-            options.grid.order ? options.grid.order : defaultOrder,
-            options.output.enabled,
-            options.output.interval, options.checkpoint.restart, options.checkpoint.interval, srhd,
+            options.grid.order ? options.grid.order : (useNodal ? kNodalOrder : defaultOrder),
+            options.output.enabled, options.output.interval,
+            options.checkpoint.restart, options.checkpoint.interval, srhd,
             options.hydro.srhdSolver, options.hydro.integrator};
         if (!std::isfinite(request.finalTime) || (p.finalTime && request.finalTime <= 0) ||
             request.order < 1 || request.width < 1) {
@@ -922,8 +919,8 @@ void run(Options const& options) {
                 throw std::invalid_argument(name + " AMR shock would leave the domain");
             }
         }
-        if (!pn && !spacetime && !mms && !fvMHD && !campaignCase && !literatureGravity &&
-            !literatureHydro && !fixedHydro && !fixedMHD && !radiationFV &&
+        if (!useNodal && !pn && !spacetime && !mms && !fvMHD && !campaignCase &&
+            !literatureGravity && !literatureHydro && !fixedHydro && !fixedMHD && !radiationFV &&
             ((!adaptive && request.width != p.mesh.width) ||
                 (grayDG ? request.order > 4 : request.order != p.mesh.order))) {
             throw std::invalid_argument(name + " requires grid.cellsPerAxis=" +
@@ -952,8 +949,7 @@ void run(Options const& options) {
 #endif
         std::printf("problem=%s final_time=%.12g width=%d order=%d integrator=%s\n", selected.data(),
             request.finalTime, request.width, request.order, integrator);
-        if (options.hydro.weno())
-            std::printf("hydro.reconstruction=weno\n");
+        if (options.hydro.weno()) std::printf("hydro.reconstruction=weno\n");
         if (options.hydro.species) {
             std::printf("hydro.species=%d\n", options.hydro.species);
             if (!options.hydro.composition.empty()) {
