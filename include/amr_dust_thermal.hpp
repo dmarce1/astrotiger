@@ -46,10 +46,28 @@ inline bool agree(ThermalModel const &model, Stamp s, Stamp r) {
     for (std::size_t g = 0; g < model.groups(); ++g) real(model.upper(g));
     bool const active = model.active();
     for (std::size_t k = 0; k < model.bins(); ++k) {
-        real(model.cv(k));
-        for (std::size_t g = 0; g < model.groups(); ++g) {
-            real(model.absorption(k, g));
-            real(model.pressure(k, g));
+        real(model.grains()[k].radius);
+        real(model.grains()[k].materialDensity);
+        auto const knots = model.laws()[k].knots();
+        add(knots.size());
+        for (auto const &knot : knots) {
+            real(knot.temperature);
+            real(knot.cv);
+        }
+        // Hash the raw triples. Two tables with equal pressure at both
+        // endpoints can still differ inside a temperature interval.
+        auto const rows = model.table(k);
+        add(rows.size());
+        for (auto const &o : rows) {
+            real(o.absorption);
+            real(o.scattering);
+            real(o.asymmetry);
+        }
+        if (rows.empty()) {
+            for (std::size_t g = 0; g < model.groups(); ++g) {
+                real(model.absorption(k, g));
+                real(model.pressure(k, g));
+            }
         }
     }
     double const a = std::uint32_t(hash);

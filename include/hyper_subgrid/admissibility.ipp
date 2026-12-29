@@ -106,7 +106,7 @@ private:
         checkMeans(np1State_);
     }
 
-    void checkMeans(Subgrid const& grid) const {
+    void checkMeans(Subgrid const& grid, Subgrid *saved = nullptr) const {
         if constexpr (requires { grid.getTau(); }) {
             forEachSimd<Type>(interior, [&]<typename V>(auto const &point) {
                 size_t const i = interior.flatten(point);
@@ -131,8 +131,15 @@ private:
                 for (int f = 0; f < kFieldCount; ++f)
                     mean[f] = cell_simd::load<V>(grid[f][0], i);
                 auto const average = plasmaMean<V>(species_, i);
-                if (!mean.sanityCheck(average[0]))
+                auto const gas = mean.recover(average[0]);
+                if (!std::experimental::all_of(gas.pressure > kZero))
                     throw InvalidMean();
+                if (saved) {
+                    // The primitive limiter uses only higher rows. Reuse two
+                    // dead mean rows until the flux overwrites this increment.
+                    cell_simd::store((*saved)[0][0], i, gas.pressure);
+                    cell_simd::store((*saved)[1][0], i, gas.sound);
+                }
             });
         } else if constexpr (kM1 || kComponentBasis) {
             forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
@@ -213,6 +220,66 @@ private:
         });
     }
 
+    // Only the uncoupled uniform RK loop owns both the trial state and its
+    // consumer. Partial densities, split sources and patch transfers can
+    // change the EOS inputs between those operations.
+    bool reusePlasma() const {
+        if constexpr (kHelmholtz && interiorWidth > 0 && !kSource && kModeVolume > 1) {
+            auto const &h = getOptions().hydro;
+            return !species_.count && !h.localPlasma() && !h.localSaha && !h.weno() && !reacting();
+        }
+        return false;
+    }
+
+    // A non-null trial requests the admissibility check in the consumer's
+    // pass. Keep the recovered pressure and sound speed in this pack only.
+    template <typename V>
+    static auto plasmaClosures(Subgrid *trial, Subgrid const &saved,
+        species::Field const &field, size_t i, auto &nodes) requires(kHelmholtz)
+    {
+        constexpr int count = kModeCount == 1 ? 1 : kNodeVolume;
+        std::array<typename State<V>::Closure, count> gas;
+        if (!trial) {
+            auto const plasma = plasmaNodes<V>(field, i);
+            for (int q = 0; q < count; ++q)
+                gas[q] = nodeState(nodes, q).close(plasma[q]);
+            return gas;
+        }
+
+        using Mask = decltype(V{} > kZero);
+        Mask valid(true);
+        for (int q = 0; q < count; ++q) {
+            gas[q] = nodeState(nodes, q).recover();
+            valid = valid && gas[q].pressure > kZero;
+        }
+        if (!std::experimental::all_of(valid)) {
+            // A single bad node resets the entire cell. Both the transport
+            // state and its closure must follow the same per-lane decision.
+            State<V> mean;
+            for (int f = 0; f < kFieldCount; ++f)
+                mean[f] = cell_simd::load<V>((*trial)[f][0], i);
+            V const pressure = cell_simd::load<V>(saved[0][0], i);
+            V const sound = cell_simd::load<V>(saved[1][0], i);
+            V keep(kOne);
+            std::experimental::where(!valid, keep) = V(kZero);
+            clearPlasmaModes(*trial, i, keep);
+            for (int q = 0; q < count; ++q) {
+                for (int f = 0; f < kFieldCount; ++f)
+                    std::experimental::where(!valid, nodes[f][q]) = mean[f];
+                std::experimental::where(!valid, gas[q].pressure) = pressure;
+                std::experimental::where(!valid, gas[q].sound) = sound;
+            }
+        }
+        return gas;
+    }
+
+    template <typename V>
+    static void clearPlasmaModes(Subgrid &grid, size_t i, V const &keep) {
+        for (auto &values : grid)
+            for (int m = 1; m < kModeVolume; ++m)
+                cell_simd::store(values[m], i, keep * cell_simd::load<V>(values[m], i));
+    }
+
     template <bool checkNodes = true>
     static void checkPlasma(Subgrid& grid, CellBox const& box, species::Field& field,
         auto const&... onScale) requires(kHelmholtz)
@@ -242,11 +309,7 @@ private:
                 if (std::experimental::all_of(keep == kOne))
                     return;
                 (onScale(i, keep), ...);
-                for (auto& values : grid) {
-                    for (int m = 1; m < kModeVolume; ++m) {
-                        cell_simd::store(values[m], i, keep * cell_simd::load<V>(values[m], i));
-                    }
-                }
+                clearPlasmaModes(grid, i, keep);
                 // For a single species the accepted modes remain untouched
                 // during RK stages and are copied from density on commit.
                 if (!mixture)

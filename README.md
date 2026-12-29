@@ -269,7 +269,8 @@ still specify how much of each field is present in each cell.
   precedence, so `CO` is carbon monoxide and `Co` is cobalt.
 * Use `H2`, `HD`, `D2`, `H2+`, `HD+`, `D2+`, `H3+`, `H2D+`, `HD2+`, `D3+`,
   `HeH+`, `HeD+`, `LiH`, `LiD`, `LiH+`, `LiD+`, `CO`, `OH`, `H2O`, `OD`, `HDO`, `D2O`,
-  `CO+`, `OH+`, `H2O+`, `H3O+`, `OD+`, `HDO+`, `D2O+`, `H2DO+`, `HD2O+` or `D3O+` for molecules,
+  `CO+`, `OH+`, `H2O+`, `H3O+`, `OD+`, `HDO+`, `D2O+`, `H2DO+`, `HD2O+`,
+  `D3O+`, `HCO+` or `DCO+` for molecules,
   and `H+`, `H-`, `D+`, `D-`, `He+` or `He++` for atomic ions.
   The primordial choices follow [Grackle](https://arxiv.org/abs/1610.09591)
   and [Galli & Palla](https://arxiv.org/abs/astro-ph/9803315).
@@ -507,7 +508,7 @@ mass is $-G\operatorname{erfc}(r/(2s))/r$ outside the softened core.
   to $-4\pi Gs^2$. Both isolated modes use a zero-padded convolution
   with $-G\operatorname{erf}(r/(2s))/r$. The grid gradient acts on the
   combined potential. Static runs support orders 2, 4 and 6, and pure gas
-  AMR uses its usual second-order projection. Slab owners exchange up to
+  AMR uses its usual second-order projection. CPU slab owners exchange up to
   two neighboring source planes per face for the direct sum.
 * **Standalone dark matter** uses $s=h$ and removes the two CIC windows
   from the filtered Fourier multiplier. A [chaining mesh](include/dark_matter_p3m.hpp)
@@ -530,6 +531,29 @@ mass is $-G\operatorname{erfc}(r/(2s))/r$ outside the softened core.
 P³M requires three dimensions. Use `--gravity.darkMatter=true` on a
 stationary periodic gas problem, or `--run.problem=cosmology_3d` for a
 mixed 2LPT start. For particle-only 2LPT use `--run.problem=dark_matter --run.mode=2lpt`.
+
+##### CUDA P³M
+
+In a CUDA build (`-DOCTOII_CUDA=ON` with FFTW and cuFFT), prefix any of
+the commands above with `OCTOII_CUDA=1`. Set it on every locality for
+distributed runs. Leave it unset for CPU execution or use `auto` to select
+by work size and device availability.
+
+The [local solver](src/cuda_p3m_mesh.cu) uses double-precision, in-place
+cuFFT with shared scratch space. The periodic multiplier includes the
+compact grid stencil. Isolated solves cache the real octant of the
+combined Green function. The [particle kernel](src/cuda_p3m_pairs.cu)
+gathers neighbors in a fixed order without atomic force updates. Extreme
+scales and tiny components that need wider arithmetic use the CPU pair
+calculation before any force or energy updates are applied.
+
+Distributed transforms still use HPX FFTW3. Each GPU multiplies its own
+transposed modes in bounded batches. Including the stencil avoids the
+extra density-plane exchange. Particle routing, CIC assignment and
+interpolation retain their existing host paths. Run the local parity
+checks with `ctest --test-dir build -R CudaP3m` and the distributed checks
+with `ctest --test-dir build -R AmrDistributed.CudaP3M` when a launcher
+is configured.
 
 #### Fourier gravity
 
@@ -1090,6 +1114,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.sahaOxygenIons` | false | Include CO⁺, OH⁺, H₂O⁺ and H₃O⁺, requires `hydro.sahaOxygenMolecules=true` |
 | `hydro.sahaDeuteratedOxygen` | false | Include OD, HDO and D₂O, requires `hydro.sahaOxygenMolecules=true` |
 | `hydro.sahaDeuteratedOxygenIons` | false | Include OD⁺, HDO⁺, D₂O⁺, H₂DO⁺, HD₂O⁺ and D₃O⁺ with both oxygen ions and deuterated oxygen enabled |
+| `hydro.sahaFormylIons` | false | Include HCO⁺ and DCO⁺ with `hydro.sahaOxygenMolecules` enabled |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -1619,6 +1644,42 @@ Changing the isotope masses gives zero-point shifts of about 642, 1,298
 and 1,965 cm⁻¹ for H₂DO⁺, HD₂O⁺ and D₃O⁺. The existing H/D atomic ladder
 supplies one proton or deuteron. The parent fits extrapolate above 6,000 K
 for OD⁺ and the water ions, and above 9,000 K for the hydronium ions.
+
+###### Formyl ions
+
+Enable `hydro.sahaFormylIons` to solve for HCO⁺ and DCO⁺ in a fixed
+or locally evolved mixture. For example,
+
+```sh
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.sahaMixture=local '--hydro.composition={{0.5,HCO+},{0.5,DCO+}}' \
+  --hydro.sahaH2=true --hydro.sahaDeuterium=true \
+  --hydro.sahaOxygenMolecules=true --hydro.sahaFormylIons=true \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=2e5 --run.finalTime=.00001
+```
+
+The input labels supply nuclei. The solver redistributes them in equilibrium.
+CO binds a proton to make HCO⁺ or a deuteron to make DCO⁺. Each reaction
+transfers the ion's positive charge and depletes the same CO reservoir.
+Both require carbon and oxygen. DCO⁺ needs D in the mixture, with no
+additional molecular ion or deuterated water switches required. Silo reports
+`equilibrium_hco_plus_fraction` and `equilibrium_dco_plus_fraction` in ions
+per oxygen nucleus. Keep the switch unchanged on restart. Older checkpoints
+use the default of `false`.
+
+The [partition sums](src/saha_molecules.ipp) approximate each ion as a
+spin-normalized linear rigid rotor with harmonic vibrations. Each ladder is
+truncated separately at dissociation. This approximation is least reliable
+at high temperatures and omits the HOC⁺ and DOC⁺ isomers. The model uses
+[0 K formation enthalpies](https://atct.anl.gov/Thermochemical%20Data/version%201.202/)
+and the [isotope zero-point shift](https://arxiv.org/pdf/1404.5487#page=4)
+of 580.38 cm⁻¹ for DCO⁺. The same sums determine abundance, energy and
+heat capacity using CDMS rotational constants for
+[HCO⁺](https://cdms.astro.uni-koeln.de/cgi-bin/cdmsinfo?file=e029507.cat)
+and [DCO⁺](https://cdms.astro.uni-koeln.de/cgi-bin/cdmsinfo?file=e030510.cat),
+[HCO⁺ fundamentals](https://webbook.nist.gov/cgi/cbook.cgi?ID=C17030749&Mask=800)
+and DCO⁺ [stretching](https://www.sciencedirect.com/science/article/pii/S1387380698141131)
+and [bending](https://docs.lib.purdue.edu/dissertations/AAI3033086/) frequencies.
 
 #### Planar Noh wall shock
 
@@ -7562,12 +7623,19 @@ number of coarse cycles with a minimum of one. An explicit
 
 The [adaptive step](src/nodal_amr_step.hpp) projects each fine HLLC flux
 onto the coarse face with its subface area fraction. In subcycled RK,
-fine stages interpolate between the starting and provisional coarse
-traces. Refluxing replaces the provisional coarse flux integral with the
-accumulated fine flux. This linear time interpolation does not guarantee
-fourth-order accuracy at refinement boundaries. ADER interpolates the
+[stage predictions](src/nodal_amr_rk.hpp) supply both sides with cubic
+expansions of the neighboring solutions. Each provisional parent step
+uses a fine donor for the full interval. On a mixed mesh the RK Courant
+limit therefore uses the spacing one level finer, reducing the parent
+step by a factor of `amr.ratio`. Refluxing replaces the provisional
+coarse flux integral with the accumulated fine flux. ADER evaluates the
 coarse space-time predictor at the fine Gauss times and delays the coarse
-correction until the integrated fine flux is available. A failed positivity
+correction until the integrated fine flux is available. Both methods include
+the neighboring element's density range in the limiter stencil at a level
+boundary. The [convergence study](benchmark/nodal_amr_order.md) measures
+global and interface errors on smooth contacts crossing both ways.
+
+A failed positivity
 check on any owner rolls back the entire cycle. [Mesh transfer](src/nodal_amr_transfer.hpp)
 preserves tensor cubic modes and contracts inadmissible nodal data toward
 a conservative mean.

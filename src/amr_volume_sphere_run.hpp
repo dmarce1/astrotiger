@@ -20,9 +20,9 @@
 namespace problems::volume::sphere {
 
 struct Density {
-    std::vector<double> values;
+    std::vector<double> values, heat;
     std::array<double, 5> operator[](int i) const {
-        return {0, 0, 0, values.empty() ? 0 : values[i], 0};
+        return {0, 0, 0, values.empty() ? 0 : values[i], heat.empty() ? 0 : heat[i]};
     }
 };
 
@@ -75,17 +75,28 @@ inline void collect(Grid<U> const& grid, bool final, m::Summary& summary, auto c
         data[0] = {double(t.remote), double(t.mixed), double(t.active), double(t.bytes),
             double(t.packets), double(t.corrected), double(rows.source), double(rows.escape)};
     if (me && final && !job.bath()) data[0].push_back(double(rows.initial));
-    if (!me) rows.data.resize(n * n * n * fields);
+    bool const thermal = final && job.shell();
+    if (me && thermal) {
+        // Preserve the low part of the three physical budget integrals.
+        for (auto value : {rows.source, rows.escape, rows.initial})
+            data[0].push_back(double(value - double(value)));
+    }
+    if (!me) {
+        rows.data.resize(n * n * n * fields);
+        if (thermal) rows.gas.heat.resize(n * n * n);
+    }
     for (int p = 0; p < grid.patches(); ++p) {
         if (!grid.owns(p)) continue;
         visit(p, [&](int i, int l, Index const& x) {
             auto& buffer = me ? data[0] : rows.data;
             auto const start = me ? buffer.size() : std::size_t(i * fields);
-            if (me) buffer.resize(start + fields);
+            if (me) buffer.resize(start + fields + thermal);
             children(l, x, [&](Index const& child, double weight) {
                 auto const& u = grid.sample(p, child);
                 for (int f = 0; f < fields; ++f)
                     buffer[start + f] += weight * u[fields == 2 && f == 1 ? 3 : f];
+                if (thermal)
+                    (me ? buffer[start + fields] : rows.gas.heat[i]) += weight * grid.heat(p, child);
             });
         });
     }
@@ -113,10 +124,15 @@ inline void collect(Grid<U> const& grid, bool final, m::Summary& summary, auto c
                     summary.bytes += buf.at(3);
                     summary.packets += buf.at(4);
                     summary.corrected += buf.at(5);
-                    rows.source += buf.at(6);
-                    rows.escape += buf.at(7);
-                    pos[s] = 8;
-                    if (!job.bath()) rows.initial += buf.at(pos[s]++);
+                    auto const integral = [&](int j) {
+                        long double value = buf.at(j);
+                        if (thermal) value += buf.at(j + 3);
+                        return value;
+                    };
+                    rows.source += integral(6);
+                    rows.escape += integral(7);
+                    if (!job.bath()) rows.initial += integral(8);
+                    pos[s] = thermal ? 12 : job.bath() ? 8 : 9;
                 }
             }
             if (final) {
@@ -127,7 +143,7 @@ inline void collect(Grid<U> const& grid, bool final, m::Summary& summary, auto c
             // The deterministic stationary material needs no halo or
             // report bytes. Reconstruct it on exactly the same leaves.
             std::optional<Setup> coarse, fine;
-            if (full && job.bath()) {
+            if (full && (job.bath() || thermal)) {
                 rows.gas.values.resize(n * n * n);
                 coarse.emplace(job.setup(m::momentOrder<U>));
                 fine.emplace(job.setup(m::momentOrder<U>, 1));
@@ -144,7 +160,8 @@ inline void collect(Grid<U> const& grid, bool final, m::Summary& summary, auto c
                     if (s)
                         for (int f = 0; f < fields; ++f)
                             rows.data[i * fields + f] = data[s].at(pos[s]++);
-                    if (full && job.bath()) {
+                    if (thermal && s) rows.gas.heat[i] = data[s].at(pos[s]++);
+                    if (full && (job.bath() || thermal)) {
                         auto const& setup = l ? *fine : *coarse;
                         children(l, x, [&](Index const& c, double weight) {
                             rows.gas.values[i] += weight * setup.initial(c[0], c[1], c[2]).rho;

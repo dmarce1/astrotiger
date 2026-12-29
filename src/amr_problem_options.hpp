@@ -73,7 +73,12 @@ inline bool marshakSlab(std::string_view name) {
     return name == "marshak" || name == "marshak_m2" || name == "marshak_m3" || name == "marshak_m4";
 }
 
-inline bool ensmanSphereFV(std::string_view name) {
+inline bool ensmanFV(std::string_view name) {
+    if (name == "radiating_blast_m1" || name == "radiating_blast_m2" || name == "radiating_blast_m3")
+        return true;
+    if (name == "subcritical_shock_m1" || name == "subcritical_shock_m2" || name == "subcritical_shock_m3" ||
+        name == "supercritical_shock_m1" || name == "supercritical_shock_m2" || name == "supercritical_shock_m3")
+        return true;
     if (name == "ensman_heating_m1" || name == "ensman_heating_m2" || name == "ensman_heating_m3" ||
         name == "ensman_cooling_m1" || name == "ensman_cooling_m2" || name == "ensman_cooling_m3")
         return true;
@@ -89,7 +94,9 @@ inline bool radiativeAcousticFV(std::string_view name) {
 }
 
 inline bool literatureFV(std::string_view name) {
-    if (ensmanSphereFV(name) || advectedPulseFV(name) || radiativeAcousticFV(name))
+    if (ensmanFV(name) || advectedPulseFV(name) || radiativeAcousticFV(name))
+        return true;
+    if (name == "pressure_tube_m1" || name == "pressure_tube_m2" || name == "pressure_tube_m3")
         return true;
     if (name == "emitting_sphere_m1" || name == "emitting_sphere_m2" || name == "emitting_sphere_m3")
         return true;
@@ -97,6 +104,13 @@ inline bool literatureFV(std::string_view name) {
 }
 
 inline bool volumeMomentFV(std::string_view name) {
+    if (name == "ensman_heating_3d_m1" || name == "ensman_heating_3d_m2" || name == "ensman_heating_3d_m3" ||
+        name == "ensman_cooling_3d_m1" || name == "ensman_cooling_3d_m2" || name == "ensman_cooling_3d_m3")
+        return true;
+    if (name == "pressure_tube_3d_m1" || name == "pressure_tube_3d_m2" || name == "pressure_tube_3d_m3" ||
+        name == "subcritical_shock_3d_m1" || name == "subcritical_shock_3d_m2" || name == "subcritical_shock_3d_m3" ||
+        name == "supercritical_shock_3d_m1" || name == "supercritical_shock_3d_m2" || name == "supercritical_shock_3d_m3")
+        return true;
     return name == "advected_pulse_3d_m1" || name == "advected_pulse_3d_m2" || name == "advected_pulse_3d_m3" ||
         name == "radiative_acoustic_3d_m1" || name == "radiative_acoustic_3d_m2" || name == "radiative_acoustic_3d_m3" ||
         name == "radiation_front_3d_m1" || name == "gaussian_pulse_3d_m1" ||

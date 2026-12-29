@@ -14,6 +14,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -22,6 +23,7 @@
 #include <hpx/serialization/array.hpp>
 #include <hpx/serialization/vector.hpp>
 
+#include "amr_dust_order.hpp"
 #include "amr_dust_run.hpp"
 #include "checkpoint_dataset.hpp"
 #include "pending_output.hpp"
@@ -47,6 +49,32 @@ class DustCheckpoint {
         if (!ok) throw std::runtime_error("Invalid coupled gas-dust checkpoint");
     }
 
+    using Slots = std::vector<std::size_t>;
+
+    // Every owner sees the file's original signature. Resolve file slot
+    // to local slot once, before routing rows. No grain list per packet.
+    static Slots match(std::vector<double> const &file, std::vector<double> const &local) {
+        if (file == local) return {};
+        constexpr auto fixed = std::tuple_size_v<decltype(std::declval<DustParameters>().fixedSignature())>;
+        // The first pair precedes the two legacy dust regrid entries.
+        require(file.size() == local.size() && local.size() >= fixed &&
+            std::equal(file.begin(), file.begin() + fixed - 4, local.begin()) &&
+            file[fixed - 2] == local[fixed - 2] && file[fixed - 1] == local[fixed - 1]);
+        auto const key = [](auto const &values, std::size_t k) {
+            auto const i = k ? fixed + 2 * (k - 1) : fixed - 4;
+            return std::pair{values[i], values[i + 1]};
+        };
+        auto const n = 1 + (file.size() - fixed) / 2;
+        auto const from = grain_order::indices(n, [&](auto k) { return key(file, k); });
+        auto const to = grain_order::indices(n, [&](auto k) { return key(local, k); });
+        Slots slots(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            require(key(file, from[i]) == key(local, to[i]));
+            slots[from[i]] = to[i];
+        }
+        return slots;
+    }
+
     struct Header {
         decltype(std::declval<DustParameters>().signature()) parameters;
         std::array<double, 4> clock;    // steps, time, pending, dust changes
@@ -57,8 +85,9 @@ class DustCheckpoint {
             ar & parameters & clock & adaptation & gas & dust;
         }
 
-        void check(DustParameters const &input) const {
-            require(parameters == input.signature() && adaptation[0] == input.gasThreshold &&
+        Slots check(DustParameters const &input) const {
+            auto slots = match(parameters, input.signature());
+            require(adaptation[0] == input.gasThreshold &&
                 adaptation[1] == input.gasInterval);
             auto const [steps, time, pending, changes] = clock;
             require(steps > 0 && steps <= Run::lastStep &&
@@ -73,6 +102,7 @@ class DustCheckpoint {
             };
             require(valid(changes, input.interval, dust));
             require(valid(adaptation[2], input.gasInterval, gas));
+            return slots;
         }
 
         std::size_t bytes() const {
@@ -124,7 +154,8 @@ class DustCheckpoint {
     }
 
     template <bool writing>
-    static void header(H5::H5File &file, DustParameters const &config, Header &h, bool thermal) {
+    static Slots header(H5::H5File &file, DustParameters const &config,
+        Header &h, bool thermal) {
         auto const values = [&](char const *name, auto &row) {
             auto const &type = H5::PredType::NATIVE_DOUBLE;
             hsize_t const n = row.size();
@@ -136,18 +167,21 @@ class DustCheckpoint {
         // energy immediately after its momenta in dust_conserved.
         bool const adaptive = config.gasInterval != 0;
         bool const multiple = config.bins() > 1;
-        if constexpr (!writing) {
+        auto const key = thermal ? "gas_dust_rk_v4" : multiple ? "gas_dust_rk_v3" :
+            adaptive ? "gas_dust_rk_v2" : "gas_dust_rk_v1";
+        if constexpr (writing) values(key, h.parameters);
+        else {
             require(file.nameExists("gas_dust_rk_v1") == (!thermal && !multiple && !adaptive));
             require(file.nameExists("gas_dust_rk_v2") == (!thermal && !multiple && adaptive));
             require(file.nameExists("gas_dust_rk_v3") == (!thermal && multiple));
             require(file.nameExists("gas_adaptation") == adaptive);
-            h.parameters.resize(config.fixedSignature().size() + 2 * config.additionalGrains.size());
+            auto const fixed = config.fixedSignature().size();
+            h.parameters.resize(fixed + 2 * config.additionalGrains.size());
+            values(key, h.parameters);
         }
-        auto const key = multiple ? "gas_dust_rk_v3" : adaptive ? "gas_dust_rk_v2" : "gas_dust_rk_v1";
-        values(thermal ? "gas_dust_rk_v4" : key, h.parameters);
         if (adaptive) values("gas_adaptation", h.adaptation);
         values("clock", h.clock);
-        h.check(config);
+        auto slots = h.check(config);
         auto const geometry = [&](char const *name, Octree grid, std::vector<Block> &list) {
             static_assert(sizeof(Block) == 4 * sizeof(std::uint16_t));
             auto const &type = H5::PredType::NATIVE_UINT16;
@@ -169,10 +203,12 @@ class DustCheckpoint {
         };
         geometry("gas_blocks", config.gas, h.gas);
         geometry("dust_blocks", config.dust, h.dust);
+        return slots;
     }
 
     template <bool writing, bool gas>
-    static void row(auto &mesh, std::size_t patch, std::size_t cell, auto data) {
+    static void row(auto &mesh, std::size_t patch, std::size_t cell, auto data,
+        std::span<std::size_t const> slots) {
         auto const transfer = [&](auto &value) {
             if constexpr (writing) data.front() = value;
             else value = data.front();
@@ -191,7 +227,9 @@ class DustCheckpoint {
             require(e > 0 && std::isfinite(e));
         } else {
             bool const thermal = data.size() == 5 * mesh.bins();
-            for (auto &u : mesh.cell(patch, cell)) {
+            auto const bins = mesh.cell(patch, cell);
+            for (std::size_t k = 0; k < bins.size(); ++k) {
+                auto &u = bins[slots.empty() ? k : slots[k]];
                 transfer(u.rho);
                 for (auto &m : u.momentum) transfer(m);
                 if (thermal) transfer(u.thermal);
@@ -204,11 +242,12 @@ class DustCheckpoint {
     // pieces for a remote owner into one packet per window, without IDs.
     template <bool writing, bool gas>
     static void stream(Links const &links, H5::H5File *file, auto &mesh, CheckpointTraffic &stats,
-        bool thermal = false) {
+        bool thermal = false, std::span<std::size_t const> slots = {}) {
         // Each dust row is a whole cell, keeping packet count independent
         // of the number of grain sizes.
         std::size_t columns = fields * modes;
-        if constexpr (!gas) columns = (4 + thermal) * mesh.bins();
+        std::size_t const stride = 4 + thermal;
+        if constexpr (!gas) columns = stride * mesh.bins();
         auto const cells = std::size_t(mesh.region(0).box.volume());
         auto const count = cells * mesh.size();
         auto const &type = H5::PredType::NATIVE_DOUBLE;
@@ -257,9 +296,9 @@ class DustCheckpoint {
                 if (owner != links.me) return;
                 for (auto i = a; i < b; ++i) {
                     if constexpr (writing)
-                        row<true, gas>(mesh, i / cells, i % cells, peers[0].append(columns));
+                        row<true, gas>(mesh, i / cells, i % cells, peers[0].append(columns), slots);
                     else
-                        row<false, gas>(mesh, i / cells, i % cells, peers[0].take(columns));
+                        row<false, gas>(mesh, i / cells, i % cells, peers[0].take(columns), slots);
                 }
             };
             auto const disk = [&] {
@@ -272,7 +311,10 @@ class DustCheckpoint {
                     auto &peer = peers[owner];
                     auto const size = (b - a) * columns;
                     if constexpr (writing) data->write(peer.take(size).data(), type, slab, space);
-                    else data->read(peer.append(size).data(), type, slab, space);
+                    else {
+                        auto rows = peer.append(size);
+                        data->read(rows.data(), type, slab, space);
+                    }
                 });
             };
             Links::checked([&] {
@@ -309,6 +351,7 @@ public:
                     if (u.thermal) return true;
             return false;
         };
+        Slots slots;
         bool thermal;
         if (links.sites > 1) {
             // Agree on the entire physical signature and accepted clock,
@@ -322,8 +365,8 @@ public:
             // Signal remote thermal fields in the existing header vote.
             thermal = Links::checkedAny([&] {
                 auto const &root = rows.front().front();
-                require(h.clock == root.clock && h.parameters == root.parameters &&
-                    h.adaptation == root.adaptation);
+                require(h.clock == root.clock && h.adaptation == root.adaptation);
+                slots = match(root.parameters, h.parameters);
                 return hasThermal();
             });
         } else thermal = hasThermal();
@@ -340,7 +383,7 @@ public:
             std::vector<Block>().swap(h.dust);
         });
         stream<true, true>(links, file.get(), run.gas(), stats);
-        stream<true, false>(links, file.get(), run.leaves(), stats, thermal);
+        stream<true, false>(links, file.get(), run.leaves(), stats, thermal, slots);
         Links::checked([&] {
             if (links.me) return;
             file->close();
@@ -355,11 +398,12 @@ public:
         std::string const &path, DustParameters const &config, bool reversed, auto const &check) {
         std::unique_ptr<H5::H5File> file;
         std::vector<Header> out;
+        Slots slots;
         bool const thermal = Links::checkedAny([&] {
             if (links.me) return false;
             file = std::make_unique<H5::H5File>(path, H5F_ACC_RDONLY);
             bool const v4 = file->nameExists("gas_dust_rk_v4");
-            header<false>(*file, config, out.emplace_back(), v4);
+            slots = header<false>(*file, config, out.emplace_back(), v4);
             return v4;
         });
         CheckpointTraffic stats;
@@ -375,7 +419,7 @@ public:
             auto const &h = out.at(0);
             Layout gas, dust;
             Links::checked([&] {
-                h.check(config);
+                if (links.me) slots = h.check(config);
                 gas = layout(h.gas, config.gas);
                 dust = layout(h.dust, config.dust);
             });
@@ -384,7 +428,7 @@ public:
                 std::size_t(steps), bool(pending), std::size_t(changes), std::size_t(h.adaptation[2]));
         }
         stream<false, true>(links, file.get(), next->gas(), stats);
-        stream<false, false>(links, file.get(), next->leaves(), stats, thermal);
+        stream<false, false>(links, file.get(), next->leaves(), stats, thermal, slots);
         Links::checked([&] {
             if (file) file->close();
             // Finite coefficients and admissible averages alone do not

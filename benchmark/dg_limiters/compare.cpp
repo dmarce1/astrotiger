@@ -154,8 +154,9 @@ void run(bool sod, double stop, int pair, int slot, double threshold) {
     int steps = 0;
     using Clock = std::chrono::steady_clock;
     auto const start = pair ? Clock::now() : Clock::time_point{};
+    auto advance = grid.hydroStepper();
     while (time < stop) {
-        double const dt = grid.advanceHydro(time, stop);
+        double const dt = advance(time, stop);
         if (!(time + dt > time && dt <= stop - time))
             throw std::runtime_error("Invalid timestep");
         time = grid.stepEndTime(time, dt, stop);

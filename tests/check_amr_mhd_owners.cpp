@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include <H5Cpp.h>
 #include <hpx/hpx.hpp>
 #include <hpx/hpx_init.hpp>
 
@@ -90,7 +91,8 @@ void compare(Mesh const &serial, Mesh const &actual) {
 // each child before comparing both endpoints of every tangential trace.
 template <int D, int N>
 double circulation(amr::MHD<D, N> const &grid, typename amr::MHD<D, N>::Layout const &layout,
-    std::vector<size_t> const &owners, auto const &change, auto const &inspect) {
+    std::vector<size_t> const &owners, auto const &change, auto const &inspect,
+    bool acrossOwners = d::sites() > 1) {
     using Basis = amr::PotentialBasis<D, N>;
     int const r = amr::refinementRatio();
     std::vector<typename Basis::ChildMap> maps;
@@ -101,7 +103,7 @@ double circulation(amr::MHD<D, N> const &grid, typename amr::MHD<D, N>::Layout c
         amr::validateLayout(layout, grid.baseWidth(), grid.maxLevel()), false);
     double error = 0, scale = 0;
     for (auto const &f : plan.interfaces) {
-        if (d::sites() > 1 && owners[f.left.patch] == owners[f.right.patch])
+        if (acrossOwners && owners[f.left.patch] == owners[f.right.patch])
             continue;
         bool const left = grid.region(f.left.patch).level <= grid.region(f.right.patch).level;
         int const i = f.axis;
@@ -467,10 +469,9 @@ int main(int argc, char **argv) {
         int status = 0;
         try {
             if (count == 2) {
-                bool const resume = !std::strcmp(args[1], "WaveResume");
-                require(resume || !std::strcmp(args[1], "WaveWrite"), "unknown wave test");
+                std::string const phase(args[1]);
                 for (bool ader : {false, true})
-                    wave::run(ader, resume);
+                    wave::run(ader, phase);
                 return hpx::finalize();
             }
             require(count == 1, "unexpected owner arguments");

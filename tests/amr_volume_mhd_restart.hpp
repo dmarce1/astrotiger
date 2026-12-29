@@ -117,7 +117,7 @@ inline void write(Grid const& g, Clock clock, double end, Path const& path) {
 // Decode into owned-only staging. A failed read on any one locality must
 // leave the live grid, accumulated wall integrals and clock untouched.
 inline bool restore(Grid& g, Clock& clock, double end, Path const& path,
-    int cut, int damage = -1, int slot = 0, int* detector = nullptr) {
+    int cut, int damage = -1, int slot = 0, int* detector = nullptr, bool* failedHere = nullptr) {
     std::vector<Zone> cells;
     std::vector<Integral> boundary;
     Header h{};
@@ -164,6 +164,9 @@ inline bool restore(Grid& g, Clock& clock, double end, Path const& path,
     } catch (std::exception const&) {
         invalid = true;
     }
+    // A global identity or length mismatch must be visible to each
+    // reader. An owned record fault is visible only on its own site.
+    if (failedHere) *failedHere = invalid;
     // Use spare lanes of the existing vote to identify a single failing
     // reader. A header failure on every site must not pass as a face fault.
     auto const rank = distributed::rank();

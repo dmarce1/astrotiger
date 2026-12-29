@@ -159,7 +159,7 @@ public:
         drag_(gas, mesh, grains_.model().grains()) {
         auto const &m = grains_.model();
         if (accommodation != 0)
-            collisions_.emplace(gas, mesh, m.grains(), m.capacities(), mu, accommodation);
+            collisions_.emplace(gas, mesh, m, mu, accommodation);
     }
 
     std::size_t lastRadiationCycles() const { return cycles_; }

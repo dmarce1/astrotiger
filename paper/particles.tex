@@ -1,5 +1,5 @@
 \subsection{Fourier and Fast Multipole Gravity}\label{sec:fields}
-Three field algorithms accept a cell-centered density. Multigrid solves a discrete Poisson equation. The \sourceguide{src/gravity_fft.cpp}{Fourier solver} inverts the continuum Laplacian for the represented periodic modes,
+At \releasecode{} three field algorithms accept a cell-centered density. Section~\ref{sec:inventory} describes a fourth. Multigrid solves a discrete Poisson equation. The \sourceguide{src/gravity_fft.cpp}{Fourier solver} inverts the continuum Laplacian for the represented periodic modes,
 \begin{equation}
  \widetilde{\Phi}(\vect k)=-4\pi G\widetilde{\rho}(\vect k)/|\vect k|^2
  \quad(\vect k\ne0),\qquad \widetilde{\Phi}(\vect 0)=0 .
@@ -74,7 +74,7 @@ The \sourceguide{include/dark_matter_detail.hpp}{particle--mesh transfers} use t
  \sum_p m_p\vect g_p^{\rm raw}=\sum_j V_j\rho_j\vect g_j .
 \end{equation}
 The identity follows by exchanging the sums and holds across the periodic seam.
-The mesh sets the shortest resolved force scale. There is no short-range pair correction. Distinct particles at the same position can have different velocities, unlike the single dust stream in Section~\ref{sec:dust}.
+In this mesh-only method the cell width sets the force resolution. The later P$^3$M option adds short-range pair forces (Section~\ref{sec:inventory}). Distinct particles at the same position can have different velocities, unlike the single dust stream in Section~\ref{sec:dust}.
 
 For comoving position $\vect x$, comoving mass density $\rho_c$ and specific canonical momentum $\vect p=a^2\dot{\vect x}$ the continuum equations for particles are
 \begin{equation}
@@ -82,7 +82,7 @@ For comoving position $\vect x$, comoving mass density $\rho_c$ and specific can
  \dot{\vect p}=-a^{-1}\nabla_x\Phi,\qquad
  \dot{\vect x}=a^{-2}\vect p .
 \end{equation}
-For discrete kicks the solver adds a uniform acceleration and a rigid rotation about the mass centroid to $\vect g_p^{\rm raw}$ to cancel net force and torque in box coordinates. The transfer identity holds before this correction.
+For mesh-only kicks the solver adds a uniform acceleration and a rigid rotation about the mass centroid to $\vect g_p^{\rm raw}$ to cancel net force and torque in box coordinates. The transfer identity holds before this correction.
 In kick--drift--kick integration \citep{gadgettwo}, the first and last impulses use $\int\dif t/a$ over their respective half intervals.
 The intervening drift uses $\int\dif t/a^2$ over the whole interval.
 The field after the drift supplies the next step's first kick, leaving one new solve per step after initialization.
@@ -101,7 +101,7 @@ The uniform Poisson width follows the number of active cells, rounded up in powe
 Refining a small part of the gas may leave this width unchanged. The force can remain much coarser than the finest gas cells.
 
 The two synchronized kicks bracket the entire gas interval, including any fine steps.
-A joint correction removes residual net force and torque.
+In the mesh-only calculation a joint correction removes residual net force and torque.
 The work calculation uses accepted mass transfers at the faces and the time-centered potential drop. It accounts for particle kinetic energy and the change of binding energy on remapping.
 The gravitational splitting is second order in time even with a higher-order gas update.
 

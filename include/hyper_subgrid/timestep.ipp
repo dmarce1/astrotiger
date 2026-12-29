@@ -64,16 +64,20 @@ private:
     }
 
     auto maximumSpeeds() const {
+        return signalSpeeds(nullptr);
+    }
+
+    auto signalSpeeds(Subgrid *trial) const {
         using std::abs;
         using std::max;
         std::array<Type, kDimensionCount> maximum{};
         forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
             size_t const i = interior.flatten(point);
-            auto const nodes = solutionNodes<V>(i);
+            auto nodes = solutionNodes<V>(i);
             constexpr int kSpeedNodes = kModeCount == 1 && !kMHD ? 1 : kNodeVolume;
-            auto const compositions = [&] {
+            auto const closures = [&] {
                 if constexpr (kHelmholtz)
-                    return plasmaNodes<V>(species_, i);
+                    return plasmaClosures<V>(trial, stageStates_.back(), species_, i, nodes);
                 else
                     return std::array<V, 0>{};
             }();
@@ -94,7 +98,7 @@ private:
                         }
                     };
                     if constexpr (kHelmholtz) {
-                        accumulate(state.close(compositions[node]));
+                        accumulate(closures[node]);
                     } else if constexpr (kSRHD) {
                         accumulate(state.primitive());
                     } else if constexpr (kMHD) {
@@ -141,6 +145,10 @@ private:
                 return cellWidth_ * kButcherTable.cfl() / (rate * cleaningSpeed_);
             }
         }
+        return waveTimeStep(maximum);
+    }
+
+    Type waveTimeStep(std::array<Type, kDimensionCount> const &maximum) const {
         Type sum = kZero;
         for (Type const speed : maximum) {
             sum += speed;

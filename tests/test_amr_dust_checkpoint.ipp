@@ -334,11 +334,94 @@ void read(Checks &checks, dust::Links const &links, bool reversed) {
 
 #include "test_amr_dust_joint.ipp"
 
+using BinOrder = std::array<std::size_t, 3>;
+
+auto reordered(dust::DustParameters cfg, BinOrder order) {
+    auto const table = cfg.grains();
+    cfg.grain = table[order[0]];
+    cfg.additionalGrains = {table[order[1]], table[order[2]]};
+    return cfg;
+}
+
+// Check the requested slots directly, independently of any round trip
+// through the writer. Include the thermal field even in the cold case.
+void checkBins(Checks &checks, Run const &trial, Run const &source, BinOrder order) {
+    checks.require(trial.parameters().signature() == reordered(source.parameters(), order).signature(),
+        "wrong restored grain table");
+    auto const &mesh = trial.leaves();
+    for (std::size_t p = 0; p < mesh.size(); ++p) {
+        auto const a = mesh.state(p), b = source.leaves().state(p);
+        checks.require(a.size() == b.size(), "different dust ownership");
+        for (std::size_t i = 0; i < std::min(a.size(), b.size()); i += order.size())
+            for (std::size_t k = 0; k < order.size(); ++k) {
+                auto const &u = a[i + k], &v = b[i + order[k]];
+                checks.same(u.rho, v.rho);
+                checks.same(u.thermal, v.thermal);
+                for (int d = 0; d < 3; ++d) checks.same(u.momentum[d], v.momentum[d]);
+            }
+    }
+}
+
+void repeatedGrains(Checks &checks, dust::Links const &links, Run const &source) {
+    // Keep distinct populations and edit only a separate scratch header.
+    constexpr char path[] = "dust_bin_keys.h5";
+    IO::save(links, source, path);
+    auto const replace = [&](auto const &values) {
+        dust::Links::checked([&] {
+            if (links.me) return;
+            H5::H5File file(path, H5F_ACC_RDWR);
+            file.openDataSet("gas_dust_rk_v4").write(values.data(), H5::PredType::NATIVE_DOUBLE);
+        });
+    };
+    auto cfg = source.parameters();
+    cfg.additionalGrains[0] = {cfg.grain.radius, 2. * cfg.grain.materialDensity};
+    cfg.additionalGrains[1] = cfg.grain;
+    replace(cfg.signature());
+    auto const order = links.me ? BinOrder{0, 2, 1} : BinOrder{1, 0, 2};
+    auto const target = reordered(cfg, order);
+    std::unique_ptr<Run> original, live;
+    IO::restore(links, original, path, cfg);
+    IO::restore(links, live, path, target);
+    checkBins(checks, *live, *original, order);
+    auto const *previous = live.get();
+    auto bad = target;
+    bad.additionalGrains.back() = target.grain;
+    checks.rejects([&] { IO::restore(links, live, path, bad); });
+    auto invalid = cfg.signature();
+    invalid.back() = std::numeric_limits<double>::quiet_NaN();
+    replace(invalid);
+    checks.rejects([&] { IO::restore(links, live, path, target); });
+    checks.require(live.get() == previous, "malformed grains replaced live state");
+    checkBins(checks, *live, *original, order);
+    replace(cfg.signature());
+    IO::restore(links, live, path, target);
+    checkBins(checks, *live, *original, order);
+
+    // The two equal definitions carry distinct densities and temperatures.
+    // Match them by occurrence through migration, halo exchange and recoil.
+    auto const common = original->regrid(links).dust;
+    auto const mixed = live->regrid(links).dust;
+    checks.require(common.changed && mixed.changed && common.transfer.bytes == mixed.transfer.bytes &&
+        common.transfer.packets == mixed.transfer.packets, "duplicate grain remap traffic");
+    checkBins(checks, *live, *original, order);
+    checks.same(original->advance(links, 2 * interval).dt, interval);
+    checks.same(live->advance(links, 2 * interval).dt, interval);
+    checkBins(checks, *live, *original, order);
+    constexpr char back[] = "dust_bin_keys_back.h5";
+    IO::save(links, *live, back);
+    IO::restore(links, live, back, cfg);
+    equal(checks, *original, *live);
+    std::printf("grain duplicates owner=%zu remap=%zu/%zu migrated=%zu split=%zu\n",
+        links.me, mixed.transfer.bytes, mixed.transfer.packets, mixed.migrated, mixed.splitParents);
+}
+
 // Split each seed into three bins. No individual density reaches the
 // threshold, but their sum must trigger the same moving refinement.
 void multigrain(Checks &checks, dust::Links const &links, int mode) {
     constexpr char due[] = "dust_bins_due.h5", end[] = "dust_bins_end.h5";
+    constexpr char cold[] = "dust_bins_cold.h5";
     constexpr std::array fractions{.5, .375, .125};
+    BinOrder order{0, 1, 2};
     bool const writing = mode == 1, reversed = mode == 3;
     auto cfg = joint_case::settings;
     cfg.additionalGrains = {{.0001, 3.}, {.012, 1.}};
@@ -350,31 +433,45 @@ void multigrain(Checks &checks, dust::Links const &links, int mode) {
         bad = cfg;
         bad.additionalGrains.back().radius = 0.;
         checks.rejects([&] { Run::start(bad, tagged({0, 4, 0}), tagged(old)); });
-        run = Run::start(cfg, tagged({0, 4, 0}), tagged(old));
-        joint_case::peak(run->gas());
+        auto const start = [&](BinOrder slots) {
+            auto seedRun = Run::start(reordered(cfg, slots), tagged({0, 4, 0}), tagged(old));
+            joint_case::peak(seedRun->gas());
+            auto &mesh = seedRun->leaves();
+            for (std::size_t p = 0; p < mesh.size(); ++p) {
+                if (!mesh.owns(p)) continue;
+                auto const &[level, box] = mesh.region(p);
+                forEach(box, [&](Point const &x) {
+                    auto const base = seed(x, level, old, next);
+                    auto cell = mesh.cell(p, box.flatten(x));
+                    for (std::size_t k = 0; k < fractions.size(); ++k) {
+                        auto &u = cell[k];
+                        u.rho = base.rho * fractions[slots[k]];
+                        for (int j = 0; j < 3; ++j)
+                            u.momentum[j] = base.momentum[j] * fractions[slots[k]];
+                    }
+                });
+            }
+            checks.same(seedRun->advance(links, interval).dt, interval);
+            return seedRun;
+        };
+        run = start(order);
         auto &mesh = run->leaves();
-        for (std::size_t p = 0; p < mesh.size(); ++p) {
-            if (!mesh.owns(p)) continue;
-            auto const &[level, box] = mesh.region(p);
-            forEach(box, [&](Point const &x) {
-                auto const base = seed(x, level, old, next);
-                auto cell = mesh.cell(p, box.flatten(x));
-                for (std::size_t k = 0; k < fractions.size(); ++k) {
-                    auto &u = cell[k];
-                    u.rho = base.rho * fractions[k];
-                    for (int j = 0; j < 3; ++j)
-                        u.momentum[j] = base.momentum[j] * fractions[k];
-                }
-            });
-        }
-        checks.same(run->advance(links, interval).dt, interval);
         // First exercise the legacy v3 file, then set a distinct specific
         // energy per bin and carry it through restart, regrid and transport.
-        constexpr char cold[] = "dust_bins_cold.h5";
         auto const v3 = IO::save(links, *run, cold);
         payload(checks, links, *run, v3, true, false);
         std::unique_ptr<Run> copy;
         IO::restore(links, copy, cold, cfg);
+        equal(checks, *run, *copy);
+        // Fresh mixed orders must match the common-order solve before
+        // and after saving in the console's non-identity order.
+        auto const slots = links.me ? BinOrder{1, 0, 2} : BinOrder{2, 0, 1};
+        copy = start(slots);
+        checkBins(checks, *copy, *run, slots);
+        constexpr char mixed[] = "dust_bins_mixed.h5";
+        auto const other = IO::save(links, *copy, mixed);
+        payload(checks, links, *copy, other, true, false);
+        IO::restore(links, copy, mixed, cfg);
         equal(checks, *run, *copy);
         for (std::size_t p = 0; p < mesh.size(); ++p) {
             auto const states = mesh.state(p);
@@ -385,20 +482,62 @@ void multigrain(Checks &checks, dust::Links const &links, int mode) {
         payload(checks, links, *run, t, true, false, true);
         IO::restore(links, copy, due, cfg);
         equal(checks, *run, *copy);
+        repeatedGrains(checks, links, *run);
     } else {
-        auto const t = IO::restore(links, run, due, cfg, reversed);
-        payload(checks, links, *run, t, false, reversed, true);
+        std::unique_ptr<Run> reference;
+        std::array<int, 2> cases{};
+        for (bool thermal : {false, true}) {
+            auto const *path = thermal ? due : cold;
+            IO::restore(links, reference, path, cfg, reversed);
+            do {
+                auto local = order;
+                if (links.me) std::rotate(local.begin(), local.begin() + 1, local.end());
+                auto const t = IO::restore(links, run, path, reordered(cfg, local), reversed);
+                payload(checks, links, *run, t, false, reversed, thermal);
+                checkBins(checks, *run, *reference, local);
+                ++cases[thermal];
+            } while (std::next_permutation(order.begin(), order.end()));
+            checks.require(cases[thermal] == 6, "missed a grain permutation");
+        }
+        // Both continuations rotate the embedded first bin. They use
+        // opposite cycles, so a reversed permutation cannot slip through.
+        order = reversed && !links.me ? BinOrder{1, 2, 0} : BinOrder{2, 0, 1};
+        auto const requested = reordered(cfg, order);
         auto const *previous = run.get();
-        auto bad = cfg;
-        if (links.me + 1 == links.sites)
-            std::swap(bad.additionalGrains.front(), bad.additionalGrains.back());
+        if (links.sites > 1) {
+            auto different = requested;
+            if (links.me) different.additionalGrains.back().materialDensity *= 2.;
+            checks.rejects([&] { IO::restore(links, run, due, different, reversed); });
+            if (links.me) different.additionalGrains.pop_back();
+            checks.rejects([&] { IO::restore(links, run, due, different, reversed); });
+        }
+        auto bad = requested;
+        bad.grain.radius = std::nextafter(bad.grain.radius, 0.);
         checks.rejects([&] { IO::restore(links, run, due, bad, reversed); });
-        bad = cfg;
+        bad = requested;
+        bad.threshold *= 2.;
+        checks.rejects([&] { IO::restore(links, run, due, bad, reversed); });
+        bad = requested;
         bad.additionalGrains.pop_back();
         checks.rejects([&] { IO::restore(links, run, due, bad, reversed); });
         checks.rejects([&] { IO::restore(links, run, due, joint_case::settings, reversed); });
         checks.rejects([&] { IO::restore(links, run, joint_case::due, cfg, reversed); });
-        checks.require(run.get() == previous, "wrong grains replaced live run");
+        int visits = 0;
+        checks.rejects([&] {
+            IO::restore(links, run, due, requested, reversed, [&](Run const &trial, auto const &) {
+                ++visits;
+                checkBins(checks, trial, *reference, order);
+                if (links.me + 1 == links.sites) throw std::domain_error("Reordered restart veto");
+            });
+        });
+        checks.require(visits == 1 && run.get() == previous, "bad grain restart publication");
+        checkBins(checks, *run, *reference, links.me ? BinOrder{1, 0, 2} : BinOrder{2, 1, 0});
+        auto const t = IO::restore(links, run, due, requested, reversed);
+        checkBins(checks, *run, *reference, order);
+        if (!links.me)
+            std::printf("grain restart sites=%zu reversed=%d v3=%d v4=%d bytes=%zu packets=%zu "
+                        "metadata=%zu peak=%zu\n", links.sites, int(reversed), cases[0], cases[1],
+                t.bytes, t.packets, t.metadata, t.peakRows);
     }
     auto const masses = [&] {
         std::array<long double, fractions.size()> sum{};
@@ -412,8 +551,8 @@ void multigrain(Checks &checks, dust::Links const &links, int mode) {
             forEach(box, [&](Point const &x) {
                 auto const cell = mesh.cell(p, box.flatten(x));
                 for (std::size_t k = 0; k < sum.size(); ++k) {
-                    sum[k] += volume * cell[k].rho;
-                    checks.same(cell[k].thermal, std::ldexp(cell[k].rho, int(k) - 1));
+                    sum[order[k]] += volume * cell[k].rho;
+                    checks.same(cell[k].thermal, std::ldexp(cell[k].rho, int(order[k]) - 1));
                 }
             });
         }
@@ -444,6 +583,10 @@ void multigrain(Checks &checks, dust::Links const &links, int mode) {
     else {
         std::unique_ptr<Run> expected;
         IO::restore(links, expected, end, cfg, reversed);
+        checkBins(checks, *run, *expected, order);
+        auto const *path = reversed ? "dust_bins_back_two.h5" : "dust_bins_back_one.h5";
+        IO::save(links, *run, path);
+        IO::restore(links, run, path, cfg, reversed);
         equal(checks, *run, *expected);
     }
 }

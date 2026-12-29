@@ -63,7 +63,7 @@ In physical time the moment equations take the form
  \Rhat^{-1}\pder_t\mathcal U_j+\nabla\cdot\mathcal U_{j+1}
  =\mathcal C_j .
 \end{equation}
-The modal $\M{1}$ flux defaults to HLL. One-sided fans return the upwind flux directly. For large opposing beams the solver scales the states before forming intermediate sums.
+The modal $\M{1}$ flux defaults to HLL. The \sourceguide{README.md}{other choices} are local Lax--Friedrichs and HLLC. One-sided fans return the upwind flux directly. For large opposing beams the solver scales the states before forming intermediate sums.
 For $\M{2}$ and $\M{3}$ a local Lax--Friedrichs flux uses unit speed in radiation time.
 In a cell of optical depth $d_\chi=\chi\Delta x>1$, both modal fluxes scale the jump penalty on $E_r$ by $d_\chi^{-2}$.
 For the higher ranks the same factor applies to the isotropic pressure jump. The traceless pressure jump retains full dissipation.
@@ -247,7 +247,7 @@ The outer iteration updates the stimulated factor, velocity, spectral shapes, an
 These tridiagonal algorithms use $O(G)$ storage and $O(G)$ work per temperature trial. Relativistic isotropic Klein--Nishina redistribution instead couples distant bands through a dense matrix.
 
 \subsection{Time Integration and Problem Scope}
-The implicit--explicit pairs use explicit transport and diagonally implicit exchange.
+The implicit--explicit (IMEX) pairs use explicit transport and diagonally implicit exchange.
 Order one takes an explicit transport step followed by backward Euler \citep{ars}.
 At orders two through four, ARK2 \citep{giraldo}, ARK3, and ARK4 \citep{kennedy} require two, three, and five nonzero diagonal solves per point and step, respectively.
 The first stage evaluates the local rate directly. Subsequent stages solve at the Lobatto points. Projection gives the same modal exchange increments with opposite weighted signs in gas and radiation.

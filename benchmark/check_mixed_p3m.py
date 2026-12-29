@@ -3,6 +3,7 @@
 
 import argparse
 import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -37,6 +38,8 @@ def run(args, directory, case, options, distributed):
         counters = patches.traffic(output, args.localities, case, single_patch=idle)
         patches.gas_residency(case, output, any(o.startswith("--checkpoint.restart=") for o in options))
         cells = counters["poisson_cells"]
+        if os.environ.get("OCTOII_CUDA") == "1" and not 0 < counters.get("gpu_poisson_cells", 0) <= cells:
+            raise RuntimeError(f"Missing CUDA mesh work in {case}: {counters}")
         if not (0 < counters["remote_poisson_cells"] < cells and counters["poisson_cycles"] == 0
                 and 0 < counters["poisson_bytes"] <= counters["gravity_bytes"]
                 and 0 < counters["poisson_buffers"] <= counters["gravity_buffers"]):

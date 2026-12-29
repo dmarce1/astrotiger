@@ -12,6 +12,7 @@ constexpr auto sub = amr::TimeStepping::subcycle;
 struct Record {
     bool writing;
     std::fstream file;
+    std::streampos lastState{};
 
     Record(std::string const &name, bool write) : writing(write) {
         file.exceptions(std::ios::badbit | std::ios::failbit);
@@ -33,7 +34,11 @@ struct Record {
         }
     }
 
-    void state(Grid const &grid, Grid::Layout const &layout, double time) {
+    void state(Grid const &grid, Grid::Layout const &layout, double time, bool loaded = false) {
+        if (!writing)
+            lastState = file.tellg();
+        size_t changed = 0;
+        double largest = 0;
         require(grid.size() == layout.size() && grid.background() == mhd::alfvenBackground<3>,
             "wave geometry");
         values(&time, 1, "wave time");
@@ -41,15 +46,51 @@ struct Record {
             auto const &[level, box] = layout[p];
             require(grid.region(p).level == level && grid.region(p).box == box,
                 "wave patch order");
-            for (auto const &field : grid.state(p))
-                for (auto const &mode : field) {
+            for (int f = 0; f < 9; ++f) {
+                auto const &field = grid.state(p)[f];
+                for (size_t m = 0; m < field.size(); ++m) {
+                    auto const &mode = field[m];
                     require(mode.size() == size_t(box.volume()), "wave field size");
-                    values(std::begin(mode), mode.size(), "wave mode");
+                    if (loaded && f >= 5 && f < 8 && m) {
+                        // A stage can update unresolved interior curls after
+                        // caching B. Restore projects the saved A afresh.
+                        int index = 0;
+                        for (int power : dg_detail::gradedPowers<3, 3>[m])
+                            index = 4 * index + power;
+                        double const h = 1. / (grid.baseWidth() * amr::refinementPower(level));
+                        for (size_t c = 0; c < mode.size(); ++c) {
+                            double stored;
+                            file.read(reinterpret_cast<char *>(&stored), sizeof(stored));
+                            // Check the complete curl on the cycle 4 load and
+                            // rollback. Equal cached modes could otherwise mask
+                            // switching back from the regenerated representation.
+                            bool const same = !std::memcmp(
+                                &stored, std::begin(mode) + c, sizeof(stored));
+                            if (same && time != 4 * dt)
+                                continue;
+                            auto const b = amr::PotentialBasis<3, 3>::curl(
+                                grid.potential(p)[c], grid.background(), h);
+                            double const delta = std::abs(stored - mode[c]);
+                            require(!std::memcmp(std::begin(mode) + c, &b[f - 5][index],
+                                        sizeof(stored)) &&
+                                delta <= 32 * std::numeric_limits<double>::epsilon(),
+                                "wave restored curl");
+                            if (same)
+                                continue;
+                            ++changed;
+                            largest = std::max(largest, delta);
+                        }
+                    } else {
+                        values(std::begin(mode), mode.size(), "wave mode");
+                    }
                 }
+            }
             require(grid.potential(p).size() == size_t(box.volume()), "wave potential size");
             for (auto const &cell : grid.potential(p))
                 values(cell.data(), cell.size(), "wave potential");
         }
+        if (loaded)
+            std::printf("Wave restored changed=%zu max=%.9g\n", changed, largest);
     }
 
     void finish() {
@@ -89,6 +130,7 @@ void verifyBounds(Grid const &grid, std::array<double, 8> const &before) {
 }
 
 enum class Fault { none, truncate, veto };
+enum class Path { full, cold, solo, restored, retry };
 
 // The owner still computes every reply. Truncation is a protocol error
 // after delivery. Poisoning one request instead invokes the owner's veto.
@@ -135,13 +177,14 @@ struct Probe {
 // Subtract the complete failed prefix from the physical-retry counters.
 // Each owner must see its own exact number of active cell updates. A held
 // ADER parent still contributes an interior on each finest tick.
-void advance(Grid &grid, double time, bool ader, bool cold, Record &record) {
-    bool const peer = !record.writing;
+double advance(Grid &grid, Grid::Layout const &layout, Cut const &owners, int cycle,
+    bool ader, Path path, Record &record, Record *endpoint = nullptr) {
+    double const time = (cycle - 1) * dt;
+    int const ticks = cycle <= 3 ? 4 : 2;
+    bool const peer = !record.writing && d::sites() > 1;
     globalOptions.amr.distributed = peer;
-    auto const layout = nested();
-    auto const owners = cut(layout, true);
     auto const initial = grid.totals();
-    bool const veto = cold && time == dt;
+    bool const veto = path == Path::retry || (path == Path::cold && (cycle == 2 || cycle == 4));
     Probe probe{veto ? Fault::veto : Fault::none};
     Audit audit;
     if (peer) {
@@ -161,26 +204,28 @@ void advance(Grid &grid, double time, bool ader, bool cold, Record &record) {
                 std::array<double, 2> const pair{x, y};
                 record.values(pair.data(), pair.size(), "wave stage EMF");
                 values += pair.size();
-            }));
+            }, true));
     };
     double const actual = grid.advance(time, time + (veto ? 2 : 1) * dt, sub, &audit);
-    require(actual == dt && grid.lastFineSteps() == 4, "wave accepted clock");
+    require(actual == dt && grid.lastFineSteps() == ticks, "wave accepted clock");
     size_t updates = 0, remote = 0;
     for (size_t p = 0; p < layout.size(); ++p) {
         size_t const n = layout[p].box.volume(), r = amr::refinementPower(layout[p].level);
         updates += n * r;
         if (owners[p])
-            remote += n * (ader ? 4 : 3 * r);
+            remote += n * (ader ? ticks : 3 * r);
     }
-    require(grid.lastCellUpdates() == updates && stages == (ader ? 4 : 18) &&
-        audit.stages.count == stages && values && audit.intermediate.count == (ader ? 2 : 3) &&
+    size_t const samples = ader ? ticks : (ticks == 4 ? 18 : 8);
+    size_t const intermediate = ticks == 4 ? (ader ? 2 : 3) : 1;
+    require(grid.lastCellUpdates() == updates && stages == samples &&
+        audit.stages.count == stages && values && audit.intermediate.count == intermediate &&
         audit.closing.count == audit.intermediate.count, "wave substeps");
     for (auto const &part : {audit.stages, audit.intermediate, audit.closing}) {
         require(part.divergence < 2.e-12 && part.jump < 2.e-12, "wave stage CT");
         std::array<double, 3> const errors{part.divergence, part.jump, part.coarseFineJump};
         record.values(errors.data(), errors.size(), "wave CT extrema");
     }
-    record.state(grid, layout, time + dt);
+    (endpoint ? *endpoint : record).state(grid, layout, time + dt);
     verifyBounds(grid, initial);
     auto const t = grid.lastTraffic();
     if (peer) {
@@ -191,17 +236,20 @@ void advance(Grid &grid, double time, bool ader, bool cold, Record &record) {
     } else {
         require(!t.cells && !t.bytes && !t.buffers, "serial wave traffic");
     }
+    auto const run = path == Path::solo ? "solo" : path == Path::restored ? "restored" :
+        path == Path::retry ? "retry" : path == Path::cold ? "cold" : peer ? "full" : "serial";
     std::printf("Wave %s %s cycle=%d stages=%zu coefficients=%zu shared=%.9g "
         "intermediate=%zu div=%.9g jump=%.9g cf=%.9g remote=%zu bytes=%zu buffers=%zu "
         "edgeBytes=%zu edgeBuffers=%zu crossMixed=%zu vetoBytes=%zu vetoBuffers=%zu\n",
-        ader ? "ader" : "rk", cold ? "cold" : peer ? "full" : "serial",
-        time == dt ? 2 : 3, stages, values, shared, audit.intermediate.count,
+        ader ? "ader" : "rk", run,
+        cycle, stages, values, shared, audit.intermediate.count,
         audit.intermediate.divergence, audit.intermediate.jump, audit.intermediate.coarseFineJump,
         t.cells, t.bytes, t.buffers, t.edgeBytes, t.edgeBuffers, t.crossMixedEdges,
         probe.failed.bytes, probe.failed.buffers);
+    return actual;
 }
 
-void reject(Grid &grid, Cut const &owners) {
+void reject(Grid &grid, Cut const &owners, double time) {
     Audit audit;
     audit.owners = owners;
     Probe probe{Fault::truncate};
@@ -212,7 +260,7 @@ void reject(Grid &grid, Cut const &owners) {
     size_t const updates = grid.lastCellUpdates();
     bool caught = false;
     try {
-        grid.advance(dt, 3 * dt, sub, &audit);
+        grid.advance(time, time + 2 * dt, sub, &audit);
     } catch (std::runtime_error const &error) {
         caught = !std::strcmp(error.what(), "Incorrect MHD electric reply size");
     }
@@ -223,12 +271,254 @@ void reject(Grid &grid, Cut const &owners) {
         audit.stages.count, audit.intermediate.count, probe.failed.bytes, probe.failed.buffers);
 }
 
-void run(bool ader, bool cold) {
-    require(d::sites() == 2, "wave restart needs two HPX localities");
+// Integrate the normal component over the face. Only the constant
+// tangential mode survives. P_m at the lower endpoint contributes (-1)^m.
+auto faceMeans(Grid const &grid, size_t p, size_t c) {
+    double const h = 1. / (grid.baseWidth() * amr::refinementPower(grid.region(p).level));
+    auto const field = amr::PotentialBasis<3, 3>::curl(grid.potential(p)[c], grid.background(), h);
+    std::array<double, 6> result{};
+    for (int axis = 0; axis < 3; ++axis) {
+        int const stride = 1 << (2 * (2 - axis));
+        for (int m = 0; m < 4; ++m) {
+            double const b = field[axis][m * stride];
+            result[2 * axis] += m % 2 ? -b : b;
+            result[2 * axis + 1] += b;
+        }
+    }
+    return result;
+}
+
+// Walk the old leaves directly without the remapper's locator or its
+// restriction matrices. Each exterior child face has a quarter of the
+// parent area and each child has an eighth of the parent volume.
+void restrictCore(Grid &grid, Grid::Layout const &layout) {
+    struct Parent {
+        std::array<double, 5> fluid{};
+        std::array<double, 6> normal{};
+        unsigned mask = 0;
+    };
+    auto const &core = layout.back().box;
+    std::array<Parent, 8> parents{};
+    require(core.volume() == int(parents.size()) && grid.cells() == 176, "wave core shape");
+    for (size_t p = 0; p < grid.size(); ++p) {
+        auto const &[level, box] = grid.region(p);
+        if (level != 2)
+            continue;
+        forEach(box, [&](auto const &point) {
+            auto x = point;
+            int child = 0;
+            for (int &i : x) {
+                child = 2 * child + i % 2;
+                i /= 2;
+            }
+            require(core.contains(x), "unexpected wave child");
+            auto &parent = parents[core.flatten(x)];
+            require(!(parent.mask & (1u << child)), "duplicate wave child");
+            parent.mask |= 1u << child;
+            size_t const c = box.flatten(point);
+            for (int f = 0; f < 5; ++f)
+                parent.fluid[f] += grid.state(p)[f][0][c] / 8;
+            auto const faces = faceMeans(grid, p, c);
+            for (int d = 0; d < 3; ++d) {
+                int const side = 2 * d + point[d] % 2;
+                parent.normal[side] += faces[side] / 4;
+            }
+        });
+    }
+
+    auto const totals = grid.totals();
+    require(grid.regrid(layout) && grid.cells() == 120 && grid.coarseFineFaces(),
+        "wave coarsening");
+    verifyBounds(grid, totals);
+    size_t const p = layout.size() - 1;
+    double fluid = 0, flux = 0;
+    for (size_t c = 0; c < parents.size(); ++c) {
+        auto const &parent = parents[c];
+        require(parent.mask == 255, "incomplete wave parent");
+        for (int f = 0; f < 5; ++f) {
+            double const error = std::abs(parent.fluid[f] - grid.state(p)[f][0][c]);
+            require(error < 2.e-12, "coarsened wave mean");
+            fluid = std::max(fluid, error);
+        }
+        auto const faces = faceMeans(grid, p, c);
+        for (int i = 0; i < 6; ++i) {
+            double const error = std::abs(parent.normal[i] - faces[i]);
+            require(error < 2.e-12, "coarsened wave normal field");
+            flux = std::max(flux, error);
+        }
+    }
+    std::printf("Wave restricted children=64 parents=8 mean=%.9g normal=%.9g\n", fluid, flux);
+}
+
+// The singleton writes this private checkpoint. Only the dependent return
+// job may open it afterwards. Change one coefficient in place so neither
+// process has to stage a second checkpoint in memory or on disk.
+void refuseOlder(Grid &grid, Grid::Layout const &layout, std::string const &path,
+    Record &record, checkpoint::Step &step) {
+    bool const last = d::sites() == 2;
+    auto const replace = [&](double x) {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        auto data = file.openDataSet(last ? "ct_potential" : "ct_background");
+        auto space = data.getSpace();
+        require(space.getSimpleExtentNdims() == (last ? 2 : 1), "wave CT rank");
+        hsize_t point[2]{};
+        space.getSimpleExtentDims(point);
+        for (int i = 0; i < (last ? 2 : 1); ++i) {
+            require(point[i] > 0, "empty wave CT data");
+            --point[i];
+        }
+        space.selectElements(H5S_SELECT_SET, 1, point);
+        H5::DataSpace scalar(H5S_SCALAR);
+        auto const &type = H5::PredType::NATIVE_DOUBLE;
+        double previous;
+        data.read(&previous, type, scalar, space);
+        data.write(&x, type, scalar, space);
+        return previous;
+    };
+
+    require(step.cycle == 5 && step.time == 5 * dt && grid.lastFineSteps() == 2 &&
+        grid.lastCellUpdates() == 184, "wave live clock");
+    auto const traffic = grid.lastTraffic();
+    double const saved = replace(last ? std::numeric_limits<double>::quiet_NaN() :
+        grid.background().back() + 0.25);
+    require(std::isfinite(saved), "invalid wave original");
+    bool caught = false;
+    try {
+        step = amr::readCheckpoint(grid, path, 5 * dt);
+    } catch (std::runtime_error const &error) {
+        std::string const expected = last ? "Nonfinite AMR CT data in " + path :
+            "Inconsistent magnetic projection in AMR checkpoint";
+        caught = error.what() == expected;
+    }
+    auto const damaged = replace(saved);
+    require(caught && (last ? std::isnan(damaged) : damaged == saved + 0.25),
+        "wave damage not refused");
+    auto const after = grid.lastTraffic();
+    require(step.cycle == 5 && step.time == 5 * dt && grid.lastFineSteps() == 2 &&
+        grid.lastCellUpdates() == 184 && traffic.cells == after.cells &&
+        traffic.bytes == after.bytes && traffic.buffers == after.buffers,
+        "wave refused restore counters");
+    record.file.seekg(record.lastState);
+    record.state(grid, layout, step.time);
+    std::printf("Wave refused %s cycle=%d updates=%zu\n", last ? "potential" : "background",
+        step.cycle, grid.lastCellUpdates());
+}
+
+Grid::Layout reduced() {
+    // Keep the surrounding level 0 and 1 patches. Replace the two level 2
+    // patches by one block of eight level 1 parents.
+    auto layout = nested();
+    layout.resize(layout.size() - 2);
+    layout.push_back({1, amr::Region<3>({3, 3, 3}, {5, 5, 5})});
+    return layout;
+}
+
+size_t peerCells(Grid::Layout const &layout, Cut const &owners) {
+    size_t cells = 0;
+    for (size_t p = 0; p < owners.size(); ++p)
+        if (owners[p])
+            cells += layout[p].box.volume();
+    return cells;
+}
+
+// Reuse the original serial diagnostic cut on one site, but never give
+// those virtual owners to the solver. Its traffic must stay zero.
+void shrink(Grid &grid, std::string const &name, bool ader, Path path, bool serial,
+    checkpoint::Step step) {
+    auto const old = nested();
+    auto const previous = cut(old, true);
+    Record record(name + "_core.ref", serial);
+    record.state(grid, old, step.time, path != Path::full);
+    auto const layout = reduced();
+    auto const owners = cut(layout, false);
+    if (path == Path::solo) {
+        auto const cells = peerCells(old, previous);
+        require(cells == 88, "wave nested peer cells");
+        std::printf("Wave sites=2->1 cells=%zu\n", cells);
+    } else {
+        std::array<size_t, 2> moved{};
+        for (size_t p = 0; p + 1 < layout.size(); ++p) {
+            require(owners[p] != previous[p], "unchanged wave owner");
+            moved[owners[p]] += layout[p].box.volume();
+        }
+        require(moved[0] == 56 && moved[1] == 56, "wave retained cells");
+    }
+    restrictCore(grid, layout);
+    record.state(grid, layout, step.time);
+    if (path == Path::cold) {
+        reject(grid, owners, step.time);
+        record.file.seekg(record.lastState);
+        record.state(grid, layout, step.time);
+    }
+
+    // Split immediately before the accepted cycle 4 state. The new job
+    // starts there without reading or storing cycle 3 observations.
+    Record tail(name + "_tail.ref", serial);
+    step.time += advance(grid, layout, owners, 4, ader, path, record, &tail);
+    ++step.cycle;
+    record.finish();
+    auto const file = name + "_solo.h5";
+    if (path == Path::solo)
+        amr::writeCheckpoint(grid, file, step.cycle, step.time);
+    step.time += advance(grid, layout, owners, 5, ader, path, tail);
+    ++step.cycle;
+    if (path == Path::solo)
+        refuseOlder(grid, layout, file, tail, step);
+    tail.finish();
+}
+
+void resumePair(std::string const &name, bool ader) {
+    Grid grid(4, 2);
+    auto const file = name + "_solo.h5";
+    auto const layout = reduced();
+    auto const owners = cut(layout, false);
+    auto const cells = peerCells(layout, owners);
+    require(cells == 56, "wave reduced peer cells");
+    std::printf("Wave sites=1->2 cells=%zu\n", cells);
+    for (auto path : {Path::restored, Path::retry}) {
+        Record tail(name + "_tail.ref", false);
+        auto step = amr::readCheckpoint(grid, file, 5 * dt);
+        require(step.cycle == 4 && step.time == 4 * dt, "wave relay clock");
+        tail.state(grid, layout, step.time, true);
+        if (path == Path::retry) {
+            reject(grid, owners, step.time);
+            tail.file.seekg(0);
+            tail.state(grid, layout, step.time, true);
+        }
+        step.time += advance(grid, layout, owners, 5, ader, path, tail);
+        ++step.cycle;
+        if (path == Path::restored)
+            refuseOlder(grid, layout, file, tail, step);
+        tail.finish();
+    }
+}
+
+void run(bool ader, std::string const &phase) {
+    bool const solo = phase == "WaveSolo";
+    bool const cold = phase == "WaveResume";
+    bool const back = phase == "WaveReturn";
+    bool const coarsen = phase == "WaveCoarsen";
+    require(cold || coarsen || solo || back || phase == "WaveWrite", "unknown wave test");
+    require(d::sites() == (solo ? 1 : 2), "unexpected wave localities");
     mhd_owners::options(true, ader, 2, false, false);
-    hpx::async<mhdOwnerOptions_action>(d::workerTargets().at(1), true, ader, 2, false, false).get();
+    if (!solo)
+        hpx::async<mhdOwnerOptions_action>(
+            d::workerTargets().at(1), true, ader, 2, false, false).get();
     globalOptions.amr.subcycle = true;
+    globalOptions.amr.distributed = !solo;
     std::string const name = ader ? "wave_ader" : "wave_rk";
+    std::string const core = name + "_core.h5";
+    if (back) {
+        resumePair(name, ader);
+        return;
+    }
+    if (coarsen || solo) {
+        Grid grid(4, 2);
+        auto const step = amr::readCheckpoint(grid, core, 5 * dt);
+        require(step.cycle == 3 && step.time == 3 * dt, "wave coarsening clock");
+        shrink(grid, name, ader, solo ? Path::solo : Path::cold, false, step);
+        return;
+    }
     auto const old = hierarchy<3>(false), layout = nested();
     Cut const before{1, 1, 0, 0}, after = cut(layout, true);
     require(old.size() == before.size(), "wave prefix layout");
@@ -267,13 +557,19 @@ void run(bool ader, bool cold) {
         Record record(name + ".ref", serial);
         record.state(grid, layout, dt);
         if (cold) {
-            reject(grid, after);
+            reject(grid, after, dt);
             record.file.seekg(0);
             record.state(grid, layout, dt);
         }
-        advance(grid, dt, ader, cold, record);
-        advance(grid, 2 * dt, ader, cold, record);
+        auto const path = cold ? Path::cold : Path::full;
+        advance(grid, layout, after, 2, ader, path, record);
+        advance(grid, layout, after, 3, ader, path, record);
         record.finish();
+        if (!cold) {
+            if (!serial)
+                amr::writeCheckpoint(grid, core, 3, 3 * dt);
+            shrink(grid, name, ader, Path::full, serial, {3, 3 * dt});
+        }
     };
     if (!cold)
         solve(true);

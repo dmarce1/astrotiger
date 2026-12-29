@@ -65,6 +65,29 @@ TEST(PlanckBand, NarrowIntervalsAndExtremeTails) {
     EXPECT_EQ(planckBand(1, 1).derivative, 0);
 }
 
+TEST(PlanckBand, SubnormalBandsRoundAfterSubtractingTails) {
+    // In units of the smallest subnormal the Wien tails at 762 and
+    // 763.5 are about 1.62 and 0.36. Separately rounded they give 2 - 0.
+    radiation::PlanckBandSweep sweep;
+    sweep.integrate(0, 762);
+    EXPECT_EQ(sweep.integrate(762, 763.5).fraction, std::numeric_limits<double>::denorm_min());
+
+    // Independent leading Wien integrals. Successive exponential terms
+    // are smaller than 10^-320 relative at all of these endpoints.
+    auto const tail = [](long double x) {
+        constexpr long double pi = std::numbers::pi_v<long double>;
+        long double const weight = 15 * std::exp(100 - x) / (pi * pi * pi * pi);
+        long double const energy = ((x + 3) * x + 6) * x + 6;
+        return std::array{weight * energy, weight * (4 * energy + x * x * x * x)};
+    };
+    for (double lower : {750., 762., 763., 767., 768.}) {
+        auto const lo = tail(lower), hi = tail(lower + 1.5);
+        auto const band = planckBand(lower, lower + 1.5);
+        EXPECT_EQ(band.fraction, double((lo[0] - hi[0]) * std::exp(-100.L)));
+        EXPECT_EQ(band.derivative, double((lo[1] - hi[1]) * std::exp(-100.L)));
+    }
+}
+
 TEST(PlanckBand, InvalidEndpoints) {
     EXPECT_THROW(planckBand(-1, 0), std::invalid_argument);
     EXPECT_THROW(planckBand(2, 1), std::invalid_argument);
