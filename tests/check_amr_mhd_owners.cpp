@@ -4,14 +4,17 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include <hpx/hpx.hpp>
 #include <hpx/hpx_init.hpp>
 
+#include "amr_io.hpp"
 #include "amr_mhd.hpp"
 #include "amr_ownership.hpp"
 #include "amr_partition.hpp"
@@ -453,14 +456,24 @@ void invalidBatches() {
     require(Grid::remoteTerms(job) == reference, "retry");
 }
 
+#include "amr_mhd_wave_restart.inc"
+
 }    // namespace
 
 int main(int argc, char **argv) {
     hpx::init_params params;
     params.cfg = {"hpx.stacks.small_size=2097152"};
-    return hpx::init([](int, char **) {
+    return hpx::init([](int count, char **args) {
         int status = 0;
         try {
+            if (count == 2) {
+                bool const resume = !std::strcmp(args[1], "WaveResume");
+                require(resume || !std::strcmp(args[1], "WaveWrite"), "unknown wave test");
+                for (bool ader : {false, true})
+                    wave::run(ader, resume);
+                return hpx::finalize();
+            }
+            require(count == 1, "unexpected owner arguments");
             invalidBatches();
             for (bool ct : {true, false}) {
                 size_t moved = 0;

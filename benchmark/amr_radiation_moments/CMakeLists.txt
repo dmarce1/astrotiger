@@ -106,3 +106,7 @@ foreach(count IN ITEMS OneOwner TwoOwners ThreeOwners)
     set_tests_properties(VolumeSphereM4.${count} VolumeOptical.${count} PROPERTIES TIMEOUT 300)
   endif()
 endforeach()
+
+add_executable(check_amr_volume_hydro ${root}/tests/check_amr_volume_hydro.cpp)
+target_link_libraries(check_amr_volume_hydro PRIVATE volume_owner_support)
+register_volume_test(VolumeHydro check_amr_volume_hydro)

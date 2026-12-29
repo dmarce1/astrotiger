@@ -84,8 +84,12 @@ inline bool advectedPulseFV(std::string_view name) {
     return name == "advected_pulse_m1" || name == "advected_pulse_m2" || name == "advected_pulse_m3";
 }
 
+inline bool radiativeAcousticFV(std::string_view name) {
+    return name == "radiative_acoustic_m1" || name == "radiative_acoustic_m2" || name == "radiative_acoustic_m3";
+}
+
 inline bool literatureFV(std::string_view name) {
-    if (ensmanSphereFV(name) || advectedPulseFV(name))
+    if (ensmanSphereFV(name) || advectedPulseFV(name) || radiativeAcousticFV(name))
         return true;
     if (name == "emitting_sphere_m1" || name == "emitting_sphere_m2" || name == "emitting_sphere_m3")
         return true;
@@ -93,7 +97,9 @@ inline bool literatureFV(std::string_view name) {
 }
 
 inline bool volumeMomentFV(std::string_view name) {
-    return name == "radiation_front_3d_m1" || name == "gaussian_pulse_3d_m1" ||
+    return name == "advected_pulse_3d_m1" || name == "advected_pulse_3d_m2" || name == "advected_pulse_3d_m3" ||
+        name == "radiative_acoustic_3d_m1" || name == "radiative_acoustic_3d_m2" || name == "radiative_acoustic_3d_m3" ||
+        name == "radiation_front_3d_m1" || name == "gaussian_pulse_3d_m1" ||
         name == "radiation_front_3d_m2" || name == "gaussian_pulse_3d_m2" ||
         name == "radiation_front_3d_m3" || name == "gaussian_pulse_3d_m3" ||
         name == "radiation_3d_m1" || name == "radiation_3d_m2" || name == "radiation_3d_m3" ||
@@ -143,8 +149,9 @@ inline void checkRadiationMode(Options const &options, bool residentFld, std::st
     if (groups && !options.amr.distributed && amr::distributed::sites() > 1)
         throw std::invalid_argument("Multigroup FLD requires amr.distributed on multiple localities");
     bool const boundary = fld && (options.run.mode == "periodic" || options.run.mode == "reflecting");
-    // The slab supports every pulse mode in the catalog, checked by checkMode.
-    bool const invalidMode = !options.run.mode.empty() && !opaque && !boundary && !advectedPulseFV(name);
+    // checkMode validates pulse and wave modes against the native catalog.
+    bool const slabMode = advectedPulseFV(name) || radiativeAcousticFV(name);
+    bool const invalidMode = !options.run.mode.empty() && !opaque && !boundary && !slabMode;
     if (options.hydro.integrator == "ader" || invalidMode ||
         (!residentFld && !options.checkpoint.restart.empty())) {
         if (groups) throw std::invalid_argument("Multigroup FLD AMR requires FV and a supported boundary");

@@ -310,9 +310,25 @@ void chainCase(int id, std::size_t start, std::size_t stop) {
     call(Task::close, {end});
 }
 
+// Only supply data that the Gaussian CLI initializer cannot express.
+// The driver uses its own default residual ceiling with the measured target.
+void writeCornerSeed(int id) {
+    Evolution const problem(id, 0);
+    auto options = problem.options;
+    options.tolerance = fld::Options{}.tolerance;
+    auto &slot = fld::groupOwners();
+    auto const key = d::nextMeshToken();
+    slot.open(key, std::make_unique<fld::GroupOwner>(fld::initialLayout(width), width, 1.,
+        problem.physics.medium(), std::cref(problem), options, chainPolicy));
+    fld::RunHistory const history{double(slot.get(key).localEnergy()), 0};
+    FileIO::save(key, id == wallCase ? "reflecting.h5" : "periodic.h5", &history);
+    slot.close(key);
+}
+
 void chainTests(std::string const &mode) {
     for (int id : {1, wallCase}) {
-        if (mode == "seed" && d::sites() == 1) chainCase(id, 0, 3);
+        if (mode == "cli" && d::sites() == 1) writeCornerSeed(id);
+        else if (mode == "seed" && d::sites() == 1) chainCase(id, 0, 3);
         else if (mode == "grow" && d::sites() == 3) chainCase(id, 3, 6);
         else if (mode == "shrink" && d::sites() == 2) chainCase(id, 6, 7);
         else if (mode == "finish" && d::sites() == 1) chainCase(id, 7, 9);

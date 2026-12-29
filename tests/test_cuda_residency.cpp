@@ -114,10 +114,10 @@ TEST(CudaResidency, SynchronizedAderReusesStateAcrossSteps) {
 }
 
 template <class Mesh>
-void checkMixture(int count) {
-    Mesh device(8, 0);
+void checkMixture(int count, int width = 8) {
+    Mesh device(width, 0);
     if constexpr (Mesh::dimensions == 2)
-        device.reset({{0, {{0, 0}, {8, 4}}}, {0, {{0, 4}, {8, 8}}}});
+        device.reset({{0, {{0, 0}, {width, width / 2}}}, {0, {{0, width / 2}, {width, width}}}});
     device.initialize([](auto const &x) {
         typename Mesh::State u(0.);
         double const rho = 1 + .01 * std::cos(6. * (x[0] - x[1]));
@@ -199,10 +199,10 @@ TEST(CudaResidency, GasAndMixtureStayOnDevice) {
     }
     checkMixture<amr::Hydro3D>(2);
     checkMixture<amr::AderHydro3D>(2);
-    // A space-time face in 3D has 64 nodes. Exercise both sides
-    // of the 12 KiB trace cache limit and the streaming path.
-    checkMixture<amr::AderHydro3D>(24);
-    checkMixture<amr::AderHydro3D>(25);
+    // At 64 nodes per 3D ADER face, 96 species fill the 48 KiB
+    // cache exactly. One more species must use the streaming path.
+    checkMixture<amr::AderHydro3D>(96, 4);
+    checkMixture<amr::AderHydro3D>(97, 4);
 }
 
 template <class Mesh>
