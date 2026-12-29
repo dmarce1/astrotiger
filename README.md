@@ -7399,13 +7399,14 @@ C++23 templates and do not measure their performance.
 
 ## Nodal Euler
 
-Use the [SIMD nodal DG solver](include/nodal_simd.hpp) in the main Euler
-driver on a uniform periodic unit square with one HPX locality. For example,
-run the axis-aligned Sod tube with either integrator.
+The Euler driver supports [uniform SIMD](include/nodal_simd.hpp) and
+[adaptive](src/nodal_amr.cpp) nodal DG on a periodic unit square with one
+HPX locality. Run the axis-aligned Sod tube with either integrator.
 
 ```sh
 ./build/octoII --run.problem=sod --hydro.reconstruction=nodal --output.enabled=false
 ./build/octoII --run.problem=sod --hydro.reconstruction=nodal --hydro.integrator=ader
+./build/octoII --run.problem=sod --hydro.reconstruction=nodal --amr.levels=1 --output.enabled=false
 ```
 
 The four supported problems are `sod`, `sedov` (alias `blast`),
@@ -7415,7 +7416,27 @@ and even for Sedov. Each element stores a cubic polynomial on 4 × 4
 Legendre–Gauss–Lobatto nodes (`--grid.order=4`, selected automatically).
 At an aligned jump each element starts with its own one-sided trace.
 This path uses a Newtonian ideal gas with γ = 5/3, without species,
-reactions, gravity or AMR.
+reactions or gravity.
+
+Set `--amr.levels` to enable refinement. The default patch layout uses
+four-cell tiles. For fixed-size leaves use `--amr.layout=octree` and
+an even `--amr.blockSize` that divides the base width. The patch layout
+also requires a base width divisible by four. Relative jumps in mean
+density or energy of at least `--amr.threshold` trigger refinement.
+The grid retains refined cells down to half that threshold. After initial
+refinement, the driver rechecks the mesh every `--amr.regridInterval`
+accepted steps (default four, zero freezes the mesh).
+
+Both integrators advance all active levels together. Leave
+`--amr.subcycle=false` and `--amr.distributed=false` at their nodal
+defaults. The [adaptive step](src/nodal_amr_step.hpp) evaluates one HLLC
+flux per fine face node and time sample. Its projection back to the
+coarse face includes the subface area fraction. The two cells therefore
+receive opposite integrated fluxes. The [mesh transfer](src/nodal_amr_transfer.hpp)
+preserves the tensor cubic modes and contracts inadmissible nodal data
+toward a conservative mean. The adaptive driver reports the final active
+cell count, layout changes after initialization, and the number of mixed
+subfaces visited over accepted steps, counted once per step.
 
 HLLC supplies shared element fluxes. The low-order update uses local
 Lax–Friedrichs fluxes inside each element. [Cubic density bounds](benchmark/nodal_bounds.md)
@@ -7440,7 +7461,10 @@ The usual output intervals and filenames apply. Silo variables such as
 `rho_0` hold Lobatto-weighted cell means. HDF5 checkpoints retain all
 nodes, including both traces, in a dataset named for the problem. Resume
 with `--checkpoint.restart=FILE`, the same problem, nodal reconstruction,
-width and pressure switch. Modal and nodal checkpoints have distinct formats.
+width and pressure switch. Adaptive checkpoints include the active patch
+table after any scheduled regrid. Resume with the same level cap, ratio,
+layout and block size. Uniform nodal, adaptive nodal and modal checkpoints
+have distinct formats.
 
 The [standalone Sod comparison](benchmark/nodal_sod.md) remains available
 as `nodal_sod`. Build `nodal_tests` for the operator tests. With Python 3,
