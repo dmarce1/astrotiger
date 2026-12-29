@@ -72,15 +72,18 @@ def check_sod(root, method, stages):
            reject="Invalid nodal checkpoint state")
 
 
-def check_amr(root, method, stages):
+def check_amr(root, method, stages, subcycle=False):
     moving = method == "rk"
     layout, width, end = ("octree", 28, "0.025") if moving else ("patch", 40, "0.004")
-    direct, resumed = root / layout, root / (layout + "_restart")
+    name = layout + ("_subcycle" if subcycle else "")
+    direct, resumed = root / name, root / (name + "_restart")
     direct.mkdir()
     resumed.mkdir()
     args = ["--run.problem=sod", f"--grid.cellsPerAxis={width}", f"--run.finalTime={end}",
             f"--hydro.integrator={method}", "--checkpoint.interval=2", "--output.interval=0",
             "--amr.levels=1", f"--amr.layout={layout}"]
+    if not subcycle:
+        args.append("--amr.subcycle=false")
     if moving:
         args.extend(["--amr.blockSize=2", "--amr.regridInterval=1"])
     else:
@@ -89,37 +92,78 @@ def check_amr(root, method, stages):
     check_steps(row, stages)
     steps = int(row["steps"])
     check(steps > 2 and 0 < int(row["limited"]) < int(row["interfaces"]), row)
-    check(row["layout"] == layout and row["stepping"] == "synchronized", row)
+    mode = "subcycle" if subcycle else "synchronized"
+    check(row["layout"] == layout and row["stepping"] == mode, row)
+    check(int(row["fine_steps"]) == (2 if subcycle else 1) * steps, row)
     check(width**2 < int(row["cells"]) < 4 * width**2 and int(row["mixed_subfaces"]) > 0, row)
     check(int(row["finest_level"]) == 1 and (int(row["layout_changes"]) > 0) == moving, row)
     restart = f"--checkpoint.restart={direct / 'X.2.chk.h5'}"
     again = invoke(resumed, *args, restart)
     check_steps(again, stages, start=2)
+    check(int(again["fine_steps"]) == (2 if subcycle else 1) * (steps - 2), again)
     for key in ("steps", "mass", "energy", "cells", "patches"):
         check(row[key] == again[key], (row, again))
     subprocess.run([str(Path(sys.argv[2]).resolve()), "amr", str(steps), str(resumed), end],
                    cwd=direct, check=True, timeout=30)
     invoke(resumed, *args, restart, "--amr.ratio=3", reject="checkpoint ratio")
+    if subcycle:
+        invoke(resumed, *args, restart, "--amr.subcycle=false", reject="checkpoint subcycle")
+        changed = ["--amr.regridInterval=2" if a == "--amr.regridInterval=1" else a for a in args]
+        invoke(resumed, *changed, restart, reject="checkpoint regrid_interval")
+
+
+def check_subcycling(root):
+    # With a frozen two-level layout, replacing one coarse cell adds r² - 1
+    # leaves. Only the fine leaves are advanced r times per coarse cycle.
+    width, ratio = 36, 3
+    row = invoke(root, "--run.problem=sod", f"--grid.cellsPerAxis={width}",
+                 "--hydro.integrator=ader", "--amr.layout=patch", "--amr.levels=1",
+                 f"--amr.ratio={ratio}", "--amr.subcycle=true", "--amr.regridInterval=0",
+                 "--output.enabled=false", "--run.finalTime=0.0001")
+    check_steps(row, 1)
+    cells, steps = int(row["cells"]), int(row["steps"])
+    split, remainder = divmod(cells - width**2, ratio**2 - 1)
+    check(row["stepping"] == "subcycle" and row["ratio"] == str(ratio), row)
+    check(int(row["mixed_subfaces"]) > 0 and not remainder and 0 < split < width**2, row)
+    check(int(row["fine_steps"]) == ratio * steps, row)
+    check(int(row["cell_updates"]) == steps * (cells + (ratio - 1) * ratio**2 * split), row)
+
+    # All three levels remain occupied on this octree. Leave the subcycle
+    # option unspecified to verify the refined-grid default.
+    row = invoke(root, "--run.problem=sod", "--grid.cellsPerAxis=20", "--amr.layout=octree",
+                 "--amr.blockSize=2", "--amr.levels=2", "--amr.regridInterval=0",
+                 "--output.enabled=false", "--run.finalTime=0.0001")
+    check_steps(row, 10)
+    cells, steps = int(row["cells"]), int(row["steps"])
+    check(row["stepping"] == "subcycle" and int(row["finest_level"]) == 2, row)
+    check(int(row["mixed_subfaces"]) > 0 and int(row["fine_steps"]) == 4 * steps, row)
+    check(cells * steps < int(row["cell_updates"]) < 4 * cells * steps, row)
+
+    # Restart at a common endpoint on a moving mesh and compare all nodal values.
+    check_amr(root, "rk", 10, subcycle=True)
 
 
 def main(root):
     for method, stages in (("rk", 10), ("ader", 1)):
         check_sod(root, method, stages)
         check_amr(root, method, stages)
-    base = invoke(root, "--amr.layout=octree", "--grid.cellsPerAxis=12",
+    check_subcycling(root)
+    base = invoke(root, "--amr.layout=octree", "--grid.cellsPerAxis=12", "--amr.subcycle=false",
                   "--output.enabled=false", "--run.finalTime=0.0001")
     check_steps(base, 10)
     check(base["cells"] == "144" and base["finest_level"] == base["mixed_subfaces"] == "0", base)
     for name in ("sedov", "kelvin_helmholtz", "gresho"):
         row = invoke(root, f"--run.problem={name}", "--grid.cellsPerAxis=12",
                      "--amr.layout=octree", "--amr.blockSize=2", "--amr.levels=1",
-                     "--amr.ratio=3", "--output.enabled=false", "--run.finalTime=0.0001")
+                     "--amr.ratio=3", "--amr.subcycle=false", "--output.enabled=false",
+                     "--run.finalTime=0.0001")
         check_steps(row, 10)
         check(row["ratio"] == "3", row)
         if name == "sedov":
             check(int(row["mixed_subfaces"]) and abs(float(row["energy"]) - 1.00015) < 1.e-12, row)
     row = invoke(root, "--grid.cellsPerAxis=12", "--amr.layout=octree", "--amr.levels=2",
-                 "--amr.blockSize=2", "--output.enabled=false", "--run.finalTime=0.0001")
+                 "--amr.blockSize=2", "--amr.subcycle=false", "--output.enabled=false",
+                 "--run.finalTime=0.0001")
     check_steps(row, 10)
     check(row["finest_level"] == "2" and int(row["mixed_subfaces"]), row)
     for name, width in (("blast", 10), ("kelvin-helmholtz", 9), ("gresho", 9)):
@@ -137,8 +181,9 @@ def main(root):
         (["--hydro.gamma=1.4"], "gamma=5/3"),
         (["--hydro.dualEnergy.pressureSwitch=1e308"], "pressureSwitch"),
         (["--hydro.dualEnergy.updateSwitch=0.25"], "updateSwitch"),
-        (["--amr.levels=1", "--amr.subcycle=true"], "synchronized"),
-        (["--amr.levels=1", "--amr.distributed=true"], "one HPX locality"),
+        (["--amr.subcycle=true"], "requires --amr.levels"),
+        (["--amr.distributed=true"], "requires refinement or the octree layout"),
+        (["--amr.levels=1", "--amr.distributed=true"], "at least two HPX localities"),
         (["--amr.layout=octree", "--amr.blockSize=3"], "block size"),
         (["--grid.order=3"], "grid.order=4"),
         (["--grid.cellsPerAxis=10"], "divisible by four"),

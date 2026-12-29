@@ -95,6 +95,7 @@ set(octoII_src
   src/hydro_run.cpp
   src/nodal_run.cpp
   src/nodal_amr.cpp
+  src/nodal_amr_workers.cpp
   src/amr_gravity.cpp
   src/amr_resident.cpp
   src/amr_gas.cpp
@@ -1725,6 +1726,7 @@ if(BUILD_TESTING)
       $<TARGET_FILE:octoII> $<TARGET_FILE:check_nodal_output>)
     set_tests_properties(Problems.NodalEuler PROPERTIES TIMEOUT 180
       ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
+    include(cmake/nodal_distributed.cmake)
   endif()
   foreach(method rk ader)
     problem_test(WenoCoupled_${method} --run.problem=radiation_hydro_3d --grid.cellsPerAxis=4
