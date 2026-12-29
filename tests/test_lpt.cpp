@@ -78,6 +78,27 @@ namespace {
         EXPECT_NE(gaussianMode(7, 7, 7, 15, 42), Complex{});
     }
 
+    TEST(Lpt, SameSeedMatchesSharedWavevectors) {
+        auto const check = [](int coarse, int fine, int seed) {
+            int const limit = (coarse - 1) / 2;
+            for (int x = -limit; x <= limit; ++x) {
+                for (int y = -limit; y <= limit; ++y) {
+                    for (int z = 0; z <= limit; ++z) {
+                        auto const draw = [=](int n) {
+                            return gaussianMode((x + n) % n, (y + n) % n, z, n, seed);
+                        };
+                        ASSERT_EQ(draw(coarse), draw(fine)) << "k = (" << x << ", " << y << ", " << z << ")";
+                    }
+                }
+            }
+        };
+        check(64, 128, 42);
+        check(15, 22, 43);
+        // Only the zero plane stores both members of a conjugate pair.
+        EXPECT_NE(gaussianMode(63, 0, 1, 64, 42), gaussianMode(1, 0, 1, 64, 42));
+        EXPECT_NE(gaussianMode(0, 32, 1, 128, 42), Complex{});
+    }
+
     TEST(Lpt, ZeroSigmaMassAndRowOrder) {
         cosmology::LptParameters params;
         params.sigma8 = 0.;
