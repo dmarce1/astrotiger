@@ -3715,14 +3715,17 @@ as a percentage of the initial value.
 | 8 | 28 | −11.5534% | −20.1308% |
 | 12 | 41 | −3.4018% | −10.9583% |
 | 16 | 55 | +0.3047% | +0.9000% |
+| 20 | 68 | +0.1366% | +0.1349% |
 
-The magnitude decreases but the sign changes on the finest mesh. For a
-leading error proportional to $N^{-3}$, the ratio of the 8-to-12 difference
-to the 12-to-16 difference should approach 4.108. At $t=2$ it is 2.199
-for GRHD and 0.774 for GRMHD. These grids do not establish third-order
-convergence. The magnetic seed also perturbs the equilibrium, so the GRMHD
-drift can include physical evolution. The largest absolute relative baryon
-mass change after subtracting atmosphere corrections was $3.36\times10^{-9}$.
+The magnitude decreases but the sign changes between 12 and 16 elements
+per axis. For a leading error proportional to $N^{-3}$, the ratio of the 8-to-12
+difference to the 12-to-16 difference should approach 4.108. At $t=2$
+it is 2.199 for GRHD and 0.774 for GRMHD. From 16 to 20 elements per axis the
+apparent orders based on absolute drift are 3.60 and 8.51, respectively.
+These grids do not establish third-order convergence. The magnetic seed
+also perturbs the equilibrium, so the GRMHD drift can include physical
+evolution. The largest absolute relative baryon mass change after
+subtracting atmosphere corrections was $3.36\times10^{-9}$.
 
 Raising only `--hydro.shockThreshold` to 1 kept the positivity checks active.
 For 8, 12 and 16 elements per axis, respectively, the central density changes
