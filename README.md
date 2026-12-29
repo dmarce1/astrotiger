@@ -269,7 +269,8 @@ still specify how much of each field is present in each cell.
   precedence, so `CO` is carbon monoxide and `Co` is cobalt.
 * Use `H2`, `HD`, `D2`, `H2+`, `HD+`, `D2+`, `H3+`, `H2D+`, `HD2+`, `D3+`,
   `HeH+`, `HeD+`, `LiH`, `LiD`, `LiH+`, `LiD+`, `CO`, `OH`, `H2O`, `OD`, `HDO`, `D2O`,
-  `CO+`, `OH+`, `H2O+`, `H3O+`, `OD+`, `HDO+`, `D2O+`, `H2DO+`, `HD2O+` or `D3O+` for molecules,
+  `CO+`, `OH+`, `H2O+`, `H3O+`, `OD+`, `HDO+`, `D2O+`, `H2DO+`, `HD2O+`,
+  `D3O+`, `HCO+` or `DCO+` for molecules,
   and `H+`, `H-`, `D+`, `D-`, `He+` or `He++` for atomic ions.
   The primordial choices follow [Grackle](https://arxiv.org/abs/1610.09591)
   and [Galli & Palla](https://arxiv.org/abs/astro-ph/9803315).
@@ -487,6 +488,9 @@ columns `x,y,z,rho,phi,gx,gy,gz` (omit `z,gz` in 2D).
   --grid.cellsPerAxis=32 --grid.order=4 --output.enabled=false
 ./build/octoII --run.problem=dark_matter --gravity.solver=p3m \
   --grid.cellsPerAxis=32 --initial.particleCount=4096 --run.finalTime=0.01
+./build/octoII --run.problem=sedov_3d --gravity.solver=p3m --gravity.darkMatter=true \
+  --grid.cellsPerAxis=12 --amr.layout=octree --amr.levels=1 \
+  --initial.particleCount=177 --initial.totalMass=0.03 --run.finalTime=0.00001
 ```
 
 P³M uses FFTW3 on the CPU. Distributed runs use the same HPX 2 and
@@ -507,7 +511,7 @@ mass is $-G\operatorname{erfc}(r/(2s))/r$ outside the softened core.
   AMR uses its usual second-order projection. Slab owners exchange up to
   two neighboring source planes per face for the direct sum.
 * **Standalone dark matter** uses $s=h$ and removes the two CIC windows
-  from the filtered Fourier multiplier. A [chaining mesh](src/dark_matter_p3m.hpp)
+  from the filtered Fourier multiplier. A [chaining mesh](include/dark_matter_p3m.hpp)
   finds distinct particle pairs and their periodic images with $r<5h$.
   Inside $b=h/4$ the Newtonian potential is replaced by the uniform-sphere
   potential $-G(3-r^2/b^2)/(2b)$ before subtracting the smooth contribution.
@@ -517,10 +521,16 @@ mass is $-G\operatorname{erfc}(r/(2s))/r$ outside the softened core.
   [exchange angular momentum with its images](https://arxiv.org/abs/1312.7008),
   so P³M omits the global torque correction.
   Checkpoints require the same gravity solver when restarting.
+* **Mixed gas and dark matter** uses the grid field for gas self-gravity and
+  both directions of gas–particle coupling. A second solve on particle
+  density replaces the grid contribution between particles with the same
+  screened CIC field and direct forces used for standalone dark matter.
+  Both solves share FFT plans and storage. The [work update](benchmark/amr_gravity.md#face-work)
+  balances the particle binding change across drift, migration and regridding.
 
-P³M requires three dimensions. Mixed gas and particle evolution
-(`gravity.darkMatter=true`, including `cosmology_3d`) is unsupported.
-For a particle-only cosmological start use `--run.problem=dark_matter --run.mode=2lpt`.
+P³M requires three dimensions. Use `--gravity.darkMatter=true` on a
+stationary periodic gas problem, or `--run.problem=cosmology_3d` for a
+mixed 2LPT start. For particle-only 2LPT use `--run.problem=dark_matter --run.mode=2lpt`.
 
 #### Fourier gravity
 
@@ -776,7 +786,8 @@ The mesh sets the force resolution unless [P³M](#p3m-gravity) is selected.
 P³M adds subcell pair forces. All choices evolve collisionless particles.
 
 The [self-gravity kicks](benchmark/amr_gravity.md#force-and-torque-at-synchronization)
-cancel total force and, except for P³M, torque to roundoff. On coupled grids the correction
+cancel total force and, except in P³M runs with particles, torque to roundoff.
+On coupled grids the correction
 includes particles and gas on all active levels, even with hydro subcycling.
 The center of mass follows the total momentum, with the appropriate drift
 time and changes from material crossing the periodic seams.
@@ -1080,6 +1091,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.sahaOxygenIons` | false | Include CO⁺, OH⁺, H₂O⁺ and H₃O⁺, requires `hydro.sahaOxygenMolecules=true` |
 | `hydro.sahaDeuteratedOxygen` | false | Include OD, HDO and D₂O, requires `hydro.sahaOxygenMolecules=true` |
 | `hydro.sahaDeuteratedOxygenIons` | false | Include OD⁺, HDO⁺, D₂O⁺, H₂DO⁺, HD₂O⁺ and D₃O⁺ with both oxygen ions and deuterated oxygen enabled |
+| `hydro.sahaFormylIons` | false | Include HCO⁺ and DCO⁺ with `hydro.sahaOxygenMolecules` enabled |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -1609,6 +1621,42 @@ Changing the isotope masses gives zero-point shifts of about 642, 1,298
 and 1,965 cm⁻¹ for H₂DO⁺, HD₂O⁺ and D₃O⁺. The existing H/D atomic ladder
 supplies one proton or deuteron. The parent fits extrapolate above 6,000 K
 for OD⁺ and the water ions, and above 9,000 K for the hydronium ions.
+
+###### Formyl ions
+
+Enable `hydro.sahaFormylIons` to solve for HCO⁺ and DCO⁺ in a fixed
+or locally evolved mixture. For example,
+
+```sh
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.sahaMixture=local '--hydro.composition={{0.5,HCO+},{0.5,DCO+}}' \
+  --hydro.sahaH2=true --hydro.sahaDeuterium=true \
+  --hydro.sahaOxygenMolecules=true --hydro.sahaFormylIons=true \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=2e5 --run.finalTime=.00001
+```
+
+The input labels supply nuclei. The solver redistributes them in equilibrium.
+CO binds a proton to make HCO⁺ or a deuteron to make DCO⁺. Each reaction
+transfers the ion's positive charge and depletes the same CO reservoir.
+Both require carbon and oxygen. DCO⁺ needs D in the mixture, with no
+additional molecular ion or deuterated water switches required. Silo reports
+`equilibrium_hco_plus_fraction` and `equilibrium_dco_plus_fraction` in ions
+per oxygen nucleus. Keep the switch unchanged on restart. Older checkpoints
+use the default of `false`.
+
+The [partition sums](src/saha_molecules.ipp) approximate each ion as a
+spin-normalized linear rigid rotor with harmonic vibrations. Each ladder is
+truncated separately at dissociation. This approximation is least reliable
+at high temperatures and omits the HOC⁺ and DOC⁺ isomers. The model uses
+[0 K formation enthalpies](https://atct.anl.gov/Thermochemical%20Data/version%201.202/)
+and the [isotope zero-point shift](https://arxiv.org/pdf/1404.5487#page=4)
+of 580.38 cm⁻¹ for DCO⁺. The same sums determine abundance, energy and
+heat capacity using CDMS rotational constants for
+[HCO⁺](https://cdms.astro.uni-koeln.de/cgi-bin/cdmsinfo?file=e029507.cat)
+and [DCO⁺](https://cdms.astro.uni-koeln.de/cgi-bin/cdmsinfo?file=e030510.cat),
+[HCO⁺ fundamentals](https://webbook.nist.gov/cgi/cbook.cgi?ID=C17030749&Mask=800)
+and DCO⁺ [stretching](https://www.sciencedirect.com/science/article/pii/S1387380698141131)
+and [bending](https://docs.lib.purdue.edu/dissertations/AAI3033086/) frequencies.
 
 #### Planar Noh wall shock
 

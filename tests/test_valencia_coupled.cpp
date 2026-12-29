@@ -58,6 +58,67 @@ TEST(Valencia, SourcesAndMatterTermsUsePhysicalProjections) {
     EXPECT_NEAR(matter.momentum[0] - vacuum.momentum[0], -8 * pi * 9.375, 1e-12);
 }
 
+TEST(Valencia, ExtremeFoHotRestGas) {
+    // Gamma=2 gives E=rho+p. Both 3p and 3E overflow, but their
+    // difference in the K equation is exactly -3 rho.
+    constexpr double unit = 0x1p1023;
+    auto g = gr::minkowski();
+    g[gr::logAlpha] = std::log(1. / 32);
+    auto const u = fromPrimitive(g, {0.125 * unit, {}, unit}, 2.);
+    Point const gas(g, u, 2.);
+    gr::State rate{};
+    addMatter(rate, gas, {});
+    EXPECT_NEAR(rate[gr::K] / unit, -3 * pi / 64, 1.e-14);
+    EXPECT_NEAR(rate[gr::theta] / unit, -9 * pi / 32, 1.e-14);
+    EXPECT_EQ(rate[gr::at(0, 0)], 0.);
+}
+
+TEST(Valencia, ExtremeFoConformalMomentum) {
+    // Physical speed 1/2 with phi^2=4. S^x=3/4, S_x=3/16 in units
+    // of 2^1023, so the connection numerator alone is out of range.
+    constexpr double unit = 0x1p1023;
+    auto g = gr::minkowski();
+    g[gr::logAlpha] = std::log(1. / 16);
+    g[gr::logPhi] = std::log(2.);
+    auto const u = fromPrimitive(g, {0.1875 * unit, {1, 0, 0}, 0.1875 * unit}, 2.);
+    Point const gas(g, u, 2.);
+    for (bool frozen : {true, false}) {
+        gr::State rate{};
+        rate[gr::driver] = unit;
+        addMatter(rate, gas, {.frozenShift = frozen});
+        EXPECT_NEAR(rate[gr::gammaHat] / unit, -3 * pi / 16, 1.e-13);
+        EXPECT_NEAR(rate[gr::driver] / unit, frozen ? 1. : 1 - 3 * pi / 16, 1.e-13);
+        EXPECT_NEAR(rate[gr::K] / unit, -15 * pi / 64, 1.e-13);
+        EXPECT_NEAR(rate[gr::at(0, 0)] / unit, -pi / 16, 1.e-13);
+    }
+}
+
+TEST(Valencia, ExtremeFoConstraintCancellation) {
+    // Flat geometry with K=2^513. H_vac and 16 pi E individually
+    // exceed double. S_x=45/512 also overflows after multiplying by 8 pi.
+    constexpr double unit = 0x1p1023;
+    auto g = gr::minkowski();
+    g[gr::K] = 0x1p513;
+    gr::Gradient dg{};
+    dg[0][gr::K] = -0.75 * unit;
+    auto const u = fromPrimitive(g, {73. / 2048 * unit, {0.75, 0, 0}, unit / 128}, 2.);
+    auto const r = constraints(g, dg, Point(g, u, 2.));
+    EXPECT_NEAR(r.hamiltonian / unit, 16. / 3 - 7 * pi / 4, 1.e-13);
+    EXPECT_NEAR(r.momentum[0] / unit, 0.5 - 45 * pi / 64, 1.e-13);
+    EXPECT_EQ(r.momentum[1], 0.);
+    EXPECT_EQ(r.momentum[2], 0.);
+}
+
+TEST(Valencia, ExtremeFoVacuumConstraints) {
+    auto g = gr::minkowski();
+    g[gr::K] = 0x1p512;
+    gr::Gradient dg{};
+    dg[1][gr::K] = -1.5 * 0x1p1023;
+    auto const r = gr::constraints(g, dg);
+    EXPECT_DOUBLE_EQ(r.hamiltonian / 0x1p1023, 4. / 3);
+    EXPECT_DOUBLE_EQ(r.momentum[1], 0x1p1023);
+}
+
 TEST(Valencia, EmptyFluidReproducesVacuumGaugeWave) {
     gr::Dg<1, 3> vacuum(4);
     Dg<1, 3> coupled(4);

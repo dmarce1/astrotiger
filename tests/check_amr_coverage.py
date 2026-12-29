@@ -217,6 +217,12 @@ class Coverage(unittest.TestCase):
     def test_volume_moments(self):
         for name in coverage.VOLUME_MOMENTS:
             expected = ["rad", 24, .0515] if name in coverage.GRAY_VOLUME else ["rad", 24]
+            if name in coverage.HYDRO_VOLUME:
+                expected = ["rad", 12, .98]
+                flags = coverage.options(name, *self.cases[name])
+                stop = "1e-9" if name.startswith("advected") else ".026"
+                self.assertIn("--run.finalTime=" + stop, flags)
+                self.assertIn("--output.interval=2", flags)
             if name in coverage.OPTICAL_VOLUME:
                 expected = ["rad", 12]
                 flags = coverage.options(name, *self.cases[name])
@@ -262,6 +268,25 @@ class Coverage(unittest.TestCase):
         for key in ("energy_residual", "radiation_integral"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_volume_moments(work, dict(state, **{key: "nan"}), 24)
+
+    def test_cartesian_hydro_budget(self):
+        state = dict(c_over_chat=2, initial_mass=1, mass_integral=1, material_integral=3,
+                     radiation_integral=4, initial_integral=11)
+        coverage.check_hydro_budget(state, 1, 3, 4)
+        for key in state:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_hydro_budget({**state, key: state[key] + 1}, 1, 3, 4)
+        # A matching, positive uniform field still misses the physical signal.
+        row = dict(rho=1, vx=0, vy=0, vz=0, gas_energy=3, E=4, Hx=0, Hy=0, Hz=0)
+        rows = [dict(row, x=x, y=y, z=z) for z, y, x in itertools.product((.25, .75), repeat=3)]
+        with self.assertRaisesRegex(ValueError, "density variation"):
+            coverage.check_hydro_profile(rows, "radiative_acoustic_3d_m1", 2, state)
+        for r in rows:
+            r["rho"] = .5 if r["x"] == .25 else 1.5
+        coverage.check_hydro_profile(rows, "radiative_acoustic_3d_m1", 2, state)
+        rows[-1]["gas_energy"] += 1
+        with self.assertRaisesRegex(ValueError, "transverse"):
+            coverage.check_hydro_profile(rows, "radiative_acoustic_3d_m1", 2, state)
 
     def test_optical_pulse(self):
         state = dict(c_over_chat=2, initial_integral=2, source_integral=0, escape_integral=.25,
@@ -624,6 +649,32 @@ class Traffic(unittest.TestCase):
             for key in ("energy", "deposited", "escaped", "diffusion_mean_abs_E", "rho_left"):
                 with self.subTest(name=name, key=key), self.assertRaises(ValueError):
                     coverage.inspect(name, "rad", 12, re.sub(rf"\b{key}=\S+", f"{key}=0", log), counts)
+
+    def test_radiative_acoustic(self):
+        cases, _ = coverage.read_manifest()
+        for name, degree in coverage.WAVE_SLAB.items():
+            self.assertEqual(cases[name], ["rad", 48, .8])
+            flags = coverage.options(name, *cases[name])
+            for flag in ("--grid.order=1", "--run.finalTime=.013", "--amr.blockSize=4"):
+                self.assertIn(flag, flags)
+            log = (f"problem={name} final_time=.013 width=48 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=20 cells=80 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=3 cell_updates=240\n"
+                   f"angular_degree={degree}\nsteps=3 energy_residual=1e-15 c_over_chat=1 "
+                   "initial_mass=1 mass=1 initial_energy=1e16 energy=1e16 initial_momentum=0 momentum=1e-7 "
+                   "measured_speed=.129 phase_speed=.129 damping=.02 measured_damping=.02 "
+                   f"measured_amplitude={math.exp(-.02 * .013)} mode_error=0\n")
+            counts = dict(localities=2, halo_buffers=6, halo_bytes=96 * (degree + 5),
+                          transfer_bytes=97 + 320 * (degree + 5), transfer_buffers=2, remote_cells=40,
+                          mixed_faces=4, remote_mixed_faces=2, remote_active_mixed_faces=2,
+                          validation_reductions=4)
+            coverage.inspect(name, "rad", 48, log, counts)
+            for key in ("remote_active_mixed_faces", "halo_bytes", "transfer_bytes", "remote_cells"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 48, log, {**counts, key: counts[key] - 1})
+            for key in ("mass", "momentum", "energy", "measured_amplitude", "measured_damping", "mode_error", "energy_residual"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 48, re.sub(rf"\b{key}=\S+", f"{key}=-1", log), counts)
 
     def test_advected_pulse(self):
         cases, _ = coverage.read_manifest()

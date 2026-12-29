@@ -30,6 +30,7 @@
 
 #include "amr_collectives.hpp"
 #include "distribution.hpp"
+#include "mcfld/checkpoint.hpp"
 #include "mcfld/radiation_frame.hpp"
 #include "packet_owners.hpp"
 #include "packet_owners_checkpoint.hpp"
@@ -382,6 +383,7 @@ void checkMarks(Checks &checks, Config const &c, Grid const &grid, PacketPatch c
 #include "check_mcfld_packet_owners_diffusion.ipp"
 #include "check_mcfld_packet_owners_adaptive.ipp"
 #include "check_mcfld_packet_owners_hybrid.ipp"
+#include "check_mcfld_packet_owners_production.ipp"
 
 MigrationReport adaptive(Checks &checks, bool reverse, std::string_view checkpoint = {}) {
     Config c;
@@ -906,9 +908,11 @@ Report checkPacketOwners(std::string const &checkpoint) {
 #endif
     if (checkpoint.starts_with("run_")) {
         if (checkpoint.starts_with("run_diffusion_") || checkpoint.starts_with("run_adaptive_") ||
-            checkpoint.starts_with("run_hybrid_")) {
+            checkpoint.starts_with("run_hybrid_") || checkpoint.starts_with("run_production_")) {
             try {
-                if (checkpoint.starts_with("run_hybrid_"))
+                if (checkpoint.starts_with("run_production_"))
+                    production_restart::exercise(checks, checkpoint);
+                else if (checkpoint.starts_with("run_hybrid_"))
                     hybrid_restart::exercise(checks, checkpoint);
                 else if (checkpoint.starts_with("run_adaptive_"))
                     adaptive_diffusion::exercise(checks, checkpoint);

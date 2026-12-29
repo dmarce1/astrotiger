@@ -1,6 +1,6 @@
 // Particle queries travel with gas projection data, directly from the
 // current patch owner to the one or two overlapping Poisson slabs.
-// Standalone P3M extends the same packets to nearby target slabs.
+// P3M extends the same packets to nearby target slabs.
 #pragma once
 
 #include <algorithm>
@@ -23,6 +23,7 @@
 #include "amr_gpu_vote.hpp"
 #include "cuda_slab_particles.hpp"
 #endif
+#include "dark_matter_p3m.hpp"
 
 namespace amr::distributed {
 
@@ -132,8 +133,8 @@ public:
         int pairRadius = 0)
       : field_(field), n_(width), length_(length), cloud_(width, length)
       , orderedBlocks_(orderedBlocks), pairRadius_(std::min(pairRadius, width / 2)) {
-        if (pairRadius && (pairRadius < 0 || !orderedBlocks || field.device()))
-            throw std::invalid_argument("P3M particle halos require ordered CPU blocks");
+        if (pairRadius < 0 || (pairRadius && field.device()))
+            throw std::invalid_argument("P3M particle halos require CPU slabs and a nonnegative radius");
     }
 
     size_t sampleOwner(Vector const &x) const {
@@ -181,7 +182,10 @@ public:
             if (!batch.previous().empty()) {
                 auto const &old = batch.previous()[index++];
                 auto &v = out[field_.owner(left(old) + 1)];
-                v.insert(v.end(), {-1., old[0], old[1], old[2]});
+                // A migrant's previous right-plane owner can reconstruct
+                // the ID order of its old corrections from the tag alone.
+                double const tag = pairRadius_ ? -1. - double(id) : -1.;
+                v.insert(v.end(), {tag, old[0], old[1], old[2]});
             }
         }
     }
@@ -242,10 +246,120 @@ public:
             sampleHost<double>(queries, work, step, out, traffic);
     }
 
+    struct MixedField {
+        GravityBuffers replies;
+        std::vector<double> left, phi;
+    };
+
+    // The first solve contains the difference of the two mesh responses
+    // to particles alone. Complete it with the direct particle force on
+    // the same right-plane owners that will return the shared field.
+    void mixedCorrection(Views const &queries, MixedField &field, Result &traffic,
+        double constant) const {
+        if (orderedBlocks_ || pairRadius_ < std::min(gravity::p3m::radius, n_ / 2))
+            throw std::logic_error("Mixed P3M requires tagged queries and a complete pair halo");
+        auto &correction = field.replies;
+        correction.resize(queries.size());
+        // On split clouds the left slab need only send the sum of the
+        // two normal derivatives. Hold the first until the shared solve.
+        // Preserve the wide path if the first field cannot be narrowed.
+        if (field_.wideGather()) [[unlikely]]
+            sampleHost<long double>(queries, {}, false, correction, traffic);
+        else
+            sampleHost<double>(queries, {}, false, correction, traffic, {}, &field.left);
+        if (std::ranges::all_of(correction, [](auto const &v) { return v.empty(); })) return;
+        struct Row { double const *query; double *result; };
+        std::vector<Row> rows;
+        size_t words = 0;
+        for (auto packet : queries) words += packet.size();
+        rows.reserve(words / 5);
+        std::vector<size_t> offset(queries.size());
+        visit(queries, [&](size_t peer, Vector const &x, auto q, bool old) {
+            if (old) return;
+            auto &row = rows.emplace_back(q.data(), nullptr);
+            if (sampleOwner(x) == me_) {
+                auto &i = offset[peer];
+                if (i + 4 > correction[peer].size())
+                    throw std::runtime_error("Missing mixed P3M correction");
+                row.result = correction[peer].data() + i;
+                i += 4;
+            }
+        });
+        // A pair on opposite slabs must be oriented identically on both
+        // owners, independent of the current patch ownership of either ID.
+        auto const byId = [](Row a, Row b) { return *a.query < *b.query; };
+        if (!std::is_sorted(rows.begin(), rows.end(), byId))
+            std::sort(rows.begin(), rows.end(), byId);
+        dark_matter::detail::addPairs(rows.size(), n_, length_, constant, [&](size_t i) {
+            auto const [q, result] = rows[i];
+            return dark_matter::detail::PairPoint{{q[1], q[2], q[3]}, q[4], result};
+        }, [](auto const &target, double phi) { target.force[3] += phi; });
+        // The pair pass already sorted the current targets by ID.
+        size_t targets = 0;
+        for (auto const &v : correction) targets += v.size() / 4;
+        field.phi.reserve(targets);
+        for (auto const &row : rows)
+            if (row.result) field.phi.push_back(row.result[3]);
+    }
+
+    // Each endpoint's correction contributes m phi / 2 to the binding.
+    // Adding half its potential to that endpoint's midpoint sample lets
+    // unpack() share the binding drop equally between the two drift cells.
+    void sampleMixed(Views const &queries, gravity_work::FieldWork const &work, bool step,
+        GravityBuffers &out, Result &traffic, MixedField &field,
+        std::vector<double> &previous) const {
+        auto const &correction = field.replies;
+        struct Cursor { size_t reply = 0, delta = 0; };
+        std::vector<Cursor> offsets(out.size());
+        for (size_t peer = 0; peer < out.size(); ++peer)
+            offsets[peer].reply = out[peer].size();    // Skip the gas prefix.
+        if (field_.wideGather()) [[unlikely]]
+            sampleHost<long double>(queries, work, step, out, traffic, field.left);
+        else
+            sampleHost<double>(queries, work, step, out, traffic, field.left);
+        struct Old { double id; double *mid; };
+        std::vector<Old> old;
+        if (step) old.reserve(previous.size());
+        visit(queries, [&](size_t peer, Vector const &x, auto q, bool before) {
+            if (sampleOwner(x) != me_) return;
+            auto &[reply, delta] = offsets[peer];
+            if (before) {
+                if (!step || reply >= out[peer].size())
+                    throw std::runtime_error("Missing mixed P3M drift sample");
+                old.push_back({-1. - q[0], out[peer].data() + reply++});
+                return;
+            }
+            if (reply + 4 + step > out[peer].size() || delta + 4 > correction[peer].size())
+                throw std::runtime_error("Truncated mixed P3M reply");
+            auto const *adjust = correction[peer].data() + delta;
+            for (int d = 0; d < 4; ++d)
+                out[peer][reply++] += adjust[d];
+            delta += 4;
+            if (step) out[peer][reply++] += 0.5 * adjust[3];
+        });
+        for (size_t peer = 0; peer < out.size(); ++peer)
+            if (offsets[peer].reply != out[peer].size() ||
+                offsets[peer].delta != correction[peer].size())
+                throw std::runtime_error("Unexpected mixed P3M reply");
+        // Old and current IDs may leave different slabs entirely. Each
+        // old query returns to its previous sampler even after migration.
+        if (step) {
+            if (old.size() != previous.size())
+                throw std::runtime_error("Incomplete mixed P3M drift history");
+            auto const byId = [](Old a, Old b) { return a.id < b.id; };
+            if (!std::is_sorted(old.begin(), old.end(), byId))
+                std::sort(old.begin(), old.end(), byId);
+            for (size_t i = 0; i < old.size(); ++i)
+                *old[i].mid += 0.5 * previous[i];
+        }
+        previous = std::move(field.phi);
+    }
+
 private:
     template <typename Real>
     void sampleHost(Views const &queries, gravity_work::FieldWork const &work, bool step,
-        GravityBuffers &out, Result &traffic) const {
+        GravityBuffers &out, Result &traffic, std::span<double const> partial = {},
+        std::vector<double> *defer = nullptr) const {
         constexpr bool wide = std::is_same_v<Real, long double>;
         // Both periodic solvers expose the same contiguous x slab with
         // one ghost on either side. Reuse the centre row for phi and all
@@ -267,7 +381,7 @@ private:
         // The normal derivative alone needs a point beyond the ghost.
         // Send the four left contributions already accumulated in serial
         // order. Both owners visit the same (source, ID) subsequence.
-        GravityBuffers prefixes(out.size());
+        GravityBuffers prefixes(defer ? 0 : out.size());
         visit(queries, [&](size_t, Vector const &x, auto, bool old) {
             if (old) {
                 return;
@@ -286,22 +400,37 @@ private:
                         gx += weight * derivative(slab[p - plane], slab[p + plane]);
                     }
                 });
+                if (defer) {
+                    defer->push_back(gx);
+                    return;
+                }
+                if (!partial.empty()) {
+                    gx += partial.front();
+                    partial = partial.subspan(1);
+                }
                 if constexpr (wide)
                     appendWide(prefixes[right], gx);
                 else
                     prefixes[right].push_back(gx);
             }
         });
-        auto const received = exchangeGravity(std::move(prefixes), traffic);
-        auto prefix = std::span<double const>(received[field_.owner(first - 1)]);
+        if (!partial.empty())
+            throw std::runtime_error("Unexpected split P3M contribution");
+        GravityBuffers received;
+        std::span<double const> prefix;
+        if (!defer) {
+            received = exchangeGravity(std::move(prefixes), traffic);
+            prefix = received[field_.owner(first - 1)];
+        }
         visit(queries, [&](size_t peer, Vector const &x, auto, bool old) {
+            if (old && !step) return;
             int const a = left(x);
             if (field_.owner(a + 1) != me_) {
                 return;
             }
             bool const split = field_.owner(a) != me_;
             std::array<Real, 3> g{};
-            if (!old && split) {
+            if (!old && split && !defer) {
                 if constexpr (wide) {
                     g[0] = takeWide(prefix);
                 } else {

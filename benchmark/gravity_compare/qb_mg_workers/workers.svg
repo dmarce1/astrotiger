@@ -1,0 +1,218 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 680" width="920" height="680">
+<title>Four-node Queen Bee gravity solve times by workers per locality</title>
+<rect width="100%" height="100%" fill="white"/>
+<g font-family="sans-serif" font-size="13" fill="#182d42">
+<text x="460" y="27" text-anchor="middle" font-weight="bold" font-size="19">Queen Bee 4   /   Warm gravity solve, ms</text>
+<line x1="49" x2="76" y1="55" y2="55" stroke="#2356a9" stroke-width="3" />
+<text x="82" y="60" text-anchor="start" >1 worker</text>
+<line x1="189" x2="216" y1="55" y2="55" stroke="#ba4104" stroke-width="3" />
+<text x="222" y="60" text-anchor="start" >2 workers</text>
+<line x1="329" x2="356" y1="55" y2="55" stroke="#007963" stroke-width="3" />
+<text x="362" y="60" text-anchor="start" >4 workers</text>
+<line x1="492" x2="528" y1="55" y2="55" stroke="#182d42" stroke-width="2" />
+<text x="536" y="60" text-anchor="start" >Selective multigrid</text>
+<line x1="695" x2="731" y1="55" y2="55" stroke="#182d42" stroke-width="2" stroke-dasharray="6 4"/>
+<text x="739" y="60" text-anchor="start" >FFT order 4</text>
+<text x="247" y="95" text-anchor="middle" font-weight="bold" font-size="16">Periodic   128³</text>
+<line x1="76" x2="418" y1="315.0" y2="315.0" stroke="#dce4eb" stroke-width="1" />
+<text x="67" y="319.0" text-anchor="end" >2</text>
+<line x1="76" x2="418" y1="274.4" y2="274.4" stroke="#dce4eb" stroke-width="1" />
+<text x="67" y="278.4" text-anchor="end" >5</text>
+<line x1="76" x2="418" y1="243.7" y2="243.7" stroke="#dce4eb" stroke-width="1" />
+<text x="67" y="247.7" text-anchor="end" >10</text>
+<line x1="76" x2="418" y1="213.0" y2="213.0" stroke="#dce4eb" stroke-width="1" />
+<text x="67" y="217.0" text-anchor="end" >20</text>
+<line x1="76" x2="418" y1="172.4" y2="172.4" stroke="#dce4eb" stroke-width="1" />
+<text x="67" y="176.4" text-anchor="end" >50</text>
+<line x1="76" x2="418" y1="141.7" y2="141.7" stroke="#dce4eb" stroke-width="1" />
+<text x="67" y="145.7" text-anchor="end" >100</text>
+<line x1="76" x2="418" y1="111.0" y2="111.0" stroke="#dce4eb" stroke-width="1" />
+<text x="67" y="115.0" text-anchor="end" >200</text>
+<text x="76" y="336" text-anchor="middle" >16</text>
+<text x="190" y="336" text-anchor="middle" >32</text>
+<text x="304" y="336" text-anchor="middle" >64</text>
+<text x="418" y="336" text-anchor="middle" >128</text>
+<circle cx="76" cy="178.9" r="3" fill="#2356a9"><title>1 per locality, 16 cores, selective 43.22 ms</title></circle>
+<circle cx="190" cy="189.6" r="3" fill="#2356a9"><title>1 per locality, 32 cores, selective 33.93 ms</title></circle>
+<circle cx="304" cy="178.0" r="3" fill="#2356a9"><title>1 per locality, 64 cores, selective 44.08 ms</title></circle>
+<circle cx="418" cy="164.6" r="3" fill="#2356a9"><title>1 per locality, 128 cores, selective 59.66 ms</title></circle>
+<polyline fill="none" stroke="#2356a9" stroke-width="2" points="76,178.9 190,189.6 304,178.0 418,164.6" />
+<circle cx="76" cy="169.2" r="3" fill="#ba4104"><title>2 per locality, 16 cores, selective 53.79 ms</title></circle>
+<circle cx="190" cy="181.6" r="3" fill="#ba4104"><title>2 per locality, 32 cores, selective 40.63 ms</title></circle>
+<circle cx="304" cy="187.2" r="3" fill="#ba4104"><title>2 per locality, 64 cores, selective 35.83 ms</title></circle>
+<circle cx="418" cy="190.9" r="3" fill="#ba4104"><title>2 per locality, 128 cores, selective 32.92 ms</title></circle>
+<polyline fill="none" stroke="#ba4104" stroke-width="2" points="76,169.2 190,181.6 304,187.2 418,190.9" />
+<circle cx="76" cy="160.2" r="3" fill="#007963"><title>4 per locality, 16 cores, selective 65.82 ms</title></circle>
+<circle cx="190" cy="174.1" r="3" fill="#007963"><title>4 per locality, 32 cores, selective 48.14 ms</title></circle>
+<circle cx="304" cy="182.4" r="3" fill="#007963"><title>4 per locality, 64 cores, selective 39.88 ms</title></circle>
+<circle cx="418" cy="197.1" r="3" fill="#007963"><title>4 per locality, 128 cores, selective 28.64 ms</title></circle>
+<polyline fill="none" stroke="#007963" stroke-width="2" points="76,160.2 190,174.1 304,182.4 418,197.1" />
+<circle cx="76" cy="289.9" r="3" fill="#2356a9"><title>1 per locality, 16 cores, fft4 3.53 ms</title></circle>
+<circle cx="190" cy="288.2" r="3" fill="#2356a9"><title>1 per locality, 32 cores, fft4 3.66 ms</title></circle>
+<circle cx="304" cy="252.8" r="3" fill="#2356a9"><title>1 per locality, 64 cores, fft4 8.14 ms</title></circle>
+<circle cx="418" cy="237.1" r="3" fill="#2356a9"><title>1 per locality, 128 cores, fft4 11.60 ms</title></circle>
+<polyline fill="none" stroke="#2356a9" stroke-width="2" points="76,289.9 190,288.2 304,252.8 418,237.1" stroke-dasharray="6 4"/>
+<circle cx="76" cy="284.2" r="3" fill="#ba4104"><title>2 per locality, 16 cores, fft4 4.01 ms</title></circle>
+<circle cx="190" cy="293.9" r="3" fill="#ba4104"><title>2 per locality, 32 cores, fft4 3.22 ms</title></circle>
+<circle cx="304" cy="285.2" r="3" fill="#ba4104"><title>2 per locality, 64 cores, fft4 3.92 ms</title></circle>
+<circle cx="418" cy="266.4" r="3" fill="#ba4104"><title>2 per locality, 128 cores, fft4 5.99 ms</title></circle>
+<polyline fill="none" stroke="#ba4104" stroke-width="2" points="76,284.2 190,293.9 304,285.2 418,266.4" stroke-dasharray="6 4"/>
+<circle cx="76" cy="272.7" r="3" fill="#007963"><title>4 per locality, 16 cores, fft4 5.19 ms</title></circle>
+<circle cx="190" cy="286.6" r="3" fill="#007963"><title>4 per locality, 32 cores, fft4 3.80 ms</title></circle>
+<circle cx="304" cy="290.1" r="3" fill="#007963"><title>4 per locality, 64 cores, fft4 3.51 ms</title></circle>
+<circle cx="418" cy="290.1" r="3" fill="#007963"><title>4 per locality, 128 cores, fft4 3.51 ms</title></circle>
+<polyline fill="none" stroke="#007963" stroke-width="2" points="76,272.7 190,286.6 304,290.1 418,290.1" stroke-dasharray="6 4"/>
+<text x="697" y="95" text-anchor="middle" font-weight="bold" font-size="16">Isolated   128³</text>
+<line x1="526" x2="868" y1="315.0" y2="315.0" stroke="#dce4eb" stroke-width="1" />
+<text x="517" y="319.0" text-anchor="end" >2</text>
+<line x1="526" x2="868" y1="274.4" y2="274.4" stroke="#dce4eb" stroke-width="1" />
+<text x="517" y="278.4" text-anchor="end" >5</text>
+<line x1="526" x2="868" y1="243.7" y2="243.7" stroke="#dce4eb" stroke-width="1" />
+<text x="517" y="247.7" text-anchor="end" >10</text>
+<line x1="526" x2="868" y1="213.0" y2="213.0" stroke="#dce4eb" stroke-width="1" />
+<text x="517" y="217.0" text-anchor="end" >20</text>
+<line x1="526" x2="868" y1="172.4" y2="172.4" stroke="#dce4eb" stroke-width="1" />
+<text x="517" y="176.4" text-anchor="end" >50</text>
+<line x1="526" x2="868" y1="141.7" y2="141.7" stroke="#dce4eb" stroke-width="1" />
+<text x="517" y="145.7" text-anchor="end" >100</text>
+<line x1="526" x2="868" y1="111.0" y2="111.0" stroke="#dce4eb" stroke-width="1" />
+<text x="517" y="115.0" text-anchor="end" >200</text>
+<text x="526" y="336" text-anchor="middle" >16</text>
+<text x="640" y="336" text-anchor="middle" >32</text>
+<text x="754" y="336" text-anchor="middle" >64</text>
+<text x="868" y="336" text-anchor="middle" >128</text>
+<circle cx="526" cy="161.6" r="3" fill="#2356a9"><title>1 per locality, 16 cores, selective 63.87 ms</title></circle>
+<circle cx="640" cy="177.5" r="3" fill="#2356a9"><title>1 per locality, 32 cores, selective 44.53 ms</title></circle>
+<circle cx="754" cy="176.8" r="3" fill="#2356a9"><title>1 per locality, 64 cores, selective 45.23 ms</title></circle>
+<circle cx="868" cy="153.6" r="3" fill="#2356a9"><title>1 per locality, 128 cores, selective 76.47 ms</title></circle>
+<polyline fill="none" stroke="#2356a9" stroke-width="2" points="526,161.6 640,177.5 754,176.8 868,153.6" />
+<circle cx="526" cy="152.4" r="3" fill="#ba4104"><title>2 per locality, 16 cores, selective 78.54 ms</title></circle>
+<circle cx="640" cy="169.1" r="3" fill="#ba4104"><title>2 per locality, 32 cores, selective 53.94 ms</title></circle>
+<circle cx="754" cy="181.8" r="3" fill="#ba4104"><title>2 per locality, 64 cores, selective 40.47 ms</title></circle>
+<circle cx="868" cy="181.8" r="3" fill="#ba4104"><title>2 per locality, 128 cores, selective 40.41 ms</title></circle>
+<polyline fill="none" stroke="#ba4104" stroke-width="2" points="526,152.4 640,169.1 754,181.8 868,181.8" />
+<circle cx="526" cy="140.7" r="3" fill="#007963"><title>4 per locality, 16 cores, selective 102.26 ms</title></circle>
+<circle cx="640" cy="159.7" r="3" fill="#007963"><title>4 per locality, 32 cores, selective 66.57 ms</title></circle>
+<circle cx="754" cy="174.7" r="3" fill="#007963"><title>4 per locality, 64 cores, selective 47.50 ms</title></circle>
+<circle cx="868" cy="184.8" r="3" fill="#007963"><title>4 per locality, 128 cores, selective 37.83 ms</title></circle>
+<polyline fill="none" stroke="#007963" stroke-width="2" points="526,140.7 640,159.7 754,174.7 868,184.8" />
+<circle cx="526" cy="206.3" r="3" fill="#2356a9"><title>1 per locality, 16 cores, fft4 23.26 ms</title></circle>
+<circle cx="640" cy="225.8" r="3" fill="#2356a9"><title>1 per locality, 32 cores, fft4 14.99 ms</title></circle>
+<circle cx="754" cy="233.3" r="3" fill="#2356a9"><title>1 per locality, 64 cores, fft4 12.63 ms</title></circle>
+<circle cx="868" cy="224.1" r="3" fill="#2356a9"><title>1 per locality, 128 cores, fft4 15.56 ms</title></circle>
+<polyline fill="none" stroke="#2356a9" stroke-width="2" points="526,206.3 640,225.8 754,233.3 868,224.1" stroke-dasharray="6 4"/>
+<circle cx="526" cy="200.5" r="3" fill="#ba4104"><title>2 per locality, 16 cores, fft4 26.49 ms</title></circle>
+<circle cx="640" cy="221.5" r="3" fill="#ba4104"><title>2 per locality, 32 cores, fft4 16.49 ms</title></circle>
+<circle cx="754" cy="233.1" r="3" fill="#ba4104"><title>2 per locality, 64 cores, fft4 12.69 ms</title></circle>
+<circle cx="868" cy="241.4" r="3" fill="#ba4104"><title>2 per locality, 128 cores, fft4 10.54 ms</title></circle>
+<polyline fill="none" stroke="#ba4104" stroke-width="2" points="526,200.5 640,221.5 754,233.1 868,241.4" stroke-dasharray="6 4"/>
+<circle cx="526" cy="186.7" r="3" fill="#007963"><title>4 per locality, 16 cores, fft4 36.22 ms</title></circle>
+<circle cx="640" cy="211.4" r="3" fill="#007963"><title>4 per locality, 32 cores, fft4 20.74 ms</title></circle>
+<circle cx="754" cy="226.2" r="3" fill="#007963"><title>4 per locality, 64 cores, fft4 14.86 ms</title></circle>
+<circle cx="868" cy="242.1" r="3" fill="#007963"><title>4 per locality, 128 cores, fft4 10.38 ms</title></circle>
+<polyline fill="none" stroke="#007963" stroke-width="2" points="526,186.7 640,211.4 754,226.2 868,242.1" stroke-dasharray="6 4"/>
+<text x="247" y="369" text-anchor="middle" font-weight="bold" font-size="16">Periodic   256³</text>
+<line x1="76" x2="418" y1="589.0" y2="589.0" stroke="#dce4eb" stroke-width="1" />
+<text x="67" y="593.0" text-anchor="end" >10</text>
+<line x1="76" x2="418" y1="562.3" y2="562.3" stroke="#dce4eb" stroke-width="1" />
+<text x="67" y="566.3" text-anchor="end" >20</text>
+<line x1="76" x2="418" y1="527.0" y2="527.0" stroke="#dce4eb" stroke-width="1" />
+<text x="67" y="531.0" text-anchor="end" >50</text>
+<line x1="76" x2="418" y1="500.3" y2="500.3" stroke="#dce4eb" stroke-width="1" />
+<text x="67" y="504.3" text-anchor="end" >100</text>
+<line x1="76" x2="418" y1="473.7" y2="473.7" stroke="#dce4eb" stroke-width="1" />
+<text x="67" y="477.7" text-anchor="end" >200</text>
+<line x1="76" x2="418" y1="438.4" y2="438.4" stroke="#dce4eb" stroke-width="1" />
+<text x="67" y="442.4" text-anchor="end" >500</text>
+<line x1="76" x2="418" y1="411.7" y2="411.7" stroke="#dce4eb" stroke-width="1" />
+<text x="67" y="415.7" text-anchor="end" >1000</text>
+<line x1="76" x2="418" y1="385.0" y2="385.0" stroke="#dce4eb" stroke-width="1" />
+<text x="67" y="389.0" text-anchor="end" >2000</text>
+<text x="76" y="610" text-anchor="middle" >16</text>
+<text x="190" y="610" text-anchor="middle" >32</text>
+<text x="304" y="610" text-anchor="middle" >64</text>
+<text x="418" y="610" text-anchor="middle" >128</text>
+<circle cx="76" cy="458.6" r="3" fill="#2356a9"><title>1 per locality, 16 cores, selective 295.43 ms</title></circle>
+<circle cx="190" cy="469.8" r="3" fill="#2356a9"><title>1 per locality, 32 cores, selective 221.04 ms</title></circle>
+<circle cx="304" cy="467.5" r="3" fill="#2356a9"><title>1 per locality, 64 cores, selective 234.88 ms</title></circle>
+<circle cx="418" cy="477.8" r="3" fill="#2356a9"><title>1 per locality, 128 cores, selective 179.60 ms</title></circle>
+<polyline fill="none" stroke="#2356a9" stroke-width="2" points="76,458.6 190,469.8 304,467.5 418,477.8" />
+<circle cx="76" cy="450.0" r="3" fill="#ba4104"><title>2 per locality, 16 cores, selective 370.00 ms</title></circle>
+<circle cx="190" cy="466.3" r="3" fill="#ba4104"><title>2 per locality, 32 cores, selective 242.32 ms</title></circle>
+<circle cx="304" cy="474.1" r="3" fill="#ba4104"><title>2 per locality, 64 cores, selective 197.88 ms</title></circle>
+<circle cx="418" cy="489.8" r="3" fill="#ba4104"><title>2 per locality, 128 cores, selective 131.45 ms</title></circle>
+<polyline fill="none" stroke="#ba4104" stroke-width="2" points="76,450.0 190,466.3 304,474.1 418,489.8" />
+<circle cx="76" cy="441.0" r="3" fill="#007963"><title>4 per locality, 16 cores, selective 466.50 ms</title></circle>
+<circle cx="190" cy="458.4" r="3" fill="#007963"><title>4 per locality, 32 cores, selective 297.57 ms</title></circle>
+<circle cx="304" cy="474.0" r="3" fill="#007963"><title>4 per locality, 64 cores, selective 198.41 ms</title></circle>
+<circle cx="418" cy="491.7" r="3" fill="#007963"><title>4 per locality, 128 cores, selective 125.10 ms</title></circle>
+<polyline fill="none" stroke="#007963" stroke-width="2" points="76,441.0 190,458.4 304,474.0 418,491.7" />
+<circle cx="76" cy="542.4" r="3" fill="#2356a9"><title>1 per locality, 16 cores, fft4 33.57 ms</title></circle>
+<circle cx="190" cy="557.2" r="3" fill="#2356a9"><title>1 per locality, 32 cores, fft4 22.81 ms</title></circle>
+<circle cx="304" cy="557.9" r="3" fill="#2356a9"><title>1 per locality, 64 cores, fft4 22.44 ms</title></circle>
+<circle cx="418" cy="559.3" r="3" fill="#2356a9"><title>1 per locality, 128 cores, fft4 21.63 ms</title></circle>
+<polyline fill="none" stroke="#2356a9" stroke-width="2" points="76,542.4 190,557.2 304,557.9 418,559.3" stroke-dasharray="6 4"/>
+<circle cx="76" cy="534.8" r="3" fill="#ba4104"><title>2 per locality, 16 cores, fft4 40.87 ms</title></circle>
+<circle cx="190" cy="553.3" r="3" fill="#ba4104"><title>2 per locality, 32 cores, fft4 25.28 ms</title></circle>
+<circle cx="304" cy="566.1" r="3" fill="#ba4104"><title>2 per locality, 64 cores, fft4 18.12 ms</title></circle>
+<circle cx="418" cy="574.7" r="3" fill="#ba4104"><title>2 per locality, 128 cores, fft4 14.50 ms</title></circle>
+<polyline fill="none" stroke="#ba4104" stroke-width="2" points="76,534.8 190,553.3 304,566.1 418,574.7" stroke-dasharray="6 4"/>
+<circle cx="76" cy="518.4" r="3" fill="#007963"><title>4 per locality, 16 cores, fft4 62.63 ms</title></circle>
+<circle cx="190" cy="541.6" r="3" fill="#007963"><title>4 per locality, 32 cores, fft4 34.29 ms</title></circle>
+<circle cx="304" cy="559.7" r="3" fill="#007963"><title>4 per locality, 64 cores, fft4 21.38 ms</title></circle>
+<circle cx="418" cy="571.7" r="3" fill="#007963"><title>4 per locality, 128 cores, fft4 15.69 ms</title></circle>
+<polyline fill="none" stroke="#007963" stroke-width="2" points="76,518.4 190,541.6 304,559.7 418,571.7" stroke-dasharray="6 4"/>
+<text x="697" y="369" text-anchor="middle" font-weight="bold" font-size="16">Isolated   256³</text>
+<line x1="526" x2="868" y1="589.0" y2="589.0" stroke="#dce4eb" stroke-width="1" />
+<text x="517" y="593.0" text-anchor="end" >10</text>
+<line x1="526" x2="868" y1="562.3" y2="562.3" stroke="#dce4eb" stroke-width="1" />
+<text x="517" y="566.3" text-anchor="end" >20</text>
+<line x1="526" x2="868" y1="527.0" y2="527.0" stroke="#dce4eb" stroke-width="1" />
+<text x="517" y="531.0" text-anchor="end" >50</text>
+<line x1="526" x2="868" y1="500.3" y2="500.3" stroke="#dce4eb" stroke-width="1" />
+<text x="517" y="504.3" text-anchor="end" >100</text>
+<line x1="526" x2="868" y1="473.7" y2="473.7" stroke="#dce4eb" stroke-width="1" />
+<text x="517" y="477.7" text-anchor="end" >200</text>
+<line x1="526" x2="868" y1="438.4" y2="438.4" stroke="#dce4eb" stroke-width="1" />
+<text x="517" y="442.4" text-anchor="end" >500</text>
+<line x1="526" x2="868" y1="411.7" y2="411.7" stroke="#dce4eb" stroke-width="1" />
+<text x="517" y="415.7" text-anchor="end" >1000</text>
+<line x1="526" x2="868" y1="385.0" y2="385.0" stroke="#dce4eb" stroke-width="1" />
+<text x="517" y="389.0" text-anchor="end" >2000</text>
+<text x="526" y="610" text-anchor="middle" >16</text>
+<text x="640" y="610" text-anchor="middle" >32</text>
+<text x="754" y="610" text-anchor="middle" >64</text>
+<text x="868" y="610" text-anchor="middle" >128</text>
+<circle cx="526" cy="439.2" r="3" fill="#2356a9"><title>1 per locality, 16 cores, selective 488.98 ms</title></circle>
+<circle cx="640" cy="453.1" r="3" fill="#2356a9"><title>1 per locality, 32 cores, selective 341.21 ms</title></circle>
+<circle cx="754" cy="454.2" r="3" fill="#2356a9"><title>1 per locality, 64 cores, selective 331.81 ms</title></circle>
+<circle cx="868" cy="464.5" r="3" fill="#2356a9"><title>1 per locality, 128 cores, selective 253.94 ms</title></circle>
+<polyline fill="none" stroke="#2356a9" stroke-width="2" points="526,439.2 640,453.1 754,454.2 868,464.5" />
+<circle cx="526" cy="429.8" r="3" fill="#ba4104"><title>2 per locality, 16 cores, selective 624.91 ms</title></circle>
+<circle cx="640" cy="448.1" r="3" fill="#ba4104"><title>2 per locality, 32 cores, selective 388.84 ms</title></circle>
+<circle cx="754" cy="459.1" r="3" fill="#ba4104"><title>2 per locality, 64 cores, selective 291.56 ms</title></circle>
+<circle cx="868" cy="475.6" r="3" fill="#ba4104"><title>2 per locality, 128 cores, selective 189.98 ms</title></circle>
+<polyline fill="none" stroke="#ba4104" stroke-width="2" points="526,429.8 640,448.1 754,459.1 868,475.6" />
+<circle cx="526" cy="418.9" r="3" fill="#007963"><title>4 per locality, 16 cores, selective 828.43 ms</title></circle>
+<circle cx="640" cy="441.1" r="3" fill="#007963"><title>4 per locality, 32 cores, selective 466.19 ms</title></circle>
+<circle cx="754" cy="457.0" r="3" fill="#007963"><title>4 per locality, 64 cores, selective 308.18 ms</title></circle>
+<circle cx="868" cy="475.0" r="3" fill="#007963"><title>4 per locality, 128 cores, selective 193.34 ms</title></circle>
+<polyline fill="none" stroke="#007963" stroke-width="2" points="526,418.9 640,441.1 754,457.0 868,475.0" />
+<circle cx="526" cy="472.3" r="3" fill="#2356a9"><title>1 per locality, 16 cores, fft4 207.33 ms</title></circle>
+<circle cx="640" cy="490.9" r="3" fill="#2356a9"><title>1 per locality, 32 cores, fft4 127.74 ms</title></circle>
+<circle cx="754" cy="501.3" r="3" fill="#2356a9"><title>1 per locality, 64 cores, fft4 97.47 ms</title></circle>
+<circle cx="868" cy="517.9" r="3" fill="#2356a9"><title>1 per locality, 128 cores, fft4 63.32 ms</title></circle>
+<polyline fill="none" stroke="#2356a9" stroke-width="2" points="526,472.3 640,490.9 754,501.3 868,517.9" stroke-dasharray="6 4"/>
+<circle cx="526" cy="468.1" r="3" fill="#ba4104"><title>2 per locality, 16 cores, fft4 230.86 ms</title></circle>
+<circle cx="640" cy="487.2" r="3" fill="#ba4104"><title>2 per locality, 32 cores, fft4 140.65 ms</title></circle>
+<circle cx="754" cy="500.1" r="3" fill="#ba4104"><title>2 per locality, 64 cores, fft4 100.70 ms</title></circle>
+<circle cx="868" cy="518.2" r="3" fill="#ba4104"><title>2 per locality, 128 cores, fft4 62.92 ms</title></circle>
+<polyline fill="none" stroke="#ba4104" stroke-width="2" points="526,468.1 640,487.2 754,500.1 868,518.2" stroke-dasharray="6 4"/>
+<circle cx="526" cy="459.4" r="3" fill="#007963"><title>4 per locality, 16 cores, fft4 289.63 ms</title></circle>
+<circle cx="640" cy="479.9" r="3" fill="#007963"><title>4 per locality, 32 cores, fft4 170.07 ms</title></circle>
+<circle cx="754" cy="494.2" r="3" fill="#007963"><title>4 per locality, 64 cores, fft4 117.18 ms</title></circle>
+<circle cx="868" cy="512.7" r="3" fill="#007963"><title>4 per locality, 128 cores, fft4 72.62 ms</title></circle>
+<polyline fill="none" stroke="#007963" stroke-width="2" points="526,459.4 640,479.9 754,494.2 868,512.7" stroke-dasharray="6 4"/>
+<text x="460" y="649" text-anchor="middle" >Total physical cores across four nodes</text>
+<text x="460" y="670" text-anchor="middle" >One, two or four HPX workers per locality   •   Logarithmic time axis   •   Lower is faster</text>
+</g></svg>

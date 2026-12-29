@@ -110,6 +110,7 @@ class LeafTransport {
 
     static void add(State &u, State const &flux, double weight) {
         u.rho += weight * flux.rho;
+        u.thermal += weight * flux.thermal;
         for (int d = 0; d < 3; ++d) u.momentum[d] += weight * flux.momentum[d];
     }
 
@@ -125,18 +126,14 @@ class LeafTransport {
         auto const apply = [&](Face const &face) {
             auto const site = mesh_.owner(face.patch);
             auto const offset = face.slot * bins;
-            auto const *halo = mesh_.owns(face.patch) ? nullptr :
-                peers[site].data.data() + 4 * offset;
+            auto const *halo = mesh_.owns(face.patch) ? nullptr : &peers[site];
             // Use the same oriented fine-volume transfer on both sides.
             // A coarse update sums the subfaces in child order.
             bool const coarse = mesh_.region(face.patch).level > level;
             double const weight = coarse ? volumeRatio : 1.;
             for (std::size_t k = 0; k < bins; ++k) {
-                State other;
-                if (halo) {
-                    auto const *row = halo + 4 * k;
-                    other = {row[0], {row[1], row[2], row[3]}};
-                } else other = mesh_.state(face.patch)[offset + k];
+                auto const other = halo ? halo->state(offset + k) :
+                                          mesh_.state(face.patch)[offset + k];
                 auto const i = face.index * bins + k;
                 auto const &local = u[i];
                 auto const flux = transport_detail::transfer(face.incoming ? other : local,
@@ -230,15 +227,12 @@ private:
                 peer.expected = words * routes_[site].receive;
                 peer.data.reserve(words * routes_[site].send.size());
                 for (auto const &[p, i] : routes_[site].send)
-                    for (auto const &u : mesh_.cell(p, i)) {
-                        peer.data.push_back(u.rho);
-                        peer.data.insert(peer.data.end(), u.momentum.begin(), u.momentum.end());
-                    }
+                    for (auto const &u : mesh_.cell(p, i)) peer.appendState(u);
             }
-        });
+        }, mesh_.bins());
         auto traffic = counts_;
         Links::checked([&] {
-            links.exchange(peers, 2, traffic);
+            links.exchange(peers, 2, traffic, true);
             for (std::size_t p = 0; p < mesh_.size(); ++p)
                 if (mesh_.owns(p)) update(int(p), dt, peers);
         });

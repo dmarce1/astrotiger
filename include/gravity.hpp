@@ -162,6 +162,11 @@ public:
     // directly to solve(), which consumes the contents in place.
     std::span<double> scalarSource();
 
+    // On a periodic P3M grid, consume the particle density in scalarSource()
+    // and return the cloud mesh field minus the full cell-centered field.
+    // Particle pairs are supplied separately. The next solve() is unchanged.
+    void solveP3mCorrection();
+
     // Optional in-place input workspace. Invalidates prior Hermite fields.
     std::span<double> hermiteSources();
 

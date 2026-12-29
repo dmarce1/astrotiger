@@ -188,30 +188,33 @@ namespace {
 
 void Radiation::diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& fleck,
     std::vector<EnergyDensity> const& emission, std::vector<EnergyDensity> const& incomingMoment,
-    Diagnostics& diagnostics, double implicitness) {
+    Diagnostics& diagnostics, double implicitness, RadiationClock clock) {
     diagnostics.linearIterations = 0;
     diagnostics.linearResidual = 0.0;
     size_t const count = grid.size();
-    // y_i=sqrt(f_i) E_i converts the conservative finite-volume matrix to
-    // Euclidean SPD form. K_ij is one paired face conductance divided by the
-    // common Cartesian volume, so K_ij=K_ji even for unequal fragment volumes.
-    std::vector<double> rootFraction(count), diagonal(count, 1.0);
+    // Scale by sqrt(diffusive volume / root volume). Both owners use
+    // the same aperture and clock span, so the transformed matrix stays
+    // symmetric across a split face even for unequal cut fractions.
+    auto relativeVolume = [&](size_t i) {
+        return diffusionFraction(grid, i) * double(grid.cellVolume(i) / grid.volume);
+    };
+    std::vector<double> rootVolume(count), diagonal(count, 1.0);
     DiffusionMatrix rows;
     rows.offset.reserve(count + 1);
     std::vector<EnergyDensity> rhs(count), x(count);
     for (size_t cell = 0; cell < count; ++cell) {
         rows.offset.push_back(static_cast<int>(rows.column.size()));
-        double const fraction = diffusionFraction(grid, cell);
-        rootFraction[cell] = std::sqrt(fraction);
+        double const fraction = relativeVolume(cell);
+        rootVolume[cell] = std::sqrt(fraction);
         if (!(fraction > 0.0)) {
             continue;
         }
         if (!(sigmaTotal(grid, config_, cell) > Extinction{})) {
             throw std::runtime_error("cut-cell diffusion requires positive extinction");
         }
-        rhs[cell] = rootFraction[cell] *
+        rhs[cell] = rootVolume[cell] *
             (grid.radiation[cell] + implicitness * emission[cell] + incomingMoment[cell]);
-        diagonal[cell] += implicitness * dt * config_.lightSpeed * fleck[cell] *
+        diagonal[cell] += implicitness * clock.material(grid, cell, dt) * config_.lightSpeed * fleck[cell] *
             grid.gas[cell].density * grid.kappaAbsorption[cell];
         for (auto const& face : faces_[cell]) {
             if (face.coupled) {
@@ -223,12 +226,14 @@ void Radiation::diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& f
                 if (!(resistance > 0.0) || !std::isfinite(resistance)) {
                     throw RetryRadiationStep("invalid paired cut-cell optical resistance");
                 }
-                double const conductance = implicitness * dt * config_.lightSpeed * face.area /
+                Time const span = clock.connection(grid, cell, adjacent, dt);
+                if (span == Time{}) continue;
+                double const conductance = implicitness * span * config_.lightSpeed * face.area /
                     (3.0 * resistance * grid.volume);
                 diagonal[cell] += conductance / fraction;
                 rows.column.push_back(static_cast<int>(adjacent));
                 rows.weight.push_back(
-                    conductance / std::sqrt(fraction * diffusionFraction(grid, adjacent)));
+                    conductance / std::sqrt(fraction * relativeVolume(adjacent)));
             } else if (face.other >= 0 || config_.boundary == Boundary::outflow) {
                 auto const coefficients =
                     moving_interface::coefficients(frameVelocity_[cell], config_.lightSpeed,
@@ -245,12 +250,12 @@ void Radiation::diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& f
     rows.offset.push_back(static_cast<int>(rows.column.size()));
     solveRows(config_, grid, dt, diagnostics, rows, diagonal, rhs, x);
     for (size_t cell = 0; cell < count; ++cell) {
-        double const fraction = diffusionFraction(grid, cell);
+        double const fraction = relativeVolume(cell);
         if (!(fraction > 0.0)) {
             continue;
         }
-        grid.radiation[cell] = x[cell] / rootFraction[cell];
-        EnergyDensity const absorbed = dt * config_.lightSpeed * fleck[cell] *
+        grid.radiation[cell] = x[cell] / rootVolume[cell];
+        EnergyDensity const absorbed = clock.material(grid, cell, dt) * config_.lightSpeed * fleck[cell] *
             grid.gas[cell].density * grid.kappaAbsorption[cell] * grid.radiation[cell];
         exchange(grid, config_, cell, frameVelocity_[cell], absorbed * (fraction * grid.volume),
             MomentumVector{}, diagnostics);
@@ -296,13 +301,9 @@ void Radiation::diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& f
                     sample = uniform(packet.randomState);
                 }
                 packet.position = cut_cell::sampleArea(face.polygon, samples);
-                if (face.axis >= 0) {
-                    auto const owner = grid.coordinates(cell);
-                    auto const target = grid.coordinates(packet.cell);
-                    if (target[face.axis] != owner[face.axis] + face.side) {
-                        packet.position[face.axis] =
-                            grid.lower[face.axis] + (face.side > 0 ? Length{} : config_.length);
-                    }
+                if (face.axis >= 0 && grid.wraps(cell, face.axis, face.side)) {
+                    packet.position[face.axis] =
+                        grid.lower[face.axis] + (face.side > 0 ? Length{} : config_.length);
                 }
                 placeStreaming(packet, grid);
                 auto const emitted = radiation_frame::toLab(packet.energy *
@@ -326,7 +327,7 @@ void Radiation::diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
     std::vector<EnergyDensity> const& emission, std::vector<EnergyDensity> const& incomingMoment,
     Diagnostics& diagnostics, double implicitness, RadiationClock clock) {
     if (config_.subcellInterface) {
-        diffuseSubcell(grid, dt, fleck, emission, incomingMoment, diagnostics, implicitness);
+        diffuseSubcell(grid, dt, fleck, emission, incomingMoment, diagnostics, implicitness, clock);
         return;
     }
     diagnostics.linearIterations = 0;
