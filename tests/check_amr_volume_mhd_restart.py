@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Audit six native CT streams, then resume each in fresh HPX processes."""
+
+import argparse
+import math
+import os
+from pathlib import Path
+import shlex
+import struct
+import subprocess
+import tempfile
+
+ENDS = {0: .08, 1: .2, 2: .5, 4: .2, 5: .2, 6: 10.}
+CELLS = 5760
+MASK = (1 << 64) - 1
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def inspect(path, kind):
+    """Read in global ID order, including the staggered fields and wall histories."""
+    walls = 72 if kind < 2 else 0
+    size = 8 * (16 + 14 * CELLS + 9 * walls)
+    require(path.stat().st_size == size, f"{path}: stream size")
+    with path.open("rb") as stream:
+        def record(words, seed):
+            raw = stream.read(8 * words)
+            data = struct.unpack(f"={words}Q", raw)
+            for word in data[:-1]:
+                seed = ((seed ^ word) * 1099511628211) & MASK
+            require(seed == data[-1], f"{path}: checksum at byte {stream.tell()}")
+            return raw, data
+
+        raw, h = record(16, 0)
+        require(h[:9] == (0x4f43544354303031, 1, kind, 12, 2, 2, 2, CELLS, walls)
+                and h[11:13] == (3, 0), f"{path}: checkpoint identity")
+        gamma, t = struct.unpack_from("=2d", raw, 9 * 8)
+        div, end = struct.unpack_from("=2d", raw, 13 * 8)
+        require(gamma == (2. if kind == 0 else 5/3) and 0 < t < end == ENDS[kind]
+                and 0 <= div < 1.e-10, f"{path}: physical header")
+        fine = (2, 3, 8, 9) if kind == 6 else (4, 5, 6, 7)
+        mass = 0.
+        index = 0
+        for x in range(12):
+            n = 24 if x in fine else 12
+            for _ in range((n // 12) * n * n):
+                raw, _ = record(14, h[15] ^ index)
+                u = struct.unpack_from("=13d", raw)
+                require(all(map(math.isfinite, u)) and u[3] > 0 and u[8] == 0,
+                        f"{path}: invalid state {index}")
+                thermal = u[4] - .5 * sum(u[d]**2 / u[3] + u[d+5]**2 for d in range(3))
+                # The stored positive faces and cell averages determine the
+                # area-weighted negative faces, also at a level transition.
+                divergence = 2*n * sum(u[d+9] - u[d+5] for d in range(3))
+                require(thermal > 0 and abs(divergence) < 1.e-10, f"{path}: CT state {index}")
+                mass += u[3] / n**3
+                index += 1
+        for i in range(walls):
+            raw, _ = record(9, h[15] ^ (~i & MASK))
+            flux = struct.unpack_from("=8d", raw)
+            require(all(map(math.isfinite, flux)) and any(flux), f"{path}: wall {i}")
+            mass += -flux[3] if i < walls // 2 else flux[3]
+        initial = {0: .5625, 1: 1.04, 2: 25 / (36 * math.pi)}.get(kind, 1.)
+        require(index == CELLS and abs(mass - initial) < 1.e-10, f"{path}: mass balance")
+        return t
+
+
+def damage(path, kind):
+    # Flip one bit in the last wall integral or the periodic x seam face.
+    offset = -16 if kind < 2 else -40
+    with path.open("r+b") as stream:
+        stream.seek(offset, os.SEEK_END)
+        bit = stream.read(1)[0] ^ 1
+        stream.seek(offset, os.SEEK_END)
+        stream.write(bytes([bit]))
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("driver", type=Path)
+    parser.add_argument("--launcher", required=True)
+    parser.add_argument("--three", help="optional three-locality launcher")
+    args = parser.parse_args()
+    driver = str(args.driver.resolve())
+
+    def run(sites, mode):
+        cmd = shlex.split(args.three if sites == 3 else args.launcher) if sites > 1 else []
+        cmd += [driver, "--hpx:threads=1", "--hpx:use-process-mask"]
+        if sites > 1:
+            cmd += ["--hpx:ini=hpx.parcel.mpi.enable=1", f"--hpx:localities={sites}"]
+        cmd += [f"--sites={sites}", f"--operation={mode}", f"--prefix={folder}"]
+        proc = subprocess.run(cmd, cwd=folder, env=dict(os.environ, APEX_DISABLE="1", OCTOII_CUDA="0"),
+                              text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+        rows = [line for line in proc.stdout.splitlines() if line.startswith("PASS cold ")]
+        require(proc.returncode == 0 and len(rows) == len(ENDS), proc.stdout)
+        seen = set()
+        steps = {}
+        for line in rows:
+            row = dict(item.split("=") for item in line.split()[2:])
+            k = int(row["kind"])
+            require(k in ENDS and k not in seen and row["mode"] == mode, line)
+            seen.add(k)
+            require(int(row["sites"]) == sites and int(row["cells"]) == CELLS
+                    and int(row["bytes"]) == paths[k].stat().st_size, line)
+            t, steps[k] = float(row["time"]), int(row["steps"])
+            if mode == "write":
+                require(steps[k] == 3 and t == inspect(paths[k], k), line)
+            elif mode == "resume":
+                require(t == ENDS[k] and steps[k] > 3, line)
+            if mode == "reject":
+                require(t == steps[k] == int(row["halo"]) == int(row["packets"]) == 0, line)
+            else:
+                # Traffic is reported by rank zero, and face counts are maxima.
+                for key in ("cf", "halo", "packets"):
+                    require(int(row[key]) > 0 if sites > 1 else int(row[key]) == 0, line)
+                require(int(row["seam"]) > 0 if sites > 1 and k >= 2 else int(row["seam"]) == 0, line)
+            print(line, flush=True)
+        return steps
+
+    with tempfile.TemporaryDirectory(prefix="cold_ct_") as root:
+        folder = Path(root).resolve()
+        paths = {k: folder / f"{k}.ct" for k in ENDS}
+        run(2, "write")
+        require(set(folder.glob("*.ct")) == set(paths.values()) and not any(folder.glob("*.part")),
+                "missing or unexpected CT file")
+        for kind, path in paths.items():
+            damage(path, kind)
+        run(2, "reject")
+        for kind, path in paths.items():
+            damage(path, kind)
+        reference = run(1, "resume")
+        for n in ([2, 3] if args.three else [2]):
+            require(run(n, "resume") == reference, "accepted step count changed across owners")
+
+
+if __name__ == "__main__":
+    main()
