@@ -24,11 +24,11 @@ struct SodSolver {
             throw std::invalid_argument(
                 "Expected finite Sod states, positive density and pressure, and gamma > 1");
         }
-        // Derivatives depend on inverse density and negative powers of
-        // p/p0. Widen the shock iteration only near the limits of double.
-        if (std::min({rhoL_, rhoR_, pL_, pR_}) < 0x1p-1000 ||
-            std::max({rhoL_, rhoR_, pL_, pR_}) > 0x1p1000 ||
-            std::min(pL_, pR_) < 0x1p-1000 * std::max(pL_, pR_)) {
+        // A rarefaction derivative can grow like sqrt(p0/rho)/p, and the
+        // pressure estimate contains a product of three state scales.
+        // Reserve exponent range for those intermediate values.
+        if (std::min({rhoL_, rhoR_, pL_, pR_}) < 0x1p-300 ||
+            std::max({rhoL_, rhoR_, pL_, pR_, std::abs(uL_), std::abs(uR_)}) > 0x1p300) {
             computeStarRegion<long double>();
         } else {
             computeStarRegion<double>();
@@ -190,7 +190,26 @@ private:
                     pStar_ = next;
                     break;
                 }
-                p = next;
+                if (i == 8 && next - p > p) {
+                    // A poor start near zero can cost hundreds of Newton steps.
+                    // The increasing, concave residual keeps an upward Newton
+                    // step below the root (Muñoz Moncayo et al., §3.1.1).
+                    // For separating states both wave terms are nonnegative
+                    // at the larger pressure. Bisect to within a factor of two.
+                    long double lo = next;
+                    long double hi = jump >= 0 ? std::max(pL_, pR_) :
+                                                 std::numeric_limits<double>::max();
+                    while (lo < hi / 2) {
+                        long double const mid = std::sqrt(lo) * std::sqrt(hi);
+                        if (fSide(mid, rhoL_, pL_, aL) + fSide(mid, rhoR_, pR_, aR) + jump < 0)
+                            lo = mid;
+                        else
+                            hi = mid;
+                    }
+                    p = T(lo);
+                } else {
+                    p = next;
+                }
             }
             if (pStar_ == 0) {
                 throw std::runtime_error("Sod pressure iteration did not converge");

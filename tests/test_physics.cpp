@@ -1405,6 +1405,36 @@ TEST(Sod, ExtremePressureContrastDoesNotStopNewtonAtTheLowerBound) {
     EXPECT_NEAR(u, 2., 1.e-12);
 }
 
+TEST(Sod, NearIsothermalShockCanStartFarBelowTheContactPressure) {
+    // Choose velocities from the two wave curves at p* = 1/2, u* = 0.
+    // The linear pressure estimate is negative, so Newton starts at pR.
+    constexpr double gamma = 1.01, pR = 1.e-250;
+    double const uL = 2 * std::sqrt(gamma) / (gamma - 1) *
+        std::expm1((gamma - 1) / (2 * gamma) * std::log(.5));
+    double const uR = -(.5 - pR) * std::sqrt(2 / (100 * ((gamma + 1) * .5 + (gamma - 1) * pR)));
+    for (double sign : {-1., 1.}) {
+        auto const solver = sign > 0 ? SodSolver(1, uL, 1, 100, uR, pR, gamma) :
+                                       SodSolver(100, -uR, pR, 1, -uL, 1, gamma);
+        auto const [rho, u, p] = solver(-.25 * sign, 1.);
+        EXPECT_NEAR(rho, std::pow(.5, 1 / gamma), 1.e-12);
+        EXPECT_NEAR(u, 0., 1.e-12);
+        EXPECT_NEAR(p, .5, 1.e-12);
+    }
+}
+
+TEST(Sod, LargeRarefactionDerivativeDoesNotFakeConvergence) {
+    // Left fan gives u* = v at p*/pL = 1/16. The right shock supplies
+    // v/32. At the starting pressure the left derivative is 2^1125.
+    constexpr double v = 0x1p450, r = 0x1p-900;
+    std::feclearexcept(FE_ALL_EXCEPT);
+    SodSolver const solver(r, 0., .5, (64. / 3) * r, (31. / 32) * v, .5 * r, 2.);
+    auto const [rho, u, p] = solver(.75 * v, 1.);
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    EXPECT_NEAR(rho / r, .25, 1.e-12);
+    EXPECT_NEAR(u / v, 1., 1.e-12);
+    EXPECT_NEAR(p, .03125, 1.e-12);
+}
+
 TEST(Sod, ColdCollidingStreamsHaveFiniteCompression) {
     constexpr double initial = 0x1p400, pressure = 0x1p-400;
     SodSolver const solver(initial, 1., pressure, initial, -1., pressure, 2.);
