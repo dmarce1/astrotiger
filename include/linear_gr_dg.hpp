@@ -78,7 +78,9 @@ class Dg {
     static constexpr auto weights = [] {
         std::array<std::array<double, samples>, N> result{};
         for (int a = 0; a < samples; ++a) {
-            double w = 0.5 * coupling * Time::weights[a];
+            // Weights sum to at most 16 pi. Hold the moment in units of
+            // 64 until the timestep has reduced it to a finite increment.
+            double w = 0.5 * (coupling / 64) * Time::weights[a];
             for (auto &row : result) {
                 row[a] = w;
                 w *= 0.5 * (1 - Time::nodes[a]);
@@ -123,7 +125,7 @@ class Dg {
                         for (int s = 0; s < samples; ++s) {
                             moment += weights[j][s] * (*source)[p][s][f];
                         }
-                        pi += dt * moment;
+                        pi += (dt * moment) * 64;
                     } else {
                         pi = std::fma(scale, rate.pi, u[p].pi[f]);
                     }

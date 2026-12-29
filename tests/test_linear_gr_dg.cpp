@@ -87,6 +87,17 @@ namespace {
         EXPECT_NEAR(integral, 9, 1.e-13);
     }
 
+    TEST(LinearGr, ExtremePrescribedSourceMoment) {
+        Dg<1, 3> mesh(2);
+        mesh.initialize([](auto const &) { return State{}; });
+        constexpr double dt = 0x1p-10;
+        mesh.step(dt, 0., [](auto const &, double) { return Tensor{0x1p1023}; });
+        mesh.forEachNode([](auto const &, State const &u, double) {
+            EXPECT_NEAR(u.pi[0] / 0x1p1023, dt * coupling, 1.e-16);
+            EXPECT_NEAR(u.h[0] / 0x1p1023, 0.5 * dt * dt * coupling, 1.e-18);
+        });
+    }
+
     TEST(LinearGr, ThreeDimensionalFaceOrientationAndPeriodicWrap) {
         // Superpose three distinct, axis-aligned cross polarizations with both
         // directions of propagation on a box of length two.

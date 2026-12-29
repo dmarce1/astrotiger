@@ -1,3 +1,4 @@
+#include <cmath>
 #include <stdexcept>
 
 #include "linear_gr.hpp"
@@ -8,11 +9,15 @@ State rhs(State const &u, Gradient const &du, Tensor const &stress) {
     State rate;
     rate.h = u.pi;
     for (int f = 0; f < 10; ++f) {
-        rate.pi[f] = coupling * stress[f];
+        // Keep the source and divergence in the same units until they cancel.
+        bool const large = std::abs(stress[f]) >= 0x1p1017;
+        double const scale = large ? 0x1p-6 : 1.;
+        rate.pi[f] = coupling * (scale * stress[f]);
         for (int k = 0; k < 3; ++k) {
-            rate.pi[f] += du[k].phi[k][f];
+            rate.pi[f] += scale * du[k].phi[k][f];
             rate.phi[k][f] = du[k].pi[f];
         }
+        rate.pi[f] *= large ? 64. : 1.;
     }
     return rate;
 }
@@ -21,14 +26,16 @@ Constraints constraints(State const &u, Gradient const &du, Tensor const &stress
     Constraints result;
     for (int nu = 0; nu < 4; ++nu) {
         int const time = index(0, nu);
-        double c = -u.pi[time], dc = -coupling * stress[time];
+        bool const large = std::abs(stress[time]) >= 0x1p1017;
+        double const scale = large ? 0x1p-6 : 1.;
+        double c = -u.pi[time], dc = -coupling * (scale * stress[time]);
         for (int k = 0; k < 3; ++k) {
             int const space = index(k + 1, nu);
             c += u.phi[k][space];
-            dc += du[k].pi[space] - du[k].phi[k][time];
+            dc += scale * du[k].pi[space] - scale * du[k].phi[k][time];
         }
         result.harmonic[nu] = c;
-        result.harmonicRate[nu] = dc;
+        result.harmonicRate[nu] = dc * (large ? 64. : 1.);
     }
     for (int k = 0; k < 3; ++k) {
         for (int f = 0; f < 10; ++f) {
