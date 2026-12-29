@@ -239,12 +239,43 @@ def check_equilibrium_sphere(records):
             check(f"problem={name} " in log and f"amr dimensions=1 layout={layout} " in log
                   and f"angular_degree={degree}" in log and float(fields["deposited"]) > 0
                   and abs(float(fields["energy_residual"])) < 1e-10, f"Wrong source budget for {alias}")
-    for prefix in ("ensman_heating", "ensman_cooling", "equilibrium_sphere_3d"):
+    for prefix in ("subcritical_shock", "supercritical_shock", "radiating_blast", "equilibrium_sphere_3d"):
         check(not records[prefix + "_m1"]["distributed_amr"], f"Unexpected AMR route for {prefix}")
     base = ["--run.problem=equilibrium-sphere", "--amr.levels=1", "--amr.regridInterval=0"]
     invoke(*base, "--amr.subcycle=true", rejection="--amr.subcycle=false")
     invoke(*base, "--amr.subcycle=false", "--grid.order=2", rejection="AMR requires grid.order=1")
     invoke(*base, "--amr.subcycle=false", "--run.mode=opaque", rejection="requires FV")
+
+
+def check_ensman(records, prefix):
+    for degree in (1, 2, 3):
+        name = f"{prefix}_m{degree}"
+        row = records[name]
+        check(row["driver"] == "runEnsman" and row["default_width"] == 80
+              and row["default_order"] == 1 and not row["modes"]
+              and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
+        uniform = invoke("--run.problem=" + name, "--run.finalTime=1")
+        check("width=80 order=1 " in uniform and "outer_flux_factor=" in uniform
+              and "amr dimensions=" not in uniform, f"Lost uniform {name}")
+        alias = (prefix if degree == 1 else name).replace("_", "-")
+        fixed = ["--run.problem=" + alias, "--run.finalTime=200", "--grid.cellsPerAxis=12",
+                 "--amr.levels=1", "--amr.blockSize=4", "--amr.threshold=0.05", "--amr.regridInterval=0",
+                 "--amr.subcycle=false"]
+        layout = "octree" if degree != 2 else "patch"
+        if layout == "patch":
+            fixed.remove("--amr.blockSize=4")
+        fixed.append("--amr.layout=" + layout)
+        log = invoke(*fixed, "--checkpoint.interval=0")
+        fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+        injected = float(fields["deposited"])
+        check(f"problem={name} " in log and f"amr dimensions=1 layout={layout} " in log
+              and int(fields["angular_degree"]) == degree and float(fields["max_Tgas"]) > 0
+              and float(fields["energy"]) > 0 and abs(float(fields["energy_residual"])) < 1e-10
+              and (injected > 0 if prefix == "ensman_heating" else injected == 0),
+              f"Wrong thermal sphere budget for {alias}")
+    invoke(*fixed, "--grid.order=2", rejection="AMR requires grid.order=1")
+    invoke(*fixed, "--checkpoint.interval=1", rejection="does not support periodic checkpoints")
+    invoke(*fixed, "--run.mode=opaque", rejection="Adaptive periodic radiation requires FV")
 
 
 def check_volume_moment(records, prefix, degree):
@@ -749,6 +780,8 @@ def main():
     check_su_olson(records)
     check_sphere(records)
     check_equilibrium_sphere(records)
+    for prefix in ("ensman_heating", "ensman_cooling"):
+        check_ensman(records, prefix)
     for degree in (1, 2, 3, 4):
         check_exchange_slab(records, degree)
         check_marshak(records, degree)
