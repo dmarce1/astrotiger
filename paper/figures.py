@@ -430,11 +430,28 @@ def gravity_cost():
     save(fig, "gravity_cost")
 
 
+def stellar_balance():
+    with (ROOT / "studies/adaptive/balanced.csv").open() as stream:
+        data = list(csv.DictReader(stream))
+    n = values(data, "width")
+    fig, (a, b) = panels("a   Central density at $t=2$", "b   Magnetic field at $t=0$")
+    a.plot(n, values(data, "discrete_ppm"), "s--", color=RUST, label="Numerical curl")
+    a.plot(n, values(data, "analytic_ppm"), "o-", color=GREEN, label="Analytic curl")
+    a.set(ylabel="Signed change (ppm)", ylim=(-6, .2))
+    a.axhline(0, color=GREY, lw=.7)
+    a.legend(loc="upper right")
+    b.plot(n, values(data, "initial_div_rms") * 1.e7, "o-", color=GREEN)
+    b.set(ylabel=r"RMS divergence ($10^{-7}$)", ylim=(0, 6))
+    for ax in (a, b):
+        ax.set(xlabel="Elements per axis", xticks=n, xlim=(6, 34))
+    save(fig, "stellar_balance")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("selection", nargs="*", default=["sod","sphere","mms","ensman","patches","slope_basis","rotation","patch_sod","force_peaks",
-                      "hpx","cuda","radiation_profiles","transfers","gravity_cost"])
+                      "hpx","cuda","radiation_profiles","transfers","gravity_cost","stellar_balance"])
     for name in parser.parse_args().selection:
-        {"gravity_cost": gravity_cost, "transfers": transfers, "hpx": patch_speedup, "cuda": cuda_speedup, "radiation_profiles": radiation_profiles,
+        {"stellar_balance": stellar_balance, "gravity_cost": gravity_cost, "transfers": transfers, "hpx": patch_speedup, "cuda": cuda_speedup, "radiation_profiles": radiation_profiles,
          "rotation": rotating_blast, "force_peaks": force_peaks, "patch_sod": patch_sod,
          "sod": sod, "sphere": sphere, "mms": mms, "ensman": ensman, "patches": patches, "slope_basis": slope_basis}[name]()

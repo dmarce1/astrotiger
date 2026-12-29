@@ -12,7 +12,7 @@ Spatial update \S\ref{sec:modal}, \S\ref{sec:weno}, \S\ref{sec:gravity} & Modal 
 \addlinespace
 Magnetism \S\ref{sec:idealmhd}, \S\ref{sec:amrmhd} & Ideal magnetohydrodynamics (MHD), HLLD or HLL, and constrained transport (CT) or hyperbolic cleaning (GLM) & Sharing a normal field versus transporting and damping divergence error.\\
 \addlinespace
-Dust \S\ref{sec:dust} & Pressureless grain fluid, finite volumes, implicit Epstein drag & Independent gas and grain meshes. Optional radiation couples through gas.\\
+Dust \S\ref{sec:dust}, \S\ref{sec:mixture} & Pressureless grain sizes, implicit Epstein drag, and gray radiation pressure & Independent gas, dust, and radiation meshes.\\
 \addlinespace
 Material \S\ref{sec:matter} & Ideal and Helmholtz equations of state, Saha equilibrium, and opacity tables (OPAL and TOPS) & Ionization, molecular abundances, mean molecular weight, and opacity weighting.\\
 \addlinespace
@@ -26,7 +26,7 @@ Light and pairs \S\ref{sec:pairs} & Compton scattering, pair reactions, positron
 \addlinespace
 Newtonian fields \S\ref{sec:gravity}, \S\ref{sec:fields} & Multigrid, fast multipoles, Fourier inversion, Euler--Poisson, and Hermite interpolation & Boundary conditions, force resolution, and discrete gravitational work.\\
 \addlinespace
-Cosmology \S\ref{sec:particles} & Einstein--Boltzmann transfer functions, second-order displacements, and particle--mesh dark matter & Friedmann expansion for particles or a fixed epoch for mixed gas and particles.\\
+Cosmology \S\ref{sec:particles} & Einstein--Boltzmann transfer functions, second-order displacements, and particle--mesh dark matter & Expansion, light cones, and halo membership (\S\ref{sec:sky}).\\
 \addlinespace
 Stellar structure \S\ref{sec:stars}, \S\ref{sec:valencia} & Self-consistent fields, free surfaces, relativistic hydrostatic stars & Single stars, detached binaries, shared envelopes, and magnetic stellar evolution.\\
 \addlinespace
@@ -35,6 +35,6 @@ Relativity \S\ref{sec:relativity} & Weak fields, FO-CCZ4 spacetime, Valencia GRH
 Execution \S\ref{sec:simd}, \S\ref{sec:execution} & CPU vectors, HPX tasks and localities, and selected CUDA kernels & Ownership, substep history, host--device transfers, and restart.\\
 \bottomrule
 \end{tabular*}
-\par\raggedright\tablecomments{The section numbers link to the algorithms. Each row describes a set of supported choices. Section~\ref{sec:extensions} gives the distributed mesh restrictions, dense matter extension, and binary puncture tests.}
+\par\raggedright\tablecomments{The section numbers link to the algorithms. Each row describes a set of supported choices. Sections~\ref{sec:extensions} and \ref{sec:adaptive} identify the applicable grids, tests, and solver revisions.}
 \end{table}
 \FloatBarrier

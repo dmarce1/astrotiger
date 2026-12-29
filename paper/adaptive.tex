@@ -1,0 +1,252 @@
+\FloatBarrier
+\section{Accuracy on Evolving Meshes and at Equilibrium}\label{sec:adaptive}
+\newcommand{\currentguide}[2]{\href{https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/#1}{#2}}
+Which part of the numerical error does a refinement test measure?
+We address this question with the methods available at \texttt{15415489}.
+We first compare two meshes at the same physical time, then examine how multiple fluids share an impulse, how an iterative residual constrains a radiation field, and how the choice of initial data affects a resolution study.
+The benchmarks use the revisions listed in the archive.
+
+\subsection{Refinement and Selective Limiting}\label{sec:selective}
+\runin{An independent coarse solution}
+The optional \currentguide{docs/amr_shadow.md}{shadow hierarchy} estimates the change in a solution when the cell width increases by a factor $r$.
+As in \citet[Appendix~B.1]{shadowpc}, the coarse hierarchy advances independently.
+OctoII initializes it by restricting the modal coefficients immediately before the last production cycle preceding a scheduled regrid.
+The patch boundaries coincide. The shadow takes as many stable steps as needed to reach the accepted endpoint, including any change due to a retry.
+Let $\overline q_{rh}$ be its cell mean and $\mathcal R q_h$ the mean of the corresponding $r^D$ fine cells in $D$ dimensions.
+For positive density and total energy the indicator is
+\begin{equation}\label{eq:shadowtag}
+ e=\max_{q\in\{\rho,E\}}\frac{|\mathcal R q_h-\overline q_{rh}|}
+                              {\max(\mathcal R q_h,\overline q_{rh})}.
+\end{equation}
+A tile reaching the threshold refines where possible. Half the threshold suffices to retain the level.
+Only the tags survive. An unusually short last step can suppress the discrepancy, so a threshold does not specify a fixed spatial error.
+This option applies to periodic modal ideal-gas Euler flow in two or three dimensions. Fresh runs first use the default jump threshold of 0.08. Restarts retain the saved hierarchy and regrid phase.
+
+\runin{Limiting a polynomial}
+The Newtonian modal solver freezes the mean velocity $\vect v$ in each cell and limits the density jump, $\delta\vect m-\vect v\delta\rho$, $\delta E-\vect v\cdot\delta\vect m+\tfrac12|\vect v|^2\delta\rho$, and the optional entropy tracer.
+These linear combinations remove bulk motion from the momentum and energy jumps without requiring a thermodynamic inversion.
+The sweep descends in total degree separately for each component and stops when a degree needs no significant correction.
+It leaves the mean intact.
+
+The optional FS2 indicator \citep{kochi} extrapolates the target polynomial into each face neighbor.
+For density and total energy separately, it sums the absolute discrepancies between predicted and actual neighbor means.
+If either sum exceeds a chosen fraction of the largest absolute mean on the stencil, the cell undergoes the sweep.
+A zero setting applies the sweep everywhere. An unflagged cell still undergoes admissibility checks.
+On Cartesian cells only the pure normal modes enter the predicted mean. The first three Legendre weights are $1,\pm2,6$, so the test can miss variations confined to mixed modes.
+
+In the \currentguide{benchmark/dg_limiters/README.md}{paired comparison} the fraction was 0.03.
+We compare full advances to $t=0.035$ for periodic, total-degree quadratic DG on $32^2$ ideal-gas cells or $8^2$ Helmholtz cells. Each pair used one pinned worker on a shared Xeon Gold 5118 host.
+Selective limiting reduced the contact error for both equations of state (Table~\ref{tab:fs}).
+It more than doubled the Helmholtz time, whereas the ideal-gas contact advanced faster in every pair.
+For Sod the density error rose slightly. The six ADER time ratios ranged from 0.928 to 1.031.
+\input{detector}
+
+\runin{A separate nodal formulation}
+For the periodic square, the \currentguide{src/nodal_amr.cpp}{adaptive nodal Euler driver} stores a tensor cubic on $4\times4$ Lobatto nodes and advances the levels synchronously on one locality.
+It supports Sod, Sedov, Kelvin--Helmholtz, and Gresho data.
+The method bounds internal flux corrections using line curvature, starting from a local Lax--Friedrichs update. It uses HLLC between elements.
+At a refined face the coarse cell receives the area-weighted projection of the flux evaluated on the fine subfaces.
+Both SSPRK(10,4) and ADER retry failed steps at half the interval.
+The tests enforce positive nodal density, thermal pressure, and tracer. The polynomial may still violate a bound between nodes.
+
+\runin{Owner changes in magnetohydrodynamics}
+In the staggered three-dimensional volume solver, a coarse magnetic face inherits the initial average of its fine subfaces in global order.
+A separate \currentguide{benchmark/amr_mhd_donor_restart.md}{current-sheet diagnostic} interchanged the coarse and fine owners at an accepted step boundary in a modal DG3 run.
+Over the next 16 intervals it reproduced all 1905 recorded quantities. The mesh stayed at 288 patches. The test did not migrate an unresolved stage or alter the refinement boundaries.
+
+\subsection{Grain Mixtures, Radiation Pressure, and Molecular Equilibrium}\label{sec:mixture}
+\runin{One gas impulse}
+Multiple pressureless grain sizes share a dust mesh that can refine independently of the gas.
+Each size conserves its own mass. The total grain density controls tagging.
+Updating the gas sequentially for each size would make the answer depend on their order.
+The \currentguide{include/dust_drag.hpp}{implicit drag operator} instead freezes one gas state for all sizes.
+When the gas is coarser, the single-size elimination extends to all overlapping cells and bins.
+When the dust is coarser, the interaction weight between gas leaf $i$ and bin $k$ factors into
+$\Delta t (f_i\rho_{g,i} v_{{\rm th},i})[\rho_{d,k}/(a_k\rho_{\bullet,k})]$,
+where $f_i$ is the gas volume fraction, $a_k$ the grain radius, and $\rho_{\bullet,k}$ the solid density.
+Two weighted velocities therefore suffice for the coupled solve. The work grows linearly with the sum of the leaf and bin counts.
+The heating includes the variance of final grain velocities about their common target.
+
+A \currentguide{benchmark/amr_dust_slip/README.md}{two-size wave} illustrates the remaining spatial error.
+With displaced refined regions on two $12^3$ base meshes, 24 steps to $t=1/16$ gave a damping rate of 0.25266 against a linear prediction of 0.04091.
+A control that preserved the within-bin velocity dispersion in complete fine-dust groups reduced this rate to 0.24098.
+The control still damped nearly six times too fast. The production option to average drag over a gas volume remains restricted to one size.
+
+\runin{Radiative work}
+For stationary scatterers the pressure opacity is $\kappa_k=3[Q_{{\rm abs},k}+(1-g_k)Q_{{\rm sca},k}]/(4a_k\rho_{\bullet,k})$, with optical efficiencies $Q$ and mean scattering cosine $g$ \citep[Equation~12]{mckinnon}.
+Let $\vect H=\vect F/c$, $R=c/\Rhat$, and let angle brackets denote a volume average on radiation cell $j$ or dust cell $d$.
+With $\chi_j=\langle\sum_k\rho_k\kappa_k\rangle_j$, the gray source step gives
+\begin{equation}\label{eq:dustpressure}
+ \vect H'_j=\frac{\vect H_j}{1+c\Delta t\,\chi_j/R},\qquad
+ \Delta\vect p_{dk}=\rho_{dk}\kappa_k\Delta t\langle\vect H'\rangle_d .
+\end{equation}
+The radiation energy debit uses the midpoint momentum after summing all incident impulses,
+\begin{equation}\label{eq:dustwork}
+ E_j-E'_j=\frac{\Delta t}{R}\vect H'_j\cdot
+ \left\langle\sum_k\kappa_k(\vect p_k+\tfrac12\Delta\vect p_k)\right\rangle_j .
+\end{equation}
+Summing over intersections recovers the change in grain kinetic energy, even if opposing beams cancel within a dust cell.
+The split step applies drag afterward. Absorbed energy is immediately re-emitted into the same gray field. The model omits grain temperature and velocity-dependent radiation drag.
+The \currentguide{include/amr_dust_radiation.hpp}{distributed source} exchanges seven doubles per tile for finer radiation or eight otherwise, independent of bin count. This is a synchronized exchange between two resident meshes. It does not advance a common three-mesh checkpoint clock.
+
+\runin{Isotope inventories}
+The equilibrium solver extends the oxygen chemistry of Section~\ref{sec:cold} to OD, HDO, and D$_2$O.
+It can also include the singly charged ions of CO, OH, water, and hydronium, with separate controls for their deuterated forms.
+The hydrogen and deuterium balances count nuclei separately. A water molecule with one deuteron draws one nucleus from each inventory.
+The \currentguide{src/saha_inventory.ipp}{coupled solve} eliminates the carbon and oxygen inventories at fixed free isotope fractions and electron potential.
+The deuterated hydronium partition sums and binding shifts are estimates. These equilibrium abundances do not determine reaction times.
+
+\subsection{Radiation on Fixed and Adaptive Grids}\label{sec:adaptive_light}
+\runin{Different tests for different geometries}
+Thirteen new radiation assignments bring the \currentguide{benchmark/amr_coverage.json}{distributed AMR inventory} to 135 common and 10 dedicated checks.
+One adds $\M{4}$ to the Cartesian homogeneous emitter in Section~\ref{sec:dispatch}. The fixed, synchronized CPU grid has one $2{:}1$ refinement level.
+Sending 25 independent double-precision moments per donor costs 200 bytes. Reconstructing the 21 fifth moments at the receiver saves 168 additional bytes and serves all three directions.
+In the six-step comparison on one to three localities, the maximum absolute leaf discrepancy was $\pow{4.44}{-16}$ on patches and $\pow{3.89}{-16}$ on octrees.
+Both calculations used the same closure.
+
+The other twelve assignments cover Cartesian and radial equilibrium spheres and radial thermal heating and cooling, each at $\M{1}$ through $\M{3}$.
+For the scattering Cartesian sphere, the increase in $R\int E\,\dif V$ plus the signed outward energy integrated over the six faces equals the injected energy $0.01t$.
+The radial equilibrium problem instead uses the fraction of the Gaussian power inside the outer radius.
+The \currentguide{src/amr_ensman.hpp}{thermal shell solver} exchanges only $N+1$ moments in each direction at an owner cut for $\M{N}$. Material and opacity remain local.
+The heating experiment supplies $10^{38}\,\mathrm{erg\,s^{-1}}$ at the center. Cooling has no central source.
+The budget includes gas heat and radiation escape at $2.5\times10^{14}\,\mathrm{cm}$.
+At fixed density the implicit material equation reduces to $T+aT^4=b$. An independent bisection test checks this root on shells of unequal widths.
+
+\runin{What a diffusion tolerance controls}
+The adaptive CPU multigroup flux-limited diffusion solver supports periodic and reflecting boundaries.
+For one band with frozen coefficients, write the system matrix as $V+L$, where $V$ is diagonal in cell volumes and $L$ is a graph Laplacian with nonnegative conductances.
+At a cell of largest absolute error the Laplacian term has the sign of the error or vanishes.
+Thus the residual $\vect r$ bounds the error by $\max_i |r_i|/V_i$.
+The exact discrete solution is bounded below by the smallest positive input energy.
+If $C$ is the ratio of the largest to the smallest input energy over all cells and bands, then a requested pointwise relative error $p$ gives the sufficient stopping rule
+\begin{equation}\label{eq:bandbound}
+ \frac{\|\vect r\|_{V^{-1}}}{\|\vect E^n\|_V}
+ \leq \min\left(\tau_0,\frac{p}{C}\sqrt{\frac{V_{\min}}{V_{\rm tot}}}\right).
+\end{equation}
+Here $\|\vect x\|_V^2=\vect x^\mathsf{T} V\vect x$, $V_{\rm tot}$ is the domain volume, and $\tau_0$ is the configured tolerance.
+The \currentguide{src/fld_group_owner.cpp}{measured-contrast option} collects both extrema in an existing reduction and excludes gas heat.
+It rejects a zero input or a required tolerance below machine epsilon. Acceptance uses the recomputed residual.
+The estimate excludes roundoff, the material source, remapping, and error accumulation over many steps.
+The four-band checkpoint test changes the locality count from one to three, then two, then one, with $p=\pow{5}{-10}$.
+
+\runin{Streaming and diffusion}
+The hybrid Monte Carlo and diffusion driver allows planar cuts on a uniform CPU grid.
+If $f_i>0$ is the diffusive volume fraction, the unknown $\sqrt{f_i}E_i$ makes the off-diagonal coupling $-K_{ij}/\sqrt{f_if_j}$ symmetric for paired conductance $K_{ij}$.
+The distributed preconditioned conjugate gradient solve requests each needed remote value once per neighbor exchange.
+The coordinator retains the accepted fields and packet census.
+Adaptive tests exercise migration, packet conversion, and rollback after an exhausted solve. Level subcycling requires refinement.
+
+\subsection{From Particle Realizations to Sky Maps}\label{sec:sky}
+\runin{Common initial phases}
+For fixed box size and random seed, signed Fourier wavevectors now index the Gaussian draws for the density contrast and its time derivative.
+A change in resolution preserves the draws on shared retained modes. It can still change the quadratic second-order displacement through the extra short waves.
+The \currentguide{tests/test_lpt.cpp}{initialization test} compares common draws exactly between widths 64 and 128 and between 15 and 22.
+In distributed force evaluation the host interpolator can reuse the potential slab with one neighboring plane on either side.
+For a cloud crossing an owner boundary the left owner sends the partial normal acceleration. The right owner completes that sum in stencil order and computes both transverse components.
+
+\runin{Crossing times}
+The standalone dark matter driver can accumulate a past light cone for a comoving observer at the origin.
+In units with $c=1$, set $\chi(t)=\int_t^{t_{\rm obs}}\dif{t'}/a(t')$.
+For a periodic image indexed by $\vect n$, the \currentguide{src/lightcone.cpp}{crossing calculation} interpolates the unwrapped drift $\Delta\vect x$ linearly in conformal time,
+\begin{equation}\label{eq:crossing}
+ |\vect x_0+L\vect n+f\Delta\vect x|=(1-f)\chi(t_0)+f\chi(t_1),\qquad 0<f\leq1 .
+\end{equation}
+The half-open interval counts a shared endpoint once.
+At distance $0<r\leq L$, the particle adds $m/r^2$ to a nested HEALPix pixel \citep{healpix}.
+The output is an unsmoothed matter projection. It omits lensing.
+Double-precision sums are written as single-precision map segments. A complete map needs the segments preceding a restart as well as those produced afterward.
+
+\runin{Halo membership}
+The CPU adaptation of CosmicTiger's \currentguide{ROCKSTAR.md}{snapshot finder} uses the phase-space hierarchy of \citet{rockstar}.
+The default spatial link is $0.28L/N^{1/3}$ for $N$ equal-mass particles.
+Groups containing at least 20 particles undergo successive six-dimensional refinements using the 70th percentile of normalized nearest-neighbor distances.
+One binding pass uses isolated softened potentials and peculiar velocities. It retains a candidate with at least ten bound particles and at least half its membership bound.
+A spherical-overdensity mass can include particles assigned exclusively to a subhalo.
+In the fixed-epoch mixed run the finder rescales cold particle masses by $\Omega_m/\Omega_c$ and excludes gas from grouping and binding.
+The distributed driver streams six doubles per particle to the console for analysis. Descendant matching by greatest overlap starts anew after a restart.
+Synthetic clump tests check membership and potentials without establishing completeness of the cosmological halo mass function.
+
+\subsection{Constraints and Equilibrium in Relativistic Flows}\label{sec:balance}
+\runin{Weak fields}
+A periodic single-locality option adds a transverse shift $g_{0i}=b_i$ and a transverse traceless perturbation $h_{ij}^{\rm TT}$ to the spatial metric of the two-potential solver.
+For a retained Fourier mode let $P_{ij}=\delta_{ij}-k_i k_j/k^2$.
+With $T_{0i}=-J_i$ and $G=c=1$, the additional equations \citep[Equations~2.62--2.65]{weakgw} are
+\begin{equation}\label{eq:svt}
+ \Delta b_i=16\pi P_{ij}J_j,\qquad
+ (\partial_t^2-\Delta)h_{ij}^{\rm TT}=16\pi
+ (P_{im}P_{jn}-\tfrac12P_{ij}P_{mn})S_{mn}.
+\end{equation}
+The \currentguide{src/linear_gr_svt.cpp}{Fourier solver} symmetrizes the kinetic stress before projection. Isotropic pressure drops out.
+It omits the homogeneous mode and the Nyquist planes from these projections.
+Even for one spatial coordinate, the transverse plane has two dimensions.
+Each SSPRK3 stage updates the two wave polarizations and their velocities with the Valencia fluid and recomputes the elliptic constraints.
+The background is flat. Cosmological expansion and the contribution of the field energy to the source are absent.
+
+\runin{Preserving a stationary star}
+The stellar sequence in Table~\ref{tab:tovdrift} used the original update, with a numerical curl for the magnetized initial data.
+A discrete equilibrium test separates drift in that update from a response to a physical perturbation.
+Both stellar drivers now advance $L_h(U)-L_h(U_\star)$, following the equilibrium subtraction principle of \citet{balancedz}.
+The reference $U_\star$ is the projected spherical solution with the same atmosphere and zero velocity and magnetic field.
+The \currentguide{include/fo_ccz4_dg.hpp}{ADER update} applies the same spatial discretization to both states in the predictor, corrector, and subcell fallback.
+For the unmagnetized BSk24 star on meshes of width 8, 12, 16, and 20, the central density, lapse, and baryon mass stayed fixed to $t=2$.
+The initial Hamiltonian truncation error also persisted. Preserving the initial data cannot remove that error.
+
+The magnetized calculation now evaluates the curl of $C(-y,x,0)[\max(p-0.04p_c,0)]^2$ analytically.
+Here $p_c$ is the central pressure and $C$ sets the orthonormal central field to $10^{-4}$.
+This fixes the peak field across resolutions, while interpolation leaves finite discrete divergence.
+For the $1.4\,M_\odot$ model the electromagnetic energy retained at $t=2$ rose from 86.35\% to 99.98\% between widths 8 and 32.
+The maximum relative baryon mass change after correcting for the atmosphere was below $\pow{1.2}{-13}$.
+The central density response varied by several parts per million (Figure~\ref{fig:balanced}).
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=.97\linewidth]{figures/stellar_balance.pdf}
+\caption{Well-balanced GRMHD evolution of a BSk24 star. Left, signed central density change $10^6[\rho_c(2)/\rho_c(0)-1]$ for two initial magnetic fields constructed from the same vector potential. Right, initial rms divergence of the interpolated analytic field in code units. The divergence decreases on every refinement, while the magnitude of the density response peaks at width 16.}\label{fig:balanced}
+\end{figure}
+
+If the signed endpoint change has a leading error proportional to $N^{-p}$, the successive differences at widths 8, 12, and 16 imply $p=2.86$.
+At 12, 16, and 20 the differences change sign. The last triplet, 20, 24, and 32, gives $p=0.82$.
+The corresponding history estimates for the first and last triplets are 2.91 and 0.56.
+The field derivative jumps at the pressure cutoff and the number of subcell updates varies with resolution.
+The small endpoint drift therefore supplies no consistent third-order result.
+
+\runin{Orbital punctures}
+The \currentguide{benchmark/binary_inspiral.md}{orbital calculation} complements the head-on test of Section~\ref{sec:binary}.
+The equal-mass QC-0 data \citep{qcplunge} place bare masses of 0.453 at $x=\pm1.17$ with $P_y=\pm0.333$.
+In the puncture split of \citet{punctures}, the conformal factor is $\psi=1+\sum_i m_i/(2r_i)+u$.
+The two Bowen--York tensors add before the contraction in $\Delta u=-\widehat A_{ij}\widehat A^{ij}/(8\psi^7)$.
+All 58 first-order fields evolve on a stretched three-dimensional grid of $(2N)^3$ cells.
+
+At $t=23.52$ in code units the rms Hamiltonian constraint on $1.5\leq r\leq3$ was 0.01170, 0.01552, 0.01388, and 0.003828 for $N=32,40,48,64$.
+All three shell norms improved at each of the 48 noninitial samples on both of the last two refinements.
+The first refinement failed this test.
+Only $N=64$ passed the late common-surface area criterion, with nine consecutive accepted marginally outer trapped surfaces from $t=19.60$ to 23.52.
+These samples support a merger on the finest mesh. They do not establish a converged formation time or waveform.
+The separate \currentguide{benchmark/movie_review/stars/README.md}{binary neutron star visualizations} use cell-centered finite volumes without equilibrium subtraction. Their dense-center diagnostic measures matter near the origin and cannot identify a horizon.
+
+\subsection{Communication Order and Device Work}\label{sec:treecost}
+\runin{Multigrid reductions}
+Combining $A$ active slabs in a tree reduces the number of dependent hops from $A-1$ to $\lceil\log_2 A\rceil$ with the same $A-1$ sends.
+When the grid contracts, the CPU solver now assigns each coarser pair of planes to the first contributing locality.
+The isolated solver uses tree sums by default. The periodic solver retains ordered sums because regrouping additions can change a particle trajectory or a stopping decision. The CUDA path retains compact placement and ordered sums.
+
+In the \currentguide{benchmark/gravity_compare/qb_multigrid/trees.md}{four-node comparison}, enabling both changes reduced the median warm time including forces in all 30 cases.
+At $256^3$ and 64 workers the periodic time fell from 640.30 to 394.06~ms and the isolated time from 714.03 to 432.45~ms.
+The combined multigrid runs at this width were fastest with 32 workers.
+At $64^3$ periodic with 64 workers, changing only the sums took 26.48~ms compared with 28.85~ms for both changes.
+Each median uses three repeats. The comparison holds the coarse cutoff at 16.
+
+\runin{Reusing arithmetic}
+On one-way DG faces the CPU species solver skips unused traces. The CUDA mortar kernel can reuse the selected donor trace across normalization passes when the face fits the available storage.
+The isolated fast multipole kernel now vectorizes coefficient packing and unpacking while accumulating contributions to a repeated target in lane order.
+The separate block floating-point DG experiment reuses even terms between mirrored Lobatto points, rounding each output independently.
+For the serial $\M{1}$ DG diffusion step, sharing the pressure calculation across three directions cost 1536 extra bytes per worker. Across three meshes the paired median speedups were 1.150--1.157 on a shared MrCharlie host. All 16 pairs per mesh favored reuse. The comparison excludes regridding and output.
+
+\runin{The same workload on a different device}
+The A100 timings of Section~\ref{sec:controls} predate the specialization for compute capability 8.0.
+The \currentguide{benchmark/cuda_hydro/ader_ampere.md}{new planar predictor} pads shared rows and reuses the initial flux in the first sweep. Two independent 16-lane tasks share each warp for selected cell and face kernels.
+For 655,360 leaves, four pairs of processes gave median GPU times of 360.28 and 299.14~ms over four coarse intervals, a 17.0\% reduction with unchanged transfer counts and bytes.
+At 160 leaves the time rose from 0.955 to 0.964~ms.
+All 36 paired validation comparisons across nine sizes agreed byte for byte.
+An independent full-node sweep gave 297.09~ms on the A100 and 539.13~ms on 64 CPU workers at the largest size. Those separate samples do not enter the paired estimate.
+\FloatBarrier
