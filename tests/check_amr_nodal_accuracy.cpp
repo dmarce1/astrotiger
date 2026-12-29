@@ -44,6 +44,71 @@ Gas smooth(Problem problem, double x, double t) {
     return u;
 }
 
+// In a Q3 line the two interior receivers have five times the
+// endpoint weight. Embed this same budget in an interior row of a
+// tensor element. Payment can exhaust the donor exactly, although
+// 1 - (1 - .1) rounds two ulps below .1 in binary64.
+template <int D>
+bool donorTest() {
+    using State = nodal::detail::State<D>;
+    using Line = nodal::detail::Line<4>;
+    constexpr int first = D == 1 ? 0 : 4;
+    for (int test : {0, 1, 2}) {
+        double const scale = test ? 0x1p-800 : 1.;
+        double const floor = .1 * scale;
+        double const donor = test == 2 ? 1. : scale;
+        std::array<State, D == 1 ? 4 : 16> low{}, update{};
+        for (int i = 0; i < int(low.size()); ++i) {
+            double const v = i == first          ? donor :
+                i == first + 1 || i == first + 2 ? .01000000000000001 * scale :
+                                                   floor;
+            low[i].setDensity(v);
+            low[i].setTau(v);
+            low[i].setEnergy(1.);
+        }
+        nodal::detail::InitialBounds bounds;
+        bounds.lower = {floor, .1, floor};
+        nodal::Statistics stats;
+        nodal::detail::boundedUpdate<4>(bounds, low, update, 1., stats);
+        if (stats.boundRepairs != 1 || stats.boundFailures)
+            return false;
+        double change = 0;
+        for (int i = 0; i < int(low.size()); ++i) {
+            auto const& u = update[i];
+            double const rho = u.getDensity();
+            if (!(rho >= floor && std::isfinite(1. / rho)) || u.getTau() != rho ||
+                u.getEnergy() != 1. || (test != 2 && rho != floor))
+                return false;
+            double const w = .5 * Line::weights[i % 4] * (D == 1 ? 1. : .5 * Line::weights[i / 4]);
+            change += w * (rho - low[i].getDensity());
+        }
+        if (!(std::abs(change) <= std::numeric_limits<double>::epsilon() * donor))
+            return false;
+    }
+    return true;
+}
+
+// The energy spacing at K=2^49 is 1/8. A requested 0.15 of
+// thermal energy rounds to 0.125. The represented pressure is positive,
+// but the candidate misses its target by one sixth. Roll back all fields.
+bool pressureTest() {
+    std::array<Gas, 16> low{}, update{};
+    for (auto& u : low) {
+        u.setDensity(1.);
+        u.setEnergy(1.);
+        u.setTau(1.);
+    }
+    low[0].setMomentum(0, 0x1p25);
+    low[0].setEnergy(0x1p49 + .15);
+    low[1].setTau(.49);
+    nodal::detail::InitialBounds bounds;
+    bounds.lower = {1., .1, .5};
+    nodal::Statistics stats;
+    nodal::detail::boundedUpdate<4>(bounds, low, update, 1., stats);
+    return !stats.boundRepairs && stats.boundFailures == 1 && update == low &&
+        std::abs(stats.maxBoundShortfall - 1. / 6) < 1.e-15;
+}
+
 // Exercise a deficient FV node and a cell that cannot pay its deficit.
 // The latter must return the positive FCT state without adding material.
 bool repairTest() {
@@ -178,7 +243,7 @@ bool compare() {
 }    // namespace
 
 int main() {
-    bool ok = repairTest();
+    bool ok = repairTest() && donorTest<1>() && donorTest<2>() && pressureTest();
     std::printf("repair and insufficient budget valid=%d\n", int(ok));
     ok &= compare<RiemannSolver::llf>();
     ok &= compare<RiemannSolver::hllc>();
