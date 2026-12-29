@@ -86,6 +86,27 @@ void periodic() {
         "Stable tags across representations");
 }
 
+void separateFofHosts() {
+    // The smaller clump lies inside the larger virial sphere but beyond
+    // the default FOF link (0.28 / 4). Translate the pair across the seam.
+    constexpr double separation = 0.078125;
+    std::vector<Particle> rows(64, {{0., 0.5, 0.5}, {}, 1. / 64});
+    for (double const x : {0.25, 0.96875}) {
+        for (std::size_t i = 0; i < rows.size(); ++i)
+            rows[i].position[0] = i < 44 ? x : std::fmod(x + separation, 1.);
+        auto const c = rockstar::find(rows, frame, 1.);
+        require(c.halos.size() == 2, "Expected two cold clumps");
+        auto const &large = c.halos.at(c.member[0]);
+        auto const &small = c.halos.at(c.member[44]);
+        require(large.fof != small.fof && large.rVir > separation,
+            "Expected SO containment across separate spatial groups");
+        require(large.host == none && small.host == none,
+            "Host assignment crossed an outer FOF boundary");
+        near(large.mVir, 44. / 64, "Large halo mass crossed an outer FOF boundary");
+        near(small.mVir, 20. / 64, "Small halo mass crossed an outer FOF boundary");
+    }
+}
+
 void phaseAndHistory() {
     std::vector<Particle> rows(64, {{0.25, 0.25, 0.25}, {}, 1.});
     auto const initial = rockstar::find(rows, frame, a);
@@ -163,6 +184,7 @@ void output() {
 
 int main() {
     periodic();
+    separateFofHosts();
     phaseAndHistory();
     output();
 }
