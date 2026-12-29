@@ -46,7 +46,12 @@ struct Fingerprint {
 };
 
 char const *names[] = {"base", "pair", "small", "cut32", "four", "small32",
-    "pre", "post", "one", "thin", "fine"};
+    "skip64", "skip128", "skipPair", "pre", "post", "one", "thin", "fine",
+    "onePair", "finePair", "skipOne", "skipFine"};
+constexpr std::array screen{halo::pair, halo::small, halo::cut32, halo::four, halo::small32,
+    halo::pre, halo::post, halo::one, halo::thin, halo::fine};
+constexpr std::array follow{halo::pair, halo::skip64, halo::skip128, halo::skipPair, halo::one,
+    halo::fine, halo::onePair, halo::finePair, halo::skipOne, halo::skipFine};
 
 struct Case {
     int n, peers, nodes, reps;
@@ -189,9 +194,13 @@ int hpx_main() {
             Case test{width, peers, nodes, reps, isolated};
             test.measure(halo::base);
 #ifndef HALO_REFERENCE
-            if (peers > 1 && !setting("MG_BASE"))
-                for (int j = 1; j < halo::modes; ++j)
-                    test.measure(halo::Mode(setting("MG_REVERSE") ? halo::modes - j : j));
+            if (peers > 1 && !setting("MG_BASE")) {
+                auto modes = setting("MG_FOLLOW") ? follow : screen;
+                if (setting("MG_REVERSE"))
+                    std::ranges::reverse(modes);
+                for (auto mode : modes)
+                    test.measure(mode);
+            }
 #endif
         }
     } catch (std::exception const &e) {

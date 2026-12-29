@@ -47,10 +47,8 @@ code = edit(code, '        smooth<isolated>(level, 2);',
 code = edit(code, 'smooth<isolated>(level, 2, fixed != 0);',
             'smooth<isolated>(level, halo::sweeps(level.slabs.n, level.slabs.active, n, true), fixed != 0);')
 code = edit(code, 'm <= threshold ? 1 : std::min(count, m / 2)',
-            'm <= threshold ? 1 : std::min(count, m / (halo::mode == halo::four ? 4 : 2))')
-code = enter(code, "void smooth(Level", """bool const small = halo::mode == halo::small || halo::mode == halo::small32;
-        if (!fixed && level.slabs.active > 2 &&
-            (halo::mode == halo::pair || (small && level.slabs.n <= 64))) {
+            'm <= threshold ? 1 : std::min(count, m / halo::planes(m))')
+code = enter(code, "void smooth(Level", """if (!fixed && level.slabs.active > 2 && halo::fuse(level.slabs.n)) {
             for (int sweep = 0; sweep < sweeps; ++sweep)
                 paired<isolated>(level);
             return;

@@ -7,7 +7,9 @@ from pathlib import Path
 from statistics import median
 import sys
 
-modes = "base pair small cut32 four small32 pre post one thin fine".split()
+screen = "base pair small cut32 four small32 pre post one thin fine".split()
+follow = "base pair skip64 skip128 skipPair one fine onePair finePair skipOne skipFine".split()
+exact = set(screen[:6] + follow[:5])
 phases = "faces wait_faces replay down wait_down up wait_up parked local".split()
 costs = [kind + "_" + name for kind in ("halo", "down", "up", "rest")
          for name in ("sends", "bytes", "cross", "cross_bytes")]
@@ -21,7 +23,7 @@ def require(ok, where):
         raise ValueError(where)
 
 
-def read(path, nodes, ranks, width, probe):
+def read(path, nodes, ranks, width, probe, modes):
     slots, cpus, hosts = set(), set(), {}
     for line in path.with_suffix(".err").read_text().splitlines():
         if line.startswith("MG_SITE "):
@@ -95,16 +97,42 @@ def breakdown(rows, ranks, result):
     return levels, all_levels
 
 
-def analyze(root, placement):
+def check_links(base, levels, result):
+    # All tested partitions are dyadic. Each departing slab has exactly
+    # one parent and needs a slice with two extra ghost planes on return.
+    p, n, mode = base["ranks"], base["width"], base["mode"]
+    cycles = result["cycles"]
+    isolated = base["bc"] == "isolated"
+    widths = sorted((w for w in levels if w), reverse=True)
+    require(widths[0] == n and widths[-1] == (64 if mode in ("cut32", "small32") else 32), base)
+    lost = 0
+    for i, w in enumerate(widths):
+        row = levels[w]
+        links = row["halo_sends"] // row["rounds"]
+        active = links // 2 + int(isolated)
+        require(active == p - lost and links == 2 * (active - int(isolated)), (base, w))
+        require(row["halo_sends"] == links * row["rounds"], (base, w))
+        require(row["down_sends"] == row["up_sends"] and row["down_sends"] % cycles == 0, base)
+        lost += row["down_sends"] // cycles
+        plane = (w // 2)**2 * 8
+        require(row["down_bytes"] == row["down_sends"] * plane * (w // (2 * active)), (base, w))
+        require(row["up_bytes"] == row["down_bytes"] + row["up_sends"] * 2 * plane, (base, w))
+        if i:
+            require(w * 2 == widths[i - 1], base)
+        row["owners"] = active
+    require(lost == p - 1, ("departing owners", base))
+
+
+def analyze(root, placement, modes):
     nodes, ranks, width = placement
     out, parts, untraced = [], [], {}
     for program in ("plain", "probe"):
         path = root / f"{nodes}_{ranks}_{width}_{program}.csv"
-        groups = read(path, *placement, program == "probe")
+        groups = read(path, *placement, program == "probe", modes)
         for bc, mode, sample in sorted(groups):
             if sample:
                 continue
-            base = dict(nodes=nodes, ranks=ranks, width=width, bc=bc, mode=mode)
+            base = dict(study="screen" if modes is screen else "follow", nodes=nodes, ranks=ranks, width=width, bc=bc, mode=mode)
             checks, peak = [], []
             for r in range(3 if program == "plain" else 6):
                 values, t = trial(groups[bc, mode, r], ranks)
@@ -118,7 +146,7 @@ def analyze(root, placement):
             ref, samples = untraced[bc]
             if mode == "base":
                 require(result == ref, ("instrumented reference", base))
-            if mode in modes[:6]:
+            if mode in exact:
                 for key in ("residual", "cycles", "digest", "phi", "force"):
                     require(result[key] == ref[key], ("exact path", base, key))
             for key in ("phi", "force"):
@@ -128,6 +156,7 @@ def analyze(root, placement):
             pick = 1 + 2 * traced.index(median(traced))
             trace = groups[bc, mode, pick]
             levels, sums = breakdown(trace, ranks, result)
+            check_links(base, levels, result)
             mean = sum(r[3] for r in trace.values()) / ranks
             remainder = mean - sum(sums[key] for key in phases if key != "local")
             require(remainder >= 0, ("overlap", base))
@@ -153,10 +182,18 @@ def save(name, rows):
 
 def main():
     results, levels = [], []
-    for placement in cases:
-        rows, parts = analyze(Path(sys.argv[1]), placement)
-        results.extend(rows)
-        levels.extend(parts)
+    for path, modes in ((sys.argv[1], screen), (sys.argv[2], follow)):
+        for placement in cases:
+            if modes is follow and (placement[0] == 1 or placement[1] == 16):
+                continue
+            rows, parts = analyze(Path(path), placement, modes)
+            results.extend(rows)
+            levels.extend(parts)
+    signatures = {}
+    for r in results:
+        key = (r["ranks"], r["width"], r["bc"], r["mode"])
+        signature = tuple(r[k] for k in ("cycles", "residual", "digest", "rounds", "sends", "bytes"))
+        require(signatures.setdefault(key, signature) == signature, ("placement mismatch", key))
     save("samples.csv", results)
     save("levels.csv", levels)
 
