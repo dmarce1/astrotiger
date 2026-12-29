@@ -31,6 +31,11 @@ struct Grid {
     GRRAD_INLINE size_t trace(size_t i) const {
         return (i / step[0] / cells[0]) * (nodes / order[0]) + i % nodes / order[0];
     }
+    GRRAD_INLINE size_t tracePoint(size_t i) const {
+        auto const face = plane(), across = nodes / order[0], side = i / face;
+        auto const cell = (i % face / across) * cells[0] + side * (cells[0] - 1);
+        return cell * nodes + (i % across) * order[0] + side * (order[0] - 1);
+    }
     GRRAD_INLINE size_t neighbor(size_t i, int d, bool plus) const {
         size_t const s = step[d], n = cells[d], x = (i / s) % n;
         size_t const across = (order[d] - 1) * stride[d];
