@@ -63,6 +63,86 @@ TEST(FoCcz4, DampingAndSignalSpeeds) {
     EXPECT_THROW(p.validate(), std::invalid_argument);
 }
 
+TEST(FoCcz4, ExtremeGeometryCurvature) {
+    // (12e-g) with K=3t and diagonal shear (2,-1,-1)t. Both terms
+    // in 2K^2/3 - A_ij A^ij exceed double, but cancel exactly.
+    constexpr double t = 0x1p512;
+    auto u = minkowski();
+    u[logAlpha] = std::log(1. / 16);
+    u[K] = 3 * t;
+    u[at(0, 0)] = 2 * t;
+    u[at(1, 1)] = u[at(2, 2)] = -t;
+    double const v = (std::exp(u[logAlpha]) * t) * t;
+    auto const r = rhs(u, {});
+    EXPECT_DOUBLE_EQ(r[K], 9 * v);
+    EXPECT_EQ(r[theta], 0.);
+    EXPECT_DOUBLE_EQ(r[at(0, 0)], -2 * v);
+    EXPECT_DOUBLE_EQ(r[at(1, 1)], -5 * v);
+    EXPECT_DOUBLE_EQ(r[at(2, 2)], -5 * v);
+    EXPECT_DOUBLE_EQ(r[logAlpha], -3 * (v / t));
+    EXPECT_DOUBLE_EQ(r[logPhi], v / t);
+    EXPECT_DOUBLE_EQ(r[metric(0, 0)], -4 * (v / t));
+}
+
+TEST(FoCcz4, ExtremeGeometrySmallLapse) {
+    auto u = minkowski();
+    u[logAlpha] = std::log(0x1p-192);
+    u[K] = 0x1p600;
+    u[theta] = 0x1p598;
+    Parameters p;
+    p.k0 = -0x1p599;
+    p.k1 = 0x1p598;
+    double const a = std::exp(u[logAlpha]);
+    double const v = (a * u[K]) * u[K];
+    auto const r = rhs(u, {}, p);
+    EXPECT_DOUBLE_EQ(r[logAlpha], -a * u[K]);
+    EXPECT_DOUBLE_EQ(r[K], (5. / 16) * v);
+    EXPECT_NEAR(r[theta] / v, -1. / 24, 1.e-15);
+}
+
+TEST(FoCcz4, ExtremeGeometryShift) {
+    // The two unrepresentable products in each entry of B^2 cancel.
+    constexpr double t = 0x1p512;
+    auto u = minkowski();
+    u[B(0, 0)] = u[B(0, 1)] = t;
+    u[B(1, 0)] = u[B(1, 1)] = -t;
+    u[beta] = 0.5;
+    u[driver] = t;
+    Parameters p;
+    p.frozenShift = false;
+    p.f = 0.5;
+    p.eta = t / 4;
+    State expected{};
+    expected[metric(0, 0)] = 2 * t;
+    expected[metric(1, 1)] = -2 * t;
+    expected[beta] = t;
+    expected[beta + 1] = t / 2;
+    expected[driver] = -0x1p1022;
+    EXPECT_EQ(rhs(u, {}, p), expected);
+}
+
+TEST(FoCcz4, ExtremeGeometryDerivatives) {
+    // For d_x P_x = d, Ricci = diag(2,1,1)d. Exercise the derivative
+    // trigger alone before cancelling R against the shear norm.
+    auto u = minkowski();
+    u[logAlpha] = std::log(1. / 8);
+    Gradient du{};
+    du[0][P] = 0x1p1023;
+    double const v = std::exp(u[logAlpha]) * du[0][P];
+    auto const r = rhs(u, du);
+    EXPECT_DOUBLE_EQ(r[K], 4 * v);
+    EXPECT_DOUBLE_EQ(r[theta], 2 * v);
+    EXPECT_NEAR(r[at(0, 0)] / v, 2. / 3, 1.e-15);
+    auto const face = normalProduct(u, du[0], 0);
+    for (std::size_t i = 0; i < r.size(); ++i) {
+        EXPECT_EQ(face[i], -r[i]) << i;
+    }
+    u[at(0, 0)] = 0x1p512;
+    u[at(1, 1)] = -0x1p512;
+    EXPECT_EQ(rhs(u, du)[theta], 0.);
+    EXPECT_EQ(constraints(u, du).hamiltonian, 0.);
+}
+
 TEST(FoCcz4, OrderingModesAndTraceGradient) {
     Parameters p;
     p.frozenShift = false;
