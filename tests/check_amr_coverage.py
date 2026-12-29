@@ -85,6 +85,20 @@ class Coverage(unittest.TestCase):
                 coverage.tube_work(dict(state, **{key: "0"}), 10, True)
         coverage.tube_work(dict(state, remote_cf="0"), 10, False)
 
+    def test_periodic_budget(self):
+        values = dict(seam_faces=144)
+        for key in ("mx", "my", "mz", "mass", "energy", "Bx", "By", "Bz"):
+            values[key] = values["initial_" + key] = 1.
+            values["x0_" + key] = values["x1_" + key] = 0.
+            if key.startswith("B"):
+                values["cut_" + key] = 1.
+                values["offset_" + key] = 0.
+        values["offset_By"], values["By"] = .25, 1.25
+        coverage.check_periodic_mhd(values)
+        for key in ("offset_By", "cut_Bx", "x1_mx", "initial_energy", "mass", "seam_faces"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_periodic_mhd({**values, key: int(not values[key])})
+
     def test_mhd_tube_controls(self):
         for name in coverage.MHD_TUBES:
             volume = name.endswith("_3d")
@@ -101,10 +115,15 @@ class Coverage(unittest.TestCase):
                 state.update(cells=5760, remote_cells=2880, remote_updates=5760, remote_faces=896,
                              remote_cf=64, remote_transverse=832, halo_bytes=288512,
                              setup_bytes=6904, setup_buffers=2)
-            coverage.mhd_tube_work(state.copy(), volume)
+            end = ".1" if name == "current_sheet_3d" else ".02"
+            self.assertIn("--run.finalTime=" + end, flags)
+            periodic = name in coverage.PERIODIC_MHD
+            if periodic:
+                state.update(seam_faces=144, remote_seam=16)
+            coverage.mhd_tube_work(state.copy(), volume, periodic)
             for key in state.keys() - {"steps", "cells"}:
                 with self.subTest(name=name, key=key), self.assertRaises(ValueError):
-                    coverage.mhd_tube_work({**state, key: int(not state[key])}, volume)
+                    coverage.mhd_tube_work({**state, key: int(not state[key])}, volume, periodic)
 
     def test_physical_controls(self):
         for name in coverage.PHYSICAL:
