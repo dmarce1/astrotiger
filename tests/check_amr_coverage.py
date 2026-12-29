@@ -288,6 +288,23 @@ class Coverage(unittest.TestCase):
             with self.assertRaises(ValueError):
                 coverage.inspect(name, "rad", 24, log.replace("boundary_energy=2", "boundary_energy=-2"), counts)
 
+    def test_thermal_volume(self):
+        row = dict(x=-1.25e14, y=-1.25e14, z=-1.25e14, rho=3.e-21, vx=0, vy=0, vz=0,
+                   E=1, Hx=.1, Hy=.2, Hz=.3, gas_energy=4)
+        coverage.check_thermal_cell(row, 0, 2)
+        for bad in (dict(vz=1), dict(x=0), dict(rho=3.e-11), dict(E=.01), dict(gas_energy=0)):
+            with self.assertRaises(ValueError):
+                coverage.check_thermal_cell({**row, **bad}, 0, 2)
+        for name in coverage.THERMAL_VOLUME:
+            source = 2.5e40 if "heating" in name else 0
+            state = dict(initial_integral=1.e44, radiation_integral=1.e43, c_over_chat=2,
+                         source_integral=source, escape_integral=1.e41)
+            heat = 8.e43 + source - 1.e41
+            coverage.check_thermal_budget(state, name, 1.e43, heat, 250)
+            for key in ("source_integral", "initial_integral", "radiation_integral", "escape_integral", "c_over_chat"):
+                with self.assertRaises(ValueError):
+                    coverage.check_thermal_budget({**state, key: 1}, name, 1.e43, heat, 250)
+
     def test_volume_moments(self):
         for name in coverage.VOLUME_MOMENTS:
             expected = ["rad", 24, .0515] if name in coverage.GRAY_VOLUME else ["rad", 24]
@@ -299,6 +316,12 @@ class Coverage(unittest.TestCase):
                 else:
                     stop = "1e-9" if name.startswith("advected") else ".026"
                 self.assertIn("--run.finalTime=" + stop, flags)
+                self.assertIn("--output.interval=2", flags)
+            if name in coverage.THERMAL_VOLUME:
+                expected = ["rad", 12, .98]
+                flags = coverage.options(name, *self.cases[name])
+                self.assertIn("--run.finalTime=250", flags)
+                self.assertIn("--radiation.clightRsla=1", flags)
                 self.assertIn("--output.interval=2", flags)
             if name in coverage.OPTICAL_VOLUME:
                 expected = ["rad", 12]
