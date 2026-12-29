@@ -14,6 +14,7 @@
 #include "amr_ensman.hpp"
 #include "amr_equilibrium_sphere.hpp"
 #include "amr_planar_radiation.hpp"
+#include "amr_radiating_blast.hpp"
 #include "benchmark_slab.hpp"
 #include "constants.hpp"
 #include "ensman.hpp"
@@ -80,13 +81,8 @@ namespace {
                 shockOpacities(rho).chi :
                 (bulb ? kGaussianOpacities.chi : sphereOpacities(rho, absorption).chi);
             auto cell = scale.cell(state, chi);
-            // A free-streaming tail mixed with even a little isotropic emission
-            // must lie inside the finite polar quadrature cone in M2/M3. Preserve
-            // the prescribed luminosity and use a 1% angular margin there.
-            if (order >= 2 && problem == Case::blast && cell.u.h > 0.99 * cell.u.e) {
-                cell.u.e = cell.u.h / 0.99;
-                cell.u.p = cell.u.m1().flux(0)[0];
-            }
+            if constexpr (order >= 2)
+                if (problem == Case::blast) radial_blast::margin(cell);
             if constexpr (order == 3) {
                 // Seed Q from the same gray angular distribution as the
                 // lower moments, then evolve it independently.
@@ -259,13 +255,18 @@ namespace {
     }
 }    // namespace
 
-// Keep the shared planar HPX action in this translation unit only.
+// Keep the shared 1D HPX action in this translation unit only.
 void runPressureTubeAmr(Run const& run) {
     planar::adaptive(run, planar::Model::tube);
 }
 
 void runEnsman(Run const& run) {
     auto const problem = select(run.name);
+    if (problem == ensman::Case::blast &&
+        (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree")) {
+        planar::adaptive(run, planar::Model::blast);
+        return;
+    }
     if ((problem == ensman::Case::subcritical || problem == ensman::Case::supercritical) &&
         (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree")) {
         planar::adaptive(run, problem == ensman::Case::subcritical ?
