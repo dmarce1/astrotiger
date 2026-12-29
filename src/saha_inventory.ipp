@@ -34,6 +34,7 @@ namespace {
         Moment lih, lid, lihPlus, lidPlus;
         Moment co, oh, h2o, od, hdo, d2o;
         Moment coPlus, ohPlus, h2oPlus, h3oPlus;
+        Moment hcoPlus, dcoPlus;
         Moment odPlus, hdoPlus, d2oPlus, h2doPlus, hd2oPlus, d3oPlus;
         double freeCarbon = 1, freeOxygen = 1;
         double freeLi = 1;
@@ -91,6 +92,14 @@ namespace {
                 (4 * single + 0.5 * twice) * three;
         }
 
+        // Fractions in the carbon ladder at fixed free O. The same
+        // molecule is counted against its isotope, carbon and oxygen.
+        struct Formyl {
+            double hco, dco;    // Per O
+            double hHCO, dDCO;  // Per H, per D
+            double cCO, cHCO, cDCO;    // Per C (cCO includes CO+)
+        };
+
         struct Balance {
             double c, o;           // Free fractions of the C and O ladders
             double co, oh, water;  // Per O nucleus, including corresponding singly charged ions
@@ -102,6 +111,7 @@ namespace {
             double hydronium, hHydronium;    // H3O+ per O nucleus and its H nuclei per H
             double h2do, hd2o, d3o;    // Deuterated hydronium ions per O
             double hH2DO, dH2DO, hHD2O, dHD2O, dD3O;    // Bound H/H or D/D
+            Formyl f;
 
             double three() const {
                 return hydronium + h2do + hd2o + d3o;
@@ -114,24 +124,35 @@ namespace {
             }
 
             double hCount() const {
-                return oh + 2 * water + hdo + 3 * hydronium + 2 * h2do + hd2o;
+                return oh + 2 * water + hdo + 3 * hydronium + 2 * h2do + hd2o + c * f.hco;
             }
             double dCount() const {
-                return od + 2 * d2o + hdo + h2do + 2 * hd2o + 3 * d3o;
+                return od + 2 * d2o + hdo + h2do + 2 * hd2o + 3 * d3o + c * f.dco;
             }
             // Eliminate the free C and O fractions. The two diagonal
             // entries are variances of the respective isotope counts.
             void addSlopes(double& hx, double& hy, double& dx, double& dy) const {
                 hx += slope;
-                double const other = o + co * c + oh + water + hydronium;
-                dy += variance(other, dOD + dHDO + dH2DO, dD2O + dHD2O, dD3O, d2o + hd2o, d3o) / denominator;
-                hy += hHDO + hH2DO + 2 * hHD2O - boundH() * (dCount() / denominator);
-                dx += dHDO + 2 * dH2DO + dHD2O - boundD() * (hCount() / denominator);
+                // Eliminating C leaves only the free-carbon fraction
+                // of each formyl ion coupled to the O row. The rest
+                // exchanges within the CO / HCO+ / DCO+ group.
+                double const other = o + (co + f.hco) * c + oh + water + hydronium;
+                dy += variance(other, dOD + dHDO + dH2DO + c * f.dDCO, dD2O + dHD2O, dD3O,
+                    d2o + hd2o, d3o) / denominator + f.dDCO * (f.cCO + f.cHCO);
+                hy += hHDO + hH2DO + 2 * hHD2O - f.hHCO * f.cDCO -
+                    (boundH() + c * f.hHCO) * (dCount() / denominator);
+                dx += dHDO + 2 * dH2DO + dHD2O - f.dDCO * f.cHCO -
+                    (boundD() + c * f.dDCO) * (hCount() / denominator);
             }
         };
         double carbon, oxygen, hydrogen, kCO, kOH, kWater;
         double deuterium = 0, kOD = 0, kHDO = 0, kD2O = 0, kHydronium = 0;
         double kH2DO = 0, kHD2O = 0, kD3O = 0;
+        double kHCO = 0, kDCO = 0;
+
+        bool formyl() const {
+            return kHCO > 0 || kDCO > 0;
+        }
 
         Balance at(double x, double y = 0) const {
             double const a = kOH * x, b = kWater * x * x;
@@ -140,15 +161,17 @@ namespace {
             double const j = kH2DO * x * x * y, l = kHD2O * x * y * y, p = kD3O * y * y * y;
             double const s = 1 + hydrogen * (a + b + g) +
                 deuterium * (d + e + hydrogen * m + hydrogen * (hydrogen * j + deuterium * l) + p);
+            // All three carbon channels use one C and one O each.
+            double const K = kCO + hydrogen * x * kHCO + deuterium * y * kDCO;
             // c = 1/(1 + K O o), 1 = o (s + K C c).
             // The quadratic for o is K O s o^2 + [s + K(C-O)] o = 1.
             // Take C-O first and use the noncancelling root on each side
             // of C/O=1, even when essentially all carbon is bound.
-            double const linear = std::fma(kCO, carbon - oxygen, s);
-            double const quadratic = kCO * oxygen * s;
+            double const linear = std::fma(K, carbon - oxygen, s);
+            double const quadratic = K * oxygen * s;
             double const root = std::sqrt(std::fma(linear, linear, 4 * quadratic));
             double const o = linear >= 0 ? 2 / (linear + root) : (root - linear) / (2 * quadratic);
-            double const c = 1 / (1 + kCO * oxygen * o);
+            double const c = 1 / (1 + K * oxygen * o);
             double const co = kCO * carbon * o * c;
             double const oh = hydrogen * a * o, water = hydrogen * b * o;
             double const hOH = oxygen * a * o, hWater = 2 * oxygen * b * o;
@@ -161,14 +184,21 @@ namespace {
             double const dH2DO = oxygen * hydrogen * hydrogen * j * o;
             double const hHD2O = oxygen * deuterium * deuterium * l * o;
             double const dHD2O = 2 * oxygen * hydrogen * deuterium * l * o;
-            double const other = o + co * c + od + d2o + d3o;
+            Formyl f{};
+            if (formyl()) {
+                double const hco = kHCO * x * c, dco = kDCO * y * c;
+                double const u = oxygen * o, v = carbon * o;
+                f = {hydrogen * hco * v, deuterium * dco * v, carbon * hco * u, carbon * dco * u,
+                    kCO * u * c, hydrogen * hco * u, deuterium * dco * u};
+            }
+            double const other = o + (co + f.dco) * c + od + d2o + d3o;
             double const hydronium = hydrogen * g * o, hHydronium = 3 * oxygen * g * o;
-            double const denominator = other + oh + water + hdo + hydronium + h2do + hd2o;
-            double const slope = variance(other, hOH + hHDO + hHD2O, hWater + hH2DO, hHydronium,
-                water + h2do, hydronium) / denominator;
+            double const denominator = other + oh + water + hdo + hydronium + h2do + hd2o + c * f.hco;
+            double const slope = variance(other, hOH + hHDO + hHD2O + c * f.hHCO, hWater + hH2DO,
+                hHydronium, water + h2do, hydronium) / denominator + f.hHCO * (f.cCO + f.cDCO);
             return {c, o, co, oh, water, hOH, hWater, denominator, slope,
                 od, hdo, d2o, hHDO, dHDO, oxygen * d * o, 2 * oxygen * e * o, hydronium, hHydronium,
-                h2do, hd2o, d3o, hH2DO, dH2DO, hHD2O, dHD2O, 3 * oxygen * p * o};
+                h2do, hd2o, d3o, hH2DO, dH2DO, hHD2O, dHD2O, 3 * oxygen * p * o, f};
         }
     };
 
@@ -215,6 +245,9 @@ namespace {
     // close the oxygen balance with a bracketed step in log z.
     bool isotopeFractions(Inventory const& h, Inventory const& d, double& x, double& y);
 
+    bool carbonFractions(Oxygen const& q, double freeO, Inventory& a, Inventory& b,
+        double& x, double& y, double& c);
+
     bool waterFractions(Inventory const& h, Inventory const& d, double& x, double& y) {
         auto const& q = *h.oxygen;
         double const H = q.hydrogen, D = q.deuterium, O = q.oxygen, C = q.carbon;
@@ -236,8 +269,13 @@ namespace {
             a.xyy += D * D * q.kHD2O * free;
             b.xxy += 2 * H * D * q.kHD2O * free;
             b.xxx += 3 * q.kD3O * free;
-            if (!(H >= D ? isotopeFractions(a, b, x, y) : isotopeFractions(b, a, y, x)))
+            double c = 1 / (1 + q.kCO * free);
+            if (q.formyl()) {
+                if (!carbonFractions(q, free, a, b, x, y, c))
+                    return false;
+            } else if (!(H >= D ? isotopeFractions(a, b, x, y) : isotopeFractions(b, a, y, x))) {
                 return false;
+            }
 
             auto const o = q.at(x, y);
             double const ratio = z / o.o;
@@ -246,15 +284,17 @@ namespace {
             // the residual. Otherwise the difference of nearly complete
             // inventories loses the trace free atoms and hydroxyls.
             double const excess = 2 * (O - C) - (H + D);
-            double const c = 1 / (1 + q.kCO * free);
+            double const ch = H * x * q.kHCO * free * c, cd = D * y * q.kDCO * free * c;
+            double const formyl = C * (ch + cd);
             double const traces = 2 * C * c + std::abs(excess) +
-                O * (2 * z + (o.oh + o.od + o.three()) * ratio);
+                O * (2 * z + (o.oh + o.od + o.three()) * ratio) + formyl;
             bool const saturated = traces < std::min(O, H + D);
             if (saturated) {
                 double const outside = H * h.total(x, y) + D * d.total(y, x);
-                // Subtracting the isotope balances from twice the O
-                // balance leaves a term (2 - 3) per hydronium ion.
-                r = O * (2 * z + (o.oh + o.od - o.three()) * ratio) - (excess + 2 * C * c) - outside;
+                // In 2(O-C) - H - D, each hydronium and each formyl
+                // ion has coefficient -1.
+                r = O * (2 * z + (o.oh + o.od - o.three()) * ratio) - (excess + 2 * C * c) -
+                    outside - formyl;
                 scale = traces + outside;
             }
             if (std::abs(r) <= 5.e-15 * scale)
@@ -262,10 +302,11 @@ namespace {
             (r > 0 ? high : low) = z;
 
             // Implicit response of the two polynomials to log z.
-            double const hx = x * a.diagonal(x, y), hy = y * a.cross(x, y);
-            double const dx = x * b.cross(y, x), dy = y * b.diagonal(y, x);
-            double const hz = o.boundH() * ratio;
-            double const dz = o.boundD() * ratio;
+            double const hf = C * x * q.kHCO * free * c, df = C * y * q.kDCO * free * c;
+            double const hx = x * a.diagonal(x, y) - hf * ch, hy = y * a.cross(x, y) - hf * cd;
+            double const dx = x * b.cross(y, x) - df * ch, dy = y * b.diagonal(y, x) - df * cd;
+            double const hz = o.boundH() * ratio + hf * c;
+            double const dz = o.boundD() * ratio + df * c;
             double const det = hx * dy - hy * dx;
             double const lx = (hy * dz - dy * hz) / det;
             double const ly = (dx * hz - hx * dz) / det;
@@ -273,7 +314,9 @@ namespace {
             if (saturated) {
                 double const dh = x * h.diagonal(x, y) * lx + y * h.cross(x, y) * ly;
                 double const dd = x * d.cross(y, x) * lx + y * d.diagonal(y, x) * ly;
-                slope = 2 * (free + C * c * (q.kCO * free * c)) +
+                double const exchange = ch * lx + cd * ly;
+                slope = 2 * (free + C * c * (q.kCO * free * c + ch + cd + exchange)) +
+                    formyl * (exchange - c) - C * exchange +
                     O * ratio * (o.oh * (1 + lx) + o.od * (1 + ly) -
                         o.hydronium * (1 + 3 * lx) - o.h2do * (1 + 2 * lx + ly) -
                         o.hd2o * (1 + lx + 2 * ly) - o.d3o * (1 + 3 * ly)) - H * dh - D * dd;
@@ -329,7 +372,7 @@ namespace {
 
     bool isotopeFractions(Inventory const& h, Inventory const& d, double& x, double& y) {
         if (h.oxygen)
-            return h.oxygen->deuterium > 0 || h.oxygen->kHydronium > 0 ?
+            return h.oxygen->deuterium > 0 || h.oxygen->kHydronium > 0 || h.oxygen->formyl() ?
                 waterFractions(h, d, x, y) : oxygenFractions(h, d, x, y);
         // As x grows the D root falls. The Schur complement of the
         // conservation Jacobian is positive. Bracket the unique root.
@@ -432,6 +475,20 @@ namespace {
             return false;
         }
     };
+
+    // At fixed free oxygen the carbon ladder is a single partner,
+    // just like helium. First fold CO and CO+ into the free-C weight
+    // c, then bind one H+ or D+ and recover the atomic C fraction.
+    bool carbonFractions(Oxygen const& q, double freeO, Inventory& a, Inventory& b,
+        double& x, double& y, double& c) {
+        double const h = q.kHCO * freeO * c, d = q.kDCO * freeO * c;
+        Hydrides const carbon{q.carbon * h, q.carbon * d, q.hydrogen * h, q.deuterium * d};
+        double fraction;
+        if (!carbon.solve(a, b, q.hydrogen >= q.deuterium, x, y, fraction))
+            return false;
+        c *= fraction;
+        return true;
+    }
 
     struct AtomicStages {
         double atom, ion, negative, scale;

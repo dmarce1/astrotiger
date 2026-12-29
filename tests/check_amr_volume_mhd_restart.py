@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 
 ENDS = {0: .08, 1: .2, 2: .5, 4: .2, 5: .2, 6: 10.}
+RETILE = (2, 4, 5)
+PEER = {0: 1, 1: 0, 2: 6, 6: 2, 4: 5, 5: 4}
 CELLS = 5760
 MASK = (1 << 64) - 1
 
@@ -101,7 +103,8 @@ def main():
     def run(writers, sites, mode):
         folder = root / ("chain" if mode == "chain" else str(writers))
         suffix = ".ct.second" if mode == "chain" else ".ct"
-        paths = {k: folder / f"{k}{suffix}" for k in ENDS}
+        kinds = RETILE if mode == "retile" else ENDS
+        paths = {k: folder / f"{k}{suffix}" for k in kinds}
         cmd = shlex.split(args.three if sites == 3 else args.launcher) if sites > 1 else []
         cmd += [driver, "--hpx:threads=1", "--hpx:use-process-mask"]
         if sites > 1:
@@ -110,31 +113,35 @@ def main():
         proc = subprocess.run(cmd, cwd=folder, env=dict(os.environ, APEX_DISABLE="1", OCTOII_CUDA="0"),
                               text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
         rows = [line for line in proc.stdout.splitlines() if line.startswith("PASS cold ")]
-        require(proc.returncode == 0 and len(rows) == len(ENDS), proc.stdout)
+        require(proc.returncode == 0 and len(rows) == len(kinds), proc.stdout)
         seen = set()
         steps = {}
         for line in rows:
             row = dict(item.split("=") for item in line.split()[2:])
             k = int(row["kind"])
-            require(k in ENDS and k not in seen and row["mode"] == mode, line)
+            require(k in kinds and k not in seen and row["mode"] == mode, line)
             seen.add(k)
             require(int(row["sites"]) == sites and int(row["cells"]) == CELLS
+                    and int(row["tiles"]) == (90 if mode == "retile" else 720)
                     and int(row["bytes"]) == paths[k].stat().st_size, line)
             t, steps[k] = float(row["time"]), int(row["steps"])
             if mode == "write":
                 donor, slot = int(row["donor"]), int(row["slot"])
                 require(steps[k] == 3 and t == inspect(paths[k], k, donor, slot, 3), line)
-                if sites == 3:
+                if sites > 1:
                     require(0 <= donor < CELLS and slot in (0, 3), line)
                     face_offsets[k] = 8 * (16 + 14 * donor + 9 + slot)
-            elif mode == "control":
+            elif mode in ("control", "retile"):
                 require(steps[k] == 9 and t == inspect(folder / f"{k}.ct.second", k, -1, -1, 9), line)
             elif mode in ("resume", "relay", "chain"):
                 require(t == ENDS[k] and steps[k] > 9, line)
                 if mode == "chain":
-                    require(int(row["prior_bytes"]) > 0 and int(row["prior_packets"]) > 0, line)
-                    require(int(row["detector"]) == face_readers[k]
-                            and int(row["boundary_detector"]) == boundary_readers[k], line)
+                    for key in ("prior_bytes", "prior_packets"):
+                        require(int(row[key]) > 0 if sites > 1 else int(row[key]) == 0, line)
+                    face = face_readers[k] if sites == 2 and args.three else sites - 1
+                    require(int(row["detector"]) == face, line)
+                    if sites == 2:
+                        require(int(row["boundary_detector"]) == boundary_readers[k], line)
             if mode == "reject":
                 require(t == steps[k] == int(row["halo"]) == int(row["packets"]) == 0, line)
                 detector = int(row["detector"])
@@ -183,30 +190,56 @@ def main():
                             for k in ENDS}
         reject(2, 2, boundary_offsets)
         reference = run(2, 1, "resume")
+        relayers = 3 if args.three else 2
         for writers, readers in ([(2, 2), (2, 3), (3, 2)] if args.three else [(2, 2)]):
-            require(run(writers, readers, "relay" if readers == 3 else "resume") == reference,
+            require(run(writers, readers, "relay" if readers == relayers else "resume") == reference,
                     f"{writers}->{readers}: accepted step count changed across owners")
 
-        if args.three:
-            # Compare both saved steps to one uninterrupted run. A new
-            # two-site process receives only the later three-site files.
-            (root / "1").mkdir()
-            run(1, 1, "control")
-            chain = root / "chain"
-            chain.mkdir()
-            for k in ENDS:
-                first = root / "2" / f"{k}.ct"
-                later = root / "2" / f"{k}.ct.second"
-                for path in (first, later):
-                    require(filecmp.cmp(path, root / "1" / path.name, shallow=False),
-                            f"{path}: mismatch with uninterrupted run")
-                clean = later.rename(chain / later.name)
-                for label, offsets in (("face", face_offsets), ("boundary", boundary_offsets)):
-                    copy = chain / f"{clean.name}.{label}"
-                    shutil.copyfile(clean, copy)
-                    damage(copy, offsets[k])
-            require(run(3, 2, "chain") == reference, "2->3->2 accepted step count changed")
-            print("PASS chain exact both cuts and late recovery", len(ENDS), flush=True)
+        # Compare both cuts with an uninterrupted run. For three periodic
+        # profiles a different tile size gives exactly the same global IDs.
+        (root / "1").mkdir()
+        run(1, 1, "control")
+        (root / "retile").mkdir()
+        run("retile", 1, "retile")
+        chain = root / "chain"
+        chain.mkdir()
+        for k in ENDS:
+            first = root / "2" / f"{k}.ct"
+            later = root / "2" / f"{k}.ct.second"
+            for path in (first, later):
+                require(filecmp.cmp(path, root / "1" / path.name, shallow=False),
+                        f"{path}: mismatch with uninterrupted run")
+                if k in RETILE:
+                    require(filecmp.cmp(path, root / "retile" / path.name, shallow=False),
+                            f"{path}: retiling changed the stream")
+            clean = later.rename(chain / later.name)
+            for label, offsets in (("face", face_offsets), ("boundary", boundary_offsets)):
+                copy = chain / f"{clean.name}.{label}"
+                shutil.copyfile(clean, copy)
+                damage(copy, offsets[k])
+
+            # Real, independently inspected streams of identical length.
+            # The two blasts even share the same mesh, gamma and end time.
+            size = clean.stat().st_size
+            for label, other in (("step", first), ("profile", root / "1" / f"{PEER[k]}.ct.second")):
+                require(other.stat().st_size == size, f"{other}: size differs from {clean}")
+                os.link(other, chain / f"{clean.name}.{label}")
+            with clean.open("rb") as src:
+                (chain / f"{clean.name}.short").write_bytes(src.read(16 * 8 - 1))
+            tail = chain / f"{clean.name}.tail"
+            shutil.copyfile(clean, tail)
+            with tail.open("r+b") as stream:
+                stream.truncate(size - 1)
+
+        for readers in ([2, 3] if args.three else [2]):
+            require(run(relayers, readers, "chain") == reference,
+                    f"2->{relayers}->{readers} accepted step count changed")
+        # Actually restart a B2 reader from the B4 writer where equivalent.
+        for k in ENDS:
+            name = f"{k}.ct.second"
+            (root / ("retile" if k in RETILE else "1") / name).replace(chain / name)
+        require(run(1, 1, "chain") == reference, "one-reader accepted step count changed")
+        print("PASS both cuts, retiled streams, six late vetoes and exact recovery", len(ENDS), flush=True)
 
 
 if __name__ == "__main__":

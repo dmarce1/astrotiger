@@ -1,6 +1,7 @@
 // Exercise a real process boundary. No state from the writing process is
 // available to the reader except the committed checkpoint on shared storage.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <exception>
@@ -56,7 +57,7 @@ static void exercise(Shock kind, std::string const& mode, Path const& path) {
     int donor = -1, slot = -1, detector = -1;
     FaceAudit::vote(kind, "layout", [&] {
         audit.map();
-        if (mode == "write" && distributed::sites() == 3) {
+        if (mode == "write" && distributed::sites() > 1) {
             // Choose an actual fine face that has to change owners in
             // both directions. Slot 3 is the low face, 0 the high face.
             for (std::size_t i = 1; i < g.layers.size() && donor < 0; ++i) {
@@ -65,13 +66,13 @@ static void exercise(Shock kind, std::string const& mode, Path const& path) {
                 if (left.n == right.n) continue;
                 auto const& fine = left.n > right.n ? left : right;
                 for (int id = fine.start; id < fine.start + fine.n * fine.n; ++id) {
-                    if (g.owner[id] != 2) continue;
+                    if (g.owner[id] != int(distributed::sites()) - 1) continue;
                     donor = id;
                     slot = left.n > right.n ? 0 : 3;
                     break;
                 }
             }
-            FaceAudit::expect(donor >= 0, "third owner has no fine subface");
+            FaceAudit::expect(donor >= 0, "last owner has no fine subface");
         }
         compare(audit, now, reference, false);
     });
@@ -86,7 +87,7 @@ static void exercise(Shock kind, std::string const& mode, Path const& path) {
         }, now.steps);
     };
 
-    bool const control = mode == "control";
+    bool const control = mode == "control" || mode == "retile";
     bool const relay = mode == "relay";
     bool const resume = mode == "resume" || relay;
     bool const chain = mode == "chain";
@@ -98,18 +99,29 @@ static void exercise(Shock kind, std::string const& mode, Path const& path) {
         // import must preserve evolved faces, wall fluxes and clock, even
         // after all the cell records have already been read successfully.
         while (now.steps < firstCut + 1) advance();
-        auto const bytes = g.bytes;
-        auto const packets = g.packets;
-        auto const veto = [&](Path const& damaged, int& owner) {
-            bool const accepted = restore(g, now, end, damaged, secondCut, -1, 0, &owner);
-            FaceAudit::vote(kind, "late rollback", [&] {
-                FaceAudit::expect(!accepted && owner >= 0 && g.bytes == bytes && g.packets == packets,
-                    "expected late single-owner rejection without halo traffic");
+        auto const traffic = [&] { return std::array{g.bytes, g.packets, g.planBytes, g.planPackets}; };
+        auto const before = traffic();
+        auto const veto = [&](char const* suffix, int* owner = nullptr) {
+            Path const damaged = second.string() + suffix;
+            bool failedHere = false;
+            bool const accepted = restore(g, now, end, damaged, secondCut, -1, 0, owner, &failedHere);
+            FaceAudit::vote(kind, suffix, [&] {
+                FaceAudit::expect(std::filesystem::exists(damaged) && !accepted &&
+                    (owner ? *owner >= 0 : failedHere), "expected late import rejection");
+                // The last open wall tile or periodic seam record belongs
+                // to the cell at the high corner, independent of site count.
+                if (owner == &history)
+                    FaceAudit::expect(history == g.owner.back(), "wrong boundary fault owner");
+                FaceAudit::expect(traffic() == before, "failed import changed halo traffic");
                 compare(audit, now, reference, true);
             });
         };
-        veto(second.string() + ".face", detector);
-        veto(second.string() + ".boundary", history);
+        veto(".face", &detector);
+        veto(".boundary", &history);
+        veto(".step");
+        veto(".profile");
+        veto(".short");
+        veto(".tail");
     } else if (reject || resume) {
         bool const accepted = restore(g, now, end, path, firstCut, reject ? -1 : audit.poison, audit.field, &detector);
         FaceAudit::vote(kind, "rollback", [&] {
@@ -154,10 +166,10 @@ static void exercise(Shock kind, std::string const& mode, Path const& path) {
     if (!distributed::rank())
         std::printf("PASS cold kind=%d mode=%s sites=%zu steps=%d time=%.17g cells=%zu bytes=%zu "
             "cf=%.0f seam=%.0f halo=%zu packets=%zu donor=%d slot=%d detector=%d "
-            "boundary_detector=%d prior_bytes=%zu prior_packets=%zu\n",
+            "boundary_detector=%d prior_bytes=%zu prior_packets=%zu tiles=%zu\n",
             int(kind), mode.c_str(), distributed::sites(),
             now.steps, now.time, g.owner.size(), length(g), stats[0], stats[1], g.bytes - priorBytes,
-            g.packets - priorPackets, donor, slot, detector, history, priorBytes, priorPackets);
+            g.packets - priorPackets, donor, slot, detector, history, priorBytes, priorPackets, g.tiles.size());
 }
 
 void run(std::string mode, std::string prefix) {
@@ -169,6 +181,14 @@ void run(std::string mode, std::string prefix) {
     a.subcycle = false;
     a.regridInterval = 0;
     a.distributed = distributed::sites() > 1;
+    if (mode == "retile") {
+        // On these periodic grids both tile sizes refine x slabs 4..7.
+        // Their cell and face indices coincide and neither has wall tiles.
+        a.blockSize = 4;
+        for (Shock kind : {Shock::ot, Shock::blast, Shock::axial})
+            exercise(kind, mode, Path(prefix) / (std::to_string(int(kind)) + ".ct"));
+        return;
+    }
     for (Shock kind : {Shock::brio, Shock::ryu, Shock::ot, Shock::blast, Shock::axial, Shock::sheet})
         exercise(kind, mode, Path(prefix) / (std::to_string(int(kind)) + ".ct"));
 }
@@ -182,7 +202,7 @@ int main(int argc, char** argv) {
     namespace po = hpx::program_options;
     po::options_description options("Cold 3D CT restart");
     options.add_options()("sites", po::value<int>()->required(), "Required localities")
-        ("operation", po::value<std::string>()->required(), "write, resume, reject, control, relay or chain")
+        ("operation", po::value<std::string>()->required(), "write, resume, reject, control, retile, relay or chain")
         ("prefix", po::value<std::string>()->required(), "Shared temporary directory");
     params.desc_cmdline = options;
     return hpx::init([](po::variables_map& vm) {
@@ -191,8 +211,9 @@ int main(int argc, char** argv) {
         int const sites = vm["sites"].as<int>();
         bool failed = sites != int(amr::distributed::sites()) || prefix.empty() ||
             !((mode == "write" && sites >= 1 && sites <= 3) || (mode == "control" && sites == 1) ||
-                (mode == "relay" && sites == 3) ||
-                (mode == "chain" && sites == 2) || mode == "resume" || mode == "reject");
+                (mode == "retile" && sites == 1) ||
+                (mode == "chain" && sites >= 1 && sites <= 3) || (mode == "relay" && (sites == 2 || sites == 3)) ||
+                mode == "resume" || mode == "reject");
         if (!failed) {
             std::vector<hpx::future<void>> pending;
             for (auto const& id : hpx::find_remote_localities())

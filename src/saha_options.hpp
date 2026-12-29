@@ -53,6 +53,8 @@ static void configureSaha(Options::Hydro& hydro, auto const& values, std::string
     if (hydro.sahaDeuteratedOxygenIons && !(hydro.sahaOxygenIons && hydro.sahaDeuteratedOxygen))
         throw std::invalid_argument("--hydro.sahaDeuteratedOxygenIons requires --hydro.sahaOxygenIons=true "
             "and --hydro.sahaDeuteratedOxygen=true");
+    if (hydro.sahaFormylIons && !hydro.sahaOxygenMolecules)
+        throw std::invalid_argument("--hydro.sahaFormylIons requires --hydro.sahaOxygenMolecules=true");
     if (hydro.sahaOxygenIons && !hydro.sahaOxygenMolecules)
         throw std::invalid_argument("--hydro.sahaOxygenIons requires --hydro.sahaOxygenMolecules=true");
     if (hydro.sahaDeuteratedOxygen && !hydro.sahaOxygenMolecules)
