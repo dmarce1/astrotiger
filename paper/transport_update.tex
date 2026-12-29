@@ -35,7 +35,7 @@ This tests the flux exchange early in the evolution. It does not establish conve
 
 \runin{Transport through a cut cell}
 The \latestcode{MCFLD.md}{adaptive MCFLD solver} can now follow packets on the GPU through a cell divided by a plane into streaming and diffusive regions.
-The host constructs the plane and open face polygons, computes the moving-frame acceptance and assembles the diffusion rows.
+At this revision the host constructed the cut geometry and assembled the diffusion rows. Section~\ref{sec:phaseparallel} describes the later device reconstruction.
 The device compares the plane crossing with the next face crossing and handles reflection, conversion and recoil.
 The physical checkpoint suffices to reconstruct the device data after a restart.
 Uniform meshes with cuts and distributed uniform runs retain CPU transport.
@@ -61,7 +61,7 @@ A damped Newton iteration uses a matrix-free linear solve. The solver limits a n
 An initially transparent band can thus absorb within the same step.
 
 Separate HPX owners can now use different grain orders for drag, transport and restart. The transfer uses radius and material density, with ties resolved by occurrence.
-Radiation and temperature exchange still require matching grain and opacity order. Gas--grain collisional heat exchange remains local.
+The restriction to matching grain and opacity order in radiation and temperature exchange was subsequently relaxed (Section~\ref{sec:phase}). Gas--grain collisional heat exchange remains local.
 
 \runin{Spectral exchange}
 In the gas and photon solver the \latestcode{src/multigroup.cpp}{bracketed temperature iteration} can bisect the ordered positive floating-point representations when Newton steps reduce the heat too slowly.
