@@ -20,16 +20,15 @@ inline bool gravityPatches(std::string_view name) {
     return name == "jeans_stable" || name == "jeans_unstable" || name == "gravitating_slab";
 }
 
-inline bool mhdTube(std::string_view name) {
-    if (name.ends_with("_3d"))
-        name.remove_suffix(3);
-    return name == "brio_wu" || name == "ryu_jones_2a";
+inline bool fixedMHD(std::string_view name) {
+    return name == "brio_wu" || name == "ryu_jones_2a" ||
+        name == "brio_wu_3d" || name == "ryu_jones_2a_3d" ||
+        name == "mhd_blast_3d" || name == "mhd_blast_axis_3d" || name == "current_sheet_3d" ||
+        name == "orszag_tang_3d";
 }
 
 inline bool finiteVolumeMHD(std::string_view name) {
-    return name == "brio_wu_3d" || name == "ryu_jones_2a_3d" || name == "mhd_rotor_3d" ||
-        name == "mhd_blast_3d" || name == "mhd_blast_axis_3d" || name == "current_sheet_3d" ||
-        name == "orszag_tang_3d";
+    return name == "mhd_rotor_3d" || (name.ends_with("_3d") && fixedMHD(name));
 }
 
 inline bool airTube(std::string_view name) {
@@ -183,6 +182,8 @@ inline void checkFixedMHD(std::string const &name, Options const &options, Run c
         throw std::invalid_argument(name + " AMR requires --amr.subcycle=false");
     if (a.regridInterval || a.batchCycles || a.partition != AmrPartition::level)
         throw std::invalid_argument(name + " AMR requires amr.regridInterval=0, amr.batchCycles=0 and amr.partition=level");
+    if (name == "current_sheet_3d" && run.width % 4)
+        throw std::invalid_argument(name + " AMR requires grid.cellsPerAxis divisible by four");
     int const limit = name.ends_with("_3d") ? 32 : 4096;
     if (run.width < 4 || run.width > limit || a.blockSize < 2 || a.blockSize % 2 || run.width % a.blockSize)
         throw std::invalid_argument(name + " AMR requires width 4-" + std::to_string(limit) +
