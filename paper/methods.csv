@@ -1,7 +1,7 @@
 Area,Implementation,Section,Section starts on page,Source at indicated revision
 Hydrodynamics,Newtonian Euler,3.1,5,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L891-L909
 Hydrodynamics,HLLC / HLLE,3.1,5,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L4125-L4139
-Hydrodynamics,Finite-volume WENO,2.3,3,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/WENO.md#L1-L16
+Hydrodynamics,Finite-volume WENO,2.3,4,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/WENO.md#L1-L16
 Hydrodynamics,SRHD,3.2,6,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L1369-L1404
 Hydrodynamics,Valencia GRHD,10.3,28,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3247-L3293
 Hydrodynamics,Euler + M1,6.5,20,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L2544-L2555
@@ -47,11 +47,11 @@ Stellar models,Contact binaries,8.5,25,https://github.com/dmarce1/octoII/blob/7a
 Stellar models,Bipolytropes,8.5,25,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/SCF.md#L65-L80
 Stellar models,Free surfaces,8.3,23,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L631-L658
 Stellar models,TOV stars,10.3,28,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L3439-L3462
-Dust,Pressureless fluid,4.3,8,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/DUST.md#L65-L78
-Dust,Epstein drag,4.3,8,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/DUST.md#L77-L92
-Dust,Drag heating,4.3,8,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/DUST.md#L126-L149
-Dust,Independent meshes,4.3,8,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/DUST.md#L28-L37
-Dust,Gas + dust + M1,4.3,8,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/DUST.md#L55-L63
+Dust,Pressureless fluid,4.3,9,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/DUST.md#L65-L78
+Dust,Epstein drag,4.3,9,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/DUST.md#L77-L92
+Dust,Drag heating,4.3,9,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/DUST.md#L126-L149
+Dust,Independent meshes,4.3,9,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/DUST.md#L28-L37
+Dust,Gas + dust + M1,4.3,9,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/DUST.md#L55-L63
 Light & matter,Gray exchange,6.2,16,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L1517-L1526
 Light & matter,Multigroup,6.3,17,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L1537-L1561
 Light & matter,Doppler shifts,6.3,17,https://github.com/dmarce1/octoII/blob/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6/README.md#L1618-L1649
@@ -145,3 +145,19 @@ Gravity,Vectorized isolated multipole packets,17.6,59,https://github.com/dmarce1
 Hydrodynamics,Block floating-point Lobatto experiment,17.6,59,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/benchmark/dg_bfp/README.md#L31-L45
 Radiation,Reusing the M1 pressure in three directions,17.6,59,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/benchmark/amr_radiation_moments/README.md#L439-L483
 GPU,Matched A100 planar ADER comparison,17.6,59,https://github.com/dmarce1/octoII/blob/15415489f61067a7bbdd18a6757ad9a474618b92/benchmark/cuda_hydro/ader_ampere.md#L82-L108
+Radiation,MCFLD transport selection (IMC / diffusion / hybrid),17.7,60,https://github.com/dmarce1/octoII/blob/51f470a6ff153a5414773fb007921560a7bdc78a/src/mcfld/run.cpp#L63-L69
+Radiation,Restart of the live packet census,17.7,60,https://github.com/dmarce1/octoII/blob/51f470a6ff153a5414773fb007921560a7bdc78a/src/mcfld/checkpoint.cpp#L223-L238
+Radiation,Hybrid checkpoint and ownership limits,17.7,60,https://github.com/dmarce1/octoII/blob/51f470a6ff153a5414773fb007921560a7bdc78a/MCFLD.md#L74-L96
+Dust,Grain temperature and multigroup M1 exchange,17.7,60,https://github.com/dmarce1/octoII/blob/51f470a6ff153a5414773fb007921560a7bdc78a/include/dust_thermal_hydro.hpp#L146-L179
+Dust,Thermal source across patch owners,17.7,60,https://github.com/dmarce1/octoII/blob/51f470a6ff153a5414773fb007921560a7bdc78a/include/amr_dust_thermal.hpp#L188-L236
+Dust,Local gas–grain collisional heat transfer,17.7,60,https://github.com/dmarce1/octoII/blob/51f470a6ff153a5414773fb007921560a7bdc78a/include/dust_collisions.hpp#L16-L47
+Chemistry,HCO⁺ and DCO⁺ equilibrium,17.7,60,https://github.com/dmarce1/octoII/blob/51f470a6ff153a5414773fb007921560a7bdc78a/src/saha_inventory.ipp#L149-L204
+Gravity,P³M mesh filter and short-range stencil,17.7,60,https://github.com/dmarce1/octoII/blob/51f470a6ff153a5414773fb007921560a7bdc78a/src/gravity_p3m_grid.hpp#L16-L59
+Dark matter,P³M periodic particle filter,17.7,60,https://github.com/dmarce1/octoII/blob/51f470a6ff153a5414773fb007921560a7bdc78a/include/gravity_p3m.hpp#L10-L24
+Dark matter,P³M softened pair kernel,17.7,60,https://github.com/dmarce1/octoII/blob/51f470a6ff153a5414773fb007921560a7bdc78a/include/dark_matter_p3m.hpp#L25-L65
+Dark matter,P³M gas and particle force split,17.7,60,https://github.com/dmarce1/octoII/blob/51f470a6ff153a5414773fb007921560a7bdc78a/README.md#L513-L533
+Stellar models,SCF surface quadrature,17.7,60,https://github.com/dmarce1/octoII/blob/51f470a6ff153a5414773fb007921560a7bdc78a/SCF.md#L136-L164
+Stellar models,Free mass ratio and Newton–GMRES,17.7,60,https://github.com/dmarce1/octoII/blob/51f470a6ff153a5414773fb007921560a7bdc78a/SCF.md#L176-L194
+Stellar models,Contact binary grid continuation,17.7,60,https://github.com/dmarce1/octoII/blob/51f470a6ff153a5414773fb007921560a7bdc78a/SCF.md#L239-L261
+AMR,Distributed nodal Euler,17.7,60,https://github.com/dmarce1/octoII/blob/51f470a6ff153a5414773fb007921560a7bdc78a/src/nodal_amr_workers.cpp#L249-L274
+AMR,Nodal RK refluxing and delayed ADER correction,17.7,60,https://github.com/dmarce1/octoII/blob/51f470a6ff153a5414773fb007921560a7bdc78a/src/nodal_amr_step.hpp#L512-L548

@@ -265,8 +265,15 @@ void header(File &file, GroupSetup const &setup, Epoch &epoch, double finalTime,
                 epoch.remaining == saved.remaining && epoch.patches == saved.patches, "inconsistent owners");
         epoch = saved;
         validate(setup, epoch, finalTime);
-        if (history) require(std::isfinite(history->initialMean) && history->initialMean > 0 &&
-            history->changes <= epoch.steps, "invalid FLD run history");
+        if (history) {
+            // Only scheduled regrids can increment the driver count. Initial
+            // sampling and repartition on restart do not. A validated pending
+            // regrid is at a positive step and has not yet changed the mesh.
+            auto const completed = epoch.steps - (epoch.remaining == 0);
+            auto const opportunities = a.levels && a.regridInterval ? completed / a.regridInterval : 0;
+            require(std::isfinite(history->initialMean) && history->initialMean > 0 &&
+                history->changes <= opportunities, "invalid FLD run history");
+        }
     });
 }
 

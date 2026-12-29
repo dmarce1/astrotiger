@@ -100,7 +100,7 @@ On a stationary grid without gravity, the third-order cycle bound before final-t
 An inadmissible evolved mean rolls back the cycle, including finer steps that have already finished. The next attempt halves $\Delta T$.
 
 \runin{Runge--Kutta}
-With subcycling, the first two parent increments of the three-stage strong stability preserving scheme predict the coarse traces at each fine stage \citep[eq.~3.3]{hoang}.
+With subcycling, the first two parent increments of the three-stage strong stability preserving Runge--Kutta (SSPRK) scheme predict the coarse traces at each fine stage \citep[eq.~3.3]{hoang}.
 The solver limits the predicted traces and accumulates the stage-weighted modal fluxes over all $r$ fine steps.
 The coarse element replaces its provisional interface contribution by this time integral before the final limiter.
 

@@ -75,7 +75,7 @@ A separate backward Euler source step exchanges energy with static material at o
 The split treatment omits gas motion and radiation forces. A coupled implicit treatment of diffusion and material exchange is another choice \citep{castrogroup}.
 
 \runin{Monte Carlo and ordinary diffusion (MCFLD)}
-The \sourceguide{MCFLD.md}{gray hybrid solver} classifies cells by optical depth. In transparent material it follows implicit Monte Carlo packets with continuous absorption, physical scattering, and effective scattering.
+The \sourceguide{MCFLD.md}{gray hybrid solver} selects implicit Monte Carlo (IMC) or ordinary diffusion according to optical depth. In transparent material it follows IMC packets with continuous absorption, physical scattering, and effective scattering.
 If $C_V$ is volumetric heat capacity, the Fleck factor
 $f=[1+\alpha(4a_r T^3/C_V)c\sigma_a\Delta t]^{-1}$
 leaves the fraction $f$ of absorption as true material exchange.
