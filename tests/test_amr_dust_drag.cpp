@@ -13,6 +13,7 @@
 #include <memory>
 #include <numbers>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -36,6 +37,7 @@ using Vector = dust::Vector;
 using Gas = amr::Hydro3D;
 constexpr auto tree = amr::LayoutMode::octree;
 constexpr dust::Grain grain{.003, 2.5};
+constexpr std::array binSizes{grain, dust::Grain{.00002, 3.}, dust::Grain{.22, 1.75}};
 constexpr double gasDensity = 2., dustDensity = .25, internal = 3.;
 constexpr Vector gasV{.25, -.125, .0625}, dustV{.125, .125, -.25};
 constexpr d::MeshStamp g{1, 0}, s{2, 0};
@@ -58,7 +60,14 @@ struct Checks {
     }
 };
 
-dust::State initialDust(Point const &x, bool variable) {
+dust::State initialDust(Point const &x, bool variable, std::size_t k = 0) {
+    // Distinct empty cells and counterflows expose bin or component swaps.
+    if (k) {
+        double const rho = .03125 * ((x[1] + 2 * x[2] + k) % 5);
+        if (!rho) return {};
+        double const sign = k == 1 ? -1. : 1.;
+        return {rho, {sign * rho * .03125 * (x[0] + 1), -sign * rho * .0625, .125 * rho}};
+    }
     double const rho = variable ? .125 * ((x[0] + x[1]) % 4) : dustDensity;
     if (!rho) return {};
     return {rho, {rho * dustV[0], rho * (variable ? .03125 * x[2] : dustV[1]), rho * dustV[2]}};
@@ -108,10 +117,12 @@ void compareLevel(Gas const &gas, dust::LeafMesh const &leaves, Gas const &refer
         if (!leaves.owns(p) || leaves.region(p).level != level) continue;
         auto const &box = leaves.region(p).box;
         forEach(box, [&](Point const &x) {
-            auto const &a = leaves.state(p)[box.flatten(x)];
-            auto const &b = mesh[mesh.index(x)];
-            match(a.rho, b.rho);
-            for (int j = 0; j < 3; ++j) match(a.momentum[j], b.momentum[j]);
+            auto const a = leaves.cell(p, box.flatten(x));
+            auto const b = mesh.cell(mesh.index(x));
+            for (std::size_t k = 0; k < a.size(); ++k) {
+                match(a[k].rho, b[k].rho);
+                for (int j = 0; j < 3; ++j) match(a[k].momentum[j], b[k].momentum[j]);
+            }
         });
     }
 }
@@ -125,12 +136,13 @@ void compare(Checks &checks, Gas const &gas, dust::LeafMesh const &leaves,
         Gas reference(n, gas.maxLevel(), tree, 2);
         reference.reset(gas.layout());
         initialize(reference, variable);
-        dust::Mesh mesh(leaves.baseWidth() * amr::refinementPower(level));
+        dust::Mesh mesh(leaves.baseWidth() * amr::refinementPower(level), leaves.bins());
         forEach(amr::Region<3>(mesh.width()), [&](Point const &x) {
-            mesh[mesh.index(x)] = initialDust(x, variable);
+            for (std::size_t k = 0; k < mesh.bins(); ++k)
+                mesh(mesh.index(x), k) = initialDust(x, variable, k);
         });
         if (transported) mesh.transport(dt);
-        dust::Hydro(reference, mesh, grain).exchange(dt);
+        dust::Hydro(reference, mesh, std::span(binSizes).first(mesh.bins())).exchange(dt);
         compareLevel(gas, leaves, reference, mesh, level,
             [&](double a, double b) { checks.same(a, b); });
     }
@@ -287,7 +299,7 @@ void exercise(Checks &checks, dust::Links const &links, bool variable, double st
 // different owners under the normal Morton cut. Reverse the two meshes,
 // retaining their actual partitions and the same serial initialization.
 void fragmented(Checks &checks, dust::Links const &links, bool fineGas, int ratio, double dt,
-    bool nested = false) {
+    bool nested = false, std::size_t bins = 1) {
     globalOptions.amr.ratio = ratio;
     int const fine = ratio == 3 ? 6 : 8;
     int const ng = fineGas ? fine : 2, nd = fineGas ? 2 : fine;
@@ -299,17 +311,34 @@ void fragmented(Checks &checks, dust::Links const &links, bool fineGas, int rati
     Gas gas(ng, int(nested), gasLayout, d::partition(gasLayout, int(nested), links.sites, false),
         {}, {}, true);
     initialize(gas, true);
-    dust::LeafMesh leaves(nd, 0, grains);
+    dust::LeafMesh leaves(nd, 0, grains, false, bins);
     for (std::size_t p = 0; p < leaves.size(); ++p) {
         if (!leaves.owns(p)) continue;
         auto const &box = leaves.region(p).box;
         forEach(box, [&](Point const &x) {
-            leaves.state(p)[box.flatten(x)] = initialDust(x, true);
+            for (std::size_t k = 0; k < bins; ++k)
+                leaves.cell(p, box.flatten(x))[k] = initialDust(x, true, k);
         });
     }
     d::CouplingPlan const plan(gas, g, leaves, s);
-    dust::OwnerDrag source(gas, leaves, grain);
+    auto const sizes = std::span(binSizes).first(bins);
+    auto source = bins == 1 ? dust::OwnerDrag(gas, leaves, grain) :
+                              dust::OwnerDrag(gas, leaves, sizes);
     auto const before = budget(gas, leaves);
+    if (bins > 1 && !fineGas && dt < 1.) {
+        // A metadata mismatch on one owner must veto every owner, including
+        // the one that would otherwise publish the whole coarse update.
+        checks.rejects([&] {
+            auto const list = links.me ? sizes : sizes.first(bins - 1);
+            dust::OwnerDrag(gas, leaves, list).exchange(links, plan, g, s, dt);
+        });
+        if (links.sites > 1) checks.rejects([&] {
+            auto changed = binSizes;
+            if (!links.me) changed[bins - 1].radius *= 2;
+            dust::OwnerDrag(gas, leaves, std::span(changed).first(bins))
+                .exchange(links, plan, g, s, dt);
+        });
+    }
     if (links.sites > 1) {
         checks.rejects([&] { source.exchange(links, plan, g, s, links.me ? dt : 0.); });
         checks.rejects([&] {
@@ -360,12 +389,13 @@ void fragmented(Checks &checks, dust::Links const &links, bool fineGas, int rati
         double const count = v[fineGas ? 6 : 7];
         checks.require(count > 0 && v[fineGas ? 7 : 6] == 0, "wrong remote split direction");
         if (ratio == 3) checks.require(v[8] > 0, "no cross-owner sibling group");
-        checks.require(v[9] == count * (fineGas ? 9 : 7) * sizeof(double) && v[10] == 2,
+        checks.require(v[9] == count * (fineGas ? 9 : 7 * bins) * sizeof(double) && v[10] == 2,
             "wrong split payload");
     } else checks.require(!v[8] && !v[9] && !v[10], "unexpected serial traffic");
-    std::printf("split sites=%zu gas=%d dust=%d nested=%d dt=%g gas_finer=%.0f dust_finer=%.0f "
+    std::printf("split sites=%zu gas=%d dust=%d bins=%zu nested=%d dt=%g gas_finer=%.0f dust_finer=%.0f "
                 "shared=%.0f bytes=%.0f packets=%.0f dp=%g dE=%g heat=%g residual=%g\n",
-        links.sites, ng, nd, int(nested), dt, v[6], v[7], v[8], v[9], v[10], dp, v[3], v[4], v[4] + v[5]);
+        links.sites, ng, nd, bins, int(nested), dt, v[6], v[7], v[8], v[9], v[10], dp, v[3],
+        v[4], v[4] + v[5]);
 }
 
 // Advance a uniform projection of the piecewise-constant initial leaves.
@@ -664,27 +694,46 @@ void joint(Checks &checks, dust::Links const &links, int ratio, AmrPartition cut
 // When both fields refine different blocks, use an independent fine
 // lattice for FV, then the uniform serial drag solver at each occupied
 // dust resolution. Each recoil group belongs entirely to one resolution.
-void displaced(Checks &checks, dust::Links const &links) {
+dust::StepReport displaced(Checks &checks, dust::Links const &links, std::size_t bins = 1) {
     constexpr int n = 6, r = 3;
     constexpr double end = 0x1p-12;
     globalOptions.amr.ratio = r;
     auto const layout = amr::makeLayout<3>(n, {{{1, 1, 1}}}, tree, 2);
     Gas gas(n, 1, layout, d::partition(layout, 1, links.sites, true), {}, {}, true);
     initialize(gas, true);
-    dust::LeafMesh leaves(n, 1, amr::makeLayout<3>(n, {{{4, 4, 4}, {2, 2, 2}, {2, 4, 4}}}, tree, 2));
-    dust::Mesh fine(n * r);
+    auto const sizes = std::span(binSizes).first(bins);
+    dust::LeafMesh leaves(n, 1,
+        amr::makeLayout<3>(n, {{{4, 4, 4}, {2, 2, 2}, {2, 4, 4}}}, tree, 2), false, bins);
+    dust::Mesh fine(n * r, bins);
     for (std::size_t p = 0; p < leaves.size(); ++p) {
         auto const &[level, box] = leaves.region(p);
         forEach(box, [&](Point const &x) {
-            auto const u = initialDust(x, true);
-            if (leaves.owns(p)) leaves.state(p)[box.flatten(x)] = u;
-            if (level) fine[fine.index(x)] = u;
-            else for (int c = 0; c < r * r * r; ++c) fine[fine.index(amr::childPoint(x, c))] = u;
+            for (std::size_t k = 0; k < bins; ++k) {
+                auto const u = initialDust(x, true, k);
+                if (leaves.owns(p)) leaves.cell(p, box.flatten(x))[k] = u;
+                if (level) fine(fine.index(x), k) = u;
+                else for (int c = 0; c < r * r * r; ++c)
+                    fine(fine.index(amr::childPoint(x, c)), k) = u;
+            }
         });
     }
     auto const before = budget(gas, leaves);
     auto const mass = masses(gas, leaves);
-    dust::CoupledStep cycle(gas, g, leaves, s, grain);
+    auto const binMass = [&] {
+        std::array<long double, binSizes.size()> sum{};
+        for (std::size_t p = 0; p < leaves.size(); ++p) {
+            if (!leaves.owns(p)) continue;
+            auto const &[level, box] = leaves.region(p);
+            long double const width = level ? n * r : n;
+            auto const cells = std::size_t(box.volume());
+            for (std::size_t i = 0; i < cells; ++i)
+                for (std::size_t k = 0; k < bins; ++k)
+                    sum[k] += leaves.cell(p, i)[k].rho / (width * width * width);
+        }
+        return sum;
+    };
+    auto const initial = binMass();
+    dust::CoupledStep cycle(gas, g, leaves, s, sizes);
     bool visited = false;
     checks.rejects([&] {
         cycle.advance(links, g, s, end, [&](dust::StepReport const &) {
@@ -715,21 +764,23 @@ void displaced(Checks &checks, dust::Links const &links) {
         Gas coarseGas(n, 1, tree, 2);
         coarseGas.reset(layout);
         for (std::size_t p = 0; p < layout.size(); ++p) coarseGas.state(p) = serial.state(p);
-        dust::Mesh coarse(n);
+        dust::Mesh coarse(n, bins);
         forEach(amr::Region<3>(n), [&](Point const &x) {
-            auto &u = coarse[coarse.index(x)];
-            for (int c = 0; c < r * r * r; ++c) {
-                auto const &v = fine[fine.index(amr::childPoint(x, c))];
-                u.rho += v.rho;
-                for (int j = 0; j < 3; ++j) u.momentum[j] += v.momentum[j];
+            for (std::size_t k = 0; k < bins; ++k) {
+                auto &u = coarse(coarse.index(x), k);
+                for (int c = 0; c < r * r * r; ++c) {
+                    auto const &v = fine(fine.index(amr::childPoint(x, c)), k);
+                    u.rho += v.rho;
+                    for (int j = 0; j < 3; ++j) u.momentum[j] += v.momentum[j];
+                }
+                u.rho /= r * r * r;
+                for (double &m : u.momentum) m /= r * r * r;
             }
-            u.rho /= r * r * r;
-            for (double &m : u.momentum) m /= r * r * r;
         });
-        dust::Hydro(coarseGas, coarse, grain).exchange(end);
+        dust::Hydro(coarseGas, coarse, sizes).exchange(end);
         compareLevel(gas, leaves, coarseGas, coarse, 0, match);
     }
-    dust::Hydro(serial, fine, grain).exchange(end);
+    dust::Hydro(serial, fine, sizes).exchange(end);
     compareLevel(gas, leaves, serial, fine, 1, match);
     auto const after = budget(gas, leaves);
     auto const endMass = masses(gas, leaves);
@@ -742,21 +793,26 @@ void displaced(Checks &checks, dust::Links const &links) {
              result.dust.remoteSubfaces, result.drag.bytes, result.drag.packets,
              result.drag.gasFiner, result.drag.dustFiner, result.drag.splitGroups})
         row.push_back(double(v));
+    auto const final = binMass();
+    for (std::size_t k = 0; k < bins; ++k) row.push_back(double(final[k] - initial[k]));
     row.push_back(error);
     auto rows = d::exchange(std::move(stats));
-    if (links.me) return;
+    if (links.me) return result;
     auto &v = rows.front();
     for (std::size_t i = 1; i < rows.size(); ++i) {
-        for (int j = 0; j < 16; ++j) v[j] += rows[i][j];
-        v[16] = std::max(v[16], rows[i][16]);
+        for (std::size_t j = 0; j + 1 < v.size(); ++j) v[j] += rows[i][j];
+        v.back() = std::max(v.back(), rows[i].back());
     }
+    for (std::size_t k = 0; k < bins; ++k)
+        checks.require(std::abs(v[16 + k]) < 5.e-14, "mixed step changed a bin mass");
     for (int i = 0; i < 6; ++i) checks.require(std::abs(v[i]) < 5.e-14, "mixed step conservation");
     for (int i = 6; i < 16; ++i)
         checks.require((v[i] > 0) == (links.sites > 1), "mixed remote coverage");
-    std::printf("mixed sites=%zu gas_updates=%zu gas=%.0f/%.0f dust=%.0f/%.0f subfaces=%.0f "
+    std::printf("mixed sites=%zu bins=%zu gas_updates=%zu gas=%.0f/%.0f dust=%.0f/%.0f subfaces=%.0f "
                 "drag=%.0f/%.0f finer=%.0f/%.0f shared=%.0f dm=%g/%g dp=%g dE=%g error=%g\n",
-        links.sites, result.gasUpdates, v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13],
-        v[14], v[15], v[0], v[1], std::hypot(v[2], v[3], v[4]), v[5], v[16]);
+        links.sites, bins, result.gasUpdates, v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13],
+        v[14], v[15], v[0], v[1], std::hypot(v[2], v[3], v[4]), v[5], v.back());
+    return result;
 }
 
 #include "test_amr_dust_regrid.ipp"
@@ -782,6 +838,8 @@ int checkDrag(int mode) {
     } catch (std::exception const &) {
         checks.require(false, "wrong failure for oversized dust patch");
     }
+    for (auto bins : {std::size_t(0), std::numeric_limits<std::size_t>::max()})
+        checks.rejects([&] { dust::LeafMesh(2, 0, {{0, amr::Region<3>(2)}}, false, bins); });
     dust::Links links;
     for (double stiffness : {0., 1.e-8, .5, 1., 100., 1.e30})
         exercise(checks, links, false, stiffness);
@@ -791,6 +849,9 @@ int checkDrag(int mode) {
             for (double dt : {.001, 1.e20})
                 fragmented(checks, links, fineGas, ratio, dt);
     fragmented(checks, links, true, 3, .001, true);
+    for (bool fineGas : {false, true})
+        for (double dt : {.001, 1.e20})
+            fragmented(checks, links, fineGas, 3, dt, fineGas, binSizes.size());
     exercise(checks, links, true, .5);
     for (int ratio : {2, 3}) {
         globalOptions.amr.ratio = ratio;
@@ -801,7 +862,11 @@ int checkDrag(int mode) {
         joint(checks, links, 3, cut, false);
         joint(checks, links, 2, cut, true);
     }
-    displaced(checks, links);
+    auto const one = displaced(checks, links);
+    auto const many = displaced(checks, links, binSizes.size());
+    checks.require(many.dust.packets == one.dust.packets &&
+        many.dust.bytes == binSizes.size() * one.dust.bytes &&
+        many.drag.packets == one.drag.packets, "grain bins replicated peer exchanges");
     for (int ratio : {2, 3})
         for (int origin : {0, 2}) regrid_case::run(checks, links, ratio, origin);
     regrid_case::nested(checks, links);
