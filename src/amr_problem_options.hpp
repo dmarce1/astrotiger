@@ -20,7 +20,9 @@ inline bool gravityPatches(std::string_view name) {
     return name == "jeans_stable" || name == "jeans_unstable" || name == "gravitating_slab";
 }
 
-inline bool tube(std::string_view name) {
+inline bool mhdTube(std::string_view name) {
+    if (name.ends_with("_3d"))
+        name.remove_suffix(3);
     return name == "brio_wu" || name == "ryu_jones_2a";
 }
 
@@ -162,6 +164,36 @@ inline bool fixedVolume(std::string_view name) {
     return airTube(name) || name == "leblanc" || name == "noh_wall" ||
         name == "implosion" || name == "noh" || name == "rayleigh_taylor" || name == "double_mach" ||
         name == "keplerian_disk";
+}
+
+inline void checkFixedMHD(std::string const &name, Options const &options, Run const &run, double end) {
+    auto const &a = options.amr;
+    auto const &h = options.hydro;
+    if (!a.distributed && amr::distributed::sites() > 1)
+        throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
+    if (run.order != 1)
+        throw std::invalid_argument(name + " AMR requires grid.order=1");
+    if (a.layout != "octree" || a.levels != 1 || a.ratio != 2)
+        throw std::invalid_argument(name + " AMR requires amr.layout=octree, amr.levels=1 and amr.ratio=2");
+    if (a.subcycle || a.regridByFineStep)
+        throw std::invalid_argument(name + " AMR requires --amr.subcycle=false");
+    if (a.regridInterval || a.batchCycles || a.partition != AmrPartition::level)
+        throw std::invalid_argument(name + " AMR requires amr.regridInterval=0, amr.batchCycles=0 and amr.partition=level");
+    int const limit = name.ends_with("_3d") ? 32 : 4096;
+    if (run.width < 4 || run.width > limit || a.blockSize < 2 || a.blockSize % 2 || run.width % a.blockSize)
+        throw std::invalid_argument(name + " AMR requires width 4-" + std::to_string(limit) +
+            " and an even block size dividing the width");
+    if (h.integrator != "rk" || h.reconstruction != "modal" || h.eos != "ideal" || options.reacting())
+        throw std::invalid_argument(name + " AMR requires RK, modal reconstruction and an ideal gas");
+    if (h.mhdCleaning != MhdCleaning::ct || h.mhdSolver != RiemannSolver::hlld)
+        throw std::invalid_argument(name + " AMR requires --hydro.mhdCleaning=ct and --hydro.mhdSolver=hlld");
+    if (h.gamma != (name.starts_with("brio_wu") ? 2.0 : 5.0 / 3.0))
+        throw std::invalid_argument(name + " AMR requires the benchmark hydro.gamma");
+    if (run.finalTime > end)
+        throw std::invalid_argument(name + " AMR exceeds the benchmark final time");
+    if (run.checkpointInterval != 0 && run.checkpointInterval != Options::Checkpoint{}.interval)
+        throw std::invalid_argument(name + " AMR does not support --checkpoint.interval");
+    requireCpu(name);
 }
 
 inline void checkFixedHydro(std::string const &name, Options const &options, Run const &run, double end) {

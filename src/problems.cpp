@@ -324,7 +324,7 @@ namespace {
     // These are possible distributed dispatch paths, not a guarantee that a
     // particular choice of method, refinement or backend runs on two sites.
     enum class Route {
-        none, patches, nohWall, nohCorner, leblanc, airTube, acoustic, fixedHydro,
+        none, patches, nohWall, nohCorner, leblanc, airTube, acoustic, fixedHydro, fixedMHD,
         periodicDG, radiationFV, fld, mcfld, uniform
     };
 
@@ -338,7 +338,7 @@ namespace {
         bool distributedAmr() const {
             return route == Route::patches || route == Route::periodicDG || noh() ||
                 route == Route::leblanc || route == Route::airTube || route == Route::acoustic ||
-                route == Route::fixedHydro || route == Route::radiationFV ||
+                route == Route::fixedHydro || route == Route::fixedMHD || route == Route::radiationFV ||
                 route == Route::fld || route == Route::mcfld;
         }
     };
@@ -375,7 +375,7 @@ namespace {
         }
         if (p.solve == runMHD)
             return {"runMHD", {}, name == "mhd_rotor_3d" ? Route::periodicDG :
-                detail::tube(name) || detail::finiteVolumeMHD(name) ? Route::none : Route::patches};
+                detail::mhdTube(name) ? Route::fixedMHD : detail::finiteVolumeMHD(name) ? Route::none : Route::patches};
         if (p.solve == runAmrGravity)
             return {"runAmrGravity", detail::cosmology, Route::patches};
         if (p.solve == runLiteratureGravity) {
@@ -475,7 +475,7 @@ namespace {
             << R"(,"available":)" << (available ? "true" : "false")
             << R"(,"distributed_amr":)" << (cap.distributedAmr() ? "true" : "false")
             << R"(,"distributed_amr_layouts":)";
-        if (cap.route == Route::mcfld || cap.route == Route::fixedHydro)
+        if (cap.route == Route::mcfld || cap.route == Route::fixedHydro || cap.route == Route::fixedMHD)
             out << R"(["octree"])";
         else if (cap.distributedAmr())
             out << R"(["patch","octree"])";
@@ -659,7 +659,7 @@ void run(Options const& options) {
     }
     auto const *problem = findProblem(name);
     auto const cap = problem ? describe(*problem, name) : Capability{};
-    bool const mhdTube = detail::tube(name);
+    bool const mhdTube = cap.route == Route::fixedMHD;
     bool const fvMHD = detail::finiteVolumeMHD(name);
     bool const mhd = problem && problem->solve == runMHD;
     bool const patchMHD = mhd && !mhdTube && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
@@ -707,7 +707,8 @@ void run(Options const& options) {
     bool const acoustic = cap.route == Route::acoustic && options.amr.levels > 0;
     bool const boundaryFV = noh || leblanc || airTube || acoustic;
     bool const fixedHydro = adaptive && cap.route == Route::fixedHydro;
-    bool const distributedSolver = boundaryFV || fixedHydro || periodicDG || radiationFV ||
+    bool const fixedMHD = adaptive && mhdTube;
+    bool const distributedSolver = boundaryFV || fixedHydro || fixedMHD || periodicDG || radiationFV ||
         cap.route == Route::fld || cap.route == Route::mcfld ||
         cap.route == Route::uniform || (adaptive && cap.route == Route::patches) ||
         (name == "gravity" && (options.gravity.solver == gravity::Method::fft ||
@@ -760,8 +761,8 @@ void run(Options const& options) {
         if (ader && !adaptive) {
             throw std::invalid_argument("MHD ADER requires periodic patches");
         }
-        if (adaptive && (mhdTube || fvMHD)) {
-            throw std::invalid_argument("MHD AMR requires a periodic 2D or 3D problem");
+        if (adaptive && fvMHD && !fixedMHD) {
+            throw std::invalid_argument("MHD AMR requires a verified tube or periodic problem");
         }
     } else if (adaptive && options.run.mode == "srhd") {
         if ((!planar && !volume) || options.hydro.eos != "ideal" || ader || options.grid.omega.rotating()) {
@@ -834,7 +835,7 @@ void run(Options const& options) {
             throw std::invalid_argument("SRHD requires 1 < hydro.gamma <= 2");
         }
         auto const selected = pn ? std::string_view(name) : key;
-        int const defaultOrder = radiationFV ? 1 : (gravity || periodicDG) ? kHydro.order : p.mesh.order;
+        int const defaultOrder = radiationFV || fixedMHD ? 1 : (gravity || periodicDG) ? kHydro.order : p.mesh.order;
         Run const request{selected, options.run.finalTime ? options.run.finalTime : p.finalTime,
             options.grid.cellsPerAxis ? options.grid.cellsPerAxis : p.mesh.width,
             options.grid.order ? options.grid.order : defaultOrder,
@@ -845,7 +846,9 @@ void run(Options const& options) {
             request.order < 1 || request.width < 1) {
             throw std::invalid_argument("Invalid end time, order or grid width");
         }
-        if (fixedHydro) {
+        if (fixedMHD) {
+            detail::checkFixedMHD(name, options, request, p.finalTime);
+        } else if (fixedHydro) {
             detail::checkFixedHydro(name, options, request, p.finalTime);
         } else if (periodicDG) {
             detail::checkPeriodicDG(name, options, request, mhd);
@@ -920,7 +923,7 @@ void run(Options const& options) {
             }
         }
         if (!pn && !spacetime && !mms && !fvMHD && !campaignCase && !literatureGravity &&
-            !literatureHydro && !fixedHydro && !radiationFV &&
+            !literatureHydro && !fixedHydro && !fixedMHD && !radiationFV &&
             ((!adaptive && request.width != p.mesh.width) ||
                 (grayDG ? request.order > 4 : request.order != p.mesh.order))) {
             throw std::invalid_argument(name + " requires grid.cellsPerAxis=" +
@@ -931,7 +934,7 @@ void run(Options const& options) {
             throw std::invalid_argument("AMR gravity requires third-order DG");
         }
         bool const snapshots = gravity || boundaryFV || periodicDG ||
-            (!fixedHydro && p.solve == runHydro) || p.solve == runMHD;
+            (!fixedHydro && p.solve == runHydro) || (!fixedMHD && p.solve == runMHD);
         if (!snapshots && !resident && !request.restart.empty()) {
             throw std::invalid_argument("Checkpoint restart is unavailable for " + name);
         }
