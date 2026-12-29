@@ -1,6 +1,6 @@
 # Fused block floating point volume kernels
 
-This standalone experiment evaluates order 3 total-degree DG in two and three dimensions. It leaves OctoII's solver defaults unchanged. The BFP library is an optional Git submodule.
+This standalone experiment evaluates order 3 total-degree DG in two and three dimensions. It leaves OctoII's solver defaults unchanged. The benchmark links OctoII’s [header-only BFP library](../../bfp/README.md).
 
 ## Build and run
 
@@ -9,7 +9,6 @@ Use Linux with GCC 13 or newer, libstdc++ experimental SIMD, Boost.Multiprecisio
 From the OctoII root, after reserving a physical core and its sibling, set `cpu` to the logical CPU on which to run.
 
 ```sh
-git submodule update --init -- third_party/bfp
 export TMPDIR=/var/tmp
 build=$(mktemp -d /var/tmp/octoII_dg_bfp.XXXXXXXX)
 cmake -S benchmark/dg_bfp -B "$build" -DCMAKE_BUILD_TYPE=Release
