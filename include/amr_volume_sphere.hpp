@@ -41,6 +41,21 @@ struct Job {
     double stop() const { return optical() ? end / ratio : end; }
     double physical(double t) const { return optical() ? t * ratio : t; }
 
+    double pulseDensity(double h) const {
+        double const size = 2 * h;
+        return 1 / (size * size * (pulse == Pulse::line ? 4 : size));
+    }
+
+    // All illuminated cells lie on the same level. Weight the measured
+    // count once, after the exact sum, even on an unrefined mesh.
+    long double pulseIntegral(long double count, bool refined) const {
+        int const n = width << refined;
+        if (count != (pulse == Pulse::line ? 4 * n : 8))
+            throw std::runtime_error("Inconsistent optical source coverage");
+        double const h = 4. / n;
+        return static_cast<long double>(ratio) * h * h * h * pulseDensity(h) * count;
+    }
+
     void serialize(auto& ar, unsigned) {
         ar & width & block & tree & opaque & threshold & ratio & end & interval & movie & full & equilibrium & pulse;
     }
@@ -138,7 +153,9 @@ class Grid {
     // owned cell and one incoming half-state per physical face cell.
     std::vector<double> power_;
     std::vector<U> incoming_;
-    long double initial_ = 0;
+    // The final report carries either an exact illuminated-cell count
+    // (at most 512) or the equilibrium sphere's integrated energy.
+    long double initialReport_ = 0;
     m::Traffic stats_;
     double h_ = 0, chi_ = 0, maxStep_ = 0, time_ = 0;
     long long steps_ = 0;
@@ -178,7 +195,7 @@ class Grid {
                 throw std::invalid_argument("Expected a pure scattering light bulb");
             state_[i] = radiationState(s);
             power_[i] = s.source;
-            initial_ += static_cast<long double>(job_.ratio) * h * h * h * state_[i][0];
+            initialReport_ += static_cast<long double>(job_.ratio) * h * h * h * state_[i][0];
         });
         boundary(p, [&](Index x, int axis, int sign, int) {
             x[axis] += sign;
@@ -188,17 +205,17 @@ class Grid {
         });
     }
 
-    void initializePulse(int p) {
+    void initializePulse(int p, int finest) {
         auto const& [level, box] = layout_[p];
         int const mid = (job_.width << level) / 2;
         bool const line = job_.pulse == Pulse::line;
-        double const h = h_ / (1 << level), size = 2 * h;
-        double const density = 1 / (size * size * (line ? 4 : size));
+        double const density = job_.pulseDensity(h_ / (1 << level));
         forEach(box, [&](Index const& x) {
             auto const central = [mid](int i) { return i == mid - 1 || i == mid; };
             if (central(x[0]) && central(x[1]) && (line || central(x[2]))) {
+                if (level != finest) throw std::logic_error("Partial optical pulse refinement");
                 isotropic(state_[offset_[p] + box.flatten(x)], density);
-                initial_ += static_cast<long double>(job_.ratio) * h * h * h * density;
+                ++initialReport_;
             }
         });
     }
@@ -276,7 +293,7 @@ class Grid {
         for (int p = 0; p < patches(); ++p) {
             auto const& [l, box] = layout_[p];
             if (job_.optical()) {
-                if (owns(p)) initializePulse(p);
+                if (owns(p)) initializePulse(p, finest);
                 continue;
             }
             auto const& setup = l ? *fine : *base;
@@ -298,7 +315,7 @@ class Grid {
             }
         }
         int const n = job_.width << finest;
-        if (!std::isfinite(initial_)) throw std::invalid_argument("Nonfinite sphere energy");
+        if (!std::isfinite(initialReport_)) throw std::invalid_argument("Nonfinite sphere energy");
         double const length = job_.optical() ? 4 : base->length;
         double const step = Box({n, n, n}, {length, length, length}).step();
         maxStep_ = job_.optical() ? step : step / (1 / job_.ratio);
@@ -390,7 +407,7 @@ public:
     double time() const { return time_; }
     long long steps() const { return steps_; }
     double maxStep() const { return maxStep_; }
-    long double initial() const { return initial_; }
+    long double initialReport() const { return initialReport_; }
     long double source() const { return source_; }
     long double escape() const { return escape_; }
 

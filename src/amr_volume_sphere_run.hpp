@@ -52,7 +52,7 @@ inline void collect(Grid<U> const& grid, bool final, m::Summary& summary, auto c
     bool const full = final && job.full;
     int const fields = full ? int(U{}.size()) : final ? 2 : 1;
     auto const& t = grid.traffic();
-    Rows<U> rows{{}, {}, fields, grid.source(), grid.escape(), grid.initial()};
+    Rows<U> rows{{}, {}, fields, grid.source(), grid.escape(), grid.initialReport()};
     std::vector<std::vector<double>> data(sites);
     auto const visit = [&](int p, auto const& consume) {
         auto const& [l, box] = grid.mesh()[p];
@@ -154,6 +154,8 @@ inline void collect(Grid<U> const& grid, bool final, m::Summary& summary, auto c
             }
             for (std::size_t s = 1; s < sites; ++s)
                 if (pos[s] != data[s].size()) throw std::runtime_error("Bad sphere output packet");
+            if (job.optical())
+                rows.initial = final ? job.pulseIntegral(rows.initial, summary.fine != 0) : 0;
             if (final && !(std::isfinite(double(rows.initial)) && std::isfinite(double(rows.source)) &&
                     std::isfinite(double(rows.escape))))
                 throw std::runtime_error("Nonfinite sphere budget");

@@ -466,7 +466,10 @@ bool mixed(bool tree, bool bulb = false, s::Pulse pulse = s::Pulse::none) {
                 std::abs(rows.initial - ref.initial) < 1.e-13 && grid.steps() == 3;
         }
         if (optical) {
-            ok &= std::abs(rows.initial - ratio) < 1.e-13 && std::abs(ref.initial - ratio) < 1.e-13 &&
+            double const h = 2. / n, size = 2 * h;
+            double const density = 1 / (size * size * (line ? 4 : size));
+            long double const initial = static_cast<long double>(ratio) * h * h * h * density * (line ? 8*n : 8);
+            ok &= rows.initial == initial && std::abs(ref.initial - ratio) < 1.e-13 &&
                 rows.source == 0 && rows.escape == 0 && grid.steps() == (tree ? 5 : 7);
         }
         ok &= flux[0] > 0 && std::abs(flux[0]-flux[1]) < 2.e-11;
@@ -624,6 +627,38 @@ bool opticalUniform(s::Pulse pulse) {
     return ok;
 }
 
+// The W12 line used to lose one ULP when a partial integral was rounded
+// on each owner. Check the exact weighted sum on both resolutions.
+bool opticalBudget(bool includeSteps) {
+    bool ok = true;
+    for (auto pulse : {s::Pulse::point, s::Pulse::line}) {
+        bool const line = pulse == s::Pulse::line;
+        for (bool refined : {false, true}) {
+            Job const job{12, 2, true, false, refined ? .08 : 2., 1., .20, 0, false, true, false, pulse};
+            s::Grid<v::M1> grid(job);
+            int const n = refined ? 24 : 12;
+            double const h = 4. / n;
+            long double const volume = static_cast<long double>(h) * h * h;
+            double const peak = 1 / ((2*h) * (2*h) * (line ? 4 : 2*h));
+            long double const expected = volume * peak * (line ? 4*n : 8);
+            v::adaptive_m1::Summary stats;
+            s::collect(grid, true, stats, [&](auto const& rows, auto, auto, auto) {
+                ok &= rows.initial == expected && (stats.fine > 0) == refined;
+                auto const weight = line ? .25 : .125;
+                ok &= rows[6 + 12*(6 + 12*6)][0] == (refined ? weight : 1.) * peak;
+                std::printf("budget line=%d refined=%d initial=%.21Lg\n", line, refined, rows.initial);
+            });
+        }
+        if (!includeSteps) continue;
+        ok &= mixed<v::M1>(true, false, pulse);
+        ok &= mixed<v::M1>(false, false, pulse);
+    }
+    if (!includeSteps) return ok;
+    ok &= mixed<v::M2>(true, false, s::Pulse::line);
+    ok &= mixed<v::M3>(true, false, s::Pulse::line);
+    return ok;
+}
+
 bool opticalChecks() {
     Job job{8, 2, true, false, .08, 1., .06};
     job.pulse = s::Pulse::line;
@@ -652,8 +687,12 @@ bool opticalChecks() {
     return ok;
 }
 
-bool verify(bool fourth, bool bulb, bool optical) {
-    if (optical) return opticalChecks();
+bool verify(bool fourth, bool bulb, bool optical, bool budget) {
+    if (budget) return opticalBudget(true);
+    if (optical) {
+        bool const report = opticalBudget(false);
+        return opticalChecks() && report;
+    }
     bool ok = negative();
     if (bulb) {
         Job job{8, 2, true, false, .08, 1., .06};
@@ -710,6 +749,7 @@ int main(int argc, char** argv) {
     options.add_options()("sites", hpx::program_options::value<int>()->default_value(1),
         "Expected number of HPX localities");
     options.add_options()("m4", "Run the full angular M4 controls");
+    options.add_options()("optical-budget", "Check exact optical energy reports");
     options.add_options()("optical", "Check the point and line pulses");
     options.add_options()("equilibrium", "Check the Gaussian scattering sphere");
     params.desc_cmdline = options;
@@ -720,10 +760,11 @@ int main(int argc, char** argv) {
             bool const fourth = vm.count("m4");
             bool const bulb = vm.count("equilibrium");
             bool const optical = vm.count("optical");
+            bool const budget = vm.count("optical-budget");
             std::vector<hpx::future<bool>> results;
             for (auto const& peer : hpx::find_remote_localities())
-                results.push_back(hpx::async<checkSphereAction>(peer, fourth, bulb, optical));
-            ok = sphere_test::verify(fourth, bulb, optical);
+                results.push_back(hpx::async<checkSphereAction>(peer, fourth, bulb, optical, budget));
+            ok = sphere_test::verify(fourth, bulb, optical, budget);
             for (auto& result : results) ok &= result.get();
         }
         hpx::finalize();
