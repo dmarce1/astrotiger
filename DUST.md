@@ -84,8 +84,113 @@ own radiation cycles. Dust transport and drag use the accepted physical
 interval. The gas and radiation grids retain their
 [existing refinement rules](benchmark/amr_radiation_hydro.md).
 [Three-grid tests](tests/test_dust_radiation.cpp) use gas/dust/M1 widths
-4/8/2 and 8/2/4, including gas regridding. Radiation acts only on gas.
-No grain opacity, radiative force on grains or dust temperature is supplied.
+4/8/2 and 8/2/4, including gas regridding. In this
+mode radiation acts on the gas and grains couple to gas through drag.
+For direct radiation forces use the driver below.
+
+## Direct radiation pressure by grain size
+
+Build the illuminated box and the local and resident checks with
+
+~~~sh
+cmake --build . --target dust_radiation dust_m1_tests check_dust_radiation_owners
+./dust_radiation 4 8 2 .05 .001 1 .01 .5 .05 .1
+ctest -R '^(Dust[.](IndependentMeshes|OwnerRadiation)|AmrDistributed[.]DustRadiation)$' --output-on-failure
+~~~
+
+The first four arguments are gas, dust and M1 widths and the end time.
+Each remaining pair gives the radius and pressure efficiency of one size.
+The box starts with stationary gas and grains, equal dust mass in each
+bin, material density 2, a total dust-to-gas mass ratio of 0.01 and a
+uniform flux in the positive z direction. Only grains intercept light.
+The program reports each bin velocity, the gas velocity and the integrated
+momentum and energy errors. The two-locality test uses the configured
+HPX launcher.
+
+The [local driver](include/dust_radiation.hpp) accepts a runtime array
+of optics in the same order as the grains. The fields are scattering
+efficiency, scattering asymmetry and absorption efficiency. Supply
+gas-only opacities to avoid counting grain extinction twice.
+
+~~~cpp
+#include <array>
+
+#include "dust_radiation.hpp"
+
+void illuminate(amr::Hydro3D &gas, amr::M1Mesh &light, double end) {
+    std::array const sizes{dust::Grain{.001, 2.}, dust::Grain{.01, 2.}};
+    std::array const optics{dust::Optics{1.}, dust::Optics{.8, .5, .1}};
+    dust::Mesh grains(8, sizes.size());
+    for (std::size_t i = 0; i < grains.size(); ++i)
+        for (auto &bin : grains.cell(i)) bin.rho = .005;
+    dust::RadiationHydro driver(gas, grains, sizes, light, optics, 1., Opacities{}, 2.);
+    double t = 0;
+    while (t < end) t += driver.advance(t, end);
+}
+~~~
+
+Initialize gas and light before constructing the driver. The last three
+arguments give the mean molecular weight, gas opacity and reduced-speed
+ratio $R=c/\hat c$. With transparent grains the driver uses the existing
+gas–M1 step and dust drag. With active grains it transports gas and dust
+once per accepted gas interval. Each M1 cycle advances light, applies
+the existing gas opacity, transfers pressure to the grains and applies
+implicit Epstein drag. For a source-only step call `driver.exchange(dt)`.
+Use `dust::Radiation(mesh, sizes, light, optics, R).exchange(dt)` to
+isolate just the radiation–grain exchange.
+
+### Source equations and limits
+
+The [pressure kernel](include/dust_radiation_pressure.hpp) uses the
+cross section in [McKinnon et al., Eq. 12](https://arxiv.org/pdf/1912.02825#page=3).
+The pressure opacity per unit mass of size $i$ is
+
+$$
+\kappa_i = \frac{3 [Q_{\rm abs,i}+(1-g_i)Q_{\rm sca,i}]}{4a_i\rho_{\bullet,i}}.
+$$
+
+This is a gray model of stationary scatterers with mechanical work.
+Absorption assumes immediate isotropic re-emission into the same field.
+The model has no grain temperature, frequency redistribution or
+velocity-dependent radiation drag. It uses the leading flux term in
+[Soliman et al., §2.2](https://arxiv.org/pdf/2406.09602#page=3).
+Use it for slow grains where the incident flux dominates the comoving
+velocity correction. A zero incident flux exerts zero pressure.
+
+M1 stores $\mathbf H=\mathbf F/c$. Angular brackets below are volume
+averages on the indicated cell. For radiation cell $r$ and dust cell $d$,
+
+$$
+\chi_r=\left\langle\sum_i\rho_i\kappa_i\right\rangle_r,\quad
+\mathbf H'_r=\frac{\mathbf H_r}{1+c\Delta t\,\chi_r/R},\quad
+\mathbf I_d=\Delta t\langle\mathbf H'\rangle_d,\quad
+\Delta\mathbf p_{di}=\rho_{di}\kappa_i\mathbf I_d .
+$$
+
+All bins see the same attenuated field. The radiation energy debit is
+
+$$
+E_r-E'_r = \frac{\Delta t}{R}\mathbf H'_r\cdot
+\left\langle\sum_i\kappa_i(\mathbf p_i+\tfrac12\Delta\mathbf p_i)\right\rangle_r .
+$$
+
+The midpoint includes all rays in the dust cell before any work is
+calculated. Summing the work therefore gives the change in dust kinetic
+energy even for opposing beams. The source conserves volume-integrated
+material momentum plus $R\mathbf H/c$, and material energy plus $R E$.
+The kicked dust momentum enters the right-hand side of the backward
+Euler Epstein solve. Drag dissipates relative motion into gas heat.
+The work and drag heating are split to first order. Resolve strong
+acceleration with shorter steps for accurate heating. A nonfinite or
+nonrealizable radiation result rejects the radiation–dust source before
+publication. This veto does not roll back a preceding transport or
+gas source step.
+
+The local map integrates actual cell intersections with integer endpoints,
+including nonnested dust and light widths and radiation regrids. The
+gas–dust and gas–light restrictions above still apply. Scratch space
+is one vector per dust cell and four scalars per light cell, independent
+of bin count. There is no common finest grid.
 
 ## Transport and drag
 
@@ -228,8 +333,25 @@ Single-size checkpoints retain the v1 and v2 layouts. The v3 multigrain
 layout stores the ordered grain parameters and four conserved fields
 per size per dust cell. Restart requires the same ordered list and may
 change the owner layout. The [adaptive checks](benchmark/amr_dust_slip/README.md)
-describe how to register the optional HPX targets. The three-mesh M1
-driver above is local. The adaptive pilot couples gas and dust only.
+describe how to register the optional HPX targets.
+
+For [resident HPX radiation pressure](include/amr_dust_radiation.hpp),
+build a separate `amr::distributed::CouplingPlan(dust, s, light, r)` on
+the resident leaf dust and M1 meshes. Pass their current stamps and a
+`dust::RadiationPressure(sizes, optics, R)` to
+`dust::exchangeRadiation(links, plan, dust, s, light, r, pressure, dt)`.
+Then call `OwnerDrag::exchange` with the independent gas–dust plan at the
+same interval. Both pairs follow the existing aligned AMR ratio rule.
+Rebuild the corresponding plan after either endpoint regrids. The
+[owner tests](tests/test_dust_radiation_owners.cpp) show both operations.
+
+The fine owner sends a volume-weighted flux vector or five opacity
+moments per tile. The coarse owner combines every fragment in plan order
+and returns a three-component impulse or a damping factor and work vector.
+Request and reply together cost seven doubles for finer M1 or eight for
+finer dust and ties, independent of the number of sizes. All owners vote
+before changing either field. This is a synchronized source operation.
+The adaptive gas–dust pilot still has its own clock and checkpoints.
 
 ## Heated box check
 

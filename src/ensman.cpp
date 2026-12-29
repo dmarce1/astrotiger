@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "amr_ensman.hpp"
 #include "amr_equilibrium_sphere.hpp"
 #include "benchmark_slab.hpp"
 #include "constants.hpp"
@@ -31,55 +32,8 @@ namespace {
     using namespace ensman;
     using namespace slab;
 
-    struct Scale {
-        double density, energy, speed, time, distance, aR, cv, mu;
-        explicit Scale(bool lightBulb) {
-            auto const c = getCgsConstants();
-            auto const& units = getUnits();
-            distance = lightBulb ? 1 : units.cm2code();
-            time = lightBulb ? 1 : units.s2code();
-            density = lightBulb ? 1 : units.g2code() / ipow(distance, 3);
-            energy = lightBulb ? 1 : units.erg2code() / ipow(distance, 3);
-            speed = lightBulb ? 1 : c.c;
-            aR = lightBulb ? 1 : c.aR * energy;
-            cv = lightBulb ? 1 : c.kB / ((kGamma - 1) * kMu * kHydrogenMass * sqr(c.c));
-            mu = kMu * kHydrogenMass / c.amu;
-        }
-
-        Cell cell(Initial const& state, double chi) const {
-            double const rho = state.rho * density;
-            double const v = state.velocity / speed;
-            double const heat = state.heat * energy;
-            Gas const gas({rho * v, rho, heat + 0.5 * rho * sqr(v), Gas::entropyTracer(heat)});
-            Moment u{state.energy * energy, state.flux * energy / speed, 0};
-            u.p = u.m1().flux(0)[0];
-            return {gas, u, state.source * energy / time, chi};
-        }
-    };
-
-    // Backward Euler at fixed density and zero velocity. After eliminating
-    // radiation energy the material temperature obeys T + a T^4 = b.
-    template <int order>
-    void stationary(Cell& cell, Scale const& scale, double dt, double ratio, double absorption) {
-        auto& u = cell.u;
-        double const depth = cell.chi * dt / ratio;
-        double const anisotropy = u.p - u.e / 3;
-        u.e += cell.source * dt / ratio;
-        if (absorption > 0) {
-            double const z = absorption * depth;
-            double const weight = z / (1 + z);
-            double const capacity = scale.cv * cell.gas[1];
-            double const t = radiation::thermalRoot((cell.gas[2] + ratio * weight * u.e) / capacity,
-                ratio * weight * scale.aR / capacity);
-            cell.gas[2] = capacity * t;
-            u.e = (u.e + z * scale.aR * ipow(t, 4)) / (1 + z);
-        }
-        u.h /= 1 + depth;
-        u.p = u.e / 3 + anisotropy / (1 + depth);
-        if constexpr (order == 3) {
-            u.q /= 1 + depth;
-        }
-    }
+    using radial_ensman::Scale;
+    using radial_ensman::stationary;
 
     Case select(std::string_view name) {
         name = name.substr(0, name.size() - 3);
@@ -306,6 +260,12 @@ namespace {
 
 void runEnsman(Run const& run) {
     auto const problem = select(run.name);
+    if ((problem == ensman::Case::heating || problem == ensman::Case::cooling) &&
+        (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree")) {
+        int const degree = run.name.ends_with("_m3") ? 3 : run.name.ends_with("_m2") ? 2 : 1;
+        radial_ensman::adaptive(run, problem, degree);
+        return;
+    }
     if (problem == ensman::Case::equilibrium &&
         (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree")) {
         int const degree = run.name.ends_with("_m3") ? 3 : run.name.ends_with("_m2") ? 2 : 1;

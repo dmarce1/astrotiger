@@ -244,13 +244,15 @@ struct Ledger {
 
     template <bool trackHeat>
     double advance(Links const &links, Run &run, double next, auto const &observe,
-        dust::DragSampling sampling = dust::DragSampling::leaf, std::vector<double> *deltas = nullptr) {
+        dust::DragSampling sampling = dust::DragSampling::leaf, std::vector<double> *deltas = nullptr,
+        Budget *transported = nullptr) {
         Budget advected;
         auto const r = run.advance(links, next, [&](auto const &) {
             advected = totals<trackHeat>(run);
             observe();
         }, sampling);
 
+        if (transported) *transported = advected;
         require(r.gasUpdates == run.gas().cells(), "Wrong synchronized gas work");
         // The DG step already reports the full layout on each owner.
         if (!links.me) gasUpdates += r.gasUpdates;
@@ -435,6 +437,7 @@ void exercise(Links const &links, std::string const &mode) {
 #include "wave.ipp"
 #include "dispersion.ipp"
 #include "stiff.ipp"
+#include "multigrain.ipp"
 
 }    // namespace
 
@@ -442,7 +445,8 @@ int slip(std::string mode) {
     try {
         globalOptions.amr.ratio = 2;
         Links links;
-        if (mode.starts_with("Seam")) seam::exercise(links, mode);
+        if (mode.starts_with("Bins")) bins::check(links, mode);
+        else if (mode.starts_with("Seam")) seam::exercise(links, mode);
         else if (mode.starts_with("Wave")) wave::exercise(links, mode);
         else if (mode.starts_with("Mean")) dispersion::common::check(links, mode);
         else if (mode.starts_with("Remap")) dispersion::remapCases(links, mode);

@@ -12,14 +12,21 @@ from amr_mhd_pressure_check import compare
 from amr_mhd_stage_check import Row, fields, read, require, transition
 
 
-def audit(log, start, sites):
+SEEDS = {334: .10001099685663899, 340: .1007094104136148, 356: .10395451763721365}
+
+
+def audit(log, start, sites, *, resize=False):
     summary, _ = read(log)
     end, sheet = summary["CHECKPOINT "], summary["Sheet coarse_"]
-    resumed = int(start == 340)
+    split, stop = (356, 372) if resize else (340, 356)
+    resumed = int(start == split)
+    fine = int(sites == 2 and resumed)
+    coarse = 0 if resize and sites == 1 else 1 - fine
+    next_owner = 0
     require("failure" not in summary and int(end["sites"]) == sites and
-            int(end["steps"]) == 356 and int(end["changes"]) == 1 and
+            int(end["steps"]) == stop and int(end["changes"]) == 1 and
             int(end["cells"]) == 2304 and int(end["cf"]) == 1024, "wrong checkpoint")
-    scans = 356 - start + 2
+    scans = stop - start + 2
     require(int(sheet["native_nodes"]) == scans * 2304 * 64 and
             int(sheet["trace_nodes"]) == scans * 1024 * 16 and
             min(float(sheet["p_native"]), float(sheet["p_trace"])) > 0, "incomplete node audit")
@@ -34,7 +41,7 @@ def audit(log, start, sites):
     with log.open() as stream:
         for line in stream:
             if line.startswith("Driver "):
-                require(driver is None and integers(line) == dict(fine=resumed, coarse=1-resumed,
+                require(driver is None and integers(line) == dict(fine=fine, coarse=coarse,
                         first=start+1), "wrong driver")
                 driver = True
             if line.startswith("Audit "):
@@ -42,9 +49,13 @@ def audit(log, start, sites):
                 final = fields(line)
             if line.startswith("Replay "):
                 f = integers(line)
+                require(f["owner"] == next_owner, "wrong replay order")
+                next_owner = (next_owner + 1) % sites
                 active = f["owner"] == sites-1
                 require(driver and final is None and f["step"] == start + events["3"], "replay gap")
             require(not line.startswith(("Share ", "Work ")), "unmatched owner record")
+            if sites == 1:
+                require(not line.startswith(("Arm ", "Vote ")), "unexpected peer exchange")
             if not active:
                 if line.startswith("Replay "):
                     charges = Charges()
@@ -73,9 +84,12 @@ def audit(log, start, sites):
             row = Row.parse(line)
             if previous:
                 transition(previous, row, entry)
+                if previous.event == "3":
+                    require(row.minima == previous.minima and row.cells == previous.cells and
+                            row.errors[1:] == previous.errors[1:], "changed accepted state")
             else:
                 require(row.event == "E" and row.attempt == 0 and
-                        row.time == (.1007094104136148 if resumed else .10001099685663899),
+                        row.time == SEEDS[start],
                         "bad initial state")
             previous = row
             events[row.event] += 1
@@ -101,9 +115,10 @@ def audit(log, start, sites):
                 work.update(stage)
                 if row.event == "3":
                     call.clear()
-    require(previous.event == "3" and events["3"] == 356-start and not call and
+    require(previous and previous.event == "3" and events["3"] == stop-start and
+            next_owner == 0 and not call and
             events["R"] == events["V"] > 0, "incomplete RK history")
-    require(final and int(final["resumed"]) == resumed and int(final["step"]) == 356 and
+    require(final and int(final["resumed"]) == resumed and int(final["step"]) == stop and
             float(final["t"]) == previous.time + previous.dt and
             float(end["t"]) == float(f"{previous.time + previous.dt:.10g}"), "wrong endpoint")
     reconcile(work, end)
@@ -114,13 +129,27 @@ def audit(log, start, sites):
         require(exhausted[k] == int(summary["CT retry "]["veto_" + k]) and
                 bool(exhausted[k]) == (sites == 2), "wrong veto cost")
     if sites == 2:
-        total = votes(log, start, 356)
+        total = votes(log, start, stop)
         expected = {340: 16, 346: 16, 351: 32, 355: 16}
+        if resize:
+            expected.update({359: 16, 364: 32, 368: 16, 372: 32})
         require(requests == {s: n for s, n in expected.items() if s > start} and
                 events["votes"] == total["votes"] and total["requests"] == events["cross"] and
                 abs(credit - total["credit"]) < 2e-15, "wrong donor traffic")
     print("Events", dict(events), "low", low, "high", high)
     print("Work", dict(work), "exhausted", dict(exhausted))
+    return previous.time + previous.dt
+
+
+def summaries(one, full):
+    first, a = read(one)
+    second, b = read(full)
+    require(a == b and first["Sheet coarse_"] == second["Sheet coarse_"], "changed history")
+    for name in ("CT retry ", "CHECKPOINT "):
+        for k, value in first[name].items():
+            if k not in ("sites", "peak_edit_bytes", "bytes", "buffers", "faces", "remote",
+                         "mixed", "veto_bytes", "veto_buffers"):
+                require(value == second[name][k], "changed serial results")
 
 
 def check(old, one, full, cold):
@@ -133,14 +162,7 @@ def check(old, one, full, cold):
                     f"Serial vs {start+1}-356 path {owner}")
     compare(window(old, 334, 340), window(full, 334, 340), "Previous owner epoch")
     compare(window(full, 340, 356), window(cold, 340, 356), "Cold owner reversal")
-    first, a = read(one)
-    second, b = read(full)
-    require(a == b and first["Sheet coarse_"] == second["Sheet coarse_"], "changed history")
-    for name in ("CT retry ", "CHECKPOINT "):
-        for k, value in first[name].items():
-            if k not in ("sites", "peak_edit_bytes", "bytes", "buffers", "faces", "remote",
-                         "mixed", "veto_bytes", "veto_buffers"):
-                require(value == second[name][k], "changed serial results")
+    summaries(one, full)
 
 
 if __name__ == "__main__":

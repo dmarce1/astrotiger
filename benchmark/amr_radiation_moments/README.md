@@ -1140,6 +1140,83 @@ Run the three M4 checks separately with
 `ctest --test-dir "$build" -V --no-tests=error -R '^VolumeSphereM4[.]'`.
 They share the sphere executable and select M4 with `--m4`.
 
+## Cartesian equilibrium sphere
+
+The Cartesian `equilibrium_sphere_3d_m1`, `equilibrium_sphere_3d_m2`
+and `equilibrium_sphere_3d_m3` cases illuminate a cube of side 2 with a
+normalized Gaussian of width 0.2 and power 0.01. The native Cartesian
+setup initializes radial radiation moments and leaves all gas columns
+zero. The extinction of 5 is pure scattering. There is no absorption,
+imposed thermal bath or evolution of the gas.
+
+The fixed 2:1 mesh tags each tile whose peak cell-averaged source reaches
+the selected fraction of the global peak. Radial monotonicity lets us
+sample just the cell closest to the origin in each tile. The patch and
+octree builders apply their usual buffering and balancing. Initial states
+and powers come from the native setup at each leaf's own resolution.
+Each owned leaf stores one source scalar. The fixed exterior states are
+evaluated one cell outside the mesh at the local spacing. Only their
+incoming half-states are stored, one per exterior leaf face.
+
+The solver uses the existing unsplit GLF face update with the same
+full-angle closures and admissible-donor optical correction. For the
+GLF flux in an AMR radiation solver see
+[Rosdahl et al. (2013), §3.2](https://arxiv.org/pdf/1304.7126#page=8).
+Interior and coarse–fine faces share a conservative flux. At an exterior
+face the outward energy flux is half the difference between the outward
+and incoming half-states. The scalar `escape_integral` accumulates that
+signed flux times area and step duration. Isotropic source injection
+precedes backward Euler scattering. With R equal to c divided by the
+reduced speed of light, the physical balance is
+
+```text
+R × radiation_integral + escape_integral = initial_integral + source_integral
+initial_integral = R × integral of the initial leaf energies
+source_integral = 0.01 × elapsed time
+```
+
+Only the angular state crosses a halo. The equilibrium final report adds
+one double per remote owner for the initial energy. The zero gas fields
+need no messages. There is no periodic wrap, dynamic regrid, subcycling,
+checkpoint or M4 route for this configuration.
+
+### Focused checks on MrCharlie
+
+Run `ctest --test-dir "$build" -V -R '^VolumeEquilibrium[.]'` with the
+two HPX launchers configured below. The three tests exercise one, two
+and three localities for each closure. At width 8 with a threshold of
+2, R = 1.5 and end time 0.16 the reference uses the native uniform
+stencil with analytic fixed ghosts. The largest absolute component
+difference was 8.89e-16 or less. This case exercised 2,304 optical
+corrections per run.
+
+The mixed-grid reference indexes neighbors independently on a finest-cell
+map, distributes each outgoing half-state across fine face pixels and
+damps deviations from isotropy directly. It compares all components of
+every owned leaf after each step and all restricted fields at the end.
+At width 12 the focused tests construct both layouts directly with
+two-cell tiles and a threshold of 0.08. The command line allows explicit
+`amr.blockSize` only for the octree. The patch test uses R = 1 through
+t = 0.06 and the octree uses R = 2 through t = 0.12. In both cases one
+owner vetoes the third step, the accepted fields and energy accounts
+remain unchanged, and the retry succeeds.
+
+| Mesh | Localities | Leaves | Active remote coarse–fine faces | M1 halo bytes | M2 halo bytes | M3 halo bytes | Halo packets |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Patch | 2 | 5,312 | 3,072 | 141,568 | 318,528 | 566,272 | 8 |
+| Patch | 3 | 5,312 | 6,144 | 261,376 | 588,096 | 1,045,504 | 24 |
+| Octree | 2 | 2,176 | 768 | 66,176 | 148,896 | 264,704 | 8 |
+| Octree | 3 | 2,176 | 704 | 108,160 | 243,360 | 432,640 | 24 |
+
+These logical halo totals include the vetoed attempt and exclude the
+single final report from each remote owner. One locality sends no
+messages. The patch and octree source integrals were 0.0006 and 0.0012.
+Across all three closures and locality counts the maximum absolute leaf
+difference was below 1.8e-15 and the absolute energy imbalance below
+4.5e-15. The tests also reject inconsistent case selection and an opaque
+equilibrium request. They retain the M4 angular and extreme-depth checks
+for the emitting sphere.
+
 ## Reproduce
 
 Use an HPX installation with the MPI parcelport enabled and TCP disabled.
@@ -1154,5 +1231,5 @@ cmake -S benchmark/amr_radiation_moments -B "$build" \
 cmake --build "$build" --target check_amr_moment_owners check_amr_moment_diffusion \
   check_amr_volume_m1 check_amr_volume_m2 check_amr_volume_m3 check_amr_volume_material \
   check_amr_volume_marshak check_amr_volume_sphere
-ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM([123]|aterial|arshak)|VolumeSuOlson|VolumeSphere(M4)?)[.]'
+ctest --test-dir "$build" -V --no-tests=error -R '^(Moments|Diffusion|VolumeM([123]|aterial|arshak)|VolumeSuOlson|VolumeSphere(M4)?|VolumeEquilibrium)[.]'
 ```

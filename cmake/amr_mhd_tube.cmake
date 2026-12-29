@@ -26,4 +26,15 @@ if(BUILD_TESTING)
       set_tests_properties(AmrMhdTube.${kind}Evolution PROPERTIES PROCESSORS 2 TIMEOUT 300)
     endif()
   endforeach()
+
+  add_executable(amr_volume_mhd_restart_tests tests/test_amr_volume_mhd_restart.cpp)
+  target_link_libraries(amr_volume_mhd_restart_tests PRIVATE amr_mhd_tube)
+  target_compile_options(amr_volume_mhd_restart_tests PRIVATE ${CXX_FLAGS})
+  if(OCTOII_AMR_LAUNCHER)
+    add_test(NAME AmrMhdTube.volume_mhd_restart COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_volume_mhd_restart.py
+      $<TARGET_FILE:amr_volume_mhd_restart_tests> --launcher "${OCTOII_AMR_LAUNCHER}")
+    set_tests_properties(AmrMhdTube.volume_mhd_restart PROPERTIES PROCESSORS 2 TIMEOUT 600
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
+  endif()
 endif()
