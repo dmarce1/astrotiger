@@ -1,6 +1,6 @@
 // Laibe & Price (2011), MNRAS 418, 1491, equations (19)-(24).
 // https://arxiv.org/abs/1106.1736  Use one right-going acoustic root,
-// with rho_g = rho_d = c_s = K = 1. The four perturbations below are
+// with rho_g = rho_d = c_s = 1. The four perturbations below are
 // gas density, gas axial momentum, dust density and dust axial momentum.
 // At this equilibrium the linear momentum and velocity modes coincide.
 using Complex = std::complex<double>;
@@ -10,33 +10,38 @@ constexpr double amplitude = 1.e-4;
 constexpr double gamma = Gas::State::kGamma;
 
 struct Mode {
+    double K;
     Complex s;
     Fields field;
 
-    Mode() {
-        // With exp(s t + i k z), s^3 + 2 s^2 + k^2 (s + 1) = 0.
+    explicit Mode(double drag = 1.) : K(drag) {
+        // With exp(s t + i k z), s^3 + 2K s^2 + k^2 (s + K) = 0.
         // Isolate the real root and factor it out by Vieta's relations.
-        double lo = -2, hi = -1;
+        double lo = -2 * K, hi = -K;
         for (int i = 0; i < 54; ++i) {
             double const r = .5 * (lo + hi);
-            if (std::fma(r * r, r + 2, k * k * (r + 1)) < 0) lo = r;
+            if (std::fma(r * r, r + 2 * K, k * k * (r + K)) < 0) lo = r;
             else hi = r;
         }
         double const r = .5 * (lo + hi);
-        double const decay = -.5 * (r + 2);
-        s = {decay, -std::sqrt(std::fma(-decay, decay, -k * k / r))};
+        // For large K the fast root approaches -2K. Use the cubic
+        // itself to evaluate -(r+2K)/2 without subtractive cancellation.
+        double const decay = K > k ? .5 * k * k * (r + K) / (r * r) : -.5 * (r + 2 * K);
+        s = {decay, -std::sqrt(std::fma(-decay, decay, -k * k * K / r))};
         Complex const velocity = Complex{0., 1.} * s / k;
-        Complex const ratio = 1. / (s + 1.);
+        Complex const ratio = K / (s + K);
         field = {1., velocity, ratio, ratio * velocity};
         require(s.real() < 0 && s.imag() < 0 &&
-            std::abs((s + 1.) * field[1] + Complex{0., k} - field[3]) < 1.e-14,
+            std::abs(s * (field[1] + field[3]) + Complex{0., k}) < 1.e-14 &&
+            std::abs((1. + s / K) * field[2] - 1.) < 1.e-14 &&
+            (K != 1. || std::abs((s + 1.) * field[1] + Complex{0., k} - field[3]) < 1.e-14),
             "Incorrect DUSTYWAVE branch");
     }
 
     double heat(double first, double last) const {
         // Integral of K (vg - vd)^2 over the periodic volume and time.
         double const rate = 2 * s.real();
-        return .5 * amplitude * amplitude * std::norm(field[1] - field[3]) *
+        return .5 * K * amplitude * amplitude * std::norm(field[1] - field[3]) *
             std::exp(rate * first) * std::expm1(rate * (last - first)) / rate;
     }
 };
@@ -74,7 +79,7 @@ struct Error {
     double magnitude = 0, phase = 0, relative = 0;
 };
 
-Error measure(Links const &links, Run const &run, Mode const &mode) {
+Error measure(Links const &links, Run const &run, Mode const &mode, Fields *measured = nullptr) {
     auto const &gas = run.gas();
     auto const &dust = run.leaves();
     int const base = gas.baseWidth();
@@ -124,6 +129,7 @@ Error measure(Links const &links, Run const &run, Mode const &mode) {
             require(det > .1, "Degenerate wave fit");
             Complex const fit{std::fma(p[2], q[0], -p[1] * q[1]) / det,
                 std::fma(p[0], q[1], -p[1] * q[0]) / det};
+            if (measured) (*measured)[f] = fit;
             Complex const target = factor * mode.field[f];
             Complex const relative = fit / target;
             double const mag = std::abs(relative) - 1., phase = std::arg(relative);
