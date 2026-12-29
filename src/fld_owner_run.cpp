@@ -79,6 +79,7 @@ struct Report {
     std::size_t cells = 0, patches = 0, peak = 0;
     int finest = 0;
     double residual = 0, mean = 0, error = 0;
+    double estimate = 0., contrast = 0., tolerance = 1.;
     fld::GrayHistory history;
     Payload io, metadata;
     std::size_t groups = 1, peakValues = 0;
@@ -161,6 +162,8 @@ Work execute(Job const &job, Report &report) {
         auto const ratio = options.radiation.clightRsla;
         if constexpr (grouped) {
             setup.medium = {spectrum.bands, rho, mu, gammaGas, ratio};
+            if (auto const target = options.radiation.fldPointwiseTarget)
+                setup.accuracy = fld::GroupAccuracy::measured(target);
             if (job.reflecting) setup.options.boundary = fld::Boundary::reflecting;
         } else {
             auto const &band = spectrum.bands.front();
@@ -192,7 +195,7 @@ Work execute(Job const &job, Report &report) {
     if (job.restart.empty()) {
         if constexpr (grouped) {
             // The constructor agrees on spectrum and geometry itself.
-            Owner initial(root, job.width, setup.length, setup.medium, pulse, setup.options);
+            Owner initial(root, job.width, setup.length, setup.medium, pulse, setup.options, setup.accuracy);
             prepare([&] {
                 slot.open(key, std::make_unique<Owner>(std::move(initial)));
                 close.owned = true;
@@ -246,6 +249,12 @@ Work execute(Job const &job, Report &report) {
         report.steps = progress.steps;
         report.cycles += progress.work.diffusion.cycles;
         report.residual = std::max(report.residual, progress.work.diffusion.relativeResidual);
+        if constexpr (grouped) {
+            // Each step already used global extrema and a global residual.
+            report.estimate = std::max(report.estimate, progress.work.pointwiseEstimate);
+            report.contrast = std::max(report.contrast, progress.work.peakContrast);
+            report.tolerance = std::min(report.tolerance, progress.work.tightestTolerance);
+        }
         bool const final = progress.time == job.end;
         checkEnergy(slot.get(key), report);
         bool const save = job.interval && before != progress.steps;
@@ -342,6 +351,13 @@ void runFldOwners(Run const &run) {
     if (job.grouped)
         std::printf("fld_boundary=%s io_peak_values=%zu metadata_bytes=%zu metadata_buffers=%zu\n",
             job.reflecting ? "reflecting" : "periodic", r.peakValues, r.metadata.bytes, r.metadata.packets);
+    if (auto const target = getOptions().radiation.fldPointwiseTarget) {
+        std::printf("pointwise_target=%.17g", target);
+        if (r.steps > r.start)
+            std::printf(" pointwise_estimate=%.17g peak_contrast=%.17g min_solver_tolerance=%.17g",
+                r.estimate, r.contrast, r.tolerance);
+        std::puts("");
+    }
 }
 
 }    // namespace problems

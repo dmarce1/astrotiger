@@ -188,11 +188,26 @@ path. These logical counts exclude reductions and HPX framing.
 
 ### Measured contrast for the CPU multigroup solver
 
-In C++, pass `fld::GroupAccuracy::measured(5.e-10)` as the last
-`fld::GroupOwner` constructor argument to request a relative pointwise
-estimate of $5\times10^{-10}$ for each frozen diffusion solve. This
-option leaves the CLI defaults unchanged. The explicit two-argument
-policy still accepts a fixed contrast forecast of at least one.
+For adaptive CPU multigroup FLD, set `--radiation.fldPointwiseTarget`
+to a relative target strictly between zero and one. Both periodic and
+reflecting boundaries support this option. For example, this heated
+four-band pulse uses a target of $5\times10^{-10}$ per frozen diffusion
+solve.
+
+```sh
+OCTOII_CUDA=0 ./build/octoII --run.problem=radiation_fld --run.mode=reflecting \
+  --grid.cellsPerAxis=8 --amr.levels=1 --amr.layout=patch --amr.threshold=0.15 \
+  --amr.regridInterval=2 --run.finalTime=0.19 --radiation.clightRsla=2 \
+  --radiation.groupEdges=1,3,6 --radiation.absorption=10,10,0,3 \
+  --radiation.scattering=0,5,30,12 --radiation.fldPointwiseTarget=5e-10
+```
+
+For multiple HPX sites, add `--amr.distributed=true` to the run and its
+restarts. Repeat the exact target on restart, even if the site count
+changes. Omit the option throughout to keep the usual global residual
+criterion. In C++, the equivalent request is
+`fld::GroupAccuracy::measured(5.e-10)` as the last `fld::GroupOwner`
+constructor argument. A fixed contrast forecast remains available in C++.
 
 On every step, the owners reduce the smallest and largest input band
 energies across all cells and bands, excluding gas heat. This uses the
@@ -218,8 +233,11 @@ remapping and accumulated time integration error. A zero input band energy
 or a required tolerance below double precision epsilon rejects the measured
 step and preserves the last accepted state. Checkpoints store the policy
 and target. Restart and regridding use fresh extrema on the new mesh.
-`GroupBatch::peakContrast` and `tightestTolerance` report extrema over
-the accepted steps of a batch in measured mode.
+With the option enabled, the CLI reports `pointwise_target`. If this
+invocation advances any steps, it also reports the largest accepted
+`pointwise_estimate`, largest `peak_contrast` and smallest
+`min_solver_tolerance` across those steps. These extrema can occur on
+different steps. A restart begins a new diagnostic interval.
 
 ## CUDA
 

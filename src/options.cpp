@@ -296,6 +296,8 @@ bool processOptions(int argc, char* argv[]) {
             "refresh tau above this fraction of the neighborhood maximum energy")
         ("radiation.clightRsla", withDefault(opts.radiation.clightRsla),
             "radiation retardation factor c/c_hat (1 for full light speed)")
+        ("radiation.fldPointwiseTarget", po::value(&opts.radiation.fldPointwiseTarget),
+            "relative diffusion target in (0,1) using measured contrast (adaptive CPU multigroup FLD only)")
         ("radiation.groupEdges", po::value(&opts.radiation.groupEdges),
             "internal h nu/(kB T_ref) edges, comma separated (radiation_m1 through radiation_m4 or radiation_fld)")
         ("radiation.absorption", po::value(&opts.radiation.absorption),
@@ -651,10 +653,13 @@ bool processOptions(int argc, char* argv[]) {
     auto benchmark = opts.run.problem;
     std::replace(benchmark.begin(), benchmark.end(), '-', '_');
     bool const star = benchmark == "grhd_tov" || benchmark == "grmhd_tov";
+    bool const fld = benchmark == "radiation_fld" || benchmark == "fld";
+    if (values.count("radiation.fldPointwiseTarget") && (!fld || opts.amr.levels <= 0 || opts.radiation.groupEdges.empty() ||
+            !(opts.radiation.fldPointwiseTarget > 0 && opts.radiation.fldPointwiseTarget < 1)))
+        throw std::invalid_argument("--radiation.fldPointwiseTarget requires (0,1) and adaptive multigroup FLD");
     if (opts.radiation.grouped()) {
-        if (benchmark == "radiation_fld" || benchmark == "fld") {
-            if (opts.radiation.compton != radiation::Compton::none ||
-                values.count("radiation.gasTemperature") ||
+        if (fld) {
+            if (opts.radiation.compton != radiation::Compton::none || values.count("radiation.gasTemperature") ||
                 (values.count("radiation.redistribution") && opts.radiation.redistribution != "none")) {
                 throw std::invalid_argument(
                     "Stationary FLD supports absorption and elastic scattering at fixed band edges");
@@ -862,7 +867,6 @@ bool processOptions(int argc, char* argv[]) {
         }
     }
     bool const refined = opts.amr.levels > 0 || opts.amr.radiationLevels > 0;
-    bool const fld = benchmark == "radiation_fld" || benchmark == "fld";
     if (!values.count("amr.subcycle"))
         opts.amr.subcycle = refined && !fld && !opts.hydro.nodal();
     if (fld && opts.amr.subcycle)
