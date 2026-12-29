@@ -23,6 +23,7 @@
 #endif
 #include "gravity.hpp"
 #include "gravity_boundary.hpp"
+#include "gravity_center.hpp"
 #include "gravity_gradient.hpp"
 #include "gravity_simd.hpp"
 #include "multigrid.hpp"
@@ -776,15 +777,9 @@ struct Solver::Impl {
             std::fill(fine.phi.begin(), fine.phi.end(), 0);
         // Center twice. A large isolated spike in the first cell should
         // not set the reference for every summand in a periodic mean.
-        double background = 0, correction = 0;
-        if (fine.periodic) {
-            background = double(std::accumulate(density.begin(), density.end(), 0.L) / density.size());
-            long double sum = 0;
-            for (double rho : density)
-                sum += rho - background;
-            correction = double(sum / density.size());
-        }
-        double const peak = sourcePeak(density, fine.rhs, background, correction);
+        detail::Centering const center = fine.periodic ?
+            detail::scalarOffsets(density, fine.rhs) : detail::Centering{};
+        double const peak = sourcePeak(density, fine.rhs, center.offset, center.correction);
         if (!std::isfinite(peak))
             throw std::invalid_argument("Nonfinite gravity source");
         // Scale to code units after the solve. The residual and multipole
@@ -807,12 +802,13 @@ struct Solver::Impl {
 #endif
             return {};
         }
+        long double const physicalScale = static_cast<long double>(scale) * center.factor;
         if (cells) {
             if (p3mCorrection)
                 cells->solveP3mCorrection(fine, fine.rhs);
             else
                 cells->solve(fine, fine.rhs);
-            restoreUnits(scale, 1);
+            restoreUnits(physicalScale, 1);
             return {};
         }
         double const norm = std::sqrt(norm2);
@@ -834,7 +830,7 @@ struct Solver::Impl {
 #endif
         STELLAR_REGION(poisson);
         result.final = run();
-        restoreUnits(scale);
+        restoreUnits(physicalScale);
         return result;
     }
 };

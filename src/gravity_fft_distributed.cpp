@@ -32,6 +32,7 @@
 #endif
 #include "distributed_fft.hpp"
 #include "gravity_fft_kernel.hpp"
+#include "gravity_center.hpp"
 #include "gravity_gradient.hpp"
 #include "gravity_p3m.hpp"
 #include "gravity_p3m_difference.hpp"
@@ -361,23 +362,28 @@ struct DistributedFft::Impl {
         if (sites > 1)
             local = c::all_reduce(sums, std::move(local), std::plus<long double>{},
                 c::this_site_arg{std::size_t(rank)}, c::generation_arg{++generation}).get();
-        return double(local / volume(n));
+        return detail::boundedMean(local / volume(n));
     }
 
-    double normalize() {
+    double normalize(double &factor) {
         // Preserve the serial solver's second centering pass for sources
         // with large almost uniform backgrounds. Isolated DC carries mass.
         if (n == m) {
-            background = mean(std::accumulate(rho.begin(), rho.end(), 0.L));
-            long double sum = 0;
-            for (double &v : rho) {
-                v -= background;
-                sum += v;
-            }
-            double const correction = mean(sum);
-            background += correction;
+            std::span<double const> samples(rho);
+            double const average = mean(std::accumulate(rho.begin(), rho.end(), 0.L));
+            auto const center = detail::centerOffsets(samples, rho, average,
+                [&](auto, double offset) {
+                    long double sum = 0;
+                    for (double &v : rho) {
+                        v -= offset;
+                        sum += v;
+                    }
+                    return mean(sum);
+                });
+            factor = center.factor;
+            background = center.background();
             for (double &v : rho)
-                v -= correction;
+                v -= center.correction;
         }
         double peak = 0;
         bool invalid = false;
@@ -507,7 +513,7 @@ struct DistributedFft::Impl {
             }, periodic ? n : side + 4);
     }
 
-    void extract(double scale) {
+    void extract(long double scale) {
         long double const units = static_cast<long double>(G) * h * h / scale;
         std::size_t const pitch = m + 2;
         auto const *data = pruned ? pruned->spatial() : work.get();
@@ -555,7 +561,8 @@ struct DistributedFft::Impl {
             *timings = {};
         bytes = packets = 0;
         usedGpu = false;
-        double const scale = normalize();
+        double factor = 1.;
+        double const scale = normalize(factor);
         if (!scale) {
             std::fill(phi.begin(), phi.end(), 0.);
             wideGradient = detail::needsWideGradient(h);
@@ -580,7 +587,7 @@ struct DistributedFft::Impl {
             else
                 addPairs<true>(scale);
         }
-        extract(scale);
+        extract(static_cast<long double>(scale) * factor);
         if (timings) {
             using Milliseconds = std::chrono::duration<double, std::milli>;
             timings->redistribute = Milliseconds((ready - start) + (stamp() - done)).count();

@@ -1,4 +1,4 @@
-// A fresh two-locality HPX job resumes the production v4 file. Only the
+// A fresh HPX job resumes the production v4 file. Only the
 // test reads this separate stream of observations from the serial solver.
 namespace wave {
 
@@ -13,6 +13,9 @@ struct Record {
     bool writing;
     std::fstream file;
     std::streampos lastState{};
+    // Grid owns the vector passed by inspectElectric. Keep a view only
+    // through the failed read, before any valid restore or regrid.
+    Grid::Potentials const *electric = nullptr;
 
     Record(std::string const &name, bool write) : writing(write) {
         file.exceptions(std::ios::badbit | std::ios::failbit);
@@ -109,10 +112,10 @@ Grid::Layout nested() {
     return layout;
 }
 
-Cut cut(Grid::Layout const &layout, bool reverse) {
+Cut cut(Grid::Layout const &layout, bool reverse, size_t sites) {
     Cut owners(layout.size());
     for (size_t p = 0; p < owners.size(); ++p)
-        owners[p] = (p % 2) ^ reverse;
+        owners[p] = (p + reverse) % sites;
     return owners;
 }
 
@@ -140,35 +143,54 @@ struct Probe {
     size_t bytes = 0, buffers = 0, lines = 0;
     Traffic failed{};
 
+    std::array<size_t, 3> peerLines{};
+
     auto exchange(Audit const &audit, std::vector<d::ElectricJob> jobs, Traffic &traffic) {
-        require(jobs.size() == 2 && jobs[0].data.empty(), "wave peer");
-        auto &job = jobs[1];
-        size_t const n = job.split.size();
-        require(bool(n) == !job.data.empty(), "wave lines");
-        bool const inject = fault != Fault::none && !fired && n && audit.intermediate.count;
-        if (inject && fault == Fault::veto)
-            job.data.front() = std::numeric_limits<double>::quiet_NaN();
-        if (n) {
-            bytes += sizeof(int) + n + job.data.size() * sizeof(double);
-            buffers += 2;
-            lines += n;
+        require(jobs.size() == d::sites() && jobs.size() <= peerLines.size() &&
+            jobs[0].data.empty(), "wave peer");
+        size_t const target = jobs.size() - 1;
+        std::array<size_t, 3> count{};
+        for (size_t i = 1; i <= target; ++i) {
+            auto const &job = jobs[i];
+            size_t const n = job.split.size();
+            require(bool(n) == !job.data.empty(), "wave lines");
+            if (n) {
+                count[i] = n;
+                peerLines[i] += n;
+                bytes += sizeof(int) + n + job.data.size() * sizeof(double);
+                buffers += 2;
+                lines += n;
+            }
         }
+
+        // Delay the fault until both peers have real work. The response
+        // from the earlier peer must still be complete and accounted for.
+        bool const inject = fault != Fault::none && !fired && count[1] &&
+            count[target] && audit.intermediate.count;
+        if (inject && fault == Fault::veto)
+            jobs[target].data.front() = std::numeric_limits<double>::quiet_NaN();
         auto replies = d::electricBatches(std::move(jobs), traffic);
-        auto &reply = replies.at(1);
-        require(reply.size() == (inject && fault == Fault::veto ? 0 : 3 * n),
-            "wave owner response");
-        bytes += reply.size() * sizeof(double);
+        for (size_t i = 1; i <= target; ++i) {
+            bool const refused = inject && fault == Fault::veto && i == target;
+            auto const &reply = replies.at(i);
+            require(reply.size() == (refused ? 0 : 3 * count[i]), "wave owner response");
+            bytes += reply.size() * sizeof(double);
+        }
         if (inject) {
             fired = true;
             failed = traffic;
             if (fault == Fault::truncate)
-                reply.pop_back();
+                replies[target].pop_back();
         }
         return replies;
     }
 
     void verify(Traffic const &t) const {
         require((fault != Fault::none) == fired, "missing late wave fault");
+        for (size_t i = 1; i < d::sites(); ++i)
+            require(peerLines[i], "idle electric peer");
+        if (d::sites() == 3)
+            std::printf("Wave lines peer1=%zu peer2=%zu\n", peerLines[1], peerLines[2]);
         require(bytes == t.edgeBytes && buffers == t.edgeBuffers && lines == t.boundaryEdges &&
             lines && t.crossMixedEdges && t.cells && t.faces && t.donors, "wave transfer audit");
     }
@@ -198,6 +220,8 @@ double advance(Grid &grid, Grid::Layout const &layout, Cut const &owners, int cy
     audit.inspectElectric = [&](auto const &emf) {
         if (veto && !probe.fired)
             return;
+        if (cycle == 5)
+            record.electric = &emf;
         ++stages;
         shared = std::max(shared, circulation(grid, layout, owners,
             [&](amr::Cell c) { return emf[c.patch][c.index]; }, [&](double x, double y) {
@@ -354,8 +378,8 @@ void restrictCore(Grid &grid, Grid::Layout const &layout) {
 // job may open it afterwards. Change one coefficient in place so neither
 // process has to stage a second checkpoint in memory or on disk.
 void refuseOlder(Grid &grid, Grid::Layout const &layout, std::string const &path,
-    Record &record, checkpoint::Step &step) {
-    bool const last = d::sites() == 2;
+    Record &record, checkpoint::Step &step, bool retired = false) {
+    bool const last = retired || d::sites() > 1;
     auto const replace = [&](double x) {
         H5::H5File file(path, H5F_ACC_RDWR);
         auto data = file.openDataSet(last ? "ct_potential" : "ct_background");
@@ -363,6 +387,9 @@ void refuseOlder(Grid &grid, Grid::Layout const &layout, std::string const &path
         require(space.getSimpleExtentNdims() == (last ? 2 : 1), "wave CT rank");
         hsize_t point[2]{};
         space.getSimpleExtentDims(point);
+        if (retired)
+            require(point[0] == 176 && point[1] == Grid::Potential{}.size(),
+                "wave retired patch extent");
         for (int i = 0; i < (last ? 2 : 1); ++i) {
             require(point[i] > 0, "empty wave CT data");
             --point[i];
@@ -378,7 +405,19 @@ void refuseOlder(Grid &grid, Grid::Layout const &layout, std::string const &path
 
     require(step.cycle == 5 && step.time == 5 * dt && grid.lastFineSteps() == 2 &&
         grid.lastCellUpdates() == 184, "wave live clock");
+    // Stream one cell at a time. Compare the live electric workspace,
+    // not merely the integral reconstructed from the accepted potential.
     auto const traffic = grid.lastTraffic();
+    auto const totals = grid.totals();
+    auto const div = grid.maxMagneticDivergence(), jump = grid.maxNormalJump();
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> snapshot(std::tmpfile(), std::fclose);
+    require(snapshot && record.electric && record.electric->size() == grid.size(),
+        "wave electric snapshot");
+    for (auto const &patch : *record.electric)
+        for (auto const &cell : patch)
+            require(std::fwrite(cell.data(), sizeof(double), cell.size(), snapshot.get()) ==
+                cell.size(), "wave electric write");
+    require(std::fseek(snapshot.get(), 0, SEEK_SET) == 0, "wave electric seek");
     double const saved = replace(last ? std::numeric_limits<double>::quiet_NaN() :
         grid.background().back() + 0.25);
     require(std::isfinite(saved), "invalid wave original");
@@ -396,10 +435,33 @@ void refuseOlder(Grid &grid, Grid::Layout const &layout, std::string const &path
     auto const after = grid.lastTraffic();
     require(step.cycle == 5 && step.time == 5 * dt && grid.lastFineSteps() == 2 &&
         grid.lastCellUpdates() == 184 && traffic.cells == after.cells &&
-        traffic.bytes == after.bytes && traffic.buffers == after.buffers,
+        traffic.bytes == after.bytes && traffic.buffers == after.buffers &&
+        traffic.faces == after.faces && traffic.donors == after.donors &&
+        traffic.plans == after.plans && traffic.edgeBytes == after.edgeBytes &&
+        traffic.edgeBuffers == after.edgeBuffers && traffic.interiorEdges == after.interiorEdges &&
+        traffic.boundaryEdges == after.boundaryEdges && traffic.mixedEdges == after.mixedEdges &&
+        traffic.crossEdges == after.crossEdges && traffic.crossMixedEdges == after.crossMixedEdges,
         "wave refused restore counters");
+    require(grid.totals() == totals && grid.maxMagneticDivergence() == div &&
+        grid.maxNormalJump() == jump, "wave refused diagnostics");
+    size_t electric = 0;
+    require(record.electric->size() == grid.size(), "wave refused electric patches");
+    for (size_t p = 0; p < grid.size(); ++p) {
+        auto const &patch = (*record.electric)[p];
+        require(patch.size() == grid.potential(p).size(), "wave refused electric extent");
+        for (auto const &cell : patch) {
+            Grid::Potential prior;
+            require(std::fread(prior.data(), sizeof(double), prior.size(), snapshot.get()) ==
+                prior.size() && !std::memcmp(prior.data(), cell.data(), cell.size() * sizeof(double)),
+                "wave refused electric values");
+            electric += cell.size();
+        }
+    }
+    require(electric == 120 * Grid::Potential{}.size(), "wave refused electric count");
     record.file.seekg(record.lastState);
     record.state(grid, layout, step.time);
+    if (retired)
+        std::printf("Wave retired owner=2 row=175 electric=%zu\n", electric);
     std::printf("Wave refused %s cycle=%d updates=%zu\n", last ? "potential" : "background",
         step.cycle, grid.lastCellUpdates());
 }
@@ -424,24 +486,29 @@ size_t peerCells(Grid::Layout const &layout, Cut const &owners) {
 // Reuse the original serial diagnostic cut on one site, but never give
 // those virtual owners to the solver. Its traffic must stay zero.
 void shrink(Grid &grid, std::string const &name, bool ader, Path path, bool serial,
-    checkpoint::Step step) {
+    checkpoint::Step step, size_t sites, bool repaired = false) {
     auto const old = nested();
-    auto const previous = cut(old, true);
+    auto const previous = cut(old, true, sites);
     Record record(name + "_core.ref", serial);
     record.state(grid, old, step.time, path != Path::full);
     auto const layout = reduced();
-    auto const owners = cut(layout, false);
+    auto const owners = cut(layout, false, sites);
     if (path == Path::solo) {
         auto const cells = peerCells(old, previous);
-        require(cells == 88, "wave nested peer cells");
-        std::printf("Wave sites=2->1 cells=%zu\n", cells);
+        require(cells && cells < grid.cells() && (sites == 3 || cells == 88),
+            "wave nested peer cells");
+        if (sites == 3)
+            require(previous.back() == 2 && previous[previous.size() - 2] == 1,
+                "wave retired owners");
+        std::printf("Wave sites=%zu->1 cells=%zu\n", sites, cells);
     } else {
-        std::array<size_t, 2> moved{};
+        std::array<size_t, 3> moved{};
         for (size_t p = 0; p + 1 < layout.size(); ++p) {
             require(owners[p] != previous[p], "unchanged wave owner");
             moved[owners[p]] += layout[p].box.volume();
         }
-        require(moved[0] == 56 && moved[1] == 56, "wave retained cells");
+        require(moved[0] && moved[1] && (sites == 2 ? moved[0] == 56 && moved[1] == 56 :
+            moved[2] && moved[0] + moved[1] + moved[2] == 112), "wave retained cells");
     }
     restrictCore(grid, layout);
     record.state(grid, layout, step.time);
@@ -458,29 +525,46 @@ void shrink(Grid &grid, std::string const &name, bool ader, Path path, bool seri
     ++step.cycle;
     record.finish();
     auto const file = name + "_solo.h5";
-    if (path == Path::solo)
+    if (path == Path::solo && (sites == 2 || repaired))
         amr::writeCheckpoint(grid, file, step.cycle, step.time);
     step.time += advance(grid, layout, owners, 5, ader, path, tail);
     ++step.cycle;
-    if (path == Path::solo)
-        refuseOlder(grid, layout, file, tail, step);
+    if (path == Path::solo) {
+        if (sites == 3 && !repaired)
+            refuseOlder(grid, layout, name + "_core.h5", tail, step, true);
+        else
+            refuseOlder(grid, layout, file, tail, step);
+    }
     tail.finish();
 }
 
-void resumePair(std::string const &name, bool ader) {
+void resumeOwners(std::string const &name, bool ader, size_t sites) {
     Grid grid(4, 2);
     auto const file = name + "_solo.h5";
     auto const layout = reduced();
-    auto const owners = cut(layout, false);
+    auto owners = cut(layout, false, sites);
     auto const cells = peerCells(layout, owners);
-    require(cells == 56, "wave reduced peer cells");
-    std::printf("Wave sites=1->2 cells=%zu\n", cells);
+    require(cells && cells < 120 && (sites == 3 || cells == 56), "wave reduced peer cells");
+    std::printf("Wave sites=1->%zu cells=%zu\n", sites, cells);
     for (auto path : {Path::restored, Path::retry}) {
         Record tail(name + "_tail.ref", false);
         auto step = amr::readCheckpoint(grid, file, 5 * dt);
         require(step.cycle == 4 && step.time == 4 * dt, "wave relay clock");
         tail.state(grid, layout, step.time, true);
         if (path == Path::retry) {
+            // Swap the remote workers, preserving the set of shared faces
+            // and their traversal order in the serial observation stream.
+            if (sites == 3) {
+                std::array<size_t, 3> moved{};
+                for (size_t p = 0; p < layout.size(); ++p)
+                    if (owners[p]) {
+                        owners[p] = 3 - owners[p];
+                        moved[owners[p]] += layout[p].box.volume();
+                    }
+                require(moved[1] && moved[2] && moved[1] + moved[2] == cells,
+                    "wave peer reassignment");
+                std::printf("Wave switched to1=%zu to2=%zu\n", moved[1], moved[2]);
+            }
             reject(grid, owners, step.time);
             tail.file.seekg(0);
             tail.state(grid, layout, step.time, true);
@@ -493,42 +577,45 @@ void resumePair(std::string const &name, bool ader) {
     }
 }
 
-void run(bool ader, std::string const &phase) {
+void run(bool ader, std::string const &phase, size_t sites) {
     bool const solo = phase == "WaveSolo";
     bool const cold = phase == "WaveResume";
     bool const back = phase == "WaveReturn";
     bool const coarsen = phase == "WaveCoarsen";
     require(cold || coarsen || solo || back || phase == "WaveWrite", "unknown wave test");
-    require(d::sites() == (solo ? 1 : 2), "unexpected wave localities");
+    require(d::sites() == (solo ? 1 : sites), "unexpected wave localities");
     mhd_owners::options(true, ader, 2, false, false);
-    if (!solo)
+    for (size_t i = 1; i < d::sites(); ++i)
         hpx::async<mhdOwnerOptions_action>(
-            d::workerTargets().at(1), true, ader, 2, false, false).get();
+            d::workerTargets().at(i), true, ader, 2, false, false).get();
     globalOptions.amr.subcycle = true;
     globalOptions.amr.distributed = !solo;
-    std::string const name = ader ? "wave_ader" : "wave_rk";
+    std::string const name = std::string(ader ? "wave_ader" : "wave_rk") + (sites == 3 ? "_3" : "");
     std::string const core = name + "_core.h5";
     if (back) {
-        resumePair(name, ader);
+        resumeOwners(name, ader, sites);
         return;
     }
     if (coarsen || solo) {
         Grid grid(4, 2);
-        auto const step = amr::readCheckpoint(grid, core, 5 * dt);
-        require(step.cycle == 3 && step.time == 3 * dt, "wave coarsening clock");
-        shrink(grid, name, ader, solo ? Path::solo : Path::cold, false, step);
+        int const reads = solo && sites == 3 ? 2 : 1;
+        for (int i = 0; i < reads; ++i) {
+            auto const step = amr::readCheckpoint(grid, core, 5 * dt);
+            require(step.cycle == 3 && step.time == 3 * dt, "wave coarsening clock");
+            shrink(grid, name, ader, solo ? Path::solo : Path::cold, false, step, sites, i != 0);
+        }
         return;
     }
     auto const old = hierarchy<3>(false), layout = nested();
-    Cut const before{1, 1, 0, 0}, after = cut(layout, true);
+    Cut const before{1, sites - 1, 0, 0}, after = cut(layout, true, sites);
     require(old.size() == before.size(), "wave prefix layout");
-    std::array<size_t, 2> moved{};
+    std::array<size_t, 3> moved{};
     for (size_t p = 0; p < old.size(); ++p)
         for (size_t q = 0; q < layout.size(); ++q)
             if (old[p].level == layout[q].level && before[p] != after[q])
                 moved[after[q]] += intersection(old[p].box, layout[q].box).volume();
-    require(moved[0] && moved[1], "no bidirectional wave reassignment");
-    std::printf("Wave %s toLocal=%zu toPeer=%zu\n", name.c_str(), moved[0], moved[1]);
+    require(moved[0] && moved[1] + moved[2], "no bidirectional wave reassignment");
+    std::printf("Wave %s toLocal=%zu toPeer=%zu\n", name.c_str(), moved[0], moved[1] + moved[2]);
 
     auto const solve = [&](bool serial) {
         Grid grid(4, 2);
@@ -568,7 +655,7 @@ void run(bool ader, std::string const &phase) {
         if (!cold) {
             if (!serial)
                 amr::writeCheckpoint(grid, core, 3, 3 * dt);
-            shrink(grid, name, ader, Path::full, serial, {3, 3 * dt});
+            shrink(grid, name, ader, Path::full, serial, {3, 3 * dt}, sites);
         }
     };
     if (!cold)
