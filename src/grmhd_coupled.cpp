@@ -3,6 +3,7 @@
 #include <stdexcept>
 
 #include "grmhd_coupled.hpp"
+#include "valencia_flux.hpp"
 #include "valencia_stress.hpp"
 
 namespace grmhd {
@@ -72,15 +73,13 @@ Coupled::Fluctuations Coupled::fluctuations(State const &l, State const &r, int 
         result.right.geometry = jump.right;
     }
     Point const left(l.geometry, l.fluid, p.eos()), right(r.geometry, r.fluid, p.eos());
-    auto const fl = left.flux(l.geometry, l.fluid, axis);
-    auto const fr = right.flux(r.geometry, r.fluid, axis);
     auto const a = bounds(l.geometry, left, axis), b = bounds(r.geometry, right, axis);
-    auto const shared = valencia::hll(l.fluid, r.fluid, fl, fr,
-        std::min(a.lower, b.lower), std::max(a.upper, b.upper));
-    for (std::size_t i = 0; i < shared.size(); ++i) {
-        result.left.fluid[i] = shared[i] - fl[i];
-        result.right.fluid[i] = fr[i] - shared[i];
-    }
+    valencia::detail::faceFlux(l.geometry, l.fluid, left, r.geometry, r.fluid, right, axis,
+        std::min(a.lower, b.lower), std::max(a.upper, b.upper),
+        [&](std::size_t i, auto f, auto fl, auto fr) {
+            result.left.fluid[i] = double(f - fl);
+            result.right.fluid[i] = double(fr - f);
+        });
     return result;
 }
 

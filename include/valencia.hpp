@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <stddef.h>
+#include <type_traits>
 
 #include "bsk24.hpp"
 #include "eigenvalues.hpp"
@@ -48,27 +49,86 @@ private:
     double acousticWeight_ = 1, advectiveWeight_ = 0;
 };
 
+namespace detail {
+
+// Bound products of up to four factors in the physical fluxes. In the
+// extreme tail use the wider exponent range through the face correction.
+inline constexpr double fluxLimit = 0x1p250;
+
+inline bool largeFields(auto const &u) {
+    unsigned large = 0;
+    for (std::size_t i = 0; i < u.size(); ++i) {
+        large |= std::abs(u[i]) >= fluxLimit;
+    }
+    return large != 0;
+}
+
+inline bool wideSpeeds(double lapse, double phi2, double inverse) {
+    return lapse >= 0x1p500 || phi2 >= 0x1p500 || inverse >= 0x1p500
+        || phi2 < 0x1p-500 || inverse < 0x1p-500;
+}
+
+// The HLL flux can exceed the storage range even when its differences
+// from both physical fluxes fit. Let the caller subtract before narrowing.
+template <class Real, class Fields, class Flux, class Store>
+void applyHll(Fields const &ul, Fields const &ur, Flux const &fl, Flux const &fr,
+    Real lower, Real upper, Store store) {
+    if (lower >= 0 || upper <= 0) {
+        auto const &upwind = lower >= 0 ? fl : fr;
+        for (std::size_t i = 0; i < ul.size(); ++i) {
+            store(i, Real(upwind[i]));
+        }
+        return;
+    }
+    // On extreme, very asymmetric fans, expand about the nearer flux
+    // so a weight close to one cannot erase the other contribution.
+    if constexpr (std::is_same_v<Real, long double>) {
+        if (-lower > upper) {
+            Real const weight = upper / (upper - lower);
+            for (std::size_t i = 0; i < ul.size(); ++i) {
+                Real const jump = (Real(fl[i]) - fr[i]) + lower * (Real(ur[i]) - ul[i]);
+                store(i, std::fma(weight, jump, Real(fr[i])));
+            }
+            return;
+        }
+    }
+    Real const weight = -lower / (upper - lower);
+    for (std::size_t i = 0; i < ul.size(); ++i) {
+        Real const jump = (Real(fr[i]) - fl[i]) - upper * (Real(ur[i]) - ul[i]);
+        store(i, std::fma(weight, jump, Real(fl[i])));
+    }
+}
+
+template <class Fields, class Store>
+void withHll(Fields const &ul, Fields const &ur, Fields const &fl, Fields const &fr,
+    double lower, double upper, Store store) {
+    if (lower <= -fluxLimit || upper >= fluxLimit || largeFields(ul) || largeFields(ur)
+        || largeFields(fl) || largeFields(fr)) [[unlikely]] {
+        applyHll<long double>(ul, ur, fl, fr, lower, upper, store);
+    } else {
+        applyHll<double>(ul, ur, fl, fr, lower, upper, store);
+    }
+}
+
+} // namespace detail
+
 // When applying a strong-form DG face correction, reuse both one-sided fluxes.
 template <class Fields>
 Fields hll(Fields const &ul, Fields const &ur, Fields const &fl, Fields const &fr,
     double lower, double upper) {
-    if (lower >= 0) {
-        return fl;
-    }
-    if (upper <= 0) {
-        return fr;
-    }
     Fields result;
-    double const weight = -lower / (upper - lower);
-    for (std::size_t i = 0; i < result.size(); ++i) {
-        double const jump = (fr[i] - fl[i]) - upper * (ur[i] - ul[i]);
-        result[i] = std::fma(weight, jump, fl[i]);
-    }
+    detail::withHll(ul, ur, fl, fr, lower, upper,
+        [&](std::size_t i, auto f) { result[i] = double(f); });
     return result;
 }
 
 Conserved hll(fo_ccz4::State const &gl, Conserved const &ul, Point const &left,
     fo_ccz4::State const &gr, Conserved const &ur, Point const &right, int axis);
+
+// Strong-form deviations F* - F_L and F_R - F*, narrowed only after subtraction.
+void hllCorrections(fo_ccz4::State const &gl, Conserved const &ul,
+    fo_ccz4::State const &gr, Conserved const &ur, Eos eos, int axis,
+    Conserved &dl, Conserved &dr);
 
 } // namespace valencia
 

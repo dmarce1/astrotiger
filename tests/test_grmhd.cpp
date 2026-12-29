@@ -230,4 +230,63 @@ TEST(Grmhd, ExactVacuumAndInadmissibleStates) {
     EXPECT_THROW(fromPrimitive(g, {1, {1, 0, 0}, 1, {0, 1, 0}, 0}, gasGamma), std::domain_error);
 }
 
+TEST(Grmhd, ExtremeFacePressureAndTension) {
+    constexpr double t = 0x1p1023;
+    auto g = fo_ccz4::minkowski();
+    g[fo_ccz4::logAlpha] = std::log(2.);
+    // At rest with B^2 = 2t, the pressure and tension fluxes are
+    // 2.5t and -4t. Their sum is representable.
+    auto const u = fromPrimitive(g, {t / 8, {}, t / 4, {0x1p512, 0, 0}, 0}, 2.);
+    auto const f = Point(g, u, 2.).flux(g, u, 0);
+    EXPECT_NEAR(f[0] / t, -1.5, 2e-12);
+    EXPECT_DOUBLE_EQ(f[cleaning], 0x1p513);
+    EXPECT_EQ(f[tau], 0.);
+}
+
+TEST(Grmhd, ExtremeFaceCleaningJump) {
+    constexpr double t = 0x1p1023;
+    auto g = fo_ccz4::minkowski();
+    g[fo_ccz4::metric(0, 0)] = 4.;
+    g[fo_ccz4::metric(1, 1)] = 0.25;
+    g[fo_ccz4::logAlpha] = std::log(2.);
+    auto const l = fromPrimitive(g, {1, {}, 0.25, {}, t}, 2.);
+    auto r = l;
+    r[cleaning] = -t;
+    auto const f = Point(g, l, 2.).flux(g, l, 0);
+    EXPECT_DOUBLE_EQ(f[magnetic], t / 2);
+    Parameters const p{.gamma = 2., .fixedMetric = true};
+    auto const jump = Coupled::fluctuations({g, l}, {g, r}, 0, p);
+    EXPECT_DOUBLE_EQ(jump.left.fluid[magnetic], -t / 2);
+    EXPECT_DOUBLE_EQ(jump.right.fluid[magnetic], -t / 2);
+    EXPECT_DOUBLE_EQ(jump.left.fluid[cleaning], t);
+    EXPECT_DOUBLE_EQ(jump.right.fluid[cleaning], -t);
+    EXPECT_THROW(Coupled::fluctuations({g, l}, {g, r}, 3, p), std::invalid_argument);
+}
+
+TEST(Grmhd, ExtremeFaceLightCone) {
+    auto g = fo_ccz4::minkowski();
+    g[fo_ccz4::metric(0, 0)] = 0x1p-900;
+    g[fo_ccz4::metric(1, 1)] = g[fo_ccz4::metric(2, 2)] = 0x1p450;
+    g[fo_ccz4::logPhi] = std::log(0x1p100);
+    double const c = std::exp(g[fo_ccz4::logPhi]) * 0x1p450;
+    auto const a = Coupled::bounds(g, Point(g, {}, 2.), 0);
+    EXPECT_NEAR(a.lower / c, -1., 2e-12);
+    EXPECT_NEAR(a.upper / c, 1., 2e-12);
+}
+
+TEST(Grmhd, ExtremeFaceCorrectionsBeforeNarrowing) {
+    constexpr double t = 0x1p1023;
+    auto const g = fo_ccz4::minkowski();
+    // Zero magnetic field, but the cleaning modes set the HLL bounds.
+    Conserved const l{(75. / 64) * t, 0, 0, (10. / 64) * t, (79. / 64) * t};
+    auto r = l;
+    r[0] = -l[0];
+    Parameters const p{.gamma = 2., .fixedMetric = true};
+    auto const jump = Coupled::fluctuations({g, l}, {g, r}, 0, p);
+    EXPECT_NEAR(jump.left.fluid[0] / t, 75. / 64, 2e-12);
+    EXPECT_NEAR(jump.right.fluid[0] / t, -75. / 64, 2e-12);
+    EXPECT_NEAR(jump.left.fluid[tau] / t, -69. / 64, 2e-12);
+    EXPECT_NEAR(jump.right.fluid[tau] / t, -69. / 64, 2e-12);
+}
+
 } // namespace
