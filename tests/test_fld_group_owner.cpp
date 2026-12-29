@@ -394,6 +394,7 @@ void check(int scenario) {
 #include "test_fld_group_owner_checkpoint.ipp"
 #include "test_fld_group_owner_evolve.ipp"
 #include "test_fld_group_owner_accuracy.ipp"
+#include "test_fld_group_owner_wall.ipp"
 
 int main(int argc, char **argv) {
     hpx::init_params params;
@@ -403,6 +404,10 @@ int main(int argc, char **argv) {
         try {
             if (auto const *count = std::getenv("OCTOII_TEST_SITES"))
                 fixture::require(fixture::d::sites() == std::stoul(count), "wrong HPX locality count");
+            if (auto const *mode = std::getenv("OCTOII_GROUP_WALL")) {
+                fixture::wallTests(mode);
+                return hpx::finalize();
+            }
             if (auto const *mode = std::getenv("OCTOII_GROUP_ACCURACY")) {
                 fixture::accuracyTests(mode);
                 return hpx::finalize();

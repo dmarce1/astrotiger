@@ -2,9 +2,13 @@
 // Only this test retains local snapshots and a separate serial reference.
 namespace fixture {
 
+constexpr int wallCase = 4;
+
 struct Evolution {
     Problem const physics;
-    explicit Evolution(int id, int cap) : physics(id) {
+    fld::Options options = controls;
+    explicit Evolution(int id, int cap) : physics(id == wallCase ? 1 : id) {
+        if (id == wallCase) options.boundary = fld::Boundary::reflecting;
         auto &a = globalOptions.amr;
         a.ratio = 2;
         a.threshold = .4;
@@ -20,11 +24,15 @@ struct Evolution {
         double const shape = physics.id == 2 ? 1. + x[0] / 16. : 1.;
         for (std::size_t g = 0; g + 1 < row.size(); ++g)
             row[g] = background * physics.spectrum.fractions[g] * shape;
+        // Probe the reflecting walls with a slope in the scattering
+        // band and the same near-corner heat source as the periodic run.
+        if (options.boundary == fld::Boundary::reflecting) row[2] *= 1. + x[0] / 64.;
         row.back() = x == Point{1, 1, 1} ? 4 * heat : heat;
     }
 };
 
-enum class Task { open, close, evolve, remember, compare, veto, retry, rejectStep, save, load, resume, units, limit };
+enum class Task { open, close, evolve, remember, compare, veto, retry, rejectStep, save, load, resume, units, limit,
+    wrongBoundary };
 
 struct RunReply {
     Token key = 0;
@@ -134,7 +142,15 @@ RunReply evolveOwner(int id, Token key, int cap, double end, std::size_t stop,
     }
     if (task == Task::open) {
         slot.open(key, std::make_unique<fld::GroupOwner>(fld::initialLayout(width),
-            width, 1., medium, std::cref(problem), controls));
+            width, 1., medium, std::cref(problem), problem.options));
+    } else if (task == Task::wrongBoundary) {
+        auto const &owner = slot.get(key);
+        Snapshot before;
+        before.remember(owner);
+        auto wrong = owner.setup();
+        if (last) wrong.options.boundary = id == wallCase ? fld::Boundary::periodic : fld::Boundary::reflecting;
+        require(rejected([&] { FileIO::load(key, probe, wrong, path, end); }) &&
+            slot.stamp() == stamp && before.matches(slot.get(key)), "restart ignored a boundary mismatch");
     } else if (task == Task::units) checkUnits(key, probe, end, path);
     else if (task == Task::limit) checkLimit(key, end);
     else if (task == Task::save || task == Task::load) {
@@ -142,13 +158,13 @@ RunReply evolveOwner(int id, Token key, int cap, double end, std::size_t stop,
             double const scale = getUnits().code2cm();
             if (last) setLengthScale(2 * scale);
             bool const refused = rejected([&] {
-                FileIO::load(0, key, {width, 1., medium, controls}, path, end);
+                FileIO::load(0, key, {width, 1., medium, problem.options}, path, end);
             });
             setLengthScale(scale);
             require(refused && !slot.key() && slot.stamp() == stamp, "cold restart ignored unit drift");
         }
         auto const io = task == Task::save ? FileIO::save(key, path) :
-            FileIO::load(0, key, {width, 1., medium, controls}, path, end);
+            FileIO::load(0, key, {width, 1., medium, problem.options}, path, end);
         report.io = {io.bytes, io.packets, io.blocks, io.peakRows,
             io.peakValues, io.metadataBytes, io.metadataPackets};
     } else if (task == Task::veto) {
@@ -217,6 +233,7 @@ RunReply evolveOwner(int id, Token key, int cap, double end, std::size_t stop,
         report.clipped = result.clipped;
     }
     auto const &state = slot.get(key);
+    require(state.setup().options.boundary == problem.options.boundary, "lost FLD boundary identity");
     auto const values = state.values();
     double const factor = medium.gamma - 1.;
     for (std::size_t i = state.fields() - 1; i < values.size(); i += state.fields())
@@ -238,7 +255,7 @@ namespace fixture {
 
 auto drive(int id, Token &key, int cap, fld::GroupGoal goal, Task task, std::string const &path) {
     auto const &targets = d::workerTargets();
-    Token const probe = task == Task::units ? d::nextMeshToken() : 0;
+    Token const probe = task == Task::units || task == Task::wrongBoundary ? d::nextMeshToken() : 0;
     std::vector<hpx::future<RunReply>> futures;
     for (std::size_t i = 1; i < targets.size(); ++i)
         futures.push_back(hpx::async<groupEvolution_action>(targets[i], id, key, cap,
@@ -290,6 +307,8 @@ void verifySlices(Token key, std::string const &path) {
     }
 }
 
+bool wallAdapt(fld::Layout &mesh, Fields &field, std::size_t stride);
+
 // Independent native schedule and serial solve. No lifecycle code or
 // restart values are used in this oracle.
 struct Oracle {
@@ -316,12 +335,13 @@ struct Oracle {
             double const dt = double(.5L * dx * problem.physics.medium().lightRatio / getCodeConstants().c);
             last = std::min(dt, end - time);
             updates += field.size() / stride;
-            residual = std::max(residual, advanceNative(problem.physics, mesh, field, last, 1, controls));
+            residual = std::max(residual, advanceNative(problem.physics, mesh, field, last, 1, problem.options));
             time = last == end - time ? end : time + last;
             ++step;
             if (id != 2 && step % 3 == 0) {
                 ++regrids;
-                if (fld::adapt(mesh, field, width, stride)) ++changes;
+                if (id == wallCase ? wallAdapt(mesh, field, stride) :
+                    fld::adapt(mesh, field, width, stride)) ++changes;
             }
             require(step <= 32, "native schedule ran too long");
         }
@@ -398,10 +418,11 @@ void evolutionCase(int id, std::string const &mode) {
         Budget budget;
         budget.record(reports, ref, true);
         auto const &t = budget.transport;
-        std::printf("groups_loop=%zu sites=%zu cap=%d steps=%zu batches=%zu largest=%d changes=%zu "
+        std::printf("%s_loop=%zu sites=%zu cap=%d steps=%zu batches=%zu largest=%d changes=%zu "
             "updates=%zu remote=%zu solves=%zu fields=%zu halo=%zu/%zu faces=%zu/%zu tags=%zu/%zu "
             "migration=%zu/%zu/%zu peak=%zu/%zu/%zu residual=%.6g serial=%.6g radiation=%.6g "
-            "gas=%.6g drift=%.6Lg\n", stride - 1, sites, cap, ref.step, full.batches, full.largest,
+            "gas=%.6g drift=%.6Lg\n", id == wallCase ? "wall" : "groups", stride - 1, sites, cap,
+            ref.step, full.batches, full.largest,
             full.changes, budget.updates, t.remote, t.solves, budget.peakFields, t.bytes, t.packets,
             t.faces.bytes, t.faces.packets, t.tiles, t.deliveries, t.migration.bytes,
             t.migration.packets, t.migration.donors, t.peak, t.payload, t.capacity,
@@ -444,6 +465,8 @@ void evolutionCase(int id, std::string const &mode) {
     require(due[0].state.steps == 6 && !due[0].remaining && !due[0].regrids &&
         due[0].batches == 2 && !due[0].clipped, "missed pending phase");
     if (mode == "write") call(Task::save, 1, {end}, dueFile);
+    if (mode != "local" && (id == wallCase || id == 1))
+        call(Task::wrongBoundary, 1, {end}, dueFile);
 
     call(Task::units, 1, {end});
     auto const veto = call(Task::veto, 2, {end});
@@ -510,9 +533,10 @@ void evolutionCase(int id, std::string const &mode) {
             last.state.steps);
     }
     auto const &t = resumed.transport;
-    std::printf("groups_continue=%zu sites=%zu veto=%zu/%zu/%zu after_step_veto=1 "
+    std::printf("%s_continue=%zu sites=%zu veto=%zu/%zu/%zu after_step_veto=1 "
         "read=%zu/%zu migration=%zu/%zu donors=%zu remote_solves=%zu restart=%.6g "
-        "radiation=%.6g heat=%.6g drift=%.6Lg\n", stride - 1, sites, split.vetoDonors,
+        "radiation=%.6g heat=%.6g drift=%.6Lg\n", id == wallCase ? "wall" : "groups",
+        stride - 1, sites, split.vetoDonors,
         split.transport.vetoBytes, split.transport.vetoPackets, bytes, packets, t.migration.bytes,
         t.migration.packets, t.migration.donors, t.solves, resumed.restart, t.errors[0],
         t.errors[1], resumed.error);

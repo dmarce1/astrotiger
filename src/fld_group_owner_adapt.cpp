@@ -250,6 +250,9 @@ Layout taggedLayout(int width, std::string const &name, std::vector<std::vector<
             unpack(tiles);
     }
     auto const mode = a.layout == "octree" ? amr::LayoutMode::octree : amr::LayoutMode::patch;
+    // Composite still validates one-level balance across opposite ends,
+    // even at reflecting walls. Keep its conservative geometric padding.
+    // No radiation or marking data crosses a physical wall.
     auto layout = amr::makeLayout<3>(width, std::move(tags), mode, a.blockSize);
     // Reproduce the serial driver's slab split for a uniform patch mesh.
     if (a.distributed && layout.size() == 1) {
@@ -348,7 +351,11 @@ GroupAdapt adaptGroups(GroupToken key, GroupToken next, GroupReview const &revie
     std::exception_ptr failure;
     try {
         auto const &mesh = state.layout();
-        plan.emplace(mesh, width, amr::validateLayout(mesh, width, getOptions().amr.levels), false);
+        // The reflected exterior has the same energy as its interior
+        // cell. There is no jump to mark and no donor to request.
+        amr::Topology<3> topology;
+        topology.physical.fill(state.setup().options.boundary == Boundary::reflecting);
+        plan.emplace(mesh, width, amr::validateLayout(mesh, width, getOptions().amr.levels, topology), false);
         reader.emplace(key, state, stats);
         tiles = tag(*reader, *plan);
         std::vector<amr::Interface>().swap(plan->interfaces);
