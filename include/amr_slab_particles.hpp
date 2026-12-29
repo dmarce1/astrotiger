@@ -3,18 +3,21 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <limits>
 #include <ranges>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "amr_field_work.hpp"
 #include "amr_particles.hpp"
 #include "amr_poisson.hpp"
+#include "amr_wide.hpp"
 #ifdef OCTOII_CUDA
 #include "amr_gpu_vote.hpp"
 #include "cuda_slab_particles.hpp"
@@ -209,6 +212,23 @@ public:
             return;
         }
 #endif
+        if (field_.wideGather()) [[unlikely]]
+            sampleHost<long double>(queries, work, step, out, traffic);
+        else
+            sampleHost<double>(queries, work, step, out, traffic);
+    }
+
+private:
+    template <typename Real>
+    void sampleHost(Views const &queries, gravity_work::FieldWork const &work, bool step,
+        GravityBuffers &out, Result &traffic) const {
+        constexpr bool wide = std::is_same_v<Real, long double>;
+        auto const acceleration = [&](int i, int j, int k) {
+            if constexpr (wide)
+                return field_.wideAcceleration(i, j, k);
+            else
+                return field_.acceleration(i, j, k);
+        };
         // The normal derivative alone needs a point beyond the ghost.
         // Send the four left contributions already accumulated in serial
         // order. Both owners visit the same (source, ID) subsequence.
@@ -220,49 +240,57 @@ public:
             int const a = left(x);
             auto const right = field_.owner(a + 1);
             if (right != me_) {
-                double gx = 0;
+                Real gx = 0;
                 cloud_.visit(x, [&](int i, int j, int k, double weight) {
                     if (i == a) {
-                        gx += weight * field_.acceleration(i, j, k)[0];
+                        gx += weight * acceleration(i, j, k)[0];
                     }
                 });
-                prefixes[right].push_back(gx);
+                if constexpr (wide)
+                    appendWide(prefixes[right], gx);
+                else
+                    prefixes[right].push_back(gx);
             }
         });
         auto const received = exchangeGravity(std::move(prefixes), traffic);
         auto prefix = std::span<double const>(received[field_.owner(field_.firstPlane() - 1)]);
-        double const scale = 0.5 / (length_ / n_);
+        Real const scale = Real(0.5) / (length_ / n_);
         visit(queries, [&](size_t peer, Vector const &x, auto, bool old) {
             int const a = left(x);
             if (field_.owner(a + 1) != me_) {
                 return;
             }
             bool const split = field_.owner(a) != me_;
-            Vector g{};
+            std::array<Real, 3> g{};
             if (!old && split) {
-                if (prefix.empty()) {
-                    throw std::runtime_error("Missing split cloud contribution");
+                if constexpr (wide) {
+                    g[0] = takeWide(prefix);
+                } else {
+                    if (prefix.empty())
+                        throw std::runtime_error("Missing split cloud contribution");
+                    g[0] = prefix.front();
+                    prefix = prefix.subspan(1);
                 }
-                g[0] = prefix.front();
-                prefix = prefix.subspan(1);
             }
-            double phi = 0, mid = 0;
+            Real phi = 0, mid = 0;
             cloud_.visit(x, [&](int i, int j, int k, double weight) {
                 double const value = field_.potential(i, j, k);
                 if (step) {
-                    mid += weight * (work.previous(n_, i, j, k) + value);
+                    mid += weight * (Real(work.previous(n_, i, j, k)) + value);
                 }
                 if (old) {
                     return;
                 }
                 phi += weight * value;
                 if (split && i == a) {
-                    double const gy = (field_.potential(i, j - 1, k) - field_.potential(i, j + 1, k)) * scale;
-                    double const gz = (field_.potential(i, j, k - 1) - field_.potential(i, j, k + 1)) * scale;
+                    Real const gy = (Real(field_.potential(i, j - 1, k)) -
+                        field_.potential(i, j + 1, k)) * scale;
+                    Real const gz = (Real(field_.potential(i, j, k - 1)) -
+                        field_.potential(i, j, k + 1)) * scale;
                     g[1] += weight * gy;
                     g[2] += weight * gz;
                 } else {
-                    auto const force = field_.acceleration(i, j, k);
+                    auto const force = acceleration(i, j, k);
                     for (int d = 0; d < 3; ++d) {
                         g[d] += weight * force[d];
                     }
@@ -270,10 +298,15 @@ public:
             });
             auto &reply = out[peer];
             if (!old) {
-                reply.insert(reply.end(), {g[0], g[1], g[2], phi});
+                if constexpr (wide) {
+                    auto const result = gravity::detail::narrowAcceleration(g);
+                    reply.insert(reply.end(), {result[0], result[1], result[2], double(phi)});
+                } else {
+                    reply.insert(reply.end(), {g[0], g[1], g[2], phi});
+                }
             }
             if (step) {
-                reply.push_back(0.5 * mid);
+                reply.push_back(double(0.5 * mid));
             }
         });
         if (!prefix.empty()) {
@@ -281,6 +314,7 @@ public:
         }
     }
 
+public:
     void unpack(ParticleBatch &batch, Views &replies, std::span<double> force, auto const &mesh,
         Result &traffic, auto const &add) const {
         auto const read = [&](Vector const &x, size_t count) {

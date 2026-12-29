@@ -36,8 +36,8 @@
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
 #include "distributed_fft.hpp"
 #include "gravity_boundary.hpp"
-#include "gravity_gradient.hpp"
 #endif
+#include "gravity_gradient.hpp"
 
 namespace amr::distributed {
 namespace c = hpx::collectives;
@@ -115,6 +115,7 @@ struct PeriodicPoisson::Impl {
     // Reuse the centered difference scale. Keep division on demand for
     // subnormal spacings where it could overflow on an unused mesh.
     double const gradientScale = h >= std::numeric_limits<double>::min() ? 0.5 / h : 0.;
+    bool wide = gravity::detail::needsWideGradient(h);
     double background = 0;
     std::vector<Level> levels;
     std::vector<double> scratch;
@@ -466,7 +467,7 @@ struct PeriodicPoisson::Impl {
     // long double significand in exact double pieces and a separate exponent.
     // The partial sum may exceed DBL_MAX even when the mean is representable.
     template <typename T>
-    double ordered(auto const &fold) {
+    double ordered(auto const &fold, bool *range = nullptr) {
         constexpr bool mean = std::is_same_v<T, long double>;
         constexpr int digits = std::numeric_limits<double>::digits;
         constexpr int parts = (std::numeric_limits<T>::digits + digits - 1) / digits;
@@ -509,20 +510,21 @@ struct PeriodicPoisson::Impl {
         }
         // Only the last active slab has the completed (possibly negative) sum.
         double const result = me == active - 1 ? double(sum) : -std::numeric_limits<double>::infinity();
-        auto const all = maximum({result, double(invalid), 0, 0});
+        auto const all = maximum({result, double(invalid), double(range && *range), 0});
+        if (range) *range = all[2] != 0;
         if (all[1] || !std::isfinite(all[0])) {
             throw std::invalid_argument("Nonfinite distributed Poisson reduction");
         }
         return all[0];
     }
 
-    double mean(Read values, double offset = 0.) {
+    double mean(Read values, double offset = 0., bool *range = nullptr) {
         return ordered<long double>([&](long double sum) {
             for (double x : values) {
                 sum += x - offset;
             }
             return sum;
-        });
+        }, range);
     }
 
     // A sum of nonnegative terms can only grow. Until every slab is
@@ -590,8 +592,23 @@ struct PeriodicPoisson::Impl {
         // The final sweep left both parity halos current. They receive
         // the same gauge and unit conversion but do not enter the mean.
         auto const offset = fine.x.size() ? fine.plane : 0;
-        double const gauge = isolated ? 0. : mean(Read(fine.phi).subspan(offset, fine.rhs.size()));
         long double const units = -4 * std::numbers::pi_v<long double> * constant * h * h / scale;
+        double gauge = 0;
+        if constexpr (!isolated) {
+            // The gauge is bounded by max |phi|. Allow for both its subtraction
+            // and the centered difference. Only scan for extreme unit scales.
+            // Share the prefix format in the existing gauge reduction.
+            auto const interior = Read(fine.phi).subspan(offset, fine.rhs.size());
+            long double const fraction = std::min(.125L, .25L * h);
+            wide = gravity::detail::needsWideGradient(h);
+            if (!wide && std::abs(units) > fraction) {
+                double const bound = double(std::numeric_limits<double>::max() * fraction /
+                    std::abs(units));
+                wide = std::any_of(interior.begin(), interior.end(),
+                    [bound](double x) { return std::abs(x) >= bound; });
+            }
+            gauge = mean(interior, 0., &wide);
+        }
         bool const ordinary = units >= std::numeric_limits<double>::min() &&
             units <= std::numeric_limits<double>::max();
 #ifdef OCTOII_CUDA
@@ -685,6 +702,7 @@ struct PeriodicPoisson::Impl {
             boundaries(norm, boundarySeconds);
 #endif
         if (norm == 0) {
+            wide = gravity::detail::needsWideGradient(h);
 #ifdef OCTOII_CUDA
             if (gpu) checkDevice();
 #endif

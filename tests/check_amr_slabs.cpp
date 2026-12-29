@@ -1,6 +1,7 @@
 // HPX-only comparison of each worker's slab with the complete serial field.
 #include <algorithm>
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -210,6 +211,96 @@ bool transfers() {
     return equal;
 }
 
+// A sheet on the periodic cut gives equal and opposite face forces.
+// At G=1e308 even the *weighted* left prefix exceeds DBL_MAX. The
+// final force at the cut and at the two flanking probes still fits.
+bool splitForces(gravity::Method method) {
+    constexpr int n = 4;
+    constexpr double length = .5, h = length / n;
+    d::PeriodicPoisson field(n, length, 1.e308, 0, false, method);
+    d::Result traffic{};
+    d::SlabParticles clouds(field, n, length);
+    auto const views = [](auto const &packets) {
+        std::vector<std::span<double const>> in;
+        for (auto const &packet : packets)
+            in.emplace_back(packet);
+        return in;
+    };
+    d::GravityBuffers sources(d::sites());
+    if (!d::rank()) {
+        for (int j = 0; j < n; ++j)
+            for (int k = 0; k < n; ++k)
+                clouds.pack(j * n + k, {{0., j * h, k * h}, {}, 1. / 16}, sources);
+    }
+    auto const deposits = d::exchange(std::move(sources));
+    auto rho = field.scalarSource();
+    std::fill(rho.begin(), rho.end(), 0.);
+    clouds.deposit(views(deposits), rho);
+    field.solve(traffic);
+
+    // Build an independent wide reference from the actual solved potential.
+    d::GravityBuffers rows(d::sites());
+    for (int i = field.firstPlane(); i < field.firstPlane() + field.planeCount(); ++i)
+        for (int j = 0; j < n; ++j) {
+            auto const row = field.potentialRow(i, j);
+            rows[0].insert(rows[0].end(), row.begin(), row.end());
+        }
+    std::vector<double> phi;
+    for (auto const &packet : d::exchange(std::move(rows)))
+        phi.insert(phi.end(), packet.begin(), packet.end());
+    std::array const positions{0., h / 16, length - h / 16};
+    d::GravityBuffers queries(d::sites());
+    if (!d::rank())
+        for (size_t i = 0; i < positions.size(); ++i)
+            clouds.pack(i, {{positions[i], 0., 0.}, {}, 1.}, queries);
+    auto const packets = d::exchange(std::move(queries));
+    auto const in = views(packets);
+    bool ok = true;
+    bool const sends = d::rank() == field.owner(n - 1);
+    for (int repeat = 0; repeat < 2; ++repeat) {
+        d::GravityBuffers replies(d::sites());
+        d::Result sample{};
+        std::feclearexcept(FE_ALL_EXCEPT);
+        clouds.sample(in, {}, false, replies, sample);
+        ok &= sample.gravityPackets == size_t(sends);
+        ok &= !std::fetestexcept(FE_INVALID | FE_OVERFLOW);
+        auto const answers = d::exchange(std::move(replies));
+        if (d::rank()) continue;
+        auto const &values = answers[field.owner(0)];
+        if (values.size() != 4 * positions.size() || phi.size() != n * n * n) {
+            ok = false;
+            continue;
+        }
+        dark_matter::detail::Cloud const cloud(n, length);
+        for (size_t p = 0; p < positions.size(); ++p) {
+            std::array<long double, 3> expected{};
+            cloud.visit({positions[p], 0., 0.}, [&](int i, int j, int k, double w) {
+                for (int axis = 0; axis < 3; ++axis) {
+                    auto const at = [&](int shift) {
+                        std::array index{i, j, k};
+                        index[axis] = (index[axis] + shift + n) % n;
+                        return static_cast<long double>(phi[(index[0] * n + index[1]) * n + index[2]]);
+                    };
+                    expected[axis] += w * ((at(-1) - at(1)) / (2 * h));
+                }
+            });
+            for (int axis = 0; axis < 3; ++axis) {
+                double const actual = values[4 * p + axis];
+                ok &= std::isfinite(actual) && actual == double(expected[axis]);
+            }
+        }
+    }
+    // A zero-source reuse must restore the ordinary one-double prefix.
+    rho = field.scalarSource();
+    std::fill(rho.begin(), rho.end(), 0.);
+    field.solve(traffic);
+    d::GravityBuffers replies(d::sites());
+    d::Result sample{};
+    clouds.sample(in, {}, false, replies, sample);
+    return ok && sample.gravityPackets == size_t(sends) &&
+        sample.gravityBytes == (sends ? positions.size() * sizeof(double) : 0);
+}
+
 // Multiple live solves must keep independent sequence spaces when
 // one instance takes the zero-source shortcut.
 bool alternating() {
@@ -239,6 +330,16 @@ int verify() {
     if (d::sites() < 2) {
         return 1;
     }
+    if (!splitForces(gravity::Method::multigrid)) {
+        std::fprintf(stderr, "Multigrid split force failed on site %zu\n", d::rank());
+        ++failures;
+    }
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+    if (!splitForces(gravity::Method::fft)) {
+        std::fprintf(stderr, "FFT split force failed on site %zu\n", d::rank());
+        ++failures;
+    }
+#endif
     if (!alternating()) {
         std::fprintf(stderr, "Interleaved Poisson solves disagree on site %zu\n", d::rank());
         ++failures;

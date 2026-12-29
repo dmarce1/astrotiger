@@ -1,6 +1,6 @@
 // Included in PeriodicPoisson::Impl when distributed gravity is enabled.
     int degree = -1;
-    bool outside = false, wide = false;
+    bool outside = false;
 
     void openBoundary(int order) {
         if (order < 0 || order > 16)

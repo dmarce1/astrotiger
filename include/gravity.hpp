@@ -1,7 +1,9 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <span>
 #include <vector>
@@ -10,6 +12,17 @@ namespace gravity {
 
 namespace detail {
     class Multipoles;
+
+    inline std::array<double, 3> narrowAcceleration(std::array<long double, 3> const &g) {
+        std::array<double, 3> result;
+        for (int axis = 0; axis < 3; ++axis) {
+            long double const force = g[axis];
+            constexpr double infinity = std::numeric_limits<double>::infinity();
+            result[axis] = std::abs(force) > std::numeric_limits<double>::max() ?
+                (force < 0 ? -infinity : infinity) : static_cast<double>(force);
+        }
+        return result;
+    }
 }
 
 // Optional quadrature for the exterior field. Positions are measured in
@@ -168,6 +181,10 @@ public:
     std::span<double const> potentialRow(int i) const;    // 2D
     double potential(int i, int j, int k = 0) const;
     std::array<double, 3> acceleration(int i, int j, int k = 0) const;
+    // Retain the derivative through the full weighted gather when individual
+    // samples could exceed double range. Use wideAcceleration only in this mode.
+    bool wideGather() const;
+    std::array<long double, 3> wideAcceleration(int i, int j, int k) const;
     std::array<double, 3> interpolateAcceleration(CicStencil const &cloud) const;
 
 private:

@@ -405,8 +405,13 @@ struct DistributedFft::Impl {
                     }
                 }
             });
-        require(valid, "Nonfinite distributed gravity potential");
-        wideGradient = detail::needsWideGradient(h, units, phi);
+        // Neighbors must agree on the representation of split cloud prefixes.
+        // Use the existing validity vote, including empty localities.
+        bool const wide = detail::needsWideGradient(h, units, phi, /*interpolate=*/true);
+        auto const flags = dist::maximum({double(!valid), double(wide), 0, 0});
+        if (flags[0])
+            throw std::runtime_error("Nonfinite distributed gravity potential");
+        wideGradient = flags[1] != 0;
     }
 
     void solve(Timings *timings) {
@@ -478,6 +483,7 @@ double DistributedFft::spacing() const { return impl_->h; }
 double DistributedFft::background() const { return impl_->background; }
 std::span<double> DistributedFft::scalarSource() { return impl_->rho; }
 std::span<double const> DistributedFft::potentialSlab() const { return impl_->phi; }
+bool DistributedFft::wideGather() const { return impl_->wideGradient; }
 double const *DistributedFft::potentialRow(int i, int j) const { return impl_->row(i, j); }
 double DistributedFft::potential(int i, int j, int k) const { return impl_->at(i, j, k); }
 std::size_t DistributedFft::bytes() const { return impl_->bytes; }
