@@ -41,6 +41,24 @@ using Gas = EulerState<double, 2>;
 using Line = nodal::detail::Line<n>;
 using DG = DgNodal<double, 2, n, Quadrature::gaussLobatto>;
 using Fct = nodal::detail::FluxCorrection<2, n>;
+using Contact =
+    nodal::detail::FluxCorrection<2, n, nodal::DensityBounds::sensor, RiemannSolver::hllc>;
+
+Gas flux(Gas const& left, Gas const& right, int axis, bool hllc) {
+    return hllc ? Contact::lowFlux(left, right, axis) : Fct::lowFlux(left, right, axis);
+}
+
+// Independent Sod mass flux at rest. Roe-based outer speeds reduce to
+// -a_L and a_Roe for these data. No normal compression at t=0.
+double initialFlux(bool hllc) {
+    double const a = std::sqrt(5. / 3);
+    if (!hllc)
+        return .5 * a * (1 - .125);
+    double const root = std::sqrt(.125);
+    double const roe = a * std::sqrt((1 + .8 * root) / (1 + root));
+    double const contact = .9 / (a + .125 * roe);
+    return a * contact / (a + contact);
+}
 using Face = std::array<Gas, n>;
 using Cell = std::array<Gas, n * n>;
 using Fluxes = std::array<Face, 4>;
@@ -53,6 +71,8 @@ struct Report {
     double density = std::numeric_limits<double>::infinity();
     double pressure = density, tau = density;
     size_t site = 0, bytes = 0, packets = 0, subfaces = 0, limited = 0;
+    double lowDensity = density, lowPressure = density;
+    size_t cuts = 0;
     bool valid = true, bitwise = true;
 
     void check(double& error, double a, double b) {
@@ -63,7 +83,7 @@ struct Report {
     template <typename Archive>
     void serialize(Archive& ar, unsigned) {
         ar & balance & projection & correction & accepted & mortar & density & pressure & tau;
-        ar & cellError & firstChange;
+        ar & cellError & firstChange & lowDensity & lowPressure & cuts;
         ar & site & bytes & packets & subfaces & limited & valid & bitwise;
     }
 };
@@ -166,7 +186,45 @@ void subcells(Cell& u, bool shock, double x, double y, Report& r) {
     }
 }
 
-void update(Cell& u, Fluxes const& faces, double h, Report& r) {
+// Limit the already conservative correction, never individual states.
+// Use lower bounds admitted by both the old element and its FV predictor
+// (Guermond, Popov & Tomas, arXiv:1807.02563). Density and tracer are
+// linear. Ideal-gas pressure is concave, so its chord is a safe lower
+// bound and the same scalar can be used on every internal face.
+double lowerBoundFactor(Cell const& u, Cell const& low, Cell const& delta, double factor) {
+    auto const pressure = [](Gas const& v) {
+        return Gas::kGammaMinusOne * v.energyResidual(1 / v.getDensity());
+    };
+    double pMin = pressure(u.front()), pMax = pMin;
+    double rhoMin = u.front().getDensity(), tauMin = u.front().getTau();
+    for (auto const* state : {&u, &low}) {
+        for (auto const& v : *state) {
+            double const p = pressure(v);
+            pMin = std::min(pMin, p);
+            pMax = std::max(pMax, p);
+            rhoMin = std::min(rhoMin, v.getDensity());
+            tauMin = std::min(tauMin, v.getTau());
+        }
+    }
+    // Isobaric advection can legitimately move a density extremum out of
+    // an element. Leave contacts within roundoff to the density sensor.
+    if (pMax - pMin <= 128 * std::numeric_limits<double>::epsilon() * pMax)
+        return factor;
+    double cap = 1.;
+    auto const limit = [&](double base, double value, double lower) {
+        if (value < lower)
+            cap = std::min(cap, (base - lower) / (base - value));
+    };
+    for (int i = 0; i < n * n; ++i) {
+        Gas const candidate = low[i] + factor * delta[i];
+        limit(low[i].getDensity(), candidate.getDensity(), rhoMin);
+        limit(low[i].getTau(), candidate.getTau(), tauMin);
+        limit(pressure(low[i]), pressure(candidate), pMin);
+    }
+    return factor * cap;
+}
+
+void update(Cell& u, Fluxes const& faces, double h, Report& r, bool hllc, bool bounded) {
     std::array<double, n> scale;
     for (int i = 0; i < n; ++i)
         scale[i] = 2 * dt / (h * Line::weights[i]);
@@ -177,7 +235,7 @@ void update(Cell& u, Fluxes const& faces, double h, Report& r) {
         for (int k = 0; k < n; ++k) {
             int const i = start + k * step;
             Gas const right =
-                k + 1 == n ? faces[2 * axis + 1][line] : Fct::lowFlux(u[i], u[i + step], axis);
+                k + 1 == n ? faces[2 * axis + 1][line] : flux(u[i], u[i + step], axis, hllc);
             low[i] += scale[k] * (left - right);
             left = right;
         }
@@ -199,16 +257,23 @@ void update(Cell& u, Fluxes const& faces, double h, Report& r) {
         }
         return std::pair{lo, hi};
     };
-    for (auto const& v : low)
-        nodal::detail::checkPredictor(v, 1);
+    for (auto const& v : low) {
+        r.lowDensity = std::min(r.lowDensity, v.getDensity());
+        r.lowPressure = std::min(r.lowPressure, nodal::detail::checkPredictor(v, 1));
+    }
     Cell change{};
     nodal::Statistics stats;
-    double const factor = Fct::apply([&](int i) -> Gas const& { return u[i]; },
-        [&](int i) -> Gas const& { return low[i]; }, bounds, scale, change, stats, 0.);
+    auto const input = [&](int i) -> Gas const& { return u[i]; };
+    auto const predicted = [&](int i) -> Gas const& { return low[i]; };
+    double const factor = hllc ?
+        Contact::apply(input, predicted, bounds, scale, change, stats, 0.) :
+        Fct::apply(input, predicted, bounds, scale, change, stats, 0.);
     r.limited += stats.limited;
     r.valid &= stats.interfaces == Fct::kInternalFaces && factor >= 0 && factor <= 1;
+    double const applied = bounded ? lowerBoundFactor(u, low, change, factor) : factor;
+    r.cuts += applied < factor;
     for (int i = 0; i < n * n; ++i) {
-        u[i] = low[i] + factor * change[i];
+        u[i] = low[i] + applied * change[i];
         double const p = nodal::detail::checkPredictor(u[i], 1);
         r.pressure = std::min(r.pressure, p);
         r.density = std::min(r.density, u[i].getDensity());
@@ -256,10 +321,13 @@ struct Mesh {
     std::vector<Cell> cells;
     std::vector<Face> halo;
     Report report;
-    bool shock;
+    bool shock, hllc;
+    bool bounded;
 
-    Mesh(bool sod, int coarseOwner)
-      : shock(sod) {
+    Mesh(bool sod, int coarseOwner, bool contact, bool method)
+      : shock(sod)
+      , hllc(contact)
+      , bounded(method) {
         if (coarseOwner >= 0) {
             std::vector<size_t> owners(10, 1 - coarseOwner);
             owners[0] = owners[1] = coarseOwner;
@@ -357,7 +425,7 @@ struct Mesh {
             }
             Face flux;
             for (int i = 0; i < n; ++i)
-                flux[i] = Fct::lowFlux(left[i], right[i], d);
+                flux[i] = ::flux(left[i], right[i], d, hllc);
             if (owns(r))
                 faces[r - begin][2 * d] = flux;
             if (face.half < 0) {
@@ -365,7 +433,7 @@ struct Mesh {
                 continue;
             }
             if (shock && stage == 0) {
-                double const exact = .5 * std::sqrt(5. / 3) * (1 - .125);
+                double const exact = initialFlux(hllc);
                 report.check(report.mortar, mean(flux).getDensity(), exact);
             }
             if (owns(l)) {
@@ -388,7 +456,7 @@ struct Mesh {
                 report.balance += Gas::BaseType((dt * h * sign) * mean(flux));
             });
             auto const before = mean(u);
-            update(u, out, h, report);
+            update(u, out, h, report, hllc, bounded);
             auto const after = mean(u);
             report.balance += Gas::BaseType((h * h) * (after - before));
             Gas const net = mean(out[0]) - mean(out[1]) + mean(out[2]) - mean(out[3]);
@@ -401,9 +469,9 @@ struct Mesh {
     }
 };
 
-Report run(bool shock, int coarseOwner) {
-    Mesh distributed(shock, coarseOwner);
-    Mesh serial(shock, -1);
+Report run(bool shock, int coarseOwner, bool hllc, bool bounded) {
+    Mesh distributed(shock, coarseOwner, hllc, bounded);
+    Mesh serial(shock, -1, hllc, bounded);
     auto& r = distributed.report;
     r.site = dist::rank();
     for (int stage = 0; stage < stages; ++stage) {
@@ -435,7 +503,8 @@ Report run(bool shock, int coarseOwner) {
     return r;
 }
 
-bool verify(bool shock, int owner, Report const& coarse, Report const& fine) {
+bool verify(
+    bool shock, int owner, bool hllc, bool bounded, Report const& coarse, Report const& fine) {
     // Partition counts packed trace data only, excluding HPX envelopes,
     // control reductions and the return of the diagnostic record.
     constexpr size_t bytes = stages * n * Gas::kFields * sizeof(double);
@@ -451,23 +520,34 @@ bool verify(bool shock, int owner, Report const& coarse, Report const& fine) {
             r.projection < 1.e-13 && r.mortar < 1.e-13 && r.correction < 1.e-13 &&
             r.cellError < 1.e-13 && r.density > 0 && r.pressure > 0 && r.tau > 0;
     };
-    bool const ok = check(coarse) && check(fine) && coarse.site == size_t(owner) &&
+    auto const minDensity = std::min(coarse.density, fine.density);
+    auto const minPressure = std::min(coarse.pressure, fine.pressure);
+    // These are validation thresholds, never inputs to the limiter.
+    constexpr double roundoff = 64 * std::numeric_limits<double>::epsilon();
+    double const tauRight = Gas::entropyTracer(.1 * Gas::kInverseGammaMinusOne);
+    bool const boundsOk = !bounded || !shock ||
+        (minDensity >= .125 - roundoff && minPressure >= .1 - roundoff &&
+            std::min(coarse.tau, fine.tau) >= tauRight - roundoff && fine.cuts > 0);
+    bool const ok = boundsOk && check(coarse) && check(fine) && coarse.site == size_t(owner) &&
         fine.site == size_t(1 - owner) && coarse.bytes == 2 * bytes && fine.bytes == 4 * bytes &&
         error < 1.e-13 && fine.accepted > 1.e-12 &&
         (shock ? coarse.limited > 0 && fine.limited > 0 &&
                     Gas(coarse.balance).getDensity() < -1.e-3 :
-                 !fine.limited && !coarse.limited);
-    std::printf("problem=%s coarse=%zu fine=%zu bytes=%zu+%zu packets=%zu+%zu subfaces=%zu+%zu "
+                 !fine.limited && !coarse.limited && !fine.cuts && !coarse.cuts);
+    std::printf("solver=%s bounded=%d problem=%s coarse=%zu fine=%zu bytes=%zu+%zu packets=%zu+%zu "
+                "subfaces=%zu+%zu "
                 "projection=%.4g mortar=%.4g correction=%.4g balance=%.4g limited=%zu+%zu "
                 "cell_error=%.4g first_change=%d fine_change=%.8g "
-                "min_rho=%.8g min_p=%.8g min_tau=%.8g bitwise=%d valid=%d\n",
-        shock ? "sod" : "smooth", coarse.site, fine.site, coarse.bytes, fine.bytes, coarse.packets,
-        fine.packets, coarse.subfaces, fine.subfaces, fine.projection,
-        std::max(coarse.mortar, fine.mortar), std::max(coarse.correction, fine.correction), error,
-        coarse.limited, fine.limited, std::max(coarse.cellError, fine.cellError), fine.firstChange,
-        fine.accepted, std::min(coarse.density, fine.density),
-        std::min(coarse.pressure, fine.pressure), std::min(coarse.tau, fine.tau),
-        int(coarse.bitwise && fine.bitwise), int(ok));
+                "cuts=%zu+%zu low_rho=%.17g low_p=%.17g min_rho=%.17g min_p=%.17g min_tau=%.17g "
+                "bitwise=%d valid=%d\n",
+        hllc ? "HLLC" : "LLF", bounded, shock ? "sod" : "smooth", coarse.site, fine.site,
+        coarse.bytes, fine.bytes, coarse.packets, fine.packets, coarse.subfaces, fine.subfaces,
+        fine.projection, std::max(coarse.mortar, fine.mortar),
+        std::max(coarse.correction, fine.correction), error, coarse.limited, fine.limited,
+        std::max(coarse.cellError, fine.cellError), fine.firstChange, fine.accepted, coarse.cuts,
+        fine.cuts, std::min(coarse.lowDensity, fine.lowDensity),
+        std::min(coarse.lowPressure, fine.lowPressure), minDensity, minPressure,
+        std::min(coarse.tau, fine.tau), int(coarse.bitwise && fine.bitwise), int(ok));
     return ok;
 }
 
@@ -484,15 +564,18 @@ int main(int argc, char** argv) {
             if (!ok) {
                 std::fprintf(stderr, "Requires exactly two HPX localities and dyadic refinement\n");
             } else {
-                for (bool shock : {false, true}) {
-                    for (int owner : {0, 1}) {
-                        auto pending =
-                            hpx::async<check_nodal_owners_action>(peers.front(), shock, owner);
-                        auto const a = run(shock, owner);
-                        auto const b = pending.get();
-                        ok &= verify(shock, owner, owner ? b : a, owner ? a : b);
-                    }
-                }
+                for (bool hllc : {false, true})
+                    for (bool bounded : {false, true})
+                        for (bool shock : {false, true}) {
+                            for (int owner : {0, 1}) {
+                                auto pending = hpx::async<check_nodal_owners_action>(
+                                    peers.front(), shock, owner, hllc, bounded);
+                                auto const a = run(shock, owner, hllc, bounded);
+                                auto const b = pending.get();
+                                ok &= verify(
+                                    shock, owner, hllc, bounded, owner ? b : a, owner ? a : b);
+                            }
+                        }
             }
             hpx::finalize();
             return ok ? 0 : 1;

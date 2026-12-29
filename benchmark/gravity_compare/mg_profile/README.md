@@ -7,10 +7,9 @@ Assigning widths 16 and below to one locality brought this to **77.14 ms**.
 Isolated gravity already has direct transfers. That coarse-grid
 setting reduced its time from **80.06 to 75.73 ms**.
 
-The direct periodic route is a benchmark experiment. The production
-solver and defaults are unchanged. The cutoff is already available as
-`OCTOII_POISSON_COARSE=16`. The periodic experiment also needs the direct
-route to reproduce the 77.14 ms result.
+This historical profile used a benchmark-only direct route. See the
+[production comparison with FFT](../qb_multigrid/README.md) for the
+subsequent implementation, cutoff sweep and solver defaults.
 
 ![Strong scaling on four nodes at two grid sizes](scaling.svg)
 
@@ -206,6 +205,10 @@ switches only periodic halos to channels. Mode 2 also switches periodic
 non-halo transfers to the existing isolated slice routine. Isolated
 tests always use mode 0. The default CPU arithmetic is shared across
 all modes. The measured source was based on OctoII `7ddecd55`.
+
+The generator reads the original multigrid files from Git at `7ddecd55`.
+With an archive or shallow checkout, set `-DREFERENCE_SRC=/path/to/old/src`
+to the directory holding those files.
 
 From the source root, use a compute allocation with HPX 2 and its
 distributed parcelport enabled. The Queen Bee build used GCC 13.2,
