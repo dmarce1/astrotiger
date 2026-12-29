@@ -366,11 +366,10 @@ struct Study {
 Result evolve(Links const &links, Mode const &mode, bool mean, bool reverse, bool restart,
     bool canonical, dispersion::projection::Geometry &geometry) {
     bool const write = links.sites == 2;
-    // Restart with the caller's table reversed too. The checkpoint
-    // still records the actual storage order and rejects raw mismatches.
-    auto cfg = parameters(mode, reverse || restart);
+    // BinsResume passes the reversed table directly to the reader.
+    auto cfg = parameters(mode, reverse);
     Order const order(cfg, canonical);
-    require(order.swap == ((reverse || restart) && canonical), "Unexpected bin ordering");
+    require(order.swap == (reverse && canonical), "Unexpected bin ordering");
     std::string const prefix = mean ? "bins_mean" : "bins_leaf";
     auto const pending = prefix + "_pending.h5", finish = prefix + "_end.h5";
     Study study;
@@ -381,10 +380,14 @@ Result evolve(Links const &links, Mode const &mode, bool mean, bool reverse, boo
         require(run->pending() && run->steps() == count / 2, "Missing two-bin regrid");
         if (mean) {
             bool rejected = false;
-            try { IO::restore(links, run, pending, parameters(mode, true)); }
+            auto const *previous = run.get();
+            auto incompatible = cfg;
+            incompatible.grain.radius *= 2.;
+            try { IO::restore(links, run, pending, incompatible); }
             catch (std::exception const &) { rejected = true; }
-            Links::checked([&] { require(rejected, "Accepted wrong bin order"); });
-            compare(links, *run, pending.c_str());
+            Links::checked([&] {
+                require(rejected && run.get() == previous, "Accepted a changed grain radius");
+            });
         }
     } else run = start(mode, cfg, reverse, order);
     double const first = run->time();
@@ -395,7 +398,7 @@ Result evolve(Links const &links, Mode const &mode, bool mean, bool reverse, boo
             control.reset();
             bool const dustDue = run->steps() == count / 2;
             if (dustDue && reverse) permutation(links, *run, mode, order, pending);
-            if (dustDue && !reverse) {
+            if (dustDue && (!reverse || restart)) {
                 if (write) l.record(IO::save(links, *run, pending));
                 else if (!restart) compare(links, *run, pending.c_str());
                 if (mean && (write || restart)) {
@@ -412,7 +415,8 @@ Result evolve(Links const &links, Mode const &mode, bool mean, bool reverse, boo
                         require(rejected && visited && run->dustStamp() == stamp,
                             "Two-bin veto missed remap");
                     });
-                    compare(links, *run, pending.c_str());
+                    if (restart) permutation(links, *run, mode, order, pending);
+                    else compare(links, *run, pending.c_str());
                 }
             }
             auto const change = run->regrid(links);
@@ -460,8 +464,9 @@ void check(Links const &links, std::string const &name) {
         trace(links, mode, true, true);
     }
     dispersion::projection::Geometry geometry;
-    auto const leaf = evolve(links, mode, false, order, restart, !raw, geometry);
-    auto const mean = evolve(links, mode, true, order, restart, !raw, geometry);
+    bool const reverse = order || restart, canonical = !raw && !restart;
+    auto const leaf = evolve(links, mode, false, reverse, restart, canonical, geometry);
+    auto const mean = evolve(links, mode, true, reverse, restart, canonical, geometry);
     require(leaf.orderError < 1.e-12, "Order-sensitive native grain update");
     require(mean.orderError < 1.e-12, "Order-sensitive mean grain update");
     if (!links.me)
