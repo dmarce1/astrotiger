@@ -140,6 +140,8 @@ struct Line {
         int const edge = job.width * amr::refinementPower(first.level) / 2;
         auto a = cell(data.front(), lo < edge);
         double r = slab::close<N>(a);
+        double const coreDepth = N == 1 ? opticalDepth(chi, dt, ratio) : 0.;
+        double const coreDenominator = 1 + coreDepth;
         // The origin has zero area. The exterior is transparent and
         // receives no incoming intensity, even in the opaque-core test.
         slab::Moment left{};
@@ -179,11 +181,13 @@ struct Line {
                     u[2] += w * (l * left.p - h * right.p + (h - l) * (a.u.h - a.u.q));
                 if constexpr (N == 3)
                     u[3] += w * (l * left.q - h * right.q + 1.5 * (h - l) * (a.u.p - r));
-                double const before = u[0], depth = opticalDepth(a.chi, dt, ratio);
-                u[0] = (before + depth) / (1 + depth);
-                u[1] /= 1 + depth;
-                if constexpr (N > 1) u[2] = u[0] / 3 + (u[2] - before / 3) / (1 + depth);
-                if constexpr (N == 3) u[3] /= 1 + depth;
+                double const before = u[0];
+                double const depth = N == 1 ? (a.chi ? coreDepth : 0.) : opticalDepth(a.chi, dt, ratio);
+                double const denominator = N == 1 ? (a.chi ? coreDenominator : 1.) : 1 + depth;
+                u[0] = (before + depth) / denominator;
+                u[1] /= denominator;
+                if constexpr (N > 1) u[2] = u[0] / 3 + (u[2] - before / 3) / denominator;
+                if constexpr (N == 3) u[3] /= denominator;
                 if (a.chi) deposited[p] += measure(j, dr) * ratio * (u[0] - before);
                 if (!(u[0] > 0 && std::isfinite(u[0]) && std::abs(u[1]) <= u[0])) return false;
                 if constexpr (N == 2) {
